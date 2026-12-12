@@ -24,6 +24,7 @@
 void video_init(int h, int w);
 #include <kmsg.h>     // printk
 void vbe_init(boot_info_t *info);
+void earlycon_early(boot_info_t *info);   // the console at the start of kmain
 int is_text_mode();
 int video_width();
 int video_height();

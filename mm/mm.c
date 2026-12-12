@@ -79,6 +79,9 @@ void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
     boot_info_t *bi = get_boot_info();
     if(bi->mod_end > bi->mod_start)
         pmm_deinit_reg(bi->mod_start, bi->mod_end - bi->mod_start);
+    // Some firmwares put the framebuffer in RAM: the early console draws on it already
+    if(bi->has_framebuffer && bi->fb_addr < HHDM_SIZE)
+        pmm_deinit_reg(bi->fb_addr, (uint64_t) bi->fb_pitch * bi->fb_height);
     pmm.size = (pmm.max_blocks - pmm.used_blocks) * 4;
     
     // Reference counts (without them fork copies every page)

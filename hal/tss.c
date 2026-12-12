@@ -17,6 +17,7 @@
 
 #include <hal/gdt.h>
 #include <hal/tss.h>
+#include <hal/idt.h>
 #include <lib/string.h>
 #include <hal/percpu.h>
 #include <mm/kstack.h>
@@ -59,6 +60,7 @@ void install_tss_cpu(void *df_stack) {
 
 void install_tss() {
     install_tss_cpu(NULL);
+    idt_enable_ist();
 }
 
 /**
