@@ -11,6 +11,7 @@
 #include <net/loopback.h>
 #include <net/socket.h>
 #include <drivers/net/e1000.h>
+#include <drivers/net/r8168.h>
 #include <lib/string.h>
 
 void net_init() {
@@ -21,6 +22,7 @@ void net_init() {
     inet_set_addr(lo, htonl(INADDR_LOOPBACK), inet_make_mask(8));
     netdev_set_up(lo, 1);
     e1000_init();
+    r8168_init();
     ip_auto_config();
 }
 
