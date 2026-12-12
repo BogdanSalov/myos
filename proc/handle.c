@@ -108,6 +108,14 @@ static handle_table_t *table_lock(process_t *p, uint64_t *f) {
     }
 }
 
+int handle_table_prepare(process_t *p) {
+    uint64_t f;
+    if(table_lock(p, &f) == NULL)
+        return -ENOMEM;
+    spin_unlock_irqrestore(&p->h_lock, f);
+    return 0;
+}
+
 void handle_drop(kobject_t *obj) {
     if(obj == NULL)
         return;

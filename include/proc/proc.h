@@ -111,6 +111,12 @@ typedef struct proc {
     struct handle_table *handles;
     spinlock_t h_lock;              // handles (a leaf lock)
     int h_dead;                     // ending: no new table
+    // Process handles (proc/task.c): its object (made on first use; one
+    // reference, dropped when the process is removed), and the values of the
+    // handles h_process_spawn gave it (h_startup_handles)
+    struct kobject *hobj;
+    int32_t *h_startup;
+    int h_startup_n;
 } process_t;
 
 // Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
@@ -124,6 +130,20 @@ int start_proc_env(char *name, char *arguments, int background, int parent_pid, 
                    void **stdio, int pgid, char *env, int *err);
 int start_proc_full(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, int *err);
+/*
+ * start_proc_full with more: argv given as strings (args NULL: arguments is
+ * split), and setup(p, ctx), the last step before the new process can run
+ * (0, or -errno: it doesn't start)
+ */
+typedef struct proc_start_opts {
+    char **args;
+    int *lens;                      // without the 0
+    int nargs;
+    int (*setup)(process_t *p, void *ctx);
+    void *ctx;
+} proc_start_opts_t;
+int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
+                    void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err);
 void proc_close_stopped_files();
 int proc_fork(struct regs *r);
 int proc_fork_vfork(struct regs *r, uint64_t stack);   // vfork: the child on stack
@@ -149,6 +169,10 @@ void proc_init_struct(process_t *p);
 // init (which closes the files of zombies, proc_close_stopped_files)
 void proc_exit_notify(process_t *p);
 void remove_proc(int pid);
+// The same for a process the caller holds a reference to (proc_get; consumed)
+void proc_remove(process_t *p);
+// An exit code of process_t (exit_code) as wait4 gives it (Linux encoding)
+int proc_wait_status(int code);
 int start_kernel_proc(char *name, void *addr);
 int start_kernel_proc_ex(char *name, void *addr, int idle_cpu);    // idle_cpu >= 0: its idle process
 int proc_state(int id);

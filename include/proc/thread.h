@@ -92,6 +92,9 @@ typedef struct thread {
     // dropped at the end of the call, so another thread's close can't free them
     int n_borrowed;
     void *borrowed[32];
+    // Its handle object (proc/task.c h_thread_self): made on first use, one
+    // reference dropped by free_thread
+    struct kobject *hobj;
 } thread_t;
 
 #define thread_proc(t)  ((struct proc *) (t)->parent)

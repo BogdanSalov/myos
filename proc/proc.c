@@ -43,6 +43,7 @@
 #include <drivers/cpu.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
+#include <proc/task.h>
 
 static int exec_single_thread(process_t *p);
 
@@ -94,6 +95,7 @@ uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int us
 void free_thread(thread_t *thread) {
     if(thread == NULL)
         return;
+    task_thread_free(thread);
     kstack_free(thread->kernel_stack);
     fpu_free(thread->fpu);
     kfree(thread);
@@ -150,6 +152,24 @@ void proc_close_stopped_files() {
         if(t == NULL)
             break;
         handle_table_free(t);
+    }
+    // Processes started by h_process_spawn that ended with no handle left to
+    // them: nobody will wait for them (proc/task.c)
+    while(1) {
+        process_t *z = NULL;
+        uint64_t flags = sched_lock_irqsave();
+        process_t *p = sched_first();
+        int n = get_nproc();
+        for(int i = 0; i < n && z == NULL; i++, p = p->next) {
+            if(task_reap_ready(p)) {
+                z = p;
+                __atomic_add_fetch(&z->refs, 1, __ATOMIC_ACQ_REL);
+            }
+        }
+        sched_unlock_irqrestore(flags);
+        if(z == NULL)
+            break;
+        proc_remove(z);
     }
     while(1) {
         vfile_t *f = NULL;
@@ -215,6 +235,7 @@ static void free_struct(process_t *proc) {
             break;
         thread = next;
     }
+    task_proc_free(proc);
     kfree(proc);
 }
 
@@ -565,6 +586,11 @@ int start_proc_env(char *name, char *arguments, int background, int parent_pid, 
  */
 int start_proc_full(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, int *err) {
+    return start_proc_opts(name, arguments, background, parent_pid, cwd, stdio, pgid, env, ctty, NULL, err);
+}
+
+int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
+                    void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err) {
     *err = -ENOMEM;
     process_t *proc = (process_t *) kmalloc(sizeof(process_t));
     if(proc == NULL) {
@@ -641,7 +667,9 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
         printk(KERN_INFO "Failed allocating memory for the stack\n");
         ok = 0;
     }
-    if(ok && !heap_fill(thread, &proc->mem, image, file_size, name, arguments, env)) {
+    if(ok && (o && o->args ? !stack_fill(thread, &proc->mem, image, file_size, name, o->args, o->lens,
+                                         o->nargs, env)
+                           : !heap_fill(thread, &proc->mem, image, file_size, name, arguments, env))) {
         printk(KERN_INFO "Failed allocating memory for the arguments\n");
         ok = 0;
     }
@@ -684,6 +712,14 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
         proc->sid = starter->sid;
         proc->ctty = starter->ctty;
         proc->ctty_gen = starter->ctty_gen;
+    }
+    if(o && o->setup) {
+        int serr = o->setup(proc, o->ctx);
+        if(serr < 0) {
+            *err = serr;
+            free_proc(proc);
+            return PROC_STOPPED;
+        }
     }
     sched_add_proc(proc);
     *err = 0;
@@ -931,6 +967,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     delete_address_space(old);
     // Handles never reach the new program (passed only explicitly)
     handle_table_release(me, 0);
+    task_exec(me);
     // Descriptors marked FD_CLOEXEC don't reach the new program
     for(int i = 0; i < PROC_MAX_FILES; i++) {
         vfile_t *f = NULL;
@@ -1101,14 +1138,22 @@ static int exit_status(process_t *p, int code) {
  * last one, the process stops: 1 (the caller notifies). sched_lock held
  */
 static int thread_gone_locked(process_t *p, thread_t *t, int code) {
-    (void) t;
     p->live_threads--;
-    if(p->live_threads > 0)
+    if(p->live_threads > 0) {
+        task_exited_locked(p, t);       // its handles see TERMINATED
         return 0;
+    }
     p->exit_code = exit_status(p, code);
     p->state = PROC_STOPPED;
+    task_exited_locked(p, t);
     proc_exit_notify(p);
     return 1;
+}
+
+int proc_wait_status(int code) {
+    if(code <= EXIT_SIGNALED(1) && code > EXIT_SIGNALED(KSIG_NSIG))
+        return EXIT_SIGNALED(0) - code;         // killed: the signal in bits 0-6
+    return (code & 0xFF) << 8;
 }
 
 // CLONE_CHILD_CLEARTID: *clear_tid = 0 and one futex waiter wakes (pthread_join)
@@ -1301,8 +1346,12 @@ void proc_exit_notify(process_t *p) {
  */
 void remove_proc(int pid) {
     process_t *cur = proc_get(pid);
-    if(cur == NULL)
-        return;
+    if(cur)
+        proc_remove(cur);
+}
+
+void proc_remove(process_t *cur) {
+    int pid = cur->thread_list->pid;
     if(__atomic_exchange_n(&cur->reaped, 1, __ATOMIC_ACQ_REL)) {
         proc_put(cur);      // another thread removes it
         return;
@@ -1327,6 +1376,8 @@ void remove_proc(int pid) {
         sched_yield();
     }
     sched_remove_proc(pid);
+    // Its handle object no longer reaches it
+    kobject_t *hobj = task_proc_detach(cur);
     // Its children (background programs of a shell) now belong to init
     process_t *p = sched_first();
     int orphan_zombie = 0;
@@ -1342,6 +1393,7 @@ void remove_proc(int pid) {
             waitq_wake(&init->child_wq);    // a child that ended already: init reaps it
     }
     sched_unlock_irqrestore(f);
+    kobj_put(hobj);
     // Out of the list: nobody finds it any more. Who still holds it (proc_get)
     // sees a stopped process; the process_t goes with the last proc_put
     release_resources(cur);

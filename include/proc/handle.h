@@ -39,6 +39,9 @@ int handle_take(struct proc *p, int h, kobject_t **obj, uint32_t *rights);
 int handle_install(struct proc *p, kobject_t *obj, uint32_t rights);
 void handle_drop(kobject_t *obj);
 
+// Makes p's table now if it has none (then installs can only fail when full)
+int handle_table_prepare(struct proc *p);
+
 /*
  * Closes every handle of p (may sleep in callbacks). dead: the process ends,
  * no new table can be made (exit); 0: exec (the new program starts empty)

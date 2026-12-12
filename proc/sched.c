@@ -16,6 +16,7 @@
 
 
 #include <proc/sched.h>
+#include <proc/task.h>
 #include <lib/sysinfo.h>
 #include <mm/memory.h>
 #include <hal/hal.h>
@@ -1113,6 +1114,8 @@ void sched_take_main(thread_t *t) {
     t->pid = id;
     pid_hash_add_thread(t);
     pid_hash_add_thread(m);
+    task_thread_renamed(t);
+    task_thread_renamed(m);
     m->main = 0;
     t->main = 1;
     t->stack_limit = m->stack_limit;

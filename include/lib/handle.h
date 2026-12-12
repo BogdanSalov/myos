@@ -4,8 +4,8 @@
 #include <types.h>
 
 /*
- * Handles: capabilities to kernel objects (events, and later timers, channels,
- * memory objects, processes), a system beside the POSIX file descriptors.
+ * Handles: capabilities to kernel objects (events, timers, channels, memory
+ * objects, processes, threads), a system beside the POSIX file descriptors.
  * Shared by the kernel (proc/handle.c, include/proc/kobject.h) and the C
  * library (lib/handle.c).
  *
@@ -30,7 +30,8 @@
 #define H_RIGHT_TRANSFER    (1u << 4)   // send to another process (channel write)
 #define H_RIGHT_WAIT        (1u << 5)   // h_wait_one / h_wait_many
 #define H_RIGHT_SIGNAL      (1u << 6)   // h_signal
-#define H_RIGHTS_ALL        0x7Fu
+#define H_RIGHT_DESTROY     (1u << 7)   // end the object (h_process_kill)
+#define H_RIGHTS_ALL        0xFFu
 #define H_RIGHT_SAME_RIGHTS (1u << 31)  // h_duplicate / h_replace: keep the rights
 
 /*
@@ -43,6 +44,7 @@
 #define H_SIGNAL_PEER_CLOSED    (1u << 2)   // the other end is gone (hangup)
 #define H_SIGNAL_ERROR          (1u << 3)
 #define H_SIGNAL_SIGNALED       (1u << 4)   // event set, timer fired, process ended
+#define H_SIGNAL_TERMINATED     H_SIGNAL_SIGNALED   // process / thread: it has ended
 #define H_SIGNAL_USER0          (1u << 24)
 #define H_SIGNAL_USER(n)        (H_SIGNAL_USER0 << (n))     // n 0-7
 #define H_SIGNAL_USER_ALL       0xFF000000u
@@ -139,6 +141,52 @@ typedef struct h_channel_read_args {
  */
 #define H_VMO_MAX_SIZE      (256ULL << 20)
 
+/*
+ * Processes and threads (proc/task.c). A handle to a process or thread gets
+ * TERMINATED when it ends; the exit status stays readable through the handle
+ * (h_process_info) after the process is gone.
+ *
+ * h_process_spawn starts the program path (argv and envp NULL-terminated;
+ * argv NULL: only the path; envp NULL: the default environment PATH, HOME...)
+ * without fork, and returns a handle to it. The child starts in the caller's
+ * directory and process group, with the caller's descriptors 0, 1, 2 only,
+ * and with exactly the handles listed: they move out of the caller's table
+ * (each needs TRANSFER; on any error none moves) into the child's, where
+ * h_startup_handles gives their values in the same order. flags: 0.
+ *
+ * Its parent is the caller, so waitpid works as for any child (and SIGCHLD
+ * comes). It also ends as a zombie no longer: once it has ended and no handle
+ * to it is left, the kernel reaps it (waitpid then says ECHILD), so a program
+ * that only uses the handle never leaves zombies.
+ *
+ * h_process_kill (DESTROY) ends a process like SIGKILL; 0 also when it has
+ * ended already. h_process_self / h_thread_self: handles to the caller (a
+ * process handle can kill it; for a process not started by h_process_spawn
+ * the handle never reaps it: waitpid as usual).
+ */
+#define H_RIGHTS_PROCESS    (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | \
+                             H_RIGHT_DESTROY)
+#define H_RIGHTS_THREAD     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_SPAWN_MAX_HANDLES 64
+
+#define H_TASK_EXITED       1       // flags: it has ended (TERMINATED)
+
+// h_process_info (READ)
+typedef struct h_process_info {
+    int32_t pid;
+    uint32_t flags;             // H_TASK_EXITED
+    int32_t status;             // once exited: as waitpid gives it (WIFEXITED, WEXITSTATUS, WTERMSIG...)
+    uint32_t reserved;
+} h_process_info_t;
+
+// h_thread_info (READ)
+typedef struct h_thread_info {
+    int32_t tid;
+    int32_t pid;                // its process
+    uint32_t flags;             // H_TASK_EXITED
+    uint32_t reserved;
+} h_thread_info_t;
+
 #ifndef __MYOS_KERNEL__
 /*
  * The calls (lib/handle.c): -1 and errno on error, like the POSIX ones.
@@ -181,6 +229,16 @@ void *h_vmo_map(int h, void *addr, uint64_t len, int prot, int flags, uint64_t o
  */
 int h_from_fd(int fd, uint32_t rights);
 int fd_from_h(int h, int flags);
+// Processes and threads (see above)
+int h_process_self(void);
+int h_thread_self(void);
+int h_process_spawn(const char *path, char *const argv[], char *const envp[],
+                    const int32_t *handles, uint32_t nhandles, uint32_t flags);
+int h_process_kill(int h);
+int h_process_info(int h, h_process_info_t *info);
+int h_thread_info(int h, h_thread_info_t *info);
+// The handles h_process_spawn gave this program: how many (copies at most max)
+int h_startup_handles(int32_t *out, uint32_t max);
 #endif
 
 #endif
