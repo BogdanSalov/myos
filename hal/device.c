@@ -68,6 +68,6 @@ int get_dev_id_by_name(char *name) {
 }
 
 const char *device_type_name(int type) {
-    static const char *names[] = {"floppy", "ide", "ahci", "nvme"};
-    return (type >= 0 && type < 4) ? names[type] : "?";
+    static const char *names[] = {"floppy", "ide", "ahci", "nvme", "usb"};
+    return (type >= 0 && type < 5) ? names[type] : "?";
 }

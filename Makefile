@@ -9,6 +9,8 @@
 #   make test            systest in QEMU + OVMF without a window (make test-smp: with 4 CPUs;
 #                        all the disk images boot only with UEFI)
 #   make test-net        the network stack through an emulated e1000 (tests/net-test.py)
+#   make test-usb        USB flash drives on QEMU's xHCI: read, write, plug in and out, root on USB
+#   make qemu-usb        disk.img as a USB flash drive (xHCI) with OVMF, root=UUID of the drive
 #   make test-tap        against Linux on a tap interface (tests/tap-test.py, needs the tap)
 #   make qemu / qemu-uefi  myos.iso (BIOS / UEFI) with disk.img as the disk of the programs
 #   make qemu-disk       disk.img with OVMF: q35, NVMe (KVM when /dev/kvm is usable)
@@ -95,7 +97,7 @@ $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/us
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: qemu-full all kernel apps iso disk test test-uefi test-smp test-net clean run qemu qemu-uefi qemu-disk qemu-debug qemu-tap qemu-tap-serial test-tap tap-nat usb usb-init FORCE
+.PHONY: qemu-full all kernel apps iso disk test test-uefi test-smp test-net test-usb qemu-usb clean run qemu qemu-uefi qemu-disk qemu-debug qemu-tap qemu-tap-serial test-tap tap-nat usb usb-init FORCE
 
 all: kernel.bin apps myos.iso
 
@@ -167,6 +169,16 @@ test-net: build/test-net.img
 	python3 tests/net-test.py build/test-net.img --device e1000 --fw uefi
 	python3 tests/net-test.py build/test-net.img --device e1000e --smp 4 --fw uefi
 
+# USB: flash drives on QEMU's xHCI (qemu-xhci + usb-storage). tests/usb-test.py: the shell
+# reads and writes a drive, a second one is plugged in and out through the QEMU monitor
+# (with MSI-X, and polled with noapic); tests/usb-root-test.sh: systest with the
+# root filesystem on a USB drive found by root=UUID=
+test-usb: kernel.bin $(APPS) build/test.img config/init.cfg config/net/dns.cfg make-disk.sh
+	python3 tests/usb-test.py --tag msix
+	python3 tests/usb-test.py --tag polled --cmdline noapic
+	python3 tests/usb-test.py --tag smp4 --smp 4
+	sh tests/usb-root-test.sh
+
 # The archive of the programs for GRUB's module2 (fs/initrd.c): /apps, /apps/core and
 # /config, unpacked by the kernel into a tmpfs root (the system runs from memory)
 build/apps.tar: $(APPS) config/init.cfg config/net/dns.cfg
@@ -177,10 +189,11 @@ build/apps.tar: $(APPS) config/init.cfg config/net/dns.cfg
 	cp config/net/dns.cfg $(BUILD)/initrd/config/net/
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/initrd .
 
-# USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar,
-# loaded by GRUB with module2 (there is no USB driver: the kernel can't read the drive).
+# USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar.
 # The drive is remembered in .usb-drive, so make usb needs no device name.
-# USB_RAM=no: without the archive (when the kernel can read the drive)
+# The kernel reads the drive (xHCI + USB mass storage): GRUB passes root=UUID=...;
+# the archive stays on the drive for the menu entry "programs from memory".
+# USB_RAM=yes: every entry boots from the archive (the old way)
 USB_FILES := kernel.bin $(APPS) build/apps.tar grub.cfg config/init.cfg config/net/dns.cfg tools/usb.sh
 
 usb-init: $(USB_FILES)
@@ -219,6 +232,19 @@ qemu-uefi: myos.iso disk.img ovmf_vars.fd
 qemu-disk: disk.img ovmf_vars.fd
 	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -machine q35 $(KVM) -vga std -m 512M \
 		-drive file=disk.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001
+
+# disk.img's files on a USB flash drive (QEMU xHCI + usb-storage, the only disk): GRUB
+# passes root=UUID=<the drive's FAT serial>, as tools/usb.sh does on a real drive
+build/usb.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg grub.cfg make-disk.sh
+	bash make-disk.sh $@ >/dev/null
+	sed "s|^\([[:space:]]*multiboot2 /boot/kernel.bin\)\(.*\)$$|\1 root=UUID=$$(blkid -p -O 1048576 -o value -s UUID $@)\2|" \
+		grub.cfg > $(BUILD)/grub-usb.cfg
+	mcopy -o -i $@@@1M $(BUILD)/grub-usb.cfg ::boot/grub/grub.cfg
+
+qemu-usb: build/usb.img ovmf_vars.fd
+	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -machine q35 $(KVM) -vga std -m 512M \
+		-device qemu-xhci,id=xhci -drive if=none,id=stick,file=build/usb.img,format=raw \
+		-device usb-storage,bus=xhci.0,drive=stick,bootindex=0
 
 # The guest as a host on a Linux tap interface, kernel <-> host both ways
 # (ping, nc -u). The tap must be up with the host's address, made once as root:

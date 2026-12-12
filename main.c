@@ -30,6 +30,7 @@
 #include <drivers/pci.h>
 #include <drivers/ahci.h>
 #include <drivers/nvme.h>
+#include <drivers/usb.h>
 #include <fs/procfs.h>
 #include <fs/devfs.h>
 #include <fs/tmpfs.h>
@@ -234,6 +235,8 @@ int kmain(uint32_t magic, uintptr_t mbi_addr) {
     ahci_init();
     boot_step("nvme_init");
     nvme_init();
+    boot_step("usb_init (xHCI, USB drives)");
+    usb_init();
     // Network card (e1000) and the addresses from the command line
     boot_step("net_init");
     net_init();

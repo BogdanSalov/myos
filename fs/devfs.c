@@ -101,6 +101,16 @@ static spinlock_t devfs_lock = SPINLOCK_INIT("devfs");
 int devfs_register(const char *name, const file_ops_t *ops, uint64_t size, void *priv) {
     uint64_t flags = spin_lock_irqsave(&devfs_lock);
     int r = VFS_ENOSPC;
+    // The same name again (a USB drive plugged in again): the node is updated
+    for(int i = 0; i < n_dev; i++) {
+        if(strcmp(devices[i].name, (char *) name) == 0) {
+            devices[i].ops = ops;
+            devices[i].size = size;
+            devices[i].priv = priv;
+            spin_unlock_irqrestore(&devfs_lock, flags);
+            return VFS_OK;
+        }
+    }
     if(n_dev < MAX_DEVNODES && strlen(name) <= VFS_NAME_MAX) {
         devnode_t *d = &devices[n_dev];
         strcpy(d->name, name);

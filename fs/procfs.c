@@ -50,6 +50,7 @@
 #include <drivers/pci.h>
 #include <drivers/ahci.h>
 #include <drivers/nvme.h>
+#include <drivers/usb.h>
 #include <hal/device.h>
 #include <drivers/acpi.h>
 #include <mm/mmap.h>
@@ -381,6 +382,14 @@ static int gen_disks(text_t *t, int pid) {
         (unsigned long) (total ? bs.hits * 100 / total : 0), (unsigned long) bs.reads, (unsigned long) bs.writes);
     ahci_text(t);
     nvme_text(t);
+    usb_storage_text(t);
+    return VFS_OK;
+}
+
+// USB controllers, ports and devices
+static int gen_usb(text_t *t, int pid) {
+    (void) pid;
+    usb_text(t);
     return VFS_OK;
 }
 
@@ -421,6 +430,7 @@ static const pfile_t root_files[] = {
     {"memmap", gen_memmap},
     {"mounts", gen_mounts},
     {"disks", gen_disks},
+    {"usb", gen_usb},
     {"kmsg", gen_kmsg},
     {"timer", gen_timer},
     {"interrupts", gen_interrupts},
