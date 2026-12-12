@@ -267,7 +267,7 @@ static int e1000_poll(netdev_t *dev, int budget) {
             d->rx_bufs[idx] = repl;
             desc->addr = netbuf_data_phys(repl);
         } else {
-            netdev_count(good ? &dev->stats.rx_dropped : &dev->stats.rx_errors, 1);
+            netdev_stat_add(good ? &dev->stats.rx_dropped : &dev->stats.rx_errors, 1);
             netbuf_reset(ready, NETBUF_HEADROOM);
         }
         desc->status = 0;
