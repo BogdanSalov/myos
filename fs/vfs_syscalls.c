@@ -542,6 +542,30 @@ uint64_t sys_pwritev(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off) {
     return vector_io(fd, iov, cnt, (int64_t) off, 1);
 }
 
+/* 327, 328: preadv2 / pwritev2(fd, iov, iovcnt, off_lo, off_hi, flags): offset
+ * -1 = the file position (readv/writev). The RWF_* flags are hints (HIPRI,
+ * DSYNC, SYNC: writes go through at once anyway); NOWAIT / APPEND: EOPNOTSUPP */
+#define RWF_HIPRI   1
+#define RWF_DSYNC   2
+#define RWF_SYNC    4
+uint64_t sys_preadv2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uint64_t hi, uint64_t flags) {
+    (void) hi;
+    if(flags & ~(uint64_t) (RWF_HIPRI | RWF_DSYNC | RWF_SYNC))
+        return E(EOPNOTSUPP);
+    if((int64_t) off < -1)
+        return E(EINVAL);
+    return vector_io(fd, iov, cnt, (int64_t) off, 0);
+}
+
+uint64_t sys_pwritev2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uint64_t hi, uint64_t flags) {
+    (void) hi;
+    if(flags & ~(uint64_t) (RWF_HIPRI | RWF_DSYNC | RWF_SYNC))
+        return E(EOPNOTSUPP);
+    if((int64_t) off < -1)
+        return E(EINVAL);
+    return vector_io(fd, iov, cnt, (int64_t) off, 1);
+}
+
 // pread64 / pwrite64: one buffer at an offset; the file position stays
 static uint64_t positioned_io(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off, int writing) {
     if((int64_t) off < 0)

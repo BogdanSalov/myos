@@ -1958,6 +1958,8 @@ static const syscall_t syscalls[] = {
     [SYS_WRITEV] = CALL(sys_writev),
     [SYS_PREADV] = CALL(sys_preadv),
     [SYS_PWRITEV] = CALL(sys_pwritev),
+    [SYS_PREADV2] = CALL(sys_preadv2),
+    [SYS_PWRITEV2] = CALL(sys_pwritev2),
     [SYS_SELECT] = CALL(sys_select),
     [SYS_PSELECT6] = CALL(sys_pselect6),
     [SYS_PPOLL] = CALL(sys_ppoll),
@@ -2023,6 +2025,7 @@ static int restartable(uint64_t nr) {
     switch(nr) {
         case SYS_READ: case SYS_WRITE: case SYS_READV: case SYS_WRITEV:
         case SYS_PREAD64: case SYS_PWRITE64: case SYS_PREADV: case SYS_PWRITEV:
+        case SYS_PREADV2: case SYS_PWRITEV2:
         case SYS_IOCTL: case SYS_WAIT4: case SYS_OPEN: case SYS_OPENAT:
         case SYS_ACCEPT: case SYS_RECVFROM: case SYS_RECVMSG: case SYS_SENDTO: case SYS_SENDMSG:
             return 1;

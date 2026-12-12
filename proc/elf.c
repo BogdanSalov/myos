@@ -23,6 +23,8 @@
 #include <drivers/video.h>
 #include <mm/mmap.h>
 #include <lib/errno.h>
+#include <proc/mutex.h>
+#include <mm/kheap.h>
 
 // Biggest alignment of the interpreter's segments honored (2 MB: large pages)
 #define INTERP_MAX_ALIGN        (2 * 1024 * 1024)
@@ -248,31 +250,126 @@ static const char *elf_interp(uint8_t *image) {
     return NULL;
 }
 
+/*
+ * The interpreter's file, read once and kept: every dynamic program starts it
+ * (musl's libc.so, ~750 KB) and reading it again for each exec costs most of the
+ * start (0.6 s on an IDE disk in QEMU). The copy is used while the file's path,
+ * mount, inode, size and FAT date/time stay the same (FAT keeps the time in 2 s
+ * steps: a file of the same size replaced within 2 s is not seen).
+ * One entry; an exec still mapping an old copy holds a reference to it
+ */
+struct elf_interp {
+    char path[VFS_PATH_LEN];
+    vfs_stat_t st;
+    uint8_t *buf;
+    uint64_t size;
+    int refs;                   // the cache's own + one per user, under interp_lock
+};
+
+static mutex_t interp_lock = MUTEX_INIT;
+static elf_interp_t *interp_cache;
+
+static void interp_unref(elf_interp_t *e) {
+    if(e && --e->refs == 0) {
+        free_elf_file(e->buf, e->size);
+        kfree(e);
+    }
+}
+
+void elf_interp_put(elf_interp_t *e) {
+    if(e == NULL)
+        return;
+    mutex_lock(&interp_lock);
+    interp_unref(e);
+    mutex_unlock(&interp_lock);
+}
+
+static int same_file(vfs_stat_t *a, vfs_stat_t *b) {
+    return a->dev == b->dev && a->ino == b->ino && a->size == b->size &&
+           a->date == b->date && a->time == b->time;
+}
+
 /**
- * Reads the interpreter. Its path is absolute ("/system/lib/ld-myos.so"); when
+ * Where the interpreter is: its absolute path ("/system/lib/ld-myos.so"), or when
  * the program runs from another disk than the root ("/mnt/sdb/apps/x") and the
  * root has no such file, the same path on the program's disk (the part before
- * "/apps/", like init's PATH)
+ * "/apps/", like init's PATH). 0 and the path in out, or -ENOENT
  */
-static uint8_t *load_interp(const char *interp, const char *path, uint64_t *size) {
-    if(vfs_type((char *) interp) == FS_FILE)
-        return load_elf_file((char *) interp, size);
+static int find_interp(const char *interp, const char *path, char *out, vfs_stat_t *st) {
+    strcpy(out, (char *) interp);
+    if(vfs_stat(out, st) == 0 && st->type == FS_FILE)
+        return 0;
     const char *apps = NULL;
     for(const char *c = path; c && *c && apps == NULL; c++)
         if(strncmp((char *) c, "/apps/", 6) == 0)
             apps = c;
     if(apps && apps != path) {
-        char alt[VFS_PATH_LEN];
         uint64_t n = apps - path;
-        if(n + strlen(interp) < sizeof(alt)) {
-            memcpy(alt, path, n);
-            strcpy(alt + n, interp);
-            if(vfs_type(alt) == FS_FILE)
-                return load_elf_file(alt, size);
+        if(n + strlen((char *) interp) < VFS_PATH_LEN) {
+            memcpy(out, path, n);
+            strcpy(out + n, (char *) interp);
+            if(vfs_stat(out, st) == 0 && st->type == FS_FILE)
+                return 0;
         }
     }
     printk(KERN_INFO "%s: interpreter %s not found\n", path ? path : "", interp);
-    return NULL;
+    return -ENOENT;
+}
+
+/**
+ * The interpreter of the program image (path: its file name), checked: an
+ * ET_DYN without an interpreter of its own. Call before the new address space
+ * is filled (it reads a file: may sleep). *out = NULL for a static program.
+ * Give it back with elf_interp_put. 0, or -errno (ENOENT, ELIBBAD, ENOMEM)
+ */
+int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out) {
+    *out = NULL;
+    const char *interp = elf_interp(image);
+    if(interp == NULL)
+        return 0;
+    char real[VFS_PATH_LEN];
+    vfs_stat_t st;
+    int err = find_interp(interp, path, real, &st);
+    if(err < 0)
+        return err;
+    mutex_lock(&interp_lock);
+    elf_interp_t *e = interp_cache;
+    if(e && strcmp(e->path, real) == 0 && same_file(&e->st, &st)) {
+        e->refs++;
+        mutex_unlock(&interp_lock);
+        *out = e;
+        return 0;
+    }
+    err = -ENOMEM;
+    e = kmalloc(sizeof(*e));
+    if(e == NULL)
+        goto fail;
+    memset(e, 0, sizeof(*e));
+    e->buf = load_elf_file(real, &e->size);
+    if(e->buf == NULL) {
+        kfree(e);
+        err = -ENOENT;
+        goto fail;
+    }
+    elf_header_t *ieh = (elf_header_t *) e->buf;
+    if(!elf_validate(ieh, e->size) || ieh->type != ELF_TYPE_DYN || elf_interp(e->buf)) {
+        printk(KERN_INFO "%s: bad interpreter %s\n", path ? path : "", real);
+        free_elf_file(e->buf, e->size);
+        kfree(e);
+        err = -ELIBBAD;
+        goto fail;
+    }
+    strcpy(e->path, real);
+    e->st = st;
+    e->refs = 2;            // the cache and the caller
+    interp_unref(interp_cache);
+    interp_cache = e;
+    mutex_unlock(&interp_lock);
+    *out = e;
+    return 0;
+fail:
+    mutex_unlock(&interp_lock);
+    return err;
 }
 
 /**
@@ -281,14 +378,14 @@ static uint8_t *load_interp(const char *interp, const char *path, uint64_t *size
  * inside the image (AT_PHDR), load bias, interpreter base (AT_BASE). ET_EXEC
  * is loaded at its own addresses; an ET_DYN (PIE, static-pie) is moved so that
  * its lowest segment starts at USER_SPACE_START.
- * A dynamically linked program (PT_INTERP) also gets its interpreter, the
- * dynamic linker (ld-myos.so = musl's libc.so), right after its image, and the
- * thread starts there: the linker maps the libraries with mmap, relocates and
- * jumps to AT_ENTRY. image/file_size: the program's file (validated), path: its name.
- * Sets thread->eip. 0, or -errno
+ * A dynamically linked program (PT_INTERP) also gets its interpreter (from
+ * elf_interp_get), the dynamic linker (ld-myos.so = musl's libc.so), right after
+ * its image, and the thread starts there: the linker maps the libraries with
+ * mmap, relocates and jumps to AT_ENTRY. image/file_size: the program's file
+ * (validated). Nothing here sleeps. Sets thread->eip. 0, or -errno
  */
 int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
-                      uint64_t file_size, const char *path) {
+                      uint64_t file_size, elf_interp_t *interp) {
     elf_map_t prog;
     if(!map_segments(pdir, image, file_size, USER_SPACE_START, &prog))
         return -ENOEXEC;
@@ -299,21 +396,12 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
     img->image_base = prog.start;
     img->image_size = prog.end - prog.start;
     thread->eip = prog.entry;
-    
-    const char *interp = elf_interp(image);
     if(interp == NULL)
         return 0;
-    uint64_t isize = 0;
-    uint8_t *iimage = load_interp(interp, path, &isize);
-    if(iimage == NULL)
-        return -ENOENT;
-    int err = -ELIBBAD;
-    elf_header_t *ieh = (elf_header_t *) iimage;
-    if(!elf_validate(ieh, isize) || ieh->type != ELF_TYPE_DYN || elf_interp(iimage)) {
-        printk(KERN_INFO "%s: bad interpreter %s\n", path ? path : "", interp);
-        goto out;
-    }
+
     // After the program, one unmapped page between them, aligned like its segments
+    uint8_t *iimage = interp->buf;
+    elf_header_t *ieh = (elf_header_t *) iimage;
     uint64_t align = PAGE_SIZE;
     program_header_t *ph = (program_header_t *) (iimage + ieh->program_header);
     for(uint32_t i = 0; i < ieh->entry_number_prog_header; i++)
@@ -322,13 +410,10 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
             align = ph[i].align;
     uint64_t base = (prog.end + PAGE_SIZE + align - 1) & ~(align - 1);
     elf_map_t ld;
-    if(!map_segments(pdir, iimage, isize, base, &ld))
-        goto out;
+    if(!map_segments(pdir, iimage, interp->size, base, &ld))
+        return -ELIBBAD;
     img->interp_base = ld.start;
     img->image_size = ld.end - prog.start;
     thread->eip = ld.entry;
-    err = 0;
-out:
-    free_elf_file(iimage, isize);
-    return err;
+    return 0;
 }

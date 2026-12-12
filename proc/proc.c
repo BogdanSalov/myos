@@ -601,6 +601,15 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
         free_proc(proc);
         return PROC_STOPPED;
     }
+    // The dynamic linker is read now: nothing may sleep with preemption off
+    elf_interp_t *interp;
+    int lerr = elf_interp_get(image, name, &interp);
+    if(lerr < 0) {
+        free_elf_file(image, file_size);
+        *err = lerr;
+        free_proc(proc);
+        return PROC_STOPPED;
+    }
     
     // Fill the new address space: switch to it with preemption off (the scheduler
     // would put back the address space of this process)
@@ -608,7 +617,7 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
     page_dir_t *prev = get_page_directory();
     change_page_directory(proc->pdir);
     
-    int lerr = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size, name);
+    lerr = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size, interp);
     int ok = lerr == 0;
     if(ok && !build_stack_heap(thread, &proc->mem, proc->pdir)) {
         printk(KERN_INFO "Failed allocating memory for the stack\n");
@@ -622,6 +631,7 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
     change_page_directory(prev);
     preempt_enable();
     free_elf_file(image, file_size);
+    elf_interp_put(interp);
     
     if(!ok) {
         *err = lerr ? lerr : -ENOMEM;
@@ -813,9 +823,17 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         free_elf_file(image, file_size);
         return -ENOEXEC;
     }
+    // The dynamic linker is read now: nothing may sleep with preemption off
+    elf_interp_t *interp;
+    int ierr = elf_interp_get(image, path, &interp);
+    if(ierr < 0) {
+        free_elf_file(image, file_size);
+        return ierr;
+    }
     page_dir_t *pdir = create_address_space();
     if(pdir == NULL) {
         free_elf_file(image, file_size);
+        elf_interp_put(interp);
         return -ENOMEM;
     }
     
@@ -829,7 +847,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     preempt_disable();
     page_dir_t *old = get_page_directory();
     change_page_directory(pdir);
-    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, path)) < 0)
+    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, interp)) < 0)
         ;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
@@ -839,6 +857,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         change_page_directory(old);
         preempt_enable();
         free_elf_file(image, file_size);
+        elf_interp_put(interp);
         delete_address_space(pdir);
         return err;
     }
@@ -886,6 +905,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     preempt_enable();
     
     free_elf_file(image, file_size);
+    elf_interp_put(interp);
     // The old mappings: shared files get their written pages back, files close
     mmap_release(maps, old);
     // Nothing uses the old address space any more (one thread per program);
@@ -940,9 +960,17 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
         free_elf_file(image, file_size);
         return -ENOEXEC;
     }
+    // The dynamic linker is read now: nothing may sleep with preemption off
+    elf_interp_t *interp;
+    int ierr = elf_interp_get(image, path, &interp);
+    if(ierr < 0) {
+        free_elf_file(image, file_size);
+        return ierr;
+    }
     page_dir_t *pdir = create_address_space();
     if(pdir == NULL) {
         free_elf_file(image, file_size);
+        elf_interp_put(interp);
         return -ENOMEM;
     }
     // The console may sleep in open: before preemption goes off
@@ -956,7 +984,7 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     page_dir_t *old = get_page_directory();
     change_page_directory(pdir);
     int err = 0;
-    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, path)) < 0)
+    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, interp)) < 0)
         ;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
@@ -966,12 +994,14 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
         change_page_directory(old);
         preempt_enable();
         free_elf_file(image, file_size);
+        elf_interp_put(interp);
         delete_address_space(pdir);
         if(console)
             vfs_close(console);
         return err;
     }
     free_elf_file(image, file_size);
+    elf_interp_put(interp);
 
     // Point of no return. The new address space stays active: pid 1 is a
     // program from now on (the scheduler switches to me->pdir)
