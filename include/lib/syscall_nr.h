@@ -160,6 +160,16 @@
 // MyOS only
 #define SYS_MYOS_BASE       1000
 #define SYS_SPAWN           1000    // spawn(path, args, flags, pgid, envp) -> pid
+// Handles (include/lib/handle.h, proc/handle.c): 1001-1009 the table and
+// waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge
+#define SYS_H_CLOSE         1001    // h_close(h)
+#define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
+#define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
+#define SYS_H_WAIT_ONE      1004    // h_wait_one(h, signals, timeout_ns, uint32_t *observed)
+#define SYS_H_WAIT_MANY     1005    // h_wait_many(h_wait_item_t *, count, timeout_ns) -> satisfied
+#define SYS_H_SIGNAL        1006    // h_signal(h, clear, set)
+#define SYS_H_INFO          1007    // h_info(h, h_info_t *)
+#define SYS_EVENT_CREATE    1008    // event_create(flags) -> h
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

@@ -9,6 +9,7 @@
 #include <fs/poll.h>
 #include <proc/waitq.h>
 #include <proc/spinlock.h>
+#include <proc/kobject.h>
 
 static spinlock_t poll_lock = SPINLOCK_INIT("poll");
 static volatile uint64_t poll_seq = 0;
@@ -19,6 +20,8 @@ void poll_notify(void) {
     poll_seq++;
     spin_unlock_irqrestore(&poll_lock, flags);
     waitq_wake(&poll_wq);
+    // h_wait_* on objects whose signals come from files (get_signals)
+    kobj_poll_notify();
 }
 
 uint64_t poll_seq_now(void) {

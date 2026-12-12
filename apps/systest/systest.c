@@ -29,6 +29,8 @@
 #include <sys/utsname.h>
 #include <sys/resource.h>
 #include <sys/select.h>
+#include <pthread.h>
+#include <handle.h>
 
 /*
  * Tests and demos of the system calls
@@ -3823,6 +3825,160 @@ static int run_capture(char **argv, char *buf, int size) {
     return fork_wait(pid);
 }
 
+/* ---- Handles (include/lib/handle.h, proc/handle.c) ---- */
+
+static int h_test_event;            // signalled by h_test_thread
+
+static void *h_test_signaller(void *arg) {
+    (void) arg;
+    msleep(40);
+    h_signal(h_test_event, 0, H_SIGNAL_USER(3));
+    return NULL;
+}
+
+static volatile int h_test_sigs;
+static void h_test_on_usr1(int sig) {
+    (void) sig;
+    h_test_sigs++;
+}
+
+static void *h_test_killer(void *arg) {
+    (void) arg;
+    // Only the main thread can take it (blocked here)
+    sigset_t s;
+    sigemptyset(&s);
+    sigaddset(&s, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &s, NULL);
+    msleep(40);
+    kill(getpid(), SIGUSR1);
+    return NULL;
+}
+
+static void test_handles(char *self) {
+    h_info_t in;
+    uint32_t obs = 0xFFFFFFFF;
+
+    int e = h_event_create(0);
+    check("handles: event_create gives an odd handle above the fd range", e > 2048 && (e & 1));
+    check("handles: event_create(bad flags) EINVAL", h_event_create(1) == -1 && errno == EINVAL);
+    check("handles: h_info of an event",
+          h_info(e, &in) == 0 && in.type == H_TYPE_EVENT && in.rights == H_RIGHTS_EVENT &&
+          in.signals == 0 && in.handles == 1 && in.koid != 0);
+    check("handles: h_info bad pointer EFAULT", h_info(e, (h_info_t *) 0x10) == -1 && errno == EFAULT);
+    check("handles: a handle is no file descriptor", close(e) == -1 && errno == EBADF && h_info(e, &in) == 0);
+    check("handles: h_close of a bad handle EBADF",
+          h_close(12345) == -1 && errno == EBADF && h_close(2) == -1 && errno == EBADF);
+
+    // Waiting on one object
+    check("handles: wait_one, timeout 0, not signalled: ETIMEDOUT",
+          h_wait_one(e, H_SIGNAL_SIGNALED, 0, &obs) == -1 && errno == ETIMEDOUT && obs == 0);
+    unsigned long t0 = ticks();
+    int r = h_wait_one(e, H_SIGNAL_SIGNALED, 50000000LL, &obs);
+    unsigned long dt = ticks() - t0;
+    check("handles: wait_one 50 ms timeout", r == -1 && errno == ETIMEDOUT && dt >= 49 && dt < 1000);
+    check("handles: h_signal SIGNALED", h_signal(e, 0, H_SIGNAL_SIGNALED) == 0);
+    check("handles: wait_one on a signalled event returns at once",
+          h_wait_one(e, H_SIGNAL_SIGNALED, H_TIMEOUT_INFINITE, &obs) == 0 && obs == H_SIGNAL_SIGNALED);
+    check("handles: h_signal of a bit the type doesn't allow EINVAL",
+          h_signal(e, 0, H_SIGNAL_READABLE) == -1 && errno == EINVAL);
+    check("handles: user signal bits",
+          h_signal(e, H_SIGNAL_SIGNALED, H_SIGNAL_USER(0) | H_SIGNAL_USER(7)) == 0 &&
+          h_info(e, &in) == 0 && in.signals == (H_SIGNAL_USER(0) | H_SIGNAL_USER(7)));
+    check("handles: h_signal can't clear bits the type doesn't allow either",
+          h_signal(e, 0xFFFFFFFF, 0) == -1 && errno == EINVAL);
+    check("handles: clear all", h_signal(e, H_SIGNAL_USER_ALL | H_SIGNAL_SIGNALED, 0) == 0 &&
+          h_info(e, &in) == 0 && in.signals == 0);
+
+    // Rights: a duplicate can only have fewer
+    int d = h_duplicate(e, H_RIGHT_WAIT);
+    h_info_t din;
+    check("handles: duplicate with fewer rights, same object",
+          d > 0 && d != e && h_info(d, &din) == 0 && h_info(e, &in) == 0 && din.koid == in.koid &&
+          din.rights == H_RIGHT_WAIT && in.handles == 2);
+    check("handles: no SIGNAL right: h_signal EACCES", h_signal(d, 0, H_SIGNAL_SIGNALED) == -1 && errno == EACCES);
+    check("handles: no DUPLICATE right: EACCES", h_duplicate(d, H_RIGHT_SAME_RIGHTS) == -1 && errno == EACCES);
+    check("handles: more rights than the handle has EINVAL",
+          h_duplicate(e, H_RIGHT_READ) == -1 && errno == EINVAL);
+    check("handles: a duplicate sees the original's signals",
+          h_signal(e, 0, H_SIGNAL_SIGNALED) == 0 && h_wait_one(d, H_SIGNAL_SIGNALED, 0, &obs) == 0);
+    h_signal(e, H_SIGNAL_SIGNALED, 0);
+    int d2 = h_replace(d, H_RIGHT_SAME_RIGHTS);
+    check("handles: h_replace gives a new value, the old one is closed",
+          d2 > 0 && d2 != d && h_info(d, &din) == -1 && errno == EBADF && h_info(d2, &din) == 0 &&
+          din.rights == H_RIGHT_WAIT);
+    check("handles: h_replace can't add rights", h_replace(d2, H_RIGHT_SIGNAL | H_RIGHT_WAIT) == -1 && errno == EINVAL);
+    int d3 = h_replace(d2, 0);
+    check("handles: h_replace to no rights: no WAIT, wait EACCES",
+          d3 > 0 && h_wait_one(d3, H_SIGNAL_SIGNALED, 0, &obs) == -1 && errno == EACCES);
+    check("handles: h_close, then the value is stale",
+          h_close(d3) == 0 && h_close(d3) == -1 && errno == EBADF && h_info(e, &in) == 0 && in.handles == 1);
+
+    // Waiting on several: another thread signals the second one
+    int e2 = h_event_create(0);
+    h_test_event = e2;
+    h_wait_item_t items[2] = {
+        {e, H_SIGNAL_SIGNALED, 0xFFFF, 0},
+        {e2, H_SIGNAL_USER(3), 0xFFFF, 0},
+    };
+    pthread_t th;
+    t0 = ticks();
+    pthread_create(&th, NULL, h_test_signaller, NULL);
+    r = h_wait_many(items, 2, 5000000000LL);
+    dt = ticks() - t0;
+    pthread_join(th, NULL);
+    check("handles: wait_many woken by another thread's h_signal",
+          r == 1 && items[0].pending == 0 && items[1].pending == H_SIGNAL_USER(3) && dt >= 30 && dt < 4000);
+    h_wait_item_t bad[2] = {{e, H_SIGNAL_SIGNALED, 0, 0}, {e2 + 2048, 1, 0, 0}};
+    check("handles: wait_many with a bad handle EBADF", h_wait_many(bad, 2, 0) == -1 && errno == EBADF);
+    check("handles: wait_many with 0 or too many items EINVAL",
+          h_wait_many(items, 0, 0) == -1 && errno == EINVAL &&
+          h_wait_many(items, H_WAIT_MANY_MAX + 1, 0) == -1 && errno == EINVAL);
+    check("handles: wait_many bad pointer EFAULT", h_wait_many((h_wait_item_t *) 0x10, 1, 0) == -1 && errno == EFAULT);
+    items[0].waitfor = H_SIGNAL_SIGNALED;
+    h_signal(e, 0, H_SIGNAL_SIGNALED);
+    check("handles: wait_many counts every satisfied item", h_wait_many(items, 2, 0) == 2);
+    h_signal(e, H_SIGNAL_SIGNALED, 0);
+
+    // A signal handler ends a wait (EINTR)
+    signal(SIGUSR1, h_test_on_usr1);
+    h_test_sigs = 0;
+    pthread_create(&th, NULL, h_test_killer, NULL);
+    r = h_wait_one(e, H_SIGNAL_SIGNALED, H_TIMEOUT_INFINITE, &obs);
+    int err = errno;
+    pthread_join(th, NULL);
+    signal(SIGUSR1, SIG_DFL);
+    check("handles: a signal handler ends the wait with EINTR", r == -1 && err == EINTR && h_test_sigs == 1);
+
+    // fork: the child has none; exec: the new program has none
+    int pid = fork();
+    if(pid == 0)
+        exit(h_info(e, &in) == -1 && errno == EBADF ? 0 : 1);
+    check("handles: not inherited by fork", fork_wait(pid) == 0 && h_info(e, &in) == 0);
+    char num[16];
+    snprintf(num, sizeof(num), "%d", e);
+    char *a[] = {self, "hexec", num, NULL};
+    check("handles: closed by exec", exec_child(self, a, environ) == 0);
+
+    // The table is full at HANDLE_MAX (1024)
+    static int many[1100];
+    int n = 0;
+    while(n < 1100 && (many[n] = h_duplicate(e, H_RIGHT_SAME_RIGHTS)) > 0)
+        n++;
+    err = errno;
+    check("handles: the table holds 1024, then EMFILE", n == 1024 - 2 && err == EMFILE);
+    for(int i = 0; i < n; i++)
+        h_close(many[i]);
+    check("handles: all duplicates closed", h_info(e, &in) == 0 && in.handles == 1);
+
+    // A closed entry's value doesn't come back
+    int old = e2;
+    h_close(e2);
+    int e3 = h_event_create(0);
+    check("handles: a new handle never has a closed one's value", e3 > 0 && e3 != old && h_info(old, &in) == -1);
+    h_close(e3);
+    h_close(e);
+}
+
 static void test_init(char *self) {
     static char buf[4096];
     char path[64];
@@ -4168,6 +4324,10 @@ int main(int argc, char **argv, char **envp) {
         while(1)
             msleep(1000);
     }
+    if(argc > 2 && strcmp(argv[1], "hexec") == 0) {
+        h_info_t in;
+        return (h_info(atoi(argv[2]), &in) == -1 && errno == EBADF) ? 0 : 1;
+    }
     if(argc > 1 && strcmp(argv[1], "exectls") == 0)
         return exec_tls_ok() ? 0 : 1;
     if(argc > 1 && strcmp(argv[1], "overflow") == 0)
@@ -4242,6 +4402,7 @@ int main(int argc, char **argv, char **envp) {
     test_keys_screen();
     test_seat();
     test_compositor();
+    test_handles(argv[0]);
     test_init(argv[0]);
 
     printf("%d tests failed\n", failed);

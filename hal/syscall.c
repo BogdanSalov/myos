@@ -54,6 +54,7 @@
 #include <fs/tty.h>
 #include <drivers/cpu.h>
 #include <proc/futex.h>
+#include <proc/handle.h>
 #include <proc/fd.h>
 #include <proc/signal.h>
 #include <fs/vfs_syscalls.h>
@@ -2006,6 +2007,15 @@ static const syscall_t syscalls[] = {
 // MyOS's own calls, from SYS_MYOS_BASE
 static const syscall_t myos_syscalls[] = {
     [SYS_SPAWN - SYS_MYOS_BASE] = CALL(sys_spawn),
+    // Handles (proc/handle.c)
+    [SYS_H_CLOSE - SYS_MYOS_BASE] = CALL(sys_h_close),
+    [SYS_H_DUPLICATE - SYS_MYOS_BASE] = CALL(sys_h_duplicate),
+    [SYS_H_REPLACE - SYS_MYOS_BASE] = CALL(sys_h_replace),
+    [SYS_H_WAIT_ONE - SYS_MYOS_BASE] = CALL(sys_h_wait_one),
+    [SYS_H_WAIT_MANY - SYS_MYOS_BASE] = CALL(sys_h_wait_many),
+    [SYS_H_SIGNAL - SYS_MYOS_BASE] = CALL(sys_h_signal),
+    [SYS_H_INFO - SYS_MYOS_BASE] = CALL(sys_h_info),
+    [SYS_EVENT_CREATE - SYS_MYOS_BASE] = CALL(sys_event_create),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))

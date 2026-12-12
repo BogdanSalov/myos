@@ -106,6 +106,11 @@ typedef struct proc {
     struct vm_area *mmaps;          // sorted by address
     mutex_t mm_lock;                // one mmap/munmap/mprotect/msync at a time (threads)
     volatile int mmap_busy;         // a zombie's mappings are being released
+    // Handles (proc/handle.c): the table is made on first use; fork doesn't
+    // copy it, exec and exit close it
+    struct handle_table *handles;
+    spinlock_t h_lock;              // handles (a leaf lock)
+    int h_dead;                     // ending: no new table
 } process_t;
 
 // Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
