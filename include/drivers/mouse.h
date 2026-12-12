@@ -44,6 +44,18 @@ mouse_info_t *get_mouse_info();
 void mouse_handler();
 void mouse_check_bounds();
 void mouse_init();
-int mouse_has_wheel();      // IntelliMouse found: 4 byte packets with the wheel
+int mouse_has_wheel();      // IntelliMouse found (4 byte packets) or a USB mouse with a wheel
+
+// Buttons of mouse_report: bit 0 left, 1 right, 2 middle, 3 side, 4 extra
+#define MOUSE_BUTTONS   5
+// A pointing device's report (PS/2, USB HID): motion (y grows downwards), wheel
+// (> 0: away from the user), horizontal wheel (> 0: right), the buttons held
+// now. *held: this device's buttons of its last report (starts at 0)
+void mouse_report(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_t buttons);
+// The same with an absolute position: x in 0..xmax, y in 0..ymax = the screen
+void mouse_report_abs(uint32_t *held, uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, int wheel, int hwheel,
+                      uint32_t buttons);
+// A mouse with a wheel was plugged in (1) or out (-1)
+void mouse_wheel_count(int delta);
 
 #endif

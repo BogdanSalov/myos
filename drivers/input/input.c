@@ -53,7 +53,7 @@ typedef struct {
 
 static input_dev_t devs[INPUT_DEVS] = {
     { "PS/2 keyboard", INPUT_TYPE_KEYBOARD, NULL, NULL, WAITQ_INIT },
-    { "PS/2 mouse", INPUT_TYPE_MOUSE, NULL, NULL, WAITQ_INIT },
+    { "mouse", INPUT_TYPE_MOUSE, NULL, NULL, WAITQ_INIT },
 };
 
 static spinlock_t input_lock = SPINLOCK_INIT("input");

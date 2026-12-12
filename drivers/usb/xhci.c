@@ -10,7 +10,9 @@
  *    (under the controller's spinlock) and records the completions of all
  *  - only the root hub's ports (no hubs): a device is reset, gets a slot
  *    (Enable Slot, Address Device) and goes to the USB core (usb.c). Control
- *    and bulk transfers, one TD per endpoint at a time
+ *    and bulk transfers, one TD per endpoint at a time; interrupt IN transfers
+ *    complete later (usb_urb_t): the "usb-io" kernel thread drains the Event
+ *    Ring and calls their complete()
  *  - stalls, transaction errors and timeouts: the endpoint is reset (Reset
  *    Endpoint or Stop Endpoint) and its ring moved past the failed TD
  *  - devices plugged in at boot are found in xhci_init (before the root
@@ -45,7 +47,8 @@
 #define MAX_CTRL    4
 #define MAX_SLOTS   32
 #define MAX_PORTS   64
-#define MAX_WAITS   32
+#define MAX_WAITS   64
+#define MAX_ASYNC   16      // queued URBs per controller
 
 #define CMD_TIMEOUT_MS      5000
 #define CTRL_TIMEOUT_MS     5000
@@ -72,11 +75,13 @@ typedef struct {
     uint32_t bytes;     // transferred
     int short_seen;
     int event_slot;     // Enable Slot: the slot id
+    usb_urb_t *urb;     // an URB (no one waits: the "usb-io" thread completes it)
+    struct slot *s;     // its slot
 } wait_t;
 
 struct xhci;
 
-typedef struct {
+typedef struct slot {
     struct xhci *xc;
     int id;
     int port;
@@ -108,6 +113,7 @@ typedef struct xhci {
     slot_t *slots[MAX_SLOTS + 1];
     slot_t *port_slot[MAX_PORTS + 1];
     wait_t *waits[MAX_WAITS];
+    wait_t async[MAX_ASYNC];    // URBs (urb NULL: free)
     spinlock_t lock;        // Event Ring, waits[], ring enqueue + doorbell
     mutex_t cmd_mutex;      // one command at a time
     waitq_t wq;             // woken by the interrupt
@@ -124,6 +130,11 @@ static int nctrls = 0;
 
 // The "usb" thread sleeps here
 static waitq_t hotplug_wq = WAITQ_INIT;
+// The "usb-io" thread: woken by the interrupt and by a completed URB
+static waitq_t io_wq = WAITQ_INIT;
+// Held by "usb-io" while it completes URBs: port_detach takes it to know no
+// complete() of the device runs any more
+static mutex_t io_mutex = MUTEX_INIT;
 
 static const usb_hcd_ops_t xhci_ops;
 
@@ -304,6 +315,8 @@ static void transfer_event(xhci_t *xc, uint64_t ptr, uint32_t status, uint32_t c
             w->cc = cc;
         }
         w->done = 1;
+        if(w->urb)
+            waitq_wake(&io_wq);
         return;
     }
 }
@@ -382,6 +395,7 @@ static void xhci_irq(struct regs *r) {
         waitq_wake(&xc->wq);
         spin_unlock_irqrestore(&xc->lock, f);
         waitq_wake(&hotplug_wq);
+        waitq_wake(&io_wq);
     }
 }
 
@@ -611,6 +625,25 @@ static int xhci_bulk(usb_device_t *d, usb_endpoint_t *ep, uint64_t phys, uint32_
 }
 
 /**
+ * The Interval field of an interrupt endpoint: 2^Interval * 125 us. High and
+ * SuperSpeed bInterval is already that exponent + 1; full and low speed give
+ * milliseconds (the largest power of two not above it, like Linux)
+ */
+static uint32_t ep_interval(int speed, usb_endpoint_t *ep) {
+    int iv = ep->interval;
+    if(speed >= USB_SPEED_HIGH || speed == 0) {
+        iv = iv < 1 ? 1 : iv > 16 ? 16 : iv;
+        return iv - 1;
+    }
+    if(iv < 1)
+        iv = 1;
+    int e = 3;      // 1 ms
+    while(e < 10 && (1 << (e + 1)) <= iv * 8)
+        e++;
+    return e;
+}
+
+/**
  * Endpoint context i of the Input Context for ep with its new ring
  */
 static void fill_ep(slot_t *s, usb_endpoint_t *ep, ring_t *r) {
@@ -618,12 +651,20 @@ static void fill_ep(slot_t *s, usb_endpoint_t *ep, ring_t *r) {
     uint32_t *c = ctx(s->xc, s->in, dci + 1);
     memset(c, 0, s->xc->ctx_size);
     int in = (ep->addr & 0x80) != 0;
-    uint32_t type = in ? EP_BULK_IN : EP_BULK_OUT;
-    c[0] = 0;
+    uint32_t type, interval = 0;
+    if(ep->type == USB_EP_INTERRUPT) {
+        type = in ? EP_INT_IN : EP_INT_OUT;
+        interval = ep_interval(s->udev.speed, ep);
+    } else {
+        type = in ? EP_BULK_IN : EP_BULK_OUT;
+    }
+    c[0] = interval << 16;
     c[1] = (3 << 1) | (type << 3) | ((uint32_t) ep->max_burst << 8) | ((uint32_t) ep->max_packet << 16);
     c[2] = (uint32_t) r->phys | 1;
     c[3] = (uint32_t) (r->phys >> 32);
     c[4] = ep->max_packet;      // Average TRB Length (a hint)
+    if(ep->type == USB_EP_INTERRUPT)
+        c[4] |= ((uint32_t) ep->max_packet * (ep->max_burst + 1u)) << 16;     // Max ESIT Payload
 }
 
 // The slot context of the input = the current one, with Context Entries = last
@@ -638,7 +679,7 @@ static void copy_slot_ctx(slot_t *s, int last) {
 }
 
 /**
- * Configure Endpoint for the bulk endpoints (interrupt and isochronous ones
+ * Configure Endpoint for the bulk and interrupt endpoints (isochronous ones
  * aren't supported yet)
  */
 static int xhci_add_endpoints(usb_device_t *d, usb_endpoint_t **eps, int n) {
@@ -651,7 +692,7 @@ static int xhci_add_endpoints(usb_device_t *d, usb_endpoint_t **eps, int n) {
     int last = 1;
     for(int i = 0; i < n; i++) {
         usb_endpoint_t *ep = eps[i];
-        if(ep->type != USB_EP_BULK)
+        if(ep->type != USB_EP_BULK && ep->type != USB_EP_INTERRUPT)
             continue;
         int dci = ep_dci(ep);
         if(dci < 2 || dci > 31)
@@ -705,11 +746,56 @@ static int xhci_reset_endpoint(usb_device_t *d, usb_endpoint_t *ep) {
     return cc == CC_SUCCESS ? 0 : -EIO;
 }
 
+/**
+ * Queues an URB: one Normal TRB; its event completes it in the "usb-io" thread
+ */
+static int xhci_submit(usb_device_t *d, usb_urb_t *u) {
+    slot_t *s = (slot_t *) d->hc;
+    xhci_t *xc = s->xc;
+    int dci = ep_dci(u->ep);
+    ring_t *r = s->rings[dci];
+    if(r == NULL || u->len == 0 || u->len > 0x10000 - (u->phys & 0xFFFF))
+        return -EINVAL;
+    int in = (u->ep->addr & 0x80) != 0;
+    uint64_t f = spin_lock_irqsave(&xc->lock);
+    // Checked under the lock: port_detach sets gone, then takes it to drop the URBs
+    if(d->gone || xc->dead) {
+        spin_unlock_irqrestore(&xc->lock, f);
+        return -ENODEV;
+    }
+    wait_t *w = NULL;
+    for(int i = 0; i < MAX_ASYNC && w == NULL; i++)
+        if(xc->async[i].urb == NULL)
+            w = &xc->async[i];
+    int room = 0;
+    for(int i = 0; i < MAX_WAITS; i++)
+        if(xc->waits[i] == NULL)
+            room = 1;
+    if(w == NULL || !room) {
+        spin_unlock_irqrestore(&xc->lock, f);
+        return -EBUSY;
+    }
+    memset(w, 0, sizeof(*w));
+    w->urb = u;
+    w->s = s;
+    w->slot = s->id;
+    w->dci = dci;
+    w->n = 1;
+    w->len[0] = u->len;
+    w->trb[0] = ring_push(r, u->phys, u->len, TRB_TYPE(TRB_NORMAL) | TRB_IOC | (in ? TRB_ISP : 0));
+    wait_add(xc, w);
+    wr32(xc->db, s->id * 4, dci);
+    spin_unlock_irqrestore(&xc->lock, f);
+    waitq_wake(&io_wq);     // a polled controller: "usb-io" polls faster now
+    return 0;
+}
+
 static const usb_hcd_ops_t xhci_ops = {
     .control = xhci_control,
     .bulk = xhci_bulk,
     .add_endpoints = xhci_add_endpoints,
     .reset_endpoint = xhci_reset_endpoint,
+    .submit = xhci_submit,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -923,8 +1009,15 @@ static void port_detach(xhci_t *xc, int port) {
     if(s == NULL)
         return;
     s->udev.gone = 1;
-    // Its waiters end now
+    // Its URBs are dropped (no complete() for them), its waiters end now
     uint64_t f = spin_lock_irqsave(&xc->lock);
+    for(int k = 0; k < MAX_ASYNC; k++) {
+        wait_t *w = &xc->async[k];
+        if(w->urb && w->s == s) {
+            wait_remove(xc, w);
+            w->urb = NULL;
+        }
+    }
     for(int i = 0; i < MAX_WAITS; i++) {
         wait_t *w = xc->waits[i];
         if(w && w->slot == s->id && !w->done) {
@@ -934,9 +1027,12 @@ static void port_detach(xhci_t *xc, int port) {
     }
     waitq_wake(&xc->wq);
     spin_unlock_irqrestore(&xc->lock, f);
-    int taken = s->udev.driver != NULL;
+    // A complete() of the device that "usb-io" runs right now ends first
+    mutex_lock(&io_mutex);
+    mutex_unlock(&io_mutex);
+    int keep = s->udev.driver != NULL && s->udev.driver->keeps_device;
     usb_disconnect(&s->udev);
-    slot_destroy(xc, s, taken);
+    slot_destroy(xc, s, keep);
 }
 
 /**
@@ -1227,6 +1323,73 @@ void xhci_hotplug_main() {
         }
         uint64_t f = irq_save();
         waitq_sleep_seq(&hotplug_wq, seq, (polled ? 100 : 2000) * NSEC_PER_MSEC);
+        irq_restore(f);
+    }
+}
+
+/**
+ * The "usb-io" kernel thread: completes the URBs. It drains every controller
+ * (a polled one every 8 ms while it has URBs queued), then calls complete() of
+ * the finished ones outside the controller's lock, with io_mutex held; after
+ * an error the endpoint is recovered first
+ */
+void xhci_io_main() {
+    typedef struct {
+        usb_urb_t *u;
+        slot_t *s;
+        int dci, cc;
+        uint32_t bytes;
+    } finished_t;
+    static finished_t done[MAX_ASYNC];
+    while(1) {
+        uint32_t seq = waitq_seq(&io_wq);
+        int poll_fast = 0;
+        mutex_lock(&io_mutex);
+        for(int i = 0; i < nctrls; i++) {
+            xhci_t *xc = &ctrls[i];
+            int n = 0;
+            uint64_t f = spin_lock_irqsave(&xc->lock);
+            if(!xc->dead)
+                drain(xc);
+            for(int k = 0; k < MAX_ASYNC; k++) {
+                wait_t *w = &xc->async[k];
+                if(w->urb == NULL)
+                    continue;
+                if(!w->done && xc->dead) {
+                    w->cc = CC_DEAD;
+                    w->done = 1;
+                }
+                if(!w->done) {
+                    if(!xc->vector)
+                        poll_fast = 1;
+                    continue;
+                }
+                done[n].u = w->urb;
+                done[n].s = w->s;
+                done[n].dci = w->dci;
+                done[n].cc = w->cc;
+                done[n].bytes = w->bytes;
+                n++;
+                wait_remove(xc, w);
+                w->urb = NULL;
+            }
+            spin_unlock_irqrestore(&xc->lock, f);
+            for(int k = 0; k < n; k++) {
+                finished_t *e = &done[k];
+                int status = (int) e->bytes;
+                if(e->cc != CC_SUCCESS) {
+                    if(e->cc != CC_STALL && e->cc != CC_DEAD)
+                        printk(KERN_DEBUG "xHCI: %s endpoint %d: error (code %d)\n", e->s->udev.name, e->dci, e->cc);
+                    if(e->cc != CC_DEAD)
+                        ep_recover(e->s, e->dci);
+                    status = cc_errno(e->cc);
+                }
+                e->u->complete(e->u, status);
+            }
+        }
+        mutex_unlock(&io_mutex);
+        uint64_t f = irq_save();
+        waitq_sleep_seq(&io_wq, seq, (poll_fast ? 8 : 1000) * NSEC_PER_MSEC);
         irq_restore(f);
     }
 }

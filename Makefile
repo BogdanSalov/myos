@@ -9,7 +9,7 @@
 #   make test            systest in QEMU + OVMF without a window (make test-smp: with 4 CPUs;
 #                        all the disk images boot only with UEFI)
 #   make test-net        the network stack through an emulated e1000 (tests/net-test.py)
-#   make test-usb        USB flash drives on QEMU's xHCI: read, write, plug in and out, root on USB
+#   make test-usb        USB on QEMU's xHCI: flash drives (read, write, plug in and out, root on USB), mice
 #   make test-tap        against Linux on a tap interface (tests/tap-test.py, needs the tap)
 #   make qemu-full       run MyOS: UEFI, q35, NVMe, KVM (-cpu host), 4 cores x 2 threads,
 #                        network on the Linux tap interface (TAP, NET_IP, NET_GW, NET_DEV;
@@ -256,12 +256,17 @@ test-net: build/test-net.img
 # USB: flash drives on QEMU's xHCI (qemu-xhci + usb-storage). tests/usb-test.py: the shell
 # reads and writes a drive, a second one is plugged in and out through the QEMU monitor
 # (with MSI-X, and polled with noapic); tests/usb-root-test.sh: systest with the
-# root filesystem on a USB drive found by root=UUID=
+# root filesystem on a USB drive found by root=UUID=; tests/usb-hid-test.py: usb-mouse and
+# usb-tablet moved through QMP while evtest reads /dev/input/mouse, mouse unplugged and
+# plugged in again (high speed with MSI-X; full speed, polled, boot protocol; 4 CPUs)
 test-usb: kernel.bin $(APPS) build/test.img config/init.cfg config/net/dns.cfg make-disk.sh
 	python3 tests/usb-test.py --tag msix
 	python3 tests/usb-test.py --tag polled --cmdline noapic
 	python3 tests/usb-test.py --tag smp4 --smp 4
 	sh tests/usb-root-test.sh
+	python3 tests/usb-hid-test.py --tag msix
+	python3 tests/usb-hid-test.py --tag polled --cmdline "noapic usbhid=boot" --usb1
+	python3 tests/usb-hid-test.py --tag smp4 --smp 4
 
 # The archive of the programs for GRUB's module2 (fs/initrd.c): /apps, /apps/core and
 # /config, unpacked by the kernel into a tmpfs root (the system runs from memory)
