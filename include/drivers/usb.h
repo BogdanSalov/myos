@@ -54,6 +54,7 @@
 #define USB_EP_INTERRUPT    3
 
 // Classes
+#define USB_CLASS_HID           0x03
 #define USB_CLASS_MASS_STORAGE  0x08
 #define USB_CLASS_HUB           0x09
 
@@ -107,6 +108,24 @@ typedef struct usb_device {
 } usb_device_t;
 
 /*
+ * A transfer that completes later (interrupt IN endpoints: HID reports). The
+ * host controller driver queues it and returns at once; when the device sends
+ * data (which may be never), complete() runs in the "usb-io" kernel thread
+ * with status = the bytes received or a negative errno (-ENODEV: the device is
+ * gone). complete() may submit the URB again. Once the device is disconnected
+ * no complete() runs any more, and none is running when the class driver's
+ * disconnect is called
+ */
+typedef struct usb_urb {
+    struct usb_device *dev;
+    usb_endpoint_t *ep;
+    uint64_t phys;          // the buffer: physically contiguous, len bytes (< 64 KB, one TRB)
+    uint32_t len;
+    void (*complete)(struct usb_urb *u, int status);
+    void *ctx;              // for the class driver
+} usb_urb_t;
+
+/*
  * What a host controller driver gives the USB core. Results: >= 0 bytes
  * transferred, or a negative errno: -EPIPE (stall), -EIO, -ETIMEDOUT, -ENODEV (gone)
  */
@@ -120,6 +139,8 @@ typedef struct usb_hcd_ops {
     // Host side of an endpoint back to a clean state: ring emptied, sequence 0
     // (after a stall, or with CLEAR_FEATURE(ENDPOINT_HALT) on the device)
     int (*reset_endpoint)(usb_device_t *d, usb_endpoint_t *ep);
+    // Queues an interrupt IN transfer (usb_urb_t); 0 or a negative errno
+    int (*submit)(usb_device_t *d, usb_urb_t *u);
 } usb_hcd_ops_t;
 
 typedef struct usb_hcd {
@@ -136,6 +157,9 @@ typedef struct usb_class_driver {
     int (*probe)(usb_device_t *d, const uint8_t *iface, int len);
     // The device was disconnected (I/O fails from now on)
     void (*disconnect)(usb_device_t *d);
+    // 1: the driver keeps pointers to the usb_device_t after disconnect (its
+    // memory is never freed); 0: the host controller driver frees it
+    int keeps_device;
     struct usb_class_driver *next;
 } usb_class_driver_t;
 
@@ -154,6 +178,8 @@ int usb_control(usb_device_t *d, uint8_t type, uint8_t req, uint16_t value, uint
                 void *data, uint16_t len);
 int usb_get_descriptor(usb_device_t *d, uint8_t type, uint8_t index, void *buf, uint16_t len);
 int usb_clear_halt(usb_device_t *d, usb_endpoint_t *ep);
+// Queues u (u->dev, u->ep, the buffer and complete filled in)
+int usb_submit(usb_urb_t *u);
 // Finds the next endpoint descriptor in an interface (with its SuperSpeed companion)
 int usb_parse_endpoint(const uint8_t *iface, int len, int *pos, usb_endpoint_t *ep);
 // The configured endpoint with this address (NULL: none)
@@ -174,10 +200,12 @@ void usb_text(textbuf_t *t);
 // Class drivers
 void usb_storage_init();
 void usb_storage_text(textbuf_t *t);    // for /proc/disks
+void usb_hid_init();
 // The host controller driver
 void xhci_init();
 void xhci_text(textbuf_t *t);
 void xhci_hotplug_main();
+void xhci_io_main();
 int xhci_count();
 
 #endif
