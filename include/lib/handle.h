@@ -81,6 +81,61 @@ typedef struct h_info {
 
 #define H_TIMEOUT_INFINITE  (-1LL)
 
+// Default rights of a new timer, channel end, memory object
+#define H_RIGHTS_TIMER      (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | \
+                             H_RIGHT_WAIT | H_RIGHT_SIGNAL)
+#define H_RIGHTS_CHANNEL    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
+#define H_RIGHTS_VMO        (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | \
+                             H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
+
+/*
+ * Timer (proc/ktimer.c): SIGNALED when it fires. Times are CLOCK_MONOTONIC
+ * nanoseconds. h_timer_set arms it (again): at deadline (absolute, or from
+ * now with H_TIMER_RELATIVE), then every period_ns if period_ns > 0.
+ * h_timer_ack (READ) returns how many times it fired since the last ack (0:
+ * not yet) and clears SIGNALED, like read() of a Linux timerfd. h_timer_cancel
+ * disarms it and clears SIGNALED. set and cancel need WRITE
+ */
+#define H_TIMER_RELATIVE    1
+#define H_TIMER_MIN_PERIOD  100000LL    // 100 us: shorter periods are refused (EINVAL)
+
+/*
+ * Channel (proc/channel.c): two ends; a message (bytes and handles) written
+ * to one end is read, whole, from the other, in order. The handles move: they
+ * leave the writer's table (each needs TRANSFER) and get new values in the
+ * reader's. Neither end can be sent through its own channel (EINVAL). A
+ * failed write leaves every handle with the writer.
+ * Signals: READABLE (a message waits), WRITABLE (the peer's queue has room),
+ * PEER_CLOSED (the other end's last handle was closed; messages already
+ * queued can still be read). Errors: EAGAIN (read: no message; write: the
+ * peer has H_CHANNEL_MAX_QUEUE messages), EPIPE (the peer is closed; read:
+ * and nothing is left), EMSGSIZE (read: a buffer is too small, the message
+ * stays and its sizes are returned), EMFILE (read: no room for its handles).
+ */
+#define H_CHANNEL_MAX_BYTES     65536
+#define H_CHANNEL_MAX_HANDLES   64
+#define H_CHANNEL_MAX_QUEUE     256
+
+// h_channel_read arguments (the kernel call takes a pointer to this)
+typedef struct h_channel_read_args {
+    void *bytes;
+    int32_t *handles;
+    uint32_t nbytes, nhandles;          // buffer sizes
+    uint32_t actual_bytes;              // out: the message's sizes (also with EMSGSIZE)
+    uint32_t actual_handles;
+} h_channel_read_args_t;
+
+/*
+ * Memory object, VMO (proc/vmo.c): zeroed memory of a fixed size (pages are
+ * allocated when first used), read and written with h_vmo_read/h_vmo_write
+ * (READ/WRITE) and mapped shared with h_vmo_map (MAP, and READ for PROT_READ,
+ * WRITE for PROT_WRITE; a mapping made without WRITE can't be mprotect'ed to
+ * writable). Every mapping, in any process, sees the same pages; a mapping
+ * keeps them after the handles are closed; munmap removes one. fork shares
+ * the mappings, not the handles.
+ */
+#define H_VMO_MAX_SIZE      (256ULL << 20)
+
 #ifndef __MYOS_KERNEL__
 /*
  * The calls (lib/handle.c): -1 and errno on error, like the POSIX ones.
@@ -95,6 +150,21 @@ int h_wait_many(h_wait_item_t *items, int count, int64_t timeout_ns);   // satis
 int h_signal(int h, uint32_t clear, uint32_t set);
 int h_info(int h, h_info_t *info);
 int h_event_create(uint32_t flags);         // flags 0
+int h_timer_create(uint32_t flags);         // flags 0
+int h_timer_set(int h, int64_t deadline_ns, int64_t period_ns, uint32_t flags);
+int h_timer_cancel(int h);
+int64_t h_timer_ack(int h);                 // times it fired since the last ack
+int h_channel_create(uint32_t flags, int out[2]);   // flags 0
+int h_channel_write(int h, const void *bytes, uint32_t nbytes, const int32_t *handles, uint32_t nhandles);
+int h_channel_read(int h, void *bytes, uint32_t nbytes, int32_t *handles, uint32_t nhandles,
+                   uint32_t *actual_bytes, uint32_t *actual_handles);
+int h_vmo_create(uint64_t size, uint32_t flags);    // flags 0
+int64_t h_vmo_read(int h, void *buf, uint64_t off, uint64_t len);   // bytes read (short at the end)
+int64_t h_vmo_write(int h, const void *buf, uint64_t off, uint64_t len);
+int h_vmo_get_size(int h, uint64_t *size);
+// MAP_FAILED and errno on error. flags: 0 or MAP_FIXED; off page aligned,
+// off + len inside the object (its size rounded up to a page)
+void *h_vmo_map(int h, void *addr, uint64_t len, int prot, int flags, uint64_t off);
 #endif
 
 #endif
