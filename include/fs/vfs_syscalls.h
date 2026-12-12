@@ -30,5 +30,19 @@ uint64_t sys_renameat(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64
 uint64_t sys_faccessat(uint64_t dirfd, uint64_t path, uint64_t mode, uint64_t flags);   // 269
 uint64_t sys_renameat2(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64_t newpath,
                        uint64_t flags);                                             // 316
+uint64_t sys_pread64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off);          // 17
+uint64_t sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off);         // 18
+uint64_t sys_readv(uint64_t fd, uint64_t iov, uint64_t cnt);                        // 19
+uint64_t sys_writev(uint64_t fd, uint64_t iov, uint64_t cnt);                       // 20
+uint64_t sys_preadv(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off);         // 295
+uint64_t sys_pwritev(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off);        // 296
+uint64_t sys_readlink(uint64_t path, uint64_t buf, uint64_t size);                  // 89
+uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t size);    // 267
+uint64_t sys_chmod(uint64_t path, uint64_t mode);                                   // 90
+uint64_t sys_fchmod(uint64_t fd, uint64_t mode);                                    // 91
+uint64_t sys_fchmodat(uint64_t dirfd, uint64_t path, uint64_t mode);                // 268
+uint64_t sys_chown(uint64_t path, uint64_t uid, uint64_t gid);                      // 92, 94
+uint64_t sys_fchown(uint64_t fd, uint64_t uid, uint64_t gid);                       // 93
+uint64_t sys_fchownat(uint64_t dirfd, uint64_t path, uint64_t uid, uint64_t gid, uint64_t flags);  // 260
 
 #endif

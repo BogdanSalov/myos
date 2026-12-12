@@ -27,9 +27,11 @@
 #include <drivers/pit.h>
 #include <hal/percpu.h>
 #include <lib/errno.h>
+#include <proc/waitq.h>
+#include <hal/clock.h>
 
 #define RED_ZONE        128
-#define UNCATCHABLE     sigmask(SIGKILL)
+#define UNCATCHABLE     ksig(SIGKILL)
 
 // Saved on the user stack by a signal (Linux struct rt_sigframe); the handler
 // starts with rsp at "ret". The FPU/SSE state is above it (uc_mcontext.fpstate)
@@ -43,15 +45,6 @@ _Static_assert(sizeof(struct sigcontext) == 256, "Linux struct sigcontext");
 _Static_assert(sizeof(ucontext_t) == 304, "Linux ucontext (8 byte sigmask)");
 _Static_assert(sizeof(siginfo_t) == 128, "Linux siginfo_t");
 
-// The kernel's sigset (bit sig - 1) <-> ours (bit sig)
-static uint64_t to_linux_set(uint32_t m) {
-    return m >> 1;
-}
-
-static uint32_t from_linux_set(uint64_t m) {
-    return (uint32_t) (m << 1) & ~1u;
-}
-
 static int default_ignored(int sig) {
     return sig == SIGCHLD || sig == SIGWINCH;
 }
@@ -61,9 +54,9 @@ static int is_user(process_t *p) {
 }
 
 // Waiting for thread t: sent to it or to its process, and not blocked by it
-static uint32_t waiting_for(thread_t *t) {
+static uint64_t waiting_for(thread_t *t) {
     process_t *p = thread_proc(t);
-    return (p->sig_pending | t->sig_pending) & ~t->sig_mask;
+    return (p->sig_pending | t->sig_pending) & (~t->sig_mask | t->sig_wait);
 }
 
 int thread_sig_waiting(thread_t *t) {
@@ -93,7 +86,7 @@ int proc_interrupted(process_t *p) {
 static int blocked_by_all(process_t *p, int sig) {
     thread_t *t = p->thread_list;
     for(int i = 0; t && i < p->threads; i++, t = t->next)
-        if(t->state != PROC_STOPPED && !(t->sig_mask & sigmask(sig)))
+        if(t->state != PROC_STOPPED && !(t->sig_mask & ksig(sig)))
             return 0;
     return t != NULL;
 }
@@ -130,7 +123,7 @@ static void terminate(process_t *p, int sig) {
 }
 
 int proc_signal(process_t *p, int sig) {
-    if(!is_user(p) || sig < 0 || sig >= NSIG)
+    if(!is_user(p) || sig < 0 || sig >= KSIG_NSIG)
         return 0;
     if(sig == 0)
         return 1;       // only checks that the process exists
@@ -148,7 +141,7 @@ int proc_signal(process_t *p, int sig) {
         } else if(h == (uint64_t) SIG_DFL && !blocked_by_all(p, sig)) {
             terminate(p, sig);      // default action: stop at the next safe point
         } else {
-            p->sig_pending |= sigmask(sig);
+            p->sig_pending |= ksig(sig);
         }
     }
     sched_signal_wake(p);       // a sleeping thread that takes it (or all, if killed) wakes up
@@ -161,7 +154,7 @@ int proc_signal(process_t *p, int sig) {
  * action of a deadly signal still ends the whole process. 0 or -errno
  */
 int thread_signal_tid(int tgid, int tid, int sig) {
-    if(sig < 0 || sig >= NSIG)
+    if(sig < 0 || sig >= KSIG_NSIG)
         return -EINVAL;
     uint64_t flags = sched_lock_irqsave();
     thread_t *t = sched_find_thread(tid);
@@ -180,10 +173,10 @@ int thread_signal_tid(int tgid, int tid, int sig) {
         uint64_t h = p->sig_handler[sig];
         if(h == (uint64_t) SIG_IGN || (h == (uint64_t) SIG_DFL && default_ignored(sig))) {
             // Ignored
-        } else if(h == (uint64_t) SIG_DFL && !(t->sig_mask & sigmask(sig))) {
+        } else if(h == (uint64_t) SIG_DFL && !(t->sig_mask & ksig(sig))) {
             terminate(p, sig);
         } else {
-            __atomic_fetch_or(&t->sig_pending, sigmask(sig), __ATOMIC_SEQ_CST);
+            __atomic_fetch_or(&t->sig_pending, ksig(sig), __ATOMIC_SEQ_CST);
             wake_threads(p, t);
         }
     }
@@ -220,13 +213,22 @@ int proc_signal_pid(int pid, int sig) {
 /**
  * Writes the frame and enters the handler. 0 if the stack can't take the frame
  */
+// The thread runs on its alternate signal stack now
+static int on_alt_stack(thread_t *t, uint64_t rsp) {
+    return t->alt_size && rsp > t->alt_sp && rsp - t->alt_sp <= t->alt_size;
+}
+
 static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int code) {
     uint64_t sp = r->rsp - RED_ZONE;
+    int alt = (p->sig_flags[sig] & SA_ONSTACK) && t->alt_size && !on_alt_stack(t, r->rsp);
+    if(alt)
+        sp = t->alt_sp + t->alt_size;
     sp = (sp - FPU_STATE_SIZE) & ~63ULL;
     uint64_t fpu = sp;
     sp = ((sp - sizeof(sigframe_t)) & ~15ULL) - 8;     // rsp % 16 == 8 at the entry, like after a call
-    uint64_t size = r->rsp - sp;
-    if(sp >= r->rsp || !vmm_user_ok(p->pdir, sp, size, 1))
+    uint64_t top = alt ? t->alt_sp + t->alt_size : r->rsp;
+    uint64_t size = top - sp;
+    if(sp >= top || (alt && sp < t->alt_sp) || !vmm_user_ok(p->pdir, sp, size, 1))
         return 0;
     
     // The FPU/SSE registers of the running process are in the CPU
@@ -238,7 +240,16 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     sigframe_t *f = (sigframe_t *) sp;
     memset(f, 0, sizeof(*f));
     f->ret = p->sig_restorer[sig];
-    f->uc.uc_stack.ss_flags = SS_DISABLE;
+    if(t->alt_size) {
+        f->uc.uc_stack.ss_sp = (void *) t->alt_sp;
+        f->uc.uc_stack.ss_size = t->alt_size;
+        f->uc.uc_stack.ss_flags = on_alt_stack(t, r->rsp) ? SS_ONSTACK : 0;
+    } else {
+        f->uc.uc_stack.ss_flags = SS_DISABLE;
+    }
+    // After rt_sigsuspend the handler returns to the mask from before the call
+    uint64_t old_mask = t->sig_restore_mask ? t->sig_saved_mask : t->sig_mask;
+    t->sig_restore_mask = 0;
     struct sigcontext *m = &f->uc.uc_mcontext;
     m->r8 = r->r8;   m->r9 = r->r9;   m->r10 = r->r10; m->r11 = r->r11;
     m->r12 = r->r12; m->r13 = r->r13; m->r14 = r->r14; m->r15 = r->r15;
@@ -249,14 +260,14 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     m->ss = (uint16_t) r->ss;
     m->trapno = r->int_no < 32 ? r->int_no : 0;
     m->err = r->int_no < 32 ? r->error : 0;
-    m->oldmask = to_linux_set(t->sig_mask);
+    m->oldmask = old_mask;
     m->fpstate = (void *) fpu;
-    f->uc.uc_sigmask = to_linux_set(t->sig_mask);
+    f->uc.uc_sigmask = old_mask;
     f->info.si_signo = sig;
     f->info.si_code = code;
     
     uint32_t flags = p->sig_flags[sig];
-    t->sig_mask |= p->sig_act_mask[sig] | ((flags & SA_NODEFER) ? 0 : sigmask(sig));
+    t->sig_mask |= p->sig_act_mask[sig] | ((flags & SA_NODEFER) ? 0 : ksig(sig));
     t->sig_mask &= ~UNCATCHABLE;
     r->rip = p->sig_handler[sig];
     if(flags & SA_RESETHAND) {
@@ -272,19 +283,32 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     return 1;
 }
 
-void proc_deliver_signals(struct regs *r) {
+/*
+ * System calls that start again after a handler with SA_RESTART (Linux
+ * ERESTARTSYS): the waits for data, space or a child. Others (nanosleep, poll,
+ * futex, sigsuspend...) end with EINTR like on Linux
+ */
+static int restart_back(struct regs *r, int restart) {
+    if(restart < 0)
+        return 0;
+    r->rax = (uint64_t) restart;
+    r->rip -= 2;            // the syscall instruction again (the arguments are kept)
+    return 1;
+}
+
+void proc_deliver_signals_restart(struct regs *r, int restart) {
     process_t *p = get_cur_proc();
     thread_t *t = get_cur_thread();
     if((r->cs & 3) != 3 || !is_user(p) || p->killed)
         return;
-    uint32_t w = waiting_for(t);
-    for(int sig = 1; w && sig < NSIG; sig++) {
-        if(!(w & sigmask(sig)))
+    uint64_t w = waiting_for(t) & ~t->sig_wait;
+    for(int sig = 1; w && sig < KSIG_NSIG; sig++) {
+        if(!(w & ksig(sig)))
             continue;
         // This thread takes it (from its own set, or the process's)
-        __atomic_fetch_and(&t->sig_pending, ~sigmask(sig), __ATOMIC_SEQ_CST);
-        __atomic_fetch_and(&p->sig_pending, ~sigmask(sig), __ATOMIC_SEQ_CST);
-        w &= ~sigmask(sig);
+        __atomic_fetch_and(&t->sig_pending, ~ksig(sig), __ATOMIC_SEQ_CST);
+        __atomic_fetch_and(&p->sig_pending, ~ksig(sig), __ATOMIC_SEQ_CST);
+        w &= ~ksig(sig);
         uint64_t h = p->sig_handler[sig];
         if(h == (uint64_t) SIG_IGN)
             continue;
@@ -294,10 +318,154 @@ void proc_deliver_signals(struct regs *r) {
             terminate(p, sig);
             return;
         }
+        // The interrupted call: again after the handler (SA_RESTART), else EINTR
+        if(p->sig_flags[sig] & SA_RESTART)
+            restart_back(r, restart);
         if(!enter_handler(p, t, r, sig, SI_USER))
             terminate(p, SIGSEGV);  // no room on the stack for the frame
         return;     // one handler at a time (the others after sigreturn)
     }
+    // No handler ran (the signal was ignored, or another thread took it): the
+    // call starts again like on Linux; rt_sigsuspend's mask comes back now
+    restart_back(r, restart);
+    if(t->sig_restore_mask) {
+        t->sig_mask = t->sig_saved_mask;
+        t->sig_restore_mask = 0;
+    }
+}
+
+void proc_deliver_signals(struct regs *r) {
+    proc_deliver_signals_restart(r, -1);
+}
+
+// Sleeps until a signal interrupts the thread (timeout_ns 0: no limit): < 0
+// interrupted, 1 timed out
+static int sleep_signal(uint64_t timeout_ns) {
+    uint64_t end = timeout_ns ? clock_ns() + timeout_ns : 0;
+    uint64_t f = irq_save();
+    int r;
+    while(1) {
+        uint64_t left = 0;
+        if(end) {
+            uint64_t now = clock_ns();
+            if(now >= end) {
+                r = 1;
+                break;
+            }
+            left = end - now;
+        }
+        if((r = waitq_sleep_ns(NULL, left)) < 0)
+            break;
+    }
+    irq_restore(f);
+    return r;
+}
+
+int proc_sigsuspend(uint64_t mask) {
+    thread_t *t = get_cur_thread();
+    uint64_t f = sched_lock_irqsave();
+    t->sig_saved_mask = t->sig_mask;
+    t->sig_restore_mask = 1;
+    t->sig_mask = mask & ~UNCATCHABLE;
+    sched_unlock_irqrestore(f);
+    sleep_signal(0);
+    return -EINTR;
+}
+
+int proc_pause() {
+    sleep_signal(0);
+    return -EINTR;
+}
+
+int proc_sigtimedwait(uint64_t set, int64_t timeout_ns) {
+    process_t *p = get_cur_proc();
+    thread_t *t = get_cur_thread();
+    set &= ~UNCATCHABLE;
+    uint64_t end = timeout_ns > 0 ? clock_ns() + (uint64_t) timeout_ns : 0;
+    int r;
+    while(1) {
+        // The lowest signal of set sent to this thread or its process
+        uint64_t f = sched_lock_irqsave();
+        uint64_t got = (t->sig_pending | p->sig_pending) & set;
+        if(got) {
+            int sig = __builtin_ctzll(got) + 1;
+            if(t->sig_pending & ksig(sig))
+                __atomic_fetch_and(&t->sig_pending, ~ksig(sig), __ATOMIC_SEQ_CST);
+            else
+                __atomic_fetch_and(&p->sig_pending, ~ksig(sig), __ATOMIC_SEQ_CST);
+            t->sig_wait = 0;
+            sched_unlock_irqrestore(f);
+            return sig;
+        }
+        t->sig_wait = set;      // their arrival wakes the thread (waiting_for)
+        sched_unlock_irqrestore(f);
+        if(thread_must_exit(t) || (waiting_for(t) & ~set)) {
+            r = -EINTR;         // another signal, handled when the call returns
+            break;
+        }
+        uint64_t left = 0;
+        if(timeout_ns < 0) {
+            r = -EAGAIN;
+            break;
+        }
+        if(end) {
+            uint64_t now = clock_ns();
+            if(now >= end) {
+                r = -EAGAIN;
+                break;
+            }
+            left = end - now;
+        }
+        f = irq_save();
+        waitq_sleep_ns(NULL, left);
+        irq_restore(f);
+    }
+    t->sig_wait = 0;
+    return r;
+}
+
+uint64_t proc_sigpending() {
+    process_t *p = get_cur_proc();
+    thread_t *t = get_cur_thread();
+    return (p->sig_pending | t->sig_pending) & t->sig_mask;
+}
+
+int proc_sigaltstack(uint64_t ss, uint64_t old, uint64_t user_rsp) {
+    process_t *p = get_cur_proc();
+    thread_t *t = get_cur_thread();
+    stack_t n;
+    if(ss) {
+        if(!vmm_user_ok(p->pdir, ss, sizeof(stack_t), 0))
+            return -EFAULT;
+        memcpy(&n, (void *) ss, sizeof(n));
+    }
+    if(old && !vmm_user_ok(p->pdir, old, sizeof(stack_t), 1))
+        return -EFAULT;
+    int on = on_alt_stack(t, user_rsp);
+    stack_t o;
+    o.ss_sp = (void *) t->alt_sp;
+    o.ss_size = t->alt_size;
+    o.ss_flags = t->alt_size ? (on ? SS_ONSTACK : 0) : SS_DISABLE;
+    if(ss) {
+        if(on)
+            return -EPERM;      // can't change the stack the handler runs on
+        if(n.ss_flags & ~SS_DISABLE)
+            return -EINVAL;
+        if(n.ss_flags & SS_DISABLE) {
+            t->alt_sp = t->alt_size = 0;
+        } else {
+            uint64_t sp = (uint64_t) n.ss_sp;
+            if(n.ss_size < MINSIGSTKSZ)
+                return -ENOMEM;
+            if(sp + n.ss_size < sp || sp + n.ss_size > USER_SPACE_END)
+                return -EINVAL;
+            t->alt_sp = sp;
+            t->alt_size = n.ss_size;
+        }
+    }
+    if(old)
+        memcpy((void *) old, &o, sizeof(o));
+    return 0;
 }
 
 void proc_sigreturn(struct regs *r) {
@@ -339,7 +507,7 @@ void proc_sigreturn(struct regs *r) {
     r->rflags = flags | (1 << 9);
     r->cs = GDT_USER_CODE | 3;
     r->ss = GDT_USER_DATA | 3;
-    get_cur_thread()->sig_mask = from_linux_set(f.uc.uc_sigmask) & ~UNCATCHABLE;
+    get_cur_thread()->sig_mask = f.uc.uc_sigmask & ~UNCATCHABLE;
 }
 
 int proc_fault_signal(struct regs *r, int sig) {
@@ -349,7 +517,7 @@ int proc_fault_signal(struct regs *r, int sig) {
     uint64_t h = p->sig_handler[sig];
     // Not caught, or caught but blocked (a fault in its own handler): the program ends
     thread_t *t = get_cur_thread();
-    if(h == (uint64_t) SIG_DFL || h == (uint64_t) SIG_IGN || (t->sig_mask & sigmask(sig))) {
+    if(h == (uint64_t) SIG_DFL || h == (uint64_t) SIG_IGN || (t->sig_mask & ksig(sig))) {
         terminate(p, sig);
         return 0;
     }

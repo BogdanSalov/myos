@@ -31,6 +31,7 @@
 #include <hal/fpu.h>
 #include <mm/kstack.h>
 #include <proc/signal.h>
+#include <hal/clock.h>
 #include <proc/atomic.h>
 #include <hal/percpu.h>
 #include <mm/mmap.h>
@@ -45,7 +46,6 @@
 static int exec_single_thread(process_t *p);
 
 #define MAX_ARGS            10
-#define USER_STACK_MAX      (8 * 1024 * 1024)   // the stack can grow up to 8MB
 #define USER_STACK_START    16                  // pages mapped at the start (64KB)
 
 /*
@@ -106,6 +106,7 @@ void proc_init_struct(process_t *p) {
     static const mutex_t mm_init = MUTEX_INIT;
     p->mm_lock = mm_init;
     p->live_threads = 1;
+    p->umask = 022;
 }
 
 /**
@@ -230,16 +231,41 @@ static int build_stack_heap(thread_t *thread, proc_image_t *img, page_dir_t *pdi
 // Environment of the programs started by the kernel (the shell by init)
 static char default_env[] = "PATH=/apps/core:/apps\0HOME=/\0SHELL=/apps/sh\0TERM=myos\0";
 
-// The auxiliary vector (after envp's NULL, like System V): what the C library
-// needs from the kernel; the program headers find the TLS segment (PT_TLS)
-#define AT_NULL     0
-#define AT_PHDR     3
-#define AT_PHENT    4
-#define AT_PHNUM    5
-#define AT_PAGESZ   6
-#define AT_ENTRY    9
-#define AT_RANDOM   25
-#define N_AUXV      7       // pairs, AT_NULL included
+/*
+ * The initial stack of a program (System V x86_64 ABI, like Linux): at the entry
+ * point rsp is 16-byte aligned and points to
+ *     argc
+ *     argv[0] .. argv[argc - 1], NULL
+ *     envp[0] .. envp[k - 1], NULL
+ *     auxv: (type, value) pairs ending with AT_NULL
+ * followed (higher) by the strings and data the pointers refer to. The C
+ * library's _start reads everything from there; the registers are 0 (rdx = 0:
+ * no function for atexit from a dynamic linker)
+ */
+#define AT_NULL         0
+#define AT_PHDR         3
+#define AT_PHENT        4
+#define AT_PHNUM        5
+#define AT_PAGESZ       6
+#define AT_BASE         7
+#define AT_FLAGS        8
+#define AT_ENTRY        9
+#define AT_UID          11
+#define AT_EUID         12
+#define AT_GID          13
+#define AT_EGID         14
+#define AT_PLATFORM     15
+#define AT_HWCAP        16
+#define AT_CLKTCK       17
+#define AT_SECURE       23
+#define AT_RANDOM       25
+#define AT_HWCAP2       26
+#define AT_EXECFN       31
+#define AT_MINSIGSTKSZ  51
+#define N_AUXV          20      // pairs, AT_NULL included
+
+#define USER_CLK_TCK    100     // times() / sysconf(_SC_CLK_TCK) units
+#define USER_MINSIGSTKSZ 2048   // room a signal frame needs (frame + FPU state)
 
 // 16 bytes for AT_RANDOM (stack protector, pointer guard): not cryptographic
 static void aux_random(uint8_t *out) {
@@ -257,15 +283,30 @@ static void aux_random(uint8_t *out) {
     }
 }
 
+// AT_HWCAP on x86: CPUID.1:EDX
+static uint64_t aux_hwcap() {
+    uint32_t a, b, c, d;
+    asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
+    return d;
+}
+
+// Puts len bytes below *sp (rounded down to align): their user address
+static uintptr_t stack_put(uintptr_t *sp, const void *data, uint64_t len, uintptr_t align) {
+    *sp = (*sp - len) & ~(align - 1);
+    memcpy((void *) *sp, data, len);
+    return *sp;
+}
+
 /**
- * Copies the arguments (args[0..n-1], lens without the 0) and the environment to
- * the top of the user stack and builds argv, envp and the auxiliary vector there
- * (image: the ELF file, for the program headers). The process address space must be active
+ * Builds the initial stack (see above) of a program: the arguments args[0..n-1]
+ * (lens without the 0), the environment env (strings one after the other, an
+ * empty one at the end; NULL: default_env) and the auxiliary vector of the
+ * image img loaded from image (the ELF file, for the program headers when they
+ * are not in a loaded segment). execfn: the file name (AT_EXECFN).
+ * The process address space must be active. Sets thread->esp
  */
-static int stack_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char **args, int *lens, int n,
-                      char *env, uint64_t *argc, uint64_t *argv_out, uint64_t *envp_out) {
-    // The program headers and the random bytes at the top, then the strings,
-    // then the pointer arrays
+static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64_t file_size, const char *execfn,
+                      char **args, int *lens, int n, char *env) {
     uintptr_t sp = thread->stack_limit;
     uintptr_t limit = thread->stack_limit - USER_STACK_START * PAGE_SIZE / 2;
     elf_header_t *eh = (elf_header_t *) image;
@@ -273,21 +314,6 @@ static int stack_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char
     uint64_t phsize = phnum * sizeof(program_header_t);
     if(phnum > 64 || eh->program_header + phsize > file_size)
         return 0;
-    sp = (sp - phsize) & ~(uintptr_t) 7;
-    memcpy((void *) sp, image + eh->program_header, phsize);
-    uintptr_t phdr = sp;
-    sp -= 16;
-    aux_random((uint8_t *) sp);
-    uintptr_t random = sp;
-    for(int i = n - 1; i >= 0; i--) {
-        if(sp - limit < (uintptr_t) lens[i] + 1)
-            return 0;
-        sp -= lens[i] + 1;
-        memcpy((void *) sp, args[i], lens[i]);
-        ((char *) sp)[lens[i]] = 0;
-    }
-    uintptr_t arg_strings = sp;
-    // The environment: its strings are copied as one block
     if(env == NULL)
         env = default_env;
     int env_size = 0, nenv = 0;
@@ -297,40 +323,58 @@ static int stack_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char
     }
     if(env_size > PROC_ENV_SIZE)
         return 0;
-    // Room for the environment, both pointer arrays and auxv (with some alignment)
-    uint64_t need = env_size + (nenv + n + 2 + 2 * N_AUXV) * sizeof(char *) + 48;
-    if(sp - limit < need)
+    uint64_t execfn_len = strlen(execfn) + 1;
+    if(execfn_len > VFS_PATH_LEN)
         return 0;
-    sp -= env_size;
-    memcpy((void *) sp, env, env_size);
-    uintptr_t env_strings = sp;
-    sp &= ~(uintptr_t) 15;
-    sp -= (nenv + 1 + 2 * N_AUXV) * sizeof(char *);
-    char **envp = (char **) sp;
-    for(int i = 0, off = 0; i < nenv; i++) {
-        envp[i] = (char *) (env_strings + off);
-        off += strlen(envp[i]) + 1;
+    // Everything must fit in the half of the first stack pages
+    uint64_t need = phsize + 16 + sizeof("x86_64") + execfn_len + env_size + 64 +
+                    (1 + (n + 1) + (nenv + 1) + 2 * N_AUXV) * sizeof(uint64_t);
+    for(int i = 0; i < n; i++)
+        need += lens[i] + 1;
+    if(need > thread->stack_limit - limit)
+        return 0;
+
+    // The data the vectors point to, from the top
+    uintptr_t phdr = img->phdr;
+    if(phdr == 0)       // the headers are not in a loaded segment: a copy
+        phdr = stack_put(&sp, image + eh->program_header, phsize, 8);
+    uint8_t rnd[16];
+    aux_random(rnd);
+    uintptr_t random = stack_put(&sp, rnd, 16, 16);
+    uintptr_t platform = stack_put(&sp, "x86_64", sizeof("x86_64"), 1);
+    uintptr_t execfn_at = stack_put(&sp, execfn, execfn_len, 1);
+    uintptr_t env_strings = stack_put(&sp, env, env_size, 1);
+    for(int i = n - 1; i >= 0; i--) {
+        sp -= lens[i] + 1;
+        memcpy((void *) sp, args[i], lens[i]);
+        ((char *) sp)[lens[i]] = 0;
     }
-    envp[nenv] = NULL;
-    uint64_t *aux = (uint64_t *) &envp[nenv + 1];
-    uint64_t auxv[2 * N_AUXV] = {
-        AT_PHDR, phdr, AT_PHENT, sizeof(program_header_t), AT_PHNUM, phnum,
-        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh->entry, AT_RANDOM, random, AT_NULL, 0
-    };
-    memcpy(aux, auxv, sizeof(auxv));
-    sp &= ~(uintptr_t) 15;
-    sp -= (n + 1) * sizeof(char *);
-    char **argv = (char **) sp;
+    uintptr_t arg_strings = sp;
+
+    // argc, argv, envp, auxv: one block from a 16-byte aligned rsp
+    uint64_t words = 1 + (n + 1) + (nenv + 1) + 2 * N_AUXV;
+    sp = (sp - words * sizeof(uint64_t)) & ~(uintptr_t) 15;
+    uint64_t *w = (uint64_t *) sp;
+    *w++ = n;
     for(int i = 0, off = 0; i < n; i++) {
-        argv[i] = (char *) (arg_strings + off);
+        *w++ = arg_strings + off;
         off += lens[i] + 1;
     }
-    argv[n] = NULL;
-    sp &= ~(uintptr_t) 15;
+    *w++ = 0;
+    for(int i = 0, off = 0; i < nenv; i++) {
+        *w++ = env_strings + off;
+        off += strlen(env + off) + 1;
+    }
+    *w++ = 0;
+    uint64_t auxv[2 * N_AUXV] = {
+        AT_PHDR, phdr, AT_PHENT, sizeof(program_header_t), AT_PHNUM, phnum,
+        AT_PAGESZ, PAGE_SIZE, AT_BASE, 0, AT_FLAGS, 0, AT_ENTRY, img->entry,
+        AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0, AT_SECURE, 0,
+        AT_PLATFORM, platform, AT_HWCAP, aux_hwcap(), AT_HWCAP2, 0, AT_CLKTCK, USER_CLK_TCK,
+        AT_RANDOM, random, AT_EXECFN, execfn_at, AT_MINSIGSTKSZ, USER_MINSIGSTKSZ, AT_NULL, 0
+    };
+    memcpy(w, auxv, sizeof(auxv));
     thread->esp = sp;
-    *argc = n;
-    *argv_out = (uint64_t) argv;
-    *envp_out = (uint64_t) envp;
     return 1;
 }
 
@@ -338,8 +382,8 @@ static int stack_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char
  * Splits the argument string of spawn ("a b \"c d\"") and copies it with the
  * program name (argv[0]) and the environment to the user stack
  */
-static int heap_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char *name, char *arguments,
-                     char *env, uint64_t *argc, uint64_t *argv_out, uint64_t *envp_out) {
+static int heap_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64_t file_size, char *name,
+                     char *arguments, char *env) {
     char *args[MAX_ARGS];
     int lens[MAX_ARGS];
     int n = 0;
@@ -366,7 +410,7 @@ static int heap_fill(thread_t *thread, uint8_t *image, uint64_t file_size, char 
         if(*arguments == '"')
             arguments++;
     }
-    return stack_fill(thread, image, file_size, args, lens, n, env, argc, argv_out, envp_out);
+    return stack_fill(thread, img, image, file_size, name, args, lens, n, env);
 }
 
 static spinlock_t stack_grow_lock = SPINLOCK_INIT("stack grow");
@@ -562,13 +606,12 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
     page_dir_t *prev = get_page_directory();
     change_page_directory(proc->pdir);
     
-    uint64_t argc = 0, argv = 0, envp = 0;
     int ok = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size);
     if(ok && !build_stack_heap(thread, &proc->mem, proc->pdir)) {
         printk(KERN_INFO "Failed allocating memory for the stack\n");
         ok = 0;
     }
-    if(ok && !heap_fill(thread, image, file_size, name, arguments, env, &argc, &argv, &envp)) {
+    if(ok && !heap_fill(thread, &proc->mem, image, file_size, name, arguments, env)) {
         printk(KERN_INFO "Failed allocating memory for the arguments\n");
         ok = 0;
     }
@@ -593,9 +636,8 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
             proc->files[i] = (i == 0) ? tty : vfs_dup(tty);
     }
     
-    // main(argc, argv, envp) through _start: rdi = argc, rsi = argv, rdx = envp
-    thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 1, argc, argv);
-    ((struct regs *) thread->esp_kernel)->rdx = envp;
+    // _start finds argc, argv, envp and auxv on the stack; the registers are 0
+    thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 1, 0, 0);
     
     proc->threads = 1;
     thread->state = PROC_ACTIVE;
@@ -624,7 +666,7 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
  * blocked signals are kept; pending signals and the alarm are not.
  * Returns the child's pid, or -errno
  */
-int proc_fork(struct regs *r) {
+static int fork_common(struct regs *r, int vfork) {
     process_t *me = get_cur_proc();
     if(me == NULL || proc_is_kernel(me))
         return -EPERM;
@@ -642,6 +684,8 @@ int proc_fork(struct regs *r) {
     proc->sid = me->sid;
     proc->ctty = me->ctty;
     proc->ctty_gen = me->ctty_gen;
+    proc->umask = me->umask;
+    proc->vfork_pending = vfork;
     thread_t *parent_thread = get_cur_thread();
     memcpy(proc->sig_handler, me->sig_handler, sizeof(proc->sig_handler));
     memcpy(proc->sig_restorer, me->sig_restorer, sizeof(proc->sig_restorer));
@@ -659,6 +703,8 @@ int proc_fork(struct regs *r) {
     thread->parent = (void *) proc;
     thread->time = parent->time;
     thread->sig_mask = parent_thread->sig_mask;     // the forking thread's mask
+    thread->alt_sp = parent_thread->alt_sp;         // and its sigaltstack
+    thread->alt_size = parent_thread->alt_size;
     thread->fs_base = parent_thread->fs_base;       // its TLS (the memory is copied)
     thread->affinity = parent_thread->affinity;     // its CPUs (sched_setaffinity)
     thread->eip = parent->eip;
@@ -703,6 +749,38 @@ int proc_fork(struct regs *r) {
     return pid;
 }
 
+int proc_fork(struct regs *r) {
+    return fork_common(r, 0);
+}
+
+/**
+ * vfork / clone(CLONE_VM | CLONE_VFORK): a fork whose child starts on stack
+ * (its own copy of the memory: copy-on-write, not shared), and the parent
+ * waits in proc_vfork_wait until the child runs exec or ends
+ */
+int proc_fork_vfork(struct regs *r, uint64_t stack) {
+    uint64_t sp = r->rsp;
+    r->rsp = stack;
+    int pid = fork_common(r, 1);
+    r->rsp = sp;
+    return pid;
+}
+
+void proc_vfork_wait(int pid) {
+    process_t *me = get_cur_proc();
+    while(!proc_interrupted(me)) {
+        process_t *c = proc_get(pid);
+        int done = c == NULL || c->state == PROC_STOPPED || !c->vfork_pending;
+        proc_put(c);
+        if(done)
+            break;
+        // exec and exit wake child_wq; the timeout covers a wake between the check and the sleep
+        uint64_t f = irq_save();
+        waitq_sleep_ns(&me->child_wq, 20 * NSEC_PER_MSEC);
+        irq_restore(f);
+    }
+}
+
 /**
  * exec: replaces the program of the current process with the executable path
  * (absolute). args[0..n-1] (lens: their lengths) become argv, env (strings one
@@ -711,7 +789,7 @@ int proc_fork(struct regs *r) {
  * parent, process group, directory, open files, blocked and pending signals and
  * the alarm; caught signals go back to SIG_DFL (ignored ones stay ignored).
  * r is the frame of the system call: on success it starts the new program
- * (main(argc, argv, envp) through _start) and 0 is returned. On error the old
+ * (its _start reads argc, argv, envp and auxv from the stack) and 0 is returned. On error the old
  * program goes on and -errno is returned
  */
 int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *env) {
@@ -743,7 +821,6 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     proc_image_t nm;
     memset(&nt, 0, sizeof(nt));
     memset(&nm, 0, sizeof(nm));
-    uint64_t argc = 0, argv = 0, envp = 0;
     
     // With preemption off: the scheduler would put back the old address space
     preempt_disable();
@@ -753,7 +830,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         err = -ENOEXEC;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
-    else if(!stack_fill(&nt, image, file_size, args, lens, n, env, &argc, &argv, &envp))
+    else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))
         err = -E2BIG;
     if(err) {
         change_page_directory(old);
@@ -773,6 +850,13 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     t->stack_low = nt.stack_low;
     me->mem = nm;
     t->clear_tid = 0;
+    if(me->vfork_pending) {
+        // The parent of a vfork goes on now (it sleeps on its child_wq)
+        me->vfork_pending = 0;
+        process_t *parent = get_proc_by_id(me->parent_pid);
+        if(parent)
+            waitq_wake(&parent->child_wq);
+    }
     // Name: the file name without the directories
     char *base = path;
     for(char *c = path; *c; c++)
@@ -781,7 +865,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     memset(me->name, 0, sizeof(me->name));
     strncpy(me->name, base, sizeof(me->name) - 1);
     // The handlers were in the old program
-    for(int i = 0; i < 32; i++) {
+    for(int i = 0; i < KSIG_NSIG; i++) {
         if(me->sig_handler[i] != (uint64_t) SIG_IGN)
             me->sig_handler[i] = (uint64_t) SIG_DFL;
         me->sig_restorer[i] = 0;
@@ -795,6 +879,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     // No TLS yet: the C library of the new program sets it (arch_prctl)
     t->fs_base = 0;
     msr_write(MSR_FS_BASE, 0);
+    t->alt_sp = t->alt_size = 0;    // no sigaltstack in the new program
     preempt_enable();
     
     free_elf_file(image, file_size);
@@ -826,9 +911,6 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     r->rflags = 0x202;
     r->cs = GDT_USER_CODE | 3;
     r->ss = GDT_USER_DATA | 3;
-    r->rdi = argc;
-    r->rsi = argv;
-    r->rdx = envp;
     return 0;
 }
 
@@ -867,7 +949,6 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     proc_image_t nm;
     memset(&nt, 0, sizeof(nt));
     memset(&nm, 0, sizeof(nm));
-    uint64_t argc = 0, argv = 0, envp = 0;
     preempt_disable();
     page_dir_t *old = get_page_directory();
     change_page_directory(pdir);
@@ -876,7 +957,7 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
         err = -ENOEXEC;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
-    else if(!stack_fill(&nt, image, file_size, args, lens, n, env, &argc, &argv, &envp))
+    else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))
         err = -E2BIG;
     if(err) {
         change_page_directory(old);
@@ -911,7 +992,7 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
         me->files[i] = (console && i > 0) ? vfs_dup(console) : (i == 0 ? console : NULL);
         me->fd_flags[i] = 0;
     }
-    for(int i = 0; i < 32; i++) {
+    for(int i = 0; i < KSIG_NSIG; i++) {
         me->sig_handler[i] = (uint64_t) SIG_DFL;
         me->sig_restorer[i] = 0;
         me->sig_flags[i] = 0;
@@ -937,9 +1018,6 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     r.rflags = 0x202;
     r.cs = GDT_USER_CODE | 3;
     r.ss = GDT_USER_DATA | 3;
-    r.rdi = argc;
-    r.rsi = argv;
-    r.rdx = envp;
     disable_int();
     preempt_enable();
     isr_enter_frame((uint64_t) &r);

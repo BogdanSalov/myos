@@ -47,7 +47,7 @@ int elf_validate(elf_header_t *eh, uint64_t file_size) {
         printk(KERN_INFO "Not a little endian executable\n");
         return 0;
     }
-    if(eh->type != ELF_TYPE_EXEC) {
+    if(eh->type != ELF_TYPE_EXEC && eh->type != ELF_TYPE_DYN) {
         printk(KERN_INFO "Not an executable\n");
         return 0;
     }
@@ -59,6 +59,15 @@ int elf_validate(elf_header_t *eh, uint64_t file_size) {
        eh->program_header + (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t) > file_size) {
         printk(KERN_INFO "Invalid program headers\n");
         return 0;
+    }
+    // A program interpreter (ld.so) means dynamic linking: not supported.
+    // Static-pie (ET_DYN without PT_INTERP) relocates itself
+    program_header_t *ph = (program_header_t *) ((uint8_t *) eh + eh->program_header);
+    for(uint32_t i = 0; i < eh->entry_number_prog_header; i++) {
+        if(ph[i].p_type == ELF_PT_INTERP) {
+            printk(KERN_INFO "Dynamically linked program (link it with -static)\n");
+            return 0;
+        }
     }
     return 1;
 }
@@ -119,27 +128,53 @@ void free_elf_file(uint8_t *buf, uint64_t size) {
 
 /**
  * Copies the loadable segments to their addresses in the process address space
+ * and fills img: image range, entry point, the address of the program headers
+ * inside the image (AT_PHDR) and the load bias. ET_EXEC is loaded at its own
+ * addresses; a static-pie (ET_DYN) is moved so that its lowest segment starts
+ * at USER_SPACE_START (its startup code applies the relocations itself).
  * The process address space (pdir) must be the active one
  */
 int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image, uint64_t file_size) {
     elf_header_t *eh = (elf_header_t *) image;
     program_header_t *ph = (program_header_t *) (image + eh->program_header);
+    uint64_t phsize = (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t);
+    
+    // Load bias: 0 for ET_EXEC, for ET_DYN the lowest segment goes to USER_SPACE_START
+    uint64_t bias = 0;
+    if(eh->type == ELF_TYPE_DYN) {
+        uint64_t low = (uint64_t) -1;
+        for(uint32_t i = 0; i < eh->entry_number_prog_header; i++)
+            if(ph[i].p_type == ELF_PT_LOAD && ph[i].p_mem_size && ph[i].p_vaddr < low)
+                low = ph[i].p_vaddr;
+        if(low == (uint64_t) -1 || low >= USER_SPACE_END) {
+            printk(KERN_INFO "No loadable segments\n");
+            return 0;
+        }
+        bias = USER_SPACE_START - (low & ~(uint64_t) (PAGE_SIZE - 1));
+    }
     
     uint64_t image_start = (uint64_t) -1;
     uint64_t image_end = 0;
+    uint64_t phdr = 0;
     
     for(uint32_t i = 0; i < eh->entry_number_prog_header; i++) {
+        // The headers themselves: PT_PHDR, or the part of a loaded segment that holds them
+        if(ph[i].p_type == ELF_PT_PHDR)
+            phdr = ph[i].p_vaddr + bias;
         if(ph[i].p_type != ELF_PT_LOAD || ph[i].p_mem_size == 0)
             continue;
         
-        uint64_t vaddr = ph[i].p_vaddr;
+        uint64_t vaddr = ph[i].p_vaddr + bias;
         uint64_t end = vaddr + ph[i].p_mem_size;
         if(vaddr < USER_SPACE_START || end > USER_SPACE_END || end < vaddr ||
            ph[i].p_file_size > ph[i].p_mem_size ||
            ph[i].p_offset + ph[i].p_file_size > file_size) {
-            printk(KERN_INFO "Invalid program segment\n");
+            printk(KERN_INFO "Invalid program segment (link programs at 8 MB or above)\n");
             return 0;
         }
+        if(phdr == 0 && eh->program_header >= ph[i].p_offset &&
+           eh->program_header + phsize <= ph[i].p_offset + ph[i].p_file_size)
+            phdr = vaddr + (eh->program_header - ph[i].p_offset);
         
         uint64_t first_page = vaddr & ~(uint64_t) (PAGE_SIZE - 1);
         uint64_t last_page = (end + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
@@ -168,13 +203,20 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
         printk(KERN_INFO "No loadable segments\n");
         return 0;
     }
-    if(eh->entry < image_start || eh->entry >= image_end) {
+    uint64_t entry = eh->entry + bias;
+    if(entry < image_start || entry >= image_end) {
         printk(KERN_INFO "Invalid entry point\n");
         return 0;
     }
+    // PT_PHDR must point into the image, else the copy on the stack is used
+    if(phdr && (phdr < image_start || phdr + phsize > image_end))
+        phdr = 0;
     
-    thread->eip = eh->entry;
+    thread->eip = entry;
     img->image_base = image_start;
     img->image_size = image_end - image_start;
+    img->entry = entry;
+    img->phdr = phdr;
+    img->load_bias = bias;
     return 1;
 }

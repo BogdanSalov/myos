@@ -25,6 +25,10 @@
 #include <sched.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 
 /*
  * Tests and demos of the system calls
@@ -1313,6 +1317,183 @@ static void abi_skip_handler(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = (ucontext_t *) ctx;
     uc->uc_mcontext.rip += 2;           // over the "ud2" below
     uc->uc_mcontext.rax = 1234;
+}
+
+/*
+ * The Linux calls other C libraries (musl) need: readv/writev (one pass, a
+ * short transfer ends it), pread/pwrite, uname, ids, limits, select, pipe2,
+ * dup3, getrandom, and the System V initial stack this program started with
+ */
+static void test_linux_calls() {
+    int p[2];
+    pipe(p);
+    struct iovec w[3] = { { "ab", 2 }, { "", 0 }, { "cde", 3 } };
+    long n = writev(p[1], w, 3);
+    char a[2], b[10];
+    struct iovec r[2] = { { a, 2 }, { b, 10 } };
+    long m = readv(p[0], r, 2);
+    check("writev/readv on a pipe (a short read ends it)", n == 5 && m == 5 && memcmp(a, "ab", 2) == 0 &&
+          memcmp(b, "cde", 3) == 0);
+    struct iovec bad = { (void *) 0x10, 4 };
+    check("readv: a bad buffer is EFAULT, too many entries EINVAL",
+          readv(p[0], &bad, 1) == -1 && errno == EFAULT && readv(p[0], r, 2000) == -1 && errno == EINVAL);
+    check("pread on a pipe is ESPIPE", pread(p[0], a, 1, 0) == -1 && errno == ESPIPE);
+    close(p[0]);
+    close(p[1]);
+
+    int fd = open("/tmp/pread.txt", O_RDWR | O_CREAT | O_TRUNC);
+    write(fd, "0123456789", 10);
+    char c3[4] = "";
+    long r1 = pread(fd, c3, 3, 4);
+    long r2 = pwrite(fd, "xy", 2, 0);
+    long pos = lseek(fd, 0, SEEK_CUR);
+    struct iovec pv[2] = { { a, 2 }, { b, 3 } };
+    long r3 = preadv(fd, pv, 2, 0);
+    check("pread/pwrite/preadv keep the position", r1 == 3 && memcmp(c3, "456", 3) == 0 && r2 == 2 && pos == 10 &&
+          r3 == 5 && memcmp(a, "xy", 2) == 0 && memcmp(b, "234", 3) == 0);
+    close(fd);
+    unlink("/tmp/pread.txt");
+
+    struct utsname u;
+    check("uname", uname(&u) == 0 && strcmp(u.sysname, "MyOS") == 0 && strcmp(u.machine, "x86_64") == 0);
+    check("getuid/geteuid/getgid/getegid are 0", getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0);
+    struct rlimit rl;
+    int ok = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == 64 && rl.rlim_max == 64;
+    check("getrlimit/setrlimit (fixed limits)", ok && setrlimit(RLIMIT_NOFILE, &rl) == 0 &&
+          (rl.rlim_cur = rl.rlim_max = 1000, setrlimit(RLIMIT_NOFILE, &rl) == -1 && errno == EPERM) &&
+          (rl.rlim_max = 10, setrlimit(RLIMIT_NOFILE, &rl) == -1 && errno == EINVAL));
+    unsigned char rnd[40];
+    memset(rnd, 0, sizeof(rnd));
+    long g = getrandom(rnd, sizeof(rnd), 0);
+    int nz = 0;
+    for(int i = 32; i < 40; i++)
+        nz |= rnd[i];
+    check("getrandom fills the buffer", g == 40 && nz);
+
+    int q[2];
+    ok = pipe2(q, O_CLOEXEC | O_NONBLOCK) == 0 && (fcntl(q[0], F_GETFD) & FD_CLOEXEC) &&
+         (fcntl(q[1], F_GETFL) & O_NONBLOCK) && read(q[0], a, 1) == -1 && errno == EAGAIN;
+    check("pipe2(O_CLOEXEC | O_NONBLOCK)", ok);
+    check("dup3: O_CLOEXEC, the same descriptor is EINVAL",
+          dup3(q[1], 30, O_CLOEXEC) == 30 && (fcntl(30, F_GETFD) & FD_CLOEXEC) &&
+          dup3(30, 30, 0) == -1 && errno == EINVAL);
+    fd_set rs;
+    FD_ZERO(&rs);
+    FD_SET(q[0], &rs);
+    struct timeval tv = { 0, 30000 };
+    unsigned long t0 = ticks();
+    int s0 = select(q[0] + 1, &rs, NULL, NULL, &tv);
+    unsigned long dt = ticks() - t0;
+    write(30, "z", 1);
+    FD_SET(q[0], &rs);
+    tv.tv_sec = 1;
+    int s1 = select(q[0] + 1, &rs, NULL, NULL, &tv);
+    FD_SET(40, &rs);
+    check("select: timeout, readable, bad descriptor EBADF", s0 == 0 && dt >= 25 && s1 == 1 && FD_ISSET(q[0], &rs) &&
+          select(41, &rs, NULL, NULL, &tv) == -1 && errno == EBADF);
+    close(30);
+    close(q[0]);
+    close(q[1]);
+
+    // FIOCLEX / FIONBIO on any descriptor
+    pipe(q);
+    int on = 1;
+    check("ioctl FIOCLEX, FIONBIO", ioctl(q[0], 0x5451, NULL) == 0 && (fcntl(q[0], F_GETFD) & FD_CLOEXEC) &&
+          ioctl(q[0], 0x5421, &on) == 0 && (fcntl(q[0], F_GETFL) & O_NONBLOCK));
+    close(q[0]);
+    close(q[1]);
+    check("readlink: no links (EINVAL), missing ENOENT",
+          syscall(SYS_READLINK, (long) "/apps", (long) b, 10, 0, 0) == -1 && errno == EINVAL &&
+          syscall(SYS_READLINK, (long) "/nothing", (long) b, 10, 0, 0) == -1 && errno == ENOENT);
+    check("a call the kernel doesn't have is ENOSYS", syscall(999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS);
+}
+
+/*
+ * A program of another C library: apps/musltest built with musl (static, and
+ * static-pie) when musl-gcc was there at build time. stdin and stdout on pipes:
+ * it reads "1 2\n3\nline two\nrest" with scanf/fgets/fread (read, readv) and
+ * writes through writev; "musltest: 0 failed" and "bye" (flushed at exit)
+ */
+static int read_until(int fd, char *buf, long size, const char *want, int ms);
+static int run_on_pty(int *master, char **argv);
+
+static int run_musl(char *path, char *arg, char *input, char *out, int size) {
+    int in[2], o[2];
+    pipe(in);
+    pipe(o);
+    int pid = fork();
+    if(pid == 0) {
+        dup2(in[0], 0);
+        dup2(o[1], 1);
+        dup2(o[1], 2);
+        close(in[0]); close(in[1]); close(o[0]); close(o[1]);
+        char *argv[] = { "musltest", arg, NULL };
+        char *env[] = { "MUSLTEST=yes", "PATH=/apps", NULL };
+        execve(path, argv, env);
+        exit(99);
+    }
+    close(in[0]);
+    close(o[1]);
+    write(in[1], input, strlen(input));
+    close(in[1]);
+    int got = 0;
+    unsigned long t0 = ticks();
+    while(got < size - 1 && ticks() - t0 < 20000) {
+        if(poll1(o[0], POLLIN, 1000) <= 0)
+            continue;
+        long k = read(o[0], out + got, size - 1 - got);
+        if(k <= 0)
+            break;
+        got += k;
+    }
+    out[got] = 0;
+    close(o[0]);
+    return fork_wait(pid);
+}
+
+static void test_musl(char *self) {
+    char path[128], pie[128];
+    strcpy(path, self);
+    char *slash = strrchr(path, '/');
+    strcpy(slash ? slash + 1 : path, "musltest");
+    snprintf(pie, sizeof(pie), "%s-pie", path);
+    if(access(path, F_OK) != 0) {
+        printf("musl: %s not built (no musl-gcc): skipped\n", path);
+        return;
+    }
+    static char out[8192];
+    int code = run_musl(path, "arg1", "1 2\n3\nline two\nrest", out, sizeof(out));
+    int len = strlen(out);
+    // Its own lines, so a failure shows which one
+    char *line = out;
+    while(*line) {
+        char *nl = strchr(line, '\n');
+        if(nl == NULL)
+            break;
+        *nl = 0;
+        if(strncmp(line, "FAIL", 4) == 0)
+            printf("  musltest: %s\n", line);
+        *nl = '\n';
+        line = nl + 1;
+    }
+    check("musl (static): stdio, stack, auxv, TLS, signals, spawn, threads",
+          code == 0 && strstr_simple(out, "musltest: 0 failed") && len >= 3 && strcmp(out + len - 3, "bye") == 0);
+    code = run_musl(pie, "quick", "", out, sizeof(out));
+    check("musl (static-pie, loaded at 8 MB): argv, auxv, stdout", code == 0 && strstr_simple(out, "musltest quick: 0 failed"));
+
+    // On a terminal: line buffered stdout, one line per scanf
+    int m;
+    char *argv[] = { path, "tty", NULL };
+    int pid = run_on_pty(&m, argv);
+    int ready = read_until(m, out, sizeof(out), "ready 1\r\n", 10000);
+    for(int i = 1; i <= 3; i++) {
+        char line[4] = { (char) ('0' + i), '\r', 0 };
+        write(m, line, 2);
+        msleep(100);
+    }
+    int sum = read_until(m, out, sizeof(out), "sum=6 n=3\r\n", 5000);
+    check("musl on a pty: isatty, prompt at the newline, three scanf", ready && sum && fork_wait(pid) == 0);
+    close(m);
 }
 
 static void test_abi(char *self) {
@@ -3915,6 +4096,8 @@ int main(int argc, char **argv, char **envp) {
     test_stack(argv[0]);
     test_signals(argv[0]);
     test_abi(argv[0]);
+    test_linux_calls();
+    test_musl(argv[0]);
     test_env(argv[0]);
     test_time(argv[0]);
     test_cpus();

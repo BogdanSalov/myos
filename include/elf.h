@@ -26,7 +26,11 @@
 #define ELF_LITTLE_ENDIAN   1
 #define ELF_64BIT           2
 #define ELF_TYPE_EXEC       2
+#define ELF_TYPE_DYN        3           // position independent (static-pie)
 #define ELF_PT_LOAD         1
+#define ELF_PT_DYNAMIC      2
+#define ELF_PT_INTERP       3
+#define ELF_PT_PHDR         6
 
 // ELF64 file header (64 bytes)
 typedef struct elf_header {
@@ -36,7 +40,7 @@ typedef struct elf_header {
     uint8_t elf_version;
     uint8_t abi;
     uint8_t unused[8];
-    uint16_t type;                      // 2 = executable
+    uint16_t type;                      // 2 = executable, 3 = position independent
     uint16_t instruction_set;           // 0x3E = x86_64
     uint32_t elf_version2;
     uint64_t entry;

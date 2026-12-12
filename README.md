@@ -13,6 +13,8 @@ sudo dnf install gcc make nasm binutils util-linux dosfstools mtools xorriso \
 
 Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk xorriso grub-pc-bin grub-efi-amd64-bin qemu-system-x86 ovmf`.
 
+Необов'язково: `musl-gcc` (Fedora `musl-gcc`, Debian/Ubuntu `musl-tools`) — тоді збирається ще тестова програма musl `musltest` (див. «Програми з musl»).
+
 `make` сам знаходить `grub-mkrescue` (Debian/Ubuntu) або `grub2-mkrescue` (Fedora). Запускайте `make` без `sudo`.
 
 ## Збирання і запуск
@@ -279,6 +281,19 @@ make usb                       # після кожної зміни: копію�
 Оболонка: змінні `export NAME=value` (або `NAME=value`), `unset NAME`, `$NAME`, `$?`; `env` показує їх. Програми шукаються в каталогах `PATH`, потім у `/apps` і `/mnt/*/apps`.
 
 Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/user.ld`) і копіюються в `/apps` командою `make disk`. Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `Makefile`.
+
+### Програми з musl
+
+Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож статично зібрана з musl програма працює без змін:
+
+```bash
+musl-gcc -static -Wl,-Ttext-segment=0x800000 -O2 prog.c -o prog   # образ з 8 МБ
+musl-gcc -static-pie -fPIE -O2 prog.c -o prog                     # або static-pie: ядро саме кладе його з 8 МБ
+```
+
+Адреси нижче 8 МБ належать ядру, тому звичайна `-static` програма (типово з 0x400000) потребує `-Ttext-segment`. Динамічних програм (з `PT_INTERP`) ядро не запускає. musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Приклад і перевірки: `apps/musltest/musltest.c` (`make` збирає її, якщо знайде `musl-gcc`; `systest` її запускає).
+
+Бібліотека MyOS теж має виклики, яких потребує musl: `readv`/`writev`, `pread`/`pwrite`, `select`, `pipe2`, `dup3`, `uname`, `getuid`..., `getrlimit`/`setrlimit`, `getrandom` (`unistd.h`, `sys/uio.h`, `sys/select.h`, `sys/utsname.h`, `sys/resource.h`). Сигнали — 1–64, `sigaction` з `SA_RESTART` і `SA_ONSTACK` (`sigaltstack`).
 
 ## Будова
 

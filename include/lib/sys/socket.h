@@ -2,6 +2,7 @@
 #define SYS_SOCKET_H
 
 #include "../../types.h"
+#include "uio.h"
 
 /*
  * Sockets (shared with the kernel: net/socket.c is the generic layer).
@@ -64,11 +65,7 @@ struct sockaddr_un {
     char sun_path[108];             // the name, ends with 0
 };
 
-// sendmsg / recvmsg
-struct iovec {
-    void *iov_base;
-    size_t iov_len;
-};
+// sendmsg / recvmsg: struct iovec is in sys/uio.h
 
 struct msghdr {
     void *msg_name;                 // datagrams: the address (sendmsg: to, recvmsg: from)

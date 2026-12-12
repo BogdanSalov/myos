@@ -21,6 +21,7 @@
 #include <lib/fcntl.h>
 #include <lib/dirent.h>
 #include <lib/sys/stat.h>
+#include <lib/sys/uio.h>
 
 #define E(code) ((uint64_t) (int64_t) -(code))     // error result
 #define R(v)    ((uint64_t) (int64_t) (v))          // a result that may be a negative error
@@ -443,4 +444,223 @@ uint64_t sys_fsync(uint64_t fd) {
         return E(EBADF);
     fd_put(f);
     return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Scatter/gather and positioned I/O                                         */
+/* ------------------------------------------------------------------------- */
+
+#define IO_MAX  0x7FFFF000ULL       // Linux MAX_RW_COUNT: longer requests are cut
+
+/*
+ * The iovec array of the program: checked (readable, every buffer mapped with
+ * the access the call needs) and the total length cut to IO_MAX. 0 or -errno
+ */
+static int iov_check(uint64_t uiov, uint64_t cnt, int write_to_user) {
+    if(cnt > UIO_MAXIOV)
+        return -EINVAL;
+    if(cnt && !buf_ok(uiov, cnt * sizeof(struct iovec), 0))
+        return -EFAULT;
+    const struct iovec *iov = (const struct iovec *) uiov;
+    uint64_t total = 0;
+    for(uint64_t i = 0; i < cnt; i++) {
+        uint64_t len = iov[i].iov_len;
+        if((int64_t) len < 0 || total + len < total)
+            return -EINVAL;
+        total += len;
+        if(len && !buf_ok((uint64_t) iov[i].iov_base, len, write_to_user))
+            return -EFAULT;
+    }
+    return 0;
+}
+
+/*
+ * One pass over the buffers: stops at the first short transfer (a terminal line,
+ * what a pipe holds) like Linux, so a read never waits for more once it has data.
+ * pos < 0: at the file position, else at pos (pread/pwrite). Bytes, or -errno if
+ * nothing was transferred
+ */
+static int64_t iov_io(vfile_t *f, uint64_t uiov, uint64_t cnt, int64_t pos, int writing) {
+    const struct iovec *iov = (const struct iovec *) uiov;
+    uint64_t done = 0;
+    for(uint64_t i = 0; i < cnt && done < IO_MAX; i++) {
+        uint64_t len = iov[i].iov_len;
+        if(len == 0)
+            continue;
+        if(len > IO_MAX - done)
+            len = IO_MAX - done;
+        void *buf = iov[i].iov_base;
+        int64_t r;
+        if(pos < 0)
+            r = writing ? vfs_write(f, buf, len) : vfs_read(f, buf, len);
+        else
+            r = writing ? vfs_pwrite(f, buf, (uint64_t) pos + done, len)
+                        : vfs_pread(f, buf, (uint64_t) pos + done, len);
+        if(r < 0)
+            return done ? (int64_t) done : r;
+        done += r;
+        if((uint64_t) r < len)
+            break;
+    }
+    return (int64_t) done;
+}
+
+static uint64_t vector_io(uint64_t fd, uint64_t uiov, uint64_t cnt, int64_t pos, int writing) {
+    if(pos < -1)
+        return E(EINVAL);
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    int r = iov_check(uiov, cnt, !writing);
+    int64_t res = r < 0 ? r : iov_io(f, uiov, cnt, pos, writing);
+    fd_put(f);
+    return R(res);
+}
+
+/* 19: readv(fd, iov, iovcnt) */
+uint64_t sys_readv(uint64_t fd, uint64_t iov, uint64_t cnt) {
+    return vector_io(fd, iov, cnt, -1, 0);
+}
+
+/* 20: writev(fd, iov, iovcnt) */
+uint64_t sys_writev(uint64_t fd, uint64_t iov, uint64_t cnt) {
+    return vector_io(fd, iov, cnt, -1, 1);
+}
+
+/* 295: preadv(fd, iov, iovcnt, offset) (the high half of the offset in r8 is
+ * for 32-bit programs: ignored here) */
+uint64_t sys_preadv(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off) {
+    if((int64_t) off < 0)
+        return E(EINVAL);
+    return vector_io(fd, iov, cnt, (int64_t) off, 0);
+}
+
+/* 296: pwritev(fd, iov, iovcnt, offset) */
+uint64_t sys_pwritev(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off) {
+    if((int64_t) off < 0)
+        return E(EINVAL);
+    return vector_io(fd, iov, cnt, (int64_t) off, 1);
+}
+
+// pread64 / pwrite64: one buffer at an offset; the file position stays
+static uint64_t positioned_io(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off, int writing) {
+    if((int64_t) off < 0)
+        return E(EINVAL);
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    if(n > IO_MAX)
+        n = IO_MAX;
+    int64_t r;
+    if(n && !buf_ok(buf, n, !writing))
+        r = -EFAULT;
+    else
+        r = writing ? vfs_pwrite(f, (void *) buf, off, n) : vfs_pread(f, (void *) buf, off, n);
+    fd_put(f);
+    return R(r);
+}
+
+/* 17: pread64(fd, buf, count, offset) */
+uint64_t sys_pread64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off) {
+    return positioned_io(fd, buf, n, off, 0);
+}
+
+/* 18: pwrite64(fd, buf, count, offset) */
+uint64_t sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off) {
+    return positioned_io(fd, buf, n, off, 1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Links, owners, permissions: MyOS has none of them                         */
+/* ------------------------------------------------------------------------- */
+
+// The file (dirfd, path, AT_EMPTY_PATH in flags) exists: 0 or -errno
+static int at_exists(uint64_t dirfd, uint64_t path, uint64_t flags) {
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, (flags & AT_EMPTY_PATH) != 0);
+    if(r < 0)
+        return r;
+    vfs_stat_t vs;
+    if(r & AT_EMPTY) {
+        if((int) dirfd == AT_FDCWD)
+            return vfs_stat(cur()->cwd, &vs);
+        vfile_t *f = fd_get(cur(), (int) dirfd);
+        if(f == NULL)
+            return -EBADF;
+        r = vfs_fstat(f, &vs);
+        fd_put(f);
+        return r;
+    }
+    int slash = r & AT_SLASH;
+    r = vfs_stat(abs, &vs);
+    if(r == 0 && slash && vs.type != FS_DIR)
+        r = -ENOTDIR;
+    return r;
+}
+
+/* 267: readlinkat(dirfd, path, buf, size): there are no symbolic links, so an
+ * existing file is EINVAL (not a link) like on Linux */
+uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t size) {
+    if((int64_t) size <= 0)
+        return E(EINVAL);
+    if(!buf_ok(buf, size, 1))
+        return E(EFAULT);
+    int r = at_exists(dirfd, path, 0);
+    return r < 0 ? R(r) : E(EINVAL);
+}
+
+/* 89: readlink(path, buf, size) */
+uint64_t sys_readlink(uint64_t path, uint64_t buf, uint64_t size) {
+    return sys_readlinkat((uint64_t) (int64_t) AT_FDCWD, path, buf, size);
+}
+
+/* 268: fchmodat(dirfd, path, mode): no permission bits are kept, the file must exist */
+uint64_t sys_fchmodat(uint64_t dirfd, uint64_t path, uint64_t mode) {
+    (void) mode;
+    return R(at_exists(dirfd, path, 0));
+}
+
+/* 90: chmod(path, mode) */
+uint64_t sys_chmod(uint64_t path, uint64_t mode) {
+    return sys_fchmodat((uint64_t) (int64_t) AT_FDCWD, path, mode);
+}
+
+/* 91: fchmod(fd, mode) */
+uint64_t sys_fchmod(uint64_t fd, uint64_t mode) {
+    (void) mode;
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    fd_put(f);
+    return 0;
+}
+
+// Everything belongs to user 0, group 0: only those (or -1, "unchanged") are accepted
+static int owner_ok(uint64_t uid, uint64_t gid) {
+    return ((uint32_t) uid == 0 || (uint32_t) uid == 0xFFFFFFFFU) &&
+           ((uint32_t) gid == 0 || (uint32_t) gid == 0xFFFFFFFFU);
+}
+
+/* 260: fchownat(dirfd, path, uid, gid, flags) */
+uint64_t sys_fchownat(uint64_t dirfd, uint64_t path, uint64_t uid, uint64_t gid, uint64_t flags) {
+    if(flags & ~(uint64_t) (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return E(EINVAL);
+    int r = at_exists(dirfd, path, flags);
+    if(r < 0)
+        return R(r);
+    return owner_ok(uid, gid) ? 0 : E(EPERM);
+}
+
+/* 92: chown(path, uid, gid); 94: lchown (no links: the same) */
+uint64_t sys_chown(uint64_t path, uint64_t uid, uint64_t gid) {
+    return sys_fchownat((uint64_t) (int64_t) AT_FDCWD, path, uid, gid, 0);
+}
+
+/* 93: fchown(fd, uid, gid) */
+uint64_t sys_fchown(uint64_t fd, uint64_t uid, uint64_t gid) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    fd_put(f);
+    return owner_ok(uid, gid) ? 0 : E(EPERM);
 }

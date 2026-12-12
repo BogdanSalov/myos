@@ -81,7 +81,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     if(p == NULL || me == NULL || proc_is_kernel(p))
         return -EPERM;
     uint64_t known = CSIGNAL | CLONE_THREAD_FLAGS | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
-                     CLONE_CHILD_CLEARTID | CLONE_DETACHED | CLONE_CHILD_SETTID;
+                     CLONE_CHILD_CLEARTID | CLONE_DETACHED | CLONE_CHILD_SETTID | CLONE_VFORK;
     if(flags & ~known)
         return -EINVAL;
     if((flags & CLONE_PARENT_SETTID) && ((ptid & 3) || !vmm_user_ok(p->pdir, ptid, sizeof(int), 1)))
@@ -89,6 +89,22 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     if(stack >= USER_SPACE_END)
         return -EINVAL;
     
+    // vfork (posix_spawn: CLONE_VM | CLONE_VFORK | SIGCHLD with a stack): a fork on
+    // that stack whose parent waits until the child runs exec or ends. The
+    // memory is a copy-on-write copy, not shared: what the child writes before
+    // exec stays its own (the C libraries report exec errors through a pipe)
+    if(flags & CLONE_VFORK) {
+        if(flags & ((CLONE_THREAD_FLAGS & ~CLONE_VM) | CLONE_SETTLS | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID))
+            return -EINVAL;
+        if((flags & CSIGNAL) != 0 && (flags & CSIGNAL) != SIGCHLD)
+            return -EINVAL;
+        int pid = proc_fork_vfork(r, stack ? stack : r->rsp);
+        if(pid > 0 && (flags & CLONE_PARENT_SETTID))
+            *(int *) ptid = pid;
+        if(pid > 0)
+            proc_vfork_wait(pid);
+        return pid;
+    }
     if(!(flags & CLONE_VM)) {
         // fork: nothing else may be shared, the child's ids live in its own memory
         if(flags & (CLONE_THREAD_FLAGS | CLONE_SETTLS | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID))

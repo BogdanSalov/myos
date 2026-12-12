@@ -19,6 +19,7 @@
 #define THREAD_H
 
 #include <types.h>
+#include <proc/ksig.h>
 
 #define KERNEL_STACK_SIZE   (16 * 1024)     // KSTACK_PAGES in mm/kstack.h
 
@@ -71,8 +72,13 @@ typedef struct thread {
     volatile int on_cpu;            // the CPU that runs it, -1: none
     int last_cpu;                   // where it ran last
     // Signals (proc/signal.c): the handlers and process-directed ones are in process_t
-    volatile uint32_t sig_pending;  // sent to this thread (a fault, tgkill)
-    uint32_t sig_mask;              // blocked by this thread
+    volatile uint64_t sig_pending;  // sent to this thread (a fault, tgkill); bit sig - 1
+    uint64_t sig_mask;              // blocked by this thread
+    uint64_t sig_wait;              // rt_sigtimedwait: these blocked ones end the wait too
+    uint64_t sig_saved_mask;        // rt_sigsuspend: the mask to restore (sig_restore_mask)
+    int sig_restore_mask;           // after the handler (in its frame) or at the end of the call
+    // sigaltstack: the stack of handlers with SA_ONSTACK (alt_size 0: none)
+    uint64_t alt_sp, alt_size;
     // The thread pointer of the program (%fs base, MSR_FS_BASE): its TLS block.
     // Set by arch_prctl(ARCH_SET_FS); loaded by the scheduler when it changes
     uint64_t fs_base;

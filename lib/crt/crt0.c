@@ -16,10 +16,11 @@
 
 
 /*
- * Program entry point: the kernel starts programs at _start with
- * rdi = argc, rsi = argv and rdx = envp (the environment, "NAME=value"); the
- * auxiliary vector (AT_* pairs) follows envp's NULL. _start sets up the TLS block
- * of the main thread (%fs, errno is in it), then main's return value goes to exit()
+ * Program entry point: the kernel starts programs at _start with the System V
+ * initial stack: rsp -> argc, argv[0..argc-1], NULL, envp (the environment,
+ * "NAME=value"), NULL, then the auxiliary vector (AT_* pairs). _start passes rsp
+ * to __myos_start, which sets up the TLS block of the main thread (%fs, errno is
+ * in it), then main's return value goes to exit()
  */
 
 #include <lib/unistd.h>
@@ -101,16 +102,35 @@ static void tls_setup(char **envp) {
         __syscall_raw(SYS_EXIT_GROUP, 127, 0, 0);
 }
 
-void __myos_start(long argc, char **argv, char **envp) {
+// Constructors (lib/user.ld: .preinit_array, .init_array), in order
+typedef void (*init_fn_t)(void);
+extern init_fn_t __preinit_array_start[] __attribute__((weak, visibility("hidden")));
+extern init_fn_t __preinit_array_end[] __attribute__((weak, visibility("hidden")));
+extern init_fn_t __init_array_start[] __attribute__((weak, visibility("hidden")));
+extern init_fn_t __init_array_end[] __attribute__((weak, visibility("hidden")));
+
+static void run_constructors() {
+    for(init_fn_t *f = __preinit_array_start; f < __preinit_array_end; f++)
+        (*f)();
+    for(init_fn_t *f = __init_array_start; f < __init_array_end; f++)
+        (*f)();
+}
+
+void __myos_start(long *sp) {
+    long argc = sp[0];
+    char **argv = (char **) (sp + 1);
+    char **envp = argv + argc + 1;
     tls_setup(envp);
     environ = envp;
+    run_constructors();
     exit(main((int) argc, argv, envp));
 }
 
 asm(".section .text\n"
     ".global _start\n"
     "_start:\n"
-    "    andq $-16, %rsp\n"        // 16 bytes alignment required by the ABI
     "    xorq %rbp, %rbp\n"
+    "    movq %rsp, %rdi\n"           // argc, argv, envp, auxv
+    "    andq $-16, %rsp\n"        // 16 bytes alignment required by the ABI
     "    call __myos_start\n"
     "    ud2\n");

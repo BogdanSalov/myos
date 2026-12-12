@@ -30,6 +30,29 @@
 #define MAP_FIXED       0x10    // exactly at addr (replaces what was there)
 #define MAP_ANONYMOUS   0x20    // no file: fd is ignored (pass -1)
 #define MAP_ANON        MAP_ANONYMOUS
+// Linux hints the kernel accepts and ignores (pages always come on demand)
+#define MAP_GROWSDOWN   0x0100
+#define MAP_DENYWRITE   0x0800
+#define MAP_EXECUTABLE  0x1000
+#define MAP_LOCKED      0x2000
+#define MAP_NORESERVE   0x4000
+#define MAP_POPULATE    0x8000
+#define MAP_NONBLOCK    0x10000
+#define MAP_STACK       0x20000
+#define MAP_HUGETLB     0x40000
+#define MAP_FIXED_NOREPLACE 0x100000    // at addr or EEXIST (never elsewhere)
+
+// madvise advice (Linux values)
+#define MADV_NORMAL     0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_DONTNEED   4       // not supported (EINVAL): would have to zero the pages
+#define MADV_FREE       8       // accepted: the pages stay as they are
+
+// mremap flags
+#define MREMAP_MAYMOVE  1
+#define MREMAP_FIXED    2
 
 #define MAP_FAILED      ((void *) -1)
 
