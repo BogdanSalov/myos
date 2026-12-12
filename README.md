@@ -313,6 +313,8 @@ tar xf musl-1.2.5.tar.gz
 tools/musl-build.sh musl-1.2.5            # або: tools/musl-build.sh musl-1.2.5 /інша/папка
 ```
 
+Скрипт збирає musl з `-fPIE`: лише тоді `libc.a` складається з позиційно-незалежного коду, і з ним можна лінкувати `-static-pie` (gcc у Debian/Ubuntu робить такий код і так, а gcc у Fedora — ні). Якщо `libc.a` у `MUSL_DIR` не такий, `make` пише `musl: ... is not position independent code: musltest-pie skipped` і не збирає `musltest-pie` (решта, зокрема динамічні програми, збирається як завжди).
+
 Якщо `libc.so` зібрано без правки, `make` про це каже, і тестові програми отримують шлях `/system/lib` у себе (`DT_RUNPATH`); свої програми тоді лінкуйте з `-Wl,-rpath,/system/lib`.
 
 Своя програма (`S` — файл специфікацій, який склав `make`):
