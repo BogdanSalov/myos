@@ -169,8 +169,24 @@ else
 MUSL_GCC := $(shell command -v musl-gcc 2>/dev/null)
 MUSL_DEP :=
 endif
+# static-pie needs a libc.a of position independent code (and rcrt1.o): musl puts
+# PIC objects into libc.a only when the compiler makes PIC by default (Debian/Ubuntu
+# gcc does, Fedora's doesn't; tools/musl-build.sh passes -fPIE). Absolute 32-bit
+# relocations in libc.a = not PIC: then musltest-pie is skipped
+MUSL_PIE := $(BIN)/musltest-pie
+ifneq ($(MUSL_LIBC_A),)
+ifeq ($(wildcard $(MUSL_DIR)/lib/rcrt1.o),)
+MUSL_PIE :=
+else ifneq ($(shell readelf -rW "$(MUSL_LIBC_A)" 2>/dev/null | grep -m1 -E 'R_X86_64_32S? '),)
+MUSL_PIE :=
+endif
+ifeq ($(MUSL_PIE),)
+$(info musl: $(MUSL_LIBC_A) is not position independent code: musltest-pie skipped (rebuild musl with tools/musl-build.sh, or CFLAGS=-fPIE ./configure))
+$(shell rm -f $(BIN)/musltest-pie)
+endif
+endif
 ifneq ($(MUSL_GCC),)
-MUSL_APPS := $(BIN)/musltest $(BIN)/musltest-pie
+MUSL_APPS := $(BIN)/musltest $(MUSL_PIE)
 # After the rule above (it links with lib/user.ld): the disks below get them too
 APPS += $(MUSL_APPS)
 apps: $(MUSL_APPS)

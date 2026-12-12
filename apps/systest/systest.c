@@ -1481,8 +1481,14 @@ static void test_musl(char *self) {
     }
     check("musl (static): stdio, stack, auxv, TLS, signals, spawn, threads",
           code == 0 && strstr_simple(out, "musltest: 0 failed") && len >= 3 && strcmp(out + len - 3, "bye") == 0);
-    code = run_musl(pie, "quick", "", out, sizeof(out));
-    check("musl (static-pie, loaded at 8 MB): argv, auxv, stdout", code == 0 && strstr_simple(out, "musltest quick: 0 failed"));
+    // Not built when musl's libc.a isn't position independent code
+    if(access(pie, F_OK) == 0) {
+        code = run_musl(pie, "quick", "", out, sizeof(out));
+        check("musl (static-pie, loaded at 8 MB): argv, auxv, stdout",
+              code == 0 && strstr_simple(out, "musltest quick: 0 failed"));
+    } else {
+        printf("musl: %s not built (libc.a not PIC): skipped\n", pie);
+    }
 
     // On a terminal: line buffered stdout, one line per scanf
     int m;
