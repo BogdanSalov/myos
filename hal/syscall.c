@@ -57,6 +57,7 @@
 #include <proc/handle.h>
 #include <proc/hobjects.h>
 #include <proc/handle_fd.h>
+#include <proc/task.h>
 #include <proc/fd.h>
 #include <proc/signal.h>
 #include <fs/vfs_syscalls.h>
@@ -282,6 +283,9 @@ static int copy_env(uint64_t envp, char *env, int size) {
     return 0;
 }
 
+// The loader is not reentrant (one program is loaded at a time)
+static mutex_t spawn_lock = MUTEX_INIT;
+
 static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t pgid, uint64_t envp) {
     char abs[VFS_PATH_LEN];
     static char arguments[VFS_PATH_LEN];
@@ -309,8 +313,6 @@ static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t
         if(!ok)
             return E(ESRCH);
     }
-    // The loader is not reentrant (one program is loaded at a time)
-    static mutex_t spawn_lock = MUTEX_INIT;
     mutex_lock(&spawn_lock);
     strcpy(arguments, args ? (char *) args : "");
     if(envp && (r = copy_env(envp, env, sizeof(env))) < 0) {
@@ -401,6 +403,61 @@ static uint64_t sys_execve(struct regs *r) {
 }
 
 /*
+ * 1042: process_spawn(path, argv, envp, handles, nhandles, flags) -> handle
+ * (include/lib/handle.h): a new program, no fork; the handles listed move to
+ * it (proc/task.c). argv like execve; envp NULL: the default environment
+ */
+static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
+                                  uint64_t nhandles, uint64_t flags) {
+    if(flags)
+        return E(EINVAL);
+    if(nhandles > H_SPAWN_MAX_HANDLES)
+        return E(EINVAL);
+    if(nhandles && !buf_ok(uhandles, nhandles * sizeof(int32_t), 0))
+        return E(EFAULT);
+    int32_t hv[H_SPAWN_MAX_HANDLES];
+    memcpy(hv, (void *) uhandles, nhandles * sizeof(int32_t));
+    exec_args_t *a = (exec_args_t *) kmalloc(sizeof(exec_args_t));
+    task_spawn_t *s = kmalloc(sizeof(task_spawn_t));
+    if(a == NULL || s == NULL) {
+        kfree(a);
+        kfree(s);
+        return E(ENOMEM);
+    }
+    memset(s, 0, sizeof(*s));
+    process_t *me = cur();
+    int n = user_path(path, a->path);
+    vfs_stat_t st;
+    memset(&st, 0, sizeof(st));
+    if(n == 0)
+        n = vfs_stat(a->path, &st);
+    if(n == 0 && st.type != FS_FILE)
+        n = -EACCES;
+    if(n == 0)
+        n = copy_argv(uargv, path, a);
+    int err = (n < 0) ? n : 0;
+    if(err == 0 && uenvp)
+        err = copy_env(uenvp, a->env, sizeof(a->env));
+    if(err == 0)
+        err = task_spawn_begin(s, hv, (uint32_t) nhandles);
+    if(err == 0) {
+        proc_start_opts_t o = { a->args, a->lens, n, task_spawn_setup, s };
+        mutex_lock(&spawn_lock);
+        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, me->cwd, me->files, me->pgid,
+                                  uenvp ? a->env : NULL, NULL, &o, &err);
+        mutex_unlock(&spawn_lock);
+        if(pid == PROC_STOPPED)
+            task_spawn_abort(s);
+        else
+            task_spawn_done(s);
+    }
+    int h = s->handle;
+    kfree(a);
+    kfree(s);
+    return err < 0 ? R(err) : (uint64_t) h;
+}
+
+/*
  * wait4(pid, &status, options, rusage) -> pid of the child that ended, 0 if none
  * (WNOHANG). pid -1: any child. The child is removed. status in the Linux form:
  * exit code << 8, or the signal that ended it. rusage: the child's CPU time
@@ -410,11 +467,6 @@ static uint64_t sys_execve(struct regs *r) {
 #define WCONTINUED  8
 #define __WALL      0x40000000
 #define __WCLONE    0x80000000
-static int wait_status(int code) {
-    if(code <= EXIT_SIGNALED(1) && code > EXIT_SIGNALED(KSIG_NSIG))
-        return EXIT_SIGNALED(0) - code;         // killed: the signal in bits 0-6
-    return (code & 0xFF) << 8;
-}
 
 static uint64_t sys_wait4(uint64_t pid, uint64_t status, uint64_t options, uint64_t ru) {
     if(options & ~(uint64_t) (WNOHANG | WUNTRACED | WCONTINUED | __WALL | __WCLONE))
@@ -449,7 +501,7 @@ static uint64_t sys_wait4(uint64_t pid, uint64_t status, uint64_t options, uint6
                 me->child_user_ns += p->user_ns + p->child_user_ns;
                 me->child_sys_ns += p->sys_ns + p->child_sys_ns;
                 if(status)
-                    *(int *) status = wait_status(p->exit_code);
+                    *(int *) status = proc_wait_status(p->exit_code);
                 cu = p->user_ns + p->child_user_ns;
                 cs = p->sys_ns + p->child_sys_ns;
                 break;
@@ -2034,6 +2086,14 @@ static const syscall_t myos_syscalls[] = {
     // The fd <-> handle bridge (proc/handle_fd.c)
     [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
     [SYS_FD_FROM_H - SYS_MYOS_BASE] = CALL(sys_fd_from_h),
+    // Processes and threads (proc/task.c)
+    [SYS_PROCESS_SELF - SYS_MYOS_BASE] = CALL(sys_process_self),
+    [SYS_THREAD_SELF - SYS_MYOS_BASE] = CALL(sys_thread_self),
+    [SYS_PROCESS_SPAWN - SYS_MYOS_BASE] = CALL(sys_process_spawn),
+    [SYS_PROCESS_KILL - SYS_MYOS_BASE] = CALL(sys_process_kill),
+    [SYS_PROCESS_INFO - SYS_MYOS_BASE] = CALL(sys_process_info),
+    [SYS_THREAD_INFO - SYS_MYOS_BASE] = CALL(sys_thread_info),
+    [SYS_STARTUP_HANDLES - SYS_MYOS_BASE] = CALL(sys_startup_handles),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))

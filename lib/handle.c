@@ -100,3 +100,33 @@ int h_from_fd(int fd, uint32_t rights) {
 int fd_from_h(int h, int flags) {
     return (int) syscall(SYS_FD_FROM_H, h, flags, 0, 0, 0);
 }
+
+int h_process_self(void) {
+    return (int) syscall(SYS_PROCESS_SELF, 0, 0, 0, 0, 0);
+}
+
+int h_thread_self(void) {
+    return (int) syscall(SYS_THREAD_SELF, 0, 0, 0, 0, 0);
+}
+
+int h_process_spawn(const char *path, char *const argv[], char *const envp[],
+                    const int32_t *handles, uint32_t nhandles, uint32_t flags) {
+    return (int) syscall6(SYS_PROCESS_SPAWN, (long) path, (long) argv, (long) envp, (long) handles,
+                          nhandles, flags);
+}
+
+int h_process_kill(int h) {
+    return (int) syscall(SYS_PROCESS_KILL, h, 0, 0, 0, 0);
+}
+
+int h_process_info(int h, h_process_info_t *info) {
+    return (int) syscall(SYS_PROCESS_INFO, h, (long) info, 0, 0, 0);
+}
+
+int h_thread_info(int h, h_thread_info_t *info) {
+    return (int) syscall(SYS_THREAD_INFO, h, (long) info, 0, 0, 0);
+}
+
+int h_startup_handles(int32_t *out, uint32_t max) {
+    return (int) syscall(SYS_STARTUP_HANDLES, (long) out, max, 0, 0, 0);
+}

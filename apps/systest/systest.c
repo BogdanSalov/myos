@@ -46,6 +46,8 @@ static int failed = 0;
 // apps/systest/threads.c: clone, pthread
 void test_threads(char *self, void (*check)(char *what, int ok));
 void test_kobjects(char *self, void (*check)(char *what, int ok));
+void test_tasks(char *self, void (*check)(char *what, int ok));
+int task_child(int argc, char **argv);
 
 static int strstr_simple(char *text, char *word) {
     int n = strlen(word);
@@ -4557,6 +4559,8 @@ int main(int argc, char **argv, char **envp) {
         h_info_t in;
         return (h_info(atoi(argv[2]), &in) == -1 && errno == EBADF) ? 0 : 1;
     }
+    if(argc > 1 && strcmp(argv[1], "htask") == 0)
+        return task_child(argc, argv);
     if(argc > 1 && strcmp(argv[1], "exectls") == 0)
         return exec_tls_ok() ? 0 : 1;
     if(argc > 1 && strcmp(argv[1], "overflow") == 0)
@@ -4634,6 +4638,7 @@ int main(int argc, char **argv, char **envp) {
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
     test_handle_fd();
+    test_tasks(argv[0], check);
     test_init(argv[0]);
 
     printf("%d tests failed\n", failed);
