@@ -136,22 +136,90 @@ $(APPS): $(USER_LIB_OBJ) $(USER_LD)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^)
 
-# Optional: a test program built with musl (static and static-pie), when musl-gcc
-# is installed (Debian/Ubuntu: musl-tools). systest runs it; without it, skipped.
-# Programs linked with another C library must start at 8 MB or above
-MUSL_GCC ?= $(shell command -v musl-gcc 2>/dev/null)
+# --- musl (optional) ------------------------------------------------------------
+#
+# MUSL_DIR: a musl install dir, only include/ and lib/ are needed (tools/musl-build.sh
+# makes one). Programs are compiled with gcc and a specs file made from it
+# (tools/musl-specs.sh, like musl-gcc), so no musl-gcc is needed. Default: the first
+# of these that exists; another one: make MUSL_DIR=/path (no spaces)
+MUSL_DIR ?= $(firstword $(wildcard /home/bohdan/Завантажене/musl $(HOME)/musl/build))
+MYOS_LDSO := /system/lib/ld-myos.so
+MUSL_SPECS := $(BUILD)/musl/musl-gcc.specs
+MUSL_LIBC := $(if $(MUSL_DIR),$(wildcard $(MUSL_DIR)/lib/libc.so))
+MUSL_LIBC_A := $(if $(MUSL_DIR),$(wildcard $(MUSL_DIR)/lib/libc.a))
+ifneq ($(wildcard $(MUSL_DIR)/include/stdio.h),)
+MUSL_CC := $(CC) -specs $(MUSL_SPECS)
+MUSL_DEP := $(MUSL_SPECS)
+# Rewritten only when MUSL_DIR changes (the programs are rebuilt then)
+$(MUSL_SPECS): tools/musl-specs.sh FORCE
+	@mkdir -p $(dir $@)
+	@sh tools/musl-specs.sh "$(MUSL_DIR)" $(MYOS_LDSO) > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; echo "musl: $(MUSL_DIR)"; fi
+else
+$(info musl: no musl in MUSL_DIR=$(MUSL_DIR) (include/stdio.h, lib/libc.so): dynamic programs and /system/lib skipped)
+MUSL_LIBC :=
+MUSL_LIBC_A :=
+endif
+
+# A test program built with musl (static and static-pie): with libc.a from MUSL_DIR,
+# else musl-gcc from PATH (Debian/Ubuntu: musl-tools). systest runs it; without it,
+# skipped. Programs linked with another C library must start at 8 MB or above
+ifneq ($(MUSL_LIBC_A),)
+MUSL_GCC := $(MUSL_CC)
+else
+MUSL_GCC := $(shell command -v musl-gcc 2>/dev/null)
+MUSL_DEP :=
+endif
 ifneq ($(MUSL_GCC),)
 MUSL_APPS := $(BIN)/musltest $(BIN)/musltest-pie
 # After the rule above (it links with lib/user.ld): the disks below get them too
 APPS += $(MUSL_APPS)
 apps: $(MUSL_APPS)
 endif
-$(BIN)/musltest: apps/musltest/musltest.c
+$(BIN)/musltest: apps/musltest/musltest.c $(MUSL_DEP)
 	@mkdir -p $(dir $@)
 	$(MUSL_GCC) -static -O2 -Wall -Werror -s -Wl,-Ttext-segment=0x800000 $< -o $@
-$(BIN)/musltest-pie: apps/musltest/musltest.c
+$(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_DEP)
 	@mkdir -p $(dir $@)
 	$(MUSL_GCC) -static-pie -fPIE -O2 -Wall -Werror -s $< -o $@
+
+# Dynamic linking: musl's libc.so is the C library and the dynamic linker at once.
+# Only lib/libc.so goes to MyOS (the headers stay on this machine). build/system is
+# /system on the disks, the USB drive and in build/apps.tar:
+#   /system/lib/libc.so, /system/lib/ld-myos.so   the same file (ld-myos.so: PT_INTERP)
+#   /system/lib/libdyntest.so, libdynplug.so     test libraries of apps/dyntest
+# Without MUSL_DIR/lib/libc.so nothing of this is built and the disks have no /system
+SYS := $(BUILD)/system
+SYSTEM_FILES :=
+ifneq ($(MUSL_LIBC),)
+SYSTEM_FILES += $(SYS)/lib/libc.so $(SYS)/lib/ld-myos.so $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so
+APPS += $(BIN)/dyntest
+apps: $(BIN)/dyntest $(SYSTEM_FILES)
+# A libc.so not built by tools/musl-build.sh looks in /lib:/usr/local/lib:/usr/lib
+# (its default path is compiled in): the test programs then carry /system/lib
+# themselves (DT_RUNPATH)
+ifeq ($(shell grep -qaF '/system/lib' "$(MUSL_LIBC)" && echo yes),)
+DYN_RPATH := -Wl,-rpath,/system/lib
+$(info musl: $(MUSL_LIBC) looks for libraries in /lib:/usr/lib, not /system/lib (see tools/musl-build.sh))
+endif
+endif
+# For make-disk.sh and tools/usb.sh: the tree copied to /system (empty: none)
+SYSTEM_DIR := $(if $(SYSTEM_FILES),$(SYS))
+export SYSTEM_DIR
+
+$(SYS)/lib/libc.so: $(MUSL_LIBC)
+	@mkdir -p $(dir $@)
+	cp -L "$<" $@
+$(SYS)/lib/ld-myos.so: $(SYS)/lib/libc.so
+	cp $< $@
+$(SYS)/lib/libdyntest.so: apps/dyntest/libdyntest.c $(SYS)/lib/libc.so $(MUSL_SPECS)
+	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s $< -o $@
+$(SYS)/lib/libdynplug.so: apps/dyntest/libdynplug.c $(SYS)/lib/libdyntest.so
+	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s $< -L$(SYS)/lib -ldyntest $(DYN_RPATH) -o $@
+# PIE: loaded at 8 MB like a static-pie; PT_INTERP is MYOS_LDSO (the specs file)
+$(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -fPIE -pie -O2 -Wall -Werror -s $< -L$(SYS)/lib -ldyntest $(DYN_RPATH) -o $@
 
 myos.iso: kernel.bin grub.cfg
 	@mkdir -p $(BUILD)/iso/boot/grub
@@ -159,7 +227,7 @@ myos.iso: kernel.bin grub.cfg
 	cp grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
 	$(MKRESCUE) -o $@ $(BUILD)/iso
 
-disk.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg grub.cfg make-disk.sh
+disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg grub.cfg make-disk.sh
 	bash make-disk.sh $@
 
 disk: disk.img
@@ -167,7 +235,7 @@ disk: disk.img
 # Automatic test: a disk whose GRUB passes "autotest", QEMU without a window;
 # init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log).
 # (the disks boot only with UEFI: test-uefi is the same as test)
-build/test.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg tests/grub-autotest.cfg make-disk.sh
+build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
 test test-uefi: build/test.img
@@ -179,7 +247,7 @@ test-smp: build/test.img
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
-build/test-net.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg tests/grub-nettest.cfg make-disk.sh
+build/test-net.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg tests/grub-nettest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-nettest.cfg bash make-disk.sh $@ >/dev/null
 
 test-net: build/test-net.img
@@ -198,8 +266,9 @@ test-usb: kernel.bin $(APPS) build/test.img config/init.cfg config/net/dns.cfg m
 
 # The archive of the programs for GRUB's module2 (fs/initrd.c): /apps, /apps/core and
 # /config, unpacked by the kernel into a tmpfs root (the system runs from memory)
-build/apps.tar: $(APPS) config/init.cfg config/net/dns.cfg
+build/apps.tar: $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg
 	@rm -rf $(BUILD)/initrd && mkdir -p $(BUILD)/initrd/apps/core $(BUILD)/initrd/config/net
+	$(if $(SYSTEM_DIR),cp -r $(SYSTEM_DIR) $(BUILD)/initrd/system)
 	cp $(filter-out $(BIN)/core/%,$(APPS)) $(BUILD)/initrd/apps/
 	cp $(BIN)/core/* $(BUILD)/initrd/apps/core/
 	cp config/init.cfg $(BUILD)/initrd/config/
@@ -211,7 +280,7 @@ build/apps.tar: $(APPS) config/init.cfg config/net/dns.cfg
 # The kernel reads the drive (xHCI + USB mass storage): GRUB passes root=UUID=...;
 # the archive stays on the drive for the menu entry "programs from memory".
 # USB_RAM=yes: every entry boots from the archive (the old way)
-USB_FILES := kernel.bin $(APPS) build/apps.tar grub.cfg config/init.cfg config/net/dns.cfg tools/usb.sh
+USB_FILES := kernel.bin $(APPS) $(SYSTEM_FILES) build/apps.tar grub.cfg config/init.cfg config/net/dns.cfg tools/usb.sh
 
 usb-init: $(USB_FILES)
 	bash tools/usb.sh init $(DEV)

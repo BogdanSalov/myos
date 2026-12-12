@@ -52,6 +52,8 @@ static int exec_single_thread(process_t *p);
  * Process address space (user part)
  * |--------- image_base (>= 8MB) --------|
  * |            program image             |
+ * |  (dynamic program: unmapped page,    |
+ * |   then the dynamic linker, AT_BASE)  |
  * |------ image_base + image_size -------|
  * |          guard page (unmapped)       |
  * |  room for the stack (USER_STACK_MAX) |  pages mapped on the first use (page fault)
@@ -368,7 +370,7 @@ static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint6
     *w++ = 0;
     uint64_t auxv[2 * N_AUXV] = {
         AT_PHDR, phdr, AT_PHENT, sizeof(program_header_t), AT_PHNUM, phnum,
-        AT_PAGESZ, PAGE_SIZE, AT_BASE, 0, AT_FLAGS, 0, AT_ENTRY, img->entry,
+        AT_PAGESZ, PAGE_SIZE, AT_BASE, img->interp_base, AT_FLAGS, 0, AT_ENTRY, img->entry,
         AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0, AT_SECURE, 0,
         AT_PLATFORM, platform, AT_HWCAP, aux_hwcap(), AT_HWCAP2, 0, AT_CLKTCK, USER_CLK_TCK,
         AT_RANDOM, random, AT_EXECFN, execfn_at, AT_MINSIGSTKSZ, USER_MINSIGSTKSZ, AT_NULL, 0
@@ -606,7 +608,8 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
     page_dir_t *prev = get_page_directory();
     change_page_directory(proc->pdir);
     
-    int ok = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size);
+    int lerr = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size, name);
+    int ok = lerr == 0;
     if(ok && !build_stack_heap(thread, &proc->mem, proc->pdir)) {
         printk(KERN_INFO "Failed allocating memory for the stack\n");
         ok = 0;
@@ -621,7 +624,7 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
     free_elf_file(image, file_size);
     
     if(!ok) {
-        *err = -ENOMEM;
+        *err = lerr ? lerr : -ENOMEM;
         free_proc(proc);
         return PROC_STOPPED;
     }
@@ -826,8 +829,8 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     preempt_disable();
     page_dir_t *old = get_page_directory();
     change_page_directory(pdir);
-    if(!load_elf_relocate(&nt, &nm, pdir, image, file_size))
-        err = -ENOEXEC;
+    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, path)) < 0)
+        ;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
     else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))
@@ -953,8 +956,8 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     page_dir_t *old = get_page_directory();
     change_page_directory(pdir);
     int err = 0;
-    if(!load_elf_relocate(&nt, &nm, pdir, image, file_size))
-        err = -ENOEXEC;
+    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, path)) < 0)
+        ;
     else if(!build_stack_heap(&nt, &nm, pdir))
         err = -ENOMEM;
     else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))

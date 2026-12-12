@@ -21,6 +21,11 @@
 #include <lib/string.h>
 #include <elf.h>
 #include <drivers/video.h>
+#include <mm/mmap.h>
+#include <lib/errno.h>
+
+// Biggest alignment of the interpreter's segments honored (2 MB: large pages)
+#define INTERP_MAX_ALIGN        (2 * 1024 * 1024)
 
 // Executables are read here (kernel area, identity mapped) before being copied
 // Biggest executable file (it is read into contiguous physical memory)
@@ -60,12 +65,17 @@ int elf_validate(elf_header_t *eh, uint64_t file_size) {
         printk(KERN_INFO "Invalid program headers\n");
         return 0;
     }
-    // A program interpreter (ld.so) means dynamic linking: not supported.
-    // Static-pie (ET_DYN without PT_INTERP) relocates itself
+    // A program interpreter (the dynamic linker): one absolute path ending with
+    // its 0 inside the file. Static-pie (ET_DYN without PT_INTERP) relocates itself
     program_header_t *ph = (program_header_t *) ((uint8_t *) eh + eh->program_header);
     for(uint32_t i = 0; i < eh->entry_number_prog_header; i++) {
-        if(ph[i].p_type == ELF_PT_INTERP) {
-            printk(KERN_INFO "Dynamically linked program (link it with -static)\n");
+        if(ph[i].p_type != ELF_PT_INTERP)
+            continue;
+        uint64_t off = ph[i].p_offset, len = ph[i].p_file_size;
+        const char *s = (const char *) eh + off;
+        if(off >= file_size || len < 2 || len > VFS_PATH_LEN || len > file_size - off ||
+           s[0] != '/' || s[len - 1] != 0 || (uint64_t) strlen((char *) s) != len - 1) {
+            printk(KERN_INFO "Invalid program interpreter\n");
             return 0;
         }
     }
@@ -126,31 +136,37 @@ void free_elf_file(uint8_t *buf, uint64_t size) {
         pmm_free((void *) (phys + i * PAGE_SIZE));
 }
 
-/**
- * Copies the loadable segments to their addresses in the process address space
- * and fills img: image range, entry point, the address of the program headers
- * inside the image (AT_PHDR) and the load bias. ET_EXEC is loaded at its own
- * addresses; a static-pie (ET_DYN) is moved so that its lowest segment starts
- * at USER_SPACE_START (its startup code applies the relocations itself).
- * The process address space (pdir) must be the active one
+/*
+ * Where the segments of one ELF file went: [start, end) page aligned, the
+ * entry point, the program headers in memory (0: not in a segment) and the
+ * load bias (added to every address of an ET_DYN file)
  */
-int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image, uint64_t file_size) {
+typedef struct {
+    uint64_t start, end;
+    uint64_t entry, phdr, bias;
+} elf_map_t;
+
+/**
+ * Copies the loadable segments of image into pdir (the active address space).
+ * ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest segment
+ * starts at base (page aligned). Every segment must be in [USER_SPACE_START, MMAP_BASE)
+ */
+static int map_segments(page_dir_t *pdir, uint8_t *image, uint64_t file_size, uint64_t base, elf_map_t *out) {
     elf_header_t *eh = (elf_header_t *) image;
     program_header_t *ph = (program_header_t *) (image + eh->program_header);
     uint64_t phsize = (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t);
     
-    // Load bias: 0 for ET_EXEC, for ET_DYN the lowest segment goes to USER_SPACE_START
     uint64_t bias = 0;
     if(eh->type == ELF_TYPE_DYN) {
         uint64_t low = (uint64_t) -1;
         for(uint32_t i = 0; i < eh->entry_number_prog_header; i++)
             if(ph[i].p_type == ELF_PT_LOAD && ph[i].p_mem_size && ph[i].p_vaddr < low)
                 low = ph[i].p_vaddr;
-        if(low == (uint64_t) -1 || low >= USER_SPACE_END) {
+        if(low == (uint64_t) -1 || low >= MMAP_BASE) {
             printk(KERN_INFO "No loadable segments\n");
             return 0;
         }
-        bias = USER_SPACE_START - (low & ~(uint64_t) (PAGE_SIZE - 1));
+        bias = base - (low & ~(uint64_t) (PAGE_SIZE - 1));
     }
     
     uint64_t image_start = (uint64_t) -1;
@@ -166,7 +182,7 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
         
         uint64_t vaddr = ph[i].p_vaddr + bias;
         uint64_t end = vaddr + ph[i].p_mem_size;
-        if(vaddr < USER_SPACE_START || end > USER_SPACE_END || end < vaddr ||
+        if(vaddr < USER_SPACE_START || end > MMAP_BASE || end < vaddr ||
            ph[i].p_file_size > ph[i].p_mem_size ||
            ph[i].p_offset + ph[i].p_file_size > file_size) {
             printk(KERN_INFO "Invalid program segment (link programs at 8 MB or above)\n");
@@ -211,12 +227,108 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
     // PT_PHDR must point into the image, else the copy on the stack is used
     if(phdr && (phdr < image_start || phdr + phsize > image_end))
         phdr = 0;
-    
-    thread->eip = entry;
-    img->image_base = image_start;
-    img->image_size = image_end - image_start;
-    img->entry = entry;
-    img->phdr = phdr;
-    img->load_bias = bias;
+    out->start = image_start;
+    out->end = image_end;
+    out->entry = entry;
+    out->phdr = phdr;
+    out->bias = bias;
     return 1;
+}
+
+/**
+ * The interpreter (PT_INTERP) of a dynamically linked program: its path in
+ * the file (checked by elf_validate), NULL for a static program
+ */
+static const char *elf_interp(uint8_t *image) {
+    elf_header_t *eh = (elf_header_t *) image;
+    program_header_t *ph = (program_header_t *) (image + eh->program_header);
+    for(uint32_t i = 0; i < eh->entry_number_prog_header; i++)
+        if(ph[i].p_type == ELF_PT_INTERP)
+            return (const char *) (image + ph[i].p_offset);
+    return NULL;
+}
+
+/**
+ * Reads the interpreter. Its path is absolute ("/system/lib/ld-myos.so"); when
+ * the program runs from another disk than the root ("/mnt/sdb/apps/x") and the
+ * root has no such file, the same path on the program's disk (the part before
+ * "/apps/", like init's PATH)
+ */
+static uint8_t *load_interp(const char *interp, const char *path, uint64_t *size) {
+    if(vfs_type((char *) interp) == FS_FILE)
+        return load_elf_file((char *) interp, size);
+    const char *apps = NULL;
+    for(const char *c = path; c && *c && apps == NULL; c++)
+        if(strncmp((char *) c, "/apps/", 6) == 0)
+            apps = c;
+    if(apps && apps != path) {
+        char alt[VFS_PATH_LEN];
+        uint64_t n = apps - path;
+        if(n + strlen(interp) < sizeof(alt)) {
+            memcpy(alt, path, n);
+            strcpy(alt + n, interp);
+            if(vfs_type(alt) == FS_FILE)
+                return load_elf_file(alt, size);
+        }
+    }
+    printk(KERN_INFO "%s: interpreter %s not found\n", path ? path : "", interp);
+    return NULL;
+}
+
+/**
+ * Loads a program into the process address space pdir (it must be the active
+ * one) and fills img: image range, entry point (AT_ENTRY), the program headers
+ * inside the image (AT_PHDR), load bias, interpreter base (AT_BASE). ET_EXEC
+ * is loaded at its own addresses; an ET_DYN (PIE, static-pie) is moved so that
+ * its lowest segment starts at USER_SPACE_START.
+ * A dynamically linked program (PT_INTERP) also gets its interpreter, the
+ * dynamic linker (ld-myos.so = musl's libc.so), right after its image, and the
+ * thread starts there: the linker maps the libraries with mmap, relocates and
+ * jumps to AT_ENTRY. image/file_size: the program's file (validated), path: its name.
+ * Sets thread->eip. 0, or -errno
+ */
+int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
+                      uint64_t file_size, const char *path) {
+    elf_map_t prog;
+    if(!map_segments(pdir, image, file_size, USER_SPACE_START, &prog))
+        return -ENOEXEC;
+    img->entry = prog.entry;
+    img->phdr = prog.phdr;
+    img->load_bias = prog.bias;
+    img->interp_base = 0;
+    img->image_base = prog.start;
+    img->image_size = prog.end - prog.start;
+    thread->eip = prog.entry;
+    
+    const char *interp = elf_interp(image);
+    if(interp == NULL)
+        return 0;
+    uint64_t isize = 0;
+    uint8_t *iimage = load_interp(interp, path, &isize);
+    if(iimage == NULL)
+        return -ENOENT;
+    int err = -ELIBBAD;
+    elf_header_t *ieh = (elf_header_t *) iimage;
+    if(!elf_validate(ieh, isize) || ieh->type != ELF_TYPE_DYN || elf_interp(iimage)) {
+        printk(KERN_INFO "%s: bad interpreter %s\n", path ? path : "", interp);
+        goto out;
+    }
+    // After the program, one unmapped page between them, aligned like its segments
+    uint64_t align = PAGE_SIZE;
+    program_header_t *ph = (program_header_t *) (iimage + ieh->program_header);
+    for(uint32_t i = 0; i < ieh->entry_number_prog_header; i++)
+        if(ph[i].p_type == ELF_PT_LOAD && ph[i].align > align && ph[i].align <= INTERP_MAX_ALIGN &&
+           !(ph[i].align & (ph[i].align - 1)))
+            align = ph[i].align;
+    uint64_t base = (prog.end + PAGE_SIZE + align - 1) & ~(align - 1);
+    elf_map_t ld;
+    if(!map_segments(pdir, iimage, isize, base, &ld))
+        goto out;
+    img->interp_base = ld.start;
+    img->image_size = ld.end - prog.start;
+    thread->eip = ld.entry;
+    err = 0;
+out:
+    free_elf_file(iimage, isize);
+    return err;
 }

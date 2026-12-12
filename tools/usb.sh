@@ -149,6 +149,11 @@ copy_files() {
     cp build/bin/core/* "$stage/apps/core/"
     cp config/init.cfg "$stage/config/init.cfg"
     cp config/net/dns.cfg "$stage/config/net/dns.cfg"
+    # /system/lib: libc.so and the dynamic linker (Makefile: from MUSL_DIR)
+    SYSTEM_DIR=${SYSTEM_DIR-build/system}
+    if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then
+        cp -r "$SYSTEM_DIR" "$stage/system"
+    fi
     if [ "$full" = full ]; then
         mkdir -p "$stage/boot/grub/x86_64-efi" "$stage/EFI/BOOT"
         cp "$GRUB_EFI_MODS"/*.mod "$GRUB_EFI_MODS"/*.lst "$stage/boot/grub/x86_64-efi/"

@@ -44,6 +44,7 @@
 #include <lib/time.h>
 #include <lib/sys/mman.h>
 #include <mm/mmap.h>
+#include <proc/atomic.h>
 #include <lib/fcntl.h>
 #include <lib/poll.h>
 #include <lib/sys/socket.h>
@@ -1649,6 +1650,32 @@ static uint64_t random64() {
     return x ^ (x >> 31);
 }
 
+#define MEMBARRIER_CMD_QUERY                        0
+#define MEMBARRIER_CMD_PRIVATE_EXPEDITED            8
+#define MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED   16
+
+/*
+ * membarrier(cmd, flags, cpu_id): every running thread of this process passes a
+ * memory barrier before the call returns (musl's dlopen: the new TLS seen by
+ * all threads). The CPUs running our address space take an interrupt (a TLB
+ * shootdown of one page, waited for: iretq serializes them)
+ */
+static uint64_t sys_membarrier(uint64_t cmd, uint64_t flags) {
+    if(flags)
+        return E(EINVAL);
+    switch(cmd) {
+        case MEMBARRIER_CMD_QUERY:
+            return MEMBARRIER_CMD_PRIVATE_EXPEDITED | MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED;
+        case MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED:
+            return 0;
+        case MEMBARRIER_CMD_PRIVATE_EXPEDITED:
+            smp_mb();
+            tlb_flush_user(cur()->pdir, USER_SPACE_START, USER_SPACE_START + PAGE_SIZE);
+            return 0;
+    }
+    return E(EINVAL);
+}
+
 #define GRND_NONBLOCK   1
 #define GRND_RANDOM     2
 #define GRND_INSECURE   4
@@ -1971,6 +1998,7 @@ static const syscall_t syscalls[] = {
     [SYS_DUP3] = CALL(sys_dup3),
     [SYS_PIPE2] = CALL(sys_pipe2),
     [SYS_GETRANDOM] = CALL(sys_getrandom),
+    [SYS_MEMBARRIER] = CALL(sys_membarrier),
 };
 
 // MyOS's own calls, from SYS_MYOS_BASE

@@ -153,6 +153,7 @@
 #define SYS_GETCPU          309     // getcpu(cpu *, node *, NULL)
 #define SYS_RENAMEAT2       316     // renameat2(olddirfd, old, newdirfd, new, flags): RENAME_NOREPLACE
 #define SYS_GETRANDOM       318     // getrandom(buf, len, flags)
+#define SYS_MEMBARRIER      324     // membarrier(cmd, flags, cpu_id)
 
 // MyOS only
 #define SYS_MYOS_BASE       1000
