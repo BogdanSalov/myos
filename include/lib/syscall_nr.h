@@ -32,12 +32,20 @@
 #define SYS_RT_SIGPROCMASK  14      // rt_sigprocmask(how, set *, oldset *, 8)
 #define SYS_RT_SIGRETURN    15      // rt_sigreturn(): only from the restorer of a handler
 #define SYS_IOCTL           16      // ioctl(fd, request, arg)
+#define SYS_PREAD64         17      // pread64(fd, buf, n, offset)
+#define SYS_PWRITE64        18      // pwrite64(fd, buf, n, offset)
+#define SYS_READV           19      // readv(fd, iov, iovcnt) (lib/sys/uio.h)
+#define SYS_WRITEV          20      // writev(fd, iov, iovcnt)
 #define SYS_ACCESS          21      // access(path, mode): F_OK, R_OK, W_OK, X_OK
 #define SYS_PIPE            22      // pipe(int fds[2])
+#define SYS_SELECT          23      // select(nfds, rd, wr, ex, timeval *) (lib/sys/select.h)
 #define SYS_SCHED_YIELD     24
+#define SYS_MREMAP          25      // mremap(old, old_len, new_len, flags): only shrinks
 #define SYS_MSYNC           26      // msync(addr, len, flags)
+#define SYS_MADVISE         28      // madvise(addr, len, advice): hints (no MADV_DONTNEED)
 #define SYS_DUP             32      // dup(fd)
 #define SYS_DUP2            33      // dup2(fd, newfd)
+#define SYS_PAUSE           34      // pause(): until a handler runs (EINTR)
 #define SYS_NANOSLEEP       35      // nanosleep(req, rem)
 #define SYS_GETITIMER       36      // getitimer(which, value)
 #define SYS_ALARM           37      // alarm(seconds) -> seconds left of the previous one
@@ -60,10 +68,12 @@
 #define SYS_GETSOCKOPT      55      // getsockopt(fd, level, name, val, len *)
 #define SYS_CLONE           56      // clone(flags, stack, ptid, ctid, tls): a thread or fork (lib/sched.h)
 #define SYS_FORK            57      // fork() -> child's pid, 0 in the child
+#define SYS_VFORK           58      // vfork(): fork, the parent waits for exec or exit
 #define SYS_EXECVE          59      // execve(path, argv, envp): only returns on error
 #define SYS_EXIT            60      // exit(code): the calling thread (the process with its last thread)
 #define SYS_WAIT4           61      // wait4(pid, status *, options, rusage *)
 #define SYS_KILL            62      // kill(pid, sig): pid < 0 is the process group -pid
+#define SYS_UNAME           63      // uname(struct utsname *) (lib/sys/utsname.h)
 #define SYS_FCNTL           72      // fcntl(fd, cmd, arg)
 #define SYS_FSYNC           74      // fsync(fd)
 #define SYS_FDATASYNC       75      // fdatasync(fd)
@@ -77,14 +87,37 @@
 #define SYS_RMDIR           84      // rmdir(path)
 #define SYS_CREAT           85      // creat(path, mode)
 #define SYS_UNLINK          87      // unlink(path)
+#define SYS_READLINK        89      // readlink(path, buf, size): no links (EINVAL)
+#define SYS_CHMOD           90      // chmod(path, mode): no permissions kept
+#define SYS_FCHMOD          91
+#define SYS_CHOWN           92      // chown(path, uid, gid): only 0 (or -1)
+#define SYS_FCHOWN          93
+#define SYS_LCHOWN          94
+#define SYS_UMASK           95      // umask(mask) -> the old one
+#define SYS_GETTIMEOFDAY    96      // gettimeofday(timeval *, timezone *)
+#define SYS_GETRLIMIT       97      // getrlimit(resource, rlimit *) (lib/sys/resource.h)
 #define SYS_GETRUSAGE       98      // getrusage(who, usage)
+#define SYS_SYSINFO         99      // sysinfo(Linux struct sysinfo *)
+#define SYS_TIMES           100     // times(struct tms *) -> ticks (100 a second)
+#define SYS_GETUID          102
+#define SYS_GETGID          104
+#define SYS_GETEUID         107
+#define SYS_GETEGID         108
 #define SYS_SETPGID         109     // setpgid(pid, pgid)
 #define SYS_GETPPID         110
 #define SYS_GETPGRP         111
 #define SYS_SETSID          112     // setsid() -> the new session (= pid)
+#define SYS_GETGROUPS       115     // getgroups(size, list): none
+#define SYS_GETRESUID       118
+#define SYS_GETRESGID       120
 #define SYS_GETPGID         121     // getpgid(pid)
 #define SYS_GETSID          124     // getsid(pid)
+#define SYS_RT_SIGPENDING   127     // rt_sigpending(set *, 8)
+#define SYS_RT_SIGTIMEDWAIT 128     // rt_sigtimedwait(set *, siginfo *, timeout *, 8)
+#define SYS_RT_SIGSUSPEND   130     // rt_sigsuspend(mask *, 8)
+#define SYS_SIGALTSTACK     131     // sigaltstack(stack_t *, stack_t *old)
 #define SYS_ARCH_PRCTL      158     // arch_prctl(code, addr): ARCH_SET_FS / ARCH_GET_FS (TLS)
+#define SYS_SETRLIMIT       160     // setrlimit(resource, rlimit *): only the current values
 #define SYS_MOUNT           165     // mount(source, target, fstype, flags, data): flags, data ignored
 #define SYS_UMOUNT2         166     // umount2(target, flags): flags must be 0
 #define SYS_REBOOT          169     // reboot(LINUX_REBOOT_MAGIC1, MAGIC2, cmd, arg)
@@ -97,16 +130,29 @@
 #define SYS_SET_TID_ADDRESS 218     // set_tid_address(int *ctid) -> tid: cleared + futex wake at exit
 #define SYS_CLOCK_GETTIME   228     // clock_gettime(clock, struct timespec *)
 #define SYS_CLOCK_GETRES    229
+#define SYS_CLOCK_NANOSLEEP 230     // clock_nanosleep(clock, flags, req, rem): TIMER_ABSTIME
 #define SYS_EXIT_GROUP      231     // exit_group(code): the whole process
 #define SYS_TGKILL          234     // tgkill(tgid, tid, sig): a signal to one thread
 #define SYS_OPENAT          257     // openat(dirfd, path, flags, mode): AT_FDCWD (lib/fcntl.h)
 #define SYS_MKDIRAT         258     // mkdirat(dirfd, path, mode)
+#define SYS_FCHOWNAT        260     // fchownat(dirfd, path, uid, gid, flags)
 #define SYS_NEWFSTATAT      262     // newfstatat(dirfd, path, struct stat *, flags): AT_EMPTY_PATH
 #define SYS_UNLINKAT        263     // unlinkat(dirfd, path, flags): AT_REMOVEDIR
 #define SYS_RENAMEAT        264     // renameat(olddirfd, old, newdirfd, new)
+#define SYS_READLINKAT      267     // readlinkat(dirfd, path, buf, size)
+#define SYS_FCHMODAT        268     // fchmodat(dirfd, path, mode)
 #define SYS_FACCESSAT       269     // faccessat(dirfd, path, mode, flags)
+#define SYS_PSELECT6        270     // pselect6(nfds, rd, wr, ex, timespec *, {sigmask *, 8} *)
+#define SYS_PPOLL           271     // ppoll(fds, nfds, timespec *, sigmask *, 8)
+#define SYS_SET_ROBUST_LIST 273     // set_robust_list(head, 24): accepted, not walked at exit
+#define SYS_DUP3            292     // dup3(fd, newfd, O_CLOEXEC)
+#define SYS_PIPE2           293     // pipe2(fds, O_CLOEXEC | O_NONBLOCK)
+#define SYS_PREADV          295     // preadv(fd, iov, iovcnt, offset)
+#define SYS_PWRITEV         296     // pwritev(fd, iov, iovcnt, offset)
+#define SYS_PRLIMIT64       302     // prlimit64(pid, resource, new *, old *)
 #define SYS_GETCPU          309     // getcpu(cpu *, node *, NULL)
 #define SYS_RENAMEAT2       316     // renameat2(olddirfd, old, newdirfd, new, flags): RENAME_NOREPLACE
+#define SYS_GETRANDOM       318     // getrandom(buf, len, flags)
 
 // MyOS only
 #define SYS_MYOS_BASE       1000

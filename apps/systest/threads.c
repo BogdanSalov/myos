@@ -388,8 +388,10 @@ static void test_signals_threads() {
     int ok = pthread_create(&t, NULL, sig_waiter, NULL) == 0;
     while(!waiter_ready)
         sched_yield();
-    ok &= pthread_kill(t, SIGUSR1) == 0;
+    // read the tid first: the thread may end (and its tid word be cleared
+    // by CLONE_CHILD_CLEARTID) right after the signal on another CPU
     int tid = pthread_gettid_np(t);
+    ok &= pthread_kill(t, SIGUSR1) == 0;
     pthread_join(t, NULL);
     check("pthread_kill: the handler runs in that thread", ok && sig_tid == tid);
     signal(SIGUSR1, SIG_DFL);

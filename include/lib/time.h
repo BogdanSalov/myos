@@ -13,7 +13,12 @@
 #define CLOCK_PROCESS_CPUTIME_ID    2   // CPU time of the program
 #define CLOCK_THREAD_CPUTIME_ID     3   // the same (one thread per program)
 #define CLOCK_MONOTONIC_RAW         4
+#define CLOCK_REALTIME_COARSE       5   // = CLOCK_REALTIME
+#define CLOCK_MONOTONIC_COARSE      6   // = CLOCK_MONOTONIC
 #define CLOCK_BOOTTIME              7
+#define CLOCK_TAI                   11  // = CLOCK_REALTIME (no leap seconds kept)
+
+#define TIMER_ABSTIME   1               // clock_nanosleep: req is a time of the clock
 
 #define ITIMER_REAL     0               // setitimer: SIGALRM
 
@@ -41,6 +46,14 @@ struct itimerval {
     struct timeval it_value;        // first SIGALRM after it_value (0: off)
 };
 
+// times(): CPU time in clock ticks (sysconf(_SC_CLK_TCK) = 100 a second)
+struct tms {
+    clock_t tms_utime;
+    clock_t tms_stime;
+    clock_t tms_cutime;
+    clock_t tms_cstime;
+};
+
 struct rusage {
     struct timeval ru_utime;        // in the program
     struct timeval ru_stime;        // in the kernel for it
@@ -51,6 +64,7 @@ struct rusage {
 int clock_gettime(clockid_t clock, struct timespec *ts);
 int clock_getres(clockid_t clock, struct timespec *ts);
 int nanosleep(const struct timespec *req, struct timespec *rem);    // -1 EINTR: rem is what is left
+int clock_nanosleep(clockid_t clock, int flags, const struct timespec *req, struct timespec *rem);  // error number
 int gettimeofday(struct timeval *tv, void *tz);
 time_t time(time_t *t);
 clock_t clock();                    // CPU time in CLOCKS_PER_SEC

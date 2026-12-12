@@ -25,6 +25,21 @@ void proc_wake_threads(process_t *p);
 int thread_signal_tid(int tgid, int tid, int sig);
 // Before returning to user mode: runs the handler of a waiting signal (changes r)
 void proc_deliver_signals(struct regs *r);
+// The same at the end of system call nr that returned -EINTR (restart >= 0: it
+// may start again, SA_RESTART): rip goes back to the syscall instruction
+void proc_deliver_signals_restart(struct regs *r, int restart);
+// rt_sigsuspend: waits with mask until a signal comes (-EINTR); the old mask comes back
+// after the handler
+int proc_sigsuspend(uint64_t mask);
+// rt_sigtimedwait: takes a signal of set (blocked ones), waits up to timeout_ns
+// (0: no limit, -1: only checks). The signal, -EAGAIN after the timeout, -EINTR
+int proc_sigtimedwait(uint64_t set, int64_t timeout_ns);
+// pause(): until a signal is handled (-EINTR)
+int proc_pause(void);
+// sigaltstack(ss, old) with the user rsp of the call: 0 or -errno
+int proc_sigaltstack(uint64_t ss, uint64_t old, uint64_t user_rsp);
+// Signals waiting and blocked by the calling thread (rt_sigpending)
+uint64_t proc_sigpending(void);
 // System call sigreturn: back from a handler
 void proc_sigreturn(struct regs *r);
 // A program error (exception): 1 if the program catches the signal (r changed)

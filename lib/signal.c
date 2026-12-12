@@ -43,7 +43,9 @@ sighandler_t signal(int sig, sighandler_t handler) {
     struct sigaction sa, old;
     sa.sa_handler = handler;
     sa.sa_mask = 0;
-    sa.sa_flags = SA_RESTART;
+    // No SA_RESTART: a wait cut by the signal ends with EINTR (what the programs
+    // of MyOS expect: they check their flags after it). sigaction gives SA_RESTART
+    sa.sa_flags = 0;
     if(sigaction(sig, &sa, &old) < 0)
         return SIG_ERR;
     return old.sa_handler;

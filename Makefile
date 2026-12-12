@@ -136,6 +136,23 @@ $(APPS): $(USER_LIB_OBJ) $(USER_LD)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^)
 
+# Optional: a test program built with musl (static and static-pie), when musl-gcc
+# is installed (Debian/Ubuntu: musl-tools). systest runs it; without it, skipped.
+# Programs linked with another C library must start at 8 MB or above
+MUSL_GCC ?= $(shell command -v musl-gcc 2>/dev/null)
+ifneq ($(MUSL_GCC),)
+MUSL_APPS := $(BIN)/musltest $(BIN)/musltest-pie
+# After the rule above (it links with lib/user.ld): the disks below get them too
+APPS += $(MUSL_APPS)
+apps: $(MUSL_APPS)
+endif
+$(BIN)/musltest: apps/musltest/musltest.c
+	@mkdir -p $(dir $@)
+	$(MUSL_GCC) -static -O2 -Wall -Werror -s -Wl,-Ttext-segment=0x800000 $< -o $@
+$(BIN)/musltest-pie: apps/musltest/musltest.c
+	@mkdir -p $(dir $@)
+	$(MUSL_GCC) -static-pie -fPIE -O2 -Wall -Werror -s $< -o $@
+
 myos.iso: kernel.bin grub.cfg
 	@mkdir -p $(BUILD)/iso/boot/grub
 	cp kernel.bin $(BUILD)/iso/boot/kernel.bin

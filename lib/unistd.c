@@ -21,6 +21,10 @@
 #include <lib/time.h>
 
 #include <lib/errno.h>
+#include <lib/sys/uio.h>
+#include <lib/sys/utsname.h>
+#include <lib/sys/resource.h>
+#include <lib/sys/select.h>
 #include <lib/stdlib.h>
 #include <lib/string.h>
 
@@ -310,4 +314,74 @@ long sysconf(int name) {
         errno = EINVAL;
     }
     return v;
+}
+
+/* Scatter/gather I/O (sys/uio.h) */
+long readv(int fd, const struct iovec *iov, int iovcnt) {
+    return syscall(SYS_READV, fd, (long) iov, iovcnt, 0, 0);
+}
+
+long writev(int fd, const struct iovec *iov, int iovcnt) {
+    return syscall(SYS_WRITEV, fd, (long) iov, iovcnt, 0, 0);
+}
+
+long preadv(int fd, const struct iovec *iov, int iovcnt, long off) {
+    return syscall(SYS_PREADV, fd, (long) iov, iovcnt, off, 0);
+}
+
+long pwritev(int fd, const struct iovec *iov, int iovcnt, long off) {
+    return syscall(SYS_PWRITEV, fd, (long) iov, iovcnt, off, 0);
+}
+
+long pread(int fd, void *buf, long n, long off) {
+    return syscall(SYS_PREAD64, fd, (long) buf, n, off, 0);
+}
+
+long pwrite(int fd, const void *buf, long n, long off) {
+    return syscall(SYS_PWRITE64, fd, (long) buf, n, off, 0);
+}
+
+/* System identity and limits (sys/utsname.h, sys/resource.h) */
+int uname(struct utsname *u) {
+    return (int) syscall(SYS_UNAME, (long) u, 0, 0, 0, 0);
+}
+
+int getuid() {
+    return (int) syscall(SYS_GETUID, 0, 0, 0, 0, 0);
+}
+
+int geteuid() {
+    return (int) syscall(SYS_GETEUID, 0, 0, 0, 0, 0);
+}
+
+int getgid() {
+    return (int) syscall(SYS_GETGID, 0, 0, 0, 0, 0);
+}
+
+int getegid() {
+    return (int) syscall(SYS_GETEGID, 0, 0, 0, 0, 0);
+}
+
+int getrlimit(int resource, struct rlimit *rl) {
+    return (int) syscall(SYS_GETRLIMIT, resource, (long) rl, 0, 0, 0);
+}
+
+int setrlimit(int resource, const struct rlimit *rl) {
+    return (int) syscall(SYS_SETRLIMIT, resource, (long) rl, 0, 0, 0);
+}
+
+int select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *timeout) {
+    return (int) syscall(SYS_SELECT, nfds, (long) rd, (long) wr, (long) ex, (long) timeout);
+}
+
+int pipe2(int fds[2], int flags) {
+    return (int) syscall(SYS_PIPE2, (long) fds, flags, 0, 0, 0);
+}
+
+int dup3(int fd, int newfd, int flags) {
+    return (int) syscall(SYS_DUP3, fd, newfd, flags, 0, 0);
+}
+
+long getrandom(void *buf, unsigned long len, unsigned int flags) {
+    return syscall(SYS_GETRANDOM, (long) buf, (long) len, flags, 0, 0);
 }

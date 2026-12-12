@@ -56,6 +56,10 @@
 #include <proc/fd.h>
 #include <proc/signal.h>
 #include <fs/vfs_syscalls.h>
+#include <lib/sys/utsname.h>
+#include <lib/sys/resource.h>
+#include <lib/sys/select.h>
+#include <lib/sys/uio.h>
 
 extern uint8_t kernel_start[];
 extern uint8_t kernel_end[];
@@ -228,7 +232,7 @@ static uint64_t sys_chdir(uint64_t path) {
 
 /* kill(pid, sig): pid < 0 is the process group -pid; sig 0 only checks */
 static uint64_t sys_kill(uint64_t pid, uint64_t sig) {
-    if(sig >= NSIG)
+    if(sig >= KSIG_NSIG)
         return E(EINVAL);
     if((int) pid > 0) {
         process_t *p = proc_get((int) pid);
@@ -403,7 +407,7 @@ static uint64_t sys_execve(struct regs *r) {
 #define __WALL      0x40000000
 #define __WCLONE    0x80000000
 static int wait_status(int code) {
-    if(code <= EXIT_SIGNALED(1) && code > EXIT_SIGNALED(NSIG))
+    if(code <= EXIT_SIGNALED(1) && code > EXIT_SIGNALED(KSIG_NSIG))
         return EXIT_SIGNALED(0) - code;         // killed: the signal in bits 0-6
     return (code & 0xFF) << 8;
 }
@@ -509,8 +513,37 @@ static uint64_t sys_dup2(uint64_t fd, uint64_t newfd) {
     return newfd;
 }
 
+/* dup3(fd, newfd, flags): dup2 with O_CLOEXEC; the same descriptor is EINVAL */
+static uint64_t sys_dup3(uint64_t fd, uint64_t newfd, uint64_t flags) {
+    if(flags & ~(uint64_t) O_CLOEXEC)
+        return E(EINVAL);
+    if(fd == newfd)
+        return E(EINVAL);
+    process_t *p = cur();
+    vfile_t *f = get_file(fd);
+    if(f == NULL || newfd >= PROC_MAX_FILES)
+        return E(EBADF);
+    vfile_t *old = fd_replace(p, (int) newfd, vfs_dup(f), (flags & O_CLOEXEC) != 0);
+    if(old)
+        vfs_close(old);
+    return newfd;
+}
+
+static uint64_t do_pipe(uint64_t fds, uint64_t flags);
+
 /* pipe(int fds[2]): fds[0] reads what is written to fds[1] */
 static uint64_t sys_pipe(uint64_t fds) {
+    return do_pipe(fds, 0);
+}
+
+/* pipe2(int fds[2], flags): O_CLOEXEC, O_NONBLOCK */
+static uint64_t sys_pipe2(uint64_t fds, uint64_t flags) {
+    if(flags & ~(uint64_t) (O_CLOEXEC | O_NONBLOCK))
+        return E(EINVAL);
+    return do_pipe(fds, flags);
+}
+
+static uint64_t do_pipe(uint64_t fds, uint64_t flags) {
     if(!buf_ok(fds, 2 * sizeof(int), 1))
         return E(EFAULT);
     process_t *p = cur();
@@ -522,8 +555,13 @@ static uint64_t sys_pipe(uint64_t fds) {
     int r = pipe_create(&rd, &wr);
     if(r < 0)
         return R(r);
-    rfd = install_fd(p, 0, rd, 0);
-    wfd = install_fd(p, 0, wr, 0);
+    if(flags & O_NONBLOCK) {
+        rd->mode |= VFS_NONBLOCK;
+        wr->mode |= VFS_NONBLOCK;
+    }
+    int cloexec = (flags & O_CLOEXEC) != 0;
+    rfd = install_fd(p, 0, rd, cloexec);
+    wfd = install_fd(p, 0, wr, cloexec);
     if(rfd < 0 || wfd < 0) {
         if(rfd >= 0)
             vfs_close(fd_remove(p, rfd));
@@ -611,7 +649,7 @@ static uint64_t sys_rt_sigaction(uint64_t sig, uint64_t act, uint64_t oldact, ui
     process_t *me = cur();
     if(setsize != 8)
         return E(EINVAL);
-    if(sig == 0 || sig >= NSIG || (act && (sig == SIGKILL)))
+    if(sig == 0 || sig >= KSIG_NSIG || (act && (sig == SIGKILL)))
         return E(EINVAL);
     if((act && !buf_ok(act, sizeof(struct k_sigaction), 0)) ||
        (oldact && !buf_ok(oldact, sizeof(struct k_sigaction), 1)))
@@ -630,20 +668,20 @@ static uint64_t sys_rt_sigaction(uint64_t sig, uint64_t act, uint64_t oldact, ui
     uint64_t flags = sched_lock_irqsave();
     struct k_sigaction old = {
         (void *) me->sig_handler[sig], me->sig_flags[sig],
-        (void (*)(void)) me->sig_restorer[sig], me->sig_act_mask[sig] >> 1
+        (void (*)(void)) me->sig_restorer[sig], me->sig_act_mask[sig]
     };
     if(act) {
         uint64_t handler = (uint64_t) k.handler;
         me->sig_handler[sig] = handler;
         me->sig_flags[sig] = (uint32_t) k.flags;
         me->sig_restorer[sig] = (uint64_t) k.restorer;
-        me->sig_act_mask[sig] = ((uint32_t) (k.mask << 1)) & ~sigmask(SIGKILL) & ~1u;
+        me->sig_act_mask[sig] = k.mask & ~ksig(SIGKILL);
         // Ignored now: a waiting one is forgotten
         if(handler == (uint64_t) SIG_IGN || (handler == (uint64_t) SIG_DFL && sig == SIGCHLD)) {
-            me->sig_pending &= ~sigmask(sig);
+            me->sig_pending &= ~ksig(sig);
             thread_t *t = me->thread_list;
             for(int i = 0; t && i < me->threads; i++, t = t->next)
-                t->sig_pending &= ~sigmask(sig);
+                t->sig_pending &= ~ksig(sig);
         }
     }
     sched_unlock_irqrestore(flags);
@@ -663,10 +701,10 @@ static uint64_t sys_rt_sigprocmask(uint64_t how, uint64_t uset, uint64_t uold, u
         return E(EFAULT);
     if(uset && how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK)
         return E(EINVAL);
-    uint32_t set = uset ? ((uint32_t) (*(uint64_t *) uset << 1) & ~1u) : 0;
+    uint64_t set = uset ? *(uint64_t *) uset : 0;
     thread_t *me = get_cur_thread();
     uint64_t flags = sched_lock_irqsave();
-    uint32_t old = me->sig_mask;
+    uint64_t old = me->sig_mask;
     if(uset) {
         if(how == SIG_BLOCK)
             me->sig_mask |= set;
@@ -674,11 +712,11 @@ static uint64_t sys_rt_sigprocmask(uint64_t how, uint64_t uset, uint64_t uold, u
             me->sig_mask &= ~set;
         else
             me->sig_mask = set;
-        me->sig_mask &= ~sigmask(SIGKILL);
+        me->sig_mask &= ~ksig(SIGKILL);
     }
     sched_unlock_irqrestore(flags);
     if(uold)
-        *(uint64_t *) uold = old >> 1;
+        *(uint64_t *) uold = old;
     return 0;
 }
 
@@ -734,38 +772,48 @@ static void ns_to_tv(uint64_t ns, struct timeval *tv) {
     tv->tv_usec = (ns % NSEC_PER_SEC) / 1000;
 }
 
+// The time of a clock in ns: 0, or -EINVAL for an unknown clock
+static int clock_read(uint64_t clock, uint64_t *ns) {
+    switch(clock) {
+        case CLOCK_REALTIME:
+        case CLOCK_REALTIME_COARSE:
+        case CLOCK_TAI:
+            *ns = clock_realtime_ns();
+            return 0;
+        case CLOCK_MONOTONIC:
+        case CLOCK_MONOTONIC_RAW:
+        case CLOCK_MONOTONIC_COARSE:
+        case CLOCK_BOOTTIME:
+            *ns = clock_ns();
+            return 0;
+        case CLOCK_PROCESS_CPUTIME_ID:
+        case CLOCK_THREAD_CPUTIME_ID: {
+            // The time of this slice too (since the last accounting)
+            uint64_t flags = sched_lock_irqsave();
+            *ns = cur()->cpu_ns + (clock_ns() - this_cpu()->last_account);
+            sched_unlock_irqrestore(flags);
+            return 0;
+        }
+    }
+    return -EINVAL;
+}
+
 /* clock_gettime(clock, ts) */
 static uint64_t sys_clock_gettime(uint64_t clock, uint64_t ts) {
     if(!buf_ok(ts, sizeof(struct timespec), 1))
         return E(EFAULT);
     uint64_t ns;
-    switch(clock) {
-        case CLOCK_REALTIME:
-            ns = clock_realtime_ns();
-            break;
-        case CLOCK_MONOTONIC:
-        case CLOCK_MONOTONIC_RAW:
-        case CLOCK_BOOTTIME:
-            ns = clock_ns();
-            break;
-        case CLOCK_PROCESS_CPUTIME_ID:
-        case CLOCK_THREAD_CPUTIME_ID: {
-            // The time of this slice too (since the last accounting)
-            uint64_t flags = sched_lock_irqsave();
-            ns = cur()->cpu_ns + (clock_ns() - this_cpu()->last_account);
-            sched_unlock_irqrestore(flags);
-            break;
-        }
-        default:
-            return E(EINVAL);
-    }
+    int r = clock_read(clock, &ns);
+    if(r < 0)
+        return R(r);
     ns_to_ts(ns, (struct timespec *) ts);
     return 0;
 }
 
 /* clock_getres(clock, ts) */
 static uint64_t sys_clock_getres(uint64_t clock, uint64_t ts) {
-    if(clock > CLOCK_BOOTTIME || clock == 5 || clock == 6)
+    uint64_t ns;
+    if(clock_read(clock, &ns) < 0)
         return E(EINVAL);
     if(ts) {
         if(!buf_ok(ts, sizeof(struct timespec), 1))
@@ -859,10 +907,34 @@ static uint64_t sys_sched_yield() {
 }
 
 /* ioctl(fd, request, arg): device control (the driver checks arg) */
+#define FIONCLEX    0x5450
+#define FIOCLEX     0x5451
+#define FIONBIO     0x5421
+
 static uint64_t sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
     vfile_t *kf = get_file(fd);
     if(kf == NULL)
         return E(EBADF);
+    // The requests of every descriptor (Linux handles them before the driver)
+    switch(req) {
+        case FIOCLEX:
+        case FIONCLEX: {
+            process_t *p = cur();
+            uint64_t f = spin_lock_irqsave(&p->fd_lock);
+            p->fd_flags[fd] = (req == FIOCLEX) ? FD_CLOEXEC : 0;
+            spin_unlock_irqrestore(&p->fd_lock, f);
+            return 0;
+        }
+        case FIONBIO:
+            if(!buf_ok(arg, sizeof(int), 0))
+                return E(EFAULT);
+            if(*(int *) arg)
+                __atomic_or_fetch(&kf->mode, VFS_NONBLOCK, __ATOMIC_SEQ_CST);
+            else
+                __atomic_and_fetch(&kf->mode, ~VFS_NONBLOCK, __ATOMIC_SEQ_CST);
+            poll_notify();
+            return 0;
+    }
     return R(vfs_ioctl(kf, req, (void *) arg));
 }
 
@@ -870,9 +942,27 @@ static uint64_t sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
 static uint64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t fd,
                          uint64_t off) {
     vfile_t *kf = NULL;
+    // Hints the kernel may ignore (like Linux does with most of them): no
+    // overcommit accounting, stacks are ordinary memory, pages come on demand
+    flags &= ~(uint64_t) (MAP_NORESERVE | MAP_STACK | MAP_POPULATE | MAP_NONBLOCK | MAP_DENYWRITE |
+                          MAP_EXECUTABLE | MAP_GROWSDOWN | MAP_LOCKED | MAP_HUGETLB);
+    int noreplace = (flags & MAP_FIXED_NOREPLACE) != 0;
+    if(noreplace) {
+        flags &= ~(uint64_t) MAP_FIXED_NOREPLACE;
+        if(flags & MAP_FIXED)
+            noreplace = 0;      // MAP_FIXED wins
+        else if(addr & 0xFFF)
+            return E(EINVAL);
+    }
     if(!(flags & MAP_ANONYMOUS) && (kf = get_file(fd)) == NULL)
         return E(EBADF);
-    return R(mmap_map(addr, len, (int) prot, (int) flags, kf, off));
+    int64_t r = mmap_map(addr, len, (int) prot, (int) flags, kf, off);
+    if(noreplace && r >= 0 && (uint64_t) r != addr) {
+        // The address was taken (or outside the mapping area): not elsewhere
+        mmap_unmap((uint64_t) r, len);
+        return E(EEXIST);
+    }
+    return R(r);
 }
 
 /* munmap(addr, len) */
@@ -936,18 +1026,14 @@ static uint64_t sys_fcntl(uint64_t fd, uint64_t cmd, uint64_t arg) {
     return E(EINVAL);
 }
 
-/* poll(fds, nfds, timeout_ms): waits until one of the files is ready
- * (timeout -1: no limit, 0: only checks). Returns how many have revents */
-static uint64_t sys_poll(uint64_t ufds, uint64_t nfds, uint64_t timeout) {
-    struct pollfd kp[POLL_MAX];
-    if(nfds > POLL_MAX)
-        return E(EINVAL);
-    if(nfds && !buf_ok(ufds, nfds * sizeof(struct pollfd), 1))
-        return E(EFAULT);
-    memcpy(kp, (void *) ufds, nfds * sizeof(struct pollfd));
+/*
+ * The poll loop on a kernel copy of the entries: waits until one of the files
+ * is ready. timeout_ns < 0: no limit, 0: only checks. How many have revents, or
+ * -EINTR (a signal or a kill)
+ */
+static int64_t do_poll(struct pollfd *kp, uint64_t nfds, int64_t timeout_ns) {
     process_t *me = cur();
-    int tmo = (int) timeout;
-    uint64_t deadline = tmo > 0 ? clock_ns() + (uint64_t) tmo * 1000000ULL : 0;
+    uint64_t deadline = timeout_ns > 0 ? clock_ns() + (uint64_t) timeout_ns : 0;
     int ready;
     while(1) {
         uint64_t seq0 = poll_seq_now();
@@ -966,10 +1052,10 @@ static uint64_t sys_poll(uint64_t ufds, uint64_t nfds, uint64_t timeout) {
             if(kp[i].revents)
                 ready++;
         }
-        if(ready || tmo == 0)
+        if(ready || timeout_ns == 0)
             break;
         uint64_t wait = 0;
-        if(tmo > 0) {
+        if(timeout_ns > 0) {
             uint64_t now = clock_ns();
             if(now >= deadline)
                 break;
@@ -977,11 +1063,207 @@ static uint64_t sys_poll(uint64_t ufds, uint64_t nfds, uint64_t timeout) {
         }
         int r = poll_wait(seq0, wait);
         if(r < 0 || proc_interrupted(me))
-            return E(EINTR);
+            return -EINTR;
     }
+    return ready;
+}
+
+/* poll(fds, nfds, timeout_ms): timeout -1: no limit, 0: only checks.
+ * Returns how many have revents */
+static uint64_t sys_poll(uint64_t ufds, uint64_t nfds, uint64_t timeout) {
+    struct pollfd kp[POLL_MAX];
+    if(nfds > POLL_MAX)
+        return E(EINVAL);
+    if(nfds && !buf_ok(ufds, nfds * sizeof(struct pollfd), 1))
+        return E(EFAULT);
+    memcpy(kp, (void *) ufds, nfds * sizeof(struct pollfd));
+    int tmo = (int) timeout;
+    int64_t r = do_poll(kp, nfds, tmo < 0 ? -1 : (int64_t) tmo * 1000000LL);
+    if(r < 0)
+        return R(r);
     for(uint64_t i = 0; i < nfds; i++)
         ((struct pollfd *) ufds)[i].revents = kp[i].revents;
-    return ready;
+    return r;
+}
+
+/*
+ * A temporary signal mask for one call (ppoll, pselect6; Linux sigmask arg):
+ * set it, and after the call put the old one back, unless the call was
+ * interrupted: then the handler's frame keeps the old mask (like sigsuspend)
+ */
+static int temp_mask_set(uint64_t umask, uint64_t size) {
+    if(umask == 0)
+        return 0;
+    if(size != 8)
+        return -EINVAL;
+    if(!buf_ok(umask, 8, 0))
+        return -EFAULT;
+    thread_t *t = get_cur_thread();
+    uint64_t f = sched_lock_irqsave();
+    t->sig_saved_mask = t->sig_mask;
+    t->sig_restore_mask = 1;
+    t->sig_mask = *(uint64_t *) umask & ~ksig(SIGKILL);
+    sched_unlock_irqrestore(f);
+    return 0;
+}
+
+static void temp_mask_end(uint64_t umask, int64_t result) {
+    thread_t *t = get_cur_thread();
+    if(umask == 0 || result == -EINTR || !t->sig_restore_mask)
+        return;
+    uint64_t f = sched_lock_irqsave();
+    t->sig_mask = t->sig_saved_mask;
+    t->sig_restore_mask = 0;
+    sched_unlock_irqrestore(f);
+}
+
+// A struct timespec of the program -> ns (*ns -1: no limit). 0 or -errno
+static int user_timeout(uint64_t uts, int64_t *ns) {
+    *ns = -1;
+    if(uts == 0)
+        return 0;
+    if(!buf_ok(uts, sizeof(struct timespec), 0))
+        return -EFAULT;
+    uint64_t v;
+    if(!ts_to_ns((struct timespec *) uts, &v))
+        return -EINVAL;
+    *ns = (int64_t) v;
+    return 0;
+}
+
+/* ppoll(fds, nfds, timeout ts, sigmask, sigsetsize) */
+static uint64_t sys_ppoll(uint64_t ufds, uint64_t nfds, uint64_t uts, uint64_t umask, uint64_t size) {
+    struct pollfd kp[POLL_MAX];
+    if(nfds > POLL_MAX)
+        return E(EINVAL);
+    if(nfds && !buf_ok(ufds, nfds * sizeof(struct pollfd), 1))
+        return E(EFAULT);
+    int64_t tmo;
+    int r = user_timeout(uts, &tmo);
+    if(r < 0)
+        return R(r);
+    if(uts && !buf_ok(uts, sizeof(struct timespec), 1))
+        return E(EFAULT);
+    memcpy(kp, (void *) ufds, nfds * sizeof(struct pollfd));
+    if((r = temp_mask_set(umask, size)) < 0)
+        return R(r);
+    uint64_t start = clock_ns();
+    int64_t res = do_poll(kp, nfds, tmo);
+    temp_mask_end(umask, res);
+    if(uts) {
+        // Like Linux: the time that was left
+        uint64_t used = clock_ns() - start;
+        ns_to_ts(tmo > 0 && (uint64_t) tmo > used ? (uint64_t) tmo - used : 0, (struct timespec *) uts);
+    }
+    if(res < 0)
+        return R(res);
+    for(uint64_t i = 0; i < nfds; i++)
+        ((struct pollfd *) ufds)[i].revents = kp[i].revents;
+    return res;
+}
+
+/*
+ * select on top of the poll loop: the fd_sets of the program (nfds bits each,
+ * NULL allowed) become poll entries; timeout_ns as in do_poll. The ready count
+ * (each bit counts) or -errno; the sets keep only the ready descriptors
+ */
+static int64_t do_select(uint64_t nfds, uint64_t urd, uint64_t uwr, uint64_t uex, int64_t timeout_ns) {
+    if((int64_t) nfds < 0 || nfds > FD_SETSIZE)
+        return -EINVAL;
+    uint64_t bytes = ((nfds + 63) / 64) * 8;
+    uint64_t sets[3] = { urd, uwr, uex };
+    for(int k = 0; k < 3; k++)
+        if(sets[k] && bytes && !buf_ok(sets[k], bytes, 1))
+            return -EFAULT;
+    struct pollfd kp[POLL_MAX];
+    uint64_t n = 0;
+    for(uint64_t fd = 0; fd < nfds; fd++) {
+        short ev = 0;
+        if(urd && FD_ISSET(fd, (fd_set *) urd))
+            ev |= POLLIN;
+        if(uwr && FD_ISSET(fd, (fd_set *) uwr))
+            ev |= POLLOUT;
+        if(uex && FD_ISSET(fd, (fd_set *) uex))
+            ev |= POLLPRI;
+        if(ev == 0)
+            continue;
+        if(fd >= PROC_MAX_FILES || n == POLL_MAX)
+            return -EBADF;
+        kp[n].fd = (int) fd;
+        kp[n].events = ev;
+        n++;
+    }
+    int64_t r = do_poll(kp, n, timeout_ns);
+    if(r < 0)
+        return r;
+    for(uint64_t i = 0; i < n; i++)
+        if(kp[i].revents & POLLNVAL)
+            return -EBADF;
+    for(int k = 0; k < 3; k++)
+        if(sets[k] && bytes)
+            memset((void *) sets[k], 0, bytes);
+    int64_t count = 0;
+    for(uint64_t i = 0; i < n; i++) {
+        short re = kp[i].revents;
+        if(urd && (kp[i].events & POLLIN) && (re & (POLLIN | POLLHUP | POLLERR))) {
+            FD_SET(kp[i].fd, (fd_set *) urd);
+            count++;
+        }
+        if(uwr && (kp[i].events & POLLOUT) && (re & (POLLOUT | POLLERR))) {
+            FD_SET(kp[i].fd, (fd_set *) uwr);
+            count++;
+        }
+        if(uex && (kp[i].events & POLLPRI) && (re & POLLPRI)) {
+            FD_SET(kp[i].fd, (fd_set *) uex);
+            count++;
+        }
+    }
+    return count;
+}
+
+/* select(nfds, readfds, writefds, exceptfds, timeval): the timeval gets the time left */
+static uint64_t sys_select(uint64_t nfds, uint64_t rd, uint64_t wr, uint64_t ex, uint64_t utv) {
+    int64_t tmo = -1;
+    if(utv) {
+        if(!buf_ok(utv, sizeof(struct timeval), 1))
+            return E(EFAULT);
+        uint64_t v;
+        if(!tv_to_ns((struct timeval *) utv, &v))
+            return E(EINVAL);
+        tmo = (int64_t) v;
+    }
+    uint64_t start = clock_ns();
+    int64_t r = do_select(nfds, rd, wr, ex, tmo);
+    if(utv) {
+        uint64_t used = clock_ns() - start;
+        ns_to_tv(tmo > 0 && (uint64_t) tmo > used ? (uint64_t) tmo - used : 0, (struct timeval *) utv);
+    }
+    return R(r);
+}
+
+/* pselect6(nfds, readfds, writefds, exceptfds, timespec, {sigmask *, size} *) */
+static uint64_t sys_pselect6(uint64_t nfds, uint64_t rd, uint64_t wr, uint64_t ex, uint64_t uts, uint64_t usig) {
+    int64_t tmo;
+    int r = user_timeout(uts, &tmo);
+    if(r < 0)
+        return R(r);
+    uint64_t umask = 0, size = 0;
+    if(usig) {
+        if(!buf_ok(usig, 2 * sizeof(uint64_t), 0))
+            return E(EFAULT);
+        umask = ((uint64_t *) usig)[0];
+        size = ((uint64_t *) usig)[1];
+    }
+    if((r = temp_mask_set(umask, size)) < 0)
+        return R(r);
+    uint64_t start = clock_ns();
+    int64_t res = do_select(nfds, rd, wr, ex, tmo);
+    temp_mask_end(umask, res);
+    if(uts && buf_ok(uts, sizeof(struct timespec), 1)) {
+        uint64_t used = clock_ns() - start;
+        ns_to_ts(tmo > 0 && (uint64_t) tmo > used ? (uint64_t) tmo - used : 0, (struct timespec *) uts);
+    }
+    return R(res);
 }
 
 /* ftruncate(fd, size) */
@@ -1119,14 +1401,14 @@ static uint64_t sys_set_tid_address(uint64_t ctid) {
 
 /* tgkill(tgid, tid, sig): a signal to thread tid of process tgid */
 static uint64_t sys_tgkill(uint64_t tgid, uint64_t tid, uint64_t sig) {
-    if((int) tgid <= 0 || (int) tid <= 0 || sig >= NSIG)
+    if((int) tgid <= 0 || (int) tid <= 0 || sig >= KSIG_NSIG)
         return E(EINVAL);
     return R(thread_signal_tid((int) tgid, (int) tid, (int) sig));
 }
 
 /* tkill(tid, sig) */
 static uint64_t sys_tkill(uint64_t tid, uint64_t sig) {
-    if((int) tid <= 0 || sig >= NSIG)
+    if((int) tid <= 0 || sig >= KSIG_NSIG)
         return E(EINVAL);
     return R(thread_signal_tid(0, (int) tid, (int) sig));
 }
@@ -1154,6 +1436,344 @@ static uint64_t sys_fork(struct regs *r) {
  * copy of this frame (proc/thread.c) */
 static uint64_t sys_clone(struct regs *r) {
     return R(proc_clone(r, r->rdi, r->rsi, r->rdx, r->r10, r->r8));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Linux calls the C libraries expect (musl's startup, stdio, sysconf...)    */
+/* ------------------------------------------------------------------------- */
+
+/* uname(struct utsname *) */
+static uint64_t sys_uname(uint64_t u) {
+    if(!buf_ok(u, sizeof(struct utsname), 1))
+        return E(EFAULT);
+    struct utsname *n = (struct utsname *) u;
+    memset(n, 0, sizeof(*n));
+    strcpy(n->sysname, "MyOS");
+    strcpy(n->nodename, "myos");
+    strcpy(n->release, "1.0");
+    strcpy(n->version, "#1 " __DATE__ " " __TIME__);
+    strcpy(n->machine, "x86_64");
+    strcpy(n->domainname, "(none)");
+    return 0;
+}
+
+/* getuid, geteuid, getgid, getegid: there are no users, everything is root's */
+static uint64_t sys_getid() {
+    return 0;
+}
+
+/* getresuid(ruid *, euid *, suid *), getresgid: all 0 */
+static uint64_t sys_getresid(uint64_t a, uint64_t b, uint64_t c) {
+    uint64_t ids[3] = { a, b, c };
+    for(int i = 0; i < 3; i++)
+        if(!buf_ok(ids[i], sizeof(uint32_t), 1))
+            return E(EFAULT);
+    for(int i = 0; i < 3; i++)
+        *(uint32_t *) ids[i] = 0;
+    return 0;
+}
+
+/* getgroups(size, list): no supplementary groups */
+static uint64_t sys_getgroups(uint64_t size, uint64_t list) {
+    (void) size;
+    (void) list;
+    return 0;
+}
+
+/* umask(mask) -> the old one (kept for programs; files have no permissions) */
+static uint64_t sys_umask(uint64_t mask) {
+    process_t *p = cur();
+    return __atomic_exchange_n(&p->umask, (uint32_t) mask & 0777, __ATOMIC_SEQ_CST);
+}
+
+// The fixed limits of MyOS (struct rlimit, cur = max)
+static int rlimit_of(uint64_t res, struct rlimit *rl) {
+    if(res >= RLIM_NLIMITS)
+        return -EINVAL;
+    uint64_t v = RLIM_INFINITY;
+    if(res == RLIMIT_NOFILE)
+        v = PROC_MAX_FILES;
+    else if(res == RLIMIT_STACK)
+        v = USER_STACK_MAX;
+    else if(res == RLIMIT_CORE)
+        v = 0;
+    rl->rlim_cur = rl->rlim_max = v;
+    return 0;
+}
+
+/* prlimit64(pid, resource, new *, old *): pid 0 or the caller. The limits are
+ * fixed: a new value must be the same as the current one (else EPERM) */
+static uint64_t sys_prlimit64(uint64_t pid, uint64_t res, uint64_t unew, uint64_t uold) {
+    if(pid != 0 && (int) pid != cur()->thread_list->pid) {
+        process_t *p = proc_get((int) pid);
+        int exists = p != NULL && p->state != PROC_STOPPED;
+        proc_put(p);
+        return E(exists ? EPERM : ESRCH);
+    }
+    struct rlimit rl;
+    int r = rlimit_of(res, &rl);
+    if(r < 0)
+        return R(r);
+    if((unew && !buf_ok(unew, sizeof(rl), 0)) || (uold && !buf_ok(uold, sizeof(rl), 1)))
+        return E(EFAULT);
+    if(unew) {
+        struct rlimit *n = (struct rlimit *) unew;
+        if(n->rlim_cur > n->rlim_max)
+            return E(EINVAL);
+        if(n->rlim_cur != rl.rlim_cur || n->rlim_max != rl.rlim_max)
+            return E(EPERM);
+    }
+    if(uold)
+        memcpy((void *) uold, &rl, sizeof(rl));
+    return 0;
+}
+
+/* getrlimit(resource, rlim *) */
+static uint64_t sys_getrlimit(uint64_t res, uint64_t rl) {
+    if(rl == 0)
+        return E(EFAULT);
+    return sys_prlimit64(0, res, 0, rl);
+}
+
+/* setrlimit(resource, rlim *) */
+static uint64_t sys_setrlimit(uint64_t res, uint64_t rl) {
+    if(rl == 0)
+        return E(EFAULT);
+    return sys_prlimit64(0, res, rl, 0);
+}
+
+// Linux struct sysinfo (x86_64, 112 bytes); MyOS's own sysinfo_t is another thing
+struct linux_sysinfo {
+    int64_t uptime;
+    uint64_t loads[3];
+    uint64_t totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    uint16_t procs, pad;
+    uint32_t pad2;
+    uint64_t totalhigh, freehigh;
+    uint32_t mem_unit;
+    char reserved[4];
+};
+_Static_assert(sizeof(struct linux_sysinfo) == 112, "Linux struct sysinfo");
+
+/* sysinfo(struct sysinfo *): uptime, memory (bytes, mem_unit 1), processes */
+static uint64_t sys_sysinfo(uint64_t u) {
+    if(!buf_ok(u, sizeof(struct linux_sysinfo), 1))
+        return E(EFAULT);
+    sysinfo_t si;
+    sysinfo_fill(&si);
+    struct linux_sysinfo *l = (struct linux_sysinfo *) u;
+    memset(l, 0, sizeof(*l));
+    l->uptime = (int64_t) (clock_ns() / NSEC_PER_SEC);
+    l->totalram = si.mem_total_kb * 1024;
+    l->freeram = si.mem_free_kb * 1024;
+    l->procs = (uint16_t) get_nproc();
+    l->mem_unit = 1;
+    return 0;
+}
+
+#define NS_PER_CLK_TCK  (NSEC_PER_SEC / 100)    // times(): 100 ticks a second
+
+/* times(struct tms *) -> clock ticks since boot */
+static uint64_t sys_times(uint64_t u) {
+    if(u) {
+        if(!buf_ok(u, sizeof(struct tms), 1))
+            return E(EFAULT);
+        process_t *me = cur();
+        struct tms *t = (struct tms *) u;
+        t->tms_utime = me->user_ns / NS_PER_CLK_TCK;
+        t->tms_stime = me->sys_ns / NS_PER_CLK_TCK;
+        t->tms_cutime = me->child_user_ns / NS_PER_CLK_TCK;
+        t->tms_cstime = me->child_sys_ns / NS_PER_CLK_TCK;
+    }
+    return clock_ns() / NS_PER_CLK_TCK;
+}
+
+/* gettimeofday(timeval *, timezone *): the timezone is UTC */
+static uint64_t sys_gettimeofday(uint64_t tv, uint64_t tz) {
+    if((tv && !buf_ok(tv, sizeof(struct timeval), 1)) || (tz && !buf_ok(tz, 2 * sizeof(int), 1)))
+        return E(EFAULT);
+    if(tv)
+        ns_to_tv(clock_realtime_ns(), (struct timeval *) tv);
+    if(tz)
+        memset((void *) tz, 0, 2 * sizeof(int));
+    return 0;
+}
+
+/* clock_nanosleep(clock, flags, req, rem): TIMER_ABSTIME = until the clock shows req */
+static uint64_t sys_clock_nanosleep(uint64_t clock, uint64_t flags, uint64_t req, uint64_t rem) {
+    if(clock == CLOCK_THREAD_CPUTIME_ID || clock == CLOCK_PROCESS_CPUTIME_ID)
+        return E(EINVAL);       // CPU time clocks: not as sleep clocks
+    uint64_t now;
+    if(clock_read(clock, &now) < 0)
+        return E(EINVAL);
+    if(flags & ~(uint64_t) TIMER_ABSTIME)
+        return E(EINVAL);
+    if(!buf_ok(req, sizeof(struct timespec), 0) || (rem && !buf_ok(rem, sizeof(struct timespec), 1)))
+        return E(EFAULT);
+    uint64_t ns;
+    if(!ts_to_ns((struct timespec *) req, &ns))
+        return E(EINVAL);
+    if(flags & TIMER_ABSTIME)
+        ns = ns > now ? ns - now : 0;
+    uint64_t end = clock_ns() + ns;
+    if(ns && sleep_ns(ns) < 0) {
+        uint64_t t = clock_ns();
+        if(rem && !(flags & TIMER_ABSTIME))
+            ns_to_ts(end > t ? end - t : 0, (struct timespec *) rem);
+        return E(EINTR);
+    }
+    return 0;
+}
+
+// 64 random bits: RDRAND when the CPU has it, else a mix of the TSC
+static uint64_t random64() {
+    static int has_rdrand = -1;
+    if(has_rdrand < 0) {
+        uint32_t a, b, c, d;
+        asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
+        has_rdrand = (c >> 30) & 1;
+    }
+    uint64_t v;
+    for(int i = 0; has_rdrand && i < 10; i++) {
+        uint8_t ok;
+        asm volatile("rdrand %0; setc %1" : "=r" (v), "=qm" (ok));
+        if(ok)
+            return v;
+    }
+    static uint64_t state;
+    uint32_t lo, hi;
+    asm volatile("rdtsc" : "=a" (lo), "=d" (hi));
+    uint64_t x = __atomic_add_fetch(&state, (((uint64_t) hi << 32) | lo) + 0x9E3779B97F4A7C15ULL, __ATOMIC_RELAXED);
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+#define GRND_NONBLOCK   1
+#define GRND_RANDOM     2
+#define GRND_INSECURE   4
+
+/* getrandom(buf, len, flags): RDRAND (or TSC mixed) bytes; never blocks */
+static uint64_t sys_getrandom(uint64_t buf, uint64_t len, uint64_t flags) {
+    if(flags & ~(uint64_t) (GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE))
+        return E(EINVAL);
+    if(len > 0x1FFFFFF)
+        len = 0x1FFFFFF;        // Linux: at most 32 MB - 1 at a time
+    if(len && !buf_ok(buf, len, 1))
+        return E(EFAULT);
+    for(uint64_t i = 0; i < len; i += 8) {
+        uint64_t v = random64();
+        memcpy((void *) (buf + i), &v, len - i < 8 ? len - i : 8);
+    }
+    return len;
+}
+
+/* madvise(addr, len, advice): hints only; MADV_DONTNEED (the pages would have
+ * to read as zeros afterwards) is not supported */
+static uint64_t sys_madvise(uint64_t addr, uint64_t len, uint64_t advice) {
+    if(addr & 0xFFF)
+        return E(EINVAL);
+    if(addr + len < addr || addr + len > USER_SPACE_END)
+        return E(ENOMEM);
+    switch(advice) {
+        case MADV_NORMAL:
+        case MADV_RANDOM:
+        case MADV_SEQUENTIAL:
+        case MADV_WILLNEED:
+        case MADV_FREE:
+            return 0;
+    }
+    return E(EINVAL);
+}
+
+/* mremap(old, old_len, new_len, flags, new_addr): shrinking unmaps the end, the
+ * same size is a no-op; growing is not supported (ENOMEM: the C library copies) */
+static uint64_t sys_mremap(uint64_t old, uint64_t old_len, uint64_t new_len, uint64_t flags) {
+    if((old & 0xFFF) || new_len == 0 || (flags & ~(uint64_t) (MREMAP_MAYMOVE | MREMAP_FIXED)))
+        return E(EINVAL);
+    if((flags & MREMAP_FIXED) && !(flags & MREMAP_MAYMOVE))
+        return E(EINVAL);
+    old_len = (old_len + 0xFFF) & ~0xFFFULL;
+    new_len = (new_len + 0xFFF) & ~0xFFFULL;
+    if(flags & MREMAP_FIXED)
+        return E(ENOMEM);
+    if(new_len == old_len)
+        return old;
+    if(new_len < old_len) {
+        int64_t r = mmap_unmap(old + new_len, old_len - new_len);
+        return r < 0 ? R(r) : old;
+    }
+    return E(ENOMEM);
+}
+
+/* set_robust_list(head, len): kept by the C library for robust mutexes; MyOS
+ * doesn't walk the list when a thread dies (only the size is checked) */
+static uint64_t sys_set_robust_list(uint64_t head, uint64_t len) {
+    (void) head;
+    return len == 24 ? 0 : E(EINVAL);
+}
+
+/* rt_sigpending(set *, size): the signals waiting that the thread blocks */
+static uint64_t sys_rt_sigpending(uint64_t uset, uint64_t size) {
+    if(size > 8)
+        return E(EINVAL);
+    if(!buf_ok(uset, size, 1))
+        return E(EFAULT);
+    uint64_t set = proc_sigpending();
+    memcpy((void *) uset, &set, size);
+    return 0;
+}
+
+/* rt_sigsuspend(mask *, 8): waits with that mask until a handler runs (EINTR) */
+static uint64_t sys_rt_sigsuspend(uint64_t umask, uint64_t size) {
+    if(size != 8)
+        return E(EINVAL);
+    if(!buf_ok(umask, 8, 0))
+        return E(EFAULT);
+    return R(proc_sigsuspend(*(uint64_t *) umask));
+}
+
+/* pause(): waits until a signal handler runs (EINTR) */
+static uint64_t sys_pause() {
+    return R(proc_pause());
+}
+
+/* rt_sigtimedwait(set *, siginfo *, timeout *, 8) -> the signal taken */
+static uint64_t sys_rt_sigtimedwait(uint64_t uset, uint64_t uinfo, uint64_t uts, uint64_t size) {
+    if(size != 8)
+        return E(EINVAL);
+    if(!buf_ok(uset, 8, 0) || (uinfo && !buf_ok(uinfo, sizeof(siginfo_t), 1)))
+        return E(EFAULT);
+    int64_t tmo = 0;
+    if(uts) {
+        int r = user_timeout(uts, &tmo);
+        if(r < 0)
+            return R(r);
+        if(tmo == 0)
+            tmo = -1;       // only checks
+    }
+    int sig = proc_sigtimedwait(*(uint64_t *) uset, tmo);
+    if(sig > 0 && uinfo) {
+        siginfo_t *si = (siginfo_t *) uinfo;
+        memset(si, 0, sizeof(*si));
+        si->si_signo = sig;
+        si->si_code = SI_USER;
+    }
+    return R(sig);
+}
+
+/* sigaltstack(ss *, old *): the stack for handlers with SA_ONSTACK */
+static uint64_t sys_sigaltstack(struct regs *r) {
+    return R(proc_sigaltstack(r->rdi, r->rsi, r->rsp));
+}
+
+/* vfork(): fork, and the parent waits until the child runs exec or ends (the
+ * memory is a copy-on-write one, not shared like on Linux) */
+static uint64_t sys_vfork(struct regs *r) {
+    int pid = proc_fork_vfork(r, r->rsp);
+    if(pid > 0)
+        proc_vfork_wait(pid);
+    return R(pid);
 }
 
 /* rt_sigreturn(): the registers and the mask from the handler's frame */
@@ -1304,6 +1924,53 @@ static const syscall_t syscalls[] = {
     [SYS_SCHED_SETAFFINITY] = CALL(sys_sched_setaffinity),
     [SYS_SCHED_GETAFFINITY] = CALL(sys_sched_getaffinity),
     [SYS_GETCPU] = CALL(sys_getcpu),
+    // What the C libraries (musl) need besides the above
+    [SYS_PREAD64] = CALL(sys_pread64),
+    [SYS_PWRITE64] = CALL(sys_pwrite64),
+    [SYS_READV] = CALL(sys_readv),
+    [SYS_WRITEV] = CALL(sys_writev),
+    [SYS_PREADV] = CALL(sys_preadv),
+    [SYS_PWRITEV] = CALL(sys_pwritev),
+    [SYS_SELECT] = CALL(sys_select),
+    [SYS_PSELECT6] = CALL(sys_pselect6),
+    [SYS_PPOLL] = CALL(sys_ppoll),
+    [SYS_MREMAP] = CALL(sys_mremap),
+    [SYS_MADVISE] = CALL(sys_madvise),
+    [SYS_PAUSE] = CALL(sys_pause),
+    [SYS_VFORK] = FRAME(sys_vfork),
+    [SYS_UNAME] = CALL(sys_uname),
+    [SYS_READLINK] = CALL(sys_readlink),
+    [SYS_READLINKAT] = CALL(sys_readlinkat),
+    [SYS_CHMOD] = CALL(sys_chmod),
+    [SYS_FCHMOD] = CALL(sys_fchmod),
+    [SYS_FCHMODAT] = CALL(sys_fchmodat),
+    [SYS_CHOWN] = CALL(sys_chown),
+    [SYS_FCHOWN] = CALL(sys_fchown),
+    [SYS_LCHOWN] = CALL(sys_chown),
+    [SYS_FCHOWNAT] = CALL(sys_fchownat),
+    [SYS_UMASK] = CALL(sys_umask),
+    [SYS_GETTIMEOFDAY] = CALL(sys_gettimeofday),
+    [SYS_GETRLIMIT] = CALL(sys_getrlimit),
+    [SYS_SETRLIMIT] = CALL(sys_setrlimit),
+    [SYS_PRLIMIT64] = CALL(sys_prlimit64),
+    [SYS_SYSINFO] = CALL(sys_sysinfo),
+    [SYS_TIMES] = CALL(sys_times),
+    [SYS_GETUID] = CALL(sys_getid),
+    [SYS_GETGID] = CALL(sys_getid),
+    [SYS_GETEUID] = CALL(sys_getid),
+    [SYS_GETEGID] = CALL(sys_getid),
+    [SYS_GETRESUID] = CALL(sys_getresid),
+    [SYS_GETRESGID] = CALL(sys_getresid),
+    [SYS_GETGROUPS] = CALL(sys_getgroups),
+    [SYS_RT_SIGPENDING] = CALL(sys_rt_sigpending),
+    [SYS_RT_SIGTIMEDWAIT] = CALL(sys_rt_sigtimedwait),
+    [SYS_RT_SIGSUSPEND] = CALL(sys_rt_sigsuspend),
+    [SYS_SIGALTSTACK] = FRAME(sys_sigaltstack),
+    [SYS_CLOCK_NANOSLEEP] = CALL(sys_clock_nanosleep),
+    [SYS_SET_ROBUST_LIST] = CALL(sys_set_robust_list),
+    [SYS_DUP3] = CALL(sys_dup3),
+    [SYS_PIPE2] = CALL(sys_pipe2),
+    [SYS_GETRANDOM] = CALL(sys_getrandom),
 };
 
 // MyOS's own calls, from SYS_MYOS_BASE
@@ -1323,10 +1990,39 @@ static const syscall_t *find_syscall(uint64_t n) {
     return (e && e->fn) ? e : NULL;
 }
 
+// The calls that start again after a handler with SA_RESTART (Linux ERESTARTSYS)
+static int restartable(uint64_t nr) {
+    switch(nr) {
+        case SYS_READ: case SYS_WRITE: case SYS_READV: case SYS_WRITEV:
+        case SYS_PREAD64: case SYS_PWRITE64: case SYS_PREADV: case SYS_PWRITEV:
+        case SYS_IOCTL: case SYS_WAIT4: case SYS_OPEN: case SYS_OPENAT:
+        case SYS_ACCEPT: case SYS_RECVFROM: case SYS_RECVMSG: case SYS_SENDTO: case SYS_SENDMSG:
+            return 1;
+    }
+    return 0;
+}
+
+// A call the kernel doesn't have: in the kernel log (dmesg) once per program
+// and number in a row, so porting a C library shows what is missing
+static void log_enosys(process_t *p, uint64_t nr) {
+    static int last_pid;
+    static uint64_t last_nr;
+    if(p == NULL || proc_is_kernel(p))
+        return;
+    int pid = p->thread_list->pid;
+    if(pid == last_pid && nr == last_nr)
+        return;
+    last_pid = pid;
+    last_nr = nr;
+    printk(KERN_DEBUG "%s (pid %d): system call %ld not implemented (ENOSYS)\n", p->name, pid, (long) nr);
+}
+
 static void syscall_disp(struct regs *r) {
     process_t *p = cur();
-    const syscall_t *e = find_syscall(r->rax);
+    uint64_t nr = r->rax;
+    const syscall_t *e = find_syscall(nr);
     if(e == NULL || p == NULL || proc_is_kernel(p)) {
+        log_enosys(p, nr);
         r->rax = E(ENOSYS);
         return;
     }
@@ -1338,8 +2034,10 @@ static void syscall_disp(struct regs *r) {
     // The files the call used (get_file): their references go now
     fd_release_borrowed();
     disable_int();
-    // Signals: a handler to run, or the default action (end)
-    proc_deliver_signals(r);
+    // Signals: a handler to run, or the default action (end). A wait cut by a
+    // signal starts again after an SA_RESTART handler
+    int restart = (r->rax == E(EINTR) && !e->frame && restartable(nr)) ? (int) nr : -1;
+    proc_deliver_signals_restart(r, restart);
     // Ctrl+C / kill while the program was in the system call
     proc_check_killed();
 }

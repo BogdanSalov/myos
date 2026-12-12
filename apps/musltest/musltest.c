@@ -1,0 +1,348 @@
+/*
+ * A test program built with musl (musl-gcc -static, and -static-pie) when
+ * musl-gcc is installed: what a foreign C library needs from the kernel
+ * (initial stack and auxv, TLS, stdio over readv/writev, signals, vfork,
+ * threads...). Run by systest (test_musl) with stdin/stdout on pipes:
+ *     musltest arg1            the whole test; reads "1 2\n3\nline two\nrest"
+ *     musltest quick           argv, environment, auxv and stdout only
+ *     musltest child           exits with 42 (posix_spawn)
+ *     musltest tty             on a terminal: "ready 1", three scanf, "sum=... n=3"
+ * Prints "ok ..." / "FAIL ..." lines, "musltest: N failed" and, with no
+ * newline, "bye" (stdout must be flushed at exit)
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <time.h>
+#include <poll.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <elf.h>
+
+extern char **environ;
+
+static int failed;
+static __thread int tls_value = 1234;
+static int constructed;
+
+__attribute__((constructor)) static void ctor(void) {
+    constructed = 1;
+}
+
+static void check(const char *what, int ok) {
+    printf("%s %s\n", ok ? "ok" : "FAIL", what);
+    if(!ok)
+        failed++;
+}
+
+static void startup(int argc, char **argv) {
+    check("argv", argc >= 2 && strcmp(argv[0], "musltest") == 0);
+    const char *e = getenv("MUSLTEST");
+    check("environment", e && strcmp(e, "yes") == 0);
+    // envp follows argv's NULL, auxv follows envp's NULL (SysV stack)
+    char **envp = argv + argc + 1;
+    check("envp after argv", envp == environ);
+    check("AT_PAGESZ", getauxval(AT_PAGESZ) == 4096);
+    Elf64_Phdr *ph = (Elf64_Phdr *) getauxval(AT_PHDR);
+    unsigned long n = getauxval(AT_PHNUM);
+    int has_load = 0;
+    for(unsigned long i = 0; ph && i < n; i++)
+        if(ph[i].p_type == PT_LOAD)
+            has_load = 1;
+    check("AT_PHDR, AT_PHNUM", has_load && getauxval(AT_PHENT) == sizeof(Elf64_Phdr));
+    unsigned char *rnd = (unsigned char *) getauxval(AT_RANDOM);
+    int nz = 0;
+    for(int i = 0; rnd && i < 16; i++)
+        nz |= rnd[i];
+    check("AT_RANDOM", nz != 0);
+    const char *fn = (const char *) getauxval(AT_EXECFN);
+    check("AT_EXECFN", fn && strstr(fn, "musltest") != NULL);
+    check("AT_HWCAP, AT_CLKTCK", getauxval(AT_HWCAP) != 0 && getauxval(AT_CLKTCK) == 100);
+    check("TLS (__thread, errno)", tls_value == 1234 && (close(-1) < 0 && errno == EBADF));
+    check("constructor (.init_array)", constructed);
+}
+
+static void test_stdin(void) {
+    int a = 0, b = 0, c = 0;
+    char line[64] = "";
+    char rest[64] = "";
+    int r1 = scanf("%d", &a);
+    int r2 = scanf("%d", &b);
+    int r3 = scanf("%d", &c);
+    check("scanf x3 (read)", r1 == 1 && r2 == 1 && r3 == 1 && a == 1 && b == 2 && c == 3);
+    getchar();      // the newline after 3
+    check("fgets", fgets(line, sizeof(line), stdin) && strcmp(line, "line two\n") == 0);
+    size_t k = fread(rest, 1, sizeof(rest) - 1, stdin);     // readv
+    check("fread to the end (readv)", k == 4 && memcmp(rest, "rest", 4) == 0 && feof(stdin) && !ferror(stdin));
+}
+
+static void test_files(void) {
+    FILE *f = fopen("/tmp/musl.txt", "w");
+    int ok = f && fprintf(f, "hello %d\n", 42) > 0 && fclose(f) == 0;
+    char buf[32] = "";
+    f = fopen("/tmp/musl.txt", "r");
+    ok = ok && f && fgets(buf, sizeof(buf), f) && strcmp(buf, "hello 42\n") == 0;
+    if(f)
+        fclose(f);
+    f = fopen("/tmp/musl.txt", "a");
+    ok = ok && f && fputs("more\n", f) >= 0 && fclose(f) == 0;
+    struct stat st;
+    check("fopen/fprintf/fgets/append, stat", ok && stat("/tmp/musl.txt", &st) == 0 && st.st_size == 14);
+
+    int fd = open("/tmp/musl.txt", O_RDWR);
+    struct iovec iov[2] = { { "ab", 2 }, { "cd", 2 } };
+    ssize_t w = pwritev(fd, iov, 2, 0);
+    char x[4], y[4];
+    struct iovec rv[2] = { { x, 3 }, { y, 4 } };
+    lseek(fd, 0, SEEK_SET);
+    ssize_t r = readv(fd, rv, 2);
+    char p[3] = "";
+    check("readv/pwritev/pread", fd >= 0 && w == 4 && r == 7 && memcmp(x, "abc", 3) == 0 &&
+          memcmp(y, "do 4", 4) == 0 && pread(fd, p, 2, 6) == 2 && memcmp(p, "42", 2) == 0);
+    close(fd);
+    unlink("/tmp/musl.txt");
+
+    DIR *d = opendir("/apps");
+    int found = 0;
+    struct dirent *de;
+    while(d && (de = readdir(d)))
+        if(strcmp(de->d_name, "musltest") == 0)
+            found = 1;
+    if(d)
+        closedir(d);
+    check("opendir/readdir", found);
+    check("isatty on a pipe", !isatty(1) && errno == ENOTTY);
+}
+
+static void test_system(void) {
+    struct utsname u;
+    check("uname", uname(&u) == 0 && strcmp(u.machine, "x86_64") == 0 && u.sysname[0]);
+    check("getuid/geteuid/getgid", getuid() == 0 && geteuid() == 0 && getgid() == 0);
+    struct rlimit rl;
+    check("getrlimit(RLIMIT_NOFILE)", getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 3);
+    check("sysconf", sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_CLK_TCK) == 100 &&
+          sysconf(_SC_NPROCESSORS_ONLN) >= 1);
+    unsigned char rb[32];
+    check("getrandom", getrandom(rb, sizeof(rb), 0) == sizeof(rb));
+
+    char *big = malloc(4 << 20);            // mmap
+    char *small[100];
+    int ok = big != NULL;
+    for(int i = 0; i < 100; i++)
+        ok &= (small[i] = malloc(100 + i)) != NULL;    // brk
+    if(big)
+        memset(big, 7, 4 << 20);
+    for(int i = 0; i < 100; i++)
+        free(small[i]);
+    char *re = realloc(big, 8 << 20);       // mremap can't grow: a copy
+    check("malloc, realloc, free", ok && re && re[(4 << 20) - 1] == 7);
+    free(re);
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    struct timespec ten = { 0, 10000000 };
+    nanosleep(&ten, NULL);
+    clock_nanosleep(CLOCK_MONOTONIC, 0, &ten, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    check("clock_gettime, nanosleep, clock_nanosleep", ms >= 19 && ms < 1000);
+    struct timeval tv;
+    check("gettimeofday, time", gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1600000000 && time(NULL) >= tv.tv_sec);
+}
+
+static volatile sig_atomic_t got;
+static volatile int on_alt;
+static char altstack[16384];
+
+static void handler(int sig) {
+    got = sig;
+    char here;
+    on_alt = &here >= altstack && &here < altstack + sizeof(altstack);
+}
+
+static void test_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handler;
+    // Real-time signals (above 31)
+    got = 0;
+    check("sigaction(SIGRTMIN + 2), raise", sigaction(SIGRTMIN + 2, &sa, NULL) == 0 && raise(SIGRTMIN + 2) == 0 &&
+          got == SIGRTMIN + 2);
+
+    // sigaltstack + SA_ONSTACK
+    stack_t ss = { .ss_sp = altstack, .ss_size = sizeof(altstack), .ss_flags = 0 };
+    sa.sa_flags = SA_ONSTACK;
+    got = on_alt = 0;
+    int ok = sigaltstack(&ss, NULL) == 0 && sigaction(SIGUSR1, &sa, NULL) == 0 && raise(SIGUSR1) == 0;
+    check("sigaltstack, SA_ONSTACK", ok && got == SIGUSR1 && on_alt);
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+
+    // sigsuspend: SIGUSR1 blocked and pending, it runs during the call, then is blocked again
+    sa.sa_flags = 0;
+    sigaction(SIGUSR1, &sa, NULL);
+    sigset_t block, old, empty, now, pend;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &block, &old);
+    kill(getpid(), SIGUSR1);
+    got = 0;
+    sigpending(&pend);
+    int pending = sigismember(&pend, SIGUSR1);
+    sigemptyset(&empty);
+    int r = sigsuspend(&empty);
+    sigprocmask(SIG_SETMASK, NULL, &now);
+    check("sigpending, sigsuspend", pending && r == -1 && errno == EINTR && got == SIGUSR1 && sigismember(&now, SIGUSR1));
+
+    // sigtimedwait takes a blocked signal; a timeout is EAGAIN
+    sigaddset(&block, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &block, NULL);
+    kill(getpid(), SIGUSR2);
+    siginfo_t si;
+    struct timespec z = { 0, 0 }, t50 = { 0, 50000000 };
+    int s1 = sigtimedwait(&block, &si, &z);
+    int s2 = sigtimedwait(&block, &si, &t50);
+    int e2 = errno;
+    check("sigtimedwait", s1 == SIGUSR2 && si.si_signo == SIGUSR2 && s2 == -1 && e2 == EAGAIN);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+
+    // SA_RESTART: a read from a pipe goes on after the handler; without it: EINTR
+    for(int restart = 1; restart >= 0; restart--) {
+        int p[2];
+        pipe(p);
+        sa.sa_flags = restart ? SA_RESTART : 0;
+        sigaction(SIGALRM, &sa, NULL);
+        pid_t c = fork();
+        if(c == 0) {
+            usleep(300000);
+            write(p[1], "x", 1);
+            _exit(0);
+        }
+        struct itimerval it = { { 0, 0 }, { 0, 50000 } };
+        setitimer(ITIMER_REAL, &it, NULL);
+        got = 0;
+        char ch = 0;
+        ssize_t n = read(p[0], &ch, 1);
+        int e = errno;
+        waitpid(c, NULL, 0);
+        if(restart)
+            check("SA_RESTART: read goes on after the handler", n == 1 && ch == 'x' && got == SIGALRM);
+        else
+            check("without SA_RESTART: read is EINTR", n == -1 && e == EINTR && got == SIGALRM);
+        close(p[0]);
+        close(p[1]);
+    }
+    signal(SIGALRM, SIG_DFL);
+}
+
+static void test_processes(char *self) {
+    // posix_spawn: clone(CLONE_VM | CLONE_VFORK)
+    pid_t pid;
+    char *args[] = { "musltest", "child", NULL };
+    int st = 0;
+    int r = posix_spawn(&pid, self, NULL, NULL, args, environ);
+    check("posix_spawn", r == 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 42);
+    char *bad[] = { "nothing", NULL };
+    check("posix_spawn of a missing file", posix_spawn(&pid, "/apps/no-such-program", NULL, NULL, bad, environ) == ENOENT);
+    pid = vfork();
+    if(pid == 0)
+        _exit(7);
+    check("vfork", pid > 0 && waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 7);
+
+    // pipe2, dup3, select, poll
+    int p[2];
+    int ok = pipe2(p, O_CLOEXEC | O_NONBLOCK) == 0 && (fcntl(p[0], F_GETFD) & FD_CLOEXEC) &&
+             (fcntl(p[1], F_GETFL) & O_NONBLOCK);
+    char c;
+    ok = ok && read(p[0], &c, 1) == -1 && errno == EAGAIN;
+    int d = dup3(p[1], 20, O_CLOEXEC);
+    ok = ok && d == 20 && (fcntl(20, F_GETFD) & FD_CLOEXEC);
+    check("pipe2, dup3", ok);
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(p[0], &rd);
+    struct timeval tv = { 0, 20000 };
+    int n0 = select(p[0] + 1, &rd, NULL, NULL, &tv);
+    write(20, "y", 1);
+    FD_SET(p[0], &rd);
+    tv.tv_sec = 1;
+    int n1 = select(p[0] + 1, &rd, NULL, NULL, &tv);
+    struct pollfd pf = { p[0], POLLIN, 0 };
+    check("select, poll", n0 == 0 && n1 == 1 && FD_ISSET(p[0], &rd) && poll(&pf, 1, 0) == 1);
+    close(20);
+    close(p[0]);
+    close(p[1]);
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static long counter;
+
+static void *worker(void *arg) {
+    for(int i = 0; i < 10000; i++) {
+        pthread_mutex_lock(&lock);
+        counter++;
+        pthread_mutex_unlock(&lock);
+    }
+    tls_value = (int) (long) arg;
+    return (void *) (long) tls_value;
+}
+
+static void test_threads(void) {
+    pthread_t t[4];
+    int ok = 1;
+    for(long i = 0; i < 4; i++)
+        ok &= pthread_create(&t[i], NULL, worker, (void *) (i + 1)) == 0;
+    long sum = 0;
+    for(int i = 0; i < 4; i++) {
+        void *ret;
+        if(pthread_join(t[i], &ret) == 0)
+            sum += (long) ret;
+    }
+    check("pthread_create/join, mutex, own TLS", ok && counter == 40000 && sum == 10 && tls_value == 1234);
+}
+
+int main(int argc, char **argv) {
+    if(argc > 1 && strcmp(argv[1], "child") == 0)
+        return 42;
+    if(argc > 1 && strcmp(argv[1], "tty") == 0) {
+        // stdout on a terminal is line buffered (TIOCGWINSZ works): "ready" shows
+        // at its newline; each scanf gets one line of the terminal
+        printf("ready %d\n", isatty(0) && isatty(1));
+        int a = 0, b = 0, c = 0;
+        int n = scanf("%d", &a);
+        n += scanf("%d", &b);
+        n += scanf("%d", &c);
+        printf("sum=%d n=%d\n", a + b + c, n);
+        return 0;
+    }
+    startup(argc, argv);
+    if(argc > 1 && strcmp(argv[1], "quick") == 0) {
+        printf("musltest quick: %d failed\n", failed);
+        return failed != 0;
+    }
+    test_stdin();
+    test_files();
+    test_system();
+    test_signals();
+    test_processes(argv[0][0] == '/' ? argv[0] : "/apps/musltest");
+    test_threads();
+    printf("musltest: %d failed\n", failed);
+    printf("bye");          // no newline: exit() must flush it
+    return failed != 0;
+}

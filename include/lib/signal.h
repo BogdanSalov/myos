@@ -49,15 +49,15 @@ typedef unsigned int sigset_t;      // bit n: signal n
 #define SA_NOCLDSTOP    0x00000001  // accepted (no stopped children)
 #define SA_NOCLDWAIT    0x00000002  // accepted, not acted on
 #define SA_SIGINFO      0x00000004  // handler(sig, siginfo_t *, ucontext_t *)
-#define SA_ONSTACK      0x08000000  // accepted (no sigaltstack: the normal stack)
-#define SA_RESTART      0x10000000  // accepted (waits still end with EINTR)
+#define SA_ONSTACK      0x08000000  // on the sigaltstack stack, if one is set
+#define SA_RESTART      0x10000000  // read/write/wait4/... start again after the handler
 #define SA_NODEFER      0x40000000  // the signal isn't blocked in its own handler
 #define SA_RESETHAND    0x80000000  // back to SIG_DFL when the handler starts
 #define SA_RESTORER     0x04000000  // sa_restorer is set (required: it calls rt_sigreturn)
 
 /*
  * The argument of rt_sigaction (the kernel's struct, Linux x86_64): the mask is
- * 8 bytes (sigsetsize 8), signals 1..31 only
+ * 8 bytes (sigsetsize 8): signals 1..64 in the kernel (this library uses 1..31)
  */
 struct k_sigaction {
     void *handler;                  // SIG_DFL, SIG_IGN or the function
@@ -101,7 +101,10 @@ typedef struct {
     int ss_flags;                   // SS_DISABLE: no alternate stack
     unsigned long ss_size;
 } stack_t;
+#define SS_ONSTACK      1           // sigaltstack: running on it now
 #define SS_DISABLE      2
+#define MINSIGSTKSZ     2048
+#define SIGSTKSZ        8192
 
 struct sigcontext {
     unsigned long r8, r9, r10, r11, r12, r13, r14, r15;

@@ -18,6 +18,7 @@
 #ifndef PROC_H
 #define PROC_H
 
+#include <proc/ksig.h>
 #include <hal/tss.h>
 #include <hal/idt.h>
 #include <mm/memory.h>
@@ -35,6 +36,7 @@
 
 #define PROC_MAX_FILES  64
 #define PROC_PATH_LEN   256
+#define USER_STACK_MAX  (8 * 1024 * 1024)   // the main stack can grow up to 8MB (RLIMIT_STACK)
 #define PROC_ENV_SIZE   4096    // environment of a program: the strings "NAME=value"
 #define PROC_MAX_ENV    64      // at most this many
 
@@ -44,6 +46,9 @@ typedef struct proc_image {
     uintptr_t image_size;
     uintptr_t heap;                 // sbrk heap: start
     uintptr_t heap_limit;           // and end (brk_lock)
+    uintptr_t entry;                // entry point (load bias added)
+    uintptr_t phdr;                 // the program headers in the image (AT_PHDR), 0: not loaded
+    uintptr_t load_bias;            // added to every address of a static-pie (ET_DYN), else 0
 } proc_image_t;
 
 typedef struct proc {
@@ -83,14 +88,16 @@ typedef struct proc {
     // The sleep state, the CPU and the signal mask are per thread (thread_t)
     int idle;                       // the idle process of a CPU
     // Signals (proc/signal.c)
-    volatile uint32_t sig_pending;  // sent to the process, not handled yet (any thread may take it)
-    uint64_t sig_handler[32];       // SIG_DFL (0), SIG_IGN (1) or an address in the program
+    volatile uint64_t sig_pending;  // sent to the process, not handled yet (any thread may take it); bit sig - 1
+    uint64_t sig_handler[KSIG_NSIG];       // SIG_DFL (0), SIG_IGN (1) or an address in the program
     // sigaction of each signal: where the handler returns (the C library's
     // restorer, it calls rt_sigreturn), SA_* flags, signals blocked while it runs
-    uint64_t sig_restorer[32];
-    uint32_t sig_flags[32];
-    uint32_t sig_act_mask[32];
+    uint64_t sig_restorer[KSIG_NSIG];
+    uint32_t sig_flags[KSIG_NSIG];
+    uint64_t sig_act_mask[KSIG_NSIG];
     int kill_sig;                   // the signal that ended it (with killed)
+    uint32_t umask;                 // umask(): kept for programs (files have no permissions)
+    volatile int vfork_pending;     // started by vfork: the parent waits until exec or exit
     uint64_t alarm_at;              // clock_ns() of SIGALRM (0: no alarm)
     uint64_t alarm_interval;        // setitimer: then every alarm_interval ns
     int alarm_cpu;                  // the CPU whose timer fires it (sched_alarm_set)
@@ -113,6 +120,8 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
                     void **stdio, int pgid, char *env, void *ctty, int *err);
 void proc_close_stopped_files();
 int proc_fork(struct regs *r);
+int proc_fork_vfork(struct regs *r, uint64_t stack);   // vfork: the child on stack
+void proc_vfork_wait(int pid);                          // the parent: until exec or exit
 // exec: a new program in the current process (args, env in kernel memory)
 int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *env);
 // pid 1 (a kernel process) becomes the user program init: only returns on error

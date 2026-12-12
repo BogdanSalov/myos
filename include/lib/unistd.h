@@ -51,6 +51,15 @@ void *__tls_init(void *block);
 int close(int fd);
 long read(int fd, void *buf, long n);       // 0 at the end of the data
 long write(int fd, void *buf, long n);
+long pread(int fd, void *buf, long n, long off);           // at off; the position stays
+long pwrite(int fd, const void *buf, long n, long off);
+int getuid();                       // 0: there are no users (getgid, geteuid, getegid too)
+int geteuid();
+int getgid();
+int getegid();
+int pipe2(int fds[2], int flags);   // O_CLOEXEC, O_NONBLOCK
+int dup3(int fd, int newfd, int flags);     // O_CLOEXEC
+long getrandom(void *buf, unsigned long len, unsigned int flags);
 long lseek(int fd, long offset, int whence);    // SEEK_SET, SEEK_CUR, SEEK_END; after the end is allowed
 int dup(int fd);                            // a copy of fd on the lowest free descriptor
 int dup2(int fd, int newfd);                // newfd becomes a copy of fd
