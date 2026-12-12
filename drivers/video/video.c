@@ -35,7 +35,6 @@
 #include <hal/percpu.h>
 #include <lib/string.h>
 #include <mm/memory.h>
-#include <mm/kheap.h>
 #include <lib/font8x8.h>
 
 struct vbe_mem vbemem;
@@ -242,31 +241,22 @@ void earlycon_panic() {
 /* Setup                                                                     */
 /* ------------------------------------------------------------------------- */
 
-/**
- * Sets up graphics from the Multiboot2 framebuffer tag (VBE with BIOS, GOP with UEFI).
- * Any resolution, 15/16/24/32 bits per pixel, any order of the colors (the tag says
- * where red, green and blue are), any pitch. The framebuffer can be anywhere in the
- * physical address space: it is mapped in the kernel half, write combining.
- * Without a usable framebuffer the kernel uses the 80x25 text mode
- */
-void vbe_init(boot_info_t *info) {
-    vbemem.mem = NULL;      // is_text_mode() checks this
+// The text grid of the graphics console: a static array, so the console works from
+// the first line of kmain, before the kernel heap (earlycon_early)
+#define GRID_MAX_COLS   256
+#define GRID_MAX_ROWS   256
+static char grid_buf[GRID_MAX_COLS * GRID_MAX_ROWS];
 
-    int usable = info->has_framebuffer && info->fb_type == MB2_FRAMEBUFFER_TYPE_RGB &&
-                 (info->fb_bpp == 32 || info->fb_bpp == 24 || info->fb_bpp == 16 || info->fb_bpp == 15) &&
-                 info->fb_addr != 0 && info->fb_width >= 320 && info->fb_height >= 200 &&
-                 info->fb_width <= 8192 && info->fb_height <= 8192 &&
-                 info->fb_pitch >= info->fb_width * ((info->fb_bpp + 7) / 8);
+static int fb_usable(boot_info_t *info) {
+    return info->has_framebuffer && info->fb_type == MB2_FRAMEBUFFER_TYPE_RGB &&
+           (info->fb_bpp == 32 || info->fb_bpp == 24 || info->fb_bpp == 16 || info->fb_bpp == 15) &&
+           info->fb_addr != 0 && info->fb_width >= 320 && info->fb_height >= 200 &&
+           info->fb_width <= 8192 && info->fb_height <= 8192 &&
+           info->fb_pitch >= info->fb_width * ((info->fb_bpp + 7) / 8);
+}
 
-    if(!usable) {
-        // Text mode (BIOS only: UEFI always gives a graphics framebuffer).
-        // BIOS calls are not possible in 64 bit mode, so a graphics mode the kernel
-        // can't draw on can't be switched back to text mode
-        if(info->has_framebuffer && info->fb_type != MB2_FRAMEBUFFER_TYPE_EGA_TEXT)
-            printk("Unsupported video mode: %dx%dx%d type %d\n", info->fb_width, info->fb_height, info->fb_bpp, info->fb_type);
-        return;
-    }
-
+// Mode, colors and font size from the Multiboot2 tag (vbemem.mem not touched)
+static void fb_params(boot_info_t *info) {
     vbemem.xres = info->fb_width;
     vbemem.yres = info->fb_height;
     vbemem.bpp = info->fb_bpp;
@@ -287,33 +277,100 @@ void vbe_init(boot_info_t *info) {
         vbemem.scale = 1;
     if(vbemem.scale > 4)
         vbemem.scale = 4;
+}
 
-    uint8_t *fb = (uint8_t *) vmm_map_mmio(info->fb_addr, vbemem.buffer_size, 1);
-    if(fb == NULL) {
-        printk("Cannot map the framebuffer\n");
-        return;
-    }
-    // Some firmwares put the framebuffer in RAM: don't give those pages to programs
-    if(info->fb_addr < HHDM_SIZE)
-        pmm_deinit_reg(info->fb_addr, vbemem.buffer_size);
-
+// Shows the grid on framebuffer fb (mapped at virtual address fb), from an empty screen
+static void console_start(uint8_t *fb, uint64_t phys) {
     int c = vbemem.xres / (8 * vbemem.scale), r = vbemem.yres / (10 * vbemem.scale);
-    char *g = kmalloc(c * r);
-    if(g == NULL) {
-        printk("Not enough memory for the early console\n");
-        return;
-    }
-    memset(g, ' ', c * r);
-    uint64_t flags = spin_lock_irqsave(&con_lock);
+    if(c > GRID_MAX_COLS)
+        c = GRID_MAX_COLS;
+    if(r > GRID_MAX_ROWS)
+        r = GRID_MAX_ROWS;
+    memset(grid_buf, ' ', sizeof(grid_buf));
     vbemem.mem = fb;
-    vbemem.phys = info->fb_addr;
+    vbemem.phys = phys;
     cell_w = 8 * vbemem.scale;
     cell_h = 10 * vbemem.scale;
     cols = c;
     rows = r;
     cx = cy = 0;
-    grid = g;
+    grid = grid_buf;
     draw_all();
+}
+
+/*
+ * Early mapping of a framebuffer above 4GB (UEFI GOP on many real PCs: the boot page
+ * tables map only the first 4GB). Static tables in PML4 slot 508, 2MB pages,
+ * PWT (PAT entry 1: write-through from the firmware, write combining after vmm_init).
+ * Below 4GB the direct map is used
+ */
+#define EARLY_FB_VIRT   0xFFFFFE0000000000ULL
+#define EARLY_FB_PDS    2       // up to 2GB of framebuffer
+static uint64_t early_pdpt[512] __attribute__((aligned(4096)));
+static uint64_t early_pd[EARLY_FB_PDS][512] __attribute__((aligned(4096)));
+extern uint64_t boot_pml4[];
+
+static uint8_t *early_map(uint64_t phys, uint64_t size) {
+    if(phys + size <= HHDM_SIZE)
+        return (uint8_t *) PHYS_TO_VIRT(phys);
+    uint64_t start = phys & ~0x1FFFFFULL;
+    uint64_t end = (phys + size + 0x1FFFFF) & ~0x1FFFFFULL;
+    uint64_t pages = (end - start) >> 21;
+    if(pages > EARLY_FB_PDS * 512ULL || (phys >> 52) != 0)
+        return NULL;
+    for(uint64_t i = 0; i < pages; i++)
+        early_pd[i / 512][i % 512] = (start + (i << 21)) | 0x83 | 0x08;   // present, rw, 2MB, PWT
+    for(int i = 0; i < EARLY_FB_PDS; i++)
+        early_pdpt[i] = (uint64_t) early_pd[i] | 0x03;
+    boot_pml4[(EARLY_FB_VIRT >> 39) & 511] = (uint64_t) early_pdpt | 0x03;
+    asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" : : : "rax", "memory");
+    return (uint8_t *) (EARLY_FB_VIRT + (phys - start));
+}
+
+/**
+ * The console on the firmware's framebuffer right at the start of kmain (before the
+ * memory managers, from the boot page tables): every message and every early crash
+ * is on the screen, not only on the serial port. vbe_init later maps it properly
+ */
+void earlycon_early(boot_info_t *info) {
+    if(!fb_usable(info))
+        return;
+    fb_params(info);
+    uint8_t *fb = early_map(info->fb_addr, vbemem.buffer_size);
+    if(fb == NULL)
+        return;
+    console_start(fb, info->fb_addr);
+}
+
+/**
+ * Sets up graphics from the Multiboot2 framebuffer tag (VBE with BIOS, GOP with UEFI).
+ * Any resolution, 15/16/24/32 bits per pixel, any order of the colors (the tag says
+ * where red, green and blue are), any pitch. The framebuffer can be anywhere in the
+ * physical address space: it is mapped in the kernel half, write combining.
+ * Without a usable framebuffer the kernel uses the 80x25 text mode.
+ * If earlycon_early already shows the console, only the mapping changes (the text stays)
+ */
+void vbe_init(boot_info_t *info) {
+    if(!fb_usable(info)) {
+        vbemem.mem = NULL;      // is_text_mode() checks this
+        // Text mode (BIOS only: UEFI always gives a graphics framebuffer).
+        // BIOS calls are not possible in 64 bit mode, so a graphics mode the kernel
+        // can't draw on can't be switched back to text mode
+        if(info->has_framebuffer && info->fb_type != MB2_FRAMEBUFFER_TYPE_EGA_TEXT)
+            printk("Unsupported video mode: %dx%dx%d type %d\n", info->fb_width, info->fb_height, info->fb_bpp, info->fb_type);
+        return;
+    }
+    fb_params(info);
+    uint8_t *fb = (uint8_t *) vmm_map_mmio(info->fb_addr, vbemem.buffer_size, 1);
+    if(fb == NULL) {
+        printk("Cannot map the framebuffer\n");
+        return;     // the early mapping (if any) stays
+    }
+    uint64_t flags = spin_lock_irqsave(&con_lock);
+    if(vbemem.mem != NULL && vbemem.phys == info->fb_addr)
+        vbemem.mem = fb;
+    else
+        console_start(fb, info->fb_addr);
     spin_unlock_irqrestore(&con_lock, flags);
 }
 

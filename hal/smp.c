@@ -237,6 +237,7 @@ static int start_ap(cpu_t *c, struct ap_boot *boot) {
         tsc_sync_simulate(-(int64_t) (tsc_hz() ? tsc_hz() : 1000000000ULL), tsc_skew_test == 1);
     smp_mb();
 
+    printk(KERN_DEBUG "SMP: starting CPU %d (APIC id %u)\n", c->id, c->apic_id);
     // INIT, 10 ms, SIPI, 200 us, SIPI (a started CPU ignores the second one)
     lapic_send_init(c->apic_id);
     mdelay(10);
@@ -307,7 +308,10 @@ void smp_boot() {
     uint64_t cr3;
     asm volatile("mov %%cr3, %0" : "=r" (cr3));
     boot->cr3 = cr3;
-    boot->efer = efer;
+    // Without LMA (bit 10, "long mode active"): the AP writes this value with paging
+    // still off, and a real CPU may refuse LMA there (#GP with no IDT = triple fault,
+    // which resets the whole PC). Linux clears it too. LMA comes on with paging
+    boot->efer = efer & ~(1ULL << 10);
     boot->entry = (uint64_t) &ap_entry;
 
     int started = 1;

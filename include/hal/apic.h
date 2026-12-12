@@ -48,6 +48,7 @@ int irq_set_cpu(uint8_t vector, int cpu);   // 0, -1 if not a device vector or n
 int irq_get_cpu(uint8_t vector);            // -1: not a routed device vector
 uint8_t irq_vector_apic(uint8_t vector);    // local APIC id a new MSI vector is sent to
 void irq_msi_register(uint8_t vector);      // drivers/pci/pci.c: an MSI/MSI-X vector is in use
+int apic_is_x2apic();      // the local APICs are in x2APIC mode (MSRs)
 uint32_t lapic_read(uint32_t reg);
 void lapic_write(uint32_t reg, uint32_t v);
 int ioapic_has_gsi(uint32_t gsi);

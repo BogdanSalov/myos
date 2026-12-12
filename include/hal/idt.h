@@ -57,6 +57,7 @@ struct regs {
 typedef void (*isr_handler_t)(struct regs *r);
 
 void idt_init(uint16_t code);
+void idt_enable_ist();   // after the boot CPU's TSS (install_tss)
 void idt_load();          // this CPU (APs: the table made by idt_init)
 /**
  * Sets the C handler of an interrupt vector

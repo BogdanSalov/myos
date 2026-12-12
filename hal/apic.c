@@ -50,13 +50,74 @@ typedef struct {
 static ioapic_t ioapics[ACPI_MAX_IOAPIC];
 static int nioapic = 0;
 
+/*
+ * x2APIC: many real PCs (most recent Intel laptops) leave the local APICs in x2APIC
+ * mode (IA32_APIC_BASE bit 10), and some CPUs can't even go back (xAPIC disabled by
+ * the firmware). In that mode the memory mapped registers don't work: the same
+ * registers are MSRs 0x800 + offset / 16, the ICR is one 64 bit MSR (destination in
+ * the high half, no delivery status bit) and the ID register holds the whole 32 bit
+ * id. lapic_read/lapic_write hide it: the callers keep the xAPIC layout (the ID in
+ * bits 24-31, 8 bit ids). The mode is the firmware's: kept as it was handed over
+ */
+#define MSR_APIC_BASE   0x1B
+#define APIC_BASE_EN    (1 << 11)
+#define APIC_BASE_EXTD  (1 << 10)
+#define X2APIC_MSR(reg) (0x800 + ((reg) >> 4))
+
+static int x2apic;
+
+int apic_is_x2apic() {
+    return x2apic;
+}
+
 uint32_t lapic_read(uint32_t reg) {
+    if(x2apic) {
+        if(reg == LAPIC_ID)
+            return (uint32_t) msr_read(X2APIC_MSR(reg)) << 24;
+        return (uint32_t) msr_read(X2APIC_MSR(reg));
+    }
     return lapic[reg / 4];
 }
 
 void lapic_write(uint32_t reg, uint32_t v) {
+    if(x2apic) {
+        msr_write(X2APIC_MSR(reg), v);
+        return;
+    }
     lapic[reg / 4] = v;
     (void) lapic[LAPIC_ID / 4];     // wait for the write
+}
+
+// Sends an IPI: low = the ICR low word (vector, delivery, shorthand), dest = APIC id
+static void lapic_icr(uint8_t dest, uint32_t low) {
+    if(x2apic) {
+        msr_write(X2APIC_MSR(LAPIC_ICR_LOW), ((uint64_t) dest << 32) | low);
+        return;
+    }
+    lapic_write(LAPIC_ICR_HIGH, (uint32_t) dest << 24);
+    lapic_write(LAPIC_ICR_LOW, low);
+}
+
+// The previous IPI has left (xAPIC delivery status; x2APIC has none: always ready)
+static int icr_busy() {
+    return !x2apic && (lapic_read(LAPIC_ICR_LOW) & (1 << 12));
+}
+
+// This CPU's local APIC on, in the mode chosen by apic_init
+static void lapic_enable_cpu() {
+    uint64_t v = msr_read(MSR_APIC_BASE);
+    if(x2apic) {
+        // xAPIC -> x2APIC: EN first, then EXTD (an AP the firmware left in xAPIC mode)
+        if(!(v & APIC_BASE_EN))
+            msr_write(MSR_APIC_BASE, v |= APIC_BASE_EN);
+        if(!(v & APIC_BASE_EXTD))
+            msr_write(MSR_APIC_BASE, v | APIC_BASE_EXTD);
+    } else {
+        // x2APIC -> xAPIC must go through "disabled"
+        if(v & APIC_BASE_EXTD)
+            msr_write(MSR_APIC_BASE, v & ~(uint64_t) (APIC_BASE_EN | APIC_BASE_EXTD));
+        msr_write(MSR_APIC_BASE, (v & ~(uint64_t) APIC_BASE_EXTD) | APIC_BASE_EN);
+    }
 }
 
 static spinlock_t ioapic_lock = RSPINLOCK_INIT("ioapic");
@@ -278,10 +339,9 @@ void lapic_send_ipi(uint8_t dest, uint8_t vector) {
     if(!enabled)
         return;
     uint64_t flags = irq_save();
-    while(lapic_read(LAPIC_ICR_LOW) & (1 << 12))    // the previous one is still being sent
+    while(icr_busy())                               // the previous one is still being sent
         asm volatile("pause");
-    lapic_write(LAPIC_ICR_HIGH, (uint32_t) dest << 24);
-    lapic_write(LAPIC_ICR_LOW, vector);              // fixed delivery, physical destination
+    lapic_icr(dest, vector);                        // fixed delivery, physical destination
     irq_restore(flags);
 }
 
@@ -289,16 +349,16 @@ void lapic_send_ipi(uint8_t dest, uint8_t vector) {
 void lapic_send_nmi_others() {
     if(!enabled)
         return;
-    lapic_write(LAPIC_ICR_LOW, (4 << 8) | (3 << 18));    // NMI, shorthand: all excluding self
+    lapic_icr(0, (4 << 8) | (3 << 18));             // NMI, shorthand: all excluding self
 }
 
 void lapic_send_self_ipi(uint8_t vector) {
     if(!enabled)
         return;
     uint64_t flags = irq_save();
-    while(lapic_read(LAPIC_ICR_LOW) & (1 << 12))
+    while(icr_busy())
         asm volatile("pause");
-    lapic_write(LAPIC_ICR_LOW, vector | (1 << 18));  // destination shorthand: self
+    lapic_icr(0, vector | (1 << 18));               // destination shorthand: self
     irq_restore(flags);
 }
 
@@ -306,7 +366,7 @@ void lapic_send_self_ipi(uint8_t vector) {
  * INIT to another CPU (assert, then deassert for the old APICs that need it)
  */
 static void icr_wait() {
-    for(int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LOW) & (1 << 12)); i++)
+    for(int i = 0; i < 1000000 && icr_busy(); i++)
         asm volatile("pause");
 }
 
@@ -316,11 +376,10 @@ void lapic_send_init(uint8_t dest) {
     uint64_t flags = irq_save();
     lapic_write(LAPIC_ESR, 0);
     icr_wait();
-    lapic_write(LAPIC_ICR_HIGH, (uint32_t) dest << 24);
-    lapic_write(LAPIC_ICR_LOW, (5 << 8) | (1 << 14) | (1 << 15));   // INIT, level, assert
+    lapic_icr(dest, (5 << 8) | (1 << 14) | (1 << 15));  // INIT, level, assert
     icr_wait();
-    lapic_write(LAPIC_ICR_HIGH, (uint32_t) dest << 24);
-    lapic_write(LAPIC_ICR_LOW, (5 << 8) | (1 << 15));               // INIT, level, deassert
+    if(!x2apic)                                         // x2APIC has no deassert
+        lapic_icr(dest, (5 << 8) | (1 << 15));          // INIT, level, deassert
     icr_wait();
     irq_restore(flags);
 }
@@ -334,8 +393,7 @@ void lapic_send_sipi(uint8_t dest, uint8_t page) {
     uint64_t flags = irq_save();
     lapic_write(LAPIC_ESR, 0);
     icr_wait();
-    lapic_write(LAPIC_ICR_HIGH, (uint32_t) dest << 24);
-    lapic_write(LAPIC_ICR_LOW, (6 << 8) | page);
+    lapic_icr(dest, (6 << 8) | page);
     icr_wait();
     irq_restore(flags);
 }
@@ -345,10 +403,7 @@ void lapic_send_sipi(uint8_t dest, uint8_t page) {
  * boot CPU's in apic_init, the timer is programmed by timer_init_ap
  */
 void lapic_init_ap() {
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x1B));
-    lo |= 1 << 11;
-    asm volatile("wrmsr" : : "a" (lo), "d" (hi), "c" (0x1B));
+    lapic_enable_cpu();
     lapic_write(LAPIC_TPR, 0);
     lapic_write(LAPIC_LVT_TIMER, (1 << 16) | IRQ_LOCAL_TIMER);
     lapic_write(LAPIC_LVT_LINT0, 1 << 16);
@@ -411,6 +466,12 @@ uint8_t irq_alloc_vector() {
     return v;
 }
 
+static int has_x2apic_cpu() {
+    uint32_t a, b, c, d;
+    asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
+    return (c >> 21) & 1;
+}
+
 static int has_lapic_cpu() {
     uint32_t a, b, c, d;
     asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
@@ -433,15 +494,27 @@ void apic_init() {
         return;
     }
     
-    // Local APIC: enabled in the MSR, then by the spurious vector register
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x1B));
-    uint64_t base = ((uint64_t) hi << 32 | lo) & ~0xFFFULL;
+    // Local APIC: enabled in the MSR, then by the spurious vector register.
+    // x2APIC mode when the firmware left it on (see lapic_read)
+    uint64_t apic_base = msr_read(MSR_APIC_BASE);
+    uint64_t base = apic_base & 0xFFFFFF000ULL;
     if(base == 0)
         base = a->lapic_addr;
-    lo |= 1 << 11;
-    asm volatile("wrmsr" : : "a" (lo), "d" (hi), "c" (0x1B));
+    x2apic = (apic_base & (APIC_BASE_EN | APIC_BASE_EXTD)) == (APIC_BASE_EN | APIC_BASE_EXTD);
+    // Command line: x2apic = switch it on (if the CPU has it), nox2apic = back to
+    // xAPIC (a CPU whose firmware locked x2APIC refuses: #GP, a panic on the screen)
+    if(cmdline_get("x2apic", flag, sizeof(flag)) && has_x2apic_cpu())
+        x2apic = 1;
+    if(cmdline_get("nox2apic", flag, sizeof(flag)))
+        x2apic = 0;
+    lapic_enable_cpu();
     lapic = (volatile uint32_t *) vmm_map_mmio(base, 4096, 0);
+    if(x2apic) {
+        uint32_t id = (uint32_t) msr_read(X2APIC_MSR(LAPIC_ID));
+        printk("APIC: x2APIC mode (left on by the firmware), APIC id %u\n", id);
+        if(id > 255)
+            printk(KERN_WARNING "APIC: id %u does not fit in 8 bits: interrupts may go astray\n", id);
+    }
     for(int i = 0; i < a->nioapic; i++) {
         ioapic_t *io = &ioapics[nioapic];
         io->regs = (volatile uint32_t *) vmm_map_mmio(a->ioapic_addr[i], 4096, 0);

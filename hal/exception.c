@@ -24,6 +24,7 @@
 #include <mm/kstack.h>
 #include <proc/signal.h>
 #include <mm/mmap.h>
+#include <hal/percpu.h>
 
 static const char *exception_names[32] = {
     "Division by zero", "Debug", "NMI", "Breakpoint", "Overflow", "Bound range exceeded",
@@ -35,8 +36,20 @@ static const char *exception_names[32] = {
     "VMM communication exception", "Security exception", "Reserved"
 };
 
+extern volatile int panic_cpu;
+
 void exception_handler(struct regs *r) {
     int user = (r->cs & 3) == 3;
+    
+    // A fault while this CPU is already reporting a panic: stop here (the first
+    // report is on the screen; going on would only fault again, forever)
+    if(panic_cpu >= 0 && panic_cpu == this_cpu_safe()->id)
+        while(1)
+            asm volatile("cli; hlt");
+    // While the kernel boots (no scheduler, maybe no memory managers yet) there are
+    // no processes, stacks or mappings to fix up: straight to the report
+    if(!user && !sched_on)
+        goto report;
     
     // Write to a copy-on-write page (after fork): the page is copied, try again
     // (also when the kernel writes into it for the program in a system call)
@@ -78,6 +91,10 @@ void exception_handler(struct regs *r) {
                  p ? p->name : "?", get_cr2());
     }
     
+report:
+    // A kernel fault is shown on the screen whatever the log level
+    if(!user)
+        console_loglevel = 7;
     printk(KERN_INFO "\n%s (exception %d, error code 0x%lx) in %s mode\n",
                   exception_names[r->int_no & 31], (int) r->int_no, r->error, user ? "user" : "kernel");
     if(r->int_no == 14)

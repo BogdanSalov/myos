@@ -36,6 +36,17 @@ static isr_handler_t handlers[MAX_INTERRUPTS];
 #define IRQ_BASE    0x20
 
 
+// The IST stacks exist once the boot CPU has its TSS (install_tss -> idt_enable_ist).
+// Before that an IST gate would switch to a stack from no TSS (or the firmware's):
+// a triple fault, i.e. an instant reboot, instead of a panic on the screen
+static int ist_ready;
+
+static uint8_t gate_ist(uint32_t i) {
+    if(!ist_ready)
+        return 0;
+    return (i == 8) ? 1 : (i == 2) ? 2 : (i == 18) ? 3 : 0;
+}
+
 static void idt_set_gate(uint32_t i, uint64_t addr, uint16_t sel, uint8_t flags) {
     idt[i].base_low = addr & 0xFFFF;
     idt[i].base_mid = (addr >> 16) & 0xFFFF;
@@ -43,7 +54,7 @@ static void idt_set_gate(uint32_t i, uint64_t addr, uint16_t sel, uint8_t flags)
     idt[i].sel = sel;
     // Own stacks (TSS IST): #DF 1, NMI 2, #MC 3 (hal/tss.c). NMI and #MC can come
     // right after a syscall instruction, before the entry has left the user stack
-    idt[i].ist = (i == 8) ? 1 : (i == 2) ? 2 : (i == 18) ? 3 : 0;
+    idt[i].ist = gate_ist(i);
     idt[i].flags = flags;
     idt[i].reserved = 0;
 }
@@ -58,13 +69,22 @@ void idt_init(uint16_t code) {
     // CPU exceptions
     for(int i = 0; i < 32; i++)
         handlers[i] = &exception_handler;
-    // Double fault on its own stack (IST1 in the TSS): it comes when the kernel stack
-    // overflows into its guard page and the CPU can't push the page fault frame
-    idt[8].ist = 1;
+    // Double fault on its own stack (IST1 in the TSS, see gate_ist): it comes when the
+    // kernel stack overflows into its guard page and the CPU can't push the page fault frame
     
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint64_t) &idt;
     idt_load();
+}
+
+/**
+ * The boot CPU has its TSS: #DF, NMI and #MC on their own stacks from now on
+ */
+void idt_enable_ist() {
+    ist_ready = 1;
+    idt[2].ist = gate_ist(2);
+    idt[8].ist = gate_ist(8);
+    idt[18].ist = gate_ist(18);
 }
 
 // The same table on every CPU (the APs load it when they start)

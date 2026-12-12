@@ -28,6 +28,8 @@
 # kernel unpacks it into a tmpfs root (fs/initrd.c). The files in /apps on the drive
 # stay for later (a USB driver: root=<disk>, or USB_RAM=no to leave the line out).
 # GRUB_CFG=file: another GRUB configuration (as in make-disk.sh), module2 is added to it.
+# The stick's menu also gets debug entries (bootdebug, nosmp, noapic) and a 5 s
+# timeout: USB_DEBUG_MENU=no leaves them out, USB_MENU_TIMEOUT=n sets the time.
 # Needs: lsblk, sfdisk, wipefs, mkfs.fat, grub2-mkimage / grub-mkimage with the UEFI modules
 # (Fedora: grub2-tools grub2-efi-x64-modules, Debian/Ubuntu: grub-efi-amd64-bin).
 # Run from the project root (make usb-init / make usb do).
@@ -135,6 +137,7 @@ copy_files() {
         grep -q module2 "$stage/boot/grub/grub.cfg" ||
             { rm -rf "$stage"; unmount_part "$part"; die "$GRUB_CFG has no line 'multiboot2 /boot/kernel.bin'"; }
     fi
+    [ "$USB_DEBUG_MENU" = no ] || debug_menu "$stage/boot/grub/grub.cfg"
     find build/bin -maxdepth 1 -type f -exec cp {} "$stage/apps/" \;
     cp build/bin/core/* "$stage/apps/core/"
     cp config/init.cfg "$stage/config/init.cfg"
@@ -159,6 +162,26 @@ copy_files() {
         echo "== Unmounting"
     fi
     unmount_part "$part"
+}
+
+# Debug entries for a real PC (USB_DEBUG_MENU=no: none): the menu is shown for
+# USB_MENU_TIMEOUT seconds (default 5), the first entry stays the default.
+# bootdebug = every boot step printed and held 1.5 s, all kernel messages: when the PC
+# resets or hangs, the last line on the screen says where
+debug_menu() {
+    local cfg=$1 mod=
+    [ "$USB_RAM" = no ] || mod="    module2 /boot/apps.tar"
+    sed -i "s/^set timeout=.*/set timeout=${USB_MENU_TIMEOUT:-5}/" "$cfg"
+    entry() {   # title, kernel arguments, gfxpayload
+        printf '\nmenuentry "%s" {\n    multiboot2 /boot/kernel.bin %s\n%s%s    set gfxpayload=%s\n    boot\n}\n' \
+            "$1" "$2" "$mod" "${mod:+
+}" "$3" >> "$cfg"
+    }
+    local fhd=1920x1080x32,1920x1080,auto
+    entry "MyOS: debug (slow boot, every step on screen)" "bootdebug" $fhd
+    entry "MyOS: debug, one CPU (nosmp)" "bootdebug nosmp" $fhd
+    entry "MyOS: debug, one CPU, 8259 PIC (nosmp noapic)" "bootdebug nosmp noapic" $fhd
+    entry "MyOS: debug, the firmware's video mode" "bootdebug" keep
 }
 
 # GRUB for UEFI in $TMP/BOOTX64.EFI. It finds its partition by the filesystem UUID $1
