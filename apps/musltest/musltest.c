@@ -51,10 +51,15 @@ static void check(const char *what, int ok) {
         failed++;
 }
 
+// systest runs it with MUSLTEST=yes, argv[0] "musltest" and input on stdin;
+// started by hand (no MUSLTEST) those checks are skipped
+static int scripted;
+
 static void startup(int argc, char **argv) {
-    check("argv", argc >= 2 && strcmp(argv[0], "musltest") == 0);
-    const char *e = getenv("MUSLTEST");
-    check("environment", e && strcmp(e, "yes") == 0);
+    if(scripted) {
+        check("argv", argc >= 2 && strcmp(argv[0], "musltest") == 0);
+        check("environment", strcmp(getenv("MUSLTEST"), "yes") == 0);
+    }
     // envp follows argv's NULL, auxv follows envp's NULL (SysV stack)
     char **envp = argv + argc + 1;
     check("envp after argv", envp == environ);
@@ -127,7 +132,10 @@ static void test_files(void) {
     if(d)
         closedir(d);
     check("opendir/readdir", found);
-    check("isatty on a pipe", !isatty(1) && errno == ENOTTY);
+    int pp[2] = { -1, -1 };
+    check("isatty on a pipe", pipe(pp) == 0 && !isatty(pp[1]) && errno == ENOTTY);
+    close(pp[0]);
+    close(pp[1]);
 }
 
 static void test_system(void) {
@@ -331,12 +339,16 @@ int main(int argc, char **argv) {
         printf("sum=%d n=%d\n", a + b + c, n);
         return 0;
     }
+    scripted = getenv("MUSLTEST") != NULL;
     startup(argc, argv);
     if(argc > 1 && strcmp(argv[1], "quick") == 0) {
         printf("musltest quick: %d failed\n", failed);
         return failed != 0;
     }
-    test_stdin();
+    if(scripted)
+        test_stdin();
+    else
+        printf("-- stdin checks skipped (systest gives them their input; `musltest tty` reads three numbers)\n");
     test_files();
     test_system();
     test_signals();

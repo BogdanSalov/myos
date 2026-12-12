@@ -843,6 +843,18 @@
 
 Перевірено: `make` без попереджень; musl 1.2.4, зібраний `tools/musl-build.sh`, у папці лише з `include/` і `lib/` за шляхом з кирилицею; `make test` (0 tests failed, разом з чотирма перевірками динамічних програм), також з `libc.so` без правки (через `DT_RUNPATH`); `make test-smp`, `make test-usb`, `make test-net`; `make MUSL_DIR=/nonexistent` пропускає musl з повідомленням.
 
+## musl: `-static-pie` без `musl-gcc`, лінкер у пам'яті, `musltest` вручну
+
+Після переходу на `gcc -specs` (без `musl-gcc`) на Fedora `musltest-pie` не запускався («Invalid program segment», оболонка: «not an executable»), а `dyntest` у QEMU стартував дуже довго (на реальному ПК — миттєво).
+
+- **`-static-pie`** (`tools/musl-specs.sh`): файл специфікацій замінює правило лінкування gcc цілком, а в ньому не було, що означає `-static-pie` (`-static -pie --no-dynamic-linker -z text`; так само й у `musl-gcc.specs` самого musl). gcc з типовим PIE (Ubuntu) робив з цього динамічну PIE-програму з `PT_INTERP`, gcc без нього (Fedora) — звичайну програму з адреси 0x400000, яку ядро не вантажить. Тепер правило каже це саме, `-dynamic-linker` — лише для динамічних програм.
+- **Лінкер читається один раз і до вимкнення витіснення** (`proc/elf.c` `elf_interp_get`/`elf_interp_put`): ядро читало `ld-myos.so` (~750 КБ) з диска на кожен запуск динамічної програми, ще й усередині ділянки з вимкненим перемиканням задач (там, де заповнюється новий адресний простір), а читання диска чекає переривання. Тепер файл читається до цієї ділянки й лишається в пам'яті (одна копія з лічильником посилань), поки не зміняться шлях, монтування, inode, розмір чи час файлу. На IDE в QEMU старт `dyntest` (з `fork` + `exec` себе) — з ~1,8 с до ~0,15 с.
+- **`make`**: копія `libc.so` і тестові програми перебудовуються, коли міняється `MUSL_DIR` (раніше лишалася стара копія, бо файл musl старший за неї).
+- **`preadv2`/`pwritev2`** (327, 328): як `preadv`/`pwritev`, зсув -1 — поточна позиція, прапорці `RWF_HIPRI`/`DSYNC`/`SYNC` приймаються.
+- **`musltest` вручну**: перевірки `argv`, середовища і читання stdin (`scanf`, `fgets`, `fread` з заданим текстом) виконуються лише під `systest` (`MUSLTEST=yes`); з оболонки вони пропускаються з поясненням, а не чекають вводу й не дають `FAIL`. `isatty` перевіряється на справжньому каналі, а не на `stdout`.
+
+Перевірено: `make` без попереджень; `make test` (0 tests failed, рядка «Invalid program segment» більше немає), `make test-smp`; з оболонки на IDE і NVMe: `dyntest` — 0 failed, `musltest`, `musltest-pie` — 0 failed без вводу.
+
 ## Що лишилося
 - Оболонка запускає програми через `spawn`, а не `fork` + `exec`. Потоки є (`clone`, pthread у бібліотеці, див. «Потоки: `clone` і базовий pthread»), але stdio без замків і немає `pthread_cancel`. Файлові виклики — як у POSIX, але без прав доступу й посилань (див. «Файли за POSIX»).
 - musl: статичні й динамічні програми (лінкер `/system/lib/ld-myos.so`); бібліотеки відображаються копією файлу (без спільних сторінок між процесами, без page cache), права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).

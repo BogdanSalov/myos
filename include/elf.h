@@ -71,7 +71,12 @@ int elf_validate(elf_header_t *eh, uint64_t file_size);
 uint8_t *load_elf_file(char *name, uint64_t *size);
 void free_elf_file(uint8_t *buf, uint64_t size);
 struct proc_image;
+// The dynamic linker of a program (PT_INTERP), read before the address space is
+// filled (may sleep) and kept for the next programs (proc/elf.c)
+typedef struct elf_interp elf_interp_t;
+int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out);
+void elf_interp_put(elf_interp_t *e);
 int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
-                      uint64_t file_size, const char *path);
+                      uint64_t file_size, elf_interp_t *interp);
 
 #endif

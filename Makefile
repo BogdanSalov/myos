@@ -150,10 +150,11 @@ MUSL_LIBC_A := $(if $(MUSL_DIR),$(wildcard $(MUSL_DIR)/lib/libc.a))
 ifneq ($(wildcard $(MUSL_DIR)/include/stdio.h),)
 MUSL_CC := $(CC) -specs $(MUSL_SPECS)
 MUSL_DEP := $(MUSL_SPECS)
-# Rewritten only when MUSL_DIR changes (the programs are rebuilt then)
+# Rewritten only when MUSL_DIR (or how the programs are linked) changes: the
+# programs and the copy of libc.so are rebuilt then
 $(MUSL_SPECS): tools/musl-specs.sh FORCE
 	@mkdir -p $(dir $@)
-	@sh tools/musl-specs.sh "$(MUSL_DIR)" $(MYOS_LDSO) > $@.tmp
+	@{ sh tools/musl-specs.sh "$(MUSL_DIR)" $(MYOS_LDSO); echo "# $(DYN_RPATH)"; } > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; echo "musl: $(MUSL_DIR)"; fi
 else
 $(info musl: no musl in MUSL_DIR=$(MUSL_DIR) (include/stdio.h, lib/libc.so): dynamic programs and /system/lib skipped)
@@ -207,17 +208,17 @@ endif
 SYSTEM_DIR := $(if $(SYSTEM_FILES),$(SYS))
 export SYSTEM_DIR
 
-$(SYS)/lib/libc.so: $(MUSL_LIBC)
+$(SYS)/lib/libc.so: $(MUSL_LIBC) $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
 	cp -L "$<" $@
 $(SYS)/lib/ld-myos.so: $(SYS)/lib/libc.so
 	cp $< $@
 $(SYS)/lib/libdyntest.so: apps/dyntest/libdyntest.c $(SYS)/lib/libc.so $(MUSL_SPECS)
 	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s $< -o $@
-$(SYS)/lib/libdynplug.so: apps/dyntest/libdynplug.c $(SYS)/lib/libdyntest.so
+$(SYS)/lib/libdynplug.so: apps/dyntest/libdynplug.c $(SYS)/lib/libdyntest.so $(MUSL_SPECS)
 	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s $< -L$(SYS)/lib -ldyntest $(DYN_RPATH) -o $@
 # PIE: loaded at 8 MB like a static-pie; PT_INTERP is MYOS_LDSO (the specs file)
-$(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so
+$(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -fPIE -pie -O2 -Wall -Werror -s $< -L$(SYS)/lib -ldyntest $(DYN_RPATH) -o $@
 
