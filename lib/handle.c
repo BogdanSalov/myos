@@ -36,3 +36,11 @@ int h_info(int h, h_info_t *info) {
 int h_event_create(uint32_t flags) {
     return (int) syscall(SYS_EVENT_CREATE, flags, 0, 0, 0, 0);
 }
+
+int h_from_fd(int fd, uint32_t rights) {
+    return (int) syscall(SYS_H_FROM_FD, fd, rights, 0, 0, 0);
+}
+
+int fd_from_h(int h, int flags) {
+    return (int) syscall(SYS_FD_FROM_H, h, flags, 0, 0, 0);
+}

@@ -59,6 +59,9 @@
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
+// Rights of h_from_fd(fd, H_RIGHT_SAME_RIGHTS): these, plus READ / WRITE as
+// the file was opened
+#define H_RIGHTS_FD         (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 
 // h_wait_many: one entry per handle. pending gets the object's signals on return
 typedef struct h_wait_item {
@@ -95,6 +98,19 @@ int h_wait_many(h_wait_item_t *items, int count, int64_t timeout_ns);   // satis
 int h_signal(int h, uint32_t clear, uint32_t set);
 int h_info(int h, h_info_t *info);
 int h_event_create(uint32_t flags);         // flags 0
+/*
+ * The fd <-> handle bridge. h_from_fd: a handle (H_TYPE_FD) to the open file
+ * of fd; the fd stays open and both share the file (offset, flags), like dup.
+ * rights: a subset of H_RIGHTS_FD + READ/WRITE as the file was opened, or
+ * H_RIGHT_SAME_RIGHTS for all of them. Its signals follow poll: READABLE
+ * (POLLIN), WRITABLE (POLLOUT), PEER_CLOSED (POLLHUP), ERROR (POLLERR), so
+ * h_wait_many waits on pipes, terminals and sockets beside other handles.
+ * fd_from_h: a new fd for the file of an H_TYPE_FD handle (flags: O_CLOEXEC);
+ * the handle stays. Needs DUPLICATE and READ/WRITE for each access the file
+ * was opened with (EACCES); another type EINVAL.
+ */
+int h_from_fd(int fd, uint32_t rights);
+int fd_from_h(int h, int flags);
 #endif
 
 #endif

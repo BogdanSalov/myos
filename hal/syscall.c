@@ -55,6 +55,7 @@
 #include <drivers/cpu.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
+#include <proc/handle_fd.h>
 #include <proc/fd.h>
 #include <proc/signal.h>
 #include <fs/vfs_syscalls.h>
@@ -2016,6 +2017,9 @@ static const syscall_t myos_syscalls[] = {
     [SYS_H_SIGNAL - SYS_MYOS_BASE] = CALL(sys_h_signal),
     [SYS_H_INFO - SYS_MYOS_BASE] = CALL(sys_h_info),
     [SYS_EVENT_CREATE - SYS_MYOS_BASE] = CALL(sys_event_create),
+    // The fd <-> handle bridge (proc/handle_fd.c)
+    [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
+    [SYS_FD_FROM_H - SYS_MYOS_BASE] = CALL(sys_fd_from_h),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))

@@ -170,6 +170,8 @@
 #define SYS_H_SIGNAL        1006    // h_signal(h, clear, set)
 #define SYS_H_INFO          1007    // h_info(h, h_info_t *)
 #define SYS_EVENT_CREATE    1008    // event_create(flags) -> h
+#define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (proc/handle_fd.c)
+#define SYS_FD_FROM_H       1031    // fd_from_h(h, flags) -> fd
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

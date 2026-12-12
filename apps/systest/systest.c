@@ -3979,6 +3979,206 @@ static void test_handles(char *self) {
     h_close(e);
 }
 
+/* ---- The fd <-> handle bridge (proc/handle_fd.c) ---- */
+
+static int hfd_fd;                  // the fd / handle the hfd_* threads use
+
+static void *hfd_writer(void *arg) {
+    (void) arg;
+    msleep(40);
+    write(hfd_fd, "w", 1);
+    return NULL;
+}
+
+static void *hfd_closer(void *arg) {
+    (void) arg;
+    msleep(40);
+    close(hfd_fd);
+    return NULL;
+}
+
+static void *hfd_h_closer(void *arg) {
+    (void) arg;
+    msleep(40);
+    h_close(hfd_fd);
+    return NULL;
+}
+
+// The signals now (h_info), 0xFFFFFFFF on error
+static uint32_t hfd_sigs(int h) {
+    h_info_t in;
+    return h_info(h, &in) == 0 ? in.signals : 0xFFFFFFFF;
+}
+
+static void test_handle_fd() {
+    h_info_t in;
+    uint32_t obs = 0;
+    char buf[16];
+    int p[2];
+    pipe(p);
+
+    int hr = h_from_fd(p[0], H_RIGHT_SAME_RIGHTS), hw = h_from_fd(p[1], H_RIGHT_SAME_RIGHTS);
+    check("handle fd: h_from_fd of a pipe's read end, rights as opened",
+          hr > 2048 && h_info(hr, &in) == 0 && in.type == H_TYPE_FD &&
+          in.rights == (H_RIGHTS_FD | H_RIGHT_READ) && in.handles == 1);
+    check("handle fd: write end", hw > 2048 && h_info(hw, &in) == 0 && in.rights == (H_RIGHTS_FD | H_RIGHT_WRITE));
+    check("handle fd: h_from_fd of a closed fd / a handle EBADF",
+          h_from_fd(60, H_RIGHT_SAME_RIGHTS) == -1 && errno == EBADF &&
+          h_from_fd(hr, H_RIGHT_SAME_RIGHTS) == -1 && errno == EBADF);
+    check("handle fd: rights beyond the open file EINVAL",
+          h_from_fd(p[0], H_RIGHT_WRITE) == -1 && errno == EINVAL &&
+          h_from_fd(p[0], H_RIGHT_SIGNAL) == -1 && errno == EINVAL);
+    int hwait = h_from_fd(p[0], H_RIGHT_WAIT);
+    check("handle fd: a subset of the rights", hwait > 0 && h_info(hwait, &in) == 0 && in.rights == H_RIGHT_WAIT);
+    check("handle fd: two handles to one fd are two objects",
+          h_info(hr, &in) == 0 && in.koid != 0 && in.handles == 1);
+
+    // Signals follow poll
+    check("handle fd: empty pipe: read end not readable, write end writable",
+          hfd_sigs(hr) == 0 && hfd_sigs(hw) == H_SIGNAL_WRITABLE &&
+          h_wait_one(hr, H_SIGNAL_READABLE, 0, &obs) == -1 && errno == ETIMEDOUT &&
+          h_wait_one(hw, H_SIGNAL_WRITABLE, 0, &obs) == 0 && obs == H_SIGNAL_WRITABLE);
+    check("handle fd: h_signal on an fd handle needs SIGNAL (EACCES)",
+          h_signal(hr, 0, H_SIGNAL_USER(0)) == -1 && errno == EACCES);
+
+    // h_wait_many on an event and a pipe: a write by another thread wakes it
+    int e = h_event_create(0);
+    h_wait_item_t it[3] = {
+        {e, H_SIGNAL_SIGNALED, 0xFFFF, 0},
+        {hr, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED, 0xFFFF, 0},
+        {hwait, H_SIGNAL_PEER_CLOSED, 0xFFFF, 0},
+    };
+    pthread_t th;
+    hfd_fd = p[1];
+    unsigned long t0 = ticks();
+    pthread_create(&th, NULL, hfd_writer, NULL);
+    int r = h_wait_many(it, 3, 5000000000LL);
+    unsigned long dt = ticks() - t0;
+    pthread_join(th, NULL);
+    check("handle fd: wait_many on an event + a pipe, woken by a write",
+          r == 1 && it[0].pending == 0 && it[1].pending == H_SIGNAL_READABLE &&
+          it[2].pending == H_SIGNAL_READABLE && dt >= 30 && dt < 4000);
+    check("handle fd: poll sees the same", poll1(p[0], POLLIN, 0) == POLLIN);
+    h_signal(e, 0, H_SIGNAL_SIGNALED);
+    check("handle fd: the event and the pipe together", h_wait_many(it, 3, 0) == 2);
+    h_signal(e, H_SIGNAL_SIGNALED, 0);
+
+    // fd_from_h: a new fd for the same open file
+    int fd = fd_from_h(hr, 0);
+    check("handle fd: fd_from_h gives a new fd that reads the pipe",
+          fd >= 0 && fd != p[0] && read(fd, buf, sizeof(buf)) == 1 && buf[0] == 'w' && hfd_sigs(hr) == 0);
+    check("handle fd: the new fd has no FD_CLOEXEC", fcntl(fd, F_GETFD) == 0);
+    close(fd);
+    fd = fd_from_h(hr, O_CLOEXEC);
+    check("handle fd: fd_from_h O_CLOEXEC", fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    close(fd);
+    check("handle fd: fd_from_h bad flags EINVAL / not an fd object EINVAL / bad handle EBADF",
+          fd_from_h(hr, 1) == -1 && errno == EINVAL && fd_from_h(e, 0) == -1 && errno == EINVAL &&
+          fd_from_h(p[0], 0) == -1 && errno == EBADF);
+    int nodup = h_duplicate(hr, H_RIGHT_READ | H_RIGHT_WAIT);
+    int noread = h_duplicate(hr, H_RIGHT_DUPLICATE | H_RIGHT_WAIT);
+    check("handle fd: fd_from_h needs DUPLICATE and the file's access rights (EACCES)",
+          fd_from_h(nodup, 0) == -1 && errno == EACCES && fd_from_h(noread, 0) == -1 && errno == EACCES &&
+          fd_from_h(hwait, 0) == -1 && errno == EACCES);
+    h_close(nodup);
+    h_close(noread);
+
+    // A handle keeps the file open: the reader sees the end only when the last goes
+    close(p[1]);
+    check("handle fd: the fd closed, the handle still writes", hfd_sigs(hr) == 0 && hfd_sigs(hw) == H_SIGNAL_WRITABLE);
+    int wfd = fd_from_h(hw, 0);
+    check("handle fd: fd_from_h of the handle after close(fd)",
+          wfd >= 0 && write(wfd, "z", 1) == 1 && read(p[0], buf, 1) == 1 && buf[0] == 'z');
+    close(wfd);
+    hfd_fd = hw;
+    t0 = ticks();
+    pthread_create(&th, NULL, hfd_h_closer, NULL);
+    r = h_wait_one(hr, H_SIGNAL_PEER_CLOSED, 5000000000LL, &obs);
+    dt = ticks() - t0;
+    pthread_join(th, NULL);
+    check("handle fd: h_close of the last writer: PEER_CLOSED (POLLHUP), woken",
+          r == 0 && (obs & H_SIGNAL_PEER_CLOSED) && dt >= 30 && dt < 4000 &&
+          (poll1(p[0], POLLIN, 0) & POLLHUP) && read(p[0], buf, 1) == 0);
+    h_close(hr);
+    h_close(hwait);
+    close(p[0]);
+
+    // The write end sees ERROR when the reader is gone (like POLLERR)
+    pipe(p);
+    hw = h_from_fd(p[1], H_RIGHT_SAME_RIGHTS);
+    hfd_fd = p[0];
+    pthread_create(&th, NULL, hfd_closer, NULL);
+    r = h_wait_one(hw, H_SIGNAL_ERROR, 5000000000LL, &obs);
+    pthread_join(th, NULL);
+    check("handle fd: pipe reader closed: ERROR on the write end", r == 0 && obs == H_SIGNAL_ERROR);
+    h_close(hw);
+    close(p[1]);
+
+    // A pty: master and slave
+    int m, s;
+    if(openpty(&m, &s, NULL, NULL, NULL) == 0) {
+        int hm = h_from_fd(m, H_RIGHT_SAME_RIGHTS), hs = h_from_fd(s, H_RIGHT_SAME_RIGHTS);
+        check("handle fd: pty: nothing to read yet",
+              hm > 0 && hs > 0 && hfd_sigs(hs) == H_SIGNAL_WRITABLE && hfd_sigs(hm) == H_SIGNAL_WRITABLE);
+        hfd_fd = m;
+        h_wait_item_t pt[2] = {{hm, H_SIGNAL_READABLE, 0, 0}, {hs, H_SIGNAL_READABLE, 0, 0}};
+        pthread_create(&th, NULL, hfd_writer, NULL);
+        // "w" echoes on the master at once; the slave gets it only after the newline
+        r = h_wait_many(pt, 2, 5000000000LL);
+        pthread_join(th, NULL);
+        check("handle fd: pty: typed key echoes: master READABLE, slave not (no line yet)",
+              r == 1 && (pt[0].pending & H_SIGNAL_READABLE) && !(pt[1].pending & H_SIGNAL_READABLE));
+        write(m, "\n", 1);
+        check("handle fd: pty: a line: slave READABLE",
+              h_wait_one(hs, H_SIGNAL_READABLE, 1000000000LL, &obs) == 0 && read(s, buf, sizeof(buf)) == 2);
+        drain(m, buf, sizeof(buf));
+        // The master's last reference goes: the slave hangs up
+        close(m);
+        check("handle fd: pty: the handle keeps the master", !(hfd_sigs(hs) & H_SIGNAL_PEER_CLOSED));
+        hfd_fd = hm;
+        pthread_create(&th, NULL, hfd_h_closer, NULL);
+        r = h_wait_one(hs, H_SIGNAL_PEER_CLOSED, 5000000000LL, &obs);
+        pthread_join(th, NULL);
+        check("handle fd: pty: master handle closed: slave PEER_CLOSED", r == 0 && (obs & H_SIGNAL_PEER_CLOSED));
+        h_close(hs);
+        close(s);
+    } else
+        check("handle fd: openpty", 0);
+
+    // A unix socket pair
+    int sv[2];
+    if(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+        int h0 = h_from_fd(sv[0], H_RIGHT_SAME_RIGHTS);
+        check("handle fd: socket: writable, not readable",
+              h0 > 0 && h_info(h0, &in) == 0 && in.rights == (H_RIGHTS_FD | H_RIGHT_READ | H_RIGHT_WRITE) &&
+              hfd_sigs(h0) == H_SIGNAL_WRITABLE);
+        hfd_fd = sv[1];
+        pthread_create(&th, NULL, hfd_writer, NULL);
+        r = h_wait_one(h0, H_SIGNAL_READABLE, 5000000000LL, &obs);
+        pthread_join(th, NULL);
+        check("handle fd: socket: the peer writes: READABLE", r == 0 && (obs & H_SIGNAL_READABLE) &&
+              read(sv[0], buf, sizeof(buf)) == 1);
+        pthread_create(&th, NULL, hfd_closer, NULL);
+        r = h_wait_one(h0, H_SIGNAL_PEER_CLOSED, 5000000000LL, &obs);
+        pthread_join(th, NULL);
+        check("handle fd: socket: the peer closes: PEER_CLOSED + ERROR",
+              r == 0 && (obs & H_SIGNAL_PEER_CLOSED) && (obs & H_SIGNAL_ERROR));
+        int fd2 = fd_from_h(h0, 0);
+        check("handle fd: socket: fd_from_h gives a socket",
+              fd2 >= 0 && fstat(fd2, &(struct stat){0}) == 0 && read(fd2, buf, 1) == 0);
+        close(fd2);
+        h_close(h0);
+        close(sv[0]);
+    } else
+        check("handle fd: socketpair", 0);
+
+    // A file without a poll hook (the console here) works too
+    int hf = h_from_fd(1, H_RIGHT_WAIT);
+    check("handle fd: stdout", hf > 0);
+    h_close(hf);
+    h_close(e);
+}
+
 static void test_init(char *self) {
     static char buf[4096];
     char path[64];
@@ -4403,6 +4603,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_compositor();
     test_handles(argv[0]);
+    test_handle_fd();
     test_init(argv[0]);
 
     printf("%d tests failed\n", failed);
