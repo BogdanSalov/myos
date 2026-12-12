@@ -8,7 +8,7 @@
 #   - /boot/kernel.bin, /boot/grub/grub.cfg and the GRUB modules on the partition
 #   - the programs (build/bin) in /apps, where the console looks for commands
 #   - the system programs (build/bin/core: init, seatd, consoled) in /apps/core
-#   - /config/init.cfg: what init starts
+#   - /config (the config/ tree): init.cfg (what init starts), net/, applications/*.desktop
 #   - /system/lib: musl's libc.so and the dynamic linker ld-myos.so (when built, see Makefile)
 #
 # No root, loop devices or mounting needed: everything is written into the image file.
@@ -127,12 +127,10 @@ mmd -i "$M" ::/apps
 mcopy -i "$M" $(find build/bin -maxdepth 1 -type f) ::/apps/
 mmd -i "$M" ::/apps/core
 mcopy -i "$M" build/bin/core/* ::/apps/core/
-# The configuration of init (pid 1)
-mmd -i "$M" ::/config
-mcopy -i "$M" config/init.cfg ::/config/init.cfg
-# Network settings: dns.cfg (name servers for host), dhcp.cfg (written by dhcpc)
-mmd -i "$M" ::/config/net
-mcopy -i "$M" config/net/dns.cfg ::/config/net/dns.cfg
+# /config = the whole config/ tree: init.cfg (what init, pid 1, starts), net/dns.cfg
+# (name servers for host; dhcpc writes net/dhcp.cfg there), applications/*.desktop
+# (the programs of shell's start menu)
+mcopy -s -i "$M" config ::/config
 # Shared libraries and the dynamic linker (Makefile: build/system from MUSL_DIR;
 # SYSTEM_DIR empty: none; unset: build/system if it is there)
 SYSTEM_DIR=${SYSTEM_DIR-build/system}

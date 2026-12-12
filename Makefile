@@ -95,6 +95,11 @@ $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
 
+# Everything under config/ goes to /config on every disk, the USB drive and build/apps.tar
+# (init.cfg, net/dns.cfg, applications/*.desktop for the start menu of shell...):
+# a new file there needs no change here, make-disk.sh or tools/usb.sh
+CONFIG_FILES := $(shell find config -type f)
+
 # --- Targets ------------------------------------------------------------------
 
 .PHONY: all kernel apps iso disk test test-uefi test-smp test-net test-usb test-tap tap-nat usb usb-init run qemu-full qemu-debug clean FORCE
@@ -208,9 +213,8 @@ $(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_DEP)
 # Without MUSL_DIR/lib/libc.so nothing of this is built and the disks have no /system
 SYS := $(BUILD)/system
 SYSTEM_FILES :=
-DESKTOP_FILES := $(wildcard config/applications/*.desktop)
 ifneq ($(MUSL_LIBC),)
-SYSTEM_FILES += $(SYS)/lib/libc.so $(SYS)/lib/ld-myos.so $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so $(DESKTOP_FILES)
+SYSTEM_FILES += $(SYS)/lib/libc.so $(SYS)/lib/ld-myos.so $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so
 APPS += $(BIN)/dyntest
 apps: $(BIN)/dyntest $(SYSTEM_FILES)
 # A libc.so not built by tools/musl-build.sh looks in /lib:/usr/local/lib:/usr/lib
@@ -227,10 +231,6 @@ export SYSTEM_DIR
 
 $(SYS)/lib/libc.so: $(MUSL_LIBC) $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
-	cp -L "$<" $@
-$(DESKTOP_FILES):
-	mkdir -p $(BUILD)/config/applications/
-	cp $(DESKTOP_FILES) $(BUILD)/config/applications
 	cp -L "$<" $@
 $(SYS)/lib/ld-myos.so: $(SYS)/lib/libc.so
 	cp $< $@
@@ -249,7 +249,7 @@ myos.iso: kernel.bin grub.cfg
 	cp grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
 	$(MKRESCUE) -o $@ $(BUILD)/iso
 
-disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg grub.cfg $(DESKTOP_FILES) make-disk.sh
+disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) grub.cfg make-disk.sh
 	bash make-disk.sh $@
 
 disk: disk.img
@@ -257,7 +257,7 @@ disk: disk.img
 # Automatic test: a disk whose GRUB passes "autotest", QEMU without a window;
 # init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log).
 # (the disks boot only with UEFI: test-uefi is the same as test)
-build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg  $(DESKTOP_FILES) tests/grub-autotest.cfg make-disk.sh
+build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
 test test-uefi: build/test.img
@@ -269,7 +269,7 @@ test-smp: build/test.img
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
-build/test-net.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg tests/grub-nettest.cfg make-disk.sh
+build/test-net.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) tests/grub-nettest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-nettest.cfg bash make-disk.sh $@ >/dev/null
 
 test-net: build/test-net.img
@@ -282,7 +282,7 @@ test-net: build/test-net.img
 # root filesystem on a USB drive found by root=UUID=; tests/usb-hid-test.py: usb-mouse and
 # usb-tablet moved through QMP while evtest reads /dev/input/mouse, mouse unplugged and
 # plugged in again (high speed with MSI-X; full speed, polled, boot protocol; 4 CPUs)
-test-usb: kernel.bin $(APPS) build/test.img config/init.cfg config/net/dns.cfg make-disk.sh
+test-usb: kernel.bin $(APPS) build/test.img $(CONFIG_FILES) make-disk.sh
 	python3 tests/usb-test.py --tag msix
 	python3 tests/usb-test.py --tag polled --cmdline noapic
 	python3 tests/usb-test.py --tag smp4 --smp 4
@@ -293,13 +293,12 @@ test-usb: kernel.bin $(APPS) build/test.img config/init.cfg config/net/dns.cfg m
 
 # The archive of the programs for GRUB's module2 (fs/initrd.c): /apps, /apps/core and
 # /config, unpacked by the kernel into a tmpfs root (the system runs from memory)
-build/apps.tar: $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg
-	@rm -rf $(BUILD)/initrd && mkdir -p $(BUILD)/initrd/apps/core $(BUILD)/initrd/config/net
+build/apps.tar: $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES)
+	@rm -rf $(BUILD)/initrd && mkdir -p $(BUILD)/initrd/apps/core
 	$(if $(SYSTEM_DIR),cp -r $(SYSTEM_DIR) $(BUILD)/initrd/system)
 	cp $(filter-out $(BIN)/core/%,$(APPS)) $(BUILD)/initrd/apps/
 	cp $(BIN)/core/* $(BUILD)/initrd/apps/core/
-	cp config/init.cfg $(BUILD)/initrd/config/
-	cp config/net/dns.cfg $(BUILD)/initrd/config/net/
+	cp -r config $(BUILD)/initrd/config
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/initrd .
 
 # USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar.
@@ -307,7 +306,7 @@ build/apps.tar: $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg
 # The kernel reads the drive (xHCI + USB mass storage): GRUB passes root=UUID=...;
 # the archive stays on the drive for the menu entry "programs from memory".
 # USB_RAM=yes: every entry boots from the archive (the old way)
-USB_FILES := kernel.bin $(APPS) $(SYSTEM_FILES) build/apps.tar grub.cfg config/init.cfg config/net/dns.cfg tools/usb.sh
+USB_FILES := kernel.bin $(APPS) $(SYSTEM_FILES) build/apps.tar grub.cfg $(CONFIG_FILES) tools/usb.sh
 
 usb-init: $(USB_FILES)
 	bash tools/usb.sh init $(DEV)
@@ -348,10 +347,10 @@ build/tap.cfg build/tap-serial.cfg: FORCE
 		$(if $(findstring serial,$@),tests/grub-nettest.cfg,grub.cfg) > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-build/tap.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap.cfg  $(DESKTOP_FILES) make-disk.sh
+build/tap.img: kernel.bin $(APPS) $(CONFIG_FILES) build/tap.cfg make-disk.sh
 	GRUB_CFG=build/tap.cfg bash make-disk.sh $@ >/dev/null
 
-build/tap-serial.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap-serial.cfg make-disk.sh
+build/tap-serial.img: kernel.bin $(APPS) $(CONFIG_FILES) build/tap-serial.cfg make-disk.sh
 	GRUB_CFG=build/tap-serial.cfg bash make-disk.sh $@ >/dev/null
 
 # Internet for the guest through the host (NAT) and a DHCP + DNS server on

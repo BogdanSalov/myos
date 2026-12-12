@@ -127,7 +127,7 @@ copy_files() {
     fi
 
     stage=$(mktemp -d)
-    mkdir -p "$stage/boot/grub" "$stage/apps/core" "$stage/config/net"
+    mkdir -p "$stage/boot/grub" "$stage/apps/core" "$stage/config"
     cp kernel.bin "$stage/boot/kernel.bin"
     # The kernel finds its root filesystem by the partition's UUID (the USB driver
     # reads the drive); USB_RAM=yes: GRUB loads the programs too (module2) and the
@@ -147,8 +147,8 @@ copy_files() {
     [ "$USB_DEBUG_MENU" = no ] || debug_menu "$stage/boot/grub/grub.cfg"
     find build/bin -maxdepth 1 -type f -exec cp {} "$stage/apps/" \;
     cp build/bin/core/* "$stage/apps/core/"
-    cp config/init.cfg "$stage/config/init.cfg"
-    cp config/net/dns.cfg "$stage/config/net/dns.cfg"
+    # The whole config/ tree (init.cfg, net/, applications/*.desktop), as make-disk.sh
+    cp -r config/. "$stage/config/"
     # /system/lib: libc.so and the dynamic linker (Makefile: from MUSL_DIR)
     SYSTEM_DIR=${SYSTEM_DIR-build/system}
     if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then
