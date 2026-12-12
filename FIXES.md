@@ -876,6 +876,16 @@
 
 Перевірено: `make` без попереджень; `make test-usb` (флешки в трьох режимах, корінь на флешці, миша й планшет у трьох режимах) — усе пройшло; `make test` і `make test-smp` — `0 tests failed`. Розбір дескрипторів окремо перевірено на хості (ASan/UBSan) на дескрипторах приймача Logitech (Report ID 2, 16 кнопок, X/Y по 12 біт, колесо, AC Pan), «ігрової» миші (X/Y по 16 біт), планшета, клавіатури (не вказівник), а також на обрізаних і випадкових байтах. На справжній USB-миші ще не перевірено.
 
+## musl: `musltest-pie` з `libc.a` без PIC
+
+Тепер, коли `-static-pie` справді лінкується як PIE, на Fedora `make` падав на `build/bin/musltest-pie`: `libc.a(sysconf.o): relocation R_X86_64_32S ... can not be used when making a PIE object; recompile with -fPIE`. musl кладе в `libc.a` позиційно-незалежні об'єкти лише тоді, коли компілятор робить їх типово (gcc у Debian/Ubuntu робить, у Fedora — ні), тож такий `libc.a` для `-static-pie` не годиться.
+
+- **`Makefile`**: перед збиранням `musltest-pie` перевіряється `libc.a` з `MUSL_DIR` (`readelf -r`: абсолютні 32-бітні релокації `R_X86_64_32`/`R_X86_64_32S` = не PIC) і наявність `rcrt1.o`. Якщо не годиться, `make` пише `musl: ... is not position independent code: musltest-pie skipped`, не збирає `musltest-pie` і прибирає стару копію з `build/bin`. Решта (`musltest`, `libc.so`, `dyntest`) збирається як завжди.
+- **`tools/musl-build.sh`**: `configure` отримує `CFLAGS=-fPIE`, тож `libc.a` завжди PIC, і на Fedora теж.
+- **`systest`**: якщо `musltest-pie` немає, перевірка static-pie пропускається з поясненням.
+
+Перевірено: musl 1.2.4, зібраний з `-fno-pie` (як gcc на Fedora): до правки — та сама помилка лінкування, після — `make` пише про пропуск, `make test` 0 tests failed (static-pie пропущено). Той самий musl через `tools/musl-build.sh` з `CC="gcc -fno-pie"`: `libc.a` без жодної `R_X86_64_32S`, `make test` 0 tests failed разом із static-pie. `make` з типовим `MUSL_DIR` без попереджень.
+
 ## Що лишилося
 - Оболонка запускає програми через `spawn`, а не `fork` + `exec`. Потоки є (`clone`, pthread у бібліотеці, див. «Потоки: `clone` і базовий pthread»), але stdio без замків і немає `pthread_cancel`. Файлові виклики — як у POSIX, але без прав доступу й посилань (див. «Файли за POSIX»).
 - musl: статичні й динамічні програми (лінкер `/system/lib/ld-myos.so`); бібліотеки відображаються копією файлу (без спільних сторінок між процесами, без page cache), права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).
