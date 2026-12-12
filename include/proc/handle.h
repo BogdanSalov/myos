@@ -26,6 +26,8 @@ int handle_create(struct proc *p, kobject_t *o, uint32_t rights);
  */
 int handle_get(struct proc *p, int h, uint32_t type, uint32_t need, kobject_t **obj, uint32_t *rights);
 int handle_close(struct proc *p, int h);
+// h is open in p's table and names obj
+int handle_is_open(struct proc *p, int h, kobject_t *obj);
 
 /*
  * Moving a handle (channel messages): handle_take removes h from the table

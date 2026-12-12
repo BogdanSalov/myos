@@ -11,9 +11,16 @@
  * -> kobject). Copies from and to the program and handle table changes are
  * done without it.
  *
- * Limit: a cycle (an end sitting in a message of its own queue, through
- * other channels) is never freed. The plain case, an end or its peer sent
- * through itself, is refused.
+ * Cycles: an end can only be read through its one handle (channel ends have
+ * no DUPLICATE right). An end E queued at an end it holds itself (directly,
+ * or through ends queued at the ends in its own queue) could never be read
+ * again, nor anything queued with it: such a write is refused (EINVAL), so
+ * every channel end in flight stays reachable and nothing leaks. "Holds" is a
+ * graph of ends in messages; it only grows by a write (or a failed read
+ * putting its message back), and both do that under graph_lock with the
+ * check (write) or without a gap the check could miss (read), so the check
+ * walks a graph that can't change meanwhile. Messages without channel ends
+ * don't take graph_lock.
  */
 
 #include <proc/kobject.h>
@@ -22,6 +29,7 @@
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/spinlock.h>
+#include <proc/mutex.h>
 #include <mm/paging.h>
 #include <mm/kheap.h>
 #include <lib/string.h>
@@ -35,6 +43,7 @@ typedef struct {
 typedef struct chan_msg {
     struct chan_msg *next;
     uint32_t nbytes, nhandles;
+    uint32_t nchan;             // how many of the handles are channel ends
     msg_handle_t *handles;      // inside the same block, after the struct
     uint8_t *bytes;             // after the handles
 } chan_msg_t;
@@ -48,12 +57,18 @@ typedef struct chan_end {
     int closed;                 // its last handle is gone
     chan_msg_t *first, *last;   // messages to read here
     uint32_t count;
+    uint64_t walk_gen;          // graph_lock: reaches() saw it in walk walk_gen
+    struct chan_end *walk_next; // graph_lock: reaches()'s list of ends to look at
 } chan_end_t;
 
 typedef struct chan_pair {
     spinlock_t lock;
     chan_end_t *end[2];         // NULL once destroyed
 } chan_pair_t;
+
+// Adding channel ends to queues (and checking for cycles): see the top
+static mutex_t graph_lock = MUTEX_INIT;
+static uint64_t walk_gen;
 
 static int user_ok(const void *addr, uint64_t len, int write) {
     return vmm_user_ok(get_cur_proc()->pdir, (uint64_t) addr, len, write);
@@ -65,6 +80,7 @@ static chan_msg_t *msg_alloc(uint32_t nbytes, uint32_t nhandles) {
     if(m == NULL)
         return NULL;
     m->next = NULL;
+    m->nchan = 0;
     m->nbytes = nbytes;
     m->nhandles = nhandles;
     m->handles = (msg_handle_t *) (m + 1);
@@ -186,6 +202,46 @@ uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
     return (uint64_t) (int64_t) err;
 }
 
+/**
+ * Whether end target is from, or is queued at from or (transitively) at an
+ * end queued there: then queuing from at target makes a cycle. graph_lock
+ * held, so the ends in queues can only leave them (a close), not come in
+ */
+static int reaches(chan_end_t *from, chan_end_t *target) {
+    uint64_t gen = ++walk_gen;
+    from->walk_gen = gen;
+    from->walk_next = NULL;
+    kobj_get(&from->obj);
+    chan_end_t *list = from;
+    int found = 0;
+    while(list) {
+        chan_end_t *x = list;
+        list = x->walk_next;
+        if(!found && x == target)
+            found = 1;
+        if(!found) {
+            // Each end is listed once (walk_gen), with a reference
+            uint64_t f = spin_lock_irqsave(&x->pair->lock);
+            for(chan_msg_t *m = x->first; m; m = m->next)
+                for(uint32_t i = 0; m->nchan && i < m->nhandles; i++) {
+                    kobject_t *o = m->handles[i].obj;
+                    if(o == NULL || o->type != H_TYPE_CHANNEL)
+                        continue;
+                    chan_end_t *c = (chan_end_t *) o;
+                    if(c->walk_gen == gen)
+                        continue;
+                    c->walk_gen = gen;
+                    c->walk_next = list;
+                    kobj_get(o);
+                    list = c;
+                }
+            spin_unlock_irqrestore(&x->pair->lock, f);
+        }
+        kobj_put(&x->obj);      // may free x (closed meanwhile): no lock held
+    }
+    return found;
+}
+
 // Gives taken handles back to p (a failed write or read)
 static void handles_restore(process_t *p, msg_handle_t *hs, uint32_t n) {
     for(uint32_t i = 0; i < n; i++)
@@ -216,10 +272,14 @@ uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_
     memcpy(m->bytes, (void *) ubytes, nbytes);
 
     // Check the handles before taking any, so a failed write keeps them as
-    // they were: present, with TRANSFER, not twice, not this channel
+    // they were: present, with TRANSFER, not twice, not this channel, no end
+    // that would hold the peer it is queued at (a cycle). With channel ends
+    // graph_lock is held from the cycle check until they are queued
     uint64_t f = spin_lock_irqsave(&pair->lock);
+    // Only compared, never used: a peer destroyed meanwhile fails the write
     chan_end_t *peer = pair->end[1 - e->side];
     spin_unlock_irqrestore(&pair->lock, f);
+    int graph = 0;
     for(uint32_t i = 0; i < nhandles && r == 0; i++) {
         for(uint32_t j = 0; j < i; j++)
             if(hv[j] == hv[i])
@@ -228,6 +288,15 @@ uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_
         if(r == 0 && (r = handle_get(p, hv[i], 0, H_RIGHT_TRANSFER, &x, NULL)) == 0) {
             if(x == o || (peer && x == &peer->obj))
                 r = -EINVAL;
+            else if(x->type == H_TYPE_CHANNEL) {
+                m->nchan++;
+                if(!graph) {
+                    mutex_lock(&graph_lock);
+                    graph = 1;
+                }
+                if(peer && reaches((chan_end_t *) x, peer))
+                    r = -EINVAL;
+            }
             kobj_put(x);
         }
     }
@@ -263,6 +332,8 @@ uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_
         }
         spin_unlock_irqrestore(&pair->lock, f);
     }
+    if(graph)
+        mutex_unlock(&graph_lock);
     if(r < 0) {
         // Only another thread closing a handle meanwhile gives them new values
         handles_restore(p, m->handles, taken);
@@ -307,8 +378,20 @@ uint64_t sys_channel_read(uint64_t h, uint64_t uargs) {
     chan_end_t *e = (chan_end_t *) o;
     chan_pair_t *pair = e->pair;
 
-    uint64_t f = spin_lock_irqsave(&pair->lock);
-    chan_msg_t *m = e->first;
+    // A message with channel ends is taken out and put back (failure) under
+    // graph_lock, so no write checks for cycles while it is out of the graph
+    int graph = 0;
+    uint64_t f;
+    chan_msg_t *m;
+again:
+    f = spin_lock_irqsave(&pair->lock);
+    m = e->first;
+    if(m && m->nchan && !graph) {
+        spin_unlock_irqrestore(&pair->lock, f);
+        mutex_lock(&graph_lock);
+        graph = 1;
+        goto again;
+    }
     uint32_t nb = 0, nh = 0;
     if(m == NULL) {
         r = open_peer(e) ? -EAGAIN : -EPIPE;
@@ -355,14 +438,19 @@ uint64_t sys_channel_read(uint64_t h, uint64_t uargs) {
             for(uint32_t i = 0; i < done; i++)
                 if(handle_take(p, hv[i], &m->handles[i].obj, &m->handles[i].rights) < 0)
                     m->handles[i].obj = NULL;   // another thread closed it already
-            uint32_t n = 0;
+            uint32_t n = 0, nchan = 0;
             for(uint32_t i = 0; i < m->nhandles; i++)
-                if(m->handles[i].obj)
+                if(m->handles[i].obj) {
+                    nchan += m->handles[i].obj->type == H_TYPE_CHANNEL;
                     m->handles[n++] = m->handles[i];
+                }
             m->nhandles = n;
+            m->nchan = nchan;
             requeue(e, m);
         }
     }
+    if(graph)
+        mutex_unlock(&graph_lock);
     kobj_put(o);
     if(r == 0 || r == -EMSGSIZE) {
         a.actual_bytes = nb;

@@ -77,9 +77,11 @@ uint32_t kobj_signals(kobject_t *o);
  * object's list. kobj_signal wakes the waiter of each observer whose mask
  * matches the new signals. Use:
  *     kobj_waiter_init(&w);
- *     kobj_observe(o, &obs[i], mask, &w);       // for each object
+ *     kobj_observe(o, &obs[i], mask, &w, p, h); // for each object
+ *     check each handle is still open, else cancelled
  *     while(1) {
  *         uint32_t seq = waitq_seq(&w.wq);
+ *         if(w.cancelled) break;                  // obs[i].cancelled says which
  *         if(any kobj_signals(o) & mask) break;
  *         sleep: waitq_sleep_seq(&w.wq, seq, timeout) with interrupts off
  *     }
@@ -88,6 +90,7 @@ uint32_t kobj_signals(kobject_t *o);
  */
 typedef struct kobj_waiter {
     waitq_t wq;
+    volatile int cancelled;         // the handle of one of its observers was closed
     int on_poll;                    // in the list woken by poll_notify
     struct kobj_waiter *poll_next, *poll_prev;
 } kobj_waiter_t;
@@ -97,12 +100,24 @@ typedef struct kobj_observer {
     kobject_t *obj;
     uint32_t mask;
     kobj_waiter_t *w;
+    const void *owner;              // the handle waited through: table owner + value
+    int handle;
+    volatile int cancelled;         // that handle was closed (kobj_cancel_waits)
 } kobj_observer_t;
 
 void kobj_waiter_init(kobj_waiter_t *w);
 void kobj_waiter_done(kobj_waiter_t *w);
-void kobj_observe(kobject_t *o, kobj_observer_t *obs, uint32_t mask, kobj_waiter_t *w);
+// owner + handle: the handle the waiter reached o through (NULL: none)
+void kobj_observe(kobject_t *o, kobj_observer_t *obs, uint32_t mask, kobj_waiter_t *w,
+                  const void *owner, int handle);
 void kobj_unobserve(kobj_observer_t *obs);
+/*
+ * Handle h of owner was closed (or moved, or replaced): the waits through it
+ * end with ECANCELED. The closer calls it after removing the table entry; a
+ * waiter checks its handles again after kobj_observe, so one of the two
+ * always sees the other
+ */
+void kobj_cancel_waits(kobject_t *o, const void *owner, int handle);
 
 // From poll_notify(): wakes the waiters on objects with get_signals
 void kobj_poll_notify(void);

@@ -300,6 +300,290 @@ static void test_channel() {
     h_close(keep);
 }
 
+/*
+ * Cycles: an end queued (directly or through other channels) at an end it
+ * holds could never be read again; such writes are refused
+ */
+static void test_channel_cycles() {
+    int a[2], b[2], c[2], d[2], ev;
+    char buf[16];
+    int32_t hs[4];
+    uint32_t ab, ah;
+    h_channel_create(0, a);
+    h_channel_create(0, b);
+    h_channel_create(0, c);
+    int32_t send = a[0];
+    // a[0] waits at b[1]
+    int ok = h_channel_write(b[0], "a0", 2, &send, 1) == 0;
+    check("channel cycle: an end through another channel", ok);
+    // b[1] at a[0] would close the loop a[0] -> b[1] -> a[0]
+    send = b[1];
+    check("channel cycle: two ends in each other's queue EINVAL, the end stays",
+          h_channel_write(a[1], "b1", 2, &send, 1) == -1 && errno == EINVAL && handles_of(b[1]) == 1);
+    // Three channels: b[1] at c[1] is fine, then c[1] at a[0] would loop
+    send = b[1];
+    ok = h_channel_write(c[0], "b1", 2, &send, 1) == 0;
+    send = c[1];
+    check("channel cycle: three channels EINVAL",
+          ok && h_channel_write(a[1], "c1", 2, &send, 1) == -1 && errno == EINVAL && handles_of(c[1]) == 1);
+    // c[1] holds b[1], which holds a[0]: an unrelated end may still go to a[0]
+    h_channel_create(0, d);
+    send = d[0];
+    check("channel cycle: an unrelated end into the same queue is fine",
+          h_channel_write(a[1], "d0", 2, &send, 1) == 0);
+    // An event in the message changes nothing: the check is per channel end
+    ev = h_event_create(0);
+    int32_t two[2] = { ev, c[1] };
+    check("channel cycle: refused with an event beside it, both stay",
+          h_channel_write(a[1], "x", 1, two, 2) == -1 && errno == EINVAL &&
+          handles_of(ev) == 1 && handles_of(c[1]) == 1);
+    h_close(ev);
+    // Read back down the chain: c[1] gives b[1], b[1] gives a[0], a[0] gives d[0]
+    ok = ch_read(c[1], buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
+    int b1 = ok ? hs[0] : 0;
+    ok = ok && ch_read(b1, buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
+    int a0 = ok ? hs[0] : 0;
+    ok = ok && ch_read(a0, buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
+    int d0 = ok ? hs[0] : 0;
+    check("channel cycle: the chain reads back", ok && ab == 2 && memcmp(buf, "d0", 2) == 0);
+    // Out of the queues the loop is no loop: a[0] at b[1] again is fine
+    send = a0;
+    check("channel cycle: after reading, the same ends move again",
+          h_channel_write(b[0], "a0", 2, &send, 1) == 0);
+    // A read that fails late puts the message with its end back
+    ok = h_channel_read(b1, (void *) 1, sizeof(buf), hs, 4, &ab, &ah) == -1 && errno == EFAULT &&
+         (signals_of(b1) & H_SIGNAL_READABLE);
+    ok = ok && ch_read(b1, buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
+    a0 = ok ? hs[0] : 0;
+    check("channel cycle: a failed read keeps the end in the queue", ok);
+    // Closing the holder closes what it holds: no leak without a loop
+    send = a0;
+    h_channel_write(b[0], "a0", 2, &send, 1);
+    h_close(b1);
+    check("channel cycle: closing the holder closes the end in its queue",
+          (signals_of(a[1]) & H_SIGNAL_PEER_CLOSED) && (signals_of(b[0]) & H_SIGNAL_PEER_CLOSED));
+    h_close(a[1]);
+    h_close(b[0]);
+    h_close(c[0]);
+    h_close(c[1]);
+    h_close(d0);
+    h_close(d[1]);
+}
+
+/*
+ * Two threads at once: one queues a0 at b1, the other b1 at a0. Each write
+ * alone is fine, both make a loop: exactly one must win, every round
+ */
+typedef struct {
+    pthread_barrier_t bar;
+    int via, end;               // write end into via
+    int result;
+} cross_t;
+
+static void *cross_thread(void *arg) {
+    cross_t *x = arg;
+    int32_t send = x->end;
+    pthread_barrier_wait(&x->bar);
+    x->result = h_channel_write(x->via, "x", 1, &send, 1);
+    return NULL;
+}
+
+static void test_channel_cycle_race() {
+    int a[2], b[2];
+    h_channel_create(0, a);
+    h_channel_create(0, b);
+    char buf[4];
+    int32_t hs[2];
+    uint32_t ab, ah;
+    int rounds = 0, ok = 1;
+    for(; rounds < 200 && ok; rounds++) {
+        cross_t x;
+        pthread_barrier_init(&x.bar, NULL, 2);
+        x.via = b[0];               // a0 -> the queue of b1
+        x.end = a[0];
+        x.result = 1;
+        pthread_t t;
+        pthread_create(&t, NULL, cross_thread, &x);
+        int32_t send = b[1];        // b1 -> the queue of a0, at the same moment
+        pthread_barrier_wait(&x.bar);
+        int mine = h_channel_write(a[1], "x", 1, &send, 1);
+        pthread_join(t, NULL);
+        pthread_barrier_destroy(&x.bar);
+        if((x.result == 0) + (mine == 0) != 1) {
+            ok = 0;
+            break;
+        }
+        // Take the queued end back
+        if(x.result == 0) {
+            ok = ch_read(b[1], buf, sizeof(buf), hs, 2, &ab, &ah) == 0 && ah == 1;
+            a[0] = hs[0];
+        } else {
+            ok = ch_read(a[0], buf, sizeof(buf), hs, 2, &ab, &ah) == 0 && ah == 1;
+            b[1] = hs[0];
+        }
+    }
+    check("channel cycle: two threads closing a loop at once: exactly one wins (200 rounds)",
+          ok && rounds == 200);
+    h_close(a[0]);
+    h_close(a[1]);
+    h_close(b[0]);
+    h_close(b[1]);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Closing a handle another thread waits on                                  */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    int h[2];
+    int n;                      // 1: h_wait_one on h[0], 2: h_wait_many on both
+    int64_t timeout;
+    volatile int started;
+    int result, err;
+    uint32_t pending[2];
+} waiter_t;
+
+static void *waiter_thread(void *arg) {
+    waiter_t *w = arg;
+    w->started = 1;
+    if(w->n == 1) {
+        w->result = h_wait_one(w->h[0], H_SIGNAL_SIGNALED | H_SIGNAL_READABLE, w->timeout, &w->pending[0]);
+    } else {
+        h_wait_item_t it[2] = {
+            { w->h[0], H_SIGNAL_SIGNALED, 0, 0 },
+            { w->h[1], H_SIGNAL_SIGNALED, 0, 0 },
+        };
+        w->result = h_wait_many(it, 2, w->timeout);
+        w->pending[0] = it[0].pending;
+        w->pending[1] = it[1].pending;
+    }
+    w->err = errno;
+    return NULL;
+}
+
+// Sets up a waiter (start_waiter runs it)
+static void run_waiter(waiter_t *w, int n, int h0, int h1, int64_t timeout) {
+    memset(w, 0, sizeof(*w));
+    w->h[0] = h0;
+    w->h[1] = h1;
+    w->n = n;
+    w->timeout = timeout;
+    w->result = 12345;
+}
+
+static pthread_t start_waiter(waiter_t *w) {
+    pthread_t t;
+    pthread_create(&t, NULL, waiter_thread, w);
+    while(!w->started)
+        sleep_ms(1);
+    sleep_ms(30);               // in the kernel, asleep
+    return t;
+}
+
+static void test_wait_cancel() {
+    waiter_t w;
+    pthread_t t;
+
+    // h_wait_one: closing its handle ends the wait at once
+    int ev = h_event_create(0);
+    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    int still = w.result == 12345;
+    int64_t t0 = mono_ns();
+    h_close(ev);
+    pthread_join(t, NULL);
+    check("wait cancel: h_wait_one ends with ECANCELED when another thread closes the handle",
+          still && w.result == -1 && w.err == ECANCELED && (w.pending[0] & H_SIGNAL_HANDLE_CLOSED) &&
+          mono_ns() - t0 < 1000000000LL);
+
+    // h_wait_many: the closed one is marked, the other not
+    int e1 = h_event_create(0), e2 = h_event_create(0);
+    run_waiter(&w, 2, e1, e2, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    h_close(e2);
+    pthread_join(t, NULL);
+    check("wait cancel: h_wait_many ECANCELED, HANDLE_CLOSED only on the closed item",
+          w.result == -1 && w.err == ECANCELED && (w.pending[1] & H_SIGNAL_HANDLE_CLOSED) &&
+          !(w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
+    h_close(e1);
+
+    // Another handle to the same object: the wait goes on
+    ev = h_event_create(0);
+    int dup = h_duplicate(ev, H_RIGHT_SAME_RIGHTS);
+    run_waiter(&w, 1, dup, 0, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    h_close(ev);
+    sleep_ms(30);
+    still = w.result == 12345;
+    h_signal(dup, 0, H_SIGNAL_SIGNALED);
+    pthread_join(t, NULL);
+    check("wait cancel: closing another handle to the object doesn't end the wait",
+          still && w.result == 0 && (w.pending[0] & H_SIGNAL_SIGNALED) && !(w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
+    h_close(dup);
+
+    // h_replace closes the old value
+    ev = h_event_create(0);
+    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    int nev = h_replace(ev, H_RIGHT_SAME_RIGHTS);
+    pthread_join(t, NULL);
+    check("wait cancel: h_replace ends the wait on the old value",
+          nev > 0 && w.result == -1 && w.err == ECANCELED);
+    h_close(nev);
+
+    // Sending it through a channel moves it out of the table
+    int c[2];
+    h_channel_create(0, c);
+    ev = h_event_create(0);
+    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    int32_t send = ev;
+    int wr = h_channel_write(c[0], "e", 1, &send, 1);
+    pthread_join(t, NULL);
+    check("wait cancel: a handle sent through a channel ends the wait on it",
+          wr == 0 && w.result == -1 && w.err == ECANCELED);
+
+    // A channel end closed while a thread waits for a message on it
+    // c[1] has the message with the event (READABLE): empty it first
+    char buf[4];
+    int32_t hs[2];
+    uint32_t ab, ah;
+    ch_read(c[1], buf, sizeof(buf), hs, 2, &ab, &ah);
+    h_close(hs[0]);
+    run_waiter(&w, 1, c[1], 0, H_TIMEOUT_INFINITE);
+    t = start_waiter(&w);
+    h_close(c[1]);
+    pthread_join(t, NULL);
+    check("wait cancel: closing a channel end someone reads ends the wait",
+          w.result == -1 && w.err == ECANCELED && (w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
+    h_close(c[0]);
+
+    // A timed wait on a closed handle: ECANCELED, not ETIMEDOUT
+    ev = h_event_create(0);
+    run_waiter(&w, 1, ev, 0, 5000000000LL);
+    t = start_waiter(&w);
+    t0 = mono_ns();
+    h_close(ev);
+    pthread_join(t, NULL);
+    check("wait cancel: a timed wait ends early with ECANCELED",
+          w.result == -1 && w.err == ECANCELED && mono_ns() - t0 < 2000000000LL);
+
+    // Many rounds of close right as the wait starts: always ends (the close
+    // before the waiter is listed must not be missed)
+    int ok = 1;
+    for(int i = 0; i < 100 && ok; i++) {
+        ev = h_event_create(0);
+        run_waiter(&w, 1, ev, 0, 2000000000LL);
+        pthread_create(&t, NULL, waiter_thread, &w);
+        if(i & 1)
+            sched_yield();
+        h_close(ev);
+        pthread_join(t, NULL);
+        ok = w.result == -1 && (w.err == ECANCELED || w.err == EBADF);
+    }
+    check("wait cancel: close racing with the start of the wait (100 rounds): EBADF or ECANCELED, no timeout", ok);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Memory object                                                             */
 /* ------------------------------------------------------------------------- */
@@ -411,5 +695,8 @@ void test_kobjects(char *self, check_fn chk) {
     check = chk;
     test_timer();
     test_channel();
+    test_channel_cycles();
+    test_channel_cycle_race();
+    test_wait_cancel();
     test_vmo();
 }

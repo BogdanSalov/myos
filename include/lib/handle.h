@@ -45,6 +45,9 @@
 #define H_SIGNAL_ERROR          (1u << 3)
 #define H_SIGNAL_SIGNALED       (1u << 4)   // event set, timer fired, process ended
 #define H_SIGNAL_TERMINATED     H_SIGNAL_SIGNALED   // process / thread: it has ended
+// Not a state: set in the pending signals of a wait that ended with ECANCELED
+// because another thread closed (or moved, or replaced) that handle
+#define H_SIGNAL_HANDLE_CLOSED  (1u << 23)
 #define H_SIGNAL_USER0          (1u << 24)
 #define H_SIGNAL_USER(n)        (H_SIGNAL_USER0 << (n))     // n 0-7
 #define H_SIGNAL_USER_ALL       0xFF000000u
@@ -108,8 +111,10 @@ typedef struct h_info {
  * Channel (proc/channel.c): two ends; a message (bytes and handles) written
  * to one end is read, whole, from the other, in order. The handles move: they
  * leave the writer's table (each needs TRANSFER) and get new values in the
- * reader's. Neither end can be sent through its own channel (EINVAL). A
- * failed write leaves every handle with the writer.
+ * reader's. Neither end can be sent through its own channel, nor an end
+ * that holds (in its queue, or through the ends there) the end it would be
+ * queued at: nobody could read such a loop again (EINVAL). A failed write
+ * leaves every handle with the writer.
  * Signals: READABLE (a message waits), WRITABLE (the peer's queue has room),
  * PEER_CLOSED (the other end's last handle was closed; messages already
  * queued can still be read). Errors: EAGAIN (read: no message; write: the
@@ -191,7 +196,10 @@ typedef struct h_thread_info {
 /*
  * The calls (lib/handle.c): -1 and errno on error, like the POSIX ones.
  * Timeouts are relative, in nanoseconds: < 0 forever (H_TIMEOUT_INFINITE),
- * 0 only checks. Waits end with ETIMEDOUT or EINTR (a signal handler ran).
+ * 0 only checks. Waits end with ETIMEDOUT, EINTR (a signal handler ran) or
+ * ECANCELED: another thread closed a handle being waited on, or moved it
+ * (channel write) or replaced it (h_replace); its observed / pending signals
+ * then have H_SIGNAL_HANDLE_CLOSED.
  */
 int h_close(int h);
 int h_duplicate(int h, uint32_t rights);    // a new handle (rights subset, or H_RIGHT_SAME_RIGHTS)

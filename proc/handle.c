@@ -191,8 +191,17 @@ int handle_close(process_t *p, int h) {
     spin_unlock_irqrestore(&p->h_lock, f);
     if(obj == NULL)
         return -EBADF;
+    kobj_cancel_waits(obj, p, h);
     handle_drop(obj);
     return 0;
+}
+
+int handle_is_open(process_t *p, int h, kobject_t *obj) {
+    uint64_t f = spin_lock_irqsave(&p->h_lock);
+    handle_entry_t *e = lookup(p->handles, h);
+    int r = e && e->obj == obj;
+    spin_unlock_irqrestore(&p->h_lock, f);
+    return r;
 }
 
 int handle_take(process_t *p, int h, kobject_t **obj, uint32_t *rights) {
@@ -210,6 +219,8 @@ int handle_take(process_t *p, int h, kobject_t **obj, uint32_t *rights) {
         free_entry(p->handles, e);
     }
     spin_unlock_irqrestore(&p->h_lock, f);
+    if(r == 0)
+        kobj_cancel_waits(*obj, p, h);      // the handle left this table
     return r;
 }
 
@@ -277,6 +288,7 @@ uint64_t sys_h_replace(uint64_t h, uint64_t rights) {
     process_t *p = get_cur_proc();
     uint64_t f = spin_lock_irqsave(&p->h_lock);
     handle_entry_t *e = lookup(p->handles, (int) h);
+    kobject_t *obj = NULL;
     int r;
     uint32_t nr;
     if(e == NULL)
@@ -285,18 +297,26 @@ uint64_t sys_h_replace(uint64_t h, uint64_t rights) {
         e->rights = nr;
         e->gen = e->gen >= GEN_MAX ? 1 : e->gen + 1;
         r = value_of((int) (e - p->handles->e), e->gen);
+        obj = kobj_get(e->obj);
     }
     spin_unlock_irqrestore(&p->h_lock, f);
+    if(obj) {
+        // The old value is closed: waits through it end
+        kobj_cancel_waits(obj, p, (int) h);
+        kobj_put(obj);
+    }
     return (uint64_t) (int64_t) r;
 }
 
 /**
- * Waits until one of objs[i] has a signal of masks[i]. pending[i] gets the
- * signals of each. timeout < 0: forever, 0: only a check. Returns how many are
- * satisfied, -ETIMEDOUT, -EINTR (a signal, or killed)
+ * Waits until one of objs[i] (reached through handle hv[i] of p) has a signal
+ * of masks[i]. pending[i] gets the signals of each. timeout < 0: forever, 0:
+ * only a check. Returns how many are satisfied, -ETIMEDOUT, -EINTR (a signal,
+ * or killed), -ECANCELED (another thread closed one of the handles: its
+ * pending has H_SIGNAL_HANDLE_CLOSED)
  */
-static int wait_objects(int n, kobject_t **objs, uint32_t *masks, uint32_t *pending,
-                        kobj_observer_t *obs, int64_t timeout_ns) {
+static int wait_objects(process_t *p, int n, const int *hv, kobject_t **objs, uint32_t *masks,
+                        uint32_t *pending, kobj_observer_t *obs, int64_t timeout_ns) {
     uint64_t deadline = timeout_ns > 0 ? clock_ns() + (uint64_t) timeout_ns : 0;
     kobj_waiter_t w;
     kobj_waiter_init(&w);
@@ -304,6 +324,15 @@ static int wait_objects(int n, kobject_t **objs, uint32_t *masks, uint32_t *pend
     int ret;
     while(1) {
         uint32_t seq = waitq_seq(&w.wq);
+        if(__atomic_load_n(&w.cancelled, __ATOMIC_ACQUIRE)) {
+            for(int i = 0; i < n; i++) {
+                pending[i] = kobj_signals(objs[i]);
+                if(__atomic_load_n(&obs[i].cancelled, __ATOMIC_ACQUIRE))
+                    pending[i] |= H_SIGNAL_HANDLE_CLOSED;
+            }
+            ret = -ECANCELED;
+            break;
+        }
         int count = 0;
         for(int i = 0; i < n; i++) {
             pending[i] = kobj_signals(objs[i]);
@@ -321,8 +350,15 @@ static int wait_objects(int n, kobject_t **objs, uint32_t *masks, uint32_t *pend
         // Listed before the next check, so no signal after it is missed
         if(!observing) {
             for(int i = 0; i < n; i++)
-                kobj_observe(objs[i], &obs[i], masks[i], &w);
+                kobj_observe(objs[i], &obs[i], masks[i], &w, p, hv[i]);
             observing = 1;
+            // A handle closed before its observer was listed: the closer
+            // found nobody to cancel, so cancel here
+            for(int i = 0; i < n; i++)
+                if(!handle_is_open(p, hv[i], objs[i])) {
+                    obs[i].cancelled = 1;
+                    w.cancelled = 1;
+                }
             continue;
         }
         uint64_t left = 0;
@@ -359,7 +395,8 @@ uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t
         return (uint64_t) (int64_t) err;
     uint32_t mask = (uint32_t) signals, pending = 0;
     kobj_observer_t obs;
-    int r = wait_objects(1, &o, &mask, &pending, &obs, (int64_t) timeout);
+    int hv = (int) h;
+    int r = wait_objects(p, 1, &hv, &o, &mask, &pending, &obs, (int64_t) timeout);
     kobj_put(o);
     if(observed && user_ok(observed, sizeof(uint32_t), 1))
         *(uint32_t *) observed = pending;
@@ -374,7 +411,7 @@ uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout) {
     if(!user_ok(items, n * sizeof(h_wait_item_t), 1))
         return (uint64_t) -EFAULT;
     // The arrays wait_objects wants, in one allocation
-    size_t size = n * (sizeof(kobject_t *) + 2 * sizeof(uint32_t) + sizeof(kobj_observer_t));
+    size_t size = n * (sizeof(kobject_t *) + 2 * sizeof(uint32_t) + sizeof(int) + sizeof(kobj_observer_t));
     uint8_t *mem = kmalloc(size);
     if(mem == NULL)
         return (uint64_t) -ENOMEM;
@@ -382,15 +419,17 @@ uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout) {
     kobject_t **objs = (kobject_t **) (obs + n);
     uint32_t *masks = (uint32_t *) (objs + n);
     uint32_t *pending = masks + n;
+    int *hv = (int *) (pending + n);
     h_wait_item_t *it = (h_wait_item_t *) items;
     int r = 0, got = 0;
     for(; got < n; got++) {
         masks[got] = it[got].waitfor;
+        hv[got] = it[got].handle;
         if((r = handle_get(p, it[got].handle, 0, H_RIGHT_WAIT, &objs[got], NULL)) < 0)
             break;
     }
     if(r == 0)
-        r = wait_objects(n, objs, masks, pending, obs, (int64_t) timeout);
+        r = wait_objects(p, n, hv, objs, masks, pending, obs, (int64_t) timeout);
     for(int i = 0; i < got; i++)
         kobj_put(objs[i]);
     // The caller's memory may have changed meanwhile (another thread): check again

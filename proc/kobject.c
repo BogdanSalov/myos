@@ -67,6 +67,7 @@ static kobj_waiter_t *poll_waiters;
 void kobj_waiter_init(kobj_waiter_t *w) {
     static const waitq_t empty = WAITQ_INIT;
     w->wq = empty;
+    w->cancelled = 0;
     w->on_poll = 0;
     w->poll_next = w->poll_prev = NULL;
 }
@@ -86,10 +87,14 @@ void kobj_waiter_done(kobj_waiter_t *w) {
     spin_unlock_irqrestore(&poll_waiters_lock, f);
 }
 
-void kobj_observe(kobject_t *o, kobj_observer_t *obs, uint32_t mask, kobj_waiter_t *w) {
+void kobj_observe(kobject_t *o, kobj_observer_t *obs, uint32_t mask, kobj_waiter_t *w,
+                  const void *owner, int handle) {
     obs->obj = o;
     obs->mask = mask;
     obs->w = w;
+    obs->owner = owner;
+    obs->handle = handle;
+    obs->cancelled = 0;
     obs->prev = NULL;
     uint64_t f = spin_lock_irqsave(&o->lock);
     obs->next = o->observers;
@@ -123,6 +128,19 @@ void kobj_unobserve(kobj_observer_t *obs) {
     spin_unlock_irqrestore(&o->lock, f);
     obs->next = obs->prev = NULL;
     obs->obj = NULL;
+}
+
+void kobj_cancel_waits(kobject_t *o, const void *owner, int handle) {
+    if(owner == NULL || __atomic_load_n(&o->observers, __ATOMIC_ACQUIRE) == NULL)
+        return;
+    uint64_t f = spin_lock_irqsave(&o->lock);
+    for(kobj_observer_t *obs = o->observers; obs; obs = obs->next)
+        if(obs->owner == owner && obs->handle == handle) {
+            __atomic_store_n(&obs->cancelled, 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&obs->w->cancelled, 1, __ATOMIC_RELEASE);
+            waitq_wake(&obs->w->wq);
+        }
+    spin_unlock_irqrestore(&o->lock, f);
 }
 
 void kobj_poll_notify(void) {
