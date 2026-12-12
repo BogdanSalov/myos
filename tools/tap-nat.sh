@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# tools/tap-nat.sh [tap]: the guest on a tap interface (make qemu-tap) reaches
+# tools/tap-nat.sh [tap]: the guest on a tap interface (make qemu-full) reaches
 # the internet through this Linux host, and can get its address by DHCP.
 # Run as root (make tap-nat does sudo). Undo: reboot, or the same commands with -D
 #
@@ -8,12 +8,12 @@
 #     interface of the default route (firewalld if it runs, else iptables)
 #   - if dnsmasq is installed: a DHCP server on the tap (addresses .100-.200 of
 #     its /24, the tap's address as router and DNS: dnsmasq forwards the
-#     queries to the host's own DNS). Then: make qemu-tap NET_IP=dhcp
+#     queries to the host's own DNS). Then: make qemu-full NET_IP=dhcp
 #
 set -e
 TAP=${1:-tap0}
 ADDR=$(ip -4 -o addr show dev "$TAP" | awk '{print $4; exit}')         # 192.168.56.1/24
-[ -n "$ADDR" ] || { echo "tap-nat: $TAP has no IPv4 address (see make qemu-tap)"; exit 1; }
+[ -n "$ADDR" ] || { echo "tap-nat: $TAP has no IPv4 address (see the tap comment in the Makefile)"; exit 1; }
 HOST=${ADDR%/*}
 NET=$(ip -4 -o route show dev "$TAP" proto kernel | awk '{print $1; exit}')   # 192.168.56.0/24
 UP=$(ip route get 1.1.1.1 | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')

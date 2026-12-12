@@ -146,6 +146,6 @@ echo "A file with a long name in a subdirectory" > "$TMP/readme.txt"
 mcopy -i "$M" "$TMP/readme.txt" "::/Documents/Read me first.txt"
 
 echo "== Done: $IMG"
-echo "Run:    make qemu-disk   (QEMU with the OVMF firmware; UEFI only)"
+echo "Run:    make qemu-debug   (QEMU with the OVMF firmware; UEFI only; make qemu-full: KVM + tap)"
 echo "Update the kernel:  MTOOLS_SKIP_CHECK=1 mcopy -o -i $M kernel.bin ::/boot/kernel.bin"
 echo "Check the filesystem: fsck.fat -n (needs the partition: see README)"

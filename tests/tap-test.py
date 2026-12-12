@@ -2,7 +2,7 @@
 """
 make test-tap: MyOS on a real Linux tap interface, against the host's own
 network stack (not an emulated peer like tests/net-test.py). Needs the tap up
-with the host address (see make qemu-tap):
+with the host address (see the tap comment in the Makefile):
     ip tuntap add dev tap0 mode tap user $USER
     ip addr add 192.168.56.1/24 dev tap0 && ip link set tap0 up
 

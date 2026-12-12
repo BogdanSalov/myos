@@ -22,12 +22,13 @@ Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk xorriso grub-pc-bin grub-e
 ```bash
 make -j$(nproc)      # ядро, програми і myos.iso (ISO завантажується з BIOS і з UEFI)
                      # повторний make перезбирає лише змінені файли (і ті, що залежать від змінених .h)
-make qemu            # ISO через BIOS, програми з disk.img (збирається сам)
-make qemu-uefi       # те саме з UEFI (прошивка OVMF)
+make qemu-full       # запуск: UEFI (OVMF), q35, NVMe, KVM з -cpu host, 4 ядра × 2 потоки,
+                     # мережа на tap0 (див. «Мережа»); змінити: SMP_CORES, SMP_THREADS, MEM, TAP, NET_IP
+make qemu-debug      # налагодження: disk.img без KVM і без tap, переривання й скидання процесора —
+                     # у build/qemu-debug.log, без перезавантаження при triple fault, gdb на :1234
 
 make disk            # disk.img: GPT з одним розділом EFI System (FAT32), GRUB для UEFI,
                      # ядро і програми; лише UEFI. FAT16: ./make-disk.sh disk.img 64 16
-make qemu-disk       # завантажити disk.img через UEFI (OVMF) на q35 з NVMe (KVM, якщо є /dev/kvm)
 make run             # VirtualBox, машина VBOX_VM (за замовчуванням MyOS)
 
 make usb-init        # один раз: стерти флешку і зробити її такою, як disk.img (див. «Флешка»)
@@ -38,8 +39,6 @@ make test            # автотест: QEMU + OVMF без вікна зава�
                      # make test-smp — з 4 процесорами: усі мають запуститися)
 make test-net        # мережа через емульовану картку e1000 (tests/net-test.py)
 make test-usb        # флешки на емульованому xHCI: читання, запис, вставити й витягнути, корінь на флешці
-make qemu-usb        # disk.img як флешка на xHCI (OVMF), корінь — флешка за root=UUID=
-make qemu-tap        # система на tap-інтерфейсі Linux (див. «Мережа»), qemu-tap-serial — без вікна
 make test-tap        # перевірка проти Linux на tap (потрібен налаштований tap0)
 ```
 
@@ -71,19 +70,18 @@ make test-tap        # перевірка проти Linux на tap (потрі�
 
 **Мережа.** Стек за шарами, як у Linux: пристрої (`lo` і `eth0` — Intel e1000 або Realtek RTL8111/8168, типова картка ноутбуків і материнських плат; QEMU додає `e1000` сам, `-device e1000e` має MSI), Ethernet, ARP з таблицею сусідів, IPv4 з таблицею маршрутів, ICMP, UDP і сокети `AF_INET`: UDP і ping-сокети (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`), `AF_UNIX` поряд. TCP поки немає. Програми: `ping`, `ifconfig`, `route`, `nc -u`, `dhcpc` (адреса від DHCP-сервера; init запускає його з `ip=dhcp` і на справжньому комп'ютері без `ip=`), `host` (DNS; сервери — `/config/net/dns.cfg`, оренда DHCP — `/config/net/dhcp.cfg`). Стан: `/proc/net/dev`, `nic`, `arp`, `route`, `udp`, `snmp`. Адреса картки — з командного рядка ядра (`ip=`, `gw=`) або `ifconfig`.
 
-Зв'язок з Linux через tap (один раз, від root; це ті самі параметри, що й у `make qemu-tap` за замовчуванням):
+Зв'язок з Linux через tap (один раз, від root; це ті самі параметри, що й у `make qemu-full` за замовчуванням):
 
 ```bash
 sudo ip tuntap add dev tap0 mode tap user $USER
 sudo ip addr add 192.168.56.1/24 dev tap0 && sudo ip link set tap0 up
-make qemu-tap                   # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
-                                # (make qemu-tap-serial — оболонка в цьому терміналі, без вікна;
-                                #  змінити: make qemu-tap TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
+make qemu-full                  # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
+                                # (змінити: make qemu-full TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
 ping 192.168.56.2               # з Linux
 nc -u 192.168.56.2 6000         # з Linux, у гості перед цим: nc -u -l 6000
 ```
 
-Інтернет і DHCP для гостя: `make tap-nat` (NAT через хост; якщо встановлено dnsmasq — ще й DHCP і DNS на tap0), потім `make qemu-tap NET_IP=dhcp`. У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею).
+Інтернет і DHCP для гостя: `make tap-nat` (NAT через хост; якщо встановлено dnsmasq — ще й DHCP і DNS на tap0), потім `make qemu-full NET_IP=dhcp`. У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею): так працює `make qemu-debug`.
 
 У гості:
 
@@ -96,7 +94,7 @@ nc -u -l 6000                   друкує датаграми, що прийш
 cat /proc/net/arp               сусіди та їхній стан (REACHABLE, STALE, ...)
 ```
 
-Усі цілі `make qemu*` запускають QEMU з `-serial stdio`: журнал ядра йде в термінал Linux (порт COM1, `/dev/ttyS0`), що зручно для налагодження.
+`make qemu-full` і `make qemu-debug` запускають QEMU з `-serial stdio`: журнал ядра йде в термінал Linux (порт COM1, `/dev/ttyS0`), що зручно для налагодження.
 
 **Консолі.** Після завантаження `init` (за `/config/init.cfg`) запускає дві програми: `seatd` (роздає екран і пристрої вводу) і `consoled` (текстові консолі). Alt+F1…F6 — шість консолей з окремою оболонкою в кожній (оболонка стартує, коли консоль показали вперше, і перезапускається, якщо завершилась), Ctrl+Alt+F1…F12 — будь-який віртуальний термінал (композитор займає F7). Shift+PageUp/PageDown або колесо миші — прокрутка назад (1000 рядків на консоль). Текст іде в UTF-8, але шрифт поки лише ASCII: інші символи показуються як `?`. До старту `consoled`, а також у разі `panic`, ядро саме показує журнал на екрані (рання консоль). Без `/dev/fb` (текстовий режим VGA) або коли `consoled` не запускається, оболонка працює на послідовному порту `/dev/ttyS0`.
 
@@ -232,7 +230,7 @@ make usb                       # після кожної зміни: копію�
 - GRUB збирається `grub2-mkimage` (як у `make-disk.sh`), а не `grub2-install`, і шукає свій розділ за UUID, тому інший диск `MYOS` у тому самому ПК не заважає. У BIOS ПК вимкніть Secure Boot і вантажтеся з флешки в режимі UEFI.
 - Ядро саме читає флешку (драйвер xHCI і USB mass storage): GRUB передає `root=UUID=<UUID розділу флешки>`, і флешка стає кореневою файловою системою, хоч би яке ім'я `usbN` вона отримала (інший диск з `/apps/sh` у тому самому ПК не заважає). Зміни в `/` лишаються на флешці. Диски SATA/NVMe цього ПК, як завжди, у `/mnt/<диск>`.
 - Запасний шлях, якщо драйвер USB не впорається з контролером якогось ПК: пункт меню **MyOS: programs from memory, USB off (nousb)**. Тоді GRUB завантажує ще архів програм `/boot/apps.tar` (`module2`, архів — `build/apps.tar`: `/apps`, `/apps/core`, `/config`), а ядро розпаковує його в tmpfs, що стає коренем (`fs/initrd.c`); зміни в `/` зникають після перезавантаження. `make usb USB_RAM=yes` робить так усі пункти меню (як було до драйвера USB).
-- Перевірка в QEMU без флешки: `make qemu-usb` (файли `disk.img` на емульованій флешці xHCI, `root=UUID=`).
+- Перевірка в QEMU без флешки: `make test-usb` (флешки на емульованому xHCI, зокрема старт з коренем на флешці за `root=UUID=`).
 
 ### Якщо ПК перезавантажується чи зависає
 
