@@ -49,15 +49,19 @@ typedef struct input_event {
 #define SYN_REPORT      0
 #define SYN_DROPPED     3       // events were lost (the queue was full)
 
-// EV_REL codes (REL_Y grows downwards, REL_WHEEL > 0: away from the user)
+// EV_REL codes (REL_Y grows downwards, REL_WHEEL > 0: away from the user,
+// REL_HWHEEL > 0: to the right)
 #define REL_X           0x00
 #define REL_Y           0x01
+#define REL_HWHEEL      0x06
 #define REL_WHEEL       0x08
 
 // Mouse buttons (EV_KEY)
 #define BTN_LEFT        0x110
 #define BTN_RIGHT       0x111
 #define BTN_MIDDLE      0x112
+#define BTN_SIDE        0x113   // the back button (thumb)
+#define BTN_EXTRA       0x114   // the forward button
 
 // Key codes (EV_KEY), the physical keys of a US keyboard
 #define KC_ESC          1
@@ -185,7 +189,7 @@ typedef struct input_event {
 #define INPUT_MOD_META      8
 
 typedef struct input_info {
-    char name[32];          // "PS/2 keyboard", "PS/2 mouse"
+    char name[32];          // "PS/2 keyboard", "mouse"
     uint32_t type;          // INPUT_TYPE_*
     uint32_t has_wheel;     // mouse: REL_WHEEL events come
     int32_t x, y;           // mouse: where the kernel's pointer is (screen pixels)

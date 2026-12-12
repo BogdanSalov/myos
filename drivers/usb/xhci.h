@@ -169,6 +169,8 @@ typedef struct {
 #define EP_BULK_OUT     2
 #define EP_CONTROL      4
 #define EP_BULK_IN      6
+#define EP_INT_OUT      3
+#define EP_INT_IN       7
 #define EP_STATE_DISABLED   0
 #define EP_STATE_RUNNING    1
 #define EP_STATE_HALTED     2

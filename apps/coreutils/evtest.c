@@ -21,12 +21,14 @@ static char *type_name(int t) {
 
 static char *code_name(int type, int code) {
     if(type == EV_REL)
-        return code == REL_X ? "X" : code == REL_Y ? "Y" : code == REL_WHEEL ? "WHEEL" : "?";
+        return code == REL_X ? "X" : code == REL_Y ? "Y" : code == REL_WHEEL ? "WHEEL" : code == REL_HWHEEL ? "HWHEEL" : "?";
     if(type == EV_SYN)
         return code == SYN_REPORT ? "REPORT" : code == SYN_DROPPED ? "DROPPED" : "?";
     if(code == BTN_LEFT) return "BTN_LEFT";
     if(code == BTN_RIGHT) return "BTN_RIGHT";
     if(code == BTN_MIDDLE) return "BTN_MIDDLE";
+    if(code == BTN_SIDE) return "BTN_SIDE";
+    if(code == BTN_EXTRA) return "BTN_EXTRA";
     return "";
 }
 

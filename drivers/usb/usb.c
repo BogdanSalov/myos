@@ -1,6 +1,6 @@
 /*
  * The USB core: between the host controller driver (xhci.c) and the class
- * drivers (usb_storage.c)
+ * drivers (usb_storage.c, usb_hid.c)
  *
  *  - a new device (addressed by the host controller driver): device and
  *    configuration descriptors, the strings for the log and /proc/usb
@@ -70,6 +70,13 @@ int usb_clear_halt(usb_device_t *d, usb_endpoint_t *ep) {
                         USB_FEATURE_ENDPOINT_HALT, ep->addr, NULL, 0);
     int h = d->hcd->ops->reset_endpoint(d, ep);
     return r < 0 ? r : h;
+}
+
+int usb_submit(usb_urb_t *u) {
+    usb_device_t *d = u->dev;
+    if(d->gone)
+        return -ENODEV;
+    return d->hcd->ops->submit(d, u);
 }
 
 usb_endpoint_t *usb_get_endpoint(usb_device_t *d, uint8_t addr) {
@@ -300,6 +307,7 @@ void usb_init() {
         return;
     }
     usb_storage_init();
+    usb_hid_init();
     xhci_init();
 }
 
@@ -308,6 +316,7 @@ void usb_start() {
         return;
     running = 1;
     start_kernel_proc("usb", &xhci_hotplug_main);
+    start_kernel_proc("usb-io", &xhci_io_main);
 }
 
 void usb_text(textbuf_t *t) {

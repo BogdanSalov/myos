@@ -440,6 +440,7 @@ static usb_class_driver_t storage_driver = {
     .protocol = 0x50,
     .probe = storage_probe,
     .disconnect = storage_disconnect,
+    .keeps_device = 1,
 };
 
 void usb_storage_init() {
