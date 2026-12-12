@@ -55,6 +55,7 @@
 #include <drivers/cpu.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
+#include <proc/hobjects.h>
 #include <proc/handle_fd.h>
 #include <proc/fd.h>
 #include <proc/signal.h>
@@ -2017,6 +2018,19 @@ static const syscall_t myos_syscalls[] = {
     [SYS_H_SIGNAL - SYS_MYOS_BASE] = CALL(sys_h_signal),
     [SYS_H_INFO - SYS_MYOS_BASE] = CALL(sys_h_info),
     [SYS_EVENT_CREATE - SYS_MYOS_BASE] = CALL(sys_event_create),
+    // Timer, channel, memory object (proc/ktimer.c, channel.c, vmo.c)
+    [SYS_TIMER_CREATE - SYS_MYOS_BASE] = CALL(sys_timer_create),
+    [SYS_TIMER_SET - SYS_MYOS_BASE] = CALL(sys_timer_set),
+    [SYS_TIMER_CANCEL - SYS_MYOS_BASE] = CALL(sys_timer_cancel),
+    [SYS_TIMER_ACK - SYS_MYOS_BASE] = CALL(sys_timer_ack),
+    [SYS_CHANNEL_CREATE - SYS_MYOS_BASE] = CALL(sys_channel_create),
+    [SYS_CHANNEL_WRITE - SYS_MYOS_BASE] = CALL(sys_channel_write),
+    [SYS_CHANNEL_READ - SYS_MYOS_BASE] = CALL(sys_channel_read),
+    [SYS_VMO_CREATE - SYS_MYOS_BASE] = CALL(sys_vmo_create),
+    [SYS_VMO_READ - SYS_MYOS_BASE] = CALL(sys_vmo_read),
+    [SYS_VMO_WRITE - SYS_MYOS_BASE] = CALL(sys_vmo_write),
+    [SYS_VMO_GET_SIZE - SYS_MYOS_BASE] = CALL(sys_vmo_get_size),
+    [SYS_VMO_MAP - SYS_MYOS_BASE] = CALL(sys_vmo_map),
     // The fd <-> handle bridge (proc/handle_fd.c)
     [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
     [SYS_FD_FROM_H - SYS_MYOS_BASE] = CALL(sys_fd_from_h),

@@ -1,0 +1,27 @@
+#ifndef PROC_HOBJECTS_H
+#define PROC_HOBJECTS_H
+
+#include <types.h>
+
+/*
+ * Object types behind handles besides the event (include/lib/handle.h):
+ * timer (proc/ktimer.c), channel (proc/channel.c), memory object
+ * (proc/vmo.c). The system calls, for the tables of hal/syscall.c
+ */
+
+uint64_t sys_timer_create(uint64_t flags);
+uint64_t sys_timer_set(uint64_t h, uint64_t deadline, uint64_t period, uint64_t flags);
+uint64_t sys_timer_cancel(uint64_t h);
+uint64_t sys_timer_ack(uint64_t h);
+
+uint64_t sys_channel_create(uint64_t flags, uint64_t out);
+uint64_t sys_channel_write(uint64_t h, uint64_t bytes, uint64_t nbytes, uint64_t handles, uint64_t nhandles);
+uint64_t sys_channel_read(uint64_t h, uint64_t args);
+
+uint64_t sys_vmo_create(uint64_t size, uint64_t flags);
+uint64_t sys_vmo_read(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
+uint64_t sys_vmo_write(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
+uint64_t sys_vmo_get_size(uint64_t h, uint64_t size);
+uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off);
+
+#endif

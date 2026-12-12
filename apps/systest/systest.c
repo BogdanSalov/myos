@@ -45,6 +45,7 @@
 static int failed = 0;
 // apps/systest/threads.c: clone, pthread
 void test_threads(char *self, void (*check)(char *what, int ok));
+void test_kobjects(char *self, void (*check)(char *what, int ok));
 
 static int strstr_simple(char *text, char *word) {
     int n = strlen(word);
@@ -1480,8 +1481,14 @@ static void test_musl(char *self) {
     }
     check("musl (static): stdio, stack, auxv, TLS, signals, spawn, threads",
           code == 0 && strstr_simple(out, "musltest: 0 failed") && len >= 3 && strcmp(out + len - 3, "bye") == 0);
-    code = run_musl(pie, "quick", "", out, sizeof(out));
-    check("musl (static-pie, loaded at 8 MB): argv, auxv, stdout", code == 0 && strstr_simple(out, "musltest quick: 0 failed"));
+    // Not built when musl's libc.a isn't position independent code
+    if(access(pie, F_OK) == 0) {
+        code = run_musl(pie, "quick", "", out, sizeof(out));
+        check("musl (static-pie, loaded at 8 MB): argv, auxv, stdout",
+              code == 0 && strstr_simple(out, "musltest quick: 0 failed"));
+    } else {
+        printf("musl: %s not built (libc.a not PIC): skipped\n", pie);
+    }
 
     // On a terminal: line buffered stdout, one line per scanf
     int m;
@@ -4172,6 +4179,28 @@ static void test_handle_fd() {
     } else
         check("handle fd: socketpair", 0);
 
+    // One event loop: a channel (step 2 object) and a pipe in one h_wait_many
+    int ch[2];
+    pipe(p);
+    if(h_channel_create(0, ch) == 0) {
+        int hp = h_from_fd(p[0], H_RIGHT_SAME_RIGHTS);
+        h_wait_item_t mix[2] = {{ch[1], H_SIGNAL_READABLE, 0, 0}, {hp, H_SIGNAL_READABLE, 0, 0}};
+        int ok1 = h_channel_write(ch[0], "m", 1, NULL, 0) == 0 && h_wait_many(mix, 2, 1000000000LL) == 1 &&
+                  (mix[0].pending & H_SIGNAL_READABLE) && !(mix[1].pending & H_SIGNAL_READABLE);
+        uint32_t nb = 0, nh = 0;
+        h_channel_read(ch[1], buf, sizeof(buf), NULL, 0, &nb, &nh);
+        write(p[1], "p", 1);
+        int ok2 = h_wait_many(mix, 2, 1000000000LL) == 1 && !(mix[0].pending & H_SIGNAL_READABLE) &&
+                  (mix[1].pending & H_SIGNAL_READABLE);
+        check("handle fd: a channel and a pipe in one h_wait_many", ok1 && ok2 && nb == 1);
+        h_close(hp);
+        h_close(ch[0]);
+        h_close(ch[1]);
+    } else
+        check("handle fd: h_channel_create", 0);
+    close(p[0]);
+    close(p[1]);
+
     // A file without a poll hook (the console here) works too
     int hf = h_from_fd(1, H_RIGHT_WAIT);
     check("handle fd: stdout", hf > 0);
@@ -4603,6 +4632,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_compositor();
     test_handles(argv[0]);
+    test_kobjects(argv[0], check);
     test_handle_fd();
     test_init(argv[0]);
 

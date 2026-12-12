@@ -313,6 +313,8 @@ tar xf musl-1.2.5.tar.gz
 tools/musl-build.sh musl-1.2.5            # або: tools/musl-build.sh musl-1.2.5 /інша/папка
 ```
 
+Скрипт збирає musl з `-fPIE`: лише тоді `libc.a` складається з позиційно-незалежного коду, і з ним можна лінкувати `-static-pie` (gcc у Debian/Ubuntu робить такий код і так, а gcc у Fedora — ні). Якщо `libc.a` у `MUSL_DIR` не такий, `make` пише `musl: ... is not position independent code: musltest-pie skipped` і не збирає `musltest-pie` (решта, зокрема динамічні програми, збирається як завжди).
+
 Якщо `libc.so` зібрано без правки, `make` про це каже, і тестові програми отримують шлях `/system/lib` у себе (`DT_RUNPATH`); свої програми тоді лінкуйте з `-Wl,-rpath,/system/lib`.
 
 Своя програма (`S` — файл специфікацій, який склав `make`):
@@ -335,7 +337,9 @@ gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
 - `hal/` — GDT, IDT, TSS, обробка переривань (`isr.asm`), APIC/IOAPIC (`apic.c`), FPU/SSE (`fpu.c`), годинник (`clock.c`: TSC, HPET, PM timer), таймер подій і watchdog (`timer.c`), HPET (`hpet.c`), системні виклики (інструкція `syscall` і номери x86_64 Linux ABI, у `include/lib/syscall_nr.h` — спільні для ядра й бібліотеки; власні виклики MyOS від 1000), журнал ядра (`kmsg.c`), `panic` зі стеком викликів (`panic.c`), шар блокових пристроїв з кешем секторів (`block.c`).
 - `mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), відображення пам'яті `mmap` (`mmap.c`).
 - `proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`proc/mutex.c`).
-- `proc/kobject.c`, `proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `include/lib/handle.h`). `proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
+- `proc/kobject.c`, `proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `include/lib/handle.h`).
+- `proc/ktimer.c`, `proc/channel.c`, `proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map` — `MAP_SHARED` файла безшляхової `vmofs`); виклики 1010–1021.
+- `proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
 - `fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
 - `drivers/ahci/` — диски SATA (AHCI), `drivers/nvme/` — диски NVMe, `drivers/ata/` — IDE, `drivers/floppy/` — дискета; `hal/device.c` — таблиця дисків.
 - `drivers/net/e1000.c` — мережева картка Intel e1000; `drivers/net/r8168.c` — Realtek RTL8111/8168; `net/` — мережевий стек: `core/` (пристрої `netdev_t` і потік `net` — `dev.c`, буфери пакетів — `netbuf.c`, `loopback.c`), `ethernet/eth.c` (заголовки Ethernet), `ipv4/` (ARP, адреси інтерфейсів — `devinet.c`, маршрути — `route.c`, `ip_input.c`, `ip_output.c`, ICMP, UDP, ping-сокети, сокети `AF_INET` — `af_inet.c`, `ipconfig.c` — `ip=`/`gw=`), загальний шар сокетів (`socket.c`, системні виклики — `socket_syscalls.c`), локальні сокети (`unix.c`), `netinit.c` (запуск і `/proc/net`).
