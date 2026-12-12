@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Framebuffer Demo
+Exec=/apps/fbdemo
+Terminal=false
+X-MyOS-Windowed=true
+Categories=Graphics;Development;

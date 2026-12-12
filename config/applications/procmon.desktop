@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Process Monitor
+Exec=/apps/procmon
+Terminal=false
+X-MyOS-Windowed=true
+Categories=System;Monitor;

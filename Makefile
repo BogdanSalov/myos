@@ -74,7 +74,7 @@ COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc me
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
 CORE := init seatd consoled
-PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 
 $(BIN)/core/init: $(BUILD)/user/apps/init/init.o
@@ -89,6 +89,7 @@ $(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o
 $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
 $(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
+$(BIN)/procmon: $(BUILD)/user/apps/procmon/procmon.o
 $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
@@ -207,8 +208,9 @@ $(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_DEP)
 # Without MUSL_DIR/lib/libc.so nothing of this is built and the disks have no /system
 SYS := $(BUILD)/system
 SYSTEM_FILES :=
+DESKTOP_FILES := $(wildcard config/applications/*.desktop)
 ifneq ($(MUSL_LIBC),)
-SYSTEM_FILES += $(SYS)/lib/libc.so $(SYS)/lib/ld-myos.so $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so
+SYSTEM_FILES += $(SYS)/lib/libc.so $(SYS)/lib/ld-myos.so $(SYS)/lib/libdyntest.so $(SYS)/lib/libdynplug.so $(DESKTOP_FILES)
 APPS += $(BIN)/dyntest
 apps: $(BIN)/dyntest $(SYSTEM_FILES)
 # A libc.so not built by tools/musl-build.sh looks in /lib:/usr/local/lib:/usr/lib
@@ -225,6 +227,10 @@ export SYSTEM_DIR
 
 $(SYS)/lib/libc.so: $(MUSL_LIBC) $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
+	cp -L "$<" $@
+$(DESKTOP_FILES):
+	mkdir -p $(BUILD)/config/applications/
+	cp $(DESKTOP_FILES) $(BUILD)/config/applications
 	cp -L "$<" $@
 $(SYS)/lib/ld-myos.so: $(SYS)/lib/libc.so
 	cp $< $@
@@ -243,7 +249,7 @@ myos.iso: kernel.bin grub.cfg
 	cp grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
 	$(MKRESCUE) -o $@ $(BUILD)/iso
 
-disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg grub.cfg make-disk.sh
+disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg grub.cfg $(DESKTOP_FILES) make-disk.sh
 	bash make-disk.sh $@
 
 disk: disk.img
@@ -251,7 +257,7 @@ disk: disk.img
 # Automatic test: a disk whose GRUB passes "autotest", QEMU without a window;
 # init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log).
 # (the disks boot only with UEFI: test-uefi is the same as test)
-build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg tests/grub-autotest.cfg make-disk.sh
+build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) config/init.cfg config/net/dns.cfg  $(DESKTOP_FILES) tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
 test test-uefi: build/test.img
@@ -342,7 +348,7 @@ build/tap.cfg build/tap-serial.cfg: FORCE
 		$(if $(findstring serial,$@),tests/grub-nettest.cfg,grub.cfg) > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-build/tap.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap.cfg make-disk.sh
+build/tap.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap.cfg  $(DESKTOP_FILES) make-disk.sh
 	GRUB_CFG=build/tap.cfg bash make-disk.sh $@ >/dev/null
 
 build/tap-serial.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap-serial.cfg make-disk.sh

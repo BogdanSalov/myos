@@ -14,7 +14,10 @@
 #define WIN_W 540
 #define WIN_H 450
 #define MAX_APPS 48
-#define NAME_LEN 48
+#define NAME_LEN 64
+#define EXEC_LEN 128
+#define ARGS_LEN 192
+#define DESKTOP_DIR "/config/applications"
 #define ROW_H 34
 
 #define C_BG       0x151923
@@ -27,7 +30,13 @@
 #define C_GREEN    0x52C58B
 #define C_RED      0xE06C75
 
-static char apps[MAX_APPS][NAME_LEN];
+typedef struct {
+    char name[NAME_LEN];
+    char exec[EXEC_LEN];
+    char args[ARGS_LEN];
+} app_entry_t;
+
+static app_entry_t apps[MAX_APPS];
 static int app_count;
 static char search[64];
 static int search_len;
@@ -41,6 +50,106 @@ static int dirty = 1;
 static int menu_open = 1;
 static int mouse_x = -1, mouse_y = -1;
 
+static char *trim(char *s) {
+    while(*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while(n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
+        s[--n] = 0;
+    return s;
+}
+
+static int parse_exec(const char *value, char *path, size_t path_size,
+                      char *args, size_t args_size) {
+    const char *p = value;
+    size_t n = 0;
+    int quoted = 0;
+
+    while(*p == ' ' || *p == '\t') p++;
+    if(*p == '\"') { quoted = 1; p++; }
+    while(*p && (quoted ? *p != '\"' : *p != ' ' && *p != '\t')) {
+        if(*p == '%' || n + 1 >= path_size) return -1;
+        if(*p == '\\' && p[1]) p++;
+        path[n++] = *p++;
+    }
+    if(quoted) {
+        if(*p != '\"') return -1;
+        p++;
+    }
+    path[n] = 0;
+    while(*p == ' ' || *p == '\t') p++;
+    if((size_t)strlen(p) >= args_size || strchr(p, '%')) return -1;
+    strcpy(args, p);
+    return n ? 0 : -1;
+}
+
+static int load_desktop_entry(const char *filename, app_entry_t *app) {
+    char path[192], line[256], exec_value[EXEC_LEN + ARGS_LEN];
+    int in_entry = 0, type_ok = 0, terminal = 0, hidden = 0, windowed = 0;
+    int have_name = 0, have_exec = 0;
+
+    snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, filename);
+    FILE *f = fopen(path, "r");
+    if(!f) return 0;
+
+    app->name[0] = app->exec[0] = app->args[0] = 0;
+    exec_value[0] = 0;
+    while(fgets(line, sizeof(line), f)) {
+        char *v = trim(line);
+        if(*v == '#' || !*v) continue;
+        if(*v == '[') {
+            in_entry = strcmp(v, "[Desktop Entry]") == 0;
+            continue;
+        }
+        if(!in_entry) continue;
+        char *eq = strchr(v, '=');
+        if(!eq) continue;
+        *eq++ = 0;
+        char *key = trim(v);
+        v = trim(eq);
+        if(strcmp(key, "Type") == 0) type_ok = strcmp(v, "Application") == 0;
+        else if(strcmp(key, "Name") == 0) {
+            strncpy(app->name, v, sizeof(app->name) - 1);
+            app->name[sizeof(app->name) - 1] = 0;
+            have_name = app->name[0] != 0;
+        } else if(strcmp(key, "Exec") == 0) {
+            strncpy(exec_value, v, sizeof(exec_value) - 1);
+            exec_value[sizeof(exec_value) - 1] = 0;
+            have_exec = 1;
+        } else if(strcmp(key, "Terminal") == 0) terminal = strcmp(v, "true") == 0;
+        else if(strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0)
+            if(strcmp(v, "true") == 0) hidden = 1;
+    }
+    fclose(f);
+
+    if(!type_ok || !have_name || !have_exec || terminal || hidden || !windowed) return 0;
+    if(parse_exec(exec_value, app->exec, sizeof(app->exec), app->args, sizeof(app->args)) < 0)
+        return 0;
+    /* MyOS application entries must name an installed executable explicitly. */
+    if(strncmp(app->exec, "/apps/", 6) != 0 || access(app->exec, X_OK) != 0)
+        return 0;
+    return 1;
+}
+
+static void load_apps(void) {
+    DIR *d = opendir(DESKTOP_DIR);
+    app_count = 0;
+    if(!d) return;
+    struct dirent *e;
+    while((e = readdir(d)) != NULL && app_count < MAX_APPS) {
+        size_t n = strlen(e->d_name);
+        if(n < 9 || strcmp(e->d_name + n - 8, ".desktop") != 0) continue;
+        if(load_desktop_entry(e->d_name, &apps[app_count])) app_count++;
+    }
+    closedir(d);
+    for(int i = 0; i < app_count; i++)
+        for(int j = i + 1; j < app_count; j++)
+            if(strcmp(apps[i].name, apps[j].name) > 0) {
+                app_entry_t tmp = apps[i];
+                apps[i] = apps[j];
+                apps[j] = tmp;
+            }
+}
+
 static int starts_with(const char *s, const char *prefix) {
     while(*prefix) {
         char a = *s++, b = *prefix++;
@@ -51,33 +160,8 @@ static int starts_with(const char *s, const char *prefix) {
     return 1;
 }
 
-static void load_apps(void) {
-    DIR *d = opendir("/apps");
-    app_count = 0;
-    if(!d) return;
-    struct dirent *e;
-    while((e = readdir(d)) != NULL && app_count < MAX_APPS) {
-        if(e->d_name[0] == '.') continue;
-        if(e->d_type == DT_DIR) continue;
-        char path[96];
-        snprintf(path, sizeof(path), "/apps/%s", e->d_name);
-        if(access(path, X_OK) != 0) continue;
-        strncpy(apps[app_count], e->d_name, NAME_LEN - 1);
-        apps[app_count][NAME_LEN - 1] = 0;
-        app_count++;
-    }
-    closedir(d);
-    /* Stable alphabetical order, independent of filesystem enumeration. */
-    for(int i = 0; i < app_count; i++)
-        for(int j = i + 1; j < app_count; j++)
-            if(strcmp(apps[i], apps[j]) > 0) {
-                char tmp[NAME_LEN];
-                strcpy(tmp, apps[i]); strcpy(apps[i], apps[j]); strcpy(apps[j], tmp);
-            }
-}
-
 static int visible_app(int index) {
-    return search_len == 0 || starts_with(apps[index], search);
+    return search_len == 0 || starts_with(apps[index].name, search);
 }
 
 static int visible_count(void) {
@@ -135,7 +219,7 @@ static void draw(gui_window_t *w) {
             if(y + ROW_H > w->h - 62) break;
             if(i == selected) rect(w, 158, y, 364, 30, C_PANEL2);
             rect(w, 168, y + 5, 20, 20, (uint32_t[]){0x5686D8,0x4AAB88,0xB47BCB,0xC18A50}[i % 4]);
-            text(w, 198, y + 11, apps[i], C_TEXT);
+            text(w, 198, y + 11, apps[i].name, C_TEXT);
             row++;
         }
         if(row == 0) text(w, 168, 104, "No matching applications", C_MUTED);
@@ -186,13 +270,7 @@ static void draw(gui_window_t *w) {
 
 static void launch_app(int index) {
     if(index < 0 || index >= app_count) return;
-    char path[96];
-    snprintf(path, sizeof(path), "/apps/%s", apps[index]);
-    if(spawn(path, "", SPAWN_BACKGROUND) < 0) {
-        /* Keep the shell alive; a failed launch is visible in the title. */
-        gui_window_t *unused = NULL;
-        (void) unused;
-    }
+    (void)spawn(apps[index].exec, apps[index].args, SPAWN_BACKGROUND);
 }
 
 static void click(int x, int y) {
