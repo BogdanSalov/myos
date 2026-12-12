@@ -36,3 +36,59 @@ int h_info(int h, h_info_t *info) {
 int h_event_create(uint32_t flags) {
     return (int) syscall(SYS_EVENT_CREATE, flags, 0, 0, 0, 0);
 }
+
+int h_timer_create(uint32_t flags) {
+    return (int) syscall(SYS_TIMER_CREATE, flags, 0, 0, 0, 0);
+}
+
+int h_timer_set(int h, int64_t deadline_ns, int64_t period_ns, uint32_t flags) {
+    return (int) syscall(SYS_TIMER_SET, h, (long) deadline_ns, (long) period_ns, flags, 0);
+}
+
+int h_timer_cancel(int h) {
+    return (int) syscall(SYS_TIMER_CANCEL, h, 0, 0, 0, 0);
+}
+
+int64_t h_timer_ack(int h) {
+    return syscall(SYS_TIMER_ACK, h, 0, 0, 0, 0);
+}
+
+int h_channel_create(uint32_t flags, int out[2]) {
+    return (int) syscall(SYS_CHANNEL_CREATE, flags, (long) out, 0, 0, 0);
+}
+
+int h_channel_write(int h, const void *bytes, uint32_t nbytes, const int32_t *handles, uint32_t nhandles) {
+    return (int) syscall(SYS_CHANNEL_WRITE, h, (long) bytes, nbytes, (long) handles, nhandles);
+}
+
+int h_channel_read(int h, void *bytes, uint32_t nbytes, int32_t *handles, uint32_t nhandles,
+                   uint32_t *actual_bytes, uint32_t *actual_handles) {
+    h_channel_read_args_t a = { bytes, handles, nbytes, nhandles, 0, 0 };
+    int r = (int) syscall(SYS_CHANNEL_READ, h, (long) &a, 0, 0, 0);
+    // The sizes also come with EMSGSIZE (a bigger buffer is needed)
+    if(actual_bytes)
+        *actual_bytes = a.actual_bytes;
+    if(actual_handles)
+        *actual_handles = a.actual_handles;
+    return r;
+}
+
+int h_vmo_create(uint64_t size, uint32_t flags) {
+    return (int) syscall(SYS_VMO_CREATE, (long) size, flags, 0, 0, 0);
+}
+
+int64_t h_vmo_read(int h, void *buf, uint64_t off, uint64_t len) {
+    return syscall(SYS_VMO_READ, h, (long) buf, (long) off, (long) len, 0);
+}
+
+int64_t h_vmo_write(int h, const void *buf, uint64_t off, uint64_t len) {
+    return syscall(SYS_VMO_WRITE, h, (long) buf, (long) off, (long) len, 0);
+}
+
+int h_vmo_get_size(int h, uint64_t *size) {
+    return (int) syscall(SYS_VMO_GET_SIZE, h, (long) size, 0, 0, 0);
+}
+
+void *h_vmo_map(int h, void *addr, uint64_t len, int prot, int flags, uint64_t off) {
+    return (void *) syscall6(SYS_VMO_MAP, h, (long) addr, (long) len, prot, flags, (long) off);
+}

@@ -45,6 +45,7 @@
 static int failed = 0;
 // apps/systest/threads.c: clone, pthread
 void test_threads(char *self, void (*check)(char *what, int ok));
+void test_kobjects(char *self, void (*check)(char *what, int ok));
 
 static int strstr_simple(char *text, char *word) {
     int n = strlen(word);
@@ -4403,6 +4404,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_compositor();
     test_handles(argv[0]);
+    test_kobjects(argv[0], check);
     test_init(argv[0]);
 
     printf("%d tests failed\n", failed);

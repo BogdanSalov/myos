@@ -170,6 +170,18 @@
 #define SYS_H_SIGNAL        1006    // h_signal(h, clear, set)
 #define SYS_H_INFO          1007    // h_info(h, h_info_t *)
 #define SYS_EVENT_CREATE    1008    // event_create(flags) -> h
+#define SYS_TIMER_CREATE    1010    // timer_create(flags) -> h
+#define SYS_TIMER_SET       1011    // timer_set(h, deadline_ns, period_ns, flags)
+#define SYS_TIMER_CANCEL    1012    // timer_cancel(h)
+#define SYS_TIMER_ACK       1013    // timer_ack(h) -> times fired
+#define SYS_CHANNEL_CREATE  1014    // channel_create(flags, int out[2])
+#define SYS_CHANNEL_WRITE   1015    // channel_write(h, bytes, nbytes, handles, nhandles)
+#define SYS_CHANNEL_READ    1016    // channel_read(h, h_channel_read_args_t *)
+#define SYS_VMO_CREATE      1017    // vmo_create(size, flags) -> h
+#define SYS_VMO_READ        1018    // vmo_read(h, buf, off, len) -> bytes
+#define SYS_VMO_WRITE       1019    // vmo_write(h, buf, off, len) -> bytes
+#define SYS_VMO_GET_SIZE    1020    // vmo_get_size(h, uint64_t *size)
+#define SYS_VMO_MAP         1021    // vmo_map(h, addr, len, prot, flags, off) -> addr
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead
