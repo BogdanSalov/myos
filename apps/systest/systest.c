@@ -1,0 +1,3941 @@
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <system_calls.h>
+#include <math.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <fb.h>
+#include <input.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/ip_icmp.h>
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <termios.h>
+#include <gui.h>
+#include <keymap.h>
+#include <vtscreen.h>
+#include <seat.h>
+#include <futex.h>
+#include <sched.h>
+#include <dirent.h>
+#include <sys/stat.h>
+
+/*
+ * Tests and demos of the system calls
+ *   start systest            all the tests
+ *   start systest loop       counts forever (Ctrl+C, kill, background: start systest loop &)
+ *   start systest ls [dir]   lists a directory
+ *   start systest crash      writes to a kernel address (the program is stopped)
+ *   start systest code N     ends with the exit code N (used by the spawn test)
+ *   (exec* modes: run by the exec test after fork + execve)
+ */
+
+static int failed = 0;
+// apps/systest/threads.c: clone, pthread
+void test_threads(char *self, void (*check)(char *what, int ok));
+
+static int strstr_simple(char *text, char *word) {
+    int n = strlen(word);
+    for(; *text; text++)
+        if(strncmp(text, word, n) == 0)
+            return 1;
+    return 0;
+}
+
+static int poll1(int fd, int events, int timeout);
+static void check(char *what, int ok) {
+    printf("%s: %s\n", what, ok ? "ok" : "FAILED");
+    if(!ok)
+        failed++;
+}
+
+static int deep(int n) {
+    // About 1KB of stack per call
+    volatile char buf[1000];
+    buf[0] = (char) n;
+    if(n == 0)
+        return buf[0];
+    return deep(n - 1) + buf[0];
+}
+
+// The type of a path: STAT_NONE missing, STAT_DIR a directory, STAT_FILE anything else
+#define STAT_NONE   0
+#define STAT_FILE   1
+#define STAT_DIR    2
+static int path_type(const char *path) {
+    struct stat st;
+    if(stat(path, &st) < 0)
+        return STAT_NONE;
+    return S_ISDIR(st.st_mode) ? STAT_DIR : STAT_FILE;
+}
+
+static void list(char *path) {
+    DIR *d = opendir(path);
+    struct dirent *e;
+    int i = 0;
+    while(d && (e = readdir(d)) != NULL) {
+        struct stat st;
+        if(e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) < 0)
+            continue;
+        printf("%s%s  %d\n", e->d_name, e->d_type == DT_DIR ? "/" : "", (int) st.st_size);
+        i++;
+    }
+    if(d)
+        closedir(d);
+    if(i == 0)
+        printf("(empty or not found)\n");
+}
+
+/**
+ * Entry name of directory dir: its type (DT_*), -1 if it is not listed
+ */
+static int dir_type_of(char *dir, char *name) {
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int r = -1;
+    while(d && r < 0 && (e = readdir(d)) != NULL)
+        if(strcmp(e->d_name, name) == 0)
+            r = e->d_type;
+    if(d)
+        closedir(d);
+    return r;
+}
+
+// Entries of a directory without "." and "..", -1 if it can't be opened
+static int dir_count(char *dir) {
+    DIR *d = opendir(dir);
+    if(d == NULL)
+        return -1;
+    struct dirent *e;
+    int n = 0;
+    while((e = readdir(d)) != NULL)
+        if(strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
+            n++;
+    closedir(d);
+    return n;
+}
+
+static void test_files() {
+    char *dir = "systest.dir";
+    remove("systest.dir/a.txt");
+    remove(dir);
+    check("mkdir", mkdir(dir, 0755) == 0);
+    check("chdir", chdir(dir) == 0);
+    char cwd[256];
+    printf("cwd: %s\n", getcwd(cwd, sizeof(cwd)) ? cwd : "?");
+
+    FILE *f = fopen("a.txt", "w+");
+    check("fopen w+", f != NULL);
+    if(!f)
+        return;
+    for(int i = 0; i < 100; i++)
+        fprintf(f, "line %d\n", i);
+    long size = fsize(f);
+    check("fprintf 100 lines", size == 790);
+    rewind(f);
+    char line[64];
+    int n = 0;
+    while(fgets(line, sizeof(line), f))
+        n++;
+    check("fgets reads 100 lines", n == 100);
+    check("fseek", fseek(f, 7 * 10, SEEK_SET) == 0 && fgets(line, sizeof(line), f) && strcmp(line, "line 10\n") == 0);
+    fseek(f, 0, SEEK_SET);
+    fwrite("LINE", 1, 4, f);   // overwrite in place
+    fseek(f, 0, SEEK_SET);
+    fgets(line, sizeof(line), f);
+    check("overwrite in place", strcmp(line, "LINE 0\n") == 0 && fsize(f) == 790);
+    check("seek before the start fails", fseek(f, -1, SEEK_SET) != 0 && errno == EINVAL);
+    fclose(f);
+
+    f = fopen("a.txt", "a");
+    fputs("last\n", f);
+    fclose(f);
+    f = fopen("a.txt", "r");
+    check("append", f && fsize(f) == 795);
+    fclose(f);
+
+    // A big file: 300KB
+    f = fopen("big.bin", "w");
+    char *buf = (char *) malloc(300 * 1024);
+    for(int i = 0; i < 300 * 1024; i++)
+        buf[i] = (char) (i * 7);
+    check("write 300KB", f && fwrite(buf, 1, 300 * 1024, f) == 300 * 1024);
+    fclose(f);
+    memset(buf, 0, 300 * 1024);
+    f = fopen("big.bin", "r");
+    int same = f && fread(buf, 1, 300 * 1024, f) == 300 * 1024;
+    for(int i = 0; same && i < 300 * 1024; i++)
+        if(buf[i] != (char) (i * 7))
+            same = 0;
+    check("read 300KB back", same);
+    fclose(f);
+    free(buf);
+
+    printf("files in %s:\n", cwd);
+    list(".");
+    check("remove", remove("big.bin") == 0);
+    check("remove a non empty directory fails", chdir("..") == 0 && remove(dir) != 0);
+    remove("systest.dir/a.txt");
+    check("remove directory", remove(dir) == 0);
+    check("open a missing file fails", fopen("no/such/file", "r") == NULL);
+}
+
+static void test_spawn(char *self) {
+    // 100 programs one after the other: the memory must be the same afterwards
+    sysinfo_t before, after;
+    sysinfo(&before);
+    int ok = 1;
+    for(int i = 0; i < 100 && ok; i++) {
+        int pid = spawn(self, "code 7", SPAWN_BACKGROUND);
+        int status = 0;
+        if(pid <= 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7)
+            ok = 0;
+    }
+    sysinfo(&after);
+    check("spawn + waitpid 100 times, exit code 7", ok);
+    printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
+           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
+    check("no memory lost", before.mem_free_kb == after.mem_free_kb &&
+          before.kernel_heap_used_kb == after.kernel_heap_used_kb);
+
+    int pid = spawn(self, "spin", SPAWN_BACKGROUND);
+    int status = 0;
+    msleep(50);
+    check("kill a child (SIGTERM)", pid > 0 && kill(pid, SIGTERM) == 0 && waitpid(pid, &status, 0) == pid &&
+          WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    check("waitpid without children", waitpid(-1, &status, WNOHANG) == -1);
+    check("spawn a missing program fails", spawn("no/such/program", "", 0) == -1);
+    check("stat", path_type(self) == STAT_FILE && path_type("/") == STAT_DIR && path_type("no/such") == STAT_NONE);
+}
+
+/*
+ * fork: the child gets a copy of the memory (copy-on-write in the kernel), the
+ * open files and the signal handlers
+ */
+static void exit_on_signal(int sig);
+static int fork_global = 1;
+static char fork_buf[3 * 4096];
+
+// The exit code of the child, -1000 - sig if a signal ended it, -1 on error
+static int fork_wait(int pid) {
+    int status = -1;
+    if(pid <= 0 || waitpid(pid, &status, 0) != pid)
+        return -1;
+    return WIFSIGNALED(status) ? -1000 - WTERMSIG(status) : WEXITSTATUS(status);
+}
+
+
+static int proc_dir_exists(int pid) {
+    char path[32];
+    snprintf(path, sizeof(path), "/proc/%d", pid);
+    return dir_count(path) > 0;
+}
+
+/*
+ * Ground work for several CPUs: process ids, the id table, wait queues
+ */
+static void test_smp_prep() {
+    // Ids: each fork a new one, growing (an atomic counter, never reused)
+    int pids[20], ok = 1;
+    for(int i = 0; i < 20; i++) {
+        pids[i] = fork();
+        if(pids[i] == 0)
+            exit(i);
+        ok = ok && pids[i] > 0 && (i == 0 || pids[i] > pids[i - 1]);
+    }
+    for(int i = 0; i < 20; i++)
+        ok = ok && fork_wait(pids[i]) == i;
+    check("pid: 20 forks get different, growing ids", ok);
+
+    // waitpid(pid) sleeps on its own queue: another child that ends first doesn't
+    // end the wait; that one is then reaped at once
+    int a = fork();
+    if(a == 0) {
+        msleep(300);
+        exit(1);
+    }
+    int b = fork();
+    if(b == 0) {
+        msleep(50);
+        exit(2);
+    }
+    unsigned long t0 = ticks();
+    int sa = fork_wait(a);
+    unsigned long dt = ticks() - t0;
+    check("waitpid: another child ending doesn't end the wait", sa == 1 && dt >= 280 && dt < 600);
+    t0 = ticks();
+    int sb = fork_wait(b);
+    check("waitpid: a child that ended already, at once", sb == 2 && ticks() - t0 < 50);
+    // waitpid(-1) wakes as soon as the child ends (no polling)
+    a = fork();
+    if(a == 0) {
+        msleep(100);
+        exit(3);
+    }
+    t0 = ticks();
+    int st = -1;
+    int w = waitpid(-1, &st, 0);
+    dt = ticks() - t0;
+    check("waitpid(-1): woken when the child ends", w == a && WIFEXITED(st) && WEXITSTATUS(st) == 3 && dt >= 90 && dt < 180);
+
+    // A zombie's files are closed although its parent doesn't wait yet: the
+    // reader of its pipe sees the end (init is woken and closes them)
+    int fds[2];
+    pipe(fds);
+    a = fork();
+    if(a == 0) {
+        close(fds[0]);
+        exit(0);        // the write end is still open in the zombie
+    }
+    close(fds[1]);
+    t0 = ticks();
+    char c;
+    int pr = poll1(fds[0], POLLIN, 2000);
+    int rr = read(fds[0], &c, 1);
+    check("zombie: its pipe is closed before waitpid", pr > 0 && rr == 0 && ticks() - t0 < 1000);
+    close(fds[0]);
+    fork_wait(a);
+
+    // An orphan that ends later is reaped by init (reparented, then woken)
+    pipe(fds);
+    a = fork();
+    if(a == 0) {
+        int g = fork();
+        if(g == 0) {
+            msleep(200);
+            exit(0);
+        }
+        write(fds[1], &g, sizeof(g));
+        exit(0);
+    }
+    int g = 0;
+    read(fds[0], &g, sizeof(g));
+    close(fds[0]);
+    close(fds[1]);
+    fork_wait(a);
+    int alive = g > 0 && proc_dir_exists(g);
+    t0 = ticks();
+    while(g > 0 && proc_dir_exists(g) && ticks() - t0 < 2000)
+        msleep(20);
+    check("orphan: reaped by init when it ends", alive && !proc_dir_exists(g));
+
+    // kill by id while the process ends and is removed: never a crash, ESRCH after
+    a = fork();
+    if(a == 0)
+        exit(0);
+    for(int i = 0; i < 200; i++)
+        (void)kill(a, 0);
+    fork_wait(a);
+    check("kill: a removed process is ESRCH", kill(a, 0) == -1 && errno == ESRCH && kill(a, SIGTERM) == -1);
+}
+
+
+static void test_fork() {
+    // Global, heap and stack: the child's writes stay in the child
+    int local = 5;
+    char *heap = (char *) malloc(1024 * 1024);
+    if(heap)
+        memset(heap, 'p', 1024 * 1024);
+    fork_global = 1;
+    int me = getpid();
+    int pid = fork();
+    if(pid == 0) {
+        int ok = getpid() != me && fork_global == 1 && local == 5 && heap && heap[12345] == 'p';
+        fork_global = 2;
+        local = 6;
+        if(heap)
+            memset(heap, 'c', 1024 * 1024);
+        ok = ok && fork_global == 2 && local == 6 && heap[1024 * 1024 - 1] == 'c';
+        exit(ok ? 42 : 1);
+    }
+    check("fork: child gets 0, parent the pid", pid > 0 && pid != me);
+    check("fork: child sees a copy, exit code", fork_wait(pid) == 42);
+    int same = heap != NULL;
+    for(int i = 0; heap && i < 1024 * 1024; i += 4096)
+        same = same && heap[i] == 'p';
+    check("fork: parent memory unchanged", fork_global == 1 && local == 5 && same);
+    // The parent writes after the child is gone: its pages are its own again
+    fork_global = 3;
+    if(heap)
+        heap[0] = 'q';
+    check("fork: parent writes after", fork_global == 3 && heap && heap[0] == 'q');
+    free(heap);
+    
+    // The parent writes while the child still runs
+    int fds[2];
+    pipe(fds);
+    pid = fork();
+    if(pid == 0) {
+        close(fds[1]);
+        char c;
+        read(fds[0], &c, 1);                    // until the parent changed it
+        exit(fork_global == 3 ? 0 : 1);
+    }
+    close(fds[0]);
+    fork_global = 4;
+    write(fds[1], "x", 1);
+    close(fds[1]);
+    check("fork: parent writes, child keeps its copy", fork_wait(pid) == 0 && fork_global == 4);
+    
+    // Shared files: the child writes into the parent's pipe; the kernel writes
+    // into copy-on-write pages for read()
+    pipe(fds);
+    memset(fork_buf, 'p', sizeof(fork_buf));
+    pid = fork();
+    if(pid == 0) {
+        close(fds[0]);
+        int z = open("/dev/zero", O_RDONLY);
+        int ok = z >= 0 && read(z, fork_buf, sizeof(fork_buf)) == (long) sizeof(fork_buf) &&
+                 fork_buf[0] == 0 && fork_buf[sizeof(fork_buf) - 1] == 0;
+        close(z);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%d %d", getpid(), ok);
+        write(fds[1], msg, strlen(msg));
+        exit(0);
+    }
+    close(fds[1]);
+    char buf[64];
+    int n = 0, r;
+    while((r = read(fds[0], buf + n, sizeof(buf) - 1 - n)) > 0)
+        n += r;
+    buf[n] = 0;
+    close(fds[0]);
+    char want[32];
+    snprintf(want, sizeof(want), "%d 1", pid);
+    check("fork: child writes to the parent's pipe", fork_wait(pid) == 0 && strcmp(buf, want) == 0);
+    check("fork: read() into a shared page copies it", fork_buf[0] == 'p' && fork_buf[sizeof(fork_buf) - 1] == 'p');
+    
+    // The child's stack grows; a child forks too; FPU registers are copied
+    pid = fork();
+    if(pid == 0) {
+        // Deeper than the parent went (its stack pages are shared, these are new)
+        int expect = 0;
+        for(int k = 1; k <= 300; k++)
+            expect += (char) k;
+        if(deep(300) != expect)
+            exit(1);
+        int g = fork();
+        if(g == 0)
+            exit(9);
+        exit(fork_wait(g) == 9 ? 0 : 2);
+    }
+    check("fork: stack growth and fork in the child", fork_wait(pid) == 0);
+    volatile double x = 1.25;
+    pid = fork();
+    if(pid == 0)
+        exit(x * 4 == 5.0 ? 0 : 1);
+    check("fork: FPU state", fork_wait(pid) == 0);
+    
+    // Signal handlers are kept: the child catches SIGTERM like the parent
+    signal(SIGTERM, exit_on_signal);
+    pid = fork();
+    if(pid == 0) {
+        while(1)
+            msleep(1000);
+    }
+    msleep(50);
+    check("fork: signal handlers kept", pid > 0 && kill(pid, SIGTERM) == 0 && fork_wait(pid) == 40 + SIGTERM);
+    signal(SIGTERM, SIG_DFL);
+    
+    // Copy-on-write: a child of a program with 4MB of heap costs much less than 4MB
+    sysinfo_t before, after;
+    char *big = (char *) malloc(4 * 1024 * 1024);
+    if(big)
+        memset(big, 'b', 4 * 1024 * 1024);
+    pipe(fds);
+    sysinfo(&before);
+    pid = fork();
+    if(pid == 0) {
+        close(fds[1]);
+        char c;
+        read(fds[0], &c, 1);
+        exit(big && big[3 * 1024 * 1024] == 'b' ? 0 : 1);
+    }
+    close(fds[0]);
+    sysinfo(&after);
+    write(fds[1], "x", 1);
+    close(fds[1]);
+    printf("fork with 4MB of heap: %lu KB used\n", (unsigned long) (before.mem_free_kb - after.mem_free_kb));
+    check("fork: pages shared, not copied", big && pid > 0 && before.mem_free_kb - after.mem_free_kb < 1024);
+    check("fork: child reads the shared heap", fork_wait(pid) == 0);
+    free(big);
+    
+    // Nothing lost: memory, kernel heap
+    sysinfo(&before);
+    int ok = 1;
+    for(int i = 0; i < 50 && ok; i++) {
+        pid = fork();
+        if(pid == 0) {
+            fork_buf[i] = 1;
+            exit(i);
+        }
+        ok = fork_wait(pid) == i;
+    }
+    sysinfo(&after);
+    check("fork + waitpid 50 times", ok);
+    printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
+           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
+    check("fork: no memory lost", before.mem_free_kb == after.mem_free_kb &&
+          before.kernel_heap_used_kb == after.kernel_heap_used_kb);
+}
+
+/*
+ * The VFS: one vnode per file, open files can't be deleted, /proc
+ */
+/*
+ * execve: a forked child runs another program (here: systest itself in one of
+ * the exec* modes of main) with the same pid, files and directory
+ */
+static int exec_child(char *path, char **argv, char **envp) {
+    int pid = fork();
+    if(pid == 0) {
+        execve(path, argv, envp);
+        exit(100 + errno);      // execve failed
+    }
+    return fork_wait(pid);
+}
+
+static void test_exec(char *self) {
+    char num[16];
+    char *base = self;
+    for(char *c = self; *c; c++)
+        if(*c == '/')
+            base = c + 1;
+
+    // fork + execve + waitpid: the exit code of the new program
+    char *a1[] = {self, "code", "33", NULL};
+    check("fork + exec + waitpid, exit code 33", exec_child(self, a1, environ) == 33);
+
+    // The pid stays the same: the child tells the new program its pid
+    int fds[2];
+    pipe(fds);
+    int pid = fork();
+    if(pid == 0) {
+        close(fds[0]);
+        snprintf(num, sizeof(num), "%d", getpid());
+        char *a[] = {self, "execpid", num, NULL};
+        execv(self, a);
+        exit(100 + errno);
+    }
+    close(fds[1]);
+    close(fds[0]);
+    check("exec keeps the pid", fork_wait(pid) == 0);
+
+    // argv (with spaces) and envp exactly as given, nothing else in the environment
+    char *a2[] = {"first", "execargs", "with space", "", "last", NULL};
+    char *e2[] = {"MYOS_A=1", "MYOS_B=two words", NULL};
+    check("exec: argv and envp", exec_child(self, a2, e2) == 0);
+    char *a3[] = {self, "execargc", "0", NULL};
+    check("exec: envp NULL is an empty environment", exec_child(self, a3, NULL) == 0);
+
+    // Many arguments; too many fail with E2BIG and the program goes on
+    char *many[70];
+    many[0] = self;
+    many[1] = "execargc";
+    many[2] = "64";
+    for(int i = 3; i < 64; i++)
+        many[i] = "x";
+    many[64] = NULL;
+    check("exec: 64 arguments", exec_child(self, many, environ) == 0);
+    for(int i = 64; i < 66; i++)
+        many[i] = "x";
+    many[66] = NULL;
+    check("exec: 66 arguments fail with E2BIG", execve(self, many, environ) == -1 && errno == E2BIG);
+
+    // Errors: the caller keeps running
+    char *a4[] = {"x", NULL};
+    check("exec a missing file: ENOENT", execve("no/such/program", a4, NULL) == -1 && errno == ENOENT);
+    check("exec a directory: EACCES", execve("/", a4, NULL) == -1 && errno == EACCES);
+    int fd = open("/tmp/notelf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, "#!/bin/sh\necho hi\n", 18);
+    close(fd);
+    check("exec a text file: ENOEXEC", execve("/tmp/notelf", a4, NULL) == -1 && errno == ENOEXEC);
+    remove("/tmp/notelf");
+    check("exec with a bad argv: EFAULT", execve(self, (char **) 0x10, NULL) == -1 && errno == EFAULT);
+    char *a5[] = {(char *) 0x10, NULL};
+    check("exec with a bad string: EFAULT", execve(self, a5, NULL) == -1 && errno == EFAULT);
+    check("exec with a bad path: EFAULT", execve((char *) 0x10, a4, NULL) == -1 && errno == EFAULT);
+
+    // Open files stay: the new program writes to the parent's pipe as stdout
+    pipe(fds);
+    pid = fork();
+    if(pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], 1);
+        close(fds[1]);
+        char *a[] = {self, "say", "from exec", NULL};
+        execv(self, a);
+        exit(100 + errno);
+    }
+    close(fds[1]);
+    char buf[64];
+    int n = 0, r;
+    while(n < (int) sizeof(buf) - 1 && (r = read(fds[0], buf + n, sizeof(buf) - 1 - n)) > 0)
+        n += r;
+    buf[n] = 0;
+    close(fds[0]);
+    check("exec keeps open files (stdout to a pipe)", fork_wait(pid) == 0 && strcmp(buf, "from exec\n") == 0);
+
+    // The current directory stays
+    pid = fork();
+    if(pid == 0) {
+        chdir("/tmp");
+        char *a[] = {self, "execcwd", NULL};
+        execv(self, a);
+        exit(100 + errno);
+    }
+    check("exec keeps the current directory", fork_wait(pid) == 0);
+
+    // Caught signals go back to the default action, ignored ones stay ignored.
+    // The new program tells (through the pipe) when it runs
+    signal(SIGTERM, exit_on_signal);
+    signal(SIGINT, SIG_IGN);
+    pipe(fds);
+    pid = fork();
+    if(pid == 0) {
+        close(fds[0]);
+        snprintf(num, sizeof(num), "%d", fds[1]);
+        char *a[] = {self, "execready", num, NULL};
+        execv(self, a);
+        exit(100 + errno);
+    }
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    close(fds[1]);
+    char c = 0;
+    int ready = read(fds[0], &c, 1) == 1 && c == 'r';
+    close(fds[0]);
+    int status = -1;
+    int alive = ready && kill(pid, SIGINT) == 0 && (msleep(50), waitpid(pid, &status, WNOHANG) == 0);
+    check("exec: an ignored signal stays ignored", alive);
+    check("exec: a caught signal gets the default action",
+          kill(pid, SIGTERM) == 0 && waitpid(pid, &status, 0) == pid &&
+          WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+
+    // execl and execvp (PATH: a missing directory, then the one of systest)
+    pid = fork();
+    if(pid == 0) {
+        execl(self, self, "code", "12", NULL);
+        exit(100 + errno);
+    }
+    check("execl", fork_wait(pid) == 12);
+    pid = fork();
+    if(pid == 0) {
+        char dir[256];
+        int len = (int) (base - self);
+        memcpy(dir, "/no/such:", 9);
+        memcpy(dir + 9, self, len > 1 ? len - 1 : len);
+        dir[9 + (len > 1 ? len - 1 : len)] = 0;
+        setenv("PATH", dir, 1);
+        char *a[] = {base, "code", "13", NULL};
+        execvp(base, a);
+        exit(100 + errno);
+    }
+    check("execvp searches PATH", fork_wait(pid) == 13);
+
+    // exec from a child with a big heap: the old address space is freed
+    sysinfo_t before, after;
+    sysinfo(&before);
+    int ok = 1;
+    for(int i = 0; i < 30 && ok; i++) {
+        pid = fork();
+        if(pid == 0) {
+            char *big = (char *) malloc(1024 * 1024);
+            if(big)
+                memset(big, 'e', 1024 * 1024);
+            snprintf(num, sizeof(num), "%d", i);
+            char *a[] = {self, "code", num, NULL};
+            execv(self, a);
+            exit(100 + errno);
+        }
+        ok = fork_wait(pid) == i;
+    }
+    sysinfo(&after);
+    check("fork + exec + waitpid 30 times", ok);
+    printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
+           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
+    check("exec: no memory lost", before.mem_free_kb == after.mem_free_kb &&
+          before.kernel_heap_used_kb == after.kernel_heap_used_kb);
+}
+
+static void test_vfs() {
+    remove("vfs.tmp");
+    FILE *a = fopen("vfs.tmp", "w");
+    FILE *b = fopen("vfs.tmp", "r");
+    fputs("0123456789", a);
+    check("two opens share the size", a && b && fsize(b) == 10);
+    char buf[16];
+    memset(buf, 0, sizeof(buf));
+    check("and the data", b && fread(buf, 1, 10, b) == 10 && strcmp(buf, "0123456789") == 0);
+    check("an open file can't be removed", remove("vfs.tmp") != 0);
+    fclose(a);
+    fclose(b);
+    check("a closed one can", remove("vfs.tmp") == 0);
+
+    static char text[1024], path[64];
+    FILE *f = fopen("/proc/meminfo", "r");
+    int n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
+    text[n] = 0;
+    check("/proc/meminfo", n > 0 && strncmp(text, "MemInstalled:", 13) == 0 && fsize(f) == n);
+    if(f)
+        fclose(f);
+    snprintf(path, sizeof(path), "/proc/%d/status", getpid());
+    f = fopen(path, "r");
+    n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
+    text[n] = 0;
+    check("/proc/<pid>/status", n > 0 && strstr_simple(text, "Name:           systest"));
+    if(f)
+        fclose(f);
+    f = fopen("/proc/self/status", "r");
+    char line[64];
+    snprintf(path, sizeof(path), "Pid:            %d\n", getpid());
+    int found = 0;
+    while(f && fgets(line, sizeof(line), f))
+        if(strcmp(line, path) == 0)
+            found = 1;
+    check("/proc/self", found);
+    if(f)
+        fclose(f);
+    check("/proc is read only", fopen("/proc/version", "w") == NULL && fopen("/proc/new", "w") == NULL &&
+          mkdir("/proc/d", 0755) != 0 && remove("/proc/version") != 0);
+    check("missing process", fopen("/proc/99999/status", "r") == NULL && path_type("/proc/99999") == STAT_NONE);
+    int has_proc = dir_type_of("/", "proc") == DT_DIR;
+    check("/ lists /proc", has_proc && path_type("/proc") == STAT_DIR && path_type("/proc/self") == STAT_DIR);
+}
+
+/*
+ * The POSIX file API: open flags, stat, getdents64 / opendir, *at calls,
+ * unlink / rmdir / rename, lseek after the end. On the disk of the test (FAT)
+ * and on /tmp (tmpfs)
+ */
+static int read_all(char *path, char *buf, int size) {
+    int fd = open(path, O_RDONLY);
+    if(fd < 0)
+        return -1;
+    int n = (int) read(fd, buf, size);
+    close(fd);
+    return n;
+}
+
+static int px_write(char *path, char *text) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0)
+        return -1;
+    int n = (int) write(fd, text, strlen(text));
+    close(fd);
+    return n;
+}
+
+static void test_posix_fs_on(char *base) {
+    char d[64], a[80], b[80], sub[80], buf[64];
+    snprintf(d, sizeof(d), "%s/px.dir", base);
+    snprintf(a, sizeof(a), "%s/a.txt", d);
+    snprintf(b, sizeof(b), "%s/b.txt", d);
+    snprintf(sub, sizeof(sub), "%s/sub", d);
+    printf("POSIX files on %s\n", base);
+    // Leftovers of an earlier run
+    unlink(a);
+    unlink(b);
+    rmdir(sub);
+    rmdir(d);
+
+    check("posix: mkdir, EEXIST again", mkdir(d, 0755) == 0 && mkdir(d, 0755) == -1 && errno == EEXIST);
+    int fd = open(a, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    check("posix: O_CREAT | O_EXCL creates", fd >= 0 && write(fd, "hello", 5) == 5);
+    close(fd);
+    check("posix: O_EXCL on an existing file: EEXIST", open(a, O_RDWR | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+    check("posix: missing file: ENOENT", open(b, O_RDONLY) == -1 && errno == ENOENT);
+    check("posix: O_DIRECTORY on a file: ENOTDIR", open(a, O_RDONLY | O_DIRECTORY) == -1 && errno == ENOTDIR);
+    snprintf(buf, sizeof(buf), "%s/", a);
+    check("posix: a file with '/' after it: ENOTDIR", open(buf, O_RDONLY) == -1 && errno == ENOTDIR);
+    check("posix: a directory for writing: EISDIR", open(d, O_WRONLY) == -1 && errno == EISDIR);
+    check("posix: bad access mode: EINVAL", open(a, O_ACCMODE) == -1 && errno == EINVAL);
+
+    fd = open(a, O_WRONLY | O_APPEND);
+    check("posix: O_APPEND writes at the end", fd >= 0 && lseek(fd, 0, SEEK_SET) == 0 && write(fd, "!", 1) == 1 &&
+          (fcntl(fd, F_GETFL) & (O_APPEND | O_ACCMODE)) == (O_APPEND | O_WRONLY));
+    close(fd);
+    check("posix: read back", read_all(a, buf, sizeof(buf)) == 6 && strncmp(buf, "hello!", 6) == 0);
+    fd = open(a, O_RDWR | O_TRUNC | O_CLOEXEC | O_NONBLOCK);
+    check("posix: O_TRUNC, O_CLOEXEC, O_NONBLOCK", fd >= 0 && lseek(fd, 0, SEEK_END) == 0 &&
+          fcntl(fd, F_GETFD) == FD_CLOEXEC && (fcntl(fd, F_GETFL) & O_NONBLOCK));
+    // A write after the end: the gap reads as zeros
+    check("posix: lseek after the end", lseek(fd, 10, SEEK_SET) == 10 && write(fd, "x", 1) == 1 &&
+          lseek(fd, 0, SEEK_END) == 11);
+    struct stat st, st2;
+    memset(buf, 1, sizeof(buf));
+    int zeros = lseek(fd, 0, SEEK_SET) == 0 && read(fd, buf, 11) == 11 && buf[10] == 'x';
+    for(int i = 0; i < 10; i++)
+        zeros &= buf[i] == 0;
+    check("posix: the gap is zeros", zeros);
+    check("posix: lseek to a negative position: EINVAL", lseek(fd, -20, SEEK_CUR) == -1 && errno == EINVAL);
+    check("posix: fstat of a file", fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 11 &&
+          st.st_nlink == 1 && st.st_blocks == 1 && st.st_mtime > 1600000000L);
+    check("posix: stat = fstat", stat(a, &st2) == 0 && st2.st_ino == st.st_ino && st2.st_dev == st.st_dev &&
+          st2.st_size == 11 && lstat(a, &st2) == 0 && st2.st_ino == st.st_ino);
+    close(fd);
+    check("posix: stat of a directory", stat(d, &st) == 0 && S_ISDIR(st.st_mode) && st.st_size == 0);
+    check("posix: stat of a missing name: ENOENT", stat(b, &st) == -1 && errno == ENOENT &&
+          stat("", &st) == -1 && errno == ENOENT);
+    check("posix: access", access(a, F_OK | R_OK | W_OK) == 0 && access(b, F_OK) == -1 && errno == ENOENT);
+
+    // The *at calls relative to an open directory
+    int dfd = open(d, O_RDONLY | O_DIRECTORY);
+    check("posix: open a directory", dfd >= 0 && fstat(dfd, &st) == 0 && S_ISDIR(st.st_mode));
+    check("posix: read of a directory: EISDIR", read(dfd, buf, 1) == -1 && errno == EISDIR);
+    check("posix: fstatat", fstatat(dfd, "a.txt", &st2, 0) == 0 && st2.st_size == 11 &&
+          fstatat(dfd, "", &st2, AT_EMPTY_PATH) == 0 && S_ISDIR(st2.st_mode));
+    check("posix: mkdirat", mkdirat(dfd, "sub", 0755) == 0 && stat(sub, &st2) == 0 && S_ISDIR(st2.st_mode));
+    fd = openat(dfd, "b.txt", O_WRONLY | O_CREAT, 0600);
+    check("posix: openat creates", fd >= 0 && write(fd, "bb", 2) == 2 && stat(b, &st2) == 0 && st2.st_size == 2);
+    close(fd);
+    fd = open(a, O_RDONLY);
+    check("posix: dirfd of a file: ENOTDIR", openat(fd, "x", O_RDONLY) == -1 && errno == ENOTDIR);
+    close(fd);
+
+    // getdents64: ".", "..", then the names with their types
+    char dents[512];
+    long n = getdents64(dfd, dents, sizeof(dents));
+    int dot = 0, dotdot = 0, fa = 0, fsub = 0, count = 0;
+    for(long off = 0; n > 0 && off < n; ) {
+        struct linux_dirent64 *e = (struct linux_dirent64 *) (dents + off);
+        dot += strcmp(e->d_name, ".") == 0 && e->d_type == DT_DIR;
+        dotdot += strcmp(e->d_name, "..") == 0 && e->d_type == DT_DIR;
+        fa += strcmp(e->d_name, "a.txt") == 0 && e->d_type == DT_REG && e->d_ino == st.st_ino;
+        fsub += strcmp(e->d_name, "sub") == 0 && e->d_type == DT_DIR;
+        count++;
+        off += e->d_reclen;
+    }
+    check("posix: getdents64", count == 5 && dot == 1 && dotdot == 1 && fsub == 1 &&
+          getdents64(dfd, dents, sizeof(dents)) == 0);
+    stat(a, &st);
+    check("posix: getdents64 inode numbers", lseek(dfd, 0, SEEK_SET) == 0 && getdents64(dfd, dents, sizeof(dents)) == n);
+    fa = 0;
+    for(long off = 0; off < n; off += ((struct linux_dirent64 *) (dents + off))->d_reclen) {
+        struct linux_dirent64 *e = (struct linux_dirent64 *) (dents + off);
+        fa += strcmp(e->d_name, "a.txt") == 0 && e->d_type == DT_REG && e->d_ino == st.st_ino;
+    }
+    check("posix: d_ino = st_ino", fa == 1);
+    check("posix: getdents64 into a tiny buffer: EINVAL", lseek(dfd, 0, SEEK_SET) == 0 &&
+          getdents64(dfd, dents, 8) == -1 && errno == EINVAL);
+
+    // opendir / readdir / telldir / seekdir
+    DIR *dir = opendir(d);
+    struct dirent *e;
+    long pos = -1;
+    int names = 0;
+    while(dir && (e = readdir(dir)) != NULL) {
+        names++;
+        if(strcmp(e->d_name, "sub") == 0)
+            pos = telldir(dir);
+    }
+    check("posix: opendir / readdir", dir && names == 5 && pos > 0);
+    if(dir) {
+        rewinddir(dir);
+        e = readdir(dir);
+        check("posix: rewinddir", e && strcmp(e->d_name, ".") == 0);
+        closedir(dir);
+    }
+
+    // unlink, rmdir, rename
+    check("posix: unlink of a directory: EISDIR", unlinkat(dfd, "sub", 0) == -1 && errno == EISDIR);
+    check("posix: rmdir of a file: ENOTDIR", rmdir(a) == -1 && errno == ENOTDIR);
+    check("posix: rmdir of a non-empty directory: ENOTEMPTY", rmdir(d) == -1 && errno == ENOTEMPTY);
+    check("posix: rename over an existing file", rename(b, a) == 0 && stat(b, &st2) == -1 && errno == ENOENT &&
+          read_all(a, buf, sizeof(buf)) == 2 && strncmp(buf, "bb", 2) == 0);
+    check("posix: rename NOREPLACE: EEXIST", px_write(b, "b2") == 2 &&
+          renameat2(AT_FDCWD, b, AT_FDCWD, a, RENAME_NOREPLACE) == -1 && errno == EEXIST);
+    check("posix: rename a file over a directory: EISDIR", rename(b, sub) == -1 && errno == EISDIR);
+    check("posix: rename a directory into itself: EINVAL", renameat(dfd, "sub", dfd, "sub/x") == -1 && errno == EINVAL);
+    char moved[96];
+    snprintf(moved, sizeof(moved), "%s/b-long name.text", sub);
+    check("posix: rename into a subdirectory (long name)", rename(b, moved) == 0 &&
+          read_all(moved, buf, sizeof(buf)) == 2 && strncmp(buf, "b2", 2) == 0);
+    char sub2[80];
+    snprintf(sub2, sizeof(sub2), "%s/sub2", base);
+    rmdir(sub2);
+    check("posix: rename a directory with a file in it", rename(sub, sub2) == 0 &&
+          chdir(sub2) == 0 && read_all("b-long name.text", buf, sizeof(buf)) == 2 && chdir("..") == 0);
+    snprintf(moved, sizeof(moved), "%s/b-long name.text", sub2);
+    check("posix: rename across filesystems: EXDEV", rename(moved, "/proc/x") == -1 && errno == EXDEV);
+    check("posix: unlink, rmdir", unlink(moved) == 0 && rmdir(sub2) == 0 && unlinkat(dfd, "a.txt", 0) == 0 &&
+          unlinkat(AT_FDCWD, d, AT_REMOVEDIR) == -1 && errno == EBUSY);
+    close(dfd);
+    check("posix: rmdir when closed", rmdir(d) == 0 && stat(d, &st) == -1);
+}
+
+static void test_posix_files() {
+    char cwd[256];
+    if(getcwd(cwd, sizeof(cwd)))
+        test_posix_fs_on(cwd);
+    test_posix_fs_on("/tmp");
+
+    // A tmpfs file renamed while open keeps working
+    int fd = open("/tmp/px1", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    char buf[8];
+    check("posix: tmpfs rename of an open file", fd >= 0 && rename("/tmp/px1", "/tmp/px2") == 0 &&
+          write(fd, "ok", 2) == 2 && read_all("/tmp/px2", buf, sizeof(buf)) == 2);
+    close(fd);
+    unlink("/tmp/px2");
+    check("posix: truncate", px_write("/tmp/px3", "123456") == 6 && truncate("/tmp/px3", 2) == 0 &&
+          read_all("/tmp/px3", buf, sizeof(buf)) == 2 && unlink("/tmp/px3") == 0);
+
+    // Types of the special files
+    struct stat st;
+    int p[2];
+    check("posix: /dev/null is a character device", stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode));
+    check("posix: a pipe is a FIFO", pipe(p) == 0 && fstat(p[0], &st) == 0 && S_ISFIFO(st.st_mode));
+    close(p[0]);
+    close(p[1]);
+    int sv[2];
+    check("posix: a socket is S_IFSOCK", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && fstat(sv[0], &st) == 0 &&
+          S_ISSOCK(st.st_mode));
+    close(sv[0]);
+    close(sv[1]);
+    struct stat a, b;
+    check("posix: /proc files are read only", stat("/proc/meminfo", &st) == 0 && S_ISREG(st.st_mode) &&
+          !(st.st_mode & 0222) && access("/proc/meminfo", W_OK) == -1);
+    check("posix: st_dev differs between mounts", stat("/tmp", &a) == 0 && stat("/proc", &b) == 0 && a.st_dev != b.st_dev);
+
+    // / and /mnt can be opened and listed; fchdir
+    DIR *d = opendir("/");
+    struct dirent *e;
+    int proc = 0;
+    while(d && (e = readdir(d)) != NULL)
+        proc += strcmp(e->d_name, "proc") == 0 && e->d_type == DT_DIR;
+    if(d)
+        closedir(d);
+    check("posix: opendir(\"/\") lists proc", proc == 1);
+    d = opendir("/mnt");
+    check("posix: opendir(\"/mnt\")", d != NULL);
+    if(d)
+        closedir(d);
+    fd = open("/proc", O_RDONLY | O_DIRECTORY);
+    char now[256];
+    check("posix: fchdir", fd >= 0 && fchdir(fd) == 0 && getcwd(now, sizeof(now)) && strcmp(now, "/proc") == 0 &&
+          chdir(cwd) == 0);
+    close(fd);
+    check("posix: fsync", (fd = open("/dev/null", O_WRONLY)) >= 0 && fsync(fd) == 0 && fdatasync(fd) == 0);
+    close(fd);
+    check("posix: fsize = st_size", px_write("/tmp/px4", "12345") == 5);
+    FILE *f = fopen("/tmp/px4", "r+e");
+    check("posix: fopen \"r+e\" (O_CLOEXEC)", f && fsize(f) == 5 && fcntl(f->fd, F_GETFD) == FD_CLOEXEC);
+    if(f)
+        fclose(f);
+    check("posix: fopen \"wx\" on an existing file fails", fopen("/tmp/px4", "wx") == NULL && errno == EEXIST);
+    check("posix: remove a file and a directory", remove("/tmp/px4") == 0 && mkdir("/tmp/px5", 0700) == 0 &&
+          remove("/tmp/px5") == 0);
+}
+
+/*
+ * errno, pipes, dup2, /dev, /tmp
+ */
+static void test_io(char *self) {
+    check("errno ENOENT", fopen("/no/such", "r") == NULL && errno == ENOENT);
+    check("errno EROFS", remove("/proc/version") != 0 && errno == EROFS);
+    check("errno EBADF", close(99) != 0 && errno == EBADF);
+    check("errno ENOTDIR", chdir("/proc/version") != 0 && errno == ENOTDIR);
+
+    int fds[2];
+    char buf[64];
+    check("pipe", pipe(fds) == 0);
+    check("pipe write/read", write(fds[1], "hello", 5) == 5 && read(fds[0], buf, sizeof(buf)) == 5 &&
+          strncmp(buf, "hello", 5) == 0);
+    check("pipe can't seek", lseek(fds[0], 0, SEEK_SET) == -1 && errno == ESPIPE);
+    close(fds[1]);
+    check("pipe end of data", read(fds[0], buf, sizeof(buf)) == 0);
+    close(fds[0]);
+
+    // A child with its stdout on a pipe
+    pipe(fds);
+    int saved = dup(1);
+    dup2(fds[1], 1);
+    int pid = spawn(self, "say from-child", SPAWN_BACKGROUND);
+    dup2(saved, 1);
+    close(saved);
+    close(fds[1]);
+    int n = 0, r;
+    while((r = read(fds[0], buf + n, sizeof(buf) - 1 - n)) > 0)
+        n += r;
+    buf[n] = 0;
+    close(fds[0]);
+    int status = -1;
+    check("dup2 + spawn: child output through a pipe", pid > 0 && waitpid(pid, &status, 0) == pid &&
+          strcmp(buf, "from-child\n") == 0);
+
+    // A writer whose reader went away is stopped (EPIPE)
+    pipe(fds);
+    saved = dup(1);
+    dup2(fds[1], 1);
+    pid = spawn(self, "flood", SPAWN_BACKGROUND);
+    dup2(saved, 1);
+    close(saved);
+    close(fds[1]);
+    close(fds[0]);
+    status = 0;
+    check("writer to a closed pipe stopped", pid > 0 && waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE);
+
+    int fd = open("/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    check("/dev/null", fd >= 0 && write(fd, "abc", 3) == 3);
+    close(fd);
+    fd = open("/dev/zero", O_RDONLY);
+    memset(buf, 1, 16);
+    check("/dev/zero", fd >= 0 && read(fd, buf, 16) == 16 && buf[0] == 0 && buf[15] == 0);
+    close(fd);
+
+    // tmpfs: 1MB file, the memory comes back when it is deleted
+    sysinfo_t before, after;
+    sysinfo(&before);
+    FILE *f = fopen("/tmp/systest.bin", "w");
+    char *big = (char *) malloc(1024 * 1024);
+    for(int i = 0; i < 1024 * 1024; i++)
+        big[i] = (char) (i * 13);
+    check("tmpfs write 1MB", f && fwrite(big, 1, 1024 * 1024, f) == 1024 * 1024);
+    fclose(f);
+    memset(big, 0, 1024 * 1024);
+    f = fopen("/tmp/systest.bin", "r");
+    int same = f && fread(big, 1, 1024 * 1024, f) == 1024 * 1024 && fsize(f) == 1024 * 1024;
+    for(int i = 0; same && i < 1024 * 1024; i++)
+        if(big[i] != (char) (i * 13))
+            same = 0;
+    fclose(f);
+    free(big);
+    check("tmpfs read back", same);
+    check("tmpfs mkdir, remove", mkdir("/tmp/systest.d", 0755) == 0 && remove("/tmp/systest.d") == 0 &&
+          remove("/tmp/systest.bin") == 0);
+    sysinfo(&after);
+    check("tmpfs memory released", after.mem_free_kb == before.mem_free_kb);
+}
+
+/*
+ * PCI and ACPI files
+ */
+static void test_hw() {
+    static char text[4096];
+    FILE *f = fopen("/proc/pci/devices", "r");
+    int n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
+    text[n] = 0;
+    if(f)
+        fclose(f);
+    check("/proc/pci/devices", n > 0 && strncmp(text, "0000:00:00.0 ", 13) == 0);
+    unsigned char cfg[256];
+    int fd = open("/dev/pci/00:00.0", O_RDONLY);
+    long got = (fd >= 0) ? read(fd, cfg, sizeof(cfg)) : -1;
+    if(fd >= 0)
+        close(fd);
+    // The vendor id of the first line is the first two bytes of the configuration space
+    char want[5];
+    snprintf(want, sizeof(want), "%02x%02x", cfg[1], cfg[0]);
+    check("/dev/pci configuration space", got == 256 && strncmp(text + 13, want, 4) == 0);
+    check("/dev/pci is read only", open("/dev/pci/00:00.0", O_WRONLY | O_CREAT | O_TRUNC, 0644) < 0 && errno == EACCES);
+    if(path_type("/proc/acpi/info") == STAT_FILE) {
+        unsigned char sig[8];
+        fd = open("/dev/acpi/RSDP", O_RDONLY);
+        got = (fd >= 0) ? read(fd, sig, 8) : -1;
+        if(fd >= 0)
+            close(fd);
+        check("/dev/acpi/RSDP", got == 8 && memcmp(sig, "RSD PTR ", 8) == 0);
+        fd = open("/dev/acpi/FACP", O_RDONLY);
+        got = (fd >= 0) ? read(fd, sig, 4) : -1;
+        if(fd >= 0)
+            close(fd);
+        check("/dev/acpi/FACP", got == 4 && memcmp(sig, "FACP", 4) == 0);
+    }
+    // Disks with interrupts (MSI/MSI-X): the interrupts must arrive
+    static char disks[4096];
+    f = fopen("/proc/disks", "r");
+    n = f ? (int) fread(disks, 1, sizeof(disks) - 1, f) : 0;
+    disks[n > 0 ? n : 0] = 0;
+    if(f)
+        fclose(f);
+    if(strstr_simple(disks, "interrupts: MSI"))
+        check("disk interrupts (MSI) arrive", !strstr_simple(disks, " 0 received"));
+}
+
+// One tree: the root, the mount points, mount/umount, the kernel log, the old calls
+static void test_tree() {
+    check("/ is a directory", path_type("/") == STAT_DIR);
+    check("/mnt is a directory", path_type("/mnt") == STAT_DIR);
+    static char text[4096];
+    FILE *f = fopen("/proc/mounts", "r");
+    int n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
+    text[n] = 0;
+    if(f)
+        fclose(f);
+    check("/proc/mounts lists /", strstr_simple(text, " / ") && strstr_simple(text, " /proc "));
+    // / lists the mount points with its own entries
+    int proc = 0, dev = 0;
+    DIR *rd = opendir("/");
+    struct dirent *e;
+    while(rd && (e = readdir(rd)) != NULL) {
+        proc += strcmp(e->d_name, "proc") == 0;
+        dev += strcmp(e->d_name, "dev") == 0;
+    }
+    if(rd)
+        closedir(rd);
+    check("/ lists proc and dev once", proc == 1 && dev == 1);
+
+    // A tmpfs on a new mount point
+    check("mount tmpfs /mnt/systest", mount("tmpfs", "/mnt/systest", "tmpfs") == 0);
+    check("mount twice refused", mount("tmpfs", "/mnt/systest", "tmpfs") == -1 && errno == EBUSY);
+    FILE *w = fopen("/mnt/systest/x.txt", "w");
+    if(w) {
+        fputs("tmp", w);
+        fclose(w);
+    }
+    check("file on the new mount", path_type("/mnt/systest/x.txt") == STAT_FILE);
+    int fd = open("/mnt/systest/x.txt", O_RDONLY);
+    check("umount with an open file refused", umount("/mnt/systest") == -1 && errno == EBUSY);
+    if(fd >= 0)
+        close(fd);
+    check("umount", umount("/mnt/systest") == 0);
+    check("gone after umount", path_type("/mnt/systest/x.txt") <= STAT_NONE && path_type("/mnt/systest") <= STAT_NONE);
+    check("umount / refused", umount("/") == -1);
+    check("mount of a missing disk refused", mount("nodisk", "/mnt/x", "fat") == -1 && errno == ENODEV);
+
+    // Kernel log
+    f = fopen("/proc/kmsg", "r");
+    n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
+    text[n] = 0;
+    if(f)
+        fclose(f);
+    check("/proc/kmsg", n > 0 && text[0] == '<' && strstr_simple(text, "MyOS"));
+
+    // Removed system calls: sysinfo, proclist, memmap come from /proc now
+    check("unknown system call gives ENOSYS", syscall(999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
+          syscall(1100, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
+    sysinfo_t si;
+    check("sysinfo from /proc", sysinfo(&si) == 0 && si.mem_total_kb > 0 && si.nproc > 0);
+    procinfo_t pl[32];
+    int np = proclist(pl, 32), me = 0;
+    for(int i = 0; i < np; i++)
+        me += pl[i].pid == getpid();
+    check("proclist from /proc", np > 1 && me == 1);
+    memregion_t mr[32];
+    check("memmap from /proc", memmap(mr, 32) > 0 && mr[0].length > 0);
+}
+
+/*
+ * Floating point: the kernel keeps the SSE/x87 registers of every program.
+ * fpu_spin adds the same number many times in registers; another program
+ * doing the same with another number at the same time must not change the result
+ */
+static int fpu_spin(double step, long n) {
+    double a = 0, b = 0;
+    for(long i = 0; i < n; i++) {
+        a += step;
+        b -= step * 2;
+        asm volatile("" : "+x" (a), "+x" (b));
+    }
+    return a == step * n && b == -step * 2 * n;
+}
+
+static int near(double a, double b) {
+    return fabs(a - b) < 1e-9;
+}
+
+// A system call writes into a big stack buffer whose pages were never touched
+static int __attribute__((noinline)) read_to_stack() {
+    char buf[600 * 1024];
+    int fd = open("/proc/version", O_RDONLY);
+    int n = (fd >= 0) ? read(fd, buf + 500 * 1024, 64) : -1;
+    if(fd >= 0)
+        close(fd);
+    return n > 0 && strncmp(buf + 500 * 1024, "MyOS", 4) == 0;
+}
+
+static void test_stack(char *self) {
+    int want = 0;
+    for(int i = 1; i <= 4000; i++)
+        want += (char) i;
+    check("4MB of stack (grows on demand)", deep(4000) == want);
+    check("system call into new stack pages", read_to_stack());
+    int status = 0;
+    int pid = spawn(self, "overflow", SPAWN_BACKGROUND);
+    check("stack overflow stops the program", pid > 0 && waitpid(pid, &status, 0) == pid && status != 0);
+}
+
+static void test_float(char *self) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.3f %e %g %5.1f", 3.14159, 12345.678, 0.0001, -2.25);
+    snprintf(buf, sizeof(buf), "[%.*s|%*d|%-*d]", 3, "abcdef", 4, 7, 3, 5);
+    check("printf %.*s %*d", strcmp(buf, "[abc|   7|5  ]") == 0);
+    snprintf(buf, sizeof(buf), "%.3f %e %g %5.1f", 3.14159, 12345.678, 0.0001, -2.25);
+    check("printf %f %e %g", strcmp(buf, "3.142 1.234568e+04 0.0001  -2.2") == 0 ||
+          strcmp(buf, "3.142 1.234568e+04 0.0001  -2.3") == 0);
+    check("sqrt, sin, cos", near(sqrt(2), M_SQRT2) && near(sin(M_PI / 2), 1) && near(cos(0), 1));
+    check("exp, log, pow", near(exp(1), M_E) && near(log(M_E), 1) && near(pow(2, 10), 1024) &&
+          near(pow(-2, 3), -8) && near(log10(1000), 3));
+    check("floor, ceil, fmod, atan2", floor(-1.5) == -2 && ceil(1.2) == 2 && near(fmod(7.5, 2), 1.5) &&
+          near(atan2(1, 1), M_PI / 4));
+    check("strtod, atof", near(strtod("-2.5e-3", NULL), -0.0025) && near(atof("42.125"), 42.125));
+
+    // Two programs and this one count at the same time
+    int p1 = spawn(self, "fpu 0.5", SPAWN_BACKGROUND);
+    int p2 = spawn(self, "fpu 0.125", SPAWN_BACKGROUND);
+    int ok = fpu_spin(0.25, 3000000);
+    int s1 = -1, s2 = -1;
+    waitpid(p1, &s1, 0);
+    waitpid(p2, &s2, 0);
+    check("float registers kept between programs", ok && s1 == 0 && s2 == 0);
+}
+
+/*
+ * Signals: handlers, ignored and blocked signals, alarms, program errors
+ */
+static volatile int got_sig = 0, got_count = 0;
+static void on_signal(int sig) {
+    got_sig = sig;
+    got_count++;
+    // The handler uses the FPU/SSE registers too: the program's must come back
+    volatile double x = sqrt((double) sig) * 3.5;
+    (void) x;
+    asm volatile("xorpd %%xmm6, %%xmm6" : : : "xmm6");
+}
+
+static void exit_on_signal(int sig) {
+    exit(40 + sig);
+}
+
+// xmm6 holds a value while the signal comes (kill as a direct system call):
+// the handler clears xmm6, rt_sigreturn must put it back
+static int xmm_across_signal() {
+    double v = 6.25, out;
+    long ret;
+    register long a1 asm("rdi") = getpid();
+    register long a2 asm("rsi") = SIGUSR1;
+    asm volatile("movsd %[v], %%xmm6\n\t"
+                 "syscall\n\t"
+                 "movsd %%xmm6, %[out]"
+                 : [out] "=x" (out), "=a" (ret), "+r" (a1), "+r" (a2)
+                 : [v] "x" (v), "a" ((long) SYS_KILL)
+                 : "xmm6", "rcx", "r11", "rdx", "r10", "r8", "memory");
+    return ret == 0 && out == 6.25;
+}
+
+static void test_signals(char *self) {
+    got_count = 0;
+    check("signal handler", signal(SIGUSR1, on_signal) == SIG_DFL && raise(SIGUSR1) == 0 &&
+          got_sig == SIGUSR1 && got_count == 1);
+    got_count = 0;
+    check("SSE registers kept across a handler", xmm_across_signal() && got_count == 1);
+    check("ignored signal", signal(SIGUSR2, SIG_IGN) == SIG_DFL && raise(SIGUSR2) == 0);
+    sigset_t set = sigmask(SIGUSR1), old;
+    got_count = 0;
+    sigprocmask(SIG_BLOCK, &set, &old);
+    raise(SIGUSR1);
+    int blocked_ok = (got_count == 0);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    check("blocked signal waits until unblocked", blocked_ok && got_count == 1);
+    check("SIGKILL can't be caught", signal(SIGKILL, on_signal) == SIG_ERR && errno == EINVAL);
+
+    // alarm interrupts a sleep (EINTR) and runs the handler
+    signal(SIGALRM, on_signal);
+    got_sig = 0;
+    unsigned long t0 = ticks();
+    alarm_ms(100);
+    msleep(3000);
+    unsigned long dt = ticks() - t0;
+    check("alarm interrupts a sleep", got_sig == SIGALRM && dt >= 100 && dt < 1000);
+
+    // SIGCHLD when a child ends
+    signal(SIGCHLD, on_signal);
+    got_sig = 0;
+    int status = 0;
+    int pid = spawn(self, "code 3", SPAWN_BACKGROUND);
+    waitpid(pid, &status, 0);
+    check("SIGCHLD", got_sig == SIGCHLD && WIFEXITED(status) && WEXITSTATUS(status) == 3);
+    signal(SIGCHLD, SIG_DFL);
+
+    // Other programs: a caught SIGTERM, a caught SIGSEGV, an uncaught SIGFPE, Ctrl+C ignored
+    pid = spawn(self, "catch", SPAWN_BACKGROUND);
+    msleep(100);
+    check("caught SIGTERM", pid > 0 && kill(pid, SIGTERM) == 0 && waitpid(pid, &status, 0) == pid &&
+          WIFEXITED(status) && WEXITSTATUS(status) == 40 + SIGTERM);
+    pid = spawn(self, "segv", SPAWN_BACKGROUND);
+    check("caught SIGSEGV", pid > 0 && waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 40 + SIGSEGV);
+    pid = spawn(self, "fpe", SPAWN_BACKGROUND);
+    check("division by zero is SIGFPE", pid > 0 && waitpid(pid, &status, 0) == pid &&
+          WIFSIGNALED(status) && WTERMSIG(status) == SIGFPE);
+    pid = spawn(self, "noint", SPAWN_BACKGROUND);
+    msleep(100);
+    kill(pid, SIGINT);
+    msleep(100);
+    check("ignored SIGINT", kill(pid, 0) == 0);
+    check("kill to a process group", kill(-pid, SIGKILL) == 0 && waitpid(pid, &status, 0) == pid &&
+          WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
+/*
+ * The x86_64 Linux system call ABI: the syscall instruction, Linux numbers and
+ * arguments (brk, rt_sigaction with siginfo/ucontext, wait4, getcwd, reboot...)
+ */
+static volatile int abi_sig, abi_code, abi_pending_in_handler, abi_order;
+static volatile unsigned long abi_rip;
+static void abi_info_handler(int sig, siginfo_t *si, void *ctx) {
+    ucontext_t *uc = (ucontext_t *) ctx;
+    abi_sig = si->si_signo;
+    abi_code = si->si_code;
+    abi_rip = uc->uc_mcontext.rip;
+    // The signal itself and sa_mask are blocked in the handler
+    sigset_t now;
+    sigprocmask(SIG_BLOCK, NULL, &now);
+    abi_pending_in_handler = (now & sigmask(sig)) && (now & sigmask(SIGUSR2)) &&
+                             (uc->uc_sigmask & (1UL << (SIGUSR2 - 1))) == 0;
+    raise(SIGUSR2);                     // blocked: runs after this handler
+    abi_order = abi_order * 10 + 1;
+}
+
+static void abi_usr2(int sig) {
+    (void) sig;
+    abi_order = abi_order * 10 + 2;
+}
+
+static volatile int abi_reset_count;
+static void abi_reset_handler(int sig) {
+    (void) sig;
+    abi_reset_count++;
+}
+
+// The handler moves the program on: rt_sigreturn takes rip and rax from the ucontext
+static void abi_skip_handler(int sig, siginfo_t *si, void *ctx) {
+    (void) sig;
+    (void) si;
+    ucontext_t *uc = (ucontext_t *) ctx;
+    uc->uc_mcontext.rip += 2;           // over the "ud2" below
+    uc->uc_mcontext.rax = 1234;
+}
+
+static void test_abi(char *self) {
+    (void) self;
+    // Every register but rcx and r11 is kept by the syscall instruction
+    long out[8];
+    long ret;
+    asm volatile("mov $0x1111, %%rbx\n\t"
+                 "mov $0x2222, %%rdx\n\t"
+                 "mov $0x3333, %%rsi\n\t"
+                 "mov $0x4444, %%rdi\n\t"
+                 "mov $0x5555, %%r8\n\t"
+                 "mov $0x6666, %%r9\n\t"
+                 "mov $0x7777, %%r10\n\t"
+                 "mov $0x8888, %%r12\n\t"
+                 "mov $39, %%eax\n\t"         // getpid
+                 "syscall\n\t"
+                 "mov %%rbx, 0(%1)\n\t"
+                 "mov %%rdx, 8(%1)\n\t"
+                 "mov %%rsi, 16(%1)\n\t"
+                 "mov %%rdi, 24(%1)\n\t"
+                 "mov %%r8, 32(%1)\n\t"
+                 "mov %%r9, 40(%1)\n\t"
+                 "mov %%r10, 48(%1)\n\t"
+                 "mov %%r12, 56(%1)"
+                 : "=&a" (ret) : "r" (out)
+                 : "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "memory");
+    check("syscall: rax = result, other registers kept", ret == getpid() && out[0] == 0x1111 &&
+          out[1] == 0x2222 && out[2] == 0x3333 && out[3] == 0x4444 && out[4] == 0x5555 &&
+          out[5] == 0x6666 && out[6] == 0x7777 && out[7] == 0x8888);
+    check("Linux numbers: write 1, getpid 39, gettid 186",
+          syscall(1, 1, (long) "", 0, 0, 0) == 0 && syscall(39, 0, 0, 0, 0, 0) == getpid() &&
+          syscall(186, 0, 0, 0, 0, 0) == gettid());
+
+    // int $0x72 is no system call any more: the program gets SIGSEGV (#GP)
+    int pid = fork();
+    if(pid == 0) {
+        asm volatile("int $0x72" : : "a" (39L) : "memory");
+        exit(0);
+    }
+    check("int $0x72 from a program: SIGSEGV", fork_wait(pid) == -1000 - SIGSEGV);
+
+    // brk: 0 gives the break; a new one is mapped; one too far is refused
+    char *b0 = (char *) syscall(SYS_BRK, 0, 0, 0, 0, 0);
+    char *b1 = (char *) syscall(SYS_BRK, (long) (b0 + 8192), 0, 0, 0, 0);
+    int brk_ok = (b1 == b0 + 8192);
+    if(brk_ok) {
+        b0[0] = 1;
+        b0[8191] = 2;
+        brk_ok = b0[0] + b0[8191] == 3;
+    }
+    char *b2 = (char *) syscall(SYS_BRK, (long) 0x7FFFFFFFF000, 0, 0, 0, 0);
+    char *b3 = (char *) syscall(SYS_BRK, (long) b0, 0, 0, 0, 0);
+    check("brk: grows, refuses too far (old break), shrinks", brk_ok && b2 == b1 && b3 == b0 &&
+          sbrk(0) != (void *) -1);
+
+    // getcwd: the length with the final 0
+    char cwd[256];
+    long n = syscall(SYS_GETCWD, (long) cwd, sizeof(cwd), 0, 0, 0);
+    check("getcwd returns the length with the 0, ERANGE if short", n == (long) strlen(cwd) + 1 &&
+          syscall(SYS_GETCWD, (long) cwd, 1, 0, 0, 0) == -1 && errno == ERANGE);
+
+    // getppid in a child
+    int me = getpid();
+    pid = fork();
+    if(pid == 0)
+        exit(getppid() == me ? 0 : 1);
+    check("getppid", fork_wait(pid) == 0 && getpgrp() == getpgid(0));
+
+    // wait4: the Linux status and the child's rusage
+    pid = fork();
+    if(pid == 0)
+        exit(0x1234);
+    int st = 0;
+    struct rusage ru;
+    memset(&ru, 0xFF, sizeof(ru));
+    check("wait4: status (code << 8) and rusage", syscall(SYS_WAIT4, pid, (long) &st, 0, (long) &ru, 0) == pid &&
+          st == 0x3400 && WIFEXITED(st) && WEXITSTATUS(st) == 0x34 && ru.ru_utime.tv_sec == 0 &&
+          ru.reserved[0] == 0);
+    pid = fork();
+    if(pid == 0) {
+        while(1)
+            msleep(10);
+    }
+    kill(pid, SIGTERM);
+    st = 0;
+    check("wait4: killed by a signal", waitpid(pid, &st, 0) == pid && st == SIGTERM && WIFSIGNALED(st) &&
+          !WIFEXITED(st));
+
+    // reboot needs the magic numbers
+    check("reboot: wrong magic EINVAL", syscall(SYS_REBOOT, 1, 2, LINUX_REBOOT_CMD_POWER_OFF, 0, 0) == -1 &&
+          errno == EINVAL);
+
+    // alarm in seconds
+    check("alarm(seconds) returns the seconds left", alarm(5) == 0 && alarm(0) == 5);
+
+    // rt_sigaction: SA_SIGINFO, sa_mask, the old action
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = abi_info_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sa.sa_mask = sigmask(SIGUSR2);
+    signal(SIGUSR2, abi_usr2);
+    abi_order = 0;
+    signal(SIGUSR1, SIG_DFL);
+    check("sigaction with SA_SIGINFO", sigaction(SIGUSR1, &sa, &old) == 0 && old.sa_handler == SIG_DFL);
+    raise(SIGUSR1);
+    check("SA_SIGINFO handler: siginfo, ucontext", abi_sig == SIGUSR1 && abi_code == SI_USER && abi_rip != 0);
+    check("sa_mask blocks in the handler, pending runs after it", abi_pending_in_handler && abi_order == 12);
+    check("sigaction gives the old action", sigaction(SIGUSR1, NULL, &old) == 0 &&
+          old.sa_sigaction == abi_info_handler && (old.sa_flags & SA_SIGINFO) && old.sa_mask == sigmask(SIGUSR2));
+    signal(SIGUSR2, SIG_DFL);
+    // SA_RESETHAND: the second signal takes the default action (SIGUSR1 ends a child)
+    pid = fork();
+    if(pid == 0) {
+        struct sigaction r;
+        memset(&r, 0, sizeof(r));
+        r.sa_handler = abi_reset_handler;
+        r.sa_flags = SA_RESETHAND;
+        sigaction(SIGUSR1, &r, NULL);
+        raise(SIGUSR1);
+        if(abi_reset_count != 1)
+            exit(2);
+        raise(SIGUSR1);
+        exit(3);
+    }
+    check("SA_RESETHAND", fork_wait(pid) == -1000 - SIGUSR1);
+    // A handler that changes the ucontext: rt_sigreturn uses it
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = abi_skip_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGILL, &sa, NULL);
+    long rax = 0;
+    asm volatile("ud2" : "=a" (rax) : "a" (0L));
+    check("rt_sigreturn: the registers of the ucontext", rax == 1234);
+    signal(SIGILL, SIG_DFL);
+    signal(SIGUSR1, SIG_DFL);
+    struct k_sigaction k = { (void *) abi_reset_handler, 0, NULL, 0 };
+    check("rt_sigaction: a handler without SA_RESTORER refused, sigsetsize 8",
+          syscall(SYS_RT_SIGACTION, SIGUSR1, (long) &k, 0, 8, 0) == -1 && errno == EFAULT &&
+          syscall(SYS_RT_SIGACTION, SIGUSR1, 0, 0, 4, 0) == -1 && errno == EINVAL);
+}
+
+/*
+ * Environment: given to the programs started with spawn
+ */
+static void test_env(char *self) {
+    check("PATH in the environment", getenv("PATH") != NULL);
+    check("setenv, getenv", setenv("MYOS_TEST", "42", 1) == 0 && strcmp(getenv("MYOS_TEST"), "42") == 0 &&
+          setenv("MYOS_TEST", "7", 0) == 0 && strcmp(getenv("MYOS_TEST"), "42") == 0);
+    int status = 0;
+    int pid = spawn(self, "getenv MYOS_TEST", SPAWN_BACKGROUND);
+    check("a child gets the environment", pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    unsetenv("MYOS_TEST");
+    pid = spawn(self, "getenv MYOS_TEST", SPAWN_BACKGROUND);
+    check("unsetenv", getenv("MYOS_TEST") == NULL && pid > 0 && waitpid(pid, &status, 0) == pid && status == 0);
+}
+
+/*
+ * Clocks and timers
+ */
+static long now_ns(int clock) {
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return ts.tv_sec * 1000000000L + ts.tv_nsec;
+}
+
+static int read_text(char *path, char *buf, int size) {
+    FILE *f = fopen(path, "r");
+    int n = f ? (int) fread(buf, 1, size - 1, f) : 0;
+    buf[n > 0 ? n : 0] = 0;
+    if(f)
+        fclose(f);
+    return n;
+}
+
+// The number after label in text (-1 if missing)
+static long number_after(char *text, char *label) {
+    int n = strlen(label);
+    for(; *text; text++)
+        if(strncmp(text, label, n) == 0)
+            return strtol(text + n, NULL, 10);
+    return -1;
+}
+
+// Computes (in the program, no system calls) for about ms milliseconds
+static void spin_ms(long ms) {
+    long start = now_ns(CLOCK_MONOTONIC);
+    volatile unsigned long x = 1;
+    while(now_ns(CLOCK_MONOTONIC) - start < ms * 1000000L)
+        for(int i = 0; i < 200000; i++)
+            x = x * 6364136223846793005UL + 1442695040888963407UL;
+}
+
+static volatile int alarms = 0;
+static void on_alarm(int sig) {
+    (void) sig;
+    alarms++;
+}
+
+/*
+ * The CPUs: every CPU the firmware lists was started (make test-smp runs with
+ * 4), /proc/cpuinfo has an entry for each, their TSCs are in step
+ */
+static void test_cpus() {
+    static char info[16384];
+    long conf = sysconf(_SC_NPROCESSORS_CONF), onln = sysconf(_SC_NPROCESSORS_ONLN);
+    printf("CPUs: %ld listed, %ld running\n", conf, onln);
+    check("sysconf: CPU counts", conf >= 1 && onln >= 1 && onln <= conf);
+    check("every CPU started", onln == conf);
+    check("sysconf(_SC_PAGESIZE)", sysconf(_SC_PAGESIZE) == 4096);
+    read_text("/proc/cpuinfo", info, sizeof(info));
+    long entries = 0;
+    for(char *p = info; *p; p++)
+        if((p == info || p[-1] == '\n') && strncmp(p, "processor:", 10) == 0)
+            entries++;
+    check("/proc/cpuinfo: one entry per CPU", entries == onln && strstr_simple(info, "core id:"));
+    read_text("/proc/timer", info, sizeof(info));
+    check("TSCs of the CPUs in step", strstr_simple(info, "CPUs in step") && !strstr_simple(info, "NOT in step"));
+}
+
+// "Cpu:" of /proc/self/status and the core of that CPU in /proc/cpuinfo
+static int my_cpu() {
+    char path[32], buf[1024];
+    snprintf(path, sizeof(path), "/proc/%d/status", getpid());
+    read_text(path, buf, sizeof(buf));
+    return (int) number_after(buf, "Cpu:");
+}
+
+static long core_of(char *cpuinfo, int cpu) {
+    char key[32];
+    snprintf(key, sizeof(key), "processor:      %d\n", cpu);
+    for(char *p = cpuinfo; *p; p++)
+        if(strncmp(p, key, strlen(key)) == 0)
+            return number_after(p, "physical id:") * 1000 + number_after(p, "core id:");
+    return -1;
+}
+
+/*
+ * Several CPUs: busy programs run at the same time. Each child spins until it
+ * used 300 ms of CPU; on one CPU that takes n * 300 ms, on n CPUs about 300.
+ * With hyper-threading and enough cores, they get one physical core each
+ */
+static void test_cpus_parallel() {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if(n < 2) {
+        printf("one CPU: no parallel run\n");
+        return;
+    }
+    if(n > 4)
+        n = 4;
+    int pids[4];
+    long t0 = now_ns(CLOCK_MONOTONIC);
+    for(int i = 0; i < n; i++) {
+        pids[i] = fork();
+        if(pids[i] == 0) {
+            volatile unsigned long x = 1;
+            while(now_ns(CLOCK_PROCESS_CPUTIME_ID) < 300000000L)
+                for(int k = 0; k < 100000; k++)
+                    x = x * 6364136223846793005UL + 1442695040888963407UL;
+            exit(my_cpu());
+        }
+    }
+    int ok = 1, cpus[4];
+    for(int i = 0; i < n; i++) {
+        cpus[i] = fork_wait(pids[i]);
+        ok &= cpus[i] >= 0;
+    }
+    long wall = (now_ns(CLOCK_MONOTONIC) - t0) / 1000000;
+    printf("%ld busy programs, 300 ms of CPU each: %ld ms, on CPUs", n, wall);
+    for(int i = 0; i < n; i++)
+        printf(" %d", cpus[i]);
+    printf("\n");
+    check("busy programs run on several CPUs at once", ok && wall < n * 300 * 8 / 10);
+    // Hyper-threading: as many physical cores as programs -> one program per core
+    static char info[16384];
+    read_text("/proc/cpuinfo", info, sizeof(info));
+    if(!strstr_simple(info, "core threads:   2"))
+        return;
+    int cores = 0;
+    long seen[64];
+    for(int c = 0; c < 64; c++) {
+        long k = core_of(info, c);
+        if(k < 0)
+            continue;
+        int dup = 0;
+        for(int j = 0; j < cores; j++)
+            dup |= seen[j] == k;
+        if(!dup && cores < 64)
+            seen[cores++] = k;
+    }
+    if(cores < n)
+        return;
+    int distinct = 1;
+    for(int i = 0; i < n; i++)
+        for(int j = i + 1; j < n; j++)
+            distinct &= core_of(info, cpus[i]) != core_of(info, cpus[j]);
+    check("hyper-threading: one busy program per physical core", distinct);
+}
+
+// Spins (no system calls but the clock) until this process used ms of CPU
+static void spin_cpu_ms(long ms) {
+    volatile unsigned long x = 1;
+    while(now_ns(CLOCK_PROCESS_CPUTIME_ID) < ms * 1000000L)
+        for(int k = 0; k < 100000; k++)
+            x = x * 6364136223846793005UL + 1442695040888963407UL;
+}
+
+// Sum of a column of /proc/sched ("Pulled": 6, "Switches": 4...)
+static long sched_column_sum(int col) {
+    static char text[4096];
+    read_text("/proc/sched", text, sizeof(text));
+    long sum = 0;
+    char *p = strchr(text, '\n');
+    while(p && p[1] >= '0' && p[1] <= '9') {
+        char *q = p + 1;
+        for(int c = 0; c < col; c++) {
+            while(*q && *q != ' ' && *q != '\n')
+                q++;
+            while(*q == ' ')
+                q++;
+        }
+        sum += strtol(q, NULL, 10);
+        p = strchr(p + 1, '\n');
+    }
+    return sum;
+}
+
+/*
+ * Run queues of each CPU, CPU affinity (sched_setaffinity), balancing, and the
+ * device interrupts spread over the CPUs
+ */
+static void test_sched() {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    cpu_set_t set, all;
+    CPU_ZERO(&all);
+    int r = sched_getaffinity(0, sizeof(all), &all);
+    check("sched_getaffinity: every running CPU", r == 0 && CPU_COUNT(&all) == n && CPU_ISSET(0, &all));
+    int cpu = sched_getcpu();
+    check("sched_getcpu", cpu >= 0 && cpu < n);
+    CPU_ZERO(&set);
+    errno = 0;
+    check("sched_setaffinity: an empty set is EINVAL", sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
+    CPU_SET(63, &set);
+    errno = 0;
+    check("sched_setaffinity: no running CPU in the set is EINVAL",
+          n < 64 && sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
+    errno = 0;
+    check("sched_setaffinity: a bad pointer is EFAULT",
+          sched_setaffinity(0, sizeof(set), (cpu_set_t *) 0xFFFF800000001000UL) < 0 && errno == EFAULT);
+    errno = 0;
+    check("sched_setaffinity: no such thread is ESRCH", sched_setaffinity(999999, sizeof(all), &all) < 0 && errno == ESRCH);
+    errno = 0;
+    check("sched_getaffinity: a short set is EINVAL", sched_getaffinity(0, 4, &set) < 0 && errno == EINVAL);
+    static char text[8192];
+    read_text("/proc/sched", text, sizeof(text));
+    check("/proc/sched: a run queue per CPU", strstr_simple(text, "Queued") && strstr_simple(text, "Threads:"));
+    if(n < 2) {
+        printf("one CPU: no affinity or balancing tests\n");
+        return;
+    }
+
+    // Pinned to each CPU in turn: the call returns on that CPU, and it stays there
+    int pinned = 1;
+    for(int k = 0; k < n && k < 8; k++) {
+        CPU_ZERO(&set);
+        CPU_SET(k, &set);
+        int a = sched_setaffinity(0, sizeof(set), &set) == 0 ? sched_getcpu() : -1;
+        spin_ms(15);
+        msleep(5);
+        int b = sched_getcpu();
+        if(a != k || b != k) {
+            printf("pinned to CPU %d: ran on %d, then %d\n", k, a, b);
+            pinned = 0;
+        }
+    }
+    check("sched_setaffinity: the thread runs on its CPU only", pinned);
+    // A child inherits the mask (fork)
+    int last = (int) n - 1;
+    CPU_ZERO(&set);
+    CPU_SET(last, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    int pid = fork();
+    if(pid == 0) {
+        cpu_set_t mine;
+        int ok = sched_getaffinity(0, sizeof(mine), &mine) == 0 && CPU_COUNT(&mine) == 1 && CPU_ISSET(last, &mine);
+        spin_ms(20);
+        exit(ok && sched_getcpu() == last ? 0 : 1);
+    }
+    check("fork keeps the CPU affinity", fork_wait(pid) == 0);
+    sched_setaffinity(0, sizeof(all), &all);
+    // Another process moved while it runs: its CPU sends it away at once
+    int fds[2];
+    pipe(fds);
+    pid = fork();
+    if(pid == 0) {
+        close(fds[1]);
+        char c;
+        read(fds[0], &c, 1);    // the parent moved us meanwhile
+        long t0 = now_ns(CLOCK_MONOTONIC);
+        int moved = 0;
+        while(now_ns(CLOCK_MONOTONIC) - t0 < 2000000000L && !moved)
+            for(volatile int k = 0; k < 100000; k++)
+                moved = sched_getcpu() == last;
+        spin_ms(30);
+        exit(sched_getcpu() == last ? 0 : 1);
+    }
+    close(fds[0]);
+    CPU_ZERO(&set);
+    CPU_SET(last, &set);
+    int setr = sched_setaffinity(pid, sizeof(set), &set);
+    cpu_set_t got;
+    int getr = sched_getaffinity(pid, sizeof(got), &got);
+    write(fds[1], "x", 1);
+    close(fds[1]);
+    check("sched_setaffinity of another process", setr == 0 && getr == 0 && CPU_COUNT(&got) == 1 &&
+          CPU_ISSET(last, &got) && fork_wait(pid) == 0);
+
+    // Balancing: 2n busy programs all start in the queue of CPU 0 (the mask they
+    // inherit), then allow every CPU without moving. The other CPUs must take
+    // them from that queue: about 2 * 200 ms instead of 2n * 200 ms
+    long pulled0 = sched_column_sum(6);
+    int m = (int) (2 * (n > 4 ? 4 : n));
+    int pids[8];
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    long t0 = now_ns(CLOCK_MONOTONIC);
+    for(int i = 0; i < m; i++) {
+        pids[i] = fork();
+        if(pids[i] == 0) {
+            sched_setaffinity(0, sizeof(all), &all);
+            spin_cpu_ms(200);
+            exit(0);
+        }
+    }
+    sched_setaffinity(0, sizeof(all), &all);
+    int ok = 1;
+    for(int i = 0; i < m; i++)
+        ok &= fork_wait(pids[i]) == 0;
+    long wall = (now_ns(CLOCK_MONOTONIC) - t0) / 1000000;
+    long pulled = sched_column_sum(6) - pulled0;
+    printf("%d busy programs queued on CPU 0, 200 ms each: %ld ms, %ld taken by other CPUs\n", m, wall, pulled);
+    check("idle CPUs take work from a busy queue", ok && pulled >= m / 2 && wall < m * 200 * 3 / 4);
+
+    // Device interrupts: not all on CPU 0 any more ("To" column of /proc/interrupts)
+    read_text("/proc/interrupts", text, sizeof(text));
+    check("/proc/interrupts: a column per CPU", strstr_simple(text, "CPU1"));
+    int dest_seen = 0, devices = 0;
+    for(char *p = text; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
+        if(strncmp(p, "0x", 2) != 0)
+            continue;
+        // vector, total, one count per CPU, then "To"
+        char *q = p;
+        for(int col = 0; col < 2 + n; col++) {
+            while(*q && *q != ' ' && *q != '\n')
+                q++;
+            while(*q == ' ')
+                q++;
+        }
+        if(*q >= '0' && *q <= '9') {
+            devices++;
+            long to = strtol(q, NULL, 10);
+            if(to >= 0 && to < 32)
+                dest_seen |= 1 << to;
+        }
+    }
+    int dests = 0;
+    for(int k = 0; k < 32; k++)
+        dests += (dest_seen >> k) & 1;
+    printf("device interrupts: %d, sent to %d CPUs\n", devices, dests);
+    check("device interrupts spread over the CPUs", devices < 2 || (dests >= 2 && (dest_seen & ~1)));
+}
+
+static void test_time(char *self) {
+    static char info[4096];
+    read_text("/proc/timer", info, sizeof(info));
+    int precise = !strstr_simple(info, "Clock source:    pit");
+    int tickless = strstr_simple(info, "one-shot") || strstr_simple(info, "TSC-deadline");
+    printf("clock: %s", strstr_simple(info, "Clock source:    tsc") ? "tsc" : precise ? "hpet/pmtimer" : "pit");
+    printf(", timer: %s\n", tickless ? "tickless" : "periodic");
+
+    struct timespec res;
+    check("clock_getres", clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 &&
+          (!precise || res.tv_nsec <= 1000));
+    long a = now_ns(CLOCK_MONOTONIC), b = now_ns(CLOCK_MONOTONIC);
+    check("CLOCK_MONOTONIC goes forward", b >= a && a > 0);
+    check("CLOCK_REALTIME and time()", time(NULL) > 1700000000L && now_ns(CLOCK_REALTIME) / 1000000000L >= time(NULL) - 1);
+    check("bad clock refused", clock_gettime(99, &res) == -1 && errno == EINVAL);
+
+    struct timespec req = {0, 2000000};
+    a = now_ns(CLOCK_MONOTONIC);
+    int r = nanosleep(&req, NULL);
+    b = now_ns(CLOCK_MONOTONIC);
+    printf("nanosleep(2 ms): %ld us\n", (b - a) / 1000);
+    check("nanosleep 2 ms", r == 0 && b - a >= 2000000 && b - a < 6000000);
+    // Shorter than a millisecond: only with a one-shot timer (best of 5)
+    long best = 1000000000L;
+    for(int i = 0; i < 5; i++) {
+        a = now_ns(CLOCK_MONOTONIC);
+        usleep(300);
+        b = now_ns(CLOCK_MONOTONIC);
+        if(b - a < best)
+            best = b - a;
+    }
+    printf("usleep(300): %ld us\n", best / 1000);
+    check("usleep 300 us", best >= 300000 && (!tickless || best < 900000));
+    req.tv_nsec = 1000000000L;
+    check("nanosleep with a bad time refused", nanosleep(&req, NULL) == -1 && errno == EINVAL);
+
+    // CPU time: a busy loop counts, a sleep doesn't
+    long c0 = now_ns(CLOCK_PROCESS_CPUTIME_ID);
+    a = now_ns(CLOCK_MONOTONIC);
+    spin_ms(100);
+    b = now_ns(CLOCK_MONOTONIC);
+    long c1 = now_ns(CLOCK_PROCESS_CPUTIME_ID);
+    msleep(50);
+    long c2 = now_ns(CLOCK_PROCESS_CPUTIME_ID);
+    printf("CPU time: busy %ld ms -> %ld ms, sleep 50 ms -> %ld ms\n", (b - a) / 1000000, (c1 - c0) / 1000000,
+           (c2 - c1) / 1000000);
+    check("CLOCK_PROCESS_CPUTIME_ID", c1 - c0 >= (b - a) / 2 && c1 - c0 <= b - a + 1000000 && c2 - c1 < 10000000L);
+    check("clock()", clock() > 0);
+
+    // A periodic timer: SIGALRM every 10 ms
+    signal(SIGALRM, on_alarm);
+    alarms = 0;
+    struct itimerval it = {{0, 10000}, {0, 10000}}, cur;
+    a = now_ns(CLOCK_MONOTONIC);
+    setitimer(ITIMER_REAL, &it, NULL);
+    while(alarms < 5 && now_ns(CLOCK_MONOTONIC) - a < 1000000000L)
+        msleep(1);
+    b = now_ns(CLOCK_MONOTONIC);
+    getitimer(ITIMER_REAL, &cur);
+    struct itimerval off = {{0, 0}, {0, 0}};
+    setitimer(ITIMER_REAL, &off, NULL);
+    printf("setitimer 10 ms: 5 signals in %ld ms\n", (b - a) / 1000000);
+    check("setitimer periodic", alarms >= 5 && b - a >= 45000000L && b - a < 200000000L &&
+          cur.it_interval.tv_usec == 10000);
+    // A signal ends a sleep early: EINTR and the time left
+    struct itimerval once = {{0, 0}, {0, 20000}};
+    setitimer(ITIMER_REAL, &once, NULL);
+    struct timespec longsleep = {2, 0}, rem = {0, 0};
+    r = nanosleep(&longsleep, &rem);
+    check("nanosleep interrupted: EINTR and the rest", r == -1 && errno == EINTR && rem.tv_sec >= 1);
+    signal(SIGALRM, SIG_DFL);
+    check("sched_yield", sched_yield() == 0);
+
+    // CPU time of a child (getrusage RUSAGE_CHILDREN)
+    struct rusage before, after;
+    getrusage(RUSAGE_CHILDREN, &before);
+    int status = 0;
+    int pid = spawn(self, "busy 100", SPAWN_BACKGROUND);
+    waitpid(pid, &status, 0);
+    getrusage(RUSAGE_CHILDREN, &after);
+    long u = (after.ru_utime.tv_sec - before.ru_utime.tv_sec) * 1000000L + (after.ru_utime.tv_usec - before.ru_utime.tv_usec);
+    printf("child busy 100 ms: user %ld ms\n", u / 1000);
+    check("getrusage RUSAGE_CHILDREN", u >= 40000);
+
+    // Tickless: an idle second costs few timer interrupts
+    read_text("/proc/timer", info, sizeof(info));
+    long t0 = number_after(info, "timer interrupts") < 0 ? -1 : 0;
+    long irq0 = number_after(info, "APIC id 0, ");
+    long nmi0 = number_after(info, "Watchdog:        on, ");
+    msleep(1000);
+    read_text("/proc/timer", info, sizeof(info));
+    long irq1 = number_after(info, "APIC id 0, ");
+    long nmi1 = number_after(info, "Watchdog:        on, ");
+    printf("timer interrupts in an idle second: %ld\n", irq1 - irq0);
+    (void) t0;
+    check("tickless when idle", !tickless || (irq1 - irq0 > 0 && irq1 - irq0 < 400));
+    if(nmi0 >= 0)
+        check("watchdog NMIs", nmi1 > nmi0);
+    // Per-CPU data: the CPU that runs systest knows it is running it
+    read_text("/proc/timer", info, sizeof(info));
+    check("/proc/timer: CPUs, per-CPU current process", strstr_simple(info, "CPUs:") &&
+          strstr_simple(info, "running systest"));
+    read_text("/proc/interrupts", info, sizeof(info));
+    check("/proc/interrupts", strstr_simple(info, "timer") && strstr_simple(info, "system calls"));
+}
+
+/*
+ * mmap, munmap, mprotect, msync and /dev/fb
+ */
+#define MB (1024 * 1024)
+
+// Runs fn in a child that catches SIGSEGV: its exit code (40 + SIGSEGV: it faulted)
+static int in_child(void (*fn)(void *), void *arg) {
+    int pid = fork();
+    if(pid == 0) {
+        signal(SIGSEGV, exit_on_signal);
+        fn(arg);
+        exit(0);
+    }
+    return fork_wait(pid);
+}
+
+static void touch_read(void *p) {
+    volatile char c = *(volatile char *) p;
+    (void) c;
+}
+
+static void touch_write(void *p) {
+    *(volatile char *) p = 1;
+}
+
+static int count_maps() {
+    char text[4096];
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if(fd < 0)
+        return -1;
+    long n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if(n < 0)
+        return -1;
+    int lines = 0;
+    for(long i = 0; i < n; i++)
+        if(text[i] == '\n')
+            lines++;
+    return lines;
+}
+
+static int file_is(char *path, char *want) {
+    char buf[256];
+    int fd = open(path, O_RDONLY);
+    if(fd < 0)
+        return 0;
+    long n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if(n < 0)
+        return 0;
+    buf[n] = 0;
+    return strcmp(buf, want) == 0;
+}
+
+static int file_is_big(char *path, char *want) {
+    int n = strlen(want);
+    char *buf = malloc(n + 2);
+    int fd = open(path, O_RDONLY);
+    long r = (fd >= 0) ? read(fd, buf, n + 1) : -1;
+    close(fd);
+    int ok = r == n && memcmp(buf, want, n) == 0;
+    free(buf);
+    return ok;
+}
+
+static int write_file(char *path, char *text) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0)
+        return 0;
+    long n = write(fd, text, strlen(text));
+    close(fd);
+    return n == (long) strlen(text);
+}
+
+static void test_mmap(char *self) {
+    sysinfo_t s0, s1, s2;
+    // Anonymous private memory: pages come on the first touch
+    sysinfo(&s0);
+    char *p = mmap(NULL, 8 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    sysinfo(&s1);
+    check("mmap anonymous 8MB", p != MAP_FAILED && (unsigned long) p >= 0x100000000000UL &&
+          ((unsigned long) p & 4095) == 0);
+    check("mmap: pages given on the first touch", s0.mem_free_kb - s1.mem_free_kb < 256);
+    if(p == MAP_FAILED)
+        return;
+    int zero = 1;
+    for(int i = 0; i < 8 * MB; i += 4096)
+        zero &= p[i] == 0;
+    check("mmap: anonymous memory is zeroed", zero);
+    for(int i = 0; i < 8 * MB; i += 512)
+        p[i] = (char) (i >> 9);
+    int same = 1;
+    for(int i = 0; i < 8 * MB; i += 512)
+        same &= p[i] == (char) (i >> 9);
+    sysinfo(&s2);
+    check("mmap: write and read 8MB", same && s0.mem_free_kb - s2.mem_free_kb >= 8 * 1024);
+    check("/proc/self/maps", count_maps() == 1);
+    check("munmap", munmap(p, 8 * MB) == 0);
+    sysinfo(&s2);
+    check("munmap gives the memory back", s2.mem_free_kb == s0.mem_free_kb &&
+          s2.kernel_heap_used_kb == s0.kernel_heap_used_kb);
+    check("access after munmap: SIGSEGV", in_child(touch_read, p) == 40 + SIGSEGV);
+    
+    // A system call writes into a page not touched yet
+    p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    write_file("/tmp/mmap.txt", "hello mmap");
+    int fd = open("/tmp/mmap.txt", O_RDONLY);
+    check("read() into a new mapping", p != MAP_FAILED && fd >= 0 && read(fd, p + 4096, 100) == 10 &&
+          strncmp(p + 4096, "hello mmap", 10) == 0);
+    close(fd);
+    // Rights
+    check("mprotect PROT_READ", mprotect(p, 3 * 4096, PROT_READ) == 0 && p[4096] == 'h');
+    check("write to a read only mapping: SIGSEGV", in_child(touch_write, p + 4096) == 40 + SIGSEGV);
+    check("read() into a read only mapping: EFAULT", (fd = open("/tmp/mmap.txt", O_RDONLY)) >= 0 &&
+          read(fd, p, 10) == -1 && errno == EFAULT);
+    close(fd);
+    check("mprotect PROT_NONE: no access", mprotect(p, 4096, PROT_NONE) == 0 &&
+          in_child(touch_read, p) == 40 + SIGSEGV && count_maps() == 2);
+    check("mprotect back to read/write", mprotect(p, 3 * 4096, PROT_READ | PROT_WRITE) == 0 &&
+          (p[0] = 'a') == 'a' && p[4096] == 'h' && count_maps() == 2);
+    // A hole in the middle
+    p[2 * 4096] = 'c';
+    check("munmap of the middle page", munmap(p + 4096, 4096) == 0 && p[0] == 'a' && p[2 * 4096] == 'c' &&
+          in_child(touch_read, p + 4096) == 40 + SIGSEGV && count_maps() == 2);
+    check("mprotect over a hole: ENOMEM", mprotect(p, 3 * 4096, PROT_READ) == -1 && errno == ENOMEM);
+    munmap(p, 3 * 4096);
+    check("munmap of everything", count_maps() == 0);
+    
+    // MAP_FIXED
+    char *want = (char *) 0x200000000000UL;
+    p = mmap(want, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    check("MAP_FIXED", p == want && (p[0] = 5) == 5);
+    char *q = mmap(want, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    check("MAP_FIXED replaces a mapping", q == want && q[0] == 0 && count_maps() == 1);
+    munmap(want, 4096);
+    
+    // Errors
+    check("mmap length 0: EINVAL", mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
+          errno == EINVAL);
+    check("mmap neither shared nor private: EINVAL", mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
+          errno == EINVAL);
+    check("MAP_FIXED over the program: EINVAL",
+          mmap((void *) 0x800000, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED &&
+          errno == EINVAL);
+    check("mmap a bad descriptor: EBADF", mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, 15, 0) == MAP_FAILED &&
+          errno == EBADF);
+    int fds[2];
+    pipe(fds);
+    check("mmap a pipe: ENODEV", mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fds[0], 0) == MAP_FAILED &&
+          errno == ENODEV);
+    close(fds[0]);
+    close(fds[1]);
+    check("munmap unaligned: EINVAL", munmap((void *) 0x100000000001UL, 4096) == -1 && errno == EINVAL);
+    check("ioctl on a file: ENOTTY", (fd = open("/tmp/mmap.txt", O_RDONLY)) >= 0 &&
+          ioctl(fd, FBIOGET_INFO, NULL) == -1 && errno == ENOTTY);
+    check("mmap file with an unaligned offset: EINVAL",
+          mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 100) == MAP_FAILED && errno == EINVAL);
+    check("shared writable mapping of a read only file: EACCES",
+          mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EACCES);
+    
+    // Files
+    p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    close(fd);
+    check("mmap a file (private)", p != MAP_FAILED && strncmp(p, "hello mmap", 10) == 0 && p[10] == 0);
+    if(p != MAP_FAILED) {
+        p[0] = 'J';
+        munmap(p, 4096);
+    }
+    check("private mapping: the file doesn't change", file_is("/tmp/mmap.txt", "hello mmap"));
+    fd = open("/tmp/mmap.txt", O_RDWR);
+    p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    check("mmap a file (shared)", p != MAP_FAILED && p[0] == 'h');
+    if(p != MAP_FAILED) {
+        p[0] = 'H';
+        check("msync writes to the file", msync(p, 4096, MS_SYNC) == 0 && file_is("/tmp/mmap.txt", "Hello mmap"));
+        p[6] = 'M';
+        p[100] = 'x';       // after the end of the file: not written
+        munmap(p, 4096);
+        check("munmap writes to the file", file_is("/tmp/mmap.txt", "Hello Mmap"));
+    }
+    remove("/tmp/mmap.txt");
+    // The same on the disk (FAT): a page written back in the middle of a cluster chain
+    char *big = malloc(10000);
+    memset(big, '.', 9999);
+    big[9999] = 0;
+    write_file("/mmapfat.txt", big);
+    fd = open("/mmapfat.txt", O_RDWR);
+    p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if(p != MAP_FAILED) {
+        p[5000] = 'F';
+        munmap(p, 3 * 4096);
+    }
+    big[5000] = 'F';
+    check("shared mapping of a file on FAT", p != MAP_FAILED && file_is_big("/mmapfat.txt", big));
+    remove("/mmapfat.txt");
+    free(big);
+    
+    // fork: shared memory is shared, private memory is copied
+    int *sh = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int *pr = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    *sh = 1;
+    *pr = 1;
+    int pid = fork();
+    if(pid == 0) {
+        *sh = 2;
+        *pr = 2;
+        exit(count_maps() == 2 ? 0 : 1);
+    }
+    check("fork keeps the mappings", fork_wait(pid) == 0);
+    check("MAP_SHARED: the parent sees the child's write", *sh == 2);
+    check("MAP_PRIVATE: the parent keeps its copy", *pr == 1);
+    // exec: the new program has no mappings
+    pid = fork();
+    if(pid == 0) {
+        char *a[] = {self, "execmaps", NULL};
+        execve(self, a, environ);
+        exit(99);
+    }
+    check("exec removes the mappings", fork_wait(pid) == 0);
+    munmap(sh, 4096);
+    munmap(pr, 4096);
+    
+    // Nothing lost: mappings, fork, exit
+    sysinfo(&s0);
+    for(int i = 0; i < 20; i++) {
+        sh = mmap(NULL, 64 * 1024, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        pr = mmap(NULL, 64 * 1024, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        pr[0] = sh[0] = i;
+        pid = fork();
+        if(pid == 0) {
+            sh[100] = pr[0];
+            exit(0);        // without munmap
+        }
+        fork_wait(pid);
+        munmap(sh, 64 * 1024);
+        munmap(pr, 64 * 1024);
+    }
+    sysinfo(&s1);
+    check("mmap + fork 20 times: no memory lost", s0.mem_free_kb == s1.mem_free_kb &&
+          s0.kernel_heap_used_kb == s1.kernel_heap_used_kb);
+}
+
+static void fb_hold(void *arg) {
+    (void) arg;
+    int fd = open("/dev/fb", O_RDWR);
+    fb_info_t info;
+    if(fd < 0 || ioctl(fd, FBIOGET_INFO, &info) < 0)
+        exit(1);
+    char *s = mmap(NULL, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if(s == MAP_FAILED)
+        exit(2);
+    s[0] = s[0];
+    exit(0);    // without close or munmap
+}
+
+static void test_fb() {
+    if(path_type("/dev/fb") != STAT_FILE) {
+        printf("/dev/fb: none (text mode), skipped\n");
+        return;
+    }
+    fb_info_t info;
+    int ro = open("/dev/fb", O_RDONLY);
+    check("/dev/fb: FBIOGET_INFO", ro >= 0 && ioctl(ro, FBIOGET_INFO, &info) == 0 && info.width >= 320 &&
+          info.height >= 200 && info.pitch >= info.width * info.bytes_per_pixel &&
+          info.size >= (uint64_t) info.pitch * info.height && (info.size & 4095) == 0);
+    printf("/dev/fb: %ux%u %u bpp, pitch %u\n", info.width, info.height, info.bpp, info.pitch);
+    check("/dev/fb: bad pointer: EFAULT", ioctl(ro, FBIOGET_INFO, (void *) 0x10) == -1 && errno == EFAULT);
+    check("/dev/fb: unknown request: ENOTTY", ioctl(ro, 0x1234, NULL) == -1 && errno == ENOTTY);
+    check("/dev/fb: read only open can't map for writing",
+          mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES);
+    int fd = open("/dev/fb", O_RDWR);
+    check("/dev/fb: open for writing: the master", fd >= 0 && ioctl(fd, FBIO_IS_MASTER, NULL) == 1);
+    // The master: the holder may open again (not the master), nobody else (EBUSY)
+    int fd2 = open("/dev/fb", O_RDWR);
+    check("/dev/fb: the master's holder opens again", fd2 >= 0 && ioctl(fd2, FBIO_IS_MASTER, NULL) == 0 &&
+          ioctl(ro, FBIO_IS_MASTER, NULL) == 0);
+    int other = fork();
+    if(other == 0) {
+        close(fd);
+        close(fd2);
+        exit(open("/dev/fb", O_RDWR) == -1 && errno == EBUSY ? 0 : 1);
+    }
+    check("/dev/fb: another program can't (EBUSY)", fork_wait(other) == 0);
+    uint32_t zero = 0;
+    check("/dev/fb: write() needs the master", write(fd2, &zero, 4) == -1 && errno == EBUSY &&
+          write(ro, &zero, 4) == -1);
+    check("FBIO_SET_MASTER moves the master", ioctl(fd2, FBIO_SET_MASTER, NULL) == 0 &&
+          ioctl(fd2, FBIO_IS_MASTER, NULL) == 1 && ioctl(fd, FBIO_IS_MASTER, NULL) == 0 &&
+          ioctl(ro, FBIO_SET_MASTER, NULL) == -1 && errno == EBADF);
+    check("FBIO_DROP_MASTER only by the master", ioctl(fd, FBIO_DROP_MASTER, NULL) == -1 && errno == EINVAL &&
+          ioctl(fd2, FBIO_DROP_MASTER, NULL) == 0 && ioctl(fd2, FBIO_IS_MASTER, NULL) == 0 &&
+          ioctl(fd, FBIO_SET_MASTER, NULL) == 0 && ioctl(fd, FBIO_IS_MASTER, NULL) == 1);
+    close(fd2);
+    check("/dev/fb: map past the end: EINVAL",
+          mmap(NULL, info.size + 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EINVAL);
+    uint8_t *s = mmap(NULL, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check("/dev/fb: mmap", s != MAP_FAILED);
+    if(s == MAP_FAILED)
+        return;
+    // A pixel written through the mapping is in the framebuffer
+    uint32_t pix = 0x00A5C3E1 & ((info.bpp >= 24) ? 0xFFFFFF : 0x7FFF);
+    uint64_t at = (uint64_t) 10 * info.pitch + 10 * info.bytes_per_pixel;
+    memcpy(s + at, &pix, info.bytes_per_pixel >= 3 ? 3 : 2);
+    uint32_t back = 0;
+    lseek(ro, at, SEEK_SET);
+    check("/dev/fb: mmap and read() see the same pixel", read(ro, &back, info.bytes_per_pixel >= 3 ? 3 : 2) > 0 &&
+          back == pix);
+    close(fd);
+    check("/dev/fb: the mapping keeps the screen", open("/dev/fb", O_RDWR) == -1 && errno == EBUSY);
+    int pid = fork();
+    if(pid == 0)
+        exit(open("/dev/fb", O_RDWR) == -1 && errno == EBUSY ? 0 : 1);
+    check("/dev/fb: the child shares the mapping", fork_wait(pid) == 0);
+    munmap(s, info.size);
+    fd = open("/dev/fb", O_RDWR);
+    check("/dev/fb: munmap gives the screen back", fd >= 0);
+    close(fd);
+    check("/dev/fb: exit gives the screen back", in_child(fb_hold, NULL) == 0 &&
+          (fd = open("/dev/fb", O_RDWR)) >= 0);
+    close(fd);
+    // Killed while it draws (stopped by the scheduler, not by exit)
+    int ready[2];
+    pipe(ready);
+    pid = fork();
+    if(pid == 0) {
+        int f = open("/dev/fb", O_RDWR);
+        char *m = mmap(NULL, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+        close(f);
+        write(ready[1], "r", 1);
+        while(m != MAP_FAILED)
+            m[0] = m[1];
+        exit(1);
+    }
+    char c;
+    read(ready[0], &c, 1);
+    close(ready[0]);
+    close(ready[1]);
+    int status = 0;
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    check("/dev/fb: a killed program gives the screen back", WIFSIGNALED(status) &&
+          (fd = open("/dev/fb", O_RDWR)) >= 0);
+    close(fd);
+    close(ro);
+}
+
+/*
+ * /dev/input: events, injection, grab, waiting
+ */
+static int ev_put(int fd, int type, int code, int value, int ch) {
+    input_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.type = type;
+    e.code = code;
+    e.value = value;
+    e.ch = ch;
+    return write(fd, &e, sizeof(e)) == sizeof(e);
+}
+
+static int dir_has(char *dir, char *name, int is_dir) {
+    int t = dir_type_of(dir, name);
+    return t >= 0 && (t == DT_DIR) == is_dir;
+}
+
+static volatile int alarm_hit = 0;
+static void input_alarm(int sig) {
+    (void) sig;
+    alarm_hit = 1;
+}
+
+static void test_input() {
+    check("/dev/input is a directory", path_type("/dev/input") == STAT_DIR && dir_has("/dev", "input", 1) &&
+          dir_has("/dev/input", "keyboard", 0) && dir_has("/dev/input", "mouse", 0));
+    input_info_t info;
+    int kb = open("/dev/input/keyboard", O_RDONLY);
+    check("/dev/input/keyboard: info", kb >= 0 && ioctl(kb, INPUTIO_GET_INFO, &info) == 0 &&
+          info.type == INPUT_TYPE_KEYBOARD && info.name[0]);
+    int ms = open("/dev/input/mouse", O_RDONLY);
+    check("/dev/input/mouse: info", ms >= 0 && ioctl(ms, INPUTIO_GET_INFO, &info) == 0 &&
+          info.type == INPUT_TYPE_MOUSE && info.x >= 0 && info.y >= 0);
+    printf("mouse: %s, wheel %u\n", info.name, info.has_wheel);
+    input_event_t ev[8];
+    check("input: non-blocking read of nothing: EAGAIN", ioctl(ms, INPUTIO_NONBLOCK, (void *) 1) == 0 &&
+          ioctl(ms, INPUTIO_FLUSH, NULL) == 0 && read(ms, ev, sizeof(ev)) == -1 && errno == EAGAIN);
+    check("input: a read smaller than an event: EINVAL", read(ms, ev, 10) == -1 && errno == EINVAL);
+    check("input: bad ioctl pointer, unknown request", ioctl(ms, INPUTIO_GET_INFO, (void *) 0x10) == -1 &&
+          errno == EFAULT && ioctl(ms, 0x1234, NULL) == -1 && errno == ENOTTY);
+    
+    // Injected events reach every open, in order, with a time
+    int w = open("/dev/input/mouse", O_RDWR);
+    ioctl(ms, INPUTIO_FLUSH, NULL);
+    int ok = w >= 0 && ev_put(w, EV_REL, REL_X, 5, 0) && ev_put(w, EV_REL, REL_Y, -3, 0) &&
+             ev_put(w, EV_SYN, SYN_REPORT, 0, 0);
+    check("input: inject events", ok && ioctl(ms, INPUTIO_PENDING, NULL) == 3 && ioctl(w, INPUTIO_PENDING, NULL) == 3);
+    long n = read(ms, ev, sizeof(ev));
+    check("input: read them back", n == 3 * (long) sizeof(input_event_t) && ev[0].type == EV_REL &&
+          ev[0].code == REL_X && ev[0].value == 5 && ev[1].code == REL_Y && ev[1].value == -3 &&
+          ev[2].type == EV_SYN && ev[0].time_ns > 0 && ev[2].time_ns >= ev[0].time_ns);
+    check("input: write of a part of an event: EINVAL", write(w, ev, 7) == -1 && errno == EINVAL);
+    check("input: read only open can't inject", write(ms, ev, sizeof(input_event_t)) == -1 && errno == EBADF);
+    
+    // Grab: only the grabbing open gets the events
+    ioctl(w, INPUTIO_FLUSH, NULL);
+    check("input: grab", ioctl(ms, INPUTIO_GRAB, (void *) 1) == 0 && ioctl(w, INPUTIO_GRAB, (void *) 1) == -1 &&
+          errno == EBUSY && ioctl(w, INPUTIO_GET_INFO, &info) == 0 && info.grabbed == 1);
+    ev_put(w, EV_KEY, BTN_LEFT, 1, 0);
+    check("input: grabbed events go to one open", ioctl(ms, INPUTIO_PENDING, NULL) == 1 &&
+          ioctl(w, INPUTIO_PENDING, NULL) == 0);
+    close(ms);
+    check("input: close ends the grab", ioctl(w, INPUTIO_GET_INFO, &info) == 0 && info.grabbed == 0 &&
+          ioctl(w, INPUTIO_GRAB, (void *) 1) == 0 && ioctl(w, INPUTIO_GRAB, NULL) == 0);
+    
+    // Revoke: the open gets nothing more, for good; the others still do
+    ms = open("/dev/input/mouse", O_RDONLY);
+    int ms2 = open("/dev/input/mouse", O_RDONLY);
+    check("input: revoke", ms >= 0 && ioctl(ms, INPUTIO_REVOKE, NULL) == 0);
+    ev_put(w, EV_REL, REL_X, 1, 0);
+    check("input: a revoked open: ENODEV, POLLERR, no grab", read(ms, ev, sizeof(ev)) == -1 && errno == ENODEV &&
+          (poll1(ms, POLLIN, 0) & POLLERR) && ioctl(ms, INPUTIO_GRAB, (void *) 1) == -1 && errno == ENODEV &&
+          ioctl(ms2, INPUTIO_PENDING, NULL) == 1);
+    close(ms);
+    close(ms2);
+
+    // Overflow: the queue starts again with SYN_DROPPED
+    ms = open("/dev/input/mouse", O_RDONLY);
+    for(int i = 0; i < 300; i++)
+        ev_put(w, EV_REL, REL_X, i, 0);
+    n = read(ms, ev, sizeof(input_event_t));
+    check("input: overflow gives SYN_DROPPED", n == sizeof(input_event_t) && ev[0].type == EV_SYN &&
+          ev[0].code == SYN_DROPPED && ioctl(ms, INPUTIO_PENDING, NULL) < 256);
+    close(ms);
+    close(w);
+    
+    // A blocking read waits for the event (from a child)
+    ioctl(kb, INPUTIO_FLUSH, NULL);
+    int pid = fork();
+    if(pid == 0) {
+        msleep(100);
+        int k = open("/dev/input/keyboard", O_RDWR);
+        ev_put(k, EV_KEY, KC_A, 1, 'a');
+        ev_put(k, EV_SYN, SYN_REPORT, 0, 0);
+        exit(0);
+    }
+    unsigned long t0 = ticks();
+    n = read(kb, ev, sizeof(ev));
+    unsigned long dt = ticks() - t0;
+    check("input: blocking read wakes on an event", n >= (long) sizeof(input_event_t) && ev[0].type == EV_KEY &&
+          ev[0].code == KC_A && ev[0].value == 1 && ev[0].ch == 'a' && dt >= 50 && dt < 1000);
+    fork_wait(pid);
+    // and a signal interrupts it
+    signal(SIGALRM, input_alarm);
+    ioctl(kb, INPUTIO_FLUSH, NULL);
+    alarm_ms(100);
+    n = read(kb, ev, sizeof(ev));
+    check("input: a signal interrupts the read (EINTR)", n == -1 && errno == EINTR && alarm_hit);
+    signal(SIGALRM, SIG_DFL);
+    close(kb);
+    
+    // Nothing lost
+    sysinfo_t s0, s1;
+    sysinfo(&s0);
+    for(int i = 0; i < 50; i++) {
+        int f = open(i & 1 ? "/dev/input/mouse" : "/dev/input/keyboard", O_RDWR);
+        ev_put(f, EV_SYN, SYN_REPORT, 0, 0);
+        close(f);
+    }
+    sysinfo(&s1);
+    check("input: open/close 50 times, no memory lost", s0.kernel_heap_used_kb == s1.kernel_heap_used_kb &&
+          s0.mem_free_kb == s1.mem_free_kb);
+}
+
+/*
+ * poll, fcntl (O_NONBLOCK, FD_CLOEXEC), shared memory, local sockets
+ */
+static int poll1(int fd, int events, int timeout) {
+    struct pollfd p = { fd, (short) events, 0 };
+    int r = poll(&p, 1, timeout);
+    return r == 1 ? p.revents : r;
+}
+
+static void test_poll(char *self) {
+    int p[2];
+    char buf[64];
+    write_file("/tmp/poll.txt", "poll");
+    pipe(p);
+    struct pollfd pf[2] = { { p[0], POLLIN, 0 }, { p[1], POLLOUT, 0 } };
+    check("poll: empty pipe, only the write end is ready", poll(pf, 2, 0) == 1 && pf[0].revents == 0 &&
+          (pf[1].revents & POLLOUT));
+    write(p[1], "x", 1);
+    check("poll: data makes the read end ready", (poll1(p[0], POLLIN, 0) & POLLIN) != 0);
+    read(p[0], buf, 1);
+    unsigned long t0 = ticks();
+    int r = poll(pf, 1, 150);
+    unsigned long dt = ticks() - t0;
+    check("poll: timeout 150 ms", r == 0 && dt >= 140 && dt < 700);
+    int pid = fork();
+    if(pid == 0) {
+        msleep(100);
+        write(p[1], "y", 1);
+        exit(0);
+    }
+    t0 = ticks();
+    r = poll(pf, 1, 5000);
+    dt = ticks() - t0;
+    check("poll: wakes when a child writes", r == 1 && (pf[0].revents & POLLIN) && dt >= 50 && dt < 2000);
+    fork_wait(pid);
+    read(p[0], buf, 1);
+    close(p[1]);
+    check("poll: closed write end gives POLLHUP", (poll1(p[0], POLLIN, 0) & POLLHUP) != 0 &&
+          read(p[0], buf, 1) == 0);
+    close(p[0]);
+    struct pollfd bad[2] = { { 60, POLLIN, 0 }, { -1, POLLIN, 0 } };
+    check("poll: bad descriptor POLLNVAL, negative one ignored", poll(bad, 2, 0) == 1 &&
+          bad[0].revents == POLLNVAL && bad[1].revents == 0);
+    check("poll: too many entries EINVAL, bad pointer EFAULT", poll(bad, 1000, 0) == -1 && errno == EINVAL &&
+          poll((struct pollfd *) 0x100000, 1, 0) == -1 && errno == EFAULT);
+    pipe(p);
+    signal(SIGALRM, input_alarm);
+    alarm_hit = 0;
+    alarm_ms(100);
+    r = poll1(p[0], POLLIN, -1);
+    check("poll: a signal interrupts it (EINTR)", r == -1 && errno == EINTR && alarm_hit);
+    signal(SIGALRM, SIG_DFL);
+    int f = open("/tmp/poll.txt", O_RDONLY);
+    check("poll: a file is always ready", (poll1(f, POLLIN | POLLOUT, 0) & POLLIN) != 0);
+    close(f);
+    // An event of an input device (and a pipe that stays empty) in one poll
+    int ms = open("/dev/input/mouse", O_RDONLY);
+    ioctl(ms, INPUTIO_FLUSH, NULL);
+    pid = fork();
+    if(pid == 0) {
+        msleep(100);
+        int k = open("/dev/input/mouse", O_RDWR);
+        ev_put(k, EV_REL, REL_X, 1, 0);
+        ev_put(k, EV_SYN, SYN_REPORT, 0, 0);
+        exit(0);
+    }
+    struct pollfd two[2] = { { p[0], POLLIN, 0 }, { ms, POLLIN, 0 } };
+    r = poll(two, 2, 3000);
+    check("poll: /dev/input/mouse wakes it", r == 1 && two[0].revents == 0 && (two[1].revents & POLLIN));
+    fork_wait(pid);
+    close(ms);
+
+    // fcntl
+    check("fcntl F_GETFL of a pipe", (fcntl(p[0], F_GETFL) & O_ACCMODE) == O_RDONLY &&
+          (fcntl(p[1], F_GETFL) & O_ACCMODE) == O_WRONLY);
+    check("O_NONBLOCK: an empty pipe gives EAGAIN", fcntl(p[0], F_SETFL, O_NONBLOCK) == 0 &&
+          (fcntl(p[0], F_GETFL) & O_NONBLOCK) && read(p[0], buf, 1) == -1 && errno == EAGAIN);
+    fcntl(p[1], F_SETFL, O_NONBLOCK);
+    long total = 0, n;
+    while((n = write(p[1], buf, sizeof(buf))) > 0)
+        total += n;
+    check("O_NONBLOCK: a full pipe gives EAGAIN", n == -1 && errno == EAGAIN && total == 4096 &&
+          poll1(p[1], POLLOUT, 0) == 0);
+    close(p[0]);
+    close(p[1]);
+    check("fcntl on a bad descriptor: EBADF", fcntl(50, F_GETFD) == -1 && errno == EBADF);
+
+    f = open("/tmp/poll.txt", O_RDONLY);
+    int d = dup(f);
+    check("FD_CLOEXEC: set and read back, dup doesn't copy it", fcntl(f, F_GETFD) == 0 &&
+          fcntl(f, F_SETFD, FD_CLOEXEC) == 0 && fcntl(f, F_GETFD) == FD_CLOEXEC && fcntl(d, F_GETFD) == 0);
+    int d2 = fcntl(f, F_DUPFD, 20);
+    int d3 = fcntl(f, F_DUPFD_CLOEXEC, 20);
+    check("F_DUPFD, F_DUPFD_CLOEXEC", d2 == 20 && d3 == 21 && fcntl(d2, F_GETFD) == 0 &&
+          fcntl(d3, F_GETFD) == FD_CLOEXEC);
+    pid = fork();
+    if(pid == 0) {
+        char a1[12], a2[12];
+        itoa(f, a1, 10);
+        itoa(d, a2, 10);
+        char *a[] = {self, "execfds", a1, a2, NULL};
+        execve(self, a, environ);
+        exit(99);
+    }
+    check("FD_CLOEXEC: exec closes it, keeps the others", fork_wait(pid) == 0);
+    close(f);
+    close(d);
+    close(d2);
+    close(d3);
+    // 64 descriptors per process
+    int fds[70], k = 0;
+    while(k < 70 && (fds[k] = open("/tmp/poll.txt", O_RDONLY)) >= 0)
+        k++;
+    check("64 descriptors, then EMFILE", k >= 58 && k < 64 && errno == EMFILE && fds[k - 1] == 63);
+    while(k > 0)
+        close(fds[--k]);
+    remove("/tmp/poll.txt");
+}
+
+static void test_shm(char *self) {
+    (void) self;
+    sysinfo_t s0, s1;
+    sysinfo(&s0);
+    check("/dev/shm is a tmpfs", path_type("/dev/shm") == STAT_DIR && dir_has("/dev", "shm", 1));
+    shm_unlink("/systest");
+    int fd = shm_open("/systest", O_CREAT | O_RDWR, 0600);
+    check("shm_open creates /dev/shm/systest", fd >= 0 && dir_has("/dev/shm", "systest", 0) &&
+          fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    check("shm_open O_EXCL of an existing one: EEXIST",
+          shm_open("/systest", O_CREAT | O_EXCL | O_RDWR, 0600) == -1 && errno == EEXIST);
+    check("ftruncate to 3 pages", ftruncate(fd, 3 * 4096) == 0);
+    char *a = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int fd2 = shm_open("/systest", O_RDWR, 0);
+    char *b = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+    check("mmap it twice", a != MAP_FAILED && b != MAP_FAILED && a != b && a[0] == 0 && b[8191] == 0);
+    if(a == MAP_FAILED || b == MAP_FAILED)
+        return;
+    strcpy(a + 4096, "shared page");
+    check("a write through one mapping is in the other at once", strcmp(b + 4096, "shared page") == 0);
+    lseek(fd2, 4096, 0);
+    char buf[32];
+    memset(buf, 0, sizeof(buf));
+    check("and read() of the file sees it", read(fd2, buf, 11) == 11 && strcmp(buf, "shared page") == 0);
+    int pid = fork();
+    if(pid == 0) {
+        // Another process: opens it by name
+        int f = shm_open("/systest", O_RDWR, 0);
+        char *c = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+        if(c == MAP_FAILED || strcmp(c + 4096, "shared page") != 0)
+            exit(1);
+        strcpy(c + 2 * 4096, "from the child");
+        exit(0);
+    }
+    check("another process writes to it", fork_wait(pid) == 0 && strcmp(a + 2 * 4096, "from the child") == 0);
+    char *c4 = mmap(NULL, 4 * 4096, PROT_READ, MAP_SHARED, fd2, 0);
+    check("mmap past the end: the page after it faults", c4 != MAP_FAILED && c4[4096] == 's' &&
+          in_child(touch_read, c4 + 3 * 4096) == 40 + SIGSEGV);
+    munmap(c4, 4 * 4096);
+    check("ftruncate of a read only file: EINVAL", (pid = shm_open("/systest", O_RDONLY, 0)) >= 0 &&
+          ftruncate(pid, 0) == -1 && errno == EINVAL);
+    close(pid);
+    // Deleted while open and mapped: the data stays until the last user
+    check("shm_unlink while mapped", shm_unlink("/systest") == 0 && !dir_has("/dev/shm", "systest", 0) &&
+          strcmp(a + 4096, "shared page") == 0);
+    close(fd);
+    close(fd2);
+    a[0] = 'z';
+    check("the mapping works after unlink and close", a[0] == 'z' && b[0] == 'z');
+    munmap(a, 3 * 4096);
+    munmap(b, 3 * 4096);
+    sysinfo(&s1);
+    check("shm: everything freed after the last munmap", s1.mem_free_kb == s0.mem_free_kb);
+
+    // memfd: no name, shared by sending the descriptor (or by fork)
+    sysinfo(&s0);
+    fd = memfd_create("buf", MFD_CLOEXEC);
+    check("memfd_create", fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC && ftruncate(fd, 8192) == 0);
+    a = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    pid = fork();
+    if(pid == 0) {
+        a[5000] = 42;
+        exit(0);
+    }
+    fork_wait(pid);
+    check("memfd: a child's write is seen", a != MAP_FAILED && a[5000] == 42);
+    // Not in /dev/shm
+    check("memfd: no file left in /dev/shm", dir_count("/dev/shm") == 0);
+    close(fd);
+    munmap(a, 8192);
+    sysinfo(&s1);
+    check("memfd: freed with the last user", s1.mem_free_kb == s0.mem_free_kb);
+}
+
+static struct sockaddr_un sun_of(char *path) {
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, path);
+    return a;
+}
+
+static void test_sockets() {
+    sysinfo_t s0, s1;
+    char buf[256];
+    int sv[2];
+    // The first socket mounts the kernel's socket filesystem (kept): before the count
+    if(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+        close(sv[0]);
+        close(sv[1]);
+    }
+    sysinfo(&s0);
+    check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && sv[0] >= 0 && sv[1] > sv[0]);
+    check("socketpair: both ways", write(sv[0], "ping", 4) == 4 && read(sv[1], buf, sizeof(buf)) == 4 &&
+          strncmp(buf, "ping", 4) == 0 && send(sv[1], "pong", 4, 0) == 4 && recv(sv[0], buf, 4, 0) == 4 &&
+          strncmp(buf, "pong", 4) == 0);
+    check("socket: poll POLLIN / POLLOUT", poll1(sv[0], POLLIN | POLLOUT, 0) == POLLOUT &&
+          write(sv[1], "x", 1) == 1 && (poll1(sv[0], POLLIN, 0) & POLLIN));
+    read(sv[0], buf, 1);
+    check("socket: MSG_DONTWAIT on nothing: EAGAIN", recv(sv[0], buf, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    // Fill: 64KB buffered
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    long total = 0, n;
+    char big[4096];
+    memset(big, 'b', sizeof(big));
+    while((n = write(sv[0], big, sizeof(big))) > 0)
+        total += n;
+    check("socket: 64KB buffered, then EAGAIN", n == -1 && errno == EAGAIN && total == SOCK_BUF_SIZE &&
+          poll1(sv[0], POLLOUT, 0) == 0);
+    while(read(sv[1], big, sizeof(big)) == sizeof(big) && (total -= sizeof(big)) > 0)
+        ;
+    fcntl(sv[0], F_SETFL, 0);
+    // Shutdown and close
+    check("shutdown(SHUT_WR): the other side reads the end", shutdown(sv[0], SHUT_WR) == 0 &&
+          read(sv[1], buf, 1) == 0 && write(sv[1], "z", 1) == 1 && read(sv[0], buf, 1) == 1);
+    close(sv[1]);
+    signal(SIGPIPE, SIG_IGN);
+    check("socket: peer closed: read 0, write EPIPE, POLLHUP", read(sv[0], buf, 1) == 0 &&
+          (poll1(sv[0], POLLIN, 0) & POLLHUP) && send(sv[0], "a", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+    signal(SIGPIPE, SIG_DFL);
+    close(sv[0]);
+
+    // A server with a name
+    struct sockaddr_un addr = sun_of("/tmp/systest.sock");
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    check("socket, bind, listen", srv >= 0 && bind(srv, (struct sockaddr *) &addr, sizeof(addr)) == 0 &&
+          listen(srv, 2) == 0);
+    int other = socket(AF_UNIX, SOCK_STREAM, 0);
+    check("bind of a taken name: EADDRINUSE", bind(other, (struct sockaddr *) &addr, sizeof(addr)) == -1 &&
+          errno == EADDRINUSE);
+    struct sockaddr_un none = sun_of("/tmp/nobody.sock");
+    check("connect to nobody: ECONNREFUSED", connect(other, (struct sockaddr *) &none, sizeof(none)) == -1 &&
+          errno == ECONNREFUSED);
+    close(other);
+    check("socket of another family: EAFNOSUPPORT", socket(10, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT);
+    check("socket calls on a file: ENOTSOCK", listen(0, 1) == -1 && errno == ENOTSOCK);
+    check("accept with nobody waiting (non-blocking): EAGAIN", fcntl(srv, F_SETFL, O_NONBLOCK) == 0 &&
+          accept(srv, NULL, NULL) == -1 && errno == EAGAIN && poll1(srv, POLLIN, 0) == 0);
+    fcntl(srv, F_SETFL, 0);
+    // A client in another process: connects (relative name), sends, waits for the answer
+    int pid = fork();
+    if(pid == 0) {
+        chdir("/tmp");
+        struct sockaddr_un rel = sun_of("systest.sock");
+        int c = socket(AF_UNIX, SOCK_STREAM, 0);
+        if(c < 0 || connect(c, (struct sockaddr *) &rel, sizeof(rel)) < 0)
+            exit(1);
+        write(c, "hello server", 12);
+        char b[32];
+        long k = read(c, b, sizeof(b));
+        exit(k == 5 && strncmp(b, "hi c1", 5) == 0 ? 0 : 2);
+    }
+    check("poll on the listener wakes on a connection", (poll1(srv, POLLIN, 3000) & POLLIN) != 0);
+    int c1 = accept(srv, NULL, NULL);
+    memset(buf, 0, sizeof(buf));
+    check("accept, read the client's data", c1 >= 0 && read(c1, buf, sizeof(buf)) == 12 &&
+          strcmp(buf, "hello server") == 0);
+    write(c1, "hi c1", 5);
+    check("the client got the answer", fork_wait(pid) == 0);
+    check("client gone: the server reads the end", read(c1, buf, 1) == 0);
+    close(c1);
+    // Backlog: 2 waiting connections, the third is refused
+    int q[3];
+    for(int i = 0; i < 3; i++)
+        q[i] = socket(AF_UNIX, SOCK_STREAM, 0);
+    check("connect doesn't wait for accept; full queue: EAGAIN",
+          connect(q[0], (struct sockaddr *) &addr, sizeof(addr)) == 0 &&
+          connect(q[1], (struct sockaddr *) &addr, sizeof(addr)) == 0 &&
+          connect(q[2], (struct sockaddr *) &addr, sizeof(addr)) == -1 && errno == EAGAIN &&
+          connect(q[0], (struct sockaddr *) &addr, sizeof(addr)) == -1 && errno == EISCONN);
+    write(q[1], "early", 5);
+    close(srv);
+    check("listener closed: queued clients see the end, the name is free",
+          read(q[0], buf, 1) == 0 && (srv = socket(AF_UNIX, SOCK_STREAM, 0)) >= 0 &&
+          bind(srv, (struct sockaddr *) &addr, sizeof(addr)) == 0);
+    for(int i = 0; i < 3; i++)
+        close(q[i]);
+    listen(srv, 4);
+
+    // Descriptors: a memfd and a pipe end travel with the data
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    connect(c, (struct sockaddr *) &addr, sizeof(addr));
+    int s = accept(srv, NULL, NULL);
+    int mfd = memfd_create("win", 0);
+    ftruncate(mfd, 4096);
+    char *win = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+    strcpy(win, "pixels");
+    int p[2];
+    pipe(p);
+    int give[2] = { mfd, p[1] };
+    check("send_fds: data with 2 descriptors", send_fds(c, "AB", 2, give, 2) == 2);
+    write(c, "CD", 2);
+    close(mfd);
+    close(p[1]);
+    int got[4], ngot = 4;
+    memset(buf, 0, sizeof(buf));
+    long r = recv_fds(s, buf, sizeof(buf), got, &ngot);
+    check("recv_fds: the read stops after the data they came with", r == 2 && strncmp(buf, "AB", 2) == 0 &&
+          ngot == 2 && got[0] >= 0 && got[1] >= 0 && got[0] != got[1]);
+    char *mine = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, got[0], 0);
+    check("the received memfd maps the same pages", mine != MAP_FAILED && strcmp(mine, "pixels") == 0 &&
+          (mine[0] = 'P') && win[0] == 'P');
+    check("the received pipe end works", write(got[1], "!", 1) == 1 && read(p[0], buf, 1) == 1 && buf[0] == '!');
+    close(got[1]);
+    check("the sender's ends closed, the pipe ends with the last", read(p[0], buf, 1) == 0);
+    close(p[0]);
+    ngot = 4;
+    check("the next read: data without descriptors", recv_fds(s, buf, sizeof(buf), got + 2, &ngot) == 2 &&
+          ngot == 0 && strncmp(buf, "CD", 2) == 0);
+    // sendmsg / recvmsg with SCM_RIGHTS
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int))]; } ctl;
+    struct iovec iov[2] = { { "he", 2 }, { "llo", 3 } };
+    struct msghdr m;
+    memset(&m, 0, sizeof(m));
+    m.msg_iov = iov;
+    m.msg_iovlen = 2;
+    m.msg_control = &ctl;
+    m.msg_controllen = sizeof(ctl);
+    ctl.h.cmsg_level = SOL_SOCKET;
+    ctl.h.cmsg_type = SCM_RIGHTS;
+    ctl.h.cmsg_len = CMSG_LEN(sizeof(int));
+    *(int *) CMSG_DATA(&ctl.h) = got[0];
+    check("sendmsg with SCM_RIGHTS", sendmsg(s, &m, 0) == 5);
+    char r1[2], r2[8];
+    struct iovec riov[2] = { { r1, 2 }, { r2, 8 } };
+    union { struct cmsghdr h; char space[CMSG_SPACE(2 * sizeof(int))]; } rctl;
+    memset(&m, 0, sizeof(m));
+    m.msg_iov = riov;
+    m.msg_iovlen = 2;
+    m.msg_control = &rctl;
+    m.msg_controllen = sizeof(rctl);
+    r = recvmsg(c, &m, 0);
+    struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+    int rfd = h ? *(int *) CMSG_DATA(h) : -1;
+    check("recvmsg: the data in the iovecs and the descriptor", r == 5 && strncmp(r1, "he", 2) == 0 &&
+          strncmp(r2, "llo", 3) == 0 && h && h->cmsg_type == SCM_RIGHTS && h->cmsg_len == CMSG_LEN(sizeof(int)) &&
+          m.msg_flags == 0 && rfd >= 0 && fcntl(rfd, F_GETFD) == 0);
+    // A plain read of data that has descriptors closes them; no room: MSG_CTRUNC
+    send_fds(s, "q", 1, &rfd, 1);
+    check("a plain read of data with descriptors", read(c, buf, 10) == 1 && buf[0] == 'q');
+    send_fds(s, "w", 1, &rfd, 1);
+    memset(&m, 0, sizeof(m));
+    riov[0].iov_len = 2;
+    m.msg_iov = riov;
+    m.msg_iovlen = 1;
+    check("recvmsg without room for descriptors: MSG_CTRUNC", recvmsg(c, &m, 0) == 1 && (m.msg_flags & MSG_CTRUNC));
+    check("send_fds: bad descriptor EBADF, too many EINVAL", send_fds(s, "x", 1, (int[]) {55}, 1) == -1 &&
+          errno == EBADF && send_fds(s, "x", 1, got, 9) == -1 && errno == EINVAL);
+    close(rfd);
+    close(got[0]);
+    munmap(win, 4096);
+    munmap(mine, 4096);
+    close(c);
+    close(s);
+    close(srv);
+    sysinfo(&s1);
+    check("sockets: everything freed", s1.mem_free_kb == s0.mem_free_kb &&
+          s1.kernel_heap_used_kb == s0.kernel_heap_used_kb);
+}
+
+/*
+ * Pseudo-terminals: line discipline, raw mode, sessions, signals, hangup
+ */
+static volatile int pty_got_int = 0, pty_got_winch = 0;
+static void pty_on_int(int sig) {
+    (void) sig;
+    pty_got_int = 1;
+}
+static void pty_on_winch(int sig) {
+    (void) sig;
+    pty_got_winch = 1;
+}
+
+// Reads what is there now (non-blocking) into buf, as a string
+/*
+ * AF_INET over the loopback interface: UDP sockets, ping sockets, the
+ * interface ioctls (the network card is tested by tests/net-test.py)
+ */
+static struct sockaddr_in sin_of(const char *addr, int port) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    inet_pton(AF_INET, addr, &a.sin_addr);
+    return a;
+}
+
+static void test_inet() {
+    char buf[256];
+    check("inet_pton / inet_ntop", inet_addr("192.168.56.2") == htonl(0xC0A83802) &&
+          inet_addr("1.2.3") == INADDR_NONE && inet_addr("1.2.3.256") == INADDR_NONE &&
+          strcmp(inet_ntop(AF_INET, &(struct in_addr){htonl(0x0A00020F)}, buf, sizeof(buf)), "10.0.2.15") == 0);
+    check("AF_INET SOCK_STREAM: EPROTONOSUPPORT (no TCP yet)",
+          socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EPROTONOSUPPORT);
+
+    // Interfaces
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof(r));
+    strcpy(r.ifr_name, "lo");
+    check("SIOCGIFFLAGS lo: up, loopback, running", s >= 0 && ioctl(s, SIOCGIFFLAGS, &r) == 0 &&
+          (r.ifr_flags & (IFF_UP | IFF_LOOPBACK | IFF_RUNNING)) == (IFF_UP | IFF_LOOPBACK | IFF_RUNNING));
+    check("SIOCGIFADDR lo: 127.0.0.1", ioctl(s, SIOCGIFADDR, &r) == 0 &&
+          ((struct sockaddr_in *) &r.ifr_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    check("if_nametoindex / if_indextoname", if_nametoindex("lo") > 0 &&
+          if_indextoname(if_nametoindex("lo"), buf) && strcmp(buf, "lo") == 0 && if_nametoindex("nope0") == 0);
+    strcpy(r.ifr_name, "nope0");
+    check("ioctl on an unknown interface: ENODEV", ioctl(s, SIOCGIFFLAGS, &r) == -1 && errno == ENODEV);
+    close(s);
+
+    // UDP
+    int a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in la = sin_of("127.0.0.1", 0), got;
+    socklen_t len = sizeof(got);
+    check("udp: bind port 0 picks a port", bind(a, (struct sockaddr *) &la, sizeof(la)) == 0 &&
+          getsockname(a, (struct sockaddr *) &got, &len) == 0 && got.sin_port != 0 &&
+          got.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    struct sockaddr_in aaddr = got;
+    struct sockaddr_in taken = aaddr;
+    check("udp: bind of a taken port: EADDRINUSE", bind(b, (struct sockaddr *) &taken, sizeof(taken)) == -1 &&
+          errno == EADDRINUSE);
+    check("udp: sendto over lo", sendto(b, "hello udp", 9, 0, (struct sockaddr *) &aaddr, sizeof(aaddr)) == 9);
+    check("udp: poll wakes, FIONREAD = datagram size", (poll1(a, POLLIN, 2000) & POLLIN) &&
+          ioctl(a, FIONREAD, &(int){0}) == 0);
+    int avail = 0;
+    ioctl(a, FIONREAD, &avail);
+    check("udp: FIONREAD is 9", avail == 9);
+    check("udp: MSG_PEEK leaves it", recv(a, buf, sizeof(buf), MSG_PEEK) == 9);
+    struct sockaddr_in from;
+    len = sizeof(from);
+    memset(buf, 0, sizeof(buf));
+    long n = recvfrom(a, buf, sizeof(buf), 0, (struct sockaddr *) &from, &len);
+    struct sockaddr_in bname;
+    socklen_t blen = sizeof(bname);
+    getsockname(b, (struct sockaddr *) &bname, &blen);
+    check("udp: recvfrom gets the data and the sender (autobound)", n == 9 && memcmp(buf, "hello udp", 9) == 0 &&
+          from.sin_family == AF_INET && from.sin_port == bname.sin_port && bname.sin_port != 0 &&
+          from.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    sendto(b, "0123456789", 10, 0, (struct sockaddr *) &aaddr, sizeof(aaddr));
+    poll1(a, POLLIN, 2000);
+    check("udp: short buffer truncates, MSG_TRUNC gives the real size", recv(a, buf, 4, MSG_TRUNC) == 10);
+    check("udp: non-blocking recv with nothing: EAGAIN", recv(a, buf, sizeof(buf), MSG_DONTWAIT) == -1 &&
+          errno == EAGAIN);
+    struct timeval tv = {0, 100000};
+    check("udp: SO_RCVTIMEO: EAGAIN after the timeout", setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 &&
+          recv(a, buf, sizeof(buf), 0) == -1 && errno == EAGAIN);
+    check("udp: connect, send, getpeername", connect(b, (struct sockaddr *) &aaddr, sizeof(aaddr)) == 0 &&
+          send(b, "x", 1, 0) == 1 && (poll1(a, POLLIN, 2000) & POLLIN) && recv(a, buf, 1, 0) == 1 &&
+          getpeername(b, (struct sockaddr *) &got, &(socklen_t){sizeof(got)}) == 0 && got.sin_port == aaddr.sin_port);
+    struct sockaddr_in bcast = sin_of("255.255.255.255", 9);
+    check("udp: broadcast without SO_BROADCAST: EACCES",
+          sendto(a, "b", 1, 0, (struct sockaddr *) &bcast, sizeof(bcast)) == -1 && errno == EACCES);
+    // A port nobody has: ICMP port unreachable comes back to the connected socket
+    close(a);
+    send(b, "y", 1, 0);
+    check("udp: send to a closed port: ECONNREFUSED", (poll1(b, POLLIN, 2000) & POLLERR) &&
+          recv(b, buf, 1, 0) == -1 && errno == ECONNREFUSED);
+    close(b);
+
+    // Ping socket: echo request to 127.0.0.1, the reply has our sequence number
+    int p = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+    struct icmphdr h;
+    memset(&h, 0, sizeof(h));
+    h.type = ICMP_ECHO;
+    h.un.echo.sequence = htons(7);
+    struct sockaddr_in lo = sin_of("127.0.0.1", 0);
+    check("ping socket: echo to 127.0.0.1", p >= 0 &&
+          sendto(p, &h, sizeof(h), 0, (struct sockaddr *) &lo, sizeof(lo)) == sizeof(h));
+    struct icmphdr *rh = (struct icmphdr *) buf;
+    check("ping socket: echo reply with our sequence", (poll1(p, POLLIN, 2000) & POLLIN) &&
+          recv(p, buf, sizeof(buf), 0) == sizeof(h) && rh->type == ICMP_ECHOREPLY &&
+          ntohs(rh->un.echo.sequence) == 7);
+    h.type = ICMP_TIME_EXCEEDED;
+    check("ping socket: only echo requests: EINVAL",
+          sendto(p, &h, sizeof(h), 0, (struct sockaddr *) &lo, sizeof(lo)) == -1 && errno == EINVAL);
+    close(p);
+}
+
+static long drain(int fd, char *buf, long size) {
+    long total = 0, n;
+    int fl = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    while(total < size - 1 && (n = read(fd, buf + total, size - 1 - total)) > 0)
+        total += n;
+    fcntl(fd, F_SETFL, fl);
+    buf[total] = 0;
+    return total;
+}
+
+static void test_pty() {
+    sysinfo_t s0, s1;
+    sysinfo(&s0);
+    int m, s;
+    char name[32], buf[128];
+    check("openpty", openpty(&m, &s, name, NULL, NULL) == 0 && strncmp(name, "/dev/pts/", 9) == 0 &&
+          isatty(s) && isatty(m) && dir_has("/dev/pts", name + 9, 0) && strcmp(ptsname(m), name) == 0);
+    write(m, "ab", 2);
+    check("pty: nothing to read before Enter", poll1(s, POLLIN, 0) == 0);
+    write(m, "\r", 1);
+    memset(buf, 0, sizeof(buf));
+    check("pty: Enter (CR) gives the line with NL", poll1(s, POLLIN, 0) == POLLIN && read(s, buf, sizeof(buf)) == 3 &&
+          strcmp(buf, "ab\n") == 0);
+    check("pty: echo on the master (NL as CR NL)", (poll1(m, POLLIN, 0) & POLLIN) && drain(m, buf, sizeof(buf)) == 4 &&
+          strcmp(buf, "ab\r\n") == 0);
+    write(m, "xy\x7fz\n", 5);
+    memset(buf, 0, sizeof(buf));
+    check("pty: erase", read(s, buf, sizeof(buf)) == 3 && strcmp(buf, "xz\n") == 0);
+    drain(m, buf, sizeof(buf));
+    check("pty: erase echoes \\b \\b", strcmp(buf, "xy\b \bz\r\n") == 0);
+    write(m, "junk\x15ok two\x17\n", 13);
+    memset(buf, 0, sizeof(buf));
+    check("pty: Ctrl+U, Ctrl+W", read(s, buf, sizeof(buf)) == 4 && strcmp(buf, "ok \n") == 0);
+    write(m, "1\n2\n", 4);
+    memset(buf, 0, sizeof(buf));
+    check("pty: one line per read", read(s, buf, sizeof(buf)) == 2 && strcmp(buf, "1\n") == 0 &&
+          read(s, buf, sizeof(buf)) == 2 && buf[0] == '2');
+    write(m, "\x04", 1);
+    check("pty: Ctrl+D on an empty line: end of the input", read(s, buf, sizeof(buf)) == 0);
+    drain(m, buf, sizeof(buf));
+    write(s, "hi\n", 3);
+    check("pty: program output NL becomes CR NL", drain(m, buf, sizeof(buf)) == 4 && strcmp(buf, "hi\r\n") == 0);
+    // Raw mode
+    struct termios t, saved;
+    check("tcgetattr", tcgetattr(s, &t) == 0 && (t.c_lflag & ICANON) && (t.c_lflag & ECHO) && t.c_cc[VINTR] == 3);
+    saved = t;
+    cfmakeraw(&t);
+    check("tcsetattr raw", tcsetattr(s, TCSANOW, &t) == 0);
+    write(m, "\r\x03q", 3);
+    memset(buf, 0, sizeof(buf));
+    check("raw: bytes as typed, no echo, no signal", read(s, buf, sizeof(buf)) == 3 && buf[0] == '\r' &&
+          buf[1] == 3 && buf[2] == 'q' && poll1(m, POLLIN, 0) == 0);
+    write(s, "a\n", 2);
+    check("raw: no output processing", drain(m, buf, sizeof(buf)) == 2 && strcmp(buf, "a\n") == 0);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 2;
+    tcsetattr(s, TCSANOW, &t);
+    unsigned long t0 = ticks();
+    long n = read(s, buf, 1);
+    unsigned long dt = ticks() - t0;
+    check("raw: VMIN 0, VTIME 2 gives 0 after 0.2 s", n == 0 && dt >= 180 && dt < 700);
+    tcsetattr(s, TCSAFLUSH, &saved);
+    struct winsize ws = { 30, 100, 0, 0 }, ws2;
+    check("TIOCSWINSZ / TIOCGWINSZ", ioctl(m, TIOCSWINSZ, &ws) == 0 && ioctl(s, TIOCGWINSZ, &ws2) == 0 &&
+          ws2.ws_row == 30 && ws2.ws_col == 100);
+    check("setsid in a group leader: EPERM", setsid() == -1 && errno == EPERM);
+    check("not our controlling terminal: tcgetpgrp ENOTTY", tcgetpgrp(s) == -1 && errno == ENOTTY);
+
+    // A session on the terminal: Ctrl+C and a size change reach its group
+    int ready[2];
+    pipe(ready);
+    int pid = fork();
+    if(pid == 0) {
+        if(setsid() != getpid() || getsid(0) != getpid() || getpgrp() != getpid())
+            exit(1);
+        int tf = open(name, O_RDWR);
+        if(tf < 0)
+            exit(2);
+        if(tcgetpgrp(tf) != getpid() || tcgetsid(tf) != getpid())
+            exit(3);
+        signal(SIGINT, pty_on_int);
+        signal(SIGWINCH, pty_on_winch);
+        write(ready[1], "r", 1);
+        for(int i = 0; i < 300 && !(pty_got_int && pty_got_winch); i++)
+            msleep(10);
+        exit(pty_got_int && pty_got_winch ? 0 : 4);
+    }
+    read(ready[0], buf, 1);
+    check("pty: the session leader got it as its terminal", tcgetsid(m) == pid);
+    ws.ws_col = 120;
+    ioctl(m, TIOCSWINSZ, &ws);
+    write(m, "\x03", 1);
+    check("pty: Ctrl+C and SIGWINCH reach the foreground group", fork_wait(pid) == 0);
+    close(ready[0]);
+    close(ready[1]);
+    drain(m, buf, sizeof(buf));
+    check("pty: Ctrl+C echoes ^C", strcmp(buf, "^C\r\n") == 0);
+    pid = fork();
+    if(pid == 0)
+        exit(setpgid(0, 0) == 0 && getpgrp() == getpid() ? 0 : 1);
+    check("setpgid(0, 0)", fork_wait(pid) == 0);
+
+    // Hangup: the master closes
+    close(m);
+    check("master closed: slave reads 0, writes EIO, POLLHUP", read(s, buf, 1) == 0 && write(s, "x", 1) == -1 &&
+          errno == EIO && (poll1(s, POLLIN, 0) & POLLHUP));
+    close(s);
+    check("/dev/pts/N is gone", !dir_has("/dev/pts", name + 9, 0) && open(name, O_RDWR) == -1);
+    openpty(&m, &s, name, NULL, NULL);
+    write(s, "bye", 3);
+    close(s);
+    check("slave closed: master reads the rest, then EIO", drain(m, buf, sizeof(buf)) == 3 &&
+          read(m, buf, 1) == -1 && errno == EIO && (poll1(m, POLLIN, 0) & POLLHUP));
+    close(m);
+    for(int i = 0; i < 20; i++) {
+        openpty(&m, &s, NULL, NULL, NULL);
+        write(m, "x\n", 2);
+        close(m);
+        close(s);
+    }
+    sysinfo(&s1);
+    check("pty: open/close 20 times, nothing lost", s1.mem_free_kb == s0.mem_free_kb &&
+          s1.kernel_heap_used_kb == s0.kernel_heap_used_kb);
+}
+
+/*
+ * The compositor: a client connects, makes a window, draws, gets keys and
+ * clicks (injected into /dev/input), then Ctrl+Alt+Backspace ends it
+ */
+static int gui_wait(gui_event_t *ev, uint32_t type, int ms) {
+    unsigned long end = ticks() + ms;
+    while(ticks() < end) {
+        if(gui_event(ev, 50) == 1 && ev->type == type)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * Programs on a pty (a terminal window): keys in raw mode, clear, the
+ * foreground group moved by spawn / tcsetpgrp, sh and editor driven through the master
+ */
+static int has(const char *buf, const char *want) {
+    int n = strlen(want);
+    for(const char *p = buf; *p; p++)
+        if(strncmp(p, want, n) == 0)
+            return 1;
+    return 0;
+}
+
+// Reads the master until want appears (or ms pass): 1 if it did
+static int read_until(int fd, char *buf, long size, const char *want, int ms) {
+    long total = 0;
+    buf[0] = 0;
+    unsigned long end = ticks() + ms;
+    while(ticks() < end && !has(buf, want) && total < size - 1) {
+        if(poll1(fd, POLLIN, 50) > 0) {
+            long n = read(fd, buf + total, size - 1 - total);
+            if(n <= 0)
+                break;
+            total += n;
+            buf[total] = 0;
+        }
+    }
+    return has(buf, want);
+}
+
+// A child running argv on the slave side of a new pty, as a new session
+static int run_on_pty(int *master, char **argv) {
+    char name[32];
+    int s;
+    if(openpty(master, &s, name, NULL, NULL) < 0)
+        return -1;
+    int pid = fork();
+    // The parent closes its slave after the fork, the child only after opening the
+    // slave again as its terminal: the master never sees a pty without a slave
+    // (both closing at once on two CPUs would leave none for a moment: EIO)
+    if(pid != 0)
+        close(s);
+    if(pid == 0) {
+        setsid();
+        s = open(name, O_RDWR);
+        for(int i = 0; i < 3; i++)
+            dup2(s, i);
+        for(int i = 3; i < 64; i++)
+            close(i);
+        execv(argv[0], argv);
+        exit(127);
+    }
+    return pid;
+}
+
+static void test_pty_apps() {
+    char b[] = "abcdef";
+    memmove(b + 1, b, 4);
+    int ok = strcmp(b, "aabcdf") == 0;
+    memmove(b, b + 2, 4);
+    check("memmove, both ways", ok && strcmp(b, "bcdfdf") == 0);
+
+    int m, s;
+    char buf[2048];
+    openpty(&m, &s, NULL, NULL, NULL);
+    struct termios saved, now;
+    check("tty_raw", tty_raw(s, &saved) == 0 && tcgetattr(s, &now) == 0 && !(now.c_lflag & (ICANON | ECHO | ISIG)) &&
+          (now.c_oflag & ONLCR) && (saved.c_lflag & ICANON));
+    write(m, "\x1b[A\x1bOH\x1b[3~\x1b[5~\r\x7f" "q", 17);
+    int k1 = tty_readkey(s, 500), k2 = tty_readkey(s, 500), k3 = tty_readkey(s, 500), k4 = tty_readkey(s, 500);
+    int k5 = tty_readkey(s, 500), k6 = tty_readkey(s, 500), k7 = tty_readkey(s, 500);
+    check("tty_readkey: arrows, Home, Delete, PageUp, Enter, Backspace", k1 == KEY_UP && k2 == KEY_HOME &&
+          k3 == KEY_DELETE && k4 == KEY_PGUP && k5 == '\n' && k6 == '\b' && k7 == 'q');
+    write(m, "\x1b", 1);
+    unsigned long t0 = ticks();
+    int esc = tty_readkey(s, 500);
+    int none = tty_readkey(s, 50);
+    check("tty_readkey: a lone Esc, then the timeout", esc == 27 && none == 0 && ticks() - t0 < 400);
+    check("tty_raw: no echo", drain(m, buf, sizeof(buf)) == 0);
+    int out = dup(1);
+    dup2(s, 1);
+    system("clear");
+    dup2(out, 1);
+    close(out);
+    check("clear on a pty: ANSI", drain(m, buf, sizeof(buf)) == 7 && strcmp(buf, "\x1b[H\x1b[2J") == 0);
+    close(m);
+    close(s);
+
+    // spawn (SPAWN_FOREGROUND) moves the foreground group of the pty, tcsetpgrp back
+    char name[32];
+    openpty(&m, &s, name, NULL, NULL);
+    close(s);
+    int pid = fork();
+    if(pid == 0) {
+        setsid();
+        int t = open(name, O_RDWR);
+        int c = spawn("/apps/sleep", "0.3", SPAWN_FOREGROUND);
+        int fg1 = tcgetpgrp(t);
+        int status;
+        waitpid(c, &status, 0);
+        tcsetpgrp(t, getpgrp());
+        exit(c > 0 && fg1 == c && tcgetpgrp(t) == getpgrp() ? 0 : 1);
+    }
+    check("pty: spawn in the foreground, tcsetpgrp back", fork_wait(pid) == 0);
+    close(m);
+
+    // sh in a terminal: a command, Ctrl+C of a command, Ctrl+D
+    char *sh[] = {"/apps/sh", NULL};
+    pid = run_on_pty(&m, sh);
+    check("sh on a pty: the prompt", read_until(m, buf, sizeof(buf), "$ ", 10000));
+    write(m, "echo pty-ok\r", 12);
+    check("sh on a pty: echo of the line, the output", read_until(m, buf, sizeof(buf), "pty-ok\r\npty-ok\r\n", 3000) ||
+          has(buf, "pty-ok\r\n"));
+    read_until(m, buf, sizeof(buf), "$ ", 2000);
+    write(m, "sleep 20\r", 9);
+    msleep(400);
+    t0 = ticks();
+    write(m, "\x03", 1);
+    check("sh on a pty: Ctrl+C stops the command", read_until(m, buf, sizeof(buf), "$ ", 3000) &&
+          has(buf, "^C") && ticks() - t0 < 2000);
+    write(m, "\x04", 1);
+    check("sh on a pty: Ctrl+D ends the shell", fork_wait(pid) == 0);
+    close(m);
+
+    // editor in a terminal: type, save, quit
+    remove("/tmp/ed.txt");
+    char *ed[] = {"/apps/editor", "/tmp/ed.txt", NULL};
+    pid = run_on_pty(&m, ed);
+    int alt = read_until(m, buf, sizeof(buf), "\x1b[?1049h", 10000);
+    write(m, "abc\rdef\x1b[D\x7fX\x13", 13);
+    static char screen[32768];      // every key redraws the screen
+    int saved_ok = read_until(m, screen, sizeof(screen), "saved", 3000);
+    write(m, "\x11", 1);
+    unsigned long t1 = ticks();
+    int code = -1, w;
+    while((w = waitpid(pid, &code, WNOHANG)) == 0 && ticks() - t1 < 3000)
+        msleep(20);
+    if(w == 0) {
+        kill(pid, SIGKILL);     // don't hang the test
+        fork_wait(pid);
+        code = -1;
+    }
+    FILE *f = fopen("/tmp/ed.txt", "r");
+    char text[32] = {0};
+    if(f) {
+        fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+    }
+    check("editor on a pty: typed, saved, quit", alt && saved_ok && code == 0 && strcmp(text, "abc\ndXf\n") == 0);
+    remove("/tmp/ed.txt");
+    close(m);
+}
+
+/*
+ * The system console and the termios calls: /dev/console (ttyS0), TIOCCONS,
+ * tcdrain / tcflush / tcflow, UTF-8 in the line discipline, the removed calls
+ */
+static void test_console() {
+    check("/dev/console and /dev/ttyS0 exist", dir_has("/dev", "console", 0) && dir_has("/dev", "ttyS0", 0));
+    int c = open("/dev/console", O_RDWR);
+    struct termios t;
+    check("/dev/console is a terminal", c >= 0 && isatty(c) && tcgetattr(c, &t) == 0);
+    check("isatty: a file is not one", !isatty(open("/apps/systest", O_RDONLY)));
+    check("calls not implemented: ENOSYS", syscall(174, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
+          syscall(177, 0, 0, 0, 0, 0) == -1 && syscall(1005, 0, 0, 0, 0, 0) == -1);
+    char buf[256];
+    int m, s;
+    if(openpty(&m, &s, NULL, NULL, NULL) < 0) {
+        check("openpty for the console tests", 0);
+        return;
+    }
+    // TIOCCONS: what is written to /dev/console goes to the pty
+    check("TIOCCONS: not on the master", ioctl(m, TIOCCONS, NULL) == -1 && errno == EINVAL);
+    // (our own output goes to /dev/console too: checked once it is back)
+    int on = ioctl(s, TIOCCONS, NULL) == 0;
+    write(c, "cons-x\n", 7);
+    int reached = drain(m, buf, sizeof(buf)) == 8 && has(buf, "cons-x\r\n");
+    int off = ioctl(s, TIOCCONS, NULL) == 0;
+    check("TIOCCONS on the slave", on);
+    check("TIOCCONS: /dev/console writes reach the pty", reached);
+    check("TIOCCONS again: back to the serial line", off);
+    drain(m, buf, sizeof(buf));
+    write(c, "systest: console\n", 17);
+    check("TIOCCONS off: nothing on the pty", drain(m, buf, sizeof(buf)) == 0);
+    ioctl(s, TIOCCONS, NULL);
+    close(s);       // the redirect goes with the terminal
+    close(m);
+    write(c, "", 0);
+    check("TIOCCONS: a closed terminal: the serial line again", write(c, "systest: back\n", 14) == 14);
+    close(c);
+
+    openpty(&m, &s, NULL, NULL, NULL);
+    // tcflush: the input typed and not read is gone
+    write(m, "abc\n", 4);
+    check("tcflush(TCIFLUSH)", tcflush(s, TCIFLUSH) == 0 && poll1(s, POLLIN, 0) == 0);
+    drain(m, buf, sizeof(buf));     // the echo
+    // tcflow: output stopped, then started again
+    check("tcflow(TCOOFF)", tcflow(s, TCOOFF) == 0 && write(s, "x", 1) == 1 && poll1(m, POLLIN, 0) == 0);
+    int q = -1;
+    check("TIOCOUTQ counts the stopped output", ioctl(s, TIOCOUTQ, &q) == 0 && q == 1);
+    check("tcflow(TCOON)", tcflow(s, TCOON) == 0 && (poll1(m, POLLIN, 100) & POLLIN) &&
+          drain(m, buf, sizeof(buf)) == 1 && buf[0] == 'x');
+    check("tcdrain, tcsendbreak", tcdrain(s) == 0 && tcsendbreak(s, 0) == 0);
+    // UTF-8: one erase takes the whole character
+    write(m, "a\xc3\xa9\x7f\n", 5);
+    long n = read(s, buf, sizeof(buf));
+    check("line editing: erase of a UTF-8 character", n == 2 && buf[0] == 'a' && buf[1] == '\n');
+    drain(m, buf, sizeof(buf));
+    close(s);
+    close(m);
+}
+
+static void vt_reply(void *ctx, const char *s, int n) {
+    char *out = ctx;
+    memcpy(out, s, n);
+    out[n] = 0;
+}
+
+/*
+ * The keymap (keys to characters, in the programs now) and the terminal screen
+ * shared by term and consoled (UTF-8, scrollback)
+ */
+static void test_keys_screen() {
+    keymap_t km;
+    memset(&km, 0, sizeof(km));
+    check("keymap: a, A, Ctrl+A", keymap_char(&km, KC_A) == 'a' && keymap_char_mods(KC_A, INPUT_MOD_SHIFT, 0) == 'A' &&
+          keymap_char_mods(KC_A, INPUT_MOD_CTRL, 0) == 1 && keymap_char_mods(KC_1, INPUT_MOD_SHIFT, 0) == '!');
+    keymap_update(&km, KC_CAPSLOCK, 1);
+    keymap_update(&km, KC_CAPSLOCK, 0);
+    int caps = keymap_char(&km, KC_A) == 'A' && keymap_char(&km, KC_1) == '1';
+    keymap_update(&km, KC_LEFTSHIFT, 1);
+    check("keymap: Caps Lock, Shift", caps && keymap_char(&km, KC_A) == 'a' && km.mods == INPUT_MOD_SHIFT);
+    keymap_update(&km, KC_LEFTSHIFT, 0);
+    check("keymap: keys without a character", keymap_char(&km, KC_UP) == KEY_UP && keymap_char(&km, KC_ENTER) == '\n' &&
+          keymap_char(&km, KC_LEFTSHIFT) == 0);
+    char b[8];
+    int n1 = keymap_bytes_mods(KC_UP, 0, 0, b);
+    int up = n1 == 3 && memcmp(b, "\x1b[A", 3) == 0;
+    int n2 = keymap_bytes_mods(KC_X, INPUT_MOD_ALT, 0, b);
+    int alt = n2 == 2 && b[0] == 27 && b[1] == 'x';
+    int n3 = keymap_bytes_mods(KC_F1, 0, 0, b);
+    int f1 = n3 == 3 && memcmp(b, "\x1bOP", 3) == 0;
+    check("keymap: terminal bytes (arrows, Alt, F1, Enter, Backspace)", up && alt && f1 &&
+          keymap_bytes_mods(KC_ENTER, 0, 0, b) == 1 && b[0] == '\r' &&
+          keymap_bytes_mods(KC_BACKSPACE, 0, 0, b) == 1 && b[0] == 0x7f &&
+          keymap_bytes(&km, KC_A, 0, b) == 0);
+
+    int len;
+    char enc[4];
+    check("utf8: decode, encode, bad bytes", utf8_decode("\xc3\xa9", 2, &len) == 0xE9 && len == 2 &&
+          utf8_decode("\xe2\x82\xac", 3, &len) == 0x20AC && len == 3 &&
+          utf8_decode("\xc3(", 2, &len) == 0xFFFD && len == 1 &&
+          utf8_decode("\xc0\xaf", 2, &len) == 0xFFFD && utf8_encode(0x20AC, enc) == 3 &&
+          memcmp(enc, "\xe2\x82\xac", 3) == 0);
+
+    vtscreen_t vt;
+    char answer[32] = "";
+    if(vt_init(&vt, 10, 3, 100) < 0) {
+        check("vtscreen: init", 0);
+        return;
+    }
+    vt.reply = vt_reply;
+    vt.ctx = answer;
+    vt_feed(&vt, "h\xc3\xa9llo \xe2\x82", 9);
+    vt_feed(&vt, "\xac!", 2);       // a character cut between two reads
+    check("vtscreen: UTF-8 to code points", vt_cell(&vt, 0, 0).ch == 'h' && vt_cell(&vt, 1, 0).ch == 0xE9 &&
+          vt_cell(&vt, 2, 0).ch == 'l' && vt_cell(&vt, 6, 0).ch == 0x20AC && vt_cell(&vt, 7, 0).ch == '!' &&
+          vt.cx == 8);
+    vt_feed(&vt, "\x80x", 2);
+    check("vtscreen: a bad byte is U+FFFD", vt_cell(&vt, 8, 0).ch == 0xFFFD && vt_cell(&vt, 9, 0).ch == 'x');
+    vt_feed(&vt, "\r\n\x1b[31mred\x1b[0m\r\nthree\r\nfour", 29);
+    check("vtscreen: colors, scrolled into the scrollback", vt.hist_len == 1 && vt_cell(&vt, 0, 0).ch == 'r' &&
+          vt_cell(&vt, 0, 0).fg == 1 && vt_cell(&vt, 0, 2).ch == 'f');
+    vt_scroll_view(&vt, 5);
+    check("vtscreen: looking back", vt.view == 1 && vt_cell(&vt, 0, 0).ch == 'h' && vt_cell(&vt, 0, 1).ch == 'r' &&
+          !vt_is_cursor(&vt, vt.cx, vt.cy));
+    vt_set_view(&vt, 0);
+    vt_feed(&vt, "\x1b[?1049h\x1b[2J\r\n\r\n\r\n\r\n\x1b[?1049l", 32);
+    check("vtscreen: the alternate screen keeps no history", vt.hist_len == 1 && vt_cell(&vt, 0, 2).ch == 'f');
+    vt_feed(&vt, "\x1b[6n", 4);
+    check("vtscreen: cursor position report", strcmp(answer, "\x1b[3;5R") == 0);
+    vt_feed(&vt, "\x1b[38;5;196mX", 12);
+    check("vtscreen: 256 colors to 16", vt_cell(&vt, 4, 2).fg == 9);
+    check("vtscreen: resize keeps the bottom", vt_resize(&vt, 6, 2) == 0 && vt_cell(&vt, 0, 1).ch == 'f' &&
+          vt.cols == 6 && vt.rows == 2);
+    vt_free(&vt);
+}
+
+/*
+ * seatd: sessions, VT switches, the fb master and revoked input descriptors
+ */
+static int seat_wait(seat_t *st, seat_event_t *e, int type, int ms) {
+    unsigned long end = ticks() + ms;
+    while(ticks() < end) {
+        int r = seat_dispatch(st, e);
+        if(r < 0)
+            return 0;
+        if(r == 1 && e->type == type)
+            return 1;
+        if(r == 1 && e->type == SEAT_EV_DISABLE)
+            seat_ack_disable(st);
+        if(r == 0)
+            poll1(seat_fd(st), POLLIN, 50);
+    }
+    return 0;
+}
+
+static void test_seat() {
+    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/core/seatd") != STAT_FILE) {
+        printf("seatd: no /dev/fb, skipped\n");
+        return;
+    }
+    // Without seatd: the devices directly, the first VT at once
+    seat_t a, b;
+    seat_event_t e;
+    check("seat: no seatd: the devices directly", seat_open(&a, 1, 2) == 0 && seat_fd(&a) == -1 && a.fb >= 0 &&
+          seat_dispatch(&a, &e) == 1 && e.type == SEAT_EV_ENABLE && e.vt == 1 &&
+          seat_switch(&a, 2) == 0 && seat_dispatch(&a, &e) == 1 && e.vt == 2 && seat_switch(&a, 5) == -1);
+    seat_close(&a);
+
+    int pid = fork();
+    if(pid == 0) {
+        char *argv[] = {"/apps/core/seatd", NULL};
+        execv(argv[0], argv);
+        exit(127);
+    }
+    int up = 0;
+    for(int i = 0; i < 100 && !up; i++) {
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        strcpy(addr.sun_path, SEAT_SOCKET);
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        up = connect(fd, (struct sockaddr *) &addr, sizeof(addr)) == 0;
+        close(fd);
+        if(!up)
+            msleep(20);
+    }
+    check("seatd: listens", up);
+    int ok = seat_open(&a, 1, 2) == 0 && seat_fd(&a) >= 0 && a.first == 1 && a.count == 2;
+    check("seatd: a session, shown at once (fb master, input)", ok && seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) &&
+          e.vt == 1 && a.fb >= 0 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
+    seat_t c;
+    check("seatd: a VT that is taken: refused", seat_open(&c, 2, 1) == -1);
+    check("seatd: only the consoles and the desktop get the screen", seat_open(&c, 8, 1) == -1 &&
+          seat_open(&c, 1, 7) == -1);
+    int akbd = dup(a.kbd);
+    check("seatd: a second session gets VT 7 and the screen", seat_open(&b, 0, 1) == 0 && b.first == 7 &&
+          seat_wait(&a, &e, SEAT_EV_DISABLE, 2000) && seat_wait(&b, &e, SEAT_EV_ENABLE, 2000) && e.vt == 7 &&
+          ioctl(b.fb, FBIO_IS_MASTER, NULL) == 1);
+    input_event_t ev;
+    check("seatd: the first one's input is revoked", read(akbd, &ev, sizeof(ev)) == -1 && errno == ENODEV);
+    close(akbd);
+    seat_ack_disable(&a);
+    check("seatd: switch back to VT 2", seat_switch(&b, 2) == 0 && seat_wait(&a, &e, SEAT_EV_ENABLE, 3000) &&
+          e.vt == 2 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
+    check("seatd: VT 1 of the same session keeps its devices", seat_switch(&a, 1) == 0 &&
+          seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) && e.vt == 1 && a.kbd >= 0);
+    seat_close(&b);
+    seat_close(&a);
+    kill(pid, SIGTERM);
+    fork_wait(pid);
+    int fd = -1;
+    for(int i = 0; i < 50 && fd < 0; i++) {
+        fd = open("/dev/fb", O_RDWR);
+        if(fd < 0)
+            msleep(20);
+    }
+    check("seatd gone: the screen is free again", fd >= 0);
+    close(fd);
+}
+
+static void test_compositor() {
+    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/compositor") != STAT_FILE) {
+        printf("compositor: no /dev/fb, skipped\n");
+        return;
+    }
+    check("compositor: nobody listens yet", gui_connect() == -1);
+    int pid = fork();
+    if(pid == 0) {
+        char *a[] = {"/apps/compositor", "-t", "20", NULL};
+        execv(a[0], a);
+        exit(127);
+    }
+    int up = 0;
+    for(int i = 0; i < 100 && !up; i++) {
+        up = gui_connect() == 0;
+        if(!up)
+            msleep(20);
+    }
+    check("compositor: connect", up);
+    int pid2 = fork();
+    if(pid2 == 0) {
+        char *a[] = {"/apps/compositor", "-t", "1", NULL};
+        execv(a[0], a);
+        exit(127);
+    }
+    check("compositor: only one at a time", fork_wait(pid2) == 1);
+
+    gui_window_t *w = gui_create("test", 120, 80, 0);
+    check("compositor: a window", w != NULL && w->id > 0 && w->w == 120 && w->h == 80 && w->pixels != NULL &&
+          gui_window(w->id) == w);
+    gui_event_t ev;
+    if(w == NULL) {
+        gui_disconnect();
+        kill(pid, SIGTERM);
+        fork_wait(pid);
+        return;
+    }
+    gui_fill(w, 0, 0, 120, 80, 0x123456);
+    gui_text(w, 4, 4, "hi", 0xFFFFFF, 1);
+    check("compositor: damage, then a frame", gui_damage(w, 0, 0, 120, 80) == 0 && w->frame_pending &&
+          gui_wait(&ev, GUI_FRAME, 1000) && !w->frame_pending);
+
+    int kb = open("/dev/input/keyboard", O_RDWR);
+    int ms = open("/dev/input/mouse", O_RDWR);
+    ev_put(kb, EV_KEY, KC_A, 1, 'a');
+    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    check("compositor: the focused window gets keys", gui_wait(&ev, GUI_KEY, 1000) && ev.win == w->id &&
+          ev.code == KC_A && ev.value == 1 && ev.ch == 'a');
+    ev_put(kb, EV_KEY, KC_A, 0, 0);
+    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    // To the top left corner, then into the window
+    ev_put(ms, EV_REL, REL_X, -5000, 0);
+    ev_put(ms, EV_REL, REL_Y, -5000, 0);
+    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    ev_put(ms, EV_REL, REL_X, w->x + 10, 0);
+    ev_put(ms, EV_REL, REL_Y, w->y + 7, 0);
+    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    check("compositor: motion in window coordinates", gui_wait(&ev, GUI_MOTION, 1000) && ev.x == 10 &&
+          ev.y == 7);
+    ev_put(ms, EV_KEY, BTN_LEFT, 1, 0);
+    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    ev_put(ms, EV_KEY, BTN_LEFT, 0, 0);
+    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    int down = gui_wait(&ev, GUI_BUTTON, 1000) && ev.code == BTN_LEFT && ev.value == 1 && ev.x == 10;
+    check("compositor: a click", down && gui_wait(&ev, GUI_BUTTON, 1000) && ev.value == 0);
+    // Alt+F4 asks the window to close
+    ev_put(kb, EV_KEY, KC_LEFTALT, 1, 0);
+    ev_put(kb, EV_KEY, KC_F4, 1, 0);
+    ev_put(kb, EV_KEY, KC_F4, 0, 0);
+    ev_put(kb, EV_KEY, KC_LEFTALT, 0, 0);
+    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    check("compositor: Alt+F4 sends close", gui_wait(&ev, GUI_CLOSE, 1000) && ev.win == w->id);
+    check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->w == 200 && w->h == 100 &&
+          gui_damage(w, 0, 0, 200, 100) == 0 && gui_wait(&ev, GUI_FRAME, 1000));
+    // Full screen: the compositor says so, gives the size of the screen, and
+    // copies this buffer to the screen
+    fb_info_t fi;
+    int fbr = open("/dev/fb", O_RDONLY);
+    ioctl(fbr, FBIOGET_INFO, &fi);
+    int st = gui_set_fullscreen(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) && ev.value == GUI_STATE_FULLSCREEN;
+    check("compositor: full screen: GUI_STATE, the size of the screen", st && gui_wait(&ev, GUI_RESIZE, 1000) &&
+          ev.w == (int) fi.width && ev.h == (int) fi.height && gui_resize(w, ev.w, ev.h) == 0);
+    gui_fill(w, 0, 0, w->w, w->h, 0x00ABCDEF);
+    int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
+    // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
+    // before this damage was drawn: the next frames bring it
+    uint32_t px = 0;
+    for(int i = 0; i < 10; i++) {
+        lseek(fbr, (uint64_t) (fi.height - 2) * fi.pitch + (fi.width - 2) * fi.bytes_per_pixel, SEEK_SET);
+        read(fbr, &px, 4);
+        if(fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF)
+            break;
+        gui_wait(&ev, GUI_FRAME, 100);
+    }
+    check("compositor: full screen: the buffer is on the screen", shown &&
+          (fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF));
+    close(fbr);
+    check("compositor: back to a window", gui_set_fullscreen(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+          ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100);
+    gui_destroy(w);
+    gui_disconnect();
+
+    // Ctrl+Alt+Backspace ends it
+    ev_put(kb, EV_KEY, KC_LEFTCTRL, 1, 0);
+    ev_put(kb, EV_KEY, KC_LEFTALT, 1, 0);
+    ev_put(kb, EV_KEY, KC_BACKSPACE, 1, 0);
+    ev_put(kb, EV_KEY, KC_BACKSPACE, 0, 0);
+    ev_put(kb, EV_KEY, KC_LEFTALT, 0, 0);
+    ev_put(kb, EV_KEY, KC_LEFTCTRL, 0, 0);
+    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    unsigned long t0 = ticks();
+    int code = fork_wait(pid);
+    check("compositor: Ctrl+Alt+Backspace ends it", code == 0 && ticks() - t0 < 5000);
+    check("compositor: the socket is free again", gui_connect() == -1);
+    close(kb);
+    close(ms);
+}
+
+/*
+ * init (pid 1): a user program (apps/init) that signals can't end, adopts the
+ * orphans and removes them; its configuration (config/init.cfg)
+ */
+static int run_capture(char **argv, char *buf, int size) {
+    int p[2];
+    if(pipe(p) < 0)
+        return -1;
+    int pid = fork();
+    if(pid == 0) {
+        close(p[0]);
+        dup2(p[1], 1);
+        dup2(p[1], 2);
+        close(p[1]);
+        execve(argv[0], argv, environ);
+        exit(100 + errno);
+    }
+    close(p[1]);
+    int total = 0;
+    long n;
+    while(total < size - 1 && (n = read(p[0], buf + total, size - 1 - total)) > 0)
+        total += n;
+    buf[total] = 0;
+    close(p[0]);
+    return fork_wait(pid);
+}
+
+static void test_init(char *self) {
+    static char buf[4096];
+    char path[64];
+    read_text("/proc/1/status", buf, sizeof(buf));
+    check("init: pid 1 is the program init, leads session 1",
+          has(buf, "init") && has(buf, "Type:           program") && number_after(buf, "Pgid:") == 1);
+    int alive = kill(1, SIGKILL) == 0 && kill(1, SIGHUP) == 0 && kill(1, SIGINT) == 0;
+    msleep(100);
+    read_text("/proc/1/status", buf, sizeof(buf));
+    check("init: SIGKILL and the signals it doesn't catch don't end it",
+          alive && has(buf, "Type:           program") && !has(buf, "State:          stopped"));
+
+    // A child whose parent ended belongs to init, which removes it when it ends
+    int p[2], g = 0;
+    pipe(p);
+    int pid = fork();
+    if(pid == 0) {
+        int c = fork();
+        if(c == 0) {
+            msleep(300);
+            exit(0);
+        }
+        write(p[1], &c, sizeof(c));
+        exit(0);
+    }
+    read(p[0], &g, sizeof(g));
+    close(p[0]);
+    close(p[1]);
+    fork_wait(pid);
+    snprintf(path, sizeof(path), "/proc/%d/status", g);
+    read_text(path, buf, sizeof(buf));
+    check("init: adopts an orphan", g > 0 && number_after(buf, "PPid:") == 1);
+    int gone = 0;
+    for(int i = 0; i < 60 && !gone; i++) {
+        msleep(50);
+        gone = path_type(path) == STAT_NONE;
+    }
+    check("init: removes the orphan that ended", gone);
+
+    if(path_type("/apps/core/init") != STAT_FILE) {
+        printf("init: no /apps/core/init, the configuration is not checked\n");
+        return;
+    }
+    static char conf[1024];
+    snprintf(conf, sizeof(conf),
+             "# a test configuration\n"
+             "  :  t          : wait     : %s code 5\n"
+             "  :  t,/no/such : wait     : %s code 6\n"
+             "  :  t,!/tmp    : wait     : %s code 6\n"
+             "  :  default    : once     : %s code 7\n"
+             "  :  t, other   : wait     : \"%s\" say \"two words\"\n"
+             "  :  t          : wait     : systest say via-PATH\n"
+             "ttyS0 : t       : respawn  : %s code 8\n"
+             "bad line\n"
+             "  :  t          : poweroff :\n",
+             self, self, self, self, self, self);
+    write_file("/tmp/init-test.cfg", conf);
+    char *dry[] = {"/apps/core/init", "-n", "-f", "/tmp/init-test.cfg", "x", "t", NULL};
+    int code = run_capture(dry, buf, sizeof(buf));
+    check("init -n: the mode, the entries for it, a bad line reported",
+          code == 0 && has(buf, "mode t") && has(buf, "console:wait:") && has(buf, "code 5") &&
+          !has(buf, "code 6") && !has(buf, "code 7") && has(buf, "ttyS0:respawn:") &&
+          has(buf, "line 9") && has(buf, "console:poweroff:"));
+    char *run[] = {"/apps/core/init", "-f", "/tmp/init-test.cfg", "t", NULL};
+    code = run_capture(run, buf, sizeof(buf));
+    check("init: wait entries in order, then power off (not pid 1: it ends)",
+          code == 0 && has(buf, "code 5 ended with code 5") && has(buf, "two words\n") &&
+          has(buf, "init: power off") && !has(buf, "code 8"));
+    check("init: a name is looked for in PATH (/apps/core:/apps from the kernel)",
+          has(buf, "via-PATH\n") && getenv("PATH") && strncmp(getenv("PATH"), "/apps/core:", 11) == 0);
+    remove("/tmp/init-test.cfg");
+}
+
+static void test_bad_pointers() {
+    // The kernel must refuse pointers that are not in the program's memory
+    check("open with a kernel address", fopen((char *) 0x100000, "r") == NULL);
+    // read() directly: fread copies through its own buffer in the program
+    int fd = open("/proc/version", O_RDONLY);
+    if(fd >= 0) {
+        check("read into kernel memory refused", read(fd, (void *) 0x100000, 16) == -1 && errno == EFAULT);
+        check("read into unmapped memory refused", read(fd, (void *) 0x7000000000, 16) == -1 && errno == EFAULT);
+        close(fd);
+    }
+    check("clock_gettime into kernel memory refused",
+          clock_gettime(CLOCK_REALTIME, (struct timespec *) 0x200000) == -1 && errno == EFAULT);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ground work for threads: thread pointer (TLS), auxiliary vector, futex     */
+/* ------------------------------------------------------------------------- */
+
+static char **start_envp;       // main's envp: the auxiliary vector follows it
+
+static unsigned long fs_read0() {
+    unsigned long v;
+    asm volatile("mov %%fs:0, %0" : "=r" (v));
+    return v;
+}
+
+static unsigned long aux_get(unsigned long type) {
+    char **e = start_envp;
+    while(*e)
+        e++;
+    for(unsigned long *a = (unsigned long *) (e + 1); a[0] != 0; a += 2)
+        if(a[0] == type)
+            return a[1];
+    return 0;
+}
+
+// Run after execve: a new program gets its own TLS block from crt0
+static int exec_tls_ok() {
+    unsigned long fs = 0;
+    if(arch_prctl(ARCH_GET_FS, (unsigned long) &fs) != 0 || fs == 0 || fs_read0() != fs)
+        return 0;
+    errno = 0;
+    return open("/no/such/file", O_RDONLY) < 0 && errno == ENOENT;
+}
+
+static long fwait(int *w, int val, long ms, int priv) {
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    return futex(w, FUTEX_WAIT | (priv ? FUTEX_PRIVATE_FLAG : 0), val, ms >= 0 ? &ts : NULL, NULL, 0);
+}
+
+static void test_threads_prep(char *self) {
+    // The thread pointer: %fs:0 points to itself, errno lives below it
+    unsigned long fs = 0;
+    int r = arch_prctl(ARCH_GET_FS, (unsigned long) &fs);
+    unsigned long e = (unsigned long) &errno;
+    check("tls: crt0 set the thread pointer, %fs:0 = itself", r == 0 && fs != 0 && fs_read0() == fs);
+    check("tls: errno is in the TLS block", e < fs && e >= fs - __tls_size());
+    check("gettid: the main thread's id is the pid", gettid() == getpid());
+
+    // A second block: the base changes, survives a task switch, errno moves with it
+    void *block = malloc(__tls_size());
+    unsigned long tp = (unsigned long) __tls_init(block);
+    errno = 11;
+    r = arch_prctl(ARCH_SET_FS, tp);
+    errno = 77;
+    msleep(30);
+    int kept = fs_read0() == tp && errno == 77;
+    r |= arch_prctl(ARCH_SET_FS, fs);
+    check("tls: arch_prctl(ARCH_SET_FS) kept across a switch, own errno", r == 0 && kept && errno == 11);
+    free(block);
+    check("arch_prctl: a kernel address is refused", arch_prctl(ARCH_SET_FS, 0xFFFF800000000000UL) == -1 && errno == EPERM);
+    check("arch_prctl: an unknown code is EINVAL", arch_prctl(0x1234, 0) == -1 && errno == EINVAL);
+
+    // fork: the same thread pointer (the memory is a copy); exec: a new one
+    int pid = fork();
+    if(pid == 0) {
+        unsigned long cfs = 0;
+        arch_prctl(ARCH_GET_FS, (unsigned long) &cfs);
+        exit(cfs == fs && fs_read0() == fs ? 0 : 1);
+    }
+    check("tls: fork keeps the thread pointer", fork_wait(pid) == 0);
+    pid = fork();
+    if(pid == 0) {
+        char *a[] = { "systest", "exectls", NULL };
+        execve(self, a, environ);
+        exit(99);
+    }
+    check("tls: exec starts with a TLS block of its own", fork_wait(pid) == 0);
+
+    // The auxiliary vector after envp
+    extern void _start();
+    unsigned long phdr = aux_get(3), phnum = aux_get(5), rnd = aux_get(25);
+    int has_tls = 0;
+    for(unsigned long i = 0; phdr && i < phnum; i++)
+        if(*(unsigned int *) (phdr + i * aux_get(4)) == 7)
+            has_tls = 1;
+    check("auxv: AT_PAGESZ, AT_ENTRY, AT_RANDOM, AT_PHDR with PT_TLS",
+          aux_get(6) == 4096 && aux_get(9) == (unsigned long) &_start && rnd != 0 &&
+          (((unsigned long *) rnd)[0] | ((unsigned long *) rnd)[1]) != 0 && has_tls);
+
+    // futex: the value differs, a timeout, a signal
+    static int word = 5;
+    check("futex: WAIT with another value is EAGAIN", fwait(&word, 4, -1, 1) == -1 && errno == EAGAIN);
+    unsigned long t0 = ticks();
+    long fr = fwait(&word, 5, 60, 1);
+    unsigned long dt = ticks() - t0;
+    check("futex: WAIT times out (ETIMEDOUT)", fr == -1 && errno == ETIMEDOUT && dt >= 50 && dt < 300);
+    signal(SIGALRM, on_signal);
+    got_sig = 0;
+    alarm_ms(50);
+    fr = fwait(&word, 5, -1, 1);
+    check("futex: a signal ends WAIT (EINTR)", fr == -1 && errno == EINTR && got_sig == SIGALRM);
+    signal(SIGALRM, SIG_DFL);
+    check("futex: WAKE without sleepers wakes 0", futex(&word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0) == 0);
+    check("futex: a bad address is EFAULT", futex((int *) 0x10, FUTEX_WAKE, 1, NULL, NULL, 0) == -1 && errno == EFAULT);
+    check("futex: an unknown operation is ENOSYS", futex(&word, 9, 0, NULL, NULL, 0) == -1 && errno == ENOSYS);
+
+    // Shared memory: a child sleeps on a word, the parent wakes it
+    int *sh = (int *) mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if(sh == MAP_FAILED) {
+        check("futex: shared page", 0);
+        return;
+    }
+    sh[0] = sh[1] = sh[2] = 0;
+    pid = fork();
+    if(pid == 0) {
+        __atomic_store_n(&sh[2], 1, __ATOMIC_SEQ_CST);     // about to wait
+        exit(fwait(&sh[0], 0, 3000, 0) == 0 ? 0 : 1);
+    }
+    int woke = 0;
+    t0 = ticks();
+    while(woke == 0 && ticks() - t0 < 2000) {
+        if(__atomic_load_n(&sh[2], __ATOMIC_SEQ_CST))
+            woke = (int) futex(&sh[0], FUTEX_WAKE, 1, NULL, NULL, 0);
+        if(woke == 0)
+            msleep(10);
+    }
+    check("futex: WAKE across processes on a MAP_SHARED word", woke == 1 && fork_wait(pid) == 0);
+
+    // Private after fork: the child's copy is another word (no wake reaches it)
+    static int priv = 0;
+    int fds[2];
+    pipe(fds);
+    pid = fork();
+    if(pid == 0) {
+        write(fds[1], "r", 1);
+        exit(fwait(&priv, 0, 200, 1) == -1 && errno == ETIMEDOUT ? 0 : 1);
+    }
+    char c;
+    read(fds[0], &c, 1);
+    msleep(30);
+    int n = (int) futex(&priv, FUTEX_WAKE_PRIVATE, 10, NULL, NULL, 0);
+    check("futex: a private word is not shared with a forked child", n == 0 && fork_wait(pid) == 0);
+    close(fds[0]);
+    close(fds[1]);
+
+    // CMP_REQUEUE: two sleepers on sh[0]: one woken, one moved to sh[1], then woken there
+    sh[2] = 0;
+    int kids[2];
+    for(int i = 0; i < 2; i++) {
+        kids[i] = fork();
+        if(kids[i] == 0) {
+            __atomic_add_fetch(&sh[2], 1, __ATOMIC_SEQ_CST);
+            exit(fwait(&sh[0], 0, 3000, 0) == 0 ? 0 : 1);
+        }
+    }
+    t0 = ticks();
+    while(__atomic_load_n(&sh[2], __ATOMIC_SEQ_CST) < 2 && ticks() - t0 < 2000)
+        msleep(10);
+    msleep(100);        // both are in FUTEX_WAIT by now
+    long rq = futex(&sh[0], FUTEX_CMP_REQUEUE, 1, (struct timespec *) 1L, &sh[1], 7);
+    int bad_cmp = rq == -1 && errno == EAGAIN;
+    rq = futex(&sh[0], FUTEX_CMP_REQUEUE, 1, (struct timespec *) 1L, &sh[1], 0);
+    msleep(30);
+    long left0 = futex(&sh[0], FUTEX_WAKE, 10, NULL, NULL, 0);
+    long left1 = futex(&sh[1], FUTEX_WAKE, 10, NULL, NULL, 0);
+    int s0 = fork_wait(kids[0]), s1 = fork_wait(kids[1]);
+    check("futex: CMP_REQUEUE checks the value, wakes 1 and moves 1",
+          bad_cmp && rq == 2 && left0 == 0 && left1 == 1 && s0 == 0 && s1 == 0);
+    munmap(sh, 4096);
+}
+
+int main(int argc, char **argv, char **envp) {
+    start_envp = envp;
+    if(argc > 1 && strcmp(argv[1], "loop") == 0) {
+        for(int i = 0; ; i++) {
+            printf("[%d] %d\n", getpid(), i);
+            sleep(1);
+        }
+    }
+    if(argc > 2 && strcmp(argv[1], "code") == 0)
+        return atoi(argv[2]);
+    if(argc > 2 && strcmp(argv[1], "fpu") == 0)
+        return fpu_spin(atof(argv[2]), 3000000) ? 0 : 1;
+    if(argc > 2 && strcmp(argv[1], "say") == 0) {
+        printf("%s\n", argv[2]);
+        return 0;
+    }
+    if(argc > 1 && strcmp(argv[1], "flood") == 0) {
+        while(1)
+            printf("flood flood flood flood flood flood flood flood\n");
+    }
+    if(argc > 1 && strcmp(argv[1], "spin") == 0) {
+        while(1);   // no system calls at all
+    }
+    if(argc > 1 && strcmp(argv[1], "ls") == 0) {
+        list(argc > 2 ? argv[2] : ".");
+        return 0;
+    }
+    if(argc > 1 && strcmp(argv[1], "catch") == 0) {
+        signal(SIGTERM, exit_on_signal);
+        while(1)
+            msleep(1000);
+    }
+    if(argc > 1 && strcmp(argv[1], "segv") == 0) {
+        signal(SIGSEGV, exit_on_signal);
+        *(volatile int *) 0x100000 = 1;
+        return 0;
+    }
+    if(argc > 1 && strcmp(argv[1], "fpe") == 0) {
+        volatile int zero = 0;
+        return 10 / zero;
+    }
+    if(argc > 1 && strcmp(argv[1], "noint") == 0) {
+        signal(SIGINT, SIG_IGN);
+        while(1)
+            msleep(1000);
+    }
+    if(argc > 2 && strcmp(argv[1], "busy") == 0) {
+        spin_ms(strtol(argv[2], NULL, 10));
+        return 0;
+    }
+    if(argc > 2 && strcmp(argv[1], "getenv") == 0) {
+        char *v = getenv(argv[2]);
+        return v ? atoi(v) : 0;
+    }
+    // Run by test_exec in a new program after execve
+    if(argc > 2 && strcmp(argv[1], "execpid") == 0)
+        return getpid() == atoi(argv[2]) ? 0 : 1;
+    if(argc > 1 && strcmp(argv[1], "execargs") == 0) {
+        int n = 0;
+        while(environ && environ[n])
+            n++;
+        int ok = argc == 5 && strcmp(argv[0], "first") == 0 && strcmp(argv[2], "with space") == 0 &&
+                 argv[3][0] == 0 && strcmp(argv[4], "last") == 0 && argv[5] == NULL && n == 2 &&
+                 strcmp(getenv("MYOS_A"), "1") == 0 && strcmp(getenv("MYOS_B"), "two words") == 0;
+        return ok ? 0 : 1;
+    }
+    if(argc > 2 && strcmp(argv[1], "execargc") == 0) {
+        // argv[2]: the expected argc (0: also an empty environment)
+        int want = atoi(argv[2]);
+        if(want == 0)
+            return (argc == 3 && (environ == NULL || environ[0] == NULL)) ? 0 : 1;
+        return (argc == want && argv[argc] == NULL) ? 0 : 1;
+    }
+    if(argc > 1 && strcmp(argv[1], "execmaps") == 0)
+        return count_maps() == 0 ? 0 : 1;
+    if(argc > 3 && strcmp(argv[1], "execfds") == 0) {
+        // argv[2] had FD_CLOEXEC (closed now), argv[3] didn't (still open)
+        return (fcntl(atoi(argv[2]), F_GETFD) == -1 && errno == EBADF && fcntl(atoi(argv[3]), F_GETFD) == 0) ? 0 : 1;
+    }
+    if(argc > 1 && strcmp(argv[1], "execcwd") == 0) {
+        char cwd[256];
+        return (getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/tmp") == 0) ? 0 : 1;
+    }
+    if(argc > 2 && strcmp(argv[1], "execready") == 0) {
+        int fd = atoi(argv[2]);
+        write(fd, "r", 1);
+        close(fd);
+        while(1)
+            msleep(1000);
+    }
+    if(argc > 1 && strcmp(argv[1], "exectls") == 0)
+        return exec_tls_ok() ? 0 : 1;
+    if(argc > 1 && strcmp(argv[1], "overflow") == 0)
+        return deep(1000000);
+    if(argc > 1 && strcmp(argv[1], "crash") == 0) {
+        *(volatile int *) 0x100000 = 1;
+        return 0;
+    }
+
+    printf("pid %d\n", getpid());
+    time_info_t t;
+    check("gettime", gettime(&t) == 0 && t.year >= 2024);
+    printf("date: %d-%d-%d %d:%d:%d\n", t.year, t.month, t.day, t.hour, t.minute, t.second);
+
+    unsigned long t0 = ticks();
+    msleep(500);
+    unsigned long dt = ticks() - t0;
+    check("msleep(500)", dt >= 500 && dt < 700);
+
+    // 2MB of heap and 100KB of stack
+    char *big = (char *) malloc(2 * 1024 * 1024);
+    check("malloc 2MB", big != NULL);
+    if(big) {
+        memset(big, 1, 2 * 1024 * 1024);
+        free(big);
+    }
+    void *ptrs[50];
+    for(int i = 0; i < 50; i++)
+        ptrs[i] = malloc(1000 + i * 100);
+    for(int i = 0; i < 50; i += 2)
+        free(ptrs[i]);
+    for(int i = 1; i < 50; i += 2)
+        free(ptrs[i]);
+    check("malloc/free many", malloc(100000) != NULL);
+    check("100KB of stack", deep(100) == 5050);
+
+    test_files();
+    test_spawn(argv[0]);
+    test_fork();
+    test_smp_prep();
+    test_threads_prep(argv[0]);
+    test_threads(argv[0], check);
+    test_exec(argv[0]);
+    test_vfs();
+    test_posix_files();
+    test_io(argv[0]);
+    test_hw();
+    test_tree();
+    test_float(argv[0]);
+    test_stack(argv[0]);
+    test_signals(argv[0]);
+    test_abi(argv[0]);
+    test_env(argv[0]);
+    test_time(argv[0]);
+    test_cpus();
+    test_cpus_parallel();
+    test_sched();
+    test_bad_pointers();
+    test_mmap(argv[0]);
+    test_fb();
+    test_input();
+    test_poll(argv[0]);
+    test_shm(argv[0]);
+    test_sockets();
+    test_inet();
+    test_pty();
+    test_pty_apps();
+    test_console();
+    test_keys_screen();
+    test_seat();
+    test_compositor();
+    test_init(argv[0]);
+
+    printf("%d tests failed\n", failed);
+    return failed;
+}

@@ -1,0 +1,638 @@
+/*
+ * systest: threads (clone, pthread, futex) on one or more CPUs.
+ * test_threads(self, check) is called by main in systest.c; thread_mode()
+ * handles the "thr..." helper modes of the program itself (after exec).
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <signal.h>
+#include <time.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include <sched.h>
+#include <system_calls.h>
+
+typedef void (*check_fn)(char *what, int ok);
+static check_fn check;
+
+static long now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000;
+}
+
+// The exit code of the child, or -1000 - the signal that ended it
+static int wait_status(int pid) {
+    int status = -1;
+    if(pid <= 0 || waitpid(pid, &status, 0) != pid)
+        return -12345;
+    return WIFSIGNALED(status) ? -1000 - WTERMSIG(status) : WEXITSTATUS(status);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static __thread int tls_value = 5;
+static volatile int start_flag;
+
+static void *basic_thread(void *arg) {
+    long *out = arg;
+    out[0] = gettid();
+    out[1] = getpid();
+    out[2] = tls_value;         // the initial value, not main's
+    tls_value = 99;
+    errno = 77;
+    out[3] = (long) pthread_self();
+    return (void *) 1234;
+}
+
+static void test_basic() {
+    long info[4] = {0, 0, 0, 0};
+    pthread_t t;
+    tls_value = 11;
+    errno = 0;
+    void *ret = NULL;
+    int r = pthread_create(&t, NULL, basic_thread, info);
+    check("pthread_create", r == 0);
+    if(r)
+        return;
+    check("pthread_join returns the result", pthread_join(t, &ret) == 0 && ret == (void *) 1234);
+    check("thread: own tid, same pid", info[0] > 0 && info[0] != getpid() && info[1] == getpid());
+    check("thread: own TLS (__thread, errno)", info[2] == 5 && tls_value == 11 && errno == 0);
+    check("pthread_self in the thread", info[3] == (long) t && pthread_self() != t);
+    check("join of itself: EDEADLK", pthread_join(pthread_self(), NULL) == EDEADLK);
+}
+
+/* ------------------------------------------------------------------------- */
+
+#define NT 8
+#define ADDS 20000
+static pthread_mutex_t count_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile long counter;
+
+static void *adder(void *arg) {
+    (void) arg;
+    while(!start_flag)
+        ;
+    for(int i = 0; i < ADDS; i++) {
+        pthread_mutex_lock(&count_lock);
+        long v = counter;
+        counter = v + 1;            // not atomic: only the mutex keeps it right
+        pthread_mutex_unlock(&count_lock);
+    }
+    return NULL;
+}
+
+static void test_mutex() {
+    pthread_t t[NT];
+    counter = 0;
+    start_flag = 0;
+    int ok = 1;
+    for(int i = 0; i < NT; i++)
+        ok &= pthread_create(&t[i], NULL, adder, NULL) == 0;
+    start_flag = 1;
+    for(int i = 0; i < NT; i++)
+        ok &= pthread_join(t[i], NULL) == 0;
+    check("8 threads x 20000 increments under a mutex", ok && counter == (long) NT * ADDS);
+
+    pthread_mutexattr_t a;
+    pthread_mutex_t m;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&m, &a);
+    ok = pthread_mutex_lock(&m) == 0 && pthread_mutex_lock(&m) == 0 && pthread_mutex_trylock(&m) == 0;
+    ok &= pthread_mutex_unlock(&m) == 0 && pthread_mutex_unlock(&m) == 0 && pthread_mutex_unlock(&m) == 0;
+    ok &= pthread_mutex_unlock(&m) == EPERM;
+    check("recursive mutex", ok);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ERRORCHECK);
+    pthread_mutex_init(&m, &a);
+    check("error checking mutex", pthread_mutex_lock(&m) == 0 && pthread_mutex_lock(&m) == EDEADLK &&
+          pthread_mutex_unlock(&m) == 0 && pthread_mutex_unlock(&m) == EPERM);
+    pthread_mutex_t n = PTHREAD_MUTEX_INITIALIZER;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 50000000;
+    if(ts.tv_nsec >= 1000000000L) {
+        ts.tv_nsec -= 1000000000L;
+        ts.tv_sec++;
+    }
+    long t0 = now_ms();
+    pthread_mutex_lock(&n);
+    check("trylock of a taken mutex: EBUSY", pthread_mutex_trylock(&n) == EBUSY);
+    int r = pthread_mutex_timedlock(&n, &ts);
+    long dt = now_ms() - t0;
+    check("mutex timedlock times out", r == ETIMEDOUT && dt >= 40 && dt < 1000);
+}
+
+/* ------------------------------------------------------------------------- */
+
+#define QSIZE 16
+#define ITEMS 2000
+static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t q_not_empty = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t q_not_full = PTHREAD_COND_INITIALIZER;
+static int queue[QSIZE], q_head, q_count;
+static long consumed_sum;
+
+static void *producer(void *arg) {
+    long base = (long) arg;
+    for(int i = 1; i <= ITEMS; i++) {
+        pthread_mutex_lock(&q_lock);
+        while(q_count == QSIZE)
+            pthread_cond_wait(&q_not_full, &q_lock);
+        queue[(q_head + q_count++) % QSIZE] = (int) (base + i);
+        pthread_cond_signal(&q_not_empty);
+        pthread_mutex_unlock(&q_lock);
+    }
+    return NULL;
+}
+
+static void *consumer(void *arg) {
+    long n = (long) arg, sum = 0;
+    for(long i = 0; i < n; i++) {
+        pthread_mutex_lock(&q_lock);
+        while(q_count == 0)
+            pthread_cond_wait(&q_not_empty, &q_lock);
+        sum += queue[q_head];
+        q_head = (q_head + 1) % QSIZE;
+        q_count--;
+        pthread_cond_signal(&q_not_full);
+        pthread_mutex_unlock(&q_lock);
+    }
+    pthread_mutex_lock(&q_lock);
+    consumed_sum += sum;
+    pthread_mutex_unlock(&q_lock);
+    return NULL;
+}
+
+static void test_cond() {
+    pthread_t p[2], c[2];
+    consumed_sum = 0;
+    q_head = q_count = 0;
+    int ok = 1;
+    for(int i = 0; i < 2; i++)
+        ok &= pthread_create(&c[i], NULL, consumer, (void *) (long) ITEMS) == 0;
+    for(int i = 0; i < 2; i++)
+        ok &= pthread_create(&p[i], NULL, producer, (void *) (long) (i * 100000)) == 0;
+    for(int i = 0; i < 2; i++)
+        ok &= pthread_join(p[i], NULL) == 0 && pthread_join(c[i], NULL) == 0;
+    long want = 2L * ITEMS * (ITEMS + 1) / 2 + 100000L * ITEMS;
+    check("condition variables: 2 producers, 2 consumers", ok && consumed_sum == want);
+
+    pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+    pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 30000000;
+    if(ts.tv_nsec >= 1000000000L) {
+        ts.tv_nsec -= 1000000000L;
+        ts.tv_sec++;
+    }
+    long t0 = now_ms();
+    pthread_mutex_lock(&m);
+    int r = pthread_cond_timedwait(&cv, &m, &ts);
+    int relocked = pthread_mutex_trylock(&m) == EBUSY;
+    pthread_mutex_unlock(&m);
+    long dt = now_ms() - t0;
+    check("cond timedwait: ETIMEDOUT, mutex held again", r == ETIMEDOUT && relocked && dt >= 20 && dt < 1000);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static volatile int once_runs;
+static pthread_key_t key;
+static volatile int dtor_calls;
+static volatile long dtor_sum;
+static pthread_barrier_t barrier;
+static volatile int phase_done[3];
+static volatile int barrier_bad;
+
+static void once_fn() {
+    __atomic_add_fetch(&once_runs, 1, __ATOMIC_SEQ_CST);
+    msleep(20);     // the others must wait for it
+}
+
+static void dtor(void *v) {
+    __atomic_add_fetch(&dtor_calls, 1, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&dtor_sum, (long) v, __ATOMIC_SEQ_CST);
+}
+
+static void *misc_thread(void *arg) {
+    long id = (long) arg;
+    pthread_once(&once, once_fn);
+    int once_ok = once_runs == 1;
+    pthread_setspecific(key, (void *) (id + 1));
+    sched_yield();
+    int key_ok = pthread_getspecific(key) == (void *) (id + 1);
+    for(int ph = 0; ph < 3; ph++) {
+        __atomic_add_fetch(&phase_done[ph], 1, __ATOMIC_SEQ_CST);
+        pthread_barrier_wait(&barrier);
+        if(phase_done[ph] != 4)
+            barrier_bad = 1;        // somebody passed before all arrived
+    }
+    return (void *) (long) (once_ok && key_ok);
+}
+
+static void test_once_keys_barrier() {
+    once_runs = 0;
+    dtor_calls = 0;
+    dtor_sum = 0;
+    barrier_bad = 0;
+    pthread_key_create(&key, dtor);
+    pthread_barrier_init(&barrier, NULL, 4);
+    pthread_t t[4];
+    int ok = 1;
+    for(int i = 0; i < 4; i++)
+        ok &= pthread_create(&t[i], NULL, misc_thread, (void *) (long) i) == 0;
+    for(int i = 0; i < 4; i++) {
+        void *r = NULL;
+        ok &= pthread_join(t[i], &r) == 0 && r == (void *) 1;
+    }
+    check("pthread_once runs once, the others wait; keys per thread", ok && once_runs == 1);
+    check("key destructors at thread exit", dtor_calls == 4 && dtor_sum == 1 + 2 + 3 + 4);
+    check("barrier: 3 phases x 4 threads", !barrier_bad);
+    pthread_key_delete(key);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static volatile int detached_done;
+
+static void *detached_thread(void *arg) {
+    (void) arg;
+    __atomic_add_fetch(&detached_done, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+
+static void *exiting_thread(void *arg) {
+    pthread_exit(arg);
+}
+
+static void test_lifetimes() {
+    // Detached threads free their own stack
+    detached_done = 0;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    int ok = 1;
+    for(int i = 0; i < 20; i++) {
+        pthread_t t;
+        ok &= pthread_create(&t, &a, detached_thread, NULL) == 0;
+    }
+    for(int i = 0; i < 20; i++) {
+        pthread_t t;
+        if(pthread_create(&t, NULL, detached_thread, NULL) != 0 || pthread_detach(t) != 0)
+            ok = 0;
+    }
+    long t0 = now_ms();
+    while(detached_done < 40 && now_ms() - t0 < 3000)
+        msleep(5);
+    check("40 detached threads ran and ended", ok && detached_done == 40);
+
+    void *r = NULL;
+    pthread_t t;
+    check("pthread_exit value reaches pthread_join",
+          pthread_create(&t, NULL, exiting_thread, (void *) 77) == 0 && pthread_join(t, &r) == 0 && r == (void *) 77);
+
+    // Many threads one after the other: the kernel frees the ones that ended
+    ok = 1;
+    for(int i = 0; i < 300 && ok; i++) {
+        ok &= pthread_create(&t, NULL, exiting_thread, (void *) (long) i) == 0;
+        ok &= pthread_join(t, &r) == 0 && r == (void *) (long) i;
+    }
+    check("300 threads created and joined one after another", ok);
+
+    // Stacks: an attribute size, and a thread using most of it
+    pthread_attr_init(&a);
+    size_t sz = 0;
+    check("stack size attribute", pthread_attr_setstacksize(&a, 1024 * 1024) == 0 &&
+          pthread_attr_getstacksize(&a, &sz) == 0 && sz == 1024 * 1024 &&
+          pthread_attr_setstacksize(&a, 100) == EINVAL);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static void *spin_work(void *arg) {
+    long loops = (long) arg;
+    volatile unsigned long x = 1;
+    while(!start_flag)
+        ;
+    for(long i = 0; i < loops; i++)
+        x = x * 6364136223846793005UL + 1442695040888963407UL;
+    return NULL;
+}
+
+static void test_parallel() {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if(n < 2) {
+        printf("one CPU: threads don't run in parallel\n");
+        return;
+    }
+    if(n > 4)
+        n = 4;
+    // Calibrate: one thread's work of about 150 ms
+    long loops = 1000000, ms = 0;
+    while(1) {
+        start_flag = 1;
+        long t0 = now_ms();
+        spin_work((void *) loops);
+        ms = now_ms() - t0;
+        if(ms >= 60 || loops > (1L << 34))
+            break;
+        loops *= 2;
+    }
+    loops = loops * 150 / (ms ? ms : 1);
+    start_flag = 0;
+    pthread_t t[4];
+    int ok = 1;
+    for(int i = 0; i < n; i++)
+        ok &= pthread_create(&t[i], NULL, spin_work, (void *) loops) == 0;
+    long t0 = now_ms();
+    start_flag = 1;
+    for(int i = 0; i < n; i++)
+        ok &= pthread_join(t[i], NULL) == 0;
+    long wall = now_ms() - t0;
+    printf("%ld threads, ~150 ms of work each: %ld ms\n", n, wall);
+    check("threads of one program run on several CPUs at once", ok && wall < n * 150 * 8 / 10);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static volatile int sig_tid;
+
+static void on_usr1(int sig) {
+    (void) sig;
+    sig_tid = gettid();
+}
+
+static volatile int waiter_ready;
+
+static void *sig_waiter(void *arg) {
+    (void) arg;
+    waiter_ready = 1;
+    long t0 = now_ms();
+    while(sig_tid == 0 && now_ms() - t0 < 2000)
+        msleep(5);
+    return NULL;
+}
+
+static void test_signals_threads() {
+    signal(SIGUSR1, on_usr1);
+    sig_tid = 0;
+    waiter_ready = 0;
+    pthread_t t;
+    int ok = pthread_create(&t, NULL, sig_waiter, NULL) == 0;
+    while(!waiter_ready)
+        sched_yield();
+    ok &= pthread_kill(t, SIGUSR1) == 0;
+    int tid = pthread_gettid_np(t);
+    pthread_join(t, NULL);
+    check("pthread_kill: the handler runs in that thread", ok && sig_tid == tid);
+    signal(SIGUSR1, SIG_DFL);
+    check("tgkill of a wrong thread: ESRCH",
+          syscall(SYS_TGKILL, getpid(), 999999, SIGUSR1, 0, 0) == -1 && errno == ESRCH);
+}
+
+/* ------------------------------------------------------------------------- */
+
+// For the processes below (fork, then threads in the child)
+static int pipe_fd[2];
+
+static void *exit_in_thread(void *arg) {
+    msleep(30);
+    exit((int) (long) arg);     // the whole program: main sleeps meanwhile
+    return NULL;
+}
+
+static void *sleeper(void *arg) {
+    (void) arg;
+    while(1)
+        msleep(1000);
+    return NULL;
+}
+
+static void *late_writer(void *arg) {
+    (void) arg;
+    msleep(50);
+    write(pipe_fd[1], "late", 4);
+    return NULL;
+}
+
+static char *exec_self;
+static volatile int hold_flag;
+
+static void *holder(void *arg) {
+    (void) arg;
+    while(!hold_flag)
+        msleep(5);
+    return NULL;
+}
+
+static void *exec_thread(void *arg) {
+    char pid[16];
+    snprintf(pid, sizeof(pid), "%d", (int) (long) arg);
+    char *argv[] = {exec_self, "execpid", pid, NULL};
+    msleep(20);
+    execve(exec_self, argv, environ);
+    exit(99);
+    return NULL;
+}
+
+static volatile int *shared_page;
+
+static void *page_writer(void *arg) {
+    (void) arg;
+    while(1)
+        shared_page[0]++;       // no system call: only a fault stops it
+    return NULL;
+}
+
+static void test_processes(char *self) {
+    // exit() in one thread ends every thread
+    int pid = fork();
+    if(pid == 0) {
+        pthread_t t;
+        pthread_create(&t, NULL, exit_in_thread, (void *) 7);
+        pthread_create(&t, NULL, sleeper, NULL);
+        while(1)
+            msleep(1000);
+    }
+    check("exit() in a thread ends the whole program", wait_status(pid) == 7);
+
+    // kill ends every thread (some sleeping, some running)
+    pid = fork();
+    if(pid == 0) {
+        pthread_t t;
+        pthread_create(&t, NULL, sleeper, NULL);
+        start_flag = 1;
+        pthread_create(&t, NULL, spin_work, (void *) (1L << 40));
+        pthread_create(&t, NULL, sleeper, NULL);
+        while(1)
+            msleep(1000);
+    }
+    msleep(100);
+    kill(pid, SIGKILL);
+    int st = wait_status(pid);
+    check("SIGKILL ends a program with running and sleeping threads", st == -1000 - SIGKILL);
+
+    // The main thread can end first: the program lives on with the others
+    pipe(pipe_fd);
+    pid = fork();
+    if(pid == 0) {
+        pthread_t t;
+        pthread_create(&t, NULL, late_writer, NULL);
+        pthread_exit(NULL);
+    }
+    char buf[8] = {0};
+    int n = read(pipe_fd[0], buf, 4);
+    st = wait_status(pid);
+    close(pipe_fd[0]);
+    close(pipe_fd[1]);
+    check("pthread_exit in main: the other thread goes on, then the program ends",
+          n == 4 && strcmp(buf, "late") == 0 && st == 0);
+
+    // execve in a thread: the other threads go, the pid stays
+    exec_self = self;
+    pid = fork();
+    if(pid == 0) {
+        pthread_t t;
+        pthread_create(&t, NULL, sleeper, NULL);
+        pthread_create(&t, NULL, exec_thread, (void *) (long) getpid());
+        while(1)
+            msleep(1000);
+    }
+    check("execve in a thread: one thread, same pid", wait_status(pid) == 0);
+
+    // fork in a threaded program: the child has the calling thread only
+    pthread_t t;
+    hold_flag = 0;
+    pthread_create(&t, NULL, holder, NULL);
+    pid = fork();
+    if(pid == 0) {
+        char *p = malloc(1000);
+        exit(p != NULL && gettid() == getpid() ? 5 : 6);
+    }
+    check("fork from a threaded program", wait_status(pid) == 5);
+    hold_flag = 1;
+    pthread_join(t, NULL);
+
+    // TLB shootdown: a thread writes a page on another CPU without system
+    // calls; after mprotect(PROT_READ) its next write must fault (SIGSEGV)
+    // instead of going on through a stale TLB entry
+    if(sysconf(_SC_NPROCESSORS_ONLN) > 1) {
+        pid = fork();
+        if(pid == 0) {
+            shared_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            shared_page[0] = 0;
+            pthread_create(&t, NULL, page_writer, NULL);
+            while(shared_page[0] < 1000000)
+                ;
+            mprotect((void *) shared_page, 4096, PROT_READ);
+            msleep(500);
+            exit(3);        // the writer didn't fault
+        }
+        st = wait_status(pid);
+        check("mprotect reaches a thread running on another CPU (TLB shootdown)",
+              st == -1000 - SIGSEGV);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+
+static int clone_child(void *arg) {
+    *(volatile int *) arg = 42;
+    return 0;
+}
+
+static void *heap_user(void *arg) {
+    unsigned seed = (unsigned) (long) arg;
+    void *ptrs[64];
+    int sizes[64];
+    for(int i = 0; i < 64; i++)
+        ptrs[i] = NULL;
+    for(int round = 0; round < 2000; round++) {
+        seed = seed * 1103515245 + 12345;
+        int k = (seed >> 16) % 64;
+        if(ptrs[k]) {
+            unsigned char *p = ptrs[k];
+            for(int j = 0; j < sizes[k]; j++)
+                if(p[j] != (unsigned char) (k + (long) arg))
+                    return (void *) 0;
+            free(ptrs[k]);
+            ptrs[k] = NULL;
+        } else {
+            sizes[k] = 16 + (seed >> 8) % 2000;
+            ptrs[k] = malloc(sizes[k]);
+            if(ptrs[k] == NULL)
+                return (void *) 0;
+            memset(ptrs[k], k + (long) arg, sizes[k]);
+        }
+    }
+    for(int i = 0; i < 64; i++)
+        free(ptrs[i]);
+    return (void *) 1;
+}
+
+static void test_clone_heap() {
+    // clone() itself, with the flags of a thread
+    static char stack[16384] __attribute__((aligned(16)));
+    static volatile int done = -1;
+    int tid = clone(clone_child, stack + sizeof(stack), CLONE_THREAD_FLAGS | CLONE_CHILD_CLEARTID |
+                    CLONE_CHILD_SETTID, (void *) &done, NULL, NULL, (int *) &done);
+    long t0 = now_ms();
+    while(done != 0 && now_ms() - t0 < 2000)
+        msleep(1);
+    check("clone(): a raw thread, CHILD_SETTID then CHILD_CLEARTID", tid > 0 && done == 0);
+    errno = 0;
+    check("clone: CLONE_VM without the rest of a thread is EINVAL",
+          clone(clone_child, stack + sizeof(stack), CLONE_VM, (void *) &done, NULL, NULL, NULL) == -1 &&
+          errno == EINVAL);
+
+    // malloc from 4 threads at once
+    pthread_t t[4];
+    int ok = 1;
+    for(int i = 0; i < 4; i++)
+        ok &= pthread_create(&t[i], NULL, heap_user, (void *) (long) (i + 1)) == 0;
+    for(int i = 0; i < 4; i++) {
+        void *r = NULL;
+        ok &= pthread_join(t[i], &r) == 0 && r == (void *) 1;
+    }
+    check("malloc/free from 4 threads at once", ok);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static void *closer(void *arg) {
+    close((int) (long) arg);
+    return NULL;
+}
+
+static void test_files_threads() {
+    int fds[2];
+    pipe(fds);
+    pthread_t t;
+    pthread_create(&t, NULL, closer, (void *) (long) fds[1]);
+    pthread_join(t, NULL);
+    char c;
+    // The write end was closed by the other thread: the table is shared
+    check("threads share the descriptor table", read(fds[0], &c, 1) == 0);
+    close(fds[0]);
+}
+
+void test_threads(char *self, check_fn chk) {
+    check = chk;
+    test_basic();
+    test_mutex();
+    test_cond();
+    test_once_keys_barrier();
+    test_lifetimes();
+    test_parallel();
+    test_signals_threads();
+    test_files_threads();
+    test_clone_heap();
+    test_processes(self);
+}

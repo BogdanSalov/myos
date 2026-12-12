@@ -1,0 +1,446 @@
+/*
+ * File system calls with the Linux x86_64 semantics: open/openat with O_* flags,
+ * stat/fstat/lstat/newfstatat filling struct stat, getdents64, lseek, mkdir,
+ * unlink/rmdir/rename and their *at forms, access, fchdir, truncate, fsync.
+ *
+ * Paths: relative ones start at the current directory, or at dirfd for the *at
+ * calls (an open directory, or AT_FDCWD). There are no symbolic links, users or
+ * permissions (lib/sys/stat.h tells what st_mode holds).
+ * The handlers are registered in the table of hal/syscall.c.
+ */
+
+#include <fs/vfs_syscalls.h>
+#include <fs/vfs.h>
+#include <proc/proc.h>
+#include <proc/sched.h>
+#include <proc/fd.h>
+#include <mm/paging.h>
+#include <hal/clock.h>
+#include <lib/string.h>
+#include <lib/errno.h>
+#include <lib/fcntl.h>
+#include <lib/dirent.h>
+#include <lib/sys/stat.h>
+
+#define E(code) ((uint64_t) (int64_t) -(code))     // error result
+#define R(v)    ((uint64_t) (int64_t) (v))          // a result that may be a negative error
+
+static process_t *cur() {
+    return get_cur_proc();
+}
+
+static int buf_ok(uint64_t p, uint64_t len, int write) {
+    return vmm_user_ok(cur()->pdir, p, len, write);
+}
+
+/**
+ * Copies a path of the program into buf (VFS_PATH_LEN bytes). 0 or -errno
+ */
+static int copy_path(uint64_t upath, char *buf) {
+    size_t len = vmm_user_str_ok(cur()->pdir, (char *) upath, VFS_PATH_LEN);
+    if(len == 0)
+        return buf_ok(upath, 1, 0) ? -ENAMETOOLONG : -EFAULT;
+    memcpy(buf, (char *) upath, len);
+    return 0;
+}
+
+// at_path results
+#define AT_EMPTY    1       // path "" with AT_EMPTY_PATH: dirfd itself
+#define AT_SLASH    2       // the path ends with '/': it must be a directory
+
+/**
+ * Absolute normalized path of (dirfd, upath) into out. allow_empty: "" is
+ * allowed (AT_EMPTY_PATH). Returns AT_EMPTY / AT_SLASH bits, or -errno
+ */
+static int at_path(int dirfd, uint64_t upath, char *out, int allow_empty) {
+    char buf[VFS_PATH_LEN];
+    int r = copy_path(upath, buf);
+    if(r < 0)
+        return r;
+    if(buf[0] == 0) {
+        if(!allow_empty)
+            return -ENOENT;
+        out[0] = 0;
+        return AT_EMPTY;
+    }
+    int len = strlen(buf);
+    int bits = (len > 1 && buf[len - 1] == '/') ? AT_SLASH : 0;
+    char base[VFS_PATH_LEN];
+    if(buf[0] == '/' || dirfd == AT_FDCWD) {
+        strcpy(base, cur()->cwd);
+    } else {
+        vfile_t *f = fd_get(cur(), dirfd);
+        if(f == NULL)
+            return -EBADF;
+        if(!(f->mode & VFS_DIR) || f->dpath == NULL) {
+            fd_put(f);
+            return -ENOTDIR;
+        }
+        strcpy(base, f->dpath);
+        fd_put(f);
+    }
+    if(!vfs_make_path(base, buf, out))
+        return -ENAMETOOLONG;
+    return bits;
+}
+
+/* ------------------------------------------------------------------------- */
+/* open                                                                      */
+/* ------------------------------------------------------------------------- */
+
+/* 257: openat(dirfd, path, flags, mode) -> fd */
+uint64_t sys_openat(uint64_t dirfd, uint64_t path, uint64_t flags, uint64_t mode) {
+    (void) mode;        // no permissions are kept
+    char abs[VFS_PATH_LEN];
+    int fl = (int) flags;
+    int r = at_path((int) dirfd, path, abs, 0);
+    if(r < 0)
+        return R(r);
+    if(r & AT_SLASH) {
+        if(fl & O_CREAT)
+            return E(EISDIR);
+        fl |= O_DIRECTORY;
+    }
+    vfile_t *f = vfs_open_flags(abs, fl, &r);
+    if(f == NULL)
+        return R(r);
+    int fd = fd_install(cur(), 0, f, fl & O_CLOEXEC);
+    if(fd < 0) {
+        vfs_close(f);
+        return E(EMFILE);
+    }
+    return fd;
+}
+
+/* 2: open(path, flags, mode) -> fd */
+uint64_t sys_open(uint64_t path, uint64_t flags, uint64_t mode) {
+    return sys_openat((uint64_t) (int64_t) AT_FDCWD, path, flags, mode);
+}
+
+/* 85: creat(path, mode) = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode) */
+uint64_t sys_creat(uint64_t path, uint64_t mode) {
+    return sys_open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+
+/* ------------------------------------------------------------------------- */
+/* stat                                                                      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Seconds since 1970 of a FAT date and time (taken as UTC, like the RTC)
+ */
+static int64_t fat_to_unix(uint32_t date, uint32_t time) {
+    int64_t y = 1980 + (date >> 9);
+    int64_t m = (date >> 5) & 15;
+    int64_t d = date & 31;
+    if(m < 1 || m > 12 || d < 1)
+        return 0;
+    // Days from 1970-01-01 (the civil calendar, March-based years)
+    y -= m <= 2;
+    int64_t era = y / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+    return days * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2;
+}
+
+static void fill_stat(vfs_stat_t *vs, struct stat *st) {
+    memset(st, 0, sizeof(*st));
+    st->st_dev = vs->dev;
+    st->st_ino = vs->ino;
+    st->st_nlink = (vs->type == FS_DIR) ? 2 : 1;
+    st->st_mode = vs->mode;
+    st->st_size = (vs->type == FS_DIR) ? 0 : (off_t) vs->size;
+    st->st_blksize = 4096;
+    st->st_blocks = (st->st_size + 511) / 512;
+    struct timespec t;
+    if(vs->date) {
+        t.tv_sec = fat_to_unix(vs->date, vs->time);
+        t.tv_nsec = 0;
+    } else {
+        // No date (/proc, /dev, pipes): now
+        uint64_t ns = clock_realtime_ns();
+        t.tv_sec = ns / 1000000000ULL;
+        t.tv_nsec = ns % 1000000000ULL;
+    }
+    st->st_atim = st->st_mtim = st->st_ctim = t;
+}
+
+static uint64_t put_stat(vfs_stat_t *vs, uint64_t ust) {
+    if(!buf_ok(ust, sizeof(struct stat), 1))
+        return E(EFAULT);
+    struct stat st;
+    fill_stat(vs, &st);
+    memcpy((void *) ust, &st, sizeof(st));
+    return 0;
+}
+
+/* 5: fstat(fd, struct stat *) */
+uint64_t sys_fstat(uint64_t fd, uint64_t ust) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    vfs_stat_t vs;
+    int r = vfs_fstat(f, &vs);
+    fd_put(f);
+    return r < 0 ? R(r) : put_stat(&vs, ust);
+}
+
+/* 262: newfstatat(dirfd, path, struct stat *, flags) */
+uint64_t sys_newfstatat(uint64_t dirfd, uint64_t path, uint64_t ust, uint64_t flags) {
+    if(flags & ~(uint64_t) (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | 0x800))   // 0x800: AT_NO_AUTOMOUNT
+        return E(EINVAL);
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, (flags & AT_EMPTY_PATH) != 0);
+    if(r < 0)
+        return R(r);
+    if(r & AT_EMPTY) {
+        if((int) dirfd == AT_FDCWD)
+            strcpy(abs, cur()->cwd);
+        else
+            return sys_fstat(dirfd, ust);
+    }
+    vfs_stat_t vs;
+    int s = vfs_stat(abs, &vs);
+    if(s < 0)
+        return R(s);
+    if((r & AT_SLASH) && vs.type != FS_DIR)
+        return E(ENOTDIR);
+    return put_stat(&vs, ust);
+}
+
+/* 4: stat(path, struct stat *) */
+uint64_t sys_stat(uint64_t path, uint64_t ust) {
+    return sys_newfstatat((uint64_t) (int64_t) AT_FDCWD, path, ust, 0);
+}
+
+/* 6: lstat(path, struct stat *): no symbolic links, the same as stat */
+uint64_t sys_lstat(uint64_t path, uint64_t ust) {
+    return sys_newfstatat((uint64_t) (int64_t) AT_FDCWD, path, ust, AT_SYMLINK_NOFOLLOW);
+}
+
+/* 269: faccessat(dirfd, path, mode, flags); 21: access(path, mode) */
+uint64_t sys_faccessat(uint64_t dirfd, uint64_t path, uint64_t mode, uint64_t flags) {
+    if((mode & ~(uint64_t) (R_OK | W_OK | X_OK)) || (flags & ~(uint64_t) (AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)))
+        return E(EINVAL);
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, (flags & AT_EMPTY_PATH) != 0);
+    if(r < 0)
+        return R(r);
+    vfs_stat_t vs;
+    if(r & AT_EMPTY) {
+        if((int) dirfd == AT_FDCWD) {
+            r = vfs_stat(cur()->cwd, &vs);
+        } else {
+            vfile_t *f = fd_get(cur(), (int) dirfd);
+            if(f == NULL)
+                return E(EBADF);
+            r = vfs_fstat(f, &vs);
+            fd_put(f);
+        }
+    } else {
+        int slash = r & AT_SLASH;
+        r = vfs_stat(abs, &vs);
+        if(r == 0 && slash && vs.type != FS_DIR)
+            r = -ENOTDIR;
+    }
+    if(r < 0)
+        return R(r);
+    if((mode & W_OK) && !(vs.mode & 0222))
+        return E(S_ISREG(vs.mode) || S_ISDIR(vs.mode) ? EROFS : EACCES);
+    if((mode & X_OK) && !(vs.mode & 0111))
+        return E(EACCES);
+    return 0;
+}
+
+uint64_t sys_access(uint64_t path, uint64_t mode) {
+    return sys_faccessat((uint64_t) (int64_t) AT_FDCWD, path, mode, 0);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directories                                                               */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * 217: getdents64(fd, buf, count) -> bytes filled, 0 at the end. The position
+ * of the open directory counts the entries ("." 0, ".." 1, then the others):
+ * d_off is the one after the record, for lseek
+ */
+uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    if(!(f->mode & VFS_DIR)) {
+        fd_put(f);
+        return E(ENOTDIR);
+    }
+    if(count > 0x7FFFFFFF)
+        count = 0x7FFFFFFF;
+    if(!buf_ok(ubuf, count, 1)) {
+        fd_put(f);
+        return E(EFAULT);
+    }
+    static const int head = __builtin_offsetof(struct linux_dirent64, d_name);
+    uint64_t pos = f->pos;
+    uint64_t done = 0;
+    int64_t res = 0;
+    vfs_dirent_t e;
+    while(1) {
+        int r = vfs_readdir_file(f, pos, &e);
+        if(r < 0) {
+            res = r;
+            break;
+        }
+        if(r == 0)
+            break;
+        size_t nlen = strlen(e.name);
+        uint64_t reclen = (head + nlen + 1 + 7) & ~(uint64_t) 7;
+        if(done + reclen > count) {
+            if(done == 0)
+                res = -EINVAL;      // the buffer can't hold one record
+            break;
+        }
+        struct linux_dirent64 *d = (struct linux_dirent64 *) (ubuf + done);
+        d->d_ino = e.ino;
+        d->d_off = pos + 1;
+        d->d_reclen = reclen;
+        d->d_type = (e.mode >> 12) & 15;        // IFTODT: S_IFDIR -> DT_DIR...
+        memcpy(d->d_name, e.name, nlen + 1);
+        memset(d->d_name + nlen + 1, 0, reclen - head - nlen - 1);
+        done += reclen;
+        pos++;
+    }
+    f->pos = pos;
+    fd_put(f);
+    return done ? done : R(res);
+}
+
+/* 8: lseek(fd, offset, whence) -> the new position */
+uint64_t sys_lseek(uint64_t fd, uint64_t off, uint64_t whence) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    int64_t r = vfs_seek(f, (int64_t) off, (int) whence);
+    fd_put(f);
+    return R(r);
+}
+
+/* 258: mkdirat(dirfd, path, mode); 83: mkdir(path, mode) (mode accepted, not kept) */
+uint64_t sys_mkdirat(uint64_t dirfd, uint64_t path, uint64_t mode) {
+    (void) mode;
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, 0);
+    if(r < 0)
+        return R(r);
+    if(abs[0] == 0)
+        return E(EEXIST);
+    vfs_stat_t vs;
+    if(vfs_stat(abs, &vs) == 0)
+        return E(EEXIST);       // also the directories on the way to the mounts
+    return R(vfs_mkdir(abs));
+}
+
+uint64_t sys_mkdir(uint64_t path, uint64_t mode) {
+    return sys_mkdirat((uint64_t) (int64_t) AT_FDCWD, path, mode);
+}
+
+/* 263: unlinkat(dirfd, path, flags): AT_REMOVEDIR = rmdir */
+uint64_t sys_unlinkat(uint64_t dirfd, uint64_t path, uint64_t flags) {
+    if(flags & ~(uint64_t) AT_REMOVEDIR)
+        return E(EINVAL);
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, 0);
+    if(r < 0)
+        return R(r);
+    if(!(flags & AT_REMOVEDIR) && (r & AT_SLASH)) {
+        vfs_stat_t vs;
+        int s = vfs_stat(abs, &vs);
+        return E(s < 0 ? -s : vs.type == FS_DIR ? EISDIR : ENOTDIR);
+    }
+    return R(vfs_remove(abs, (flags & AT_REMOVEDIR) ? VFS_RM_DIR : VFS_RM_FILE));
+}
+
+/* 87: unlink(path): files only (EISDIR) */
+uint64_t sys_unlink(uint64_t path) {
+    return sys_unlinkat((uint64_t) (int64_t) AT_FDCWD, path, 0);
+}
+
+/* 84: rmdir(path): empty directories only */
+uint64_t sys_rmdir(uint64_t path) {
+    return sys_unlinkat((uint64_t) (int64_t) AT_FDCWD, path, AT_REMOVEDIR);
+}
+
+/* 316: renameat2(olddirfd, old, newdirfd, new, flags): RENAME_NOREPLACE */
+uint64_t sys_renameat2(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64_t newpath, uint64_t flags) {
+    if(flags & ~(uint64_t) RENAME_NOREPLACE)
+        return E(EINVAL);
+    char o[VFS_PATH_LEN], n[VFS_PATH_LEN];
+    int r = at_path((int) odirfd, oldpath, o, 0);
+    if(r < 0)
+        return R(r);
+    int slash = r & AT_SLASH;
+    r = at_path((int) ndirfd, newpath, n, 0);
+    if(r < 0)
+        return R(r);
+    if(slash || (r & AT_SLASH)) {
+        vfs_stat_t vs;
+        int s = vfs_stat(o, &vs);
+        if(s < 0)
+            return R(s);
+        if(vs.type != FS_DIR)
+            return E(ENOTDIR);
+    }
+    return R(vfs_rename(o, n, (flags & RENAME_NOREPLACE) ? VFS_RENAME_NOREPLACE : 0));
+}
+
+/* 264: renameat(olddirfd, old, newdirfd, new) */
+uint64_t sys_renameat(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64_t newpath) {
+    return sys_renameat2(odirfd, oldpath, ndirfd, newpath, 0);
+}
+
+/* 82: rename(old, new) */
+uint64_t sys_rename(uint64_t oldpath, uint64_t newpath) {
+    return sys_renameat2((uint64_t) (int64_t) AT_FDCWD, oldpath, (uint64_t) (int64_t) AT_FDCWD, newpath, 0);
+}
+
+/* 81: fchdir(fd): the open directory becomes the current one */
+uint64_t sys_fchdir(uint64_t fd) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    int r = 0;
+    if(!(f->mode & VFS_DIR) || f->dpath == NULL)
+        r = -ENOTDIR;
+    else if(strlen(f->dpath) >= PROC_PATH_LEN)
+        r = -ENAMETOOLONG;
+    else
+        strcpy(cur()->cwd, f->dpath[0] ? f->dpath : "/");
+    fd_put(f);
+    return R(r);
+}
+
+/* 76: truncate(path, length) */
+uint64_t sys_truncate(uint64_t path, uint64_t length) {
+    if((int64_t) length < 0)
+        return E(EINVAL);
+    char abs[VFS_PATH_LEN];
+    int r = at_path(AT_FDCWD, path, abs, 0);
+    if(r < 0)
+        return R(r);
+    vfile_t *f = vfs_open_flags(abs, O_WRONLY, &r);
+    if(f == NULL)
+        return R(r);
+    r = vfs_ftruncate(f, length);
+    vfs_close(f);
+    return R(r);
+}
+
+/* 74: fsync(fd), 75: fdatasync(fd): the block layer writes through, nothing waits */
+uint64_t sys_fsync(uint64_t fd) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    fd_put(f);
+    return 0;
+}

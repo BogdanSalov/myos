@@ -1,0 +1,286 @@
+#
+# MyOS build (x86_64)
+#
+# One non-recursive Makefile: only what changed is rebuilt (dependencies on headers
+# are tracked with -MMD), and parallel builds work: make -j$(nproc)
+#
+#   make                 kernel, programs and myos.iso (BIOS + UEFI)
+#   make disk            disk.img: GPT + EFI System Partition, UEFI only (see make-disk.sh)
+#   make test            systest in QEMU + OVMF without a window (make test-smp: with 4 CPUs;
+#                        all the disk images boot only with UEFI)
+#   make test-net        the network stack through an emulated e1000 (tests/net-test.py)
+#   make test-tap        against Linux on a tap interface (tests/tap-test.py, needs the tap)
+#   make qemu / qemu-uefi  myos.iso (BIOS / UEFI) with disk.img as the disk of the programs
+#   make qemu-disk       disk.img with OVMF: q35, NVMe (KVM when /dev/kvm is usable)
+#   make run             the VirtualBox VM VBOX_VM (default MyOS)
+#   make qemu-tap        the guest on a Linux tap interface (TAP, NET_IP, NET_GW, NET_DEV;
+#                        make qemu-tap-serial: the shell on this terminal, no window;
+#                        NET_IP=dhcp: the address from dhcpc)
+#   make qemu-full       everything: UEFI, NVMe, KVM, 4 cores x 2 threads, network on the tap
+#   make tap-nat         internet (NAT) and DHCP/DNS (dnsmasq) for the guest on the tap
+#   make usb-init        once: ERASE a USB flash drive and make it like disk.img (the only
+#                        USB drive plugged in, or DEV=/dev/sdX; asks for "yes")
+#   make usb             after changes: the kernel and programs onto that drive (found by itself);
+#                        the programs run from memory (build/apps.tar, GRUB module2)
+#   make clean
+#
+
+# Project root = the folder of this Makefile (doesn't depend on the shell's $(PWD))
+ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+BUILD := build
+.DEFAULT_GOAL := all
+
+# grub-mkrescue (Debian/Ubuntu) or grub2-mkrescue (Fedora)
+MKRESCUE ?= $(shell command -v grub-mkrescue || command -v grub2-mkrescue || echo grub-mkrescue)
+
+AS := nasm
+CC := gcc
+LD := ld
+
+# Common C flags (kernel and programs)
+BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib \
+	-m64 -mcmodel=small -fno-pie -fno-pic -fno-stack-protector \
+	-fno-common -fno-asynchronous-unwind-tables -MMD -MP -Werror
+
+# Kernel: -mno-red-zone because interrupts use the kernel stack below rsp
+#   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
+#                          the running program (the scheduler saves them, hal/fpu.h)
+KERNEL_CFLAGS := $(BASE_CFLAGS) -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I $(ROOT)/include
+# include/lib first: <net/route.h> in a program is the user header, not the kernel one
+USER_CFLAGS := $(BASE_CFLAGS) -I $(ROOT)/include/lib -I $(ROOT)/include
+ASFLAGS := -f elf64
+LDFLAGS := -m elf_x86_64 -z max-page-size=0x1000
+
+# --- Kernel -------------------------------------------------------------------
+
+# lib/: only string.c is shared with the kernel, the rest is the C library of the programs.
+# apps/: only programs. The system programs (CORE: init = pid 1, seatd, consoled) go to
+# build/bin/core and /apps/core on the disks, the others to build/bin and /apps
+KERNEL_C := main.c lib/string.c $(wildcard bootloader/*.c drivers/*.c drivers/*/*.c fs/*.c \
+	hal/*.c mm/*.c net/*.c net/*/*.c proc/*.c)
+KERNEL_ASM := $(wildcard bootloader/*.asm hal/*.asm)
+KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
+	$(patsubst %.asm,$(BUILD)/kernel/%.asm.o,$(KERNEL_ASM))
+
+# --- Programs -----------------------------------------------------------------
+
+USER_LIB_C := lib/crt/crt0.c lib/stdio.c lib/string.c lib/system_calls.c lib/stdlib.c lib/unistd.c lib/errno.c lib/proctext.c lib/math.c lib/signal.c lib/time.c lib/mman.c lib/ipc.c lib/term.c lib/gui.c lib/vtscreen.c lib/keymap.c lib/seat.c lib/fs.c lib/pthread.c lib/inet.c
+USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
+
+# Programs: build/bin/<name>, installed in /apps on the disks
+BIN := $(BUILD)/bin
+USER_LD := lib/user.ld
+COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc dhcpc host
+# Same program under another name (it can check argv[0])
+ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
+CORE := init seatd consoled
+PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+APPS := $(addprefix $(BIN)/,$(PROGRAMS))
+
+$(BIN)/core/init: $(BUILD)/user/apps/init/init.o
+$(BIN)/sh: $(BUILD)/user/apps/sh/sh.o
+$(BIN)/demo: $(BUILD)/user/apps/example/demo.o
+$(BIN)/editor: $(BUILD)/user/apps/editor/editor.o
+$(BIN)/mproc: $(BUILD)/user/apps/multiprocessing/mproc.o
+$(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o
+$(BIN)/fbdemo: $(BUILD)/user/apps/fbdemo/fbdemo.o
+$(BIN)/compdemo: $(BUILD)/user/apps/compdemo/compdemo.o
+$(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o
+$(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
+$(BIN)/term: $(BUILD)/user/apps/term/term.o
+$(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
+$(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
+$(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
+$(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
+
+# --- Targets ------------------------------------------------------------------
+
+.PHONY: qemu-full all kernel apps iso disk test test-uefi test-smp test-net clean run qemu qemu-uefi qemu-disk qemu-debug qemu-tap qemu-tap-serial test-tap tap-nat usb usb-init FORCE
+
+all: kernel.bin apps myos.iso
+
+kernel: kernel.bin
+apps: $(APPS)
+iso: myos.iso
+
+# Two links: the second one adds the symbol table of the first (names in panic backtraces).
+# The table is read-only data after the code: the functions keep their addresses
+kernel.bin: $(KERNEL_OBJ) linker.ld tools/gen-ksyms.sh
+	@mkdir -p $(BUILD)/ksyms
+	sh tools/gen-ksyms.sh /dev/null > $(BUILD)/ksyms/ksyms0.c
+	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/ksyms/ksyms0.c -o $(BUILD)/ksyms/ksyms0.o
+	$(LD) $(LDFLAGS) -T linker.ld -o $(BUILD)/ksyms/kernel0.bin $(KERNEL_OBJ) $(BUILD)/ksyms/ksyms0.o
+	sh tools/gen-ksyms.sh $(BUILD)/ksyms/kernel0.bin > $(BUILD)/ksyms/ksyms.c
+	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/ksyms/ksyms.c -o $(BUILD)/ksyms/ksyms.o
+	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(KERNEL_OBJ) $(BUILD)/ksyms/ksyms.o
+	@nm -n $(BUILD)/ksyms/kernel0.bin | grep -i ' t ' > $(BUILD)/ksyms/a.txt; \
+	 nm -n $@ | grep -i ' t ' > $(BUILD)/ksyms/b.txt; \
+	 cmp -s $(BUILD)/ksyms/a.txt $(BUILD)/ksyms/b.txt || { echo "kernel symbols moved between the two links"; rm -f $@; exit 1; }
+
+$(BUILD)/kernel/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/kernel/%.asm.o: %.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(BUILD)/user/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# -s: no debug information in the programs (smaller files on the disks)
+$(APPS): $(USER_LIB_OBJ) $(USER_LD)
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^)
+
+myos.iso: kernel.bin grub.cfg
+	@mkdir -p $(BUILD)/iso/boot/grub
+	cp kernel.bin $(BUILD)/iso/boot/kernel.bin
+	cp grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
+	$(MKRESCUE) -o $@ $(BUILD)/iso
+
+disk.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg grub.cfg make-disk.sh
+	bash make-disk.sh $@
+
+disk: disk.img
+
+# Automatic test: a disk whose GRUB passes "autotest", QEMU without a window;
+# init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log).
+# (the disks boot only with UEFI: test-uefi is the same as test)
+build/test.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg tests/grub-autotest.cfg make-disk.sh
+	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
+
+test test-uefi: build/test.img
+	sh tests/run-test.sh build/test.img uefi
+
+# The same with 4 CPUs (all of them must start)
+test-smp: build/test.img
+	sh tests/run-test.sh build/test.img uefi 4
+
+# Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
+# (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
+build/test-net.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg tests/grub-nettest.cfg make-disk.sh
+	GRUB_CFG=tests/grub-nettest.cfg bash make-disk.sh $@ >/dev/null
+
+test-net: build/test-net.img
+	python3 tests/net-test.py build/test-net.img --device e1000 --fw uefi
+	python3 tests/net-test.py build/test-net.img --device e1000e --smp 4 --fw uefi
+
+# The archive of the programs for GRUB's module2 (fs/initrd.c): /apps, /apps/core and
+# /config, unpacked by the kernel into a tmpfs root (the system runs from memory)
+build/apps.tar: $(APPS) config/init.cfg config/net/dns.cfg
+	@rm -rf $(BUILD)/initrd && mkdir -p $(BUILD)/initrd/apps/core $(BUILD)/initrd/config/net
+	cp $(filter-out $(BIN)/core/%,$(APPS)) $(BUILD)/initrd/apps/
+	cp $(BIN)/core/* $(BUILD)/initrd/apps/core/
+	cp config/init.cfg $(BUILD)/initrd/config/
+	cp config/net/dns.cfg $(BUILD)/initrd/config/net/
+	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/initrd .
+
+# USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar,
+# loaded by GRUB with module2 (there is no USB driver: the kernel can't read the drive).
+# The drive is remembered in .usb-drive, so make usb needs no device name.
+# USB_RAM=no: without the archive (when the kernel can read the drive)
+USB_FILES := kernel.bin $(APPS) build/apps.tar grub.cfg config/init.cfg config/net/dns.cfg tools/usb.sh
+
+usb-init: $(USB_FILES)
+	bash tools/usb.sh init $(DEV)
+
+usb: $(USB_FILES)
+	bash tools/usb.sh update
+
+# --- Run ----------------------------------------------------------------------
+
+VBOX_VM ?= MyOS
+run:
+	VBoxManage startvm $(VBOX_VM)
+
+# UEFI firmware for QEMU (Fedora: edk2-ovmf, Debian/Ubuntu: ovmf)
+OVMF_CODE ?= $(firstword $(wildcard /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/qemu/ovmf-x86_64-code.bin))
+OVMF_VARS ?= $(firstword $(wildcard /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/qemu/ovmf-x86_64-vars.bin))
+QEMU_UEFI = -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) -drive if=pflash,format=raw,file=ovmf_vars.fd
+
+ovmf_vars.fd:
+	cp $(OVMF_VARS) ovmf_vars.fd
+
+# KVM when /dev/kvm is usable (make qemu-disk KVM= to turn it off)
+KVM ?= $(shell test -r /dev/kvm -a -w /dev/kvm && echo -enable-kvm)
+
+# The ISO has only GRUB and the kernel: the programs come from disk.img (the root
+# disk is the first one with /apps/sh). -boot d: the disks boot only with UEFI
+QEMU_ISO = -m 512M -vga std -boot d -cdrom myos.iso -drive file=disk.img,format=raw
+
+qemu: myos.iso disk.img
+	qemu-system-x86_64 -serial stdio $(QEMU_ISO)
+
+qemu-uefi: myos.iso disk.img ovmf_vars.fd
+	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) $(QEMU_ISO)
+
+qemu-disk: disk.img ovmf_vars.fd
+	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -machine q35 $(KVM) -vga std -m 512M \
+		-drive file=disk.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001
+
+# The guest as a host on a Linux tap interface, kernel <-> host both ways
+# (ping, nc -u). The tap must be up with the host's address, made once as root:
+#   ip tuntap add dev tap0 mode tap user $USER
+#   ip addr add 192.168.56.1/24 dev tap0 && ip link set tap0 up
+# The guest gets NET_IP and the default route NET_GW from the kernel command
+# line (ip= gw=). e1000e has MSI (interrupts); NET_DEV=e1000 is polled
+TAP ?= tap0
+NET_IP ?= 192.168.56.2/24
+NET_GW ?= 192.168.56.1
+NET_DEV ?= e1000e
+NET_MAC ?= 52:54:00:12:34:56
+QEMU_TAP = -m 512M -netdev tap,id=n0,ifname=$(TAP),script=no,downscript=no -device $(NET_DEV),netdev=n0,mac=$(NET_MAC)
+
+# GRUB configurations with ip= gw= (rewritten only when the values change)
+build/tap.cfg build/tap-serial.cfg: FORCE
+	@mkdir -p $(BUILD)
+	@sed 's|multiboot2 /boot/kernel.bin\(.*\)$$|multiboot2 /boot/kernel.bin\1 ip=$(NET_IP) gw=$(NET_GW)|' \
+		$(if $(findstring serial,$@),tests/grub-nettest.cfg,grub.cfg) > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+build/tap.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap.cfg make-disk.sh
+	GRUB_CFG=build/tap.cfg bash make-disk.sh $@ >/dev/null
+
+build/tap-serial.img: kernel.bin $(APPS) config/init.cfg config/net/dns.cfg build/tap-serial.cfg make-disk.sh
+	GRUB_CFG=build/tap-serial.cfg bash make-disk.sh $@ >/dev/null
+
+qemu-tap: build/tap.img ovmf_vars.fd
+	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -vga std -drive file=build/tap.img,format=raw $(QEMU_TAP)
+
+# Internet for the guest through the host (NAT) and a DHCP + DNS server on
+# the tap if dnsmasq is installed (then: make qemu-tap NET_IP=dhcp)
+tap-nat:
+	sudo sh tools/tap-nat.sh $(TAP)
+
+# Against the host's own stack on the tap (needs the tap as above):
+# Linux ping <-> MyOS, MyOS ping -> Linux, UDP both ways
+test-tap: build/tap-serial.img
+	python3 tests/tap-test.py build/tap-serial.img --tap $(TAP) --device $(NET_DEV) --fw uefi
+
+qemu-tap-serial: build/tap-serial.img ovmf_vars.fd
+	qemu-system-x86_64 -nographic $(QEMU_UEFI) -drive file=build/tap-serial.img,format=raw $(QEMU_TAP)
+
+# Everything at once: UEFI, q35, NVMe disk, KVM, SMP with hyper-threading, network
+# on the tap (address from NET_IP, NET_IP=dhcp for dhcpc).
+# make qemu-full SMP_CORES=2 SMP_THREADS=1 MEM=2G TAP=tap1 NET_IP=dhcp
+SMP_CORES ?= 4
+SMP_THREADS ?= 2
+MEM ?= 1G
+qemu-full: build/tap.img ovmf_vars.fd
+	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -machine q35 -enable-kvm -cpu host \
+		-smp cores=$(SMP_CORES),threads=$(SMP_THREADS) -m $(MEM) -vga std \
+		-drive file=build/tap.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001 \
+		-netdev tap,id=n0,ifname=$(TAP),script=no,downscript=no -device $(NET_DEV),netdev=n0,mac=$(NET_MAC)
+
+FORCE:
+
+qemu-debug: myos.iso disk.img
+	qemu-system-x86_64 -d int,cpu_reset -no-reboot $(QEMU_ISO)
+
+clean:
+	rm -rf $(BUILD) kernel.bin myos.iso
+
+# Header dependencies generated by -MMD
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

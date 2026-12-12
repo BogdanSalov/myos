@@ -1,0 +1,77 @@
+/*
+ *  Copyright 2016 Davide Pianca
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+#include <proc/mutex.h>
+#include <proc/sched.h>
+#include <drivers/io.h>
+#include <hal/hal.h>
+#include <proc/spinlock.h>
+
+uint64_t irq_save() {
+    uint64_t flags;
+    asm volatile("pushfq; popq %0; cli" : "=r" (flags) : : "memory");
+    return flags;
+}
+
+void irq_restore(uint64_t flags) {
+    if(flags & 0x200)
+        asm volatile("sti" : : : "memory");
+}
+
+// The owner is a thread (its tid), not a process: threads of one process
+// exclude each other
+static int current_pid() {
+    thread_t *t = get_cur_thread();
+    if(t == NULL)
+        return 0;   // before the scheduler starts
+    return t->pid;
+}
+
+void mutex_lock(mutex_t *m) {
+    assert_no_spinlocks("mutex_lock");
+    int pid = current_pid();
+    while(1) {
+        uint64_t flags = spin_lock_irqsave(&m->lock);
+        if(!m->locked) {
+            m->locked = 1;
+            m->owner = pid;
+            m->depth = 1;
+            spin_unlock_irqrestore(&m->lock, flags);
+            return;
+        }
+        if(m->owner == pid) {
+            m->depth++;
+            spin_unlock_irqrestore(&m->lock, flags);
+            return;
+        }
+        // Sleep until the owner unlocks it (a killed thread can't sleep: it waits its turn)
+        int r = waitq_sleep_lock(&m->wq, 0, &m->lock);
+        spin_unlock_irqrestore(&m->lock, flags);
+        if(r < 0)
+            sched_yield();
+    }
+}
+
+void mutex_unlock(mutex_t *m) {
+    uint64_t flags = spin_lock_irqsave(&m->lock);
+    if(m->locked && --m->depth <= 0) {
+        m->depth = 0;
+        m->owner = 0;
+        m->locked = 0;
+        waitq_wake(&m->wq);
+    }
+    spin_unlock_irqrestore(&m->lock, flags);
+}

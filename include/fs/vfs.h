@@ -1,0 +1,263 @@
+/*
+ *  Copyright 2016 Davide Pianca
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+#ifndef VFS_H
+#define VFS_H
+
+/*
+ * Virtual file system
+ *
+ *  mount_t   a filesystem attached to a path ("/hda", "/proc"). The mount used for
+ *            a path is the one with the longest matching path, so a filesystem can
+ *            also be mounted on a directory of another one.
+ *  vnode_t   a file or directory of a mounted filesystem, with a reference count.
+ *            Every mount keeps a table of its live vnodes: the same file opened
+ *            twice is the same vnode (one size, one place to lock).
+ *  vfile_t   an open file: vnode + mode + position, with a reference count so it
+ *            can later be shared (dup, fork, pipes).
+ *
+ * A filesystem driver gives:
+ *  fs_type_t     mount / unmount
+ *  vnode_ops_t   lookup, readdir, create, unlink, truncate, release (directories, metadata)
+ *  file_ops_t    open, read, write, size, close (data, through a vfile_t),
+ *                ioctl and mmap (devices)
+ *
+ * Paths are normalized by the VFS before the walk: drivers never see "." or "..".
+ * Every driver call runs with the lock of the mount held (drivers that share
+ * buffers, like FAT, use one lock for all their mounts).
+ */
+
+#include <types.h>
+#include <proc/mutex.h>
+#include <lib/errno.h>
+
+#define VFS_PATH_LEN    256
+#define VFS_NAME_MAX    255
+
+// Types of vnodes (FS_NULL: nothing at that path)
+#define FS_FILE     0
+#define FS_DIR      1
+#define FS_NULL     2
+
+// Errors: negative errno values (include/lib/errno.h)
+#define VFS_OK          0
+#define VFS_ENOENT      (-ENOENT)
+#define VFS_EINTR       (-EINTR)
+#define VFS_EIO         (-EIO)
+#define VFS_ENOMEM      (-ENOMEM)
+#define VFS_EACCES      (-EACCES)
+#define VFS_EBUSY       (-EBUSY)
+#define VFS_EEXIST      (-EEXIST)
+#define VFS_ENOTDIR     (-ENOTDIR)
+#define VFS_EISDIR      (-EISDIR)
+#define VFS_EINVAL      (-EINVAL)
+#define VFS_ENOSPC      (-ENOSPC)
+#define VFS_ESPIPE      (-ESPIPE)
+#define VFS_EROFS       (-EROFS)
+#define VFS_EPIPE       (-EPIPE)
+#define VFS_ENAMETOOLONG (-ENAMETOOLONG)
+#define VFS_ENOSYS      (-ENOSYS)
+#define VFS_ENOTEMPTY   (-ENOTEMPTY)
+#define VFS_EXDEV       (-EXDEV)
+
+// Open modes of vfile_t
+#define VFS_READ    1
+#define VFS_WRITE   2
+#define VFS_APPEND  4
+#define VFS_NONBLOCK 8      // O_NONBLOCK (fcntl): reads/writes that would wait give EAGAIN
+#define VFS_DIR     16      // an open directory (O_DIRECTORY): only getdents, stat, seek
+#define VFS_NOCTTY  32      // O_NOCTTY: a terminal doesn't become the controlling one
+
+// Directory entry for readdir
+typedef struct {
+    char name[256];
+    uint32_t size;
+    uint32_t is_dir;
+    uint32_t date;      // FAT format: (year - 1980) << 9 | month << 5 | day
+    uint32_t time;      // FAT format: hour << 11 | minute << 5 | second / 2
+    uint64_t ino;       // the driver's inode number (0: vfs_readdir finds it)
+    uint32_t mode;      // S_IF* type (lib/sys/stat.h), set by vfs_readdir
+} vfs_dirent_t;
+
+typedef struct {
+    int type;           // FS_FILE, FS_DIR
+    uint64_t size;
+    uint64_t ino;
+    uint32_t date;      // FAT format, 0 if unknown
+    uint32_t time;
+    uint32_t mode;      // S_IF* type | permission bits (lib/sys/stat.h)
+    uint64_t dev;       // the mount (vfs_mount_dev)
+} vfs_stat_t;
+
+struct vnode;
+struct vfile;
+struct mount;
+
+typedef struct vnode_ops {
+    // Directories. lookup and create return a referenced vnode in *out
+    int (*lookup) (struct vnode *dir, const char *name, struct vnode **out);
+    int (*readdir) (struct vnode *dir, int index, vfs_dirent_t *out);  // 1 entry, 0 end, < 0 error
+    int (*create) (struct vnode *dir, const char *name, int type, struct vnode **out);
+    int (*unlink) (struct vnode *dir, const char *name, struct vnode *vn);
+    // vn (name in dir) becomes name in ndir (same mount). target: the vnode that
+    // has that name now (NULL if none): the VFS checked the types and that a
+    // directory target is empty-able; the driver removes it. Optional (EPERM)
+    int (*rename) (struct vnode *dir, const char *name, struct vnode *vn,
+                   struct vnode *ndir, const char *nname, struct vnode *target);
+    // Files
+    int (*truncate) (struct vnode *vn, uint64_t size);
+    // The last reference went away: free priv
+    void (*release) (struct vnode *vn);
+} vnode_ops_t;
+
+typedef struct file_ops {
+    int (*open) (struct vfile *f);                                     // optional
+    int64_t (*read) (struct vfile *f, void *buf, uint64_t off, uint64_t n);
+    int64_t (*write) (struct vfile *f, const void *buf, uint64_t off, uint64_t n);
+    uint64_t (*size) (struct vfile *f);                                // optional: vn->size
+    void (*close) (struct vfile *f);                                   // optional
+    // Device control: arg is a pointer of the program (check it with vmm_user_ok)
+    int (*ioctl) (struct vfile *f, uint64_t req, void *arg);           // optional: ENOTTY
+    // Device memory for mmap: *phys gets the physical address of the bytes
+    // [off, off + len) (contiguous), *wc 1 for write combining (else uncached)
+    int (*mmap) (struct vfile *f, uint64_t off, uint64_t len, uint64_t *phys, int *wc);  // optional
+    // Files kept in memory pages (tmpfs): the page at off (allocated if missing), so
+    // MAP_SHARED maps the file's own page in every process
+    int (*mmap_page) (struct vfile *f, uint64_t off, uint64_t *phys);  // optional
+    // poll: POLLIN, POLLOUT, POLLHUP, POLLERR (include/lib/poll.h) as they are now
+    // (optional: always ready). Whoever changes them calls poll_notify (fs/poll.c)
+    int (*poll) (struct vfile *f);
+    int stream;         // pipe, terminal: no position (seek gives ESPIPE), reads may wait
+} file_ops_t;
+
+typedef struct vnode {
+    struct mount *mnt;
+    uint64_t ino;               // unique inside the mount
+    int type;                   // FS_FILE, FS_DIR
+    uint64_t size;
+    uint32_t date, time;        // last change, FAT format (0: unknown)
+    int refs;
+    const vnode_ops_t *ops;
+    const file_ops_t *fops;
+    void *priv;                 // data of the driver
+    struct vnode *next;         // table of live vnodes of the mount
+} vnode_t;
+
+typedef struct vfile {
+    vnode_t *vn;
+    int mode;
+    uint64_t pos;
+    volatile int refs;
+    void *priv;                 // per open data of the driver (procfs: the text)
+    char *dpath;                // VFS_DIR: the normalized path (getdents, *at calls)
+} vfile_t;
+
+typedef struct fs_type {
+    const char *name;
+    int (*mount) (struct mount *m, void *source);   // sets m->root
+    void (*unmount) (struct mount *m);              // optional
+    mutex_t *lock;              // shared by all its mounts (NULL: one lock per mount)
+    int flags;
+} fs_type_t;
+
+// fs_type_t flags
+#define FS_IO_UNLOCKED  1       // read/write run without the mount lock (they may wait:
+                                // terminal, pipes); the driver protects its own data
+#define FS_UNLINK_OPEN  2       // open files can be deleted (tmpfs: the data stays
+                                // until the last open and mapping go away)
+#define FS_NO_HOLES     4       // writes after the end need the gap written (FAT):
+                                // vfs_write fills it with zeros
+
+typedef struct mount {
+    char path[VFS_PATH_LEN];    // normalized: "/hda", "/proc"
+    int path_len;
+    char source[16];            // "hda", "proc"
+    char fsname[16];            // "fat16", "procfs"
+    int readonly;
+    fs_type_t *type;
+    vnode_t *root;
+    void *priv;
+    mutex_t own_lock;
+    mutex_t *lock;
+    vnode_t *vnodes;            // live vnodes
+    int open_files;
+    struct mount *next;
+} mount_t;
+
+void vfs_init();
+
+/* Mounts */
+// The tree at boot (fs/mount_boot.c): the root filesystem, /proc, /dev, /tmp, /mnt/<disk>
+void vfs_mount_boot();
+const char *vfs_root_device();      // "sda", "hda", "tmpfs"
+int vfs_mount(const char *path, fs_type_t *type, const char *source, void *data);
+int vfs_unmount(const char *path);
+int vfs_mount_info(int index, mount_t *out);    // 1: *out filled, 0: no more mounts
+uint64_t vfs_mount_dev(mount_t *m);             // st_dev of its files
+// A mount that has no path (pipes): its vnodes are reached only through open files
+mount_t *vfs_kern_mount(fs_type_t *type, const char *source, void *data);
+
+/* For drivers: live vnodes of a mount (call with the mount lock held) */
+vnode_t *vnode_find(mount_t *m, uint64_t ino);  // referenced, NULL if not live
+vnode_t *vnode_new(mount_t *m, uint64_t ino, int type, const vnode_ops_t *ops,
+                   const file_ops_t *fops, void *priv);
+void vnode_ref(vnode_t *vn);
+void vnode_put(vnode_t *vn);
+
+/* Paths */
+void vfs_normalize_path(char *path);
+int vfs_make_path(char *cwd, char *path, char *out);
+
+/* By path: 0 or a negative error, readdir 1 / 0 / negative */
+int vfs_stat(char *path, vfs_stat_t *st);
+int vfs_type(char *path);
+int vfs_readdir(char *path, int index, vfs_dirent_t *out);
+int vfs_mkdir(char *path);
+int vfs_touch(char *path);
+int vfs_delete(char *path);
+// how: 0 a file or an empty directory, VFS_RM_FILE (unlink: EISDIR for a
+// directory), VFS_RM_DIR (rmdir: ENOTDIR for a file)
+#define VFS_RM_FILE     1
+#define VFS_RM_DIR      2
+int vfs_remove(char *path, int how);
+// rename(2): same mount (else EXDEV); flags VFS_RENAME_NOREPLACE
+#define VFS_RENAME_NOREPLACE 1
+int vfs_rename(char *oldpath, char *newpath, int flags);
+
+/* Open files. Modes: "r", "r+", "w", "w+", "a", "a+" */
+vfile_t *vfs_open(char *path, char *mode, int *err);
+// open(2) flags (O_RDONLY... of lib/fcntl.h; O_CLOEXEC is for the caller)
+vfile_t *vfs_open_flags(char *path, int flags, int *err);
+int vfs_fstat(vfile_t *f, vfs_stat_t *st);
+// The next entry of an open directory (f->pos counts them; "." and ".." first):
+// 1 / 0 at the end / < 0. Doesn't move f->pos
+int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out);
+void vfs_close(vfile_t *f);
+vfile_t *vfs_dup(vfile_t *f);
+vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err);   // mode: VFS_READ / VFS_WRITE
+int64_t vfs_read(vfile_t *f, void *buf, uint64_t n);
+int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n);
+int64_t vfs_seek(vfile_t *f, int64_t off, int whence);
+uint64_t vfs_fsize(vfile_t *f);
+// At an offset, the position doesn't change (mmap of files)
+int64_t vfs_pread(vfile_t *f, void *buf, uint64_t off, uint64_t n);
+int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n);
+int vfs_ioctl(vfile_t *f, uint64_t req, void *arg);
+int vfs_poll(vfile_t *f);                                   // POLL* bits now
+int vfs_mmap_page(vfile_t *f, uint64_t off, uint64_t *phys);
+int vfs_ftruncate(vfile_t *f, uint64_t size);
+
+#endif

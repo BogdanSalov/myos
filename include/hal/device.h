@@ -1,0 +1,74 @@
+/*
+ *  Copyright 2016 Davide Pianca
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+#ifndef DEVICE_H
+#define DEVICE_H
+
+#include <fs/vfs.h>
+#include <proc/mutex.h>
+
+// Kinds of block devices
+#define DEV_FLOPPY  0
+#define DEV_ATA     1       // IDE (PIO)
+#define DEV_AHCI    2       // SATA
+#define DEV_NVME    3
+
+// Device ids (index in the device table): ATA 0-3, floppies 4-5, AHCI 8-19, NVMe 20-31
+#define DEV_ID_AHCI     8
+#define DEV_ID_NVME     20
+#define MAX_DEVICES     32
+
+/*
+ * A disk, addressed in 512 byte sectors. Use the block layer (hal/block.h), not
+ * these functions: it caches sectors and takes the I/O lock of the device.
+ *   read:  reads sector lba into iobuf and returns iobuf (NULL on error)
+ *   write: writes iobuf to sector lba, returns > 0 on success
+ *   read_multi / write_multi (optional): count sectors from / to buf, > 0 on success,
+ *          at most max_multi sectors per call
+ */
+typedef struct device {
+    int id;
+    int type;                   // DEV_*
+    char mount[16];             // name: "hda", "fda", "sda", "nvme0" (/dev/<name>, /mnt/<name>)
+    char *(*read) (struct device *dev, uint32_t lba);
+    int (*write) (struct device *dev, uint32_t lba);
+    int (*read_multi) (struct device *dev, uint64_t lba, uint32_t count, void *buf);
+    int (*write_multi) (struct device *dev, uint64_t lba, uint32_t count, const void *buf);
+    uint32_t max_multi;
+    char *iobuf;
+    void *priv;                 // data of the driver
+    uint64_t sectors;           // size in 512 byte sectors (0: unknown)
+    uint32_t block_size;        // sector size of the hardware (512, 4096)
+    char model[48];
+    // One request at a time; disks that share a controller share the lock
+    // (NULL: device_register uses own_lock)
+    mutex_t *io_lock;
+    mutex_t own_lock;
+    // Set by the filesystem that uses it (a device is mounted at most once)
+    int mounted;
+    char fsname[16];            // "fat32", "fat16*" (* in a partition)
+} device_t;
+
+// Adds the device to the table, /dev/<name> (read only) and the disks mounted at boot
+void device_register(device_t *dev);
+int device_count();     // MAX_DEVICES (ids may be empty)
+device_t *get_dev_by_name(char *name);
+device_t *get_dev_by_id(int id);
+int get_dev_id_by_name(char *name);
+const char *device_type_name(int type);
+
+#endif
+

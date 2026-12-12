@@ -1,0 +1,152 @@
+/*
+ *  Copyright 2016 Davide Pianca
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+
+#ifndef PROC_H
+#define PROC_H
+
+#include <hal/tss.h>
+#include <hal/idt.h>
+#include <mm/memory.h>
+#include <types.h>
+#include <proc/thread.h>
+#include <proc/waitq.h>
+#include <proc/spinlock.h>
+#include <proc/mutex.h>
+
+#define PROC_NULL       -1
+
+#define PROC_STOPPED    0
+#define PROC_ACTIVE     1
+#define PROC_NEW        2
+
+#define PROC_MAX_FILES  64
+#define PROC_PATH_LEN   256
+#define PROC_ENV_SIZE   4096    // environment of a program: the strings "NAME=value"
+#define PROC_MAX_ENV    64      // at most this many
+
+// The program in memory: shared by the threads of a process (exec replaces it)
+typedef struct proc_image {
+    uintptr_t image_base;           // the ELF image (>= 8 MB)
+    uintptr_t image_size;
+    uintptr_t heap;                 // sbrk heap: start
+    uintptr_t heap_limit;           // and end (brk_lock)
+} proc_image_t;
+
+typedef struct proc {
+    char name[16];
+    int state;
+    page_dir_t *pdir;
+    int threads;                    // threads in thread_list (exited ones too, until freed)
+    int live_threads;               // threads that haven't exited (sched_lock)
+    thread_t *thread_list;          // the main thread first (its id is the pid); kept until
+                                    // the process is removed, even if it exited before the others
+    struct proc *next;
+    struct proc *prec;
+    volatile int refs;              // proc_get/proc_put; the process list holds one
+    volatile int reaped;            // remove_proc has started (only one does the work)
+    volatile int killed;            // kill requested (Ctrl+C, kill, exit_group): every thread
+                                    // stops at its next safe point
+    volatile int group_exit;        // killed by exit_group: exit_code is the code
+    struct thread *exec_thread;     // exec waits for the other threads to exit (sched_lock)
+    int background;                 // started with &: no keyboard input
+    int exit_code;
+    char cwd[PROC_PATH_LEN];        // current directory ("/hda/dir"), relative paths start here
+    void *files[PROC_MAX_FILES];    // open files (vfile_t *), the program sees their index
+    uint8_t fd_flags[PROC_MAX_FILES];   // FD_CLOEXEC: closed by exec (include/lib/fcntl.h)
+    spinlock_t fd_lock;             // files[] and fd_flags[] (taken last: under sched_lock is fine)
+    proc_image_t mem;               // image and heap (the heap under brk_lock)
+    spinlock_t brk_lock;
+    uint64_t cpu_ns;                // CPU time (ns), measured at every switch
+    uint64_t user_ns, sys_ns;       // of it in the program, in the kernel (sampled)
+    uint64_t child_user_ns, child_sys_ns;   // of the children it waited for
+    uint64_t start_ticks;           // uptime when it started
+    int parent_pid;                 // who waits for it: a shell, 1 (init), 0 (the kernel)
+    int sid;                        // session (setsid): 0 = none (started by the kernel)
+    int ctty;                       // controlling terminal: tty index + 1 (0: none, fs/tty.c)
+    uint32_t ctty_gen;              // generation of that tty (a reused slot is another one)
+    int pgid;                       // process group: a pipeline (Ctrl+C stops the whole group)
+    waitq_t child_wq;               // waitpid sleeps here: woken when a child stops
+    // The sleep state, the CPU and the signal mask are per thread (thread_t)
+    int idle;                       // the idle process of a CPU
+    // Signals (proc/signal.c)
+    volatile uint32_t sig_pending;  // sent to the process, not handled yet (any thread may take it)
+    uint64_t sig_handler[32];       // SIG_DFL (0), SIG_IGN (1) or an address in the program
+    // sigaction of each signal: where the handler returns (the C library's
+    // restorer, it calls rt_sigreturn), SA_* flags, signals blocked while it runs
+    uint64_t sig_restorer[32];
+    uint32_t sig_flags[32];
+    uint32_t sig_act_mask[32];
+    int kill_sig;                   // the signal that ended it (with killed)
+    uint64_t alarm_at;              // clock_ns() of SIGALRM (0: no alarm)
+    uint64_t alarm_interval;        // setitimer: then every alarm_interval ns
+    int alarm_cpu;                  // the CPU whose timer fires it (sched_alarm_set)
+    // Memory mappings (mm/mmap.c)
+    struct vm_area *mmaps;          // sorted by address
+    mutex_t mm_lock;                // one mmap/munmap/mprotect/msync at a time (threads)
+    volatile int mmap_busy;         // a zombie's mappings are being released
+} process_t;
+
+// Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
+#define PROC_STDIO 3
+
+int start_proc(char *name, char *arguments, int background, int parent_pid, char *cwd);
+int start_proc_ex(char *name, char *arguments, int background, int parent_pid, char *cwd,
+                  void **stdio, int pgid, int *err);
+// env: the strings one after the other, an empty one at the end (NULL: the default one)
+int start_proc_env(char *name, char *arguments, int background, int parent_pid, char *cwd,
+                   void **stdio, int pgid, char *env, int *err);
+int start_proc_full(char *name, char *arguments, int background, int parent_pid, char *cwd,
+                    void **stdio, int pgid, char *env, void *ctty, int *err);
+void proc_close_stopped_files();
+int proc_fork(struct regs *r);
+// exec: a new program in the current process (args, env in kernel memory)
+int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *env);
+// pid 1 (a kernel process) becomes the user program init: only returns on error
+int proc_exec_init(char *path, char **args, int *lens, int n, char *env);
+void end_proc(int ret);         // exit_group: the whole process ends
+// The calling thread ends (exit); the process too if it was the last thread
+void proc_thread_exit(int code);
+// clone: a new thread (CLONE_VM | CLONE_THREAD ...) or a new process (fork). r is
+// the caller's frame. The new tid/pid, or -errno
+int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
+// The schedule() check: next (not on another CPU) must exit and was interrupted
+// in user mode: it stops now. sched_lock held
+int proc_kill_point_locked(thread_t *next, int cpu);
+// Frees the exited threads of p (not the main one) that no CPU runs any more
+void proc_reap_threads(process_t *p);
+// A new process_t is set up (zeroed, locks)
+void proc_init_struct(process_t *p);
+// p stopped (state PROC_STOPPED, sched_lock held): wakes waitpid of its parent and
+// init (which closes the files of zombies, proc_close_stopped_files)
+void proc_exit_notify(process_t *p);
+void remove_proc(int pid);
+int start_kernel_proc(char *name, void *addr);
+int start_kernel_proc_ex(char *name, void *addr, int idle_cpu);    // idle_cpu >= 0: its idle process
+int proc_state(int id);
+int kill_proc(int pid);
+int proc_is_kernel(process_t *proc);
+void proc_check_killed();
+int64_t proc_sbrk(int64_t increment);
+int64_t proc_brk(uint64_t addr);     // brk(): the end after the call
+int proc_stack_fault(page_dir_t *pdir, uint64_t addr);
+int proc_stack_overflow(uint64_t addr);
+uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2);
+
+// hal/isr.asm: jumps into a thread frame (first task switch)
+extern void isr_enter_frame(uint64_t rsp);
+
+#endif

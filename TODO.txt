@@ -1,0 +1,11 @@
+TODO (details: FIXES.md, "Що лишилося"):
+- TCP (AF_INET SOCK_STREAM)
+- IPv6
+- IP fragmentation/reassembly, forwarding, raw sockets
+- scheduler priorities (nice)
+- job control: Ctrl+Z, SIGTSTP/SIGCONT, process stop
+- USB (HID keyboard and mouse)
+- mmap page cache, NX
+- x2APIC, IRQ balancing by load
+- exFAT, NTFS
+- Secure Boot (signed GRUB)

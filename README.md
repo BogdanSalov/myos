@@ -1,0 +1,280 @@
+# MyOS
+Operating system
+
+Навчальна операційна система для **x86_64**. Завантажується через GRUB (Multiboot2): диск `disk.img` — лише **UEFI** (GPT, розділ EFI System), ISO — і BIOS, і UEFI.
+
+## Що потрібно (Fedora)
+
+```bash
+sudo dnf install gcc make nasm binutils util-linux dosfstools mtools xorriso \
+    grub2-tools grub2-tools-extra grub2-pc-modules grub2-efi-x64-modules \
+    qemu-system-x86 edk2-ovmf
+```
+
+Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk xorriso grub-pc-bin grub-efi-amd64-bin qemu-system-x86 ovmf`.
+
+`make` сам знаходить `grub-mkrescue` (Debian/Ubuntu) або `grub2-mkrescue` (Fedora). Запускайте `make` без `sudo`.
+
+## Збирання і запуск
+
+```bash
+make -j$(nproc)      # ядро, програми і myos.iso (ISO завантажується з BIOS і з UEFI)
+                     # повторний make перезбирає лише змінені файли (і ті, що залежать від змінених .h)
+make qemu            # ISO через BIOS, програми з disk.img (збирається сам)
+make qemu-uefi       # те саме з UEFI (прошивка OVMF)
+
+make disk            # disk.img: GPT з одним розділом EFI System (FAT32), GRUB для UEFI,
+                     # ядро і програми; лише UEFI. FAT16: ./make-disk.sh disk.img 64 16
+make qemu-disk       # завантажити disk.img через UEFI (OVMF) на q35 з NVMe (KVM, якщо є /dev/kvm)
+make run             # VirtualBox, машина VBOX_VM (за замовчуванням MyOS)
+
+make usb-init        # один раз: стерти флешку і зробити її такою, як disk.img (див. «Флешка»)
+make usb             # після змін: ядро й програми на ту саму флешку, вона знаходиться сама
+
+make test            # автотест: QEMU + OVMF без вікна завантажує систему, init запускає systest
+                     # і вимикає машину; результат — «test (uefi): passed» (make test-uefi — те саме,
+                     # make test-smp — з 4 процесорами: усі мають запуститися)
+make test-net        # мережа через емульовану картку e1000 (tests/net-test.py)
+make qemu-tap        # система на tap-інтерфейсі Linux (див. «Мережа»), qemu-tap-serial — без вікна
+make test-tap        # перевірка проти Linux на tap (потрібен налаштований tap0)
+```
+
+Збирання йде з `-Werror`: будь-яке попередження компілятора — помилка.
+
+**Командний рядок ядра** (у `grub.cfg` після `multiboot2 /boot/kernel.bin`):
+`root=<диск>` — коренева файлова система (`root=sda`, `root=nvme0`, `root=tmpfs` — без диска);
+`loglevel=N` (0–7) — які повідомлення ядра видно на екрані (за замовчуванням 4: помилки й попередження),
+`debug` — усі, `quiet` — лише помилки. Повний журнал завжди йде на COM1 і в `dmesg`;
+`noapic` — контролер переривань 8259 замість APIC (диски тоді опитуються);
+`crashtest=stack` — перевірка сторінок-охоронців (переповнення стеку ядра, паніка);
+`clocksource=tsc|hpet|pmtimer|pit` — джерело часу; `timer=deadline|oneshot|periodic|pit` — таймер подій
+(за замовчуванням таймер локального APIC без постійних тиків); `nowatchdog` — без NMI watchdog,
+`crashtest=lockup` — його перевірка; `crashtest=spinlock` — перевірка замків (той самий спін-замок двічі → паніка);
+`init=<програма>` — інший перший процес (`init=/mnt/sda/apps/myinit`, `init=sh` — оболонка замість init);
+`nosmp` — лише перший процесор, `maxcpus=N` — не більше N процесорів, `noirqbalance` — переривання пристроїв лише на першому процесорі; `crashtest=tsc` і `crashtest=tscfail` —
+перевірка синхронізації TSC (процесор 1 поводиться так, ніби його TSC відстає на секунду).
+`ip=a.b.c.d[/довжина]` і `gw=a.b.c.d` — адреса першої мережевої картки й шлюз (за замовчуванням `10.0.2.15/24` і `10.0.2.2`, як у мережі QEMU; `ip=off` — не налаштовувати, `ip=dhcp` — адресу дасть `dhcpc`, `gw=none` — без маршруту за замовчуванням).
+Слова, яких ядро не знає (`single`, `autotest`), і все після `--` ядро передає init як аргументи, невідомі `назва=значення` — як змінні середовища.
+Стан: `cat /proc/timer` (джерело часу, таймер, процесори: який процес виконується, лічильник витіснення, замки,
+ядро й потік у ядрі, синхронність TSC), `cat /proc/cpuinfo` (запис на кожен запущений процесор), `Cpu:` у `/proc/<pid>/status` (на якому ядрі працює процес),
+`cat /proc/interrupts` (лічильники по ядрах і куди йде кожне переривання), `cat /proc/sched` (черга кожного ядра: що виконується, скільки чекає, скільки потоків забрало чи віддало).
+Програма може прив'язати потік до ядер через `sched_setaffinity` (`<sched.h>`, як у Linux).
+Програми можуть мати кілька потоків: `clone` з прапорцями Linux і базовий pthread у бібліотеці (`<pthread.h>`: потоки, м'ютекси, умовні змінні, `once`, ключі, бар'єри, rwlock); потоки однієї програми виконуються на різних ядрах одночасно.
+
+**Роздільна здатність.** Ядро приймає будь-який framebuffer від GRUB (UEFI GOP або VBE): будь-якого розміру, 15/16/24/32 біти на піксель, з будь-яким порядком кольорів. Текстові консолі, рання консоль ядра, фон і шрифт масштабуються під екран: шрифт удвічі більший від Full HD, учетверо — для 4K. У меню GRUB є пункти «Full HD» (за замовчуванням), «resolution of the monitor» (рідна роздільна здатність з EDID; QEMU не передає EDID, тож там буде 800×600), 2560×1440, 1280×720, 1024×768 і текстовий режим. Свій режим можна задати в `grub.cfg` рядком `set gfxpayload=...` після команди `multiboot2`.
+
+**Мережа.** Стек за шарами, як у Linux: пристрої (`lo` і `eth0` — Intel e1000; QEMU додає `e1000` сам, `-device e1000e` має MSI), Ethernet, ARP з таблицею сусідів, IPv4 з таблицею маршрутів, ICMP, UDP і сокети `AF_INET`: UDP і ping-сокети (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`), `AF_UNIX` поряд. TCP поки немає. Програми: `ping`, `ifconfig`, `route`, `nc -u`, `dhcpc` (адреса від DHCP-сервера, з `ip=dhcp` її запускає init), `host` (DNS; сервери — `/config/net/dns.cfg`, оренда DHCP — `/config/net/dhcp.cfg`). Стан: `/proc/net/dev`, `nic`, `arp`, `route`, `udp`, `snmp`. Адреса картки — з командного рядка ядра (`ip=`, `gw=`) або `ifconfig`.
+
+Зв'язок з Linux через tap (один раз, від root; це ті самі параметри, що й у `make qemu-tap` за замовчуванням):
+
+```bash
+sudo ip tuntap add dev tap0 mode tap user $USER
+sudo ip addr add 192.168.56.1/24 dev tap0 && sudo ip link set tap0 up
+make qemu-tap                   # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
+                                # (make qemu-tap-serial — оболонка в цьому терміналі, без вікна;
+                                #  змінити: make qemu-tap TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
+ping 192.168.56.2               # з Linux
+nc -u 192.168.56.2 6000         # з Linux, у гості перед цим: nc -u -l 6000
+```
+
+Інтернет і DHCP для гостя: `make tap-nat` (NAT через хост; якщо встановлено dnsmasq — ще й DHCP і DNS на tap0), потім `make qemu-tap NET_IP=dhcp`. У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею).
+
+У гості:
+
+```
+ping 192.168.56.1               ping -c 3 -s 1400 192.168.56.1, Ctrl-C — статистика
+ifconfig                        усі інтерфейси; ifconfig eth0 192.168.56.3/24 up, ifconfig eth0 down
+route                           таблиця; route add default gw 192.168.56.1, route add -net 10.9.0.0/16 gw ...
+nc -u 192.168.56.1 5555         рядки з клавіатури — датаграми до Linux (там: nc -u -l 5555)
+nc -u -l 6000                   друкує датаграми, що прийшли на порт 6000, і відповідає першому відправнику
+cat /proc/net/arp               сусіди та їхній стан (REACHABLE, STALE, ...)
+```
+
+Усі цілі `make qemu*` запускають QEMU з `-serial stdio`: журнал ядра йде в термінал Linux (порт COM1, `/dev/ttyS0`), що зручно для налагодження.
+
+**Консолі.** Після завантаження `init` (за `/config/init.cfg`) запускає дві програми: `seatd` (роздає екран і пристрої вводу) і `consoled` (текстові консолі). Alt+F1…F6 — шість консолей з окремою оболонкою в кожній (оболонка стартує, коли консоль показали вперше, і перезапускається, якщо завершилась), Ctrl+Alt+F1…F12 — будь-який віртуальний термінал (композитор займає F7). Shift+PageUp/PageDown або колесо миші — прокрутка назад (1000 рядків на консоль). Текст іде в UTF-8, але шрифт поки лише ASCII: інші символи показуються як `?`. До старту `consoled`, а також у разі `panic`, ядро саме показує журнал на екрані (рання консоль). Без `/dev/fb` (текстовий режим VGA) або коли `consoled` не запускається, оболонка працює на послідовному порту `/dev/ttyS0`.
+
+Після запуску в оболонці (`help` — вбудовані команди і список програм):
+
+```
+ls                              ls -l — з розмірами й датами; / — кореневий диск, там же /proc, /dev, /tmp, /mnt
+cd /mnt/fda                     інші диски змонтовані в /mnt/<диск>
+cd Documents
+cat "Read me first.txt"         (або read) імена з пробілами — в лапках
+cd ..
+mkdir notes
+write notes/a.txt Перший рядок  створює файл і замінює вміст
+append notes/a.txt Ще рядок     дописує в кінець
+touch notes/b.txt               порожній файл
+rm notes/a.txt                  (або delete) — файл чи порожній каталог
+editor notes/b.txt              редактор на весь екран (стрілки, Ctrl+S зберегти, Ctrl+Q вийти)
+proc, proc -l                   процеси: стан, час процесора, пам'ять
+meminfo                         пам'ять: фізична, ядро, програми, карта пам'яті
+cpuinfo, cpuinfo -a             (або cpuid) процесор, кеші, частота, можливості
+date, uptime                    дата й час (годинник CMOS), час роботи і завантаження CPU
+cat /proc/meminfo               інформація про систему як файли: ls /proc, cat /proc/self/status
+echo привіт > /tmp/a.txt        перенаправлення: > (замінити), >> (дописати), < (ввід), 2> (помилки), 2>&1
+proc | grep sh                  конвеєр: вивід однієї програми йде на вхід іншої
+ls /apps | wc                   рядки, слова, байти; head -n 3, grep -i -v -c
+cat                             без файлів читає клавіатуру до Ctrl+D (або вхід конвеєра)
+lspci, lspci -v, lspci -t       пристрої PCI/PCIe: список, подробиці (BAR, MSI, лінк PCIe), дерево шин
+lspci -k                        який драйвер ядра взяв пристрій
+lspci -xxx -s 00:01.1           простір конфігурації пристрою в шістнадцятковому вигляді
+acpi, acpi -v, acpi -t APIC     ACPI: процесори, APIC, ECAM, вимкнення; таблиці докладно
+acpi -x FACP, acpi -d /tmp      таблиця в шістнадцятковому вигляді; копії всіх таблиць у файли
+hexdump [-s N] [-n N] файл      будь-який файл чи пристрій байтами (hexdump /dev/acpi/RSDP)
+cat /proc/disks                 диски: драйвер, розмір, сектор, файлова система, модель, контролери, кеш секторів
+mount, mount fda /mnt/f         змонтовані ФС; підключити диск (mount -t tmpfs x /mnt/ram — диск у пам'яті)
+umount /mnt/f                   відключити (не вийде, поки там відкриті файли чи чийсь поточний каталог)
+dmesg, dmesg -l 4               журнал ядра (усі повідомлення або лише помилки й попередження)
+hexdump -n 512 /dev/sda         сирі сектори диска (/dev/<диск>, лише читання)
+systest                         перевірка системних викликів
+systest loop &                  запуск у фоні; kill <pid> — зупинити
+time systest busy 300           скільки працювала програма: real, user, sys
+sleep 0.5                       пауза (дроби секунди, 2m, 1h)
+Ctrl+C                          зупинити програму (або весь конвеєр) на передньому плані
+Стрілки, Home/End, Delete       редагування рядка; вгору/вниз — історія, history — список
+fbdemo, fbdemo -f, fbdemo info  градієнт у вікні композитора (запускати з term або compositor fbdemo):
+                                F11 — на весь екран і назад, -f — одразу на весь екран; лівий клік
+                                переносить квадрат, правий зупиняє, колесо змінює розмір; Esc — вихід
+evtest mouse, evtest -g         події /dev/input/mouse чи клавіатури (-g: захопити пристрій)
+compdemo, compdemo 5 30         міні-композитор: окремі процеси-клієнти малюють вікна в спільній пам'яті,
+                                сервер складає їх на екрані; заголовок тягне вікно, клік — пауза; Esc — вихід
+compositor windemo windemo      віконна система на Ctrl+Alt+F7: програми-клієнти малюють свої вікна;
+                                заголовок тягне вікно, кутик праворуч унизу змінює розмір, хрестик чи
+                                Alt+F4 закриває, Alt+Tab — наступне вікно, Ctrl+Alt+F1 — до консолей і
+                                назад, Ctrl+Alt+Backspace — вихід; compositor -t 30 — лише 30 секунд
+compositor term, term -s 1      термінал у вікні композитора: оболонка sh на псевдотерміналі, кольори й
+                                курсор ANSI, Shift+PageUp/PageDown чи колесо — прокрутка назад, вікно
+                                можна тягнути й міняти розмір; Ctrl+D чи хрестик закривають;
+                                term -g 100x30 — розмір у символах, term програма — інша програма
+windemo, windemo 2              клієнт композитора (запускати з compositor): анімація, текст з клавіатури,
+                                кліки, координати миші, пробіл — пауза
+cat /proc/self/maps             відображення пам'яті процесу (mmap)
+demo, mproc                     приклади
+halt, reboot, clear
+```
+
+**Одне дерево файлів.** На `/` змонтована коренева файлова система, усе інше — всередині неї: `/proc`, `/dev`, `/tmp`, інші диски в `/mnt/<диск>` (`/mnt/fda`, `/mnt/nvme0`). Кореневий диск: `root=` з командного рядка ядра, інакше перший жорсткий диск з оболонкою `/apps/sh`, потім будь-який диск з оболонкою, потім перший диск з FAT; без дисків коренем стає tmpfs. Точці монтування не потрібен каталог на диску: каталоги на шляху до неї (`/mnt`) існують самі, а `ls` каталогу показує його файли разом з точками монтування в ньому.
+
+Оболонка — звичайна програма `/apps/sh` (`apps/sh/sh.c`), її запускає `consoled` у кожній консолі. Вбудованої консолі в ядрі більше немає: запасний варіант — `sh` на `/dev/ttyS0`.
+
+**init.** Системні програми (`init`, `seatd`, `consoled`) лежать у `/apps/core`, решта — в `/apps`. Останнє, що робить ядро, — перетворює pid 1 на програму `init` (як Linux). Шукає її ядро лише в теках `apps`: `init=` з командного рядка (назва — спершу в `apps/core`, потім в `apps`), інакше `apps/core/init`, а якщо й він не запуститься — `apps/sh`; якщо нічого — `panic`. Наш init (джерело `apps/init/init.c`) читає `/config/init.cfg` (у джерелах `config/init.cfg`, там і опис формату) а назви програм шукає через `PATH` (від ядра `/apps/core:/apps`; якщо init на іншому диску — спершу теки цього диска), як і оболонка:
+
+```
+# tty   : умови     : дія      : команда
+        : /dev/fb   : respawn  : seatd
+        : /dev/fb   : respawn  : consoled
+ttyS0   : !/dev/fb  : respawn  : sh
+ttyS0   :           : fallback : sh
+console : single    : respawn  : sh
+        : autotest  : wait     : systest
+        : autotest  : poweroff :
+```
+
+Дії: `sysinit`, `wait`, `once`, `respawn` (програму, що завершилась тричі за 5 секунд, більше не запускає), `fallback` (лише коли якийсь `respawn` здався), `shutdown`, `poweroff`, `reboot`. Умови — режим завантаження (слово з командного рядка ядра: `single`, `autotest`; без слова — `default`) і наявність файлів (`/dev/fb`, `!/dev/fb`). `init -n` показує, що запустилося б, `init -n -f файл режим` — перевірка іншого конфігу. `halt` і `reboot` в оболонці просять init (`SIGUSR2`, `SIGTERM`): він виконує рядки `shutdown`, завершує програми і лише тоді вимикає машину. Сигнали, яких init не перехоплює (і `SIGKILL`), його не зупиняють; якщо init завершиться, ядро зупиняється з `panic`.
+
+Команди — це програми з каталогів `apps`. Оболонка шукає команду так:
+1. `apps/<назва>`: спершу на диску поточного каталогу (`/mnt/<диск>/apps`), потім `/apps` кореневого диска, потім `/mnt/<диск>/apps` жорстких дисків і решти;
+2. вбудовані команди: `cd`, `pwd`, `start`, `jobs`, `history`, `help`, `clear`, `exit`, `halt`, `reboot`;
+3. програма в поточному каталозі або за шляхом (`dir/prog`, `/mnt/fda/x/prog`).
+
+Слово `start` не потрібне, але працює. `&` у кінці запускає програму у фоні, `jobs` показує фонові програми. Ctrl+C зупиняє програму на передньому плані, а в рядку вводу — скасовує рядок.
+
+Конвеєри й перенаправлення: `a | b | c`, `> файл`, `>> файл`, `< файл`, `2> файл`, `2>&1`, `&` у кінці. Програми конвеєра — одна група процесів: Ctrl+C зупиняє їх усі. Кожна програма стартує з дескрипторами 0, 1, 2 (stdin, stdout, stderr) оболонки (термінал консолі), якщо оболонка не перенаправила їх. Редагування рядка: стрілки вліво/вправо, Home/End (Ctrl+A/Ctrl+E), Backspace, Delete, вгору/вниз — історія (32 команди), Ctrl+U — очистити рядок, Ctrl+L — очистити екран.
+
+Диски: дискета (`fda`), IDE (`hda`–`hdd`), SATA через AHCI (`sda`, `sdb`...), NVMe (`nvme0`, `nvme1`...); список — `cat /proc/disks`.
+Файлові системи: FAT12, FAT16, FAT32 (диск без таблиці розділів, розділ MBR або GPT — «Basic data» чи EFI System),
+підкаталоги, довгі імена (VFAT), запис на всі диски; procfs на `/proc`
+(`version`, `uptime`, `meminfo`, `cpuinfo`, `video`, `memmap`, `mounts`, `<pid>/status`, `<pid>/cwd`, `<pid>/fd`, `self`);
+devfs на `/dev` (`null`, `zero`, `console` — системна консоль: послідовний порт або консоль, куди її перенаправили, `ttyS0` — COM1, `tty` — керуючий термінал процесу, диски `sda`, `nvme0`... — сирі сектори, `pci/<шина:пристрій.функція>` — простір конфігурації, `acpi/<таблиця>` — таблиці як є); `/proc/pci` (`devices`, `<пристрій>`) і `/proc/acpi` (`info`, `tables`, `<таблиця>`) — те саме текстом; термінали `/dev/ptmx` і `/dev/pts/N` (pty); tmpfs на `/tmp` (файли в пам'яті, до половини RAM, зникають після перезавантаження) і на `/dev/shm` (спільна пам'ять: `shm_open`, `memfd_create`).
+Усе проходить через VFS (`fs/vfs.c`): монтування, vnode, відкриті файли; опис у `include/fs/vfs.h` і `FIXES.md`.
+
+## Робота з disk.img у Linux
+
+Розділ FAT32 починається з 1 МБ:
+
+```bash
+export MTOOLS_SKIP_CHECK=1
+mdir  -i disk.img@@1M ::                         # список файлів
+mcopy -o -i disk.img@@1M kernel.bin ::/boot/kernel.bin
+
+sudo mount -o loop,offset=1048576,uid=$(id -u),gid=$(id -g) disk.img /mnt/myos
+```
+
+Не змінюйте образ, поки його використовує QEMU. Перевірити файлову систему після роботи MyOS:
+
+```bash
+dd if=disk.img of=part.img bs=1M skip=1 && fsck.fat -n part.img && rm part.img
+```
+
+## Флешка
+
+Флешка для реального ПК розмічається так само, як `disk.img`: GPT, один розділ EFI System (FAT32, мітка `MYOS`), GRUB для UEFI як `/EFI/BOOT/BOOTX64.EFI`, ядро, програми й `/config`.
+
+```bash
+make usb-init                  # один раз; бере єдину вставлену USB-флешку
+make usb-init DEV=/dev/sdb     # якщо флешок кілька
+make usb                       # після кожної зміни: копіює ядро, grub.cfg, програми і config, відмонтовує
+```
+
+- `make usb-init` показує флешку (модель, розмір, розділи) і стирає її лише після введеного `yes`. Береться тільки USB- або знімний диск; диск, змонтований на `/` чи `/boot`, не береться ніколи. Ventoy чи іншу розмітку видаляти вручну не треба, але все на флешці (зокрема ISO з Ventoy) зникне.
+- Флешка запам'ятовується за UUID файлової системи у `.usb-drive` (його немає в git), тож `make usb` знаходить її сам, хоч би яке ім'я `/dev/sdX` вона отримала. Без цього файлу `make usb` бере єдиний розділ з міткою `MYOS` на USB-диску, тож флешка, розмічена вручну, теж підходить; якщо на ній немає GRUB, він ставиться сам, без форматування.
+- Команди для диска йдуть через `sudo` (пароль спитає сам). Для `make usb` флешка монтується через `udisksctl` (без пароля на робочому столі), інакше через `sudo mount`, і після копіювання відмонтовується. Якщо ви змонтували її самі (у файловому менеджері чи в каталог), вона так і лишається змонтованою: перед тим як витягати, відмонтуйте її.
+- GRUB збирається `grub2-mkimage` (як у `make-disk.sh`), а не `grub2-install`, і шукає свій розділ за UUID, тому інший диск `MYOS` у тому самому ПК не заважає. У BIOS ПК вимкніть Secure Boot і вантажтеся з флешки в режимі UEFI.
+- Драйвера USB у ядрі ще немає, тож ядро не може читати флешку, з якої завантажилося. Тому GRUB завантажує разом з ядром архів програм `/boot/apps.tar` (`module2` у `grub.cfg` на флешці, архів — `build/apps.tar`: `/apps`, `/apps/core`, `/config`), а ядро розпаковує його в tmpfs, що стає коренем (`fs/initrd.c`). Система працює з пам'яті: зміни в `/` зникають після перезавантаження; диски SATA/NVMe цього ПК, як завжди, у `/mnt/<диск>`. Файли в `/apps` на самій флешці лишаються на майбутнє: з драйвером USB досить прибрати рядок `module2` (або `make usb USB_RAM=no`) чи дописати `root=<диск>` у рядок `multiboot2`.
+
+Перевірка без флешки: `make usb-init DEV=/dev/loopN USB_ANY_DISK=1` на образі, підключеному через `losetup -fP --show файл.img`.
+
+## Програми
+
+Програми пишуться на C з бібліотекою `lib/` (заголовки в `include/lib/`):
+
+- `stdio.h`: `printf`, `putchar`, `puts`, `getchar`, `scanf`, `perror`, `stdin`/`stdout`/`stderr`, `fopen` (режими `"r"`, `"w"`, `"a"`, `"+"`, `"x"`, `"e"`)/`fdopen`/`fclose`, `fread`/`fwrite`, `fgets`/`fputs`, `fprintf`, `fseek`/`ftell`/`fsize`, `feof`/`ferror`, `remove`, `rename`/`renameat`/`renameat2`. Шляхи відносні до поточного каталогу програми або абсолютні (`/mnt/fda/dir/file`).
+- Файли як у POSIX/Linux: `fcntl.h` — `open(path, O_RDWR | O_CREAT, 0644)`, `openat`, `creat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_NONBLOCK`, `O_CLOEXEC`, `O_DIRECTORY`, `O_NOCTTY`; `AT_FDCWD`); `sys/stat.h` — `stat`/`fstat`/`lstat`/`fstatat` заповнюють `struct stat` Linux (`S_ISREG`, `S_ISDIR`, `S_ISCHR`..., `st_size`, `st_ino`, `st_dev`, `st_mtime`), `mkdir(path, mode)`, `mkdirat`; `dirent.h` — `opendir`/`readdir`/`closedir`/`rewinddir`/`seekdir`/`telldir`/`dirfd`/`fdopendir` поверх `getdents64` (кожен каталог починається з `.` і `..`, `d_type` дає тип без `stat`). Користувачів і прав доступу немає: `st_mode` має фіксовані біти (FAT `rwxr-xr-x`, tmpfs `rw-r--r--`, `/proc` лише читання), символічних посилань немає (`lstat` = `stat`).
+- `unistd.h`: `close`/`read`/`write`/`lseek` (можна за кінець файла: проміжок читається нулями), `dup`, `dup2`, `pipe`, `isatty`, `chdir`/`fchdir`, `getcwd`, `unlink`/`unlinkat`/`rmdir`, `access`/`faccessat`, `truncate`, `fsync`, `msleep`/`sleep`, `ticks`, `gettime`, `getpid`, `exit`, `sbrk`.
+- `errno.h`: при помилці функції повертають -1 (або NULL) і ставлять `errno` (`ENOENT`, `EACCES`, `EROFS`, `EPIPE`...); `strerror(errno)` і `perror` дають текст.
+- `stdlib.h`: `malloc`, `calloc`, `realloc`, `free` (купа росте сама, до 256 МБ); `strtod`, `atof`, `strtol`, `abs`; змінні середовища `getenv`, `setenv`, `unsetenv`, `environ` (дочірні програми їх успадковують; `main(argc, argv, envp)`).
+- `math.h`: `sqrt`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `pow`, `floor`, `ceil`, `fmod`... — `float` і `double` працюють, ядро зберігає регістри FPU/SSE кожної програми.
+- `time.h`: `clock_gettime`/`clock_getres` (`CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_PROCESS_CPUTIME_ID`), `nanosleep`, `usleep`, `gettimeofday`, `time`, `clock`, `setitimer`/`getitimer` (періодичний `SIGALRM`), `getrusage` (свій час і час дітей), `sched_yield`. Точність — до наносекунд (TSC/HPET), сон коротший за мілісекунду працює.
+- `signal.h`: `signal(sig, обробник)` (або `SIG_IGN`, `SIG_DFL`), `kill(pid, sig)`, `raise`, `sigprocmask`, `alarm`, `strsignal`. Ctrl+C — це `SIGINT`; помилка програми — `SIGSEGV`, `SIGFPE`, `SIGILL`; запис у канал без читача — `SIGPIPE`.
+
+- `sys/mman.h`: `mmap`, `munmap`, `mprotect`, `msync` — анонімна пам'ять (`MAP_PRIVATE | MAP_ANONYMOUS`, сторінки з'являються під час першого доступу), спільна з нащадками після `fork` (`MAP_SHARED | MAP_ANONYMOUS`), файли (`MAP_PRIVATE` — копія, `MAP_SHARED` — зміни записуються у файл на `msync`, `munmap` і виході) і пристрої (`/dev/fb`). `ioctl(fd, запит, arg)` у `unistd.h`.
+- `fb.h`: екран для програм. Малювати може лише одне відкриття — master (як у DRM): перше відкриття `open("/dev/fb", O_RDWR)` стає ним, поки master є, інше відкриття для запису дозволене лише процесу, що його тримає (`EBUSY`); `FBIO_SET_MASTER`, `FBIO_DROP_MASTER`, `FBIO_IS_MASTER`. `ioctl(fd, FBIOGET_INFO, &info)` дає розмір, `pitch` і формат пікселя, `mmap(NULL, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)` — сам framebuffer. Екран через `seatd` отримують лише `consoled` (VT 1–6) і композитор (VT 7): `seat.h` (`seat_open`, `seat_dispatch`, `seat_switch`) дає віртуальний термінал з `/dev/fb` і пристроями вводу, а без `seatd` відкриває їх сама. Звичайна програма малює у вікні композитора й просить повний екран через `gui_set_fullscreen` (див. `gui.h`).
+- `poll.h`: `poll(fds, n, мс)` чекає, поки будь-який з дескрипторів буде готовий (`POLLIN`, `POLLOUT`, `POLLHUP`, `POLLNVAL`); працює з каналами, сокетами, `/dev/input/*`, терміналом, звичайними файлами (завжди готові). Тайм-аут -1 — без обмеження, 0 — лише перевірити; сигнал перериває з `EINTR`.
+- `fcntl.h`: `fcntl(fd, F_SETFL, O_NONBLOCK)` (читання й запис без очікування: `EAGAIN`), `F_GETFL`, `F_SETFD`/`F_GETFD` з `FD_CLOEXEC` (дескриптор закривається під час `exec`), `F_DUPFD`, `F_DUPFD_CLOEXEC`. До 64 дескрипторів на процес.
+- `sys/socket.h`: локальні сокети `AF_UNIX`, `SOCK_STREAM` (+ `SOCK_NONBLOCK`, `SOCK_CLOEXEC`): `socket`, `bind`, `listen`, `accept`, `connect`, `socketpair`, `send`/`recv` (`MSG_DONTWAIT`, `MSG_NOSIGNAL`), `shutdown`, `read`/`write`. Передавання відкритих файлів іншому процесу: `sendmsg`/`recvmsg` з `SCM_RIGHTS` або простіше `send_fds(fd, дані, n, fds, k)` / `recv_fds(fd, буфер, n, fds, &k)` (до 8 за раз). Імена (`/tmp/x.sock`) живуть у ядрі, а не на диску. Приклад: `apps/compdemo/compdemo.c`.
+- `netinet/in.h`, `arpa/inet.h`, `netinet/ip_icmp.h`, `net/if.h`, `net/route.h`: сокети `AF_INET` — UDP (`SOCK_DGRAM`) і ping (`SOCK_DGRAM`, `IPPROTO_ICMP`), `sendto`/`recvfrom`, `getsockname`/`getpeername`, `setsockopt`/`getsockopt` (`SO_BROADCAST`, `SO_RCVTIMEO`, `SO_REUSEADDR`, `IP_TTL`...), `inet_pton`/`inet_ntop`, `htons`/`htonl`, `ioctl` інтерфейсів (`SIOCGIFADDR`, `SIOCSIFFLAGS`...) і маршрутів (`SIOCADDRT`), `if_nametoindex`.
+- Спільна пам'ять (`sys/mman.h`): `shm_open("/назва", O_CREAT | O_RDWR, 0600)` (файл у `/dev/shm`), `shm_unlink`, `memfd_create("назва", MFD_CLOEXEC)` (файл без імені: ділиться передаванням дескриптора), `ftruncate(fd, розмір)` (`unistd.h`), потім `mmap(..., MAP_SHARED, fd, 0)` — усі процеси бачать ті самі сторінки одразу, без копіювання.
+- `input.h`: події клавіатури й миші з `/dev/input/keyboard` і `/dev/input/mouse`. `read` дає структури `input_event_t` (тип `EV_KEY`/`EV_REL`/`EV_SYN`, код клавіші `KC_*` чи кнопки `BTN_*`, значення, час у нс); коди такі самі, як у Linux evdev. Ядро символів не дає: розкладка — у програмі, `keymap.h` (`keymap_update`, `keymap_char` — символ, `keymap_bytes` — байти для термінала). `ioctl`: `INPUTIO_GET_INFO` (назва, положення вказівника, кнопки, модифікатори), `INPUTIO_NONBLOCK`, `INPUTIO_GRAB` (події тільки цьому відкриттю), `INPUTIO_PENDING`, `INPUTIO_FLUSH`, `INPUTIO_REVOKE` (відкриття більше нічого не отримує: так `seatd` забирає пристрої в неактивного сеансу).
+- `termios.h`: термінали (псевдотермінали і `/dev/ttyS0` мають одну дисципліну лінії) і режими термінала. `openpty(&master, &slave, імʼя, NULL, &winsize)` або `posix_openpt` + `grantpt` + `unlockpt` + `ptsname` (`/dev/ptmx` → `/dev/pts/N`). Програма, що працює на `slave`, бачить звичайний термінал (`isatty` = 1), а `master` тримає той, хто показує текст (емулятор термінала). `tcgetattr`/`tcsetattr` з тими самими прапорцями, що в Linux: `ICANON` (рядок віддається після Enter, працюють Backspace, Ctrl+U, Ctrl+W, Ctrl+D), `ECHO`, `ISIG` (Ctrl+C — `SIGINT`, Ctrl+\\ — `SIGQUIT` для групи на передньому плані), `ICRNL`, `OPOST`/`ONLCR`, `VMIN`/`VTIME`; `cfmakeraw` — сирий режим для редакторів; простіше — `tty_raw(fd, &збережений)` (сирий режим, але NL у виводі лишається CR NL) і `tty_readkey(fd, мс)` (символ або код `KEY_UP`, `KEY_LEFT`...: стрілки й інші послідовності ESC вже розібрані), `tty_size(fd, &cols, &rows)`. `ioctl(fd, TIOCGWINSZ/TIOCSWINSZ, &ws)` — розмір вікна (зміна шле `SIGWINCH`), `tcsetpgrp`/`tcgetpgrp`, `TIOCSCTTY`, `tcdrain`, `tcflush`, `tcflow`, `tcsendbreak`, `TIOCOUTQ`, `TIOCCONS` (перенаправити `/dev/console` на цей термінал). Рядок редагується з урахуванням UTF-8 (Backspace стирає весь символ). Сесії: `setsid`, `setpgid`, `getpgid`, `getsid`. Коли `master` закрито, програма отримує `SIGHUP`.
+- `vtscreen.h`: екран термінала VT100/ANSI без малювання — розбір UTF-8 у коди Unicode, кольори, прокрутка назад, альтернативний екран (спільний для `term` і `consoled`).
+- `gui.h` (libgui): клієнт композитора. `gui_connect()`, `gui_create("назва", ширина, висота, 0)` дає вікно з полем `pixels` (XRGB8888, спільна пам'ять з композитором), малювати прямо в нього або `gui_fill`/`gui_text`, потім `gui_damage(win, x, y, w, h)`; `gui_event(&ev, мс)` дає події `GUI_KEY` (код, символ `ch`, модифікатори), `GUI_MOTION`, `GUI_BUTTON`, `GUI_WHEEL`, `GUI_FOCUS`, `GUI_ENTER`, `GUI_RESIZE` (тоді `gui_resize`), `GUI_CLOSE`, `GUI_FRAME` (кадр показано — можна малювати наступний), `GUI_STATE` (`GUI_STATE_FULLSCREEN` або 0). `gui_set_fullscreen(win, 1)` просить весь екран: композитор знімає рамку, шле `GUI_STATE`, потім `GUI_RESIZE` з розміром екрана, і такий буфер іде на екран напряму; `gui_set_fullscreen(win, 0)` повертає вікно. Приклад повного екрана: `apps/fbdemo/fbdemo.c`. `gui_fd()` — сокет для `poll` разом з іншими дескрипторами. Приклад: `apps/windemo/windemo.c`.
+- `sysinfo.h` (через `unistd.h`): `sysinfo` (пам'ять, час роботи, завантаження CPU), `proclist`, `memmap` — бібліотека читає їх з `/proc` (`lib/proctext.c`, допоміжні функції в `proctext.h`).
+- `mount(джерело, каталог, тип)` і `umount(каталог)`: `mount("sdb", "/mnt/sdb", "fat")`, `mount("tmpfs", "/mnt/ram", "tmpfs")`.
+- Процеси й термінал (`unistd.h`): `fork()` (копія програми: пам'ять копіюється лише під час запису, відкриті файли спільні; нащадок отримує 0, батько — pid нащадка), `execve(path, argv, envp)`, `execv`, `execvp`, `execl` (замінити програму процесу іншою: pid, відкриті файли й каталог лишаються; повертає лише помилку), `spawn(path, args, flags)` (запуск програми з дескрипторами 0–2 того, хто запускає; `SPAWN_FOREGROUND` — зробити її групу передньою на терміналі, `SPAWN_BACKGROUND` — у фоні), `spawn_group(..., pgid)` (у групі процесів конвеєра), `waitpid(pid, &status, WNOHANG)` (код виходу; `WIFSIGNALED(status)` і `WTERMSIG(status)`, якщо програму зупинив сигнал), `stat`, `poweroff`, `reboot`. Старі виклики `getkey`, `setfg`, `termctl`, `clear` прибрано: замість них термінал (`tty_readkey`), `tcsetpgrp`, режими `termios` і `ESC[2J`.
+
+`printf` підтримує ширину, вирівнювання й точність: `%8d`, `%-10s`, `%08lx`, `%.2f`, `%e`, `%g`, `%.*s`.
+
+Оболонка: змінні `export NAME=value` (або `NAME=value`), `unset NAME`, `$NAME`, `$?`; `env` показує їх. Програми шукаються в каталогах `PATH`, потім у `/apps` і `/mnt/*/apps`.
+
+Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/user.ld`) і копіюються в `/apps` командою `make disk`. Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `Makefile`.
+
+## Будова
+
+- `bootloader/init.asm` — заголовок Multiboot2 і перехід з 32-бітного режиму в long mode.
+- `bootloader/multiboot2.c` — розбір інформації від GRUB (пам'ять, framebuffer).
+- `hal/` — GDT, IDT, TSS, обробка переривань (`isr.asm`), APIC/IOAPIC (`apic.c`), FPU/SSE (`fpu.c`), годинник (`clock.c`: TSC, HPET, PM timer), таймер подій і watchdog (`timer.c`), HPET (`hpet.c`), системні виклики (інструкція `syscall` і номери x86_64 Linux ABI, у `include/lib/syscall_nr.h` — спільні для ядра й бібліотеки; власні виклики MyOS від 1000), журнал ядра (`kmsg.c`), `panic` зі стеком викликів (`panic.c`), шар блокових пристроїв з кешем секторів (`block.c`).
+- `mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), відображення пам'яті `mmap` (`mmap.c`).
+- `proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`proc/mutex.c`).
+- `fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
+- `drivers/ahci/` — диски SATA (AHCI), `drivers/nvme/` — диски NVMe, `drivers/ata/` — IDE, `drivers/floppy/` — дискета; `hal/device.c` — таблиця дисків.
+- `drivers/net/e1000.c` — мережева картка Intel e1000; `net/` — мережевий стек: `core/` (пристрої `netdev_t` і потік `net` — `dev.c`, буфери пакетів — `netbuf.c`, `loopback.c`), `ethernet/eth.c` (заголовки Ethernet), `ipv4/` (ARP, адреси інтерфейсів — `devinet.c`, маршрути — `route.c`, `ip_input.c`, `ip_output.c`, ICMP, UDP, ping-сокети, сокети `AF_INET` — `af_inet.c`, `ipconfig.c` — `ip=`/`gw=`), загальний шар сокетів (`socket.c`, системні виклики — `socket_syscalls.c`), локальні сокети (`unix.c`), `netinit.c` (запуск і `/proc/net`).
+- `drivers/acpi/` — таблиці ACPI (MADT, FADT, MCFG, HPET), вимкнення через \_S5 і перезавантаження; `drivers/pci/` — PCI і PCI Express (ECAM).
+- `drivers/video/` — рання консоль ядра (`video.c`: журнал на екрані до старту `consoled` і під час `panic`) і `/dev/fb` для програм (`fbdev.c`); `drivers/input/` — події вводу `/dev/input/*`; `drivers/x86/serial.c` — COM1 як термінал `/dev/ttyS0`.
+- `proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `apps/init/` — програма `init` (на диску `/apps/core/init`, як і `seatd` та `consoled`), `config/init.cfg` — її конфіг; `apps/seatd/` — роздача екрана й вводу сеансам, `apps/consoled/` — текстові консолі.
+- `apps/compositor/` — композитор (віконний сервер), `lib/gui.c` — бібліотека для його клієнтів, `apps/term/` — термінал у вікні.
+- `lib/` — бібліотека C для програм, `lib/crt/crt0.c` — точка входу `_start`.
+- `tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `tests/` — `make test`.
+
+Опис змін і відомих обмежень: `FIXES.md`.

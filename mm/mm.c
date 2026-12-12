@@ -1,0 +1,292 @@
+/*
+ *  Copyright 2016 Davide Pianca
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+
+#include <proc/spinlock.h>
+#include <proc/mutex.h>
+#include <hal/hal.h>
+#include <lib/string.h>
+#include <multiboot.h>
+#include <drivers/video.h>
+
+mem_info_t pmm;
+
+// 128KB bitmap: one bit for each 4KB block of the first 4GB
+static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
+
+/*
+ * Copy-on-write sharing (fork): extra references of each block, one byte per
+ * block, through the direct map. 0 = one owner (every block starts like that),
+ * so only shared blocks are counted. pmm_free drops a reference before it frees
+ */
+static uint8_t *refs = NULL;
+#define REFS_MAX 255
+
+static int pmm_test_bit(uint32_t bit) {
+    return pmm.map[bit / 32] & (1U << (bit % 32));
+}
+
+/**
+ * Initializes the physical memory manager
+ * Every bit in the pmm.map indicates if a 4096 byte block is free or not
+ * mem_size is in KB
+ */
+void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
+    // Get the blocks number (at most 4GB)
+    pmm.max_blocks = pmm.used_blocks = mem_size / 4;
+    if(pmm.max_blocks > BITMAP_LEN * 32)
+        pmm.max_blocks = pmm.used_blocks = BITMAP_LEN * 32;
+    // Set the address for the memory map
+    pmm.map = bitmap;
+    // Set all the blocks as used
+    memset(pmm.map, 0xFF, sizeof(bitmap));
+
+    mem_region_t *mm_reg = (mem_region_t *) mmap_addr;
+    mem_region_t *mm_end = (mem_region_t *) ((uintptr_t) mmap_addr + mmap_len);
+
+    // Parse the memory map
+    while(mm_reg < mm_end) {
+        // Available memory: only the part below 4GB is used
+        if(mm_reg->type == 1) {
+            uint64_t addr = ((uint64_t) mm_reg->addr_high << 32) | mm_reg->addr_low;
+            uint64_t len = ((uint64_t) mm_reg->len_high << 32) | mm_reg->len_low;
+            if(addr < HHDM_SIZE) {
+                if(addr + len > HHDM_SIZE)
+                    len = HHDM_SIZE - addr;
+                pmm_init_reg(addr, len);
+            }
+        }
+        
+        // Increment the pointer to the next map entry
+        mm_reg = (mem_region_t *) ((uintptr_t) mm_reg + mm_reg->size + sizeof(mm_reg->size));
+    }
+    // The kernel area (identity mapped first 8MB) is never given out
+    pmm_deinit_reg(0x0, KERNEL_SPACE_END);
+    // Nor the GRUB module (the archive of the programs) until fs/initrd.c has unpacked it
+    boot_info_t *bi = get_boot_info();
+    if(bi->mod_end > bi->mod_start)
+        pmm_deinit_reg(bi->mod_start, bi->mod_end - bi->mod_start);
+    pmm.size = (pmm.max_blocks - pmm.used_blocks) * 4;
+    
+    // Reference counts (without them fork copies every page)
+    uint32_t ref_blocks = (pmm.max_blocks + BLOCKS_LEN - 1) / BLOCKS_LEN;
+    void *r = pmm_malloc_contiguous(ref_blocks);
+    if(r != NULL) {
+        refs = (uint8_t *) PHYS_TO_VIRT(r);
+        memset(refs, 0, (uint64_t) ref_blocks * BLOCKS_LEN);
+    }
+}
+
+/**
+ * Sets the block as used
+ */
+void pmm_set_bit(uint32_t bit) {
+    pmm.map[bit / 32] |= (1U << (bit % 32));
+}
+
+/**
+ * Sets the block as free
+ */
+void pmm_unset_bit(uint32_t bit) {
+    pmm.map[bit / 32] &= ~(1U << (bit % 32));
+}
+
+/**
+ * Gets the first free block
+ */
+int pmm_first_free() {
+    for(uint32_t i = 0; i < pmm.max_blocks / 32; i++) {
+        if(pmm.map[i] != BYTE_SET) {
+            for(int j = 0; j < 32; j++) {
+                if(!(pmm.map[i] & (1U << j))) {
+                    return (i * 32) + j;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+/**
+ * Initializes a usable memory region
+ */
+void pmm_init_reg(uint64_t addr, uint64_t size) {
+    // Only whole blocks inside the region can be used
+    uint64_t start = (addr + BLOCKS_LEN - 1) / BLOCKS_LEN;
+    uint64_t end = (addr + size) / BLOCKS_LEN;
+    if(end > pmm.max_blocks)
+        end = pmm.max_blocks;
+    for(uint64_t i = start; i < end; i++) {
+        if(pmm_test_bit(i)) {
+            pmm_unset_bit(i);
+            pmm.used_blocks--;
+        }
+    }
+    // Block 0 is never handed out (NULL)
+    if(!pmm_test_bit(0)) {
+        pmm_set_bit(0);
+        pmm.used_blocks++;
+    }
+}
+
+/**
+ * Deinitializes a reserved memory region
+ */
+void pmm_deinit_reg(uint64_t addr, uint64_t size) {
+    uint64_t start = addr / BLOCKS_LEN;
+    uint64_t end = (addr + size + BLOCKS_LEN - 1) / BLOCKS_LEN;
+    if(end > pmm.max_blocks)
+        end = pmm.max_blocks;
+    for(uint64_t i = start; i < end; i++) {
+        if(!pmm_test_bit(i)) {
+            pmm_set_bit(i);
+            pmm.used_blocks++;
+        }
+    }
+}
+
+/**
+ * Returns the physical address of a free 4KB block, NULL if memory is exhausted
+ */
+static spinlock_t pmm_lock = SPINLOCK_INIT("pmm");
+
+void *pmm_malloc() {
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    int p = pmm_first_free();
+    // pmm_first_free returns -1 when memory is exhausted; block 0 is never valid
+    if(p <= 0) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
+        return NULL;
+    }
+    pmm_set_bit(p);
+    pmm.used_blocks++;
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return (void *) ((uint64_t) BLOCKS_LEN * p);
+}
+
+/**
+ * Returns the physical address of `blocks` contiguous free blocks, NULL if not found
+ */
+void *pmm_malloc_contiguous(uint32_t blocks) {
+    if(blocks == 0)
+        return NULL;
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    uint32_t run = 0;
+    for(uint32_t i = 1; i < pmm.max_blocks; i++) {
+        if(pmm_test_bit(i)) {
+            run = 0;
+            continue;
+        }
+        if(++run == blocks) {
+            uint32_t first = i - blocks + 1;
+            for(uint32_t j = first; j <= i; j++)
+                pmm_set_bit(j);
+            pmm.used_blocks += blocks;
+            spin_unlock_irqrestore(&pmm_lock, flags);
+            return (void *) ((uint64_t) BLOCKS_LEN * first);
+        }
+    }
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return NULL;
+}
+
+/**
+ * Frees a block (physical address)
+ */
+void pmm_free(void *frame) {
+    uint64_t addr = (uint64_t) frame;
+    uint64_t bit = addr / BLOCKS_LEN;
+    if(addr < KERNEL_SPACE_END || bit >= pmm.max_blocks)
+        return;
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    if(refs && refs[bit]) {
+        refs[bit]--;        // shared (fork): another address space still uses it
+    } else if(pmm_test_bit(bit)) {
+        pmm_unset_bit(bit);
+        pmm.used_blocks--;
+    }
+    spin_unlock_irqrestore(&pmm_lock, flags);
+}
+
+/**
+ * One more owner of a block (copy-on-write). 0 if it can't be shared: no
+ * reference counts, or too many owners already (the caller copies it instead)
+ */
+int pmm_ref(void *frame) {
+    uint64_t bit = (uint64_t) frame / BLOCKS_LEN;
+    if(refs == NULL || (uint64_t) frame < KERNEL_SPACE_END || bit >= pmm.max_blocks)
+        return 0;
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    int ok = refs[bit] < REFS_MAX;
+    if(ok)
+        refs[bit]++;
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return ok;
+}
+
+/**
+ * Is the block used by more than one address space?
+ */
+int pmm_shared(void *frame) {
+    uint64_t bit = (uint64_t) frame / BLOCKS_LEN;
+    if(refs == NULL || bit >= pmm.max_blocks)
+        return 0;
+    return refs[bit] != 0;
+}
+
+uint32_t get_mem_size() {
+    return pmm.size;
+}
+
+uint32_t get_used_blocks() {
+    return pmm.used_blocks;
+}
+
+uint32_t get_max_blocks() {
+    return pmm.max_blocks;
+}
+
+/**
+ * Loads CR3 with the physical address of a PML4
+ */
+void load_pdbr(mm_addr_t addr) {
+    asm volatile("mov %0, %%cr3" : : "r" (addr) : "memory");
+}
+
+mm_addr_t get_pdbr() {
+    mm_addr_t ret;
+    asm volatile("mov %%cr3, %0" : "=r" (ret));
+    return ret;
+}
+
+/**
+ * Flushes a TLB entry
+ */
+void flush_tlb(vmm_addr_t addr) {
+    asm volatile("invlpg (%0)" : : "r" (addr) : "memory");
+}
+
+uint64_t get_cr0() {
+    uint64_t ret;
+    asm volatile("mov %%cr0, %0" : "=r" (ret));
+    return ret;
+}
+
+uint64_t get_cr2() {
+    uint64_t ret;
+    asm volatile("mov %%cr2, %0" : "=r" (ret));
+    return ret;
+}

@@ -1,0 +1,8 @@
+build/
+kernel.bin
+myos.iso
+*.img
+ovmf_vars.fd
+__pycache__/
+*.pyc
+.usb-drive
