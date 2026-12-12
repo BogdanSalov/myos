@@ -56,6 +56,7 @@
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
+#include <proc/handle_fd.h>
 #include <proc/fd.h>
 #include <proc/signal.h>
 #include <fs/vfs_syscalls.h>
@@ -2030,6 +2031,9 @@ static const syscall_t myos_syscalls[] = {
     [SYS_VMO_WRITE - SYS_MYOS_BASE] = CALL(sys_vmo_write),
     [SYS_VMO_GET_SIZE - SYS_MYOS_BASE] = CALL(sys_vmo_get_size),
     [SYS_VMO_MAP - SYS_MYOS_BASE] = CALL(sys_vmo_map),
+    // The fd <-> handle bridge (proc/handle_fd.c)
+    [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
+    [SYS_FD_FROM_H - SYS_MYOS_BASE] = CALL(sys_fd_from_h),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))

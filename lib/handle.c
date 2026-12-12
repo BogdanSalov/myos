@@ -92,3 +92,11 @@ int h_vmo_get_size(int h, uint64_t *size) {
 void *h_vmo_map(int h, void *addr, uint64_t len, int prot, int flags, uint64_t off) {
     return (void *) syscall6(SYS_VMO_MAP, h, (long) addr, (long) len, prot, flags, (long) off);
 }
+
+int h_from_fd(int fd, uint32_t rights) {
+    return (int) syscall(SYS_H_FROM_FD, fd, rights, 0, 0, 0);
+}
+
+int fd_from_h(int h, int flags) {
+    return (int) syscall(SYS_FD_FROM_H, h, flags, 0, 0, 0);
+}

@@ -182,6 +182,8 @@
 #define SYS_VMO_WRITE       1019    // vmo_write(h, buf, off, len) -> bytes
 #define SYS_VMO_GET_SIZE    1020    // vmo_get_size(h, uint64_t *size)
 #define SYS_VMO_MAP         1021    // vmo_map(h, addr, len, prot, flags, off) -> addr
+#define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (proc/handle_fd.c)
+#define SYS_FD_FROM_H       1031    // fd_from_h(h, flags) -> fd
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead
