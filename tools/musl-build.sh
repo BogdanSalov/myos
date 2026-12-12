@@ -42,7 +42,10 @@ else
 fi
 
 cd "$SRC"
-./configure --prefix="$PREFIX" --syslibdir="$PREFIX/lib" --enable-shared --enable-static
+# -fPIE: musl's libc.a gets position independent objects only when the compiler
+# makes them by default (Debian/Ubuntu gcc does, Fedora's doesn't); static-pie
+# programs (musltest-pie) can't be linked with any other libc.a
+CFLAGS="-fPIE ${CFLAGS:-}" ./configure --prefix="$PREFIX" --syslibdir="$PREFIX/lib" --enable-shared --enable-static
 # LDSO_PATHNAME goes into musl-gcc.specs: the PT_INTERP of the programs it links
 make -j"$(nproc 2>/dev/null || echo 2)" LDSO_PATHNAME="$LDSO"
 # install also makes a link named LDSO_PATHNAME to libc.so: the host has no
