@@ -455,6 +455,13 @@ static int do_mmap_protect(uint64_t addr, uint64_t len, int prot) {
         return r;
     if(prot & ~7)
         return -EINVAL;
+    // The program's image (and the dynamic linker after it): no areas there, only
+    // the page rights change (the dynamic linker makes RELRO read only)
+    uint64_t img_end = p->mem.image_base + p->mem.image_size;
+    if(addr >= p->mem.image_base && end <= img_end) {
+        vmm_protect_range(p->pdir, addr, end, prot);
+        return 0;
+    }
     if((r = covered(p, addr, end)) < 0)
         return r;
     // A shared file or a device opened read only can't become writable

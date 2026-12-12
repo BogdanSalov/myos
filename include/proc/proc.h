@@ -49,6 +49,7 @@ typedef struct proc_image {
     uintptr_t entry;                // entry point (load bias added)
     uintptr_t phdr;                 // the program headers in the image (AT_PHDR), 0: not loaded
     uintptr_t load_bias;            // added to every address of a static-pie (ET_DYN), else 0
+    uintptr_t interp_base;          // the dynamic linker (AT_BASE), 0: static program
 } proc_image_t;
 
 typedef struct proc {

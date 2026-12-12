@@ -1496,6 +1496,130 @@ static void test_musl(char *self) {
     close(m);
 }
 
+/*
+ * Dynamic linking: apps/dyntest (musl PIE with PT_INTERP /system/lib/ld-myos.so,
+ * needs libdyntest.so, dlopens libdynplug.so), built when the Makefile found a
+ * musl in MUSL_DIR; the disk then has /system/lib. The kernel loads the program
+ * and the linker, the linker maps the libraries with mmap
+ */
+#define LDSO "/system/lib/ld-myos.so"
+
+// Runs argv with stdout and stderr on a pipe: the exit code, the output in out
+static int run_output(char **argv, char *out, int size) {
+    int o[2];
+    if(pipe(o) < 0)
+        return -1;
+    int pid = fork();
+    if(pid == 0) {
+        dup2(o[1], 1);
+        dup2(o[1], 2);
+        close(o[0]);
+        close(o[1]);
+        execve(argv[0], argv, NULL);
+        printf("execve errno %d\n", errno);
+        exit(98);
+    }
+    close(o[1]);
+    int got = 0;
+    unsigned long t0 = ticks();
+    while(got < size - 1 && ticks() - t0 < 20000) {
+        if(poll1(o[0], POLLIN, 1000) <= 0)
+            continue;
+        long k = read(o[0], out + got, size - 1 - got);
+        if(k <= 0)
+            break;
+        got += k;
+    }
+    out[got] = 0;
+    close(o[0]);
+    return fork_wait(pid);
+}
+
+static void test_dynamic(char *self) {
+    char path[128];
+    strcpy(path, self);
+    char *slash = strrchr(path, '/');
+    strcpy(slash ? slash + 1 : path, "dyntest");
+    if(access(path, F_OK) != 0 || access(LDSO, F_OK) != 0) {
+        printf("dynamic linking: %s or " LDSO " not there (no musl in MUSL_DIR): skipped\n", path);
+        return;
+    }
+    static char out[4096];
+    char *argv[] = { path, NULL, NULL, NULL };
+    int code = run_output(argv, out, sizeof(out));
+    char *line = out;
+    while(*line) {
+        char *nl = strchr(line, '\n');
+        if(nl == NULL)
+            break;
+        *nl = 0;
+        if(strncmp(line, "FAIL", 4) == 0 || strncmp(line, "  ", 2) == 0)
+            printf("  dyntest: %s\n", line);
+        *nl = '\n';
+        line = nl + 1;
+    }
+    if(code != 0 || !strstr_simple(out, "dyntest: 0 failed"))
+        printf("  dyntest exit %d: %.200s\n", code, out);
+    check("dynamic program: libraries, TLS, dlopen, fork + exec",
+          code == 0 && strstr_simple(out, "dyntest: 0 failed"));
+
+    // spawn (the shell's way) of a dynamic program, 20 times: no memory lost
+    sysinfo_t before, after;
+    sysinfo(&before);
+    int ok20 = 1;
+    for(int i = 0; i < 20 && ok20; i++) {
+        int pid = spawn(path, "code", SPAWN_BACKGROUND);
+        int status = 0;
+        if(pid <= 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7)
+            ok20 = 0;
+    }
+    sysinfo(&after);
+    check("spawn a dynamic program 20 times, no memory lost", ok20 &&
+          before.mem_free_kb == after.mem_free_kb && before.kernel_heap_used_kb == after.kernel_heap_used_kb);
+    if(before.mem_free_kb != after.mem_free_kb || before.kernel_heap_used_kb != after.kernel_heap_used_kb)
+        printf("  free %lu -> %lu KB, kernel heap %lu -> %lu KB\n",
+               (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+               (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
+
+    // The linker as a command maps the program itself (ld.so <program> <args>)
+    char *argv2[] = { LDSO, path, "child", NULL };
+    code = run_output(argv2, out, sizeof(out));
+    check("ld-myos.so <program>: the linker maps it with mmap",
+          code == 0 && strcmp(out, "dyntest child 42\n") == 0);
+
+    // A missing interpreter: execve fails with ENOENT, the caller goes on
+    int ok = 0;
+    int in = open(path, O_RDONLY);
+    int fd = open("/tmp/dynbad", O_RDWR | O_CREAT | O_TRUNC, 0755);
+    static char img[64 * 1024];
+    long n = in >= 0 ? read(in, img, sizeof(img)) : -1;
+    if(in >= 0)
+        close(in);
+    if(fd >= 0 && n > 0) {
+        for(long i = 0; i + (long) sizeof(LDSO) <= n; i++) {
+            if(memcmp(img + i, LDSO, sizeof(LDSO)) == 0) {
+                memcpy(img + i, "/system/lib/ld-nope.so", sizeof(LDSO));
+                ok = 1;
+                break;
+            }
+        }
+        ok = ok && write(fd, img, n) == n;
+    }
+    if(fd >= 0)
+        close(fd);
+    if(ok) {
+        int pid = fork();
+        if(pid == 0) {
+            char *a[] = { "/tmp/dynbad", NULL };
+            execve(a[0], a, NULL);
+            exit(errno == ENOENT ? 0 : 1);
+        }
+        ok = fork_wait(pid) == 0;
+    }
+    unlink("/tmp/dynbad");
+    check("dynamic program without its interpreter: ENOENT", ok);
+}
+
 static void test_abi(char *self) {
     (void) self;
     // Every register but rcx and r11 is kept by the syscall instruction
@@ -4098,6 +4222,7 @@ int main(int argc, char **argv, char **envp) {
     test_abi(argv[0]);
     test_linux_calls();
     test_musl(argv[0]);
+    test_dynamic(argv[0]);
     test_env(argv[0]);
     test_time(argv[0]);
     test_cpus();

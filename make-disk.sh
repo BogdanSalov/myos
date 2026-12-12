@@ -9,6 +9,7 @@
 #   - the programs (build/bin) in /apps, where the console looks for commands
 #   - the system programs (build/bin/core: init, seatd, consoled) in /apps/core
 #   - /config/init.cfg: what init starts
+#   - /system/lib: musl's libc.so and the dynamic linker ld-myos.so (when built, see Makefile)
 #
 # No root, loop devices or mounting needed: everything is written into the image file.
 #
@@ -132,6 +133,12 @@ mcopy -i "$M" config/init.cfg ::/config/init.cfg
 # Network settings: dns.cfg (name servers for host), dhcp.cfg (written by dhcpc)
 mmd -i "$M" ::/config/net
 mcopy -i "$M" config/net/dns.cfg ::/config/net/dns.cfg
+# Shared libraries and the dynamic linker (Makefile: build/system from MUSL_DIR;
+# SYSTEM_DIR empty: none; unset: build/system if it is there)
+SYSTEM_DIR=${SYSTEM_DIR-build/system}
+if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then
+    mcopy -s -i "$M" "$SYSTEM_DIR" ::/system
+fi
 echo "Hello from MyOS disk" > "$TMP/hello.txt"
 mcopy -i "$M" "$TMP/hello.txt" ::/hello.txt
 mmd -i "$M" "::/Documents"

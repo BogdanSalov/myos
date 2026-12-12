@@ -71,6 +71,7 @@ int elf_validate(elf_header_t *eh, uint64_t file_size);
 uint8_t *load_elf_file(char *name, uint64_t *size);
 void free_elf_file(uint8_t *buf, uint64_t size);
 struct proc_image;
-int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image, uint64_t file_size);
+int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
+                      uint64_t file_size, const char *path);
 
 #endif

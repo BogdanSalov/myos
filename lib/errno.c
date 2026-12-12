@@ -55,6 +55,7 @@ static const struct {
     {ENAMETOOLONG, "File name too long"},
     {ENOSYS, "Not implemented"},
     {ENOTEMPTY, "Directory not empty"},
+    {ELIBBAD, "Accessing a corrupted shared library"},
     {ENOTSOCK, "Not a socket"},
     {EPROTONOSUPPORT, "Protocol not supported"},
     {EOPNOTSUPP, "Operation not supported"},

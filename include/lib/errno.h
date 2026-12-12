@@ -56,6 +56,7 @@
 #define ENAMETOOLONG    36  // name too long
 #define ENOSYS          38  // not implemented
 #define ENOTEMPTY       39  // directory not empty
+#define ELIBBAD         80  // the program interpreter (dynamic linker) is broken
 #define ENOTSOCK        88  // not a socket
 #define EDESTADDRREQ    89  // a datagram without a destination (not connected)
 #define EPROTOTYPE      91  // protocol wrong for this socket type
