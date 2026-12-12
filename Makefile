@@ -74,7 +74,7 @@ COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc me
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
 CORE := init seatd consoled
-PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 
 $(BIN)/core/init: $(BUILD)/user/apps/init/init.o
@@ -88,6 +88,7 @@ $(BIN)/compdemo: $(BUILD)/user/apps/compdemo/compdemo.o
 $(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o
 $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
+$(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
 $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
