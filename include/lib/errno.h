@@ -79,6 +79,7 @@
 #define ECONNREFUSED    111 // nobody listens on that name / port
 #define EHOSTDOWN       112 // the host doesn't answer ARP
 #define EHOSTUNREACH    113 // no route to the host
+#define ECANCELED       125 // the wait was cancelled (its handle was closed)
 
 #define ERRNO_MAX       4095    // -1 .. -4095 are errors
 
