@@ -64,7 +64,7 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-USER_LIB_C := lib/crt/crt0.c lib/stdio.c lib/string.c lib/system_calls.c lib/stdlib.c lib/unistd.c lib/errno.c lib/proctext.c lib/math.c lib/signal.c lib/time.c lib/mman.c lib/ipc.c lib/term.c lib/gui.c lib/vtscreen.c lib/keymap.c lib/seat.c lib/fs.c lib/pthread.c lib/inet.c
+USER_LIB_C := lib/crt/crt0.c lib/stdio.c lib/string.c lib/system_calls.c lib/stdlib.c lib/unistd.c lib/errno.c lib/proctext.c lib/math.c lib/signal.c lib/time.c lib/mman.c lib/ipc.c lib/term.c lib/gui.c lib/vtscreen.c lib/keymap.c lib/seat.c lib/fs.c lib/pthread.c lib/inet.c lib/handle.c
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
 # Programs: build/bin/<name>, installed in /apps on the disks

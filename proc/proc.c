@@ -42,6 +42,7 @@
 #include <panic.h>
 #include <drivers/cpu.h>
 #include <proc/futex.h>
+#include <proc/handle.h>
 
 static int exec_single_thread(process_t *p);
 
@@ -105,6 +106,7 @@ void proc_init_struct(process_t *p) {
     memset(p, 0, sizeof(process_t));
     spinlock_init(&p->fd_lock, "fd table");
     spinlock_init(&p->brk_lock, "brk");
+    spinlock_init(&p->h_lock, "handles");
     static const mutex_t mm_init = MUTEX_INIT;
     p->mm_lock = mm_init;
     p->live_threads = 1;
@@ -116,6 +118,8 @@ void proc_init_struct(process_t *p) {
  * scheduler lock, so two threads closing the same process never close a file twice
  */
 static void close_files(process_t *proc) {
+    // Handles first: objects whose last handle goes tell their peers now
+    handle_table_release(proc, 1);
     for(int i = 0; i < PROC_MAX_FILES; i++) {
         uint64_t flags = sched_lock_irqsave();
         vfile_t *f = proc->files[i];
@@ -133,6 +137,20 @@ static void close_files(process_t *proc) {
  * when the parent calls waitpid. Called by init and by waitpid (thread context)
  */
 void proc_close_stopped_files() {
+    // Their handles (a channel's peer sees PEER_CLOSED now)
+    while(1) {
+        struct handle_table *t = NULL;
+        uint64_t flags = sched_lock_irqsave();
+        process_t *p = sched_first();
+        int n = get_nproc();
+        for(int i = 0; i < n && t == NULL; i++, p = p->next)
+            if(p->state == PROC_STOPPED && p->handles)
+                t = handle_table_detach(p, 1);
+        sched_unlock_irqrestore(flags);
+        if(t == NULL)
+            break;
+        handle_table_free(t);
+    }
     while(1) {
         vfile_t *f = NULL;
         uint64_t flags = sched_lock_irqsave();
@@ -911,6 +929,8 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     // Nothing uses the old address space any more (one thread per program);
     // pages shared copy-on-write with a parent or a child lose one owner
     delete_address_space(old);
+    // Handles never reach the new program (passed only explicitly)
+    handle_table_release(me, 0);
     // Descriptors marked FD_CLOEXEC don't reach the new program
     for(int i = 0; i < PROC_MAX_FILES; i++) {
         vfile_t *f = NULL;
