@@ -243,6 +243,15 @@
 
 Перевірено: `make` без попереджень; `make test` і `make test-smp`: 0 тестів не пройшли; `make qemu-debug` (з `-display none`, у контейнері немає вікна): `Root filesystem: nvme0`, `eth0 10.0.2.15/24`, init стартує, `build/qemu-debug.log` наповнюється перериваннями; `make -n qemu-full` і `make -n test-tap` дають ті самі команди, що й раніше.
 
+## Файли `.desktop` і весь `config/` на всіх дисках
+
+Файли `config/applications/*.desktop` (меню «Пуск» програми `shell` читає їх з `/config/applications`) не потрапляли на жоден диск: `make-disk.sh`, `tools/usb.sh` і архів `build/apps.tar` копіювали лише `config/init.cfg` і `config/net/dns.cfg` поштучно, а правило в `Makefile` для `.desktop` не спрацьовувало (файли-джерела були ціллю без залежностей, тож `make` його ніколи не запускав, а в `SYSTEM_FILES` вони потрапляли лише з musl).
+
+- Тепер на диск іде вся тека `config/` цілком: `make-disk.sh` (`mcopy -s config ::/config`, тож і `disk.img`, і тестові образи, і `build/tap.img`), `tools/usb.sh` (`make usb`, `make usb-init`) і `build/apps.tar` (запуск з пам'яті). Новий файл у `config/` (ще один `.desktop`, інший конфіг) нічого більше не потребує.
+- У `Makefile` одна змінна `CONFIG_FILES` (усі файли під `config/`) замість переліку `config/init.cfg config/net/dns.cfg` у залежностях усіх образів, архіву й флешки: зміна чи новий файл у `config/` перезбирає образи. Непрацююче правило для `.desktop` прибрано.
+
+Перевірено: `make` без попереджень; `make test` (0 tests failed); у `disk.img` і `build/apps.tar` є `/config/applications` з чотирма файлами, `shell` і `procmon` — в `/apps`; після `touch` файла `.desktop` образи й архів перезбираються; у QEMU (образ `make test-net`, оболонка на послідовному порту) `ls /config/applications` показує всі чотири файли з довгими назвами, `cat` дає їхній вміст.
+
 ## Що лишилося до варіанта 3
 - кеш імен (dentry), щоб не шукати файл у каталозі FAT при кожному відкритті;
 - ~~`fork` зі спільними `vfile_t`~~ (зроблено, див. розділ «fork і копіювання під час запису»);
