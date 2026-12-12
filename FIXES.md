@@ -232,6 +232,17 @@
 
 Перевірено: `make -j` (з `-Werror`) без попереджень, `make test` і `make test-uefi` по три рази поспіль: 0 тестів не пройшли (396 перевірок). Окремо в QEMU (диск з власним `grub.cfg`, послідовний порт): звичайне завантаження — на екрані `consoled` з `sh`; текстовий режим — `sh` на `ttyS0` відповідає; `init=sh` — оболонка стає pid 1; `init=/no/such` — помилка і далі `/apps/init`; `single` — `sh` на консолі; `halt` у `sh` на `ttyS0` — init зупиняє програми і QEMU вимикається. З `root=tmpfs` init стартує з `/mnt/hda/apps/core/init`, бере `/mnt/hda/config/init.cfg`, а `echo $PATH` в оболонці дає `/mnt/hda/apps/core:/mnt/hda/apps:/apps/core:/apps`.
 
+## Makefile: лише два способи запустити QEMU
+
+Цілей запуску накопичилося багато, і більшість повторювала одна одну. Лишилися:
+
+- `make qemu-full` — основний запуск: UEFI (OVMF), q35, NVMe, KVM з `-cpu host`, 4 ядра × 2 потоки, мережа на tap (`TAP`, `NET_IP`, `NET_GW`, `NET_DEV`, `SMP_CORES`, `SMP_THREADS`, `MEM`). Без змін.
+- `make qemu-debug` — тепер `disk.img` на тій самій машині (q35, NVMe, OVMF), але без KVM (QEMU пише переривання лише тоді, коли сам емулює процесор) і без tap (мережа QEMU, `ip=qemu`): `-d int,cpu_reset -D build/qemu-debug.log` (журнал у файл, а не впереміш з COM1), `-no-reboot` (triple fault зупиняє QEMU) і `-s` (gdb: `target remote :1234`). Раніше вона вантажила `myos.iso` через BIOS.
+
+Видалено: `make qemu` і `make qemu-uefi` (ISO + `disk.img`), `make qemu-disk` (те саме, що `qemu-debug` без налагодження, і змінна `KVM`), `make qemu-usb` і правило `build/usb.img` (старт з кореня на флешці перевіряє `make test-usb`, справжня флешка — `make usb`), `make qemu-tap` і `make qemu-tap-serial` (це `qemu-full` з меншою машиною; змінна `QEMU_TAP`). `build/tap-serial.img` лишився для `make test-tap`. Тести, `tap-nat`, `usb`, `usb-init`, `run` (VirtualBox) і збирання `myos.iso` не змінено. README, CLAUDE.md, `make-disk.sh`, `tools/tap-nat.sh` і `tests/tap-test.py` тепер посилаються на `qemu-full` / `qemu-debug`.
+
+Перевірено: `make` без попереджень; `make test` і `make test-smp`: 0 тестів не пройшли; `make qemu-debug` (з `-display none`, у контейнері немає вікна): `Root filesystem: nvme0`, `eth0 10.0.2.15/24`, init стартує, `build/qemu-debug.log` наповнюється перериваннями; `make -n qemu-full` і `make -n test-tap` дають ті самі команди, що й раніше.
+
 ## Що лишилося до варіанта 3
 - кеш імен (dentry), щоб не шукати файл у каталозі FAT при кожному відкритті;
 - ~~`fork` зі спільними `vfile_t`~~ (зроблено, див. розділ «fork і копіювання під час запису»);
