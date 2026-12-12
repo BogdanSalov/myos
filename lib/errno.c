@@ -77,6 +77,7 @@ static const struct {
     {ENOBUFS, "No buffer space available"},
     {EHOSTDOWN, "Host is down"},
     {EHOSTUNREACH, "No route to host"},
+    {ECANCELED, "Operation canceled"},
 };
 
 char *strerror(int err) {
