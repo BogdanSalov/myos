@@ -2,12 +2,17 @@
  * Boot time configuration of the first Ethernet interface from the kernel
  * command line, like Linux's ip= (but simpler):
  *
- *     ip=a.b.c.d[/len]    address of eth0 (default 10.0.2.15/24, QEMU's user network)
+ *     ip=a.b.c.d[/len]    address of eth0
  *     ip=off              leave eth0 down, unconfigured
  *     ip=dhcp             eth0 up without an address: the program dhcpc (started
  *                         by init, /config/init.cfg) asks a DHCP server
- *     gw=a.b.c.d          default route (default 10.0.2.2 only with the default ip;
+ *     ip=qemu             10.0.2.15/24, gateway 10.0.2.2 (QEMU's user network)
+ *     gw=a.b.c.d          default route (default 10.0.2.2 only with ip=qemu;
  *                         gw=none: no default route)
+ *
+ * Without ip=: ip=qemu in a virtual machine (CPUID hypervisor bit; the tests
+ * expect that address), ip=dhcp on a real computer, whose network is a
+ * router's LAN where 10.0.2.15 means nothing.
  *
  * It only uses the interfaces of the stack (inet_set_addr, netdev_set_up,
  * ip_route_add), the same as ifconfig and route do from user space.
@@ -16,6 +21,7 @@
 #include <net/devinet.h>
 #include <net/route.h>
 #include <net/netdev.h>
+#include <drivers/cpu.h>
 #include <multiboot.h>
 #include <lib/string.h>
 #include <kmsg.h>
@@ -69,16 +75,19 @@ void ip_auto_config() {
     be32 ip = MAKE_IP(10, 0, 2, 15), gw = MAKE_IP(10, 0, 2, 2);
     int prefix = 24;
     char v[40];
-    if(cmdline_get("ip", v, sizeof(v))) {
-        if(strcmp(v, "off") == 0) {
-            printk("net: ip=off, %s not configured\n", dev->name);
-            return;
-        }
-        if(strcmp(v, "dhcp") == 0) {
-            netdev_set_up(dev, 1);
-            printk("net: %s up, the address comes from DHCP (dhcpc)\n", dev->name);
-            return;
-        }
+    int have_ip = cmdline_get("ip", v, sizeof(v)) != 0;
+    const char *mode = have_ip ? v : cpu_hypervisor() ? "qemu" : "dhcp";
+    if(strcmp(mode, "off") == 0) {
+        printk("net: ip=off, %s not configured\n", dev->name);
+        return;
+    }
+    if(strcmp(mode, "dhcp") == 0) {
+        netdev_set_up(dev, 1);
+        printk("net: %s up, the address comes from DHCP (dhcpc)%s\n", dev->name,
+               have_ip ? "" : ": real computer, no ip=");
+        return;
+    }
+    if(strcmp(mode, "qemu") != 0) {
         gw = 0;
         if(parse_ip(v, &ip, &prefix) != 0) {
             printk(KERN_ERR "net: bad ip=%s, using 10.0.2.15/24\n", v);
