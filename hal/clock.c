@@ -300,9 +300,13 @@ static int tsc_unsynced = 0;
 static int sim_active, sim_can_adjust;
 static int64_t sim_skew;
 
+// rdtsc after every earlier load and store: on AMD lfence alone does not hold
+// rdtsc back (unless the firmware or the OS set DE_CFG bit 1), so the TSC could be
+// read before the sync flag was seen and the CPUs looked ~100 cycles apart when
+// they were in step (Ryzen 5 5500U). mfence + lfence works on both Intel and AMD
 static inline uint64_t rdtsc_ordered() {
     uint32_t lo, hi;
-    asm volatile("lfence; rdtsc" : "=a" (lo), "=d" (hi) : : "memory");
+    asm volatile("mfence; lfence; rdtsc" : "=a" (lo), "=d" (hi) : : "memory");
     return ((uint64_t) hi << 32) | lo;
 }
 
