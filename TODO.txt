@@ -4,7 +4,7 @@ TODO (details: FIXES.md, "Що лишилося"):
 - IP fragmentation/reassembly, forwarding, raw sockets
 - scheduler priorities (nice)
 - job control: Ctrl+Z, SIGTSTP/SIGCONT, process stop
-- USB (HID keyboard and mouse)
+- USB: HID keyboard and mouse, hubs (xHCI + flash drives are done)
 - mmap page cache, NX
 - x2APIC, IRQ balancing by load
 - exFAT, NTFS

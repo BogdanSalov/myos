@@ -475,6 +475,10 @@ static void fat_read_bpb(fat_fs_t *fs) {
     }
 
     fat_mount_info_t *m = &fs->minfo;
+    // Volume serial number (blkid's UUID "XXXX-XXXX"): extended boot record of FAT32 or FAT12/16
+    const uint8_t *raw = (const uint8_t *) bs;
+    int id_off = (bs->bpb.fat_sectors == 0) ? 67 : 39;
+    m->volume_id = raw[id_off] | (raw[id_off + 1] << 8) | (raw[id_off + 2] << 16) | ((uint32_t) raw[id_off + 3] << 24);
     m->n_sectors = (bs->bpb.n_sectors == 0) ? bs->bpb.long_sectors : bs->bpb.n_sectors;
     m->fat_offset = bs->bpb.reserved_sectors;
     m->fat_size = (bs->bpb.fat_sectors == 0) ? bs->bpb_ext.fat_sectors : bs->bpb.fat_sectors;
@@ -1659,6 +1663,7 @@ static int fat_fs_mount(mount_t *m, void *source) {
     static const char *names[] = {"fat12", "fat16", "fat32"};
     strcpy(m->fsname, names[fs->minfo.type]);
     snprintf(dev->fsname, sizeof(dev->fsname), "%s%s", names[fs->minfo.type], fs->minfo.part_offset ? "*" : "");
+    dev->fs_id = fs->minfo.volume_id;
     dev->mounted = 1;
     return VFS_OK;
 nomem:

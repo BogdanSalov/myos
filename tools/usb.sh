@@ -23,13 +23,17 @@
 # mounted on / or /boot is always refused.
 # The device commands run through sudo (asked when needed). Mounting for update uses
 # udisksctl when there is one (no password on a desktop), else sudo mount.
-# The kernel has no USB driver, so it can't read the drive it was booted from: GRUB
-# also loads /boot/apps.tar (build/apps.tar: /apps and /config) with module2 and the
-# kernel unpacks it into a tmpfs root (fs/initrd.c). The files in /apps on the drive
-# stay for later (a USB driver: root=<disk>, or USB_RAM=no to leave the line out).
-# GRUB_CFG=file: another GRUB configuration (as in make-disk.sh), module2 is added to it.
-# The stick's menu also gets debug entries (bootdebug, nosmp, noapic) and a 5 s
-# timeout: USB_DEBUG_MENU=no leaves them out, USB_MENU_TIMEOUT=n sets the time.
+# The kernel reads the drive itself (xHCI + USB mass storage): GRUB passes
+# root=UUID=<the partition's UUID> and the drive is the root filesystem, whatever
+# usbN name it gets. /boot/apps.tar (build/apps.tar: /apps and /config) is copied too,
+# for the menu entry "programs from memory" (module2, nousb: the kernel unpacks the
+# archive into a tmpfs root, fs/initrd.c), the way to boot if the USB driver fails on
+# a PC. USB_RAM=yes: every entry boots from memory (the old way, no root=).
+# GRUB_CFG=file: another GRUB configuration (as in make-disk.sh), root= or module2 is
+# added to its "multiboot2 /boot/kernel.bin" lines.
+# The stick's menu also gets debug entries (bootdebug, nosmp, noapic), the entry from
+# memory and a 5 s timeout: USB_DEBUG_MENU=no leaves them out, USB_MENU_TIMEOUT=n
+# sets the time.
 # Needs: lsblk, sfdisk, wipefs, mkfs.fat, grub2-mkimage / grub-mkimage with the UEFI modules
 # (Fedora: grub2-tools grub2-efi-x64-modules, Debian/Ubuntu: grub-efi-amd64-bin).
 # Run from the project root (make usb-init / make usb do).
@@ -125,18 +129,21 @@ copy_files() {
     stage=$(mktemp -d)
     mkdir -p "$stage/boot/grub" "$stage/apps/core" "$stage/config/net"
     cp kernel.bin "$stage/boot/kernel.bin"
-    # The kernel can't read a USB drive (no USB driver): GRUB loads the programs
-    # with it (module2), the kernel unpacks them into memory (fs/initrd.c)
-    if [ "$USB_RAM" = no ]; then
-        cp "$GRUB_CFG" "$stage/boot/grub/grub.cfg"
-    else
-        cp build/apps.tar "$stage/boot/apps.tar"
+    # The kernel finds its root filesystem by the partition's UUID (the USB driver
+    # reads the drive); USB_RAM=yes: GRUB loads the programs too (module2) and the
+    # kernel unpacks them into memory (fs/initrd.c)
+    cp build/apps.tar "$stage/boot/apps.tar"
+    ROOT_ARG="root=UUID=$(lsblk -no UUID "$part" | head -1)"
+    [ "$ROOT_ARG" != "root=UUID=" ] || { rm -rf "$stage"; unmount_part "$part"; die "no UUID on $part"; }
+    if [ "$USB_RAM" = yes ]; then
         sed 's|^\([[:space:]]*\)multiboot2 /boot/kernel.bin.*$|&\
-\1# The programs from memory (no USB driver); remove this line to use the disk\
+\1# The programs from memory\
 \1module2 /boot/apps.tar|' "$GRUB_CFG" > "$stage/boot/grub/grub.cfg"
-        grep -q module2 "$stage/boot/grub/grub.cfg" ||
-            { rm -rf "$stage"; unmount_part "$part"; die "$GRUB_CFG has no line 'multiboot2 /boot/kernel.bin'"; }
+    else
+        sed "s|^\([[:space:]]*multiboot2 /boot/kernel.bin\)\(.*\)$|\1 $ROOT_ARG\2|" "$GRUB_CFG" > "$stage/boot/grub/grub.cfg"
     fi
+    grep -q "multiboot2 /boot/kernel.bin" "$stage/boot/grub/grub.cfg" ||
+        { rm -rf "$stage"; unmount_part "$part"; die "$GRUB_CFG has no line 'multiboot2 /boot/kernel.bin'"; }
     [ "$USB_DEBUG_MENU" = no ] || debug_menu "$stage/boot/grub/grub.cfg"
     find build/bin -maxdepth 1 -type f -exec cp {} "$stage/apps/" \;
     cp build/bin/core/* "$stage/apps/core/"
@@ -169,8 +176,11 @@ copy_files() {
 # bootdebug = every boot step printed and held 1.5 s, all kernel messages: when the PC
 # resets or hangs, the last line on the screen says where
 debug_menu() {
-    local cfg=$1 mod=
-    [ "$USB_RAM" = no ] || mod="    module2 /boot/apps.tar"
+    local cfg=$1 mod= root="$ROOT_ARG "
+    if [ "$USB_RAM" = yes ]; then
+        mod="    module2 /boot/apps.tar"
+        root=
+    fi
     sed -i "s/^set timeout=.*/set timeout=${USB_MENU_TIMEOUT:-5}/" "$cfg"
     entry() {   # title, kernel arguments, gfxpayload
         printf '\nmenuentry "%s" {\n    multiboot2 /boot/kernel.bin %s\n%s%s    set gfxpayload=%s\n    boot\n}\n' \
@@ -178,10 +188,13 @@ debug_menu() {
 }" "$3" >> "$cfg"
     }
     local fhd=1920x1080x32,1920x1080,auto
-    entry "MyOS: debug (slow boot, every step on screen)" "bootdebug" $fhd
-    entry "MyOS: debug, one CPU (nosmp)" "bootdebug nosmp" $fhd
-    entry "MyOS: debug, one CPU, 8259 PIC (nosmp noapic)" "bootdebug nosmp noapic" $fhd
-    entry "MyOS: debug, the firmware's video mode" "bootdebug" keep
+    entry "MyOS: debug (slow boot, every step on screen)" "${root}bootdebug" $fhd
+    entry "MyOS: debug, one CPU (nosmp)" "${root}bootdebug nosmp" $fhd
+    entry "MyOS: debug, one CPU, 8259 PIC (nosmp noapic)" "${root}bootdebug nosmp noapic" $fhd
+    entry "MyOS: debug, the firmware's video mode" "${root}bootdebug" keep
+    # Without the USB driver: the programs from memory (if the driver fails on this PC)
+    mod="    module2 /boot/apps.tar"
+    entry "MyOS: programs from memory, USB off (nousb)" "nousb" $fhd
 }
 
 # GRUB for UEFI in $TMP/BOOTX64.EFI. It finds its partition by the filesystem UUID $1

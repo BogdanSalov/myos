@@ -36,6 +36,7 @@ typedef struct fat_mount_info {
     uint32_t data_sectors;
     uint32_t cluster_sectors;
     uint32_t part_offset;       // first sector of the FAT partition (0 without partition table)
+    uint32_t volume_id;         // serial number of the volume
     uint32_t n_fats;
     uint32_t root_cluster;      // FAT32: first cluster of the root directory
     uint32_t total_clusters;    // valid clusters: 2 .. total_clusters + 1

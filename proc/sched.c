@@ -37,6 +37,7 @@
 #include <hal/tss.h>
 #include <kmsg.h>
 #include <net/net.h>
+#include <drivers/usb.h>
 
 #include <lib/errno.h>
 #include <fs/textbuf.h>
@@ -374,6 +375,7 @@ void main_proc() {
     irq_balance();          // the device interrupts go to all the CPUs now (hal/apic.c)
     serial_start();
     net_start();            // the "net" thread (devices and protocol timers)
+    usb_start();            // the "usb" thread (devices plugged in later)
     init_main();
 }
 

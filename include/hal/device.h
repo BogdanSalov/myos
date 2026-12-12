@@ -25,11 +25,13 @@
 #define DEV_ATA     1       // IDE (PIO)
 #define DEV_AHCI    2       // SATA
 #define DEV_NVME    3
+#define DEV_USB     4       // USB mass storage
 
-// Device ids (index in the device table): ATA 0-3, floppies 4-5, AHCI 8-19, NVMe 20-31
+// Device ids (index in the device table): ATA 0-3, floppies 4-5, AHCI 8-19, NVMe 20-31, USB 32-39
 #define DEV_ID_AHCI     8
 #define DEV_ID_NVME     20
-#define MAX_DEVICES     32
+#define DEV_ID_USB      32
+#define MAX_DEVICES     40
 
 /*
  * A disk, addressed in 512 byte sectors. Use the block layer (hal/block.h), not
@@ -42,7 +44,7 @@
 typedef struct device {
     int id;
     int type;                   // DEV_*
-    char mount[16];             // name: "hda", "fda", "sda", "nvme0" (/dev/<name>, /mnt/<name>)
+    char mount[16];             // name: "hda", "fda", "sda", "nvme0", "usb0" (/dev/<name>, /mnt/<name>)
     char *(*read) (struct device *dev, uint32_t lba);
     int (*write) (struct device *dev, uint32_t lba);
     int (*read_multi) (struct device *dev, uint64_t lba, uint32_t count, void *buf);
@@ -60,6 +62,7 @@ typedef struct device {
     // Set by the filesystem that uses it (a device is mounted at most once)
     int mounted;
     char fsname[16];            // "fat32", "fat16*" (* in a partition)
+    uint32_t fs_id;             // volume serial number (root=UUID=XXXX-XXXX)
 } device_t;
 
 // Adds the device to the table, /dev/<name> (read only) and the disks mounted at boot
