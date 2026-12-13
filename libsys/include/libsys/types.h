@@ -88,6 +88,7 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_FD          5u  // an open file (mx_handle_from_fd)
 #define MX_OBJ_TYPE_PROCESS     6u
 #define MX_OBJ_TYPE_THREAD      7u
+#define MX_OBJ_TYPE_COUNT       8u  // the types above are below this
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -157,6 +158,46 @@ typedef struct mx_thread_info {
     uint32_t flags;      // MX_TASK_EXITED
     uint32_t reserved;
 } mx_thread_info_t;
+
+/*
+ * Inspection (mx_process_list_handles, mx_object_*): what the kernel shows
+ * of its objects. A snapshot: it may have changed by the time it is read
+ */
+typedef struct mx_handle_record {
+    mx_handle_t handle;         // its value in that process
+    mx_obj_type_t type;
+    mx_koid_t koid;
+    mx_rights_t rights;
+    mx_signals_t signals;       // now
+    uint32_t handle_count;      // handles to the object, in every process
+    uint32_t reserved;
+    mx_koid_t peer_koid;        // channel: the other end while it has handles; else 0
+    char info[48];              // the type's details: "queued=2" (channel), "size=4096 pages=1/1"
+                                // (VMO), "armed next=10ms period=0ms fired=0" (timer), "pid=12
+                                // exit=0" (process), "tid=13 pid=12" (thread), "file=tmpfs:3 rw" (fd)
+} mx_handle_record_t;
+
+// One live kernel object (with or without handles: in flight in a channel
+// message, or only held by the kernel)
+typedef struct mx_object_record {
+    mx_koid_t koid;
+    mx_obj_type_t type;
+    mx_signals_t signals;       // the stored state (an fd object's poll state is not in it)
+    uint32_t ref_count;         // kernel references (each handle holds one)
+    uint32_t handle_count;
+} mx_object_record_t;
+
+typedef struct mx_object_stats {
+    uint32_t live[MX_OBJ_TYPE_COUNT];       // by type: objects alive now
+    uint64_t created[MX_OBJ_TYPE_COUNT];    // since boot
+    uint32_t total;                         // all alive
+    uint32_t reserved;
+} mx_object_stats_t;
+
+typedef struct mx_process_entry {
+    int32_t pid;
+    char name[32];
+} mx_process_entry_t;
 
 // An exit status (waitpid form): exited with a code, or ended by a signal
 #define MX_WAIT_EXITED(s)       (((s) & 0x7f) == 0)

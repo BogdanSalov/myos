@@ -20,6 +20,7 @@
  *  /proc/version  /proc/uptime  /proc/meminfo  /proc/cpuinfo  /proc/video
  *  /proc/memmap   /proc/mounts
  *  /proc/<pid>/status  /proc/<pid>/cwd  /proc/<pid>/fd (open files)
+ *  /proc/<pid>/handles  /proc/kobjects (kernel objects behind handles)
  *  /proc/self     the directory of the process that reads it
  *  /proc/pci      devices (list), <bus:dev.fn> (details of a device)
  *  /proc/acpi     info, tables (list), <signature> (details of a table)
@@ -45,6 +46,7 @@
 #include <proc/sched.h>
 #include <proc/proc.h>
 #include <proc/mutex.h>
+#include <proc/handle.h>
 #include <multiboot.h>
 #include <drivers/video.h>
 #include <drivers/pci.h>
@@ -407,6 +409,18 @@ static int gen_interrupts(text_t *t, int pid) {
     return VFS_OK;
 }
 
+// Handles of a process (proc/handle.c handle_text)
+static int gen_handles(text_t *t, int pid) {
+    return handle_text(pid, t) < 0 ? VFS_ENOENT : VFS_OK;
+}
+
+// Kernel objects: counts per type, then every live one
+static int gen_kobjects(text_t *t, int pid) {
+    (void) pid;
+    kobj_text(t);
+    return VFS_OK;
+}
+
 // The run queue of each CPU
 static int gen_sched(text_t *t, int pid) {
     (void) pid;
@@ -419,30 +433,36 @@ typedef int (*gen_t)(text_t *t, int pid);
 typedef struct {
     char *name;
     gen_t gen;
+    uint32_t size;      // text buffer, 0: GEN_MAX
 } pfile_t;
 
+// 1024 handles of ~70 characters
+#define GEN_BIG (128 * 1024)
+
 static const pfile_t root_files[] = {
-    {"version", gen_version},
-    {"uptime", gen_uptime},
-    {"meminfo", gen_meminfo},
-    {"cpuinfo", gen_cpuinfo},
-    {"video", gen_video},
-    {"memmap", gen_memmap},
-    {"mounts", gen_mounts},
-    {"disks", gen_disks},
-    {"usb", gen_usb},
-    {"kmsg", gen_kmsg},
-    {"timer", gen_timer},
-    {"interrupts", gen_interrupts},
-    {"sched", gen_sched},
+    {"version", gen_version, 0},
+    {"uptime", gen_uptime, 0},
+    {"meminfo", gen_meminfo, 0},
+    {"cpuinfo", gen_cpuinfo, 0},
+    {"video", gen_video, 0},
+    {"memmap", gen_memmap, 0},
+    {"mounts", gen_mounts, 0},
+    {"disks", gen_disks, 0},
+    {"usb", gen_usb, 0},
+    {"kmsg", gen_kmsg, 0},
+    {"timer", gen_timer, 0},
+    {"interrupts", gen_interrupts, 0},
+    {"sched", gen_sched, 0},
+    {"kobjects", gen_kobjects, GEN_BIG},
 };
 #define N_ROOT ((int) (sizeof(root_files) / sizeof(root_files[0])))
 
 static const pfile_t pid_files[] = {
-    {"status", gen_status},
-    {"cwd", gen_cwd},
-    {"fd", gen_fd},
-    {"maps", gen_maps},
+    {"status", gen_status, 0},
+    {"cwd", gen_cwd, 0},
+    {"fd", gen_fd, 0},
+    {"maps", gen_maps, 0},
+    {"handles", gen_handles, GEN_BIG},
 };
 #define N_PID ((int) (sizeof(pid_files) / sizeof(pid_files[0])))
 
@@ -698,10 +718,14 @@ static int proc_open(vfile_t *f) {
     pnode_t *n = (pnode_t *) f->vn->priv;
     if(f->mode & VFS_WRITE)
         return VFS_EACCES;
+    const pfile_t *pf = NULL;
+    if(n->kind != P_DFILE)
+        pf = (n->kind == P_FILE) ? &root_files[n->index] : &pid_files[n->index];
+    uint32_t cap = (pf && pf->size) ? pf->size : GEN_MAX;
     text_t t;
-    t.buf = kmalloc(GEN_MAX);
+    t.buf = kmalloc(cap);
     t.len = 0;
-    t.cap = GEN_MAX;
+    t.cap = cap;
     if(t.buf == NULL)
         return VFS_ENOMEM;
     t.buf[0] = 0;
@@ -709,7 +733,7 @@ static int proc_open(vfile_t *f) {
     if(n->kind == P_DFILE)
         dyn_dirs[n->pid].gen(&t, n->index);
     else
-        r = ((n->kind == P_FILE) ? root_files[n->index].gen : pid_files[n->index].gen)(&t, n->pid);
+        r = pf->gen(&t, n->pid);
     if(r < 0) {
         kfree(t.buf);
         return r;

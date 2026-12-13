@@ -173,6 +173,24 @@ mx_status_t mx_waitset_remove(mx_waitset_t *ws, mx_handle_t h);
 mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_result_t *out,
                             uint32_t max, uint32_t *count);
 
+/*
+ * --- Inspection: the kernel's view of objects and handles ------------------
+ * Read from /proc (/proc/<pid>/handles, /proc/kobjects, /proc/<pid>/status),
+ * so any process can look at any other. The list calls fill at most max
+ * entries and set count to how many there are (more than max: call again
+ * with a bigger array). list_handles: pid 0 = the caller; MX_ERR_NOT_FOUND
+ * when there is no such process. object_list: every live object, oldest
+ * first (the kernel stops listing after a few thousand)
+ */
+mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32_t max, uint32_t *count);
+mx_status_t mx_object_get_stats(mx_object_stats_t *out);
+mx_status_t mx_object_list(mx_object_record_t *out, uint32_t max, uint32_t *count);
+// Processes (pid and name), in /proc's order
+mx_status_t mx_system_list_processes(mx_process_entry_t *out, uint32_t max, uint32_t *count);
+// "event", "channel"... ("?" for an unknown type); and back (MX_ERR_INVALID_ARGS)
+const char *mx_obj_type_name(mx_obj_type_t type);
+mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
+
 // --- Time ----------------------------------------------------------------
 mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns
 mx_status_t mx_nanosleep(mx_duration_t d);  // MX_ERR_INTERRUPTED if a signal handler ran
