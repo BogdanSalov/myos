@@ -1,6 +1,6 @@
 /*
  * Client side of seatd (include/lib/seat.h): a channel from init's registry,
- * the devices as handles (libsys)
+ * the framebuffer as an fd handle, the input devices as channels (libsys)
  */
 
 #include <types.h>
@@ -45,31 +45,25 @@ static void close_handles(mx_handle_t *hv, uint32_t n) {
         mx_handle_close(hv[i]);
 }
 
-// A device from seatd: a descriptor for it; the handle is kept in *keep (input) or closed
-static void take_device(mx_handle_t h, int *fd, mx_handle_t *keep) {
+// The framebuffer from seatd: a descriptor for it (the handle is closed)
+static void take_fb(mx_handle_t h, int *fd) {
     int nfd = -1;
     if(mx_handle_to_fd(h, MX_FD_CLOEXEC, &nfd) != MX_OK)
         nfd = -1;
     set_fd(fd, nfd);
-    if(keep)
-        set_handle(keep, nfd >= 0 ? h : MX_HANDLE_INVALID);
-    if(!keep || nfd < 0)
-        mx_handle_close(h);
+    mx_handle_close(h);
 }
 
-// An input device opened here (no seatd): a handle to wait on too
-static void open_input(const char *path, int *fd, mx_handle_t *h) {
-    set_fd(fd, open((char *) path, O_RDONLY | O_CLOEXEC));
-    mx_handle_t nh = MX_HANDLE_INVALID;
-    if(*fd >= 0 && mx_handle_from_fd(*fd, MX_RIGHT_READ | MX_RIGHT_WAIT, &nh) != MX_OK)
-        nh = MX_HANDLE_INVALID;
-    set_handle(h, nh);
-}
-
+// No seatd: a connection to each input device and /dev/fb
 static void open_direct(seat_t *s) {
     set_fd(&s->fb, open("/dev/fb", O_RDWR | O_CLOEXEC));
-    open_input("/dev/input/keyboard", &s->kbd, &s->kbd_h);
-    open_input("/dev/input/mouse", &s->mouse, &s->mouse_h);
+    mx_handle_t h;
+    set_handle(&s->kbd, mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) == MX_OK ? h : MX_HANDLE_INVALID);
+    set_handle(&s->mouse, mx_input_connect(MX_INPUT_MOUSE, 0, &h) == MX_OK ? h : MX_HANDLE_INVALID);
+}
+
+void seat_input_gone(mx_handle_t *h) {
+    set_handle(h, MX_HANDLE_INVALID);
 }
 
 // The channel to seatd, MX_HANDLE_INVALID if there is no registry or no seatd
@@ -87,8 +81,8 @@ static mx_handle_t connect_seatd() {
 
 int seat_open(seat_t *s, int vt, int count) {
     memset(s, 0, sizeof(*s));
-    s->fb = s->kbd = s->mouse = -1;
-    s->ch = s->kbd_h = s->mouse_h = MX_HANDLE_INVALID;
+    s->fb = -1;
+    s->ch = s->kbd = s->mouse = MX_HANDLE_INVALID;
     s->first = vt;
     s->count = count > 0 ? count : 1;
     mx_handle_t ch = connect_seatd();
@@ -167,11 +161,11 @@ int seat_dispatch(seat_t *s, seat_event_t *e) {
         if(m.type == SEAT_ENABLE) {
             uint32_t k = 0;
             if((m.value & SEAT_DEV_FB) && k < nh)
-                take_device(hv[k++], &s->fb, NULL);
+                take_fb(hv[k++], &s->fb);
             if((m.value & SEAT_DEV_KBD) && k < nh)
-                take_device(hv[k++], &s->kbd, &s->kbd_h);
+                set_handle(&s->kbd, hv[k++]);
             if((m.value & SEAT_DEV_MOUSE) && k < nh)
-                take_device(hv[k++], &s->mouse, &s->mouse_h);
+                set_handle(&s->mouse, hv[k++]);
             close_handles(hv + k, nh - k);
             s->vt = m.vt;
             e->type = SEAT_EV_ENABLE;
@@ -183,11 +177,9 @@ int seat_dispatch(seat_t *s, seat_event_t *e) {
             e->type = SEAT_EV_DISABLE;
             e->vt = s->vt;
             s->vt = 0;
-            // Revoked already: of no use any more
-            set_fd(&s->kbd, -1);
-            set_fd(&s->mouse, -1);
-            set_handle(&s->kbd_h, MX_HANDLE_INVALID);
-            set_handle(&s->mouse_h, MX_HANDLE_INVALID);
+            // seatd closed its ends already: of no use any more
+            set_handle(&s->kbd, MX_HANDLE_INVALID);
+            set_handle(&s->mouse, MX_HANDLE_INVALID);
             return 1;
         }
     }
@@ -212,8 +204,6 @@ int seat_switch(seat_t *s, int vt) {
 void seat_close(seat_t *s) {
     set_handle(&s->ch, MX_HANDLE_INVALID);
     set_fd(&s->fb, -1);
-    set_fd(&s->kbd, -1);
-    set_fd(&s->mouse, -1);
-    set_handle(&s->kbd_h, MX_HANDLE_INVALID);
-    set_handle(&s->mouse_h, MX_HANDLE_INVALID);
+    set_handle(&s->kbd, MX_HANDLE_INVALID);
+    set_handle(&s->mouse, MX_HANDLE_INVALID);
 }

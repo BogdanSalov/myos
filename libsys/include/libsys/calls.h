@@ -192,6 +192,17 @@ mx_status_t mx_system_list_processes(mx_process_entry_t *out, uint32_t max, uint
 const char *mx_obj_type_name(mx_obj_type_t type);
 mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
 
+/*
+ * --- Input devices ------------------------------------------------------
+ * connect: a new connection to a kernel input device (MX_INPUT_KEYBOARD,
+ * MX_INPUT_MOUSE; MX_ERR_NOT_FOUND past the last one), options 0. It is a
+ * channel: the device writes its events to it (whole messages of
+ * include/lib/input.h, the first one INPUT_MSG_INFO); writing to it asks
+ * for the INFO again or injects events. seatd is the one that connects;
+ * sessions get the events from it (include/lib/seat.h)
+ */
+mx_status_t mx_input_connect(uint32_t device, uint32_t options, mx_handle_t *out);
+
 // --- Time ----------------------------------------------------------------
 mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns
 mx_status_t mx_nanosleep(mx_duration_t d);  // MX_ERR_INTERRUPTED if a signal handler ran

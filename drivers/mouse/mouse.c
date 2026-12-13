@@ -88,7 +88,7 @@ void mouse_wheel_count(int delta) {
 
 /**
  * A report of one pointing device: moves the kernel's pointer and gives the
- * events to /dev/input/mouse (motion, wheels, the buttons that changed, then
+ * events to the mouse input device (motion, wheels, the buttons that changed, then
  * SYN_REPORT). Every device has its own *held, so two mice don't see each
  * other's buttons as released
  */
@@ -121,7 +121,7 @@ void mouse_report(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_
 /**
  * An absolute position (tablets, touch screens): x in 0..xmax, y in 0..ymax
  * is a point of the screen. Programs get relative motion (REL_X/REL_Y) that
- * takes the kernel's pointer there: they start at its position (INPUTIO_GET_INFO)
+ * takes the kernel's pointer there: they start at its position (INPUT_MSG_INFO)
  * and clamp to the screen like it, so they follow the device exactly
  */
 void mouse_report_abs(uint32_t *held, uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, int wheel, int hwheel,

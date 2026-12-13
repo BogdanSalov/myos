@@ -5,7 +5,7 @@
  * Descriptor flags (shared with the kernel; the values of Linux)
  *
  *   fcntl(fd, F_SETFL, O_NONBLOCK)    reads and writes that would wait fail with EAGAIN
- *                                     (pipes, sockets, /dev/input, accept)
+ *                                     (pipes, sockets, accept)
  *   fcntl(fd, F_SETFD, FD_CLOEXEC)    exec closes the descriptor (not inherited by
  *                                     the new program)
  * O_NONBLOCK belongs to the open file (shared by dup and fork), FD_CLOEXEC to the

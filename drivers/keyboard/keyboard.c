@@ -136,7 +136,7 @@ void keyboard_init() {
 }
 
 /*
- * Events for programs (/dev/input/keyboard): the physical key (Linux key codes,
+ * Events for programs (the keyboard input device, a channel): the physical key (Linux key codes,
  * include/lib/input.h), pressed / released / repeated. No characters: the
  * programs have the keymap (lib/keymap.c)
  */
@@ -205,7 +205,7 @@ void keyboard_handle_scancode(uint8_t scancode) {
         keycode = keycode_of(scancode & 0x7F, ev_extended);
         ev_extended = 0;
     }
-    // The modifiers held (INPUTIO_GET_INFO); characters are made by the programs
+    // The modifiers held (INPUT_MSG_INFO); characters are made by the programs
     if(keycode == 42 || keycode == 54)
         shift = !release;
     if(keycode == 29 || keycode == 97)

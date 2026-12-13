@@ -4,30 +4,37 @@
 #include "../types.h"
 
 /*
- * Input events: /dev/input/keyboard and /dev/input/mouse (shared with the kernel:
- * drivers/input/input.c). The types and codes have the values of Linux evdev.
+ * Input devices (shared with the kernel: drivers/input/input.c). The types
+ * and codes of the events have the values of Linux evdev.
  *
- *   int fd = open("/dev/input/mouse", "r");
- *   input_event_t ev[16];
- *   long n = read(fd, ev, sizeof(ev)) / sizeof(input_event_t);   // waits for events
+ * A device is a channel (libsys, include/libsys/calls.h): the device writes
+ * messages to one end, whoever reads the other end gets its events. There
+ * are no device files: mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) gives a new
+ * connection to a kernel device (every connection gets every event from the
+ * moment it was made; the first message is INPUT_MSG_INFO). Normally only
+ * seatd connects: it forwards the events of each device to the session
+ * shown, on a channel of its own per session, and takes them away when the
+ * user switches (it closes its end: the session sees PEER_CLOSED). Programs
+ * get their input from seatd (include/lib/seat.h) or from the compositor.
+ * A driver in a program (later) writes the same messages to a channel it
+ * hands to seatd.
  *
- * Every open gets every event from the moment it was opened (its own queue of
- * 256 events; on overflow the queue starts again with EV_SYN / SYN_DROPPED).
- * A read gives whole events and waits until there is at least one, unless
- * INPUTIO_NONBLOCK is on (then -1, EAGAIN). A group of events (a mouse packet,
- * a key) ends with EV_SYN / SYN_REPORT.
+ * Messages (input_msg_t, whole messages only):
+ *   device -> reader  INPUT_MSG_EVENTS count, ev[count]: 1..64 events, whole
+ *                     groups (a mouse packet, a key: they end with EV_SYN /
+ *                     SYN_REPORT; only a group longer than 64 is split)
+ *                     INPUT_MSG_INFO info: what the device is and its state
+ *                     (the first message, and the answer to GET_INFO)
+ *   reader -> device  INPUT_MSG_GET_INFO: send INFO (seatd does it when it
+ *                     shows a session: the pointer's position comes with it)
+ *                     INPUT_MSG_EVENTS: inject events as if they came from the
+ *                     device, to every connection (kernel devices; tests)
+ * Lost events (a reader too slow: 256 messages queued at most) show as an
+ * EV_SYN / SYN_DROPPED event before the next ones that fit.
  *
  * The kernel gives only key codes: the characters come from a keymap in the
  * program (lib/keymap.h), and terminals (consoled, the compositor's term) turn
- * keys into bytes for their pty. A program can grab a device (INPUTIO_GRAB): then
- * only that open gets the events. The grab ends with the open (close, exit).
- *
- * INPUTIO_REVOKE takes an open away for good: it gets no more events, read fails
- * with ENODEV and poll reports POLLIN | POLLERR. A seat manager (seatd) gives each
- * session its own opens and revokes them when the user switches away.
- *
- * Writing events to an open made with "r+" injects them as if they came from the
- * device (to every open, not to the terminal): tests, virtual input.
+ * keys into bytes for their pty.
  */
 
 typedef struct input_event {
@@ -170,14 +177,10 @@ typedef struct input_event {
 #define KC_COMPOSE      127
 #define KC_MAX          255
 
-// ioctl requests of /dev/input/*
-#define INPUTIO_GET_INFO    0x4900  // arg: input_info_t *
-#define INPUTIO_NONBLOCK    0x4901  // arg: 1 reads don't wait (EAGAIN), 0 they wait
-#define INPUTIO_GRAB        0x4902  // arg: 1 only this open gets the events (EBUSY if
-                                    // another one has them), 0 lets go
-#define INPUTIO_PENDING     0x4903  // returns the number of events waiting
-#define INPUTIO_FLUSH       0x4904  // throws away the events waiting
-#define INPUTIO_REVOKE      0x4905  // this open gets no more events (for good)
+// Kernel devices (mx_input_connect; MX_INPUT_KEYBOARD, MX_INPUT_MOUSE in libsys)
+#define INPUT_DEV_KEYBOARD  0       // the PS/2 keyboard
+#define INPUT_DEV_MOUSE     1       // every pointing device (PS/2 and USB mice, tablets)
+#define INPUT_DEVS          2
 
 #define INPUT_TYPE_KEYBOARD 1
 #define INPUT_TYPE_MOUSE    2
@@ -195,8 +198,40 @@ typedef struct input_info {
     int32_t x, y;           // mouse: where the kernel's pointer is (screen pixels)
     uint32_t buttons;       // mouse: held buttons, bit 0 left, 1 right, 2 middle
     uint32_t mods;          // keyboard: INPUT_MOD_* held
-    uint32_t grabbed;       // 1 if an open has grabbed the device
+    uint32_t readers;       // connections to the device now
     uint32_t reserved[4];
 } input_info_t;
+
+// Messages on an input channel
+#define INPUT_MSG_EVENTS    1
+#define INPUT_MSG_INFO      2
+#define INPUT_MSG_GET_INFO  3
+#define INPUT_MSG_MAX_EVENTS 64
+#define INPUT_MSG_HDR       8       // type + count
+#define INPUT_MSG_SIZE(n)   (INPUT_MSG_HDR + (uint32_t) (n) * (uint32_t) sizeof(input_event_t))
+#define INPUT_INFO_SIZE     (INPUT_MSG_HDR + (uint32_t) sizeof(input_info_t))
+
+typedef struct input_msg {
+    uint32_t type;          // INPUT_MSG_*
+    uint32_t count;         // EVENTS: how many in ev; else 0
+    union {
+        input_event_t ev[INPUT_MSG_MAX_EVENTS];
+        input_info_t info;
+    };
+} input_msg_t;
+
+#ifndef __MYOS_KERNEL__
+#include <libsys/types.h>
+
+/*
+ * Reading and writing an input channel (lib/input.c). input_read: 1 a message
+ * in *m (bad ones are skipped), 0 none now, -1 the device is gone (or the
+ * handle is bad). input_inject: events to a device (a connection of
+ * mx_input_connect), input_get_info: asks for INFO; both 0 or -1 (errno)
+ */
+int input_read(mx_handle_t h, input_msg_t *m);
+int input_inject(mx_handle_t h, const input_event_t *ev, int n);
+int input_get_info(mx_handle_t h);
+#endif
 
 #endif

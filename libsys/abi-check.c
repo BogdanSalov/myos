@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <syscall_nr.h>
 #include <handle.h>
+#include <input.h>
 #include "src/sys.h"
 
 #define SAME(a, b) _Static_assert((long long) (a) == (long long) (b), #a " != " #b)
@@ -152,3 +153,6 @@ SAME(MX_SYS_PROCESS_KILL, SYS_PROCESS_KILL);
 SAME(MX_SYS_PROCESS_INFO, SYS_PROCESS_INFO);
 SAME(MX_SYS_THREAD_INFO, SYS_THREAD_INFO);
 SAME(MX_SYS_STARTUP_HANDLES, SYS_STARTUP_HANDLES);
+SAME(MX_SYS_INPUT_CONNECT, SYS_INPUT_CONNECT);
+SAME(MX_INPUT_KEYBOARD, INPUT_DEV_KEYBOARD);
+SAME(MX_INPUT_MOUSE, INPUT_DEV_MOUSE);
