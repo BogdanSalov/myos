@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: include/lib/gui.h)
  *
- *   compositor [-t <sec>] [-w <file.png>|none] [program ...]
+ *   compositor [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
  *
  * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
  * repository, copied to every disk), else the same file on the disk the
@@ -19,16 +19,23 @@
  * clients as fd handles.
  *
  *  - left click: raises a window and gives it the keyboard; the title bar
- *    moves it, the bottom right corner resizes it (the client gets
- *    GUI_RESIZE and answers with a new buffer), the box on the right of the
- *    title asks the client to close (GUI_CLOSE)
+ *    moves it (two clicks: maximize / restore), the bottom right corner
+ *    resizes it (the client gets GUI_RESIZE and answers with a new buffer),
+ *    the boxes on the right of the title minimize, maximize (the work area:
+ *    the screen minus the panels' zones) and ask the client to close (GUI_CLOSE)
+ *  - the desktop shell: -s <program> (default "shell", "none": no shell) is
+ *    started with a privileged connection (GUI_FD): it may make panels
+ *    (anchored to screen edges, no frame, above the windows, an exclusive
+ *    zone), watch the window list and activate / minimize / close any window.
+ *    Popups (menus) of any client sit above everything, have the keyboard
+ *    while open and go away on a press elsewhere (GUI_POPUP_DONE)
  *  - keys go to the focused window, mouse events to the window under the
  *    pointer (or the one a button was pressed in, until it is released)
  *  - full screen (GUI_FULLSCREEN, F11 in the programs that offer it): the
  *    window goes to 0,0 without a frame and gets the size of the screen; while
  *    it is the top window only its buffer is copied to the screen (and the
  *    pointer), nothing else is composed
- *  - Alt+Tab: next window, Alt+F4: close the focused one,
+ *  - Alt+Tab: next window (minimized ones too), Alt+F4: close the focused one,
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
@@ -60,18 +67,22 @@
 #define MAX_START   8
 #define TITLE_H     24
 #define BORDER      2
-#define CLOSE_W     18
+#define CLOSE_W     18          // a box on the right of the title (close, maximize, minimize)
 #define GRIP        14          // the resize corner
+#define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
 typedef struct {
     int fd;                     // -1: free
     mx_handle_t h;              // fd as a handle, to wait on
+    int trusted;                // the shell's connection (-s): panels, the window list
+    int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
 } client_t;
 
 typedef struct {
     int used;
     uint32_t id;
     int client;
+    int role;                   // GUI_ROLE_*
     int x, y;                   // top left of the contents on the screen
     int w, h;                   // the buffer
     uint32_t *buf;
@@ -80,6 +91,13 @@ typedef struct {
     int frame_wanted;           // damage came: send GUI_FRAME after the next frame
     int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
+    int maximized;              // GUI_MAXIMIZE: the work area
+    int max_x, max_y, max_w, max_h;             // the window before it
+    int minimized;              // not shown, still in the window list
+    int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
+    int parent;                 // popup: index of the surface it belongs to (-1: gone)
+    uint32_t ret_focus;         // popup: id of the window that had the keyboard before
+    int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
 } window_t;
 
 static fb_info_t fb;
@@ -87,13 +105,16 @@ static uint8_t *screen, *back, *wallpaper;
 static int fast32;
 static client_t clients[MAX_CLIENTS];
 static window_t wins[MAX_WINDOWS];
-static int order[MAX_WINDOWS], nwin = 0;   // stacking, bottom first
+static int order[MAX_WINDOWS], nwin = 0;   // stacking, bottom first (each role is a layer)
 static int focus = -1;                      // window index with the keyboard
 static uint32_t next_id = 1;
 static int cx, cy;                          // the pointer
 static int dirty = 1;
 static int drag = -1, drag_dx, drag_dy;     // moving a window
 static int sizing = -1, size_w, size_h;     // resizing: the new size so far
+static int grab = -1;                       // a button was pressed in this window
+static int hover = -1;
+static int wa_x, wa_y, wa_w, wa_h;          // work area: the screen minus the panels' zones
 static seat_t seat;
 static int enabled = 0;                     // we have the screen (seatd)
 
@@ -305,7 +326,34 @@ static void load_wallpaper(const char *path, const char *argv0) {
 /* ------------------------------------------------------------------------- */
 
 static int decorated(window_t *w) {
-    return !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
+    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
+}
+
+static int resizable(window_t *w) {
+    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NORESIZE);
+}
+
+// The topmost ordinary window that is shown, -1 if none
+static int top_window() {
+    for(int k = nwin - 1; k >= 0; k--) {
+        window_t *w = &wins[order[k]];
+        if(w->role == GUI_ROLE_WINDOW && !w->minimized)
+            return order[k];
+    }
+    return -1;
+}
+
+// A full screen window on top covers the panels too
+static int fullscreen_on_top() {
+    int t = top_window();
+    return t >= 0 && wins[t].fullscreen;
+}
+
+// Drawn and gets input
+static int shown(window_t *w) {
+    if(!w->used || w->minimized || w->dismissed)
+        return 0;
+    return w->role != GUI_ROLE_PANEL || !fullscreen_on_top();
 }
 
 // The whole window on the screen, frame included
@@ -315,6 +363,15 @@ static void frame_box(window_t *w, int *x, int *y, int *fw, int *fh) {
     *y = w->y - (d ? TITLE_H + BORDER : 0);
     *fw = w->w + (d ? 2 * BORDER : 0);
     *fh = w->h + (d ? TITLE_H + 2 * BORDER : 0);
+}
+
+// Left edge of title box n (0 close, then maximize if resizable, then minimize)
+static int box_x(window_t *w, int n) {
+    return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
+}
+
+static int boxes(window_t *w) {
+    return resizable(w) ? 3 : 2;
 }
 
 static void send_to(window_t *w, gui_msg_t *m) {
@@ -335,15 +392,114 @@ static void send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code,
     send_to(w, &m);
 }
 
+static int find_window(int client, uint32_t id) {
+    for(int i = 0; i < MAX_WINDOWS; i++)
+        if(wins[i].used && wins[i].id == id && wins[i].client == client)
+            return i;
+    return -1;
+}
+
+static int find_id(uint32_t id) {
+    for(int i = 0; i < MAX_WINDOWS; i++)
+        if(id && wins[i].used && wins[i].id == id)
+            return i;
+    return -1;
+}
+
+// The surface a popup belongs to in the end (a window or a panel)
+static int root_of(int i) {
+    for(int n = 0; i >= 0 && wins[i].role == GUI_ROLE_POPUP && n < MAX_WINDOWS; n++)
+        i = wins[i].parent;
+    return i;
+}
+
+// t is popup p or one of the surfaces p belongs to
+static int related(int t, int p) {
+    for(int n = 0; p >= 0 && n <= MAX_WINDOWS; n++) {
+        if(p == t)
+            return 1;
+        p = wins[p].role == GUI_ROLE_POPUP ? wins[p].parent : -1;
+    }
+    return 0;
+}
+
+static int state_of(window_t *w) {
+    return (w->fullscreen ? GUI_STATE_FULLSCREEN : 0) | (w->maximized ? GUI_STATE_MAXIMIZED : 0) |
+           (w->minimized ? GUI_STATE_MINIMIZED : 0);
+}
+
+/* The window list (GUI_WATCH): ordinary windows only */
+static void announce_to(int c, int i) {
+    window_t *w = &wins[i];
+    if(w->role != GUI_ROLE_WINDOW || clients[c].fd < 0 || !clients[c].watch)
+        return;
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_WINDOW;
+    m.code = w->id;
+    m.value = state_of(w) | (focus >= 0 && root_of(focus) == i ? GUI_WIN_FOCUSED : 0);
+    m.x = w->x;
+    m.y = w->y;
+    m.w = w->w;
+    m.h = w->h;
+    memcpy(m.text, w->title, GUI_TITLE_LEN);
+    send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+static void announce(int i) {
+    for(int c = 0; c < MAX_CLIENTS; c++)
+        announce_to(c, i);
+}
+
+static void announce_gone(uint32_t id) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_WINDOW_GONE;
+    m.code = id;
+    for(int c = 0; c < MAX_CLIENTS; c++)
+        if(clients[c].fd >= 0 && clients[c].watch)
+            send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+static void send_state(int i) {
+    send_simple(&wins[i], GUI_STATE, 0, 0, 0, state_of(&wins[i]));
+    announce(i);
+}
+
 static void set_focus(int i) {
     if(i == focus)
         return;
-    if(focus >= 0 && wins[focus].used)
-        send_simple(&wins[focus], GUI_FOCUS, 0, 0, 0, 0);
+    int old = focus;
+    if(old >= 0 && wins[old].used)
+        send_simple(&wins[old], GUI_FOCUS, 0, 0, 0, 0);
     focus = i;
     if(i >= 0)
         send_simple(&wins[i], GUI_FOCUS, 0, 0, 0, 1);
+    if(old >= 0 && wins[old].used)
+        announce(root_of(old));
+    if(i >= 0)
+        announce(root_of(i));
     dirty = 1;
+}
+
+// The keyboard to the newest open popup, else to the top window
+static void refocus() {
+    for(int k = nwin - 1; k >= 0; k--) {
+        if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) {
+            set_focus(order[k]);
+            return;
+        }
+    }
+    set_focus(top_window());
+}
+
+// Back to the window that had the keyboard before a popup took it
+static void return_focus(uint32_t id) {
+    int r = find_id(id);
+    if(r >= 0 && shown(&wins[r]) && wins[r].role != GUI_ROLE_PANEL)
+        set_focus(r);
+    else
+        refocus();
 }
 
 static void raise_window(int i) {
@@ -358,43 +514,231 @@ static void raise_window(int i) {
     dirty = 1;
 }
 
+// No more pointer state for window i (gone, hidden or moved by the compositor)
+static void forget_pointer(int i) {
+    if(drag == i) drag = -1;
+    if(sizing == i) sizing = -1;
+    if(grab == i) grab = -1;
+    if(hover == i) hover = -1;
+}
+
+/**
+ * Popup i is not shown any more (a press outside, its parent changed or went):
+ * the client gets GUI_POPUP_DONE and destroys it. Its own popups go too
+ */
+static void dismiss(int i) {
+    window_t *w = &wins[i];
+    if(w->role != GUI_ROLE_POPUP || w->dismissed)
+        return;
+    w->dismissed = 1;
+    send_simple(w, GUI_POPUP_DONE, 0, 0, 0, 0);
+    for(int k = 0; k < MAX_WINDOWS; k++)
+        if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
+            dismiss(k);
+    forget_pointer(i);
+    if(focus == i)
+        return_focus(w->ret_focus);
+    dirty = 1;
+}
+
+static void dismiss_children(int i) {
+    for(int k = 0; k < MAX_WINDOWS; k++)
+        if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
+            dismiss(k);
+}
+
+/* Panels: where they are and what they keep free */
+
+// The edge whose zone a panel keeps free: anchored to it and not to the opposite one
+static int panel_edge(int a) {
+    if((a & GUI_EDGE_TOP) && !(a & GUI_EDGE_BOTTOM)) return GUI_EDGE_TOP;
+    if((a & GUI_EDGE_BOTTOM) && !(a & GUI_EDGE_TOP)) return GUI_EDGE_BOTTOM;
+    if((a & GUI_EDGE_LEFT) && !(a & GUI_EDGE_RIGHT)) return GUI_EDGE_LEFT;
+    if((a & GUI_EDGE_RIGHT) && !(a & GUI_EDGE_LEFT)) return GUI_EDGE_RIGHT;
+    return 0;
+}
+
+// Anchored to both opposite edges: as long as the screen
+static void panel_size(int a, int *w, int *h) {
+    if((a & GUI_EDGE_LEFT) && (a & GUI_EDGE_RIGHT))
+        *w = fb.width;
+    if((a & GUI_EDGE_TOP) && (a & GUI_EDGE_BOTTOM))
+        *h = fb.height;
+    if(*w > GUI_MAX_W) *w = GUI_MAX_W;
+    if(*h > GUI_MAX_H) *h = GUI_MAX_H;
+}
+
+// Position of a panel of w x h: at its edges, centered along the free direction
+static void panel_place(window_t *p, int w, int h) {
+    int a = p->anchor;
+    p->x = (a & GUI_EDGE_LEFT) ? 0 : (a & GUI_EDGE_RIGHT) ? (int) fb.width - w : ((int) fb.width - w) / 2;
+    p->y = (a & GUI_EDGE_TOP) ? 0 : (a & GUI_EDGE_BOTTOM) ? (int) fb.height - h : ((int) fb.height - h) / 2;
+}
+
+// Where a maximized window goes: its contents inside the work area
+static void max_box(window_t *w, int *x, int *y, int *mw, int *mh) {
+    int d = !(w->flags & GUI_FLAG_NODECOR);
+    *x = wa_x + (d ? BORDER : 0);
+    *y = wa_y + (d ? TITLE_H + BORDER : 0);
+    *mw = wa_w - (d ? 2 * BORDER : 0);
+    *mh = wa_h - (d ? TITLE_H + 2 * BORDER : 0);
+    if(*mw < 1) *mw = 1;
+    if(*mh < 1) *mh = 1;
+    if(*mw > GUI_MAX_W) *mw = GUI_MAX_W;
+    if(*mh > GUI_MAX_H) *mh = GUI_MAX_H;
+}
+
+static void send_resize(window_t *w, int nw, int nh) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_RESIZE;
+    m.w = nw;
+    m.h = nh;
+    send_to(w, &m);
+}
+
+/**
+ * The work area after a panel came, went or changed: maximized windows follow it
+ */
+static void update_workarea() {
+    int zone[16] = {0};
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *p = &wins[i];
+        int e = p->used && p->role == GUI_ROLE_PANEL ? panel_edge(p->anchor) : 0;
+        if(e && p->exclusive > zone[e])
+            zone[e] = p->exclusive;
+    }
+    int x = zone[GUI_EDGE_LEFT], y = zone[GUI_EDGE_TOP];
+    int w = (int) fb.width - x - zone[GUI_EDGE_RIGHT];
+    int h = (int) fb.height - y - zone[GUI_EDGE_BOTTOM];
+    if(w < 64 || h < 64) {      // panels that leave nothing: ignore their zones
+        x = y = 0;
+        w = fb.width;
+        h = fb.height;
+    }
+    if(x == wa_x && y == wa_y && w == wa_w && h == wa_h)
+        return;
+    wa_x = x;
+    wa_y = y;
+    wa_w = w;
+    wa_h = h;
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *m = &wins[i];
+        if(!m->used || m->role != GUI_ROLE_WINDOW || !m->maximized)
+            continue;
+        int nx, ny, nw, nh;
+        max_box(m, &nx, &ny, &nw, &nh);
+        if(m->fullscreen) {         // back to this when it leaves the full screen
+            m->saved_x = nx;
+            m->saved_y = ny;
+            m->saved_w = nw;
+            m->saved_h = nh;
+            continue;
+        }
+        m->x = nx;
+        m->y = ny;
+        if(nw != m->w || nh != m->h)
+            send_resize(m, nw, nh);
+        announce(i);
+    }
+    dirty = 1;
+}
+
 /**
  * The whole screen for window i (on), or its window back (off). The client
  * gets GUI_STATE, then GUI_RESIZE: it answers with a buffer of that size
  */
 static void set_fullscreen(int i, int on) {
     window_t *w = &wins[i];
-    if(on == w->fullscreen)
+    if(on == w->fullscreen || w->role != GUI_ROLE_WINDOW)
         return;
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
+    int nw, nh;
+    dismiss_children(i);
     if(on) {
         w->saved_x = w->x;
         w->saved_y = w->y;
         w->saved_w = w->w;
         w->saved_h = w->h;
         w->x = w->y = 0;
-        m.w = fb.width;
-        m.h = fb.height;
+        nw = fb.width;
+        nh = fb.height;
+        w->minimized = 0;
         raise_window(i);
         set_focus(i);
     } else {
         w->x = w->saved_x;
         w->y = w->saved_y;
-        m.w = w->saved_w;
-        m.h = w->saved_h;
+        nw = w->saved_w;
+        nh = w->saved_h;
     }
     w->fullscreen = on;
-    if(drag == i) drag = -1;
-    if(sizing == i) sizing = -1;
-    send_simple(w, GUI_STATE, 0, 0, 0, on ? GUI_STATE_FULLSCREEN : 0);
-    m.type = GUI_RESIZE;
-    send_to(w, &m);
+    forget_pointer(i);
+    send_state(i);
+    send_resize(w, nw, nh);
     dirty = 1;
+}
+
+/**
+ * The work area for window i (on), or its size and place before (off):
+ * GUI_STATE, then GUI_RESIZE like set_fullscreen
+ */
+static void set_maximized(int i, int on) {
+    window_t *w = &wins[i];
+    if(on == w->maximized || !resizable(w) || w->fullscreen)
+        return;
+    int nw, nh;
+    dismiss_children(i);
+    if(on) {
+        w->max_x = w->x;
+        w->max_y = w->y;
+        w->max_w = w->w;
+        w->max_h = w->h;
+        max_box(w, &w->x, &w->y, &nw, &nh);
+    } else {
+        w->x = w->max_x;
+        w->y = w->max_y;
+        nw = w->max_w;
+        nh = w->max_h;
+    }
+    w->maximized = on;
+    forget_pointer(i);
+    send_state(i);
+    if(nw != w->w || nh != w->h)
+        send_resize(w, nw, nh);
+    dirty = 1;
+}
+
+static void set_minimized(int i, int on) {
+    window_t *w = &wins[i];
+    if(on == w->minimized || w->role != GUI_ROLE_WINDOW)
+        return;
+    w->minimized = on;
+    if(on) {
+        dismiss_children(i);
+        forget_pointer(i);
+        if(focus >= 0 && root_of(focus) == i)
+            refocus();
+    }
+    send_state(i);
+    dirty = 1;
+}
+
+// Shown, on top, with the keyboard (the taskbar, Alt+Tab)
+static void activate(int i) {
+    set_minimized(i, 0);
+    raise_window(i);
+    set_focus(i);
 }
 
 static void remove_window(int i) {
     window_t *w = &wins[i];
+    int role = w->role;
+    uint32_t id = w->id, ret = w->ret_focus;
+    dismiss_children(i);
+    for(int k = 0; k < MAX_WINDOWS; k++)
+        if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
+            wins[k].parent = -1;
+    forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
     int k = 0;
@@ -408,17 +752,16 @@ static void remove_window(int i) {
     memset(w, 0, sizeof(*w));
     if(focus == i) {
         focus = -1;
-        if(nwin > 0)
-            set_focus(order[nwin - 1]);
+        if(role == GUI_ROLE_POPUP)
+            return_focus(ret);
+        else
+            refocus();
     }
+    if(role == GUI_ROLE_WINDOW)
+        announce_gone(id);
+    if(role == GUI_ROLE_PANEL)
+        update_workarea();
     dirty = 1;
-}
-
-static int find_window(int client, uint32_t id) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].id == id && wins[i].client == client)
-            return i;
-    return -1;
 }
 
 /**
@@ -433,25 +776,41 @@ static uint32_t *map_buffer(int fd, int w, int h) {
     return p == MAP_FAILED ? NULL : p;
 }
 
-enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_GRIP, AT_FRAME };
+// Keeps a popup on the screen
+static void clamp_popup(window_t *w) {
+    if(w->x + w->w > (int) fb.width) w->x = (int) fb.width - w->w;
+    if(w->y + w->h > (int) fb.height) w->y = (int) fb.height - w->h;
+    if(w->x < 0) w->x = 0;
+    if(w->y < 0) w->y = 0;
+}
 
-// The window under the point (top first) and which part of it
+enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
+
+// The window under the point (popups, then panels, then windows, top first) and which part of it
 static int window_at(int x, int y, int *part) {
-    for(int k = nwin - 1; k >= 0; k--) {
-        window_t *w = &wins[order[k]];
-        int fx, fy, fw, fh;
-        frame_box(w, &fx, &fy, &fw, &fh);
-        if(x < fx || x >= fx + fw || y < fy || y >= fy + fh)
-            continue;
-        if(!(w->flags & GUI_FLAG_NORESIZE) && !w->fullscreen && x >= fx + fw - GRIP && y >= fy + fh - GRIP)
-            *part = AT_GRIP;
-        else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h)
-            *part = AT_CONTENT;
-        else if(decorated(w) && y < w->y && y >= w->y - TITLE_H)
-            *part = (x >= w->x + w->w - CLOSE_W - 3) ? AT_CLOSE : AT_TITLE;
-        else
-            *part = AT_FRAME;
-        return order[k];
+    static const int layers[] = { GUI_ROLE_POPUP, GUI_ROLE_PANEL, GUI_ROLE_WINDOW };
+    for(int l = 0; l < 3; l++) {
+        for(int k = nwin - 1; k >= 0; k--) {
+            window_t *w = &wins[order[k]];
+            if(w->role != layers[l] || !shown(w))
+                continue;
+            int fx, fy, fw, fh;
+            frame_box(w, &fx, &fy, &fw, &fh);
+            if(x < fx || x >= fx + fw || y < fy || y >= fy + fh)
+                continue;
+            if(resizable(w) && decorated(w) && !w->maximized && x >= fx + fw - GRIP && y >= fy + fh - GRIP)
+                *part = AT_GRIP;
+            else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h)
+                *part = AT_CONTENT;
+            else if(decorated(w) && y < w->y && y >= w->y - TITLE_H) {
+                *part = AT_TITLE;
+                for(int n = 0; n < boxes(w); n++)
+                    if(x >= box_x(w, n) && x < box_x(w, n) + CLOSE_W)
+                        *part = n == 0 ? AT_CLOSE : (n == 1 && resizable(w)) ? AT_MAX : AT_MIN;
+            } else
+                *part = AT_FRAME;
+            return order[k];
+        }
     }
     *part = AT_NONE;
     return -1;
@@ -462,21 +821,110 @@ static int window_at(int x, int y, int *part) {
 /* ------------------------------------------------------------------------- */
 
 static void drop_client(int c) {
+    clients[c].watch = 0;
     for(int i = 0; i < MAX_WINDOWS; i++)
         if(wins[i].used && wins[i].client == c)
             remove_window(i);
     close(clients[c].fd);
     clients[c].fd = -1;
+    clients[c].trusted = 0;
     mx_handle_close(clients[c].h);
     clients[c].h = MX_HANDLE_INVALID;
 }
 
-static void error_to(int c, uint32_t err) {
+static void error_to(int c, uint32_t err, uint32_t request) {
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = GUI_ERROR;
     m.code = err;
+    m.value = (int32_t) request;
     send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+/**
+ * GUI_CREATE of client c with the memfd fd: 0, or an errno for GUI_ERROR
+ */
+static int create_surface(int c, gui_msg_t *m, int fd) {
+    int role = m->value, parent = -1;
+    if(fd < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
+        return EINVAL;
+    if(role == GUI_ROLE_PANEL) {
+        if(!clients[c].trusted)
+            return EPERM;           // only the shell the compositor started
+        if((m->x & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT)) == 0)
+            return EINVAL;
+    } else if(role == GUI_ROLE_POPUP) {
+        parent = find_window(c, m->ch);     // one of its own surfaces, shown
+        if(parent < 0 || !shown(&wins[parent]))
+            return EINVAL;
+    } else if(role != GUI_ROLE_WINDOW) {
+        return EINVAL;
+    }
+    int slot = -1;
+    for(int k = 0; k < MAX_WINDOWS && slot < 0; k++)
+        if(!wins[k].used)
+            slot = k;
+    if(slot < 0)
+        return ENOMEM;
+    uint32_t *buf = map_buffer(fd, m->w, m->h);
+    if(buf == NULL)
+        return EINVAL;
+    window_t *w = &wins[slot];
+    memset(w, 0, sizeof(*w));
+    w->used = 1;
+    w->id = next_id++;
+    w->client = c;
+    w->role = role;
+    w->w = m->w;
+    w->h = m->h;
+    w->buf = buf;
+    w->flags = m->code;
+    w->parent = parent;
+    memcpy(w->title, m->text, GUI_TITLE_LEN);
+    w->title[GUI_TITLE_LEN - 1] = 0;
+    int want_w = w->w, want_h = w->h;
+    if(role == GUI_ROLE_PANEL) {
+        w->anchor = m->x & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT);
+        int dim = (panel_edge(w->anchor) & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM)) ? (int) fb.height : (int) fb.width;
+        w->exclusive = m->y < 0 ? 0 : m->y > dim / 2 ? dim / 2 : m->y;
+        panel_size(w->anchor, &want_w, &want_h);
+        panel_place(w, want_w, want_h);
+    } else if(role == GUI_ROLE_POPUP) {
+        w->x = wins[parent].x + m->x;
+        w->y = wins[parent].y + m->y;
+        clamp_popup(w);
+        w->ret_focus = focus >= 0 ? wins[focus].id : 0;
+    } else {
+        // Cascade from the top left of the work area, inside it
+        int k = (w->id - 1) % 8;
+        w->x = wa_x + 60 + k * 48;
+        w->y = wa_y + 60 + TITLE_H + k * 40;
+        if(w->x + w->w > wa_x + wa_w)
+            w->x = wa_w > w->w ? wa_x + wa_w - w->w : wa_x;
+        if(w->y + w->h > wa_y + wa_h)
+            w->y = wa_h > w->h + TITLE_H ? wa_y + wa_h - w->h : wa_y + TITLE_H;
+    }
+    order[nwin++] = slot;
+    gui_msg_t a;
+    memset(&a, 0, sizeof(a));
+    a.type = GUI_CREATED;
+    a.x = w->x;
+    a.y = w->y;
+    a.w = want_w;
+    a.h = want_h;
+    a.code = fb.width;
+    a.value = fb.height;
+    send_to(w, &a);
+    if(want_w != w->w || want_h != w->h)
+        send_resize(w, want_w, want_h);
+    if(role == GUI_ROLE_PANEL)
+        update_workarea();
+    else
+        set_focus(slot);            // a popup takes the keyboard while it is open
+    if(role == GUI_ROLE_WINDOW)
+        announce(slot);
+    dirty = 1;
+    return 0;
 }
 
 /**
@@ -501,60 +949,16 @@ static int client_request(int c) {
     for(int i = 1; i < nfds; i++)
         close(fds[i]);
     int i = (m.type == GUI_CREATE) ? -1 : find_window(c, m.win);
+    int err = 0;
     switch(m.type) {
-        case GUI_CREATE: {
-            int slot = -1;
-            for(int k = 0; k < MAX_WINDOWS && slot < 0; k++)
-                if(!wins[k].used)
-                    slot = k;
-            uint32_t *buf = NULL;
-            if(fd < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
-               (buf = map_buffer(fd, m.w, m.h)) == NULL) {
-                error_to(c, EINVAL);
-                break;
-            }
-            if(slot < 0) {
-                munmap(buf, (size_t) m.w * m.h * 4);
-                error_to(c, ENOMEM);
-                break;
-            }
-            window_t *w = &wins[slot];
-            memset(w, 0, sizeof(*w));
-            w->used = 1;
-            w->id = next_id++;
-            w->client = c;
-            w->w = m.w;
-            w->h = m.h;
-            w->buf = buf;
-            w->flags = m.code;
-            memcpy(w->title, m.text, GUI_TITLE_LEN);
-            w->title[GUI_TITLE_LEN - 1] = 0;
-            // Cascade from the top left, inside the screen
-            int k = (w->id - 1) % 8;
-            w->x = 60 + k * 48;
-            w->y = 60 + TITLE_H + k * 40;
-            if(w->x + w->w > (int) fb.width)
-                w->x = fb.width > (uint32_t) w->w ? (int) fb.width - w->w : 0;
-            if(w->y + w->h > (int) fb.height)
-                w->y = fb.height > (uint32_t) w->h + TITLE_H ? (int) fb.height - w->h : TITLE_H;
-            order[nwin++] = slot;
-            gui_msg_t a;
-            memset(&a, 0, sizeof(a));
-            a.type = GUI_CREATED;
-            a.x = w->x;
-            a.y = w->y;
-            a.w = w->w;
-            a.h = w->h;
-            send_to(w, &a);
-            set_focus(slot);
-            dirty = 1;
+        case GUI_CREATE:
+            err = create_surface(c, &m, fd);
             break;
-        }
         case GUI_BUFFER: {
             uint32_t *buf = NULL;
             if(i < 0 || fd < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
                (buf = map_buffer(fd, m.w, m.h)) == NULL) {
-                error_to(c, EINVAL);
+                err = EINVAL;
                 break;
             }
             window_t *w = &wins[i];
@@ -562,6 +966,10 @@ static int client_request(int c) {
             w->buf = buf;
             w->w = m.w;
             w->h = m.h;
+            if(w->role == GUI_ROLE_PANEL)
+                panel_place(w, w->w, w->h);
+            else if(w->role == GUI_ROLE_POPUP)
+                clamp_popup(w);
             w->frame_wanted = 1;
             dirty = 1;
             break;
@@ -576,6 +984,7 @@ static int client_request(int c) {
             if(i >= 0) {
                 memcpy(wins[i].title, m.text, GUI_TITLE_LEN);
                 wins[i].title[GUI_TITLE_LEN - 1] = 0;
+                announce(i);
                 dirty = 1;
             }
             break;
@@ -587,9 +996,44 @@ static int client_request(int c) {
             if(i >= 0)
                 set_fullscreen(i, m.value != 0);
             break;
+        case GUI_MAXIMIZE:
+            if(i >= 0)
+                set_maximized(i, m.value != 0);
+            break;
+        case GUI_WATCH:
+            if(!clients[c].trusted) {
+                err = EPERM;
+                break;
+            }
+            clients[c].watch = m.value != 0;
+            for(int k = 0; k < nwin; k++)       // what there is now, bottom first
+                announce_to(c, order[k]);
+            break;
+        case GUI_MANAGE: {
+            int t = find_id(m.code);
+            if(t < 0 || wins[t].role != GUI_ROLE_WINDOW) {
+                err = ENOENT;
+                break;
+            }
+            if(!clients[c].trusted && wins[t].client != c) {
+                err = EPERM;
+                break;
+            }
+            if(m.value == GUI_MANAGE_ACTIVATE)
+                activate(t);
+            else if(m.value == GUI_MANAGE_MINIMIZE)
+                set_minimized(t, 1);
+            else if(m.value == GUI_MANAGE_CLOSE)
+                send_simple(&wins[t], GUI_CLOSE, 0, 0, 0, 0);
+            else
+                err = EINVAL;
+            break;
+        }
         default:
-            error_to(c, EINVAL);
+            err = EINVAL;
     }
+    if(err)
+        error_to(c, err, m.type);
     if(fd >= 0)
         close(fd);      // the mapping keeps the pages
     return 0;
@@ -598,9 +1042,6 @@ static int client_request(int c) {
 /* ------------------------------------------------------------------------- */
 /* The screen                                                                */
 /* ------------------------------------------------------------------------- */
-
-static int grab = -1;                       // a button was pressed in this window
-static int hover = -1;
 
 static void draw_pointer() {
     // An arrow with an outline
@@ -615,46 +1056,77 @@ static void draw_pointer() {
     }
 }
 
+static void draw_frame(int i) {
+    window_t *w = &wins[i];
+    int fx, fy, fw, fh;
+    frame_box(w, &fx, &fy, &fw, &fh);
+    int active = focus >= 0 && root_of(focus) == i;
+    rect(fx + 6, fy + 6, fw, fh, 0x101418);                         // shadow
+    rect(fx, fy, fw, fh, active ? 0xE8E8E8 : 0x707070);             // frame
+    rect(w->x, w->y - TITLE_H, w->w, TITLE_H, active ? 0x3060A0 : 0x484848);
+    text(w->x + 6, w->y - TITLE_H + 4, w->title, active ? 0xFFFFFF : 0xB0B0B0, box_x(w, boxes(w) - 1) - 3);
+    int by = w->y - TITLE_H + 3;
+    for(int n = 0; n < boxes(w); n++) {
+        int bx = box_x(w, n);
+        if(bx < w->x)
+            break;
+        if(n == 0) {
+            rect(bx, by, CLOSE_W, CLOSE_W, active ? 0xC04040 : 0x606060);
+            for(int d = 4; d < CLOSE_W - 4; d++) {      // an X
+                rect(bx + d, by + d, 2, 2, 0xFFFFFF);
+                rect(bx + CLOSE_W - 2 - d, by + d, 2, 2, 0xFFFFFF);
+            }
+        } else if(n == 1 && resizable(w)) {
+            rect(bx, by, CLOSE_W, CLOSE_W, active ? 0x4878B8 : 0x606060);
+            outline(bx + 4, by + 4, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);    // a square
+            if(w->maximized)
+                outline(bx + 6, by + 2, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);
+        } else {
+            rect(bx, by, CLOSE_W, CLOSE_W, active ? 0x4878B8 : 0x606060);
+            rect(bx + 4, by + CLOSE_W - 6, CLOSE_W - 8, 2, 0xFFFFFF);       // a line
+        }
+    }
+}
+
 static void compose() {
     // A full screen window on top covers everything: its buffer goes straight to
-    // the screen (one copy instead of wallpaper + windows + back buffer)
-    if(nwin > 0 && sizing < 0) {
-        window_t *top = &wins[order[nwin - 1]];
-        if(top->fullscreen && top->w == (int) fb.width && top->h == (int) fb.height) {
+    // the screen (one copy instead of wallpaper + windows + back buffer). Not
+    // while a popup is open (a menu of that window)
+    int top = top_window(), popups = 0;
+    for(int k = 0; k < nwin; k++)
+        if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]]))
+            popups = 1;
+    if(top >= 0 && sizing < 0 && !popups) {
+        window_t *t = &wins[top];
+        if(t->fullscreen && t->w == (int) fb.width && t->h == (int) fb.height) {
             uint8_t *save = back;
             back = screen;
-            blit(top->buf, top->w, top->h, 0, 0);
+            blit(t->buf, t->w, t->h, 0, 0);
             draw_pointer();
             back = save;
             return;
         }
     }
     memcpy(back, wallpaper, (uint64_t) fb.pitch * fb.height);
-    for(int k = 0; k < nwin; k++) {
-        int i = order[k];
-        window_t *w = &wins[i];
-        int fx, fy, fw, fh;
-        frame_box(w, &fx, &fy, &fw, &fh);
-        if(decorated(w)) {
-            int active = i == focus;
-            rect(fx + 6, fy + 6, fw, fh, 0x101418);                         // shadow
-            rect(fx, fy, fw, fh, active ? 0xE8E8E8 : 0x707070);             // frame
-            rect(w->x, w->y - TITLE_H, w->w, TITLE_H, active ? 0x3060A0 : 0x484848);
-            text(w->x + 6, w->y - TITLE_H + 4, w->title, active ? 0xFFFFFF : 0xB0B0B0,
-                 w->x + w->w - CLOSE_W - 6);
-            int bx = w->x + w->w - CLOSE_W - 3, by = w->y - TITLE_H + 3;
-            rect(bx, by, CLOSE_W, CLOSE_W, active ? 0xC04040 : 0x606060);
-            for(int d = 4; d < CLOSE_W - 4; d++) {      // an X
-                rect(bx + d, by + d, 2, 2, 0xFFFFFF);
-                rect(bx + CLOSE_W - 2 - d, by + d, 2, 2, 0xFFFFFF);
-            }
-        }
-        blit(w->buf, w->w, w->h, w->x, w->y);
-        if(!(w->flags & GUI_FLAG_NORESIZE) && decorated(w)) {
-            // The resize corner
-            for(int d = 0; d < 3; d++) {
-                rect(fx + fw - 4 - d * 4, fy + fh - 4, 2, 2, 0x404040);
-                rect(fx + fw - 4, fy + fh - 4 - d * 4, 2, 2, 0x404040);
+    // Layers: the windows, the panels above them, the popups above all
+    static const int layers[] = { GUI_ROLE_WINDOW, GUI_ROLE_PANEL, GUI_ROLE_POPUP };
+    for(int l = 0; l < 3; l++) {
+        for(int k = 0; k < nwin; k++) {
+            int i = order[k];
+            window_t *w = &wins[i];
+            if(w->role != layers[l] || !shown(w))
+                continue;
+            if(decorated(w))
+                draw_frame(i);
+            blit(w->buf, w->w, w->h, w->x, w->y);
+            if(resizable(w) && decorated(w) && !w->maximized) {
+                // The resize corner
+                int fx, fy, fw, fh;
+                frame_box(w, &fx, &fy, &fw, &fh);
+                for(int d = 0; d < 3; d++) {
+                    rect(fx + fw - 4 - d * 4, fy + fh - 4, 2, 2, 0x404040);
+                    rect(fx + fw - 4, fy + fh - 4 - d * 4, 2, 2, 0x404040);
+                }
             }
         }
     }
@@ -667,7 +1139,6 @@ static void compose() {
     memcpy(screen, back, (uint64_t) fb.pitch * fb.height);
 }
 
-/* ------------------------------------------------------------------------- */
 /* Input                                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -691,15 +1162,21 @@ static void key_event(input_event_t *e) {
         return;
     }
     if(e->value == 1 && (mods & INPUT_MOD_ALT) && e->code == KC_TAB) {
-        if(nwin > 1) {
-            int i = order[0];       // the bottom one comes to the top
-            raise_window(i);
-            set_focus(i);
+        // The bottom window (minimized ones too) comes to the top: all in turn
+        int t = top_window();
+        for(int k = 0; k < nwin; k++) {
+            int i = order[k];
+            if(wins[i].role == GUI_ROLE_WINDOW && i != t) {
+                activate(i);
+                break;
+            }
         }
         return;
     }
     if(e->value == 1 && (mods & INPUT_MOD_ALT) && e->code == KC_F4) {
-        if(focus >= 0)
+        if(focus >= 0 && wins[focus].role == GUI_ROLE_POPUP)
+            dismiss(focus);
+        else if(focus >= 0)
             send_simple(&wins[focus], GUI_CLOSE, 0, 0, 0, 0);
         return;
     }
@@ -754,6 +1231,7 @@ static void button_event(input_event_t *e) {
         buttons &= ~bit;
     if(e->value == 0) {
         if(e->code == BTN_LEFT && drag >= 0) {
+            announce(drag);         // the window list has positions too
             drag = -1;
             return;
         }
@@ -780,25 +1258,55 @@ static void button_event(input_event_t *e) {
     }
     int part;
     int i = grab >= 0 ? grab : window_at(cx, cy, &part);
-    if(grab >= 0)
+    if(grab >= 0) {
         part = AT_CONTENT;
+    } else {
+        // A press outside the open popups closes them; on the contents of a
+        // surface they belong to (the menu's button) they stay: its client decides
+        for(int k = 0; k < MAX_WINDOWS; k++)
+            if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && !wins[k].dismissed &&
+               !(i >= 0 && part == AT_CONTENT && related(i, k)))
+                dismiss(k);
+    }
     if(i < 0) {
         set_focus(-1);
         return;
     }
-    raise_window(i);
-    set_focus(i);
     window_t *w = &wins[i];
+    if(w->role == GUI_ROLE_WINDOW) {
+        raise_window(i);
+        if(focus < 0 || wins[focus].role != GUI_ROLE_POPUP || root_of(focus) != i)
+            set_focus(i);       // (its open menu keeps the keyboard)
+    } else if(w->role == GUI_ROLE_POPUP) {
+        raise_window(i);
+    }   // a panel: no raise, the keyboard stays where it is
     if(e->code == BTN_LEFT && part == AT_TITLE) {
-        drag = i;
-        drag_dx = cx - w->x;
-        drag_dy = cy - w->y;
+        static uint32_t last_id;
+        static unsigned long last_ms;
+        unsigned long now = ticks();
+        if(last_id == w->id && now - last_ms < DOUBLE_MS && resizable(w)) {
+            set_maximized(i, !w->maximized);
+            last_id = 0;
+        } else if(!w->maximized) {
+            drag = i;
+            drag_dx = cx - w->x;
+            drag_dy = cy - w->y;
+            last_id = w->id;
+            last_ms = now;
+        } else {
+            last_id = w->id;
+            last_ms = now;
+        }
     } else if(e->code == BTN_LEFT && part == AT_GRIP) {
         sizing = i;
         size_w = w->w;
         size_h = w->h;
     } else if(e->code == BTN_LEFT && part == AT_CLOSE) {
         send_simple(w, GUI_CLOSE, 0, 0, 0, 0);
+    } else if(e->code == BTN_LEFT && part == AT_MAX) {
+        set_maximized(i, !w->maximized);
+    } else if(e->code == BTN_LEFT && part == AT_MIN) {
+        set_minimized(i, 1);
     } else if(part == AT_CONTENT) {
         grab = i;
         send_simple(w, GUI_BUTTON, cx - w->x, cy - w->y, e->code, 1);
@@ -872,10 +1380,15 @@ static void mouse_events(input_event_t *ev, int n) {
 /* Start                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static int start_program(char *cmd) {
-    static char copy[MAX_START][128];
+/**
+ * Starts cmd ("windemo 2"). shell: with a connection of its own, made here
+ * (socketpair, the child's end number in GUI_FD), which is privileged: panels,
+ * the window list (include/lib/gui.h). Nobody else can get such a connection
+ */
+static int start_program(char *cmd, int shell) {
+    static char copy[MAX_START + 1][128];
     static int used = 0;
-    if(used >= MAX_START)
+    if(used > MAX_START)
         return -1;
     char *s = copy[used++];
     strncpy(s, cmd, 127);
@@ -893,10 +1406,41 @@ static int start_program(char *cmd) {
     argv[argc] = NULL;
     if(argc == 0)
         return -1;
+    int sv[2] = { -1, -1 }, slot = -1;
+    mx_handle_t h = MX_HANDLE_INVALID;
+    if(shell) {
+        for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+            if(clients[i].fd < 0)
+                slot = i;
+        if(slot < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+            return -1;
+        if(mx_handle_from_fd(sv[0], MX_RIGHT_WAIT, &h) != MX_OK) {
+            close(sv[0]);
+            close(sv[1]);
+            return -1;
+        }
+    }
     int pid = fork();
     if(pid == 0) {
+        if(shell) {
+            char num[16];
+            snprintf(num, sizeof(num), "%d", sv[1]);
+            fcntl(sv[1], F_SETFD, 0);       // this end stays open in the program
+            setenv("GUI_FD", num, 1);
+        }
         execvp(argv[0], argv);
         exit(127);
+    }
+    if(shell) {
+        close(sv[1]);
+        if(pid < 0) {
+            mx_handle_close(h);
+            close(sv[0]);
+            return -1;
+        }
+        clients[slot].fd = sv[0];
+        clients[slot].h = h;
+        clients[slot].trusted = 1;
     }
     return pid;
 }
@@ -910,6 +1454,7 @@ static int start_program(char *cmd) {
 int main(int argc, char **argv) {
     int seconds = 0;
     char *wallpaper_path = NULL;
+    char *shell = "shell";
     char *programs[MAX_START];
     int nprog = 0;
     for(int i = 1; i < argc; i++) {
@@ -917,6 +1462,8 @@ int main(int argc, char **argv) {
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-w") == 0 && i + 1 < argc)
             wallpaper_path = argv[++i];
+        else if(strcmp(argv[i], "-s") == 0 && i + 1 < argc)
+            shell = argv[++i];
         else if(nprog < MAX_START)
             programs[nprog++] = argv[i];
     }
@@ -946,6 +1493,8 @@ int main(int argc, char **argv) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
         return 1;
     }
+    wa_w = fb.width;
+    wa_h = fb.height;
     fast32 = fb.bytes_per_pixel == 4 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 &&
              fb.red_size == 8 && fb.green_size == 8 && fb.blue_size == 8;
     screen = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, seat.fb, 0);
@@ -977,12 +1526,15 @@ int main(int argc, char **argv) {
     for(int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
         clients[i].h = MX_HANDLE_INVALID;
+        clients[i].trusted = clients[i].watch = 0;
     }
     // After listen(): a client that connects meanwhile waits for its answer instead
     // of finding nobody (decoding a big PNG takes a moment)
     load_wallpaper(wallpaper_path, argv[0]);
+    if(strcmp(shell, "none") != 0)
+        start_program(shell, 1);
     for(int i = 0; i < nprog; i++)
-        start_program(programs[i]);
+        start_program(programs[i], 0);
 
     unsigned long end = seconds > 0 ? ticks() + seconds * 1000UL : 0, last = 0;
     int frames = 0;

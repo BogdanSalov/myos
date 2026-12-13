@@ -3327,6 +3327,12 @@ static void test_pty() {
           s1.kernel_heap_used_kb == s0.kernel_heap_used_kb);
 }
 
+static void compositor_quit(mx_handle_t kb) {
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
+           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
+           EV(EV_SYN, SYN_REPORT, 0));
+}
+
 /*
  * The compositor: a client connects, makes a window, draws, gets keys and
  * clicks (injected into the kernel's input devices), then Ctrl+Alt+Backspace ends it
@@ -3828,7 +3834,7 @@ static void test_compositor() {
     check("compositor: nobody listens yet", gui_connect() == -1);
     int pid = fork();
     if(pid == 0) {
-        char *a[] = {"/apps/compositor", "-t", "20", NULL};
+        char *a[] = {"/apps/compositor", "-t", "20", "-s", "none", NULL};
         execv(a[0], a);
         exit(127);
     }
@@ -3911,19 +3917,183 @@ static void test_compositor() {
     close(fbr);
     check("compositor: back to a window", gui_set_fullscreen(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100);
+    gui_resize(w, 200, 100);
+    // Maximized: the work area (the whole screen without panels) minus the frame
+    check("compositor: maximize", gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+          ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000) &&
+          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 28 && gui_resize(w, ev.w, ev.h) == 0);
+    check("compositor: restore", gui_set_maximized(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+          ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100 &&
+          gui_resize(w, 200, 100) == 0);
+    // Only the compositor's shell gets panels and the window list
+    gui_window_t *panel = gui_create_panel("bar", 100, 20, GUI_EDGE_BOTTOM, 20);
+    check("compositor: a panel needs the shell's connection", panel == NULL && errno == EPERM);
+    check("compositor: so does the window list", gui_watch_windows(1) == 0 && gui_wait(&ev, GUI_ERROR, 1000) &&
+          ev.code == EPERM && ev.value == GUI_WATCH);
+    // A popup: placed in its parent, has the keyboard, stays for a click on
+    // the parent's contents, goes on a click elsewhere
+    gui_window_t *pop = gui_create_popup(w, 10, 20, 60, 40);
+    check("compositor: a popup", pop != NULL && pop->x == w->x + 10 && pop->y == w->y + 20);
+    INJECT(kb, EV(EV_KEY, KC_B, 1), EV(EV_KEY, KC_B, 0), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor: the popup gets the keys", pop && gui_wait(&ev, GUI_KEY, 1000) && ev.win == pop->id);
+    // the pointer is still in w
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    int kept = gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == w->id;
+    while(gui_event(&ev, 100) == 1)
+        kept = kept && ev.type != GUI_POPUP_DONE;
+    check("compositor: a click in its parent keeps it", kept);
+    // To the desktop in the bottom right corner
+    INJECT(ms, EV(EV_REL, REL_X, 5000), EV(EV_REL, REL_Y, 5000), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor: a click elsewhere dismisses it", pop && gui_wait(&ev, GUI_POPUP_DONE, 1000) &&
+          ev.win == pop->id);
+    gui_destroy(pop);
+    // Minimized by the program itself, back with GUI_MANAGE_ACTIVATE
+    check("compositor: minimize", gui_minimize(w) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+          ev.value == GUI_STATE_MINIMIZED);
+    check("compositor: activate", gui_manage(w->id, GUI_MANAGE_ACTIVATE) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+          ev.value == 0 && gui_wait(&ev, GUI_FOCUS, 1000) && ev.value == 1);
+    check("compositor: no GUI_MANAGE on a window that isn't there", gui_manage(9999, GUI_MANAGE_CLOSE) == 0 &&
+          gui_wait(&ev, GUI_ERROR, 1000) && ev.code == ENOENT);
     gui_destroy(w);
     gui_disconnect();
 
     // Ctrl+Alt+Backspace ends it
-    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
-           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
-           EV(EV_SYN, SYN_REPORT, 0));
+    compositor_quit(kb);
     unsigned long t0 = ticks();
     int code = fork_wait(pid);
     check("compositor: Ctrl+Alt+Backspace ends it", code == 0 && ticks() - t0 < 5000);
     check("compositor: the socket is free again", gui_connect() == -1);
     mx_handle_close(kb);
     mx_handle_close(ms);
+}
+
+#define GUISHELL_READY  "/tmp/guishell.ready"
+#define GUISHELL_RESULT "/tmp/guishell.result"
+
+/*
+ * "systest guishell": started by the compositor as its shell (-s), with the
+ * privileged connection: a panel, a popup above it, the window list. Waits for
+ * the window "tracked" of test_compositor_shell to be maximized, minimizes and
+ * activates it, sees it go. Writes how many checks failed to GUISHELL_RESULT
+ */
+static int gui_shell_child() {
+    int failed0 = failed;
+    gui_event_t ev;
+    check("compositor shell: the privileged connection", gui_connect() == 0 && getenv("GUI_FD") == NULL);
+    gui_window_t *p = gui_create_panel("bar", 100, 30, GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT, 30);
+    int sw = 0, sh = 0;
+    gui_screen_size(&sw, &sh);
+    check("compositor shell: a panel as wide as the screen", p != NULL && gui_wait(&ev, GUI_RESIZE, 1000) &&
+          ev.w == sw && ev.h == 30 && gui_resize(p, ev.w, ev.h) == 0);
+    check("compositor shell: at the bottom", p != NULL && p->x == 0 && p->y == sh - 30);
+    gui_window_t *pop = p ? gui_create_popup(p, 0, -100, 50, 100) : NULL;
+    check("compositor shell: a popup above the panel", pop != NULL && pop->x == 0 && pop->y == sh - 130);
+    gui_destroy(pop);
+    check("compositor shell: the window list", gui_watch_windows(1) == 0);
+    FILE *f = fopen(GUISHELL_READY, "w");
+    if(f)
+        fclose(f);
+    uint32_t id = 0;
+    int stage = 0;
+    unsigned long end = ticks() + 10000;
+    while(stage < 4 && ticks() < end) {
+        if(gui_event(&ev, 100) != 1)
+            continue;
+        if(stage == 3 && ev.type == GUI_WINDOW_GONE && ev.code == id)
+            stage = 4;
+        if(ev.type != GUI_WINDOW || strcmp(ev.text, "tracked") != 0)
+            continue;
+        if(stage == 0 && (ev.value & GUI_STATE_MAXIMIZED)) {
+            id = ev.code;
+            gui_manage(id, GUI_MANAGE_MINIMIZE);
+            stage = 1;
+        } else if(stage == 1 && ev.code == id && (ev.value & GUI_STATE_MINIMIZED)) {
+            gui_manage(id, GUI_MANAGE_ACTIVATE);
+            stage = 2;
+        } else if(stage == 2 && ev.code == id && !(ev.value & GUI_STATE_MINIMIZED) && (ev.value & GUI_WIN_FOCUSED)) {
+            stage = 3;
+        }
+    }
+    check("compositor shell: minimize and activate another program's window, see it go", stage == 4);
+    f = fopen(GUISHELL_RESULT, "w");
+    if(f) {
+        fprintf(f, "%d\n", failed - failed0);
+        fclose(f);
+    }
+    while(gui_event(&ev, 1000) >= 0)      // until the compositor ends
+        ;
+    return 0;
+}
+
+static int wait_file(const char *path, int ms) {
+    for(int i = 0; i < ms / 20; i++) {
+        if(path_type(path) == STAT_FILE)
+            return 1;
+        msleep(20);
+    }
+    return 0;
+}
+
+/*
+ * The compositor with a shell (compositor -s): the shell's panel keeps its
+ * zone free of maximized windows, and it manages a window of another client
+ */
+static void test_compositor_shell() {
+    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/compositor") != STAT_FILE)
+        return;
+    unlink(GUISHELL_READY);
+    unlink(GUISHELL_RESULT);
+    int pid = fork();
+    if(pid == 0) {
+        char *a[] = {"/apps/compositor", "-t", "20", "-s", "/apps/systest guishell", NULL};
+        execv(a[0], a);
+        exit(127);
+    }
+    int up = 0;
+    for(int i = 0; i < 100 && !up; i++) {
+        up = gui_connect() == 0;
+        if(!up)
+            msleep(20);
+    }
+    check("compositor shell: started with the compositor", up && wait_file(GUISHELL_READY, 5000));
+    mx_handle_t kb = MX_HANDLE_INVALID;
+    mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
+    fb_info_t fi;
+    int fbr = open("/dev/fb", O_RDONLY);
+    ioctl(fbr, FBIOGET_INFO, &fi);
+    close(fbr);
+    gui_event_t ev;
+    gui_window_t *w = gui_create("tracked", 100, 80, 0);
+    int st = w && gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+             ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000);
+    check("compositor shell: a maximized window keeps out of the panel's zone",
+          st && ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28);
+    if(st)
+        gui_resize(w, ev.w, ev.h);
+    check("compositor shell: the shell minimizes it", gui_wait(&ev, GUI_STATE, 3000) &&
+          ev.value == (GUI_STATE_MAXIMIZED | GUI_STATE_MINIMIZED));
+    check("compositor shell: and activates it", gui_wait(&ev, GUI_STATE, 3000) && ev.value == GUI_STATE_MAXIMIZED &&
+          gui_wait(&ev, GUI_FOCUS, 1000) && ev.value == 1);
+    gui_destroy(w);
+    int result = -1;
+    if(wait_file(GUISHELL_RESULT, 3000)) {
+        FILE *f = fopen(GUISHELL_RESULT, "r");
+        if(f) {
+            char line[16] = "";
+            fgets(line, sizeof(line), f);
+            fclose(f);
+            if(line[0] >= '0' && line[0] <= '9')
+                result = atoi(line);
+        }
+    }
+    check("compositor shell: the shell's own checks passed", result == 0);
+    gui_disconnect();
+    compositor_quit(kb);
+    check("compositor shell: ends", fork_wait(pid) == 0);
+    mx_handle_close(kb);
 }
 
 /*
@@ -4594,6 +4764,8 @@ int main(int argc, char **argv, char **envp) {
             sleep(1);
         }
     }
+    if(argc > 1 && strcmp(argv[1], "guishell") == 0)
+        return gui_shell_child();
     if(argc > 2 && strcmp(argv[1], "code") == 0)
         return atoi(argv[2]);
     if(argc > 2 && strcmp(argv[1], "fpu") == 0)
@@ -4757,6 +4929,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_png();
     test_compositor();
+    test_compositor_shell();
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
     test_handle_fd();
