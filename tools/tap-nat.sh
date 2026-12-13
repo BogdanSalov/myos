@@ -1,9 +1,12 @@
 #!/bin/sh
 #
-# tools/tap-nat.sh [tap]: the guest on a tap interface (make qemu-full) reaches
-# the internet through this Linux host, and can get its address by DHCP.
-# Run as root (make tap-nat does sudo). Undo: reboot, or the same commands with -D
+# tools/tap-nat.sh [tap [address/len [user]]]: the tap interface of make qemu-full,
+# and the guest on it reaches the internet through this Linux host and can get its
+# address by DHCP. Run as root (make tap-nat does sudo). Undo: reboot, or
+# ip link del <tap> and the iptables commands below with -D
 #
+#   - the tap, if it doesn't exist: owned by user (default: the one who ran sudo),
+#     with the host's address (default 192.168.56.1/24, the guest's gateway), up
 #   - IP forwarding on, NAT (masquerade) of the tap's subnet out of the
 #     interface of the default route (firewalld if it runs, else iptables)
 #   - if dnsmasq is installed: a DHCP server on the tap (addresses .100-.200 of
@@ -12,8 +15,16 @@
 #
 set -e
 TAP=${1:-tap0}
+TAP_ADDR=${2:-192.168.56.1/24}
+TAP_USER=${3:-${SUDO_USER:-root}}
+if ! ip link show dev "$TAP" >/dev/null 2>&1; then
+    ip tuntap add dev "$TAP" mode tap user "$TAP_USER"
+    ip addr add "$TAP_ADDR" dev "$TAP"
+    echo "tap-nat: made $TAP ($TAP_ADDR, user $TAP_USER)"
+fi
+ip link set "$TAP" up
 ADDR=$(ip -4 -o addr show dev "$TAP" | awk '{print $4; exit}')         # 192.168.56.1/24
-[ -n "$ADDR" ] || { echo "tap-nat: $TAP has no IPv4 address (see the tap comment in the Makefile)"; exit 1; }
+[ -n "$ADDR" ] || { echo "tap-nat: $TAP has no IPv4 address (ip addr add $TAP_ADDR dev $TAP)"; exit 1; }
 HOST=${ADDR%/*}
 NET=$(ip -4 -o route show dev "$TAP" proto kernel | awk '{print $1; exit}')   # 192.168.56.0/24
 UP=$(ip route get 1.1.1.1 | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# MyOS on a USB flash drive, the same layout as disk.img (make-disk.sh): GPT, one
+# MyOS on a USB flash drive, the same layout as the disk images of make-disk.sh: GPT, one
 # EFI System Partition (FAT32, label MYOS), GRUB for UEFI as /EFI/BOOT/BOOTX64.EFI
 # (the removable media path: no boot entry needed; Secure Boot must be off), the kernel
 # and grub.cfg in /boot, the programs in /apps and /apps/core, /config.
@@ -210,7 +210,7 @@ debug_menu() {
 
 # GRUB for UEFI in $TMP/BOOTX64.EFI. It finds its partition by the filesystem UUID $1
 # (by the label when there is none): the drive can be hd0, hd1... and another MYOS disk
-# in the same PC (disk.img written to a disk) is not taken by mistake
+# in the same PC (a disk image written to a disk) is not taken by mistake
 build_grub() {
     find_grub
     TMP=$(mktemp -d)

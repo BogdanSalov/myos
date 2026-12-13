@@ -4,34 +4,30 @@
 # One non-recursive Makefile: only what changed is rebuilt (dependencies on headers
 # are tracked with -MMD), and parallel builds work: make -j$(nproc)
 #
-#   make                 kernel, programs and myos.iso (BIOS + UEFI)
-#   make disk            disk.img: GPT + EFI System Partition, UEFI only (see make-disk.sh)
-#   make test            systest in QEMU + OVMF without a window (make test-smp: with 4 CPUs;
-#                        all the disk images boot only with UEFI)
-#   make test-net        the network stack through an emulated e1000 (tests/net-test.py)
-#   make test-usb        USB on QEMU's xHCI: flash drives (read, write, plug in and out, root on USB), mice
-#   make test-tap        against Linux on a tap interface (tests/tap-test.py, needs the tap)
+#   make                 kernel and programs
 #   make qemu-full       run MyOS: UEFI, q35, NVMe, KVM (-cpu host), 4 cores x 2 threads,
 #                        network on the Linux tap interface (TAP, NET_IP, NET_GW, NET_DEV;
 #                        NET_IP=dhcp: the address from dhcpc)
-#   make qemu-debug      disk.img without KVM: interrupts and CPU resets logged to
-#                        build/qemu-debug.log, no reboot on a triple fault, gdb on :1234
-#   make tap-nat         internet (NAT) and DHCP/DNS (dnsmasq) for the guest on the tap
-#   make run             the VirtualBox VM VBOX_VM (default MyOS)
-#   make usb-init        once: ERASE a USB flash drive and make it like disk.img (the only
+#   make qemu-debug      the same disk without KVM and tap: interrupts and CPU resets logged
+#                        to build/qemu-debug.log, no reboot on a triple fault, gdb on :1234
+#   make tap-nat         the tap for qemu-full (made if missing), internet (NAT) and
+#                        DHCP/DNS (dnsmasq) for the guest on it
+#   make usb-init        once: ERASE a USB flash drive and make it bootable (UEFI; the only
 #                        USB drive plugged in, or DEV=/dev/sdX; asks for "yes")
 #   make usb             after changes: the kernel and programs onto that drive (found by itself);
 #                        the programs run from memory (build/apps.tar, GRUB module2)
+#   make test            systest in QEMU + OVMF without a window (make test-smp: with 4 CPUs)
+#   make test-net        the network stack through an emulated e1000 (tests/net-test.py)
+#   make test-usb        USB on QEMU's xHCI: flash drives (read, write, plug in and out, root on USB), mice
 #   make clean
+#
+# All the disk images (make-disk.sh: GPT + EFI System Partition) boot only with UEFI.
 #
 
 # Project root = the folder of this Makefile (doesn't depend on the shell's $(PWD))
 ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 BUILD := build
 .DEFAULT_GOAL := all
-
-# grub-mkrescue (Debian/Ubuntu) or grub2-mkrescue (Fedora)
-MKRESCUE ?= $(shell command -v grub-mkrescue || command -v grub2-mkrescue || echo grub-mkrescue)
 
 AS := nasm
 CC := gcc
@@ -65,7 +61,6 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-#USER_LIB_C := lib/crt/crt0.c lib/stdio.c lib/string.c lib/system_calls.c lib/stdlib.c lib/unistd.c lib/errno.c lib/proctext.c lib/math.c lib/signal.c lib/time.c lib/mman.c lib/ipc.c lib/term.c lib/gui.c lib/vtscreen.c lib/keymap.c lib/seat.c lib/fs.c lib/pthread.c lib/inet.c lib/handle.c
 USER_LIB_C := $(wildcard lib/*.c) lib/crt/crt0.c
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
@@ -122,13 +117,12 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps iso disk test test-uefi test-smp test-net test-usb test-tap tap-nat usb usb-init run qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps test test-smp test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
-all: kernel.bin apps myos.iso
+all: kernel.bin apps
 
 kernel: kernel.bin
 apps: $(APPS)
-iso: myos.iso
 
 # Two links: the second one adds the symbol table of the first (names in panic backtraces).
 # The table is read-only data after the code: the functions keep their addresses
@@ -278,24 +272,12 @@ $(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdy
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -fPIE -pie -O2 -Wall -Werror -s $< -L$(SYS)/lib -ldyntest $(DYN_RPATH) -o $@
 
-myos.iso: kernel.bin grub.cfg
-	@mkdir -p $(BUILD)/iso/boot/grub
-	cp kernel.bin $(BUILD)/iso/boot/kernel.bin
-	cp grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
-	$(MKRESCUE) -o $@ $(BUILD)/iso
-
-disk.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) grub.cfg make-disk.sh
-	bash make-disk.sh $@
-
-disk: disk.img
-
 # Automatic test: a disk whose GRUB passes "autotest", QEMU without a window;
-# init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log).
-# (the disks boot only with UEFI: test-uefi is the same as test)
+# init (mode "autotest" of config/init.cfg) runs systest and turns the machine off (tests/run-test.sh checks the log)
 build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
-test test-uefi: build/test.img
+test: build/test.img
 	sh tests/run-test.sh build/test.img uefi
 
 # The same with 4 CPUs (all of them must start)
@@ -337,7 +319,7 @@ build/apps.tar: $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES)
 	$(if $(ASSETS_DIR),cp -r $(ASSETS_DIR) $(BUILD)/initrd/assets)
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/initrd .
 
-# USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar.
+# USB flash drive (tools/usb.sh): the same files as the disk images plus /boot/apps.tar.
 # The drive is remembered in .usb-drive, so make usb needs no device name.
 # The kernel reads the drive (xHCI + USB mass storage): GRUB passes root=UUID=...;
 # the archive stays on the drive for the menu entry "programs from memory".
@@ -350,11 +332,7 @@ usb-init: $(USB_FILES)
 usb: $(USB_FILES)
 	bash tools/usb.sh update
 
-# --- Run ----------------------------------------------------------------------
-
-VBOX_VM ?= MyOS
-run:
-	VBoxManage startvm $(VBOX_VM)
+# --- Run (QEMU) ---------------------------------------------------------------
 
 # UEFI firmware for QEMU (Fedora: edk2-ovmf, Debian/Ubuntu: ovmf)
 OVMF_CODE ?= $(firstword $(wildcard /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/qemu/ovmf-x86_64-code.bin))
@@ -365,9 +343,8 @@ ovmf_vars.fd:
 	cp $(OVMF_VARS) ovmf_vars.fd
 
 # The guest as a host on a Linux tap interface, kernel <-> host both ways
-# (ping, nc -u; qemu-full and test-tap). The tap must be up with the host's address, made once as root:
-#   ip tuntap add dev tap0 mode tap user $USER
-#   ip addr add 192.168.56.1/24 dev tap0 && ip link set tap0 up
+# (ping, nc -u; qemu-full). make tap-nat makes the tap if it is missing, with the
+# host's address NET_GW and the prefix length of NET_IP (/24 for NET_IP=dhcp).
 # The guest gets NET_IP and the default route NET_GW from the kernel command
 # line (ip= gw=). e1000e has MSI (interrupts); NET_DEV=e1000 is polled
 TAP ?= tap0
@@ -376,28 +353,21 @@ NET_GW ?= 192.168.56.1
 NET_DEV ?= e1000e
 NET_MAC ?= 52:54:00:12:34:56
 
-# GRUB configurations with ip= gw= (rewritten only when the values change)
-build/tap.cfg build/tap-serial.cfg: FORCE
+# GRUB configuration with ip= gw= (rewritten only when the values change)
+build/tap.cfg: FORCE
 	@mkdir -p $(BUILD)
-	@sed 's|multiboot2 /boot/kernel.bin\(.*\)$$|multiboot2 /boot/kernel.bin\1 ip=$(NET_IP) gw=$(NET_GW)|' \
-		$(if $(findstring serial,$@),tests/grub-nettest.cfg,grub.cfg) > $@.tmp
+	@sed 's|multiboot2 /boot/kernel.bin\(.*\)$$|multiboot2 /boot/kernel.bin\1 ip=$(NET_IP) gw=$(NET_GW)|' grub.cfg > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-build/tap.img: kernel.bin $(APPS) $(CONFIG_FILES) $(ASSETS_FILES) build/tap.cfg make-disk.sh
+build/tap.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) build/tap.cfg make-disk.sh
 	GRUB_CFG=build/tap.cfg bash make-disk.sh $@ >/dev/null
 
-build/tap-serial.img: kernel.bin $(APPS) $(CONFIG_FILES) $(ASSETS_FILES) build/tap-serial.cfg make-disk.sh
-	GRUB_CFG=build/tap-serial.cfg bash make-disk.sh $@ >/dev/null
-
-# Internet for the guest through the host (NAT) and a DHCP + DNS server on
-# the tap if dnsmasq is installed (then: make qemu-full NET_IP=dhcp)
+# The tap (made if missing, owned by the user who runs make), internet for the
+# guest through the host (NAT) and a DHCP + DNS server on the tap if dnsmasq is
+# installed (then: make qemu-full NET_IP=dhcp)
+TAP_PREFIX = $(if $(findstring /,$(NET_IP)),$(lastword $(subst /, ,$(NET_IP))),24)
 tap-nat:
-	sudo sh tools/tap-nat.sh $(TAP)
-
-# Against the host's own stack on the tap (needs the tap as above):
-# Linux ping <-> MyOS, MyOS ping -> Linux, UDP both ways
-test-tap: build/tap-serial.img
-	python3 tests/tap-test.py build/tap-serial.img --tap $(TAP) --device $(NET_DEV) --fw uefi
+	sudo sh tools/tap-nat.sh $(TAP) $(NET_GW)/$(TAP_PREFIX) $(shell id -un)
 
 # Everything at once: UEFI, q35, NVMe disk, KVM, SMP with hyper-threading, network
 # on the tap (address from NET_IP, NET_IP=dhcp for dhcpc).
@@ -411,21 +381,24 @@ qemu-full: build/tap.img ovmf_vars.fd
 		-drive file=build/tap.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001 \
 		-netdev tap,id=n0,ifname=$(TAP),script=no,downscript=no -device $(NET_DEV),netdev=n0,mac=$(NET_MAC)
 
-# Debugging the kernel: disk.img on the same machine as qemu-full but without KVM
-# (QEMU logs interrupts only when it emulates the CPU) and without the tap (QEMU's
-# own network). Every interrupt/exception and CPU reset goes to build/qemu-debug.log,
-# a triple fault stops QEMU instead of rebooting, gdb attaches with
+# Debugging the kernel: the same machine as qemu-full but without KVM (QEMU logs
+# interrupts only when it emulates the CPU) and without the tap (QEMU's own
+# network): build/debug.img = grub.cfg as it is. Every interrupt/exception and CPU
+# reset goes to build/qemu-debug.log, a triple fault stops QEMU instead of
+# rebooting, gdb attaches with
 #   gdb kernel.bin -ex 'target remote :1234'
-qemu-debug: disk.img ovmf_vars.fd
-	@mkdir -p $(BUILD)
+build/debug.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) grub.cfg make-disk.sh
+	bash make-disk.sh $@ >/dev/null
+
+qemu-debug: build/debug.img ovmf_vars.fd
 	qemu-system-x86_64 -serial stdio $(QEMU_UEFI) -machine q35 -m $(MEM) -vga std \
-		-drive file=disk.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001 \
+		-drive file=build/debug.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001 \
 		-no-reboot -d int,cpu_reset -D $(BUILD)/qemu-debug.log -s
 
 FORCE:
 
 clean:
-	rm -rf $(BUILD) kernel.bin myos.iso
+	rm -rf $(BUILD) kernel.bin
 
 # Header dependencies generated by -MMD
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
