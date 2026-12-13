@@ -72,6 +72,7 @@ SAME(MX_OBJ_TYPE_VMO, H_TYPE_VMO);
 SAME(MX_OBJ_TYPE_FD, H_TYPE_FD);
 SAME(MX_OBJ_TYPE_PROCESS, H_TYPE_PROCESS);
 SAME(MX_OBJ_TYPE_THREAD, H_TYPE_THREAD);
+SAME(MX_OBJ_TYPE_COUNT, H_TYPE_THREAD + 1);
 
 SAME(MX_TIME_INFINITE, H_TIMEOUT_INFINITE);
 SAME(MX_WAIT_MANY_MAX, H_WAIT_MANY_MAX);
@@ -113,6 +114,10 @@ SAME_FIELD(mx_sys_channel_read_args_t, nbytes, h_channel_read_args_t, nbytes);
 SAME_FIELD(mx_sys_channel_read_args_t, actual_bytes, h_channel_read_args_t, actual_bytes);
 SAME_FIELD(mx_sys_channel_read_args_t, actual_handles, h_channel_read_args_t, actual_handles);
 
+SAME(MX_SYS_READ, SYS_READ);
+SAME(MX_SYS_OPEN, SYS_OPEN);
+SAME(MX_SYS_CLOSE, SYS_CLOSE);
+SAME(MX_SYS_GETDENTS64, SYS_GETDENTS64);
 SAME(MX_SYS_NANOSLEEP, SYS_NANOSLEEP);
 SAME(MX_SYS_GETCWD, SYS_GETCWD);
 SAME(MX_SYS_CHDIR, SYS_CHDIR);

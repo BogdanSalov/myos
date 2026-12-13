@@ -10,9 +10,13 @@
 
 #include <libsys.h>
 
+#define MX_SYS_READ             0
+#define MX_SYS_OPEN             2
+#define MX_SYS_CLOSE            3
 #define MX_SYS_NANOSLEEP        35
 #define MX_SYS_GETCWD           79
 #define MX_SYS_CHDIR            80
+#define MX_SYS_GETDENTS64       217
 #define MX_SYS_CLOCK_GETTIME    228
 
 #define MX_SYS_H_CLOSE          1001

@@ -4,9 +4,27 @@
  */
 
 #include <proc/kobject.h>
+#include <mm/kheap.h>
+#include <lib/string.h>
 #include <panic.h>
 
 static volatile uint64_t next_koid = 1024;
+
+// Every live object, for /proc/kobjects (a leaf lock). An object is listed
+// from kobj_init until its last reference goes, before destroy
+static spinlock_t all_lock = SPINLOCK_INIT("kobject list");
+static kobject_t *all_first;
+static int all_count;
+static uint64_t created[KOBJ_TYPES];
+static int live[KOBJ_TYPES];
+
+static const char *type_names[KOBJ_TYPES] = {
+    "none", "event", "timer", "channel", "vmo", "fd", "process", "thread",
+};
+
+const char *kobj_type_name(uint32_t type) {
+    return type < KOBJ_TYPES ? type_names[type] : "?";
+}
 
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals) {
     o->ops = ops;
@@ -17,6 +35,32 @@ void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t s
     spinlock_init(&o->lock, "kobject");
     o->signals = signals;
     o->observers = NULL;
+    uint32_t ti = type < KOBJ_TYPES ? type : 0;
+    uint64_t f = spin_lock_irqsave(&all_lock);
+    o->all_prev = NULL;
+    o->all_next = all_first;
+    if(all_first)
+        all_first->all_prev = o;
+    all_first = o;
+    all_count++;
+    created[ti]++;
+    live[ti]++;
+    spin_unlock_irqrestore(&all_lock, f);
+}
+
+// Off the list of live objects (its last reference is gone)
+static void unlist(kobject_t *o) {
+    uint64_t f = spin_lock_irqsave(&all_lock);
+    if(o->all_prev)
+        o->all_prev->all_next = o->all_next;
+    else
+        all_first = o->all_next;
+    if(o->all_next)
+        o->all_next->all_prev = o->all_prev;
+    o->all_next = o->all_prev = NULL;
+    all_count--;
+    live[o->type < KOBJ_TYPES ? o->type : 0]--;
+    spin_unlock_irqrestore(&all_lock, f);
 }
 
 kobject_t *kobj_get(kobject_t *o) {
@@ -33,6 +77,7 @@ void kobj_put(kobject_t *o) {
     if(left == 0) {
         // A waiter holds a reference while it observes, so nobody is listed
         ASSERT(o->observers == NULL);
+        unlist(o);
         if(o->ops && o->ops->destroy)
             o->ops->destroy(o);
     }
@@ -150,4 +195,58 @@ void kobj_poll_notify(void) {
     for(kobj_waiter_t *w = poll_waiters; w; w = w->poll_next)
         waitq_wake(&w->wq);
     spin_unlock_irqrestore(&poll_waiters_lock, f);
+}
+
+void kobj_describe(kobject_t *o, kobj_desc_t *d) {
+    memset(d, 0, sizeof(*d));
+    if(o->ops && o->ops->describe)
+        o->ops->describe(o, d);
+    d->info[sizeof(d->info) - 1] = 0;
+}
+
+typedef struct {
+    uint64_t koid;
+    uint32_t type;
+    uint32_t signals;
+    int refs, handles;
+} obj_line_t;
+
+void kobj_text(textbuf_t *t) {
+    uint64_t c[KOBJ_TYPES];
+    int l[KOBJ_TYPES];
+    // Copied under the lock (no allocation there), printed without it
+    uint64_t f = spin_lock_irqsave(&all_lock);
+    int want = all_count + 16;
+    spin_unlock_irqrestore(&all_lock, f);
+    obj_line_t *lines = kmalloc(want * sizeof(obj_line_t));
+    int n = 0, total;
+    f = spin_lock_irqsave(&all_lock);
+    memcpy(c, created, sizeof(c));
+    memcpy(l, live, sizeof(l));
+    total = all_count;
+    for(kobject_t *o = all_first; o && lines && n < want; o = o->all_next) {
+        lines[n].koid = o->koid;
+        lines[n].type = o->type;
+        lines[n].signals = __atomic_load_n(&o->signals, __ATOMIC_RELAXED);
+        lines[n].refs = __atomic_load_n(&o->refs, __ATOMIC_RELAXED);
+        lines[n].handles = __atomic_load_n(&o->handles, __ATOMIC_RELAXED);
+        n++;
+    }
+    spin_unlock_irqrestore(&all_lock, f);
+
+    tb_printf(t, "Type     Live    Created\n");
+    for(int i = 1; i < KOBJ_TYPES; i++)
+        tb_printf(t, "%-8s %-7d %lu\n", type_names[i], l[i], (unsigned long) c[i]);
+    tb_printf(t, "total    %d\n\n", total);
+    tb_printf(t, "Koid     Type     Refs  Handles Signals\n");
+    // Oldest first (the list has the newest at the head); whole lines only
+    int i;
+    for(i = n - 1; i >= 0 && t->len + 96 < t->cap; i--) {
+        obj_line_t *x = &lines[i];
+        tb_printf(t, "%-8lu %-8s %-5d %-7d 0x%08x\n", (unsigned long) x->koid, kobj_type_name(x->type),
+                  x->refs, x->handles, x->signals);
+    }
+    if(i >= 0 || n < total)
+        tb_printf(t, "... %d more\n", i + 1 + (total - n));
+    kfree(lines);
 }

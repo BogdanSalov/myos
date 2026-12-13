@@ -247,6 +247,69 @@ void handle_table_release(process_t *p, int dead) {
     handle_table_free(handle_table_detach(p, dead));
 }
 
+/* ---- /proc/<pid>/handles ---- */
+
+typedef struct {
+    kobject_t *obj;             // a reference of ours
+    uint32_t rights;
+    int value;
+} handle_copy_t;
+
+static void rights_str(uint32_t r, char *out) {
+    static const char letters[] = "rwmdtWsk";   // READ WRITE MAP DUPLICATE TRANSFER WAIT SIGNAL DESTROY
+    for(int i = 0; i < 8; i++)
+        out[i] = (r & (1u << i)) ? letters[i] : '-';
+    out[8] = 0;
+}
+
+int handle_text(int pid, textbuf_t *t) {
+    process_t *p = proc_get(pid);
+    if(p == NULL)
+        return -ENOENT;
+    // Copied with a reference each under the table lock, printed without it
+    // (get_signals and describe may take other locks)
+    handle_copy_t *list = kmalloc(HANDLE_MAX * sizeof(handle_copy_t));
+    if(list == NULL) {
+        proc_put(p);
+        return -ENOMEM;
+    }
+    int n = 0;
+    uint64_t f = spin_lock_irqsave(&p->h_lock);
+    handle_table_t *tab = p->handles;
+    for(int i = 0; tab && i < HANDLE_MAX; i++) {
+        handle_entry_t *e = &tab->e[i];
+        if(e->obj == NULL)
+            continue;
+        list[n].obj = kobj_get(e->obj);
+        list[n].rights = e->rights;
+        list[n].value = value_of(i, e->gen);
+        n++;
+    }
+    spin_unlock_irqrestore(&p->h_lock, f);
+    proc_put(p);
+
+    tb_printf(t, "Handle   Type     Koid     Rights   Signals    Handles Peer     Info\n");
+    for(int i = 0; i < n; i++) {
+        kobject_t *o = list[i].obj;
+        kobj_desc_t d;
+        kobj_describe(o, &d);
+        char r[9], peer[24];
+        rights_str(list[i].rights, r);
+        if(d.peer)
+            snprintf(peer, sizeof(peer), "%lu", (unsigned long) d.peer);
+        else
+            strcpy(peer, "-");
+        tb_printf(t, "%-8d %-8s %-8lu %s 0x%08x %-7d %-8s %s\n", list[i].value, kobj_type_name(o->type),
+                  (unsigned long) o->koid, r, kobj_signals(o), __atomic_load_n(&o->handles, __ATOMIC_ACQUIRE),
+                  peer, d.info);
+    }
+    // The last reference may go here (the owner closed it meanwhile): no locks held
+    for(int i = 0; i < n; i++)
+        kobj_put(list[i].obj);
+    kfree(list);
+    return 0;
+}
+
 /* ---- System calls ---- */
 
 static int user_ok(uint64_t addr, size_t len, int write) {

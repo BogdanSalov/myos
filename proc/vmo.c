@@ -173,9 +173,21 @@ static void vmo_destroy(kobject_t *o) {
     kfree(v);
 }
 
+// Size and the pages in use (set once each, read without a lock)
+static void vmo_describe(kobject_t *o, kobj_desc_t *d) {
+    vmo_data_t *v = ((vmo_t *) o)->d;
+    uint64_t used = 0;
+    for(uint64_t i = 0; i < v->npages; i++)
+        if(__atomic_load_n(&v->pages[i], __ATOMIC_RELAXED))
+            used++;
+    snprintf(d->info, sizeof(d->info), "size=%lu pages=%lu/%lu", (unsigned long) v->size, (unsigned long) used,
+             (unsigned long) v->npages);
+}
+
 static const kobject_ops_t vmo_ops = {
     .name = "vmo",
     .destroy = vmo_destroy,
+    .describe = vmo_describe,
 };
 
 /**

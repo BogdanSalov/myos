@@ -130,10 +130,28 @@ static void ktimer_zero_handles(kobject_t *o) {
         kobj_put(o);
 }
 
+// "armed next=12ms period=100ms fired=0" or "idle fired=0"
+static void ktimer_describe(kobject_t *o, kobj_desc_t *d) {
+    ktimer_t *t = (ktimer_t *) o;
+    uint64_t f = spin_lock_irqsave(&timers_lock);
+    int armed = t->armed;
+    uint64_t deadline = t->deadline, period = t->period, fired = t->fired;
+    spin_unlock_irqrestore(&timers_lock, f);
+    if(!armed) {
+        snprintf(d->info, sizeof(d->info), "idle fired=%lu", (unsigned long) fired);
+        return;
+    }
+    uint64_t now = clock_ns();
+    uint64_t left = deadline > now ? deadline - now : 0;
+    snprintf(d->info, sizeof(d->info), "armed next=%lums period=%lums fired=%lu", (unsigned long) (left / 1000000),
+             (unsigned long) (period / 1000000), (unsigned long) fired);
+}
+
 static const kobject_ops_t ktimer_ops = {
     .name = "timer",
     .destroy = ktimer_destroy,
     .on_zero_handles = ktimer_zero_handles,
+    .describe = ktimer_describe,
 };
 
 uint64_t sys_timer_create(uint64_t flags) {

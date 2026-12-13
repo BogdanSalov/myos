@@ -53,6 +53,14 @@ void handle_table_release(struct proc *p, int dead);
 struct handle_table *handle_table_detach(struct proc *p, int dead);
 void handle_table_free(struct handle_table *t);
 
+/*
+ * /proc/<pid>/handles: a header, then one line per handle: value, type,
+ * koid, rights (letters rwmdtWsk, '-' for a missing one), signals now, the
+ * object's handle count, the peer's koid ("-": none), the type's details.
+ * -ENOENT: no such process
+ */
+int handle_text(int pid, textbuf_t *t);
+
 // The system calls (hal/syscall.c tables)
 uint64_t sys_h_close(uint64_t h);
 uint64_t sys_h_duplicate(uint64_t h, uint64_t rights);
