@@ -113,10 +113,16 @@ touch notes/b.txt               порожній файл
 rm notes/a.txt                  (або delete) — файл чи порожній каталог
 editor notes/b.txt              редактор на весь екран (стрілки, Ctrl+S зберегти, Ctrl+Q вийти)
 proc, proc -l                   процеси: стан, час процесора, пам'ять
+handles, handles 12             handle усіх процесів (чи процесу 12): тип, koid, права, сигнали, з ким
+                                спільний об'єкт (peer: — інший кінець каналу), подробиці; -t channel — один тип,
+                                -k 1030 — хто тримає об'єкт; handles -o — усі живі об'єкти ядра (і ті, що
+                                лише в повідомленнях каналів), handles -s — скільки об'єктів кожного типу
 meminfo                         пам'ять: фізична, ядро, програми, карта пам'яті
 cpuinfo, cpuinfo -a             (або cpuid) процесор, кеші, частота, можливості
 date, uptime                    дата й час (годинник CMOS), час роботи і завантаження CPU
 cat /proc/meminfo               інформація про систему як файли: ls /proc, cat /proc/self/status
+cat /proc/self/handles          handle процесу (права літерами rwmdtWsk: read write map duplicate transfer
+                                wait signal kill); cat /proc/kobjects — об'єкти ядра за типами й поодинці
 echo привіт > /tmp/a.txt        перенаправлення: > (замінити), >> (дописати), < (ввід), 2> (помилки), 2>&1
 proc | grep sh                  конвеєр: вивід однієї програми йде на вхід іншої
 ls /apps | wc                   рядки, слова, байти; head -n 3, grep -i -v -c
@@ -327,6 +333,8 @@ musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libs
 `mx` — скорочено «MyOS» (як `zx` у Zircon); `sys_*`/`SYS_*` лишаються за обробниками й номерами викликів у ядрі. Об'єкт — це вид об'єкта ядра (`handle`, `object` — будь-який об'єкт, `event`, `timer`, `channel`, `vmo`, `process`, `thread`, `waitset`), дія — дієслово (`create`, `close`, `read`, `wait_one`, `get_info`). Кожен виклик повертає `mx_status_t`, а те, що він створює чи знаходить, віддає через вказівники в кінці списку аргументів. `MX_ERR_*` — це від'ємні номери `errno` Linux, тож `-st` можна віддати в `strerror`; `mx_status_str(st)` дає назву коду. Тайм-аути відносні: `MX_MSEC(100)`, `MX_SEC(1)`, `MX_TIME_INFINITE`.
 
 Крім прямих обгорток над викликами 1001–1046, є помічники: `mx_waitset_*` (набір до 64 handle з `cookie` для циклу подій над `mx_object_wait_many`), `mx_channel_read_wait` і `mx_channel_call` (запит і відповідь, один запит у польоті), `mx_timer_start_once`, `mx_process_wait` (кінець процесу й код виходу; `MX_WAIT_EXITED`, `MX_WAIT_EXIT_CODE`...), `mx_spawn` (запуск у вказаній теці; змінює теку того, хто викликає, на час виклику, тож не для програм з потоками) і `mx_startup_handle(i)`. Опція `MX_SPAWN_NEW_PGROUP` дає дитині власну групу процесів ще до її старту. `mx_object_signal` — один системний виклик без `errno`, його можна викликати з обробника сигналу.
+
+Огляд об'єктів (`libsys/src/inspect.c`): `mx_process_list_handles(pid, записи, max, &n)` — усі handle процесу (`pid` 0 — свій) як `mx_handle_record_t` (значення, тип, `koid`, права, сигнали, кількість handle на об'єкт в усій системі, `peer_koid` — інший кінець каналу, рядок подробиць `info`: `queued=2`, `size=4096 pages=1/1`, `pid=12 exit=0`...); `mx_object_list` — кожен живий об'єкт ядра (`koid`, тип, посилання, handle, збережені сигнали), навіть без жодного handle в таблицях (у повідомленнях каналів чи лише в ядрі); `mx_object_get_stats` — живі й створені від старту об'єкти кожного типу; `mx_system_list_processes` — pid і назви процесів; `mx_obj_type_name`/`mx_obj_type_from_name`. Бібліотека читає ці дані з текстових файлів ядра `/proc/<pid>/handles` і `/proc/kobjects` (їх можна дивитися й `cat`), тож нових системних викликів немає, а будь-який процес бачить будь-який інший. Команда `handles` — приклад.
 
 Старі обгортки `h_*` з `include/lib/handle.h` (`-1` і `errno`) лишаються для сумісності. Константи `libsys` перевіряються під час збирання проти заголовків ядра (`libsys/abi-check.c`), тож розійтися вони не можуть.
 

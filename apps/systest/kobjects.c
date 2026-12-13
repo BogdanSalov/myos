@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <pthread.h>
 #include <libsys.h>
@@ -868,9 +869,156 @@ static void test_registry() {
     mx_handle_close(svc);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Inspection: /proc/<pid>/handles and /proc/kobjects through libsys          */
+/* ------------------------------------------------------------------------- */
+
+static mx_handle_record_t recs[256];
+
+// The record of handle h in pid's list (NULL: not there)
+static mx_handle_record_t *find_handle(int32_t pid, mx_handle_t h, uint32_t *count) {
+    uint32_t n = 0;
+    if(mx_process_list_handles(pid, recs, 256, &n) != MX_OK)
+        return NULL;
+    if(count)
+        *count = n;
+    for(uint32_t i = 0; i < n && i < 256; i++)
+        if(recs[i].handle == h)
+            return &recs[i];
+    return NULL;
+}
+
+static int object_listed(mx_koid_t koid, mx_object_record_t *out) {
+    static mx_object_record_t list[2048];
+    uint32_t n = 0;
+    if(mx_object_list(list, 2048, &n) != MX_OK)
+        return 0;
+    for(uint32_t i = 0; i < n && i < 2048; i++)
+        if(list[i].koid == koid) {
+            if(out)
+                *out = list[i];
+            return 1;
+        }
+    return 0;
+}
+
+static void test_inspect(char *self) {
+    mx_object_stats_t s0, s1;
+    mx_status_t st0;
+    st0 = mx_object_get_stats(&s0);
+    uint32_t sum = 0;
+    for(uint32_t t = 0; t < MX_OBJ_TYPE_COUNT; t++)
+        sum += s0.live[t];
+    check("inspect: object stats (events made before, total = the sum)",
+          st0 == MX_OK && s0.created[MX_OBJ_TYPE_EVENT] > 0 && s0.total == sum);
+    mx_handle_t ev = new_event(), tm = new_timer(0), vmo = new_vmo(3 * 4096 + 1, 0);
+    mx_handle_t c[2] = { 0, 0 };
+    new_channel(0, c);
+    mx_object_info_t iev, ic0, ic1, ivmo;
+    mx_object_get_info(ev, &iev);
+    mx_object_get_info(c[0], &ic0);
+    mx_object_get_info(c[1], &ic1);
+    mx_object_get_info(vmo, &ivmo);
+    mx_object_signal(ev, 0, MX_SIGNAL_SIGNALED | MX_SIGNAL_USER(2));
+    mx_channel_write(c[1], "x", 1, NULL, 0);
+    mx_vmo_write(vmo, "y", 4096, 1, NULL);
+    mx_timer_set(tm, MX_SEC(10), 0, MX_TIMER_RELATIVE);
+
+    check("inspect: counts grew", mx_object_get_stats(&s1) == MX_OK &&
+          s1.live[MX_OBJ_TYPE_CHANNEL] >= s0.live[MX_OBJ_TYPE_CHANNEL] + 2 &&
+          s1.created[MX_OBJ_TYPE_EVENT] > s0.created[MX_OBJ_TYPE_EVENT] && s1.live[MX_OBJ_TYPE_VMO] >= 1);
+
+    uint32_t n = 0;
+    mx_handle_record_t *r = find_handle(0, ev, &n);
+    check("inspect: an event in the caller's list", r && n >= 5 && r->type == MX_OBJ_TYPE_EVENT &&
+          r->koid == iev.koid && r->rights == MX_RIGHTS_EVENT && r->handle_count == 1 &&
+          r->signals == (MX_SIGNAL_SIGNALED | MX_SIGNAL_USER(2)) && r->peer_koid == 0 && r->info[0] == 0);
+    r = find_handle(getpid(), c[0], NULL);
+    check("inspect: a channel end by pid: peer koid, readable, queued=1",
+          r && r->type == MX_OBJ_TYPE_CHANNEL && r->koid == ic0.koid && r->peer_koid == ic1.koid &&
+          r->rights == MX_RIGHTS_CHANNEL && (r->signals & MX_SIGNAL_READABLE) && strcmp(r->info, "queued=1") == 0);
+    r = find_handle(0, vmo, NULL);
+    check("inspect: a VMO: size and pages in use",
+          r && r->type == MX_OBJ_TYPE_VMO && r->koid == ivmo.koid && strcmp(r->info, "size=12289 pages=1/4") == 0);
+    r = find_handle(0, tm, NULL);
+    check("inspect: an armed timer", r && r->type == MX_OBJ_TYPE_TIMER && strncmp(r->info, "armed next=", 11) == 0);
+
+    mx_object_record_t o;
+    check("inspect: the object list has the channel end",
+          object_listed(ic0.koid, &o) && o.type == MX_OBJ_TYPE_CHANNEL && o.handle_count == 1 && o.ref_count >= 1);
+
+    // The other end goes to a child: its list shows it, with our end as peer
+    mx_handle_t ph = 0;
+    char *argv[] = { self, "htask", "spin", NULL };
+    mx_status_t st = mx_process_spawn(self, argv, NULL, &c[1], 1, 0, &ph);
+    mx_process_info_t pi = { 0 };
+    mx_process_get_info(ph, &pi);
+    int found = 0;
+    uint32_t cn = 0;
+    if(st == MX_OK && mx_process_list_handles(pi.pid, recs, 256, &cn) == MX_OK)
+        for(uint32_t i = 0; i < cn; i++)
+            if(recs[i].koid == ic1.koid && recs[i].peer_koid == ic0.koid)
+                found = 1;
+    check("inspect: a moved channel end is in the child's list", found);
+    check("inspect: and no more in ours", find_handle(0, c[1], NULL) == NULL);
+    r = find_handle(0, ph, NULL);
+    char want[24];
+    snprintf(want, sizeof(want), "pid=%d", pi.pid);
+    check("inspect: a process handle", r && r->type == MX_OBJ_TYPE_PROCESS && strcmp(r->info, want) == 0);
+    mx_process_kill(ph);
+    int32_t status = 0;
+    mx_process_wait(ph, MX_SEC(5), &status);
+    r = find_handle(0, ph, NULL);
+    snprintf(want, sizeof(want), "pid=%d signal=9", pi.pid);
+    check("inspect: an ended process", r && (r->signals & MX_SIGNAL_TERMINATED) && strcmp(r->info, want) == 0);
+    r = find_handle(0, c[0], NULL);
+    check("inspect: peer gone: no peer koid, PEER_CLOSED", r && r->peer_koid == 0 && (r->signals & MX_SIGNAL_PEER_CLOSED));
+    mx_handle_close(ph);
+
+    // A process that isn't there; a closed handle leaves the lists
+    check("inspect: no such process NOT_FOUND", mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND);
+    mx_koid_t koid = iev.koid;
+    mx_handle_close(ev);
+    check("inspect: a closed event leaves both lists", find_handle(0, ev, NULL) == NULL && !object_listed(koid, NULL));
+    mx_handle_close(c[0]);
+    mx_handle_close(tm);
+    mx_handle_close(vmo);
+
+    // Processes
+    static mx_process_entry_t procs[128];
+    uint32_t np = 0;
+    int me = 0;
+    if(mx_system_list_processes(procs, 128, &np) == MX_OK)
+        for(uint32_t i = 0; i < np && i < 128; i++)
+            if(procs[i].pid == getpid() && strcmp(procs[i].name, "systest") == 0)
+                me = 1;
+    check("inspect: the process list has this program", me && np > 2);
+    mx_obj_type_t t = 0;
+    check("inspect: type names", strcmp(mx_obj_type_name(MX_OBJ_TYPE_VMO), "vmo") == 0 &&
+          mx_obj_type_from_name("channel", &t) == MX_OK && t == MX_OBJ_TYPE_CHANNEL &&
+          mx_obj_type_from_name("nothing", &t) == MX_ERR_INVALID_ARGS);
+
+    // The command runs (all processes, objects, counts)
+    char *cmds[][4] = { { "handles", NULL }, { "handles", "-o", NULL }, { "handles", "-s", NULL },
+                        { "handles", "-t", "channel", NULL } };
+    int all = 1;
+    for(int i = 0; i < 4; i++) {
+        int pid = fork();
+        if(pid == 0) {
+            int fd = open("/dev/null", O_WRONLY);
+            dup2(fd, 1);
+            execvp("handles", cmds[i]);
+            exit(99);
+        }
+        if(wait_status(pid) != 0)
+            all = 0;
+    }
+    check("inspect: the handles command", all);
+}
+
 void test_kobjects(char *self, check_fn chk) {
-    (void) self;
     check = chk;
+    test_inspect(self);
     test_timer();
     test_channel();
     test_channel_cycles();

@@ -53,15 +53,36 @@ static void task_obj_destroy(kobject_t *o) {
 
 static void proc_obj_zero_handles(kobject_t *o);
 
+// "pid=12", "pid=12 exit=0", "pid=12 signal=9"
+static void proc_obj_describe(kobject_t *o, kobj_desc_t *d) {
+    proc_obj_t *po = PO(o);
+    int n = snprintf(d->info, sizeof(d->info), "pid=%d", po->pid);
+    if(__atomic_load_n(&po->flags, __ATOMIC_ACQUIRE) & H_TASK_EXITED) {
+        int s = po->status;
+        if((s & 0x7f) == 0)
+            snprintf(d->info + n, sizeof(d->info) - n, " exit=%d", (s >> 8) & 0xff);
+        else
+            snprintf(d->info + n, sizeof(d->info) - n, " signal=%d", s & 0x7f);
+    }
+}
+
+static void thread_obj_describe(kobject_t *o, kobj_desc_t *d) {
+    thread_obj_t *to = TO(o);
+    snprintf(d->info, sizeof(d->info), "tid=%d pid=%d%s", __atomic_load_n(&to->tid, __ATOMIC_RELAXED), to->pid,
+             (__atomic_load_n(&to->flags, __ATOMIC_ACQUIRE) & H_TASK_EXITED) ? " exited" : "");
+}
+
 static const kobject_ops_t proc_obj_ops = {
     .name = "process",
     .destroy = task_obj_destroy,
     .on_zero_handles = proc_obj_zero_handles,
+    .describe = proc_obj_describe,
 };
 
 static const kobject_ops_t thread_obj_ops = {
     .name = "thread",
     .destroy = task_obj_destroy,
+    .describe = thread_obj_describe,
 };
 
 static proc_obj_t *proc_obj_new(int pid, int autoreap) {

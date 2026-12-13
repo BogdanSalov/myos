@@ -5,6 +5,7 @@
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
 #include <lib/handle.h>
+#include <fs/textbuf.h>
 
 /*
  * Kernel objects behind handles (include/lib/handle.h for the user side).
@@ -35,6 +36,12 @@
 struct kobject;
 struct kobj_observer;
 
+// What describe() fills in for /proc/<pid>/handles
+typedef struct kobj_desc {
+    uint64_t peer;                  // a related object's koid (channel: the other end), 0: none
+    char info[48];                  // the type's details ("queued=2", "pid=12"...), "" for none
+} kobj_desc_t;
+
 typedef struct kobject_ops {
     const char *name;
     // Last reference gone: free the object (thread context, no spinlocks held)
@@ -48,6 +55,9 @@ typedef struct kobject_ops {
     uint32_t (*get_signals)(struct kobject *o);
     // Bits besides H_SIGNAL_USER_ALL that h_signal may change (event: SIGNALED)
     uint32_t user_signals;
+    // Optional: details for /proc (d is zeroed). Called with a reference held
+    // and no locks, may take its own
+    void (*describe)(struct kobject *o, kobj_desc_t *d);
 } kobject_ops_t;
 
 typedef struct kobject {
@@ -59,7 +69,11 @@ typedef struct kobject {
     spinlock_t lock;                // signals, observers
     volatile uint32_t signals;
     struct kobj_observer *observers;
+    struct kobject *all_next, *all_prev;    // every live object (/proc/kobjects)
 } kobject_t;
+
+// H_TYPE_* values are below this (the per-type counters)
+#define KOBJ_TYPES      8
 
 // refs = 1 (the caller's), handles = 0
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals);
@@ -121,5 +135,16 @@ void kobj_cancel_waits(kobject_t *o, const void *owner, int handle);
 
 // From poll_notify(): wakes the waiters on objects with get_signals
 void kobj_poll_notify(void);
+
+// "event", "channel"... ("?" for an unknown type)
+const char *kobj_type_name(uint32_t type);
+// d for o: zeroed, then ops->describe (no locks held, o referenced)
+void kobj_describe(kobject_t *o, kobj_desc_t *d);
+/*
+ * /proc/kobjects: live and created objects per type, then one line per live
+ * object (koid type refs handles signals). The signals are the stored word
+ * only (the list lock is held while copying: get_signals can't run there)
+ */
+void kobj_text(textbuf_t *t);
 
 #endif

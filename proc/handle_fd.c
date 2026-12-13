@@ -18,6 +18,7 @@
 #include <proc/fd.h>
 #include <fs/vfs.h>
 #include <mm/kheap.h>
+#include <lib/string.h>
 #include <lib/poll.h>
 #include <lib/fcntl.h>
 #include <lib/errno.h>
@@ -51,10 +52,18 @@ static uint32_t fd_obj_signals(kobject_t *o) {
     return s;
 }
 
+// The file like /proc/<pid>/fd shows it: access, filesystem, inode
+static void fd_obj_describe(kobject_t *o, kobj_desc_t *d) {
+    vfile_t *f = ((fd_obj_t *) o)->file;
+    snprintf(d->info, sizeof(d->info), "file=%s:%lu %s%s", f->vn->mnt ? f->vn->mnt->fsname : "?",
+             (unsigned long) f->vn->ino, (f->mode & VFS_READ) ? "r" : "-", (f->mode & VFS_WRITE) ? "w" : "-");
+}
+
 static const kobject_ops_t fd_obj_ops = {
     .name = "fd",
     .destroy = fd_obj_destroy,
     .get_signals = fd_obj_signals,
+    .describe = fd_obj_describe,
 };
 
 // What a handle to f may have at most: READ / WRITE as the file was opened

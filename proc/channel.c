@@ -150,10 +150,22 @@ static void chan_destroy(kobject_t *o) {
         kfree(pair);
 }
 
+// The other end (while it has handles) and the messages waiting here
+static void chan_describe(kobject_t *o, kobj_desc_t *d) {
+    chan_end_t *e = (chan_end_t *) o;
+    uint64_t f = spin_lock_irqsave(&e->pair->lock);
+    chan_end_t *peer = open_peer(e);
+    d->peer = peer ? peer->obj.koid : 0;
+    uint32_t count = e->count;
+    spin_unlock_irqrestore(&e->pair->lock, f);
+    snprintf(d->info, sizeof(d->info), "queued=%u", count);
+}
+
 static const kobject_ops_t chan_ops = {
     .name = "channel",
     .destroy = chan_destroy,
     .on_zero_handles = chan_zero_handles,
+    .describe = chan_describe,
 };
 
 uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
