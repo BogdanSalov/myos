@@ -17,19 +17,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <gui.h>
 #include <input.h>
+#include <app.h>
+#include <libsys.h>
 
 #define PANEL_H     32
 #define MENU_W      420
 #define MENU_H      440
-#define MAX_APPS    48
+#define MAX_APPS    APP_MAX_APPS
 #define MAX_TASKS   32
 #define NAME_LEN    64
 #define EXEC_LEN    128
 #define ARGS_LEN    192
-#define DESKTOP_DIR "/config/applications"
 #define ROW_H       30
 #define LIST_Y      64                  // first row of the menu's list
 #define POWER_H     52                  // the power row at the bottom of the menu
@@ -48,19 +48,15 @@
 #define C_RED       0xE06C75
 
 typedef struct {
-    char name[NAME_LEN];
-    char exec[EXEC_LEN];
-    char args[ARGS_LEN];
-} app_entry_t;
-
-typedef struct {
     uint32_t id;
     int state;                          // GUI_STATE_* | GUI_WIN_FOCUSED
     char title[GUI_TITLE_LEN];
 } task_t;
 
 static app_entry_t apps[MAX_APPS];
-static int app_count;
+static uint32_t app_count;
+static app_client_t app_service = { MX_HANDLE_INVALID };
+static int app_service_connected;
 static task_t tasks[MAX_TASKS];
 static int task_count;
 
@@ -79,101 +75,50 @@ static int confirm_action;              // 0 none, 1 power off, 2 restart
 /* Applications (.desktop files)                                             */
 /* ------------------------------------------------------------------------- */
 
-static char *trim(char *s) {
-    while(*s == ' ' || *s == '\t') s++;
-    size_t n = strlen(s);
-    while(n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
-        s[--n] = 0;
-    return s;
-}
+static int connect_app_service(void) {
+    if(app_service_connected)
+        return 1;
 
-static int parse_exec(const char *value, char *path, size_t path_size, char *args, size_t args_size) {
-    const char *p = value;
-    size_t n = 0;
-    int quoted = 0;
-
-    while(*p == ' ' || *p == '\t') p++;
-    if(*p == '"') { quoted = 1; p++; }
-    while(*p && (quoted ? *p != '"' : *p != ' ' && *p != '\t')) {
-        if(*p == '%' || n + 1 >= path_size) return -1;
-        if(*p == '\\' && p[1]) p++;
-        path[n++] = *p++;
-    }
-    if(quoted) {
-        if(*p != '"') return -1;
-        p++;
-    }
-    path[n] = 0;
-    while(*p == ' ' || *p == '\t') p++;
-    if((size_t) strlen((char *) p) >= args_size || strchr((char *) p, '%')) return -1;
-    strcpy(args, (char *) p);
-    return n ? 0 : -1;
-}
-
-static int load_desktop_entry(const char *filename, app_entry_t *app) {
-    char path[192], line[256], exec_value[EXEC_LEN + ARGS_LEN];
-    int in_entry = 0, type_ok = 0, terminal = 0, hidden = 0, windowed = 0;
-    int have_name = 0, have_exec = 0;
-
-    snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, filename);
-    FILE *f = fopen(path, "r");
-    if(!f) return 0;
-
-    app->name[0] = app->exec[0] = app->args[0] = 0;
-    exec_value[0] = 0;
-    while(fgets(line, sizeof(line), f)) {
-        char *v = trim(line);
-        if(*v == '#' || !*v) continue;
-        if(*v == '[') {
-            in_entry = strcmp(v, "[Desktop Entry]") == 0;
-            continue;
-        }
-        if(!in_entry) continue;
-        char *eq = strchr(v, '=');
-        if(!eq) continue;
-        *eq++ = 0;
-        char *key = trim(v);
-        v = trim(eq);
-        if(strcmp(key, "Type") == 0) type_ok = strcmp(v, "Application") == 0;
-        else if(strcmp(key, "Name") == 0) {
-            strncpy(app->name, v, sizeof(app->name) - 1);
-            app->name[sizeof(app->name) - 1] = 0;
-            have_name = app->name[0] != 0;
-        } else if(strcmp(key, "Exec") == 0) {
-            strncpy(exec_value, v, sizeof(exec_value) - 1);
-            exec_value[sizeof(exec_value) - 1] = 0;
-            have_exec = 1;
-        } else if(strcmp(key, "Terminal") == 0) terminal = strcmp(v, "true") == 0;
-        else if(strcmp(key, "X-MyOS-Windowed") == 0) windowed = strcmp(v, "true") == 0;
-        else if(strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0) {
-            if(strcmp(v, "true") == 0) hidden = 1;
-        }
-    }
-    fclose(f);
-
-    // Only programs that open a window of their own (no terminal programs yet)
-    if(!type_ok || !have_name || !have_exec || terminal || hidden || !windowed) return 0;
-    if(parse_exec(exec_value, app->exec, sizeof(app->exec), app->args, sizeof(app->args)) < 0)
+    mx_handle_t root = mx_startup_handle(0);
+    if(root == MX_HANDLE_INVALID || app_connect(root, &app_service) != MX_OK) {
+        fprintf(stderr, "shell: failed to connect to appd\n");
         return 0;
-    // MyOS application entries must name an installed executable explicitly
-    if(strncmp(app->exec, "/apps/", 6) != 0 || access(app->exec, X_OK) != 0)
-        return 0;
+    }
+
+    app_service_connected = 1;
+    printf("shell: successfully connected to appd\n");
     return 1;
 }
 
 static void load_apps(void) {
-    DIR *d = opendir(DESKTOP_DIR);
+    app_entry_t found[APP_MAX_APPS];
+    uint32_t count = 0;
     app_count = 0;
-    if(!d) return;
-    struct dirent *e;
-    while((e = readdir(d)) != NULL && app_count < MAX_APPS) {
-        size_t n = strlen(e->d_name);
-        if(n < 9 || strcmp(e->d_name + n - 8, ".desktop") != 0) continue;
-        if(load_desktop_entry(e->d_name, &apps[app_count])) app_count++;
+
+    if(!connect_app_service())
+        return;
+
+    mx_status_t st = app_list(&app_service, found, APP_MAX_APPS, &count);
+
+    if(st != MX_OK) {
+        app_disconnect(&app_service);
+        app_service_connected = 0;
+        if(!connect_app_service() || app_list(&app_service, found, APP_MAX_APPS, &count) != MX_OK)
+            return;
     }
-    closedir(d);
-    for(int i = 0; i < app_count; i++)
-        for(int j = i + 1; j < app_count; j++)
+
+    for(uint32_t i = 0; i < count && app_count < MAX_APPS; i++) {
+        uint32_t flags = found[i].flags;
+        if(!(flags & APP_FLAG_WINDOWED) ||
+            (flags & (APP_FLAG_TERMINAL | APP_FLAG_HIDDEN | APP_FLAG_NO_DISPLAY)))
+            continue;
+
+        apps[app_count++] = found[i];
+        printf(apps[i].name);
+    }
+
+    for(uint32_t i = 0; i < app_count; i++)
+        for(uint32_t j = i + 1; j < app_count; j++)
             if(strcmp(apps[i].name, apps[j].name) > 0) {
                 app_entry_t tmp = apps[i];
                 apps[i] = apps[j];
@@ -200,14 +145,14 @@ static int matches(const char *name) {
 
 static int visible_count(void) {
     int n = 0;
-    for(int i = 0; i < app_count; i++)
+    for(uint32_t i = 0; i < app_count; i++)
         if(matches(apps[i].name)) n++;
     return n;
 }
 
 // The application in row n of the filtered list, -1 if none
 static int visible_app(int n) {
-    for(int i = 0; i < app_count; i++)
+    for(uint32_t i = 0; i < app_count; i++)
         if(matches(apps[i].name) && n-- == 0)
             return i;
     return -1;
@@ -217,11 +162,17 @@ static int list_rows(void) {
     return (MENU_H - LIST_Y - POWER_H - 8) / ROW_H;
 }
 
-static void launch(int index) {
-    if(index < 0 || index >= app_count)
+static void launch(uint32_t index) {
+    if(index >= app_count)
         return;
-    if(spawn(apps[index].exec, apps[index].args, SPAWN_BACKGROUND) < 0)
-        printf("shell: %s: %s\n", apps[index].exec, strerror(errno));
+    if(!connect_app_service()) {
+        printf("shell: appd is unavailable\n");
+        return;
+    }
+
+    mx_status_t st = app_launch(&app_service, apps[index].id, 0);
+    if(st != MX_OK)
+        printf("shell: %s: %s\n", apps[index].id, strerror(-st));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -533,6 +484,8 @@ int main(void) {
         gui_disconnect();
         return 1;
     }
+
+    fprintf(stderr, "shell\n");
     load_apps();
     gui_watch_windows(1);
     int minute = -1;

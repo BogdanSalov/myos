@@ -98,7 +98,7 @@ void scanf(char *format, ...) {
     char str[256];
     
     va_start(args, format);
-    for(int i = 0; i < strlen(format); i++) {
+    for(size_t i = 0; i < strlen(format); i++) {
         switch(format[i]) {
             case '%':
                 i++;

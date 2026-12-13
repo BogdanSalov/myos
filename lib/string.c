@@ -156,14 +156,14 @@ int atoi(char *str) {
     return neg ? -n : n;
 }
 
-int strlen(const char *str) {
+size_t strlen(const char *str) {
     int i = 0;
     while(str[i] != '\0')
         i++;
     return i;
 }
 
-char char_at(char *str, int pos) {
+char char_at(char *str, size_t pos) {
     if(pos < strlen(str)) {
         return str[pos];
     }
