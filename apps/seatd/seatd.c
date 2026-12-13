@@ -7,22 +7,24 @@
  * consoled VT 1..6, the compositor VT 7. Nothing else is given the screen
  * (other programs go through the compositor: a window, or its full screen
  * mode). Everything goes over libsys handles: each session has a channel to
- * seatd, and the devices travel on it as fd handles with only the rights the
- * session needs.
+ * seatd, and the devices travel on it.
  *
  * For every session seatd opens /dev/fb itself (it holds the master, so it
  * may) and keeps that descriptor; showing a session makes its open the fb
- * master and gives it handles to that open and to new opens of the input
- * devices. seatd keeps a descriptor of each open it hands out: leaving a
- * session revokes its input opens (INPUTIO_REVOKE: every descriptor and
- * handle of them is dead, a handle gets MX_SIGNAL_ERROR) and tells it to stop
- * drawing.
+ * master and hands it an fd handle to that open.
  *
- * Ctrl+Alt+F1..F12 switches: seatd reads the keyboard too (an open of its own,
- * never revoked; a session that grabs the keyboard hides it, then the session
- * asks with SEAT_SWITCH). When the session shown goes away (its channel
- * closes), VT 1 (or the lowest one left) comes back; with no session at all
- * the kernel's console shows.
+ * The input devices are channels (include/lib/input.h): seatd is the one
+ * program connected to the kernel's keyboard and mouse (mx_input_connect).
+ * The session shown gets a new channel per device (its end without WRITE)
+ * and seatd forwards every message of the device to it. Leaving a session
+ * closes seatd's ends: whatever was queued can still be read, then the
+ * session sees PEER_CLOSED. Nothing in the kernel has to be revoked, and a
+ * driver in a program could hand seatd its channel the same way later.
+ *
+ * Ctrl+Alt+F1..F12 switches: seatd sees every key before the session and
+ * keeps those. When the session shown goes away (its channel closes), VT 1
+ * (or the lowest one left) comes back; with no session at all the kernel's
+ * console shows.
  */
 
 #include <stdio.h>
@@ -42,18 +44,25 @@
 
 // Rights of the device handles a session gets
 #define RIGHTS_FB    (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHTS_FD)
-#define RIGHTS_INPUT (MX_RIGHT_READ | MX_RIGHTS_FD)
+#define RIGHTS_INPUT (MX_RIGHT_READ | MX_RIGHT_WAIT | MX_RIGHT_TRANSFER)
+
+#define DEV_KBD     0
+#define DEV_MOUSE   1
+#define NDEVS       2
 
 typedef struct client {
     mx_handle_t ch;         // our end of its channel; MX_HANDLE_INVALID: free
     int first, count;       // its VTs
     int fb;                 // our copy of its /dev/fb open
-    int kbd, mouse;         // our copies of its input opens (to revoke them)
+    mx_handle_t in[NDEVS];  // our ends of its input channels (while shown)
+    int dropped[NDEVS];     // a message did not fit: SYN_DROPPED goes first
 } client_t;
 
 static client_t clients[MAX_CLIENTS];
 static int active = -1;     // the client shown
 static int active_vt = 0;
+static mx_handle_t devs[NDEVS];     // our connections to the kernel's devices
+static keymap_t km;                 // Ctrl and Alt held
 
 static int owner(int vt) {
     for(int i = 0; i < MAX_CLIENTS; i++)
@@ -101,13 +110,13 @@ static void close_fd(int *fd) {
     *fd = -1;
 }
 
+// Its input ends: it gets what was sent, then PEER_CLOSED
 static void revoke(client_t *c) {
-    if(c->kbd >= 0)
-        ioctl(c->kbd, INPUTIO_REVOKE, 0);
-    if(c->mouse >= 0)
-        ioctl(c->mouse, INPUTIO_REVOKE, 0);
-    close_fd(&c->kbd);
-    close_fd(&c->mouse);
+    for(int d = 0; d < NDEVS; d++) {
+        mx_handle_close(c->in[d]);
+        c->in[d] = MX_HANDLE_INVALID;
+        c->dropped[d] = 0;
+    }
 }
 
 static void drop_client(int i);
@@ -141,8 +150,24 @@ static void add_device(int fd, mx_rights_t rights, int bit, mx_handle_t *hv, uin
     }
 }
 
-static int open_input(const char *path) {
-    return open((char *) path, O_RDONLY | O_CLOEXEC);
+/**
+ * A new channel for device d of c: our end kept, the other one (READ, WAIT,
+ * TRANSFER) added to hv
+ */
+static void add_input(client_t *c, int d, int bit, mx_handle_t *hv, uint32_t *n, int *bits) {
+    mx_handle_t ours, theirs;
+    if(devs[d] == MX_HANDLE_INVALID || mx_channel_create(0, &ours, &theirs) != MX_OK)
+        return;
+    if(mx_handle_replace(theirs, RIGHTS_INPUT, &theirs) != MX_OK) {
+        mx_handle_close(ours);
+        return;
+    }
+    c->in[d] = ours;
+    c->dropped[d] = 0;
+    hv[(*n)++] = theirs;
+    *bits |= bit;
+    // The device's state (the pointer's position) follows the events queued
+    input_get_info(devs[d]);
 }
 
 /**
@@ -170,16 +195,14 @@ static void switch_to(int vt) {
         c->fb = open("/dev/fb", O_RDWR | O_CLOEXEC);
     mx_handle_t hv[3];
     uint32_t n = 0;
-    int devs = 0;
+    int bits = 0;
     if(c->fb >= 0 && ioctl(c->fb, FBIO_SET_MASTER, 0) == 0)
-        add_device(c->fb, RIGHTS_FB, SEAT_DEV_FB, hv, &n, &devs);
-    c->kbd = open_input("/dev/input/keyboard");
-    add_device(c->kbd, RIGHTS_INPUT, SEAT_DEV_KBD, hv, &n, &devs);
-    c->mouse = open_input("/dev/input/mouse");
-    add_device(c->mouse, RIGHTS_INPUT, SEAT_DEV_MOUSE, hv, &n, &devs);
+        add_device(c->fb, RIGHTS_FB, SEAT_DEV_FB, hv, &n, &bits);
+    add_input(c, DEV_KBD, SEAT_DEV_KBD, hv, &n, &bits);
+    add_input(c, DEV_MOUSE, SEAT_DEV_MOUSE, hv, &n, &bits);
     active = o;
     active_vt = vt;
-    if(send_msg(c, SEAT_ENABLE, vt, devs, hv, n) < 0)
+    if(send_msg(c, SEAT_ENABLE, vt, bits, hv, n) < 0)
         drop_client(o);
 }
 
@@ -283,26 +306,96 @@ static int fkey(uint16_t code) {
     return 0;
 }
 
-static void read_keys(int watch, keymap_t *km) {
-    input_event_t ev[32];
-    long got;
-    while((got = read(watch, ev, sizeof(ev))) > 0) {
-        for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++) {
-            if(ev[i].type != EV_KEY)
-                continue;
-            uint32_t mods = keymap_update(km, ev[i].code, ev[i].value);
-            int f = fkey(ev[i].code);
-            if(f && ev[i].value == 1 &&
-               (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT))
-                switch_to(f);
-        }
+// A message of device d to the session shown (if it lost some: SYN_DROPPED first)
+static void forward(int d, input_msg_t *m, uint32_t size) {
+    if(active < 0 || clients[active].in[d] == MX_HANDLE_INVALID)
+        return;
+    client_t *c = &clients[active];
+    if(c->dropped[d]) {
+        input_msg_t drop;
+        memset(&drop, 0, INPUT_MSG_SIZE(1));
+        drop.type = INPUT_MSG_EVENTS;
+        drop.count = 1;
+        drop.ev[0].time_ns = m->type == INPUT_MSG_EVENTS ? m->ev[0].time_ns : 0;
+        drop.ev[0].type = EV_SYN;
+        drop.ev[0].code = SYN_DROPPED;
+        if(mx_channel_write(c->in[d], &drop, INPUT_MSG_SIZE(1), NULL, 0) != MX_OK)
+            return;
+        c->dropped[d] = 0;
     }
+    mx_status_t st = mx_channel_write(c->in[d], m, size, NULL, 0);
+    if(st == MX_ERR_SHOULD_WAIT) {
+        c->dropped[d] = 1;
+    } else if(st != MX_OK) {
+        // It closed that channel: it doesn't want this device
+        mx_handle_close(c->in[d]);
+        c->in[d] = MX_HANDLE_INVALID;
+    }
+}
+
+static void forward_keys(input_msg_t *m);
+
+// Everything device d sent
+static void read_device(int d) {
+    static input_msg_t m;
+    int r;
+    while((r = input_read(devs[d], &m)) == 1) {
+        if(d == DEV_KBD && m.type == INPUT_MSG_EVENTS)
+            forward_keys(&m);
+        else
+            forward(d, &m, m.type == INPUT_MSG_EVENTS ? INPUT_MSG_SIZE(m.count) : INPUT_INFO_SIZE);
+    }
+    if(r < 0) {
+        fprintf(stderr, "seatd: input device %d went away\n", d);
+        mx_handle_close(devs[d]);
+        devs[d] = MX_HANDLE_INVALID;
+    }
+}
+
+/**
+ * Keys: group by group (a message may hold several), a group with the press
+ * of Ctrl+Alt+Fn switches and goes to no session; the groups before it go
+ * to the session that was shown, the ones after it to the new one
+ */
+static void forward_keys(input_msg_t *m) {
+    static input_msg_t out;
+    out.type = INPUT_MSG_EVENTS;
+    out.count = 0;
+    uint32_t start = 0;
+    int vt = 0;
+    for(uint32_t i = 0; i < m->count; i++) {
+        input_event_t *e = &m->ev[i];
+        if(e->type == EV_KEY) {
+            uint32_t mods = keymap_update(&km, e->code, e->value);
+            int f = fkey(e->code);
+            if(f && e->value == 1 && (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT))
+                vt = f;
+        }
+        if(i + 1 < m->count && !(e->type == EV_SYN && e->code == SYN_REPORT))
+            continue;
+        // The group start..i
+        if(vt) {
+            if(out.count)
+                forward(DEV_KBD, &out, INPUT_MSG_SIZE(out.count));
+            out.count = 0;
+            switch_to(vt);
+            vt = 0;
+        } else {
+            memcpy(&out.ev[out.count], &m->ev[start], (i + 1 - start) * sizeof(input_event_t));
+            out.count += i + 1 - start;
+        }
+        start = i + 1;
+    }
+    if(out.count)
+        forward(DEV_KBD, &out, INPUT_MSG_SIZE(out.count));
 }
 
 int main() {
     for(int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].ch = MX_HANDLE_INVALID;
-        clients[i].fb = clients[i].kbd = clients[i].mouse = -1;
+        clients[i].fb = -1;
+        for(int d = 0; d < NDEVS; d++)
+            clients[i].in[d] = MX_HANDLE_INVALID;
     }
     mx_handle_t root, svc;
     mx_status_t st = mx_svc_root(&root);
@@ -312,38 +405,37 @@ int main() {
         fprintf(stderr, "seatd: can't register \"%s\" with init: %s\n", SEAT_SERVICE, strerror(-st));
         return 1;
     }
-    int watch = open_input("/dev/input/keyboard");
-    mx_handle_t watch_h = MX_HANDLE_INVALID;
-    if(watch >= 0) {
-        fcntl(watch, F_SETFL, O_NONBLOCK);
-        mx_handle_from_fd(watch, MX_RIGHT_WAIT, &watch_h);
-    } else {
-        fprintf(stderr, "seatd: no keyboard: Ctrl+Alt+Fn does not switch\n");
+    static const uint32_t kinds[NDEVS] = { MX_INPUT_KEYBOARD, MX_INPUT_MOUSE };
+    for(int d = 0; d < NDEVS; d++) {
+        if((st = mx_input_connect(kinds[d], 0, &devs[d])) != MX_OK) {
+            fprintf(stderr, "seatd: input device %d: %s\n", d, strerror(-st));
+            devs[d] = MX_HANDLE_INVALID;
+        }
     }
-    keymap_t km;
-    memset(&km, 0, sizeof(km));
 
     while(1) {
         // Level-triggered: after a wake everything is looked at again
         mx_waitset_t ws;
         mx_waitset_init(&ws);
         mx_waitset_add(&ws, svc, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
-        if(watch_h != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, watch_h, MX_SIGNAL_READABLE, 0);
+        for(int d = 0; d < NDEVS; d++)
+            if(devs[d] != MX_HANDLE_INVALID)
+                mx_waitset_add(&ws, devs[d], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
         for(int i = 0; i < MAX_CLIENTS; i++)
             if(clients[i].ch != MX_HANDLE_INVALID)
                 mx_waitset_add(&ws, clients[i].ch, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
-        mx_wait_result_t res[2 + MAX_CLIENTS];
+        mx_wait_result_t res[1 + NDEVS + MAX_CLIENTS];
         uint32_t n = 0;
-        mx_waitset_wait(&ws, MX_TIME_INFINITE, res, 2 + MAX_CLIENTS, &n);
+        mx_waitset_wait(&ws, MX_TIME_INFINITE, res, 1 + NDEVS + MAX_CLIENTS, &n);
         if(mx_object_wait_one(svc, MX_SIGNAL_PEER_CLOSED, 0, NULL) == MX_OK &&
            mx_object_wait_one(svc, MX_SIGNAL_READABLE, 0, NULL) != MX_OK) {
             fprintf(stderr, "seatd: init closed the registry\n");
             return 1;
         }
         accept_clients(svc);
-        if(watch >= 0)
-            read_keys(watch, &km);
+        for(int d = 0; d < NDEVS; d++)
+            if(devs[d] != MX_HANDLE_INVALID)
+                read_device(d);
         for(int i = 0; i < MAX_CLIENTS; i++)
             client_requests(i);
         show_something();

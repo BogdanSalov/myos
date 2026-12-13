@@ -4,7 +4,7 @@ make test-usb (part): USB mice on QEMU's xHCI (qemu-xhci + usb-mouse + usb-table
 
 The guest boots in mode "single" (sh on the serial console) with a usb-mouse
 and a usb-tablet plugged in. QMP (input-send-event) moves them while evtest
-reads /dev/input/mouse in the guest: relative motion, buttons, the wheel;
+reads the mouse input device in the guest (evtest): relative motion, buttons, the wheel;
 absolute positions of the tablet move the kernel's pointer to that point.
 Then the mouse is pulled out (a held button is released) and plugged in again,
 and 700 reports make the interrupt endpoint's ring wrap around.
@@ -170,7 +170,7 @@ def main():
         out = sh("cat /proc/usb")
         check("/proc/usb: driver usb-hid", out.count("driver: usb-hid") == 2, out.count("driver: usb-hid"))
         out = sh("evtest -i mouse")
-        check("/dev/input/mouse has a wheel", ", wheel" in out)
+        check("the mouse has a wheel", ", wheel" in out)
 
         qmp = Qmp(qmp_path)
         mice = qmp.hmp("info mice")

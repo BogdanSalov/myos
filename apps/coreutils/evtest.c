@@ -1,13 +1,14 @@
 #include "util.h"
 #include <input.h>
-#include <fcntl.h>
+#include <libsys.h>
 
 /*
- * evtest [-g] [-n N] [device]   prints the events of an input device
- *   device   keyboard, mouse or a path (default /dev/input/keyboard)
- *   -g       grab it: the keys don't go to the terminal (Ctrl+C still stops evtest)
+ * evtest [-n N] [device]   prints the events of an input device
+ *   device   keyboard (default) or mouse: a connection of its own to the
+ *            kernel's device (mx_input_connect), beside seatd's, for
+ *            debugging: it sees every event, whichever session is shown
  *   -n N     stop after N events (SYN_REPORT not counted)
- * evtest -i [device]             only the information
+ * evtest -i [device]       only the information
  */
 
 static char *type_name(int t) {
@@ -32,57 +33,64 @@ static char *code_name(int type, int code) {
     return "";
 }
 
+static void print_info(const char *name, input_info_t *info) {
+    printf("%s: %s", name, info->name);
+    if(info->type == INPUT_TYPE_MOUSE)
+        printf(", pointer at %d,%d, buttons 0x%x%s", info->x, info->y, info->buttons,
+               info->has_wheel ? ", wheel" : "");
+    else
+        printf(", modifiers 0x%x", info->mods);
+    printf(", %u connections\n", info->readers);
+}
+
 int main(int argc, char **argv) {
-    int grab = 0, info_only = 0, max = -1, i = 1;
+    int info_only = 0, max = -1, i = 1;
     for(; i < argc && argv[i][0] == '-'; i++) {
-        if(strcmp(argv[i], "-g") == 0)
-            grab = 1;
-        else if(strcmp(argv[i], "-i") == 0)
+        if(strcmp(argv[i], "-i") == 0)
             info_only = 1;
         else if(strcmp(argv[i], "-n") == 0 && i + 1 < argc)
             max = atoi(argv[++i]);
-        else {
-            fprintf(stderr, "usage: evtest [-g] [-i] [-n N] [keyboard|mouse|path]\n");
-            return 1;
-        }
-    }
-    char path[256] = "/dev/input/keyboard";
-    if(i < argc) {
-        if(strchr(argv[i], '/'))
-            snprintf(path, sizeof(path), "%s", argv[i]);
         else
-            snprintf(path, sizeof(path), "/dev/input/%s", argv[i]);
-    }
-    int fd = open(path, O_RDONLY);
-    if(fd < 0) {
-        fail(argv[0], path);
-        return 1;
-    }
-    input_info_t info;
-    if(ioctl(fd, INPUTIO_GET_INFO, &info) < 0) {
-        fail(argv[0], "INPUTIO_GET_INFO");
-        return 1;
-    }
-    printf("%s: %s", path, info.name);
-    if(info.type == INPUT_TYPE_MOUSE)
-        printf(", pointer at %d,%d, buttons 0x%x%s\n", info.x, info.y, info.buttons, info.has_wheel ? ", wheel" : "");
-    else
-        printf(", modifiers 0x%x\n", info.mods);
-    if(info_only)
-        return 0;
-    if(grab && ioctl(fd, INPUTIO_GRAB, (void *) 1) < 0) {
-        fail(argv[0], "grab");
-        return 1;
-    }
-    printf("Waiting for events (Ctrl+C stops)\n");
-    input_event_t ev[16];
-    int count = 0;
-    while(max < 0 || count < max) {
-        long n = read(fd, ev, sizeof(ev));
-        if(n <= 0)
             break;
-        for(int k = 0; k < (int) (n / sizeof(input_event_t)); k++) {
-            input_event_t *e = &ev[k];
+    }
+    const char *name = i < argc ? argv[i] : "keyboard";
+    uint32_t dev;
+    if(strcmp(name, "keyboard") == 0)
+        dev = MX_INPUT_KEYBOARD;
+    else if(strcmp(name, "mouse") == 0)
+        dev = MX_INPUT_MOUSE;
+    else {
+        fprintf(stderr, "usage: evtest [-i] [-n N] [keyboard|mouse]\n");
+        return 1;
+    }
+    mx_handle_t h;
+    mx_status_t st = mx_input_connect(dev, 0, &h);
+    if(st != MX_OK) {
+        fprintf(stderr, "%s: %s: %s\n", argv[0], name, strerror(-st));
+        return 1;
+    }
+    static input_msg_t m;
+    int count = 0, said = 0;
+    while(max < 0 || count < max) {
+        int r = input_read(h, &m);
+        if(r < 0)
+            break;
+        if(r == 0) {
+            if(mx_object_wait_one(h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, MX_TIME_INFINITE, NULL) != MX_OK)
+                break;
+            continue;
+        }
+        if(m.type == INPUT_MSG_INFO) {
+            print_info(name, &m.info);
+            if(info_only)
+                break;
+            if(!said)
+                printf("Waiting for events (Ctrl+C stops)\n");
+            said = 1;
+            continue;
+        }
+        for(uint32_t k = 0; k < m.count && (max < 0 || count < max); k++) {
+            input_event_t *e = &m.ev[k];
             if(e->type == EV_SYN && e->code == SYN_REPORT)
                 continue;
             unsigned long ms = (unsigned long) (e->time_ns / 1000000);
@@ -96,6 +104,6 @@ int main(int argc, char **argv) {
             count++;
         }
     }
-    close(fd);
+    mx_handle_close(h);
     return 0;
 }

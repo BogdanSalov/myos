@@ -8,7 +8,7 @@
  * codes (include/lib/input.h). US QWERTY layout.
  *
  *   keymap_t km = {0};
- *   // for every EV_KEY event of /dev/input/keyboard:
+ *   // for every EV_KEY event of the keyboard (an input channel):
  *   keymap_update(&km, ev.code, ev.value);
  *   char b[8];
  *   int n = keymap_bytes(&km, ev.code, ev.value, b);   // what a terminal sends

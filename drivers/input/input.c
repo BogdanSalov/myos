@@ -1,325 +1,345 @@
 /*
- * Input events: /dev/input/keyboard, /dev/input/mouse (include/lib/input.h)
+ * Input devices as channels (include/lib/input.h): the keyboard and the
+ * mouse (every pointing device) of the kernel's drivers.
  *
- * The keyboard and mouse drivers call input_report / input_sync from their
- * interrupt handlers. Every open of a device is a client with its own ring of
- * events, so several programs (a graphics server, evtest) all see every event.
- * A client that grabbed the device is the only one that gets its events. A
- * revoked client (INPUTIO_REVOKE, done by a seat manager when the user switches
- * away from a session) gets nothing more: read fails with ENODEV, poll reports
- * POLLERR. The kernel does not translate keys to characters (lib/keymap.c does).
+ * The drivers call input_report / input_sync from their interrupt handlers:
+ * the events go into the device's ring (input_lock, interrupts off), and a
+ * sync makes them a whole group and wakes the "input" kernel thread. That
+ * thread sends them, as INPUT_MSG_EVENTS messages of whole groups, to every
+ * connection: a channel whose one end stays here (proc/kchannel.h) and whose
+ * other end is a handle of the program that called mx_input_connect
+ * (normally seatd only). The program writing to its end lands in input_recv:
+ * GET_INFO is answered at once, EVENTS are injected like the device's own.
  *
- * input_lock (a spinlock, interrupts off) protects the clients and their rings;
- * readers sleep on the device's wait queue and are woken after each group.
+ * Nothing is kept while nobody listens. Lost events (the ring full, or a
+ * connection whose 256 messages are not read) become one EV_SYN /
+ * SYN_DROPPED in front of the next events that fit. The kernel does not
+ * translate keys to characters (lib/keymap.c does).
+ *
+ * Locks: input_lock (spinlock, irq-safe) guards the rings; conn_lock (a
+ * mutex, thread context) the list of connections, taken before a channel's
+ * lock (kchan_write).
  */
 
 #include <drivers/input.h>
 #include <drivers/mouse.h>
 #include <drivers/keyboard.h>
-#include <fs/vfs.h>
-#include <fs/devfs.h>
 #include <mm/kheap.h>
-#include <mm/memory.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
-#include <proc/signal.h>
 #include <proc/spinlock.h>
+#include <proc/mutex.h>
 #include <proc/waitq.h>
+#include <proc/kchannel.h>
 #include <hal/clock.h>
 #include <lib/string.h>
 #include <lib/errno.h>
+#include <lib/handle.h>
 #include <lib/input.h>
-#include <lib/poll.h>
-#include <fs/poll.h>
+#include <proc/handle.h>
+#include <mm/paging.h>
 
-#define QUEUE_LEN   256
-
-typedef struct client {
-    int dev;
-    int nonblock;
-    int revoked;                // INPUTIO_REVOKE: no more events, read -> ENODEV
-    int head, tail;             // ring: events [tail, head)
-    input_event_t ev[QUEUE_LEN];
-    struct client *next;
-} client_t;
+#define RING_LEN    512
 
 typedef struct {
     const char *name;
     int type;
-    client_t *clients;
-    client_t *grab;             // NULL: every client gets the events
-    waitq_t wq;
+    input_event_t ring[RING_LEN];
+    int head;                   // next free slot
+    int commit;                 // events [tail, commit) are whole groups, ready to send
+    int tail;
+    int overflow;               // the ring was full: SYN_DROPPED to everyone
+    volatile int readers;       // connections (events are dropped at once without any)
 } input_dev_t;
 
 static input_dev_t devs[INPUT_DEVS] = {
-    { "PS/2 keyboard", INPUT_TYPE_KEYBOARD, NULL, NULL, WAITQ_INIT },
-    { "mouse", INPUT_TYPE_MOUSE, NULL, NULL, WAITQ_INIT },
+    { .name = "PS/2 keyboard", .type = INPUT_TYPE_KEYBOARD },
+    { .name = "mouse", .type = INPUT_TYPE_MOUSE },
 };
 
+typedef struct conn {
+    struct conn *next;
+    int dev;
+    int dropped;                // a message did not fit: SYN_DROPPED goes first
+    kchan_t *k;
+} conn_t;
+
 static spinlock_t input_lock = SPINLOCK_INIT("input");
+static mutex_t conn_lock = MUTEX_INIT;
+static conn_t *conns;
+static waitq_t input_wq = WAITQ_INIT;
+static volatile int sweep;      // a program closed its end: drop such connections
+static int thread_started;
 
-static int queued(client_t *c) {
-    return (c->head - c->tail + QUEUE_LEN) % QUEUE_LEN;
-}
-
-/**
- * Adds an event to a client's ring (input_lock held). A full ring starts again
- * with SYN_DROPPED: the program knows it lost events
- */
-static void client_push(client_t *c, input_event_t *e) {
-    int next = (c->head + 1) % QUEUE_LEN;
-    if(next == c->tail) {
-        c->tail = c->head = 0;
-        input_event_t d = { e->time_ns, EV_SYN, SYN_DROPPED, 0, 0, 0 };
-        c->ev[c->head++] = d;
-        next = c->head + 1;
+// The ring is full when head + 1 == tail (input_lock held)
+static void ring_push(input_dev_t *d, const input_event_t *e) {
+    int next = (d->head + 1) % RING_LEN;
+    if(next == d->tail) {
+        // Everything waiting is thrown away; the readers hear about it
+        d->head = d->commit = d->tail = 0;
+        d->overflow = 1;
+        next = 1;
     }
-    c->ev[c->head] = *e;
-    c->head = next;
-}
-
-static void deliver(int dev, input_event_t *e) {
-    input_dev_t *d = &devs[dev];
-    uint64_t flags = spin_lock_irqsave(&input_lock);
-    if(d->grab) {
-        client_push(d->grab, e);
-    } else {
-        for(client_t *c = d->clients; c; c = c->next)
-            if(!c->revoked)
-                client_push(c, e);
-    }
-    spin_unlock_irqrestore(&input_lock, flags);
+    d->ring[d->head] = *e;
+    d->head = next;
 }
 
 void input_report(int dev, uint16_t type, uint16_t code, int32_t value, uint32_t ch) {
-    if(dev < 0 || dev >= INPUT_DEVS || devs[dev].clients == NULL)
+    if(dev < 0 || dev >= INPUT_DEVS || devs[dev].readers == 0)
         return;
     input_event_t e = { clock_ns(), type, code, value, ch, 0 };
-    deliver(dev, &e);
+    uint64_t f = spin_lock_irqsave(&input_lock);
+    ring_push(&devs[dev], &e);
+    spin_unlock_irqrestore(&input_lock, f);
 }
 
 void input_sync(int dev) {
-    if(dev < 0 || dev >= INPUT_DEVS || devs[dev].clients == NULL)
+    if(dev < 0 || dev >= INPUT_DEVS || devs[dev].readers == 0)
         return;
-    input_report(dev, EV_SYN, SYN_REPORT, 0, 0);
-    waitq_wake(&devs[dev].wq);
-    poll_notify();
-}
-
-int input_grabbed(int dev) {
-    return devs[dev].grab != NULL;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Files                                                                     */
-/* ------------------------------------------------------------------------- */
-
-static int dev_of(vfile_t *f) {
-    return (int) (uintptr_t) f->vn->priv;
-}
-
-static int input_open(vfile_t *f) {
-    client_t *c = kmalloc(sizeof(client_t));
-    if(c == NULL)
-        return VFS_ENOMEM;
-    memset(c, 0, sizeof(*c));
-    c->dev = dev_of(f);
-    uint64_t flags = spin_lock_irqsave(&input_lock);
-    c->next = devs[c->dev].clients;
-    devs[c->dev].clients = c;
-    spin_unlock_irqrestore(&input_lock, flags);
-    f->priv = c;
-    return 0;
-}
-
-static void input_close(vfile_t *f) {
-    client_t *c = f->priv;
-    if(c == NULL)
-        return;
-    input_dev_t *d = &devs[c->dev];
-    uint64_t flags = spin_lock_irqsave(&input_lock);
-    for(client_t **pp = &d->clients; *pp; pp = &(*pp)->next) {
-        if(*pp == c) {
-            *pp = c->next;
-            break;
-        }
-    }
-    if(d->grab == c)
-        d->grab = NULL;
-    spin_unlock_irqrestore(&input_lock, flags);
-    f->priv = NULL;
-    kfree(c);
-}
-
-#define READ_CHUNK 32
-
-/**
- * Whole events; waits for the first one (EAGAIN without waiting in non-blocking
- * mode, EINTR on a signal or a kill)
- */
-static int64_t input_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
-    (void) off;
-    client_t *c = f->priv;
-    input_dev_t *d = &devs[c->dev];
-    if(n < sizeof(input_event_t))
-        return VFS_EINVAL;
-    process_t *p = get_cur_proc();
-    uint64_t done = 0;
-    input_event_t tmp[READ_CHUNK];
-    uint64_t flags = spin_lock_irqsave(&input_lock);
-    while(c->revoked || queued(c) == 0) {
-        if(c->revoked) {
-            spin_unlock_irqrestore(&input_lock, flags);
-            return -ENODEV;
-        }
-        if(c->nonblock || (f->mode & VFS_NONBLOCK)) {
-            spin_unlock_irqrestore(&input_lock, flags);
-            return -EAGAIN;
-        }
-        if(p && proc_interrupted(p)) {
-            spin_unlock_irqrestore(&input_lock, flags);
-            return VFS_EINTR;
-        }
-        if(waitq_sleep_lock(&d->wq, 0, &input_lock) < 0) {
-            spin_unlock_irqrestore(&input_lock, flags);
-            return VFS_EINTR;
-        }
-    }
-    // Copied out of the lock (the buffer was checked by read(): no page fault
-    // can wait here, but the interrupts stay off for as short as possible)
-    while(done + sizeof(input_event_t) <= n && queued(c) > 0) {
-        int k = 0;
-        while(k < READ_CHUNK && queued(c) > 0 && done + (k + 1) * sizeof(input_event_t) <= n) {
-            tmp[k++] = c->ev[c->tail];
-            c->tail = (c->tail + 1) % QUEUE_LEN;
-        }
-        spin_unlock_irqrestore(&input_lock, flags);
-        memcpy((uint8_t *) buf + done, tmp, k * sizeof(input_event_t));
-        done += k * sizeof(input_event_t);
-        flags = spin_lock_irqsave(&input_lock);
-    }
-    spin_unlock_irqrestore(&input_lock, flags);
-    return done;
+    input_event_t e = { clock_ns(), EV_SYN, SYN_REPORT, 0, 0, 0 };
+    uint64_t f = spin_lock_irqsave(&input_lock);
+    ring_push(&devs[dev], &e);
+    devs[dev].commit = devs[dev].head;
+    spin_unlock_irqrestore(&input_lock, f);
+    waitq_wake(&input_wq);
 }
 
 /**
- * Injected events (opened "r+"): to every client like the device's own (not to
- * the terminal). Only whole events
+ * The next message's events of d: up to INPUT_MSG_MAX_EVENTS whole events,
+ * cut after a SYN_REPORT when there are more. *lost: the ring overflowed
  */
-static int64_t input_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
-    (void) off;
-    client_t *c = f->priv;
-    if(c->revoked)
-        return -ENODEV;
-    if(n % sizeof(input_event_t))
-        return VFS_EINVAL;
-    const input_event_t *in = buf;
-    for(uint64_t i = 0; i < n / sizeof(input_event_t); i++) {
-        input_event_t e = in[i];
-        e.time_ns = clock_ns();
-        deliver(c->dev, &e);
+static int take_batch(input_dev_t *d, input_event_t *out, int *lost) {
+    uint64_t f = spin_lock_irqsave(&input_lock);
+    *lost = d->overflow;
+    d->overflow = 0;
+    int avail = (d->commit - d->tail + RING_LEN) % RING_LEN;
+    int n = avail < INPUT_MSG_MAX_EVENTS ? avail : INPUT_MSG_MAX_EVENTS;
+    if(avail > n) {
+        int cut = 0;
+        for(int i = 0; i < n; i++) {
+            input_event_t *e = &d->ring[(d->tail + i) % RING_LEN];
+            if(e->type == EV_SYN && e->code == SYN_REPORT)
+                cut = i + 1;
+        }
+        if(cut)
+            n = cut;
     }
-    waitq_wake(&devs[c->dev].wq);
-    poll_notify();
+    for(int i = 0; i < n; i++)
+        out[i] = d->ring[(d->tail + i) % RING_LEN];
+    d->tail = (d->tail + n) % RING_LEN;
+    spin_unlock_irqrestore(&input_lock, f);
     return n;
 }
 
-static int input_ioctl(vfile_t *f, uint64_t req, void *arg) {
-    client_t *c = f->priv;
-    input_dev_t *d = &devs[c->dev];
-    process_t *p = get_cur_proc();
-    int r = 0;
-    switch(req) {
-        case INPUTIO_GET_INFO: {
-            if(p == NULL || !vmm_user_ok(p->pdir, (vmm_addr_t) arg, sizeof(input_info_t), 1))
-                return -EFAULT;
-            input_info_t info;
-            memset(&info, 0, sizeof(info));
-            strncpy(info.name, d->name, sizeof(info.name) - 1);
-            info.type = d->type;
-            info.grabbed = d->grab != NULL;
-            if(c->dev == INPUT_DEV_MOUSE) {
-                mouse_info_t *m = get_mouse_info();
-                info.x = m->x;
-                info.y = m->y;
-                info.buttons = m->button;
-                info.has_wheel = mouse_has_wheel();
-            } else {
-                info.mods = keyboard_mods();
-            }
-            memcpy(arg, &info, sizeof(info));
-            return 0;
-        }
-        case INPUTIO_NONBLOCK:
-            c->nonblock = arg != NULL;
-            return 0;
-        case INPUTIO_GRAB: {
-            uint64_t flags = spin_lock_irqsave(&input_lock);
-            if(c->revoked) {
-                r = -ENODEV;
-            } else if(arg) {
-                if(d->grab && d->grab != c)
-                    r = -EBUSY;
-                else
-                    d->grab = c;
-            } else if(d->grab == c) {
-                d->grab = NULL;
-            }
-            spin_unlock_irqrestore(&input_lock, flags);
+static void dropped_msg(input_msg_t *m) {
+    memset(m, 0, INPUT_MSG_SIZE(1));
+    m->type = INPUT_MSG_EVENTS;
+    m->count = 1;
+    m->ev[0].time_ns = clock_ns();
+    m->ev[0].type = EV_SYN;
+    m->ev[0].code = SYN_DROPPED;
+}
+
+/**
+ * m to connection c (conn_lock held), with a SYN_DROPPED first if it lost
+ * some: 0, or -EPIPE (the program's end is gone)
+ */
+static int conn_send(conn_t *c, input_msg_t *m, uint32_t size) {
+    if(c->dropped) {
+        input_msg_t d;
+        dropped_msg(&d);
+        int r = kchan_write(c->k, &d, INPUT_MSG_SIZE(1));
+        if(r == -EPIPE)
             return r;
-        }
-        case INPUTIO_PENDING: {
-            uint64_t flags = spin_lock_irqsave(&input_lock);
-            r = queued(c);
-            spin_unlock_irqrestore(&input_lock, flags);
-            return r;
-        }
-        case INPUTIO_REVOKE: {
-            // For good: the open stays, but gets no more events
-            uint64_t flags = spin_lock_irqsave(&input_lock);
-            c->revoked = 1;
-            c->head = c->tail = 0;
-            if(d->grab == c)
-                d->grab = NULL;
-            spin_unlock_irqrestore(&input_lock, flags);
-            waitq_wake(&d->wq);
-            poll_notify();
-            return 0;
-        }
-        case INPUTIO_FLUSH: {
-            uint64_t flags = spin_lock_irqsave(&input_lock);
-            c->head = c->tail = 0;
-            spin_unlock_irqrestore(&input_lock, flags);
-            return 0;
+        if(r < 0)
+            return 0;       // still full: m is lost too
+        c->dropped = 0;
+    }
+    int r = kchan_write(c->k, m, size);
+    if(r == -EPIPE)
+        return r;
+    if(r < 0)
+        c->dropped = 1;
+    return 0;
+}
+
+static void conn_free(conn_t *c) {
+    __atomic_sub_fetch(&devs[c->dev].readers, 1, __ATOMIC_ACQ_REL);
+    kchan_close(c->k);
+    kfree(c);
+}
+
+// Drops the connections whose program end is gone (conn_lock held)
+static void sweep_closed() {
+    sweep = 0;
+    for(conn_t **pp = &conns; *pp;) {
+        conn_t *c = *pp;
+        if(kchan_peer_closed(c->k)) {
+            *pp = c->next;
+            conn_free(c);
+        } else {
+            pp = &c->next;
         }
     }
-    return -ENOTTY;
 }
 
-// POLLIN: events queued; POLLOUT: open for injection; POLLIN | POLLERR: revoked
-static int input_poll(vfile_t *f) {
-    client_t *c = f->priv;
-    if(c->revoked)
-        return POLLIN | POLLERR;
-    uint64_t flags = spin_lock_irqsave(&input_lock);
-    int ev = queued(c) ? POLLIN : 0;
-    spin_unlock_irqrestore(&input_lock, flags);
-    if(f->mode & VFS_WRITE)
-        ev |= POLLOUT;
-    return ev;
+/**
+ * Sends what device dev has (thread "input"): 1 if there was something
+ */
+static int forward(int dev, input_msg_t *m) {
+    int lost = 0;
+    int n = take_batch(&devs[dev], m->ev, &lost);
+    if(n == 0 && !lost)
+        return 0;
+    mutex_lock(&conn_lock);
+    for(conn_t **pp = &conns; *pp;) {
+        conn_t *c = *pp;
+        if(c->dev == dev) {
+            if(lost)
+                c->dropped = 1;
+            m->type = INPUT_MSG_EVENTS;
+            m->count = n;
+            if(n && conn_send(c, m, INPUT_MSG_SIZE(n)) == -EPIPE) {
+                *pp = c->next;
+                conn_free(c);
+                continue;
+            }
+        }
+        pp = &c->next;
+    }
+    mutex_unlock(&conn_lock);
+    return 1;
 }
 
-static const file_ops_t input_ops = {
-    .open = input_open,
-    .read = input_read,
-    .write = input_write,
-    .close = input_close,
-    .ioctl = input_ioctl,
-    .poll = input_poll,
-    .stream = 1,
+static void input_main() {
+    input_msg_t *m = kmalloc(sizeof(input_msg_t));
+    if(m == NULL)
+        return;
+    while(1) {
+        uint32_t seq = waitq_seq(&input_wq);
+        int any = 0;
+        for(int d = 0; d < INPUT_DEVS; d++)
+            any |= forward(d, m);
+        if(sweep) {
+            mutex_lock(&conn_lock);
+            sweep_closed();
+            mutex_unlock(&conn_lock);
+        }
+        if(any)
+            continue;
+        uint64_t f = irq_save();
+        waitq_sleep_seq(&input_wq, seq, 0);
+        irq_restore(f);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Connections                                                               */
+/* ------------------------------------------------------------------------- */
+
+static void fill_info(int dev, input_msg_t *m) {
+    memset(m, 0, INPUT_INFO_SIZE);
+    m->type = INPUT_MSG_INFO;
+    input_info_t *info = &m->info;
+    strncpy(info->name, devs[dev].name, sizeof(info->name) - 1);
+    info->type = devs[dev].type;
+    info->readers = devs[dev].readers;
+    if(dev == INPUT_DEV_MOUSE) {
+        mouse_info_t *mi = get_mouse_info();
+        info->x = mi->x;
+        info->y = mi->y;
+        info->buttons = mi->button;
+        info->has_wheel = mouse_has_wheel();
+    } else {
+        info->mods = keyboard_mods();
+    }
+}
+
+/**
+ * A program wrote to its end (its system call, no locks held)
+ */
+static int input_recv(kchan_t *k, void *ctx, const void *bytes, uint32_t n) {
+    int dev = (int) (uintptr_t) ctx;
+    const input_msg_t *in = bytes;
+    if(n < INPUT_MSG_HDR)
+        return -EINVAL;
+    if(in->type == INPUT_MSG_GET_INFO) {
+        if(n != INPUT_MSG_HDR)
+            return -EINVAL;
+        input_msg_t m;
+        fill_info(dev, &m);
+        int r = kchan_write(k, &m, INPUT_INFO_SIZE);
+        return r == -EPIPE ? 0 : r;
+    }
+    if(in->type != INPUT_MSG_EVENTS || in->count == 0 || in->count > INPUT_MSG_MAX_EVENTS ||
+       n != INPUT_MSG_SIZE(in->count))
+        return -EINVAL;
+    // One whole group, stamped now, like the device's own
+    uint64_t now = clock_ns();
+    uint64_t f = spin_lock_irqsave(&input_lock);
+    for(uint32_t i = 0; i < in->count; i++) {
+        input_event_t e = in->ev[i];
+        e.time_ns = now;
+        e.reserved = 0;
+        ring_push(&devs[dev], &e);
+    }
+    devs[dev].commit = devs[dev].head;
+    spin_unlock_irqrestore(&input_lock, f);
+    waitq_wake(&input_wq);
+    return 0;
+}
+
+static void input_peer_closed(kchan_t *k, void *ctx) {
+    (void) k;
+    (void) ctx;
+    sweep = 1;
+    waitq_wake(&input_wq);
+}
+
+static const kchan_ops_t input_kops = {
+    .recv = input_recv,
+    .peer_closed = input_peer_closed,
 };
 
-void input_register_devices() {
-    devfs_register("input/keyboard", &input_ops, 0, (void *) (uintptr_t) INPUT_DEV_KEYBOARD);
-    devfs_register("input/mouse", &input_ops, 0, (void *) (uintptr_t) INPUT_DEV_MOUSE);
+uint64_t sys_input_connect(uint64_t dev, uint64_t flags, uint64_t out) {
+    if(flags)
+        return (uint64_t) -EINVAL;
+    if(dev >= INPUT_DEVS)
+        return (uint64_t) -ENOENT;
+    process_t *p = get_cur_proc();
+    if(!vmm_user_ok(p->pdir, out, sizeof(int32_t), 1))
+        return (uint64_t) -EFAULT;
+    if(!__atomic_exchange_n(&thread_started, 1, __ATOMIC_ACQ_REL))
+        start_kernel_proc("input", &input_main);
+    conn_t *c = kmalloc(sizeof(conn_t));
+    if(c == NULL)
+        return (uint64_t) -ENOMEM;
+    memset(c, 0, sizeof(*c));
+    c->dev = (int) dev;
+    int h = kchan_create(p, H_RIGHTS_CHANNEL, &input_kops, (void *) (uintptr_t) dev, &c->k);
+    if(h < 0) {
+        kfree(c);
+        return (uint64_t) (int64_t) h;
+    }
+    mutex_lock(&conn_lock);
+    sweep_closed();
+    __atomic_add_fetch(&devs[dev].readers, 1, __ATOMIC_ACQ_REL);
+    // The first message: what the device is (no event can come before it:
+    // the thread sends under conn_lock)
+    input_msg_t *m = kmalloc(sizeof(input_msg_t));
+    if(m) {
+        fill_info((int) dev, m);
+        kchan_write(c->k, m, INPUT_INFO_SIZE);
+        kfree(m);
+    }
+    c->next = conns;
+    conns = c;
+    mutex_unlock(&conn_lock);
+    int32_t hv = h;
+    if(!vmm_user_ok(p->pdir, out, sizeof(hv), 1)) {
+        handle_close(p, h);         // the thread drops the connection
+        return (uint64_t) -EFAULT;
+    }
+    memcpy((void *) out, &hv, sizeof(hv));
+    return 0;
 }

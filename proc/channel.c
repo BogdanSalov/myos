@@ -26,6 +26,7 @@
 #include <proc/kobject.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
+#include <proc/kchannel.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/spinlock.h>
@@ -59,6 +60,8 @@ typedef struct chan_end {
     uint32_t count;
     uint64_t walk_gen;          // graph_lock: reaches() saw it in walk walk_gen
     struct chan_end *walk_next; // graph_lock: reaches()'s list of ends to look at
+    const kchan_ops_t *kops;    // a kernel end (include/proc/kchannel.h), else NULL
+    void *kctx;
 } chan_end_t;
 
 typedef struct chan_pair {
@@ -127,8 +130,16 @@ static void chan_zero_handles(kobject_t *o) {
     kobj_signal(&e->obj, H_SIGNAL_READABLE | H_SIGNAL_WRITABLE, 0);
     if(peer)
         kobj_signal(&peer->obj, H_SIGNAL_WRITABLE, H_SIGNAL_PEER_CLOSED);
+    // A kernel end is told (outside the lock; the reference keeps it)
+    chan_end_t *kpeer = (peer && peer->kops && peer->kops->peer_closed) ? peer : NULL;
+    if(kpeer)
+        kobj_get(&kpeer->obj);
     spin_unlock_irqrestore(&pair->lock, f);
     msg_list_free(list);
+    if(kpeer) {
+        kpeer->kops->peer_closed(kpeer, kpeer->kctx);
+        kobj_put(&kpeer->obj);
+    }
 }
 
 static void chan_destroy(kobject_t *o) {
@@ -168,11 +179,8 @@ static const kobject_ops_t chan_ops = {
     .describe = chan_describe,
 };
 
-uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
-    if(flags)
-        return (uint64_t) -EINVAL;
-    if(!user_ok((void *) out, 2 * sizeof(int32_t), 1))
-        return (uint64_t) -EFAULT;
+// A new pair of ends, refs = 1 each (the caller's), no handles yet
+static int pair_new(chan_end_t **out0, chan_end_t **out1) {
     chan_pair_t *pair = kmalloc(sizeof(chan_pair_t));
     chan_end_t *e0 = kmalloc(sizeof(chan_end_t));
     chan_end_t *e1 = kmalloc(sizeof(chan_end_t));
@@ -180,7 +188,7 @@ uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
         kfree(pair);
         kfree(e0);
         kfree(e1);
-        return (uint64_t) -ENOMEM;
+        return -ENOMEM;
     }
     memset(pair, 0, sizeof(*pair));
     spinlock_init(&pair->lock, "channel");
@@ -192,11 +200,25 @@ uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
         ends[i]->side = i;
         pair->end[i] = ends[i];
     }
+    *out0 = e0;
+    *out1 = e1;
+    return 0;
+}
+
+uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
+    if(flags)
+        return (uint64_t) -EINVAL;
+    if(!user_ok((void *) out, 2 * sizeof(int32_t), 1))
+        return (uint64_t) -EFAULT;
+    chan_end_t *e0, *e1;
+    int err = pair_new(&e0, &e1);
+    if(err)
+        return (uint64_t) (int64_t) err;
     process_t *p = get_cur_proc();
     int32_t h[2];
     h[0] = handle_create(p, &e0->obj, H_RIGHTS_CHANNEL);
     h[1] = h[0] < 0 ? h[0] : handle_create(p, &e1->obj, H_RIGHTS_CHANNEL);
-    int err = h[1] < 0 ? h[1] : 0;
+    err = h[1] < 0 ? h[1] : 0;
     if(!err) {
         if(user_ok((void *) out, sizeof(h), 1))
             memcpy((void *) out, h, sizeof(h));
@@ -283,11 +305,32 @@ uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_
     memcpy(hv, (void *) uhandles, nhandles * sizeof(int32_t));
     memcpy(m->bytes, (void *) ubytes, nbytes);
 
+    // To a kernel end: its recv gets the bytes now, nothing is queued
+    uint64_t f = spin_lock_irqsave(&pair->lock);
+    chan_end_t *kpeer = open_peer(e);
+    if(kpeer && kpeer->kops)
+        kobj_get(&kpeer->obj);
+    else
+        kpeer = NULL;
+    spin_unlock_irqrestore(&pair->lock, f);
+    if(kpeer) {
+        if(nhandles)
+            r = -EINVAL;
+        else if(kpeer->kops->recv == NULL)
+            r = -EACCES;
+        else
+            r = kpeer->kops->recv(kpeer, kpeer->kctx, m->bytes, (uint32_t) nbytes);
+        kobj_put(&kpeer->obj);
+        kfree(m);
+        kobj_put(o);
+        return (uint64_t) (int64_t) r;
+    }
+
     // Check the handles before taking any, so a failed write keeps them as
     // they were: present, with TRANSFER, not twice, not this channel, no end
     // that would hold the peer it is queued at (a cycle). With channel ends
     // graph_lock is held from the cycle check until they are queued
-    uint64_t f = spin_lock_irqsave(&pair->lock);
+    f = spin_lock_irqsave(&pair->lock);
     // Only compared, never used: a peer destroyed meanwhile fails the write
     chan_end_t *peer = pair->end[1 - e->side];
     spin_unlock_irqrestore(&pair->lock, f);
@@ -472,4 +515,71 @@ again:
         memcpy(&ua->actual_bytes, &a.actual_bytes, 2 * sizeof(uint32_t));
     }
     return (uint64_t) (int64_t) r;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Kernel ends (include/proc/kchannel.h)                                     */
+/* ------------------------------------------------------------------------- */
+
+int kchan_create(process_t *p, uint32_t rights, const kchan_ops_t *ops, void *ctx, kchan_t **out) {
+    chan_end_t *k, *u;
+    int err = pair_new(&k, &u);
+    if(err)
+        return err;
+    k->kops = ops;
+    k->kctx = ctx;
+    // The kernel's end counts as one handle (kchan_close drops it with the
+    // creation reference, like handle_drop)
+    __atomic_add_fetch(&k->obj.handles, 1, __ATOMIC_ACQ_REL);
+    int h = handle_create(p, &u->obj, rights);
+    kobj_put(&u->obj);
+    if(h < 0) {
+        handle_drop(&k->obj);
+        return h;
+    }
+    *out = k;
+    return h;
+}
+
+int kchan_write(kchan_t *k, const void *bytes, uint32_t n) {
+    if(n > H_CHANNEL_MAX_BYTES)
+        return -EMSGSIZE;
+    chan_msg_t *m = msg_alloc(n, 0);
+    if(m == NULL)
+        return -ENOMEM;
+    memcpy(m->bytes, bytes, n);
+    chan_pair_t *pair = k->pair;
+    int r = 0;
+    uint64_t f = spin_lock_irqsave(&pair->lock);
+    chan_end_t *pe = k->closed ? NULL : open_peer(k);
+    if(pe == NULL)
+        r = -EPIPE;
+    else if(pe->count >= H_CHANNEL_MAX_QUEUE)
+        r = -EAGAIN;
+    else {
+        if(pe->last)
+            pe->last->next = m;
+        else
+            pe->first = m;
+        pe->last = m;
+        pe->count++;
+        kobj_signal(&pe->obj, 0, H_SIGNAL_READABLE);
+        if(pe->count >= H_CHANNEL_MAX_QUEUE)
+            kobj_signal(&k->obj, H_SIGNAL_WRITABLE, 0);
+    }
+    spin_unlock_irqrestore(&pair->lock, f);
+    if(r)
+        kfree(m);
+    return r;
+}
+
+int kchan_peer_closed(kchan_t *k) {
+    uint64_t f = spin_lock_irqsave(&k->pair->lock);
+    int closed = open_peer(k) == NULL;
+    spin_unlock_irqrestore(&k->pair->lock, f);
+    return closed;
+}
+
+void kchan_close(kchan_t *k) {
+    handle_drop(&k->obj);
 }

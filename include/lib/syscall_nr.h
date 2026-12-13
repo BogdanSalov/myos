@@ -162,7 +162,7 @@
 #define SYS_SPAWN           1000    // spawn(path, args, flags, pgid, envp) -> pid
 // Handles (include/lib/handle.h, proc/handle.c): 1001-1009 the table and
 // waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge,
-// 1040-1059 processes and threads (proc/task.c)
+// 1040-1059 processes and threads (proc/task.c), 1060-1069 devices
 #define SYS_H_CLOSE         1001    // h_close(h)
 #define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
 #define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
@@ -192,6 +192,7 @@
 #define SYS_PROCESS_INFO    1044    // process_info(h, h_process_info_t *)
 #define SYS_THREAD_INFO     1045    // thread_info(h, h_thread_info_t *)
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
+#define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (drivers/input/input.c)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

@@ -53,6 +53,7 @@
 #include <fs/pty.h>
 #include <fs/tty.h>
 #include <drivers/cpu.h>
+#include <drivers/input.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
@@ -2157,6 +2158,7 @@ static const syscall_t myos_syscalls[] = {
     [SYS_PROCESS_INFO - SYS_MYOS_BASE] = CALL(sys_process_info),
     [SYS_THREAD_INFO - SYS_MYOS_BASE] = CALL(sys_thread_info),
     [SYS_STARTUP_HANDLES - SYS_MYOS_BASE] = CALL(sys_startup_handles),
+    [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))
