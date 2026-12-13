@@ -1,0 +1,90 @@
+#ifndef LIBSYS_SYS_H
+#define LIBSYS_SYS_H
+
+/*
+ * libsys internals: the system call instruction and the call numbers.
+ * Own stubs instead of the C library's syscall(): no errno, the raw result
+ * (negative errno on error), the same with any libc. The numbers are the
+ * kernel's (include/lib/syscall_nr.h; checked by libsys/abi-check.c)
+ */
+
+#include <libsys.h>
+
+#define MX_SYS_NANOSLEEP        35
+#define MX_SYS_GETCWD           79
+#define MX_SYS_CHDIR            80
+#define MX_SYS_CLOCK_GETTIME    228
+
+#define MX_SYS_H_CLOSE          1001
+#define MX_SYS_H_DUPLICATE      1002
+#define MX_SYS_H_REPLACE        1003
+#define MX_SYS_H_WAIT_ONE       1004
+#define MX_SYS_H_WAIT_MANY      1005
+#define MX_SYS_H_SIGNAL         1006
+#define MX_SYS_H_INFO           1007
+#define MX_SYS_EVENT_CREATE     1008
+#define MX_SYS_TIMER_CREATE     1010
+#define MX_SYS_TIMER_SET        1011
+#define MX_SYS_TIMER_CANCEL     1012
+#define MX_SYS_TIMER_ACK        1013
+#define MX_SYS_CHANNEL_CREATE   1014
+#define MX_SYS_CHANNEL_WRITE    1015
+#define MX_SYS_CHANNEL_READ     1016
+#define MX_SYS_VMO_CREATE       1017
+#define MX_SYS_VMO_READ         1018
+#define MX_SYS_VMO_WRITE        1019
+#define MX_SYS_VMO_GET_SIZE     1020
+#define MX_SYS_VMO_MAP          1021
+#define MX_SYS_H_FROM_FD        1030
+#define MX_SYS_FD_FROM_H        1031
+#define MX_SYS_PROCESS_SELF     1040
+#define MX_SYS_THREAD_SELF      1041
+#define MX_SYS_PROCESS_SPAWN    1042
+#define MX_SYS_PROCESS_KILL     1043
+#define MX_SYS_PROCESS_INFO     1044
+#define MX_SYS_THREAD_INFO      1045
+#define MX_SYS_STARTUP_HANDLES  1046
+
+// The kernel's h_channel_read argument block (h_channel_read_args_t)
+typedef struct mx_sys_channel_read_args {
+    void *bytes;
+    mx_handle_t *handles;
+    uint32_t nbytes, nhandles;
+    uint32_t actual_bytes, actual_handles;
+} mx_sys_channel_read_args_t;
+
+// Linux x86_64 ABI: number in rax, arguments rdi rsi rdx r10 r8 r9; the
+// instruction clobbers rcx and r11
+static inline long mx_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    long ret;
+    __asm__ volatile("syscall"
+                     : "=a"(ret)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return ret;
+}
+
+#define mx_syscall0(n)                  mx_syscall6(n, 0, 0, 0, 0, 0, 0)
+#define mx_syscall1(n, a)               mx_syscall6(n, (long) (a), 0, 0, 0, 0, 0)
+#define mx_syscall2(n, a, b)            mx_syscall6(n, (long) (a), (long) (b), 0, 0, 0, 0)
+#define mx_syscall3(n, a, b, c)         mx_syscall6(n, (long) (a), (long) (b), (long) (c), 0, 0, 0)
+#define mx_syscall4(n, a, b, c, d)      mx_syscall6(n, (long) (a), (long) (b), (long) (c), (long) (d), 0, 0)
+#define mx_syscall5(n, a, b, c, d, e)   mx_syscall6(n, (long) (a), (long) (b), (long) (c), (long) (d), (long) (e), 0)
+
+// A result that is only a status (0 or -errno)
+static inline mx_status_t mx_st(long r) {
+    return r < 0 ? (mx_status_t) r : MX_OK;
+}
+
+// A result that is a new handle (> 0) or -errno
+static inline mx_status_t mx_out_handle(long r, mx_handle_t *out) {
+    if(r < 0)
+        return (mx_status_t) r;
+    *out = (mx_handle_t) r;
+    return MX_OK;
+}
+
+#endif

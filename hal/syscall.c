@@ -409,7 +409,7 @@ static uint64_t sys_execve(struct regs *r) {
  */
 static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
                                   uint64_t nhandles, uint64_t flags) {
-    if(flags)
+    if(flags & ~(uint64_t) H_SPAWN_NEW_PGROUP)
         return E(EINVAL);
     if(nhandles > H_SPAWN_MAX_HANDLES)
         return E(EINVAL);
@@ -443,7 +443,9 @@ static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     if(err == 0) {
         proc_start_opts_t o = { a->args, a->lens, n, task_spawn_setup, s };
         mutex_lock(&spawn_lock);
-        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, me->cwd, me->files, me->pgid,
+        // pgid 0: a new group led by the child (set before it runs)
+        int pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid;
+        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, me->cwd, me->files, pgid,
                                   uenvp ? a->env : NULL, NULL, &o, &err);
         mutex_unlock(&spawn_lock);
         if(pid == PROC_STOPPED)

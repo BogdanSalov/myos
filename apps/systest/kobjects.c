@@ -1,6 +1,7 @@
 /*
- * systest: timer, channel and memory object handles (include/lib/handle.h).
- * test_kobjects(self, check) is called by main in systest.c
+ * systest: timer, channel and memory object handles, through libsys
+ * (<libsys.h>: mx_* calls with status codes). test_kobjects(self, check) is
+ * called by main in systest.c
  */
 
 #include <stdio.h>
@@ -11,7 +12,7 @@
 #include <errno.h>
 #include <sys/mman.h>
 #include <pthread.h>
-#include <handle.h>
+#include <libsys.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -34,19 +35,86 @@ static int wait_status(int pid) {
     return WIFSIGNALED(status) ? -1000 - WTERMSIG(status) : WEXITSTATUS(status);
 }
 
+/*
+ * Shorthands that give the new handle or count (> 0), or the status (< 0),
+ * so checks stay one expression
+ */
+static mx_handle_t new_event(void) {
+    mx_handle_t h = 0;
+    mx_status_t st = mx_event_create(0, &h);
+    return st == MX_OK ? h : st;
+}
+
+static mx_handle_t new_timer(uint32_t options) {
+    mx_handle_t h = 0;
+    mx_status_t st = mx_timer_create(options, &h);
+    return st == MX_OK ? h : st;
+}
+
+static mx_handle_t new_vmo(uint64_t size, uint32_t options) {
+    mx_handle_t h = 0;
+    mx_status_t st = mx_vmo_create(size, options, &h);
+    return st == MX_OK ? h : st;
+}
+
+static mx_status_t new_channel(uint32_t options, mx_handle_t *c) {
+    return mx_channel_create(options, &c[0], &c[1]);
+}
+
+static mx_handle_t dup_h(mx_handle_t h, mx_rights_t rights) {
+    mx_handle_t d = 0;
+    mx_status_t st = mx_handle_duplicate(h, rights, &d);
+    return st == MX_OK ? d : st;
+}
+
+static mx_handle_t replace_h(mx_handle_t h, mx_rights_t rights) {
+    mx_handle_t d = 0;
+    mx_status_t st = mx_handle_replace(h, rights, &d);
+    return st == MX_OK ? d : st;
+}
+
+static int64_t ack(mx_handle_t t) {
+    uint64_t n = 0;
+    mx_status_t st = mx_timer_ack(t, &n);
+    return st == MX_OK ? (int64_t) n : st;
+}
+
+static int64_t vmo_rd(mx_handle_t h, void *buf, uint64_t off, uint64_t len) {
+    uint64_t n = 0;
+    mx_status_t st = mx_vmo_read(h, buf, off, len, &n);
+    return st == MX_OK ? (int64_t) n : st;
+}
+
+static int64_t vmo_wr(mx_handle_t h, const void *buf, uint64_t off, uint64_t len) {
+    uint64_t n = 0;
+    mx_status_t st = mx_vmo_write(h, buf, off, len, &n);
+    return st == MX_OK ? (int64_t) n : st;
+}
+
+// mx_vmo_map: the address, NULL on error (its status in map_st)
+static mx_status_t map_st;
+
+static char *map(mx_handle_t h, uint64_t len, uint32_t options, uint64_t off) {
+    void *addr = NULL;
+    map_st = mx_vmo_map(h, NULL, off, len, options, &addr);
+    return map_st == MX_OK ? addr : NULL;
+}
+
+#define RW (MX_VM_PERM_READ | MX_VM_PERM_WRITE)
+
 static uint32_t signals_of(int h) {
-    h_info_t in;
-    return h_info(h, &in) == 0 ? in.signals : 0xFFFFFFFF;
+    mx_object_info_t in;
+    return mx_object_get_info(h, &in) == 0 ? in.signals : 0xFFFFFFFF;
 }
 
 static int handles_of(int h) {
-    h_info_t in;
-    return h_info(h, &in) == 0 ? (int) in.handles : -1;
+    mx_object_info_t in;
+    return mx_object_get_info(h, &in) == 0 ? (int) in.handle_count : -1;
 }
 
 static uint64_t koid_of(int h) {
-    h_info_t in;
-    return h_info(h, &in) == 0 ? in.koid : 0;
+    mx_object_info_t in;
+    return mx_object_get_info(h, &in) == 0 ? in.koid : 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -54,87 +122,87 @@ static uint64_t koid_of(int h) {
 /* ------------------------------------------------------------------------- */
 
 static void test_timer() {
-    h_info_t in;
+    mx_object_info_t in;
     uint32_t obs = 0;
-    int t = h_timer_create(0);
-    check("timer: create", t > 2048 && h_info(t, &in) == 0 && in.type == H_TYPE_TIMER &&
-          in.rights == H_RIGHTS_TIMER && in.signals == 0);
-    check("timer: create(bad flags) EINVAL", h_timer_create(5) == -1 && errno == EINVAL);
-    check("timer: ack before it fired gives 0", h_timer_ack(t) == 0);
+    int t = new_timer(0);
+    check("timer: create", t > 2048 && mx_object_get_info(t, &in) == 0 && in.type == MX_OBJ_TYPE_TIMER &&
+          in.rights == MX_RIGHTS_TIMER && in.signals == 0);
+    check("timer: create(bad flags) INVALID_ARGS", new_timer(5) == MX_ERR_INVALID_ARGS);
+    check("timer: ack before it fired gives 0", ack(t) == 0);
 
     int64_t t0 = mono_ns();
-    int r = h_timer_set(t, 30000000LL, 0, H_TIMER_RELATIVE);
-    int w = h_wait_one(t, H_SIGNAL_SIGNALED, 2000000000LL, &obs);
+    int r = mx_timer_set(t, 30000000LL, 0, MX_TIMER_RELATIVE);
+    int w = mx_object_wait_one(t, MX_SIGNAL_SIGNALED, 2000000000LL, &obs);
     int64_t dt = mono_ns() - t0;
     check("timer: one shot of 30 ms fires (SIGNALED) after 30 ms",
-          r == 0 && w == 0 && (obs & H_SIGNAL_SIGNALED) && dt >= 29000000LL && dt < 1000000000LL);
+          r == 0 && w == 0 && (obs & MX_SIGNAL_SIGNALED) && dt >= 29000000LL && dt < 1000000000LL);
     check("timer: ack gives 1 and clears SIGNALED",
-          h_timer_ack(t) == 1 && signals_of(t) == 0 && h_timer_ack(t) == 0);
+          ack(t) == 1 && signals_of(t) == 0 && ack(t) == 0);
     sleep_ms(40);
-    check("timer: a one shot timer fires once", signals_of(t) == 0 && h_timer_ack(t) == 0);
+    check("timer: a one shot timer fires once", signals_of(t) == 0 && ack(t) == 0);
 
     // An absolute deadline already past fires at once
-    r = h_timer_set(t, mono_ns() - 1000000, 0, 0);
+    r = mx_timer_set(t, mono_ns() - 1000000, 0, 0);
     check("timer: absolute deadline in the past fires at once",
-          r == 0 && h_wait_one(t, H_SIGNAL_SIGNALED, 1000000000LL, &obs) == 0 && h_timer_ack(t) == 1);
+          r == 0 && mx_object_wait_one(t, MX_SIGNAL_SIGNALED, 1000000000LL, &obs) == 0 && ack(t) == 1);
 
     // Periodic: 10 ms for ~65 ms
     t0 = mono_ns();
-    r = h_timer_set(t, 10000000LL, 10000000LL, H_TIMER_RELATIVE);
+    r = mx_timer_set(t, 10000000LL, 10000000LL, MX_TIMER_RELATIVE);
     sleep_ms(65);
-    int64_t n = h_timer_ack(t);
+    int64_t n = ack(t);
     check("timer: periodic 10 ms, ~6 firings in 65 ms counted by one ack", r == 0 && n >= 4 && n <= 8);
-    w = h_wait_one(t, H_SIGNAL_SIGNALED, 1000000000LL, &obs);
-    check("timer: periodic fires again after the ack", w == 0 && h_timer_ack(t) >= 1);
+    w = mx_object_wait_one(t, MX_SIGNAL_SIGNALED, 1000000000LL, &obs);
+    check("timer: periodic fires again after the ack", w == 0 && ack(t) >= 1);
     check("timer: cancel clears SIGNALED and stops it",
-          h_timer_cancel(t) == 0 && signals_of(t) == 0);
+          mx_timer_cancel(t) == 0 && signals_of(t) == 0);
     sleep_ms(30);
-    check("timer: nothing after cancel", signals_of(t) == 0 && h_timer_ack(t) == 0);
+    check("timer: nothing after cancel", signals_of(t) == 0 && ack(t) == 0);
 
     // Setting it again replaces the old deadline
     t0 = mono_ns();
-    h_timer_set(t, 5000000000LL, 0, H_TIMER_RELATIVE);
-    h_timer_set(t, 10000000LL, 0, H_TIMER_RELATIVE);
-    w = h_wait_one(t, H_SIGNAL_SIGNALED, 2000000000LL, &obs);
+    mx_timer_set(t, 5000000000LL, 0, MX_TIMER_RELATIVE);
+    mx_timer_set(t, 10000000LL, 0, MX_TIMER_RELATIVE);
+    w = mx_object_wait_one(t, MX_SIGNAL_SIGNALED, 2000000000LL, &obs);
     dt = mono_ns() - t0;
-    check("timer: set again replaces the deadline", w == 0 && dt < 1000000000LL && h_timer_ack(t) == 1);
+    check("timer: set again replaces the deadline", w == 0 && dt < 1000000000LL && ack(t) == 1);
 
-    check("timer: period under 100 us EINVAL",
-          h_timer_set(t, 0, 1000, H_TIMER_RELATIVE) == -1 && errno == EINVAL);
-    check("timer: negative deadline / bad flags EINVAL",
-          h_timer_set(t, -5, 0, 0) == -1 && errno == EINVAL && h_timer_set(t, 0, 0, 8) == -1 && errno == EINVAL);
-    int ro = h_duplicate(t, H_RIGHT_READ | H_RIGHT_WAIT);
+    check("timer: period under 100 us INVALID_ARGS",
+          mx_timer_set(t, 0, 1000, MX_TIMER_RELATIVE) == MX_ERR_INVALID_ARGS);
+    check("timer: negative deadline / bad flags INVALID_ARGS",
+          mx_timer_set(t, -5, 0, 0) == MX_ERR_INVALID_ARGS && mx_timer_set(t, 0, 0, 8) == MX_ERR_INVALID_ARGS);
+    int ro = dup_h(t, MX_RIGHT_READ | MX_RIGHT_WAIT);
     check("timer: set and cancel need WRITE",
-          ro > 0 && h_timer_set(ro, 0, 0, 0) == -1 && errno == EACCES && h_timer_cancel(ro) == -1 && errno == EACCES);
-    int ev = h_event_create(0);
-    check("timer calls on an event EINVAL", h_timer_set(ev, 0, 0, 0) == -1 && errno == EINVAL);
-    h_close(ev);
-    h_close(ro);
+          ro > 0 && mx_timer_set(ro, 0, 0, 0) == MX_ERR_ACCESS_DENIED && mx_timer_cancel(ro) == MX_ERR_ACCESS_DENIED);
+    int ev = new_event();
+    check("timer calls on an event INVALID_ARGS", mx_timer_set(ev, 0, 0, 0) == MX_ERR_INVALID_ARGS);
+    mx_handle_close(ev);
+    mx_handle_close(ro);
 
     // Waiting on two timers: the earlier one wakes the waiter
-    int t2 = h_timer_create(0);
-    h_timer_set(t, 200000000LL, 0, H_TIMER_RELATIVE);
-    h_timer_set(t2, 20000000LL, 0, H_TIMER_RELATIVE);
-    h_wait_item_t items[2] = { { t, H_SIGNAL_SIGNALED, 0, 0 }, { t2, H_SIGNAL_SIGNALED, 0, 0 } };
+    int t2 = new_timer(0);
+    mx_timer_set(t, 200000000LL, 0, MX_TIMER_RELATIVE);
+    mx_timer_set(t2, 20000000LL, 0, MX_TIMER_RELATIVE);
+    mx_wait_item_t items[2] = { { t, MX_SIGNAL_SIGNALED, 0, 0 }, { t2, MX_SIGNAL_SIGNALED, 0, 0 } };
     t0 = mono_ns();
-    r = h_wait_many(items, 2, 2000000000LL);
+    r = mx_object_wait_many(items, 2, 2000000000LL);
     dt = mono_ns() - t0;
     check("timer: wait_many on two timers returns with the earlier one",
-          r == 1 && items[1].pending == H_SIGNAL_SIGNALED && items[0].pending == 0 && dt < 150000000LL);
+          r == MX_OK && items[1].pending == MX_SIGNAL_SIGNALED && items[0].pending == 0 && dt < 150000000LL);
 
     // Closing armed timers (one periodic) frees them: nothing fires into the void
-    h_timer_set(t2, 1000000LL, 1000000LL, H_TIMER_RELATIVE);
-    check("timer: closing armed timers", h_close(t) == 0 && h_close(t2) == 0);
+    mx_timer_set(t2, 1000000LL, 1000000LL, MX_TIMER_RELATIVE);
+    check("timer: closing armed timers", mx_handle_close(t) == 0 && mx_handle_close(t2) == 0);
     sleep_ms(5);
     int many[32], ok = 1;
     for(int i = 0; i < 32; i++) {
-        many[i] = h_timer_create(0);
-        ok = ok && many[i] > 0 && h_timer_set(many[i], (32 - i) * 1000000LL, 0, H_TIMER_RELATIVE) == 0;
+        many[i] = new_timer(0);
+        ok = ok && many[i] > 0 && mx_timer_set(many[i], (32 - i) * 1000000LL, 0, MX_TIMER_RELATIVE) == 0;
     }
     for(int i = 0; i < 32 && ok; i++)
-        ok = h_wait_one(many[i], H_SIGNAL_SIGNALED, 2000000000LL, NULL) == 0;
+        ok = mx_object_wait_one(many[i], MX_SIGNAL_SIGNALED, 2000000000LL, NULL) == 0;
     for(int i = 0; i < 32; i++)
-        h_close(many[i]);
+        mx_handle_close(many[i]);
     check("timer: 32 timers armed out of order all fire", ok);
 }
 
@@ -143,161 +211,160 @@ static void test_timer() {
 /* ------------------------------------------------------------------------- */
 
 static int ch_read(int h, void *buf, uint32_t nb, int32_t *hs, uint32_t nh, uint32_t *ab, uint32_t *ah) {
-    return h_channel_read(h, buf, nb, hs, nh, ab, ah);
+    return mx_channel_read(h, buf, nb, hs, nh, ab, ah);
 }
 
 static void *delayed_writer(void *arg) {
     int h = (int) (long) arg;
     sleep_ms(20);
-    h_channel_write(h, "late", 4, NULL, 0);
+    mx_channel_write(h, "late", 4, NULL, 0);
     return NULL;
 }
 
 static void test_channel() {
     int c[2] = {0, 0};
-    h_info_t in;
+    mx_object_info_t in;
     char buf[256];
     int32_t hs[8];
     uint32_t ab = 0, ah = 0;
 
-    check("channel: create", h_channel_create(0, c) == 0 && c[0] > 2048 && c[1] > 2048 && c[0] != c[1]);
+    check("channel: create", new_channel(0, c) == 0 && c[0] > 2048 && c[1] > 2048 && c[0] != c[1]);
     check("channel: ends are channels with the default rights and WRITABLE",
-          h_info(c[0], &in) == 0 && in.type == H_TYPE_CHANNEL && in.rights == H_RIGHTS_CHANNEL &&
-          in.signals == H_SIGNAL_WRITABLE && signals_of(c[1]) == H_SIGNAL_WRITABLE);
-    int *volatile bad = (int *) 0x10;
-    check("channel: create(bad flags) EINVAL, bad pointer EFAULT",
-          h_channel_create(1, c) == -1 && errno == EINVAL &&
-          h_channel_create(0, bad) == -1 && errno == EFAULT);
-    check("channel: read of an empty channel EAGAIN",
-          ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == -1 && errno == EAGAIN);
+          mx_object_get_info(c[0], &in) == 0 && in.type == MX_OBJ_TYPE_CHANNEL && in.rights == MX_RIGHTS_CHANNEL &&
+          in.signals == MX_SIGNAL_WRITABLE && signals_of(c[1]) == MX_SIGNAL_WRITABLE);
+    mx_handle_t one = 0;
+    check("channel: create(bad flags) INVALID_ARGS, no place for an end INVALID_ARGS",
+          new_channel(1, c) == MX_ERR_INVALID_ARGS && mx_channel_create(0, &one, NULL) == MX_ERR_INVALID_ARGS);
+    check("channel: read of an empty channel SHOULD_WAIT",
+          ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == MX_ERR_SHOULD_WAIT);
 
-    check("channel: write", h_channel_write(c[0], "hello", 5, NULL, 0) == 0);
-    check("channel: the other end becomes READABLE", signals_of(c[1]) == (H_SIGNAL_READABLE | H_SIGNAL_WRITABLE));
-    check("channel: read with a small buffer EMSGSIZE and the size",
-          ch_read(c[1], buf, 3, hs, 8, &ab, &ah) == -1 && errno == EMSGSIZE && ab == 5 && ah == 0);
+    check("channel: write", mx_channel_write(c[0], "hello", 5, NULL, 0) == 0);
+    check("channel: the other end becomes READABLE", signals_of(c[1]) == (MX_SIGNAL_READABLE | MX_SIGNAL_WRITABLE));
+    check("channel: read with a small buffer BUFFER_TOO_SMALL and the size",
+          ch_read(c[1], buf, 3, hs, 8, &ab, &ah) == MX_ERR_BUFFER_TOO_SMALL && ab == 5 && ah == 0);
     memset(buf, 0, sizeof(buf));
     check("channel: read gets the message whole",
           ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ab == 5 && ah == 0 && memcmp(buf, "hello", 5) == 0);
-    check("channel: not READABLE once read", signals_of(c[1]) == H_SIGNAL_WRITABLE);
+    check("channel: not READABLE once read", signals_of(c[1]) == MX_SIGNAL_WRITABLE);
 
     // Order and both directions, empty messages too
-    h_channel_write(c[0], "1", 1, NULL, 0);
-    h_channel_write(c[0], "", 0, NULL, 0);
-    h_channel_write(c[0], "333", 3, NULL, 0);
-    h_channel_write(c[1], "back", 4, NULL, 0);
+    mx_channel_write(c[0], "1", 1, NULL, 0);
+    mx_channel_write(c[0], "", 0, NULL, 0);
+    mx_channel_write(c[0], "333", 3, NULL, 0);
+    mx_channel_write(c[1], "back", 4, NULL, 0);
     int ok = ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ab == 1 && buf[0] == '1';
     ok = ok && ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ab == 0;
     ok = ok && ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ab == 3 && memcmp(buf, "333", 3) == 0;
     ok = ok && ch_read(c[0], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ab == 4 && memcmp(buf, "back", 4) == 0;
     check("channel: messages in order, both ways, empty ones too", ok);
-    check("channel: rights: no DUPLICATE on a channel end", h_duplicate(c[0], H_RIGHT_SAME_RIGHTS) == -1 && errno == EACCES);
-    check("channel: too big a message EMSGSIZE",
-          h_channel_write(c[0], buf, H_CHANNEL_MAX_BYTES + 1, NULL, 0) == -1 && errno == EMSGSIZE);
-    check("channel: bad bytes pointer EFAULT",
-          h_channel_write(c[0], (void *) 0x10, 4, NULL, 0) == -1 && errno == EFAULT);
+    check("channel: rights: no DUPLICATE on a channel end", dup_h(c[0], MX_RIGHT_SAME_RIGHTS) == MX_ERR_ACCESS_DENIED);
+    check("channel: too big a message BUFFER_TOO_SMALL",
+          mx_channel_write(c[0], buf, MX_CHANNEL_MAX_BYTES + 1, NULL, 0) == MX_ERR_BUFFER_TOO_SMALL);
+    check("channel: bad bytes pointer BAD_ADDRESS",
+          mx_channel_write(c[0], (void *) 0x10, 4, NULL, 0) == MX_ERR_BAD_ADDRESS);
 
     // A blocked reader is woken by a write from another thread
     pthread_t th;
     pthread_create(&th, NULL, delayed_writer, (void *) (long) c[0]);
     uint32_t obs = 0;
-    int w = h_wait_one(c[1], H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED, 2000000000LL, &obs);
+    int w = mx_object_wait_one(c[1], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 2000000000LL, &obs);
     pthread_join(th, NULL);
     check("channel: wait_one READABLE woken by a write of another thread",
-          w == 0 && (obs & H_SIGNAL_READABLE) && ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 &&
+          w == 0 && (obs & MX_SIGNAL_READABLE) && ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 &&
           ab == 4 && memcmp(buf, "late", 4) == 0);
 
     // Moving a handle
-    int ev = h_event_create(0);
+    int ev = new_event();
     uint64_t koid = koid_of(ev);
     int32_t send = ev;
-    check("channel: write with an event handle", h_channel_write(c[0], "ev", 2, &send, 1) == 0);
-    check("channel: the writer's handle is gone", h_info(ev, &in) == -1 && errno == EBADF);
+    check("channel: write with an event handle", mx_channel_write(c[0], "ev", 2, &send, 1) == 0);
+    check("channel: the writer's handle is gone", mx_object_get_info(ev, &in) == MX_ERR_BAD_HANDLE);
     hs[0] = 0;
-    check("channel: read with no room for its handle EMSGSIZE",
-          ch_read(c[1], buf, sizeof(buf), hs, 0, &ab, &ah) == -1 && errno == EMSGSIZE && ab == 2 && ah == 1);
+    check("channel: read with no room for its handle BUFFER_TOO_SMALL",
+          ch_read(c[1], buf, sizeof(buf), hs, 0, &ab, &ah) == MX_ERR_BUFFER_TOO_SMALL && ab == 2 && ah == 1);
     check("channel: read gets the handle", ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 &&
           ab == 2 && ah == 1 && hs[0] > 2048);
     int ev2 = hs[0];
     check("channel: the received handle is the same event with the same rights",
-          koid_of(ev2) == koid && h_info(ev2, &in) == 0 && in.rights == H_RIGHTS_EVENT && in.handles == 1 &&
-          h_signal(ev2, 0, H_SIGNAL_SIGNALED) == 0 && signals_of(ev2) == H_SIGNAL_SIGNALED);
+          koid_of(ev2) == koid && mx_object_get_info(ev2, &in) == 0 && in.rights == MX_RIGHTS_EVENT && in.handle_count == 1 &&
+          mx_object_signal(ev2, 0, MX_SIGNAL_SIGNALED) == 0 && signals_of(ev2) == MX_SIGNAL_SIGNALED);
 
     // Failed writes keep the handles as they were
-    int noxfer = h_duplicate(ev2, H_RIGHT_WAIT | H_RIGHT_DUPLICATE);
+    int noxfer = dup_h(ev2, MX_RIGHT_WAIT | MX_RIGHT_DUPLICATE);
     send = noxfer;
-    check("channel: a handle without TRANSFER EACCES, still there",
-          h_channel_write(c[0], "x", 1, &send, 1) == -1 && errno == EACCES && h_info(noxfer, &in) == 0);
+    check("channel: a handle without TRANSFER ACCESS_DENIED, still there",
+          mx_channel_write(c[0], "x", 1, &send, 1) == MX_ERR_ACCESS_DENIED && mx_object_get_info(noxfer, &in) == 0);
     int32_t two[2] = { ev2, ev2 };
-    check("channel: the same handle twice EINVAL",
-          h_channel_write(c[0], "x", 1, two, 2) == -1 && errno == EINVAL && h_info(ev2, &in) == 0);
+    check("channel: the same handle twice INVALID_ARGS",
+          mx_channel_write(c[0], "x", 1, two, 2) == MX_ERR_INVALID_ARGS && mx_object_get_info(ev2, &in) == 0);
     send = c[0];
-    check("channel: an end through itself EINVAL",
-          h_channel_write(c[0], "x", 1, &send, 1) == -1 && errno == EINVAL && h_info(c[0], &in) == 0);
+    check("channel: an end through itself INVALID_ARGS",
+          mx_channel_write(c[0], "x", 1, &send, 1) == MX_ERR_INVALID_ARGS && mx_object_get_info(c[0], &in) == 0);
     send = c[1];
-    check("channel: the peer through the channel EINVAL",
-          h_channel_write(c[0], "x", 1, &send, 1) == -1 && errno == EINVAL && h_info(c[1], &in) == 0);
+    check("channel: the peer through the channel INVALID_ARGS",
+          mx_channel_write(c[0], "x", 1, &send, 1) == MX_ERR_INVALID_ARGS && mx_object_get_info(c[1], &in) == 0);
     int32_t mixed[2] = { ev2, 12345 };
-    check("channel: a bad handle in the list EBADF, the good one stays",
-          h_channel_write(c[0], "x", 1, mixed, 2) == -1 && errno == EBADF && h_info(ev2, &in) == 0 &&
-          signals_of(c[1]) == H_SIGNAL_WRITABLE);
-    h_close(noxfer);
+    check("channel: a bad handle in the list BAD_HANDLE, the good one stays",
+          mx_channel_write(c[0], "x", 1, mixed, 2) == MX_ERR_BAD_HANDLE && mx_object_get_info(ev2, &in) == 0 &&
+          signals_of(c[1]) == MX_SIGNAL_WRITABLE);
+    mx_handle_close(noxfer);
 
     // In flight a handle still counts; a closed reader closes it
-    int keep = h_duplicate(ev2, H_RIGHT_SAME_RIGHTS);
+    int keep = dup_h(ev2, MX_RIGHT_SAME_RIGHTS);
     send = ev2;
-    h_channel_write(c[0], "", 0, &send, 1);
+    mx_channel_write(c[0], "", 0, &send, 1);
     check("channel: a handle in flight still counts", handles_of(keep) == 2);
 
     // Queue full
     int c2[2];
-    h_channel_create(0, c2);
+    new_channel(0, c2);
     ok = 1;
-    for(int i = 0; i < H_CHANNEL_MAX_QUEUE && ok; i++)
-        ok = h_channel_write(c2[0], &i, sizeof(i), NULL, 0) == 0;
+    for(int i = 0; i < (int) MX_CHANNEL_MAX_QUEUE && ok; i++)
+        ok = mx_channel_write(c2[0], &i, sizeof(i), NULL, 0) == 0;
     check("channel: queue of 256 messages fills", ok);
-    check("channel: then EAGAIN and the writer is not WRITABLE",
-          h_channel_write(c2[0], "x", 1, NULL, 0) == -1 && errno == EAGAIN && !(signals_of(c2[0]) & H_SIGNAL_WRITABLE));
+    check("channel: then SHOULD_WAIT and the writer is not WRITABLE",
+          mx_channel_write(c2[0], "x", 1, NULL, 0) == MX_ERR_SHOULD_WAIT && !(signals_of(c2[0]) & MX_SIGNAL_WRITABLE));
     int first = -1;
     ch_read(c2[1], &first, sizeof(first), NULL, 0, &ab, &ah);
-    check("channel: one read makes it WRITABLE again", first == 0 && (signals_of(c2[0]) & H_SIGNAL_WRITABLE));
+    check("channel: one read makes it WRITABLE again", first == 0 && (signals_of(c2[0]) & MX_SIGNAL_WRITABLE));
 
     // Peer closed: queued messages stay readable, then EPIPE
-    h_channel_write(c2[1], "bye", 3, NULL, 0);
-    check("channel: closing an end with a full queue", h_close(c2[1]) == 0);
-    check("channel: PEER_CLOSED, not WRITABLE", signals_of(c2[0]) == (H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED));
-    check("channel: write to a closed peer EPIPE", h_channel_write(c2[0], "x", 1, NULL, 0) == -1 && errno == EPIPE);
+    mx_channel_write(c2[1], "bye", 3, NULL, 0);
+    check("channel: closing an end with a full queue", mx_handle_close(c2[1]) == 0);
+    check("channel: PEER_CLOSED, not WRITABLE", signals_of(c2[0]) == (MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED));
+    check("channel: write to a closed peer PEER_CLOSED", mx_channel_write(c2[0], "x", 1, NULL, 0) == MX_ERR_PEER_CLOSED);
     check("channel: what was queued is still read",
           ch_read(c2[0], buf, sizeof(buf), NULL, 0, &ab, &ah) == 0 && ab == 3 && memcmp(buf, "bye", 3) == 0);
-    check("channel: then EPIPE", ch_read(c2[0], buf, sizeof(buf), NULL, 0, &ab, &ah) == -1 && errno == EPIPE &&
-          signals_of(c2[0]) == H_SIGNAL_PEER_CLOSED);
-    h_close(c2[0]);
+    check("channel: then PEER_CLOSED", ch_read(c2[0], buf, sizeof(buf), NULL, 0, &ab, &ah) == MX_ERR_PEER_CLOSED &&
+          signals_of(c2[0]) == MX_SIGNAL_PEER_CLOSED);
+    mx_handle_close(c2[0]);
 
     // An end sent through another channel is not closed while in flight
     int x[2];
-    h_channel_create(0, x);
+    new_channel(0, x);
     send = x[1];
-    ok = h_channel_write(c[0], "end", 3, &send, 1) == 0 && signals_of(x[0]) == H_SIGNAL_WRITABLE;
+    ok = mx_channel_write(c[0], "end", 3, &send, 1) == 0 && signals_of(x[0]) == MX_SIGNAL_WRITABLE;
     check("channel: an end in flight: its peer sees no PEER_CLOSED", ok);
     // c[1] has: the message with ev2, then this one
     ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah);
     int got_ev = ah == 1 ? hs[0] : 0;
     ok = ch_read(c[1], buf, sizeof(buf), hs, 8, &ab, &ah) == 0 && ah == 1;
     int y = ok ? hs[0] : 0;
-    ok = ok && h_channel_write(x[0], "via", 3, NULL, 0) == 0 &&
+    ok = ok && mx_channel_write(x[0], "via", 3, NULL, 0) == 0 &&
          ch_read(y, buf, sizeof(buf), NULL, 0, &ab, &ah) == 0 && ab == 3 && memcmp(buf, "via", 3) == 0;
     check("channel: an end received through a channel works", ok);
-    check("channel: closing it gives PEER_CLOSED", h_close(y) == 0 && (signals_of(x[0]) & H_SIGNAL_PEER_CLOSED));
-    h_close(x[0]);
-    h_close(got_ev);
+    check("channel: closing it gives PEER_CLOSED", mx_handle_close(y) == 0 && (signals_of(x[0]) & MX_SIGNAL_PEER_CLOSED));
+    mx_handle_close(x[0]);
+    mx_handle_close(got_ev);
 
     // Closing the reader closes the handles queued for it
-    send = got_ev = h_duplicate(keep, H_RIGHT_SAME_RIGHTS);
-    h_channel_write(c[0], "", 0, &send, 1);
+    send = got_ev = dup_h(keep, MX_RIGHT_SAME_RIGHTS);
+    mx_channel_write(c[0], "", 0, &send, 1);
     int before = handles_of(keep);
-    h_close(c[1]);
+    mx_handle_close(c[1]);
     check("channel: closing an end closes the handles in its queue", before == 2 && handles_of(keep) == 1);
-    h_close(c[0]);
-    h_close(keep);
+    mx_handle_close(c[0]);
+    mx_handle_close(keep);
 }
 
 /*
@@ -309,35 +376,35 @@ static void test_channel_cycles() {
     char buf[16];
     int32_t hs[4];
     uint32_t ab, ah;
-    h_channel_create(0, a);
-    h_channel_create(0, b);
-    h_channel_create(0, c);
+    new_channel(0, a);
+    new_channel(0, b);
+    new_channel(0, c);
     int32_t send = a[0];
     // a[0] waits at b[1]
-    int ok = h_channel_write(b[0], "a0", 2, &send, 1) == 0;
+    int ok = mx_channel_write(b[0], "a0", 2, &send, 1) == 0;
     check("channel cycle: an end through another channel", ok);
     // b[1] at a[0] would close the loop a[0] -> b[1] -> a[0]
     send = b[1];
-    check("channel cycle: two ends in each other's queue EINVAL, the end stays",
-          h_channel_write(a[1], "b1", 2, &send, 1) == -1 && errno == EINVAL && handles_of(b[1]) == 1);
+    check("channel cycle: two ends in each other's queue INVALID_ARGS, the end stays",
+          mx_channel_write(a[1], "b1", 2, &send, 1) == MX_ERR_INVALID_ARGS && handles_of(b[1]) == 1);
     // Three channels: b[1] at c[1] is fine, then c[1] at a[0] would loop
     send = b[1];
-    ok = h_channel_write(c[0], "b1", 2, &send, 1) == 0;
+    ok = mx_channel_write(c[0], "b1", 2, &send, 1) == 0;
     send = c[1];
-    check("channel cycle: three channels EINVAL",
-          ok && h_channel_write(a[1], "c1", 2, &send, 1) == -1 && errno == EINVAL && handles_of(c[1]) == 1);
+    check("channel cycle: three channels INVALID_ARGS",
+          ok && mx_channel_write(a[1], "c1", 2, &send, 1) == MX_ERR_INVALID_ARGS && handles_of(c[1]) == 1);
     // c[1] holds b[1], which holds a[0]: an unrelated end may still go to a[0]
-    h_channel_create(0, d);
+    new_channel(0, d);
     send = d[0];
     check("channel cycle: an unrelated end into the same queue is fine",
-          h_channel_write(a[1], "d0", 2, &send, 1) == 0);
+          mx_channel_write(a[1], "d0", 2, &send, 1) == 0);
     // An event in the message changes nothing: the check is per channel end
-    ev = h_event_create(0);
+    ev = new_event();
     int32_t two[2] = { ev, c[1] };
     check("channel cycle: refused with an event beside it, both stay",
-          h_channel_write(a[1], "x", 1, two, 2) == -1 && errno == EINVAL &&
+          mx_channel_write(a[1], "x", 1, two, 2) == MX_ERR_INVALID_ARGS &&
           handles_of(ev) == 1 && handles_of(c[1]) == 1);
-    h_close(ev);
+    mx_handle_close(ev);
     // Read back down the chain: c[1] gives b[1], b[1] gives a[0], a[0] gives d[0]
     ok = ch_read(c[1], buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
     int b1 = ok ? hs[0] : 0;
@@ -349,25 +416,25 @@ static void test_channel_cycles() {
     // Out of the queues the loop is no loop: a[0] at b[1] again is fine
     send = a0;
     check("channel cycle: after reading, the same ends move again",
-          h_channel_write(b[0], "a0", 2, &send, 1) == 0);
+          mx_channel_write(b[0], "a0", 2, &send, 1) == 0);
     // A read that fails late puts the message with its end back
-    ok = h_channel_read(b1, (void *) 1, sizeof(buf), hs, 4, &ab, &ah) == -1 && errno == EFAULT &&
-         (signals_of(b1) & H_SIGNAL_READABLE);
+    ok = mx_channel_read(b1, (void *) 1, sizeof(buf), hs, 4, &ab, &ah) == MX_ERR_BAD_ADDRESS &&
+         (signals_of(b1) & MX_SIGNAL_READABLE);
     ok = ok && ch_read(b1, buf, sizeof(buf), hs, 4, &ab, &ah) == 0 && ah == 1;
     a0 = ok ? hs[0] : 0;
     check("channel cycle: a failed read keeps the end in the queue", ok);
     // Closing the holder closes what it holds: no leak without a loop
     send = a0;
-    h_channel_write(b[0], "a0", 2, &send, 1);
-    h_close(b1);
+    mx_channel_write(b[0], "a0", 2, &send, 1);
+    mx_handle_close(b1);
     check("channel cycle: closing the holder closes the end in its queue",
-          (signals_of(a[1]) & H_SIGNAL_PEER_CLOSED) && (signals_of(b[0]) & H_SIGNAL_PEER_CLOSED));
-    h_close(a[1]);
-    h_close(b[0]);
-    h_close(c[0]);
-    h_close(c[1]);
-    h_close(d0);
-    h_close(d[1]);
+          (signals_of(a[1]) & MX_SIGNAL_PEER_CLOSED) && (signals_of(b[0]) & MX_SIGNAL_PEER_CLOSED));
+    mx_handle_close(a[1]);
+    mx_handle_close(b[0]);
+    mx_handle_close(c[0]);
+    mx_handle_close(c[1]);
+    mx_handle_close(d0);
+    mx_handle_close(d[1]);
 }
 
 /*
@@ -384,14 +451,14 @@ static void *cross_thread(void *arg) {
     cross_t *x = arg;
     int32_t send = x->end;
     pthread_barrier_wait(&x->bar);
-    x->result = h_channel_write(x->via, "x", 1, &send, 1);
+    x->result = mx_channel_write(x->via, "x", 1, &send, 1);
     return NULL;
 }
 
 static void test_channel_cycle_race() {
     int a[2], b[2];
-    h_channel_create(0, a);
-    h_channel_create(0, b);
+    new_channel(0, a);
+    new_channel(0, b);
     char buf[4];
     int32_t hs[2];
     uint32_t ab, ah;
@@ -406,7 +473,7 @@ static void test_channel_cycle_race() {
         pthread_create(&t, NULL, cross_thread, &x);
         int32_t send = b[1];        // b1 -> the queue of a0, at the same moment
         pthread_barrier_wait(&x.bar);
-        int mine = h_channel_write(a[1], "x", 1, &send, 1);
+        int mine = mx_channel_write(a[1], "x", 1, &send, 1);
         pthread_join(t, NULL);
         pthread_barrier_destroy(&x.bar);
         if((x.result == 0) + (mine == 0) != 1) {
@@ -424,10 +491,10 @@ static void test_channel_cycle_race() {
     }
     check("channel cycle: two threads closing a loop at once: exactly one wins (200 rounds)",
           ok && rounds == 200);
-    h_close(a[0]);
-    h_close(a[1]);
-    h_close(b[0]);
-    h_close(b[1]);
+    mx_handle_close(a[0]);
+    mx_handle_close(a[1]);
+    mx_handle_close(b[0]);
+    mx_handle_close(b[1]);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -436,10 +503,10 @@ static void test_channel_cycle_race() {
 
 typedef struct {
     int h[2];
-    int n;                      // 1: h_wait_one on h[0], 2: h_wait_many on both
+    int n;                      // 1: mx_object_wait_one on h[0], 2: mx_object_wait_many on both
     int64_t timeout;
     volatile int started;
-    int result, err;
+    int result;                 // the status
     uint32_t pending[2];
 } waiter_t;
 
@@ -447,17 +514,16 @@ static void *waiter_thread(void *arg) {
     waiter_t *w = arg;
     w->started = 1;
     if(w->n == 1) {
-        w->result = h_wait_one(w->h[0], H_SIGNAL_SIGNALED | H_SIGNAL_READABLE, w->timeout, &w->pending[0]);
+        w->result = mx_object_wait_one(w->h[0], MX_SIGNAL_SIGNALED | MX_SIGNAL_READABLE, w->timeout, &w->pending[0]);
     } else {
-        h_wait_item_t it[2] = {
-            { w->h[0], H_SIGNAL_SIGNALED, 0, 0 },
-            { w->h[1], H_SIGNAL_SIGNALED, 0, 0 },
+        mx_wait_item_t it[2] = {
+            { w->h[0], MX_SIGNAL_SIGNALED, 0, 0 },
+            { w->h[1], MX_SIGNAL_SIGNALED, 0, 0 },
         };
-        w->result = h_wait_many(it, 2, w->timeout);
+        w->result = mx_object_wait_many(it, 2, w->timeout);
         w->pending[0] = it[0].pending;
         w->pending[1] = it[1].pending;
     }
-    w->err = errno;
     return NULL;
 }
 
@@ -484,64 +550,64 @@ static void test_wait_cancel() {
     waiter_t w;
     pthread_t t;
 
-    // h_wait_one: closing its handle ends the wait at once
-    int ev = h_event_create(0);
-    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    // mx_object_wait_one: closing its handle ends the wait at once
+    int ev = new_event();
+    run_waiter(&w, 1, ev, 0, MX_TIME_INFINITE);
     t = start_waiter(&w);
     int still = w.result == 12345;
     int64_t t0 = mono_ns();
-    h_close(ev);
+    mx_handle_close(ev);
     pthread_join(t, NULL);
-    check("wait cancel: h_wait_one ends with ECANCELED when another thread closes the handle",
-          still && w.result == -1 && w.err == ECANCELED && (w.pending[0] & H_SIGNAL_HANDLE_CLOSED) &&
+    check("wait cancel: wait_one ends with CANCELED when another thread closes the handle",
+          still && w.result == MX_ERR_CANCELED && (w.pending[0] & MX_SIGNAL_HANDLE_CLOSED) &&
           mono_ns() - t0 < 1000000000LL);
 
-    // h_wait_many: the closed one is marked, the other not
-    int e1 = h_event_create(0), e2 = h_event_create(0);
-    run_waiter(&w, 2, e1, e2, H_TIMEOUT_INFINITE);
+    // mx_object_wait_many: the closed one is marked, the other not
+    int e1 = new_event(), e2 = new_event();
+    run_waiter(&w, 2, e1, e2, MX_TIME_INFINITE);
     t = start_waiter(&w);
-    h_close(e2);
+    mx_handle_close(e2);
     pthread_join(t, NULL);
-    check("wait cancel: h_wait_many ECANCELED, HANDLE_CLOSED only on the closed item",
-          w.result == -1 && w.err == ECANCELED && (w.pending[1] & H_SIGNAL_HANDLE_CLOSED) &&
-          !(w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
-    h_close(e1);
+    check("wait cancel: wait_many CANCELED, HANDLE_CLOSED only on the closed item",
+          w.result == MX_ERR_CANCELED && (w.pending[1] & MX_SIGNAL_HANDLE_CLOSED) &&
+          !(w.pending[0] & MX_SIGNAL_HANDLE_CLOSED));
+    mx_handle_close(e1);
 
     // Another handle to the same object: the wait goes on
-    ev = h_event_create(0);
-    int dup = h_duplicate(ev, H_RIGHT_SAME_RIGHTS);
-    run_waiter(&w, 1, dup, 0, H_TIMEOUT_INFINITE);
+    ev = new_event();
+    int dup = dup_h(ev, MX_RIGHT_SAME_RIGHTS);
+    run_waiter(&w, 1, dup, 0, MX_TIME_INFINITE);
     t = start_waiter(&w);
-    h_close(ev);
+    mx_handle_close(ev);
     sleep_ms(30);
     still = w.result == 12345;
-    h_signal(dup, 0, H_SIGNAL_SIGNALED);
+    mx_object_signal(dup, 0, MX_SIGNAL_SIGNALED);
     pthread_join(t, NULL);
     check("wait cancel: closing another handle to the object doesn't end the wait",
-          still && w.result == 0 && (w.pending[0] & H_SIGNAL_SIGNALED) && !(w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
-    h_close(dup);
+          still && w.result == 0 && (w.pending[0] & MX_SIGNAL_SIGNALED) && !(w.pending[0] & MX_SIGNAL_HANDLE_CLOSED));
+    mx_handle_close(dup);
 
-    // h_replace closes the old value
-    ev = h_event_create(0);
-    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    // mx_handle_replace closes the old value
+    ev = new_event();
+    run_waiter(&w, 1, ev, 0, MX_TIME_INFINITE);
     t = start_waiter(&w);
-    int nev = h_replace(ev, H_RIGHT_SAME_RIGHTS);
+    int nev = replace_h(ev, MX_RIGHT_SAME_RIGHTS);
     pthread_join(t, NULL);
-    check("wait cancel: h_replace ends the wait on the old value",
-          nev > 0 && w.result == -1 && w.err == ECANCELED);
-    h_close(nev);
+    check("wait cancel: handle_replace ends the wait on the old value",
+          nev > 0 && w.result == MX_ERR_CANCELED);
+    mx_handle_close(nev);
 
     // Sending it through a channel moves it out of the table
     int c[2];
-    h_channel_create(0, c);
-    ev = h_event_create(0);
-    run_waiter(&w, 1, ev, 0, H_TIMEOUT_INFINITE);
+    new_channel(0, c);
+    ev = new_event();
+    run_waiter(&w, 1, ev, 0, MX_TIME_INFINITE);
     t = start_waiter(&w);
     int32_t send = ev;
-    int wr = h_channel_write(c[0], "e", 1, &send, 1);
+    int wr = mx_channel_write(c[0], "e", 1, &send, 1);
     pthread_join(t, NULL);
     check("wait cancel: a handle sent through a channel ends the wait on it",
-          wr == 0 && w.result == -1 && w.err == ECANCELED);
+          wr == 0 && w.result == MX_ERR_CANCELED);
 
     // A channel end closed while a thread waits for a message on it
     // c[1] has the message with the event (READABLE): empty it first
@@ -549,39 +615,39 @@ static void test_wait_cancel() {
     int32_t hs[2];
     uint32_t ab, ah;
     ch_read(c[1], buf, sizeof(buf), hs, 2, &ab, &ah);
-    h_close(hs[0]);
-    run_waiter(&w, 1, c[1], 0, H_TIMEOUT_INFINITE);
+    mx_handle_close(hs[0]);
+    run_waiter(&w, 1, c[1], 0, MX_TIME_INFINITE);
     t = start_waiter(&w);
-    h_close(c[1]);
+    mx_handle_close(c[1]);
     pthread_join(t, NULL);
     check("wait cancel: closing a channel end someone reads ends the wait",
-          w.result == -1 && w.err == ECANCELED && (w.pending[0] & H_SIGNAL_HANDLE_CLOSED));
-    h_close(c[0]);
+          w.result == MX_ERR_CANCELED && (w.pending[0] & MX_SIGNAL_HANDLE_CLOSED));
+    mx_handle_close(c[0]);
 
     // A timed wait on a closed handle: ECANCELED, not ETIMEDOUT
-    ev = h_event_create(0);
+    ev = new_event();
     run_waiter(&w, 1, ev, 0, 5000000000LL);
     t = start_waiter(&w);
     t0 = mono_ns();
-    h_close(ev);
+    mx_handle_close(ev);
     pthread_join(t, NULL);
-    check("wait cancel: a timed wait ends early with ECANCELED",
-          w.result == -1 && w.err == ECANCELED && mono_ns() - t0 < 2000000000LL);
+    check("wait cancel: a timed wait ends early with CANCELED",
+          w.result == MX_ERR_CANCELED && mono_ns() - t0 < 2000000000LL);
 
     // Many rounds of close right as the wait starts: always ends (the close
     // before the waiter is listed must not be missed)
     int ok = 1;
     for(int i = 0; i < 100 && ok; i++) {
-        ev = h_event_create(0);
+        ev = new_event();
         run_waiter(&w, 1, ev, 0, 2000000000LL);
         pthread_create(&t, NULL, waiter_thread, &w);
         if(i & 1)
             sched_yield();
-        h_close(ev);
+        mx_handle_close(ev);
         pthread_join(t, NULL);
-        ok = w.result == -1 && (w.err == ECANCELED || w.err == EBADF);
+        ok = w.result == MX_ERR_CANCELED || w.result == MX_ERR_BAD_HANDLE;
     }
-    check("wait cancel: close racing with the start of the wait (100 rounds): EBADF or ECANCELED, no timeout", ok);
+    check("wait cancel: close racing with the start of the wait (100 rounds): BAD_HANDLE or CANCELED, no timeout", ok);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -589,105 +655,170 @@ static void test_wait_cancel() {
 /* ------------------------------------------------------------------------- */
 
 static void test_vmo() {
-    h_info_t in;
+    mx_object_info_t in;
     uint64_t size = 0;
     char buf[64];
-    int v = h_vmo_create(10000, 0);
-    check("vmo: create", v > 2048 && h_info(v, &in) == 0 && in.type == H_TYPE_VMO && in.rights == H_RIGHTS_VMO &&
-          h_vmo_get_size(v, &size) == 0 && size == 10000);
-    check("vmo: too big EFBIG, bad flags EINVAL",
-          h_vmo_create(H_VMO_MAX_SIZE + 1, 0) == -1 && errno == EFBIG && h_vmo_create(4096, 1) == -1 && errno == EINVAL);
+    int v = new_vmo(10000, 0);
+    check("vmo: create", v > 2048 && mx_object_get_info(v, &in) == 0 && in.type == MX_OBJ_TYPE_VMO && in.rights == MX_RIGHTS_VMO &&
+          mx_vmo_get_size(v, &size) == 0 && size == 10000);
+    check("vmo: too big OUT_OF_RANGE, bad flags INVALID_ARGS",
+          new_vmo(MX_VMO_MAX_SIZE + 1, 0) == MX_ERR_OUT_OF_RANGE && new_vmo(4096, 1) == MX_ERR_INVALID_ARGS);
     memset(buf, 'x', sizeof(buf));
-    check("vmo: new memory reads as zeros", h_vmo_read(v, buf, 5000, 64) == 64 && buf[0] == 0 && buf[63] == 0);
-    check("vmo: write across a page boundary", h_vmo_write(v, "abcdef", 4093, 6) == 6);
+    check("vmo: new memory reads as zeros", vmo_rd(v, buf, 5000, 64) == 64 && buf[0] == 0 && buf[63] == 0);
+    check("vmo: write across a page boundary", vmo_wr(v, "abcdef", 4093, 6) == 6);
     memset(buf, 0, sizeof(buf));
-    check("vmo: read it back", h_vmo_read(v, buf, 4093, 6) == 6 && memcmp(buf, "abcdef", 6) == 0);
+    check("vmo: read it back", vmo_rd(v, buf, 4093, 6) == 6 && memcmp(buf, "abcdef", 6) == 0);
     check("vmo: read at the end is short, after it 0",
-          h_vmo_read(v, buf, 9990, 64) == 10 && h_vmo_read(v, buf, 20000, 8) == 0);
-    check("vmo: write at the end is short, after it EFBIG",
-          h_vmo_write(v, "0123456789AB", 9995, 12) == 5 && h_vmo_write(v, "x", 10000, 1) == -1 && errno == EFBIG);
-    check("vmo: bad buffer EFAULT", h_vmo_read(v, (void *) 0x10, 0, 8) == -1 && errno == EFAULT);
+          vmo_rd(v, buf, 9990, 64) == 10 && vmo_rd(v, buf, 20000, 8) == 0);
+    check("vmo: write at the end is short, after it OUT_OF_RANGE",
+          vmo_wr(v, "0123456789AB", 9995, 12) == 5 && vmo_wr(v, "x", 10000, 1) == MX_ERR_OUT_OF_RANGE);
+    check("vmo: bad buffer BAD_ADDRESS", vmo_rd(v, (void *) 0x10, 0, 8) == MX_ERR_BAD_ADDRESS);
 
     // Mapping: the size rounded up to pages (3)
-    char *m = h_vmo_map(v, NULL, 3 * 4096, PROT_READ | PROT_WRITE, 0, 0);
-    check("vmo: map", m != MAP_FAILED);
-    if(m == MAP_FAILED)
+    char *m = map(v, 3 * 4096, RW, 0);
+    check("vmo: map", m != NULL);
+    if(m == NULL)
         return;
     check("vmo: the mapping shows what was written", memcmp(m + 4093, "abcdef", 6) == 0);
     strcpy(m + 8192, "through the mapping");
     memset(buf, 0, sizeof(buf));
     check("vmo: a write to the mapping is in the object",
-          h_vmo_read(v, buf, 8192, 20) == 20 && strcmp(buf, "through the mapping") == 0);
-    char *m2 = h_vmo_map(v, NULL, 4096, PROT_READ, 0, 8192);
+          vmo_rd(v, buf, 8192, 20) == 20 && strcmp(buf, "through the mapping") == 0);
+    char *m2 = map(v, 4096, MX_VM_PERM_READ, 8192);
     check("vmo: a second mapping at an offset sees the same pages",
-          m2 != MAP_FAILED && strcmp(m2, "through the mapping") == 0);
+          m2 != NULL && strcmp(m2, "through the mapping") == 0);
     m[8192] = 'T';
-    check("vmo: ... at once", m2 != MAP_FAILED && m2[0] == 'T');
-    if(m2 != MAP_FAILED)
+    check("vmo: ... at once", m2 != NULL && m2[0] == 'T');
+    if(m2 != NULL)
         munmap(m2, 4096);
-    check("vmo: map past the end / unaligned offset / bad flags EINVAL",
-          h_vmo_map(v, NULL, 4 * 4096, PROT_READ, 0, 0) == MAP_FAILED && errno == EINVAL &&
-          h_vmo_map(v, NULL, 4096, PROT_READ, 0, 100) == MAP_FAILED && errno == EINVAL &&
-          h_vmo_map(v, NULL, 4096, PROT_READ, MAP_PRIVATE, 0) == MAP_FAILED && errno == EINVAL);
+    check("vmo: map past the end / unaligned offset / bad flags INVALID_ARGS",
+          map(v, 4 * 4096, MX_VM_PERM_READ, 0) == NULL && map_st == MX_ERR_INVALID_ARGS &&
+          map(v, 4096, MX_VM_PERM_READ, 100) == NULL && map_st == MX_ERR_INVALID_ARGS &&
+          map(v, 4096, MX_VM_PERM_READ | 0x100, 0) == NULL && map_st == MX_ERR_INVALID_ARGS);
 
     // Rights
-    int ro = h_duplicate(v, H_RIGHT_READ | H_RIGHT_MAP);
-    char *r = h_vmo_map(ro, NULL, 4096, PROT_READ, 0, 4096);
-    check("vmo: read only handle: PROT_WRITE EACCES, PROT_READ fine",
-          h_vmo_map(ro, NULL, 4096, PROT_READ | PROT_WRITE, 0, 0) == MAP_FAILED && errno == EACCES &&
-          r != MAP_FAILED && r[0] == 'd');
+    int ro = dup_h(v, MX_RIGHT_READ | MX_RIGHT_MAP);
+    char *r = map(ro, 4096, MX_VM_PERM_READ, 4096);
+    check("vmo: read only handle: PROT_WRITE ACCESS_DENIED, PROT_READ fine",
+          map(ro, 4096, RW, 0) == NULL && map_st == MX_ERR_ACCESS_DENIED &&
+          r != NULL && r[0] == 'd');
     check("vmo: ... and the mapping can't be made writable",
-          r != MAP_FAILED && mprotect(r, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
-    check("vmo: read only handle can't write", h_vmo_write(ro, "x", 0, 1) == -1 && errno == EACCES);
-    int nomap = h_duplicate(v, H_RIGHT_READ | H_RIGHT_WRITE);
-    check("vmo: no MAP right EACCES", h_vmo_map(nomap, NULL, 4096, PROT_READ, 0, 0) == MAP_FAILED && errno == EACCES);
-    h_close(nomap);
-    h_close(ro);
-    if(r != MAP_FAILED)
+          r != NULL && mprotect(r, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+    check("vmo: read only handle can't write", vmo_wr(ro, "x", 0, 1) == MX_ERR_ACCESS_DENIED);
+    int nomap = dup_h(v, MX_RIGHT_READ | MX_RIGHT_WRITE);
+    check("vmo: no MAP right ACCESS_DENIED", map(nomap, 4096, MX_VM_PERM_READ, 0) == NULL && map_st == MX_ERR_ACCESS_DENIED);
+    mx_handle_close(nomap);
+    mx_handle_close(ro);
+    if(r != NULL)
         munmap(r, 4096);
 
     // fork shares the mapping (not the handle)
     int pid = fork();
     if(pid == 0) {
         strcpy(m, "from the child");
-        exit(h_info(v, &in) == -1 ? 0 : 1);
+        exit(mx_object_get_info(v, &in) == MX_ERR_BAD_HANDLE ? 0 : 1);
     }
     memset(buf, 0, sizeof(buf));
     check("vmo: fork: the child writes into the shared mapping, has no handle",
-          wait_status(pid) == 0 && h_vmo_read(v, buf, 0, 15) == 15 && strcmp(buf, "from the child") == 0);
+          wait_status(pid) == 0 && vmo_rd(v, buf, 0, 15) == 15 && strcmp(buf, "from the child") == 0);
 
     // Through a channel to another handle; the mapping outlives the handles
     int c[2];
-    h_channel_create(0, c);
-    int32_t send = h_duplicate(v, H_RIGHT_SAME_RIGHTS);
+    new_channel(0, c);
+    int32_t send = dup_h(v, MX_RIGHT_SAME_RIGHTS);
     int32_t got = 0;
     uint32_t ab, ah;
-    int ok = h_channel_write(c[0], "vmo", 3, &send, 1) == 0 &&
-             h_channel_read(c[1], buf, sizeof(buf), &got, 1, &ab, &ah) == 0 && ah == 1;
-    char *m3 = ok ? h_vmo_map(got, NULL, 4096, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
+    int ok = mx_channel_write(c[0], "vmo", 3, &send, 1) == 0 &&
+             mx_channel_read(c[1], buf, sizeof(buf), &got, 1, &ab, &ah) == 0 && ah == 1;
+    char *m3 = ok ? map(got, 4096, RW, 0) : NULL;
     check("vmo: sent through a channel and mapped: the same memory",
-          m3 != MAP_FAILED && strcmp(m3, "from the child") == 0);
-    h_close(c[0]);
-    h_close(c[1]);
-    h_close(got);
-    h_close(v);
+          m3 != NULL && strcmp(m3, "from the child") == 0);
+    mx_handle_close(c[0]);
+    mx_handle_close(c[1]);
+    mx_handle_close(got);
+    mx_handle_close(v);
     check("vmo: mappings keep the memory after the last handle closed",
-          m3 != MAP_FAILED && strcmp(m, "from the child") == 0 && (m3[1] = 'R', m[1] == 'R'));
+          m3 != NULL && strcmp(m, "from the child") == 0 && (m3[1] = 'R', m[1] == 'R'));
     munmap(m, 3 * 4096);
-    if(m3 != MAP_FAILED)
+    if(m3 != NULL)
         munmap(m3, 4096);
 
     // Big and lazy: 64 MB costs nothing until touched
-    int big = h_vmo_create(64 << 20, 0);
-    char *bm = big > 0 ? h_vmo_map(big, NULL, 64 << 20, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
-    ok = bm != MAP_FAILED;
+    int big = new_vmo(64 << 20, 0);
+    char *bm = big > 0 ? map(big, 64 << 20, RW, 0) : NULL;
+    ok = bm != NULL;
     if(ok) {
         bm[(64 << 20) - 1] = 7;
-        ok = h_vmo_read(big, buf, (64 << 20) - 1, 1) == 1 && buf[0] == 7;
+        ok = vmo_rd(big, buf, (64 << 20) - 1, 1) == 1 && buf[0] == 7;
         munmap(bm, 64 << 20);
     }
-    h_close(big);
+    mx_handle_close(big);
     check("vmo: 64 MB object mapped whole, last byte shared", ok);
+}
+
+/* ------------------------------------------------------------------------- */
+/* libsys helpers: wait sets, channel call, status names                     */
+/* ------------------------------------------------------------------------- */
+
+static void test_libsys_helpers() {
+    static mx_waitset_t ws;
+    mx_wait_result_t res[4];
+    uint32_t n = 99;
+    mx_handle_t ev[MX_WAIT_MANY_MAX + 1];
+    mx_waitset_init(&ws);
+    int ok = 1;
+    for(uint32_t i = 0; i <= MX_WAIT_MANY_MAX; i++)
+        ev[i] = new_event();
+    for(uint32_t i = 0; i < MX_WAIT_MANY_MAX && ok; i++)
+        ok = mx_waitset_add(&ws, ev[i], MX_SIGNAL_SIGNALED, 1000 + i) == MX_OK;
+    check("libsys waitset: 64 entries, then NO_RESOURCES, a twice-added handle ALREADY_EXISTS",
+          ok && mx_waitset_add(&ws, ev[MX_WAIT_MANY_MAX], MX_SIGNAL_SIGNALED, 0) == MX_ERR_NO_RESOURCES &&
+          mx_waitset_add(&ws, ev[3], MX_SIGNAL_SIGNALED, 0) == MX_ERR_ALREADY_EXISTS);
+    check("libsys waitset: nothing signaled: TIMED_OUT, no results",
+          mx_waitset_wait(&ws, MX_MSEC(10), res, 4, &n) == MX_ERR_TIMED_OUT && n == 0);
+    mx_object_signal(ev[5], 0, MX_SIGNAL_SIGNALED);
+    mx_object_signal(ev[40], 0, MX_SIGNAL_SIGNALED);
+    ok = mx_waitset_wait(&ws, MX_SEC(1), res, 4, &n) == MX_OK && n == 2 && res[0].handle == ev[5] &&
+         res[0].cookie == 1005 && res[1].cookie == 1040 && res[1].pending == MX_SIGNAL_SIGNALED;
+    check("libsys waitset: the signaled entries with their cookies, in order", ok);
+    ok = mx_waitset_wait(&ws, MX_SEC(1), res, 1, &n) == MX_OK && n == 1 && res[0].cookie == 1005;
+    check("libsys waitset: results cut at max", ok);
+    ok = mx_waitset_remove(&ws, ev[5]) == MX_OK && mx_waitset_remove(&ws, ev[5]) == MX_ERR_NOT_FOUND &&
+         mx_waitset_modify(&ws, ev[40], MX_SIGNAL_USER0) == MX_OK &&
+         mx_waitset_wait(&ws, 0, res, 4, &n) == MX_ERR_TIMED_OUT &&
+         mx_waitset_add(&ws, ev[MX_WAIT_MANY_MAX], MX_SIGNAL_SIGNALED, 7) == MX_OK &&
+         mx_object_signal(ev[MX_WAIT_MANY_MAX], 0, MX_SIGNAL_SIGNALED) == MX_OK &&
+         mx_waitset_wait(&ws, 0, res, 4, &n) == MX_OK && n == 1 && res[0].cookie == 7;
+    check("libsys waitset: remove, modify, add after remove", ok);
+    for(uint32_t i = 0; i <= MX_WAIT_MANY_MAX; i++)
+        mx_handle_close(ev[i]);
+    mx_waitset_init(&ws);
+    int64_t t0 = mono_ns();
+    check("libsys waitset: empty: sleeps the timeout, INVALID_ARGS without one",
+          mx_waitset_wait(&ws, MX_MSEC(20), res, 4, &n) == MX_ERR_TIMED_OUT && mono_ns() - t0 >= 19000000LL &&
+          mx_waitset_wait(&ws, MX_TIME_INFINITE, res, 4, &n) == MX_ERR_INVALID_ARGS);
+
+    // Channel call: the reply is the next message at the caller's end
+    mx_handle_t c[2] = { 0, 0 };
+    char req[8] = { 0 }, rep[8] = { 0 };
+    uint32_t ab = 0, ah = 0;
+    new_channel(0, c);
+    check("libsys channel: read_wait TIMED_OUT on an empty channel",
+          mx_channel_read_wait(c[0], rep, sizeof(rep), NULL, 0, MX_MSEC(10), &ab, &ah) == MX_ERR_TIMED_OUT);
+    mx_channel_write(c[1], "pong", 4, NULL, 0);
+    mx_channel_call_args_t args = { "ping", NULL, 4, 0, rep, NULL, sizeof(rep), 0 };
+    ok = mx_channel_call(c[0], &args, MX_SEC(1), &ab, &ah) == MX_OK && ab == 4 && memcmp(rep, "pong", 4) == 0 &&
+         mx_channel_read(c[1], req, sizeof(req), NULL, 0, &ab, &ah) == MX_OK && memcmp(req, "ping", 4) == 0;
+    check("libsys channel: call writes the request and reads the reply", ok);
+    mx_handle_close(c[1]);
+    check("libsys channel: call to a closed peer PEER_CLOSED",
+          mx_channel_call(c[0], &args, MX_SEC(1), &ab, &ah) == MX_ERR_PEER_CLOSED);
+    mx_handle_close(c[0]);
+
+    check("libsys: status names, closing MX_HANDLE_INVALID is fine, a stale handle BAD_HANDLE",
+          strcmp(mx_status_str(MX_ERR_TIMED_OUT), "MX_ERR_TIMED_OUT") == 0 &&
+          strcmp(mx_status_str(-9999), "MX_ERR_UNKNOWN") == 0 && mx_handle_close(MX_HANDLE_INVALID) == MX_OK &&
+          mx_handle_close(c[0]) == MX_ERR_BAD_HANDLE);
 }
 
 void test_kobjects(char *self, check_fn chk) {
@@ -699,4 +830,5 @@ void test_kobjects(char *self, check_fn chk) {
     test_channel_cycle_race();
     test_wait_cancel();
     test_vmo();
+    test_libsys_helpers();
 }

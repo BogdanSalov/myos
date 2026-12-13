@@ -157,7 +157,9 @@ typedef struct h_channel_read_args {
  * directory and process group, with the caller's descriptors 0, 1, 2 only,
  * and with exactly the handles listed: they move out of the caller's table
  * (each needs TRANSFER; on any error none moves) into the child's, where
- * h_startup_handles gives their values in the same order. flags: 0.
+ * h_startup_handles gives their values in the same order. flags: 0 or
+ * H_SPAWN_NEW_PGROUP (the child leads a new process group, like
+ * setpgid(0, 0) before it runs; it stays in the caller's session).
  *
  * Its parent is the caller, so waitpid works as for any child (and SIGCHLD
  * comes). It also ends as a zombie no longer: once it has ended and no handle
@@ -173,6 +175,7 @@ typedef struct h_channel_read_args {
                              H_RIGHT_DESTROY)
 #define H_RIGHTS_THREAD     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 #define H_SPAWN_MAX_HANDLES 64
+#define H_SPAWN_NEW_PGROUP  1u      // h_process_spawn flags
 
 #define H_TASK_EXITED       1       // flags: it has ended (TERMINATED)
 

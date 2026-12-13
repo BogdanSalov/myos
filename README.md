@@ -291,6 +291,31 @@ musl-gcc -static-pie -fPIE -O2 prog.c -o prog                     # або stati
 
 Адреси нижче 8 МБ належать ядру, тому звичайна `-static` програма (типово з 0x400000) потребує `-Ttext-segment`. Динамічні програми — див. нижче. musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Приклад і перевірки: `apps/musltest/musltest.c` (`make` збирає її, якщо знайде `musl-gcc`; `systest` її запускає).
 
+### libsys: власний API MyOS
+
+`libsys` (каталог `libsys/`) — тонка бібліотека над об'єктами ядра: handle, event, таймер, канал, VMO, процеси й потоки. Вона не залежить від C-бібліотеки (власні заглушки інструкції `syscall`, без `errno`), тож той самий архів `build/libsys/libsys.a` працює і з програмами на вбудованій libc, і з програмами на musl. Підключення: `#include <libsys.h>`.
+
+```bash
+# вбудовані програми: заголовок і архів додає Makefile (USER_CFLAGS, правило $(APPS))
+# програма з musl:
+musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libsys/libsys.a -o prog
+```
+
+Правила іменування:
+
+| Що | Вигляд | Приклад |
+|---|---|---|
+| функції | `mx_<об'єкт>_<дія>` | `mx_channel_write`, `mx_process_spawn`, `mx_object_wait_many` |
+| типи | `mx_<назва>_t` | `mx_handle_t`, `mx_status_t`, `mx_object_info_t` |
+| константи | `MX_<ГРУПА>_<НАЗВА>` | `MX_RIGHT_READ`, `MX_SIGNAL_READABLE`, `MX_OBJ_TYPE_VMO` |
+| коди стану | `MX_OK`, `MX_ERR_<НАЗВА>` | `MX_ERR_BAD_HANDLE`, `MX_ERR_TIMED_OUT` |
+
+`mx` — скорочено «MyOS» (як `zx` у Zircon); `sys_*`/`SYS_*` лишаються за обробниками й номерами викликів у ядрі. Об'єкт — це вид об'єкта ядра (`handle`, `object` — будь-який об'єкт, `event`, `timer`, `channel`, `vmo`, `process`, `thread`, `waitset`), дія — дієслово (`create`, `close`, `read`, `wait_one`, `get_info`). Кожен виклик повертає `mx_status_t`, а те, що він створює чи знаходить, віддає через вказівники в кінці списку аргументів. `MX_ERR_*` — це від'ємні номери `errno` Linux, тож `-st` можна віддати в `strerror`; `mx_status_str(st)` дає назву коду. Тайм-аути відносні: `MX_MSEC(100)`, `MX_SEC(1)`, `MX_TIME_INFINITE`.
+
+Крім прямих обгорток над викликами 1001–1046, є помічники: `mx_waitset_*` (набір до 64 handle з `cookie` для циклу подій над `mx_object_wait_many`), `mx_channel_read_wait` і `mx_channel_call` (запит і відповідь, один запит у польоті), `mx_timer_start_once`, `mx_process_wait` (кінець процесу й код виходу; `MX_WAIT_EXITED`, `MX_WAIT_EXIT_CODE`...), `mx_spawn` (запуск у вказаній теці; змінює теку того, хто викликає, на час виклику, тож не для програм з потоками) і `mx_startup_handle(i)`. Опція `MX_SPAWN_NEW_PGROUP` дає дитині власну групу процесів ще до її старту. `mx_object_signal` — один системний виклик без `errno`, його можна викликати з обробника сигналу.
+
+Старі обгортки `h_*` з `include/lib/handle.h` (`-1` і `errno`) лишаються для сумісності. Константи `libsys` перевіряються під час збирання проти заголовків ядра (`libsys/abi-check.c`), тож розійтися вони не можуть.
+
 ### Динамічні програми (musl, `/system/lib`)
 
 Динамічний лінкер — це сам `libc.so` з musl. Ядро лише читає `PT_INTERP` програми, кладе програму з 8 МБ, а лінкер одразу за нею, і передає йому керування (`AT_BASE`, `AT_PHDR`, `AT_ENTRY` в `auxv`). Далі лінкер сам відкриває бібліотеки, відображає їх через `mmap`, робить релокації, TLS, `dlopen`. Шляхи в MyOS:
@@ -340,6 +365,7 @@ gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
 - `proc/kobject.c`, `proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `include/lib/handle.h`).
 - `proc/ktimer.c`, `proc/channel.c`, `proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map` — `MAP_SHARED` файла безшляхової `vmofs`); виклики 1010–1021.
 - `proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
+- `libsys/` — бібліотека `libsys` для програм (`<libsys.h>`, функції `mx_*`, коди `MX_ERR_*`) над усіма викликами handle; див. «libsys: власний API MyOS».
 - `proc/task.c` — handle процесів і потоків: `h_process_self`, `h_thread_self`, `h_process_spawn` (нова програма без `fork`, з явним набором handle, які дитина бере через `h_startup_handles`), `h_process_kill`, `h_process_info`/`h_thread_info` (код виходу); сигнал `TERMINATED` чекається в `h_wait_many`; дитину зі `spawn` прибирає `waitpid` або ядро, коли закрито останній handle на неї. Виклики 1040–1046.
 - `fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
 - `drivers/ahci/` — диски SATA (AHCI), `drivers/nvme/` — диски NVMe, `drivers/ata/` — IDE, `drivers/floppy/` — дискета; `hal/device.c` — таблиця дисків.

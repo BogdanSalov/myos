@@ -46,8 +46,9 @@ BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib
 #   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
 #                          the running program (the scheduler saves them, hal/fpu.h)
 KERNEL_CFLAGS := $(BASE_CFLAGS) -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I $(ROOT)/include
-# include/lib first: <net/route.h> in a program is the user header, not the kernel one
-USER_CFLAGS := $(BASE_CFLAGS) -I $(ROOT)/include/lib -I $(ROOT)/include
+# include/lib first: <net/route.h> in a program is the user header, not the kernel one.
+# libsys/include: <libsys.h>, MyOS's own API (handles and kernel objects)
+USER_CFLAGS := $(BASE_CFLAGS) -I $(ROOT)/include/lib -I $(ROOT)/include -I $(ROOT)/libsys/include
 ASFLAGS := -f elf64
 LDFLAGS := -m elf_x86_64 -z max-page-size=0x1000
 
@@ -66,6 +67,17 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 USER_LIB_C := lib/crt/crt0.c lib/stdio.c lib/string.c lib/system_calls.c lib/stdlib.c lib/unistd.c lib/errno.c lib/proctext.c lib/math.c lib/signal.c lib/time.c lib/mman.c lib/ipc.c lib/term.c lib/gui.c lib/vtscreen.c lib/keymap.c lib/seat.c lib/fs.c lib/pthread.c lib/inet.c lib/handle.c
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
+
+# libsys (libsys/): kernel objects behind handles with MX_* types and status codes.
+# Needs no C library (own system call stubs, no errno), position independent: the
+# one archive links into the in-tree programs and into musl ones (static, static-pie,
+# dynamic PIE). abi-check.o compares its constants with the kernel's headers
+LIBSYS := $(BUILD)/libsys/libsys.a
+LIBSYS_C := $(wildcard libsys/src/*.c)
+LIBSYS_OBJ := $(patsubst libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
+LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror -m64 -ffreestanding -fno-builtin \
+	-fno-tree-loop-distribute-patterns -fPIE -fno-stack-protector -fno-common \
+	-fno-asynchronous-unwind-tables -MMD -MP -I $(ROOT)/libsys/include
 
 # Programs: build/bin/<name>, installed in /apps on the disks
 BIN := $(BUILD)/bin
@@ -136,10 +148,23 @@ $(BUILD)/user/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-# -s: no debug information in the programs (smaller files on the disks)
-$(APPS): $(USER_LIB_OBJ) $(USER_LD)
+$(BUILD)/libsys/%.o: libsys/src/%.c
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^)
+	$(CC) $(LIBSYS_CFLAGS) -c $< -o $@
+
+$(BUILD)/libsys/abi-check.o: libsys/abi-check.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
+	@rm -f $@
+	$(AR) rcs $@ $(LIBSYS_OBJ)
+
+# -s: no debug information in the programs (smaller files on the disks).
+# libsys.a after the objects: only the parts a program uses are linked
+$(APPS): $(USER_LIB_OBJ) $(USER_LD) $(LIBSYS)
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(LIBSYS)
 
 # --- musl (optional) ------------------------------------------------------------
 #
@@ -198,12 +223,14 @@ MUSL_APPS := $(BIN)/musltest $(MUSL_PIE)
 APPS += $(MUSL_APPS)
 apps: $(MUSL_APPS)
 endif
-$(BIN)/musltest: apps/musltest/musltest.c $(MUSL_DEP)
+# libsys: -I libsys/include and the archive (musltest checks it from a musl program)
+MUSL_LIBSYS := -I libsys/include
+$(BIN)/musltest: apps/musltest/musltest.c $(MUSL_DEP) $(LIBSYS)
 	@mkdir -p $(dir $@)
-	$(MUSL_GCC) -static -O2 -Wall -Werror -s -Wl,-Ttext-segment=0x800000 $< -o $@
-$(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_DEP)
+	$(MUSL_GCC) -static -O2 -Wall -Werror -s -Wl,-Ttext-segment=0x800000 $(MUSL_LIBSYS) $< $(LIBSYS) -o $@
+$(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_DEP) $(LIBSYS)
 	@mkdir -p $(dir $@)
-	$(MUSL_GCC) -static-pie -fPIE -O2 -Wall -Werror -s $< -o $@
+	$(MUSL_GCC) -static-pie -fPIE -O2 -Wall -Werror -s $(MUSL_LIBSYS) $< $(LIBSYS) -o $@
 
 # Dynamic linking: musl's libc.so is the C library and the dynamic linker at once.
 # Only lib/libc.so goes to MyOS (the headers stay on this machine). build/system is

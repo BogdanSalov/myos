@@ -2,9 +2,10 @@
  * A test program built with musl (musl-gcc -static, and -static-pie) when
  * musl-gcc is installed: what a foreign C library needs from the kernel
  * (initial stack and auxv, TLS, stdio over readv/writev, signals, vfork,
- * threads...). Run by systest (test_musl) with stdin/stdout on pipes:
+ * threads...), and libsys (<libsys.h>) linked into a musl program. Run by
+ * systest (test_musl) with stdin/stdout on pipes:
  *     musltest arg1            the whole test; reads "1 2\n3\nline two\nrest"
- *     musltest quick           argv, environment, auxv and stdout only
+ *     musltest quick           argv, environment, auxv, stdout and libsys only
  *     musltest child           exits with 42 (posix_spawn)
  *     musltest tty             on a terminal: "ready 1", three scanf, "sum=... n=3"
  * Prints "ok ..." / "FAIL ..." lines, "musltest: N failed" and, with no
@@ -34,6 +35,7 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <elf.h>
+#include <libsys.h>
 
 extern char **environ;
 
@@ -298,6 +300,105 @@ static void test_processes(char *self) {
     close(p[1]);
 }
 
+/*
+ * libsys from a musl program: the same archive as MyOS's own programs use
+ * (own system call stubs, status codes instead of errno)
+ */
+static void test_libsys(char *self) {
+    mx_handle_t ev = 0, a = 0, b = 0, got[2] = { 0, 0 };
+    mx_signals_t obs = 0;
+    mx_object_info_t info;
+    int ok = mx_event_create(0, &ev) == MX_OK && mx_object_signal(ev, 0, MX_SIGNAL_SIGNALED) == MX_OK &&
+             mx_object_wait_one(ev, MX_SIGNAL_SIGNALED, 0, &obs) == MX_OK && obs == MX_SIGNAL_SIGNALED &&
+             mx_object_get_info(ev, &info) == MX_OK && info.type == MX_OBJ_TYPE_EVENT &&
+             info.rights == MX_RIGHTS_EVENT;
+    check("libsys: event", ok);
+    errno = 0;
+    check("libsys: status codes, errno untouched",
+          mx_handle_close(12345) == MX_ERR_BAD_HANDLE && errno == 0 &&
+          strcmp(mx_status_str(MX_ERR_BAD_HANDLE), "MX_ERR_BAD_HANDLE") == 0 &&
+          mx_handle_close(MX_HANDLE_INVALID) == MX_OK);
+
+    // A message with the event in it
+    char buf[16] = { 0 };
+    uint32_t nb = 0, nh = 0;
+    ok = mx_channel_create(0, &a, &b) == MX_OK && mx_channel_write(a, "hello", 5, &ev, 1) == MX_OK &&
+         mx_object_get_info(ev, &info) == MX_ERR_BAD_HANDLE &&
+         mx_channel_read(b, buf, sizeof(buf), got, 2, &nb, &nh) == MX_OK && nb == 5 && nh == 1 &&
+         memcmp(buf, "hello", 5) == 0 && mx_object_get_info(got[0], &info) == MX_OK &&
+         info.type == MX_OBJ_TYPE_EVENT && (info.signals & MX_SIGNAL_SIGNALED);
+    check("libsys: channel moves a handle", ok);
+    ok = mx_channel_read(b, buf, sizeof(buf), NULL, 0, &nb, &nh) == MX_ERR_SHOULD_WAIT &&
+         mx_handle_close(a) == MX_OK &&
+         mx_channel_read_wait(b, buf, sizeof(buf), NULL, 0, MX_SEC(1), &nb, &nh) == MX_ERR_PEER_CLOSED;
+    check("libsys: channel empty, then peer closed", ok);
+    mx_handle_close(b);
+    mx_handle_close(got[0]);
+
+    // Shared memory: written through the handle, seen through a mapping
+    mx_handle_t vmo = 0;
+    void *addr = NULL;
+    uint64_t size = 0, n = 0;
+    ok = mx_vmo_create(10000, 0, &vmo) == MX_OK && mx_vmo_get_size(vmo, &size) == MX_OK && size == 10000 &&
+         mx_vmo_write(vmo, "musl+myos", 5000, 9, &n) == MX_OK && n == 9 &&
+         mx_vmo_map(vmo, NULL, 0, 12288, MX_VM_PERM_READ | MX_VM_PERM_WRITE, &addr) == MX_OK &&
+         memcmp((char *) addr + 5000, "musl+myos", 9) == 0;
+    if(ok) {
+        memcpy(addr, "back", 4);
+        ok = mx_vmo_read(vmo, buf, 0, 4, &n) == MX_OK && n == 4 && memcmp(buf, "back", 4) == 0;
+        munmap(addr, 12288);
+    }
+    check("libsys: VMO read, write, map", ok);
+    mx_handle_close(vmo);
+
+    // A timer and a pipe in one wait set
+    mx_handle_t t = 0, pr = 0;
+    int p[2];
+    mx_waitset_t ws;
+    mx_wait_result_t res[4];
+    uint32_t cnt = 0;
+    mx_waitset_init(&ws);
+    ok = pipe(p) == 0 && mx_timer_create(0, &t) == MX_OK && mx_handle_from_fd(p[0], MX_RIGHT_SAME_RIGHTS, &pr) == MX_OK &&
+         mx_waitset_add(&ws, t, MX_SIGNAL_SIGNALED, 1) == MX_OK &&
+         mx_waitset_add(&ws, pr, MX_SIGNAL_READABLE, 2) == MX_OK &&
+         mx_waitset_add(&ws, pr, MX_SIGNAL_READABLE, 3) == MX_ERR_ALREADY_EXISTS;
+    mx_time_t t0 = mx_clock_get_monotonic();
+    ok = ok && mx_timer_start_once(t, MX_MSEC(20)) == MX_OK &&
+         mx_waitset_wait(&ws, MX_SEC(2), res, 4, &cnt) == MX_OK && cnt == 1 && res[0].cookie == 1 &&
+         mx_clock_get_monotonic() - t0 >= MX_MSEC(19);
+    uint64_t fired = 0;
+    ok = ok && mx_timer_ack(t, &fired) == MX_OK && fired == 1 && write(p[1], "x", 1) == 1 &&
+         mx_waitset_wait(&ws, MX_SEC(2), res, 4, &cnt) == MX_OK && cnt == 1 && res[0].cookie == 2 &&
+         res[0].handle == pr;
+    check("libsys: timer and pipe in a wait set", ok);
+    mx_handle_close(t);
+    mx_handle_close(pr);
+    close(p[0]);
+    close(p[1]);
+
+    // Processes: spawn without fork, the exit code through the handle
+    mx_handle_t me = 0, child = 0;
+    mx_process_info_t pi;
+    int32_t status = -1;
+    char *args[] = { "musltest", "child", NULL };
+    ok = mx_process_self(&me) == MX_OK && mx_process_get_info(me, &pi) == MX_OK && pi.pid == getpid() &&
+         mx_process_spawn(self, args, NULL, NULL, 0, 0, &child) == MX_OK &&
+         mx_process_wait(child, MX_SEC(5), &status) == MX_OK && MX_WAIT_EXITED(status) &&
+         MX_WAIT_EXIT_CODE(status) == 42;
+    check("libsys: process self, spawn, wait", ok);
+    mx_handle_close(child);
+    mx_handle_close(me);
+    // Its own process group, started in /
+    char *pargs[] = { "musltest", "pgroup", NULL };
+    mx_spawn_t sp = { self, pargs, NULL, NULL, 0, MX_SPAWN_NEW_PGROUP, "/" };
+    char before[256] = "", after[256] = "";
+    ok = getcwd(before, sizeof(before)) && mx_spawn(&sp, &child) == MX_OK &&
+         mx_process_wait(child, MX_SEC(5), &status) == MX_OK && MX_WAIT_EXITED(status) &&
+         MX_WAIT_EXIT_CODE(status) == 0 && getcwd(after, sizeof(after)) && strcmp(before, after) == 0;
+    check("libsys: spawn in a new process group and another directory", ok);
+    mx_handle_close(child);
+}
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static long counter;
 
@@ -328,6 +429,11 @@ static void test_threads(void) {
 int main(int argc, char **argv) {
     if(argc > 1 && strcmp(argv[1], "child") == 0)
         return 42;
+    if(argc > 1 && strcmp(argv[1], "pgroup") == 0) {
+        // mx_spawn with MX_SPAWN_NEW_PGROUP and cwd "/"
+        char cwd[256];
+        return !(getpgrp() == getpid() && getcwd(cwd, sizeof(cwd)) && strcmp(cwd, "/") == 0);
+    }
     if(argc > 1 && strcmp(argv[1], "tty") == 0) {
         // stdout on a terminal is line buffered (TIOCGWINSZ works): "ready" shows
         // at its newline; each scanf gets one line of the terminal
@@ -341,6 +447,8 @@ int main(int argc, char **argv) {
     }
     scripted = getenv("MUSLTEST") != NULL;
     startup(argc, argv);
+    char *self = argv[0][0] == '/' ? argv[0] : "/apps/musltest";
+    test_libsys(self);
     if(argc > 1 && strcmp(argv[1], "quick") == 0) {
         printf("musltest quick: %d failed\n", failed);
         return failed != 0;
@@ -352,7 +460,7 @@ int main(int argc, char **argv) {
     test_files();
     test_system();
     test_signals();
-    test_processes(argv[0][0] == '/' ? argv[0] : "/apps/musltest");
+    test_processes(self);
     test_threads();
     printf("musltest: %d failed\n", failed);
     printf("bye");          // no newline: exit() must flush it
