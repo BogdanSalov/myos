@@ -1,0 +1,88 @@
+/*
+ * libsys: processes and threads
+ */
+
+#include "sys.h"
+
+mx_status_t mx_process_self(mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_out_handle(mx_syscall0(MX_SYS_PROCESS_SELF), out);
+}
+
+mx_status_t mx_thread_self(mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_out_handle(mx_syscall0(MX_SYS_THREAD_SELF), out);
+}
+
+mx_status_t mx_process_spawn(const char *path, char *const argv[], char *const envp[],
+                             const mx_handle_t *handles, uint32_t num_handles, uint32_t options,
+                             mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_out_handle(mx_syscall6(MX_SYS_PROCESS_SPAWN, (long) path, (long) argv, (long) envp,
+                                     (long) handles, num_handles, options), out);
+}
+
+mx_status_t mx_process_kill(mx_handle_t h) {
+    return mx_st(mx_syscall1(MX_SYS_PROCESS_KILL, h));
+}
+
+mx_status_t mx_process_get_info(mx_handle_t h, mx_process_info_t *out) {
+    return mx_st(mx_syscall2(MX_SYS_PROCESS_INFO, h, out));
+}
+
+mx_status_t mx_thread_get_info(mx_handle_t h, mx_thread_info_t *out) {
+    return mx_st(mx_syscall2(MX_SYS_THREAD_INFO, h, out));
+}
+
+mx_status_t mx_process_wait(mx_handle_t h, mx_duration_t timeout, int32_t *status) {
+    mx_status_t st = mx_object_wait_one(h, MX_SIGNAL_TERMINATED, timeout, 0);
+    if(st != MX_OK)
+        return st;
+    mx_process_info_t info;
+    st = mx_process_get_info(h, &info);
+    if(st == MX_OK && status)
+        *status = info.status;
+    return st;
+}
+
+mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint32_t *count) {
+    long r = mx_syscall2(MX_SYS_STARTUP_HANDLES, out, max);
+    if(r < 0)
+        return (mx_status_t) r;
+    if(count)
+        *count = (uint32_t) r;
+    return MX_OK;
+}
+
+mx_handle_t mx_startup_handle(uint32_t i) {
+    mx_handle_t hv[MX_SPAWN_MAX_HANDLES];
+    uint32_t n = 0;
+    if(mx_process_get_startup_handles(hv, MX_SPAWN_MAX_HANDLES, &n) != MX_OK || i >= n ||
+       i >= MX_SPAWN_MAX_HANDLES)
+        return MX_HANDLE_INVALID;
+    return hv[i];
+}
+
+#define PATH_LEN 256    // the kernel's longest working directory (PROC_PATH_LEN)
+
+mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out) {
+    if(s == 0 || out == 0)
+        return MX_ERR_INVALID_ARGS;
+    if(s->cwd == 0)
+        return mx_process_spawn(s->path, s->argv, s->envp, s->handles, s->num_handles, s->options, out);
+    // The kernel starts the child in the caller's directory: go there for the call
+    char old[PATH_LEN];
+    long r = mx_syscall2(MX_SYS_GETCWD, old, sizeof(old));
+    if(r < 0)
+        return (mx_status_t) r;
+    r = mx_syscall1(MX_SYS_CHDIR, s->cwd);
+    if(r < 0)
+        return (mx_status_t) r;
+    mx_status_t st = mx_process_spawn(s->path, s->argv, s->envp, s->handles, s->num_handles,
+                                      s->options, out);
+    mx_syscall1(MX_SYS_CHDIR, old);
+    return st;
+}

@@ -275,7 +275,7 @@ static void test_spawn_handles(char *self) {
     bad = h_process_spawn(self, argv, envp, nontr, 2, 0);
     keep = keep && bad == -1 && errno == EACCES && !closed(ev) && !closed(nt);
     h_close(nt);
-    bad = h_process_spawn(self, argv, envp, hv, 2, 1);
+    bad = h_process_spawn(self, argv, envp, hv, 2, 0x80);
     keep = keep && bad == -1 && errno == EINVAL;
     check("task: a failed spawn keeps the handles (ENOENT, twice, no TRANSFER, flags)", keep);
 
