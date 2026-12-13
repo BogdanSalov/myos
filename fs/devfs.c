@@ -27,7 +27,6 @@
  *              4096 with PCI Express), read only
  *  /dev/acpi/<table>       an ACPI table as the firmware wrote it (and RSDP),
  *              read only
- *  /dev/input/keyboard, /dev/input/mouse   input events (drivers/input/input.c)
  *  /dev/fb     the framebuffer (graphics mode only): ioctl, mmap, read/write
  *              (drivers/video/fbdev.c)
  *
@@ -53,7 +52,6 @@
 #include <drivers/acpi.h>
 #include <hal/block.h>
 #include <drivers/video.h>
-#include <drivers/input.h>
 #include <lib/sys/stat.h>
 
 /* ------------------------------------------------------------------------- */
@@ -216,7 +214,7 @@ static const file_ops_t no_file_ops = { 0 };
 static const file_ops_t raw_ops = { .read = raw_read };
 
 /*
- * Devices registered as "dir/name" (input/keyboard) are in a directory of their
+ * Devices registered as "dir/name" (acpi/DSDT) are in a directory of their
  * own: the directory is named after the first device that has its prefix
  */
 static int prefix_len(const char *name) {
@@ -463,7 +461,6 @@ void devfs_init() {
         for(int i = 0; i < nd && n_dev < MAX_DEVNODES; i++)
             devices[n_dev++] = disks[i];
         fbdev_register();
-        input_register_devices();
         pty_register();
     }
     vfs_mount("/dev", &devfs_type, "dev", NULL);

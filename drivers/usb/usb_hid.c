@@ -11,7 +11,7 @@
  *  - kernel parameter usbhid=boot: boot mice always use the boot protocol
  *  - one URB per device stays queued on the interrupt endpoint; its complete()
  *    (the "usb-io" thread) turns the report into mouse_report(), the same path
- *    as the PS/2 mouse: everything ends up in /dev/input/mouse
+ *    as the PS/2 mouse: everything ends up in the mouse input device
  *
  * Keyboards and other HID devices are not handled yet (probe says no).
  */

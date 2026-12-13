@@ -2,22 +2,20 @@
 #define DRIVERS_INPUT_H
 
 #include <types.h>
+#include <lib/input.h>
 
 /*
- * Input events for programs (drivers/input/input.c): /dev/input/keyboard and
- * /dev/input/mouse. The drivers report events from their interrupt handlers;
- * every open of the device has its own queue. Event layout: include/lib/input.h
+ * Input devices of the kernel's drivers (drivers/input/input.c), handed to
+ * programs as channels (mx_input_connect, include/lib/input.h). The drivers
+ * report events from their interrupt handlers; input_sync ends a group
+ * (SYN_REPORT) and sends it
  */
 
-#define INPUT_DEV_KEYBOARD  0
-#define INPUT_DEV_MOUSE     1
-#define INPUT_DEVS          2
-
-void input_register_devices();      // called by devfs_init
 // One event (interrupt context is fine); input_sync ends a group (SYN_REPORT)
 void input_report(int dev, uint16_t type, uint16_t code, int32_t value, uint32_t ch);
 void input_sync(int dev);
-// An open has grabbed the device: keys don't go to the terminal
-int input_grabbed(int dev);
+
+// input_connect(dev, flags, int32_t *out): a new connection to a device
+uint64_t sys_input_connect(uint64_t dev, uint64_t flags, uint64_t out);
 
 #endif

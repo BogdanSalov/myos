@@ -6,8 +6,10 @@
  *   compdemo client <i>   a client (started by the server)
  *
  * What it shows of the system:
- *  - the server owns /dev/fb and both /dev/input devices (the keyboard is
- *    grabbed) and waits for all of them and its clients in one poll()
+ *  - the server gets the screen and the input channels from seatd as the
+ *    desktop (VT 7, like the compositor: one of the two at a time; without
+ *    seatd it takes them itself) and waits for them, its listening socket and
+ *    its clients in one libsys wait set
  *  - clients connect to a local socket (/tmp/compdemo.sock); each puts its
  *    window in a memfd (memfd_create + ftruncate + mmap MAP_SHARED) and sends
  *    the descriptor to the server with the first message (send_fds). The
@@ -33,6 +35,8 @@
 #include <sys/socket.h>
 #include <fb.h>
 #include <input.h>
+#include <seat.h>
+#include <libsys.h>
 
 #define SOCK_PATH   "/tmp/compdemo.sock"
 #define MAX_CLIENTS 6
@@ -158,6 +162,7 @@ static int client_main(int idx) {
 
 typedef struct {
     int fd;                 // socket of the client (-1: free slot)
+    mx_handle_t hd;         // fd as a handle, to wait on
     int pid;
     uint32_t *px;           // its window buffer (NULL until MSG_CREATE)
     int w, h, x, y;
@@ -289,6 +294,7 @@ static void drop_window(int i) {
         munmap(w->px, (size_t) w->w * w->h * 4);
     if(w->fd >= 0)
         close(w->fd);
+    mx_handle_close(w->hd);
     int k = 0;
     while(k < nwin && order[k] != i)
         k++;
@@ -346,22 +352,42 @@ static int client_message(int i) {
     return 0;
 }
 
-static int server_main(char *self, int seconds) {
-    int fd = open("/dev/fb", O_RDWR);
-    if(fd < 0) {
-        printf("compdemo: /dev/fb: %s\n", strerror(errno));
-        return 1;
+static seat_t seat;
+
+// The screen from seatd (VT 7) or, without seatd, directly: 0, -1
+static int take_screen() {
+    if(seat_open(&seat, SEAT_DESKTOP_VT, 1) < 0) {
+        printf("compdemo: no seat (the compositor runs?): %s\n", strerror(errno));
+        return -1;
     }
-    if(ioctl(fd, FBIOGET_INFO, &fb) < 0) {
+    seat_event_t se;
+    while(1) {
+        int r = seat_dispatch(&seat, &se);
+        if(r < 0)
+            return -1;
+        if(r == 1 && se.type == SEAT_EV_ENABLE)
+            return 0;
+        if(r == 1 && se.type == SEAT_EV_DISABLE)
+            seat_ack_disable(&seat);
+        if(r == 0 && seat_poll(&seat, -1) < 0)
+            return -1;
+    }
+}
+
+enum { W_LISTEN = -1, W_KBD = -2, W_MOUSE = -3, W_SEAT = -4 };
+
+static int server_main(char *self, int seconds) {
+    if(take_screen() < 0)
+        return 1;
+    if(ioctl(seat.fb, FBIOGET_INFO, &fb) < 0) {
         printf("compdemo: FBIOGET_INFO: %s\n", strerror(errno));
         return 1;
     }
     fast32 = fb.bytes_per_pixel == 4 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 &&
              fb.red_size == 8 && fb.green_size == 8 && fb.blue_size == 8;
-    screen = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    screen = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, seat.fb, 0);
     back = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     wallpaper = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    close(fd);
     if(screen == MAP_FAILED || back == MAP_FAILED || wallpaper == MAP_FAILED) {
         printf("compdemo: mmap: %s\n", strerror(errno));
         return 1;
@@ -375,30 +401,19 @@ static int server_main(char *self, int seconds) {
     addr.sun_family = AF_UNIX;
     strcpy(addr.sun_path, SOCK_PATH);
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0) {
+    mx_handle_t ls_h = MX_HANDLE_INVALID;
+    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0 ||
+       mx_handle_from_fd(ls, MX_RIGHT_WAIT, &ls_h) != MX_OK) {
         printf("compdemo: %s: %s\n", SOCK_PATH, strerror(errno));
         return 1;
     }
-    int kbd = open("/dev/input/keyboard", O_RDONLY);
-    int mouse = open("/dev/input/mouse", O_RDONLY);
-    if(kbd < 0 || mouse < 0) {
-        printf("compdemo: /dev/input: %s\n", strerror(errno));
-        return 1;
-    }
-    fcntl(kbd, F_SETFD, FD_CLOEXEC);
-    fcntl(mouse, F_SETFD, FD_CLOEXEC);
-    fcntl(kbd, F_SETFL, O_NONBLOCK);
-    fcntl(mouse, F_SETFL, O_NONBLOCK);
-    ioctl(kbd, INPUTIO_GRAB, (void *) 1);
-    input_info_t mi;
+    // The mouse's INFO (with the first events) puts the pointer where the kernel's is
     int cx = fb.width / 2, cy = fb.height / 2;
-    if(ioctl(mouse, INPUTIO_GET_INFO, &mi) == 0) {
-        cx = mi.x;
-        cy = mi.y;
-    }
 
-    for(int i = 0; i < MAX_CLIENTS; i++)
+    for(int i = 0; i < MAX_CLIENTS; i++) {
         win[i].fd = -1;
+        win[i].hd = MX_HANDLE_INVALID;
+    }
     int pids[MAX_CLIENTS], npids = 0;
     for(int i = 0; i < nclients; i++) {
         int pid = fork();
@@ -414,70 +429,98 @@ static int server_main(char *self, int seconds) {
     }
 
     unsigned long end = ticks() + seconds * 1000UL, last = 0;
-    int quit = 0, drag = -1, dragx = 0, dragy = 0, frames = 0, dirty = 1;
-    input_event_t ev[64];
+    int quit = 0, drag = -1, dragx = 0, dragy = 0, frames = 0, dirty = 1, enabled = 1;
+    static input_msg_t m;
     while(!quit && ticks() < end) {
-        struct pollfd pf[3 + MAX_CLIENTS];
-        int who[3 + MAX_CLIENTS];
-        int n = 0;
-        pf[n].fd = ls; pf[n].events = POLLIN; who[n++] = -1;
-        pf[n].fd = kbd; pf[n].events = POLLIN; who[n++] = -2;
-        pf[n].fd = mouse; pf[n].events = POLLIN; who[n++] = -3;
-        for(int i = 0; i < MAX_CLIENTS; i++) {
-            if(win[i].fd >= 0) {
-                pf[n].fd = win[i].fd;
-                pf[n].events = POLLIN;
-                who[n++] = i;
+        // seatd: shown again (new input channels) or left (stop drawing)
+        seat_event_t se;
+        int sr;
+        while((sr = seat_dispatch(&seat, &se)) == 1) {
+            if(se.type == SEAT_EV_ENABLE) {
+                enabled = 1;
+                dirty = 1;
+            } else {
+                enabled = 0;
+                drag = -1;
+                seat_ack_disable(&seat);
             }
         }
+        if(sr < 0)
+            break;
+        mx_waitset_t ws;
+        mx_waitset_init(&ws);
+        mx_waitset_add(&ws, ls_h, MX_SIGNAL_READABLE, (uint64_t) (int64_t) W_LISTEN);
+        if(enabled && seat.kbd != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) (int64_t) W_KBD);
+        if(enabled && seat.mouse != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.mouse, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED,
+                           (uint64_t) (int64_t) W_MOUSE);
+        if(seat_handle(&seat) != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED,
+                           (uint64_t) (int64_t) W_SEAT);
+        for(int i = 0; i < MAX_CLIENTS; i++)
+            if(win[i].fd >= 0)
+                mx_waitset_add(&ws, win[i].hd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
         // A new frame at most every 16 ms
         unsigned long now = ticks();
-        int timeout = dirty ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
-        int r = poll(pf, n, timeout);
-        if(r < 0)
+        int timeout = (dirty && enabled) ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
+        if(seat.pending)
+            timeout = 0;
+        mx_wait_result_t res[4 + MAX_CLIENTS];
+        uint32_t nres = 0;
+        mx_status_t st = mx_waitset_wait(&ws, MX_MSEC(timeout), res, 4 + MAX_CLIENTS, &nres);
+        if(st != MX_OK && st != MX_ERR_TIMED_OUT && st != MX_ERR_INTERRUPTED)
             break;
-        for(int k = 0; k < n && r > 0; k++) {
-            if(pf[k].revents == 0)
-                continue;
-            if(who[k] == -1) {
+        for(uint32_t k = 0; k < nres; k++) {
+            int who = (int) (int64_t) res[k].cookie;
+            if(who == W_SEAT) {
+                continue;       // read at the top of the loop
+            } else if(who == W_LISTEN) {
                 int c;
                 while((c = accept(ls, NULL, NULL)) >= 0) {
                     int slot = -1;
                     for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
                         if(win[i].fd < 0)
                             slot = i;
-                    if(slot < 0) {
+                    mx_handle_t h = MX_HANDLE_INVALID;
+                    if(slot < 0 || mx_handle_from_fd(c, MX_RIGHT_WAIT, &h) != MX_OK) {
                         close(c);
                         continue;
                     }
                     fcntl(c, F_SETFD, FD_CLOEXEC);
                     win[slot].fd = c;
+                    win[slot].hd = h;
                 }
-            } else if(who[k] == -2) {
-                long got;
-                while((got = read(kbd, ev, sizeof(ev))) > 0)
-                    for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++)
-                        if(ev[i].type == EV_KEY && ev[i].value == 1 && (ev[i].code == KC_ESC || ev[i].code == KC_Q))
+            } else if(who == W_KBD) {
+                int r;
+                while(seat.kbd != MX_HANDLE_INVALID && (r = input_read(seat.kbd, &m)) != 0) {
+                    if(r < 0) {
+                        seat_input_gone(&seat.kbd);
+                        break;
+                    }
+                    for(uint32_t i = 0; i < m.count; i++)
+                        if(m.ev[i].type == EV_KEY && m.ev[i].value == 1 &&
+                           (m.ev[i].code == KC_ESC || m.ev[i].code == KC_Q))
                             quit = 1;
-            } else if(who[k] == -3) {
-                long got;
-                while((got = read(mouse, ev, sizeof(ev))) > 0) {
-                    for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++) {
-                        input_event_t *e = &ev[i];
+                }
+            } else if(who == W_MOUSE) {
+                int r;
+                while(seat.mouse != MX_HANDLE_INVALID && (r = input_read(seat.mouse, &m)) != 0) {
+                    if(r < 0) {
+                        seat_input_gone(&seat.mouse);
+                        break;
+                    }
+                    if(m.type == INPUT_MSG_INFO && m.info.type == INPUT_TYPE_MOUSE) {
+                        cx = m.info.x;
+                        cy = m.info.y;
+                    }
+                    for(uint32_t i = 0; i < m.count; i++) {
+                        input_event_t *e = &m.ev[i];
                         if(e->type == EV_REL && (e->code == REL_X || e->code == REL_Y)) {
                             if(e->code == REL_X)
                                 cx += e->value;
                             else
                                 cy += e->value;
-                            if(cx < 0) cx = 0;
-                            if(cy < 0) cy = 0;
-                            if(cx >= (int) fb.width) cx = fb.width - 1;
-                            if(cy >= (int) fb.height) cy = fb.height - 1;
-                            if(drag >= 0) {
-                                win[drag].x = cx - dragx;
-                                win[drag].y = cy - dragy;
-                            }
-                            dirty = 1;
                         } else if(e->type == EV_KEY && e->code == BTN_LEFT) {
                             if(e->value == 1) {
                                 int title;
@@ -497,21 +540,28 @@ static int server_main(char *self, int seconds) {
                                 drag = -1;
                             }
                         }
+                        if(cx < 0) cx = 0;
+                        if(cy < 0) cy = 0;
+                        if(cx >= (int) fb.width) cx = fb.width - 1;
+                        if(cy >= (int) fb.height) cy = fb.height - 1;
+                        if(drag >= 0) {
+                            win[drag].x = cx - dragx;
+                            win[drag].y = cy - dragy;
+                        }
+                        dirty = 1;
                     }
                 }
-            } else {
-                int i = who[k];
-                if(client_message(i) < 0) {
-                    if(drag == i)
+            } else if(win[who].fd >= 0) {
+                if(client_message(who) < 0) {
+                    if(drag == who)
                         drag = -1;
-                    drop_window(i);
+                    drop_window(who);
                 }
                 dirty = 1;
             }
-            r--;
         }
         now = ticks();
-        if(dirty && now - last >= 16) {
+        if(dirty && enabled && now - last >= 16) {
             compose(cx, cy);
             frames++;
             last = now;
@@ -531,16 +581,16 @@ static int server_main(char *self, int seconds) {
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(win[i].fd >= 0)
             drop_window(i);
+    mx_handle_close(ls_h);
     close(ls);
     for(int i = 0; i < npids; i++) {
         int status;
         waitpid(pids[i], &status, 0);
     }
-    close(kbd);
-    close(mouse);
     munmap(back, fb.size);
     munmap(wallpaper, fb.size);
     munmap(screen, fb.size);
+    seat_close(&seat);
     printf("compdemo: %d frames, %d clients\n", frames, npids);
     return 0;
 }

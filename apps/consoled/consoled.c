@@ -7,7 +7,7 @@
  * get a channel to init's registry, which they hand on to the programs they
  * start: the compositor typed in a console finds seatd that way. What the programs write goes through lib/vtscreen.c (VT100,
  * UTF-8, scrollback) and is drawn with the 8x8 font (ASCII only for now: other
- * characters show as '?'). Keys come from /dev/input/keyboard through the keymap
+ * characters show as '?'). Keys come from seatd's keyboard channel through the keymap
  * (lib/keymap.c) and go to the master side, so the kernel's line discipline
  * (fs/tty.c) does the echo, line editing and Ctrl+C.
  *
@@ -279,11 +279,6 @@ static int setup_screen() {
     return 0;
 }
 
-static void nonblock(int fd) {
-    if(fd >= 0)
-        fcntl(fd, F_SETFL, O_NONBLOCK);
-}
-
 static void seat_events() {
     seat_event_t e;
     int r;
@@ -293,8 +288,6 @@ static void seat_events() {
                 fprintf(stderr, "consoled: no screen: %s\n", strerror(errno));
                 exit(1);
             }
-            nonblock(seat.kbd);
-            nonblock(seat.mouse);
             // The keys released while another session had the keyboard (Ctrl+Alt
             // of the Ctrl+Alt+Fn that left) never came: start with none held
             if(!enabled)
@@ -356,25 +349,20 @@ static void key(input_event_t *e) {
 }
 
 // Reads an input device; a revoked one (ENODEV) is closed
-static void read_input(int *fd, mx_handle_t *h, int keyboard) {
-    if(*fd < 0)
-        return;
-    input_event_t ev[32];
-    long got;
-    while((got = read(*fd, ev, sizeof(ev))) > 0) {
-        for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++) {
-            if(keyboard && ev[i].type == EV_KEY)
-                key(&ev[i]);
-            else if(!keyboard && ev[i].type == EV_REL && ev[i].code == REL_WHEEL)
-                vt_scroll_view(&cons[active].vt, ev[i].value * 3);
+// Everything an input channel has; closed once seatd closed its end
+static void read_input(mx_handle_t *h, int keyboard) {
+    static input_msg_t m;
+    int r;
+    while(*h != MX_HANDLE_INVALID && (r = input_read(*h, &m)) == 1) {
+        for(uint32_t i = 0; i < m.count; i++) {
+            if(keyboard && m.ev[i].type == EV_KEY)
+                key(&m.ev[i]);
+            else if(!keyboard && m.ev[i].type == EV_REL && m.ev[i].code == REL_WHEEL)
+                vt_scroll_view(&cons[active].vt, m.ev[i].value * 3);
         }
     }
-    if(got < 0 && errno == ENODEV) {
-        close(*fd);
-        *fd = -1;
-        mx_handle_close(*h);
-        *h = MX_HANDLE_INVALID;
-    }
+    if(*h != MX_HANDLE_INVALID && r < 0)
+        seat_input_gone(h);
 }
 
 #define W_SEAT  (-1)
@@ -401,11 +389,11 @@ int main() {
         mx_waitset_init(&ws);
         if(seat_handle(&seat) != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SEAT);
-        // A revoked device is ERROR: read, it gives ENODEV and is closed
-        if(enabled && seat.kbd_h != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, seat.kbd_h, MX_SIGNAL_READABLE | MX_SIGNAL_ERROR, (uint64_t) W_KBD);
-        if(enabled && seat.mouse_h != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, seat.mouse_h, MX_SIGNAL_READABLE | MX_SIGNAL_ERROR, (uint64_t) W_MOUSE);
+        // Input channels: PEER_CLOSED once seatd took them away (closed then)
+        if(enabled && seat.kbd != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_KBD);
+        if(enabled && seat.mouse != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.mouse, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_MOUSE);
         int timeout = -1;
         unsigned long now = ticks();
         for(int i = 0; i < NCONS; i++) {
@@ -427,9 +415,9 @@ int main() {
             if(who == W_SEAT) {
                 continue;       // read at the top of the loop
             } else if(who == W_KBD) {
-                read_input(&seat.kbd, &seat.kbd_h, 1);
+                read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
-                read_input(&seat.mouse, &seat.mouse_h, 0);
+                read_input(&seat.mouse, 0);
             } else if(cons[who].master >= 0) {
                 long got = read(cons[who].master, buf, sizeof(buf));
                 if(got > 0) {

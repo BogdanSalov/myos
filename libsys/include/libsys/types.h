@@ -140,6 +140,10 @@ typedef struct mx_channel_call_args {
 // mx_handle_to_fd options
 #define MX_FD_CLOEXEC       02000000u   // O_CLOEXEC
 
+// Input devices of the kernel (mx_input_connect)
+#define MX_INPUT_KEYBOARD   0u
+#define MX_INPUT_MOUSE      1u
+
 // Processes and threads
 #define MX_SPAWN_NEW_PGROUP 0x1u        // the child leads a new process group
 #define MX_SPAWN_NEW_SESSION 0x2u       // a new session; fd 0's terminal its controlling one

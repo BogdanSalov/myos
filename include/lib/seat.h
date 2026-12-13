@@ -11,14 +11,15 @@
  * A session owns one or more virtual terminals: consoled has 1..6, the
  * compositor 7, and seatd gives no others (a program that wants the whole
  * screen asks the compositor: GUI_FULLSCREEN). Ctrl+Alt+F1..F12 switches (seatd
- * watches the keyboard); a session may also ask with seat_switch (consoled:
- * Alt+F1..F6).
+ * sees every key on its way to the session, and keeps those); a session may
+ * also ask with seat_switch (consoled: Alt+F1..F6).
  *
  *   seat_t seat;
  *   seat_open(&seat, 7, 1);                   // VT 7
  *   while(...) {
  *       wait for seat_handle(&seat) (MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED),
- *       seat.kbd_h / seat.mouse_h (MX_SIGNAL_READABLE) and the rest (mx_waitset)
+ *       seat.kbd / seat.mouse (MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED) and the
+ *       rest (mx_waitset); input: while(input_read(seat.kbd, &msg) == 1) ...
  *       seat_event_t e;
  *       while(seat_dispatch(&seat, &e) == 1) {
  *           if(e.type == SEAT_EV_ENABLE)  ...seat.fb, seat.kbd, seat.mouse: draw
@@ -30,13 +31,19 @@
  * connects with the registry channel the program was started with (startup
  * handle 0: programs init spawns, the shells of consoled and what they
  * start). A program without one (forked, or started where no seatd runs)
- * opens the devices itself, and the first VT is enabled at once; seat_switch
- * between its own VTs still works.
+ * connects to the input devices itself (mx_input_connect) and opens /dev/fb,
+ * and the first VT is enabled at once; seat_switch between its own VTs
+ * still works.
  *
- * On ENABLE the session gets new input devices (the old ones were revoked:
- * read fails with ENODEV, their handles get MX_SIGNAL_ERROR) and its /dev/fb
- * open is made the master. On DISABLE it must stop drawing at once (its
- * mapping stays, but another session draws now) and answer.
+ * Input comes as channels (include/lib/input.h): seat.kbd and seat.mouse.
+ * Wait for MX_SIGNAL_READABLE (and PEER_CLOSED), read with input_read. On
+ * ENABLE the session gets new ones; seatd forwards the devices' events to
+ * them while it is shown and closes its ends when another session comes
+ * (the old channels give what was queued, then PEER_CLOSED). The first
+ * messages after ENABLE include an INPUT_MSG_INFO of each device (the
+ * pointer's position). The session's /dev/fb open is made the master. On
+ * DISABLE it must stop drawing at once (its mapping stays, but another
+ * session draws now) and answer.
  *
  * Protocol: fixed size seat_msg_t messages on the channel from the registry.
  *   client -> seatd   SEAT_OPEN vt count     registers VTs vt..vt+count-1: 1 and
@@ -48,11 +55,12 @@
  *                                            of the handles attached, in that
  *                                            order (0: keep the ones it has)
  *                     SEAT_DISABLE vt        another session comes: stop drawing
- * The devices are fd handles (mx_handle_from_fd) with only the rights they
- * need: the framebuffer READ | WRITE, the input devices READ (no WRITE: a
- * session can't inject events), each with DUPLICATE (for mx_handle_to_fd),
- * TRANSFER and WAIT. seatd keeps its own descriptors of the same opens: that
- * is how it revokes the input (INPUTIO_REVOKE) and moves the fb master.
+ * The framebuffer is an fd handle (mx_handle_from_fd) with READ | WRITE,
+ * DUPLICATE (for mx_handle_to_fd), TRANSFER and WAIT; seatd keeps its own
+ * descriptor of the same open to move the fb master. The input devices are
+ * channel ends with READ, WAIT and TRANSFER: no WRITE, so a session can't
+ * inject events or talk to the devices. seatd never hands out its own
+ * connections to the devices.
  */
 
 #define SEAT_SERVICE    "seat"  // seatd's name in init's registry
@@ -82,9 +90,9 @@ typedef struct seat {
     mx_handle_t ch;         // the channel to seatd; MX_HANDLE_INVALID: no seatd (devices opened directly)
     int first, count;       // the VTs of this session
     int vt;                 // the one shown, 0: none (disabled)
-    int fb, kbd, mouse;     // the devices (-1: none yet / revoked)
-    mx_handle_t kbd_h;      // kbd and mouse as handles, to wait on (READABLE)
-    mx_handle_t mouse_h;
+    int fb;                 // /dev/fb (-1: none yet)
+    mx_handle_t kbd;        // input channels (include/lib/input.h), MX_HANDLE_INVALID:
+    mx_handle_t mouse;      // none (not shown, or the device went away)
     int pending;            // a local event waits (no seatd)
 } seat_t;
 
@@ -105,5 +113,7 @@ int seat_dispatch(seat_t *s, seat_event_t *e);  // 1 an event, 0 none now, -1 se
 void seat_ack_disable(seat_t *s);
 int seat_switch(seat_t *s, int vt);             // 0, -1
 void seat_close(seat_t *s);
+// An input channel ended (input_read gave -1): closes it, *h = MX_HANDLE_INVALID
+void seat_input_gone(mx_handle_t *h);
 
 #endif

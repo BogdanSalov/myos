@@ -14,8 +14,9 @@
  * given (fork + execvp; "windemo 2" passes arguments). Clients draw their
  * windows into memfd buffers that the compositor maps, and it puts them
  * together on the screen with a title bar, a frame and a mouse pointer.
- * Everything is waited for in one libsys wait set: the seat channel, and the
- * input devices, the listening socket and the clients as fd handles.
+ * Everything is waited for in one libsys wait set: the seat channel, the
+ * input channels (include/lib/input.h), and the listening socket and the
+ * clients as fd handles.
  *
  *  - left click: raises a window and gives it the keyboard; the title bar
  *    moves it (two clicks: maximize / restore), the bottom right corner
@@ -1312,6 +1313,31 @@ static void button_event(input_event_t *e) {
     }
 }
 
+static void mouse_events(input_event_t *ev, int n);
+
+// Everything an input channel has; closed once seatd closed its end
+static void read_input(mx_handle_t *h, int keyboard) {
+    static input_msg_t m;
+    int r = 0;
+    while(*h != MX_HANDLE_INVALID && (r = input_read(*h, &m)) == 1) {
+        if(m.type == INPUT_MSG_INFO) {
+            if(!keyboard && m.info.type == INPUT_TYPE_MOUSE) {
+                cx = m.info.x < 0 ? 0 : m.info.x >= (int) fb.width ? (int) fb.width - 1 : m.info.x;
+                cy = m.info.y < 0 ? 0 : m.info.y >= (int) fb.height ? (int) fb.height - 1 : m.info.y;
+                dirty = 1;
+            }
+        } else if(keyboard) {
+            for(uint32_t i = 0; i < m.count; i++)
+                if(m.ev[i].type == EV_KEY)
+                    key_event(&m.ev[i]);
+        } else {
+            mouse_events(m.ev, (int) m.count);
+        }
+    }
+    if(r < 0)
+        seat_input_gone(h);
+}
+
 static void mouse_events(input_event_t *ev, int n) {
     int moved = 0;
     for(int i = 0; i < n; i++) {
@@ -1489,20 +1515,14 @@ int main(int argc, char **argv) {
         printf("compositor: %s: %s\n", GUI_SOCKET, strerror(errno));
         return 1;
     }
-    if(seat.kbd < 0 || seat.mouse < 0) {
-        printf("compositor: /dev/input: %s\n", strerror(errno));
+    if(seat.kbd == MX_HANDLE_INVALID && seat.mouse == MX_HANDLE_INVALID) {
+        printf("compositor: no input devices\n");
         return 1;
     }
-    fcntl(seat.kbd, F_SETFL, O_NONBLOCK);
-    fcntl(seat.mouse, F_SETFL, O_NONBLOCK);
     signal(SIGPIPE, SIG_IGN);
-    input_info_t mi;
+    // The mouse's INFO (it comes with the first events) moves it to the kernel's pointer
     cx = fb.width / 2;
     cy = fb.height / 2;
-    if(ioctl(seat.mouse, INPUTIO_GET_INFO, &mi) == 0) {
-        cx = mi.x;
-        cy = mi.y;
-    }
     for(int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
         clients[i].h = MX_HANDLE_INVALID;
@@ -1518,14 +1538,11 @@ int main(int argc, char **argv) {
 
     unsigned long end = seconds > 0 ? ticks() + seconds * 1000UL : 0, last = 0;
     int frames = 0;
-    input_event_t ev[64];
     while(!quit && (end == 0 || ticks() < end)) {
         // seatd: shown again (new input descriptors) or left (stop drawing)
         int sr;
         while((sr = seat_dispatch(&seat, &se)) == 1) {
             if(se.type == SEAT_EV_ENABLE) {
-                fcntl(seat.kbd, F_SETFL, O_NONBLOCK);
-                fcntl(seat.mouse, F_SETFL, O_NONBLOCK);
                 memset(&km, 0, sizeof(km));
                 mods = 0;
                 enabled = 1;
@@ -1537,15 +1554,15 @@ int main(int argc, char **argv) {
         }
         if(sr < 0)
             break;
-        // Level-triggered: what is ready now (a revoked input device is ERROR:
-        // its read gives ENODEV, the next ENABLE brings new ones)
+        // Level-triggered: what is ready now (an input channel seatd took away
+        // is PEER_CLOSED: closed, the next ENABLE brings new ones)
         mx_waitset_t ws;
         mx_waitset_init(&ws);
         mx_waitset_add(&ws, ls_h, MX_SIGNAL_READABLE, (uint64_t) W_LISTEN);
-        if(enabled && seat.kbd_h != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, seat.kbd_h, MX_SIGNAL_READABLE, (uint64_t) W_KBD);
-        if(enabled && seat.mouse_h != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, seat.mouse_h, MX_SIGNAL_READABLE, (uint64_t) W_MOUSE);
+        if(enabled && seat.kbd != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_KBD);
+        if(enabled && seat.mouse != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.mouse, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_MOUSE);
         if(seat_handle(&seat) != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SEAT);
         for(int i = 0; i < MAX_CLIENTS; i++)
@@ -1583,15 +1600,9 @@ int main(int argc, char **argv) {
             } else if(who == W_SEAT) {
                 continue;       // read at the top of the loop
             } else if(who == W_KBD) {
-                long got;
-                while(seat.kbd >= 0 && (got = read(seat.kbd, ev, sizeof(ev))) > 0)
-                    for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++)
-                        if(ev[i].type == EV_KEY)
-                            key_event(&ev[i]);
+                read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
-                long got;
-                while(seat.mouse >= 0 && (got = read(seat.mouse, ev, sizeof(ev))) > 0)
-                    mouse_events(ev, (int) (got / sizeof(input_event_t)));
+                read_input(&seat.mouse, 0);
             } else if(clients[who].fd >= 0 && client_request(who) < 0) {
                 int c = who;
                 if(drag >= 0 && wins[drag].client == c) drag = -1;

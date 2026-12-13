@@ -2560,19 +2560,6 @@ static void test_fb() {
     close(ro);
 }
 
-/*
- * /dev/input: events, injection, grab, waiting
- */
-static int ev_put(int fd, int type, int code, int value, int ch) {
-    input_event_t e;
-    memset(&e, 0, sizeof(e));
-    e.type = type;
-    e.code = code;
-    e.value = value;
-    e.ch = ch;
-    return write(fd, &e, sizeof(e)) == sizeof(e);
-}
-
 static int dir_has(char *dir, char *name, int is_dir) {
     int t = dir_type_of(dir, name);
     return t >= 0 && (t == DT_DIR) == is_dir;
@@ -2584,104 +2571,153 @@ static void input_alarm(int sig) {
     alarm_hit = 1;
 }
 
-static void test_input() {
-    check("/dev/input is a directory", path_type("/dev/input") == STAT_DIR && dir_has("/dev", "input", 1) &&
-          dir_has("/dev/input", "keyboard", 0) && dir_has("/dev/input", "mouse", 0));
-    input_info_t info;
-    int kb = open("/dev/input/keyboard", O_RDONLY);
-    check("/dev/input/keyboard: info", kb >= 0 && ioctl(kb, INPUTIO_GET_INFO, &info) == 0 &&
-          info.type == INPUT_TYPE_KEYBOARD && info.name[0]);
-    int ms = open("/dev/input/mouse", O_RDONLY);
-    check("/dev/input/mouse: info", ms >= 0 && ioctl(ms, INPUTIO_GET_INFO, &info) == 0 &&
-          info.type == INPUT_TYPE_MOUSE && info.x >= 0 && info.y >= 0);
-    printf("mouse: %s, wheel %u\n", info.name, info.has_wheel);
-    input_event_t ev[8];
-    check("input: non-blocking read of nothing: EAGAIN", ioctl(ms, INPUTIO_NONBLOCK, (void *) 1) == 0 &&
-          ioctl(ms, INPUTIO_FLUSH, NULL) == 0 && read(ms, ev, sizeof(ev)) == -1 && errno == EAGAIN);
-    check("input: a read smaller than an event: EINVAL", read(ms, ev, 10) == -1 && errno == EINVAL);
-    check("input: bad ioctl pointer, unknown request", ioctl(ms, INPUTIO_GET_INFO, (void *) 0x10) == -1 &&
-          errno == EFAULT && ioctl(ms, 0x1234, NULL) == -1 && errno == ENOTTY);
-    
-    // Injected events reach every open, in order, with a time
-    int w = open("/dev/input/mouse", O_RDWR);
-    ioctl(ms, INPUTIO_FLUSH, NULL);
-    int ok = w >= 0 && ev_put(w, EV_REL, REL_X, 5, 0) && ev_put(w, EV_REL, REL_Y, -3, 0) &&
-             ev_put(w, EV_SYN, SYN_REPORT, 0, 0);
-    check("input: inject events", ok && ioctl(ms, INPUTIO_PENDING, NULL) == 3 && ioctl(w, INPUTIO_PENDING, NULL) == 3);
-    long n = read(ms, ev, sizeof(ev));
-    check("input: read them back", n == 3 * (long) sizeof(input_event_t) && ev[0].type == EV_REL &&
-          ev[0].code == REL_X && ev[0].value == 5 && ev[1].code == REL_Y && ev[1].value == -3 &&
-          ev[2].type == EV_SYN && ev[0].time_ns > 0 && ev[2].time_ns >= ev[0].time_ns);
-    check("input: write of a part of an event: EINVAL", write(w, ev, 7) == -1 && errno == EINVAL);
-    check("input: read only open can't inject", write(ms, ev, sizeof(input_event_t)) == -1 && errno == EBADF);
-    
-    // Grab: only the grabbing open gets the events
-    ioctl(w, INPUTIO_FLUSH, NULL);
-    check("input: grab", ioctl(ms, INPUTIO_GRAB, (void *) 1) == 0 && ioctl(w, INPUTIO_GRAB, (void *) 1) == -1 &&
-          errno == EBUSY && ioctl(w, INPUTIO_GET_INFO, &info) == 0 && info.grabbed == 1);
-    ev_put(w, EV_KEY, BTN_LEFT, 1, 0);
-    check("input: grabbed events go to one open", ioctl(ms, INPUTIO_PENDING, NULL) == 1 &&
-          ioctl(w, INPUTIO_PENDING, NULL) == 0);
-    close(ms);
-    check("input: close ends the grab", ioctl(w, INPUTIO_GET_INFO, &info) == 0 && info.grabbed == 0 &&
-          ioctl(w, INPUTIO_GRAB, (void *) 1) == 0 && ioctl(w, INPUTIO_GRAB, NULL) == 0);
-    
-    // Revoke: the open gets nothing more, for good; the others still do
-    ms = open("/dev/input/mouse", O_RDONLY);
-    int ms2 = open("/dev/input/mouse", O_RDONLY);
-    check("input: revoke", ms >= 0 && ioctl(ms, INPUTIO_REVOKE, NULL) == 0);
-    ev_put(w, EV_REL, REL_X, 1, 0);
-    check("input: a revoked open: ENODEV, POLLERR, no grab", read(ms, ev, sizeof(ev)) == -1 && errno == ENODEV &&
-          (poll1(ms, POLLIN, 0) & POLLERR) && ioctl(ms, INPUTIO_GRAB, (void *) 1) == -1 && errno == ENODEV &&
-          ioctl(ms2, INPUTIO_PENDING, NULL) == 1);
-    close(ms);
-    close(ms2);
+/*
+ * Input devices: channels from mx_input_connect (no /dev/input), injection,
+ * GET_INFO, lost events, waiting
+ */
+#define EV(t, c, v) { 0, (t), (c), (v), 0, 0 }
+#define INJECT(h, ...) do { \
+        input_event_t _g[] = { __VA_ARGS__ }; \
+        input_inject((h), _g, (int) (sizeof(_g) / sizeof(_g[0]))); \
+    } while(0)
 
-    // Overflow: the queue starts again with SYN_DROPPED
-    ms = open("/dev/input/mouse", O_RDONLY);
+// The next message of an input channel within ms: 1, 0 none, -1 gone
+static int in_wait(mx_handle_t h, input_msg_t *m, int ms) {
+    unsigned long end = ticks() + ms;
+    while(1) {
+        int r = input_read(h, m);
+        if(r != 0)
+            return r;
+        long left = (long) (end - ticks());
+        if(left <= 0)
+            return 0;
+        mx_object_wait_one(h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, MX_MSEC(left), NULL);
+    }
+}
+
+// The next EVENTS message (INFO skipped) within ms: 1, else 0
+static int in_events(mx_handle_t h, input_msg_t *m, int ms) {
+    unsigned long end = ticks() + ms;
+    while(ticks() < end)
+        if(in_wait(h, m, (int) (end - ticks())) == 1 && m->type == INPUT_MSG_EVENTS)
+            return 1;
+    return 0;
+}
+
+static int has_syn_dropped(input_msg_t *m) {
+    for(uint32_t i = 0; m->type == INPUT_MSG_EVENTS && i < m->count; i++)
+        if(m->ev[i].type == EV_SYN && m->ev[i].code == SYN_DROPPED)
+            return 1;
+    return 0;
+}
+
+static void test_input() {
+    static input_msg_t m;
+    check("input: no /dev/input (the devices are channels)", path_type("/dev/input") == STAT_NONE);
+    mx_handle_t kb = MX_HANDLE_INVALID, ms = MX_HANDLE_INVALID, w = MX_HANDLE_INVALID, x;
+    check("input: the keyboard, its INFO first", mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == MX_OK &&
+          in_wait(kb, &m, 500) == 1 && m.type == INPUT_MSG_INFO && m.info.type == INPUT_TYPE_KEYBOARD &&
+          m.info.name[0]);
+    check("input: the mouse, INFO with the pointer", mx_input_connect(MX_INPUT_MOUSE, 0, &ms) == MX_OK &&
+          in_wait(ms, &m, 500) == 1 && m.type == INPUT_MSG_INFO && m.info.type == INPUT_TYPE_MOUSE &&
+          m.info.x >= 0 && m.info.y >= 0 && m.info.readers >= 1);
+    printf("mouse: %s, wheel %u\n", m.info.name, m.info.has_wheel);
+    check("input: no such device, bad options, bad pointer", mx_input_connect(INPUT_DEVS, 0, &x) == MX_ERR_NOT_FOUND &&
+          mx_input_connect(MX_INPUT_MOUSE, 1, &x) == MX_ERR_INVALID_ARGS &&
+          syscall(SYS_INPUT_CONNECT, MX_INPUT_MOUSE, 0, 0x10, 0, 0) == -1 && errno == EFAULT);
+    check("input: nothing queued", input_read(ms, &m) == 0);
+
+    // Injected: one group, to every connection, stamped now
+    mx_input_connect(MX_INPUT_MOUSE, 0, &w);
+    in_wait(w, &m, 500);
+    input_event_t g[3] = { EV(EV_REL, REL_X, 5), EV(EV_REL, REL_Y, -3), EV(EV_SYN, SYN_REPORT, 0) };
+    int ok = input_inject(w, g, 3) == 0;
+    check("input: inject events, another connection gets them", ok && in_wait(ms, &m, 1000) == 1 &&
+          m.type == INPUT_MSG_EVENTS && m.count == 3 && m.ev[0].type == EV_REL && m.ev[0].code == REL_X &&
+          m.ev[0].value == 5 && m.ev[1].code == REL_Y && m.ev[1].value == -3 && m.ev[2].type == EV_SYN &&
+          m.ev[0].time_ns > 0 && m.ev[2].time_ns >= m.ev[0].time_ns);
+    check("input: ... and so does the one that injected", in_wait(w, &m, 1000) == 1 && m.count == 3);
+    uint32_t bad[2] = { INPUT_MSG_EVENTS, 2 };
+    check("input: a bad message: EINVAL", mx_channel_write(w, bad, sizeof(bad), NULL, 0) == MX_ERR_INVALID_ARGS &&
+          mx_channel_write(w, bad, 3, NULL, 0) == MX_ERR_INVALID_ARGS && input_inject(w, g, 65) == -1);
+    mx_handle_t evh = MX_HANDLE_INVALID;
+    mx_event_create(0, &evh);
+    input_msg_t *im = &m;
+    im->type = INPUT_MSG_EVENTS;
+    im->count = 1;
+    im->ev[0] = g[2];
+    check("input: a handle in the message: refused, kept", mx_channel_write(w, im, INPUT_MSG_SIZE(1), &evh, 1) ==
+          MX_ERR_INVALID_ARGS && mx_handle_close(evh) == MX_OK);
+    check("input: GET_INFO is answered", input_get_info(ms) == 0 && in_wait(ms, &m, 500) == 1 &&
+          m.type == INPUT_MSG_INFO && m.info.type == INPUT_TYPE_MOUSE);
+    mx_handle_t ro = MX_HANDLE_INVALID;
+    check("input: without WRITE it can't inject", mx_handle_replace(ms, MX_RIGHT_READ | MX_RIGHT_WAIT, &ro) == MX_OK &&
+          input_inject(ro, g, 3) == -1 && errno == EACCES);
+    ms = ro;
+
+    // Lost events: a reader that doesn't read gets SYN_DROPPED in front of what fits again
+    input_event_t big[INPUT_MSG_MAX_EVENTS];
+    for(int i = 0; i < INPUT_MSG_MAX_EVENTS; i++) {
+        input_event_t e = EV(EV_REL, REL_X, 1);
+        big[i] = e;
+    }
     for(int i = 0; i < 300; i++)
-        ev_put(w, EV_REL, REL_X, i, 0);
-    n = read(ms, ev, sizeof(input_event_t));
-    check("input: overflow gives SYN_DROPPED", n == sizeof(input_event_t) && ev[0].type == EV_SYN &&
-          ev[0].code == SYN_DROPPED && ioctl(ms, INPUTIO_PENDING, NULL) < 256);
-    close(ms);
-    close(w);
-    
-    // A blocking read waits for the event (from a child)
-    ioctl(kb, INPUTIO_FLUSH, NULL);
+        input_inject(w, big, INPUT_MSG_MAX_EVENTS);
+    msleep(200);
+    int msgs = 0, dropped = 0;
+    while(input_read(ms, &m) == 1) {
+        msgs++;
+        dropped |= has_syn_dropped(&m);
+    }
+    while(input_read(w, &m) == 1)
+        ;
+    input_inject(w, g, 3);
+    for(int i = 0; i < 2 && !dropped && in_wait(ms, &m, 1000) == 1; i++)
+        dropped |= has_syn_dropped(&m);
+    check("input: a slow reader: at most 256 messages queued, then SYN_DROPPED", msgs <= 256 && msgs > 0 && dropped);
+    while(in_wait(ms, &m, 100) == 1)
+        ;
+
+    // A wait wakes on an event (from a child, with a connection of its own)
     int pid = fork();
     if(pid == 0) {
         msleep(100);
-        int k = open("/dev/input/keyboard", O_RDWR);
-        ev_put(k, EV_KEY, KC_A, 1, 'a');
-        ev_put(k, EV_SYN, SYN_REPORT, 0, 0);
-        exit(0);
+        mx_handle_t k;
+        if(mx_input_connect(MX_INPUT_KEYBOARD, 0, &k) != MX_OK)
+            exit(1);
+        input_event_t a[2] = { { 0, EV_KEY, KC_A, 1, 'a', 0 }, EV(EV_SYN, SYN_REPORT, 0) };
+        exit(input_inject(k, a, 2) == 0 ? 0 : 1);
     }
     unsigned long t0 = ticks();
-    n = read(kb, ev, sizeof(ev));
+    mx_status_t st = mx_object_wait_one(kb, MX_SIGNAL_READABLE, MX_SEC(3), NULL);
     unsigned long dt = ticks() - t0;
-    check("input: blocking read wakes on an event", n >= (long) sizeof(input_event_t) && ev[0].type == EV_KEY &&
-          ev[0].code == KC_A && ev[0].value == 1 && ev[0].ch == 'a' && dt >= 50 && dt < 1000);
+    check("input: a wait wakes on an event", st == MX_OK && input_read(kb, &m) == 1 && m.type == INPUT_MSG_EVENTS &&
+          m.ev[0].type == EV_KEY && m.ev[0].code == KC_A && m.ev[0].value == 1 && m.ev[0].ch == 'a' &&
+          dt >= 50 && dt < 1000);
     fork_wait(pid);
-    // and a signal interrupts it
-    signal(SIGALRM, input_alarm);
-    ioctl(kb, INPUTIO_FLUSH, NULL);
-    alarm_ms(100);
-    n = read(kb, ev, sizeof(ev));
-    check("input: a signal interrupts the read (EINTR)", n == -1 && errno == EINTR && alarm_hit);
-    signal(SIGALRM, SIG_DFL);
-    close(kb);
-    
+
+    // Closed connections are dropped: the device counts its readers
+    mx_handle_close(w);
+    msleep(50);
+    check("input: a closed connection is gone", mx_input_connect(MX_INPUT_MOUSE, 0, &x) == MX_OK &&
+          in_wait(x, &m, 500) == 1 && m.type == INPUT_MSG_INFO && m.info.readers == 2);
+    mx_handle_close(x);
+    mx_handle_close(kb);
+    mx_handle_close(ms);
+    msleep(50);
+
     // Nothing lost
     sysinfo_t s0, s1;
     sysinfo(&s0);
     for(int i = 0; i < 50; i++) {
-        int f = open(i & 1 ? "/dev/input/mouse" : "/dev/input/keyboard", O_RDWR);
-        ev_put(f, EV_SYN, SYN_REPORT, 0, 0);
-        close(f);
+        if(mx_input_connect(i & 1 ? MX_INPUT_MOUSE : MX_INPUT_KEYBOARD, 0, &x) == MX_OK) {
+            input_inject(x, &g[2], 1);
+            mx_handle_close(x);
+        }
     }
+    msleep(100);
     sysinfo(&s1);
-    check("input: open/close 50 times, no memory lost", s0.kernel_heap_used_kb == s1.kernel_heap_used_kb &&
+    check("input: connect/close 50 times, no memory lost", s0.kernel_heap_used_kb == s1.kernel_heap_used_kb &&
           s0.mem_free_kb == s1.mem_free_kb);
 }
 
@@ -2740,23 +2776,6 @@ static void test_poll(char *self) {
     int f = open("/tmp/poll.txt", O_RDONLY);
     check("poll: a file is always ready", (poll1(f, POLLIN | POLLOUT, 0) & POLLIN) != 0);
     close(f);
-    // An event of an input device (and a pipe that stays empty) in one poll
-    int ms = open("/dev/input/mouse", O_RDONLY);
-    ioctl(ms, INPUTIO_FLUSH, NULL);
-    pid = fork();
-    if(pid == 0) {
-        msleep(100);
-        int k = open("/dev/input/mouse", O_RDWR);
-        ev_put(k, EV_REL, REL_X, 1, 0);
-        ev_put(k, EV_SYN, SYN_REPORT, 0, 0);
-        exit(0);
-    }
-    struct pollfd two[2] = { { p[0], POLLIN, 0 }, { ms, POLLIN, 0 } };
-    r = poll(two, 2, 3000);
-    check("poll: /dev/input/mouse wakes it", r == 1 && two[0].revents == 0 && (two[1].revents & POLLIN));
-    fork_wait(pid);
-    close(ms);
-
     // fcntl
     check("fcntl F_GETFL of a pipe", (fcntl(p[0], F_GETFL) & O_ACCMODE) == O_RDONLY &&
           (fcntl(p[1], F_GETFL) & O_ACCMODE) == O_WRONLY);
@@ -3308,9 +3327,15 @@ static void test_pty() {
           s1.kernel_heap_used_kb == s0.kernel_heap_used_kb);
 }
 
+static void compositor_quit(mx_handle_t kb) {
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
+           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
+           EV(EV_SYN, SYN_REPORT, 0));
+}
+
 /*
  * The compositor: a client connects, makes a window, draws, gets keys and
- * clicks (injected into /dev/input), then Ctrl+Alt+Backspace ends it
+ * clicks (injected into the kernel's input devices), then Ctrl+Alt+Backspace ends it
  */
 static int gui_wait(gui_event_t *ev, uint32_t type, int ms) {
     unsigned long end = ticks() + ms;
@@ -3645,7 +3670,7 @@ static void test_seat() {
         seat_t a;
         seat_event_t e;
         int ok = seat_open(&a, 1, 2) == 0 && seat_handle(&a) == MX_HANDLE_INVALID && a.fb >= 0 &&
-                 a.kbd_h != MX_HANDLE_INVALID && seat_dispatch(&a, &e) == 1 && e.type == SEAT_EV_ENABLE &&
+                 a.kbd != MX_HANDLE_INVALID && a.mouse != MX_HANDLE_INVALID && seat_dispatch(&a, &e) == 1 && e.type == SEAT_EV_ENABLE &&
                  e.vt == 1 && seat_switch(&a, 2) == 0 && seat_dispatch(&a, &e) == 1 && e.vt == 2 &&
                  seat_switch(&a, 5) == -1;
         seat_close(&a);
@@ -3680,31 +3705,66 @@ static void test_seat() {
     seat_event_t e;
     int ok = seat_open(&a, 1, 2) == 0 && seat_handle(&a) != MX_HANDLE_INVALID && a.first == 1 && a.count == 2;
     check("seatd: a session, shown at once (fb master, input)", ok && seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) &&
-          e.vt == 1 && a.fb >= 0 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
-    mx_rights_t kr = rights_of(a.kbd_h);
-    check("seatd: the input comes as a handle with READ, without WRITE",
+          e.vt == 1 && a.fb >= 0 && a.kbd != MX_HANDLE_INVALID && a.mouse != MX_HANDLE_INVALID &&
+          ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
+    mx_rights_t kr = rights_of(a.kbd);
+    check("seatd: the input comes as a channel with READ, without WRITE",
           (kr & MX_RIGHT_READ) && (kr & MX_RIGHT_WAIT) && !(kr & MX_RIGHT_WRITE));
+    static input_msg_t m;
+    check("seatd: the session gets the mouse's INFO", in_wait(a.mouse, &m, 1000) == 1 && m.type == INPUT_MSG_INFO &&
+          m.info.type == INPUT_TYPE_MOUSE);
+    // Events of the kernel's devices go through seatd to the session shown
+    mx_handle_t ik = MX_HANDLE_INVALID, im = MX_HANDLE_INVALID;
+    mx_input_connect(MX_INPUT_KEYBOARD, 0, &ik);
+    mx_input_connect(MX_INPUT_MOUSE, 0, &im);
+    INJECT(im, EV(EV_REL, REL_X, 7), EV(EV_SYN, SYN_REPORT, 0));
+    check("seatd: forwards the events to it", in_events(a.mouse, &m, 1000) && m.ev[0].code == REL_X &&
+          m.ev[0].value == 7);
     check("seatd: a VT that is taken: refused", seat_open(&c, 2, 1) == -1);
     check("seatd: only the consoles and the desktop get the screen", seat_open(&c, 8, 1) == -1 &&
           seat_open(&c, 1, 7) == -1);
-    int akbd = dup(a.kbd);
-    mx_handle_t akh = MX_HANDLE_INVALID;
-    mx_handle_duplicate(a.kbd_h, MX_RIGHT_SAME_RIGHTS, &akh);
+    // Kept aside: seat_dispatch closes them on DISABLE
+    mx_handle_t amouse = a.mouse;
+    a.mouse = MX_HANDLE_INVALID;
     check("seatd: a second session gets VT 7 and the screen", seat_open(&b, 0, 1) == 0 && b.first == 7 &&
           seat_wait(&a, &e, SEAT_EV_DISABLE, 2000) && seat_wait(&b, &e, SEAT_EV_ENABLE, 2000) && e.vt == 7 &&
           ioctl(b.fb, FBIO_IS_MASTER, NULL) == 1);
-    input_event_t ev;
-    check("seatd: the first one's input is revoked", read(akbd, &ev, sizeof(ev)) == -1 && errno == ENODEV);
-    mx_signals_t sig = 0;
-    check("seatd: ... and its handle shows it (ERROR)",
-          akh != MX_HANDLE_INVALID && mx_object_wait_one(akh, MX_SIGNAL_ERROR, 0, &sig) == MX_OK);
-    close(akbd);
-    mx_handle_close(akh);
     seat_ack_disable(&a);
-    check("seatd: switch back to VT 2", seat_switch(&b, 2) == 0 && seat_wait(&a, &e, SEAT_EV_ENABLE, 3000) &&
-          e.vt == 2 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
+    INJECT(im, EV(EV_REL, REL_Y, 9), EV(EV_SYN, SYN_REPORT, 0));
+    check("seatd: the events go to the new one", in_events(b.mouse, &m, 1000) && m.ev[0].code == REL_Y &&
+          m.ev[0].value == 9);
+    int gone = 0, got9 = 0, r;
+    while((r = in_wait(amouse, &m, 1000)) == 1)
+        for(uint32_t i = 0; m.type == INPUT_MSG_EVENTS && i < m.count; i++)
+            got9 |= m.ev[i].code == REL_Y;
+    gone = r < 0;
+    check("seatd: the first one's channel is closed (PEER_CLOSED), nothing more came", gone && !got9);
+    mx_handle_close(amouse);
+    // Ctrl+Alt+F2: seatd switches, and keeps the F2 from the session
+    mx_handle_t bkbd = b.kbd;
+    b.kbd = MX_HANDLE_INVALID;
+    INJECT(ik, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ik, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ik, EV(EV_KEY, KC_F2, 1), EV(EV_SYN, SYN_REPORT, 0));
+    int sw = seat_wait(&b, &e, SEAT_EV_DISABLE, 3000);
+    seat_ack_disable(&b);
+    check("seatd: Ctrl+Alt+F2 switches back to VT 2", sw && seat_wait(&a, &e, SEAT_EV_ENABLE, 3000) && e.vt == 2 &&
+          a.kbd != MX_HANDLE_INVALID && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
+    INJECT(ik, EV(EV_KEY, KC_F2, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0), EV(EV_SYN, SYN_REPORT, 0));
+    int ctrl = 0, f2 = 0;
+    while(in_wait(bkbd, &m, 1000) == 1)
+        for(uint32_t i = 0; m.type == INPUT_MSG_EVENTS && i < m.count; i++) {
+            ctrl |= m.ev[i].code == KC_LEFTCTRL;
+            f2 |= m.ev[i].code == KC_F2;
+        }
+    check("seatd: ... the session had Ctrl, not the F2", ctrl && !f2);
+    mx_handle_close(bkbd);
+    check("seatd: ... the keys after it go to the new one", in_events(a.kbd, &m, 1000) && m.ev[0].code == KC_F2 &&
+          m.ev[0].value == 0);
+    mx_handle_close(ik);
+    mx_handle_close(im);
     check("seatd: VT 1 of the same session keeps its devices", seat_switch(&a, 1) == 0 &&
-          seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) && e.vt == 1 && a.kbd >= 0);
+          seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) && e.vt == 1 && a.kbd != MX_HANDLE_INVALID);
     seat_close(&b);
     seat_close(&a);
     int32_t status = 0;
@@ -3808,35 +3868,27 @@ static void test_compositor() {
     check("compositor: damage, then a frame", gui_damage(w, 0, 0, 120, 80) == 0 && w->frame_pending &&
           gui_wait(&ev, GUI_FRAME, 1000) && !w->frame_pending);
 
-    int kb = open("/dev/input/keyboard", O_RDWR);
-    int ms = open("/dev/input/mouse", O_RDWR);
-    ev_put(kb, EV_KEY, KC_A, 1, 'a');
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    // Injected into the kernel's devices: the compositor (no seatd here) has
+    // connections of its own
+    mx_handle_t kb = MX_HANDLE_INVALID, ms = MX_HANDLE_INVALID;
+    mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
+    mx_input_connect(MX_INPUT_MOUSE, 0, &ms);
+    INJECT(kb, { 0, EV_KEY, KC_A, 1, 'a', 0 }, EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: the focused window gets keys", gui_wait(&ev, GUI_KEY, 1000) && ev.win == w->id &&
           ev.code == KC_A && ev.value == 1 && ev.ch == 'a');
-    ev_put(kb, EV_KEY, KC_A, 0, 0);
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    INJECT(kb, EV(EV_KEY, KC_A, 0), EV(EV_SYN, SYN_REPORT, 0));
     // To the top left corner, then into the window
-    ev_put(ms, EV_REL, REL_X, -5000, 0);
-    ev_put(ms, EV_REL, REL_Y, -5000, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
-    ev_put(ms, EV_REL, REL_X, w->x + 10, 0);
-    ev_put(ms, EV_REL, REL_Y, w->y + 7, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    INJECT(ms, EV(EV_REL, REL_X, -5000), EV(EV_REL, REL_Y, -5000), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_REL, REL_X, w->x + 10), EV(EV_REL, REL_Y, w->y + 7), EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: motion in window coordinates", gui_wait(&ev, GUI_MOTION, 1000) && ev.x == 10 &&
           ev.y == 7);
-    ev_put(ms, EV_KEY, BTN_LEFT, 1, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
-    ev_put(ms, EV_KEY, BTN_LEFT, 0, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
     int down = gui_wait(&ev, GUI_BUTTON, 1000) && ev.code == BTN_LEFT && ev.value == 1 && ev.x == 10;
     check("compositor: a click", down && gui_wait(&ev, GUI_BUTTON, 1000) && ev.value == 0);
     // Alt+F4 asks the window to close
-    ev_put(kb, EV_KEY, KC_LEFTALT, 1, 0);
-    ev_put(kb, EV_KEY, KC_F4, 1, 0);
-    ev_put(kb, EV_KEY, KC_F4, 0, 0);
-    ev_put(kb, EV_KEY, KC_LEFTALT, 0, 0);
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_F4, 1), EV(EV_KEY, KC_F4, 0), EV(EV_KEY, KC_LEFTALT, 0),
+           EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: Alt+F4 sends close", gui_wait(&ev, GUI_CLOSE, 1000) && ev.win == w->id);
     check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->w == 200 && w->h == 100 &&
           gui_damage(w, 0, 0, 200, 100) == 0 && gui_wait(&ev, GUI_FRAME, 1000));
@@ -3882,23 +3934,19 @@ static void test_compositor() {
     // the parent's contents, goes on a click elsewhere
     gui_window_t *pop = gui_create_popup(w, 10, 20, 60, 40);
     check("compositor: a popup", pop != NULL && pop->x == w->x + 10 && pop->y == w->y + 20);
-    ev_put(kb, EV_KEY, KC_B, 1, 0);
-    ev_put(kb, EV_KEY, KC_B, 0, 0);
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    INJECT(kb, EV(EV_KEY, KC_B, 1), EV(EV_KEY, KC_B, 0), EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: the popup gets the keys", pop && gui_wait(&ev, GUI_KEY, 1000) && ev.win == pop->id);
-    ev_put(ms, EV_KEY, BTN_LEFT, 1, 0);         // the pointer is still in w
-    ev_put(ms, EV_KEY, BTN_LEFT, 0, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    // the pointer is still in w
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
     int kept = gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == w->id;
     while(gui_event(&ev, 100) == 1)
         kept = kept && ev.type != GUI_POPUP_DONE;
     check("compositor: a click in its parent keeps it", kept);
-    ev_put(ms, EV_REL, REL_X, 5000, 0);         // to the desktop in the bottom right corner
-    ev_put(ms, EV_REL, REL_Y, 5000, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
-    ev_put(ms, EV_KEY, BTN_LEFT, 1, 0);
-    ev_put(ms, EV_KEY, BTN_LEFT, 0, 0);
-    ev_put(ms, EV_SYN, SYN_REPORT, 0, 0);
+    // To the desktop in the bottom right corner
+    INJECT(ms, EV(EV_REL, REL_X, 5000), EV(EV_REL, REL_Y, 5000), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: a click elsewhere dismisses it", pop && gui_wait(&ev, GUI_POPUP_DONE, 1000) &&
           ev.win == pop->id);
     gui_destroy(pop);
@@ -3913,29 +3961,13 @@ static void test_compositor() {
     gui_disconnect();
 
     // Ctrl+Alt+Backspace ends it
-    ev_put(kb, EV_KEY, KC_LEFTCTRL, 1, 0);
-    ev_put(kb, EV_KEY, KC_LEFTALT, 1, 0);
-    ev_put(kb, EV_KEY, KC_BACKSPACE, 1, 0);
-    ev_put(kb, EV_KEY, KC_BACKSPACE, 0, 0);
-    ev_put(kb, EV_KEY, KC_LEFTALT, 0, 0);
-    ev_put(kb, EV_KEY, KC_LEFTCTRL, 0, 0);
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    compositor_quit(kb);
     unsigned long t0 = ticks();
     int code = fork_wait(pid);
     check("compositor: Ctrl+Alt+Backspace ends it", code == 0 && ticks() - t0 < 5000);
     check("compositor: the socket is free again", gui_connect() == -1);
-    close(kb);
-    close(ms);
-}
-
-static void compositor_quit(int kb) {
-    ev_put(kb, EV_KEY, KC_LEFTCTRL, 1, 0);
-    ev_put(kb, EV_KEY, KC_LEFTALT, 1, 0);
-    ev_put(kb, EV_KEY, KC_BACKSPACE, 1, 0);
-    ev_put(kb, EV_KEY, KC_BACKSPACE, 0, 0);
-    ev_put(kb, EV_KEY, KC_LEFTALT, 0, 0);
-    ev_put(kb, EV_KEY, KC_LEFTCTRL, 0, 0);
-    ev_put(kb, EV_SYN, SYN_REPORT, 0, 0);
+    mx_handle_close(kb);
+    mx_handle_close(ms);
 }
 
 #define GUISHELL_READY  "/tmp/guishell.ready"
@@ -4027,7 +4059,8 @@ static void test_compositor_shell() {
             msleep(20);
     }
     check("compositor shell: started with the compositor", up && wait_file(GUISHELL_READY, 5000));
-    int kb = open("/dev/input/keyboard", O_RDWR);
+    mx_handle_t kb = MX_HANDLE_INVALID;
+    mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
     fb_info_t fi;
     int fbr = open("/dev/fb", O_RDONLY);
     ioctl(fbr, FBIOGET_INFO, &fi);
@@ -4060,7 +4093,7 @@ static void test_compositor_shell() {
     gui_disconnect();
     compositor_quit(kb);
     check("compositor shell: ends", fork_wait(pid) == 0);
-    close(kb);
+    mx_handle_close(kb);
 }
 
 /*
