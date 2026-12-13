@@ -20,6 +20,7 @@ static int sock = -1;
 static gui_window_t *windows = NULL;
 static gui_msg_t queue[QUEUE];          // events read while waiting for an answer
 static int q_head = 0, q_count = 0;
+static int screen_w = 0, screen_h = 0;  // from GUI_CREATED
 
 int gui_fd(void) {
     return sock;
@@ -28,6 +29,17 @@ int gui_fd(void) {
 int gui_connect(void) {
     if(sock >= 0)
         return 0;
+    // The shell of the compositor (compositor -s): a connection made for it.
+    // Taken once: the programs it starts connect like everybody else
+    char *inherited = getenv("GUI_FD");
+    if(inherited) {
+        int fd = atoi(inherited);
+        unsetenv("GUI_FD");
+        if(fd > 2 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
+            sock = fd;
+            return 0;
+        }
+    }
     struct sockaddr_un a;
     memset(&a, 0, sizeof(a));
     a.sun_family = AF_UNIX;
@@ -143,7 +155,11 @@ static int new_buffer(int w, int h, uint32_t **pixels) {
     return fd;
 }
 
-gui_window_t *gui_create(const char *title, int w, int h, int flags) {
+/**
+ * Sends GUI_CREATE m (type, role fields and the title filled by the caller) with a
+ * new w x h buffer and waits for GUI_CREATED
+ */
+static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) {
         errno = EINVAL;
         return NULL;
@@ -162,20 +178,16 @@ gui_window_t *gui_create(const char *title, int w, int h, int flags) {
     }
     win->w = w;
     win->h = h;
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GUI_CREATE;
-    m.w = w;
-    m.h = h;
-    m.code = flags;
-    strncpy(m.text, title ? title : "", GUI_TITLE_LEN - 1);
-    if(send_msg(&m, win->fd) < 0) {
+    m->type = GUI_CREATE;
+    m->w = w;
+    m->h = h;
+    if(send_msg(m, win->fd) < 0) {
         free_window(win);
         return NULL;
     }
     // The answer; other events meanwhile wait in the queue
     while(1) {
-        int r = read_msg(&m, -1);
+        int r = read_msg(m, -1);
         if(r < 0) {
             free_window(win);
             errno = ECONNRESET;
@@ -183,23 +195,66 @@ gui_window_t *gui_create(const char *title, int w, int h, int flags) {
         }
         if(r == 0)
             continue;
-        if(m.type == GUI_CREATED && m.win != 0 && gui_window(m.win) == NULL) {
-            win->id = m.win;
-            win->x = m.x;
-            win->y = m.y;
+        if(m->type == GUI_CREATED && m->win != 0 && gui_window(m->win) == NULL) {
+            win->id = m->win;
+            win->x = m->x;
+            win->y = m->y;
+            if(m->code && m->value > 0) {
+                screen_w = (int) m->code;
+                screen_h = m->value;
+            }
             break;
         }
-        if(m.type == GUI_ERROR) {
+        if(m->type == GUI_ERROR && (m->value == 0 || m->value == GUI_CREATE)) {
             free_window(win);
-            errno = m.code ? (int) m.code : EINVAL;
+            errno = m->code ? (int) m->code : EINVAL;
             return NULL;
         }
-        handle(&m);
-        enqueue(&m);
+        handle(m);
+        enqueue(m);
     }
     win->next = windows;
     windows = win;
     return win;
+}
+
+gui_window_t *gui_create(const char *title, int w, int h, int flags) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.code = flags;
+    m.value = GUI_ROLE_WINDOW;
+    strncpy(m.text, title ? title : "", GUI_TITLE_LEN - 1);
+    return create_surface(&m, w, h);
+}
+
+gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int exclusive) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.value = GUI_ROLE_PANEL;
+    m.x = anchor;
+    m.y = exclusive;
+    strncpy(m.text, title ? title : "", GUI_TITLE_LEN - 1);
+    return create_surface(&m, w, h);
+}
+
+gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h) {
+    if(parent == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.value = GUI_ROLE_POPUP;
+    m.ch = parent->id;
+    m.x = x;
+    m.y = y;
+    gui_window_t *win = create_surface(&m, w, h);
+    return win;
+}
+
+void gui_screen_size(int *w, int *h) {
+    *w = screen_w;
+    *h = screen_h;
 }
 
 void gui_destroy(gui_window_t *win) {
@@ -278,13 +333,34 @@ int gui_set_title(gui_window_t *win, const char *title) {
     return send_msg(&m, -1);
 }
 
-int gui_set_fullscreen(gui_window_t *win, int on) {
+static int send_simple(uint32_t type, uint32_t win, uint32_t code, int value) {
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
-    m.type = GUI_FULLSCREEN;
-    m.win = win->id;
-    m.value = on ? 1 : 0;
+    m.type = type;
+    m.win = win;
+    m.code = code;
+    m.value = value;
     return send_msg(&m, -1);
+}
+
+int gui_set_fullscreen(gui_window_t *win, int on) {
+    return send_simple(GUI_FULLSCREEN, win->id, 0, on ? 1 : 0);
+}
+
+int gui_set_maximized(gui_window_t *win, int on) {
+    return send_simple(GUI_MAXIMIZE, win->id, 0, on ? 1 : 0);
+}
+
+int gui_minimize(gui_window_t *win) {
+    return send_simple(GUI_MANAGE, 0, win->id, GUI_MANAGE_MINIMIZE);
+}
+
+int gui_watch_windows(int on) {
+    return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0);
+}
+
+int gui_manage(uint32_t id, int action) {
+    return send_simple(GUI_MANAGE, 0, id, action);
 }
 
 int gui_pending(void) {
