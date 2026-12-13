@@ -10,5 +10,6 @@
 void pty_register();                // /dev/ptmx (devfs_init)
 void pty_init();                    // mounts /dev/pts
 int pty_is(vfile_t *f);             // either end of a pseudo-terminal
+int pty_slave_is(vfile_t *f);       // a /dev/pts/N open
 
 #endif

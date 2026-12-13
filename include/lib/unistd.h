@@ -138,6 +138,7 @@ int kill(int pid, int sig);
 #define SPAWN_BACKGROUND    1   // no keyboard
 #define SPAWN_FOREGROUND    2   // gets the keyboard (if the caller has it)
 #define SPAWN_GROUP         4   // spawn_group: joins a process group
+#define SPAWN_HANDLES       8   // spawn_handles: handles go to the child
 #define WNOHANG             1   // waitpid: don't wait
 
 // waitpid status (the Linux encoding)
@@ -159,6 +160,14 @@ int spawn(char *path, char *args, int flags);
  * before spawn (and put them back after) to send its output to a file or a pipe
  */
 int spawn_group(char *path, char *args, int flags, int pgid);
+/*
+ * spawn (pgid 0) or spawn_group (pgid > 0) that also moves handles (int32_t
+ * values, include/lib/handle.h) to the child: it finds them as its startup
+ * handles (mx_startup_handle in libsys), like a program started with
+ * h_process_spawn. On error they stay with the caller. The child is still a
+ * child for waitpid; the caller gets no handle to it
+ */
+int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *handles, int count);
 /*
  * Replaces the program of this process with the executable path (relative to the
  * current directory). The pid, the open descriptors, the current directory, the

@@ -187,7 +187,7 @@ static void handles_restore(process_t *p, task_spawn_t *s) {
     s->n = 0;
 }
 
-int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n) {
+int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n, int flags) {
     process_t *me = get_cur_proc();
     memset(s, 0, sizeof(*s));
     if(n > H_SPAWN_MAX_HANDLES)
@@ -204,14 +204,16 @@ int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n) {
     }
     if(r < 0)
         return r;
-    proc_obj_t *po = proc_obj_new(0, 1);
+    // spawn (1000) children are reaped by waitpid, and the caller gets no handle
+    int waitpid_only = flags & TASK_SPAWN_NO_HANDLE;
+    proc_obj_t *po = proc_obj_new(0, !waitpid_only);
     if(po == NULL)
         return -ENOMEM;
     s->obj = &po->obj;
     for(; s->n < n; s->n++)
         if((r = handle_take(me, hv[s->n], &s->objs[s->n], &s->rights[s->n])) < 0)
             break;      // another thread closed it meanwhile
-    if(r == 0)
+    if(r == 0 && !waitpid_only)
         r = s->handle = handle_create(me, s->obj, H_RIGHTS_PROCESS);
     if(r < 0) {
         handles_restore(me, s);

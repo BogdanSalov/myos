@@ -31,6 +31,7 @@
 #include <sys/select.h>
 #include <pthread.h>
 #include <handle.h>
+#include <libsys.h>
 
 /*
  * Tests and demos of the system calls
@@ -3606,7 +3607,8 @@ static void test_keys_screen() {
 }
 
 /*
- * seatd: sessions, VT switches, the fb master and revoked input descriptors
+ * seatd: the service "seat" of init's registry; sessions, VT switches, the fb
+ * master, the device handles and their revocation
  */
 static int seat_wait(seat_t *st, seat_event_t *e, int type, int ms) {
     unsigned long end = ticks() + ms;
@@ -3619,9 +3621,15 @@ static int seat_wait(seat_t *st, seat_event_t *e, int type, int ms) {
         if(r == 1 && e->type == SEAT_EV_DISABLE)
             seat_ack_disable(st);
         if(r == 0)
-            poll1(seat_fd(st), POLLIN, 50);
+            seat_poll(st, 50);
     }
     return 0;
+}
+
+// The rights of a handle (0 if it is not valid)
+static mx_rights_t rights_of(mx_handle_t h) {
+    mx_object_info_t in;
+    return mx_object_get_info(h, &in) == MX_OK ? in.rights : 0;
 }
 
 static void test_seat() {
@@ -3629,47 +3637,67 @@ static void test_seat() {
         printf("seatd: no /dev/fb, skipped\n");
         return;
     }
-    // Without seatd: the devices directly, the first VT at once
-    seat_t a, b;
-    seat_event_t e;
-    check("seat: no seatd: the devices directly", seat_open(&a, 1, 2) == 0 && seat_fd(&a) == -1 && a.fb >= 0 &&
-          seat_dispatch(&a, &e) == 1 && e.type == SEAT_EV_ENABLE && e.vt == 1 &&
-          seat_switch(&a, 2) == 0 && seat_dispatch(&a, &e) == 1 && e.vt == 2 && seat_switch(&a, 5) == -1);
-    seat_close(&a);
-
+    // Without seatd (a forked child has no registry): the devices directly, the first VT at once
     int pid = fork();
     if(pid == 0) {
-        char *argv[] = {"/apps/core/seatd", NULL};
-        execv(argv[0], argv);
-        exit(127);
+        seat_t a;
+        seat_event_t e;
+        int ok = seat_open(&a, 1, 2) == 0 && seat_handle(&a) == MX_HANDLE_INVALID && a.fb >= 0 &&
+                 a.kbd_h != MX_HANDLE_INVALID && seat_dispatch(&a, &e) == 1 && e.type == SEAT_EV_ENABLE &&
+                 e.vt == 1 && seat_switch(&a, 2) == 0 && seat_dispatch(&a, &e) == 1 && e.vt == 2 &&
+                 seat_switch(&a, 5) == -1;
+        seat_close(&a);
+        exit(ok ? 0 : 1);
     }
-    int up = 0;
-    for(int i = 0; i < 100 && !up; i++) {
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        strcpy(addr.sun_path, SEAT_SOCKET);
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        up = connect(fd, (struct sockaddr *) &addr, sizeof(addr)) == 0;
-        close(fd);
-        if(!up)
+    check("seat: no seatd: the devices directly", fork_wait(pid) == 0);
+
+    mx_handle_t root, probe, reg, proc = MX_HANDLE_INVALID;
+    if(mx_svc_root(&root) != MX_OK) {
+        printf("seatd: no registry (not started by init), skipped\n");
+        return;
+    }
+    if(mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_OK) {
+        mx_handle_close(probe);
+        printf("seatd: one runs already, skipped\n");
+        return;
+    }
+    char *sargv[] = {"/apps/core/seatd", NULL};
+    mx_spawn_t sp = {"/apps/core/seatd", sargv, NULL, &reg, 1, 0, NULL};
+    int up = mx_svc_clone(root, &reg) == MX_OK && mx_spawn(&sp, &proc) == MX_OK;
+    mx_status_t cst = MX_ERR_NOT_FOUND;
+    for(int i = 0; i < 100 && up && cst == MX_ERR_NOT_FOUND; i++) {
+        cst = mx_svc_connect(root, SEAT_SERVICE, &probe);
+        if(cst == MX_ERR_NOT_FOUND)
             msleep(20);
     }
-    check("seatd: listens", up);
-    int ok = seat_open(&a, 1, 2) == 0 && seat_fd(&a) >= 0 && a.first == 1 && a.count == 2;
+    if(cst == MX_OK)
+        mx_handle_close(probe);
+    check("seatd: registers \"seat\" with init", up && cst == MX_OK);
+
+    seat_t a, b, c;
+    seat_event_t e;
+    int ok = seat_open(&a, 1, 2) == 0 && seat_handle(&a) != MX_HANDLE_INVALID && a.first == 1 && a.count == 2;
     check("seatd: a session, shown at once (fb master, input)", ok && seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) &&
           e.vt == 1 && a.fb >= 0 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
-    seat_t c;
+    mx_rights_t kr = rights_of(a.kbd_h);
+    check("seatd: the input comes as a handle with READ, without WRITE",
+          (kr & MX_RIGHT_READ) && (kr & MX_RIGHT_WAIT) && !(kr & MX_RIGHT_WRITE));
     check("seatd: a VT that is taken: refused", seat_open(&c, 2, 1) == -1);
     check("seatd: only the consoles and the desktop get the screen", seat_open(&c, 8, 1) == -1 &&
           seat_open(&c, 1, 7) == -1);
     int akbd = dup(a.kbd);
+    mx_handle_t akh = MX_HANDLE_INVALID;
+    mx_handle_duplicate(a.kbd_h, MX_RIGHT_SAME_RIGHTS, &akh);
     check("seatd: a second session gets VT 7 and the screen", seat_open(&b, 0, 1) == 0 && b.first == 7 &&
           seat_wait(&a, &e, SEAT_EV_DISABLE, 2000) && seat_wait(&b, &e, SEAT_EV_ENABLE, 2000) && e.vt == 7 &&
           ioctl(b.fb, FBIO_IS_MASTER, NULL) == 1);
     input_event_t ev;
     check("seatd: the first one's input is revoked", read(akbd, &ev, sizeof(ev)) == -1 && errno == ENODEV);
+    mx_signals_t sig = 0;
+    check("seatd: ... and its handle shows it (ERROR)",
+          akh != MX_HANDLE_INVALID && mx_object_wait_one(akh, MX_SIGNAL_ERROR, 0, &sig) == MX_OK);
     close(akbd);
+    mx_handle_close(akh);
     seat_ack_disable(&a);
     check("seatd: switch back to VT 2", seat_switch(&b, 2) == 0 && seat_wait(&a, &e, SEAT_EV_ENABLE, 3000) &&
           e.vt == 2 && a.kbd >= 0 && ioctl(a.fb, FBIO_IS_MASTER, NULL) == 1);
@@ -3677,8 +3705,10 @@ static void test_seat() {
           seat_wait(&a, &e, SEAT_EV_ENABLE, 2000) && e.vt == 1 && a.kbd >= 0);
     seat_close(&b);
     seat_close(&a);
-    kill(pid, SIGTERM);
-    fork_wait(pid);
+    int32_t status = 0;
+    check("seatd: ends when killed", proc != MX_HANDLE_INVALID && mx_process_kill(proc) == MX_OK &&
+          mx_process_wait(proc, MX_MSEC(3000), &status) == MX_OK);
+    mx_handle_close(proc);
     int fd = -1;
     for(int i = 0; i < 50 && fd < 0; i++) {
         fd = open("/dev/fb", O_RDWR);
@@ -3687,6 +3717,8 @@ static void test_seat() {
     }
     check("seatd gone: the screen is free again", fd >= 0);
     close(fd);
+    // Its name went with it
+    check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
 static void test_compositor() {
