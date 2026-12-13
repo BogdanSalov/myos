@@ -3,7 +3,7 @@
 #include <png.h>
 #include <zlib.h>
 
-/* Можна перевизначити у ядрі: -DPNG_MALLOC=kmalloc -DPNG_FREE=kfree */
+/* Can be overridden, e.g. in the kernel: -DPNG_MALLOC=kmalloc -DPNG_FREE=kfree */
 #ifndef PNG_MALLOC
 #define PNG_MALLOC malloc
 #endif
@@ -47,7 +47,7 @@ static uint32_t be32(const uint8_t *p) {
     | ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
 }
 
-/* ── Стан парсера ───────────────────────────────────────────────────────── */
+/* ── Parser state ───────────────────────────────────────────────────────── */
 typedef struct {
     uint32_t width, height;
     uint8_t  bit_depth, color_type, compression, filter, interlace;
@@ -86,7 +86,7 @@ static int pass_dim(int total, int start, int step) {
     return (total - start + step - 1) / step;
 }
 
-/* Точний розмір сирого (розпакованого) потоку — сума по всіх проходах */
+/* Exact size of the inflated stream: the sum over all passes */
 static size_t compute_inflated_size(int w, int h, int ch, int bd, int interlace) {
     static const int X0[7] = {0,4,0,2,0,1,0};
     static const int Y0[7] = {0,0,4,0,2,0,1};
@@ -115,7 +115,7 @@ static int paeth(int a, int b, int c) {
     return c;
 }
 
-/* ── Unfilter одного рядка ──────────────────────────────────────────────── */
+/* ── Unfilter one scanline ──────────────────────────────────────────────── */
 static int unfilter_line(int filter, const uint8_t *in, uint8_t *out,
                          const uint8_t *prev, size_t len, int bpp)
 {
@@ -154,7 +154,7 @@ static int unfilter_line(int filter, const uint8_t *in, uint8_t *out,
     return PNG_EBADFILTER;
 }
 
-/* ── Витяг sub-byte (1, 2, 4 bpp) ──────────────────────────────────────── */
+/* ── Sub-byte samples (1, 2, 4 bits) ───────────────────────────────────── */
 static uint32_t get_sub_byte(const uint8_t *line, int x, int bd) {
     int bit_pos = x * bd;
     int byte_idx = bit_pos / 8;
@@ -162,7 +162,7 @@ static uint32_t get_sub_byte(const uint8_t *line, int x, int bd) {
     return (line[byte_idx] >> shift) & ((1u << bd) - 1);
 }
 
-/* ── Один піксель → RGBA8 ──────────────────────────────────────────────── */
+/* ── One pixel → RGBA8 ─────────────────────────────────────────────────── */
 static int convert_pixel(const uint8_t *line, int x, PngCtx *ctx, uint8_t *out) {
     int ct = ctx->color_type;
     int bd = ctx->bit_depth;
@@ -244,7 +244,7 @@ static int convert_pixel(const uint8_t *line, int x, PngCtx *ctx, uint8_t *out) 
     return PNG_OK;
 }
 
-/* ── Розпакування всіх проходів (Adam7 або один прохід) ───────────────── */
+/* ── All passes (Adam7, or one pass) ───────────────────────────────────── */
 static int process_passes(const uint8_t *inflated, size_t inflated_size,
                           PngCtx *ctx, uint8_t *rgba)
 {
@@ -300,7 +300,7 @@ static int process_passes(const uint8_t *inflated, size_t inflated_size,
     return PNG_OK;
 }
 
-/* ── Розширення IDAT-буфера ────────────────────────────────────────────── */
+/* ── Growing the IDAT buffer ───────────────────────────────────────────── */
 static int idat_grow(PngCtx *ctx, size_t need) {
     if (need > SIZE_MAX - ctx->idat_len) return -1;
     if (ctx->idat_len + need <= ctx->idat_cap) return 0;
@@ -321,7 +321,7 @@ static int idat_grow(PngCtx *ctx, size_t need) {
     return 0;
 }
 
-/* ── Головна функція ───────────────────────────────────────────────────── */
+/* ── Entry point ───────────────────────────────────────────────────────── */
 int png_decode(const uint8_t *src, size_t src_size, PngImage *out) {
     if (!src || !out) return PNG_EINVAL;
     out->rgba = NULL;
@@ -364,8 +364,11 @@ int png_decode(const uint8_t *src, size_t src_size, PngImage *out) {
             have_ihdr = 1;
         }
         else if (memcmp(type, "PLTE", 4) == 0) {
-            if (!have_ihdr || ctx.color_type != 3) goto fmt_err;
+            /* Required for indexed images, forbidden for gray ones; truecolor
+             * images may carry a suggested palette, which is ignored */
+            if (!have_ihdr || ctx.color_type == 0 || ctx.color_type == 4) goto fmt_err;
             if (length == 0 || length % 3 != 0 || length > 256 * 3) goto fmt_err;
+            if (ctx.color_type != 3) { pos += 12 + length; continue; }
             memcpy(ctx.plte, data, length);
             ctx.plte_size = (int)(length / 3);
         }
@@ -384,7 +387,7 @@ int png_decode(const uint8_t *src, size_t src_size, PngImage *out) {
             have_iend = 1;
             break;
         }
-        /* інші (ancillary) чанки ігноруємо */
+        /* other (ancillary) chunks are ignored */
 
         pos += 12 + length;
     }
