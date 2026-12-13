@@ -16,6 +16,7 @@
 #include <handle.h>
 #include <system_calls.h>
 #include <sys/stat.h>
+#include <termios.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -103,6 +104,24 @@ static int child_fds(void) {
     return fcntl(1, F_GETFD) >= 0 ? 0 : 21;
 }
 
+// Started by spawn_handles (1000 with SPAWN_HANDLES): one channel end as startup handle 0
+static int child_oldspawn(void) {
+    int32_t hv[2];
+    if(h_startup_handles(hv, 2) != 1 || info_of(hv[0]).type != H_TYPE_CHANNEL)
+        return 50;
+    return h_channel_write(hv[0], "hi", 2, NULL, 0) == 0 ? 0 : 51;
+}
+
+// Started with H_SPAWN_NEW_SESSION on a pty: leads a session and a group, the pty its terminal
+static int child_session(void) {
+    int me = getpid();
+    if(getsid(0) != me || getpgrp() != me)
+        return 60;
+    if(tcgetsid(0) != me || tcgetpgrp(0) != me)
+        return 61;
+    return 0;
+}
+
 int task_child(int argc, char **argv) {
     char *mode = argc > 2 ? argv[2] : "";
     if(strcmp(mode, "exit") == 0)
@@ -127,6 +146,10 @@ int task_child(int argc, char **argv) {
         execve(argv[0], nargv, NULL);
         return 40;
     }
+    if(strcmp(mode, "oldspawn") == 0)
+        return child_oldspawn();
+    if(strcmp(mode, "session") == 0)
+        return child_session();
     if(strcmp(mode, "nostartup") == 0)
         return (h_startup_handles(NULL, 0) == 0 && closed(2049)) ? 0 : 41;
     return 99;
@@ -333,6 +356,60 @@ static void test_spawn_handles(char *self) {
     h_close(h);
 }
 
+// spawn (1000) with handles: they move like with process_spawn, waitpid still reaps
+static void test_old_spawn(char *self) {
+    int ch[2];
+    if(h_channel_create(0, ch) < 0) {
+        check("task: spawn_handles", 0);
+        return;
+    }
+    int32_t one[1] = { ch[1] };
+    int bad = spawn_handles("/nonexistent/prog", "x", SPAWN_BACKGROUND, 0, one, 1);
+    check("task: spawn_handles that fails keeps the handle", bad == -1 && !closed(ch[1]));
+    int pid = spawn_handles(self, "htask oldspawn", SPAWN_BACKGROUND, 0, one, 1);
+    char buf[4];
+    uint32_t nb = 0, nh = 0;
+    int r = h_wait_one(ch[0], H_SIGNAL_READABLE, 3000000000LL, NULL);
+    if(r == 0)
+        r = h_channel_read(ch[0], buf, sizeof(buf), NULL, 0, &nb, &nh);
+    int st = -1;
+    check("task: spawn_handles moves the handle to the child's startup handles",
+          pid > 0 && closed(ch[1]) && r == 0 && nb == 2 && memcmp(buf, "hi", 2) == 0);
+    check("task: a spawn_handles child is reaped by waitpid",
+          pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    h_close(ch[0]);
+}
+
+// process_spawn H_SPAWN_NEW_SESSION: the child leads a session on the terminal of fd 0
+static void test_new_session(char *self) {
+    int m = -1, sl = -1;
+    char *argv[] = { self, "htask", "session", NULL };
+    int saved = dup(0);
+    int null = open("/dev/null", O_RDONLY);
+    dup2(null, 0);
+    int bad = h_process_spawn(self, argv, NULL, NULL, 0, H_SPAWN_NEW_SESSION);
+    int notty = bad == -1 && errno == ENOTTY;
+    int h = -1;
+    h_process_info_t pi;
+    int ok = 0;
+    if(openpty(&m, &sl, NULL, NULL, NULL) == 0) {
+        dup2(sl, 0);
+        h = h_process_spawn(self, argv, NULL, NULL, 0, H_SPAWN_NEW_SESSION);
+        ok = h > 0 && wait_end(h, 3000, &pi) && WIFEXITED(pi.status) && WEXITSTATUS(pi.status) == 0;
+    }
+    dup2(saved, 0);
+    close(saved);
+    close(null);
+    check("task: spawn in a new session: ENOTTY without a terminal on fd 0", notty);
+    check("task: spawn in a new session: leads it, the pty is its terminal", ok);
+    if(h > 0)
+        h_close(h);
+    if(sl >= 0)
+        close(sl);
+    if(m >= 0)
+        close(m);
+}
+
 static void test_fork_handle() {
     // A forked child kills itself through a handle to itself. Its handle was
     // made by process_self, not spawn: it never reaps, waitpid still does
@@ -356,5 +433,7 @@ void test_tasks(char *self, check_fn chk) {
     test_spawn_wait(self);
     test_spawn_kill(self);
     test_spawn_handles(self);
+    test_old_spawn(self);
+    test_new_session(self);
     test_fork_handle();
 }

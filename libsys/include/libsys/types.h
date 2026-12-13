@@ -142,6 +142,7 @@ typedef struct mx_channel_call_args {
 
 // Processes and threads
 #define MX_SPAWN_NEW_PGROUP 0x1u        // the child leads a new process group
+#define MX_SPAWN_NEW_SESSION 0x2u       // a new session; fd 0's terminal its controlling one
 #define MX_SPAWN_MAX_HANDLES 64u
 #define MX_TASK_EXITED      1u          // info flags: it has ended
 

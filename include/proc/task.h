@@ -30,8 +30,8 @@ int task_reap_ready(struct proc *p);
 
 /*
  * h_process_spawn, in steps (hal/syscall.c copies the arguments):
- *   task_spawn_begin: the object, the caller's handle to it, the handles to
- *     pass taken out of the caller's table
+ *   task_spawn_begin: the object, the caller's handle to it (not with
+ *     TASK_SPAWN_NO_HANDLE), the handles to pass taken out of the caller's table
  *   start_proc_opts with setup = task_spawn_setup, ctx = the task_spawn_t
  *   on failure task_spawn_abort (the handles go back), else the handle is s->handle
  */
@@ -43,7 +43,8 @@ typedef struct task_spawn {
     uint32_t rights[H_SPAWN_MAX_HANDLES];
 } task_spawn_t;
 
-int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n);
+#define TASK_SPAWN_NO_HANDLE 1      // spawn (1000): no handle for the caller, no autoreap
+int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n, int flags);
 int task_spawn_setup(struct proc *child, void *ctx);
 void task_spawn_abort(task_spawn_t *s);
 void task_spawn_done(task_spawn_t *s);

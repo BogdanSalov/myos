@@ -244,6 +244,10 @@ static fs_type_t ptsfs_type = {
     .flags = FS_IO_UNLOCKED,
 };
 
+int pty_slave_is(vfile_t *f) {
+    return f && f->vn && f->vn->fops == &pts_ops;
+}
+
 int pty_is(vfile_t *f) {
     return f && f->vn && (f->vn->fops == &pts_ops || f->vn->fops == &ptmx_ops);
 }

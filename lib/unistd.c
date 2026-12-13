@@ -153,6 +153,16 @@ int spawn_group(char *path, char *args, int flags, int pgid) {
     return (int) syscall(SYS_SPAWN, (long) path, (long) args, flags | SPAWN_GROUP, pgid, (long) environ);
 }
 
+int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *handles, int count) {
+    struct {
+        uint64_t handles;
+        uint32_t count;
+        uint32_t reserved;
+    } h = { (uint64_t) (uintptr_t) handles, (uint32_t) count, 0 };
+    flags = (flags & ~(SPAWN_GROUP | SPAWN_HANDLES)) | (pgid > 0 ? SPAWN_GROUP : 0) | SPAWN_HANDLES;
+    return (int) syscall6(SYS_SPAWN, (long) path, (long) args, flags, pgid, (long) environ, (long) &h);
+}
+
 // Replaces the program of this process; returns only on error (-1, errno)
 int execve(char *path, char **argv, char **envp) {
     return (int) syscall(SYS_EXECVE, (long) path, (long) argv, (long) envp, 0, 0);

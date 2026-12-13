@@ -107,5 +107,6 @@ void tty_session_end(process_t *p);     // p ended: if it led a session, hang up
 void tty_register();
 tty_t *tty_console();                   // the kernel's console terminal (ttyS0)
 int tty_is_file(vfile_t *f);            // f is a terminal (either side)
+tty_t *tty_of_file(vfile_t *f);         // the terminal of a slave-side open (not a pty master), else NULL
 
 #endif

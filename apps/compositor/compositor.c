@@ -3,11 +3,15 @@
  *
  *   compositor [-t <sec>] [program ...]
  *
- * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h;
- * without seatd it opens them itself), listens on GUI_SOCKET and starts the programs given (fork + execvp; "windemo 2" passes
- * arguments). Clients draw their windows into memfd buffers that the
- * compositor maps, and it puts them together on the screen with a title bar,
- * a frame and a mouse pointer. Everything is waited for in one poll().
+ * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h:
+ * the service "seat" of init's registry, reached with the registry channel
+ * the compositor was started with, e.g. from a console's shell; without one
+ * it opens the devices itself), listens on GUI_SOCKET and starts the programs
+ * given (fork + execvp; "windemo 2" passes arguments). Clients draw their
+ * windows into memfd buffers that the compositor maps, and it puts them
+ * together on the screen with a title bar, a frame and a mouse pointer.
+ * Everything is waited for in one libsys wait set: the seat channel, and the
+ * input devices, the listening socket and the clients as fd handles.
  *
  *  - left click: raises a window and gives it the keyboard; the title bar
  *    moves it, the bottom right corner resizes it (the client gets
@@ -35,7 +39,6 @@
 #include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <fb.h>
@@ -44,6 +47,7 @@
 #include <font8x8.h>
 #include <keymap.h>
 #include <seat.h>
+#include <libsys.h>
 
 #define MAX_CLIENTS 16
 #define MAX_WINDOWS 32
@@ -55,6 +59,7 @@
 
 typedef struct {
     int fd;                     // -1: free
+    mx_handle_t h;              // fd as a handle, to wait on
 } client_t;
 
 typedef struct {
@@ -340,6 +345,8 @@ static void drop_client(int c) {
             remove_window(i);
     close(clients[c].fd);
     clients[c].fd = -1;
+    mx_handle_close(clients[c].h);
+    clients[c].h = MX_HANDLE_INVALID;
 }
 
 static void error_to(int c, uint32_t err) {
@@ -747,6 +754,12 @@ static int start_program(char *cmd) {
     return pid;
 }
 
+// Wait set cookies besides the client numbers
+#define W_LISTEN    (-1)
+#define W_KBD       (-2)
+#define W_MOUSE     (-3)
+#define W_SEAT      (-4)
+
 int main(int argc, char **argv) {
     int seconds = 0;
     char *programs[MAX_START];
@@ -773,9 +786,10 @@ int main(int argc, char **argv) {
             break;
         if(r == 1 && se.type == SEAT_EV_DISABLE)
             seat_ack_disable(&seat);
-        struct pollfd spf = {seat_fd(&seat), POLLIN, 0};
-        if(r == 0 && poll(&spf, 1, -1) < 0 && errno != EINTR)
+        if(r == 0 && seat_poll(&seat, -1) < 0) {
+            printf("compositor: seatd went away\n");
             return 1;
+        }
     }
     enabled = 1;
     if(seat.fb < 0 || ioctl(seat.fb, FBIOGET_INFO, &fb) < 0) {
@@ -798,7 +812,9 @@ int main(int argc, char **argv) {
     addr.sun_family = AF_UNIX;
     strcpy(addr.sun_path, GUI_SOCKET);
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0) {
+    mx_handle_t ls_h = MX_HANDLE_INVALID;
+    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0 ||
+       mx_handle_from_fd(ls, MX_RIGHT_WAIT, &ls_h) != MX_OK) {
         printf("compositor: %s: %s\n", GUI_SOCKET, strerror(errno));
         return 1;
     }
@@ -816,8 +832,10 @@ int main(int argc, char **argv) {
         cx = mi.x;
         cy = mi.y;
     }
-    for(int i = 0; i < MAX_CLIENTS; i++)
+    for(int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
+        clients[i].h = MX_HANDLE_INVALID;
+    }
     for(int i = 0; i < nprog; i++)
         start_program(programs[i]);
 
@@ -842,66 +860,63 @@ int main(int argc, char **argv) {
         }
         if(sr < 0)
             break;
-        struct pollfd pf[4 + MAX_CLIENTS];
-        int who[4 + MAX_CLIENTS];
-        int n = 0;
-        pf[n].fd = ls; pf[n].events = POLLIN; who[n++] = -1;
-        if(enabled && seat.kbd >= 0) {
-            pf[n].fd = seat.kbd; pf[n].events = POLLIN; who[n++] = -2;
-        }
-        if(enabled && seat.mouse >= 0) {
-            pf[n].fd = seat.mouse; pf[n].events = POLLIN; who[n++] = -3;
-        }
-        if(seat_fd(&seat) >= 0) {
-            pf[n].fd = seat_fd(&seat); pf[n].events = POLLIN; who[n++] = -4;
-        }
-        for(int i = 0; i < MAX_CLIENTS; i++) {
-            if(clients[i].fd >= 0) {
-                pf[n].fd = clients[i].fd;
-                pf[n].events = POLLIN;
-                who[n++] = i;
-            }
-        }
+        // Level-triggered: what is ready now (a revoked input device is ERROR:
+        // its read gives ENODEV, the next ENABLE brings new ones)
+        mx_waitset_t ws;
+        mx_waitset_init(&ws);
+        mx_waitset_add(&ws, ls_h, MX_SIGNAL_READABLE, (uint64_t) W_LISTEN);
+        if(enabled && seat.kbd_h != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.kbd_h, MX_SIGNAL_READABLE, (uint64_t) W_KBD);
+        if(enabled && seat.mouse_h != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat.mouse_h, MX_SIGNAL_READABLE, (uint64_t) W_MOUSE);
+        if(seat_handle(&seat) != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SEAT);
+        for(int i = 0; i < MAX_CLIENTS; i++)
+            if(clients[i].fd >= 0)
+                mx_waitset_add(&ws, clients[i].h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
         // At most a frame every 16 ms
         unsigned long now = ticks();
         int timeout = (dirty && enabled) ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
         if(seat.pending)
             timeout = 0;
-        int r = poll(pf, n, timeout);
-        if(r < 0 && errno != EINTR)
+        mx_wait_result_t res[4 + MAX_CLIENTS];
+        uint32_t nres = 0;
+        mx_status_t ws_st = mx_waitset_wait(&ws, MX_MSEC(timeout), res, 4 + MAX_CLIENTS, &nres);
+        if(ws_st != MX_OK && ws_st != MX_ERR_TIMED_OUT && ws_st != MX_ERR_INTERRUPTED &&
+           ws_st != MX_ERR_CANCELED)
             break;
-        for(int k = 0; k < n && r > 0; k++) {
-            if(pf[k].revents == 0)
-                continue;
-            r--;
-            if(who[k] == -1) {
+        for(uint32_t k = 0; k < nres; k++) {
+            int who = (int) (int64_t) res[k].cookie;
+            if(who == W_LISTEN) {
                 int c;
                 while((c = accept(ls, NULL, NULL)) >= 0) {
                     int slot = -1;
                     for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
                         if(clients[i].fd < 0)
                             slot = i;
-                    if(slot < 0) {
+                    mx_handle_t h = MX_HANDLE_INVALID;
+                    if(slot < 0 || mx_handle_from_fd(c, MX_RIGHT_WAIT, &h) != MX_OK) {
                         close(c);
                         continue;
                     }
                     fcntl(c, F_SETFD, FD_CLOEXEC);
                     clients[slot].fd = c;
+                    clients[slot].h = h;
                 }
-            } else if(who[k] == -4) {
+            } else if(who == W_SEAT) {
                 continue;       // read at the top of the loop
-            } else if(who[k] == -2) {
+            } else if(who == W_KBD) {
                 long got;
                 while(seat.kbd >= 0 && (got = read(seat.kbd, ev, sizeof(ev))) > 0)
                     for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++)
                         if(ev[i].type == EV_KEY)
                             key_event(&ev[i]);
-            } else if(who[k] == -3) {
+            } else if(who == W_MOUSE) {
                 long got;
                 while(seat.mouse >= 0 && (got = read(seat.mouse, ev, sizeof(ev))) > 0)
                     mouse_events(ev, (int) (got / sizeof(input_event_t)));
-            } else if(client_request(who[k]) < 0) {
-                int c = who[k];
+            } else if(clients[who].fd >= 0 && client_request(who) < 0) {
+                int c = who;
                 if(drag >= 0 && wins[drag].client == c) drag = -1;
                 if(sizing >= 0 && wins[sizing].client == c) sizing = -1;
                 if(grab >= 0 && wins[grab].client == c) grab = -1;
@@ -931,6 +946,7 @@ int main(int argc, char **argv) {
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(clients[i].fd >= 0)
             drop_client(i);
+    mx_handle_close(ls_h);
     close(ls);
     // Give the started programs a moment to see the end
     for(int i = 0; i < 50; i++) {

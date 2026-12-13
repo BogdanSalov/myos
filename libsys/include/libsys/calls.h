@@ -108,7 +108,8 @@ mx_status_t mx_handle_to_fd(mx_handle_t h, uint32_t options, int *out);
  * spawn starts the program path (argv, envp NULL-terminated; argv NULL: just
  * the path; envp NULL: the default environment) without fork, in the
  * caller's directory and process group (options MX_SPAWN_NEW_PGROUP: its own
- * group) with its descriptors 0-2 and exactly the handles listed: they move
+ * group; MX_SPAWN_NEW_SESSION: its own session, with the terminal on fd 0 as
+ * its controlling terminal) with its descriptors 0-2 and exactly the handles listed: they move
  * to the child (MX_RIGHT_TRANSFER; on error none moves), which finds them
  * with mx_process_get_startup_handles. The handle gets MX_SIGNAL_TERMINATED
  * when it ends; once ended with no handle left the kernel reaps it.

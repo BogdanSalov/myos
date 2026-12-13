@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <libsys.h>
 
 /*
  * sh: the MyOS shell (started by the kernel as the first program)
@@ -40,6 +41,10 @@
  * line is read in raw mode (termios) and the terminal goes back to its normal
  * mode while a command runs, with the command's process group in the foreground
  * (spawn SPAWN_FOREGROUND, tcsetpgrp); Ctrl+D on an empty line ends the shell.
+ *
+ * A shell started with a channel to init's service registry (startup handle 0:
+ * the shells of consoled) gives every program it starts a registry channel of
+ * its own (spawn_handles), so they can reach services such as seatd.
  */
 
 #define LINE_LEN    256
@@ -55,6 +60,7 @@ static int line_len = 0, line_pos = 0;
 static char cwd[PATH_LEN];
 static char path[PATH_LEN];
 static int jobs[MAX_JOBS];
+static mx_handle_t registry = MX_HANDLE_INVALID;
 
 static char history[HISTORY][LINE_LEN];
 static int hist_count = 0;      // lines stored (the last HISTORY ones are kept)
@@ -747,6 +753,23 @@ static int setup_fds(stage_t *st, int prev_read, int next_write, int saved[3]) {
 /**
  * Runs a command line: one program, a built-in or a pipeline
  */
+/*
+ * Starts one program (pgid 0: a new process group). With a registry, the
+ * program gets a channel to it of its own (it stays here if the start fails)
+ */
+static int start(char *file, char *args, int flags, int pgid) {
+    mx_handle_t reg;
+    if(registry == MX_HANDLE_INVALID || mx_svc_clone(registry, &reg) != MX_OK)
+        return pgid == 0 ? spawn(file, args, flags) : spawn_group(file, args, flags, pgid);
+    int pid = spawn_handles(file, args, flags, pgid, &reg, 1);
+    if(pid < 0) {
+        int e = errno;
+        mx_handle_close(reg);
+        errno = e;
+    }
+    return pid;
+}
+
 static void execute(command_t *cmd) {
     if(cmd->nstages == 1 && cmd->stages[0].nwords == 0)
         return;
@@ -802,7 +825,7 @@ static void execute(command_t *cmd) {
         char args[LINE_LEN];
         join_args(st, first, args, sizeof(args));
         int flags = cmd->background ? SPAWN_BACKGROUND : SPAWN_FOREGROUND;
-        int pid = (pgid == 0) ? spawn(path, args, flags) : spawn_group(path, args, flags, pgid);
+        int pid = start(path, args, flags, pgid);
         if(pid < 0) {
             int e = errno;
             dup2(saved[2], 2);
@@ -853,6 +876,8 @@ static void execute(command_t *cmd) {
 }
 
 int main() {
+    if(mx_svc_root(&registry) != MX_OK)
+        registry = MX_HANDLE_INVALID;
     // Ctrl+C at the prompt is a key for the shell (raw mode), not a signal
     on_tty = tcgetattr(0, &cooked) == 0;
     if(on_tty) {

@@ -250,14 +250,24 @@ static uint64_t sys_kill(uint64_t pid, uint64_t sig) {
 }
 
 /*
- * 1000: spawn(path, args, flags, pgid, envp) -> pid. The child starts in the caller's
- * directory with the caller's stdin, stdout and stderr (descriptors 0, 1, 2).
- * SPAWN_GROUP: join the process group pgid (the first program of a pipeline),
- * otherwise the child starts a new group
+ * 1000: spawn(path, args, flags, pgid, envp, handles) -> pid. The child starts in
+ * the caller's directory with the caller's stdin, stdout and stderr (descriptors
+ * 0, 1, 2). SPAWN_GROUP: join the process group pgid (the first program of a
+ * pipeline), otherwise the child starts a new group. SPAWN_HANDLES: handles
+ * points to a spawn_handles_t; those handles move to the child as its startup
+ * handles, like process_spawn (on error none moves). The child is reaped by
+ * waitpid as before: the caller gets no handle to it
  */
 #define SPAWN_BACKGROUND    1
 #define SPAWN_FOREGROUND    2
 #define SPAWN_GROUP         4
+#define SPAWN_HANDLES       8
+
+typedef struct {
+    uint64_t handles;           // int32_t[count]
+    uint32_t count;
+    uint32_t reserved;
+} spawn_handles_t;
 /*
  * The environment of a new program (NULL-terminated array of "NAME=value"):
  * copied into env, one string after the other with an empty one at the end.
@@ -286,10 +296,24 @@ static int copy_env(uint64_t envp, char *env, int size) {
 // The loader is not reentrant (one program is loaded at a time)
 static mutex_t spawn_lock = MUTEX_INIT;
 
-static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t pgid, uint64_t envp) {
+static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t pgid, uint64_t envp,
+                          uint64_t uhandles) {
     char abs[VFS_PATH_LEN];
     static char arguments[VFS_PATH_LEN];
     static char env[PROC_ENV_SIZE];
+    int32_t hv[H_SPAWN_MAX_HANDLES];
+    uint32_t nh = 0;
+    if(flags & SPAWN_HANDLES) {
+        if(!buf_ok(uhandles, sizeof(spawn_handles_t), 0))
+            return E(EFAULT);
+        spawn_handles_t sh = *(spawn_handles_t *) uhandles;
+        if(sh.count > H_SPAWN_MAX_HANDLES)
+            return E(EINVAL);
+        if(sh.count && !buf_ok(sh.handles, sh.count * sizeof(int32_t), 0))
+            return E(EFAULT);
+        nh = sh.count;
+        memcpy(hv, (void *) sh.handles, nh * sizeof(int32_t));
+    }
     int r = user_path(path, abs);
     if(r < 0)
         return R(r);
@@ -320,8 +344,25 @@ static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t
         return R(r);
     }
     int err;
-    int pid = start_proc_env(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
+    int pid;
+    if(flags & SPAWN_HANDLES) {
+        task_spawn_t *s = kmalloc(sizeof(task_spawn_t));
+        err = s ? task_spawn_begin(s, hv, nh, TASK_SPAWN_NO_HANDLE) : -ENOMEM;
+        pid = PROC_STOPPED;
+        if(err == 0) {
+            proc_start_opts_t o = { NULL, NULL, 0, task_spawn_setup, s };
+            pid = start_proc_opts(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
+                                  me->cwd, me->files, group, envp ? env : NULL, NULL, &o, &err);
+            if(pid == PROC_STOPPED)
+                task_spawn_abort(s);
+            else
+                task_spawn_done(s);
+        }
+        kfree(s);
+    } else {
+        pid = start_proc_env(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
                              me->cwd, me->files, group, envp ? env : NULL, &err);
+    }
     mutex_unlock(&spawn_lock);
     if(pid == PROC_STOPPED)
         return R(err);
@@ -407,10 +448,31 @@ static uint64_t sys_execve(struct regs *r) {
  * (include/lib/handle.h): a new program, no fork; the handles listed move to
  * it (proc/task.c). argv like execve; envp NULL: the default environment
  */
+// H_SPAWN_NEW_SESSION: the terminal on the caller's descriptor 0, or -errno
+static int spawn_ctty(process_t *me, tty_t **out) {
+    vfile_t *f = fd_get(me, 0);
+    tty_t *t = tty_of_file(f);
+    if(f)
+        fd_put(f);
+    if(t == NULL)
+        return -ENOTTY;
+    // Not the terminal of a session yet (the slots are never freed: t stays valid)
+    if(t->sid != 0)
+        return -EPERM;
+    *out = t;
+    return 0;
+}
+
 static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
                                   uint64_t nhandles, uint64_t flags) {
-    if(flags & ~(uint64_t) H_SPAWN_NEW_PGROUP)
+    if(flags & ~(uint64_t) (H_SPAWN_NEW_PGROUP | H_SPAWN_NEW_SESSION))
         return E(EINVAL);
+    tty_t *ctty = NULL;
+    if(flags & H_SPAWN_NEW_SESSION) {
+        int cr = spawn_ctty(cur(), &ctty);
+        if(cr < 0)
+            return R(cr);
+    }
     if(nhandles > H_SPAWN_MAX_HANDLES)
         return E(EINVAL);
     if(nhandles && !buf_ok(uhandles, nhandles * sizeof(int32_t), 0))
@@ -439,14 +501,15 @@ static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     if(err == 0 && uenvp)
         err = copy_env(uenvp, a->env, sizeof(a->env));
     if(err == 0)
-        err = task_spawn_begin(s, hv, (uint32_t) nhandles);
+        err = task_spawn_begin(s, hv, (uint32_t) nhandles, 0);
     if(err == 0) {
         proc_start_opts_t o = { a->args, a->lens, n, task_spawn_setup, s };
         mutex_lock(&spawn_lock);
         // pgid 0: a new group led by the child (set before it runs)
         int pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid;
+        // A new session (ctty): the child leads it and its own group
         int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, me->cwd, me->files, pgid,
-                                  uenvp ? a->env : NULL, NULL, &o, &err);
+                                  uenvp ? a->env : NULL, ctty, &o, &err);
         mutex_unlock(&spawn_lock);
         if(pid == PROC_STOPPED)
             task_spawn_abort(s);

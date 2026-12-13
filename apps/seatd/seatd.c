@@ -1,18 +1,28 @@
 /*
  * seatd: gives the screen and the input devices to one session at a time
- * (include/lib/seat.h). Started by init.
+ * (include/lib/seat.h). Started by init; the service "seat" of init's
+ * registry (libsys/svc.h).
  *
- * Sessions connect to SEAT_SOCKET and register virtual terminals: consoled
- * VT 1..6, the compositor VT 7. Nothing else is given the screen (other
- * programs go through the compositor: a window, or its full screen mode). For every session seatd opens /dev/fb itself
- * (it holds the master, so it may) and keeps that open; showing a session
- * makes its open the fb master and gives it new opens of the input devices. Leaving a
- * session revokes its input opens (INPUTIO_REVOKE) and tells it to stop drawing.
+ * Sessions connect through the registry and register virtual terminals:
+ * consoled VT 1..6, the compositor VT 7. Nothing else is given the screen
+ * (other programs go through the compositor: a window, or its full screen
+ * mode). Everything goes over libsys handles: each session has a channel to
+ * seatd, and the devices travel on it as fd handles with only the rights the
+ * session needs.
+ *
+ * For every session seatd opens /dev/fb itself (it holds the master, so it
+ * may) and keeps that descriptor; showing a session makes its open the fb
+ * master and gives it handles to that open and to new opens of the input
+ * devices. seatd keeps a descriptor of each open it hands out: leaving a
+ * session revokes its input opens (INPUTIO_REVOKE: every descriptor and
+ * handle of them is dead, a handle gets MX_SIGNAL_ERROR) and tells it to stop
+ * drawing.
  *
  * Ctrl+Alt+F1..F12 switches: seatd reads the keyboard too (an open of its own,
  * never revoked; a session that grabs the keyboard hides it, then the session
- * asks with SEAT_SWITCH). When the session shown goes away, VT 1 (or the lowest
- * one left) comes back; with no session at all the kernel's console shows.
+ * asks with SEAT_SWITCH). When the session shown goes away (its channel
+ * closes), VT 1 (or the lowest one left) comes back; with no session at all
+ * the kernel's console shows.
  */
 
 #include <stdio.h>
@@ -21,18 +31,21 @@
 #include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <input.h>
 #include <fb.h>
 #include <seat.h>
 #include <keymap.h>
+#include <libsys.h>
 
 #define MAX_CLIENTS 8
 #define ACK_WAIT    500     // ms a session gets to stop drawing
 
+// Rights of the device handles a session gets
+#define RIGHTS_FB    (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHTS_FD)
+#define RIGHTS_INPUT (MX_RIGHT_READ | MX_RIGHTS_FD)
+
 typedef struct client {
-    int fd;                 // -1: free
+    mx_handle_t ch;         // our end of its channel; MX_HANDLE_INVALID: free
     int first, count;       // its VTs
     int fb;                 // our copy of its /dev/fb open
     int kbd, mouse;         // our copies of its input opens (to revoke them)
@@ -42,44 +55,44 @@ static client_t clients[MAX_CLIENTS];
 static int active = -1;     // the client shown
 static int active_vt = 0;
 
-static void log_msg(const char *s) {
-    fprintf(stderr, "seatd: %s\n", s);
-}
-
 static int owner(int vt) {
     for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i].fd >= 0 && clients[i].count > 0 && vt >= clients[i].first &&
+        if(clients[i].ch != MX_HANDLE_INVALID && clients[i].count > 0 && vt >= clients[i].first &&
            vt < clients[i].first + clients[i].count)
             return i;
     return -1;
 }
 
-static int send_msg(client_t *c, uint32_t type, int vt, int value, int *fds, int nfds) {
+// A message with the handles hv (they move; closed if it can't be sent)
+static int send_msg(client_t *c, uint32_t type, int vt, int value, mx_handle_t *hv, uint32_t nh) {
     seat_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = type;
     m.vt = vt;
     m.value = value;
-    long r = nfds > 0 ? send_fds(c->fd, &m, sizeof(m), fds, nfds) : send(c->fd, &m, sizeof(m), MSG_NOSIGNAL);
-    return r == (long) sizeof(m) ? 0 : -1;
+    if(mx_channel_write(c->ch, &m, sizeof(m), hv, nh) == MX_OK)
+        return 0;
+    for(uint32_t i = 0; i < nh; i++)
+        mx_handle_close(hv[i]);
+    return -1;
 }
 
-// A whole message from a client: 1, 0 nothing within wait_ms, -1 closed
+// A whole message from a client: 1, 0 nothing within wait_ms, -1 gone
 static int read_msg(client_t *c, seat_msg_t *m, int wait_ms) {
-    struct pollfd pf = {c->fd, POLLIN, 0};
-    if(poll(&pf, 1, wait_ms) <= 0)
-        return 0;
-    int got = 0;
-    while(got < (int) sizeof(*m)) {
-        long r = recv(c->fd, (char *) m + got, sizeof(*m) - got, 0);
-        if(r <= 0) {
-            if(r < 0 && (errno == EINTR || errno == EAGAIN))
-                continue;
+    while(1) {
+        mx_handle_t hv[4];
+        uint32_t nb = 0, nh = 0;
+        mx_status_t st = mx_channel_read_wait(c->ch, m, sizeof(*m), hv, 4,
+                                              wait_ms > 0 ? MX_MSEC(wait_ms) : 0, &nb, &nh);
+        if(st == MX_ERR_SHOULD_WAIT || st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED)
+            return 0;
+        if(st != MX_OK)
             return -1;
-        }
-        got += r;
+        for(uint32_t i = 0; i < nh; i++)
+            mx_handle_close(hv[i]);     // sessions send none
+        if(nb == sizeof(*m))
+            return 1;
     }
-    return 1;
 }
 
 static void close_fd(int *fd) {
@@ -120,7 +133,17 @@ static void disable(int i) {
     }
 }
 
-static void switch_to(int vt);
+// A handle to our descriptor's open with rights, added to hv
+static void add_device(int fd, mx_rights_t rights, int bit, mx_handle_t *hv, uint32_t *n, int *devs) {
+    if(fd >= 0 && mx_handle_from_fd(fd, rights, &hv[*n]) == MX_OK) {
+        (*n)++;
+        *devs |= bit;
+    }
+}
+
+static int open_input(const char *path) {
+    return open((char *) path, O_RDONLY | O_CLOEXEC);
+}
 
 /**
  * Shows VT vt (of a registered session)
@@ -141,26 +164,22 @@ static void switch_to(int vt) {
         disable(a);
     }
     client_t *c = &clients[o];
+    if(c->ch == MX_HANDLE_INVALID)
+        return;         // went away while the other one was asked to stop
     if(c->fb < 0)
-        c->fb = open("/dev/fb", O_RDWR);
-    int fds[3], n = 0, devs = 0;
-    if(c->fb >= 0 && ioctl(c->fb, FBIO_SET_MASTER, 0) == 0) {
-        fds[n++] = c->fb;
-        devs |= SEAT_DEV_FB;
-    }
-    c->kbd = open("/dev/input/keyboard", O_RDONLY);
-    if(c->kbd >= 0) {
-        fds[n++] = c->kbd;
-        devs |= SEAT_DEV_KBD;
-    }
-    c->mouse = open("/dev/input/mouse", O_RDONLY);
-    if(c->mouse >= 0) {
-        fds[n++] = c->mouse;
-        devs |= SEAT_DEV_MOUSE;
-    }
+        c->fb = open("/dev/fb", O_RDWR | O_CLOEXEC);
+    mx_handle_t hv[3];
+    uint32_t n = 0;
+    int devs = 0;
+    if(c->fb >= 0 && ioctl(c->fb, FBIO_SET_MASTER, 0) == 0)
+        add_device(c->fb, RIGHTS_FB, SEAT_DEV_FB, hv, &n, &devs);
+    c->kbd = open_input("/dev/input/keyboard");
+    add_device(c->kbd, RIGHTS_INPUT, SEAT_DEV_KBD, hv, &n, &devs);
+    c->mouse = open_input("/dev/input/mouse");
+    add_device(c->mouse, RIGHTS_INPUT, SEAT_DEV_MOUSE, hv, &n, &devs);
     active = o;
     active_vt = vt;
-    if(send_msg(c, SEAT_ENABLE, vt, devs, fds, n) < 0)
+    if(send_msg(c, SEAT_ENABLE, vt, devs, hv, n) < 0)
         drop_client(o);
 }
 
@@ -178,11 +197,12 @@ static void show_something() {
 
 static void drop_client(int i) {
     client_t *c = &clients[i];
-    if(c->fd < 0)
+    if(c->ch == MX_HANDLE_INVALID)
         return;
     revoke(c);
     close_fd(&c->fb);
-    close_fd(&c->fd);
+    mx_handle_close(c->ch);
+    c->ch = MX_HANDLE_INVALID;
     c->count = 0;
     if(active == i) {
         active = -1;
@@ -209,7 +229,7 @@ static void open_request(int i, seat_msg_t *m) {
     }
     c->first = first;
     c->count = count;
-    c->fb = open("/dev/fb", O_RDWR);
+    c->fb = open("/dev/fb", O_RDWR | O_CLOEXEC);
     send_msg(c, SEAT_OPENED, first, count, NULL, 0);
     // The first session is shown at once, and a new one asked for (not VT 1..6
     // at the start: consoled comes first)
@@ -217,20 +237,39 @@ static void open_request(int i, seat_msg_t *m) {
         switch_to(first);
 }
 
-static void client_request(int i) {
-    seat_msg_t m;
-    int r = read_msg(&clients[i], &m, 0);
-    if(r < 0) {
-        drop_client(i);
-        show_something();
-        return;
+// Everything client i sent (or its end: dropped)
+static void client_requests(int i) {
+    while(clients[i].ch != MX_HANDLE_INVALID) {
+        seat_msg_t m;
+        int r = read_msg(&clients[i], &m, 0);
+        if(r < 0) {
+            drop_client(i);
+            return;
+        }
+        if(r == 0)
+            return;
+        switch(m.type) {
+            case SEAT_OPEN: open_request(i, &m); break;
+            case SEAT_SWITCH: switch_to(m.vt); break;
+            case SEAT_DISABLED: break;      // late: the wait was over
+        }
     }
-    if(r == 0)
-        return;
-    switch(m.type) {
-        case SEAT_OPEN: open_request(i, &m); break;
-        case SEAT_SWITCH: switch_to(m.vt); break;
-        case SEAT_DISABLED: break;      // late: the wait was over
+}
+
+// New sessions: the registry sends each one's channel end
+static void accept_clients(mx_handle_t svc) {
+    mx_handle_t ch;
+    while(mx_svc_accept(svc, 0, &ch) == MX_OK) {
+        int slot = -1;
+        for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+            if(clients[i].ch == MX_HANDLE_INVALID)
+                slot = i;
+        if(slot < 0) {
+            mx_handle_close(ch);    // its open sees the channel closed
+            continue;
+        }
+        clients[slot].ch = ch;
+        clients[slot].count = 0;
     }
 }
 
@@ -244,83 +283,69 @@ static int fkey(uint16_t code) {
     return 0;
 }
 
-int main() {
-    signal(SIGPIPE, SIG_IGN);
-    for(int i = 0; i < MAX_CLIENTS; i++) {
-        clients[i].fd = clients[i].fb = clients[i].kbd = clients[i].mouse = -1;
+static void read_keys(int watch, keymap_t *km) {
+    input_event_t ev[32];
+    long got;
+    while((got = read(watch, ev, sizeof(ev))) > 0) {
+        for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++) {
+            if(ev[i].type != EV_KEY)
+                continue;
+            uint32_t mods = keymap_update(km, ev[i].code, ev[i].value);
+            int f = fkey(ev[i].code);
+            if(f && ev[i].value == 1 &&
+               (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT))
+                switch_to(f);
+        }
     }
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strcpy(addr.sun_path, SEAT_SOCKET);
-    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0) {
-        fprintf(stderr, "seatd: %s: %s\n", SEAT_SOCKET, strerror(errno));
+}
+
+int main() {
+    for(int i = 0; i < MAX_CLIENTS; i++) {
+        clients[i].ch = MX_HANDLE_INVALID;
+        clients[i].fb = clients[i].kbd = clients[i].mouse = -1;
+    }
+    mx_handle_t root, svc;
+    mx_status_t st = mx_svc_root(&root);
+    if(st == MX_OK)
+        st = mx_svc_register(root, SEAT_SERVICE, &svc);
+    if(st != MX_OK) {
+        fprintf(stderr, "seatd: can't register \"%s\" with init: %s\n", SEAT_SERVICE, strerror(-st));
         return 1;
     }
-    int watch = open("/dev/input/keyboard", O_RDONLY);
+    int watch = open_input("/dev/input/keyboard");
+    mx_handle_t watch_h = MX_HANDLE_INVALID;
     if(watch >= 0) {
-        fcntl(watch, F_SETFD, FD_CLOEXEC);
         fcntl(watch, F_SETFL, O_NONBLOCK);
+        mx_handle_from_fd(watch, MX_RIGHT_WAIT, &watch_h);
     } else {
-        log_msg("no keyboard: Ctrl+Alt+Fn does not switch");
+        fprintf(stderr, "seatd: no keyboard: Ctrl+Alt+Fn does not switch\n");
     }
     keymap_t km;
     memset(&km, 0, sizeof(km));
-    input_event_t ev[32];
 
     while(1) {
-        struct pollfd pf[2 + MAX_CLIENTS];
-        int who[2 + MAX_CLIENTS];
-        int n = 0;
-        pf[n].fd = ls; pf[n].events = POLLIN; who[n++] = -1;
-        if(watch >= 0) {
-            pf[n].fd = watch; pf[n].events = POLLIN; who[n++] = -2;
+        // Level-triggered: after a wake everything is looked at again
+        mx_waitset_t ws;
+        mx_waitset_init(&ws);
+        mx_waitset_add(&ws, svc, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
+        if(watch_h != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, watch_h, MX_SIGNAL_READABLE, 0);
+        for(int i = 0; i < MAX_CLIENTS; i++)
+            if(clients[i].ch != MX_HANDLE_INVALID)
+                mx_waitset_add(&ws, clients[i].ch, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
+        mx_wait_result_t res[2 + MAX_CLIENTS];
+        uint32_t n = 0;
+        mx_waitset_wait(&ws, MX_TIME_INFINITE, res, 2 + MAX_CLIENTS, &n);
+        if(mx_object_wait_one(svc, MX_SIGNAL_PEER_CLOSED, 0, NULL) == MX_OK &&
+           mx_object_wait_one(svc, MX_SIGNAL_READABLE, 0, NULL) != MX_OK) {
+            fprintf(stderr, "seatd: init closed the registry\n");
+            return 1;
         }
-        for(int i = 0; i < MAX_CLIENTS; i++) {
-            if(clients[i].fd >= 0) {
-                pf[n].fd = clients[i].fd;
-                pf[n].events = POLLIN;
-                who[n++] = i;
-            }
-        }
-        if(poll(pf, n, -1) < 0)
-            continue;
-        for(int k = 0; k < n; k++) {
-            if(pf[k].revents == 0)
-                continue;
-            if(who[k] == -1) {
-                int c;
-                while((c = accept(ls, NULL, NULL)) >= 0) {
-                    int slot = -1;
-                    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-                        if(clients[i].fd < 0)
-                            slot = i;
-                    if(slot < 0) {
-                        close(c);
-                        continue;
-                    }
-                    fcntl(c, F_SETFD, FD_CLOEXEC);
-                    clients[slot].fd = c;
-                    clients[slot].count = 0;
-                }
-            } else if(who[k] == -2) {
-                long got;
-                while((got = read(watch, ev, sizeof(ev))) > 0) {
-                    for(int i = 0; i < (int) (got / sizeof(input_event_t)); i++) {
-                        if(ev[i].type != EV_KEY)
-                            continue;
-                        uint32_t mods = keymap_update(&km, ev[i].code, ev[i].value);
-                        int f = fkey(ev[i].code);
-                        if(f && ev[i].value == 1 &&
-                           (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT))
-                            switch_to(f);
-                    }
-                }
-            } else if(clients[who[k]].fd >= 0) {
-                client_request(who[k]);
-            }
-        }
+        accept_clients(svc);
+        if(watch >= 0)
+            read_keys(watch, &km);
+        for(int i = 0; i < MAX_CLIENTS; i++)
+            client_requests(i);
         show_something();
     }
     return 0;

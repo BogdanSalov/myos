@@ -40,6 +40,7 @@
 #include <fs/vfs.h>
 #include <fs/devfs.h>
 #include <fs/poll.h>
+#include <fs/pty.h>
 #include <mm/kheap.h>
 #include <mm/memory.h>
 #include <proc/proc.h>
@@ -878,6 +879,10 @@ static const file_ops_t tty_dev_ops = {
 int tty_is_file(vfile_t *f) {
     return f && f->vn && f->vn->fops && (f->vn->fops == &console_ops || f->vn->fops == &tty_dev_ops ||
                                          f->vn->fops->ioctl == dev_ioctl);
+}
+
+tty_t *tty_of_file(vfile_t *f) {
+    return (tty_is_file(f) || pty_slave_is(f)) ? (tty_t *) f->priv : NULL;
 }
 
 void tty_register() {
