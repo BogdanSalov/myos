@@ -20,6 +20,15 @@
  * Commands without '/' are looked for in PATH, like execvp: /apps/core:/apps from
  * the kernel (with the apps folders of init's disk first, if it is not the root).
  *
+ * Built on the kernel objects (libsys): entries without a terminal are started
+ * with mx_process_spawn (no fork) and watched through their process handles;
+ * one wait set holds those, the restart timers (a service that keeps ending
+ * soon after its start waits longer each time), the channels of the service
+ * registry (every spawned program gets one as startup handle 0, see
+ * libsys/svc.h) and an event the signal handlers set. Entries with a
+ * terminal are still fork'ed (the child makes its own session) and, like the
+ * orphans, found through SIGCHLD + waitpid.
+ *
  * Signals: SIGTERM reboots, SIGUSR1 and SIGUSR2 power off (busybox init does the
  * same). Signals init doesn't catch can't end it (the kernel drops them).
  * Run as another pid (tests), power off and reboot only end init.
@@ -34,6 +43,7 @@
 #include <signal.h>
 #include <termios.h>
 #include <sysinfo.h>
+#include <libsys.h>
 
 #define MAX_ENTRIES     32
 #define MAX_ARGS        16
@@ -41,6 +51,10 @@
 #define PATH_LEN        256
 #define MAX_RESTARTS    3       // ends this many times in RESTART_WINDOW ms: given up
 #define RESTART_WINDOW  5000
+#define RESTART_DELAY   250     // ms before starting again a service that ended soon after its start,
+#define RESTART_DELAY_MAX 8000  // doubled for each such end in a row, at most this
+#define MAX_CLIENTS     24      // registry channels init serves
+#define MAX_SERVICES    16      // registered names
 
 enum { A_SYSINIT, A_WAIT, A_ONCE, A_RESPAWN, A_FALLBACK, A_SHUTDOWN, A_POWEROFF, A_REBOOT };
 static const char *action_names[] = {
@@ -53,7 +67,13 @@ typedef struct {
     int action;
     char command[LINE_LEN];
     int line;
-    int pid;                    // 0: not running
+    int running;
+    int pid;                    // while running (spawn: -1 if unknown)
+    mx_handle_t proc;           // spawned: its process handle; fork'ed (tty): none, waitpid
+    mx_handle_t timer;          // the restart timer, made when first needed
+    int restart_wait;           // the timer is armed: start again when it fires
+    unsigned long started;      // ticks() of the last start
+    int quick;                  // ends soon after the start, in a row
     int given_up;
     int count;
     unsigned long ends[MAX_RESTARTS];
@@ -339,8 +359,216 @@ static int split_args(char *buf, char **argv) {
     return n;
 }
 
+/* ------------------------------------------------------------------------- */
+/* The service registry                                                      */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Every program init spawns gets startup handle 0: a channel to init (a
+ * "client" here). Over it, it can register a name, connect to a registered
+ * name or ask for another registry channel (libsys/svc.h has the protocol,
+ * libsys/src/svc.c the client calls). init keeps its end of each client
+ * channel and of each registered service's channel; nothing else is kept
+ */
+
+typedef struct {
+    char name[MX_SVC_NAME_MAX];
+    mx_handle_t ch;             // init's end: connections are sent here
+} service_t;
+
+static mx_handle_t clients[MAX_CLIENTS];
+static service_t services[MAX_SERVICES];
+
 /**
- * Starts the program of an entry. Returns its pid, 0 if it can't start
+ * A new registry channel: init keeps one end as a client, *theirs gets the other
+ */
+static mx_status_t client_new(mx_handle_t *theirs) {
+    int slot = -1;
+    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+        if(clients[i] == MX_HANDLE_INVALID)
+            slot = i;
+    if(slot < 0)
+        return MX_ERR_NO_RESOURCES;
+    mx_handle_t mine;
+    mx_status_t st = mx_channel_create(0, &mine, theirs);
+    if(st == MX_OK)
+        clients[slot] = mine;
+    return st;
+}
+
+static void client_drop(int i) {
+    mx_handle_close(clients[i]);
+    clients[i] = MX_HANDLE_INVALID;
+}
+
+// A client's end without its process (spawn failed): taken back
+static void client_forget(mx_handle_t theirs) {
+    mx_handle_close(theirs);
+    for(int i = 0; i < MAX_CLIENTS; i++) {
+        mx_signals_t s = 0;
+        if(clients[i] != MX_HANDLE_INVALID &&
+           mx_object_wait_one(clients[i], MX_SIGNAL_PEER_CLOSED, 0, &s) == MX_OK)
+            client_drop(i);
+    }
+}
+
+// Is the service still there (its end of the channel open)?
+static int service_alive(service_t *s) {
+    return mx_object_wait_one(s->ch, MX_SIGNAL_PEER_CLOSED, 0, NULL) == MX_ERR_TIMED_OUT;
+}
+
+static void service_drop(service_t *s) {
+    mx_handle_close(s->ch);
+    s->ch = MX_HANDLE_INVALID;
+    s->name[0] = 0;
+}
+
+static service_t *service_find(const char *name) {
+    for(int i = 0; i < MAX_SERVICES; i++) {
+        service_t *s = &services[i];
+        if(s->ch == MX_HANDLE_INVALID || strcmp(s->name, name) != 0)
+            continue;
+        if(service_alive(s))
+            return s;
+        service_drop(s);
+    }
+    return NULL;
+}
+
+// The answer to a request; h (if any) goes with it, or is closed
+static void reply(mx_handle_t c, mx_status_t status, mx_handle_t h) {
+    mx_svc_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.op = MX_SVC_REPLY;
+    m.status = status;
+    int n = h != MX_HANDLE_INVALID;
+    if(mx_channel_write(c, &m, sizeof(m), n ? &h : NULL, n) != MX_OK && n)
+        mx_handle_close(h);
+}
+
+static mx_status_t svc_connect(const char *name, mx_handle_t *out) {
+    service_t *s = service_find(name);
+    if(s == NULL)
+        return MX_ERR_NOT_FOUND;
+    mx_handle_t a, b;
+    mx_status_t st = mx_channel_create(0, &a, &b);
+    if(st != MX_OK)
+        return st;
+    mx_svc_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.op = MX_SVC_CONNECT;
+    copy(m.name, s->name, sizeof(m.name));
+    st = mx_channel_write(s->ch, &m, sizeof(m), &b, 1);
+    if(st != MX_OK) {
+        mx_handle_close(a);
+        mx_handle_close(b);
+        if(st == MX_ERR_PEER_CLOSED) {
+            service_drop(s);
+            st = MX_ERR_NOT_FOUND;
+        }
+        return st;
+    }
+    *out = a;
+    return MX_OK;
+}
+
+static mx_status_t svc_register(const char *name, mx_handle_t *out) {
+    if(name[0] == 0)
+        return MX_ERR_INVALID_ARGS;
+    if(service_find(name))
+        return MX_ERR_ALREADY_EXISTS;
+    for(int i = 0; i < MAX_SERVICES; i++) {
+        service_t *s = &services[i];
+        if(s->ch != MX_HANDLE_INVALID)
+            continue;
+        mx_status_t st = mx_channel_create(0, &s->ch, out);
+        if(st != MX_OK) {
+            s->ch = MX_HANDLE_INVALID;
+            return st;
+        }
+        copy(s->name, name, sizeof(s->name));
+        return MX_OK;
+    }
+    return MX_ERR_NO_RESOURCES;
+}
+
+/**
+ * One request of client i (or its end: the client is dropped)
+ */
+static void serve_client(int i) {
+    mx_handle_t c = clients[i];
+    mx_svc_msg_t m;
+    mx_handle_t hv[4];
+    uint32_t nb = 0, nh = 0;
+    mx_status_t st = mx_channel_read(c, &m, sizeof(m), hv, 4, &nb, &nh);
+    if(st == MX_ERR_SHOULD_WAIT)
+        return;
+    if(st != MX_OK) {
+        // Gone, or a message too big for the protocol (it would stay queued)
+        client_drop(i);
+        return;
+    }
+    for(uint32_t k = 0; k < nh; k++)
+        mx_handle_close(hv[k]);     // requests carry none
+    if(nb != sizeof(m)) {
+        reply(c, MX_ERR_INVALID_ARGS, MX_HANDLE_INVALID);
+        return;
+    }
+    m.name[MX_SVC_NAME_MAX - 1] = 0;
+    mx_handle_t h = MX_HANDLE_INVALID;
+    if(m.op == MX_SVC_CONNECT)
+        st = svc_connect(m.name, &h);
+    else if(m.op == MX_SVC_REGISTER)
+        st = svc_register(m.name, &h);
+    else if(m.op == MX_SVC_CLONE)
+        st = client_new(&h);
+    else
+        st = MX_ERR_INVALID_ARGS;
+    reply(c, st, st == MX_OK ? h : MX_HANDLE_INVALID);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Starting programs                                                         */
+/* ------------------------------------------------------------------------- */
+
+static void describe(int status, char *out, int size) {
+    if(MX_WAIT_SIGNALED(status))
+        snprintf(out, size, "signal %d", MX_WAIT_TERM_SIGNAL(status));
+    else
+        snprintf(out, size, "code %d", MX_WAIT_EXIT_CODE(status));
+}
+
+/**
+ * The child of fork for an entry with a terminal: its own session with the
+ * terminal as controlling terminal, then the program. Never returns
+ */
+static void exec_on_tty(const char *tty, char *path, char **argv, char *disk) {
+    // init's signal handlers and blocked signals are not for it
+    for(int sig = 1; sig < NSIG; sig++)
+        signal(sig, SIG_DFL);
+    sigset_t none = 0;
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    setsid();
+    int fd = open(tty, O_RDWR);
+    if(fd < 0)
+        exit(127);
+    ioctl(fd, TIOCSCTTY, 0);
+    for(int i = 0; i < 3; i++)
+        dup2(fd, i);
+    if(fd > 2)
+        close(fd);
+    chdir(disk[0] ? disk : "/");
+    execve(path, argv, environ);
+    printf("init: %s: %s\n", path, strerror(errno));
+    exit(127);
+}
+
+/**
+ * Starts the program of an entry: 1 if it runs, 0 if it can't start.
+ * Without a terminal: spawned (no fork), in its own process group, with a
+ * registry channel as startup handle 0; init then watches its process handle.
+ * With a terminal: fork, because the child must make its own session first;
+ * its end comes through waitpid
  */
 static int start(entry_t *e) {
     static char buf[LINE_LEN];
@@ -354,103 +582,189 @@ static int start(entry_t *e) {
         return 0;
     }
     argv[0] = path;     // the full path, like the kernel gives (programs start themselves again)
-    char tty[64] = "";
+    // It starts in the directory of its disk ("/", "/mnt/hda")
+    char disk[PATH_LEN];
+    disk_of(path, disk, sizeof(disk));
+    e->started = ticks();
+
     if(e->tty[0]) {
+        char tty[64];
         snprintf(tty, sizeof(tty), "/dev/%s", e->tty);
         if(access(tty, F_OK) != 0) {
             printf("init: %s: no %s\n", argv[0], tty);
             return 0;
         }
+        int pid = fork();
+        if(pid < 0) {
+            printf("init: %s: fork failed\n", argv[0]);
+            return 0;
+        }
+        if(pid == 0)
+            exec_on_tty(tty, path, argv, disk);
+        e->pid = pid;
+        e->proc = MX_HANDLE_INVALID;
+        e->running = 1;
+        return 1;
     }
-    int pid = fork();
-    if(pid < 0) {
-        printf("init: %s: fork failed\n", argv[0]);
+
+    mx_handle_t reg = MX_HANDLE_INVALID;
+    if(client_new(&reg) != MX_OK)
+        reg = MX_HANDLE_INVALID;        // it runs without the registry
+    mx_spawn_t s = { path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_PGROUP,
+                     disk[0] ? disk : "/" };
+    mx_handle_t proc;
+    mx_status_t st = mx_spawn(&s, &proc);
+    if(st != MX_OK) {
+        printf("init: %s: %s\n", path, strerror(-st));
+        if(reg != MX_HANDLE_INVALID)
+            client_forget(reg);         // a failed spawn leaves it with init
         return 0;
     }
-    if(pid == 0) {
-        // The child: init's signal handlers and blocked signals are not for it
-        for(int sig = 1; sig < NSIG; sig++)
-            signal(sig, SIG_DFL);
-        sigset_t none = 0;
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        if(tty[0]) {
-            // Its own session: the terminal becomes its controlling terminal
-            setsid();
-            int fd = open(tty, O_RDWR);
-            if(fd < 0)
-                exit(127);
-            ioctl(fd, TIOCSCTTY, 0);
-            for(int i = 0; i < 3; i++)
-                dup2(fd, i);
-            if(fd > 2)
-                close(fd);
-        } else {
-            setpgid(0, 0);
-        }
-        // It starts in the directory of its disk ("/", "/mnt/hda")
-        char disk[PATH_LEN];
-        disk_of(path, disk, sizeof(disk));
-        chdir(disk[0] ? disk : "/");
-        execve(path, argv, environ);
-        printf("init: %s: %s\n", path, strerror(errno));
-        exit(127);
-    }
-    e->pid = pid;
-    return pid;
+    mx_process_info_t info;
+    e->pid = mx_process_get_info(proc, &info) == MX_OK ? info.pid : -1;
+    e->proc = proc;
+    e->running = 1;
+    return 1;
 }
 
 /**
- * Something ended: the entry it belongs to is told (respawn counts the ends)
+ * The program of an entry ended: respawn counts the ends, and starts it again
+ * after a delay that grows while it keeps ending soon after the start
  */
-static void ended(int pid, int status) {
-    for(int i = 0; i < nentries; i++) {
-        entry_t *e = &entries[i];
-        if(e->pid != pid)
-            continue;
-        e->pid = 0;
-        char what[64];
-        if(WIFSIGNALED(status))
-            snprintf(what, sizeof(what), "signal %d", WTERMSIG(status));
-        else
-            snprintf(what, sizeof(what), "code %d", WEXITSTATUS(status));
-        if(stopping || (e->action != A_RESPAWN && e->action != A_FALLBACK)) {
-            printf("init: %s ended with %s\n", e->command, what);
-            return;
-        }
-        unsigned long now = ticks();
-        e->ends[e->count++ % MAX_RESTARTS] = now;
-        if(e->count >= MAX_RESTARTS && now - e->ends[e->count % MAX_RESTARTS] < RESTART_WINDOW) {
-            printf("init: %s ended %d times in a few seconds: not started again\n", e->command, MAX_RESTARTS);
-            e->given_up = 1;
-        } else {
-            printf("init: %s ended with %s, starting it again\n", e->command, what);
-        }
+static void ended(entry_t *e, int status) {
+    if(e->proc != MX_HANDLE_INVALID)
+        mx_handle_close(e->proc);
+    e->proc = MX_HANDLE_INVALID;
+    e->pid = 0;
+    e->running = 0;
+    char what[64];
+    describe(status, what, sizeof(what));
+    if(stopping || (e->action != A_RESPAWN && e->action != A_FALLBACK)) {
+        printf("init: %s ended with %s\n", e->command, what);
         return;
     }
+    unsigned long now = ticks();
+    e->ends[e->count++ % MAX_RESTARTS] = now;
+    if(e->count >= MAX_RESTARTS && now - e->ends[e->count % MAX_RESTARTS] < RESTART_WINDOW) {
+        printf("init: %s ended %d times in a few seconds: not started again\n", e->command, MAX_RESTARTS);
+        e->given_up = 1;
+        return;
+    }
+    // Ended soon after the start: wait before the next try, longer each time
+    e->quick = (now - e->started < RESTART_WINDOW) ? e->quick + 1 : 0;
+    unsigned long delay = 0;
+    if(e->quick) {
+        delay = RESTART_DELAY << (e->quick - 1);
+        if(delay > RESTART_DELAY_MAX)
+            delay = RESTART_DELAY_MAX;
+    }
+    if(delay && e->timer == MX_HANDLE_INVALID && mx_timer_create(0, &e->timer) != MX_OK)
+        e->timer = MX_HANDLE_INVALID;
+    if(delay && e->timer != MX_HANDLE_INVALID &&
+       mx_timer_start_once(e->timer, MX_MSEC(delay)) == MX_OK) {
+        e->restart_wait = 1;
+        printf("init: %s ended with %s, starting it again in %lu ms\n", e->command, what, delay);
+    } else {
+        printf("init: %s ended with %s, starting it again\n", e->command, what);
+    }
 }
 
 /**
- * Removes the children that ended (orphans too). With block, waits for one first.
- * Returns the pid removed (0: none, -1: no children at all)
+ * Removes the children that ended (orphans too, and those of entries).
+ * Returns -1 when init has no children at all
  */
-static int reap(int block) {
-    int status;
-    int pid = waitpid(-1, &status, block ? 0 : WNOHANG);
-    if(pid > 0)
-        ended(pid, status);
-    else if(pid < 0 && errno == ECHILD)
-        return -1;
-    return pid > 0 ? pid : 0;
+static int reap() {
+    int status, pid;
+    while((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for(int i = 0; i < nentries; i++) {
+            entry_t *e = &entries[i];
+            if(e->running && e->pid == pid) {
+                ended(e, status);
+                break;
+            }
+        }
+    }
+    return (pid < 0 && errno == ECHILD) ? -1 : 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The event loop                                                            */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * One wait for everything init watches: the process handles of the spawned
+ * entries (TERMINATED), the restart timers (SIGNALED), the registry channels
+ * (READABLE, PEER_CLOSED) and the event the signal handlers set (SIGCHLD:
+ * orphans and the fork'ed entries ended; SIGTERM, SIGUSR1/2: shutdown). The
+ * set is built again for every wait: it is small, and nothing goes stale
+ */
+enum { W_WAKE, W_PROC, W_TIMER, W_CLIENT };
+#define COOKIE(kind, i) (((uint64_t) (kind) << 32) | (uint32_t) (i))
+
+static mx_handle_t wake = MX_HANDLE_INVALID;
+
+static void on_signal(int sig) {
+    if(sig != SIGCHLD)
+        shutdown_req = (sig == SIGTERM) ? A_REBOOT : A_POWEROFF;
+    if(wake != MX_HANDLE_INVALID)
+        mx_object_signal(wake, 0, MX_SIGNAL_SIGNALED);
+}
+
+static void loop_once(mx_duration_t timeout) {
+    mx_waitset_t ws;
+    mx_waitset_init(&ws);
+    if(wake != MX_HANDLE_INVALID)
+        mx_waitset_add(&ws, wake, MX_SIGNAL_SIGNALED, COOKIE(W_WAKE, 0));
+    for(int i = 0; i < nentries; i++) {
+        entry_t *e = &entries[i];
+        if(e->running && e->proc != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, e->proc, MX_SIGNAL_TERMINATED, COOKIE(W_PROC, i));
+        if(e->restart_wait)
+            mx_waitset_add(&ws, e->timer, MX_SIGNAL_SIGNALED, COOKIE(W_TIMER, i));
+    }
+    for(int i = 0; i < MAX_CLIENTS; i++)
+        if(clients[i] != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, COOKIE(W_CLIENT, i));
+    // No event (can't be): look at the children every second
+    if(wake == MX_HANDLE_INVALID && (timeout < 0 || timeout > MX_SEC(1)))
+        timeout = MX_SEC(1);
+
+    static mx_wait_result_t res[MX_WAIT_MANY_MAX];
+    uint32_t n = 0;
+    mx_status_t st = mx_waitset_wait(&ws, timeout, res, MX_WAIT_MANY_MAX, &n);
+    if(st != MX_OK && st != MX_ERR_TIMED_OUT && st != MX_ERR_INTERRUPTED && st != MX_ERR_CANCELED) {
+        printf("init: wait: %s\n", mx_status_str(st));
+        mx_nanosleep(MX_MSEC(100));
+    }
+    for(uint32_t k = 0; k < n; k++) {
+        int kind = (int) (res[k].cookie >> 32), i = (int) (uint32_t) res[k].cookie;
+        if(kind == W_PROC && entries[i].running && entries[i].proc == res[k].handle) {
+            entry_t *e = &entries[i];
+            mx_process_info_t info;
+            int status = mx_process_get_info(e->proc, &info) == MX_OK ? info.status : 0;
+            ended(e, status);
+        } else if(kind == W_TIMER && entries[i].restart_wait) {
+            mx_timer_ack(entries[i].timer, NULL);
+            entries[i].restart_wait = 0;
+        } else if(kind == W_CLIENT && clients[i] == res[k].handle) {
+            serve_client(i);
+        }
+    }
+    // The event first, then the children: a SIGCHLD after this sets it again
+    if(wake != MX_HANDLE_INVALID)
+        mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
+    reap();
 }
 
 /**
- * Runs an entry and waits for it (orphans that end meanwhile are removed too)
+ * Runs an entry and waits for it (the loop goes on meanwhile: orphans,
+ * registry requests)
  */
 static void run_wait(entry_t *e) {
-    int pid = start(e);
-    while(pid && e->pid == pid && !shutdown_req)
-        if(reap(1) < 0)
-            break;
+    if(!start(e))
+        return;
+    while(e->running && !shutdown_req)
+        loop_once(MX_TIME_INFINITE);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -473,13 +787,18 @@ static int signal_all(int sig) {
     return sent;
 }
 
+// Until every child ended, at most ms
 static void wait_children(unsigned long ms) {
     unsigned long until = ticks() + ms;
     while(ticks() < until) {
-        int r = reap(0);
-        if(r < 0)
+        if(wake != MX_HANDLE_INVALID)
+            mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
+        if(reap() < 0)
             return;
-        if(r == 0)
+        unsigned long left = until - ticks();
+        if(wake != MX_HANDLE_INVALID && (long) left > 0)
+            mx_object_wait_one(wake, MX_SIGNAL_SIGNALED, MX_MSEC(left), NULL);
+        else
             msleep(50);
     }
 }
@@ -509,11 +828,33 @@ static void shutdown_system(int action) {
         msleep(1000);
 }
 
-static void on_signal(int sig) {
-    shutdown_req = (sig == SIGTERM) ? A_REBOOT : A_POWEROFF;
-}
-
 /* ------------------------------------------------------------------------- */
+
+/**
+ * Starts the respawn entries that don't run (and the fallbacks once a
+ * respawn entry was given up)
+ */
+static void start_services() {
+    int failed = 0;
+    for(int i = 0; i < nentries; i++) {
+        entry_t *e = &entries[i];
+        if(e->action == A_RESPAWN && e->given_up && applies(e))
+            failed = 1;
+    }
+    for(int i = 0; i < nentries; i++) {
+        entry_t *e = &entries[i];
+        if(stopping || e->running || e->restart_wait || e->given_up ||
+           (e->action != A_RESPAWN && e->action != A_FALLBACK))
+            continue;
+        if(!applies(e) || (e->action == A_FALLBACK && !failed))
+            continue;
+        if(!start(e)) {
+            e->given_up = 1;
+            if(e->action == A_RESPAWN)
+                i = -1, failed = 1;     // the fallbacks may start now
+        }
+    }
+}
 
 static void usage() {
     printf("usage: init [-f config] [-n] [mode ...]\n");
@@ -559,9 +900,18 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    signal(SIGTERM, on_signal);
-    signal(SIGUSR1, on_signal);
-    signal(SIGUSR2, on_signal);
+    if(mx_event_create(0, &wake) != MX_OK) {
+        printf("init: no event object: waiting by polling\n");
+        wake = MX_HANDLE_INVALID;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGCHLD, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
+    sigaction(SIGUSR2, &sa, NULL);
 
     // sysinit first, then wait, once, poweroff and reboot in the order of the file
     for(int i = 0; i < nentries && !shutdown_req; i++)
@@ -583,26 +933,7 @@ int main(int argc, char **argv) {
     while(1) {
         if(shutdown_req)
             shutdown_system(shutdown_req);
-        int failed = 0;
-        for(int i = 0; i < nentries; i++) {
-            entry_t *e = &entries[i];
-            if(e->action == A_RESPAWN && e->given_up && applies(e))
-                failed = 1;
-        }
-        for(int i = 0; i < nentries; i++) {
-            entry_t *e = &entries[i];
-            if(stopping || e->pid || e->given_up || (e->action != A_RESPAWN && e->action != A_FALLBACK))
-                continue;
-            if(!applies(e) || (e->action == A_FALLBACK && !failed))
-                continue;
-            if(!start(e)) {
-                e->given_up = 1;
-                if(e->action == A_RESPAWN)
-                    i = -1, failed = 1;     // the fallbacks may start now
-            }
-        }
-        // Until something ends (or a signal); no children: wait for orphans
-        if(reap(1) < 0)
-            msleep(1000);
+        start_services();
+        loop_once(MX_TIME_INFINITE);
     }
 }

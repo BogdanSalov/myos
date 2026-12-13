@@ -105,7 +105,6 @@ typedef struct proc {
     // Memory mappings (mm/mmap.c)
     struct vm_area *mmaps;          // sorted by address
     mutex_t mm_lock;                // one mmap/munmap/mprotect/msync at a time (threads)
-    volatile int mmap_busy;         // a zombie's mappings are being released
     // Handles (proc/handle.c): the table is made on first use; fork doesn't
     // copy it, exec and exit close it
     struct handle_table *handles;
@@ -144,7 +143,6 @@ typedef struct proc_start_opts {
 } proc_start_opts_t;
 int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err);
-void proc_close_stopped_files();
 int proc_fork(struct regs *r);
 int proc_fork_vfork(struct regs *r, uint64_t stack);   // vfork: the child on stack
 void proc_vfork_wait(int pid);                          // the parent: until exec or exit
@@ -158,16 +156,20 @@ void proc_thread_exit(int code);
 // clone: a new thread (CLONE_VM | CLONE_THREAD ...) or a new process (fork). r is
 // the caller's frame. The new tid/pid, or -errno
 int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
-// The schedule() check: next (not on another CPU) must exit and was interrupted
-// in user mode: it stops now. sched_lock held
-int proc_kill_point_locked(thread_t *next, int cpu);
+// The scheduler picked t, which must exit (killed, or exec in another thread)
+// and was interrupted in user mode: its frame is changed to run proc_thread_exit
+// in the kernel instead, so it ends in its own context like after a system call
+void proc_exit_redirect(thread_t *t);
 // Frees the exited threads of p (not the main one) that no CPU runs any more
 void proc_reap_threads(process_t *p);
 // A new process_t is set up (zeroed, locks)
 void proc_init_struct(process_t *p);
-// p stopped (state PROC_STOPPED, sched_lock held): wakes waitpid of its parent and
-// init (which closes the files of zombies, proc_close_stopped_files)
+// p stopped (state PROC_STOPPED, sched_lock held): wakes waitpid of its parent, and
+// the "reaper" thread when nobody will wait for it (spawned, no handle left)
 void proc_exit_notify(process_t *p);
+// Starts the "reaper" kernel thread (main_proc, before init): frees spawned
+// processes that ended with no handle left
+void proc_reaper_start();
 void remove_proc(int pid);
 // The same for a process the caller holds a reference to (proc_get; consumed)
 void proc_remove(process_t *p);

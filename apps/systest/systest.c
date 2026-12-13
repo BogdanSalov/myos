@@ -3974,7 +3974,9 @@ static void test_handles(char *self) {
     while(n < 1100 && (many[n] = h_duplicate(e, H_RIGHT_SAME_RIGHTS)) > 0)
         n++;
     err = errno;
-    check("handles: the table holds 1024, then EMFILE", n == 1024 - 2 && err == EMFILE);
+    // (minus the startup handles: init gives systest its registry channel)
+    check("handles: the table holds 1024, then EMFILE",
+          n == 1024 - 2 - h_startup_handles(NULL, 0) && err == EMFILE);
     for(int i = 0; i < n; i++)
         h_close(many[i]);
     check("handles: all duplicates closed", h_info(e, &in) == 0 && in.handles == 1);

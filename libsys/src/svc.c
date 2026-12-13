@@ -1,0 +1,96 @@
+/*
+ * libsys: the client side of init's service registry (libsys/svc.h)
+ */
+
+#include "sys.h"
+
+// 0-terminated, 1 to MX_SVC_NAME_MAX - 1 characters
+static int set_name(mx_svc_msg_t *m, const char *name) {
+    if(name == 0 || name[0] == 0)
+        return 0;
+    uint32_t i = 0;
+    for(; name[i]; i++) {
+        if(i == MX_SVC_NAME_MAX - 1)
+            return 0;
+        m->name[i] = name[i];
+    }
+    for(; i < MX_SVC_NAME_MAX; i++)
+        m->name[i] = 0;
+    return 1;
+}
+
+// One request, one reply with a handle when it succeeded
+static mx_status_t request(mx_handle_t root, uint32_t op, const char *name, mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    mx_svc_msg_t req = { op, 0, { 0 } };
+    if(name && !set_name(&req, name))
+        return MX_ERR_INVALID_ARGS;
+    mx_svc_msg_t rep = { 0, 0, { 0 } };
+    mx_handle_t h = MX_HANDLE_INVALID;
+    mx_channel_call_args_t a = { &req, 0, sizeof(req), 0, &rep, &h, sizeof(rep), 1 };
+    uint32_t nb = 0, nh = 0;
+    mx_status_t st = mx_channel_call(root, &a, MX_TIME_INFINITE, &nb, &nh);
+    if(st != MX_OK)
+        return st;
+    if(nb != sizeof(rep) || rep.op != MX_SVC_REPLY) {
+        if(nh)
+            mx_handle_close(h);
+        return MX_ERR_INVALID_ARGS;
+    }
+    if(rep.status != MX_OK || nh != 1) {
+        if(nh)
+            mx_handle_close(h);
+        return rep.status != MX_OK ? rep.status : MX_ERR_INVALID_ARGS;
+    }
+    *out = h;
+    return MX_OK;
+}
+
+mx_status_t mx_svc_root(mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    mx_handle_t h = mx_startup_handle(0);
+    mx_object_info_t info;
+    if(h == MX_HANDLE_INVALID || mx_object_get_info(h, &info) != MX_OK ||
+       info.type != MX_OBJ_TYPE_CHANNEL)
+        return MX_ERR_NOT_FOUND;
+    *out = h;
+    return MX_OK;
+}
+
+mx_status_t mx_svc_connect(mx_handle_t root, const char *name, mx_handle_t *out) {
+    if(name == 0)
+        return MX_ERR_INVALID_ARGS;
+    return request(root, MX_SVC_CONNECT, name, out);
+}
+
+mx_status_t mx_svc_register(mx_handle_t root, const char *name, mx_handle_t *out) {
+    if(name == 0)
+        return MX_ERR_INVALID_ARGS;
+    return request(root, MX_SVC_REGISTER, name, out);
+}
+
+mx_status_t mx_svc_clone(mx_handle_t root, mx_handle_t *out) {
+    return request(root, MX_SVC_CLONE, 0, out);
+}
+
+mx_status_t mx_svc_accept(mx_handle_t service, mx_duration_t timeout, mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    while(1) {
+        mx_svc_msg_t m;
+        mx_handle_t h = MX_HANDLE_INVALID;
+        uint32_t nb = 0, nh = 0;
+        mx_status_t st = mx_channel_read_wait(service, &m, sizeof(m), &h, 1, timeout, &nb, &nh);
+        if(st != MX_OK)
+            return st;
+        if(nb == sizeof(m) && m.op == MX_SVC_CONNECT && nh == 1) {
+            *out = h;
+            return MX_OK;
+        }
+        // Not a connection: dropped
+        if(nh)
+            mx_handle_close(h);
+    }
+}

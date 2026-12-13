@@ -11,9 +11,9 @@
  *
  * Reaping: a process started by h_process_spawn (autoreap) is removed by the
  * kernel once it has stopped and the last handle to it is gone: by
- * on_zero_handles if it stopped first, else by proc_close_stopped_files (init
- * and every waitpid run it when a process stops). waitpid by the parent
- * works as well; remove_proc's reaped flag makes the first one win.
+ * on_zero_handles if it stopped first, else by the "reaper" kernel thread
+ * (proc_autoreap, woken by proc_exit_notify). waitpid by the parent works as
+ * well; remove_proc's reaped flag makes the first one win.
  */
 
 #include <proc/task.h>

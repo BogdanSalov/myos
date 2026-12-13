@@ -118,7 +118,7 @@ static void terminate(process_t *p, int sig) {
     if(!p->killed) {
         p->kill_sig = sig;
         p->killed = 1;
-        wake_threads(p, NULL);      // all of them stop (proc_kill_point_locked)
+        wake_threads(p, NULL);      // all of them stop (proc_exit_redirect)
     }
 }
 

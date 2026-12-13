@@ -377,6 +377,7 @@ void main_proc() {
     serial_start();
     net_start();            // the "net" thread (devices and protocol timers)
     usb_start();            // the "usb" thread (devices plugged in later)
+    proc_reaper_start();    // the "reaper" thread (files of zombies)
     init_main();
 }
 
@@ -790,8 +791,7 @@ static void push_thread(cpu_t *c, thread_t *t) {
 
 /**
  * Work of schedule() done without the run queue lock: threads to move to an
- * allowed CPU, killed ones to stop (that takes sched_lock: not when the
- * interrupted code holds a lock)
+ * allowed CPU
  */
 static void after_schedule(cpu_t *c, int clean) {
     thread_t *t;
@@ -802,40 +802,18 @@ static void after_schedule(cpu_t *c, int clean) {
     }
     if(!clean)
         return;
-    if(c->kill_list) {
-        uint64_t f = sched_lock_irqsave();
-        while((t = c->kill_list) != NULL) {
-            c->kill_list = t->run_next;
-            t->run_next = NULL;
-            int leaving = t == c->prev;     // isr_after_switch releases it
-            if(proc_kill_point_locked(t, c->id)) {
-                if(!leaving) {
-                    smp_mb();
-                    t->on_cpu = -1;
-                }
-            } else {
-                uint64_t rf = rq_lock(c);
-                rq_push(c, t);
-                if(!leaving)
-                    t->on_cpu = -1;
-                rq_unlock(c, rf);
-            }
-        }
-        sched_unlock_irqrestore(f);
-    }
-    // Something became ready here while this CPU goes idle (a thread whose
-    // kill was not done): schedule again as soon as the interrupts are on
+    // Something became ready here while this CPU goes idle: schedule again
+    // as soon as the interrupts are on
     if(c->current == c->idle && c->rq_len > 0 && apic_enabled())
         lapic_send_self_ipi(IRQ_IPI_RESCHED);
 }
 
 /**
  * Takes the next thread to run from c's queue (c's lock held), NULL if none.
- * Threads that ended are dropped; ones that may not run on c go to c->limbo,
- * killed programs interrupted in user mode to c->kill_list (clean: the
- * interrupted code holds no lock, so they can be stopped right after)
+ * Threads that ended are dropped; ones that may not run on c go to c->limbo;
+ * killed programs interrupted in user mode run their exit (proc_exit_redirect)
  */
-static thread_t *pick_next(cpu_t *c, int clean) {
+static thread_t *pick_next(cpu_t *c) {
     thread_t *w = c->woken;
     c->woken = NULL;
     for(;;) {
@@ -858,13 +836,10 @@ static thread_t *pick_next(cpu_t *c, int clean) {
             c->limbo = t;
             continue;
         }
-        if(clean && !proc_is_kernel(p) && thread_must_exit(t) && (((struct regs *) t->esp_kernel)->cs & 3) == 3) {
-            if(t->on_cpu < 0)
-                t->on_cpu = c->id;
-            t->run_next = c->kill_list;
-            c->kill_list = t;
-            continue;
-        }
+        // Killed (or another thread runs exec) while in its program: it runs
+        // its exit in the kernel instead, in its own context
+        if(!proc_is_kernel(p) && thread_must_exit(t) && (((struct regs *) t->esp_kernel)->cs & 3) == 3)
+            proc_exit_redirect(t);
         return t;
     }
 }
@@ -946,7 +921,7 @@ uint64_t schedule(uint64_t rsp, int force) {
         rq_push(c, cur);
     if(c->rq_len == 0)
         pull_work(c, 1);
-    thread_t *next = pick_next(c, clean);
+    thread_t *next = pick_next(c);
     if(next == NULL)
         next = c->idle;
     
