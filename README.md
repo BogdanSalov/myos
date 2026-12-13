@@ -1,46 +1,43 @@
 # MyOS
 Operating system
 
-Навчальна операційна система для **x86_64**. Завантажується через GRUB (Multiboot2): диск `disk.img` — лише **UEFI** (GPT, розділ EFI System), ISO — і BIOS, і UEFI.
+Навчальна операційна система для **x86_64**. Завантажується через GRUB (Multiboot2) лише з **UEFI**: диск (GPT, розділ EFI System) у QEMU або флешка на справжньому ПК.
 
 ## Що потрібно (Fedora)
 
 ```bash
-sudo dnf install gcc make nasm binutils util-linux dosfstools mtools xorriso \
-    grub2-tools grub2-tools-extra grub2-pc-modules grub2-efi-x64-modules \
-    qemu-system-x86 edk2-ovmf
+sudo dnf install gcc make nasm binutils util-linux dosfstools mtools \
+    grub2-tools grub2-efi-x64-modules qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk xorriso grub-pc-bin grub-efi-amd64-bin qemu-system-x86 ovmf`.
+Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk grub-common grub-efi-amd64-bin qemu-system-x86 ovmf`.
 
 Необов'язково: `musl-gcc` (Fedora `musl-gcc`, Debian/Ubuntu `musl-tools`) — тоді збирається ще тестова програма musl `musltest` (див. «Програми з musl»). Для динамічних програм — зібраний musl (папка з `include/` і `lib/`, типово `/home/bohdan/Завантажене/musl`, див. «Динамічні програми»).
 
-`make` сам знаходить `grub-mkrescue` (Debian/Ubuntu) або `grub2-mkrescue` (Fedora). Запускайте `make` без `sudo`.
+`make-disk.sh` і `tools/usb.sh` самі знаходять `grub-mkimage` (Debian/Ubuntu) або `grub2-mkimage` (Fedora). Запускайте `make` без `sudo`.
 
 ## Збирання і запуск
 
 ```bash
-make -j$(nproc)      # ядро, програми і myos.iso (ISO завантажується з BIOS і з UEFI)
-                     # повторний make перезбирає лише змінені файли (і ті, що залежать від змінених .h)
+make -j$(nproc)      # ядро і програми; повторний make перезбирає лише змінені файли
+                     # (і ті, що залежать від змінених .h)
 make qemu-full       # запуск: UEFI (OVMF), q35, NVMe, KVM з -cpu host, 4 ядра × 2 потоки,
                      # мережа на tap0 (див. «Мережа»); змінити: SMP_CORES, SMP_THREADS, MEM, TAP, NET_IP
-make qemu-debug      # налагодження: disk.img без KVM і без tap, переривання й скидання процесора —
-                     # у build/qemu-debug.log, без перезавантаження при triple fault, gdb на :1234
+make qemu-debug      # налагодження: та сама машина без KVM і без tap, переривання й скидання
+                     # процесора — у build/qemu-debug.log, без перезавантаження при triple fault, gdb на :1234
+make tap-nat         # tap0 для qemu-full (створюється, якщо його нема), NAT і DHCP/DNS для гостя
 
-make disk            # disk.img: GPT з одним розділом EFI System (FAT32), GRUB для UEFI,
-                     # ядро і програми; лише UEFI. FAT16: ./make-disk.sh disk.img 64 16
-make run             # VirtualBox, машина VBOX_VM (за замовчуванням MyOS)
-
-make usb-init        # один раз: стерти флешку і зробити її такою, як disk.img (див. «Флешка»)
+make usb-init        # один раз: стерти флешку і зробити її завантажувальною (див. «Флешка»)
 make usb             # після змін: ядро й програми на ту саму флешку, вона знаходиться сама
 
 make test            # автотест: QEMU + OVMF без вікна завантажує систему, init запускає systest
-                     # і вимикає машину; результат — «test (uefi): passed» (make test-uefi — те саме,
-                     # make test-smp — з 4 процесорами: усі мають запуститися)
+                     # і вимикає машину; результат — «test (uefi): passed»
+                     # (make test-smp — з 4 процесорами: усі мають запуститися)
 make test-net        # мережа через емульовану картку e1000 (tests/net-test.py)
 make test-usb        # USB на емульованому xHCI: флешки (читання, запис, вставити й витягнути, корінь на флешці), миша й планшет
-make test-tap        # перевірка проти Linux на tap (потрібен налаштований tap0)
 ```
+
+Образи дисків для QEMU (`build/tap.img` для `qemu-full`, `build/debug.img` для `qemu-debug`, тестові) робить `make-disk.sh`: GPT з одним розділом EFI System (FAT32, мітка `MYOS`), GRUB для UEFI, ядро, програми, `/config`. Вони перезбираються самі, коли змінилось ядро чи програми.
 
 Збирання йде з `-Werror`: будь-яке попередження компілятора — помилка.
 
@@ -66,22 +63,21 @@ make test-tap        # перевірка проти Linux на tap (потрі�
 Програма може прив'язати потік до ядер через `sched_setaffinity` (`<sched.h>`, як у Linux).
 Програми можуть мати кілька потоків: `clone` з прапорцями Linux і базовий pthread у бібліотеці (`<pthread.h>`: потоки, м'ютекси, умовні змінні, `once`, ключі, бар'єри, rwlock); потоки однієї програми виконуються на різних ядрах одночасно.
 
-**Роздільна здатність.** Ядро приймає будь-який framebuffer від GRUB (UEFI GOP або VBE): будь-якого розміру, 15/16/24/32 біти на піксель, з будь-яким порядком кольорів. Текстові консолі, рання консоль ядра, фон і шрифт масштабуються під екран: шрифт удвічі більший від Full HD, учетверо — для 4K. У меню GRUB є пункти «Full HD» (за замовчуванням), «resolution of the monitor» (рідна роздільна здатність з EDID; QEMU не передає EDID, тож там буде 800×600), 2560×1440, 1280×720, 1024×768 і текстовий режим. Свій режим можна задати в `grub.cfg` рядком `set gfxpayload=...` після команди `multiboot2`.
+**Роздільна здатність.** Ядро приймає будь-який framebuffer від GRUB (UEFI GOP або VBE): будь-якого розміру, 15/16/24/32 біти на піксель, з будь-яким порядком кольорів. Текстові консолі, рання консоль ядра, фон і шрифт масштабуються під екран: шрифт удвічі більший від Full HD, учетверо — для 4K. `grub.cfg` просить Full HD, а якщо його нема — рідну роздільну здатність монітора з EDID (QEMU не передає EDID, тож там буде 800×600). Свій режим можна задати в `grub.cfg` рядком `set gfxpayload=...` після команди `multiboot2`.
 
 **Мережа.** Стек за шарами, як у Linux: пристрої (`lo` і `eth0` — Intel e1000 або Realtek RTL8111/8168, типова картка ноутбуків і материнських плат; QEMU додає `e1000` сам, `-device e1000e` має MSI), Ethernet, ARP з таблицею сусідів, IPv4 з таблицею маршрутів, ICMP, UDP і сокети `AF_INET`: UDP і ping-сокети (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`), `AF_UNIX` поряд. TCP поки немає. Програми: `ping`, `ifconfig`, `route`, `nc -u`, `dhcpc` (адреса від DHCP-сервера; init запускає його з `ip=dhcp` і на справжньому комп'ютері без `ip=`), `host` (DNS; сервери — `/config/net/dns.cfg`, оренда DHCP — `/config/net/dhcp.cfg`). Стан: `/proc/net/dev`, `nic`, `arp`, `route`, `udp`, `snmp`. Адреса картки — з командного рядка ядра (`ip=`, `gw=`) або `ifconfig`.
 
-Зв'язок з Linux через tap (один раз, від root; це ті самі параметри, що й у `make qemu-full` за замовчуванням):
+Зв'язок з Linux через tap (`make tap-nat` після кожного перезавантаження Linux: створює `tap0` з адресою хоста `192.168.56.1/24`, якщо його нема, через `sudo`; це ті самі параметри, що й у `make qemu-full` за замовчуванням):
 
 ```bash
-sudo ip tuntap add dev tap0 mode tap user $USER
-sudo ip addr add 192.168.56.1/24 dev tap0 && sudo ip link set tap0 up
+make tap-nat
 make qemu-full                  # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
                                 # (змінити: make qemu-full TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
 ping 192.168.56.2               # з Linux
 nc -u 192.168.56.2 6000         # з Linux, у гості перед цим: nc -u -l 6000
 ```
 
-Інтернет і DHCP для гостя: `make tap-nat` (NAT через хост; якщо встановлено dnsmasq — ще й DHCP і DNS на tap0), потім `make qemu-full NET_IP=dhcp`. У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею): так працює `make qemu-debug`.
+Інтернет і DHCP для гостя: той самий `make tap-nat` вмикає NAT через хост, а якщо встановлено dnsmasq — ще й DHCP і DNS на tap0; тоді `make qemu-full NET_IP=dhcp`. З іншими `TAP`, `NET_IP`, `NET_GW` передайте їх і `make tap-nat` (адреса хоста — `NET_GW` з довжиною префікса з `NET_IP`). У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею): так працює `make qemu-debug`.
 
 У гості:
 
@@ -220,27 +216,25 @@ mx_svc_accept(svc, MX_SEC(1), &conn);      // служба: інший кіне�
 devfs на `/dev` (`null`, `zero`, `console` — системна консоль: послідовний порт або консоль, куди її перенаправили, `ttyS0` — COM1, `tty` — керуючий термінал процесу, диски `sda`, `nvme0`... — сирі сектори, `pci/<шина:пристрій.функція>` — простір конфігурації, `acpi/<таблиця>` — таблиці як є); `/proc/pci` (`devices`, `<пристрій>`) і `/proc/acpi` (`info`, `tables`, `<таблиця>`) — те саме текстом; термінали `/dev/ptmx` і `/dev/pts/N` (pty); tmpfs на `/tmp` (файли в пам'яті, до половини RAM, зникають після перезавантаження) і на `/dev/shm` (спільна пам'ять: `shm_open`, `memfd_create`).
 Усе проходить через VFS (`fs/vfs.c`): монтування, vnode, відкриті файли; опис у `include/fs/vfs.h` і `FIXES.md`.
 
-## Робота з disk.img у Linux
+## Робота з образом диска в Linux
 
-Розділ FAT32 починається з 1 МБ:
+Розділ FAT32 образів `build/tap.img` і `build/debug.img` починається з 1 МБ:
 
 ```bash
 export MTOOLS_SKIP_CHECK=1
-mdir  -i disk.img@@1M ::                         # список файлів
-mcopy -o -i disk.img@@1M kernel.bin ::/boot/kernel.bin
-
-sudo mount -o loop,offset=1048576,uid=$(id -u),gid=$(id -g) disk.img /mnt/myos
+mdir  -i build/tap.img@@1M ::                    # список файлів
+sudo mount -o loop,offset=1048576,uid=$(id -u),gid=$(id -g) build/tap.img /mnt/myos
 ```
 
-Не змінюйте образ, поки його використовує QEMU. Перевірити файлову систему після роботи MyOS:
+Не змінюйте образ, поки його використовує QEMU (і пам'ятайте, що `make` перезбирає його, коли змінилось ядро чи програми). Перевірити файлову систему після роботи MyOS:
 
 ```bash
-dd if=disk.img of=part.img bs=1M skip=1 && fsck.fat -n part.img && rm part.img
+dd if=build/tap.img of=part.img bs=1M skip=1 && fsck.fat -n part.img && rm part.img
 ```
 
 ## Флешка
 
-Флешка для реального ПК розмічається так само, як `disk.img`: GPT, один розділ EFI System (FAT32, мітка `MYOS`), GRUB для UEFI як `/EFI/BOOT/BOOTX64.EFI`, ядро, програми й `/config`.
+Флешка для реального ПК розмічається так само, як образи дисків QEMU: GPT, один розділ EFI System (FAT32, мітка `MYOS`), GRUB для UEFI як `/EFI/BOOT/BOOTX64.EFI`, ядро, програми й `/config`.
 
 ```bash
 make usb-init                  # один раз; бере єдину вставлену USB-флешку
@@ -302,7 +296,7 @@ make usb                       # після кожної зміни: копію�
 
 Оболонка: змінні `export NAME=value` (або `NAME=value`), `unset NAME`, `$NAME`, `$?`; `env` показує їх. Програми шукаються в каталогах `PATH`, потім у `/apps` і `/mnt/*/apps`.
 
-Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/user.ld`) і копіюються в `/apps` командою `make disk`. Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `Makefile`.
+Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/user.ld`) і копіюються в `/apps` образів дисків (`make qemu-full`, `make qemu-debug`) і флешки (`make usb`). Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `Makefile`.
 
 ### Програми з musl
 
@@ -355,7 +349,7 @@ musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libs
 
 Потрібна папка з уже зібраним musl, у якій є `include/` і `lib/` (`musl-gcc` не потрібен). `make` шукає її в `MUSL_DIR`: типово `/home/bohdan/Завантажене/musl`, якщо її немає — `~/musl/build`; інша папка: `make MUSL_DIR=/шлях` (без пробілів). З неї `make` складає файл `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`) і компілює програми musl звичайним `gcc -specs ...`. Якщо musl не знайдено, `make` пише `musl: no musl in MUSL_DIR=...` і просто не збирає цієї частини.
 
-З `lib/libc.so` виходять `build/system/lib/libc.so` і `build/system/lib/ld-myos.so` (той самий файл), а `make disk`, `make test`, `make usb` і архів `build/apps.tar` кладуть цю папку в `/system`. Заголовки лишаються на хості, у MyOS потрібен лише `libc.so`. Ще збираються тестова програма `dyntest` і бібліотеки `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`), їх запускає `systest`.
+З `lib/libc.so` виходять `build/system/lib/libc.so` і `build/system/lib/ld-myos.so` (той самий файл), а образи дисків QEMU, `make test`, `make usb` і архів `build/apps.tar` кладуть цю папку в `/system`. Заголовки лишаються на хості, у MyOS потрібен лише `libc.so`. Ще збираються тестова програма `dyntest` і бібліотеки `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`), їх запускає `systest`.
 
 Щоб лінкер сам шукав бібліотеки в `/system/lib` і `/config/ld.path`, musl треба зібрати з правкою шляхів у `ldso/dynlink.c`. Це робить скрипт (встановлює в ту саму папку, або в другу вказану):
 

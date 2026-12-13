@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Creates a hard disk image that boots with UEFI only (QEMU + OVMF, VirtualBox with EFI, real PCs):
+# Creates a hard disk image that boots with UEFI only (QEMU + OVMF, real PCs):
 #   - GPT partition table with one EFI System Partition, FAT32 (or FAT16), label MYOS, at 1MiB
 #     (the protective MBR is written by sfdisk; there is no BIOS boot code)
 #   - GRUB for UEFI (x86_64-efi): /EFI/BOOT/BOOTX64.EFI on the ESP (the removable media
@@ -144,6 +144,3 @@ echo "A file with a long name in a subdirectory" > "$TMP/readme.txt"
 mcopy -i "$M" "$TMP/readme.txt" "::/Documents/Read me first.txt"
 
 echo "== Done: $IMG"
-echo "Run:    make qemu-debug   (QEMU with the OVMF firmware; UEFI only; make qemu-full: KVM + tap)"
-echo "Update the kernel:  MTOOLS_SKIP_CHECK=1 mcopy -o -i $M kernel.bin ::/boot/kernel.bin"
-echo "Check the filesystem: fsck.fat -n (needs the partition: see README)"

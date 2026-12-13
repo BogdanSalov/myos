@@ -1001,6 +1001,19 @@ init (`apps/init/init.c`) переведено на об'єкти ядра че�
 
 Перевірено: `make` без попереджень; `make test` і `make test-smp` — `0 tests failed`, без `BUG:`. Вручну в QEMU: звичайне завантаження з диска (seatd і consoled запускаються через `spawn`, консоль з оболонкою працює); `init -f` з рядками `respawn`/`fallback`, що одразу завершуються: перезапуск через 250 і 500 мс, після трьох завершень програма здається, і стартує `fallback`.
 
+## Makefile: лише QEMU, менше цілей
+
+Makefile почищено від цілей, якими не користуються. Лишилися: `make` (ядро й програми), `make qemu-full`, `make qemu-debug`, `make tap-nat`, `make usb-init`, `make usb`, тести (`make test`, `make test-smp`, `make test-net`, `make test-usb`) і `make clean`.
+
+- Прибрано: `make run` (VirtualBox, змінна `VBOX_VM`); `myos.iso`, `make iso` і пошук `grub-mkrescue` (ISO був єдиним шляхом завантаження з BIOS; тепер система лише UEFI, `xorriso` і модулі GRUB для BIOS не потрібні); `make disk` і `disk.img` у корені; `make test-uefi` (те саме, що `make test`); `make test-tap`, `build/tap-serial.img` і `tests/tap-test.py`; закоментований старий список `USER_LIB_C`; рядок `myos.iso` у `.gitignore`.
+- `make qemu-debug` тепер вантажить `build/debug.img` (звичайний `grub.cfg`), який перезбирається сам, як `build/tap.img` для `qemu-full`.
+- `make tap-nat` тепер ще й створює tap: якщо `TAP` нема, `tools/tap-nat.sh` робить його (`ip tuntap ... user <хто запустив make>`) з адресою хоста `NET_GW` і довжиною префікса з `NET_IP` (для `NET_IP=dhcp` — /24) і вмикає. Ручні команди `ip tuntap`/`ip addr` більше не потрібні.
+- `build/tap.img` тепер залежить і від `$(SYSTEM_FILES)` (раніше зміна `libc.so` з musl не перезбирала образ для `qemu-full`).
+- Логіку копіювання `assets/` (шпалери) на образи, флешку й у `build/apps.tar` не змінено.
+- README, CLAUDE.md, коментарі `make-disk.sh` і `tools/usb.sh` оновлено; у README виправлено застарілий опис меню GRUB (у `grub.cfg` один пункт: Full HD, інакше рідна роздільна здатність).
+
+Перевірено: `make` без попереджень; `make test` і `make test-smp` — `0 tests failed`; команда `make qemu-debug` (з `-display none`): `Root filesystem: nvme0`, `eth0 10.0.2.15/24`, init стартує, `build/qemu-debug.log` наповнюється; `make -n qemu-full` дає ту саму команду QEMU, що й раніше; `tools/tap-nat.sh taptest 192.168.77.1/24` створив tap з цією адресою й увімкнув NAT.
+
 ## Що лишилося
 - Оболонка запускає програми через `spawn`, а не `fork` + `exec`. Потоки є (`clone`, pthread у бібліотеці, див. «Потоки: `clone` і базовий pthread»), але stdio без замків і немає `pthread_cancel`. Файлові виклики — як у POSIX, але без прав доступу й посилань (див. «Файли за POSIX»).
 - musl: статичні й динамічні програми (лінкер `/system/lib/ld-myos.so`); бібліотеки відображаються копією файлу (без спільних сторінок між процесами, без page cache), права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).
