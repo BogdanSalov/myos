@@ -48,6 +48,7 @@
 #include <keymap.h>
 #include <seat.h>
 #include <libsys.h>
+#include <png.h>
 
 #define MAX_CLIENTS 16
 #define MAX_WINDOWS 32
@@ -168,6 +169,7 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
     }
 }
 
+/* Заповнює wallpaper градієнтом — fallback, якщо PNG не завантажився */
 static void make_wallpaper() {
     uint8_t *save = back;
     back = wallpaper;
@@ -176,6 +178,80 @@ static void make_wallpaper() {
         rect(0, y, fb.width, 1, (g / 3) << 16 | g << 8 | (g + 30));
     }
     back = save;
+}
+
+/* Завантажує PNG і малює його на весь екран (aspect-fill з центруванням).
+ *  Повертає 0 при успіху, -1 якщо PNG не вдалося. */
+static int load_wallpaper_png(char *path) {
+    FILE *f = fopen(path, "rb");
+    if(!f)
+        return -1;
+
+    if(fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    long sz = ftell(f);
+    if(sz <= 0) { fclose(f); return -1; }
+    if(fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+
+    uint8_t *data = malloc((size_t) sz);
+    if(!data) { fclose(f); return -1; }
+    if(fread(data, 1, (size_t) sz, f) != (size_t) sz) {
+        free(data);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+
+    PngImage img = {0};
+    int rc = png_decode(data, (size_t) sz, &img);
+    free(data);
+    if(rc != PNG_OK) {
+        printf("compositor: %s: %s\n", path, png_strerror(rc));
+        return -1;
+    }
+
+    /* Aspect-fill: масштабуємо так, щоб заповнити весь екран,
+     *      надлишок обрізаємо по центру. Nearest-neighbor — швидко й достатньо
+     *      для шпалер. */
+    int sw = (int) img.width;
+    int sh = (int) img.height;
+    int dw = (int) fb.width;
+    int dh = (int) fb.height;
+
+    /* Рахуємо "вікно" у вихідному зображенні, яке піде на екран */
+    uint64_t src_ratio = (uint64_t) sw * 1000000 / sh;
+    uint64_t dst_ratio = (uint64_t) dw * 1000000 / dh;
+
+    int crop_w = sw, crop_h = sh, crop_x = 0, crop_y = 0;
+    if(src_ratio > dst_ratio) {
+        /* зображення ширше: обрізаємо боки */
+        crop_w = (int)((uint64_t) sh * dw / dh);
+        if(crop_w > sw) crop_w = sw;
+        crop_x = (sw - crop_w) / 2;
+    } else {
+        /* зображення вище: обрізаємо верх/низ */
+        crop_h = (int)((uint64_t) sw * dh / dw);
+        if(crop_h > sh) crop_h = sh;
+        crop_y = (sh - crop_h) / 2;
+    }
+
+    /* Малюємо прямо у wallpaper: для кожного пікселя екрана беремо
+     *      відповідний піксель кропу (nearest neighbor) і пакуємо у формат fb. */
+    for(int y = 0; y < dh; y++) {
+        int sy = crop_y + (int)((int64_t) y * crop_h / dh);
+        uint8_t *line = wallpaper + (uint64_t) y * fb.pitch;
+        const uint8_t *srow = img.rgba + (size_t) sy * img.width * 4;
+        for(int x = 0; x < dw; x++) {
+            int sx = crop_x + (int)((int64_t) x * crop_w / dw);
+            const uint8_t *sp = srow + (size_t) sx * 4;
+            uint32_t px = pack(((uint32_t) sp[0] << 16) |
+            ((uint32_t) sp[1] << 8)  |
+            (uint32_t) sp[2]);
+            put(line + (uint64_t) x * fb.bytes_per_pixel, px);
+        }
+    }
+
+    png_free(&img);
+    return 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -805,7 +881,9 @@ int main(int argc, char **argv) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
-    make_wallpaper();
+
+    if(load_wallpaper_png("/assets/wallpaper.png") != 0)
+        make_wallpaper();
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
