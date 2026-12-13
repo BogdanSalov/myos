@@ -74,7 +74,7 @@ typedef struct {
     uint16_t symbol[MAXCODES];
 } Huffman;
 
-/* <0: over-subscribed, 0: повне, >0: неповне */
+/* <0: over-subscribed, 0: complete, >0: incomplete (allowed: one-code trees) */
 static int huff_build(Huffman *h, const uint8_t *lengths, int n) {
     int i, len, left;
     uint16_t offs[MAXBITS + 1];
@@ -284,7 +284,7 @@ static int inflate_dynamic(BitReader *br, uint8_t *dst, size_t dst_capacity,
     return inflate_codes(br, &lencode, &distcode, dst, dst_capacity, dst_pos);
 }
 
-/* ──────── публічні функції ──────── */
+/* ──────── public functions ──────── */
 
 int inflate_raw(const uint8_t *src, size_t src_size,
                 uint8_t *dst, size_t dst_capacity,

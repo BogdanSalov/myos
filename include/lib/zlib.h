@@ -1,6 +1,9 @@
 #ifndef INFLATE_H
 #define INFLATE_H
 
+/* DEFLATE decompression for programs (lib/zlib.c), one call for a whole
+ * buffer: the caller knows (or bounds) the output size. Not the zlib API */
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -22,7 +25,7 @@ int inflate_raw(const uint8_t *src, size_t src_size,
                 uint8_t *dst, size_t dst_capacity,
                 size_t *src_used, size_t *dst_used);
 
-/* zlib-обгортка (RFC 1950) */
+/* zlib wrapper (RFC 1950): header + raw DEFLATE + Adler-32 */
 int inflate_zlib(const uint8_t *src, size_t src_size,
                  uint8_t *dst, size_t dst_capacity,
                  size_t *src_used, size_t *dst_used);

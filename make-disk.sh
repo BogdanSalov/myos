@@ -9,6 +9,7 @@
 #   - the programs (build/bin) in /apps, where the console looks for commands
 #   - the system programs (build/bin/core: init, seatd, consoled) in /apps/core
 #   - /config (the config/ tree): init.cfg (what init starts), net/, applications/*.desktop
+#   - /assets (the assets/ tree): wallpaper.png of the compositor
 #   - /system/lib: musl's libc.so and the dynamic linker ld-myos.so (when built, see Makefile)
 #
 # No root, loop devices or mounting needed: everything is written into the image file.
@@ -131,6 +132,12 @@ mcopy -i "$M" build/bin/core/* ::/apps/core/
 # (name servers for host; dhcpc writes net/dhcp.cfg there), applications/*.desktop
 # (the programs of shell's start menu)
 mcopy -s -i "$M" config ::/config
+# /assets = the assets/ tree (the compositor's wallpaper.png); ASSETS_DIR from the
+# Makefile (empty: none; unset: assets if it is there)
+ASSETS_DIR=${ASSETS_DIR-assets}
+if [ -n "$ASSETS_DIR" ] && [ -d "$ASSETS_DIR" ]; then
+    mcopy -s -i "$M" "$ASSETS_DIR" ::/assets
+fi
 # Shared libraries and the dynamic linker (Makefile: build/system from MUSL_DIR;
 # SYSTEM_DIR empty: none; unset: build/system if it is there)
 SYSTEM_DIR=${SYSTEM_DIR-build/system}

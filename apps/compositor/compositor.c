@@ -1,8 +1,12 @@
 /*
  * compositor: the window server (protocol: include/lib/gui.h)
  *
- *   compositor [-t <sec>] [program ...]
+ *   compositor [-t <sec>] [-w <file.png>|none] [program ...]
  *
+ * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
+ * repository, copied to every disk), else the same file on the disk the
+ * compositor was started from; scaled to cover the screen (lib/png.c), the
+ * gradient if there is none.
  * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
@@ -169,7 +173,7 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
     }
 }
 
-/* Заповнює wallpaper градієнтом — fallback, якщо PNG не завантажився */
+/* The default wallpaper: a vertical gradient (also under a PNG with transparency) */
 static void make_wallpaper() {
     uint8_t *save = back;
     back = wallpaper;
@@ -180,78 +184,119 @@ static void make_wallpaper() {
     back = save;
 }
 
-/* Завантажує PNG і малює його на весь екран (aspect-fill з центруванням).
- *  Повертає 0 при успіху, -1 якщо PNG не вдалося. */
-static int load_wallpaper_png(char *path) {
-    FILE *f = fopen(path, "rb");
+/* The wallpaper pixel at p as 0xRRGGBB (the inverse of pack) */
+static uint32_t unpack(const uint8_t *p) {
+    uint32_t v;
+    switch(fb.bytes_per_pixel) {
+        case 4: v = *(const uint32_t *) p; break;
+        case 3: v = p[0] | p[1] << 8 | p[2] << 16; break;
+        default: v = *(const uint16_t *) p; break;
+    }
+    uint32_t r = (v >> fb.red_pos) & ((1u << fb.red_size) - 1);
+    uint32_t g = (v >> fb.green_pos) & ((1u << fb.green_size) - 1);
+    uint32_t b = (v >> fb.blue_pos) & ((1u << fb.blue_size) - 1);
+    return (r << (8 - fb.red_size)) << 16 | (g << (8 - fb.green_size)) << 8 | b << (8 - fb.blue_size);
+}
+
+/* Reads the whole file into a malloc'd buffer; NULL if it can't */
+static uint8_t *read_whole(const char *path, size_t *size) {
+    FILE *f = fopen((char *) path, "rb");
     if(!f)
-        return -1;
-
-    if(fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
-    long sz = ftell(f);
-    if(sz <= 0) { fclose(f); return -1; }
-    if(fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
-
-    uint8_t *data = malloc((size_t) sz);
-    if(!data) { fclose(f); return -1; }
-    if(fread(data, 1, (size_t) sz, f) != (size_t) sz) {
+        return NULL;
+    uint8_t *data = NULL;
+    long sz = -1;
+    if(fseek(f, 0, SEEK_END) == 0)
+        sz = ftell(f);
+    if(sz > 0 && fseek(f, 0, SEEK_SET) == 0 && (data = malloc((size_t) sz)) != NULL &&
+       fread(data, 1, (size_t) sz, f) != (size_t) sz) {
         free(data);
-        fclose(f);
-        return -1;
+        data = NULL;
     }
     fclose(f);
+    *size = (size_t) sz;
+    return data;
+}
 
+/*
+ * Draws a PNG over the whole wallpaper: scaled to cover the screen (the part that
+ * doesn't fit is cut off evenly on both sides), nearest neighbour, alpha blended
+ * over what is already there. 0 on success, -1 (and a message) if it can't
+ */
+static int load_wallpaper_png(const char *path) {
+    size_t sz = 0;
+    uint8_t *data = read_whole(path, &sz);
+    if(!data) {
+        printf("compositor: %s: %s\n", path, strerror(errno));
+        return -1;
+    }
     PngImage img = {0};
-    int rc = png_decode(data, (size_t) sz, &img);
+    int rc = png_decode(data, sz, &img);
     free(data);
     if(rc != PNG_OK) {
         printf("compositor: %s: %s\n", path, png_strerror(rc));
         return -1;
     }
 
-    /* Aspect-fill: масштабуємо так, щоб заповнити весь екран,
-     *      надлишок обрізаємо по центру. Nearest-neighbor — швидко й достатньо
-     *      для шпалер. */
-    int sw = (int) img.width;
-    int sh = (int) img.height;
-    int dw = (int) fb.width;
-    int dh = (int) fb.height;
-
-    /* Рахуємо "вікно" у вихідному зображенні, яке піде на екран */
-    uint64_t src_ratio = (uint64_t) sw * 1000000 / sh;
-    uint64_t dst_ratio = (uint64_t) dw * 1000000 / dh;
-
-    int crop_w = sw, crop_h = sh, crop_x = 0, crop_y = 0;
-    if(src_ratio > dst_ratio) {
-        /* зображення ширше: обрізаємо боки */
-        crop_w = (int)((uint64_t) sh * dw / dh);
-        if(crop_w > sw) crop_w = sw;
+    // The part of the image that goes on the screen (same aspect ratio as the screen)
+    uint64_t sw = img.width, sh = img.height, dw = fb.width, dh = fb.height;
+    uint64_t crop_w = sw, crop_h = sh, crop_x = 0, crop_y = 0;
+    if(sw * dh > sh * dw) {
+        crop_w = sh * dw / dh;          // wider than the screen: cut the sides
         crop_x = (sw - crop_w) / 2;
     } else {
-        /* зображення вище: обрізаємо верх/низ */
-        crop_h = (int)((uint64_t) sw * dh / dw);
-        if(crop_h > sh) crop_h = sh;
+        crop_h = sw * dh / dw;          // taller: cut the top and the bottom
         crop_y = (sh - crop_h) / 2;
     }
 
-    /* Малюємо прямо у wallpaper: для кожного пікселя екрана беремо
-     *      відповідний піксель кропу (nearest neighbor) і пакуємо у формат fb. */
-    for(int y = 0; y < dh; y++) {
-        int sy = crop_y + (int)((int64_t) y * crop_h / dh);
-        uint8_t *line = wallpaper + (uint64_t) y * fb.pitch;
-        const uint8_t *srow = img.rgba + (size_t) sy * img.width * 4;
-        for(int x = 0; x < dw; x++) {
-            int sx = crop_x + (int)((int64_t) x * crop_w / dw);
-            const uint8_t *sp = srow + (size_t) sx * 4;
-            uint32_t px = pack(((uint32_t) sp[0] << 16) |
-            ((uint32_t) sp[1] << 8)  |
-            (uint32_t) sp[2]);
-            put(line + (uint64_t) x * fb.bytes_per_pixel, px);
+    for(uint64_t y = 0; y < dh; y++) {
+        uint64_t sy = crop_y + y * crop_h / dh;
+        uint8_t *line = wallpaper + y * fb.pitch;
+        const uint8_t *srow = img.rgba + sy * sw * 4;
+        for(uint64_t x = 0; x < dw; x++) {
+            const uint8_t *sp = srow + (crop_x + x * crop_w / dw) * 4;
+            uint8_t *dp = line + x * fb.bytes_per_pixel;
+            uint32_t r = sp[0], g = sp[1], b = sp[2], a = sp[3];
+            if(a == 0)
+                continue;
+            if(a < 255) {
+                uint32_t under = unpack(dp);
+                r = (r * a + ((under >> 16) & 0xFF) * (255 - a)) / 255;
+                g = (g * a + ((under >> 8) & 0xFF) * (255 - a)) / 255;
+                b = (b * a + (under & 0xFF) * (255 - a)) / 255;
+            }
+            put(dp, pack(r << 16 | g << 8 | b));
         }
     }
-
     png_free(&img);
     return 0;
+}
+
+/*
+ * The wallpaper file: -w path, else assets/wallpaper.png of the root and then of
+ * the disk the compositor was started from (argv[0] = <disk>/apps/compositor)
+ */
+static void load_wallpaper(const char *path, const char *argv0) {
+    make_wallpaper();
+    if(path) {
+        if(strcmp(path, "none") != 0)
+            load_wallpaper_png(path);
+        return;
+    }
+    if(access("/assets/wallpaper.png", 0) == 0) {
+        load_wallpaper_png("/assets/wallpaper.png");
+        return;
+    }
+    char other[256];
+    const char *apps = NULL;
+    for(const char *p = argv0; *p && !apps; p++)
+        if(strncmp((char *) p, "/apps/", 6) == 0)
+            apps = p;
+    if(apps && apps != argv0 && (size_t) (apps - argv0) + 24 < sizeof(other)) {
+        memcpy(other, argv0, apps - argv0);
+        strcpy(other + (apps - argv0), "/assets/wallpaper.png");
+        if(access(other, 0) == 0)
+            load_wallpaper_png(other);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -838,11 +883,14 @@ static int start_program(char *cmd) {
 
 int main(int argc, char **argv) {
     int seconds = 0;
+    char *wallpaper_path = NULL;
     char *programs[MAX_START];
     int nprog = 0;
     for(int i = 1; i < argc; i++) {
         if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
+        else if(strcmp(argv[i], "-w") == 0 && i + 1 < argc)
+            wallpaper_path = argv[++i];
         else if(nprog < MAX_START)
             programs[nprog++] = argv[i];
     }
@@ -881,10 +929,6 @@ int main(int argc, char **argv) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
-
-    if(load_wallpaper_png("/assets/wallpaper.png") != 0)
-        make_wallpaper();
-
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
@@ -914,6 +958,9 @@ int main(int argc, char **argv) {
         clients[i].fd = -1;
         clients[i].h = MX_HANDLE_INVALID;
     }
+    // After listen(): a client that connects meanwhile waits for its answer instead
+    // of finding nobody (decoding a big PNG takes a moment)
+    load_wallpaper(wallpaper_path, argv[0]);
     for(int i = 0; i < nprog; i++)
         start_program(programs[i]);
 

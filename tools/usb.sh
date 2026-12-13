@@ -149,6 +149,12 @@ copy_files() {
     cp build/bin/core/* "$stage/apps/core/"
     # The whole config/ tree (init.cfg, net/, applications/*.desktop), as make-disk.sh
     cp -r config/. "$stage/config/"
+    # /assets (the compositor's wallpaper.png), as make-disk.sh
+    ASSETS_DIR=${ASSETS_DIR-assets}
+    if [ -n "$ASSETS_DIR" ] && [ -d "$ASSETS_DIR" ]; then
+        mkdir -p "$stage/assets"
+        cp -r "$ASSETS_DIR/." "$stage/assets/"
+    fi
     # /system/lib: libc.so and the dynamic linker (Makefile: from MUSL_DIR)
     SYSTEM_DIR=${SYSTEM_DIR-build/system}
     if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then

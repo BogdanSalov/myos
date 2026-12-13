@@ -1,25 +1,28 @@
 #ifndef PNG_H
 #define PNG_H
 
+/* PNG decoder for programs (lib/png.c): every color type, bit depth 1-16,
+ * Adam7; output is RGBA8 (16-bit samples keep the high byte) */
+
 #include <stdint.h>
 #include <stddef.h>
 
 enum {
     PNG_OK         =  0,
     PNG_EINVAL     = -1,
-    PNG_EINPUT     = -2,   /* обрізаний вхід */
-    PNG_EFORMAT    = -3,   /* структурна помилка PNG */
-    PNG_ECRC       = -4,   /* невірна CRC чанку */
-    PNG_EUNSUP     = -5,   /* непідтримуваний варіант */
-    PNG_EOOM       = -6,   /* не вистачило пам'яті */
-    PNG_EZLIB      = -7,   /* помилка декомпресії */
-    PNG_EBADFILTER = -8    /* невірний filter type */
+    PNG_EINPUT     = -2,   /* truncated input */
+    PNG_EFORMAT    = -3,   /* bad PNG structure */
+    PNG_ECRC       = -4,   /* chunk CRC mismatch */
+    PNG_EUNSUP     = -5,   /* unsupported variant */
+    PNG_EOOM       = -6,   /* out of memory */
+    PNG_EZLIB      = -7,   /* inflate failed */
+    PNG_EBADFILTER = -8    /* bad filter type */
 };
 
 typedef struct {
     uint32_t width;
     uint32_t height;
-    uint8_t *rgba;   /* width * height * 4 байти, рядки зверху вниз, RGBA8 */
+    uint8_t *rgba;   /* width * height * 4 bytes, rows top to bottom, RGBA8 */
 } PngImage;
 
 int png_decode(const uint8_t *src, size_t src_size, PngImage *out);

@@ -114,8 +114,9 @@ $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/us
 CONFIG_FILES := $(shell find config -type f)
 
 # Everything under assets/ goes to /assets on every disk, the USB drive and build/apps.tar
-# (wallpaper.png, icons, ...): a new file there needs no change here
-ASSETS_FILES := $(shell find assets -type f)
+# (wallpaper.png, icons, ...): a new file there needs no change here.
+# make-disk.sh and tools/usb.sh take ASSETS_DIR from the environment (empty: no assets)
+ASSETS_FILES := $(shell find assets -type f 2>/dev/null)
 ASSETS_DIR   := $(if $(ASSETS_FILES),assets)
 export ASSETS_DIR
 
@@ -333,7 +334,7 @@ build/apps.tar: $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES)
 	cp $(filter-out $(BIN)/core/%,$(APPS)) $(BUILD)/initrd/apps/
 	cp $(BIN)/core/* $(BUILD)/initrd/apps/core/
 	cp -r config $(BUILD)/initrd/config
-	cp -r assets $(BUILD)/initrd/assets
+	$(if $(ASSETS_DIR),cp -r $(ASSETS_DIR) $(BUILD)/initrd/assets)
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/initrd .
 
 # USB flash drive (tools/usb.sh): the same files as disk.img plus /boot/apps.tar.
