@@ -482,8 +482,6 @@ static uint64_t sys_wait4(uint64_t pid, uint64_t status, uint64_t options, uint6
     process_t *me = cur();
     int my = me->thread_list->pid;
     while(1) {
-        // Children that ended release their files now (pipes see the end)
-        proc_close_stopped_files();
         // The wake count before looking: a child that stops after the look wakes us
         uint32_t seq = waitq_seq(&me->child_wq);
         int found = 0, done = 0;

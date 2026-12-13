@@ -821,6 +821,53 @@ static void test_libsys_helpers() {
           mx_handle_close(c[0]) == MX_ERR_BAD_HANDLE);
 }
 
+/*
+ * init's service registry (apps/init/init.c, libsys/svc.h): systest started
+ * by init (make test) has a registry channel as startup handle 0
+ */
+static void test_registry() {
+    mx_handle_t root = MX_HANDLE_INVALID;
+    if(mx_svc_root(&root) != MX_OK) {
+        check("registry: init (pid 1) gave its child a registry channel", getppid() != 1);
+        printf("registry: no registry channel (not started by init), not checked\n");
+        return;
+    }
+    mx_handle_t svc = 0, svc2 = 0, cl = 0, srv = 0, root2 = 0, h = 0;
+    check("registry: connect to an unknown name NOT_FOUND",
+          mx_svc_connect(root, "systest.none", &h) == MX_ERR_NOT_FOUND);
+    check("registry: bad names refused",
+          mx_svc_register(root, "", &h) == MX_ERR_INVALID_ARGS &&
+          mx_svc_connect(root, "0123456789012345678901234567890123", &h) == MX_ERR_INVALID_ARGS);
+    check("registry: register a name, a second register ALREADY_EXISTS",
+          mx_svc_register(root, "systest.echo", &svc) == MX_OK &&
+          mx_svc_register(root, "systest.echo", &svc2) == MX_ERR_ALREADY_EXISTS);
+    check("registry: connect gives a channel, the service accepts its other end",
+          mx_svc_connect(root, "systest.echo", &cl) == MX_OK &&
+          mx_svc_accept(svc, MX_SEC(1), &srv) == MX_OK);
+    char buf[8] = { 0 };
+    uint32_t ab = 0, ah = 0;
+    int ok = mx_channel_write(cl, "ping", 4, NULL, 0) == MX_OK &&
+             mx_channel_read_wait(srv, buf, sizeof(buf), NULL, 0, MX_SEC(1), &ab, &ah) == MX_OK &&
+             ab == 4 && memcmp(buf, "ping", 4) == 0;
+    check("registry: client and service talk over the new channel", ok);
+    mx_handle_close(cl);
+    mx_handle_close(srv);
+    check("registry: accept times out without clients",
+          mx_svc_accept(svc, MX_MSEC(20), &srv) == MX_ERR_TIMED_OUT);
+    ok = mx_svc_clone(root, &root2) == MX_OK && mx_svc_connect(root2, "systest.echo", &cl) == MX_OK &&
+         mx_svc_accept(svc, MX_SEC(1), &srv) == MX_OK;
+    check("registry: a cloned registry channel works the same", ok);
+    mx_handle_close(cl);
+    mx_handle_close(srv);
+    mx_handle_close(root2);
+    // The name goes with the service's channel
+    mx_handle_close(svc);
+    check("registry: a closed service's name is NOT_FOUND, then free again",
+          mx_svc_connect(root, "systest.echo", &h) == MX_ERR_NOT_FOUND &&
+          mx_svc_register(root, "systest.echo", &svc) == MX_OK);
+    mx_handle_close(svc);
+}
+
 void test_kobjects(char *self, check_fn chk) {
     (void) self;
     check = chk;
@@ -831,4 +878,5 @@ void test_kobjects(char *self, check_fn chk) {
     test_wait_cancel();
     test_vmo();
     test_libsys_helpers();
+    test_registry();
 }

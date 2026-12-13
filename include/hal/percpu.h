@@ -74,7 +74,6 @@ typedef struct cpu {
     volatile int rq_len;
     struct thread *tm_first;    // sleeping with a timeout, the soonest first (thread.tm_next)
     struct thread *limbo;       // to move to a CPU it may run on (after the lock, sched.c)
-    struct thread *kill_list;   // killed in user mode: stopped after the lock (sched.c)
     volatile int need_resched;  // switch at the next chance (sched_setaffinity)
     volatile uint64_t alarm_next;   // first alarm of the processes whose alarm_cpu is this one
     uint64_t last_balance;      // ns of the last periodic balancing

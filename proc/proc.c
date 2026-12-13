@@ -134,27 +134,13 @@ static void close_files(process_t *proc) {
 }
 
 /**
- * Closes the files of the processes that ended and wait to be removed (zombies):
- * the other end of a pipe sees the end of the data (or EPIPE) right away, not
- * when the parent calls waitpid. Called by init and by waitpid (thread context)
+ * Removes the processes started by h_process_spawn that ended with no handle
+ * left to them: nobody will wait for them (proc/task.c). Their files, handles
+ * and mappings went already when they ended (exit_release); what is left is
+ * the memory a process can't free itself while it runs on it: its kernel
+ * stack, its page tables, the process_t. Called by the "reaper" thread
  */
-void proc_close_stopped_files() {
-    // Their handles (a channel's peer sees PEER_CLOSED now)
-    while(1) {
-        struct handle_table *t = NULL;
-        uint64_t flags = sched_lock_irqsave();
-        process_t *p = sched_first();
-        int n = get_nproc();
-        for(int i = 0; i < n && t == NULL; i++, p = p->next)
-            if(p->state == PROC_STOPPED && p->handles)
-                t = handle_table_detach(p, 1);
-        sched_unlock_irqrestore(flags);
-        if(t == NULL)
-            break;
-        handle_table_free(t);
-    }
-    // Processes started by h_process_spawn that ended with no handle left to
-    // them: nobody will wait for them (proc/task.c)
+static void proc_autoreap() {
     while(1) {
         process_t *z = NULL;
         uint64_t flags = sched_lock_irqsave();
@@ -171,49 +157,21 @@ void proc_close_stopped_files() {
             break;
         proc_remove(z);
     }
-    while(1) {
-        vfile_t *f = NULL;
-        uint64_t flags = sched_lock_irqsave();
-        process_t *p = sched_first();
-        int n = get_nproc();
-        for(int i = 0; i < n && f == NULL; i++, p = p->next) {
-            if(p->state != PROC_STOPPED)
-                continue;
-            for(int k = 0; k < PROC_MAX_FILES; k++) {
-                if(p->files[k]) {
-                    f = p->files[k];
-                    p->files[k] = NULL;
-                    break;
-                }
-            }
-        }
-        sched_unlock_irqrestore(flags);
-        if(f == NULL)
-            break;
-        vfs_close(f);
-    }
-    // Their mappings too (the files in them: /dev/fb gives the screen back now).
-    // mmap_busy keeps remove_proc from freeing the page tables meanwhile
-    while(1) {
-        process_t *z = NULL;
-        vm_area_t *list = NULL;
-        uint64_t flags = sched_lock_irqsave();
-        process_t *p = sched_first();
-        int n = get_nproc();
-        for(int i = 0; i < n; i++, p = p->next) {
-            if(p->state == PROC_STOPPED && p->mmaps && !proc_on_cpu(p) && !p->mmap_busy) {
-                z = p;
-                list = mmap_detach(p);
-                p->mmap_busy = 1;
-                break;
-            }
-        }
-        sched_unlock_irqrestore(flags);
-        if(z == NULL)
-            return;
-        mmap_release(list, z->pdir);
-        __atomic_store_n(&z->mmap_busy, 0, __ATOMIC_SEQ_CST);
-    }
+}
+
+/*
+ * The last thread of p, in its own context, before p stops: what other
+ * processes can see goes now, like in Linux's do_exit. Handles (a channel's
+ * peer sees PEER_CLOSED), descriptors (a pipe's reader sees the end), mappings
+ * (shared file pages written back, /dev/fb gives the screen back). Nobody has
+ * to wait for the process for that. May sleep (filesystem locks)
+ */
+static void exit_release(process_t *p) {
+    close_files(p);
+    mutex_lock(&p->mm_lock);
+    vm_area_t *list = mmap_detach(p);
+    mutex_unlock(&p->mm_lock);
+    mmap_release(list, p->pdir);
 }
 
 // Files, mappings, address space: may sleep (filesystem locks)
@@ -1117,9 +1075,13 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
 /*
  * The end of threads and processes. A process ends when its last live thread
  * does: exit (one thread), exit_group / a deadly signal / kill (killed: every
- * thread stops at its next safe point: the end of a system call, or interrupted
- * in user mode (proc_kill_point_locked from schedule), so none stops holding a
- * kernel lock). A thread that ends stays in its process (state PROC_STOPPED)
+ * thread stops at its next safe point: the end of a system call, or, when
+ * the scheduler picks it interrupted in user mode, in the kernel right away
+ * (proc_exit_redirect), so every thread ends in its own context and none
+ * holding a kernel lock). The last thread gives back what others can see
+ * (exit_release: handles, files, mappings) before the process stops; only its
+ * memory stays until it is removed (waitpid, the reaper). A thread that ends
+ * stays in its process (state PROC_STOPPED)
  * until proc_reap_threads frees it once no CPU runs it; the main thread stays
  * until the process is removed.
  */
@@ -1202,6 +1164,7 @@ void proc_thread_exit(int code) {
     // group gets SIGHUP). Before the scheduler lock: the terminal lock is never
     // taken under it
     tty_session_end(cur);
+    exit_release(cur);
     f = sched_lock_irqsave();
     t->state = PROC_STOPPED;
     if(cur->live_threads == 1 && thread_gone_locked(cur, t, code)) {
@@ -1237,19 +1200,24 @@ void end_proc(int ret) {
     proc_thread_exit(ret);
 }
 
-int proc_kill_point_locked(thread_t *next, int cpu) {
-    process_t *np = thread_proc(next);
-    if(np->state == PROC_STOPPED || next->state == PROC_STOPPED || proc_is_kernel(np) ||
-       !thread_must_exit(next) || (next->on_cpu >= 0 && next->on_cpu != cpu))
-        return 0;
-    struct regs *r = (struct regs *) next->esp_kernel;
-    if((r->cs & 3) != 3)
-        return 0;       // in the kernel: it stops at the end of its system call
-    if(np->thread_list->pid == INIT_PID && np->killed && np->live_threads == 1)
-        panic("init killed by signal %d", np->kill_sig);
-    next->state = PROC_STOPPED;
-    thread_gone_locked(np, next, 0);
-    return 1;
+// Where a killed thread interrupted in user mode goes (proc_exit_redirect)
+static void exit_killed() {
+    proc_thread_exit(0);    // the code: killed or group_exit decide it
+}
+
+void proc_exit_redirect(thread_t *t) {
+    struct regs *r = (struct regs *) t->esp_kernel;
+    // Its stack starts below the interrupt frame, rsp = 8 mod 16 as after a
+    // call. Nothing is written there now: t may be the thread this CPU runs
+    // schedule() for, on that very stack (the return address of isr_dispatch
+    // is in that slot); exit never returns, so the slot is never read
+    uint64_t sp = (((uint64_t) r) & ~0xFULL) - 8;
+    r->rip = (uint64_t) exit_killed;
+    r->cs = GDT_KERNEL_CODE;
+    r->ss = GDT_KERNEL_DATA;
+    r->rsp = sp;
+    r->rflags = 0x202;      // interrupts on, like in a system call
+    r->rbp = 0;             // the end of a backtrace
 }
 
 /**
@@ -1331,14 +1299,37 @@ static int exec_single_thread(process_t *p) {
     }
 }
 
+/*
+ * The kernel thread "reaper": frees the processes started by h_process_spawn
+ * that ended with no handle left to them (proc_autoreap). Everything others
+ * can see (files, handles, mappings) a process gives back itself when it ends
+ * (exit_release); only its memory waits: a thread can't free the kernel stack
+ * and page tables it runs on, so another thread does, like Linux frees a dead
+ * task's stack after the switch away from it
+ */
+static waitq_t reaper_wq = WAITQ_INIT;
+
+static void reaper_main() {
+    while(1) {
+        uint32_t seq = waitq_seq(&reaper_wq);
+        proc_autoreap();
+        uint64_t f = irq_save();
+        waitq_sleep_seq(&reaper_wq, seq, 0);
+        irq_restore(f);
+    }
+}
+
+void proc_reaper_start() {
+    start_kernel_proc("reaper", &reaper_main);
+}
+
 void proc_exit_notify(process_t *p) {
     process_t *parent = get_proc_by_id(p->parent_pid);
     if(parent)
         waitq_wake(&parent->child_wq);
-    // init closes the files of zombies whose parent doesn't wait (pipes see the end)
-    process_t *init = get_proc_by_id(INIT_PID);
-    if(init && init != parent)
-        waitq_wake(&init->child_wq);
+    // Nobody will wait for it: the reaper frees it
+    if(task_reap_ready(p))
+        waitq_wake(&reaper_wq);
 }
 
 /**
@@ -1363,18 +1354,10 @@ void proc_remove(process_t *cur) {
     // The process has stopped: nothing else uses its files
     close_files(cur);
     
-    // Another CPU may still be leaving it (end_proc): wait until no CPU runs it,
-    // and until proc_close_stopped_files has released its mappings
-    uint64_t f;
-    while(1) {
-        while(proc_on_cpu(cur))
-            cpu_relax();
-        f = sched_lock_irqsave();
-        if(!cur->mmap_busy)
-            break;
-        sched_unlock_irqrestore(f);
-        sched_yield();
-    }
+    // Another CPU may still be leaving it (end_proc): wait until no CPU runs it
+    while(proc_on_cpu(cur))
+        cpu_relax();
+    uint64_t f = sched_lock_irqsave();
     sched_remove_proc(pid);
     // Its handle object no longer reaches it
     kobject_t *hobj = task_proc_detach(cur);
@@ -1388,9 +1371,12 @@ void proc_remove(process_t *cur) {
         }
     }
     if(orphan_zombie) {
+        // A child that ended already: init reaps it (it waits for SIGCHLD)
         process_t *init = get_proc_by_id(INIT_PID);
-        if(init)
-            waitq_wake(&init->child_wq);    // a child that ended already: init reaps it
+        if(init) {
+            waitq_wake(&init->child_wq);
+            proc_signal(init, SIGCHLD);
+        }
     }
     sched_unlock_irqrestore(f);
     kobj_put(hobj);
