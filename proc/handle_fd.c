@@ -107,8 +107,17 @@ uint64_t sys_fd_from_h(uint64_t h, uint64_t flags) {
     process_t *p = get_cur_proc();
     kobject_t *o;
     uint32_t rights;
-    int err = handle_get(p, (int) h, H_TYPE_FD, H_RIGHT_DUPLICATE, &o, &rights);
+    /*
+     * First identify an FD handle without asking for rights. Otherwise a valid
+     * FD handle missing DUPLICATE would return EACCES here, then be mistaken
+     * for a VMO below and lose that error as EINVAL.
+     */
+    int err = handle_get(p, (int) h, H_TYPE_FD, 0, &o, &rights);
     if(err == 0) {
+        if(!(rights & H_RIGHT_DUPLICATE)) {
+            kobj_put(o);
+            return (uint64_t) -EACCES;
+        }
         vfile_t *f = ((fd_obj_t *) o)->file;
         uint32_t need = fd_rights_max(f) & (H_RIGHT_READ | H_RIGHT_WRITE);
         if(need & ~rights) {
@@ -122,6 +131,8 @@ uint64_t sys_fd_from_h(uint64_t h, uint64_t flags) {
         kobj_put(o);
         return (uint64_t) (int64_t) fd;
     }
+    if(err != -EINVAL)
+        return (uint64_t) (int64_t) err;
 
     /* VMO -> fd: the descriptor refers to the same vmofs vnode, not a copy. */
     err = handle_get(p, (int) h, H_TYPE_VMO, H_RIGHT_DUPLICATE, &o, &rights);
