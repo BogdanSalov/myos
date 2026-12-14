@@ -39,6 +39,11 @@ int mt7921e_dma_tx_submit(int firmware_download, const void *data,
                           size_t length);
 unsigned mt7921e_dma_tx_reclaim(int firmware_download);
 
+/* Connac2 data TX: caller supplies a 32-byte TXD and a complete 802.11 MPDU. */
+int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
+                               const void *frame, size_t frame_length);
+unsigned mt7921e_dma_data_tx_reclaim(void);
+
 /*
  * Poll/copy one MCU event:
  *  1 = event copied, 0 = no event ready, -1 = invalid input/descriptor,
