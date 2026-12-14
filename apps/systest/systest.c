@@ -3115,8 +3115,10 @@ static void test_inet() {
     check("inet_pton / inet_ntop", inet_addr("192.168.56.2") == htonl(0xC0A83802) &&
           inet_addr("1.2.3") == INADDR_NONE && inet_addr("1.2.3.256") == INADDR_NONE &&
           strcmp(inet_ntop(AF_INET, &(struct in_addr){htonl(0x0A00020F)}, buf, sizeof(buf)), "10.0.2.15") == 0);
-    check("AF_INET SOCK_STREAM: EPROTONOSUPPORT (no TCP yet)",
-          socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EPROTONOSUPPORT);
+    int tcp = socket(AF_INET, SOCK_STREAM, 0);
+    check("AF_INET SOCK_STREAM: TCP socket creation", tcp >= 0);
+    if(tcp >= 0)
+        close(tcp);
 
     // Interfaces
     int s = socket(AF_INET, SOCK_DGRAM, 0);
