@@ -353,10 +353,31 @@ uint8_t mt7921e_scan_sequence(void) {
     return sequence;
 }
 
+static uint8_t mt7921e_rx_frame[MT7921E_DMA_RX_DATA_BUFFER_SIZE];
+
 static void mt7921e_event_timer(uint64_t now_ns) {
     (void) now_ns;
-    if(mt7921e_ready)
-        (void) mt7921e_mcu_poll_events(8);
+    if(!mt7921e_ready)
+        return;
+
+    /* MCU events and ordinary 802.11 traffic use separate hardware rings. */
+    (void) mt7921e_mcu_poll_events(8);
+
+    for(unsigned budget = 0; budget < 8U; budget++) {
+        size_t frame_length = 0;
+        int8_t rssi_dbm = -127;
+        uint8_t channel = 0;
+        int result = mt7921e_dma_rx_data_poll(
+            mt7921e_rx_frame, sizeof(mt7921e_rx_frame),
+            &frame_length, &rssi_dbm, &channel);
+        if(result == 0)
+            break;
+        if(result < 0)
+            continue; /* malformed descriptors are recycled by the RX path */
+
+        (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
+                                     rssi_dbm, channel);
+    }
 }
 
 void mt7921e_init(void) {
