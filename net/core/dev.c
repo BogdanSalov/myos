@@ -7,6 +7,7 @@
  * protocols runs in an interrupt handler, and the timers of the protocols.
  */
 #include <net/netdev.h>
+#include <drivers/net/mt7921e.h>
 #include <net/uaccess.h>
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
@@ -245,6 +246,10 @@ void net_start() {
 /* ------------------------------------------------------------------------- */
 
 int netdev_ioctl(uint64_t req, void *uarg) {
+    int wireless = mt7921e_ioctl(req, uarg);
+    if(wireless != -ENOIOCTLCMD)
+        return wireless;
+
     switch(req) {
     case SIOCGIFNAME: case SIOCGIFINDEX: case SIOCGIFFLAGS: case SIOCSIFFLAGS:
     case SIOCGIFMTU: case SIOCSIFMTU: case SIOCGIFHWADDR:
