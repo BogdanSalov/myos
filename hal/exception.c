@@ -62,7 +62,8 @@ void exception_handler(struct regs *r) {
         uintptr_t start = this_cpu_read(uaccess_start);
         uintptr_t end = this_cpu_read(uaccess_end);
         uintptr_t fixup = this_cpu_read(uaccess_fixup);
-        if(fixup && start && end > start && rip >= start && rip < end) {
+        if(fixup && start && end > start && rip >= start && rip < end &&
+           get_cr2() >= USER_SPACE_START && get_cr2() < USER_SPACE_END) {
             this_cpu_write(uaccess_fixup, 0);
             this_cpu_write(uaccess_start, 0);
             this_cpu_write(uaccess_end, 0);
