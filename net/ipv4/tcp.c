@@ -530,6 +530,47 @@ int tcp_create(socket_t *s, int protocol) {
     return 0;
 }
 
+
+static const char *tcp_state_name(int state) {
+    switch(state) {
+        case TCP_ESTABLISHED: return "ESTABLISHED";
+        case TCP_LISTEN: return "LISTEN";
+        case TCP_SYN_SENT: return "SYN-SENT";
+        case TCP_SYN_RECEIVED: return "SYN-RECV";
+        case TCP_FIN_WAIT: return "FIN-WAIT";
+        case TCP_CLOSE_WAIT: return "CLOSE-WAIT";
+        case TCP_LAST_ACK: return "LAST-ACK";
+        default: return "CLOSED";
+    }
+}
+
+/* A consistent diagnostic snapshot of all TCP control blocks. */
+void tcp_text(textbuf_t *t) {
+    tb_printf(t, "  sl  local_address rem_address   st tx_queue rx_queue\n");
+    int i = 0;
+    uint64_t f = spin_lock_irqsave(&tcp_lock);
+    for(tcp_conn_t *c = tcp_socks; c; c = c->next, i++) {
+        uint64_t cf = spin_lock_irqsave(&c->lock);
+        tb_printf(t, "%4d: %08X:%04X %08X:%04X %02X %08X %08X %s",
+                  i, c->laddr, ntohs(c->lport), c->raddr, ntohs(c->rport),
+                  c->state == TCP_ESTABLISHED ? 0x01 :
+                  c->state == TCP_SYN_SENT ? 0x02 :
+                  c->state == TCP_SYN_RECEIVED ? 0x03 :
+                  c->state == TCP_FIN_WAIT ? 0x04 :
+                  c->state == TCP_CLOSE_WAIT ? 0x08 :
+                  c->state == TCP_LISTEN ? 0x0A :
+                  c->state == TCP_LAST_ACK ? 0x09 : 0x07,
+                  0, c->rx_bytes, tcp_state_name(c->state));
+        if(c->pending)
+            tb_printf(t, " pending=%d", c->pending);
+        if(c->err)
+            tb_printf(t, " error=%d", c->err);
+        tb_printf(t, "\n");
+        spin_unlock_irqrestore(&c->lock, cf);
+    }
+    spin_unlock_irqrestore(&tcp_lock, f);
+}
+
 void tcp_init(void) {
     inet_add_protocol(IPPROTO_TCP, tcp_rcv);
 }
