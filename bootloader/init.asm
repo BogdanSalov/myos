@@ -131,7 +131,10 @@ loader:
     shl eax, 21
     or eax, 0x83                        ; present, writable, 2MB page
     mov [boot_pd + ecx * 8], eax
-    mov dword [boot_pd + ecx * 8 + 4], 0
+    ; The physical address is 64-bit: bits above 4GB go in the high dword.
+    mov eax, ecx
+    shr eax, 11
+    mov [boot_pd + ecx * 8 + 4], eax
     inc ecx
     cmp ecx, 32768
     jne .pd_loop
