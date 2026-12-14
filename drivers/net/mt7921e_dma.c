@@ -223,10 +223,12 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
     if(dma_mmio != NULL || rings_prepared)
         return -1;
     dma_mmio = (volatile uint8_t *) mmio;
+    int driver_owned = 0;
 
     /* First return ownership to firmware, then request it for the driver. */
     if(firmware_own() < 0 || driver_own() < 0)
         goto fail;
+    driver_owned = 1;
 
     /* MT7921 WFSYS reset: assert reset, wait, deassert, then poll INIT_DONE. */
     if(l1_update(MT7921E_WFSYS_SW_RST_B,
@@ -251,6 +253,9 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
 
     printk(KERN_ERR "mt7921e: WFSYS initialization timed out\n");
 fail:
+    /* Do not strand the chip in driver-owned state after a failed bring-up. */
+    if(driver_owned && firmware_own() < 0)
+        printk(KERN_WARNING "mt7921e: unable to return device ownership to firmware\n");
     dma_mmio = NULL;
     return -1;
 }
