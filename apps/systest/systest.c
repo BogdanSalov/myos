@@ -4062,19 +4062,38 @@ static void test_compositor_shell() {
     mx_handle_t kb = MX_HANDLE_INVALID;
     int have_kb = mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == 0;
     check("compositor: test can inject shutdown shortcut", have_kb);
+
+    /*
+     * init runs a verifier after the compositor exits. Save the client result
+     * and the tick count before injecting Ctrl+Alt+Backspace: init may power
+     * off immediately after the compositor returns, so this client must not
+     * be responsible for printing the final PASS marker.
+     */
+    FILE *saved = fopen("/tmp/desktop.result", "w");
+    int wrote = saved && fprintf(saved, "%d %lu\n", failed, ticks()) > 0;
+    if(saved)
+        fclose(saved);
+    if(!wrote)
+        failed++;
     if(have_kb)
         compositor_quit(kb);
-    int stopped = 0;
-    for(int i = 0; i < 100 && !stopped; i++) {
-        stopped = gui_connect() < 0;
-        if(!stopped) {
-            gui_disconnect();
-            msleep(20);
-        }
-    }
-    check("compositor: Ctrl+Alt+Backspace ends the init-managed compositor", stopped);
     if(have_kb)
         mx_handle_close(kb);
+}
+
+/* Runs by init after the compositor exits, before the desktop-test poweroff. */
+static int desktop_verify(void) {
+    int client_failed = -1;
+    unsigned long started = 0;
+    FILE *f = fopen("/tmp/desktop.result", "r");
+    int read_ok = f && fscanf(f, "%d %lu", &client_failed, &started) == 2;
+    if(f)
+        fclose(f);
+    check("desktop client: saved all GUI assertions", read_ok && client_failed == 0);
+    check("desktop compositor: Ctrl+Alt+Backspace stopped it promptly",
+          read_ok && ticks() - started < 5000);
+    printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
+    return failed;
 }
 
 /*
@@ -4742,9 +4761,10 @@ int main(int argc, char **argv, char **envp) {
     if(argc > 1 && strcmp(argv[1], "desktop-client") == 0) {
         test_compositor();
         test_compositor_shell();
-        printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
         return failed;
     }
+    if(argc > 1 && strcmp(argv[1], "desktop-verify") == 0)
+        return desktop_verify();
     if(argc > 1 && strcmp(argv[1], "desktop-shell") == 0)
         return gui_shell_child();
     if(argc > 1 && strcmp(argv[1], "loop") == 0) {
