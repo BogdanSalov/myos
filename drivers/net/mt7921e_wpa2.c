@@ -1,0 +1,112 @@
+/*
+ * WPA2 EAPOL receive framing.
+ *
+ * This parser deliberately does not change connection state or trust a key
+ * message. The handshake layer must verify replay counters and MICs before
+ * accepting key material.
+ */
+#include <types.h>
+#include <lib/string.h>
+#include <drivers/net/mt7921e_wpa2.h>
+
+#define FC_TYPE_MASK       0x000cU
+#define FC_TYPE_DATA       0x0008U
+#define FC_SUBTYPE_MASK    0x00f0U
+#define FC_SUBTYPE_QOS     0x0080U
+#define FC_TO_DS           0x0100U
+#define FC_FROM_DS         0x0200U
+#define FC_PROTECTED       0x4000U
+#define FC_ORDER            0x8000U
+#define EAPOL_ETHERTYPE    0x888eU
+#define EAPOL_TYPE_KEY     3U
+#define EAPOL_HEADER_SIZE  4U
+#define EAPOL_KEY_FIXED    95U
+
+static uint16_t get_le16(const uint8_t *p) {
+    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
+}
+
+static uint16_t get_be16(const uint8_t *p) {
+    return ((uint16_t) p[0] << 8) | p[1];
+}
+
+static uint64_t get_be64(const uint8_t *p) {
+    uint64_t value = 0;
+    for(unsigned i = 0; i < 8; i++)
+        value = (value << 8) | p[i];
+    return value;
+}
+
+int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
+                              mt7921e_eapol_key_t *key) {
+    if(key == NULL)
+        return -1;
+    memset(key, 0, sizeof(*key));
+    if(mpdu == NULL || mpdu_length < 24U)
+        return -1;
+
+    const uint8_t *frame = (const uint8_t *) mpdu;
+    uint16_t fc = get_le16(frame);
+    if((fc & 0x0003U) != 0 || (fc & FC_TYPE_MASK) != FC_TYPE_DATA)
+        return 0;
+
+    unsigned to_ds = (fc & FC_TO_DS) != 0;
+    unsigned from_ds = (fc & FC_FROM_DS) != 0;
+    if(!from_ds || to_ds)
+        return 0; /* Only AP -> station direction is accepted here. */
+    if(fc & FC_PROTECTED)
+        return 0; /* EAPOL handshake messages are not CCMP protected. */
+
+    unsigned subtype = fc & FC_SUBTYPE_MASK;
+    size_t header_length = 24U;
+    if(to_ds && from_ds)
+        header_length += 6U;
+    if(subtype & FC_SUBTYPE_QOS)
+        header_length += 2U;
+    if((fc & FC_ORDER) && (subtype & FC_SUBTYPE_QOS))
+        header_length += 4U;
+    if(header_length > mpdu_length)
+        return -1;
+
+    /* LLC/SNAP: AA AA 03 00 00 00, EtherType 0x888e. */
+    if(mpdu_length - header_length < 8U)
+        return 0;
+    const uint8_t *llc = frame + header_length;
+    if(llc[0] != 0xaa || llc[1] != 0xaa || llc[2] != 0x03 ||
+       llc[3] != 0x00 || llc[4] != 0x00 || llc[5] != 0x00 ||
+       get_be16(llc + 6U) != EAPOL_ETHERTYPE)
+        return 0;
+
+    const uint8_t *eapol = llc + 8U;
+    size_t available = mpdu_length - header_length - 8U;
+    if(available < EAPOL_HEADER_SIZE)
+        return -1;
+    uint16_t body_length = get_be16(eapol + 2U);
+    if((size_t) body_length > available - EAPOL_HEADER_SIZE)
+        return -1;
+    if(eapol[1] != EAPOL_TYPE_KEY)
+        return 0;
+    if(body_length < EAPOL_KEY_FIXED)
+        return -1;
+
+    const uint8_t *body = eapol + EAPOL_HEADER_SIZE;
+    uint16_t key_data_length = get_be16(body + 93U);
+    if((size_t) key_data_length != (size_t) body_length - EAPOL_KEY_FIXED)
+        return -1;
+
+    key->eapol = eapol;
+    key->eapol_length = EAPOL_HEADER_SIZE + body_length;
+    key->eapol_version = eapol[0];
+    key->descriptor_type = body[0];
+    key->key_info = get_be16(body + 1U);
+    key->key_length = get_be16(body + 3U);
+    key->replay_counter = get_be64(body + 5U);
+    key->nonce = body + 13U;
+    key->key_iv = body + 45U;
+    key->key_rsc = body + 61U;
+    key->key_id = body + 69U;
+    key->mic = body + 77U;
+    key->key_data = body + EAPOL_KEY_FIXED;
+    key->key_data_length = key_data_length;
+    return 1;
+}
