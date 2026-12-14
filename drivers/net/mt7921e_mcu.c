@@ -145,6 +145,73 @@ static uint8_t mcu_next_sequence = 1;
 static int mcu_transaction_active;
 static int mcu_transport_fault;
 
+#define MCU_EVENT_QUEUE_COUNT 8U
+#define MCU_EVENT_PACKET_MAX  2048U
+
+typedef struct {
+    uint16_t length;
+    uint8_t data[MCU_EVENT_PACKET_MAX];
+} mt7921e_queued_event_t;
+
+static spinlock_t mcu_event_lock = SPINLOCK_INIT("mt7921e events");
+static mt7921e_queued_event_t mcu_events[MCU_EVENT_QUEUE_COUNT];
+static uint8_t mcu_event_head;
+static uint8_t mcu_event_count;
+static uint32_t mcu_event_dropped;
+
+static void mcu_event_enqueue(const void *packet, size_t length) {
+    if(packet == NULL || length < MT7921E_MCU_RXD_SIZE ||
+       length > MCU_EVENT_PACKET_MAX)
+        return;
+
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
+    if(mcu_event_count == MCU_EVENT_QUEUE_COUNT) {
+        mcu_event_dropped++;
+        spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+        return;
+    }
+
+    uint8_t index = (uint8_t) ((mcu_event_head + mcu_event_count) %
+                               MCU_EVENT_QUEUE_COUNT);
+    memcpy(mcu_events[index].data, packet, length);
+    mcu_events[index].length = (uint16_t) length;
+    mcu_event_count++;
+    spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+}
+
+int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
+                           void *packet_buffer, size_t packet_capacity,
+                           size_t *packet_length) {
+    if(event == NULL || packet_buffer == NULL || packet_length == NULL)
+        return -1;
+    *packet_length = 0;
+
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
+    if(mcu_event_count == 0) {
+        spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+        return 0;
+    }
+
+    mt7921e_queued_event_t *queued = &mcu_events[mcu_event_head];
+    if(queued->length > packet_capacity) {
+        *packet_length = queued->length;
+        spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+        return -2;
+    }
+
+    size_t length = queued->length;
+    memcpy(packet_buffer, queued->data, length);
+    mcu_event_head = (uint8_t) ((mcu_event_head + 1U) %
+                                MCU_EVENT_QUEUE_COUNT);
+    mcu_event_count--;
+    spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+
+    if(mt7921e_mcu_decode_event(packet_buffer, length, event) < 0)
+        return -1;
+    *packet_length = length;
+    return 1;
+}
+
 int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     const void *payload, size_t payload_length,
                     void *response, size_t response_capacity,
@@ -192,8 +259,10 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
             int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
             if(poll == 1) {
                 mt7921e_mcu_event_t event;
-                if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0 &&
-                   event.sequence == sequence) {
+                if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
+                    if(event.sequence != sequence) {
+                        mcu_event_enqueue(rx_packet, received);
+                    } else {
                     if(command == 0x10U || command == 0x07U) {
                         if(response_capacity < 1U) {
                             *response_length = 1U;
@@ -214,6 +283,9 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                         result = 0;
                     }
                     got_response = 1;
+                    }
+                } else {
+                    printk(KERN_WARNING "mt7921e: discarded malformed MCU event\\n");
                 }
             } else if(poll == -1) {
                 printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
