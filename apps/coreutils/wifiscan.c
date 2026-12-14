@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
             continue;
 
         print_ssid(result.ssid, result.ssid_length);
-            printf("\\x%02x", c);
+        printf("  %02x:%02x:%02x:%02x:%02x:%02x  ",
                result.bssid[0], result.bssid[1], result.bssid[2],
                result.bssid[3], result.bssid[4], result.bssid[5]);
         printf("%3d dBm  ", result.rssi_dbm);
