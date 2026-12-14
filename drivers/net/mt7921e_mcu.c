@@ -11,6 +11,7 @@
 #include <types.h>
 #include <lib/string.h>
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_mcu_sta.h>
 #include <drivers/net/mt7921e_dma.h>
 #include <mm/memory.h>
 #include <hal/clock.h>
@@ -553,4 +554,34 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
        capabilities->spatial_streams > 4U)
         return -1;
     return 0;
+}
+
+/*
+ * Submit the station-mode BSS context after association parameters are known.
+ * The caller must supply indices allocated by the wireless resource manager.
+ */
+int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
+                              uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE];
+    int length = mt7921e_mcu_build_bss_basic(payload, sizeof(payload), config);
+    if(length < 0)
+        return -1;
+    return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
+                                MT7921E_MCU_F_SET, payload,
+                                (size_t)length, timeout_ms);
+}
+
+/*
+ * Keep the controlled port in CONNECT state until the WPA2 key handshake
+ * has installed pairwise and group keys. PORT_SECURE is a later transition.
+ */
+int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,
+                               uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE];
+    int length = mt7921e_mcu_build_sta_basic(payload, sizeof(payload), config);
+    if(length < 0)
+        return -1;
+    return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_STA_REC_UPDATE,
+                                MT7921E_MCU_F_SET, payload,
+                                (size_t)length, timeout_ms);
 }
