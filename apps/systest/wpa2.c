@@ -254,8 +254,9 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[5] == 3U && mcu_payload[6] == 3U &&
         mcu_payload[8] == 0U && mcu_payload[10] == 16U &&
         mcu_payload[12] == 2U && mcu_payload[14] == 1U &&
-        mcu_payload[15] == 1U &&
-        mcu_payload[16] == 0x23U && mcu_payload[17] == 0x01U &&
+        mcu_payload[15] == 0U && mcu_payload[16] == 1U &&
+        mcu_payload[17] == 1U &&
+        mcu_payload[18] == 0x23U && mcu_payload[19] == 0x01U &&
         memcmp(mcu_payload + 20, ap_mac, 6U) == 0 &&
         mcu_payload[26] == 3U && mcu_payload[27] == 0U;
     check("MT7921 STA_REC_BASIC payload and split WLAN index", sta_payload_ok);
@@ -264,9 +265,10 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int secure_payload_length = mt7921e_mcu_build_sta_basic(
         mcu_payload, sizeof(mcu_payload), &sta_cfg);
     int secure_payload_ok = secure_payload_length == 28 &&
-        mcu_payload[16] == 0x23U && mcu_payload[17] == 0x01U &&
-        mcu_payload[26] == 1U && mcu_payload[27] == 0U &&
-        mcu_payload[16 - 4] == 0U;
+        mcu_payload[16] == MT7921E_MCU_CONN_STATE_PORT_SECURE &&
+        mcu_payload[17] == 1U &&
+        mcu_payload[18] == 0x23U && mcu_payload[19] == 0x01U &&
+        mcu_payload[26] == 1U && mcu_payload[27] == 0U;
     check("MT7921 STA_REC_BASIC controlled-port transition payload",
           secure_payload_ok);
     sta_cfg.wlan_index = 0x800U;
