@@ -178,8 +178,11 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         int title_y = y - 4;
         gui_canvas_fill(&title_canvas, 0, 0, (int)fb.width, TITLE_H, background);
         if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) == 0) {
-            gui_system_font_draw(&title_canvas, x, TITLE_H - 6, s, rgb, 16);
+            int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
+                                           s, rgb, 16);
             gui_canvas_clip_pop(&title_canvas);
+            if(pen < 0)
+                goto bitmap_fallback;
         }
         int x0 = x < 0 ? 0 : x;
         int x1 = max_x > (int)fb.width ? (int)fb.width : max_x;
@@ -197,6 +200,7 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         return;
     }
 
+bitmap_fallback:
     for(; *s && x + 16 <= max_x; s++, x += 16) {
         const unsigned char *g = font8x8[(unsigned char) *s & 0x7F];
         for(int r = 0; r < 8; r++)
