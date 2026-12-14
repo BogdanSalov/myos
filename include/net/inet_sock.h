@@ -58,7 +58,7 @@ extern const inet_proto_t udp_prot;
 extern const inet_proto_t ping_prot;
 void udp_init();
 int tcp_create(socket_t *s, int protocol);
-void tcp_init(void);
+void tcp_init(void);\nvoid tcp_text(textbuf_t *t);
 void udp_err(be32 saddr, be32 daddr, const uint8_t *l4, int err);
 void udp_text(textbuf_t *t);
 void udp_text_snmp(textbuf_t *t);
