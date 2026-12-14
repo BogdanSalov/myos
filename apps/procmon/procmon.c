@@ -153,7 +153,7 @@ static void draw(void) {
         uint64_t alive = system_info.uptime_ms > p->start_ms ? system_info.uptime_ms - p->start_ms : 0;
         unsigned long cpu = alive ? (unsigned long)(p->cpu_ms * 100 / alive) : 0;
         if(cpu > 999) cpu = 999;
-        uint64_t mem = p->image_kb + p->stack_kb + p->canvas.heighteap_kb + p->kernel_stack_kb;
+        uint64_t mem = p->image_kb + p->stack_kb + p->heap_kb + p->kernel_stack_kb;
         const char *state = process_state(p);
         uint32_t state_color = p->killed ? RED : p->state == PROC_INFO_RUNNING ? GREEN : MUTED;
         snprintf(s, sizeof(s), "%d", p->pid); text(14, y, s, chosen ? TEXT : MUTED);
@@ -176,7 +176,7 @@ static void draw(void) {
         text(14, fy + 9, s, ACCENT);
         snprintf(s, sizeof(s), "Image %lu KB   Stack %lu KB   Heap %lu KB   Kernel stack %lu KB",
                  (unsigned long)p->image_kb, (unsigned long)p->stack_kb,
-                 (unsigned long)p->canvas.heighteap_kb, (unsigned long)p->kernel_stack_kb);
+                 (unsigned long)p->heap_kb, (unsigned long)p->kernel_stack_kb);
         text(14, fy + 29, s, TEXT);
         snprintf(s, sizeof(s), "CPU time %lu ms   Open files %d   Started at %lu ms",
                  (unsigned long)p->cpu_ms, p->open_files, (unsigned long)p->start_ms);

@@ -65,7 +65,7 @@ static void draw_cell(int x, int y, cell_t c, int cursor) {
     const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
     int px = PAD + x * cw, py = PAD + y * ch;
     for(int r = 0; r < ch; r++) {
-        uint32_t *row = win->canvas.pixels + (py + r) * win->canvas.width + px;
+        uint32_t *row = win->canvas.pixels + (py + r) * win->canvas.stride + px;
         int gy = r - scale;     // a line of space above and below the glyph
         unsigned char bits = (gy >= 0 && gy < 8 * scale) ? g[gy / scale] : 0;
         if((c.attr & VT_UNDERLINE) && r >= ch - scale)
