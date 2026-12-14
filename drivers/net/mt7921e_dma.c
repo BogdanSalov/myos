@@ -914,6 +914,7 @@ int mt7921e_dma_reset(void) {
     }
 
     prefetch_program();
+    tx_ring_program(&data_tx_ring);
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
@@ -1007,6 +1008,7 @@ void mt7921e_dma_release(void) {
 
     rx_ring_free(&data_ring);
     rx_ring_free(&event_ring);
+    tx_ring_free(&data_tx_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
     rings_prepared = 0;
