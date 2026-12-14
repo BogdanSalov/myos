@@ -82,6 +82,8 @@ void app_disconnect(app_client_t *client);
 mx_status_t app_list(app_client_t *client, app_entry_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_get(app_client_t *client, const char *id, app_entry_t *out);
 mx_status_t app_launch(app_client_t *client, const char *id, int32_t *pid);
+mx_status_t app_launch_with_handles(app_client_t *client, const char *id,
+                                    const int32_t *handles, uint32_t nhandles, int32_t *pid);
 mx_status_t app_list_running(app_client_t *client, app_instance_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_terminate(app_client_t *client, int32_t pid);
 mx_status_t app_refresh(app_client_t *client);
