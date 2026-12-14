@@ -133,8 +133,12 @@ int font_render_glyph(const font_ot_face_t *face, uint16_t glyph,
     if(rc != FONT_OT_OK)
         return rc == FONT_OT_E_CAPACITY ? FONT_RENDER_E_CAPACITY : FONT_RENDER_E_FONT;
 
-    bitmap->advance = (uint32_t)(((uint64_t)metrics.advance_width * pixel_size +
-                                  face->units_per_em / 2) / face->units_per_em);
+    {
+        uint64_t advance = ((uint64_t)metrics.advance_width * pixel_size +
+                            face->units_per_em / 2) / face->units_per_em;
+        if(advance > UINT32_MAX) return FONT_RENDER_E_OVERFLOW;
+        bitmap->advance = (uint32_t)advance;
+    }
     if(!info.point_count || !info.contour_count) return FONT_RENDER_OK;
 
     left = floor_div((int64_t)info.x_min * pixel_size, face->units_per_em);
