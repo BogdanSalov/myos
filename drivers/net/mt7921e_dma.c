@@ -398,6 +398,30 @@ static void prefetch_program(void) {
     ring_write(MT7921E_TX_RING17_EXT_CTRL, MT7921E_TX17_PREFETCH);
 }
 
+/*
+ * Return control to the firmware after an unsuccessful probe. Do not perform
+ * the handoff while rings exist or WFDMA reports enabled/busy.
+ */
+int mt7921e_power_release(volatile void *mmio, size_t mmio_size) {
+    if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE ||
+       rings_prepared)
+        return -1;
+
+    dma_mmio = (volatile uint8_t *) mmio;
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if(global & MT7921E_GLO_ACTIVE_MASK) {
+        dma_mmio = NULL;
+        printk(KERN_ERR "mt7921e: refusing ownership handoff while WFDMA is active\n");
+        return -1;
+    }
+
+    int result = firmware_own();
+    dma_mmio = NULL;
+    if(result == 0)
+        printk(KERN_INFO "mt7921e: returned device ownership to firmware\n");
+    return result;
+}
+
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
         return -1;
