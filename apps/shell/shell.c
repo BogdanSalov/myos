@@ -56,7 +56,7 @@ typedef struct {
 static app_entry_t apps[MAX_APPS];
 static uint32_t app_count;
 static mx_status_t app_load_status;
-static app_client_t app_service = { MX_HANDLE_INVALID };
+static app_client_t app_service = { MX_HANDLE_INVALID, MX_HANDLE_INVALID };
 static int app_service_connected;
 static task_t tasks[MAX_TASKS];
 static int task_count;
@@ -159,7 +159,10 @@ static void handle_app_events(void) {
         if(st == MX_ERR_PEER_CLOSED) {
             mx_handle_close(app_service.event_channel);
             app_service.event_channel = MX_HANDLE_INVALID;
-            fprintf(stderr, "shell: appd event channel closed\n");
+            fprintf(stderr, "shell: appd event channel closed; resubscribing\n");
+            st = app_subscribe(&app_service);
+            if(st != MX_OK)
+                fprintf(stderr, "shell: appd resubscription failed: %s\n", strerror(-st));
             break;
         }
         if(st != MX_OK) {
