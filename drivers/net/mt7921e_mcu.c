@@ -585,3 +585,37 @@ int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,
                                 MT7921E_MCU_F_SET, payload,
                                 (size_t)length, timeout_ms);
 }
+
+
+/*
+ * Transactional setup of one station association's firmware records.
+ * The resource owner serializes this operation against release/teardown.
+ * If STA creation fails after BSS setup, issue best-effort disconnect/deactivate
+ * commands so a partially configured peer is not treated as connected.
+ */
+int mt7921e_mcu_configure_association(
+    const mt7921e_resource_handle_t *resources,
+    const mt7921e_mcu_bss_config_t *bss,
+    const mt7921e_mcu_station_config_t *station,
+    uint32_t timeout_ms) {
+    if(mt7921e_mcu_association_validate(resources, bss, station) < 0)
+        return -1;
+
+    if(mt7921e_mcu_configure_bss(bss, timeout_ms) < 0)
+        return -1;
+
+    if(mt7921e_mcu_update_station(station, timeout_ms) < 0) {
+        mt7921e_mcu_station_config_t disconnect = *station;
+        disconnect.connection_state = MT7921E_MCU_CONN_STATE_DISCONNECT;
+        disconnect.association_id = 0U;
+        disconnect.newly_created = 0U;
+        (void)mt7921e_mcu_update_station(&disconnect, timeout_ms);
+
+        mt7921e_mcu_bss_config_t deactivate = *bss;
+        deactivate.active = 0U;
+        (void)mt7921e_mcu_configure_bss(&deactivate, timeout_ms);
+        return -1;
+    }
+
+    return 0;
+}
