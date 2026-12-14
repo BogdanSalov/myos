@@ -21,6 +21,24 @@ typedef struct {
     size_t payload_length;
 } mt7921e_mcu_event_t;
 
+typedef struct {
+    uint8_t mac_address[6];
+    uint8_t has_mac_address;
+    uint8_t has_phy;
+    uint8_t ht;
+    uint8_t vht;
+    uint8_t band_5ghz;
+    uint8_t max_bandwidth;
+    uint8_t spatial_streams;
+    uint8_t dbdc;
+    uint8_t tx_ldpc;
+    uint8_t rx_ldpc;
+    uint8_t tx_stbc;
+    uint8_t rx_stbc;
+    uint8_t hardware_path;
+    uint8_t he;
+} mt7921e_mcu_capabilities_t;
+
 /*
  * Build a Connac2 long-format MCU command packet.
  * The output buffer includes the 8-DWORD hardware TX descriptor and the
@@ -37,6 +55,9 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
  * sequence response. Calls are serialized; response_length is mandatory.
  * Returns 0, -1 on timeout/transport failure, or -2 if the response is too big.
  */
+/* Query and validate the NIC capability TLV response from firmware. */
+int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
+
 int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     const void *payload, size_t payload_length,
                     void *response, size_t response_capacity,
