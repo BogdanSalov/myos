@@ -61,7 +61,7 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
     int has_meminfo = 0;
     int has_mmap = 0;
     int has_end = 0;
-    uint64_t highest = 0; /* End of highest usable region below 4 GiB, in KB. */
+    uint64_t highest = 0; /* End of highest usable region below the 64 GiB direct map, in KB. */
 
     while(pos <= end && end - pos >= MB2_TAG_MIN_SIZE) {
         mb2_tag_t *tag = (mb2_tag_t *) pos;
@@ -118,9 +118,9 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
                     out->type = e->type;
 
                     uint64_t region_end = e->addr + e->len;
-                    if(e->type == 1 && e->addr < 0x100000000ULL) {
-                        if(region_end > 0x100000000ULL)
-                            region_end = 0x100000000ULL;
+                    if(e->type == 1 && e->addr < 0x1000000000ULL) {
+                        if(region_end > 0x1000000000ULL)
+                            region_end = 0x1000000000ULL;
                         if((region_end >> 10) > highest)
                             highest = region_end >> 10;
                     }
