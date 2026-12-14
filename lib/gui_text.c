@@ -127,6 +127,7 @@ int gui_text_width(const char *text, int scale) {
        gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
         return gui_font_width(system_font, text);
     if(scale < 1) scale = 1;
+    if(scale > 256) scale = 256;
     int64_t width = 0;
     while(*text++) {
         width += 8 * (int64_t)scale;
@@ -139,11 +140,12 @@ int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
                     uint32_t color, int scale) {
     if(!text || !canvas) return x;
     int size = text_pixel_size(scale);
-    if(size <= UINT32_MAX && load_system_font() &&
+    if(load_system_font() &&
        gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
         return gui_font_draw(system_font, canvas, x, y + size, text, color);
 
     if(scale < 1) scale = 1;
+    if(scale > 256) scale = 256;
     int64_t px = x;
     for(; *text; text++) {
         const unsigned char *glyph = font8x8[(unsigned char)*text & 0x7f];
