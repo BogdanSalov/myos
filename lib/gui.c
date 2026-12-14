@@ -9,6 +9,7 @@
 #include <lib/sys/mman.h>
 #include <lib/sys/socket.h>
 #include <lib/gui.h>
+#include <lib/handle.h>
 #include <lib/gui_draw.h>
 #include <lib/gui_text.h>
 #define QUEUE 64
@@ -41,6 +42,8 @@ int gui_connect(void) {
 static void free_window(gui_window_t *w) {
     if(w->canvas.pixels) munmap(w->canvas.pixels, (size_t)w->canvas.width * w->canvas.height * 4);
     if(w->fd >= 0) close(w->fd);
+    if(w->surface > 0) h_close(w->surface);
+    if(w->vmo > 0) h_close(w->vmo);
     free(w);
 }
 void gui_disconnect(void) {
@@ -84,13 +87,25 @@ static void enqueue(gui_msg_t *m) {
     if(q_count == QUEUE) { q_head = (q_head + 1) % QUEUE; q_count--; }
     queue[(q_head + q_count) % QUEUE] = *m; q_count++;
 }
-static int new_buffer(int w, int h, uint32_t **pixels) {
-    int fd = memfd_create("gui-window", MFD_CLOEXEC);
-    if(fd < 0) return -1;
+static int new_buffer(int w, int h, uint32_t **pixels, int *vmo_out, int *surface_out) {
     size_t size = (size_t)w * h * 4;
-    if(ftruncate(fd, (long)size) < 0) { close(fd); return -1; }
-    *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if(*pixels == MAP_FAILED) { close(fd); return -1; }
+    int vmo = h_vmo_create(size, 0);
+    if(vmo < 0) return -1;
+    *pixels = h_vmo_map(vmo, NULL, size, PROT_READ | PROT_WRITE, 0, 0);
+    if(*pixels == MAP_FAILED) {
+        int e = errno; h_close(vmo); errno = e; return -1;
+    }
+    int fd = fd_from_h(vmo, O_CLOEXEC);
+    if(fd < 0) {
+        int e = errno; munmap(*pixels, size); h_close(vmo); errno = e; return -1;
+    }
+    int surface = h_surface_create(vmo, (uint32_t)w, (uint32_t)h,
+                                   (uint32_t)w * 4, H_SURFACE_FORMAT_XRGB8888);
+    if(surface < 0) {
+        int e = errno; close(fd); munmap(*pixels, size); h_close(vmo); errno = e; return -1;
+    }
+    *vmo_out = vmo;
+    *surface_out = surface;
     return fd;
 }
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
@@ -98,8 +113,11 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(sock < 0 && gui_connect() < 0) return NULL;
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
     if(win == NULL) { errno = ENOMEM; return NULL; }
-    win->fd = new_buffer(w, h, &win->canvas.pixels);
-    if(win->fd < 0) { free(win); return NULL; }
+    win->fd = -1;
+    win->vmo = H_INVALID;
+    win->surface = H_INVALID;
+    win->fd = new_buffer(w, h, &win->canvas.pixels, &win->vmo, &win->surface);
+    if(win->fd < 0) { free_window(win); return NULL; }
     if(gui_canvas_init(&win->canvas, win->canvas.pixels, w, h, w) < 0) { free_window(win); return NULL; }
     m->type = GUI_CREATE; m->w = w; m->h = h;
     if(send_msg(m, win->fd) < 0) { free_window(win); return NULL; }
@@ -155,16 +173,26 @@ int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
 }
 int gui_resize(gui_window_t *win, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
-    uint32_t *px; int fd = new_buffer(w, h, &px);
+    uint32_t *px;
+    int vmo = H_INVALID, surface = H_INVALID;
+    int fd = new_buffer(w, h, &px, &vmo, &surface);
     if(fd < 0) return -1;
     for(int y = 0; y < h; y++) if(y < win->canvas.height) {
         int k = w < win->canvas.width ? w : win->canvas.width;
         memcpy(px + y * w, win->canvas.pixels + y * win->canvas.stride, k * 4);
     }
+    if(gui_canvas_init(&win->canvas, px, w, h, w) < 0) {
+        int e = errno;
+        munmap(px, (size_t)w * h * 4); close(fd); h_close(surface); h_close(vmo);
+        errno = e; return -1;
+    }
     munmap(win->canvas.pixels, (size_t)win->canvas.width * win->canvas.height * 4);
     close(win->fd);
+    h_close(win->surface);
+    h_close(win->vmo);
     win->fd = fd;
-    if(gui_canvas_init(&win->canvas, px, w, h, w) < 0) { munmap(px, (size_t)w * h * 4); close(fd); return -1; }
+    win->vmo = vmo;
+    win->surface = surface;
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
     win->frame_pending = 1; return send_msg(&m, fd);
