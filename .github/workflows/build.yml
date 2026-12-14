@@ -44,6 +44,9 @@ jobs:
           gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-draw-test.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-draw-test
           /tmp/gui-draw-test
 
+      - name: GUI service and compositor end-to-end test in QEMU
+        run: make test-gui
+
       - name: System tests in QEMU (UEFI)
         run: make test
 
