@@ -425,6 +425,15 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
         for(uint8_t i = 0; i < scan.channel_count; i++) {
             scan.channels[i].band = user_request.channels[i].band;
             scan.channels[i].channel = user_request.channels[i].channel;
+            if((scan.channels[i].band == 1U &&
+                (scan.channels[i].channel < 1U ||
+                 scan.channels[i].channel > 14U)) ||
+               (scan.channels[i].band == 2U &&
+                (scan.channels[i].channel < 32U ||
+                 scan.channels[i].channel > 177U)) ||
+               (scan.channels[i].band != 1U &&
+                scan.channels[i].band != 2U))
+                return -EINVAL;
         }
         if(mt7921e_scan_start(&scan) < 0)
             return mt7921e_scan_status() == MT7921E_SCAN_ACTIVE ?
