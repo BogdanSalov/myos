@@ -55,6 +55,7 @@ typedef struct cpu {
     volatile int kick_pending;  // told to look for work (sched_kick), not scheduled since
     int push_prev;              // prev was sent away to a free core (hyper-threading)
     void *pdir;                 // page directory loaded in CR3 (mm/vmm.c)
+    uintptr_t uaccess_fixup;    // recovery RIP while copy_{to,from}_user touches user memory
     // Topology (CPUID 0x1F / 0xB / 4 / 0x8000001E, filled by each CPU for itself)
     uint32_t x2apic_id;
     uint32_t package_id;        // physical package (socket)
