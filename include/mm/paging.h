@@ -35,6 +35,7 @@
                                     // freed or counted, fork maps the same page
 #define PAGE_SHARED         0x800   // available bit: MAP_SHARED memory: fork maps the
                                     // same page writable (one more reference, no copy)
+#define PAGE_NX             (1ULL << 63) // no instruction fetch when EFER.NXE is enabled
 #define PAGE_FRAME_MASK     0x000FFFFFFFFFF000ULL
 
 // A page_dir_t * is a PML4 (512 64 bit entries), reached through the direct map
@@ -48,6 +49,7 @@ page_dir_t *get_kern_directory();
 int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags);
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags);
 void *get_phys_addr(page_dir_t *pdir, vmm_addr_t virt);
+uint64_t vmm_nx_flag();             // PAGE_NX when the CPU supports NX, otherwise 0
 int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write);
 size_t vmm_user_str_ok(page_dir_t *pdir, char *str, size_t max);
 void *vmm_map_mmio(mm_addr_t phys, uint64_t size, int write_combining);
