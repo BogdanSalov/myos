@@ -388,6 +388,9 @@ static void mt7921e_event_timer(uint64_t now_ns) {
     if(!mt7921e_ready)
         return;
 
+    /* Reclaim completed host-to-device MPDUs even when no new TX arrives. */
+    (void) mt7921e_dma_data_tx_reclaim();
+
     /*
      * Drain the bounded data ring before accepting SCAN_DONE. Firmware sends
      * the completion event after its scan results; this ordering makes the
