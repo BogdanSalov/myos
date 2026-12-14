@@ -29,7 +29,7 @@ static uint32_t blend(uint32_t src, uint32_t dst, uint32_t a) {
     return (r << 16) | (g << 8) | b;
 }
 
-static int load_png(const char *path) {
+static int load_png(char *path) {
     FILE *f = fopen(path, "rb");
     if(!f) {
         printf("pngview: cannot open %s: %s\n", path, strerror(errno));
