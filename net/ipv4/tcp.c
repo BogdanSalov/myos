@@ -381,7 +381,9 @@ static int tcp_wait_ack(tcp_conn_t *c, uint32_t end_seq) {
         if(done) return 0;
         if(err) return -ECONNRESET;
         uint64_t timeout = c->sock && c->sock->sndtimeo_ns ? c->sock->sndtimeo_ns : TCP_RTO_NS;
+        uint64_t irq = irq_save();
         int w = waitq_sleep_seq(&c->state_wq, wake_seq, timeout);
+        irq_restore(irq);
         if(w < 0) return -EINTR;
         if(w == 1) return -ETIMEDOUT;
     }
