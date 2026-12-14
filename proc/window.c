@@ -10,6 +10,7 @@
 #include <proc/handle.h>
 #include <proc/hobjects.h>
 #include <proc/proc.h>
+#include <proc/sched.h>
 #include <mm/kheap.h>
 #include <mm/paging.h>
 #include <lib/string.h>
