@@ -4,12 +4,15 @@
 #include <stddef.h>
 
 static mx_status_t app_call(app_client_t *client, const app_request_t *request,
+                            const int32_t *handles, uint32_t nhandles,
                             app_reply_t *reply, uint32_t *actual) {
     if(client == 0 || client->channel == MX_HANDLE_INVALID || request == 0 || reply == 0)
         return MX_ERR_INVALID_ARGS;
 
+    if(nhandles > MX_CHANNEL_MAX_HANDLES || (nhandles && handles == 0))
+        return MX_ERR_INVALID_ARGS;
     mx_channel_call_args_t args = {
-        request, 0, sizeof(*request), 0,
+        request, handles, sizeof(*request), nhandles,
         reply, 0, sizeof(*reply), 0
     };
     uint32_t bytes = 0, handles = 0;
@@ -43,7 +46,7 @@ mx_status_t app_list(app_client_t *client, app_entry_t *out, uint32_t capacity, 
     uint32_t bytes = 0;
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_LIST;
-    mx_status_t st = app_call(client, &req, &reply, &bytes);
+    mx_status_t st = app_call(client, &req, 0, 0, &reply, &bytes);
     if(st != MX_OK)
         return st;
     if(reply.count > APP_MAX_APPS || bytes < offsetof(app_reply_t, data) + reply.count * sizeof(app_entry_t))
@@ -68,7 +71,7 @@ mx_status_t app_get(app_client_t *client, const char *id, app_entry_t *out) {
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_GET;
     strcpy(req.id, id);
-    mx_status_t st = app_call(client, &req, &reply, &bytes);
+    mx_status_t st = app_call(client, &req, 0, 0, &reply, &bytes);
     if(st != MX_OK)
         return st;
     if(bytes < offsetof(app_reply_t, data) + sizeof(app_entry_t))
@@ -77,16 +80,18 @@ mx_status_t app_get(app_client_t *client, const char *id, app_entry_t *out) {
     return MX_OK;
 }
 
-mx_status_t app_launch(app_client_t *client, const char *id, int32_t *pid) {
+mx_status_t app_launch_with_handles(app_client_t *client, const char *id,
+                                    const int32_t *handles, uint32_t nhandles, int32_t *pid) {
     app_request_t req;
     app_reply_t reply;
     uint32_t bytes = 0;
-    if(id == 0 || strlen(id) >= sizeof(req.id))
+    if(id == 0 || strlen(id) >= sizeof(req.id) ||
+       nhandles > MX_CHANNEL_MAX_HANDLES || (nhandles && handles == 0))
         return MX_ERR_INVALID_ARGS;
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_LAUNCH;
     strcpy(req.id, id);
-    mx_status_t st = app_call(client, &req, &reply, &bytes);
+    mx_status_t st = app_call(client, &req, handles, nhandles, &reply, &bytes);
     if(st != MX_OK)
         return st;
     if(bytes < offsetof(app_reply_t, data) + sizeof(reply.data.launch))
@@ -96,6 +101,10 @@ mx_status_t app_launch(app_client_t *client, const char *id, int32_t *pid) {
     return MX_OK;
 }
 
+mx_status_t app_launch(app_client_t *client, const char *id, int32_t *pid) {
+    return app_launch_with_handles(client, id, 0, 0, pid);
+}
+
 mx_status_t app_list_running(app_client_t *client, app_instance_t *out,
                              uint32_t capacity, uint32_t *count) {
     app_request_t req;
@@ -103,7 +112,7 @@ mx_status_t app_list_running(app_client_t *client, app_instance_t *out,
     uint32_t bytes = 0;
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_LIST_RUNNING;
-    mx_status_t st = app_call(client, &req, &reply, &bytes);
+    mx_status_t st = app_call(client, &req, 0, 0, &reply, &bytes);
     if(st != MX_OK)
         return st;
     if(reply.count > APP_MAX_INSTANCES ||
@@ -126,7 +135,7 @@ mx_status_t app_terminate(app_client_t *client, int32_t pid) {
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_TERMINATE;
     req.value = pid;
-    return app_call(client, &req, &reply, 0);
+    return app_call(client, &req, 0, 0, &reply, 0);
 }
 
 mx_status_t app_refresh(app_client_t *client) {
@@ -134,7 +143,7 @@ mx_status_t app_refresh(app_client_t *client) {
     app_reply_t reply;
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_REFRESH;
-    return app_call(client, &req, &reply, 0);
+    return app_call(client, &req, 0, 0, &reply, 0);
 }
 
 mx_status_t app_open(app_client_t *client, const char *target) {
@@ -145,7 +154,7 @@ mx_status_t app_open(app_client_t *client, const char *target) {
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_OPEN;
     strcpy(req.target, target);
-    return app_call(client, &req, &reply, 0);
+    return app_call(client, &req, 0, 0, &reply, 0);
 }
 
 mx_status_t app_subscribe(app_client_t *client) {
@@ -153,5 +162,5 @@ mx_status_t app_subscribe(app_client_t *client) {
     app_reply_t reply;
     memset(&req, 0, sizeof(req));
     req.op = APP_OP_SUBSCRIBE;
-    return app_call(client, &req, &reply, 0);
+    return app_call(client, &req, 0, 0, &reply, 0);
 }
