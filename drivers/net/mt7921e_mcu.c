@@ -223,6 +223,7 @@ out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
         tx_completed = 1;
     if(!tx_completed && packet_length > 0) {
+        result = -1;
         irq_flags = spin_lock_irqsave(&mcu_state_lock);
         mcu_transport_fault = 1;
         spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
