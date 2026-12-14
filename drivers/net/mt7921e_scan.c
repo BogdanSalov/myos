@@ -85,7 +85,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
 
     const uint8_t *p = (const uint8_t *) frame;
     uint16_t fc = get_le16(p);
-    if((fc & WLAN_FC_TYPE_MASK) != 0)
+    if((fc & 0x0003U) != 0 || (fc & WLAN_FC_TYPE_MASK) != 0)
         return 0;
     uint16_t subtype = fc & WLAN_FC_SUBTYPE_MASK;
     if(subtype != WLAN_STYPE_BEACON && subtype != WLAN_STYPE_PROBE_RESP)
