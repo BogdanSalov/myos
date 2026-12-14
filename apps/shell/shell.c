@@ -81,8 +81,16 @@ static int connect_app_service(void) {
         return 1;
 
     mx_handle_t root = mx_startup_handle(0);
-    if(root == MX_HANDLE_INVALID || app_connect(root, &app_service) != MX_OK) {
-        fprintf(stderr, "shell: failed to connect to appd\n");
+    mx_status_t st;
+    if(root == MX_HANDLE_INVALID) {
+        app_load_status = MX_ERR_BAD_HANDLE;
+        fprintf(stderr, "shell: no startup registry handle for appd\n");
+        return 0;
+    }
+    st = app_connect(root, &app_service);
+    if(st != MX_OK) {
+        app_load_status = st;
+        fprintf(stderr, "shell: failed to connect to appd: %s\n", strerror(-st));
         return 0;
     }
 
@@ -110,7 +118,7 @@ static void load_apps(void) {
         st = app_list(&app_service, found, APP_MAX_APPS, &count);
         if(st != MX_OK) {
             app_load_status = st;
-            fprintf(stderr, "shell: appd list request failed: %s\\n", strerror(-st));
+            fprintf(stderr, "shell: appd list request failed: %s\n", strerror(-st));
             return;
         }
     }
@@ -122,10 +130,10 @@ static void load_apps(void) {
             continue;
 
         apps[app_count] = found[i];
-        printf("shell: application: %s\\n", apps[app_count].name);
+        printf("shell: application: %s\n", apps[app_count].name);
         app_count++;
     }
-    printf("shell: appd returned %u entries; %u shown in Start menu\\n", count, app_count);
+    printf("shell: appd returned %u entries; %u shown in Start menu\n", count, app_count);
 
     for(uint32_t i = 0; i < app_count; i++)
         for(uint32_t j = i + 1; j < app_count; j++)
