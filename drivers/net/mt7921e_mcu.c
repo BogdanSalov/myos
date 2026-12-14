@@ -64,6 +64,23 @@ _Static_assert(sizeof(mt7921e_mcu_txd_t) == MT7921E_MCU_TXD_SIZE,
 _Static_assert(sizeof(mt7921e_mcu_rxd_t) == MT7921E_MCU_RXD_SIZE,
                "MT7921E MCU RXD size mismatch");
 
+typedef struct __attribute__((packed, aligned(4))) {
+    uint32_t txd[8];
+    uint16_t length;
+    uint16_t command_id;
+    uint8_t reserved0;
+    uint8_t packet_type;
+    uint8_t fragment;
+    uint8_t sequence;
+    uint16_t checksum;
+    uint8_t source_index;
+    uint8_t option;
+    uint8_t reserved1[4];
+} mt7921e_mcu_uni_txd_t;
+
+_Static_assert(sizeof(mt7921e_mcu_uni_txd_t) == MT7921E_MCU_TXD_SIZE,
+               "MT7921E unified MCU TXD size mismatch");
+
 static uint16_t load_le16(const void *ptr) {
     const uint8_t *p = (const uint8_t *) ptr;
     return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
@@ -109,6 +126,40 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
     txd->source_index = MCU_S2D_HOST_TO_WM;
     txd->ext_command_ack = (uint8_t) (ext_command != 0);
 
+    if(payload_length)
+        memcpy((uint8_t *) output + sizeof(*txd), payload, payload_length);
+    return (int) total;
+}
+
+static int mcu_build_uni_command(void *output, size_t capacity,
+                                    uint8_t command_id, uint8_t sequence,
+                                    uint8_t flags, const void *payload,
+                                    size_t payload_length) {
+    if(output == NULL || sequence == 0 || sequence > 15 ||
+       (payload_length && payload == NULL) ||
+       payload_length > MT7921E_MCU_MAX_PAYLOAD ||
+       (flags != MT7921E_MCU_F_SET && flags != MT7921E_MCU_F_QUERY))
+        return -1;
+
+    size_t total = sizeof(mt7921e_mcu_uni_txd_t) + payload_length;
+    if(total > capacity || total > 0xffffU)
+        return -1;
+
+    mt7921e_mcu_uni_txd_t *txd = (mt7921e_mcu_uni_txd_t *) output;
+    memset(txd, 0, sizeof(*txd));
+    txd->txd[0] = (uint32_t) total |
+                  (MCU_TX_PACKET_FORMAT << MCU_TXD0_FMT_SHIFT) |
+                  (MCU_TX_QUEUE << MCU_TXD0_Q_SHIFT);
+    txd->txd[1] = MCU_TXD1_LONG_FORMAT |
+                  (MCU_TX_HEADER_COMMAND << MCU_TXD1_HDR_SHIFT);
+    txd->length = (uint16_t) (total - 32U);
+    txd->command_id = command_id;
+    txd->packet_type = MCU_PKT_ID;
+    txd->sequence = sequence;
+    txd->source_index = MCU_S2D_HOST_TO_WM;
+    /* ACK | UNI | SET for writes; ACK | UNI for queries. */
+    txd->option = (uint8_t) (0x03U |
+                    (flags == MT7921E_MCU_F_SET ? 0x04U : 0U));
     if(payload_length)
         memcpy((uint8_t *) output + sizeof(*txd), payload, payload_length);
     return (int) total;
@@ -262,10 +313,11 @@ int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
     return 1;
 }
 
-int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
-                    const void *payload, size_t payload_length,
-                    void *response, size_t response_capacity,
-                    size_t *response_length, uint32_t timeout_ms) {
+static int mcu_send_internal(uint8_t command, uint8_t ext_command,
+                              uint8_t flags, const void *payload,
+                              size_t payload_length, void *response,
+                              size_t response_capacity, size_t *response_length,
+                              uint32_t timeout_ms, int unified) {
     if(response_length == NULL || (response_capacity && response == NULL) ||
        timeout_ms == 0 || timeout_ms > 10000U)
         return -1;
@@ -292,9 +344,14 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
     if(tx_packet == NULL || rx_packet == NULL)
         goto out;
 
-    packet_length = mt7921e_mcu_build_command(
-        tx_packet, 4096, command, ext_command, sequence, flags,
-        payload, payload_length);
+    if(unified)
+        packet_length = mcu_build_uni_command(tx_packet, 4096, command,
+                                              sequence, flags, payload,
+                                              payload_length);
+    else
+        packet_length = mt7921e_mcu_build_command(
+            tx_packet, 4096, command, ext_command, sequence, flags,
+            payload, payload_length);
     if(packet_length < 0)
         goto out;
     if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0)
@@ -312,6 +369,18 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                 if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
                     if(event.sequence != sequence) {
                         mcu_event_enqueue(rx_packet, received);
+                    } else if(unified) {
+                        if(event.event_id != 0x01U || event.payload_length < 8U ||
+                           event.payload[0] != command) {
+                            mcu_event_enqueue(rx_packet, received);
+                        } else {
+                            uint32_t status = load_le32(event.payload + 4U);
+                            if(response && response_capacity >= event.payload_length)
+                                memcpy(response, event.payload, event.payload_length);
+                            *response_length = event.payload_length;
+                            result = status == 0 ? 0 : -1;
+                            got_response = 1;
+                        }
                     } else {
                         if(command == 0x10U || command == 0x07U) {
                             if(response_capacity < 1U) {
@@ -371,6 +440,25 @@ out:
     mcu_transaction_active = 0;
     spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
     return result;
+}
+
+int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
+                    const void *payload, size_t payload_length,
+                    void *response, size_t response_capacity,
+                    size_t *response_length, uint32_t timeout_ms) {
+    return mcu_send_internal(command, ext_command, flags, payload,
+                             payload_length, response, response_capacity,
+                             response_length, timeout_ms, 0);
+}
+
+int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
+                         const void *payload, size_t payload_length,
+                         uint32_t timeout_ms) {
+    size_t response_length = 0;
+    uint8_t response[16];
+    return mcu_send_internal(command_id, 0, flags, payload, payload_length,
+                             response, sizeof(response), &response_length,
+                             timeout_ms, 1);
 }
 
 static uint32_t load_le32(const void *ptr) {
