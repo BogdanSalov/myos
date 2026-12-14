@@ -72,11 +72,11 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     if(rc != FONT_OT_E_CAPACITY && rc != FONT_OT_OK)
         return GUI_FONT_E_FONT;
 
-    points = info.point_count;
-    contours = info.contour_count;
-    if(points > (SIZE_MAX - 1) / GUI_FONT_CURVE_STEPS)
+    points = info.point_count ? info.point_count : 1;
+    contours = info.contour_count ? info.contour_count : 1;
+    if(info.point_count > (SIZE_MAX - 1) / GUI_FONT_CURVE_STEPS)
         return GUI_FONT_E_OVERFLOW;
-    vertices = points * GUI_FONT_CURVE_STEPS + 1;
+    vertices = info.point_count * GUI_FONT_CURVE_STEPS + 1;
 
     rc = ensure_array((void **)&font->workspace.points,
                       &font->workspace.point_capacity,
@@ -95,7 +95,7 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
                       vertices, sizeof(font_render_vertex_t));
     if(rc != GUI_FONT_OK) return rc;
 
-    if(!points || !contours)
+    if(!info.point_count || !info.contour_count)
         return GUI_FONT_OK;
 
     left = floor_div_i64((int64_t)info.x_min * font->pixel_size,
