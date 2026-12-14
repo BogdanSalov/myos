@@ -190,6 +190,8 @@ uint32_t mt7921e_mcu_event_dropped(void) {
 int mt7921e_mcu_poll_events(int budget) {
     if(budget <= 0)
         return 0;
+    if(budget > 64)
+        budget = 64;
 
     uint64_t irq_flags = spin_lock_irqsave(&mcu_state_lock);
     if(mcu_transaction_active || mcu_transport_fault) {
