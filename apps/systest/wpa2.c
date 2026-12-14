@@ -361,7 +361,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memset(&allocated_peer, 0, sizeof(allocated_peer));
     allocated_bss.bss_index = resource_a.bss_index;
     allocated_bss.omac_index = resource_a.omac_index;
-    allocated_bss.wlan_index = resource_a.bmc_wlan_index;
+    allocated_bss.wlan_index = resource_a.interface_wlan_index;
     allocated_bss.active = 1U;
     allocated_bss.beacon_interval = 100U;
     memcpy(allocated_bss.bssid, ap_mac, 6U);
@@ -374,14 +374,14 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int association_resources_ok =
         mt7921e_mcu_association_validate(
             &resource_a, &allocated_bss, &allocated_peer) == 0;
-    check("MT7921E association binds distinct BMC and AP-peer WTBL indices",
+    check("MT7921E association binds distinct interface and AP-peer WTBL indices",
           association_resources_ok);
-    allocated_peer.wlan_index = resource_a.bmc_wlan_index;
+    allocated_peer.wlan_index = resource_a.interface_wlan_index;
     int association_rejects_interface_as_peer =
         mt7921e_mcu_association_validate(
             &resource_a, &allocated_bss, &allocated_peer) < 0;
     check("MT7921E association rejects interface index reused as peer WTBL",
-          association_rejects_bmc_as_peer);
+          association_rejects_interface_as_peer);
     allocated_peer.wlan_index = resource_a.station_wlan_index;
 
     int resource_exhaust_ok = mt7921e_resources_allocate(&resource_b) == -2 &&
