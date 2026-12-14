@@ -11,6 +11,7 @@
 #include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
+#include <proc/mutex.h>
 #include <mm/kheap.h>
 #include <mm/paging.h>
 #include <lib/string.h>
@@ -26,6 +27,7 @@ typedef struct surface_object {
 
 typedef struct window_object {
     kobject_t obj;
+    mutex_t lock;
     surface_object_t *surface;
 } window_object_t;
 
@@ -55,7 +57,9 @@ static void window_destroy(kobject_t *o) {
 
 static void window_describe(kobject_t *o, kobj_desc_t *d) {
     window_object_t *w = (window_object_t *) o;
+    mutex_lock(&w->lock);
     d->peer = w->surface->obj.koid;
+    mutex_unlock(&w->lock);
 }
 
 static const kobject_ops_t window_ops = {
@@ -168,8 +172,30 @@ uint64_t sys_window_create(uint64_t sh) {
     }
     memset(w, 0, sizeof(*w));
     w->surface = s;               // consumes the reference returned by get_surface
+    w->lock = (mutex_t) MUTEX_INIT;
     kobj_init(&w->obj, H_TYPE_WINDOW, &window_ops, 0);
     int h = handle_create(get_cur_proc(), &w->obj, H_RIGHTS_WINDOW);
     kobj_put(&w->obj);
     return (uint64_t) (int64_t) h;
+}
+
+uint64_t sys_window_set_surface(uint64_t wh, uint64_t sh) {
+    kobject_t *wo;
+    int r = handle_get(get_cur_proc(), (int) wh, H_TYPE_WINDOW, H_RIGHT_WRITE, &wo, NULL);
+    if(r < 0)
+        return (uint64_t) (int64_t) r;
+    surface_object_t *s;
+    r = get_surface(sh, H_RIGHT_READ, &s);
+    if(r < 0) {
+        kobj_put(wo);
+        return (uint64_t) (int64_t) r;
+    }
+    window_object_t *w = (window_object_t *) wo;
+    mutex_lock(&w->lock);
+    surface_object_t *old = w->surface;
+    w->surface = s;
+    mutex_unlock(&w->lock);
+    kobj_put(&old->obj);
+    kobj_put(wo);
+    return 0;
 }
