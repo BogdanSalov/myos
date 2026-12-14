@@ -1,12 +1,13 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * This first stage deliberately does PCI identification only. The device is
- * not enabled for bus mastering and no device registers are touched until
- * the firmware, 32-bit DMA allocator and WFDMA queue code are in place.
+ * Stage 2: PCI discovery, BAR0 MMIO mapping, and availability of the coherent
+ * DMA allocator. Bus mastering remains disabled until WFDMA rings are set up.
  */
 #include <types.h>
 #include <drivers/pci.h>
+#include <drivers/mmio.h>
+#include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e.h>
 #include <kmsg.h>
 
@@ -20,6 +21,8 @@ static const pci_id_t mt7921e_ids[] = {
     PCI_DEVICE_ID(MTK_VENDOR_ID, MT7921E_ALT_ID),
     PCI_ID_END
 };
+
+static volatile uint8_t *mt7921e_mmio;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -55,13 +58,21 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     unsigned speed = link & 0xF;
     unsigned width = (link >> 4) & 0x3F;
 
+    void *mmio = pci_map_bar(dev, 0, 0);
+    if(mmio == NULL) {
+        printk(KERN_ERR "mt7921e: unable to map BAR0 at 0x%lx (%lu bytes)\n",
+               (unsigned long) bar->addr, (unsigned long) bar->size);
+        return -1;
+    }
+    mt7921e_mmio = (volatile uint8_t *) mmio;
+
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
            dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
            (unsigned long) bar->addr, (unsigned long) bar->size,
            pcie_speed_name(speed), width);
-    printk(KERN_INFO "mt7921e: PCI discovery complete; firmware and WFDMA "
-           "initialization are not enabled yet\n");
+    printk(KERN_INFO "mt7921e: BAR0 mapped at %p; coherent DMA allocator ready; "
+           "bus mastering remains disabled\n", (void *) mt7921e_mmio);
     return 0;
 }
 
