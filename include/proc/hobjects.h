@@ -2,6 +2,7 @@
 #define PROC_HOBJECTS_H
 
 #include <types.h>
+#include <proc/kobject.h>
 
 /*
  * Object types behind handles besides the event (include/lib/handle.h):
@@ -23,5 +24,13 @@ uint64_t sys_vmo_read(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
 uint64_t sys_vmo_write(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
 uint64_t sys_vmo_get_size(uint64_t h, uint64_t size);
 uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off);
+
+/* Surface and Window are lightweight resource objects; rendering remains in
+ * userspace. Surface owns a reference to its backing VMO, Window to Surface. */
+uint64_t vmo_object_size(kobject_t *o);
+uint64_t sys_surface_create(uint64_t vmo, uint64_t width, uint64_t height, uint64_t stride, uint64_t format);
+uint64_t sys_surface_get_vmo(uint64_t surface, uint64_t rights);
+uint64_t sys_surface_info(uint64_t surface, uint64_t info);
+uint64_t sys_window_create(uint64_t surface);
 
 #endif
