@@ -1,7 +1,7 @@
 /*
  * MyOS-native Connac2 BSS and station-record payload construction.
- * The byte layouts follow the MT7921 unified MCU interface. Index allocation
- * remains the responsibility of the future MyOS wireless station manager.
+ * The byte layouts follow the MT7921 unified MCU interface. Resource indices
+ * are validated against the MyOS MT7921 station resource manager.
  */
 #include <types.h>
 #include <lib/string.h>
