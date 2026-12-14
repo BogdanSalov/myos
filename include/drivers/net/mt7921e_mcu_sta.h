@@ -11,6 +11,10 @@
 #define MT7921E_MCU_CONN_STATE_CONNECT 1U
 #define MT7921E_MCU_CONN_STATE_PORT_SECURE 2U
 
+/* BSS basic conn_state is inverse of the BSS enable request. */
+#define MT7921E_MCU_BSS_STATE_CONNECTED    0U
+#define MT7921E_MCU_BSS_STATE_DISCONNECTED 1U
+
 #define MT7921E_MCU_STA_REC_BASIC 0U
 #define MT7921E_MCU_UNI_BSS_INFO_BASIC 0U
 
@@ -25,6 +29,7 @@ typedef struct {
     uint8_t hardware_bss_index;
     uint8_t wmm_index;
     uint8_t active;
+    uint8_t connection_state;
     uint8_t dtim_period;
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
