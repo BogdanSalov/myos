@@ -119,7 +119,7 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps test test-smp test-gui test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
