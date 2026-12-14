@@ -45,10 +45,17 @@ static int pmm_test_bit(uint32_t bit) {
  * mem_size is in KB
  */
 void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
-    // Get the blocks number (at most 4GB)
-    pmm.max_blocks = pmm.used_blocks = mem_size / 4;
-    if(pmm.max_blocks > BITMAP_LEN * 32)
-        pmm.max_blocks = pmm.used_blocks = BITMAP_LEN * 32;
+    /*
+     * The bitmap describes the complete first 4GB of physical address space.
+     * Do not size it from Multiboot's mem_upper: that legacy field stops at the
+     * first memory-map hole and can report only ~2GB on machines with more RAM.
+     * The memory map below decides which individual pages are actually usable;
+     * all holes and reserved ranges remain marked as used.
+     *
+     * Keep mem_size in the function signature for the existing kernel ABI.
+     */
+    (void) mem_size;
+    pmm.max_blocks = pmm.used_blocks = BITMAP_LEN * 32;
     // Set the address for the memory map
     pmm.map = bitmap;
     // Set all the blocks as used
