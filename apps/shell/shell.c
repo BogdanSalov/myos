@@ -170,16 +170,9 @@ static void launch(uint32_t index) {
         return;
     }
 
-    int gui_channel = gui_channel_create();
-    if(gui_channel < 0) {
-        printf("shell: cannot create GUI channel: %s\n", strerror(errno));
-        return;
-    }
-    mx_status_t st = app_launch_with_handles(&app_service, apps[index].id, &gui_channel, 1, 0);
-    if(st != MX_OK) {
-        mx_handle_close(gui_channel);
+    mx_status_t st = app_launch(&app_service, apps[index].id, 0);
+    if(st != MX_OK)
         printf("shell: %s: %s\n", apps[index].id, strerror(-st));
-    }
 }
 
 /* ------------------------------------------------------------------------- */
