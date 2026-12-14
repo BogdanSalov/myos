@@ -22,10 +22,9 @@
 #define MCU_TXD1_HDR_SHIFT         16U
 #define MCU_PQ_ID                  ((1U << 15) | (MCU_TX_QUEUE << 10))
 #define MCU_S2D_HOST_TO_WM         0U
-#define MCU_SET_QUERY_NA           0U
+#define MCU_SET_QUERY_QUERY        0U
 #define MCU_SET_QUERY_SET          1U
-#define MCU_SET_QUERY_QUERY        2U
-#define MCU_ACK_REQUEST            0x01U
+#define MCU_SET_QUERY_NA           3U
 
 typedef struct __attribute__((packed, aligned(4))) {
     uint32_t txd[8];
@@ -104,8 +103,7 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
     txd->sequence = sequence;
     txd->ext_command = ext_command;
     txd->source_index = MCU_S2D_HOST_TO_WM;
-    txd->ext_command_ack =
-        (uint8_t) ((ext_command != 0) && !!(flags & MT7921E_MCU_F_ACK));
+    txd->ext_command_ack = (uint8_t) (ext_command != 0);
 
     if(payload_length)
         memcpy((uint8_t *) output + sizeof(*txd), payload, payload_length);
