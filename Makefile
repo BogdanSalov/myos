@@ -165,7 +165,11 @@ $(BUILD)/libfont/font_ot.o: lib/font_ot.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(FONTLIB): $(BUILD)/libfont/font_ot.o
+$(BUILD)/libfont/font_render.o: lib/font_render.c include/lib/font_render.h include/lib/font_ot.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(FONTLIB): $(BUILD)/libfont/font_ot.o $(BUILD)/libfont/font_render.o
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
