@@ -76,9 +76,9 @@ int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
                     MT7921E_RESOURCE_WLAN_SPACE))
         return -1;
 
-    uint64_t flags = spin_lock_irqsave(&resource_lock);
+    uint64_t flags = resource_lock_acquire();
     if(resources_initialized) {
-        spin_unlock_irqrestore(&resource_lock, flags);
+        resource_lock_release(flags);
         return -1;
     }
 
@@ -88,7 +88,7 @@ int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
     memcpy(&resource_limits, limits, sizeof(resource_limits));
     next_generation = 1U;
     resources_initialized = 1;
-    spin_unlock_irqrestore(&resource_lock, flags);
+    resource_lock_release(flags);
     return 0;
 }
 
@@ -109,9 +109,9 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
     if(handle == NULL)
         return -1;
 
-    uint64_t flags = spin_lock_irqsave(&resource_lock);
+    uint64_t flags = resource_lock_acquire();
     if(!resources_initialized) {
-        spin_unlock_irqrestore(&resource_lock, flags);
+        resource_lock_release(flags);
         memset(handle, 0, sizeof(*handle));
         return -1;
     }
@@ -131,7 +131,7 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
     /* Never wrap and reuse a generation: stale handles must stay stale. */
     uint32_t generation = next_generation;
     if(generation == 0U) {
-        spin_unlock_irqrestore(&resource_lock, flags);
+        resource_lock_release(flags);
         memset(handle, 0, sizeof(*handle));
         return -2;
     }
@@ -148,7 +148,7 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
     handle->omac_index = (uint8_t)omac;
     handle->wlan_index = wlan;
     handle->generation = generation;
-    spin_unlock_irqrestore(&resource_lock, flags);
+    resource_lock_release(flags);
     return 0;
 }
 
@@ -156,9 +156,9 @@ int mt7921e_resources_release(const mt7921e_resource_handle_t *handle) {
     if(handle == NULL)
         return -1;
 
-    uint64_t flags = spin_lock_irqsave(&resource_lock);
+    uint64_t flags = resource_lock_acquire();
     if(!handle_matches_locked(handle)) {
-        spin_unlock_irqrestore(&resource_lock, flags);
+        resource_lock_release(flags);
         return -1;
     }
 
@@ -168,13 +168,13 @@ int mt7921e_resources_release(const mt7921e_resource_handle_t *handle) {
     bss_slots[handle->bss_index].generation = 0U;
     omac_slots[handle->omac_index].generation = 0U;
     wlan_slots[handle->wlan_index].generation = 0U;
-    spin_unlock_irqrestore(&resource_lock, flags);
+    resource_lock_release(flags);
     return 0;
 }
 
 int mt7921e_resources_valid(const mt7921e_resource_handle_t *handle) {
-    uint64_t flags = spin_lock_irqsave(&resource_lock);
+    uint64_t flags = resource_lock_acquire();
     int valid = handle_matches_locked(handle);
-    spin_unlock_irqrestore(&resource_lock, flags);
+    resource_lock_release(flags);
     return valid;
 }
