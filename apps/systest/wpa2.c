@@ -4,6 +4,7 @@
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
+#include <drivers/net/mt7921e_resources.h>
 
 static int decode_hex(const char *hex, uint8_t *out, size_t length) {
     for(size_t i = 0; i < length; i++) {
@@ -329,4 +330,43 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
                                  0x12U, 1U, 0U, 0) < 0;
     check("MT7921 TXD builder rejects non-EAPOL data", reject_non_eapol);
+
+    /* Firmware resource allocation is atomic and stale handles cannot free reuse. */
+    mt7921e_resource_limits_t resource_limits = {
+        .bss_first = 2U, .bss_count = 2U,
+        .omac_first = 3U, .omac_count = 2U,
+        .wlan_first = 10U, .wlan_count = 1U
+    };
+    mt7921e_resource_handle_t resource_a, resource_b;
+    int resource_init_ok = mt7921e_resources_init(&resource_limits) == 0;
+    int resource_alloc_ok = resource_init_ok &&
+        mt7921e_resources_allocate(&resource_a) == 0 &&
+        resource_a.bss_index == 2U && resource_a.omac_index == 3U &&
+        resource_a.wlan_index == 10U &&
+        mt7921e_resources_valid(&resource_a);
+    check("MT7921E resource manager allocates a valid BSS/OMAC/WLAN bundle",
+          resource_alloc_ok);
+
+    int resource_exhaust_ok = mt7921e_resources_allocate(&resource_b) == -2 &&
+        mt7921e_resources_valid(&resource_a);
+    check("MT7921E resource manager reports exhaustion without partial allocation",
+          resource_exhaust_ok);
+
+    int resource_release_ok = mt7921e_resources_release(&resource_a) == 0 &&
+        !mt7921e_resources_valid(&resource_a) &&
+        mt7921e_resources_release(&resource_a) < 0;
+    check("MT7921E resource manager rejects double release", resource_release_ok);
+
+    int resource_reuse_ok = mt7921e_resources_allocate(&resource_b) == 0 &&
+        resource_b.generation != resource_a.generation &&
+        !mt7921e_resources_valid(&resource_a) &&
+        mt7921e_resources_valid(&resource_b) &&
+        mt7921e_resources_release(&resource_a) < 0 &&
+        mt7921e_resources_valid(&resource_b);
+    check("MT7921E resource manager prevents stale-handle release after reuse",
+          resource_reuse_ok);
+    int resource_final_release = mt7921e_resources_release(&resource_b) == 0;
+    check("MT7921E resource manager releases the current allocation",
+          resource_final_release);
+
 }
