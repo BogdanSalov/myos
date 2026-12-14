@@ -11,6 +11,20 @@
 #include <drivers/net/mt7921e_resources.h>
 #include <proc/spinlock.h>
 
+#ifdef MT7921E_RESOURCES_TEST
+/* The user-space systest build is single-threaded and has no kernel lock ABI. */
+static uint64_t resource_lock_acquire(void) { return 0U; }
+static void resource_lock_release(uint64_t flags) { (void)flags; }
+#else
+static spinlock_t resource_lock = SPINLOCK_INIT("mt7921e resources");
+static uint64_t resource_lock_acquire(void) {
+    return resource_lock_acquire();
+}
+static void resource_lock_release(uint64_t flags) {
+    resource_lock_release(flags);
+}
+#endif
+
 typedef struct {
     uint32_t generation;
     uint8_t used;
@@ -22,8 +36,6 @@ static resource_slot_t wlan_slots[MT7921E_RESOURCE_WLAN_SPACE];
 static mt7921e_resource_limits_t resource_limits;
 static uint32_t next_generation = 1U;
 static int resources_initialized;
-static spinlock_t resource_lock = SPINLOCK_INIT("mt7921e resources");
-
 static int range_valid(uint16_t first, uint16_t count,
                        uint16_t space) {
     return count != 0U && first < space &&
