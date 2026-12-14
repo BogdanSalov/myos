@@ -4074,9 +4074,9 @@ static void test_compositor_shell() {
      * off immediately after the compositor returns, so this client must not
      * be responsible for printing the final PASS marker.
      */
-    desktop_result_t result = { failed, ticks() };
+    desktop_result_t saved_result = { failed, ticks() };
     FILE *saved = fopen("/tmp/desktop.result", "w");
-    int wrote = saved && fwrite(&result, sizeof(result), 1, saved) == 1;
+    int wrote = saved && fwrite(&saved_result, sizeof(saved_result), 1, saved) == 1;
     if(saved)
         fclose(saved);
     if(!wrote)
