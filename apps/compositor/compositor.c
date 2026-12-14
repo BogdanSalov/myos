@@ -767,7 +767,7 @@ static void remove_window(int i) {
 }
 
 /**
- * Maps the memfd of a client: NULL if it is too small for w x h
+ * Maps the VMO backing of a transferred Surface: NULL if its layout is invalid
  */
 static uint32_t *map_buffer(int surface, int w, int h) {
     h_surface_info_t info;
