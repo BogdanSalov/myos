@@ -21,8 +21,6 @@ static int screen_w = 0, screen_h = 0;
 int gui_fd(void) { return sock; }
 static void handle(gui_msg_t *m);
 static void enqueue(gui_msg_t *m);
-static void handle(gui_msg_t *m);
-static void enqueue(gui_msg_t *m);
 
 int gui_connect(void) {
     if(sock != H_INVALID) return 0;
