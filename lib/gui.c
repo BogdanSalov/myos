@@ -18,6 +18,8 @@ static gui_msg_t queue[QUEUE];
 static int q_head = 0, q_count = 0;
 static int screen_w = 0, screen_h = 0;
 int gui_fd(void) { return sock; }
+static void handle(gui_msg_t *m);
+static void enqueue(gui_msg_t *m);
 int gui_connect(void) {
     if(sock != H_INVALID) return 0;
     int32_t startup[H_SPAWN_MAX_HANDLES];
@@ -38,14 +40,26 @@ int gui_channel_create(void) {
     if(h_channel_write(sock, &m, sizeof(m), &pair[0], 1) < 0) {
         int e = errno; h_close(pair[0]); h_close(pair[1]); errno = e; return -1;
     }
-    gui_msg_t reply;
-    uint32_t bytes = 0, handles = 0, observed = 0;
-    if(h_wait_one(sock, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED,
-                  H_TIMEOUT_INFINITE, &observed) < 0 ||
-       !(observed & H_SIGNAL_READABLE) ||
-       h_channel_read(sock, &reply, sizeof(reply), 0, 0, &bytes, &handles) < 0 ||
-       bytes != sizeof(reply) || handles != 0 || reply.type != GUI_ATTACHED) {
-        int e = errno ? errno : EPROTO; h_close(pair[1]); errno = e; return -1;
+    for(;;) {
+        gui_msg_t reply;
+        uint32_t bytes = 0, handles = 0, observed = 0;
+        int32_t received[H_CHANNEL_MAX_HANDLES];
+        if(h_wait_one(sock, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED,
+                      H_TIMEOUT_INFINITE, &observed) < 0 || !(observed & H_SIGNAL_READABLE) ||
+           h_channel_read(sock, &reply, sizeof(reply), received, H_CHANNEL_MAX_HANDLES,
+                          &bytes, &handles) < 0) {
+            int e = errno ? errno : EPROTO; h_close(pair[1]); errno = e; return -1;
+        }
+        for(uint32_t i = 0; i < handles; i++) h_close(received[i]);
+        if(bytes != sizeof(reply) || handles != 0) {
+            h_close(pair[1]); errno = EPROTO; return -1;
+        }
+        if(reply.type == GUI_ATTACHED) break;
+        if(reply.type == GUI_ERROR) {
+            h_close(pair[1]); errno = reply.code ? (int)reply.code : EACCES; return -1;
+        }
+        handle(&reply);
+        enqueue(&reply);
     }
     return pair[1];
 }
