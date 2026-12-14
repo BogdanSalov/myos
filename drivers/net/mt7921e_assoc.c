@@ -17,16 +17,18 @@ static void header(uint8_t *p,uint16_t fc,const uint8_t *d,const uint8_t *s,
  memset(p,0,HDR_LEN);wr16(p,fc);memcpy(p+4,d,6);memcpy(p+10,s,6);
  memcpy(p+16,b,6);wr16(p+22,(uint16_t)((seq&0x0fffU)<<4));
 }
-int mt7921e_auth_build_request(void *frame,size_t cap,const uint8_t *dst,
- const uint8_t *src,const uint8_t *bssid,uint16_t seq){
+int mt7921e_auth_build_request(void *frame,size_t cap,
+ const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
+ uint16_t seq){
  if(!frame||cap<30U||!addresses_ok(dst,src,bssid))return -1;
  uint8_t *p=frame;header(p,FC_AUTH,dst,src,bssid,seq);
  wr16(p+24,0U);wr16(p+26,1U);wr16(p+28,0U);return 30;
 }
 static const uint8_t rsn[22]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,
                                1,0,0,15,172,2,0,0};
-int mt7921e_assoc_build_request(void *frame,size_t cap,const uint8_t *dst,
- const uint8_t *src,const uint8_t *bssid,uint16_t seq,const void *ssid,
+int mt7921e_assoc_build_request(void *frame,size_t cap,
+ const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
+ uint16_t seq,const void *ssid,
  size_t ssid_len,const uint8_t *rates,size_t rates_len,uint16_t capability,
  uint16_t listen){
  if(!frame||!ssid||!ssid_len||ssid_len>32U||!rates||!rates_len||
@@ -54,8 +56,9 @@ static int response_header(const uint8_t *p,size_t len,uint16_t subtype,
  return 0;
 }
 int mt7921e_auth_parse_response(const void *frame,size_t len,
- const uint8_t *local,const uint8_t *bssid,uint16_t *status){
- if(!frame||!status||len<30U)return -1;const uint8_t *p=frame;
+ const uint8_t local[6],const uint8_t bssid[6],uint16_t *status){
+ if(!frame||!status||len<30U)return -1;
+ const uint8_t *p=frame;
  if(response_header(p,len,FC_AUTH,local,bssid)<0||rd16(p+24)!=0U||
     rd16(p+26)!=2U)return -1;
  *status=rd16(p+28);return 0;
@@ -99,7 +102,7 @@ static int rsn_valid(const uint8_t *p, size_t n) {
 }
 
 int mt7921e_assoc_parse_response(const void *frame,size_t len,
- const uint8_t *local,const uint8_t *bssid,int require_wpa2,
+ const uint8_t local[6],const uint8_t bssid[6],int require_wpa2,
  mt7921e_assoc_response_t *out){
  if(!frame||!out||(require_wpa2!=0&&require_wpa2!=1)||len<30U)return -1;
  const uint8_t *p=frame;if(response_header(p,len,FC_ASSOC_RESP,local,bssid)<0)
