@@ -115,10 +115,22 @@ void mt7921e_firmware_init(void) {
         return;
     if(mt7921e_firmware_load() == 0) {
         const mt7921e_firmware_t *fw = mt7921e_firmware_get();
-        printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes); "
-               "MCU download transport is the next stage\n",
+        printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\\n",
                (unsigned long) fw->patch.size,
                (unsigned long) fw->ram.size);
+        if(mt7921e_pci_device == NULL ||
+           pci_enable_busmaster(mt7921e_pci_device) < 0) {
+            printk(KERN_ERR "mt7921e: unable to enable PCI bus mastering\\n");
+            return;
+        }
+        mt7921e_busmaster_enabled = 1;
+        if(mt7921e_dma_start() < 0) {
+            printk(KERN_ERR "mt7921e: unable to start WFDMA MCU transport\\n");
+            pci_disable_busmaster(mt7921e_pci_device);
+            mt7921e_busmaster_enabled = 0;
+            return;
+        }
+        printk(KERN_INFO "mt7921e: MCU command transport is ready (polled mode)\\n");
     } else {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; "
                "expected files under /config/firmware/mediatek\n");
