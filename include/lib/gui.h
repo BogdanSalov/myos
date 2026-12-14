@@ -5,10 +5,8 @@
 #include "gui_canvas.h"
 
 
-/* Windows of the compositor (apps/compositor) and the client library (lib/gui.c).
- * Client buffers are XRGB8888 VMO-backed shared mappings. The VMO is exported
- * as an fd only for the existing Unix-socket SCM_RIGHTS transport. */
-#define GUI_SOCKET "/tmp/.compositor"
+/* Windows of the compositor and client library. Pixel storage is a shared VMO;
+ * Surface capabilities and GUI messages travel over kernel channels. */
 #define GUI_MAX_W 4096
 #define GUI_MAX_H 4096
 #define GUI_TITLE_LEN 40
