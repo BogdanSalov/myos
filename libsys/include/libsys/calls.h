@@ -32,6 +32,8 @@ mx_status_t mx_object_wait_many(mx_wait_item_t *items, uint32_t count, mx_durati
 // One system call: safe in a signal handler
 mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set);
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out);
+// Rights granted to this handle, not the object's maximum rights.
+mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out);
 
 // --- Event: only signals -------------------------------------------------
 mx_status_t mx_event_create(uint32_t options, mx_handle_t *out);    // options 0
@@ -132,7 +134,11 @@ mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint3
 // Startup handle number i, MX_HANDLE_INVALID if there is none
 mx_handle_t mx_startup_handle(uint32_t i);
 
-// mx_spawn: mx_process_spawn with a working directory
+// mx_spawn: starts a process with an optional initial working directory.
+// cwd is resolved by the kernel relative to the caller's cwd (or as absolute);
+// NULL inherits the caller's cwd. This is launch-time state, not a process-wide
+// chdir, and does not alter the caller. The internal representation is kept
+// behind this API so it can later become a directory capability.
 typedef struct mx_spawn {
     const char *path;
     char *const *argv;
@@ -142,8 +148,7 @@ typedef struct mx_spawn {
     uint32_t options;        // MX_SPAWN_*
     const char *cwd;                // NULL: the caller's directory
 } mx_spawn_t;
-// With cwd, the caller's own directory changes during the call (then back):
-// not for programs with threads that use relative paths
+// A non-NULL cwd selects the child's initial working directory only.
 mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out);
 
 /*
@@ -204,7 +209,9 @@ mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
 mx_status_t mx_input_connect(uint32_t device, uint32_t options, mx_handle_t *out);
 
 // --- Time ----------------------------------------------------------------
-mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns
+mx_status_t mx_clock_get_monotonic_status(mx_time_t *out);
+mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns; 0 on error
+mx_time_t mx_deadline_after(mx_duration_t delay); // saturating monotonic deadline
 mx_status_t mx_nanosleep(mx_duration_t d);  // MX_ERR_INTERRUPTED if a signal handler ran
 
 #endif

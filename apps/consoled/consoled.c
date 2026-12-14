@@ -43,6 +43,7 @@
 
 typedef struct console {
     vtscreen_t vt;
+    int initialized;            // screen and scrollback allocated on first use
     int master;                 // -1: no shell
     mx_handle_t master_h;       // master as a handle, to wait on
     int started;                // shown once: has a shell
@@ -269,13 +270,21 @@ static int setup_screen() {
     ch = 10 * scale;
     cols = fb.width / cw;
     rows = fb.height / ch;
-    for(int i = 0; i < NCONS; i++) {
-        if(vt_init(&cons[i].vt, cols, rows, HISTORY) < 0)
-            return -1;
-        cons[i].vt.reply = reply;
-        cons[i].vt.ctx = &cons[i];
-    }
+    // Do not allocate six screen and scrollback buffers here. A console is
+    // initialized only when the user first switches to it.
     ready = 1;
+    return 0;
+}
+
+static int init_console(int i) {
+    console_t *c = &cons[i];
+    if(c->initialized)
+        return 0;
+    if(vt_init(&c->vt, cols, rows, HISTORY) < 0)
+        return -1;
+    c->vt.reply = reply;
+    c->vt.ctx = c;
+    c->initialized = 1;
     return 0;
 }
 
@@ -295,6 +304,11 @@ static void seat_events() {
             int n = e.vt - seat.first;
             if(n >= 0 && n < NCONS)
                 active = n;
+            if(init_console(active) < 0) {
+                fprintf(stderr, "consoled: cannot initialize console %d: %s\\n",
+                        active + 1, strerror(errno));
+                exit(1);
+            }
             enabled = 1;
             if(!cons[active].started)
                 start_shell(active);

@@ -23,8 +23,8 @@
 #define BLOCKS_PER_BYTE 8
 #define BLOCKS_LEN 4096
 #define BYTE_SET 0xFFFFFFFF
-// One bit per 4KB block: 0x8000 * 32 bits covers 4GB of physical memory
-#define BITMAP_LEN 0x8000
+// One bit per 4KB block: 0x80000 * 32 bits covers 64GB of physical memory
+#define BITMAP_LEN 0x80000
 
 /*
  * Memory layout (x86_64)
@@ -32,16 +32,16 @@
  * 0x0000000000000000 - 0x00000000007FFFFF  kernel: identity mapped, never given out by the pmm
  *     0x100000 -  kernel image, then the kernel heap up to 0x800000
  * 0x0000000000800000 - 0x00007FFFFFFFFFFF  user programs (one address space per process)
- * 0xFFFF800000000000 - 0xFFFF8000FFFFFFFF  direct map of the first 4GB of physical memory
+ * 0xFFFF800000000000 - 0xFFFF800FFFFFFFFF  direct map of the first 64GB of physical memory
  *                                          (page tables, frames, framebuffer)
  *
- * The kernel's own page tables also identity map the first 4GB (see bootloader/init.asm).
+ * The kernel's own page tables identity map the first 4GB (see bootloader/init.asm).
  */
 #define KERNEL_SPACE_END    0x800000
 #define USER_SPACE_START    KERNEL_SPACE_END
 #define USER_SPACE_END      0x0000800000000000ULL
 #define HHDM_BASE           0xFFFF800000000000ULL
-#define HHDM_SIZE           0x100000000ULL
+#define HHDM_SIZE           0x1000000000ULL
 
 typedef uint64_t mm_addr_t;     // physical address
 typedef uint64_t vmm_addr_t;    // virtual address

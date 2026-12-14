@@ -61,7 +61,8 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-USER_LIB_C := $(wildcard lib/*.c) lib/crt/crt0.c
+USER_LIB_C := $(filter-out lib/font_ot.c,$(wildcard lib/*.c)) lib/crt/crt0.c
+FONTLIB := $(BUILD)/libfont/libfont.a
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
 # libsys (libsys/): kernel objects behind handles with MX_* types and status codes.
@@ -81,8 +82,8 @@ USER_LD := lib/user.ld
 COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc dhcpc host handles
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
-CORE := init seatd consoled appd
-PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+CORE := init seatd consoled appd fontd
+PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon guitest pngview fileman $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 
 $(BIN)/core/init: $(BUILD)/user/apps/init/init.o
@@ -98,9 +99,13 @@ $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
 $(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
 $(BIN)/procmon: $(BUILD)/user/apps/procmon/procmon.o
+$(BIN)/guitest: $(BUILD)/user/apps/guitest/guitest.o
+$(BIN)/pngview: $(BUILD)/user/apps/pngview/pngview.o
+$(BIN)/fileman: $(BUILD)/user/apps/fileman/fileman.o
 $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(BIN)/core/appd: $(BUILD)/user/apps/appd/appd.o
+$(BIN)/core/fontd: $(BUILD)/user/apps/fontd/fontd.o $(FONTLIB)
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
 
@@ -118,7 +123,7 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps test test-smp test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
@@ -155,6 +160,15 @@ $(BUILD)/libsys/%.o: libsys/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBSYS_CFLAGS) -c $< -o $@
 
+# OpenType reader: link only into programs that explicitly need font parsing.
+$(BUILD)/libfont/font_ot.o: lib/font_ot.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(FONTLIB): $(BUILD)/libfont/font_ot.o
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
 $(BUILD)/libsys/abi-check.o: libsys/abi-check.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -167,7 +181,7 @@ $(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
 # libsys.a after the objects: only the parts a program uses are linked
 $(APPS): $(USER_LIB_OBJ) $(USER_LD) $(LIBSYS)
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(LIBSYS)
+	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LIBSYS)
 
 # --- musl (optional) ------------------------------------------------------------
 #
@@ -284,6 +298,21 @@ test: build/test.img
 # The same with 4 CPUs (all of them must start)
 test-smp: build/test.img
 	sh tests/run-test.sh build/test.img uefi 4
+
+# GUI end-to-end: real UEFI framebuffer, seatd, compositor and GUI client protocol
+build/test-gui.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest.cfg bash make-disk.sh $@ >/dev/null
+
+test-gui: build/test-gui.img
+	sh tests/gui-e2e-test.sh build/test-gui.img
+
+# Full desktop integration: init starts seatd and compositor; compositor starts
+# the unprivileged GUI test client and privileged shell with startup handles.
+build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-desktop-test.cfg make-disk.sh
+	GRUB_CFG=tests/grub-desktop-test.cfg bash make-disk.sh $@ >/dev/null
+
+test-desktop: build/test-desktop.img
+	sh tests/desktop-e2e-test.sh build/test-desktop.img
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI

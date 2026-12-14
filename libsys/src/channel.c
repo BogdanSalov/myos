@@ -52,6 +52,10 @@ mx_status_t mx_channel_read_wait(mx_handle_t h, void *bytes, uint32_t num_bytes,
 
 mx_status_t mx_channel_call(mx_handle_t h, const mx_channel_call_args_t *args, mx_duration_t timeout,
                             uint32_t *actual_bytes, uint32_t *actual_handles) {
+    if(actual_bytes)
+        *actual_bytes = 0;
+    if(actual_handles)
+        *actual_handles = 0;
     if(args == 0)
         return MX_ERR_INVALID_ARGS;
     mx_status_t st = mx_channel_write(h, args->wr_bytes, args->wr_num_bytes, args->wr_handles,

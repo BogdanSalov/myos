@@ -24,12 +24,13 @@
 ;
 ; Boot page tables (they stay the kernel's page tables, see mm/vmm.c):
 ;   0x0000000000000000 - 0x00000000FFFFFFFF  identity map of the first 4GB (2MB pages)
-;   0xFFFF800000000000 - 0xFFFF8000FFFFFFFF  same 4GB again ("direct map" of physical memory)
+;   0xFFFF800000000000 - 0xFFFF800FFFFFFFFF  direct map of the first 64GB (2MB pages)
 ;
 
 global loader
 global boot_pml4
 global boot_pdpt
+global boot_hhdm_pdpt
 global boot_pd
 extern kmain
 
@@ -90,42 +91,52 @@ loader:
     test edx, 1 << 29
     jz no_long_mode
 
-    ; Clear PML4 and PDPT (the page directories are fully written below)
+    ; Clear PML4, both PDPTs and all 64 page directories (67 pages).
     push edi
     mov edi, boot_pml4
-    mov ecx, (4096 * 2) / 4
+    mov ecx, (4096 * 67) / 4
     xor eax, eax
     rep stosd
     pop edi
 
-    ; PML4[0] (identity) and PML4[256] (direct map) -> the same PDPT
+    ; Separate identity and HHDM roots: identity covers 4GB, HHDM covers 64GB.
     mov eax, boot_pdpt
     or eax, 0x3                         ; present, writable
     mov [boot_pml4], eax
+    mov eax, boot_hhdm_pdpt
+    or eax, 0x3
     mov [boot_pml4 + 256 * 8], eax
 
-    ; PDPT[0..3] -> 4 page directories (1GB each)
+    ; 64 PDPT entries -> 64 page directories (1GB each).
+    ; The identity map uses only the first four entries (4GB).
     xor ecx, ecx
 .pdpt_loop:
     mov eax, ecx
     shl eax, 12
     add eax, boot_pd
     or eax, 0x3
-    mov [boot_pdpt + ecx * 8], eax
-    inc ecx
+    mov [boot_hhdm_pdpt + ecx * 8], eax
     cmp ecx, 4
+    jae .pdpt_next
+    mov [boot_pdpt + ecx * 8], eax
+.pdpt_next:
+    inc ecx
+    cmp ecx, 64
     jne .pdpt_loop
 
-    ; 2048 x 2MB pages = 4GB
+    ; 32768 x 2MB pages = 64GB in the HHDM.
     xor ecx, ecx
 .pd_loop:
     mov eax, ecx
     shl eax, 21
     or eax, 0x83                        ; present, writable, 2MB page
     mov [boot_pd + ecx * 8], eax
-    mov dword [boot_pd + ecx * 8 + 4], 0
+    ; The physical address is 64-bit: bits above 4GB go in the high dword.
+    mov eax, ecx
+    shr eax, 11
+    mov [boot_pd + ecx * 8 + 4], eax
     inc ecx
-    cmp ecx, 2048
+    cmp ecx, 32768
     jne .pd_loop
 
     ; CR3 = PML4
@@ -134,7 +145,7 @@ loader:
 
     ; CR4: PAE (bit 5), OSFXSR (bit 9), OSXMMEXCPT (bit 10)
     mov eax, cr4
-    or eax, (1 << 5) | (1 << 9) | (1 << 10)
+    or eax, (1 << 4) | (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
 
     ; EFER.LME (MSR 0xC0000080, bit 8)
@@ -202,8 +213,10 @@ boot_pml4:
     resb 4096
 boot_pdpt:
     resb 4096
+boot_hhdm_pdpt:
+    resb 4096
 boot_pd:
-    resb 4096 * 4
+    resb 4096 * 64
 boot_stack:
     resb 16384
 boot_stack_top:

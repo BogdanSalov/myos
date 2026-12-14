@@ -10,13 +10,11 @@
  * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
- * it opens the devices itself), listens on GUI_SOCKET and starts the programs
- * given (fork + execvp; "windemo 2" passes arguments). Clients draw their
- * windows into memfd buffers that the compositor maps, and it puts them
+ * it opens the devices itself) and starts the programs
+ * given. Each client receives a private kernel channel and shared Surface;
+ * the compositor maps the VMO-backed pages and composes the windows.
  * together on the screen with a title bar, a frame and a mouse pointer.
- * Everything is waited for in one libsys wait set: the seat channel, the
- * input channels (include/lib/input.h), and the listening socket and the
- * clients as fd handles.
+ * Everything is waited for in one libsys wait set: the seat and client channels.
  *
  *  - left click: raises a window and gives it the keyboard; the title bar
  *    moves it (two clicks: maximize / restore), the bottom right corner
@@ -24,7 +22,7 @@
  *    the boxes on the right of the title minimize, maximize (the work area:
  *    the screen minus the panels' zones) and ask the client to close (GUI_CLOSE)
  *  - the desktop shell: -s <program> (default "shell", "none": no shell) is
- *    started with a privileged connection (GUI_FD): it may make panels
+ *    started with a privileged channel: it may make panels
  *    (anchored to screen edges, no frame, above the windows, an exclusive
  *    zone), watch the window list and activate / minimize / close any window.
  *    Popups (menus) of any client sit above everything, have the keyboard
@@ -41,7 +39,7 @@
  *    -t seconds)
  *  - the characters of the keys (gui_event_t.ch) come from lib/keymap.c
  *
- * The clients see their socket close when the compositor ends; the consoles
+ * The clients see their channel close when the compositor ends; the consoles
  * come back.
  */
 
@@ -52,10 +50,10 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <fb.h>
 #include <input.h>
 #include <gui.h>
+#include <handle.h>
 #include <font8x8.h>
 #include <keymap.h>
 #include <seat.h>
@@ -72,8 +70,8 @@
 #define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
 typedef struct {
-    int fd;                     // -1: free
-    mx_handle_t h;              // fd as a handle, to wait on
+    int active;                 // 0: free, 1: channel client
+    mx_handle_t h;              // client channel
     int trusted;                // the shell's connection (-s): panels, the window list
     int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
 } client_t;
@@ -86,6 +84,7 @@ typedef struct {
     int x, y;                   // top left of the contents on the screen
     int w, h;                   // the buffer
     uint32_t *buf;
+    int kernel_window;          // H_TYPE_WINDOW handle; compositor owns its lifetime
     int flags;
     char title[GUI_TITLE_LEN];
     int frame_wanted;           // damage came: send GUI_FRAME after the next frame
@@ -116,6 +115,7 @@ static int grab = -1;                       // a button was pressed in this wind
 static int hover = -1;
 static int wa_x, wa_y, wa_w, wa_h;          // work area: the screen minus the panels' zones
 static seat_t seat;
+static mx_handle_t gui_service = MX_HANDLE_INVALID;
 static int enabled = 0;                     // we have the screen (seatd)
 
 /* ------------------------------------------------------------------------- */
@@ -376,9 +376,9 @@ static int boxes(window_t *w) {
 
 static void send_to(window_t *w, gui_msg_t *m) {
     m->win = w->id;
-    int fd = clients[w->client].fd;
-    if(fd >= 0)
-        send(fd, m, sizeof(*m), MSG_DONTWAIT | MSG_NOSIGNAL);   // a stuck client loses events
+    mx_handle_t channel = clients[w->client].h;
+    if(channel != MX_HANDLE_INVALID)
+        h_channel_write(channel, m, sizeof(*m), 0, 0);
 }
 
 static void send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value) {
@@ -431,7 +431,7 @@ static int state_of(window_t *w) {
 /* The window list (GUI_WATCH): ordinary windows only */
 static void announce_to(int c, int i) {
     window_t *w = &wins[i];
-    if(w->role != GUI_ROLE_WINDOW || clients[c].fd < 0 || !clients[c].watch)
+    if(w->role != GUI_ROLE_WINDOW || !clients[c].active || !clients[c].watch)
         return;
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
@@ -443,7 +443,7 @@ static void announce_to(int c, int i) {
     m.w = w->w;
     m.h = w->h;
     memcpy(m.text, w->title, GUI_TITLE_LEN);
-    send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+    h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 static void announce(int i) {
@@ -457,8 +457,8 @@ static void announce_gone(uint32_t id) {
     m.type = GUI_WINDOW_GONE;
     m.code = id;
     for(int c = 0; c < MAX_CLIENTS; c++)
-        if(clients[c].fd >= 0 && clients[c].watch)
-            send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if(clients[c].active && clients[c].watch)
+            h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 static void send_state(int i) {
@@ -741,6 +741,8 @@ static void remove_window(int i) {
     forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
+    if(w->kernel_window > 0)
+        h_close(w->kernel_window);
     int k = 0;
     while(k < nwin && order[k] != i)
         k++;
@@ -765,16 +767,24 @@ static void remove_window(int i) {
 }
 
 /**
- * Maps the memfd of a client: NULL if it is too small for w x h
+ * Maps the VMO backing of a transferred Surface: NULL if its layout is invalid
  */
-static uint32_t *map_buffer(int fd, int w, int h) {
-    size_t size = (size_t) w * h * 4;
-    long end = lseek(fd, 0, SEEK_END);
-    if(end < (long) size)
+static uint32_t *map_buffer(int surface, int w, int h) {
+    h_surface_info_t info;
+    if(h_surface_info(surface, &info) < 0 || info.width != (uint32_t)w ||
+       info.height != (uint32_t)h || info.format != H_SURFACE_FORMAT_XRGB8888 ||
+       info.stride != (uint32_t)w * 4 || info.size != (uint64_t)w * h * 4)
         return NULL;
-    uint32_t *p = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    int vmo = h_surface_get_vmo(surface, H_RIGHT_READ | H_RIGHT_MAP);
+    if(vmo < 0) return NULL;
+    uint32_t *p = h_vmo_map(vmo, NULL, info.size, PROT_READ, 0, 0);
+    int saved = errno;
+    h_close(vmo);
+    errno = saved;
     return p == MAP_FAILED ? NULL : p;
 }
+static int create_kernel_window(int surface) { return h_window_create(surface); }
+static int replace_kernel_surface(int window, int surface) { return h_window_set_surface(window, surface); }
 
 // Keeps a popup on the screen
 static void clamp_popup(window_t *w) {
@@ -825,8 +835,7 @@ static void drop_client(int c) {
     for(int i = 0; i < MAX_WINDOWS; i++)
         if(wins[i].used && wins[i].client == c)
             remove_window(i);
-    close(clients[c].fd);
-    clients[c].fd = -1;
+    clients[c].active = 0;
     clients[c].trusted = 0;
     mx_handle_close(clients[c].h);
     clients[c].h = MX_HANDLE_INVALID;
@@ -838,15 +847,15 @@ static void error_to(int c, uint32_t err, uint32_t request) {
     m.type = GUI_ERROR;
     m.code = err;
     m.value = (int32_t) request;
-    send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+    h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 /**
- * GUI_CREATE of client c with the memfd fd: 0, or an errno for GUI_ERROR
+ * GUI_CREATE of client c with a transferred Surface: 0, or an errno for GUI_ERROR
  */
-static int create_surface(int c, gui_msg_t *m, int fd) {
+static int create_surface(int c, gui_msg_t *m, int surface) {
     int role = m->value, parent = -1;
-    if(fd < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
+    if(surface < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
         return EINVAL;
     if(role == GUI_ROLE_PANEL) {
         if(!clients[c].trusted)
@@ -866,9 +875,15 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
             slot = k;
     if(slot < 0)
         return ENOMEM;
-    uint32_t *buf = map_buffer(fd, m->w, m->h);
+    uint32_t *buf = map_buffer(surface, m->w, m->h);
     if(buf == NULL)
         return EINVAL;
+    int kernel_window = create_kernel_window(surface);
+    if(kernel_window < 0) {
+        int err = errno;
+        munmap(buf, (size_t) m->w * m->h * 4);
+        return err ? err : EINVAL;
+    }
     window_t *w = &wins[slot];
     memset(w, 0, sizeof(*w));
     w->used = 1;
@@ -878,6 +893,7 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
     w->w = m->w;
     w->h = m->h;
     w->buf = buf;
+    w->kernel_window = kernel_window;
     w->flags = m->code;
     w->parent = parent;
     memcpy(w->title, m->text, GUI_TITLE_LEN);
@@ -932,36 +948,39 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
  */
 static int client_request(int c) {
     gui_msg_t m;
-    int fds[2], nfds = 2;
-    long n = recv_fds(clients[c].fd, &m, sizeof(m), fds, &nfds);
-    if(n <= 0)
+    int32_t handles[H_CHANNEL_MAX_HANDLES];
+    uint32_t bytes = 0, nhandles = 0;
+    mx_status_t st = h_channel_read(clients[c].h, &m, sizeof(m), handles,
+                                    H_CHANNEL_MAX_HANDLES, &bytes, &nhandles);
+    if(st < 0) return errno == EAGAIN ? 0 : -1;
+    if(bytes != sizeof(m)) {
+        for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
         return -1;
-    while(n < (long) sizeof(m)) {
-        long k = read(clients[c].fd, (char *) &m + n, sizeof(m) - n);
-        if(k <= 0) {
-            for(int i = 0; i < nfds; i++)
-                close(fds[i]);
-            return -1;
-        }
-        n += k;
     }
-    int fd = nfds > 0 ? fds[0] : -1;
-    for(int i = 1; i < nfds; i++)
-        close(fds[i]);
+    int surface = nhandles == 1 ? handles[0] : -1;
+    if((m.type == GUI_CREATE || m.type == GUI_BUFFER) ? nhandles != 1 : nhandles != 0) {
+        for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
+        return -1;
+    }
     int i = (m.type == GUI_CREATE) ? -1 : find_window(c, m.win);
     int err = 0;
     switch(m.type) {
         case GUI_CREATE:
-            err = create_surface(c, &m, fd);
+            err = create_surface(c, &m, surface);
             break;
         case GUI_BUFFER: {
             uint32_t *buf = NULL;
-            if(i < 0 || fd < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
-               (buf = map_buffer(fd, m.w, m.h)) == NULL) {
+            if(i < 0 || surface < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
+               (buf = map_buffer(surface, m.w, m.h)) == NULL) {
                 err = EINVAL;
                 break;
             }
             window_t *w = &wins[i];
+            if(replace_kernel_surface(w->kernel_window, surface) < 0) {
+                err = errno ? errno : EINVAL;
+                munmap(buf, (size_t) m.w * m.h * 4);
+                break;
+            }
             munmap(w->buf, (size_t) w->w * w->h * 4);
             w->buf = buf;
             w->w = m.w;
@@ -1034,8 +1053,8 @@ static int client_request(int c) {
     }
     if(err)
         error_to(c, err, m.type);
-    if(fd >= 0)
-        close(fd);      // the mapping keeps the pages
+    if(surface >= 0 && (m.type == GUI_CREATE || m.type == GUI_BUFFER))
+        h_close(surface);
     return 0;
 }
 
@@ -1382,71 +1401,82 @@ static void mouse_events(input_event_t *ev, int n) {
 
 /**
  * Starts cmd ("windemo 2"). shell: with a connection of its own, made here
- * (socketpair, the child's end number in GUI_FD), which is privileged: panels,
+ * (a kernel channel endpoint), which is privileged: panels,
  * the window list (include/lib/gui.h). Nobody else can get such a connection
  */
+extern char **environ;
+
+static const char *resolve_program(const char *name, char *out, size_t capacity) {
+    if(strchr(name, '/')) return name;
+    const char *path = getenv("PATH");
+    while(path && *path) {
+        const char *end = strchr(path, ':');
+        size_t dirlen = end ? (size_t)(end - path) : strlen(path);
+        int n = snprintf(out, capacity, "%.*s/%s", (int)dirlen, path, name);
+        if(n > 0 && (size_t)n < capacity && access(out, 0) == 0)
+            return out;
+        if(!end) break;
+        path = end + 1;
+    }
+    return name;
+}
+
+/* Spawn with startup handles [registry, GUI channel]. */
 static int start_program(char *cmd, int shell) {
     static char copy[MAX_START + 1][128];
     static int used = 0;
-    if(used > MAX_START)
-        return -1;
+    if(used > MAX_START) return -1;
     char *s = copy[used++];
     strncpy(s, cmd, 127);
+    s[127] = 0;
     char *argv[16];
     int argc = 0;
     while(*s && argc < 15) {
-        while(*s == ' ')
-            *s++ = 0;
-        if(*s == 0)
-            break;
+        while(*s == ' ') *s++ = 0;
+        if(!*s) break;
         argv[argc++] = s;
-        while(*s && *s != ' ')
-            s++;
+        while(*s && *s != ' ') s++;
     }
-    argv[argc] = NULL;
-    if(argc == 0)
-        return -1;
-    int sv[2] = { -1, -1 }, slot = -1;
-    mx_handle_t h = MX_HANDLE_INVALID;
+    argv[argc] = 0;
+    if(argc == 0) return -1;
+
+    int slot = -1;
+    int pair[2] = { H_INVALID, H_INVALID };
     if(shell) {
         for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-            if(clients[i].fd < 0)
-                slot = i;
-        if(slot < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+            if(!clients[i].active) slot = i;
+        if(slot < 0 || h_channel_create(0, pair) < 0)
             return -1;
-        if(mx_handle_from_fd(sv[0], MX_RIGHT_WAIT, &h) != MX_OK) {
-            close(sv[0]);
-            close(sv[1]);
-            return -1;
-        }
     }
-    int pid = fork();
-    if(pid == 0) {
-        if(shell) {
-            char num[16];
-            snprintf(num, sizeof(num), "%d", sv[1]);
-            fcntl(sv[1], F_SETFD, 0);       // this end stays open in the program
-            setenv("GUI_FD", num, 1);
-        }
-        execvp(argv[0], argv);
-        exit(127);
+
+    mx_handle_t child_registry = MX_HANDLE_INVALID;
+    mx_handle_t root = mx_startup_handle(0);
+    if(root == MX_HANDLE_INVALID || mx_svc_clone(root, &child_registry) != MX_OK) {
+        if(shell) { h_close(pair[0]); h_close(pair[1]); }
+        return -1;
     }
+    int32_t child_handles[2] = { child_registry, pair[1] };
+    uint32_t nhandles = shell ? 2 : 1;
+    char resolved[256];
+    const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+    int process = h_process_spawn(exec_path, argv, environ, child_handles, nhandles, H_SPAWN_NEW_PGROUP);
+    if(process < 0) {
+        h_close(child_registry);
+        if(shell) { h_close(pair[0]); h_close(pair[1]); }
+        return -1;
+    }
+    h_close(process);
     if(shell) {
-        close(sv[1]);
-        if(pid < 0) {
-            mx_handle_close(h);
-            close(sv[0]);
-            return -1;
-        }
-        clients[slot].fd = sv[0];
-        clients[slot].h = h;
+        clients[slot].active = 1;
+        clients[slot].h = pair[0];
         clients[slot].trusted = 1;
+        clients[slot].watch = 0;
     }
-    return pid;
+    return 0;
 }
 
 // Wait set cookies besides the client numbers
-#define W_LISTEN    (-1)
+#define W_SERVICE   (-5)
 #define W_KBD       (-2)
 #define W_MOUSE     (-3)
 #define W_SEAT      (-4)
@@ -1504,17 +1534,6 @@ int main(int argc, char **argv) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strcpy(addr.sun_path, GUI_SOCKET);
-    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    mx_handle_t ls_h = MX_HANDLE_INVALID;
-    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0 ||
-       mx_handle_from_fd(ls, MX_RIGHT_WAIT, &ls_h) != MX_OK) {
-        printf("compositor: %s: %s\n", GUI_SOCKET, strerror(errno));
-        return 1;
-    }
     if(seat.kbd == MX_HANDLE_INVALID && seat.mouse == MX_HANDLE_INVALID) {
         printf("compositor: no input devices\n");
         return 1;
@@ -1524,12 +1543,15 @@ int main(int argc, char **argv) {
     cx = fb.width / 2;
     cy = fb.height / 2;
     for(int i = 0; i < MAX_CLIENTS; i++) {
-        clients[i].fd = -1;
+        clients[i].active = 0;
         clients[i].h = MX_HANDLE_INVALID;
         clients[i].trusted = clients[i].watch = 0;
     }
-    // After listen(): a client that connects meanwhile waits for its answer instead
-    // of finding nobody (decoding a big PNG takes a moment)
+    mx_handle_t root = mx_startup_handle(0);
+    if(root == MX_HANDLE_INVALID || mx_svc_register(root, GUI_SERVICE_NAME, &gui_service) != MX_OK) {
+        printf("compositor: cannot register GUI service\n");
+        return 1;
+    }
     load_wallpaper(wallpaper_path, argv[0]);
     if(strcmp(shell, "none") != 0)
         start_program(shell, 1);
@@ -1558,7 +1580,7 @@ int main(int argc, char **argv) {
         // is PEER_CLOSED: closed, the next ENABLE brings new ones)
         mx_waitset_t ws;
         mx_waitset_init(&ws);
-        mx_waitset_add(&ws, ls_h, MX_SIGNAL_READABLE, (uint64_t) W_LISTEN);
+        mx_waitset_add(&ws, gui_service, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SERVICE);
         if(enabled && seat.kbd != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_KBD);
         if(enabled && seat.mouse != MX_HANDLE_INVALID)
@@ -1566,7 +1588,7 @@ int main(int argc, char **argv) {
         if(seat_handle(&seat) != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SEAT);
         for(int i = 0; i < MAX_CLIENTS; i++)
-            if(clients[i].fd >= 0)
+            if(clients[i].active)
                 mx_waitset_add(&ws, clients[i].h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
         // At most a frame every 16 ms
         unsigned long now = ticks();
@@ -1581,29 +1603,36 @@ int main(int argc, char **argv) {
             break;
         for(uint32_t k = 0; k < nres; k++) {
             int who = (int) (int64_t) res[k].cookie;
-            if(who == W_LISTEN) {
-                int c;
-                while((c = accept(ls, NULL, NULL)) >= 0) {
+            if(who == W_SERVICE) {
+                for(;;) {
+                    mx_handle_t channel = MX_HANDLE_INVALID;
+                    mx_status_t st = mx_svc_accept(gui_service, MX_MSEC(0), &channel);
+                    if(st == MX_ERR_TIMED_OUT)
+                        break;
+                    if(st != MX_OK) {
+                        quit = 1;
+                        break;
+                    }
                     int slot = -1;
                     for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-                        if(clients[i].fd < 0)
-                            slot = i;
-                    mx_handle_t h = MX_HANDLE_INVALID;
-                    if(slot < 0 || mx_handle_from_fd(c, MX_RIGHT_WAIT, &h) != MX_OK) {
-                        close(c);
+                        if(!clients[i].active) slot = i;
+                    if(slot < 0) {
+                        mx_handle_close(channel);
                         continue;
                     }
-                    fcntl(c, F_SETFD, FD_CLOEXEC);
-                    clients[slot].fd = c;
-                    clients[slot].h = h;
+                    clients[slot].active = 1;
+                    clients[slot].h = channel;
+                    clients[slot].trusted = 0;
+                    clients[slot].watch = 0;
                 }
+                continue;
             } else if(who == W_SEAT) {
                 continue;       // read at the top of the loop
             } else if(who == W_KBD) {
                 read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
                 read_input(&seat.mouse, 0);
-            } else if(clients[who].fd >= 0 && client_request(who) < 0) {
+            } else if(clients[who].active && client_request(who) < 0) {
                 int c = who;
                 if(drag >= 0 && wins[drag].client == c) drag = -1;
                 if(sizing >= 0 && wins[sizing].client == c) sizing = -1;
@@ -1632,10 +1661,8 @@ int main(int argc, char **argv) {
     }
 
     for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i].fd >= 0)
+        if(clients[i].active)
             drop_client(i);
-    mx_handle_close(ls_h);
-    close(ls);
     // Give the started programs a moment to see the end
     for(int i = 0; i < 50; i++) {
         int status;

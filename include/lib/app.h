@@ -27,8 +27,8 @@ typedef enum app_opcode {
     APP_OP_LIST = 1,
     APP_OP_GET,
     APP_OP_LAUNCH,
-    APP_OP_OPEN,          /* Reserved: MIME association support is not implemented yet. */
-    APP_OP_SUBSCRIBE,     /* Reserved: change notifications are not implemented yet. */
+    APP_OP_OPEN,          /* Open a file with its registered application. */
+    APP_OP_SUBSCRIBE,     /* Transfers one event-channel endpoint to appd. */
     APP_OP_LIST_RUNNING,
     APP_OP_TERMINATE,
     APP_OP_REFRESH
@@ -56,7 +56,7 @@ typedef struct app_request {
     uint32_t flags;             /* Reserved for future operation options. */
     int32_t value;              /* PID for APP_OP_TERMINATE. */
     char id[APP_ID_MAX];
-    char target[APP_TARGET_MAX];/* Reserved for APP_OP_OPEN. */
+    char target[APP_TARGET_MAX];/* Path for APP_OP_OPEN. */
 } app_request_t;
 
 typedef struct app_reply {
@@ -72,8 +72,19 @@ typedef struct app_reply {
     } data;
 } app_reply_t;
 
+typedef enum app_event_type {
+    APP_EVENT_CATALOG_CHANGED = 1
+} app_event_type_t;
+
+typedef struct app_event {
+    uint32_t type;
+    uint32_t count;             /* Number of applications in the new catalog. */
+    uint64_t generation;        /* Monotonically increasing catalog revision. */
+} app_event_t;
+
 typedef struct app_client {
     mx_handle_t channel;
+    mx_handle_t event_channel;  /* One-way event stream; invalid until subscribed. */
 } app_client_t;
 
 /* Connect using the registry channel supplied by init (normally startup handle 0). */
@@ -82,11 +93,16 @@ void app_disconnect(app_client_t *client);
 mx_status_t app_list(app_client_t *client, app_entry_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_get(app_client_t *client, const char *id, app_entry_t *out);
 mx_status_t app_launch(app_client_t *client, const char *id, int32_t *pid);
+mx_status_t app_launch_with_handles(app_client_t *client, const char *id,
+                                    const int32_t *handles, uint32_t nhandles, int32_t *pid);
 mx_status_t app_list_running(app_client_t *client, app_instance_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_terminate(app_client_t *client, int32_t pid);
+/* Re-scan the application catalog; subscribers are notified if it changed. */
 mx_status_t app_refresh(app_client_t *client);
-/* Declared now so clients need not change when these operations are implemented. */
+/* Open target with the application associated with its filename extension. */
 mx_status_t app_open(app_client_t *client, const char *target);
+/* Subscribe once; app_event_read is non-blocking (SHOULD_WAIT when empty). */
 mx_status_t app_subscribe(app_client_t *client);
+mx_status_t app_event_read(app_client_t *client, app_event_t *event);
 
 #endif

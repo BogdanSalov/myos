@@ -14,6 +14,7 @@
 
 static const char *type_names[MX_OBJ_TYPE_COUNT] = {
     "none", "event", "timer", "channel", "vmo", "fd", "process", "thread",
+    "surface", "window",
 };
 
 const char *mx_obj_type_name(mx_obj_type_t type) {
@@ -29,7 +30,10 @@ static int str_eq(const char *a, const char *b) {
 }
 
 mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out) {
-    if(name == 0 || out == 0)
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    *out = MX_OBJ_TYPE_NONE;
+    if(name == 0)
         return MX_ERR_INVALID_ARGS;
     for(uint32_t i = 1; i < MX_OBJ_TYPE_COUNT; i++)
         if(str_eq(name, type_names[i])) {
@@ -233,6 +237,7 @@ static int parse_handle_line(const char *s, mx_handle_record_t *r) {
 mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32_t max, uint32_t *count) {
     if(count == 0 || (out == 0 && max))
         return MX_ERR_INVALID_ARGS;
+    *count = 0;
     char path[40];
     proc_path(path, pid, "handles");
     reader_t r;
@@ -259,10 +264,8 @@ mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32
  * "koid type refs handles 0xsignals" per object
  */
 static mx_status_t read_kobjects(mx_object_stats_t *stats, mx_object_record_t *out, uint32_t max, uint32_t *count) {
-    reader_t r;
-    mx_status_t st = rd_open(&r, "/proc/kobjects");
-    if(st < 0)
-        return st;
+    if(count)
+        *count = 0;
     if(stats) {
         for(uint32_t i = 0; i < MX_OBJ_TYPE_COUNT; i++) {
             stats->live[i] = 0;
@@ -271,6 +274,10 @@ static mx_status_t read_kobjects(mx_object_stats_t *stats, mx_object_record_t *o
         stats->total = 0;
         stats->reserved = 0;
     }
+    reader_t r;
+    mx_status_t st = rd_open(&r, "/proc/kobjects");
+    if(st < 0)
+        return st;
     char line[160];
     uint32_t n = 0;
     int objects = 0;            // past the blank line
@@ -365,6 +372,7 @@ typedef struct {
 mx_status_t mx_system_list_processes(mx_process_entry_t *out, uint32_t max, uint32_t *count) {
     if(count == 0 || (out == 0 && max))
         return MX_ERR_INVALID_ARGS;
+    *count = 0;
     long fd = mx_syscall3(MX_SYS_OPEN, "/proc", RD_O_RDONLY | RD_O_DIRECTORY | RD_O_CLOEXEC, 0);
     if(fd < 0)
         return (mx_status_t) fd;

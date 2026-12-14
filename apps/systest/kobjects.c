@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <libsys.h>
+#include <handle.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -757,11 +758,107 @@ static void test_vmo() {
     check("vmo: 64 MB object mapped whole, last byte shared", ok);
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Window / Surface resources and the VMO <-> fd bridge                     */
+/* ------------------------------------------------------------------------- */
+
+static void test_window_surface() {
+    const uint64_t size = 4096;
+    int vmo = h_vmo_create(size, 0);
+    void *map1 = vmo > 0 ? h_vmo_map(vmo, NULL, size, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
+    int fd = vmo > 0 ? fd_from_h(vmo, O_CLOEXEC) : -1;
+    void *map_fd = fd >= 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    int imported = fd >= 0 ? h_vmo_from_fd(fd) : -1;
+    void *map2 = imported > 0 ? h_vmo_map(imported, NULL, size, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
+
+    int ok = vmo > 0 && map1 != MAP_FAILED && fd >= 0 && map_fd != MAP_FAILED &&
+             imported > 0 && map2 != MAP_FAILED;
+    if(ok) {
+        ((uint32_t *) map1)[17] = 0xA1B2C3D4;
+        ok = ((uint32_t *) map_fd)[17] == 0xA1B2C3D4 &&
+             ((uint32_t *) map2)[17] == 0xA1B2C3D4;
+    }
+    check("window/surface: VMO handle, fd and imported VMO share the same pages", ok);
+
+    int surface = imported > 0 ? h_surface_create(imported, 16, 16, 64, H_SURFACE_FORMAT_XRGB8888) : -1;
+    h_surface_info_t info;
+    memset(&info, 0, sizeof(info));
+    int info_ok = surface > 0 && h_surface_info(surface, &info) == 0 &&
+                  info.width == 16 && info.height == 16 && info.stride == 64 &&
+                  info.format == H_SURFACE_FORMAT_XRGB8888 && info.size == 1024;
+    check("window/surface: Surface metadata describes its VMO", info_ok);
+
+    int channel[2] = { H_INVALID, H_INVALID };
+    int duplicate = surface > 0 ? h_duplicate(surface, H_RIGHTS_SURFACE) : -1;
+    int received = H_INVALID;
+    uint32_t actual_bytes = 0, actual_handles = 0;
+    char marker = 'S', returned = 0;
+    int channel_ok = surface > 0 && h_channel_create(0, channel) == 0 && duplicate > 0 &&
+                     h_channel_write(channel[0], &marker, sizeof(marker), &duplicate, 1) == 0 &&
+                     h_channel_read(channel[1], &returned, sizeof(returned), &received, 1,
+                                    &actual_bytes, &actual_handles) == 0;
+    h_info_t original_info, received_info;
+    channel_ok = channel_ok && returned == marker && actual_bytes == sizeof(marker) &&
+                 actual_handles == 1 && h_info(surface, &original_info) == 0 &&
+                 h_info(received, &received_info) == 0 &&
+                 original_info.type == H_TYPE_SURFACE && received_info.type == H_TYPE_SURFACE &&
+                 original_info.koid == received_info.koid;
+    check("window/surface: channel transfer preserves the original Surface capability and koid", channel_ok);
+
+    int window = received > 0 ? h_window_create(received) : -1;
+    int surface2 = imported > 0 ? h_surface_create(imported, 8, 32, 32, H_SURFACE_FORMAT_XRGB8888) : -1;
+    int replace_ok = window > 0 && surface2 > 0 && h_window_set_surface(window, surface2) == 0;
+    h_info_t wi;
+    replace_ok = replace_ok && h_info(window, &wi) == 0 && wi.type == H_TYPE_WINDOW;
+    check("window/surface: Window is a distinct object and can replace its Surface", replace_ok);
+
+    if(window > 0) h_close(window);
+    if(received > 0) h_close(received);
+    if(channel[0] > 0) h_close(channel[0]);
+    if(channel[1] > 0) h_close(channel[1]);
+    if(surface2 > 0) h_close(surface2);
+    if(surface > 0) h_close(surface);
+    if(map2 != MAP_FAILED) munmap(map2, size);
+    if(map_fd != MAP_FAILED) munmap(map_fd, size);
+    if(map1 != MAP_FAILED) munmap(map1, size);
+    if(fd >= 0) close(fd);
+    if(imported > 0) h_close(imported);
+    if(vmo > 0) h_close(vmo);
+}
+
 /* ------------------------------------------------------------------------- */
 /* libsys helpers: wait sets, channel call, status names                     */
 /* ------------------------------------------------------------------------- */
 
 static void test_libsys_helpers() {
+    // Public output parameters are deterministic even when the syscall fails.
+    mx_object_info_t bad_info;
+    memset(&bad_info, 0xA5, sizeof(bad_info));
+    mx_status_t bad = mx_object_get_info(MX_HANDLE_INVALID, &bad_info);
+    mx_signals_t observed = 0xFFFFFFFFu;
+    mx_status_t wait_bad = mx_object_wait_one(MX_HANDLE_INVALID, MX_SIGNAL_SIGNALED, 0, &observed);
+    mx_wait_item_t bad_item = { MX_HANDLE_INVALID, MX_SIGNAL_SIGNALED, 0xFFFFFFFFu, 0 };
+    mx_status_t many_bad = mx_object_wait_many(&bad_item, 1, 0);
+    int bad_fd = 123;
+    mx_status_t fd_bad = mx_handle_to_fd(MX_HANDLE_INVALID, 0, &bad_fd);
+    int32_t bad_exit = 123;
+    mx_status_t process_bad = mx_process_wait(MX_HANDLE_INVALID, 0, &bad_exit);
+    uint32_t call_bytes = 77, call_handles = 88;
+    mx_status_t call_bad = mx_channel_call(MX_HANDLE_INVALID, NULL, 0, &call_bytes, &call_handles);
+    mx_handle_t bad_svc = 123;
+    mx_status_t svc_bad = mx_svc_connect(MX_HANDLE_INVALID, NULL, &bad_svc);
+    check("libsys outputs: neutral values on syscall failure",
+          bad == MX_ERR_BAD_HANDLE && bad_info.type == MX_OBJ_TYPE_NONE &&
+          bad_info.rights == MX_RIGHT_NONE && bad_info.koid == 0 &&
+          bad_info.signals == MX_SIGNAL_NONE && bad_info.handle_count == 0 &&
+          wait_bad == MX_ERR_BAD_HANDLE && observed == MX_SIGNAL_NONE &&
+          many_bad == MX_ERR_BAD_HANDLE && bad_item.pending == MX_SIGNAL_NONE &&
+          fd_bad == MX_ERR_BAD_HANDLE && bad_fd == -1 &&
+          process_bad == MX_ERR_BAD_HANDLE && bad_exit == 0 &&
+          call_bad == MX_ERR_INVALID_ARGS &&
+          call_bytes == 0 && call_handles == 0 && svc_bad == MX_ERR_INVALID_ARGS &&
+          bad_svc == MX_HANDLE_INVALID);
     static mx_waitset_t ws;
     mx_wait_result_t res[4];
     uint32_t n = 99;
@@ -976,7 +1073,9 @@ static void test_inspect(char *self) {
     mx_handle_close(ph);
 
     // A process that isn't there; a closed handle leaves the lists
-    check("inspect: no such process NOT_FOUND", mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND);
+    n = 99;
+    check("inspect: no such process NOT_FOUND and count is zero",
+          mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND && n == 0);
     mx_koid_t koid = iev.koid;
     mx_handle_close(ev);
     check("inspect: a closed event leaves both lists", find_handle(0, ev, NULL) == NULL && !object_listed(koid, NULL));
@@ -1025,6 +1124,7 @@ void test_kobjects(char *self, check_fn chk) {
     test_channel_cycle_race();
     test_wait_cancel();
     test_vmo();
+    test_window_surface();
     test_libsys_helpers();
     test_registry();
 }

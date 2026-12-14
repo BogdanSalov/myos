@@ -464,8 +464,15 @@ static int spawn_ctty(process_t *me, tty_t **out) {
     return 0;
 }
 
-static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
-                                  uint64_t nhandles, uint64_t flags) {
+typedef struct h_process_spawn_cwd_args {
+    uint32_t size, version;
+    uint64_t path, argv, envp, handles;
+    uint32_t nhandles, flags;
+    uint64_t cwd;             // NULL: inherit; otherwise a path resolved for the child
+} h_process_spawn_cwd_args_t;
+
+static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
+                                       uint64_t nhandles, uint64_t flags, uint64_t ucwd) {
     if(flags & ~(uint64_t) (H_SPAWN_NEW_PGROUP | H_SPAWN_NEW_SESSION))
         return E(EINVAL);
     tty_t *ctty = NULL;
@@ -489,6 +496,34 @@ static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     }
     memset(s, 0, sizeof(*s));
     process_t *me = cur();
+    char child_cwd[PROC_PATH_LEN];
+    if(ucwd) {
+        if(!str_ok(ucwd, VFS_PATH_LEN)) {
+            kfree(a);
+            kfree(s);
+            return E(EFAULT);
+        }
+        if(((const char *) ucwd)[0] == '\0') {
+            kfree(a);
+            kfree(s);
+            return E(ENOENT);
+        }
+        if(!vfs_make_path(me->cwd, (char *) ucwd, child_cwd)) {
+            kfree(a);
+            kfree(s);
+            return E(ENAMETOOLONG);
+        }
+        vfs_stat_t cwd_st;
+        int cr = vfs_stat(child_cwd, &cwd_st);
+        if(cr < 0 || cwd_st.type != FS_DIR) {
+            kfree(a);
+            kfree(s);
+            return R(cr < 0 ? cr : -ENOTDIR);
+        }
+    } else {
+        strncpy(child_cwd, me->cwd, sizeof(child_cwd) - 1);
+        child_cwd[sizeof(child_cwd) - 1] = 0;
+    }
     int n = user_path(path, a->path);
     vfs_stat_t st;
     memset(&st, 0, sizeof(st));
@@ -509,7 +544,7 @@ static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
         // pgid 0: a new group led by the child (set before it runs)
         int pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid;
         // A new session (ctty): the child leads it and its own group
-        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, me->cwd, me->files, pgid,
+        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, child_cwd, me->files, pgid,
                                   uenvp ? a->env : NULL, ctty, &o, &err);
         mutex_unlock(&spawn_lock);
         if(pid == PROC_STOPPED)
@@ -521,6 +556,24 @@ static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     kfree(a);
     kfree(s);
     return err < 0 ? R(err) : (uint64_t) h;
+}
+
+/* Preserve the original six-argument process_spawn ABI (cwd inherited). */
+static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
+                                  uint64_t nhandles, uint64_t flags) {
+    return sys_process_spawn_impl(path, uargv, uenvp, uhandles, nhandles, flags, 0);
+}
+
+/* 1047: structured spawn arguments with an optional child working directory. */
+static uint64_t sys_process_spawn_cwd(uint64_t uargs) {
+    if(!buf_ok(uargs, sizeof(h_process_spawn_cwd_args_t), 0))
+        return E(EFAULT);
+    h_process_spawn_cwd_args_t args;
+    memcpy(&args, (void *) uargs, sizeof(args));
+    if(args.size != sizeof(args) || args.version != 1)
+        return E(EINVAL);
+    return sys_process_spawn_impl(args.path, args.argv, args.envp, args.handles,
+                                  args.nhandles, args.flags, args.cwd);
 }
 
 /*
@@ -2147,6 +2200,12 @@ static const syscall_t myos_syscalls[] = {
     [SYS_VMO_WRITE - SYS_MYOS_BASE] = CALL(sys_vmo_write),
     [SYS_VMO_GET_SIZE - SYS_MYOS_BASE] = CALL(sys_vmo_get_size),
     [SYS_VMO_MAP - SYS_MYOS_BASE] = CALL(sys_vmo_map),
+    [SYS_SURFACE_CREATE - SYS_MYOS_BASE] = CALL(sys_surface_create),
+    [SYS_SURFACE_GET_VMO - SYS_MYOS_BASE] = CALL(sys_surface_get_vmo),
+    [SYS_SURFACE_INFO - SYS_MYOS_BASE] = CALL(sys_surface_info),
+    [SYS_WINDOW_CREATE - SYS_MYOS_BASE] = CALL(sys_window_create),
+    [SYS_VMO_FROM_FD - SYS_MYOS_BASE] = CALL(sys_vmo_from_fd),
+    [SYS_WINDOW_SET_SURFACE - SYS_MYOS_BASE] = CALL(sys_window_set_surface),
     // The fd <-> handle bridge (proc/handle_fd.c)
     [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
     [SYS_FD_FROM_H - SYS_MYOS_BASE] = CALL(sys_fd_from_h),
@@ -2158,6 +2217,7 @@ static const syscall_t myos_syscalls[] = {
     [SYS_PROCESS_INFO - SYS_MYOS_BASE] = CALL(sys_process_info),
     [SYS_THREAD_INFO - SYS_MYOS_BASE] = CALL(sys_thread_info),
     [SYS_STARTUP_HANDLES - SYS_MYOS_BASE] = CALL(sys_startup_handles),
+    [SYS_PROCESS_SPAWN_CWD - SYS_MYOS_BASE] = CALL(sys_process_spawn_cwd),
     [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
 };
 

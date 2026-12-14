@@ -216,7 +216,7 @@ static int build_stack_heap(thread_t *thread, proc_image_t *img, page_dir_t *pdi
     thread->stack_limit = stack_bottom + USER_STACK_MAX;
     thread->stack_low = thread->stack_limit - USER_STACK_START * PAGE_SIZE;
     for(uintptr_t page = thread->stack_low; page < thread->stack_limit; page += PAGE_SIZE) {
-        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER))
+        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag()))
             return 0;
     }
     thread->esp = thread->stack_limit;
@@ -431,7 +431,7 @@ int proc_stack_fault(page_dir_t *pdir, uint64_t addr) {
     uintptr_t first = addr & ~(uintptr_t) (PAGE_SIZE - 1);
     uint64_t flags = spin_lock_irqsave(&stack_grow_lock);
     for(uintptr_t page = t->stack_low - PAGE_SIZE; page >= first; page -= PAGE_SIZE) {
-        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER)) {
+        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag())) {
             spin_unlock_irqrestore(&stack_grow_lock, flags);
             return 0;
         }
@@ -464,7 +464,7 @@ static int64_t sbrk_locked(process_t *cur, int64_t increment) {
         uintptr_t first = (old + PAGE_SIZE - 1) & ~(uintptr_t) (PAGE_SIZE - 1);
         uintptr_t end = old + increment;
         for(uintptr_t page = first; page < end; page += PAGE_SIZE) {
-            if(!vmm_map(cur->pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER)) {
+            if(!vmm_map(cur->pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag())) {
                 for(uintptr_t p = first; p < page; p += PAGE_SIZE)
                     vmm_unmap(cur->pdir, p);
                 return -1;

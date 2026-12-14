@@ -3,9 +3,9 @@
  *
  * The service deliberately owns desktop-file parsing and executable lookup.
  * Clients see stable application IDs and use the protocol in <app.h>.
- * The wire protocol already reserves file-open and subscription operations;
- * MIME associations and change notifications can be added without changing
- * the connection model.
+ * File associations are declared by X-MyOS-Extensions in application entries.
+ * The service resolves a file path to an application and launches it with the
+ * path as the final argument.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,16 +13,19 @@
 #include <stddef.h>
 #include <errno.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <dirent.h>
 #include <libsys.h>
 #include <app.h>
 
 #define DESKTOP_DIR       "/config/applications"
 #define MAX_CLIENTS       24
+#define MAX_SUBSCRIBERS   24
 #define MAX_ARGS          32
 #define DESKTOP_LINE      512
 #define DESKTOP_PATH      384
 #define APP_EXEC_VALUE    (APP_EXEC_MAX + APP_ARGS_MAX)
+#define APP_EXTENSIONS_MAX 128
 
 extern char **environ;
 
@@ -32,12 +35,25 @@ typedef struct app_process {
 } app_process_t;
 
 static app_entry_t catalog[APP_MAX_APPS];
+static char catalog_extensions[APP_MAX_APPS][APP_EXTENSIONS_MAX];
+static int catalog_open_priority[APP_MAX_APPS];
 static uint32_t catalog_count;
 static app_process_t processes[APP_MAX_INSTANCES];
 static uint32_t process_hint;
 static mx_handle_t clients[MAX_CLIENTS];
+static mx_handle_t subscribers[MAX_SUBSCRIBERS];
+static uint64_t catalog_generation;
+static uint64_t catalog_signature;
+static int catalog_snapshot_valid;
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
+
+static int has_nul(const char *s, size_t n) {
+    for(size_t i = 0; i < n; i++)
+        if(s[i] == 0)
+            return 1;
+    return 0;
+}
 
 static char *trim(char *s) {
     while(*s == ' ' || *s == '\t')
@@ -83,10 +99,12 @@ static int parse_exec(const char *value, char *path, size_t path_size,
     return n ? 0 : -1;
 }
 
-static int load_entry(const char *filename, app_entry_t *app) {
+static int load_entry(const char *filename, app_entry_t *app,
+                      char *extensions, size_t extensions_size, int *open_priority) {
     char path[DESKTOP_PATH], line[DESKTOP_LINE], exec_value[APP_EXEC_VALUE];
     int in_entry = 0, type_ok = 0, have_name = 0, have_exec = 0;
     int terminal = 0, windowed = 0, hidden = 0, no_display = 0;
+    int priority = 0;
     size_t fn_len = strlen(filename);
     if(fn_len < 9 || fn_len - 8 >= sizeof(app->id))
         return 0;
@@ -99,6 +117,8 @@ static int load_entry(const char *filename, app_entry_t *app) {
     if(!f)
         return 0;
     exec_value[0] = 0;
+    if(extensions && extensions_size)
+        extensions[0] = 0;
 
     while(fgets(line, sizeof(line), f)) {
         char *v = trim(line);
@@ -137,6 +157,11 @@ static int load_entry(const char *filename, app_entry_t *app) {
             hidden = 1;
         else if(strcmp(key, "NoDisplay") == 0 && strcmp(v, "true") == 0)
             no_display = 1;
+        else if(strcmp(key, "X-MyOS-Extensions") == 0 && extensions && extensions_size) {
+            strncpy(extensions, v, extensions_size - 1);
+            extensions[extensions_size - 1] = 0;
+        } else if(strcmp(key, "X-MyOS-OpenPriority") == 0)
+            priority = atoi(v);
     }
     fclose(f);
 
@@ -154,7 +179,67 @@ static int load_entry(const char *filename, app_entry_t *app) {
         app->flags |= APP_FLAG_HIDDEN;
     if(no_display)
         app->flags |= APP_FLAG_NO_DISPLAY;
+    if(open_priority)
+        *open_priority = priority;
     return 1;
+}
+
+static void broadcast_catalog_changed(void) {
+    app_event_t event = {
+        APP_EVENT_CATALOG_CHANGED,
+        catalog_count,
+        catalog_generation
+    };
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++) {
+        if(subscribers[i] == MX_HANDLE_INVALID)
+            continue;
+        mx_signals_t pending = 0;
+        if(mx_object_wait_one(subscribers[i], MX_SIGNAL_PEER_CLOSED, 0, &pending) == MX_OK) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+            continue;
+        }
+        /* A full queue does not invalidate a subscription. One queued
+         * catalog-changed event is enough: clients always fetch a fresh list. */
+        mx_status_t st = mx_channel_write(subscribers[i], &event, sizeof(event), 0, 0);
+        if(st == MX_ERR_PEER_CLOSED || st == MX_ERR_BAD_HANDLE) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+        }
+    }
+}
+
+static void prune_subscribers(void) {
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++) {
+        if(subscribers[i] == MX_HANDLE_INVALID)
+            continue;
+        if(mx_object_wait_one(subscribers[i], MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+        }
+    }
+}
+
+static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size) {
+    const unsigned char *p = data;
+    for(size_t i = 0; i < size; i++) {
+        hash ^= p[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static uint64_t current_catalog_signature(void) {
+    uint64_t hash = 14695981039346656037ULL;
+    hash = hash_bytes(hash, &catalog_count, sizeof(catalog_count));
+    for(uint32_t i = 0; i < catalog_count; i++) {
+        hash = hash_bytes(hash, &catalog[i], sizeof(catalog[i]));
+        hash = hash_bytes(hash, catalog_extensions[i],
+                          strlen(catalog_extensions[i]) + 1);
+        hash = hash_bytes(hash, &catalog_open_priority[i],
+                          sizeof(catalog_open_priority[i]));
+    }
+    return hash;
 }
 
 static int scan_catalog(void) {
@@ -168,7 +253,10 @@ static int scan_catalog(void) {
         size_t n = strlen(entry->d_name);
         if(n < 9 || strcmp(entry->d_name + n - 8, ".desktop") != 0)
             continue;
-        if(load_entry(entry->d_name, &catalog[catalog_count]))
+        if(load_entry(entry->d_name, &catalog[catalog_count],
+                      catalog_extensions[catalog_count],
+                      sizeof(catalog_extensions[catalog_count]),
+                      &catalog_open_priority[catalog_count]))
             catalog_count++;
     }
     closedir(dir);
@@ -176,10 +264,28 @@ static int scan_catalog(void) {
         for(uint32_t j = i + 1; j < catalog_count; j++) {
             if(strcmp(catalog[i].name, catalog[j].name) > 0) {
                 app_entry_t tmp = catalog[i];
+                char ext_tmp[APP_EXTENSIONS_MAX];
+                int priority_tmp = catalog_open_priority[i];
                 catalog[i] = catalog[j];
                 catalog[j] = tmp;
+                memcpy(ext_tmp, catalog_extensions[i], sizeof(ext_tmp));
+                memcpy(catalog_extensions[i], catalog_extensions[j], sizeof(ext_tmp));
+                memcpy(catalog_extensions[j], ext_tmp, sizeof(ext_tmp));
+                catalog_open_priority[i] = catalog_open_priority[j];
+                catalog_open_priority[j] = priority_tmp;
             }
         }
+    }
+
+    uint64_t signature = current_catalog_signature();
+    if(!catalog_snapshot_valid) {
+        catalog_signature = signature;
+        catalog_generation = 1;
+        catalog_snapshot_valid = 1;
+    } else if(signature != catalog_signature) {
+        catalog_signature = signature;
+        catalog_generation++;
+        broadcast_catalog_changed();
     }
     return 0;
 }
@@ -191,6 +297,55 @@ static app_entry_t *find_app(const char *id) {
         if(strcmp(catalog[i].id, id) == 0)
             return &catalog[i];
     return 0;
+}
+
+static int extension_equal(const char *a, size_t n, const char *b) {
+    if(strlen(b) != n)
+        return 0;
+    for(size_t i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if(x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if(y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if(x != y)
+            return 0;
+    }
+    return 1;
+}
+
+static int app_matches_extension(uint32_t index, const char *extension) {
+    const char *p = catalog_extensions[index];
+    while(*p) {
+        while(*p == ' ' || *p == '\t' || *p == ';') p++;
+        const char *start = p;
+        while(*p && *p != ';') p++;
+        const char *end = p;
+        while(end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if(end > start && extension_equal(start, (size_t)(end - start), extension))
+            return 1;
+    }
+    return 0;
+}
+
+static app_entry_t *find_open_handler(const char *target) {
+    const char *base = strrchr(target, '/');
+    const char *dot;
+    int best_priority = -2147483647;
+    app_entry_t *best = 0;
+    base = base ? base + 1 : target;
+    dot = strrchr(base, '.');
+    if(!dot || dot == base || !dot[1])
+        return 0;
+    for(uint32_t i = 0; i < catalog_count; i++) {
+        if(!catalog_extensions[i][0] || (catalog[i].flags & APP_FLAG_TERMINAL))
+            continue;
+        if(!app_matches_extension(i, dot + 1))
+            continue;
+        if(!best || catalog_open_priority[i] > best_priority) {
+            best = &catalog[i];
+            best_priority = catalog_open_priority[i];
+        }
+    }
+    return best;
 }
 
 /* Turn the preserved Exec arguments into argv. Quotes and backslash escapes
@@ -257,10 +412,12 @@ static int process_slot(void) {
     return -1;
 }
 
-static mx_status_t launch_app(app_entry_t *app, int32_t *pid) {
+static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
+                              uint32_t npassed, const char *file_arg, int32_t *pid) {
     char args[APP_ARGS_MAX];
     char *argv[MAX_ARGS];
     mx_handle_t child_registry;
+    mx_handle_t child_handles[MX_CHANNEL_MAX_HANDLES + 1];
     mx_handle_t process;
     mx_process_info_t info;
     mx_status_t st;
@@ -276,13 +433,22 @@ static mx_status_t launch_app(app_entry_t *app, int32_t *pid) {
     strcpy(args, app->args);
     argv[0] = app->exec;
     argc = split_args(args, argv + 1, MAX_ARGS - 1);
-    if(argc < 0)
+    if(argc < 0 || (file_arg && argc >= MAX_ARGS - 2))
         return MX_ERR_INVALID_ARGS;
+    if(file_arg) {
+        argv[argc + 1] = (char *)file_arg;
+        argv[argc + 2] = 0;
+    }
     /* Each child receives its own registry channel as startup handle 0. */
+    if(npassed > MX_CHANNEL_MAX_HANDLES || npassed >= MX_CHANNEL_MAX_HANDLES)
+        return MX_ERR_INVALID_ARGS;
     st = mx_svc_clone(registry, &child_registry);
     if(st != MX_OK)
         return st;
-    st = mx_process_spawn(app->exec, argv, environ, &child_registry, 1,
+    child_handles[0] = child_registry;
+    for(uint32_t i = 0; i < npassed; i++)
+        child_handles[i + 1] = passed[i];
+    st = mx_process_spawn(app->exec, argv, environ, child_handles, npassed + 1,
                           MX_SPAWN_NEW_PGROUP, &process);
     if(st != MX_OK) {
         mx_handle_close(child_registry);
@@ -312,9 +478,17 @@ static int serve_request(mx_handle_t channel) {
     uint32_t bytes = 0, handles = 0;
     mx_status_t st = mx_channel_read(channel, &req, sizeof(req), received,
                                      MX_CHANNEL_MAX_HANDLES, &bytes, &handles);
-    for(uint32_t i = 0; i < handles; i++)
-        mx_handle_close(received[i]);
-    if(st != MX_OK || bytes != sizeof(req) || handles != 0) {
+    if(st != MX_OK || bytes != sizeof(req)) {
+        for(uint32_t i = 0; i < handles; i++)
+            mx_handle_close(received[i]);
+        mx_handle_close(channel);
+        return 0;
+    }
+    if((req.op == APP_OP_LAUNCH && handles > MX_CHANNEL_MAX_HANDLES) ||
+       (req.op == APP_OP_SUBSCRIBE ? handles != 1 :
+        (req.op != APP_OP_LAUNCH && handles != 0))) {
+        for(uint32_t i = 0; i < handles; i++)
+            mx_handle_close(received[i]);
         mx_handle_close(channel);
         return 0;
     }
@@ -323,18 +497,17 @@ static int serve_request(mx_handle_t channel) {
     reply_header(&reply, req.op, MX_OK);
     switch(req.op) {
         case APP_OP_LIST:
-        case APP_OP_REFRESH:
-            st = scan_catalog();
-            if(st == MX_OK && req.op == APP_OP_LIST) {
+            /* Serve the cached catalog; only APP_OP_REFRESH performs I/O. */
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
+            if(st == MX_OK) {
                 reply.count = catalog_count;
                 memcpy(reply.data.apps, catalog, catalog_count * sizeof(app_entry_t));
             }
             reply.status = st;
             break;
         case APP_OP_GET: {
-            app_entry_t *app;
-            st = scan_catalog();
-            app = st == MX_OK ? find_app(req.id) : 0;
+            app_entry_t *app = catalog_snapshot_valid ? find_app(req.id) : 0;
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
             reply.status = st;
@@ -345,17 +518,24 @@ static int serve_request(mx_handle_t channel) {
         case APP_OP_LAUNCH: {
             app_entry_t *app;
             int32_t pid = -1;
-            st = scan_catalog();
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
             app = st == MX_OK ? find_app(req.id) : 0;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
             if(st == MX_OK)
-                st = launch_app(app, &pid);
+                st = launch_app(app, received, handles, 0, &pid);
+            if(st != MX_OK)
+                for(uint32_t i = 0; i < handles; i++)
+                    mx_handle_close(received[i]);
             reply.status = st;
             if(st == MX_OK)
                 reply.data.launch.pid = pid;
             break;
         }
+        case APP_OP_REFRESH:
+            st = scan_catalog();
+            reply.status = st;
+            break;
         case APP_OP_LIST_RUNNING:
             for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++) {
                 if(processes[i].handle == MX_HANDLE_INVALID)
@@ -378,14 +558,67 @@ static int serve_request(mx_handle_t channel) {
             reply.status = st;
             break;
         }
-        case APP_OP_OPEN:       /* MIME associations will be added in a later revision. */
-        case APP_OP_SUBSCRIBE:  /* Event subscriptions will be added in a later revision. */
-            reply.status = MX_ERR_NOT_SUPPORTED;
+        case APP_OP_OPEN: {
+            struct stat stbuf;
+            app_entry_t *app;
+            int32_t pid = -1;
+            if(!req.target[0] || !has_nul(req.target, sizeof(req.target))) {
+                st = MX_ERR_INVALID_ARGS;
+                reply.status = st;
+                break;
+            }
+            if(stat(req.target, &stbuf) < 0) {
+                st = MX_ERR_NOT_FOUND;
+                reply.status = st;
+                break;
+            }
+            if(!S_ISREG(stbuf.st_mode)) {
+                st = MX_ERR_INVALID_ARGS;
+                reply.status = st;
+                break;
+            }
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
+            app = st == MX_OK ? find_open_handler(req.target) : 0;
+            if(st == MX_OK && !app)
+                st = MX_ERR_NOT_FOUND;
+            if(st == MX_OK)
+                st = launch_app(app, 0, 0, req.target, &pid);
+            reply.status = st;
+            if(st == MX_OK)
+                reply.data.launch.pid = pid;
             break;
+        }
+        case APP_OP_SUBSCRIBE: {
+            mx_object_info_t info;
+            int slot = -1;
+            st = mx_object_get_info(received[0], &info);
+            if(st == MX_OK && info.type != MX_OBJ_TYPE_CHANNEL)
+                st = MX_ERR_INVALID_ARGS;
+            if(st == MX_OK) {
+                for(int i = 0; i < MAX_SUBSCRIBERS; i++) {
+                    if(subscribers[i] == MX_HANDLE_INVALID) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if(slot < 0)
+                    st = MX_ERR_NO_RESOURCES;
+            }
+            if(st == MX_OK) {
+                subscribers[slot] = received[0];
+                received[0] = MX_HANDLE_INVALID; /* ownership retained by appd */
+            }
+            reply.status = st;
+            break;
+        }
         default:
             reply.status = MX_ERR_INVALID_ARGS;
             break;
     }
+    if(req.op != APP_OP_LAUNCH)
+        for(uint32_t i = 0; i < handles; i++)
+            if(received[i] != MX_HANDLE_INVALID)
+                mx_handle_close(received[i]);
 
     uint32_t reply_size = (uint32_t) offsetof(app_reply_t, data);
     if(reply.status == MX_OK) {
@@ -393,7 +626,7 @@ static int serve_request(mx_handle_t channel) {
             reply_size += reply.count * sizeof(app_entry_t);
         else if(req.op == APP_OP_GET)
             reply_size += sizeof(app_entry_t);
-        else if(req.op == APP_OP_LAUNCH)
+        else if(req.op == APP_OP_LAUNCH || req.op == APP_OP_OPEN)
             reply_size += sizeof(reply.data.launch);
         else if(req.op == APP_OP_LIST_RUNNING)
             reply_size += reply.count * sizeof(app_instance_t);
@@ -428,6 +661,8 @@ static void accept_clients(void) {
 int main(void) {
     for(uint32_t i = 0; i < MAX_CLIENTS; i++)
         clients[i] = MX_HANDLE_INVALID;
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++)
+        subscribers[i] = MX_HANDLE_INVALID;
     for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++)
         processes[i].handle = MX_HANDLE_INVALID;
 
@@ -458,6 +693,7 @@ int main(void) {
                              1 + MAX_CLIENTS, &count);
         if(st != MX_OK && st != MX_ERR_INTERRUPTED)
             continue;
+        prune_subscribers();
         if(mx_object_wait_one(service, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
             fprintf(stderr, "appd: service registry disconnected\n");
             return 1;

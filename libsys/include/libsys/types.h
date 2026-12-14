@@ -88,7 +88,9 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_FD          5u  // an open file (mx_handle_from_fd)
 #define MX_OBJ_TYPE_PROCESS     6u
 #define MX_OBJ_TYPE_THREAD      7u
-#define MX_OBJ_TYPE_COUNT       8u  // the types above are below this
+#define MX_OBJ_TYPE_SURFACE     8u
+#define MX_OBJ_TYPE_WINDOW      9u
+#define MX_OBJ_TYPE_COUNT       10u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {

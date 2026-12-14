@@ -24,7 +24,7 @@
 
 mem_info_t pmm;
 
-// 128KB bitmap: one bit for each 4KB block of the first 4GB
+// 2MB bitmap: one bit for each 4KB block of the first 64GB
 static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
 
 /*
@@ -45,21 +45,46 @@ static int pmm_test_bit(uint32_t bit) {
  * mem_size is in KB
  */
 void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
-    // Get the blocks number (at most 4GB)
-    pmm.max_blocks = pmm.used_blocks = mem_size / 4;
-    if(pmm.max_blocks > BITMAP_LEN * 32)
-        pmm.max_blocks = pmm.used_blocks = BITMAP_LEN * 32;
-    // Set the address for the memory map
+    /*
+     * Size the bitmap to the highest usable physical address supported by the
+     * boot HHDM (64GB). mem_upper is a legacy value and cannot describe memory
+     * above the first firmware memory-map hole.
+     *
+     * Keep mem_size in the function signature for the existing kernel ABI.
+     */
+    (void) mem_size;
     pmm.map = bitmap;
-    // Set all the blocks as used
-    memset(pmm.map, 0xFF, sizeof(bitmap));
-
     mem_region_t *mm_reg = (mem_region_t *) mmap_addr;
     mem_region_t *mm_end = (mem_region_t *) ((uintptr_t) mmap_addr + mmap_len);
 
-    // Parse the memory map
+    uint64_t highest = 0;
+    for(mem_region_t *reg = mm_reg; reg < mm_end;
+        reg = (mem_region_t *) ((uintptr_t) reg + reg->size + sizeof(reg->size))) {
+        if(reg->type != 1)
+            continue;
+        uint64_t addr = ((uint64_t) reg->addr_high << 32) | reg->addr_low;
+        uint64_t len = ((uint64_t) reg->len_high << 32) | reg->len_low;
+        if(addr >= HHDM_SIZE)
+            continue;
+        if(len > HHDM_SIZE - addr)
+            len = HHDM_SIZE - addr;
+        if(addr + len > highest)
+            highest = addr + len;
+    }
+
+    pmm.max_blocks = (uint32_t) (highest / BLOCKS_LEN);
+    if(pmm.max_blocks == 0)
+        pmm.max_blocks = 1;
+    if(pmm.max_blocks > BITMAP_LEN * 32)
+        pmm.max_blocks = BITMAP_LEN * 32;
+    pmm.used_blocks = pmm.max_blocks;
+
+    // Set all represented blocks as used; only usable map entries are released.
+    memset(pmm.map, 0xFF, sizeof(bitmap));
+
+    // Parse the memory map again
     while(mm_reg < mm_end) {
-        // Available memory: only the part below 4GB is used
+        // Available memory: only the part covered by the 64GB direct map is used
         if(mm_reg->type == 1) {
             uint64_t addr = ((uint64_t) mm_reg->addr_high << 32) | mm_reg->addr_low;
             uint64_t len = ((uint64_t) mm_reg->len_high << 32) | mm_reg->len_low;
@@ -111,7 +136,7 @@ void pmm_unset_bit(uint32_t bit) {
  * Gets the first free block
  */
 int pmm_first_free() {
-    for(uint32_t i = 0; i < pmm.max_blocks / 32; i++) {
+    for(uint32_t i = 0; i < (pmm.max_blocks + 31) / 32; i++) {
         if(pmm.map[i] != BYTE_SET) {
             for(int j = 0; j < 32; j++) {
                 if(!(pmm.map[i] & (1U << j))) {

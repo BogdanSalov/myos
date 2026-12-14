@@ -29,10 +29,10 @@ static gui_window_t *win;
 static void rect(int x, int y, int w, int h, uint32_t rgb) {
     if(x < 0) { w += x; x = 0; }
     if(y < 0) { h += y; y = 0; }
-    if(x + w > win->w) w = win->w - x;
-    if(y + h > win->h) h = win->h - y;
+    if(x + w > win->canvas.width) w = win->canvas.width - x;
+    if(y + h > win->canvas.height) h = win->canvas.height - y;
     for(int j = 0; j < h; j++) {
-        uint32_t *line = win->pixels + (y + j) * win->w + x;
+        uint32_t *line = win->canvas.pixels + (y + j) * win->canvas.stride + x;
         for(int i = 0; i < w; i++)
             line[i] = rgb;
     }
@@ -40,14 +40,14 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
 
 // A gradient that slowly shifts with t: red across, green down (up and down: no seam)
 static void background(int t) {
-    for(int y = 0; y < win->h; y++) {
-        uint32_t g = (y * 255 / win->h + t * 2) & 0x1FF;
+    for(int y = 0; y < win->canvas.height; y++) {
+        uint32_t g = (y * 255 / win->canvas.height + t * 2) & 0x1FF;
         if(g > 255)
             g = 511 - g;
         uint32_t row = g << 8 | 0x60;
-        uint32_t *line = win->pixels + y * win->w;
-        for(int x = 0; x < win->w; x++)
-            line[x] = ((uint32_t) (x * 255 / win->w) << 16) | row;
+        uint32_t *line = win->canvas.pixels + y * win->canvas.stride;
+        for(int x = 0; x < win->canvas.width; x++)
+            line[x] = ((uint32_t) (x * 255 / win->canvas.width) << 16) | row;
     }
 }
 
@@ -85,8 +85,8 @@ int main(int argc, char **argv) {
     if(full)
         gui_set_fullscreen(win, 1);
 
-    int size = win->h / 5;
-    int x = win->w / 3, y = win->h / 4, dx = 5, dy = 4, moving = 1;
+    int size = win->canvas.height / 5;
+    int x = win->canvas.width / 3, y = win->canvas.height / 4, dx = 5, dy = 4, moving = 1;
     int frames = 0, quit = 0, fullscreen = 0;
     unsigned long end = ticks() + seconds * 1000UL;
     while(ticks() < end && !quit) {
@@ -104,8 +104,8 @@ int main(int argc, char **argv) {
             }
             if(x < 0) { x = 0; dx = dx < 0 ? -dx : dx; }
             if(y < 0) { y = 0; dy = dy < 0 ? -dy : dy; }
-            if(x + size > win->w) { x = win->w - size; dx = dx > 0 ? -dx : dx; }
-            if(y + size > win->h) { y = win->h - size; dy = dy > 0 ? -dy : dy; }
+            if(x + size > win->canvas.width) { x = win->canvas.width - size; dx = dx > 0 ? -dx : dx; }
+            if(y + size > win->canvas.height) { y = win->canvas.height - size; dy = dy > 0 ? -dy : dy; }
         }
         gui_event_t ev;
         int r = gui_event(&ev, 16);
@@ -125,9 +125,9 @@ int main(int argc, char **argv) {
                 break;
             case GUI_RESIZE:
                 if(gui_resize(win, ev.w, ev.h) == 0) {
-                    size = win->h / 5;
-                    if(x + size > win->w) x = 0;
-                    if(y + size > win->h) y = 0;
+                    size = win->canvas.height / 5;
+                    if(x + size > win->canvas.width) x = 0;
+                    if(y + size > win->canvas.height) y = 0;
                 }
                 break;
             case GUI_BUTTON:
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             case GUI_WHEEL:
                 size += ev.value * 8;
                 if(size < 16) size = 16;
-                if(size > win->h / 2) size = win->h / 2;
+                if(size > win->canvas.height / 2) size = win->canvas.height / 2;
                 break;
             case GUI_CLOSE:
                 quit = 1;

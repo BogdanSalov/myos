@@ -79,7 +79,7 @@ static void refresh(void) {
     if(selected_pid < 0 && process_count > 0)
         selected_pid = processes[0].pid;
 
-    int visible = win ? (win->h - LIST_Y - FOOTER_H - 8) / ROW_H : 12;
+    int visible = win ? (win->canvas.height - LIST_Y - FOOTER_H - 8) / ROW_H : 12;
     if(visible < 1) visible = 1;
     if(scroll_offset > process_count - visible)
         scroll_offset = process_count > visible ? process_count - visible : 0;
@@ -100,10 +100,10 @@ static void text(int x, int y, const char *s, uint32_t color) {
 
 static void draw(void) {
     char s[128];
-    gui_fill(win, 0, 0, win->w, win->h, BG);
+    gui_fill(win, 0, 0, win->canvas.width, win->canvas.height, BG);
 
     /* Top summary */
-    gui_fill(win, 0, 0, win->w, 75, PANEL);
+    gui_fill(win, 0, 0, win->canvas.width, 75, PANEL);
     text(16, 10, "PROCESS MONITOR", ACCENT);
     text(16, 31, "Live view of /proc   |   F5: refresh   Up/Down: select   Esc: close", MUTED);
 
@@ -130,7 +130,7 @@ static void draw(void) {
     text(610, 55, s, MUTED);
 
     /* Process table header */
-    gui_fill(win, 0, 79, win->w, 22, HEADER);
+    gui_fill(win, 0, 79, win->canvas.width, 22, HEADER);
     text(14, 86, "PID", MUTED);
     text(68, 86, "PPID", MUTED);
     text(124, 86, "STATE", MUTED);
@@ -139,7 +139,7 @@ static void draw(void) {
     text(382, 86, "MEMORY", MUTED);
     text(480, 86, "NAME", MUTED);
 
-    int visible = (win->h - LIST_Y - FOOTER_H - 8) / ROW_H;
+    int visible = (win->canvas.height - LIST_Y - FOOTER_H - 8) / ROW_H;
     if(visible < 1) visible = 1;
     for(int row = 0; row < visible; row++) {
         int idx = scroll_offset + row;
@@ -147,8 +147,8 @@ static void draw(void) {
         if(idx >= process_count) break;
         procinfo_t *p = &processes[idx];
         int chosen = p->pid == selected_pid;
-        if(chosen) gui_fill(win, 0, y - 3, win->w, ROW_H, PANEL_ALT);
-        else if(row & 1) gui_fill(win, 0, y - 3, win->w, ROW_H, 0x151F2C);
+        if(chosen) gui_fill(win, 0, y - 3, win->canvas.width, ROW_H, PANEL_ALT);
+        else if(row & 1) gui_fill(win, 0, y - 3, win->canvas.width, ROW_H, 0x151F2C);
 
         uint64_t alive = system_info.uptime_ms > p->start_ms ? system_info.uptime_ms - p->start_ms : 0;
         unsigned long cpu = alive ? (unsigned long)(p->cpu_ms * 100 / alive) : 0;
@@ -166,9 +166,9 @@ static void draw(void) {
     }
 
     /* Selected process details */
-    int fy = win->h - FOOTER_H;
-    gui_fill(win, 0, fy, win->w, FOOTER_H, PANEL);
-    gui_fill(win, 0, fy, win->w, 1, LINE);
+    int fy = win->canvas.height - FOOTER_H;
+    gui_fill(win, 0, fy, win->canvas.width, FOOTER_H, PANEL);
+    gui_fill(win, 0, fy, win->canvas.width, 1, LINE);
     int idx = selected_index();
     if(idx >= 0) {
         procinfo_t *p = &processes[idx];
@@ -198,7 +198,7 @@ static void move_selection(int delta) {
     if(idx >= process_count) idx = process_count - 1;
     if(idx < 0) return;
     selected_pid = processes[idx].pid;
-    int visible = (win->h - LIST_Y - FOOTER_H - 8) / ROW_H;
+    int visible = (win->canvas.height - LIST_Y - FOOTER_H - 8) / ROW_H;
     if(visible < 1) visible = 1;
     if(idx < scroll_offset) scroll_offset = idx;
     if(idx >= scroll_offset + visible) scroll_offset = idx - visible + 1;
@@ -247,7 +247,7 @@ int main(void) {
                 scroll_offset -= ev.value * 3;
                 if(scroll_offset < 0) scroll_offset = 0;
                 {
-                    int visible = (win->h - LIST_Y - FOOTER_H - 8) / ROW_H;
+                    int visible = (win->canvas.height - LIST_Y - FOOTER_H - 8) / ROW_H;
                     if(visible < 1) visible = 1;
                     if(scroll_offset > process_count - visible)
                         scroll_offset = process_count > visible ? process_count - visible : 0;
@@ -255,7 +255,7 @@ int main(void) {
                 dirty = 1;
                 break;
             case GUI_BUTTON:
-                if(ev.value == 1 && ev.code == BTN_LEFT && ev.y >= LIST_Y - 3 && ev.y < win->h - FOOTER_H) {
+                if(ev.value == 1 && ev.code == BTN_LEFT && ev.y >= LIST_Y - 3 && ev.y < win->canvas.height - FOOTER_H) {
                     int idx = scroll_offset + (ev.y - (LIST_Y - 3)) / ROW_H;
                     if(idx >= 0 && idx < process_count) {
                         selected_pid = processes[idx].pid;

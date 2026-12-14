@@ -13,6 +13,7 @@
 
 #include <proc/handle_fd.h>
 #include <proc/handle.h>
+#include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/fd.h>
@@ -106,22 +107,44 @@ uint64_t sys_fd_from_h(uint64_t h, uint64_t flags) {
     process_t *p = get_cur_proc();
     kobject_t *o;
     uint32_t rights;
-    // A new fd is a reference no handle right governs (it can be dup'ed and
-    // passed on freely), so it takes DUPLICATE, and every access the open file
-    // allows: a read-only handle never becomes a read-write fd
-    int err = handle_get(p, (int) h, H_TYPE_FD, H_RIGHT_DUPLICATE, &o, &rights);
+    /*
+     * First identify an FD handle without asking for rights. Otherwise a valid
+     * FD handle missing DUPLICATE would return EACCES here, then be mistaken
+     * for a VMO below and lose that error as EINVAL.
+     */
+    int err = handle_get(p, (int) h, H_TYPE_FD, 0, &o, &rights);
+    if(err == 0) {
+        if(!(rights & H_RIGHT_DUPLICATE)) {
+            kobj_put(o);
+            return (uint64_t) -EACCES;
+        }
+        vfile_t *f = ((fd_obj_t *) o)->file;
+        uint32_t need = fd_rights_max(f) & (H_RIGHT_READ | H_RIGHT_WRITE);
+        if(need & ~rights) {
+            kobj_put(o);
+            return (uint64_t) -EACCES;
+        }
+        vfs_dup(f);
+        int fd = fd_install(p, 0, f, (flags & O_CLOEXEC) != 0);
+        if(fd < 0)
+            vfs_close(f);
+        kobj_put(o);
+        return (uint64_t) (int64_t) fd;
+    }
+    if(err != -EINVAL)
+        return (uint64_t) (int64_t) err;
+
+    /* VMO -> fd: the descriptor refers to the same vmofs vnode, not a copy. */
+    err = handle_get(p, (int) h, H_TYPE_VMO, H_RIGHT_DUPLICATE, &o, &rights);
     if(err < 0)
         return (uint64_t) (int64_t) err;
-    vfile_t *f = ((fd_obj_t *) o)->file;
-    uint32_t need = fd_rights_max(f) & (H_RIGHT_READ | H_RIGHT_WRITE);
-    if(need & ~rights) {
-        kobj_put(o);
-        return (uint64_t) -EACCES;
-    }
-    vfs_dup(f);
+    int ferr = 0;
+    vfile_t *f = vmo_file_open(o, rights, &ferr);
+    kobj_put(o);
+    if(f == NULL)
+        return (uint64_t) (int64_t) ferr;
     int fd = fd_install(p, 0, f, (flags & O_CLOEXEC) != 0);
     if(fd < 0)
         vfs_close(f);
-    kobj_put(o);
     return (uint64_t) (int64_t) fd;
 }

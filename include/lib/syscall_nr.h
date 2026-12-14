@@ -183,6 +183,12 @@
 #define SYS_VMO_WRITE       1019    // vmo_write(h, buf, off, len) -> bytes
 #define SYS_VMO_GET_SIZE    1020    // vmo_get_size(h, uint64_t *size)
 #define SYS_VMO_MAP         1021    // vmo_map(h, addr, len, prot, flags, off) -> addr
+#define SYS_SURFACE_CREATE  1022    // surface_create(vmo, width, height, stride, format) -> h
+#define SYS_SURFACE_GET_VMO 1023    // surface_get_vmo(surface, rights) -> VMO handle
+#define SYS_SURFACE_INFO    1024    // surface_info(surface, h_surface_info_t *)
+#define SYS_WINDOW_CREATE   1025    // window_create(surface) -> h
+#define SYS_VMO_FROM_FD     1026    // vmo_from_fd(fd) -> VMO handle (VMO-backed fd only)
+#define SYS_WINDOW_SET_SURFACE 1027 // window_set_surface(window, surface)
 #define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (proc/handle_fd.c)
 #define SYS_FD_FROM_H       1031    // fd_from_h(h, flags) -> fd
 #define SYS_PROCESS_SELF    1040    // process_self() -> h
@@ -192,6 +198,7 @@
 #define SYS_PROCESS_INFO    1044    // process_info(h, h_process_info_t *)
 #define SYS_THREAD_INFO     1045    // thread_info(h, h_thread_info_t *)
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
+#define SYS_PROCESS_SPAWN_CWD 1047 // process_spawn with a child cwd (struct argument)
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (drivers/input/input.c)
 
 // reboot()

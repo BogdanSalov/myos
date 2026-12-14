@@ -48,6 +48,7 @@
 #define MX_SYS_PROCESS_INFO     1044
 #define MX_SYS_THREAD_INFO      1045
 #define MX_SYS_STARTUP_HANDLES  1046
+#define MX_SYS_PROCESS_SPAWN_CWD 1047
 #define MX_SYS_INPUT_CONNECT    1060
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
@@ -86,6 +87,9 @@ static inline mx_status_t mx_st(long r) {
 
 // A result that is a new handle (> 0) or -errno
 static inline mx_status_t mx_out_handle(long r, mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     if(r < 0)
         return (mx_status_t) r;
     *out = (mx_handle_t) r;

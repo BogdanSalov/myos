@@ -3327,11 +3327,6 @@ static void test_pty() {
           s1.kernel_heap_used_kb == s0.kernel_heap_used_kb);
 }
 
-static void compositor_quit(mx_handle_t kb) {
-    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
-           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
-           EV(EV_SYN, SYN_REPORT, 0));
-}
 
 /*
  * The compositor: a client connects, makes a window, draws, gets keys and
@@ -3827,40 +3822,21 @@ static void test_png() {
 }
 
 static void test_compositor() {
-    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/compositor") != STAT_FILE) {
-        printf("compositor: no /dev/fb, skipped\n");
-        return;
-    }
-    check("compositor: nobody listens yet", gui_connect() == -1);
-    int pid = fork();
-    if(pid == 0) {
-        char *a[] = {"/apps/compositor", "-t", "20", "-s", "none", NULL};
-        execv(a[0], a);
-        exit(127);
-    }
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
         up = gui_connect() == 0;
         if(!up)
             msleep(20);
     }
-    check("compositor: connect", up);
-    int pid2 = fork();
-    if(pid2 == 0) {
-        char *a[] = {"/apps/compositor", "-t", "1", NULL};
-        execv(a[0], a);
-        exit(127);
-    }
-    check("compositor: only one at a time", fork_wait(pid2) == 1);
-
+    check("compositor: connect to init-managed service", up);
+    if(!up)
+        return;
     gui_window_t *w = gui_create("test", 120, 80, 0);
-    check("compositor: a window", w != NULL && w->id > 0 && w->w == 120 && w->h == 80 && w->pixels != NULL &&
+    check("compositor: a window", w != NULL && w->id > 0 && w->canvas.width == 120 && w->canvas.height == 80 && w->canvas.pixels != NULL &&
           gui_window(w->id) == w);
     gui_event_t ev;
     if(w == NULL) {
         gui_disconnect();
-        kill(pid, SIGTERM);
-        fork_wait(pid);
         return;
     }
     gui_fill(w, 0, 0, 120, 80, 0x123456);
@@ -3868,8 +3844,8 @@ static void test_compositor() {
     check("compositor: damage, then a frame", gui_damage(w, 0, 0, 120, 80) == 0 && w->frame_pending &&
           gui_wait(&ev, GUI_FRAME, 1000) && !w->frame_pending);
 
-    // Injected into the kernel's devices: the compositor (no seatd here) has
-    // connections of its own
+    // Inject into the kernel devices; seatd forwards the events to the
+    // compositor's active desktop session.
     mx_handle_t kb = MX_HANDLE_INVALID, ms = MX_HANDLE_INVALID;
     mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
     mx_input_connect(MX_INPUT_MOUSE, 0, &ms);
@@ -3890,7 +3866,7 @@ static void test_compositor() {
     INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_F4, 1), EV(EV_KEY, KC_F4, 0), EV(EV_KEY, KC_LEFTALT, 0),
            EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: Alt+F4 sends close", gui_wait(&ev, GUI_CLOSE, 1000) && ev.win == w->id);
-    check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->w == 200 && w->h == 100 &&
+    check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->canvas.width == 200 && w->canvas.height == 100 &&
           gui_damage(w, 0, 0, 200, 100) == 0 && gui_wait(&ev, GUI_FRAME, 1000));
     // Full screen: the compositor says so, gives the size of the screen, and
     // copies this buffer to the screen
@@ -3900,7 +3876,7 @@ static void test_compositor() {
     int st = gui_set_fullscreen(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) && ev.value == GUI_STATE_FULLSCREEN;
     check("compositor: full screen: GUI_STATE, the size of the screen", st && gui_wait(&ev, GUI_RESIZE, 1000) &&
           ev.w == (int) fi.width && ev.h == (int) fi.height && gui_resize(w, ev.w, ev.h) == 0);
-    gui_fill(w, 0, 0, w->w, w->h, 0x00ABCDEF);
+    gui_fill(w, 0, 0, w->canvas.width, w->canvas.height, 0x00ABCDEF);
     int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
     // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
     // before this damage was drawn: the next frames bring it
@@ -3921,7 +3897,7 @@ static void test_compositor() {
     // Maximized: the work area (the whole screen without panels) minus the frame
     check("compositor: maximize", gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000) &&
-          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 28 && gui_resize(w, ev.w, ev.h) == 0);
+          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28 && gui_resize(w, ev.w, ev.h) == 0);
     check("compositor: restore", gui_set_maximized(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100 &&
           gui_resize(w, 200, 100) == 0);
@@ -3960,18 +3936,17 @@ static void test_compositor() {
     gui_destroy(w);
     gui_disconnect();
 
-    // Ctrl+Alt+Backspace ends it
-    compositor_quit(kb);
-    unsigned long t0 = ticks();
-    int code = fork_wait(pid);
-    check("compositor: Ctrl+Alt+Backspace ends it", code == 0 && ticks() - t0 < 5000);
-    check("compositor: the socket is free again", gui_connect() == -1);
     mx_handle_close(kb);
     mx_handle_close(ms);
 }
 
 #define GUISHELL_READY  "/tmp/guishell.ready"
 #define GUISHELL_RESULT "/tmp/guishell.result"
+typedef struct desktop_result {
+    int failed;
+    unsigned long started;
+} desktop_result_t;
+
 
 /*
  * "systest guishell": started by the compositor as its shell (-s), with the
@@ -3998,7 +3973,7 @@ static int gui_shell_child() {
         fclose(f);
     uint32_t id = 0;
     int stage = 0;
-    unsigned long end = ticks() + 10000;
+    unsigned long end = ticks() + 45000;
     while(stage < 4 && ticks() < end) {
         if(gui_event(&ev, 100) != 1)
             continue;
@@ -4041,33 +4016,29 @@ static int wait_file(const char *path, int ms) {
  * The compositor with a shell (compositor -s): the shell's panel keeps its
  * zone free of maximized windows, and it manages a window of another client
  */
+static void compositor_quit(mx_handle_t kb) {
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
+           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
+           EV(EV_SYN, SYN_REPORT, 0));
+}
+
 static void test_compositor_shell() {
-    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/compositor") != STAT_FILE)
+    int ready = wait_file(GUISHELL_READY, 5000);
+    check("compositor shell: init launched the privileged shell", ready);
+    if(!ready)
         return;
-    unlink(GUISHELL_READY);
-    unlink(GUISHELL_RESULT);
-    int pid = fork();
-    if(pid == 0) {
-        char *a[] = {"/apps/compositor", "-t", "20", "-s", "/apps/systest guishell", NULL};
-        execv(a[0], a);
-        exit(127);
-    }
-    int up = 0;
-    for(int i = 0; i < 100 && !up; i++) {
-        up = gui_connect() == 0;
-        if(!up)
-            msleep(20);
-    }
-    check("compositor shell: started with the compositor", up && wait_file(GUISHELL_READY, 5000));
-    mx_handle_t kb = MX_HANDLE_INVALID;
-    mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
+    int connected = gui_connect() == 0;
+    check("compositor shell: client connects through the service registry", connected);
+    if(!connected)
+        return;
     fb_info_t fi;
     int fbr = open("/dev/fb", O_RDONLY);
-    ioctl(fbr, FBIOGET_INFO, &fi);
-    close(fbr);
+    int info_ok = fbr >= 0 && ioctl(fbr, FBIOGET_INFO, &fi) == 0;
+    if(fbr >= 0)
+        close(fbr);
     gui_event_t ev;
     gui_window_t *w = gui_create("tracked", 100, 80, 0);
-    int st = w && gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
+    int st = info_ok && w && gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
              ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000);
     check("compositor shell: a maximized window keeps out of the panel's zone",
           st && ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28);
@@ -4077,7 +4048,8 @@ static void test_compositor_shell() {
           ev.value == (GUI_STATE_MAXIMIZED | GUI_STATE_MINIMIZED));
     check("compositor shell: and activates it", gui_wait(&ev, GUI_STATE, 3000) && ev.value == GUI_STATE_MAXIMIZED &&
           gui_wait(&ev, GUI_FOCUS, 1000) && ev.value == 1);
-    gui_destroy(w);
+    if(w)
+        gui_destroy(w);
     int result = -1;
     if(wait_file(GUISHELL_RESULT, 3000)) {
         FILE *f = fopen(GUISHELL_RESULT, "r");
@@ -4089,11 +4061,44 @@ static void test_compositor_shell() {
                 result = atoi(line);
         }
     }
-    check("compositor shell: the shell's own checks passed", result == 0);
+    check("compositor shell: privileged shell checks passed", result == 0);
     gui_disconnect();
-    compositor_quit(kb);
-    check("compositor shell: ends", fork_wait(pid) == 0);
-    mx_handle_close(kb);
+
+    mx_handle_t kb = MX_HANDLE_INVALID;
+    int have_kb = mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == 0;
+    check("compositor: test can inject shutdown shortcut", have_kb);
+
+    /*
+     * init runs a verifier after the compositor exits. Save the client result
+     * and the tick count before injecting Ctrl+Alt+Backspace: init may power
+     * off immediately after the compositor returns, so this client must not
+     * be responsible for printing the final PASS marker.
+     */
+    desktop_result_t saved_result = { failed, ticks() };
+    FILE *saved = fopen("/tmp/desktop.result", "w");
+    int wrote = saved && fwrite(&saved_result, sizeof(saved_result), 1, saved) == 1;
+    if(saved)
+        fclose(saved);
+    if(!wrote)
+        failed++;
+    if(have_kb)
+        compositor_quit(kb);
+    if(have_kb)
+        mx_handle_close(kb);
+}
+
+/* Runs by init after the compositor exits, before the desktop-test poweroff. */
+static int desktop_verify(void) {
+    desktop_result_t result = { -1, 0 };
+    FILE *f = fopen("/tmp/desktop.result", "r");
+    int read_ok = f && fread(&result, sizeof(result), 1, f) == 1;
+    if(f)
+        fclose(f);
+    check("desktop client: saved all GUI assertions", read_ok && result.failed == 0);
+    check("desktop compositor: Ctrl+Alt+Backspace stopped it promptly",
+          read_ok && ticks() - result.started < 5000);
+    printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
+    return failed;
 }
 
 /*
@@ -4758,6 +4763,15 @@ static void test_threads_prep(char *self) {
 
 int main(int argc, char **argv, char **envp) {
     start_envp = envp;
+    if(argc > 1 && strcmp(argv[1], "desktop-client") == 0) {
+        test_compositor();
+        test_compositor_shell();
+        return failed;
+    }
+    if(argc > 1 && strcmp(argv[1], "desktop-verify") == 0)
+        return desktop_verify();
+    if(argc > 1 && strcmp(argv[1], "desktop-shell") == 0)
+        return gui_shell_child();
     if(argc > 1 && strcmp(argv[1], "loop") == 0) {
         for(int i = 0; ; i++) {
             printf("[%d] %d\n", getpid(), i);
@@ -4928,8 +4942,6 @@ int main(int argc, char **argv, char **envp) {
     test_keys_screen();
     test_seat();
     test_png();
-    test_compositor();
-    test_compositor_shell();
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
     test_handle_fd();

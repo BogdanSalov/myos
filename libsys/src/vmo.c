@@ -12,6 +12,8 @@ mx_status_t mx_vmo_create(uint64_t size, uint32_t options, mx_handle_t *out) {
 
 static mx_status_t vmo_io(long nr, mx_handle_t h, const void *buf, uint64_t offset, uint64_t len,
                           uint64_t *actual) {
+    if(actual)
+        *actual = 0;
     long r = mx_syscall4(nr, h, buf, offset, len);
     if(r < 0)
         return (mx_status_t) r;
@@ -29,6 +31,9 @@ mx_status_t mx_vmo_write(mx_handle_t h, const void *buf, uint64_t offset, uint64
 }
 
 mx_status_t mx_vmo_get_size(mx_handle_t h, uint64_t *size) {
+    if(size == 0)
+        return MX_ERR_INVALID_ARGS;
+    *size = 0;
     return mx_st(mx_syscall2(MX_SYS_VMO_GET_SIZE, h, size));
 }
 
@@ -36,6 +41,7 @@ mx_status_t mx_vmo_map(mx_handle_t h, void *addr, uint64_t offset, uint64_t len,
                        void **out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = 0;
     const uint32_t perms = MX_VM_PERM_READ | MX_VM_PERM_WRITE | MX_VM_PERM_EXECUTE;
     if(options & ~(perms | MX_VM_SPECIFIC))
         return MX_ERR_INVALID_ARGS;

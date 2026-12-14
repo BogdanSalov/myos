@@ -91,6 +91,7 @@ static int stopping;                    // power off or reboot under way: nothin
 static const char builtin_config[] =
     "      : /dev/fb  : respawn  : seatd\n"
     "      : /dev/fb  : respawn  : consoled\n"
+    "      : *        : respawn  : fontd\n"
     "ttyS0 : !/dev/fb : respawn  : sh\n"
     "ttyS0 :          : fallback : sh\n"
     "console : single : respawn  : sh\n"
