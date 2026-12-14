@@ -114,14 +114,22 @@ static int get_surface(uint64_t h, uint32_t need, surface_object_t **out) {
 
 uint64_t sys_surface_get_vmo(uint64_t sh, uint64_t want) {
     surface_object_t *s;
-    int r = get_surface(sh, H_RIGHT_READ, &s);
+    uint32_t surface_rights = 0;
+    kobject_t *obj;
+    int r = handle_get(get_cur_proc(), (int) sh, H_TYPE_SURFACE, H_RIGHT_READ, &obj, &surface_rights);
+    s = r == 0 ? (surface_object_t *) obj : NULL;
     if(r < 0)
         return (uint64_t) (int64_t) r;
+    uint32_t allowed = 0;
+    if(surface_rights & H_RIGHT_READ) allowed |= H_RIGHT_READ;
+    if(surface_rights & H_RIGHT_WRITE) allowed |= H_RIGHT_WRITE;
+    if(surface_rights & H_RIGHT_MAP) allowed |= H_RIGHT_MAP;
+    allowed &= s->vmo_rights;
     uint32_t rights = (uint32_t) want;
     if(rights == H_RIGHT_SAME_RIGHTS)
-        rights = s->vmo_rights;
-    else if(rights & ~s->vmo_rights)
-        r = -EINVAL;
+        rights = allowed;
+    else if(rights & ~allowed)
+        r = -EACCES;
     if(r == 0)
         r = handle_create(get_cur_proc(), s->vmo, rights);
     kobj_put(&s->obj);
