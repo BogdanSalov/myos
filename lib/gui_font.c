@@ -1,4 +1,5 @@
 #include <lib/gui_font.h>
+#include <lib/sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
@@ -149,6 +150,26 @@ int gui_font_create(gui_font_t **out, const void *data, size_t size,
     font->pixel_size = pixel_size;
     *out = font;
     return GUI_FONT_OK;
+}
+
+int gui_font_create_from_vmo(gui_font_t **out, mx_handle_t vmo,
+                             uint32_t pixel_size) {
+    uint64_t size = 0;
+    void *mapping = 0;
+    mx_status_t status;
+    int rc;
+    if(!out || vmo == MX_HANDLE_INVALID || !pixel_size)
+        return GUI_FONT_E_ARGUMENT;
+    *out = 0;
+    status = mx_vmo_get_size(vmo, &size);
+    if(status != MX_OK || !size || size > SIZE_MAX)
+        return status == MX_OK ? GUI_FONT_E_ARGUMENT : GUI_FONT_E_FONT;
+    status = mx_vmo_map(vmo, 0, 0, size, MX_VM_PERM_READ, &mapping);
+    if(status != MX_OK || !mapping)
+        return GUI_FONT_E_FONT;
+    rc = gui_font_create(out, mapping, (size_t)size, pixel_size);
+    munmap(mapping, (size_t)size);
+    return rc;
 }
 
 int gui_font_set_size(gui_font_t *font, uint32_t pixel_size) {
