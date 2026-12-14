@@ -89,12 +89,12 @@ void mt7921e_firmware_init(void) {
     if(mt7921e_firmware_load() == 0) {
         const mt7921e_firmware_t *fw = mt7921e_firmware_get();
         printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes); "
-               "download transport is not initialized yet\\n",
+               "download transport is not initialized yet\n",
                (unsigned long) fw->patch.size,
                (unsigned long) fw->ram.size);
     } else {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; "
-               "expected files under /config/firmware/mediatek\\n");
+               "expected files under /config/firmware/mediatek\n");
     }
 }
 
