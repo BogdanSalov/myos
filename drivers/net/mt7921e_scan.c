@@ -101,10 +101,14 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
     memset(&result, 0, sizeof(result));
     memcpy(result.bssid, bssid, 6);
     result.rssi_dbm = rssi_dbm;
-    result.channel = rx_channel;
-    result.band = rx_channel == 0 ? 0U :
-                  (rx_channel <= 14U ? 1U :
-                   (rx_channel > 180U ? 3U : 2U));
+    if(rx_channel > 180U) {
+        result.band = 3U;
+        result.channel = (uint8_t) ((rx_channel - 181U) * 4U + 1U);
+    } else {
+        result.channel = rx_channel;
+        result.band = rx_channel == 0 ? 0U :
+                      (rx_channel <= 14U ? 1U : 2U);
+    }
 
     if(capability & WLAN_CAPABILITY_PRIVACY)
         result.security = MT7921E_SECURITY_WEP;
