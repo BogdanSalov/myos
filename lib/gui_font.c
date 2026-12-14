@@ -1,19 +1,26 @@
 #include <lib/gui_font.h>
+#include <font_ot.h>
+#include <font_render.h>
+#include <lib/sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 
 #define GUI_FONT_CURVE_STEPS 8u
 
-static uint16_t read_be16(const uint8_t *p) {
-    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
-}
+struct gui_font {
+    uint8_t *data;
+    size_t data_size;
+    font_ot_face_t face;
+    uint32_t pixel_size;
+    font_render_workspace_t workspace;
+    font_render_bitmap_t bitmap;
+};
 
 static int64_t floor_div_i64(int64_t n, int64_t d) {
     int64_t q = n / d, r = n % d;
     return r < 0 ? q - 1 : q;
 }
-
 static int64_t ceil_div_i64(int64_t n, int64_t d) {
     return -floor_div_i64(-n, d);
 }
@@ -22,25 +29,20 @@ static uint32_t utf8_next(const unsigned char **cursor) {
     const unsigned char *s = *cursor;
     uint32_t cp;
     if(!*s) return 0;
-    if(s[0] < 0x80) {
-        *cursor = s + 1;
-        return s[0];
-    }
+    if(s[0] < 0x80) { *cursor = s + 1; return s[0]; }
     if(s[0] >= 0xc2 && s[0] <= 0xdf &&
        s[1] && (s[1] & 0xc0) == 0x80) {
         cp = ((uint32_t)(s[0] & 0x1f) << 6) | (s[1] & 0x3f);
-        *cursor = s + 2;
-        return cp;
+        *cursor = s + 2; return cp;
     }
     if(s[0] >= 0xe0 && s[0] <= 0xef &&
        s[1] && (s[1] & 0xc0) == 0x80 &&
        s[2] && (s[2] & 0xc0) == 0x80 &&
        !(s[0] == 0xe0 && s[1] < 0xa0) &&
        !(s[0] == 0xed && s[1] >= 0xa0)) {
-        cp = ((uint32_t)(s[0] & 0x0f) << 12) |
-             ((uint32_t)(s[1] & 0x3f) << 6) | (s[2] & 0x3f);
-        *cursor = s + 3;
-        return cp;
+        cp = ((uint32_t)(s[0] & 15) << 12) |
+             ((uint32_t)(s[1] & 63) << 6) | (s[2] & 63);
+        *cursor = s + 3; return cp;
     }
     if(s[0] >= 0xf0 && s[0] <= 0xf4 &&
        s[1] && (s[1] & 0xc0) == 0x80 &&
@@ -49,20 +51,21 @@ static uint32_t utf8_next(const unsigned char **cursor) {
        !(s[0] == 0xf0 && s[1] < 0x90) &&
        !(s[0] == 0xf4 && s[1] >= 0x90)) {
         cp = ((uint32_t)(s[0] & 7) << 18) |
-             ((uint32_t)(s[1] & 0x3f) << 12) |
-             ((uint32_t)(s[2] & 0x3f) << 6) | (s[3] & 0x3f);
-        *cursor = s + 4;
-        return cp;
+             ((uint32_t)(s[1] & 63) << 12) |
+             ((uint32_t)(s[2] & 63) << 6) | (s[3] & 63);
+        *cursor = s + 4; return cp;
     }
     *cursor = s + 1;
     return 0xfffd;
 }
 
-static int ensure_buffer(void **buffer, size_t *capacity, size_t required) {
+static int ensure_array(void **buffer, size_t *capacity,
+                        size_t required, size_t element_size) {
     void *next;
     if(required <= *capacity) return GUI_FONT_OK;
     if(required == 0) return GUI_FONT_OK;
-    next = realloc(*buffer, required);
+    if(required > SIZE_MAX / element_size) return GUI_FONT_E_OVERFLOW;
+    next = realloc(*buffer, required * element_size);
     if(!next) return GUI_FONT_E_MEMORY;
     *buffer = next;
     *capacity = required;
@@ -71,52 +74,37 @@ static int ensure_buffer(void **buffer, size_t *capacity, size_t required) {
 
 static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     font_ot_glyph_t info;
-    size_t point_capacity, contour_capacity, vertex_capacity;
+    size_t points, contours, vertices;
     uint64_t width, height, bitmap_bytes;
     int64_t left, right, top, bottom;
     int rc;
 
-    /* The parser fills info before returning E_CAPACITY, so this is a
-       deliberate metadata-only query and does not need scratch buffers. */
+    /* Metadata is populated before the parser reports insufficient arrays. */
     rc = font_ot_get_glyph(&font->face, glyph, &info, 0, 0, 0, 0);
     if(rc != FONT_OT_E_CAPACITY && rc != FONT_OT_OK)
         return GUI_FONT_E_FONT;
 
-    point_capacity = info.point_count;
-    contour_capacity = info.contour_count;
-    if(point_capacity > (SIZE_MAX - 1) / GUI_FONT_CURVE_STEPS)
-        return GUI_FONT_E_OVERFLOW;
-    vertex_capacity = point_capacity * GUI_FONT_CURVE_STEPS + 1;
+    points = info.point_count ? info.point_count : 1;
+    contours = info.contour_count ? info.contour_count : 1;
+    /* point_count is uint16_t, so this product fits in 32-bit size_t. */
+    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1;
 
-    rc = ensure_buffer((void **)&font->workspace.points,
-                       &font->workspace.point_capacity,
-                       point_capacity * sizeof(font_ot_point_t));
+    rc = ensure_array((void **)&font->workspace.points,
+                      &font->workspace.point_capacity,
+                      points, sizeof(font_ot_point_t));
     if(rc != GUI_FONT_OK) return rc;
-    rc = ensure_buffer((void **)&font->workspace.contour_ends,
-                       &font->workspace.contour_capacity,
-                       contour_capacity * sizeof(uint16_t));
+    rc = ensure_array((void **)&font->workspace.contour_ends,
+                      &font->workspace.contour_capacity,
+                      contours, sizeof(uint16_t));
     if(rc != GUI_FONT_OK) return rc;
-    /* contour_vertex_ends is indexed by contour, not by bytes. */
-    {
-        size_t old_count = font->workspace.contour_vertex_ends ?
-                           font->workspace.contour_capacity : 0;
-        if(contour_capacity > old_count) {
-            size_t *next = realloc(font->workspace.contour_vertex_ends,
-                                   contour_capacity * sizeof(size_t));
-            if(!next) return GUI_FONT_E_MEMORY;
-            font->workspace.contour_vertex_ends = next;
-        }
-    }
-    rc = ensure_buffer((void **)&font->workspace.vertices,
-                       &font->workspace.vertex_capacity,
-                       vertex_capacity * sizeof(font_render_vertex_t));
+    rc = ensure_array((void **)&font->workspace.contour_vertex_ends,
+                      &font->workspace.contour_vertex_capacity,
+                      contours, sizeof(size_t));
     if(rc != GUI_FONT_OK) return rc;
-
-    /* ensure_buffer capacities above are byte counts for point/vertex arrays.
-       Convert them back to element counts expected by font_render. */
-    font->workspace.point_capacity /= sizeof(font_ot_point_t);
-    font->workspace.contour_capacity /= sizeof(uint16_t);
-    font->workspace.vertex_capacity /= sizeof(font_render_vertex_t);
+    rc = ensure_array((void **)&font->workspace.vertices,
+                      &font->workspace.vertex_capacity,
+                      vertices, sizeof(font_render_vertex_t));
+    if(rc != GUI_FONT_OK) return rc;
 
     if(!info.point_count || !info.contour_count)
         return GUI_FONT_OK;
@@ -139,27 +127,50 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     bitmap_bytes = width * height;
     if(bitmap_bytes > SIZE_MAX)
         return GUI_FONT_E_OVERFLOW;
-    return ensure_buffer((void **)&font->bitmap.pixels,
-                         &font->bitmap.capacity, (size_t)bitmap_bytes);
+    return ensure_array((void **)&font->bitmap.pixels,
+                        &font->bitmap.capacity,
+                        bitmap_bytes ? (size_t)bitmap_bytes : 1, 1);
 }
 
-int gui_font_init(gui_font_t *font, const void *data, size_t size,
-                  uint32_t pixel_size) {
-    int rc;
-    if(!font || !data || !size || !pixel_size)
+int gui_font_create(gui_font_t **out, const void *data, size_t size,
+                    uint32_t pixel_size) {
+    gui_font_t *font;
+    if(!out || !data || !size || !pixel_size)
         return GUI_FONT_E_ARGUMENT;
-    memset(font, 0, sizeof(*font));
+    *out = 0;
+    font = calloc(1, sizeof(*font));
+    if(!font) return GUI_FONT_E_MEMORY;
     font->data = malloc(size);
-    if(!font->data) return GUI_FONT_E_MEMORY;
+    if(!font->data) { free(font); return GUI_FONT_E_MEMORY; }
     memcpy(font->data, data, size);
     font->data_size = size;
-    rc = font_ot_open(&font->face, font->data, size);
-    if(rc != FONT_OT_OK) {
+    if(font_ot_open(&font->face, font->data, size) != FONT_OT_OK) {
         gui_font_destroy(font);
         return GUI_FONT_E_FONT;
     }
     font->pixel_size = pixel_size;
+    *out = font;
     return GUI_FONT_OK;
+}
+
+int gui_font_create_from_vmo(gui_font_t **out, mx_handle_t vmo,
+                             uint32_t pixel_size) {
+    uint64_t size = 0;
+    void *mapping = 0;
+    mx_status_t status;
+    int rc;
+    if(!out || vmo == MX_HANDLE_INVALID || !pixel_size)
+        return GUI_FONT_E_ARGUMENT;
+    *out = 0;
+    status = mx_vmo_get_size(vmo, &size);
+    if(status != MX_OK || !size || (uint64_t)(size_t)size != size)
+        return status == MX_OK ? GUI_FONT_E_ARGUMENT : GUI_FONT_E_FONT;
+    status = mx_vmo_map(vmo, 0, 0, size, MX_VM_PERM_READ, &mapping);
+    if(status != MX_OK || !mapping)
+        return GUI_FONT_E_FONT;
+    rc = gui_font_create(out, mapping, (size_t)size, pixel_size);
+    munmap(mapping, (size_t)size);
+    return rc;
 }
 
 int gui_font_set_size(gui_font_t *font, uint32_t pixel_size) {
@@ -174,10 +185,11 @@ void gui_font_destroy(gui_font_t *font) {
     free(font->data);
     free(font->workspace.points);
     free(font->workspace.contour_ends);
-    free(font->workspace.vertices);
     free(font->workspace.contour_vertex_ends);
+    free(font->workspace.vertices);
     free(font->bitmap.pixels);
     memset(font, 0, sizeof(*font));
+    free(font);
 }
 
 int gui_font_width(const gui_font_t *font, const char *utf8) {
@@ -215,7 +227,6 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
     if(!font || !font->data || !canvas || !canvas->pixels || !utf8 ||
        canvas->clip_depth < 1)
         return x;
-
     while(*p) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
         int rc = prepare_glyph(font, glyph);
@@ -256,8 +267,7 @@ int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color) {
     int result;
-    if(!canvas || max_width <= 0 || !utf8)
-        return x;
+    if(!canvas || max_width <= 0 || !utf8) return x;
     if(gui_canvas_clip_push(canvas, x, 0, max_width, canvas->height) < 0)
         return x;
     result = gui_font_draw(font, canvas, x, baseline, utf8, color);

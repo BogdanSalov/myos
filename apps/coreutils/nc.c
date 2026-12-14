@@ -5,16 +5,14 @@
 #include <arpa/inet.h>
 
 /*
- * nc -u [-w secs] <address> <port>     send stdin as datagrams, print what comes back
- * nc -u -l [-w secs] [-p] <port>       wait for datagrams on <port>, print them; the
- *                                      first sender becomes the peer stdin goes to
- *
- * Only UDP (-u): there is no TCP yet. -w: quit after so many seconds without
- * traffic (and after the end of stdin: without it, the end of stdin quits)
+ * nc [-w secs] <address> <port>        TCP client; copy stdin and socket data
+ * nc -l [-w secs] [-p] <port>          TCP server; accept one client
+ * nc -u ...                            the same modes with UDP datagrams
+ * -w: quit after so many seconds without traffic
  */
 static void usage() {
-    fprintf(stderr, "usage: nc -u [-w secs] address port\n"
-                    "       nc -u -l [-w secs] [-p] port\n");
+    fprintf(stderr, "usage: nc [-u] [-w secs] address port\n"
+                    "       nc [-u] -l [-w secs] [-p] port\n");
     exit(1);
 }
 
@@ -49,14 +47,10 @@ int main(int argc, char **argv) {
         else
             usage();
     }
-    if(!udp) {
-        fprintf(stderr, "nc: only UDP (-u) for now: TCP is not there yet\n");
-        return 1;
-    }
     if(nargs != (listen_mode ? 1 : 2))
         usage();
 
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    int s = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
     if(s < 0) {
         fail(argv[0], "socket");
         return 1;
@@ -71,6 +65,20 @@ int main(int argc, char **argv) {
         if(bind(s, (struct sockaddr *) &a, sizeof(a)) < 0) {
             fail(argv[0], "bind");
             return 1;
+        }
+        if(!udp) {
+            if(listen(s, 1) < 0) {
+                fail(argv[0], "listen");
+                return 1;
+            }
+            int client = accept(s, NULL, NULL);
+            if(client < 0) {
+                fail(argv[0], "accept");
+                return 1;
+            }
+            close(s);
+            s = client;
+            have_peer = 1;
         }
     } else {
         if(inet_pton(AF_INET, args[0], &a.sin_addr) != 1) {
@@ -103,12 +111,14 @@ int main(int argc, char **argv) {
         if(p[0].revents) {
             struct sockaddr_in from;
             socklen_t flen = sizeof(from);
-            long n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *) &from, &flen);
+            long n = udp ? recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *) &from, &flen) : recv(s, buf, sizeof(buf), 0);
             if(n < 0) {
-                fail(argv[0], "recv");          // ECONNREFUSED: nobody on that port
+                fail(argv[0], "recv");
                 return 1;
             }
-            if(!have_peer) {
+            if(n == 0 && !udp)
+                break;                          // orderly TCP EOF
+            if(!have_peer && udp) {
                 // The first sender becomes the peer (like nc -l -u)
                 if(connect(s, (struct sockaddr *) &from, sizeof(from)) == 0)
                     have_peer = 1;

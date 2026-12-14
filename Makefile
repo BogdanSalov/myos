@@ -61,7 +61,7 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-USER_LIB_C := $(filter-out lib/font_ot.c,$(wildcard lib/*.c)) lib/crt/crt0.c
+USER_LIB_C := $(filter-out lib/font_ot.c lib/font_render.c,$(wildcard lib/*.c)) lib/crt/crt0.c
 FONTLIB := $(BUILD)/libfont/libfont.a
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
@@ -79,7 +79,7 @@ LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror -m64 -ffreestanding -fn
 # Programs: build/bin/<name>, installed in /apps on the disks
 BIN := $(BUILD)/bin
 USER_LD := lib/user.ld
-COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc dhcpc host handles
+COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc dhcpc host handles netstat wget
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
 CORE := init seatd consoled appd fontd
@@ -165,7 +165,11 @@ $(BUILD)/libfont/font_ot.o: lib/font_ot.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(FONTLIB): $(BUILD)/libfont/font_ot.o
+$(BUILD)/libfont/font_render.o: lib/font_render.c include/lib/font_render.h include/lib/font_ot.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(FONTLIB): $(BUILD)/libfont/font_ot.o $(BUILD)/libfont/font_render.o
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
@@ -179,7 +183,7 @@ $(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
 
 # -s: no debug information in the programs (smaller files on the disks).
 # libsys.a after the objects: only the parts a program uses are linked
-$(APPS): $(USER_LIB_OBJ) $(USER_LD) $(LIBSYS)
+$(APPS): $(USER_LIB_OBJ) $(USER_LD) $(FONTLIB) $(LIBSYS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LIBSYS)
 

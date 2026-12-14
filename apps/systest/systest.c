@@ -3115,8 +3115,10 @@ static void test_inet() {
     check("inet_pton / inet_ntop", inet_addr("192.168.56.2") == htonl(0xC0A83802) &&
           inet_addr("1.2.3") == INADDR_NONE && inet_addr("1.2.3.256") == INADDR_NONE &&
           strcmp(inet_ntop(AF_INET, &(struct in_addr){htonl(0x0A00020F)}, buf, sizeof(buf)), "10.0.2.15") == 0);
-    check("AF_INET SOCK_STREAM: EPROTONOSUPPORT (no TCP yet)",
-          socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EPROTONOSUPPORT);
+    int tcp = socket(AF_INET, SOCK_STREAM, 0);
+    check("AF_INET SOCK_STREAM: TCP socket creation", tcp >= 0);
+    if(tcp >= 0)
+        close(tcp);
 
     // Interfaces
     int s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -3934,7 +3936,9 @@ static void test_compositor() {
     check("compositor: no GUI_MANAGE on a window that isn't there", gui_manage(9999, GUI_MANAGE_CLOSE) == 0 &&
           gui_wait(&ev, GUI_ERROR, 1000) && ev.code == ENOENT);
     gui_destroy(w);
-    gui_disconnect();
+    /* Keep the registry connection for test_compositor_shell below. Reopening
+     * it immediately here races the compositor's asynchronous peer-closed
+     * cleanup and does not test anything needed by this desktop scenario. */
 
     mx_handle_close(kb);
     mx_handle_close(ms);

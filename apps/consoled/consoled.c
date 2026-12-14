@@ -31,6 +31,8 @@
 #include <input.h>
 #include <fb.h>
 #include <font8x8.h>
+#include <gui_draw.h>
+#include <gui_text.h>
 #include <vtscreen.h>
 #include <keymap.h>
 #include <seat.h>
@@ -67,6 +69,8 @@ static keymap_t km;
 static int ready = 0;           // the screens exist (after the first enable)
 static mx_handle_t registry = MX_HANDLE_INVALID;   // init's registry (startup handle 0)
 static char sh_path[128];
+static uint32_t *glyph_pixels;
+static gui_canvas_t glyph_canvas;
 
 /* ------------------------------------------------------------------------- */
 /* Drawing                                                                   */
@@ -103,17 +107,48 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
     if(cursor) {
         uint32_t t = fg; fg = bg; bg = t;
     }
-    // The font has ASCII only for now
-    const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
     int px = x * cw, py = y * ch;
+    uint32_t fg_rgb = palette_rgb[c.fg & 15], bg_rgb = palette_rgb[c.bg & 15];
+    if(c.attr & VT_REVERSE) {
+        uint32_t t = fg_rgb; fg_rgb = bg_rgb; bg_rgb = t;
+    }
+    if(cursor) {
+        uint32_t t = fg_rgb; fg_rgb = bg_rgb; bg_rgb = t;
+    }
+
+    char utf8[5];
+    int utf8_len = utf8_encode(c.ch ? c.ch : ' ', utf8);
+    if(glyph_pixels && utf8_len > 0 && utf8_len < (int)sizeof(utf8) &&
+       gui_system_font_available()) {
+        utf8[utf8_len] = 0;
+        gui_canvas_fill(&glyph_canvas, 0, 0, cw, ch, bg_rgb);
+        int pen = gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale,
+                                       utf8, fg_rgb, (uint32_t)(12 * scale));
+        if(pen >= 0) {
+        if(c.attr & VT_UNDERLINE)
+            gui_canvas_fill(&glyph_canvas, 0, ch - scale, cw, scale, fg_rgb);
+        for(int r = 0; r < ch; r++) {
+            uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
+                            (uint64_t)px * fb.bytes_per_pixel;
+            for(int k = 0; k < cw; k++)
+                put_pixel(line + k * fb.bytes_per_pixel,
+                          pack(glyph_pixels[(size_t)r * cw + k]));
+        }
+        return;
+        }
+    }
+
+    const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
     for(int r = 0; r < ch; r++) {
-        uint8_t *line = screen + (uint64_t) (py + r) * fb.pitch + (uint64_t) px * fb.bytes_per_pixel;
-        int gy = r - scale;     // a line of space above and below the glyph
+        uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
+                        (uint64_t)px * fb.bytes_per_pixel;
+        int gy = r - scale;
         unsigned char bits = (gy >= 0 && gy < 8 * scale) ? g[gy / scale] : 0;
-        if((c.attr & VT_UNDERLINE) && r >= ch - scale)
+        if(c.attr & VT_UNDERLINE && r >= ch - scale)
             bits = 0xFF;
         for(int k = 0; k < cw; k++)
-            put_pixel(line + k * fb.bytes_per_pixel, (bits & (0x80 >> (k / scale))) ? fg : bg);
+            put_pixel(line + k * fb.bytes_per_pixel,
+                      (bits & (0x80 >> (k / scale))) ? fg : bg);
     }
 }
 
@@ -267,7 +302,10 @@ static int setup_screen() {
     if(scale < 1) scale = 1;
     if(scale > 4) scale = 4;
     cw = 8 * scale;
-    ch = 10 * scale;
+    ch = 14 * scale;
+    glyph_pixels = malloc((size_t)cw * ch * sizeof(uint32_t));
+    if(glyph_pixels)
+        gui_canvas_init(&glyph_canvas, glyph_pixels, cw, ch, cw);
     cols = fb.width / cw;
     rows = fb.height / ch;
     // Do not allocate six screen and scrollback buffers here. A console is
