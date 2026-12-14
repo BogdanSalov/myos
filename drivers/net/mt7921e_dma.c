@@ -684,6 +684,12 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
     uint32_t rxd3 = (uint32_t) raw[12] | ((uint32_t) raw[13] << 8) |
                     ((uint32_t) raw[14] << 16) | ((uint32_t) raw[15] << 24);
 
+    /* Frames with a failed FCS must never enter the BSS cache. */
+    if(rxd1 & (1U << 27)) {
+        rx_data_recycle(idx);
+        return 0;
+    }
+
     /* Header-translated Ethernet packets are not management MPDUs. */
     if(rxd2 & (1U << 13)) {
         rx_data_recycle(idx);
