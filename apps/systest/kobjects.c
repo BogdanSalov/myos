@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <libsys.h>
+#include <handle.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -757,6 +758,55 @@ static void test_vmo() {
     check("vmo: 64 MB object mapped whole, last byte shared", ok);
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Window / Surface resources and the VMO <-> fd bridge                     */
+/* ------------------------------------------------------------------------- */
+
+static void test_window_surface() {
+    const uint64_t size = 4096;
+    int vmo = h_vmo_create(size, 0);
+    void *map1 = vmo > 0 ? h_vmo_map(vmo, NULL, size, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
+    int fd = vmo > 0 ? fd_from_h(vmo, O_CLOEXEC) : -1;
+    void *map_fd = fd >= 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    int imported = fd >= 0 ? h_vmo_from_fd(fd) : -1;
+    void *map2 = imported > 0 ? h_vmo_map(imported, NULL, size, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
+
+    int ok = vmo > 0 && map1 != MAP_FAILED && fd >= 0 && map_fd != MAP_FAILED &&
+             imported > 0 && map2 != MAP_FAILED;
+    if(ok) {
+        ((uint32_t *) map1)[17] = 0xA1B2C3D4;
+        ok = ((uint32_t *) map_fd)[17] == 0xA1B2C3D4 &&
+             ((uint32_t *) map2)[17] == 0xA1B2C3D4;
+    }
+    check("window/surface: VMO handle, fd and imported VMO share the same pages", ok);
+
+    int surface = imported > 0 ? h_surface_create(imported, 16, 16, 64, H_SURFACE_FORMAT_XRGB8888) : -1;
+    h_surface_info_t info;
+    memset(&info, 0, sizeof(info));
+    int info_ok = surface > 0 && h_surface_info(surface, &info) == 0 &&
+                  info.width == 16 && info.height == 16 && info.stride == 64 &&
+                  info.format == H_SURFACE_FORMAT_XRGB8888 && info.size == 1024;
+    check("window/surface: Surface metadata describes its VMO", info_ok);
+
+    int window = surface > 0 ? h_window_create(surface) : -1;
+    int surface2 = imported > 0 ? h_surface_create(imported, 8, 32, 32, H_SURFACE_FORMAT_XRGB8888) : -1;
+    int replace_ok = window > 0 && surface2 > 0 && h_window_set_surface(window, surface2) == 0;
+    h_info_t wi;
+    replace_ok = replace_ok && h_info(window, &wi) == 0 && wi.type == H_TYPE_WINDOW;
+    check("window/surface: Window is a distinct object and can replace its Surface", replace_ok);
+
+    if(window > 0) h_close(window);
+    if(surface2 > 0) h_close(surface2);
+    if(surface > 0) h_close(surface);
+    if(map2 != MAP_FAILED) munmap(map2, size);
+    if(map_fd != MAP_FAILED) munmap(map_fd, size);
+    if(map1 != MAP_FAILED) munmap(map1, size);
+    if(fd >= 0) close(fd);
+    if(imported > 0) h_close(imported);
+    if(vmo > 0) h_close(vmo);
+}
+
 /* ------------------------------------------------------------------------- */
 /* libsys helpers: wait sets, channel call, status names                     */
 /* ------------------------------------------------------------------------- */
@@ -1025,6 +1075,7 @@ void test_kobjects(char *self, check_fn chk) {
     test_channel_cycle_race();
     test_wait_cancel();
     test_vmo();
+    test_window_surface();
     test_libsys_helpers();
     test_registry();
 }
