@@ -77,7 +77,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     mt7921e_mmio = (volatile uint8_t *) mmio;
 
     if(mt7921e_dma_reset() < 0) {
-        printk(KERN_ERR "mt7921e: WFDMA/DMASHDL reset failed\\n");
+        printk(KERN_ERR "mt7921e: WFDMA/DMASHDL reset failed\n");
         mt7921e_mmio = NULL;
         mt7921e_dma_release();
         return -1;
