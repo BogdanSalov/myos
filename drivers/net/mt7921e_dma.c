@@ -423,6 +423,41 @@ int mt7921e_power_release(volatile void *mmio, size_t mmio_size) {
     return result;
 }
 
+/*
+ * Firmware power state is distinct from WFSYS INIT_DONE: the ROM must
+ * report that its MCU is powered before accepting patch download, and the
+ * N9 core must report ready after the RAM image is started.
+ */
+int mt7921e_wait_firmware_power(uint32_t timeout_ms) {
+    if(dma_mmio == NULL || timeout_ms == 0 || timeout_ms > 10000U)
+        return -1;
+    for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
+        uint32_t value;
+        if(l1_read(0x7c0600f0U, &value) < 0)
+            return -1;
+        if(value & (1U << 0))
+            return 0;
+        mdelay(1);
+    }
+    printk(KERN_ERR "mt7921e: ROM MCU did not reach firmware-download power state\\n");
+    return -1;
+}
+
+int mt7921e_wait_firmware_ready(uint32_t timeout_ms) {
+    if(dma_mmio == NULL || timeout_ms == 0 || timeout_ms > 10000U)
+        return -1;
+    for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
+        uint32_t value;
+        if(l1_read(0x7c0600f0U, &value) < 0)
+            return -1;
+        if((value & 0x3U) == 0x3U)
+            return 0;
+        mdelay(1);
+    }
+    printk(KERN_ERR "mt7921e: N9 firmware did not become ready\\n");
+    return -1;
+}
+
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
         return -1;
