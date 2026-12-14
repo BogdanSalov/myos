@@ -11,6 +11,8 @@
 
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
+/* Disable both WFDMA directions and wait until hardware reports idle. */
+int mt7921e_dma_stop(void);
 void mt7921e_dma_release(void);
 int mt7921e_dma_is_prepared(void);
 
