@@ -338,12 +338,26 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         .interface_wlan_first = 15U, .interface_wlan_count = 1U,
         .station_wlan_first = 0U, .station_wlan_count = 1U
     };
-    mt7921e_resource_limits_t overlapping_limits = resource_limits;
-    overlapping_limits.station_wlan_first = 15U;
-    int resource_overlap_rejected =
-        mt7921e_resources_init(&overlapping_limits) < 0;
-    check("MT7921E resource manager rejects overlapping WTBL pools",
-          resource_overlap_rejected);
+    mt7921e_resource_limits_t invalid_peer_limits = resource_limits;
+    invalid_peer_limits.station_wlan_first = 15U;
+    int resource_peer_boundary_rejected =
+        mt7921e_resources_init(&invalid_peer_limits) < 0;
+    check("MT7921E resource manager keeps peer WTBL below interface range",
+          resource_peer_boundary_rejected);
+
+    mt7921e_resource_limits_t invalid_interface_limits = resource_limits;
+    invalid_interface_limits.interface_wlan_first = 14U;
+    int resource_interface_boundary_rejected =
+        mt7921e_resources_init(&invalid_interface_limits) < 0;
+    check("MT7921E resource manager rejects peer index as interface WTBL",
+          resource_interface_boundary_rejected);
+
+    mt7921e_resource_limits_t reserved_limits = resource_limits;
+    reserved_limits.interface_wlan_first = 19U;
+    int resource_reserved_rejected =
+        mt7921e_resources_init(&reserved_limits) < 0;
+    check("MT7921E resource manager never allocates reserved WTBL entry",
+          resource_reserved_rejected);
     mt7921e_resource_handle_t resource_a, resource_b;
     int resource_init_ok = mt7921e_resources_init(&resource_limits) == 0;
     int resource_alloc_ok = resource_init_ok &&
