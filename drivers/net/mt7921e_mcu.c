@@ -611,9 +611,9 @@ int mt7921e_mcu_configure_association(
         disconnect.newly_created = 0U;
         (void)mt7921e_mcu_update_station(&disconnect, timeout_ms);
 
-        mt7921e_mcu_bss_config_t deactivate = *bss;
-        deactivate.active = 0U;
-        (void)mt7921e_mcu_configure_bss(&deactivate, timeout_ms);
+        mt7921e_mcu_bss_config_t disconnect_bss = *bss;
+        disconnect_bss.connection_state = MT7921E_MCU_BSS_STATE_DISCONNECTED;
+        (void)mt7921e_mcu_configure_bss(&disconnect_bss, timeout_ms);
         return -1;
     }
 
