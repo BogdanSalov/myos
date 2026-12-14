@@ -335,7 +335,7 @@ static void key_event(gui_event_t *ev) {
         activate_selected();
     } else if(ev->ch == '\b' || ev->ch == 127) {
         go_parent();
-    } else if(ev->ch == 'r' || ev->ch == 'R' || ev->ch == 0x3F) {
+    } else if(ev->code == KC_F5 || ev->ch == 'r' || ev->ch == 'R') {
         load_directory();
     } else if(ev->ch == 27 || ev->ch == 'q' || ev->ch == 'Q') {
         /* Escape is intentionally not a global quit shortcut in a file manager. */
