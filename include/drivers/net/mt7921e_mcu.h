@@ -32,7 +32,7 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
 
 /*
  * Decode a Connac2 MCU event packet received from the WFDMA event ring.
- * The input starts at the 56-byte MCU RX descriptor/header.
+ * The input starts at the 36-byte MCU RX descriptor/header.
  * Returns 0 on success, -1 for malformed or unsupported packets.
  */
 int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
