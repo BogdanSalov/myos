@@ -217,7 +217,7 @@ int mt7921e_mcu_poll_events(int budget) {
         if(mt7921e_mcu_decode_event(packet, received, &event) == 0) {
             queued += mcu_event_enqueue(packet, received);
         } else {
-            printk(KERN_WARNING "mt7921e: ignored malformed unsolicited event\\n");
+            printk(KERN_WARNING "mt7921e: ignored malformed unsolicited event\n");
         }
     }
 
@@ -312,28 +312,28 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                         mcu_event_enqueue(rx_packet, received);
                     } else {
                         if(command == 0x10U || command == 0x07U) {
-                        if(response_capacity < 1U) {
-                            *response_length = 1U;
+                            if(response_capacity < 1U) {
+                                *response_length = 1U;
+                                result = -2;
+                            } else {
+                                if(response)
+                                    ((uint8_t *) response)[0] = rx_packet[32];
+                                *response_length = 1U;
+                                result = 0;
+                            }
+                        } else if(event.payload_length > response_capacity) {
+                            *response_length = event.payload_length;
                             result = -2;
                         } else {
-                            if(response)
-                                ((uint8_t *) response)[0] = rx_packet[32];
-                            *response_length = 1U;
+                            if(event.payload_length && response)
+                                memcpy(response, event.payload, event.payload_length);
+                            *response_length = event.payload_length;
                             result = 0;
                         }
-                    } else if(event.payload_length > response_capacity) {
-                        *response_length = event.payload_length;
-                        result = -2;
-                    } else {
-                        if(event.payload_length && response)
-                            memcpy(response, event.payload, event.payload_length);
-                        *response_length = event.payload_length;
-                        result = 0;
-                    }
                         got_response = 1;
                     }
                 } else {
-                    printk(KERN_WARNING "mt7921e: discarded malformed MCU event\\n");
+                    printk(KERN_WARNING "mt7921e: discarded malformed MCU event\n");
                 }
             } else if(poll == -1) {
                 printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
