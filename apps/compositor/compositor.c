@@ -115,6 +115,7 @@ static int grab = -1;                       // a button was pressed in this wind
 static int hover = -1;
 static int wa_x, wa_y, wa_w, wa_h;          // work area: the screen minus the panels' zones
 static seat_t seat;
+static mx_handle_t gui_service = MX_HANDLE_INVALID;
 static int enabled = 0;                     // we have the screen (seatd)
 
 /* ------------------------------------------------------------------------- */
@@ -956,33 +957,6 @@ static int client_request(int c) {
         for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
         return -1;
     }
-    if(m.type == GUI_ATTACH) {
-        int slot = -1;
-        if(!clients[c].trusted || nhandles != 1) {
-            for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
-            return -1;
-        }
-        for(int k = 0; k < MAX_CLIENTS && slot < 0; k++)
-            if(!clients[k].active) slot = k;
-        if(slot < 0) {
-            h_close(handles[0]);
-            gui_msg_t error;
-            memset(&error, 0, sizeof(error));
-            error.type = GUI_ERROR;
-            error.code = ENOSPC;
-            h_channel_write(clients[c].h, &error, sizeof(error), 0, 0);
-            return 0;
-        }
-        clients[slot].active = 1;
-        clients[slot].h = handles[0];
-        clients[slot].trusted = 0;
-        clients[slot].watch = 0;
-        gui_msg_t ack;
-        memset(&ack, 0, sizeof(ack));
-        ack.type = GUI_ATTACHED;
-        h_channel_write(clients[c].h, &ack, sizeof(ack), 0, 0);
-        return 0;
-    }
     int surface = nhandles == 1 ? handles[0] : -1;
     if((m.type == GUI_CREATE || m.type == GUI_BUFFER) ? nhandles != 1 : nhandles != 0) {
         for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
@@ -1467,33 +1441,42 @@ static int start_program(char *cmd, int shell) {
     if(argc == 0) return -1;
 
     int slot = -1;
-    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-        if(!clients[i].active) slot = i;
-    if(slot < 0) return -1;
-
     int pair[2] = { H_INVALID, H_INVALID };
-    if(h_channel_create(0, pair) < 0) return -1;
+    if(shell) {
+        for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+            if(!clients[i].active) slot = i;
+        if(slot < 0 || h_channel_create(0, pair) < 0)
+            return -1;
+    }
+
     mx_handle_t child_registry = MX_HANDLE_INVALID;
     mx_handle_t root = mx_startup_handle(0);
     if(root == MX_HANDLE_INVALID || mx_svc_clone(root, &child_registry) != MX_OK) {
-        h_close(pair[0]); h_close(pair[1]); return -1;
+        if(shell) { h_close(pair[0]); h_close(pair[1]); }
+        return -1;
     }
     int32_t child_handles[2] = { child_registry, pair[1] };
+    uint32_t nhandles = shell ? 2 : 1;
     char resolved[256];
     const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
-    int process = h_process_spawn(exec_path, argv, environ, child_handles, 2, H_SPAWN_NEW_PGROUP);
+    int process = h_process_spawn(exec_path, argv, environ, child_handles, nhandles, H_SPAWN_NEW_PGROUP);
     if(process < 0) {
-        h_close(child_registry); h_close(pair[0]); h_close(pair[1]); return -1;
+        h_close(child_registry);
+        if(shell) { h_close(pair[0]); h_close(pair[1]); }
+        return -1;
     }
     h_close(process);
-    clients[slot].active = 1;
-    clients[slot].h = pair[0];
-    clients[slot].trusted = shell;
-    clients[slot].watch = 0;
+    if(shell) {
+        clients[slot].active = 1;
+        clients[slot].h = pair[0];
+        clients[slot].trusted = 1;
+        clients[slot].watch = 0;
+    }
     return 0;
 }
 
 // Wait set cookies besides the client numbers
+#define W_SERVICE   (-5)
 #define W_KBD       (-2)
 #define W_MOUSE     (-3)
 #define W_SEAT      (-4)
@@ -1564,8 +1547,11 @@ int main(int argc, char **argv) {
         clients[i].h = MX_HANDLE_INVALID;
         clients[i].trusted = clients[i].watch = 0;
     }
-    // After listen(): a client that connects meanwhile waits for its answer instead
-    // of finding nobody (decoding a big PNG takes a moment)
+    mx_handle_t root = mx_startup_handle(0);
+    if(root == MX_HANDLE_INVALID || mx_svc_register(root, GUI_SERVICE_NAME, &gui_service) != MX_OK) {
+        printf("compositor: cannot register GUI service\n");
+        return 1;
+    }
     load_wallpaper(wallpaper_path, argv[0]);
     if(strcmp(shell, "none") != 0)
         start_program(shell, 1);
@@ -1594,6 +1580,7 @@ int main(int argc, char **argv) {
         // is PEER_CLOSED: closed, the next ENABLE brings new ones)
         mx_waitset_t ws;
         mx_waitset_init(&ws);
+        mx_waitset_add(&ws, gui_service, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SERVICE);
         if(enabled && seat.kbd != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_KBD);
         if(enabled && seat.mouse != MX_HANDLE_INVALID)
@@ -1616,7 +1603,30 @@ int main(int argc, char **argv) {
             break;
         for(uint32_t k = 0; k < nres; k++) {
             int who = (int) (int64_t) res[k].cookie;
-            if(who == W_SEAT) {
+            if(who == W_SERVICE) {
+                for(;;) {
+                    mx_handle_t channel = MX_HANDLE_INVALID;
+                    mx_status_t st = mx_svc_accept(gui_service, MX_MSEC(0), &channel);
+                    if(st == MX_ERR_TIMED_OUT)
+                        break;
+                    if(st != MX_OK) {
+                        quit = 1;
+                        break;
+                    }
+                    int slot = -1;
+                    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+                        if(!clients[i].active) slot = i;
+                    if(slot < 0) {
+                        mx_handle_close(channel);
+                        continue;
+                    }
+                    clients[slot].active = 1;
+                    clients[slot].h = channel;
+                    clients[slot].trusted = 0;
+                    clients[slot].watch = 0;
+                }
+                continue;
+            } else if(who == W_SEAT) {
                 continue;       // read at the top of the loop
             } else if(who == W_KBD) {
                 read_input(&seat.kbd, 1);
