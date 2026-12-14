@@ -460,16 +460,18 @@ int mt7921e_dma_reset(void) {
                  ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
     if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
                  MT7921E_DMASHDL_BYPASS) < 0) {
-        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\\n");
+        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\n");
         return -1;
     }
 
     /* Pulse the documented WFDMA logic and DMASHDL reset bits. */
     uint32_t reset = mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
     uint32_t reset_mask = MT7921E_RESET_LOGIC | MT7921E_RESET_DMASHDL;
-    mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset & ~reset_mask);
+    reset &= ~reset_mask;
+    mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset);
     (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
-    mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset | reset_mask);
+    reset |= reset_mask;
+    mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset);
     (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
 
     /* Reset software indices and restore the descriptor/ring programming. */
@@ -496,11 +498,11 @@ int mt7921e_dma_reset(void) {
 
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     if(global & MT7921E_GLO_ACTIVE_MASK) {
-        printk(KERN_ERR "mt7921e: WFDMA unexpectedly active after reset\\n");
+        printk(KERN_ERR "mt7921e: WFDMA unexpectedly active after reset\n");
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: WFDMA0 and DMASHDL reset; engines remain disabled\\n");
+    printk(KERN_INFO "mt7921e: WFDMA0 and DMASHDL reset; engines remain disabled\n");
     return 0;
 }
 
