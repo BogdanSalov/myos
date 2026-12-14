@@ -77,6 +77,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
 
     if(mt7921e_dma_prepare(mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: WFDMA pre-firmware preparation failed\n");
+        mt7921e_power_release(mmio, (size_t) bar->size);
         return -1;
     }
     mt7921e_mmio = (volatile uint8_t *) mmio;
@@ -85,6 +86,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         printk(KERN_ERR "mt7921e: WFDMA/DMASHDL reset failed\n");
         mt7921e_mmio = NULL;
         mt7921e_dma_release();
+        mt7921e_power_release(mmio, (size_t) bar->size);
         return -1;
     }
 
