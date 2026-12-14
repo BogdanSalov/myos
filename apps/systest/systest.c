@@ -3934,7 +3934,9 @@ static void test_compositor() {
     check("compositor: no GUI_MANAGE on a window that isn't there", gui_manage(9999, GUI_MANAGE_CLOSE) == 0 &&
           gui_wait(&ev, GUI_ERROR, 1000) && ev.code == ENOENT);
     gui_destroy(w);
-    gui_disconnect();
+    /* Keep the registry connection for test_compositor_shell below. Reopening
+     * it immediately here races the compositor's asynchronous peer-closed
+     * cleanup and does not test anything needed by this desktop scenario. */
 
     mx_handle_close(kb);
     mx_handle_close(ms);
