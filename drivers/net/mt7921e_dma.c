@@ -393,21 +393,47 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     return 1;
 }
 
+/*
+ * Stop WFDMA without resetting the block. Hardware requires the engines to
+ * become idle before DMASHDL is disabled or the WFDMA reset is asserted.
+ * This routine performs only the first, BAR0-accessible part of that sequence.
+ *
+ * Returns 0 when both engines are disabled and idle, -1 on invalid state or
+ * timeout. On timeout ring memory must remain allocated.
+ */
+int mt7921e_dma_stop(void) {
+    if(!rings_prepared || dma_mmio == NULL)
+        return -1;
+
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    global &= ~(MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN);
+    ring_write(MT7921E_GLO_CFG, global);
+
+    /* Flush the posted MMIO write before polling engine status. */
+    (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+
+    for(uint32_t timeout = 0; timeout < 1000000U; timeout++) {
+        global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+        if(!(global & (MT7921E_GLO_TX_DMA_BUSY |
+                       MT7921E_GLO_RX_DMA_BUSY)))
+            return 0;
+        __asm__ volatile("pause");
+    }
+
+    printk(KERN_ERR "mt7921e: WFDMA did not become idle; keeping DMA memory allocated\n");
+    return -1;
+}
+
 void mt7921e_dma_release(void) {
     if(!rings_prepared)
         return;
 
     /*
-     * This driver does not enable PCI bus mastering or WFDMA yet. Refuse to
-     * free ring memory if a later stage has started either DMA direction.
-     * A future active-device shutdown path must stop/poll the engine and clear
-     * PCI bus mastering before it calls the memory-release portion below.
+     * Do not release buffers until the device has stopped all DMA requests.
+     * PCI bus mastering is not enabled by the current probe path.
      */
-    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
-    if(global & MT7921E_GLO_ACTIVE_MASK) {
-        printk(KERN_ERR "mt7921e: refusing to free DMA rings while WFDMA is active\n");
+    if(mt7921e_dma_stop() < 0)
         return;
-    }
 
     rx_ring_free(&event_ring);
     tx_ring_free(&mcu_ring);
