@@ -17,8 +17,8 @@ typedef struct font_render_vertex {
 
 /*
  * Caller-owned scratch storage; this library never allocates memory.
- * contour_vertex_ends has contour_capacity entries and receives inclusive
- * vertex indices for the flattened contours.
+ * contour_vertex_ends has contour_capacity entries and receives exclusive
+ * vertex-end offsets for the flattened contours.
  */
 typedef struct font_render_workspace {
     font_ot_point_t *points;
