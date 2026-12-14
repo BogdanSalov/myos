@@ -136,7 +136,7 @@ void pmm_unset_bit(uint32_t bit) {
  * Gets the first free block
  */
 int pmm_first_free() {
-    for(uint32_t i = 0; i < pmm.max_blocks / 32; i++) {
+    for(uint32_t i = 0; i < (pmm.max_blocks + 31) / 32; i++) {
         if(pmm.map[i] != BYTE_SET) {
             for(int j = 0; j < 32; j++) {
                 if(!(pmm.map[i] & (1U << j))) {
