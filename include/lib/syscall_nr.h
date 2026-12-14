@@ -198,6 +198,7 @@
 #define SYS_PROCESS_INFO    1044    // process_info(h, h_process_info_t *)
 #define SYS_THREAD_INFO     1045    // thread_info(h, h_thread_info_t *)
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
+#define SYS_PROCESS_SPAWN_CWD 1047 // process_spawn with a child cwd (struct argument)
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (drivers/input/input.c)
 
 // reboot()

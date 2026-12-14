@@ -79,16 +79,30 @@ mx_handle_t mx_startup_handle(uint32_t i) {
     return hv[i];
 }
 
-#define PATH_LEN 256    // the kernel's longest working directory (PROC_PATH_LEN)
+/*
+ * Private ABI for SYS_PROCESS_SPAWN_CWD. Keep this layout in sync with
+ * h_process_spawn_cwd_args_t in hal/syscall.c. The cwd field is deliberately
+ * opaque to the public API: a future directory capability can replace this
+ * path representation without changing mx_spawn_t.
+ */
+typedef struct mx_spawn_syscall_args {
+    uint64_t path, argv, envp, handles;
+    uint32_t num_handles, options;
+    uint64_t cwd;
+} mx_spawn_syscall_args_t;
 
 mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
     *out = MX_HANDLE_INVALID;
-    if(s == 0)
+    if(s == 0 || s->path == 0 || (s->num_handles && s->handles == 0) ||
+       s->num_handles > MX_SPAWN_MAX_HANDLES ||
+       (s->options & ~(MX_SPAWN_NEW_PGROUP | MX_SPAWN_NEW_SESSION)))
         return MX_ERR_INVALID_ARGS;
-    // The kernel has no spawn-at-cwd syscall. Never emulate it with process-wide chdir().
-    if(s->cwd != 0)
-        return MX_ERR_NOT_SUPPORTED;
-    return mx_process_spawn(s->path, s->argv, s->envp, s->handles, s->num_handles, s->options, out);
+
+    mx_spawn_syscall_args_t args = {
+        (uint64_t) s->path, (uint64_t) s->argv, (uint64_t) s->envp,
+        (uint64_t) s->handles, s->num_handles, s->options, (uint64_t) s->cwd
+    };
+    return mx_out_handle(mx_syscall1(MX_SYS_PROCESS_SPAWN_CWD, (long) &args), out);
 }
