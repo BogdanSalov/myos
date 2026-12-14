@@ -82,7 +82,7 @@ COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc me
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
 CORE := init seatd consoled appd
-PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon guitest $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 
 $(BIN)/core/init: $(BUILD)/user/apps/init/init.o
@@ -98,6 +98,7 @@ $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
 $(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
 $(BIN)/procmon: $(BUILD)/user/apps/procmon/procmon.o
+$(BIN)/guitest: $(BUILD)/user/apps/guitest/guitest.o
 $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(BIN)/core/appd: $(BUILD)/user/apps/appd/appd.o
@@ -118,7 +119,7 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps test test-smp test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps test test-smp test-gui test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
@@ -284,6 +285,13 @@ test: build/test.img
 # The same with 4 CPUs (all of them must start)
 test-smp: build/test.img
 	sh tests/run-test.sh build/test.img uefi 4
+
+# GUI end-to-end: real UEFI framebuffer, seatd, compositor and GUI client protocol
+build/test-gui.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest.cfg bash make-disk.sh $@ >/dev/null
+
+test-gui: build/test-gui.img
+	sh tests/gui-e2e-test.sh build/test-gui.img
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
