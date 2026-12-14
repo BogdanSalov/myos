@@ -1,5 +1,7 @@
 #include <lib/gui_draw.h>
 #include <lib/string.h>
+#include <lib/font8x8.h>
+#include <lib/gui.h>
 
 static gui_rect_t intersect(gui_rect_t a, gui_rect_t b) {
     int64_t x0 = a.x > b.x ? a.x : b.x;
@@ -24,15 +26,7 @@ int gui_canvas_init(gui_canvas_t *c, uint32_t *pixels, int width, int height, in
     return 0;
 }
 
-int gui_canvas_from_window(gui_canvas_t *c, gui_window_t *win) {
-    if(!win) return -1;
-    if(gui_canvas_init(c, win->pixels, win->w, win->h, win->w) < 0) return -1;
-    if(win->clip_depth > 0 && win->clip_depth <= GUI_CLIP_MAX) {
-        c->clip_depth = win->clip_depth;
-        for(int i = 0; i < c->clip_depth; i++) c->clip_stack[i] = win->clip_stack[i];
-    }
-    return 0;
-}
+gui_canvas_t *gui_canvas_from_window(gui_window_t *win) { return win ? &win->canvas : NULL; }
 
 void gui_canvas_clip_reset(gui_canvas_t *c) {
     if(!c) return;
@@ -131,4 +125,16 @@ void gui_canvas_blit(gui_canvas_t *dst, int dx, int dy,
         const uint32_t *s=src->pixels+(size_t)(row-ty)*src->stride+(size_t)(x0-tx);
         memmove(d,s,(size_t)(x1-x0)*sizeof(uint32_t));
     }
+}
+
+
+int gui_canvas_text(gui_canvas_t *c, int x, int y, const char *str, uint32_t color, int scale) {
+    if(!c || !str) return x;
+    if(scale < 1) scale = 1;
+    for(; *str; str++, x += 8 * scale) {
+        const unsigned char *glyph = font8x8[(unsigned char)*str & 0x7F];
+        for(int row = 0; row < 8; row++) for(int col = 0; col < 8; col++)
+            if(glyph[row] & (0x80 >> col)) gui_canvas_fill(c,x+col*scale,y+row*scale,scale,scale,color);
+    }
+    return x;
 }

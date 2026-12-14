@@ -9,6 +9,7 @@
 #include <lib/sys/mman.h>
 #include <lib/sys/socket.h>
 #include <lib/gui.h>
+#include <lib/gui_draw.h>
 #include <lib/font8x8.h>
 #define QUEUE 64
 static int sock = -1;
@@ -38,7 +39,7 @@ int gui_connect(void) {
     return 0;
 }
 static void free_window(gui_window_t *w) {
-    if(w->pixels) munmap(w->pixels, (size_t)w->w * w->h * 4);
+    if(w->canvas.pixels) munmap(w->canvas.pixels, (size_t)w->canvas.width * w->canvas.height * 4);
     if(w->fd >= 0) close(w->fd);
     free(w);
 }
@@ -97,10 +98,9 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(sock < 0 && gui_connect() < 0) return NULL;
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
     if(win == NULL) { errno = ENOMEM; return NULL; }
-    win->fd = new_buffer(w, h, &win->pixels);
+    win->fd = new_buffer(w, h, &win->canvas.pixels);
     if(win->fd < 0) { free(win); return NULL; }
-    win->w = w; win->h = h;
-    gui_clip_reset(win);
+    if(gui_canvas_init(&win->canvas, win->canvas.pixels, w, h, w) < 0) { free_window(win); return NULL; }
     m->type = GUI_CREATE; m->w = w; m->h = h;
     if(send_msg(m, win->fd) < 0) { free_window(win); return NULL; }
     while(1) {
@@ -149,7 +149,7 @@ void gui_destroy(gui_window_t *win) {
 int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_DAMAGE; m.win = win->id;
-    if(w <= 0 || h <= 0) { x = y = 0; w = win->w; h = win->h; }
+    if(w <= 0 || h <= 0) { x = y = 0; w = win->canvas.width; h = win->canvas.height; }
     m.x = x; m.y = y; m.w = w; m.h = h;
     win->frame_pending = 1; return send_msg(&m, -1);
 }
@@ -157,14 +157,14 @@ int gui_resize(gui_window_t *win, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
     uint32_t *px; int fd = new_buffer(w, h, &px);
     if(fd < 0) return -1;
-    for(int y = 0; y < h; y++) if(y < win->h) {
-        int k = w < win->w ? w : win->w;
-        memcpy(px + y * w, win->pixels + y * win->w, k * 4);
+    for(int y = 0; y < h; y++) if(y < win->canvas.height) {
+        int k = w < win->canvas.width ? w : win->canvas.width;
+        memcpy(px + y * w, win->canvas.pixels + y * win->canvas.stride, k * 4);
     }
-    munmap(win->pixels, (size_t)win->w * win->h * 4);
+    munmap(win->canvas.pixels, (size_t)win->canvas.width * win->canvas.height * 4);
     close(win->fd);
-    win->pixels = px; win->fd = fd; win->w = w; win->h = h;
-    gui_clip_reset(win);
+    win->fd = fd;
+    if(gui_canvas_init(&win->canvas, px, w, h, w) < 0) { munmap(px, (size_t)w * h * 4); close(fd); return -1; }
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
     win->frame_pending = 1; return send_msg(&m, fd);
@@ -192,53 +192,11 @@ int gui_event(gui_event_t *ev, int timeout_ms) {
     return r;
 }
 
-void gui_clip_reset(gui_window_t *win) {
-    if(!win) return;
-    win->clip_stack[0] = (gui_rect_t){0, 0, win->w, win->h};
-    win->clip_depth = 1;
-}
-static gui_rect_t rect_intersect(gui_rect_t a, gui_rect_t b) {
-    int64_t ax2 = (int64_t)a.x + a.w, ay2 = (int64_t)a.y + a.h;
-    int64_t bx2 = (int64_t)b.x + b.w, by2 = (int64_t)b.y + b.h;
-    int64_t x1 = a.x > b.x ? a.x : b.x;
-    int64_t y1 = a.y > b.y ? a.y : b.y;
-    int64_t x2 = ax2 < bx2 ? ax2 : bx2;
-    int64_t y2 = ay2 < by2 ? ay2 : by2;
-    if(x2 <= x1 || y2 <= y1) return (gui_rect_t){0, 0, 0, 0};
-    return (gui_rect_t){(int)x1, (int)y1, (int)(x2 - x1), (int)(y2 - y1)};
-}
-int gui_clip_push(gui_window_t *win, int x, int y, int w, int h) {
-    if(!win || win->clip_depth < 1 || win->clip_depth >= GUI_CLIP_MAX || w < 0 || h < 0) return -1;
-    gui_rect_t current = win->clip_stack[win->clip_depth - 1];
-    win->clip_stack[win->clip_depth++] = rect_intersect(current, (gui_rect_t){x, y, w, h});
-    return 0;
-}
-int gui_clip_pop(gui_window_t *win) {
-    if(!win || win->clip_depth <= 1) return -1;
-    win->clip_depth--; return 0;
-}
-void gui_pixel(gui_window_t *win, int x, int y, uint32_t rgb) {
-    if(!win || !win->pixels || win->clip_depth < 1 || x < 0 || y < 0 || x >= win->w || y >= win->h) return;
-    gui_rect_t clip = win->clip_stack[win->clip_depth - 1];
-    if(x < clip.x || y < clip.y || (int64_t)x >= (int64_t)clip.x + clip.w || (int64_t)y >= (int64_t)clip.y + clip.h) return;
-    win->pixels[(size_t)y * win->w + x] = rgb;
-}
-void gui_fill(gui_window_t *win, int x, int y, int w, int h, uint32_t rgb) {
-    if(!win || !win->pixels || win->clip_depth < 1 || w <= 0 || h <= 0) return;
-    gui_rect_t area = rect_intersect((gui_rect_t){x, y, w, h}, (gui_rect_t){0, 0, win->w, win->h});
-    area = rect_intersect(area, win->clip_stack[win->clip_depth - 1]);
-    if(area.w <= 0 || area.h <= 0) return;
-    for(int j = 0; j < area.h; j++) {
-        uint32_t *row = win->pixels + (size_t)(area.y + j) * win->w + area.x;
-        for(int i = 0; i < area.w; i++) row[i] = rgb;
-    }
-}
-int gui_text(gui_window_t *win, int x, int y, const char *s, uint32_t rgb, int scale) {
-    if(scale < 1) scale = 1;
-    for(; *s; s++, x += 8 * scale) {
-        const unsigned char *g = font8x8[(unsigned char)*s & 0x7F];
-        for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++)
-            if(g[r] & (0x80 >> c)) gui_fill(win, x + c * scale, y + r * scale, scale, scale, rgb);
-    }
-    return x;
-}
+
+/* Legacy window drawing API: all state lives in win->canvas. */
+void gui_clip_reset(gui_window_t *win) { if(win) gui_canvas_clip_reset(&win->canvas); }
+int gui_clip_push(gui_window_t *win, int x, int y, int w, int h) { return win ? gui_canvas_clip_push(&win->canvas,x,y,w,h) : -1; }
+int gui_clip_pop(gui_window_t *win) { return win ? gui_canvas_clip_pop(&win->canvas) : -1; }
+void gui_pixel(gui_window_t *win, int x, int y, uint32_t rgb) { if(win) gui_canvas_pixel(&win->canvas,x,y,rgb); }
+void gui_fill(gui_window_t *win, int x, int y, int w, int h, uint32_t rgb) { if(win) gui_canvas_fill(&win->canvas,x,y,w,h,rgb); }
+int gui_text(gui_window_t *win, int x, int y, const char *str, uint32_t rgb, int scale) { return win ? gui_canvas_text(&win->canvas,x,y,str,rgb,scale) : x; }

@@ -2,9 +2,8 @@
 #define GUI_H
 
 #include "../types.h"
+#include "gui_canvas.h"
 
-#define GUI_CLIP_MAX 16
-typedef struct { int x, y, w, h; } gui_rect_t;
 
 /* Windows of the compositor (apps/compositor) and the client library (lib/gui.c).
  * Client buffers are XRGB8888 memfds shared with the compositor. GUI_DAMAGE
@@ -71,16 +70,15 @@ typedef struct {
 typedef gui_msg_t gui_event_t;
 typedef struct gui_window {
     uint32_t id;
-    int w, h;
-    uint32_t *pixels;
-    gui_rect_t clip_stack[GUI_CLIP_MAX];
-    int clip_depth;
+    gui_canvas_t canvas;
     int frame_pending;
     int x, y;
     void *user;
     int fd;
     struct gui_window *next;
 } gui_window_t;
+
+gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 
 int gui_connect(void);
 void gui_disconnect(void);

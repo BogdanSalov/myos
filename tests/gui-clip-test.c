@@ -2,6 +2,7 @@
  * Link with -ffunction-sections -Wl,--gc-sections to omit compositor I/O.
  */
 #include <lib/gui.h>
+#include <lib/gui_draw.h>
 
 #define CHECK(expr) do { if(!(expr)) return __LINE__; } while(0)
 
@@ -13,9 +14,7 @@ static void clear_pixels(void) {
 
 int main(void) {
     gui_window_t win = {0};
-    win.w = 8;
-    win.h = 8;
-    win.pixels = pixels;
+    CHECK(gui_canvas_init(&win.canvas, pixels, 8, 8, 8) == 0);
     gui_clip_reset(&win);
     CHECK(win.clip_depth == 1);
     CHECK(win.clip_stack[0].w == 8 && win.clip_stack[0].h == 8);
@@ -53,6 +52,20 @@ int main(void) {
     for(int i = 0; i < 64; i++) CHECK(pixels[i] == 0);
     CHECK(gui_clip_pop(&win) == 0);
     CHECK(gui_clip_pop(&win) == 0);
+
+    /* Legacy wrappers and canvas API share one live clip stack. */
+    gui_clip_reset(&win);
+    CHECK(gui_canvas_from_window(&win) == &win.canvas);
+    CHECK(gui_clip_push(&win,1,1,6,6)==0);
+    CHECK(gui_canvas_clip_push(&win.canvas,2,2,2,2)==0);
+    clear_pixels();
+    gui_pixel(&win,1,1,3);
+    gui_canvas_pixel(&win.canvas,2,2,4);
+    CHECK(pixels[9]==0 && pixels[18]==4);
+    CHECK(gui_clip_pop(&win)==0);
+    gui_canvas_pixel(&win.canvas,1,1,5);
+    CHECK(pixels[9]==5);
+    CHECK(gui_canvas_clip_pop(&win.canvas)==0);
 
     /* Clip stack capacity and failed push must preserve the state. */
     for(int i = 1; i < GUI_CLIP_MAX; i++)

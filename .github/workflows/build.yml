@@ -18,7 +18,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y nasm
       - name: Compile
         run: make -j
-      - name: Runtime clipping tests
+      - name: Runtime GUI clipping tests
         run: |
-          gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c -Wl,--gc-sections -o /tmp/gui-clip-test
+          gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-clip-test
+          /tmp/gui-clip-test
+      - name: Runtime GUI drawing tests
+        run: |
+          gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-draw-test.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-draw-test
+          /tmp/gui-draw-test
           /tmp/gui-clip-test
