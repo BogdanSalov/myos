@@ -18,10 +18,10 @@ static void resource_lock_release(uint64_t flags) { (void)flags; }
 #else
 static spinlock_t resource_lock = SPINLOCK_INIT("mt7921e resources");
 static uint64_t resource_lock_acquire(void) {
-    return resource_lock_acquire();
+    return spin_lock_irqsave(&resource_lock);
 }
 static void resource_lock_release(uint64_t flags) {
-    resource_lock_release(flags);
+    spin_unlock_irqrestore(&resource_lock, flags);
 }
 #endif
 
