@@ -16,6 +16,7 @@
 #include <gui.h>
 #include <gui_text.h>
 #include <input.h>
+#include <app.h>
 
 #define PATH_MAX_LEN 512
 #define MAX_ENTRIES  256
@@ -45,6 +46,7 @@ typedef struct {
 } entry_t;
 
 static gui_window_t *win;
+static app_client_t app_client = { MX_HANDLE_INVALID };
 static char current_path[PATH_MAX_LEN] = "/";
 static entry_t entries[MAX_ENTRIES];
 static int entry_count;
@@ -276,14 +278,24 @@ static void draw(void) {
 static void activate_selected(void) {
     if(selected < 0 || selected >= entry_count)
         return;
-    if(!is_directory(&entries[selected])) {
-        snprintf(status, sizeof(status), "File opening is not implemented yet");
-        dirty = 1;
-        return;
-    }
     char path[PATH_MAX_LEN];
     if(make_entry_path(path, sizeof(path), entries[selected].name) < 0) {
         snprintf(status, sizeof(status), "Path is too long");
+        dirty = 1;
+        return;
+    }
+    if(!is_directory(&entries[selected])) {
+        if(app_client.channel == MX_HANDLE_INVALID) {
+            snprintf(status, sizeof(status), "Application service is unavailable");
+        } else {
+            mx_status_t st = app_open(&app_client, path);
+            if(st == MX_OK)
+                snprintf(status, sizeof(status), "Opening with associated application");
+            else if(st == MX_ERR_NOT_FOUND)
+                snprintf(status, sizeof(status), "No application associated with this file type");
+            else
+                snprintf(status, sizeof(status), "Cannot open file: %s", strerror(-st));
+        }
         dirty = 1;
         return;
     }
@@ -357,6 +369,8 @@ int main(int argc, char **argv) {
         printf("fileman: %s\n", status);
         return 1;
     }
+    if(app_connect(0, &app_client) != MX_OK)
+        app_client.channel = MX_HANDLE_INVALID;
     if(gui_connect() < 0) {
         printf("fileman: cannot connect to GUI compositor\n");
         return 1;
@@ -410,5 +424,7 @@ int main(int argc, char **argv) {
 
     gui_destroy(win);
     gui_disconnect();
+    if(app_client.channel != MX_HANDLE_INVALID)
+        app_disconnect(&app_client);
     return 0;
 }
