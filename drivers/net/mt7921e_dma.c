@@ -655,6 +655,42 @@ int mt7921e_dma_reset(void) {
     return 0;
 }
 
+/*
+ * Start the prepared MCU/event data path. The caller must have enabled PCI
+ * bus mastering only after every descriptor and buffer is DMA-addressable.
+ * RX is enabled before TX so firmware events cannot race an unarmed ring.
+ */
+int mt7921e_dma_start(void) {
+    if(!rings_prepared || dma_mmio == NULL)
+        return -1;
+
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if(global & (MT7921E_GLO_TX_DMA_BUSY | MT7921E_GLO_RX_DMA_BUSY))
+        return -1;
+    if(global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN))
+        return 0;
+
+    /* Publish all initial RX descriptors before giving the engine ownership. */
+    dma_wmb();
+    ring_write(MT7921E_GLO_CFG, global | MT7921E_GLO_RX_DMA_EN);
+    (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if(!(global & MT7921E_GLO_RX_DMA_EN))
+        return -1;
+
+    ring_write(MT7921E_GLO_CFG, global | MT7921E_GLO_TX_DMA_EN);
+    (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if((global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) !=
+       (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) {
+        (void) mt7921e_dma_stop();
+        return -1;
+    }
+
+    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU transport\\n");
+    return 0;
+}
+
 int mt7921e_dma_stop(void) {
     if(!rings_prepared || dma_mmio == NULL)
         return -1;
