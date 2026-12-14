@@ -565,7 +565,7 @@ int main(void) {
         while(waitpid(-1, &status, WNOHANG) > 0)
             ;
         gui_event_t ev;
-        int r = gui_event(&ev, 1000);
+        int r = gui_event(&ev, 100);
         if(r < 0)
             break;          // the compositor is gone
         if(r == 0)
