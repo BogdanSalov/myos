@@ -29,7 +29,7 @@
  *
  * Kernel address space (boot_pml4, built by bootloader/init.asm):
  *   PML4[0]   identity map of the first 4GB with 2MB pages
- *   PML4[256] the same 4GB at HHDM_BASE (direct map)
+ *   PML4[256] the first 64GB at HHDM_BASE (direct map)
  *
  * Process address space (create_address_space):
  *   PML4[0]       private: first 8MB identity mapped for the kernel (2MB pages,
@@ -51,7 +51,7 @@ static page_dir_t *kern_dir;
 /*
  * Device memory (framebuffer) is mapped in the kernel half at MMIO_BASE (shared by
  * every address space): it may be anywhere in the physical address space, also
- * above the 4GB of the direct map (UEFI GOP framebuffers of real graphics cards)
+ * above the 64GB of the direct map (UEFI GOP framebuffers of real graphics cards)
  */
 #define MMIO_BASE   0xFFFF900000000000ULL
 static vmm_addr_t mmio_next = MMIO_BASE;
