@@ -1,8 +1,8 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 7: PCI discovery, device ownership, WFSYS reset, WFDMA setup,
- * polled MCU transport and Connac2 patch/RAM firmware download.
+ * Stage 8: PCIe/WFDMA bring-up, Connac2 firmware, unified MCU commands,
+ * and the first hardware scan request.
  */
 #include <types.h>
 #include <drivers/pci.h>
@@ -232,12 +232,6 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(mt7921e_hw_scan_request_t) == 1186U,
                "MT7921E hardware scan request layout mismatch");
 
-static void mt7921e_store_le16(uint16_t *field, uint16_t value) {
-    uint8_t *p = (uint8_t *) field;
-    p[0] = (uint8_t) value;
-    p[1] = (uint8_t) (value >> 8);
-}
-
 static void mt7921e_store_le32(uint32_t *field, uint32_t value) {
     uint8_t *p = (uint8_t *) field;
     p[0] = (uint8_t) value;
@@ -248,6 +242,7 @@ static void mt7921e_store_le32(uint32_t *field, uint32_t value) {
 
 int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     if(!mt7921e_ready || request == NULL ||
+       request->passive > 1U ||
        request->ssid_count > MT7921E_SCAN_MAX_SSIDS ||
        request->channel_count > MT7921E_SCAN_MAX_CHANNELS)
         return -1;
