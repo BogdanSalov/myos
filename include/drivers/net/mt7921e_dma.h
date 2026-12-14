@@ -4,15 +4,17 @@
 #include <types.h>
 
 /*
- * Highest BAR0 offset used by the WFDMA ring and prefetch registers, plus the
- * register width. The caller must pass the actual mapped BAR length.
+ * Highest BAR0 offset used by WFDMA and the L1 remap selector, plus the
+ * register width. The 64 KiB remap aperture is at 0x40000. The caller must pass the actual mapped BAR length.
  */
-#define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000d4684U
+#define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
 
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
 /* Disable both WFDMA directions and wait until hardware reports idle. */
 int mt7921e_dma_stop(void);
+/* Initialization-only WFDMA0/DMASHDL reset; leaves DMA disabled. */
+int mt7921e_dma_reset(void);
 void mt7921e_dma_release(void);
 int mt7921e_dma_is_prepared(void);
 
