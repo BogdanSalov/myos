@@ -128,14 +128,14 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
         return -2;
     }
 
-    uint32_t generation = next_generation++;
+    /* Never wrap and reuse a generation: stale handles must stay stale. */
+    uint32_t generation = next_generation;
     if(generation == 0U) {
-        generation = next_generation++;
-        if(generation == 0U)
-            generation = 1U;
+        spin_unlock_irqrestore(&resource_lock, flags);
+        memset(handle, 0, sizeof(*handle));
+        return -2;
     }
-    if(next_generation == 0U)
-        next_generation = 1U;
+    next_generation++;
 
     bss_slots[bss].used = 1U;
     bss_slots[bss].generation = generation;
