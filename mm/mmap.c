@@ -76,6 +76,8 @@ static uint64_t page_flags(int prot) {
         f |= PAGE_USER;         // PROT_NONE: present, but not for user mode
     if(prot & PROT_WRITE)
         f |= PAGE_RW;
+    if(!(prot & PROT_EXEC))
+        f |= vmm_nx_flag();
     return f;
 }
 
