@@ -43,9 +43,11 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
 
     pci_bar_t *bar = &dev->bar[0];
     if((bar->type != PCI_BAR_MEM32 && bar->type != PCI_BAR_MEM64) ||
-       bar->addr == 0 || bar->size < 0x1000) {
-        printk(KERN_ERR "mt7921e: %02x:%02x.%x has no usable BAR0\n",
-               dev->bus, dev->dev, dev->func);
+       bar->addr == 0 || bar->size < MT7921E_DMA_REQUIRED_MMIO_SIZE) {
+        printk(KERN_ERR "mt7921e: %02x:%02x.%x BAR0 is invalid or too small "
+               "(need at least 0x%lx bytes)\n",
+               dev->bus, dev->dev, dev->func,
+               (unsigned long) MT7921E_DMA_REQUIRED_MMIO_SIZE);
         return -1;
     }
 
@@ -67,19 +69,19 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
                (unsigned long) bar->addr, (unsigned long) bar->size);
         return -1;
     }
-    mt7921e_mmio = (volatile uint8_t *) mmio;
 
-    if(mt7921e_dma_prepare(mt7921e_mmio) < 0) {
-        mt7921e_mmio = NULL;
+    if(mt7921e_dma_prepare(mmio, (size_t) bar->size) < 0) {
+        printk(KERN_ERR "mt7921e: WFDMA pre-firmware preparation failed\n");
         return -1;
     }
+    mt7921e_mmio = (volatile uint8_t *) mmio;
 
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
            dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
            (unsigned long) bar->addr, (unsigned long) bar->size,
            pcie_speed_name(speed), width);
-    printk(KERN_INFO "mt7921e: BAR0 mapped; WFDMA rings allocated below 4 GiB; "
+    printk(KERN_INFO "mt7921e: BAR0 mapped; WFDMA rings and prefetch prepared; "
            "bus mastering and DMA engine remain disabled\n");
     return 0;
 }
