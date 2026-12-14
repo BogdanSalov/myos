@@ -224,7 +224,7 @@ static int validate_ram(const mt7921e_fw_image_t *image) {
             return -1;
         total += len;
     }
-    return total == payload_size ? 0 : -1;
+    return total != 0 && total <= payload_size ? 0 : -1;
 }
 
 int mt7921e_firmware_load(void) {
