@@ -14,6 +14,8 @@
 #include <drivers/net/mt7921e_mcu.h>
 #include <lib/string.h>
 #include <net/netdev.h>
+#include <net/uaccess.h>
+#include <lib/errno.h>
 #include <proc/spinlock.h>
 #include <kmsg.h>
 
@@ -378,6 +380,87 @@ static void mt7921e_event_timer(uint64_t now_ns) {
         (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
                                      rssi_dbm, channel);
     }
+}
+
+
+/*
+ * Socket ioctl bridge for the shared MyOS wireless scan ABI. All user
+ * structures are copied before touching driver state; no user pointer is
+ * retained by the scan engine.
+ */
+int mt7921e_ioctl(uint64_t request, void *user_argument) {
+    if(request != SIOCWIFISCAN &&
+       request != SIOCGWIFISTATUS &&
+       request != SIOCGWIFISCANRESULT)
+        return -ENOIOCTLCMD;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    if(user_argument == NULL)
+        return -EFAULT;
+
+    if(request == SIOCWIFISCAN) {
+        wifi_scan_request_t user_request;
+        if(copy_from_user(&user_request, user_argument,
+                          sizeof(user_request)) < 0)
+            return -EFAULT;
+        if(user_request.passive > 1U ||
+           user_request.ssid_count > WIFI_SCAN_MAX_SSIDS ||
+           user_request.channel_count > WIFI_SCAN_MAX_CHANNELS ||
+           user_request.reserved != 0)
+            return -EINVAL;
+
+        mt7921e_scan_request_t scan;
+        memset(&scan, 0, sizeof(scan));
+        scan.passive = user_request.passive;
+        scan.ssid_count = user_request.ssid_count;
+        scan.channel_count = user_request.channel_count;
+        for(uint8_t i = 0; i < scan.ssid_count; i++) {
+            if(user_request.ssids[i].length == 0 ||
+               user_request.ssids[i].length > WIFI_SCAN_MAX_SSID_LEN)
+                return -EINVAL;
+            scan.ssids[i].length = user_request.ssids[i].length;
+            memcpy(scan.ssids[i].data, user_request.ssids[i].data,
+                   scan.ssids[i].length);
+        }
+        for(uint8_t i = 0; i < scan.channel_count; i++) {
+            scan.channels[i].band = user_request.channels[i].band;
+            scan.channels[i].channel = user_request.channels[i].channel;
+        }
+        if(mt7921e_scan_start(&scan) < 0)
+            return mt7921e_scan_status() == MT7921E_SCAN_ACTIVE ?
+                   -EBUSY : -EIO;
+        return 0;
+    }
+
+    if(request == SIOCGWIFISTATUS) {
+        wifi_scan_status_t status;
+        status.state = (uint32_t) mt7921e_scan_status();
+        status.sequence = mt7921e_scan_sequence();
+        status.result_count = mt7921e_scan_result_count();
+        return copy_to_user(user_argument, &status, sizeof(status)) < 0 ?
+               -EFAULT : 0;
+    }
+
+    wifi_scan_result_t output;
+    if(copy_from_user(&output, user_argument, sizeof(output)) < 0)
+        return -EFAULT;
+    uint32_t index = output.index;
+    memset(&output, 0, sizeof(output));
+    output.index = index;
+    output.result_count = mt7921e_scan_result_count();
+    mt7921e_scan_result_t result;
+    if(mt7921e_scan_result_get(index, &result) < 0)
+        return -ENOENT;
+    output.valid = result.valid;
+    memcpy(output.bssid, result.bssid, sizeof(output.bssid));
+    output.ssid_length = result.ssid_length;
+    memcpy(output.ssid, result.ssid, result.ssid_length);
+    output.band = result.band;
+    output.channel = result.channel;
+    output.rssi_dbm = result.rssi_dbm;
+    output.security = result.security;
+    return copy_to_user(user_argument, &output, sizeof(output)) < 0 ?
+           -EFAULT : 0;
 }
 
 void mt7921e_init(void) {
