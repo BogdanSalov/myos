@@ -5,7 +5,8 @@
 #include "sys.h"
 
 void mx_waitset_init(mx_waitset_t *ws) {
-    ws->count = 0;
+    if(ws)
+        ws->count = 0;
 }
 
 static int find(const mx_waitset_t *ws, mx_handle_t h) {
@@ -16,6 +17,8 @@ static int find(const mx_waitset_t *ws, mx_handle_t h) {
 }
 
 mx_status_t mx_waitset_add(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor, uint64_t cookie) {
+    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX)
+        return MX_ERR_INVALID_ARGS;
     if(h == MX_HANDLE_INVALID)
         return MX_ERR_BAD_HANDLE;
     if(find(ws, h) >= 0)
@@ -32,6 +35,8 @@ mx_status_t mx_waitset_add(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor
 }
 
 mx_status_t mx_waitset_modify(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor) {
+    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX)
+        return MX_ERR_INVALID_ARGS;
     int i = find(ws, h);
     if(i < 0)
         return MX_ERR_NOT_FOUND;
@@ -40,6 +45,8 @@ mx_status_t mx_waitset_modify(mx_waitset_t *ws, mx_handle_t h, mx_signals_t wait
 }
 
 mx_status_t mx_waitset_remove(mx_waitset_t *ws, mx_handle_t h) {
+    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX)
+        return MX_ERR_INVALID_ARGS;
     int i = find(ws, h);
     if(i < 0)
         return MX_ERR_NOT_FOUND;
@@ -54,8 +61,9 @@ mx_status_t mx_waitset_remove(mx_waitset_t *ws, mx_handle_t h) {
 
 mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_result_t *out,
                             uint32_t max, uint32_t *count) {
-    if(count)
-        *count = 0;
+    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX || (max && out == 0) || count == 0)
+        return MX_ERR_INVALID_ARGS;
+    *count = 0;
     if(ws->count == 0) {
         // Nothing to wait for: only the timeout
         if(timeout < 0)
@@ -79,7 +87,6 @@ mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_res
             n++;
         }
     }
-    if(count)
-        *count = n;
+    *count = n;
     return st;
 }

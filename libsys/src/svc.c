@@ -78,19 +78,28 @@ mx_status_t mx_svc_clone(mx_handle_t root, mx_handle_t *out) {
 mx_status_t mx_svc_accept(mx_handle_t service, mx_duration_t timeout, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
+    mx_time_t deadline = timeout < 0 ? 0 : mx_deadline_after(timeout);
     while(1) {
+        mx_duration_t remaining = timeout;
+        if(timeout >= 0) {
+            mx_time_t now = mx_clock_get_monotonic();
+            remaining = now >= deadline ? 0 : deadline - now;
+        }
         mx_svc_msg_t m;
         mx_handle_t h = MX_HANDLE_INVALID;
         uint32_t nb = 0, nh = 0;
-        mx_status_t st = mx_channel_read_wait(service, &m, sizeof(m), &h, 1, timeout, &nb, &nh);
+        mx_status_t st = mx_channel_read_wait(service, &m, sizeof(m), &h, 1, remaining, &nb, &nh);
         if(st != MX_OK)
             return st;
         if(nb == sizeof(m) && m.op == MX_SVC_CONNECT && nh == 1) {
             *out = h;
             return MX_OK;
         }
-        // Not a connection: dropped
+        // Drop unrelated messages without extending the caller's timeout.
         if(nh)
             mx_handle_close(h);
+        if(timeout >= 0 && mx_clock_get_monotonic() >= deadline)
+            return MX_ERR_TIMED_OUT;
     }
 }

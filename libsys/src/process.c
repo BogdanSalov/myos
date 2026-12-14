@@ -19,8 +19,11 @@ mx_status_t mx_thread_self(mx_handle_t *out) {
 mx_status_t mx_process_spawn(const char *path, char *const argv[], char *const envp[],
                              const mx_handle_t *handles, uint32_t num_handles, uint32_t options,
                              mx_handle_t *out) {
-    if(out == 0)
+    if(out == 0 || path == 0 || (num_handles && handles == 0) ||
+       num_handles > MX_SPAWN_MAX_HANDLES ||
+       (options & ~(MX_SPAWN_NEW_PGROUP | MX_SPAWN_NEW_SESSION)))
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     return mx_out_handle(mx_syscall6(MX_SYS_PROCESS_SPAWN, (long) path, (long) argv, (long) envp,
                                      (long) handles, num_handles, options), out);
 }
@@ -49,11 +52,13 @@ mx_status_t mx_process_wait(mx_handle_t h, mx_duration_t timeout, int32_t *statu
 }
 
 mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint32_t *count) {
+    if(count == 0 || (max && out == 0) || max > MX_SPAWN_MAX_HANDLES)
+        return MX_ERR_INVALID_ARGS;
+    *count = 0;
     long r = mx_syscall2(MX_SYS_STARTUP_HANDLES, out, max);
     if(r < 0)
         return (mx_status_t) r;
-    if(count)
-        *count = (uint32_t) r;
+    *count = (uint32_t) r;
     return MX_OK;
 }
 

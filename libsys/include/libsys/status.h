@@ -32,5 +32,6 @@
 
 // The name of a status ("MX_ERR_BAD_HANDLE"), "MX_ERR_UNKNOWN" for others
 const char *mx_status_str(mx_status_t st);
+int mx_status_to_errno(mx_status_t st); // positive errno, or 0 for MX_OK
 
 #endif

@@ -36,7 +36,20 @@ mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set
 }
 
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
     return mx_st(mx_syscall2(MX_SYS_H_INFO, h, out));
+}
+
+mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    *out = MX_RIGHT_NONE;
+    mx_object_info_t info;
+    mx_status_t st = mx_object_get_info(h, &info);
+    if(st == MX_OK)
+        *out = info.rights;
+    return st;
 }
 
 mx_status_t mx_event_create(uint32_t options, mx_handle_t *out) {
@@ -59,6 +72,10 @@ mx_status_t mx_handle_to_fd(mx_handle_t h, uint32_t options, int *out) {
         return (mx_status_t) r;
     *out = (int) r;
     return MX_OK;
+}
+
+int mx_status_to_errno(mx_status_t st) {
+    return st < 0 ? -st : 0;
 }
 
 const char *mx_status_str(mx_status_t st) {
