@@ -27,7 +27,6 @@ static const pci_id_t mt7921e_ids[] = {
 
 static volatile uint8_t *mt7921e_mmio;
 static pci_dev_t *mt7921e_pci_device;
-static int mt7921e_busmaster_enabled;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -123,11 +122,9 @@ void mt7921e_firmware_init(void) {
             printk(KERN_ERR "mt7921e: unable to enable PCI bus mastering\\n");
             return;
         }
-        mt7921e_busmaster_enabled = 1;
         if(mt7921e_dma_start() < 0) {
             printk(KERN_ERR "mt7921e: unable to start WFDMA MCU transport\\n");
             pci_disable_busmaster(mt7921e_pci_device);
-            mt7921e_busmaster_enabled = 0;
             return;
         }
         printk(KERN_INFO "mt7921e: MCU command transport is ready (polled mode)\\n");
