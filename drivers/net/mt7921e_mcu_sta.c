@@ -135,6 +135,8 @@ int mt7921e_mcu_association_validate(
         return -1;
     if(bss->bss_index != resources->bss_index ||
        bss->omac_index != resources->omac_index ||
+       bss->hardware_bss_index != resources->bss_index ||
+       bss->wmm_index != (uint8_t)(resources->bss_index % MT7921E_RESOURCE_BSS_SPACE) ||
        bss->wlan_index != resources->interface_wlan_index ||
        station->bss_index != resources->bss_index ||
        station->omac_index != resources->omac_index ||
