@@ -742,6 +742,7 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
         return -1;
     }
     if(mpdu_length > capacity) {
+        *frame_length = mpdu_length;
         rx_data_recycle(idx);
         return -2;
     }
