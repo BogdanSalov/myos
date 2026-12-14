@@ -56,7 +56,7 @@ typedef struct app_request {
     uint32_t flags;             /* Reserved for future operation options. */
     int32_t value;              /* PID for APP_OP_TERMINATE. */
     char id[APP_ID_MAX];
-    char target[APP_TARGET_MAX];/* Reserved for APP_OP_OPEN. */
+    char target[APP_TARGET_MAX];/* Path for APP_OP_OPEN. */
 } app_request_t;
 
 typedef struct app_reply {
