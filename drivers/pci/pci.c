@@ -175,6 +175,18 @@ int pci_enable_busmaster(pci_dev_t *d) {
     return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) & (1U << 2)) ? 0 : -1;
 }
 
+int pci_disable_busmaster(pci_dev_t *d) {
+    if(d == NULL)
+        return -1;
+    uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
+    if(cmd == 0xFFFF)
+        return -1;
+    pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04,
+                       cmd & ~(1U << 2));
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) &
+            (1U << 2)) ? -1 : 0;
+}
+
 void *pci_map_bar(pci_dev_t *d, int bar, int write_combining) {
     if(d == NULL || bar < 0 || bar >= 6)
         return NULL;
