@@ -32,10 +32,10 @@
  * 0x0000000000000000 - 0x00000000007FFFFF  kernel: identity mapped, never given out by the pmm
  *     0x100000 -  kernel image, then the kernel heap up to 0x800000
  * 0x0000000000800000 - 0x00007FFFFFFFFFFF  user programs (one address space per process)
- * 0xFFFF800000000000 - 0xFFFF8000FFFFFFFF  direct map of the first 4GB of physical memory
+ * 0xFFFF800000000000 - 0xFFFF800FFFFFFFFF  direct map of the first 64GB of physical memory
  *                                          (page tables, frames, framebuffer)
  *
- * The kernel's own page tables also identity map the first 4GB (see bootloader/init.asm).
+ * The kernel's own page tables identity map the first 4GB (see bootloader/init.asm).
  */
 #define KERNEL_SPACE_END    0x800000
 #define USER_SPACE_START    KERNEL_SPACE_END
