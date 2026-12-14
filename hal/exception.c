@@ -24,6 +24,7 @@
 #include <mm/kstack.h>
 #include <proc/signal.h>
 #include <mm/mmap.h>
+#include <mm/paging.h>
 #include <hal/percpu.h>
 
 static const char *exception_names[32] = {
@@ -50,6 +51,27 @@ void exception_handler(struct regs *r) {
     // no processes, stacks or mappings to fix up: straight to the report
     if(!user && !sched_on)
         goto report;
+
+    /*
+     * A fault in the actual copy_{to,from}_user instruction range is an
+     * invalid user buffer, not a fatal kernel bug. Restrict the fixup to that
+     * range so an unrelated interrupt-handler fault cannot consume it.
+     */
+    if(!user && r->int_no == 14) {
+        uintptr_t rip = (uintptr_t) r->rip;
+        uintptr_t start = this_cpu_read(uaccess_start);
+        uintptr_t end = this_cpu_read(uaccess_end);
+        uintptr_t fixup = this_cpu_read(uaccess_fixup);
+        if(fixup && start && end > start && rip >= start && rip < end) {
+            this_cpu_write(uaccess_fixup, 0);
+            this_cpu_write(uaccess_start, 0);
+            this_cpu_write(uaccess_end, 0);
+            if(vmm_smap_active())
+                asm volatile("clac" ::: "memory");
+            r->rip = fixup;
+            return;
+        }
+    }
     
     // Write to a copy-on-write page (after fork): the page is copied, try again
     // (also when the kernel writes into it for the program in a system call)
