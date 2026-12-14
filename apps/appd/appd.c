@@ -672,7 +672,7 @@ int main(void) {
         st = mx_timer_set(catalog_timer, CATALOG_POLL_NS, CATALOG_POLL_NS,
                           MX_TIMER_RELATIVE);
     if(st != MX_OK) {
-        fprintf(stderr, "appd: can't start catalog timer: %s\\n", strerror(-st));
+        fprintf(stderr, "appd: can't start catalog timer: %s\n", strerror(-st));
         return 1;
     }
 
@@ -695,7 +695,7 @@ int main(void) {
             mx_timer_ack(catalog_timer, 0);
             mx_status_t scan_status = scan_catalog();
             if(scan_status != MX_OK)
-                fprintf(stderr, "appd: catalog scan failed: %s\\n", strerror(-scan_status));
+                fprintf(stderr, "appd: catalog scan failed: %s\n", strerror(-scan_status));
         }
         if(mx_object_wait_one(service, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
             fprintf(stderr, "appd: service registry disconnected\n");
