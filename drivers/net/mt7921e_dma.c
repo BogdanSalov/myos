@@ -708,8 +708,7 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
                          ((uint32_t) raw[offset + 6U] << 16) |
                          ((uint32_t) raw[offset + 7U] << 24);
         uint8_t rcpi0 = (uint8_t) prxv1;
-        if(rcpi0 != 0)
-            *rssi_dbm = (int8_t) (((int) rcpi0 - 220) / 2);
+        *rssi_dbm = (int8_t) (((int) rcpi0 - 220) / 2);
         offset += 8U;
         if(rxd1 & (1U << 15))
             offset += 72U; /* RXD group 5 */
