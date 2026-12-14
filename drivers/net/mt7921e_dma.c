@@ -439,7 +439,7 @@ int mt7921e_wait_firmware_power(uint32_t timeout_ms) {
             return 0;
         mdelay(1);
     }
-    printk(KERN_ERR "mt7921e: ROM MCU did not reach firmware-download power state\\n");
+    printk(KERN_ERR "mt7921e: ROM MCU did not reach firmware-download power state\n");
     return -1;
 }
 
@@ -454,7 +454,7 @@ int mt7921e_wait_firmware_ready(uint32_t timeout_ms) {
             return 0;
         mdelay(1);
     }
-    printk(KERN_ERR "mt7921e: N9 firmware did not become ready\\n");
+    printk(KERN_ERR "mt7921e: N9 firmware did not become ready\n");
     return -1;
 }
 
