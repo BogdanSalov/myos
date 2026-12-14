@@ -23,8 +23,8 @@
 #define BLOCKS_PER_BYTE 8
 #define BLOCKS_LEN 4096
 #define BYTE_SET 0xFFFFFFFF
-// One bit per 4KB block: 0x8000 * 32 bits covers 4GB of physical memory
-#define BITMAP_LEN 0x8000
+// One bit per 4KB block: 0x80000 * 32 bits covers 64GB of physical memory
+#define BITMAP_LEN 0x80000
 
 /*
  * Memory layout (x86_64)
@@ -41,7 +41,7 @@
 #define USER_SPACE_START    KERNEL_SPACE_END
 #define USER_SPACE_END      0x0000800000000000ULL
 #define HHDM_BASE           0xFFFF800000000000ULL
-#define HHDM_SIZE           0x100000000ULL
+#define HHDM_SIZE           0x1000000000ULL
 
 typedef uint64_t mm_addr_t;     // physical address
 typedef uint64_t vmm_addr_t;    // virtual address
