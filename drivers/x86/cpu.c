@@ -70,7 +70,7 @@ int cpu_random_bytes(void *buffer, size_t length) {
         unsigned char ready = 0U;
         for(unsigned attempt = 0; attempt < 10U; attempt++) {
             asm volatile("rdrand %0; setc %1"
-                         : "=&r"(value), "=qm"(ready));
+                         : "=&r"(value), "=qm"(ready) : : "cc");
             if(ready)
                 break;
         }
