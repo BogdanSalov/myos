@@ -4,6 +4,7 @@
 #include <types.h>
 
 #define MT7921E_MCU_TXD_SIZE 64U
+#define MT7921E_MCU_UNI_TXD_SIZE 48U
 #define MT7921E_MCU_RXD_SIZE 36U
 #define MT7921E_MCU_MAX_PAYLOAD 4032U
 
