@@ -56,6 +56,10 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_wpa2_derive_ptk(test_pmk, aa, spa, anonce, snonce, ptk) == 0 &&
         memcmp(ptk, expected_ptk, sizeof(ptk)) == 0;
     check("WPA2 PRF-512 PTK known vector", ptk_ok);
+    int ordering_ok =
+        mt7921e_wpa2_derive_ptk(test_pmk, spa, aa, snonce, anonce, ptk) == 0 &&
+        memcmp(ptk, expected_ptk, sizeof(ptk)) == 0;
+    check("WPA2 PTK is independent of input ordering", ordering_ok);
 
     uint8_t mic[16], expected_mic[16];
     static const char mic_hex[] = "8f7dbf60410e0f22e3c8469be296671c";
