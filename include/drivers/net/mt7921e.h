@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_H
 
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_tx.h>
 #include <lib/net/wireless.h>
 
 /* Register the MediaTek MT7921E PCIe device driver. */
@@ -12,6 +13,10 @@ int mt7921e_ioctl(uint64_t request, void *user_argument);
 void mt7921e_firmware_init(void);
 /* True only after firmware is running and NIC capabilities were validated. */
 int mt7921e_is_ready(void);
+/* Submit management or station-to-AP EAPOL MPDU using firmware indices. */
+int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
+                            uint16_t wlan_index, uint8_t own_mac_index,
+                            uint16_t fixed_rate, int no_ack);
 int mt7921e_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
 #define MT7921E_SCAN_MAX_CHANNELS 64U
