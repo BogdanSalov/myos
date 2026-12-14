@@ -231,6 +231,16 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(mt7921e_hw_scan_request_t) == 1186U,
                "MT7921E hardware scan request layout mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_hw_scan_request_t, ssids) == 8U,
+               "MT7921E scan SSID offset mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_hw_scan_request_t, channels) == 160U,
+               "MT7921E scan channel offset mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_hw_scan_request_t, ies) == 226U,
+               "MT7921E scan IE offset mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_hw_scan_request_t, extended_channels) == 830U,
+               "MT7921E extended channel offset mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_hw_scan_request_t, ssid_type_extended) == 1185U,
+               "MT7921E scan extension offset mismatch");
 
 static void mt7921e_store_le32(uint8_t *p, uint32_t value) {
     p[0] = (uint8_t) value;
