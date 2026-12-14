@@ -29,7 +29,7 @@ typedef struct {
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
-    uint16_t wlan_index;
+    uint16_t wlan_index; /* Interface/BMC WTBL entry, not the AP peer. */
     uint16_t beacon_interval;
     uint16_t non_ht_basic_phy;
     uint8_t bssid[6];
@@ -38,7 +38,7 @@ typedef struct {
 typedef struct {
     uint8_t bss_index;
     uint8_t omac_index;
-    uint16_t wlan_index;
+    uint16_t wlan_index; /* AP peer WTBL entry. */
     uint16_t association_id;
     uint8_t qos;
     uint8_t peer_address[6];
