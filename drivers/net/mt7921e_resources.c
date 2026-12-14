@@ -1,10 +1,9 @@
 /*
  * MyOS-native MT7921E firmware resource allocator.
  *
- * This is a bounded resource manager, not a copy of a Linux wireless object
- * model. It owns the lifetime of the three firmware indices needed by the
- * current BSS/STA command builders. Hardware-specific usable ranges are
- * provided by a validated chip profile rather than guessed here.
+ * The allocator tracks BSS, OMAC, interface/BMC WTBL and peer-station WTBL
+ * indices independently. Chip-specific usable ranges come from a validated
+ * resource profile; this module never guesses firmware-reserved entries.
  */
 #include <types.h>
 #include <lib/string.h>
@@ -36,10 +35,15 @@ static resource_slot_t wlan_slots[MT7921E_RESOURCE_WLAN_SPACE];
 static mt7921e_resource_limits_t resource_limits;
 static uint32_t next_generation = 1U;
 static int resources_initialized;
-static int range_valid(uint16_t first, uint16_t count,
-                       uint16_t space) {
+
+static int range_valid(uint16_t first, uint16_t count, uint16_t space) {
     return count != 0U && first < space &&
            count <= (uint16_t)(space - first);
+}
+
+static int ranges_overlap(uint16_t a_first, uint16_t a_count,
+                          uint16_t b_first, uint16_t b_count) {
+    return a_first < b_first + b_count && b_first < a_first + a_count;
 }
 
 static int handle_matches_locked(const mt7921e_resource_handle_t *h) {
@@ -47,23 +51,28 @@ static int handle_matches_locked(const mt7921e_resource_handle_t *h) {
         return 0;
     if(h->bss_index < resource_limits.bss_first ||
        h->omac_index < resource_limits.omac_first ||
-       h->wlan_index < resource_limits.wlan_first)
+       h->bmc_wlan_index < resource_limits.bmc_wlan_first ||
+       h->station_wlan_index < resource_limits.station_wlan_first)
         return 0;
     if((uint16_t)h->bss_index >=
            resource_limits.bss_first + resource_limits.bss_count ||
        (uint16_t)h->omac_index >=
            resource_limits.omac_first + resource_limits.omac_count ||
-       h->wlan_index >=
-           resource_limits.wlan_first + resource_limits.wlan_count)
+       h->bmc_wlan_index >=
+           resource_limits.bmc_wlan_first + resource_limits.bmc_wlan_count ||
+       h->station_wlan_index >=
+           resource_limits.station_wlan_first + resource_limits.station_wlan_count)
         return 0;
 
     const resource_slot_t *b = &bss_slots[h->bss_index];
     const resource_slot_t *o = &omac_slots[h->omac_index];
-    const resource_slot_t *w = &wlan_slots[h->wlan_index];
-    return b->used && o->used && w->used &&
+    const resource_slot_t *bw = &wlan_slots[h->bmc_wlan_index];
+    const resource_slot_t *sw = &wlan_slots[h->station_wlan_index];
+    return b->used && o->used && bw->used && sw->used &&
            b->generation == h->generation &&
            o->generation == h->generation &&
-           w->generation == h->generation;
+           bw->generation == h->generation &&
+           sw->generation == h->generation;
 }
 
 int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
@@ -72,8 +81,12 @@ int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
                     MT7921E_RESOURCE_BSS_SPACE) ||
        !range_valid(limits->omac_first, limits->omac_count,
                     MT7921E_RESOURCE_OMAC_SPACE) ||
-       !range_valid(limits->wlan_first, limits->wlan_count,
-                    MT7921E_RESOURCE_WLAN_SPACE))
+       !range_valid(limits->bmc_wlan_first, limits->bmc_wlan_count,
+                    MT7921E_RESOURCE_WLAN_SPACE) ||
+       !range_valid(limits->station_wlan_first, limits->station_wlan_count,
+                    MT7921E_RESOURCE_WLAN_SPACE) ||
+       ranges_overlap(limits->bmc_wlan_first, limits->bmc_wlan_count,
+                      limits->station_wlan_first, limits->station_wlan_count))
         return -1;
 
     uint64_t flags = resource_lock_acquire();
@@ -116,13 +129,15 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
         return -1;
     }
 
-    uint16_t bss, omac, wlan;
+    uint16_t bss, omac, bmc_wlan, station_wlan;
     if(find_free(bss_slots, resource_limits.bss_first,
                  resource_limits.bss_count, &bss) < 0 ||
        find_free(omac_slots, resource_limits.omac_first,
                  resource_limits.omac_count, &omac) < 0 ||
-       find_free(wlan_slots, resource_limits.wlan_first,
-                 resource_limits.wlan_count, &wlan) < 0) {
+       find_free(wlan_slots, resource_limits.bmc_wlan_first,
+                 resource_limits.bmc_wlan_count, &bmc_wlan) < 0 ||
+       find_free(wlan_slots, resource_limits.station_wlan_first,
+                 resource_limits.station_wlan_count, &station_wlan) < 0) {
         resource_lock_release(flags);
         memset(handle, 0, sizeof(*handle));
         return -2;
@@ -141,12 +156,15 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
     bss_slots[bss].generation = generation;
     omac_slots[omac].used = 1U;
     omac_slots[omac].generation = generation;
-    wlan_slots[wlan].used = 1U;
-    wlan_slots[wlan].generation = generation;
+    wlan_slots[bmc_wlan].used = 1U;
+    wlan_slots[bmc_wlan].generation = generation;
+    wlan_slots[station_wlan].used = 1U;
+    wlan_slots[station_wlan].generation = generation;
 
     handle->bss_index = (uint8_t)bss;
     handle->omac_index = (uint8_t)omac;
-    handle->wlan_index = wlan;
+    handle->bmc_wlan_index = bmc_wlan;
+    handle->station_wlan_index = station_wlan;
     handle->generation = generation;
     resource_lock_release(flags);
     return 0;
@@ -164,10 +182,12 @@ int mt7921e_resources_release(const mt7921e_resource_handle_t *handle) {
 
     bss_slots[handle->bss_index].used = 0U;
     omac_slots[handle->omac_index].used = 0U;
-    wlan_slots[handle->wlan_index].used = 0U;
+    wlan_slots[handle->bmc_wlan_index].used = 0U;
+    wlan_slots[handle->station_wlan_index].used = 0U;
     bss_slots[handle->bss_index].generation = 0U;
     omac_slots[handle->omac_index].generation = 0U;
-    wlan_slots[handle->wlan_index].generation = 0U;
+    wlan_slots[handle->bmc_wlan_index].generation = 0U;
+    wlan_slots[handle->station_wlan_index].generation = 0U;
     resource_lock_release(flags);
     return 0;
 }
