@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PNG Viewer
+Exec=/apps/pngview
+Terminal=false
+X-MyOS-Windowed=true
+Categories=Graphics;Viewer;
