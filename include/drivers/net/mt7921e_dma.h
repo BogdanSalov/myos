@@ -16,6 +16,8 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
 int mt7921e_power_release(volatile void *mmio, size_t mmio_size);
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
+/* Enable WFDMA RX/TX after PCI bus mastering and ring setup. */
+int mt7921e_dma_start(void);
 /* Disable both WFDMA directions and wait until hardware reports idle. */
 int mt7921e_dma_stop(void);
 /* Initialization-only WFDMA0/DMASHDL reset; leaves DMA disabled. */
