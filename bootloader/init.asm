@@ -142,7 +142,7 @@ loader:
 
     ; CR4: PAE (bit 5), OSFXSR (bit 9), OSXMMEXCPT (bit 10)
     mov eax, cr4
-    or eax, (1 << 5) | (1 << 9) | (1 << 10)
+    or eax, (1 << 4) | (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
 
     ; EFER.LME (MSR 0xC0000080, bit 8)
