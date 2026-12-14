@@ -19,14 +19,17 @@ typedef struct {
     uint16_t bss_count;
     uint16_t omac_first;
     uint16_t omac_count;
-    uint16_t wlan_first;
-    uint16_t wlan_count;
+    uint16_t bmc_wlan_first;
+    uint16_t bmc_wlan_count;
+    uint16_t station_wlan_first;
+    uint16_t station_wlan_count;
 } mt7921e_resource_limits_t;
 
 typedef struct {
     uint8_t bss_index;
     uint8_t omac_index;
-    uint16_t wlan_index;
+    uint16_t bmc_wlan_index;
+    uint16_t station_wlan_index;
     uint32_t generation;
 } mt7921e_resource_handle_t;
 
