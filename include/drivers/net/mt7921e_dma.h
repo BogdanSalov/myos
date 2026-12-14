@@ -7,7 +7,7 @@
  * Highest BAR0 offset used by the WFDMA ring and prefetch registers, plus the
  * register width. The caller must pass the actual mapped BAR length.
  */
-#define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000d4688U
+#define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000d4684U
 
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
