@@ -205,7 +205,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     got_response = 1;
                 }
             } else if(poll == -1) {
-                printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\\n");
+                printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
             } else if(poll == -2) {
                 result = -1;
                 goto out;
