@@ -10,7 +10,7 @@
  * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
- * it opens the devices itself), listens on GUI_SOCKET and starts the programs
+ * it opens the devices itself) and starts the programs
  * given. Each client receives a private kernel channel and shared Surface;
  * the compositor maps the VMO-backed pages and composes the windows.
  * together on the screen with a title bar, a frame and a mouse pointer.
@@ -70,8 +70,8 @@
 #define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
 typedef struct {
-    int fd;                     // -1: free
-    mx_handle_t h;              // fd as a handle, to wait on
+    int fd;                     // -1: free, 0: active channel client
+    mx_handle_t h;              // client channel
     int trusted;                // the shell's connection (-s): panels, the window list
     int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
 } client_t;
@@ -951,7 +951,7 @@ static int client_request(int c) {
     uint32_t bytes = 0, nhandles = 0;
     mx_status_t st = h_channel_read(clients[c].h, &m, sizeof(m), handles,
                                     H_CHANNEL_MAX_HANDLES, &bytes, &nhandles);
-    if(st != MX_OK) return st == MX_ERR_SHOULD_WAIT ? 0 : -1;
+    if(st < 0) return errno == EAGAIN ? 0 : -1;
     if(bytes != sizeof(m)) {
         for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
         return -1;
@@ -1422,64 +1422,50 @@ static void mouse_events(input_event_t *ev, int n) {
  * (socketpair, the child's end number in GUI_FD), which is privileged: panels,
  * the window list (include/lib/gui.h). Nobody else can get such a connection
  */
+extern char **environ;
+
+/* Spawn with startup handles [registry, GUI channel]. */
 static int start_program(char *cmd, int shell) {
     static char copy[MAX_START + 1][128];
     static int used = 0;
-    if(used > MAX_START)
-        return -1;
+    if(used > MAX_START) return -1;
     char *s = copy[used++];
     strncpy(s, cmd, 127);
+    s[127] = 0;
     char *argv[16];
     int argc = 0;
     while(*s && argc < 15) {
-        while(*s == ' ')
-            *s++ = 0;
-        if(*s == 0)
-            break;
+        while(*s == ' ') *s++ = 0;
+        if(!*s) break;
         argv[argc++] = s;
-        while(*s && *s != ' ')
-            s++;
+        while(*s && *s != ' ') s++;
     }
-    argv[argc] = NULL;
-    if(argc == 0)
-        return -1;
-    int sv[2] = { -1, -1 }, slot = -1;
-    mx_handle_t h = MX_HANDLE_INVALID;
-    if(shell) {
-        for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-            if(clients[i].fd < 0)
-                slot = i;
-        if(slot < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
-            return -1;
-        if(mx_handle_from_fd(sv[0], MX_RIGHT_WAIT, &h) != MX_OK) {
-            close(sv[0]);
-            close(sv[1]);
-            return -1;
-        }
+    argv[argc] = 0;
+    if(argc == 0) return -1;
+
+    int slot = -1;
+    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
+        if(clients[i].fd < 0) slot = i;
+    if(slot < 0) return -1;
+
+    int pair[2] = { H_INVALID, H_INVALID };
+    if(h_channel_create(0, pair) < 0) return -1;
+    mx_handle_t child_registry = MX_HANDLE_INVALID;
+    mx_handle_t root = mx_startup_handle(0);
+    if(root == MX_HANDLE_INVALID || mx_svc_clone(root, &child_registry) != MX_OK) {
+        h_close(pair[0]); h_close(pair[1]); return -1;
     }
-    int pid = fork();
-    if(pid == 0) {
-        if(shell) {
-            char num[16];
-            snprintf(num, sizeof(num), "%d", sv[1]);
-            fcntl(sv[1], F_SETFD, 0);       // this end stays open in the program
-            setenv("GUI_FD", num, 1);
-        }
-        execvp(argv[0], argv);
-        exit(127);
+    int32_t child_handles[2] = { child_registry, pair[1] };
+    int process = h_process_spawn(argv[0], argv, environ, child_handles, 2, H_SPAWN_NEW_PGROUP);
+    if(process < 0) {
+        h_close(child_registry); h_close(pair[0]); h_close(pair[1]); return -1;
     }
-    if(shell) {
-        close(sv[1]);
-        if(pid < 0) {
-            mx_handle_close(h);
-            close(sv[0]);
-            return -1;
-        }
-        clients[slot].fd = sv[0];
-        clients[slot].h = h;
-        clients[slot].trusted = 1;
-    }
-    return pid;
+    h_close(process);
+    clients[slot].fd = 0;
+    clients[slot].h = pair[0];
+    clients[slot].trusted = shell;
+    clients[slot].watch = 0;
+    return 0;
 }
 
 // Wait set cookies besides the client numbers
@@ -1541,17 +1527,6 @@ int main(int argc, char **argv) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strcpy(addr.sun_path, GUI_SOCKET);
-    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    mx_handle_t ls_h = MX_HANDLE_INVALID;
-    if(ls < 0 || bind(ls, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(ls, MAX_CLIENTS) < 0 ||
-       mx_handle_from_fd(ls, MX_RIGHT_WAIT, &ls_h) != MX_OK) {
-        printf("compositor: %s: %s\n", GUI_SOCKET, strerror(errno));
-        return 1;
-    }
     if(seat.kbd == MX_HANDLE_INVALID && seat.mouse == MX_HANDLE_INVALID) {
         printf("compositor: no input devices\n");
         return 1;
@@ -1595,7 +1570,6 @@ int main(int argc, char **argv) {
         // is PEER_CLOSED: closed, the next ENABLE brings new ones)
         mx_waitset_t ws;
         mx_waitset_init(&ws);
-        mx_waitset_add(&ws, ls_h, MX_SIGNAL_READABLE, (uint64_t) W_LISTEN);
         if(enabled && seat.kbd != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat.kbd, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_KBD);
         if(enabled && seat.mouse != MX_HANDLE_INVALID)
@@ -1618,23 +1592,7 @@ int main(int argc, char **argv) {
             break;
         for(uint32_t k = 0; k < nres; k++) {
             int who = (int) (int64_t) res[k].cookie;
-            if(who == W_LISTEN) {
-                int c;
-                while((c = accept(ls, NULL, NULL)) >= 0) {
-                    int slot = -1;
-                    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-                        if(clients[i].fd < 0)
-                            slot = i;
-                    mx_handle_t h = MX_HANDLE_INVALID;
-                    if(slot < 0 || mx_handle_from_fd(c, MX_RIGHT_WAIT, &h) != MX_OK) {
-                        close(c);
-                        continue;
-                    }
-                    fcntl(c, F_SETFD, FD_CLOEXEC);
-                    clients[slot].fd = c;
-                    clients[slot].h = h;
-                }
-            } else if(who == W_SEAT) {
+            if(who == W_SEAT) {
                 continue;       // read at the top of the loop
             } else if(who == W_KBD) {
                 read_input(&seat.kbd, 1);
@@ -1671,8 +1629,6 @@ int main(int argc, char **argv) {
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(clients[i].fd >= 0)
             drop_client(i);
-    mx_handle_close(ls_h);
-    close(ls);
     // Give the started programs a moment to see the end
     for(int i = 0; i < 50; i++) {
         int status;
