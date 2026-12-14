@@ -198,7 +198,7 @@ static void text(gui_window_t *w, int x, int y, const char *s, uint32_t c, int m
 
 // Width of one task button, and where they start
 static int task_w(void) {
-    int room = panel->w - START_W - 16 - TRAY_W - 8;
+    int room = panel->canvas.width - START_W - 16 - TRAY_W - 8;
     if(task_count == 0 || room <= 0)
         return 0;
     int bw = room / task_count;
@@ -208,10 +208,10 @@ static int task_w(void) {
 
 static void draw_panel(void) {
     gui_window_t *w = panel;
-    gui_fill(w, 0, 0, w->w, w->h, C_PANEL);
-    gui_fill(w, 0, 0, w->w, 1, C_LINE);
+    gui_fill(w, 0, 0, w->canvas.width, w->canvas.height, C_PANEL);
+    gui_fill(w, 0, 0, w->canvas.width, 1, C_LINE);
     // START
-    gui_fill(w, 4, 4, START_W, w->h - 8, menu ? C_ACCENT : panel_hover == -2 ? C_HOVER : C_PANEL2);
+    gui_fill(w, 4, 4, START_W, w->canvas.height - 8, menu ? C_ACCENT : panel_hover == -2 ? C_HOVER : C_PANEL2);
     gui_fill(w, 12, 11, 10, 10, menu ? 0xFFFFFF : C_ACCENT);
     text(w, 28, 12, "START", C_TEXT, 6);
     // The windows
@@ -221,15 +221,15 @@ static void draw_panel(void) {
         int x = TASK_X0 + i * bw;
         int focused = (t->state & GUI_WIN_FOCUSED) && !(t->state & GUI_STATE_MINIMIZED);
         uint32_t bg = focused ? C_HOVER : panel_hover == i ? C_PANEL2 : C_PANEL;
-        gui_fill(w, x, 4, bw - 4, w->h - 8, bg);
+        gui_fill(w, x, 4, bw - 4, w->canvas.height - 8, bg);
         if(focused)
-            gui_fill(w, x, w->h - 6, bw - 4, 2, C_ACCENT);
+            gui_fill(w, x, w->canvas.height - 6, bw - 4, 2, C_ACCENT);
         text(w, x + 8, 12, t->title[0] ? t->title : "(untitled)",
              (t->state & GUI_STATE_MINIMIZED) ? C_MUTED : C_TEXT, (bw - 16) / 8);
     }
     // The clock
-    int tx = w->w - TRAY_W;
-    gui_fill(w, tx - 8, 6, 1, w->h - 12, C_LINE);
+    int tx = w->canvas.width - TRAY_W;
+    gui_fill(w, tx - 8, 6, 1, w->canvas.height - 12, C_LINE);
     time_info_t ti;
     char clock[16] = "--:--", date[16] = "----------";
     if(gettime(&ti) == 0) {
@@ -243,18 +243,18 @@ static void draw_panel(void) {
 
 static void draw_menu(void) {
     gui_window_t *w = menu;
-    gui_fill(w, 0, 0, w->w, w->h, C_BG);
-    gui_fill(w, 0, 0, w->w, 1, C_LINE);
-    gui_fill(w, 0, 0, 1, w->h, C_LINE);
-    gui_fill(w, w->w - 1, 0, 1, w->h, C_LINE);
+    gui_fill(w, 0, 0, w->canvas.width, w->canvas.height, C_BG);
+    gui_fill(w, 0, 0, w->canvas.width, 1, C_LINE);
+    gui_fill(w, 0, 0, 1, w->canvas.height, C_LINE);
+    gui_fill(w, w->canvas.width - 1, 0, 1, w->canvas.height, C_LINE);
     // Header: the search line
-    gui_fill(w, 1, 1, w->w - 2, 48, C_PANEL);
+    gui_fill(w, 1, 1, w->canvas.width - 2, 48, C_PANEL);
     gui_fill(w, 12, 10, 28, 28, C_ACCENT);
     text(w, 22, 20, "M", 0xFFFFFF, 1);
-    gui_fill(w, 52, 10, w->w - 64, 28, C_BG);
+    gui_fill(w, 52, 10, w->canvas.width - 64, 28, C_BG);
     if(search_len) {
-        text(w, 62, 20, search, C_TEXT, (w->w - 84) / 8);
-        int cx = 62 + 8 * (search_len < (w->w - 84) / 8 ? search_len : (w->w - 84) / 8);
+        text(w, 62, 20, search, C_TEXT, (w->canvas.width - 84) / 8);
+        int cx = 62 + 8 * (search_len < (w->canvas.width - 84) / 8 ? search_len : (w->canvas.width - 84) / 8);
         gui_fill(w, cx, 18, 2, 12, C_ACCENT);
     } else {
         text(w, 62, 20, "Type to search", C_MUTED, 30);
@@ -268,33 +268,33 @@ static void draw_menu(void) {
             break;
         int y = LIST_Y + r * ROW_H;
         if(scroll_offset + r == selected)
-            gui_fill(w, 8, y, w->w - 16, ROW_H - 4, C_PANEL2);
+            gui_fill(w, 8, y, w->canvas.width - 16, ROW_H - 4, C_PANEL2);
         else if(r == menu_hover)
-            gui_fill(w, 8, y, w->w - 16, ROW_H - 4, C_PANEL);
+            gui_fill(w, 8, y, w->canvas.width - 16, ROW_H - 4, C_PANEL);
         static const uint32_t colors[] = { 0x5686D8, 0x4AAB88, 0xB47BCB, 0xC18A50 };
         gui_fill(w, 16, y + 5, 16, 16, colors[index % 4]);
-        text(w, 42, y + 9, apps[index].name, C_TEXT, (w->w - 60) / 8);
+        text(w, 42, y + 9, apps[index].name, C_TEXT, (w->canvas.width - 60) / 8);
     }
     if(total == 0)
         text(w, 16, LIST_Y + 10, app_count ? "Nothing found" : "No applications", C_MUTED, 30);
     if(total > rows) {      // a scroll bar
         int track = rows * ROW_H, bar = track * rows / total;
-        gui_fill(w, w->w - 6, LIST_Y + track * scroll_offset / total, 3, bar, C_LINE);
+        gui_fill(w, w->canvas.width - 6, LIST_Y + track * scroll_offset / total, 3, bar, C_LINE);
     }
     // Power
-    int py = w->h - POWER_H;
-    gui_fill(w, 1, py, w->w - 2, POWER_H - 1, C_PANEL);
+    int py = w->canvas.height - POWER_H;
+    gui_fill(w, 1, py, w->canvas.width - 2, POWER_H - 1, C_PANEL);
     if(confirm_action) {
         text(w, 16, py + 22, confirm_action == 1 ? "Power off?" : "Restart?", C_TEXT, 12);
-        gui_fill(w, w->w - 172, py + 11, 76, 30, C_RED);
-        text(w, w->w - 146, py + 22, "YES", C_TEXT, 3);
-        gui_fill(w, w->w - 88, py + 11, 76, 30, C_LINE);
-        text(w, w->w - 58, py + 22, "NO", C_TEXT, 2);
+        gui_fill(w, w->canvas.width - 172, py + 11, 76, 30, C_RED);
+        text(w, w->canvas.width - 146, py + 22, "YES", C_TEXT, 3);
+        gui_fill(w, w->canvas.width - 88, py + 11, 76, 30, C_LINE);
+        text(w, w->canvas.width - 58, py + 22, "NO", C_TEXT, 2);
     } else {
-        gui_fill(w, w->w - 220, py + 11, 100, 30, C_PANEL2);
-        text(w, w->w - 210, py + 22, "POWER OFF", C_TEXT, 9);
-        gui_fill(w, w->w - 112, py + 11, 100, 30, C_PANEL2);
-        text(w, w->w - 94, py + 22, "RESTART", C_TEXT, 7);
+        gui_fill(w, w->canvas.width - 220, py + 11, 100, 30, C_PANEL2);
+        text(w, w->canvas.width - 210, py + 22, "POWER OFF", C_TEXT, 9);
+        gui_fill(w, w->canvas.width - 112, py + 11, 100, 30, C_PANEL2);
+        text(w, w->canvas.width - 94, py + 22, "RESTART", C_TEXT, 7);
     }
     gui_damage(w, 0, 0, 0, 0);
 }
@@ -344,23 +344,23 @@ static void menu_scroll(int d) {
 }
 
 static void menu_click(int x, int y) {
-    int py = menu->h - POWER_H;
+    int py = menu->canvas.height - POWER_H;
     if(y >= py + 11 && y < py + 41) {
         if(confirm_action) {
-            if(x >= menu->w - 172 && x < menu->w - 96) {
+            if(x >= menu->canvas.width - 172 && x < menu->canvas.width - 96) {
                 if(confirm_action == 1) poweroff();
                 else reboot();
             }
             confirm_action = 0;
-        } else if(x >= menu->w - 220 && x < menu->w - 120) {
+        } else if(x >= menu->canvas.width - 220 && x < menu->canvas.width - 120) {
             confirm_action = 1;
-        } else if(x >= menu->w - 112 && x < menu->w - 12) {
+        } else if(x >= menu->canvas.width - 112 && x < menu->canvas.width - 12) {
             confirm_action = 2;
         }
         menu_dirty = 1;
         return;
     }
-    if(y >= LIST_Y && y < LIST_Y + list_rows() * ROW_H && x >= 8 && x < menu->w - 8) {
+    if(y >= LIST_Y && y < LIST_Y + list_rows() * ROW_H && x >= 8 && x < menu->canvas.width - 8) {
         int index = visible_app(scroll_offset + (y - LIST_Y) / ROW_H);
         if(index >= 0) {
             launch(index);

@@ -65,7 +65,7 @@ static void draw_cell(int x, int y, cell_t c, int cursor) {
     const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
     int px = PAD + x * cw, py = PAD + y * ch;
     for(int r = 0; r < ch; r++) {
-        uint32_t *row = win->pixels + (py + r) * win->w + px;
+        uint32_t *row = win->canvas.pixels + (py + r) * win->canvas.width + px;
         int gy = r - scale;     // a line of space above and below the glyph
         unsigned char bits = (gy >= 0 && gy < 8 * scale) ? g[gy / scale] : 0;
         if((c.attr & VT_UNDERLINE) && r >= ch - scale)
@@ -76,12 +76,12 @@ static void draw_cell(int x, int y, cell_t c, int cursor) {
     if(cursor && !focused) {       // a hollow box
         uint32_t col = palette[VT_DEF_FG];
         for(int k = 0; k < cw; k++) {
-            win->pixels[py * win->w + px + k] = col;
-            win->pixels[(py + ch - 1) * win->w + px + k] = col;
+            win->canvas.pixels[py * win->canvas.stride + px + k] = col;
+            win->canvas.pixels[(py + ch - 1) * win->canvas.stride + px + k] = col;
         }
         for(int r = 0; r < ch; r++) {
-            win->pixels[(py + r) * win->w + px] = col;
-            win->pixels[(py + r) * win->w + px + cw - 1] = col;
+            win->canvas.pixels[(py + r) * win->canvas.stride + px] = col;
+            win->canvas.pixels[(py + r) * win->canvas.stride + px + cw - 1] = col;
         }
     }
 }
@@ -89,7 +89,7 @@ static void draw_cell(int x, int y, cell_t c, int cursor) {
 static void render() {
     int all = vt.all_dirty;
     if(all)
-        gui_fill(win, 0, 0, win->w, win->h, palette[VT_DEF_BG]);
+        gui_fill(win, 0, 0, win->canvas.width, win->canvas.height, palette[VT_DEF_BG]);
     int y0 = rows, y1 = -1;
     for(int y = 0; y < rows; y++) {
         if(!vt_row_dirty(&vt, y))
@@ -100,9 +100,9 @@ static void render() {
             draw_cell(x, y, vt_cell(&vt, x, y), vt_is_cursor(&vt, x, y));
     }
     if(all)
-        gui_damage(win, 0, 0, win->w, win->h);
+        gui_damage(win, 0, 0, win->canvas.width, win->canvas.height);
     else if(y1 >= 0)
-        gui_damage(win, 0, PAD + y0 * ch, win->w, (y1 - y0 + 1) * ch);
+        gui_damage(win, 0, PAD + y0 * ch, win->canvas.width, (y1 - y0 + 1) * ch);
 }
 
 static int set_size(int c, int r) {

@@ -3854,7 +3854,7 @@ static void test_compositor() {
     check("compositor: only one at a time", fork_wait(pid2) == 1);
 
     gui_window_t *w = gui_create("test", 120, 80, 0);
-    check("compositor: a window", w != NULL && w->id > 0 && w->w == 120 && w->h == 80 && w->pixels != NULL &&
+    check("compositor: a window", w != NULL && w->id > 0 && w->canvas.width == 120 && w->canvas.height == 80 && w->canvas.pixels != NULL &&
           gui_window(w->id) == w);
     gui_event_t ev;
     if(w == NULL) {
@@ -3890,7 +3890,7 @@ static void test_compositor() {
     INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_F4, 1), EV(EV_KEY, KC_F4, 0), EV(EV_KEY, KC_LEFTALT, 0),
            EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: Alt+F4 sends close", gui_wait(&ev, GUI_CLOSE, 1000) && ev.win == w->id);
-    check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->w == 200 && w->h == 100 &&
+    check("compositor: resize", gui_resize(w, 200, 100) == 0 && w->canvas.width == 200 && w->canvas.height == 100 &&
           gui_damage(w, 0, 0, 200, 100) == 0 && gui_wait(&ev, GUI_FRAME, 1000));
     // Full screen: the compositor says so, gives the size of the screen, and
     // copies this buffer to the screen
@@ -3900,7 +3900,7 @@ static void test_compositor() {
     int st = gui_set_fullscreen(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) && ev.value == GUI_STATE_FULLSCREEN;
     check("compositor: full screen: GUI_STATE, the size of the screen", st && gui_wait(&ev, GUI_RESIZE, 1000) &&
           ev.w == (int) fi.width && ev.h == (int) fi.height && gui_resize(w, ev.w, ev.h) == 0);
-    gui_fill(w, 0, 0, w->w, w->h, 0x00ABCDEF);
+    gui_fill(w, 0, 0, w->canvas.width, w->canvas.height, 0x00ABCDEF);
     int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
     // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
     // before this damage was drawn: the next frames bring it
