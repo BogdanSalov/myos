@@ -209,6 +209,9 @@ static mt7921e_queued_event_t mcu_events[MCU_EVENT_QUEUE_COUNT];
 static uint8_t mcu_event_head;
 static uint8_t mcu_event_count;
 static uint32_t mcu_event_dropped;
+static uint8_t mcu_scan_done_sequence;
+
+static uint32_t load_le32(const void *ptr);
 
 static int mcu_event_enqueue(const void *packet, size_t length) {
     if(packet == NULL || length < MT7921E_MCU_RXD_SIZE ||
@@ -224,6 +227,11 @@ static int mcu_event_enqueue(const void *packet, size_t length) {
 
     uint8_t index = (uint8_t) ((mcu_event_head + mcu_event_count) %
                                MCU_EVENT_QUEUE_COUNT);
+    mt7921e_mcu_event_t decoded;
+    if(mt7921e_mcu_decode_event(packet, length, &decoded) == 0 &&
+       decoded.event_id == 0x0dU && decoded.payload_length >= 1U)
+        mcu_scan_done_sequence = decoded.payload[0];
+
     memcpy(mcu_events[index].data, packet, length);
     mcu_events[index].length = (uint16_t) length;
     mcu_event_count++;
@@ -236,6 +244,13 @@ uint32_t mt7921e_mcu_event_dropped(void) {
     uint32_t dropped = mcu_event_dropped;
     spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
     return dropped;
+}
+
+uint8_t mt7921e_mcu_scan_done_sequence(void) {
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
+    uint8_t sequence = mcu_scan_done_sequence;
+    spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+    return sequence;
 }
 
 int mt7921e_mcu_poll_events(int budget) {
