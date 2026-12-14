@@ -71,6 +71,8 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
  */
 /* Drain up to budget RX descriptors into the unsolicited-event queue. */
 int mt7921e_mcu_poll_events(int budget);
+/* Number of unsolicited events dropped because the bounded queue was full. */
+uint32_t mt7921e_mcu_event_dropped(void);
 
 int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
                            void *packet_buffer, size_t packet_capacity,
