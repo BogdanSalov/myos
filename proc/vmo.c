@@ -18,6 +18,7 @@
 #include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
+#include <proc/fd.h>
 #include <proc/mutex.h>
 #include <fs/vfs.h>
 #include <mm/mm.h>
@@ -337,4 +338,61 @@ uint64_t vmo_object_size(kobject_t *o) {
     if(o == NULL || o->type != H_TYPE_VMO)
         return 0;
     return ((vmo_t *) o)->d->size;
+}
+
+
+/*
+ * Recreate a VMO handle for an fd that refers to this VMO's vmofs vnode.
+ * The new object has its own koid but shares the exact same page storage:
+ * the vnode is the storage identity and is retained by its open files.
+ */
+uint64_t sys_vmo_from_fd(uint64_t fd) {
+    process_t *p = get_cur_proc();
+    vfile_t *f = fd_get(p, (int) fd);
+    if(f == NULL)
+        return (uint64_t) -EBADF;
+    if(vmo_mnt == NULL || f->vn->mnt != vmo_mnt ||
+       (f->mode & (VFS_READ | VFS_WRITE)) != (VFS_READ | VFS_WRITE)) {
+        fd_put(f);
+        return (uint64_t) -EINVAL;
+    }
+
+    vmo_t *v = kmalloc(sizeof(*v));
+    if(v == NULL) {
+        fd_put(f);
+        return (uint64_t) -ENOMEM;
+    }
+    memset(v, 0, sizeof(*v));
+    int err = 0;
+    v->rw = vfs_open_vnode(f->vn, VFS_READ | VFS_WRITE, &err);
+    v->ro = v->rw ? vfs_open_vnode(f->vn, VFS_READ, &err) : NULL;
+    v->d = (vmo_data_t *) f->vn->priv;
+    fd_put(f);
+    if(v->rw == NULL || v->ro == NULL) {
+        if(v->rw) vfs_close(v->rw);
+        if(v->ro) vfs_close(v->ro);
+        kfree(v);
+        return (uint64_t) (int64_t) (err < 0 ? err : -ENOMEM);
+    }
+
+    kobj_init(&v->obj, H_TYPE_VMO, &vmo_ops, 0);
+    int h = handle_create(p, &v->obj, H_RIGHTS_VMO);
+    kobj_put(&v->obj);
+    return (uint64_t) (int64_t) h;
+}
+
+/* A VMO handle becomes an ordinary fd backed by the same vmofs vnode. */
+vfile_t *vmo_file_open(kobject_t *o, uint32_t rights, int *err) {
+    if(o == NULL || o->type != H_TYPE_VMO) {
+        *err = -EINVAL;
+        return NULL;
+    }
+    int mode = 0;
+    if(rights & H_RIGHT_READ) mode |= VFS_READ;
+    if(rights & H_RIGHT_WRITE) mode |= VFS_WRITE;
+    if(mode == 0) {
+        *err = -EACCES;
+        return NULL;
+    }
+    return vfs_open_vnode(((vmo_t *) o)->rw->vn, mode, err);
 }
