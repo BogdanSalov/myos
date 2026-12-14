@@ -63,6 +63,16 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     void *response, size_t response_capacity,
                     size_t *response_length, uint32_t timeout_ms);
 
+/*
+ * Read the oldest unsolicited firmware event. packet_buffer receives the
+ * complete raw event and event->payload points inside that caller buffer.
+ * Returns 1 for an event, 0 if the queue is empty, -1 on invalid arguments,
+ * or -2 when packet_capacity is too small (the event remains queued).
+ */
+int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
+                           void *packet_buffer, size_t packet_capacity,
+                           size_t *packet_length);
+
 /* Decode one Connac2 event packet beginning with its 36-byte RX header. */
 int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
                              mt7921e_mcu_event_t *event);
