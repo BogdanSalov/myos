@@ -35,6 +35,7 @@
 
 #define PATCH_SEC_TYPE_MASK         0xffffU
 #define PATCH_SEC_TYPE_INFO         0x0002U
+#define PATCH_SEC_NOT_SUPPORT       0xffffffffU
 #define PATCH_SEC_ENC_TYPE_MASK     0xff000000U
 #define PATCH_SEC_ENC_AES           0x01000000U
 #define PATCH_SEC_ENC_SCRAMBLE      0x02000000U
@@ -375,7 +376,9 @@ static int download_patch(void) {
         uint32_t mode = DL_MODE_NEED_RSP;
         uint32_t encryption = security & PATCH_SEC_ENC_TYPE_MASK;
 
-        if(encryption == PATCH_SEC_ENC_AES) {
+        if(security == PATCH_SEC_NOT_SUPPORT) {
+            mode = DL_MODE_NEED_RSP;
+        } else if(encryption == PATCH_SEC_ENC_AES) {
             mode |= DL_MODE_ENCRYPT |
                     (((security & PATCH_SEC_AES_KEY_MASK) << DL_MODE_KEY_SHIFT) & 0x6U) |
                     DL_MODE_RESET_SEC_IV;
@@ -428,7 +431,7 @@ static int download_ram(void) {
             if(feature & FW_FEATURE_OVERRIDE_ADDR)
                 override_address = address;
             if(init_download(address, length, mode,
-                             address == 0x200000U) < 0 ||
+                             address == 0x200000U || address == 0x900000U) < 0 ||
                send_firmware_data(firmware.ram.data + offset, length) < 0)
                 return -1;
         }
