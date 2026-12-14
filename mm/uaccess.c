@@ -30,9 +30,12 @@ static int uaccess_copy(void *kernel, void *user, size_t len, int to_user) {
     }
 
     this_cpu_write(uaccess_fixup, (uintptr_t) &&fault);
+    this_cpu_write(uaccess_start, (uintptr_t) &&copy_start);
+    this_cpu_write(uaccess_end, (uintptr_t) &&copy_end);
     if(vmm_smap_active())
         asm volatile("stac" ::: "memory");
 
+copy_start:
     if(to_user) {
         asm volatile("rep movsb"
                      : "+D"(user), "+S"(kernel), "+c"(len)
@@ -43,14 +46,19 @@ static int uaccess_copy(void *kernel, void *user, size_t len, int to_user) {
                      : : "memory", "cc");
     }
 
+copy_end:
     if(vmm_smap_active())
         asm volatile("clac" ::: "memory");
     this_cpu_write(uaccess_fixup, 0);
+    this_cpu_write(uaccess_start, 0);
+    this_cpu_write(uaccess_end, 0);
     preempt_enable();
     return 0;
 
 fault:
     /* exception_handler cleared the recovery slot and AC before redirecting. */
+    this_cpu_write(uaccess_start, 0);
+    this_cpu_write(uaccess_end, 0);
     preempt_enable();
     return -EFAULT;
 }
