@@ -164,7 +164,7 @@ int gui_font_create_from_vmo(gui_font_t **out, mx_handle_t vmo,
         return GUI_FONT_E_ARGUMENT;
     *out = 0;
     status = mx_vmo_get_size(vmo, &size);
-    if(status != MX_OK || !size || size > SIZE_MAX)
+    if(status != MX_OK || !size || (uint64_t)(size_t)size != size)
         return status == MX_OK ? GUI_FONT_E_ARGUMENT : GUI_FONT_E_FONT;
     status = mx_vmo_map(vmo, 0, 0, size, MX_VM_PERM_READ, &mapping);
     if(status != MX_OK || !mapping)
