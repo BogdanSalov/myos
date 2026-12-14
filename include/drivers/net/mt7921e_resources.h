@@ -4,23 +4,19 @@
 #include <types.h>
 
 /*
- * MyOS-owned allocator for firmware-visible MT7921 BSS/OMAC/WTBL identifiers.
+ * MyOS resource ownership for one non-MLO MT7921 station interface.
  *
- * MT7921's fixed index spaces are bounded here; the caller still supplies the
- * actually usable BSS/OMAC and subranges after firmware capabilities are known.
- * WTBL classes are validated against the chip's 20-entry layout.
+ * MT7921 has four BSS/interface slots. For the non-MLO station profile,
+ * OMAC index equals BSS index and the interface WTBL index is 19 - BSS index.
+ * Peer WTBL entries are allocated separately; index 0 is global, 14/15 are
+ * unavailable, and 16..19 belong to the four interfaces.
  */
-#define MT7921E_RESOURCE_BSS_SPACE    4U
-#define MT7921E_RESOURCE_OMAC_SPACE  64U
-#define MT7921E_RESOURCE_WLAN_SPACE  20U
+#define MT7921E_RESOURCE_BSS_SPACE 4U
+#define MT7921E_RESOURCE_WLAN_SPACE 20U
 
 typedef struct {
     uint16_t bss_first;
     uint16_t bss_count;
-    uint16_t omac_first;
-    uint16_t omac_count;
-    uint16_t interface_wlan_first;
-    uint16_t interface_wlan_count;
     uint16_t station_wlan_first;
     uint16_t station_wlan_count;
 } mt7921e_resource_limits_t;
@@ -33,10 +29,10 @@ typedef struct {
     uint32_t generation;
 } mt7921e_resource_handle_t;
 
-/* Initialize once with validated, non-overlapping firmware resource ranges. */
+/* Initialize once with a validated BSS range and peer-WTBL subrange. */
 int mt7921e_resources_init(const mt7921e_resource_limits_t *limits);
 
-/* Allocate/release one atomic BSS + OMAC + interface-WLAN + peer-WLAN bundle.
+/* Atomically allocate BSS/OMAC/interface-WTBL mapping and one peer WTBL slot.
  * Returns 0, -1 for invalid/uninitialized state, -2 when resources are busy.
  */
 int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle);
