@@ -117,7 +117,8 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     if(bitmap_bytes > SIZE_MAX)
         return GUI_FONT_E_OVERFLOW;
     return ensure_array((void **)&font->bitmap.pixels,
-                        &font->bitmap.capacity, (size_t)bitmap_bytes, 1);
+                        &font->bitmap.capacity,
+                        bitmap_bytes ? (size_t)bitmap_bytes : 1, 1);
 }
 
 int gui_font_init(gui_font_t *font, const void *data, size_t size,
