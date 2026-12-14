@@ -44,7 +44,8 @@ typedef enum {
 #define MT7921E_SECURITY_WEP  (1U << 0)
 #define MT7921E_SECURITY_WPA  (1U << 1)
 #define MT7921E_SECURITY_WPA2 (1U << 2)
-#define MT7921E_SECURITY_WPA3 (1U << 3)
+#define MT7921E_SECURITY_WPA3    (1U << 3)
+#define MT7921E_SECURITY_UNKNOWN (1U << 4)
 
 typedef struct {
     uint8_t valid;
