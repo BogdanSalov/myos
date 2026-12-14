@@ -2,6 +2,7 @@
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_tx.h>
+#include <drivers/net/mt7921e_assoc.h>
 
 static int decode_hex(const char *hex, uint8_t *out, size_t length) {
     for(size_t i = 0; i < length; i++) {
@@ -165,7 +166,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mgmt[28] == 0U && mgmt[29] == sizeof(assoc_ssid) &&
         memcmp(mgmt + 30, assoc_ssid, sizeof(assoc_ssid)) == 0 &&
         mgmt[37] == 1U && mgmt[38] == sizeof(assoc_rates) &&
-        mgmt[43] == 48U && mgmt[44] == 20U;
+        mgmt[41] == 48U && mgmt[42] == 20U;
     check("MT7921 WPA2 association request builder", assoc_build_ok);
 
     /* Synthetic successful association response with canonical RSN IE. */
