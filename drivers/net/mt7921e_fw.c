@@ -297,7 +297,8 @@ static int send_firmware_data(const uint8_t *data, size_t length) {
 }
 
 static int send_mcu_request(uint8_t command, const void *payload,
-                            size_t payload_length, uint8_t *status) {
+                            size_t payload_length, uint8_t *status,
+                            int require_status) {
     uint8_t response[16];
     size_t response_length = 0;
     int ret = mt7921e_mcu_send(command, 0, 0, payload, payload_length,
@@ -305,8 +306,11 @@ static int send_mcu_request(uint8_t command, const void *payload,
                                3000U);
     if(ret < 0)
         return ret;
-    if(response_length == 0)
-        return -1;
+    if(response_length == 0) {
+        if(status)
+            *status = 0;
+        return require_status ? -1 : 0;
+    }
     if(status)
         *status = response[0];
     return 0;
@@ -316,7 +320,7 @@ static int patch_semaphore(uint32_t operation, uint8_t *status) {
     uint8_t request[4] = {0};
     write_le32(request, operation);
     return send_mcu_request(MCU_CMD_PATCH_SEMAPHORE, request,
-                            sizeof(request), status);
+                            sizeof(request), status, 1);
 }
 
 static int init_download(uint32_t address, uint32_t length, uint32_t mode,
@@ -328,7 +332,7 @@ static int init_download(uint32_t address, uint32_t length, uint32_t mode,
     write_le32(request + 8, mode);
     if(send_mcu_request(patch ? MCU_CMD_PATCH_START :
                                MCU_CMD_TARGET_ADDRESS_LEN,
-                        request, sizeof(request), &status) < 0)
+                        request, sizeof(request), &status, 1) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
@@ -337,7 +341,7 @@ static int finish_patch(void) {
     uint8_t request[4] = {0};
     uint8_t status;
     if(send_mcu_request(MCU_CMD_PATCH_FINISH, request, sizeof(request),
-                        &status) < 0)
+                        &status, 0) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
