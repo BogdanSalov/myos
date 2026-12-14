@@ -6,7 +6,6 @@
 #define FC_ASSOC_RESP 0x0010U
 #define FC_TYPE_SUBTYPE_MASK 0x00fcU
 #define FC_DS_PROTECTED 0x4300U
-#define FC_RETRY 0x0800U
 #define HDR_LEN 24U
 static uint16_t rd16(const uint8_t *p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
 static void wr16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -37,7 +36,9 @@ int mt7921e_assoc_build_request(void *frame,size_t cap,const uint8_t *dst,
  uint8_t *p=frame;header(p,FC_ASSOC_REQ,dst,src,bssid,seq);
  wr16(p+24,capability);wr16(p+26,listen);size_t o=28;
  p[o++]=0;p[o++]=(uint8_t)ssid_len;memcpy(p+o,ssid,ssid_len);o+=ssid_len;
- p[o++]=1;p[o++]=(uint8_t)rates_len;memcpy(p+o,rates,rates_len);o+=rates_len;
+ p[o++]=1;p[o++]=(uint8_t)supported;memcpy(p+o,rates,supported);o+=supported;
+ if(extended){p[o++]=50;p[o++]=(uint8_t)extended;
+  memcpy(p+o,rates+supported,extended);o+=extended;}
  memcpy(p+o,rsn,sizeof(rsn));o+=sizeof(rsn);return (int)o;
 }
 static int response_header(const uint8_t *p,size_t len,uint16_t subtype,
@@ -45,7 +46,7 @@ static int response_header(const uint8_t *p,size_t len,uint16_t subtype,
  if(!p||!local||!bssid||len<HDR_LEN||(local[0]&1U)||(bssid[0]&1U))return -1;
  uint16_t fc=rd16(p);
  if((fc&FC_TYPE_SUBTYPE_MASK)!=subtype||(fc&FC_DS_PROTECTED)||
-    (fc&FC_RETRY)||memcmp(p+4,local,6)||memcmp(p+10,bssid,6)||
+    memcmp(p+4,local,6)||memcmp(p+10,bssid,6)||
     memcmp(p+16,bssid,6))return -1;
  return 0;
 }
@@ -70,7 +71,7 @@ int mt7921e_assoc_parse_response(const void *frame,size_t len,
  size_t o=30;
  while(o<len){if(len-o<2U)return -1;uint8_t id=p[o++],n=p[o++];
   if((size_t)n>len-o)return -1;
-  if(id==48U){if(r.has_rsn||!rsn_valid(p+o,(size_t)n+2U))return -1;
+  if(id==48U){if(r.has_rsn||!rsn_valid(p+o-2U,(size_t)n+2U))return -1;
    r.has_rsn=1;}
   o+=n;
  }
