@@ -58,6 +58,7 @@ static page_dir_t *kern_dir;
 static vmm_addr_t mmio_next = MMIO_BASE;
 static int pat_wc = 0;      // PAT entry 1 is write combining
 static int nx_enabled = 0;  // EFER.NXE was enabled after checking CPUID
+static int smap_enabled = 0; // kept off until all syscall user pointers use uaccess
 
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     asm volatile("cpuid" : "=a" (*a), "=b" (*b), "=c" (*c), "=d" (*d) : "a" (leaf), "c" (0));
@@ -128,6 +129,10 @@ static void flush_unmapped(page_dir_t *pdir, vmm_addr_t virt) {
 /** Returns the NX bit only when the processor has NX and EFER.NXE is active. */
 uint64_t vmm_nx_flag() {
     return nx_enabled ? PAGE_NX : 0;
+}
+
+int vmm_smap_active() {
+    return smap_enabled;
 }
 
 /**
