@@ -78,9 +78,9 @@ static void draw(gui_window_t *win) {
     if(view_h < 1)
         view_h = 1;
 
-    gui_fill(win, 0, 0, width, height, 0x202020);
-    gui_fill(win, 0, 0, width, BAR_H, 0x30343B);
-    gui_fill(win, 0, height - BAR_H, width, BAR_H, 0x30343B);
+    gui_canvas_fill(&win->canvas, 0, 0, width, height, 0x202020);
+    gui_canvas_fill(&win->canvas, 0, 0, width, BAR_H, 0x30343B);
+    gui_canvas_fill(&win->canvas, 0, height - BAR_H, width, BAR_H, 0x30343B);
 
     uint32_t scale = 65536;
     if(fit_mode) {
@@ -100,16 +100,17 @@ static void draw(gui_window_t *win) {
     int ox = (width - draw_w) / 2;
     int oy = BAR_H + (view_h - draw_h) / 2;
 
-    /* Checkerboard makes transparent pixels visible. */
+    /* Checkerboard and image pixels are restricted to the image viewport. */
+    int clipped = gui_canvas_clip_push(&win->canvas, 0, BAR_H, width, view_h) == 0;
     for(int y = BAR_H; y < height - BAR_H; y += 16) {
         int tile_h = height - BAR_H - y;
         if(tile_h > 16) tile_h = 16;
         for(int x = 0; x < width; x += 16) {
             uint32_t c = (((x / 16) + (y / 16)) & 1) ? 0x454545 : 0x383838;
-            gui_fill(win, x, y, 16, tile_h, c);
+            gui_canvas_fill(&win->canvas, x, y, 16, tile_h, c);
         }
     }
-    gui_fill(win, 0, height - BAR_H, width, BAR_H, 0x30343B);
+    gui_canvas_fill(&win->canvas, 0, height - BAR_H, width, BAR_H, 0x30343B);
 
     int x0 = ox < 0 ? 0 : ox;
     int y0 = oy < BAR_H ? BAR_H : oy;
@@ -130,6 +131,8 @@ static void draw(gui_window_t *win) {
             dst[x] = blend(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2], bg, p[3]);
         }
     }
+    if(clipped)
+        gui_canvas_clip_pop(&win->canvas);
 
     char info[128];
     snprintf(info, sizeof(info), "%s  (%u x %u)", image_path, image.width, image.height);
