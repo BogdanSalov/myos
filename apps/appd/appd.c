@@ -257,10 +257,12 @@ static int process_slot(void) {
     return -1;
 }
 
-static mx_status_t launch_app(app_entry_t *app, int32_t *pid) {
+static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
+                              uint32_t npassed, int32_t *pid) {
     char args[APP_ARGS_MAX];
     char *argv[MAX_ARGS];
     mx_handle_t child_registry;
+    mx_handle_t child_handles[MX_CHANNEL_MAX_HANDLES + 1];
     mx_handle_t process;
     mx_process_info_t info;
     mx_status_t st;
@@ -279,13 +281,20 @@ static mx_status_t launch_app(app_entry_t *app, int32_t *pid) {
     if(argc < 0)
         return MX_ERR_INVALID_ARGS;
     /* Each child receives its own registry channel as startup handle 0. */
+    if(npassed > MX_CHANNEL_MAX_HANDLES || npassed >= MX_CHANNEL_MAX_HANDLES)
+        return MX_ERR_INVALID_ARGS;
     st = mx_svc_clone(registry, &child_registry);
     if(st != MX_OK)
         return st;
-    st = mx_process_spawn(app->exec, argv, environ, &child_registry, 1,
+    child_handles[0] = child_registry;
+    for(uint32_t i = 0; i < npassed; i++)
+        child_handles[i + 1] = passed[i];
+    st = mx_process_spawn(app->exec, argv, environ, child_handles, npassed + 1,
                           MX_SPAWN_NEW_PGROUP, &process);
     if(st != MX_OK) {
         mx_handle_close(child_registry);
+        for(uint32_t i = 0; i < npassed; i++)
+            mx_handle_close(passed[i]);
         return st;
     }
     memset(&processes[slot], 0, sizeof(processes[slot]));
@@ -312,9 +321,15 @@ static int serve_request(mx_handle_t channel) {
     uint32_t bytes = 0, handles = 0;
     mx_status_t st = mx_channel_read(channel, &req, sizeof(req), received,
                                      MX_CHANNEL_MAX_HANDLES, &bytes, &handles);
-    for(uint32_t i = 0; i < handles; i++)
-        mx_handle_close(received[i]);
-    if(st != MX_OK || bytes != sizeof(req) || handles != 0) {
+    if(st != MX_OK || bytes != sizeof(req)) {
+        for(uint32_t i = 0; i < handles; i++)
+            mx_handle_close(received[i]);
+        mx_handle_close(channel);
+        return 0;
+    }
+    if(req.op != APP_OP_LAUNCH && handles != 0) {
+        for(uint32_t i = 0; i < handles; i++)
+            mx_handle_close(received[i]);
         mx_handle_close(channel);
         return 0;
     }
@@ -350,7 +365,10 @@ static int serve_request(mx_handle_t channel) {
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
             if(st == MX_OK)
-                st = launch_app(app, &pid);
+                st = launch_app(app, received, handles, &pid);
+            else
+                for(uint32_t i = 0; i < handles; i++)
+                    mx_handle_close(received[i]);
             reply.status = st;
             if(st == MX_OK)
                 reply.data.launch.pid = pid;
@@ -386,6 +404,9 @@ static int serve_request(mx_handle_t channel) {
             reply.status = MX_ERR_INVALID_ARGS;
             break;
     }
+    if(req.op != APP_OP_LAUNCH)
+        for(uint32_t i = 0; i < handles; i++)
+            mx_handle_close(received[i]);
 
     uint32_t reply_size = (uint32_t) offsetof(app_reply_t, data);
     if(reply.status == MX_OK) {
