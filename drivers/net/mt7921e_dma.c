@@ -668,8 +668,10 @@ int mt7921e_dma_start(void) {
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     if(global & (MT7921E_GLO_TX_DMA_BUSY | MT7921E_GLO_RX_DMA_BUSY))
         return -1;
-    if(global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN))
+    if(global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) {
+        dma_running = 1;
         return 0;
+    }
 
     /* Publish all initial RX descriptors before giving the engine ownership. */
     dma_wmb();
@@ -688,6 +690,7 @@ int mt7921e_dma_start(void) {
         return -1;
     }
 
+    dma_running = 1;
     printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU transport\n");
     return 0;
 }
@@ -706,8 +709,10 @@ int mt7921e_dma_stop(void) {
     for(uint32_t timeout = 0; timeout < 1000000U; timeout++) {
         global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
         if(!(global & (MT7921E_GLO_TX_DMA_BUSY |
-                       MT7921E_GLO_RX_DMA_BUSY)))
+                       MT7921E_GLO_RX_DMA_BUSY))) {
+            dma_running = 0;
             return 0;
+        }
         __asm__ volatile("pause");
     }
 
