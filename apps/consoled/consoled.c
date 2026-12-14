@@ -122,8 +122,9 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
        gui_system_font_available()) {
         utf8[utf8_len] = 0;
         gui_canvas_fill(&glyph_canvas, 0, 0, cw, ch, bg_rgb);
-        gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale, utf8,
-                             fg_rgb, (uint32_t)(12 * scale));
+        int pen = gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale,
+                                       utf8, fg_rgb, (uint32_t)(12 * scale));
+        if(pen >= 0) {
         if(c.attr & VT_UNDERLINE)
             gui_canvas_fill(&glyph_canvas, 0, ch - scale, cw, scale, fg_rgb);
         for(int r = 0; r < ch; r++) {
@@ -134,6 +135,7 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
                           pack(glyph_pixels[(size_t)r * cw + k]));
         }
         return;
+        }
     }
 
     const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
