@@ -4729,14 +4729,6 @@ int main(int argc, char **argv, char **envp) {
     }
     if(argc > 1 && strcmp(argv[1], "guishell") == 0)
         return gui_shell_child();
-    if(argc > 1 && strcmp(argv[1], "desktop-client") == 0) {
-        test_compositor();
-        test_compositor_shell();
-        printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
-        return failed;
-    }
-    if(argc > 1 && strcmp(argv[1], "desktop-shell") == 0)
-        return gui_shell_child();
     if(argc > 2 && strcmp(argv[1], "code") == 0)
         return atoi(argv[2]);
     if(argc > 2 && strcmp(argv[1], "fpu") == 0)
