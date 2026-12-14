@@ -271,7 +271,8 @@ static void activate_selected(void) {
     if(selected < 0 || selected >= entry_count)
         return;
     if(!is_directory(&entries[selected])) {
-        open_selected();
+        snprintf(status, sizeof(status), "File opening is not implemented yet");
+        dirty = 1;
         return;
     }
     char path[PATH_MAX_LEN];
