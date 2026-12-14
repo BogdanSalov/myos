@@ -293,6 +293,14 @@ build/test-gui.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_
 test-gui: build/test-gui.img
 	sh tests/gui-e2e-test.sh build/test-gui.img
 
+# Full desktop integration: init starts seatd and compositor; compositor starts
+# the unprivileged GUI test client and privileged shell with startup handles.
+build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-desktop-test.cfg make-disk.sh
+	GRUB_CFG=tests/grub-desktop-test.cfg bash make-disk.sh $@ >/dev/null
+
+test-desktop: build/test-desktop.img
+	sh tests/desktop-e2e-test.sh build/test-desktop.img
+
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
 build/test-net.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-nettest.cfg make-disk.sh
