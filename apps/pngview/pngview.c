@@ -102,11 +102,14 @@ static void draw(gui_window_t *win) {
 
     /* Checkerboard makes transparent pixels visible. */
     for(int y = BAR_H; y < height - BAR_H; y += 16) {
+        int tile_h = height - BAR_H - y;
+        if(tile_h > 16) tile_h = 16;
         for(int x = 0; x < width; x += 16) {
             uint32_t c = (((x / 16) + (y / 16)) & 1) ? 0x454545 : 0x383838;
-            gui_fill(win, x, y, 16, 16, c);
+            gui_fill(win, x, y, 16, tile_h, c);
         }
     }
+    gui_fill(win, 0, height - BAR_H, width, BAR_H, 0x30343B);
 
     int x0 = ox < 0 ? 0 : ox;
     int y0 = oy < BAR_H ? BAR_H : oy;
