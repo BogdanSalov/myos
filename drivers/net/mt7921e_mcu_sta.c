@@ -120,3 +120,27 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
     put_le16(s + 14U, extra);
     return (int)MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE;
 }
+
+/*
+ * Keep interface/BMC and AP-peer WTBL identities distinct. A stale resource
+ * handle, mismatched BSS, or peer MAC mismatch must never reach the MCU.
+ */
+int mt7921e_mcu_association_validate(
+    const mt7921e_resource_handle_t *resources,
+    const mt7921e_mcu_bss_config_t *bss,
+    const mt7921e_mcu_station_config_t *station) {
+    if(resources == NULL || bss == NULL || station == NULL ||
+       !mt7921e_resources_valid(resources))
+        return -1;
+    if(bss->bss_index != resources->bss_index ||
+       bss->omac_index != resources->omac_index ||
+       bss->wlan_index != resources->bmc_wlan_index ||
+       station->bss_index != resources->bss_index ||
+       station->omac_index != resources->omac_index ||
+       station->wlan_index != resources->station_wlan_index ||
+       station->connection_state != MT7921E_MCU_CONN_STATE_CONNECT ||
+       !bss->active ||
+       memcmp(bss->bssid, station->peer_address, 6U) != 0)
+        return -1;
+    return 0;
+}
