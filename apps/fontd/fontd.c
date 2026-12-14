@@ -34,34 +34,39 @@ static mx_handle_t clients[FONT_MAX_CLIENTS];
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
 
-static int utf8_valid(const unsigned char *s) {
-    while(*s) {
-        unsigned char a = *s++;
+static int utf8_valid(const unsigned char *s, size_t length) {
+    size_t i = 0;
+    while(i < length) {
+        unsigned char a = s[i++];
         if(a < 0x80) {
             if(a < 0x20 || a == 0x7f)
                 return 0;
             continue;
         }
         if(a >= 0xc2 && a <= 0xdf) {
-            if((s[0] & 0xc0) != 0x80)
+            if(i >= length || (s[i] & 0xc0) != 0x80)
                 return 0;
-            s++;
+            i++;
             continue;
         }
         if(a >= 0xe0 && a <= 0xef) {
-            unsigned char b = s[0], c = s[1];
+            if(i + 1 >= length)
+                return 0;
+            unsigned char b = s[i], c = s[i + 1];
             if((b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 ||
                (a == 0xe0 && b < 0xa0) || (a == 0xed && b >= 0xa0))
                 return 0;
-            s += 2;
+            i += 2;
             continue;
         }
         if(a >= 0xf0 && a <= 0xf4) {
-            unsigned char b = s[0], c = s[1], d = s[2];
+            if(i + 2 >= length)
+                return 0;
+            unsigned char b = s[i], c = s[i + 1], d = s[i + 2];
             if((b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 || (d & 0xc0) != 0x80 ||
                (a == 0xf0 && b < 0x90) || (a == 0xf4 && b >= 0x90))
                 return 0;
-            s += 3;
+            i += 3;
             continue;
         }
         return 0;
@@ -112,7 +117,7 @@ static void scan_fonts(void) {
         struct stat st;
         char path[256];
         font_record_t *record;
-        if(entry->d_name[0] == '.' || !utf8_valid((const unsigned char *)entry->d_name))
+        if(entry->d_name[0] == '.' || !utf8_valid((const unsigned char *)entry->d_name, n))
             continue;
         if(has_suffix(entry->d_name, ".ttf"))
             format = FONT_FORMAT_TTF;
