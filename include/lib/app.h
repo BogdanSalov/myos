@@ -14,7 +14,6 @@
 #define APP_ICON_MAX           96u
 #define APP_CATEGORIES_MAX     128u
 #define APP_TARGET_MAX         256u
-#define APP_EVENT_QUEUE_MAX    16u
 
 #define APP_FLAG_TERMINAL      (1u << 0)
 #define APP_FLAG_WINDOWED      (1u << 1)
