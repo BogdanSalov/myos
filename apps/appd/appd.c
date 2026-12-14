@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <errno.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <dirent.h>
 #include <libsys.h>
 #include <app.h>
@@ -247,7 +248,7 @@ static app_entry_t *find_open_handler(const char *target) {
     if(!dot || dot == base || !dot[1])
         return 0;
     for(uint32_t i = 0; i < catalog_count; i++) {
-        if(!catalog_extensions[i][0] || (catalog[i].flags & (APP_FLAG_HIDDEN | APP_FLAG_NO_DISPLAY)))
+        if(!catalog_extensions[i][0] || (catalog[i].flags & APP_FLAG_TERMINAL))
             continue;
         if(!app_matches_extension(i, dot + 1))
             continue;
