@@ -10,6 +10,7 @@
 #define GUI_MAX_W 4096
 #define GUI_MAX_H 4096
 #define GUI_TITLE_LEN 40
+#define GUI_SERVICE_NAME "gui"
 
 typedef struct {
     uint32_t type;
@@ -42,8 +43,6 @@ typedef struct {
 #define GUI_RESIZE 28
 #define GUI_ENTER 29
 #define GUI_ERROR 30
-#define GUI_ATTACH 35
-#define GUI_ATTACHED 36
 #define GUI_STATE 31
 #define GUI_POPUP_DONE 32
 #define GUI_WINDOW 33
@@ -82,7 +81,6 @@ typedef struct gui_window {
 gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 
 int gui_connect(void);
-int gui_channel_create(void);
 void gui_disconnect(void);
 int gui_fd(void);
 gui_window_t *gui_create(const char *title, int w, int h, int flags);
