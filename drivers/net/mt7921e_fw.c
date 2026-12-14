@@ -332,7 +332,7 @@ static int init_download(uint32_t address, uint32_t length, uint32_t mode,
     write_le32(request + 8, mode);
     if(send_mcu_request(patch ? MCU_CMD_PATCH_START :
                                MCU_CMD_TARGET_ADDRESS_LEN,
-                        request, sizeof(request), &status, 1) < 0)
+                        request, sizeof(request), &status, 0) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
@@ -341,7 +341,7 @@ static int finish_patch(void) {
     uint8_t request[4] = {0};
     uint8_t status;
     if(send_mcu_request(MCU_CMD_PATCH_FINISH, request, sizeof(request),
-                        &status, 0) < 0)
+                        &status, 1) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
@@ -433,7 +433,7 @@ static int download_ram(void) {
     write_le32(request, option);
     write_le32(request + 4, override_address);
     if(send_mcu_request(MCU_CMD_FW_START, request, sizeof(request),
-                        &status) < 0)
+                        &status, 0) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
