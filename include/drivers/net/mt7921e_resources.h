@@ -6,9 +6,9 @@
 /*
  * MyOS-owned allocator for firmware-visible MT7921 BSS/OMAC/WTBL identifiers.
  *
- * The limits are supplied by a chip/firmware resource profile after capability
- * validation. This module deliberately does not guess how many entries the
- * silicon reserves for firmware, broadcast, multicast, or internal stations.
+ * MT7921's fixed index spaces are bounded here; the caller still supplies the
+ * actually usable BSS/OMAC and subranges after firmware capabilities are known.
+ * WTBL classes are validated against the chip's 20-entry layout.
  */
 #define MT7921E_RESOURCE_BSS_SPACE    4U
 #define MT7921E_RESOURCE_OMAC_SPACE  64U
