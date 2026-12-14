@@ -89,6 +89,14 @@ int h_window_create(int surface) {
     return (int) syscall(SYS_WINDOW_CREATE, surface, 0, 0, 0, 0);
 }
 
+int h_window_set_surface(int window, int surface) {
+    return (int) syscall(SYS_WINDOW_SET_SURFACE, window, surface, 0, 0, 0);
+}
+
+int h_vmo_from_fd(int fd) {
+    return (int) syscall(SYS_VMO_FROM_FD, fd, 0, 0, 0, 0);
+}
+
 int h_vmo_create(uint64_t size, uint32_t flags) {
     return (int) syscall(SYS_VMO_CREATE, (long) size, flags, 0, 0, 0);
 }
