@@ -293,8 +293,6 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
                           MX_SPAWN_NEW_PGROUP, &process);
     if(st != MX_OK) {
         mx_handle_close(child_registry);
-        for(uint32_t i = 0; i < npassed; i++)
-            mx_handle_close(passed[i]);
         return st;
     }
     memset(&processes[slot], 0, sizeof(processes[slot]));
@@ -366,7 +364,7 @@ static int serve_request(mx_handle_t channel) {
                 st = MX_ERR_NOT_FOUND;
             if(st == MX_OK)
                 st = launch_app(app, received, handles, &pid);
-            else
+            if(st != MX_OK)
                 for(uint32_t i = 0; i < handles; i++)
                     mx_handle_close(received[i]);
             reply.status = st;
