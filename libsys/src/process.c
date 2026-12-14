@@ -49,6 +49,8 @@ mx_status_t mx_thread_get_info(mx_handle_t h, mx_thread_info_t *out) {
 }
 
 mx_status_t mx_process_wait(mx_handle_t h, mx_duration_t timeout, int32_t *status) {
+    if(status)
+        *status = 0;
     mx_status_t st = mx_object_wait_one(h, MX_SIGNAL_TERMINATED, timeout, 0);
     if(st != MX_OK)
         return st;
