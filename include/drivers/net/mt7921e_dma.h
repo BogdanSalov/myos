@@ -45,7 +45,10 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download);
  *      event remains queued for a retry.
  */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
-/* Poll one normal RX data MPDU after decoding the Connac2 RXD prefix. */
+/*
+ * Poll one normal RX data MPDU after decoding the Connac2 RXD prefix.
+ * channel is the RXD channel code; values >180 encode 6 GHz channels.
+ */
 int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
                              size_t *frame_length, int8_t *rssi_dbm,
                              uint8_t *channel);
