@@ -267,27 +267,6 @@ static void draw(void) {
     gui_damage(win, 0, 0, 0, 0);
 }
 
-static void open_selected(void) {
-    if(selected < 0 || selected >= entry_count)
-        return;
-    if(!is_directory(&entries[selected])) {
-        snprintf(status, sizeof(status), "Selected file: %s", entries[selected].name);
-        dirty = 1;
-        return;
-    }
-    char path[PATH_MAX_LEN];
-    if(make_entry_path(path, sizeof(path), entries[selected].name) < 0) {
-        snprintf(status, sizeof(status), "Path is too long");
-        dirty = 1;
-        return;
-    }
-    if(load_directory() == 0) {
-        /* Keep the old directory if navigation fails. */
-        strcpy(current_path, path);
-        load_directory();
-    }
-}
-
 static void activate_selected(void) {
     if(selected < 0 || selected >= entry_count)
         return;
