@@ -159,16 +159,16 @@ static uint8_t mcu_event_head;
 static uint8_t mcu_event_count;
 static uint32_t mcu_event_dropped;
 
-static void mcu_event_enqueue(const void *packet, size_t length) {
+static int mcu_event_enqueue(const void *packet, size_t length) {
     if(packet == NULL || length < MT7921E_MCU_RXD_SIZE ||
        length > MCU_EVENT_PACKET_MAX)
-        return;
+        return 0;
 
     uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
     if(mcu_event_count == MCU_EVENT_QUEUE_COUNT) {
         mcu_event_dropped++;
         spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
-        return;
+        return 0;
     }
 
     uint8_t index = (uint8_t) ((mcu_event_head + mcu_event_count) %
@@ -177,6 +177,14 @@ static void mcu_event_enqueue(const void *packet, size_t length) {
     mcu_events[index].length = (uint16_t) length;
     mcu_event_count++;
     spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+    return 1;
+}
+
+uint32_t mt7921e_mcu_event_dropped(void) {
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
+    uint32_t dropped = mcu_event_dropped;
+    spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
+    return dropped;
 }
 
 int mt7921e_mcu_poll_events(int budget) {
@@ -207,8 +215,7 @@ int mt7921e_mcu_poll_events(int budget) {
 
         mt7921e_mcu_event_t event;
         if(mt7921e_mcu_decode_event(packet, received, &event) == 0) {
-            mcu_event_enqueue(packet, received);
-            queued++;
+            queued += mcu_event_enqueue(packet, received);
         } else {
             printk(KERN_WARNING "mt7921e: ignored malformed unsolicited event\\n");
         }
@@ -304,7 +311,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     if(event.sequence != sequence) {
                         mcu_event_enqueue(rx_packet, received);
                     } else {
-                    if(command == 0x10U || command == 0x07U) {
+                        if(command == 0x10U || command == 0x07U) {
                         if(response_capacity < 1U) {
                             *response_length = 1U;
                             result = -2;
@@ -323,7 +330,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                         *response_length = event.payload_length;
                         result = 0;
                     }
-                    got_response = 1;
+                        got_response = 1;
                     }
                 } else {
                     printk(KERN_WARNING "mt7921e: discarded malformed MCU event\\n");
