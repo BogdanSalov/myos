@@ -214,7 +214,7 @@ void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
     uint64_t max_block = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
     if(max_block > pmm.max_blocks)
         max_block = pmm.max_blocks;
-    if(max_block < blocks + 1)
+    if(max_block <= (uint64_t) blocks)
         return NULL;
 
     uint64_t flags = spin_lock_irqsave(&pmm_lock);
