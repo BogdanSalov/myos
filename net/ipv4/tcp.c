@@ -7,6 +7,7 @@
 #include <net/inet_sock.h>
 #include <net/ip.h>
 #include <net/route.h>
+#include <net/devinet.h>
 #include <net/socket.h>
 #include <net/uaccess.h>
 #include <proc/proc.h>
@@ -175,8 +176,9 @@ static void tcp_rcv(netbuf_t *nb) {
     tcp_conn_t *c;
     uint64_t f = spin_lock_irqsave(&tcp_lock);
     c = tcp_lookup(ip->saddr, sport, ip->daddr, dport);
+    tcp_conn_t *child = NULL;
     if(c && c->state == TCP_LISTEN && (flags & TF_SYN)) {
-        tcp_conn_t *child = kmalloc(sizeof(*child));
+        child = kmalloc(sizeof(*child));
         if(child) {
             memset(child, 0, sizeof(*child));
             child->lock = (spinlock_t)SPINLOCK_INIT("tcp child");
@@ -343,30 +345,18 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
     if(!buf) return -ENOMEM;
     while(sent < len) {
         size_t n = len - sent > TCP_MSS ? TCP_MSS : (size_t)(len - sent);
-        iov_from(m->iov, m->niov, buf, len);
-        // iov_from starts at the beginning; advance to the unsent part.
-        if(sent) {
-            uint64_t skip = sent;
-            for(uint64_t i=0;i<m->niov && skip;i++) {
-                size_t k = m->iov[i].iov_len < skip ? m->iov[i].iov_len : (size_t)skip;
-                skip -= k;
-            }
-            uint64_t off = sent;
-            for(uint64_t i=0;i<m->niov && off;i++) {
-                size_t k = m->iov[i].iov_len < off ? m->iov[i].iov_len : (size_t)off;
-                off -= k;
-            }
-            // Rebuild the requested slice without assuming contiguous iovecs.
-            uint64_t skip2 = sent, copied = 0;
-            for(uint64_t i=0;i<m->niov && copied<n;i++) {
-                size_t k = m->iov[i].iov_len;
-                if(skip2 >= k) { skip2 -= k; continue; }
-                size_t take = k - (size_t)skip2;
-                if(take > n - copied) take = n - copied;
-                memcpy(buf + copied, (uint8_t *)m->iov[i].iov_base + skip2, take);
-                copied += take; skip2 = 0;
-            }
+        // Copy this segment from the possibly non-contiguous iovec array.
+        uint64_t skip = sent, copied = 0;
+        for(uint64_t i = 0; i < m->niov && copied < n; i++) {
+            size_t k = m->iov[i].iov_len;
+            if(skip >= k) { skip -= k; continue; }
+            size_t take = k - (size_t)skip;
+            if(take > n - copied) take = n - copied;
+            memcpy(buf + copied, (uint8_t *)m->iov[i].iov_base + skip, take);
+            copied += take;
+            skip = 0;
         }
+        if(copied != n) { kfree(buf); return sent ? (int64_t)sent : -EINVAL; }
         uint32_t seq = c->snd_nxt;
         int r = tcp_xmit(c, TF_ACK | TF_PSH, seq, c->rcv_nxt, buf, n);
         if(r < 0) { kfree(buf); return sent ? (int64_t)sent : r; }
