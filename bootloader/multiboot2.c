@@ -20,8 +20,8 @@
 #define MB2_INFO_MIN_SIZE       16U
 #define MB2_TAG_MIN_SIZE        8U
 #define MB2_MMAP_MIN_ENTRY      24U
-#define MB2_MB2_UINTPTR_MAX         ((uintptr_t) ~(uintptr_t) 0)
-#define MB2_MB2_UINT64_MAX          ((uint64_t) ~(uint64_t) 0)
+#define MB2_UINTPTR_MAX         ((uintptr_t) ~(uintptr_t) 0)
+#define MB2_UINT64_MAX          ((uint64_t) ~(uint64_t) 0)
 
 static int range_valid(uintptr_t base, uint64_t size, uintptr_t limit) {
     return base <= limit && size <= (uint64_t) (limit - base);
