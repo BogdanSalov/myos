@@ -26,6 +26,8 @@ static const pci_id_t mt7921e_ids[] = {
 };
 
 static volatile uint8_t *mt7921e_mmio;
+static pci_dev_t *mt7921e_pci_device;
+static int mt7921e_busmaster_enabled;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -89,6 +91,8 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         mt7921e_power_release(mmio, (size_t) bar->size);
         return -1;
     }
+
+    mt7921e_pci_device = dev;
 
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
