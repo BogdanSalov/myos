@@ -211,7 +211,7 @@ void *pmm_malloc() {
 void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
     if(blocks == 0 || max_addr < BLOCKS_LEN)
         return NULL;
-    uint64_t max_block = (max_addr + 1) / BLOCKS_LEN;
+    uint64_t max_block = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
     if(max_block > pmm.max_blocks)
         max_block = pmm.max_blocks;
     if(max_block < blocks + 1)
