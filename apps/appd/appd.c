@@ -210,6 +210,17 @@ static void broadcast_catalog_changed(void) {
     }
 }
 
+static void prune_subscribers(void) {
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++) {
+        if(subscribers[i] == MX_HANDLE_INVALID)
+            continue;
+        if(mx_object_wait_one(subscribers[i], MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+        }
+    }
+}
+
 static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size) {
     const unsigned char *p = data;
     for(size_t i = 0; i < size; i++) {
@@ -697,6 +708,7 @@ int main(void) {
             if(scan_status != MX_OK)
                 fprintf(stderr, "appd: catalog scan failed: %s\n", strerror(-scan_status));
         }
+        prune_subscribers();
         if(mx_object_wait_one(service, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
             fprintf(stderr, "appd: service registry disconnected\n");
             return 1;
