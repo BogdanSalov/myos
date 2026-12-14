@@ -177,13 +177,13 @@ static void text(int x, int y, const char *s, uint32_t rgb,
     if(title_pixels && max_x > x && gui_system_font_available()) {
         int title_y = y - 4;
         gui_canvas_fill(&title_canvas, 0, 0, (int)fb.width, TITLE_H, background);
-        if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) == 0) {
-            int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
-                                           s, rgb, 16);
-            gui_canvas_clip_pop(&title_canvas);
-            if(pen < 0)
-                goto bitmap_fallback;
-        }
+        if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) < 0)
+            goto bitmap_fallback;
+        int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
+                                       s, rgb, 16);
+        gui_canvas_clip_pop(&title_canvas);
+        if(pen < 0)
+            goto bitmap_fallback;
         int x0 = x < 0 ? 0 : x;
         int x1 = max_x > (int)fb.width ? (int)fb.width : max_x;
         int row0 = title_y < 0 ? -title_y : 0;
