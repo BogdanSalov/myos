@@ -367,6 +367,8 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("MT7921E resource manager never allocates reserved WTBL entry",
           resource_reserved_rejected);
     mt7921e_resource_handle_t resource_a, resource_b;
+    memset(&resource_a, 0, sizeof(resource_a));
+    memset(&resource_b, 0, sizeof(resource_b));
     int resource_init_ok = mt7921e_resources_init(&resource_limits) == 0;
     int resource_alloc_ok = resource_init_ok &&
         mt7921e_resources_allocate(&resource_a) == 0 &&
