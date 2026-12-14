@@ -125,7 +125,8 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     uint16_t payload_length = load_le16(&rxd->length);
     uint16_t packet_type = load_le16(&rxd->packet_type_id);
 
-    if((size_t) payload_length > packet_length - sizeof(*rxd) ||
+    if(payload_length < 4U ||
+       (size_t) payload_length > packet_length - (sizeof(*rxd) - 4U) ||
        (packet_type & 0xffU) != MCU_PKT_ID)
         return -1;
 
@@ -134,7 +135,7 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     event->ext_event_id = rxd->ext_event_id;
     event->source = rxd->source_index;
     event->payload = (const uint8_t *) packet + sizeof(*rxd);
-    event->payload_length = payload_length;
+    event->payload_length = (size_t) payload_length - 4U;
     return 0;
 }
 
@@ -193,7 +194,17 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                 mt7921e_mcu_event_t event;
                 if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0 &&
                    event.sequence == sequence) {
-                    if(event.payload_length > response_capacity) {
+                    if(command == 0x10U || command == 0x07U) {
+                        if(response_capacity < 1U) {
+                            *response_length = 1U;
+                            result = -2;
+                        } else {
+                            if(response)
+                                ((uint8_t *) response)[0] = rx_packet[32];
+                            *response_length = 1U;
+                            result = 0;
+                        }
+                    } else if(event.payload_length > response_capacity) {
                         *response_length = event.payload_length;
                         result = -2;
                     } else {
