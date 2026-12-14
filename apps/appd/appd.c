@@ -43,6 +43,13 @@ static mx_handle_t clients[MAX_CLIENTS];
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
 
+static int has_nul(const char *s, size_t n) {
+    for(size_t i = 0; i < n; i++)
+        if(s[i] == 0)
+            return 1;
+    return 0;
+}
+
 static char *trim(char *s) {
     while(*s == ' ' || *s == '\t')
         s++;
@@ -476,7 +483,7 @@ static int serve_request(mx_handle_t channel) {
             struct stat stbuf;
             app_entry_t *app;
             int32_t pid = -1;
-            if(!req.target[0] || !memchr(req.target, 0, sizeof(req.target))) {
+            if(!req.target[0] || !has_nul(req.target, sizeof(req.target))) {
                 st = MX_ERR_INVALID_ARGS;
                 reply.status = st;
                 break;
