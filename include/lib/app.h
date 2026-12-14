@@ -97,6 +97,7 @@ mx_status_t app_launch_with_handles(app_client_t *client, const char *id,
                                     const int32_t *handles, uint32_t nhandles, int32_t *pid);
 mx_status_t app_list_running(app_client_t *client, app_instance_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_terminate(app_client_t *client, int32_t pid);
+/* Re-scan the application catalog; subscribers are notified if it changed. */
 mx_status_t app_refresh(app_client_t *client);
 /* Open target with the application associated with its filename extension. */
 mx_status_t app_open(app_client_t *client, const char *target);
