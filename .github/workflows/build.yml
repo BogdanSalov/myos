@@ -66,6 +66,11 @@ jobs:
           set -o pipefail
           make test-gui 2>&1 | tee -a build/myos-actions.log
 
+      - name: Desktop integration tests in QEMU
+        run: |
+          set -o pipefail
+          make test-desktop 2>&1 | tee -a build/myos-actions.log
+
       - name: System tests in QEMU (UEFI)
         run: |
           set -o pipefail
