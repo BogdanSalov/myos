@@ -197,5 +197,5 @@ static void mt7921e_event_timer(uint64_t now_ns) {
 void mt7921e_init(void) {
     int found = pci_register_driver(&mt7921e_driver);
     net_timer_register(mt7921e_event_timer);
-    printk(KERN_INFO "mt7921e: bound %d PCI device(s)\\n", found);
+    printk(KERN_INFO "mt7921e: bound %d PCI device(s)\n", found);
 }
