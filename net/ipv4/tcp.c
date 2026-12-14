@@ -376,10 +376,12 @@ static int tcp_wait_ack(tcp_conn_t *c, uint32_t end_seq) {
         uint32_t wake_seq = waitq_seq(&c->state_wq);
         uint64_t f = spin_lock_irqsave(&c->lock);
         int done = (int32_t)(c->snd_una - end_seq) >= 0;
-        int err = c->err || c->state == TCP_CLOSED;
+        int err = c->err;
+        int closed = c->state == TCP_CLOSED;
         spin_unlock_irqrestore(&c->lock, f);
         if(done) return 0;
-        if(err) return -ECONNRESET;
+        if(err) return -err;
+        if(closed) return -ECONNRESET;
         uint64_t timeout = c->sock && c->sock->sndtimeo_ns ? c->sock->sndtimeo_ns : TCP_RTO_NS;
         uint64_t irq = irq_save();
         int w = waitq_sleep_seq(&c->state_wq, wake_seq, timeout);
@@ -423,7 +425,17 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
             if(r == 0) break;
             if(r != -ETIMEDOUT) break;
         }
-        if(r < 0) { kfree(buf); return sent ? (int64_t)sent : r; }
+        if(r < 0) {
+            if(r == -ETIMEDOUT) {
+                uint64_t f = spin_lock_irqsave(&c->lock);
+                c->err = ETIMEDOUT;
+                c->state = TCP_CLOSED;
+                spin_unlock_irqrestore(&c->lock, f);
+                tcp_wake(c);
+            }
+            kfree(buf);
+            return sent ? (int64_t)sent : r;
+        }
         sent += n;
     }
     kfree(buf);
