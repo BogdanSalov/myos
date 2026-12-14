@@ -9,6 +9,7 @@
  * pass the actual mapped BAR length.
  */
 #define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
+#define MT7921E_DMA_RX_DATA_BUFFER_SIZE 4096U
 
 /* Acquire driver ownership and reset WFSYS; does not enable DMA. */
 int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
@@ -44,5 +45,9 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download);
  *      event remains queued for a retry.
  */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
+/* Poll one normal RX data MPDU after decoding the Connac2 RXD prefix. */
+int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
+                             size_t *frame_length, int8_t *rssi_dbm,
+                             uint8_t *channel);
 
 #endif
