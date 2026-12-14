@@ -21,6 +21,8 @@
 #define MT7921E_DMA_MASK             0xffffffffULL
 #define MT7921E_TX_FWDL_Q            16U
 #define MT7921E_TX_MCU_Q             17U
+#define MT7921E_TX_DATA_Q            0U
+#define MT7921E_TX_DATA_COUNT        128U
 #define MT7921E_TX_FWDL_COUNT        128U
 #define MT7921E_TX_MCU_COUNT         256U
 #define MT7921E_RX_EVENT_COUNT       8U
@@ -58,6 +60,7 @@
 #define MT7921E_WFSYS_RESET_DELAY_MS  50U
 #define MT7921E_WFSYS_READY_TIMEOUT_MS 500U
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
+#define MT7921E_TX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x600U)
 #define MT7921E_TX_RING17_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x644U)
 #define MT7921E_RX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x680U)
 #define MT7921E_RX_RING2_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x688U)
@@ -83,6 +86,7 @@
 #define MT7921E_RX0_PREFETCH         MT7921E_PREFETCH(0x000, 4)
 #define MT7921E_RX2_PREFETCH         MT7921E_PREFETCH(0x040, 4)
 #define MT7921E_TX16_PREFETCH        MT7921E_PREFETCH(0x340, 4)
+#define MT7921E_TX0_PREFETCH         MT7921E_PREFETCH(0x000, 4)
 #define MT7921E_TX17_PREFETCH        MT7921E_PREFETCH(0x380, 4)
 
 #define MT7921E_REG_RING_BASE        0x0U
@@ -124,6 +128,7 @@ typedef struct {
 } mt7921e_rx_ring_t;
 
 static volatile uint8_t *dma_mmio;
+static mt7921e_tx_ring_t data_tx_ring;
 static mt7921e_tx_ring_t fwdl_ring;
 static mt7921e_tx_ring_t mcu_ring;
 static mt7921e_rx_ring_t event_ring;
@@ -131,6 +136,7 @@ static mt7921e_rx_ring_t data_ring;
 static int rings_prepared;
 static int dma_running;
 static spinlock_t remap_lock = SPINLOCK_INIT("mt7921e remap");
+static spinlock_t data_tx_lock = SPINLOCK_INIT("mt7921e data tx");
 
 static void ring_write(uint32_t offset, uint32_t value) {
     mmio_write32(dma_mmio, offset, value);
@@ -409,6 +415,7 @@ static void rx_ring_program(const mt7921e_rx_ring_t *ring) {
 }
 
 static void prefetch_program(void) {
+    ring_write(MT7921E_TX_RING0_EXT_CTRL, MT7921E_TX0_PREFETCH);
     ring_write(MT7921E_RX_RING0_EXT_CTRL, MT7921E_RX0_PREFETCH);
     ring_write(MT7921E_RX_RING2_EXT_CTRL, MT7921E_RX2_PREFETCH);
     ring_write(MT7921E_TX_RING16_EXT_CTRL, MT7921E_TX16_PREFETCH);
@@ -488,6 +495,9 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
         return -1;
     }
 
+    if(tx_ring_alloc(&data_tx_ring, MT7921E_TX_DATA_COUNT,
+                     MT7921E_TX_DATA_Q) < 0)
+        goto fail;
     if(tx_ring_alloc(&fwdl_ring, MT7921E_TX_FWDL_COUNT,
                      MT7921E_TX_FWDL_Q) < 0)
         goto fail;
@@ -505,6 +515,8 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
 
     /* Program the hardware's prefetch SRAM allocation for the three queues. */
     prefetch_program();
+    tx_ring_program(&data_tx_ring);
+    tx_ring_program(&data_tx_ring);
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
@@ -518,8 +530,10 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
 fail:
     rx_ring_free(&data_ring);
     rx_ring_free(&event_ring);
+    tx_ring_free(&data_tx_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
+    tx_ring_free(&data_tx_ring);
     dma_mmio = NULL;
     printk(KERN_ERR "mt7921e: unable to allocate WFDMA rings below 4 GiB\n");
     return -1;
@@ -583,6 +597,77 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
     if(!rings_prepared)
         return 0;
     return tx_reclaim(firmware_download ? &fwdl_ring : &mcu_ring);
+}
+
+/*
+ * Submit one Connac2 data frame to TXQ0. The caller supplies the complete
+ * 8-DWORD TXD (32 bytes); this routine owns the hardware TXP and WFDMA
+ * descriptor. TXD/TXP are contiguous, while TXP points at the MPDU stored
+ * immediately after them in the same coherent allocation.
+ *
+ * TX-free status tokens are deliberately disabled for this first transport
+ * stage (MSDU_ID_VALID remains clear). The slot is reusable only after the
+ * WFDMA descriptor returns DMA_DONE, never merely after enqueueing it.
+ */
+int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
+                               const void *frame, size_t frame_length) {
+    const size_t txwi_length = 32U + 32U;
+    if(!rings_prepared || !dma_running || txd == NULL ||
+       txd_length != 32U || frame == NULL || frame_length == 0 ||
+       frame_length > MT7921E_TX_BUFFER_SIZE - txwi_length ||
+       frame_length > 0x3fffU)
+        return -1;
+
+    uint64_t irq_flags = spin_lock_irqsave(&data_tx_lock);
+    uint16_t idx = data_tx_ring.producer;
+    mt7921e_tx_slot_t *slot = &data_tx_ring.slots[idx];
+    mt7921e_dma_desc_t *desc = &data_tx_ring.desc[idx];
+    if(slot->busy || !(desc->ctrl & MT7921E_DESC_DMA_DONE)) {
+        spin_unlock_irqrestore(&data_tx_lock, irq_flags);
+        return -1;
+    }
+    if((slot->buffer_dma >> 32) != 0 ||
+       slot->buffer_dma > 0xffffffffULL - txwi_length) {
+        spin_unlock_irqrestore(&data_tx_lock, irq_flags);
+        return -1;
+    }
+
+    memcpy(slot->buffer, txd, 32U);
+    memset(slot->buffer + 32U, 0, 32U);
+    memcpy(slot->buffer + txwi_length, frame, frame_length);
+
+    /* Connac2 hardware TXP: one MPDU buffer, marked as the final segment. */
+    uint8_t *txp = slot->buffer + 32U;
+    uint32_t frame_dma = (uint32_t) (slot->buffer_dma + txwi_length);
+    txp[8] = (uint8_t) frame_dma;
+    txp[9] = (uint8_t) (frame_dma >> 8);
+    txp[10] = (uint8_t) (frame_dma >> 16);
+    txp[11] = (uint8_t) (frame_dma >> 24);
+    uint16_t segment_length = (uint16_t) frame_length | 0x8000U;
+    txp[12] = (uint8_t) segment_length;
+    txp[13] = (uint8_t) (segment_length >> 8);
+
+    desc->buf0 = (uint32_t) slot->buffer_dma;
+    desc->buf1 = 0;
+    desc->info = 0;
+    desc->ctrl = ((uint32_t) txwi_length << MT7921E_DESC_LEN0_SHIFT) |
+                 MT7921E_DESC_LAST_SEC0;
+    slot->busy = 1;
+    data_tx_ring.producer = (uint16_t) ((idx + 1U) % data_tx_ring.count);
+    dma_wmb();
+    ring_write(data_tx_ring.reg_base + MT7921E_REG_CPU_INDEX,
+               data_tx_ring.producer);
+    spin_unlock_irqrestore(&data_tx_lock, irq_flags);
+    return 0;
+}
+
+unsigned mt7921e_dma_data_tx_reclaim(void) {
+    if(!rings_prepared)
+        return 0;
+    uint64_t irq_flags = spin_lock_irqsave(&data_tx_lock);
+    unsigned reclaimed = tx_reclaim(&data_tx_ring);
+    spin_unlock_irqrestore(&data_tx_lock, irq_flags);
+    return reclaimed;
 }
 
 static void rx_recycle(uint16_t idx) {
@@ -775,6 +860,9 @@ int mt7921e_dma_reset(void) {
     if(mt7921e_dma_stop() < 0)
         return -1;
 
+    for(uint16_t i = 0; i < data_tx_ring.count; i++)
+        if(data_tx_ring.slots[i].busy)
+            return -1;
     for(uint16_t i = 0; i < fwdl_ring.count; i++)
         if(fwdl_ring.slots[i].busy)
             return -1;
@@ -802,9 +890,12 @@ int mt7921e_dma_reset(void) {
         return -1;
     }
     /* Reset software indices and restore the descriptor/ring programming. */
+    data_tx_ring.producer = 0;
     fwdl_ring.producer = 0;
     mcu_ring.producer = 0;
     event_ring.consumer = 0;
+    for(uint16_t i = 0; i < data_tx_ring.count; i++)
+        data_tx_ring.desc[i].ctrl = MT7921E_DESC_DMA_DONE;
     for(uint16_t i = 0; i < fwdl_ring.count; i++)
         fwdl_ring.desc[i].ctrl = MT7921E_DESC_DMA_DONE;
     for(uint16_t i = 0; i < mcu_ring.count; i++)
