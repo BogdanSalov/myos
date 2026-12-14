@@ -832,6 +832,30 @@ static void test_window_surface() {
 /* ------------------------------------------------------------------------- */
 
 static void test_libsys_helpers() {
+    // Public output parameters are deterministic even when the syscall fails.
+    mx_object_info_t bad_info;
+    memset(&bad_info, 0xA5, sizeof(bad_info));
+    mx_status_t bad = mx_object_get_info(MX_HANDLE_INVALID, &bad_info);
+    mx_signals_t observed = 0xFFFFFFFFu;
+    mx_status_t wait_bad = mx_object_wait_one(MX_HANDLE_INVALID, MX_SIGNAL_SIGNALED, 0, &observed);
+    mx_wait_item_t bad_item = { MX_HANDLE_INVALID, MX_SIGNAL_SIGNALED, 0xFFFFFFFFu, 0 };
+    mx_status_t many_bad = mx_object_wait_many(&bad_item, 1, 0);
+    int bad_fd = 123;
+    mx_status_t fd_bad = mx_handle_to_fd(MX_HANDLE_INVALID, 0, &bad_fd);
+    int32_t bad_exit = 123;
+    mx_status_t process_bad = mx_process_wait(MX_HANDLE_INVALID, 0, &bad_exit);
+    mx_handle_t bad_a = 123, bad_b = 456;
+    mx_status_t channel_bad = mx_channel_create(1, &bad_a, &bad_b);
+    check("libsys outputs: neutral values on syscall failure",
+          bad == MX_ERR_BAD_HANDLE && bad_info.type == MX_OBJ_TYPE_NONE &&
+          bad_info.rights == MX_RIGHT_NONE && bad_info.koid == 0 &&
+          bad_info.signals == MX_SIGNAL_NONE && bad_info.handle_count == 0 &&
+          wait_bad == MX_ERR_BAD_HANDLE && observed == MX_SIGNAL_NONE &&
+          many_bad == MX_ERR_BAD_HANDLE && bad_item.pending == MX_SIGNAL_NONE &&
+          fd_bad == MX_ERR_BAD_HANDLE && bad_fd == -1 &&
+          process_bad == MX_ERR_BAD_HANDLE && bad_exit == 0 &&
+          channel_bad == MX_ERR_INVALID_ARGS && bad_a == MX_HANDLE_INVALID &&
+          bad_b == MX_HANDLE_INVALID);
     static mx_waitset_t ws;
     mx_wait_result_t res[4];
     uint32_t n = 99;
@@ -1046,7 +1070,9 @@ static void test_inspect(char *self) {
     mx_handle_close(ph);
 
     // A process that isn't there; a closed handle leaves the lists
-    check("inspect: no such process NOT_FOUND", mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND);
+    n = 99;
+    check("inspect: no such process NOT_FOUND and count is zero",
+          mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND && n == 0);
     mx_koid_t koid = iev.koid;
     mx_handle_close(ev);
     check("inspect: a closed event leaves both lists", find_handle(0, ev, NULL) == NULL && !object_listed(koid, NULL));
