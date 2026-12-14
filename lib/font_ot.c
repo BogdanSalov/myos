@@ -28,12 +28,12 @@ int font_ot_open(font_ot_face_t*f,const void*data,size_t size){
     const uint8_t*d=data;
     if(u32(d)!=0x00010000u)return u32(d)==TAG('O','T','T','O')?FONT_OT_E_UNSUPPORTED:FONT_OT_E_FORMAT;
     f->data=d;f->size=size;
-    uint32_t unused;
-    if(!table(d,size,HEAD,&f->head,&unused)||!table(d,size,MAXP,&f->maxp,&unused)||
-       !table(d,size,HHEA,&f->hhea,&unused)||!table(d,size,HMTX,&f->hmtx,&f->hmtx_len)||
+    uint32_t head_len, maxp_len, hhea_len;
+    if(!table(d,size,HEAD,&f->head,&head_len)||!table(d,size,MAXP,&f->maxp,&maxp_len)||
+       !table(d,size,HHEA,&f->hhea,&hhea_len)||table(d,size,HMTX,&f->hmtx,&f->hmtx_len)==0||
        !table(d,size,CMAP,&f->cmap,&f->cmap_len)||!table(d,size,LOCA,&f->loca,&f->loca_len)||
        !table(d,size,GLYF,&f->glyf,&f->glyf_len))return FONT_OT_E_FORMAT;
-    if(f->head>size-54||f->maxp>size-6||f->hhea>size-36)return FONT_OT_E_TRUNCATED;
+    if(head_len<54||maxp_len<6||hhea_len<36)return FONT_OT_E_TRUNCATED;
     if(u32(d+f->head+12)!=0x5f0f3cf5u)return FONT_OT_E_FORMAT;
     f->units_per_em=u16(d+f->head+18);f->loca_format=s16(d+f->head+50);
     f->num_glyphs=u16(d+f->maxp+4);f->num_hmetrics=u16(d+f->hhea+34);
