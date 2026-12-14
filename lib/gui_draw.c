@@ -1,6 +1,5 @@
 #include <lib/gui_draw.h>
 #include <lib/string.h>
-#include <lib/font8x8.h>
 #include <lib/gui.h>
 
 static gui_rect_t intersect(gui_rect_t a, gui_rect_t b) {
@@ -127,14 +126,3 @@ void gui_canvas_blit(gui_canvas_t *dst, int dx, int dy,
     }
 }
 
-
-int gui_canvas_text(gui_canvas_t *c, int x, int y, const char *str, uint32_t color, int scale) {
-    if(!c || !str) return x;
-    if(scale < 1) scale = 1;
-    for(; *str; str++, x += 8 * scale) {
-        const unsigned char *glyph = font8x8[(unsigned char)*str & 0x7F];
-        for(int row = 0; row < 8; row++) for(int col = 0; col < 8; col++)
-            if(glyph[row] & (0x80 >> col)) gui_canvas_fill(c,x+col*scale,y+row*scale,scale,scale,color);
-    }
-    return x;
-}

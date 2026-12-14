@@ -10,7 +10,7 @@
 #include <lib/sys/socket.h>
 #include <lib/gui.h>
 #include <lib/gui_draw.h>
-#include <lib/font8x8.h>
+#include <lib/gui_text.h>
 #define QUEUE 64
 static int sock = -1;
 static gui_window_t *windows = NULL;

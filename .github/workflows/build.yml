@@ -20,7 +20,7 @@ jobs:
         run: make -j
       - name: Runtime GUI clipping tests
         run: |
-          gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-clip-test
+          gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c lib/gui_draw.c lib/gui_text.c -Wl,--gc-sections -o /tmp/gui-clip-test
           /tmp/gui-clip-test
       - name: Runtime GUI drawing tests
         run: |

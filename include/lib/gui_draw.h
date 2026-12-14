@@ -14,5 +14,4 @@ void gui_canvas_line(gui_canvas_t *c, int x0, int y0, int x1, int y1, uint32_t c
 /* Blit opaque pixels; supports overlapping source/destination rectangles. */
 void gui_canvas_blit(gui_canvas_t *dst, int dx, int dy,
                      const gui_canvas_t *src, int sx, int sy, int w, int h);
-int gui_canvas_text(gui_canvas_t *c, int x, int y, const char *s, uint32_t color, int scale);
 #endif

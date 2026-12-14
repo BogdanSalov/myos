@@ -15,6 +15,7 @@
 #include <math.h>
 #include <gui.h>
 #include <lib/gui_draw.h>
+#include <lib/gui_text.h>
 #include <input.h>
 
 static const uint32_t colors[] = { 0xD05050, 0x50B060, 0x5080D0, 0xD0A040, 0xA060C0, 0x40B0B0 };
