@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <lib/gui_draw.h>
+#include <libsys.h>
 
 #define GUI_FONT_OK             0
 #define GUI_FONT_E_ARGUMENT    -1
@@ -19,6 +20,11 @@ typedef struct gui_font gui_font_t;
  * rasterizer scratch buffers. pixel_size is pixels per em. */
 int gui_font_create(gui_font_t **out, const void *data, size_t size,
                     uint32_t pixel_size);
+
+/* Map a read-only VMO (for example, one returned by font_open()), copy and
+ * parse it, then unmap it. The caller retains ownership of the VMO handle. */
+int gui_font_create_from_vmo(gui_font_t **out, mx_handle_t vmo,
+                             uint32_t pixel_size);
 
 /* Change the em size. Scratch buffers grow lazily when new glyphs are drawn. */
 int gui_font_set_size(gui_font_t *font, uint32_t pixel_size);
