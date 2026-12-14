@@ -14,6 +14,7 @@
 #include <drivers/net/mt7921e_mcu.h>
 #include <lib/string.h>
 #include <net/netdev.h>
+#include <net/wireless.h>
 #include <net/uaccess.h>
 #include <lib/errno.h>
 #include <proc/spinlock.h>
@@ -171,6 +172,11 @@ void mt7921e_firmware_init(void) {
     }
 
     mt7921e_ready = 1;
+    if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
+        mt7921e_ready = 0;
+        mt7921e_bringup_failed("wireless control registration");
+        return;
+    }
     printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
            "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\n",
            mt7921e_capabilities.mac_address[0],
