@@ -513,9 +513,8 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
                      MT7921E_RX_DATA_RING_BASE) < 0)
         goto fail;
 
-    /* Program the hardware's prefetch SRAM allocation for the three queues. */
+    /* Program the data, firmware-download and MCU TX queues. */
     prefetch_program();
-    tx_ring_program(&data_tx_ring);
     tx_ring_program(&data_tx_ring);
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
@@ -533,7 +532,6 @@ fail:
     tx_ring_free(&data_tx_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
-    tx_ring_free(&data_tx_ring);
     dma_mmio = NULL;
     printk(KERN_ERR "mt7921e: unable to allocate WFDMA rings below 4 GiB\n");
     return -1;
