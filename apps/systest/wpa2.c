@@ -342,39 +342,31 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     /* Firmware resource allocation is atomic and stale handles cannot free reuse. */
     mt7921e_resource_limits_t resource_limits = {
         .bss_first = 2U, .bss_count = 2U,
-        .omac_first = 3U, .omac_count = 2U,
-        .interface_wlan_first = 15U, .interface_wlan_count = 1U,
-        .station_wlan_first = 0U, .station_wlan_count = 1U
+        .station_wlan_first = 1U, .station_wlan_count = 1U
     };
     mt7921e_resource_limits_t invalid_peer_limits = resource_limits;
-    invalid_peer_limits.station_wlan_first = 15U;
+    invalid_peer_limits.station_wlan_first = 14U;
     int resource_peer_boundary_rejected =
         mt7921e_resources_init(&invalid_peer_limits) < 0;
-    check("MT7921E resource manager keeps peer WTBL below interface range",
+    check("MT7921E resource manager reserves peer WTBL indices 14 and above",
           resource_peer_boundary_rejected);
 
-    mt7921e_resource_limits_t invalid_interface_limits = resource_limits;
-    invalid_interface_limits.interface_wlan_first = 14U;
-    int resource_interface_boundary_rejected =
-        mt7921e_resources_init(&invalid_interface_limits) < 0;
-    check("MT7921E resource manager rejects peer index as interface WTBL",
-          resource_interface_boundary_rejected);
+    mt7921e_resource_limits_t global_wcid_limits = resource_limits;
+    global_wcid_limits.station_wlan_first = 0U;
+    int resource_global_wcid_rejected =
+        mt7921e_resources_init(&global_wcid_limits) < 0;
+    check("MT7921E resource manager reserves global WTBL index zero",
+          resource_global_wcid_rejected);
 
-    mt7921e_resource_limits_t reserved_limits = resource_limits;
-    reserved_limits.interface_wlan_first = 19U;
-    int resource_reserved_rejected =
-        mt7921e_resources_init(&reserved_limits) < 0;
-    check("MT7921E resource manager never allocates reserved WTBL entry",
-          resource_reserved_rejected);
     mt7921e_resource_handle_t resource_a, resource_b;
     memset(&resource_a, 0, sizeof(resource_a));
     memset(&resource_b, 0, sizeof(resource_b));
     int resource_init_ok = mt7921e_resources_init(&resource_limits) == 0;
     int resource_alloc_ok = resource_init_ok &&
         mt7921e_resources_allocate(&resource_a) == 0 &&
-        resource_a.bss_index == 2U && resource_a.omac_index == 3U &&
-        resource_a.interface_wlan_index == 15U &&
-        resource_a.station_wlan_index == 0U &&
+        resource_a.bss_index == 2U && resource_a.omac_index == 2U &&
+        resource_a.interface_wlan_index == 17U &&
+        resource_a.station_wlan_index == 1U &&
         mt7921e_resources_valid(&resource_a);
     check("MT7921E resource manager allocates a valid BSS/OMAC/WLAN bundle",
           resource_alloc_ok);
@@ -399,7 +391,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int association_resources_ok =
         mt7921e_mcu_association_validate(
             &resource_a, &allocated_bss, &allocated_peer) == 0;
-    check("MT7921E association binds distinct interface and AP-peer WTBL indices",
+    check("MT7921E association binds hardware-mapped interface and peer WTBL indices",
           association_resources_ok);
     allocated_peer.wlan_index = resource_a.interface_wlan_index;
     int association_rejects_interface_as_peer =
