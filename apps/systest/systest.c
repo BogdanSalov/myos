@@ -4089,7 +4089,7 @@ static void test_compositor_shell() {
 
 /* Runs by init after the compositor exits, before the desktop-test poweroff. */
 static int desktop_verify(void) {
-    desktop_result_t result;
+    desktop_result_t result = { -1, 0 };
     FILE *f = fopen("/tmp/desktop.result", "r");
     int read_ok = f && fread(&result, sizeof(result), 1, f) == 1;
     if(f)
