@@ -17,8 +17,7 @@
 #define MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE 36U
 #define MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE  28U
 
-/* Firmware-owned identifiers are supplied by the caller; this module never
- * guesses or allocates BSS, OMAC, or WLAN indices. */
+/* The resource manager supplies firmware-visible identifiers. */
 typedef struct {
     uint8_t bss_index;
     uint8_t omac_index;
@@ -30,7 +29,7 @@ typedef struct {
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
-    uint16_t wlan_index; /* Interface/BMC WTBL entry, not the AP peer. */
+    uint16_t wlan_index; /* Interface WTBL entry; used for BMC TX and STA idx. */
     uint16_t beacon_interval;
     uint16_t non_ht_basic_phy;
     uint8_t bssid[6];
