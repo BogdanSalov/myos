@@ -57,8 +57,44 @@ int mt7921e_auth_parse_response(const void *frame,size_t len,
     rd16(p+26)!=2U)return -1;
  *status=rd16(p+28);return 0;
 }
-static int rsn_valid(const uint8_t *p,size_t n){return n==sizeof(rsn)&&
- memcmp(p,rsn,sizeof(rsn))==0;}
+static int suite_is(const uint8_t *p, uint8_t type) {
+    static const uint8_t oui[3] = {0x00,0x0f,0xac};
+    return p[0]==oui[0] && p[1]==oui[1] && p[2]==oui[2] &&
+           p[3]==type;
+}
+
+/* Validate RSN version, CCMP group/pairwise cipher and PSK AKM suites. */
+static int rsn_valid(const uint8_t *p, size_t n) {
+    if(n < 18U || rd16(p) != 1U || !suite_is(p+2,4U))
+        return 0;
+    size_t off=6U;
+    uint16_t pairwise=rd16(p+off); off+=2U;
+    if(pairwise==0U || (size_t)pairwise>(n-off)/4U)
+        return 0;
+    int ccmp=0;
+    for(uint16_t i=0;i<pairwise;i++,off+=4U)
+        if(suite_is(p+off,4U)) ccmp=1;
+    if(!ccmp || n-off<2U) return 0;
+    uint16_t akms=rd16(p+off); off+=2U;
+    if(akms==0U || (size_t)akms>(n-off)/4U) return 0;
+    int psk=0;
+    for(uint16_t i=0;i<akms;i++,off+=4U)
+        if(suite_is(p+off,2U)) psk=1;
+    if(!psk) return 0;
+    /* Optional capabilities, PMKID list and group-management cipher. */
+    if(off==n) return 1;
+    if(n-off<2U) return 0;
+    off+=2U;
+    if(off==n) return 1;
+    if(n-off<2U) return 0;
+    uint16_t pmkids=rd16(p+off); off+=2U;
+    if((size_t)pmkids>(n-off)/16U) return 0;
+    off+=(size_t)pmkids*16U;
+    if(off==n) return 1;
+    if(n-off!=4U) return 0;
+    return 1;
+}
+
 int mt7921e_assoc_parse_response(const void *frame,size_t len,
  const uint8_t *local,const uint8_t *bssid,int require_wpa2,
  mt7921e_assoc_response_t *out){
@@ -71,7 +107,7 @@ int mt7921e_assoc_parse_response(const void *frame,size_t len,
  size_t o=30;
  while(o<len){if(len-o<2U)return -1;uint8_t id=p[o++],n=p[o++];
   if((size_t)n>len-o)return -1;
-  if(id==48U){if(r.has_rsn||!rsn_valid(p+o-2U,(size_t)n+2U))return -1;
+  if(id==48U){if(r.has_rsn||!rsn_valid(p+o,n))return -1;
    r.has_rsn=1;}
   o+=n;
  }
