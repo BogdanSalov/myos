@@ -1,5 +1,56 @@
 #include <lib/gui_text.h>
 #include <lib/font8x8.h>
+#include <limits.h>
+#include <stddef.h>
+
+static uint32_t utf8_next(const unsigned char **cursor) {
+    const unsigned char *s = *cursor;
+    uint32_t cp;
+    if(!*s) return 0;
+    if(s[0] < 0x80) {
+        *cursor = s + 1;
+        return s[0];
+    }
+    if(s[0] >= 0xc2 && s[0] <= 0xdf && (s[1] & 0xc0) == 0x80) {
+        cp = ((uint32_t)(s[0] & 0x1f) << 6) | (s[1] & 0x3f);
+        *cursor = s + 2;
+        return cp;
+    }
+    if(s[0] >= 0xe0 && s[0] <= 0xef &&
+       s[1] && s[2] && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 &&
+       !(s[0] == 0xe0 && s[1] < 0xa0) &&
+       !(s[0] == 0xed && s[1] >= 0xa0)) {
+        cp = ((uint32_t)(s[0] & 0x0f) << 12) |
+             ((uint32_t)(s[1] & 0x3f) << 6) | (s[2] & 0x3f);
+        *cursor = s + 3;
+        return cp;
+    }
+    if(s[0] >= 0xf0 && s[0] <= 0xf4 &&
+       s[1] && s[2] && s[3] && (s[1] & 0xc0) == 0x80 &&
+       (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80 &&
+       !(s[0] == 0xf0 && s[1] < 0x90) &&
+       !(s[0] == 0xf4 && s[1] >= 0x90)) {
+        cp = ((uint32_t)(s[0] & 7) << 18) |
+             ((uint32_t)(s[1] & 0x3f) << 12) |
+             ((uint32_t)(s[2] & 0x3f) << 6) | (s[3] & 0x3f);
+        *cursor = s + 4;
+        return cp;
+    }
+    *cursor = s + 1;
+    return 0xfffd;
+}
+
+static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
+                          uint32_t pixel_size) {
+    font_ot_metrics_t metrics;
+    uint64_t advance;
+    if(font_ot_get_metrics(face, glyph, &metrics) != FONT_OT_OK ||
+       !face->units_per_em)
+        return 0;
+    advance = ((uint64_t)metrics.advance_width * pixel_size +
+               face->units_per_em / 2) / face->units_per_em;
+    return advance > INT_MAX ? INT_MAX : (int)advance;
+}
 
 int gui_text_width(const char *text, int scale) {
     if(!text) return 0;
@@ -7,7 +58,7 @@ int gui_text_width(const char *text, int scale) {
     int64_t width = 0;
     while(*text++) {
         width += 8 * (int64_t)scale;
-        if(width > 2147483647) return 2147483647;
+        if(width > INT_MAX) return INT_MAX;
     }
     return (int)width;
 }
@@ -22,12 +73,11 @@ int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32
             if(!(glyph[r] & (0x80 >> col))) continue;
             int64_t gx = px + (int64_t)col * scale;
             int64_t gy = (int64_t)y + (int64_t)r * scale;
-            if(gx >= -2147483647LL-1 && gx <= 2147483647LL &&
-               gy >= -2147483647LL-1 && gy <= 2147483647LL)
+            if(gx >= INT_MIN && gx <= INT_MAX && gy >= INT_MIN && gy <= INT_MAX)
                 gui_canvas_fill(canvas, (int)gx, (int)gy, scale, scale, color);
         }
         px += (int64_t)8 * scale;
-        if(px > 2147483647LL) return 2147483647;
+        if(px > INT_MAX) return INT_MAX;
     }
     return (int)px;
 }
@@ -37,9 +87,94 @@ int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
     if(!canvas || !text || max_width <= 0) return x;
     if(scale < 1) scale = 1;
     int64_t height = (int64_t)8 * scale;
-    if(height > 2147483647) height = 2147483647;
+    if(height > INT_MAX) height = INT_MAX;
     if(gui_canvas_clip_push(canvas, x, y, max_width, (int)height) < 0) return x;
     int result = gui_canvas_text(canvas, x, y, text, color, scale);
+    gui_canvas_clip_pop(canvas);
+    return result;
+}
+
+int gui_text_width_ot(const font_ot_face_t *face, uint32_t pixel_size,
+                      const char *utf8) {
+    const unsigned char *p = (const unsigned char *)utf8;
+    int64_t width = 0;
+    if(!face || !face->data || !pixel_size || !utf8) return 0;
+    while(*p) {
+        uint32_t cp = utf8_next(&p);
+        uint16_t glyph = font_ot_glyph_index(face, cp);
+        width += scaled_advance(face, glyph, pixel_size);
+        if(width > INT_MAX) return INT_MAX;
+    }
+    return (int)width;
+}
+
+static uint32_t blend_rgb(uint32_t dst, uint32_t src, uint8_t alpha) {
+    uint32_t inv = 255u - alpha;
+    uint32_t r = (((src >> 16) & 255u) * alpha +
+                  ((dst >> 16) & 255u) * inv + 127u) / 255u;
+    uint32_t g = (((src >> 8) & 255u) * alpha +
+                  ((dst >> 8) & 255u) * inv + 127u) / 255u;
+    uint32_t b = ((src & 255u) * alpha + (dst & 255u) * inv + 127u) / 255u;
+    return (r << 16) | (g << 8) | b;
+}
+
+int gui_canvas_text_ot(gui_canvas_t *canvas, int x, int baseline,
+                       const char *utf8, uint32_t color, uint32_t pixel_size,
+                       const font_ot_face_t *face,
+                       font_render_bitmap_t *bitmap,
+                       font_render_workspace_t *workspace) {
+    const unsigned char *p = (const unsigned char *)utf8;
+    int64_t pen = x;
+    if(!canvas || !utf8 || !face || !bitmap || !workspace || !pixel_size ||
+       !face->data || !canvas->pixels)
+        return x;
+
+    while(*p) {
+        uint32_t cp = utf8_next(&p);
+        uint16_t glyph = font_ot_glyph_index(face, cp);
+        int rc = font_render_glyph(face, glyph, pixel_size, bitmap, workspace);
+        if(rc != FONT_RENDER_OK) return pen > INT_MAX ? INT_MAX : (int)pen;
+
+        int64_t gx0 = pen + bitmap->left;
+        int64_t gy0 = (int64_t)baseline - bitmap->top;
+        for(uint32_t row = 0; row < bitmap->height; row++) {
+            int64_t gy = gy0 + row;
+            if(gy < INT_MIN || gy > INT_MAX) continue;
+            for(uint32_t col = 0; col < bitmap->width; col++) {
+                uint8_t alpha = bitmap->pixels[(size_t)row * bitmap->width + col];
+                int64_t gx = gx0 + col;
+                if(!alpha || gx < INT_MIN || gx > INT_MAX ||
+                   gx < 0 || gy < 0 || gx >= canvas->width || gy >= canvas->height)
+                    continue;
+                gui_rect_t clip = canvas->clip_stack[canvas->clip_depth - 1];
+                if(gx < clip.x || gy < clip.y ||
+                   gx >= (int64_t)clip.x + clip.w ||
+                   gy >= (int64_t)clip.y + clip.h)
+                    continue;
+                size_t at = (size_t)gy * canvas->stride + (size_t)gx;
+                canvas->pixels[at] = blend_rgb(canvas->pixels[at], color, alpha);
+            }
+        }
+        pen += bitmap->advance;
+        if(pen > INT_MAX) return INT_MAX;
+        if(pen < INT_MIN) return INT_MIN;
+    }
+    return (int)pen;
+}
+
+int gui_canvas_text_ot_clipped(gui_canvas_t *canvas, int x, int baseline,
+                               int max_width, const char *utf8, uint32_t color,
+                               uint32_t pixel_size, const font_ot_face_t *face,
+                               font_render_bitmap_t *bitmap,
+                               font_render_workspace_t *workspace) {
+    if(!canvas || !utf8 || max_width <= 0) return x;
+    int64_t height = (int64_t)pixel_size * 2 + 2;
+    if(height > INT_MAX) height = INT_MAX;
+    if(gui_canvas_clip_push(canvas, x, baseline - (int)(height / 2),
+                            max_width, (int)height) < 0)
+        return x;
+    int result = gui_canvas_text_ot(canvas, x, baseline, utf8, color,
+                                    pixel_size, face, bitmap, workspace);
     gui_canvas_clip_pop(canvas);
     return result;
 }
