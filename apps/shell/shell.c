@@ -179,6 +179,7 @@ static void launch(uint32_t index) {
     if(st != MX_OK) {
         mx_handle_close(gui_channel);
         printf("shell: %s: %s\n", apps[index].id, strerror(-st));
+    }
 }
 
 /* ------------------------------------------------------------------------- */
