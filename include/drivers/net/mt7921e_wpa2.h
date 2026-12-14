@@ -23,7 +23,7 @@ typedef struct {
 
 /*
  * Extract an EAPOL-Key packet from an AP-to-station 802.11 data MPDU.
- * Supports ordinary and QoS data headers, with or without Address 4.
+ * Supports ordinary and QoS AP-to-station data headers.
  * Returns 1 for EAPOL-Key, 0 for other valid data traffic, -1 malformed or
  * unsupported frames. All returned pointers borrow the input MPDU.
  */
