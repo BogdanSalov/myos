@@ -9,6 +9,7 @@
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e.h>
+#include <drivers/net/mt7921e_resources.h>
 #include <drivers/net/mt7921e_fw.h>
 #include <drivers/net/mt7921e_dma.h>
 #include <drivers/net/mt7921e_tx.h>
