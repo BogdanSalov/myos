@@ -91,7 +91,7 @@ $(BIN)/sh: $(BUILD)/user/apps/sh/sh.o
 $(BIN)/demo: $(BUILD)/user/apps/example/demo.o
 $(BIN)/editor: $(BUILD)/user/apps/editor/editor.o
 $(BIN)/mproc: $(BUILD)/user/apps/multiprocessing/mproc.o
-$(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o $(BUILD)/user/apps/systest/kobjects.o $(BUILD)/user/apps/systest/tasks.o
+$(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o $(BUILD)/user/apps/systest/kobjects.o $(BUILD)/user/apps/systest/tasks.o $(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/drivers/net/mt7921e_crypto.o
 $(BIN)/fbdemo: $(BUILD)/user/apps/fbdemo/fbdemo.o
 $(BIN)/compdemo: $(BUILD)/user/apps/compdemo/compdemo.o
 $(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o
