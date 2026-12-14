@@ -86,6 +86,9 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memset(mpdu, 0, sizeof(mpdu));
     mpdu[0] = 0x88; /* QoS data */
     mpdu[1] = 0x02; /* FromDS */
+    mpdu[26] = 0xaa; mpdu[27] = 0xaa; mpdu[28] = 0x03;
+    mpdu[29] = 0x00; mpdu[30] = 0x00; mpdu[31] = 0x00;
+    mpdu[32] = 0x88; mpdu[33] = 0x8e;
     size_t eapol_offset = 26U + 8U;
     mpdu[eapol_offset + 0U] = 2U; /* EAPOL version */
     mpdu[eapol_offset + 1U] = 3U; /* EAPOL-Key */
