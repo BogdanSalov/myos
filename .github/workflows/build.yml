@@ -1,0 +1,20 @@
+name: MyOS build
+
+on:
+  push:
+    branches:
+      - test/copilot-write-access
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NASM
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - name: Compile
+        run: make -j
