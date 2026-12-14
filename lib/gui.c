@@ -107,7 +107,7 @@ static int new_buffer(int w, int h, uint32_t **pixels, int *vmo_out, int *surfac
 }
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
-    if(sock < 0 && gui_connect() < 0) return NULL;
+    if(sock == H_INVALID && gui_connect() < 0) return NULL;
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
     if(win == NULL) { errno = ENOMEM; return NULL; }
     win->vmo = H_INVALID;
