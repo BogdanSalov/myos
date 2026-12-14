@@ -24,7 +24,7 @@
 ;
 ; Boot page tables (they stay the kernel's page tables, see mm/vmm.c):
 ;   0x0000000000000000 - 0x00000000FFFFFFFF  identity map of the first 4GB (2MB pages)
-;   0xFFFF800000000000 - 0xFFFF8000FFFFFFFF  same 4GB again ("direct map" of physical memory)
+;   0xFFFF800000000000 - 0xFFFF800FFFFFFFFF  direct map of the first 64GB (2MB pages)
 ;
 
 global loader
