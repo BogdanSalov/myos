@@ -40,3 +40,56 @@ char *get_cpu_vendor() {
 	return v;
 }
 
+
+
+/*
+ * Obtain cryptographic random bytes from the CPU's conditioned RDRAND source.
+ *
+ * This intentionally has no timestamp, TSC, or pseudo-random fallback: those
+ * are not suitable for WPA nonces. Callers must handle failure and must not
+ * continue a security protocol with predictable bytes.
+ */
+int cpu_random_bytes(void *buffer, size_t length) {
+    if(buffer == NULL && length != 0U)
+        return -1;
+    if(length == 0U)
+        return 0;
+
+    uint32_t eax, ebx, ecx, edx;
+    cpuid(0, eax, ebx, ecx, edx);
+    if(eax < 1U)
+        goto unavailable;
+    cpuid(1, eax, ebx, ecx, edx);
+    if((ecx & (1U << 30)) == 0U)
+        goto unavailable;
+
+    uint8_t *out = (uint8_t *)buffer;
+    size_t remaining = length;
+    while(remaining != 0U) {
+        uint64_t value = 0U;
+        unsigned char ready = 0U;
+        for(unsigned attempt = 0; attempt < 10U; attempt++) {
+            asm volatile("rdrand %0; setc %1"
+                         : "=r"(value), "=qm"(ready));
+            if(ready)
+                break;
+        }
+        if(!ready)
+            goto failed;
+
+        size_t take = remaining < sizeof(value) ? remaining : sizeof(value);
+        memcpy(out, &value, take);
+        out += take;
+        remaining -= take;
+        value = 0U;
+    }
+    return 0;
+
+failed:
+    memset(buffer, 0, length);
+    return -2;
+
+unavailable:
+    memset(buffer, 0, length);
+    return -1;
+}
