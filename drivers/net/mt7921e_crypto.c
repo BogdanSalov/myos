@@ -216,3 +216,97 @@ int mt7921e_wpa2_derive_pmk(const void *passphrase, size_t passphrase_length,
     mt7921e_crypto_wipe(accumulator, sizeof(accumulator));
     return 0;
 }
+
+
+/*
+ * WPA2 PRF-512. The context is ordered lexicographically as
+ * min(AA, SPA) || max(AA, SPA) || min(ANonce, SNonce) || max(...).
+ * The one-byte counter starts at zero as required by the WPA key expansion.
+ */
+int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+                            const uint8_t authenticator[6],
+                            const uint8_t supplicant[6],
+                            const uint8_t anonce[32],
+                            const uint8_t snonce[32],
+                            uint8_t ptk[MT7921E_WPA2_PTK_SIZE]) {
+    static const uint8_t label[] = "Pairwise key expansion";
+    if(pmk == NULL || authenticator == NULL || supplicant == NULL ||
+       anonce == NULL || snonce == NULL || ptk == NULL) {
+        if(ptk)
+            mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+        return -1;
+    }
+
+    uint8_t context[76];
+    uint8_t input[sizeof(label) + sizeof(context)];
+    uint8_t digest[SHA1_DIGEST_SIZE];
+    const uint8_t *mac_first =
+        memcmp(authenticator, supplicant, 6) <= 0 ? authenticator : supplicant;
+    const uint8_t *mac_second =
+        mac_first == authenticator ? supplicant : authenticator;
+    const uint8_t *nonce_first =
+        memcmp(anonce, snonce, 32) <= 0 ? anonce : snonce;
+    const uint8_t *nonce_second =
+        nonce_first == anonce ? snonce : anonce;
+
+    memcpy(context, mac_first, 6);
+    memcpy(context + 6, mac_second, 6);
+    memcpy(context + 12, nonce_first, 32);
+    memcpy(context + 44, nonce_second, 32);
+    memcpy(input, label, sizeof(label)); /* includes the required 0x00 */
+    memcpy(input + sizeof(label), context, sizeof(context));
+
+    size_t produced = 0;
+    uint8_t counter = 0;
+    while(produced < MT7921E_WPA2_PTK_SIZE) {
+        input[sizeof(label) + sizeof(context) - 1U] = context[75];
+        uint8_t prf_input[sizeof(input) + 1U];
+        memcpy(prf_input, input, sizeof(input));
+        prf_input[sizeof(input)] = counter++;
+        hmac_sha1(pmk, MT7921E_WPA2_PMK_SIZE, prf_input,
+                  sizeof(prf_input), digest);
+        size_t take = MT7921E_WPA2_PTK_SIZE - produced;
+        if(take > sizeof(digest))
+            take = sizeof(digest);
+        memcpy(ptk + produced, digest, take);
+        produced += take;
+        mt7921e_crypto_wipe(prf_input, sizeof(prf_input));
+    }
+
+    mt7921e_crypto_wipe(context, sizeof(context));
+    mt7921e_crypto_wipe(input, sizeof(input));
+    mt7921e_crypto_wipe(digest, sizeof(digest));
+    return 0;
+}
+
+int mt7921e_wpa2_eapol_mic(const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
+                           const void *eapol, size_t eapol_length,
+                           uint8_t mic[16]) {
+    if(kck == NULL || eapol == NULL || eapol_length == 0 || mic == NULL) {
+        if(mic)
+            mt7921e_crypto_wipe(mic, 16);
+        return -1;
+    }
+    uint8_t digest[SHA1_DIGEST_SIZE];
+    hmac_sha1(kck, MT7921E_WPA2_KCK_SIZE, eapol, eapol_length, digest);
+    memcpy(mic, digest, 16);
+    mt7921e_crypto_wipe(digest, sizeof(digest));
+    return 0;
+}
+
+int mt7921e_wpa2_eapol_mic_verify(
+    const uint8_t kck[MT7921E_WPA2_KCK_SIZE], const void *eapol,
+    size_t eapol_length, const uint8_t expected_mic[16]) {
+    if(kck == NULL || eapol == NULL || eapol_length == 0 ||
+       expected_mic == NULL)
+        return -1;
+
+    uint8_t actual[16];
+    if(mt7921e_wpa2_eapol_mic(kck, eapol, eapol_length, actual) < 0)
+        return -1;
+    uint8_t difference = 0;
+    for(unsigned i = 0; i < sizeof(actual); i++)
+        difference |= actual[i] ^ expected_mic[i];
+    mt7921e_crypto_wipe(actual, sizeof(actual));
+    return difference == 0 ? 0 : -1;
+}
