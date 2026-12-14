@@ -51,6 +51,7 @@ void test_threads(char *self, void (*check)(char *what, int ok));
 void test_kobjects(char *self, void (*check)(char *what, int ok));
 void test_tasks(char *self, void (*check)(char *what, int ok));
 int task_child(int argc, char **argv);
+void test_wpa2(void (*check)(char *what, int ok));
 
 static int strstr_simple(char *text, char *word) {
     int n = strlen(word);
@@ -4951,6 +4952,7 @@ int main(int argc, char **argv, char **envp) {
     test_handle_fd();
     test_tasks(argv[0], check);
     test_init(argv[0]);
+    test_wpa2(check);
 
     printf("%d tests failed\n", failed);
     return failed;
