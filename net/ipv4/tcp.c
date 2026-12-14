@@ -265,9 +265,12 @@ static void tcp_rcv(netbuf_t *nb) {
     if(c->state != TCP_ESTABLISHED && c->state != TCP_FIN_WAIT && c->state != TCP_CLOSE_WAIT) {
         spin_unlock_irqrestore(&c->lock, f); netbuf_free(nb); return;
     }
+    int ack_advanced = 0;
     if(flags & TF_ACK) {
-        if((int32_t)(ack - c->snd_una) > 0 && (int32_t)(ack - c->snd_nxt) <= 0)
+        if((int32_t)(ack - c->snd_una) > 0 && (int32_t)(ack - c->snd_nxt) <= 0) {
             c->snd_una = ack;
+            ack_advanced = 1;
+        }
     }
     if(seq == c->rcv_nxt && plen && !c->shut_rd && c->rx_bytes + plen <= TCP_RCVBUF) {
         netbuf_pull(nb, hlen);
@@ -283,7 +286,8 @@ static void tcp_rcv(netbuf_t *nb) {
         tcp_ack(c); tcp_wake(c); netbuf_free(nb); return;
     }
     spin_unlock_irqrestore(&c->lock, f);
-    if(flags & TF_ACK) tcp_ack(c);
+    if(ack_advanced) tcp_wake(c);
+    if(plen || (flags & TF_FIN)) tcp_ack(c);
     netbuf_free(nb);
 }
 
@@ -367,6 +371,22 @@ static int tcp_getname(socket_t *s, struct sockaddr *a, socklen_t *len, int peer
     *len = sizeof(*sin); return 0;
 }
 
+static int tcp_wait_ack(tcp_conn_t *c, uint32_t end_seq) {
+    for(;;) {
+        uint32_t wake_seq = waitq_seq(&c->state_wq);
+        uint64_t f = spin_lock_irqsave(&c->lock);
+        int done = (int32_t)(c->snd_una - end_seq) >= 0;
+        int err = c->err || c->state == TCP_CLOSED;
+        spin_unlock_irqrestore(&c->lock, f);
+        if(done) return 0;
+        if(err) return -ECONNRESET;
+        uint64_t timeout = c->sock && c->sock->sndtimeo_ns ? c->sock->sndtimeo_ns : TCP_RTO_NS;
+        int w = waitq_sleep_seq(&c->state_wq, wake_seq, timeout);
+        if(w < 0) return -EINTR;
+        if(w == 1) return -ETIMEDOUT;
+    }
+}
+
 static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
     (void)flags;
     tcp_conn_t *c = tc(s);
@@ -392,9 +412,16 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
         }
         if(copied != n) { kfree(buf); return sent ? (int64_t)sent : -EINVAL; }
         uint32_t seq = c->snd_nxt;
-        int r = tcp_xmit(c, TF_ACK | TF_PSH, seq, c->rcv_nxt, buf, n);
-        if(r < 0) { kfree(buf); return sent ? (int64_t)sent : r; }
         c->snd_nxt += (uint32_t)n;
+        int r = -ETIMEDOUT;
+        for(int attempt = 0; attempt < TCP_RETRIES; attempt++) {
+            r = tcp_xmit(c, TF_ACK | TF_PSH, seq, c->rcv_nxt, buf, n);
+            if(r < 0) break;
+            r = tcp_wait_ack(c, seq + (uint32_t)n);
+            if(r == 0) break;
+            if(r != -ETIMEDOUT) break;
+        }
+        if(r < 0) { kfree(buf); return sent ? (int64_t)sent : r; }
         sent += n;
     }
     kfree(buf);
