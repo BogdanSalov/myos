@@ -78,7 +78,7 @@ typedef struct __attribute__((packed, aligned(4))) {
     uint8_t reserved1[4];
 } mt7921e_mcu_uni_txd_t;
 
-_Static_assert(sizeof(mt7921e_mcu_uni_txd_t) == MT7921E_MCU_TXD_SIZE,
+_Static_assert(sizeof(mt7921e_mcu_uni_txd_t) == MT7921E_MCU_UNI_TXD_SIZE,
                "MT7921E unified MCU TXD size mismatch");
 
 static uint16_t load_le16(const void *ptr) {
