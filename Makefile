@@ -61,7 +61,8 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-USER_LIB_C := $(wildcard lib/*.c) lib/crt/crt0.c
+USER_LIB_C := $(filter-out lib/font_ot.c,$(wildcard lib/*.c)) lib/crt/crt0.c
+FONTLIB := $(BUILD)/libfont/libfont.a
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
 # libsys (libsys/): kernel objects behind handles with MX_* types and status codes.
@@ -102,7 +103,7 @@ $(BIN)/guitest: $(BUILD)/user/apps/guitest/guitest.o
 $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(BIN)/core/appd: $(BUILD)/user/apps/appd/appd.o
-$(BIN)/core/fontd: $(BUILD)/user/apps/fontd/fontd.o
+$(BIN)/core/fontd: $(BUILD)/user/apps/fontd/fontd.o $(FONTLIB)
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
 
@@ -157,6 +158,15 @@ $(BUILD)/libsys/%.o: libsys/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBSYS_CFLAGS) -c $< -o $@
 
+# OpenType reader: link only into programs that explicitly need font parsing.
+$(BUILD)/libfont/font_ot.o: lib/font_ot.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(FONTLIB): $(BUILD)/libfont/font_ot.o
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
 $(BUILD)/libsys/abi-check.o: libsys/abi-check.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -169,7 +179,7 @@ $(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
 # libsys.a after the objects: only the parts a program uses are linked
 $(APPS): $(USER_LIB_OBJ) $(USER_LD) $(LIBSYS)
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(LIBSYS)
+	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LIBSYS)
 
 # --- musl (optional) ------------------------------------------------------------
 #
