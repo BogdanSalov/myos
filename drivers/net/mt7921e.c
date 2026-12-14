@@ -11,6 +11,7 @@
 #include <drivers/net/mt7921e.h>
 #include <drivers/net/mt7921e_fw.h>
 #include <drivers/net/mt7921e_dma.h>
+#include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <lib/string.h>
 #include <net/netdev.h>
@@ -188,6 +189,25 @@ void mt7921e_firmware_init(void) {
            mt7921e_capabilities.spatial_streams,
            mt7921e_capabilities.ht, mt7921e_capabilities.vht,
            mt7921e_capabilities.he, mt7921e_capabilities.band_5ghz);
+}
+
+/*
+ * Submit a management MPDU or station-to-AP EAPOL frame through TXQ0.
+ * The caller must provide the WLAN and OMAC indices established by firmware.
+ * This does not imply association or key installation.
+ */
+int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
+                            uint16_t wlan_index, uint8_t own_mac_index,
+                            uint16_t fixed_rate, int no_ack) {
+    if(!mt7921e_ready || mpdu == NULL)
+        return -1;
+    uint8_t txd[MT7921E_TXD_SIZE];
+    if(mt7921e_txwi_build_80211(txd, mpdu, mpdu_length,
+                                wlan_index, own_mac_index,
+                                fixed_rate, no_ack) < 0)
+        return -1;
+    return mt7921e_dma_data_tx_submit(txd, sizeof(txd),
+                                      mpdu, mpdu_length);
 }
 
 int mt7921e_is_ready(void) {
