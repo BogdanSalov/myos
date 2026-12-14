@@ -42,7 +42,7 @@ copy_start:
                      : "+D"(user), "+S"(kernel), "+c"(len)
                      : : "memory", "cc");
     } else {
-        asm volatile("rep movsb"
+        asm volatile("cld; rep movsb"
                      : "+D"(kernel), "+S"(user), "+c"(len)
                      : : "memory", "cc");
     }
