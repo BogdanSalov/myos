@@ -47,7 +47,8 @@ int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
        !valid_unicast(config->bssid) ||
        !valid_wlan_index(config->wlan_index) ||
        config->omac_index > 63U || config->band_index > 1U ||
-       config->active > 1U || config->phy_mode_ext > 1U ||
+       config->active > 1U || config->connection_state > MT7921E_MCU_BSS_STATE_DISCONNECTED ||
+       config->phy_mode_ext > 1U ||
        config->beacon_interval == 0U)
         return -1;
 
@@ -66,7 +67,7 @@ int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
     b[2] = config->hardware_bss_index;
     b[3] = config->band_index;
     put_le32(b + 4U, CONN_TYPE_INFRA_STA);
-    b[8] = 1U; /* CONN_STATE_CONNECT: associated, controlled port not secure. */
+    b[8] = config->connection_state;
     b[9] = config->wmm_index;
     memcpy(b + 10U, config->bssid, 6U);
     put_le16(b + 16U, config->wlan_index); /* BMC TX WLAN index. */
@@ -140,6 +141,7 @@ int mt7921e_mcu_association_validate(
        station->wlan_index != resources->station_wlan_index ||
        station->connection_state != MT7921E_MCU_CONN_STATE_CONNECT ||
        !bss->active ||
+       bss->connection_state != MT7921E_MCU_BSS_STATE_CONNECTED ||
        memcmp(bss->bssid, station->peer_address, 6U) != 0)
         return -1;
     return 0;
