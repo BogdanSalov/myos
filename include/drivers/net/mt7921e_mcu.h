@@ -58,6 +58,10 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
 /* Query and validate the NIC capability TLV response from firmware. */
 int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
+int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
+                         const void *payload, size_t payload_length,
+                         uint32_t timeout_ms);
+
 int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     const void *payload, size_t payload_length,
                     void *response, size_t response_capacity,
@@ -73,6 +77,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
 int mt7921e_mcu_poll_events(int budget);
 /* Number of unsolicited events dropped because the bounded queue was full. */
 uint32_t mt7921e_mcu_event_dropped(void);
+uint8_t mt7921e_mcu_scan_done_sequence(void);
 
 int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
                            void *packet_buffer, size_t packet_capacity,
