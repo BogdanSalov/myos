@@ -16,6 +16,9 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
 int mt7921e_power_release(volatile void *mmio, size_t mmio_size);
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
+/* Poll ROM MCU power-on and post-download N9 ready state. */
+int mt7921e_wait_firmware_power(uint32_t timeout_ms);
+int mt7921e_wait_firmware_ready(uint32_t timeout_ms);
 /* Enable WFDMA RX/TX after PCI bus mastering and ring setup. */
 int mt7921e_dma_start(void);
 /* Disable both WFDMA directions and wait until hardware reports idle. */
