@@ -23,6 +23,7 @@
 #include <proc/spinlock.h>
 #include <mm/mmap.h>
 #include <hal/percpu.h>
+#include <lib/sys/mman.h>
 
 /*
  * Virtual memory, 4 level paging (PML4 -> PDPT -> PD -> PT)
@@ -56,6 +57,7 @@ static page_dir_t *kern_dir;
 #define MMIO_BASE   0xFFFF900000000000ULL
 static vmm_addr_t mmio_next = MMIO_BASE;
 static int pat_wc = 0;      // PAT entry 1 is write combining
+static int nx_enabled = 0;  // EFER.NXE was enabled after checking CPUID
 
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     asm volatile("cpuid" : "=a" (*a), "=b" (*b), "=c" (*c), "=d" (*d) : "a" (leaf), "c" (0));
@@ -123,6 +125,11 @@ static void flush_unmapped(page_dir_t *pdir, vmm_addr_t virt) {
     }
 }
 
+/** Returns the NX bit only when the processor has NX and EFER.NXE is active. */
+uint64_t vmm_nx_flag() {
+    return nx_enabled ? PAGE_NX : 0;
+}
+
 /**
  * Initializes the Virtual Memory Manager: the boot page tables are the kernel's ones
  */
@@ -130,6 +137,35 @@ void vmm_init() {
     kern_dir = (page_dir_t *) boot_pml4;
     this_cpu_write(pdir, (void *) kern_dir);
     pat_init();
+
+    // NX is a reserved page-table bit until EFER.NXE is enabled. Check CPUID
+    // before setting it; on older CPUs user mappings remain executable.
+    uint32_t a, b, c, d;
+    cpuid(0x80000000, &a, &b, &c, &d);
+    if(a >= 0x80000001) {
+        cpuid(0x80000001, &a, &b, &c, &d);
+        if(d & (1U << 20)) {
+            uint32_t lo, hi;
+            asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0xC0000080));
+            lo |= 1U << 11;             // EFER.NXE
+            asm volatile("wrmsr" : : "a" (lo), "d" (hi), "c" (0xC0000080));
+            nx_enabled = 1;
+        }
+    }
+
+    // SMEP: supervisor code must not execute pages marked as user. APs inherit
+    // this CR4 value in smp_boot; CPUs without SMEP keep the feature disabled.
+    cpuid(0, &a, &b, &c, &d);
+    if(a >= 7) {
+        cpuid(7, &a, &b, &c, &d);
+        if(b & (1U << 7)) {
+            uint64_t cr4;
+            asm volatile("mov %%cr4, %0" : "=r" (cr4));
+            cr4 |= 1ULL << 20;          // CR4.SMEP
+            asm volatile("mov %0, %%cr4" : : "r" (cr4) : "memory");
+        }
+    }
+
     // CR0.WP: the kernel too faults on read only pages, so a copy-on-write page
     // written by a system call for the program is copied first (vmm_cow_fault)
     uint64_t cr0;
@@ -571,7 +607,9 @@ void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int p
         uint64_t *pte = get_pte(pdir, v, 0, 0);
         if(pte == NULL || !(*pte & PAGE_PRESENT))
             continue;
-        uint64_t e = *pte & ~(PAGE_RW | PAGE_COW | PAGE_USER);
+        uint64_t e = *pte & ~(PAGE_RW | PAGE_COW | PAGE_USER | PAGE_NX);
+        if(!(prot & PROT_EXEC))
+            e |= vmm_nx_flag();
         if(prot & 7)
             e |= PAGE_USER;
         if(prot & 2) {
