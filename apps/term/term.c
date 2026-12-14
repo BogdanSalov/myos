@@ -24,7 +24,7 @@
 #include <termios.h>
 #include <gui.h>
 #include <input.h>
-#include <font8x8.h>
+#include <gui_text.h>
 #include <vtscreen.h>
 #include <keymap.h>
 #include <libsys.h>
@@ -65,27 +65,30 @@ static void draw_cell(int x, int y, cell_t c, int cursor) {
     if(cursor && focused) {
         uint32_t t = fg; fg = bg; bg = t;
     }
-    const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
+
     int px = PAD + x * cw, py = PAD + y * ch;
-    for(int r = 0; r < ch; r++) {
-        uint32_t *row = win->canvas.pixels + (py + r) * win->canvas.stride + px;
-        int gy = r - scale;     // a line of space above and below the glyph
-        unsigned char bits = (gy >= 0 && gy < 8 * scale) ? g[gy / scale] : 0;
-        if((c.attr & VT_UNDERLINE) && r >= ch - scale)
-            bits = 0xFF;
-        for(int k = 0; k < cw; k++)
-            row[k] = (bits & (0x80 >> (k / scale))) ? fg : bg;
+    gui_canvas_fill(&win->canvas, px, py, cw, ch, bg);
+
+    if(c.ch != ' ') {
+        char utf8[5];
+        int n = utf8_encode(c.ch, utf8);
+        if(n > 0 && n < (int)sizeof(utf8)) {
+            utf8[n] = 0;
+            if(gui_canvas_clip_push(&win->canvas, px, py, cw, ch) == 0) {
+                gui_canvas_text(&win->canvas, px, py, utf8, fg, scale);
+                gui_canvas_clip_pop(&win->canvas);
+            }
+        }
     }
-    if(cursor && !focused) {       // a hollow box
-        uint32_t col = palette[VT_DEF_FG];
-        for(int k = 0; k < cw; k++) {
-            win->canvas.pixels[py * win->canvas.stride + px + k] = col;
-            win->canvas.pixels[(py + ch - 1) * win->canvas.stride + px + k] = col;
-        }
-        for(int r = 0; r < ch; r++) {
-            win->canvas.pixels[(py + r) * win->canvas.stride + px] = col;
-            win->canvas.pixels[(py + r) * win->canvas.stride + px + cw - 1] = col;
-        }
+
+    if(c.attr & VT_UNDERLINE)
+        gui_canvas_fill(&win->canvas, px, py + ch - scale, cw, scale, fg);
+
+    if(cursor && !focused) {
+        gui_canvas_fill(&win->canvas, px, py, cw, scale, palette[VT_DEF_FG]);
+        gui_canvas_fill(&win->canvas, px, py + ch - scale, cw, scale, palette[VT_DEF_FG]);
+        gui_canvas_fill(&win->canvas, px, py, scale, ch, palette[VT_DEF_FG]);
+        gui_canvas_fill(&win->canvas, px + cw - scale, py, scale, ch, palette[VT_DEF_FG]);
     }
 }
 
@@ -246,7 +249,7 @@ int main(int argc, char **argv) {
     char *def[] = {"sh", NULL};
     char **prog = i < argc ? &argv[i] : def;
     cw = 8 * scale;
-    ch = 10 * scale;
+    ch = 14 * scale;
 
     char name[32];
     struct winsize ws = {rows, cols, cols * cw, rows * ch};
