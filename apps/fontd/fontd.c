@@ -99,37 +99,48 @@ static int has_suffix(const char *name, const char *suffix) {
     return *name == 0 && *suffix == 0;
 }
 
-static void scan_fonts(void) {
-    DIR *dir = opendir(FONT_DIR);
+static void scan_font_directory(const char *directory, unsigned depth) {
+    DIR *dir;
     struct dirent *entry;
-    registry_count = 0;
+    if(depth > 4)
+        return;
+    dir = opendir(directory);
     if(dir == 0)
-        return;                     /* An empty registry is valid before fonts are installed. */
+        return;
 
     while((entry = readdir(dir)) != 0 && registry_count < FONT_MAX_ENTRIES) {
         size_t n = strlen(entry->d_name);
+        char path[256];
+        struct stat st;
+        if(entry->d_name[0] == '.')
+            continue;
+        if(snprintf(path, sizeof(path), "%s/%s", directory,
+                    entry->d_name) >= (int)sizeof(path))
+            continue;
+        if(stat(path, &st) != 0)
+            continue;
+        if(S_ISDIR(st.st_mode)) {
+            scan_font_directory(path, depth + 1);
+            continue;
+        }
+        if(!S_ISREG(st.st_mode) ||
+           !utf8_valid((const unsigned char *)entry->d_name, n))
+            continue;
+
         size_t ext = 4;
         uint32_t format = 0;
-        struct stat st;
-        char path[256];
-        font_record_t *record;
-        if(entry->d_name[0] == '.' || !utf8_valid((const unsigned char *)entry->d_name, n))
-            continue;
         if(has_suffix(entry->d_name, ".ttf"))
             format = FONT_FORMAT_TTF;
         else if(has_suffix(entry->d_name, ".otf"))
             format = FONT_FORMAT_OTF;
         else
             continue;
-        if(n <= ext || n - ext >= FONT_NAME_MAX || n >= FONT_FILENAME_MAX)
-            continue;
-        if(snprintf(path, sizeof(path), "%s/%s", FONT_DIR, entry->d_name) >= (int)sizeof(path))
-            continue;
-        if(stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
-           st.st_size <= 0 || (uint64_t)st.st_size > FONT_MAX_FILE_SIZE)
+        if(n <= ext || n - ext >= FONT_NAME_MAX ||
+           n >= FONT_FILENAME_MAX || st.st_size <= 0 ||
+           (uint64_t)st.st_size > FONT_MAX_FILE_SIZE)
             continue;
 
-        uint64_t id = font_id(entry->d_name);
+        uint64_t id = font_id(path);
         int duplicate = 0;
         for(uint32_t i = 0; i < registry_count; i++)
             if(registry_entries[i].info.id == id)
@@ -137,7 +148,7 @@ static void scan_fonts(void) {
         if(duplicate)
             continue;
 
-        record = &registry_entries[registry_count++];
+        font_record_t *record = &registry_entries[registry_count++];
         memset(record, 0, sizeof(*record));
         record->info.id = id;
         record->info.size = (uint64_t)st.st_size;
@@ -148,6 +159,15 @@ static void scan_fonts(void) {
         memcpy(record->path, path, strlen(path) + 1);
     }
     closedir(dir);
+}
+
+static void scan_fonts(void) {
+    registry_count = 0;
+    /* Support both the documented configuration location and packaged assets.
+     * Walk subdirectories so families such as noto-sans/regular.ttf are found. */
+    scan_font_directory("/config/fonts", 0);
+    scan_font_directory("/assets/fonts", 0);
+
     /* Keep the registry deterministic without depending on libc qsort. */
     for(uint32_t i = 1; i < registry_count; i++) {
         font_record_t item = registry_entries[i];
