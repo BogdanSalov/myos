@@ -1,0 +1,77 @@
+/*
+ * MediaTek MT7921E (PCIe) bring-up.
+ *
+ * This first stage deliberately does PCI identification only. The device is
+ * not enabled for bus mastering and no device registers are touched until
+ * the firmware, 32-bit DMA allocator and WFDMA queue code are in place.
+ */
+#include <types.h>
+#include <drivers/pci.h>
+#include <drivers/net/mt7921e.h>
+#include <kmsg.h>
+
+#define MTK_VENDOR_ID       0x14C3
+#define MT7921E_DEVICE_ID   0x7961
+#define MT7921E_ALT_ID      0x0608
+#define PCI_CAP_EXP         0x10
+
+static const pci_id_t mt7921e_ids[] = {
+    PCI_DEVICE_ID(MTK_VENDOR_ID, MT7921E_DEVICE_ID),
+    PCI_DEVICE_ID(MTK_VENDOR_ID, MT7921E_ALT_ID),
+    PCI_ID_END
+};
+
+static const char *pcie_speed_name(unsigned speed) {
+    switch(speed) {
+        case 1: return "2.5 GT/s";
+        case 2: return "5.0 GT/s";
+        case 3: return "8.0 GT/s";
+        case 4: return "16.0 GT/s";
+        case 5: return "32.0 GT/s";
+        default: return "unknown";
+    }
+}
+
+static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
+    (void) id;
+
+    pci_bar_t *bar = &dev->bar[0];
+    if((bar->type != PCI_BAR_MEM32 && bar->type != PCI_BAR_MEM64) ||
+       bar->addr == 0 || bar->size < 0x1000) {
+        printk(KERN_ERR "mt7921e: %02x:%02x.%x has no usable BAR0\n",
+               dev->bus, dev->dev, dev->func);
+        return -1;
+    }
+
+    uint16_t pcie = pci_find_cap(dev, PCI_CAP_EXP);
+    if(pcie == 0) {
+        printk(KERN_ERR "mt7921e: %02x:%02x.%x has no PCI Express capability\n",
+               dev->bus, dev->dev, dev->func);
+        return -1;
+    }
+
+    uint16_t link = pci_config_read16(dev->segment, dev->bus, dev->dev,
+                                      dev->func, (uint16_t) (pcie + 0x12));
+    unsigned speed = link & 0xF;
+    unsigned width = (link >> 4) & 0x3F;
+
+    printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
+           "BAR0 0x%lx (%lu bytes), link %s x%u\n",
+           dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
+           (unsigned long) bar->addr, (unsigned long) bar->size,
+           pcie_speed_name(speed), width);
+    printk(KERN_INFO "mt7921e: PCI discovery complete; firmware and WFDMA "
+           "initialization are not enabled yet\n");
+    return 0;
+}
+
+static pci_driver_t mt7921e_driver = {
+    .name = "mt7921e",
+    .ids = mt7921e_ids,
+    .probe = mt7921e_probe,
+};
+
+void mt7921e_init(void) {
+    int found = pci_register_driver(&mt7921e_driver);
+    printk(KERN_INFO "mt7921e: bound %d PCI device(s)\n", found);
+}
