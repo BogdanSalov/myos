@@ -27,6 +27,7 @@
 #include <font8x8.h>
 #include <vtscreen.h>
 #include <keymap.h>
+#include <libsys.h>
 
 #define PAD         4           // pixels around the text
 #define HISTORY     1000        // lines kept for the scroll back
@@ -44,6 +45,8 @@ static int cols = 80, rows = 25;
 static vtscreen_t vt;
 static int focused = 1;
 static int master = -1, child = -1;
+static mx_handle_t child_handle = MX_HANDLE_INVALID;
+extern char **environ;
 
 static void reply(void *ctx, const char *s, int n) {
     (void) ctx;
@@ -148,30 +151,72 @@ static void key(gui_event_t *ev) {
 
 /* ------------------------------------------------------------------------- */
 
-static int start_child(char **argv, char *name, int slave) {
-    int pid = fork();
-    if(pid != 0) {
-        // Only now: until the child has the slave, a master read would see a hangup
-        close(slave);
-        return pid;
+static const char *resolve_program(const char *name, char *out, size_t capacity) {
+    if(strchr(name, '/')) return name;
+    const char *path = getenv("PATH");
+    while(path && *path) {
+        const char *end = strchr(path, ':');
+        size_t len = end ? (size_t)(end - path) : strlen(path);
+        int n = snprintf(out, capacity, "%.*s/%s", (int)len, path, name);
+        if(n > 0 && (size_t)n < capacity && access(out, 0) == 0)
+            return out;
+        if(!end) break;
+        path = end + 1;
+    }
+    return name;
+}
+
+/* Spawn the terminal program with a registry handle so its shell can launch
+ * GUI applications through the compositor service. fd 0 becomes its pty and
+ * MX_SPAWN_NEW_SESSION makes that terminal its controlling terminal. */
+static int start_child(char **argv, int slave) {
+    int saved[3];
+    for(int k = 0; k < 3; k++) {
+        saved[k] = dup(k);
+        if(dup2(slave, k) < 0) {
+            for(int j = 0; j <= k; j++) {
+                if(saved[j] >= 0) { dup2(saved[j], j); close(saved[j]); }
+            }
+            close(slave);
+            return -1;
+        }
+    }
+
+    mx_handle_t root = MX_HANDLE_INVALID, registry = MX_HANDLE_INVALID;
+    mx_status_t st = mx_svc_root(&root);
+    if(st == MX_OK)
+        st = mx_svc_clone(root, &registry);
+    if(st == MX_OK) {
+        char resolved[256];
+        const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+        setenv("TERM", "ansi", 1);
+        mx_spawn_t spawn = { exec_path, argv, environ, &registry, 1, MX_SPAWN_NEW_SESSION, NULL };
+        st = mx_spawn(&spawn, &child_handle);
+    }
+    if(st != MX_OK)
+        mx_handle_close(registry);
+
+    for(int k = 0; k < 3; k++) {
+        if(saved[k] >= 0) {
+            dup2(saved[k], k);
+            close(saved[k]);
+        } else {
+            close(k);
+        }
     }
     close(slave);
-    setsid();
-    int s = open(name, O_RDWR);      // a session leader: it becomes our terminal
-    if(s < 0)
-        exit(126);
-    ioctl(s, TIOCSCTTY, 0);
-    for(int i = 0; i < 3; i++)
-        dup2(s, i);
-    for(int i = 3; i < 64; i++)
-        close(i);
-    setenv("TERM", "ansi", 1);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGPIPE, SIG_DFL);
-    execvp(argv[0], argv);
-    printf("term: %s: %s\n", argv[0], strerror(errno));
-    exit(127);
-    return -1;
+    if(st != MX_OK) {
+        errno = EIO;
+        return -1;
+    }
+    mx_process_info_t info;
+    if(mx_process_get_info(child_handle, &info) != MX_OK) {
+        mx_process_kill(child_handle);
+        mx_handle_close(child_handle);
+        child_handle = MX_HANDLE_INVALID;
+        return -1;
+    }
+    return info.pid;
 }
 
 int main(int argc, char **argv) {
@@ -220,7 +265,7 @@ int main(int argc, char **argv) {
         return 1;
     vt.reply = reply;
     signal(SIGPIPE, SIG_IGN);
-    child = start_child(prog, name, slave);
+    child = start_child(prog, slave);
     if(child < 0) {
         printf("term: fork: %s\n", strerror(errno));
         return 1;
@@ -231,10 +276,10 @@ int main(int argc, char **argv) {
     while(!done) {
         if(!win->frame_pending && vt_any_dirty(&vt))
             render();
-        struct pollfd pf[2] = {{gui_fd(), POLLIN, 0}, {master, POLLIN, 0}};
-        if(!gui_pending() && poll(pf, 2, -1) < 0)
+        struct pollfd pf = { master, POLLIN, 0 };
+        if(!gui_pending() && poll(&pf, 1, 10) < 0)
             continue;
-        if(pf[1].revents) {
+        if(pf.revents) {
             long n = read(master, buf, sizeof(buf));
             if(n > 0) {
                 vt_feed(&vt, buf, (int) n);
@@ -276,11 +321,18 @@ int main(int argc, char **argv) {
     // Closing the master hangs up the terminal: SIGHUP to its programs
     close(master);
     int status;
-    for(int k = 0; k < 100 && waitpid(child, &status, WNOHANG) == 0; k++)
+    int waited = 0;
+    for(int k = 0; k < 100; k++) {
+        if(waitpid(child, &status, WNOHANG) == child) { waited = 1; break; }
         msleep(10);
-    if(waitpid(child, &status, WNOHANG) == 0) {
+    }
+    if(!waited) {
         kill(child, SIGKILL);
         waitpid(child, &status, 0);
+    }
+    if(child_handle != MX_HANDLE_INVALID) {
+        mx_handle_close(child_handle);
+        child_handle = MX_HANDLE_INVALID;
     }
     gui_destroy(win);
     gui_disconnect();
