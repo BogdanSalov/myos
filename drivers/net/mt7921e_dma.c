@@ -15,6 +15,7 @@
 #include <drivers/net/mt7921e_dma.h>
 #include <mm/memory.h>
 #include <proc/spinlock.h>
+#include <hal/clock.h>
 #include <kmsg.h>
 
 #define MT7921E_DMA_MASK             0xffffffffULL
@@ -39,6 +40,19 @@
 #define MT7921E_DMASHDL_BYPASS       (1U << 28)
 #define MT7921E_REMAP_REGISTER       0x000fe24cU
 #define MT7921E_REMAP_WINDOW         0x00040000U
+
+/* PCIe ownership and Wi-Fi subsystem reset registers (L1 address space). */
+#define MT7921E_CONN_ON_LPCTL         0x7c060010U
+#define MT7921E_LPCR_HOST_SET_OWN     (1U << 0)
+#define MT7921E_LPCR_HOST_CLR_OWN     (1U << 1)
+#define MT7921E_LPCR_HOST_OWN_SYNC    (1U << 2)
+#define MT7921E_WFSYS_SW_RST_B        0x18000140U
+#define MT7921E_WFSYS_RESET_B         (1U << 0)
+#define MT7921E_WFSYS_INIT_DONE       (1U << 4)
+#define MT7921E_OWN_RETRY_COUNT       10U
+#define MT7921E_OWN_POLL_MS           50U
+#define MT7921E_WFSYS_RESET_DELAY_MS  50U
+#define MT7921E_WFSYS_READY_TIMEOUT_MS 500U
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
 #define MT7921E_TX_RING17_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x644U)
 #define MT7921E_RX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x680U)
@@ -118,20 +132,126 @@ static void ring_write(uint32_t offset, uint32_t value) {
  * Serialize selector + aperture access: another CPU must not change the
  * selector between the two MMIO operations.
  */
-static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
-    uint64_t flags = spin_lock_irqsave(&remap_lock);
-    uint32_t page = address >> 16;
-    uint32_t offset = address & 0xffffU;
-    mmio_write32(dma_mmio, MT7921E_REMAP_REGISTER, page);
+static void l1_select_locked(uint32_t address) {
+    mmio_write32(dma_mmio, MT7921E_REMAP_REGISTER, address >> 16);
     (void) mmio_read32(dma_mmio, MT7921E_REMAP_REGISTER);
-    uint32_t value = mmio_read32(dma_mmio,
-                                 MT7921E_REMAP_WINDOW + offset);
+}
+
+static int l1_read(uint32_t address, uint32_t *value) {
+    if(dma_mmio == NULL || value == NULL)
+        return -1;
+    uint64_t flags = spin_lock_irqsave(&remap_lock);
+    l1_select_locked(address);
+    *value = mmio_read32(dma_mmio,
+                         MT7921E_REMAP_WINDOW + (address & 0xffffU));
+    spin_unlock_irqrestore(&remap_lock, flags);
+    return 0;
+}
+
+static int l1_write(uint32_t address, uint32_t value) {
+    if(dma_mmio == NULL)
+        return -1;
+    uint64_t flags = spin_lock_irqsave(&remap_lock);
+    l1_select_locked(address);
+    uint32_t offset = MT7921E_REMAP_WINDOW + (address & 0xffffU);
+    mmio_write32(dma_mmio, offset, value);
+    uint32_t verify = mmio_read32(dma_mmio, offset);
+    spin_unlock_irqrestore(&remap_lock, flags);
+    return verify == value ? 0 : -1;
+}
+
+static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
+    if(dma_mmio == NULL)
+        return -1;
+    uint64_t flags = spin_lock_irqsave(&remap_lock);
+    l1_select_locked(address);
+    uint32_t offset = MT7921E_REMAP_WINDOW + (address & 0xffffU);
+    uint32_t value = mmio_read32(dma_mmio, offset);
     value = (value & ~clear) | set;
-    mmio_write32(dma_mmio, MT7921E_REMAP_WINDOW + offset, value);
-    uint32_t verify = mmio_read32(dma_mmio,
-                                  MT7921E_REMAP_WINDOW + offset);
+    mmio_write32(dma_mmio, offset, value);
+    uint32_t verify = mmio_read32(dma_mmio, offset);
     spin_unlock_irqrestore(&remap_lock, flags);
     return (verify & clear) == 0 && (verify & set) == set ? 0 : -1;
+}
+
+/* Wait for a specific ownership handshake state without holding the remap lock. */
+static int ownership_wait(uint32_t expected) {
+    for(uint32_t elapsed = 0; elapsed < MT7921E_OWN_POLL_MS; elapsed++) {
+        uint32_t value;
+        if(l1_read(MT7921E_CONN_ON_LPCTL, &value) < 0)
+            return -1;
+        if((value & MT7921E_LPCR_HOST_OWN_SYNC) == expected)
+            return 0;
+        mdelay(1);
+    }
+    return -1;
+}
+
+static int firmware_own(void) {
+    for(uint32_t attempt = 0; attempt < MT7921E_OWN_RETRY_COUNT; attempt++) {
+        if(l1_write(MT7921E_CONN_ON_LPCTL,
+                    MT7921E_LPCR_HOST_SET_OWN) < 0)
+            return -1;
+        if(ownership_wait(MT7921E_LPCR_HOST_OWN_SYNC) == 0)
+            return 0;
+    }
+    printk(KERN_ERR "mt7921e: firmware ownership handshake timed out\n");
+    return -1;
+}
+
+static int driver_own(void) {
+    for(uint32_t attempt = 0; attempt < MT7921E_OWN_RETRY_COUNT; attempt++) {
+        if(l1_write(MT7921E_CONN_ON_LPCTL,
+                    MT7921E_LPCR_HOST_CLR_OWN) < 0)
+            return -1;
+        if(ownership_wait(0) == 0)
+            return 0;
+    }
+    printk(KERN_ERR "mt7921e: driver ownership handshake timed out\n");
+    return -1;
+}
+
+/*
+ * Bring the PCIe function under host control before touching WFDMA. This
+ * sequence is specific to the MT7921 generation; it does not start DMA or
+ * enable PCI bus mastering.
+ */
+int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
+    if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
+        return -1;
+    if(dma_mmio != NULL || rings_prepared)
+        return -1;
+    dma_mmio = (volatile uint8_t *) mmio;
+
+    /* First return ownership to firmware, then request it for the driver. */
+    if(firmware_own() < 0 || driver_own() < 0)
+        goto fail;
+
+    /* MT7921 WFSYS reset: assert reset, wait, deassert, then poll INIT_DONE. */
+    if(l1_update(MT7921E_WFSYS_SW_RST_B,
+                 MT7921E_WFSYS_RESET_B, 0) < 0)
+        goto fail;
+    mdelay(MT7921E_WFSYS_RESET_DELAY_MS);
+    if(l1_update(MT7921E_WFSYS_SW_RST_B,
+                 0, MT7921E_WFSYS_RESET_B) < 0)
+        goto fail;
+
+    for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
+        elapsed++) {
+        uint32_t value;
+        if(l1_read(MT7921E_WFSYS_SW_RST_B, &value) < 0)
+            goto fail;
+        if(value & MT7921E_WFSYS_INIT_DONE) {
+            printk(KERN_INFO "mt7921e: driver owns device; WFSYS initialized\n");
+            return 0;
+        }
+        mdelay(1);
+    }
+
+    printk(KERN_ERR "mt7921e: WFSYS initialization timed out\n");
+fail:
+    dma_mmio = NULL;
+    return -1;
 }
 
 static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
