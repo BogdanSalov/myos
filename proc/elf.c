@@ -25,6 +25,7 @@
 #include <lib/errno.h>
 #include <proc/mutex.h>
 #include <mm/kheap.h>
+#include <lib/sys/mman.h>
 
 // Biggest alignment of the interpreter's segments honored (2 MB: large pages)
 #define INTERP_MAX_ALIGN        (2 * 1024 * 1024)
@@ -210,6 +211,15 @@ static int map_segments(page_dir_t *pdir, uint8_t *image, uint64_t file_size, ui
         // Copy the segment and clear the bss (pages from vmm_map are already zeroed)
         memcpy((void *) vaddr, (void *) (image + ph[i].p_offset), ph[i].p_file_size);
         memset((void *) (vaddr + ph[i].p_file_size), 0, ph[i].p_mem_size - ph[i].p_file_size);
+
+        // ELF PF_X/PF_W become page permissions only after the loader has copied
+        // the segment. All newly allocated user pages start non-executable.
+        int prot = PROT_READ;
+        if(ph[i].p_flags & 2)       // PF_W
+            prot |= PROT_WRITE;
+        if(ph[i].p_flags & 1)       // PF_X
+            prot |= PROT_EXEC;
+        vmm_protect_range(pdir, first_page, last_page, prot);
         
         if(first_page < image_start)
             image_start = first_page;
