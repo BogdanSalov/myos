@@ -10,6 +10,7 @@
 #include <net/devinet.h>
 #include <net/socket.h>
 #include <net/uaccess.h>
+#include <fs/poll.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/signal.h>
