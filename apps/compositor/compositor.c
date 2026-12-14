@@ -11,12 +11,10 @@
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
  * it opens the devices itself), listens on GUI_SOCKET and starts the programs
- * given (fork + execvp; "windemo 2" passes arguments). Clients draw their
- * windows into memfd buffers that the compositor maps, and it puts them
+ * given. Each client receives a private kernel channel and shared Surface;
+ * the compositor maps the VMO-backed pages and composes the windows.
  * together on the screen with a title bar, a frame and a mouse pointer.
- * Everything is waited for in one libsys wait set: the seat channel, the
- * input channels (include/lib/input.h), and the listening socket and the
- * clients as fd handles.
+ * Everything is waited for in one libsys wait set: the seat and client channels.
  *
  *  - left click: raises a window and gives it the keyboard; the title bar
  *    moves it (two clicks: maximize / restore), the bottom right corner
@@ -41,7 +39,7 @@
  *    -t seconds)
  *  - the characters of the keys (gui_event_t.ch) come from lib/keymap.c
  *
- * The clients see their socket close when the compositor ends; the consoles
+ * The clients see their channel close when the compositor ends; the consoles
  * come back.
  */
 
@@ -52,7 +50,6 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <fb.h>
 #include <input.h>
 #include <gui.h>
@@ -378,9 +375,9 @@ static int boxes(window_t *w) {
 
 static void send_to(window_t *w, gui_msg_t *m) {
     m->win = w->id;
-    int fd = clients[w->client].fd;
-    if(fd >= 0)
-        send(fd, m, sizeof(*m), MSG_DONTWAIT | MSG_NOSIGNAL);   // a stuck client loses events
+    mx_handle_t channel = clients[w->client].h;
+    if(channel != MX_HANDLE_INVALID)
+        h_channel_write(channel, m, sizeof(*m), 0, 0);
 }
 
 static void send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value) {
@@ -445,7 +442,7 @@ static void announce_to(int c, int i) {
     m.w = w->w;
     m.h = w->h;
     memcpy(m.text, w->title, GUI_TITLE_LEN);
-    send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+    h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 static void announce(int i) {
@@ -460,7 +457,7 @@ static void announce_gone(uint32_t id) {
     m.code = id;
     for(int c = 0; c < MAX_CLIENTS; c++)
         if(clients[c].fd >= 0 && clients[c].watch)
-            send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+            h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 static void send_state(int i) {
@@ -771,60 +768,22 @@ static void remove_window(int i) {
 /**
  * Maps the memfd of a client: NULL if it is too small for w x h
  */
-static uint32_t *map_buffer(int fd, int w, int h) {
-    size_t size = (size_t) w * h * 4;
-    long end = lseek(fd, 0, SEEK_END);
-    if(end < (long) size)
+static uint32_t *map_buffer(int surface, int w, int h) {
+    h_surface_info_t info;
+    if(h_surface_info(surface, &info) < 0 || info.width != (uint32_t)w ||
+       info.height != (uint32_t)h || info.format != H_SURFACE_FORMAT_XRGB8888 ||
+       info.stride < (uint32_t)w * 4 || info.size < (uint64_t)w * h * 4)
         return NULL;
-    uint32_t *p = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    int vmo = h_surface_get_vmo(surface, H_RIGHT_READ | H_RIGHT_MAP);
+    if(vmo < 0) return NULL;
+    uint32_t *p = h_vmo_map(vmo, NULL, info.size, PROT_READ, 0, 0);
+    int saved = errno;
+    h_close(vmo);
+    errno = saved;
     return p == MAP_FAILED ? NULL : p;
 }
-
-/* Import the received VMO-backed fd into the kernel resource model. The
- * Window object is compositor-owned; its Surface retains the imported VMO.
- */
-static int create_kernel_window(int fd, int w, int h) {
-    int vmo = h_vmo_from_fd(fd);
-    if(vmo < 0)
-        return -1;
-    int surface = h_surface_create(vmo, (uint32_t) w, (uint32_t) h,
-                                   (uint32_t) w * 4, H_SURFACE_FORMAT_XRGB8888);
-    int saved = errno;
-    h_close(vmo);
-    if(surface < 0) {
-        errno = saved;
-        return -1;
-    }
-    int window = h_window_create(surface);
-    saved = errno;
-    h_close(surface);
-    if(window < 0)
-        errno = saved;
-    return window;
-}
-
-/* Replace only the pixel Surface. The logical Window object and its koid
- * survive client buffer resizes.
- */
-static int replace_kernel_surface(int window, int fd, int w, int h) {
-    int vmo = h_vmo_from_fd(fd);
-    if(vmo < 0)
-        return -1;
-    int surface = h_surface_create(vmo, (uint32_t) w, (uint32_t) h,
-                                   (uint32_t) w * 4, H_SURFACE_FORMAT_XRGB8888);
-    int saved = errno;
-    h_close(vmo);
-    if(surface < 0) {
-        errno = saved;
-        return -1;
-    }
-    int r = h_window_set_surface(window, surface);
-    saved = errno;
-    h_close(surface);
-    if(r < 0)
-        errno = saved;
-    return r;
-}
+static int create_kernel_window(int surface) { return h_window_create(surface); }
+static int replace_kernel_surface(int window, int surface) { return h_window_set_surface(window, surface); }
 
 // Keeps a popup on the screen
 static void clamp_popup(window_t *w) {
@@ -875,7 +834,6 @@ static void drop_client(int c) {
     for(int i = 0; i < MAX_WINDOWS; i++)
         if(wins[i].used && wins[i].client == c)
             remove_window(i);
-    close(clients[c].fd);
     clients[c].fd = -1;
     clients[c].trusted = 0;
     mx_handle_close(clients[c].h);
@@ -888,15 +846,15 @@ static void error_to(int c, uint32_t err, uint32_t request) {
     m.type = GUI_ERROR;
     m.code = err;
     m.value = (int32_t) request;
-    send(clients[c].fd, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL);
+    h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
 /**
  * GUI_CREATE of client c with the memfd fd: 0, or an errno for GUI_ERROR
  */
-static int create_surface(int c, gui_msg_t *m, int fd) {
+static int create_surface(int c, gui_msg_t *m, int surface) {
     int role = m->value, parent = -1;
-    if(fd < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
+    if(surface < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
         return EINVAL;
     if(role == GUI_ROLE_PANEL) {
         if(!clients[c].trusted)
@@ -916,10 +874,10 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
             slot = k;
     if(slot < 0)
         return ENOMEM;
-    uint32_t *buf = map_buffer(fd, m->w, m->h);
+    uint32_t *buf = map_buffer(surface, m->w, m->h);
     if(buf == NULL)
         return EINVAL;
-    int kernel_window = create_kernel_window(fd, m->w, m->h);
+    int kernel_window = create_kernel_window(surface);
     if(kernel_window < 0) {
         int err = errno;
         munmap(buf, (size_t) m->w * m->h * 4);
@@ -989,37 +947,54 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
  */
 static int client_request(int c) {
     gui_msg_t m;
-    int fds[2], nfds = 2;
-    long n = recv_fds(clients[c].fd, &m, sizeof(m), fds, &nfds);
-    if(n <= 0)
+    int32_t handles[H_CHANNEL_MAX_HANDLES];
+    uint32_t bytes = 0, nhandles = 0;
+    mx_status_t st = h_channel_read(clients[c].h, &m, sizeof(m), handles,
+                                    H_CHANNEL_MAX_HANDLES, &bytes, &nhandles);
+    if(st != MX_OK) return st == MX_ERR_SHOULD_WAIT ? 0 : -1;
+    if(bytes != sizeof(m)) {
+        for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
         return -1;
-    while(n < (long) sizeof(m)) {
-        long k = read(clients[c].fd, (char *) &m + n, sizeof(m) - n);
-        if(k <= 0) {
-            for(int i = 0; i < nfds; i++)
-                close(fds[i]);
+    }
+    if(m.type == GUI_ATTACH) {
+        int slot = -1;
+        if(!clients[c].trusted || nhandles != 1) {
+            for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
             return -1;
         }
-        n += k;
+        for(int k = 0; k < MAX_CLIENTS && slot < 0; k++)
+            if(clients[k].fd < 0) slot = k;
+        if(slot < 0) { h_close(handles[0]); return -1; }
+        clients[slot].fd = 0;
+        clients[slot].h = handles[0];
+        clients[slot].trusted = 0;
+        clients[slot].watch = 0;
+        gui_msg_t ack;
+        memset(&ack, 0, sizeof(ack));
+        ack.type = GUI_ATTACHED;
+        h_channel_write(clients[c].h, &ack, sizeof(ack), 0, 0);
+        return 0;
     }
-    int fd = nfds > 0 ? fds[0] : -1;
-    for(int i = 1; i < nfds; i++)
-        close(fds[i]);
+    int surface = nhandles == 1 ? handles[0] : -1;
+    if((m.type == GUI_CREATE || m.type == GUI_BUFFER) ? nhandles != 1 : nhandles != 0) {
+        for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
+        return -1;
+    }
     int i = (m.type == GUI_CREATE) ? -1 : find_window(c, m.win);
     int err = 0;
     switch(m.type) {
         case GUI_CREATE:
-            err = create_surface(c, &m, fd);
+            err = create_surface(c, &m, surface);
             break;
         case GUI_BUFFER: {
             uint32_t *buf = NULL;
-            if(i < 0 || fd < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
-               (buf = map_buffer(fd, m.w, m.h)) == NULL) {
+            if(i < 0 || surface < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
+               (buf = map_buffer(surface, m.w, m.h)) == NULL) {
                 err = EINVAL;
                 break;
             }
             window_t *w = &wins[i];
-            if(replace_kernel_surface(w->kernel_window, fd, m.w, m.h) < 0) {
+            if(replace_kernel_surface(w->kernel_window, surface) < 0) {
                 err = errno ? errno : EINVAL;
                 munmap(buf, (size_t) m.w * m.h * 4);
                 break;
@@ -1096,8 +1071,8 @@ static int client_request(int c) {
     }
     if(err)
         error_to(c, err, m.type);
-    if(fd >= 0)
-        close(fd);      // the mapping keeps the pages
+    if(surface >= 0 && (m.type == GUI_CREATE || m.type == GUI_BUFFER))
+        h_close(surface);
     return 0;
 }
 
