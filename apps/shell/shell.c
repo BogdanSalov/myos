@@ -96,6 +96,9 @@ static int connect_app_service(void) {
 
     app_service_connected = 1;
     printf("shell: successfully connected to appd\n");
+    st = app_subscribe(&app_service);
+    if(st != MX_OK)
+        fprintf(stderr, "shell: appd event subscription failed: %s\n", strerror(-st));
     return 1;
 }
 
@@ -142,6 +145,35 @@ static void load_apps(void) {
                 apps[i] = apps[j];
                 apps[j] = tmp;
             }
+}
+
+static void handle_app_events(void) {
+    if(!app_service_connected || app_service.event_channel == MX_HANDLE_INVALID)
+        return;
+
+    for(;;) {
+        app_event_t event;
+        mx_status_t st = app_event_read(&app_service, &event);
+        if(st == MX_ERR_SHOULD_WAIT)
+            break;
+        if(st == MX_ERR_PEER_CLOSED) {
+            mx_handle_close(app_service.event_channel);
+            app_service.event_channel = MX_HANDLE_INVALID;
+            fprintf(stderr, "shell: appd event channel closed\n");
+            break;
+        }
+        if(st != MX_OK) {
+            fprintf(stderr, "shell: invalid appd event: %s\n", strerror(-st));
+            break;
+        }
+        if(event.type == APP_EVENT_CATALOG_CHANGED) {
+            printf("shell: application catalog changed (generation %llu, %u entries)\n",
+                   (unsigned long long)event.generation, event.count);
+            load_apps();
+            if(menu)
+                menu_dirty = 1;
+        }
+    }
 }
 
 static int lower(int c) {
@@ -511,6 +543,7 @@ int main(void) {
     gui_watch_windows(1);
     int minute = -1;
     while(1) {
+        handle_app_events();
         time_info_t ti;
         if(gettime(&ti) == 0 && ti.minute != minute) {
             minute = ti.minute;
