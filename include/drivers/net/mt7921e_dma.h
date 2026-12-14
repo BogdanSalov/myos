@@ -3,20 +3,32 @@
 
 #include <types.h>
 
-/* Prepare MT7921E pre-firmware WFDMA rings; does not enable DMA or bus mastering. */
-int mt7921e_dma_prepare(volatile void *mmio);
+/*
+ * Highest BAR0 offset used by the WFDMA ring and prefetch registers, plus the
+ * register width. The caller must pass the actual mapped BAR length.
+ */
+#define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000d4688U
+
+/* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
+int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
 void mt7921e_dma_release(void);
 int mt7921e_dma_is_prepared(void);
 
-/* Nonzero firmware_download selects FWDL; zero selects MCU-WM.
- * Submit/reclaim and RX polling are currently single-consumer APIs; callers
- * must serialize access until the driver's IRQ/worker locking is introduced.
+/*
+ * Nonzero firmware_download selects FWDL; zero selects MCU-WM.
+ * Submit/reclaim and RX polling are single-consumer APIs until driver locking
+ * and interrupt/worker handling are added.
  */
 int mt7921e_dma_tx_submit(int firmware_download, const void *data,
                           size_t length);
 unsigned mt7921e_dma_tx_reclaim(int firmware_download);
 
-/* Poll/copy one MCU event: 1 = event, 0 = not ready, -1 = invalid arguments. */
+/*
+ * Poll/copy one MCU event:
+ *  1 = event copied, 0 = no event ready, -1 = invalid input/descriptor,
+ * -2 = destination too small; *length is set to the required size and the
+ *      event remains queued for a retry.
+ */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
 
 #endif
