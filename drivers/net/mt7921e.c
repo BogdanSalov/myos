@@ -1,9 +1,8 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 6: PCI discovery, device ownership, WFSYS reset, firmware validation
- * and pre-firmware WFDMA/DMASHDL reset. DMA stays disabled until MCU
- * transport submission/completion handling is installed.
+ * Stage 7: PCI discovery, device ownership, WFSYS reset, WFDMA setup,
+ * polled MCU transport and Connac2 patch/RAM firmware download.
  */
 #include <types.h>
 #include <drivers/pci.h>
