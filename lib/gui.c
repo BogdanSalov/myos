@@ -7,72 +7,73 @@
 #include <lib/fcntl.h>
 #include <lib/poll.h>
 #include <lib/sys/mman.h>
-#include <lib/sys/socket.h>
 #include <lib/gui.h>
 #include <lib/handle.h>
 #include <lib/gui_draw.h>
 #include <lib/gui_text.h>
 #define QUEUE 64
-static int sock = -1;
+static int sock = H_INVALID;
 static gui_window_t *windows = NULL;
 static gui_msg_t queue[QUEUE];
 static int q_head = 0, q_count = 0;
 static int screen_w = 0, screen_h = 0;
 int gui_fd(void) { return sock; }
 int gui_connect(void) {
-    if(sock >= 0) return 0;
-    char *inherited = getenv("GUI_FD");
-    if(inherited) {
-        int fd = atoi(inherited);
-        unsetenv("GUI_FD");
-        if(fd > 2 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) { sock = fd; return 0; }
-    }
-    struct sockaddr_un a;
-    memset(&a, 0, sizeof(a));
-    a.sun_family = AF_UNIX;
-    strcpy(a.sun_path, GUI_SOCKET);
-    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if(s < 0) return -1;
-    if(connect(s, (struct sockaddr *)&a, sizeof(a)) < 0) {
-        int e = errno; close(s); errno = e; return -1;
-    }
-    sock = s;
+    if(sock != H_INVALID) return 0;
+    int32_t startup[H_SPAWN_MAX_HANDLES];
+    int n = h_startup_handles(startup, H_SPAWN_MAX_HANDLES);
+    if(n < 0) return -1;
+    if(n < 2 || startup[1] == H_INVALID) { errno = ENOTCONN; return -1; }
+    sock = startup[1];
     return 0;
+}
+
+int gui_channel_create(void) {
+    if(sock == H_INVALID && gui_connect() < 0) return -1;
+    int pair[2] = { H_INVALID, H_INVALID };
+    if(h_channel_create(0, pair) < 0) return -1;
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_ATTACH;
+    if(h_channel_write(sock, &m, sizeof(m), &pair[0], 1) < 0) {
+        int e = errno; h_close(pair[0]); h_close(pair[1]); errno = e; return -1;
+    }
+    gui_msg_t reply;
+    uint32_t bytes = 0, handles = 0;
+    if(h_channel_read(sock, &reply, sizeof(reply), 0, 0, &bytes, &handles) < 0 ||
+       bytes != sizeof(reply) || handles != 0 || reply.type != GUI_ATTACHED) {
+        int e = errno ? errno : EPROTO; h_close(pair[1]); errno = e; return -1;
+    }
+    return pair[1];
 }
 static void free_window(gui_window_t *w) {
     if(w->canvas.pixels) munmap(w->canvas.pixels, (size_t)w->canvas.width * w->canvas.height * 4);
-    if(w->fd >= 0) close(w->fd);
     if(w->surface > 0) h_close(w->surface);
     if(w->vmo > 0) h_close(w->vmo);
     free(w);
 }
 void gui_disconnect(void) {
     while(windows) { gui_window_t *n = windows->next; free_window(windows); windows = n; }
-    if(sock >= 0) close(sock);
-    sock = -1; q_head = q_count = 0;
+    if(sock != H_INVALID) h_close(sock);
+    sock = H_INVALID; q_head = q_count = 0;
 }
-static int send_msg(gui_msg_t *m, int fd) {
-    if(sock < 0) { errno = ENOTCONN; return -1; }
-    long r = fd >= 0 ? send_fds(sock, m, sizeof(*m), &fd, 1) : send(sock, m, sizeof(*m), MSG_NOSIGNAL);
-    if(r < (long)sizeof(*m)) {
-        if(r >= 0) return send(sock, (char *)m + r, sizeof(*m) - r, MSG_NOSIGNAL) == (long)(sizeof(*m) - r) ? 0 : -1;
-        return -1;
-    }
-    return 0;
+static int send_msg(gui_msg_t *m, int handle) {
+    if(sock == H_INVALID) { errno = ENOTCONN; return -1; }
+    return h_channel_write(sock, m, sizeof(*m), handle >= 0 ? &handle : 0, handle >= 0 ? 1 : 0);
 }
 static int read_msg(gui_msg_t *m, int timeout_ms) {
-    if(sock < 0) return -1;
-    struct pollfd p = { sock, POLLIN, 0 };
-    int r = poll(&p, 1, timeout_ms);
-    if(r < 0) return errno == EINTR ? 0 : -1;
-    if(r == 0) return 0;
-    long got = 0;
-    while(got < (long)sizeof(*m)) {
-        long n = read(sock, (char *)m + got, sizeof(*m) - got);
-        if(n < 0 && errno == EINTR) continue;
-        if(n <= 0) return -1;
-        got += n;
-    }
+    if(sock == H_INVALID) return -1;
+    uint32_t observed = 0;
+    int64_t timeout = timeout_ms < 0 ? H_TIMEOUT_INFINITE : (int64_t) timeout_ms * 1000000LL;
+    if(h_wait_one(sock, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED, timeout, &observed) < 0)
+        return errno == ETIMEDOUT || errno == EINTR ? 0 : -1;
+    if(!(observed & H_SIGNAL_READABLE)) return -1;
+    uint32_t bytes = 0, handles = 0;
+    int32_t received[H_CHANNEL_MAX_HANDLES];
+    int r = h_channel_read(sock, m, sizeof(*m), received, H_CHANNEL_MAX_HANDLES, &bytes, &handles);
+    for(uint32_t i = 0; i < handles; i++) h_close(received[i]);
+    if(r < 0) return -1;
+    if(bytes != sizeof(*m) || handles != 0) { errno = EPROTO; return -1; }
     return 1;
 }
 gui_window_t *gui_window(uint32_t id) {
@@ -95,37 +96,32 @@ static int new_buffer(int w, int h, uint32_t **pixels, int *vmo_out, int *surfac
     if(*pixels == MAP_FAILED) {
         int e = errno; h_close(vmo); errno = e; return -1;
     }
-    int fd = fd_from_h(vmo, O_CLOEXEC);
-    if(fd < 0) {
-        int e = errno; munmap(*pixels, size); h_close(vmo); errno = e; return -1;
-    }
     int surface = h_surface_create(vmo, (uint32_t)w, (uint32_t)h,
                                    (uint32_t)w * 4, H_SURFACE_FORMAT_XRGB8888);
     if(surface < 0) {
-        int e = errno; close(fd); munmap(*pixels, size); h_close(vmo); errno = e; return -1;
+        int e = errno; munmap(*pixels, size); h_close(vmo); errno = e; return -1;
     }
     *vmo_out = vmo;
     *surface_out = surface;
-    return fd;
+    return 0;
 }
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
     if(sock < 0 && gui_connect() < 0) return NULL;
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
     if(win == NULL) { errno = ENOMEM; return NULL; }
-    win->fd = -1;
     win->vmo = H_INVALID;
     win->surface = H_INVALID;
-    win->fd = new_buffer(w, h, &win->canvas.pixels, &win->vmo, &win->surface);
-    if(win->fd < 0) { free_window(win); return NULL; }
+    if(new_buffer(w, h, &win->canvas.pixels, &win->vmo, &win->surface) < 0) { free_window(win); return NULL; }
     if(gui_canvas_init(&win->canvas, win->canvas.pixels, w, h, w) < 0) {
         int e = errno;
         munmap(win->canvas.pixels, (size_t)w * h * 4);
-        close(win->fd); h_close(win->surface); h_close(win->vmo); free(win);
+        h_close(win->surface); h_close(win->vmo); free(win);
         errno = e; return NULL;
     }
     m->type = GUI_CREATE; m->w = w; m->h = h;
-    if(send_msg(m, win->fd) < 0) { free_window(win); return NULL; }
+    int transfer = h_duplicate(win->surface, H_RIGHTS_SURFACE);
+    if(transfer < 0 || send_msg(m, transfer) < 0) { int e = errno; if(transfer >= 0) h_close(transfer); free_window(win); errno = e; return NULL; }
     while(1) {
         int r = read_msg(m, -1);
         if(r < 0) { free_window(win); errno = ECONNRESET; return NULL; }
@@ -180,8 +176,7 @@ int gui_resize(gui_window_t *win, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
     uint32_t *px;
     int vmo = H_INVALID, surface = H_INVALID;
-    int fd = new_buffer(w, h, &px, &vmo, &surface);
-    if(fd < 0) return -1;
+    if(new_buffer(w, h, &px, &vmo, &surface) < 0) return -1;
 
     uint32_t *old_pixels = win->canvas.pixels;
     size_t old_size = (size_t)win->canvas.width * win->canvas.height * 4;
@@ -193,22 +188,24 @@ int gui_resize(gui_window_t *win, int w, int h) {
     gui_canvas_t new_canvas;
     if(gui_canvas_init(&new_canvas, px, w, h, w) < 0) {
         int e = errno;
-        munmap(px, (size_t)w * h * 4); close(fd); h_close(surface); h_close(vmo);
+        munmap(px, (size_t)w * h * 4); h_close(surface); h_close(vmo);
         errno = e; return -1;
     }
 
     munmap(old_pixels, old_size);
-    close(win->fd);
     h_close(win->surface);
     h_close(win->vmo);
-    win->fd = fd;
     win->vmo = vmo;
     win->surface = surface;
     win->canvas = new_canvas;
 
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
-    win->frame_pending = 1; return send_msg(&m, fd);
+    int transfer = h_duplicate(surface, H_RIGHTS_SURFACE);
+    if(transfer < 0) return -1;
+    win->frame_pending = 1;
+    if(send_msg(&m, transfer) < 0) { int e = errno; h_close(transfer); errno = e; return -1; }
+    return 0;
 }
 int gui_set_title(gui_window_t *win, const char *title) {
     gui_msg_t m; memset(&m, 0, sizeof(m));
