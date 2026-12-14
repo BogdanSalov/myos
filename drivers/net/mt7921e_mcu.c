@@ -80,6 +80,10 @@ typedef struct __attribute__((packed, aligned(4))) {
 
 _Static_assert(sizeof(mt7921e_mcu_uni_txd_t) == MT7921E_MCU_UNI_TXD_SIZE,
                "MT7921E unified MCU TXD size mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_mcu_uni_txd_t, command_id) == 34U,
+               "MT7921E unified command ID offset mismatch");
+_Static_assert(__builtin_offsetof(mt7921e_mcu_uni_txd_t, option) == 43U,
+               "MT7921E unified command option offset mismatch");
 
 static uint16_t load_le16(const void *ptr) {
     const uint8_t *p = (const uint8_t *) ptr;
