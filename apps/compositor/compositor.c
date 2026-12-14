@@ -22,7 +22,7 @@
  *    the boxes on the right of the title minimize, maximize (the work area:
  *    the screen minus the panels' zones) and ask the client to close (GUI_CLOSE)
  *  - the desktop shell: -s <program> (default "shell", "none": no shell) is
- *    started with a privileged connection (GUI_FD): it may make panels
+ *    started with a privileged channel: it may make panels
  *    (anchored to screen edges, no frame, above the windows, an exclusive
  *    zone), watch the window list and activate / minimize / close any window.
  *    Popups (menus) of any client sit above everything, have the keyboard
@@ -70,7 +70,7 @@
 #define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
 typedef struct {
-    int fd;                     // -1: free, 0: active channel client
+    int active;                 // 0: free, 1: channel client
     mx_handle_t h;              // client channel
     int trusted;                // the shell's connection (-s): panels, the window list
     int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
@@ -430,7 +430,7 @@ static int state_of(window_t *w) {
 /* The window list (GUI_WATCH): ordinary windows only */
 static void announce_to(int c, int i) {
     window_t *w = &wins[i];
-    if(w->role != GUI_ROLE_WINDOW || clients[c].fd < 0 || !clients[c].watch)
+    if(w->role != GUI_ROLE_WINDOW || !clients[c].active || !clients[c].watch)
         return;
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
@@ -456,7 +456,7 @@ static void announce_gone(uint32_t id) {
     m.type = GUI_WINDOW_GONE;
     m.code = id;
     for(int c = 0; c < MAX_CLIENTS; c++)
-        if(clients[c].fd >= 0 && clients[c].watch)
+        if(clients[c].active && clients[c].watch)
             h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
 }
 
@@ -772,7 +772,7 @@ static uint32_t *map_buffer(int surface, int w, int h) {
     h_surface_info_t info;
     if(h_surface_info(surface, &info) < 0 || info.width != (uint32_t)w ||
        info.height != (uint32_t)h || info.format != H_SURFACE_FORMAT_XRGB8888 ||
-       info.stride < (uint32_t)w * 4 || info.size < (uint64_t)w * h * 4)
+       info.stride != (uint32_t)w * 4 || info.size != (uint64_t)w * h * 4)
         return NULL;
     int vmo = h_surface_get_vmo(surface, H_RIGHT_READ | H_RIGHT_MAP);
     if(vmo < 0) return NULL;
@@ -834,7 +834,7 @@ static void drop_client(int c) {
     for(int i = 0; i < MAX_WINDOWS; i++)
         if(wins[i].used && wins[i].client == c)
             remove_window(i);
-    clients[c].fd = -1;
+    clients[c].active = 0;
     clients[c].trusted = 0;
     mx_handle_close(clients[c].h);
     clients[c].h = MX_HANDLE_INVALID;
@@ -850,7 +850,7 @@ static void error_to(int c, uint32_t err, uint32_t request) {
 }
 
 /**
- * GUI_CREATE of client c with the memfd fd: 0, or an errno for GUI_ERROR
+ * GUI_CREATE of client c with a transferred Surface: 0, or an errno for GUI_ERROR
  */
 static int create_surface(int c, gui_msg_t *m, int surface) {
     int role = m->value, parent = -1;
@@ -963,9 +963,9 @@ static int client_request(int c) {
             return -1;
         }
         for(int k = 0; k < MAX_CLIENTS && slot < 0; k++)
-            if(clients[k].fd < 0) slot = k;
+            if(!clients[k].active) slot = k;
         if(slot < 0) { h_close(handles[0]); return -1; }
-        clients[slot].fd = 0;
+        clients[slot].active = 1;
         clients[slot].h = handles[0];
         clients[slot].trusted = 0;
         clients[slot].watch = 0;
@@ -1419,7 +1419,7 @@ static void mouse_events(input_event_t *ev, int n) {
 
 /**
  * Starts cmd ("windemo 2"). shell: with a connection of its own, made here
- * (socketpair, the child's end number in GUI_FD), which is privileged: panels,
+ * (a kernel channel endpoint), which is privileged: panels,
  * the window list (include/lib/gui.h). Nobody else can get such a connection
  */
 extern char **environ;
@@ -1445,7 +1445,7 @@ static int start_program(char *cmd, int shell) {
 
     int slot = -1;
     for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-        if(clients[i].fd < 0) slot = i;
+        if(!clients[i].active) slot = i;
     if(slot < 0) return -1;
 
     int pair[2] = { H_INVALID, H_INVALID };
@@ -1461,7 +1461,7 @@ static int start_program(char *cmd, int shell) {
         h_close(child_registry); h_close(pair[0]); h_close(pair[1]); return -1;
     }
     h_close(process);
-    clients[slot].fd = 0;
+    clients[slot].active = 1;
     clients[slot].h = pair[0];
     clients[slot].trusted = shell;
     clients[slot].watch = 0;
@@ -1469,7 +1469,6 @@ static int start_program(char *cmd, int shell) {
 }
 
 // Wait set cookies besides the client numbers
-#define W_LISTEN    (-1)
 #define W_KBD       (-2)
 #define W_MOUSE     (-3)
 #define W_SEAT      (-4)
@@ -1536,7 +1535,7 @@ int main(int argc, char **argv) {
     cx = fb.width / 2;
     cy = fb.height / 2;
     for(int i = 0; i < MAX_CLIENTS; i++) {
-        clients[i].fd = -1;
+        clients[i].active = 0;
         clients[i].h = MX_HANDLE_INVALID;
         clients[i].trusted = clients[i].watch = 0;
     }
@@ -1577,7 +1576,7 @@ int main(int argc, char **argv) {
         if(seat_handle(&seat) != MX_HANDLE_INVALID)
             mx_waitset_add(&ws, seat_handle(&seat), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) W_SEAT);
         for(int i = 0; i < MAX_CLIENTS; i++)
-            if(clients[i].fd >= 0)
+            if(clients[i].active)
                 mx_waitset_add(&ws, clients[i].h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
         // At most a frame every 16 ms
         unsigned long now = ticks();
@@ -1598,7 +1597,7 @@ int main(int argc, char **argv) {
                 read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
                 read_input(&seat.mouse, 0);
-            } else if(clients[who].fd >= 0 && client_request(who) < 0) {
+            } else if(clients[who].active && client_request(who) < 0) {
                 int c = who;
                 if(drag >= 0 && wins[drag].client == c) drag = -1;
                 if(sizing >= 0 && wins[sizing].client == c) sizing = -1;
@@ -1627,7 +1626,7 @@ int main(int argc, char **argv) {
     }
 
     for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i].fd >= 0)
+        if(clients[i].active)
             drop_client(i);
     // Give the started programs a moment to see the end
     for(int i = 0; i < 50; i++) {
