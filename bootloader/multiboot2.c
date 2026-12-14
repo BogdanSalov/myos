@@ -16,6 +16,7 @@
 
 #include <multiboot.h>
 #include <lib/string.h>
+#include <stdint.h>
 
 #define MB2_INFO_MIN_SIZE       16U
 #define MB2_TAG_MIN_SIZE        8U
