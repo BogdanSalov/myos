@@ -116,14 +116,14 @@ static int load_system_font(void) {
 
 static int text_pixel_size(int scale) {
     if(scale < 1) scale = 1;
-    if(scale > INT_MAX / 12) return INT_MAX;
+    if(scale > 256) scale = 256;
     return scale * 12;
 }
 
 int gui_text_width(const char *text, int scale) {
     if(!text) return 0;
     int size = text_pixel_size(scale);
-    if(size <= UINT32_MAX && load_system_font() &&
+    if(load_system_font() &&
        gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
         return gui_font_width(system_font, text);
     if(scale < 1) scale = 1;
