@@ -82,7 +82,6 @@ gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 
 int gui_connect(void);
 void gui_disconnect(void);
-int gui_fd(void);
 gui_window_t *gui_create(const char *title, int w, int h, int flags);
 gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int exclusive);
 gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h);
