@@ -169,6 +169,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
     uint8_t *rx_packet = (uint8_t *) kmalloc(4096);
     int result = -1;
     int tx_completed = 0;
+    int got_response = 0;
     int packet_length = -1;
     if(tx_packet == NULL || rx_packet == NULL)
         goto out;
