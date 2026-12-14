@@ -28,6 +28,7 @@ typedef struct font_render_workspace {
     font_render_vertex_t *vertices;
     size_t vertex_capacity;
     size_t *contour_vertex_ends;
+    size_t contour_vertex_capacity;
 } font_render_workspace_t;
 
 /* 8-bit alpha bitmap. pixels is caller-owned and capacity is measured in bytes. */
