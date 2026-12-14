@@ -61,6 +61,8 @@
 #define H_TYPE_FD           5   // a file descriptor's file (fd <-> handle bridge)
 #define H_TYPE_PROCESS      6
 #define H_TYPE_THREAD       7
+#define H_TYPE_SURFACE      8
+#define H_TYPE_WINDOW       9
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -177,6 +179,24 @@ typedef struct h_channel_read_args {
 #define H_RIGHTS_PROCESS    (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | \
                              H_RIGHT_DESTROY)
 #define H_RIGHTS_THREAD     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+
+/* A Surface describes pixel storage backed by a VMO. Window is a logical
+ * compositor resource that references a Surface; neither type contains
+ * geometry, stacking, focus, or drawing state. */
+#define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_RIGHTS_WINDOW     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_SURFACE_FORMAT_XRGB8888 1u
+#define H_SURFACE_MAX_WIDTH  8192u
+#define H_SURFACE_MAX_HEIGHT 8192u
+
+typedef struct h_surface_info {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;       // bytes per row
+    uint32_t format;       // H_SURFACE_FORMAT_*
+    uint64_t vmo_koid;
+    uint64_t size;
+} h_surface_info_t;
 #define H_SPAWN_MAX_HANDLES 64
 #define H_SPAWN_NEW_PGROUP  1u      // h_process_spawn flags
 #define H_SPAWN_NEW_SESSION 2u
@@ -224,6 +244,11 @@ int h_channel_create(uint32_t flags, int out[2]);   // flags 0
 int h_channel_write(int h, const void *bytes, uint32_t nbytes, const int32_t *handles, uint32_t nhandles);
 int h_channel_read(int h, void *bytes, uint32_t nbytes, int32_t *handles, uint32_t nhandles,
                    uint32_t *actual_bytes, uint32_t *actual_handles);
+int h_surface_create(int vmo, uint32_t width, uint32_t height, uint32_t stride, uint32_t format);
+int h_surface_get_vmo(int surface, uint32_t rights);
+int h_surface_info(int surface, h_surface_info_t *info);
+int h_window_create(int surface);
+
 int h_vmo_create(uint64_t size, uint32_t flags);    // flags 0
 int64_t h_vmo_read(int h, void *buf, uint64_t off, uint64_t len);   // bytes read (short at the end)
 int64_t h_vmo_write(int h, const void *buf, uint64_t off, uint64_t len);
