@@ -194,8 +194,15 @@ static int scan_catalog(void) {
         for(uint32_t j = i + 1; j < catalog_count; j++) {
             if(strcmp(catalog[i].name, catalog[j].name) > 0) {
                 app_entry_t tmp = catalog[i];
+                char ext_tmp[APP_EXTENSIONS_MAX];
+                int priority_tmp = catalog_open_priority[i];
                 catalog[i] = catalog[j];
                 catalog[j] = tmp;
+                memcpy(ext_tmp, catalog_extensions[i], sizeof(ext_tmp));
+                memcpy(catalog_extensions[i], catalog_extensions[j], sizeof(ext_tmp));
+                memcpy(catalog_extensions[j], ext_tmp, sizeof(ext_tmp));
+                catalog_open_priority[i] = catalog_open_priority[j];
+                catalog_open_priority[j] = priority_tmp;
             }
         }
     }
