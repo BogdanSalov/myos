@@ -71,8 +71,7 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
     if(output == NULL || sequence == 0 || sequence > 15 ||
        (payload_length != 0 && payload == NULL) ||
        payload_length > MT7921E_MCU_MAX_PAYLOAD ||
-       (flags & ~(MT7921E_MCU_F_QUERY | MT7921E_MCU_F_SET |
-                  MT7921E_MCU_F_ACK)) != 0 ||
+       (flags & ~(MT7921E_MCU_F_QUERY | MT7921E_MCU_F_SET)) != 0 ||
        ((flags & MT7921E_MCU_F_QUERY) && (flags & MT7921E_MCU_F_SET)))
         return -1;
 
