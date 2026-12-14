@@ -4016,7 +4016,10 @@ static void test_compositor_shell() {
     check("compositor shell: init launched the privileged shell", ready);
     if(!ready)
         return;
-    check("compositor shell: client connects through the service registry", gui_connect() == 0);
+    int connected = gui_connect() == 0;
+    check("compositor shell: client connects through the service registry", connected);
+    if(!connected)
+        return;
     fb_info_t fi;
     int fbr = open("/dev/fb", O_RDONLY);
     int info_ok = fbr >= 0 && ioctl(fbr, FBIOGET_INFO, &fi) == 0;
