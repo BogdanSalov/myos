@@ -191,7 +191,9 @@ static int start_child(char **argv, int slave) {
         const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
         setenv("TERM", "ansi", 1);
         mx_spawn_t spawn = { exec_path, argv, environ, &registry, 1, MX_SPAWN_NEW_SESSION, NULL };
+        signal(SIGPIPE, SIG_DFL);
         st = mx_spawn(&spawn, &child_handle);
+        signal(SIGPIPE, SIG_IGN);
     }
     if(st != MX_OK)
         mx_handle_close(registry);
