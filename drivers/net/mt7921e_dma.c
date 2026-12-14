@@ -120,6 +120,7 @@ static mt7921e_tx_ring_t fwdl_ring;
 static mt7921e_tx_ring_t mcu_ring;
 static mt7921e_rx_ring_t event_ring;
 static int rings_prepared;
+static int dma_running;
 static spinlock_t remap_lock = SPINLOCK_INIT("mt7921e remap");
 
 static void ring_write(uint32_t offset, uint32_t value) {
@@ -470,7 +471,7 @@ fail:
  * firmware/MCU packet header before passing data to this queue.
  */
 static int tx_submit(mt7921e_tx_ring_t *ring, const void *data, size_t length) {
-    if(!rings_prepared || data == NULL || length == 0 ||
+    if(!rings_prepared || !dma_running || data == NULL || length == 0 ||
        length > MT7921E_TX_BUFFER_SIZE ||
        length > (MT7921E_DESC_LEN0_MASK >> MT7921E_DESC_LEN0_SHIFT))
         return -1;
@@ -549,7 +550,7 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     if(length == NULL)
         return -1;
     *length = 0;
-    if(!rings_prepared || buffer == NULL || capacity == 0)
+    if(!rings_prepared || !dma_running || buffer == NULL || capacity == 0)
         return -1;
 
     uint16_t idx = event_ring.consumer;
@@ -729,6 +730,7 @@ void mt7921e_dma_release(void) {
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
     rings_prepared = 0;
+    dma_running = 0;
     dma_mmio = NULL;
 }
 
