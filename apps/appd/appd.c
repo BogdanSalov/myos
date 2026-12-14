@@ -3,9 +3,9 @@
  *
  * The service deliberately owns desktop-file parsing and executable lookup.
  * Clients see stable application IDs and use the protocol in <app.h>.
- * The wire protocol already reserves file-open and subscription operations;
- * MIME associations and change notifications can be added without changing
- * the connection model.
+ * File associations are declared by X-MyOS-Extensions in application entries.
+ * The service resolves a file path to an application and launches it with the
+ * path as the final argument.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -234,11 +234,11 @@ static int extension_equal(const char *a, size_t n, const char *b) {
 static int app_matches_extension(uint32_t index, const char *extension) {
     const char *p = catalog_extensions[index];
     while(*p) {
-        while(*p == ' ' || *p == '\\t' || *p == ';') p++;
+        while(*p == ' ' || *p == '\t' || *p == ';') p++;
         const char *start = p;
         while(*p && *p != ';') p++;
         const char *end = p;
-        while(end > start && (end[-1] == ' ' || end[-1] == '\\t')) end--;
+        while(end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
         if(end > start && extension_equal(start, (size_t)(end - start), extension))
             return 1;
     }
@@ -478,14 +478,17 @@ static int serve_request(mx_handle_t channel) {
             int32_t pid = -1;
             if(!req.target[0] || !memchr(req.target, 0, sizeof(req.target))) {
                 st = MX_ERR_INVALID_ARGS;
+                reply.status = st;
                 break;
             }
             if(stat(req.target, &stbuf) < 0) {
                 st = MX_ERR_NOT_FOUND;
+                reply.status = st;
                 break;
             }
             if(!S_ISREG(stbuf.st_mode)) {
                 st = MX_ERR_INVALID_ARGS;
+                reply.status = st;
                 break;
             }
             st = scan_catalog();
