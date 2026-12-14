@@ -250,3 +250,75 @@ out:
     spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
     return result;
 }
+
+static uint32_t load_le32(const void *ptr) {
+    const uint8_t *p = (const uint8_t *) ptr;
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
+           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+/*
+ * GET_NIC_CAPAB returns a count followed by bounded {type,length,data} TLVs.
+ * Unknown TLVs are skipped so newer firmware can extend the response.
+ */
+int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
+    if(capabilities == NULL)
+        return -1;
+    memset(capabilities, 0, sizeof(*capabilities));
+
+    uint8_t response[MT7921E_MCU_MAX_PAYLOAD];
+    size_t response_length = 0;
+    if(mt7921e_mcu_send(0x8aU, 0, MT7921E_MCU_F_QUERY,
+                        NULL, 0, response, sizeof(response),
+                        &response_length, 3000U) < 0)
+        return -1;
+    if(response_length < 4U)
+        return -1;
+
+    uint16_t count = (uint16_t) response[0] |
+                     ((uint16_t) response[1] << 8);
+    size_t offset = 4U;
+    for(uint16_t i = 0; i < count; i++) {
+        if(offset > response_length || response_length - offset < 8U)
+            return -1;
+        uint32_t type = load_le32(response + offset);
+        uint32_t length = load_le32(response + offset + 4U);
+        offset += 8U;
+        if(length > response_length - offset)
+            return -1;
+
+        const uint8_t *value = response + offset;
+        if(type == 7U) { /* MT_NIC_CAP_MAC_ADDR */
+            if(length < sizeof(capabilities->mac_address))
+                return -1;
+            memcpy(capabilities->mac_address, value,
+                   sizeof(capabilities->mac_address));
+            capabilities->has_mac_address = 1;
+        } else if(type == 8U) { /* MT_NIC_CAP_PHY */
+            if(length < 12U)
+                return -1;
+            capabilities->ht = value[0];
+            capabilities->vht = value[1];
+            capabilities->band_5ghz = value[2];
+            capabilities->max_bandwidth = value[3];
+            capabilities->spatial_streams = value[4];
+            capabilities->dbdc = value[5];
+            capabilities->tx_ldpc = value[6];
+            capabilities->rx_ldpc = value[7];
+            capabilities->tx_stbc = value[8];
+            capabilities->rx_stbc = value[9];
+            capabilities->hardware_path = value[10];
+            capabilities->he = value[11];
+            capabilities->has_phy = 1;
+        }
+        offset += length;
+    }
+
+    if(!capabilities->has_mac_address || !capabilities->has_phy)
+        return -1;
+    if((capabilities->mac_address[0] & 1U) != 0 ||
+       capabilities->spatial_streams == 0 ||
+       capabilities->spatial_streams > 4U)
+        return -1;
+    return 0;
+}
