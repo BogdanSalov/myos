@@ -106,6 +106,17 @@ int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
     return 0;
 }
 
+int mt7921e_resources_init_station_profile(void) {
+    const mt7921e_resource_limits_t limits = {
+        .bss_first = 0U,
+        .bss_count = MT7921E_RESOURCE_BSS_SPACE,
+        .station_wlan_first = MT7921E_WTBL_PEER_FIRST,
+        .station_wlan_count = MT7921E_WTBL_PEER_END -
+                              MT7921E_WTBL_PEER_FIRST
+    };
+    return mt7921e_resources_init(&limits);
+}
+
 static int find_free(const resource_slot_t *slots,
                      uint16_t first, uint16_t count,
                      uint16_t *index) {
