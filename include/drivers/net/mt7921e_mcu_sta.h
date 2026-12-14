@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_MCU_STA_H
 
 #include <types.h>
+#include <drivers/net/mt7921e_resources.h>
 
 #define MT7921E_MCU_UNI_BSS_INFO_UPDATE 0x26U
 #define MT7921E_MCU_UNI_STA_REC_UPDATE  0x25U
@@ -57,5 +58,18 @@ int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms);
 int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,
                                uint32_t timeout_ms);
+
+/* Pure consistency check; it performs no MCU I/O. */
+int mt7921e_mcu_association_validate(
+    const mt7921e_resource_handle_t *resources,
+    const mt7921e_mcu_bss_config_t *bss,
+    const mt7921e_mcu_station_config_t *station);
+
+/* Configure BSS then peer STA record; rolls back best-effort on failure. */
+int mt7921e_mcu_configure_association(
+    const mt7921e_resource_handle_t *resources,
+    const mt7921e_mcu_bss_config_t *bss,
+    const mt7921e_mcu_station_config_t *station,
+    uint32_t timeout_ms);
 
 #endif
