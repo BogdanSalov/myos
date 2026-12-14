@@ -61,7 +61,7 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
 
 # --- Programs -----------------------------------------------------------------
 
-USER_LIB_C := $(filter-out lib/font_ot.c,$(wildcard lib/*.c)) lib/crt/crt0.c
+USER_LIB_C := $(filter-out lib/font_ot.c lib/font_render.c,$(wildcard lib/*.c)) lib/crt/crt0.c
 FONTLIB := $(BUILD)/libfont/libfont.a
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
