@@ -1,8 +1,9 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 3: PCI discovery, BAR0 MMIO mapping, firmware loading, and coherent
- * DMA preparation. Bus mastering remains disabled until WFDMA rings are set up.
+ * Stage 4: PCI discovery, BAR0 mapping, firmware file validation and
+ * pre-firmware WFDMA ring preparation. DMA stays disabled until MCU transport
+ * submission/completion handling is installed.
  */
 #include <types.h>
 #include <drivers/pci.h>
@@ -10,6 +11,7 @@
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e.h>
 #include <drivers/net/mt7921e_fw.h>
+#include <drivers/net/mt7921e_dma.h>
 #include <kmsg.h>
 
 #define MTK_VENDOR_ID       0x14C3
@@ -67,13 +69,18 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     }
     mt7921e_mmio = (volatile uint8_t *) mmio;
 
+    if(mt7921e_dma_prepare(mt7921e_mmio) < 0) {
+        mt7921e_mmio = NULL;
+        return -1;
+    }
+
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
            dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
            (unsigned long) bar->addr, (unsigned long) bar->size,
            pcie_speed_name(speed), width);
-    printk(KERN_INFO "mt7921e: BAR0 mapped at %p; coherent DMA allocator ready; "
-           "bus mastering remains disabled\n", (void *) mt7921e_mmio);
+    printk(KERN_INFO "mt7921e: BAR0 mapped; WFDMA rings allocated below 4 GiB; "
+           "bus mastering and DMA engine remain disabled\n");
     return 0;
 }
 
@@ -89,7 +96,7 @@ void mt7921e_firmware_init(void) {
     if(mt7921e_firmware_load() == 0) {
         const mt7921e_firmware_t *fw = mt7921e_firmware_get();
         printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes); "
-               "download transport is not initialized yet\n",
+               "MCU download transport is the next stage\n",
                (unsigned long) fw->patch.size,
                (unsigned long) fw->ram.size);
     } else {
