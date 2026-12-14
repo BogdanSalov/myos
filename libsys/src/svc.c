@@ -62,12 +62,16 @@ mx_status_t mx_svc_root(mx_handle_t *out) {
 }
 
 mx_status_t mx_svc_connect(mx_handle_t root, const char *name, mx_handle_t *out) {
+    if(out)
+        *out = MX_HANDLE_INVALID;
     if(name == 0)
         return MX_ERR_INVALID_ARGS;
     return request(root, MX_SVC_CONNECT, name, out);
 }
 
 mx_status_t mx_svc_register(mx_handle_t root, const char *name, mx_handle_t *out) {
+    if(out)
+        *out = MX_HANDLE_INVALID;
     if(name == 0)
         return MX_ERR_INVALID_ARGS;
     return request(root, MX_SVC_REGISTER, name, out);

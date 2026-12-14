@@ -61,9 +61,11 @@ mx_status_t mx_waitset_remove(mx_waitset_t *ws, mx_handle_t h) {
 
 mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_result_t *out,
                             uint32_t max, uint32_t *count) {
-    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX || (max && out == 0) || count == 0)
+    if(count == 0)
         return MX_ERR_INVALID_ARGS;
     *count = 0;
+    if(ws == 0 || ws->count > MX_WAIT_MANY_MAX || (max && out == 0))
+        return MX_ERR_INVALID_ARGS;
     if(ws->count == 0) {
         // Nothing to wait for: only the timeout
         if(timeout < 0)

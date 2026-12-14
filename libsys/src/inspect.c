@@ -30,9 +30,11 @@ static int str_eq(const char *a, const char *b) {
 }
 
 mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out) {
-    if(name == 0 || out == 0)
+    if(out == 0)
         return MX_ERR_INVALID_ARGS;
     *out = MX_OBJ_TYPE_NONE;
+    if(name == 0)
+        return MX_ERR_INVALID_ARGS;
     for(uint32_t i = 1; i < MX_OBJ_TYPE_COUNT; i++)
         if(str_eq(name, type_names[i])) {
             *out = i;
