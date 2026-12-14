@@ -10,6 +10,8 @@
 #define MT7921E_MCU_F_QUERY 0x01U
 #define MT7921E_MCU_F_SET   0x02U
 
+#define MT7921E_MCU_TIMEOUT_DEFAULT_MS 2000U
+
 typedef struct {
     uint8_t sequence;
     uint8_t event_id;
@@ -35,6 +37,16 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
  * The input starts at the 36-byte MCU RX descriptor/header.
  * Returns 0 on success, -1 for malformed or unsupported packets.
  */
+/*
+ * Send one command over the MCU-WM WFDMA queue and wait for the matching
+ * sequence response. Calls are serialized; response_length is mandatory.
+ * Returns 0, -1 on timeout/transport failure, or -2 if the response is too big.
+ */
+int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
+                    const void *payload, size_t payload_length,
+                    void *response, size_t response_capacity,
+                    size_t *response_length, uint32_t timeout_ms);
+
 int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
                              mt7921e_mcu_event_t *event);
 
