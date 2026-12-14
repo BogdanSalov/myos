@@ -10,6 +10,7 @@
  */
 #define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
 #define MT7921E_DMA_RX_DATA_BUFFER_SIZE 4096U
+#define MT7921E_DMA_RX_DATA_COUNT 128U
 
 /* Acquire driver ownership and reset WFSYS; does not enable DMA. */
 int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
