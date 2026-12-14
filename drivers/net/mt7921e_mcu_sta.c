@@ -122,7 +122,7 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
 }
 
 /*
- * Keep interface/BMC and AP-peer WTBL identities distinct. A stale resource
+ * BSS basic references the interface WTBL entry; STA_REC references the AP peer WTBL entry. A stale resource
  * handle, mismatched BSS, or peer MAC mismatch must never reach the MCU.
  */
 int mt7921e_mcu_association_validate(
@@ -134,7 +134,7 @@ int mt7921e_mcu_association_validate(
         return -1;
     if(bss->bss_index != resources->bss_index ||
        bss->omac_index != resources->omac_index ||
-       bss->wlan_index != resources->bmc_wlan_index ||
+       bss->wlan_index != resources->interface_wlan_index ||
        station->bss_index != resources->bss_index ||
        station->omac_index != resources->omac_index ||
        station->wlan_index != resources->station_wlan_index ||
