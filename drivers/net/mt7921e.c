@@ -113,10 +113,10 @@ static pci_driver_t mt7921e_driver = {
 };
 
 static void mt7921e_bringup_failed(const char *stage) {
-    printk(KERN_ERR "mt7921e: initialization failed at %s\\n", stage);
+    printk(KERN_ERR "mt7921e: initialization failed at %s\n", stage);
     if(mt7921e_dma_is_prepared()) {
         if(mt7921e_dma_stop() < 0) {
-            printk(KERN_ERR "mt7921e: DMA did not quiesce; retaining rings and bus mastering\\n");
+            printk(KERN_ERR "mt7921e: DMA did not quiesce; retaining rings and bus mastering\n");
             return;
         }
         if(mt7921e_pci_device)
@@ -136,12 +136,12 @@ void mt7921e_firmware_init(void) {
     if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
     if(mt7921e_firmware_load() < 0) {
-        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\\n");
+        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\n");
         return;
     }
 
     const mt7921e_firmware_t *fw = mt7921e_firmware_get();
-    printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\\n",
+    printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\n",
            (unsigned long) fw->patch.size,
            (unsigned long) fw->ram.size);
 
@@ -164,7 +164,7 @@ void mt7921e_firmware_init(void) {
 
     mt7921e_ready = 1;
     printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
-           "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\\n",
+           "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\n",
            mt7921e_capabilities.mac_address[0],
            mt7921e_capabilities.mac_address[1],
            mt7921e_capabilities.mac_address[2],
