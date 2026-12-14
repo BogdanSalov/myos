@@ -48,11 +48,11 @@ int gui_channel_create(void) {
                       H_TIMEOUT_INFINITE, &observed) < 0 || !(observed & H_SIGNAL_READABLE) ||
            h_channel_read(sock, &reply, sizeof(reply), received, H_CHANNEL_MAX_HANDLES,
                           &bytes, &handles) < 0) {
-            int e = errno ? errno : EPROTO; h_close(pair[1]); errno = e; return -1;
+            int e = errno ? errno : EINVAL; h_close(pair[1]); errno = e; return -1;
         }
         for(uint32_t i = 0; i < handles; i++) h_close(received[i]);
         if(bytes != sizeof(reply) || handles != 0) {
-            h_close(pair[1]); errno = EPROTO; return -1;
+            h_close(pair[1]); errno = EINVAL; return -1;
         }
         if(reply.type == GUI_ATTACHED) break;
         if(reply.type == GUI_ERROR) {
@@ -90,7 +90,7 @@ static int read_msg(gui_msg_t *m, int timeout_ms) {
     int r = h_channel_read(sock, m, sizeof(*m), received, H_CHANNEL_MAX_HANDLES, &bytes, &handles);
     for(uint32_t i = 0; i < handles; i++) h_close(received[i]);
     if(r < 0) return -1;
-    if(bytes != sizeof(*m) || handles != 0) { errno = EPROTO; return -1; }
+    if(bytes != sizeof(*m) || handles != 0) { errno = EINVAL; return -1; }
     return 1;
 }
 gui_window_t *gui_window(uint32_t id) {
