@@ -93,7 +93,6 @@ int mt7921e_resources_init(const mt7921e_resource_limits_t *limits) {
        limits->interface_wlan_first < MT7921E_WTBL_INTERFACE_FIRST ||
        limits->interface_wlan_first + limits->interface_wlan_count >
            MT7921E_WTBL_INTERFACE_FIRST + MT7921E_WTBL_INTERFACE_COUNT ||
-       limits->station_wlan_first < MT7921E_WTBL_PEER_FIRST ||
        limits->station_wlan_first + limits->station_wlan_count >
            MT7921E_WTBL_PEER_FIRST + MT7921E_WTBL_PEER_COUNT ||
        ranges_overlap(limits->interface_wlan_first, limits->interface_wlan_count,
