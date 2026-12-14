@@ -289,6 +289,9 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     mt7921e_scan_state = MT7921E_SCAN_ACTIVE;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
 
+    /* A new scan starts a fresh result set; readers see an empty table first. */
+    mt7921e_scan_results_clear();
+
     mt7921e_hw_scan_request_t wire;
     memset(&wire, 0, sizeof(wire));
     wire.sequence = sequence;
