@@ -933,7 +933,7 @@ int mt7921e_dma_reset(void) {
 }
 
 /*
- * Start the prepared MCU/event data path. The caller must have enabled PCI
+ * Start the prepared MCU, event and 802.11 data paths. The caller must have enabled PCI
  * bus mastering only after every descriptor and buffer is DMA-addressable.
  * RX is enabled before TX so firmware events cannot race an unarmed ring.
  */
@@ -967,7 +967,7 @@ int mt7921e_dma_start(void) {
     }
 
     dma_running = 1;
-    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU transport\n");
+    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU and data transport\n");
     return 0;
 }
 
