@@ -37,7 +37,7 @@ static int uaccess_copy(void *kernel, void *user, size_t len, int to_user) {
 
 copy_start:
     if(to_user) {
-        asm volatile("rep movsb"
+        asm volatile("cld; rep movsb"
                      : "+D"(user), "+S"(kernel), "+c"(len)
                      : : "memory", "cc");
     } else {
