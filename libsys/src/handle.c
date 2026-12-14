@@ -13,12 +13,14 @@ mx_status_t mx_handle_close(mx_handle_t h) {
 mx_status_t mx_handle_duplicate(mx_handle_t h, mx_rights_t rights, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     return mx_out_handle(mx_syscall2(MX_SYS_H_DUPLICATE, h, rights), out);
 }
 
 mx_status_t mx_handle_replace(mx_handle_t h, mx_rights_t rights, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     return mx_out_handle(mx_syscall2(MX_SYS_H_REPLACE, h, rights), out);
 }
 
@@ -28,6 +30,8 @@ mx_status_t mx_object_wait_one(mx_handle_t h, mx_signals_t waitfor, mx_duration_
 }
 
 mx_status_t mx_object_wait_many(mx_wait_item_t *items, uint32_t count, mx_duration_t timeout) {
+    if(count == 0 || count > MX_WAIT_MANY_MAX || items == 0)
+        return MX_ERR_INVALID_ARGS;
     return mx_st(mx_syscall3(MX_SYS_H_WAIT_MANY, items, count, timeout));
 }
 

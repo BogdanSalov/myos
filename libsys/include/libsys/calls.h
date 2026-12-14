@@ -134,7 +134,8 @@ mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint3
 // Startup handle number i, MX_HANDLE_INVALID if there is none
 mx_handle_t mx_startup_handle(uint32_t i);
 
-// mx_spawn: mx_process_spawn with a working directory
+// mx_spawn: mx_process_spawn with an optional working directory. The kernel
+// has no spawn-at-cwd syscall yet; non-NULL cwd returns MX_ERR_NOT_SUPPORTED.
 typedef struct mx_spawn {
     const char *path;
     char *const *argv;
@@ -144,8 +145,7 @@ typedef struct mx_spawn {
     uint32_t options;        // MX_SPAWN_*
     const char *cwd;                // NULL: the caller's directory
 } mx_spawn_t;
-// With cwd, the caller's own directory changes during the call (then back):
-// not for programs with threads that use relative paths
+// A non-NULL cwd is currently unsupported and never changes the caller's cwd.
 mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out);
 
 /*

@@ -61,7 +61,9 @@ mx_time_t mx_clock_get_monotonic(void) {
 }
 
 mx_time_t mx_deadline_after(mx_duration_t delay) {
-    mx_time_t now = mx_clock_get_monotonic();
+    mx_time_t now;
+    if(mx_clock_get_monotonic_status(&now) != MX_OK)
+        return 0;
     if(delay <= 0)
         return now;
     if(now > INT64_MAX - delay)
@@ -70,7 +72,9 @@ mx_time_t mx_deadline_after(mx_duration_t delay) {
 }
 
 mx_status_t mx_nanosleep(mx_duration_t d) {
-    if(d <= 0)
+    if(d < 0)
+        return MX_ERR_INVALID_ARGS;
+    if(d == 0)
         return MX_OK;
     mx_timespec_t ts = { d / 1000000000LL, d % 1000000000LL };
     return mx_st(mx_syscall2(MX_SYS_NANOSLEEP, &ts, 0));

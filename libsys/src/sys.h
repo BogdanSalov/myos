@@ -86,6 +86,9 @@ static inline mx_status_t mx_st(long r) {
 
 // A result that is a new handle (> 0) or -errno
 static inline mx_status_t mx_out_handle(long r, mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     if(r < 0)
         return (mx_status_t) r;
     *out = (mx_handle_t) r;
