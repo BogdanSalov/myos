@@ -36,12 +36,13 @@ void gui_font_destroy(gui_font_t *font);
 int gui_font_width(const gui_font_t *font, const char *utf8);
 
 /* Draw UTF-8 text. y is the baseline; color is 0xRRGGBB.
- * Returns final pen x; on an allocation/rasterization error, drawing stops
- * and the pen position reached so far is returned. */
+ * Returns final pen x on success, or a negative GUI_FONT_E_* error.
+ * A failed glyph is never reported as a successful pen position. */
 int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                   const char *utf8, uint32_t color);
 
-/* Same as gui_font_draw(), clipped to [x, x + max_width) horizontally. */
+/* Same as gui_font_draw(), clipped to [x, x + max_width) horizontally;
+ * returns a negative GUI_FONT_E_* value on failure. */
 int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color);
