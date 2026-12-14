@@ -228,6 +228,13 @@ static void tcp_rcv(netbuf_t *nb) {
         c->err = c->state == TCP_SYN_SENT ? ECONNREFUSED : ECONNRESET; c->state = TCP_CLOSED;
         spin_unlock_irqrestore(&c->lock, f); tcp_wake(c); netbuf_free(nb); return;
     }
+    if(c->state == TCP_SYN_RECEIVED && (flags & TF_SYN) && seq + 1 == c->rcv_nxt) {
+        uint32_t syn_seq = c->iss, syn_ack = c->rcv_nxt;
+        spin_unlock_irqrestore(&c->lock, f);
+        tcp_xmit(c, TF_SYN | TF_ACK, syn_seq, syn_ack, NULL, 0);
+        netbuf_free(nb);
+        return;
+    }
     if(c->state == TCP_SYN_SENT && (flags & (TF_SYN | TF_ACK)) == (TF_SYN | TF_ACK) &&
        ack == c->snd_nxt) {
         c->snd_una = ack; c->rcv_nxt = seq + 1; c->state = TCP_ESTABLISHED;
@@ -306,12 +313,13 @@ static int tcp_connect(socket_t *s, const struct sockaddr *a, socklen_t len) {
     c->snd_una = c->iss; c->snd_nxt = c->iss + 1;
     c->state = TCP_SYN_SENT;
     if((r = tcp_xmit(c, TF_SYN, c->iss, 0, NULL, 0)) < 0) { c->state = TCP_CLOSED; return r; }
-    uint64_t end = clock_ns() + 5 * NSEC_PER_SEC;
-    while(c->state == TCP_SYN_SENT && clock_ns() < end) {
+    for(int attempt = 0; attempt < TCP_RETRIES && c->state == TCP_SYN_SENT; attempt++) {
         uint64_t f = irq_save();
-        int w = waitq_sleep_ns(&c->state_wq, 100 * NSEC_PER_MSEC);
+        int w = waitq_sleep_ns(&c->state_wq, TCP_RTO_NS);
         irq_restore(f);
-        if(w < 0) return -EINTR;
+        if(w < 0) { c->state = TCP_CLOSED; return -EINTR; }
+        if(c->state == TCP_SYN_SENT)
+            tcp_xmit(c, TF_SYN, c->iss, 0, NULL, 0);
     }
     if(c->state == TCP_ESTABLISHED) return 0;
     c->state = TCP_CLOSED;
