@@ -11,6 +11,11 @@
 #include <types.h>
 #include <lib/string.h>
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_dma.h>
+#include <mm/memory.h>
+#include <hal/clock.h>
+#include <proc/spinlock.h>
+#include <kmsg.h>
 
 #define MCU_PKT_ID                 0xa0U
 #define MCU_TX_QUEUE               0x20U
@@ -131,4 +136,101 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     event->payload = (const uint8_t *) packet + sizeof(*rxd);
     event->payload_length = payload_length;
     return 0;
+}
+
+/* One command is outstanding at a time until IRQ-driven completion exists. */
+static spinlock_t mcu_state_lock = SPINLOCK_INIT("mt7921e mcu");
+static uint8_t mcu_next_sequence = 1;
+static int mcu_transaction_active;
+static int mcu_transport_fault;
+
+int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
+                    const void *payload, size_t payload_length,
+                    void *response, size_t response_capacity,
+                    size_t *response_length, uint32_t timeout_ms) {
+    if(response_length == NULL || (response_capacity && response == NULL) ||
+       timeout_ms == 0 || timeout_ms > 10000U)
+        return -1;
+    *response_length = 0;
+
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_state_lock);
+    if(mcu_transaction_active || mcu_transport_fault) {
+        spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+        return -1;
+    }
+    mcu_transaction_active = 1;
+    uint8_t sequence = mcu_next_sequence;
+    mcu_next_sequence++;
+    if(mcu_next_sequence > 15)
+        mcu_next_sequence = 1;
+    spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+
+    uint8_t *tx_packet = (uint8_t *) kmalloc(4096);
+    uint8_t *rx_packet = (uint8_t *) kmalloc(4096);
+    int result = -1;
+    int tx_completed = 0;
+    if(tx_packet == NULL || rx_packet == NULL)
+        goto out;
+
+    int packet_length = mt7921e_mcu_build_command(
+        tx_packet, 4096, command, ext_command, sequence, flags,
+        payload, payload_length);
+    if(packet_length < 0)
+        goto out;
+    if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0)
+        goto out;
+
+    for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
+        if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
+            tx_completed = 1;
+
+        size_t received = 0;
+        int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
+        if(poll == 1) {
+            mt7921e_mcu_event_t event;
+            if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0 &&
+               event.sequence == sequence) {
+                if(event.payload_length > response_capacity) {
+                    *response_length = event.payload_length;
+                    result = -2;
+                    goto out;
+                }
+                if(event.payload_length && response)
+                    memcpy(response, event.payload, event.payload_length);
+                *response_length = event.payload_length;
+                result = 0;
+                goto out;
+            }
+        } else if(poll == -1) {
+            /* A malformed descriptor is consumed by the DMA layer. */
+            printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\\n");
+        } else if(poll == -2) {
+            /* Our private buffer is the ring's maximum-sized event buffer. */
+            result = -1;
+            goto out;
+        }
+
+        mdelay(1);
+    }
+
+    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out\\n",
+           command, sequence);
+out:
+    if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
+        tx_completed = 1;
+    if(!tx_completed && packet_length > 0) {
+        irq_flags = spin_lock_irqsave(&mcu_state_lock);
+        mcu_transport_fault = 1;
+        spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+        printk(KERN_ERR "mt7921e: MCU TX did not complete; transport disabled\\n");
+    }
+    if(tx_packet)
+        kfree(tx_packet);
+    if(rx_packet)
+        kfree(rx_packet);
+
+    irq_flags = spin_lock_irqsave(&mcu_state_lock);
+    mcu_transaction_active = 0;
+    spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+    return result;
 }
