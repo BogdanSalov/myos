@@ -8,7 +8,10 @@ int mt7921e_dma_prepare(volatile void *mmio);
 void mt7921e_dma_release(void);
 int mt7921e_dma_is_prepared(void);
 
-/* Nonzero firmware_download selects FWDL; zero selects MCU-WM. */
+/* Nonzero firmware_download selects FWDL; zero selects MCU-WM.
+ * Submit/reclaim and RX polling are currently single-consumer APIs; callers
+ * must serialize access until the driver's IRQ/worker locking is introduced.
+ */
 int mt7921e_dma_tx_submit(int firmware_download, const void *data,
                           size_t length);
 unsigned mt7921e_dma_tx_reclaim(int firmware_download);
