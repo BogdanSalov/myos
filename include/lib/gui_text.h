@@ -4,7 +4,7 @@
 #include <font_ot.h>
 #include <font_render.h>
 
-/* Legacy 8x8 ASCII renderer. Kept for existing callers. */
+/* Default GUI text API: installed TrueType font via fontd, with 8x8 fallback. */
 int gui_text_width(const char *text, int scale);
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32_t color, int scale);
 int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
