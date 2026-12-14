@@ -687,7 +687,7 @@ int mt7921e_dma_start(void) {
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU transport\\n");
+    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU transport\n");
     return 0;
 }
 
