@@ -231,7 +231,7 @@ static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size) {
 }
 
 static uint64_t current_catalog_signature(void) {
-    uint64_t hash = 1469598103934665603ULL;
+    uint64_t hash = 14695981039346656037ULL;
     hash = hash_bytes(hash, &catalog_count, sizeof(catalog_count));
     for(uint32_t i = 0; i < catalog_count; i++) {
         hash = hash_bytes(hash, &catalog[i], sizeof(catalog[i]));
