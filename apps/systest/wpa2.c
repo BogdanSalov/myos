@@ -377,6 +377,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     allocated_bss.omac_index = resource_a.omac_index;
     allocated_bss.wlan_index = resource_a.interface_wlan_index;
     allocated_bss.active = 1U;
+    allocated_bss.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
     allocated_bss.beacon_interval = 100U;
     memcpy(allocated_bss.bssid, ap_mac, 6U);
     allocated_peer.bss_index = resource_a.bss_index;
