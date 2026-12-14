@@ -613,7 +613,7 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
     if(!rings_prepared || !dma_running || txd == NULL ||
        txd_length != 32U || frame == NULL || frame_length == 0 ||
        frame_length > MT7921E_TX_BUFFER_SIZE - txwi_length ||
-       frame_length > 0x3fffU)
+       frame_length > 0x0fffU)
         return -1;
 
     uint64_t irq_flags = spin_lock_irqsave(&data_tx_lock);
