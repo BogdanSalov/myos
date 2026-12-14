@@ -183,7 +183,7 @@ $(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
 
 # -s: no debug information in the programs (smaller files on the disks).
 # libsys.a after the objects: only the parts a program uses are linked
-$(APPS): $(USER_LIB_OBJ) $(USER_LD) $(LIBSYS)
+$(APPS): $(USER_LIB_OBJ) $(USER_LD) $(FONTLIB) $(LIBSYS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -s -T $(USER_LD) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LIBSYS)
 
