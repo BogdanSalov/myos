@@ -330,3 +330,11 @@ uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uin
     kobj_put(&v->obj);
     return (uint64_t) res;
 }
+
+
+/* Internal size query for resource objects that retain a VMO reference. */
+uint64_t vmo_object_size(kobject_t *o) {
+    if(o == NULL || o->type != H_TYPE_VMO)
+        return 0;
+    return ((vmo_t *) o)->d->size;
+}
