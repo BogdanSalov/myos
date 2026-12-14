@@ -55,6 +55,7 @@ typedef struct {
 
 static app_entry_t apps[MAX_APPS];
 static uint32_t app_count;
+static mx_status_t app_load_status;
 static app_client_t app_service = { MX_HANDLE_INVALID };
 static int app_service_connected;
 static task_t tasks[MAX_TASKS];
@@ -94,6 +95,7 @@ static void load_apps(void) {
     app_entry_t found[APP_MAX_APPS];
     uint32_t count = 0;
     app_count = 0;
+    app_load_status = MX_OK;
 
     if(!connect_app_service())
         return;
@@ -103,8 +105,14 @@ static void load_apps(void) {
     if(st != MX_OK) {
         app_disconnect(&app_service);
         app_service_connected = 0;
-        if(!connect_app_service() || app_list(&app_service, found, APP_MAX_APPS, &count) != MX_OK)
+        if(!connect_app_service())
             return;
+        st = app_list(&app_service, found, APP_MAX_APPS, &count);
+        if(st != MX_OK) {
+            app_load_status = st;
+            fprintf(stderr, "shell: appd list request failed: %s\\n", strerror(-st));
+            return;
+        }
     }
 
     for(uint32_t i = 0; i < count && app_count < MAX_APPS; i++) {
@@ -113,9 +121,11 @@ static void load_apps(void) {
             (flags & (APP_FLAG_TERMINAL | APP_FLAG_HIDDEN | APP_FLAG_NO_DISPLAY)))
             continue;
 
-        apps[app_count++] = found[i];
-        printf(apps[i].name);
+        apps[app_count] = found[i];
+        printf("shell: application: %s\\n", apps[app_count].name);
+        app_count++;
     }
+    printf("shell: appd returned %u entries; %u shown in Start menu\\n", count, app_count);
 
     for(uint32_t i = 0; i < app_count; i++)
         for(uint32_t j = i + 1; j < app_count; j++)
@@ -275,8 +285,11 @@ static void draw_menu(void) {
         gui_fill(w, 16, y + 5, 16, 16, colors[index % 4]);
         text(w, 42, y + 9, apps[index].name, C_TEXT, (w->canvas.width - 60) / 8);
     }
-    if(total == 0)
-        text(w, 16, LIST_Y + 10, app_count ? "Nothing found" : "No applications", C_MUTED, 30);
+    if(total == 0) {
+        const char *empty = app_load_status != MX_OK ? "appd unavailable" :
+                            app_count ? "Nothing found" : "No applications";
+        text(w, 16, LIST_Y + 10, empty, C_MUTED, 30);
+    }
     if(total > rows) {      // a scroll bar
         int track = rows * ROW_H, bar = track * rows / total;
         gui_fill(w, w->canvas.width - 6, LIST_Y + track * scroll_offset / total, 3, bar, C_LINE);
