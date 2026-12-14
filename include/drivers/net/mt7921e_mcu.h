@@ -9,7 +9,6 @@
 
 #define MT7921E_MCU_F_QUERY 0x01U
 #define MT7921E_MCU_F_SET   0x02U
-#define MT7921E_MCU_F_ACK   0x04U
 
 typedef struct {
     uint8_t sequence;
@@ -23,7 +22,7 @@ typedef struct {
 /*
  * Build a Connac2 long-format MCU command packet.
  * The output buffer includes the 8-DWORD hardware TX descriptor and the
- * 48-byte MCU command header, followed by the caller's payload.
+ * 32-byte MCU command header, followed by the caller's payload.
  * Returns total packet length, or -1 for invalid arguments/capacity.
  */
 int mt7921e_mcu_build_command(void *output, size_t capacity,
