@@ -179,6 +179,47 @@ static void mcu_event_enqueue(const void *packet, size_t length) {
     spin_unlock_irqrestore(&mcu_event_lock, irq_flags);
 }
 
+int mt7921e_mcu_poll_events(int budget) {
+    if(budget <= 0)
+        return 0;
+
+    uint64_t irq_flags = spin_lock_irqsave(&mcu_state_lock);
+    if(mcu_transaction_active || mcu_transport_fault) {
+        spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+        return 0;
+    }
+    /* Reserve the single RX consumer while draining the hardware ring. */
+    mcu_transaction_active = 1;
+    spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+
+    uint8_t packet[MCU_EVENT_PACKET_MAX];
+    int queued = 0;
+    for(int i = 0; i < budget; i++) {
+        size_t received = 0;
+        int poll = mt7921e_dma_rx_poll(packet, sizeof(packet), &received);
+        if(poll == 0)
+            break;
+        if(poll < 0) {
+            if(poll == -2)
+                break;
+            continue;
+        }
+
+        mt7921e_mcu_event_t event;
+        if(mt7921e_mcu_decode_event(packet, received, &event) == 0) {
+            mcu_event_enqueue(packet, received);
+            queued++;
+        } else {
+            printk(KERN_WARNING "mt7921e: ignored malformed unsolicited event\\n");
+        }
+    }
+
+    irq_flags = spin_lock_irqsave(&mcu_state_lock);
+    mcu_transaction_active = 0;
+    spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
+    return queued;
+}
+
 int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
                            void *packet_buffer, size_t packet_capacity,
                            size_t *packet_length) {
