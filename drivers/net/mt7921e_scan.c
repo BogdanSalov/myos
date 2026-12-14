@@ -137,15 +137,18 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             }
         } else if(id == WLAN_EID_RSN) {
             result.security &= (uint8_t) ~MT7921E_SECURITY_WEP;
-            result.security |= MT7921E_SECURITY_WPA2;
             parse_security_suites(ie, ie_length, 1, &result.security);
+            if((result.security & (MT7921E_SECURITY_WPA2 |
+                                   MT7921E_SECURITY_WPA3)) == 0)
+                result.security |= MT7921E_SECURITY_UNKNOWN;
         } else if(id == WLAN_EID_VENDOR && ie_length >= 4U &&
                   ie[0] == 0x00 && ie[1] == 0x50 && ie[2] == 0xf2 &&
                   ie[3] == 0x01) {
             result.security &= (uint8_t) ~MT7921E_SECURITY_WEP;
-            result.security |= MT7921E_SECURITY_WPA;
             parse_security_suites(ie + 4U, ie_length - 4U, 0,
                                   &result.security);
+            if((result.security & MT7921E_SECURITY_WPA) == 0)
+                result.security |= MT7921E_SECURITY_UNKNOWN;
         }
         pos += ie_length;
     }
@@ -176,15 +179,28 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         bss_entries++;
 
     /* Keep the freshest metadata, but do not replace a stronger RSSI sample. */
-    if(!bss_table[slot].valid || result.rssi_dbm >= bss_table[slot].rssi_dbm)
+    if(!bss_table[slot].valid) {
         bss_table[slot] = result;
-    else {
-        bss_table[slot].channel = result.channel;
-        bss_table[slot].band = result.band;
-        bss_table[slot].security = result.security;
-        if(result.ssid_length)
-            bss_table[slot].ssid_length = result.ssid_length,
-            memcpy(bss_table[slot].ssid, result.ssid, result.ssid_length);
+    } else {
+        if(result.rssi_dbm >= bss_table[slot].rssi_dbm) {
+            uint8_t old_ssid_length = bss_table[slot].ssid_length;
+            uint8_t old_ssid[MT7921E_SCAN_MAX_SSID_LEN];
+            if(result.ssid_length == 0 && old_ssid_length) {
+                memcpy(old_ssid, bss_table[slot].ssid, old_ssid_length);
+                result.ssid_length = old_ssid_length;
+                memcpy(result.ssid, old_ssid, old_ssid_length);
+            }
+            bss_table[slot] = result;
+        } else {
+            bss_table[slot].channel = result.channel;
+            bss_table[slot].band = result.band;
+            bss_table[slot].security = result.security;
+            if(result.ssid_length) {
+                bss_table[slot].ssid_length = result.ssid_length;
+                memcpy(bss_table[slot].ssid, result.ssid,
+                       result.ssid_length);
+            }
+        }
     }
     bss_table[slot].valid = 1;
     bss_age[slot] = ++bss_clock;
