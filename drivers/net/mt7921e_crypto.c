@@ -1,0 +1,218 @@
+/*
+ * Small, self-contained WPA2-Personal key derivation for MyOS.
+ *
+ * This implements only the PBKDF2-HMAC-SHA1 PMK derivation primitive. It does
+ * not claim to implement the EAPOL four-way handshake or CCMP protection.
+ */
+#include <types.h>
+#include <lib/string.h>
+#include <drivers/net/mt7921e_crypto.h>
+
+#define SHA1_BLOCK_SIZE 64U
+#define SHA1_DIGEST_SIZE 20U
+#define PBKDF2_ROUNDS 4096U
+
+typedef struct {
+    uint32_t state[5];
+    uint64_t total_bytes;
+    uint8_t block[SHA1_BLOCK_SIZE];
+    size_t block_used;
+} sha1_context_t;
+
+static uint32_t rol32(uint32_t value, unsigned bits) {
+    return (value << bits) | (value >> (32U - bits));
+}
+
+static uint32_t load_be32(const uint8_t *p) {
+    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) |
+           ((uint32_t) p[2] << 8) | (uint32_t) p[3];
+}
+
+static void store_be32(uint8_t *p, uint32_t value) {
+    p[0] = (uint8_t) (value >> 24);
+    p[1] = (uint8_t) (value >> 16);
+    p[2] = (uint8_t) (value >> 8);
+    p[3] = (uint8_t) value;
+}
+
+static void store_be64(uint8_t *p, uint64_t value) {
+    for(unsigned i = 0; i < 8; i++)
+        p[i] = (uint8_t) (value >> (56U - i * 8U));
+}
+
+void mt7921e_crypto_wipe(void *buffer, size_t length) {
+    volatile uint8_t *p = (volatile uint8_t *) buffer;
+    if(p == NULL)
+        return;
+    while(length--)
+        *p++ = 0;
+}
+
+static void sha1_transform(sha1_context_t *ctx, const uint8_t block[64]) {
+    uint32_t w[80];
+    for(unsigned i = 0; i < 16; i++)
+        w[i] = load_be32(block + i * 4U);
+    for(unsigned i = 16; i < 80; i++)
+        w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+
+    uint32_t a = ctx->state[0];
+    uint32_t b = ctx->state[1];
+    uint32_t c = ctx->state[2];
+    uint32_t d = ctx->state[3];
+    uint32_t e = ctx->state[4];
+
+    for(unsigned i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if(i < 20) {
+            f = (b & c) | (~b & d);
+            k = 0x5a827999U;
+        } else if(i < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ed9eba1U;
+        } else if(i < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8f1bbcdcU;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xca62c1d6U;
+        }
+        uint32_t temp = rol32(a, 5) + f + e + k + w[i];
+        e = d;
+        d = c;
+        c = rol32(b, 30);
+        b = a;
+        a = temp;
+    }
+
+    ctx->state[0] += a;
+    ctx->state[1] += b;
+    ctx->state[2] += c;
+    ctx->state[3] += d;
+    ctx->state[4] += e;
+    mt7921e_crypto_wipe(w, sizeof(w));
+}
+
+static void sha1_init(sha1_context_t *ctx) {
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->state[0] = 0x67452301U;
+    ctx->state[1] = 0xefcdab89U;
+    ctx->state[2] = 0x98badcfeU;
+    ctx->state[3] = 0x10325476U;
+    ctx->state[4] = 0xc3d2e1f0U;
+}
+
+static void sha1_update(sha1_context_t *ctx, const void *data, size_t length) {
+    const uint8_t *p = (const uint8_t *) data;
+    ctx->total_bytes += length;
+    while(length) {
+        size_t take = SHA1_BLOCK_SIZE - ctx->block_used;
+        if(take > length)
+            take = length;
+        memcpy(ctx->block + ctx->block_used, p, take);
+        ctx->block_used += take;
+        p += take;
+        length -= take;
+        if(ctx->block_used == SHA1_BLOCK_SIZE) {
+            sha1_transform(ctx, ctx->block);
+            ctx->block_used = 0;
+        }
+    }
+}
+
+static void sha1_final(sha1_context_t *ctx, uint8_t digest[20]) {
+    uint64_t bit_length = ctx->total_bytes * 8U;
+    ctx->block[ctx->block_used++] = 0x80U;
+    if(ctx->block_used > 56U) {
+        memset(ctx->block + ctx->block_used, 0,
+               SHA1_BLOCK_SIZE - ctx->block_used);
+        sha1_transform(ctx, ctx->block);
+        ctx->block_used = 0;
+    }
+    memset(ctx->block + ctx->block_used, 0, 56U - ctx->block_used);
+    store_be64(ctx->block + 56U, bit_length);
+    sha1_transform(ctx, ctx->block);
+    for(unsigned i = 0; i < 5; i++)
+        store_be32(digest + i * 4U, ctx->state[i]);
+    mt7921e_crypto_wipe(ctx, sizeof(*ctx));
+}
+
+static void sha1_digest(const void *data, size_t length, uint8_t digest[20]) {
+    sha1_context_t ctx;
+    sha1_init(&ctx);
+    sha1_update(&ctx, data, length);
+    sha1_final(&ctx, digest);
+}
+
+static void hmac_sha1(const uint8_t *key, size_t key_length,
+                      const void *data, size_t data_length,
+                      uint8_t digest[20]) {
+    uint8_t key_block[SHA1_BLOCK_SIZE];
+    uint8_t inner[SHA1_DIGEST_SIZE];
+    uint8_t pad[SHA1_BLOCK_SIZE];
+    memset(key_block, 0, sizeof(key_block));
+    if(key_length > sizeof(key_block))
+        sha1_digest(key, key_length, key_block);
+    else if(key_length)
+        memcpy(key_block, key, key_length);
+
+    for(unsigned i = 0; i < SHA1_BLOCK_SIZE; i++)
+        pad[i] = key_block[i] ^ 0x36U;
+    sha1_context_t ctx;
+    sha1_init(&ctx);
+    sha1_update(&ctx, pad, sizeof(pad));
+    sha1_update(&ctx, data, data_length);
+    sha1_final(&ctx, inner);
+
+    for(unsigned i = 0; i < SHA1_BLOCK_SIZE; i++)
+        pad[i] = key_block[i] ^ 0x5cU;
+    sha1_init(&ctx);
+    sha1_update(&ctx, pad, sizeof(pad));
+    sha1_update(&ctx, inner, sizeof(inner));
+    sha1_final(&ctx, digest);
+
+    mt7921e_crypto_wipe(key_block, sizeof(key_block));
+    mt7921e_crypto_wipe(inner, sizeof(inner));
+    mt7921e_crypto_wipe(pad, sizeof(pad));
+}
+
+int mt7921e_wpa2_derive_pmk(const void *passphrase, size_t passphrase_length,
+                            const void *ssid, size_t ssid_length,
+                            uint8_t pmk[MT7921E_WPA2_PMK_SIZE]) {
+    if(passphrase == NULL || ssid == NULL || pmk == NULL ||
+       passphrase_length < MT7921E_WPA2_PASSPHRASE_MIN ||
+       passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX ||
+       ssid_length == 0 || ssid_length > 32U) {
+        if(pmk)
+            mt7921e_crypto_wipe(pmk, MT7921E_WPA2_PMK_SIZE);
+        return -1;
+    }
+
+    const uint8_t *password = (const uint8_t *) passphrase;
+    const uint8_t *salt = (const uint8_t *) ssid;
+    uint8_t salt_block[36];
+    uint8_t u[SHA1_DIGEST_SIZE];
+    uint8_t accumulator[SHA1_DIGEST_SIZE];
+    memcpy(salt_block, salt, ssid_length);
+    uint32_t block_index = 1U;
+    for(unsigned block = 0; block < 2U; block++, block_index++) {
+        store_be32(salt_block + ssid_length, block_index);
+        hmac_sha1(password, passphrase_length, salt_block,
+                  ssid_length + 4U, u);
+        memcpy(accumulator, u, sizeof(accumulator));
+        for(uint32_t round = 1; round < PBKDF2_ROUNDS; round++) {
+            hmac_sha1(password, passphrase_length, u, sizeof(u), u);
+            for(unsigned i = 0; i < sizeof(accumulator); i++)
+                accumulator[i] ^= u[i];
+        }
+        size_t offset = (size_t) block * SHA1_DIGEST_SIZE;
+        size_t copy = MT7921E_WPA2_PMK_SIZE - offset;
+        if(copy > SHA1_DIGEST_SIZE)
+            copy = SHA1_DIGEST_SIZE;
+        memcpy(pmk + offset, accumulator, copy);
+    }
+
+    mt7921e_crypto_wipe(salt_block, sizeof(salt_block));
+    mt7921e_crypto_wipe(u, sizeof(u));
+    mt7921e_crypto_wipe(accumulator, sizeof(accumulator));
+    return 0;
+}
