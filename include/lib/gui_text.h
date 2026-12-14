@@ -6,6 +6,12 @@
 
 /* Default GUI text API: installed TrueType font via fontd, with 8x8 fallback. */
 int gui_text_width(const char *text, int scale);
+
+/* Shared installed font used by GUI programs and framebuffer services.
+ * Returns 1 when fontd supplied a usable TrueType font, otherwise 0. */
+int gui_system_font_available(void);
+int gui_system_font_draw(gui_canvas_t *canvas, int x, int baseline,
+                         const char *utf8, uint32_t color, uint32_t pixel_size);
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32_t color, int scale);
 int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
                             const char *text, uint32_t color, int scale);
