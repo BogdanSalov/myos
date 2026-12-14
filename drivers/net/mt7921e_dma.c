@@ -726,7 +726,7 @@ void mt7921e_dma_release(void) {
 
     /*
      * Do not release buffers until the device has stopped all DMA requests.
-     * PCI bus mastering is not enabled by the current probe path.
+     * The caller must disable PCI bus mastering after this routine succeeds.
      */
     if(mt7921e_dma_stop() < 0)
         return;
