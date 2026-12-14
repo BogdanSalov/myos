@@ -4,7 +4,7 @@
 #include <arpa/inet.h>
 
 /*
- * netstat [-r|-i|-u]
+ * netstat [-r|-i|-u|-t]
  *
  * The network stack exports stable diagnostic snapshots through /proc/net.
  * TCP sockets are not listed yet: the initial TCP implementation does not
@@ -25,7 +25,7 @@ static int dump(const char *path) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: netstat [-r|-i|-u]\n");
+    fprintf(stderr, "usage: netstat [-r|-i|-u|-t]\n");
     exit(1);
 }
 
