@@ -11,7 +11,7 @@
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e_dma.h>
-#include <mm/mm.h>
+#include <mm/memory.h>
 #include <kmsg.h>
 
 #define MT7921E_DMA_MASK             0xffffffffULL
