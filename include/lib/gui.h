@@ -6,8 +6,8 @@
 
 
 /* Windows of the compositor (apps/compositor) and the client library (lib/gui.c).
- * Client buffers are XRGB8888 memfds shared with the compositor. GUI_DAMAGE
- * announces changes; GUI_FRAME acknowledges presentation. */
+ * Client buffers are XRGB8888 VMO-backed shared mappings. The VMO is exported
+ * as an fd only for the existing Unix-socket SCM_RIGHTS transport. */
 #define GUI_SOCKET "/tmp/.compositor"
 #define GUI_MAX_W 4096
 #define GUI_MAX_H 4096
@@ -74,7 +74,9 @@ typedef struct gui_window {
     int frame_pending;
     int x, y;
     void *user;
-    int fd;
+    int fd;                     // exported VMO-backed fd, sent with SCM_RIGHTS
+    int vmo;                    // client-side VMO handle
+    int surface;                // client-side Surface resource
     struct gui_window *next;
 } gui_window_t;
 
