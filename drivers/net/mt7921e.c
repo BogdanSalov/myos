@@ -304,7 +304,7 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     memset(&wire, 0, sizeof(wire));
     wire.sequence = sequence;
     wire.bss_index = 0;
-    wire.scan_type = (!request->passive && request->ssid_count) ? 1U : 0U;
+    wire.scan_type = request->passive ? 0U : 1U;
     wire.ssid_type = request->ssid_count ? (1U << 2) : 1U;
     wire.ssids_count = request->ssid_count;
     wire.probe_request_count = wire.scan_type ? 2U : 0U;
