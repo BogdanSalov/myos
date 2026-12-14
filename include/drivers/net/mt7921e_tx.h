@@ -1,0 +1,22 @@
+#ifndef DRIVERS_NET_MT7921E_TX_H
+#define DRIVERS_NET_MT7921E_TX_H
+
+#include <types.h>
+
+#define MT7921E_TXD_SIZE 32U
+#define MT7921E_TX_QUEUE_ALTX0 0x10U
+
+/*
+ * Build an MT7921 Connac2 802.11 TXD for management frames or station-to-AP
+ * EAPOL data frames. Other data payloads and control frames are rejected.
+ *
+ * wlan_index and own_mac_index come from validated firmware station/BSS
+ * records; fixed_rate is the Connac2 MT_TX_RATE encoding (NSS/mode/index).
+ * Management and multicast frames require a caller-selected fixed_rate.
+ */
+int mt7921e_txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
+                             const void *mpdu, size_t mpdu_length,
+                             uint16_t wlan_index, uint8_t own_mac_index,
+                             uint16_t fixed_rate, int no_ack);
+
+#endif
