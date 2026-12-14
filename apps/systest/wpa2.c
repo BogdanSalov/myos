@@ -335,11 +335,11 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_resource_limits_t resource_limits = {
         .bss_first = 2U, .bss_count = 2U,
         .omac_first = 3U, .omac_count = 2U,
-        .bmc_wlan_first = 16U, .bmc_wlan_count = 1U,
+        .interface_wlan_first = 15U, .interface_wlan_count = 1U,
         .station_wlan_first = 0U, .station_wlan_count = 1U
     };
     mt7921e_resource_limits_t overlapping_limits = resource_limits;
-    overlapping_limits.station_wlan_first = 16U;
+    overlapping_limits.station_wlan_first = 15U;
     int resource_overlap_rejected =
         mt7921e_resources_init(&overlapping_limits) < 0;
     check("MT7921E resource manager rejects overlapping WTBL pools",
@@ -349,7 +349,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int resource_alloc_ok = resource_init_ok &&
         mt7921e_resources_allocate(&resource_a) == 0 &&
         resource_a.bss_index == 2U && resource_a.omac_index == 3U &&
-        resource_a.bmc_wlan_index == 16U &&
+        resource_a.interface_wlan_index == 15U &&
         resource_a.station_wlan_index == 0U &&
         mt7921e_resources_valid(&resource_a);
     check("MT7921E resource manager allocates a valid BSS/OMAC/WLAN bundle",
@@ -377,10 +377,10 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("MT7921E association binds distinct BMC and AP-peer WTBL indices",
           association_resources_ok);
     allocated_peer.wlan_index = resource_a.bmc_wlan_index;
-    int association_rejects_bmc_as_peer =
+    int association_rejects_interface_as_peer =
         mt7921e_mcu_association_validate(
             &resource_a, &allocated_bss, &allocated_peer) < 0;
-    check("MT7921E association rejects BMC index reused as peer WTBL",
+    check("MT7921E association rejects interface index reused as peer WTBL",
           association_rejects_bmc_as_peer);
     allocated_peer.wlan_index = resource_a.station_wlan_index;
 
