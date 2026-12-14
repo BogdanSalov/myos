@@ -120,7 +120,7 @@ static void draw(gui_window_t *win) {
     if(y1 > height - BAR_H) y1 = height - BAR_H;
 
     for(int y = y0; y < y1; y++) {
-        uint32_t *dst = win->canvas.pixels + y * win->canvas.width;
+        uint32_t *dst = win->canvas.pixels + (size_t)y * win->canvas.stride;
         uint32_t iy = (uint32_t) (((uint64_t) (y - oy) << 16) / scale);
         if(iy >= image.height) iy = image.height - 1;
         for(int x = x0; x < x1; x++) {
