@@ -373,12 +373,16 @@ int main(int argc, char **argv) {
         app_client.channel = MX_HANDLE_INVALID;
     if(gui_connect() < 0) {
         printf("fileman: cannot connect to GUI compositor\n");
+        if(app_client.channel != MX_HANDLE_INVALID)
+            app_disconnect(&app_client);
         return 1;
     }
     win = gui_create("Files", 820, 600, 0);
     if(!win) {
         printf("fileman: cannot create window: %s\n", strerror(errno));
         gui_disconnect();
+        if(app_client.channel != MX_HANDLE_INVALID)
+            app_disconnect(&app_client);
         return 1;
     }
 
