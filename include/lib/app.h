@@ -27,7 +27,7 @@ typedef enum app_opcode {
     APP_OP_LIST = 1,
     APP_OP_GET,
     APP_OP_LAUNCH,
-    APP_OP_OPEN,          /* Reserved: MIME association support is not implemented yet. */
+    APP_OP_OPEN,          /* Open a file with its registered application. */
     APP_OP_SUBSCRIBE,     /* Reserved: change notifications are not implemented yet. */
     APP_OP_LIST_RUNNING,
     APP_OP_TERMINATE,
@@ -87,7 +87,7 @@ mx_status_t app_launch_with_handles(app_client_t *client, const char *id,
 mx_status_t app_list_running(app_client_t *client, app_instance_t *out, uint32_t capacity, uint32_t *count);
 mx_status_t app_terminate(app_client_t *client, int32_t pid);
 mx_status_t app_refresh(app_client_t *client);
-/* Declared now so clients need not change when these operations are implemented. */
+/* Open target with the application associated with its filename extension. */
 mx_status_t app_open(app_client_t *client, const char *target);
 mx_status_t app_subscribe(app_client_t *client);
 
