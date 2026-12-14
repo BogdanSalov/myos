@@ -68,6 +68,7 @@ void exception_handler(struct regs *r) {
             this_cpu_write(uaccess_end, 0);
             if(vmm_smap_active())
                 asm volatile("clac" ::: "memory");
+            r->rflags &= ~(1ULL << 18);  // do not restore AC from the fault frame
             r->rip = fixup;
             return;
         }
