@@ -31,7 +31,10 @@ int mt7921e_assoc_build_request(void *frame,size_t cap,const uint8_t *dst,
  uint16_t listen){
  if(!frame||!ssid||!ssid_len||ssid_len>32U||!rates||!rates_len||
     rates_len>MT7921E_ASSOC_MAX_RATES||!addresses_ok(dst,src,bssid))return -1;
- size_t total=HDR_LEN+4U+2U+ssid_len+2U+rates_len+sizeof(rsn);
+ size_t supported=rates_len>8U?8U:rates_len;
+ size_t extended=rates_len-supported;
+ size_t total=HDR_LEN+4U+2U+ssid_len+2U+supported+
+              (extended?2U+extended:0U)+sizeof(rsn);
  if(total>cap)return -1;
  uint8_t *p=frame;header(p,FC_ASSOC_REQ,dst,src,bssid,seq);
  wr16(p+24,capability);wr16(p+26,listen);size_t o=28;
