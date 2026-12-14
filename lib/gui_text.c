@@ -75,8 +75,6 @@ static int load_system_font(void) {
 
     if(system_font || system_font_attempted)
         return system_font != 0;
-    system_font_attempted = 1;
-
     status = mx_svc_root(&root);
     if(status != MX_OK)
         return 0;
@@ -84,6 +82,7 @@ static int load_system_font(void) {
     mx_handle_close(root);
     if(status != MX_OK)
         return 0;
+    system_font_attempted = 1;
 
     do {
         status = font_list(&client, start, page, FONT_PAGE_SIZE,
