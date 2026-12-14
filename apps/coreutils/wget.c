@@ -167,6 +167,15 @@ static int write_all(int fd, const void *data, size_t len) {
     return 0;
 }
 
+static const char *find_url_delimiter(const char *s) {
+    while(*s) {
+        if(*s == '/' || *s == '?' || *s == '#')
+            return s;
+        s++;
+    }
+    return NULL;
+}
+
 static int parse_port(const char *s) {
     char *end;
     long p = strtol(s, &end, 10);
@@ -194,7 +203,7 @@ int main(int argc, char **argv) {
         usage();
 
     const char *authority = url + 7;
-    const char *path = strpbrk(authority, "/?#");
+    const char *path = find_url_delimiter(authority);
     const char *end_auth = path ? path : authority + strlen(authority);
     if(authority == end_auth)
         usage();
