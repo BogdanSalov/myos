@@ -171,6 +171,10 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
     }
+    if(mt7921e_resources_init_station_profile() < 0) {
+        mt7921e_bringup_failed("wireless resource profile");
+        return;
+    }
 
     mt7921e_ready = 1;
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
