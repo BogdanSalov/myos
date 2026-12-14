@@ -248,11 +248,14 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    char request[2304];
+    char request[2304], host_header[280];
+    if(port == 80)
+        snprintf(host_header, sizeof(host_header), "%s", host);
+    else
+        snprintf(host_header, sizeof(host_header), "%s:%d", host, port);
     int req_len = snprintf(request, sizeof(request),
-                           "GET %s HTTP/1.0\\r\\nHost: %s%s%u%s\\r\\nUser-Agent: MyOS-wget/0.1\\r\\nConnection: close\\r\\n\\r\\n",
-                           target, host, port == 80 ? "" : ":", port == 80 ? 0U : (unsigned) port,
-                           port == 80 ? "" : "");
+                           "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: MyOS-wget/0.1\r\nConnection: close\r\n\r\n",
+                           target, host_header);
     if(req_len < 0 || (size_t) req_len >= sizeof(request) ||
        write_all(sock, request, (size_t) req_len) < 0) {
         fail(argv[0], "send request");
