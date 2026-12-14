@@ -226,16 +226,16 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
     int64_t pen = x;
     if(!font || !font->data || !canvas || !canvas->pixels || !utf8 ||
        canvas->clip_depth < 1)
-        return x;
+        return GUI_FONT_E_ARGUMENT;
     while(*p) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
         int rc = prepare_glyph(font, glyph);
         if(rc != GUI_FONT_OK)
-            return pen > INT_MAX ? INT_MAX : (int)pen;
+            return rc;
         rc = font_render_glyph(&font->face, glyph, font->pixel_size,
                                &font->bitmap, &font->workspace);
         if(rc != FONT_RENDER_OK)
-            return pen > INT_MAX ? INT_MAX : (int)pen;
+            return GUI_FONT_E_FONT;
 
         int64_t gx0 = pen + font->bitmap.left;
         int64_t gy0 = (int64_t)baseline - font->bitmap.top;
@@ -257,8 +257,8 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
             }
         }
         pen += font->bitmap.advance;
-        if(pen > INT_MAX) return INT_MAX;
-        if(pen < INT_MIN) return INT_MIN;
+        if(pen > INT_MAX || pen < INT_MIN)
+            return GUI_FONT_E_OVERFLOW;
     }
     return (int)pen;
 }
@@ -267,9 +267,9 @@ int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color) {
     int result;
-    if(!canvas || max_width <= 0 || !utf8) return x;
+    if(!canvas || max_width <= 0 || !utf8) return GUI_FONT_E_ARGUMENT;
     if(gui_canvas_clip_push(canvas, x, 0, max_width, canvas->height) < 0)
-        return x;
+        return GUI_FONT_E_ARGUMENT;
     result = gui_font_draw(font, canvas, x, baseline, utf8, color);
     gui_canvas_clip_pop(canvas);
     return result;
