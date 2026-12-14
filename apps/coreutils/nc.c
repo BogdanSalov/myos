@@ -113,10 +113,12 @@ int main(int argc, char **argv) {
             socklen_t flen = sizeof(from);
             long n = udp ? recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *) &from, &flen) : recv(s, buf, sizeof(buf), 0);
             if(n < 0) {
-                fail(argv[0], "recv");          // ECONNREFUSED: nobody on that port
+                fail(argv[0], "recv");
                 return 1;
             }
-            if(!have_peer) {
+            if(n == 0 && !udp)
+                break;                          // orderly TCP EOF
+            if(!have_peer && udp) {
                 // The first sender becomes the peer (like nc -l -u)
                 if(connect(s, (struct sockaddr *) &from, sizeof(from)) == 0)
                     have_peer = 1;
