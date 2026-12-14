@@ -1,8 +1,8 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 2: PCI discovery, BAR0 MMIO mapping, and availability of the coherent
- * DMA allocator. Bus mastering remains disabled until WFDMA rings are set up.
+ * Stage 3: PCI discovery, BAR0 MMIO mapping, firmware loading, and coherent
+ * DMA preparation. Bus mastering remains disabled until WFDMA rings are set up.
  */
 #include <types.h>
 #include <drivers/pci.h>
