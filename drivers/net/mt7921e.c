@@ -1,9 +1,9 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 5: PCI discovery, L1 register access, firmware validation and
- * pre-firmware WFDMA/DMASHDL reset. DMA stays disabled until MCU transport
- * submission/completion handling is installed.
+ * Stage 6: PCI discovery, device ownership, WFSYS reset, firmware validation
+ * and pre-firmware WFDMA/DMASHDL reset. DMA stays disabled until MCU
+ * transport submission/completion handling is installed.
  */
 #include <types.h>
 #include <drivers/pci.h>
@@ -67,6 +67,11 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     if(mmio == NULL) {
         printk(KERN_ERR "mt7921e: unable to map BAR0 at 0x%lx (%lu bytes)\n",
                (unsigned long) bar->addr, (unsigned long) bar->size);
+        return -1;
+    }
+
+    if(mt7921e_power_init(mmio, (size_t) bar->size) < 0) {
+        printk(KERN_ERR "mt7921e: device ownership or WFSYS initialization failed\n");
         return -1;
     }
 
