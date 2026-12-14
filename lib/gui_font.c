@@ -1,4 +1,6 @@
 #include <lib/gui_font.h>
+#include <font_ot.h>
+#include <font_render.h>
 #include <lib/sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
