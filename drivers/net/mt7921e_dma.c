@@ -617,6 +617,7 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
         return -1;
 
     uint64_t irq_flags = spin_lock_irqsave(&data_tx_lock);
+    (void) tx_reclaim(&data_tx_ring);
     uint16_t idx = data_tx_ring.producer;
     mt7921e_tx_slot_t *slot = &data_tx_ring.slots[idx];
     mt7921e_dma_desc_t *desc = &data_tx_ring.desc[idx];
