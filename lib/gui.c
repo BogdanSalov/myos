@@ -4,8 +4,6 @@
 #include <lib/stdlib.h>
 #include <lib/errno.h>
 #include <lib/unistd.h>
-#include <lib/fcntl.h>
-#include <lib/poll.h>
 #include <lib/sys/mman.h>
 #include <lib/gui.h>
 #include <lib/handle.h>
@@ -18,7 +16,6 @@ static gui_window_t *windows = NULL;
 static gui_msg_t queue[QUEUE];
 static int q_head = 0, q_count = 0;
 static int screen_w = 0, screen_h = 0;
-int gui_fd(void) { return sock; }
 static void handle(gui_msg_t *m);
 static void enqueue(gui_msg_t *m);
 
