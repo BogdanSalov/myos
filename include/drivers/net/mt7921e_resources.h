@@ -32,6 +32,9 @@ typedef struct {
 /* Initialize once with a validated BSS range and peer-WTBL subrange. */
 int mt7921e_resources_init(const mt7921e_resource_limits_t *limits);
 
+/* Initialize the validated non-MLO station profile used by MT7921E. */
+int mt7921e_resources_init_station_profile(void);
+
 /* Atomically allocate BSS/OMAC/interface-WTBL mapping and one peer WTBL slot.
  * Returns 0, -1 for invalid/uninitialized state, -2 when resources are busy.
  */
