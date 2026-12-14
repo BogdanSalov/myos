@@ -1,0 +1,122 @@
+/*
+ * MyOS-native Connac2 BSS and station-record payload construction.
+ * The byte layouts follow the MT7921 unified MCU interface. Index allocation
+ * remains the responsibility of the future MyOS wireless station manager.
+ */
+#include <types.h>
+#include <lib/string.h>
+#include <drivers/net/mt7921e_mcu_sta.h>
+
+#define BSS_HEADER_SIZE 4U
+#define STA_HEADER_SIZE 8U
+#define TLV_HEADER_SIZE 4U
+#define CONN_TYPE_INFRA_STA 0x00010001U
+#define CONN_TYPE_INFRA_AP  0x00010002U
+#define EXTRA_INFO_VERSION  0x0001U
+#define EXTRA_INFO_NEW      0x0002U
+
+static void put_le16(uint8_t *p, uint16_t value) {
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t value) {
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
+}
+
+static int valid_unicast(const uint8_t address[6]) {
+    if(address == NULL || (address[0] & 1U) != 0)
+        return 0;
+    uint8_t any = 0;
+    for(size_t i = 0; i < 6U; i++)
+        any |= address[i];
+    return any != 0;
+}
+
+static int valid_wlan_index(uint16_t index) {
+    return index <= 0x07ffU;
+}
+
+int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
+                                const mt7921e_mcu_bss_config_t *config) {
+    if(output == NULL || config == NULL ||
+       capacity < MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE ||
+       !valid_unicast(config->bssid) ||
+       !valid_wlan_index(config->wlan_index) ||
+       config->omac_index > 63U || config->band_index > 1U ||
+       config->active > 1U || config->phy_mode_ext > 1U ||
+       config->beacon_interval == 0U)
+        return -1;
+
+    uint8_t *p = (uint8_t *)output;
+    memset(p, 0, MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE);
+
+    /* UNI BSS_INFO_UPDATE starts with bss_idx and three reserved bytes. */
+    p[0] = config->bss_index;
+
+    /* UNI_BSS_INFO_BASIC (tag 0), length excludes its 4-byte TLV header. */
+    put_le16(p + BSS_HEADER_SIZE, MT7921E_MCU_UNI_BSS_INFO_BASIC);
+    put_le16(p + BSS_HEADER_SIZE + 2U, 28U);
+    uint8_t *b = p + BSS_HEADER_SIZE + TLV_HEADER_SIZE;
+    b[0] = config->active;
+    b[1] = config->omac_index;
+    b[2] = config->hardware_bss_index;
+    b[3] = config->band_index;
+    put_le32(b + 4U, CONN_TYPE_INFRA_STA);
+    b[8] = 1U; /* CONN_STATE_CONNECT: associated, controlled port not secure. */
+    b[9] = config->wmm_index;
+    memcpy(b + 10U, config->bssid, 6U);
+    put_le16(b + 16U, config->wlan_index); /* BMC TX WLAN index. */
+    put_le16(b + 18U, config->beacon_interval);
+    b[20] = config->dtim_period;
+    b[21] = config->phy_mode;
+    put_le16(b + 22U, config->wlan_index); /* Station WLAN index. */
+    put_le16(b + 24U, config->non_ht_basic_phy);
+    b[26] = config->phy_mode_ext;
+    b[27] = config->link_index;
+    return (int)MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE;
+}
+
+int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
+                                const mt7921e_mcu_station_config_t *config) {
+    if(output == NULL || config == NULL ||
+       capacity < MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE ||
+       !valid_unicast(config->peer_address) ||
+       !valid_wlan_index(config->wlan_index) ||
+       config->omac_index > 63U || config->qos > 1U ||
+       config->newly_created > 1U ||
+       config->connection_state > MT7921E_MCU_CONN_STATE_PORT_SECURE ||
+       (config->connection_state != MT7921E_MCU_CONN_STATE_DISCONNECT &&
+        (config->association_id == 0U || config->association_id > 2007U)))
+        return -1;
+
+    uint8_t *p = (uint8_t *)output;
+    memset(p, 0, MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE);
+
+    /* sta_req_hdr: BSS, split 11-bit WLAN index, one TLV, append, MUAR. */
+    p[0] = config->bss_index;
+    p[1] = (uint8_t)config->wlan_index;
+    put_le16(p + 2U, 1U);
+    p[4] = 1U; /* is_tlv_append */
+    p[5] = config->omac_index;
+    p[6] = (uint8_t)((config->wlan_index >> 8) & 0x07U);
+
+    /* STA_REC_BASIC, 16-byte body. */
+    put_le16(p + STA_HEADER_SIZE, MT7921E_MCU_STA_REC_BASIC);
+    put_le16(p + STA_HEADER_SIZE + 2U, 16U);
+    uint8_t *s = p + STA_HEADER_SIZE + TLV_HEADER_SIZE;
+    put_le32(s, CONN_TYPE_INFRA_AP);
+    s[4] = config->connection_state;
+    s[5] = config->qos;
+    put_le16(s + 6U, config->association_id);
+    memcpy(s + 8U, config->peer_address, 6U);
+    uint16_t extra = EXTRA_INFO_VERSION;
+    if(config->newly_created &&
+       config->connection_state != MT7921E_MCU_CONN_STATE_DISCONNECT)
+        extra |= EXTRA_INFO_NEW;
+    put_le16(s + 14U, extra);
+    return (int)MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE;
+}
