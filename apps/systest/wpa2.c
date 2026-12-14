@@ -377,6 +377,8 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memset(&allocated_peer, 0, sizeof(allocated_peer));
     allocated_bss.bss_index = resource_a.bss_index;
     allocated_bss.omac_index = resource_a.omac_index;
+    allocated_bss.hardware_bss_index = resource_a.bss_index;
+    allocated_bss.wmm_index = (uint8_t)(resource_a.bss_index % MT7921E_RESOURCE_BSS_SPACE);
     allocated_bss.wlan_index = resource_a.interface_wlan_index;
     allocated_bss.active = 1U;
     allocated_bss.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
@@ -393,6 +395,13 @@ void test_wpa2(void (*check)(char *what, int ok)) {
             &resource_a, &allocated_bss, &allocated_peer) == 0;
     check("MT7921E association binds hardware-mapped interface and peer WTBL indices",
           association_resources_ok);
+    allocated_bss.hardware_bss_index++;
+    int association_rejects_bad_hw_bss =
+        mt7921e_mcu_association_validate(
+            &resource_a, &allocated_bss, &allocated_peer) < 0;
+    check("MT7921E association rejects inconsistent hardware BSS mapping",
+          association_rejects_bad_hw_bss);
+    allocated_bss.hardware_bss_index = resource_a.bss_index;
     allocated_peer.wlan_index = resource_a.interface_wlan_index;
     int association_rejects_interface_as_peer =
         mt7921e_mcu_association_validate(
