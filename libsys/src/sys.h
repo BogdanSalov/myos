@@ -48,6 +48,7 @@
 #define MX_SYS_PROCESS_INFO     1044
 #define MX_SYS_THREAD_INFO      1045
 #define MX_SYS_STARTUP_HANDLES  1046
+#define MX_SYS_PROCESS_SPAWN_CWD 1047
 #define MX_SYS_INPUT_CONNECT    1060
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)

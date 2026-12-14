@@ -557,7 +557,13 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
     return err < 0 ? R(err) : (uint64_t) h;
 }
 
-/* 1047: versioned-by-size spawn arguments with an optional child working directory. */
+/* Preserve the original six-argument process_spawn ABI (cwd inherited). */
+static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
+                                  uint64_t nhandles, uint64_t flags) {
+    return sys_process_spawn_impl(path, uargv, uenvp, uhandles, nhandles, flags, 0);
+}
+
+/* 1047: structured spawn arguments with an optional child working directory. */
 static uint64_t sys_process_spawn_cwd(uint64_t uargs) {
     if(!buf_ok(uargs, sizeof(h_process_spawn_cwd_args_t), 0))
         return E(EFAULT);

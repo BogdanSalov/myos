@@ -86,6 +86,7 @@ mx_handle_t mx_startup_handle(uint32_t i) {
  * path representation without changing mx_spawn_t.
  */
 typedef struct mx_spawn_syscall_args {
+    uint32_t size, version;
     uint64_t path, argv, envp, handles;
     uint32_t num_handles, options;
     uint64_t cwd;
@@ -101,6 +102,7 @@ mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out) {
         return MX_ERR_INVALID_ARGS;
 
     mx_spawn_syscall_args_t args = {
+        sizeof(mx_spawn_syscall_args_t), 1,
         (uint64_t) s->path, (uint64_t) s->argv, (uint64_t) s->envp,
         (uint64_t) s->handles, s->num_handles, s->options, (uint64_t) s->cwd
     };
