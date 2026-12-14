@@ -5,6 +5,15 @@
 
 #define GUI_FONT_CURVE_STEPS 8u
 
+struct gui_font {
+    uint8_t *data;
+    size_t data_size;
+    font_ot_face_t face;
+    uint32_t pixel_size;
+    font_render_workspace_t workspace;
+    font_render_bitmap_t bitmap;
+};
+
 static int64_t floor_div_i64(int64_t n, int64_t d) {
     int64_t q = n / d, r = n % d;
     return r < 0 ? q - 1 : q;
@@ -121,13 +130,16 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
                         bitmap_bytes ? (size_t)bitmap_bytes : 1, 1);
 }
 
-int gui_font_init(gui_font_t *font, const void *data, size_t size,
-                  uint32_t pixel_size) {
-    if(!font || !data || !size || !pixel_size)
+int gui_font_create(gui_font_t **out, const void *data, size_t size,
+                    uint32_t pixel_size) {
+    gui_font_t *font;
+    if(!out || !data || !size || !pixel_size)
         return GUI_FONT_E_ARGUMENT;
-    memset(font, 0, sizeof(*font));
+    *out = 0;
+    font = calloc(1, sizeof(*font));
+    if(!font) return GUI_FONT_E_MEMORY;
     font->data = malloc(size);
-    if(!font->data) return GUI_FONT_E_MEMORY;
+    if(!font->data) { free(font); return GUI_FONT_E_MEMORY; }
     memcpy(font->data, data, size);
     font->data_size = size;
     if(font_ot_open(&font->face, font->data, size) != FONT_OT_OK) {
@@ -135,6 +147,7 @@ int gui_font_init(gui_font_t *font, const void *data, size_t size,
         return GUI_FONT_E_FONT;
     }
     font->pixel_size = pixel_size;
+    *out = font;
     return GUI_FONT_OK;
 }
 
@@ -154,6 +167,7 @@ void gui_font_destroy(gui_font_t *font) {
     free(font->workspace.vertices);
     free(font->bitmap.pixels);
     memset(font, 0, sizeof(*font));
+    free(font);
 }
 
 int gui_font_width(const gui_font_t *font, const char *utf8) {
