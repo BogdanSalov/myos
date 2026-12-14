@@ -24,12 +24,16 @@
 #define MT7921E_TX_FWDL_COUNT        128U
 #define MT7921E_TX_MCU_COUNT         256U
 #define MT7921E_RX_EVENT_COUNT       8U
-#define MT7921E_RX_BUFFER_SIZE       2048U
+#define MT7921E_RX_DATA_COUNT        128U
+#define MT7921E_RX_EVENT_BUFFER_SIZE 2048U
+#define MT7921E_RX_DATA_BUFFER_SIZE  4096U
+#define MT7921E_RX_MAX_COUNT         MT7921E_RX_DATA_COUNT
 #define MT7921E_TX_BUFFER_SIZE       4096U
 
 #define MT7921E_WFDMA0_BASE          0xd4000U
 #define MT7921E_TX_RING_BASE         (MT7921E_WFDMA0_BASE + 0x300U)
 #define MT7921E_RX_EVENT_RING_BASE   (MT7921E_WFDMA0_BASE + 0x500U)
+#define MT7921E_RX_DATA_RING_BASE    (MT7921E_WFDMA0_BASE + 0x520U)
 #define MT7921E_GLO_CFG              (MT7921E_WFDMA0_BASE + 0x208U)
 #define MT7921E_GLO_CFG_EXT0         (MT7921E_WFDMA0_BASE + 0x2b0U)
 #define MT7921E_WFDMA0_RESET         (MT7921E_WFDMA0_BASE + 0x100U)
@@ -56,6 +60,7 @@
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
 #define MT7921E_TX_RING17_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x644U)
 #define MT7921E_RX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x680U)
+#define MT7921E_RX_RING2_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x688U)
 
 /* GLO_CFG: enable bits and their corresponding engine-busy status bits. */
 #define MT7921E_GLO_TX_DMA_EN        (1U << 0)
@@ -76,6 +81,7 @@
 /* Prefetch SRAM allocation: base is in 16-byte units, depth in descriptors. */
 #define MT7921E_PREFETCH(base, depth) (((uint32_t) (base) << 16) | (depth))
 #define MT7921E_RX0_PREFETCH         MT7921E_PREFETCH(0x000, 4)
+#define MT7921E_RX2_PREFETCH         MT7921E_PREFETCH(0x040, 4)
 #define MT7921E_TX16_PREFETCH        MT7921E_PREFETCH(0x340, 4)
 #define MT7921E_TX17_PREFETCH        MT7921E_PREFETCH(0x380, 4)
 
@@ -109,16 +115,19 @@ typedef struct {
 typedef struct {
     mt7921e_dma_desc_t *desc;
     dma_addr_t desc_dma;
-    uint8_t *buffers[MT7921E_RX_EVENT_COUNT];
-    dma_addr_t buffer_dma[MT7921E_RX_EVENT_COUNT];
+    uint8_t *buffers[MT7921E_RX_MAX_COUNT];
+    dma_addr_t buffer_dma[MT7921E_RX_MAX_COUNT];
     uint16_t count;
     uint16_t consumer;
+    uint32_t buffer_size;
+    uint32_t reg_base;
 } mt7921e_rx_ring_t;
 
 static volatile uint8_t *dma_mmio;
 static mt7921e_tx_ring_t fwdl_ring;
 static mt7921e_tx_ring_t mcu_ring;
 static mt7921e_rx_ring_t event_ring;
+static mt7921e_rx_ring_t data_ring;
 static int rings_prepared;
 static int dma_running;
 static spinlock_t remap_lock = SPINLOCK_INIT("mt7921e remap");
@@ -324,9 +333,17 @@ static void tx_ring_free(mt7921e_tx_ring_t *ring) {
     memset(ring, 0, sizeof(*ring));
 }
 
-static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
+static int rx_ring_alloc(mt7921e_rx_ring_t *ring, uint16_t count,
+                         uint32_t buffer_size, uint32_t reg_base) {
+    if(count == 0 || count > MT7921E_RX_MAX_COUNT ||
+       buffer_size == 0 ||
+       buffer_size > (MT7921E_DESC_LEN0_MASK >> MT7921E_DESC_LEN0_SHIFT))
+        return -1;
+
     memset(ring, 0, sizeof(*ring));
-    ring->count = MT7921E_RX_EVENT_COUNT;
+    ring->count = count;
+    ring->buffer_size = buffer_size;
+    ring->reg_base = reg_base;
     ring->desc = (mt7921e_dma_desc_t *)
         dma_alloc_coherent((size_t) ring->count * sizeof(mt7921e_dma_desc_t),
                            MT7921E_DMA_MASK, &ring->desc_dma);
@@ -338,7 +355,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
     /* RX descriptors start with DMA ownership (DMA_DONE=0). */
     for(uint16_t i = 0; i < ring->count; i++) {
         ring->buffers[i] = (uint8_t *)
-            dma_alloc_coherent(MT7921E_RX_BUFFER_SIZE, MT7921E_DMA_MASK,
+            dma_alloc_coherent(ring->buffer_size, MT7921E_DMA_MASK,
                                &ring->buffer_dma[i]);
         if(ring->buffers[i] == NULL || (ring->buffer_dma[i] >> 32) != 0)
             goto fail;
@@ -347,7 +364,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
         ring->desc[i].buf1 = 0;
         ring->desc[i].info = 0;
         ring->desc[i].ctrl =
-            (uint32_t) MT7921E_RX_BUFFER_SIZE << MT7921E_DESC_LEN0_SHIFT;
+            ring->buffer_size << MT7921E_DESC_LEN0_SHIFT;
     }
     dma_wmb();
     return 0;
@@ -355,7 +372,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
 fail:
     for(uint16_t i = 0; i < ring->count; i++) {
         if(ring->buffers[i])
-            dma_free_coherent(ring->buffers[i], MT7921E_RX_BUFFER_SIZE);
+            dma_free_coherent(ring->buffers[i], ring->buffer_size);
     }
     if(ring->desc)
         dma_free_coherent(ring->desc,
@@ -367,7 +384,7 @@ fail:
 static void rx_ring_free(mt7921e_rx_ring_t *ring) {
     for(uint16_t i = 0; i < ring->count; i++) {
         if(ring->buffers[i])
-            dma_free_coherent(ring->buffers[i], MT7921E_RX_BUFFER_SIZE);
+            dma_free_coherent(ring->buffers[i], ring->buffer_size);
     }
     if(ring->desc)
         dma_free_coherent(ring->desc,
@@ -384,17 +401,16 @@ static void tx_ring_program(const mt7921e_tx_ring_t *ring) {
 }
 
 static void rx_ring_program(const mt7921e_rx_ring_t *ring) {
-    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_RING_BASE,
+    ring_write(ring->reg_base + MT7921E_REG_RING_BASE,
                (uint32_t) ring->desc_dma);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_RING_COUNT,
-               ring->count);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_CPU_INDEX,
-               ring->count - 1);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_DMA_INDEX, 0);
+    ring_write(ring->reg_base + MT7921E_REG_RING_COUNT, ring->count);
+    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, ring->count - 1);
+    ring_write(ring->reg_base + MT7921E_REG_DMA_INDEX, 0);
 }
 
 static void prefetch_program(void) {
     ring_write(MT7921E_RX_RING0_EXT_CTRL, MT7921E_RX0_PREFETCH);
+    ring_write(MT7921E_RX_RING2_EXT_CTRL, MT7921E_RX2_PREFETCH);
     ring_write(MT7921E_TX_RING16_EXT_CTRL, MT7921E_TX16_PREFETCH);
     ring_write(MT7921E_TX_RING17_EXT_CTRL, MT7921E_TX17_PREFETCH);
 }
@@ -478,7 +494,13 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     if(tx_ring_alloc(&mcu_ring, MT7921E_TX_MCU_COUNT,
                      MT7921E_TX_MCU_Q) < 0)
         goto fail;
-    if(rx_ring_alloc(&event_ring) < 0)
+    if(rx_ring_alloc(&event_ring, MT7921E_RX_EVENT_COUNT,
+                     MT7921E_RX_EVENT_BUFFER_SIZE,
+                     MT7921E_RX_EVENT_RING_BASE) < 0)
+        goto fail;
+    if(rx_ring_alloc(&data_ring, MT7921E_RX_DATA_COUNT,
+                     MT7921E_RX_DATA_BUFFER_SIZE,
+                     MT7921E_RX_DATA_RING_BASE) < 0)
         goto fail;
 
     /* Program the hardware's prefetch SRAM allocation for the three queues. */
@@ -486,6 +508,7 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
+    rx_ring_program(&data_ring);
     dma_wmb();
 
     rings_prepared = 1;
@@ -493,6 +516,9 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     return 0;
 
 fail:
+    rx_ring_free(&data_ring);
+    rx_ring_free(&data_ring);
+    rx_ring_free(&data_ring);
     rx_ring_free(&event_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
@@ -566,12 +592,11 @@ static void rx_recycle(uint16_t idx) {
     desc->buf0 = (uint32_t) event_ring.buffer_dma[idx];
     desc->buf1 = 0;
     desc->info = 0;
-    desc->ctrl = (uint32_t) MT7921E_RX_BUFFER_SIZE <<
-                 MT7921E_DESC_LEN0_SHIFT;
+    desc->ctrl = event_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
     dma_wmb();
     event_ring.consumer = (uint16_t) ((idx + 1) % event_ring.count);
     /* RX CPU index reports the last descriptor returned to the device. */
-    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_CPU_INDEX, idx);
+    ring_write(event_ring.reg_base + MT7921E_REG_CPU_INDEX, idx);
 }
 
 /*
@@ -597,7 +622,7 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
 
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
-    if(received == 0 || received > MT7921E_RX_BUFFER_SIZE) {
+    if(received == 0 || received > event_ring.buffer_size) {
         rx_recycle(idx);
         return -1;
     }
@@ -609,6 +634,109 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     memcpy(buffer, event_ring.buffers[idx], received);
     *length = received;
     rx_recycle(idx);
+    return 1;
+}
+
+static void rx_data_recycle(uint16_t idx) {
+    mt7921e_dma_desc_t *desc = &data_ring.desc[idx];
+    desc->buf0 = (uint32_t) data_ring.buffer_dma[idx];
+    desc->buf1 = 0;
+    desc->info = 0;
+    desc->ctrl = data_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
+    dma_wmb();
+    data_ring.consumer = (uint16_t) ((idx + 1U) % data_ring.count);
+    ring_write(data_ring.reg_base + MT7921E_REG_CPU_INDEX, idx);
+}
+
+/*
+ * Decode the Connac2 RXD prefix. The optional groups are laid out after the
+ * six-DWORD base descriptor in group order 4, 1, 2, 3, 5. The 802.11 MPDU
+ * starts after those groups and the two-byte header-offset padding.
+ */
+int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
+                             size_t *frame_length, int8_t *rssi_dbm,
+                             uint8_t *channel) {
+    if(frame_length == NULL || rssi_dbm == NULL || channel == NULL)
+        return -1;
+    *frame_length = 0;
+    *rssi_dbm = -127;
+    *channel = 0;
+    if(!rings_prepared || !dma_running || frame == NULL || capacity == 0)
+        return -1;
+
+    uint16_t idx = data_ring.consumer;
+    mt7921e_dma_desc_t *desc = &data_ring.desc[idx];
+    dma_rmb();
+    uint32_t ctrl = desc->ctrl;
+    if(!(ctrl & MT7921E_DESC_DMA_DONE))
+        return 0;
+
+    size_t received = (ctrl & MT7921E_DESC_LEN0_MASK) >>
+                      MT7921E_DESC_LEN0_SHIFT;
+    if(received < 24U || received > data_ring.buffer_size) {
+        rx_data_recycle(idx);
+        return -1;
+    }
+
+    const uint8_t *raw = data_ring.buffers[idx];
+    uint32_t rxd1 = (uint32_t) raw[4] | ((uint32_t) raw[5] << 8) |
+                    ((uint32_t) raw[6] << 16) | ((uint32_t) raw[7] << 24);
+    uint32_t rxd2 = (uint32_t) raw[8] | ((uint32_t) raw[9] << 8) |
+                    ((uint32_t) raw[10] << 16) | ((uint32_t) raw[11] << 24);
+    uint32_t rxd3 = (uint32_t) raw[12] | ((uint32_t) raw[13] << 8) |
+                    ((uint32_t) raw[14] << 16) | ((uint32_t) raw[15] << 24);
+
+    /* Header-translated Ethernet packets are not management MPDUs. */
+    if(rxd2 & (1U << 13)) {
+        rx_data_recycle(idx);
+        return 0;
+    }
+
+    size_t offset = 24U;
+    if(rxd1 & (1U << 14))
+        offset += 16U; /* RXD group 4 */
+    if(rxd1 & (1U << 11))
+        offset += 16U; /* RXD group 1 */
+    if(rxd1 & (1U << 12))
+        offset += 8U;  /* RXD group 2 */
+
+    if(rxd1 & (1U << 13)) {
+        if(offset > received || received - offset < 8U) {
+            rx_data_recycle(idx);
+            return -1;
+        }
+        uint32_t prxv1 = (uint32_t) raw[offset + 4U] |
+                         ((uint32_t) raw[offset + 5U] << 8) |
+                         ((uint32_t) raw[offset + 6U] << 16) |
+                         ((uint32_t) raw[offset + 7U] << 24);
+        uint8_t rcpi0 = (uint8_t) prxv1;
+        if(rcpi0 != 0)
+            *rssi_dbm = (int8_t) (((int) rcpi0 - 220) / 2);
+        offset += 8U;
+        if(rxd1 & (1U << 15))
+            offset += 72U; /* RXD group 5 */
+    }
+
+    offset += (size_t) ((rxd2 >> 14) & 0x3U) * 2U;
+    if(offset > received) {
+        rx_data_recycle(idx);
+        return -1;
+    }
+
+    size_t mpdu_length = received - offset;
+    if(mpdu_length == 0) {
+        rx_data_recycle(idx);
+        return -1;
+    }
+    if(mpdu_length > capacity) {
+        rx_data_recycle(idx);
+        return -2;
+    }
+
+    *channel = (uint8_t) ((rxd3 >> 8) & 0xffU);
+    memcpy(frame, raw + offset, mpdu_length);
+    *frame_length = mpdu_length;
+    rx_data_recycle(idx);
     return 1;
 }
 
@@ -672,7 +800,14 @@ int mt7921e_dma_reset(void) {
         event_ring.desc[i].buf1 = 0;
         event_ring.desc[i].info = 0;
         event_ring.desc[i].ctrl =
-            (uint32_t) MT7921E_RX_BUFFER_SIZE << MT7921E_DESC_LEN0_SHIFT;
+            event_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
+    }
+    for(uint16_t i = 0; i < data_ring.count; i++) {
+        data_ring.desc[i].buf0 = (uint32_t) data_ring.buffer_dma[i];
+        data_ring.desc[i].buf1 = 0;
+        data_ring.desc[i].info = 0;
+        data_ring.desc[i].ctrl =
+            data_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
     }
 
     prefetch_program();
