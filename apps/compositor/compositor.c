@@ -55,6 +55,8 @@
 #include <gui.h>
 #include <handle.h>
 #include <font8x8.h>
+#include <gui_draw.h>
+#include <gui_text.h>
 #include <keymap.h>
 #include <seat.h>
 #include <libsys.h>
@@ -117,6 +119,8 @@ static int wa_x, wa_y, wa_w, wa_h;          // work area: the screen minus the p
 static seat_t seat;
 static mx_handle_t gui_service = MX_HANDLE_INVALID;
 static int enabled = 0;                     // we have the screen (seatd)
+static uint32_t *title_pixels;
+static gui_canvas_t title_canvas;
 
 /* ------------------------------------------------------------------------- */
 /* Drawing                                                                   */
@@ -165,14 +169,35 @@ static void outline(int x, int y, int w, int h, uint32_t rgb) {
     rect(x + w - 2, y, 2, h, rgb);
 }
 
-// Text in the 8x8 font, scale 2, clipped to max_x
-static void text(int x, int y, const char *s, uint32_t rgb, int max_x) {
+/* Title text uses the shared system TrueType font when available.  The
+ * temporary RGB canvas keeps font rasterization independent of framebuffer
+ * pixel layout; the old bitmap remains the no-font fallback. */
+static void text(int x, int y, const char *s, uint32_t rgb,
+                 uint32_t background, int max_x) {
+    if(title_pixels && max_x > x && gui_system_font_available()) {
+        int title_y = y - 4;
+        gui_canvas_fill(&title_canvas, 0, 0, (int)fb.width, TITLE_H, background);
+        if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) == 0) {
+            gui_system_font_draw(&title_canvas, x, TITLE_H - 6, s, rgb, 16);
+            gui_canvas_clip_pop(&title_canvas);
+        }
+        int x0 = x < 0 ? 0 : x;
+        int x1 = max_x > (int)fb.width ? (int)fb.width : max_x;
+        for(int row = 0; row < TITLE_H; row++) {
+            uint8_t *dst = back + (uint64_t)(title_y + row) * fb.pitch;
+            for(int col = x0; col < x1; col++)
+                put(dst + (uint64_t)col * fb.bytes_per_pixel,
+                    pack(title_pixels[(size_t)row * fb.width + col]));
+        }
+        return;
+    }
+
     for(; *s && x + 16 <= max_x; s++, x += 16) {
         const unsigned char *g = font8x8[(unsigned char) *s & 0x7F];
         for(int r = 0; r < 8; r++)
-            for(int c = 0; c < 8; c++)
-                if(g[r] & (0x80 >> c))
-                    rect(x + c * 2, y + r * 2, 2, 2, rgb);
+            for(int col = 0; col < 8; col++)
+                if(g[r] & (0x80 >> col))
+                    rect(x + col * 2, y + r * 2, 2, 2, rgb);
     }
 }
 
@@ -1083,7 +1108,10 @@ static void draw_frame(int i) {
     rect(fx + 6, fy + 6, fw, fh, 0x101418);                         // shadow
     rect(fx, fy, fw, fh, active ? 0xE8E8E8 : 0x707070);             // frame
     rect(w->x, w->y - TITLE_H, w->w, TITLE_H, active ? 0x3060A0 : 0x484848);
-    text(w->x + 6, w->y - TITLE_H + 4, w->title, active ? 0xFFFFFF : 0xB0B0B0, box_x(w, boxes(w) - 1) - 3);
+    text(w->x + 6, w->y - TITLE_H + 4, w->title,
+         active ? 0xFFFFFF : 0xB0B0B0,
+         active ? 0x3060A0 : 0x484848,
+         box_x(w, boxes(w) - 1) - 3);
     int by = w->y - TITLE_H + 3;
     for(int n = 0; n < boxes(w); n++) {
         int bx = box_x(w, n);
@@ -1534,6 +1562,10 @@ int main(int argc, char **argv) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
+    title_pixels = malloc((size_t)fb.width * TITLE_H * sizeof(uint32_t));
+    if(title_pixels)
+        gui_canvas_init(&title_canvas, title_pixels, (int)fb.width, TITLE_H,
+                        (int)fb.width);
     if(seat.kbd == MX_HANDLE_INVALID && seat.mouse == MX_HANDLE_INVALID) {
         printf("compositor: no input devices\n");
         return 1;
