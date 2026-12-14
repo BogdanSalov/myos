@@ -14,6 +14,7 @@
 #include <drivers/net/mt7921e_mcu.h>
 #include <lib/string.h>
 #include <net/netdev.h>
+#include <proc/spinlock.h>
 #include <kmsg.h>
 
 #define MTK_VENDOR_ID       0x14C3
@@ -31,6 +32,10 @@ static volatile uint8_t *mt7921e_mmio;
 static pci_dev_t *mt7921e_pci_device;
 static mt7921e_mcu_capabilities_t mt7921e_capabilities;
 static int mt7921e_ready;
+
+static spinlock_t mt7921e_scan_lock = SPINLOCK_INIT("mt7921e scan");
+static mt7921e_scan_status_t mt7921e_scan_state = MT7921E_SCAN_IDLE;
+static uint8_t mt7921e_scan_seq;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -186,6 +191,158 @@ int mt7921e_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
         return -1;
     memcpy(capabilities, &mt7921e_capabilities, sizeof(*capabilities));
     return 0;
+}
+
+
+typedef struct __attribute__((packed)) {
+    uint8_t sequence;
+    uint8_t bss_index;
+    uint8_t scan_type;
+    uint8_t ssid_type;
+    uint8_t ssids_count;
+    uint8_t probe_request_count;
+    uint8_t scan_function;
+    uint8_t version;
+    struct {
+        uint32_t length;
+        uint8_t data[MT7921E_SCAN_MAX_SSID_LEN];
+    } ssids[MT7921E_SCAN_MAX_SSIDS];
+    uint16_t probe_delay_ms;
+    uint16_t channel_dwell_ms;
+    uint16_t timeout_ms;
+    uint8_t channel_type;
+    uint8_t channels_count;
+    mt7921e_scan_channel_t channels[32];
+    uint16_t ies_length;
+    uint8_t ies[600];
+    uint8_t extended_channels_count;
+    uint8_t extended_ssids_count;
+    uint16_t minimum_channel_dwell_ms;
+    mt7921e_scan_channel_t extended_channels[32];
+    struct {
+        uint32_t length;
+        uint8_t data[MT7921E_SCAN_MAX_SSID_LEN];
+    } extended_ssids[6];
+    uint8_t bssid[6];
+    uint8_t random_mac[6];
+    uint8_t reserved[63];
+    uint8_t ssid_type_extended;
+} mt7921e_hw_scan_request_t;
+
+_Static_assert(sizeof(mt7921e_hw_scan_request_t) == 1186U,
+               "MT7921E hardware scan request layout mismatch");
+
+static void mt7921e_store_le16(uint16_t *field, uint16_t value) {
+    uint8_t *p = (uint8_t *) field;
+    p[0] = (uint8_t) value;
+    p[1] = (uint8_t) (value >> 8);
+}
+
+static void mt7921e_store_le32(uint32_t *field, uint32_t value) {
+    uint8_t *p = (uint8_t *) field;
+    p[0] = (uint8_t) value;
+    p[1] = (uint8_t) (value >> 8);
+    p[2] = (uint8_t) (value >> 16);
+    p[3] = (uint8_t) (value >> 24);
+}
+
+int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
+    if(!mt7921e_ready || request == NULL ||
+       request->ssid_count > MT7921E_SCAN_MAX_SSIDS ||
+       request->channel_count > MT7921E_SCAN_MAX_CHANNELS)
+        return -1;
+
+    for(uint8_t i = 0; i < request->ssid_count; i++) {
+        if(request->ssids[i].length == 0 ||
+           request->ssids[i].length > MT7921E_SCAN_MAX_SSID_LEN)
+            return -1;
+    }
+    for(uint8_t i = 0; i < request->channel_count; i++) {
+        const mt7921e_scan_channel_t *channel = &request->channels[i];
+        if(channel->band == 1U) {
+            if(channel->channel < 1U || channel->channel > 14U)
+                return -1;
+        } else if(channel->band == 2U) {
+            if(channel->channel < 32U || channel->channel > 177U)
+                return -1;
+        } else {
+            return -1; /* 6 GHz is not advertised by the current capability parser. */
+        }
+    }
+
+    uint64_t irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    if(mt7921e_scan_state == MT7921E_SCAN_ACTIVE) {
+        spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+        return -1;
+    }
+    uint8_t sequence = (uint8_t) ((mt7921e_scan_seq + 1U) & 0x7fU);
+    if(sequence == 0)
+        sequence = 1;
+    if(sequence == mt7921e_mcu_scan_done_sequence()) {
+        sequence = (uint8_t) ((sequence % 127U) + 1U);
+    }
+    mt7921e_scan_seq = sequence;
+    mt7921e_scan_state = MT7921E_SCAN_ACTIVE;
+    spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+
+    mt7921e_hw_scan_request_t wire;
+    memset(&wire, 0, sizeof(wire));
+    wire.sequence = sequence;
+    wire.bss_index = 0;
+    wire.scan_type = (!request->passive && request->ssid_count) ? 1U : 0U;
+    wire.ssid_type = request->ssid_count ? (1U << 2) : 1U;
+    wire.ssids_count = request->ssid_count;
+    wire.probe_request_count = wire.scan_type ? 2U : 0U;
+    wire.version = 1U;
+    for(uint8_t i = 0; i < request->ssid_count; i++) {
+        mt7921e_store_le32(&wire.ssids[i].length,
+                           request->ssids[i].length);
+        memcpy(wire.ssids[i].data, request->ssids[i].data,
+               request->ssids[i].length);
+    }
+    wire.ssid_type_extended = request->ssid_count ? 1U : 0U;
+
+    if(request->channel_count == 0) {
+        wire.channel_type = 0U; /* all firmware/regulatory channels */
+    } else {
+        wire.channel_type = 4U; /* explicit channel list */
+        wire.channels_count = request->channel_count > 32U ?
+                              32U : request->channel_count;
+        wire.extended_channels_count = request->channel_count > 32U ?
+                                       request->channel_count - 32U : 0U;
+        for(uint8_t i = 0; i < request->channel_count; i++) {
+            if(i < 32U)
+                wire.channels[i] = request->channels[i];
+            else
+                wire.extended_channels[i - 32U] = request->channels[i];
+        }
+    }
+
+    int result = mt7921e_mcu_send_uni(0x16U, MT7921E_MCU_F_SET,
+                                      &wire, sizeof(wire), 3000U);
+    irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    if(result < 0)
+        mt7921e_scan_state = MT7921E_SCAN_FAILED;
+    spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    return result;
+}
+
+mt7921e_scan_status_t mt7921e_scan_status(void) {
+    uint8_t done = mt7921e_mcu_scan_done_sequence();
+    uint64_t irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    if(mt7921e_scan_state == MT7921E_SCAN_ACTIVE &&
+       done != 0 && done == mt7921e_scan_seq)
+        mt7921e_scan_state = MT7921E_SCAN_COMPLETE;
+    mt7921e_scan_status_t status = mt7921e_scan_state;
+    spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    return status;
+}
+
+uint8_t mt7921e_scan_sequence(void) {
+    uint64_t irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    uint8_t sequence = mt7921e_scan_seq;
+    spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    return sequence;
 }
 
 static void mt7921e_event_timer(uint64_t now_ns) {
