@@ -92,6 +92,7 @@ void pci_config_write8(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uin
 // Enable memory decoding separately from bus mastering (DMA).
 int pci_enable_memory(pci_dev_t *d);
 int pci_enable_busmaster(pci_dev_t *d);
+int pci_disable_busmaster(pci_dev_t *d);
 // Map a memory BAR into the kernel; mappings currently live for the kernel lifetime.
 void *pci_map_bar(pci_dev_t *d, int bar, int write_combining);
 // Finds a capability (id) in the list, 0 if missing
