@@ -964,7 +964,15 @@ static int client_request(int c) {
         }
         for(int k = 0; k < MAX_CLIENTS && slot < 0; k++)
             if(!clients[k].active) slot = k;
-        if(slot < 0) { h_close(handles[0]); return -1; }
+        if(slot < 0) {
+            h_close(handles[0]);
+            gui_msg_t error;
+            memset(&error, 0, sizeof(error));
+            error.type = GUI_ERROR;
+            error.code = ENOSPC;
+            h_channel_write(clients[c].h, &error, sizeof(error), 0, 0);
+            return 0;
+        }
         clients[slot].active = 1;
         clients[slot].h = handles[0];
         clients[slot].trusted = 0;
@@ -1424,6 +1432,21 @@ static void mouse_events(input_event_t *ev, int n) {
  */
 extern char **environ;
 
+static const char *resolve_program(const char *name, char *out, size_t capacity) {
+    if(strchr(name, '/')) return name;
+    const char *path = getenv("PATH");
+    while(path && *path) {
+        const char *end = strchr(path, ':');
+        size_t dirlen = end ? (size_t)(end - path) : strlen(path);
+        int n = snprintf(out, capacity, "%.*s/%s", (int)dirlen, path, name);
+        if(n > 0 && (size_t)n < capacity && access(out, 0) == 0)
+            return out;
+        if(!end) break;
+        path = end + 1;
+    }
+    return name;
+}
+
 /* Spawn with startup handles [registry, GUI channel]. */
 static int start_program(char *cmd, int shell) {
     static char copy[MAX_START + 1][128];
@@ -1456,7 +1479,9 @@ static int start_program(char *cmd, int shell) {
         h_close(pair[0]); h_close(pair[1]); return -1;
     }
     int32_t child_handles[2] = { child_registry, pair[1] };
-    int process = h_process_spawn(argv[0], argv, environ, child_handles, 2, H_SPAWN_NEW_PGROUP);
+    char resolved[256];
+    const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+    int process = h_process_spawn(exec_path, argv, environ, child_handles, 2, H_SPAWN_NEW_PGROUP);
     if(process < 0) {
         h_close(child_registry); h_close(pair[0]); h_close(pair[1]); return -1;
     }
