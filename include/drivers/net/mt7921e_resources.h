@@ -36,7 +36,7 @@ typedef struct {
 /* Initialize once with validated, non-overlapping firmware resource ranges. */
 int mt7921e_resources_init(const mt7921e_resource_limits_t *limits);
 
-/* Allocate/release one atomic BSS + OMAC + WLAN resource bundle.
+/* Allocate/release one atomic BSS + OMAC + BMC-WLAN + peer-WLAN bundle.
  * Returns 0, -1 for invalid/uninitialized state, -2 when resources are busy.
  */
 int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle);
