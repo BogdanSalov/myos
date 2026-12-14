@@ -2,6 +2,7 @@
 #include <mm/paging.h>
 #include <hal/percpu.h>
 #include <proc/proc.h>
+#include <proc/sched.h>
 #include <lib/errno.h>
 
 /*
