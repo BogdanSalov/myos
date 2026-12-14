@@ -1,4 +1,7 @@
 #include <lib/gui_text.h>
+#include <lib/gui_font.h>
+#include <font.h>
+#include <libsys.h>
 #include <lib/font8x8.h>
 #include <limits.h>
 #include <stddef.h>
@@ -54,8 +57,75 @@ static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
     return advance > INT_MAX ? INT_MAX : (int)advance;
 }
 
+/*
+ * GUI text defaults to the first installed TrueType face from fontd.  The
+ * 8x8 bitmap remains a fallback for early boot, missing fonts and unsupported
+ * font files; callers keep the same API and do not depend on fontd directly.
+ */
+static gui_font_t *system_font;
+static int system_font_attempted;
+
+static int load_system_font(void) {
+    mx_handle_t root = MX_HANDLE_INVALID;
+    mx_handle_t vmo = MX_HANDLE_INVALID;
+    font_client_t client = { MX_HANDLE_INVALID };
+    font_info_t page[FONT_PAGE_SIZE];
+    uint32_t start = 0, count = 0, total = 0, next = UINT32_MAX;
+    mx_status_t status;
+
+    if(system_font || system_font_attempted)
+        return system_font != 0;
+    system_font_attempted = 1;
+
+    status = mx_svc_root(&root);
+    if(status != MX_OK)
+        return 0;
+    status = font_connect(root, &client);
+    mx_handle_close(root);
+    if(status != MX_OK)
+        return 0;
+
+    do {
+        status = font_list(&client, start, page, FONT_PAGE_SIZE,
+                           &count, &total, &next);
+        if(status != MX_OK)
+            break;
+        for(uint32_t i = 0; i < count; i++) {
+            if(page[i].format != FONT_FORMAT_TTF)
+                continue;
+            status = font_open(&client, page[i].id, &vmo, 0);
+            if(status != MX_OK)
+                continue;
+            if(gui_font_create_from_vmo(&system_font, vmo, 12) != GUI_FONT_OK)
+                system_font = 0;
+            mx_handle_close(vmo);
+            vmo = MX_HANDLE_INVALID;
+            if(system_font)
+                break;
+        }
+        if(system_font || next == UINT32_MAX || count == 0)
+            break;
+        start = next;
+    } while(start < total);
+
+    if(vmo != MX_HANDLE_INVALID)
+        mx_handle_close(vmo);
+    font_disconnect(&client);
+    return system_font != 0;
+}
+
+static int text_pixel_size(int scale) {
+    if(scale < 1) scale = 1;
+    if(scale > INT_MAX / 12) return INT_MAX;
+    return scale * 12;
+}
+
 int gui_text_width(const char *text, int scale) {
     if(!text) return 0;
+    int size = text_pixel_size(scale);
+    if(size <= UINT32_MAX && load_system_font() &&
+       gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
+        return gui_font_width(system_font, text);
     if(scale < 1) scale = 1;
     int64_t width = 0;
     while(*text++) {
@@ -65,8 +135,14 @@ int gui_text_width(const char *text, int scale) {
     return (int)width;
 }
 
-int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32_t color, int scale) {
+int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
+                    uint32_t color, int scale) {
     if(!text || !canvas) return x;
+    int size = text_pixel_size(scale);
+    if(size <= UINT32_MAX && load_system_font() &&
+       gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
+        return gui_font_draw(system_font, canvas, x, y + size, text, color);
+
     if(scale < 1) scale = 1;
     int64_t px = x;
     for(; *text; text++) {
@@ -87,10 +163,10 @@ int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32
 int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
                             const char *text, uint32_t color, int scale) {
     if(!canvas || !text || max_width <= 0) return x;
-    if(scale < 1) scale = 1;
-    int64_t height = (int64_t)8 * scale;
-    if(height > INT_MAX) height = INT_MAX;
-    if(gui_canvas_clip_push(canvas, x, y, max_width, (int)height) < 0) return x;
+    int size = text_pixel_size(scale);
+    int height = size;
+    if(height <= 0) return x;
+    if(gui_canvas_clip_push(canvas, x, y, max_width, height) < 0) return x;
     int result = gui_canvas_text(canvas, x, y, text, color, scale);
     gui_canvas_clip_pop(canvas);
     return result;
