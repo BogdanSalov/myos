@@ -1,10 +1,12 @@
 /*
  * MT7921E WFDMA ring memory and descriptor handling.
  *
- * Rings are prepared with the engine disabled. This layer owns coherent
- * descriptor/buffer memory and software producer/consumer bookkeeping. The
- * MCU transport must still construct MT7921 TXWI/TXP headers before sending
- * firmware packets and explicitly enable bus mastering/DMA after reset.
+ * This is a MyOS-owned queue implementation. Register locations and descriptor
+ * ownership bits are hardware properties; queue bookkeeping and memory lifetime
+ * are implemented independently of any external driver framework.
+ *
+ * The current stage only prepares rings while WFDMA and PCI bus mastering are
+ * disabled. It deliberately does not start the device.
  */
 #include <types.h>
 #include <lib/string.h>
@@ -27,13 +29,36 @@
 #define MT7921E_TX_RING_BASE         (MT7921E_WFDMA0_BASE + 0x300U)
 #define MT7921E_RX_EVENT_RING_BASE   (MT7921E_WFDMA0_BASE + 0x500U)
 #define MT7921E_GLO_CFG              (MT7921E_WFDMA0_BASE + 0x208U)
-#define MT7921E_DMA_BUSY_MASK        ((1U << 1) | (1U << 3))
+#define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
+#define MT7921E_TX_RING17_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x644U)
+#define MT7921E_RX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x680U)
 
-/* mt76 DMA descriptor control word: lengths, last segment, DMA ownership. */
+/* GLO_CFG: enable bits and their corresponding engine-busy status bits. */
+#define MT7921E_GLO_TX_DMA_EN        (1U << 0)
+#define MT7921E_GLO_TX_DMA_BUSY      (1U << 1)
+#define MT7921E_GLO_RX_DMA_EN        (1U << 2)
+#define MT7921E_GLO_RX_DMA_BUSY      (1U << 3)
+#define MT7921E_GLO_ACTIVE_MASK      (MT7921E_GLO_TX_DMA_EN | \
+                                      MT7921E_GLO_TX_DMA_BUSY | \
+                                      MT7921E_GLO_RX_DMA_EN | \
+                                      MT7921E_GLO_RX_DMA_BUSY)
+
+/* Descriptor control word: segment length, final segment, and ownership. */
 #define MT7921E_DESC_LEN0_SHIFT      16U
 #define MT7921E_DESC_LEN0_MASK       (0x3fffU << MT7921E_DESC_LEN0_SHIFT)
 #define MT7921E_DESC_LAST_SEC0       (1U << 30)
 #define MT7921E_DESC_DMA_DONE        (1U << 31)
+
+/* Prefetch SRAM allocation: base is in 16-byte units, depth in descriptors. */
+#define MT7921E_PREFETCH(base, depth) (((uint32_t) (base) << 16) | (depth))
+#define MT7921E_RX0_PREFETCH         MT7921E_PREFETCH(0x000, 4)
+#define MT7921E_TX16_PREFETCH        MT7921E_PREFETCH(0x340, 4)
+#define MT7921E_TX17_PREFETCH        MT7921E_PREFETCH(0x380, 4)
+
+#define MT7921E_REG_RING_BASE        0x0U
+#define MT7921E_REG_RING_COUNT       0x4U
+#define MT7921E_REG_CPU_INDEX        0x8U
+#define MT7921E_REG_DMA_INDEX        0xcU
 
 typedef struct __attribute__((packed, aligned(4))) {
     uint32_t buf0;
@@ -101,6 +126,7 @@ static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
         if(ring->slots[i].buffer == NULL ||
            (ring->slots[i].buffer_dma >> 32) != 0)
             goto fail;
+        /* DMA_DONE=1 returns this descriptor to the CPU. */
         ring->desc[i].ctrl = MT7921E_DESC_DMA_DONE;
     }
 
@@ -149,8 +175,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
     if((ring->desc_dma >> 32) != 0)
         goto fail;
 
-    /* RX queues use every descriptor; DMA_DONE is clear while the device owns
-       a descriptor. The CPU index initially gives all slots to the device. */
+    /* RX descriptors start with DMA ownership (DMA_DONE=0). */
     for(uint16_t i = 0; i < ring->count; i++) {
         ring->buffers[i] = (uint8_t *)
             dma_alloc_coherent(MT7921E_RX_BUFFER_SIZE, MT7921E_DMA_MASK,
@@ -159,6 +184,8 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
             goto fail;
 
         ring->desc[i].buf0 = (uint32_t) ring->buffer_dma[i];
+        ring->desc[i].buf1 = 0;
+        ring->desc[i].info = 0;
         ring->desc[i].ctrl =
             (uint32_t) MT7921E_RX_BUFFER_SIZE << MT7921E_DESC_LEN0_SHIFT;
     }
@@ -189,29 +216,39 @@ static void rx_ring_free(mt7921e_rx_ring_t *ring) {
 }
 
 static void tx_ring_program(const mt7921e_tx_ring_t *ring) {
-    ring_write(ring->reg_base + 0x0, (uint32_t) ring->desc_dma);
-    ring_write(ring->reg_base + 0x4, ring->count);
-    ring_write(ring->reg_base + 0x8, 0);
-    ring_write(ring->reg_base + 0xc, 0);
+    ring_write(ring->reg_base + MT7921E_REG_RING_BASE,
+               (uint32_t) ring->desc_dma);
+    ring_write(ring->reg_base + MT7921E_REG_RING_COUNT, ring->count);
+    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, 0);
+    ring_write(ring->reg_base + MT7921E_REG_DMA_INDEX, 0);
 }
 
 static void rx_ring_program(const mt7921e_rx_ring_t *ring) {
-    ring_write(MT7921E_RX_EVENT_RING_BASE + 0x0,
+    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_RING_BASE,
                (uint32_t) ring->desc_dma);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + 0x4, ring->count);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + 0x8, ring->count - 1);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + 0xc, 0);
+    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_RING_COUNT,
+               ring->count);
+    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_CPU_INDEX,
+               ring->count - 1);
+    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_DMA_INDEX, 0);
 }
 
-int mt7921e_dma_prepare(volatile void *mmio) {
-    if(mmio == NULL)
+static void prefetch_program(void) {
+    ring_write(MT7921E_RX_RING0_EXT_CTRL, MT7921E_RX0_PREFETCH);
+    ring_write(MT7921E_TX_RING16_EXT_CTRL, MT7921E_TX16_PREFETCH);
+    ring_write(MT7921E_TX_RING17_EXT_CTRL, MT7921E_TX17_PREFETCH);
+}
+
+int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
+    if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
         return -1;
     if(rings_prepared)
         return 0;
 
     dma_mmio = (volatile uint8_t *) mmio;
-    if(mmio_read32(dma_mmio, MT7921E_GLO_CFG) & MT7921E_DMA_BUSY_MASK) {
-        printk(KERN_ERR "mt7921e: WFDMA is busy; refusing ring setup\n");
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if(global & MT7921E_GLO_ACTIVE_MASK) {
+        printk(KERN_ERR "mt7921e: WFDMA is enabled or busy; refusing ring setup\n");
         dma_mmio = NULL;
         return -1;
     }
@@ -225,14 +262,15 @@ int mt7921e_dma_prepare(volatile void *mmio) {
     if(rx_ring_alloc(&event_ring) < 0)
         goto fail;
 
+    /* Program the hardware's prefetch SRAM allocation for the three queues. */
+    prefetch_program();
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
     dma_wmb();
 
     rings_prepared = 1;
-    printk(KERN_INFO "mt7921e: WFDMA rings prepared (FWDL TX %u, MCU TX %u, event RX %u); engine held disabled\n",
-           fwdl_ring.count, mcu_ring.count, event_ring.count);
+    printk(KERN_INFO "mt7921e: WFDMA rings and prefetch prepared; engine remains disabled\n");
     return 0;
 
 fail:
@@ -245,8 +283,8 @@ fail:
 }
 
 /*
- * Submit one already formatted DMA payload. The caller must prepend the
- * MT7921 TXD/TXP command headers required by the MCU protocol.
+ * Submit one already formatted device payload. The caller must construct the
+ * firmware/MCU packet header before passing data to this queue.
  */
 static int tx_submit(mt7921e_tx_ring_t *ring, const void *data, size_t length) {
     if(!rings_prepared || data == NULL || length == 0 ||
@@ -263,6 +301,7 @@ static int tx_submit(mt7921e_tx_ring_t *ring, const void *data, size_t length) {
     ring->desc[idx].buf0 = (uint32_t) slot->buffer_dma;
     ring->desc[idx].buf1 = 0;
     ring->desc[idx].info = 0;
+    /* Clearing DMA_DONE transfers descriptor ownership to the device. */
     ring->desc[idx].ctrl =
         ((uint32_t) length << MT7921E_DESC_LEN0_SHIFT) |
         MT7921E_DESC_LAST_SEC0;
@@ -270,7 +309,7 @@ static int tx_submit(mt7921e_tx_ring_t *ring, const void *data, size_t length) {
     slot->busy = 1;
     ring->producer = (uint16_t) ((idx + 1) % ring->count);
     dma_wmb();
-    ring_write(ring->reg_base + 0x8, ring->producer);
+    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, ring->producer);
     return 0;
 }
 
@@ -303,11 +342,32 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
     return tx_reclaim(firmware_download ? &fwdl_ring : &mcu_ring);
 }
 
-/* 1 = event copied, 0 = no event ready, -1 = invalid arguments. */
+static void rx_recycle(uint16_t idx) {
+    mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
+    desc->buf0 = (uint32_t) event_ring.buffer_dma[idx];
+    desc->buf1 = 0;
+    desc->info = 0;
+    desc->ctrl = (uint32_t) MT7921E_RX_BUFFER_SIZE <<
+                 MT7921E_DESC_LEN0_SHIFT;
+    dma_wmb();
+    event_ring.consumer = (uint16_t) ((idx + 1) % event_ring.count);
+    /* RX CPU index reports the last descriptor returned to the device. */
+    ring_write(MT7921E_RX_EVENT_RING_BASE + MT7921E_REG_CPU_INDEX, idx);
+}
+
+/*
+ *  1 = event copied
+ *  0 = no event ready
+ * -1 = invalid arguments or invalid descriptor
+ * -2 = destination too small; *length receives required capacity and the
+ *      descriptor remains CPU-owned so the caller can retry with a larger one.
+ */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
-    if(!rings_prepared || buffer == NULL || capacity == 0 || length == NULL)
+    if(length == NULL)
         return -1;
     *length = 0;
+    if(!rings_prepared || buffer == NULL || capacity == 0)
+        return -1;
 
     uint16_t idx = event_ring.consumer;
     mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
@@ -318,19 +378,18 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
 
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
-    if(received > MT7921E_RX_BUFFER_SIZE)
-        received = MT7921E_RX_BUFFER_SIZE;
-    if(received > capacity)
-        received = 0;
-    if(received)
-        memcpy(buffer, event_ring.buffers[idx], received);
-    *length = received;
+    if(received == 0 || received > MT7921E_RX_BUFFER_SIZE) {
+        rx_recycle(idx);
+        return -1;
+    }
+    if(received > capacity) {
+        *length = received;
+        return -2;
+    }
 
-    desc->ctrl = (uint32_t) MT7921E_RX_BUFFER_SIZE <<
-                 MT7921E_DESC_LEN0_SHIFT;
-    dma_wmb();
-    event_ring.consumer = (uint16_t) ((idx + 1) % event_ring.count);
-    ring_write(MT7921E_RX_EVENT_RING_BASE + 0x8, idx);
+    memcpy(buffer, event_ring.buffers[idx], received);
+    *length = received;
+    rx_recycle(idx);
     return 1;
 }
 
@@ -338,7 +397,18 @@ void mt7921e_dma_release(void) {
     if(!rings_prepared)
         return;
 
-    /* Caller must stop DMA and clear PCI bus mastering before freeing memory. */
+    /*
+     * This driver does not enable PCI bus mastering or WFDMA yet. Refuse to
+     * free ring memory if a later stage has started either DMA direction.
+     * A future active-device shutdown path must stop/poll the engine and clear
+     * PCI bus mastering before it calls the memory-release portion below.
+     */
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    if(global & MT7921E_GLO_ACTIVE_MASK) {
+        printk(KERN_ERR "mt7921e: refusing to free DMA rings while WFDMA is active\n");
+        return;
+    }
+
     rx_ring_free(&event_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
