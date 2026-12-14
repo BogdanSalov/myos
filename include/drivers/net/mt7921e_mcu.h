@@ -69,6 +69,9 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
  * Returns 1 for an event, 0 if the queue is empty, -1 on invalid arguments,
  * or -2 when packet_capacity is too small (the event remains queued).
  */
+/* Drain up to budget RX descriptors into the unsolicited-event queue. */
+int mt7921e_mcu_poll_events(int budget);
+
 int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,
                            void *packet_buffer, size_t packet_capacity,
                            size_t *packet_length);
