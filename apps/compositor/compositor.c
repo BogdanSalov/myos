@@ -183,7 +183,12 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         }
         int x0 = x < 0 ? 0 : x;
         int x1 = max_x > (int)fb.width ? (int)fb.width : max_x;
-        for(int row = 0; row < TITLE_H; row++) {
+        int row0 = title_y < 0 ? -title_y : 0;
+        int row1 = title_y + TITLE_H > (int)fb.height ?
+                   (int)fb.height - title_y : TITLE_H;
+        if(row0 < 0) row0 = 0;
+        if(row1 > TITLE_H) row1 = TITLE_H;
+        for(int row = row0; row < row1; row++) {
             uint8_t *dst = back + (uint64_t)(title_y + row) * fb.pitch;
             for(int col = x0; col < x1; col++)
                 put(dst + (uint64_t)col * fb.bytes_per_pixel,
