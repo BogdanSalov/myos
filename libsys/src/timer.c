@@ -25,6 +25,8 @@ mx_status_t mx_timer_cancel(mx_handle_t h) {
 }
 
 mx_status_t mx_timer_ack(mx_handle_t h, uint64_t *count) {
+    if(count)
+        *count = 0;
     long r = mx_syscall1(MX_SYS_TIMER_ACK, h);
     if(r < 0)
         return (mx_status_t) r;

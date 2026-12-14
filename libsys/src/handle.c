@@ -26,12 +26,16 @@ mx_status_t mx_handle_replace(mx_handle_t h, mx_rights_t rights, mx_handle_t *ou
 
 mx_status_t mx_object_wait_one(mx_handle_t h, mx_signals_t waitfor, mx_duration_t timeout,
                                mx_signals_t *observed) {
+    if(observed)
+        *observed = MX_SIGNAL_NONE;
     return mx_st(mx_syscall4(MX_SYS_H_WAIT_ONE, h, waitfor, timeout, observed));
 }
 
 mx_status_t mx_object_wait_many(mx_wait_item_t *items, uint32_t count, mx_duration_t timeout) {
     if(count == 0 || count > MX_WAIT_MANY_MAX || items == 0)
         return MX_ERR_INVALID_ARGS;
+    for(uint32_t i = 0; i < count; i++)
+        items[i].pending = MX_SIGNAL_NONE;
     return mx_st(mx_syscall3(MX_SYS_H_WAIT_MANY, items, count, timeout));
 }
 
@@ -42,6 +46,11 @@ mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    out->type = MX_OBJ_TYPE_NONE;
+    out->rights = MX_RIGHT_NONE;
+    out->koid = 0;
+    out->signals = MX_SIGNAL_NONE;
+    out->handle_count = 0;
     return mx_st(mx_syscall2(MX_SYS_H_INFO, h, out));
 }
 
@@ -71,6 +80,7 @@ mx_status_t mx_handle_from_fd(int fd, mx_rights_t rights, mx_handle_t *out) {
 mx_status_t mx_handle_to_fd(mx_handle_t h, uint32_t options, int *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = -1;
     long r = mx_syscall2(MX_SYS_FD_FROM_H, h, options);
     if(r < 0)
         return (mx_status_t) r;

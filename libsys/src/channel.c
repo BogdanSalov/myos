@@ -7,7 +7,11 @@
 mx_status_t mx_channel_create(uint32_t options, mx_handle_t *out0, mx_handle_t *out1) {
     if(out0 == 0 || out1 == 0)
         return MX_ERR_INVALID_ARGS;
-    int32_t ends[2] = { 0, 0 };
+    *out0 = MX_HANDLE_INVALID;
+    if(out0 == out1)
+        return MX_ERR_INVALID_ARGS;
+    *out1 = MX_HANDLE_INVALID;
+    int32_t ends[2] = { MX_HANDLE_INVALID, MX_HANDLE_INVALID };
     long r = mx_syscall2(MX_SYS_CHANNEL_CREATE, options, ends);
     if(r < 0)
         return (mx_status_t) r;
@@ -52,17 +56,16 @@ mx_status_t mx_channel_read_wait(mx_handle_t h, void *bytes, uint32_t num_bytes,
 
 mx_status_t mx_channel_call(mx_handle_t h, const mx_channel_call_args_t *args, mx_duration_t timeout,
                             uint32_t *actual_bytes, uint32_t *actual_handles) {
+    if(actual_bytes)
+        *actual_bytes = 0;
+    if(actual_handles)
+        *actual_handles = 0;
     if(args == 0)
         return MX_ERR_INVALID_ARGS;
     mx_status_t st = mx_channel_write(h, args->wr_bytes, args->wr_num_bytes, args->wr_handles,
                                       args->wr_num_handles);
-    if(st != MX_OK) {
-        if(actual_bytes)
-            *actual_bytes = 0;
-        if(actual_handles)
-            *actual_handles = 0;
+    if(st != MX_OK)
         return st;
-    }
     return mx_channel_read_wait(h, args->rd_bytes, args->rd_num_bytes, args->rd_handles,
                                 args->rd_num_handles, timeout, actual_bytes, actual_handles);
 }

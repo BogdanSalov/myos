@@ -60,16 +60,20 @@ A change to one layer must not silently change another.
 - Status-returning functions return `MX_OK` or a documented negative
   `MX_ERR_*` value. The library does not modify the C library's `errno`.
 - Functions returning a resource through an output handle initialize it to
-  `MX_HANDLE_INVALID` before attempting the operation.
-- Scalar and structure outputs should be initialized to documented neutral
-  values before a fallible operation when safe.
-- Partial-result metadata on an error (for example, required channel message
-  sizes on `MX_ERR_BUFFER_TOO_SMALL`) must be explicit and tested.
+  `MX_HANDLE_INVALID` before attempting the operation. Functions with two
+  output handles reject aliased output pointers.
+- Scalar outputs are initialized to zero (or `-1` for an output file
+  descriptor); pointer outputs are initialized to NULL. Structure outputs
+  are initialized field-by-field to their neutral values.
+- Output initialization occurs after validating that the output pointer is
+  non-NULL and before any fallible operation.
+- List APIs set their output count to zero before reading data. Process wait
+  sets its optional exit status to zero unless it successfully observes exit.
+- Channel read is an intentional partial-result exception: it reports the
+  required byte and handle counts on `MX_ERR_BUFFER_TOO_SMALL`. Other errors
+  report zero counts.
 - No function may use a valid data value as an undocumented error sentinel.
   Where zero is valid, provide a status-returning form.
-
-The existing API is not yet fully uniform in these areas. Later phases will
-normalize it without unexpectedly changing established behavior.
 
 ## 5. Handles and object operations
 
