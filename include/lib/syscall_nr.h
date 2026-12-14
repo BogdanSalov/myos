@@ -183,6 +183,10 @@
 #define SYS_VMO_WRITE       1019    // vmo_write(h, buf, off, len) -> bytes
 #define SYS_VMO_GET_SIZE    1020    // vmo_get_size(h, uint64_t *size)
 #define SYS_VMO_MAP         1021    // vmo_map(h, addr, len, prot, flags, off) -> addr
+#define SYS_SURFACE_CREATE  1022    // surface_create(vmo, width, height, stride, format) -> h
+#define SYS_SURFACE_GET_VMO 1023    // surface_get_vmo(surface, rights) -> VMO handle
+#define SYS_SURFACE_INFO    1024    // surface_info(surface, h_surface_info_t *)
+#define SYS_WINDOW_CREATE   1025    // window_create(surface) -> h
 #define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (proc/handle_fd.c)
 #define SYS_FD_FROM_H       1031    // fd_from_h(h, flags) -> fd
 #define SYS_PROCESS_SELF    1040    // process_self() -> h
