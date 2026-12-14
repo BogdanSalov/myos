@@ -21,7 +21,6 @@
 #define DESKTOP_DIR       "/config/applications"
 #define MAX_CLIENTS       24
 #define MAX_SUBSCRIBERS   24
-#define CATALOG_POLL_NS   MX_SEC(1)
 #define MAX_ARGS          32
 #define DESKTOP_LINE      512
 #define DESKTOP_PATH      384
@@ -498,18 +497,16 @@ static int serve_request(mx_handle_t channel) {
     reply_header(&reply, req.op, MX_OK);
     switch(req.op) {
         case APP_OP_LIST:
-        case APP_OP_REFRESH:
-            st = scan_catalog();
-            if(st == MX_OK && req.op == APP_OP_LIST) {
+            /* Serve the cached catalog; only APP_OP_REFRESH performs I/O. */
+            if(catalog_snapshot_valid) {
                 reply.count = catalog_count;
                 memcpy(reply.data.apps, catalog, catalog_count * sizeof(app_entry_t));
             }
             reply.status = st;
             break;
         case APP_OP_GET: {
-            app_entry_t *app;
-            st = scan_catalog();
-            app = st == MX_OK ? find_app(req.id) : 0;
+            app_entry_t *app = catalog_snapshot_valid ? find_app(req.id) : 0;
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
             reply.status = st;
@@ -520,7 +517,7 @@ static int serve_request(mx_handle_t channel) {
         case APP_OP_LAUNCH: {
             app_entry_t *app;
             int32_t pid = -1;
-            st = scan_catalog();
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
             app = st == MX_OK ? find_app(req.id) : 0;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
@@ -534,6 +531,10 @@ static int serve_request(mx_handle_t channel) {
                 reply.data.launch.pid = pid;
             break;
         }
+        case APP_OP_REFRESH:
+            st = scan_catalog();
+            reply.status = st;
+            break;
         case APP_OP_LIST_RUNNING:
             for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++) {
                 if(processes[i].handle == MX_HANDLE_INVALID)
@@ -575,7 +576,7 @@ static int serve_request(mx_handle_t channel) {
                 reply.status = st;
                 break;
             }
-            st = scan_catalog();
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
             app = st == MX_OK ? find_open_handler(req.target) : 0;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
@@ -677,37 +678,20 @@ int main(void) {
         fprintf(stderr, "appd: can't read %s: %s\n", DESKTOP_DIR, strerror(-st));
     printf("appd: registered '%s', %u applications\n", APP_SERVICE_NAME, catalog_count);
 
-    mx_handle_t catalog_timer = MX_HANDLE_INVALID;
-    st = mx_timer_create(0, &catalog_timer);
-    if(st == MX_OK)
-        st = mx_timer_set(catalog_timer, CATALOG_POLL_NS, CATALOG_POLL_NS,
-                          MX_TIMER_RELATIVE);
-    if(st != MX_OK) {
-        fprintf(stderr, "appd: can't start catalog timer: %s\n", strerror(-st));
-        return 1;
-    }
-
     for(;;) {
         mx_waitset_t waitset;
-        mx_wait_result_t results[2 + MAX_CLIENTS];
+        mx_wait_result_t results[1 + MAX_CLIENTS];
         uint32_t count = 0;
         mx_waitset_init(&waitset);
         mx_waitset_add(&waitset, service, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
-        mx_waitset_add(&waitset, catalog_timer, MX_SIGNAL_SIGNALED, 1);
         for(uint32_t i = 0; i < MAX_CLIENTS; i++) {
             if(clients[i] != MX_HANDLE_INVALID)
                 mx_waitset_add(&waitset, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i + 1);
         }
         st = mx_waitset_wait(&waitset, MX_TIME_INFINITE, results,
-                             2 + MAX_CLIENTS, &count);
+                             1 + MAX_CLIENTS, &count);
         if(st != MX_OK && st != MX_ERR_INTERRUPTED)
             continue;
-        if(mx_object_wait_one(catalog_timer, MX_SIGNAL_SIGNALED, 0, 0) == MX_OK) {
-            mx_timer_ack(catalog_timer, 0);
-            mx_status_t scan_status = scan_catalog();
-            if(scan_status != MX_OK)
-                fprintf(stderr, "appd: catalog scan failed: %s\n", strerror(-scan_status));
-        }
         prune_subscribers();
         if(mx_object_wait_one(service, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
             fprintf(stderr, "appd: service registry disconnected\n");
