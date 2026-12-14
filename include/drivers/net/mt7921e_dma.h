@@ -48,6 +48,8 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
 /*
  * Poll one normal RX data MPDU after decoding the Connac2 RXD prefix.
  * channel is the RXD channel code; values >180 encode 6 GHz channels.
+ * Returns 1 for a copied MPDU, 0 when empty, -1 for malformed input,
+ * or -2 when capacity is too small (frame_length receives required size).
  */
 int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
                              size_t *frame_length, int8_t *rssi_dbm,
