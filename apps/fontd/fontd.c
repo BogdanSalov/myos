@@ -98,11 +98,6 @@ static int has_suffix(const char *name, const char *suffix) {
     return *name == 0 && *suffix == 0;
 }
 
-static int compare_records(const void *a, const void *b) {
-    const font_record_t *fa = a, *fb = b;
-    return strcmp(fa->info.name, fb->info.name);
-}
-
 static void scan_fonts(void) {
     DIR *dir = opendir(FONT_DIR);
     struct dirent *entry;
@@ -152,7 +147,16 @@ static void scan_fonts(void) {
         memcpy(record->path, path, strlen(path) + 1);
     }
     closedir(dir);
-    qsort(registry_entries, registry_count, sizeof(registry_entries[0]), compare_records);
+    /* Keep the registry deterministic without depending on libc qsort. */
+    for(uint32_t i = 1; i < registry_count; i++) {
+        font_record_t item = registry_entries[i];
+        uint32_t j = i;
+        while(j > 0 && strcmp(registry_entries[j - 1].info.name, item.info.name) > 0) {
+            registry_entries[j] = registry_entries[j - 1];
+            j--;
+        }
+        registry_entries[j] = item;
+    }
 }
 
 static font_record_t *find_font(uint64_t id) {
