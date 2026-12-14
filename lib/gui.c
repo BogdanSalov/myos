@@ -9,6 +9,7 @@
 #include <lib/sys/mman.h>
 #include <lib/gui.h>
 #include <lib/handle.h>
+#include <libsys.h>
 #include <lib/gui_draw.h>
 #include <lib/gui_text.h>
 #define QUEUE 64
@@ -20,48 +21,28 @@ static int screen_w = 0, screen_h = 0;
 int gui_fd(void) { return sock; }
 static void handle(gui_msg_t *m);
 static void enqueue(gui_msg_t *m);
+static void handle(gui_msg_t *m);
+static void enqueue(gui_msg_t *m);
+
 int gui_connect(void) {
     if(sock != H_INVALID) return 0;
     int32_t startup[H_SPAWN_MAX_HANDLES];
     int n = h_startup_handles(startup, H_SPAWN_MAX_HANDLES);
     if(n < 0) return -1;
-    if(n < 2 || startup[1] == H_INVALID) { errno = ENOTCONN; return -1; }
-    sock = startup[1];
-    return 0;
-}
 
-int gui_channel_create(void) {
-    if(sock == H_INVALID && gui_connect() < 0) return -1;
-    int pair[2] = { H_INVALID, H_INVALID };
-    if(h_channel_create(0, pair) < 0) return -1;
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GUI_ATTACH;
-    if(h_channel_write(sock, &m, sizeof(m), &pair[0], 1) < 0) {
-        int e = errno; h_close(pair[0]); h_close(pair[1]); errno = e; return -1;
+    /* The compositor's own shell gets a private, privileged startup channel. */
+    if(n > 1 && startup[1] != H_INVALID) {
+        sock = startup[1];
+        return 0;
     }
-    for(;;) {
-        gui_msg_t reply;
-        uint32_t bytes = 0, handles = 0, observed = 0;
-        int32_t received[H_CHANNEL_MAX_HANDLES];
-        if(h_wait_one(sock, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED,
-                      H_TIMEOUT_INFINITE, &observed) < 0 || !(observed & H_SIGNAL_READABLE) ||
-           h_channel_read(sock, &reply, sizeof(reply), received, H_CHANNEL_MAX_HANDLES,
-                          &bytes, &handles) < 0) {
-            int e = errno ? errno : EINVAL; h_close(pair[1]); errno = e; return -1;
-        }
-        for(uint32_t i = 0; i < handles; i++) h_close(received[i]);
-        if(bytes != sizeof(reply) || handles != 0) {
-            h_close(pair[1]); errno = EINVAL; return -1;
-        }
-        if(reply.type == GUI_ATTACHED) break;
-        if(reply.type == GUI_ERROR) {
-            h_close(pair[1]); errno = reply.code ? (int)reply.code : EACCES; return -1;
-        }
-        handle(&reply);
-        enqueue(&reply);
-    }
-    return pair[1];
+
+    /* Every other process connects through init's service registry. */
+    mx_handle_t root = MX_HANDLE_INVALID;
+    mx_status_t st = mx_svc_root(&root);
+    if(st != MX_OK) { errno = ENOTCONN; return -1; }
+    st = mx_svc_connect(root, GUI_SERVICE_NAME, &sock);
+    if(st != MX_OK) { errno = st == MX_ERR_NOT_FOUND ? ENOENT : EIO; return -1; }
+    return 0;
 }
 static void free_window(gui_window_t *w) {
     if(w->canvas.pixels) munmap(w->canvas.pixels, (size_t)w->canvas.width * w->canvas.height * 4);
