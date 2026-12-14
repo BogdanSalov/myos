@@ -20,6 +20,8 @@
 
 #define DESKTOP_DIR       "/config/applications"
 #define MAX_CLIENTS       24
+#define MAX_SUBSCRIBERS   24
+#define CATALOG_POLL_NS   MX_SEC(1)
 #define MAX_ARGS          32
 #define DESKTOP_LINE      512
 #define DESKTOP_PATH      384
@@ -40,6 +42,10 @@ static uint32_t catalog_count;
 static app_process_t processes[APP_MAX_INSTANCES];
 static uint32_t process_hint;
 static mx_handle_t clients[MAX_CLIENTS];
+static mx_handle_t subscribers[MAX_SUBSCRIBERS];
+static uint64_t catalog_generation;
+static uint64_t catalog_signature;
+static int catalog_snapshot_valid;
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
 
@@ -179,6 +185,53 @@ static int load_entry(const char *filename, app_entry_t *app,
     return 1;
 }
 
+static void broadcast_catalog_changed(void) {
+    app_event_t event = {
+        APP_EVENT_CATALOG_CHANGED,
+        catalog_count,
+        catalog_generation
+    };
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++) {
+        if(subscribers[i] == MX_HANDLE_INVALID)
+            continue;
+        mx_signals_t pending = 0;
+        if(mx_object_wait_one(subscribers[i], MX_SIGNAL_PEER_CLOSED, 0, &pending) == MX_OK) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+            continue;
+        }
+        /* A full queue does not invalidate a subscription. One queued
+         * catalog-changed event is enough: clients always fetch a fresh list. */
+        mx_status_t st = mx_channel_write(subscribers[i], &event, sizeof(event), 0, 0);
+        if(st == MX_ERR_PEER_CLOSED || st == MX_ERR_BAD_HANDLE) {
+            mx_handle_close(subscribers[i]);
+            subscribers[i] = MX_HANDLE_INVALID;
+        }
+    }
+}
+
+static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size) {
+    const unsigned char *p = data;
+    for(size_t i = 0; i < size; i++) {
+        hash ^= p[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static uint64_t current_catalog_signature(void) {
+    uint64_t hash = 1469598103934665603ULL;
+    hash = hash_bytes(hash, &catalog_count, sizeof(catalog_count));
+    for(uint32_t i = 0; i < catalog_count; i++) {
+        hash = hash_bytes(hash, &catalog[i], sizeof(catalog[i]));
+        hash = hash_bytes(hash, catalog_extensions[i],
+                          strlen(catalog_extensions[i]) + 1);
+        hash = hash_bytes(hash, &catalog_open_priority[i],
+                          sizeof(catalog_open_priority[i]));
+    }
+    return hash;
+}
+
 static int scan_catalog(void) {
     DIR *dir;
     struct dirent *entry;
@@ -212,6 +265,17 @@ static int scan_catalog(void) {
                 catalog_open_priority[j] = priority_tmp;
             }
         }
+    }
+
+    uint64_t signature = current_catalog_signature();
+    if(!catalog_snapshot_valid) {
+        catalog_signature = signature;
+        catalog_generation = 1;
+        catalog_snapshot_valid = 1;
+    } else if(signature != catalog_signature) {
+        catalog_signature = signature;
+        catalog_generation++;
+        broadcast_catalog_changed();
     }
     return 0;
 }
@@ -410,7 +474,9 @@ static int serve_request(mx_handle_t channel) {
         mx_handle_close(channel);
         return 0;
     }
-    if(req.op != APP_OP_LAUNCH && handles != 0) {
+    if((req.op == APP_OP_LAUNCH && handles > MX_CHANNEL_MAX_HANDLES) ||
+       (req.op == APP_OP_SUBSCRIBE ? handles != 1 :
+        (req.op != APP_OP_LAUNCH && handles != 0))) {
         for(uint32_t i = 0; i < handles; i++)
             mx_handle_close(received[i]);
         mx_handle_close(channel);
@@ -509,16 +575,37 @@ static int serve_request(mx_handle_t channel) {
                 reply.data.launch.pid = pid;
             break;
         }
-        case APP_OP_SUBSCRIBE:  /* Event subscriptions will be added later. */
-            reply.status = MX_ERR_NOT_SUPPORTED;
+        case APP_OP_SUBSCRIBE: {
+            mx_object_info_t info;
+            int slot = -1;
+            st = mx_object_get_info(received[0], &info);
+            if(st == MX_OK && info.type != MX_OBJ_TYPE_CHANNEL)
+                st = MX_ERR_INVALID_ARGS;
+            if(st == MX_OK) {
+                for(int i = 0; i < MAX_SUBSCRIBERS; i++) {
+                    if(subscribers[i] == MX_HANDLE_INVALID) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if(slot < 0)
+                    st = MX_ERR_NO_RESOURCES;
+            }
+            if(st == MX_OK) {
+                subscribers[slot] = received[0];
+                received[0] = MX_HANDLE_INVALID; /* ownership retained by appd */
+            }
+            reply.status = st;
             break;
+        }
         default:
             reply.status = MX_ERR_INVALID_ARGS;
             break;
     }
     if(req.op != APP_OP_LAUNCH)
         for(uint32_t i = 0; i < handles; i++)
-            mx_handle_close(received[i]);
+            if(received[i] != MX_HANDLE_INVALID)
+                mx_handle_close(received[i]);
 
     uint32_t reply_size = (uint32_t) offsetof(app_reply_t, data);
     if(reply.status == MX_OK) {
@@ -561,6 +648,8 @@ static void accept_clients(void) {
 int main(void) {
     for(uint32_t i = 0; i < MAX_CLIENTS; i++)
         clients[i] = MX_HANDLE_INVALID;
+    for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++)
+        subscribers[i] = MX_HANDLE_INVALID;
     for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++)
         processes[i].handle = MX_HANDLE_INVALID;
 
@@ -577,20 +666,37 @@ int main(void) {
         fprintf(stderr, "appd: can't read %s: %s\n", DESKTOP_DIR, strerror(-st));
     printf("appd: registered '%s', %u applications\n", APP_SERVICE_NAME, catalog_count);
 
+    mx_handle_t catalog_timer = MX_HANDLE_INVALID;
+    st = mx_timer_create(0, &catalog_timer);
+    if(st == MX_OK)
+        st = mx_timer_set(catalog_timer, CATALOG_POLL_NS, CATALOG_POLL_NS,
+                          MX_TIMER_RELATIVE);
+    if(st != MX_OK) {
+        fprintf(stderr, "appd: can't start catalog timer: %s\\n", strerror(-st));
+        return 1;
+    }
+
     for(;;) {
         mx_waitset_t waitset;
-        mx_wait_result_t results[1 + MAX_CLIENTS];
+        mx_wait_result_t results[2 + MAX_CLIENTS];
         uint32_t count = 0;
         mx_waitset_init(&waitset);
         mx_waitset_add(&waitset, service, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
+        mx_waitset_add(&waitset, catalog_timer, MX_SIGNAL_SIGNALED, 1);
         for(uint32_t i = 0; i < MAX_CLIENTS; i++) {
             if(clients[i] != MX_HANDLE_INVALID)
                 mx_waitset_add(&waitset, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i + 1);
         }
         st = mx_waitset_wait(&waitset, MX_TIME_INFINITE, results,
-                             1 + MAX_CLIENTS, &count);
+                             2 + MAX_CLIENTS, &count);
         if(st != MX_OK && st != MX_ERR_INTERRUPTED)
             continue;
+        if(mx_object_wait_one(catalog_timer, MX_SIGNAL_SIGNALED, 0, 0) == MX_OK) {
+            mx_timer_ack(catalog_timer, 0);
+            mx_status_t scan_status = scan_catalog();
+            if(scan_status != MX_OK)
+                fprintf(stderr, "appd: catalog scan failed: %s\\n", strerror(-scan_status));
+        }
         if(mx_object_wait_one(service, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
             fprintf(stderr, "appd: service registry disconnected\n");
             return 1;
