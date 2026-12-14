@@ -18,7 +18,7 @@
 #define BAR_H 26
 
 static PngImage image;
-static const char *image_path;
+static char *image_path;
 static int fit_mode = 1;
 
 static uint32_t blend(uint32_t src, uint32_t dst, uint32_t a) {
