@@ -53,6 +53,8 @@ static int tx_frame_header_length(uint16_t fc, size_t *header_length,
 
     *tid = 0;
     if(type == 0U) {
+        if(fc & (IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS))
+            return -1;
         *header_length = length;
         return 0;
     }
@@ -63,13 +65,11 @@ static int tx_frame_header_length(uint16_t fc, size_t *header_length,
        (IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS))
         length += 6U;
     if(subtype & 8U) {
-        size_t qos_offset = length;
         length += 2U;
-        /* QoS Control TID is the low four bits. */
-        *tid = 0xffU; /* caller extracts it after bounds validation */
+        /* QoS Control TID is extracted after the complete header is bounded. */
+        *tid = 0xffU;
         if(fc & IEEE80211_FCTL_ORDER)
             length += 4U;
-        (void) qos_offset;
     }
     *header_length = length;
     return 0;
