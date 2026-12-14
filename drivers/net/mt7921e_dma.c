@@ -517,8 +517,6 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
 
 fail:
     rx_ring_free(&data_ring);
-    rx_ring_free(&data_ring);
-    rx_ring_free(&data_ring);
     rx_ring_free(&event_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
@@ -814,6 +812,7 @@ int mt7921e_dma_reset(void) {
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
+    rx_ring_program(&data_ring);
     dma_wmb();
 
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
@@ -901,6 +900,7 @@ void mt7921e_dma_release(void) {
     if(mt7921e_dma_stop() < 0)
         return;
 
+    rx_ring_free(&data_ring);
     rx_ring_free(&event_ring);
     tx_ring_free(&mcu_ring);
     tx_ring_free(&fwdl_ring);
