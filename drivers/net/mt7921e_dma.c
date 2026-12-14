@@ -14,7 +14,6 @@
 #include <kmsg.h>
 
 #define MT7921E_DMA_MASK             0xffffffffULL
-#define MT7921E_DESC_SIZE            16U
 #define MT7921E_TX_FWDL_Q            16U
 #define MT7921E_TX_MCU_Q             17U
 #define MT7921E_TX_FWDL_COUNT        128U
@@ -29,7 +28,6 @@
 #define MT7921E_TX_DMA_EN            (1U << 0)
 #define MT7921E_RX_DMA_EN            (1U << 2)
 #define MT7921E_DMA_BUSY_MASK        ((1U << 1) | (1U << 3))
-#define MT7921E_DMA_DONE             (1U << 31)
 #define MT7921E_RX_LEN_SHIFT         16U
 
 typedef struct __attribute__((packed, aligned(4))) {
@@ -91,6 +89,7 @@ static void tx_ring_free(mt7921e_tx_ring_t *ring) {
 
 static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
     memset(ring, 0, sizeof(*ring));
+    /* Keep one descriptor unused, as required by the WFDMA producer ring. */
     ring->count = MT7921E_RX_EVENT_COUNT;
     ring->desc = (mt7921e_dma_desc_t *)
         dma_alloc_coherent((size_t) ring->count * sizeof(mt7921e_dma_desc_t),
@@ -100,7 +99,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
     if((ring->desc_dma >> 32) != 0)
         goto fail;
 
-    for(uint16_t i = 0; i < ring->count; i++) {
+    for(uint16_t i = 0; i < ring->count - 1; i++) {
         ring->buffers[i] = (uint8_t *)
             dma_alloc_coherent(MT7921E_RX_BUFFER_SIZE, MT7921E_DMA_MASK,
                                &ring->buffer_dma[i]);
@@ -108,9 +107,9 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring) {
             goto fail;
 
         ring->desc[i].buf0 = (uint32_t) ring->buffer_dma[i];
+        /* RX ownership passes to the device when DMA_DONE is clear. */
         ring->desc[i].ctrl =
-            ((uint32_t) MT7921E_RX_BUFFER_SIZE << MT7921E_RX_LEN_SHIFT) |
-            MT7921E_DMA_DONE;
+            (uint32_t) MT7921E_RX_BUFFER_SIZE << MT7921E_RX_LEN_SHIFT;
     }
     dma_wmb();
     return 0;
