@@ -9,6 +9,7 @@
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e.h>
+#include <drivers/net/mt7921e_fw.h>
 #include <kmsg.h>
 
 #define MTK_VENDOR_ID       0x14C3
@@ -71,6 +72,16 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
            dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
            (unsigned long) bar->addr, (unsigned long) bar->size,
            pcie_speed_name(speed), width);
+    if(mt7921e_firmware_load() == 0) {
+        const mt7921e_firmware_t *fw = mt7921e_firmware_get();
+        printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes); "
+               "download transport is not initialized yet\\n",
+               (unsigned long) fw->patch.size,
+               (unsigned long) fw->ram.size);
+    } else {
+        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; "
+               "expected files under /config/firmware/mediatek\\n");
+    }
     printk(KERN_INFO "mt7921e: BAR0 mapped at %p; coherent DMA allocator ready; "
            "bus mastering remains disabled\n", (void *) mt7921e_mmio);
     return 0;

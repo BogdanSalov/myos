@@ -1,0 +1,21 @@
+#ifndef DRIVERS_NET_MT7921E_FW_H
+#define DRIVERS_NET_MT7921E_FW_H
+
+#include <types.h>
+
+typedef struct {
+    uint8_t *data;
+    size_t size;
+} mt7921e_fw_image_t;
+
+typedef struct {
+    mt7921e_fw_image_t patch;
+    mt7921e_fw_image_t ram;
+} mt7921e_firmware_t;
+
+/* Load and validate MT7961 images from /config/firmware/mediatek. */
+int mt7921e_firmware_load(void);
+void mt7921e_firmware_release(void);
+const mt7921e_firmware_t *mt7921e_firmware_get(void);
+
+#endif
