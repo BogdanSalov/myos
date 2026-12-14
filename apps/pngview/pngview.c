@@ -193,9 +193,6 @@ int main(int argc, char **argv) {
                 fit_mode = 0;
                 dirty = 1;
             }
-        } else if(ev.type == GUI_FRAME) {
-            /* The compositor has consumed the previous damaged frame. */
-            dirty = 0;
         }
     }
 
