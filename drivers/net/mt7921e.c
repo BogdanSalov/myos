@@ -11,6 +11,8 @@
 #include <drivers/net/mt7921e.h>
 #include <drivers/net/mt7921e_fw.h>
 #include <drivers/net/mt7921e_dma.h>
+#include <drivers/net/mt7921e_mcu.h>
+#include <lib/string.h>
 #include <kmsg.h>
 
 #define MTK_VENDOR_ID       0x14C3
@@ -26,6 +28,8 @@ static const pci_id_t mt7921e_ids[] = {
 
 static volatile uint8_t *mt7921e_mmio;
 static pci_dev_t *mt7921e_pci_device;
+static mt7921e_mcu_capabilities_t mt7921e_capabilities;
+static int mt7921e_ready;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -108,29 +112,79 @@ static pci_driver_t mt7921e_driver = {
     .probe = mt7921e_probe,
 };
 
-void mt7921e_firmware_init(void) {
-    if(mt7921e_mmio == NULL)
-        return;
-    if(mt7921e_firmware_load() == 0) {
-        const mt7921e_firmware_t *fw = mt7921e_firmware_get();
-        printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\n",
-               (unsigned long) fw->patch.size,
-               (unsigned long) fw->ram.size);
-        if(mt7921e_pci_device == NULL ||
-           pci_enable_busmaster(mt7921e_pci_device) < 0) {
-            printk(KERN_ERR "mt7921e: unable to enable PCI bus mastering\n");
+static void mt7921e_bringup_failed(const char *stage) {
+    printk(KERN_ERR "mt7921e: initialization failed at %s\\n", stage);
+    if(mt7921e_dma_is_prepared()) {
+        if(mt7921e_dma_stop() < 0) {
+            printk(KERN_ERR "mt7921e: DMA did not quiesce; retaining rings and bus mastering\\n");
             return;
         }
-        if(mt7921e_dma_start() < 0) {
-            printk(KERN_ERR "mt7921e: unable to start WFDMA MCU transport\n");
-            pci_disable_busmaster(mt7921e_pci_device);
-            return;
-        }
-        printk(KERN_INFO "mt7921e: MCU command transport is ready (polled mode)\n");
-    } else {
-        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; "
-               "expected files under /config/firmware/mediatek\n");
+        if(mt7921e_pci_device)
+            (void) pci_disable_busmaster(mt7921e_pci_device);
+        mt7921e_dma_release();
+    } else if(mt7921e_pci_device) {
+        (void) pci_disable_busmaster(mt7921e_pci_device);
     }
+    if(mt7921e_mmio && mt7921e_pci_device) {
+        (void) mt7921e_power_release((volatile void *) mt7921e_mmio,
+                                    (size_t) mt7921e_pci_device->bar[0].size);
+        mt7921e_mmio = NULL;
+    }
+}
+
+void mt7921e_firmware_init(void) {
+    if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
+        return;
+    if(mt7921e_firmware_load() < 0) {
+        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\\n");
+        return;
+    }
+
+    const mt7921e_firmware_t *fw = mt7921e_firmware_get();
+    printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\\n",
+           (unsigned long) fw->patch.size,
+           (unsigned long) fw->ram.size);
+
+    if(pci_enable_busmaster(mt7921e_pci_device) < 0) {
+        mt7921e_bringup_failed("PCI bus mastering");
+        return;
+    }
+    if(mt7921e_dma_start() < 0) {
+        mt7921e_bringup_failed("WFDMA start");
+        return;
+    }
+    if(mt7921e_firmware_download() < 0) {
+        mt7921e_bringup_failed("firmware download or N9 readiness");
+        return;
+    }
+    if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
+        mt7921e_bringup_failed("GET_NIC_CAPAB");
+        return;
+    }
+
+    mt7921e_ready = 1;
+    printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
+           "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\\n",
+           mt7921e_capabilities.mac_address[0],
+           mt7921e_capabilities.mac_address[1],
+           mt7921e_capabilities.mac_address[2],
+           mt7921e_capabilities.mac_address[3],
+           mt7921e_capabilities.mac_address[4],
+           mt7921e_capabilities.mac_address[5],
+           mt7921e_capabilities.spatial_streams,
+           mt7921e_capabilities.ht, mt7921e_capabilities.vht,
+           mt7921e_capabilities.he, mt7921e_capabilities.band_5ghz);
+}
+
+int mt7921e_is_ready(void) {
+    return mt7921e_ready;
+}
+
+int mt7921e_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
+    if(!mt7921e_ready || capabilities == NULL)
+        return -1;
+    memcpy(capabilities, &mt7921e_capabilities, sizeof(*capabilities));
+    return 0;
 }
 
 void mt7921e_init(void) {
