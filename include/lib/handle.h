@@ -184,7 +184,7 @@ typedef struct h_channel_read_args {
  * compositor resource that references a Surface; neither type contains
  * geometry, stacking, focus, or drawing state. */
 #define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
-#define H_RIGHTS_WINDOW     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_RIGHTS_WINDOW     (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 #define H_SURFACE_FORMAT_XRGB8888 1u
 #define H_SURFACE_MAX_WIDTH  8192u
 #define H_SURFACE_MAX_HEIGHT 8192u
@@ -248,6 +248,8 @@ int h_surface_create(int vmo, uint32_t width, uint32_t height, uint32_t stride, 
 int h_surface_get_vmo(int surface, uint32_t rights);
 int h_surface_info(int surface, h_surface_info_t *info);
 int h_window_create(int surface);
+int h_window_set_surface(int window, int surface);
+int h_vmo_from_fd(int fd);
 
 int h_vmo_create(uint64_t size, uint32_t flags);    // flags 0
 int64_t h_vmo_read(int h, void *buf, uint64_t off, uint64_t len);   // bytes read (short at the end)
