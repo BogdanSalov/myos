@@ -56,6 +56,7 @@
 #include <fb.h>
 #include <input.h>
 #include <gui.h>
+#include <handle.h>
 #include <font8x8.h>
 #include <keymap.h>
 #include <seat.h>
@@ -86,6 +87,7 @@ typedef struct {
     int x, y;                   // top left of the contents on the screen
     int w, h;                   // the buffer
     uint32_t *buf;
+    int kernel_window;          // H_TYPE_WINDOW handle; compositor owns its lifetime
     int flags;
     char title[GUI_TITLE_LEN];
     int frame_wanted;           // damage came: send GUI_FRAME after the next frame
@@ -741,6 +743,8 @@ static void remove_window(int i) {
     forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
+    if(w->kernel_window > 0)
+        h_close(w->kernel_window);
     int k = 0;
     while(k < nwin && order[k] != i)
         k++;
@@ -774,6 +778,52 @@ static uint32_t *map_buffer(int fd, int w, int h) {
         return NULL;
     uint32_t *p = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
     return p == MAP_FAILED ? NULL : p;
+}
+
+/* Import the received VMO-backed fd into the kernel resource model. The
+ * Window object is compositor-owned; its Surface retains the imported VMO.
+ */
+static int create_kernel_window(int fd, int w, int h) {
+    int vmo = h_vmo_from_fd(fd);
+    if(vmo < 0)
+        return -1;
+    int surface = h_surface_create(vmo, (uint32_t) w, (uint32_t) h,
+                                   (uint32_t) w * 4, H_SURFACE_FORMAT_XRGB8888);
+    int saved = errno;
+    h_close(vmo);
+    if(surface < 0) {
+        errno = saved;
+        return -1;
+    }
+    int window = h_window_create(surface);
+    saved = errno;
+    h_close(surface);
+    if(window < 0)
+        errno = saved;
+    return window;
+}
+
+/* Replace only the pixel Surface. The logical Window object and its koid
+ * survive client buffer resizes.
+ */
+static int replace_kernel_surface(int window, int fd, int w, int h) {
+    int vmo = h_vmo_from_fd(fd);
+    if(vmo < 0)
+        return -1;
+    int surface = h_surface_create(vmo, (uint32_t) w, (uint32_t) h,
+                                   (uint32_t) w * 4, H_SURFACE_FORMAT_XRGB8888);
+    int saved = errno;
+    h_close(vmo);
+    if(surface < 0) {
+        errno = saved;
+        return -1;
+    }
+    int r = h_window_set_surface(window, surface);
+    saved = errno;
+    h_close(surface);
+    if(r < 0)
+        errno = saved;
+    return r;
 }
 
 // Keeps a popup on the screen
@@ -869,6 +919,12 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
     uint32_t *buf = map_buffer(fd, m->w, m->h);
     if(buf == NULL)
         return EINVAL;
+    int kernel_window = create_kernel_window(fd, m->w, m->h);
+    if(kernel_window < 0) {
+        int err = errno;
+        munmap(buf, (size_t) m->w * m->h * 4);
+        return err ? err : EINVAL;
+    }
     window_t *w = &wins[slot];
     memset(w, 0, sizeof(*w));
     w->used = 1;
@@ -878,6 +934,7 @@ static int create_surface(int c, gui_msg_t *m, int fd) {
     w->w = m->w;
     w->h = m->h;
     w->buf = buf;
+    w->kernel_window = kernel_window;
     w->flags = m->code;
     w->parent = parent;
     memcpy(w->title, m->text, GUI_TITLE_LEN);
@@ -962,6 +1019,11 @@ static int client_request(int c) {
                 break;
             }
             window_t *w = &wins[i];
+            if(replace_kernel_surface(w->kernel_window, fd, m.w, m.h) < 0) {
+                err = errno ? errno : EINVAL;
+                munmap(buf, (size_t) m.w * m.h * 4);
+                break;
+            }
             munmap(w->buf, (size_t) w->w * w->h * 4);
             w->buf = buf;
             w->w = m.w;
