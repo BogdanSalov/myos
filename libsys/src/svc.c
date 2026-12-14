@@ -23,6 +23,7 @@ static int set_name(mx_svc_msg_t *m, const char *name) {
 static mx_status_t request(mx_handle_t root, uint32_t op, const char *name, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     mx_svc_msg_t req = { op, 0, { 0 } };
     if(name && !set_name(&req, name))
         return MX_ERR_INVALID_ARGS;
@@ -50,6 +51,7 @@ static mx_status_t request(mx_handle_t root, uint32_t op, const char *name, mx_h
 mx_status_t mx_svc_root(mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
+    *out = MX_HANDLE_INVALID;
     mx_handle_t h = mx_startup_handle(0);
     mx_object_info_t info;
     if(h == MX_HANDLE_INVALID || mx_object_get_info(h, &info) != MX_OK ||

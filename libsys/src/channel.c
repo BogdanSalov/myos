@@ -7,7 +7,11 @@
 mx_status_t mx_channel_create(uint32_t options, mx_handle_t *out0, mx_handle_t *out1) {
     if(out0 == 0 || out1 == 0)
         return MX_ERR_INVALID_ARGS;
-    int32_t ends[2] = { 0, 0 };
+    *out0 = MX_HANDLE_INVALID;
+    *out1 = MX_HANDLE_INVALID;
+    if(out0 == out1)
+        return MX_ERR_INVALID_ARGS;
+    int32_t ends[2] = { MX_HANDLE_INVALID, MX_HANDLE_INVALID };
     long r = mx_syscall2(MX_SYS_CHANNEL_CREATE, options, ends);
     if(r < 0)
         return (mx_status_t) r;
