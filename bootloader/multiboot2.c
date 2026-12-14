@@ -49,13 +49,13 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
         return 0;
 
     /* The Multiboot2 structure is addressed by a 32-bit physical pointer here. */
-    if(addr > UINTPTR_MAX - MB2_INFO_MIN_SIZE)
+    if(addr > MB2_UINTPTR_MAX - MB2_INFO_MIN_SIZE)
         return 0;
 
     mb2_info_t *mbi = (mb2_info_t *) addr;
     uint32_t total_size = mbi->total_size;
     if(total_size < MB2_INFO_MIN_SIZE || (total_size & 7) != 0 ||
-       !range_valid(addr, total_size, UINTPTR_MAX))
+       !range_valid(addr, total_size, MB2_UINTPTR_MAX))
         return 0;
 
     uintptr_t end = addr + total_size;
@@ -108,7 +108,7 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
                 uintptr_t entry = pos + sizeof(mb2_tag_mmap_t);
                 for(uint32_t i = 0; i < count; i++, entry += mmap->entry_size) {
                     mb2_mmap_entry_t *e = (mb2_mmap_entry_t *) entry;
-                    if(e->len > UINT64_MAX - e->addr)
+                    if(e->len > MB2_UINT64_MAX - e->addr)
                         return 0;
 
                     boot_mmap_entry_t *out = &info->mmap[info->mmap_count++];
@@ -182,7 +182,7 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
                     return 0;
                 mb2_tag_framebuffer_t *fb = (mb2_tag_framebuffer_t *) tag;
                 if(fb->width == 0 || fb->height == 0 || fb->pitch == 0 ||
-                   fb->addr > UINT64_MAX - (uint64_t) fb->pitch * fb->height)
+                   fb->addr > MB2_UINT64_MAX - (uint64_t) fb->pitch * fb->height)
                     break;
                 if(fb->fb_type == MB2_FRAMEBUFFER_TYPE_RGB) {
                     if(tag_size < sizeof(mb2_tag_framebuffer_t) ||
