@@ -67,8 +67,8 @@ uint64_t sys_surface_create(uint64_t vh, uint64_t width, uint64_t height,
                             uint64_t stride, uint64_t format) {
     if(width == 0 || height == 0 || width > H_SURFACE_MAX_WIDTH ||
        height > H_SURFACE_MAX_HEIGHT || format != H_SURFACE_FORMAT_XRGB8888 ||
-       width > UINT32_MAX / 4 || stride < width * 4 || stride > UINT32_MAX ||
-       height > UINT64_MAX / stride)
+       width > 0xFFFFFFFFULL / 4 || stride < width * 4 || stride > 0xFFFFFFFFULL ||
+       height > (~0ULL) / stride)
         return (uint64_t) -EINVAL;
 
     kobject_t *vmo;
