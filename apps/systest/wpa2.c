@@ -1,6 +1,7 @@
 #include <string.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_wpa2.h>
+#include <drivers/net/mt7921e_tx.h>
 
 static int decode_hex(const char *hex, uint8_t *out, size_t length) {
     for(size_t i = 0; i < length; i++) {
@@ -21,6 +22,11 @@ static int decode_hex(const char *hex, uint8_t *out, size_t length) {
         out[i] = (uint8_t) value;
     }
     return 0;
+}
+
+static uint32_t read_le32(const uint8_t *p) {
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
+           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
 }
 
 void test_wpa2(void (*check)(char *what, int ok)) {
@@ -125,4 +131,49 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_crypto_wipe(expected_ptk, sizeof(expected_ptk));
     mt7921e_crypto_wipe(mic, sizeof(mic));
     mt7921e_crypto_wipe(expected_mic, sizeof(expected_mic));
+
+    /*
+     * Connac2 TXD vectors: station-to-AP EAPOL data and authentication
+     * management frame. These validate the descriptor only, not radio TX.
+     */
+    uint8_t tx_mpdu[32];
+    uint8_t txd[MT7921E_TXD_SIZE];
+    memset(tx_mpdu, 0, sizeof(tx_mpdu));
+    tx_mpdu[0] = 0x08; tx_mpdu[1] = 0x01; /* Data, ToDS */
+    tx_mpdu[4] = 0x02; /* unicast receiver */
+    tx_mpdu[24] = 0xaa; tx_mpdu[25] = 0xaa;
+    tx_mpdu[26] = 0x03; tx_mpdu[27] = 0x00;
+    tx_mpdu[28] = 0x00; tx_mpdu[29] = 0x00;
+    tx_mpdu[30] = 0x88; tx_mpdu[31] = 0x8e;
+    int tx_data_ok =
+        mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
+                                 0x12U, 1U, 0U, 0) == 0 &&
+        read_le32(&txd[0]) == 0x20000040U &&
+        read_le32(&txd[4]) == 0x81026012U &&
+        read_le32(&txd[8]) == 0x00000020U &&
+        read_le32(&txd[12]) == 0x00007800U &&
+        read_le32(&txd[16]) == 0U &&
+        read_le32(&txd[20]) == 0U &&
+        read_le32(&txd[24]) == 0U &&
+        read_le32(&txd[28]) == 0x00200000U;
+    check("MT7921 Connac2 TXD for station EAPOL frame", tx_data_ok);
+
+    memset(tx_mpdu, 0, 24U);
+    tx_mpdu[0] = 0x00; tx_mpdu[1] = 0x00; /* management/authentication */
+    tx_mpdu[4] = 0x02; /* unicast receiver */
+    int tx_mgmt_ok =
+        mt7921e_txwi_build_80211(txd, tx_mpdu, 24U,
+                                 0x12U, 1U, 0x40U, 0) == 0 &&
+        read_le32(&txd[0]) == 0x20000038U &&
+        read_le32(&txd[4]) == 0x81026012U &&
+        read_le32(&txd[8]) == 0x80002000U &&
+        read_le32(&txd[12]) == 0x10007800U &&
+        read_le32(&txd[24]) == 0x00400004U;
+    check("MT7921 Connac2 TXD for management frame", tx_mgmt_ok);
+
+    tx_mpdu[0] = 0x08; tx_mpdu[1] = 0x00; /* data without ToDS */
+    int reject_non_eapol =
+        mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
+                                 0x12U, 1U, 0U, 0) < 0;
+    check("MT7921 TXD builder rejects non-EAPOL data", reject_non_eapol);
 }
