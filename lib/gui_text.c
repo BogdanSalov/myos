@@ -17,7 +17,8 @@ static uint32_t utf8_next(const unsigned char **cursor) {
         return cp;
     }
     if(s[0] >= 0xe0 && s[0] <= 0xef &&
-       s[1] && s[2] && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 &&
+       s[1] && (s[1] & 0xc0) == 0x80 && s[2] &&
+       (s[2] & 0xc0) == 0x80 &&
        !(s[0] == 0xe0 && s[1] < 0xa0) &&
        !(s[0] == 0xed && s[1] >= 0xa0)) {
         cp = ((uint32_t)(s[0] & 0x0f) << 12) |
@@ -26,8 +27,9 @@ static uint32_t utf8_next(const unsigned char **cursor) {
         return cp;
     }
     if(s[0] >= 0xf0 && s[0] <= 0xf4 &&
-       s[1] && s[2] && s[3] && (s[1] & 0xc0) == 0x80 &&
-       (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80 &&
+       s[1] && (s[1] & 0xc0) == 0x80 && s[2] &&
+       (s[2] & 0xc0) == 0x80 && s[3] &&
+       (s[3] & 0xc0) == 0x80 &&
        !(s[0] == 0xf0 && s[1] < 0x90) &&
        !(s[0] == 0xf4 && s[1] >= 0x90)) {
         cp = ((uint32_t)(s[0] & 7) << 18) |
@@ -126,7 +128,7 @@ int gui_canvas_text_ot(gui_canvas_t *canvas, int x, int baseline,
     const unsigned char *p = (const unsigned char *)utf8;
     int64_t pen = x;
     if(!canvas || !utf8 || !face || !bitmap || !workspace || !pixel_size ||
-       !face->data || !canvas->pixels)
+       !face->data || !canvas->pixels || canvas->clip_depth < 1)
         return x;
 
     while(*p) {
@@ -168,9 +170,13 @@ int gui_canvas_text_ot_clipped(gui_canvas_t *canvas, int x, int baseline,
                                font_render_bitmap_t *bitmap,
                                font_render_workspace_t *workspace) {
     if(!canvas || !utf8 || max_width <= 0) return x;
+    if(!pixel_size || !face || !face->units_per_em) return x;
     int64_t height = (int64_t)pixel_size * 2 + 2;
+    int64_t clip_y = (int64_t)baseline - height / 2;
     if(height > INT_MAX) height = INT_MAX;
-    if(gui_canvas_clip_push(canvas, x, baseline - (int)(height / 2),
+    if(clip_y < INT_MIN) clip_y = INT_MIN;
+    if(clip_y > INT_MAX) clip_y = INT_MAX;
+    if(gui_canvas_clip_push(canvas, x, (int)clip_y,
                             max_width, (int)height) < 0)
         return x;
     int result = gui_canvas_text_ot(canvas, x, baseline, utf8, color,
