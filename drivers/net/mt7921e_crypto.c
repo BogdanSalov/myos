@@ -259,7 +259,6 @@ int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     size_t produced = 0;
     uint8_t counter = 0;
     while(produced < MT7921E_WPA2_PTK_SIZE) {
-        input[sizeof(label) + sizeof(context) - 1U] = context[75];
         uint8_t prf_input[sizeof(input) + 1U];
         memcpy(prf_input, input, sizeof(input));
         prf_input[sizeof(input)] = counter++;
