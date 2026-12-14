@@ -118,7 +118,12 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     win->surface = H_INVALID;
     win->fd = new_buffer(w, h, &win->canvas.pixels, &win->vmo, &win->surface);
     if(win->fd < 0) { free_window(win); return NULL; }
-    if(gui_canvas_init(&win->canvas, win->canvas.pixels, w, h, w) < 0) { free_window(win); return NULL; }
+    if(gui_canvas_init(&win->canvas, win->canvas.pixels, w, h, w) < 0) {
+        int e = errno;
+        munmap(win->canvas.pixels, (size_t)w * h * 4);
+        close(win->fd); h_close(win->surface); h_close(win->vmo); free(win);
+        errno = e; return NULL;
+    }
     m->type = GUI_CREATE; m->w = w; m->h = h;
     if(send_msg(m, win->fd) < 0) { free_window(win); return NULL; }
     while(1) {
@@ -177,22 +182,30 @@ int gui_resize(gui_window_t *win, int w, int h) {
     int vmo = H_INVALID, surface = H_INVALID;
     int fd = new_buffer(w, h, &px, &vmo, &surface);
     if(fd < 0) return -1;
+
+    uint32_t *old_pixels = win->canvas.pixels;
+    size_t old_size = (size_t)win->canvas.width * win->canvas.height * 4;
     for(int y = 0; y < h; y++) if(y < win->canvas.height) {
         int k = w < win->canvas.width ? w : win->canvas.width;
         memcpy(px + y * w, win->canvas.pixels + y * win->canvas.stride, k * 4);
     }
-    if(gui_canvas_init(&win->canvas, px, w, h, w) < 0) {
+
+    gui_canvas_t new_canvas;
+    if(gui_canvas_init(&new_canvas, px, w, h, w) < 0) {
         int e = errno;
         munmap(px, (size_t)w * h * 4); close(fd); h_close(surface); h_close(vmo);
         errno = e; return -1;
     }
-    munmap(win->canvas.pixels, (size_t)win->canvas.width * win->canvas.height * 4);
+
+    munmap(old_pixels, old_size);
     close(win->fd);
     h_close(win->surface);
     h_close(win->vmo);
     win->fd = fd;
     win->vmo = vmo;
     win->surface = surface;
+    win->canvas = new_canvas;
+
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
     win->frame_pending = 1; return send_msg(&m, fd);
