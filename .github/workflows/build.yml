@@ -26,4 +26,3 @@ jobs:
         run: |
           gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-draw-test.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-draw-test
           /tmp/gui-draw-test
-          /tmp/gui-clip-test

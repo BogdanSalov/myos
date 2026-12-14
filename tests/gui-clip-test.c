@@ -16,8 +16,8 @@ int main(void) {
     gui_window_t win = {0};
     CHECK(gui_canvas_init(&win.canvas, pixels, 8, 8, 8) == 0);
     gui_clip_reset(&win);
-    CHECK(win.clip_depth == 1);
-    CHECK(win.clip_stack[0].w == 8 && win.clip_stack[0].h == 8);
+    CHECK(win.canvas.clip_depth == 1);
+    CHECK(win.canvas.clip_stack[0].w == 8 && win.canvas.clip_stack[0].h == 8);
 
     /* Pixels outside the framebuffer must not modify the buffer. */
     clear_pixels();
@@ -70,13 +70,13 @@ int main(void) {
     /* Clip stack capacity and failed push must preserve the state. */
     for(int i = 1; i < GUI_CLIP_MAX; i++)
         CHECK(gui_clip_push(&win, 0, 0, 8, 8) == 0);
-    CHECK(win.clip_depth == GUI_CLIP_MAX);
+    CHECK(win.canvas.clip_depth == GUI_CLIP_MAX);
     CHECK(gui_clip_push(&win, 0, 0, 8, 8) == -1);
-    CHECK(win.clip_depth == GUI_CLIP_MAX);
+    CHECK(win.canvas.clip_depth == GUI_CLIP_MAX);
     CHECK(gui_clip_push(&win, 0, 0, -1, 8) == -1);
-    CHECK(win.clip_depth == GUI_CLIP_MAX);
+    CHECK(win.canvas.clip_depth == GUI_CLIP_MAX);
     gui_clip_reset(&win);
-    CHECK(win.clip_depth == 1);
+    CHECK(win.canvas.clip_depth == 1);
 
     /* Fill clipping at negative and oversized coordinates. */
     clear_pixels();
