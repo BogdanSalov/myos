@@ -307,6 +307,7 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     if(!rings_prepared || buffer == NULL || capacity == 0 || length == NULL)
         return -1;
+    *length = 0;
 
     uint16_t idx = event_ring.consumer;
     mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
