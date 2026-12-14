@@ -159,6 +159,26 @@ static void tcp_ack(tcp_conn_t *c) {
     tcp_xmit(c, TF_ACK, c->snd_nxt, c->rcv_nxt, NULL, 0);
 }
 
+/* RFC reset generation for a segment that has no matching connection. */
+static void tcp_reset_reply(const iphdr_t *ip, const tcp_hdr_t *in, size_t payload_len) {
+    if(in->flags & TF_RST) return;
+    tcp_conn_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.laddr = ip->daddr; tmp.raddr = ip->saddr;
+    tmp.lport = in->dest; tmp.rport = in->source;
+    uint32_t seq = 0, ack = 0;
+    uint8_t flags = TF_RST;
+    if(in->flags & TF_ACK) {
+        seq = ntohl(in->ack);
+    } else {
+        ack = ntohl(in->seq) + (uint32_t)payload_len;
+        if(in->flags & TF_SYN) ack++;
+        if(in->flags & TF_FIN) ack++;
+        flags |= TF_ACK;
+    }
+    tcp_xmit(&tmp, flags, seq, ack, NULL, 0);
+}
+
 static void tcp_rcv(netbuf_t *nb) {
     iphdr_t *ip = ip_hdr(nb);
     if(nb->len < TCP_HLEN) { netbuf_free(nb); return; }
@@ -200,11 +220,11 @@ static void tcp_rcv(netbuf_t *nb) {
         return;
     }
     spin_unlock_irqrestore(&tcp_lock, f);
-    if(!c) { netbuf_free(nb); return; }
+    if(!c) { tcp_reset_reply(ip, h, plen); netbuf_free(nb); return; }
 
     f = spin_lock_irqsave(&c->lock);
     if(flags & TF_RST) {
-        c->err = ECONNRESET; c->state = TCP_CLOSED;
+        c->err = c->state == TCP_SYN_SENT ? ECONNREFUSED : ECONNRESET; c->state = TCP_CLOSED;
         spin_unlock_irqrestore(&c->lock, f); tcp_wake(c); netbuf_free(nb); return;
     }
     if(c->state == TCP_SYN_SENT && (flags & (TF_SYN | TF_ACK)) == (TF_SYN | TF_ACK) &&
