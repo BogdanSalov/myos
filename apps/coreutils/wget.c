@@ -149,7 +149,7 @@ static void usage(void) {
 }
 
 static int write_all(int fd, const void *data, size_t len) {
-    const char *p = data;
+    char *p = (char *) data;
     while(len) {
         long n = write(fd, p, len);
         if(n < 0) {
@@ -250,8 +250,9 @@ int main(int argc, char **argv) {
 
     char request[2304];
     int req_len = snprintf(request, sizeof(request),
-                           "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: MyOS-wget/0.1\r\nConnection: close\r\n\r\n",
-                           target, host);
+                           "GET %s HTTP/1.0\\r\\nHost: %s%s%u%s\\r\\nUser-Agent: MyOS-wget/0.1\\r\\nConnection: close\\r\\n\\r\\n",
+                           target, host, port == 80 ? "" : ":", port == 80 ? 0U : (unsigned) port,
+                           port == 80 ? "" : "");
     if(req_len < 0 || (size_t) req_len >= sizeof(request) ||
        write_all(sock, request, (size_t) req_len) < 0) {
         fail(argv[0], "send request");
