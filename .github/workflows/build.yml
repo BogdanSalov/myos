@@ -1,4 +1,4 @@
-name: MyOS build
+name: MyOS build and runtime tests
 
 on:
   push:
@@ -10,19 +10,59 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-and-test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TEST_TIMEOUT: 240
     steps:
       - uses: actions/checkout@v4
-      - name: Install NASM
-        run: sudo apt-get update && sudo apt-get install -y nasm
-      - name: Compile
-        run: make -j
+
+      - name: Install build and QEMU test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            nasm \
+            qemu-system-x86 \
+            ovmf \
+            grub-efi-amd64-bin \
+            mtools \
+            dosfstools \
+            fdisk \
+            python3
+
+      - name: Compile kernel and all programs
+        run: make -j"$(nproc)"
+
       - name: Runtime GUI clipping tests
         run: |
           gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c lib/gui_draw.c lib/gui_text.c -Wl,--gc-sections -o /tmp/gui-clip-test
           /tmp/gui-clip-test
+
       - name: Runtime GUI drawing tests
         run: |
           gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-draw-test.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-draw-test
           /tmp/gui-draw-test
+
+      - name: System tests in QEMU (UEFI)
+        run: make test
+
+      - name: SMP system tests in QEMU (4 CPUs)
+        run: make test-smp
+
+      - name: Network stack and userspace network tests
+        run: make test-net
+
+      - name: USB storage, root filesystem and HID tests
+        run: make test-usb
+
+      - name: Upload QEMU logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: myos-qemu-test-logs
+          path: |
+            build/*.log
+            build/*.img
+          if-no-files-found: warn
+          retention-days: 7
