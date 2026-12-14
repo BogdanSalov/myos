@@ -10,6 +10,8 @@
  */
 #define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
 
+/* Acquire driver ownership and reset WFSYS; does not enable DMA. */
+int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
 int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
 /* Disable both WFDMA directions and wait until hardware reports idle. */
