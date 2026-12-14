@@ -232,8 +232,7 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(mt7921e_hw_scan_request_t) == 1186U,
                "MT7921E hardware scan request layout mismatch");
 
-static void mt7921e_store_le32(uint32_t *field, uint32_t value) {
-    uint8_t *p = (uint8_t *) field;
+static void mt7921e_store_le32(uint8_t *p, uint32_t value) {
     p[0] = (uint8_t) value;
     p[1] = (uint8_t) (value >> 8);
     p[2] = (uint8_t) (value >> 16);
@@ -290,7 +289,8 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     wire.probe_request_count = wire.scan_type ? 2U : 0U;
     wire.version = 1U;
     for(uint8_t i = 0; i < request->ssid_count; i++) {
-        mt7921e_store_le32(&wire.ssids[i].length,
+        mt7921e_store_le32((uint8_t *) &wire + 8U +
+                           (size_t) i * 36U,
                            request->ssids[i].length);
         memcpy(wire.ssids[i].data, request->ssids[i].data,
                request->ssids[i].length);
