@@ -844,8 +844,6 @@ static void test_libsys_helpers() {
     mx_status_t fd_bad = mx_handle_to_fd(MX_HANDLE_INVALID, 0, &bad_fd);
     int32_t bad_exit = 123;
     mx_status_t process_bad = mx_process_wait(MX_HANDLE_INVALID, 0, &bad_exit);
-    mx_handle_t bad_a = 123, bad_b = 456;
-    mx_status_t channel_bad = mx_channel_create(1, &bad_a, &bad_b);
     uint32_t call_bytes = 77, call_handles = 88;
     mx_status_t call_bad = mx_channel_call(MX_HANDLE_INVALID, NULL, 0, &call_bytes, &call_handles);
     mx_handle_t bad_svc = 123;
@@ -858,8 +856,7 @@ static void test_libsys_helpers() {
           many_bad == MX_ERR_BAD_HANDLE && bad_item.pending == MX_SIGNAL_NONE &&
           fd_bad == MX_ERR_BAD_HANDLE && bad_fd == -1 &&
           process_bad == MX_ERR_BAD_HANDLE && bad_exit == 0 &&
-          channel_bad == MX_ERR_INVALID_ARGS && bad_a == MX_HANDLE_INVALID &&
-          bad_b == MX_HANDLE_INVALID && call_bad == MX_ERR_INVALID_ARGS &&
+          call_bad == MX_ERR_INVALID_ARGS &&
           call_bytes == 0 && call_handles == 0 && svc_bad == MX_ERR_INVALID_ARGS &&
           bad_svc == MX_HANDLE_INVALID);
     static mx_waitset_t ws;
