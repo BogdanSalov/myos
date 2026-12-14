@@ -454,17 +454,7 @@ int mt7921e_dma_reset(void) {
         if(mcu_ring.slots[i].busy)
             return -1;
 
-    /* Disable the WFDMA-to-DMASHDL path and bypass DMASHDL scheduling. */
-    uint32_t ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
-    mmio_write32(dma_mmio, MT7921E_GLO_CFG_EXT0,
-                 ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
-    if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
-                 MT7921E_DMASHDL_BYPASS) < 0) {
-        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\n");
-        return -1;
-    }
-
-    /* Pulse the documented WFDMA logic and DMASHDL reset bits. */
+    /* Pulse the documented WFDMA logic and DMASHDL reset bits first. */
     uint32_t reset = mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
     uint32_t reset_mask = MT7921E_RESET_LOGIC | MT7921E_RESET_DMASHDL;
     reset &= ~reset_mask;
@@ -474,6 +464,15 @@ int mt7921e_dma_reset(void) {
     mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset);
     (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
 
+    /* Then disable the WFDMA-to-DMASHDL path and bypass its scheduler. */
+    uint32_t ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
+    mmio_write32(dma_mmio, MT7921E_GLO_CFG_EXT0,
+                 ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
+    if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
+                 MT7921E_DMASHDL_BYPASS) < 0) {
+        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\n");
+        return -1;
+    }
     /* Reset software indices and restore the descriptor/ring programming. */
     fwdl_ring.producer = 0;
     mcu_ring.producer = 0;
