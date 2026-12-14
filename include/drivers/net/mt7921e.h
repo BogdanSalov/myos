@@ -40,6 +40,34 @@ typedef enum {
     MT7921E_SCAN_FAILED
 } mt7921e_scan_status_t;
 
+
+#define MT7921E_SECURITY_WEP  (1U << 0)
+#define MT7921E_SECURITY_WPA  (1U << 1)
+#define MT7921E_SECURITY_WPA2 (1U << 2)
+#define MT7921E_SECURITY_WPA3 (1U << 3)
+
+typedef struct {
+    uint8_t valid;
+    uint8_t bssid[6];
+    uint8_t ssid_length;
+    uint8_t ssid[MT7921E_SCAN_MAX_SSID_LEN];
+    uint8_t band;
+    uint8_t channel;
+    int8_t rssi_dbm;
+    uint8_t security;
+} mt7921e_scan_result_t;
+
+/*
+ * Feed a complete 802.11 Beacon or Probe Response MPDU from the data RX path.
+ * rx_channel is the channel reported by the RX descriptor (0 if unavailable).
+ * Returns 1 when a BSS was recorded, 0 for an unrelated frame, -1 if malformed.
+ */
+int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
+                          int8_t rssi_dbm, uint8_t rx_channel);
+uint32_t mt7921e_scan_result_count(void);
+int mt7921e_scan_result_get(uint32_t index, mt7921e_scan_result_t *result);
+void mt7921e_scan_results_clear(void);
+
 /* Submit one hardware scan; scan completion is reported asynchronously. */
 int mt7921e_scan_start(const mt7921e_scan_request_t *request);
 mt7921e_scan_status_t mt7921e_scan_status(void);
