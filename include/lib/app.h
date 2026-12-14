@@ -14,6 +14,7 @@
 #define APP_ICON_MAX           96u
 #define APP_CATEGORIES_MAX     128u
 #define APP_TARGET_MAX         256u
+#define APP_EVENT_QUEUE_MAX    16u
 
 #define APP_FLAG_TERMINAL      (1u << 0)
 #define APP_FLAG_WINDOWED      (1u << 1)
@@ -28,7 +29,7 @@ typedef enum app_opcode {
     APP_OP_GET,
     APP_OP_LAUNCH,
     APP_OP_OPEN,          /* Open a file with its registered application. */
-    APP_OP_SUBSCRIBE,     /* Reserved: change notifications are not implemented yet. */
+    APP_OP_SUBSCRIBE,     /* Transfers one event-channel endpoint to appd. */
     APP_OP_LIST_RUNNING,
     APP_OP_TERMINATE,
     APP_OP_REFRESH
@@ -72,8 +73,19 @@ typedef struct app_reply {
     } data;
 } app_reply_t;
 
+typedef enum app_event_type {
+    APP_EVENT_CATALOG_CHANGED = 1
+} app_event_type_t;
+
+typedef struct app_event {
+    uint32_t type;
+    uint32_t count;             /* Number of applications in the new catalog. */
+    uint64_t generation;        /* Monotonically increasing catalog revision. */
+} app_event_t;
+
 typedef struct app_client {
     mx_handle_t channel;
+    mx_handle_t event_channel;  /* One-way event stream; invalid until subscribed. */
 } app_client_t;
 
 /* Connect using the registry channel supplied by init (normally startup handle 0). */
@@ -89,6 +101,8 @@ mx_status_t app_terminate(app_client_t *client, int32_t pid);
 mx_status_t app_refresh(app_client_t *client);
 /* Open target with the application associated with its filename extension. */
 mx_status_t app_open(app_client_t *client, const char *target);
+/* Subscribe once; app_event_read is non-blocking (SHOULD_WAIT when empty). */
 mx_status_t app_subscribe(app_client_t *client);
+mx_status_t app_event_read(app_client_t *client, app_event_t *event);
 
 #endif
