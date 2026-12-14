@@ -338,6 +338,12 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         .bmc_wlan_first = 16U, .bmc_wlan_count = 1U,
         .station_wlan_first = 0U, .station_wlan_count = 1U
     };
+    mt7921e_resource_limits_t overlapping_limits = resource_limits;
+    overlapping_limits.station_wlan_first = 16U;
+    int resource_overlap_rejected =
+        mt7921e_resources_init(&overlapping_limits) < 0;
+    check("MT7921E resource manager rejects overlapping WTBL pools",
+          resource_overlap_rejected);
     mt7921e_resource_handle_t resource_a, resource_b;
     int resource_init_ok = mt7921e_resources_init(&resource_limits) == 0;
     int resource_alloc_ok = resource_init_ok &&
