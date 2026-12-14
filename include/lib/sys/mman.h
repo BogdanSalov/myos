@@ -23,7 +23,7 @@
 #define PROT_NONE       0
 #define PROT_READ       1
 #define PROT_WRITE      2
-#define PROT_EXEC       4       // accepted (no NX bit: readable memory can run)
+#define PROT_EXEC       4       // executable pages have NX cleared when supported
 
 #define MAP_SHARED      0x01
 #define MAP_PRIVATE     0x02
