@@ -89,6 +89,11 @@ uint8_t pci_config_read8(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, u
 void pci_config_write32(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint32_t v);
 void pci_config_write16(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint16_t v);
 void pci_config_write8(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint8_t v);
+// Enable memory decoding separately from bus mastering (DMA).
+int pci_enable_memory(pci_dev_t *d);
+int pci_enable_busmaster(pci_dev_t *d);
+// Map a memory BAR into the kernel; mappings currently live for the kernel lifetime.
+void *pci_map_bar(pci_dev_t *d, int bar, int write_combining);
 // Finds a capability (id) in the list, 0 if missing
 uint16_t pci_find_cap(pci_dev_t *d, uint8_t id);
 // Message signaled interrupts (with the APIC): 0 on success, -1 if not possible
