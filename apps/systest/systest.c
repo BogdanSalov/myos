@@ -3942,6 +3942,11 @@ static void test_compositor() {
 
 #define GUISHELL_READY  "/tmp/guishell.ready"
 #define GUISHELL_RESULT "/tmp/guishell.result"
+typedef struct desktop_result {
+    int failed;
+    unsigned long started;
+} desktop_result_t;
+
 
 /*
  * "systest guishell": started by the compositor as its shell (-s), with the
@@ -4069,8 +4074,9 @@ static void test_compositor_shell() {
      * off immediately after the compositor returns, so this client must not
      * be responsible for printing the final PASS marker.
      */
+    desktop_result_t result = { failed, ticks() };
     FILE *saved = fopen("/tmp/desktop.result", "w");
-    int wrote = saved && fprintf(saved, "%d %lu\n", failed, ticks()) > 0;
+    int wrote = saved && fwrite(&result, sizeof(result), 1, saved) == 1;
     if(saved)
         fclose(saved);
     if(!wrote)
@@ -4083,15 +4089,14 @@ static void test_compositor_shell() {
 
 /* Runs by init after the compositor exits, before the desktop-test poweroff. */
 static int desktop_verify(void) {
-    int client_failed = -1;
-    unsigned long started = 0;
+    desktop_result_t result;
     FILE *f = fopen("/tmp/desktop.result", "r");
-    int read_ok = f && fscanf(f, "%d %lu", &client_failed, &started) == 2;
+    int read_ok = f && fread(&result, sizeof(result), 1, f) == 1;
     if(f)
         fclose(f);
-    check("desktop client: saved all GUI assertions", read_ok && client_failed == 0);
+    check("desktop client: saved all GUI assertions", read_ok && result.failed == 0);
     check("desktop compositor: Ctrl+Alt+Backspace stopped it promptly",
-          read_ok && ticks() - started < 5000);
+          read_ok && ticks() - result.started < 5000);
     printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
     return failed;
 }
