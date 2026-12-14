@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
     if(argc != 2)
         usage();
     if(strcmp(argv[1], "-r") == 0)
-        return dump("/proc/net/route") < 0;
+        return dump("/proc/net/route");
     if(strcmp(argv[1], "-i") == 0)
         return dump("/proc/net/dev");
     if(strcmp(argv[1], "-u") == 0)
