@@ -183,7 +183,7 @@ typedef struct h_channel_read_args {
 /* A Surface describes pixel storage backed by a VMO. Window is a logical
  * compositor resource that references a Surface; neither type contains
  * geometry, stacking, focus, or drawing state. */
-#define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 #define H_RIGHTS_WINDOW     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 #define H_SURFACE_FORMAT_XRGB8888 1u
 #define H_SURFACE_MAX_WIDTH  8192u
