@@ -354,7 +354,7 @@ static const proto_ops_t inet_dgram_ops = {
 static int inet_create(socket_t *s, int protocol) {
     const inet_proto_t *prot;
     if(s->type == SOCK_STREAM)
-        return -EPROTONOSUPPORT;    // TCP: not yet
+        return tcp_create(s, protocol);
     if(s->type != SOCK_DGRAM)
         return -ESOCKTNOSUPPORT;
     if(protocol == 0 || protocol == IPPROTO_UDP)
@@ -389,5 +389,6 @@ void inet_init() {
     netdev_add_protocol(ETH_P_IP, ip_rcv);
     icmp_init();
     udp_init();
+    tcp_init();
     sock_register(&inet_family);
 }
