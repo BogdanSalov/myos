@@ -5,7 +5,8 @@
 
 /*
  * Highest BAR0 offset used by WFDMA and the L1 remap selector, plus the
- * register width. The 64 KiB remap aperture is at 0x40000. The caller must pass the actual mapped BAR length.
+ * register width. The 64 KiB remap aperture is at 0x40000. The caller must
+ * pass the actual mapped BAR length.
  */
 #define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
 
