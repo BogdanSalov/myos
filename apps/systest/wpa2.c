@@ -231,7 +231,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[26] == 100U && mcu_payload[27] == 0U &&
         mcu_payload[30] == 0x45U && mcu_payload[31] == 0x03U;
     check("MT7921 BSS_INFO_BASIC payload layout", bss_payload_ok);
-    bss_cfg.wlan_index = 0x800U;
+    bss_cfg.wlan_index = 0x400U;
     int bss_reject_wlan = mt7921e_mcu_build_bss_basic(
         mcu_payload, sizeof(mcu_payload), &bss_cfg) < 0;
     check("MT7921 BSS builder rejects out-of-range WLAN index", bss_reject_wlan);
@@ -271,7 +271,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[26] == 1U && mcu_payload[27] == 0U;
     check("MT7921 STA_REC_BASIC controlled-port transition payload",
           secure_payload_ok);
-    sta_cfg.wlan_index = 0x800U;
+    sta_cfg.wlan_index = 0x400U;
     int sta_reject_wlan = mt7921e_mcu_build_sta_basic(
         mcu_payload, sizeof(mcu_payload), &sta_cfg) < 0;
     check("MT7921 station builder rejects out-of-range WLAN index",
