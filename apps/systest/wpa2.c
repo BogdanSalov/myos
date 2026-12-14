@@ -3,6 +3,7 @@
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
+#include <drivers/net/mt7921e_mcu_sta.h>
 
 static int decode_hex(const char *hex, uint8_t *out, size_t length) {
     for(size_t i = 0; i < length; i++) {
@@ -165,7 +166,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mgmt[0] == 0U && mgmt[1] == 0U &&
         mgmt[28] == 0U && mgmt[29] == sizeof(assoc_ssid) &&
         memcmp(mgmt + 30, assoc_ssid, sizeof(assoc_ssid)) == 0 &&
-        mgmt[37] == 1U && mgmt[38] == sizeof(assoc_rates) &&
+        mgmt[35] == 1U && mgmt[36] == sizeof(assoc_rates) &&
         mgmt[41] == 48U && mgmt[42] == 20U;
     check("MT7921 WPA2 association request builder", assoc_build_ok);
 
@@ -200,6 +201,79 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mgmt, 52U, local_mac, ap_mac, 1, &assoc_response) < 0;
     check("MT7921 association response rejects truncated IE",
           assoc_bad_ie_length);
+
+
+    /* Connac2 unified BSS_INFO_BASIC and STA_REC_BASIC wire payloads. */
+    mt7921e_mcu_bss_config_t bss_cfg;
+    memset(&bss_cfg, 0, sizeof(bss_cfg));
+    bss_cfg.bss_index = 2U;
+    bss_cfg.omac_index = 3U;
+    bss_cfg.band_index = 0U;
+    bss_cfg.hardware_bss_index = 2U;
+    bss_cfg.wmm_index = 1U;
+    bss_cfg.active = 1U;
+    bss_cfg.dtim_period = 2U;
+    bss_cfg.phy_mode = 0x0cU;
+    bss_cfg.wlan_index = 0x345U;
+    bss_cfg.beacon_interval = 100U;
+    bss_cfg.non_ht_basic_phy = 0x0003U;
+    memcpy(bss_cfg.bssid, ap_mac, sizeof(ap_mac));
+    uint8_t mcu_payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE];
+    int bss_payload_length = mt7921e_mcu_build_bss_basic(
+        mcu_payload, sizeof(mcu_payload), &bss_cfg);
+    int bss_payload_ok = bss_payload_length == 36 &&
+        mcu_payload[0] == 2U && mcu_payload[4] == 0U &&
+        mcu_payload[6] == 28U && mcu_payload[8] == 1U &&
+        mcu_payload[9] == 3U && mcu_payload[10] == 2U &&
+        mcu_payload[12] == 1U && mcu_payload[14] == 1U &&
+        memcmp(mcu_payload + 18, ap_mac, 6U) == 0 &&
+        mcu_payload[24] == 0x45U && mcu_payload[25] == 0x03U &&
+        mcu_payload[26] == 100U && mcu_payload[27] == 0U &&
+        mcu_payload[30] == 0x45U && mcu_payload[31] == 0x03U;
+    check("MT7921 BSS_INFO_BASIC payload layout", bss_payload_ok);
+    bss_cfg.wlan_index = 0x800U;
+    int bss_reject_wlan = mt7921e_mcu_build_bss_basic(
+        mcu_payload, sizeof(mcu_payload), &bss_cfg) < 0;
+    check("MT7921 BSS builder rejects out-of-range WLAN index", bss_reject_wlan);
+
+    mt7921e_mcu_station_config_t sta_cfg;
+    memset(&sta_cfg, 0, sizeof(sta_cfg));
+    sta_cfg.bss_index = 2U;
+    sta_cfg.omac_index = 3U;
+    sta_cfg.wlan_index = 0x345U;
+    sta_cfg.association_id = 0x123U;
+    sta_cfg.qos = 1U;
+    memcpy(sta_cfg.peer_address, ap_mac, sizeof(ap_mac));
+    sta_cfg.connection_state = MT7921E_MCU_CONN_STATE_CONNECT;
+    sta_cfg.newly_created = 1U;
+    int sta_payload_length = mt7921e_mcu_build_sta_basic(
+        mcu_payload, sizeof(mcu_payload), &sta_cfg);
+    int sta_payload_ok = sta_payload_length == 28 &&
+        mcu_payload[0] == 2U && mcu_payload[1] == 0x45U &&
+        mcu_payload[2] == 1U && mcu_payload[4] == 1U &&
+        mcu_payload[5] == 3U && mcu_payload[6] == 3U &&
+        mcu_payload[8] == 0U && mcu_payload[10] == 16U &&
+        mcu_payload[12] == 2U && mcu_payload[14] == 1U &&
+        mcu_payload[15] == 1U &&
+        mcu_payload[16] == 0x23U && mcu_payload[17] == 0x01U &&
+        memcmp(mcu_payload + 20, ap_mac, 6U) == 0 &&
+        mcu_payload[26] == 3U && mcu_payload[27] == 0U;
+    check("MT7921 STA_REC_BASIC payload and split WLAN index", sta_payload_ok);
+    sta_cfg.connection_state = MT7921E_MCU_CONN_STATE_PORT_SECURE;
+    sta_cfg.newly_created = 0U;
+    int secure_payload_length = mt7921e_mcu_build_sta_basic(
+        mcu_payload, sizeof(mcu_payload), &sta_cfg);
+    int secure_payload_ok = secure_payload_length == 28 &&
+        mcu_payload[16] == 0x23U && mcu_payload[17] == 0x01U &&
+        mcu_payload[26] == 1U && mcu_payload[27] == 0U &&
+        mcu_payload[16 - 4] == 0U;
+    check("MT7921 STA_REC_BASIC controlled-port transition payload",
+          secure_payload_ok);
+    sta_cfg.wlan_index = 0x800U;
+    int sta_reject_wlan = mt7921e_mcu_build_sta_basic(
+        mcu_payload, sizeof(mcu_payload), &sta_cfg) < 0;
+    check("MT7921 station builder rejects out-of-range WLAN index",
+          sta_reject_wlan);
 
     mt7921e_crypto_wipe(pmk, sizeof(pmk));
     mt7921e_crypto_wipe(expected_pmk, sizeof(expected_pmk));
