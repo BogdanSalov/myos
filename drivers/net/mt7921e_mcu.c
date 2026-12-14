@@ -169,10 +169,11 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
     uint8_t *rx_packet = (uint8_t *) kmalloc(4096);
     int result = -1;
     int tx_completed = 0;
+    int packet_length = -1;
     if(tx_packet == NULL || rx_packet == NULL)
         goto out;
 
-    int packet_length = mt7921e_mcu_build_command(
+    packet_length = mt7921e_mcu_build_command(
         tx_packet, 4096, command, ext_command, sequence, flags,
         payload, payload_length);
     if(packet_length < 0)
@@ -203,7 +204,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
             }
         } else if(poll == -1) {
             /* A malformed descriptor is consumed by the DMA layer. */
-            printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\\n");
+            printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
         } else if(poll == -2) {
             /* Our private buffer is the ring's maximum-sized event buffer. */
             result = -1;
@@ -213,7 +214,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
         mdelay(1);
     }
 
-    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out\\n",
+    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out\n",
            command, sequence);
 out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
@@ -222,7 +223,7 @@ out:
         irq_flags = spin_lock_irqsave(&mcu_state_lock);
         mcu_transport_fault = 1;
         spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
-        printk(KERN_ERR "mt7921e: MCU TX did not complete; transport disabled\\n");
+        printk(KERN_ERR "mt7921e: MCU TX did not complete; transport disabled\n");
     }
     if(tx_packet)
         kfree(tx_packet);
