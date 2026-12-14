@@ -450,15 +450,23 @@ int mt7921e_firmware_download(void) {
     if(!firmware_loaded || firmware_downloaded ||
        !mt7921e_dma_is_prepared())
         return -1;
+    if(mt7921e_wait_firmware_power(1000U) < 0) {
+        printk(KERN_ERR "mt7921e: ROM MCU is not ready for firmware download\\n");
+        return -1;
+    }
     if(download_patch() < 0) {
-        printk(KERN_ERR "mt7921e: patch download failed\n");
+        printk(KERN_ERR "mt7921e: patch download failed\\n");
         return -1;
     }
     if(download_ram() < 0) {
-        printk(KERN_ERR "mt7921e: RAM firmware download failed\n");
+        printk(KERN_ERR "mt7921e: RAM firmware download failed\\n");
+        return -1;
+    }
+    if(mt7921e_wait_firmware_ready(1500U) < 0) {
+        printk(KERN_ERR "mt7921e: firmware image transferred but N9 is not ready\\n");
         return -1;
     }
     firmware_downloaded = 1;
-    printk(KERN_INFO "mt7921e: patch and RAM firmware download completed\n");
+    printk(KERN_INFO "mt7921e: patch and RAM firmware download completed; N9 ready\\n");
     return 0;
 }
