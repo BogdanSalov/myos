@@ -186,32 +186,34 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
         if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
             tx_completed = 1;
 
-        size_t received = 0;
-        int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
-        if(poll == 1) {
-            mt7921e_mcu_event_t event;
-            if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0 &&
-               event.sequence == sequence) {
-                if(event.payload_length > response_capacity) {
-                    *response_length = event.payload_length;
-                    result = -2;
-                    goto out;
+        if(!got_response) {
+            size_t received = 0;
+            int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
+            if(poll == 1) {
+                mt7921e_mcu_event_t event;
+                if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0 &&
+                   event.sequence == sequence) {
+                    if(event.payload_length > response_capacity) {
+                        *response_length = event.payload_length;
+                        result = -2;
+                    } else {
+                        if(event.payload_length && response)
+                            memcpy(response, event.payload, event.payload_length);
+                        *response_length = event.payload_length;
+                        result = 0;
+                    }
+                    got_response = 1;
                 }
-                if(event.payload_length && response)
-                    memcpy(response, event.payload, event.payload_length);
-                *response_length = event.payload_length;
-                result = 0;
+            } else if(poll == -1) {
+                printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\\n");
+            } else if(poll == -2) {
+                result = -1;
                 goto out;
             }
-        } else if(poll == -1) {
-            /* A malformed descriptor is consumed by the DMA layer. */
-            printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
-        } else if(poll == -2) {
-            /* Our private buffer is the ring's maximum-sized event buffer. */
-            result = -1;
-            goto out;
         }
 
+        if(got_response && tx_completed)
+            goto out;
         mdelay(1);
     }
 
