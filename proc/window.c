@@ -120,11 +120,7 @@ uint64_t sys_surface_get_vmo(uint64_t sh, uint64_t want) {
     s = r == 0 ? (surface_object_t *) obj : NULL;
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    uint32_t allowed = 0;
-    if(surface_rights & H_RIGHT_READ) allowed |= H_RIGHT_READ;
-    if(surface_rights & H_RIGHT_WRITE) allowed |= H_RIGHT_WRITE;
-    if(surface_rights & H_RIGHT_MAP) allowed |= H_RIGHT_MAP;
-    allowed &= s->vmo_rights;
+    uint32_t allowed = surface_rights & s->vmo_rights;
     uint32_t rights = (uint32_t) want;
     if(rights == H_RIGHT_SAME_RIGHTS)
         rights = allowed;
