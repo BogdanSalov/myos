@@ -113,6 +113,19 @@ static int load_system_font(void) {
     return system_font != 0;
 }
 
+int gui_system_font_available(void) {
+    return load_system_font();
+}
+
+int gui_system_font_draw(gui_canvas_t *canvas, int x, int baseline,
+                         const char *utf8, uint32_t color, uint32_t pixel_size) {
+    if(!canvas || !utf8 || !pixel_size || !load_system_font())
+        return -1;
+    if(gui_font_set_size(system_font, pixel_size) != GUI_FONT_OK)
+        return -1;
+    return gui_font_draw(system_font, canvas, x, baseline, utf8, color);
+}
+
 static int text_pixel_size(int scale) {
     if(scale < 1) scale = 1;
     if(scale > 256) scale = 256;
@@ -139,9 +152,10 @@ int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
                     uint32_t color, int scale) {
     if(!text || !canvas) return x;
     int size = text_pixel_size(scale);
-    if(load_system_font() &&
-       gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
-        return gui_font_draw(system_font, canvas, x, y + size, text, color);
+    int font_result = gui_system_font_draw(canvas, x, y + size, text, color,
+                                           (uint32_t)size);
+    if(font_result >= 0)
+        return font_result;
 
     if(scale < 1) scale = 1;
     if(scale > 256) scale = 256;
