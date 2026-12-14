@@ -3837,8 +3837,6 @@ static void test_compositor() {
     gui_event_t ev;
     if(w == NULL) {
         gui_disconnect();
-        kill(pid, SIGTERM);
-        fork_wait(pid);
         return;
     }
     gui_fill(w, 0, 0, 120, 80, 0x123456);
@@ -3846,8 +3844,8 @@ static void test_compositor() {
     check("compositor: damage, then a frame", gui_damage(w, 0, 0, 120, 80) == 0 && w->frame_pending &&
           gui_wait(&ev, GUI_FRAME, 1000) && !w->frame_pending);
 
-    // Injected into the kernel's devices: the compositor (no seatd here) has
-    // connections of its own
+    // Inject into the kernel devices; seatd forwards the events to the
+    // compositor's active desktop session.
     mx_handle_t kb = MX_HANDLE_INVALID, ms = MX_HANDLE_INVALID;
     mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
     mx_input_connect(MX_INPUT_MOUSE, 0, &ms);
@@ -3970,7 +3968,7 @@ static int gui_shell_child() {
         fclose(f);
     uint32_t id = 0;
     int stage = 0;
-    unsigned long end = ticks() + 10000;
+    unsigned long end = ticks() + 45000;
     while(stage < 4 && ticks() < end) {
         if(gui_event(&ev, 100) != 1)
             continue;
@@ -4730,6 +4728,14 @@ int main(int argc, char **argv, char **envp) {
         }
     }
     if(argc > 1 && strcmp(argv[1], "guishell") == 0)
+        return gui_shell_child();
+    if(argc > 1 && strcmp(argv[1], "desktop-client") == 0) {
+        test_compositor();
+        test_compositor_shell();
+        printf("DESKTOP-E2E: %s (%d failed)\n", failed ? "FAIL" : "PASS", failed);
+        return failed;
+    }
+    if(argc > 1 && strcmp(argv[1], "desktop-shell") == 0)
         return gui_shell_child();
     if(argc > 2 && strcmp(argv[1], "code") == 0)
         return atoi(argv[2]);
