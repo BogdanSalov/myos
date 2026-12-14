@@ -50,6 +50,7 @@ int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags);
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags);
 void *get_phys_addr(page_dir_t *pdir, vmm_addr_t virt);
 uint64_t vmm_nx_flag();             // PAGE_NX when the CPU supports NX, otherwise 0
+int vmm_smap_active();              // true only after CR4.SMAP is enabled
 int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write);
 size_t vmm_user_str_ok(page_dir_t *pdir, char *str, size_t max);
 void *vmm_map_mmio(mm_addr_t phys, uint64_t size, int write_combining);
