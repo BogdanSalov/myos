@@ -3897,7 +3897,7 @@ static void test_compositor() {
     // Maximized: the work area (the whole screen without panels) minus the frame
     check("compositor: maximize", gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000) &&
-          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 28 && gui_resize(w, ev.w, ev.h) == 0);
+          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28 && gui_resize(w, ev.w, ev.h) == 0);
     check("compositor: restore", gui_set_maximized(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100 &&
           gui_resize(w, 200, 100) == 0);
