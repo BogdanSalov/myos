@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <libsys.h>
 #include <font.h>
+#include <font_ot.h>
 
 #define FONT_DIR             "/assets/fonts"
 #define FONT_MAX_ENTRIES     128u
@@ -170,7 +171,7 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     int fd;
     struct stat st;
     mx_handle_t vmo = MX_HANDLE_INVALID;
-    unsigned char buffer[FONT_IO_CHUNK];
+    unsigned char *file_data;
     uint64_t offset = 0;
     mx_status_t status = MX_OK;
 
@@ -183,34 +184,51 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         close(fd);
         return MX_ERR_INVALID_ARGS;
     }
-    status = mx_vmo_create((uint64_t)st.st_size, 0, &vmo);
-    if(status != MX_OK) {
-        close(fd);
-        return status;
-    }
 
+    file_data = (unsigned char *)malloc((size_t)st.st_size);
+    if(file_data == 0) {
+        close(fd);
+        return MX_ERR_NO_MEMORY;
+    }
     while(offset < (uint64_t)st.st_size) {
-        size_t want = (uint64_t)st.st_size - offset > sizeof(buffer) ?
-                      sizeof(buffer) : (size_t)((uint64_t)st.st_size - offset);
-        ssize_t got = read(fd, buffer, want);
+        ssize_t got = read(fd, file_data + offset, (size_t)((uint64_t)st.st_size - offset));
         if(got < 0 && errno == EINTR)
             continue;
         if(got <= 0) {
             status = MX_ERR_CANCELED;
             break;
         }
-        uint64_t written = 0;
-        status = mx_vmo_write(vmo, buffer, offset, (uint64_t)got, &written);
-        if(status != MX_OK || written != (uint64_t)got) {
-            if(status == MX_OK)
-                status = MX_ERR_CANCELED;
-            break;
-        }
         offset += (uint64_t)got;
     }
     close(fd);
     if(status != MX_OK) {
-        mx_handle_close(vmo);
+        free(file_data);
+        return status;
+    }
+
+    /* Validate the SFNT and supported TrueType tables before exposing it. */
+    font_ot_face_t face;
+    if(font_ot_open(&face, file_data, (size_t)st.st_size) != FONT_OT_OK) {
+        free(file_data);
+        return MX_ERR_INVALID_ARGS;
+    }
+
+    status = mx_vmo_create((uint64_t)st.st_size, 0, &vmo);
+    offset = 0;
+    while(status == MX_OK && offset < (uint64_t)st.st_size) {
+        uint64_t chunk = (uint64_t)st.st_size - offset;
+        if(chunk > FONT_IO_CHUNK)
+            chunk = FONT_IO_CHUNK;
+        uint64_t written = 0;
+        status = mx_vmo_write(vmo, file_data + offset, offset, chunk, &written);
+        if(status == MX_OK && written != chunk)
+            status = MX_ERR_CANCELED;
+        offset += status == MX_OK ? chunk : 0;
+    }
+    free(file_data);
+    if(status != MX_OK) {
+        if(vmo != MX_HANDLE_INVALID)
+            mx_handle_close(vmo);
         return status;
     }
 
@@ -226,7 +244,6 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     record->info.size = (uint64_t)st.st_size;
     return MX_OK;
 }
-
 static void reply_header(font_reply_t *reply, uint32_t op, mx_status_t status) {
     memset(reply, 0, sizeof(*reply));
     reply->version = FONT_PROTOCOL_VERSION;
