@@ -215,7 +215,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     bss_cfg.active = 1U;
     bss_cfg.dtim_period = 2U;
     bss_cfg.phy_mode = 0x0cU;
-    bss_cfg.wlan_index = 0x345U;
+    bss_cfg.wlan_index = 0x013U;
     bss_cfg.beacon_interval = 100U;
     bss_cfg.non_ht_basic_phy = 0x0003U;
     memcpy(bss_cfg.bssid, ap_mac, sizeof(ap_mac));
@@ -228,9 +228,9 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[9] == 3U && mcu_payload[10] == 2U &&
         mcu_payload[12] == 1U && mcu_payload[14] == 1U &&
         memcmp(mcu_payload + 18, ap_mac, 6U) == 0 &&
-        mcu_payload[24] == 0x45U && mcu_payload[25] == 0x03U &&
+        mcu_payload[24] == 0x13U && mcu_payload[25] == 0x00U &&
         mcu_payload[26] == 100U && mcu_payload[27] == 0U &&
-        mcu_payload[30] == 0x45U && mcu_payload[31] == 0x03U;
+        mcu_payload[30] == 0x13U && mcu_payload[31] == 0x00U;
     check("MT7921 BSS_INFO_BASIC payload layout", bss_payload_ok);
     bss_cfg.wlan_index = 0x400U;
     int bss_reject_wlan = mt7921e_mcu_build_bss_basic(
