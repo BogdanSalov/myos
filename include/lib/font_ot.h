@@ -1,0 +1,49 @@
+#ifndef MYOS_FONT_OT_H
+#define MYOS_FONT_OT_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* Minimal SFNT reader: TrueType glyf/loca outlines and Unicode cmap 4/12.
+ * The face borrows its input buffer; keep it alive while using the face.
+ * CFF/CFF2, composite glyph expansion, hinting and shaping are not yet supported. */
+#define FONT_OT_OK 0
+#define FONT_OT_E_ARGUMENT -1
+#define FONT_OT_E_TRUNCATED -2
+#define FONT_OT_E_FORMAT -3
+#define FONT_OT_E_UNSUPPORTED -4
+#define FONT_OT_E_CAPACITY -5
+#define FONT_OT_POINT_ON_CURVE 1u
+
+typedef struct font_ot_face {
+    const uint8_t *data;
+    size_t size;
+    uint16_t units_per_em, num_glyphs, num_hmetrics;
+    int16_t loca_format;
+    uint32_t head, hhea, maxp, hmtx, hmtx_len;
+    uint32_t cmap, cmap_len, loca, loca_len, glyf, glyf_len;
+} font_ot_face_t;
+
+typedef struct font_ot_metrics {
+    int16_t ascender, descender, line_gap, left_side_bearing;
+    uint16_t advance_width;
+} font_ot_metrics_t;
+
+typedef struct font_ot_point {
+    int16_t x, y;
+    uint8_t flags, reserved;
+} font_ot_point_t;
+
+typedef struct font_ot_glyph {
+    int16_t x_min, y_min, x_max, y_max;
+    uint16_t contour_count, point_count;
+} font_ot_glyph_t;
+
+int font_ot_open(font_ot_face_t *face, const void *data, size_t size);
+uint16_t font_ot_glyph_index(const font_ot_face_t *face, uint32_t codepoint);
+int font_ot_get_metrics(const font_ot_face_t *face, uint16_t glyph, font_ot_metrics_t *out);
+/* Simple glyphs only. contour_ends contains inclusive point indices. */
+int font_ot_get_glyph(const font_ot_face_t *face, uint16_t glyph,
+                      font_ot_glyph_t *info, font_ot_point_t *points,
+                      size_t point_capacity, uint16_t *contour_ends,
+                      size_t contour_capacity);
+#endif
