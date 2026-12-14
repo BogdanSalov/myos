@@ -40,7 +40,7 @@ static const struct {
     {"nic", netdev_text_nic},
     {"arp", arp_text},
     {"route", ip_route_text},
-    {"udp", udp_text},
+    {"udp", udp_text},\n    {"tcp", tcp_text},
     {"snmp", snmp_text},
 };
 
