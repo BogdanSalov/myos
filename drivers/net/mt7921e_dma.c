@@ -5,8 +5,8 @@
  * ownership bits are hardware properties; queue bookkeeping and memory lifetime
  * are implemented independently of any external driver framework.
  *
- * The current stage only prepares rings while WFDMA and PCI bus mastering are
- * disabled. It deliberately does not start the device.
+ * This stage prepares rings and resets WFDMA/DMASHDL while PCI bus mastering
+ * and the DMA engines remain disabled.
  */
 #include <types.h>
 #include <lib/string.h>
@@ -118,30 +118,7 @@ static void ring_write(uint32_t offset, uint32_t value) {
  * Serialize selector + aperture access: another CPU must not change the
  * selector between the two MMIO operations.
  */
-static uint32_t l1_read(uint32_t address) {
-    uint64_t flags = spin_lock_irqsave(&remap_lock);
-    uint32_t page = address >> 16;
-    uint32_t offset = address & 0xffffU;
-    mmio_write32(dma_mmio, MT7921E_REMAP_REGISTER, page);
-    (void) mmio_read32(dma_mmio, MT7921E_REMAP_REGISTER);
-    uint32_t value = mmio_read32(dma_mmio,
-                                 MT7921E_REMAP_WINDOW + offset);
-    spin_unlock_irqrestore(&remap_lock, flags);
-    return value;
-}
-
-static void l1_write(uint32_t address, uint32_t value) {
-    uint64_t flags = spin_lock_irqsave(&remap_lock);
-    uint32_t page = address >> 16;
-    uint32_t offset = address & 0xffffU;
-    mmio_write32(dma_mmio, MT7921E_REMAP_REGISTER, page);
-    (void) mmio_read32(dma_mmio, MT7921E_REMAP_REGISTER);
-    mmio_write32(dma_mmio, MT7921E_REMAP_WINDOW + offset, value);
-    (void) mmio_read32(dma_mmio, MT7921E_REMAP_WINDOW + offset);
-    spin_unlock_irqrestore(&remap_lock, flags);
-}
-
-static void l1_update(uint32_t address, uint32_t clear, uint32_t set) {
+static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
     uint64_t flags = spin_lock_irqsave(&remap_lock);
     uint32_t page = address >> 16;
     uint32_t offset = address & 0xffffU;
@@ -151,8 +128,10 @@ static void l1_update(uint32_t address, uint32_t clear, uint32_t set) {
                                  MT7921E_REMAP_WINDOW + offset);
     value = (value & ~clear) | set;
     mmio_write32(dma_mmio, MT7921E_REMAP_WINDOW + offset, value);
-    (void) mmio_read32(dma_mmio, MT7921E_REMAP_WINDOW + offset);
+    uint32_t verify = mmio_read32(dma_mmio,
+                                  MT7921E_REMAP_WINDOW + offset);
     spin_unlock_irqrestore(&remap_lock, flags);
+    return (verify & clear) == 0 && (verify & set) == set ? 0 : -1;
 }
 
 static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
@@ -479,7 +458,11 @@ int mt7921e_dma_reset(void) {
     uint32_t ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
     mmio_write32(dma_mmio, MT7921E_GLO_CFG_EXT0,
                  ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
-    l1_update(MT7921E_DMASHDL_SW_CONTROL, 0, MT7921E_DMASHDL_BYPASS);
+    if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
+                 MT7921E_DMASHDL_BYPASS) < 0) {
+        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\\n");
+        return -1;
+    }
 
     /* Pulse the documented WFDMA logic and DMASHDL reset bits. */
     uint32_t reset = mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
