@@ -4011,6 +4011,12 @@ static int wait_file(const char *path, int ms) {
  * The compositor with a shell (compositor -s): the shell's panel keeps its
  * zone free of maximized windows, and it manages a window of another client
  */
+static void compositor_quit(mx_handle_t kb) {
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_BACKSPACE, 1),
+           EV(EV_KEY, KC_BACKSPACE, 0), EV(EV_KEY, KC_LEFTALT, 0), EV(EV_KEY, KC_LEFTCTRL, 0),
+           EV(EV_SYN, SYN_REPORT, 0));
+}
+
 static void test_compositor_shell() {
     int ready = wait_file(GUISHELL_READY, 5000);
     check("compositor shell: init launched the privileged shell", ready);
@@ -4052,6 +4058,23 @@ static void test_compositor_shell() {
     }
     check("compositor shell: privileged shell checks passed", result == 0);
     gui_disconnect();
+
+    mx_handle_t kb = MX_HANDLE_INVALID;
+    int have_kb = mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == 0;
+    check("compositor: test can inject shutdown shortcut", have_kb);
+    if(have_kb)
+        compositor_quit(kb);
+    int stopped = 0;
+    for(int i = 0; i < 100 && !stopped; i++) {
+        stopped = gui_connect() < 0;
+        if(!stopped) {
+            gui_disconnect();
+            msleep(20);
+        }
+    }
+    check("compositor: Ctrl+Alt+Backspace ends the init-managed compositor", stopped);
+    if(have_kb)
+        mx_handle_close(kb);
 }
 
 /*
