@@ -362,10 +362,12 @@ static void mt7921e_event_timer(uint64_t now_ns) {
     if(!mt7921e_ready)
         return;
 
-    /* MCU events and ordinary 802.11 traffic use separate hardware rings. */
-    (void) mt7921e_mcu_poll_events(8);
-
-    for(unsigned budget = 0; budget < 8U; budget++) {
+    /*
+     * Drain the bounded data ring before accepting SCAN_DONE. Firmware sends
+     * the completion event after its scan results; this ordering makes the
+     * result snapshot visible before userspace observes COMPLETE.
+     */
+    for(unsigned budget = 0; budget < MT7921E_DMA_RX_DATA_COUNT; budget++) {
         size_t frame_length = 0;
         int8_t rssi_dbm = -127;
         uint8_t channel = 0;
@@ -380,6 +382,9 @@ static void mt7921e_event_timer(uint64_t now_ns) {
         (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
                                      rssi_dbm, channel);
     }
+
+    /* MCU events and ordinary 802.11 traffic use separate hardware rings. */
+    (void) mt7921e_mcu_poll_events(8);
 }
 
 
