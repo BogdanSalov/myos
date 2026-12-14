@@ -498,7 +498,8 @@ static int serve_request(mx_handle_t channel) {
     switch(req.op) {
         case APP_OP_LIST:
             /* Serve the cached catalog; only APP_OP_REFRESH performs I/O. */
-            if(catalog_snapshot_valid) {
+            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
+            if(st == MX_OK) {
                 reply.count = catalog_count;
                 memcpy(reply.data.apps, catalog, catalog_count * sizeof(app_entry_t));
             }
