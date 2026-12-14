@@ -11,10 +11,10 @@ static void print_ssid(const uint8_t *ssid, uint8_t length) {
     putchar('"');
     for(uint8_t i = 0; i < length; i++) {
         uint8_t c = ssid[i];
-        if(c >= 32U && c < 127U && c != '"' && c != '\\\\')
+        if(c >= 32U && c < 127U && c != '"')
             putchar(c);
         else
-            printf("\\\\x%02x", c);
+            printf("\\x%02x", c);
     }
     putchar('"');
 }
@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
             continue;
 
         print_ssid(result.ssid, result.ssid_length);
-        printf("  %02x:%02x:%02x:%02x:%02x:%02x  ",
+            printf("\\x%02x", c);
                result.bssid[0], result.bssid[1], result.bssid[2],
                result.bssid[3], result.bssid[4], result.bssid[5]);
         printf("%3d dBm  ", result.rssi_dbm);
