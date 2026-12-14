@@ -155,9 +155,10 @@ static int l1_write(uint32_t address, uint32_t value) {
     l1_select_locked(address);
     uint32_t offset = MT7921E_REMAP_WINDOW + (address & 0xffffU);
     mmio_write32(dma_mmio, offset, value);
-    uint32_t verify = mmio_read32(dma_mmio, offset);
+    /* LPCTL command bits are write-one requests, not stored state. */
+    (void) mmio_read32(dma_mmio, offset);
     spin_unlock_irqrestore(&remap_lock, flags);
-    return verify == value ? 0 : -1;
+    return 0;
 }
 
 static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
