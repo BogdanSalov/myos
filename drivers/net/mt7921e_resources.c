@@ -123,7 +123,7 @@ int mt7921e_resources_allocate(mt7921e_resource_handle_t *handle) {
                  resource_limits.omac_count, &omac) < 0 ||
        find_free(wlan_slots, resource_limits.wlan_first,
                  resource_limits.wlan_count, &wlan) < 0) {
-        spin_unlock_irqrestore(&resource_lock, flags);
+        resource_lock_release(flags);
         memset(handle, 0, sizeof(*handle));
         return -2;
     }
