@@ -162,7 +162,8 @@ int multiboot2_parse(uint32_t magic, uintptr_t addr, boot_info_t *info) {
                     if(tag->type == MB2_TAG_ACPI_NEW) {
                         if(len < 36 || src[15] < 2)
                             break;
-                        uint32_t rsdp_len = *(const uint32_t *) (src + 20);
+                        uint32_t rsdp_len;
+                        memcpy(&rsdp_len, src + 20, sizeof(rsdp_len));
                         if(rsdp_len < 36 || rsdp_len > len ||
                            !rsdp_checksum(src, rsdp_len))
                             break;
