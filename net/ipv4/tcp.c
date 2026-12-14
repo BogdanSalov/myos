@@ -312,6 +312,7 @@ static int tcp_connect(socket_t *s, const struct sockaddr *a, socklen_t len) {
     rtable_t rt;
     int r = ip_route_output(c->raddr, c->laddr, &rt);
     if(r < 0) return r;
+    if(!c->laddr) c->laddr = rt.src;
     if(!c->lport && (r = tcp_bind_port(c, 0)) < 0) return r;
     c->iss = (uint32_t)clock_ns();
     c->snd_una = c->iss; c->snd_nxt = c->iss + 1;
@@ -392,8 +393,8 @@ static int tcp_wait_ack(tcp_conn_t *c, uint32_t end_seq) {
 }
 
 static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
-    (void)flags;
     tcp_conn_t *c = tc(s);
+    int nonblock = sock_nonblock(s, flags);
     if(c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) return -ENOTCONN;
     if(c->shut_wr) return -EPIPE;
     if(m->nfds) return -EOPNOTSUPP;
@@ -418,9 +419,10 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
         uint32_t seq = c->snd_nxt;
         c->snd_nxt += (uint32_t)n;
         int r = -ETIMEDOUT;
-        for(int attempt = 0; attempt < TCP_RETRIES; attempt++) {
+        int attempts = nonblock ? 1 : TCP_RETRIES;
+        for(int attempt = 0; attempt < attempts; attempt++) {
             r = tcp_xmit(c, TF_ACK | TF_PSH, seq, c->rcv_nxt, buf, n);
-            if(r < 0) break;
+            if(r < 0 || nonblock) break;
             r = tcp_wait_ack(c, seq + (uint32_t)n);
             if(r == 0) break;
             if(r != -ETIMEDOUT) break;
