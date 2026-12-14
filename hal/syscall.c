@@ -465,6 +465,7 @@ static int spawn_ctty(process_t *me, tty_t **out) {
 }
 
 typedef struct h_process_spawn_cwd_args {
+    uint32_t size, version;
     uint64_t path, argv, envp, handles;
     uint32_t nhandles, flags;
     uint64_t cwd;             // NULL: inherit; otherwise a path resolved for the child
@@ -569,6 +570,8 @@ static uint64_t sys_process_spawn_cwd(uint64_t uargs) {
         return E(EFAULT);
     h_process_spawn_cwd_args_t args;
     memcpy(&args, (void *) uargs, sizeof(args));
+    if(args.size != sizeof(args) || args.version != 1)
+        return E(EINVAL);
     return sys_process_spawn_impl(args.path, args.argv, args.envp, args.handles,
                                   args.nhandles, args.flags, args.cwd);
 }
