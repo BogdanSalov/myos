@@ -11,8 +11,8 @@
  * -w: quit after so many seconds without traffic
  */
 static void usage() {
-    fprintf(stderr, "usage: nc -u [-w secs] address port\n"
-                    "       nc -u -l [-w secs] [-p] port\n");
+    fprintf(stderr, "usage: nc [-u] [-w secs] address port\n"
+                    "       nc [-u] -l [-w secs] [-p] port\n");
     exit(1);
 }
 
@@ -46,10 +46,6 @@ int main(int argc, char **argv) {
             args[nargs++] = argv[i];
         else
             usage();
-    }
-    if(!udp) {
-        fprintf(stderr, "nc: only UDP (-u) for now: TCP is not there yet\n");
-        return 1;
     }
     if(nargs != (listen_mode ? 1 : 2))
         usage();
