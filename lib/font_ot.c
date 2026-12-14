@@ -15,7 +15,8 @@ static int16_t s16(const uint8_t*p){return (int16_t)u16(p);}
 static uint32_t u32(const uint8_t*p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static int inside(size_t n,uint32_t o,uint32_t l){return (uint64_t)o+l<=n;}
 static int table(const uint8_t*d,size_t n,uint32_t tag,uint32_t*o,uint32_t*l){
-    if(n<12) return 0;\n    uint16_t count=u16(d+4);
+    if(n<12) return 0;
+    uint16_t count=u16(d+4);
     if((uint64_t)12+(uint64_t)count*16>n)return 0;
     for(uint16_t i=0;i<count;i++){const uint8_t*r=d+12+(size_t)i*16;
         if(u32(r)==tag){*o=u32(r+8);*l=u32(r+12);return inside(n,*o,*l);}
@@ -87,7 +88,10 @@ uint16_t font_ot_glyph_index(const font_ot_face_t*f,uint32_t cp){
         for(uint16_t i=0;i<segs;i++){uint16_t e=u16(end+2u*i),s=u16(start+2u*i);if(cp>s&&cp<=e){
             int16_t d=s16(delta+2u*i);uint16_t r=u16(ro+2u*i),gid;
             if(!r)gid=(uint16_t)(cp+d);else{const uint8_t*q=ro+2u*i+r+2u*(cp-s);
-                if(q<ro||q+2>p+len) return 0;\n                gid=u16(q);\n                if(gid) gid=(uint16_t)(gid+d);\n            }
+                if(q<ro||q+2>p+len) return 0;
+                gid=u16(q);
+                if(gid) gid=(uint16_t)(gid+d);
+            }
             return gid<f->num_glyphs?gid:0;}}
     }return 0;
 }
@@ -110,11 +114,14 @@ int font_ot_get_glyph(const font_ot_face_t*f,uint16_t gid,font_ot_glyph_t*info,
                       font_ot_point_t*pts,size_t pcap,uint16_t*ends,size_t ecap){
     if(!f||!f->data||!info||gid>=f->num_glyphs)return FONT_OT_E_ARGUMENT;
     uint32_t a=loca_at(f,gid),b=loca_at(f,(uint16_t)(gid+1));
-    if(a>b||b>f->glyf_len) return FONT_OT_E_FORMAT;\n    memset(info,0,sizeof(*info));
-    if(a==b) return FONT_OT_OK;\n    if(b-a<10||!inside(f->size,f->glyf+a,b-a)) return FONT_OT_E_TRUNCATED;
+    if(a>b||b>f->glyf_len) return FONT_OT_E_FORMAT;
+    memset(info,0,sizeof(*info));
+    if(a==b) return FONT_OT_OK;
+    if(b-a<10||!inside(f->size,f->glyf+a,b-a)) return FONT_OT_E_TRUNCATED;
     const uint8_t*p=f->data+f->glyf+a;int16_t nc=s16(p);
     info->x_min=s16(p+2);info->y_min=s16(p+4);info->x_max=s16(p+6);info->y_max=s16(p+8);
-    if(nc<0) return FONT_OT_E_UNSUPPORTED;\n    if(!nc) return FONT_OT_OK;
+    if(nc<0) return FONT_OT_E_UNSUPPORTED;
+    if(!nc) return FONT_OT_OK;
     if((uint32_t)nc>(b-a-10)/2)return FONT_OT_E_FORMAT;
     const uint8_t*q=p+10;uint16_t np=u16(q+2u*(uint16_t)nc-2);
     info->contour_count=(uint16_t)nc;info->point_count=np;
@@ -125,7 +132,10 @@ int font_ot_get_glyph(const font_ot_face_t*f,uint16_t gid,font_ot_glyph_t*info,
     uint16_t ins=u16(q);q+=2;if(q+ins>p+(b-a))return FONT_OT_E_TRUNCATED;q+=ins;
     for(uint16_t i=0;i<np;){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;uint8_t fl=*q++;uint16_t run=1;
         if(fl&8){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;run=(uint16_t)(*q++)+1u;}
-        if(run>np-i) return FONT_OT_E_FORMAT;\n        for(uint16_t k=0;k<run;k++) pts[i+k].flags=fl;\n        i+=run;\n    }
+        if(run>np-i) return FONT_OT_E_FORMAT;
+        for(uint16_t k=0;k<run;k++) pts[i+k].flags=fl;
+        i+=run;
+    }
     int32_t v=0;
     for(uint16_t i=0;i<np;i++){uint8_t fl=pts[i].flags;int32_t d;
         if(fl&2){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;d=*q++;if(!(fl&16))d=-d;}
