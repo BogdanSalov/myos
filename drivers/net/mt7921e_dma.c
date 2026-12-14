@@ -713,11 +713,21 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
                          ((uint32_t) raw[offset + 5U] << 8) |
                          ((uint32_t) raw[offset + 6U] << 16) |
                          ((uint32_t) raw[offset + 7U] << 24);
+        offset += 8U;
+        if(rxd1 & (1U << 15)) {
+            /* Group 5 carries the final RXV sample used for signal strength. */
+            if(received - offset < 72U) {
+                rx_data_recycle(idx);
+                return -1;
+            }
+            prxv1 = (uint32_t) raw[offset + 24U] |
+                    ((uint32_t) raw[offset + 25U] << 8) |
+                    ((uint32_t) raw[offset + 26U] << 16) |
+                    ((uint32_t) raw[offset + 27U] << 24);
+            offset += 72U;
+        }
         uint8_t rcpi0 = (uint8_t) prxv1;
         *rssi_dbm = (int8_t) (((int) rcpi0 - 220) / 2);
-        offset += 8U;
-        if(rxd1 & (1U << 15))
-            offset += 72U; /* RXD group 5 */
     }
 
     offset += (size_t) ((rxd2 >> 14) & 0x3U) * 2U;
