@@ -86,9 +86,8 @@ static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
 
     points = info.point_count ? info.point_count : 1;
     contours = info.contour_count ? info.contour_count : 1;
-    if(info.point_count > (SIZE_MAX - 1) / GUI_FONT_CURVE_STEPS)
-        return GUI_FONT_E_OVERFLOW;
-    vertices = info.point_count * GUI_FONT_CURVE_STEPS + 1;
+    /* point_count is uint16_t, so this product fits in 32-bit size_t. */
+    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1;
 
     rc = ensure_array((void **)&font->workspace.points,
                       &font->workspace.point_capacity,
