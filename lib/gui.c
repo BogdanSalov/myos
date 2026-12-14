@@ -39,8 +39,11 @@ int gui_channel_create(void) {
         int e = errno; h_close(pair[0]); h_close(pair[1]); errno = e; return -1;
     }
     gui_msg_t reply;
-    uint32_t bytes = 0, handles = 0;
-    if(h_channel_read(sock, &reply, sizeof(reply), 0, 0, &bytes, &handles) < 0 ||
+    uint32_t bytes = 0, handles = 0, observed = 0;
+    if(h_wait_one(sock, H_SIGNAL_READABLE | H_SIGNAL_PEER_CLOSED,
+                  H_TIMEOUT_INFINITE, &observed) < 0 ||
+       !(observed & H_SIGNAL_READABLE) ||
+       h_channel_read(sock, &reply, sizeof(reply), 0, 0, &bytes, &handles) < 0 ||
        bytes != sizeof(reply) || handles != 0 || reply.type != GUI_ATTACHED) {
         int e = errno ? errno : EPROTO; h_close(pair[1]); errno = e; return -1;
     }
