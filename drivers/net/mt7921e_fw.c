@@ -26,7 +26,6 @@
 #define MCU_CMD_PATCH_START         0x05U
 #define MCU_CMD_PATCH_FINISH        0x07U
 #define MCU_CMD_PATCH_SEMAPHORE     0x10U
-#define MCU_CMD_FW_SCATTER          0xeeU
 
 #define PATCH_SEM_GET               1U
 #define PATCH_SEM_RELEASE           0U
@@ -46,6 +45,9 @@
 #define DL_CONFIG_ENCRY_MODE_SEL    (1U << 6)
 #define DL_MODE_NEED_RSP            (1U << 31)
 
+#define FW_FEATURE_SET_ENCRYPT      (1U << 0)
+#define FW_FEATURE_SET_KEY_MASK     (3U << 1)
+#define FW_FEATURE_ENCRYPT_MODE     (1U << 4)
 #define FW_FEATURE_OVERRIDE_ADDR    (1U << 5)
 #define FW_FEATURE_NON_DL           (1U << 6)
 #define FW_START_OVERRIDE           (1U << 0)
@@ -415,6 +417,12 @@ static int download_ram(void) {
         uint32_t address = read_le32(&regions[i].addr);
         uint32_t mode = DL_MODE_NEED_RSP;
         uint8_t feature = regions[i].feature_set;
+        if(feature & FW_FEATURE_SET_ENCRYPT)
+            mode |= DL_MODE_ENCRYPT | DL_MODE_RESET_SEC_IV;
+        mode |= ((uint32_t) (feature & FW_FEATURE_SET_KEY_MASK) >> 1)
+                << DL_MODE_KEY_SHIFT;
+        if(feature & FW_FEATURE_ENCRYPT_MODE)
+            mode |= DL_CONFIG_ENCRY_MODE_SEL;
 
         if(!(feature & FW_FEATURE_NON_DL)) {
             if(feature & FW_FEATURE_OVERRIDE_ADDR)
