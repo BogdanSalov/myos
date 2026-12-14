@@ -15,11 +15,11 @@ static mx_status_t app_call(app_client_t *client, const app_request_t *request,
         request, handles, sizeof(*request), nhandles,
         reply, 0, sizeof(*reply), 0
     };
-    uint32_t bytes = 0, handles = 0;
-    mx_status_t st = mx_channel_call(client->channel, &args, MX_TIME_INFINITE, &bytes, &handles);
+    uint32_t bytes = 0, actual_handles = 0;
+    mx_status_t st = mx_channel_call(client->channel, &args, MX_TIME_INFINITE, &bytes, &actual_handles);
     if(st != MX_OK)
         return st;
-    if(handles != 0 || bytes < offsetof(app_reply_t, data) || reply->op != request->op)
+    if(actual_handles != 0 || bytes < offsetof(app_reply_t, data) || reply->op != request->op)
         return MX_ERR_INVALID_ARGS;
     if(actual)
         *actual = bytes;
