@@ -86,6 +86,8 @@ int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
         return -1;
     if(eapol[1] != EAPOL_TYPE_KEY)
         return 0;
+    if(eapol[0] < 1U || eapol[0] > 3U)
+        return -1;
     if(body_length < EAPOL_KEY_FIXED)
         return -1;
 
@@ -97,6 +99,8 @@ int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
     key->eapol = eapol;
     key->eapol_length = EAPOL_HEADER_SIZE + body_length;
     key->eapol_version = eapol[0];
+    if(body[0] != 2U) /* RSN (WPA2) key descriptor. */
+        return 0;
     key->descriptor_type = body[0];
     key->key_info = get_be16(body + 1U);
     key->key_length = get_be16(body + 3U);
