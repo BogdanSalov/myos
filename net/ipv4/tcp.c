@@ -171,7 +171,6 @@ static void tcp_rcv(netbuf_t *nb) {
     be16 sport = h->source, dport = h->dest;
     uint32_t seq = ntohl(h->seq), ack = ntohl(h->ack);
     uint8_t flags = h->flags;
-    uint8_t *payload = nb->data + hlen;
     size_t plen = nb->len - hlen;
     tcp_conn_t *c;
     uint64_t f = spin_lock_irqsave(&tcp_lock);
@@ -217,16 +216,22 @@ static void tcp_rcv(netbuf_t *nb) {
     if(c->state == TCP_SYN_RECEIVED && (flags & TF_ACK) && ack == c->snd_nxt) {
         c->snd_una = ack; c->state = TCP_ESTABLISHED;
         tcp_conn_t *p = c->parent;
+        spin_unlock_irqrestore(&c->lock, f);
         if(p) {
+            uint64_t pf = spin_lock_irqsave(&p->lock);
             if(p->pending < p->backlog) {
                 c->accept_next = NULL;
                 if(p->accept_tail) p->accept_tail->accept_next = c;
                 else p->accept_head = c;
-                p->accept_tail = c; p->pending++;
-            } else c->err = ECONNREFUSED;
+                p->accept_tail = c;
+                p->pending++;
+            } else {
+                c->err = ECONNREFUSED;
+                c->state = TCP_CLOSED;
+            }
+            spin_unlock_irqrestore(&p->lock, pf);
+            tcp_wake(p);
         }
-        spin_unlock_irqrestore(&c->lock, f);
-        if(p) tcp_wake(p);
         netbuf_free(nb); return;
     }
     if(c->state != TCP_ESTABLISHED && c->state != TCP_FIN_WAIT && c->state != TCP_CLOSE_WAIT) {
