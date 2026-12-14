@@ -124,6 +124,82 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mpdu, sizeof(mpdu), &parsed) < 0;
     check("WPA2 EAPOL parser validates key-data length", key_data_ok);
 
+
+    /* Open-system authentication and WPA2-PSK/CCMP association framing. */
+    static const uint8_t local_mac[6] = {0x02,0x11,0x22,0x33,0x44,0x55};
+    static const uint8_t ap_mac[6] = {0x02,0xaa,0xbb,0xcc,0xdd,0xee};
+    static const uint8_t assoc_ssid[] = {'M','y','N','e','t'};
+    static const uint8_t assoc_rates[] = {0x82,0x84,0x8b,0x96};
+    uint8_t mgmt[128];
+    int auth_length = mt7921e_auth_build_request(
+        mgmt, sizeof(mgmt), ap_mac, local_mac, ap_mac, 7U);
+    int auth_build_ok = auth_length == 30 &&
+        mgmt[0] == 0xb0U && mgmt[1] == 0U &&
+        mgmt[22] == 0x70U && mgmt[23] == 0U &&
+        mgmt[24] == 0U && mgmt[26] == 1U;
+    check("MT7921 open-system authentication request builder", auth_build_ok);
+
+    memset(mgmt, 0, sizeof(mgmt));
+    mgmt[0] = 0xb0U;
+    memcpy(mgmt + 4, local_mac, 6);
+    memcpy(mgmt + 10, ap_mac, 6);
+    memcpy(mgmt + 16, ap_mac, 6);
+    mgmt[24] = 0U; mgmt[26] = 2U; mgmt[28] = 0U;
+    uint16_t auth_status = 0xffffU;
+    int auth_parse_ok = mt7921e_auth_parse_response(
+        mgmt, 30U, local_mac, ap_mac, &auth_status) == 0 &&
+        auth_status == 0U;
+    check("MT7921 authentication response parser", auth_parse_ok);
+    mgmt[26] = 3U;
+    int auth_reject_bad_transaction = mt7921e_auth_parse_response(
+        mgmt, 30U, local_mac, ap_mac, &auth_status) < 0;
+    check("MT7921 authentication parser rejects wrong transaction",
+          auth_reject_bad_transaction);
+
+    int assoc_length = mt7921e_assoc_build_request(
+        mgmt, sizeof(mgmt), ap_mac, local_mac, ap_mac, 8U,
+        assoc_ssid, sizeof(assoc_ssid), assoc_rates, sizeof(assoc_rates),
+        0x0431U, 10U);
+    int assoc_build_ok = assoc_length == 24 + 4 + 2 + 5 + 2 + 4 + 22 &&
+        mgmt[0] == 0U && mgmt[1] == 0U &&
+        mgmt[28] == 0U && mgmt[29] == sizeof(assoc_ssid) &&
+        memcmp(mgmt + 30, assoc_ssid, sizeof(assoc_ssid)) == 0 &&
+        mgmt[37] == 1U && mgmt[38] == sizeof(assoc_rates) &&
+        mgmt[43] == 48U && mgmt[44] == 20U;
+    check("MT7921 WPA2 association request builder", assoc_build_ok);
+
+    /* Synthetic successful association response with canonical RSN IE. */
+    memset(mgmt, 0, sizeof(mgmt));
+    mgmt[0] = 0x10U;
+    memcpy(mgmt + 4, local_mac, 6);
+    memcpy(mgmt + 10, ap_mac, 6);
+    memcpy(mgmt + 16, ap_mac, 6);
+    mgmt[24] = 0x31U; mgmt[25] = 0x04U;
+    mgmt[26] = 0U; mgmt[27] = 0U;
+    mgmt[28] = 1U; mgmt[29] = 0xc0U;
+    static const uint8_t rsn_ie[22] = {
+        48U,20U,1U,0U,0x00,0x0f,0xac,0x04,1U,0U,
+        0x00,0x0f,0xac,0x04,1U,0U,0x00,0x0f,0xac,0x02,0U,0U
+    };
+    memcpy(mgmt + 30, rsn_ie, sizeof(rsn_ie));
+    mt7921e_assoc_response_t assoc_response;
+    int assoc_parse_ok = mt7921e_assoc_parse_response(
+        mgmt, 52U, local_mac, ap_mac, 1, &assoc_response) == 0 &&
+        assoc_response.status_code == 0U &&
+        assoc_response.association_id == 1U &&
+        assoc_response.has_rsn == 1U;
+    check("MT7921 association response validates WPA2 RSN IE",
+          assoc_parse_ok);
+    int assoc_missing_rsn = mt7921e_assoc_parse_response(
+        mgmt, 30U, local_mac, ap_mac, 1, &assoc_response) < 0;
+    check("MT7921 association response rejects missing WPA2 RSN IE",
+          assoc_missing_rsn);
+    mgmt[31] = 21U;
+    int assoc_bad_ie_length = mt7921e_assoc_parse_response(
+        mgmt, 52U, local_mac, ap_mac, 1, &assoc_response) < 0;
+    check("MT7921 association response rejects truncated IE",
+          assoc_bad_ie_length);
+
     mt7921e_crypto_wipe(pmk, sizeof(pmk));
     mt7921e_crypto_wipe(expected_pmk, sizeof(expected_pmk));
     mt7921e_crypto_wipe(test_pmk, sizeof(test_pmk));
