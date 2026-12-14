@@ -37,7 +37,7 @@ static int valid_unicast(const uint8_t address[6]) {
 }
 
 static int valid_wlan_index(uint16_t index) {
-    return index <= 0x07ffU;
+    return index <= 0x03ffU;
 }
 
 int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
