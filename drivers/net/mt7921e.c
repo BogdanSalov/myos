@@ -1,8 +1,8 @@
 /*
  * MediaTek MT7921E (PCIe) bring-up.
  *
- * Stage 4: PCI discovery, BAR0 mapping, firmware file validation and
- * pre-firmware WFDMA ring preparation. DMA stays disabled until MCU transport
+ * Stage 5: PCI discovery, L1 register access, firmware validation and
+ * pre-firmware WFDMA/DMASHDL reset. DMA stays disabled until MCU transport
  * submission/completion handling is installed.
  */
 #include <types.h>
@@ -75,6 +75,13 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
     mt7921e_mmio = (volatile uint8_t *) mmio;
+
+    if(mt7921e_dma_reset() < 0) {
+        printk(KERN_ERR "mt7921e: WFDMA/DMASHDL reset failed\\n");
+        mt7921e_mmio = NULL;
+        mt7921e_dma_release();
+        return -1;
+    }
 
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
