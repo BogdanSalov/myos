@@ -361,11 +361,11 @@ static void stats_report(const char *tag, uint64_t now) {
     printf("compositor: profile occlusion pixels_saved=%llu surfaces=%llu spans=%llu enabled=%d\n",
            (unsigned long long)stats.occlusion_pixels_saved,
            (unsigned long long)stats.occlusion_surfaces,
-           (unsigned long long)stats.occlusion_spans, renderer_optimized);
+           (unsigned long long)stats.occlusion_spans, renderer_optimized && scenegraph_enabled);
     printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\n",
            scene_node_count, (unsigned long long)scene_cache_rebuilds,
            (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
-           (unsigned long long)composition_cache_hits, renderer_optimized);
+           (unsigned long long)composition_cache_hits, renderer_optimized && scenegraph_enabled);
     printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",
            scenegraph_enabled, scene_node_count, scene_node_peak);
 }
@@ -1698,6 +1698,7 @@ static void scene_rebuild(void) {
     }
     for(int n = 0; n < scene_node_count; n++)
         scene_build_composition(&scene_nodes[n]);
+    if(scene_node_count > scene_node_peak) scene_node_peak = scene_node_count;
     scene_signature_cached = scene_signature();
     scene_cache_valid = 1;
     scene_cache_rebuilds++;
@@ -2016,6 +2017,7 @@ static void key_event(input_event_t *e) {
     if(e->value == 1 && ctrl_alt && e->code == KC_G) {
         scenegraph_enabled = !scenegraph_enabled;
         scene_cache_valid = 0;
+        if(!scenegraph_enabled) scene_node_count = 0;
         mark_full_dirty();
         printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\\n",
                scenegraph_enabled ? "enabled" : "disabled",
