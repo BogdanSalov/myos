@@ -231,8 +231,8 @@ int gui_font_width(const gui_font_t *font, const char *utf8) {
                 font->pixel_size,font->face.units_per_em);
         }
         if(font_ot_get_metrics(&font->face,glyph,&metrics)==FONT_OT_OK)
-            width+=((uint64_t)metrics.advance_width*font->pixel_size+
-                    font->face.units_per_em/2)/font->face.units_per_em;
+            width+=(int64_t)(((uint64_t)metrics.advance_width*font->pixel_size+
+                    font->face.units_per_em/2)/font->face.units_per_em);
         memset(&previous_pair,0,sizeof(previous_pair));
         if(*p) {
             const unsigned char *look=p;
