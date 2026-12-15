@@ -223,61 +223,6 @@ int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
 
 
 /*
- * Submit one already-built station-to-AP data MPDU through hardware CCMP.
- * The caller sets the Protected bit but leaves the body plaintext: Connac2
- * encrypts it with the pairwise or GTK key installed in the selected WTBL.
- */
-int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length) {
-    if(!mt7921e_ready || mpdu == NULL || mpdu_length < 25U)
-        return -1;
-
-    const uint8_t *frame=(const uint8_t*)mpdu;
-    uint16_t fc=(uint16_t)frame[0]|((uint16_t)frame[1]<<8);
-    if(((fc>>2)&3U)!=2U || (fc&0x4000U)==0U ||
-       (fc&0x0300U)!=0x0100U)
-        return -1;
-
-    mt7921e_resource_handle_t resources;
-    uint8_t bssid[6], station[6], omac_index;
-    uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
-    if(mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_SECURED) {
-        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
-        return -1;
-    }
-    memcpy(&resources,&mt7921e_wpa2_station.resources,sizeof(resources));
-    memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
-    memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
-    omac_index=resources.omac_index;
-    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
-
-    if(!mt7921e_resources_valid(&resources) ||
-       memcmp(frame+4U,bssid,sizeof(bssid))!=0 ||
-       memcmp(frame+10U,station,sizeof(station))!=0) {
-        mt7921e_crypto_wipe(&resources,sizeof(resources));
-        mt7921e_crypto_wipe(bssid,sizeof(bssid));
-        mt7921e_crypto_wipe(station,sizeof(station));
-        return -1;
-    }
-
-    /* In a ToDS frame Address 3 is the destination; select the BMC WTBL
-       entry for multicast and the AP peer WTBL entry for unicast. */
-    uint16_t wlan_index=(frame[16U]&1U) ?
-        resources.interface_wlan_index : resources.station_wlan_index;
-    uint8_t txd[MT7921E_TXD_SIZE];
-    int result=mt7921e_txwi_build_protected_80211(
-        txd,mpdu,mpdu_length,wlan_index,omac_index);
-    if(result==0)
-        result=mt7921e_dma_data_tx_submit(txd,sizeof(txd),mpdu,mpdu_length);
-    mt7921e_crypto_wipe(txd,sizeof(txd));
-    mt7921e_crypto_wipe(&resources,sizeof(resources));
-    mt7921e_crypto_wipe(bssid,sizeof(bssid));
-    mt7921e_crypto_wipe(station,sizeof(station));
-    return result;
-}
-
-
-
-/*
  * Station-side first handshake response. Randomness is obtained only from
  * the CPU's fail-closed RDRAND interface; there is no time/PRNG fallback.
  */
@@ -619,6 +564,60 @@ mt7921e_wpa2_station_state_t mt7921e_wpa2_station_state(void) {
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
     return state;
 }
+
+/*
+ * Submit one already-built station-to-AP data MPDU through hardware CCMP.
+ * The caller sets the Protected bit but leaves the body plaintext: Connac2
+ * encrypts it with the pairwise or GTK key installed in the selected WTBL.
+ */
+int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length) {
+    if(!mt7921e_ready || mpdu == NULL || mpdu_length < 25U)
+        return -1;
+
+    const uint8_t *frame=(const uint8_t*)mpdu;
+    uint16_t fc=(uint16_t)frame[0]|((uint16_t)frame[1]<<8);
+    if(((fc>>2)&3U)!=2U || (fc&0x4000U)==0U ||
+       (fc&0x0300U)!=0x0100U)
+        return -1;
+
+    mt7921e_resource_handle_t resources;
+    uint8_t bssid[6], station[6], omac_index;
+    uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_SECURED) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+        return -1;
+    }
+    memcpy(&resources,&mt7921e_wpa2_station.resources,sizeof(resources));
+    memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
+    memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
+    omac_index=resources.omac_index;
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+
+    if(!mt7921e_resources_valid(&resources) ||
+       memcmp(frame+4U,bssid,sizeof(bssid))!=0 ||
+       memcmp(frame+10U,station,sizeof(station))!=0) {
+        mt7921e_crypto_wipe(&resources,sizeof(resources));
+        mt7921e_crypto_wipe(bssid,sizeof(bssid));
+        mt7921e_crypto_wipe(station,sizeof(station));
+        return -1;
+    }
+
+    /* In a ToDS frame Address 3 is the destination; select the BMC WTBL
+       entry for multicast and the AP peer WTBL entry for unicast. */
+    uint16_t wlan_index=(frame[16U]&1U) ?
+        resources.interface_wlan_index : resources.station_wlan_index;
+    uint8_t txd[MT7921E_TXD_SIZE];
+    int result=mt7921e_txwi_build_protected_80211(
+        txd,mpdu,mpdu_length,wlan_index,omac_index);
+    if(result==0)
+        result=mt7921e_dma_data_tx_submit(txd,sizeof(txd),mpdu,mpdu_length);
+    mt7921e_crypto_wipe(txd,sizeof(txd));
+    mt7921e_crypto_wipe(&resources,sizeof(resources));
+    mt7921e_crypto_wipe(bssid,sizeof(bssid));
+    mt7921e_crypto_wipe(station,sizeof(station));
+    return result;
+}
+
 
 /*
  * Complete M3 only after validating its MIC, replay counter and ANonce.
