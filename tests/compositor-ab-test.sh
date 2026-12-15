@@ -42,6 +42,14 @@ done
     echo "COMPOSITOR-AB: optimized mode did not save any pixels"
     exit 1
 }
+[ "$B_FRAMES" -eq "$O_FRAMES" ] || {
+    echo "COMPOSITOR-AB: frame counts differ; workload was not equivalent"
+    exit 1
+}
+[ "$O_PIXELS" -lt "$B_PIXELS" ] && [ "$O_BYTES" -lt "$B_BYTES" ] || {
+    echo "COMPOSITOR-AB: optimized mode did not reduce framebuffer work"
+    exit 1
+}
 
 if [ "$O_RENDER" -gt 0 ]; then
     SPEEDUP=$(awk -v b="$B_RENDER" -v o="$O_RENDER" 'BEGIN { printf "%.2fx", b / o }')
