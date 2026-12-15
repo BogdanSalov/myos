@@ -51,6 +51,22 @@ unsigned mt7921e_dma_data_tx_reclaim(void);
  *      event remains queued for a retry.
  */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
+typedef struct {
+    uint8_t cipher_mode;
+    uint8_t key_id;
+    uint8_t decrypted;
+    uint8_t security_done;
+    uint64_t packet_number;
+} mt7921e_dma_rx_security_t;
+
+/*
+ * Extended RX poll returns Connac2 security metadata and the PN carried by
+ * RXD group 1. packet_number is valid only for hardware-decrypted CCMP frames.
+ */
+int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
+                                size_t *frame_length, int8_t *rssi_dbm,
+                                uint8_t *channel,
+                                mt7921e_dma_rx_security_t *security);
 /*
  * Poll one normal RX data MPDU after decoding the Connac2 RXD prefix.
  * channel is the RXD channel code; values >180 encode 6 GHz channels.
