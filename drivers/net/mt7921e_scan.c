@@ -185,7 +185,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         }
         pos += ie_length;
     }
-    if(!ssid_seen)
+    if(!ssid_seen || (rates_seen & 1U) == 0U)
         return -1;
 
     uint64_t flags = spin_lock_irqsave(&bss_lock);
