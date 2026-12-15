@@ -863,7 +863,7 @@ static void send_resize(window_t *w, int nw, int nh) {
     m.type = GUI_RESIZE;
     m.w = nw;
     m.h = nh;
-    send_to(w, &m);
+    compositor_client_send(w, &m);
 }
 
 /**
@@ -1199,7 +1199,7 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     a.h = want_h;
     a.code = fb.width;
     a.value = fb.height;
-    send_to(w, &a);
+    compositor_client_send(w, &a);
     if(want_w != w->w || want_h != w->h)
         send_resize(w, want_w, want_h);
     if(role == GUI_ROLE_PANEL)
@@ -1855,7 +1855,7 @@ static void key_event(input_event_t *e) {
         m.value = e->value;
         m.ch = e->value ? keymap_char(&km, e->code) : 0;
         m.mods = mods;
-        send_to(&wins[focus], &m);
+        compositor_client_send(&wins[focus], &m);
     }
 }
 
@@ -1910,7 +1910,7 @@ static void button_event(input_event_t *e) {
                 m.type = GUI_RESIZE;
                 m.w = size_w;
                 m.h = size_h;
-                send_to(w, &m);
+                compositor_client_send(w, &m);
             }
             sizing = -1;
             mark_full_dirty();
