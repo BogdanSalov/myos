@@ -116,6 +116,7 @@ static int full_redraw_required = 1, partial_damage_valid;
 static int damage_x0, damage_y0, damage_x1, damage_y1;
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
 static uint64_t last_compose_pixels, last_compose_bytes;
+static int last_compose_partial;
 static int drag = -1, drag_dx, drag_dy;     // moving a window
 static int sizing = -1, size_w, size_h;     // resizing: the new size so far
 static int grab = -1;                       // a button was pressed in this window
@@ -141,6 +142,7 @@ typedef struct {
     uint64_t color_pack_calls;
     uint64_t full_redraw_frames, partial_redraw_frames;
     uint64_t full_redraw_pixels, partial_redraw_pixels, partial_saved_pixels;
+    uint64_t full_redraw_ns, partial_redraw_ns;
     uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
 } compositor_stats_t;
@@ -195,6 +197,7 @@ static void stats_report(const char *tag, uint64_t now) {
            "color_pack_calls=%llu blit_MBps_x100=%llu "
            "full_redraw_frames=%llu partial_redraw_frames=%llu "
            "full_redraw_pixels=%llu partial_redraw_pixels=%llu partial_saved_pixels=%llu "
+           "full_redraw_ns=%llu partial_redraw_ns=%llu "
            "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_samples=%llu rect_draw_ns_avg=%llu "
            "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_samples=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
@@ -222,6 +225,8 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.full_redraw_pixels,
            (unsigned long long)stats.partial_redraw_pixels,
            (unsigned long long)stats.partial_saved_pixels,
+           (unsigned long long)stats.full_redraw_ns,
+           (unsigned long long)stats.partial_redraw_ns,
            (unsigned long long)stats.rect_profile_samples,
            (unsigned long long)(stats.rect_profile_samples ? stats.rect_clip_ns / stats.rect_profile_samples : 0),
            (unsigned long long)stats.rect_draw_samples,
@@ -1347,6 +1352,7 @@ static void compose() {
             stats.fullscreen_frames++; stats.surface_blits++;
             stats.surfaces_ms += ticks() - stage_start;
             stats.full_redraw_frames++;
+            last_compose_partial = 0;
             stats.full_redraw_pixels += (uint64_t)fb.width * fb.height;
             last_compose_pixels = (uint64_t)fb.width * fb.height;
             last_compose_bytes = (uint64_t)fb.pitch * fb.height;
@@ -1407,6 +1413,7 @@ static void compose() {
     raster_clip_enabled = 0;
     last_compose_pixels = region_pixels;
     last_compose_bytes = row_bytes * (size_t)(y1-y0);
+    last_compose_partial = partial;
     if(partial) {
         stats.partial_redraw_frames++;
         stats.partial_redraw_pixels += region_pixels;
@@ -1914,8 +1921,14 @@ int main(int argc, char **argv) {
             ;
         now = ticks();
         if(dirty && enabled && now - last >= 16) {
+            uint64_t render_start_ns = profile_now_ns();
             uint64_t render_start = ticks();
             compose();
+            uint64_t render_end_ns = profile_now_ns();
+            if(render_end_ns >= render_start_ns) {
+                if(last_compose_partial) stats.partial_redraw_ns += render_end_ns - render_start_ns;
+                else stats.full_redraw_ns += render_end_ns - render_start_ns;
+            }
             uint64_t rendered = ticks();
             uint64_t render_time = rendered >= render_start ? rendered - render_start : 0;
             uint64_t interval = stats.last_frame_ms && rendered >= stats.last_frame_ms ?
