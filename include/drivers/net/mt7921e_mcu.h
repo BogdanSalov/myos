@@ -59,6 +59,14 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
 /* Query and validate the NIC capability TLV response from firmware. */
 int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
+/* Build the Connac2 CHANNEL_SWITCH request for a 20 MHz primary channel. */
+#define MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE 76U
+int mt7921e_mcu_build_channel_switch(
+    void *output, size_t capacity, uint8_t band, uint8_t channel,
+    uint8_t spatial_streams);
+int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
+                            uint8_t spatial_streams, uint32_t timeout_ms);
+
 int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
                          const void *payload, size_t payload_length,
                          uint32_t timeout_ms);
