@@ -16,8 +16,10 @@
 #define WLAN_STYPE_BEACON      0x0080U
 #define WLAN_CAPABILITY_PRIVACY 0x0010U
 #define WLAN_EID_SSID          0U
+#define WLAN_EID_SUPPORTED_RATES 1U
 #define WLAN_EID_DS_PARAMS     3U
 #define WLAN_EID_RSN           48U
+#define WLAN_EID_EXT_RATES      50U
 #define WLAN_EID_VENDOR       221U
 
 static spinlock_t bss_lock = SPINLOCK_INIT("mt7921e bss");
@@ -96,11 +98,14 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         return 0;
 
     /* Management header (24) + timestamp (8) + interval (2) + capability (2). */
+    uint16_t beacon_interval = get_le16(p + 32U);
     uint16_t capability = get_le16(p + 34U);
     mt7921e_scan_result_t result;
     memset(&result, 0, sizeof(result));
     memcpy(result.bssid, bssid, 6);
     result.rssi_dbm = rssi_dbm;
+    result.beacon_interval = beacon_interval;
+    result.capability = capability;
     if(rx_channel > 180U) {
         result.band = 3U;
         result.channel = (uint8_t) ((rx_channel - 181U) * 4U + 1U);
@@ -114,6 +119,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         result.security = MT7921E_SECURITY_WEP;
 
     int ssid_seen = 0;
+    uint8_t rates_seen = 0U;
     size_t pos = 36U;
     while(pos < frame_length) {
         if(frame_length - pos < 2U)
@@ -134,6 +140,18 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                     memcpy(result.ssid, ie, ie_length);
                 ssid_seen = 1;
             }
+        } else if(id == WLAN_EID_SUPPORTED_RATES ||
+                  id == WLAN_EID_EXT_RATES) {
+            uint8_t rate_bit = id == WLAN_EID_SUPPORTED_RATES ? 1U : 2U;
+            if(ie_length == 0U || rates_seen & rate_bit ||
+               ie_length > sizeof(result.supported_rates) -
+                           result.supported_rates_length)
+                return -1;
+            memcpy(result.supported_rates + result.supported_rates_length,
+                   ie, ie_length);
+            result.supported_rates_length =
+                (uint8_t)(result.supported_rates_length + ie_length);
+            rates_seen |= rate_bit;
         } else if(id == WLAN_EID_DS_PARAMS && ie_length == 1U) {
             uint8_t channel = ie[0];
             if(channel >= 1U && channel <= 14U) {
@@ -146,6 +164,12 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             if((result.security & (MT7921E_SECURITY_WPA2 |
                                    MT7921E_SECURITY_WPA3)) == 0)
                 result.security |= MT7921E_SECURITY_UNKNOWN;
+        } else if(id == WLAN_EID_VENDOR && ie_length >= 4U &&
+                  ie[0] == 0x00 && ie[1] == 0x50 && ie[2] == 0xf2 &&
+                  ie[3] == 0x02) {
+            /* WMM information/parameter element: AP advertises QoS. */
+            if(ie_length >= 6U)
+                result.qos = 1U;
         } else if(id == WLAN_EID_VENDOR && ie_length >= 4U &&
                   ie[0] == 0x00 && ie[1] == 0x50 && ie[2] == 0xf2 &&
                   ie[3] == 0x01) {
