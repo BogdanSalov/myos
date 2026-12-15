@@ -154,6 +154,7 @@ typedef struct {
     uint64_t interval_ns_total, interval_ns_min, interval_ns_max;
     uint64_t background_ns, surfaces_ns, overlays_ns, present_ns;
     uint64_t max_compose_pixels;
+    uint64_t occlusion_pixels_saved, occlusion_spans, occlusion_surfaces;
     uint64_t background_samples, surfaces_samples, overlays_samples, present_samples;
     uint64_t text_attempts, text_samples, text_ns, text_system_ns, text_fallback_ns, text_chars;
     uint64_t wait_ns_total, wait_ns_max, wait_samples;
@@ -351,6 +352,10 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.precompose_samples ? stats.precompose_ns_total / stats.precompose_samples : 0),
            (unsigned long long)stats.precompose_ns_max,
            (unsigned long long)stats.precompose_samples);
+    printf("compositor: profile occlusion pixels_saved=%llu surfaces=%llu spans=%llu enabled=%d\\n",
+           (unsigned long long)stats.occlusion_pixels_saved,
+           (unsigned long long)stats.occlusion_surfaces,
+           (unsigned long long)stats.occlusion_spans, renderer_optimized);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1511,6 +1516,92 @@ static void report_window_profiles() {
         report_window_profile(&wins[i]);
 }
 
+/*
+ * Optimized renderer only: subtract opaque surfaces drawn later in Z order
+ * from the current surface, then blit only the remaining horizontal spans.
+ * The baseline renderer deliberately keeps its original full-surface blit.
+ */
+static int compositor_layer(int role) {
+    if(role == GUI_ROLE_WINDOW) return 0;
+    if(role == GUI_ROLE_PANEL) return 1;
+    if(role == GUI_ROLE_POPUP) return 2;
+    return -1;
+}
+
+static uint64_t blit_occluded(int index, int layer, int order_pos) {
+    window_t *w = &wins[index];
+    int x0 = w->x, y0 = w->y;
+    int x1 = w->x + w->w, y1 = w->y + w->h;
+    if(x0 < raster_clip_x0) x0 = raster_clip_x0;
+    if(y0 < raster_clip_y0) y0 = raster_clip_y0;
+    if(x1 > raster_clip_x1) x1 = raster_clip_x1;
+    if(y1 > raster_clip_y1) y1 = raster_clip_y1;
+    if(x0 < 0) x0 = 0;
+    if(y0 < 0) y0 = 0;
+    if(x1 > (int)fb.width) x1 = (int)fb.width;
+    if(y1 > (int)fb.height) y1 = (int)fb.height;
+    if(x0 >= x1 || y0 >= y1) return 0;
+
+    int starts[MAX_WINDOWS], ends[MAX_WINDOWS];
+    uint64_t visible_pixels = 0;
+    uint64_t original_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+    int occluded_any = 0;
+    for(int y = y0; y < y1; y++) {
+        int count = 0;
+        for(int k = 0; k < nwin; k++) {
+            int oi = order[k];
+            window_t *o = &wins[oi];
+            int olayer = compositor_layer(o->role);
+            if(oi == index || !shown(o) || olayer < 0) continue;
+            if(olayer < layer || (olayer == layer && k <= order_pos)) continue;
+            if(y < o->y || y >= o->y + o->h) continue;
+            int ox0 = o->x > x0 ? o->x : x0;
+            int ox1 = o->x + o->w < x1 ? o->x + o->w : x1;
+            if(ox0 >= ox1) continue;
+            int pos = count;
+            while(pos > 0 && starts[pos - 1] > ox0) {
+                starts[pos] = starts[pos - 1];
+                ends[pos] = ends[pos - 1];
+                pos--;
+            }
+            starts[pos] = ox0;
+            ends[pos] = ox1;
+            count++;
+        }
+
+        int cursor = x0;
+        int row_visible = 0;
+        for(int n = 0; n < count; n++) {
+            int a = starts[n], b = ends[n];
+            if(a < cursor) a = cursor;
+            if(b <= cursor) continue;
+            if(a > cursor) {
+                int width = a - cursor;
+                blit(w->buf + (size_t)(y - w->y) * (size_t)w->w + (size_t)(cursor - w->x),
+                     w->w, 1, cursor, y);
+                row_visible += width;
+                stats.occlusion_spans++;
+            }
+            if(b > cursor) cursor = b;
+            if(cursor >= x1) break;
+        }
+        if(cursor < x1) {
+            int width = x1 - cursor;
+            blit(w->buf + (size_t)(y - w->y) * (size_t)w->w + (size_t)(cursor - w->x),
+                 w->w, 1, cursor, y);
+            row_visible += width;
+            stats.occlusion_spans++;
+        }
+        visible_pixels += (uint64_t)row_visible;
+        if(row_visible < x1 - x0) occluded_any = 1;
+    }
+    if(occluded_any) {
+        stats.occlusion_pixels_saved += original_pixels - visible_pixels;
+        stats.occlusion_surfaces++;
+    }
+    return visible_pixels;
+}
+
 /* One timing record per visible surface; includes its frame decorations. */
 static void compose() {
     last_compose_background_ns = last_compose_surfaces_ns = 0;
@@ -1610,7 +1701,18 @@ static void compose() {
         uint64_t window_start_ns = profile_now_ns();
         if(decorated(w)) { draw_frame(i); stats.decorated_windows++; }
         uint64_t surface_start_ns = profile_now_ns();
-        blit(w->buf,w->w,w->h,w->x,w->y);
+        uint64_t visible_surface_pixels;
+        if(renderer_optimized)
+            visible_surface_pixels = blit_occluded(i, l, k);
+        else {
+            blit(w->buf,w->w,w->h,w->x,w->y);
+            int vx0 = w->x < x0 ? x0 : w->x, vy0 = w->y < y0 ? y0 : w->y;
+            int vx1 = w->x + w->w, vy1 = w->y + w->h;
+            if(vx1 > x1) vx1 = x1;
+            if(vy1 > y1) vy1 = y1;
+            visible_surface_pixels = vx1 > vx0 && vy1 > vy0 ?
+                (uint64_t)(vx1-vx0) * (uint64_t)(vy1-vy0) : 0;
+        }
         uint64_t surface_end_ns = profile_now_ns();
         stats.surface_blits++;
         if(surface_end_ns >= surface_start_ns) {
@@ -1618,12 +1720,7 @@ static void compose() {
             w->profile_surface_ns += surface_elapsed;
             if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
             if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
-            int sx0 = w->x < x0 ? x0 : w->x, sy0 = w->y < y0 ? y0 : w->y;
-            int sx1 = w->x + w->w, sy1 = w->y + w->h;
-            if(sx1 > x1) sx1 = x1;
-            if(sy1 > y1) sy1 = y1;
-            if(sx1 > sx0 && sy1 > sy0)
-                w->profile_surface_pixels += (uint64_t)(sx1-sx0) * (uint64_t)(sy1-sy0);
+            w->profile_surface_pixels += visible_surface_pixels;
             w->profile_blit_calls++;
         }
         if(resizable(w) && decorated(w) && !w->maximized) {
