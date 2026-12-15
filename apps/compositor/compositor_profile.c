@@ -3,7 +3,6 @@
  */
 
 #include <stdint.h>
-#include <time.h>
 #include <lib/time.h>
 
 #include "compositor_internal.h"
