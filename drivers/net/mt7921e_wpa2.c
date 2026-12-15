@@ -43,6 +43,10 @@ int mt7921e_wpa2_validate_message1(
     const mt7921e_eapol_key_t *key, int have_previous_replay,
     uint64_t previous_replay_counter, uint64_t *replay_counter,
     uint8_t anonce[32]) {
+    if(replay_counter != NULL)
+        *replay_counter = 0U;
+    if(anonce != NULL)
+        memset(anonce, 0, 32U);
     if(key == NULL || replay_counter == NULL || anonce == NULL ||
        (have_previous_replay != 0 && have_previous_replay != 1) ||
        key->eapol == NULL || key->eapol_length != EAPOL_HEADER_SIZE +
