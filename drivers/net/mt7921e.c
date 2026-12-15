@@ -1049,6 +1049,16 @@ static int mt7921e_disconnect(void) {
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
     if(state == WIFI_CONNECT_IDLE)
         return 0;
+    if(state == WIFI_CONNECT_FAILED) {
+        flags = spin_lock_irqsave(&mt7921e_join_lock);
+        if(mt7921e_join.state == WIFI_CONNECT_FAILED) {
+            mt7921e_join.state = WIFI_CONNECT_IDLE;
+            mt7921e_join.error = 0;
+            memset(mt7921e_join.bss.bssid, 0, sizeof(mt7921e_join.bss.bssid));
+        }
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        return 0;
+    }
     mt7921e_join_cleanup(WIFI_CONNECT_IDLE, 0);
     return 0;
 }
@@ -1616,11 +1626,10 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
         return -ENOIOCTLCMD;
     if(!mt7921e_ready)
         return -ENODEV;
-    if(user_argument == NULL)
-        return -EFAULT;
-
     if(request == SIOCWIFIDISCONNECT)
         return mt7921e_disconnect();
+    if(user_argument == NULL)
+        return -EFAULT;
 
     if(request == SIOCWIFICONNECT) {
         wifi_connect_request_t connect;
