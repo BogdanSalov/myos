@@ -5,6 +5,7 @@
  * no allocator, MMU, interrupt controller, or common x86 HAL is assumed yet.
  */
 #include <stdint.h>
+#include <arch/arm64/exception.h>
 
 #define PL011_BASE       0x09000000UL
 #define UART_DR          0x00
@@ -53,16 +54,28 @@ static void uart_putc(char c) {
     uart_write(UART_DR, (uint32_t)(unsigned char)c);
 }
 
-static void uart_puts(const char *s) {
+void arm64_uart_puts(const char *s) {
     while(*s)
         uart_putc(*s++);
+}
+
+void arm64_uart_puthex(uint64_t value) {
+    static const char digits[] = "0123456789abcdef";
+    for(int shift = 60; shift >= 0; shift -= 4)
+        uart_putc(digits[(value >> shift) & 0xfu]);
 }
 
 __attribute__((noreturn))
 void arm64_kernel_main(void) {
     uart_init();
-    uart_puts("\nMyOS ARM64: boot entry reached\n");
-    uart_puts("MyOS ARM64: running at EL1, MMU not enabled\n");
+    arm64_exception_init();
+    arm64_uart_puts("\nMyOS ARM64: boot entry reached\n");
+    arm64_uart_puts("MyOS ARM64: running at EL1, MMU not enabled\n");
+    arm64_uart_puts("MyOS ARM64: VBAR_EL1 exception vectors installed\n");
+
+    /* Exercise the synchronous exception entry/return path once at boot. */
+    __asm__ volatile("svc #0" ::: "memory");
+    arm64_uart_puts("MyOS ARM64: exception return path verified\n");
 
     for(;;)
         __asm__ volatile("wfe" ::: "memory");
