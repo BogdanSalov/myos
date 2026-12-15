@@ -244,6 +244,10 @@ static uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint3
     return sorted[rank - 1];
 }
 
+static int scene_node_count;
+static uint64_t scene_cache_rebuilds, scene_cache_hits;
+static uint64_t composition_cache_rebuilds, composition_cache_hits;
+
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
     uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
