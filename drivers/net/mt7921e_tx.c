@@ -10,7 +10,7 @@
 
 #define TXD0_TX_BYTES_MASK       0x0000ffffU
 #define TXD0_PKT_FMT_CT          0U
-#define TXD0_Q_IDX_ALTX0         (MT7921E_TX_QUEUE_ALTX0 << 25)
+#define TXD0_Q_IDX_DATA         0U
 
 #define TXD1_LONG_FORMAT         (1U << 31)
 #define TXD1_OWN_MAC_SHIFT       25U
@@ -143,7 +143,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
 
     uint32_t txd_words[8] = {0};
     txd_words[0] = (uint32_t) (mpdu_length + MT7921E_TXD_SIZE) |
-                   TXD0_Q_IDX_ALTX0;
+                   TXD0_Q_IDX_DATA;
     txd_words[1] = TXD1_LONG_FORMAT |
                    ((uint32_t) own_mac_index << TXD1_OWN_MAC_SHIFT) |
                    ((uint32_t) tid << TXD1_TID_SHIFT) |
