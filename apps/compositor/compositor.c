@@ -62,6 +62,7 @@
 #include <libsys.h>
 #include <lib/time.h>
 #include <png.h>
+#include "compositor_internal.h"
 
 #define MAX_CLIENTS 16
 #define MAX_WINDOWS 32
@@ -218,13 +219,6 @@ static void mark_damage_rect(const window_t *w) {
 }
 
 /* Sample raster calls at a configurable interval; frame/stage timing is always exact. */
-static uint64_t profile_now_ns(void) {
-    struct timespec ts;
-    if(clock_gettime(CLOCK_MONOTONIC_RAW, &ts) < 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
-
 static uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint32_t percentile) {
     uint64_t sorted[PROFILE_WINDOW];
     if(!count) return 0;
