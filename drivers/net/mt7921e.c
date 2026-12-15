@@ -14,6 +14,7 @@
 #include <drivers/net/mt7921e_dma.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_wpa2.h>
+#include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/cpu.h>
 #include <drivers/net/mt7921e_mcu.h>
@@ -881,6 +882,330 @@ uint32_t mt7921e_assoc_rx_dropped(void) {
     return dropped;
 }
 
+
+/*
+ * Minimal asynchronous infrastructure-station join state machine.
+ * Only WPA2-Personal/CCMP BSSes are accepted. The password is converted to
+ * PMK before any asynchronous work; only PMK is retained in kernel state.
+ */
+#define MT7921E_JOIN_TIMEOUT_NS 3000000000ULL
+#define MT7921E_JOIN_MCU_TIMEOUT_MS 1500U
+#define MT7921E_JOIN_FRAME_MAX 512U
+
+typedef struct {
+    uint32_t state;
+    int32_t error;
+    uint32_t generation;
+    uint64_t deadline_ns;
+    uint16_t tx_sequence;
+    uint8_t station_created;
+    uint8_t wpa2_armed;
+    mt7921e_scan_result_t bss;
+    mt7921e_resource_handle_t resources;
+    mt7921e_mcu_bss_config_t bss_config;
+    mt7921e_mcu_station_config_t station_config;
+    uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
+} mt7921e_join_context_t;
+
+static mt7921e_join_context_t mt7921e_join;
+static spinlock_t mt7921e_join_lock =
+    SPINLOCK_INIT("mt7921e station join");
+
+static void mt7921e_join_fail(int error) {
+    mt7921e_join_context_t snapshot;
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    memcpy(&snapshot, &mt7921e_join, sizeof(snapshot));
+    mt7921e_join.state = WIFI_CONNECT_FAILED;
+    mt7921e_join.error = error ? error : -EIO;
+    mt7921e_join.deadline_ns = 0U;
+    mt7921e_crypto_wipe(mt7921e_join.pmk, sizeof(mt7921e_join.pmk));
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+    if(snapshot.wpa2_armed)
+        mt7921e_wpa2_station_reset();
+    if(snapshot.station_created) {
+        mt7921e_mcu_station_config_t disconnect = snapshot.station_config;
+        disconnect.connection_state = MT7921E_MCU_CONN_STATE_DISCONNECT;
+        disconnect.association_id = 0U;
+        disconnect.newly_created = 0U;
+        (void)mt7921e_mcu_update_station(&disconnect,
+                                         MT7921E_JOIN_MCU_TIMEOUT_MS);
+        mt7921e_crypto_wipe(&disconnect, sizeof(disconnect));
+    }
+    if(snapshot.resources.generation != 0U) {
+        mt7921e_mcu_bss_config_t disconnect_bss = snapshot.bss_config;
+        disconnect_bss.connection_state =
+            MT7921E_MCU_BSS_STATE_DISCONNECTED;
+        (void)mt7921e_mcu_configure_bss(&disconnect_bss,
+                                        MT7921E_JOIN_MCU_TIMEOUT_MS);
+        (void)mt7921e_resources_release(&snapshot.resources);
+        mt7921e_crypto_wipe(&disconnect_bss, sizeof(disconnect_bss));
+    }
+    mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+}
+
+static int mt7921e_connect_start(const wifi_connect_request_t *request) {
+    if(request == NULL || request->passphrase_length <
+       MT7921E_WPA2_PASSPHRASE_MIN ||
+       request->passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX)
+        return -EINVAL;
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    uint32_t state = mt7921e_join.state;
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+    if(state == WIFI_CONNECT_AUTHENTICATING ||
+       state == WIFI_CONNECT_ASSOCIATING ||
+       state == WIFI_CONNECT_WPA2)
+        return -EBUSY;
+
+    mt7921e_scan_result_t bss;
+    memset(&bss, 0, sizeof(bss));
+    if(mt7921e_scan_result_get(request->index, &bss) < 0)
+        return -ENOENT;
+    if(!bss.valid || bss.ssid_length == 0U ||
+       bss.ssid_length > MT7921E_SCAN_MAX_SSID_LEN ||
+       bss.supported_rates_length == 0U ||
+       bss.supported_rates_length > sizeof(bss.supported_rates) ||
+       bss.beacon_interval == 0U ||
+       (bss.band != 1U && bss.band != 2U) ||
+       (bss.security & MT7921E_SECURITY_WPA2) == 0U ||
+       (bss.security & (MT7921E_SECURITY_WPA |
+                        MT7921E_SECURITY_WEP |
+                        MT7921E_SECURITY_UNKNOWN)) != 0U)
+        return -EOPNOTSUPP;
+
+    uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
+    memset(pmk, 0, sizeof(pmk));
+    if(mt7921e_wpa2_derive_pmk(request->passphrase,
+                               request->passphrase_length,
+                               bss.ssid, bss.ssid_length, pmk) < 0) {
+        mt7921e_crypto_wipe(pmk, sizeof(pmk));
+        return -EINVAL;
+    }
+
+    mt7921e_resource_handle_t resources;
+    memset(&resources, 0, sizeof(resources));
+    if(mt7921e_resources_allocate(&resources) < 0) {
+        mt7921e_crypto_wipe(pmk, sizeof(pmk));
+        return -EBUSY;
+    }
+
+    /* Discard stale management responses before arming this join attempt. */
+    uint8_t stale[MT7921E_JOIN_FRAME_MAX];
+    size_t stale_length = 0U;
+    while(mt7921e_assoc_rx_dequeue(stale, sizeof(stale),
+                                   &stale_length) == 1) {}
+    mt7921e_crypto_wipe(stale, sizeof(stale));
+
+    if(mt7921e_mcu_set_channel(bss.band, bss.channel,
+                               mt7921e_capabilities.spatial_streams,
+                               MT7921E_JOIN_MCU_TIMEOUT_MS) < 0) {
+        (void)mt7921e_resources_release(&resources);
+        mt7921e_crypto_wipe(pmk, sizeof(pmk));
+        return -EIO;
+    }
+
+    mt7921e_mcu_bss_config_t bss_config;
+    memset(&bss_config, 0, sizeof(bss_config));
+    bss_config.bss_index = resources.bss_index;
+    bss_config.omac_index = resources.omac_index;
+    bss_config.band_index = (uint8_t)(bss.band - 1U);
+    bss_config.hardware_bss_index = resources.bss_index;
+    bss_config.wmm_index =
+        (uint8_t)(resources.bss_index % MT7921E_RESOURCE_BSS_SPACE);
+    bss_config.active = 1U;
+    bss_config.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
+    bss_config.dtim_period = 1U;
+    bss_config.phy_mode = bss.band == 1U ? 0x07U : 0x0cU;
+    bss_config.wlan_index = resources.interface_wlan_index;
+    bss_config.beacon_interval = bss.beacon_interval;
+    memcpy(bss_config.bssid, bss.bssid, sizeof(bss_config.bssid));
+
+    if(mt7921e_mcu_configure_bss(&bss_config,
+                                 MT7921E_JOIN_MCU_TIMEOUT_MS) < 0) {
+        bss_config.connection_state =
+            MT7921E_MCU_BSS_STATE_DISCONNECTED;
+        (void)mt7921e_mcu_configure_bss(&bss_config,
+                                        MT7921E_JOIN_MCU_TIMEOUT_MS);
+        (void)mt7921e_resources_release(&resources);
+        mt7921e_crypto_wipe(pmk, sizeof(pmk));
+        return -EIO;
+    }
+
+    uint8_t auth_frame[30];
+    int auth_length = mt7921e_auth_build_request(
+        auth_frame, sizeof(auth_frame), bss.bssid,
+        mt7921e_capabilities.mac_address, bss.bssid, 0U);
+    if(auth_length < 0 ||
+       mt7921e_tx_submit_80211(auth_frame, (size_t)auth_length,
+                               resources.interface_wlan_index,
+                               resources.omac_index, 0U, 0) < 0) {
+        bss_config.connection_state =
+            MT7921E_MCU_BSS_STATE_DISCONNECTED;
+        (void)mt7921e_mcu_configure_bss(&bss_config,
+                                        MT7921E_JOIN_MCU_TIMEOUT_MS);
+        (void)mt7921e_resources_release(&resources);
+        mt7921e_crypto_wipe(auth_frame, sizeof(auth_frame));
+        mt7921e_crypto_wipe(pmk, sizeof(pmk));
+        return -EIO;
+    }
+    mt7921e_crypto_wipe(auth_frame, sizeof(auth_frame));
+
+    flags = spin_lock_irqsave(&mt7921e_join_lock);
+    mt7921e_crypto_wipe(mt7921e_join.pmk, sizeof(mt7921e_join.pmk));
+    memset(&mt7921e_join, 0, sizeof(mt7921e_join));
+    mt7921e_join.state = WIFI_CONNECT_AUTHENTICATING;
+    mt7921e_join.generation++;
+    mt7921e_join.deadline_ns = MT7921E_JOIN_TIMEOUT_NS;
+    mt7921e_join.tx_sequence = 1U;
+    memcpy(&mt7921e_join.bss, &bss, sizeof(bss));
+    memcpy(&mt7921e_join.resources, &resources, sizeof(resources));
+    memcpy(&mt7921e_join.bss_config, &bss_config, sizeof(bss_config));
+    memcpy(mt7921e_join.pmk, pmk, sizeof(pmk));
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+    mt7921e_crypto_wipe(pmk, sizeof(pmk));
+    printk(KERN_INFO "mt7921e: authenticating with WPA2 AP "
+           "%02x:%02x:%02x:%02x:%02x:%02x on channel %u\n",
+           bss.bssid[0], bss.bssid[1], bss.bssid[2],
+           bss.bssid[3], bss.bssid[4], bss.bssid[5], bss.channel);
+    return 0;
+}
+
+static void mt7921e_connect_worker(uint64_t now_ns) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    uint32_t state = mt7921e_join.state;
+    uint64_t deadline = mt7921e_join.deadline_ns;
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+    if(state == WIFI_CONNECT_WPA2) {
+        if(mt7921e_wpa2_station_state() == MT7921E_WPA2_STATION_SECURED) {
+            flags = spin_lock_irqsave(&mt7921e_join_lock);
+            if(mt7921e_join.state == WIFI_CONNECT_WPA2) {
+                mt7921e_join.state = WIFI_CONNECT_CONNECTED;
+                mt7921e_join.deadline_ns = 0U;
+            }
+            spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+            printk(KERN_INFO "mt7921e: station connected; WPA2 port secured\n");
+        }
+        return;
+    }
+    if(state != WIFI_CONNECT_AUTHENTICATING &&
+       state != WIFI_CONNECT_ASSOCIATING)
+        return;
+    if(now_ns >= deadline) {
+        mt7921e_join_fail(-ETIMEDOUT);
+        return;
+    }
+
+    uint8_t frame[MT7921E_JOIN_FRAME_MAX];
+    size_t frame_length = 0U;
+    int queued = mt7921e_assoc_rx_dequeue(frame, sizeof(frame), &frame_length);
+    if(queued != 1)
+        return;
+
+    mt7921e_join_context_t snapshot;
+    flags = spin_lock_irqsave(&mt7921e_join_lock);
+    memcpy(&snapshot, &mt7921e_join, sizeof(snapshot));
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+    if(state == WIFI_CONNECT_AUTHENTICATING) {
+        uint16_t status = 0xffffU;
+        int parsed = mt7921e_auth_parse_response(
+            frame, frame_length, mt7921e_capabilities.mac_address,
+            snapshot.bss.bssid, &status);
+        if(parsed < 0 || status != 0U) {
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            return;
+        }
+
+        uint8_t assoc_frame[256];
+        uint16_t capability = 0x0001U | 0x0010U; /* ESS + privacy */
+        int assoc_length = mt7921e_assoc_build_request(
+            assoc_frame, sizeof(assoc_frame), snapshot.bss.bssid,
+            mt7921e_capabilities.mac_address, snapshot.bss.bssid,
+            snapshot.tx_sequence, snapshot.bss.ssid,
+            snapshot.bss.ssid_length, snapshot.bss.supported_rates,
+            snapshot.bss.supported_rates_length, capability, 10U);
+        if(assoc_length < 0 ||
+           mt7921e_tx_submit_80211(assoc_frame, (size_t)assoc_length,
+                                   snapshot.resources.interface_wlan_index,
+                                   snapshot.resources.omac_index, 0U, 0) < 0) {
+            mt7921e_crypto_wipe(assoc_frame, sizeof(assoc_frame));
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(-EIO);
+            return;
+        }
+        mt7921e_crypto_wipe(assoc_frame, sizeof(assoc_frame));
+        flags = spin_lock_irqsave(&mt7921e_join_lock);
+        if(mt7921e_join.state == WIFI_CONNECT_AUTHENTICATING) {
+            mt7921e_join.state = WIFI_CONNECT_ASSOCIATING;
+            mt7921e_join.tx_sequence =
+                (uint16_t)((snapshot.tx_sequence + 1U) & 0x0fffU);
+            mt7921e_join.deadline_ns = now_ns + MT7921E_JOIN_TIMEOUT_NS;
+        }
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        printk(KERN_INFO "mt7921e: open-system authentication accepted; association request sent\n");
+    } else {
+        mt7921e_assoc_response_t response;
+        int parsed = mt7921e_assoc_parse_response(
+            frame, frame_length, mt7921e_capabilities.mac_address,
+            snapshot.bss.bssid, 1, &response);
+        if(parsed < 0 || response.status_code != 0U) {
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(parsed < 0 ? -EPROTO : -ECONNREFUSED);
+            return;
+        }
+
+        mt7921e_mcu_station_config_t station;
+        memset(&station, 0, sizeof(station));
+        station.bss_index = snapshot.resources.bss_index;
+        station.omac_index = snapshot.resources.omac_index;
+        station.wlan_index = snapshot.resources.station_wlan_index;
+        station.association_id = response.association_id;
+        station.qos = snapshot.bss.qos;
+        memcpy(station.peer_address, snapshot.bss.bssid, 6U);
+        station.connection_state = MT7921E_MCU_CONN_STATE_CONNECT;
+        station.newly_created = 1U;
+
+        if(mt7921e_mcu_configure_association(
+               &snapshot.resources, &snapshot.bss_config, &station,
+               MT7921E_JOIN_MCU_TIMEOUT_MS) < 0 ||
+           mt7921e_wpa2_station_configure(
+               snapshot.pmk, snapshot.bss.bssid,
+               mt7921e_capabilities.mac_address,
+               &snapshot.resources, response.association_id,
+               snapshot.bss.qos) < 0) {
+            mt7921e_crypto_wipe(&station, sizeof(station));
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(-EIO);
+            return;
+        }
+
+        flags = spin_lock_irqsave(&mt7921e_join_lock);
+        if(mt7921e_join.state == WIFI_CONNECT_ASSOCIATING) {
+            memcpy(&mt7921e_join.station_config, &station, sizeof(station));
+            mt7921e_join.station_created = 1U;
+            mt7921e_join.wpa2_armed = 1U;
+            mt7921e_join.state = WIFI_CONNECT_WPA2;
+            mt7921e_join.deadline_ns = 0U;
+            mt7921e_crypto_wipe(mt7921e_join.pmk,
+                                sizeof(mt7921e_join.pmk));
+        }
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        printk(KERN_INFO "mt7921e: association accepted (AID %u); WPA2 handshake started\n",
+               response.association_id);
+        mt7921e_crypto_wipe(&station, sizeof(station));
+    }
+
+    mt7921e_crypto_wipe(frame, sizeof(frame));
+    mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+}
+
 static uint8_t mt7921e_rx_frame[MT7921E_DMA_RX_DATA_BUFFER_SIZE];
 
 static void mt7921e_event_timer(uint64_t now_ns) {
@@ -915,6 +1240,7 @@ static void mt7921e_event_timer(uint64_t now_ns) {
                                      rssi_dbm, channel);
     }
 
+    mt7921e_connect_worker(now_ns);
     mt7921e_wpa2_station_worker();
 
     /* MCU events and ordinary 802.11 traffic use separate hardware rings. */
@@ -930,12 +1256,39 @@ static void mt7921e_event_timer(uint64_t now_ns) {
 int mt7921e_ioctl(uint64_t request, void *user_argument) {
     if(request != SIOCWIFISCAN &&
        request != SIOCGWIFISTATUS &&
-       request != SIOCGWIFISCANRESULT)
+       request != SIOCGWIFISCANRESULT &&
+       request != SIOCWIFICONNECT &&
+       request != SIOCGWIFICONNECT)
         return -ENOIOCTLCMD;
     if(!mt7921e_ready)
         return -ENODEV;
     if(user_argument == NULL)
         return -EFAULT;
+
+    if(request == SIOCWIFICONNECT) {
+        wifi_connect_request_t connect;
+        if(copy_from_user(&connect, user_argument, sizeof(connect)) < 0)
+            return -EFAULT;
+        if(connect.passphrase_length > WIFI_CONNECT_PASSPHRASE_MAX) {
+            mt7921e_crypto_wipe(&connect, sizeof(connect));
+            return -EINVAL;
+        }
+        int result = mt7921e_connect_start(&connect);
+        mt7921e_crypto_wipe(&connect, sizeof(connect));
+        return result;
+    }
+
+    if(request == SIOCGWIFICONNECT) {
+        wifi_connect_status_t status;
+        uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+        status.state = mt7921e_join.state;
+        status.error = mt7921e_join.error;
+        memcpy(status.bssid, mt7921e_join.bss.bssid,
+               sizeof(status.bssid));
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        return copy_to_user(user_argument, &status, sizeof(status)) < 0 ?
+               -EFAULT : 0;
+    }
 
     if(request == SIOCWIFISCAN) {
         wifi_scan_request_t user_request;
