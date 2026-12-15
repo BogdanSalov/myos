@@ -1542,9 +1542,28 @@ static uint64_t blit_occluded(int index, int layer, int order_pos) {
     if(y1 > (int)fb.height) y1 = (int)fb.height;
     if(x0 >= x1 || y0 >= y1) return 0;
 
+    uint64_t original_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+    int has_overlapping_surface = 0;
+    for(int k = 0; k < nwin; k++) {
+        int oi = order[k];
+        window_t *o = &wins[oi];
+        int olayer = compositor_layer(o->role);
+        if(oi == index || !shown(o) || olayer < 0) continue;
+        if(olayer < layer || (olayer == layer && k <= order_pos)) continue;
+        if(o->x < x1 && o->x + o->w > x0 &&
+           o->y < y1 && o->y + o->h > y0) {
+            has_overlapping_surface = 1;
+            break;
+        }
+    }
+    /* Keep the common non-overlapping case to one original bulk blit. */
+    if(!has_overlapping_surface) {
+        blit(w->buf, w->w, w->h, w->x, w->y);
+        return original_pixels;
+    }
+
     int starts[MAX_WINDOWS], ends[MAX_WINDOWS];
     uint64_t visible_pixels = 0;
-    uint64_t original_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
     int occluded_any = 0;
     for(int y = y0; y < y1; y++) {
         int count = 0;
