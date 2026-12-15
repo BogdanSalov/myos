@@ -24,6 +24,7 @@ fi
 grep -E "GUI-E2E:|compositor:|seatd:|PANIC|BUG:|init: power off" "$LOG" | tail -n 30 || true
 if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -q "compositor: .* frames" "$LOG" &&
+   grep -Eq "compositor: stats final frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
