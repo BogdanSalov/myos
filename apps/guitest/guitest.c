@@ -91,6 +91,10 @@ int main(void) {
         }
     }
 
+    /* Move a live window and wait for the compositor to rebuild its scene. */
+    if(gui_move(bench[2], 120, 90) < 0 || wait_frame(bench[2]) < 0)
+        return fail("scene composition after window move");
+
     /* Resize a live surface while the remaining windows stay active. */
     if(gui_resize(bench[2], 280, 190) < 0 ||
        bench[2]->canvas.width != 280 || bench[2]->canvas.height != 190)
