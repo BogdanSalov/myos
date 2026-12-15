@@ -246,13 +246,23 @@ static int write_dns(const netd_dns_config_t *dns) {
     int fd = open(DNS_CONFIG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if(fd < 0)
         return -1;
-    long n = write(fd, buf, (long) used);
-    int saved = errno;
-    close(fd);
-    if(n != (long) used) {
-        errno = n < 0 ? saved : EIO;
-        return -1;
+    size_t written = 0;
+    while(written < used) {
+        long n = write(fd, buf + written, (long) (used - written));
+        if(n < 0) {
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return -1;
+        }
+        if(n == 0) {
+            close(fd);
+            errno = EIO;
+            return -1;
+        }
+        written += (size_t) n;
     }
+    close(fd);
     return 0;
 }
 
@@ -265,7 +275,8 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
 
     switch(req->operation) {
     case NETD_OP_GET_INTERFACES:
-        for(uint32_t i = 1; i <= NETD_MAX_INTERFACES; i++) {
+        for(uint32_t i = 1; i <= NETD_MAX_INTERFACES &&
+                             reply->count < NETD_MAX_INTERFACES; i++) {
             netd_interface_t *d = &reply->data.interfaces[reply->count];
             if(read_interface(i, d) < 0)
                 break;
