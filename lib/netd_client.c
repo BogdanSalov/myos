@@ -244,3 +244,70 @@ mx_status_t netd_client_set_dns(netd_client_t *client,
     request.data.dns = *config;
     return netd_client_call(client, &request, &reply);
 }
+
+mx_status_t netd_client_wifi_scan(netd_client_t *client,
+                                  const wifi_scan_request_t *scan) {
+    if(scan == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_SCAN;
+    request.data.scan = *scan;
+    return netd_client_call(client, &request, &reply);
+}
+
+mx_status_t netd_client_wifi_scan_status(netd_client_t *client,
+                                         wifi_scan_status_t *scan_status) {
+    if(scan_status == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_SCAN_STATUS;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status == MX_OK)
+        *scan_status = reply.data.scan_status;
+    return status;
+}
+
+mx_status_t netd_client_wifi_scan_result(netd_client_t *client,
+                                         wifi_scan_result_t *scan_result) {
+    if(scan_result == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_SCAN_RESULT;
+    request.data.scan_result = *scan_result;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status == MX_OK)
+        *scan_result = reply.data.scan_result;
+    return status;
+}
+
+mx_status_t netd_client_wifi_connect(netd_client_t *client,
+                                     const wifi_connect_request_t *connect) {
+    if(connect == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_CONNECT;
+    request.data.connect = *connect;
+    return netd_client_call(client, &request, &reply);
+}
+
+mx_status_t netd_client_wifi_connect_status(netd_client_t *client,
+                                            wifi_connect_status_t *connect_status) {
+    if(connect_status == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_CONNECT_STATUS;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status == MX_OK)
+        *connect_status = reply.data.connect_status;
+    return status;
+}
