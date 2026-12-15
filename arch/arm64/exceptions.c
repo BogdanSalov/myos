@@ -1,4 +1,5 @@
 #include <arch/arm64/exception.h>
+#include <arch/arm64/gicv3.h>
 
 extern void arm64_uart_puts(const char *s);
 extern void arm64_uart_puthex(uint64_t value);
@@ -30,7 +31,6 @@ void arm64_exception_init(void) {
     extern char arm64_vectors[];
     uintptr_t address = (uintptr_t)arm64_vectors;
 
-    /* VBAR_EL1 must be aligned to 2 KiB. */
     if(address & 0x7ffu) {
         arm64_uart_puts("MyOS ARM64: invalid VBAR alignment\n");
         for(;;)
@@ -41,34 +41,26 @@ void arm64_exception_init(void) {
         "msr vbar_el1, %0\n"
         "dsb ish\n"
         "isb\n"
-        :
-        : "r"(address)
-        : "memory"
-    );
+        :: "r"(address) : "memory");
 }
 
 void arm64_exception_dispatch(struct arm64_exception_frame *frame) {
-    /*
-     * Vector 4: synchronous exception from the current EL using SPx.
-     * SVC #imm at EL1 is used as a controlled round-trip smoke test.
-     */
     if(frame->vector == 4 && ESR_EC(frame->esr) == ESR_EC_SVC64) {
         arm64_uart_puts("MyOS ARM64: SVC exception handled, returning\n");
         frame->elr += 4;
         return;
     }
 
-    if(frame->vector == 5)
-        exception_fatal("IRQ (GIC not initialized)", frame);
+    if(frame->vector == 5) {
+        arm64_gicv3_handle_irq();
+        return;
+    }
 
     if(frame->vector == 4)
         exception_fatal("synchronous", frame);
-
     if(frame->vector == 6)
         exception_fatal("SError", frame);
-
     if(frame->vector == 7)
         exception_fatal("FIQ", frame);
-
     exception_fatal("unexpected vector", frame);
 }
