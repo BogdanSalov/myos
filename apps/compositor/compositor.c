@@ -111,7 +111,10 @@ static int order[MAX_WINDOWS], nwin = 0;   // stacking, bottom first (each role 
 static int focus = -1;                      // window index with the keyboard
 static uint32_t next_id = 1;
 static int cx, cy;                          // the pointer
-static int dirty = 1;
+static int mark_full_dirty();
+static int full_redraw_required = 1, partial_damage_valid;
+static int damage_x0, damage_y0, damage_x1, damage_y1;
+static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
 static int drag = -1, drag_dx, drag_dy;     // moving a window
 static int sizing = -1, size_w, size_h;     // resizing: the new size so far
 static int grab = -1;                       // a button was pressed in this window
@@ -135,10 +138,39 @@ typedef struct {
     uint64_t rect_attempts, rect_profile_samples, rect_draw_samples, rect_clip_ns, rect_draw_ns;
     uint64_t blit_attempts, blit_profile_samples, blit_draw_samples, blit_clip_ns, blit_draw_ns;
     uint64_t color_pack_calls;
+    uint64_t full_redraw_frames, partial_redraw_frames;
+    uint64_t full_redraw_pixels, partial_redraw_pixels, partial_saved_pixels;
     uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
 } compositor_stats_t;
 static compositor_stats_t stats;
+
+static void mark_full_dirty(void) {
+    dirty = 1;
+    full_redraw_required = 1;
+    partial_damage_valid = 0;
+}
+
+static void mark_damage_rect(const window_t *w) {
+    int x0=w->x, y0=w->y, x1=w->x+w->w, y1=w->y+w->h;
+    if(w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR)) {
+        x0-=BORDER; y0-=TITLE_H+BORDER; x1+=BORDER; y1+=BORDER;
+    }
+    if(x0<0)x0=0; if(y0<0)y0=0;
+    if(x1>(int)fb.width)x1=(int)fb.width;
+    if(y1>(int)fb.height)y1=(int)fb.height;
+    if(x0>=x1 || y0>=y1)return;
+    if(!partial_damage_valid) {
+        damage_x0=x0; damage_y0=y0; damage_x1=x1; damage_y1=y1;
+        partial_damage_valid=1;
+    } else {
+        if(x0<damage_x0)damage_x0=x0;
+        if(y0<damage_y0)damage_y0=y0;
+        if(x1>damage_x1)damage_x1=x1;
+        if(y1>damage_y1)damage_y1=y1;
+    }
+    dirty=1;
+}
 
 /* Sample one in every 64 raster calls; keep clock reads out of most hot calls. */
 static uint64_t profile_now_ns(void) {
@@ -160,6 +192,8 @@ static void stats_report(const char *tag, uint64_t now) {
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
+           "full_redraw_frames=%llu partial_redraw_frames=%llu "
+           "full_redraw_pixels=%llu partial_redraw_pixels=%llu partial_saved_pixels=%llu "
            "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_samples=%llu rect_draw_ns_avg=%llu "
            "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_samples=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
@@ -182,6 +216,11 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
            (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
            (unsigned long long)(stats.render_ms ? stats.blit_bytes * 100ULL / (stats.render_ms * 1048576ULL) : 0),
+           (unsigned long long)stats.full_redraw_frames,
+           (unsigned long long)stats.partial_redraw_frames,
+           (unsigned long long)stats.full_redraw_pixels,
+           (unsigned long long)stats.partial_redraw_pixels,
+           (unsigned long long)stats.partial_saved_pixels,
            (unsigned long long)stats.rect_profile_samples,
            (unsigned long long)(stats.rect_profile_samples ? stats.rect_clip_ns / stats.rect_profile_samples : 0),
            (unsigned long long)stats.rect_draw_samples,
@@ -221,6 +260,12 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
     if(y < 0) { h += y; y = 0; }
     if(x + w > (int) fb.width) w = fb.width - x;
     if(y + h > (int) fb.height) h = fb.height - y;
+    if(raster_clip_enabled) {
+        if(x<raster_clip_x0){w-=raster_clip_x0-x;x=raster_clip_x0;}
+        if(y<raster_clip_y0){h-=raster_clip_y0-y;y=raster_clip_y0;}
+        if(x+w>raster_clip_x1)w=raster_clip_x1-x;
+        if(y+h>raster_clip_y1)h=raster_clip_y1-y;
+    }
     uint64_t sample_clip_end = sample ? profile_now_ns() : 0;
     if(sample) {
         stats.rect_profile_samples++;
@@ -279,6 +324,12 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         int row0 = title_y < 0 ? -title_y : 0;
         int row1 = title_y + TITLE_H > (int)fb.height ?
                    (int)fb.height - title_y : TITLE_H;
+        if(raster_clip_enabled) {
+            if(x0<raster_clip_x0)x0=raster_clip_x0;
+            if(x1>raster_clip_x1)x1=raster_clip_x1;
+            if(title_y+row0<raster_clip_y0)row0=raster_clip_y0-title_y;
+            if(title_y+row1>raster_clip_y1)row1=raster_clip_y1-title_y;
+        }
         if(row0 < 0) row0 = 0;
         if(row1 > TITLE_H) row1 = TITLE_H;
         for(int row = row0; row < row1; row++) {
@@ -307,6 +358,12 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
     int x1 = sw, y1 = sh;
     if(x + x1 > (int) fb.width) x1 = fb.width - x;
     if(y + y1 > (int) fb.height) y1 = fb.height - y;
+    if(raster_clip_enabled) {
+        int cx0=raster_clip_x0-x, cy0=raster_clip_y0-y;
+        int cx1=raster_clip_x1-x, cy1=raster_clip_y1-y;
+        if(x0<cx0)x0=cx0; if(y0<cy0)y0=cy0;
+        if(x1>cx1)x1=cx1; if(y1>cy1)y1=cy1;
+    }
     uint64_t sample_clip_end = sample ? profile_now_ns() : 0;
     if(sample) {
         stats.blit_profile_samples++;
@@ -1139,7 +1196,8 @@ static int client_request(int c) {
         case GUI_DAMAGE:
             if(i >= 0) {
                 wins[i].frame_wanted = 1;
-                dirty = 1;
+                if(full_redraw_required) mark_full_dirty();
+                else mark_damage_rect(&wins[i]);
             }
             break;
         case GUI_TITLE:
