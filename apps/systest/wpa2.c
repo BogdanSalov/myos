@@ -467,7 +467,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
                                  0x12U, 1U, 0U, 0) == 0 &&
         read_le32(&txd[0]) == 0x20000040U &&
-        read_le32(&txd[4]) == 0x81026012U &&
+        read_le32(&txd[4]) == 0x820c8012U &&
         read_le32(&txd[8]) == 0x00000020U &&
         read_le32(&txd[12]) == 0x00007800U &&
         read_le32(&txd[16]) == 0U &&
@@ -494,6 +494,36 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
                                  0x12U, 1U, 0U, 0) < 0;
     check("MT7921 TXD builder rejects non-EAPOL data", reject_non_eapol);
+
+    /* Protected data uses firmware WTBL CCMP offload, not software ciphertext. */
+    memset(tx_mpdu,0,sizeof(tx_mpdu));
+    tx_mpdu[0]=0x08U; tx_mpdu[1]=0x41U; /* Data, ToDS, Protected */
+    memcpy(tx_mpdu+4U,"\x02\x11\x22\x33\x44\x55",6U);
+    memcpy(tx_mpdu+10U,"\x02\xaa\xbb\xcc\xdd\xee",6U);
+    memcpy(tx_mpdu+16U,"\x02\x66\x77\x88\x99\xaa",6U);
+    tx_mpdu[24]=0x45U; tx_mpdu[25]=0x00U; /* plaintext IP payload */
+    int protected_tx_ok =
+        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
+                                            0x12U,1U)==0 &&
+        read_le32(&txd[0])==0x20000040U &&
+        read_le32(&txd[4])==0x820c8012U &&
+        read_le32(&txd[8])==0x00000020U &&
+        read_le32(&txd[12])==0x00007802U;
+    check("MT7921 TXD selects hardware CCMP for protected unicast data",
+          protected_tx_ok);
+    tx_mpdu[16]=0x01U; /* group destination in Address 3 */
+    int protected_group_tx_ok =
+        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
+                                            0x13U,1U)==0 &&
+        read_le32(&txd[12])==0x00007813U;
+    check("MT7921 TXD marks protected multicast for GTK offload",
+          protected_group_tx_ok);
+    tx_mpdu[1]=0x01U; /* clear Protected */
+    int protected_tx_reject =
+        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
+                                            0x12U,1U)<0;
+    check("MT7921 protected TX builder requires Protected frame control",
+          protected_tx_reject);
 
     /* Firmware resource allocation is atomic and stale handles cannot free reuse. */
     mt7921e_resource_limits_t resource_limits = {
