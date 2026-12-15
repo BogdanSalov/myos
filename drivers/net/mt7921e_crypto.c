@@ -309,13 +309,21 @@ int mt7921e_wpa2_build_message2(
         return -1;
     }
 
-    uint8_t nonce_bits = 0;
-    uint8_t address_bits = 0;
-    for(unsigned i = 0; i < 32U; i++)
-        nonce_bits |= snonce[i];
-    for(unsigned i = 0; i < 6U; i++)
-        address_bits |= authenticator[i] | supplicant[i];
-    if(nonce_bits == 0U || address_bits == 0U ||
+    uint8_t anonce_bits = 0;
+    uint8_t snonce_bits = 0;
+    uint8_t authenticator_bits = 0;
+    uint8_t supplicant_bits = 0;
+    for(unsigned i = 0; i < 32U; i++) {
+        anonce_bits |= anonce[i];
+        snonce_bits |= snonce[i];
+    }
+    for(unsigned i = 0; i < 6U; i++) {
+        authenticator_bits |= authenticator[i];
+        supplicant_bits |= supplicant[i];
+    }
+    if(anonce_bits == 0U || snonce_bits == 0U ||
+       authenticator_bits == 0U || supplicant_bits == 0U ||
+       (authenticator[0] & 1U) != 0U || (supplicant[0] & 1U) != 0U ||
        memcmp(authenticator, supplicant, 6U) == 0) {
         mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
         mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
