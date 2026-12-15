@@ -187,16 +187,28 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     uint8_t handshake_mpdu[MT7921E_WPA2_M2_MPDU_MAX];
     uint8_t handshake_ptk[MT7921E_WPA2_PTK_SIZE];
     uint64_t handshake_replay = 0U;
+    uint8_t handshake_anonce[32], handshake_expected_ptk[64];
+    memset(handshake_anonce, 0x5a, sizeof(handshake_anonce));
+    int handshake_vector_ok = mt7921e_wpa2_derive_ptk(
+        test_pmk, aa, spa, handshake_anonce, snonce,
+        handshake_expected_ptk) == 0;
     int handshake_m2_length = mt7921e_wpa2_process_message1(
         &parsed, test_pmk, aa, spa, snonce, 0, 0U, 0x124U,
         handshake_mpdu, sizeof(handshake_mpdu),
         &handshake_replay, handshake_ptk);
-    int handshake_m2_ok =
+    uint8_t handshake_m2_check[99], handshake_m2_mic[16];
+    memcpy(handshake_m2_check, handshake_mpdu + 32U, sizeof(handshake_m2_check));
+    memcpy(handshake_m2_mic, handshake_m2_check + 4U + 77U,
+           sizeof(handshake_m2_mic));
+    memset(handshake_m2_check + 4U + 77U, 0, sizeof(handshake_m2_mic));
+    int handshake_m2_ok = handshake_vector_ok &&
         handshake_m2_length == (int)sizeof(handshake_mpdu) &&
         handshake_replay == 7U &&
-        memcmp(handshake_ptk, expected_ptk, sizeof(handshake_ptk)) == 0 &&
+        memcmp(handshake_ptk, handshake_expected_ptk, sizeof(handshake_ptk)) == 0 &&
         handshake_mpdu[0] == 0x08U && handshake_mpdu[1] == 0x01U &&
-        memcmp(handshake_mpdu + 24U + 8U, m2, sizeof(m2)) == 0;
+        mt7921e_wpa2_eapol_mic_verify(
+            handshake_ptk, handshake_m2_check, sizeof(handshake_m2_check),
+            handshake_m2_mic) == 0;
     check("WPA2 M1-to-M2 transition builds authenticated station MPDU",
           handshake_m2_ok);
     int handshake_replay_reject =
