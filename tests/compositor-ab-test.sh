@@ -46,8 +46,11 @@ done
     echo "COMPOSITOR-AB: insufficient frames for comparison"
     exit 1
 }
-[ "$O_PIXELS" -lt "$B_PIXELS" ] && [ "$O_BYTES" -lt "$B_BYTES" ] || {
-    echo "COMPOSITOR-AB: optimized mode did not reduce framebuffer work"
+# Normalize totals by completed frames: QEMU TCG can produce different
+# frame counts even with the same scripted GUI workload.
+[ $((O_PIXELS * B_FRAMES)) -lt $((B_PIXELS * O_FRAMES)) ] &&
+[ $((O_BYTES * B_FRAMES)) -lt $((B_BYTES * O_FRAMES)) ] || {
+    echo "COMPOSITOR-AB: optimized mode did not reduce framebuffer work per frame"
     exit 1
 }
 
