@@ -146,8 +146,17 @@ typedef struct {
     uint64_t full_redraw_ns, partial_redraw_ns;
     uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
+    uint64_t render_ns_total, render_ns_min, render_ns_max;
+    uint64_t interval_ns_total, interval_ns_min, interval_ns_max;
+    uint64_t background_ns, surfaces_ns, overlays_ns, present_ns;
+    uint64_t max_compose_pixels;
 } compositor_stats_t;
 static compositor_stats_t stats;
+#define PROFILE_WINDOW 256
+static uint64_t render_ns_samples[PROFILE_WINDOW], interval_ns_samples[PROFILE_WINDOW];
+static uint32_t timing_sample_count, timing_sample_next;
+static uint32_t profile_sample_rate = 64;
+static uint64_t last_frame_ns;
 
 static void mark_full_dirty(void) {
     dirty = 1;
@@ -185,7 +194,7 @@ static void mark_damage_rect(const window_t *w) {
     dirty=1;
 }
 
-/* Sample one in every 64 raster calls; keep clock reads out of most hot calls. */
+/* Sample raster calls at a configurable interval; frame/stage timing is always exact. */
 static uint64_t profile_now_ns(void) {
     struct timespec ts;
     if(clock_gettime(CLOCK_MONOTONIC_RAW, &ts) < 0)
@@ -193,16 +202,51 @@ static uint64_t profile_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint32_t percentile) {
+    uint64_t sorted[PROFILE_WINDOW];
+    if(!count) return 0;
+    if(count > PROFILE_WINDOW) count = PROFILE_WINDOW;
+    for(uint32_t i = 0; i < count; i++) sorted[i] = samples[i];
+    for(uint32_t i = 1; i < count; i++) {
+        uint64_t value = sorted[i];
+        uint32_t j = i;
+        while(j && sorted[j - 1] > value) {
+            sorted[j] = sorted[j - 1];
+            j--;
+        }
+        sorted[j] = value;
+    }
+    uint32_t rank = (count * percentile + 99) / 100;
+    if(!rank) rank = 1;
+    if(rank > count) rank = count;
+    return sorted[rank - 1];
+}
+
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
     uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
+    uint64_t full_frame_pixels = (uint64_t)fb.width * fb.height;
+    uint64_t coverage_x100 = stats.frames && full_frame_pixels ?
+        stats.pixels_composed * 10000ULL / (stats.frames * full_frame_pixels) : 0;
+    uint64_t render_p50 = timing_percentile(render_ns_samples, timing_sample_count, 50);
+    uint64_t render_p95 = timing_percentile(render_ns_samples, timing_sample_count, 95);
+    uint64_t render_p99 = timing_percentile(render_ns_samples, timing_sample_count, 99);
+    uint64_t interval_p50 = timing_percentile(interval_ns_samples, timing_sample_count, 50);
+    uint64_t interval_p95 = timing_percentile(interval_ns_samples, timing_sample_count, 95);
+    uint64_t interval_p99 = timing_percentile(interval_ns_samples, timing_sample_count, 99);
     printf("compositor: stats %s renderer=%s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
            "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
            "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
-           "pixels=%llu bytes=%llu fullscreen_frames=%llu "
+           "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
+           "render_ns_p50=%llu render_ns_p95=%llu render_ns_p99=%llu "
+           "interval_ns_avg=%llu interval_ns_min=%llu interval_ns_max=%llu "
+           "interval_ns_p50=%llu interval_ns_p95=%llu interval_ns_p99=%llu "
+           "timing_window=%llu profile_sample_rate=%llu "
+           "pixels=%llu bytes=%llu damage_coverage_pct_x100=%llu damage_region_max=%llu fullscreen_frames=%llu "
            "windows_avg=%llu panels_avg=%llu popups_avg=%llu "
            "surface_blits=%llu decorated=%llu surface_pixels=%llu surface_clipped=%llu "
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
+           "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
            "full_redraw_frames=%llu partial_redraw_frames=%llu "
@@ -218,7 +262,15 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.render_min_ms, (unsigned long long)stats.render_max_ms,
            (unsigned long long)(stats.frames > 1 ? stats.frame_interval_ms / (stats.frames - 1) : 0),
            (unsigned long long)stats.frame_min_ms, (unsigned long long)stats.frame_max_ms,
+           (unsigned long long)(stats.frames ? stats.render_ns_total / stats.frames : 0),
+           (unsigned long long)stats.render_ns_min, (unsigned long long)stats.render_ns_max,
+           (unsigned long long)render_p50, (unsigned long long)render_p95, (unsigned long long)render_p99,
+           (unsigned long long)(stats.frames > 1 ? stats.interval_ns_total / (stats.frames - 1) : 0),
+           (unsigned long long)stats.interval_ns_min, (unsigned long long)stats.interval_ns_max,
+           (unsigned long long)interval_p50, (unsigned long long)interval_p95, (unsigned long long)interval_p99,
+           (unsigned long long)timing_sample_count, (unsigned long long)profile_sample_rate,
            (unsigned long long)stats.pixels_composed, (unsigned long long)stats.bytes_written,
+           (unsigned long long)coverage_x100, (unsigned long long)stats.max_compose_pixels,
            (unsigned long long)stats.fullscreen_frames,
            (unsigned long long)(stats.frames ? stats.shown_windows_total / stats.frames : 0),
            (unsigned long long)(stats.frames ? stats.panels_total / stats.frames : 0),
@@ -227,6 +279,10 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.surface_pixels_total, (unsigned long long)stats.surface_pixels_clipped,
            (unsigned long long)stats.background_ms, (unsigned long long)stats.surfaces_ms,
            (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms,
+           (unsigned long long)(stats.frames ? stats.background_ns / stats.frames : 0),
+           (unsigned long long)(stats.frames ? stats.surfaces_ns / stats.frames : 0),
+           (unsigned long long)(stats.frames ? stats.overlays_ns / stats.frames : 0),
+           (unsigned long long)(stats.frames ? stats.present_ns / stats.frames : 0),
            (unsigned long long)stats.rect_calls, (unsigned long long)stats.rect_pixels,
            (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
            (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
@@ -271,7 +327,7 @@ static void put(uint8_t *p, uint32_t v) {
 }
 
 static void rect(int x, int y, int w, int h, uint32_t rgb) {
-    int sample = ((stats.rect_attempts++ & 63ULL) == 0);
+    int sample = ((stats.rect_attempts++ % profile_sample_rate) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     if(x < 0) { w += x; x = 0; }
     if(y < 0) { h += y; y = 0; }
@@ -369,7 +425,7 @@ bitmap_fallback:
 }
 
 static void blit(uint32_t *src, int sw, int sh, int x, int y) {
-    int sample = ((stats.blit_attempts++ & 63ULL) == 0);
+    int sample = ((stats.blit_attempts++ % profile_sample_rate) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = sw, y1 = sh;
@@ -1359,11 +1415,15 @@ static void compose() {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
             raster_clip_enabled = 0;
-            uint64_t stage_start = ticks();
+            uint64_t stage_start_ns = profile_now_ns();
             uint8_t *save = back; back = screen;
             blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
             stats.fullscreen_frames++; stats.surface_blits++;
-            stats.surfaces_ms += ticks() - stage_start;
+            uint64_t stage_end_ns = profile_now_ns();
+            if(stage_end_ns >= stage_start_ns) {
+                stats.surfaces_ns += stage_end_ns - stage_start_ns;
+                stats.surfaces_ms += (stage_end_ns - stage_start_ns) / 1000000ULL;
+            }
             stats.full_redraw_frames++;
             last_compose_partial = 0;
             stats.full_redraw_pixels += (uint64_t)fb.width * fb.height;
@@ -1386,14 +1446,17 @@ static void compose() {
     raster_clip_enabled = partial;
     raster_clip_x0=x0; raster_clip_y0=y0; raster_clip_x1=x1; raster_clip_y1=y1;
 
-    uint64_t stage_start = ticks();
+    uint64_t stage_start_ns = profile_now_ns();
     for(int y=y0; y<y1; y++)
         memcpy(back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
                wallpaper + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
                row_bytes);
-    uint64_t now = ticks();
-    stats.background_ms += now >= stage_start ? now-stage_start : 0;
-    stage_start = now;
+    uint64_t stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        stats.background_ns += stage_now_ns - stage_start_ns;
+        stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
     static const int layers[] = { GUI_ROLE_WINDOW, GUI_ROLE_PANEL, GUI_ROLE_POPUP };
     for(int l=0; l<3; l++) for(int k=0; k<nwin; k++) {
         int i=order[k]; window_t *w=&wins[i];
@@ -1408,20 +1471,32 @@ static void compose() {
             }
         }
     }
-    stats.surfaces_ms += ticks()-stage_start;
-    stage_start=ticks();
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        stats.surfaces_ns += stage_now_ns - stage_start_ns;
+        stats.surfaces_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
     if(sizing>=0) {
         window_t *w=&wins[sizing];
         outline(w->x-BORDER,w->y-TITLE_H-BORDER,size_w+2*BORDER,size_h+TITLE_H+2*BORDER,0xFFD040);
     }
     draw_pointer();
-    stats.overlays_ms += ticks()-stage_start;
-    stage_start=ticks();
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        stats.overlays_ns += stage_now_ns - stage_start_ns;
+        stats.overlays_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
     for(int y=y0; y<y1; y++)
         memcpy(screen + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
                back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
                row_bytes);
-    stats.present_ms += ticks()-stage_start;
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        stats.present_ns += stage_now_ns - stage_start_ns;
+        stats.present_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
 
     raster_clip_enabled = 0;
     last_compose_pixels = region_pixels;
@@ -1786,6 +1861,14 @@ int main(int argc, char **argv) {
             }
         } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
+        else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
+            int rate = atoi(argv[++i]);
+            if(rate < 1 || rate > 4096) {
+                printf("compositor: profile sample rate must be 1..4096\\n");
+                return 2;
+            }
+            profile_sample_rate = (uint32_t)rate;
+        }
         else if(strcmp(argv[i], "-w") == 0 && i + 1 < argc)
             wallpaper_path = argv[++i];
         else if(strcmp(argv[i], "-s") == 0 && i + 1 < argc)
@@ -1955,14 +2038,34 @@ int main(int argc, char **argv) {
             uint64_t render_start = ticks();
             compose();
             uint64_t render_end_ns = profile_now_ns();
+            uint64_t render_elapsed_ns = render_end_ns >= render_start_ns ?
+                                         render_end_ns - render_start_ns : 0;
             if(render_end_ns >= render_start_ns) {
-                if(last_compose_partial) stats.partial_redraw_ns += render_end_ns - render_start_ns;
-                else stats.full_redraw_ns += render_end_ns - render_start_ns;
+                if(last_compose_partial) stats.partial_redraw_ns += render_elapsed_ns;
+                else stats.full_redraw_ns += render_elapsed_ns;
             }
+            uint64_t rendered_ns = profile_now_ns();
             uint64_t rendered = ticks();
             uint64_t render_time = rendered >= render_start ? rendered - render_start : 0;
             uint64_t interval = stats.last_frame_ms && rendered >= stats.last_frame_ms ?
                                 rendered - stats.last_frame_ms : 0;
+            stats.render_ns_total += render_elapsed_ns;
+            if(stats.frames == 0 || render_elapsed_ns < stats.render_ns_min)
+                stats.render_ns_min = render_elapsed_ns;
+            if(render_elapsed_ns > stats.render_ns_max)
+                stats.render_ns_max = render_elapsed_ns;
+            if(stats.frames && last_frame_ns && rendered_ns >= last_frame_ns) {
+                uint64_t interval_ns = rendered_ns - last_frame_ns;
+                stats.interval_ns_total += interval_ns;
+                if(stats.frames == 1 || interval_ns < stats.interval_ns_min)
+                    stats.interval_ns_min = interval_ns;
+                if(interval_ns > stats.interval_ns_max)
+                    stats.interval_ns_max = interval_ns;
+                interval_ns_samples[timing_sample_next] = interval_ns;
+            }
+            render_ns_samples[timing_sample_next] = render_elapsed_ns;
+            timing_sample_next = (timing_sample_next + 1) % PROFILE_WINDOW;
+            if(timing_sample_count < PROFILE_WINDOW) timing_sample_count++;
             stats.frames++;
             stats.render_ms += render_time;
             if(render_time <= 1) stats.frame_le_1ms++;
@@ -1979,6 +2082,9 @@ int main(int argc, char **argv) {
                 if(interval > stats.frame_max_ms) stats.frame_max_ms = interval;
             }
             stats.last_frame_ms = rendered;
+            last_frame_ns = rendered_ns;
+            if(last_compose_pixels > stats.max_compose_pixels)
+                stats.max_compose_pixels = last_compose_pixels;
             stats.pixels_composed += last_compose_pixels;
             stats.bytes_written += last_compose_bytes;
             frames++;
