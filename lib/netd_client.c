@@ -1,0 +1,161 @@
+#include <string.h>
+#include <lib/net/netd_client.h>
+
+mx_status_t netd_client_open(netd_client_t *client) {
+    if(client == NULL)
+        return MX_ERR_INVALID_ARGS;
+    client->channel = MX_HANDLE_INVALID;
+
+    mx_handle_t root = MX_HANDLE_INVALID;
+    mx_status_t status = mx_svc_root(&root);
+    if(status != MX_OK)
+        return status;
+
+    status = mx_svc_connect(root, MX_NETD_SERVICE, &client->channel);
+    mx_handle_close(root);
+    if(status != MX_OK)
+        client->channel = MX_HANDLE_INVALID;
+    return status;
+}
+
+void netd_client_close(netd_client_t *client) {
+    if(client == NULL)
+        return;
+    if(client->channel != MX_HANDLE_INVALID)
+        mx_handle_close(client->channel);
+    client->channel = MX_HANDLE_INVALID;
+}
+
+mx_status_t netd_client_call(netd_client_t *client,
+                             const netd_request_t *request,
+                             netd_reply_t *reply) {
+    if(client == NULL || request == NULL || reply == NULL ||
+       client->channel == MX_HANDLE_INVALID)
+        return MX_ERR_INVALID_ARGS;
+
+    netd_request_t wire_request = *request;
+    wire_request.version = NETD_PROTOCOL_VERSION;
+    memset(reply, 0, sizeof(*reply));
+
+    mx_channel_call_args_t call = {
+        &wire_request, 0, sizeof(wire_request), 0,
+        reply, NULL, sizeof(*reply), 0
+    };
+    uint32_t received_bytes = 0;
+    uint32_t received_handles = 0;
+    mx_status_t status = mx_channel_call(client->channel, &call,
+                                         MX_TIME_INFINITE,
+                                         &received_bytes,
+                                         &received_handles);
+    if(status != MX_OK)
+        return status;
+    if(received_handles != 0 || received_bytes != sizeof(*reply))
+        return MX_ERR_IO;
+    if(reply->version != NETD_PROTOCOL_VERSION ||
+       reply->operation != request->operation)
+        return MX_ERR_IO;
+    if(reply->status < 0)
+        return (mx_status_t) reply->status;
+    return MX_OK;
+}
+
+mx_status_t netd_client_resolve_a(netd_client_t *client,
+                                  const char *name,
+                                  uint32_t server,
+                                  netd_dns_result_t *result) {
+    if(name == NULL || result == NULL)
+        return MX_ERR_INVALID_ARGS;
+    size_t length = strlen(name);
+    if(length == 0 || length >= NETD_DNS_NAME_MAX)
+        return MX_ERR_INVALID_ARGS;
+
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_RESOLVE_A;
+    request.data.dns_query.server = server;
+    memcpy(request.data.dns_query.name, name, length + 1);
+
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status != MX_OK)
+        return status;
+    if(reply.data.dns_result.count > NETD_DNS_MAX_ADDRESSES)
+        return MX_ERR_IO;
+    *result = reply.data.dns_result;
+    return MX_OK;
+}
+
+mx_status_t netd_client_get_interfaces(netd_client_t *client,
+                                       netd_interface_t *interfaces,
+                                       uint32_t capacity,
+                                       uint32_t *count) {
+    if(count == NULL || (capacity != 0 && interfaces == NULL))
+        return MX_ERR_INVALID_ARGS;
+    *count = 0;
+    if(capacity > NETD_MAX_INTERFACES)
+        capacity = NETD_MAX_INTERFACES;
+
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_GET_INTERFACES;
+
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status != MX_OK)
+        return status;
+    if(reply.count > NETD_MAX_INTERFACES || reply.count > capacity)
+        return MX_ERR_BUFFER_TOO_SMALL;
+    if(reply.count != 0)
+        memcpy(interfaces, reply.data.interfaces,
+               reply.count * sizeof(*interfaces));
+    *count = reply.count;
+    return MX_OK;
+}
+
+mx_status_t netd_client_get_interface(netd_client_t *client,
+                                      const char *name,
+                                      uint32_t ifindex,
+                                      netd_interface_t *interface) {
+    if(interface == NULL || (name == NULL && ifindex == 0))
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_GET_INTERFACE;
+    request.ifindex = ifindex;
+    if(name != NULL) {
+        size_t length = strlen(name);
+        if(length == 0 || length >= IFNAMSIZ)
+            return MX_ERR_INVALID_ARGS;
+        memcpy(request.ifname, name, length + 1);
+    }
+
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status != MX_OK)
+        return status;
+    if(reply.count != 1)
+        return MX_ERR_IO;
+    *interface = reply.data.interface;
+    return MX_OK;
+}
+
+mx_status_t netd_client_set_up(netd_client_t *client,
+                               const char *name,
+                               uint32_t ifindex,
+                               int up) {
+    if(name == NULL && ifindex == 0)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_SET_UP;
+    request.ifindex = ifindex;
+    request.value = up ? 1U : 0U;
+    if(name != NULL) {
+        size_t length = strlen(name);
+        if(length == 0 || length >= IFNAMSIZ)
+            return MX_ERR_INVALID_ARGS;
+        memcpy(request.ifname, name, length + 1);
+    }
+    return netd_client_call(client, &request, &reply);
+}
