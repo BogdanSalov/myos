@@ -38,6 +38,7 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -Eq "compositor: profile timing render_ns_avg=[1-9][0-9]* .*render_ns_p95=[1-9][0-9]* render_ns_p99=[1-9][0-9]* .*interval_ns_p95=[1-9][0-9]* interval_ns_p99=[1-9][0-9]* samples=[1-9][0-9]*" "$LOG" &&
    grep -Eq "compositor: profile work sample_rate=64 coverage_pct_x100=[0-9]+ damage_region_max=[1-9][0-9]* .*stage_bg_ns_avg=[1-9][0-9]* .*stage_present_ns_avg=[1-9][0-9]*" "$LOG" &&
    grep -Eq "compositor: profile detail text_samples=[1-9][0-9]* text_ns_avg=[0-9]+ text_system_ns_avg=[0-9]+ text_fallback_ns_avg=[0-9]+ text_chars=[1-9][0-9]* wait_ns_avg=[1-9][0-9]* wait_ns_max=[1-9][0-9]* wait_samples=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "compositor: profile scheduler frame_wait_ns_avg=[0-9]+ frame_wait_ns_max=[1-9][0-9]* frame_wait_samples=[1-9][0-9]* idle_wait_ns_avg=[1-9][0-9]* idle_wait_ns_max=[1-9][0-9]* idle_wait_samples=[1-9][0-9]* .*precompose_ns_avg=[0-9]+ precompose_ns_max=[0-9]+ precompose_samples=[1-9][0-9]*" "$LOG" &&
    grep -Eq "compositor: profile window id=[1-9][0-9]* role=[0-9]+ .*frames=[1-9][0-9]* render_ns_avg=[1-9][0-9]* .*surface_ns_avg=[1-9][0-9]* .*surface_pixels=[1-9][0-9]* blits=[1-9][0-9]*" "$LOG" && \
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
