@@ -238,9 +238,9 @@ static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
 }
 
 /*
- * Cold-boot PCIe ownership is different from the runtime-PM LPCTL handshake.
- * Linux mt7921e_driver_own() writes HOST_DRV_OWN in TOP_LPCR_HOST_BAND0 and
- * waits for HOST_FW_OWN to clear. Firmware release writes HOST_FW_OWN back.
+ * MCU-stage ownership handoff from Linux mt7921e_driver_own(), performed
+ * after WFDMA initialization. PCIe probe ownership is handled separately
+ * through CONN_ON_LPCTL before WFSYS reset.
  */
 static int firmware_own(void) {
     return l1_write(MT7921E_TOP_LPCR_HOST_BAND0,
