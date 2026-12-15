@@ -646,7 +646,7 @@ void mt7921e_dma_debug_dump(int firmware_download) {
     uint32_t dma = mmio_read32(dma_mmio, ring->reg_base + MT7921E_REG_DMA_INDEX);
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     printk(KERN_ERR
-           "mt7921e: DMA diag %s q=%u base=%08x count=%u prod=%u last=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\\n",
+           "mt7921e: DMA diag %s q=%u base=%08x count=%u prod=%u last=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\n",
            name, firmware_download ? MT7921E_TX_FWDL_Q : MT7921E_TX_MCU_Q,
            ring->reg_base, ring->count, ring->producer, last,
            (uint32_t)ring->desc_dma, (uint32_t)ring->slots[last].buffer_dma,
