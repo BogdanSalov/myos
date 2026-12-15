@@ -25,7 +25,8 @@ enum netd_operation {
     NETD_OP_ROUTE_DELETE,
     NETD_OP_GET_DNS,
     NETD_OP_SET_DNS,
-    NETD_OP_RESOLVE_A
+    NETD_OP_RESOLVE_A,
+    NETD_OP_SET_MTU
 };
 
 typedef struct netd_interface {
