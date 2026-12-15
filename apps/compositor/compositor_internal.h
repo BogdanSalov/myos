@@ -96,7 +96,7 @@ typedef struct {
 #define PROFILE_WINDOW 256
 
 extern compositor_stats_t stats;
-uint32_t compositor_profile_sample_rate(void);
+extern uint32_t compositor_profile_sample_rate_value;
 void compositor_profile_set_sample_rate(uint32_t rate);
 void compositor_profile_record_frame(uint64_t rendered_ns, uint64_t render_elapsed_ns);
 void compositor_profile_scene(const window_t *windows, const int *order, int nwin,
