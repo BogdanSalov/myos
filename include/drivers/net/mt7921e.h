@@ -33,6 +33,23 @@ int mt7921e_wpa2_send_message2(
     uint64_t *accepted_replay_counter,
     uint8_t ptk[MT7921E_WPA2_PTK_SIZE]);
 
+/*
+ * Configure the station-side WPA2 worker after 802.11 association has
+ * allocated the peer WLAN index and BSS OMAC index. PMK is copied internally.
+ */
+typedef enum {
+    MT7921E_WPA2_STATION_DISABLED = 0,
+    MT7921E_WPA2_STATION_WAIT_M1,
+    MT7921E_WPA2_STATION_WAIT_M3
+} mt7921e_wpa2_station_state_t;
+
+int mt7921e_wpa2_station_configure(
+    const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    uint16_t peer_wlan_index, uint8_t own_mac_index);
+void mt7921e_wpa2_station_reset(void);
+mt7921e_wpa2_station_state_t mt7921e_wpa2_station_state(void);
+
 int mt7921e_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
 #define MT7921E_SCAN_MAX_CHANNELS 64U
