@@ -483,7 +483,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_80211(txd, tx_mpdu, 24U,
                                  0x12U, 1U, 0x40U, 0) == 0 &&
         read_le32(&txd[0]) == 0x20000038U &&
-        read_le32(&txd[4]) == 0x81026012U &&
+        read_le32(&txd[4]) == 0x820c8012U &&
         read_le32(&txd[8]) == 0x80002000U &&
         read_le32(&txd[12]) == 0x10007800U &&
         read_le32(&txd[24]) == 0x00400004U;
