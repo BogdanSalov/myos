@@ -102,6 +102,7 @@ typedef struct {
     int8_t rssi_dbm;
     uint8_t security;
     uint16_t beacon_interval;
+    uint8_t dtim_period;
     uint16_t capability;
     uint8_t supported_rates[16];
     uint8_t supported_rates_length;
