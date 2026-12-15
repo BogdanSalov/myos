@@ -65,6 +65,8 @@ int main(void) {
         widths[i] = 150 + (i % 4) * 24;
         heights[i] = 100 + (i % 3) * 22;
     }
+    widths[0] = 400; heights[0] = 260;
+    widths[1] = 180; heights[1] = 120;
     for(int i = 2; i < BENCH_WINDOWS; i++) {
         char title[GUI_TITLE_LEN];
         snprintf(title, sizeof(title), "Scene stress %d", i);
