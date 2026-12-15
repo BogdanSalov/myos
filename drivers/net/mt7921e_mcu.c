@@ -435,25 +435,35 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                  * These responses can be exactly one 36-byte RXD with no
                  * trailing payload (e.g. rxd->length == 12).
                  */
-                if(!unified && (command == 0x10U || command == 0x07U)) {
-                    if(received >= sizeof(mt7921e_mcu_rxd_t)) {
-                        const mt7921e_mcu_rxd_t *rxd =
-                            (const mt7921e_mcu_rxd_t *) rx_packet;
-                        if(rxd->sequence != sequence) {
-                            mcu_event_enqueue(rx_packet, received);
-                        } else if(response_capacity < 1U) {
+                if(!unified && received >= sizeof(mt7921e_mcu_rxd_t) &&
+                   load_le16(rx_packet + 24U) == 12U) {
+                    /*
+                     * Connac2 short MCU acknowledgements may consist of the
+                     * 36-byte RXD only (RXD length field == 12). Linux accepts
+                     * these by matching seq and pulling the RXD, without
+                     * requiring a normal event payload or pkt_type_id == 0xa0.
+                     * PATCH_SEM_CONTROL and PATCH_FINISH_REQ return status in
+                     * RXD.ext_eid (byte 32); other legacy commands are plain ACKs.
+                     */
+                    const mt7921e_mcu_rxd_t *rxd =
+                        (const mt7921e_mcu_rxd_t *) rx_packet;
+                    if(rxd->sequence != sequence) {
+                        mcu_event_enqueue(rx_packet, received);
+                    } else if(command == 0x10U || command == 0x07U) {
+                        if(response_capacity < 1U) {
                             *response_length = 1U;
                             result = -2;
-                            got_response = 1;
                         } else {
                             if(response)
-                                ((uint8_t *) response)[0] = rx_packet[32U];
+                                ((uint8_t *) response)[0] = rxd->ext_event_id;
                             *response_length = 1U;
                             result = 0;
-                            got_response = 1;
                         }
+                        got_response = 1;
                     } else {
-                        mcu_log_malformed_event(rx_packet, received);
+                        *response_length = 0U;
+                        result = 0;
+                        got_response = 1;
                     }
                 } else {
                     mt7921e_mcu_event_t event;
