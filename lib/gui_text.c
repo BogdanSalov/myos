@@ -182,6 +182,77 @@ int gui_text_width(const char *text, int scale) {
     return (int)width;
 }
 
+
+int gui_text_width_px(const char *text, uint32_t pixel_size) {
+    if(!text || !pixel_size) return 0;
+    if(load_system_font() &&
+       gui_font_set_size(system_font, pixel_size) == GUI_FONT_OK)
+        return gui_font_width(system_font, text);
+    uint64_t width = 0;
+    for(const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        width += pixel_size;
+        if(width > INT_MAX) return INT_MAX;
+    }
+    return (int)width;
+}
+
+/* The bitmap fallback scales its 8x8 source glyph to an exact
+ * pixel_size-by-pixel_size cell, including non-multiples of eight. */
+static int draw_bitmap_text_px(gui_canvas_t *canvas, int x, int y,
+                               const char *text, uint32_t color,
+                               uint32_t pixel_size) {
+    int64_t pen = x;
+    for(const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        const unsigned char *glyph = font8x8[*p & 0x7f];
+        for(uint32_t dy = 0; dy < pixel_size; dy++) {
+            unsigned src_y = (unsigned)(((uint64_t)dy * 8u) / pixel_size);
+            for(uint32_t dx = 0; dx < pixel_size; dx++) {
+                unsigned src_x = (unsigned)(((uint64_t)dx * 8u) / pixel_size);
+                if(glyph[src_y] & (0x80u >> src_x)) {
+                    int64_t px = pen + dx, py = (int64_t)y + dy;
+                    if(px >= INT_MIN && px <= INT_MAX &&
+                       py >= INT_MIN && py <= INT_MAX)
+                        gui_canvas_pixel(canvas, (int)px, (int)py, color);
+                }
+            }
+        }
+        pen += pixel_size;
+        if(pen > INT_MAX) return INT_MAX;
+    }
+    return (int)pen;
+}
+
+int gui_canvas_text_px(gui_canvas_t *canvas, int x, int y, const char *text,
+                       uint32_t color, uint32_t pixel_size) {
+    int result;
+    if(!canvas || !text || !pixel_size || pixel_size > INT_MAX ||
+       y > INT_MAX - (int)pixel_size)
+        return x;
+    result = gui_system_font_draw(canvas, x, y + (int)pixel_size,
+                                  text, color, pixel_size);
+    if(result >= 0) return result;
+    if(!system_font_draw_failure_logged) {
+        fprintf(stderr, "gui_text: system font draw failed (%d); using bitmap fallback\\n",
+                result);
+        system_font_draw_failure_logged = 1;
+    }
+    return draw_bitmap_text_px(canvas, x, y, text, color, pixel_size);
+}
+
+int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width,
+                               const char *text, uint32_t color,
+                               uint32_t pixel_size) {
+    int result;
+    if(!canvas || !text || max_width <= 0 || !pixel_size ||
+       pixel_size > INT_MAX)
+        return x;
+    if(gui_canvas_clip_push(canvas, x, y, max_width, (int)pixel_size) < 0)
+        return x;
+    result = gui_canvas_text_px(canvas, x, y, text, color, pixel_size);
+    gui_canvas_clip_pop(canvas);
+    return result;
+}
+
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
                     uint32_t color, int scale) {
     if(!text || !canvas) return x;
