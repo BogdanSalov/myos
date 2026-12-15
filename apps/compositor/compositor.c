@@ -155,6 +155,8 @@ typedef struct {
     uint64_t background_ns, surfaces_ns, overlays_ns, present_ns;
     uint64_t max_compose_pixels;
     uint64_t background_samples, surfaces_samples, overlays_samples, present_samples;
+    uint64_t text_attempts, text_samples, text_ns, text_system_ns, text_fallback_ns, text_chars;
+    uint64_t wait_ns_total, wait_ns_max, wait_samples;
 } compositor_stats_t;
 static compositor_stats_t stats;
 #define PROFILE_WINDOW 256
@@ -169,6 +171,8 @@ static uint32_t last_compose_slowest_id;
 static int last_compose_slowest_role;
 static char last_compose_slowest_title[GUI_TITLE_LEN];
 static uint64_t last_compose_slowest_ns, last_compose_slowest_surface_ns;
+static uint64_t last_compose_background_ns, last_compose_surfaces_ns;
+static uint64_t last_compose_overlays_ns, last_compose_present_ns, last_wait_ns;
 
 static void mark_full_dirty(void) {
     dirty = 1;
@@ -318,6 +322,15 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
            (unsigned long long)(stats.overlays_samples ? stats.overlays_ns / stats.overlays_samples : 0),
            (unsigned long long)(stats.present_samples ? stats.present_ns / stats.present_samples : 0));
+    printf("compositor: profile detail text_samples=%llu text_ns_avg=%llu text_system_ns_avg=%llu text_fallback_ns_avg=%llu text_chars=%llu wait_ns_avg=%llu wait_ns_max=%llu wait_samples=%llu\\n",
+           (unsigned long long)stats.text_samples,
+           (unsigned long long)(stats.text_samples ? stats.text_ns / stats.text_samples : 0),
+           (unsigned long long)(stats.text_samples ? stats.text_system_ns / stats.text_samples : 0),
+           (unsigned long long)(stats.text_samples ? stats.text_fallback_ns / stats.text_samples : 0),
+           (unsigned long long)stats.text_chars,
+           (unsigned long long)(stats.wait_samples ? stats.wait_ns_total / stats.wait_samples : 0),
+           (unsigned long long)stats.wait_ns_max,
+           (unsigned long long)stats.wait_samples);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -395,13 +408,19 @@ static void outline(int x, int y, int w, int h, uint32_t rgb) {
  * pixel layout; the old bitmap remains the no-font fallback. */
 static void text(int x, int y, const char *s, uint32_t rgb,
                  uint32_t background, int max_x) {
+    int sample = ((stats.text_attempts++ % profile_sample_rate) == 0);
+    uint64_t text_start_ns = sample ? profile_now_ns() : 0;
+    uint64_t system_start_ns = 0, system_end_ns = 0;
+    if(sample) for(const char *p = s; *p; p++) stats.text_chars++;
     if(title_pixels && max_x > x && gui_system_font_available()) {
         int title_y = y - 4;
         gui_canvas_fill(&title_canvas, 0, 0, (int)fb.width, TITLE_H, background);
         if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) < 0)
             goto bitmap_fallback;
+        system_start_ns = sample ? profile_now_ns() : 0;
         int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
                                        s, rgb, 16);
+        system_end_ns = sample ? profile_now_ns() : 0;
         gui_canvas_clip_pop(&title_canvas);
         if(pen < 0)
             goto bitmap_fallback;
@@ -424,16 +443,29 @@ static void text(int x, int y, const char *s, uint32_t rgb,
                 put(dst + (uint64_t)col * fb.bytes_per_pixel,
                     pack(title_pixels[(size_t)row * fb.width + col]));
         }
+        if(sample) {
+            uint64_t text_end_ns = profile_now_ns();
+            stats.text_samples++;
+            if(text_end_ns >= text_start_ns) stats.text_ns += text_end_ns - text_start_ns;
+            if(system_end_ns >= system_start_ns) stats.text_system_ns += system_end_ns - system_start_ns;
+        }
         return;
     }
 
 bitmap_fallback:
+    uint64_t fallback_start_ns = sample ? profile_now_ns() : 0;
     for(; *s && x + 16 <= max_x; s++, x += 16) {
         const unsigned char *g = font8x8[(unsigned char) *s & 0x7F];
         for(int r = 0; r < 8; r++)
             for(int col = 0; col < 8; col++)
                 if(g[r] & (0x80 >> col))
                     rect(x + col * 2, y + r * 2, 2, 2, rgb);
+    }
+    if(sample) {
+        uint64_t text_end_ns = profile_now_ns();
+        stats.text_samples++;
+        if(text_end_ns >= text_start_ns) stats.text_ns += text_end_ns - text_start_ns;
+        if(text_end_ns >= fallback_start_ns) stats.text_fallback_ns += text_end_ns - fallback_start_ns;
     }
 }
 
@@ -1449,6 +1481,8 @@ static void report_window_profiles() {
 
 /* One timing record per visible surface; includes its frame decorations. */
 static void compose() {
+    last_compose_background_ns = last_compose_surfaces_ns = 0;
+    last_compose_overlays_ns = last_compose_present_ns = 0;
     last_compose_slowest_id = 0;
     last_compose_slowest_role = 0;
     last_compose_slowest_title[0] = 0;
@@ -1497,6 +1531,7 @@ static void compose() {
             stats.fullscreen_frames++; stats.surface_blits++;
             uint64_t stage_end_ns = profile_now_ns();
             if(stage_end_ns >= stage_start_ns) {
+                last_compose_surfaces_ns = stage_end_ns - stage_start_ns;
                 stats.surfaces_ns += stage_end_ns - stage_start_ns;
                 stats.surfaces_samples++;
                 stats.surfaces_ms += (stage_end_ns - stage_start_ns) / 1000000ULL;
@@ -1530,6 +1565,7 @@ static void compose() {
                row_bytes);
     uint64_t stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
+        last_compose_background_ns = stage_now_ns - stage_start_ns;
         stats.background_ns += stage_now_ns - stage_start_ns;
         stats.background_samples++;
         stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
@@ -1586,6 +1622,7 @@ static void compose() {
     }
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
+        last_compose_surfaces_ns = stage_now_ns - stage_start_ns;
         stats.surfaces_ns += stage_now_ns - stage_start_ns;
         stats.surfaces_samples++;
         stats.surfaces_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
@@ -1598,6 +1635,7 @@ static void compose() {
     draw_pointer();
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
+        last_compose_overlays_ns = stage_now_ns - stage_start_ns;
         stats.overlays_ns += stage_now_ns - stage_start_ns;
         stats.overlays_samples++;
         stats.overlays_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
@@ -1609,6 +1647,7 @@ static void compose() {
                row_bytes);
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
+        last_compose_present_ns = stage_now_ns - stage_start_ns;
         stats.present_ns += stage_now_ns - stage_start_ns;
         stats.present_samples++;
         stats.present_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
@@ -2108,7 +2147,13 @@ int main(int argc, char **argv) {
             timeout = 0;
         mx_wait_result_t res[4 + MAX_CLIENTS];
         uint32_t nres = 0;
+        uint64_t wait_start_ns = profile_now_ns();
         mx_status_t ws_st = mx_waitset_wait(&ws, MX_MSEC(timeout), res, 4 + MAX_CLIENTS, &nres);
+        uint64_t wait_end_ns = profile_now_ns();
+        last_wait_ns = wait_end_ns >= wait_start_ns ? wait_end_ns - wait_start_ns : 0;
+        stats.wait_ns_total += last_wait_ns;
+        if(last_wait_ns > stats.wait_ns_max) stats.wait_ns_max = last_wait_ns;
+        stats.wait_samples++;
         if(ws_st != MX_OK && ws_st != MX_ERR_TIMED_OUT && ws_st != MX_ERR_INTERRUPTED &&
            ws_st != MX_ERR_CANCELED)
             break;
@@ -2177,13 +2222,19 @@ int main(int argc, char **argv) {
             if(render_elapsed_ns > 33000000ULL || (interval && interval > 50000000ULL)) {
                 const char *cause = render_elapsed_ns > 33000000ULL ? "compose" : "frame_gap";
                 printf("compositor: frame outlier cause=%s render_ns=%llu interval_ms=%llu "
-                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu\n",
+                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu "
+                       "wait_ns=%llu bg_ns=%llu surfaces_ns=%llu overlays_ns=%llu present_ns=%llu\n",
                        cause, (unsigned long long)render_elapsed_ns,
                        (unsigned long long)interval,
                        last_compose_slowest_id, last_compose_slowest_role,
                        last_compose_slowest_title,
                        (unsigned long long)last_compose_slowest_ns,
-                       (unsigned long long)last_compose_slowest_surface_ns);
+                       (unsigned long long)last_compose_slowest_surface_ns,
+                       (unsigned long long)last_wait_ns,
+                       (unsigned long long)last_compose_background_ns,
+                       (unsigned long long)last_compose_surfaces_ns,
+                       (unsigned long long)last_compose_overlays_ns,
+                       (unsigned long long)last_compose_present_ns);
             }
             stats.render_ns_total += render_elapsed_ns;
             if(stats.frames == 0 || render_elapsed_ns < stats.render_ns_min)
