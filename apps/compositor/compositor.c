@@ -1614,7 +1614,7 @@ static void scene_update(void) {
     compositor_scene_cache_finish((int)fb.width, (int)fb.height);
 }
 
-static uint64_t blit_cached_composition(compositor_scene_node_t *node) {
+static uint64_t blit_cached_composition(const compositor_scene_node_t *node) {
     window_t *w = &wins[node->index];
     uint64_t visible = 0, original = 0;
     int ox0=node->x0, oy0=node->y0, ox1=node->x1, oy1=node->y1;
@@ -1627,7 +1627,7 @@ static uint64_t blit_cached_composition(compositor_scene_node_t *node) {
     if(ox0 < ox1 && oy0 < oy1)
         original = (uint64_t)(ox1-ox0) * (uint64_t)(oy1-oy0);
     for(uint32_t i = 0; i < node->span_count; i++) {
-        compositor_composition_span_t *span = &node->spans[i];
+        const compositor_composition_span_t *span = &node->spans[i];
         int x0 = span->x0, y0 = span->y0, x1 = span->x1, y1 = span->y1;
         if(raster_clip_enabled) {
             if(x0 < raster_clip_x0) x0 = raster_clip_x0;
