@@ -290,35 +290,46 @@ static int gpos_class_index(const uint8_t *gpos, uint32_t length,
     return -1;
 }
 
+static unsigned gpos_value_size(uint16_t format) {
+    unsigned count=0;
+    for(unsigned bit=0;bit<8;bit++) if(format&(1u<<bit)) count+=2;
+    return count;
+}
+
 static int gpos_value(const uint8_t *p, const uint8_t *end, uint16_t format,
-                      int16_t *xplacement, int16_t *xadvance) {
-    *xplacement=0; *xadvance=0;
-    for(unsigned bit=0;bit<16;bit++) if(format&(1u<<bit)) {
+                      font_ot_value_adjustment_t *value) {
+    memset(value,0,sizeof(*value));
+    if(format&0xff00u) return 0;
+    for(unsigned bit=0;bit<8;bit++) if(format&(1u<<bit)) {
         if((size_t)(end-p)<2) return 0;
-        int16_t value=s16(p);
-        if(bit==0) *xplacement=value;
-        if(bit==2) *xadvance=value;
+        if(bit<4) {
+            int16_t v=s16(p);
+            switch(bit) {
+                case 0: value->x_placement=v; break;
+                case 1: value->y_placement=v; break;
+                case 2: value->x_advance=v; break;
+                case 3: value->y_advance=v; break;
+            }
+        }
+        /* Bits 4..7 are offsets to Device tables. They are bounded by the
+         * enclosing PairPos range but not evaluated at the selected ppem yet. */
         p+=2;
     }
     return 1;
 }
 
-static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
-                                uint32_t suboff, uint16_t left,
-                                uint16_t right, int *matched) {
+static int gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
+                            uint32_t suboff, uint16_t left, uint16_t right,
+                            font_ot_pair_adjustment_t *adjustment) {
     const uint8_t *p;
     uint16_t format, coverage, vf1, vf2;
     int ci;
-    *matched=0;
+    memset(adjustment,0,sizeof(*adjustment));
     if(!gpos_range(length,suboff,10)) return 0;
     p=gpos+suboff; format=u16(p);
     coverage=u16(p+2); vf1=u16(p+4); vf2=u16(p+6);
     if(!coverage || (vf1&0xff00u) || (vf2&0xff00u)) return 0;
-    unsigned size1=0,size2=0;
-    for(unsigned b=0;b<16;b++) {
-        if(vf1&(1u<<b)) size1+=2;
-        if(vf2&(1u<<b)) size2+=2;
-    }
+    unsigned size1=gpos_value_size(vf1),size2=gpos_value_size(vf2);
     if(format==1) {
         uint16_t set_count=u16(p+8);
         if(!gpos_range(length,suboff,10u+(uint32_t)set_count*2u)) return 0;
@@ -340,11 +351,9 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
             else {
                 const uint8_t *v=gpos+setbase+2+mid*record_size+2;
                 const uint8_t *end=v+size1+size2;
-                int16_t xp1,xa1,xp2,xa2;
-                if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
-                   !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
-                *matched=1;
-                return (int32_t)xa1;
+                if(!gpos_value(v,end,vf1,&adjustment->first) ||
+                   !gpos_value(v+size1,end,vf2,&adjustment->second)) return 0;
+                return 1;
             }
         }
         return 0;
@@ -371,24 +380,21 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
         if(!gpos_range(length,matrix,index*record_size+record_size)) return 0;
         const uint8_t *v=gpos+matrix+index*record_size;
         const uint8_t *end=v+record_size;
-        int16_t xp1,xa1,xp2,xa2;
-        if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
-           !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
-        *matched=1;
-        return (int32_t)xa1+(int32_t)xp2;
+        if(!gpos_value(v,end,vf1,&adjustment->first) ||
+           !gpos_value(v+size1,end,vf2,&adjustment->second)) return 0;
+        return 1;
     }
     return 0;
 }
 
-static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
-                                        uint16_t left, uint16_t right,
-                                        int *found) {
+static int font_ot_get_gpos_pair(const font_ot_face_t *f,
+                                 uint16_t left, uint16_t right,
+                                 font_ot_pair_adjustment_t *adjustment) {
     const uint8_t *g;
     uint16_t feature_count, lookup_count;
     uint32_t feature_list, lookup_list;
-    int64_t total=0;
-    *found=0;
-    if(!f || !f->data || !f->gpos || f->gpos_len<10 ||
+    memset(adjustment,0,sizeof(*adjustment));
+    if(!f || !f->data || !adjustment || !f->gpos || f->gpos_len<10 ||
        !inside(f->size,f->gpos,f->gpos_len) ||
        left>=f->num_glyphs || right>=f->num_glyphs) return 0;
     g=f->data+f->gpos;
@@ -424,22 +430,33 @@ static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
                !gpos_range(f->gpos_len,loff+6,(uint32_t)ns*2u)) continue;
             for(uint16_t si=0;si<ns;si++) {
                 uint32_t sub=loff+u16(g+loff+6+(uint32_t)si*2u);
-                int matched=0;
-                int32_t value=gpos_pair_lookup(g,f->gpos_len,sub,left,right,&matched);
-                if(matched) { total+=value; *found=1; break; }
+                if(gpos_pair_lookup(g,f->gpos_len,sub,left,right,adjustment))
+                    return 1;
             }
         }
     }
-    if(total>INT32_MAX) return INT32_MAX;
-    if(total<INT32_MIN) return INT32_MIN;
-    return (int32_t)total;
+    return 0;
+}
+
+int font_ot_get_pair_adjustment(const font_ot_face_t *f, uint16_t left,
+                                uint16_t right,
+                                font_ot_pair_adjustment_t *out) {
+    if(!out) return FONT_OT_E_ARGUMENT;
+    memset(out,0,sizeof(*out));
+    if(!f || !f->data || left>=f->num_glyphs || right>=f->num_glyphs)
+        return FONT_OT_E_ARGUMENT;
+    if(font_ot_get_gpos_pair(f,left,right,out)) return FONT_OT_OK;
+    out->first.x_advance=(int16_t)font_ot_get_legacy_kerning(f,left,right);
+    return FONT_OT_OK;
 }
 
 int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
                             uint16_t right) {
-    int found=0;
-    int32_t gpos=font_ot_get_gpos_kerning(f,left,right,&found);
-    int64_t value=found?gpos:font_ot_get_legacy_kerning(f,left,right);
+    font_ot_pair_adjustment_t adjustment;
+    int64_t value;
+    if(font_ot_get_pair_adjustment(f,left,right,&adjustment)!=FONT_OT_OK)
+        return 0;
+    value=(int64_t)adjustment.first.x_advance+adjustment.second.x_advance;
     if(value>INT32_MAX) return INT32_MAX;
     if(value<INT32_MIN) return INT32_MIN;
     return (int32_t)value;
