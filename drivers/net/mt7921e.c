@@ -536,7 +536,7 @@ mt7921e_scan_status_t mt7921e_scan_status(void) {
     }
     mt7921e_scan_status_t status = mt7921e_scan_state;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
-    if(completed_now)
+    if(completed_now) {
         printk(KERN_INFO
                "mt7921e: scan RX summary seq=%u frames=%u mgmt=%u beacon_probe=%u parsed=%u rejected=%u results=%u\n",
                mt7921e_scan_sequence(),
@@ -547,6 +547,7 @@ mt7921e_scan_status_t mt7921e_scan_status(void) {
                __atomic_load_n(&mt7921e_scan_rx_rejected,__ATOMIC_RELAXED),
                mt7921e_scan_result_count());
         mt7921e_dma_rx_debug_dump();
+    }
     return status;
 }
 
