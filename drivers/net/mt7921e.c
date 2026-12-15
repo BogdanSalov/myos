@@ -228,7 +228,7 @@ void mt7921e_firmware_init(void) {
         return;
     }
     printk(KERN_INFO "mt7921e: init step 5/9: parse and apply CLC power/channel tables\n");
-    if(mt7921e_firmware_apply_clc() < 0) {
+    if(mt7921e_firmware_apply_clc(mt7921e_capabilities.chip_cap) < 0) {
         mt7921e_bringup_failed("CLC firmware configuration");
         return;
     }
