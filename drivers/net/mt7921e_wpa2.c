@@ -38,6 +38,45 @@ static uint64_t get_be64(const uint8_t *p) {
 }
 
 
+
+int mt7921e_wpa2_validate_message1(
+    const mt7921e_eapol_key_t *key, int have_previous_replay,
+    uint64_t previous_replay_counter, uint64_t *replay_counter,
+    uint8_t anonce[32]) {
+    if(key == NULL || replay_counter == NULL || anonce == NULL ||
+       (have_previous_replay != 0 && have_previous_replay != 1) ||
+       key->eapol == NULL || key->eapol_length < EAPOL_HEADER_SIZE +
+                                                  EAPOL_KEY_FIXED ||
+       key->eapol_version != 2U || key->descriptor_type != 2U ||
+       key->key_length != 16U || key->nonce == NULL ||
+       key->key_data_length != 0U)
+        return -1;
+
+    uint16_t info = key->key_info;
+    if((info & MT7921E_EAPOL_KEY_INFO_VERSION_MASK) != 2U ||
+       (info & MT7921E_EAPOL_KEY_INFO_PAIRWISE) == 0U ||
+       (info & MT7921E_EAPOL_KEY_INFO_ACK) == 0U ||
+       (info & (MT7921E_EAPOL_KEY_INFO_INSTALL |
+                MT7921E_EAPOL_KEY_INFO_MIC |
+                MT7921E_EAPOL_KEY_INFO_SECURE |
+                MT7921E_EAPOL_KEY_INFO_ENCRYPTED)) != 0U)
+        return -1;
+
+    if(have_previous_replay &&
+       key->replay_counter <= previous_replay_counter)
+        return -1;
+
+    uint8_t nonce_bits = 0;
+    for(unsigned i = 0; i < 32U; i++)
+        nonce_bits |= key->nonce[i];
+    if(nonce_bits == 0U)
+        return -1;
+
+    memcpy(anonce, key->nonce, 32U);
+    *replay_counter = key->replay_counter;
+    return 0;
+}
+
 int mt7921e_wpa2_build_eapol_mpdu(
     void *output, size_t capacity,
     const uint8_t authenticator[6], const uint8_t supplicant[6],
