@@ -119,8 +119,7 @@ static int cx, cy;                          // the pointer
 static int dirty = 1;
 static int renderer_optimized = 1; /* 0: full-redraw baseline, 1: partial redraw */
 static int scenegraph_enabled = 1; /* independent A/B switch for SceneGraph/composition cache */
-static int full_redraw_required = 1, partial_damage_valid;
-static int damage_x0, damage_y0, damage_x1, damage_y1;
+
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
 static uint64_t last_compose_pixels, last_compose_bytes;
 static int last_compose_partial;
@@ -183,38 +182,14 @@ static uint64_t last_compose_overlays_ns, last_compose_present_ns, last_wait_ns;
 
 static void mark_full_dirty(void) {
     dirty = 1;
-    full_redraw_required = 1;
-    partial_damage_valid = 0;
+    compositor_damage_mark_full();
 }
 
 static void mark_damage_rect(const window_t *w) {
-    int x0 = w->x, y0 = w->y;
-    int x1 = w->x + w->w, y1 = w->y + w->h;
-    if(w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen) {
-        x0 -= BORDER;
-        y0 -= TITLE_H + BORDER;
-        x1 += BORDER;
-        y1 += BORDER;
-    }
-    if(x0 < 0) x0 = 0;
-    if(y0 < 0) y0 = 0;
-    if(x1 > (int)fb.width) x1 = (int)fb.width;
-    if(y1 > (int)fb.height) y1 = (int)fb.height;
-    if(x0 >= x1 || y0 >= y1)
-        return;
-    if(!partial_damage_valid) {
-        damage_x0 = x0;
-        damage_y0 = y0;
-        damage_x1 = x1;
-        damage_y1 = y1;
-        partial_damage_valid = 1;
-    } else {
-        if(x0 < damage_x0) damage_x0 = x0;
-        if(y0 < damage_y0) damage_y0 = y0;
-        if(x1 > damage_x1) damage_x1 = x1;
-        if(y1 > damage_y1) damage_y1 = y1;
-    }
-    dirty=1;
+    compositor_damage_add_window(w->x, w->y, w->w, w->h,
+        w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen,
+        fb.width, fb.height, BORDER, TITLE_H);
+    dirty = 1;
 }
 
 
@@ -1372,7 +1347,7 @@ static int client_request(int c) {
         case GUI_DAMAGE:
             if(i >= 0) {
                 wins[i].frame_wanted = 1;
-                if(!renderer_optimized || full_redraw_required) mark_full_dirty();
+                if(!renderer_optimized || compositor_damage_requires_full()) mark_full_dirty();
                 else mark_damage_rect(&wins[i]);
             }
             break;
@@ -1711,17 +1686,18 @@ static void compose() {
             stats.full_redraw_pixels += (uint64_t)fb.width * fb.height;
             last_compose_pixels = (uint64_t)fb.width * fb.height;
             last_compose_bytes = (uint64_t)fb.pitch * fb.height;
-            full_redraw_required = 0;
-            partial_damage_valid = 0;
+            compositor_damage_complete();
             return;
         }
     }
 
-    int partial = renderer_optimized && !full_redraw_required && partial_damage_valid;
-    int x0 = partial ? damage_x0 : 0;
-    int y0 = partial ? damage_y0 : 0;
-    int x1 = partial ? damage_x1 : (int)fb.width;
-    int y1 = partial ? damage_y1 : (int)fb.height;
+    int x0, y0, x1, y1;
+    int partial = renderer_optimized &&
+        compositor_damage_get_region((int)fb.width, (int)fb.height, &x0, &y0, &x1, &y1);
+    if(!partial) {
+        x0 = 0; y0 = 0;
+        x1 = (int)fb.width; y1 = (int)fb.height;
+    }
     uint64_t region_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
     uint64_t full_pixels = (uint64_t)fb.width * fb.height;
     size_t row_bytes = partial ? (size_t)(x1 - x0) * fb.bytes_per_pixel : fb.pitch;
@@ -1885,8 +1861,7 @@ static void compose() {
         stats.full_redraw_frames++;
         stats.full_redraw_pixels += region_pixels;
     }
-    full_redraw_required = 0;
-    partial_damage_valid = 0;
+    compositor_damage_complete();
 }
 
 /* Input                                                                     */
