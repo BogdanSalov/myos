@@ -248,6 +248,7 @@ static uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint3
 static int scene_node_count;
 static uint64_t scene_cache_rebuilds, scene_cache_hits;
 static uint64_t composition_cache_rebuilds, composition_cache_hits;
+static int scene_node_peak;
 
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
@@ -364,7 +365,9 @@ static void stats_report(const char *tag, uint64_t now) {
     printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\n",
            scene_node_count, (unsigned long long)scene_cache_rebuilds,
            (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
-           (unsigned long long)composition_cache_hits, renderer_optimized);\n    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",\n           scenegraph_enabled, scene_node_count, scene_node_peak);
+           (unsigned long long)composition_cache_hits, renderer_optimized);
+    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",
+           scenegraph_enabled, scene_node_count, scene_node_peak);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2010,7 +2013,16 @@ static void key_event(input_event_t *e) {
                renderer_optimized ? "optimized" : "baseline");
         return;
     }
-    if(e->value == 1 && ctrl_alt && e->code == KC_G) {\n        scenegraph_enabled = !scenegraph_enabled;\n        scene_cache_valid = 0;\n        mark_full_dirty();\n        printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\\n",\n               scenegraph_enabled ? "enabled" : "disabled",\n               renderer_optimized ? "optimized" : "baseline");\n        return;\n    }\n    if(e->value == 1 && ctrl_alt && e->code == KC_BACKSPACE) {
+    if(e->value == 1 && ctrl_alt && e->code == KC_G) {
+        scenegraph_enabled = !scenegraph_enabled;
+        scene_cache_valid = 0;
+        mark_full_dirty();
+        printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\\n",
+               scenegraph_enabled ? "enabled" : "disabled",
+               renderer_optimized ? "optimized" : "baseline");
+        return;
+    }
+    if(e->value == 1 && ctrl_alt && e->code == KC_BACKSPACE) {
         quit = 1;
         return;
     }
@@ -2337,7 +2349,12 @@ int main(int argc, char **argv) {
                 printf("compositor: invalid renderer mode: %s\n", mode);
                 return 2;
             }
-        } else if(strcmp(argv[i], "-g") == 0 && i + 1 < argc) {\n            const char *mode = argv[++i];\n            if(strcmp(mode, "on") == 0) scenegraph_enabled = 1;\n            else if(strcmp(mode, "off") == 0) scenegraph_enabled = 0;\n            else { printf("compositor: invalid scenegraph mode: %s\\n", mode); return 2; }\n        } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
+        } else if(strcmp(argv[i], "-g") == 0 && i + 1 < argc) {
+            const char *mode = argv[++i];
+            if(strcmp(mode, "on") == 0) scenegraph_enabled = 1;
+            else if(strcmp(mode, "off") == 0) scenegraph_enabled = 0;
+            else { printf("compositor: invalid scenegraph mode: %s\\n", mode); return 2; }
+        } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
             int rate = atoi(argv[++i]);
