@@ -44,6 +44,8 @@ int main(void) {
     face.kern_len=sizeof(data)-4; face.num_glyphs=4;
     if(font_ot_get_kerning(&face,1,2)!=-50 ||
        font_ot_get_kerning(&face,1,3)!=30 ||
+       font_ot_get_pair_adjustment(&face,1,2,&pair)!=FONT_OT_OK ||
+       pair.first.x_advance!=-50 || pair.second.x_advance!=0 ||
        font_ot_get_kerning(&face,2,1)!=0 ||
        font_ot_get_kerning(&face,4,1)!=0) {
         fprintf(stderr,"FAIL: legacy kern lookup/summing\n");
