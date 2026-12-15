@@ -1006,12 +1006,12 @@ static mt7921e_join_context_t mt7921e_join;
 static spinlock_t mt7921e_join_lock =
     SPINLOCK_INIT("mt7921e station join");
 
-static void mt7921e_join_fail(int error) {
+static void mt7921e_join_cleanup(uint32_t final_state, int error) {
     mt7921e_join_context_t snapshot;
     uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
     memcpy(&snapshot, &mt7921e_join, sizeof(snapshot));
-    mt7921e_join.state = WIFI_CONNECT_FAILED;
-    mt7921e_join.error = error ? error : -EIO;
+    mt7921e_join.state = final_state;
+    mt7921e_join.error = error;
     mt7921e_join.deadline_ns = 0U;
     mt7921e_crypto_wipe(mt7921e_join.pmk, sizeof(mt7921e_join.pmk));
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
@@ -1037,6 +1037,20 @@ static void mt7921e_join_fail(int error) {
         mt7921e_crypto_wipe(&disconnect_bss, sizeof(disconnect_bss));
     }
     mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+}
+
+static void mt7921e_join_fail(int error) {
+    mt7921e_join_cleanup(WIFI_CONNECT_FAILED, error ? error : -EIO);
+}
+
+static int mt7921e_disconnect(void) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    uint32_t state = mt7921e_join.state;
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+    if(state == WIFI_CONNECT_IDLE)
+        return 0;
+    mt7921e_join_cleanup(WIFI_CONNECT_IDLE, 0);
+    return 0;
 }
 
 static int mt7921e_connect_start(const wifi_connect_request_t *request) {
