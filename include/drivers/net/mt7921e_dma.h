@@ -9,7 +9,7 @@
  * pass the actual mapped BAR length.
  */
 #define MT7921E_DMA_REQUIRED_MMIO_SIZE 0x000fe250U
-#define MT7921E_DMA_RX_DATA_BUFFER_SIZE 2048U
+#define MT7921E_DMA_RX_DATA_BUFFER_SIZE 4096U
 #define MT7921E_DMA_RX_DATA_COUNT 1536U
 
 /* Acquire PCIe driver ownership and verify WFSYS readiness; no DMA enable. */
