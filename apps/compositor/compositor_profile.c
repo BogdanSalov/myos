@@ -42,16 +42,12 @@ compositor_stats_t stats;
 static uint64_t render_ns_samples[PROFILE_WINDOW], interval_ns_samples[PROFILE_WINDOW];
 static uint32_t timing_sample_count, timing_sample_next;
 static uint32_t interval_sample_count, interval_sample_next;
-static uint32_t profile_sample_rate = 64;
+uint32_t compositor_profile_sample_rate_value = 64;
 static uint64_t last_frame_ns;
-
-uint32_t compositor_profile_sample_rate(void) {
-    return profile_sample_rate;
-}
 
 void compositor_profile_set_sample_rate(uint32_t rate) {
     if(rate >= 1 && rate <= 4096)
-        profile_sample_rate = rate;
+        compositor_profile_sample_rate_value = rate;
 }
 
 void compositor_profile_record_frame(uint64_t rendered_ns, uint64_t render_elapsed_ns) {
@@ -200,7 +196,7 @@ void compositor_profile_report(const char *tag, uint64_t now, int screen_width, 
            (unsigned long long)timing_sample_count);
     printf("compositor: profile work sample_rate=%llu coverage_pct_x100=%llu damage_region_max=%llu "
            "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu\n",
-           (unsigned long long)compositor_profile_sample_rate(), (unsigned long long)coverage_x100,
+           (unsigned long long)compositor_profile_sample_rate_value, (unsigned long long)coverage_x100,
            (unsigned long long)stats.max_compose_pixels,
            (unsigned long long)(stats.background_samples ? stats.background_ns / stats.background_samples : 0),
            (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
