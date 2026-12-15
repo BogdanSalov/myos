@@ -59,6 +59,25 @@ int mt7921e_aes128_key_unwrap(const uint8_t kek[16],
                               void *plaintext, size_t plaintext_capacity,
                               size_t *plaintext_length);
 
+/*
+ * CCMP-128 AES-CCM primitive. The caller constructs the 13-byte CCMP nonce
+ * and canonical 802.11 AAD; ciphertext output includes the 8-byte MIC.
+ * Decrypt authenticates before returning plaintext and wipes it on failure.
+ */
+#define MT7921E_CCMP128_KEY_SIZE 16U
+#define MT7921E_CCMP128_NONCE_SIZE 13U
+#define MT7921E_CCMP128_MIC_SIZE 8U
+int mt7921e_ccmp128_encrypt(const uint8_t key[MT7921E_CCMP128_KEY_SIZE],
+                            const uint8_t nonce[MT7921E_CCMP128_NONCE_SIZE],
+                            const void *aad, size_t aad_length,
+                            const void *plaintext, size_t plaintext_length,
+                            void *ciphertext, size_t ciphertext_capacity);
+int mt7921e_ccmp128_decrypt(const uint8_t key[MT7921E_CCMP128_KEY_SIZE],
+                            const uint8_t nonce[MT7921E_CCMP128_NONCE_SIZE],
+                            const void *aad, size_t aad_length,
+                            const void *ciphertext, size_t ciphertext_length,
+                            void *plaintext, size_t plaintext_capacity);
+
 /* Erase secret material without allowing the compiler to remove the writes. */
 void mt7921e_crypto_wipe(void *buffer, size_t length);
 
