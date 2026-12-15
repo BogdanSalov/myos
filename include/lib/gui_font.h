@@ -16,6 +16,15 @@
 /* Opaque font instance; implementation and rasterizer buffers stay private. */
 typedef struct gui_font gui_font_t;
 
+/* Per-process TrueType rendering profile, accumulated since reset. */
+typedef struct gui_font_profile {
+    uint64_t draws, glyphs, rasterize_ns, prepare_ns, blend_ns;
+    uint64_t glyph_pixels, workspace_growths, workspace_bytes;
+    uint64_t rasterize_max_ns, blend_max_ns;
+} gui_font_profile_t;
+void gui_font_profile_read(gui_font_profile_t *out);
+void gui_font_profile_reset(void);
+
 /* Copy and parse a TrueType font. The instance owns its font bytes and all
  * rasterizer scratch buffers. pixel_size is pixels per em. */
 int gui_font_create(gui_font_t **out, const void *data, size_t size,
