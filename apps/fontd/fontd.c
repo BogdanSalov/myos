@@ -157,7 +157,7 @@ static void scan_font_directory(const char *directory, unsigned depth) {
         record->info.name[n - ext] = 0;
         memcpy(record->info.filename, entry->d_name, n + 1);
         memcpy(record->path, path, strlen(path) + 1);
-        printf("fontd: discovered '%s' (%s, %llu bytes, id=%llu)\\n",
+        printf("fontd: discovered '%s' (%s, %llu bytes, id=%llu)\n",
                record->path, format == FONT_FORMAT_TTF ? "TTF" : "OTF",
                (unsigned long long)record->info.size,
                (unsigned long long)record->info.id);
