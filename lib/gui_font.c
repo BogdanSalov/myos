@@ -5,8 +5,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <lib/time.h>
 
 #define GUI_FONT_CURVE_STEPS 64u
+
+static gui_font_profile_t gui_profile;
+
+static uint64_t profile_now_ns(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+void gui_font_profile_read(gui_font_profile_t *out) {
+    if(out) *out = gui_profile;
+}
+
+void gui_font_profile_reset(void) {
+    memset(&gui_profile, 0, sizeof(gui_profile));
+}
 
 struct gui_font {
     uint8_t *data;
@@ -81,6 +98,8 @@ static int ensure_array(void **buffer, size_t *capacity,
     if(!next) return GUI_FONT_E_MEMORY;
     *buffer = next;
     *capacity = required;
+    gui_profile.workspace_growths++;
+    gui_profile.workspace_bytes += required * element_size;
     return GUI_FONT_OK;
 }
 
@@ -266,6 +285,7 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
     memset(&previous_pair,0,sizeof(previous_pair));
     if(!font || !font->data || !canvas || !canvas->pixels || !utf8 ||
        canvas->clip_depth<1) return GUI_FONT_E_ARGUMENT;
+    gui_profile.draws++;
     while(*p) {
         uint16_t glyph=font_ot_glyph_index(&font->face,utf8_next(&p));
         font_ot_pair_adjustment_t current_pair;
@@ -289,11 +309,24 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
         if(gxbase>INT_MAX || gxbase<INT_MIN ||
            adjusted_baseline>INT_MAX || adjusted_baseline<INT_MIN)
             return GUI_FONT_E_OVERFLOW;
+        uint64_t prepare_start = profile_now_ns();
         int rc=prepare_glyph(font,glyph);
+        uint64_t prepare_end = profile_now_ns();
+        if(prepare_end >= prepare_start) gui_profile.prepare_ns += prepare_end - prepare_start;
         if(rc!=GUI_FONT_OK) return rc;
+        uint64_t raster_start = profile_now_ns();
         rc=font_render_glyph(&font->face,glyph,font->pixel_size,
                              &font->bitmap,&font->workspace);
+        uint64_t raster_end = profile_now_ns();
+        if(raster_end >= raster_start) {
+            uint64_t elapsed = raster_end - raster_start;
+            gui_profile.rasterize_ns += elapsed;
+            if(elapsed > gui_profile.rasterize_max_ns) gui_profile.rasterize_max_ns = elapsed;
+        }
         if(rc!=FONT_RENDER_OK) return GUI_FONT_E_FONT;
+        gui_profile.glyphs++;
+        gui_profile.glyph_pixels += (uint64_t)font->bitmap.width * font->bitmap.height;
+        uint64_t blend_start = profile_now_ns();
         int64_t gx0=gxbase+font->bitmap.left;
         int64_t gy0=adjusted_baseline-font->bitmap.top;
         for(uint32_t row=0;row<font->bitmap.height;row++) {
@@ -311,6 +344,12 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                 size_t at=(size_t)gy*canvas->stride+(size_t)gx;
                 canvas->pixels[at]=blend_pixel(canvas->pixels[at],color,alpha);
             }
+        }
+        uint64_t blend_end = profile_now_ns();
+        if(blend_end >= blend_start) {
+            uint64_t elapsed = blend_end - blend_start;
+            gui_profile.blend_ns += elapsed;
+            if(elapsed > gui_profile.blend_max_ns) gui_profile.blend_max_ns = elapsed;
         }
         pen+=font->bitmap.advance;
         pen+=scale_font_units_wide((int64_t)current_pair.first.x_advance+
