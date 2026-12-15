@@ -339,12 +339,6 @@ int mt7921e_mcu_poll_events(int budget) {
         }
     }
 
-    if(result == 0)
-        printk(KERN_INFO "mt7921e: MCU transaction complete cmd=0x%02x seq=%u response_len=%lu\n",
-               command, sequence, (unsigned long)*response_length);
-    else
-        printk(KERN_ERR "mt7921e: MCU transaction failed cmd=0x%02x seq=%u result=%d response_len=%lu\n",
-               command, sequence, result, (unsigned long)*response_length);
     irq_flags = spin_lock_irqsave(&mcu_state_lock);
     mcu_transaction_active = 0;
     spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
