@@ -1871,7 +1871,7 @@ int main(int argc, char **argv) {
         else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
             int rate = atoi(argv[++i]);
             if(rate < 1 || rate > 4096) {
-                printf("compositor: profile sample rate must be 1..4096\\n");
+                printf("compositor: profile sample rate must be 1..4096\n");
                 return 2;
             }
             profile_sample_rate = (uint32_t)rate;
