@@ -128,6 +128,21 @@ static int set_interface_up(const netd_request_t *req) {
     return ioctl(control_socket, SIOCSIFFLAGS, &r);
 }
 
+static int set_interface_mtu(const netd_request_t *req) {
+    netd_interface_t info;
+    if(find_interface(req, &info) < 0)
+        return -1;
+    if(req->value < 576U || req->value > 65535U) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct ifreq r;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.ifr_name, info.name, IFNAMSIZ);
+    r.ifr_mtu = (int) req->value;
+    return ioctl(control_socket, SIOCSIFMTU, &r);
+}
+
 static int set_ipv4(const netd_request_t *req) {
     netd_interface_t info;
     if(find_interface(req, &info) < 0)
@@ -293,6 +308,8 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
         return 0;
     case NETD_OP_SET_UP:
         return set_interface_up(req) < 0 ? -errno : 0;
+    case NETD_OP_SET_MTU:
+        return set_interface_mtu(req) < 0 ? -errno : 0;
     case NETD_OP_SET_IPV4:
         return set_ipv4(req) < 0 ? -errno : 0;
     case NETD_OP_CLEAR_IPV4:
