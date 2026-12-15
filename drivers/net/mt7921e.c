@@ -945,8 +945,11 @@ static void mt7921e_join_fail(int error) {
 }
 
 static int mt7921e_connect_start(const wifi_connect_request_t *request) {
-    if(mt7921e_scan_status() == MT7921E_SCAN_ACTIVE)
+    mt7921e_scan_status_t scan_status = mt7921e_scan_status();
+    if(scan_status == MT7921E_SCAN_ACTIVE)
         return -EBUSY;
+    if(scan_status != MT7921E_SCAN_COMPLETE)
+        return -EAGAIN;
     if(request == NULL || request->passphrase_length <
        MT7921E_WPA2_PASSPHRASE_MIN ||
        request->passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX)
@@ -1121,14 +1124,38 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
     memcpy(&snapshot, &mt7921e_join, sizeof(snapshot));
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
 
+    if(frame_length < 24U ||
+       memcmp(frame + 4U, mt7921e_capabilities.mac_address, 6U) != 0 ||
+       memcmp(frame + 10U, snapshot.bss.bssid, 6U) != 0 ||
+       memcmp(frame + 16U, snapshot.bss.bssid, 6U) != 0) {
+        mt7921e_crypto_wipe(frame, sizeof(frame));
+        mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+        return;
+    }
+    uint16_t frame_control = (uint16_t)frame[0] |
+                             ((uint16_t)frame[1] << 8);
+    uint16_t subtype = frame_control & 0x00fcU;
+
     if(state == WIFI_CONNECT_AUTHENTICATING) {
+        if(subtype != 0x00b0U) {
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            return;
+        }
         uint16_t status = 0xffffU;
         int parsed = mt7921e_auth_parse_response(
             frame, frame_length, mt7921e_capabilities.mac_address,
             snapshot.bss.bssid, &status);
-        if(parsed < 0 || status != 0U) {
+        if(parsed < 0) {
             mt7921e_crypto_wipe(frame, sizeof(frame));
             mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(-EINVAL);
+            return;
+        }
+        if(status != 0U) {
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(-EACCES);
             return;
         }
 
@@ -1161,6 +1188,11 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
         printk(KERN_INFO "mt7921e: open-system authentication accepted; association request sent\n");
     } else {
+        if(subtype != 0x0010U) {
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            return;
+        }
         mt7921e_assoc_response_t response;
         int parsed = mt7921e_assoc_parse_response(
             frame, frame_length, mt7921e_capabilities.mac_address,
