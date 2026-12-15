@@ -851,6 +851,56 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         frame_aad[22] == 0U && frame_aad[23] == 0U;
     check("CCMP builds QoS nonce and canonical three-address AAD",
           frame_parameters_ok);
+    /* Complete MPDU protection round-trip, MIC failure and replay rejection. */
+    uint8_t plain_mpdu[42] = {0}, protected_mpdu[80], recovered_mpdu[80];
+    size_t protected_length = 0U, recovered_length = 0U;
+    mt7921e_ccmp_pn_state_t tx_state, rx_state;
+    uint8_t roundtrip_key[16] = {
+        0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
+        0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f
+    };
+    plain_mpdu[0] = 0x88U; /* QoS data */
+    plain_mpdu[1] = 0x01U; /* ToDS */
+    memcpy(plain_mpdu+4U, "\x02\x11\x22\x33\x44\x55", 6U);
+    memcpy(plain_mpdu+10U, "\x02\xaa\xbb\xcc\xdd\xee", 6U);
+    memcpy(plain_mpdu+16U, "\x02\x66\x77\x88\x99\xaa", 6U);
+    plain_mpdu[24] = 3U; /* TID 3 */
+    for(unsigned i=26U;i<sizeof(plain_mpdu);i++)
+        plain_mpdu[i]=(uint8_t)(i^0x5aU);
+    mt7921e_ccmp_pn_init(&tx_state);
+    mt7921e_ccmp_pn_init(&rx_state);
+    int protected_ok =
+        mt7921e_ccmp_protect_frame(roundtrip_key, 1U, &tx_state,
+            plain_mpdu, sizeof(plain_mpdu), protected_mpdu,
+            sizeof(protected_mpdu), &protected_length) == 0 &&
+        protected_length == sizeof(plain_mpdu)+16U &&
+        (protected_mpdu[1]&0x40U)!=0U &&
+        mt7921e_ccmp_unprotect_frame(roundtrip_key, 1U, &rx_state,
+            protected_mpdu, protected_length, recovered_mpdu,
+            sizeof(recovered_mpdu), &recovered_length) == 0 &&
+        recovered_length == sizeof(plain_mpdu) &&
+        memcmp(recovered_mpdu,plain_mpdu,sizeof(plain_mpdu))==0 &&
+        rx_state.rx_pn[3] == 1U;
+    check("CCMP protects and restores a complete QoS data MPDU", protected_ok);
+    protected_mpdu[protected_length-1U] ^= 0x80U;
+    memset(recovered_mpdu,0xa5,sizeof(recovered_mpdu));
+    int bad_mic = mt7921e_ccmp_unprotect_frame(roundtrip_key,1U,&rx_state,
+        protected_mpdu,protected_length,recovered_mpdu,
+        sizeof(recovered_mpdu),&recovered_length)<0 &&
+        recovered_length==0U && rx_state.rx_pn[3]==1U;
+    check("CCMP rejects a modified MPDU MIC without advancing replay state",bad_mic);
+    protected_mpdu[protected_length-1U] ^= 0x80U;
+    int replay_rejected = mt7921e_ccmp_unprotect_frame(roundtrip_key,1U,
+        &rx_state,protected_mpdu,protected_length,recovered_mpdu,
+        sizeof(recovered_mpdu),&recovered_length)<0 &&
+        rx_state.rx_pn[3]==1U;
+    check("CCMP rejects a replayed MPDU after successful authentication",replay_rejected);
+    mt7921e_crypto_wipe(roundtrip_key,sizeof(roundtrip_key));
+    mt7921e_crypto_wipe(plain_mpdu,sizeof(plain_mpdu));
+    mt7921e_crypto_wipe(protected_mpdu,sizeof(protected_mpdu));
+    mt7921e_crypto_wipe(recovered_mpdu,sizeof(recovered_mpdu));
+    mt7921e_crypto_wipe(&tx_state,sizeof(tx_state));
+    mt7921e_crypto_wipe(&rx_state,sizeof(rx_state));
     mt7921e_ccmp_pn_init(&pn_state);
     mt7921e_crypto_wipe(frame_nonce, sizeof(frame_nonce));
     mt7921e_crypto_wipe(frame_aad, sizeof(frame_aad));
