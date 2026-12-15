@@ -42,6 +42,10 @@ mx_status_t netd_client_set_up(netd_client_t *client,
                                const char *name,
                                uint32_t ifindex,
                                int up);
+mx_status_t netd_client_set_mtu(netd_client_t *client,
+                                const char *name,
+                                uint32_t ifindex,
+                                uint32_t mtu);
 mx_status_t netd_client_set_ipv4(netd_client_t *client,
                                  const char *name,
                                  uint32_t ifindex,
