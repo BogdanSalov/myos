@@ -188,6 +188,16 @@ static mx_status_t netd_client_interface_request(netd_client_t *client,
     return netd_client_call(client, &request, &reply);
 }
 
+mx_status_t netd_client_set_mtu(netd_client_t *client,
+                                const char *name,
+                                uint32_t ifindex,
+                                uint32_t mtu) {
+    if(mtu < 576U || mtu > 65535U)
+        return MX_ERR_INVALID_ARGS;
+    return netd_client_interface_request(client, name, ifindex,
+                                         NETD_OP_SET_MTU, NULL, 0, mtu);
+}
+
 mx_status_t netd_client_set_ipv4(netd_client_t *client,
                                  const char *name,
                                  uint32_t ifindex,
