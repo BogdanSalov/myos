@@ -33,17 +33,6 @@
 #define PATCH_SEM_ACQUIRED          2U
 #define PATCH_SEM_RELEASED          3U
 
-#define PATCH_SEC_TYPE_MASK         0xffffU
-#define PATCH_SEC_TYPE_INFO         0x0002U
-#define PATCH_SEC_NOT_SUPPORT       0xffffffffU
-#define PATCH_SEC_ENC_TYPE_MASK     0xff000000U
-#define PATCH_SEC_ENC_AES           0x01000000U
-#define PATCH_SEC_ENC_SCRAMBLE      0x02000000U
-#define PATCH_SEC_AES_KEY_MASK      0x000000ffU
-#define DL_MODE_ENCRYPT             (1U << 0)
-#define DL_MODE_KEY_SHIFT           1U
-#define DL_MODE_RESET_SEC_IV        (1U << 3)
-#define DL_CONFIG_ENCRY_MODE_SEL    (1U << 6)
 #define DL_MODE_NEED_RSP            (1U << 31)
 
 #define FW_FEATURE_SET_ENCRYPT      (1U << 0)
@@ -381,22 +370,12 @@ static int download_patch(void) {
         uint32_t size = read_be32(&sec->size);
         uint32_t address = read_be32(sec->spec);
         uint32_t length = read_be32(sec->spec + 4);
-        uint32_t security = read_be32(sec->spec + 8);
+        /*
+         * Patch section spec[2] is sec_key_idx, not the RAM firmware
+         * feature_set encryption field. Linux sends patch sections with
+         * DL_MODE_NEED_RSP unconditionally.
+         */
         uint32_t mode = DL_MODE_NEED_RSP;
-        uint32_t encryption = security & PATCH_SEC_ENC_TYPE_MASK;
-
-        if(security == PATCH_SEC_NOT_SUPPORT) {
-            mode = DL_MODE_NEED_RSP;
-        } else if(encryption == PATCH_SEC_ENC_AES) {
-            mode |= DL_MODE_ENCRYPT |
-                    (((security & PATCH_SEC_AES_KEY_MASK) << DL_MODE_KEY_SHIFT) & 0x6U) |
-                    DL_MODE_RESET_SEC_IV;
-        } else if(encryption == PATCH_SEC_ENC_SCRAMBLE) {
-            mode |= DL_MODE_ENCRYPT | DL_CONFIG_ENCRY_MODE_SEL |
-                    DL_MODE_RESET_SEC_IV;
-        } else if(encryption != 0) {
-            goto release;
-        }
         if(length > size ||
            init_download(address, length, mode, 1) < 0 ||
            send_firmware_data(firmware.patch.data + offset, length) < 0)
