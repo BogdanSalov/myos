@@ -100,9 +100,8 @@ void arm64_kernel_main(void) {
     arm64_uart_puts(" Hz\n");
 
     __asm__ volatile("msr daifclr, #2" ::: "memory");
-    for(uint32_t i = 0; i < 10000000u && arm64_timer_ticks() < 3; ++i)
-        __asm__ volatile("yield" ::: "memory");
-    __asm__ volatile("msr daifset, #2" ::: "memory");
+    while(arm64_timer_ticks() < 3)
+        __asm__ volatile("wfe" ::: "memory");
 
     if(arm64_timer_ticks() >= 3) {
         arm64_uart_puts("MyOS ARM64: Generic Timer IRQ verified, ticks=");
