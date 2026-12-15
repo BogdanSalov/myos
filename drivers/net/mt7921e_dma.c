@@ -942,13 +942,13 @@ int mt7921e_dma_reset(void) {
     (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
     ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
     if(ext & MT7921E_EXT0_DMASHDL_ENABLE) {
-        printk(KERN_ERR "mt7921e: unable to disable WFDMA-to-DMASHDL path\\n");
+        printk(KERN_ERR "mt7921e: unable to disable WFDMA-to-DMASHDL path\n");
         return -1;
     }
 
     if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
                  MT7921E_DMASHDL_BYPASS) < 0) {
-        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\\n");
+        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\n");
         return -1;
     }
 
