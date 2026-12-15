@@ -39,68 +39,68 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     uint8_t net_bssid[6]={0x02,0x10,0x20,0x30,0x40,0x50};
     uint8_t net_station[6]={0x02,0x60,0x70,0x80,0x90,0xa0};
     uint8_t net_peer[6]={0x02,0xb0,0xc0,0xd0,0xe0,0xf0};
-    uint8_t ethernet[64]={0}, mpdu[96]={0}, restored[64]={0};
-    size_t mpdu_len=0U, restored_len=0U;
+    uint8_t ethernet[64]={0}, net_frame[96]={0}, restored[64]={0};
+    size_t net_frame_len=0U, restored_len=0U;
     memcpy(ethernet,net_peer,6U);
     memcpy(ethernet+6U,net_station,6U);
     ethernet[12]=0x08U; ethernet[13]=0x00U;
     for(unsigned i=14U;i<34U;i++) ethernet[i]=(uint8_t)(i*3U);
     int ethernet_to_qos =
-        mt7921e_net_ethernet_to_mpdu(ethernet,34U,net_bssid,net_station,
-            1U,0x123U,mpdu,sizeof(mpdu),&mpdu_len)==0 &&
-        mpdu_len==26U+8U+20U &&
-        mpdu[0]==0x88U && mpdu[1]==0x41U &&
-        memcmp(mpdu+4U,net_bssid,6U)==0 &&
-        memcmp(mpdu+10U,net_station,6U)==0 &&
-        memcmp(mpdu+16U,net_peer,6U)==0 &&
-        mpdu[22U]==0x30U && mpdu[23U]==0x12U &&
-        mpdu[24U]==0U && mpdu[25U]==0U &&
-        memcmp(mpdu+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U)==0 &&
-        memcmp(mpdu+34U,ethernet+14U,20U)==0;
+        mt7921e_net_ethernet_to_net_frame(ethernet,34U,net_bssid,net_station,
+            1U,0x123U,net_frame,sizeof(net_frame),&net_frame_len)==0 &&
+        net_frame_len==26U+8U+20U &&
+        net_frame[0]==0x88U && net_frame[1]==0x41U &&
+        memcmp(net_frame+4U,net_bssid,6U)==0 &&
+        memcmp(net_frame+10U,net_station,6U)==0 &&
+        memcmp(net_frame+16U,net_peer,6U)==0 &&
+        net_frame[22U]==0x30U && net_frame[23U]==0x12U &&
+        net_frame[24U]==0U && net_frame[25U]==0U &&
+        memcmp(net_frame+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U)==0 &&
+        memcmp(net_frame+34U,ethernet+14U,20U)==0;
     check("MT7921 Ethernet-to-QoS 802.11 encapsulation",ethernet_to_qos);
 
-    uint8_t rx_mpdu[64]={0};
-    rx_mpdu[0]=0x88U; rx_mpdu[1]=0x02U; /* QoS data, FromDS, unprotected */
-    memcpy(rx_mpdu+4U,net_station,6U);
-    memcpy(rx_mpdu+10U,net_bssid,6U);
-    memcpy(rx_mpdu+16U,net_peer,6U);
-    rx_mpdu[22U]=0x10U; rx_mpdu[23U]=0U;
-    rx_mpdu[24U]=0U; rx_mpdu[25U]=0U;
-    memcpy(rx_mpdu+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U);
-    for(unsigned i=0U;i<20U;i++) rx_mpdu[34U+i]=(uint8_t)(0xf0U-i);
+    uint8_t rx_net_frame[64]={0};
+    rx_net_frame[0]=0x88U; rx_net_frame[1]=0x02U; /* QoS data, FromDS, unprotected */
+    memcpy(rx_net_frame+4U,net_station,6U);
+    memcpy(rx_net_frame+10U,net_bssid,6U);
+    memcpy(rx_net_frame+16U,net_peer,6U);
+    rx_net_frame[22U]=0x10U; rx_net_frame[23U]=0U;
+    rx_net_frame[24U]=0U; rx_net_frame[25U]=0U;
+    memcpy(rx_net_frame+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U);
+    for(unsigned i=0U;i<20U;i++) rx_net_frame[34U+i]=(uint8_t)(0xf0U-i);
     int qos_to_ethernet =
-        mt7921e_net_mpdu_to_ethernet(rx_mpdu,54U,net_bssid,net_station,
+        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)==0 &&
         restored_len==34U &&
         memcmp(restored,net_station,6U)==0 &&
         memcmp(restored+6U,net_peer,6U)==0 &&
         restored[12U]==0x08U && restored[13U]==0x00U &&
-        memcmp(restored+14U,rx_mpdu+34U,20U)==0;
+        memcmp(restored+14U,rx_net_frame+34U,20U)==0;
     check("MT7921 QoS 802.11 decapsulation to Ethernet-II",qos_to_ethernet);
 
     uint8_t invalid_eth[64];
     memcpy(invalid_eth,ethernet,sizeof(invalid_eth));
     invalid_eth[6U]^=1U;
     int spoof_rejected =
-        mt7921e_net_ethernet_to_mpdu(invalid_eth,34U,net_bssid,net_station,
-            0U,1U,mpdu,sizeof(mpdu),&mpdu_len)<0;
+        mt7921e_net_ethernet_to_net_frame(invalid_eth,34U,net_bssid,net_station,
+            0U,1U,net_frame,sizeof(net_frame),&net_frame_len)<0;
     check("MT7921 Ethernet TX rejects a forged source MAC",spoof_rejected);
 
-    rx_mpdu[1]|=0x04U; /* More Fragments */
+    rx_net_frame[1]|=0x04U; /* More Fragments */
     int fragment_rejected =
-        mt7921e_net_mpdu_to_ethernet(rx_mpdu,54U,net_bssid,net_station,
+        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)<0;
     check("MT7921 Ethernet RX rejects fragmented MPDUs",fragment_rejected);
-    rx_mpdu[1]&=(uint8_t)~0x04U;
-    rx_mpdu[25U]=0x80U; /* A-MSDU present */
+    rx_net_frame[1]&=(uint8_t)~0x04U;
+    rx_net_frame[25U]=0x80U; /* A-MSDU present */
     int amsdu_rejected =
-        mt7921e_net_mpdu_to_ethernet(rx_mpdu,54U,net_bssid,net_station,
+        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)<0;
     check("MT7921 Ethernet RX rejects unsupported A-MSDU",amsdu_rejected);
     mt7921e_crypto_wipe(ethernet,sizeof(ethernet));
-    mt7921e_crypto_wipe(mpdu,sizeof(mpdu));
+    mt7921e_crypto_wipe(net_frame,sizeof(net_frame));
     mt7921e_crypto_wipe(restored,sizeof(restored));
-    mt7921e_crypto_wipe(rx_mpdu,sizeof(rx_mpdu));
+    mt7921e_crypto_wipe(rx_net_frame,sizeof(rx_net_frame));
     mt7921e_crypto_wipe(invalid_eth,sizeof(invalid_eth));
     static const char pmk_hex[] =
         "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
