@@ -80,8 +80,8 @@ int main(void) {
     put16(gpos+50,4); put16(gpos+52,0);
     put16(gpos+54,16); put16(gpos+56,24);
     put16(gpos+58,2); put16(gpos+60,2);
-    put16(gpos+62,1); put16(gpos+64,1); put16(gpos+66,1);
-    put16(gpos+70,1); put16(gpos+72,2); put16(gpos+74,1);
+    put16(gpos+62,1); put16(gpos+64,1); put16(gpos+66,1); put16(gpos+68,1);
+    put16(gpos+70,1); put16(gpos+72,2); put16(gpos+74,1); put16(gpos+76,1);
     put16(gpos+78+3*2,-100);
     put16(gpos+94,1); put16(gpos+96,1); put16(gpos+98,1);
     face.gpos_len=sizeof(gpos);
