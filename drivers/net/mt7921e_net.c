@@ -96,12 +96,8 @@ int mt7921e_net_mpdu_to_ethernet(
         return -1;
 
     int group=(frame[4U]&1U)!=0U;
-    if(group) {
-        if((frame[4U]&1U)==0U)
-            return -1;
-    } else if(memcmp(frame+4U,station,6U)!=0) {
+    if(!group && memcmp(frame+4U,station,6U)!=0)
         return -1;
-    }
 
     const uint8_t *llc=frame+hdr_len;
     if(memcmp(llc,snap_prefix,sizeof(snap_prefix))!=0)
