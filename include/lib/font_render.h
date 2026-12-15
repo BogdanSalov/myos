@@ -41,9 +41,9 @@ typedef struct font_render_bitmap {
 } font_render_bitmap_t;
 
 /*
- * Rasterize a simple TrueType glyph at pixel_size pixels per em.
- * Quadratic outlines are flattened and filled using 4x4 supersampling.
- * The current font_ot parser does not support composite glyphs or CFF outlines.
+ * Rasterize a TrueType glyph at pixel_size pixels per em.
+ * Quadratic outlines use adaptive tessellation and 4x4 supersampling.
+ * Composite glyphs and CFF outlines are not yet supported.
  */
 int font_render_glyph(const font_ot_face_t *face, uint16_t glyph,
                       uint32_t pixel_size, font_render_bitmap_t *bitmap,
