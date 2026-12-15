@@ -215,24 +215,25 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 5/7: query GET_NIC_CAPAB (0x8a)\n");
+    printk(KERN_INFO "mt7921e: init step 4/7: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 6/7: initialize wireless resource profile\n");
+    printk(KERN_INFO "mt7921e: init step 5/7: initialize wireless resource profile\n");
     if(mt7921e_resources_init_station_profile() < 0) {
         mt7921e_bringup_failed("wireless resource profile");
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 7/7: register wireless control and network interface\n");
+    printk(KERN_INFO "mt7921e: init step 6/7: register wireless control interface\n");
     mt7921e_ready = 1;
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_ready = 0;
         mt7921e_bringup_failed("wireless control registration");
         return;
     }
+    printk(KERN_INFO "mt7921e: init step 7/7: register network interface\n");
     if(mt7921e_register_netdev()<0) {
         mt7921e_ready=0;
         mt7921e_bringup_failed("network device registration");
