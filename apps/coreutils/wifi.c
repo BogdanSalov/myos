@@ -150,6 +150,23 @@ static int show_status(netd_client_t *client) {
                status.bssid[0], status.bssid[1], status.bssid[2],
                status.bssid[3], status.bssid[4], status.bssid[5]);
     }
+    if(status.state == WIFI_CONNECT_CONNECTED) {
+        netd_interface_t interface;
+        mx_status_t net_status = netd_client_get_interface(client, "wlan0", 0,
+                                                            &interface);
+        if(net_status == MX_OK && interface.ipv4_address != 0) {
+            struct in_addr address = {interface.ipv4_address};
+            struct in_addr mask = {interface.ipv4_netmask};
+            char address_text[INET_ADDRSTRLEN], mask_text[INET_ADDRSTRLEN];
+            if(inet_ntop(AF_INET, &address, address_text, sizeof(address_text)))
+                printf("IPv4: %s", address_text);
+            if(inet_ntop(AF_INET, &mask, mask_text, sizeof(mask_text)))
+                printf("  netmask: %s", mask_text);
+            putchar('\n');
+        } else {
+            printf("IPv4: not configured (DHCP may still be pending)\n");
+        }
+    }
     return status.state == WIFI_CONNECT_FAILED ? 1 : 0;
 }
 
@@ -231,9 +248,28 @@ static int connect_network(netd_client_t *client, const char *ssid,
         if(report_status("read connection status", st))
             return 1;
         if(status.state == WIFI_CONNECT_CONNECTED) {
-            printf("Connected. BSSID: %02x:%02x:%02x:%02x:%02x:%02x\n",
+            printf("Wi-Fi link established. BSSID: %02x:%02x:%02x:%02x:%02x:%02x\n",
                    status.bssid[0], status.bssid[1], status.bssid[2],
                    status.bssid[3], status.bssid[4], status.bssid[5]);
+            printf("Waiting for DHCP");
+            fflush(stdout);
+            for(unsigned dhcp_wait = 0; dhcp_wait < 30U; dhcp_wait++) {
+                netd_interface_t interface;
+                st = netd_client_get_interface(client, "wlan0", 0, &interface);
+                if(st == MX_OK && interface.ipv4_address != 0) {
+                    struct in_addr address = {interface.ipv4_address};
+                    char address_text[INET_ADDRSTRLEN];
+                    printf("\nIPv4 address: %s\n",
+                           inet_ntop(AF_INET, &address, address_text,
+                                     sizeof(address_text)) ?
+                           address_text : "assigned");
+                    return 0;
+                }
+                putchar('.');
+                fflush(stdout);
+                sleep(1);
+            }
+            printf("\nWi-Fi is connected, but DHCP did not configure IPv4 within 30 seconds.\n");
             return 0;
         }
         if(status.state == WIFI_CONNECT_FAILED) {
