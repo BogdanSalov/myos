@@ -64,6 +64,9 @@
 #define MT7921E_TX_RING17_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x644U)
 #define MT7921E_RX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x680U)
 #define MT7921E_RX_RING2_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x688U)
+#define MT7921E_RX_RING3_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x68cU)
+#define MT7921E_RX_RING4_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x690U)
+#define MT7921E_RX_RING5_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x694U)
 
 /* GLO_CFG: enable bits and their corresponding engine-busy status bits. */
 #define MT7921E_GLO_TX_DMA_EN        (1U << 0)
@@ -451,13 +454,28 @@ static void rx_ring_program(const mt7921e_rx_ring_t *ring) {
 
 static void prefetch_program(void) {
     /*
-     * Match mt7921_dma_init() in Linux: only TX ring 0 gets an explicit
-     * prefetch configuration. Leave MCU/firmware/RX queue prefetch registers
-     * at their hardware defaults instead of guessing SRAM allocations.
+     * Match mt7921_dma_prefetch() in Linux. MT7921 allocates prefetch SRAM
+     * for all active RX rings and TX queues, including the MCU-WM (17) and
+     * firmware-download (16) queues. Without these entries WFDMA can leave
+     * a submitted MCU descriptor unconsumed (CPU index advances, DMA index
+     * remains at zero).
      */
-    ring_write(MT7921E_TX_RING0_EXT_CTRL, MT7921E_TX0_PREFETCH);
-}
+    ring_write(MT7921E_RX_RING0_EXT_CTRL, MT7921E_PREFETCH(0x000U, 4U));
+    ring_write(MT7921E_RX_RING2_EXT_CTRL, MT7921E_PREFETCH(0x040U, 4U));
+    ring_write(MT7921E_RX_RING3_EXT_CTRL, MT7921E_PREFETCH(0x080U, 4U));
+    ring_write(MT7921E_RX_RING4_EXT_CTRL, MT7921E_PREFETCH(0x0c0U, 4U));
+    ring_write(MT7921E_RX_RING5_EXT_CTRL, MT7921E_PREFETCH(0x100U, 4U));
 
+    ring_write(MT7921E_TX_RING0_EXT_CTRL, MT7921E_PREFETCH(0x140U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x604U, MT7921E_PREFETCH(0x180U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x608U, MT7921E_PREFETCH(0x1c0U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x60cU, MT7921E_PREFETCH(0x200U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x610U, MT7921E_PREFETCH(0x240U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x614U, MT7921E_PREFETCH(0x280U, 4U));
+    ring_write(MT7921E_WFDMA0_BASE + 0x618U, MT7921E_PREFETCH(0x2c0U, 4U));
+    ring_write(MT7921E_TX_RING16_EXT_CTRL, MT7921E_PREFETCH(0x340U, 4U));
+    ring_write(MT7921E_TX_RING17_EXT_CTRL, MT7921E_PREFETCH(0x380U, 4U));
+}
 /*
  * Return control to the firmware after an unsuccessful probe. Do not perform
  * the handoff while rings exist or WFDMA reports enabled/busy.
