@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: include/lib/gui.h)
  *
- *   compositor [-r baseline|optimized] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-P sample-rate] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
  *
  * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
  * repository, copied to every disk), else the same file on the disk the
@@ -150,11 +150,13 @@ typedef struct {
     uint64_t interval_ns_total, interval_ns_min, interval_ns_max;
     uint64_t background_ns, surfaces_ns, overlays_ns, present_ns;
     uint64_t max_compose_pixels;
+    uint64_t background_samples, surfaces_samples, overlays_samples, present_samples;
 } compositor_stats_t;
 static compositor_stats_t stats;
 #define PROFILE_WINDOW 256
 static uint64_t render_ns_samples[PROFILE_WINDOW], interval_ns_samples[PROFILE_WINDOW];
 static uint32_t timing_sample_count, timing_sample_next;
+static uint32_t interval_sample_count, interval_sample_next;
 static uint32_t profile_sample_rate = 64;
 static uint64_t last_frame_ns;
 
@@ -231,9 +233,9 @@ static void stats_report(const char *tag, uint64_t now) {
     uint64_t render_p50 = timing_percentile(render_ns_samples, timing_sample_count, 50);
     uint64_t render_p95 = timing_percentile(render_ns_samples, timing_sample_count, 95);
     uint64_t render_p99 = timing_percentile(render_ns_samples, timing_sample_count, 99);
-    uint64_t interval_p50 = timing_percentile(interval_ns_samples, timing_sample_count, 50);
-    uint64_t interval_p95 = timing_percentile(interval_ns_samples, timing_sample_count, 95);
-    uint64_t interval_p99 = timing_percentile(interval_ns_samples, timing_sample_count, 99);
+    uint64_t interval_p50 = timing_percentile(interval_ns_samples, interval_sample_count, 50);
+    uint64_t interval_p95 = timing_percentile(interval_ns_samples, interval_sample_count, 95);
+    uint64_t interval_p99 = timing_percentile(interval_ns_samples, interval_sample_count, 99);
     printf("compositor: stats %s renderer=%s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
            "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
            "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
@@ -279,10 +281,10 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.surface_pixels_total, (unsigned long long)stats.surface_pixels_clipped,
            (unsigned long long)stats.background_ms, (unsigned long long)stats.surfaces_ms,
            (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms,
-           (unsigned long long)(stats.frames ? stats.background_ns / stats.frames : 0),
-           (unsigned long long)(stats.frames ? stats.surfaces_ns / stats.frames : 0),
-           (unsigned long long)(stats.frames ? stats.overlays_ns / stats.frames : 0),
-           (unsigned long long)(stats.frames ? stats.present_ns / stats.frames : 0),
+           (unsigned long long)(stats.background_samples ? stats.background_ns / stats.background_samples : 0),
+           (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
+           (unsigned long long)(stats.overlays_samples ? stats.overlays_ns / stats.overlays_samples : 0),
+           (unsigned long long)(stats.present_samples ? stats.present_ns / stats.present_samples : 0),
            (unsigned long long)stats.rect_calls, (unsigned long long)stats.rect_pixels,
            (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
            (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
@@ -1422,6 +1424,7 @@ static void compose() {
             uint64_t stage_end_ns = profile_now_ns();
             if(stage_end_ns >= stage_start_ns) {
                 stats.surfaces_ns += stage_end_ns - stage_start_ns;
+                stats.surfaces_samples++;
                 stats.surfaces_ms += (stage_end_ns - stage_start_ns) / 1000000ULL;
             }
             stats.full_redraw_frames++;
@@ -1454,6 +1457,7 @@ static void compose() {
     uint64_t stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
         stats.background_ns += stage_now_ns - stage_start_ns;
+        stats.background_samples++;
         stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
     }
     stage_start_ns = stage_now_ns;
@@ -1474,6 +1478,7 @@ static void compose() {
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
         stats.surfaces_ns += stage_now_ns - stage_start_ns;
+        stats.surfaces_samples++;
         stats.surfaces_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
     }
     stage_start_ns = stage_now_ns;
@@ -1485,6 +1490,7 @@ static void compose() {
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
         stats.overlays_ns += stage_now_ns - stage_start_ns;
+        stats.overlays_samples++;
         stats.overlays_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
     }
     stage_start_ns = stage_now_ns;
@@ -1495,6 +1501,7 @@ static void compose() {
     stage_now_ns = profile_now_ns();
     if(stage_now_ns >= stage_start_ns) {
         stats.present_ns += stage_now_ns - stage_start_ns;
+        stats.present_samples++;
         stats.present_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
     }
 
@@ -2061,7 +2068,9 @@ int main(int argc, char **argv) {
                     stats.interval_ns_min = interval_ns;
                 if(interval_ns > stats.interval_ns_max)
                     stats.interval_ns_max = interval_ns;
-                interval_ns_samples[timing_sample_next] = interval_ns;
+                interval_ns_samples[interval_sample_next] = interval_ns;
+                interval_sample_next = (interval_sample_next + 1) % PROFILE_WINDOW;
+                if(interval_sample_count < PROFILE_WINDOW) interval_sample_count++;
             }
             render_ns_samples[timing_sample_next] = render_elapsed_ns;
             timing_sample_next = (timing_sample_next + 1) % PROFILE_WINDOW;
