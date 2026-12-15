@@ -81,6 +81,39 @@ void test_wpa2(void (*check)(char *what, int ok)) {
                                       expected_mic) == 0;
     check("WPA2 EAPOL-Key HMAC-SHA1-128 MIC", mic_ok);
 
+    uint8_t m2[MT7921E_WPA2_EAPOL_M2_SIZE];
+    uint8_t m2_ptk[MT7921E_WPA2_PTK_SIZE];
+    const uint64_t m1_replay = 0x0102030405060708ULL;
+    int m2_length = mt7921e_wpa2_build_message2(
+        test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
+    uint8_t m2_mic[16];
+    memcpy(m2_mic, m2 + 4U + 77U, sizeof(m2_mic));
+    uint8_t m2_check[MT7921E_WPA2_EAPOL_M2_SIZE];
+    memcpy(m2_check, m2, sizeof(m2_check));
+    memset(m2_check + 4U + 77U, 0, sizeof(m2_mic));
+    static const uint8_t replay_bytes[8] =
+        {1U,2U,3U,4U,5U,6U,7U,8U};
+    int m2_ok = m2_length == (int) sizeof(m2) &&
+        memcmp(m2_ptk, expected_ptk, sizeof(m2_ptk)) == 0 &&
+        m2[0] == 2U && m2[1] == 3U && m2[2] == 0U && m2[3] == 95U &&
+        m2[4] == 2U && m2[5] == 1U && m2[6] == 0x0aU &&
+        m2[7] == 0U && m2[8] == 16U &&
+        memcmp(m2 + 4U + 5U, replay_bytes, sizeof(replay_bytes)) == 0 &&
+        memcmp(m2 + 4U + 13U, snonce, sizeof(snonce)) == 0 &&
+        mt7921e_wpa2_eapol_mic_verify(m2_ptk, m2_check, sizeof(m2_check),
+                                      m2_mic) == 0;
+    check("WPA2 message 2 builder, PTK and MIC", m2_ok);
+    memset(m2, 0xa5, sizeof(m2));
+    int m2_reject_zero_nonce = mt7921e_wpa2_build_message2(
+        test_pmk, aa, spa, anonce, (const uint8_t[32]){0},
+        m1_replay, m2, m2_ptk) < 0;
+    int m2_cleared = 1;
+    for(size_t i = 0; i < sizeof(m2); i++)
+        m2_cleared = m2_cleared && m2[i] == 0;
+    check("WPA2 message 2 rejects zero SNonce and clears secrets",
+          m2_reject_zero_nonce && m2_cleared);
+
+
     mic[0] ^= 1U;
     int reject_ok = mt7921e_wpa2_eapol_mic_verify(
         ptk, eapol, sizeof(eapol) - 1U, mic) < 0;
