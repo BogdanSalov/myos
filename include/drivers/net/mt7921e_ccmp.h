@@ -39,4 +39,21 @@ int mt7921e_ccmp_frame_parameters(
     uint8_t nonce[MT7921E_CCMP128_NONCE_SIZE],
     uint8_t aad[32], size_t *aad_length, uint8_t *tid);
 
+/*
+ * Build/decrypt complete CCMP-protected 802.11 data MPDUs. The caller must
+ * serialize access to the packet-number state and select the correct pairwise
+ * or group key. RX replay state is committed only after MIC verification.
+ */
+int mt7921e_ccmp_protect_frame(
+    const uint8_t key[MT7921E_CCMP128_KEY_SIZE], uint8_t key_id,
+    mt7921e_ccmp_pn_state_t *pn_state,
+    const void *frame, size_t frame_length,
+    void *protected_frame, size_t protected_capacity,
+    size_t *protected_length);
+int mt7921e_ccmp_unprotect_frame(
+    const uint8_t key[MT7921E_CCMP128_KEY_SIZE], uint8_t expected_key_id,
+    mt7921e_ccmp_pn_state_t *pn_state,
+    const void *protected_frame, size_t protected_length,
+    void *frame, size_t frame_capacity, size_t *frame_length);
+
 #endif
