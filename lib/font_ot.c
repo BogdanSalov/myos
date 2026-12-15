@@ -191,7 +191,7 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
             }
             out->ends[cbase+i]=(uint16_t)(base+e); previous=e;
         }}
-        if((uint32_t)u16(q+2u*(ncont-1u))+1u>65536u) {
+        if((uint32_t)u16(q+2u*(ncont-1u))+1u>65535u) {
             return FONT_OT_E_FORMAT;
         }
         npoints=(uint16_t)(u16(q+2u*(ncont-1u))+1u);
