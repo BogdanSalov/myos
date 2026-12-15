@@ -405,6 +405,7 @@ int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
     return valid ? 0 : -1;
 }
 
+/* Caller must first pass the frame through mt7921e_wpa2_validate_message3(). */
 int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
                                       const uint8_t kek[16],
                                       uint8_t gtk[16], uint8_t *gtk_id) {
