@@ -217,13 +217,6 @@ static void mark_damage_rect(const window_t *w) {
     dirty=1;
 }
 
-static compositor_scene_node_t scene_nodes[MAX_WINDOWS];
-static uint64_t scene_signature_cached;
-static int scene_cache_valid;
-static int scene_node_count;
-static uint64_t scene_cache_rebuilds, scene_cache_hits;
-static uint64_t composition_cache_rebuilds, composition_cache_hits;
-static int scene_node_peak;
 
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
@@ -337,12 +330,14 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.occlusion_pixels_saved,
            (unsigned long long)stats.occlusion_surfaces,
            (unsigned long long)stats.occlusion_spans, renderer_optimized && scenegraph_enabled);
-    printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\n",
-           scene_node_count, (unsigned long long)scene_cache_rebuilds,
-           (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
-           (unsigned long long)composition_cache_hits, renderer_optimized && scenegraph_enabled);
-    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\n",
-           renderer_optimized && scenegraph_enabled, scene_node_count, scene_node_peak);
+    compositor_scene_cache_stats_t scene_stats;
+    compositor_scene_cache_get_stats(&scene_stats);
+    printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\\n",
+           scene_stats.node_count, (unsigned long long)scene_stats.scene_rebuilds,
+           (unsigned long long)scene_stats.scene_hits, (unsigned long long)scene_stats.composition_rebuilds,
+           (unsigned long long)scene_stats.composition_hits, renderer_optimized && scenegraph_enabled);
+    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",
+           renderer_optimized && scenegraph_enabled, scene_stats.node_count, scene_stats.node_peak);
     printf("compositor: renderer_features partial=%d occlusion=%d scenegraph=%d composition_cache=%d framebuffer_warmup=%d\n",
            renderer_optimized, renderer_optimized && scenegraph_enabled,
            renderer_optimized && scenegraph_enabled, renderer_optimized && scenegraph_enabled,
@@ -1597,39 +1592,26 @@ static uint64_t scene_signature(void) {
     return h;
 }
 
-/* SceneGraph cache/signature orchestration; geometry planning lives in compositor_scene.c. */
-static void scene_rebuild(void) {
-    scene_node_count = 0;
+/* Window enumeration and signature stay local; cache lifecycle is in scene module. */
+static void scene_update(void) {
+    uint64_t signature = scene_signature();
+    if(!compositor_scene_cache_begin(signature)) return;
+
     for(int layer = 0; layer < 3; layer++) {
         for(int k = 0; k < nwin; k++) {
             int index = order[k];
             if(index < 0 || index >= MAX_WINDOWS) continue;
             window_t *w = &wins[index];
             if(!shown(w) || compositor_layer(w->role) != layer) continue;
-            compositor_scene_node_t *node = &scene_nodes[scene_node_count++];
-            memset(node, 0, sizeof(*node));
-            node->index = index; node->layer = layer; node->order_pos = k;
-            node->decorated = decorated(w); node->resizable = resizable(w);
-            node->x = w->x; node->y = w->y; node->w = w->w; node->h = w->h;
+            compositor_scene_node_t node;
+            memset(&node, 0, sizeof(node));
+            node.index = index; node.layer = layer; node.order_pos = k;
+            node.decorated = decorated(w); node.resizable = resizable(w);
+            node.x = w->x; node.y = w->y; node.w = w->w; node.h = w->h;
+            compositor_scene_cache_add_node(&node);
         }
     }
-    for(int n = 0; n < scene_node_count; n++)
-        compositor_scene_build_node(&scene_nodes[n], scene_nodes, scene_node_count, (int)fb.width, (int)fb.height);
-    if(scene_node_count > scene_node_peak) scene_node_peak = scene_node_count;
-    scene_signature_cached = scene_signature();
-    scene_cache_valid = 1;
-    scene_cache_rebuilds++;
-    composition_cache_rebuilds++;
-}
-
-static void scene_update(void) {
-    uint64_t signature = scene_signature();
-    if(!scene_cache_valid || signature != scene_signature_cached)
-        scene_rebuild();
-    else {
-        scene_cache_hits++;
-        composition_cache_hits++;
-    }
+    compositor_scene_cache_finish((int)fb.width, (int)fb.height);
 }
 
 static uint64_t blit_cached_composition(compositor_scene_node_t *node) {
@@ -1760,8 +1742,10 @@ static void compose() {
     }
     stage_start_ns = stage_now_ns;
     if(renderer_optimized && scenegraph_enabled) {
+        int scene_node_count = 0;
+        const compositor_scene_node_t *scene_nodes = compositor_scene_cache_nodes(&scene_node_count);
         for(int n = 0; n < scene_node_count; n++) {
-            compositor_scene_node_t *node = &scene_nodes[n];
+            const compositor_scene_node_t *node = &scene_nodes[n];
             int i = node->index;
             window_t *w = &wins[i];
             uint64_t window_start_ns = profile_now_ns();
@@ -1933,8 +1917,7 @@ static void key_event(input_event_t *e) {
     }
     if(e->value == 1 && ctrl_alt && e->code == KC_G) {
         scenegraph_enabled = !scenegraph_enabled;
-        scene_cache_valid = 0;
-        if(!scenegraph_enabled) scene_node_count = 0;
+        compositor_scene_cache_invalidate(!scenegraph_enabled);
         mark_full_dirty();
         printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\n",
                scenegraph_enabled ? "enabled" : "disabled",
