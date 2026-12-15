@@ -3,6 +3,8 @@
 
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_tx.h>
+#include <drivers/net/mt7921e_wpa2.h>
+#include <drivers/net/mt7921e_crypto.h>
 #include <lib/net/wireless.h>
 
 /* Register the MediaTek MT7921E PCIe device driver. */
@@ -17,6 +19,20 @@ int mt7921e_is_ready(void);
 int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
                             uint16_t wlan_index, uint8_t own_mac_index,
                             uint16_t fixed_rate, int no_ack);
+/*
+ * Validate AP M1, generate SNonce with the CPU RNG, and transmit M2 through
+ * TXQ0. On success the caller receives PTK and accepted replay counter for
+ * the remaining handshake; it must protect and erase them appropriately.
+ */
+int mt7921e_wpa2_send_message2(
+    const mt7921e_eapol_key_t *key,
+    const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    uint16_t wlan_index, uint8_t own_mac_index, uint16_t sequence_number,
+    int have_previous_replay, uint64_t previous_replay_counter,
+    uint64_t *accepted_replay_counter,
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE]);
+
 int mt7921e_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
 #define MT7921E_SCAN_MAX_CHANNELS 64U
