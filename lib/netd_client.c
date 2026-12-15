@@ -159,3 +159,88 @@ mx_status_t netd_client_set_up(netd_client_t *client,
     }
     return netd_client_call(client, &request, &reply);
 }
+
+static mx_status_t netd_client_interface_request(netd_client_t *client,
+                                                 const char *name,
+                                                 uint32_t ifindex,
+                                                 uint32_t operation,
+                                                 const void *data,
+                                                 size_t data_size,
+                                                 uint32_t value) {
+    if((name == NULL && ifindex == 0) || data_size > sizeof(((netd_request_t *) 0)->data))
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.ifindex = ifindex;
+    request.value = value;
+    if(name != NULL) {
+        size_t length = strlen(name);
+        if(length == 0 || length >= IFNAMSIZ)
+            return MX_ERR_INVALID_ARGS;
+        memcpy(request.ifname, name, length + 1);
+    }
+    if(data != NULL && data_size != 0)
+        memcpy(&request.data, data, data_size);
+    return netd_client_call(client, &request, &reply);
+}
+
+mx_status_t netd_client_set_ipv4(netd_client_t *client,
+                                 const char *name,
+                                 uint32_t ifindex,
+                                 const netd_ipv4_config_t *config) {
+    if(config == NULL)
+        return MX_ERR_INVALID_ARGS;
+    return netd_client_interface_request(client, name, ifindex,
+                                         NETD_OP_SET_IPV4, config,
+                                         sizeof(*config), 0);
+}
+
+mx_status_t netd_client_clear_ipv4(netd_client_t *client,
+                                   const char *name,
+                                   uint32_t ifindex) {
+    return netd_client_interface_request(client, name, ifindex,
+                                         NETD_OP_CLEAR_IPV4, NULL, 0, 0);
+}
+
+mx_status_t netd_client_route(netd_client_t *client,
+                              const char *name,
+                              uint32_t ifindex,
+                              const netd_route_config_t *route,
+                              int add) {
+    if(route == NULL)
+        return MX_ERR_INVALID_ARGS;
+    return netd_client_interface_request(client, name, ifindex,
+                                         add ? NETD_OP_ROUTE_ADD : NETD_OP_ROUTE_DELETE,
+                                         route, sizeof(*route), 0);
+}
+
+mx_status_t netd_client_get_dns(netd_client_t *client,
+                                netd_dns_config_t *config) {
+    if(config == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_GET_DNS;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status != MX_OK)
+        return status;
+    if(reply.data.dns.count > NETD_MAX_DNS_SERVERS)
+        return (-EIO);
+    *config = reply.data.dns;
+    return MX_OK;
+}
+
+mx_status_t netd_client_set_dns(netd_client_t *client,
+                                const netd_dns_config_t *config) {
+    if(config == NULL || config->count > NETD_MAX_DNS_SERVERS)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_SET_DNS;
+    request.data.dns = *config;
+    return netd_client_call(client, &request, &reply);
+}
