@@ -5,6 +5,17 @@
 #include <font_render.h>
 
 /* Default GUI text API: installed TrueType font via fontd, with 8x8 fallback. */
+/* Explicit pixel-size API. pixel_size is the requested em size in pixels;
+ * drawing coordinates use a top-left origin. */
+int gui_text_width_px(const char *text, uint32_t pixel_size);
+int gui_canvas_text_px(gui_canvas_t *canvas, int x, int y, const char *text,
+                       uint32_t color, uint32_t pixel_size);
+int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width,
+                               const char *text, uint32_t color,
+                               uint32_t pixel_size);
+
+/* Legacy scale API: one scale unit means 12 px for TrueType and 8 px
+ * per bitmap glyph cell. Prefer the explicit *_px functions above. */
 int gui_text_width(const char *text, int scale);
 
 /* Shared installed font used by GUI programs and framebuffer services.
