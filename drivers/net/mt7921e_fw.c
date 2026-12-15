@@ -517,9 +517,40 @@ static uint16_t read_le16(const void *ptr) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
+static int mt7921e_read_hw_encap(uint8_t *hw_encap) {
+    if(hw_encap == NULL)
+        return -1;
+    /*
+     * Linux mt7921_mcu_read_eeprom(): EFUSE_ACCESS query returns
+     * {addr, valid, 16-byte data}; HW_TYPE is EEPROM offset 0x55b.
+     */
+    const uint32_t eeprom_offset = 0x55bU;
+    const uint32_t block_address = eeprom_offset & ~15U;
+    uint8_t request[4] = {
+        (uint8_t)block_address,
+        (uint8_t)(block_address >> 8),
+        (uint8_t)(block_address >> 16),
+        (uint8_t)(block_address >> 24)
+    };
+    uint8_t response[24];
+    size_t response_length = 0U;
+    if(mt7921e_mcu_send(0xedU, 0x01U, MT7921E_MCU_F_QUERY,
+                        request, sizeof(request), response,
+                        sizeof(response), &response_length, 3000U) < 0 ||
+       response_length < sizeof(response)) {
+        printk(KERN_ERR "mt7921e: EFUSE_ACCESS read of HW_TYPE failed (len=%lu)\n",
+               (unsigned long)response_length);
+        return -1;
+    }
+    *hw_encap = response[8U + (eeprom_offset & 15U)] & 1U;
+    printk(KERN_INFO "mt7921e: EEPROM HW_TYPE encap=%u\n", *hw_encap);
+    return 0;
+}
+
 static int mt7921e_apply_clc_record(const uint8_t *record,
                                     size_t record_length,
-                                    uint8_t expected_index) {
+                                    uint8_t expected_index,
+                                    uint8_t hw_encap) {
     if(record == NULL || record_length < MT7921E_CLC_RECORD_HEADER)
         return -1;
 
@@ -530,6 +561,11 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
        declared_length < MT7921E_CLC_RECORD_HEADER ||
        index != expected_index)
         return -1;
+    if(index == MT7921E_CLC_POWER && (record[7] & 1U) != hw_encap) {
+        printk(KERN_INFO "mt7921e: skip CLC power record for HW encap=%u (adapter=%u)\n",
+               record[7] & 1U, hw_encap);
+        return 1;
+    }
 
     size_t offset = MT7921E_CLC_RECORD_HEADER;
     uint32_t submitted = 0;
@@ -632,6 +668,10 @@ int mt7921e_firmware_apply_clc(void) {
         return 0;
     }
 
+    uint8_t hw_encap = 0U;
+    if(mt7921e_read_hw_encap(&hw_encap) < 0)
+        return -1;
+
     printk(KERN_INFO "mt7921e: applying CLC region (%lu bytes)\\n",
            (unsigned long)clc_length);
     offset = 0U;
@@ -649,10 +689,12 @@ int mt7921e_firmware_apply_clc(void) {
             uint8_t bit = (uint8_t)(1U << index);
             if(seen & bit)
                 return -1;
-            if(mt7921e_apply_clc_record(clc_region + offset,
-                                        record_length, index) < 0)
+            int apply_result = mt7921e_apply_clc_record(
+                clc_region + offset, record_length, index, hw_encap);
+            if(apply_result < 0)
                 return -1;
-            seen |= bit;
+            if(apply_result == 0)
+                seen |= bit;
         }
         offset += record_length;
     }
