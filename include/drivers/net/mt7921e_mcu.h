@@ -68,6 +68,9 @@ int mt7921e_mcu_build_channel_switch(
     uint8_t spatial_streams);
 int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms);
+/* Initialize the RX path on a passive-safe 2.4 GHz home channel. */
+int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
+                            uint8_t spatial_streams, uint32_t timeout_ms);
 
 int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
                          const void *payload, size_t payload_length,
