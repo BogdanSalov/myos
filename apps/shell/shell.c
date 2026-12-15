@@ -360,13 +360,12 @@ static void draw_menu(void) {
 /* The menu                                                                  */
 /* ------------------------------------------------------------------------- */
 
-static void close_menu(void) {
-    if(!menu)
-        return;
+static void report_font_profile(const char *phase) {
     gui_font_profile_t profile;
     gui_font_profile_read(&profile);
     fprintf(stderr,
-        "shell: font-profile draws=%llu glyphs=%llu prepare_ns=%llu raster_ns=%llu raster_max_ns=%llu blend_ns=%llu blend_max_ns=%llu glyph_pixels=%llu workspace_growths=%llu workspace_bytes=%llu\n",
+        "shell: font-profile phase=%s draws=%llu glyphs=%llu prepare_ns=%llu raster_ns=%llu raster_max_ns=%llu blend_ns=%llu blend_max_ns=%llu glyph_pixels=%llu workspace_growths=%llu workspace_bytes=%llu\\n",
+        phase,
         (unsigned long long)profile.draws,
         (unsigned long long)profile.glyphs,
         (unsigned long long)profile.prepare_ns,
@@ -378,6 +377,12 @@ static void close_menu(void) {
         (unsigned long long)profile.workspace_growths,
         (unsigned long long)profile.workspace_bytes);
     gui_font_profile_reset();
+}
+
+static void close_menu(void) {
+    if(!menu)
+        return;
+    report_font_profile("close");
     gui_destroy(menu);
     menu = NULL;
     panel_dirty = 1;
@@ -575,6 +580,9 @@ int main(void) {
         if(menu && menu_dirty && !menu->frame_pending) {
             draw_menu();
             menu_dirty = 0;
+            /* Emit a per-redraw sample: waiting until menu close loses the
+             * only useful profile when the menu appears to freeze. */
+            report_font_profile("menu-redraw");
         }
         // Programs started from the menu that ended
         int status;
