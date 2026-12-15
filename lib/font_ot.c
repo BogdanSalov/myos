@@ -257,6 +257,34 @@ static int gpos_coverage_index(const uint8_t *gpos, uint32_t length,
 }
 
 /* ValueRecord fields are ordered by bit number. Device tables are skipped. */
+
+static int gpos_class_index(const uint8_t *gpos, uint32_t length,
+                            uint32_t offset, uint16_t glyph) {
+    if(!gpos_range(length,offset,4)) return -1;
+    const uint8_t *p=gpos+offset;
+    uint16_t format=u16(p), count=u16(p+2);
+    if(format==1) {
+        if(!gpos_range(length,offset,6u+(uint32_t)count*2u)) return -1;
+        uint16_t start=u16(p+4);
+        if(glyph<start || (uint32_t)glyph-start>=count) return 0;
+        return u16(p+6+((uint32_t)glyph-start)*2u);
+    }
+    if(format==2) {
+        if(!gpos_range(length,offset,4u+(uint32_t)count*6u)) return -1;
+        uint32_t lo=0,hi=count;
+        while(lo<hi) {
+            uint32_t mid=lo+(hi-lo)/2;
+            const uint8_t *r=p+4+mid*6u;
+            uint16_t first=u16(r),last=u16(r+2);
+            if(glyph<first) hi=mid;
+            else if(glyph>last) lo=mid+1;
+            else return u16(r+4);
+        }
+        return 0;
+    }
+    return -1;
+}
+
 static int gpos_value(const uint8_t *p, const uint8_t *end, uint16_t format,
                       int16_t *xplacement, int16_t *xadvance) {
     *xplacement=0; *xadvance=0;
@@ -279,41 +307,70 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
     *matched=0;
     if(!gpos_range(length,suboff,10)) return 0;
     p=gpos+suboff; format=u16(p);
-    if(format!=1) return 0; /* Class-based PairPos is a separate format. */
     coverage=u16(p+2); vf1=u16(p+4); vf2=u16(p+6);
     if(!coverage || (vf1&0xff00u) || (vf2&0xff00u)) return 0;
-    uint16_t set_count=u16(p+8);
-    if(!gpos_range(length,suboff,10u+(uint32_t)set_count*2u)) return 0;
-    ci=gpos_coverage_index(gpos,length,suboff+coverage,left);
-    if(ci<0 || ci>=set_count) return 0;
-    uint16_t setoff=u16(p+10+(uint32_t)ci*2u);
-    if(!setoff) return 0;
-    uint32_t setbase=suboff+setoff;
-    if(!gpos_range(length,setbase,2)) return 0;
-    uint16_t count=u16(gpos+setbase);
     unsigned size1=0,size2=0;
     for(unsigned b=0;b<16;b++) {
         if(vf1&(1u<<b)) size1+=2;
         if(vf2&(1u<<b)) size2+=2;
     }
-    uint32_t record_size=2u+size1+size2;
-    if(!record_size || !gpos_range(length,setbase+2,(uint32_t)count*record_size))
-        return 0;
-    uint32_t lo=0,hi=count;
-    while(lo<hi) {
-        uint32_t mid=lo+(hi-lo)/2;
-        uint16_t second=u16(gpos+setbase+2+mid*record_size);
-        if(right<second) hi=mid;
-        else if(right>second) lo=mid+1;
-        else {
-            const uint8_t *v=gpos+setbase+2+mid*record_size+2;
-            const uint8_t *end=v+size1+size2;
-            int16_t xp1,xa1,xp2,xa2;
-            if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
-               !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
-            *matched=1;
-            return (int32_t)xa1+(int32_t)xp2;
+    if(format==1) {
+        uint16_t set_count=u16(p+8);
+        if(!gpos_range(length,suboff,10u+(uint32_t)set_count*2u)) return 0;
+        ci=gpos_coverage_index(gpos,length,suboff+coverage,left);
+        if(ci<0 || ci>=set_count) return 0;
+        uint16_t setoff=u16(p+10+(uint32_t)ci*2u);
+        if(!setoff) return 0;
+        uint32_t setbase=suboff+setoff;
+        if(!gpos_range(length,setbase,2)) return 0;
+        uint16_t count=u16(gpos+setbase);
+        uint32_t record_size=2u+size1+size2;
+        if(!gpos_range(length,setbase+2,(uint32_t)count*record_size)) return 0;
+        uint32_t lo=0,hi=count;
+        while(lo<hi) {
+            uint32_t mid=lo+(hi-lo)/2;
+            uint16_t second=u16(gpos+setbase+2+mid*record_size);
+            if(right<second) hi=mid;
+            else if(right>second) lo=mid+1;
+            else {
+                const uint8_t *v=gpos+setbase+2+mid*record_size+2;
+                const uint8_t *end=v+size1+size2;
+                int16_t xp1,xa1,xp2,xa2;
+                if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
+                   !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
+                *matched=1;
+                return (int32_t)xa1+(int32_t)xp2;
+            }
         }
+        return 0;
+    }
+    if(format==2) {
+        uint16_t class1off,class2off,class1count,class2count;
+        uint32_t matrix,record_size,index;
+        int class1,class2;
+        if(!gpos_range(length,suboff,16)) return 0;
+        class1off=u16(p+8); class2off=u16(p+10);
+        class1count=u16(p+12); class2count=u16(p+14);
+        if(!class1off || !class2off || !class1count || !class2count)
+            return 0;
+        ci=gpos_coverage_index(gpos,length,suboff+coverage,left);
+        if(ci<0) return 0;
+        class1=gpos_class_index(gpos,length,suboff+class1off,left);
+        class2=gpos_class_index(gpos,length,suboff+class2off,right);
+        if(class1<0 || class2<0 || class1>=class1count || class2>=class2count)
+            return 0;
+        record_size=size1+size2;
+        index=(uint32_t)class1*class2count+(uint32_t)class2;
+        matrix=suboff+16;
+        if(record_size && index>UINT32_MAX/record_size) return 0;
+        if(!gpos_range(length,matrix,index*record_size+record_size)) return 0;
+        const uint8_t *v=gpos+matrix+index*record_size;
+        const uint8_t *end=v+record_size;
+        int16_t xp1,xa1,xp2,xa2;
+        if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
+           !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
+        *matched=1;
+        return (int32_t)xa1+(int32_t)xp2;
     }
     return 0;
 }
