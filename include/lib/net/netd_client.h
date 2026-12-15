@@ -58,5 +58,15 @@ mx_status_t netd_client_get_dns(netd_client_t *client,
                                 netd_dns_config_t *config);
 mx_status_t netd_client_set_dns(netd_client_t *client,
                                 const netd_dns_config_t *config);
+mx_status_t netd_client_wifi_scan(netd_client_t *client,
+                                  const wifi_scan_request_t *request);
+mx_status_t netd_client_wifi_scan_status(netd_client_t *client,
+                                         wifi_scan_status_t *status);
+mx_status_t netd_client_wifi_scan_result(netd_client_t *client,
+                                         wifi_scan_result_t *result);
+mx_status_t netd_client_wifi_connect(netd_client_t *client,
+                                     const wifi_connect_request_t *request);
+mx_status_t netd_client_wifi_connect_status(netd_client_t *client,
+                                            wifi_connect_status_t *status);
 
 #endif
