@@ -19,4 +19,13 @@ int mt7921e_txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
                              uint16_t wlan_index, uint8_t own_mac_index,
                              uint16_t fixed_rate, int no_ack);
 
+/*
+ * Build a TXD for a station-to-AP plaintext data MPDU whose Protected bit is
+ * set. The firmware-installed WTBL key performs CCMP insertion/encryption;
+ * the caller must choose the pairwise or BMC WLAN index from the destination.
+ */
+int mt7921e_txwi_build_protected_80211(
+    uint8_t txd[MT7921E_TXD_SIZE], const void *mpdu, size_t mpdu_length,
+    uint16_t wlan_index, uint8_t own_mac_index);
+
 #endif
