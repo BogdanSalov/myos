@@ -121,10 +121,13 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
         payload, sizeof(payload), band, channel, spatial_streams);
     if(length < 0)
         return -1;
+    uint8_t response[16];
     size_t response_length = 0U;
     int result = mt7921e_mcu_send(0xedU, 0x08U, MT7921E_MCU_F_SET,
-                                  payload, (size_t)length, NULL, 0U,
-                                  &response_length, timeout_ms);
+                                  payload, (size_t)length, response,
+                                  sizeof(response), &response_length,
+                                  timeout_ms);
+    memset(response, 0, sizeof(response));
     memset(payload, 0, sizeof(payload));
     return result;
 }
@@ -176,10 +179,13 @@ int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
 
     payload[4] = (uint8_t)((1U << spatial_streams) - 1U);
     payload[5] = 0U; /* CH_SWITCH_NORMAL */
+    uint8_t response[16];
     size_t response_length = 0U;
     int result = mt7921e_mcu_send(0xedU, 0x4eU, MT7921E_MCU_F_SET,
-                                  payload, (size_t)length, NULL, 0U,
-                                  &response_length, timeout_ms);
+                                  payload, (size_t)length, response,
+                                  sizeof(response), &response_length,
+                                  timeout_ms);
+    memset(response, 0, sizeof(response));
     memset(payload, 0, sizeof(payload));
     return result;
 }
