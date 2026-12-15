@@ -39,6 +39,7 @@ int mt7921e_dma_tx_submit(int firmware_download, const void *data,
                           size_t length);
 unsigned mt7921e_dma_tx_reclaim(int firmware_download);
 void mt7921e_dma_debug_dump(int firmware_download);
+void mt7921e_dma_rx_debug_dump(void);
 
 /* Connac2 data TX: caller supplies a 32-byte TXD and a complete 802.11 MPDU. */
 int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
