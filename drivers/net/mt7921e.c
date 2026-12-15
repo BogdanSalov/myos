@@ -249,7 +249,7 @@ void mt7921e_firmware_init(void) {
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 7/10: initialize RX path on 2.4 GHz channel 1\n");
+    printk(KERN_INFO "mt7921e: init step 8/11: initialize RX path on 2.4 GHz channel 1\n");
     if(mt7921e_mcu_set_rx_path(1U, 1U,
                                mt7921e_capabilities.spatial_streams,
                                3000U) < 0) {
@@ -257,26 +257,24 @@ void mt7921e_firmware_init(void) {
         return;
     }
 
-    /*
-     * SET_CHAN_DOMAIN is intentionally not sent yet: MyOS does not currently
-     * have a regulatory database/channel-flag model. Sending a guessed
-     * country/channel list could enable unlawful transmit channels. CLC
-     * firmware limits are applied above; scan requests remain firmware-side.
-     */
-    printk(KERN_WARNING "mt7921e: SET_CHAN_DOMAIN deferred: no regulatory channel database\n");
+    printk(KERN_INFO "mt7921e: init step 7/11: install conservative world channel domain (2.4 GHz ch 1-11)\n");
+    if(mt7921e_mcu_set_world_channel_domain(3000U) < 0) {
+        mt7921e_bringup_failed("SET_CHAN_DOMAIN");
+        return;
+    }
 
-    printk(KERN_INFO "mt7921e: init step 8/10: initialize wireless resource profile\n");
+    printk(KERN_INFO "mt7921e: init step 9/11: initialize wireless resource profile\n");
     if(mt7921e_resources_init_station_profile() < 0) {
         mt7921e_bringup_failed("wireless resource profile");
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 9/10: register wireless control interface\n");
+    printk(KERN_INFO "mt7921e: init step 10/11: register wireless control interface\n");
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_bringup_failed("wireless control registration");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 10/10: register network interface\n");
+    printk(KERN_INFO "mt7921e: init step 11/11: register network interface\n");
     if(mt7921e_register_netdev()<0) {
         mt7921e_bringup_failed("network device registration");
         return;
