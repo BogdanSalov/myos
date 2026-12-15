@@ -2172,7 +2172,7 @@ int main(int argc, char **argv) {
             if(render_elapsed_ns > 33000000ULL || (interval && interval > 50000000ULL)) {
                 const char *cause = render_elapsed_ns > 33000000ULL ? "compose" : "frame_gap";
                 printf("compositor: frame outlier cause=%s render_ns=%llu interval_ms=%llu "
-                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu\\n",
+                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu\n",
                        cause, (unsigned long long)render_elapsed_ns,
                        (unsigned long long)interval,
                        last_compose_slowest_id, last_compose_slowest_role,
