@@ -6,7 +6,7 @@
 #include "wireless.h"
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 2U
+#define NETD_PROTOCOL_VERSION 3U
 #define NETD_MAX_INTERFACES 16U
 #define NETD_MAX_DNS_SERVERS 3U
 
@@ -26,7 +26,8 @@ enum netd_operation {
     NETD_OP_GET_DNS,
     NETD_OP_SET_DNS,
     NETD_OP_RESOLVE_A,
-    NETD_OP_SET_MTU
+    NETD_OP_SET_MTU,
+    NETD_OP_WIFI_DISCONNECT
 };
 
 typedef struct netd_interface {
