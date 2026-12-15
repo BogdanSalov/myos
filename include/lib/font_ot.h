@@ -22,6 +22,7 @@ typedef struct font_ot_face {
     int16_t loca_format;
     uint32_t head, hhea, maxp, hmtx, hmtx_len;
     uint32_t cmap, cmap_len, loca, loca_len, glyf, glyf_len;
+    uint32_t kern, kern_len;
 } font_ot_face_t;
 
 typedef struct font_ot_metrics {
@@ -40,6 +41,7 @@ typedef struct font_ot_glyph {
 } font_ot_glyph_t;
 
 int font_ot_open(font_ot_face_t *face, const void *data, size_t size);
+int32_t font_ot_get_kerning(const font_ot_face_t *face, uint16_t left, uint16_t right);
 uint16_t font_ot_glyph_index(const font_ot_face_t *face, uint32_t codepoint);
 int font_ot_get_metrics(const font_ot_face_t *face, uint16_t glyph, font_ot_metrics_t *out);
 /* Expanded TrueType outlines. contour_ends contains inclusive point indices. */
