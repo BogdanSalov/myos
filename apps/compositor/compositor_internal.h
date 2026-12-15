@@ -2,12 +2,10 @@
 #define COMPOSITOR_INTERNAL_H
 
 #include <stdint.h>
-#include <stddef.h>
 
 #define PROFILE_WINDOW 256
 
 /* Shared internal helpers between compositor translation units. */
-const char *compositor_resolve_program(const char *name, char *out, size_t capacity);
 uint64_t profile_now_ns(void);
 uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint32_t percentile);
 
