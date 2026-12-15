@@ -1369,7 +1369,7 @@ static void compose() {
     int y1 = partial ? damage_y1 : (int)fb.height;
     uint64_t region_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
     uint64_t full_pixels = (uint64_t)fb.width * fb.height;
-    size_t row_bytes = (size_t)(x1 - x0) * fb.bytes_per_pixel;
+    size_t row_bytes = partial ? (size_t)(x1 - x0) * fb.bytes_per_pixel : fb.pitch;
     raster_clip_enabled = partial;
     raster_clip_x0=x0; raster_clip_y0=y0; raster_clip_x1=x1; raster_clip_y1=y1;
 
@@ -1412,7 +1412,7 @@ static void compose() {
 
     raster_clip_enabled = 0;
     last_compose_pixels = region_pixels;
-    last_compose_bytes = row_bytes * (size_t)(y1-y0);
+    last_compose_bytes = partial ? row_bytes * (size_t)(y1-y0) : (uint64_t)fb.pitch * fb.height;
     last_compose_partial = partial;
     if(partial) {
         stats.partial_redraw_frames++;
