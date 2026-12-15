@@ -2,7 +2,7 @@
 # MyOS build system: x86_64 plus an incremental ARM64 bring-up target.
 #
 #   make ARCH=x86_64                         full x86_64 kernel and userspace
-#   make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-  AArch64 compile/link stub only
+#   make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-  build the ARM64 QEMU bring-up kernel
 #
 # One non-recursive Makefile: only what changed is rebuilt (dependencies on headers
 # are tracked with -MMD), and parallel builds work: make -j$(nproc)
@@ -24,7 +24,7 @@
 #   make test-usb        USB on QEMU's xHCI: flash drives (read, write, plug in and out, root on USB), mice
 #   make clean
 #
-# All the disk images (make-disk.sh: GPT + EFI System Partition) boot only with UEFI.
+# ARM64 bring-up: make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- qemu (QEMU virt + PL011).\n# All x86_64 disk images (make-disk.sh: GPT + EFI System Partition) boot only with UEFI.
 #
 
 # Project root = the folder of this Makefile (independent of the shell's PWD).
