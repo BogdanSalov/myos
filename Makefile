@@ -301,6 +301,7 @@ build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILE
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
 test-font:
+	mkdir -p $(BUILD)
 	gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude/lib tests/font-kern-test.c lib/font_ot.c -o $(BUILD)/font-kern-test
 	$(BUILD)/font-kern-test
 
