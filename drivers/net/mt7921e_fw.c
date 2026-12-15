@@ -26,7 +26,6 @@
 #define MCU_CMD_PATCH_START         0x05U
 #define MCU_CMD_PATCH_FINISH        0x07U
 #define MCU_CMD_PATCH_SEMAPHORE     0x10U
-#define MCU_CMD_NIC_POWER_CTRL       0x04U
 
 #define PATCH_SEM_GET               1U
 #define PATCH_SEM_RELEASE           0U
@@ -454,16 +453,12 @@ int mt7921e_firmware_download(void) {
     if(!firmware_loaded || firmware_downloaded ||
        !mt7921e_dma_is_prepared())
         return -1;
-    /* Restart the ROM MCU into firmware-download mode before polling it. */
-    const uint8_t restart_request[4] = {1U, 0U, 0U, 0U};
-    if(mt7921e_mcu_send_no_response(MCU_CMD_NIC_POWER_CTRL, 0, 0,
-                                    restart_request,
-                                    sizeof(restart_request), 1000U) < 0) {
-        printk(KERN_ERR "mt7921e: failed to submit NIC power-control restart\n");
-        return -1;
-    }
-    if(mt7921e_wait_firmware_power(1000U) < 0)
-        printk(KERN_WARNING "mt7921e: ROM MCU power-on state not observed; attempting patch download\n");
+    /*
+     * The PCIe driver-own handoff and WFSYS initialization already prepare
+     * the ROM for patch loading. Match Linux mt7921_load_firmware(): begin
+     * with the patch semaphore command; do not inject a separate 0x04 MCU
+     * power-control transaction before firmware download.
+     */
     if(download_patch() < 0) {
         printk(KERN_ERR "mt7921e: patch download failed\n");
         return -1;
