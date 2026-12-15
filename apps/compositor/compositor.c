@@ -97,8 +97,8 @@ int wa_x, wa_y, wa_w, wa_h;          // work area: the screen minus the panels' 
 static seat_t seat;
 static mx_handle_t gui_service = MX_HANDLE_INVALID;
 int enabled = 0;                     // we have the screen (seatd)
-static uint32_t *title_pixels;
-static gui_canvas_t title_canvas;
+uint32_t *title_pixels;
+gui_canvas_t title_canvas;
 
 /* Cumulative renderer telemetry. ticks() is expressed in milliseconds. */
 
