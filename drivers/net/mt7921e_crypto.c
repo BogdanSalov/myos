@@ -278,6 +278,79 @@ int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     return 0;
 }
 
+
+static void store_be16(uint8_t *p, uint16_t value) {
+    p[0] = (uint8_t) (value >> 8);
+    p[1] = (uint8_t) value;
+}
+
+static void store_be64(uint8_t *p, uint64_t value) {
+    for(unsigned i = 0; i < 8U; i++)
+        p[i] = (uint8_t) (value >> (56U - i * 8U));
+}
+
+/*
+ * Construct WPA2-PSK message 2 with descriptor version 2 (HMAC-SHA1-128).
+ * Message 1 flag/replay validation is intentionally the station layer's job.
+ */
+int mt7921e_wpa2_build_message2(
+    const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    const uint8_t anonce[32], const uint8_t snonce[32],
+    uint64_t replay_counter,
+    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_SIZE],
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE]) {
+    if(pmk == NULL || authenticator == NULL || supplicant == NULL ||
+       anonce == NULL || snonce == NULL || eapol == NULL || ptk == NULL) {
+        if(eapol)
+            mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        if(ptk)
+            mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+        return -1;
+    }
+
+    uint8_t nonce_bits = 0;
+    uint8_t address_bits = 0;
+    for(unsigned i = 0; i < 32U; i++)
+        nonce_bits |= snonce[i];
+    for(unsigned i = 0; i < 6U; i++)
+        address_bits |= authenticator[i] | supplicant[i];
+    if(nonce_bits == 0U || address_bits == 0U ||
+       memcmp(authenticator, supplicant, 6U) == 0) {
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+        return -1;
+    }
+
+    if(mt7921e_wpa2_derive_ptk(pmk, authenticator, supplicant,
+                               anonce, snonce, ptk) < 0) {
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+        return -1;
+    }
+
+    memset(eapol, 0, MT7921E_WPA2_EAPOL_M2_SIZE);
+    eapol[0] = 2U;
+    eapol[1] = 3U;
+    store_be16(eapol + 2U, 95U);
+    uint8_t *body = eapol + 4U;
+    body[0] = 2U;
+    store_be16(body + 1U, 0x010aU); /* descriptor v2 | pairwise | MIC */
+    store_be16(body + 3U, 16U);     /* CCMP-128 */
+    store_be64(body + 5U, replay_counter);
+    memcpy(body + 13U, snonce, 32U);
+
+    if(mt7921e_wpa2_eapol_mic(ptk, eapol,
+                              MT7921E_WPA2_EAPOL_M2_SIZE,
+                              body + 77U) < 0) {
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+        return -1;
+    }
+    return (int) MT7921E_WPA2_EAPOL_M2_SIZE;
+}
+
+
 int mt7921e_wpa2_eapol_mic(const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
                            const void *eapol, size_t eapol_length,
                            uint8_t mic[16]) {
