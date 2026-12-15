@@ -344,6 +344,8 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
     }
     case NETD_OP_WIFI_CONNECT:
         return ioctl(control_socket, SIOCWIFICONNECT, (void *) &req->data.connect) < 0 ? -errno : 0;
+    case NETD_OP_WIFI_DISCONNECT:
+        return ioctl(control_socket, SIOCWIFIDISCONNECT, NULL) < 0 ? -errno : 0;
     case NETD_OP_WIFI_CONNECT_STATUS:
         return ioctl(control_socket, SIOCGWIFICONNECT, &reply->data.connect_status) < 0 ? -errno : 0;
     default:
