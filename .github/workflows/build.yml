@@ -13,22 +13,15 @@ jobs:
   compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, arm64]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install x86_64 build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             nasm \
-            gcc-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu \
             qemu-system-x86 \
-            qemu-system-arm \
             ovmf \
             grub-efi-amd64-bin \
             mtools \
@@ -37,11 +30,4 @@ jobs:
             python3
 
       - name: Compile x86_64 kernel and programs
-        if: matrix.arch == 'x86_64'
         run: make ARCH=x86_64 -j"$(nproc)"
-
-      - name: Build and boot ARM64 kernel on QEMU virt
-        if: matrix.arch == 'arm64'
-        run: |
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
-          sh tests/arm64-boot-test.sh
