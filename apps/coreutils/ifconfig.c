@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
             char *end;
             if(++i >= argc)
                 usage();
-            unsigned long mtu = strtoul(argv[i], &end, 10);
+            unsigned long mtu = (unsigned long) strtol(argv[i], &end, 10);
             if(*end || mtu < 576U || mtu > 65535U)
                 usage();
             status = netd_client_set_mtu(&client, name, 0, (uint32_t) mtu);
