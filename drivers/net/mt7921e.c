@@ -955,7 +955,8 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
     if(state == WIFI_CONNECT_AUTHENTICATING ||
        state == WIFI_CONNECT_ASSOCIATING ||
-       state == WIFI_CONNECT_WPA2)
+       state == WIFI_CONNECT_WPA2 ||
+       state == WIFI_CONNECT_CONNECTED)
         return -EBUSY;
 
     mt7921e_scan_result_t bss;
@@ -1052,11 +1053,14 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     mt7921e_crypto_wipe(auth_frame, sizeof(auth_frame));
 
     flags = spin_lock_irqsave(&mt7921e_join_lock);
+    uint32_t next_generation = mt7921e_join.generation + 1U;
+    if(next_generation == 0U)
+        next_generation = 1U;
     mt7921e_crypto_wipe(mt7921e_join.pmk, sizeof(mt7921e_join.pmk));
     memset(&mt7921e_join, 0, sizeof(mt7921e_join));
     mt7921e_join.state = WIFI_CONNECT_AUTHENTICATING;
-    mt7921e_join.generation++;
-    mt7921e_join.deadline_ns = MT7921E_JOIN_TIMEOUT_NS;
+    mt7921e_join.generation = next_generation;
+    mt7921e_join.deadline_ns = 0U;
     mt7921e_join.tx_sequence = 1U;
     memcpy(&mt7921e_join.bss, &bss, sizeof(bss));
     memcpy(&mt7921e_join.resources, &resources, sizeof(resources));
@@ -1093,6 +1097,13 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
     if(state != WIFI_CONNECT_AUTHENTICATING &&
        state != WIFI_CONNECT_ASSOCIATING)
         return;
+    if(deadline == 0U) {
+        flags = spin_lock_irqsave(&mt7921e_join_lock);
+        if(mt7921e_join.state == state && mt7921e_join.deadline_ns == 0U)
+            mt7921e_join.deadline_ns = now_ns + MT7921E_JOIN_TIMEOUT_NS;
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        return;
+    }
     if(now_ns >= deadline) {
         mt7921e_join_fail(-ETIMEDOUT);
         return;
@@ -1173,8 +1184,23 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
 
         if(mt7921e_mcu_configure_association(
                &snapshot.resources, &snapshot.bss_config, &station,
-               MT7921E_JOIN_MCU_TIMEOUT_MS) < 0 ||
-           mt7921e_wpa2_station_configure(
+               MT7921E_JOIN_MCU_TIMEOUT_MS) < 0) {
+            mt7921e_crypto_wipe(&station, sizeof(station));
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            mt7921e_join_fail(-EIO);
+            return;
+        }
+
+        /* Record the created peer immediately so later failures roll it back. */
+        flags = spin_lock_irqsave(&mt7921e_join_lock);
+        if(mt7921e_join.state == WIFI_CONNECT_ASSOCIATING) {
+            memcpy(&mt7921e_join.station_config, &station, sizeof(station));
+            mt7921e_join.station_created = 1U;
+        }
+        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+        if(mt7921e_wpa2_station_configure(
                snapshot.pmk, snapshot.bss.bssid,
                mt7921e_capabilities.mac_address,
                &snapshot.resources, response.association_id,
@@ -1188,11 +1214,9 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
 
         flags = spin_lock_irqsave(&mt7921e_join_lock);
         if(mt7921e_join.state == WIFI_CONNECT_ASSOCIATING) {
-            memcpy(&mt7921e_join.station_config, &station, sizeof(station));
-            mt7921e_join.station_created = 1U;
             mt7921e_join.wpa2_armed = 1U;
             mt7921e_join.state = WIFI_CONNECT_WPA2;
-            mt7921e_join.deadline_ns = 0U;
+            mt7921e_join.deadline_ns = now_ns + 15000000000ULL;
             mt7921e_crypto_wipe(mt7921e_join.pmk,
                                 sizeof(mt7921e_join.pmk));
         }
