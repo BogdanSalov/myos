@@ -73,41 +73,6 @@
 #define GRIP        14          // the resize corner
 #define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
-typedef struct {
-    int active;                 // 0: free, 1: channel client
-    mx_handle_t h;              // client channel
-    int trusted;                // the shell's connection (-s): panels, the window list
-    int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
-    int window_count;           // surfaces currently owned by this client
-} client_t;
-
-typedef struct {
-    int used;
-    uint32_t id;
-    client_t *owner;            // owning GUI client; valid while this window exists
-    int role;                   // GUI_ROLE_*
-    int x, y;                   // top left of the contents on the screen
-    int w, h;                   // the buffer
-    uint32_t *buf;
-    int kernel_window;          // H_TYPE_WINDOW handle; compositor owns its lifetime
-    int flags;
-    char title[GUI_TITLE_LEN];
-    int frame_wanted;           // damage came: send GUI_FRAME after the next frame
-    int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
-    int saved_x, saved_y, saved_w, saved_h;     // the window before it
-    int maximized;              // GUI_MAXIMIZE: the work area
-    int max_x, max_y, max_w, max_h;             // the window before it
-    int minimized;              // not shown, still in the window list
-    int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
-    int parent;                 // popup: index of the surface it belongs to (-1: gone)
-    uint32_t ret_focus;         // popup: id of the window that had the keyboard before
-    int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
-    /* Per-window composition and surface-blit telemetry. */
-    uint64_t profile_frames, profile_render_ns, profile_render_min_ns, profile_render_max_ns;
-    uint64_t profile_surface_ns, profile_surface_min_ns, profile_surface_max_ns;
-    uint64_t profile_surface_pixels, profile_blit_calls, profile_slow_frames;
-} window_t;
-
 static fb_info_t fb;
 static uint8_t *screen, *back, *wallpaper;
 static int fast32;
@@ -643,15 +608,6 @@ static void load_wallpaper(const char *path, const char *argv0) {
 /* Windows                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static int decorated(window_t *w) {
-    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
-}
-
-static int resizable(window_t *w) {
-    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NORESIZE);
-}
-
-// The topmost ordinary window that is shown, -1 if none
 static int top_window() {
     for(int k = nwin - 1; k >= 0; k--) {
         window_t *w = &wins[order[k]];
@@ -675,8 +631,8 @@ static int shown(window_t *w) {
 }
 
 // The whole window on the screen, frame included
-static void frame_box(window_t *w, int *x, int *y, int *fw, int *fh) {
-    int d = decorated(w);
+static void compositor_window_frame_box(window_t *w, int *x, int *y, int *fw, int *fh) {
+    int d = compositor_window_decorated(w);
     *x = w->x - (d ? BORDER : 0);
     *y = w->y - (d ? TITLE_H + BORDER : 0);
     *fw = w->w + (d ? 2 * BORDER : 0);
@@ -684,12 +640,12 @@ static void frame_box(window_t *w, int *x, int *y, int *fw, int *fh) {
 }
 
 // Left edge of title box n (0 close, then maximize if resizable, then minimize)
-static int box_x(window_t *w, int n) {
+static int compositor_window_box_x(window_t *w, int n) {
     return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
 }
 
-static int boxes(window_t *w) {
-    return resizable(w) ? 3 : 2;
+static int compositor_window_boxes(window_t *w) {
+    return compositor_window_resizable(w) ? 3 : 2;
 }
 
 static int send_to(window_t *w, gui_msg_t *m) {
@@ -1032,7 +988,7 @@ static void set_fullscreen(int i, int on) {
  */
 static void set_maximized(int i, int on) {
     window_t *w = &wins[i];
-    if(on == w->maximized || !resizable(w) || w->fullscreen)
+    if(on == w->maximized || !compositor_window_resizable(w) || w->fullscreen)
         return;
     int nw, nh;
     dismiss_children(i);
@@ -1158,18 +1114,18 @@ static int window_at(int x, int y, int *part) {
             if(w->role != layers[l] || !shown(w))
                 continue;
             int fx, fy, fw, fh;
-            frame_box(w, &fx, &fy, &fw, &fh);
+            compositor_window_frame_box(w, &fx, &fy, &fw, &fh);
             if(x < fx || x >= fx + fw || y < fy || y >= fy + fh)
                 continue;
-            if(resizable(w) && decorated(w) && !w->maximized && x >= fx + fw - GRIP && y >= fy + fh - GRIP)
+            if(compositor_window_resizable(w) && compositor_window_decorated(w) && !w->maximized && x >= fx + fw - GRIP && y >= fy + fh - GRIP)
                 *part = AT_GRIP;
             else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h)
                 *part = AT_CONTENT;
-            else if(decorated(w) && y < w->y && y >= w->y - TITLE_H) {
+            else if(compositor_window_decorated(w) && y < w->y && y >= w->y - TITLE_H) {
                 *part = AT_TITLE;
-                for(int n = 0; n < boxes(w); n++)
-                    if(x >= box_x(w, n) && x < box_x(w, n) + CLOSE_W)
-                        *part = n == 0 ? AT_CLOSE : (n == 1 && resizable(w)) ? AT_MAX : AT_MIN;
+                for(int n = 0; n < compositor_window_boxes(w); n++)
+                    if(x >= compositor_window_box_x(w, n) && x < compositor_window_box_x(w, n) + CLOSE_W)
+                        *part = n == 0 ? AT_CLOSE : (n == 1 && compositor_window_resizable(w)) ? AT_MAX : AT_MIN;
             } else
                 *part = AT_FRAME;
             return order[k];
@@ -1448,7 +1404,7 @@ static void draw_pointer() {
 static void draw_frame(int i) {
     window_t *w = &wins[i];
     int fx, fy, fw, fh;
-    frame_box(w, &fx, &fy, &fw, &fh);
+    compositor_window_frame_box(w, &fx, &fy, &fw, &fh);
     int active = focus >= 0 && root_of(focus) == i;
     rect(fx + 6, fy + 6, fw, fh, 0x101418);                         // shadow
     rect(fx, fy, fw, fh, active ? 0xE8E8E8 : 0x707070);             // frame
@@ -1456,10 +1412,10 @@ static void draw_frame(int i) {
     text(w->x + 6, w->y - TITLE_H + 4, w->title,
          active ? 0xFFFFFF : 0xB0B0B0,
          active ? 0x3060A0 : 0x484848,
-         box_x(w, boxes(w) - 1) - 3);
+         compositor_window_box_x(w, compositor_window_boxes(w) - 1) - 3);
     int by = w->y - TITLE_H + 3;
-    for(int n = 0; n < boxes(w); n++) {
-        int bx = box_x(w, n);
+    for(int n = 0; n < compositor_window_boxes(w); n++) {
+        int bx = compositor_window_box_x(w, n);
         if(bx < w->x)
             break;
         if(n == 0) {
@@ -1468,7 +1424,7 @@ static void draw_frame(int i) {
                 rect(bx + d, by + d, 2, 2, 0xFFFFFF);
                 rect(bx + CLOSE_W - 2 - d, by + d, 2, 2, 0xFFFFFF);
             }
-        } else if(n == 1 && resizable(w)) {
+        } else if(n == 1 && compositor_window_resizable(w)) {
             rect(bx, by, CLOSE_W, CLOSE_W, active ? 0x4878B8 : 0x606060);
             outline(bx + 4, by + 4, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);    // a square
             if(w->maximized)
@@ -1587,7 +1543,7 @@ static void scene_update(void) {
             compositor_scene_node_t node;
             memset(&node, 0, sizeof(node));
             node.index = index; node.layer = layer; node.order_pos = k;
-            node.decorated = decorated(w); node.resizable = resizable(w);
+            node.decorated = compositor_window_decorated(w); node.resizable = compositor_window_resizable(w);
             node.x = w->x; node.y = w->y; node.w = w->w; node.h = w->h;
             compositor_scene_cache_add_node(&node);
         }
@@ -1745,7 +1701,7 @@ static void compose() {
                 w->profile_blit_calls++;
             }
             if(node->resizable && node->decorated && !w->maximized) {
-                int fx,fy,fw,fh; frame_box(w,&fx,&fy,&fw,&fh);
+                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
                 for(int d=0; d<3; d++) {
                     rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
                     rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
@@ -1776,7 +1732,7 @@ static void compose() {
             int i=order[k]; window_t *w=&wins[i];
             if(w->role != layers[l] || !shown(w)) continue;
             uint64_t window_start_ns = profile_now_ns();
-            if(decorated(w)) { draw_frame(i); stats.decorated_windows++; }
+            if(compositor_window_decorated(w)) { draw_frame(i); stats.decorated_windows++; }
             uint64_t surface_start_ns = profile_now_ns();
             blit(w->buf,w->w,w->h,w->x,w->y);
             int vx0 = w->x < x0 ? x0 : w->x, vy0 = w->y < y0 ? y0 : w->y;
@@ -1795,8 +1751,8 @@ static void compose() {
                 w->profile_surface_pixels += visible_surface_pixels;
                 w->profile_blit_calls++;
             }
-            if(resizable(w) && decorated(w) && !w->maximized) {
-                int fx,fy,fw,fh; frame_box(w,&fx,&fy,&fw,&fh);
+            if(compositor_window_resizable(w) && compositor_window_decorated(w) && !w->maximized) {
+                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
                 for(int d=0; d<3; d++) {
                     rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
                     rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
@@ -2039,7 +1995,7 @@ static void button_event(input_event_t *e) {
         static uint32_t last_id;
         static unsigned long last_ms;
         unsigned long now = ticks();
-        if(last_id == w->id && now - last_ms < DOUBLE_MS && resizable(w)) {
+        if(last_id == w->id && now - last_ms < DOUBLE_MS && compositor_window_resizable(w)) {
             set_maximized(i, !w->maximized);
             last_id = 0;
         } else if(!w->maximized) {
