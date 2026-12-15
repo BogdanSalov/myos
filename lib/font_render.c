@@ -82,18 +82,27 @@ static int flatten_contour(font_render_workspace_t *w, size_t *vertex_count,
     return FONT_RENDER_OK;
 }
 
-static int point_inside(const font_render_vertex_t *v, size_t begin,
-                        size_t end, double x, double y) {
-    int inside = 0;
+/*
+ * TrueType outlines use the non-zero winding fill rule. Even-odd filling
+ * happens to work for many glyphs, but fails for nested contours whose
+ * direction carries the distinction between counters and filled regions.
+ */
+static int contour_winding(const font_render_vertex_t *v, size_t begin,
+                           size_t end, double x, double y) {
+    int winding = 0;
     if(end <= begin + 1) return 0;
     for(size_t i = begin, j = end - 1; i < end; j = i++) {
         double yi = v[i].y, yj = v[j].y;
         double xi = v[i].x, xj = v[j].x;
-        if(((yi > y) != (yj > y)) &&
-           x < (xj - xi) * (y - yi) / (yj - yi) + xi)
-            inside = !inside;
+        double cross = (xj - xi) * (y - yi) -
+                       (x - xi) * (yj - yi);
+        if(yi <= y) {
+            if(yj > y && cross > 0.0) winding++;
+        } else if(yj <= y && cross < 0.0) {
+            winding--;
+        }
     }
-    return inside;
+    return winding;
 }
 
 static int64_t floor_div(int64_t n, int64_t d) {
@@ -185,15 +194,15 @@ int font_render_glyph(const font_ot_face_t *face, uint16_t glyph,
                     double fy = ((double)top - py -
                         ((double)sy + 0.5) / AA_GRID) *
                         face->units_per_em / pixel_size;
-                    int inside = 0;
+                    int winding = 0;
                     size_t begin = 0;
                     for(uint16_t c = 0; c < info.contour_count; c++) {
                         size_t end = workspace->contour_vertex_ends[c];
-                        if(point_inside(workspace->vertices, begin, end, fx, fy))
-                            inside = !inside;
+                        winding += contour_winding(workspace->vertices,
+                                                   begin, end, fx, fy);
                         begin = end;
                     }
-                    if(inside) covered++;
+                    if(winding != 0) covered++;
                 }
             }
             bitmap->pixels[(size_t)py * bitmap->width + px] =
