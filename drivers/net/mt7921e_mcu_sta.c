@@ -164,6 +164,7 @@ int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
     return (int)MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE;
 }
 
+#ifdef __MYOS_KERNEL__
 int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
                                  uint8_t omac_index, uint8_t key_id,
                                  const uint8_t key[16], uint32_t timeout_ms) {
@@ -181,7 +182,7 @@ int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
     mt7921e_crypto_wipe(payload, sizeof(payload));
     return result;
 }
-
+#endif /* __MYOS_KERNEL__ */
 /*
  * BSS basic references the interface WTBL entry; STA_REC references the AP peer WTBL entry. A stale resource
  * handle, mismatched BSS, or peer MAC mismatch must never reach the MCU.
