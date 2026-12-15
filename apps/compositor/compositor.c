@@ -1405,11 +1405,14 @@ static int client_request(int c) {
             break;
         case GUI_MOVE:
             if(i >= 0 && wins[i].role == GUI_ROLE_WINDOW) {
+                /* Redraw both the old and new window bounds. Their union is
+                 * the minimal safe damage region for a move; forcing a full
+                 * screen redraw here defeats the optimized renderer. */
                 mark_damage_rect(&wins[i]);
                 wins[i].x = m.x;
                 wins[i].y = m.y;
+                mark_damage_rect(&wins[i]);
                 wins[i].frame_wanted = 1;
-                mark_full_dirty();
             } else if(i >= 0) err = EPERM;
             break;
         case GUI_TITLE:
