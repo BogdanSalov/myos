@@ -45,7 +45,7 @@ int mt7921e_wpa2_build_eapol_mpdu(
     uint16_t sequence_number, const void *eapol, size_t eapol_length);
 
 /*
- * Validate AP message 1, generate a fresh SNonce, derive PTK, and build
+ * Validate AP message 1, use the caller's fresh SNonce, derive PTK, and build
  * the station-to-AP EAPOL message 2 MPDU. The caller must transmit the
  * returned frame only after this function succeeds and retain PTK securely.
  * Returns MPDU length; all output buffers are wiped on failure.
