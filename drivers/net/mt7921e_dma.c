@@ -1272,26 +1272,20 @@ int mt7921e_dma_start(void) {
      * Match the MT7921 PCI WFDMA mode configured by Linux before enabling
      * the engines. TX_WB_DDONE is required by descriptor reclamation.
      */
+    /*
+     * Match mt7921_dma_init()/mt7921_dma_enable() in Linux: these are the
+     * bits explicitly enabled by the upstream PCIe driver. In particular,
+     * do not force RX_WB_DDONE or rewrite DMA_SIZE/FIFO_DIS_CHECK here;
+     * those bits are not part of the MT7921 enable sequence.
+     */
     const uint32_t config_mask =
-        MT7921E_GLO_DMA_SIZE_MASK |
         MT7921E_GLO_TX_WB_DDONE |
-        MT7921E_GLO_FIFO_DIS_CHECK |
         MT7921E_GLO_FIFO_LITTLE_ENDIAN |
-        MT7921E_GLO_RX_WB_DDONE |
         MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
         MT7921E_GLO_OMIT_RX_INFO_PFET2 |
         MT7921E_GLO_OMIT_TX_INFO |
         MT7921E_GLO_CLK_GAT_DIS;
-    const uint32_t config_value =
-        MT7921E_GLO_DMA_SIZE_3 |
-        MT7921E_GLO_TX_WB_DDONE |
-        MT7921E_GLO_FIFO_DIS_CHECK |
-        MT7921E_GLO_FIFO_LITTLE_ENDIAN |
-        MT7921E_GLO_RX_WB_DDONE |
-        MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
-        MT7921E_GLO_OMIT_RX_INFO_PFET2 |
-        MT7921E_GLO_OMIT_TX_INFO |
-        MT7921E_GLO_CLK_GAT_DIS;
+    const uint32_t config_value = config_mask;
 
     /* Only accept a fully enabled engine with the expected configuration. */
     if((global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) ==
