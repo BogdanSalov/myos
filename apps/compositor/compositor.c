@@ -637,6 +637,18 @@ static int load_wallpaper_png(const char *path) {
  * The wallpaper file: -w path, else assets/wallpaper.png of the root and then of
  * the disk the compositor was started from (argv[0] = <disk>/apps/compositor)
  */
+/* Fault in the anonymous back buffer and framebuffer mapping before the
+ * interactive loop. Otherwise the first full redraw pays lazy page-allocation
+ * and mapping costs inside the measured frame, producing misleading spikes. */
+static void warm_framebuffers(void) {
+    unsigned long start = ticks();
+    memcpy(back, wallpaper, fb.size);
+    memcpy(screen, wallpaper, fb.size);
+    printf("compositor: framebuffer warmup bytes=%llu elapsed_ms=%llu\\n",
+           (unsigned long long)fb.size,
+           (unsigned long long)(ticks() - start));
+}
+
 static void load_wallpaper(const char *path, const char *argv0) {
     make_wallpaper();
     if(path) {
@@ -2121,6 +2133,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     load_wallpaper(wallpaper_path, argv[0]);
+    warm_framebuffers();
     if(strcmp(shell, "none") != 0)
         start_program(shell, 1);
     for(int i = 0; i < nprog; i++)
