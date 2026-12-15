@@ -550,7 +550,8 @@ static int mt7921e_read_hw_encap(uint8_t *hw_encap) {
 static int mt7921e_apply_clc_record(const uint8_t *record,
                                     size_t record_length,
                                     uint8_t expected_index,
-                                    uint8_t hw_encap) {
+                                    uint8_t hw_encap,
+                                    uint64_t chip_cap) {
     if(record == NULL || record_length < MT7921E_CLC_RECORD_HEADER)
         return -1;
 
@@ -599,6 +600,7 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
             payload[3] = (uint8_t)(payload_length >> 8);
             payload[4] = index;
             payload[5] = MT7921E_CLC_ENV_INDOOR;
+            payload[7] = (chip_cap & 1U) ? 1U : 0U; /* CLC_CAP_EVT_EN */
             payload[8] = '0';
             payload[9] = '0';
             payload[10] = rule[2];
@@ -610,9 +612,19 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
             printk(KERN_INFO
                    "mt7921e: CLC submit index=%u country=00 type=%02x%02x data=%u\n",
                    index, rule[2], rule[3], data_length);
-            int result = mt7921e_mcu_send_no_response(
-                MT7921E_MCU_CMD_SET_CLC, 0U, MT7921E_MCU_F_SET,
-                payload, payload_length, 3000U);
+            int result;
+            if(payload[7] & 1U) {
+                uint8_t response[128];
+                size_t response_length = 0U;
+                result = mt7921e_mcu_send(
+                    MT7921E_MCU_CMD_SET_CLC, 0U, MT7921E_MCU_F_SET,
+                    payload, payload_length, response, sizeof(response),
+                    &response_length, 3000U);
+            } else {
+                result = mt7921e_mcu_send_no_response(
+                    MT7921E_MCU_CMD_SET_CLC, 0U, MT7921E_MCU_F_SET,
+                    payload, payload_length, 3000U);
+            }
             memset(payload, 0, payload_length);
             kfree(payload);
             if(result < 0) {
@@ -636,7 +648,7 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
     return 0;
 }
 
-int mt7921e_firmware_apply_clc(void) {
+int mt7921e_firmware_apply_clc(uint64_t chip_cap) {
     if(!firmware_loaded || !firmware_downloaded ||
        firmware.ram.data == NULL)
         return -1;
@@ -693,7 +705,8 @@ int mt7921e_firmware_apply_clc(void) {
                 continue;
             }
             int apply_result = mt7921e_apply_clc_record(
-                clc_region + offset, record_length, index, hw_encap);
+                clc_region + offset, record_length, index, hw_encap,
+                chip_cap);
             if(apply_result < 0)
                 return -1;
             if(apply_result == 0)
