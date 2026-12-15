@@ -34,11 +34,19 @@ $(BUILD)/arm64/arch/arm64/kernel.o: $(ROOT)/arch/arm64/kernel.c $(CONFIG_MK)
 	@mkdir -p $(dir $@)
 	$(ARCH_CC) $(ARM64_CFLAGS) -c $< -o $@
 
+$(BUILD)/arm64/arch/arm64/vectors.o: $(ROOT)/arch/arm64/vectors.S $(CONFIG_MK)
+	@mkdir -p $(dir $@)
+	$(ARCH_CC) $(ARM64_CFLAGS) -c $< -o $@
+
+$(BUILD)/arm64/arch/arm64/exceptions.o: $(ROOT)/arch/arm64/exceptions.c $(ROOT)/include/arch/arm64/exception.h $(CONFIG_MK)
+	@mkdir -p $(dir $@)
+	$(ARCH_CC) $(ARM64_CFLAGS) -c $< -o $@
+
 $(BUILD)/arm64/arch/arm64/cpu.o: $(ROOT)/arch/arm64/cpu.c $(ROOT)/include/arch/cpu.h $(CONFIG_MK)
 	@mkdir -p $(dir $@)
 	$(ARCH_CC) $(ARM64_CFLAGS) -c $< -o $@
 
-$(BUILD)/arm64/kernel.elf: $(BUILD)/arm64/arch/arm64/boot.o $(BUILD)/arm64/arch/arm64/kernel.o $(BUILD)/arm64/arch/arm64/cpu.o $(ROOT)/arch/arm64/linker.ld
+$(BUILD)/arm64/kernel.elf: $(BUILD)/arm64/arch/arm64/boot.o $(BUILD)/arm64/arch/arm64/kernel.o $(BUILD)/arm64/arch/arm64/cpu.o $(BUILD)/arm64/arch/arm64/vectors.o $(BUILD)/arm64/arch/arm64/exceptions.o $(ROOT)/arch/arm64/linker.ld
 	@mkdir -p $(dir $@)
 	$(ARCH_LD) $(ARCH_LDFLAGS) -T $(ROOT)/arch/arm64/linker.ld -o $@ $(filter %.o,$^)
 	@$(ARCH_READELF) -h $@ | grep -q 'AArch64' || { echo "error: output is not an AArch64 ELF" >&2; rm -f $@; exit 1; }
