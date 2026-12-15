@@ -26,10 +26,11 @@
 #define MT7921E_TX_FWDL_COUNT        128U
 #define MT7921E_TX_MCU_COUNT         256U
 #define MT7921E_RX_EVENT_COUNT       8U
+#define MT7921E_RX_WA_COUNT          512U
 #define MT7921E_RX_DATA_COUNT        128U
 #define MT7921E_RX_EVENT_BUFFER_SIZE 2048U
 #define MT7921E_RX_DATA_BUFFER_SIZE  MT7921E_DMA_RX_DATA_BUFFER_SIZE
-#define MT7921E_RX_MAX_COUNT         MT7921E_RX_DATA_COUNT
+#define MT7921E_RX_MAX_COUNT         MT7921E_RX_WA_COUNT
 #define MT7921E_TX_BUFFER_SIZE       4096U
 
 #define MT7921E_WFDMA0_BASE          0xd4000U
@@ -141,6 +142,7 @@ static mt7921e_tx_ring_t data_tx_ring;
 static mt7921e_tx_ring_t fwdl_ring;
 static mt7921e_tx_ring_t mcu_ring;
 static mt7921e_rx_ring_t event_ring;
+static mt7921e_rx_ring_t event_wa_ring;
 static mt7921e_rx_ring_t data_ring;
 static int rings_prepared;
 static int dma_running;
@@ -555,6 +557,11 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
                      MT7921E_RX_EVENT_BUFFER_SIZE,
                      MT7921E_RX_EVENT_RING_BASE) < 0)
         goto fail;
+    /* Linux allocates RX ring 4 (0x540) for MCU-WA events after FW start. */
+    if(rx_ring_alloc(&event_wa_ring, MT7921E_RX_WA_COUNT,
+                     MT7921E_RX_EVENT_BUFFER_SIZE,
+                     MT7921E_WFDMA0_BASE + 0x540U) < 0)
+        goto fail;
     if(rx_ring_alloc(&data_ring, MT7921E_RX_DATA_COUNT,
                      MT7921E_RX_DATA_BUFFER_SIZE,
                      MT7921E_RX_DATA_RING_BASE) < 0)
@@ -566,6 +573,7 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
+    rx_ring_program(&event_wa_ring);
     rx_ring_program(&data_ring);
     dma_wmb();
 
@@ -575,6 +583,7 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
 
 fail:
     rx_ring_free(&data_ring);
+    rx_ring_free(&event_wa_ring);
     rx_ring_free(&event_ring);
     tx_ring_free(&data_tx_ring);
     tx_ring_free(&mcu_ring);
@@ -797,16 +806,16 @@ unsigned mt7921e_dma_data_tx_reclaim(void) {
     return reclaimed;
 }
 
-static void rx_recycle(uint16_t idx) {
-    mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
-    desc->buf0 = (uint32_t) event_ring.buffer_dma[idx];
+static void rx_recycle(mt7921e_rx_ring_t *ring, uint16_t idx) {
+    mt7921e_dma_desc_t *desc = &ring->desc[idx];
+    desc->buf0 = (uint32_t) ring->buffer_dma[idx];
     desc->buf1 = 0;
     desc->info = 0;
-    desc->ctrl = event_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
+    desc->ctrl = ring->buffer_size << MT7921E_DESC_LEN0_SHIFT;
     dma_wmb();
-    event_ring.consumer = (uint16_t) ((idx + 1) % event_ring.count);
+    ring->consumer = (uint16_t) ((idx + 1U) % ring->count);
     /* RX CPU index reports the last descriptor returned to the device. */
-    ring_write(event_ring.reg_base + MT7921E_REG_CPU_INDEX, idx);
+    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, idx);
 }
 
 /*
@@ -816,15 +825,10 @@ static void rx_recycle(uint16_t idx) {
  * -2 = destination too small; *length receives required capacity and the
  *      descriptor remains CPU-owned so the caller can retry with a larger one.
  */
-int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
-    if(length == NULL)
-        return -1;
-    *length = 0;
-    if(!rings_prepared || !dma_running || buffer == NULL || capacity == 0)
-        return -1;
-
-    uint16_t idx = event_ring.consumer;
-    mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
+static int rx_poll_ring(mt7921e_rx_ring_t *ring, void *buffer,
+                         size_t capacity, size_t *length) {
+    uint16_t idx = ring->consumer;
+    mt7921e_dma_desc_t *desc = &ring->desc[idx];
     dma_rmb();
     uint32_t ctrl = desc->ctrl;
     if(!(ctrl & MT7921E_DESC_DMA_DONE))
@@ -832,8 +836,8 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
 
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
-    if(received == 0 || received > event_ring.buffer_size) {
-        rx_recycle(idx);
+    if(received == 0 || received > ring->buffer_size) {
+        rx_recycle(ring, idx);
         return -1;
     }
     if(received > capacity) {
@@ -841,10 +845,24 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
         return -2;
     }
 
-    memcpy(buffer, event_ring.buffers[idx], received);
+    memcpy(buffer, ring->buffers[idx], received);
     *length = received;
-    rx_recycle(idx);
+    rx_recycle(ring, idx);
     return 1;
+}
+
+int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
+    if(length == NULL)
+        return -1;
+    *length = 0;
+    if(!rings_prepared || !dma_running || buffer == NULL || capacity == 0)
+        return -1;
+
+    /* WM responses use ring 0 before FW start; MCU-WA uses ring 4 afterwards. */
+    int result = rx_poll_ring(&event_ring, buffer, capacity, length);
+    if(result != 0)
+        return result;
+    return rx_poll_ring(&event_wa_ring, buffer, capacity, length);
 }
 
 static void rx_data_recycle(uint16_t idx) {
@@ -1069,6 +1087,14 @@ int mt7921e_dma_reset(void) {
         event_ring.desc[i].ctrl =
             event_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
     }
+    event_wa_ring.consumer = 0;
+    for(uint16_t i = 0; i < event_wa_ring.count; i++) {
+        event_wa_ring.desc[i].buf0 = (uint32_t) event_wa_ring.buffer_dma[i];
+        event_wa_ring.desc[i].buf1 = 0;
+        event_wa_ring.desc[i].info = 0;
+        event_wa_ring.desc[i].ctrl =
+            event_wa_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
+    }
     for(uint16_t i = 0; i < data_ring.count; i++) {
         data_ring.desc[i].buf0 = (uint32_t) data_ring.buffer_dma[i];
         data_ring.desc[i].buf1 = 0;
@@ -1227,6 +1253,7 @@ void mt7921e_dma_release(void) {
         return;
 
     rx_ring_free(&data_ring);
+    rx_ring_free(&event_wa_ring);
     rx_ring_free(&event_ring);
     tx_ring_free(&data_tx_ring);
     tx_ring_free(&mcu_ring);
