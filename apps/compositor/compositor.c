@@ -155,23 +155,31 @@ static void mark_full_dirty(void) {
 }
 
 static void mark_damage_rect(const window_t *w) {
-    int x0=w->x, y0=w->y, x1=w->x+w->w, y1=w->y+w->h;
+    int x0 = w->x, y0 = w->y;
+    int x1 = w->x + w->w, y1 = w->y + w->h;
     if(w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR)) {
-        x0-=BORDER; y0-=TITLE_H+BORDER; x1+=BORDER; y1+=BORDER;
+        x0 -= BORDER;
+        y0 -= TITLE_H + BORDER;
+        x1 += BORDER;
+        y1 += BORDER;
     }
     if(x0 < 0) x0 = 0;
     if(y0 < 0) y0 = 0;
     if(x1 > (int)fb.width) x1 = (int)fb.width;
     if(y1 > (int)fb.height) y1 = (int)fb.height;
-    if(x0>=x1 || y0>=y1)return;
+    if(x0 >= x1 || y0 >= y1)
+        return;
     if(!partial_damage_valid) {
-        damage_x0=x0; damage_y0=y0; damage_x1=x1; damage_y1=y1;
-        partial_damage_valid=1;
+        damage_x0 = x0;
+        damage_y0 = y0;
+        damage_x1 = x1;
+        damage_y1 = y1;
+        partial_damage_valid = 1;
     } else {
-        if(x0<damage_x0)damage_x0=x0;
-        if(y0<damage_y0)damage_y0=y0;
-        if(x1>damage_x1)damage_x1=x1;
-        if(y1>damage_y1)damage_y1=y1;
+        if(x0 < damage_x0) damage_x0 = x0;
+        if(y0 < damage_y0) damage_y0 = y0;
+        if(x1 > damage_x1) damage_x1 = x1;
+        if(y1 > damage_y1) damage_y1 = y1;
     }
     dirty=1;
 }
@@ -334,7 +342,7 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         if(raster_clip_enabled) {
             if(x0 < raster_clip_x0) x0 = raster_clip_x0;
             if(x1 > raster_clip_x1) x1 = raster_clip_x1;
-                if(title_y + row0 < raster_clip_y0) row0 = raster_clip_y0 - title_y;
+            if(title_y + row0 < raster_clip_y0) row0 = raster_clip_y0 - title_y;
             if(title_y + row1 > raster_clip_y1) row1 = raster_clip_y1 - title_y;
         }
         if(row0 < 0) row0 = 0;
