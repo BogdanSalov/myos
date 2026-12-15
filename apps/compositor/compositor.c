@@ -157,7 +157,7 @@ static void mark_full_dirty(void) {
 static void mark_damage_rect(const window_t *w) {
     int x0 = w->x, y0 = w->y;
     int x1 = w->x + w->w, y1 = w->y + w->h;
-    if(w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR)) {
+    if(w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen) {
         x0 -= BORDER;
         y0 -= TITLE_H + BORDER;
         x1 += BORDER;
@@ -206,7 +206,7 @@ static void stats_report(const char *tag, uint64_t now) {
            "color_pack_calls=%llu blit_MBps_x100=%llu "
            "full_redraw_frames=%llu partial_redraw_frames=%llu "
            "full_redraw_pixels=%llu partial_redraw_pixels=%llu partial_saved_pixels=%llu "
-           "full_redraw_ns=%llu partial_redraw_ns=%llu "
+           "full_redraw_ns_avg=%llu partial_redraw_ns_avg=%llu "
            "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_samples=%llu rect_draw_ns_avg=%llu "
            "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_samples=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
@@ -234,8 +234,8 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.full_redraw_pixels,
            (unsigned long long)stats.partial_redraw_pixels,
            (unsigned long long)stats.partial_saved_pixels,
-           (unsigned long long)stats.full_redraw_ns,
-           (unsigned long long)stats.partial_redraw_ns,
+           (unsigned long long)(stats.full_redraw_frames ? stats.full_redraw_ns / stats.full_redraw_frames : 0),
+           (unsigned long long)(stats.partial_redraw_frames ? stats.partial_redraw_ns / stats.partial_redraw_frames : 0),
            (unsigned long long)stats.rect_profile_samples,
            (unsigned long long)(stats.rect_profile_samples ? stats.rect_clip_ns / stats.rect_profile_samples : 0),
            (unsigned long long)stats.rect_draw_samples,
