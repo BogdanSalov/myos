@@ -17,8 +17,8 @@ for expected in \
     "MyOS ARM64: SVC exception handled, returning" \
     "MyOS ARM64: exception return path verified" \
     "MyOS ARM64: GICv3 distributor and CPU interface ready" \
-    "MyOS ARM64: GICv3 SGI IRQ handled and acknowledged" \\
-    "MyOS ARM64: Generic Timer armed at 100 Hz" \\
+    "MyOS ARM64: GICv3 SGI IRQ handled and acknowledged" \
+    "MyOS ARM64: Generic Timer armed at 100 Hz" \
     "MyOS ARM64: Generic Timer IRQ verified"
 do
     if ! grep -Fq "$expected" "$log"; then
