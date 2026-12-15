@@ -31,6 +31,20 @@ int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
                             const uint8_t snonce[32],
                             uint8_t ptk[MT7921E_WPA2_PTK_SIZE]);
 
+/*
+ * Build an RSN/WPA2 message 2 (supplicant -> authenticator) after the caller
+ * has validated message 1. The caller supplies a cryptographically random
+ * SNonce. The returned EAPOL packet is 99 bytes; PTK is KCK || KEK || TK.
+ */
+#define MT7921E_WPA2_EAPOL_M2_SIZE 99U
+int mt7921e_wpa2_build_message2(
+    const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    const uint8_t anonce[32], const uint8_t snonce[32],
+    uint64_t replay_counter,
+    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_SIZE],
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE]);
+
 /* WPA2-PSK EAPOL-Key MIC: HMAC-SHA1 truncated to the first 16 bytes. */
 int mt7921e_wpa2_eapol_mic(const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
                            const void *eapol, size_t eapol_length,
