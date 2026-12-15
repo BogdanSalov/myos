@@ -85,7 +85,7 @@ uint16_t font_ot_glyph_index(const font_ot_face_t*f,uint32_t cp){
         uint16_t len=u16(p+2),segs=u16(p+6)/2;if(len>f->size-off||len<16||!segs)return 0;
         const uint8_t*end=p+14,*start=end+2u*segs+2,*delta=start+2u*segs,*ro=delta+2u*segs;
         if((size_t)(ro-p)+2u*segs>len)return 0;
-        for(uint16_t i=0;i<segs;i++){uint16_t e=u16(end+2u*i),s=u16(start+2u*i);if(cp>s&&cp<=e){
+        for(uint16_t i=0;i<segs;i++){uint16_t e=u16(end+2u*i),s=u16(start+2u*i);if(cp>=s&&cp<=e){
             int16_t d=s16(delta+2u*i);uint16_t r=u16(ro+2u*i),gid;
             if(!r)gid=(uint16_t)(cp+d);else{const uint8_t*q=ro+2u*i+r+2u*(cp-s);
                 if(q<ro||q+2>p+len) return 0;
