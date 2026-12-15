@@ -46,7 +46,8 @@ int mt7921e_ccmp_header_parse(const uint8_t h[8],uint64_t *pn,uint8_t *key_id) {
 int mt7921e_ccmp_frame_parameters(
     const void *frame,size_t length,uint64_t pn,uint8_t nonce[13],
     uint8_t aad[32],size_t *aad_length,uint8_t *tid) {
-    if(!frame || !nonce || !aad || !aad_length || !tid || length<24U ||\n       pn==0U || pn>MT7921E_CCMP_PN_MAX)
+    if(!frame || !nonce || !aad || !aad_length || !tid || length<24U ||
+       pn==0U || pn>MT7921E_CCMP_PN_MAX)
         return -1;
     const uint8_t *f=(const uint8_t*)frame;
     uint16_t fc=ccmp_get_le16(f);
