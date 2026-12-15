@@ -144,7 +144,7 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-compositor test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-compositor test-compositor-ab test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
@@ -340,6 +340,16 @@ build/test-gui.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_
 test-gui: build/test-gui.img
 	sh tests/gui-e2e-test.sh build/test-gui.img
 
+# Dedicated boot images make the A/B runs differ only by renderer mode.
+build/test-gui-baseline.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-baseline.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-baseline.cfg bash make-disk.sh $@ >/dev/null
+
+build/test-gui-optimized.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-optimized.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-optimized.cfg bash make-disk.sh $@ >/dev/null
+
+test-compositor-ab: build/test-gui-baseline.img build/test-gui-optimized.img
+	sh tests/compositor-ab-test.sh $^
+
 # Full desktop integration: init starts seatd and compositor; compositor starts
 # the unprivileged GUI test client and privileged shell with startup handles.
 build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-desktop-test.cfg make-disk.sh
@@ -348,8 +358,8 @@ build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASS
 test-desktop: build/test-desktop.img
 	sh tests/desktop-e2e-test.sh build/test-desktop.img
 
-# Run both GUI protocol and full desktop workloads; each reports compositor telemetry.
-test-compositor: test-gui test-desktop
+# Run GUI protocol, full desktop and a controlled baseline/optimized A/B benchmark.
+test-compositor: test-gui test-desktop test-compositor-ab
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
