@@ -221,9 +221,17 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             }
             bss_table[slot] = result;
         } else {
+            /* Preserve strongest RSSI, but refresh all association metadata. */
             bss_table[slot].channel = result.channel;
             bss_table[slot].band = result.band;
             bss_table[slot].security = result.security;
+            bss_table[slot].beacon_interval = result.beacon_interval;
+            bss_table[slot].capability = result.capability;
+            bss_table[slot].qos = result.qos;
+            bss_table[slot].supported_rates_length =
+                result.supported_rates_length;
+            memcpy(bss_table[slot].supported_rates,
+                   result.supported_rates, sizeof(result.supported_rates));
             if(result.ssid_length) {
                 bss_table[slot].ssid_length = result.ssid_length;
                 memcpy(bss_table[slot].ssid, result.ssid,
