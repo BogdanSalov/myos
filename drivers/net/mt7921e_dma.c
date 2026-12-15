@@ -779,16 +779,15 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
         security->security_done=(uint8_t)((rxd1>>31)&1U);
     }
 
-    /* FCS and hardware cipher/MIC failures must never reach protocol code. */
-    if((rxd1 & ((1U << 27)|(1U << 25)|(1U << 26))) != 0U) {
+    /*
+     * Reject frames with FCS/ICV/MIC errors, an unsupported band, an
+     * aggregated-MSDU error, a length error, or header translation. MyOS
+     * consumes native 802.11 MPDUs and performs its own LLC/SNAP decap.
+     */
+    if((rxd1 & ((1U<<28)|(1U<<27)|(1U<<25)|(1U<<26)))!=0U ||
+       (rxd2 & ((1U<<13)|(1U<<23)|(1U<<24)|(1U<<25)))!=0U) {
         rx_data_recycle(idx);
-        return 0;
-    }
-
-    /* Header-translated Ethernet packets are not management MPDUs. */
-    if(rxd2 & (1U << 13)) {
-        rx_data_recycle(idx);
-        return 0;
+        return -1;
     }
 
     size_t offset = 24U;
