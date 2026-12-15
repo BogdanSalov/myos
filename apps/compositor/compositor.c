@@ -322,7 +322,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
            (unsigned long long)(stats.overlays_samples ? stats.overlays_ns / stats.overlays_samples : 0),
            (unsigned long long)(stats.present_samples ? stats.present_ns / stats.present_samples : 0));
-    printf("compositor: profile detail text_samples=%llu text_ns_avg=%llu text_system_ns_avg=%llu text_fallback_ns_avg=%llu text_chars=%llu wait_ns_avg=%llu wait_ns_max=%llu wait_samples=%llu\\n",
+    printf("compositor: profile detail text_samples=%llu text_ns_avg=%llu text_system_ns_avg=%llu text_fallback_ns_avg=%llu text_chars=%llu wait_ns_avg=%llu wait_ns_max=%llu wait_samples=%llu\n",
            (unsigned long long)stats.text_samples,
            (unsigned long long)(stats.text_samples ? stats.text_ns / stats.text_samples : 0),
            (unsigned long long)(stats.text_samples ? stats.text_system_ns / stats.text_samples : 0),
