@@ -41,20 +41,60 @@ int font_ot_open(font_ot_face_t*f,const void*data,size_t size){
     if(f->units_per_em<16||f->units_per_em>16384||!f->num_glyphs||
        !f->num_hmetrics||f->num_hmetrics>f->num_glyphs||
        (f->loca_format!=0&&f->loca_format!=1))return FONT_OT_E_FORMAT;
-    uint64_t ln=(uint64_t)(f->num_glyphs+1)*(f->loca_format?4:2);
-    uint64_t hn=(uint64_t)f->num_hmetrics*4+(uint64_t)(f->num_glyphs-f->num_hmetrics)*2;
+    if(s16(d+f->head+52)<0) return FONT_OT_E_FORMAT;
+    uint64_t ln=((uint64_t)f->num_glyphs+1u)*(f->loca_format?4u:2u);
+    uint64_t hn=(uint64_t)f->num_hmetrics*4u+
+                ((uint64_t)f->num_glyphs-f->num_hmetrics)*2u;
     if(f->loca_len<ln||f->hmtx_len<hn)return FONT_OT_E_TRUNCATED;
+    /* loca must be monotonic and every glyph range must stay inside glyf. */
+    uint32_t previous=0;
+    for(uint32_t i=0;i<=(uint32_t)f->num_glyphs;i++){
+        const uint8_t *lp=d+f->loca+(size_t)i*(f->loca_format?4u:2u);
+        uint32_t current=f->loca_format?u32(lp):(uint32_t)u16(lp)*2u;
+        if(current<previous||current>f->glyf_len)return FONT_OT_E_FORMAT;
+        previous=current;
+    }
     const uint8_t*c=d+f->cmap;
     if(f->cmap_len<4)return FONT_OT_E_TRUNCATED;
-    uint16_t count=u16(c+2);if((uint64_t)4+(uint64_t)count*8>f->cmap_len)return FONT_OT_E_TRUNCATED;
+    uint16_t count=u16(c+2);
+    if((uint64_t)4+(uint64_t)count*8u>f->cmap_len)return FONT_OT_E_TRUNCATED;
     int supported=0;
     for(uint16_t i=0;i<count;i++){
-        const uint8_t*e=c+4+(size_t)i*8;uint16_t p=u16(e),enc=u16(e+2);uint32_t r=u32(e+4);
+        const uint8_t*e=c+4+(size_t)i*8;uint16_t platform=u16(e),encoding=u16(e+2);
+        uint32_t r=u32(e+4);
         if(r>f->cmap_len||f->cmap_len-r<2)continue;
-        uint16_t fmt=u16(c+r);uint32_t min=fmt==4?16:fmt==12?16:0;
-        if(min&&min<=f->cmap_len-r&&(p==0||(p==3&&(enc==1||enc==10)))){
-            uint32_t len=fmt==4?u16(c+r+2):u32(c+r+4);
-            if(len>=min&&len<=f->cmap_len-r)supported=1;
+        uint16_t fmt=u16(c+r);
+        if(!(platform==0||(platform==3&&(encoding==1||encoding==10))))continue;
+        if(fmt==4){
+            if(f->cmap_len-r<16)continue;
+            uint16_t len=u16(c+r+2),segx2=u16(c+r+6);
+            if(len<16||len>f->cmap_len-r||!segx2||(segx2&1))continue;
+            uint32_t segs=segx2/2u;
+            uint64_t arrays=16u+(uint64_t)segs*8u;
+            if(arrays>len)continue;
+            const uint8_t *ends=c+r+14;
+            const uint8_t *starts=ends+2u*segs+2u;
+            uint16_t prev=0;int valid=1;
+            for(uint32_t j=0;j<segs;j++){
+                uint16_t end=u16(ends+2u*j),start=u16(starts+2u*j);
+                if(start>end||(j&&end<prev)){valid=0;break;}
+                prev=end;
+            }
+            if(valid&&u16(ends+2u*(segs-1u))==0xffff)supported=1;
+        }else if(fmt==12){
+            if(f->cmap_len-r<16)continue;
+            uint32_t len=u32(c+r+4),groups=u32(c+r+12);
+            if(len<16||len>f->cmap_len-r||
+               (uint64_t)16+(uint64_t)groups*12u>len)continue;
+            uint32_t prev=0;int valid=1;
+            for(uint32_t j=0;j<groups;j++){
+                const uint8_t *g=c+r+16u+(size_t)j*12u;
+                uint32_t first=u32(g),last=u32(g+4),gid=u32(g+8);
+                if(first>last||last>0x10ffffu||(j&&first<=prev)||
+                   (uint64_t)gid+(last-first)>=f->num_glyphs){valid=0;break;}
+                prev=last;
+            }
+            if(valid)supported=1;
         }
     }
     return supported?FONT_OT_OK:FONT_OT_E_UNSUPPORTED;
