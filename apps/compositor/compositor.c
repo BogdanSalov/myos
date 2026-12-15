@@ -290,7 +290,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
            (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
     printf("compositor: profile timing render_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu "
-           "interval_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu samples=%llu\\n",
+           "interval_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu samples=%llu\n",
            (unsigned long long)(stats.frames ? stats.render_ns_total / stats.frames : 0),
            (unsigned long long)stats.render_ns_min, (unsigned long long)stats.render_ns_max,
            (unsigned long long)render_p50, (unsigned long long)render_p95, (unsigned long long)render_p99,
@@ -299,7 +299,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)interval_p50, (unsigned long long)interval_p95, (unsigned long long)interval_p99,
            (unsigned long long)timing_sample_count);
     printf("compositor: profile work sample_rate=%llu coverage_pct_x100=%llu damage_region_max=%llu "
-           "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu\\n",
+           "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu\n",
            (unsigned long long)profile_sample_rate, (unsigned long long)coverage_x100,
            (unsigned long long)stats.max_compose_pixels,
            (unsigned long long)(stats.background_samples ? stats.background_ns / stats.background_samples : 0),
