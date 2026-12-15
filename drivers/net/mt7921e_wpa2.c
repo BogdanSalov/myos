@@ -371,6 +371,61 @@ void mt7921e_wpa2_rx_queue_clear(void) {
 }
 
 
+/*
+ * Message 4 confirms installation of the pairwise/group keys. The caller is
+ * responsible for validating M3 and installing both keys before invoking it.
+ */
+int mt7921e_wpa2_build_message4(
+    const uint8_t kck[16], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], uint64_t replay_counter,
+    uint16_t sequence_number, void *mpdu, size_t mpdu_capacity) {
+    uint8_t eapol[MT7921E_WPA2_M4_EAPOL_SIZE];
+    int result = -1;
+
+    memset(eapol, 0, sizeof(eapol));
+    if(mpdu != NULL && mpdu_capacity != 0U)
+        mt7921e_crypto_wipe(mpdu, mpdu_capacity);
+    if(kck == NULL || authenticator == NULL || supplicant == NULL ||
+       mpdu == NULL || mpdu_capacity < MT7921E_WPA2_M4_MPDU_MAX ||
+       sequence_number > 0x0fffU)
+        goto out;
+
+    uint8_t auth_bits = 0U, supp_bits = 0U;
+    for(unsigned i = 0; i < 6U; i++) {
+        auth_bits |= authenticator[i];
+        supp_bits |= supplicant[i];
+    }
+    if(auth_bits == 0U || supp_bits == 0U ||
+       (authenticator[0] & 1U) != 0U || (supplicant[0] & 1U) != 0U ||
+       memcmp(authenticator, supplicant, 6U) == 0)
+        goto out;
+
+    eapol[0] = 2U;
+    eapol[1] = 3U;
+    store_be16(eapol + 2U, 95U);
+    eapol[4] = 2U;
+    store_be16(eapol + 5U, 0x030aU); /* v2 | pairwise | MIC | secure. */
+    store_be16(eapol + 7U, 0U); /* M4 key length is zero. */
+    store_be64(eapol + 9U, replay_counter);
+    if(mt7921e_wpa2_eapol_mic(kck, eapol, sizeof(eapol),
+                              eapol + 4U + 77U) < 0)
+        goto out;
+
+    result = mt7921e_wpa2_build_eapol_mpdu(
+        mpdu, mpdu_capacity, authenticator, supplicant,
+        sequence_number, eapol, sizeof(eapol));
+    if(result < 0) {
+        result = -1;
+        goto out;
+    }
+
+out:
+    if(result < 0 && mpdu != NULL && mpdu_capacity != 0U)
+        mt7921e_crypto_wipe(mpdu, mpdu_capacity);
+    mt7921e_crypto_wipe(eapol, sizeof(eapol));
+    return result;
+}
+
 #define MT7921E_WPA2_M3_KEY_INFO 0x13caU
 #define MT7921E_WPA2_EAPOL_MIC_OFFSET 81U
 #define MT7921E_WPA2_M3_EAPOL_MAX 1024U
