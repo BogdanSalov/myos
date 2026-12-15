@@ -633,6 +633,26 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
     return tx_reclaim(firmware_download ? &fwdl_ring : &mcu_ring);
 }
 
+/* Read-only snapshot of the last submitted descriptor and hardware indices. */
+void mt7921e_dma_debug_dump(int firmware_download) {
+    if(!rings_prepared || dma_mmio == NULL)
+        return;
+    mt7921e_tx_ring_t *ring = firmware_download ? &fwdl_ring : &mcu_ring;
+    const char *name = firmware_download ? "FWDL" : "MCU";
+    uint16_t last = ring->producer ?
+        (uint16_t)(ring->producer - 1U) : (uint16_t)(ring->count - 1U);
+    mt7921e_dma_desc_t *desc = &ring->desc[last];
+    uint32_t cpu = mmio_read32(dma_mmio, ring->reg_base + MT7921E_REG_CPU_INDEX);
+    uint32_t dma = mmio_read32(dma_mmio, ring->reg_base + MT7921E_REG_DMA_INDEX);
+    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    printk(KERN_ERR
+           "mt7921e: DMA diag %s q=%u base=%08x count=%u prod=%u last=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\\n",
+           name, firmware_download ? MT7921E_TX_FWDL_Q : MT7921E_TX_MCU_Q,
+           ring->reg_base, ring->count, ring->producer, last,
+           (uint32_t)ring->desc_dma, (uint32_t)ring->slots[last].buffer_dma,
+           desc->ctrl, cpu, dma, global);
+}
+
 /*
  * Submit one Connac2 data frame to TXQ0. The caller supplies the complete
  * 8-DWORD TXD (32 bytes); this routine owns the hardware TXP and WFDMA
