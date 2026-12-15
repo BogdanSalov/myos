@@ -1356,7 +1356,9 @@ static int mt7921e_wpa2_rx_accept_protected(
     int group=(frame[4U]&1U)!=0U;
     uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
     int accepted=0;
-    if(mt7921e_wpa2_station.state==MT7921E_WPA2_STATION_SECURED) {
+    if(mt7921e_wpa2_station.state==MT7921E_WPA2_STATION_SECURED &&
+       memcmp(frame+10U,mt7921e_wpa2_station.bssid,6U)==0 &&
+       (group || memcmp(frame+4U,mt7921e_wpa2_station.station,6U)==0)) {
         if(group) {
             if(security->key_id==mt7921e_wpa2_station.gtk_id)
                 accepted=mt7921e_ccmp_pn_accept(
