@@ -184,9 +184,15 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         m1_replay_out == 7U && m1_anonce[0] == 0x5aU &&
         m1_anonce[31] == 0x5aU;
     check("WPA2 message 1 validates flags, key length and ANonce", m1_valid);
+    memset(m1_anonce, 0xa5, sizeof(m1_anonce));
+    m1_replay_out = 0xa5a5a5a5a5a5a5a5ULL;
     int m1_replay_reject = mt7921e_wpa2_validate_message1(
         &parsed, 1, 7U, &m1_replay_out, m1_anonce) < 0;
-    check("WPA2 message 1 rejects replayed counter", m1_replay_reject);
+    int m1_failure_clears = m1_replay_out == 0U;
+    for(size_t i = 0; i < sizeof(m1_anonce); i++)
+        m1_failure_clears = m1_failure_clears && m1_anonce[i] == 0U;
+    check("WPA2 message 1 rejects replay and clears outputs",
+          m1_replay_reject && m1_failure_clears);
     mpdu[body + 1U] = 1U; /* MIC flag is invalid in message 1. */
     int m1_flag_reject = mt7921e_wpa2_parse_rx_key(
         mpdu, sizeof(mpdu), &parsed) == 1 &&
