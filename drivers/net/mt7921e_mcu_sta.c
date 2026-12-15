@@ -40,21 +40,6 @@ int mt7921e_mcu_build_channel_switch(
     return (int)MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE;
 }
 
-int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
-                            uint8_t spatial_streams, uint32_t timeout_ms) {
-    uint8_t payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
-    int length = mt7921e_mcu_build_channel_switch(
-        payload, sizeof(payload), band, channel, spatial_streams);
-    if(length < 0)
-        return -1;
-    size_t response_length = 0U;
-    int result = mt7921e_mcu_send(0xedU, 0x08U, MT7921E_MCU_F_SET,
-                                  payload, (size_t)length, NULL, 0U,
-                                  &response_length, timeout_ms);
-    memset(payload, 0, sizeof(payload));
-    return result;
-}
-
 #define STA_KEY_ENTRY_SIZE 36U
 #define STA_KEY_TLV_BODY_SIZE 40U
 
