@@ -239,16 +239,10 @@ static void stats_report(const char *tag, uint64_t now) {
     printf("compositor: stats %s renderer=%s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
            "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
            "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
-           "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
-           "render_ns_p50=%llu render_ns_p95=%llu render_ns_p99=%llu "
-           "interval_ns_avg=%llu interval_ns_min=%llu interval_ns_max=%llu "
-           "interval_ns_p50=%llu interval_ns_p95=%llu interval_ns_p99=%llu "
-           "timing_window=%llu profile_sample_rate=%llu "
-           "pixels=%llu bytes=%llu damage_coverage_pct_x100=%llu damage_region_max=%llu fullscreen_frames=%llu "
+           "pixels=%llu bytes=%llu fullscreen_frames=%llu "
            "windows_avg=%llu panels_avg=%llu popups_avg=%llu "
            "surface_blits=%llu decorated=%llu surface_pixels=%llu surface_clipped=%llu "
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
-           "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
            "full_redraw_frames=%llu partial_redraw_frames=%llu "
@@ -264,15 +258,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.render_min_ms, (unsigned long long)stats.render_max_ms,
            (unsigned long long)(stats.frames > 1 ? stats.frame_interval_ms / (stats.frames - 1) : 0),
            (unsigned long long)stats.frame_min_ms, (unsigned long long)stats.frame_max_ms,
-           (unsigned long long)(stats.frames ? stats.render_ns_total / stats.frames : 0),
-           (unsigned long long)stats.render_ns_min, (unsigned long long)stats.render_ns_max,
-           (unsigned long long)render_p50, (unsigned long long)render_p95, (unsigned long long)render_p99,
-           (unsigned long long)(stats.frames > 1 ? stats.interval_ns_total / (stats.frames - 1) : 0),
-           (unsigned long long)stats.interval_ns_min, (unsigned long long)stats.interval_ns_max,
-           (unsigned long long)interval_p50, (unsigned long long)interval_p95, (unsigned long long)interval_p99,
-           (unsigned long long)timing_sample_count, (unsigned long long)profile_sample_rate,
            (unsigned long long)stats.pixels_composed, (unsigned long long)stats.bytes_written,
-           (unsigned long long)coverage_x100, (unsigned long long)stats.max_compose_pixels,
            (unsigned long long)stats.fullscreen_frames,
            (unsigned long long)(stats.frames ? stats.shown_windows_total / stats.frames : 0),
            (unsigned long long)(stats.frames ? stats.panels_total / stats.frames : 0),
@@ -281,10 +267,6 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.surface_pixels_total, (unsigned long long)stats.surface_pixels_clipped,
            (unsigned long long)stats.background_ms, (unsigned long long)stats.surfaces_ms,
            (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms,
-           (unsigned long long)(stats.background_samples ? stats.background_ns / stats.background_samples : 0),
-           (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
-           (unsigned long long)(stats.overlays_samples ? stats.overlays_ns / stats.overlays_samples : 0),
-           (unsigned long long)(stats.present_samples ? stats.present_ns / stats.present_samples : 0),
            (unsigned long long)stats.rect_calls, (unsigned long long)stats.rect_pixels,
            (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
            (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
@@ -307,6 +289,23 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.frame_le_1ms, (unsigned long long)stats.frame_le_4ms,
            (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
            (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
+    printf("compositor: profile timing render_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu "
+           "interval_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu samples=%llu\\n",
+           (unsigned long long)(stats.frames ? stats.render_ns_total / stats.frames : 0),
+           (unsigned long long)stats.render_ns_min, (unsigned long long)stats.render_ns_max,
+           (unsigned long long)render_p50, (unsigned long long)render_p95, (unsigned long long)render_p99,
+           (unsigned long long)(stats.frames > 1 ? stats.interval_ns_total / (stats.frames - 1) : 0),
+           (unsigned long long)stats.interval_ns_min, (unsigned long long)stats.interval_ns_max,
+           (unsigned long long)interval_p50, (unsigned long long)interval_p95, (unsigned long long)interval_p99,
+           (unsigned long long)timing_sample_count);
+    printf("compositor: profile work sample_rate=%llu coverage_pct_x100=%llu damage_region_max=%llu "
+           "stage_bg_ns_avg=%llu stage_surfaces_ns_avg=%llu stage_overlay_ns_avg=%llu stage_present_ns_avg=%llu\\n",
+           (unsigned long long)profile_sample_rate, (unsigned long long)coverage_x100,
+           (unsigned long long)stats.max_compose_pixels,
+           (unsigned long long)(stats.background_samples ? stats.background_ns / stats.background_samples : 0),
+           (unsigned long long)(stats.surfaces_samples ? stats.surfaces_ns / stats.surfaces_samples : 0),
+           (unsigned long long)(stats.overlays_samples ? stats.overlays_ns / stats.overlays_samples : 0),
+           (unsigned long long)(stats.present_samples ? stats.present_ns / stats.present_samples : 0));
 }
 
 /* ------------------------------------------------------------------------- */
