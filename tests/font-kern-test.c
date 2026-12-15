@@ -79,7 +79,8 @@ int main(void) {
            font_ot_get_kerning(&face,1,2)!=-80 ||
            font_ot_get_kerning(&face,1,3)!=0) {
         fprintf(stderr,"FAIL: GPOS PairPos format 1: %d\n", font_ot_get_kerning(&face,1,2));
-        return 1;
+            return 1;
+        }
     }
 
     {
