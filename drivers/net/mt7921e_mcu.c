@@ -428,8 +428,36 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
             size_t received = 0;
             int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
             if(poll == 1) {
-                mt7921e_mcu_event_t event;
-                if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
+                /*
+                 * Connac2 PATCH_SEM_CONTROL and PATCH_FINISH_REQ responses
+                 * are special: Linux consumes the RXD ext_eid byte at offset
+                 * 32 as the status, rather than decoding a normal payload.
+                 * These responses can be exactly one 36-byte RXD with no
+                 * trailing payload (e.g. rxd->length == 12).
+                 */
+                if(!unified && (command == 0x10U || command == 0x07U)) {
+                    if(received >= sizeof(mt7921e_mcu_rxd_t)) {
+                        const mt7921e_mcu_rxd_t *rxd =
+                            (const mt7921e_mcu_rxd_t *) rx_packet;
+                        if(rxd->sequence != sequence) {
+                            mcu_event_enqueue(rx_packet, received);
+                        } else if(response_capacity < 1U) {
+                            *response_length = 1U;
+                            result = -2;
+                            got_response = 1;
+                        } else {
+                            if(response)
+                                ((uint8_t *) response)[0] = rx_packet[32U];
+                            *response_length = 1U;
+                            result = 0;
+                            got_response = 1;
+                        }
+                    } else {
+                        mcu_log_malformed_event(rx_packet, received);
+                    }
+                } else {
+                    mt7921e_mcu_event_t event;
+                    if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
                     if(event.sequence != sequence) {
                         mcu_event_enqueue(rx_packet, received);
                     } else if(unified) {
@@ -466,8 +494,9 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                         }
                         got_response = 1;
                     }
-                } else {
-                    mcu_log_malformed_event(rx_packet, received);
+                    } else {
+                        mcu_log_malformed_event(rx_packet, received);
+                    }
                 }
             } else if(poll == -1) {
                 printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
