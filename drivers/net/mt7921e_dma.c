@@ -53,10 +53,15 @@
 #define MT7921E_REMAP_WINDOW         0x00040000U
 
 /* Cold-boot PCIe ownership and Wi-Fi subsystem reset registers. */
+#define MT7921E_CONN_ON_LPCTL          0x7c060010U
+#define MT7921E_PCIE_LPCR_HOST_SET_OWN (1U << 0)
+#define MT7921E_PCIE_LPCR_HOST_CLR_OWN (1U << 1)
+#define MT7921E_PCIE_LPCR_HOST_OWN_SYNC (1U << 2)
 #define MT7921E_TOP_LPCR_HOST_BAND0   0x18060010U
 #define MT7921E_TOP_LPCR_HOST_FW_OWN  (1U << 0)
 #define MT7921E_TOP_LPCR_HOST_DRV_OWN (1U << 1)
 #define MT7921E_WFSYS_SW_RST_B        0x18000140U
+#define MT7921E_WFSYS_RESET_B         (1U << 0)
 #define MT7921E_WFSYS_INIT_DONE       (1U << 4)
 #define MT7921E_PCIE_MAC_PM            0x00010194U
 #define MT7921E_PCIE_MAC_PM_L0S_DIS    (1U << 8)
@@ -262,53 +267,100 @@ static int driver_own(void) {
 }
 
 /*
- * Bring the PCIe function under host control before touching WFDMA. This
- * sequence is specific to the MT7921 generation; it does not start DMA or
- * enable PCI bus mastering.
+ * PCIe probe ownership order from Linux mt7921_pci_probe():
+ * firmware-own via CONN_ON_LPCTL, driver-own via CONN_ON_LPCTL,
+ * then reset WFSYS and wait for INIT_DONE.
  */
+static int pcie_firmware_own(void) {
+    for(unsigned attempt = 0; attempt < 10U; attempt++) {
+        if(l1_write(MT7921E_CONN_ON_LPCTL,
+                    MT7921E_PCIE_LPCR_HOST_SET_OWN) < 0)
+            return -1;
+        for(uint32_t elapsed = 0; elapsed < 50U; elapsed++) {
+            uint32_t value;
+            if(l1_read(MT7921E_CONN_ON_LPCTL, &value) < 0)
+                return -1;
+            if(value & MT7921E_PCIE_LPCR_HOST_OWN_SYNC)
+                return 0;
+            mdelay(1);
+        }
+    }
+    printk(KERN_ERR "mt7921e: PCIe firmware-own handshake timed out\n");
+    return -1;
+}
+
+static int pcie_driver_own(void) {
+    for(unsigned attempt = 0; attempt < 10U; attempt++) {
+        if(l1_write(MT7921E_CONN_ON_LPCTL,
+                    MT7921E_PCIE_LPCR_HOST_CLR_OWN) < 0)
+            return -1;
+        for(uint32_t elapsed = 0; elapsed < 50U; elapsed++) {
+            uint32_t value;
+            if(l1_read(MT7921E_CONN_ON_LPCTL, &value) < 0)
+                return -1;
+            if((value & MT7921E_PCIE_LPCR_HOST_OWN_SYNC) == 0)
+                return 0;
+            mdelay(1);
+        }
+    }
+    printk(KERN_ERR "mt7921e: PCIe driver-own handshake timed out\n");
+    return -1;
+}
+
+int mt7921e_mcu_driver_own(void) {
+    if(dma_mmio == NULL || !rings_prepared || !dma_running)
+        return -1;
+    /* Linux mt7921e_mcu_init() performs TOP_LPCR ownership after DMA init. */
+    if(driver_own() < 0)
+        return -1;
+
+    uint32_t pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
+    mmio_write32(dma_mmio, MT7921E_PCIE_MAC_PM,
+                 pcie_pm | MT7921E_PCIE_MAC_PM_L0S_DIS);
+    pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
+    if(!(pcie_pm & MT7921E_PCIE_MAC_PM_L0S_DIS)) {
+        printk(KERN_ERR "mt7921e: unable to disable PCIe L0s\n");
+        return -1;
+    }
+    return 0;
+}
+
 int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
     if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
         return -1;
     if(dma_mmio != NULL || rings_prepared)
         return -1;
     dma_mmio = (volatile uint8_t *) mmio;
-    int driver_owned = 0;
 
-    /*
-     * Use the PCIe cold-boot TOP_LPCR handshake. The CONN_ON_LPCTL
-     * HOST_CLR_OWN/OWN_SYNC handshake is for runtime power-management
-     * transitions after firmware has started, not initial device ownership.
-     */
-    if(driver_own() < 0)
+    if(pcie_firmware_own() < 0)
         goto fail;
-    driver_owned = 1;
-
-    /* Match mt7921e_mcu_init(): disable PCIe L0s before firmware download. */
-    uint32_t pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
-    mmio_write32(dma_mmio, MT7921E_PCIE_MAC_PM,
-                 pcie_pm | MT7921E_PCIE_MAC_PM_L0S_DIS);
-    pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
-    if(!(pcie_pm & MT7921E_PCIE_MAC_PM_L0S_DIS))
+    if(pcie_driver_own() < 0)
         goto fail;
 
-    /* Observe ROM/WFSYS readiness; do not reset the subsystem during probe. */
+    /* Match mt792x_wfsys_reset(): assert reset for 50 ms, then poll INIT_DONE. */
+    if(l1_update(MT7921E_WFSYS_SW_RST_B, MT7921E_WFSYS_RESET_B, 0U) < 0)
+        goto fail;
+    mdelay(50U);
+    if(l1_update(MT7921E_WFSYS_SW_RST_B, 0U,
+                 MT7921E_WFSYS_RESET_B) < 0)
+        goto fail;
+
     for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
         elapsed++) {
         uint32_t value;
         if(l1_read(MT7921E_WFSYS_SW_RST_B, &value) < 0)
             goto fail;
         if(value & MT7921E_WFSYS_INIT_DONE) {
-            printk(KERN_INFO "mt7921e: driver owns device; WFSYS initialized\n");
+            printk(KERN_INFO "mt7921e: PCIe ownership acquired; WFSYS reset and initialized\n");
             return 0;
         }
         mdelay(1);
     }
 
-    printk(KERN_ERR "mt7921e: WFSYS initialization timed out\n");
+    printk(KERN_ERR "mt7921e: WFSYS INIT_DONE timed out after reset\n");
 fail:
-    /* Do not strand the chip in driver-owned state after a failed bring-up. */
-    if(driver_owned && firmware_own() < 0)
-        printk(KERN_WARNING "mt7921e: unable to return device ownership to firmware\n");
+    if(pcie_firmware_own() < 0)
+        printk(KERN_WARNING "mt7921e: unable to return PCIe ownership to firmware\n");
     dma_mmio = NULL;
     return -1;
 }
@@ -493,6 +545,8 @@ int mt7921e_power_release(volatile void *mmio, size_t mmio_size) {
     }
 
     int result = firmware_own();
+    if(result == 0 && pcie_firmware_own() < 0)
+        result = -1;
     dma_mmio = NULL;
     if(result == 0)
         printk(KERN_INFO "mt7921e: returned device ownership to firmware\n");
