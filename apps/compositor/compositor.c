@@ -336,7 +336,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.wait_samples ? stats.wait_ns_total / stats.wait_samples : 0),
            (unsigned long long)stats.wait_ns_max,
            (unsigned long long)stats.wait_samples);
-    printf("compositor: profile scheduler frame_wait_ns_avg=%llu frame_wait_ns_max=%llu frame_wait_samples=%llu idle_wait_ns_avg=%llu idle_wait_ns_max=%llu idle_wait_samples=%llu requested_frame_wait_ns_avg=%llu frame_wait_overshoot_ns_avg=%llu frame_wait_overshoot_ns_max=%llu ready_wakes=%llu timeout_wakes=%llu precompose_ns_avg=%llu precompose_ns_max=%llu precompose_samples=%llu\\n",
+    printf("compositor: profile scheduler frame_wait_ns_avg=%llu frame_wait_ns_max=%llu frame_wait_samples=%llu idle_wait_ns_avg=%llu idle_wait_ns_max=%llu idle_wait_samples=%llu requested_frame_wait_ns_avg=%llu frame_wait_overshoot_ns_avg=%llu frame_wait_overshoot_ns_max=%llu ready_wakes=%llu timeout_wakes=%llu precompose_ns_avg=%llu precompose_ns_max=%llu precompose_samples=%llu\n",
            (unsigned long long)(stats.wait_frame_samples ? stats.wait_frame_ns_total / stats.wait_frame_samples : 0),
            (unsigned long long)stats.wait_frame_ns_max,
            (unsigned long long)stats.wait_frame_samples,
