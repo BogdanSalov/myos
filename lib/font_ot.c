@@ -430,12 +430,30 @@ static int font_ot_get_gpos_pair(const font_ot_face_t *f,
                !gpos_range(f->gpos_len,loff+6,(uint32_t)ns*2u)) continue;
             for(uint16_t si=0;si<ns;si++) {
                 uint32_t sub=loff+u16(g+loff+6+(uint32_t)si*2u);
-                if(gpos_pair_lookup(g,f->gpos_len,sub,left,right,adjustment))
-                    return 1;
+                font_ot_pair_adjustment_t current;
+                if(gpos_pair_lookup(g,f->gpos_len,sub,left,right,&current)) {
+                    totals[0]+=current.first.x_placement;
+                    totals[1]+=current.first.y_placement;
+                    totals[2]+=current.first.x_advance;
+                    totals[3]+=current.first.y_advance;
+                    totals[4]+=current.second.x_placement;
+                    totals[5]+=current.second.y_placement;
+                    totals[6]+=current.second.x_advance;
+                    totals[7]+=current.second.y_advance;
+                    found=1;
+                    break;
+                }
             }
         }
     }
-    return 0;
+    if(!found) return 0;
+    int32_t *values=(int32_t *)adjustment;
+    for(unsigned i=0;i<8;i++) {
+        if(totals[i]>INT32_MAX) values[i]=INT32_MAX;
+        else if(totals[i]<INT32_MIN) values[i]=INT32_MIN;
+        else values[i]=(int32_t)totals[i];
+    }
+    return 1;
 }
 
 int font_ot_get_pair_adjustment(const font_ot_face_t *f, uint16_t left,
@@ -446,7 +464,7 @@ int font_ot_get_pair_adjustment(const font_ot_face_t *f, uint16_t left,
     if(!f || !f->data || left>=f->num_glyphs || right>=f->num_glyphs)
         return FONT_OT_E_ARGUMENT;
     if(font_ot_get_gpos_pair(f,left,right,out)) return FONT_OT_OK;
-    out->first.x_advance=(int16_t)font_ot_get_legacy_kerning(f,left,right);
+    out->first.x_advance=font_ot_get_legacy_kerning(f,left,right);
     return FONT_OT_OK;
 }
 
