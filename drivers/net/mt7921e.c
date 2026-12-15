@@ -13,6 +13,9 @@
 #include <drivers/net/mt7921e_fw.h>
 #include <drivers/net/mt7921e_dma.h>
 #include <drivers/net/mt7921e_tx.h>
+#include <drivers/net/mt7921e_wpa2.h>
+#include <drivers/net/mt7921e_crypto.h>
+#include <drivers/cpu.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <lib/string.h>
 #include <net/netdev.h>
@@ -214,6 +217,67 @@ int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
     return mt7921e_dma_data_tx_submit(txd, sizeof(txd),
                                       mpdu, mpdu_length);
 }
+
+
+/*
+ * Station-side first handshake response. Randomness is obtained only from
+ * the CPU's fail-closed RDRAND interface; there is no time/PRNG fallback.
+ */
+int mt7921e_wpa2_send_message2(
+    const mt7921e_eapol_key_t *key,
+    const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    uint16_t wlan_index, uint8_t own_mac_index, uint16_t sequence_number,
+    int have_previous_replay, uint64_t previous_replay_counter,
+    uint64_t *accepted_replay_counter,
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE]) {
+    uint8_t snonce[32];
+    uint8_t mpdu[MT7921E_WPA2_M2_MPDU_MAX];
+    uint64_t replay = 0U;
+    int result = -1;
+
+    memset(snonce, 0, sizeof(snonce));
+    memset(mpdu, 0, sizeof(mpdu));
+    if(accepted_replay_counter != NULL)
+        *accepted_replay_counter = 0U;
+    if(ptk != NULL)
+        mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+
+    if(!mt7921e_ready || key == NULL || pmk == NULL ||
+       authenticator == NULL || supplicant == NULL ||
+       accepted_replay_counter == NULL || ptk == NULL ||
+       sequence_number > 0x0fffU)
+        goto out;
+
+    if(cpu_random_bytes(snonce, sizeof(snonce)) < 0)
+        goto out;
+
+    int length = mt7921e_wpa2_process_message1(
+        key, pmk, authenticator, supplicant, snonce,
+        have_previous_replay, previous_replay_counter, sequence_number,
+        mpdu, sizeof(mpdu), &replay, ptk);
+    if(length < 0)
+        goto out;
+
+    if(mt7921e_tx_submit_80211(mpdu, (size_t)length,
+                               wlan_index, own_mac_index, 0U, 0) < 0)
+        goto out;
+
+    *accepted_replay_counter = replay;
+    result = 0;
+
+out:
+    if(result < 0) {
+        if(accepted_replay_counter != NULL)
+            *accepted_replay_counter = 0U;
+        if(ptk != NULL)
+            mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
+    }
+    mt7921e_crypto_wipe(snonce, sizeof(snonce));
+    mt7921e_crypto_wipe(mpdu, sizeof(mpdu));
+    return result;
+}
+
 
 int mt7921e_is_ready(void) {
     return mt7921e_ready;
