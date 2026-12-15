@@ -25,7 +25,8 @@ static void gpos_header(unsigned char *p) {
 }
 
 int main(void) {
-    unsigned char data[54], gpos[100];
+    unsigned char data[54], gpos[101];
+    unsigned char *gp=gp+1;
     font_ot_face_t face;
     memset(data,0,sizeof(data));
     memset(&face,0,sizeof(face));
@@ -55,17 +56,17 @@ int main(void) {
     }
 
     memset(gpos,0,sizeof(gpos));
-    gpos_header(gpos);
+    gpos_header(gp);
     /* PairPos format 1: xAdvance(first)=-80; placement is not an advance. */
-    put16(gpos+46,1); put16(gpos+48,20);
-    put16(gpos+50,4); put16(gpos+52,1); put16(gpos+54,1);
-    put16(gpos+56,12);
-    put16(gpos+58,1); put16(gpos+60,2);
-    put16(gpos+62,(unsigned)(unsigned short)-80); put16(gpos+64,5);
-    put16(gpos+66,1); put16(gpos+68,1); put16(gpos+70,1);
+    put16(gp+46,1); put16(gp+48,20);
+    put16(gp+50,4); put16(gp+52,1); put16(gp+54,1);
+    put16(gp+56,12);
+    put16(gp+58,1); put16(gp+60,2);
+    put16(gp+62,(unsigned)(unsigned short)-80); put16(gp+64,5);
+    put16(gp+66,1); put16(gp+68,1); put16(gp+70,1);
 
     memset(&face,0,sizeof(face));
-    face.data=gpos; face.size=sizeof(gpos); face.gpos_len=72;
+    face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=72;
     face.num_glyphs=4;
     if(font_ot_get_kerning(&face,1,2)!=-75 ||
        font_ot_get_kerning(&face,1,3)!=0) {
@@ -74,16 +75,16 @@ int main(void) {
     }
 
     memset(gpos,0,sizeof(gpos));
-    gpos_header(gpos);
+    gpos_header(gp);
     /* PairPos format 2: class (1,1) gets an xAdvance of -100. */
-    put16(gpos+46,2); put16(gpos+48,40);
-    put16(gpos+50,4); put16(gpos+52,0);
-    put16(gpos+54,24); put16(gpos+56,32);
-    put16(gpos+58,2); put16(gpos+60,2);
-    put16(gpos+62+3*2,-100);
-    put16(gpos+70,1); put16(gpos+72,1); put16(gpos+74,1); put16(gpos+76,1);
-    put16(gpos+78,1); put16(gpos+80,2); put16(gpos+82,1); put16(gpos+84,1);
-    put16(gpos+86,1); put16(gpos+88,1); put16(gpos+90,1);
+    put16(gp+46,2); put16(gp+48,40);
+    put16(gp+50,4); put16(gp+52,0);
+    put16(gp+54,24); put16(gp+56,32);
+    put16(gp+58,2); put16(gp+60,2);
+    put16(gp+62+3*2,-100);
+    put16(gp+70,1); put16(gp+72,1); put16(gp+74,1); put16(gp+76,1);
+    put16(gp+78,1); put16(gp+80,2); put16(gp+82,1); put16(gp+84,1);
+    put16(gp+86,1); put16(gp+88,1); put16(gp+90,1);
     face.gpos_len=92;
     if(font_ot_get_kerning(&face,1,2)!=-100 ||
        font_ot_get_kerning(&face,1,3)!=0) {
