@@ -477,6 +477,8 @@ static void mt7921e_event_timer(uint64_t now_ns) {
         if(result < 0)
             continue; /* malformed descriptors are recycled by the RX path */
 
+        /* Preserve AP EAPOL-Key traffic before the DMA buffer is reused. */
+        (void) mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame, frame_length);
         (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
                                      rssi_dbm, channel);
     }
