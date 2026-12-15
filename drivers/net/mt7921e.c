@@ -972,8 +972,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
        bss.beacon_interval == 0U ||
        (bss.band != 1U && bss.band != 2U) ||
        (bss.security & MT7921E_SECURITY_WPA2) == 0U ||
-       (bss.security & (MT7921E_SECURITY_WPA |
-                        MT7921E_SECURITY_WEP |
+       (bss.security & (MT7921E_SECURITY_WEP |
                         MT7921E_SECURITY_UNKNOWN)) != 0U)
         return -EOPNOTSUPP;
 
