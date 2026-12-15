@@ -13,6 +13,15 @@
 #define SIOCWIFISCAN          0x89F0U
 #define SIOCGWIFISTATUS       0x89F1U
 #define SIOCGWIFISCANRESULT   0x89F2U
+#define SIOCWIFICONNECT       0x89F3U
+#define SIOCGWIFICONNECT      0x89F4U
+
+#define WIFI_CONNECT_IDLE          0U
+#define WIFI_CONNECT_AUTHENTICATING 1U
+#define WIFI_CONNECT_ASSOCIATING   2U
+#define WIFI_CONNECT_WPA2          3U
+#define WIFI_CONNECT_CONNECTED     4U
+#define WIFI_CONNECT_FAILED        5U
 
 #define WIFI_SCAN_MAX_SSIDS       4U
 #define WIFI_SCAN_MAX_SSID_LEN   32U
@@ -66,5 +75,19 @@ typedef struct {
     int8_t rssi_dbm;
     uint8_t security;        /* WIFI_SECURITY_* bitmask */
 } wifi_scan_result_t;
+
+/* Connect to one WPA2-PSK BSS from the most recent scan snapshot. */
+#define WIFI_CONNECT_PASSPHRASE_MAX 63U
+typedef struct {
+    uint32_t index;
+    uint8_t passphrase_length;
+    uint8_t passphrase[WIFI_CONNECT_PASSPHRASE_MAX];
+} wifi_connect_request_t;
+
+typedef struct {
+    uint32_t state;
+    int32_t error;
+    uint8_t bssid[6];
+} wifi_connect_status_t;
 
 #endif
