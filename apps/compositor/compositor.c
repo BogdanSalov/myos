@@ -163,6 +163,11 @@ static uint32_t timing_sample_count, timing_sample_next;
 static uint32_t interval_sample_count, interval_sample_next;
 static uint32_t profile_sample_rate = 64;
 static uint64_t last_frame_ns;
+/* Most expensive visible surface in the most recent composition. */
+static uint32_t last_compose_slowest_id;
+static int last_compose_slowest_role;
+static char last_compose_slowest_title[GUI_TITLE_LEN];
+static uint64_t last_compose_slowest_ns, last_compose_slowest_surface_ns;
 
 static void mark_full_dirty(void) {
     dirty = 1;
@@ -1439,6 +1444,11 @@ static void report_window_profiles() {
 
 /* One timing record per visible surface; includes its frame decorations. */
 static void compose() {
+    last_compose_slowest_id = 0;
+    last_compose_slowest_role = 0;
+    last_compose_slowest_title[0] = 0;
+    last_compose_slowest_ns = 0;
+    last_compose_slowest_surface_ns = 0;
     stats_scene();
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
@@ -1468,6 +1478,15 @@ static void compose() {
                 if(window_elapsed < t->profile_render_min_ns) t->profile_render_min_ns = window_elapsed;
                 if(window_elapsed > t->profile_render_max_ns) t->profile_render_max_ns = window_elapsed;
                 if(window_elapsed > 16000000ULL) t->profile_slow_frames++;
+                if(window_elapsed > last_compose_slowest_ns) {
+                    last_compose_slowest_ns = window_elapsed;
+                    last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
+                        surface_end_ns - surface_start_ns : 0;
+                    last_compose_slowest_id = t->id;
+                    last_compose_slowest_role = t->role;
+                    memcpy(last_compose_slowest_title, t->title, sizeof(last_compose_slowest_title));
+                    last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
+                }
                 t->profile_frames++;
             }
             stats.fullscreen_frames++; stats.surface_blits++;
@@ -1548,6 +1567,15 @@ static void compose() {
             if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
             if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
             if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
+            if(window_elapsed > last_compose_slowest_ns) {
+                last_compose_slowest_ns = window_elapsed;
+                last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
+                    surface_end_ns - surface_start_ns : 0;
+                last_compose_slowest_id = w->id;
+                last_compose_slowest_role = w->role;
+                memcpy(last_compose_slowest_title, w->title, sizeof(last_compose_slowest_title));
+                last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
+            }
             w->profile_frames++;
         }
     }
@@ -2140,6 +2168,18 @@ int main(int argc, char **argv) {
             uint64_t render_time = rendered >= render_start ? rendered - render_start : 0;
             uint64_t interval = stats.last_frame_ms && rendered >= stats.last_frame_ms ?
                                 rendered - stats.last_frame_ms : 0;
+            /* A slow compose (>33 ms) or a stalled frame interval (>50 ms). */
+            if(render_elapsed_ns > 33000000ULL || (interval && interval > 50000000ULL)) {
+                const char *cause = render_elapsed_ns > 33000000ULL ? "compose" : "frame_gap";
+                printf("compositor: frame outlier cause=%s render_ns=%llu interval_ms=%llu "
+                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu\\n",
+                       cause, (unsigned long long)render_elapsed_ns,
+                       (unsigned long long)interval,
+                       last_compose_slowest_id, last_compose_slowest_role,
+                       last_compose_slowest_title,
+                       (unsigned long long)last_compose_slowest_ns,
+                       (unsigned long long)last_compose_slowest_surface_ns);
+            }
             stats.render_ns_total += render_elapsed_ns;
             if(stats.frames == 0 || render_elapsed_ns < stats.render_ns_min)
                 stats.render_ns_min = render_elapsed_ns;
