@@ -1,5 +1,6 @@
 #include <string.h>
 #include <drivers/net/mt7921e_crypto.h>
+#include <drivers/net/mt7921e_ccmp.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
@@ -803,4 +804,55 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     for(size_t i=0;i<sizeof(ccmp_recovered);i++)
         ccmp_tamper = ccmp_tamper && ccmp_recovered[i] == 0U;
     check("CCMP-128 rejects modified MIC and wipes plaintext", ccmp_tamper);
+    /* CCMP packet-number monotonicity is maintained independently per TID. */
+    mt7921e_ccmp_pn_state_t pn_state;
+    uint64_t tx_pn = 0U, rx_pn = 0U;
+    mt7921e_ccmp_pn_init(&pn_state);
+    int pn_ok = mt7921e_ccmp_pn_next(&pn_state, &tx_pn) == 0 &&
+        tx_pn == 1U &&
+        mt7921e_ccmp_pn_accept(&pn_state, 3U, tx_pn) == 0 &&
+        mt7921e_ccmp_pn_accept(&pn_state, 3U, tx_pn) < 0 &&
+        mt7921e_ccmp_pn_accept(&pn_state, 4U, tx_pn) == 0 &&
+        mt7921e_ccmp_pn_next(&pn_state, &rx_pn) == 0 && rx_pn == 2U;
+    check("CCMP PN increments and replay state is isolated per TID", pn_ok);
+    pn_state.tx_pn = MT7921E_CCMP_PN_MAX;
+    check("CCMP PN refuses 48-bit counter wrap",
+          mt7921e_ccmp_pn_next(&pn_state, &tx_pn) < 0);
+
+    uint8_t wire_header[8], parsed_key_id = 0xffU;
+    uint64_t parsed_pn = 0U;
+    int wire_header_ok =
+        mt7921e_ccmp_header_build(wire_header, 0x010203040506ULL, 2U) == 0 &&
+        wire_header[0] == 6U && wire_header[1] == 5U &&
+        wire_header[2] == 0U && wire_header[3] == 0xa0U &&
+        wire_header[4] == 4U && wire_header[5] == 3U &&
+        wire_header[6] == 2U && wire_header[7] == 1U &&
+        mt7921e_ccmp_header_parse(wire_header, &parsed_pn, &parsed_key_id) == 0 &&
+        parsed_pn == 0x010203040506ULL && parsed_key_id == 2U;
+    check("CCMP ExtIV header encodes and parses 48-bit PN and key ID",
+          wire_header_ok);
+
+    uint8_t data_header[26] = {0};
+    uint8_t frame_nonce[13], frame_aad[32], frame_tid = 0xffU;
+    size_t frame_aad_length = 0U;
+    data_header[0] = 0x88U; /* QoS data */
+    data_header[1] = 0x01U; /* ToDS */
+    for(unsigned i=0;i<18U;i++) data_header[4U+i]=(uint8_t)(0x10U+i);
+    data_header[22] = 0x30U;
+    data_header[24] = 5U; /* TID 5 */
+    int frame_parameters_ok = mt7921e_ccmp_frame_parameters(
+        data_header, sizeof(data_header), 0x010203040506ULL,
+        frame_nonce, frame_aad, &frame_aad_length, &frame_tid) == 0 &&
+        frame_tid == 5U && frame_nonce[0] == 5U &&
+        memcmp(frame_nonce+1U, data_header+10U, 6U) == 0 &&
+        frame_nonce[7] == 1U && frame_nonce[12] == 6U &&
+        frame_aad_length == 26U &&
+        frame_aad[0] == 0x88U && frame_aad[1] == 0x01U &&
+        frame_aad[22] == 0U && frame_aad[23] == 0U;
+    check("CCMP builds QoS nonce and canonical three-address AAD",
+          frame_parameters_ok);
+    mt7921e_ccmp_pn_init(&pn_state);
+    mt7921e_crypto_wipe(frame_nonce, sizeof(frame_nonce));
+    mt7921e_crypto_wipe(frame_aad, sizeof(frame_aad));
+
 }
