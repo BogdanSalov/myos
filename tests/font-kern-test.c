@@ -100,7 +100,7 @@ int main(void) {
     put16(gp+70,1); put16(gp+72,1); put16(gp+74,1); put16(gp+76,1);
     put16(gp+78,1); put16(gp+80,2); put16(gp+82,1); put16(gp+84,1);
     put16(gp+86,1); put16(gp+88,1); put16(gp+90,1);
-    face.gpos_len=92;
+    face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=92;
     if(font_ot_get_kerning(&face,1,2)!=-100 ||
        font_ot_get_kerning(&face,1,3)!=0) {
         fprintf(stderr,"FAIL: GPOS PairPos format 2\n");
