@@ -1619,6 +1619,9 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
     if(user_argument == NULL)
         return -EFAULT;
 
+    if(request == SIOCWIFIDISCONNECT)
+        return mt7921e_disconnect();
+
     if(request == SIOCWIFICONNECT) {
         wifi_connect_request_t connect;
         if(copy_from_user(&connect, user_argument, sizeof(connect)) < 0)
