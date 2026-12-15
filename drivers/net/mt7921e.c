@@ -1190,6 +1190,13 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             }
             spin_unlock_irqrestore(&mt7921e_join_lock, flags);
             printk(KERN_INFO "mt7921e: station connected; WPA2 port secured\n");
+        } else if(deadline != 0U && now_ns >= deadline) {
+            /*
+             * The four-way handshake has its own deadline. Without this
+             * check a missing M1/M3 leaves the interface stuck in WPA2
+             * forever and keeps the allocated firmware resources.
+             */
+            mt7921e_join_fail(-ETIMEDOUT);
         }
         return;
     }
