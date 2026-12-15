@@ -202,7 +202,7 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
             uint8_t fl; uint16_t run=1;
             if(q>=limit) { return FONT_OT_E_TRUNCATED; }
             fl=*q++;
-            if(fl&8) { if(q>=limit) { return FONT_OT_E_TRUNCATED; } run=(uint16_t)*q+++1u; }
+            if(fl&8) { if(q>=limit) { return FONT_OT_E_TRUNCATED; } run=(uint16_t)(*q++)+1u; }
             if(run>npoints-i) { return FONT_OT_E_FORMAT; }
             for(uint16_t k=0;k<run;k++) out->points[base+i+k].flags=fl;
             i+=run;
@@ -244,7 +244,7 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
             } else { if(q+2>limit) { return FONT_OT_E_TRUNCATED; }
                 if(xy){arg1=(int8_t)q[0];arg2=(int8_t)q[1];}else{arg1=q[0];arg2=q[1];} q+=2;
             }
-            if((flags&8)&&(flags&0x40) || (flags&8)&&(flags&0x80) || (flags&0x40)&&(flags&0x80)) {
+            if(((flags&8)&&(flags&0x40)) || ((flags&8)&&(flags&0x80)) || ((flags&0x40)&&(flags&0x80)) || ((flags&0x0800)&&(flags&0x1000))) {
                 return FONT_OT_E_FORMAT;
             }
             if(flags&8) { if(q+2>limit) { return FONT_OT_E_TRUNCATED; } xx=yy=s16(q);q+=2; }
