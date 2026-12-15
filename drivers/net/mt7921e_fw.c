@@ -697,6 +697,10 @@ int mt7921e_firmware_apply_clc(uint64_t chip_cap) {
            record_length > clc_length - offset)
             return -1;
         uint8_t index = clc_region[offset + 4U];
+        printk(KERN_INFO
+               "mt7921e: CLC firmware record index=%u version=%u countries=%u type=0x%02x length=%u\\n",
+               index, clc_region[offset + 5U], clc_region[offset + 6U],
+               clc_region[offset + 7U], record_length);
         if(index == MT7921E_CLC_POWER ||
            index == MT7921E_CLC_CHANNEL) {
             uint8_t bit = (uint8_t)(1U << index);
