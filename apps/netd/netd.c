@@ -23,6 +23,7 @@
 #define DNS_CONFIG_PATH "/config/net/dns.cfg"
 
 int netd_dhcp_start_default(void);
+int netd_dns_resolve_a(const char *name, uint32_t server, netd_dns_result_t *result);
 
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
@@ -306,6 +307,13 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
         return 0;
     case NETD_OP_SET_DNS:
         return write_dns(&req->data.dns) < 0 ? -errno : 0;
+    case NETD_OP_RESOLVE_A:
+        if(netd_dns_resolve_a(req->data.dns_query.name,
+                              req->data.dns_query.server,
+                              &reply->data.dns_result) < 0)
+            return -errno;
+        reply->count = reply->data.dns_result.count;
+        return 0;
     case NETD_OP_WIFI_SCAN:
         return ioctl(control_socket, SIOCWIFISCAN, (void *) &req->data.scan) < 0 ? -errno : 0;
     case NETD_OP_WIFI_SCAN_STATUS:
