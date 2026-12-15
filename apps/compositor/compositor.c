@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: include/lib/gui.h)
  *
- *   compositor [-r baseline|optimized] [-P sample-rate] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-g on|off] [-P sample-rate] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
  *
  * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
  * repository, copied to every disk), else the same file on the disk the
@@ -117,6 +117,7 @@ static uint32_t next_id = 1;
 static int cx, cy;                          // the pointer
 static int dirty = 1;
 static int renderer_optimized = 1; /* 0: full-redraw baseline, 1: partial redraw */
+static int scenegraph_enabled = 1; /* independent A/B switch for SceneGraph/composition cache */
 static int full_redraw_required = 1, partial_damage_valid;
 static int damage_x0, damage_y0, damage_x1, damage_y1;
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
@@ -363,7 +364,7 @@ static void stats_report(const char *tag, uint64_t now) {
     printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\n",
            scene_node_count, (unsigned long long)scene_cache_rebuilds,
            (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
-           (unsigned long long)composition_cache_hits, renderer_optimized);
+           (unsigned long long)composition_cache_hits, renderer_optimized);\n    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",\n           scenegraph_enabled, scene_node_count, scene_node_peak);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1754,7 +1755,7 @@ static void compose() {
     last_compose_slowest_ns = 0;
     last_compose_slowest_surface_ns = 0;
     stats_scene();
-    if(renderer_optimized) scene_update();
+    if(renderer_optimized && scenegraph_enabled) scene_update();
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
         if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
@@ -2009,7 +2010,7 @@ static void key_event(input_event_t *e) {
                renderer_optimized ? "optimized" : "baseline");
         return;
     }
-    if(e->value == 1 && ctrl_alt && e->code == KC_BACKSPACE) {
+    if(e->value == 1 && ctrl_alt && e->code == KC_G) {\n        scenegraph_enabled = !scenegraph_enabled;\n        scene_cache_valid = 0;\n        mark_full_dirty();\n        printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\\n",\n               scenegraph_enabled ? "enabled" : "disabled",\n               renderer_optimized ? "optimized" : "baseline");\n        return;\n    }\n    if(e->value == 1 && ctrl_alt && e->code == KC_BACKSPACE) {
         quit = 1;
         return;
     }
@@ -2336,7 +2337,7 @@ int main(int argc, char **argv) {
                 printf("compositor: invalid renderer mode: %s\n", mode);
                 return 2;
             }
-        } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
+        } else if(strcmp(argv[i], "-g") == 0 && i + 1 < argc) {\n            const char *mode = argv[++i];\n            if(strcmp(mode, "on") == 0) scenegraph_enabled = 1;\n            else if(strcmp(mode, "off") == 0) scenegraph_enabled = 0;\n            else { printf("compositor: invalid scenegraph mode: %s\\n", mode); return 2; }\n        } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
             int rate = atoi(argv[++i]);
