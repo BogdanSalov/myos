@@ -60,6 +60,7 @@
 #include <keymap.h>
 #include <seat.h>
 #include <libsys.h>
+#include <lib/time.h>
 #include <png.h>
 
 #define MAX_CLIENTS 16
@@ -131,11 +132,21 @@ typedef struct {
     uint64_t surface_blits, decorated_windows, shown_windows_total;
     uint64_t panels_total, popups_total, surface_pixels_total, surface_pixels_clipped;
     uint64_t rect_calls, rect_pixels, blit_pixels, blit_bytes, blit_converted_pixels;
+    uint64_t rect_attempts, rect_profile_samples, rect_clip_ns, rect_draw_ns;
+    uint64_t blit_attempts, blit_profile_samples, blit_clip_ns, blit_draw_ns;
     uint64_t color_pack_calls;
     uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
 } compositor_stats_t;
 static compositor_stats_t stats;
+
+/* Sample one in every 64 raster calls; keep clock reads out of most hot calls. */
+static uint64_t profile_now_ns(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC_RAW, &ts) < 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
@@ -149,6 +160,8 @@ static void stats_report(const char *tag, uint64_t now) {
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
+           "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_ns_avg=%llu "
+           "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
            tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
@@ -169,6 +182,12 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
            (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
            (unsigned long long)(stats.render_ms ? stats.blit_bytes * 100ULL / (stats.render_ms * 1048576ULL) : 0),
+           (unsigned long long)stats.rect_profile_samples,
+           (unsigned long long)(stats.rect_profile_samples ? stats.rect_clip_ns / stats.rect_profile_samples : 0),
+           (unsigned long long)(stats.rect_profile_samples ? stats.rect_draw_ns / stats.rect_profile_samples : 0),
+           (unsigned long long)stats.blit_profile_samples,
+           (unsigned long long)(stats.blit_profile_samples ? stats.blit_clip_ns / stats.blit_profile_samples : 0),
+           (unsigned long long)(stats.blit_profile_samples ? stats.blit_draw_ns / stats.blit_profile_samples : 0),
            (unsigned long long)stats.frame_le_1ms, (unsigned long long)stats.frame_le_4ms,
            (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
            (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
@@ -194,10 +213,18 @@ static void put(uint8_t *p, uint32_t v) {
 }
 
 static void rect(int x, int y, int w, int h, uint32_t rgb) {
+    int sample = ((stats.rect_attempts++ & 63ULL) == 0);
+    uint64_t sample_start = sample ? profile_now_ns() : 0;
     if(x < 0) { w += x; x = 0; }
     if(y < 0) { h += y; y = 0; }
     if(x + w > (int) fb.width) w = fb.width - x;
     if(y + h > (int) fb.height) h = fb.height - y;
+    uint64_t sample_clip_end = sample ? profile_now_ns() : 0;
+    if(sample) {
+        stats.rect_profile_samples++;
+        if(sample_clip_end >= sample_start)
+            stats.rect_clip_ns += sample_clip_end - sample_start;
+    }
     if(w <= 0 || h <= 0)
         return;
     stats.rect_calls++;
@@ -214,6 +241,11 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
             for(int i = 0; i < w; i++)
                 put(line + i * fb.bytes_per_pixel, v);
         }
+    }
+    if(sample) {
+        uint64_t sample_end = profile_now_ns();
+        if(sample_end >= sample_clip_end)
+            stats.rect_draw_ns += sample_end - sample_clip_end;
     }
 }
 
@@ -266,10 +298,18 @@ bitmap_fallback:
 }
 
 static void blit(uint32_t *src, int sw, int sh, int x, int y) {
+    int sample = ((stats.blit_attempts++ & 63ULL) == 0);
+    uint64_t sample_start = sample ? profile_now_ns() : 0;
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = sw, y1 = sh;
     if(x + x1 > (int) fb.width) x1 = fb.width - x;
     if(y + y1 > (int) fb.height) y1 = fb.height - y;
+    uint64_t sample_clip_end = sample ? profile_now_ns() : 0;
+    if(sample) {
+        stats.blit_profile_samples++;
+        if(sample_clip_end >= sample_start)
+            stats.blit_clip_ns += sample_clip_end - sample_start;
+    }
     if(x0 >= x1 || y0 >= y1)
         return;
     uint64_t copied_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
@@ -286,6 +326,11 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
             for(int i = 0; i < x1 - x0; i++)
                 { stats.color_pack_calls++; put(dst + i * fb.bytes_per_pixel, pack(s[i])); }
         }
+    }
+    if(sample) {
+        uint64_t sample_end = profile_now_ns();
+        if(sample_end >= sample_clip_end)
+            stats.blit_draw_ns += sample_end - sample_clip_end;
     }
 }
 
