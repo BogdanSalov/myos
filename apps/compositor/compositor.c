@@ -167,7 +167,6 @@ typedef struct {
     uint64_t precompose_ns_total, precompose_ns_max, precompose_samples;
 } compositor_stats_t;
 static compositor_stats_t stats;
-#define PROFILE_WINDOW 256
 static uint64_t render_ns_samples[PROFILE_WINDOW], interval_ns_samples[PROFILE_WINDOW];
 static uint32_t timing_sample_count, timing_sample_next;
 static uint32_t interval_sample_count, interval_sample_next;
