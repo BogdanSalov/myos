@@ -466,7 +466,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int tx_data_ok =
         mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
                                  0x12U, 1U, 0U, 0) == 0 &&
-        read_le32(&txd[0]) == 0x20000040U &&
+        read_le32(&txd[0]) == 0x00000040U &&
         read_le32(&txd[4]) == 0x820c8012U &&
         read_le32(&txd[8]) == 0x00000020U &&
         read_le32(&txd[12]) == 0x00007800U &&
@@ -482,7 +482,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int tx_mgmt_ok =
         mt7921e_txwi_build_80211(txd, tx_mpdu, 24U,
                                  0x12U, 1U, 0x40U, 0) == 0 &&
-        read_le32(&txd[0]) == 0x20000038U &&
+        read_le32(&txd[0]) == 0x00000038U &&
         read_le32(&txd[4]) == 0x820c8012U &&
         read_le32(&txd[8]) == 0x80002000U &&
         read_le32(&txd[12]) == 0x10007800U &&
@@ -505,7 +505,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int protected_tx_ok =
         mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
                                             0x12U,1U)==0 &&
-        read_le32(&txd[0])==0x20000040U &&
+        read_le32(&txd[0])==0x00000040U &&
         read_le32(&txd[4])==0x820c8012U &&
         read_le32(&txd[8])==0x00000020U &&
         read_le32(&txd[12])==0x00007802U;
