@@ -9,6 +9,52 @@
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_crypto.h>
 
+/*
+ * Connac2 channel-switch request. For the station join path MyOS currently
+ * uses 20 MHz, one primary/center channel, and the single-band PHY (band_idx 0).
+ * CHANNEL_SWITCH is EXT_CID 0xed / ext command 0x08.
+ */
+int mt7921e_mcu_build_channel_switch(
+    void *output, size_t capacity, uint8_t band, uint8_t channel,
+    uint8_t spatial_streams) {
+    if(output == NULL || capacity < MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE ||
+       (band != 1U && band != 2U) || spatial_streams == 0U ||
+       spatial_streams > 4U)
+        return -1;
+    if((band == 1U && (channel < 1U || channel > 14U)) ||
+       (band == 2U && (channel < 32U || channel > 177U)))
+        return -1;
+
+    uint8_t *p = (uint8_t *)output;
+    memset(p, 0, MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE);
+    p[0] = channel;             /* control_ch */
+    p[1] = channel;             /* center_ch: 20 MHz */
+    p[2] = 0U;                  /* CMD_CBW_20MHZ */
+    p[3] = spatial_streams;     /* tx_streams_num */
+    p[4] = spatial_streams;     /* rx_streams: stream count for CHANNEL_SWITCH */
+    p[5] = 0U;                  /* CH_SWITCH_NORMAL */
+    p[6] = 0U;                  /* primary PHY band index */
+    p[8] = 0U;                  /* CAC case */
+    p[9] = 0U;
+    p[10] = (uint8_t)(band - 1U); /* MT7921 channel_band: 0=2GHz, 1=5GHz */
+    return (int)MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE;
+}
+
+int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
+                            uint8_t spatial_streams, uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
+    int length = mt7921e_mcu_build_channel_switch(
+        payload, sizeof(payload), band, channel, spatial_streams);
+    if(length < 0)
+        return -1;
+    size_t response_length = 0U;
+    int result = mt7921e_mcu_send(0xedU, 0x08U, MT7921E_MCU_F_SET,
+                                  payload, (size_t)length, NULL, 0U,
+                                  &response_length, timeout_ms);
+    memset(payload, 0, sizeof(payload));
+    return result;
+}
+
 #define STA_KEY_ENTRY_SIZE 36U
 #define STA_KEY_TLV_BODY_SIZE 40U
 
