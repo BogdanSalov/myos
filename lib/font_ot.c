@@ -281,11 +281,13 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
     p=gpos+suboff; format=u16(p);
     if(format!=1) return 0; /* Class-based PairPos is a separate format. */
     coverage=u16(p+2); vf1=u16(p+4); vf2=u16(p+6);
+    if(!coverage || (vf1&0xff00u) || (vf2&0xff00u)) return 0;
     uint16_t set_count=u16(p+8);
     if(!gpos_range(length,suboff,10u+(uint32_t)set_count*2u)) return 0;
     ci=gpos_coverage_index(gpos,length,suboff+coverage,left);
     if(ci<0 || ci>=set_count) return 0;
     uint16_t setoff=u16(p+10+(uint32_t)ci*2u);
+    if(!setoff) return 0;
     uint32_t setbase=suboff+setoff;
     if(!gpos_range(length,setbase,2)) return 0;
     uint16_t count=u16(gpos+setbase);
@@ -317,11 +319,13 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
 }
 
 static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
-                                        uint16_t left, uint16_t right) {
+                                        uint16_t left, uint16_t right,
+                                        int *found) {
     const uint8_t *g;
     uint16_t feature_count, lookup_count;
     uint32_t feature_list, lookup_list;
     int64_t total=0;
+    *found=0;
     if(!f || !f->data || !f->gpos || f->gpos_len<10 ||
        left>=f->num_glyphs || right>=f->num_glyphs) return 0;
     g=f->data+f->gpos;
@@ -359,7 +363,7 @@ static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
                 uint32_t sub=loff+u16(g+loff+6+(uint32_t)si*2u);
                 int matched=0;
                 int32_t value=gpos_pair_lookup(g,f->gpos_len,sub,left,right,&matched);
-                if(matched) { total+=value; break; }
+                if(matched) { total+=value; *found=1; break; }
             }
         }
     }
@@ -370,8 +374,9 @@ static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
 
 int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
                             uint16_t right) {
-    int64_t value=(int64_t)font_ot_get_legacy_kerning(f,left,right)+
-                  font_ot_get_gpos_kerning(f,left,right);
+    int found=0;
+    int32_t gpos=font_ot_get_gpos_kerning(f,left,right,&found);
+    int64_t value=found?gpos:font_ot_get_legacy_kerning(f,left,right);
     if(value>INT32_MAX) return INT32_MAX;
     if(value<INT32_MIN) return INT32_MIN;
     return (int32_t)value;
