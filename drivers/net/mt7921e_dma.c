@@ -78,11 +78,8 @@
 #define MT7921E_GLO_RX_DMA_EN        (1U << 2)
 #define MT7921E_GLO_RX_DMA_BUSY      (1U << 3)
 /* WFDMA global configuration bits used by the Linux MT7921 PCI driver. */
-#define MT7921E_GLO_DMA_SIZE_MASK     (3U << 4)
 #define MT7921E_GLO_TX_WB_DDONE       (1U << 6)
-#define MT7921E_GLO_FIFO_DIS_CHECK    (1U << 11)
 #define MT7921E_GLO_FIFO_LITTLE_ENDIAN (1U << 12)
-#define MT7921E_GLO_RX_WB_DDONE       (1U << 13)
 #define MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN (1U << 15)
 #define MT7921E_GLO_OMIT_RX_INFO_PFET2 (1U << 21)
 #define MT7921E_GLO_OMIT_RX_INFO      (1U << 27)
@@ -1067,17 +1064,13 @@ int mt7921e_dma_start(void) {
      * the engines. TX_WB_DDONE is required by descriptor reclamation.
      */
     const uint32_t config_mask =
-        MT7921E_GLO_DMA_SIZE_MASK |
         MT7921E_GLO_TX_WB_DDONE |
-        MT7921E_GLO_FIFO_DIS_CHECK |
         MT7921E_GLO_FIFO_LITTLE_ENDIAN |
-        MT7921E_GLO_RX_WB_DDONE |
         MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
         MT7921E_GLO_OMIT_RX_INFO_PFET2 |
         MT7921E_GLO_OMIT_TX_INFO |
         MT7921E_GLO_CLK_GAT_DIS;
     const uint32_t config_value =
-        (3U << 4) |
         MT7921E_GLO_TX_WB_DDONE |
         MT7921E_GLO_FIFO_DIS_CHECK |
         MT7921E_GLO_FIFO_LITTLE_ENDIAN |
