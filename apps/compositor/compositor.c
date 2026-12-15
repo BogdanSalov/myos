@@ -630,24 +630,6 @@ static int shown(window_t *w) {
     return w->role != GUI_ROLE_PANEL || !fullscreen_on_top();
 }
 
-// The whole window on the screen, frame included
-static void compositor_window_frame_box(window_t *w, int *x, int *y, int *fw, int *fh) {
-    int d = compositor_window_decorated(w);
-    *x = w->x - (d ? BORDER : 0);
-    *y = w->y - (d ? TITLE_H + BORDER : 0);
-    *fw = w->w + (d ? 2 * BORDER : 0);
-    *fh = w->h + (d ? TITLE_H + 2 * BORDER : 0);
-}
-
-// Left edge of title box n (0 close, then maximize if resizable, then minimize)
-static int compositor_window_box_x(window_t *w, int n) {
-    return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
-}
-
-static int compositor_window_boxes(window_t *w) {
-    return compositor_window_resizable(w) ? 3 : 2;
-}
-
 /* GUI_FRAME is a completion notification, not a best-effort input event.
  * Keep it pending until the client channel accepts it. A full channel must
  * never make the client wait forever for a frame that was already composed. */
