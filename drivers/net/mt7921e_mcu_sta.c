@@ -7,6 +7,7 @@
 #include <lib/string.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_crypto.h>
 
 #define STA_KEY_ENTRY_SIZE 36U
 #define STA_KEY_TLV_BODY_SIZE 40U
