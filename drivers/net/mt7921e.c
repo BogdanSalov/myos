@@ -71,6 +71,13 @@ static int mt7921e_register_netdev(void) {
 static spinlock_t mt7921e_scan_lock = SPINLOCK_INIT("mt7921e scan");
 static mt7921e_scan_status_t mt7921e_scan_state = MT7921E_SCAN_IDLE;
 static uint8_t mt7921e_scan_seq;
+/* Bounded per-scan RX diagnostics; counters are reset at each scan start. */
+static volatile uint32_t mt7921e_scan_rx_frames;
+static volatile uint32_t mt7921e_scan_rx_mgmt;
+static volatile uint32_t mt7921e_scan_rx_beacons;
+static volatile uint32_t mt7921e_scan_rx_recorded;
+static volatile uint32_t mt7921e_scan_rx_rejected;
+static volatile uint32_t mt7921e_scan_rx_log_budget;
 
 static const char *pcie_speed_name(unsigned speed) {
     switch(speed) {
@@ -441,6 +448,12 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     }
     mt7921e_scan_seq = sequence;
     mt7921e_scan_state = MT7921E_SCAN_ACTIVE;
+    __atomic_store_n(&mt7921e_scan_rx_frames,0U,__ATOMIC_RELAXED);
+    __atomic_store_n(&mt7921e_scan_rx_mgmt,0U,__ATOMIC_RELAXED);
+    __atomic_store_n(&mt7921e_scan_rx_beacons,0U,__ATOMIC_RELAXED);
+    __atomic_store_n(&mt7921e_scan_rx_recorded,0U,__ATOMIC_RELAXED);
+    __atomic_store_n(&mt7921e_scan_rx_rejected,0U,__ATOMIC_RELAXED);
+    __atomic_store_n(&mt7921e_scan_rx_log_budget,0U,__ATOMIC_RELAXED);
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
 
     /* A new scan starts a fresh result set; readers see an empty table first. */
@@ -515,11 +528,24 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
 mt7921e_scan_status_t mt7921e_scan_status(void) {
     uint8_t done = mt7921e_mcu_scan_done_sequence();
     uint64_t irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    int completed_now=0;
     if(mt7921e_scan_state == MT7921E_SCAN_ACTIVE &&
-       done != 0 && done == mt7921e_scan_seq)
+       done != 0 && done == mt7921e_scan_seq) {
         mt7921e_scan_state = MT7921E_SCAN_COMPLETE;
+        completed_now=1;
+    }
     mt7921e_scan_status_t status = mt7921e_scan_state;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    if(completed_now)
+        printk(KERN_INFO
+               "mt7921e: scan RX summary seq=%u frames=%u mgmt=%u beacon_probe=%u parsed=%u rejected=%u results=%u\n",
+               mt7921e_scan_sequence(),
+               __atomic_load_n(&mt7921e_scan_rx_frames,__ATOMIC_RELAXED),
+               __atomic_load_n(&mt7921e_scan_rx_mgmt,__ATOMIC_RELAXED),
+               __atomic_load_n(&mt7921e_scan_rx_beacons,__ATOMIC_RELAXED),
+               __atomic_load_n(&mt7921e_scan_rx_recorded,__ATOMIC_RELAXED),
+               __atomic_load_n(&mt7921e_scan_rx_rejected,__ATOMIC_RELAXED),
+               mt7921e_scan_result_count());
     return status;
 }
 
@@ -1581,11 +1607,36 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         uint8_t type=(uint8_t)((fc>>2)&3U);
         uint8_t subtype=(uint8_t)((fc>>4)&15U);
 
+        if(mt7921e_scan_status()==MT7921E_SCAN_ACTIVE)
+            __atomic_add_fetch(&mt7921e_scan_rx_frames,1U,__ATOMIC_RELAXED);
+
         if(type==0U) {
+            if(mt7921e_scan_status()==MT7921E_SCAN_ACTIVE)
+                __atomic_add_fetch(&mt7921e_scan_rx_mgmt,1U,__ATOMIC_RELAXED);
             if((subtype==11U || subtype==1U) && frame_length>=24U)
                 mt7921e_assoc_rx_enqueue(mt7921e_rx_frame,frame_length);
-            (void)mt7921e_scan_rx_frame(mt7921e_rx_frame,frame_length,
-                                        rssi_dbm,channel);
+            if(subtype==8U || subtype==5U) {
+                int scan_result=mt7921e_scan_rx_frame(
+                    mt7921e_rx_frame,frame_length,rssi_dbm,channel);
+                if(mt7921e_scan_status()==MT7921E_SCAN_ACTIVE) {
+                    __atomic_add_fetch(&mt7921e_scan_rx_beacons,1U,
+                                       __ATOMIC_RELAXED);
+                    if(scan_result>0)
+                        __atomic_add_fetch(&mt7921e_scan_rx_recorded,1U,
+                                           __ATOMIC_RELAXED);
+                    else
+                        __atomic_add_fetch(&mt7921e_scan_rx_rejected,1U,
+                                           __ATOMIC_RELAXED);
+                    uint32_t budget=__atomic_fetch_add(
+                        &mt7921e_scan_rx_log_budget,1U,__ATOMIC_RELAXED);
+                    if(budget<8U)
+                        printk(KERN_INFO
+                               "mt7921e: scan RX mgmt subtype=%u len=%lu channel=%u rssi=%d parser=%d results=%u\n",
+                               subtype,(unsigned long)frame_length,channel,
+                               (int)rssi_dbm,scan_result,
+                               mt7921e_scan_result_count());
+                }
+            }
             continue;
         }
         if(type!=2U)
