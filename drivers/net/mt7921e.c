@@ -450,11 +450,18 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     memset(&wire, 0, sizeof(wire));
     wire.sequence = sequence;
     wire.bss_index = 0;
-    wire.scan_type = request->passive ? 0U : 1U;
+    /*
+     * START_HW_SCAN is a legacy Connac2 CE command, not a UNI command.
+     * Firmware treats a scan with no SSIDs as passive; directed SSID scans
+     * use active probing unless the caller explicitly requested passive mode.
+     */
+    wire.scan_type = (!request->passive && request->ssid_count != 0U) ? 1U : 0U;
     wire.ssid_type = request->ssid_count ? (1U << 2) : 1U;
     wire.ssids_count = request->ssid_count;
     wire.probe_request_count = wire.scan_type ? 2U : 0U;
     wire.version = 1U;
+    /* Connac2 MT7921 requires split-scan mode (SCAN_FUNC_SPLIT_SCAN). */
+    wire.scan_function |= (1U << 5);
     for(uint8_t i = 0; i < request->ssid_count; i++) {
         mt7921e_store_le32((uint8_t *) &wire + 8U +
                            (size_t) i * 36U,
@@ -480,8 +487,24 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
         }
     }
 
-    int result = mt7921e_mcu_send_uni(0x16U, MT7921E_MCU_F_SET,
-                                      &wire, sizeof(wire), 3000U);
+    printk(KERN_INFO
+           "mt7921e: scan submit seq=%u passive=%u ssids=%u channels=%u channel_type=%u payload=%u cmd=CE_START_HW_SCAN(0x03)\\n",
+           sequence, request->passive, request->ssid_count,
+           request->channel_count, wire.channel_type,
+           (unsigned)sizeof(wire));
+    /*
+     * Linux mt76 sends MCU_CE_CMD_START_HW_SCAN (0x03) without waiting for
+     * a command-result event. 0x16 is SET_BSS_CONNECTED, not a scan command;
+     * wrapping it in a UNI header makes firmware reject the request.
+     */
+    int result = mt7921e_mcu_send_no_response(0x03U, 0U, 0U,
+                                               &wire, sizeof(wire), 3000U);
+    if(result < 0)
+        printk(KERN_ERR "mt7921e: START_HW_SCAN submit failed seq=%u result=%d\\n",
+               sequence, result);
+    else
+        printk(KERN_INFO "mt7921e: START_HW_SCAN TX completed seq=%u; awaiting scan-done event\\n",
+               sequence);
     irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
     if(result < 0)
         mt7921e_scan_state = MT7921E_SCAN_FAILED;
