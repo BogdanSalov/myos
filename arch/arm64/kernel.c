@@ -87,17 +87,17 @@ void arm64_kernel_main(void) {
     __asm__ volatile("msr daifset, #2" ::: "memory");
 
     if(arm64_gicv3_test_count() == 1)
-        arm64_uart_puts("MyOS ARM64: GICv3 SGI IRQ handled and acknowledged\\n");
+        arm64_uart_puts("MyOS ARM64: GICv3 SGI IRQ handled and acknowledged\n");
     else
-        arm64_uart_puts("MyOS ARM64: GICv3 SGI test timed out\\n");
+        arm64_uart_puts("MyOS ARM64: GICv3 SGI test timed out\n");
 
     if(arm64_timer_init(100) != 0) {
-        arm64_uart_puts("MyOS ARM64: Generic Timer initialization failed\\n");
+        arm64_uart_puts("MyOS ARM64: Generic Timer initialization failed\n");
         for(;;) __asm__ volatile("wfe" ::: "memory");
     }
     arm64_uart_puts("MyOS ARM64: Generic Timer armed at 100 Hz, counter frequency=");
     arm64_uart_puthex(arm64_timer_frequency());
-    arm64_uart_puts(" Hz\\n");
+    arm64_uart_puts(" Hz\n");
 
     __asm__ volatile("msr daifclr, #2" ::: "memory");
     for(uint32_t i = 0; i < 10000000u && arm64_timer_ticks() < 3; ++i)
@@ -109,9 +109,9 @@ void arm64_kernel_main(void) {
         arm64_uart_puthex(arm64_timer_ticks());
         arm64_uart_puts(" uptime_ns=");
         arm64_uart_puthex(arm64_timer_uptime_ns());
-        arm64_uart_puts("\\n");
+        arm64_uart_puts("\n");
     } else {
-        arm64_uart_puts("MyOS ARM64: Generic Timer IRQ test timed out\\n");
+        arm64_uart_puts("MyOS ARM64: Generic Timer IRQ test timed out\n");
     }
 
     for(;;)
