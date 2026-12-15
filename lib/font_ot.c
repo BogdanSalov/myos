@@ -100,10 +100,14 @@ int font_ot_open(font_ot_face_t*f,const void*data,size_t size){
         }
     }
     /* GPOS is optional; unsupported positioning subtables are ignored. */
-    (void)table(d,size,GPOS,&f->gpos,&f->gpos_len);
+    if(!table(d,size,GPOS,&f->gpos,&f->gpos_len)) {
+        f->gpos=0; f->gpos_len=0;
+    }
     /* The optional Microsoft/Apple legacy kern v0 table. Unknown formats
      * are ignored; malformed format-0 subtables invalidate the font. */
-    if(table(d,size,KERN,&f->kern,&f->kern_len)) {
+    if(!table(d,size,KERN,&f->kern,&f->kern_len)) {
+        f->kern=0; f->kern_len=0;
+    } else {
         const uint8_t *kt=d+f->kern;
         if(f->kern_len>=4 && u16(kt)==0) {
             uint16_t nk=u16(kt+2);
@@ -181,6 +185,7 @@ static int32_t font_ot_get_legacy_kerning(const font_ot_face_t *f, uint16_t left
     const uint8_t *kt;
     int64_t total=0;
     if(!f || !f->data || !f->kern || f->kern_len<4 ||
+       !inside(f->size,f->kern,f->kern_len) ||
        left>=f->num_glyphs || right>=f->num_glyphs)
         return 0;
     kt=f->data+f->kern;
@@ -384,6 +389,7 @@ static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
     int64_t total=0;
     *found=0;
     if(!f || !f->data || !f->gpos || f->gpos_len<10 ||
+       !inside(f->size,f->gpos,f->gpos_len) ||
        left>=f->num_glyphs || right>=f->num_glyphs) return 0;
     g=f->data+f->gpos;
     if(u16(g)!=1 || (u16(g+2)!=0 && u16(g+2)!=1)) return 0;
