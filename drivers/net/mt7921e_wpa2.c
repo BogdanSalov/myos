@@ -45,21 +45,17 @@ int mt7921e_wpa2_validate_message1(
     uint8_t anonce[32]) {
     if(key == NULL || replay_counter == NULL || anonce == NULL ||
        (have_previous_replay != 0 && have_previous_replay != 1) ||
-       key->eapol == NULL || key->eapol_length < EAPOL_HEADER_SIZE +
-                                                  EAPOL_KEY_FIXED ||
+       key->eapol == NULL || key->eapol_length != EAPOL_HEADER_SIZE +
+                                                   EAPOL_KEY_FIXED ||
        key->eapol_version != 2U || key->descriptor_type != 2U ||
        key->key_length != 16U || key->nonce == NULL ||
        key->key_data_length != 0U)
         return -1;
 
     uint16_t info = key->key_info;
-    if((info & MT7921E_EAPOL_KEY_INFO_VERSION_MASK) != 2U ||
-       (info & MT7921E_EAPOL_KEY_INFO_PAIRWISE) == 0U ||
-       (info & MT7921E_EAPOL_KEY_INFO_ACK) == 0U ||
-       (info & (MT7921E_EAPOL_KEY_INFO_INSTALL |
-                MT7921E_EAPOL_KEY_INFO_MIC |
-                MT7921E_EAPOL_KEY_INFO_SECURE |
-                MT7921E_EAPOL_KEY_INFO_ENCRYPTED)) != 0U)
+    /* M1 is exactly descriptor-v2 | pairwise | ACK (0x008a). */
+    if(info != (2U | MT7921E_EAPOL_KEY_INFO_PAIRWISE |
+                MT7921E_EAPOL_KEY_INFO_ACK))
         return -1;
 
     if(have_previous_replay &&
