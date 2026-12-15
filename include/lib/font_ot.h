@@ -29,8 +29,8 @@ typedef struct font_ot_face {
 } font_ot_face_t;
 
 typedef struct font_ot_value_adjustment {
-    int16_t x_placement, y_placement;
-    int16_t x_advance, y_advance;
+    int32_t x_placement, y_placement;
+    int32_t x_advance, y_advance;
 } font_ot_value_adjustment_t;
 
 typedef struct font_ot_pair_adjustment {
