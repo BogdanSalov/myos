@@ -1656,7 +1656,7 @@ int main(int argc, char **argv) {
             if(precompose_ns > stats.precompose_ns_max) stats.precompose_ns_max = precompose_ns;
             stats.precompose_samples++;
             uint64_t render_start = ticks();
-            compose();
+            compositor_render_compose();
             uint64_t render_end_ns = profile_now_ns();
             uint64_t render_elapsed_ns = render_end_ns >= render_start_ns ?
                                          render_end_ns - render_start_ns : 0;
