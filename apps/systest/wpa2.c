@@ -4,6 +4,7 @@
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
+#include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_resources.h>
 
 static int decode_hex(const char *hex, uint8_t *out, size_t length) {
@@ -746,6 +747,25 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("WPA2 message 4 builder flags, replay, empty data and MIC", m4_ok);
     mt7921e_crypto_wipe(m4_mpdu, sizeof(m4_mpdu));
     mt7921e_crypto_wipe(m4_copy, sizeof(m4_copy));
+
+
+    uint8_t channel_payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
+    int channel_length = mt7921e_mcu_build_channel_switch(
+        channel_payload, sizeof(channel_payload), 1U, 6U, 2U);
+    int channel_ok = channel_length == (int)sizeof(channel_payload) &&
+        channel_payload[0] == 6U && channel_payload[1] == 6U &&
+        channel_payload[2] == 0U && channel_payload[3] == 2U &&
+        channel_payload[4] == 2U && channel_payload[5] == 0U &&
+        channel_payload[6] == 0U && channel_payload[10] == 0U;
+    check("MT7921E 2.4 GHz 20 MHz channel-switch payload", channel_ok);
+
+    memset(channel_payload, 0xa5, sizeof(channel_payload));
+    int invalid_channel = mt7921e_mcu_build_channel_switch(
+        channel_payload, sizeof(channel_payload), 1U, 15U, 2U) < 0;
+    check("MT7921E rejects invalid channel-switch band/channel", invalid_channel);
+    int invalid_streams = mt7921e_mcu_build_channel_switch(
+        channel_payload, sizeof(channel_payload), 2U, 36U, 0U) < 0;
+    check("MT7921E rejects zero channel-switch streams", invalid_streams);
 
 
 }
