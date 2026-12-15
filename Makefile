@@ -146,7 +146,7 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-compositor test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
@@ -349,6 +349,9 @@ build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASS
 
 test-desktop: build/test-desktop.img
 	sh tests/desktop-e2e-test.sh build/test-desktop.img
+
+# Run both GUI protocol and full desktop workloads; each reports compositor telemetry.
+test-compositor: test-gui test-desktop
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
