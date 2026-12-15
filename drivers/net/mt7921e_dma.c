@@ -932,7 +932,27 @@ int mt7921e_dma_reset(void) {
         if(mcu_ring.slots[i].busy)
             return -1;
 
-    /* Pulse the documented WFDMA logic and DMASHDL reset bits first. */
+    /*
+     * Match Linux mt792x_dma_disable(): stop WFDMA and wait for idle
+     * (mt7921e_dma_stop() above), disable DMASHDL, set bypass, then reset.
+     */
+    uint32_t ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
+    mmio_write32(dma_mmio, MT7921E_GLO_CFG_EXT0,
+                 ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
+    (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
+    ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
+    if(ext & MT7921E_EXT0_DMASHDL_ENABLE) {
+        printk(KERN_ERR "mt7921e: unable to disable WFDMA-to-DMASHDL path\\n");
+        return -1;
+    }
+
+    if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
+                 MT7921E_DMASHDL_BYPASS) < 0) {
+        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\\n");
+        return -1;
+    }
+
+    /* Reset only after WFDMA is idle and DMASHDL is bypassed. */
     uint32_t reset = mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
     uint32_t reset_mask = MT7921E_RESET_LOGIC | MT7921E_RESET_DMASHDL;
     reset &= ~reset_mask;
@@ -942,15 +962,6 @@ int mt7921e_dma_reset(void) {
     mmio_write32(dma_mmio, MT7921E_WFDMA0_RESET, reset);
     (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_RESET);
 
-    /* Then disable the WFDMA-to-DMASHDL path and bypass its scheduler. */
-    uint32_t ext = mmio_read32(dma_mmio, MT7921E_GLO_CFG_EXT0);
-    mmio_write32(dma_mmio, MT7921E_GLO_CFG_EXT0,
-                 ext & ~MT7921E_EXT0_DMASHDL_ENABLE);
-    if(l1_update(MT7921E_DMASHDL_SW_CONTROL, 0,
-                 MT7921E_DMASHDL_BYPASS) < 0) {
-        printk(KERN_ERR "mt7921e: unable to set DMASHDL bypass\n");
-        return -1;
-    }
     /* Reset software indices and restore the descriptor/ring programming. */
     data_tx_ring.producer = 0;
     fwdl_ring.producer = 0;
@@ -1007,15 +1018,10 @@ int mt7921e_dma_start(void) {
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     if(global & (MT7921E_GLO_TX_DMA_BUSY | MT7921E_GLO_RX_DMA_BUSY))
         return -1;
-    if(global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) {
-        dma_running = 1;
-        return 0;
-    }
 
     /*
      * Match the MT7921 PCI WFDMA mode configured by Linux before enabling
-     * the engines. In particular TX_WB_DDONE is required because TX reclaim
-     * waits for hardware to write DMA_DONE back into each TX descriptor.
+     * the engines. TX_WB_DDONE is required by descriptor reclamation.
      */
     const uint32_t config_mask =
         MT7921E_GLO_DMA_SIZE_MASK |
@@ -1027,16 +1033,32 @@ int mt7921e_dma_start(void) {
         MT7921E_GLO_OMIT_RX_INFO_PFET2 |
         MT7921E_GLO_OMIT_TX_INFO |
         MT7921E_GLO_CLK_GAT_DIS;
+    const uint32_t config_value =
+        (3U << 4) |
+        MT7921E_GLO_TX_WB_DDONE |
+        MT7921E_GLO_FIFO_DIS_CHECK |
+        MT7921E_GLO_FIFO_LITTLE_ENDIAN |
+        MT7921E_GLO_RX_WB_DDONE |
+        MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
+        MT7921E_GLO_OMIT_RX_INFO_PFET2 |
+        MT7921E_GLO_OMIT_TX_INFO |
+        MT7921E_GLO_CLK_GAT_DIS;
+
+    /* Only accept a fully enabled engine with the expected configuration. */
+    if((global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) ==
+       (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN) &&
+       (global & config_mask) == config_value) {
+        dma_running = 1;
+        return 0;
+    }
+    if(global & (MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN)) {
+        if(mt7921e_dma_stop() < 0)
+            return -1;
+        global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
+    }
+
     global &= ~config_mask;
-    global |= (3U << 4) |
-              MT7921E_GLO_TX_WB_DDONE |
-              MT7921E_GLO_FIFO_DIS_CHECK |
-              MT7921E_GLO_FIFO_LITTLE_ENDIAN |
-              MT7921E_GLO_RX_WB_DDONE |
-              MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
-              MT7921E_GLO_OMIT_RX_INFO_PFET2 |
-              MT7921E_GLO_OMIT_TX_INFO |
-              MT7921E_GLO_CLK_GAT_DIS;
+    global |= config_value;
     ring_write(MT7921E_GLO_CFG, global);
     (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
@@ -1068,7 +1090,12 @@ int mt7921e_dma_stop(void) {
         return -1;
 
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
-    global &= ~(MT7921E_GLO_TX_DMA_EN | MT7921E_GLO_RX_DMA_EN);
+    global &= ~(MT7921E_GLO_TX_DMA_EN |
+                MT7921E_GLO_RX_DMA_EN |
+                MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
+                MT7921E_GLO_OMIT_TX_INFO |
+                MT7921E_GLO_OMIT_RX_INFO |
+                MT7921E_GLO_OMIT_RX_INFO_PFET2);
     ring_write(MT7921E_GLO_CFG, global);
 
     /* Flush the posted MMIO write before polling engine status. */
