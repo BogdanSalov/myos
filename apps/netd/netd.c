@@ -22,6 +22,8 @@
 #define NETD_MAX_CLIENTS 32U
 #define DNS_CONFIG_PATH "/config/net/dns.cfg"
 
+int netd_dhcp_start_default(void);
+
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
 static mx_handle_t clients[NETD_MAX_CLIENTS];
@@ -378,6 +380,8 @@ int main(void) {
     }
     printf("netd: registered '%s', protocol v%u\n",
            MX_NETD_SERVICE, NETD_PROTOCOL_VERSION);
+    if(netd_dhcp_start_default() < 0)
+        fprintf(stderr, "netd: DHCP worker could not start: %s\n", strerror(errno));
     for(;;) {
         mx_waitset_t waitset;
         mx_wait_result_t results[1 + NETD_MAX_CLIENTS];
