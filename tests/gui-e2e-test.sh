@@ -27,6 +27,8 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -q "compositor: .* frames" "$LOG" &&
    grep -Eq "compositor: stats final frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
    grep -Eq "windows_avg=[1-9][0-9]* .*surface_blits=[1-9][0-9]* .*surface_pixels=[1-9][0-9]* .*stage_bg_ms=[0-9]+" "$LOG" &&
+   grep -Eq "rect_calls=[1-9][0-9]* rect_pixels=[1-9][0-9]* blit_pixels=[1-9][0-9]* blit_bytes=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "frame_hist_le_1ms=[0-9]+ le_4ms=[0-9]+ le_8ms=[0-9]+ le_16ms=[0-9]+ le_33ms=[0-9]+ gt_33ms=[0-9]+" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
