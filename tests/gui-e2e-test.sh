@@ -23,6 +23,7 @@ if [ "$STATUS" -eq 124 ]; then
 fi
 grep -E "GUI-E2E:|compositor:|seatd:|PANIC|BUG:|init: power off" "$LOG" | tail -n 30 || true
 if grep -q "GUI-E2E: PASS:" "$LOG" &&
+   grep -q "GUI-E2E: BENCH windows=5 rounds=24 updates=120" "$LOG" &&
    grep -q "compositor: .* frames" "$LOG" &&
    grep -Eq "compositor: stats final frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
