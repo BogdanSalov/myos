@@ -217,11 +217,15 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     const mt7921e_mcu_rxd_t *rxd =
         (const mt7921e_mcu_rxd_t *) packet;
     uint16_t payload_length = load_le16(&rxd->length);
-    uint16_t packet_type = load_le16(&rxd->packet_type_id);
 
+    /*
+     * RXD.packet_type_id is an RX routing/type field (e.g. 7 for MCU
+     * responses), not the TX MCU_PKT_ID (0xa0). Linux's Connac2 response
+     * parser matches the sequence and consumes the RXD without imposing
+     * a 0xa0 check here. Keep only the length checks before exposing TLVs.
+     */
     if(payload_length < 4U ||
-       (size_t) payload_length > packet_length - (sizeof(*rxd) - 4U) ||
-       (packet_type & 0xffU) != MCU_PKT_ID)
+       (size_t) payload_length > packet_length - (sizeof(*rxd) - 4U))
         return -1;
 
     event->sequence = rxd->sequence;
