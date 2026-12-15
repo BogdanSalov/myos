@@ -9,14 +9,14 @@
 #include <gui_text.h>
 #include "compositor_internal.h"
 
-static uint32_t pack(uint32_t rgb) {
+uint32_t pack(uint32_t rgb) {
     uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
     return ((r >> (8 - fb.red_size)) << fb.red_pos) |
            ((g >> (8 - fb.green_size)) << fb.green_pos) |
            ((b >> (8 - fb.blue_size)) << fb.blue_pos);
 }
 
-static void put(uint8_t *p, uint32_t v) {
+void put(uint8_t *p, uint32_t v) {
     switch(fb.bytes_per_pixel) {
         case 4: *(uint32_t *) p = v; break;
         case 3: p[0] = v; p[1] = v >> 8; p[2] = v >> 16; break;
@@ -24,7 +24,7 @@ static void put(uint8_t *p, uint32_t v) {
     }
 }
 
-static void rect(int x, int y, int w, int h, uint32_t rgb) {
+void rect(int x, int y, int w, int h, uint32_t rgb) {
     int sample = ((stats.rect_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     if(x < 0) { w += x; x = 0; }
