@@ -27,8 +27,11 @@ static int64_t ceil_div_i64(int64_t n, int64_t d) {
 
 static int64_t scale_font_units_wide(int64_t units, uint32_t pixel_size,
                                      uint16_t units_per_em) {
-    int64_t value = units * pixel_size;
+    int64_t value;
     int64_t half = units_per_em / 2;
+    if(pixel_size && units>INT64_MAX/(int64_t)pixel_size) return INT64_MAX;
+    if(pixel_size && units<INT64_MIN/(int64_t)pixel_size) return INT64_MIN;
+    value=units*(int64_t)pixel_size;
     if(value < 0)
         return -((-value + half) / units_per_em);
     return (value + half) / units_per_em;
@@ -279,14 +282,14 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
             uint16_t next=font_ot_glyph_index(&font->face,utf8_next(&look));
             (void)font_ot_get_pair_adjustment(&font->face,glyph,next,&current_pair);
         }
-        xplacement=(have_previous?previous_pair.second.x_placement:0)+
+        xplacement=(int64_t)(have_previous?previous_pair.second.x_placement:0)+
                    current_pair.first.x_placement;
-        yplacement=(have_previous?previous_pair.second.y_placement:0)+
+        yplacement=(int64_t)(have_previous?previous_pair.second.y_placement:0)+
                    current_pair.first.y_placement;
-        int64_t gxbase=pen+scale_font_units((int32_t)xplacement,
+        int64_t gxbase=pen+scale_font_units_wide(xplacement,
                                              font->pixel_size,font->face.units_per_em);
         int64_t adjusted_baseline=(int64_t)baseline-
-                   scale_font_units((int32_t)yplacement,font->pixel_size,
+                   scale_font_units_wide(yplacement,font->pixel_size,
                                     font->face.units_per_em);
         if(gxbase>INT_MAX || gxbase<INT_MIN ||
            adjusted_baseline>INT_MAX || adjusted_baseline<INT_MIN)
