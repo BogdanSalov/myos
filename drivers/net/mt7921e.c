@@ -233,12 +233,11 @@ int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length) {
     const uint8_t *frame=(const uint8_t*)mpdu;
     uint16_t fc=(uint16_t)frame[0]|((uint16_t)frame[1]<<8);
     if(((fc>>2)&3U)!=2U || (fc&0x4000U)==0U ||
-       (fc&0x0300U)!=0x0100U ||
-       memcmp(frame+4U,frame+10U,6U)!=0)
+       (fc&0x0300U)!=0x0100U)
         return -1;
 
     mt7921e_resource_handle_t resources;
-    uint8_t bssid[6], omac_index;
+    uint8_t bssid[6], station[6], omac_index;
     uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
     if(mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_SECURED) {
         spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
@@ -246,13 +245,16 @@ int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length) {
     }
     memcpy(&resources,&mt7921e_wpa2_station.resources,sizeof(resources));
     memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
+    memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
     omac_index=resources.omac_index;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
 
     if(!mt7921e_resources_valid(&resources) ||
-       memcmp(frame+4U,bssid,sizeof(bssid))!=0) {
+       memcmp(frame+4U,bssid,sizeof(bssid))!=0 ||
+       memcmp(frame+10U,station,sizeof(station))!=0) {
         mt7921e_crypto_wipe(&resources,sizeof(resources));
         mt7921e_crypto_wipe(bssid,sizeof(bssid));
+        mt7921e_crypto_wipe(station,sizeof(station));
         return -1;
     }
 
@@ -268,6 +270,7 @@ int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length) {
     mt7921e_crypto_wipe(txd,sizeof(txd));
     mt7921e_crypto_wipe(&resources,sizeof(resources));
     mt7921e_crypto_wipe(bssid,sizeof(bssid));
+    mt7921e_crypto_wipe(station,sizeof(station));
     return result;
 }
 
