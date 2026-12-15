@@ -42,6 +42,7 @@ int main(void) {
 
     face.data=data; face.size=sizeof(data); face.kern=4;
     face.kern_len=sizeof(data)-4; face.num_glyphs=4;
+    font_ot_pair_adjustment_t pair;
     if(font_ot_get_kerning(&face,1,2)!=-50 ||
        font_ot_get_kerning(&face,1,3)!=30 ||
        font_ot_get_pair_adjustment(&face,1,2,&pair)!=FONT_OT_OK ||
