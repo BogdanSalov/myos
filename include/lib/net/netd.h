@@ -58,7 +58,7 @@ typedef struct netd_request {
 typedef struct netd_reply {
     uint32_t version;
     uint32_t operation;
-    int32_t status;              /* 0 or a negative MX_ERR_* value */
+    int32_t status;              /* 0 or a negative errno value */
     uint32_t count;
     union {
         netd_interface_t interfaces[NETD_MAX_INTERFACES];
