@@ -804,6 +804,83 @@ m1_done:
     mt7921e_crypto_wipe(&resources, sizeof(resources));
 }
 
+#define MT7921E_ASSOC_RX_QUEUE_COUNT 8U
+#define MT7921E_ASSOC_RX_FRAME_MAX 512U
+
+typedef struct {
+    uint16_t length;
+    uint8_t frame[MT7921E_ASSOC_RX_FRAME_MAX];
+} mt7921e_assoc_rx_entry_t;
+
+static spinlock_t mt7921e_assoc_rx_lock =
+    SPINLOCK_INIT("mt7921e association RX");
+static mt7921e_assoc_rx_entry_t mt7921e_assoc_rx_queue[
+    MT7921E_ASSOC_RX_QUEUE_COUNT];
+static uint8_t mt7921e_assoc_rx_head;
+static uint8_t mt7921e_assoc_rx_count;
+static uint32_t mt7921e_assoc_rx_drop_count;
+
+/* Retain only the two management responses needed by the station join path. */
+static void mt7921e_assoc_rx_enqueue(const void *frame, size_t length) {
+    if(frame == NULL || length < 30U || length > MT7921E_ASSOC_RX_FRAME_MAX)
+        return;
+    const uint8_t *p = (const uint8_t *)frame;
+    uint16_t fc = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+    uint16_t subtype = fc & 0x00fcU;
+    if((fc & 0x000cU) != 0U ||
+       (subtype != 0x00b0U && subtype != 0x0010U))
+        return;
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_assoc_rx_lock);
+    if(mt7921e_assoc_rx_count == MT7921E_ASSOC_RX_QUEUE_COUNT) {
+        mt7921e_assoc_rx_drop_count++;
+        spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+        return;
+    }
+    uint8_t index = (uint8_t)((mt7921e_assoc_rx_head +
+                               mt7921e_assoc_rx_count) %
+                              MT7921E_ASSOC_RX_QUEUE_COUNT);
+    memcpy(mt7921e_assoc_rx_queue[index].frame, frame, length);
+    mt7921e_assoc_rx_queue[index].length = (uint16_t)length;
+    mt7921e_assoc_rx_count++;
+    spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+}
+
+int mt7921e_assoc_rx_dequeue(void *frame, size_t capacity,
+                             size_t *frame_length) {
+    if(frame == NULL || frame_length == NULL)
+        return -1;
+    *frame_length = 0U;
+    uint64_t flags = spin_lock_irqsave(&mt7921e_assoc_rx_lock);
+    if(mt7921e_assoc_rx_count == 0U) {
+        spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+        return 0;
+    }
+    mt7921e_assoc_rx_entry_t *entry =
+        &mt7921e_assoc_rx_queue[mt7921e_assoc_rx_head];
+    if(entry->length > capacity) {
+        *frame_length = entry->length;
+        spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+        return -2;
+    }
+    memcpy(frame, entry->frame, entry->length);
+    *frame_length = entry->length;
+    memset(entry, 0, sizeof(*entry));
+    mt7921e_assoc_rx_head =
+        (uint8_t)((mt7921e_assoc_rx_head + 1U) %
+                  MT7921E_ASSOC_RX_QUEUE_COUNT);
+    mt7921e_assoc_rx_count--;
+    spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+    return 1;
+}
+
+uint32_t mt7921e_assoc_rx_dropped(void) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_assoc_rx_lock);
+    uint32_t dropped = mt7921e_assoc_rx_drop_count;
+    spin_unlock_irqrestore(&mt7921e_assoc_rx_lock, flags);
+    return dropped;
+}
+
 static uint8_t mt7921e_rx_frame[MT7921E_DMA_RX_DATA_BUFFER_SIZE];
 
 static void mt7921e_event_timer(uint64_t now_ns) {
@@ -831,7 +908,8 @@ static void mt7921e_event_timer(uint64_t now_ns) {
         if(result < 0)
             continue; /* malformed descriptors are recycled by the RX path */
 
-        /* Preserve AP EAPOL-Key traffic before the DMA buffer is reused. */
+        /* Preserve management responses and EAPOL before DMA reuse. */
+        mt7921e_assoc_rx_enqueue(mt7921e_rx_frame, frame_length);
         (void) mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame, frame_length);
         (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
                                      rssi_dbm, channel);
