@@ -69,6 +69,19 @@ int mt7921e_wpa2_process_message1(
 int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
                               mt7921e_eapol_key_t *key);
 
+/*
+ * Validate AP message 3: exact WPA2 descriptor-v2 flags, replay progression,
+ * EAPOL framing and HMAC-SHA1-128 MIC. previous_replay is the accepted M1.
+ */
+int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
+                                  const uint8_t kck[16],
+                                  uint64_t previous_replay);
+
+/* Verify M3 first, then RFC3394-unwrap Key Data and extract one CCMP-128 GTK KDE. */
+int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
+                                      const uint8_t kek[16],
+                                      uint8_t gtk[16], uint8_t *gtk_id);
+
 /* Bounded handoff from the RX poller to the station-handshake worker. */
 #define MT7921E_WPA2_RX_QUEUE_DEPTH 4U
 #define MT7921E_WPA2_RX_FRAME_MAX 4096U
