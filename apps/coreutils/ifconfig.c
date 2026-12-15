@@ -115,9 +115,17 @@ int main(int argc, char **argv) {
             ipv4.netmask = mask.s_addr;
             address_changed = 1;
         } else if(strcmp(arg, "mtu") == 0) {
-            fprintf(stderr, "ifconfig: changing MTU is not yet exposed by netd\n");
-            netd_client_close(&client);
-            return 1;
+            char *end;
+            if(++i >= argc)
+                usage();
+            unsigned long mtu = strtoul(argv[i], &end, 10);
+            if(*end || mtu < 576U || mtu > 65535U)
+                usage();
+            status = netd_client_set_mtu(&client, name, 0, (uint32_t) mtu);
+            if(report(status, "set MTU")) {
+                netd_client_close(&client);
+                return 1;
+            }
         } else {
             char buffer[INET_ADDRSTRLEN + 4];
             if(strlen(arg) >= sizeof(buffer))
