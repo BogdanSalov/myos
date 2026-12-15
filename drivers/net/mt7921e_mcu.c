@@ -135,6 +135,35 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
  * bitmask rather than a stream count. Start on 2.4 GHz channel 1; this is
  * only the initial RX-path configuration, not a regulatory channel list.
  */
+/*
+ * Match mt7921_regd_ww in Linux mt7921/regd.c: the conservative world
+ * fallback contains only 2.4 GHz channels 1..11. The Connac2 channel-domain
+ * header and channel records match mt76_connac_mcu_set_channel_domain().
+ * Do not advertise 5 GHz/6 GHz until MyOS has a regulatory database.
+ */
+int mt7921e_mcu_set_world_channel_domain(uint32_t timeout_ms) {
+    enum { HEADER_SIZE = 12U, CHANNEL_SIZE = 8U, CHANNEL_COUNT = 11U };
+    uint8_t payload[HEADER_SIZE + CHANNEL_SIZE * CHANNEL_COUNT];
+    memset(payload, 0, sizeof(payload));
+    payload[0] = '0';
+    payload[1] = '0';
+    payload[4] = 0U; /* 2.4 GHz: BW_20_40M */
+    payload[5] = 3U; /* 5 GHz width capability, no channels advertised */
+    payload[6] = 3U; /* 6 GHz width capability, no channels advertised */
+    payload[8] = CHANNEL_COUNT;
+    payload[9] = 0U;
+    payload[10] = 0U;
+    for(uint8_t channel = 1U; channel <= CHANNEL_COUNT; channel++) {
+        size_t offset = HEADER_SIZE + (size_t)(channel - 1U) * CHANNEL_SIZE;
+        payload[offset] = channel; /* le16 hw_value */
+        /* pad and flags remain zero, matching the world fallback rule. */
+    }
+    int result = mt7921e_mcu_send_no_response(
+        0x0fU, 0U, 0U, payload, sizeof(payload), timeout_ms);
+    memset(payload, 0, sizeof(payload));
+    return result;
+}
+
 int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms) {
     if(spatial_streams == 0U || spatial_streams > 4U)
