@@ -17,11 +17,13 @@
 #include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_ccmp.h>
+#include <drivers/net/mt7921e_net.h>
 #include <drivers/cpu.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
 #include <lib/string.h>
 #include <net/netdev.h>
+#include <net/ethernet.h>
 #include <net/wireless.h>
 #include <net/uaccess.h>
 #include <lib/errno.h>
@@ -43,6 +45,27 @@ static volatile uint8_t *mt7921e_mmio;
 static pci_dev_t *mt7921e_pci_device;
 static mt7921e_mcu_capabilities_t mt7921e_capabilities;
 static int mt7921e_ready;
+static netdev_t mt7921e_netdev;
+static int mt7921e_netdev_registered;
+static const netdev_ops_t mt7921e_netdev_ops;
+
+static int mt7921e_register_netdev(void) {
+    if(mt7921e_netdev_registered)
+        return 0;
+    memset(&mt7921e_netdev,0,sizeof(mt7921e_netdev));
+    ether_setup(&mt7921e_netdev);
+    memcpy(mt7921e_netdev.dev_addr,mt7921e_capabilities.mac_address,6U);
+    mt7921e_netdev.driver="mt7921e";
+    mt7921e_netdev.ops=&mt7921e_netdev_ops;
+    mt7921e_netdev.priv=&mt7921e_netdev;
+    mt7921e_netdev.carrier=0;
+    if(netdev_register(&mt7921e_netdev,"wlan%d")<0)
+        return -1;
+    mt7921e_netdev_registered=1;
+    printk(KERN_INFO "mt7921e: registered network interface %s\n",
+           mt7921e_netdev.name);
+    return 0;
+}
 
 static spinlock_t mt7921e_scan_lock = SPINLOCK_INIT("mt7921e scan");
 static mt7921e_scan_status_t mt7921e_scan_state = MT7921E_SCAN_IDLE;
@@ -184,6 +207,11 @@ void mt7921e_firmware_init(void) {
     }
 
     mt7921e_ready = 1;
+    if(mt7921e_register_netdev()<0) {
+        mt7921e_ready=0;
+        mt7921e_bringup_failed("network device registration");
+        return;
+    }
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_ready = 0;
         mt7921e_bringup_failed("wireless control registration");
@@ -1376,58 +1404,180 @@ static int mt7921e_wpa2_rx_accept_protected(
     /* Hardware stripped CCMP IV/MIC and authenticated the MPDU. */
     fc&=(uint16_t)~0x4000U;
     frame[0]=(uint8_t)fc;
+
     frame[1]=(uint8_t)(fc>>8);
     return 0;
 }
 
-static void mt7921e_event_timer(uint64_t now_ns) {
-    (void) now_ns;
-    if(!mt7921e_ready)
-        return;
+/* ------------------------------------------------------------------------- */
+/* Ethernet netdev glue.                                                     */
+/* ------------------------------------------------------------------------- */
 
-    /* Reclaim completed host-to-device MPDUs even when no new TX arrives. */
-    (void) mt7921e_dma_data_tx_reclaim();
+static int mt7921e_netdev_xmit(netdev_t *dev, netbuf_t *nb) {
+    if(nb==NULL)
+        return -1;
+    int result=-1;
+    if(dev!=&mt7921e_netdev || !netdev_running(dev) ||
+       nb->len<MT7921E_NET_ETH_HEADER_SIZE ||
+       nb->len>MT7921E_NET_ETH_HEADER_SIZE+dev->mtu)
+        goto out;
 
-    /*
-     * Drain the bounded data ring before accepting SCAN_DONE. Firmware sends
-     * the completion event after its scan results; this ordering makes the
-     * result snapshot visible before userspace observes COMPLETE.
-     */
-    for(unsigned budget = 0; budget < MT7921E_DMA_RX_DATA_COUNT; budget++) {
-        size_t frame_length = 0;
-        int8_t rssi_dbm = -127;
-        uint8_t channel = 0;
+    const uint8_t *eth=nb->data;
+    mt7921e_resource_handle_t resources;
+    uint8_t bssid[6],station[6],qos;
+    uint16_t sequence;
+    uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_SECURED) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+        goto out;
+    }
+    memcpy(&resources,&mt7921e_wpa2_station.resources,sizeof(resources));
+    memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
+    memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
+    qos=mt7921e_wpa2_station.qos;
+    sequence=mt7921e_wpa2_station.tx_sequence;
+    mt7921e_wpa2_station.tx_sequence=
+        (uint16_t)((sequence+1U)&0x0fffU);
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+
+    if(!mt7921e_resources_valid(&resources) ||
+       memcmp(eth+6U,station,6U)!=0) {
+        mt7921e_crypto_wipe(&resources,sizeof(resources));
+        mt7921e_crypto_wipe(bssid,sizeof(bssid));
+        mt7921e_crypto_wipe(station,sizeof(station));
+        goto out;
+    }
+
+    size_t mpdu_capacity=nb->len+MT7921E_NET_80211_HEADER_SIZE+
+                         MT7921E_NET_SNAP_SIZE;
+    netbuf_t *mpdu=netbuf_alloc(mpdu_capacity,0U);
+    if(mpdu==NULL) {
+        mt7921e_crypto_wipe(&resources,sizeof(resources));
+        mt7921e_crypto_wipe(bssid,sizeof(bssid));
+        mt7921e_crypto_wipe(station,sizeof(station));
+        goto out;
+    }
+    uint8_t *frame=netbuf_put(mpdu,mpdu_capacity);
+    size_t frame_length=0U;
+    if(frame!=NULL &&
+       mt7921e_net_ethernet_to_mpdu(eth,nb->len,bssid,station,qos,
+           sequence,frame,mpdu_capacity,&frame_length)==0)
+        result=mt7921e_tx_submit_protected_data(frame,frame_length);
+
+    netbuf_free(mpdu);
+    mt7921e_crypto_wipe(&resources,sizeof(resources));
+    mt7921e_crypto_wipe(bssid,sizeof(bssid));
+    mt7921e_crypto_wipe(station,sizeof(station));
+out:
+    netbuf_free(nb);
+    return result;
+}
+
+static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
+    if(dev!=&mt7921e_netdev || !mt7921e_ready || budget<=0)
+        return 0;
+
+    netdev_carrier(dev,
+        mt7921e_wpa2_station_state()==MT7921E_WPA2_STATION_SECURED);
+    (void)mt7921e_dma_data_tx_reclaim();
+
+    int consumed=0;
+    while(consumed<budget) {
+        size_t frame_length=0U;
+        int8_t rssi_dbm=-127;
+        uint8_t channel=0U;
         mt7921e_dma_rx_security_t security;
-        int result = mt7921e_dma_rx_data_poll_ex(
-            mt7921e_rx_frame, sizeof(mt7921e_rx_frame),
-            &frame_length, &rssi_dbm, &channel, &security);
-        if(result == 0)
+        int status=mt7921e_dma_rx_data_poll_ex(
+            mt7921e_rx_frame,sizeof(mt7921e_rx_frame),&frame_length,
+            &rssi_dbm,&channel,&security);
+        if(status==0)
             break;
-        if(result < 0)
-            continue; /* malformed descriptors are recycled by the RX path */
+        consumed++;
+        if(status<0 || frame_length<24U)
+            continue;
 
-        uint16_t rx_fc=(uint16_t)mt7921e_rx_frame[0]|
-                       ((uint16_t)mt7921e_rx_frame[1]<<8);
-        if(rx_fc&0x4000U) {
+        uint16_t fc=(uint16_t)mt7921e_rx_frame[0]|
+                    ((uint16_t)mt7921e_rx_frame[1]<<8);
+        uint8_t type=(uint8_t)((fc>>2)&3U);
+        uint8_t subtype=(uint8_t)((fc>>4)&15U);
+
+        if(type==0U) {
+            if((subtype==11U || subtype==1U) && frame_length>=24U)
+                mt7921e_assoc_rx_enqueue(mt7921e_rx_frame,frame_length);
+            (void)mt7921e_scan_rx_frame(mt7921e_rx_frame,frame_length,
+                                        rssi_dbm,channel);
+            continue;
+        }
+        if(type!=2U)
+            continue;
+
+        int was_protected=(fc&0x4000U)!=0U;
+        if(was_protected) {
             if(mt7921e_wpa2_rx_accept_protected(
                    mt7921e_rx_frame,frame_length,&security)<0)
                 continue;
-        } else if(security.cipher_mode!=0U && !security.decrypted) {
+        } else if(security.cipher_mode!=0U) {
             continue;
         }
 
-        /* Preserve management responses and EAPOL before DMA reuse. */
-        mt7921e_assoc_rx_enqueue(mt7921e_rx_frame, frame_length);
-        (void) mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame, frame_length);
-        (void) mt7921e_scan_rx_frame(mt7921e_rx_frame, frame_length,
-                                     rssi_dbm, channel);
-    }
+        uint8_t bssid[6],station[6];
+        uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+        int station_configured=
+            mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_DISABLED;
+        memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
+        memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
+        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+        if(!station_configured)
+            continue;
 
+        uint8_t ethernet[MT7921E_NET_ETH_HEADER_SIZE+1500U];
+        size_t ethernet_length=0U;
+        int converted=mt7921e_net_mpdu_to_ethernet(
+            mt7921e_rx_frame,frame_length,bssid,station,
+            ethernet,sizeof(ethernet),&ethernet_length);
+        mt7921e_crypto_wipe(bssid,sizeof(bssid));
+        mt7921e_crypto_wipe(station,sizeof(station));
+        if(converted<0)
+            continue;
+
+        uint16_t ether_type=(uint16_t)((uint16_t)ethernet[12U]<<8)|
+                            (uint16_t)ethernet[13U];
+        if(ether_type==0x888eU) {
+            (void)mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame,frame_length);
+            continue;
+        }
+        /* Only hardware-authenticated protected data reaches IPv4/ARP. */
+        if(!was_protected || !(dev->flags&IFF_UP) || !dev->carrier)
+            continue;
+
+        netbuf_t *nb=netbuf_alloc(ethernet_length,NETBUF_HEADROOM);
+        if(nb==NULL)
+            continue;
+        uint8_t *data=netbuf_put(nb,ethernet_length);
+        if(data==NULL) {
+            netbuf_free(nb);
+            continue;
+        }
+        memcpy(data,ethernet,ethernet_length);
+        nb->dev=dev;
+        netdev_rx(dev,nb);
+    }
+    return consumed;
+}
+
+static const netdev_ops_t mt7921e_netdev_ops = {
+    .xmit=mt7921e_netdev_xmit,
+    .poll=mt7921e_netdev_poll,
+    .text=NULL,
+};
+
+static void mt7921e_event_timer(uint64_t now_ns) {
+    if(!mt7921e_ready)
+        return;
     mt7921e_connect_worker(now_ns);
     mt7921e_wpa2_station_worker();
-
-    /* MCU events and ordinary 802.11 traffic use separate hardware rings. */
-    (void) mt7921e_mcu_poll_events(8);
+    (void)mt7921e_dma_data_tx_reclaim();
+    (void)mt7921e_mcu_poll_events(8);
 }
 
 
