@@ -6,7 +6,7 @@
 #include <string.h>
 #include <limits.h>
 
-#define GUI_FONT_CURVE_STEPS 8u
+#define GUI_FONT_CURVE_STEPS 64u
 
 struct gui_font {
     uint8_t *data;
