@@ -1586,6 +1586,7 @@ static uint64_t scene_signature(void) {
         SCENE_HASH_FIELD(h, w->buf);
         SCENE_HASH_FIELD(h, w->flags);
         SCENE_HASH_FIELD(h, w->fullscreen);
+        SCENE_HASH_FIELD(h, w->maximized);
         SCENE_HASH_FIELD(h, w->minimized);
         SCENE_HASH_FIELD(h, w->dismissed);
         h = scene_hash_bytes(h, w->title, sizeof(w->title));
@@ -1708,8 +1709,15 @@ static void scene_update(void) {
 static uint64_t blit_cached_composition(scene_node_t *node) {
     window_t *w = &wins[node->index];
     uint64_t visible = 0, original = 0;
-    if(node->x0 < node->x1 && node->y0 < node->y1)
-        original = (uint64_t)(node->x1-node->x0) * (uint64_t)(node->y1-node->y0);
+    int ox0=node->x0, oy0=node->y0, ox1=node->x1, oy1=node->y1;
+    if(raster_clip_enabled) {
+        if(ox0 < raster_clip_x0) ox0 = raster_clip_x0;
+        if(oy0 < raster_clip_y0) oy0 = raster_clip_y0;
+        if(ox1 > raster_clip_x1) ox1 = raster_clip_x1;
+        if(oy1 > raster_clip_y1) oy1 = raster_clip_y1;
+    }
+    if(ox0 < ox1 && oy0 < oy1)
+        original = (uint64_t)(ox1-ox0) * (uint64_t)(oy1-oy0);
     for(uint32_t i = 0; i < node->span_count; i++) {
         composition_span_t *span = &node->spans[i];
         int x0 = span->x0, y0 = span->y0, x1 = span->x1, y1 = span->y1;
