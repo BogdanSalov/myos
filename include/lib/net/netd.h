@@ -6,7 +6,7 @@
 #include "wireless.h"
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 1U
+#define NETD_PROTOCOL_VERSION 2U
 #define NETD_MAX_INTERFACES 16U
 #define NETD_MAX_DNS_SERVERS 3U
 
