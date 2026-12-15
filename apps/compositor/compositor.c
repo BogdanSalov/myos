@@ -332,11 +332,11 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.occlusion_spans, renderer_optimized && scenegraph_enabled);
     compositor_scene_cache_stats_t scene_stats;
     compositor_scene_cache_get_stats(&scene_stats);
-    printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\\n",
+    printf("compositor: profile scenegraph nodes=%d rebuilds=%llu cache_hits=%llu composition_rebuilds=%llu composition_cache_hits=%llu enabled=%d\n",
            scene_stats.node_count, (unsigned long long)scene_stats.scene_rebuilds,
            (unsigned long long)scene_stats.scene_hits, (unsigned long long)scene_stats.composition_rebuilds,
            (unsigned long long)scene_stats.composition_hits, renderer_optimized && scenegraph_enabled);
-    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",
+    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\n",
            renderer_optimized && scenegraph_enabled, scene_stats.node_count, scene_stats.node_peak);
     printf("compositor: renderer_features partial=%d occlusion=%d scenegraph=%d composition_cache=%d framebuffer_warmup=%d\n",
            renderer_optimized, renderer_optimized && scenegraph_enabled,
