@@ -402,11 +402,15 @@ int mt7921e_wpa2_build_message4(
 
     eapol[0] = 2U;
     eapol[1] = 3U;
-    store_be16(eapol + 2U, 95U);
+    eapol[2] = 0U;
+    eapol[3] = 95U;
     eapol[4] = 2U;
-    store_be16(eapol + 5U, 0x030aU); /* v2 | pairwise | MIC | secure. */
-    store_be16(eapol + 7U, 0U); /* M4 key length is zero. */
-    store_be64(eapol + 9U, replay_counter);
+    eapol[5] = 0x03U; /* v2 | pairwise | MIC | secure. */
+    eapol[6] = 0x0aU;
+    eapol[7] = 0U; /* M4 key length is zero. */
+    eapol[8] = 0U;
+    for(unsigned i = 0; i < 8U; i++)
+        eapol[9U + i] = (uint8_t)(replay_counter >> (56U - 8U * i));
     if(mt7921e_wpa2_eapol_mic(kck, eapol, sizeof(eapol),
                               eapol + 4U + 77U) < 0)
         goto out;
