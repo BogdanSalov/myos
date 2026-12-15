@@ -153,13 +153,37 @@ static void l1_select_locked(uint32_t address) {
     (void) mmio_read32(dma_mmio, MT7921E_REMAP_REGISTER);
 }
 
+/*
+ * The MT7921 PCIe BAR exposes these L1 blocks through fixed aliases:
+ * WFDMA/DMASHDL at BAR0 0xd0000 and conn_host_csr_top at BAR0 0xe0000.
+ * Other L1 addresses continue to use the selector + 64 KiB remap window.
+ */
+static int l1_fixed_bar_offset(uint32_t address, uint32_t *offset) {
+    if(address >= 0x7c020000U && address < 0x7c030000U) {
+        *offset = 0x000d0000U + (address - 0x7c020000U);
+        return 1;
+    }
+    if(address >= 0x7c060000U && address < 0x7c070000U) {
+        *offset = 0x000e0000U + (address - 0x7c060000U);
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t l1_access_offset_locked(uint32_t address) {
+    uint32_t offset;
+    if(l1_fixed_bar_offset(address, &offset))
+        return offset;
+    l1_select_locked(address);
+    return MT7921E_REMAP_WINDOW + (address & 0xffffU);
+}
+
 static int l1_read(uint32_t address, uint32_t *value) {
     if(dma_mmio == NULL || value == NULL)
         return -1;
     uint64_t flags = spin_lock_irqsave(&remap_lock);
-    l1_select_locked(address);
-    *value = mmio_read32(dma_mmio,
-                         MT7921E_REMAP_WINDOW + (address & 0xffffU));
+    uint32_t offset = l1_access_offset_locked(address);
+    *value = mmio_read32(dma_mmio, offset);
     spin_unlock_irqrestore(&remap_lock, flags);
     return 0;
 }
@@ -168,8 +192,7 @@ static int l1_write(uint32_t address, uint32_t value) {
     if(dma_mmio == NULL)
         return -1;
     uint64_t flags = spin_lock_irqsave(&remap_lock);
-    l1_select_locked(address);
-    uint32_t offset = MT7921E_REMAP_WINDOW + (address & 0xffffU);
+    uint32_t offset = l1_access_offset_locked(address);
     mmio_write32(dma_mmio, offset, value);
     /* LPCTL command bits are write-one requests, not stored state. */
     (void) mmio_read32(dma_mmio, offset);
@@ -181,8 +204,7 @@ static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
     if(dma_mmio == NULL)
         return -1;
     uint64_t flags = spin_lock_irqsave(&remap_lock);
-    l1_select_locked(address);
-    uint32_t offset = MT7921E_REMAP_WINDOW + (address & 0xffffU);
+    uint32_t offset = l1_access_offset_locked(address);
     uint32_t value = mmio_read32(dma_mmio, offset);
     value = (value & ~clear) | set;
     mmio_write32(dma_mmio, offset, value);
