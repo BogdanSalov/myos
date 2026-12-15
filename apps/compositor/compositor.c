@@ -289,8 +289,10 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.frame_le_1ms, (unsigned long long)stats.frame_le_4ms,
            (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
            (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
-    printf("compositor: profile timing render_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu "
-           "interval_ns_avg=%llu min=%llu max=%llu p50=%llu p95=%llu p99=%llu samples=%llu\n",
+    printf("compositor: profile timing render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
+           "render_ns_p50=%llu render_ns_p95=%llu render_ns_p99=%llu "
+           "interval_ns_avg=%llu interval_ns_min=%llu interval_ns_max=%llu "
+           "interval_ns_p50=%llu interval_ns_p95=%llu interval_ns_p99=%llu samples=%llu\n",
            (unsigned long long)(stats.frames ? stats.render_ns_total / stats.frames : 0),
            (unsigned long long)stats.render_ns_min, (unsigned long long)stats.render_ns_max,
            (unsigned long long)render_p50, (unsigned long long)render_p95, (unsigned long long)render_p99,
