@@ -14,6 +14,7 @@
 
 static uint64_t counter_frequency;
 static uint64_t reload_ticks;
+static uint64_t counter_epoch;
 static volatile uint64_t timer_tick_count;
 
 static inline uint64_t read_cntfrq(void) {
@@ -54,6 +55,7 @@ int arm64_timer_init(uint32_t frequency_hz) {
 
     reload_ticks = interval;
     timer_tick_count = 0;
+    counter_epoch = read_cntpct();
 
     /* Mask while programming, then start the first one-shot interval. */
     write_cntp_ctl(CNTP_CTL_IMASK);
@@ -86,7 +88,7 @@ uint64_t arm64_timer_uptime_ns(void) {
     if(counter_frequency == 0)
         return 0;
 
-    counter = read_cntpct();
+    counter = read_cntpct() - counter_epoch;
     seconds = counter / counter_frequency;
     remainder = counter % counter_frequency;
 
