@@ -207,14 +207,14 @@ void mt7921e_firmware_init(void) {
     }
 
     mt7921e_ready = 1;
-    if(mt7921e_register_netdev()<0) {
-        mt7921e_ready=0;
-        mt7921e_bringup_failed("network device registration");
-        return;
-    }
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_ready = 0;
         mt7921e_bringup_failed("wireless control registration");
+        return;
+    }
+    if(mt7921e_register_netdev()<0) {
+        mt7921e_ready=0;
+        mt7921e_bringup_failed("network device registration");
         return;
     }
     printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
