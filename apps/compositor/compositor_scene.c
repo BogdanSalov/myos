@@ -26,7 +26,7 @@ void compositor_scene_build_node(compositor_scene_node_t *node,
     node->span_count = 0;
     if(x0 >= x1 || y0 >= y1) return;
 
-    int edges[2 * MAX_WINDOWS + 2], edge_count = 0;
+    int edges[2 * COMPOSITOR_SCENE_MAX_NODES + 2], edge_count = 0;
     edges[edge_count++] = y0; edges[edge_count++] = y1;
     for(int n = 0; n < node_count; n++) {
         const compositor_scene_node_t *other = &nodes[n];
@@ -52,7 +52,7 @@ void compositor_scene_build_node(compositor_scene_node_t *node,
     for(int e = 0; e + 1 < unique; e++) {
         int band_y0 = edges[e], band_y1 = edges[e+1];
         if(band_y0 >= band_y1) continue;
-        int starts[MAX_WINDOWS], ends[MAX_WINDOWS], count = 0;
+        int starts[COMPOSITOR_SCENE_MAX_NODES], ends[COMPOSITOR_SCENE_MAX_NODES], count = 0;
         for(int n = 0; n < node_count; n++) {
             const compositor_scene_node_t *other = &nodes[n];
             if(other == node || other->layer < node->layer ||
