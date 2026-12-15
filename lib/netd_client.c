@@ -13,7 +13,6 @@ mx_status_t netd_client_open(netd_client_t *client) {
         return status;
 
     status = mx_svc_connect(root, MX_NETD_SERVICE, &client->channel);
-    mx_handle_close(root);
     if(status != MX_OK)
         client->channel = MX_HANDLE_INVALID;
     return status;
@@ -54,7 +53,7 @@ mx_status_t netd_client_call(netd_client_t *client,
         return (-EIO);
     if(reply->version != NETD_PROTOCOL_VERSION ||
        reply->operation != request->operation)
-        return MX_ERR_IO;
+        return (-EIO);
     if(reply->status < 0)
         return (mx_status_t) reply->status;
     return MX_OK;
@@ -81,7 +80,7 @@ mx_status_t netd_client_resolve_a(netd_client_t *client,
     if(status != MX_OK)
         return status;
     if(reply.data.dns_result.count > NETD_DNS_MAX_ADDRESSES)
-        return MX_ERR_IO;
+        return (-EIO);
     *result = reply.data.dns_result;
     return MX_OK;
 }
@@ -135,7 +134,7 @@ mx_status_t netd_client_get_interface(netd_client_t *client,
     if(status != MX_OK)
         return status;
     if(reply.count != 1)
-        return MX_ERR_IO;
+        return (-EIO);
     *interface = reply.data.interface;
     return MX_OK;
 }
