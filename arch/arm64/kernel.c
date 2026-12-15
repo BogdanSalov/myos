@@ -5,7 +5,6 @@
  * This bootstrap remains independent of the not-yet-ported common kernel.
  */
 #include <stdint.h>
-#include <arch/cpu.h>
 #include <arch/arm64/exception.h>
 #include <arch/arm64/gicv3.h>
 
@@ -80,11 +79,11 @@ void arm64_kernel_main(void) {
     arm64_uart_puts("MyOS ARM64: GICv3 distributor and CPU interface ready\n");
 
     /* Deliver a real Group-1 SGI to this CPU and verify IRQ entry + EOI. */
-    arch_irq_enable();
+    __asm__ volatile("msr daifclr, #2" ::: "memory");
     arm64_gicv3_send_sgi(1);
     for(uint32_t i = 0; i < 1000000u && !arm64_gicv3_test_count(); ++i)
         __asm__ volatile("wfe" ::: "memory");
-    arch_irq_disable();
+    __asm__ volatile("msr daifset, #2" ::: "memory");
 
     if(arm64_gicv3_test_count() == 1)
         arm64_uart_puts("MyOS ARM64: GICv3 SGI IRQ handled and acknowledged\n");
