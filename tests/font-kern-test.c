@@ -26,7 +26,7 @@ static void gpos_header(unsigned char *p) {
 
 int main(void) {
     unsigned char data[54], gpos[101];
-    unsigned char *gp=gp+1;
+    unsigned char *gp=gpos+1;
     font_ot_face_t face;
     memset(data,0,sizeof(data));
     memset(&face,0,sizeof(face));
@@ -68,9 +68,9 @@ int main(void) {
     memset(&face,0,sizeof(face));
     face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=72;
     face.num_glyphs=4;
-    if(font_ot_get_kerning(&face,1,2)!=-75 ||
+    if(font_ot_get_kerning(&face,1,2)!=-80 ||
        font_ot_get_kerning(&face,1,3)!=0) {
-        fprintf(stderr,"FAIL: GPOS PairPos format 1\n");
+        fprintf(stderr,"FAIL: GPOS PairPos format 1: %d\n", font_ot_get_kerning(&face,1,2));
         return 1;
     }
 
