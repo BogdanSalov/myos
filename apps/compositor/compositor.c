@@ -163,6 +163,7 @@ static uint32_t timing_sample_count, timing_sample_next;
 static uint32_t interval_sample_count, interval_sample_next;
 static uint32_t profile_sample_rate = 64;
 static uint64_t last_frame_ns;
+static void report_window_profile(window_t *w);
 /* Most expensive visible surface in the most recent composition. */
 static uint32_t last_compose_slowest_id;
 static int last_compose_slowest_role;
@@ -1038,6 +1039,8 @@ static void remove_window(int i) {
             order[k] = order[k + 1];
         nwin--;
     }
+    /* Preserve telemetry when a client destroys its surface before shutdown. */
+    report_window_profile(w);
     memset(w, 0, sizeof(*w));
     if(focus == i) {
         focus = -1;
@@ -1420,26 +1423,28 @@ static void stats_scene() {
     }
 }
 
+static void report_window_profile(window_t *w) {
+    if(!w || !w->used || !w->profile_frames) return;
+    printf("compositor: profile window id=%u role=%d title=%.24s frames=%llu "
+           "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
+           "surface_ns_avg=%llu surface_ns_min=%llu surface_ns_max=%llu "
+           "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\\n",
+           w->id, w->role, w->title,
+           (unsigned long long)w->profile_frames,
+           (unsigned long long)(w->profile_render_ns / w->profile_frames),
+           (unsigned long long)w->profile_render_min_ns,
+           (unsigned long long)w->profile_render_max_ns,
+           (unsigned long long)(w->profile_surface_ns / w->profile_frames),
+           (unsigned long long)w->profile_surface_min_ns,
+           (unsigned long long)w->profile_surface_max_ns,
+           (unsigned long long)w->profile_surface_pixels,
+           (unsigned long long)w->profile_blit_calls,
+           (unsigned long long)w->profile_slow_frames);
+}
+
 static void report_window_profiles() {
-    for(int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = &wins[i];
-        if(!w->used || !w->profile_frames) continue;
-        printf("compositor: profile window id=%u role=%d title=%.24s frames=%llu "
-               "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
-               "surface_ns_avg=%llu surface_ns_min=%llu surface_ns_max=%llu "
-               "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\n",
-               w->id, w->role, w->title,
-               (unsigned long long)w->profile_frames,
-               (unsigned long long)(w->profile_render_ns / w->profile_frames),
-               (unsigned long long)w->profile_render_min_ns,
-               (unsigned long long)w->profile_render_max_ns,
-               (unsigned long long)(w->profile_surface_ns / w->profile_frames),
-               (unsigned long long)w->profile_surface_min_ns,
-               (unsigned long long)w->profile_surface_max_ns,
-               (unsigned long long)w->profile_surface_pixels,
-               (unsigned long long)w->profile_blit_calls,
-               (unsigned long long)w->profile_slow_frames);
-    }
+    for(int i = 0; i < MAX_WINDOWS; i++)
+        report_window_profile(&wins[i]);
 }
 
 /* One timing record per visible surface; includes its frame decorations. */
