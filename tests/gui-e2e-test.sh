@@ -31,7 +31,7 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -Eq "frame_hist_le_1ms=[0-9]+ le_4ms=[0-9]+ le_8ms=[0-9]+ le_16ms=[0-9]+ le_33ms=[0-9]+ gt_33ms=[0-9]+" "$LOG" &&
    grep -Eq "full_redraw_frames=[1-9][0-9]* partial_redraw_frames=[1-9][0-9]*" "$LOG" &&
    grep -Eq "full_redraw_pixels=[1-9][0-9]* partial_redraw_pixels=[1-9][0-9]* partial_saved_pixels=[1-9][0-9]*" "$LOG" &&
-   grep -Eq "full_redraw_ns=[1-9][0-9]* partial_redraw_ns=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "full_redraw_ns_avg=[1-9][0-9]* partial_redraw_ns_avg=[1-9][0-9]*" "$LOG" &&
    grep -Eq "rect_samples=[1-9][0-9]* rect_clip_ns_avg=[0-9]+ rect_draw_samples=[1-9][0-9]* rect_draw_ns_avg=[0-9]+" "$LOG" &&
    grep -Eq "blit_samples=[1-9][0-9]* blit_clip_ns_avg=[0-9]+ blit_draw_samples=[1-9][0-9]* blit_draw_ns_avg=[0-9]+" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
