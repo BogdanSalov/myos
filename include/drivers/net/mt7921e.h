@@ -119,6 +119,10 @@ uint32_t mt7921e_scan_result_count(void);
 int mt7921e_scan_result_get(uint32_t index, mt7921e_scan_result_t *result);
 void mt7921e_scan_results_clear(void);
 
+/* Bounded delivery queue for Open System auth and association responses. */
+int mt7921e_assoc_rx_dequeue(void *frame, size_t capacity, size_t *frame_length);
+uint32_t mt7921e_assoc_rx_dropped(void);
+
 /* Submit one hardware scan; scan completion is reported asynchronously. */
 int mt7921e_scan_start(const mt7921e_scan_request_t *request);
 mt7921e_scan_status_t mt7921e_scan_status(void);
