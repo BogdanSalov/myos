@@ -56,10 +56,8 @@
 #define MT7921E_TOP_LPCR_HOST_FW_OWN  (1U << 0)
 #define MT7921E_TOP_LPCR_HOST_DRV_OWN (1U << 1)
 #define MT7921E_WFSYS_SW_RST_B        0x18000140U
-#define MT7921E_WFSYS_RESET_B         (1U << 0)
 #define MT7921E_WFSYS_INIT_DONE       (1U << 4)
 #define MT7921E_DRIVER_OWN_TIMEOUT_MS 500U
-#define MT7921E_WFSYS_RESET_DELAY_MS  50U
 #define MT7921E_WFSYS_READY_TIMEOUT_MS 500U
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
 #define MT7921E_TX_RING0_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x600U)
@@ -277,15 +275,7 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
         goto fail;
     driver_owned = 1;
 
-    /* MT7921 WFSYS reset: assert reset, wait, deassert, then poll INIT_DONE. */
-    if(l1_update(MT7921E_WFSYS_SW_RST_B,
-                 MT7921E_WFSYS_RESET_B, 0) < 0)
-        goto fail;
-    mdelay(MT7921E_WFSYS_RESET_DELAY_MS);
-    if(l1_update(MT7921E_WFSYS_SW_RST_B,
-                 0, MT7921E_WFSYS_RESET_B) < 0)
-        goto fail;
-
+    /* Observe ROM/WFSYS readiness; do not reset the subsystem during probe. */
     for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
         elapsed++) {
         uint32_t value;
