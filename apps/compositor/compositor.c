@@ -1531,6 +1531,14 @@ static int buttons = 0;
 static void key_event(input_event_t *e) {
     mods = keymap_update(&km, e->code, e->value);
     int ctrl_alt = (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT);
+    if(e->value == 1 && ctrl_alt && e->code == KC_P) {
+        profile_sample_rate = profile_sample_rate == 64 ? 16 :
+                              profile_sample_rate == 16 ? 1 :
+                              profile_sample_rate == 1 ? 256 : 64;
+        printf("compositor: profiler sample rate=%u (1=maximum detail)\n",
+               profile_sample_rate);
+        return;
+    }
     if(e->value == 1 && ctrl_alt && e->code == KC_R) {
         renderer_optimized = !renderer_optimized;
         mark_full_dirty();
