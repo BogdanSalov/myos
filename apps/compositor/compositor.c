@@ -743,14 +743,17 @@ static int boxes(window_t *w) {
     return resizable(w) ? 3 : 2;
 }
 
-static void send_to(window_t *w, gui_msg_t *m) {
+static int send_to(window_t *w, gui_msg_t *m) {
     m->win = w->id;
     mx_handle_t channel = clients[w->client].h;
-    if(channel != MX_HANDLE_INVALID)
-        h_channel_write(channel, m, sizeof(*m), 0, 0);
+    if(channel == MX_HANDLE_INVALID) {
+        errno = EPIPE;
+        return -1;
+    }
+    return h_channel_write(channel, m, sizeof(*m), 0, 0);
 }
 
-static void send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value) {
+static int send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value) {
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = type;
@@ -758,7 +761,34 @@ static void send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code,
     m.y = y;
     m.code = code;
     m.value = value;
-    send_to(w, &m);
+    return send_to(w, &m);
+}
+
+/* GUI_FRAME is a completion notification, not a best-effort input event.
+ * Keep it pending until the client channel accepts it. A full channel must
+ * never make the client wait forever for a frame that was already composed. */
+static unsigned long frame_notify_retries;
+static unsigned long frame_notify_sent;
+
+static int frame_notifications_pending(void) {
+    for(int i = 0; i < MAX_WINDOWS; i++)
+        if(wins[i].used && wins[i].frame_wanted)
+            return 1;
+    return 0;
+}
+
+static void flush_frame_notifications(void) {
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &wins[i];
+        if(!w->used || !w->frame_wanted)
+            continue;
+        if(send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0) {
+            w->frame_wanted = 0;
+            frame_notify_sent++;
+        } else {
+            frame_notify_retries++;
+        }
+    }
 }
 
 static int find_window(int client, uint32_t id) {
@@ -2488,6 +2518,10 @@ int main(int argc, char **argv) {
         unsigned long now = ticks();
         int frame_wait = dirty && enabled;
         int timeout = frame_wait ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
+        /* Retry back-pressured frame notifications promptly even without
+         * another damage event; the client may have drained its channel. */
+        if(frame_notifications_pending() && timeout > 4)
+            timeout = 4;
         if(seat.pending)
             timeout = 0;
         mx_wait_result_t res[4 + MAX_CLIENTS];
@@ -2644,13 +2678,10 @@ int main(int argc, char **argv) {
             frames++;
             last = rendered;
             dirty = 0;
-            for(int i = 0; i < MAX_WINDOWS; i++) {
-                if(wins[i].used && wins[i].frame_wanted) {
-                    wins[i].frame_wanted = 0;
-                    send_simple(&wins[i], GUI_FRAME, 0, 0, 0, 0);
-                }
-            }
         }
+        /* Also runs on idle iterations to retry any notification that could
+         * not be queued immediately after the previous composition. */
+        flush_frame_notifications();
         now = ticks();
         if(now - stats.last_report_ms >= 5000 && stats.frames) {
             stats_report("periodic", now);
