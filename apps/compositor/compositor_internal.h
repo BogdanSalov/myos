@@ -28,4 +28,20 @@ void compositor_scene_build_node(compositor_scene_node_t *node,
                                   int node_count, int screen_width, int screen_height);
 
 
+typedef struct {
+    int node_count;
+    int node_peak;
+    uint64_t scene_rebuilds;
+    uint64_t scene_hits;
+    uint64_t composition_rebuilds;
+    uint64_t composition_hits;
+} compositor_scene_cache_stats_t;
+
+int compositor_scene_cache_begin(uint64_t signature);
+void compositor_scene_cache_add_node(const compositor_scene_node_t *node);
+void compositor_scene_cache_finish(int screen_width, int screen_height);
+void compositor_scene_cache_invalidate(int clear_nodes);
+const compositor_scene_node_t *compositor_scene_cache_nodes(int *node_count);
+void compositor_scene_cache_get_stats(compositor_scene_cache_stats_t *stats);
+
 #endif
