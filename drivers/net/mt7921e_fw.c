@@ -46,6 +46,7 @@
 #define FW_FEATURE_SET_KEY_MASK     (3U << 1)
 #define FW_FEATURE_ENCRYPT_MODE     (1U << 4)
 #define FW_FEATURE_OVERRIDE_ADDR    (1U << 5)
+#define FW_FEATURE_NON_DL           (1U << 6)
 #define FW_START_OVERRIDE           (1U << 0)
 
 typedef struct __attribute__((packed)) {
@@ -452,6 +453,14 @@ static int download_ram(void) {
                 << DL_MODE_KEY_SHIFT;
         if(feature & FW_FEATURE_ENCRYPT_MODE)
             mode |= DL_CONFIG_ENCRY_MODE_SEL;
+
+        if(feature & FW_FEATURE_NON_DL) {
+            printk(KERN_INFO "mt7921e: RAM region %u/%u is non-download (type=%u); skipping %u bytes\n",
+                   i + 1U, (unsigned)trailer->n_region,
+                   regions[i].type, length);
+            offset += length;
+            continue;
+        }
 
         if(feature & FW_FEATURE_OVERRIDE_ADDR)
             override_address = address;
