@@ -44,8 +44,16 @@ typedef struct dhcp_lease {
     uint32_t lease_seconds;
 } dhcp_lease_t;
 
-static pthread_t dhcp_thread;
-static volatile int dhcp_started;
+#define DHCP_MAX_INTERFACES 8U
+
+typedef struct dhcp_worker_context {
+    pthread_t thread;
+    char ifname[IFNAMSIZ];
+    int started;
+} dhcp_worker_context_t;
+
+static dhcp_worker_context_t dhcp_workers[DHCP_MAX_INTERFACES];
+static pthread_mutex_t dhcp_workers_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint64_t monotonic_ms(void) {
     struct timespec ts;
@@ -258,6 +266,20 @@ static int apply_lease(int ctl, const char *ifname, const dhcp_lease_t *lease,
     return 0;
 }
 
+static int interface_has_carrier(int ctl, const char *ifname) {
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    snprintf(request.ifr_name, IFNAMSIZ, "%s", ifname);
+    if(ioctl(ctl, SIOCGIFFLAGS, &request) < 0)
+        return 0;
+    return (request.ifr_flags & IFF_RUNNING) != 0;
+}
+
+static void wait_for_carrier(int ctl, const char *ifname) {
+    while(!interface_has_carrier(ctl, ifname))
+        sleep_seconds(1);
+}
+
 static void *dhcp_worker(void *opaque) {
     const char *ifname = (const char *) opaque;
     int ctl = socket(AF_INET, SOCK_DGRAM, 0);
@@ -307,6 +329,12 @@ static void *dhcp_worker(void *opaque) {
     dhcp_lease_t lease, previous;
     int have_lease = 0;
     for(;;) {
+        /*
+         * Do not start DHCP on a disconnected Wi-Fi interface. The driver
+         * raises IFF_RUNNING only after link authentication is complete.
+         * Ethernet uses the same path, so DHCP behaviour is consistent.
+         */
+        wait_for_carrier(ctl, ifname);
         struct in_addr zero = {0};
         int acquired = 0;
         for(int attempt = 0; !acquired; attempt++) {
@@ -362,15 +390,48 @@ static void *dhcp_worker(void *opaque) {
     return NULL;
 }
 
-int netd_dhcp_start_default(void) {
-    if(__atomic_exchange_n(&dhcp_started, 1, __ATOMIC_ACQ_REL))
-        return 0;
-    int error = pthread_create(&dhcp_thread, NULL, dhcp_worker, (void *) "eth0");
+int netd_dhcp_start_interface(const char *ifname) {
+    if(ifname == NULL || ifname[0] == 0 || strlen(ifname) >= IFNAMSIZ) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    pthread_mutex_lock(&dhcp_workers_lock);
+    dhcp_worker_context_t *slot = NULL;
+    for(uint32_t i = 0; i < DHCP_MAX_INTERFACES; i++) {
+        if(dhcp_workers[i].started &&
+           strcmp(dhcp_workers[i].ifname, ifname) == 0) {
+            pthread_mutex_unlock(&dhcp_workers_lock);
+            return 0;
+        }
+        if(!dhcp_workers[i].started && slot == NULL)
+            slot = &dhcp_workers[i];
+    }
+    if(slot == NULL) {
+        pthread_mutex_unlock(&dhcp_workers_lock);
+        errno = ENOSPC;
+        return -1;
+    }
+
+    memset(slot, 0, sizeof(*slot));
+    memcpy(slot->ifname, ifname, strlen(ifname) + 1);
+    slot->started = 1;
+    int error = pthread_create(&slot->thread, NULL, dhcp_worker, slot->ifname);
     if(error) {
-        __atomic_store_n(&dhcp_started, 0, __ATOMIC_RELEASE);
+        memset(slot, 0, sizeof(*slot));
+        pthread_mutex_unlock(&dhcp_workers_lock);
         errno = error;
         return -1;
     }
-    (void) pthread_detach(dhcp_thread);
+    (void) pthread_detach(slot->thread);
+    pthread_mutex_unlock(&dhcp_workers_lock);
+    return 0;
+}
+
+int netd_dhcp_start_default(void) {
+    int ethernet = netd_dhcp_start_interface("eth0");
+    int wireless = netd_dhcp_start_interface("wlan0");
+    if(ethernet < 0 && wireless < 0)
+        return -1;
     return 0;
 }
