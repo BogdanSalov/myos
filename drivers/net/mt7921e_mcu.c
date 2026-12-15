@@ -129,6 +129,32 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
     return result;
 }
 
+/*
+ * Linux mt7921_mcu_set_chan_info(SET_RX_PATH) uses the same 76-byte
+ * channel-info request as CHANNEL_SWITCH, but rx_streams is an antenna
+ * bitmask rather than a stream count. Start on 2.4 GHz channel 1; this is
+ * only the initial RX-path configuration, not a regulatory channel list.
+ */
+int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
+                            uint8_t spatial_streams, uint32_t timeout_ms) {
+    if(spatial_streams == 0U || spatial_streams > 4U)
+        return -1;
+    uint8_t payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
+    int length = mt7921e_mcu_build_channel_switch(
+        payload, sizeof(payload), band, channel, spatial_streams);
+    if(length < 0)
+        return -1;
+
+    payload[4] = (uint8_t)((1U << spatial_streams) - 1U);
+    payload[5] = 0U; /* CH_SWITCH_NORMAL */
+    size_t response_length = 0U;
+    int result = mt7921e_mcu_send(0xedU, 0x4eU, MT7921E_MCU_F_SET,
+                                  payload, (size_t)length, NULL, 0U,
+                                  &response_length, timeout_ms);
+    memset(payload, 0, sizeof(payload));
+    return result;
+}
+
 int mt7921e_mcu_build_command(void *output, size_t capacity,
                               uint8_t command, uint8_t ext_command,
                               uint8_t sequence, uint8_t flags,
