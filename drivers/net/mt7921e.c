@@ -462,6 +462,7 @@ typedef struct {
     uint16_t tx_sequence;
     uint64_t replay_counter;
     uint8_t have_replay_counter;
+    uint8_t anonce[32];
     uint8_t ptk[MT7921E_WPA2_PTK_SIZE];
 } mt7921e_wpa2_station_t;
 
@@ -494,6 +495,8 @@ int mt7921e_wpa2_station_configure(
                         sizeof(mt7921e_wpa2_station.pmk));
     mt7921e_crypto_wipe(mt7921e_wpa2_station.ptk,
                         sizeof(mt7921e_wpa2_station.ptk));
+    mt7921e_crypto_wipe(mt7921e_wpa2_station.anonce,
+                        sizeof(mt7921e_wpa2_station.anonce));
     memcpy(mt7921e_wpa2_station.pmk, pmk, MT7921E_WPA2_PMK_SIZE);
     memcpy(mt7921e_wpa2_station.bssid, authenticator, 6U);
     memcpy(mt7921e_wpa2_station.station, supplicant, 6U);
@@ -521,6 +524,8 @@ void mt7921e_wpa2_station_reset(void) {
                         sizeof(mt7921e_wpa2_station.pmk));
     mt7921e_crypto_wipe(mt7921e_wpa2_station.ptk,
                         sizeof(mt7921e_wpa2_station.ptk));
+    mt7921e_crypto_wipe(mt7921e_wpa2_station.anonce,
+                        sizeof(mt7921e_wpa2_station.anonce));
     memset(mt7921e_wpa2_station.bssid, 0, sizeof(mt7921e_wpa2_station.bssid));
     memset(mt7921e_wpa2_station.station, 0, sizeof(mt7921e_wpa2_station.station));
     mt7921e_wpa2_station.peer_wlan_index = 0U;
@@ -601,6 +606,8 @@ static void mt7921e_wpa2_station_worker(void) {
     if(mt7921e_wpa2_station.generation == generation &&
        mt7921e_wpa2_station.state == MT7921E_WPA2_STATION_WAIT_M1) {
         memcpy(mt7921e_wpa2_station.ptk, ptk, sizeof(ptk));
+        memcpy(mt7921e_wpa2_station.anonce, key.nonce,
+               sizeof(mt7921e_wpa2_station.anonce));
         mt7921e_wpa2_station.replay_counter = accepted_replay;
         mt7921e_wpa2_station.have_replay_counter = 1U;
         mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_WAIT_M3;
