@@ -184,6 +184,34 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         m1_replay_out == 7U && m1_anonce[0] == 0x5aU &&
         m1_anonce[31] == 0x5aU;
     check("WPA2 message 1 validates flags, key length and ANonce", m1_valid);
+    uint8_t handshake_mpdu[MT7921E_WPA2_M2_MPDU_MAX];
+    uint8_t handshake_ptk[MT7921E_WPA2_PTK_SIZE];
+    uint64_t handshake_replay = 0U;
+    int handshake_m2_length = mt7921e_wpa2_process_message1(
+        &parsed, test_pmk, aa, spa, snonce, 0, 0U, 0x124U,
+        handshake_mpdu, sizeof(handshake_mpdu),
+        &handshake_replay, handshake_ptk);
+    int handshake_m2_ok =
+        handshake_m2_length == (int)sizeof(handshake_mpdu) &&
+        handshake_replay == 7U &&
+        memcmp(handshake_ptk, expected_ptk, sizeof(handshake_ptk)) == 0 &&
+        handshake_mpdu[0] == 0x08U && handshake_mpdu[1] == 0x01U &&
+        memcmp(handshake_mpdu + 24U + 8U, m2, sizeof(m2)) == 0;
+    check("WPA2 M1-to-M2 transition builds authenticated station MPDU",
+          handshake_m2_ok);
+    int handshake_replay_reject =
+        mt7921e_wpa2_process_message1(
+            &parsed, test_pmk, aa, spa, snonce, 1, 7U, 0x124U,
+            handshake_mpdu, sizeof(handshake_mpdu),
+            &handshake_replay, handshake_ptk) < 0 &&
+        handshake_replay == 0U;
+    int handshake_failure_wipes = 1;
+    for(size_t i = 0; i < sizeof(handshake_ptk); i++)
+        handshake_failure_wipes = handshake_failure_wipes &&
+                                  handshake_ptk[i] == 0U;
+    check("WPA2 M1-to-M2 transition rejects replay and wipes PTK",
+          handshake_replay_reject && handshake_failure_wipes);
+
     memset(m1_anonce, 0xa5, sizeof(m1_anonce));
     m1_replay_out = 0xa5a5a5a5a5a5a5a5ULL;
     int m1_replay_reject = mt7921e_wpa2_validate_message1(
