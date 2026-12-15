@@ -1622,7 +1622,8 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
        request != SIOCGWIFISTATUS &&
        request != SIOCGWIFISCANRESULT &&
        request != SIOCWIFICONNECT &&
-       request != SIOCGWIFICONNECT)
+       request != SIOCGWIFICONNECT &&
+       request != SIOCWIFIDISCONNECT)
         return -ENOIOCTLCMD;
     if(!mt7921e_ready)
         return -ENODEV;
