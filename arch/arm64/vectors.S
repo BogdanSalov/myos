@@ -40,7 +40,7 @@
     mov     x16, #\number
     str     x16, [sp, #280]
     b       arm64_exception_common
-    .space  48
+    .space  16
 .endm
 
 arm64_vectors:
