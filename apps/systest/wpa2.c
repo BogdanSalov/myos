@@ -46,7 +46,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     ethernet[12]=0x08U; ethernet[13]=0x00U;
     for(unsigned i=14U;i<34U;i++) ethernet[i]=(uint8_t)(i*3U);
     int ethernet_to_qos =
-        mt7921e_net_ethernet_to_net_frame(ethernet,34U,net_bssid,net_station,
+        mt7921e_net_ethernet_to_mpdu(ethernet,34U,net_bssid,net_station,
             1U,0x123U,net_frame,sizeof(net_frame),&net_frame_len)==0 &&
         net_frame_len==26U+8U+20U &&
         net_frame[0]==0x88U && net_frame[1]==0x41U &&
@@ -69,7 +69,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memcpy(rx_net_frame+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U);
     for(unsigned i=0U;i<20U;i++) rx_net_frame[34U+i]=(uint8_t)(0xf0U-i);
     int qos_to_ethernet =
-        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
+        mt7921e_net_mpdu_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)==0 &&
         restored_len==34U &&
         memcmp(restored,net_station,6U)==0 &&
@@ -82,19 +82,19 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memcpy(invalid_eth,ethernet,sizeof(invalid_eth));
     invalid_eth[6U]^=1U;
     int spoof_rejected =
-        mt7921e_net_ethernet_to_net_frame(invalid_eth,34U,net_bssid,net_station,
+        mt7921e_net_ethernet_to_mpdu(invalid_eth,34U,net_bssid,net_station,
             0U,1U,net_frame,sizeof(net_frame),&net_frame_len)<0;
     check("MT7921 Ethernet TX rejects a forged source MAC",spoof_rejected);
 
     rx_net_frame[1]|=0x04U; /* More Fragments */
     int fragment_rejected =
-        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
+        mt7921e_net_mpdu_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)<0;
     check("MT7921 Ethernet RX rejects fragmented MPDUs",fragment_rejected);
     rx_net_frame[1]&=(uint8_t)~0x04U;
     rx_net_frame[25U]=0x80U; /* A-MSDU present */
     int amsdu_rejected =
-        mt7921e_net_net_frame_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
+        mt7921e_net_mpdu_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)<0;
     check("MT7921 Ethernet RX rejects unsupported A-MSDU",amsdu_rejected);
     mt7921e_crypto_wipe(ethernet,sizeof(ethernet));
