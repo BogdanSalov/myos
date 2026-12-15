@@ -58,12 +58,14 @@ int main(void) {
     memset(gpos,0,sizeof(gpos));
     gpos_header(gp);
     /* PairPos format 1: xAdvance(first)=-80; placement is not an advance. */
-    put16(gp+46,1); put16(gp+48,20);
-    put16(gp+50,4); put16(gp+52,1); put16(gp+54,1);
+    put16(gp+46,1); put16(gp+48,26);
+    put16(gp+50,7); put16(gp+52,3); put16(gp+54,1);
     put16(gp+56,12);
     put16(gp+58,1); put16(gp+60,2);
-    put16(gp+62,(unsigned)(unsigned short)-80); put16(gp+64,5);
-    put16(gp+66,1); put16(gp+68,1); put16(gp+70,1);
+    put16(gp+62,3); put16(gp+64,(unsigned)(unsigned short)-2);
+    put16(gp+66,(unsigned)(unsigned short)-80);
+    put16(gp+68,5); put16(gp+70,7);
+    put16(gp+72,1); put16(gp+74,1); put16(gp+76,1);
 
     memset(&face,0,sizeof(face));
     face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=72;
@@ -71,7 +73,9 @@ int main(void) {
     {
         font_ot_pair_adjustment_t pair;
         if(font_ot_get_pair_adjustment(&face,1,2,&pair)!=FONT_OT_OK ||
+           pair.first.x_placement!=3 || pair.first.y_placement!=-2 ||
            pair.first.x_advance!=-80 || pair.second.x_placement!=5 ||
+           pair.second.y_placement!=7 ||
            font_ot_get_kerning(&face,1,2)!=-80 ||
            font_ot_get_kerning(&face,1,3)!=0) {
         fprintf(stderr,"FAIL: GPOS PairPos format 1: %d\n", font_ot_get_kerning(&face,1,2));
