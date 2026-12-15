@@ -1364,7 +1364,7 @@ static int mt7921e_wpa2_rx_accept_protected(
     uint8_t *frame, size_t frame_length,
     const mt7921e_dma_rx_security_t *security) {
     if(!frame || !security || frame_length<24U ||
-       security->cipher_mode!=4U || !security->decrypted ||
+       security->cipher_mode!=3U || !security->decrypted ||
        security->packet_number==0U)
         return -1;
 
