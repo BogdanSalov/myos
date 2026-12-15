@@ -146,7 +146,6 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.frame_min_ms, (unsigned long long)stats.frame_max_ms,
            (unsigned long long)stats.pixels_composed, (unsigned long long)stats.bytes_written,
            (unsigned long long)stats.fullscreen_frames);
-    fflush(stdout);
 }
 
 /* ------------------------------------------------------------------------- */
