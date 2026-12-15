@@ -32,7 +32,8 @@ int gui_font_set_size(gui_font_t *font, uint32_t pixel_size);
 /* Release the instance and all owned memory. NULL is accepted. */
 void gui_font_destroy(gui_font_t *font);
 
-/* Pixel width using horizontal advances (no shaping or kerning). */
+/* Pixel width using horizontal advances and supported pair adjustments;
+ * script shaping, ligatures and bidirectional layout are not performed. */
 int gui_font_width(const gui_font_t *font, const char *utf8);
 
 /* Draw UTF-8 text. y is the baseline; color is 0xRRGGBB.
