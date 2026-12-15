@@ -222,23 +222,45 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 4/7: query GET_NIC_CAPAB (0x8a)\n");
+    printk(KERN_INFO "mt7921e: init step 4/9: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 5/7: initialize wireless resource profile\n");
+    printk(KERN_INFO "mt7921e: init step 5/9: parse and apply CLC power/channel tables\n");
+    if(mt7921e_firmware_apply_clc() < 0) {
+        mt7921e_bringup_failed("CLC firmware configuration");
+        return;
+    }
+
+    /*
+     * Match mt76_connac_mcu_set_mac_enable(): MAC_INIT_CTRL, enable=1,
+     * band=0. Wait for the MCU acknowledgement before publishing the device.
+     */
+    printk(KERN_INFO "mt7921e: init step 6/9: enable MAC (MAC_INIT_CTRL 0x46)\n");
+    const uint8_t mac_enable_request[4] = {1U, 0U, 0U, 0U};
+    uint8_t mac_enable_response[16];
+    size_t mac_enable_response_length = 0U;
+    if(mt7921e_mcu_send(0xedU, 0x46U, MT7921E_MCU_F_SET,
+                        mac_enable_request, sizeof(mac_enable_request),
+                        mac_enable_response, sizeof(mac_enable_response),
+                        &mac_enable_response_length, 3000U) < 0) {
+        mt7921e_bringup_failed("MAC_INIT_CTRL");
+        return;
+    }
+
+    printk(KERN_INFO "mt7921e: init step 7/9: initialize wireless resource profile\n");
     if(mt7921e_resources_init_station_profile() < 0) {
         mt7921e_bringup_failed("wireless resource profile");
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 6/7: register wireless control interface\n");
+    printk(KERN_INFO "mt7921e: init step 8/9: register wireless control interface\n");
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_bringup_failed("wireless control registration");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 7/7: register network interface\n");
+    printk(KERN_INFO "mt7921e: init step 9/9: register network interface\n");
     if(mt7921e_register_netdev()<0) {
         mt7921e_bringup_failed("network device registration");
         return;
