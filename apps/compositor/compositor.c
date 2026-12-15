@@ -218,27 +218,6 @@ static void mark_damage_rect(const window_t *w) {
     dirty=1;
 }
 
-/* Sample raster calls at a configurable interval; frame/stage timing is always exact. */
-static uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint32_t percentile) {
-    uint64_t sorted[PROFILE_WINDOW];
-    if(!count) return 0;
-    if(count > PROFILE_WINDOW) count = PROFILE_WINDOW;
-    for(uint32_t i = 0; i < count; i++) sorted[i] = samples[i];
-    for(uint32_t i = 1; i < count; i++) {
-        uint64_t value = sorted[i];
-        uint32_t j = i;
-        while(j && sorted[j - 1] > value) {
-            sorted[j] = sorted[j - 1];
-            j--;
-        }
-        sorted[j] = value;
-    }
-    uint32_t rank = (count * percentile + 99) / 100;
-    if(!rank) rank = 1;
-    if(rank > count) rank = count;
-    return sorted[rank - 1];
-}
-
 static int scene_node_count;
 static uint64_t scene_cache_rebuilds, scene_cache_hits;
 static uint64_t composition_cache_rebuilds, composition_cache_hits;
