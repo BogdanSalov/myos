@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <arch/arm64/gicv3.h>
+#include <arch/arm64/timer.h>
 
 #define GICD_CTLR             0x0000
 #define GICD_IGROUPR          0x0080
@@ -19,6 +20,7 @@
 #define GICR_WAKER_CHILDREN_ASLEEP (1u << 2)
 #define GIC_INTID_SPURIOUS_MIN 1020u
 #define GIC_SGI_TEST_ID        1u
+#define GIC_PPI_PHYSICAL_TIMER  30u
 
 static volatile uint32_t *const gicd =
     (volatile uint32_t *)ARM64_GICD_BASE;
@@ -79,9 +81,12 @@ int arm64_gicv3_init(void) {
     /* All implemented SGIs/PPIs are Group 1 Non-secure, initially disabled. */
     mmio_write32(gicr, GICR_SGI_BASE + GICR_IGROUPR0, 0xffffffffu);
     mmio_write32(gicr, GICR_SGI_BASE + GICR_ISENABLER0,
-                 1u << GIC_SGI_TEST_ID);
+                 (1u << GIC_SGI_TEST_ID) | (1u << GIC_PPI_PHYSICAL_TIMER));
     mmio_write8((volatile uint8_t *)gicr,
                 GICR_SGI_BASE + GICR_IPRIORITYR0 + GIC_SGI_TEST_ID,
+                0x80u);
+    mmio_write8((volatile uint8_t *)gicr,
+                GICR_SGI_BASE + GICR_IPRIORITYR0 + GIC_PPI_PHYSICAL_TIMER,
                 0x80u);
 
     /* Route the distributor to the affinity-routing GICv3 model. */
@@ -115,6 +120,8 @@ void arm64_gicv3_handle_irq(void) {
 
     if(intid == GIC_SGI_TEST_ID)
         ++irq_test_count;
+    else if(intid == GIC_PPI_PHYSICAL_TIMER)
+        arm64_timer_handle_irq();
 
     /* EOImode is left disabled: EOIR performs priority drop and deactivation. */
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb"
