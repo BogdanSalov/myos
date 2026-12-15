@@ -45,6 +45,21 @@ int mt7921e_wpa2_build_eapol_mpdu(
     uint16_t sequence_number, const void *eapol, size_t eapol_length);
 
 /*
+ * Validate AP message 1, generate a fresh SNonce, derive PTK, and build
+ * the station-to-AP EAPOL message 2 MPDU. The caller must transmit the
+ * returned frame only after this function succeeds and retain PTK securely.
+ * Returns MPDU length; all output buffers are wiped on failure.
+ */
+#define MT7921E_WPA2_M2_MPDU_MAX (MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE + 99U)
+int mt7921e_wpa2_process_message1(
+    const mt7921e_eapol_key_t *key,
+    const uint8_t pmk[32], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], int have_previous_replay,
+    uint64_t previous_replay_counter, uint16_t sequence_number,
+    void *mpdu, size_t mpdu_capacity, uint64_t *replay_counter,
+    uint8_t ptk[64]);
+
+/*
  * Extract an EAPOL-Key packet from an AP-to-station 802.11 data MPDU.
  * Supports ordinary and QoS AP-to-station data headers.
  * Returns 1 for EAPOL-Key, 0 for other valid data traffic, -1 malformed or
