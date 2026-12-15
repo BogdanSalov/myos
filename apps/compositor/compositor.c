@@ -1422,7 +1422,7 @@ static void report_window_profiles() {
         printf("compositor: profile window id=%u role=%d title=%.24s frames=%llu "
                "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
                "surface_ns_avg=%llu surface_ns_min=%llu surface_ns_max=%llu "
-               "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\\n",
+               "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\n",
                w->id, w->role, w->title,
                (unsigned long long)w->profile_frames,
                (unsigned long long)(w->profile_render_ns / w->profile_frames),
@@ -1506,10 +1506,10 @@ static void compose() {
             w->profile_surface_ns += surface_elapsed;
             if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
             if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
-            int sx0 = w->x < 0 ? 0 : w->x, sy0 = w->y < 0 ? 0 : w->y;
+            int sx0 = w->x < x0 ? x0 : w->x, sy0 = w->y < y0 ? y0 : w->y;
             int sx1 = w->x + w->w, sy1 = w->y + w->h;
-            if(sx1 > (int)fb.width) sx1 = (int)fb.width;
-            if(sy1 > (int)fb.height) sy1 = (int)fb.height;
+            if(sx1 > x1) sx1 = x1;
+            if(sy1 > y1) sy1 = y1;
             if(sx1 > sx0 && sy1 > sy0)
                 w->profile_surface_pixels += (uint64_t)(sx1-sx0) * (uint64_t)(sy1-sy0);
             w->profile_blit_calls++;
