@@ -366,7 +366,7 @@ static void stats_report(const char *tag, uint64_t now) {
            scene_node_count, (unsigned long long)scene_cache_rebuilds,
            (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
            (unsigned long long)composition_cache_hits, renderer_optimized && scenegraph_enabled);
-    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\\n",
+    printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\n",
            scenegraph_enabled, scene_node_count, scene_node_peak);
 }
 
@@ -661,7 +661,7 @@ static void warm_framebuffers(void) {
     unsigned long start = ticks();
     memcpy(back, wallpaper, fb.size);
     memcpy(screen, wallpaper, fb.size);
-    printf("compositor: framebuffer warmup bytes=%llu elapsed_ms=%llu\\n",
+    printf("compositor: framebuffer warmup bytes=%llu elapsed_ms=%llu\n",
            (unsigned long long)fb.size,
            (unsigned long long)(ticks() - start));
 }
@@ -2019,7 +2019,7 @@ static void key_event(input_event_t *e) {
         scene_cache_valid = 0;
         if(!scenegraph_enabled) scene_node_count = 0;
         mark_full_dirty();
-        printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\\n",
+        printf("compositor: scenegraph/cache %s (Ctrl+Alt+G toggles; renderer remains %s)\n",
                scenegraph_enabled ? "enabled" : "disabled",
                renderer_optimized ? "optimized" : "baseline");
         return;
@@ -2355,7 +2355,7 @@ int main(int argc, char **argv) {
             const char *mode = argv[++i];
             if(strcmp(mode, "on") == 0) scenegraph_enabled = 1;
             else if(strcmp(mode, "off") == 0) scenegraph_enabled = 0;
-            else { printf("compositor: invalid scenegraph mode: %s\\n", mode); return 2; }
+            else { printf("compositor: invalid scenegraph mode: %s\n", mode); return 2; }
         } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
