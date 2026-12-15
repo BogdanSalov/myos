@@ -94,11 +94,7 @@
 
 /* Prefetch SRAM allocation: base is in 16-byte units, depth in descriptors. */
 #define MT7921E_PREFETCH(base, depth) (((uint32_t) (base) << 16) | (depth))
-#define MT7921E_RX0_PREFETCH         MT7921E_PREFETCH(0x000, 4)
-#define MT7921E_RX2_PREFETCH         MT7921E_PREFETCH(0x040, 4)
-#define MT7921E_TX16_PREFETCH        MT7921E_PREFETCH(0x340, 4)
-#define MT7921E_TX0_PREFETCH         MT7921E_PREFETCH(0x140, 4)
-#define MT7921E_TX17_PREFETCH        MT7921E_PREFETCH(0x380, 4)
+#define MT7921E_TX0_PREFETCH         0x00000004U
 
 #define MT7921E_REG_RING_BASE        0x0U
 #define MT7921E_REG_RING_COUNT       0x4U
@@ -454,11 +450,12 @@ static void rx_ring_program(const mt7921e_rx_ring_t *ring) {
 }
 
 static void prefetch_program(void) {
+    /*
+     * Match mt7921_dma_init() in Linux: only TX ring 0 gets an explicit
+     * prefetch configuration. Leave MCU/firmware/RX queue prefetch registers
+     * at their hardware defaults instead of guessing SRAM allocations.
+     */
     ring_write(MT7921E_TX_RING0_EXT_CTRL, MT7921E_TX0_PREFETCH);
-    ring_write(MT7921E_RX_RING0_EXT_CTRL, MT7921E_RX0_PREFETCH);
-    ring_write(MT7921E_RX_RING2_EXT_CTRL, MT7921E_RX2_PREFETCH);
-    ring_write(MT7921E_TX_RING16_EXT_CTRL, MT7921E_TX16_PREFETCH);
-    ring_write(MT7921E_TX_RING17_EXT_CTRL, MT7921E_TX17_PREFETCH);
 }
 
 /*
