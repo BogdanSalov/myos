@@ -38,6 +38,8 @@ typedef struct {
     uint8_t rx_stbc;
     uint8_t hardware_path;
     uint8_t he;
+    uint8_t has_chip_cap;
+    uint64_t chip_cap;
 } mt7921e_mcu_capabilities_t;
 
 /*
