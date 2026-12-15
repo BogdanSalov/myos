@@ -222,12 +222,12 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 4/9: query GET_NIC_CAPAB (0x8a)\n");
+    printk(KERN_INFO "mt7921e: init step 4/11: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 5/9: parse and apply CLC power/channel tables\n");
+    printk(KERN_INFO "mt7921e: init step 5/11: parse and apply CLC power/channel tables\n");
     if(mt7921e_firmware_apply_clc(mt7921e_capabilities.chip_cap) < 0) {
         mt7921e_bringup_failed("CLC firmware configuration");
         return;
@@ -237,7 +237,7 @@ void mt7921e_firmware_init(void) {
      * Match mt76_connac_mcu_set_mac_enable(): MAC_INIT_CTRL, enable=1,
      * band=0. Wait for the MCU acknowledgement before publishing the device.
      */
-    printk(KERN_INFO "mt7921e: init step 6/9: enable MAC (MAC_INIT_CTRL 0x46)\n");
+    printk(KERN_INFO "mt7921e: init step 6/11: enable MAC (MAC_INIT_CTRL 0x46)\n");
     const uint8_t mac_enable_request[4] = {1U, 0U, 0U, 0U};
     uint8_t mac_enable_response[16];
     size_t mac_enable_response_length = 0U;
@@ -249,17 +249,17 @@ void mt7921e_firmware_init(void) {
         return;
     }
 
+    printk(KERN_INFO "mt7921e: init step 7/11: install conservative world channel domain (2.4 GHz ch 1-11)\n");
+    if(mt7921e_mcu_set_world_channel_domain(3000U) < 0) {
+        mt7921e_bringup_failed("SET_CHAN_DOMAIN");
+        return;
+    }
+
     printk(KERN_INFO "mt7921e: init step 8/11: initialize RX path on 2.4 GHz channel 1\n");
     if(mt7921e_mcu_set_rx_path(1U, 1U,
                                mt7921e_capabilities.spatial_streams,
                                3000U) < 0) {
         mt7921e_bringup_failed("SET_RX_PATH");
-        return;
-    }
-
-    printk(KERN_INFO "mt7921e: init step 7/11: install conservative world channel domain (2.4 GHz ch 1-11)\n");
-    if(mt7921e_mcu_set_world_channel_domain(3000U) < 0) {
-        mt7921e_bringup_failed("SET_CHAN_DOMAIN");
         return;
     }
 
