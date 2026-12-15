@@ -78,12 +78,13 @@ typedef struct {
     mx_handle_t h;              // client channel
     int trusted;                // the shell's connection (-s): panels, the window list
     int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
+    int window_count;           // surfaces currently owned by this client
 } client_t;
 
 typedef struct {
     int used;
     uint32_t id;
-    int client;
+    client_t *owner;            // owning GUI client; valid while this window exists
     int role;                   // GUI_ROLE_*
     int x, y;                   // top left of the contents on the screen
     int w, h;                   // the buffer
@@ -693,7 +694,7 @@ static int boxes(window_t *w) {
 
 static int send_to(window_t *w, gui_msg_t *m) {
     m->win = w->id;
-    mx_handle_t channel = clients[w->client].h;
+    mx_handle_t channel = w->owner ? w->owner->h : MX_HANDLE_INVALID;
     if(channel == MX_HANDLE_INVALID) {
         errno = EPIPE;
         return -1;
@@ -741,7 +742,7 @@ static void flush_frame_notifications(void) {
 
 static int find_window(int client, uint32_t id) {
     for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].id == id && wins[i].client == client)
+        if(wins[i].used && wins[i].id == id && wins[i].owner == &clients[client])
             return i;
     return -1;
 }
@@ -1080,7 +1081,10 @@ static void activate(int i) {
 static void remove_window(int i) {
     window_t *w = &wins[i];
     int role = w->role;
+    client_t *owner = w->owner;
     uint32_t id = w->id, ret = w->ret_focus;
+    if(owner && owner->window_count > 0)
+        owner->window_count--;
     dismiss_children(i);
     for(int k = 0; k < MAX_WINDOWS; k++)
         if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
@@ -1182,7 +1186,7 @@ static int window_at(int x, int y, int *part) {
 static void drop_client(int c) {
     clients[c].watch = 0;
     for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].client == c)
+        if(wins[i].used && wins[i].owner == &clients[c])
             remove_window(i);
     clients[c].active = 0;
     clients[c].trusted = 0;
@@ -1239,7 +1243,8 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     w->id = next_id++;
     w->profile_render_min_ns = UINT64_MAX;
     w->profile_surface_min_ns = UINT64_MAX;
-    w->client = c;
+    w->owner = &clients[c];
+    clients[c].window_count++;
     w->role = role;
     w->w = m->w;
     w->h = m->h;
@@ -1398,7 +1403,7 @@ static int client_request(int c) {
                 err = ENOENT;
                 break;
             }
-            if(!clients[c].trusted && wins[t].client != c) {
+            if(!clients[c].trusted && wins[t].owner != &clients[c]) {
                 err = EPERM;
                 break;
             }
@@ -2409,10 +2414,10 @@ int main(int argc, char **argv) {
                 read_input(&seat.mouse, 0);
             } else if(clients[who].active && client_request(who) < 0) {
                 int c = who;
-                if(drag >= 0 && wins[drag].client == c) drag = -1;
-                if(sizing >= 0 && wins[sizing].client == c) sizing = -1;
-                if(grab >= 0 && wins[grab].client == c) grab = -1;
-                if(hover >= 0 && wins[hover].client == c) hover = -1;
+                if(drag >= 0 && wins[drag].owner == &clients[c]) drag = -1;
+                if(sizing >= 0 && wins[sizing].owner == &clients[c]) sizing = -1;
+                if(grab >= 0 && wins[grab].owner == &clients[c]) grab = -1;
+                if(hover >= 0 && wins[hover].owner == &clients[c]) hover = -1;
                 drop_client(c);
             }
         }
