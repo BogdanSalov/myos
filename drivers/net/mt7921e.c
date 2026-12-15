@@ -114,11 +114,13 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
+    printk(KERN_INFO "mt7921e: probe step 1/4: acquire device ownership and check WFSYS\n");
     if(mt7921e_power_init(mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: device ownership or WFSYS initialization failed\n");
         return -1;
     }
 
+    printk(KERN_INFO "mt7921e: probe step 2/4: prepare WFDMA rings\n");
     if(mt7921e_dma_prepare(mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: WFDMA pre-firmware preparation failed\n");
         mt7921e_power_release(mmio, (size_t) bar->size);
@@ -126,6 +128,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     }
     mt7921e_mmio = (volatile uint8_t *) mmio;
 
+    printk(KERN_INFO "mt7921e: probe step 3/4: reset WFDMA/DMASHDL\n");
     if(mt7921e_dma_reset() < 0) {
         printk(KERN_ERR "mt7921e: WFDMA/DMASHDL reset failed\n");
         mt7921e_mmio = NULL;
@@ -135,6 +138,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     }
 
     mt7921e_pci_device = dev;
+    printk(KERN_INFO "mt7921e: probe step 4/4 complete; PCI device mapped and DMA rings ready\n");
 
     printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
            "BAR0 0x%lx (%lu bytes), link %s x%u\n",
@@ -175,6 +179,7 @@ static void mt7921e_bringup_failed(const char *stage) {
 void mt7921e_firmware_init(void) {
     if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
+    printk(KERN_INFO "mt7921e: init step 1/7: load and validate firmware files\n");
     if(mt7921e_firmware_load() < 0) {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\n");
         return;
@@ -185,27 +190,33 @@ void mt7921e_firmware_init(void) {
            (unsigned long) fw->patch.size,
            (unsigned long) fw->ram.size);
 
+    printk(KERN_INFO "mt7921e: init step 2/7: enable PCI bus mastering\n");
     if(pci_enable_busmaster(mt7921e_pci_device) < 0) {
         mt7921e_bringup_failed("PCI bus mastering");
         return;
     }
+    printk(KERN_INFO "mt7921e: init step 3/7: start WFDMA TX/RX\n");
     if(mt7921e_dma_start() < 0) {
         mt7921e_bringup_failed("WFDMA start");
         return;
     }
+    printk(KERN_INFO "mt7921e: init step 4/7: download patch and RAM firmware; start N9\n");
     if(mt7921e_firmware_download() < 0) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
     }
+    printk(KERN_INFO "mt7921e: init step 5/7: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
     }
+    printk(KERN_INFO "mt7921e: init step 6/7: initialize wireless resource profile\n");
     if(mt7921e_resources_init_station_profile() < 0) {
         mt7921e_bringup_failed("wireless resource profile");
         return;
     }
 
+    printk(KERN_INFO "mt7921e: init step 7/7: register wireless control and network interface\n");
     mt7921e_ready = 1;
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_ready = 0;
