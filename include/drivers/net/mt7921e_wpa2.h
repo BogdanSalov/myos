@@ -82,6 +82,18 @@ int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
                                       const uint8_t kek[16],
                                       uint8_t gtk[16], uint8_t *gtk_id);
 
+/*
+ * Build WPA2 message 4 after M3 MIC/replay validation and successful key
+ * installation. M4 echoes the M3 replay counter and carries no key data.
+ * Returns the station-to-AP MPDU length; output is wiped on failure.
+ */
+#define MT7921E_WPA2_M4_EAPOL_SIZE 99U
+#define MT7921E_WPA2_M4_MPDU_MAX (MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE + MT7921E_WPA2_M4_EAPOL_SIZE)
+int mt7921e_wpa2_build_message4(
+    const uint8_t kck[16], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], uint64_t replay_counter,
+    uint16_t sequence_number, void *mpdu, size_t mpdu_capacity);
+
 /* Bounded handoff from the RX poller to the station-handshake worker. */
 #define MT7921E_WPA2_RX_QUEUE_DEPTH 4U
 #define MT7921E_WPA2_RX_FRAME_MAX 4096U
