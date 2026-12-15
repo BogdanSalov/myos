@@ -200,6 +200,11 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("WFDMA start");
         return;
     }
+    printk(KERN_INFO "mt7921e: MCU init: acquire TOP_LPCR driver ownership and disable PCIe L0s\n");
+    if(mt7921e_mcu_driver_own() < 0) {
+        mt7921e_bringup_failed("MCU driver ownership");
+        return;
+    }
     printk(KERN_INFO "mt7921e: init step 4/7: download patch and RAM firmware; start N9\n");
     if(mt7921e_firmware_download() < 0) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
