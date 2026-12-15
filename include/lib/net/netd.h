@@ -24,7 +24,8 @@ enum netd_operation {
     NETD_OP_ROUTE_ADD,
     NETD_OP_ROUTE_DELETE,
     NETD_OP_GET_DNS,
-    NETD_OP_SET_DNS
+    NETD_OP_SET_DNS,
+    NETD_OP_RESOLVE_A
 };
 
 typedef struct netd_interface {
@@ -62,6 +63,19 @@ typedef struct netd_dns_config {
     uint32_t servers[NETD_MAX_DNS_SERVERS]; /* network byte order */
 } netd_dns_config_t;
 
+#define NETD_DNS_NAME_MAX 256U
+#define NETD_DNS_MAX_ADDRESSES 8U
+
+typedef struct netd_dns_query {
+    char name[NETD_DNS_NAME_MAX];
+    uint32_t server;
+} netd_dns_query_t;
+
+typedef struct netd_dns_result {
+    uint32_t count;
+    uint32_t addresses[NETD_DNS_MAX_ADDRESSES];
+} netd_dns_result_t;
+
 typedef struct netd_request {
     uint32_t version;
     uint32_t operation;
@@ -75,6 +89,7 @@ typedef struct netd_request {
         netd_ipv4_config_t ipv4;
         netd_route_config_t route;
         netd_dns_config_t dns;
+        netd_dns_query_t dns_query;
     } data;
 } netd_request_t;
 
@@ -90,6 +105,7 @@ typedef struct netd_reply {
         wifi_scan_result_t scan_result;
         wifi_connect_status_t connect_status;
         netd_dns_config_t dns;
+        netd_dns_result_t dns_result;
     } data;
 } netd_reply_t;
 
