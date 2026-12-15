@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: include/lib/gui.h)
  *
- *   compositor [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
  *
  * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
  * repository, copied to every disk), else the same file on the disk the
@@ -112,6 +112,7 @@ static int focus = -1;                      // window index with the keyboard
 static uint32_t next_id = 1;
 static int cx, cy;                          // the pointer
 static int dirty = 1;
+static int renderer_optimized = 1; /* 0: full-redraw baseline, 1: partial redraw */
 static int full_redraw_required = 1, partial_damage_valid;
 static int damage_x0, damage_y0, damage_x1, damage_y1;
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
@@ -195,7 +196,7 @@ static uint64_t profile_now_ns(void) {
 static void stats_report(const char *tag, uint64_t now) {
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
     uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
-    printf("compositor: stats %s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
+    printf("compositor: stats %s renderer=%s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
            "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
            "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
            "pixels=%llu bytes=%llu fullscreen_frames=%llu "
@@ -210,7 +211,8 @@ static void stats_report(const char *tag, uint64_t now) {
            "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_samples=%llu rect_draw_ns_avg=%llu "
            "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_samples=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
-           tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
+           tag, renderer_optimized ? "optimized" : "baseline",
+           (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
            (unsigned long long)(stats.frames ? stats.render_ms / stats.frames : 0),
            (unsigned long long)stats.render_min_ms, (unsigned long long)stats.render_max_ms,
@@ -1213,7 +1215,7 @@ static int client_request(int c) {
         case GUI_DAMAGE:
             if(i >= 0) {
                 wins[i].frame_wanted = 1;
-                if(full_redraw_required) mark_full_dirty();
+                if(!renderer_optimized || full_redraw_required) mark_full_dirty();
                 else mark_damage_rect(&wins[i]);
             }
             break;
@@ -1373,7 +1375,7 @@ static void compose() {
         }
     }
 
-    int partial = !full_redraw_required && partial_damage_valid;
+    int partial = renderer_optimized && !full_redraw_required && partial_damage_valid;
     int x0 = partial ? damage_x0 : 0;
     int y0 = partial ? damage_y0 : 0;
     int x1 = partial ? damage_x1 : (int)fb.width;
@@ -1448,6 +1450,13 @@ static int buttons = 0;
 static void key_event(input_event_t *e) {
     mods = keymap_update(&km, e->code, e->value);
     int ctrl_alt = (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT);
+    if(e->value == 1 && ctrl_alt && e->code == KC_R) {
+        renderer_optimized = !renderer_optimized;
+        mark_full_dirty();
+        printf("compositor: renderer switched to %s\\n",
+               renderer_optimized ? "optimized" : "baseline");
+        return;
+    }
     if(e->value == 1 && ctrl_alt && e->code == KC_BACKSPACE) {
         quit = 1;
         return;
@@ -1767,7 +1776,15 @@ int main(int argc, char **argv) {
     char *programs[MAX_START];
     int nprog = 0;
     for(int i = 1; i < argc; i++) {
-        if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
+        if(strcmp(argv[i], "-r") == 0 && i + 1 < argc) {
+            const char *mode = argv[++i];
+            if(strcmp(mode, "baseline") == 0) renderer_optimized = 0;
+            else if(strcmp(mode, "optimized") == 0) renderer_optimized = 1;
+            else {
+                printf("compositor: invalid renderer mode: %s\\n", mode);
+                return 2;
+            }
+        } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-w") == 0 && i + 1 < argc)
             wallpaper_path = argv[++i];
@@ -1798,6 +1815,8 @@ int main(int argc, char **argv) {
         }
     }
     enabled = 1;
+    printf("compositor: renderer=%s (Ctrl+Alt+R toggles)\\n",
+           renderer_optimized ? "optimized" : "baseline");
     if(seat.fb < 0 || ioctl(seat.fb, FBIOGET_INFO, &fb) < 0) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
         return 1;
