@@ -28,6 +28,7 @@ jobs:
             gcc-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
             qemu-system-x86 \
+            qemu-system-arm \
             ovmf \
             grub-efi-amd64-bin \
             mtools \
@@ -39,6 +40,8 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: make ARCH=x86_64 -j"$(nproc)"
 
-      - name: Compile ARM64 architecture stub
+      - name: Build and boot ARM64 kernel on QEMU virt
         if: matrix.arch == 'arm64'
-        run: make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+          sh tests/arm64-boot-test.sh
