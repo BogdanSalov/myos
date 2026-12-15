@@ -128,7 +128,7 @@ $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(BIN)/core/appd: $(BUILD)/user/apps/appd/appd.o
 $(BIN)/core/fontd: $(BUILD)/user/apps/fontd/fontd.o $(FONTLIB)
-$(BIN)/core/netd: $(BUILD)/user/apps/netd/netd.o $(BUILD)/user/apps/netd/dhcp.o
+$(BIN)/core/netd: $(BUILD)/user/apps/netd/netd.o $(BUILD)/user/apps/netd/dhcp.o $(BUILD)/user/apps/netd/dns.o
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
 
