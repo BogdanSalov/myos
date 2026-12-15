@@ -149,7 +149,7 @@ static void stats_report(const char *tag, uint64_t now) {
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
-           "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\\n",
+           "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
            tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
            (unsigned long long)(stats.frames ? stats.render_ms / stats.frames : 0),
