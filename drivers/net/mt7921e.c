@@ -227,18 +227,22 @@ void mt7921e_firmware_init(void) {
     }
 
     printk(KERN_INFO "mt7921e: init step 6/7: register wireless control interface\n");
-    mt7921e_ready = 1;
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
-        mt7921e_ready = 0;
         mt7921e_bringup_failed("wireless control registration");
         return;
     }
     printk(KERN_INFO "mt7921e: init step 7/7: register network interface\n");
     if(mt7921e_register_netdev()<0) {
-        mt7921e_ready=0;
         mt7921e_bringup_failed("network device registration");
         return;
     }
+
+    /*
+     * Publish readiness only after both public interfaces are registered.
+     * The periodic worker and netdev poll are gated by this flag; setting it
+     * earlier could let them touch partially initialized driver state.
+     */
+    mt7921e_ready = 1;
     printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
            "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\n",
            mt7921e_capabilities.mac_address[0],
