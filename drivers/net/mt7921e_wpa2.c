@@ -37,6 +37,54 @@ static uint64_t get_be64(const uint8_t *p) {
     return value;
 }
 
+
+int mt7921e_wpa2_build_eapol_mpdu(
+    void *output, size_t capacity,
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    uint16_t sequence_number, const void *eapol, size_t eapol_length) {
+    const size_t header_length = MT7921E_WPA2_80211_HEADER_SIZE;
+    const size_t llc_length = MT7921E_WPA2_LLC_HEADER_SIZE;
+    if(output == NULL || authenticator == NULL || supplicant == NULL ||
+       eapol == NULL || eapol_length < EAPOL_HEADER_SIZE ||
+       eapol_length > 0xffffU - header_length - llc_length ||
+       capacity < header_length + llc_length + eapol_length ||
+       sequence_number > 0x0fffU)
+        return -1;
+
+    const uint8_t *packet = (const uint8_t *) eapol;
+    if(packet[0] < 1U || packet[0] > 3U || packet[1] != EAPOL_TYPE_KEY ||
+       get_be16(packet + 2U) != eapol_length - EAPOL_HEADER_SIZE)
+        return -1;
+
+    uint8_t auth_bits = 0;
+    uint8_t supp_bits = 0;
+    for(unsigned i = 0; i < 6U; i++) {
+        auth_bits |= authenticator[i];
+        supp_bits |= supplicant[i];
+    }
+    if(auth_bits == 0U || supp_bits == 0U ||
+       (authenticator[0] & 1U) != 0U || (supplicant[0] & 1U) != 0U ||
+       memcmp(authenticator, supplicant, 6U) == 0)
+        return -1;
+
+    uint8_t *frame = (uint8_t *) output;
+    memset(frame, 0, header_length + llc_length);
+    frame[0] = 0x08U; /* Data */
+    frame[1] = 0x01U; /* ToDS */
+    memcpy(frame + 4U, authenticator, 6U); /* Addr1: AP receiver */
+    memcpy(frame + 10U, supplicant, 6U);   /* Addr2: station transmitter */
+    memcpy(frame + 16U, authenticator, 6U);/* Addr3: EAPOL destination */
+    frame[22] = (uint8_t) (sequence_number << 4);
+    frame[23] = (uint8_t) (sequence_number >> 4);
+
+    static const uint8_t llc[MT7921E_WPA2_LLC_HEADER_SIZE] = {
+        0xaaU, 0xaaU, 0x03U, 0x00U, 0x00U, 0x00U, 0x88U, 0x8eU
+    };
+    memcpy(frame + header_length, llc, sizeof(llc));
+    memcpy(frame + header_length + llc_length, eapol, eapol_length);
+    return (int) (header_length + llc_length + eapol_length);
+}
+
 int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
                               mt7921e_eapol_key_t *key) {
     if(key == NULL)
