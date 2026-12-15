@@ -50,6 +50,25 @@ static int mt7921e_netdev_registered;
 static const netdev_ops_t mt7921e_netdev_ops;
 static void mt7921e_bringup_failed(const char *stage);
 
+static int mt7921e_capabilities_valid(const mt7921e_mcu_capabilities_t *caps) {
+    if(caps == NULL || caps->spatial_streams == 0U ||
+       caps->spatial_streams > 2U)
+        return 0;
+
+    uint8_t mac_or = 0U;
+    uint8_t mac_and = 0xffU;
+    for(unsigned i = 0U; i < 6U; i++) {
+        mac_or |= caps->mac_address[i];
+        mac_and &= caps->mac_address[i];
+    }
+
+    /* Reject an unset, broadcast, or multicast interface address. */
+    if(mac_or == 0U || mac_and == 0xffU ||
+       (caps->mac_address[0] & 1U) != 0U)
+        return 0;
+    return 1;
+}
+
 static int mt7921e_register_netdev(void) {
     if(mt7921e_netdev_registered)
         return 0;
@@ -225,6 +244,19 @@ void mt7921e_firmware_init(void) {
     printk(KERN_INFO "mt7921e: init step 4/11: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
+        return;
+    }
+    if(!mt7921e_capabilities_valid(&mt7921e_capabilities)) {
+        printk(KERN_ERR
+               "mt7921e: invalid firmware capabilities (MAC %02x:%02x:%02x:%02x:%02x:%02x, NSS=%u)\n",
+               mt7921e_capabilities.mac_address[0],
+               mt7921e_capabilities.mac_address[1],
+               mt7921e_capabilities.mac_address[2],
+               mt7921e_capabilities.mac_address[3],
+               mt7921e_capabilities.mac_address[4],
+               mt7921e_capabilities.mac_address[5],
+               mt7921e_capabilities.spatial_streams);
+        mt7921e_bringup_failed("invalid GET_NIC_CAPAB data");
         return;
     }
     printk(KERN_INFO "mt7921e: init step 5/11: parse and apply CLC power/channel tables\n");
