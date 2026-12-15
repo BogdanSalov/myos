@@ -450,12 +450,22 @@ static int font_ot_get_gpos_pair(const font_ot_face_t *f,
         }
     }
     if(!found) return 0;
-    int32_t *values=(int32_t *)adjustment;
-    for(unsigned i=0;i<8;i++) {
-        if(totals[i]>INT32_MAX) values[i]=INT32_MAX;
-        else if(totals[i]<INT32_MIN) values[i]=INT32_MIN;
-        else values[i]=(int32_t)totals[i];
-    }
+    adjustment->first.x_placement=totals[0]>INT32_MAX?INT32_MAX:
+        totals[0]<INT32_MIN?INT32_MIN:(int32_t)totals[0];
+    adjustment->first.y_placement=totals[1]>INT32_MAX?INT32_MAX:
+        totals[1]<INT32_MIN?INT32_MIN:(int32_t)totals[1];
+    adjustment->first.x_advance=totals[2]>INT32_MAX?INT32_MAX:
+        totals[2]<INT32_MIN?INT32_MIN:(int32_t)totals[2];
+    adjustment->first.y_advance=totals[3]>INT32_MAX?INT32_MAX:
+        totals[3]<INT32_MIN?INT32_MIN:(int32_t)totals[3];
+    adjustment->second.x_placement=totals[4]>INT32_MAX?INT32_MAX:
+        totals[4]<INT32_MIN?INT32_MIN:(int32_t)totals[4];
+    adjustment->second.y_placement=totals[5]>INT32_MAX?INT32_MAX:
+        totals[5]<INT32_MIN?INT32_MIN:(int32_t)totals[5];
+    adjustment->second.x_advance=totals[6]>INT32_MAX?INT32_MAX:
+        totals[6]<INT32_MIN?INT32_MIN:(int32_t)totals[6];
+    adjustment->second.y_advance=totals[7]>INT32_MAX?INT32_MAX:
+        totals[7]<INT32_MIN?INT32_MIN:(int32_t)totals[7];
     return 1;
 }
 
