@@ -26,6 +26,7 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -q "GUI-E2E: BENCH windows=5 rounds=24 updates=120" "$LOG" &&
    grep -q "compositor: .* frames" "$LOG" &&
    grep -Eq "compositor: stats final frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "windows_avg=[1-9][0-9]* .*surface_blits=[1-9][0-9]* .*surface_pixels=[1-9][0-9]* .*stage_bg_ms=[0-9]+" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
