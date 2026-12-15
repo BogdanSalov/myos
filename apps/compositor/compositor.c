@@ -1560,6 +1560,124 @@ static int compositor_layer(int role) {
     return -1;
 }
 
+static uint64_t scene_hash_bytes(uint64_t h, const void *data, size_t size) {
+    const uint8_t *p = (const uint8_t *)data;
+    for(size_t i = 0; i < size; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+#define SCENE_HASH_FIELD(h, v) do { __typeof__(v) scene_value = (v); \
+    (h) = scene_hash_bytes((h), &scene_value, sizeof(scene_value)); } while(0)
+
+static uint64_t scene_signature(void) {
+    uint64_t h = 1469598103934665603ULL;
+    SCENE_HASH_FIELD(h, nwin);
+    SCENE_HASH_FIELD(h, focus);
+    SCENE_HASH_FIELD(h, sizing);
+    for(int k = 0; k < nwin; k++) {
+        int index = order[k];
+        SCENE_HASH_FIELD(h, index);
+        if(index < 0 || index >= MAX_WINDOWS) continue;
+        window_t *w = &wins[index];
+        SCENE_HASH_FIELD(h, w->used);
+        SCENE_HASH_FIELD(h, w->id);
+        SCENE_HASH_FIELD(h, w->role);
+        SCENE_HASH_FIELD(h, w->x); SCENE_HASH_FIELD(h, w->y);
+        SCENE_HASH_FIELD(h, w->w); SCENE_HASH_FIELD(h, w->h);
+        SCENE_HASH_FIELD(h, w->buf);
+        SCENE_HASH_FIELD(h, w->flags);
+        SCENE_HASH_FIELD(h, w->fullscreen);
+        SCENE_HASH_FIELD(h, w->maximized);
+        SCENE_HASH_FIELD(h, w->minimized);
+        SCENE_HASH_FIELD(h, w->dismissed);
+        h = scene_hash_bytes(h, w->title, sizeof(w->title));
+    }
+    return h;
+}
+
+static int scene_add_span(scene_node_t *node, int x0, int y0, int x1, int y1) {
+    if(x0 >= x1 || y0 >= y1) return 1;
+    if(node->span_count >= SCENE_MAX_SPANS) return 0;
+    composition_span_t *span = &node->spans[node->span_count++];
+    span->x0 = x0; span->y0 = y0; span->x1 = x1; span->y1 = y1;
+    return 1;
+}
+
+static void scene_build_composition(scene_node_t *node) {
+    window_t *w = &wins[node->index];
+    int x0 = w->x, y0 = w->y, x1 = w->x + w->w, y1 = w->y + w->h;
+    if(x0 < 0) x0 = 0;
+    if(y0 < 0) y0 = 0;
+    if(x1 > (int)fb.width) x1 = (int)fb.width;
+    if(y1 > (int)fb.height) y1 = (int)fb.height;
+    node->x0=x0; node->y0=y0; node->x1=x1; node->y1=y1;
+    node->span_count = 0;
+    if(x0 >= x1 || y0 >= y1) return;
+
+    int edges[2 * MAX_WINDOWS + 2], edge_count = 0;
+    edges[edge_count++] = y0; edges[edge_count++] = y1;
+    for(int n = 0; n < scene_node_count; n++) {
+        scene_node_t *other = &scene_nodes[n];
+        if(other == node || other->layer < node->layer ||
+           (other->layer == node->layer && other->order_pos <= node->order_pos))
+            continue;
+        window_t *o = &wins[other->index];
+        if(o->x >= x1 || o->x + o->w <= x0 ||
+           o->y >= y1 || o->y + o->h <= y0) continue;
+        int a = o->y > y0 ? o->y : y0;
+        int b = o->y + o->h < y1 ? o->y + o->h : y1;
+        if(a > y0 && a < y1) edges[edge_count++] = a;
+        if(b > y0 && b < y1) edges[edge_count++] = b;
+    }
+    for(int i = 1; i < edge_count; i++) {
+        int v = edges[i], j = i;
+        while(j && edges[j-1] > v) { edges[j] = edges[j-1]; j--; }
+        edges[j] = v;
+    }
+    int unique = 0;
+    for(int i = 0; i < edge_count; i++)
+        if(!unique || edges[i] != edges[unique-1]) edges[unique++] = edges[i];
+
+    for(int e = 0; e + 1 < unique; e++) {
+        int band_y0 = edges[e], band_y1 = edges[e+1];
+        if(band_y0 >= band_y1) continue;
+        int starts[MAX_WINDOWS], ends[MAX_WINDOWS], count = 0;
+        for(int n = 0; n < scene_node_count; n++) {
+            scene_node_t *other = &scene_nodes[n];
+            if(other == node || other->layer < node->layer ||
+               (other->layer == node->layer && other->order_pos <= node->order_pos))
+                continue;
+            window_t *o = &wins[other->index];
+            if(o->y > band_y0 || o->y + o->h < band_y1) continue;
+            int a = o->x > x0 ? o->x : x0;
+            int b = o->x + o->w < x1 ? o->x + o->w : x1;
+            if(a >= b) continue;
+            int pos = count;
+            while(pos > 0 && starts[pos-1] > a) {
+                starts[pos] = starts[pos-1]; ends[pos] = ends[pos-1]; pos--;
+            }
+            starts[pos] = a; ends[pos] = b; count++;
+        }
+        int cursor = x0;
+        for(int n = 0; n < count; n++) {
+            int a = starts[n], b = ends[n];
+            if(a < cursor) a = cursor;
+            if(b <= cursor) continue;
+            if(a > cursor && !scene_add_span(node,cursor,band_y0,a,band_y1)) {
+                node->span_count = 0; scene_add_span(node,x0,y0,x1,y1); return;
+            }
+            if(b > cursor) cursor = b;
+            if(cursor >= x1) break;
+        }
+        if(cursor < x1 && !scene_add_span(node,cursor,band_y0,x1,band_y1)) {
+            node->span_count = 0; scene_add_span(node,x0,y0,x1,y1); return;
+        }
+    }
+}
+
+
 /* SceneGraph cache/signature orchestration; geometry planning lives in compositor_scene.c. */
 static void scene_rebuild(void) {
     scene_node_count = 0;
