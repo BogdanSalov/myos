@@ -369,3 +369,115 @@ void mt7921e_wpa2_rx_queue_clear(void) {
     mt7921e_wpa2_rx_count = 0U;
     MT7921E_WPA2_RX_UNLOCK(flags);
 }
+
+
+#define MT7921E_WPA2_M3_KEY_INFO 0x13caU
+#define MT7921E_WPA2_EAPOL_MIC_OFFSET 81U
+#define MT7921E_WPA2_M3_EAPOL_MAX 1024U
+#define MT7921E_WPA2_M3_WRAPPED_MAX 256U
+
+int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
+                                  const uint8_t kck[16],
+                                  uint64_t previous_replay) {
+    uint8_t packet[MT7921E_WPA2_M3_EAPOL_MAX];
+    if(key == NULL || kck == NULL || key->eapol == NULL ||
+       key->mic == NULL || key->key_data == NULL ||
+       key->eapol_length < 4U + EAPOL_KEY_FIXED + 8U ||
+       key->eapol_length > sizeof(packet) ||
+       key->eapol_version != 2U || key->descriptor_type != 2U ||
+       key->key_info != MT7921E_WPA2_M3_KEY_INFO ||
+       key->key_length != 16U || key->replay_counter <= previous_replay ||
+       key->key_data_length == 0U ||
+       (key->key_data_length & 7U) != 0U ||
+       key->key_data_length > MT7921E_WPA2_M3_WRAPPED_MAX ||
+       key->eapol_length != 4U + EAPOL_KEY_FIXED + key->key_data_length ||
+       key->mic != key->eapol + MT7921E_WPA2_EAPOL_MIC_OFFSET ||
+       key->key_data != key->eapol + 4U + EAPOL_KEY_FIXED ||
+       get_be16(key->eapol + 2U) != key->eapol_length - 4U ||
+       get_be16(key->eapol + 4U + 93U) != key->key_data_length)
+        return -1;
+
+    memcpy(packet, key->eapol, key->eapol_length);
+    memset(packet + MT7921E_WPA2_EAPOL_MIC_OFFSET, 0, 16U);
+    int valid = mt7921e_wpa2_eapol_mic_verify(
+        kck, packet, key->eapol_length, key->mic) == 0;
+    mt7921e_crypto_wipe(packet, sizeof(packet));
+    return valid ? 0 : -1;
+}
+
+int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
+                                      const uint8_t kek[16],
+                                      uint8_t gtk[16], uint8_t *gtk_id) {
+    uint8_t plaintext[MT7921E_WPA2_M3_WRAPPED_MAX - 8U];
+    size_t plaintext_length = 0U;
+    uint8_t selected_key_id = 0U;
+    int found_gtk = 0;
+    int result = -1;
+
+    if(gtk != NULL) mt7921e_crypto_wipe(gtk, 16U);
+    if(gtk_id != NULL) *gtk_id = 0U;
+    if(key == NULL || kek == NULL || gtk == NULL || gtk_id == NULL ||
+       key->key_data == NULL || key->key_data_length < 24U ||
+       key->key_data_length > MT7921E_WPA2_M3_WRAPPED_MAX ||
+       (key->key_data_length & 7U) != 0U)
+        goto out;
+
+    if(mt7921e_aes128_key_unwrap(kek, key->key_data,
+                                  key->key_data_length,
+                                  plaintext, sizeof(plaintext),
+                                  &plaintext_length) < 0)
+        goto out;
+
+    size_t offset = 0U;
+    while(offset < plaintext_length) {
+        size_t remaining = plaintext_length - offset;
+        /* WPA key-data padding: 0xdd followed only by zero octets. */
+        if(plaintext[offset] == 0xddU && remaining >= 2U &&
+           plaintext[offset + 1U] == 0U) {
+            uint8_t padding_bits = 0U;
+            for(size_t i = offset + 1U; i < plaintext_length; i++)
+                padding_bits |= plaintext[i];
+            if(padding_bits != 0U) goto out;
+            offset = plaintext_length;
+            break;
+        }
+        if(remaining < 2U) goto out;
+        uint8_t element_id = plaintext[offset];
+        size_t element_length = plaintext[offset + 1U];
+        size_t total = element_length + 2U;
+        if(total > remaining) goto out;
+
+        if(element_id == 48U) {
+            /* RSN IE: structurally bounded here; negotiated policy is elsewhere. */
+        } else if(element_id == 0xddU) {
+            const uint8_t *ie = plaintext + offset;
+            if(element_length != 22U || ie[2] != 0x00U ||
+               ie[3] != 0x0fU || ie[4] != 0xacU || ie[5] != 1U)
+                goto out;
+            uint8_t key_info = ie[6];
+            if((key_info & 0xf8U) != 0U || ie[7] != 0U || found_gtk)
+                goto out;
+            selected_key_id = key_info & 0x03U;
+            memcpy(gtk, ie + 8U, 16U);
+            found_gtk = 1;
+        } else {
+            /* Reject unknown KDE/IE types until their security semantics exist. */
+            goto out;
+        }
+        offset += total;
+    }
+
+    if(found_gtk) {
+        *gtk_id = selected_key_id;
+        result = 0;
+    }
+
+out:
+    if(result < 0) {
+        mt7921e_crypto_wipe(gtk, 16U);
+        *gtk_id = 0U;
+    }
+    mt7921e_crypto_wipe(plaintext, sizeof(plaintext));
+    return result;
+}
+
