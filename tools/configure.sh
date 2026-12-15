@@ -19,8 +19,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$ARCH" in
-    x86_64|x86) ARCH=x86_64 ;;
-    arm64|aarch64) ARCH=arm64 ;;
+    x86_64) ARCH=x86_64 ;;
+    arm64) ARCH=arm64 ;;
     *) echo "configure: unsupported architecture '$ARCH' (use x86_64 or arm64)" >&2; exit 2 ;;
 esac
 

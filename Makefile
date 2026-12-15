@@ -1,5 +1,8 @@
 #
-# MyOS build (x86_64)
+# MyOS build system: x86_64 plus an incremental ARM64 bring-up target.
+#
+#   make ARCH=x86_64                         full x86_64 kernel and userspace
+#   make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-  AArch64 compile/link stub only
 #
 # One non-recursive Makefile: only what changed is rebuilt (dependencies on headers
 # are tracked with -MMD), and parallel builds work: make -j$(nproc)
@@ -142,12 +145,16 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
 kernel: kernel.bin
 apps: $(APPS)
+
+config-check:
+	@echo "ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) CC=$(CC) LD=$(LD)"
+	@echo "CFLAGS=$(BASE_CFLAGS)"
 
 # Two links: the second one adds the symbol table of the first (names in panic backtraces).
 # The table is read-only data after the code: the functions keep their addresses
