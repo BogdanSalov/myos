@@ -127,6 +127,9 @@ typedef struct {
     uint64_t frames, render_ms, frame_interval_ms;
     uint64_t pixels_composed, bytes_written, fullscreen_frames;
     uint64_t render_min_ms, render_max_ms, frame_min_ms, frame_max_ms;
+    uint64_t background_ms, surfaces_ms, overlays_ms, present_ms;
+    uint64_t surface_blits, decorated_windows, shown_windows_total;
+    uint64_t panels_total, popups_total, surface_pixels_total, surface_pixels_clipped;
     uint64_t started_ms, last_frame_ms, last_report_ms;
 } compositor_stats_t;
 static compositor_stats_t stats;
@@ -137,7 +140,10 @@ static void stats_report(const char *tag, uint64_t now) {
     printf("compositor: stats %s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
            "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
            "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
-           "pixels=%llu bytes=%llu fullscreen_frames=%llu\n",
+           "pixels=%llu bytes=%llu fullscreen_frames=%llu "
+           "windows_avg=%llu panels_avg=%llu popups_avg=%llu "
+           "surface_blits=%llu decorated=%llu surface_pixels=%llu surface_clipped=%llu "
+           "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu\\n",
            tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
            (unsigned long long)(stats.frames ? stats.render_ms / stats.frames : 0),
@@ -145,7 +151,14 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.frames > 1 ? stats.frame_interval_ms / (stats.frames - 1) : 0),
            (unsigned long long)stats.frame_min_ms, (unsigned long long)stats.frame_max_ms,
            (unsigned long long)stats.pixels_composed, (unsigned long long)stats.bytes_written,
-           (unsigned long long)stats.fullscreen_frames);
+           (unsigned long long)stats.fullscreen_frames,
+           (unsigned long long)(stats.frames ? stats.shown_windows_total / stats.frames : 0),
+           (unsigned long long)(stats.frames ? stats.panels_total / stats.frames : 0),
+           (unsigned long long)(stats.frames ? stats.popups_total / stats.frames : 0),
+           (unsigned long long)stats.surface_blits, (unsigned long long)stats.decorated_windows,
+           (unsigned long long)stats.surface_pixels_total, (unsigned long long)stats.surface_pixels_clipped,
+           (unsigned long long)stats.background_ms, (unsigned long long)stats.surfaces_ms,
+           (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1170,56 +1183,71 @@ static void draw_frame(int i) {
     }
 }
 
+/* Submitted surface area is counted per surface, so overlapping windows
+ * contribute more than once. This is workload, not visible/occlusion area. */
+static void stats_scene() {
+    for(int k = 0; k < nwin; k++) {
+        window_t *w = &wins[order[k]];
+        if(!shown(w)) continue;
+        if(w->role == GUI_ROLE_WINDOW) stats.shown_windows_total++;
+        else if(w->role == GUI_ROLE_PANEL) stats.panels_total++;
+        else if(w->role == GUI_ROLE_POPUP) stats.popups_total++;
+        if(w->w <= 0 || w->h <= 0) continue;
+        stats.surface_pixels_total += (uint64_t)w->w * (uint64_t)w->h;
+        int64_t x0 = w->x < 0 ? 0 : w->x, y0 = w->y < 0 ? 0 : w->y;
+        int64_t x1 = (int64_t)w->x + w->w, y1 = (int64_t)w->y + w->h;
+        if(x1 > fb.width) x1 = fb.width;
+        if(y1 > fb.height) y1 = fb.height;
+        if(x1 > x0 && y1 > y0)
+            stats.surface_pixels_clipped += (uint64_t)(x1-x0) * (uint64_t)(y1-y0);
+    }
+}
+
 static void compose() {
-    // A full screen window on top covers everything: its buffer goes straight to
-    // the screen (one copy instead of wallpaper + windows + back buffer). Not
-    // while a popup is open (a menu of that window)
+    uint64_t stage_start = ticks();
+    stats_scene();
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
-        if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]]))
-            popups = 1;
+        if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
     if(top >= 0 && sizing < 0 && !popups) {
         window_t *t = &wins[top];
-        if(t->fullscreen && t->w == (int) fb.width && t->h == (int) fb.height) {
-            uint8_t *save = back;
-            back = screen;
-            blit(t->buf, t->w, t->h, 0, 0);
-            draw_pointer();
-            back = save;
-            stats.fullscreen_frames++;
+        if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
+            uint8_t *save = back; back = screen;
+            blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
+            stats.fullscreen_frames++; stats.surface_blits++;
+            stats.surfaces_ms += ticks() - stage_start;
             return;
         }
     }
-    memcpy(back, wallpaper, (uint64_t) fb.pitch * fb.height);
-    // Layers: the windows, the panels above them, the popups above all
+    memcpy(back, wallpaper, (uint64_t)fb.pitch * fb.height);
+    uint64_t now = ticks();
+    stats.background_ms += now >= stage_start ? now-stage_start : 0;
+    stage_start = now;
     static const int layers[] = { GUI_ROLE_WINDOW, GUI_ROLE_PANEL, GUI_ROLE_POPUP };
-    for(int l = 0; l < 3; l++) {
-        for(int k = 0; k < nwin; k++) {
-            int i = order[k];
-            window_t *w = &wins[i];
-            if(w->role != layers[l] || !shown(w))
-                continue;
-            if(decorated(w))
-                draw_frame(i);
-            blit(w->buf, w->w, w->h, w->x, w->y);
-            if(resizable(w) && decorated(w) && !w->maximized) {
-                // The resize corner
-                int fx, fy, fw, fh;
-                frame_box(w, &fx, &fy, &fw, &fh);
-                for(int d = 0; d < 3; d++) {
-                    rect(fx + fw - 4 - d * 4, fy + fh - 4, 2, 2, 0x404040);
-                    rect(fx + fw - 4, fy + fh - 4 - d * 4, 2, 2, 0x404040);
-                }
+    for(int l=0; l<3; l++) for(int k=0; k<nwin; k++) {
+        int i=order[k]; window_t *w=&wins[i];
+        if(w->role != layers[l] || !shown(w)) continue;
+        if(decorated(w)) { draw_frame(i); stats.decorated_windows++; }
+        blit(w->buf,w->w,w->h,w->x,w->y); stats.surface_blits++;
+        if(resizable(w) && decorated(w) && !w->maximized) {
+            int fx,fy,fw,fh; frame_box(w,&fx,&fy,&fw,&fh);
+            for(int d=0; d<3; d++) {
+                rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
+                rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
             }
         }
     }
-    if(sizing >= 0) {
-        window_t *w = &wins[sizing];
-        outline(w->x - BORDER, w->y - TITLE_H - BORDER, size_w + 2 * BORDER, size_h + TITLE_H + 2 * BORDER,
-                0xFFD040);
+    stats.surfaces_ms += ticks()-stage_start;
+    stage_start=ticks();
+    if(sizing>=0) {
+        window_t *w=&wins[sizing];
+        outline(w->x-BORDER,w->y-TITLE_H-BORDER,size_w+2*BORDER,size_h+TITLE_H+2*BORDER,0xFFD040);
     }
     draw_pointer();
-    memcpy(screen, back, (uint64_t) fb.pitch * fb.height);
+    stats.overlays_ms += ticks()-stage_start;
+    stage_start=ticks();
+    memcpy(screen,back,(uint64_t)fb.pitch*fb.height);
+    stats.present_ms += ticks()-stage_start;
 }
 
 /* Input                                                                     */
