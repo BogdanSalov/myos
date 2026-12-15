@@ -8,6 +8,8 @@
 #include <types.h>
 #include <lib/string.h>
 #include <drivers/net/mt7921e_wpa2.h>
+#include <drivers/net/mt7921e_crypto.h>
+#include <drivers/cpu.h>
 
 #define FC_TYPE_MASK       0x000cU
 #define FC_TYPE_DATA       0x0008U
@@ -123,6 +125,81 @@ int mt7921e_wpa2_build_eapol_mpdu(
     memcpy(frame + header_length + llc_length, eapol, eapol_length);
     return (int) (header_length + llc_length + eapol_length);
 }
+
+
+/*
+ * Complete the first station-side WPA2 transition. This deliberately stops
+ * after M2: M3 must be MIC-verified and its encrypted key data unwrapped
+ * before any pairwise/group key is installed or the controlled port is opened.
+ */
+int mt7921e_wpa2_process_message1(
+    const mt7921e_eapol_key_t *key,
+    const uint8_t pmk[32], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], int have_previous_replay,
+    uint64_t previous_replay_counter, uint16_t sequence_number,
+    void *mpdu, size_t mpdu_capacity, uint64_t *replay_counter,
+    uint8_t ptk[64]) {
+    uint8_t anonce[32];
+    uint8_t snonce[32];
+    uint8_t eapol[99];
+    uint64_t accepted_replay = 0U;
+    int frame_length = -1;
+
+    if(mpdu != NULL && mpdu_capacity != 0U)
+        memset(mpdu, 0, mpdu_capacity);
+    if(replay_counter != NULL)
+        *replay_counter = 0U;
+    if(ptk != NULL)
+        mt7921e_crypto_wipe(ptk, 64U);
+    memset(anonce, 0, sizeof(anonce));
+    memset(snonce, 0, sizeof(snonce));
+    memset(eapol, 0, sizeof(eapol));
+
+    if(key == NULL || pmk == NULL || authenticator == NULL ||
+       supplicant == NULL || mpdu == NULL || replay_counter == NULL ||
+       ptk == NULL || mpdu_capacity < MT7921E_WPA2_M2_MPDU_MAX ||
+       sequence_number > 0x0fffU)
+        goto out;
+
+    if(mt7921e_wpa2_validate_message1(key, have_previous_replay,
+                                      previous_replay_counter,
+                                      &accepted_replay, anonce) < 0)
+        goto out;
+
+    /* RDRAND failure is fatal; never fall back to a predictable nonce. */
+    if(cpu_random_bytes(snonce, sizeof(snonce)) < 0)
+        goto out;
+
+    if(mt7921e_wpa2_build_message2(pmk, authenticator, supplicant,
+                                   anonce, snonce, accepted_replay,
+                                   eapol, ptk) != (int)sizeof(eapol))
+        goto out;
+
+    frame_length = mt7921e_wpa2_build_eapol_mpdu(
+        mpdu, mpdu_capacity, authenticator, supplicant,
+        sequence_number, eapol, sizeof(eapol));
+    if(frame_length < 0) {
+        frame_length = -1;
+        goto out;
+    }
+
+    *replay_counter = accepted_replay;
+
+out:
+    if(frame_length < 0) {
+        if(mpdu != NULL && mpdu_capacity != 0U)
+            mt7921e_crypto_wipe(mpdu, mpdu_capacity);
+        if(replay_counter != NULL)
+            *replay_counter = 0U;
+        if(ptk != NULL)
+            mt7921e_crypto_wipe(ptk, 64U);
+    }
+    mt7921e_crypto_wipe(anonce, sizeof(anonce));
+    mt7921e_crypto_wipe(snonce, sizeof(snonce));
+    mt7921e_crypto_wipe(eapol, sizeof(eapol));
+    return frame_length;
+}
+
 
 int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
                               mt7921e_eapol_key_t *key) {
