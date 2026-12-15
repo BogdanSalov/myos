@@ -71,7 +71,7 @@ LDFLAGS := $(ARCH_LDFLAGS)
 # lib/: only string.c is shared with the kernel, the rest is the C library of the programs.
 # apps/: only programs. The system programs (CORE: init = pid 1, seatd, consoled) go to
 # build/bin/core and /apps/core on the disks, the others to build/bin and /apps
-KERNEL_C := main.c lib/string.c $(wildcard bootloader/*.c drivers/*.c drivers/*/*.c fs/*.c \
+KERNEL_C := main.c lib/string.c $(wildcard arch/$(ARCH)/*.c bootloader/*.c drivers/*.c drivers/*/*.c fs/*.c \
 	hal/*.c mm/*.c net/*.c net/*/*.c proc/*.c)
 KERNEL_ASM := $(wildcard bootloader/*.asm hal/*.asm)
 KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
