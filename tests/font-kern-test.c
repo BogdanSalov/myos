@@ -84,7 +84,7 @@ int main(void) {
         face.gpos=100; face.gpos_len=72;
         if(font_ot_get_kerning(&face,1,2)!=-80 ||
            font_ot_get_kerning(&face,1,3)!=30) {
-            fprintf(stderr,"FAIL: GPOS precedence/fallback\\n");
+            fprintf(stderr,"FAIL: GPOS precedence/fallback: pair12=%d pair13=%d\\n", font_ot_get_kerning(&face,1,2), font_ot_get_kerning(&face,1,3));
             return 1;
         }
     }
