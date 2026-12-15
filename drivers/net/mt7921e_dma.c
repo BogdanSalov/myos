@@ -1072,9 +1072,7 @@ int mt7921e_dma_start(void) {
         MT7921E_GLO_CLK_GAT_DIS;
     const uint32_t config_value =
         MT7921E_GLO_TX_WB_DDONE |
-        MT7921E_GLO_FIFO_DIS_CHECK |
         MT7921E_GLO_FIFO_LITTLE_ENDIAN |
-        MT7921E_GLO_RX_WB_DDONE |
         MT7921E_GLO_CSR_DISP_BASE_PTR_CHAIN_EN |
         MT7921E_GLO_OMIT_RX_INFO_PFET2 |
         MT7921E_GLO_OMIT_TX_INFO |
