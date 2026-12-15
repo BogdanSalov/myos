@@ -311,8 +311,10 @@ int mt7921e_mcu_driver_own(void) {
     if(dma_mmio == NULL || !rings_prepared || !dma_running)
         return -1;
     /* Linux mt7921e_mcu_init() performs TOP_LPCR ownership after DMA init. */
+    printk(KERN_INFO "mt7921e: MCU init: requesting TOP_LPCR driver ownership\n");
     if(driver_own() < 0)
         return -1;
+    printk(KERN_INFO "mt7921e: MCU init: TOP_LPCR driver ownership acquired\n");
 
     uint32_t pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
     mmio_write32(dma_mmio, MT7921E_PCIE_MAC_PM,
@@ -322,6 +324,7 @@ int mt7921e_mcu_driver_own(void) {
         printk(KERN_ERR "mt7921e: unable to disable PCIe L0s\n");
         return -1;
     }
+    printk(KERN_INFO "mt7921e: MCU init: PCIe L0s disabled\n");
     return 0;
 }
 
@@ -332,18 +335,24 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
         return -1;
     dma_mmio = (volatile uint8_t *) mmio;
 
+    printk(KERN_INFO "mt7921e: PCIe probe: request firmware ownership\n");
     if(pcie_firmware_own() < 0)
         goto fail;
+    printk(KERN_INFO "mt7921e: PCIe probe: firmware ownership synchronized\n");
+    printk(KERN_INFO "mt7921e: PCIe probe: request driver ownership\n");
     if(pcie_driver_own() < 0)
         goto fail;
+    printk(KERN_INFO "mt7921e: PCIe probe: driver ownership synchronized\n");
 
     /* Match mt792x_wfsys_reset(): assert reset for 50 ms, then poll INIT_DONE. */
+    printk(KERN_INFO "mt7921e: PCIe probe: asserting WFSYS reset for 50 ms\n");
     if(l1_update(MT7921E_WFSYS_SW_RST_B, MT7921E_WFSYS_RESET_B, 0U) < 0)
         goto fail;
     mdelay(50U);
     if(l1_update(MT7921E_WFSYS_SW_RST_B, 0U,
                  MT7921E_WFSYS_RESET_B) < 0)
         goto fail;
+    printk(KERN_INFO "mt7921e: PCIe probe: WFSYS reset released; waiting INIT_DONE\n");
 
     for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
         elapsed++) {
@@ -620,6 +629,8 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
                      MT7921E_RX_EVENT_BUFFER_SIZE,
                      MT7921E_WFDMA0_BASE + 0x540U) < 0)
         goto fail;
+    printk(KERN_INFO "mt7921e: allocated post-firmware MCU-WA RX ring 4 (%u descriptors)\n",
+           MT7921E_RX_WA_COUNT);
     if(rx_ring_alloc(&data_ring, MT7921E_RX_DATA_COUNT,
                      MT7921E_RX_DATA_BUFFER_SIZE,
                      MT7921E_RX_DATA_RING_BASE) < 0)
