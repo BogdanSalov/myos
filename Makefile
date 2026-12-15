@@ -300,6 +300,10 @@ $(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdy
 build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
+test-font:
+	gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude/lib tests/font-kern-test.c lib/font_ot.c -o $(BUILD)/font-kern-test
+	$(BUILD)/font-kern-test
+
 test: build/test.img
 	sh tests/run-test.sh build/test.img uefi
 
