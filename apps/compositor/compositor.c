@@ -100,6 +100,10 @@ typedef struct {
     int parent;                 // popup: index of the surface it belongs to (-1: gone)
     uint32_t ret_focus;         // popup: id of the window that had the keyboard before
     int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
+    /* Per-window composition and surface-blit telemetry. */
+    uint64_t profile_frames, profile_render_ns, profile_render_min_ns, profile_render_max_ns;
+    uint64_t profile_surface_ns, profile_surface_min_ns, profile_surface_max_ns;
+    uint64_t profile_surface_pixels, profile_blit_calls, profile_slow_frames;
 } window_t;
 
 static fb_info_t fb;
@@ -1166,6 +1170,8 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     memset(w, 0, sizeof(*w));
     w->used = 1;
     w->id = next_id++;
+    w->profile_render_min_ns = UINT64_MAX;
+    w->profile_surface_min_ns = UINT64_MAX;
     w->client = c;
     w->role = role;
     w->w = m->w;
@@ -1409,6 +1415,29 @@ static void stats_scene() {
     }
 }
 
+static void report_window_profiles() {
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &wins[i];
+        if(!w->used || !w->profile_frames) continue;
+        printf("compositor: profile window id=%u role=%d title=%.24s frames=%llu "
+               "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
+               "surface_ns_avg=%llu surface_ns_min=%llu surface_ns_max=%llu "
+               "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\\n",
+               w->id, w->role, w->title,
+               (unsigned long long)w->profile_frames,
+               (unsigned long long)(w->profile_render_ns / w->profile_frames),
+               (unsigned long long)w->profile_render_min_ns,
+               (unsigned long long)w->profile_render_max_ns,
+               (unsigned long long)(w->profile_surface_ns / w->profile_frames),
+               (unsigned long long)w->profile_surface_min_ns,
+               (unsigned long long)w->profile_surface_max_ns,
+               (unsigned long long)w->profile_surface_pixels,
+               (unsigned long long)w->profile_blit_calls,
+               (unsigned long long)w->profile_slow_frames);
+    }
+}
+
+/* One timing record per visible surface; includes its frame decorations. */
 static void compose() {
     stats_scene();
     int top = top_window(), popups = 0;
@@ -1466,14 +1495,40 @@ static void compose() {
     for(int l=0; l<3; l++) for(int k=0; k<nwin; k++) {
         int i=order[k]; window_t *w=&wins[i];
         if(w->role != layers[l] || !shown(w)) continue;
+        uint64_t window_start_ns = profile_now_ns();
         if(decorated(w)) { draw_frame(i); stats.decorated_windows++; }
-        blit(w->buf,w->w,w->h,w->x,w->y); stats.surface_blits++;
+        uint64_t surface_start_ns = profile_now_ns();
+        blit(w->buf,w->w,w->h,w->x,w->y);
+        uint64_t surface_end_ns = profile_now_ns();
+        stats.surface_blits++;
+        if(surface_end_ns >= surface_start_ns) {
+            uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
+            w->profile_surface_ns += surface_elapsed;
+            if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
+            if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
+            int sx0 = w->x < 0 ? 0 : w->x, sy0 = w->y < 0 ? 0 : w->y;
+            int sx1 = w->x + w->w, sy1 = w->y + w->h;
+            if(sx1 > (int)fb.width) sx1 = (int)fb.width;
+            if(sy1 > (int)fb.height) sy1 = (int)fb.height;
+            if(sx1 > sx0 && sy1 > sy0)
+                w->profile_surface_pixels += (uint64_t)(sx1-sx0) * (uint64_t)(sy1-sy0);
+            w->profile_blit_calls++;
+        }
         if(resizable(w) && decorated(w) && !w->maximized) {
             int fx,fy,fw,fh; frame_box(w,&fx,&fy,&fw,&fh);
             for(int d=0; d<3; d++) {
                 rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
                 rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
             }
+        }
+        uint64_t window_end_ns = profile_now_ns();
+        if(window_end_ns >= window_start_ns) {
+            uint64_t window_elapsed = window_end_ns - window_start_ns;
+            w->profile_render_ns += window_elapsed;
+            if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
+            if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
+            if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
+            w->profile_frames++;
         }
     }
     stage_now_ns = profile_now_ns();
@@ -2118,11 +2173,13 @@ int main(int argc, char **argv) {
         now = ticks();
         if(now - stats.last_report_ms >= 5000 && stats.frames) {
             stats_report("periodic", now);
+            report_window_profiles();
             stats.last_report_ms = now;
         }
     }
 
     stats_report("final", ticks());
+    report_window_profiles();
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(clients[i].active)
             drop_client(i);
