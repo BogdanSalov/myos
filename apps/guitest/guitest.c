@@ -99,11 +99,11 @@ int main(void) {
     if(gui_damage(bench[2], 0, 0, 0, 0) < 0 || wait_frame(bench[2]) < 0)
         return fail("composition after benchmark resize");
 
-    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u\\n",
+    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u\n",
            BENCH_WINDOWS, BENCH_ROUNDS, updates);
     for(int i = BENCH_WINDOWS - 1; i >= 0; i--)
         gui_destroy(bench[i]);
     gui_disconnect();
-    printf("GUI-E2E: PASS: service connect, create, compose, Surface replacement, multi-window benchmark, destroy\\n");
+    printf("GUI-E2E: PASS: service connect, create, compose, Surface replacement, multi-window benchmark, destroy\n");
     return 0;
 }
