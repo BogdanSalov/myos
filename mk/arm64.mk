@@ -42,7 +42,7 @@ $(BUILD)/arm64/kernel.elf: $(BUILD)/arm64/arch/arm64/boot.o $(BUILD)/arm64/arch/
 	@mkdir -p $(dir $@)
 	$(ARCH_LD) $(ARCH_LDFLAGS) -T $(ROOT)/arch/arm64/linker.ld -o $@ $(filter %.o,$^)
 	@$(ARCH_READELF) -h $@ | grep -q 'AArch64' || { echo "error: output is not an AArch64 ELF" >&2; rm -f $@; exit 1; }
-	@$(ARCH_READELF) -h $@ | grep -q 'Entry point address: 0x0000000040080000' || { echo "error: unexpected ARM64 entry point" >&2; rm -f $@; exit 1; }
+	@$(ARCH_READELF) -h $@ | grep -q '0x40080000' || { echo "error: unexpected ARM64 entry point" >&2; rm -f $@; exit 1; }
 	@echo "Built bootable-stage ELF: $@ (QEMU virt, PL011, EL1; MMU still off)."
 
 qemu: $(BUILD)/arm64/kernel.elf
