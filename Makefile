@@ -114,7 +114,7 @@ $(BUILD)/user/drivers/net/mt7921e_resources.o: drivers/net/mt7921e_resources.c
 $(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o $(BUILD)/user/apps/systest/kobjects.o $(BUILD)/user/apps/systest/tasks.o $(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/drivers/net/mt7921e_crypto.o $(BUILD)/user/drivers/net/mt7921e_ccmp.o $(BUILD)/user/drivers/net/mt7921e_ccmp_frame.o $(BUILD)/user/drivers/net/mt7921e_wpa2.o $(BUILD)/user/drivers/net/mt7921e_tx.o $(BUILD)/user/drivers/net/mt7921e_assoc.o $(BUILD)/user/drivers/net/mt7921e_mcu_sta.o $(BUILD)/user/drivers/net/mt7921e_resources.o $(BUILD)/user/drivers/net/mt7921e_net.o
 $(BIN)/fbdemo: $(BUILD)/user/apps/fbdemo/fbdemo.o
 $(BIN)/compdemo: $(BUILD)/user/apps/compdemo/compdemo.o
-$(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o $(BUILD)/user/apps/compositor/compositor_profile.o $(BUILD)/user/apps/compositor/compositor_scene.o $(BUILD)/user/apps/compositor/compositor_damage.o
+$(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o $(BUILD)/user/apps/compositor/compositor_profile.o $(BUILD)/user/apps/compositor/compositor_scene.o $(BUILD)/user/apps/compositor/compositor_damage.o $(BUILD)/user/apps/compositor/compositor_launch.o
 $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
 $(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
