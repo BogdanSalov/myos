@@ -546,6 +546,7 @@ mt7921e_scan_status_t mt7921e_scan_status(void) {
                __atomic_load_n(&mt7921e_scan_rx_recorded,__ATOMIC_RELAXED),
                __atomic_load_n(&mt7921e_scan_rx_rejected,__ATOMIC_RELAXED),
                mt7921e_scan_result_count());
+        mt7921e_dma_rx_debug_dump();
     return status;
 }
 
