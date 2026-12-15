@@ -217,6 +217,9 @@ static void mark_damage_rect(const window_t *w) {
     dirty=1;
 }
 
+static compositor_scene_node_t scene_nodes[MAX_WINDOWS];
+static uint64_t scene_signature_cached;
+static int scene_cache_valid;
 static int scene_node_count;
 static uint64_t scene_cache_rebuilds, scene_cache_hits;
 static uint64_t composition_cache_rebuilds, composition_cache_hits;
