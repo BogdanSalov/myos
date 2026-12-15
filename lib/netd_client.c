@@ -1,6 +1,6 @@
 #include <string.h>
 #include <errno.h>
-#include <lib/net/netd_client.h>
+#include <net/netd_client.h>
 
 mx_status_t netd_client_open(netd_client_t *client) {
     if(client == NULL)
