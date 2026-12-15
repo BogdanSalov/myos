@@ -193,6 +193,12 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_wpa2_validate_message1(
             &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
     check("WPA2 message 1 rejects unexpected MIC flag", m1_flag_reject);
+    mpdu[body + 1U] = 4U; /* Error flag is not legal in M1. */
+    int m1_reserved_reject = mt7921e_wpa2_parse_rx_key(
+        mpdu, sizeof(mpdu), &parsed) == 1 &&
+        mt7921e_wpa2_validate_message1(
+            &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
+    check("WPA2 message 1 rejects error/reserved flags", m1_reserved_reject);
     mpdu[body + 1U] = 0U;
 
 
