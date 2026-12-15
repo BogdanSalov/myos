@@ -157,7 +157,7 @@ typedef struct glyph_build {
     size_t contour_capacity;
     size_t point_count;
     size_t contour_count;
-    uint8_t active[32];
+    uint16_t stack[32];
 } glyph_build_t;
 
 static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
@@ -165,13 +165,13 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
     uint32_t a=loca_at(f,gid), b=loca_at(f,(uint16_t)(gid+1));
     const uint8_t *p,*q,*limit;
     int16_t nc;
-    if(depth>=32 || (out->active[gid>>3]&(uint8_t)(1u<<(gid&7))))
-        return FONT_OT_E_FORMAT;
+    if(depth>=32) return FONT_OT_E_FORMAT;
+    for(unsigned si=0;si<depth;si++) if(out->stack[si]==gid) return FONT_OT_E_FORMAT;
+    out->stack[depth]=gid;
     if(a>b || b>f->glyf_len) return FONT_OT_E_FORMAT;
     if(a==b) return FONT_OT_OK;
     if(b-a<10 || !inside(f->size,f->glyf+a,b-a)) return FONT_OT_E_TRUNCATED;
     p=f->data+f->glyf+a; q=p+10; limit=p+(b-a); nc=s16(p);
-    out->active[gid>>3]|=(uint8_t)(1u<<(gid&7));
     if(nc>=0) {
         uint16_t ncont=(uint16_t)nc, npoints;
         size_t base=out->point_count, cbase=out->contour_count;
@@ -182,14 +182,15 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
            (size_t)ncont>out->contour_capacity-cbase) {
             out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_CAPACITY;
         }
+        { uint16_t previous=0;
         for(uint16_t i=0;i<ncont;i++) {
             uint16_t e=u16(q+2u*i);
-            if((i&&e<=out->ends[cbase+i-1]) || (i==0&&e>=npoints+1u)) {
+            if((i&&e<=previous) || e>=((uint32_t)npoints+1u) || (uint64_t)base+e>UINT16_MAX) {
                 out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT;
             }
-            out->ends[cbase+i]=(uint16_t)(base+e);
-        }
-        if((uint32_t)npoints+1u==0 || (uint32_t)u16(q+2u*(ncont-1u))+1u>65535u) {
+            out->ends[cbase+i]=(uint16_t)(base+e); previous=e;
+        }}
+        if((uint32_t)u16(q+2u*(ncont-1u))+1u>65536u) {
             out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT;
         }
         npoints=(uint16_t)(u16(q+2u*(ncont-1u))+1u);
@@ -232,7 +233,7 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
         do {
             uint16_t child; int32_t arg1,arg2; int xy;
             int32_t xx=16384,xyv=0,yx=0,yy=16384,dx=0,dy=0;
-            size_t pbase,cbase; int rc;
+            size_t pbase; int rc;
             if(++components>256 || q+4>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
             flags=u16(q); child=u16(q+2); q+=4;
             if(child>=f->num_glyphs) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
@@ -248,7 +249,7 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
             if(flags&8) { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=yy=s16(q);q+=2; }
             else if(flags&0x40) { if(q+4>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=s16(q);yy=s16(q+2);q+=4; }
             else if(flags&0x80) { if(q+8>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=s16(q);xyv=s16(q+2);yx=s16(q+4);yy=s16(q+6);q+=8; }
-            pbase=out->point_count;cbase=out->contour_count;
+            pbase=out->point_count;
             rc=glyph_expand(f,child,out,depth+1);
             if(rc!=FONT_OT_OK) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return rc; }
             for(size_t i=pbase;i<out->point_count;i++) {
@@ -277,7 +278,6 @@ static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
                 if(x<-32768||x>32767||y<-32768||y>32767) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
                 out->points[i].x=(int16_t)x;out->points[i].y=(int16_t)y;
             }
-            (void)cbase;
         } while(flags&0x20);
         if(flags&0x100) { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
             { uint16_t il=u16(q);q+=2;if((size_t)(limit-q)<il) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } }
@@ -298,10 +298,7 @@ int font_ot_get_glyph(const font_ot_face_t*f,uint16_t gid,font_ot_glyph_t*info,
     if(b-a<10||!inside(f->size,f->glyf+a,b-a))return FONT_OT_E_TRUNCATED;
     info->x_min=s16(f->data+f->glyf+a+2);info->y_min=s16(f->data+f->glyf+a+4);
     info->x_max=s16(f->data+f->glyf+a+6);info->y_max=s16(f->data+f->glyf+a+8);
-    if(!pts&&!ends&&pcap==0&&ecap==0) {
-        if(s16(f->data+f->glyf+a)<0)return FONT_OT_E_CAPACITY;
-        return FONT_OT_OK;
-    }
+    if(!pts&&!ends&&pcap==0&&ecap==0) return FONT_OT_E_CAPACITY;
     if(!pts||!ends)return FONT_OT_E_ARGUMENT;
     build.points=pts;build.point_capacity=pcap;build.ends=ends;build.contour_capacity=ecap;
     rc=glyph_expand(f,gid,&build,0);
