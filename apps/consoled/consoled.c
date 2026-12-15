@@ -127,7 +127,7 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
         int pen = gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale,
                                        utf8, fg_rgb, (uint32_t)(12 * scale));
         if(pen >= 0) {
-            if(!ttf_draw_logged) {
+            if(!ttf_draw_logged && c.ch != ' ') {
                 fprintf(stderr, "consoled: TTF rendering active (first glyph U+%04X, pen=%d, cell=%dx%d, size=%d)\n",
                         (unsigned)c.ch, pen, cw, ch, 12 * scale);
                 ttf_draw_logged = 1;
@@ -143,7 +143,7 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
             }
             return;
         }
-        if(!ttf_fallback_logged) {
+        if(!ttf_fallback_logged && c.ch != ' ') {
             fprintf(stderr, "consoled: TTF draw failed (first glyph U+%04X, rc=%d); using 8x8 fallback\n",
                     (unsigned)c.ch, pen);
             ttf_fallback_logged = 1;
