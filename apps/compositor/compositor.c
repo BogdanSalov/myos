@@ -132,8 +132,8 @@ typedef struct {
     uint64_t surface_blits, decorated_windows, shown_windows_total;
     uint64_t panels_total, popups_total, surface_pixels_total, surface_pixels_clipped;
     uint64_t rect_calls, rect_pixels, blit_pixels, blit_bytes, blit_converted_pixels;
-    uint64_t rect_attempts, rect_profile_samples, rect_clip_ns, rect_draw_ns;
-    uint64_t blit_attempts, blit_profile_samples, blit_clip_ns, blit_draw_ns;
+    uint64_t rect_attempts, rect_profile_samples, rect_draw_samples, rect_clip_ns, rect_draw_ns;
+    uint64_t blit_attempts, blit_profile_samples, blit_draw_samples, blit_clip_ns, blit_draw_ns;
     uint64_t color_pack_calls;
     uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
@@ -160,8 +160,8 @@ static void stats_report(const char *tag, uint64_t now) {
            "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
            "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
            "color_pack_calls=%llu blit_MBps_x100=%llu "
-           "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_ns_avg=%llu "
-           "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_ns_avg=%llu "
+           "rect_samples=%llu rect_clip_ns_avg=%llu rect_draw_samples=%llu rect_draw_ns_avg=%llu "
+           "blit_samples=%llu blit_clip_ns_avg=%llu blit_draw_samples=%llu blit_draw_ns_avg=%llu "
            "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\n",
            tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
@@ -184,10 +184,12 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.render_ms ? stats.blit_bytes * 100ULL / (stats.render_ms * 1048576ULL) : 0),
            (unsigned long long)stats.rect_profile_samples,
            (unsigned long long)(stats.rect_profile_samples ? stats.rect_clip_ns / stats.rect_profile_samples : 0),
-           (unsigned long long)(stats.rect_profile_samples ? stats.rect_draw_ns / stats.rect_profile_samples : 0),
+           (unsigned long long)stats.rect_draw_samples,
+           (unsigned long long)(stats.rect_draw_samples ? stats.rect_draw_ns / stats.rect_draw_samples : 0),
            (unsigned long long)stats.blit_profile_samples,
            (unsigned long long)(stats.blit_profile_samples ? stats.blit_clip_ns / stats.blit_profile_samples : 0),
-           (unsigned long long)(stats.blit_profile_samples ? stats.blit_draw_ns / stats.blit_profile_samples : 0),
+           (unsigned long long)stats.blit_draw_samples,
+           (unsigned long long)(stats.blit_draw_samples ? stats.blit_draw_ns / stats.blit_draw_samples : 0),
            (unsigned long long)stats.frame_le_1ms, (unsigned long long)stats.frame_le_4ms,
            (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
            (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
@@ -244,6 +246,7 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
     }
     if(sample) {
         uint64_t sample_end = profile_now_ns();
+        stats.rect_draw_samples++;
         if(sample_end >= sample_clip_end)
             stats.rect_draw_ns += sample_end - sample_clip_end;
     }
@@ -329,6 +332,7 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
     }
     if(sample) {
         uint64_t sample_end = profile_now_ns();
+        stats.blit_draw_samples++;
         if(sample_end >= sample_clip_end)
             stats.blit_draw_ns += sample_end - sample_clip_end;
     }
