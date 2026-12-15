@@ -5,6 +5,7 @@
 #include <lib/font8x8.h>
 #include <limits.h>
 #include <stddef.h>
+#include <stdio.h>
 
 static uint32_t utf8_next(const unsigned char **cursor) {
     const unsigned char *s = *cursor;
@@ -64,6 +65,7 @@ static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
  */
 static gui_font_t *system_font;
 static int system_font_attempted;
+static int system_font_draw_failure_logged;
 
 static int load_system_font(void) {
     mx_handle_t root = MX_HANDLE_INVALID;
@@ -75,28 +77,58 @@ static int load_system_font(void) {
 
     if(system_font || system_font_attempted)
         return system_font != 0;
+    fprintf(stderr, "gui_text: looking up system font service\n");
     status = mx_svc_root(&root);
-    if(status != MX_OK)
+    if(status != MX_OK) {
+        fprintf(stderr, "gui_text: mx_svc_root failed (%d)\n", status);
         return 0;
+    }
     status = font_connect(root, &client);
     mx_handle_close(root);
-    if(status != MX_OK)
+    if(status != MX_OK) {
+        fprintf(stderr, "gui_text: font_connect failed (%d)\n", status);
         return 0;
+    }
+    fprintf(stderr, "gui_text: connected to fontd\n");
     system_font_attempted = 1;
 
     do {
         status = font_list(&client, start, page, FONT_PAGE_SIZE,
                            &count, &total, &next);
-        if(status != MX_OK)
+        if(status != MX_OK) {
+            fprintf(stderr, "gui_text: font_list(start=%u) failed (%d)\n",
+                    start, status);
             break;
+        }
+        fprintf(stderr, "gui_text: font_list returned %u/%u entries (next=%u)\n",
+                count, total, next);
         for(uint32_t i = 0; i < count; i++) {
-            if(page[i].format != FONT_FORMAT_TTF)
+            fprintf(stderr, "gui_text: candidate '%s' format=%u id=%llu size=%llu\n",
+                    page[i].filename, page[i].format,
+                    (unsigned long long)page[i].id,
+                    (unsigned long long)page[i].size);
+            if(page[i].format != FONT_FORMAT_TTF) {
+                fprintf(stderr, "gui_text: skipping '%s': not TTF\n",
+                        page[i].filename);
                 continue;
+            }
             status = font_open(&client, page[i].id, &vmo, 0);
-            if(status != MX_OK)
+            if(status != MX_OK) {
+                fprintf(stderr, "gui_text: font_open('%s') failed (%d)\n",
+                        page[i].filename, status);
                 continue;
-            if(gui_font_create_from_vmo(&system_font, vmo, 12) != GUI_FONT_OK)
+            }
+            fprintf(stderr, "gui_text: font_open('%s') returned VMO\n",
+                    page[i].filename);
+            int create_status = gui_font_create_from_vmo(&system_font, vmo, 12);
+            if(create_status != GUI_FONT_OK) {
+                fprintf(stderr, "gui_text: gui_font_create_from_vmo('%s') failed (%d)\n",
+                        page[i].filename, create_status);
                 system_font = 0;
+            } else {
+                fprintf(stderr, "gui_text: loaded system font '%s' at 12px\n",
+                        page[i].filename);
+            }
             mx_handle_close(vmo);
             vmo = MX_HANDLE_INVALID;
             if(system_font)
@@ -110,6 +142,8 @@ static int load_system_font(void) {
     if(vmo != MX_HANDLE_INVALID)
         mx_handle_close(vmo);
     font_disconnect(&client);
+    if(!system_font)
+        fprintf(stderr, "gui_text: no usable system font; using 8x8 fallback\n");
     return system_font != 0;
 }
 
@@ -156,6 +190,11 @@ int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
                                            (uint32_t)size);
     if(font_result >= 0)
         return font_result;
+    if(!system_font_draw_failure_logged) {
+        fprintf(stderr, "gui_text: system font draw failed (%d); switching to 8x8 fallback\n",
+                font_result);
+        system_font_draw_failure_logged = 1;
+    }
 
     if(scale < 1) scale = 1;
     if(scale > 256) scale = 256;
