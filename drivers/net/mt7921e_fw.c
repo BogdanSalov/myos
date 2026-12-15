@@ -331,16 +331,13 @@ static int patch_semaphore(uint32_t operation, uint8_t *status) {
                             sizeof(request), status, 1);
 }
 
-static int init_download(uint32_t address, uint32_t length, uint32_t mode,
-                         int patch) {
+static int init_download(uint32_t address, uint32_t length, uint32_t mode) {
     uint8_t request[12];
     uint8_t status;
     write_le32(request, address);
     write_le32(request + 4, length);
     write_le32(request + 8, mode);
-    if(send_mcu_request(patch ? MCU_CMD_PATCH_START :
-                               MCU_CMD_TARGET_ADDRESS_LEN,
-                        request, sizeof(request), &status, 0) < 0)
+    uint8_t command = (address == 0x200000U || address == 0x900000U) ?\n                      MCU_CMD_PATCH_START : MCU_CMD_TARGET_ADDRESS_LEN;\n    if(send_mcu_request(command, request, sizeof(request), &status, 0) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
@@ -384,7 +381,7 @@ static int download_patch(void) {
          */
         uint32_t mode = DL_MODE_NEED_RSP;
         if(length > size ||
-           init_download(address, length, mode, 1) < 0 ||
+           init_download(address, length, mode) < 0 ||
            send_firmware_data(firmware.patch.data + offset, length) < 0)
             goto release;
     }
@@ -424,8 +421,7 @@ static int download_ram(void) {
 
         if(feature & FW_FEATURE_OVERRIDE_ADDR)
             override_address = address;
-        if(init_download(address, length, mode,
-                         address == 0x200000U || address == 0x900000U) < 0 ||
+        if(init_download(address, length, mode) < 0 ||
            send_firmware_data(firmware.ram.data + offset, length) < 0)
             return -1;
         offset += length;
