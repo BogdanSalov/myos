@@ -10,6 +10,7 @@
 #define LOCA TAG('l','o','c','a')
 #define GLYF TAG('g','l','y','f')
 #define KERN TAG('k','e','r','n')
+#define GPOS TAG('G','P','O','S')
 
 static uint16_t u16(const uint8_t*p){return (uint16_t)((p[0]<<8)|p[1]);}
 static int16_t s16(const uint8_t*p){return (int16_t)u16(p);}
@@ -98,6 +99,8 @@ int font_ot_open(font_ot_face_t*f,const void*data,size_t size){
             if(valid)supported=1;
         }
     }
+    /* GPOS is optional; unsupported positioning subtables are ignored. */
+    (void)table(d,size,GPOS,&f->gpos,&f->gpos_len);
     /* The optional Microsoft/Apple legacy kern v0 table. Unknown formats
      * are ignored; malformed format-0 subtables invalidate the font. */
     if(table(d,size,KERN,&f->kern,&f->kern_len)) {
@@ -173,7 +176,7 @@ uint16_t font_ot_glyph_index(const font_ot_face_t*f,uint32_t cp){
 }
 
 
-int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
+static int32_t font_ot_get_legacy_kerning(const font_ot_face_t *f, uint16_t left,
                             uint16_t right) {
     const uint8_t *kt;
     int64_t total=0;
@@ -211,6 +214,167 @@ int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
     if(total>INT32_MAX) return INT32_MAX;
     if(total<INT32_MIN) return INT32_MIN;
     return (int32_t)total;
+}
+
+
+static int gpos_range(uint32_t length, uint32_t offset, uint32_t bytes) {
+    return (uint64_t)offset + bytes <= length;
+}
+
+static int gpos_coverage_index(const uint8_t *gpos, uint32_t length,
+                               uint32_t offset, uint16_t glyph) {
+    const uint8_t *p;
+    uint16_t format;
+    if(!gpos_range(length, offset, 4)) return -1;
+    p=gpos+offset; format=u16(p);
+    if(format==1) {
+        uint16_t count=u16(p+2);
+        if(!gpos_range(length,offset,4u+(uint32_t)count*2u)) return -1;
+        uint32_t lo=0,hi=count;
+        while(lo<hi) {
+            uint32_t mid=lo+(hi-lo)/2;
+            uint16_t value=u16(p+4+mid*2u);
+            if(glyph<value) hi=mid;
+            else if(glyph>value) lo=mid+1;
+            else return (int)mid;
+        }
+        return -1;
+    }
+    if(format==2) {
+        uint16_t count=u16(p+2);
+        if(!gpos_range(length,offset,4u+(uint32_t)count*6u)) return -1;
+        uint32_t lo=0,hi=count;
+        while(lo<hi) {
+            uint32_t mid=lo+(hi-lo)/2;
+            const uint8_t *r=p+4+mid*6u;
+            uint16_t first=u16(r),last=u16(r+2),index=u16(r+4);
+            if(glyph<first) hi=mid;
+            else if(glyph>last) lo=mid+1;
+            else return (int)index+(int)(glyph-first);
+        }
+    }
+    return -1;
+}
+
+/* ValueRecord fields are ordered by bit number. Device tables are skipped. */
+static int gpos_value(const uint8_t *p, const uint8_t *end, uint16_t format,
+                      int16_t *xplacement, int16_t *xadvance) {
+    *xplacement=0; *xadvance=0;
+    for(unsigned bit=0;bit<16;bit++) if(format&(1u<<bit)) {
+        if((size_t)(end-p)<2) return 0;
+        int16_t value=s16(p);
+        if(bit==0) *xplacement=value;
+        if(bit==2) *xadvance=value;
+        p+=2;
+    }
+    return 1;
+}
+
+static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
+                                uint32_t suboff, uint16_t left,
+                                uint16_t right, int *matched) {
+    const uint8_t *p;
+    uint16_t format, coverage, vf1, vf2;
+    int ci;
+    *matched=0;
+    if(!gpos_range(length,suboff,10)) return 0;
+    p=gpos+suboff; format=u16(p);
+    if(format!=1) return 0; /* Class-based PairPos is a separate format. */
+    coverage=u16(p+2); vf1=u16(p+4); vf2=u16(p+6);
+    uint16_t set_count=u16(p+8);
+    if(!gpos_range(length,suboff,10u+(uint32_t)set_count*2u)) return 0;
+    ci=gpos_coverage_index(gpos,length,suboff+coverage,left);
+    if(ci<0 || ci>=set_count) return 0;
+    uint16_t setoff=u16(p+10+(uint32_t)ci*2u);
+    uint32_t setbase=suboff+setoff;
+    if(!gpos_range(length,setbase,2)) return 0;
+    uint16_t count=u16(gpos+setbase);
+    unsigned size1=0,size2=0;
+    for(unsigned b=0;b<16;b++) {
+        if(vf1&(1u<<b)) size1+=2;
+        if(vf2&(1u<<b)) size2+=2;
+    }
+    uint32_t record_size=2u+size1+size2;
+    if(!record_size || !gpos_range(length,setbase+2,(uint32_t)count*record_size))
+        return 0;
+    uint32_t lo=0,hi=count;
+    while(lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2;
+        uint16_t second=u16(gpos+setbase+2+mid*record_size);
+        if(right<second) hi=mid;
+        else if(right>second) lo=mid+1;
+        else {
+            const uint8_t *v=gpos+setbase+2+mid*record_size+2;
+            const uint8_t *end=v+size1+size2;
+            int16_t xp1,xa1,xp2,xa2;
+            if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
+               !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
+            *matched=1;
+            return (int32_t)xa1+(int32_t)xp2;
+        }
+    }
+    return 0;
+}
+
+static int32_t font_ot_get_gpos_kerning(const font_ot_face_t *f,
+                                        uint16_t left, uint16_t right) {
+    const uint8_t *g;
+    uint16_t feature_count, lookup_count;
+    uint32_t feature_list, lookup_list;
+    int64_t total=0;
+    if(!f || !f->data || !f->gpos || f->gpos_len<10 ||
+       left>=f->num_glyphs || right>=f->num_glyphs) return 0;
+    g=f->data+f->gpos;
+    if(u16(g)!=1 || (u16(g+2)!=0 && u16(g+2)!=1)) return 0;
+    feature_list=u16(g+6); lookup_list=u16(g+8);
+    if(!gpos_range(f->gpos_len,feature_list,2) ||
+       !gpos_range(f->gpos_len,lookup_list,2)) return 0;
+    feature_count=u16(g+feature_list);
+    lookup_count=u16(g+lookup_list);
+    if(!gpos_range(f->gpos_len,feature_list+2,(uint32_t)feature_count*6u) ||
+       !gpos_range(f->gpos_len,lookup_list+2,(uint32_t)lookup_count*2u))
+        return 0;
+
+    /* Only the standard 'kern' feature is selected. Script/langsys selection
+     * and FeatureVariations are intentionally deferred; this covers the
+     * default kerning feature in common Latin fonts. */
+    for(uint16_t fi=0;fi<feature_count;fi++) {
+        const uint8_t *fr=g+feature_list+2+(uint32_t)fi*6u;
+        if(u32((const uint8_t[]){fr[0],fr[1],fr[2],fr[3]})!=TAG('k','e','r','n'))
+            continue;
+        uint16_t fo=u16(fr+4);
+        uint32_t fb=feature_list+fo;
+        if(!gpos_range(f->gpos_len,fb,4)) continue;
+        uint16_t n=u16(g+fb+2);
+        if(!gpos_range(f->gpos_len,fb+4,(uint32_t)n*2u)) continue;
+        for(uint16_t j=0;j<n;j++) {
+            uint16_t li=u16(g+fb+4+(uint32_t)j*2u);
+            if(li>=lookup_count) continue;
+            uint32_t loff=lookup_list+u16(g+lookup_list+2+(uint32_t)li*2u);
+            if(!gpos_range(f->gpos_len,loff,6)) continue;
+            uint16_t type=u16(g+loff), flags=u16(g+loff+2), ns=u16(g+loff+4);
+            if(type!=2 || flags!=0 ||
+               !gpos_range(f->gpos_len,loff+6,(uint32_t)ns*2u)) continue;
+            for(uint16_t si=0;si<ns;si++) {
+                uint32_t sub=loff+u16(g+loff+6+(uint32_t)si*2u);
+                int matched=0;
+                int32_t value=gpos_pair_lookup(g,f->gpos_len,sub,left,right,&matched);
+                if(matched) { total+=value; break; }
+            }
+        }
+    }
+    if(total>INT32_MAX) return INT32_MAX;
+    if(total<INT32_MIN) return INT32_MIN;
+    return (int32_t)total;
+}
+
+int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
+                            uint16_t right) {
+    int64_t value=(int64_t)font_ot_get_legacy_kerning(f,left,right)+
+                  font_ot_get_gpos_kerning(f,left,right);
+    if(value>INT32_MAX) return INT32_MAX;
+    if(value<INT32_MIN) return INT32_MIN;
+    return (int32_t)value;
 }
 
 int font_ot_get_metrics(const font_ot_face_t*f,uint16_t gid,font_ot_metrics_t*m){
