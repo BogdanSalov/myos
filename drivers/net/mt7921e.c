@@ -488,7 +488,7 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     }
 
     printk(KERN_INFO
-           "mt7921e: scan submit seq=%u passive=%u ssids=%u channels=%u channel_type=%u payload=%u cmd=CE_START_HW_SCAN(0x03)\\n",
+           "mt7921e: scan submit seq=%u passive=%u ssids=%u channels=%u channel_type=%u payload=%u cmd=CE_START_HW_SCAN(0x03)\n",
            sequence, request->passive, request->ssid_count,
            request->channel_count, wire.channel_type,
            (unsigned)sizeof(wire));
@@ -500,10 +500,10 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     int result = mt7921e_mcu_send_no_response(0x03U, 0U, 0U,
                                                &wire, sizeof(wire), 3000U);
     if(result < 0)
-        printk(KERN_ERR "mt7921e: START_HW_SCAN submit failed seq=%u result=%d\\n",
+        printk(KERN_ERR "mt7921e: START_HW_SCAN submit failed seq=%u result=%d\n",
                sequence, result);
     else
-        printk(KERN_INFO "mt7921e: START_HW_SCAN TX completed seq=%u; awaiting scan-done event\\n",
+        printk(KERN_INFO "mt7921e: START_HW_SCAN TX completed seq=%u; awaiting scan-done event\n",
                sequence);
     irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
     if(result < 0)
