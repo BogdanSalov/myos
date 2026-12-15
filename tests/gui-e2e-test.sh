@@ -47,7 +47,11 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
     if [ "$RENDERER" = optimized ]; then
         grep -Eq "partial_redraw_frames=[1-9][0-9]* .*partial_saved_pixels=[1-9][0-9]*" "$LOG" || exit 1
-        grep -Eq "compositor: profile occlusion pixels_saved=[1-9][0-9]* surfaces=[1-9][0-9]* spans=[1-9][0-9]* enabled=1" "$LOG" || exit 1
+        if [ "$MODE" = scene-off ]; then
+            grep -Eq "compositor: profile occlusion pixels_saved=0 surfaces=0 spans=0 enabled=0" "$LOG" || exit 1
+        else
+            grep -Eq "compositor: profile occlusion pixels_saved=[1-9][0-9]* surfaces=[1-9][0-9]* spans=[1-9][0-9]* enabled=1" "$LOG" || exit 1
+        fi
     else
         grep -Eq "partial_redraw_frames=0 .*partial_saved_pixels=0" "$LOG" || exit 1
         grep -Eq "compositor: profile occlusion pixels_saved=0 surfaces=0 spans=0 enabled=0" "$LOG" || exit 1
