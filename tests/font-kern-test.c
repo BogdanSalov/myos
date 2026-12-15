@@ -68,8 +68,12 @@ int main(void) {
     memset(&face,0,sizeof(face));
     face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=72;
     face.num_glyphs=4;
-    if(font_ot_get_kerning(&face,1,2)!=-80 ||
-       font_ot_get_kerning(&face,1,3)!=0) {
+    {
+        font_ot_pair_adjustment_t pair;
+        if(font_ot_get_pair_adjustment(&face,1,2,&pair)!=FONT_OT_OK ||
+           pair.first.x_advance!=-80 || pair.second.x_placement!=5 ||
+           font_ot_get_kerning(&face,1,2)!=-80 ||
+           font_ot_get_kerning(&face,1,3)!=0) {
         fprintf(stderr,"FAIL: GPOS PairPos format 1: %d\n", font_ot_get_kerning(&face,1,2));
         return 1;
     }
