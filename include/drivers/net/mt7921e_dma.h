@@ -55,7 +55,6 @@ typedef struct {
     uint8_t cipher_mode;
     uint8_t key_id;
     uint8_t decrypted;
-    uint8_t security_done;
     uint64_t packet_number;
 } mt7921e_dma_rx_security_t;
 
