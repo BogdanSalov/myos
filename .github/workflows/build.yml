@@ -40,6 +40,15 @@ jobs:
               python3
           } 2>&1 | tee -a build/myos-actions.log
 
+      - name: TrueType kerning parser tests
+        run: |
+          set -o pipefail
+          {
+            mkdir -p build
+            gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude/lib tests/font-kern-test.c lib/font_ot.c -o build/font-kern-test
+            build/font-kern-test
+          } 2>&1 | tee -a build/myos-actions.log
+
       - name: Compile kernel and all programs
         run: |
           set -o pipefail
