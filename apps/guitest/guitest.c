@@ -122,7 +122,7 @@ int main(void) {
         }
     }
 
-    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u moves=%u resizes=%u\\n",
+    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u moves=%u resizes=%u\n",
            BENCH_WINDOWS, BENCH_ROUNDS, updates, moves, resizes);
     for(int i = BENCH_WINDOWS - 1; i >= 0; i--)
         gui_destroy(bench[i]);
