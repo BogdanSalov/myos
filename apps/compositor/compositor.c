@@ -115,6 +115,7 @@ static int dirty = 1;
 static int full_redraw_required = 1, partial_damage_valid;
 static int damage_x0, damage_y0, damage_x1, damage_y1;
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
+static uint64_t last_compose_pixels, last_compose_bytes;
 static int drag = -1, drag_dx, drag_dy;     // moving a window
 static int sizing = -1, size_w, size_h;     // resizing: the new size so far
 static int grab = -1;                       // a button was pressed in this window
@@ -1336,20 +1337,41 @@ static void compose() {
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
         if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
-    uint64_t stage_start;
     if(top >= 0 && sizing < 0 && !popups) {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
-            stage_start = ticks();
+            raster_clip_enabled = 0;
+            uint64_t stage_start = ticks();
             uint8_t *save = back; back = screen;
             blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
             stats.fullscreen_frames++; stats.surface_blits++;
             stats.surfaces_ms += ticks() - stage_start;
+            stats.full_redraw_frames++;
+            stats.full_redraw_pixels += (uint64_t)fb.width * fb.height;
+            last_compose_pixels = (uint64_t)fb.width * fb.height;
+            last_compose_bytes = (uint64_t)fb.pitch * fb.height;
+            full_redraw_required = 0;
+            partial_damage_valid = 0;
             return;
         }
     }
-    stage_start = ticks();
-    memcpy(back, wallpaper, (uint64_t)fb.pitch * fb.height);
+
+    int partial = !full_redraw_required && partial_damage_valid;
+    int x0 = partial ? damage_x0 : 0;
+    int y0 = partial ? damage_y0 : 0;
+    int x1 = partial ? damage_x1 : (int)fb.width;
+    int y1 = partial ? damage_y1 : (int)fb.height;
+    uint64_t region_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+    uint64_t full_pixels = (uint64_t)fb.width * fb.height;
+    size_t row_bytes = (size_t)(x1 - x0) * fb.bytes_per_pixel;
+    raster_clip_enabled = partial;
+    raster_clip_x0=x0; raster_clip_y0=y0; raster_clip_x1=x1; raster_clip_y1=y1;
+
+    uint64_t stage_start = ticks();
+    for(int y=y0; y<y1; y++)
+        memcpy(back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               wallpaper + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               row_bytes);
     uint64_t now = ticks();
     stats.background_ms += now >= stage_start ? now-stage_start : 0;
     stage_start = now;
@@ -1376,8 +1398,25 @@ static void compose() {
     draw_pointer();
     stats.overlays_ms += ticks()-stage_start;
     stage_start=ticks();
-    memcpy(screen,back,(uint64_t)fb.pitch*fb.height);
+    for(int y=y0; y<y1; y++)
+        memcpy(screen + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               row_bytes);
     stats.present_ms += ticks()-stage_start;
+
+    raster_clip_enabled = 0;
+    last_compose_pixels = region_pixels;
+    last_compose_bytes = row_bytes * (size_t)(y1-y0);
+    if(partial) {
+        stats.partial_redraw_frames++;
+        stats.partial_redraw_pixels += region_pixels;
+        stats.partial_saved_pixels += full_pixels - region_pixels;
+    } else {
+        stats.full_redraw_frames++;
+        stats.full_redraw_pixels += region_pixels;
+    }
+    full_redraw_required = 0;
+    partial_damage_valid = 0;
 }
 
 /* Input                                                                     */
@@ -1897,8 +1936,8 @@ int main(int argc, char **argv) {
                 if(interval > stats.frame_max_ms) stats.frame_max_ms = interval;
             }
             stats.last_frame_ms = rendered;
-            stats.pixels_composed += (uint64_t)fb.width * fb.height;
-            stats.bytes_written += (uint64_t)fb.pitch * fb.height;
+            stats.pixels_composed += last_compose_pixels;
+            stats.bytes_written += last_compose_bytes;
             frames++;
             last = rendered;
             dirty = 0;
