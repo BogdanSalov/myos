@@ -62,7 +62,49 @@ int compositor_client_find_window(const window_t *windows, const client_t *clien
 int compositor_client_find_id(const window_t *windows, uint32_t id);
 void compositor_client_send_error(client_t *client, uint32_t err, uint32_t request);
 
+typedef struct {
+    uint64_t frames, render_ms, frame_interval_ms;
+    uint64_t pixels_composed, bytes_written, fullscreen_frames;
+    uint64_t render_min_ms, render_max_ms, frame_min_ms, frame_max_ms;
+    uint64_t background_ms, surfaces_ms, overlays_ms, present_ms;
+    uint64_t surface_blits, decorated_windows, shown_windows_total;
+    uint64_t panels_total, popups_total, surface_pixels_total, surface_pixels_clipped;
+    uint64_t rect_calls, rect_pixels, blit_pixels, blit_bytes, blit_converted_pixels;
+    uint64_t rect_attempts, rect_profile_samples, rect_draw_samples, rect_clip_ns, rect_draw_ns;
+    uint64_t blit_attempts, blit_profile_samples, blit_draw_samples, blit_clip_ns, blit_draw_ns;
+    uint64_t color_pack_calls;
+    uint64_t full_redraw_frames, partial_redraw_frames;
+    uint64_t full_redraw_pixels, partial_redraw_pixels, partial_saved_pixels;
+    uint64_t full_redraw_ns, partial_redraw_ns;
+    uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
+    uint64_t started_ms, last_frame_ms, last_report_ms;
+    uint64_t render_ns_total, render_ns_min, render_ns_max;
+    uint64_t interval_ns_total, interval_ns_min, interval_ns_max;
+    uint64_t background_ns, surfaces_ns, overlays_ns, present_ns;
+    uint64_t max_compose_pixels;
+    uint64_t occlusion_pixels_saved, occlusion_spans, occlusion_surfaces;
+    uint64_t background_samples, surfaces_samples, overlays_samples, present_samples;
+    uint64_t text_attempts, text_samples, text_ns, text_system_ns, text_fallback_ns, text_chars;
+    uint64_t wait_ns_total, wait_ns_max, wait_samples;
+    uint64_t wait_frame_ns_total, wait_frame_ns_max, wait_frame_samples;
+    uint64_t wait_idle_ns_total, wait_idle_ns_max, wait_idle_samples;
+    uint64_t wait_frame_timeout_ns_total, wait_frame_overshoot_ns_total, wait_frame_overshoot_max;
+    uint64_t wait_ready_wakes, wait_timeout_wakes;
+    uint64_t precompose_ns_total, precompose_ns_max, precompose_samples;
+} compositor_stats_t;
+
 #define PROFILE_WINDOW 256
+
+extern compositor_stats_t stats;
+uint32_t compositor_profile_sample_rate(void);
+void compositor_profile_set_sample_rate(uint32_t rate);
+void compositor_profile_record_frame(uint64_t rendered_ns, uint64_t render_elapsed_ns);
+void compositor_profile_scene(const window_t *windows, const int *order, int nwin,
+                              int screen_width, int screen_height, int fullscreen_on_top);
+void compositor_profile_report(const char *tag, uint64_t now, int screen_width, int screen_height,
+                               int renderer_optimized, int scenegraph_enabled);
+void compositor_profile_report_window(const window_t *window);
+void compositor_profile_report_windows(const window_t *windows, int count);
 
 /* Shared internal helpers between compositor translation units. */
 uint64_t profile_now_ns(void);
