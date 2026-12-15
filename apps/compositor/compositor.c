@@ -1190,6 +1190,7 @@ static void drop_client(int c) {
             remove_window(i);
     clients[c].active = 0;
     clients[c].trusted = 0;
+    clients[c].window_count = 0;
     mx_handle_close(clients[c].h);
     clients[c].h = MX_HANDLE_INVALID;
 }
@@ -2203,6 +2204,7 @@ static int start_program(char *cmd, int shell) {
     h_close(process);
     if(shell) {
         clients[slot].active = 1;
+        clients[slot].window_count = 0;
         clients[slot].h = pair[0];
         clients[slot].trusted = 1;
         clients[slot].watch = 0;
@@ -2306,6 +2308,7 @@ int main(int argc, char **argv) {
     cy = fb.height / 2;
     for(int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].active = 0;
+        clients[i].window_count = 0;
         clients[i].h = MX_HANDLE_INVALID;
         clients[i].trusted = clients[i].watch = 0;
     }
@@ -2416,6 +2419,7 @@ int main(int argc, char **argv) {
                         continue;
                     }
                     clients[slot].active = 1;
+                    clients[slot].window_count = 0;
                     clients[slot].h = channel;
                     clients[slot].trusted = 0;
                     clients[slot].watch = 0;
