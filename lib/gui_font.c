@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <stdio.h>
 
 #define GUI_FONT_CURVE_STEPS 8u
 
@@ -228,14 +229,25 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
        canvas->clip_depth < 1)
         return GUI_FONT_E_ARGUMENT;
     while(*p) {
-        uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
+        uint32_t codepoint = utf8_next(&p);
+        uint16_t glyph = font_ot_glyph_index(&font->face, codepoint);
         int rc = prepare_glyph(font, glyph);
-        if(rc != GUI_FONT_OK)
+        if(rc != GUI_FONT_OK) {
+            fprintf(stderr, "gui_font: prepare failed U+%04X glyph=%u rc=%d\n",
+                    (unsigned)codepoint, (unsigned)glyph, rc);
             return rc;
+        }
         rc = font_render_glyph(&font->face, glyph, font->pixel_size,
                                &font->bitmap, &font->workspace);
-        if(rc != FONT_RENDER_OK)
+        if(rc != FONT_RENDER_OK) {
+            fprintf(stderr, "gui_font: rasterize failed U+%04X glyph=%u rc=%d points-cap=%zu contours-cap=%zu vertices-cap=%zu bitmap-cap=%zu\n",
+                    (unsigned)codepoint, (unsigned)glyph, rc,
+                    font->workspace.point_capacity,
+                    font->workspace.contour_capacity,
+                    font->workspace.vertex_capacity,
+                    font->bitmap.capacity);
             return GUI_FONT_E_FONT;
+        }
 
         int64_t gx0 = pen + font->bitmap.left;
         int64_t gy0 = (int64_t)baseline - font->bitmap.top;
