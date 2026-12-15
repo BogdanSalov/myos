@@ -1167,7 +1167,7 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         if(parsed < 0 || response.status_code != 0U) {
             mt7921e_crypto_wipe(frame, sizeof(frame));
             mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
-            mt7921e_join_fail(parsed < 0 ? -EPROTO : -ECONNREFUSED);
+            mt7921e_join_fail(parsed < 0 ? -EINVAL : -ECONNREFUSED);
             return;
         }
 
