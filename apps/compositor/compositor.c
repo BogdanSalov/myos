@@ -144,7 +144,7 @@ static void put(uint8_t *p, uint32_t v) {
 }
 
 static void rect(int x, int y, int w, int h, uint32_t rgb) {
-    int sample = ((stats.rect_attempts++ % compositor_profile_sample_rate()) == 0);
+    int sample = ((stats.rect_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     if(x < 0) { w += x; x = 0; }
     if(y < 0) { h += y; y = 0; }
@@ -199,7 +199,7 @@ static void outline(int x, int y, int w, int h, uint32_t rgb) {
  * pixel layout; the old bitmap remains the no-font fallback. */
 static void text(int x, int y, const char *s, uint32_t rgb,
                  uint32_t background, int max_x) {
-    int sample = ((stats.text_attempts++ % compositor_profile_sample_rate()) == 0);
+    int sample = ((stats.text_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t text_start_ns = sample ? profile_now_ns() : 0;
     uint64_t system_start_ns = 0, system_end_ns = 0;
     if(sample) for(const char *p = s; *p; p++) stats.text_chars++;
@@ -261,7 +261,7 @@ bitmap_fallback:
 }
 
 static void blit(uint32_t *src, int sw, int sh, int x, int y) {
-    int sample = ((stats.blit_attempts++ % compositor_profile_sample_rate()) == 0);
+    int sample = ((stats.blit_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = sw, y1 = sh;
@@ -1573,11 +1573,11 @@ static void key_event(input_event_t *e) {
     mods = keymap_update(&km, e->code, e->value);
     int ctrl_alt = (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT);
     if(e->value == 1 && ctrl_alt && e->code == KC_P) {
-        compositor_profile_set_sample_rate(compositor_profile_sample_rate() == 64 ? 16 :
-                                            compositor_profile_sample_rate() == 16 ? 1 :
-                                            compositor_profile_sample_rate() == 1 ? 256 : 64);
+        compositor_profile_set_sample_rate(compositor_profile_sample_rate_value == 64 ? 16 :
+                                            compositor_profile_sample_rate_value == 16 ? 1 :
+                                            compositor_profile_sample_rate_value == 1 ? 256 : 64);
         printf("compositor: profiler sample rate=%u (1=maximum detail)\n",
-               compositor_profile_sample_rate());
+               compositor_profile_sample_rate_value);
         return;
     }
     if(e->value == 1 && ctrl_alt && e->code == KC_R) {
