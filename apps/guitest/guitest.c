@@ -4,14 +4,23 @@
 #include <lib/errno.h>
 
 static int wait_frame(gui_window_t *win) {
-    for(int i = 0; i < 100; i++) {
+    /* QEMU's multi-window stress test can be heavily delayed by framebuffer
+     * composition under CI. Keep waiting for the actual frame notification,
+     * rather than failing after an arbitrary 10-second scheduling window. */
+    unsigned unrelated = 0;
+    for(int i = 0; i < 300; i++) {
         gui_event_t ev;
         int r = gui_event(&ev, 100);
         if(r < 0)
             return -1;
-        if(r == 1 && ev.type == GUI_FRAME && ev.win == win->id)
-            return 0;
+        if(r == 1) {
+            if(ev.type == GUI_FRAME && ev.win == win->id)
+                return 0;
+            unrelated++;
+        }
     }
+    printf("GUI-E2E: frame timeout win=%u unrelated_events=%u\n",
+           win ? win->id : 0, unrelated);
     errno = ETIMEDOUT;
     return -1;
 }
