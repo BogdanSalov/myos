@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <arch/arm64/exception.h>
 #include <arch/arm64/gicv3.h>
+#include <arch/arm64/timer.h>
 
 #define PL011_BASE       0x09000000UL
 #define UART_DR          0x00
