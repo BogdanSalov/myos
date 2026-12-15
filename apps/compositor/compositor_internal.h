@@ -2,6 +2,58 @@
 #define COMPOSITOR_INTERNAL_H
 
 #include <stdint.h>
+#include <handle.h>
+#include <gui.h>
+
+#define MAX_CLIENTS 16
+#define MAX_WINDOWS 32
+#define MAX_START   8
+#define TITLE_H     24
+#define BORDER      2
+#define CLOSE_W     18
+#define GRIP        14
+#define DOUBLE_MS   400
+
+typedef struct {
+    int active;                 // 0: free, 1: channel client
+    mx_handle_t h;              // client channel
+    int trusted;                // the shell's connection (-s): panels, the window list
+    int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
+    int window_count;           // surfaces currently owned by this client
+} client_t;
+
+typedef struct {
+    int used;
+    uint32_t id;
+    client_t *owner;            // owning GUI client; valid while this window exists
+    int role;                   // GUI_ROLE_*
+    int x, y;                   // top left of the contents on the screen
+    int w, h;                   // the buffer
+    uint32_t *buf;
+    int kernel_window;          // H_TYPE_WINDOW handle; compositor owns its lifetime
+    int flags;
+    char title[GUI_TITLE_LEN];
+    int frame_wanted;           // damage came: send GUI_FRAME after the next frame
+    int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
+    int saved_x, saved_y, saved_w, saved_h;     // the window before it
+    int maximized;              // GUI_MAXIMIZE: the work area
+    int max_x, max_y, max_w, max_h;             // the window before it
+    int minimized;              // not shown, still in the window list
+    int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
+    int parent;                 // popup: index of the surface it belongs to (-1: gone)
+    uint32_t ret_focus;         // popup: id of the window that had the keyboard before
+    int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
+    /* Per-window composition and surface-blit telemetry. */
+    uint64_t profile_frames, profile_render_ns, profile_render_min_ns, profile_render_max_ns;
+    uint64_t profile_surface_ns, profile_surface_min_ns, profile_surface_max_ns;
+    uint64_t profile_surface_pixels, profile_blit_calls, profile_slow_frames;
+} window_t;
+
+int compositor_window_decorated(const window_t *w);
+int compositor_window_resizable(const window_t *w);
+void compositor_window_frame_box(const window_t *w, int *x, int *y, int *fw, int *fh);
+int compositor_window_box_x(const window_t *w, int n);
+int compositor_window_boxes(const window_t *w);
 
 #define PROFILE_WINDOW 256
 
