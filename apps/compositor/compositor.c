@@ -1428,7 +1428,7 @@ static void report_window_profile(window_t *w) {
     printf("compositor: profile window id=%u role=%d title=%.24s frames=%llu "
            "render_ns_avg=%llu render_ns_min=%llu render_ns_max=%llu "
            "surface_ns_avg=%llu surface_ns_min=%llu surface_ns_max=%llu "
-           "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\\n",
+           "surface_pixels=%llu blits=%llu slow_frames_gt_16ms=%llu\n",
            w->id, w->role, w->title,
            (unsigned long long)w->profile_frames,
            (unsigned long long)(w->profile_render_ns / w->profile_frames),
