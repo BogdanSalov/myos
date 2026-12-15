@@ -39,6 +39,10 @@
 #define MT7921E_GLO_CFG              (MT7921E_WFDMA0_BASE + 0x208U)
 #define MT7921E_GLO_CFG_EXT0         (MT7921E_WFDMA0_BASE + 0x2b0U)
 #define MT7921E_WFDMA0_RESET         (MT7921E_WFDMA0_BASE + 0x100U)
+#define MT7921E_WFDMA0_RST_DTX_PTR   (MT7921E_WFDMA0_BASE + 0x20cU)
+#define MT7921E_WFDMA0_PRI_DLY_INT_CFG0 (MT7921E_WFDMA0_BASE + 0x2f0U)
+#define MT7921E_WFDMA_DUMMY_CR       0x54000120U
+#define MT7921E_WFDMA_NEED_REINIT    (1U << 1)
 #define MT7921E_RESET_LOGIC          (1U << 4)
 #define MT7921E_RESET_DMASHDL        (1U << 5)
 #define MT7921E_EXT0_DMASHDL_ENABLE  (1U << 6)
@@ -169,6 +173,10 @@ static void l1_select_locked(uint32_t address) {
  * Other L1 addresses continue to use the selector + 64 KiB remap window.
  */
 static int l1_fixed_bar_offset(uint32_t address, uint32_t *offset) {
+    if(address >= 0x54000000U && address < 0x54001000U) {
+        *offset = 0x00002000U + (address - 0x54000000U);
+        return 1;
+    }
     if(address >= 0x7c020000U && address < 0x7c030000U) {
         *offset = 0x000d0000U + (address - 0x7c020000U);
         return 1;
@@ -1098,6 +1106,16 @@ int mt7921e_dma_start(void) {
     (void) mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
 
+    /*
+     * Match mt7921_dma_enable() in Linux: reset every TX DMA pointer after
+     * all queue registers/descriptors are programmed and before enabling the
+     * engines. Resetting only WFDMA logic/DMASHDL does not reset DTX pointers.
+     */
+    ring_write(MT7921E_WFDMA0_RST_DTX_PTR, 0xffffffffU);
+    (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_RST_DTX_PTR);
+    ring_write(MT7921E_WFDMA0_PRI_DLY_INT_CFG0, 0U);
+    (void) mmio_read32(dma_mmio, MT7921E_WFDMA0_PRI_DLY_INT_CFG0);
+
     /* Publish all initial RX descriptors before giving the engine ownership. */
     dma_wmb();
     ring_write(MT7921E_GLO_CFG, global | MT7921E_GLO_RX_DMA_EN);
@@ -1116,6 +1134,13 @@ int mt7921e_dma_start(void) {
     }
 
     dma_running = 1;
+    /* Required by the MT7921 PCIe path to reinitialize MCU-side WFDMA. */
+    if(l1_update(MT7921E_WFDMA_DUMMY_CR, 0,
+                 MT7921E_WFDMA_NEED_REINIT) < 0) {
+        printk(KERN_ERR "mt7921e: unable to set WFDMA NEED_REINIT\n");
+        (void) mt7921e_dma_stop();
+        return -1;
+    }
     printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU and data transport\n");
     return 0;
 }
