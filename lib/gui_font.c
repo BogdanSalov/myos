@@ -25,6 +25,15 @@ static int64_t ceil_div_i64(int64_t n, int64_t d) {
     return -floor_div_i64(-n, d);
 }
 
+static int64_t scale_font_units(int32_t units, uint32_t pixel_size,
+                                uint16_t units_per_em) {
+    int64_t value = (int64_t)units * pixel_size;
+    int64_t half = units_per_em / 2;
+    if(value < 0)
+        return -((-value + half) / units_per_em);
+    return (value + half) / units_per_em;
+}
+
 static uint32_t utf8_next(const unsigned char **cursor) {
     const unsigned char *s = *cursor;
     uint32_t cp;
@@ -207,9 +216,9 @@ int gui_font_width(const gui_font_t *font, const char *utf8) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
         font_ot_metrics_t metrics;
         if(have_previous) {
-            int64_t kern = (int64_t)font_ot_get_kerning(&font->face, previous, glyph) *
-                           font->pixel_size;
-            width += kern / font->face.units_per_em;
+            width += scale_font_units(
+                font_ot_get_kerning(&font->face, previous, glyph),
+                font->pixel_size, font->face.units_per_em);
         }
         if(font_ot_get_metrics(&font->face, glyph, &metrics) == FONT_OT_OK) {
             width += ((uint64_t)metrics.advance_width * font->pixel_size +
@@ -245,9 +254,11 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
     while(*p) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
         if(have_previous) {
-            int64_t kern = (int64_t)font_ot_get_kerning(&font->face, previous, glyph) *
-                           font->pixel_size;
-            pen += kern / font->face.units_per_em;
+            pen += scale_font_units(
+                font_ot_get_kerning(&font->face, previous, glyph),
+                font->pixel_size, font->face.units_per_em);
+            if(pen > INT_MAX || pen < INT_MIN)
+                return GUI_FONT_E_OVERFLOW;
         }
         int rc = prepare_glyph(font, glyph);
         if(rc != GUI_FONT_OK)
