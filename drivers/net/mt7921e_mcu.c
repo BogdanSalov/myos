@@ -339,6 +339,12 @@ int mt7921e_mcu_poll_events(int budget) {
         }
     }
 
+    if(result == 0)
+        printk(KERN_INFO "mt7921e: MCU transaction complete cmd=0x%02x seq=%u response_len=%lu\n",
+               command, sequence, (unsigned long)*response_length);
+    else
+        printk(KERN_ERR "mt7921e: MCU transaction failed cmd=0x%02x seq=%u result=%d response_len=%lu\n",
+               command, sequence, result, (unsigned long)*response_length);
     irq_flags = spin_lock_irqsave(&mcu_state_lock);
     mcu_transaction_active = 0;
     spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
@@ -419,19 +425,38 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
             payload, payload_length);
     if(packet_length < 0)
         goto out;
-    if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0)
+    printk(KERN_INFO
+           "mt7921e: MCU TX begin cmd=0x%02x ext=0x%02x seq=%u mode=%s flags=0x%02x payload=%lu packet=%d\n",
+           command, ext_command, sequence, unified ? "UNI" : "legacy",
+           flags, (unsigned long)payload_length, packet_length);
+    if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0) {
+        printk(KERN_ERR "mt7921e: MCU TX submit failed cmd=0x%02x seq=%u\n",
+               command, sequence);
         goto out;
+    }
     if(no_response)
         result = 0;
 
     for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
-        if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
+        if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0) {
             tx_completed = 1;
+            printk(KERN_INFO "mt7921e: MCU TX DMA done cmd=0x%02x seq=%u\n",
+                   command, sequence);
+        }
 
         if(!got_response) {
             size_t received = 0;
             int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
             if(poll == 1) {
+                printk(KERN_INFO "mt7921e: MCU RX packet cmd=0x%02x want_seq=%u len=%lu rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
+                       command, sequence, (unsigned long)received,
+                       received >= 36U ? (unsigned)(rx_packet[24] | ((uint16_t)rx_packet[25] << 8)) : 0U,
+                       received >= 36U ? rx_packet[26] : 0U,
+                       received >= 36U ? rx_packet[28] : 0U,
+                       received >= 36U ? rx_packet[29] : 0U,
+                       received >= 36U ? rx_packet[30] : 0U,
+                       received >= 36U ? rx_packet[32] : 0U,
+                       received >= 36U ? rx_packet[35] : 0U);
                 /*
                  * Connac2 PATCH_SEM_CONTROL and PATCH_FINISH_REQ responses
                  * are special: Linux consumes the RXD ext_eid byte at offset
@@ -499,6 +524,8 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                         got_response = 1;
                     }
                     } else {
+                        printk(KERN_ERR "mt7921e: MCU RX decode rejected cmd=0x%02x seq=%u len=%lu\n",
+                               command, sequence, (unsigned long)received);
                         mcu_log_malformed_event(rx_packet, received);
                     }
                 }
@@ -515,9 +542,10 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
         mdelay(1);
     }
 
-    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out\n",
-           command, sequence);
+    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out (tx_done=%u response=%u)\n",
+           command, sequence, (unsigned)tx_completed, (unsigned)got_response);
     mt7921e_dma_debug_dump(0);
+    mt7921e_dma_rx_debug_dump();
 out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
         tx_completed = 1;
