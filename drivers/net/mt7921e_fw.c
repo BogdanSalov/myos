@@ -715,16 +715,23 @@ int mt7921e_firmware_apply_clc(uint64_t chip_cap) {
         offset += record_length;
     }
 
-    if((seen & ((1U << MT7921E_CLC_POWER) |
-                (1U << MT7921E_CLC_CHANNEL))) !=
-       ((1U << MT7921E_CLC_POWER) |
-        (1U << MT7921E_CLC_CHANNEL))) {
+    /*
+     * CLC records are firmware/chip dependent. Linux retains the records
+     * that exist and lets regulatory initialization decide whether the
+     * optional channel database is supported. Some MT7961 images contain
+     * CLC_POWER (idx 0) without CLC_CHAN (idx 1).
+     */
+    if((seen & (1U << MT7921E_CLC_POWER)) == 0U) {
         printk(KERN_ERR
-               "mt7921e: CLC region missing required records (seen=0x%02x)\n",
+               "mt7921e: CLC firmware has no applicable power record (seen=0x%02x)\\n",
                seen);
         return -1;
     }
-    printk(KERN_INFO "mt7921e: CLC power and channel records applied\n");
+    if((seen & (1U << MT7921E_CLC_CHANNEL)) == 0U)
+        printk(KERN_WARNING
+               "mt7921e: CLC_CHAN record absent; continuing with world regulatory fallback\\n");
+    printk(KERN_INFO "mt7921e: CLC configuration applied (records=0x%02x)\\n",
+           seen);
     return 0;
 }
 
