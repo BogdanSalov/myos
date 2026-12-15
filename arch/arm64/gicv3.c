@@ -128,7 +128,7 @@ void arm64_gicv3_send_sgi(uint8_t intid) {
     sgi = ((mpidr >> 32) & 0xffffffu) << 48; /* Aff3 */
     sgi |= ((mpidr >> 16) & 0xffu) << 32;    /* Aff2 */
     sgi |= ((mpidr >> 8) & 0xffu) << 16;     /* Aff1 */
-    sgi |= 1ull << 40;                       /* TargetList: Aff0[0] */
+    sgi |= 1ull << (mpidr & 0xffu);         /* Target this PE by Aff0 */
     sgi |= ((uint64_t)(intid & 0xfu)) << 24; /* INTID */
     __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
                      :: "r"(sgi) : "memory");
