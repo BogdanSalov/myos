@@ -130,6 +130,9 @@ typedef struct {
     uint64_t background_ms, surfaces_ms, overlays_ms, present_ms;
     uint64_t surface_blits, decorated_windows, shown_windows_total;
     uint64_t panels_total, popups_total, surface_pixels_total, surface_pixels_clipped;
+    uint64_t rect_calls, rect_pixels, blit_pixels, blit_bytes, blit_converted_pixels;
+    uint64_t color_pack_calls;
+    uint64_t frame_le_1ms, frame_le_4ms, frame_le_8ms, frame_le_16ms, frame_le_33ms, frame_gt_33ms;
     uint64_t started_ms, last_frame_ms, last_report_ms;
 } compositor_stats_t;
 static compositor_stats_t stats;
@@ -143,7 +146,10 @@ static void stats_report(const char *tag, uint64_t now) {
            "pixels=%llu bytes=%llu fullscreen_frames=%llu "
            "windows_avg=%llu panels_avg=%llu popups_avg=%llu "
            "surface_blits=%llu decorated=%llu surface_pixels=%llu surface_clipped=%llu "
-           "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu\\n",
+           "stage_bg_ms=%llu stage_surfaces_ms=%llu stage_overlay_ms=%llu stage_present_ms=%llu "
+           "rect_calls=%llu rect_pixels=%llu blit_pixels=%llu blit_bytes=%llu blit_converted_pixels=%llu "
+           "color_pack_calls=%llu blit_MBps_x100=%llu "
+           "frame_hist_le_1ms=%llu le_4ms=%llu le_8ms=%llu le_16ms=%llu le_33ms=%llu gt_33ms=%llu\\n",
            tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
            (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
            (unsigned long long)(stats.frames ? stats.render_ms / stats.frames : 0),
@@ -158,7 +164,14 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)stats.surface_blits, (unsigned long long)stats.decorated_windows,
            (unsigned long long)stats.surface_pixels_total, (unsigned long long)stats.surface_pixels_clipped,
            (unsigned long long)stats.background_ms, (unsigned long long)stats.surfaces_ms,
-           (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms);
+           (unsigned long long)stats.overlays_ms, (unsigned long long)stats.present_ms,
+           (unsigned long long)stats.rect_calls, (unsigned long long)stats.rect_pixels,
+           (unsigned long long)stats.blit_pixels, (unsigned long long)stats.blit_bytes,
+           (unsigned long long)stats.blit_converted_pixels, (unsigned long long)stats.color_pack_calls,
+           (unsigned long long)(stats.render_ms ? stats.blit_bytes * 100ULL / (stats.render_ms * 1048576ULL) : 0),
+           (unsigned long long)stats.frame_le_1ms, (unsigned long long)stats.frame_le_4ms,
+           (unsigned long long)stats.frame_le_8ms, (unsigned long long)stats.frame_le_16ms,
+           (unsigned long long)stats.frame_le_33ms, (unsigned long long)stats.frame_gt_33ms);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -187,6 +200,9 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
     if(y + h > (int) fb.height) h = fb.height - y;
     if(w <= 0 || h <= 0)
         return;
+    stats.rect_calls++;
+    stats.rect_pixels += (uint64_t)w * (uint64_t)h;
+    stats.color_pack_calls++;
     uint32_t v = pack(rgb);
     for(int j = 0; j < h; j++) {
         uint8_t *line = back + (uint64_t) (y + j) * fb.pitch + (uint64_t) x * fb.bytes_per_pixel;
@@ -256,6 +272,11 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
     if(y + y1 > (int) fb.height) y1 = fb.height - y;
     if(x0 >= x1 || y0 >= y1)
         return;
+    uint64_t copied_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+    stats.blit_pixels += copied_pixels;
+    stats.blit_bytes += copied_pixels * fb.bytes_per_pixel;
+    if(!fast32)
+        stats.blit_converted_pixels += copied_pixels;
     for(int j = y0; j < y1; j++) {
         uint8_t *dst = back + (uint64_t) (y + j) * fb.pitch + (uint64_t) (x + x0) * fb.bytes_per_pixel;
         uint32_t *s = src + j * sw + x0;
@@ -263,7 +284,7 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
             memcpy(dst, s, (x1 - x0) * 4);
         } else {
             for(int i = 0; i < x1 - x0; i++)
-                put(dst + i * fb.bytes_per_pixel, pack(s[i]));
+                { stats.color_pack_calls++; put(dst + i * fb.bytes_per_pixel, pack(s[i])); }
         }
     }
 }
@@ -1755,6 +1776,12 @@ int main(int argc, char **argv) {
                                 rendered - stats.last_frame_ms : 0;
             stats.frames++;
             stats.render_ms += render_time;
+            if(render_time <= 1) stats.frame_le_1ms++;
+            else if(render_time <= 4) stats.frame_le_4ms++;
+            else if(render_time <= 8) stats.frame_le_8ms++;
+            else if(render_time <= 16) stats.frame_le_16ms++;
+            else if(render_time <= 33) stats.frame_le_33ms++;
+            else stats.frame_gt_33ms++;
             if(stats.frames == 1 || render_time < stats.render_min_ms) stats.render_min_ms = render_time;
             if(render_time > stats.render_max_ms) stats.render_max_ms = render_time;
             if(stats.last_frame_ms) {
