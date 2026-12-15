@@ -10,7 +10,8 @@ static void usage(void) {
         "  wifi scan                    scan for nearby networks\n"
         "  wifi list                    list the latest scan results\n"
         "  wifi status                  show connection status\n"
-        "  wifi connect <SSID> [--password <passphrase>]\n");
+        "  wifi connect <SSID> --password <passphrase>\n"
+        "  wifi disconnect              disconnect from the current network\n");
     exit(1);
 }
 
@@ -256,6 +257,13 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         return print_scan_results(client);
     if(strcmp(argv[0], "status") == 0 && argc == 1)
         return show_status(client);
+    if(strcmp(argv[0], "disconnect") == 0 && argc == 1) {
+        mx_status_t st = netd_client_wifi_disconnect(client);
+        if(report_status("disconnect", st))
+            return 1;
+        printf("Wi-Fi disconnected.\\n");
+        return 0;
+    }
     if(strcmp(argv[0], "connect") == 0 && (argc == 2 || argc == 4)) {
         const char *password = NULL;
         if(argc == 4) {
@@ -297,7 +305,7 @@ static int interactive(netd_client_t *client) {
         if(strcmp(args[0], "quit") == 0 || strcmp(args[0], "exit") == 0)
             return 0;
         if(strcmp(args[0], "help") == 0) {
-            printf("Commands: scan, list, status, connect <SSID> [--password <passphrase>], quit\n");
+            printf("Commands: scan, list, status, connect <SSID> --password <passphrase>, disconnect, quit\n");
             continue;
         }
         execute(client, argc, args);
