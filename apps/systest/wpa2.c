@@ -771,10 +771,10 @@ void test_wpa2(void (*check)(char *what, int ok)) {
 
 
     /* RFC 3610, packet vector 1: CCM-128 with an 8-byte authentication tag. */
-    uint8_t ccmp_key[16], ccmp_nonce[13], ccmp_aad[8], ccmp_plain[16];
+    uint8_t vector_ccmp_key[16], ccmp_nonce[13], ccmp_aad[8], ccmp_plain[16];
     uint8_t ccmp_expected[24], ccmp_output[24], ccmp_recovered[16];
     int ccmp_vector = decode_hex("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
-                                  ccmp_key, sizeof(ccmp_key)) == 0 &&
+                                  vector_ccmp_key, sizeof(vector_ccmp_key)) == 0 &&
         decode_hex("00000003020100a0a1a2a3a4a5",
                    ccmp_nonce, sizeof(ccmp_nonce)) == 0 &&
         decode_hex("0001020304050607", ccmp_aad, sizeof(ccmp_aad)) == 0 &&
@@ -782,14 +782,14 @@ void test_wpa2(void (*check)(char *what, int ok)) {
                    ccmp_plain, sizeof(ccmp_plain)) == 0 &&
         decode_hex("588c979a61c663d2f066d0c2c0f989806ecba536f1675d6f",
                    ccmp_expected, sizeof(ccmp_expected)) == 0 &&
-        mt7921e_ccmp128_encrypt(ccmp_key, ccmp_nonce, ccmp_aad,
+        mt7921e_ccmp128_encrypt(vector_ccmp_key, ccmp_nonce, ccmp_aad,
             sizeof(ccmp_aad), ccmp_plain, sizeof(ccmp_plain),
             ccmp_output, sizeof(ccmp_output)) == (int)sizeof(ccmp_output) &&
         memcmp(ccmp_output, ccmp_expected, sizeof(ccmp_expected)) == 0;
     check("CCMP-128 AES-CCM RFC 3610 known-answer vector", ccmp_vector);
 
     int ccmp_roundtrip = mt7921e_ccmp128_decrypt(
-        ccmp_key, ccmp_nonce, ccmp_aad, sizeof(ccmp_aad),
+        vector_ccmp_key, ccmp_nonce, ccmp_aad, sizeof(ccmp_aad),
         ccmp_output, sizeof(ccmp_output), ccmp_recovered,
         sizeof(ccmp_recovered)) == (int)sizeof(ccmp_recovered) &&
         memcmp(ccmp_recovered, ccmp_plain, sizeof(ccmp_plain)) == 0;
@@ -798,7 +798,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     ccmp_output[sizeof(ccmp_output)-1U] ^= 1U;
     memset(ccmp_recovered, 0xa5, sizeof(ccmp_recovered));
     int ccmp_tamper = mt7921e_ccmp128_decrypt(
-        ccmp_key, ccmp_nonce, ccmp_aad, sizeof(ccmp_aad),
+        vector_ccmp_key, ccmp_nonce, ccmp_aad, sizeof(ccmp_aad),
         ccmp_output, sizeof(ccmp_output), ccmp_recovered,
         sizeof(ccmp_recovered)) < 0;
     for(size_t i=0;i<sizeof(ccmp_recovered);i++)
