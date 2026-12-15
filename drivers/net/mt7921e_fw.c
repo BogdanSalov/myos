@@ -496,6 +496,180 @@ static int download_ram(void) {
     return 0;
 }
 
+
+/*
+ * Apply the non-download CLC region from the RAM image before exposing the
+ * device. The record/rule layout and SET_CLC request follow mt7921/mcu.c.
+ * MyOS uses the world ("00") indoor rule until a regulatory database exists.
+ */
+#define MT7921E_FW_FEATURE_NON_DL  (1U << 6)
+#define MT7921E_FW_TYPE_CLC        2U
+#define MT7921E_MCU_CMD_SET_CLC    0x5cU
+#define MT7921E_CLC_POWER          0U
+#define MT7921E_CLC_CHANNEL        1U
+#define MT7921E_CLC_RECORD_HEADER  16U
+#define MT7921E_CLC_RULE_HEADER    6U
+#define MT7921E_CLC_REQUEST_HEADER 76U
+#define MT7921E_CLC_ENV_INDOOR     1U
+
+static uint16_t read_le16(const void *ptr) {
+    const uint8_t *p = (const uint8_t *)ptr;
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static int mt7921e_apply_clc_record(const uint8_t *record,
+                                    size_t record_length,
+                                    uint8_t expected_index) {
+    if(record == NULL || record_length < MT7921E_CLC_RECORD_HEADER)
+        return -1;
+
+    uint32_t declared_length = read_le32(record);
+    uint8_t index = record[4];
+    uint8_t country_count = record[6];
+    if(declared_length != record_length ||
+       declared_length < MT7921E_CLC_RECORD_HEADER ||
+       index != expected_index)
+        return -1;
+
+    size_t offset = MT7921E_CLC_RECORD_HEADER;
+    uint32_t submitted = 0;
+    for(uint32_t i = 0; i < country_count; i++) {
+        if(offset > record_length ||
+           record_length - offset < MT7921E_CLC_RULE_HEADER)
+            return -1;
+
+        const uint8_t *rule = record + offset;
+        uint16_t data_length = read_le16(rule + 4U);
+        size_t rule_length = MT7921E_CLC_RULE_HEADER +
+                             (size_t)data_length;
+        if(rule_length > record_length - offset)
+            return -1;
+
+        if(rule[0] == '0' && rule[1] == '0') {
+            size_t payload_length = MT7921E_CLC_REQUEST_HEADER +
+                                    (size_t)data_length;
+            if(payload_length > MT7921E_MCU_MAX_PAYLOAD ||
+               payload_length > 0xffffU)
+                return -1;
+
+            uint8_t *payload = (uint8_t *)kmalloc(payload_length);
+            if(payload == NULL)
+                return -1;
+            memset(payload, 0, payload_length);
+            payload[0] = 1U; /* CLC request version */
+            payload[2] = (uint8_t)payload_length;
+            payload[3] = (uint8_t)(payload_length >> 8);
+            payload[4] = index;
+            payload[5] = MT7921E_CLC_ENV_INDOOR;
+            payload[8] = '0';
+            payload[9] = '0';
+            payload[10] = rule[2];
+            payload[11] = rule[3];
+            if(data_length != 0U)
+                memcpy(payload + MT7921E_CLC_REQUEST_HEADER,
+                       rule + MT7921E_CLC_RULE_HEADER, data_length);
+
+            printk(KERN_INFO
+                   "mt7921e: CLC submit index=%u country=00 type=%02x%02x data=%u\\n",
+                   index, rule[2], rule[3], data_length);
+            int result = mt7921e_mcu_send_no_response(
+                MT7921E_MCU_CMD_SET_CLC, 0U, MT7921E_MCU_F_SET,
+                payload, payload_length, 3000U);
+            memset(payload, 0, payload_length);
+            kfree(payload);
+            if(result < 0) {
+                printk(KERN_ERR
+                       "mt7921e: SET_CLC failed index=%u country=00\\n",
+                       index);
+                return -1;
+            }
+            submitted++;
+        }
+        offset += rule_length;
+    }
+
+    if(offset != record_length)
+        return -1;
+    if(submitted == 0U) {
+        printk(KERN_ERR
+               "mt7921e: CLC record index=%u has no world (00) rule\\n",
+               index);
+        return -1;
+    }
+    return 0;
+}
+
+int mt7921e_firmware_apply_clc(void) {
+    if(!firmware_loaded || !firmware_downloaded ||
+       firmware.ram.data == NULL)
+        return -1;
+
+    const mt7921e_fw_trailer_t *trailer =
+        (const mt7921e_fw_trailer_t *)
+        (firmware.ram.data + firmware.ram.size - sizeof(*trailer));
+    const mt7921e_fw_region_t *regions =
+        (const mt7921e_fw_region_t *)
+        (firmware.ram.data + firmware.ram.size - sizeof(*trailer) -
+         (size_t)trailer->n_region * sizeof(*regions));
+
+    size_t offset = 0U;
+    const uint8_t *clc_region = NULL;
+    size_t clc_length = 0U;
+    for(uint32_t i = 0; i < trailer->n_region; i++) {
+        uint32_t length = read_le32(&regions[i].len);
+        if((regions[i].feature_set & MT7921E_FW_FEATURE_NON_DL) != 0U &&
+           regions[i].type == MT7921E_FW_TYPE_CLC) {
+            clc_region = firmware.ram.data + offset;
+            clc_length = length;
+            break;
+        }
+        offset += length;
+    }
+
+    if(clc_region == NULL) {
+        printk(KERN_WARNING
+               "mt7921e: RAM firmware has no CLC region; skipping CLC application\\n");
+        return 0;
+    }
+
+    printk(KERN_INFO "mt7921e: applying CLC region (%lu bytes)\\n",
+           (unsigned long)clc_length);
+    offset = 0U;
+    uint8_t seen = 0U;
+    while(offset < clc_length) {
+        if(clc_length - offset < MT7921E_CLC_RECORD_HEADER)
+            return -1;
+        uint32_t record_length = read_le32(clc_region + offset);
+        if(record_length < MT7921E_CLC_RECORD_HEADER ||
+           record_length > clc_length - offset)
+            return -1;
+        uint8_t index = clc_region[offset + 4U];
+        if(index == MT7921E_CLC_POWER ||
+           index == MT7921E_CLC_CHANNEL) {
+            uint8_t bit = (uint8_t)(1U << index);
+            if(seen & bit)
+                return -1;
+            if(mt7921e_apply_clc_record(clc_region + offset,
+                                        record_length, index) < 0)
+                return -1;
+            seen |= bit;
+        }
+        offset += record_length;
+    }
+
+    if((seen & ((1U << MT7921E_CLC_POWER) |
+                (1U << MT7921E_CLC_CHANNEL))) !=
+       ((1U << MT7921E_CLC_POWER) |
+        (1U << MT7921E_CLC_CHANNEL))) {
+        printk(KERN_ERR
+               "mt7921e: CLC region missing required records (seen=0x%02x)\\n",
+               seen);
+        return -1;
+    }
+    printk(KERN_INFO "mt7921e: CLC power and channel records applied\\n");
+    return 0;
+}
+
 int mt7921e_firmware_download(void) {
     if(!firmware_loaded || firmware_downloaded ||
        !mt7921e_dma_is_prepared())
