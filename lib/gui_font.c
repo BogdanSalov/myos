@@ -74,33 +74,38 @@ static int ensure_array(void **buffer, size_t *capacity,
 
 static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     font_ot_glyph_t info;
-    size_t points, contours, vertices;
+    size_t points = 64, contours = 16, vertices;
     uint64_t width, height, bitmap_bytes;
     int64_t left, right, top, bottom;
     int rc;
 
-    /* Metadata is populated before the parser reports insufficient arrays. */
-    rc = font_ot_get_glyph(&font->face, glyph, &info, 0, 0, 0, 0);
-    if(rc != FONT_OT_E_CAPACITY && rc != FONT_OT_OK)
-        return GUI_FONT_E_FONT;
+    /* Composite outlines have no cheap point-count header. Grow caller-owned
+     * scratch arrays until the bounded recursive parser can expand the glyph. */
+    for(;;) {
+        rc = ensure_array((void **)&font->workspace.points,
+                          &font->workspace.point_capacity,
+                          points, sizeof(font_ot_point_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = ensure_array((void **)&font->workspace.contour_ends,
+                          &font->workspace.contour_capacity,
+                          contours, sizeof(uint16_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = ensure_array((void **)&font->workspace.contour_vertex_ends,
+                          &font->workspace.contour_vertex_capacity,
+                          contours, sizeof(size_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = font_ot_get_glyph(&font->face, glyph, &info,
+                               font->workspace.points, points,
+                               font->workspace.contour_ends, contours);
+        if(rc == FONT_OT_OK) break;
+        if(rc != FONT_OT_E_CAPACITY) return GUI_FONT_E_FONT;
+        if(points >= 65535u && contours >= 65535u)
+            return GUI_FONT_E_OVERFLOW;
+        points = points > 32767u ? 65535u : points * 2u;
+        contours = contours > 32767u ? 65535u : contours * 2u;
+    }
 
-    points = info.point_count ? info.point_count : 1;
-    contours = info.contour_count ? info.contour_count : 1;
-    /* point_count is uint16_t, so this product fits in 32-bit size_t. */
-    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1;
-
-    rc = ensure_array((void **)&font->workspace.points,
-                      &font->workspace.point_capacity,
-                      points, sizeof(font_ot_point_t));
-    if(rc != GUI_FONT_OK) return rc;
-    rc = ensure_array((void **)&font->workspace.contour_ends,
-                      &font->workspace.contour_capacity,
-                      contours, sizeof(uint16_t));
-    if(rc != GUI_FONT_OK) return rc;
-    rc = ensure_array((void **)&font->workspace.contour_vertex_ends,
-                      &font->workspace.contour_vertex_capacity,
-                      contours, sizeof(size_t));
-    if(rc != GUI_FONT_OK) return rc;
+    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1u;
     rc = ensure_array((void **)&font->workspace.vertices,
                       &font->workspace.vertex_capacity,
                       vertices, sizeof(font_render_vertex_t));
