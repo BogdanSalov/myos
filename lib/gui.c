@@ -200,6 +200,14 @@ int gui_resize(gui_window_t *win, int w, int h) {
     if(send_msg(&m, transfer) < 0) { int e = errno; h_close(transfer); errno = e; return -1; }
     return 0;
 }
+int gui_move(gui_window_t *win, int x, int y) {
+    if(win == NULL) { errno = EINVAL; return -1; }
+    gui_msg_t m; memset(&m, 0, sizeof(m));
+    m.type = GUI_MOVE; m.win = win->id; m.x = x; m.y = y;
+    if(send_msg(&m, -1) < 0) return -1;
+    win->x = x; win->y = y;
+    return 0;
+}
 int gui_set_title(gui_window_t *win, const char *title) {
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_TITLE; m.win = win->id;
