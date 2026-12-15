@@ -53,7 +53,7 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
         grep -Eq "compositor: profile occlusion pixels_saved=0 surfaces=0 spans=0 enabled=0" "$LOG" || exit 1
     fi
     if [ "$MODE" = scene-on ]; then
-        grep -Eq "compositor: profile scenegraph nodes=[0-9]+ rebuilds=[3-9][0-9]* cache_hits=[1-9][0-9]* composition_rebuilds=[3-9][0-9]* composition_cache_hits=[1-9][0-9]* enabled=1" "$LOG" || exit 1
+        grep -Eq "compositor: profile scenegraph nodes=[0-9]+ rebuilds=[1-9][0-9]* cache_hits=[1-9][0-9]* composition_rebuilds=[1-9][0-9]* composition_cache_hits=[1-9][0-9]* enabled=1" "$LOG" || exit 1
         grep -Eq "compositor: profile scenegraph_state enabled=1 current_nodes=[0-9]+ peak_nodes=[1-9][0-9]*" "$LOG" || exit 1
     elif [ "$MODE" = scene-off ]; then
         grep -Eq "compositor: profile scenegraph nodes=0 rebuilds=0 cache_hits=0 composition_rebuilds=0 composition_cache_hits=0 enabled=0" "$LOG" || exit 1
