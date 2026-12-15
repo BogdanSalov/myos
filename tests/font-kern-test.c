@@ -68,7 +68,7 @@ int main(void) {
     put16(gp+72,1); put16(gp+74,1); put16(gp+76,1);
 
     memset(&face,0,sizeof(face));
-    face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=72;
+    face.data=gpos; face.size=sizeof(gpos); face.gpos=1; face.gpos_len=78;
     face.num_glyphs=4;
     {
         font_ot_pair_adjustment_t pair;
@@ -86,10 +86,10 @@ int main(void) {
         unsigned char combined[180];
         memset(combined,0,sizeof(combined));
         memcpy(combined+1,data,sizeof(data));
-        memcpy(combined+100,gp,72);
+        memcpy(combined+100,gp,78);
         face.data=combined; face.size=sizeof(combined);
         face.kern=5; face.kern_len=sizeof(data);
-        face.gpos=100; face.gpos_len=72;
+        face.gpos=100; face.gpos_len=78;
         if(font_ot_get_kerning(&face,1,2)!=-80 ||
            font_ot_get_kerning(&face,1,3)!=30) {
             fprintf(stderr,"FAIL: GPOS precedence/fallback: pair12=%d pair13=%d\\n", font_ot_get_kerning(&face,1,2), font_ot_get_kerning(&face,1,3));
