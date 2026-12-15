@@ -111,7 +111,7 @@ static int order[MAX_WINDOWS], nwin = 0;   // stacking, bottom first (each role 
 static int focus = -1;                      // window index with the keyboard
 static uint32_t next_id = 1;
 static int cx, cy;                          // the pointer
-static int mark_full_dirty();
+static int dirty = 1;
 static int full_redraw_required = 1, partial_damage_valid;
 static int damage_x0, damage_y0, damage_x1, damage_y1;
 static int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
@@ -679,7 +679,7 @@ static void set_focus(int i) {
         announce(root_of(old));
     if(i >= 0)
         announce(root_of(i));
-    dirty = 1;
+    mark_full_dirty();
 }
 
 // The keyboard to the newest open popup, else to the top window
@@ -711,7 +711,7 @@ static void raise_window(int i) {
     for(; k < nwin - 1; k++)
         order[k] = order[k + 1];
     order[nwin - 1] = i;
-    dirty = 1;
+    mark_full_dirty();
 }
 
 // No more pointer state for window i (gone, hidden or moved by the compositor)
@@ -738,7 +738,7 @@ static void dismiss(int i) {
     forget_pointer(i);
     if(focus == i)
         return_focus(w->ret_focus);
-    dirty = 1;
+    mark_full_dirty();
 }
 
 static void dismiss_children(int i) {
@@ -841,7 +841,7 @@ static void update_workarea() {
             send_resize(m, nw, nh);
         announce(i);
     }
-    dirty = 1;
+    mark_full_dirty();
 }
 
 /**
@@ -875,7 +875,7 @@ static void set_fullscreen(int i, int on) {
     forget_pointer(i);
     send_state(i);
     send_resize(w, nw, nh);
-    dirty = 1;
+    mark_full_dirty();
 }
 
 /**
@@ -905,7 +905,7 @@ static void set_maximized(int i, int on) {
     send_state(i);
     if(nw != w->w || nh != w->h)
         send_resize(w, nw, nh);
-    dirty = 1;
+    mark_full_dirty();
 }
 
 static void set_minimized(int i, int on) {
@@ -920,7 +920,7 @@ static void set_minimized(int i, int on) {
             refocus();
     }
     send_state(i);
-    dirty = 1;
+    mark_full_dirty();
 }
 
 // Shown, on top, with the keyboard (the taskbar, Alt+Tab)
@@ -963,7 +963,7 @@ static void remove_window(int i) {
         announce_gone(id);
     if(role == GUI_ROLE_PANEL)
         update_workarea();
-    dirty = 1;
+    mark_full_dirty();
 }
 
 /**
@@ -1139,7 +1139,7 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         set_focus(slot);            // a popup takes the keyboard while it is open
     if(role == GUI_ROLE_WINDOW)
         announce(slot);
-    dirty = 1;
+    mark_full_dirty();
     return 0;
 }
 
@@ -1190,7 +1190,7 @@ static int client_request(int c) {
             else if(w->role == GUI_ROLE_POPUP)
                 clamp_popup(w);
             w->frame_wanted = 1;
-            dirty = 1;
+            mark_full_dirty();
             break;
         }
         case GUI_DAMAGE:
@@ -1205,7 +1205,7 @@ static int client_request(int c) {
                 memcpy(wins[i].title, m.text, GUI_TITLE_LEN);
                 wins[i].title[GUI_TITLE_LEN - 1] = 0;
                 announce(i);
-                dirty = 1;
+                mark_full_dirty();
             }
             break;
         case GUI_DESTROY:
@@ -1487,7 +1487,7 @@ static void button_event(input_event_t *e) {
                 send_to(w, &m);
             }
             sizing = -1;
-            dirty = 1;
+            mark_full_dirty();
             return;
         }
         if(grab >= 0) {
@@ -1565,7 +1565,7 @@ static void read_input(mx_handle_t *h, int keyboard) {
             if(!keyboard && m.info.type == INPUT_TYPE_MOUSE) {
                 cx = m.info.x < 0 ? 0 : m.info.x >= (int) fb.width ? (int) fb.width - 1 : m.info.x;
                 cy = m.info.y < 0 ? 0 : m.info.y >= (int) fb.height ? (int) fb.height - 1 : m.info.y;
-                dirty = 1;
+                mark_full_dirty();
             }
         } else if(keyboard) {
             for(uint32_t i = 0; i < m.count; i++)
@@ -1596,14 +1596,14 @@ static void mouse_events(input_event_t *ev, int n) {
         } else if(e->type == EV_SYN && moved) {
             motion();
             moved = 0;
-            dirty = 1;
+            mark_full_dirty();
         } else if(e->type == EV_KEY) {
             if(moved) {
                 motion();
                 moved = 0;
             }
             button_event(e);
-            dirty = 1;
+            mark_full_dirty();
         } else if(e->type == EV_REL && e->code == REL_WHEEL) {
             int part;
             int w = window_at(cx, cy, &part);
@@ -1613,7 +1613,7 @@ static void mouse_events(input_event_t *ev, int n) {
     }
     if(moved) {
         motion();
-        dirty = 1;
+        mark_full_dirty();
     }
 }
 
@@ -1796,7 +1796,7 @@ int main(int argc, char **argv) {
                 memset(&km, 0, sizeof(km));
                 mods = 0;
                 enabled = 1;
-                dirty = 1;
+                mark_full_dirty();
             } else {
                 enabled = 0;
                 seat_ack_disable(&seat);
