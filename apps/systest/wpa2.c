@@ -134,6 +134,9 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("WPA2 message 2 rejects zero SNonce and clears secrets",
           m2_reject_zero_nonce && m2_cleared);
 
+    /* Rebuild the valid packet after the negative test wiped its output. */
+    m2_length = mt7921e_wpa2_build_message2(
+        test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
 
     mic[0] ^= 1U;
     int reject_ok = mt7921e_wpa2_eapol_mic_verify(
