@@ -76,15 +76,15 @@ int main(void) {
     memset(gpos,0,sizeof(gpos));
     gpos_header(gpos);
     /* PairPos format 2: class (1,1) gets an xAdvance of -100. */
-    put16(gpos+46,2); put16(gpos+48,48);
+    put16(gpos+46,2); put16(gpos+48,40);
     put16(gpos+50,4); put16(gpos+52,0);
-    put16(gpos+54,16); put16(gpos+56,24);
+    put16(gpos+54,24); put16(gpos+56,32);
     put16(gpos+58,2); put16(gpos+60,2);
-    put16(gpos+62,1); put16(gpos+64,1); put16(gpos+66,1); put16(gpos+68,1);
-    put16(gpos+70,1); put16(gpos+72,2); put16(gpos+74,1); put16(gpos+76,1);
-    put16(gpos+78+3*2,-100);
-    put16(gpos+94,1); put16(gpos+96,1); put16(gpos+98,1);
-    face.gpos_len=sizeof(gpos);
+    put16(gpos+62+3*2,-100);
+    put16(gpos+70,1); put16(gpos+72,1); put16(gpos+74,1); put16(gpos+76,1);
+    put16(gpos+78,1); put16(gpos+80,2); put16(gpos+82,1); put16(gpos+84,1);
+    put16(gpos+86,1); put16(gpos+88,1); put16(gpos+90,1);
+    face.gpos_len=92;
     if(font_ot_get_kerning(&face,1,2)!=-100 ||
        font_ot_get_kerning(&face,1,3)!=0) {
         fprintf(stderr,"FAIL: GPOS PairPos format 2\n");
