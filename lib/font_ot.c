@@ -150,42 +150,164 @@ int font_ot_get_metrics(const font_ot_face_t*f,uint16_t gid,font_ot_metrics_t*m)
 static uint32_t loca_at(const font_ot_face_t*f,uint16_t gid){
     const uint8_t*p=f->data+f->loca;return f->loca_format?u32(p+(uint32_t)gid*4):(uint32_t)u16(p+(uint32_t)gid*2)*2;
 }
+typedef struct glyph_build {
+    font_ot_point_t *points;
+    size_t point_capacity;
+    uint16_t *ends;
+    size_t contour_capacity;
+    size_t point_count;
+    size_t contour_count;
+    uint8_t active[32];
+} glyph_build_t;
+
+static int glyph_expand(const font_ot_face_t *f, uint16_t gid,
+                        glyph_build_t *out, unsigned depth) {
+    uint32_t a=loca_at(f,gid), b=loca_at(f,(uint16_t)(gid+1));
+    const uint8_t *p,*q,*limit;
+    int16_t nc;
+    if(depth>=32 || (out->active[gid>>3]&(uint8_t)(1u<<(gid&7))))
+        return FONT_OT_E_FORMAT;
+    if(a>b || b>f->glyf_len) return FONT_OT_E_FORMAT;
+    if(a==b) return FONT_OT_OK;
+    if(b-a<10 || !inside(f->size,f->glyf+a,b-a)) return FONT_OT_E_TRUNCATED;
+    p=f->data+f->glyf+a; q=p+10; limit=p+(b-a); nc=s16(p);
+    out->active[gid>>3]|=(uint8_t)(1u<<(gid&7));
+    if(nc>=0) {
+        uint16_t ncont=(uint16_t)nc, npoints;
+        size_t base=out->point_count, cbase=out->contour_count;
+        if(!ncont) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_OK; }
+        if((size_t)ncont>(size_t)(limit-q)/2u) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+        npoints=u16(q+2u*(ncont-1u));
+        if((size_t)npoints+1u>out->point_capacity-base ||
+           (size_t)ncont>out->contour_capacity-cbase) {
+            out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_CAPACITY;
+        }
+        for(uint16_t i=0;i<ncont;i++) {
+            uint16_t e=u16(q+2u*i);
+            if((i&&e<=out->ends[cbase+i-1]) || (i==0&&e>=npoints+1u)) {
+                out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT;
+            }
+            out->ends[cbase+i]=(uint16_t)(base+e);
+        }
+        if((uint32_t)npoints+1u==0 || (uint32_t)u16(q+2u*(ncont-1u))+1u>65535u) {
+            out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT;
+        }
+        npoints=(uint16_t)(u16(q+2u*(ncont-1u))+1u);
+        q+=2u*ncont;
+        if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
+        { uint16_t il=u16(q); q+=2; if((size_t)(limit-q)<il) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } q+=il; }
+        for(uint16_t i=0;i<npoints;) {
+            uint8_t fl; uint16_t run=1;
+            if(q>=limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
+            fl=*q++;
+            if(fl&8) { if(q>=limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } run=(uint16_t)*q+++1u; }
+            if(run>npoints-i) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+            for(uint16_t k=0;k<run;k++) out->points[base+i+k].flags=fl;
+            i+=run;
+        }
+        { int32_t v=0;
+          for(uint16_t i=0;i<npoints;i++) {
+            uint8_t fl=out->points[base+i].flags; int32_t d;
+            if(fl&2) { if(q>=limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } d=*q++; if(!(fl&16))d=-d; }
+            else if(fl&16)d=0;
+            else { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } d=s16(q);q+=2; }
+            v+=d; if(v<-32768||v>32767) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+            out->points[base+i].x=(int16_t)v;
+          }
+          v=0;
+          for(uint16_t i=0;i<npoints;i++) {
+            uint8_t fl=out->points[base+i].flags; int32_t d;
+            if(fl&4) { if(q>=limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } d=*q++; if(!(fl&32))d=-d; }
+            else if(fl&32)d=0;
+            else { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } d=s16(q);q+=2; }
+            v+=d; if(v<-32768||v>32767) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+            out->points[base+i].y=(int16_t)v;
+            out->points[base+i].flags=(fl&1)?FONT_OT_POINT_ON_CURVE:0;
+            out->points[base+i].reserved=0;
+          }
+        }
+        out->point_count+=npoints; out->contour_count+=ncont;
+    } else {
+        uint32_t components=0; uint16_t flags=0;
+        do {
+            uint16_t child; int32_t arg1,arg2; int xy;
+            int32_t xx=16384,xyv=0,yx=0,yy=16384,dx=0,dy=0;
+            size_t pbase,cbase; int rc;
+            if(++components>256 || q+4>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+            flags=u16(q); child=u16(q+2); q+=4;
+            if(child>=f->num_glyphs) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+            xy=(flags&2)!=0;
+            if(flags&1) { if(q+4>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
+                if(xy){arg1=s16(q);arg2=s16(q+2);}else{arg1=u16(q);arg2=u16(q+2);} q+=4;
+            } else { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
+                if(xy){arg1=(int8_t)q[0];arg2=(int8_t)q[1];}else{arg1=q[0];arg2=q[1];} q+=2;
+            }
+            if((flags&8)&&(flags&0x40) || (flags&8)&&(flags&0x80) || (flags&0x40)&&(flags&0x80)) {
+                out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT;
+            }
+            if(flags&8) { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=yy=s16(q);q+=2; }
+            else if(flags&0x40) { if(q+4>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=s16(q);yy=s16(q+2);q+=4; }
+            else if(flags&0x80) { if(q+8>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } xx=s16(q);xyv=s16(q+2);yx=s16(q+4);yy=s16(q+6);q+=8; }
+            pbase=out->point_count;cbase=out->contour_count;
+            rc=glyph_expand(f,child,out,depth+1);
+            if(rc!=FONT_OT_OK) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return rc; }
+            for(size_t i=pbase;i<out->point_count;i++) {
+                int64_t x=(int64_t)xx*out->points[i].x+(int64_t)xyv*out->points[i].y;
+                int64_t y=(int64_t)yx*out->points[i].x+(int64_t)yy*out->points[i].y;
+                x=(x+(x>=0?8192:-8192))/16384; y=(y+(y>=0?8192:-8192))/16384;
+                if(x<-32768||x>32767||y<-32768||y>32767) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+                out->points[i].x=(int16_t)x;out->points[i].y=(int16_t)y;
+            }
+            if(xy) {
+                dx=arg1;dy=arg2;
+                if(flags&0x0800) {
+                    int64_t tx=(int64_t)xx*dx+(int64_t)xyv*dy;
+                    int64_t ty=(int64_t)yx*dx+(int64_t)yy*dy;
+                    dx=(int32_t)((tx+(tx>=0?8192:-8192))/16384);
+                    dy=(int32_t)((ty+(ty>=0?8192:-8192))/16384);
+                }
+            } else {
+                if((size_t)arg1>=pbase || (size_t)arg2>=out->point_count-pbase) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+                dx=(int32_t)out->points[arg1].x-out->points[pbase+(size_t)arg2].x;
+                dy=(int32_t)out->points[arg1].y-out->points[pbase+(size_t)arg2].y;
+            }
+            if(flags&4) { dx=dx>=0?(dx+0x8000)&~0xffff:-(((-dx)+0x8000)&~0xffff); dy=dy>=0?(dy+0x8000)&~0xffff:-(((-dy)+0x8000)&~0xffff); }
+            for(size_t i=pbase;i<out->point_count;i++) {
+                int32_t x=(int32_t)out->points[i].x+dx,y=(int32_t)out->points[i].y+dy;
+                if(x<-32768||x>32767||y<-32768||y>32767) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_FORMAT; }
+                out->points[i].x=(int16_t)x;out->points[i].y=(int16_t)y;
+            }
+            (void)cbase;
+        } while(flags&0x20);
+        if(flags&0x100) { if(q+2>limit) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; }
+            { uint16_t il=u16(q);q+=2;if((size_t)(limit-q)<il) { out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7)); return FONT_OT_E_TRUNCATED; } }
+        }
+    }
+    out->active[gid>>3]&=(uint8_t)~(1u<<(gid&7));
+    return FONT_OT_OK;
+}
+
 int font_ot_get_glyph(const font_ot_face_t*f,uint16_t gid,font_ot_glyph_t*info,
                       font_ot_point_t*pts,size_t pcap,uint16_t*ends,size_t ecap){
+    glyph_build_t build; uint32_t a,b; int rc;
     if(!f||!f->data||!info||gid>=f->num_glyphs)return FONT_OT_E_ARGUMENT;
-    uint32_t a=loca_at(f,gid),b=loca_at(f,(uint16_t)(gid+1));
-    if(a>b||b>f->glyf_len) return FONT_OT_E_FORMAT;
-    memset(info,0,sizeof(*info));
-    if(a==b) return FONT_OT_OK;
-    if(b-a<10||!inside(f->size,f->glyf+a,b-a)) return FONT_OT_E_TRUNCATED;
-    const uint8_t*p=f->data+f->glyf+a;int16_t nc=s16(p);
-    info->x_min=s16(p+2);info->y_min=s16(p+4);info->x_max=s16(p+6);info->y_max=s16(p+8);
-    if(nc<0) return FONT_OT_E_UNSUPPORTED;
-    if(!nc) return FONT_OT_OK;
-    if((uint32_t)nc>(b-a-10)/2)return FONT_OT_E_FORMAT;
-    const uint8_t*q=p+10;uint16_t np=u16(q+2u*(uint16_t)nc-2);
-    info->contour_count=(uint16_t)nc;info->point_count=np;
-    if(np>pcap||(nc>0&&(size_t)nc>ecap)||(!pts&&np)||(!ends&&nc))return FONT_OT_E_CAPACITY;
-    for(uint16_t i=0;i<(uint16_t)nc;i++){ends[i]=u16(q+2u*i);if(i&&ends[i]<=ends[i-1])return FONT_OT_E_FORMAT;}
-    if((uint32_t)ends[nc-1]+1u!=np)return FONT_OT_E_FORMAT;
-    q+=2u*(uint16_t)nc;if(q+2>p+(b-a))return FONT_OT_E_TRUNCATED;
-    uint16_t ins=u16(q);q+=2;if(q+ins>p+(b-a))return FONT_OT_E_TRUNCATED;q+=ins;
-    for(uint16_t i=0;i<np;){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;uint8_t fl=*q++;uint16_t run=1;
-        if(fl&8){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;run=(uint16_t)(*q++)+1u;}
-        if(run>np-i) return FONT_OT_E_FORMAT;
-        for(uint16_t k=0;k<run;k++) pts[i+k].flags=fl;
-        i+=run;
+    memset(info,0,sizeof(*info)); memset(&build,0,sizeof(build));
+    a=loca_at(f,gid);b=loca_at(f,(uint16_t)(gid+1));
+    if(a>b||b>f->glyf_len)return FONT_OT_E_FORMAT;
+    if(a==b)return FONT_OT_OK;
+    if(b-a<10||!inside(f->size,f->glyf+a,b-a))return FONT_OT_E_TRUNCATED;
+    info->x_min=s16(f->data+f->glyf+a+2);info->y_min=s16(f->data+f->glyf+a+4);
+    info->x_max=s16(f->data+f->glyf+a+6);info->y_max=s16(f->data+f->glyf+a+8);
+    if(!pts&&!ends&&pcap==0&&ecap==0) {
+        if(s16(f->data+f->glyf+a)<0)return FONT_OT_E_CAPACITY;
+        return FONT_OT_OK;
     }
-    int32_t v=0;
-    for(uint16_t i=0;i<np;i++){uint8_t fl=pts[i].flags;int32_t d;
-        if(fl&2){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;d=*q++;if(!(fl&16))d=-d;}
-        else if(fl&16)d=0;else{if(q+2>p+(b-a))return FONT_OT_E_TRUNCATED;d=s16(q);q+=2;}
-        v+=d;if(v<-32768||v>32767)return FONT_OT_E_FORMAT;pts[i].x=(int16_t)v;}
-    v=0;
-    for(uint16_t i=0;i<np;i++){uint8_t fl=pts[i].flags;int32_t d;
-        if(fl&4){if(q>=p+(b-a))return FONT_OT_E_TRUNCATED;d=*q++;if(!(fl&32))d=-d;}
-        else if(fl&32)d=0;else{if(q+2>p+(b-a))return FONT_OT_E_TRUNCATED;d=s16(q);q+=2;}
-        v+=d;if(v<-32768||v>32767)return FONT_OT_E_FORMAT;pts[i].y=(int16_t)v;
-        pts[i].flags=(fl&1)?FONT_OT_POINT_ON_CURVE:0;pts[i].reserved=0;}
+    if(!pts||!ends)return FONT_OT_E_ARGUMENT;
+    build.points=pts;build.point_capacity=pcap;build.ends=ends;build.contour_capacity=ecap;
+    rc=glyph_expand(f,gid,&build,0);
+    if(rc!=FONT_OT_OK)return rc;
+    if(build.point_count>UINT16_MAX||build.contour_count>UINT16_MAX)return FONT_OT_E_CAPACITY;
+    info->point_count=(uint16_t)build.point_count;
+    info->contour_count=(uint16_t)build.contour_count;
     return FONT_OT_OK;
 }
