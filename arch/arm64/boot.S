@@ -17,6 +17,12 @@ _start:
     /* Configure EL1 as AArch64 and return to EL1h with all exceptions masked. */
     mov     x0, #0x80000000
     msr     hcr_el2, x0
+
+    /* Permit EL1 access to the physical counter and physical timer. */
+    mov     x0, #3
+    msr     cnthctl_el2, x0
+    msr     cntvoff_el2, xzr
+
     mov     x0, #0x3c5
     msr     spsr_el2, x0
     adr     x0, 1f
