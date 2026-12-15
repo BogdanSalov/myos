@@ -44,9 +44,9 @@ int mt7921e_ccmp_header_parse(const uint8_t h[8],uint64_t *pn,uint8_t *key_id) {
 }
 
 int mt7921e_ccmp_frame_parameters(
-    const void *frame,size_t length,uint8_t nonce[13],
+    const void *frame,size_t length,uint64_t pn,uint8_t nonce[13],
     uint8_t aad[32],size_t *aad_length,uint8_t *tid) {
-    if(!frame || !nonce || !aad || !aad_length || !tid || length<24U)
+    if(!frame || !nonce || !aad || !aad_length || !tid || length<24U ||\n       pn==0U || pn>MT7921E_CCMP_PN_MAX)
         return -1;
     const uint8_t *f=(const uint8_t*)frame;
     uint16_t fc=ccmp_get_le16(f);
@@ -64,6 +64,9 @@ int mt7921e_ccmp_frame_parameters(
     *tid=qos?priority:MT7921E_CCMP_NON_QOS_TID;
     nonce[0]=priority;
     memcpy(nonce+1,f+10U,6U); /* Transmitter address (A2). */
+    nonce[7]=(uint8_t)(pn>>40); nonce[8]=(uint8_t)(pn>>32);
+    nonce[9]=(uint8_t)(pn>>24); nonce[10]=(uint8_t)(pn>>16);
+    nonce[11]=(uint8_t)(pn>>8); nonce[12]=(uint8_t)pn;
 
     /* CCMP AAD masks mutable FC and sequence/QoS fields per 802.11. */
     size_t n=0;
