@@ -45,7 +45,7 @@ jobs:
           set -o pipefail
           {
             mkdir -p build
-            gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude/lib tests/font-kern-test.c lib/font_ot.c -o build/font-kern-test
+            gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude -idirafter include/lib tests/font-kern-test.c lib/font_ot.c -o build/font-kern-test
             build/font-kern-test
           } 2>&1 | tee -a build/myos-actions.log
 
