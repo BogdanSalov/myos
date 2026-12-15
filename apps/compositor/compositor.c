@@ -1204,11 +1204,11 @@ static void stats_scene() {
 }
 
 static void compose() {
-    uint64_t stage_start = ticks();
     stats_scene();
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
         if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
+    uint64_t stage_start = ticks();
     if(top >= 0 && sizing < 0 && !popups) {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
