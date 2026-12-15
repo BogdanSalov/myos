@@ -613,35 +613,59 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
 
     uint8_t response[MT7921E_MCU_MAX_PAYLOAD];
     size_t response_length = 0;
+    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: sending CE query command=0x8a\n");
     if(mt7921e_mcu_send(0x8aU, 0, MT7921E_MCU_F_QUERY,
                         NULL, 0, response, sizeof(response),
-                        &response_length, 3000U) < 0)
+                        &response_length, 3000U) < 0) {
+        printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: MCU transaction failed\n");
         return -1;
-    if(response_length < 4U)
+    }
+    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: response received (%lu bytes)\n",
+           (unsigned long)response_length);
+    if(response_length < 4U) {
+        printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: response too short (%lu < 4)\n",
+               (unsigned long)response_length);
         return -1;
+    }
 
     uint16_t count = (uint16_t) response[0] |
                      ((uint16_t) response[1] << 8);
+    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: firmware reports %u TLV element(s)\n",
+           count);
     size_t offset = 4U;
     for(uint16_t i = 0; i < count; i++) {
-        if(offset > response_length || response_length - offset < 8U)
+        if(offset > response_length || response_length - offset < 8U) {
+            printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: TLV %u header truncated at offset %lu (response=%lu)\n",
+                   i, (unsigned long)offset, (unsigned long)response_length);
             return -1;
+        }
         uint32_t type = load_le32(response + offset);
         uint32_t length = load_le32(response + offset + 4U);
         offset += 8U;
-        if(length > response_length - offset)
+        printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: TLV %u type=%u len=%u offset=%lu\n",
+               i, type, length, (unsigned long)offset);
+        if(length > response_length - offset) {
+            printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: TLV %u overruns response (len=%u remaining=%lu)\n",
+                   i, length, (unsigned long)(response_length - offset));
             return -1;
+        }
 
         const uint8_t *value = response + offset;
         if(type == 7U) { /* MT_NIC_CAP_MAC_ADDR */
-            if(length < sizeof(capabilities->mac_address))
+            if(length < sizeof(capabilities->mac_address)) {
+                printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: MAC TLV too short (%u)\n",
+                       length);
                 return -1;
+            }
             memcpy(capabilities->mac_address, value,
                    sizeof(capabilities->mac_address));
             capabilities->has_mac_address = 1;
         } else if(type == 8U) { /* MT_NIC_CAP_PHY */
-            if(length < 12U)
+            if(length < 12U) {
+                printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: PHY TLV too short (%u)\n",
+                       length);
                 return -1;
+            }
             capabilities->ht = value[0];
             capabilities->vht = value[1];
             capabilities->band_5ghz = value[2];
@@ -659,12 +683,27 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
         offset += length;
     }
 
-    if(!capabilities->has_mac_address || !capabilities->has_phy)
+    if(!capabilities->has_mac_address || !capabilities->has_phy) {
+        printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: required TLVs missing (mac=%u phy=%u)\n",
+               capabilities->has_mac_address, capabilities->has_phy);
         return -1;
+    }
     if((capabilities->mac_address[0] & 1U) != 0 ||
        capabilities->spatial_streams == 0 ||
-       capabilities->spatial_streams > 4U)
+       capabilities->spatial_streams > 4U) {
+        printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: invalid values MAC=%02x:%02x:%02x:%02x:%02x:%02x NSS=%u\n",
+               capabilities->mac_address[0], capabilities->mac_address[1],
+               capabilities->mac_address[2], capabilities->mac_address[3],
+               capabilities->mac_address[4], capabilities->mac_address[5],
+               capabilities->spatial_streams);
         return -1;
+    }
+    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: validated MAC=%02x:%02x:%02x:%02x:%02x:%02x NSS=%u HT=%u VHT=%u HE=%u\n",
+           capabilities->mac_address[0], capabilities->mac_address[1],
+           capabilities->mac_address[2], capabilities->mac_address[3],
+           capabilities->mac_address[4], capabilities->mac_address[5],
+           capabilities->spatial_streams, capabilities->ht,
+           capabilities->vht, capabilities->he);
     return 0;
 }
 
