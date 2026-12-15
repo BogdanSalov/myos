@@ -42,5 +42,21 @@ mx_status_t netd_client_set_up(netd_client_t *client,
                                const char *name,
                                uint32_t ifindex,
                                int up);
+mx_status_t netd_client_set_ipv4(netd_client_t *client,
+                                 const char *name,
+                                 uint32_t ifindex,
+                                 const netd_ipv4_config_t *config);
+mx_status_t netd_client_clear_ipv4(netd_client_t *client,
+                                   const char *name,
+                                   uint32_t ifindex);
+mx_status_t netd_client_route(netd_client_t *client,
+                              const char *name,
+                              uint32_t ifindex,
+                              const netd_route_config_t *route,
+                              int add);
+mx_status_t netd_client_get_dns(netd_client_t *client,
+                                netd_dns_config_t *config);
+mx_status_t netd_client_set_dns(netd_client_t *client,
+                                const netd_dns_config_t *config);
 
 #endif
