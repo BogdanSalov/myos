@@ -1,5 +1,5 @@
 /*
- * compositor_profile.c: shared high-resolution profiling clock.
+ * compositor_profile.c: compositor telemetry, reporting and high-resolution profiling.
  */
 
 #include <stdint.h>
@@ -123,18 +123,6 @@ void compositor_profile_report_windows(const window_t *windows, int count) {
 
 void compositor_profile_report(const char *tag, uint64_t now, int screen_width, int screen_height,
                                int renderer_optimized, int scenegraph_enabled) {
-    uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
-    uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
-    uint64_t full_frame_pixels = (uint64_t)screen_width * screen_height;
-    uint64_t coverage_x100 = stats.frames && full_frame_pixels ?
-        stats.pixels_composed * 10000ULL / (stats.frames * full_frame_pixels) : 0;
-    uint64_t render_p50 = timing_percentile(render_ns_samples, timing_sample_count, 50);
-    uint64_t render_p95 = timing_percentile(render_ns_samples, timing_sample_count, 95);
-    uint64_t render_p99 = timing_percentile(render_ns_samples, timing_sample_count, 99);
-    uint64_t interval_p50 = timing_percentile(interval_ns_samples, interval_sample_count, 50);
-    uint64_t interval_p95 = timing_percentile(interval_ns_samples, interval_sample_count, 95);
-    uint64_t interval_p99 = timing_percentile(interval_ns_samples, interval_sample_count, 99);
-
     uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
     uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
     uint64_t full_frame_pixels = (uint64_t)screen_width * screen_height;
