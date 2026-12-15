@@ -1851,7 +1851,7 @@ static void compose() {
         stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
     }
     stage_start_ns = stage_now_ns;
-    if(renderer_optimized) {
+    if(renderer_optimized && scenegraph_enabled) {
         for(int n = 0; n < scene_node_count; n++) {
             scene_node_t *node = &scene_nodes[n];
             int i = node->index;
