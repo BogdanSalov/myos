@@ -352,7 +352,7 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.precompose_samples ? stats.precompose_ns_total / stats.precompose_samples : 0),
            (unsigned long long)stats.precompose_ns_max,
            (unsigned long long)stats.precompose_samples);
-    printf("compositor: profile occlusion pixels_saved=%llu surfaces=%llu spans=%llu enabled=%d\\n",
+    printf("compositor: profile occlusion pixels_saved=%llu surfaces=%llu spans=%llu enabled=%d\n",
            (unsigned long long)stats.occlusion_pixels_saved,
            (unsigned long long)stats.occlusion_surfaces,
            (unsigned long long)stats.occlusion_spans, renderer_optimized);
