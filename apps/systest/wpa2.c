@@ -660,4 +660,61 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_crypto_wipe(expected_unwrapped, sizeof(expected_unwrapped));
 
 
+
+    /* Synthetic M3: authenticate descriptor-v2 flags and MIC before key use. */
+    uint8_t m3_packet[4U + 95U + 24U];
+    uint8_t m3_kck[16];
+    mt7921e_eapol_key_t m3_key;
+    memset(m3_packet, 0, sizeof(m3_packet));
+    for(unsigned i = 0; i < sizeof(m3_kck); i++)
+        m3_kck[i] = (uint8_t)(0x30U + i);
+    m3_packet[0] = 2U;
+    m3_packet[1] = 3U;
+    m3_packet[2] = 0U;
+    m3_packet[3] = 119U;
+    m3_packet[4] = 2U;
+    m3_packet[5] = 0x13U;
+    m3_packet[6] = 0xcaU;
+    m3_packet[7] = 0U;
+    m3_packet[8] = 16U;
+    m3_packet[16] = 11U; /* Replay counter 11, greater than accepted M1=10. */
+    m3_packet[17] = 1U;  /* Nonzero ANonce. */
+    m3_packet[97] = 0U;
+    m3_packet[98] = 24U;
+    m3_packet[99] = 0x55U; /* Wrapped Key Data placeholder. */
+    memset(&m3_key, 0, sizeof(m3_key));
+    m3_key.eapol = m3_packet;
+    m3_key.eapol_length = sizeof(m3_packet);
+    m3_key.key_data = m3_packet + 99U;
+    m3_key.key_data_length = 24U;
+    m3_key.eapol_version = 2U;
+    m3_key.descriptor_type = 2U;
+    m3_key.key_info = 0x13caU;
+    m3_key.key_length = 16U;
+    m3_key.replay_counter = 11U;
+    m3_key.nonce = m3_packet + 17U;
+    m3_key.mic = m3_packet + 81U;
+    int m3_mic_build_ok = mt7921e_wpa2_eapol_mic(
+        m3_kck, m3_packet, sizeof(m3_packet), m3_packet + 81U) == 0;
+    int m3_valid_ok = m3_mic_build_ok &&
+        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, 10U) == 0;
+    check("WPA2 M3 validates descriptor flags, replay counter and MIC", m3_valid_ok);
+
+    m3_packet[81] ^= 0x80U;
+    int m3_reject_bad_mic =
+        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, 10U) < 0;
+    m3_packet[81] ^= 0x80U;
+    m3_key.replay_counter = 10U;
+    int m3_reject_replay =
+        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, 10U) < 0;
+    m3_key.replay_counter = 11U;
+    m3_key.key_info &= (uint16_t)~MT7921E_EAPOL_KEY_INFO_ENCRYPTED;
+    int m3_reject_unencrypted =
+        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, 10U) < 0;
+    check("WPA2 M3 rejects bad MIC, stale replay and missing encrypted-data flag",
+          m3_reject_bad_mic && m3_reject_replay && m3_reject_unencrypted);
+    mt7921e_crypto_wipe(m3_packet, sizeof(m3_packet));
+    mt7921e_crypto_wipe(m3_kck, sizeof(m3_kck));
+
+
 }
