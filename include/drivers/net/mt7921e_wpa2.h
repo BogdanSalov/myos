@@ -21,6 +21,19 @@ typedef struct {
     const uint8_t *mic;
 } mt7921e_eapol_key_t;
 
+
+/*
+ * Encapsulate an EAPOL packet in a station-to-AP 802.11 data MPDU using
+ * ToDS=1 and LLC/SNAP EtherType 0x888e. Sequence number is the 12-bit
+ * 802.11 sequence number, not the sequence-control field.
+ */
+#define MT7921E_WPA2_80211_HEADER_SIZE 24U
+#define MT7921E_WPA2_LLC_HEADER_SIZE 8U
+int mt7921e_wpa2_build_eapol_mpdu(
+    void *output, size_t capacity,
+    const uint8_t authenticator[6], const uint8_t supplicant[6],
+    uint16_t sequence_number, const void *eapol, size_t eapol_length);
+
 /*
  * Extract an EAPOL-Key packet from an AP-to-station 802.11 data MPDU.
  * Supports ordinary and QoS AP-to-station data headers.
