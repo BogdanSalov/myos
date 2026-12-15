@@ -2173,7 +2173,7 @@ static int start_program(char *cmd, int shell) {
     int32_t child_handles[2] = { child_registry, pair[1] };
     uint32_t nhandles = shell ? 2 : 1;
     char resolved[256];
-    const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+    const char *exec_path = compositor_resolve_program(argv[0], resolved, sizeof(resolved));
     int process = h_process_spawn(exec_path, argv, environ, child_handles, nhandles, H_SPAWN_NEW_PGROUP);
     if(process < 0) {
         h_close(child_registry);
