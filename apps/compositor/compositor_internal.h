@@ -44,4 +44,13 @@ void compositor_scene_cache_invalidate(int clear_nodes);
 const compositor_scene_node_t *compositor_scene_cache_nodes(int *node_count);
 void compositor_scene_cache_get_stats(compositor_scene_cache_stats_t *stats);
 
+void compositor_damage_mark_full(void);
+int compositor_damage_requires_full(void);
+void compositor_damage_add_window(int x, int y, int width, int height,
+                                   int decorated, int screen_width, int screen_height,
+                                   int border, int title_height);
+int compositor_damage_get_region(int screen_width, int screen_height,
+                                 int *x0, int *y0, int *x1, int *y1);
+void compositor_damage_complete(void);
+
 #endif
