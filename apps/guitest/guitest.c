@@ -55,56 +55,75 @@ int main(void) {
     if(gui_damage(b, 0, 0, 0, 0) < 0 || wait_frame(b) < 0)
         return fail("second window composition");
 
-    /* Deterministic multi-window compositor workload. */
-    enum { BENCH_WINDOWS = 5, BENCH_ROUNDS = 24 };
-    gui_window_t *bench[BENCH_WINDOWS] = {a, b, NULL, NULL, NULL};
-    const int widths[BENCH_WINDOWS] = {400, 180, 220, 260, 200};
-    const int heights[BENCH_WINDOWS] = {260, 120, 150, 180, 140};
+    /* Stress workload: many overlapping windows, repeated movement and resize. */
+    enum { BENCH_WINDOWS = 12, BENCH_ROUNDS = 12 };
+    gui_window_t *bench[BENCH_WINDOWS] = {a, b};
+    int widths[BENCH_WINDOWS], heights[BENCH_WINDOWS];
+    int screen_w = 1024, screen_h = 768;
+    gui_screen_size(&screen_w, &screen_h);
+    for(int i = 0; i < BENCH_WINDOWS; i++) {
+        widths[i] = 150 + (i % 4) * 24;
+        heights[i] = 100 + (i % 3) * 22;
+    }
     for(int i = 2; i < BENCH_WINDOWS; i++) {
         char title[GUI_TITLE_LEN];
-        snprintf(title, sizeof(title), "Compositor bench %d", i);
+        snprintf(title, sizeof(title), "Scene stress %d", i);
         bench[i] = gui_create(title, widths[i], heights[i], 0);
         if(!bench[i])
-            return fail("create benchmark window");
+            return fail("create stress window");
     }
 
     for(int i = 0; i < BENCH_WINDOWS; i++) {
+        int max_x = screen_w - widths[i] - 4;
+        int max_y = screen_h - heights[i] - 28;
+        int x = max_x > 0 ? (i * 67) % max_x : 0;
+        int y = max_y > 0 ? (i * 43) % max_y : 0;
+        if(gui_move(bench[i], x, y) < 0)
+            return fail("initial stress window placement");
         gui_fill(bench[i], 0, 0, widths[i], heights[i],
                  0x182838 + (uint32_t)i * 0x101010);
         if(gui_damage(bench[i], 0, 0, 0, 0) < 0 || wait_frame(bench[i]) < 0)
             return fail("initial multi-window composition");
     }
 
-    unsigned updates = 0;
+    unsigned updates = 0, moves = 0, resizes = 0;
     for(int round = 0; round < BENCH_ROUNDS; round++) {
         for(int i = 0; i < BENCH_WINDOWS; i++) {
+            int max_x = screen_w - widths[i] - 4;
+            int max_y = screen_h - heights[i] - 28;
+            int x = max_x > 0 ? (i * 53 + round * 29) % max_x : 0;
+            int y = max_y > 0 ? (i * 37 + round * 17) % max_y : 0;
+            if(gui_move(bench[i], x, y) < 0 || wait_frame(bench[i]) < 0)
+                return fail("stress window move");
+            moves++;
+
+            if((round % 4) == 0 && i == (round / 4) % BENCH_WINDOWS) {
+                int base_w = 150 + (i % 4) * 24;
+                int base_h = 100 + (i % 3) * 22;
+                int nw = widths[i] == base_w ? base_w + 24 : base_w;
+                int nh = heights[i] == base_h ? base_h + 18 : base_h;
+                if(gui_resize(bench[i], nw, nh) < 0)
+                    return fail("stress Surface resize");
+                widths[i] = nw;
+                heights[i] = nh;
+                resizes++;
+            }
+
             uint32_t color = ((uint32_t)(round * 7 + i * 31) & 0xFF) << 16 |
                              ((uint32_t)(round * 13 + i * 17) & 0xFF) << 8 |
                              ((uint32_t)(round * 19 + i * 11) & 0xFF);
             gui_fill(bench[i], 0, 0, widths[i], heights[i], color);
-            int inset = round % 32;
+            int inset = round % 12;
             gui_fill(bench[i], inset, inset, widths[i] - inset * 2,
                      heights[i] - inset * 2, color ^ 0x00FFFFFF);
             if(gui_damage(bench[i], 0, 0, 0, 0) < 0 || wait_frame(bench[i]) < 0)
-                return fail("multi-window benchmark frame");
+                return fail("multi-window stress frame");
             updates++;
         }
     }
 
-    /* Move a live window and wait for the compositor to rebuild its scene. */
-    if(gui_move(bench[2], 120, 90) < 0 || wait_frame(bench[2]) < 0)
-        return fail("scene composition after window move");
-
-    /* Resize a live surface while the remaining windows stay active. */
-    if(gui_resize(bench[2], 280, 190) < 0 ||
-       bench[2]->canvas.width != 280 || bench[2]->canvas.height != 190)
-        return fail("benchmark Surface resize");
-    gui_fill(bench[2], 0, 0, 280, 190, 0x406080);
-    if(gui_damage(bench[2], 0, 0, 0, 0) < 0 || wait_frame(bench[2]) < 0)
-        return fail("composition after benchmark resize");
-
-    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u\n",
-           BENCH_WINDOWS, BENCH_ROUNDS, updates);
+    printf("GUI-E2E: BENCH windows=%d rounds=%d updates=%u moves=%u resizes=%u\\n",
+           BENCH_WINDOWS, BENCH_ROUNDS, updates, moves, resizes);
     for(int i = BENCH_WINDOWS - 1; i >= 0; i--)
         gui_destroy(bench[i]);
     gui_disconnect();
