@@ -13,6 +13,10 @@ jobs:
   compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
     steps:
       - uses: actions/checkout@v4
 
@@ -21,6 +25,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             nasm \
+            gcc-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu \
             qemu-system-x86 \
             ovmf \
             grub-efi-amd64-bin \
@@ -29,5 +35,10 @@ jobs:
             fdisk \
             python3
 
-      - name: Compile kernel and all programs
-        run: make -j"$(nproc)"
+      - name: Compile x86_64 kernel and programs
+        if: matrix.arch == 'x86_64'
+        run: make ARCH=x86_64 -j"$(nproc)"
+
+      - name: Compile ARM64 architecture stub
+        if: matrix.arch == 'arm64'
+        run: make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
