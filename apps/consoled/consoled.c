@@ -128,7 +128,7 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
                                        utf8, fg_rgb, (uint32_t)(12 * scale));
         if(pen >= 0) {
             if(!ttf_draw_logged) {
-                fprintf(stderr, "consoled: TTF rendering active (first glyph U+%04X, pen=%d, cell=%dx%d, size=%d)\\n",
+                fprintf(stderr, "consoled: TTF rendering active (first glyph U+%04X, pen=%d, cell=%dx%d, size=%d)\n",
                         (unsigned)c.ch, pen, cw, ch, 12 * scale);
                 ttf_draw_logged = 1;
             }
@@ -144,7 +144,7 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
             return;
         }
         if(!ttf_fallback_logged) {
-            fprintf(stderr, "consoled: TTF draw failed (first glyph U+%04X, rc=%d); using 8x8 fallback\\n",
+            fprintf(stderr, "consoled: TTF draw failed (first glyph U+%04X, rc=%d); using 8x8 fallback\n",
                     (unsigned)c.ch, pen);
             ttf_fallback_logged = 1;
         }
@@ -355,7 +355,7 @@ static void seat_events() {
             if(n >= 0 && n < NCONS)
                 active = n;
             if(init_console(active) < 0) {
-                fprintf(stderr, "consoled: cannot initialize console %d: %s\\n",
+                fprintf(stderr, "consoled: cannot initialize console %d: %s\n",
                         active + 1, strerror(errno));
                 exit(1);
             }
