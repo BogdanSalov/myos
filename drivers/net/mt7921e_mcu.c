@@ -325,6 +325,25 @@ static uint8_t mcu_scan_done_sequence;
 
 static uint32_t load_le32(const void *ptr);
 
+#define MT7921E_RXD0_PKT_TYPE_SHIFT 27U
+#define MT7921E_RXD0_PKT_TYPE_MASK  0x1fU
+#define MT7921E_PKT_TYPE_RX_EVENT   7U
+
+/*
+ * WFDMA MCU RX rings can also deliver TX status and other packet types.
+ * Only RX_EVENT contains the Connac2 MCU event header consumed below.
+ */
+static int mcu_rx_is_event_packet(const void *packet, size_t length) {
+    if(packet == NULL || length < sizeof(uint32_t))
+        return 0;
+    uint32_t rxd0 = load_le32(packet);
+    unsigned type = (unsigned)((rxd0 >> MT7921E_RXD0_PKT_TYPE_SHIFT) &
+                               MT7921E_RXD0_PKT_TYPE_MASK);
+    return type == MT7921E_PKT_TYPE_RX_EVENT;
+}
+
+static volatile uint32_t mcu_non_event_log_budget;
+
 static int mcu_event_enqueue(const void *packet, size_t length) {
     if(packet == NULL || length < MT7921E_MCU_RXD_SIZE ||
        length > MCU_EVENT_PACKET_MAX)
@@ -393,6 +412,23 @@ int mt7921e_mcu_poll_events(int budget) {
         if(poll < 0) {
             if(poll == -2)
                 break;
+            continue;
+        }
+
+        /* Do not interpret TXS/normal RX packets as MCU event headers. */
+        if(!mcu_rx_is_event_packet(packet, received)) {
+            uint32_t budget = __atomic_load_n(&mcu_non_event_log_budget,
+                                               __ATOMIC_RELAXED);
+            if(budget < 8U &&
+               __atomic_fetch_add(&mcu_non_event_log_budget, 1U,
+                                  __ATOMIC_RELAXED) < 8U) {
+                uint32_t rxd0 = load_le32(packet);
+                printk(KERN_WARNING
+                       "mt7921e: skip non-MCU RX packet len=%lu rxd0=%08x type=%u\n",
+                       (unsigned long)received, rxd0,
+                       (unsigned)((rxd0 >> MT7921E_RXD0_PKT_TYPE_SHIFT) &
+                                  MT7921E_RXD0_PKT_TYPE_MASK));
+            }
             continue;
         }
 
@@ -514,6 +550,22 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
             size_t received = 0;
             int poll = mt7921e_dma_rx_poll(rx_packet, 4096, &received);
             if(poll == 1) {
+                /* TXS/normal RX share the ring but are not MCU replies. */
+                if(!mcu_rx_is_event_packet(rx_packet, received)) {
+                    uint32_t rxd0 = load_le32(rx_packet);
+                    uint32_t budget = __atomic_load_n(&mcu_non_event_log_budget,
+                                                       __ATOMIC_RELAXED);
+                    if(budget < 8U &&
+                       __atomic_fetch_add(&mcu_non_event_log_budget, 1U,
+                                          __ATOMIC_RELAXED) < 8U) {
+                        printk(KERN_WARNING
+                               "mt7921e: skip non-MCU RX while waiting cmd=0x%02x len=%lu rxd0=%08x type=%u\n",
+                               command, (unsigned long)received, rxd0,
+                               (unsigned)((rxd0 >> MT7921E_RXD0_PKT_TYPE_SHIFT) &
+                                          MT7921E_RXD0_PKT_TYPE_MASK));
+                    }
+                    continue;
+                }
                 printk(KERN_INFO "mt7921e: MCU RX packet cmd=0x%02x want_seq=%u len=%lu rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
                        command, sequence, (unsigned long)received,
                        received >= 36U ? (unsigned)(rx_packet[24] | ((uint16_t)rx_packet[25] << 8)) : 0U,
