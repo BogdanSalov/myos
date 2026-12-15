@@ -350,6 +350,16 @@ build/test-gui-optimized.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES)
 test-compositor-ab: build/test-gui-baseline.img build/test-gui-optimized.img
 	sh tests/compositor-ab-test.sh $^
 
+# Isolate SceneGraph/composition-cache cost inside the optimized renderer.
+build/test-gui-scene-on.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-scene-on.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-scene-on.cfg bash make-disk.sh $@ >/dev/null
+
+build/test-gui-scene-off.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-scene-off.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-scene-off.cfg bash make-disk.sh $@ >/dev/null
+
+test-compositor-scene-ab: build/test-gui-scene-on.img build/test-gui-scene-off.img
+	sh tests/compositor-scene-ab-test.sh $^
+
 # Full desktop integration: init starts seatd and compositor; compositor starts
 # the unprivileged GUI test client and privileged shell with startup handles.
 build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-desktop-test.cfg make-disk.sh
@@ -359,7 +369,7 @@ test-desktop: build/test-desktop.img
 	sh tests/desktop-e2e-test.sh build/test-desktop.img
 
 # Run GUI protocol, full desktop and a controlled baseline/optimized A/B benchmark.
-test-compositor: test-gui test-desktop test-compositor-ab
+test-compositor: test-gui test-desktop test-compositor-ab test-compositor-scene-ab
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
