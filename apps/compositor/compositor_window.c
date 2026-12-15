@@ -1,0 +1,25 @@
+#include "compositor_internal.h"
+
+int compositor_window_decorated(const window_t *w) {
+    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
+}
+
+int compositor_window_resizable(const window_t *w) {
+    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NORESIZE);
+}
+
+void compositor_window_frame_box(const window_t *w, int *x, int *y, int *fw, int *fh) {
+    int d = compositor_window_decorated(w);
+    *x = w->x - (d ? BORDER : 0);
+    *y = w->y - (d ? TITLE_H + BORDER : 0);
+    *fw = w->w + (d ? 2 * BORDER : 0);
+    *fh = w->h + (d ? TITLE_H + 2 * BORDER : 0);
+}
+
+int compositor_window_box_x(const window_t *w, int n) {
+    return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
+}
+
+int compositor_window_boxes(const window_t *w) {
+    return compositor_window_resizable(w) ? 3 : 2;
+}

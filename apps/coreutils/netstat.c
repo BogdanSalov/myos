@@ -4,11 +4,9 @@
 #include <arpa/inet.h>
 
 /*
- * netstat [-r|-i|-u]
+ * netstat [-r|-i|-u|-t]
  *
- * The network stack exports stable diagnostic snapshots through /proc/net.
- * TCP sockets are not listed yet: the initial TCP implementation does not
- * expose a proc table, so this command does not guess their state.
+ * The network stack exports diagnostic snapshots through /proc/net.
  */
 static int dump(const char *path) {
     char buf[16384];
@@ -25,7 +23,7 @@ static int dump(const char *path) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: netstat [-r|-i|-u]\n");
+    fprintf(stderr, "usage: netstat [-r|-i|-u|-t]\n");
     exit(1);
 }
 
@@ -38,7 +36,8 @@ int main(int argc, char **argv) {
         r |= dump("/proc/net/route");
         puts("\n=== UDP sockets ===");
         r |= dump("/proc/net/udp");
-        puts("\nTCP sockets: not exported by this kernel yet.");
+        puts("\n=== TCP sockets ===");
+        r |= dump("/proc/net/tcp");
         return r;
     }
     if(argc != 2)
@@ -49,6 +48,8 @@ int main(int argc, char **argv) {
         return dump("/proc/net/dev");
     if(strcmp(argv[1], "-u") == 0)
         return dump("/proc/net/udp");
+    if(strcmp(argv[1], "-t") == 0)
+        return dump("/proc/net/tcp");
     usage();
     return 1;
 }

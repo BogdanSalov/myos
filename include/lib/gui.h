@@ -32,6 +32,7 @@ typedef struct {
 #define GUI_MAXIMIZE 7
 #define GUI_WATCH 8
 #define GUI_MANAGE 9
+#define GUI_MOVE 10
 #define GUI_CREATED 20
 #define GUI_FRAME 21
 #define GUI_KEY 22
@@ -89,6 +90,7 @@ void gui_destroy(gui_window_t *win);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);
 int gui_resize(gui_window_t *win, int w, int h);
 int gui_set_title(gui_window_t *win, const char *title);
+int gui_move(gui_window_t *win, int x, int y);
 int gui_set_fullscreen(gui_window_t *win, int on);
 int gui_set_maximized(gui_window_t *win, int on);
 int gui_minimize(gui_window_t *win);

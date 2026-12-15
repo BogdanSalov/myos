@@ -12,6 +12,7 @@
 #include <net/socket.h>
 #include <drivers/net/e1000.h>
 #include <drivers/net/r8168.h>
+#include <drivers/net/mt7921e.h>
 #include <lib/string.h>
 
 void net_init() {
@@ -23,6 +24,7 @@ void net_init() {
     netdev_set_up(lo, 1);
     e1000_init();
     r8168_init();
+    mt7921e_init();
     ip_auto_config();
 }
 
@@ -41,6 +43,7 @@ static const struct {
     {"arp", arp_text},
     {"route", ip_route_text},
     {"udp", udp_text},
+    {"tcp", tcp_text},
     {"snmp", snmp_text},
 };
 

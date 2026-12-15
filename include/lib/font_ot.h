@@ -3,9 +3,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Minimal SFNT reader: TrueType glyf/loca outlines and Unicode cmap 4/12.
+/* Minimal SFNT reader: TrueType glyf/loca outlines, Unicode cmap 4/12,
+ * legacy kern v0 format 0, and GPOS PairPos formats 1 and 2.
  * The face borrows its input buffer; keep it alive while using the face.
- * CFF/CFF2, composite glyph expansion, hinting and shaping are not yet supported. */
+ * Composite glyf components are expanded with bounded recursion and transforms.
+ * GPOS device/variation adjustments, script/language selection, lookup
+ * filtering, CFF/CFF2 outlines,
+ * hinting and script shaping are not yet supported. */
 #define FONT_OT_OK 0
 #define FONT_OT_E_ARGUMENT -1
 #define FONT_OT_E_TRUNCATED -2
@@ -21,7 +25,17 @@ typedef struct font_ot_face {
     int16_t loca_format;
     uint32_t head, hhea, maxp, hmtx, hmtx_len;
     uint32_t cmap, cmap_len, loca, loca_len, glyf, glyf_len;
+    uint32_t kern, kern_len, gpos, gpos_len;
 } font_ot_face_t;
+
+typedef struct font_ot_value_adjustment {
+    int32_t x_placement, y_placement;
+    int32_t x_advance, y_advance;
+} font_ot_value_adjustment_t;
+
+typedef struct font_ot_pair_adjustment {
+    font_ot_value_adjustment_t first, second;
+} font_ot_pair_adjustment_t;
 
 typedef struct font_ot_metrics {
     int16_t ascender, descender, line_gap, left_side_bearing;
@@ -39,9 +53,15 @@ typedef struct font_ot_glyph {
 } font_ot_glyph_t;
 
 int font_ot_open(font_ot_face_t *face, const void *data, size_t size);
+/* Resolve a pair's two ValueRecords. Legacy kern is returned as first.x_advance.
+ * Device/variation deltas are currently ignored; all design-unit values remain. */
+int font_ot_get_pair_adjustment(const font_ot_face_t *face, uint16_t left,
+                                uint16_t right, font_ot_pair_adjustment_t *out);
+/* Compatibility helper: sum the pair's horizontal advance adjustments. */
+int32_t font_ot_get_kerning(const font_ot_face_t *face, uint16_t left, uint16_t right);
 uint16_t font_ot_glyph_index(const font_ot_face_t *face, uint32_t codepoint);
 int font_ot_get_metrics(const font_ot_face_t *face, uint16_t glyph, font_ot_metrics_t *out);
-/* Simple glyphs only. contour_ends contains inclusive point indices. */
+/* Expanded TrueType outlines. contour_ends contains inclusive point indices. */
 int font_ot_get_glyph(const font_ot_face_t *face, uint16_t glyph,
                       font_ot_glyph_t *info, font_ot_point_t *points,
                       size_t point_capacity, uint16_t *contour_ends,

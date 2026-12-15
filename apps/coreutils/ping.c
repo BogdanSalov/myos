@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <netinet/ip_icmp.h>
 #include <arpa/inet.h>
+#include <net/netd_client.h>
 
 /*
  * ping [-c count] [-i interval] [-s size] [-W timeout] [-q] address
@@ -93,7 +94,27 @@ int main(int argc, char **argv) {
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
     if(inet_pton(AF_INET, host, &to.sin_addr) != 1) {
-        fprintf(stderr, "ping: %s: not an IPv4 address (there is no DNS)\n", host);
+        netd_client_t client = NETD_CLIENT_INITIALIZER;
+        mx_status_t st = netd_client_open(&client);
+        if(st != MX_OK) {
+            fprintf(stderr, "ping: cannot connect to netd for DNS lookup: %s\n",
+                    strerror(st < 0 ? -st : st));
+            return 2;
+        }
+        netd_dns_result_t result;
+        st = netd_client_resolve_a(&client, host, 0, &result);
+        netd_client_close(&client);
+        if(st != MX_OK || result.count == 0 ||
+           result.count > NETD_DNS_MAX_ADDRESSES) {
+            fprintf(stderr, "ping: cannot resolve %s: %s\n", host,
+                    strerror(st < 0 ? -st : EHOSTUNREACH));
+            return 2;
+        }
+        to.sin_addr.s_addr = result.addresses[0];
+    }
+    char destination[INET_ADDRSTRLEN];
+    if(inet_ntop(AF_INET, &to.sin_addr, destination, sizeof(destination)) == NULL) {
+        fprintf(stderr, "ping: invalid destination address\n");
         return 2;
     }
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);

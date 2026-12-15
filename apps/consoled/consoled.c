@@ -120,21 +120,33 @@ static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
     int utf8_len = utf8_encode(c.ch ? c.ch : ' ', utf8);
     if(glyph_pixels && utf8_len > 0 && utf8_len < (int)sizeof(utf8) &&
        gui_system_font_available()) {
+        static int ttf_draw_logged;
+        static int ttf_fallback_logged;
         utf8[utf8_len] = 0;
         gui_canvas_fill(&glyph_canvas, 0, 0, cw, ch, bg_rgb);
         int pen = gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale,
                                        utf8, fg_rgb, (uint32_t)(12 * scale));
         if(pen >= 0) {
-        if(c.attr & VT_UNDERLINE)
-            gui_canvas_fill(&glyph_canvas, 0, ch - scale, cw, scale, fg_rgb);
-        for(int r = 0; r < ch; r++) {
-            uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
-                            (uint64_t)px * fb.bytes_per_pixel;
-            for(int k = 0; k < cw; k++)
-                put_pixel(line + k * fb.bytes_per_pixel,
-                          pack(glyph_pixels[(size_t)r * cw + k]));
+            if(!ttf_draw_logged && c.ch != ' ') {
+                fprintf(stderr, "consoled: TTF rendering active (first glyph U+%04X, pen=%d, cell=%dx%d, size=%d)\n",
+                        (unsigned)c.ch, pen, cw, ch, 12 * scale);
+                ttf_draw_logged = 1;
+            }
+            if(c.attr & VT_UNDERLINE)
+                gui_canvas_fill(&glyph_canvas, 0, ch - scale, cw, scale, fg_rgb);
+            for(int r = 0; r < ch; r++) {
+                uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
+                                (uint64_t)px * fb.bytes_per_pixel;
+                for(int k = 0; k < cw; k++)
+                    put_pixel(line + k * fb.bytes_per_pixel,
+                              pack(glyph_pixels[(size_t)r * cw + k]));
+            }
+            return;
         }
-        return;
+        if(!ttf_fallback_logged && c.ch != ' ') {
+            fprintf(stderr, "consoled: TTF draw failed (first glyph U+%04X, rc=%d); using 8x8 fallback\n",
+                    (unsigned)c.ch, pen);
+            ttf_fallback_logged = 1;
         }
     }
 
@@ -343,7 +355,7 @@ static void seat_events() {
             if(n >= 0 && n < NCONS)
                 active = n;
             if(init_console(active) < 0) {
-                fprintf(stderr, "consoled: cannot initialize console %d: %s\\n",
+                fprintf(stderr, "consoled: cannot initialize console %d: %s\n",
                         active + 1, strerror(errno));
                 exit(1);
             }

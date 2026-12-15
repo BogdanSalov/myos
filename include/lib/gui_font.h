@@ -16,6 +16,15 @@
 /* Opaque font instance; implementation and rasterizer buffers stay private. */
 typedef struct gui_font gui_font_t;
 
+/* Per-process TrueType rendering profile, accumulated since reset. */
+typedef struct gui_font_profile {
+    uint64_t draws, glyphs, rasterize_ns, prepare_ns, blend_ns;
+    uint64_t glyph_pixels, workspace_growths, workspace_bytes;
+    uint64_t rasterize_max_ns, blend_max_ns;
+} gui_font_profile_t;
+void gui_font_profile_read(gui_font_profile_t *out);
+void gui_font_profile_reset(void);
+
 /* Copy and parse a TrueType font. The instance owns its font bytes and all
  * rasterizer scratch buffers. pixel_size is pixels per em. */
 int gui_font_create(gui_font_t **out, const void *data, size_t size,
@@ -32,16 +41,18 @@ int gui_font_set_size(gui_font_t *font, uint32_t pixel_size);
 /* Release the instance and all owned memory. NULL is accepted. */
 void gui_font_destroy(gui_font_t *font);
 
-/* Pixel width using horizontal advances (no shaping or kerning). */
+/* Pixel width using horizontal advances and supported pair adjustments;
+ * script shaping, ligatures and bidirectional layout are not performed. */
 int gui_font_width(const gui_font_t *font, const char *utf8);
 
 /* Draw UTF-8 text. y is the baseline; color is 0xRRGGBB.
- * Returns final pen x; on an allocation/rasterization error, drawing stops
- * and the pen position reached so far is returned. */
+ * Returns final pen x on success, or a negative GUI_FONT_E_* error.
+ * A failed glyph is never reported as a successful pen position. */
 int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                   const char *utf8, uint32_t color);
 
-/* Same as gui_font_draw(), clipped to [x, x + max_width) horizontally. */
+/* Same as gui_font_draw(), clipped to [x, x + max_width) horizontally;
+ * returns a negative GUI_FONT_E_* value on failure. */
 int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color);

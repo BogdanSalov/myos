@@ -154,6 +154,51 @@ void pci_config_write8(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uin
     spin_unlock_irqrestore(&pci_lock, flags);
 }
 
+int pci_enable_memory(pci_dev_t *d) {
+    if(d == NULL)
+        return -1;
+    uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
+    if(cmd == 0xFFFF)
+        return -1;
+    pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04, cmd | (1U << 1));
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) & (1U << 1)) ? 0 : -1;
+}
+
+/* Do not call until descriptor rings and DMA buffers are ready. */
+int pci_enable_busmaster(pci_dev_t *d) {
+    if(d == NULL)
+        return -1;
+    uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
+    if(cmd == 0xFFFF)
+        return -1;
+    pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04, cmd | (1U << 2));
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) & (1U << 2)) ? 0 : -1;
+}
+
+int pci_disable_busmaster(pci_dev_t *d) {
+    if(d == NULL)
+        return -1;
+    uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
+    if(cmd == 0xFFFF)
+        return -1;
+    pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04,
+                       cmd & ~(1U << 2));
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) &
+            (1U << 2)) ? -1 : 0;
+}
+
+void *pci_map_bar(pci_dev_t *d, int bar, int write_combining) {
+    if(d == NULL || bar < 0 || bar >= 6)
+        return NULL;
+    pci_bar_t *b = &d->bar[bar];
+    if((b->type != PCI_BAR_MEM32 && b->type != PCI_BAR_MEM64) ||
+       b->addr == 0 || b->size == 0 || b->size - 1 > (~(uint64_t) 0) - b->addr)
+        return NULL;
+    if(pci_enable_memory(d) < 0)
+        return NULL;
+    return vmm_map_mmio(b->addr, b->size, write_combining);
+}
+
 #define R8(d, o)    pci_config_read8((d)->segment, (d)->bus, (d)->dev, (d)->func, (o))
 #define R16(d, o)   pci_config_read16((d)->segment, (d)->bus, (d)->dev, (d)->func, (o))
 #define R32(d, o)   pci_config_read32((d)->segment, (d)->bus, (d)->dev, (d)->func, (o))

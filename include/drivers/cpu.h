@@ -21,6 +21,9 @@
 
 char *get_cpu_vendor();
 
+/* Fail closed if the CPU does not advertise RDRAND or it repeatedly fails. */
+int cpu_random_bytes(void *buffer, size_t length);
+
 // Model specific registers
 #define MSR_FS_BASE     0xC0000100      // the base of %fs: the thread pointer of programs (TLS)
 

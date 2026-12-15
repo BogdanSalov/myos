@@ -31,6 +31,7 @@
 #include <drivers/ahci.h>
 #include <drivers/nvme.h>
 #include <drivers/usb.h>
+#include <drivers/net/mt7921e.h>
 #include <fs/procfs.h>
 #include <fs/devfs.h>
 #include <fs/tmpfs.h>
@@ -242,6 +243,8 @@ int kmain(uint32_t magic, uintptr_t mbi_addr) {
     net_init();
     boot_step("vfs_mount_boot (root filesystem)");
     vfs_mount_boot();
+    boot_step("mt7921e_firmware_init");
+    mt7921e_firmware_init();
     
     boot_step("sched_init (init process)");
     sched_init();

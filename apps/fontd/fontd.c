@@ -99,37 +99,48 @@ static int has_suffix(const char *name, const char *suffix) {
     return *name == 0 && *suffix == 0;
 }
 
-static void scan_fonts(void) {
-    DIR *dir = opendir(FONT_DIR);
+static void scan_font_directory(const char *directory, unsigned depth) {
+    DIR *dir;
     struct dirent *entry;
-    registry_count = 0;
+    if(depth > 4)
+        return;
+    dir = opendir(directory);
     if(dir == 0)
-        return;                     /* An empty registry is valid before fonts are installed. */
+        return;
 
     while((entry = readdir(dir)) != 0 && registry_count < FONT_MAX_ENTRIES) {
         size_t n = strlen(entry->d_name);
+        char path[256];
+        struct stat st;
+        if(entry->d_name[0] == '.')
+            continue;
+        if(snprintf(path, sizeof(path), "%s/%s", directory,
+                    entry->d_name) >= (int)sizeof(path))
+            continue;
+        if(stat(path, &st) != 0)
+            continue;
+        if(S_ISDIR(st.st_mode)) {
+            scan_font_directory(path, depth + 1);
+            continue;
+        }
+        if(!S_ISREG(st.st_mode) ||
+           !utf8_valid((const unsigned char *)entry->d_name, n))
+            continue;
+
         size_t ext = 4;
         uint32_t format = 0;
-        struct stat st;
-        char path[256];
-        font_record_t *record;
-        if(entry->d_name[0] == '.' || !utf8_valid((const unsigned char *)entry->d_name, n))
-            continue;
         if(has_suffix(entry->d_name, ".ttf"))
             format = FONT_FORMAT_TTF;
         else if(has_suffix(entry->d_name, ".otf"))
             format = FONT_FORMAT_OTF;
         else
             continue;
-        if(n <= ext || n - ext >= FONT_NAME_MAX || n >= FONT_FILENAME_MAX)
-            continue;
-        if(snprintf(path, sizeof(path), "%s/%s", FONT_DIR, entry->d_name) >= (int)sizeof(path))
-            continue;
-        if(stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
-           st.st_size <= 0 || (uint64_t)st.st_size > FONT_MAX_FILE_SIZE)
+        if(n <= ext || n - ext >= FONT_NAME_MAX ||
+           n >= FONT_FILENAME_MAX || st.st_size <= 0 ||
+           (uint64_t)st.st_size > FONT_MAX_FILE_SIZE)
             continue;
 
-        uint64_t id = font_id(entry->d_name);
+        uint64_t id = font_id(path);
         int duplicate = 0;
         for(uint32_t i = 0; i < registry_count; i++)
             if(registry_entries[i].info.id == id)
@@ -137,7 +148,7 @@ static void scan_fonts(void) {
         if(duplicate)
             continue;
 
-        record = &registry_entries[registry_count++];
+        font_record_t *record = &registry_entries[registry_count++];
         memset(record, 0, sizeof(*record));
         record->info.id = id;
         record->info.size = (uint64_t)st.st_size;
@@ -146,8 +157,21 @@ static void scan_fonts(void) {
         record->info.name[n - ext] = 0;
         memcpy(record->info.filename, entry->d_name, n + 1);
         memcpy(record->path, path, strlen(path) + 1);
+        printf("fontd: discovered '%s' (%s, %llu bytes, id=%llu)\n",
+               record->path, format == FONT_FORMAT_TTF ? "TTF" : "OTF",
+               (unsigned long long)record->info.size,
+               (unsigned long long)record->info.id);
     }
     closedir(dir);
+}
+
+static void scan_fonts(void) {
+    registry_count = 0;
+    /* Support both the documented configuration location and packaged assets.
+     * Walk subdirectories so families such as noto-sans/regular.ttf are found. */
+    scan_font_directory("/config/fonts", 0);
+    scan_font_directory("/assets/fonts", 0);
+
     /* Keep the registry deterministic without depending on libc qsort. */
     for(uint32_t i = 1; i < registry_count; i++) {
         font_record_t item = registry_entries[i];
@@ -176,9 +200,12 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     mx_status_t status = MX_OK;
 
     *out = MX_HANDLE_INVALID;
+    printf("fontd: opening '%s'\\n", record->path);
     fd = open(record->path, O_RDONLY);
-    if(fd < 0)
+    if(fd < 0) {
+        fprintf(stderr, "fontd: open('%s') failed: %d\\n", record->path, errno);
         return MX_ERR_NOT_FOUND;
+    }
     if(fstat(fd, &st) != 0 || st.st_size <= 0 ||
        (uint64_t)st.st_size > FONT_MAX_FILE_SIZE) {
         close(fd);
@@ -208,12 +235,19 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
 
     /* Validate the SFNT and supported TrueType tables before exposing it. */
     font_ot_face_t face;
-    if(font_ot_open(&face, file_data, (size_t)st.st_size) != FONT_OT_OK) {
+    int parse_status = font_ot_open(&face, file_data, (size_t)st.st_size);
+    if(parse_status != FONT_OT_OK) {
+        fprintf(stderr, "fontd: '%s' rejected by TrueType parser (error=%d, size=%llu)\\n",
+                record->path, parse_status, (unsigned long long)st.st_size);
         free(file_data);
         return MX_ERR_INVALID_ARGS;
     }
+    printf("fontd: '%s' passed TrueType validation\\n", record->path);
 
     status = mx_vmo_create((uint64_t)st.st_size, 0, &vmo);
+    if(status != MX_OK)
+        fprintf(stderr, "fontd: VMO creation for '%s' failed (%d)\\n",
+                record->path, status);
     offset = 0;
     while(status == MX_OK && offset < (uint64_t)st.st_size) {
         uint64_t chunk = (uint64_t)st.st_size - offset;
@@ -227,6 +261,8 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     }
     free(file_data);
     if(status != MX_OK) {
+        fprintf(stderr, "fontd: VMO population for '%s' failed (%d)\\n",
+                record->path, status);
         if(vmo != MX_HANDLE_INVALID)
             mx_handle_close(vmo);
         return status;
@@ -237,9 +273,13 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         MX_RIGHT_READ | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER,
         &readonly);
     if(status != MX_OK) {
+        fprintf(stderr, "fontd: read-only handle creation for '%s' failed (%d)\\n",
+                record->path, status);
         mx_handle_close(vmo);
         return status;
     }
+    printf("fontd: served '%s' as read-only VMO (%llu bytes)\\n",
+           record->path, (unsigned long long)st.st_size);
     *out = readonly;
     record->info.size = (uint64_t)st.st_size;
     return MX_OK;

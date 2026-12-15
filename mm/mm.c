@@ -208,12 +208,18 @@ void *pmm_malloc() {
 /**
  * Returns the physical address of `blocks` contiguous free blocks, NULL if not found
  */
-void *pmm_malloc_contiguous(uint32_t blocks) {
-    if(blocks == 0)
+void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
+    if(blocks == 0 || max_addr < BLOCKS_LEN)
         return NULL;
+    uint64_t max_block = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
+    if(max_block > pmm.max_blocks)
+        max_block = pmm.max_blocks;
+    if(max_block <= (uint64_t) blocks)
+        return NULL;
+
     uint64_t flags = spin_lock_irqsave(&pmm_lock);
     uint32_t run = 0;
-    for(uint32_t i = 1; i < pmm.max_blocks; i++) {
+    for(uint32_t i = 1; i < max_block; i++) {
         if(pmm_test_bit(i)) {
             run = 0;
             continue;
@@ -229,6 +235,10 @@ void *pmm_malloc_contiguous(uint32_t blocks) {
     }
     spin_unlock_irqrestore(&pmm_lock, flags);
     return NULL;
+}
+
+void *pmm_malloc_contiguous(uint32_t blocks) {
+    return pmm_malloc_contiguous_below(blocks, HHDM_SIZE - 1);
 }
 
 /**

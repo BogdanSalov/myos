@@ -1,5 +1,6 @@
 #
-# MyOS build (x86_64)
+# MyOS build system: x86_64 kernel and userspace.
+# ARM64 is intentionally disabled until its bring-up is resumed.
 #
 # One non-recursive Makefile: only what changed is rebuilt (dependencies on headers
 # are tracked with -MMD), and parallel builds work: make -j$(nproc)
@@ -21,39 +22,54 @@
 #   make test-usb        USB on QEMU's xHCI: flash drives (read, write, plug in and out, root on USB), mice
 #   make clean
 #
-# All the disk images (make-disk.sh: GPT + EFI System Partition) boot only with UEFI.
+# All x86_64 disk images (make-disk.sh: GPT + EFI System Partition) boot only with UEFI.
 #
 
-# Project root = the folder of this Makefile (doesn't depend on the shell's $(PWD))
-ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+# Project root = the folder of this Makefile (independent of the shell's PWD).
+ROOT := $(patsubst %/,%,$(dir $(abspath $(firstword $(MAKEFILE_LIST)))))
+ARCH ?= x86_64
+ifneq ($(ARCH),x86_64)
+$(error Unsupported ARCH='$(ARCH)'. This build currently supports x86_64 only.)
+endif
+CROSS_COMPILE ?=
 BUILD := build
+CONFIG_DIR := $(BUILD)/config/x86_64
+CONFIG_MK := $(CONFIG_DIR)/config.mk
+CONFIGURE_OK := $(shell sh tools/configure.sh --arch x86_64 --cross-compile "$(CROSS_COMPILE)" --output-dir "$(CONFIG_DIR)" >/dev/null && echo yes)
+ifeq ($(CONFIGURE_OK),)
+$(error x86_64 toolchain configuration failed; see tools/configure.sh output)
+endif
+-include $(CONFIG_MK)
 .DEFAULT_GOAL := all
 
-AS := nasm
-CC := gcc
-LD := ld
+
+AS := $(ARCH_AS)
+CC := $(ARCH_CC)
+LD := $(ARCH_LD)
+AR := $(ARCH_AR)
+NM := $(ARCH_NM)
 
 # Common C flags (kernel and programs)
 BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib \
-	-m64 -mcmodel=small -fno-pie -fno-pic -fno-stack-protector \
+	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) -fno-pie -fno-pic -fno-stack-protector \
 	-fno-common -fno-asynchronous-unwind-tables -MMD -MP -Werror
 
 # Kernel: -mno-red-zone because interrupts use the kernel stack below rsp
 #   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
 #                          the running program (the scheduler saves them, hal/fpu.h)
-KERNEL_CFLAGS := $(BASE_CFLAGS) -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I $(ROOT)/include
+KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I $(ROOT)/include
 # include/lib first: <net/route.h> in a program is the user header, not the kernel one.
 # libsys/include: <libsys.h>, MyOS's own API (handles and kernel objects)
 USER_CFLAGS := $(BASE_CFLAGS) -I $(ROOT)/include/lib -I $(ROOT)/include -I $(ROOT)/libsys/include
-ASFLAGS := -f elf64
-LDFLAGS := -m elf_x86_64 -z max-page-size=0x1000
+ASFLAGS := $(ARCH_ASFLAGS)
+LDFLAGS := $(ARCH_LDFLAGS)
 
 # --- Kernel -------------------------------------------------------------------
 
 # lib/: only string.c is shared with the kernel, the rest is the C library of the programs.
 # apps/: only programs. The system programs (CORE: init = pid 1, seatd, consoled) go to
 # build/bin/core and /apps/core on the disks, the others to build/bin and /apps
-KERNEL_C := main.c lib/string.c $(wildcard bootloader/*.c drivers/*.c drivers/*/*.c fs/*.c \
+KERNEL_C := main.c lib/string.c $(wildcard arch/$(ARCH)/*.c bootloader/*.c drivers/*.c drivers/*/*.c fs/*.c \
 	hal/*.c mm/*.c net/*.c net/*/*.c proc/*.c)
 KERNEL_ASM := $(wildcard bootloader/*.asm hal/*.asm)
 KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
@@ -72,17 +88,17 @@ USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 LIBSYS := $(BUILD)/libsys/libsys.a
 LIBSYS_C := $(wildcard libsys/src/*.c)
 LIBSYS_OBJ := $(patsubst libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
-LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror -m64 -ffreestanding -fno-builtin \
+LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) -ffreestanding -fno-builtin \
 	-fno-tree-loop-distribute-patterns -fPIE -fno-stack-protector -fno-common \
 	-fno-asynchronous-unwind-tables -MMD -MP -I $(ROOT)/libsys/include
 
 # Programs: build/bin/<name>, installed in /apps on the disks
 BIN := $(BUILD)/bin
 USER_LD := lib/user.ld
-COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc dhcpc host handles netstat wget
+COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc host handles netstat wget wifi
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
-CORE := init seatd consoled appd fontd
+CORE := init seatd consoled appd fontd netd
 PROGRAMS := $(addprefix core/,$(CORE)) sh demo editor mproc systest fbdemo compdemo compositor windemo term shell procmon guitest pngview fileman $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 
@@ -91,10 +107,14 @@ $(BIN)/sh: $(BUILD)/user/apps/sh/sh.o
 $(BIN)/demo: $(BUILD)/user/apps/example/demo.o
 $(BIN)/editor: $(BUILD)/user/apps/editor/editor.o
 $(BIN)/mproc: $(BUILD)/user/apps/multiprocessing/mproc.o
-$(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o $(BUILD)/user/apps/systest/kobjects.o $(BUILD)/user/apps/systest/tasks.o
+$(BUILD)/user/drivers/net/mt7921e_resources.o: drivers/net/mt7921e_resources.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -DMT7921E_RESOURCES_TEST -c $< -o $@
+
+$(BIN)/systest: $(BUILD)/user/apps/systest/systest.o $(BUILD)/user/apps/systest/threads.o $(BUILD)/user/apps/systest/kobjects.o $(BUILD)/user/apps/systest/tasks.o $(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/drivers/net/mt7921e_crypto.o $(BUILD)/user/drivers/net/mt7921e_ccmp.o $(BUILD)/user/drivers/net/mt7921e_ccmp_frame.o $(BUILD)/user/drivers/net/mt7921e_wpa2.o $(BUILD)/user/drivers/net/mt7921e_tx.o $(BUILD)/user/drivers/net/mt7921e_assoc.o $(BUILD)/user/drivers/net/mt7921e_mcu_sta.o $(BUILD)/user/drivers/net/mt7921e_resources.o $(BUILD)/user/drivers/net/mt7921e_net.o
 $(BIN)/fbdemo: $(BUILD)/user/apps/fbdemo/fbdemo.o
 $(BIN)/compdemo: $(BUILD)/user/apps/compdemo/compdemo.o
-$(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o
+$(BIN)/compositor: $(BUILD)/user/apps/compositor/compositor.o $(BUILD)/user/apps/compositor/compositor_client.o $(BUILD)/user/apps/compositor/compositor_window.o $(BUILD)/user/apps/compositor/compositor_profile.o $(BUILD)/user/apps/compositor/compositor_scene.o $(BUILD)/user/apps/compositor/compositor_damage.o $(BUILD)/user/apps/compositor/compositor_render.o
 $(BIN)/windemo: $(BUILD)/user/apps/windemo/windemo.o
 $(BIN)/term: $(BUILD)/user/apps/term/term.o
 $(BIN)/shell: $(BUILD)/user/apps/shell/shell.o
@@ -106,6 +126,7 @@ $(BIN)/core/seatd: $(BUILD)/user/apps/seatd/seatd.o
 $(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
 $(BIN)/core/appd: $(BUILD)/user/apps/appd/appd.o
 $(BIN)/core/fontd: $(BUILD)/user/apps/fontd/fontd.o $(FONTLIB)
+$(BIN)/core/netd: $(BUILD)/user/apps/netd/netd.o $(BUILD)/user/apps/netd/dhcp.o $(BUILD)/user/apps/netd/dns.o
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))
 
@@ -123,25 +144,29 @@ export ASSETS_DIR
 
 # --- Targets ------------------------------------------------------------------
 
-.PHONY: all kernel apps test test-smp test-gui test-desktop test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
+.PHONY: all kernel apps config-check test test-smp test-gui test-desktop test-compositor test-compositor-ab test-compositor-scene-ab test-net test-usb tap-nat usb usb-init qemu-full qemu-debug clean FORCE
 
 all: kernel.bin apps
 
 kernel: kernel.bin
 apps: $(APPS)
 
+config-check:
+	@echo "ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) CC=$(CC) LD=$(LD)"
+	@echo "CFLAGS=$(BASE_CFLAGS)"
+
 # Two links: the second one adds the symbol table of the first (names in panic backtraces).
 # The table is read-only data after the code: the functions keep their addresses
 kernel.bin: $(KERNEL_OBJ) linker.ld tools/gen-ksyms.sh
 	@mkdir -p $(BUILD)/ksyms
-	sh tools/gen-ksyms.sh /dev/null > $(BUILD)/ksyms/ksyms0.c
+	NM=$(NM) sh tools/gen-ksyms.sh /dev/null > $(BUILD)/ksyms/ksyms0.c
 	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/ksyms/ksyms0.c -o $(BUILD)/ksyms/ksyms0.o
 	$(LD) $(LDFLAGS) -T linker.ld -o $(BUILD)/ksyms/kernel0.bin $(KERNEL_OBJ) $(BUILD)/ksyms/ksyms0.o
-	sh tools/gen-ksyms.sh $(BUILD)/ksyms/kernel0.bin > $(BUILD)/ksyms/ksyms.c
+	NM=$(NM) sh tools/gen-ksyms.sh $(BUILD)/ksyms/kernel0.bin > $(BUILD)/ksyms/ksyms.c
 	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/ksyms/ksyms.c -o $(BUILD)/ksyms/ksyms.o
 	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(KERNEL_OBJ) $(BUILD)/ksyms/ksyms.o
-	@nm -n $(BUILD)/ksyms/kernel0.bin | grep -i ' t ' > $(BUILD)/ksyms/a.txt; \
-	 nm -n $@ | grep -i ' t ' > $(BUILD)/ksyms/b.txt; \
+	@$(NM) -n $(BUILD)/ksyms/kernel0.bin | grep -i ' t ' > $(BUILD)/ksyms/a.txt; \
+	 $(NM) -n $@ | grep -i ' t ' > $(BUILD)/ksyms/b.txt; \
 	 cmp -s $(BUILD)/ksyms/a.txt $(BUILD)/ksyms/b.txt || { echo "kernel symbols moved between the two links"; rm -f $@; exit 1; }
 
 $(BUILD)/kernel/%.o: %.c
@@ -296,6 +321,11 @@ $(BIN)/dyntest: apps/dyntest/dyntest.c $(SYS)/lib/libdyntest.so $(SYS)/lib/libdy
 build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-autotest.cfg make-disk.sh
 	GRUB_CFG=tests/grub-autotest.cfg bash make-disk.sh $@ >/dev/null
 
+test-font:
+	mkdir -p $(BUILD)
+	gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude -idirafter include/lib tests/font-kern-test.c lib/font_ot.c -o $(BUILD)/font-kern-test
+	$(BUILD)/font-kern-test
+
 test: build/test.img
 	sh tests/run-test.sh build/test.img uefi
 
@@ -310,6 +340,26 @@ build/test-gui.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_
 test-gui: build/test-gui.img
 	sh tests/gui-e2e-test.sh build/test-gui.img
 
+# Dedicated boot images make the A/B runs differ only by renderer mode.
+build/test-gui-baseline.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-baseline.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-baseline.cfg bash make-disk.sh $@ >/dev/null
+
+build/test-gui-optimized.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-optimized.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-optimized.cfg bash make-disk.sh $@ >/dev/null
+
+test-compositor-ab: build/test-gui-baseline.img build/test-gui-optimized.img
+	sh tests/compositor-ab-test.sh $^
+
+# Isolate SceneGraph/composition-cache cost inside the optimized renderer.
+build/test-gui-scene-on.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-scene-on.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-scene-on.cfg bash make-disk.sh $@ >/dev/null
+
+build/test-gui-scene-off.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-guitest-scene-off.cfg make-disk.sh
+	GRUB_CFG=tests/grub-guitest-scene-off.cfg bash make-disk.sh $@ >/dev/null
+
+test-compositor-scene-ab: build/test-gui-scene-on.img build/test-gui-scene-off.img
+	sh tests/compositor-scene-ab-test.sh $^
+
 # Full desktop integration: init starts seatd and compositor; compositor starts
 # the unprivileged GUI test client and privileged shell with startup handles.
 build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILES) tests/grub-desktop-test.cfg make-disk.sh
@@ -317,6 +367,9 @@ build/test-desktop.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASS
 
 test-desktop: build/test-desktop.img
 	sh tests/desktop-e2e-test.sh build/test-desktop.img
+
+# Run GUI protocol, full desktop and a controlled baseline/optimized A/B benchmark.
+test-compositor: test-gui test-desktop test-compositor-ab test-compositor-scene-ab
 
 # Network: an e1000 on a QEMU UDP socket, tests/net-test.py is the other host
 # (ARP, ping, the ARP queue, routing). e1000 is polled, e1000e uses MSI
@@ -436,3 +489,4 @@ clean:
 
 # Header dependencies generated by -MMD
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+

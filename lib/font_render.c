@@ -2,7 +2,8 @@
 #include <string.h>
 #include <limits.h>
 
-#define CURVE_STEPS 8u
+#define CURVE_STEPS_MIN 2u
+#define CURVE_STEPS_MAX 64u
 #define AA_GRID 4u
 
 static int add_vertex(font_render_workspace_t *w, size_t *count,
@@ -20,7 +21,7 @@ static int32_t midpoint(int32_t a, int32_t b) {
 }
 
 static int flatten_contour(font_render_workspace_t *w, size_t *vertex_count,
-                           size_t first, size_t last) {
+                           size_t first, size_t last, uint32_t tolerance) {
     const font_ot_point_t *p = w->points;
     size_t count = last - first + 1;
     size_t index, process_count, processed = 0;
@@ -61,9 +62,22 @@ static int flatten_contour(font_render_workspace_t *w, size_t *vertex_count,
             int32_t bx = w->vertices[*vertex_count - 1].x;
             int32_t by = w->vertices[*vertex_count - 1].y;
 
-            for(uint32_t step = 1; step <= CURVE_STEPS; step++) {
-                int64_t t = step, u = CURVE_STEPS - step;
-                int64_t den = (int64_t)CURVE_STEPS * CURVE_STEPS;
+            /* Select tessellation density from control-point deviation.
+             * Nearly straight curves need few vertices; tight curves get
+             * progressively more samples, bounded to protect workspace use. */
+            int64_t dx = (int64_t)ex - bx, dy = (int64_t)ey - by;
+            int64_t cross = dx * ((int64_t)p[current].y - by) -
+                            dy * ((int64_t)p[current].x - bx);
+            uint64_t span = (uint64_t)(dx < 0 ? -dx : dx) +
+                            (uint64_t)(dy < 0 ? -dy : dy);
+            uint64_t deviation = (uint64_t)(cross < 0 ? -cross : cross) /
+                                 (span ? span : 1u);
+            uint32_t steps = CURVE_STEPS_MIN +
+                (uint32_t)(deviation / (tolerance ? tolerance : 1u));
+            if(steps > CURVE_STEPS_MAX) steps = CURVE_STEPS_MAX;
+            for(uint32_t step = 1; step <= steps; step++) {
+                int64_t t = step, u = steps - step;
+                int64_t den = (int64_t)steps * steps;
                 int64_t x = u*u*bx + 2*u*t*p[current].x + t*t*ex;
                 int64_t y = u*u*by + 2*u*t*p[current].y + t*t*ey;
                 rc = add_vertex(w, vertex_count,
@@ -82,18 +96,27 @@ static int flatten_contour(font_render_workspace_t *w, size_t *vertex_count,
     return FONT_RENDER_OK;
 }
 
-static int point_inside(const font_render_vertex_t *v, size_t begin,
-                        size_t end, double x, double y) {
-    int inside = 0;
+/*
+ * TrueType outlines use the non-zero winding fill rule. Even-odd filling
+ * happens to work for many glyphs, but fails for nested contours whose
+ * direction carries the distinction between counters and filled regions.
+ */
+static int contour_winding(const font_render_vertex_t *v, size_t begin,
+                           size_t end, double x, double y) {
+    int winding = 0;
     if(end <= begin + 1) return 0;
     for(size_t i = begin, j = end - 1; i < end; j = i++) {
         double yi = v[i].y, yj = v[j].y;
         double xi = v[i].x, xj = v[j].x;
-        if(((yi > y) != (yj > y)) &&
-           x < (xj - xi) * (y - yi) / (yj - yi) + xi)
-            inside = !inside;
+        double cross = (xj - xi) * (y - yi) -
+                       (x - xi) * (yj - yi);
+        if(yi <= y) {
+            if(yj > y && cross > 0.0) winding++;
+        } else if(yj <= y && cross < 0.0) {
+            winding--;
+        }
     }
-    return inside;
+    return winding;
 }
 
 static int64_t floor_div(int64_t n, int64_t d) {
@@ -168,7 +191,9 @@ int font_render_glyph(const font_ot_face_t *face, uint16_t glyph,
         size_t end = workspace->contour_ends[c];
         if(end < point_start || end >= info.point_count)
             return FONT_RENDER_E_FONT;
-        rc = flatten_contour(workspace, &vertex_count, point_start, end);
+        uint32_t tolerance = face->units_per_em / (pixel_size * 4u);
+        if(!tolerance) tolerance = 1;
+        rc = flatten_contour(workspace, &vertex_count, point_start, end, tolerance);
         if(rc != FONT_RENDER_OK) return rc;
         workspace->contour_vertex_ends[c] = vertex_count;
         point_start = end + 1;
@@ -185,15 +210,15 @@ int font_render_glyph(const font_ot_face_t *face, uint16_t glyph,
                     double fy = ((double)top - py -
                         ((double)sy + 0.5) / AA_GRID) *
                         face->units_per_em / pixel_size;
-                    int inside = 0;
+                    int winding = 0;
                     size_t begin = 0;
                     for(uint16_t c = 0; c < info.contour_count; c++) {
                         size_t end = workspace->contour_vertex_ends[c];
-                        if(point_inside(workspace->vertices, begin, end, fx, fy))
-                            inside = !inside;
+                        winding += contour_winding(workspace->vertices,
+                                                   begin, end, fx, fy);
                         begin = end;
                     }
-                    if(inside) covered++;
+                    if(winding != 0) covered++;
                 }
             }
             bitmap->pixels[(size_t)py * bitmap->width + px] =

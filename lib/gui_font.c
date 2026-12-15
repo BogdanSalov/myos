@@ -5,8 +5,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <lib/time.h>
 
-#define GUI_FONT_CURVE_STEPS 8u
+#define GUI_FONT_CURVE_STEPS 64u
+
+static gui_font_profile_t gui_profile;
+
+static uint64_t profile_now_ns(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+void gui_font_profile_read(gui_font_profile_t *out) {
+    if(out) *out = gui_profile;
+}
+
+void gui_font_profile_reset(void) {
+    memset(&gui_profile, 0, sizeof(gui_profile));
+}
 
 struct gui_font {
     uint8_t *data;
@@ -23,6 +40,18 @@ static int64_t floor_div_i64(int64_t n, int64_t d) {
 }
 static int64_t ceil_div_i64(int64_t n, int64_t d) {
     return -floor_div_i64(-n, d);
+}
+
+static int64_t scale_font_units_wide(int64_t units, uint32_t pixel_size,
+                                     uint16_t units_per_em) {
+    int64_t value;
+    int64_t half = units_per_em / 2;
+    if(pixel_size && units>INT64_MAX/(int64_t)pixel_size) return INT64_MAX;
+    if(pixel_size && units<INT64_MIN/(int64_t)pixel_size) return INT64_MIN;
+    value=units*(int64_t)pixel_size;
+    if(value < 0)
+        return -((-value + half) / units_per_em);
+    return (value + half) / units_per_em;
 }
 
 static uint32_t utf8_next(const unsigned char **cursor) {
@@ -69,38 +98,45 @@ static int ensure_array(void **buffer, size_t *capacity,
     if(!next) return GUI_FONT_E_MEMORY;
     *buffer = next;
     *capacity = required;
+    gui_profile.workspace_growths++;
+    gui_profile.workspace_bytes += required * element_size;
     return GUI_FONT_OK;
 }
 
 static int prepare_glyph(gui_font_t *font, uint16_t glyph) {
     font_ot_glyph_t info;
-    size_t points, contours, vertices;
+    size_t points = 64, contours = 16, vertices;
     uint64_t width, height, bitmap_bytes;
     int64_t left, right, top, bottom;
     int rc;
 
-    /* Metadata is populated before the parser reports insufficient arrays. */
-    rc = font_ot_get_glyph(&font->face, glyph, &info, 0, 0, 0, 0);
-    if(rc != FONT_OT_E_CAPACITY && rc != FONT_OT_OK)
-        return GUI_FONT_E_FONT;
+    /* Composite outlines have no cheap point-count header. Grow caller-owned
+     * scratch arrays until the bounded recursive parser can expand the glyph. */
+    for(;;) {
+        rc = ensure_array((void **)&font->workspace.points,
+                          &font->workspace.point_capacity,
+                          points, sizeof(font_ot_point_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = ensure_array((void **)&font->workspace.contour_ends,
+                          &font->workspace.contour_capacity,
+                          contours, sizeof(uint16_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = ensure_array((void **)&font->workspace.contour_vertex_ends,
+                          &font->workspace.contour_vertex_capacity,
+                          contours, sizeof(size_t));
+        if(rc != GUI_FONT_OK) return rc;
+        rc = font_ot_get_glyph(&font->face, glyph, &info,
+                               font->workspace.points, points,
+                               font->workspace.contour_ends, contours);
+        if(rc == FONT_OT_OK) break;
+        if(rc != FONT_OT_E_CAPACITY) return GUI_FONT_E_FONT;
+        if(points >= 65535u && contours >= 65535u)
+            return GUI_FONT_E_OVERFLOW;
+        points = points > 32767u ? 65535u : points * 2u;
+        contours = contours > 32767u ? 65535u : contours * 2u;
+    }
 
-    points = info.point_count ? info.point_count : 1;
-    contours = info.contour_count ? info.contour_count : 1;
-    /* point_count is uint16_t, so this product fits in 32-bit size_t. */
-    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1;
-
-    rc = ensure_array((void **)&font->workspace.points,
-                      &font->workspace.point_capacity,
-                      points, sizeof(font_ot_point_t));
-    if(rc != GUI_FONT_OK) return rc;
-    rc = ensure_array((void **)&font->workspace.contour_ends,
-                      &font->workspace.contour_capacity,
-                      contours, sizeof(uint16_t));
-    if(rc != GUI_FONT_OK) return rc;
-    rc = ensure_array((void **)&font->workspace.contour_vertex_ends,
-                      &font->workspace.contour_vertex_capacity,
-                      contours, sizeof(size_t));
-    if(rc != GUI_FONT_OK) return rc;
+    vertices = (size_t)info.point_count * (size_t)GUI_FONT_CURVE_STEPS + 1u;
     rc = ensure_array((void **)&font->workspace.vertices,
                       &font->workspace.vertex_capacity,
                       vertices, sizeof(font_render_vertex_t));
@@ -193,20 +229,40 @@ void gui_font_destroy(gui_font_t *font) {
 }
 
 int gui_font_width(const gui_font_t *font, const char *utf8) {
-    const unsigned char *p = (const unsigned char *)utf8;
-    int64_t width = 0;
+    const unsigned char *p=(const unsigned char *)utf8;
+    int64_t width=0;
+    font_ot_pair_adjustment_t previous_pair;
+    int have_previous=0;
+    memset(&previous_pair,0,sizeof(previous_pair));
     if(!font || !font->data || !utf8) return 0;
     while(*p) {
-        uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
+        uint16_t glyph=font_ot_glyph_index(&font->face,utf8_next(&p));
         font_ot_metrics_t metrics;
-        uint64_t advance;
-        if(font_ot_get_metrics(&font->face, glyph, &metrics) != FONT_OT_OK)
-            continue;
-        advance = ((uint64_t)metrics.advance_width * font->pixel_size +
-                   font->face.units_per_em / 2) / font->face.units_per_em;
-        width += advance;
-        if(width > INT_MAX) return INT_MAX;
+        if(have_previous) {
+            width+=scale_font_units_wide(
+                (int64_t)previous_pair.first.x_advance+
+                previous_pair.second.x_advance,
+                font->pixel_size,font->face.units_per_em);
+        }
+        if(font_ot_get_metrics(&font->face,glyph,&metrics)==FONT_OT_OK)
+            width+=(int64_t)(((uint64_t)metrics.advance_width*font->pixel_size+
+                    font->face.units_per_em/2)/font->face.units_per_em);
+        memset(&previous_pair,0,sizeof(previous_pair));
+        if(*p) {
+            const unsigned char *look=p;
+            uint16_t next=font_ot_glyph_index(&font->face,utf8_next(&look));
+            (void)font_ot_get_pair_adjustment(&font->face,glyph,next,&previous_pair);
+        }
+        if(width>INT_MAX) return INT_MAX;
+        if(width<INT_MIN) return INT_MIN;
+        have_previous=1;
     }
+    if(have_previous)
+        width+=scale_font_units_wide((int64_t)previous_pair.first.x_advance+
+                                     previous_pair.second.x_advance,
+                                     font->pixel_size,font->face.units_per_em);
+    if(width>INT_MAX) return INT_MAX;
+    if(width<INT_MIN) return INT_MIN;
     return (int)width;
 }
 
@@ -222,43 +278,86 @@ static uint32_t blend_pixel(uint32_t dst, uint32_t src, uint8_t alpha) {
 
 int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                   const char *utf8, uint32_t color) {
-    const unsigned char *p = (const unsigned char *)utf8;
-    int64_t pen = x;
+    const unsigned char *p=(const unsigned char *)utf8;
+    int64_t pen=x;
+    font_ot_pair_adjustment_t previous_pair;
+    int have_previous=0;
+    memset(&previous_pair,0,sizeof(previous_pair));
     if(!font || !font->data || !canvas || !canvas->pixels || !utf8 ||
-       canvas->clip_depth < 1)
-        return x;
+       canvas->clip_depth<1) return GUI_FONT_E_ARGUMENT;
+    gui_profile.draws++;
     while(*p) {
-        uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
-        int rc = prepare_glyph(font, glyph);
-        if(rc != GUI_FONT_OK)
-            return pen > INT_MAX ? INT_MAX : (int)pen;
-        rc = font_render_glyph(&font->face, glyph, font->pixel_size,
-                               &font->bitmap, &font->workspace);
-        if(rc != FONT_RENDER_OK)
-            return pen > INT_MAX ? INT_MAX : (int)pen;
-
-        int64_t gx0 = pen + font->bitmap.left;
-        int64_t gy0 = (int64_t)baseline - font->bitmap.top;
-        for(uint32_t row = 0; row < font->bitmap.height; row++) {
-            int64_t gy = gy0 + row;
-            if(gy < 0 || gy >= canvas->height) continue;
-            for(uint32_t col = 0; col < font->bitmap.width; col++) {
-                uint8_t alpha = font->bitmap.pixels[(size_t)row *
-                                                     font->bitmap.width + col];
-                int64_t gx = gx0 + col;
-                if(!alpha || gx < 0 || gx >= canvas->width) continue;
-                gui_rect_t clip = canvas->clip_stack[canvas->clip_depth - 1];
-                if(gx < clip.x || gy < clip.y ||
-                   gx >= (int64_t)clip.x + clip.w ||
-                   gy >= (int64_t)clip.y + clip.h)
-                    continue;
-                size_t at = (size_t)gy * canvas->stride + (size_t)gx;
-                canvas->pixels[at] = blend_pixel(canvas->pixels[at], color, alpha);
+        uint16_t glyph=font_ot_glyph_index(&font->face,utf8_next(&p));
+        font_ot_pair_adjustment_t current_pair;
+        int64_t xplacement,yplacement;
+        const unsigned char *look=p;
+        int has_next=*p!=0;
+        memset(&current_pair,0,sizeof(current_pair));
+        if(has_next) {
+            uint16_t next=font_ot_glyph_index(&font->face,utf8_next(&look));
+            (void)font_ot_get_pair_adjustment(&font->face,glyph,next,&current_pair);
+        }
+        xplacement=(int64_t)(have_previous?previous_pair.second.x_placement:0)+
+                   current_pair.first.x_placement;
+        yplacement=(int64_t)(have_previous?previous_pair.second.y_placement:0)+
+                   current_pair.first.y_placement;
+        int64_t gxbase=pen+scale_font_units_wide(xplacement,
+                                             font->pixel_size,font->face.units_per_em);
+        int64_t adjusted_baseline=(int64_t)baseline-
+                   scale_font_units_wide(yplacement,font->pixel_size,
+                                    font->face.units_per_em);
+        if(gxbase>INT_MAX || gxbase<INT_MIN ||
+           adjusted_baseline>INT_MAX || adjusted_baseline<INT_MIN)
+            return GUI_FONT_E_OVERFLOW;
+        uint64_t prepare_start = profile_now_ns();
+        int rc=prepare_glyph(font,glyph);
+        uint64_t prepare_end = profile_now_ns();
+        if(prepare_end >= prepare_start) gui_profile.prepare_ns += prepare_end - prepare_start;
+        if(rc!=GUI_FONT_OK) return rc;
+        uint64_t raster_start = profile_now_ns();
+        rc=font_render_glyph(&font->face,glyph,font->pixel_size,
+                             &font->bitmap,&font->workspace);
+        uint64_t raster_end = profile_now_ns();
+        if(raster_end >= raster_start) {
+            uint64_t elapsed = raster_end - raster_start;
+            gui_profile.rasterize_ns += elapsed;
+            if(elapsed > gui_profile.rasterize_max_ns) gui_profile.rasterize_max_ns = elapsed;
+        }
+        if(rc!=FONT_RENDER_OK) return GUI_FONT_E_FONT;
+        gui_profile.glyphs++;
+        gui_profile.glyph_pixels += (uint64_t)font->bitmap.width * font->bitmap.height;
+        uint64_t blend_start = profile_now_ns();
+        int64_t gx0=gxbase+font->bitmap.left;
+        int64_t gy0=adjusted_baseline-font->bitmap.top;
+        for(uint32_t row=0;row<font->bitmap.height;row++) {
+            int64_t gy=gy0+row;
+            if(gy<0 || gy>=canvas->height) continue;
+            for(uint32_t col=0;col<font->bitmap.width;col++) {
+                uint8_t alpha=font->bitmap.pixels[(size_t)row*
+                                                   font->bitmap.width+col];
+                int64_t gx=gx0+col;
+                if(!alpha || gx<0 || gx>=canvas->width) continue;
+                gui_rect_t clip=canvas->clip_stack[canvas->clip_depth-1];
+                if(gx<clip.x || gy<clip.y ||
+                   gx>=(int64_t)clip.x+clip.w ||
+                   gy>=(int64_t)clip.y+clip.h) continue;
+                size_t at=(size_t)gy*canvas->stride+(size_t)gx;
+                canvas->pixels[at]=blend_pixel(canvas->pixels[at],color,alpha);
             }
         }
-        pen += font->bitmap.advance;
-        if(pen > INT_MAX) return INT_MAX;
-        if(pen < INT_MIN) return INT_MIN;
+        uint64_t blend_end = profile_now_ns();
+        if(blend_end >= blend_start) {
+            uint64_t elapsed = blend_end - blend_start;
+            gui_profile.blend_ns += elapsed;
+            if(elapsed > gui_profile.blend_max_ns) gui_profile.blend_max_ns = elapsed;
+        }
+        pen+=font->bitmap.advance;
+        pen+=scale_font_units_wide((int64_t)current_pair.first.x_advance+
+                                   (have_previous?previous_pair.second.x_advance:0),
+                                   font->pixel_size,font->face.units_per_em);
+        if(pen>INT_MAX || pen<INT_MIN) return GUI_FONT_E_OVERFLOW;
+        previous_pair=current_pair;
+        have_previous=1;
     }
     return (int)pen;
 }
@@ -267,9 +366,9 @@ int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color) {
     int result;
-    if(!canvas || max_width <= 0 || !utf8) return x;
+    if(!canvas || max_width <= 0 || !utf8) return GUI_FONT_E_ARGUMENT;
     if(gui_canvas_clip_push(canvas, x, 0, max_width, canvas->height) < 0)
-        return x;
+        return GUI_FONT_E_ARGUMENT;
     result = gui_font_draw(font, canvas, x, baseline, utf8, color);
     gui_canvas_clip_pop(canvas);
     return result;

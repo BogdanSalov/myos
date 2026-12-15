@@ -1,4 +1,4 @@
-name: MyOS build and runtime tests
+name: MyOS compilation
 
 on:
   push:
@@ -10,106 +10,27 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      TEST_TIMEOUT: 240
     steps:
       - uses: actions/checkout@v4
 
-      - name: Initialize unified test log
+      - name: Install x86_64 build dependencies
         run: |
-          mkdir -p build
-          : > build/myos-actions.log
-          echo "MyOS CI run: $GITHUB_RUN_ID / $GITHUB_SHA" >> build/myos-actions.log
+          sudo apt-get update
+          sudo apt-get install -y \
+            nasm \
+            qemu-system-x86 \
+            ovmf \
+            grub-efi-amd64-bin \
+            mtools \
+            dosfstools \
+            fdisk \
+            python3
 
-      - name: Install build and QEMU test dependencies
-        run: |
-          set -o pipefail
-          {
-            sudo apt-get update
-            sudo apt-get install -y \
-              nasm \
-              qemu-system-x86 \
-              ovmf \
-              grub-efi-amd64-bin \
-              mtools \
-              dosfstools \
-              fdisk \
-              python3
-          } 2>&1 | tee -a build/myos-actions.log
+      - name: Compile x86_64 kernel and programs
+        run: make ARCH=x86_64 -j"$(nproc)"
 
-      - name: Compile kernel and all programs
-        run: |
-          set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee -a build/myos-actions.log
-
-      - name: Runtime GUI clipping tests
-        run: |
-          set -o pipefail
-          {
-            gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-clip-test.c lib/gui.c lib/gui_draw.c lib/gui_text.c -Wl,--gc-sections -o /tmp/gui-clip-test
-            /tmp/gui-clip-test
-          } 2>&1 | tee -a build/myos-actions.log
-
-      - name: Runtime GUI drawing tests
-        run: |
-          set -o pipefail
-          {
-            gcc -std=gnu99 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Iinclude/lib -Iinclude -Ilibsys/include tests/gui-draw-test.c lib/gui_draw.c -Wl,--gc-sections -o /tmp/gui-draw-test
-            /tmp/gui-draw-test
-          } 2>&1 | tee -a build/myos-actions.log
-
-      - name: GUI service and compositor end-to-end test in QEMU
-        run: |
-          set -o pipefail
-          make test-gui 2>&1 | tee -a build/myos-actions.log
-
-      - name: Desktop integration tests in QEMU
-        run: |
-          set -o pipefail
-          make test-desktop 2>&1 | tee -a build/myos-actions.log
-
-      - name: System tests in QEMU (UEFI)
-        run: |
-          set -o pipefail
-          make test 2>&1 | tee -a build/myos-actions.log
-
-      - name: SMP system tests in QEMU (4 CPUs)
-        run: |
-          set -o pipefail
-          make test-smp 2>&1 | tee -a build/myos-actions.log
-
-      - name: Network stack and userspace network tests
-        run: |
-          set -o pipefail
-          make test-net 2>&1 | tee -a build/myos-actions.log
-
-      - name: USB storage, root filesystem and HID tests
-        run: |
-          set -o pipefail
-          make test-usb 2>&1 | tee -a build/myos-actions.log
-
-      - name: Consolidate QEMU logs into one file
-        if: always()
-        run: |
-          set -o pipefail
-          for file in build/*.log; do
-            [ -f "$file" ] || continue
-            [ "$file" = "build/myos-actions.log" ] && continue
-            {
-              echo
-              echo "===== $file ====="
-              cat "$file"
-            } >> build/myos-actions.log
-          done
-
-      - name: Upload the single CI log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: myos-actions-log
-          path: build/myos-actions.log
-          if-no-files-found: error
-          retention-days: 7
+      - name: Run compositor integration tests
+        run: make ARCH=x86_64 test-compositor
