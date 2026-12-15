@@ -35,7 +35,7 @@ int mt7921e_ccmp_header_parse(const uint8_t header[MT7921E_CCMP_HEADER_SIZE],
  * The frame argument must contain the complete MAC header, not the CCMP body.
  */
 int mt7921e_ccmp_frame_parameters(
-    const void *frame, size_t frame_length,
+    const void *frame, size_t frame_length, uint64_t pn,
     uint8_t nonce[MT7921E_CCMP128_NONCE_SIZE],
     uint8_t aad[32], size_t *aad_length, uint8_t *tid);
 
