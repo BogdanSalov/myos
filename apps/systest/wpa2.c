@@ -177,6 +177,28 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         parsed.key_data_length == 0U;
     check("WPA2 EAPOL-Key AP-to-station QoS frame parser", parse_ok);
 
+    /* Exercise the DMA-to-handshake EAPOL handoff queue. */
+    mt7921e_wpa2_rx_queue_clear();
+    size_t queued_length = 0U;
+    uint8_t queued_frame[MT7921E_WPA2_RX_FRAME_MAX];
+    int rx_queue_ok = mt7921e_wpa2_rx_enqueue(mpdu, sizeof(mpdu)) == 1 &&
+        mt7921e_wpa2_rx_dequeue(queued_frame, sizeof(queued_frame),
+                                &queued_length) == 1 &&
+        queued_length == sizeof(mpdu) &&
+        memcmp(queued_frame, mpdu, sizeof(mpdu)) == 0 &&
+        mt7921e_wpa2_rx_dequeue(queued_frame, sizeof(queued_frame),
+                                &queued_length) == 0;
+    check("WPA2 RX queue preserves complete EAPOL-Key MPDUs", rx_queue_ok);
+
+    int rx_queue_retry_ok = mt7921e_wpa2_rx_enqueue(mpdu, sizeof(mpdu)) == 1 &&
+        mt7921e_wpa2_rx_dequeue(queued_frame, 1U, &queued_length) == -2 &&
+        queued_length == sizeof(mpdu) &&
+        mt7921e_wpa2_rx_dequeue(queued_frame, sizeof(queued_frame),
+                                &queued_length) == 1 &&
+        queued_length == sizeof(mpdu);
+    check("WPA2 RX queue retains frame after undersized dequeue", rx_queue_retry_ok);
+    mt7921e_wpa2_rx_queue_clear();
+
     uint64_t m1_replay_out = 0;
     uint8_t m1_anonce[32];
     int m1_valid = mt7921e_wpa2_validate_message1(
