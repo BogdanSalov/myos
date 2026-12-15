@@ -359,7 +359,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                               uint8_t flags, const void *payload,
                               size_t payload_length, void *response,
                               size_t response_capacity, size_t *response_length,
-                              uint32_t timeout_ms, int unified) {
+                              uint32_t timeout_ms, int unified, int no_response) {
     if(response_length == NULL || (response_capacity && response == NULL) ||
        timeout_ms == 0 || timeout_ms > 10000U)
         return -1;
@@ -381,7 +381,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
     uint8_t *rx_packet = (uint8_t *) kmalloc(4096);
     int result = -1;
     int tx_completed = 0;
-    int got_response = 0;
+    int got_response = no_response ? 1 : 0;
     int packet_length = -1;
     if(tx_packet == NULL || rx_packet == NULL)
         goto out;
@@ -398,6 +398,8 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
         goto out;
     if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0)
         goto out;
+    if(no_response)
+        result = 0;
 
     for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
         if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
@@ -490,7 +492,7 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     size_t *response_length, uint32_t timeout_ms) {
     return mcu_send_internal(command, ext_command, flags, payload,
                              payload_length, response, response_capacity,
-                             response_length, timeout_ms, 0);
+                             response_length, timeout_ms, 0, 0);
 }
 
 int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
@@ -500,7 +502,17 @@ int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
     uint8_t response[16];
     return mcu_send_internal(command_id, 0, flags, payload, payload_length,
                              response, sizeof(response), &response_length,
-                             timeout_ms, 1);
+                             timeout_ms, 1, 0);
+}
+
+int mt7921e_mcu_send_no_response(uint8_t command, uint8_t ext_command,
+                                 uint8_t flags, const void *payload,
+                                 size_t payload_length,
+                                 uint32_t timeout_ms) {
+    size_t response_length = 0;
+    return mcu_send_internal(command, ext_command, flags, payload,
+                             payload_length, NULL, 0, &response_length,
+                             timeout_ms, 0, 1);
 }
 
 static uint32_t load_le32(const void *ptr) {
