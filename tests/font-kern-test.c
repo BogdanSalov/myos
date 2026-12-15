@@ -19,9 +19,9 @@ static void gpos_header(unsigned char *p) {
     put16(p+12,1);
     put32(p+14,0x6b65726e); put16(p+18,8);
     put16(p+20,0); put16(p+22,1); put16(p+24,0);
-    put16(p+26,1); put16(p+28,4);
+    put16(p+26,1); put16(p+28,6);
     put16(p+32,2); put16(p+34,0); put16(p+36,1);
-    put16(p+38,8);
+    put16(p+38,14);
 }
 
 int main(void) {
