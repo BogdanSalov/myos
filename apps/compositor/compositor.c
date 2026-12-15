@@ -122,6 +122,33 @@ static int enabled = 0;                     // we have the screen (seatd)
 static uint32_t *title_pixels;
 static gui_canvas_t title_canvas;
 
+/* Cumulative renderer telemetry. ticks() is expressed in milliseconds. */
+typedef struct {
+    uint64_t frames, render_ms, frame_interval_ms;
+    uint64_t pixels_composed, bytes_written, fullscreen_frames;
+    uint64_t render_min_ms, render_max_ms, frame_min_ms, frame_max_ms;
+    uint64_t started_ms, last_frame_ms, last_report_ms;
+} compositor_stats_t;
+static compositor_stats_t stats;
+
+static void stats_report(const char *tag, uint64_t now) {
+    uint64_t elapsed = stats.started_ms && now >= stats.started_ms ? now - stats.started_ms : 0;
+    uint64_t fps_x100 = elapsed ? stats.frames * 100000ULL / elapsed : 0;
+    printf("compositor: stats %s frames=%llu runtime_ms=%llu fps=%llu.%02llu "
+           "render_ms_avg=%llu render_ms_min=%llu render_ms_max=%llu "
+           "frame_ms_avg=%llu frame_ms_min=%llu frame_ms_max=%llu "
+           "pixels=%llu bytes=%llu fullscreen_frames=%llu\n",
+           tag, (unsigned long long)stats.frames, (unsigned long long)elapsed,
+           (unsigned long long)(fps_x100 / 100), (unsigned long long)(fps_x100 % 100),
+           (unsigned long long)(stats.frames ? stats.render_ms / stats.frames : 0),
+           (unsigned long long)stats.render_min_ms, (unsigned long long)stats.render_max_ms,
+           (unsigned long long)(stats.frames > 1 ? stats.frame_interval_ms / (stats.frames - 1) : 0),
+           (unsigned long long)stats.frame_min_ms, (unsigned long long)stats.frame_max_ms,
+           (unsigned long long)stats.pixels_composed, (unsigned long long)stats.bytes_written,
+           (unsigned long long)stats.fullscreen_frames);
+    fflush(stdout);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Drawing                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -1160,6 +1187,7 @@ static void compose() {
             blit(t->buf, t->w, t->h, 0, 0);
             draw_pointer();
             back = save;
+            stats.fullscreen_frames++;
             return;
         }
     }
@@ -1599,7 +1627,9 @@ int main(int argc, char **argv) {
     for(int i = 0; i < nprog; i++)
         start_program(programs[i], 0);
 
-    unsigned long end = seconds > 0 ? ticks() + seconds * 1000UL : 0, last = 0;
+    unsigned long start = ticks();
+    unsigned long end = seconds > 0 ? start + seconds * 1000UL : 0, last = 0;
+    stats.started_ms = stats.last_report_ms = start;
     int frames = 0;
     while(!quit && (end == 0 || ticks() < end)) {
         // seatd: shown again (new input descriptors) or left (stop drawing)
@@ -1688,9 +1718,26 @@ int main(int argc, char **argv) {
             ;
         now = ticks();
         if(dirty && enabled && now - last >= 16) {
+            uint64_t render_start = ticks();
             compose();
+            uint64_t rendered = ticks();
+            uint64_t render_time = rendered >= render_start ? rendered - render_start : 0;
+            uint64_t interval = stats.last_frame_ms && rendered >= stats.last_frame_ms ?
+                                rendered - stats.last_frame_ms : 0;
+            stats.frames++;
+            stats.render_ms += render_time;
+            if(stats.frames == 1 || render_time < stats.render_min_ms) stats.render_min_ms = render_time;
+            if(render_time > stats.render_max_ms) stats.render_max_ms = render_time;
+            if(stats.last_frame_ms) {
+                stats.frame_interval_ms += interval;
+                if(stats.frames == 2 || interval < stats.frame_min_ms) stats.frame_min_ms = interval;
+                if(interval > stats.frame_max_ms) stats.frame_max_ms = interval;
+            }
+            stats.last_frame_ms = rendered;
+            stats.pixels_composed += (uint64_t)fb.width * fb.height;
+            stats.bytes_written += (uint64_t)fb.pitch * fb.height;
             frames++;
-            last = now;
+            last = rendered;
             dirty = 0;
             for(int i = 0; i < MAX_WINDOWS; i++) {
                 if(wins[i].used && wins[i].frame_wanted) {
@@ -1699,8 +1746,14 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        now = ticks();
+        if(now - stats.last_report_ms >= 5000 && stats.frames) {
+            stats_report("periodic", now);
+            stats.last_report_ms = now;
+        }
     }
 
+    stats_report("final", ticks());
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(clients[i].active)
             drop_client(i);
