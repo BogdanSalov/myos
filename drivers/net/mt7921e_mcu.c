@@ -678,6 +678,15 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
             memcpy(capabilities->mac_address, value,
                    sizeof(capabilities->mac_address));
             capabilities->has_mac_address = 1;
+        } else if(type == 0x20U) { /* MT_NIC_CAP_CHIP_CAP */
+            if(length < sizeof(capabilities->chip_cap)) {
+                printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: CHIP_CAP TLV too short (%u)\\n",
+                       length);
+                return -1;
+            }
+            capabilities->chip_cap = load_le32(value) |
+                ((uint64_t)load_le32(value + 4U) << 32);
+            capabilities->has_chip_cap = 1;
         } else if(type == 8U) { /* MT_NIC_CAP_PHY */
             if(length < 12U) {
                 printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: PHY TLV too short (%u)\n",
