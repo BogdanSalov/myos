@@ -622,4 +622,42 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_crypto_wipe(key_payload, sizeof(key_payload));
 
 
+
+    /* RFC 3394 section 4.1 AES-128 key unwrap known-answer test. */
+    static const char rfc3394_wrapped_hex[] =
+        "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5";
+    static const char rfc3394_plain_hex[] =
+        "00112233445566778899aabbccddeeff";
+    uint8_t kek[16], wrapped_key[24], unwrapped[16], expected_unwrapped[16];
+    size_t unwrapped_length = 0U;
+    int rfc3394_vector_ok =
+        decode_hex("000102030405060708090a0b0c0d0e0f", kek, sizeof(kek)) == 0 &&
+        decode_hex(rfc3394_wrapped_hex, wrapped_key, sizeof(wrapped_key)) == 0 &&
+        decode_hex(rfc3394_plain_hex, expected_unwrapped,
+                   sizeof(expected_unwrapped)) == 0 &&
+        mt7921e_aes128_key_unwrap(kek, wrapped_key, sizeof(wrapped_key),
+                                  unwrapped, sizeof(unwrapped),
+                                  &unwrapped_length) == 0 &&
+        unwrapped_length == sizeof(unwrapped) &&
+        memcmp(unwrapped, expected_unwrapped, sizeof(unwrapped)) == 0;
+    check("RFC3394 AES-128 unwrap known-answer vector", rfc3394_vector_ok);
+
+    wrapped_key[0] ^= 0x01U;
+    memset(unwrapped, 0xa5, sizeof(unwrapped));
+    unwrapped_length = 99U;
+    int rfc3394_reject_tamper =
+        mt7921e_aes128_key_unwrap(kek, wrapped_key, sizeof(wrapped_key),
+                                  unwrapped, sizeof(unwrapped),
+                                  &unwrapped_length) < 0 &&
+        unwrapped_length == 0U;
+    for(size_t i = 0; i < sizeof(unwrapped); i++)
+        rfc3394_reject_tamper = rfc3394_reject_tamper && unwrapped[i] == 0U;
+    check("RFC3394 unwrap rejects corrupted integrity register and wipes output",
+          rfc3394_reject_tamper);
+    mt7921e_crypto_wipe(kek, sizeof(kek));
+    mt7921e_crypto_wipe(wrapped_key, sizeof(wrapped_key));
+    mt7921e_crypto_wipe(unwrapped, sizeof(unwrapped));
+    mt7921e_crypto_wipe(expected_unwrapped, sizeof(expected_unwrapped));
+
+
 }
