@@ -13,19 +13,20 @@
 #define TXD0_Q_IDX_ALTX0         (MT7921E_TX_QUEUE_ALTX0 << 25)
 
 #define TXD1_LONG_FORMAT         (1U << 31)
-#define TXD1_OWN_MAC_SHIFT       24U
-#define TXD1_TID_SHIFT           20U
-#define TXD1_HDR_FORMAT_80211    (2U << 16)
-#define TXD1_HDR_INFO_SHIFT      11U
+#define TXD1_OWN_MAC_SHIFT       25U
+#define TXD1_TID_SHIFT           21U
+#define TXD1_HDR_FORMAT_80211    (2U << 14)
+#define TXD1_HDR_INFO_SHIFT      16U
 #define TXD1_WLAN_IDX_MASK       0x000003ffU
 
 #define TXD2_FIX_RATE            (1U << 31)
 #define TXD2_HTC_VALID           (1U << 13)
-#define TXD2_MULTICAST           (1U << 10)
+
 #define TXD2_FRAME_TYPE_SHIFT    4U
 
 #define TXD3_BA_DISABLE          (1U << 28)
 #define TXD3_REM_TX_COUNT        (15U << 11)
+#define TXD3_BCM                 (1U << 4)
 #define TXD3_PROTECT_FRAME       (1U << 1)
 #define TXD3_NO_ACK              (1U << 0)
 
@@ -153,14 +154,14 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
 
     txd_words[2] = ((uint32_t) type << TXD2_FRAME_TYPE_SHIFT) |
                    subtype;
-    if(multicast)
-        txd_words[2] |= TXD2_MULTICAST;
     if(fixed)
         txd_words[2] |= TXD2_FIX_RATE | TXD2_HTC_VALID;
 
     txd_words[3] = TXD3_REM_TX_COUNT;
     if(fixed)
         txd_words[3] |= TXD3_BA_DISABLE;
+    if(multicast)
+        txd_words[3] |= TXD3_BCM;
     if(hardware_protect)
         txd_words[3] |= TXD3_PROTECT_FRAME;
     if(no_ack || multicast)
