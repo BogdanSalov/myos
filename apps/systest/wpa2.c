@@ -717,4 +717,28 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_crypto_wipe(m3_kck, sizeof(m3_kck));
 
 
+    /* WPA2 message 4 echoes M3 replay and authenticates an empty key-data body. */
+    uint8_t m4_mpdu[MT7921E_WPA2_M4_MPDU_MAX];
+    int m4_length = mt7921e_wpa2_build_message4(
+        m2_ptk, aa, spa, 12U, 7U, m4_mpdu, sizeof(m4_mpdu));
+    const uint8_t *m4_eapol = m4_mpdu +
+        MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE;
+    uint8_t m4_mic[16], m4_copy[MT7921E_WPA2_M4_EAPOL_SIZE];
+    memcpy(m4_mic, m4_eapol + 81U, sizeof(m4_mic));
+    memcpy(m4_copy, m4_eapol, sizeof(m4_copy));
+    memset(m4_copy + 81U, 0, sizeof(m4_mic));
+    int m4_ok = m4_length == (int)sizeof(m4_mpdu) &&
+        m4_eapol[0] == 2U && m4_eapol[1] == 3U &&
+        m4_eapol[2] == 0U && m4_eapol[3] == 95U &&
+        m4_eapol[4] == 2U && m4_eapol[5] == 0x03U &&
+        m4_eapol[6] == 0x0aU && m4_eapol[7] == 0U &&
+        m4_eapol[8] == 0U && m4_eapol[97] == 0U &&
+        m4_eapol[98] == 0U && m4_eapol[16] == 12U &&
+        mt7921e_wpa2_eapol_mic_verify(m2_ptk, m4_copy,
+                                      sizeof(m4_copy), m4_mic) == 0;
+    check("WPA2 message 4 builder flags, replay, empty data and MIC", m4_ok);
+    mt7921e_crypto_wipe(m4_mpdu, sizeof(m4_mpdu));
+    mt7921e_crypto_wipe(m4_copy, sizeof(m4_copy));
+
+
 }
