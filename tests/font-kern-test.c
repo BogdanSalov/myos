@@ -80,7 +80,7 @@ int main(void) {
         memcpy(combined+1,data,sizeof(data));
         memcpy(combined+100,gp,72);
         face.data=combined; face.size=sizeof(combined);
-        face.kern=1; face.kern_len=sizeof(data);
+        face.kern=5; face.kern_len=sizeof(data);
         face.gpos=100; face.gpos_len=72;
         if(font_ot_get_kerning(&face,1,2)!=-80 ||
            font_ot_get_kerning(&face,1,3)!=30) {
