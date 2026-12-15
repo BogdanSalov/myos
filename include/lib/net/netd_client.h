@@ -72,5 +72,6 @@ mx_status_t netd_client_wifi_connect(netd_client_t *client,
                                      const wifi_connect_request_t *request);
 mx_status_t netd_client_wifi_connect_status(netd_client_t *client,
                                             wifi_connect_status_t *status);
+mx_status_t netd_client_wifi_disconnect(netd_client_t *client);
 
 #endif
