@@ -5,7 +5,8 @@
 
 /* Minimal SFNT reader: TrueType glyf/loca outlines and Unicode cmap 4/12.
  * The face borrows its input buffer; keep it alive while using the face.
- * CFF/CFF2, composite glyph expansion, hinting and shaping are not yet supported. */
+ * Composite glyf components are expanded with bounded recursion and transforms.
+ * CFF/CFF2 outlines, hinting and shaping are not yet supported. */
 #define FONT_OT_OK 0
 #define FONT_OT_E_ARGUMENT -1
 #define FONT_OT_E_TRUNCATED -2
@@ -41,7 +42,7 @@ typedef struct font_ot_glyph {
 int font_ot_open(font_ot_face_t *face, const void *data, size_t size);
 uint16_t font_ot_glyph_index(const font_ot_face_t *face, uint32_t codepoint);
 int font_ot_get_metrics(const font_ot_face_t *face, uint16_t glyph, font_ot_metrics_t *out);
-/* Simple glyphs only. contour_ends contains inclusive point indices. */
+/* Expanded TrueType outlines. contour_ends contains inclusive point indices. */
 int font_ot_get_glyph(const font_ot_face_t *face, uint16_t glyph,
                       font_ot_glyph_t *info, font_ot_point_t *points,
                       size_t point_capacity, uint16_t *contour_ends,
