@@ -393,6 +393,9 @@ static int font_ot_get_gpos_pair(const font_ot_face_t *f,
     const uint8_t *g;
     uint16_t feature_count, lookup_count;
     uint32_t feature_list, lookup_list;
+    int64_t totals[8]={0};
+    int found=0;
+    if(!adjustment) return 0;
     memset(adjustment,0,sizeof(*adjustment));
     if(!f || !f->data || !adjustment || !f->gpos || f->gpos_len<10 ||
        !inside(f->size,f->gpos,f->gpos_len) ||
