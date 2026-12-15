@@ -34,6 +34,10 @@
 #define PATCH_SEM_RELEASED          3U
 
 #define DL_MODE_NEED_RSP            (1U << 31)
+#define DL_MODE_ENCRYPT             (1U << 0)
+#define DL_MODE_KEY_SHIFT           1U
+#define DL_MODE_RESET_SEC_IV        (1U << 3)
+#define DL_CONFIG_ENCRY_MODE_SEL    (1U << 6)
 
 #define FW_FEATURE_SET_ENCRYPT      (1U << 0)
 #define FW_FEATURE_SET_KEY_MASK     (3U << 1)
