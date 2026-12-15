@@ -51,16 +51,14 @@
 #define MT7921E_REMAP_REGISTER       0x000fe24cU
 #define MT7921E_REMAP_WINDOW         0x00040000U
 
-/* PCIe ownership and Wi-Fi subsystem reset registers (L1 address space). */
-#define MT7921E_CONN_ON_LPCTL         0x7c060010U
-#define MT7921E_LPCR_HOST_SET_OWN     (1U << 0)
-#define MT7921E_LPCR_HOST_CLR_OWN     (1U << 1)
-#define MT7921E_LPCR_HOST_OWN_SYNC    (1U << 2)
+/* Cold-boot PCIe ownership and Wi-Fi subsystem reset registers. */
+#define MT7921E_TOP_LPCR_HOST_BAND0   0x18060010U
+#define MT7921E_TOP_LPCR_HOST_FW_OWN  (1U << 0)
+#define MT7921E_TOP_LPCR_HOST_DRV_OWN (1U << 1)
 #define MT7921E_WFSYS_SW_RST_B        0x18000140U
 #define MT7921E_WFSYS_RESET_B         (1U << 0)
 #define MT7921E_WFSYS_INIT_DONE       (1U << 4)
-#define MT7921E_OWN_RETRY_COUNT       10U
-#define MT7921E_OWN_POLL_MS           50U
+#define MT7921E_DRIVER_OWN_TIMEOUT_MS 500U
 #define MT7921E_WFSYS_RESET_DELAY_MS  50U
 #define MT7921E_WFSYS_READY_TIMEOUT_MS 500U
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
@@ -228,40 +226,32 @@ static int l1_update(uint32_t address, uint32_t clear, uint32_t set) {
     return (verify & clear) == 0 && (verify & set) == set ? 0 : -1;
 }
 
-/* Wait for a specific ownership handshake state without holding the remap lock. */
-static int ownership_wait(uint32_t expected) {
-    for(uint32_t elapsed = 0; elapsed < MT7921E_OWN_POLL_MS; elapsed++) {
-        uint32_t value;
-        if(l1_read(MT7921E_CONN_ON_LPCTL, &value) < 0)
-            return -1;
-        if((value & MT7921E_LPCR_HOST_OWN_SYNC) == expected)
-            return 0;
-        mdelay(1);
-    }
-    return -1;
-}
-
+/*
+ * Cold-boot PCIe ownership is different from the runtime-PM LPCTL handshake.
+ * Linux mt7921e_driver_own() writes HOST_DRV_OWN in TOP_LPCR_HOST_BAND0 and
+ * waits for HOST_FW_OWN to clear. Firmware release writes HOST_FW_OWN back.
+ */
 static int firmware_own(void) {
-    for(uint32_t attempt = 0; attempt < MT7921E_OWN_RETRY_COUNT; attempt++) {
-        if(l1_write(MT7921E_CONN_ON_LPCTL,
-                    MT7921E_LPCR_HOST_SET_OWN) < 0)
-            return -1;
-        if(ownership_wait(MT7921E_LPCR_HOST_OWN_SYNC) == 0)
-            return 0;
-    }
-    printk(KERN_ERR "mt7921e: firmware ownership handshake timed out\n");
-    return -1;
+    return l1_write(MT7921E_TOP_LPCR_HOST_BAND0,
+                    MT7921E_TOP_LPCR_HOST_FW_OWN);
 }
 
 static int driver_own(void) {
-    for(uint32_t attempt = 0; attempt < MT7921E_OWN_RETRY_COUNT; attempt++) {
-        if(l1_write(MT7921E_CONN_ON_LPCTL,
-                    MT7921E_LPCR_HOST_CLR_OWN) < 0)
+    if(l1_write(MT7921E_TOP_LPCR_HOST_BAND0,
+                MT7921E_TOP_LPCR_HOST_DRV_OWN) < 0)
+        return -1;
+
+    for(uint32_t elapsed = 0;
+        elapsed < MT7921E_DRIVER_OWN_TIMEOUT_MS; elapsed++) {
+        uint32_t value;
+        if(l1_read(MT7921E_TOP_LPCR_HOST_BAND0, &value) < 0)
             return -1;
-        if(ownership_wait(0) == 0)
+        if((value & MT7921E_TOP_LPCR_HOST_FW_OWN) == 0)
             return 0;
+        mdelay(1);
     }
-    printk(KERN_ERR "mt7921e: driver ownership handshake timed out\n");
+
+    printk(KERN_ERR "mt7921e: driver ownership handshake timed out\\n");
     return -1;
 }
 
