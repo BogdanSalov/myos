@@ -1208,10 +1208,11 @@ static void compose() {
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
         if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
-    uint64_t stage_start = ticks();
+    uint64_t stage_start;
     if(top >= 0 && sizing < 0 && !popups) {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
+            stage_start = ticks();
             uint8_t *save = back; back = screen;
             blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
             stats.fullscreen_frames++; stats.surface_blits++;
@@ -1219,6 +1220,7 @@ static void compose() {
             return;
         }
     }
+    stage_start = ticks();
     memcpy(back, wallpaper, (uint64_t)fb.pitch * fb.height);
     uint64_t now = ticks();
     stats.background_ms += now >= stage_start ? now-stage_start : 0;
