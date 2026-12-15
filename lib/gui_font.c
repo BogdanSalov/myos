@@ -37,11 +37,6 @@ static int64_t scale_font_units_wide(int64_t units, uint32_t pixel_size,
     return (value + half) / units_per_em;
 }
 
-static int64_t scale_font_units(int32_t units, uint32_t pixel_size,
-                                uint16_t units_per_em) {
-    return scale_font_units_wide(units,pixel_size,units_per_em);
-}
-
 static uint32_t utf8_next(const unsigned char **cursor) {
     const unsigned char *s = *cursor;
     uint32_t cp;
