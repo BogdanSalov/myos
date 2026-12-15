@@ -74,6 +74,21 @@ int main(void) {
         return 1;
     }
 
+    {
+        unsigned char combined[180];
+        memset(combined,0,sizeof(combined));
+        memcpy(combined+1,data,sizeof(data));
+        memcpy(combined+100,gp,72);
+        face.data=combined; face.size=sizeof(combined);
+        face.kern=1; face.kern_len=sizeof(data);
+        face.gpos=100; face.gpos_len=72;
+        if(font_ot_get_kerning(&face,1,2)!=-80 ||
+           font_ot_get_kerning(&face,1,3)!=30) {
+            fprintf(stderr,"FAIL: GPOS precedence/fallback\\n");
+            return 1;
+        }
+    }
+
     memset(gpos,0,sizeof(gpos));
     gpos_header(gp);
     /* PairPos format 2: class (1,1) gets an xAdvance of -100. */
