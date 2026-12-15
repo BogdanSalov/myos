@@ -323,7 +323,7 @@ int mt7921e_wpa2_rx_enqueue(const void *mpdu, size_t mpdu_length) {
     mt7921e_wpa2_rx_tail =
         (mt7921e_wpa2_rx_tail + 1U) % MT7921E_WPA2_RX_QUEUE_DEPTH;
     mt7921e_wpa2_rx_count++;
-    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+    MT7921E_WPA2_RX_UNLOCK(flags);
     return 1;
 }
 
@@ -333,9 +333,9 @@ int mt7921e_wpa2_rx_dequeue(void *mpdu, size_t capacity, size_t *mpdu_length) {
     if(mpdu == NULL || mpdu_length == NULL)
         return -1;
 
-    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    uint64_t flags = MT7921E_WPA2_RX_LOCK();
     if(mt7921e_wpa2_rx_count == 0U) {
-        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        MT7921E_WPA2_RX_UNLOCK(flags);
         return 0;
     }
 
@@ -343,7 +343,7 @@ int mt7921e_wpa2_rx_dequeue(void *mpdu, size_t capacity, size_t *mpdu_length) {
         &mt7921e_wpa2_rx_queue[mt7921e_wpa2_rx_head];
     *mpdu_length = slot->length;
     if(capacity < slot->length) {
-        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        MT7921E_WPA2_RX_UNLOCK(flags);
         return -2; /* Keep the frame queued so the worker can retry. */
     }
 
@@ -353,12 +353,12 @@ int mt7921e_wpa2_rx_dequeue(void *mpdu, size_t capacity, size_t *mpdu_length) {
     mt7921e_wpa2_rx_head =
         (mt7921e_wpa2_rx_head + 1U) % MT7921E_WPA2_RX_QUEUE_DEPTH;
     mt7921e_wpa2_rx_count--;
-    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+    MT7921E_WPA2_RX_UNLOCK(flags);
     return 1;
 }
 
 void mt7921e_wpa2_rx_queue_clear(void) {
-    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    uint64_t flags = MT7921E_WPA2_RX_LOCK();
     for(unsigned i = 0; i < MT7921E_WPA2_RX_QUEUE_DEPTH; i++) {
         memset(mt7921e_wpa2_rx_queue[i].data, 0,
                sizeof(mt7921e_wpa2_rx_queue[i].data));
@@ -367,5 +367,5 @@ void mt7921e_wpa2_rx_queue_clear(void) {
     mt7921e_wpa2_rx_head = 0U;
     mt7921e_wpa2_rx_tail = 0U;
     mt7921e_wpa2_rx_count = 0U;
-    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+    MT7921E_WPA2_RX_UNLOCK(flags);
 }
