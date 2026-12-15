@@ -9,6 +9,7 @@
 #define CMAP TAG('c','m','a','p')
 #define LOCA TAG('l','o','c','a')
 #define GLYF TAG('g','l','y','f')
+#define KERN TAG('k','e','r','n')
 
 static uint16_t u16(const uint8_t*p){return (uint16_t)((p[0]<<8)|p[1]);}
 static int16_t s16(const uint8_t*p){return (int16_t)u16(p);}
@@ -97,6 +98,41 @@ int font_ot_open(font_ot_face_t*f,const void*data,size_t size){
             if(valid)supported=1;
         }
     }
+    /* The optional Microsoft/Apple legacy kern v0 table. Unknown formats
+     * are ignored; malformed format-0 subtables invalidate the font. */
+    if(table(d,size,KERN,&f->kern,&f->kern_len)) {
+        const uint8_t *kt=d+f->kern;
+        if(f->kern_len>=4 && u16(kt)==0) {
+            uint16_t nk=u16(kt+2);
+            uint32_t pos=4;
+            for(uint16_t i=0;i<nk;i++) {
+                uint16_t slen,coverage,format;
+                if(pos>f->kern_len || f->kern_len-pos<6) return FONT_OT_E_TRUNCATED;
+                slen=u16(kt+pos+2); coverage=u16(kt+pos+4); format=coverage>>8;
+                if(slen<6 || slen>f->kern_len-pos) return FONT_OT_E_FORMAT;
+                if(format==0 && (coverage&1u) && !(coverage&4u)) {
+                    uint16_t pairs;
+                    uint32_t need;
+                    if(slen<14) return FONT_OT_E_TRUNCATED;
+                    pairs=u16(kt+pos+6);
+                    need=14u+(uint32_t)pairs*6u;
+                    if(need>slen) return FONT_OT_E_TRUNCATED;
+                    uint32_t prev=0;
+                    for(uint16_t j=0;j<pairs;j++) {
+                        const uint8_t *pair=kt+pos+14u+(uint32_t)j*6u;
+                        uint32_t key=(uint32_t)u16(pair)<<16|u16(pair+2);
+                        if((j && key<=prev) || u16(pair)>=f->num_glyphs ||
+                           u16(pair+2)>=f->num_glyphs) return FONT_OT_E_FORMAT;
+                        prev=key;
+                    }
+                }
+                pos+=slen;
+            }
+        } else {
+            /* Unsupported kern table version: keep the face usable without it. */
+            f->kern=0; f->kern_len=0;
+        }
+    }
     return supported?FONT_OT_OK:FONT_OT_E_UNSUPPORTED;
 }
 
@@ -134,6 +170,47 @@ uint16_t font_ot_glyph_index(const font_ot_face_t*f,uint32_t cp){
             }
             return gid<f->num_glyphs?gid:0;}}
     }return 0;
+}
+
+
+int32_t font_ot_get_kerning(const font_ot_face_t *f, uint16_t left,
+                            uint16_t right) {
+    const uint8_t *kt;
+    int64_t total=0;
+    if(!f || !f->data || !f->kern || f->kern_len<4 ||
+       left>=f->num_glyphs || right>=f->num_glyphs)
+        return 0;
+    kt=f->data+f->kern;
+    if(u16(kt)!=0) return 0;
+    uint16_t count=u16(kt+2);
+    uint32_t pos=4;
+    for(uint16_t i=0;i<count;i++) {
+        if(pos>f->kern_len || f->kern_len-pos<6) break;
+        uint16_t len=u16(kt+pos+2), coverage=u16(kt+pos+4);
+        uint32_t format=coverage>>8;
+        if(len<6 || len>f->kern_len-pos) break;
+        if(format==0 && (coverage&1u) && !(coverage&4u) && len>=14) {
+            uint16_t pairs=u16(kt+pos+6);
+            uint32_t lo=0, hi=pairs, key=(uint32_t)left<<16|right;
+            while(lo<hi) {
+                uint32_t mid=lo+(hi-lo)/2;
+                const uint8_t *p=kt+pos+14u+(size_t)mid*6u;
+                uint32_t candidate=(uint32_t)u16(p)<<16|u16(p+2);
+                if(key<candidate) hi=mid;
+                else if(key>candidate) lo=mid+1;
+                else {
+                    int16_t value=s16(p+4);
+                    if(coverage&8u) total=value;
+                    else total+=value;
+                    break;
+                }
+            }
+        }
+        pos+=len;
+    }
+    if(total>INT32_MAX) return INT32_MAX;
+    if(total<INT32_MIN) return INT32_MIN;
+    return (int32_t)total;
 }
 
 int font_ot_get_metrics(const font_ot_face_t*f,uint16_t gid,font_ot_metrics_t*m){
