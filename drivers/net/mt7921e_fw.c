@@ -515,6 +515,8 @@ int mt7921e_firmware_download(void) {
     }
     if(mt7921e_wait_firmware_power(1000U) < 0)
         printk(KERN_WARNING "mt7921e: ROM MCU power-on not confirmed; continuing with patch semaphore\n");
+    else
+        printk(KERN_INFO "mt7921e: ROM MCU firmware-download power state confirmed\n");
 
     if(download_patch() < 0) {
         printk(KERN_ERR "mt7921e: patch download failed\n");
