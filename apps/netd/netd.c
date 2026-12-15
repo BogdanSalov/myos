@@ -21,7 +21,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <libsys.h>
-#include <netd.h>
+#include <net/netd.h>
 
 #define NETD_MAX_CLIENTS 32U
 
