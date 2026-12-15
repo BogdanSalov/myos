@@ -27,6 +27,9 @@
 #define MCU_CMD_PATCH_FINISH        0x07U
 #define MCU_CMD_PATCH_SEMAPHORE     0x10U
 
+#define PATCH_SEC_TYPE_MASK         0xffffU
+#define PATCH_SEC_TYPE_INFO         0x0002U
+
 #define PATCH_SEM_GET               1U
 #define PATCH_SEM_RELEASE           0U
 #define PATCH_IS_DOWNLOADED         1U
