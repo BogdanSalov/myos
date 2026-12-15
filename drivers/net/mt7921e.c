@@ -945,6 +945,8 @@ static void mt7921e_join_fail(int error) {
 }
 
 static int mt7921e_connect_start(const wifi_connect_request_t *request) {
+    if(mt7921e_scan_status() == MT7921E_SCAN_ACTIVE)
+        return -EBUSY;
     if(request == NULL || request->passphrase_length <
        MT7921E_WPA2_PASSPHRASE_MIN ||
        request->passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX)
