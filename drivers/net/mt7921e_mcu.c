@@ -219,13 +219,17 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     uint16_t payload_length = load_le16(&rxd->length);
 
     /*
-     * RXD.packet_type_id is an RX routing/type field (e.g. 7 for MCU
-     * responses), not the TX MCU_PKT_ID (0xa0). Linux's Connac2 response
-     * parser matches the sequence and consumes the RXD without imposing
-     * a 0xa0 check here. Keep only the length checks before exposing TLVs.
+     * Connac2 RXD.length counts bytes after the 24-byte hardware RXD
+     * prefix, including the remaining 12 bytes of this MCU RXD header.
+     * Thus the payload starts at byte 36 and has length RXD.length - 12.
+     * Short ACKs have RXD.length == 12 and no payload.
+     *
+     * RXD.packet_type_id is an RX routing/type field, not TX MCU_PKT_ID;
+     * firmware capability responses may use pkt_type_id 0x3800 and eid
+     * 0xec. Match the transaction sequence instead of rejecting those.
      */
-    if(payload_length < 4U ||
-       (size_t) payload_length > packet_length - (sizeof(*rxd) - 4U))
+    if(payload_length < 12U ||
+       (size_t) payload_length > packet_length - 24U)
         return -1;
 
     event->sequence = rxd->sequence;
@@ -233,7 +237,7 @@ int mt7921e_mcu_decode_event(const void *packet, size_t packet_length,
     event->ext_event_id = rxd->ext_event_id;
     event->source = rxd->source_index;
     event->payload = (const uint8_t *) packet + sizeof(*rxd);
-    event->payload_length = (size_t) payload_length - 4U;
+    event->payload_length = (size_t) payload_length - 12U;
     return 0;
 }
 
