@@ -284,11 +284,6 @@ static void store_be16(uint8_t *p, uint16_t value) {
     p[1] = (uint8_t) value;
 }
 
-static void store_be64(uint8_t *p, uint64_t value) {
-    for(unsigned i = 0; i < 8U; i++)
-        p[i] = (uint8_t) (value >> (56U - i * 8U));
-}
-
 /*
  * Construct WPA2-PSK message 2 with descriptor version 2 (HMAC-SHA1-128).
  * Message 1 flag/replay validation is intentionally the station layer's job.
