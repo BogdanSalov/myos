@@ -40,13 +40,13 @@ static void show(void) {
             iface[k++] = *line++;
         iface[k] = 0;
         char *p = line;
-        unsigned long dst = strtoul(p, &p, 16);
-        unsigned long gw = strtoul(p, &p, 16);
-        unsigned long flags = strtoul(p, &p, 16);
-        strtoul(p, &p, 10);
-        strtoul(p, &p, 10);
-        unsigned long metric = strtoul(p, &p, 10);
-        unsigned long mask = strtoul(p, &p, 16);
+        unsigned long dst = strtol(p, &p, 16);
+        unsigned long gw = strtol(p, &p, 16);
+        unsigned long flags = strtol(p, &p, 16);
+        strtol(p, &p, 10);
+        strtol(p, &p, 10);
+        unsigned long metric = strtol(p, &p, 10);
+        unsigned long mask = strtol(p, &p, 16);
         char d[16], g[16], m[16], f[8];
         struct in_addr a_dst = word_addr(dst), a_gw = word_addr(gw), a_mask = word_addr(mask);
         inet_ntop(AF_INET, &a_dst, d, sizeof(d));
@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
             strcpy(device, argv[++i]);
         } else if(strcmp(argv[i], "metric") == 0) {
             char *end;
-            unsigned long metric = strtoul(argv[++i], &end, 10);
+            unsigned long metric = strtol(argv[++i], &end, 10);
             if(*end || metric > 32766)
                 usage();
             route.metric = (uint32_t) metric;
