@@ -54,8 +54,9 @@ int mt7921e_wpa2_build_eapol_mpdu(
 int mt7921e_wpa2_process_message1(
     const mt7921e_eapol_key_t *key,
     const uint8_t pmk[32], const uint8_t authenticator[6],
-    const uint8_t supplicant[6], int have_previous_replay,
-    uint64_t previous_replay_counter, uint16_t sequence_number,
+    const uint8_t supplicant[6], const uint8_t snonce[32],
+    int have_previous_replay, uint64_t previous_replay_counter,
+    uint16_t sequence_number,
     void *mpdu, size_t mpdu_capacity, uint64_t *replay_counter,
     uint8_t ptk[64]);
 
