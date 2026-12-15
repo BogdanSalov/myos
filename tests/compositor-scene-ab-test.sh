@@ -39,8 +39,11 @@ OFF_HITS=$(metric "$OFF_SCENE" cache_hits)
 for value in "$ON_FRAMES" "$OFF_FRAMES" "$ON_RENDER" "$OFF_RENDER" "$ON_REBUILDS" "$ON_HITS" "$ON_COMP_REBUILDS" "$ON_COMP_HITS" "$OFF_REBUILDS" "$OFF_HITS"; do
     [ -n "$value" ] || { echo "COMPOSITOR-SCENE-AB: invalid telemetry"; exit 1; }
 done
-[ "$ON_FRAMES" -eq "$OFF_FRAMES" ] || {
-    echo "COMPOSITOR-SCENE-AB: frame counts differ; workload was not equivalent"
+# These are separate QEMU boots bounded by wall-clock time. TCG scheduling
+# makes the exact frame count nondeterministic, so equality is not a valid
+# functional assertion and this test must not claim a controlled perf A/B.
+[ "$ON_FRAMES" -ge 3 ] && [ "$OFF_FRAMES" -ge 3 ] || {
+    echo "COMPOSITOR-SCENE-AB: insufficient rendered frames"
     exit 1
 }
 [ "$ON_REBUILDS" -ge 3 ] &&
@@ -57,7 +60,7 @@ if [ "$ON_RENDER" -gt 0 ]; then
 else
     RATIO=n/a
 fi
-echo "COMPOSITOR-SCENE-AB: same optimized renderer/workload; SceneGraph on vs off"
+echo "COMPOSITOR-SCENE-AB: functional SceneGraph on/off check (separate timed QEMU runs; frame counts may differ)"
 echo "COMPOSITOR-SCENE-AB: on  frames=$ON_FRAMES render_ms_avg=$ON_RENDER rebuilds=$ON_REBUILDS cache_hits=$ON_HITS composition_rebuilds=$ON_COMP_REBUILDS composition_cache_hits=$ON_COMP_HITS"
 echo "COMPOSITOR-SCENE-AB: off frames=$OFF_FRAMES render_ms_avg=$OFF_RENDER rebuilds=$OFF_REBUILDS cache_hits=$OFF_HITS"
 echo "COMPOSITOR-SCENE-AB: render-time ratio off/on=$RATIO"
