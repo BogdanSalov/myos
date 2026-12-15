@@ -3,10 +3,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Minimal SFNT reader: TrueType glyf/loca outlines and Unicode cmap 4/12.
+/* Minimal SFNT reader: TrueType glyf/loca outlines, Unicode cmap 4/12,
+ * legacy kern v0 format 0, and GPOS PairPos formats 1 and 2.
  * The face borrows its input buffer; keep it alive while using the face.
  * Composite glyf components are expanded with bounded recursion and transforms.
- * CFF/CFF2 outlines, hinting and shaping are not yet supported. */
+ * GPOS script/language selection, lookup filtering, CFF/CFF2 outlines,
+ * hinting and script shaping are not yet supported. */
 #define FONT_OT_OK 0
 #define FONT_OT_E_ARGUMENT -1
 #define FONT_OT_E_TRUNCATED -2
