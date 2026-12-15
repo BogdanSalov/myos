@@ -2,7 +2,8 @@
 # Boot the real seatd + compositor + GUI client stack and verify protocol progress.
 set -u
 IMG=${1:-build/test-gui.img}
-LOG=build/test-gui.log
+MODE=${2:-optimized}
+LOG=build/test-gui-${MODE}.log
 QEMU=${QEMU:-qemu-system-x86_64}
 CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
 VARS=$(ls /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd 2>/dev/null | head -n 1)
@@ -10,12 +11,12 @@ if [ -z "$CODE" ] || [ -z "$VARS" ]; then
     echo "UEFI firmware (OVMF) not found"
     exit 1
 fi
-cp "$VARS" build/test-gui-vars.fd
-RUN=build/test-gui-run.img
+cp "$VARS" "build/test-gui-${MODE}-vars.fd"
+RUN="build/test-gui-${MODE}-run.img"
 cp "$IMG" "$RUN"
 timeout ${TEST_TIMEOUT:-45} "$QEMU" -m 512 -smp 2 -display none -vga std -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
-    -drive if=pflash,format=raw,file=build/test-gui-vars.fd \
+    -drive if=pflash,format=raw,file="build/test-gui-${MODE}-vars.fd" \
     -drive file="$RUN",format=raw -serial "file:$LOG"
 STATUS=$?
 if [ "$STATUS" -eq 124 ]; then
@@ -25,19 +26,24 @@ grep -E "GUI-E2E:|compositor:|seatd:|PANIC|BUG:|init: power off" "$LOG" | tail -
 if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -q "GUI-E2E: BENCH windows=5 rounds=24 updates=120" "$LOG" &&
    grep -q "compositor: .* frames" "$LOG" &&
-   grep -Eq "compositor: stats final frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "compositor: stats final renderer=${MODE} frames=[1-9][0-9]* .*pixels=[1-9][0-9]* bytes=[1-9][0-9]*" "$LOG" &&
    grep -Eq "windows_avg=[1-9][0-9]* .*surface_blits=[1-9][0-9]* .*surface_pixels=[1-9][0-9]* .*stage_bg_ms=[0-9]+" "$LOG" &&
    grep -Eq "rect_calls=[1-9][0-9]* rect_pixels=[1-9][0-9]* blit_pixels=[1-9][0-9]* blit_bytes=[1-9][0-9]*" "$LOG" &&
    grep -Eq "frame_hist_le_1ms=[0-9]+ le_4ms=[0-9]+ le_8ms=[0-9]+ le_16ms=[0-9]+ le_33ms=[0-9]+ gt_33ms=[0-9]+" "$LOG" &&
-   grep -Eq "full_redraw_frames=[1-9][0-9]* partial_redraw_frames=[1-9][0-9]*" "$LOG" &&
-   grep -Eq "full_redraw_pixels=[1-9][0-9]* partial_redraw_pixels=[1-9][0-9]* partial_saved_pixels=[1-9][0-9]*" "$LOG" &&
-   grep -Eq "full_redraw_ns_avg=[1-9][0-9]* partial_redraw_ns_avg=[1-9][0-9]*" "$LOG" &&
+   grep -Eq "full_redraw_frames=[1-9][0-9]* partial_redraw_frames=[0-9]+" "$LOG" &&
+   grep -Eq "full_redraw_pixels=[1-9][0-9]* partial_redraw_pixels=[0-9]+ partial_saved_pixels=[0-9]+" "$LOG" &&
+   grep -Eq "full_redraw_ns_avg=[1-9][0-9]* partial_redraw_ns_avg=[0-9]+" "$LOG" &&
    grep -Eq "rect_samples=[1-9][0-9]* rect_clip_ns_avg=[0-9]+ rect_draw_samples=[1-9][0-9]* rect_draw_ns_avg=[0-9]+" "$LOG" &&
    grep -Eq "blit_samples=[1-9][0-9]* blit_clip_ns_avg=[0-9]+ blit_draw_samples=[1-9][0-9]* blit_draw_ns_avg=[0-9]+" "$LOG" &&
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
-    echo "GUI end-to-end test: passed"
+    if [ "$MODE" = optimized ]; then
+        grep -Eq "partial_redraw_frames=[1-9][0-9]* .*partial_saved_pixels=[1-9][0-9]*" "$LOG" || exit 1
+    else
+        grep -Eq "partial_redraw_frames=0 .*partial_saved_pixels=0" "$LOG" || exit 1
+    fi
+    echo "GUI end-to-end test ($MODE): passed"
     exit 0
 fi
 echo "GUI end-to-end test: FAILED (see $LOG)"
