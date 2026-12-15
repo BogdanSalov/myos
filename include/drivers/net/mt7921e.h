@@ -101,6 +101,11 @@ typedef struct {
     uint8_t channel;
     int8_t rssi_dbm;
     uint8_t security;
+    uint16_t beacon_interval;
+    uint16_t capability;
+    uint8_t supported_rates[16];
+    uint8_t supported_rates_length;
+    uint8_t qos;
 } mt7921e_scan_result_t;
 
 /*
