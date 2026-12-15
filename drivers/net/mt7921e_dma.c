@@ -659,18 +659,25 @@ void mt7921e_dma_rx_debug_dump(void) {
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
     printk(KERN_ERR
            "mt7921e: RX diag q=%u base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\n",
-           MT7921E_RX_EVENT_Q, event_ring.reg_base, event_ring.count, idx,
+           0U, event_ring.reg_base, event_ring.count, idx,
            (uint32_t)event_ring.desc_dma,
            (uint32_t)event_ring.buffer_dma[idx], ctrl, cpu, dma, global);
     if((ctrl & MT7921E_DESC_DMA_DONE) && event_ring.buffers[idx]) {
         const uint8_t *p = event_ring.buffers[idx];
-        printk(KERN_ERR
-               "mt7921e: RX diag packet len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u bytes=%02x%02x%02x%02x\n",
-               (unsigned)((ctrl & MT7921E_DESC_LEN0_MASK) >>
-                          MT7921E_DESC_LEN0_SHIFT),
-               (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
-               p[26], p[28], p[29], p[30], p[32], p[35],
-               p[36], p[37], p[38], p[39]);
+        unsigned received = (unsigned)((ctrl & MT7921E_DESC_LEN0_MASK) >>
+                                       MT7921E_DESC_LEN0_SHIFT);
+        if(received >= 36U) {
+            printk(KERN_ERR
+                   "mt7921e: RX diag packet len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
+                   received, (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
+                   p[26], p[28], p[29], p[30], p[32], p[35]);
+            if(received >= 40U)
+                printk(KERN_ERR "mt7921e: RX diag payload=%02x%02x%02x%02x\n",
+                       p[36], p[37], p[38], p[39]);
+        } else {
+            printk(KERN_ERR "mt7921e: RX diag short packet len=%u ctrl=%08x\n",
+                   received, ctrl);
+        }
     }
 }
 
