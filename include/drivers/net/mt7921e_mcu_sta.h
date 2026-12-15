@@ -20,6 +20,10 @@
 
 #define MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE 36U
 #define MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE  28U
+#define MT7921E_MCU_STA_KEY_V2 18U
+#define MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE 52U
+#define MT7921E_MCU_CIPHER_AES_CCMP 5U
+#define MT7921E_MCU_KEY_ACTION_SET 1U
 
 /* The resource manager supplies firmware-visible identifiers. */
 typedef struct {
@@ -56,6 +60,14 @@ int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
                                 const mt7921e_mcu_bss_config_t *config);
 int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
                                 const mt7921e_mcu_station_config_t *config);
+/* Build/install a WPA2 CCMP-128 key for an already-created peer WTBL entry. */
+int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
+                               uint8_t bss_index, uint16_t wlan_index,
+                               uint8_t omac_index, uint8_t key_id,
+                               const uint8_t key[16]);
+int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
+                                 uint8_t omac_index, uint8_t key_id,
+                                 const uint8_t key[16], uint32_t timeout_ms);
 
 /* Send BSS_INFO_UPDATE / STA_REC_UPDATE and wait for firmware acknowledgement. */
 int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
