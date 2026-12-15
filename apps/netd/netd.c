@@ -1,15 +1,9 @@
 /*
  * netd: the userspace network control plane.
  *
- * It exposes one stable IPC protocol to all network-aware applications.
- * Interface enumeration and link administration use the generic netdev
- * socket ABI. Wireless operations use the shared wireless ABI; no driver
- * names, PCI identifiers, or private driver structures appear here.
- *
- * This first implementation is deliberately synchronous: one request and
- * one reply per client channel. Event subscriptions, DHCP orchestration,
- * persistent profiles, and policy routing can be layered onto this protocol
- * after the basic service is exercised by clients.
+ * Applications use this IPC API for interface, IPv4, route, DNS and wireless
+ * configuration. Hardware-specific work remains behind the generic kernel
+ * netdev and wireless interfaces.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,10 +14,13 @@
 #include <sys/socket.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
+#include <net/route.h>
 #include <libsys.h>
 #include <net/netd.h>
 
 #define NETD_MAX_CLIENTS 32U
+#define DNS_CONFIG_PATH "/config/net/dns.cfg"
 
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
@@ -34,6 +31,13 @@ static void close_handle(mx_handle_t *h) {
     if(*h != MX_HANDLE_INVALID)
         mx_handle_close(*h);
     *h = MX_HANDLE_INVALID;
+}
+
+static void set_sockaddr(struct sockaddr *addr, uint32_t ipv4) {
+    struct sockaddr_in *sin = (struct sockaddr_in *) addr;
+    memset(sin, 0, sizeof(*sin));
+    sin->sin_family = AF_INET;
+    sin->sin_addr.s_addr = ipv4;
 }
 
 static int interface_name(uint32_t index, char name[IFNAMSIZ]) {
@@ -121,6 +125,137 @@ static int set_interface_up(const netd_request_t *req) {
     return ioctl(control_socket, SIOCSIFFLAGS, &r);
 }
 
+static int set_ipv4(const netd_request_t *req) {
+    netd_interface_t info;
+    if(find_interface(req, &info) < 0)
+        return -1;
+    if(req->data.ipv4.address == 0 || req->data.ipv4.netmask == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct ifreq r;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.ifr_name, info.name, IFNAMSIZ);
+    set_sockaddr(&r.ifr_addr, req->data.ipv4.address);
+    if(ioctl(control_socket, SIOCSIFADDR, &r) < 0)
+        return -1;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.ifr_name, info.name, IFNAMSIZ);
+    set_sockaddr(&r.ifr_netmask, req->data.ipv4.netmask);
+    return ioctl(control_socket, SIOCSIFNETMASK, &r);
+}
+
+static int clear_ipv4(const netd_request_t *req) {
+    netd_interface_t info;
+    if(find_interface(req, &info) < 0)
+        return -1;
+    struct ifreq r;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.ifr_name, info.name, IFNAMSIZ);
+    set_sockaddr(&r.ifr_addr, 0);
+    return ioctl(control_socket, SIOCSIFADDR, &r);
+}
+
+static int change_route(const netd_request_t *req, int add) {
+    netd_interface_t info;
+    if(req->ifindex || req->ifname[0]) {
+        if(find_interface(req, &info) < 0)
+            return -1;
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+    if(req->data.route.metric > 32766 ||
+       (req->data.route.flags & ~(NETD_ROUTE_GATEWAY | NETD_ROUTE_HOST))) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct rtentry route;
+    memset(&route, 0, sizeof(route));
+    set_sockaddr(&route.rt_dst, req->data.route.destination);
+    set_sockaddr(&route.rt_genmask, req->data.route.netmask);
+    set_sockaddr(&route.rt_gateway, req->data.route.gateway);
+    route.rt_flags = RTF_UP;
+    if(req->data.route.flags & NETD_ROUTE_GATEWAY)
+        route.rt_flags |= RTF_GATEWAY;
+    if(req->data.route.flags & NETD_ROUTE_HOST)
+        route.rt_flags |= RTF_HOST;
+    route.rt_metric = (short) (req->data.route.metric + 1U);
+    route.rt_dev = info.name;
+    return ioctl(control_socket, add ? SIOCADDRT : SIOCDELRT, &route);
+}
+
+static int read_dns(netd_dns_config_t *dns) {
+    char buf[1024];
+    memset(dns, 0, sizeof(*dns));
+    int fd = open(DNS_CONFIG_PATH, O_RDONLY, 0);
+    if(fd < 0)
+        return -1;
+    long n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if(n < 0)
+        return -1;
+    buf[n] = 0;
+    char *line = buf;
+    while(line && *line && dns->count < NETD_MAX_DNS_SERVERS) {
+        char *next = strchr(line, '\n');
+        if(next)
+            *next++ = 0;
+        while(*line == ' ' || *line == '\t')
+            line++;
+        if(strncmp(line, "nameserver", 10) == 0 &&
+           (line[10] == ' ' || line[10] == '\t')) {
+            char *addr = line + 10;
+            while(*addr == ' ' || *addr == '\t')
+                addr++;
+            char *end = addr;
+            while(*end && *end != ' ' && *end != '\t' && *end != '\r')
+                end++;
+            *end = 0;
+            struct in_addr parsed;
+            if(inet_pton(AF_INET, addr, &parsed) == 1)
+                dns->servers[dns->count++] = parsed.s_addr;
+        }
+        line = next;
+    }
+    return 0;
+}
+
+static int write_dns(const netd_dns_config_t *dns) {
+    if(dns->count > NETD_MAX_DNS_SERVERS) {
+        errno = EINVAL;
+        return -1;
+    }
+    char buf[256];
+    size_t used = (size_t) snprintf(buf, sizeof(buf),
+                                    "# managed by netd\n");
+    for(uint32_t i = 0; i < dns->count; i++) {
+        struct in_addr addr = {dns->servers[i]};
+        char text[INET_ADDRSTRLEN];
+        if(dns->servers[i] == 0 || inet_ntop(AF_INET, &addr, text, sizeof(text)) == NULL) {
+            errno = EINVAL;
+            return -1;
+        }
+        int n = snprintf(buf + used, sizeof(buf) - used, "nameserver %s\n", text);
+        if(n < 0 || (size_t) n >= sizeof(buf) - used) {
+            errno = ENOSPC;
+            return -1;
+        }
+        used += (size_t) n;
+    }
+    int fd = open(DNS_CONFIG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0)
+        return -1;
+    long n = write(fd, buf, (long) used);
+    int saved = errno;
+    close(fd);
+    if(n != (long) used) {
+        errno = n < 0 ? saved : EIO;
+        return -1;
+    }
+    return 0;
+}
+
 static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
     memset(reply, 0, sizeof(*reply));
     reply->version = NETD_PROTOCOL_VERSION;
@@ -137,24 +272,31 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
             reply->count++;
         }
         return 0;
-
     case NETD_OP_GET_INTERFACE:
         if(find_interface(req, &reply->data.interface) < 0)
             return -errno;
         reply->count = 1;
         return 0;
-
     case NETD_OP_SET_UP:
-        if(set_interface_up(req) < 0)
+        return set_interface_up(req) < 0 ? -errno : 0;
+    case NETD_OP_SET_IPV4:
+        return set_ipv4(req) < 0 ? -errno : 0;
+    case NETD_OP_CLEAR_IPV4:
+        return clear_ipv4(req) < 0 ? -errno : 0;
+    case NETD_OP_ROUTE_ADD:
+    case NETD_OP_ROUTE_DELETE:
+        return change_route(req, req->operation == NETD_OP_ROUTE_ADD) < 0 ? -errno : 0;
+    case NETD_OP_GET_DNS:
+        if(read_dns(&reply->data.dns) < 0)
             return -errno;
+        reply->count = reply->data.dns.count;
         return 0;
-
+    case NETD_OP_SET_DNS:
+        return write_dns(&req->data.dns) < 0 ? -errno : 0;
     case NETD_OP_WIFI_SCAN:
         return ioctl(control_socket, SIOCWIFISCAN, (void *) &req->data.scan) < 0 ? -errno : 0;
-
     case NETD_OP_WIFI_SCAN_STATUS:
         return ioctl(control_socket, SIOCGWIFISTATUS, &reply->data.scan_status) < 0 ? -errno : 0;
-
     case NETD_OP_WIFI_SCAN_RESULT: {
         wifi_scan_result_t result = req->data.scan_result;
         if(ioctl(control_socket, SIOCGWIFISCANRESULT, &result) < 0)
@@ -162,13 +304,10 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
         reply->data.scan_result = result;
         return 0;
     }
-
     case NETD_OP_WIFI_CONNECT:
         return ioctl(control_socket, SIOCWIFICONNECT, (void *) &req->data.connect) < 0 ? -errno : 0;
-
     case NETD_OP_WIFI_CONNECT_STATUS:
         return ioctl(control_socket, SIOCGWIFICONNECT, &reply->data.connect_status) < 0 ? -errno : 0;
-
     default:
         return -EINVAL;
     }
@@ -187,9 +326,7 @@ static int serve_client(mx_handle_t channel) {
         return 1;
     if(st != MX_OK || bytes != sizeof(req))
         return 0;
-
-    int result = handle_request(&req, &reply);
-    reply.status = result;
+    reply.status = handle_request(&req, &reply);
     if(mx_channel_write(channel, &reply, sizeof(reply), NULL, 0) != MX_OK)
         return 0;
     return 1;
@@ -214,13 +351,11 @@ static void accept_clients(void) {
 int main(void) {
     for(uint32_t i = 0; i < NETD_MAX_CLIENTS; i++)
         clients[i] = MX_HANDLE_INVALID;
-
     control_socket = socket(AF_INET, SOCK_DGRAM, 0);
     if(control_socket < 0) {
         fprintf(stderr, "netd: cannot open network control socket: %s\n", strerror(errno));
         return 1;
     }
-
     mx_status_t st = mx_svc_root(&registry);
     if(st == MX_OK)
         st = mx_svc_register(registry, MX_NETD_SERVICE, &service);
@@ -232,7 +367,6 @@ int main(void) {
     }
     printf("netd: registered '%s', protocol v%u\n",
            MX_NETD_SERVICE, NETD_PROTOCOL_VERSION);
-
     for(;;) {
         mx_waitset_t waitset;
         mx_wait_result_t results[1 + NETD_MAX_CLIENTS];
