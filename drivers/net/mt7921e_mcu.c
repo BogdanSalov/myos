@@ -336,7 +336,7 @@ static uint32_t load_le32(const void *ptr);
 static int mcu_rx_is_event_packet(const void *packet, size_t length) {
     if(packet == NULL || length < sizeof(uint32_t))
         return 0;
-    uint32_t rxd0 = received >= sizeof(uint32_t) ? load_le32(packet) : 0U;
+    uint32_t rxd0 = load_le32(packet);
     unsigned type = (unsigned)((rxd0 >> MT7921E_RXD0_PKT_TYPE_SHIFT) &
                                MT7921E_RXD0_PKT_TYPE_MASK);
     return type == MT7921E_PKT_TYPE_RX_EVENT;
@@ -422,7 +422,7 @@ int mt7921e_mcu_poll_events(int budget) {
             if(budget < 8U &&
                __atomic_fetch_add(&mcu_non_event_log_budget, 1U,
                                   __ATOMIC_RELAXED) < 8U) {
-                uint32_t rxd0 = load_le32(packet);
+                uint32_t rxd0 = received >= sizeof(uint32_t) ? load_le32(packet) : 0U;
                 printk(KERN_WARNING
                        "mt7921e: skip non-MCU RX packet len=%lu rxd0=%08x type=%u\n",
                        (unsigned long)received, rxd0,
