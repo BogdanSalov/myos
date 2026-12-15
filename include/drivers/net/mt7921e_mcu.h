@@ -70,6 +70,10 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
 int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
                          const void *payload, size_t payload_length,
                          uint32_t timeout_ms);
+int mt7921e_mcu_send_no_response(uint8_t command, uint8_t ext_command,
+                                 uint8_t flags, const void *payload,
+                                 size_t payload_length,
+                                 uint32_t timeout_ms);
 
 int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
                     const void *payload, size_t payload_length,
