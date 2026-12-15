@@ -16,6 +16,7 @@
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_crypto.h>
+#include <drivers/net/mt7921e_ccmp.h>
 #include <drivers/cpu.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
@@ -517,6 +518,9 @@ typedef struct {
     mt7921e_resource_handle_t resources;
     uint16_t association_id;
     uint8_t qos;
+    uint8_t gtk_id;
+    mt7921e_ccmp_pn_state_t pairwise_rx_pn;
+    mt7921e_ccmp_pn_state_t group_rx_pn;
     uint16_t tx_sequence;
     uint64_t replay_counter;
     uint8_t have_replay_counter;
@@ -564,6 +568,9 @@ int mt7921e_wpa2_station_configure(
            sizeof(mt7921e_wpa2_station.resources));
     mt7921e_wpa2_station.association_id = association_id;
     mt7921e_wpa2_station.qos = qos;
+    mt7921e_wpa2_station.gtk_id = 0U;
+    mt7921e_ccmp_pn_init(&mt7921e_wpa2_station.pairwise_rx_pn);
+    mt7921e_ccmp_pn_init(&mt7921e_wpa2_station.group_rx_pn);
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
     mt7921e_wpa2_station.have_replay_counter = 0U;
@@ -594,6 +601,11 @@ void mt7921e_wpa2_station_reset(void) {
            sizeof(mt7921e_wpa2_station.resources));
     mt7921e_wpa2_station.association_id = 0U;
     mt7921e_wpa2_station.qos = 0U;
+    mt7921e_wpa2_station.gtk_id = 0U;
+    mt7921e_crypto_wipe(&mt7921e_wpa2_station.pairwise_rx_pn,
+                        sizeof(mt7921e_wpa2_station.pairwise_rx_pn));
+    mt7921e_crypto_wipe(&mt7921e_wpa2_station.group_rx_pn,
+                        sizeof(mt7921e_wpa2_station.group_rx_pn));
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
     mt7921e_wpa2_station.have_replay_counter = 0U;
@@ -698,6 +710,7 @@ static void mt7921e_wpa2_station_process_m3(void) {
     if(mt7921e_wpa2_station.generation == generation &&
        mt7921e_wpa2_station.state == MT7921E_WPA2_STATION_WAIT_M3) {
         mt7921e_wpa2_station.replay_counter = key.replay_counter;
+        mt7921e_wpa2_station.gtk_id = gtk_id;
         mt7921e_wpa2_station.state =
             MT7921E_WPA2_STATION_WAIT_PORT_SECURE;
         printk(KERN_INFO "mt7921e: WPA2 M4 transmitted; securing port\n");
@@ -1320,6 +1333,52 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
 
 static uint8_t mt7921e_rx_frame[MT7921E_DMA_RX_DATA_BUFFER_SIZE];
 
+static int mt7921e_wpa2_rx_accept_protected(
+    uint8_t *frame, size_t frame_length,
+    const mt7921e_dma_rx_security_t *security) {
+    if(!frame || !security || frame_length<24U ||
+       security->cipher_mode!=4U || !security->decrypted ||
+       security->packet_number==0U)
+        return -1;
+
+    uint16_t fc=(uint16_t)frame[0]|((uint16_t)frame[1]<<8);
+    if(((fc>>2)&3U)!=2U || (fc&0x4000U)==0U ||
+       (fc&0x0200U)==0U || (fc&0x0100U)!=0U)
+        return -1;
+
+    uint8_t tid=MT7921E_CCMP_NON_QOS_TID;
+    uint8_t subtype=(uint8_t)((fc>>4)&15U);
+    if(subtype&8U) {
+        size_t qos_offset=24U;
+        if((fc&0x0300U)==0x0300U) qos_offset+=6U;
+        if(frame_length<qos_offset+2U) return -1;
+        tid=(uint8_t)(frame[qos_offset]&0x0fU);
+    }
+    int group=(frame[4U]&1U)!=0U;
+    uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    int accepted=0;
+    if(mt7921e_wpa2_station.state==MT7921E_WPA2_STATION_SECURED) {
+        if(group) {
+            if(security->key_id==mt7921e_wpa2_station.gtk_id)
+                accepted=mt7921e_ccmp_pn_accept(
+                    &mt7921e_wpa2_station.group_rx_pn,tid,
+                    security->packet_number)==0;
+        } else if(security->key_id==0U) {
+            accepted=mt7921e_ccmp_pn_accept(
+                &mt7921e_wpa2_station.pairwise_rx_pn,tid,
+                security->packet_number)==0;
+        }
+    }
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+    if(!accepted) return -1;
+
+    /* Hardware stripped CCMP IV/MIC and authenticated the MPDU. */
+    fc&=(uint16_t)~0x4000U;
+    frame[0]=(uint8_t)fc;
+    frame[1]=(uint8_t)(fc>>8);
+    return 0;
+}
+
 static void mt7921e_event_timer(uint64_t now_ns) {
     (void) now_ns;
     if(!mt7921e_ready)
@@ -1337,13 +1396,24 @@ static void mt7921e_event_timer(uint64_t now_ns) {
         size_t frame_length = 0;
         int8_t rssi_dbm = -127;
         uint8_t channel = 0;
-        int result = mt7921e_dma_rx_data_poll(
+        mt7921e_dma_rx_security_t security;
+        int result = mt7921e_dma_rx_data_poll_ex(
             mt7921e_rx_frame, sizeof(mt7921e_rx_frame),
-            &frame_length, &rssi_dbm, &channel);
+            &frame_length, &rssi_dbm, &channel, &security);
         if(result == 0)
             break;
         if(result < 0)
             continue; /* malformed descriptors are recycled by the RX path */
+
+        uint16_t rx_fc=(uint16_t)mt7921e_rx_frame[0]|
+                       ((uint16_t)mt7921e_rx_frame[1]<<8);
+        if(rx_fc&0x4000U) {
+            if(mt7921e_wpa2_rx_accept_protected(
+                   mt7921e_rx_frame,frame_length,&security)<0)
+                continue;
+        } else if(security.cipher_mode!=0U && !security.decrypted) {
+            continue;
+        }
 
         /* Preserve management responses and EAPOL before DMA reuse. */
         mt7921e_assoc_rx_enqueue(mt7921e_rx_frame, frame_length);
