@@ -461,6 +461,7 @@ typedef struct {
     uint8_t own_mac_index;
     uint16_t tx_sequence;
     uint64_t replay_counter;
+    uint8_t have_replay_counter;
     uint8_t ptk[MT7921E_WPA2_PTK_SIZE];
 } mt7921e_wpa2_station_t;
 
@@ -500,6 +501,7 @@ int mt7921e_wpa2_station_configure(
     mt7921e_wpa2_station.own_mac_index = own_mac_index;
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
+    mt7921e_wpa2_station.have_replay_counter = 0U;
     mt7921e_wpa2_station.generation++;
     mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_WAIT_M1;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
@@ -525,6 +527,7 @@ void mt7921e_wpa2_station_reset(void) {
     mt7921e_wpa2_station.own_mac_index = 0U;
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
+    mt7921e_wpa2_station.have_replay_counter = 0U;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
     mt7921e_wpa2_rx_queue_clear();
 }
@@ -568,7 +571,7 @@ static void mt7921e_wpa2_station_worker(void) {
     mt7921e_wpa2_station.tx_sequence =
         (uint16_t)((sequence + 1U) & 0x0fffU);
     previous_replay = mt7921e_wpa2_station.replay_counter;
-    have_previous = previous_replay != 0U;
+    have_previous = mt7921e_wpa2_station.have_replay_counter != 0U;
     generation = mt7921e_wpa2_station.generation;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
@@ -599,6 +602,7 @@ static void mt7921e_wpa2_station_worker(void) {
        mt7921e_wpa2_station.state == MT7921E_WPA2_STATION_WAIT_M1) {
         memcpy(mt7921e_wpa2_station.ptk, ptk, sizeof(ptk));
         mt7921e_wpa2_station.replay_counter = accepted_replay;
+        mt7921e_wpa2_station.have_replay_counter = 1U;
         mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_WAIT_M3;
         printk(KERN_INFO "mt7921e: WPA2 M2 transmitted; waiting for M3\n");
     }
