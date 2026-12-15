@@ -163,15 +163,38 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     size_t body = eapol_offset + 4U;
     mpdu[body] = 2U; /* RSN key descriptor */
     mpdu[body + 1U] = 0U;
-    mpdu[body + 2U] = 0x88U; /* pairwise + ACK */
+    mpdu[body + 1U] = 0U;
+    mpdu[body + 2U] = 0x8aU; /* descriptor v2 + pairwise + ACK */
+    mpdu[body + 3U] = 0U;
+    mpdu[body + 4U] = 16U; /* CCMP-128 key length */
     mpdu[body + 12U] = 7U; /* replay counter */
+    memset(mpdu + body + 13U, 0x5a, 32U); /* ANonce */
     mt7921e_eapol_key_t parsed;
     int parse_ok = mt7921e_wpa2_parse_rx_key(
         mpdu, sizeof(mpdu), &parsed) == 1 &&
         parsed.eapol_version == 2U && parsed.descriptor_type == 2U &&
-        parsed.key_info == 0x0088U && parsed.replay_counter == 7U &&
+        parsed.key_info == 0x008aU && parsed.replay_counter == 7U &&
         parsed.key_data_length == 0U;
     check("WPA2 EAPOL-Key AP-to-station QoS frame parser", parse_ok);
+
+    uint64_t m1_replay_out = 0;
+    uint8_t m1_anonce[32];
+    int m1_valid = mt7921e_wpa2_validate_message1(
+        &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
+        m1_replay_out == 7U && m1_anonce[0] == 0x5aU &&
+        m1_anonce[31] == 0x5aU;
+    check("WPA2 message 1 validates flags, key length and ANonce", m1_valid);
+    int m1_replay_reject = mt7921e_wpa2_validate_message1(
+        &parsed, 1, 7U, &m1_replay_out, m1_anonce) < 0;
+    check("WPA2 message 1 rejects replayed counter", m1_replay_reject);
+    mpdu[body + 1U] = 1U; /* MIC flag is invalid in message 1. */
+    int m1_flag_reject = mt7921e_wpa2_parse_rx_key(
+        mpdu, sizeof(mpdu), &parsed) == 1 &&
+        mt7921e_wpa2_validate_message1(
+            &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
+    check("WPA2 message 1 rejects unexpected MIC flag", m1_flag_reject);
+    mpdu[body + 1U] = 0U;
+
 
     mpdu[eapol_offset + 3U] = 96U; /* body claims one byte beyond MPDU */
     int truncated_ok = mt7921e_wpa2_parse_rx_key(
