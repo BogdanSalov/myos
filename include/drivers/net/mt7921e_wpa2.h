@@ -23,6 +23,16 @@ typedef struct {
 
 
 /*
+ * Validate an AP-to-station WPA2 pairwise message 1 before generating M2.
+ * When have_previous_replay is set, the new counter must be strictly greater.
+ * The ANonce and replay counter are copied out only after all checks pass.
+ */
+int mt7921e_wpa2_validate_message1(
+    const mt7921e_eapol_key_t *key, int have_previous_replay,
+    uint64_t previous_replay_counter, uint64_t *replay_counter,
+    uint8_t anonce[32]);
+
+/*
  * Encapsulate an EAPOL packet in a station-to-AP 802.11 data MPDU using
  * ToDS=1 and LLC/SNAP EtherType 0x888e. Sequence number is the 12-bit
  * 802.11 sequence number, not the sequence-control field.
