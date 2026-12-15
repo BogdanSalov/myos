@@ -337,7 +337,9 @@ static int init_download(uint32_t address, uint32_t length, uint32_t mode) {
     write_le32(request, address);
     write_le32(request + 4, length);
     write_le32(request + 8, mode);
-    uint8_t command = (address == 0x200000U || address == 0x900000U) ?\n                      MCU_CMD_PATCH_START : MCU_CMD_TARGET_ADDRESS_LEN;\n    if(send_mcu_request(command, request, sizeof(request), &status, 0) < 0)
+    uint8_t command = (address == 0x200000U || address == 0x900000U) ?
+                      MCU_CMD_PATCH_START : MCU_CMD_TARGET_ADDRESS_LEN;
+    if(send_mcu_request(command, request, sizeof(request), &status, 0) < 0)
         return -1;
     return status == 0 ? 0 : -1;
 }
