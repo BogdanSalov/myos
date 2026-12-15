@@ -429,6 +429,13 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
            "mt7921e: MCU TX begin cmd=0x%02x ext=0x%02x seq=%u mode=%s flags=0x%02x payload=%lu packet=%d\n",
            command, ext_command, sequence, unified ? "UNI" : "legacy",
            flags, (unsigned long)payload_length, packet_length);
+    if(packet_length >= 48) {
+        printk(KERN_INFO "mt7921e: MCU TXD=%02x%02x%02x%02x%02x%02x%02x%02x header=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+               tx_packet[0], tx_packet[1], tx_packet[2], tx_packet[3],
+               tx_packet[4], tx_packet[5], tx_packet[6], tx_packet[7],
+               tx_packet[32], tx_packet[33], tx_packet[34], tx_packet[35],
+               tx_packet[36], tx_packet[37], tx_packet[38], tx_packet[39]);
+    }
     if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0) {
         printk(KERN_ERR "mt7921e: MCU TX submit failed cmd=0x%02x seq=%u\n",
                command, sequence);
@@ -457,6 +464,12 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                        received >= 36U ? rx_packet[30] : 0U,
                        received >= 36U ? rx_packet[32] : 0U,
                        received >= 36U ? rx_packet[35] : 0U);
+                if(received >= 52U)
+                    printk(KERN_INFO "mt7921e: MCU RX payload[0..15]=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                           rx_packet[36], rx_packet[37], rx_packet[38], rx_packet[39],
+                           rx_packet[40], rx_packet[41], rx_packet[42], rx_packet[43],
+                           rx_packet[44], rx_packet[45], rx_packet[46], rx_packet[47],
+                           rx_packet[48], rx_packet[49], rx_packet[50], rx_packet[51]);
                 /*
                  * Connac2 PATCH_SEM_CONTROL and PATCH_FINISH_REQ responses
                  * are special: Linux consumes the RXD ext_eid byte at offset
