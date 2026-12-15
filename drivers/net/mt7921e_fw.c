@@ -273,9 +273,6 @@ static int send_firmware_data(const uint8_t *data, size_t length) {
         size_t chunk = length - offset;
         if(chunk > MT7921E_FW_CHUNK_SIZE)
             chunk = MT7921E_FW_CHUNK_SIZE;
-        printk(KERN_INFO "mt7921e: firmware DMA chunk offset=%lu len=%lu/%lu submit\n",
-               (unsigned long)offset, (unsigned long)chunk,
-               (unsigned long)length);
         if(mt7921e_dma_tx_submit(1, data + offset, chunk) < 0) {
             printk(KERN_ERR "mt7921e: firmware DMA submit failed at offset=%lu\n",
                    (unsigned long)offset);
@@ -298,8 +295,6 @@ static int send_firmware_data(const uint8_t *data, size_t length) {
             return -1;
         }
         offset += chunk;
-        printk(KERN_INFO "mt7921e: firmware DMA progress %lu/%lu bytes\n",
-               (unsigned long)offset, (unsigned long)length);
     }
     return 0;
 }
