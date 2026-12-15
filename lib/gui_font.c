@@ -25,13 +25,18 @@ static int64_t ceil_div_i64(int64_t n, int64_t d) {
     return -floor_div_i64(-n, d);
 }
 
-static int64_t scale_font_units(int32_t units, uint32_t pixel_size,
-                                uint16_t units_per_em) {
-    int64_t value = (int64_t)units * pixel_size;
+static int64_t scale_font_units_wide(int64_t units, uint32_t pixel_size,
+                                     uint16_t units_per_em) {
+    int64_t value = units * pixel_size;
     int64_t half = units_per_em / 2;
     if(value < 0)
         return -((-value + half) / units_per_em);
     return (value + half) / units_per_em;
+}
+
+static int64_t scale_font_units(int32_t units, uint32_t pixel_size,
+                                uint16_t units_per_em) {
+    return scale_font_units_wide(units,pixel_size,units_per_em);
 }
 
 static uint32_t utf8_next(const unsigned char **cursor) {
@@ -209,7 +214,6 @@ void gui_font_destroy(gui_font_t *font) {
 int gui_font_width(const gui_font_t *font, const char *utf8) {
     const unsigned char *p=(const unsigned char *)utf8;
     int64_t width=0;
-    uint16_t previous=0;
     font_ot_pair_adjustment_t previous_pair;
     int have_previous=0;
     memset(&previous_pair,0,sizeof(previous_pair));
@@ -218,8 +222,8 @@ int gui_font_width(const gui_font_t *font, const char *utf8) {
         uint16_t glyph=font_ot_glyph_index(&font->face,utf8_next(&p));
         font_ot_metrics_t metrics;
         if(have_previous) {
-            width+=scale_font_units(
-                (int32_t)previous_pair.first.x_advance+
+            width+=scale_font_units_wide(
+                (int64_t)previous_pair.first.x_advance+
                 previous_pair.second.x_advance,
                 font->pixel_size,font->face.units_per_em);
         }
@@ -234,14 +238,12 @@ int gui_font_width(const gui_font_t *font, const char *utf8) {
         }
         if(width>INT_MAX) return INT_MAX;
         if(width<INT_MIN) return INT_MIN;
-        previous=glyph;
         have_previous=1;
     }
     if(have_previous)
-        width+=scale_font_units((int32_t)previous_pair.first.x_advance+
-                                previous_pair.second.x_advance,
-                                font->pixel_size,font->face.units_per_em);
-    (void)previous;
+        width+=scale_font_units_wide((int64_t)previous_pair.first.x_advance+
+                                     previous_pair.second.x_advance,
+                                     font->pixel_size,font->face.units_per_em);
     if(width>INT_MAX) return INT_MAX;
     if(width<INT_MIN) return INT_MIN;
     return (int)width;
@@ -313,9 +315,9 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
             }
         }
         pen+=font->bitmap.advance;
-        pen+=scale_font_units((int32_t)current_pair.first.x_advance+
-                              (have_previous?previous_pair.second.x_advance:0),
-                              font->pixel_size,font->face.units_per_em);
+        pen+=scale_font_units_wide((int64_t)current_pair.first.x_advance+
+                                   (have_previous?previous_pair.second.x_advance:0),
+                                   font->pixel_size,font->face.units_per_em);
         if(pen>INT_MAX || pen<INT_MIN) return GUI_FONT_E_OVERFLOW;
         previous_pair=current_pair;
         have_previous=1;
