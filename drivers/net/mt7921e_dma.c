@@ -511,7 +511,7 @@ int mt7921e_wait_firmware_power(uint32_t timeout_ms) {
             return 0;
         mdelay(1);
     }
-    printk(KERN_ERR "mt7921e: ROM MCU did not reach firmware-download power state\n");
+    printk(KERN_WARNING "mt7921e: ROM MCU did not confirm firmware-download power state\n");
     return -1;
 }
 
