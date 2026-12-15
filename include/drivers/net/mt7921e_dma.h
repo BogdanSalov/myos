@@ -14,6 +14,8 @@
 
 /* Acquire PCIe driver ownership and verify WFSYS readiness; no DMA enable. */
 int mt7921e_power_init(volatile void *mmio, size_t mmio_size);
+/* Match mt7921e_mcu_init(): acquire TOP_LPCR ownership after WFDMA start. */
+int mt7921e_mcu_driver_own(void);
 /* Return ownership to firmware when probe aborts before DMA is started. */
 int mt7921e_power_release(volatile void *mmio, size_t mmio_size);
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
