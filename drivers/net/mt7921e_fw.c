@@ -501,11 +501,21 @@ int mt7921e_firmware_download(void) {
        !mt7921e_dma_is_prepared())
         return -1;
     /*
-     * The PCIe driver-own handoff and WFSYS initialization already prepare
-     * the ROM for patch loading. Match Linux mt7921_load_firmware(): begin
-     * with the patch semaphore command; do not inject a separate 0x04 MCU
-     * power-control transaction before firmware download.
+     * Linux mt76_connac_mcu_restart() sends NIC_POWER_CTRL with power_mode=1
+     * without waiting for an MCU response, then checks FW_PWR_ON. This is a
+     * fire-and-forget control message, not a request/ACK transaction.
      */
+    const uint8_t restart_request[4] = {1U, 0U, 0U, 0U};
+    printk(KERN_INFO "mt7921e: restarting ROM MCU before firmware download\\n");
+    if(mt7921e_mcu_send_no_response(0x04U, 0U, 0U,
+                                    restart_request,
+                                    sizeof(restart_request), 3000U) < 0) {
+        printk(KERN_ERR "mt7921e: NIC_POWER_CTRL restart TX failed\\n");
+        return -1;
+    }
+    if(mt7921e_wait_firmware_power(1000U) < 0)
+        printk(KERN_WARNING "mt7921e: ROM MCU power-on not confirmed; continuing with patch semaphore\\n");
+
     if(download_patch() < 0) {
         printk(KERN_ERR "mt7921e: patch download failed\n");
         return -1;
