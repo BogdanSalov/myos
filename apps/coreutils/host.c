@@ -1,6 +1,6 @@
 #include "util.h"
 #include <arpa/inet.h>
-#include <lib/net/netd_client.h>
+#include <net/netd_client.h>
 
 /*
  * host [-s server] name
