@@ -339,7 +339,7 @@ static int32_t gpos_pair_lookup(const uint8_t *gpos, uint32_t length,
                 if(!gpos_value(v,end,vf1,&xp1,&xa1) ||
                    !gpos_value(v+size1,end,vf2,&xp2,&xa2)) return 0;
                 *matched=1;
-                return (int32_t)xa1+(int32_t)xp2;
+                return (int32_t)xa1;
             }
         }
         return 0;
