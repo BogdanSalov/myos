@@ -200,7 +200,7 @@ static void mt7921e_bringup_failed(const char *stage) {
 void mt7921e_firmware_init(void) {
     if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
-    printk(KERN_INFO "mt7921e: init step 1/7: load and validate firmware files\n");
+    printk(KERN_INFO "mt7921e: init step 1/11: load and validate firmware files\n");
     if(mt7921e_firmware_load() < 0) {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\n");
         mt7921e_bringup_failed("firmware file validation");
@@ -212,12 +212,12 @@ void mt7921e_firmware_init(void) {
            (unsigned long) fw->patch.size,
            (unsigned long) fw->ram.size);
 
-    printk(KERN_INFO "mt7921e: init step 2/7: acquire MCU driver ownership and disable PCIe L0s\n");
+    printk(KERN_INFO "mt7921e: init step 2/11: acquire MCU driver ownership and disable PCIe L0s\n");
     if(mt7921e_mcu_driver_own() < 0) {
         mt7921e_bringup_failed("MCU driver ownership");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 3/7: download patch and RAM firmware; start N9\n");
+    printk(KERN_INFO "mt7921e: init step 3/11: download patch and RAM firmware; start N9\n");
     if(mt7921e_firmware_download() < 0) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
