@@ -46,6 +46,8 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
     if [ "$RENDERER" = optimized ]; then
+        grep -q "compositor: framebuffer warmup renderer=optimized " "$LOG" || exit 1
+        grep -q "compositor: renderer_features partial=1 occlusion=1 scenegraph=1 composition_cache=1 framebuffer_warmup=1" "$LOG" || exit 1
         grep -Eq "partial_redraw_frames=[1-9][0-9]* .*partial_saved_pixels=[1-9][0-9]*" "$LOG" || exit 1
         if [ "$MODE" = scene-off ]; then
             grep -Eq "compositor: profile occlusion pixels_saved=0 surfaces=0 spans=0 enabled=0" "$LOG" || exit 1
@@ -53,6 +55,8 @@ if grep -q "GUI-E2E: PASS:" "$LOG" &&
             grep -Eq "compositor: profile occlusion pixels_saved=[1-9][0-9]* surfaces=[1-9][0-9]* spans=[1-9][0-9]* enabled=1" "$LOG" || exit 1
         fi
     else
+        grep -q "compositor: framebuffer warmup skipped renderer=baseline" "$LOG" || exit 1
+        grep -q "compositor: renderer_features partial=0 occlusion=0 scenegraph=0 composition_cache=0 framebuffer_warmup=0" "$LOG" || exit 1
         grep -Eq "partial_redraw_frames=0 .*partial_saved_pixels=0" "$LOG" || exit 1
         grep -Eq "compositor: profile occlusion pixels_saved=0 surfaces=0 spans=0 enabled=0" "$LOG" || exit 1
     fi
