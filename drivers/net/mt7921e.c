@@ -1304,6 +1304,7 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
 
     if(request == SIOCGWIFICONNECT) {
         wifi_connect_status_t status;
+        memset(&status, 0, sizeof(status));
         uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
         status.state = mt7921e_join.state;
         status.error = mt7921e_join.error;
