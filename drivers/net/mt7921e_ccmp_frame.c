@@ -56,6 +56,7 @@ int mt7921e_ccmp_frame_parameters(
     int to_ds=(fc&0x0100U)!=0U, from_ds=(fc&0x0200U)!=0U;
     int qos=(subtype&8U)!=0U;
     size_t header_length=24U+(to_ds&&from_ds?6U:0U)+(qos?2U:0U);
+    if(qos && (fc&0x8000U)) header_length+=4U;
     if(length<header_length) return -1;
     uint8_t priority=0U;
     if(qos) {
