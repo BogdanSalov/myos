@@ -53,6 +53,12 @@ int mt7921e_wpa2_eapol_mic_verify(
     const uint8_t kck[MT7921E_WPA2_KCK_SIZE], const void *eapol,
     size_t eapol_length, const uint8_t expected_mic[16]);
 
+/* RFC 3394 AES-128 key unwrap; accepts 24..256-byte wrapped data. */
+int mt7921e_aes128_key_unwrap(const uint8_t kek[16],
+                              const void *wrapped, size_t wrapped_length,
+                              void *plaintext, size_t plaintext_capacity,
+                              size_t *plaintext_length);
+
 /* Erase secret material without allowing the compiler to remove the writes. */
 void mt7921e_crypto_wipe(void *buffer, size_t length);
 
