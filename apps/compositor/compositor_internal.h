@@ -9,7 +9,8 @@
 uint64_t profile_now_ns(void);
 uint64_t timing_percentile(const uint64_t *samples, uint32_t count, uint32_t percentile);
 
-#define COMPOSITOR_SCENE_MAX_SPANS (2 * 32 + 2) * (32 + 1)
+#define COMPOSITOR_SCENE_MAX_NODES 32
+#define COMPOSITOR_SCENE_MAX_SPANS (2 * COMPOSITOR_SCENE_MAX_NODES + 2) * (COMPOSITOR_SCENE_MAX_NODES + 1)
 typedef struct {
     int x0, y0, x1, y1;
 } compositor_composition_span_t;
