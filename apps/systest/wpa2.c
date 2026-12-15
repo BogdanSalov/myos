@@ -103,6 +103,27 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_wpa2_eapol_mic_verify(m2_ptk, m2_check, sizeof(m2_check),
                                       m2_mic) == 0;
     check("WPA2 message 2 builder, PTK and MIC", m2_ok);
+
+    uint8_t m2_mpdu[MT7921E_WPA2_80211_HEADER_SIZE +
+                    MT7921E_WPA2_LLC_HEADER_SIZE +
+                    MT7921E_WPA2_EAPOL_M2_SIZE];
+    uint8_t m2_txd[MT7921E_TXD_SIZE];
+    int m2_mpdu_length = mt7921e_wpa2_build_eapol_mpdu(
+        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x123U, m2, sizeof(m2));
+    int m2_tx_ready = m2_mpdu_length == (int) sizeof(m2_mpdu) &&
+        m2_mpdu[0] == 0x08U && m2_mpdu[1] == 0x01U &&
+        memcmp(m2_mpdu + 4U, aa, 6U) == 0 &&
+        memcmp(m2_mpdu + 10U, spa, 6U) == 0 &&
+        memcmp(m2_mpdu + 16U, aa, 6U) == 0 &&
+        m2_mpdu[22] == 0x30U && m2_mpdu[23] == 0x12U &&
+        mt7921e_txwi_build_80211(m2_txd, m2_mpdu, sizeof(m2_mpdu),
+                                  0x13U, 3U, 0U, 0) == 0;
+    check("WPA2 message 2 802.11 ToDS encapsulation and TXD", m2_tx_ready);
+    int m2_bad_sequence = mt7921e_wpa2_build_eapol_mpdu(
+        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x1000U, m2, sizeof(m2)) < 0;
+    check("WPA2 EAPOL MPDU rejects invalid sequence number",
+          m2_bad_sequence);
+
     memset(m2, 0xa5, sizeof(m2));
     int m2_reject_zero_nonce = mt7921e_wpa2_build_message2(
         test_pmk, aa, spa, anonce, (const uint8_t[32]){0},
