@@ -556,7 +556,6 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
 
     uint32_t declared_length = read_le32(record);
     uint8_t index = record[4];
-    uint8_t country_count = record[6];
     if(declared_length != record_length ||
        declared_length < MT7921E_CLC_RECORD_HEADER ||
        index != expected_index)
@@ -567,18 +566,21 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
         return 1;
     }
 
+    /*
+     * Linux walks CLC rules while more than the trailing 16-byte record
+     * trailer remains. Do not assume nr_country consumes the whole record.
+     */
     size_t offset = MT7921E_CLC_RECORD_HEADER;
-    uint32_t submitted = 0;
-    for(uint32_t i = 0; i < country_count; i++) {
-        if(offset > record_length ||
-           record_length - offset < MT7921E_CLC_RULE_HEADER)
+    size_t remaining = record_length - MT7921E_CLC_RECORD_HEADER;
+    uint32_t submitted = 0U;
+    while(remaining > 16U) {
+        if(remaining < MT7921E_CLC_RULE_HEADER)
             return -1;
-
         const uint8_t *rule = record + offset;
         uint16_t data_length = read_le16(rule + 4U);
         size_t rule_length = MT7921E_CLC_RULE_HEADER +
                              (size_t)data_length;
-        if(rule_length > record_length - offset)
+        if(rule_length > remaining)
             return -1;
 
         if(rule[0] == '0' && rule[1] == '0') {
@@ -592,7 +594,7 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
             if(payload == NULL)
                 return -1;
             memset(payload, 0, payload_length);
-            payload[0] = 1U; /* CLC request version */
+            payload[0] = 1U;
             payload[2] = (uint8_t)payload_length;
             payload[3] = (uint8_t)(payload_length >> 8);
             payload[4] = index;
@@ -622,10 +624,9 @@ static int mt7921e_apply_clc_record(const uint8_t *record,
             submitted++;
         }
         offset += rule_length;
+        remaining -= rule_length;
     }
 
-    if(offset != record_length)
-        return -1;
     if(submitted == 0U) {
         printk(KERN_ERR
                "mt7921e: CLC record index=%u has no world (00) rule\n",
