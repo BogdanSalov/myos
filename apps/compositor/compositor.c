@@ -157,6 +157,11 @@ typedef struct {
     uint64_t background_samples, surfaces_samples, overlays_samples, present_samples;
     uint64_t text_attempts, text_samples, text_ns, text_system_ns, text_fallback_ns, text_chars;
     uint64_t wait_ns_total, wait_ns_max, wait_samples;
+    uint64_t wait_frame_ns_total, wait_frame_ns_max, wait_frame_samples;
+    uint64_t wait_idle_ns_total, wait_idle_ns_max, wait_idle_samples;
+    uint64_t wait_frame_timeout_ns_total, wait_frame_overshoot_ns_total, wait_frame_overshoot_max;
+    uint64_t wait_ready_wakes, wait_timeout_wakes;
+    uint64_t precompose_ns_total, precompose_ns_max, precompose_samples;
 } compositor_stats_t;
 static compositor_stats_t stats;
 #define PROFILE_WINDOW 256
@@ -331,6 +336,21 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)(stats.wait_samples ? stats.wait_ns_total / stats.wait_samples : 0),
            (unsigned long long)stats.wait_ns_max,
            (unsigned long long)stats.wait_samples);
+    printf("compositor: profile scheduler frame_wait_ns_avg=%llu frame_wait_ns_max=%llu frame_wait_samples=%llu idle_wait_ns_avg=%llu idle_wait_ns_max=%llu idle_wait_samples=%llu requested_frame_wait_ns_avg=%llu frame_wait_overshoot_ns_avg=%llu frame_wait_overshoot_ns_max=%llu ready_wakes=%llu timeout_wakes=%llu precompose_ns_avg=%llu precompose_ns_max=%llu precompose_samples=%llu\\n",
+           (unsigned long long)(stats.wait_frame_samples ? stats.wait_frame_ns_total / stats.wait_frame_samples : 0),
+           (unsigned long long)stats.wait_frame_ns_max,
+           (unsigned long long)stats.wait_frame_samples,
+           (unsigned long long)(stats.wait_idle_samples ? stats.wait_idle_ns_total / stats.wait_idle_samples : 0),
+           (unsigned long long)stats.wait_idle_ns_max,
+           (unsigned long long)stats.wait_idle_samples,
+           (unsigned long long)(stats.wait_frame_samples ? stats.wait_frame_timeout_ns_total / stats.wait_frame_samples : 0),
+           (unsigned long long)(stats.wait_frame_samples ? stats.wait_frame_overshoot_ns_total / stats.wait_frame_samples : 0),
+           (unsigned long long)stats.wait_frame_overshoot_max,
+           (unsigned long long)stats.wait_ready_wakes,
+           (unsigned long long)stats.wait_timeout_wakes,
+           (unsigned long long)(stats.precompose_samples ? stats.precompose_ns_total / stats.precompose_samples : 0),
+           (unsigned long long)stats.precompose_ns_max,
+           (unsigned long long)stats.precompose_samples);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2142,7 +2162,8 @@ int main(int argc, char **argv) {
                 mx_waitset_add(&ws, clients[i].h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
         // At most a frame every 16 ms
         unsigned long now = ticks();
-        int timeout = (dirty && enabled) ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
+        int frame_wait = dirty && enabled;
+        int timeout = frame_wait ? (now - last >= 16 ? 0 : (int) (16 - (now - last))) : 500;
         if(seat.pending)
             timeout = 0;
         mx_wait_result_t res[4 + MAX_CLIENTS];
@@ -2154,6 +2175,22 @@ int main(int argc, char **argv) {
         stats.wait_ns_total += last_wait_ns;
         if(last_wait_ns > stats.wait_ns_max) stats.wait_ns_max = last_wait_ns;
         stats.wait_samples++;
+        if(ws_st == MX_OK) stats.wait_ready_wakes++;
+        else if(ws_st == MX_ERR_TIMED_OUT) stats.wait_timeout_wakes++;
+        if(frame_wait) {
+            uint64_t requested_ns = (uint64_t)timeout * 1000000ULL;
+            uint64_t overshoot_ns = last_wait_ns > requested_ns ? last_wait_ns - requested_ns : 0;
+            stats.wait_frame_ns_total += last_wait_ns;
+            stats.wait_frame_timeout_ns_total += requested_ns;
+            stats.wait_frame_overshoot_ns_total += overshoot_ns;
+            if(last_wait_ns > stats.wait_frame_ns_max) stats.wait_frame_ns_max = last_wait_ns;
+            if(overshoot_ns > stats.wait_frame_overshoot_max) stats.wait_frame_overshoot_max = overshoot_ns;
+            stats.wait_frame_samples++;
+        } else {
+            stats.wait_idle_ns_total += last_wait_ns;
+            if(last_wait_ns > stats.wait_idle_ns_max) stats.wait_idle_ns_max = last_wait_ns;
+            stats.wait_idle_samples++;
+        }
         if(ws_st != MX_OK && ws_st != MX_ERR_TIMED_OUT && ws_st != MX_ERR_INTERRUPTED &&
            ws_st != MX_ERR_CANCELED)
             break;
@@ -2204,6 +2241,10 @@ int main(int argc, char **argv) {
         now = ticks();
         if(dirty && enabled && now - last >= 16) {
             uint64_t render_start_ns = profile_now_ns();
+            uint64_t precompose_ns = render_start_ns >= wait_end_ns ? render_start_ns - wait_end_ns : 0;
+            stats.precompose_ns_total += precompose_ns;
+            if(precompose_ns > stats.precompose_ns_max) stats.precompose_ns_max = precompose_ns;
+            stats.precompose_samples++;
             uint64_t render_start = ticks();
             compose();
             uint64_t render_end_ns = profile_now_ns();
