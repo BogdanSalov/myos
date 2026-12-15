@@ -675,6 +675,38 @@ void mt7921e_dma_rx_debug_dump(void) {
      * Inspect the complete event ring. A response may have been written to
      * a slot other than the software consumer if ring indices diverge.
      */
+    /* The post-firmware MCU-WA queue is RX ring 4 (512 entries). */
+    uint16_t wa_idx = event_wa_ring.consumer;
+    mt7921e_dma_desc_t *wa_desc = &event_wa_ring.desc[wa_idx];
+    dma_rmb();
+    uint32_t wa_ctrl = wa_desc->ctrl;
+    uint32_t wa_cpu = mmio_read32(dma_mmio,
+                                  event_wa_ring.reg_base + MT7921E_REG_CPU_INDEX);
+    uint32_t wa_dma = mmio_read32(dma_mmio,
+                                  event_wa_ring.reg_base + MT7921E_REG_DMA_INDEX);
+    printk(KERN_ERR
+           "mt7921e: RX diag q=4 base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\\n",
+           event_wa_ring.reg_base, event_wa_ring.count, wa_idx,
+           (uint32_t)event_wa_ring.desc_dma,
+           (uint32_t)event_wa_ring.buffer_dma[wa_idx],
+           wa_ctrl, wa_cpu, wa_dma, global);
+    for(uint16_t i = 0; i < event_wa_ring.count; i++) {
+        mt7921e_dma_desc_t *entry = &event_wa_ring.desc[i];
+        dma_rmb();
+        uint32_t entry_ctrl = entry->ctrl;
+        if(!(entry_ctrl & MT7921E_DESC_DMA_DONE))
+            continue;
+        unsigned received = (unsigned)((entry_ctrl & MT7921E_DESC_LEN0_MASK) >>
+                                       MT7921E_DESC_LEN0_SHIFT);
+        if(received < 36U || received > event_wa_ring.buffer_size)
+            continue;
+        const uint8_t *p = event_wa_ring.buffers[i];
+        printk(KERN_ERR
+               "mt7921e: RX ring4 slot=%u ctrl=%08x len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\\n",
+               i, entry_ctrl, received,
+               (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
+               p[26], p[28], p[29], p[30], p[32], p[35]);
+    }
     for(uint16_t i = 0; i < event_ring.count; i++) {
         mt7921e_dma_desc_t *entry = &event_ring.desc[i];
         dma_rmb();
