@@ -95,19 +95,21 @@ static uint16_t load_le16(const void *ptr) {
 static void mcu_log_malformed_event(const void *packet, size_t length) {
     const uint8_t *p = (const uint8_t *) packet;
     if(packet == NULL || length < MT7921E_MCU_RXD_SIZE) {
-        printk(KERN_WARNING "mt7921e: malformed MCU RX length=%lu (<%u)\\n",
+        printk(KERN_WARNING "mt7921e: malformed MCU RX length=%lu (<%u)\n",
                (unsigned long) length, MT7921E_MCU_RXD_SIZE);
         return;
     }
     printk(KERN_WARNING
            "mt7921e: malformed MCU RX len=%lu rxd_len=%u pkt_type=0x%04x "
-           "eid=0x%02x seq=%u option=0x%02x ext=0x%02x src=%u "
-           "tlv=%02x %02x %02x %02x %02x %02x %02x %02x\\n",
+           "eid=0x%02x seq=%u option=0x%02x ext=0x%02x src=%u\n",
            (unsigned long) length, load_le16(p + 24U),
-           load_le16(p + 26U), p[28], p[29], p[30], p[32], p[35],
-           p[36], p[37], p[38], p[39], p[40], p[41], p[42], p[43]);
+           load_le16(p + 26U), p[28], p[29], p[30], p[32], p[35]);
+    if(length >= 44U)
+        printk(KERN_WARNING
+               "mt7921e: malformed MCU RX TLV prefix="
+               "%02x %02x %02x %02x %02x %02x %02x %02x\n",
+               p[36], p[37], p[38], p[39], p[40], p[41], p[42], p[43]);
 }
-
 /*
  * Submit a validated Connac2 CHANNEL_SWITCH request. The pure payload builder
  * lives in mt7921e_mcu_sta.c so it can be exercised by the userspace systest.
