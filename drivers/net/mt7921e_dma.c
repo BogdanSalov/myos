@@ -814,6 +814,38 @@ void mt7921e_dma_rx_debug_dump(void) {
                    i, entry_ctrl, received);
         }
     }
+
+    /*
+     * Normal 802.11 frames arrive on RX ring 2 (0x520), not the MCU
+     * event rings above. Snapshot its hardware indices and descriptor
+     * ownership so a completed scan can distinguish an idle radio from
+     * a ring that hardware is filling but software is not consuming.
+     */
+    uint16_t data_idx = data_ring.consumer;
+    mt7921e_dma_desc_t *data_desc = &data_ring.desc[data_idx];
+    dma_rmb();
+    uint32_t data_ctrl = data_desc->ctrl;
+    uint32_t data_cpu = mmio_read32(dma_mmio,
+        data_ring.reg_base + MT7921E_REG_CPU_INDEX);
+    uint32_t data_dma = mmio_read32(dma_mmio,
+        data_ring.reg_base + MT7921E_REG_DMA_INDEX);
+    unsigned data_done = 0;
+    unsigned data_done_bytes = 0;
+    for(uint16_t i = 0; i < data_ring.count; i++) {
+        dma_rmb();
+        uint32_t entry_ctrl = data_ring.desc[i].ctrl;
+        if(entry_ctrl & MT7921E_DESC_DMA_DONE) {
+            data_done++;
+            data_done_bytes += (entry_ctrl & MT7921E_DESC_LEN0_MASK) >>
+                               MT7921E_DESC_LEN0_SHIFT;
+        }
+    }
+    printk(KERN_ERR
+           "mt7921e: RX data diag q=2 base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x done=%u bytes=%u glo=%08x\n",
+           data_ring.reg_base, data_ring.count, data_idx,
+           (uint32_t)data_ring.desc_dma,
+           (uint32_t)data_ring.buffer_dma[data_idx], data_ctrl,
+           data_cpu, data_dma, data_done, data_done_bytes, global);
 }
 
 void mt7921e_dma_debug_dump(int firmware_download) {
