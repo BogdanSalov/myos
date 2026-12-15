@@ -465,6 +465,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
 
     printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out\n",
            command, sequence);
+    mt7921e_dma_debug_dump(0);
 out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
         tx_completed = 1;
