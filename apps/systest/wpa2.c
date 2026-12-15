@@ -586,4 +586,40 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("MT7921E resource manager releases the current allocation",
           resource_final_release);
 
+
+    /* Connac2 STA_REC_KEY_V2 CCMP-128 installation payload. */
+    uint8_t ccmp_key[16];
+    uint8_t key_payload[MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE];
+    for(unsigned i = 0; i < sizeof(ccmp_key); i++)
+        ccmp_key[i] = (uint8_t)(0xa0U + i);
+    int ccmp_payload_length = mt7921e_mcu_build_ccmp_key(
+        key_payload, sizeof(key_payload), 2U, 0x0345U, 3U, 1U,
+        ccmp_key);
+    int ccmp_payload_ok = ccmp_payload_length == 52 &&
+        key_payload[0] == 2U && key_payload[1] == 0x45U &&
+        key_payload[2] == 1U && key_payload[3] == 0U &&
+        key_payload[4] == 1U && key_payload[5] == 3U &&
+        key_payload[6] == 3U &&
+        key_payload[8] == MT7921E_MCU_STA_KEY_V2 &&
+        key_payload[9] == 0U && key_payload[10] == 40U &&
+        key_payload[11] == 0U &&
+        key_payload[12] == MT7921E_MCU_KEY_ACTION_SET &&
+        key_payload[13] == 1U &&
+        key_payload[16] == MT7921E_MCU_CIPHER_AES_CCMP &&
+        key_payload[17] == 36U && key_payload[18] == 1U &&
+        key_payload[19] == 16U &&
+        memcmp(key_payload + 20U, ccmp_key, sizeof(ccmp_key)) == 0;
+    check("MT7921 STA_REC_KEY_V2 CCMP-128 payload layout", ccmp_payload_ok);
+    int ccmp_reject_zero_wcid = mt7921e_mcu_build_ccmp_key(
+        key_payload, sizeof(key_payload), 2U, 0U, 3U, 1U,
+        ccmp_key) < 0;
+    int ccmp_reject_bad_key_id = mt7921e_mcu_build_ccmp_key(
+        key_payload, sizeof(key_payload), 2U, 0x0345U, 3U, 4U,
+        ccmp_key) < 0;
+    check("MT7921 CCMP key builder rejects invalid peer index and key ID",
+          ccmp_reject_zero_wcid && ccmp_reject_bad_key_id);
+    mt7921e_crypto_wipe(ccmp_key, sizeof(ccmp_key));
+    mt7921e_crypto_wipe(key_payload, sizeof(key_payload));
+
+
 }
