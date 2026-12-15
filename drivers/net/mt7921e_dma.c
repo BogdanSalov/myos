@@ -776,7 +776,6 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
         security->decrypted=(uint8_t)(
             security->cipher_mode!=0U &&
             (rxd1&((1U<<23)|(1U<<24)))==0U);
-        security->security_done=(uint8_t)((rxd1>>31)&1U);
     }
 
     /*
