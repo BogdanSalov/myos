@@ -797,16 +797,17 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
     if(rxd1 & (1U << 11)) {
         /* Group 1 carries the six-byte PN for hardware-decrypted frames. */
         if(security && security->decrypted &&
-           security->cipher_mode==4U) {
+           security->cipher_mode==3U) {
             if(offset>received || received-offset<6U) {
                 rx_data_recycle(idx);
                 return -1;
             }
             const uint8_t *iv=raw+offset;
-            security->packet_number=(uint64_t)iv[0] |
-                ((uint64_t)iv[1]<<8) | ((uint64_t)iv[2]<<16) |
-                ((uint64_t)iv[3]<<24) | ((uint64_t)iv[4]<<32) |
-                ((uint64_t)iv[5]<<40);
+            /* Connac2 exposes the PN octets in reverse order. */
+            security->packet_number=((uint64_t)iv[5]<<40) |
+                ((uint64_t)iv[4]<<32) | ((uint64_t)iv[3]<<24) |
+                ((uint64_t)iv[2]<<16) | ((uint64_t)iv[1]<<8) |
+                (uint64_t)iv[0];
         }
         offset += 16U; /* RXD group 1 */
     }
