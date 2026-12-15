@@ -154,4 +154,38 @@ int compositor_damage_get_region(int screen_width, int screen_height,
                                  int *x0, int *y0, int *x1, int *y1);
 void compositor_damage_complete(void);
 
+
+#include <fb.h>
+#include <gui_draw.h>
+/* Shared compositor state consumed by the renderer module. */
+extern fb_info_t fb;
+extern uint8_t *screen, *back, *wallpaper;
+extern int fast32;
+extern client_t clients[MAX_CLIENTS];
+extern window_t wins[MAX_WINDOWS];
+extern int order[MAX_WINDOWS], nwin, focus, cx, cy;
+extern int renderer_optimized, scenegraph_enabled;
+extern int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
+extern uint64_t last_compose_pixels, last_compose_bytes;
+extern int last_compose_partial;
+extern int sizing, size_w, size_h;
+extern uint32_t *title_pixels;
+extern gui_canvas_t title_canvas;
+extern uint64_t last_compose_slowest_ns, last_compose_slowest_surface_ns;
+extern uint64_t last_compose_background_ns, last_compose_surfaces_ns;
+extern uint64_t last_compose_overlays_ns, last_compose_present_ns, last_wait_ns;
+extern uint32_t last_compose_slowest_id;
+extern int last_compose_slowest_role;
+extern char last_compose_slowest_title[GUI_TITLE_LEN];
+
+uint32_t pack(uint32_t rgb);
+void put(uint8_t *p, uint32_t value);
+void rect(int x, int y, int w, int h, uint32_t rgb);
+void compositor_render_compose(void);
+int root_of(int i);
+int shown(const window_t *w);
+int fullscreen_on_top(void);
+int top_window(void);
+void scene_update(void);
+
 #endif
