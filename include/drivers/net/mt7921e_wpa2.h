@@ -75,6 +75,7 @@ int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
  */
 int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
                                   const uint8_t kck[16],
+                                  const uint8_t expected_anonce[32],
                                   uint64_t previous_replay);
 
 /* Verify M3 first, then RFC3394-unwrap Key Data and extract one CCMP-128 GTK KDE. */
