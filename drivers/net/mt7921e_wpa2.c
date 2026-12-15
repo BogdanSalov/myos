@@ -433,15 +433,18 @@ out:
 
 int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
                                   const uint8_t kck[16],
+                                  const uint8_t expected_anonce[32],
                                   uint64_t previous_replay) {
     uint8_t packet[MT7921E_WPA2_M3_EAPOL_MAX];
-    if(key == NULL || kck == NULL || key->eapol == NULL ||
+    if(key == NULL || kck == NULL || expected_anonce == NULL ||
+       key->eapol == NULL || key->nonce == NULL ||
        key->mic == NULL || key->key_data == NULL ||
        key->eapol_length < 4U + EAPOL_KEY_FIXED + 8U ||
        key->eapol_length > sizeof(packet) ||
        key->eapol_version != 2U || key->descriptor_type != 2U ||
        key->key_info != MT7921E_WPA2_M3_KEY_INFO ||
        key->key_length != 16U || key->replay_counter <= previous_replay ||
+       memcmp(key->nonce, expected_anonce, 32U) != 0 ||
        key->key_data_length == 0U ||
        (key->key_data_length & 7U) != 0U ||
        key->key_data_length > MT7921E_WPA2_M3_WRAPPED_MAX ||
