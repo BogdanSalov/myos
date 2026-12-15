@@ -69,6 +69,14 @@ int mt7921e_wpa2_process_message1(
 int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
                               mt7921e_eapol_key_t *key);
 
+/* Bounded handoff from the RX poller to the station-handshake worker. */
+#define MT7921E_WPA2_RX_QUEUE_DEPTH 4U
+#define MT7921E_WPA2_RX_FRAME_MAX 4096U
+int mt7921e_wpa2_rx_enqueue(const void *mpdu, size_t mpdu_length);
+/* 1 = frame copied, 0 = empty, -1 = invalid, -2 = capacity too small. */
+int mt7921e_wpa2_rx_dequeue(void *mpdu, size_t capacity, size_t *mpdu_length);
+void mt7921e_wpa2_rx_queue_clear(void);
+
 #define MT7921E_EAPOL_KEY_INFO_VERSION_MASK 0x0007U
 #define MT7921E_EAPOL_KEY_INFO_PAIRWISE     0x0008U
 #define MT7921E_EAPOL_KEY_INFO_INSTALL      0x0040U
