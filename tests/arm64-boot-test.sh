@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boot the AArch64 ELF on QEMU virt and require the EL1 UART banner.
+# Boot the AArch64 ELF and verify a real SVC exception round trip.
 set -eu
 
 log="${TMPDIR:-/tmp}/myos-arm64-boot.log"
@@ -15,11 +15,18 @@ if [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then
     exit 1
 fi
 
-if ! grep -Fq "MyOS ARM64: running at EL1" "$log"; then
-    cat "$log"
-    echo "ARM64 kernel did not reach the EL1 UART banner" >&2
-    exit 1
-fi
+for expected in \
+    "MyOS ARM64: running at EL1" \
+    "MyOS ARM64: VBAR_EL1 exception vectors installed" \
+    "MyOS ARM64: SVC exception handled, returning" \
+    "MyOS ARM64: exception return path verified"
+do
+    if ! grep -Fq "$expected" "$log"; then
+        cat "$log"
+        echo "ARM64 exception smoke test missing: $expected" >&2
+        exit 1
+    fi
+done
 
 cat "$log"
 echo "ARM64 QEMU boot smoke test passed."
