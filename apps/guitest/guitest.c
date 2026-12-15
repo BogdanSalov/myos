@@ -108,6 +108,6 @@ int main(void) {
     for(int i = BENCH_WINDOWS - 1; i >= 0; i--)
         gui_destroy(bench[i]);
     gui_disconnect();
-    printf("GUI-E2E: PASS: service connect, create, compose, Surface replacement, multi-window benchmark, destroy\n");
+    printf("GUI-E2E: PASS: service connect, create, compose, Surface replacement, multi-window benchmark, move, resize, destroy\n");
     return 0;
 }
