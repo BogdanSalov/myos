@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <handle.h>
+#include <libsys.h>
 #include <gui.h>
 
 #define MAX_CLIENTS 16
