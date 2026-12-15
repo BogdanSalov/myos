@@ -31,3 +31,6 @@ jobs:
 
       - name: Compile x86_64 kernel and programs
         run: make ARCH=x86_64 -j"$(nproc)"
+
+      - name: Run compositor integration tests
+        run: make ARCH=x86_64 test-compositor
