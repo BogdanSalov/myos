@@ -17,6 +17,8 @@ typedef struct {
 int mt7921e_firmware_load(void);
 /* Requires initialized MCU transport and active WFDMA engines. */
 int mt7921e_firmware_download(void);
+/* Apply non-download CLC power/channel tables from the loaded RAM image. */
+int mt7921e_firmware_apply_clc(void);
 void mt7921e_firmware_release(void);
 const mt7921e_firmware_t *mt7921e_firmware_get(void);
 
