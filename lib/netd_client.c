@@ -103,12 +103,14 @@ mx_status_t netd_client_get_interfaces(netd_client_t *client,
     mx_status_t status = netd_client_call(client, &request, &reply);
     if(status != MX_OK)
         return status;
-    if(reply.count > NETD_MAX_INTERFACES || reply.count > capacity)
+    if(reply.count > NETD_MAX_INTERFACES)
+        return (-EIO);
+    *count = reply.count;
+    if(reply.count > capacity)
         return MX_ERR_BUFFER_TOO_SMALL;
     if(reply.count != 0)
         memcpy(interfaces, reply.data.interfaces,
                reply.count * sizeof(*interfaces));
-    *count = reply.count;
     return MX_OK;
 }
 
