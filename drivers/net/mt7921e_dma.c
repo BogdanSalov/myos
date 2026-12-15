@@ -251,7 +251,7 @@ static int driver_own(void) {
         mdelay(1);
     }
 
-    printk(KERN_ERR "mt7921e: driver ownership handshake timed out\\n");
+    printk(KERN_ERR "mt7921e: driver ownership handshake timed out\n");
     return -1;
 }
 
@@ -672,7 +672,7 @@ void mt7921e_dma_rx_debug_dump(void) {
         uint32_t entry_ctrl = entry->ctrl;
         if(!(entry_ctrl & MT7921E_DESC_DMA_DONE)) {
             printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x state=dma-owned\\n",
+                   "mt7921e: RX ring slot=%u ctrl=%08x state=dma-owned\n",
                    i, entry_ctrl);
             continue;
         }
@@ -680,27 +680,27 @@ void mt7921e_dma_rx_debug_dump(void) {
                                        MT7921E_DESC_LEN0_SHIFT);
         if(received == 0 || received > event_ring.buffer_size) {
             printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x invalid_len=%u\\n",
+                   "mt7921e: RX ring slot=%u ctrl=%08x invalid_len=%u\n",
                    i, entry_ctrl, received);
             continue;
         }
         const uint8_t *p = event_ring.buffers[i];
         if(received >= 36U) {
             printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\\n",
+                   "mt7921e: RX ring slot=%u ctrl=%08x len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
                    i, entry_ctrl, received,
                    (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
                    p[26], p[28], p[29], p[30], p[32], p[35]);
             if(received >= 52U)
                 printk(KERN_ERR,
-                       "mt7921e: RX ring slot=%u payload[0..15]=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\\n",
+                       "mt7921e: RX ring slot=%u payload[0..15]=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
                        i, p[36], p[37], p[38], p[39],
                        p[40], p[41], p[42], p[43],
                        p[44], p[45], p[46], p[47],
                        p[48], p[49], p[50], p[51]);
         } else {
             printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x short_len=%u\\n",
+                   "mt7921e: RX ring slot=%u ctrl=%08x short_len=%u\n",
                    i, entry_ctrl, received);
         }
     }
