@@ -336,7 +336,7 @@ static uint32_t load_le32(const void *ptr);
 static int mcu_rx_is_event_packet(const void *packet, size_t length) {
     if(packet == NULL || length < sizeof(uint32_t))
         return 0;
-    uint32_t rxd0 = load_le32(packet);
+    uint32_t rxd0 = received >= sizeof(uint32_t) ? load_le32(packet) : 0U;
     unsigned type = (unsigned)((rxd0 >> MT7921E_RXD0_PKT_TYPE_SHIFT) &
                                MT7921E_RXD0_PKT_TYPE_MASK);
     return type == MT7921E_PKT_TYPE_RX_EVENT;
@@ -552,7 +552,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
             if(poll == 1) {
                 /* TXS/normal RX share the ring but are not MCU replies. */
                 if(!mcu_rx_is_event_packet(rx_packet, received)) {
-                    uint32_t rxd0 = load_le32(rx_packet);
+                    uint32_t rxd0 = received >= sizeof(uint32_t) ? load_le32(rx_packet) : 0U;
                     uint32_t budget = __atomic_load_n(&mcu_non_event_log_budget,
                                                        __ATOMIC_RELAXED);
                     if(budget < 8U &&
