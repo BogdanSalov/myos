@@ -302,20 +302,30 @@ static int send_firmware_data(const uint8_t *data, size_t length) {
 static int send_mcu_request(uint8_t command, const void *payload,
                             size_t payload_length, uint8_t *status,
                             int require_status) {
-    uint8_t response[16];
+    uint8_t response[4096];
     size_t response_length = 0;
     int ret = mt7921e_mcu_send(command, 0, 0, payload, payload_length,
                                response, sizeof(response), &response_length,
                                3000U);
     if(ret < 0)
         return ret;
-    if(response_length == 0) {
+
+    /*
+     * Linux parses a status byte at RXD offset 32 only for PATCH_SEM_CONTROL.
+     * TARGET_ADDRESS_LEN, PATCH_START, PATCH_FINISH and FW_START use the
+     * ordinary MCU response path; their generic response is transport ACK,
+     * not a one-byte status field.
+     */
+    if(command == MCU_CMD_PATCH_SEMAPHORE) {
+        if(response_length < 1U)
+            return require_status ? -1 : 0;
         if(status)
-            *status = 0;
-        return require_status ? -1 : 0;
+            *status = response[0];
+        return 0;
     }
+
     if(status)
-        *status = response[0];
+        *status = 0;
     return 0;
 }
 
@@ -344,9 +354,9 @@ static int finish_patch(void) {
     uint8_t request[4] = {0};
     uint8_t status;
     if(send_mcu_request(MCU_CMD_PATCH_FINISH, request, sizeof(request),
-                        &status, 1) < 0)
+                        &status, 0) < 0)
         return -1;
-    return status == 0 ? 0 : -1;
+    return 0;
 }
 
 static int download_patch(void) {
@@ -446,7 +456,7 @@ static int download_ram(void) {
     if(send_mcu_request(MCU_CMD_FW_START, request, sizeof(request),
                         &status, 0) < 0)
         return -1;
-    return status == 0 ? 0 : -1;
+    return 0;
 }
 
 int mt7921e_firmware_download(void) {
