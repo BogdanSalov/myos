@@ -1016,7 +1016,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
         (uint8_t)(resources.bss_index % MT7921E_RESOURCE_BSS_SPACE);
     bss_config.active = 1U;
     bss_config.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
-    bss_config.dtim_period = 1U;
+    bss_config.dtim_period = bss.dtim_period ? bss.dtim_period : 1U;
     bss_config.phy_mode = bss.band == 1U ? 0x07U : 0x0cU;
     bss_config.wlan_index = resources.interface_wlan_index;
     bss_config.beacon_interval = bss.beacon_interval;
