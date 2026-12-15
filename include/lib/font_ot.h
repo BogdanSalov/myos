@@ -41,6 +41,7 @@ typedef struct font_ot_glyph {
 } font_ot_glyph_t;
 
 int font_ot_open(font_ot_face_t *face, const void *data, size_t size);
+/* Return the legacy kern adjustment in font design units (zero if absent). */
 int32_t font_ot_get_kerning(const font_ot_face_t *face, uint16_t left, uint16_t right);
 uint16_t font_ot_glyph_index(const font_ot_face_t *face, uint32_t codepoint);
 int font_ot_get_metrics(const font_ot_face_t *face, uint16_t glyph, font_ot_metrics_t *out);
