@@ -201,16 +201,24 @@ int gui_font_width(const gui_font_t *font, const char *utf8) {
     const unsigned char *p = (const unsigned char *)utf8;
     int64_t width = 0;
     if(!font || !font->data || !utf8) return 0;
+    uint16_t previous = 0;
+    int have_previous = 0;
     while(*p) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
         font_ot_metrics_t metrics;
-        uint64_t advance;
-        if(font_ot_get_metrics(&font->face, glyph, &metrics) != FONT_OT_OK)
-            continue;
-        advance = ((uint64_t)metrics.advance_width * font->pixel_size +
-                   font->face.units_per_em / 2) / font->face.units_per_em;
-        width += advance;
+        if(have_previous) {
+            int64_t kern = (int64_t)font_ot_get_kerning(&font->face, previous, glyph) *
+                           font->pixel_size;
+            width += kern / font->face.units_per_em;
+        }
+        if(font_ot_get_metrics(&font->face, glyph, &metrics) == FONT_OT_OK) {
+            width += ((uint64_t)metrics.advance_width * font->pixel_size +
+                      font->face.units_per_em / 2) / font->face.units_per_em;
+        }
         if(width > INT_MAX) return INT_MAX;
+        if(width < INT_MIN) return INT_MIN;
+        previous = glyph;
+        have_previous = 1;
     }
     return (int)width;
 }
@@ -229,11 +237,18 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                   const char *utf8, uint32_t color) {
     const unsigned char *p = (const unsigned char *)utf8;
     int64_t pen = x;
+    uint16_t previous = 0;
+    int have_previous = 0;
     if(!font || !font->data || !canvas || !canvas->pixels || !utf8 ||
        canvas->clip_depth < 1)
         return GUI_FONT_E_ARGUMENT;
     while(*p) {
         uint16_t glyph = font_ot_glyph_index(&font->face, utf8_next(&p));
+        if(have_previous) {
+            int64_t kern = (int64_t)font_ot_get_kerning(&font->face, previous, glyph) *
+                           font->pixel_size;
+            pen += kern / font->face.units_per_em;
+        }
         int rc = prepare_glyph(font, glyph);
         if(rc != GUI_FONT_OK)
             return rc;
@@ -264,6 +279,8 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
         pen += font->bitmap.advance;
         if(pen > INT_MAX || pen < INT_MIN)
             return GUI_FONT_E_OVERFLOW;
+        previous = glyph;
+        have_previous = 1;
     }
     return (int)pen;
 }
