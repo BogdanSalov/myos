@@ -9,7 +9,9 @@
 #include <lib/string.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_crypto.h>
+#ifdef __MYOS_KERNEL__
 #include <proc/spinlock.h>
+#endif
 
 #define FC_TYPE_MASK       0x000cU
 #define FC_TYPE_DATA       0x0008U
@@ -288,7 +290,15 @@ static mt7921e_wpa2_rx_slot_t mt7921e_wpa2_rx_queue[MT7921E_WPA2_RX_QUEUE_DEPTH]
 static unsigned mt7921e_wpa2_rx_head;
 static unsigned mt7921e_wpa2_rx_tail;
 static unsigned mt7921e_wpa2_rx_count;
+#ifdef __MYOS_KERNEL__
 static spinlock_t mt7921e_wpa2_rx_lock = SPINLOCK_INIT("mt7921e EAPOL RX");
+#define MT7921E_WPA2_RX_LOCK() spin_lock_irqsave(&mt7921e_wpa2_rx_lock)
+#define MT7921E_WPA2_RX_UNLOCK(flags) spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, (flags))
+#else
+/* The same parser/queue is linked into the single-threaded userspace systest. */
+#define MT7921E_WPA2_RX_LOCK() 0U
+#define MT7921E_WPA2_RX_UNLOCK(flags) ((void)(flags))
+#endif
 
 int mt7921e_wpa2_rx_enqueue(const void *mpdu, size_t mpdu_length) {
     mt7921e_eapol_key_t parsed;
@@ -300,9 +310,9 @@ int mt7921e_wpa2_rx_enqueue(const void *mpdu, size_t mpdu_length) {
     if(parsed_result <= 0)
         return parsed_result;
 
-    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    uint64_t flags = MT7921E_WPA2_RX_LOCK();
     if(mt7921e_wpa2_rx_count == MT7921E_WPA2_RX_QUEUE_DEPTH) {
-        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        MT7921E_WPA2_RX_UNLOCK(flags);
         return -1;
     }
 
