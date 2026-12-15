@@ -269,11 +269,9 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
     int driver_owned = 0;
 
     /*
-     * Cold-boot bring-up starts by requesting driver ownership. The firmware
-     * may not be running yet, so waiting for HOST_SET_OWN / OWN_SYNC=1 here
-     * can never complete. HOST_CLR_OWN is the initial handoff used by the
-     * MT7921 PCIe driver; firmware_own() is reserved for later release and
-     * recovery paths after the device has been initialized.
+     * Use the PCIe cold-boot TOP_LPCR handshake. The CONN_ON_LPCTL
+     * HOST_CLR_OWN/OWN_SYNC handshake is for runtime power-management
+     * transitions after firmware has started, not initial device ownership.
      */
     if(driver_own() < 0)
         goto fail;
