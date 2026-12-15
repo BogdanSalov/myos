@@ -473,17 +473,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                             got_response = 1;
                         }
                     } else {
-                        if(command == 0x10U) {
-                            if(response_capacity < 1U) {
-                                *response_length = 1U;
-                                result = -2;
-                            } else {
-                                if(response)
-                                    ((uint8_t *) response)[0] = rx_packet[32];
-                                *response_length = 1U;
-                                result = 0;
-                            }
-                        } else if(event.payload_length > response_capacity) {
+                        if(event.payload_length > response_capacity) {
                             *response_length = event.payload_length;
                             result = -2;
                         } else {
