@@ -426,7 +426,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                             got_response = 1;
                         }
                     } else {
-                        if(command == 0x10U || command == 0x07U) {
+                        if(command == 0x10U) {
                             if(response_capacity < 1U) {
                                 *response_length = 1U;
                                 result = -2;
