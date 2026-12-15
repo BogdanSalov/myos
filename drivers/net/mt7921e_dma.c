@@ -1198,6 +1198,7 @@ int mt7921e_dma_reset(void) {
     tx_ring_program(&fwdl_ring);
     tx_ring_program(&mcu_ring);
     rx_ring_program(&event_ring);
+    rx_ring_program(&event_wa_ring);
     rx_ring_program(&data_ring);
     dma_wmb();
 
