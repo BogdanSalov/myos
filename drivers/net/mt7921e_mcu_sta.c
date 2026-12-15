@@ -6,6 +6,10 @@
 #include <types.h>
 #include <lib/string.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
+#include <drivers/net/mt7921e_mcu.h>
+
+#define STA_KEY_ENTRY_SIZE 36U
+#define STA_KEY_TLV_BODY_SIZE 40U
 
 #define BSS_HEADER_SIZE 4U
 #define STA_HEADER_SIZE 8U
@@ -120,6 +124,61 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
         extra |= EXTRA_INFO_NEW;
     put_le16(s + 14U, extra);
     return (int)MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE;
+}
+
+
+int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
+                               uint8_t bss_index, uint16_t wlan_index,
+                               uint8_t omac_index, uint8_t key_id,
+                               const uint8_t key[16]) {
+    if(output == NULL || key == NULL ||
+       capacity < MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE ||
+       wlan_index == 0U || !valid_wlan_index(wlan_index) ||
+       omac_index > 63U || key_id > 3U)
+        return -1;
+
+    uint8_t *p = (uint8_t *)output;
+    memset(p, 0, MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE);
+
+    /* sta_req_hdr: peer WTBL index split across bytes 1 and 6. */
+    p[0] = bss_index;
+    p[1] = (uint8_t)wlan_index;
+    put_le16(p + 2U, 1U); /* exactly one STA_REC_KEY_V2 TLV */
+    p[4] = 1U;             /* append TLV */
+    p[5] = omac_index;
+    p[6] = (uint8_t)((wlan_index >> 8) & 0x07U);
+
+    /* STA_REC_KEY_V2: 40-byte body with one 36-byte sec_key entry. */
+    put_le16(p + STA_HEADER_SIZE, MT7921E_MCU_STA_KEY_V2);
+    put_le16(p + STA_HEADER_SIZE + 2U, STA_KEY_TLV_BODY_SIZE);
+    uint8_t *sec = p + STA_HEADER_SIZE + TLV_HEADER_SIZE;
+    sec[0] = MT7921E_MCU_KEY_ACTION_SET;
+    sec[1] = 1U; /* one cipher */
+    uint8_t *entry = sec + 4U;
+    entry[0] = MT7921E_MCU_CIPHER_AES_CCMP;
+    entry[1] = STA_KEY_ENTRY_SIZE;
+    entry[2] = key_id;
+    entry[3] = 16U;
+    memcpy(entry + 4U, key, 16U);
+    return (int)MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE;
+}
+
+int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
+                                 uint8_t omac_index, uint8_t key_id,
+                                 const uint8_t key[16], uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE];
+    int result = mt7921e_mcu_build_ccmp_key(
+        payload, sizeof(payload), bss_index, wlan_index,
+        omac_index, key_id, key);
+    if(result < 0) {
+        mt7921e_crypto_wipe(payload, sizeof(payload));
+        return -1;
+    }
+    result = mt7921e_mcu_send_uni(MT7921E_MCU_UNI_STA_REC_UPDATE,
+                                  MT7921E_MCU_F_SET, payload,
+                                  (size_t)result, timeout_ms);
+    mt7921e_crypto_wipe(payload, sizeof(payload));
+    return result;
 }
 
 /*
