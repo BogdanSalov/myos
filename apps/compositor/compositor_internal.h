@@ -183,7 +183,7 @@ void put(uint8_t *p, uint32_t value);
 void rect(int x, int y, int w, int h, uint32_t rgb);
 void compositor_render_compose(void);
 int root_of(int i);
-int shown(const window_t *w);
+int shown(window_t *w);
 int fullscreen_on_top(void);
 int top_window(void);
 void scene_update(void);
