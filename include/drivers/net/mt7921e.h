@@ -5,6 +5,7 @@
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_crypto.h>
+#include <drivers/net/mt7921e_resources.h>
 #include <lib/net/wireless.h>
 
 /* Register the MediaTek MT7921E PCIe device driver. */
@@ -40,13 +41,16 @@ int mt7921e_wpa2_send_message2(
 typedef enum {
     MT7921E_WPA2_STATION_DISABLED = 0,
     MT7921E_WPA2_STATION_WAIT_M1,
-    MT7921E_WPA2_STATION_WAIT_M3
+    MT7921E_WPA2_STATION_WAIT_M3,
+    MT7921E_WPA2_STATION_WAIT_PORT_SECURE,
+    MT7921E_WPA2_STATION_SECURED
 } mt7921e_wpa2_station_state_t;
 
 int mt7921e_wpa2_station_configure(
     const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     const uint8_t authenticator[6], const uint8_t supplicant[6],
-    uint16_t peer_wlan_index, uint8_t own_mac_index);
+    const mt7921e_resource_handle_t *resources,
+    uint16_t association_id, uint8_t qos);
 void mt7921e_wpa2_station_reset(void);
 mt7921e_wpa2_station_state_t mt7921e_wpa2_station_state(void);
 
