@@ -17,6 +17,7 @@
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/cpu.h>
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_mcu_sta.h>
 #include <lib/string.h>
 #include <net/netdev.h>
 #include <net/wireless.h>
@@ -457,8 +458,9 @@ typedef struct {
     uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
     uint8_t bssid[6];
     uint8_t station[6];
-    uint16_t peer_wlan_index;
-    uint8_t own_mac_index;
+    mt7921e_resource_handle_t resources;
+    uint16_t association_id;
+    uint8_t qos;
     uint16_t tx_sequence;
     uint64_t replay_counter;
     uint8_t have_replay_counter;
@@ -482,12 +484,14 @@ static int mt7921e_wpa2_valid_unicast(const uint8_t address[6]) {
 int mt7921e_wpa2_station_configure(
     const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     const uint8_t authenticator[6], const uint8_t supplicant[6],
-    uint16_t peer_wlan_index, uint8_t own_mac_index) {
-    if(!mt7921e_ready || pmk == NULL ||
+    const mt7921e_resource_handle_t *resources,
+    uint16_t association_id, uint8_t qos) {
+    if(!mt7921e_ready || pmk == NULL || resources == NULL ||
+       !mt7921e_resources_valid(resources) ||
        !mt7921e_wpa2_valid_unicast(authenticator) ||
        !mt7921e_wpa2_valid_unicast(supplicant) ||
        memcmp(authenticator, supplicant, 6U) == 0 ||
-       peer_wlan_index > 0x03ffU || own_mac_index > 63U)
+       association_id == 0U || association_id > 2007U || qos > 1U)
         return -1;
 
     uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
@@ -500,8 +504,10 @@ int mt7921e_wpa2_station_configure(
     memcpy(mt7921e_wpa2_station.pmk, pmk, MT7921E_WPA2_PMK_SIZE);
     memcpy(mt7921e_wpa2_station.bssid, authenticator, 6U);
     memcpy(mt7921e_wpa2_station.station, supplicant, 6U);
-    mt7921e_wpa2_station.peer_wlan_index = peer_wlan_index;
-    mt7921e_wpa2_station.own_mac_index = own_mac_index;
+    memcpy(&mt7921e_wpa2_station.resources, resources,
+           sizeof(mt7921e_wpa2_station.resources));
+    mt7921e_wpa2_station.association_id = association_id;
+    mt7921e_wpa2_station.qos = qos;
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
     mt7921e_wpa2_station.have_replay_counter = 0U;
@@ -528,8 +534,10 @@ void mt7921e_wpa2_station_reset(void) {
                         sizeof(mt7921e_wpa2_station.anonce));
     memset(mt7921e_wpa2_station.bssid, 0, sizeof(mt7921e_wpa2_station.bssid));
     memset(mt7921e_wpa2_station.station, 0, sizeof(mt7921e_wpa2_station.station));
-    mt7921e_wpa2_station.peer_wlan_index = 0U;
-    mt7921e_wpa2_station.own_mac_index = 0U;
+    memset(&mt7921e_wpa2_station.resources, 0,
+           sizeof(mt7921e_wpa2_station.resources));
+    mt7921e_wpa2_station.association_id = 0U;
+    mt7921e_wpa2_station.qos = 0U;
     mt7921e_wpa2_station.tx_sequence = 0U;
     mt7921e_wpa2_station.replay_counter = 0U;
     mt7921e_wpa2_station.have_replay_counter = 0U;
@@ -545,11 +553,177 @@ mt7921e_wpa2_station_state_t mt7921e_wpa2_station_state(void) {
 }
 
 /*
- * Timer-context worker: accept only AP->station M1 from the configured BSSID,
- * transmit M2 without holding the station lock, then retain PTK for M3.
- * M3 remains queued until the next handshake stage is implemented.
+ * Complete M3 only after validating its MIC, replay counter and ANonce.
+ * Pairwise TK is installed in the AP peer WTBL; GTK goes to the interface
+ * WTBL, which is the station-mode BMC entry. M4 is sent only after both MCU
+ * key updates have been acknowledged.
+ */
+static void mt7921e_wpa2_station_process_m3(void) {
+    uint8_t frame[MT7921E_WPA2_RX_FRAME_MAX];
+    uint8_t bssid[6], station[6], anonce[32];
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE], gtk[16], gtk_id = 0U;
+    size_t frame_length = 0U;
+    uint64_t previous_replay;
+    uint32_t generation;
+    uint16_t peer_wlan, interface_wlan, sequence;
+    uint8_t bss_index, omac_index;
+    mt7921e_resource_handle_t resources;
+
+    memset(frame, 0, sizeof(frame));
+    memset(ptk, 0, sizeof(ptk));
+    memset(gtk, 0, sizeof(gtk));
+    memset(&resources, 0, sizeof(resources));
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.state != MT7921E_WPA2_STATION_WAIT_M3) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+        goto out;
+    }
+    memcpy(bssid, mt7921e_wpa2_station.bssid, sizeof(bssid));
+    memcpy(station, mt7921e_wpa2_station.station, sizeof(station));
+    memcpy(anonce, mt7921e_wpa2_station.anonce, sizeof(anonce));
+    memcpy(ptk, mt7921e_wpa2_station.ptk, sizeof(ptk));
+    memcpy(&resources, &mt7921e_wpa2_station.resources, sizeof(resources));
+    previous_replay = mt7921e_wpa2_station.replay_counter;
+    generation = mt7921e_wpa2_station.generation;
+    sequence = mt7921e_wpa2_station.tx_sequence;
+    mt7921e_wpa2_station.tx_sequence =
+        (uint16_t)((sequence + 1U) & 0x0fffU);
+    peer_wlan = resources.station_wlan_index;
+    interface_wlan = resources.interface_wlan_index;
+    bss_index = resources.bss_index;
+    omac_index = resources.omac_index;
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+
+    if(!mt7921e_resources_valid(&resources))
+        goto out;
+    int queued = mt7921e_wpa2_rx_dequeue(frame, sizeof(frame), &frame_length);
+    if(queued != 1)
+        goto out;
+
+    if(frame_length < 24U || (frame[1] & 0x03U) != 0x02U ||
+       (frame[1] & 0x40U) != 0U ||
+       memcmp(frame + 4U, station, 6U) != 0 ||
+       memcmp(frame + 10U, bssid, 6U) != 0 ||
+       memcmp(frame + 16U, bssid, 6U) != 0)
+        goto out;
+
+    mt7921e_eapol_key_t key;
+    if(mt7921e_wpa2_parse_rx_key(frame, frame_length, &key) != 1 ||
+       mt7921e_wpa2_validate_message3(&key, ptk, anonce,
+                                       previous_replay) < 0 ||
+       mt7921e_wpa2_extract_message3_gtk(&key, ptk + 16U,
+                                          gtk, &gtk_id) < 0)
+        goto out;
+
+    if(!mt7921e_resources_valid(&resources) ||
+       mt7921e_mcu_install_ccmp_key(bss_index, peer_wlan, omac_index,
+                                     0U, ptk + 32U, 500U) < 0)
+        goto out;
+    if(!mt7921e_resources_valid(&resources) ||
+       mt7921e_mcu_install_ccmp_key(bss_index, interface_wlan, omac_index,
+                                     gtk_id, gtk, 500U) < 0)
+        goto out;
+
+    uint8_t m4[MT7921E_WPA2_M4_MPDU_MAX];
+    int m4_length = mt7921e_wpa2_build_message4(
+        ptk, bssid, station, key.replay_counter,
+        sequence, m4, sizeof(m4));
+    if(m4_length < 0 ||
+       !mt7921e_resources_valid(&resources) ||
+       mt7921e_tx_submit_80211(m4, (size_t)m4_length,
+                               peer_wlan, omac_index, 0U, 0) < 0) {
+        mt7921e_crypto_wipe(m4, sizeof(m4));
+        goto out;
+    }
+    mt7921e_crypto_wipe(m4, sizeof(m4));
+
+    flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.generation == generation &&
+       mt7921e_wpa2_station.state == MT7921E_WPA2_STATION_WAIT_M3) {
+        mt7921e_wpa2_station.replay_counter = key.replay_counter;
+        mt7921e_wpa2_station.state =
+            MT7921E_WPA2_STATION_WAIT_PORT_SECURE;
+        printk(KERN_INFO "mt7921e: WPA2 M4 transmitted; securing port\n");
+    }
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+
+out:
+    mt7921e_crypto_wipe(frame, sizeof(frame));
+    mt7921e_crypto_wipe(ptk, sizeof(ptk));
+    mt7921e_crypto_wipe(gtk, sizeof(gtk));
+    mt7921e_crypto_wipe(anonce, sizeof(anonce));
+    mt7921e_crypto_wipe(&resources, sizeof(resources));
+}
+
+/* Retry the controlled-port transition if firmware did not acknowledge it. */
+static void mt7921e_wpa2_station_secure_port(void) {
+    mt7921e_mcu_station_config_t station;
+    mt7921e_resource_handle_t resources;
+    uint32_t generation;
+    memset(&station, 0, sizeof(station));
+    memset(&resources, 0, sizeof(resources));
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.state != MT7921E_WPA2_STATION_WAIT_PORT_SECURE) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+        return;
+    }
+    memcpy(&resources, &mt7921e_wpa2_station.resources, sizeof(resources));
+    station.bss_index = resources.bss_index;
+    station.omac_index = resources.omac_index;
+    station.wlan_index = resources.station_wlan_index;
+    station.association_id = mt7921e_wpa2_station.association_id;
+    station.qos = mt7921e_wpa2_station.qos;
+    memcpy(station.peer_address, mt7921e_wpa2_station.bssid, 6U);
+    station.connection_state = MT7921E_MCU_CONN_STATE_PORT_SECURE;
+    station.newly_created = 0U;
+    generation = mt7921e_wpa2_station.generation;
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+
+    if(!mt7921e_resources_valid(&resources) ||
+       mt7921e_mcu_update_station(&station, 500U) < 0)
+        goto out;
+
+    flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    if(mt7921e_wpa2_station.generation == generation &&
+       mt7921e_wpa2_station.state == MT7921E_WPA2_STATION_WAIT_PORT_SECURE) {
+        mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_SECURED;
+        mt7921e_crypto_wipe(mt7921e_wpa2_station.pmk,
+                            sizeof(mt7921e_wpa2_station.pmk));
+        mt7921e_crypto_wipe(mt7921e_wpa2_station.ptk,
+                            sizeof(mt7921e_wpa2_station.ptk));
+        mt7921e_crypto_wipe(mt7921e_wpa2_station.anonce,
+                            sizeof(mt7921e_wpa2_station.anonce));
+        printk(KERN_INFO "mt7921e: WPA2 four-way handshake complete; port secure\n");
+    }
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+
+out:
+    mt7921e_crypto_wipe(&station, sizeof(station));
+    mt7921e_crypto_wipe(&resources, sizeof(resources));
+}
+
+/*
+ * Poll the station-side four-way handshake. MCU operations are deliberately
+ * outside the station lock; state/generation checks guard every transition.
  */
 static void mt7921e_wpa2_station_worker(void) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    mt7921e_wpa2_station_state_t state = mt7921e_wpa2_station.state;
+    spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
+
+    if(state == MT7921E_WPA2_STATION_WAIT_M3) {
+        mt7921e_wpa2_station_process_m3();
+        return;
+    }
+    if(state == MT7921E_WPA2_STATION_WAIT_PORT_SECURE) {
+        mt7921e_wpa2_station_secure_port();
+        return;
+    }
+    if(state != MT7921E_WPA2_STATION_WAIT_M1)
+        return;
+
     uint8_t frame[MT7921E_WPA2_RX_FRAME_MAX];
     size_t frame_length = 0U;
     uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
@@ -561,17 +735,24 @@ static void mt7921e_wpa2_station_worker(void) {
     int have_previous;
     uint8_t ptk[MT7921E_WPA2_PTK_SIZE];
     uint64_t accepted_replay = 0U;
+    mt7921e_resource_handle_t resources;
 
-    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    memset(frame, 0, sizeof(frame));
+    memset(pmk, 0, sizeof(pmk));
+    memset(ptk, 0, sizeof(ptk));
+    memset(&resources, 0, sizeof(resources));
+
+    flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
     if(mt7921e_wpa2_station.state != MT7921E_WPA2_STATION_WAIT_M1) {
         spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
-        return;
+        goto m1_done;
     }
     memcpy(pmk, mt7921e_wpa2_station.pmk, sizeof(pmk));
     memcpy(bssid, mt7921e_wpa2_station.bssid, sizeof(bssid));
     memcpy(station, mt7921e_wpa2_station.station, sizeof(station));
-    wlan_index = mt7921e_wpa2_station.peer_wlan_index;
-    own_mac_index = mt7921e_wpa2_station.own_mac_index;
+    memcpy(&resources, &mt7921e_wpa2_station.resources, sizeof(resources));
+    wlan_index = resources.station_wlan_index;
+    own_mac_index = resources.omac_index;
     sequence = mt7921e_wpa2_station.tx_sequence;
     mt7921e_wpa2_station.tx_sequence =
         (uint16_t)((sequence + 1U) & 0x0fffU);
@@ -580,27 +761,28 @@ static void mt7921e_wpa2_station_worker(void) {
     generation = mt7921e_wpa2_station.generation;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
+    if(!mt7921e_resources_valid(&resources))
+        goto m1_done;
     int queued = mt7921e_wpa2_rx_dequeue(frame, sizeof(frame), &frame_length);
     if(queued != 1)
-        goto done;
+        goto m1_done;
 
-    /* AP->STA data: Addr1=station, Addr2=AP, Addr3=BSSID. */
     if(frame_length < 24U || (frame[1] & 0x03U) != 0x02U ||
        (frame[1] & 0x40U) != 0U ||
        memcmp(frame + 4U, station, 6U) != 0 ||
        memcmp(frame + 10U, bssid, 6U) != 0 ||
        memcmp(frame + 16U, bssid, 6U) != 0)
-        goto done;
+        goto m1_done;
 
     mt7921e_eapol_key_t key;
     if(mt7921e_wpa2_parse_rx_key(frame, frame_length, &key) != 1)
-        goto done;
+        goto m1_done;
 
     int sent = mt7921e_wpa2_send_message2(
         &key, pmk, bssid, station, wlan_index, own_mac_index,
         sequence, have_previous, previous_replay, &accepted_replay, ptk);
     if(sent < 0)
-        goto done;
+        goto m1_done;
 
     flags = spin_lock_irqsave(&mt7921e_wpa2_station_lock);
     if(mt7921e_wpa2_station.generation == generation &&
@@ -615,10 +797,11 @@ static void mt7921e_wpa2_station_worker(void) {
     }
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
-done:
+m1_done:
     mt7921e_crypto_wipe(frame, sizeof(frame));
     mt7921e_crypto_wipe(pmk, sizeof(pmk));
     mt7921e_crypto_wipe(ptk, sizeof(ptk));
+    mt7921e_crypto_wipe(&resources, sizeof(resources));
 }
 
 static uint8_t mt7921e_rx_frame[MT7921E_DMA_RX_DATA_BUFFER_SIZE];
