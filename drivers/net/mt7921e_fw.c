@@ -359,12 +359,22 @@ static int download_patch(void) {
     uint32_t sections = read_be32(&header->desc.n_region);
     uint8_t sem_status = 0;
 
-    if(patch_semaphore(PATCH_SEM_GET, &sem_status) < 0)
+    printk(KERN_INFO "mt7921e: patch download: requesting semaphore (%u section(s))\n",
+           sections);
+    if(patch_semaphore(PATCH_SEM_GET, &sem_status) < 0) {
+        printk(KERN_ERR "mt7921e: patch semaphore GET failed\n");
         return -1;
-    if(sem_status == PATCH_IS_DOWNLOADED)
+    }
+    printk(KERN_INFO "mt7921e: patch semaphore status=%u\n", sem_status);
+    if(sem_status == PATCH_IS_DOWNLOADED) {
+        printk(KERN_INFO "mt7921e: patch already present; skipping transfer\n");
         return 0;
-    if(sem_status != PATCH_SEM_ACQUIRED)
+    }
+    if(sem_status != PATCH_SEM_ACQUIRED) {
+        printk(KERN_ERR "mt7921e: unexpected patch semaphore status=%u\n",
+               sem_status);
         return -1;
+    }
 
     int result = -1;
     for(uint32_t i = 0; i < sections; i++) {
@@ -382,19 +392,36 @@ static int download_patch(void) {
          * DL_MODE_NEED_RSP unconditionally.
          */
         uint32_t mode = DL_MODE_NEED_RSP;
+        printk(KERN_INFO "mt7921e: patch section %u/%u addr=0x%08x len=%u offset=%u\n",
+               i + 1U, sections, address, length, offset);
         if(length > size ||
-           init_download(address, length, mode) < 0 ||
-           send_firmware_data(firmware.patch.data + offset, length) < 0)
+           init_download(address, length, mode) < 0) {
+            printk(KERN_ERR "mt7921e: patch section %u address setup failed\n",
+                   i + 1U);
             goto release;
+        }
+        if(send_firmware_data(firmware.patch.data + offset, length) < 0) {
+            printk(KERN_ERR "mt7921e: patch section %u data transfer failed\n",
+                   i + 1U);
+            goto release;
+        }
     }
-    if(finish_patch() < 0)
+    printk(KERN_INFO "mt7921e: all patch sections transferred; sending PATCH_FINISH\n");
+    if(finish_patch() < 0) {
+        printk(KERN_ERR "mt7921e: PATCH_FINISH failed\n");
         goto release;
+    }
     result = 0;
 
 release:
     if(patch_semaphore(PATCH_SEM_RELEASE, &sem_status) < 0 ||
-       sem_status != PATCH_SEM_RELEASED)
+       sem_status != PATCH_SEM_RELEASED) {
+        printk(KERN_ERR "mt7921e: patch semaphore RELEASE failed (status=%u)\n",
+               sem_status);
         result = -1;
+    } else {
+        printk(KERN_INFO "mt7921e: patch semaphore released\n");
+    }
     return result;
 }
 
@@ -423,9 +450,19 @@ static int download_ram(void) {
 
         if(feature & FW_FEATURE_OVERRIDE_ADDR)
             override_address = address;
-        if(init_download(address, length, mode) < 0 ||
-           send_firmware_data(firmware.ram.data + offset, length) < 0)
+        printk(KERN_INFO "mt7921e: RAM region %u/%u addr=0x%08x len=%u feature=0x%02x mode=0x%08x\n",
+               i + 1U, (unsigned)trailer->n_region, address, length,
+               feature, mode);
+        if(init_download(address, length, mode) < 0) {
+            printk(KERN_ERR "mt7921e: RAM region %u address setup failed\n",
+                   i + 1U);
             return -1;
+        }
+        if(send_firmware_data(firmware.ram.data + offset, length) < 0) {
+            printk(KERN_ERR "mt7921e: RAM region %u data transfer failed\n",
+                   i + 1U);
+            return -1;
+        }
         offset += length;
     }
 
@@ -434,9 +471,14 @@ static int download_ram(void) {
     uint32_t option = override_address ? FW_START_OVERRIDE : 0;
     write_le32(request, option);
     write_le32(request + 4, override_address);
+    printk(KERN_INFO "mt7921e: starting RAM firmware option=0x%08x override=0x%08x\n",
+           option, override_address);
     if(send_mcu_request(MCU_CMD_FW_START, request, sizeof(request),
-                        &status, 0) < 0)
+                        &status, 0) < 0) {
+        printk(KERN_ERR "mt7921e: FW_START command failed\n");
         return -1;
+    }
+    printk(KERN_INFO "mt7921e: FW_START acknowledged; waiting for N9 readiness\n");
     return 0;
 }
 
@@ -458,6 +500,7 @@ int mt7921e_firmware_download(void) {
         printk(KERN_ERR "mt7921e: RAM firmware download failed\n");
         return -1;
     }
+    printk(KERN_INFO "mt7921e: firmware transferred; polling N9 readiness\n");
     if(mt7921e_wait_firmware_ready(1500U) < 0) {
         printk(KERN_ERR "mt7921e: firmware image transferred but N9 is not ready\n");
         return -1;
