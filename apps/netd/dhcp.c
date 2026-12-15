@@ -218,8 +218,7 @@ static void write_lease(const char *ifname, const dhcp_lease_t *lease) {
             (void) write(fd, buffer, (size_t) n);
         close(fd);
     }
-    if(lease->dns_count)
-        (void) write_dns(lease);
+    (void) write_dns(lease);
 }
 
 static int apply_lease(int ctl, const char *ifname, const dhcp_lease_t *lease,
