@@ -648,27 +648,6 @@ static int compositor_window_boxes(window_t *w) {
     return compositor_window_resizable(w) ? 3 : 2;
 }
 
-static int send_to(window_t *w, gui_msg_t *m) {
-    m->win = w->id;
-    mx_handle_t channel = w->owner ? w->owner->h : MX_HANDLE_INVALID;
-    if(channel == MX_HANDLE_INVALID) {
-        errno = EPIPE;
-        return -1;
-    }
-    return h_channel_write(channel, m, sizeof(*m), 0, 0);
-}
-
-static int send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value) {
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = type;
-    m.x = x;
-    m.y = y;
-    m.code = code;
-    m.value = value;
-    return send_to(w, &m);
-}
-
 /* GUI_FRAME is a completion notification, not a best-effort input event.
  * Keep it pending until the client channel accepts it. A full channel must
  * never make the client wait forever for a frame that was already composed. */
@@ -687,27 +666,13 @@ static void flush_frame_notifications(void) {
         window_t *w = &wins[i];
         if(!w->used || !w->frame_wanted)
             continue;
-        if(send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0) {
+        if(compositor_client_send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0) {
             w->frame_wanted = 0;
             frame_notify_sent++;
         } else {
             frame_notify_retries++;
         }
     }
-}
-
-static int find_window(int client, uint32_t id) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].id == id && wins[i].owner == &clients[client])
-            return i;
-    return -1;
-}
-
-static int find_id(uint32_t id) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
-        if(id && wins[i].used && wins[i].id == id)
-            return i;
-    return -1;
 }
 
 // The surface a popup belongs to in the end (a window or a panel)
@@ -766,7 +731,7 @@ static void announce_gone(uint32_t id) {
 }
 
 static void send_state(int i) {
-    send_simple(&wins[i], GUI_STATE, 0, 0, 0, state_of(&wins[i]));
+    compositor_client_send_simple(&wins[i], GUI_STATE, 0, 0, 0, state_of(&wins[i]));
     announce(i);
 }
 
@@ -775,10 +740,10 @@ static void set_focus(int i) {
         return;
     int old = focus;
     if(old >= 0 && wins[old].used)
-        send_simple(&wins[old], GUI_FOCUS, 0, 0, 0, 0);
+        compositor_client_send_simple(&wins[old], GUI_FOCUS, 0, 0, 0, 0);
     focus = i;
     if(i >= 0)
-        send_simple(&wins[i], GUI_FOCUS, 0, 0, 0, 1);
+        compositor_client_send_simple(&wins[i], GUI_FOCUS, 0, 0, 0, 1);
     if(old >= 0 && wins[old].used)
         announce(root_of(old));
     if(i >= 0)
@@ -799,7 +764,7 @@ static void refocus() {
 
 // Back to the window that had the keyboard before a popup took it
 static void return_focus(uint32_t id) {
-    int r = find_id(id);
+    int r = compositor_client_find_id(wins, id);
     if(r >= 0 && shown(&wins[r]) && wins[r].role != GUI_ROLE_PANEL)
         set_focus(r);
     else
@@ -835,7 +800,7 @@ static void dismiss(int i) {
     if(w->role != GUI_ROLE_POPUP || w->dismissed)
         return;
     w->dismissed = 1;
-    send_simple(w, GUI_POPUP_DONE, 0, 0, 0, 0);
+    compositor_client_send_simple(w, GUI_POPUP_DONE, 0, 0, 0, 0);
     for(int k = 0; k < MAX_WINDOWS; k++)
         if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
             dismiss(k);
@@ -1151,15 +1116,6 @@ static void drop_client(int c) {
     clients[c].h = MX_HANDLE_INVALID;
 }
 
-static void error_to(int c, uint32_t err, uint32_t request) {
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GUI_ERROR;
-    m.code = err;
-    m.value = (int32_t) request;
-    h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
-}
-
 /**
  * GUI_CREATE of client c with a transferred Surface: 0, or an errno for GUI_ERROR
  */
@@ -1173,7 +1129,7 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         if((m->x & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT)) == 0)
             return EINVAL;
     } else if(role == GUI_ROLE_POPUP) {
-        parent = find_window(c, m->ch);     // one of its own surfaces, shown
+        parent = compositor_client_find_window(wins, &clients[c], m->ch);     // one of its own surfaces, shown
         if(parent < 0 || !shown(&wins[parent]))
             return EINVAL;
     } else if(role != GUI_ROLE_WINDOW) {
@@ -1275,7 +1231,7 @@ static int client_request(int c) {
         for(uint32_t k = 0; k < nhandles; k++) h_close(handles[k]);
         return -1;
     }
-    int i = (m.type == GUI_CREATE) ? -1 : find_window(c, m.win);
+    int i = (m.type == GUI_CREATE) ? -1 : compositor_client_find_window(wins, &clients[c], m.win);
     int err = 0;
     switch(m.type) {
         case GUI_CREATE:
@@ -1355,7 +1311,7 @@ static int client_request(int c) {
                 announce_to(c, order[k]);
             break;
         case GUI_MANAGE: {
-            int t = find_id(m.code);
+            int t = compositor_client_find_id(wins, m.code);
             if(t < 0 || wins[t].role != GUI_ROLE_WINDOW) {
                 err = ENOENT;
                 break;
@@ -1369,7 +1325,7 @@ static int client_request(int c) {
             else if(m.value == GUI_MANAGE_MINIMIZE)
                 set_minimized(t, 1);
             else if(m.value == GUI_MANAGE_CLOSE)
-                send_simple(&wins[t], GUI_CLOSE, 0, 0, 0, 0);
+                compositor_client_send_simple(&wins[t], GUI_CLOSE, 0, 0, 0, 0);
             else
                 err = EINVAL;
             break;
@@ -1378,7 +1334,7 @@ static int client_request(int c) {
             err = EINVAL;
     }
     if(err)
-        error_to(c, err, m.type);
+        compositor_client_send_error(&clients[c], err, m.type);
     if(surface >= 0 && (m.type == GUI_CREATE || m.type == GUI_BUFFER))
         h_close(surface);
     return 0;
@@ -1888,7 +1844,7 @@ static void key_event(input_event_t *e) {
         if(focus >= 0 && wins[focus].role == GUI_ROLE_POPUP)
             dismiss(focus);
         else if(focus >= 0)
-            send_simple(&wins[focus], GUI_CLOSE, 0, 0, 0, 0);
+            compositor_client_send_simple(&wins[focus], GUI_CLOSE, 0, 0, 0, 0);
         return;
     }
     if(focus >= 0) {
@@ -1925,13 +1881,13 @@ static void motion() {
         i = -1;
     if(i != hover) {
         if(hover >= 0 && wins[hover].used)
-            send_simple(&wins[hover], GUI_ENTER, 0, 0, 0, 0);
+            compositor_client_send_simple(&wins[hover], GUI_ENTER, 0, 0, 0, 0);
         if(i >= 0)
-            send_simple(&wins[i], GUI_ENTER, cx - wins[i].x, cy - wins[i].y, 0, 1);
+            compositor_client_send_simple(&wins[i], GUI_ENTER, cx - wins[i].x, cy - wins[i].y, 0, 1);
         hover = i;
     }
     if(i >= 0)
-        send_simple(&wins[i], GUI_MOTION, cx - wins[i].x, cy - wins[i].y, buttons, 0);
+        compositor_client_send_simple(&wins[i], GUI_MOTION, cx - wins[i].x, cy - wins[i].y, buttons, 0);
 }
 
 static void button_event(input_event_t *e) {
@@ -1961,7 +1917,7 @@ static void button_event(input_event_t *e) {
             return;
         }
         if(grab >= 0) {
-            send_simple(&wins[grab], GUI_BUTTON, cx - wins[grab].x, cy - wins[grab].y, e->code, 0);
+            compositor_client_send_simple(&wins[grab], GUI_BUTTON, cx - wins[grab].x, cy - wins[grab].y, e->code, 0);
             if(buttons == 0)
                 grab = -1;
         }
@@ -2013,14 +1969,14 @@ static void button_event(input_event_t *e) {
         size_w = w->w;
         size_h = w->h;
     } else if(e->code == BTN_LEFT && part == AT_CLOSE) {
-        send_simple(w, GUI_CLOSE, 0, 0, 0, 0);
+        compositor_client_send_simple(w, GUI_CLOSE, 0, 0, 0, 0);
     } else if(e->code == BTN_LEFT && part == AT_MAX) {
         set_maximized(i, !w->maximized);
     } else if(e->code == BTN_LEFT && part == AT_MIN) {
         set_minimized(i, 1);
     } else if(part == AT_CONTENT) {
         grab = i;
-        send_simple(w, GUI_BUTTON, cx - w->x, cy - w->y, e->code, 1);
+        compositor_client_send_simple(w, GUI_BUTTON, cx - w->x, cy - w->y, e->code, 1);
     }
 }
 
@@ -2078,7 +2034,7 @@ static void mouse_events(input_event_t *ev, int n) {
             int part;
             int w = window_at(cx, cy, &part);
             if(w >= 0 && part == AT_CONTENT)
-                send_simple(&wins[w], GUI_WHEEL, cx - wins[w].x, cy - wins[w].y, 0, e->value);
+                compositor_client_send_simple(&wins[w], GUI_WHEEL, cx - wins[w].x, cy - wins[w].y, 0, e->value);
         }
     }
     if(moved) {
