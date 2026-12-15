@@ -302,7 +302,7 @@ build/test.img: kernel.bin $(APPS) $(SYSTEM_FILES) $(CONFIG_FILES) $(ASSETS_FILE
 
 test-font:
 	mkdir -p $(BUILD)
-	gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude/lib tests/font-kern-test.c lib/font_ot.c -o $(BUILD)/font-kern-test
+	gcc -std=gnu99 -Wall -Wextra -Werror -Iinclude -idirafter include/lib tests/font-kern-test.c lib/font_ot.c -o $(BUILD)/font-kern-test
 	$(BUILD)/font-kern-test
 
 test: build/test.img
