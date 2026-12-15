@@ -364,7 +364,7 @@ static void report_font_profile(const char *phase) {
     gui_font_profile_t profile;
     gui_font_profile_read(&profile);
     fprintf(stderr,
-        "shell: font-profile phase=%s draws=%llu glyphs=%llu prepare_ns=%llu raster_ns=%llu raster_max_ns=%llu blend_ns=%llu blend_max_ns=%llu glyph_pixels=%llu workspace_growths=%llu workspace_bytes=%llu\\n",
+        "shell: font-profile phase=%s draws=%llu glyphs=%llu prepare_ns=%llu raster_ns=%llu raster_max_ns=%llu blend_ns=%llu blend_max_ns=%llu glyph_pixels=%llu workspace_growths=%llu workspace_bytes=%llu\n",
         phase,
         (unsigned long long)profile.draws,
         (unsigned long long)profile.glyphs,
