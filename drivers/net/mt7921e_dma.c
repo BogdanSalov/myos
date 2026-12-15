@@ -735,14 +735,16 @@ static void rx_data_recycle(uint16_t idx) {
  * six-DWORD base descriptor in group order 4, 1, 2, 3, 5. The 802.11 MPDU
  * starts after those groups and the two-byte header-offset padding.
  */
-int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
-                             size_t *frame_length, int8_t *rssi_dbm,
-                             uint8_t *channel) {
+int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
+                                size_t *frame_length, int8_t *rssi_dbm,
+                                uint8_t *channel,
+                                mt7921e_dma_rx_security_t *security) {
     if(frame_length == NULL || rssi_dbm == NULL || channel == NULL)
         return -1;
     *frame_length = 0;
     *rssi_dbm = -127;
     *channel = 0;
+    if(security) memset(security,0,sizeof(*security));
     if(!rings_prepared || !dma_running || frame == NULL || capacity == 0)
         return -1;
 
@@ -768,8 +770,17 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
     uint32_t rxd3 = (uint32_t) raw[12] | ((uint32_t) raw[13] << 8) |
                     ((uint32_t) raw[14] << 16) | ((uint32_t) raw[15] << 24);
 
-    /* Frames with a failed FCS must never enter the BSS cache. */
-    if(rxd1 & (1U << 27)) {
+    if(security) {
+        security->cipher_mode=(uint8_t)((rxd1>>16)&0x1fU);
+        security->key_id=(uint8_t)((rxd1>>21)&0x03U);
+        security->decrypted=(uint8_t)(
+            security->cipher_mode!=0U &&
+            (rxd1&((1U<<23)|(1U<<24)))==0U);
+        security->security_done=(uint8_t)((rxd1>>31)&1U);
+    }
+
+    /* FCS and hardware cipher/MIC failures must never reach protocol code. */
+    if((rxd1 & ((1U << 27)|(1U << 25)|(1U << 26))) != 0U) {
         rx_data_recycle(idx);
         return 0;
     }
@@ -783,8 +794,22 @@ int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
     size_t offset = 24U;
     if(rxd1 & (1U << 14))
         offset += 16U; /* RXD group 4 */
-    if(rxd1 & (1U << 11))
+    if(rxd1 & (1U << 11)) {
+        /* Group 1 carries the six-byte PN for hardware-decrypted frames. */
+        if(security && security->decrypted &&
+           security->cipher_mode==4U) {
+            if(offset>received || received-offset<6U) {
+                rx_data_recycle(idx);
+                return -1;
+            }
+            const uint8_t *iv=raw+offset;
+            security->packet_number=(uint64_t)iv[0] |
+                ((uint64_t)iv[1]<<8) | ((uint64_t)iv[2]<<16) |
+                ((uint64_t)iv[3]<<24) | ((uint64_t)iv[4]<<32) |
+                ((uint64_t)iv[5]<<40);
+        }
         offset += 16U; /* RXD group 1 */
+    }
     if(rxd1 & (1U << 12))
         offset += 8U;  /* RXD group 2 */
 
@@ -1019,4 +1044,11 @@ void mt7921e_dma_release(void) {
 
 int mt7921e_dma_is_prepared(void) {
     return rings_prepared;
+}
+
+int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,
+                             size_t *frame_length, int8_t *rssi_dbm,
+                             uint8_t *channel) {
+    return mt7921e_dma_rx_data_poll_ex(frame,capacity,frame_length,
+                                       rssi_dbm,channel,NULL);
 }
