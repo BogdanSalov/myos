@@ -103,7 +103,6 @@ static int scan_networks(netd_client_t *client) {
         return 1;
 
     printf("Scanning");
-    fflush(stdout);
     for(unsigned elapsed = 0; elapsed < 60U; elapsed++) {
         wifi_scan_status_t status;
         st = netd_client_wifi_scan_status(client, &status);
@@ -123,8 +122,7 @@ static int scan_networks(netd_client_t *client) {
             return 1;
         }
         putchar('.');
-        fflush(stdout);
-        sleep(1);
+            sleep(1);
     }
     fprintf(stderr, "\nwifi: scan timed out after 60 seconds\n");
     return 1;
@@ -252,8 +250,7 @@ static int connect_network(netd_client_t *client, const char *ssid,
                    status.bssid[0], status.bssid[1], status.bssid[2],
                    status.bssid[3], status.bssid[4], status.bssid[5]);
             printf("Waiting for DHCP");
-            fflush(stdout);
-            for(unsigned dhcp_wait = 0; dhcp_wait < 30U; dhcp_wait++) {
+                    for(unsigned dhcp_wait = 0; dhcp_wait < 30U; dhcp_wait++) {
                 netd_interface_t interface;
                 st = netd_client_get_interface(client, "wlan0", 0, &interface);
                 if(st == MX_OK && interface.ipv4_address != 0) {
@@ -266,8 +263,7 @@ static int connect_network(netd_client_t *client, const char *ssid,
                     return 0;
                 }
                 putchar('.');
-                fflush(stdout);
-                sleep(1);
+                            sleep(1);
             }
             printf("\nWi-Fi is connected, but DHCP did not configure IPv4 within 30 seconds.\n");
             return 0;
@@ -318,8 +314,7 @@ static int interactive(netd_client_t *client) {
     printf("MyOS Wi-Fi manager. Type 'help' or 'quit'.\n");
     for(;;) {
         printf("wifi> ");
-        fflush(stdout);
-        if(fgets(line, sizeof(line), stdin) == NULL)
+            if(fgets(line, sizeof(line), stdin) == NULL)
             return 0;
         char *args[5];
         int argc = 0;
