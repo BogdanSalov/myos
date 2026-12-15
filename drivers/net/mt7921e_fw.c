@@ -50,7 +50,6 @@
 #define FW_FEATURE_SET_KEY_MASK     (3U << 1)
 #define FW_FEATURE_ENCRYPT_MODE     (1U << 4)
 #define FW_FEATURE_OVERRIDE_ADDR    (1U << 5)
-#define FW_FEATURE_NON_DL           (1U << 6)
 #define FW_START_OVERRIDE           (1U << 0)
 
 typedef struct __attribute__((packed)) {
@@ -437,14 +436,12 @@ static int download_ram(void) {
         if(feature & FW_FEATURE_ENCRYPT_MODE)
             mode |= DL_CONFIG_ENCRY_MODE_SEL;
 
-        if(!(feature & FW_FEATURE_NON_DL)) {
-            if(feature & FW_FEATURE_OVERRIDE_ADDR)
-                override_address = address;
-            if(init_download(address, length, mode,
-                             address == 0x200000U || address == 0x900000U) < 0 ||
-               send_firmware_data(firmware.ram.data + offset, length) < 0)
-                return -1;
-        }
+        if(feature & FW_FEATURE_OVERRIDE_ADDR)
+            override_address = address;
+        if(init_download(address, length, mode,
+                         address == 0x200000U || address == 0x900000U) < 0 ||
+           send_firmware_data(firmware.ram.data + offset, length) < 0)
+            return -1;
         offset += length;
     }
 
