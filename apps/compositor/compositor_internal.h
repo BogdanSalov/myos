@@ -55,6 +55,12 @@ void compositor_window_frame_box(const window_t *w, int *x, int *y, int *fw, int
 int compositor_window_box_x(const window_t *w, int n);
 int compositor_window_boxes(const window_t *w);
 
+int compositor_client_send(window_t *w, gui_msg_t *m);
+int compositor_client_send_simple(window_t *w, uint32_t type, int x, int y, uint32_t code, int value);
+int compositor_client_find_window(const window_t *windows, const client_t *client, uint32_t id);
+int compositor_client_find_id(const window_t *windows, uint32_t id);
+void compositor_client_send_error(client_t *client, uint32_t err, uint32_t request);
+
 #define PROFILE_WINDOW 256
 
 /* Shared internal helpers between compositor translation units. */
