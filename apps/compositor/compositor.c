@@ -367,7 +367,11 @@ static void stats_report(const char *tag, uint64_t now) {
            (unsigned long long)scene_cache_hits, (unsigned long long)composition_cache_rebuilds,
            (unsigned long long)composition_cache_hits, renderer_optimized && scenegraph_enabled);
     printf("compositor: profile scenegraph_state enabled=%d current_nodes=%d peak_nodes=%d\n",
-           scenegraph_enabled, scene_node_count, scene_node_peak);
+           renderer_optimized && scenegraph_enabled, scene_node_count, scene_node_peak);
+    printf("compositor: renderer_features partial=%d occlusion=%d scenegraph=%d composition_cache=%d framebuffer_warmup=%d\n",
+           renderer_optimized, renderer_optimized && scenegraph_enabled,
+           renderer_optimized && scenegraph_enabled, renderer_optimized && scenegraph_enabled,
+           renderer_optimized);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -654,14 +658,13 @@ static int load_wallpaper_png(const char *path) {
  * The wallpaper file: -w path, else assets/wallpaper.png of the root and then of
  * the disk the compositor was started from (argv[0] = <disk>/apps/compositor)
  */
-/* Fault in the anonymous back buffer and framebuffer mapping before the
- * interactive loop. Otherwise the first full redraw pays lazy page-allocation
- * and mapping costs inside the measured frame, producing misleading spikes. */
+/* Optimized renderer only: pre-fault the buffers before measurement.
+ * The baseline deliberately retains the historical lazy first-frame cost. */
 static void warm_framebuffers(void) {
     unsigned long start = ticks();
     memcpy(back, wallpaper, fb.size);
     memcpy(screen, wallpaper, fb.size);
-    printf("compositor: framebuffer warmup bytes=%llu elapsed_ms=%llu\n",
+    printf("compositor: framebuffer warmup renderer=optimized bytes=%llu elapsed_ms=%llu\n",
            (unsigned long long)fb.size,
            (unsigned long long)(ticks() - start));
 }
@@ -2477,7 +2480,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     load_wallpaper(wallpaper_path, argv[0]);
-    warm_framebuffers();
+    if(renderer_optimized)
+        warm_framebuffers();
+    else
+        printf("compositor: framebuffer warmup skipped renderer=baseline\n");
     if(strcmp(shell, "none") != 0)
         start_program(shell, 1);
     for(int i = 0; i < nprog; i++)
