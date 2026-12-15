@@ -56,6 +56,8 @@
 #define MT7921E_TOP_LPCR_HOST_FW_OWN  (1U << 0)
 #define MT7921E_TOP_LPCR_HOST_DRV_OWN (1U << 1)
 #define MT7921E_WFSYS_INIT_DONE       (1U << 4)
+#define MT7921E_PCIE_MAC_PM            0x00010194U
+#define MT7921E_PCIE_MAC_PM_L0S_DIS    (1U << 8)
 #define MT7921E_DRIVER_OWN_TIMEOUT_MS 500U
 #define MT7921E_WFSYS_READY_TIMEOUT_MS 500U
 #define MT7921E_TX_RING16_EXT_CTRL   (MT7921E_WFDMA0_BASE + 0x640U)
@@ -273,6 +275,14 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
     if(driver_own() < 0)
         goto fail;
     driver_owned = 1;
+
+    /* Match mt7921e_mcu_init(): disable PCIe L0s before firmware download. */
+    uint32_t pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
+    mmio_write32(dma_mmio, MT7921E_PCIE_MAC_PM,
+                 pcie_pm | MT7921E_PCIE_MAC_PM_L0S_DIS);
+    pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
+    if(!(pcie_pm & MT7921E_PCIE_MAC_PM_L0S_DIS))
+        goto fail;
 
     /* Observe ROM/WFSYS readiness; do not reset the subsystem during probe. */
     for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
