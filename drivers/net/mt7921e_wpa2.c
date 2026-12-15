@@ -9,6 +9,7 @@
 #include <lib/string.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_crypto.h>
+#include <proc/spinlock.h>
 
 #define FC_TYPE_MASK       0x000cU
 #define FC_TYPE_DATA       0x0008U
@@ -270,4 +271,91 @@ int mt7921e_wpa2_parse_rx_key(const void *mpdu, size_t mpdu_length,
     key->key_data = body + EAPOL_KEY_FIXED;
     key->key_data_length = key_data_length;
     return 1;
+}
+
+
+/*
+ * EAPOL-Key frames are copied out of the DMA-owned RX buffer before it is
+ * reused. The queue is deliberately small and never overwrites an older
+ * handshake message; a full queue is reported to the caller.
+ */
+typedef struct {
+    size_t length;
+    uint8_t data[MT7921E_WPA2_RX_FRAME_MAX];
+} mt7921e_wpa2_rx_slot_t;
+
+static mt7921e_wpa2_rx_slot_t mt7921e_wpa2_rx_queue[MT7921E_WPA2_RX_QUEUE_DEPTH];
+static unsigned mt7921e_wpa2_rx_head;
+static unsigned mt7921e_wpa2_rx_tail;
+static unsigned mt7921e_wpa2_rx_count;
+static spinlock_t mt7921e_wpa2_rx_lock = SPINLOCK_INIT("mt7921e EAPOL RX");
+
+int mt7921e_wpa2_rx_enqueue(const void *mpdu, size_t mpdu_length) {
+    mt7921e_eapol_key_t parsed;
+    if(mpdu == NULL || mpdu_length == 0U ||
+       mpdu_length > MT7921E_WPA2_RX_FRAME_MAX)
+        return -1;
+
+    int parsed_result = mt7921e_wpa2_parse_rx_key(mpdu, mpdu_length, &parsed);
+    if(parsed_result <= 0)
+        return parsed_result;
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    if(mt7921e_wpa2_rx_count == MT7921E_WPA2_RX_QUEUE_DEPTH) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        return -1;
+    }
+
+    mt7921e_wpa2_rx_slot_t *slot =
+        &mt7921e_wpa2_rx_queue[mt7921e_wpa2_rx_tail];
+    memcpy(slot->data, mpdu, mpdu_length);
+    slot->length = mpdu_length;
+    mt7921e_wpa2_rx_tail =
+        (mt7921e_wpa2_rx_tail + 1U) % MT7921E_WPA2_RX_QUEUE_DEPTH;
+    mt7921e_wpa2_rx_count++;
+    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+    return 1;
+}
+
+int mt7921e_wpa2_rx_dequeue(void *mpdu, size_t capacity, size_t *mpdu_length) {
+    if(mpdu_length != NULL)
+        *mpdu_length = 0U;
+    if(mpdu == NULL || mpdu_length == NULL)
+        return -1;
+
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    if(mt7921e_wpa2_rx_count == 0U) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        return 0;
+    }
+
+    mt7921e_wpa2_rx_slot_t *slot =
+        &mt7921e_wpa2_rx_queue[mt7921e_wpa2_rx_head];
+    *mpdu_length = slot->length;
+    if(capacity < slot->length) {
+        spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+        return -2; /* Keep the frame queued so the worker can retry. */
+    }
+
+    memcpy(mpdu, slot->data, slot->length);
+    memset(slot->data, 0, slot->length);
+    slot->length = 0U;
+    mt7921e_wpa2_rx_head =
+        (mt7921e_wpa2_rx_head + 1U) % MT7921E_WPA2_RX_QUEUE_DEPTH;
+    mt7921e_wpa2_rx_count--;
+    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
+    return 1;
+}
+
+void mt7921e_wpa2_rx_queue_clear(void) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_wpa2_rx_lock);
+    for(unsigned i = 0; i < MT7921E_WPA2_RX_QUEUE_DEPTH; i++) {
+        memset(mt7921e_wpa2_rx_queue[i].data, 0,
+               sizeof(mt7921e_wpa2_rx_queue[i].data));
+        mt7921e_wpa2_rx_queue[i].length = 0U;
+    }
+    mt7921e_wpa2_rx_head = 0U;
+    mt7921e_wpa2_rx_tail = 0U;
+    mt7921e_wpa2_rx_count = 0U;
+    spin_unlock_irqrestore(&mt7921e_wpa2_rx_lock, flags);
 }
