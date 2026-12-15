@@ -1447,9 +1447,29 @@ static void compose() {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
             raster_clip_enabled = 0;
-            uint64_t stage_start_ns = profile_now_ns();
+            uint64_t window_start_ns = profile_now_ns();
+            uint64_t stage_start_ns = window_start_ns;
+            uint64_t surface_start_ns = profile_now_ns();
             uint8_t *save = back; back = screen;
             blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
+            uint64_t surface_end_ns = profile_now_ns();
+            if(surface_end_ns >= surface_start_ns) {
+                uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
+                t->profile_surface_ns += surface_elapsed;
+                if(surface_elapsed < t->profile_surface_min_ns) t->profile_surface_min_ns = surface_elapsed;
+                if(surface_elapsed > t->profile_surface_max_ns) t->profile_surface_max_ns = surface_elapsed;
+                t->profile_surface_pixels += (uint64_t)fb.width * fb.height;
+                t->profile_blit_calls++;
+            }
+            uint64_t window_end_ns = profile_now_ns();
+            if(window_end_ns >= window_start_ns) {
+                uint64_t window_elapsed = window_end_ns - window_start_ns;
+                t->profile_render_ns += window_elapsed;
+                if(window_elapsed < t->profile_render_min_ns) t->profile_render_min_ns = window_elapsed;
+                if(window_elapsed > t->profile_render_max_ns) t->profile_render_max_ns = window_elapsed;
+                if(window_elapsed > 16000000ULL) t->profile_slow_frames++;
+                t->profile_frames++;
+            }
             stats.fullscreen_frames++; stats.surface_blits++;
             uint64_t stage_end_ns = profile_now_ns();
             if(stage_end_ns >= stage_start_ns) {
