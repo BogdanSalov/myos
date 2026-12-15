@@ -1453,7 +1453,7 @@ static void key_event(input_event_t *e) {
     if(e->value == 1 && ctrl_alt && e->code == KC_R) {
         renderer_optimized = !renderer_optimized;
         mark_full_dirty();
-        printf("compositor: renderer switched to %s\\n",
+        printf("compositor: renderer switched to %s\n",
                renderer_optimized ? "optimized" : "baseline");
         return;
     }
@@ -1781,7 +1781,7 @@ int main(int argc, char **argv) {
             if(strcmp(mode, "baseline") == 0) renderer_optimized = 0;
             else if(strcmp(mode, "optimized") == 0) renderer_optimized = 1;
             else {
-                printf("compositor: invalid renderer mode: %s\\n", mode);
+                printf("compositor: invalid renderer mode: %s\n", mode);
                 return 2;
             }
         } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
@@ -1815,7 +1815,7 @@ int main(int argc, char **argv) {
         }
     }
     enabled = 1;
-    printf("compositor: renderer=%s (Ctrl+Alt+R toggles)\\n",
+    printf("compositor: renderer=%s (Ctrl+Alt+R toggles)\n",
            renderer_optimized ? "optimized" : "baseline");
     if(seat.fb < 0 || ioctl(seat.fb, FBIOGET_INFO, &fb) < 0) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
