@@ -56,7 +56,7 @@ int main(void) {
 
     memset(gpos,0,sizeof(gpos));
     gpos_header(gpos);
-    /* PairPos format 1: xAdvance(first)=-80, xPlacement(second)=+5. */
+    /* PairPos format 1: xAdvance(first)=-80; placement is not an advance. */
     put16(gpos+46,1); put16(gpos+48,20);
     put16(gpos+50,4); put16(gpos+52,1); put16(gpos+54,1);
     put16(gpos+56,12);
