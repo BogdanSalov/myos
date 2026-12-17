@@ -49,7 +49,7 @@ $(APPS) $(SYSTEM_FILES): $(CONFIG_MK)
 
 .PHONY: build kernel apps config-check FORCE
 build: kernel apps
-kernel: kernel.bin
+kernel: $(KERNEL_BIN)
 apps: $(APPS) $(SYSTEM_FILES)
 config-check:
 	@echo "PLATFORM=$(PLATFORM) CC=$(CC) LD=$(LD)"

@@ -13,4 +13,4 @@ configure:
 	sh tools/configure.sh $(CONFIGURE_ARGS)
 
 clean:
-	rm -rf build kernel.bin
+	rm -rf build

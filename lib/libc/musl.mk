@@ -43,7 +43,7 @@ DYN_RPATH := -Wl,-rpath,/system/lib
 $(info musl: $(MUSL_LIBC) looks for libraries in /lib:/usr/lib, not /system/lib (see tools/musl-build.sh))
 endif
 endif
-# For make-disk.sh and tools/usb.sh: the tree copied to /system (empty: none)
+# For tools/make-disk.sh and tools/usb.sh: the tree copied to /system (empty: none)
 SYSTEM_DIR := $(if $(SYSTEM_FILES),$(SYS))
 export SYSTEM_DIR
 

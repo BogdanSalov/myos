@@ -393,14 +393,21 @@ static const uint8_t gpt_basic_data[16] = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0
 static const uint8_t gpt_esp[16] = {0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
                                     0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
 
+static uint32_t fat_volume_id(const bootsector_t *bs) {
+    const uint8_t *raw = (const uint8_t *)bs;
+    unsigned offset = bs->bpb.fat_sectors == 0 ? 67 : 39;
+    return raw[offset] | (uint32_t)raw[offset + 1] << 8 |
+           (uint32_t)raw[offset + 2] << 16 | (uint32_t)raw[offset + 3] << 24;
+}
+
 /**
  * Tries a partition: leaves its boot sector in bs and sets part_offset if it holds FAT
  */
-static int try_partition(fat_fs_t *fs, uint64_t start, bootsector_t *bs) {
+static int try_partition(fat_fs_t *fs, uint64_t start, bootsector_t *bs, const uint32_t *uuid) {
     if(start == 0 || start > 0xFFFFFFFFULL)
         return 0;
     fs->minfo.part_offset = (uint32_t) start;
-    if(sec_read(fs, 0, bs) && fat_bs_valid(bs))
+    if(sec_read(fs, 0, bs) && fat_bs_valid(bs) && (!uuid || fat_volume_id(bs) == *uuid))
         return 1;
     fs->minfo.part_offset = 0;
     return 0;
@@ -410,7 +417,7 @@ static int try_partition(fat_fs_t *fs, uint64_t start, bootsector_t *bs) {
  * GUID partition table (behind a protective MBR): basic data and EFI system
  * partitions are tried in order
  */
-static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs) {
+static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uuid) {
     uint8_t header[SECTOR_SIZE];
     // Partition tables count in blocks of the disk (4KB on "4Kn" disks)
     uint32_t scale = (fs->dev->block_size > SECTOR_SIZE) ? fs->dev->block_size / SECTOR_SIZE : 1;
@@ -430,7 +437,7 @@ static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs) {
         uint8_t *e = header + byte % SECTOR_SIZE;
         if(memcmp(e, gpt_basic_data, 16) != 0 && memcmp(e, gpt_esp, 16) != 0)
             continue;
-        if(try_partition(fs, *(uint64_t *) (e + 32) * scale, bs))
+        if(try_partition(fs, *(uint64_t *) (e + 32) * scale, bs, uuid))
             return 1;
     }
     fs->minfo.part_offset = 0;
@@ -441,7 +448,7 @@ static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs) {
  * MBR partition table: the FAT partitions are tried in order; a protective MBR
  * (type 0xEE) means the disk uses GPT
  */
-static int find_partition(fat_fs_t *fs, bootsector_t *bs) {
+static int find_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uuid) {
     uint8_t mbr[SECTOR_SIZE];
     memcpy(mbr, bs, SECTOR_SIZE);
     if(mbr[510] != 0x55 || mbr[511] != 0xAA)
@@ -453,13 +460,13 @@ static int find_partition(fat_fs_t *fs, bootsector_t *bs) {
         uint32_t scale = (fs->dev->block_size > SECTOR_SIZE) ? fs->dev->block_size / SECTOR_SIZE : 1;
         if(entry[4] == 0xEE)
             gpt = 1;
-        else if(fat_partition_type(entry[4]) && try_partition(fs, (uint64_t) lba * scale, bs))
+        else if(fat_partition_type(entry[4]) && try_partition(fs, (uint64_t) lba * scale, bs, uuid))
             return 1;
     }
-    return gpt && find_gpt_partition(fs, bs);
+    return gpt && find_gpt_partition(fs, bs, uuid);
 }
 
-static void fat_read_bpb(fat_fs_t *fs) {
+static void fat_read_bpb(fat_fs_t *fs, const uint32_t *uuid) {
     fat_invalidate(fs);
     memset(&fs->minfo, 0, sizeof(fs->minfo));     // cluster_sectors 0: not mounted
 
@@ -470,15 +477,14 @@ static void fat_read_bpb(fat_fs_t *fs) {
 
     if(!fat_bs_valid(bs)) {
         // Hard disk with a partition table: the first partition with a FAT filesystem
-        if(!find_partition(fs, bs))
+        if(!find_partition(fs, bs, uuid))
             return;
+    } else if(uuid && fat_volume_id(bs) != *uuid) {
+        return;
     }
 
     fat_mount_info_t *m = &fs->minfo;
-    // Volume serial number (blkid's UUID "XXXX-XXXX"): extended boot record of FAT32 or FAT12/16
-    const uint8_t *raw = (const uint8_t *) bs;
-    int id_off = (bs->bpb.fat_sectors == 0) ? 67 : 39;
-    m->volume_id = raw[id_off] | (raw[id_off + 1] << 8) | (raw[id_off + 2] << 16) | ((uint32_t) raw[id_off + 3] << 24);
+    m->volume_id = fat_volume_id(bs);
     m->n_sectors = (bs->bpb.n_sectors == 0) ? bs->bpb.long_sectors : bs->bpb.n_sectors;
     m->fat_offset = bs->bpb.reserved_sectors;
     m->fat_size = (bs->bpb.fat_sectors == 0) ? bs->bpb_ext.fat_sectors : bs->bpb.fat_sectors;
@@ -1627,8 +1633,14 @@ static const file_ops_t fat_file_ops = {
 /* Mount                                                                     */
 /* ------------------------------------------------------------------------- */
 
+typedef struct {
+    device_t *device;
+    const uint32_t *uuid;
+} fat_mount_source_t;
+
 static int fat_fs_mount(mount_t *m, void *source) {
-    device_t *dev = (device_t *) source;
+    const fat_mount_source_t *selection = source;
+    device_t *dev = selection ? selection->device : NULL;
     if(dev == NULL)
         return VFS_EINVAL;
     if(dev->mounted)
@@ -1644,7 +1656,7 @@ static int fat_fs_mount(mount_t *m, void *source) {
     fat_node_t *n = kmalloc(sizeof(fat_node_t));
     if(fs->walk_entry == NULL || fs->lookup_entry == NULL || n == NULL)
         goto nomem;
-    fat_read_bpb(fs);
+    fat_read_bpb(fs, selection->uuid);
     if(fs->minfo.cluster_sectors == 0) {
         kfree(n);
         kfree(fs->walk_entry);
@@ -1686,9 +1698,16 @@ static void fat_fs_unmount(mount_t *m) {
     kfree(fs);
 }
 
-fs_type_t fat_fs_type = {
+static fs_type_t fat_fs_type = {
     .name = "fat",
     .mount = fat_fs_mount,
     .unmount = fat_fs_unmount,
     .flags = FS_NO_HOLES,
 };
+
+int fat_mount_device(const char *path, device_t *dev, const uint32_t *uuid) {
+    if(dev == NULL)
+        return VFS_EINVAL;
+    fat_mount_source_t source = { .device = dev, .uuid = uuid };
+    return vfs_mount(path, &fat_fs_type, dev->mount, &source);
+}

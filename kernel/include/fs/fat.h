@@ -93,8 +93,8 @@ typedef struct directory {
 void to_dos_file_name(char *name, char *str);
 void to_normal_file_name(char *name, char *str);
 
-// Mount with vfs_mount(path, &fat_fs_type, name, device): each mount has its own lock
-extern fs_type_t fat_fs_type;
+// Mount the first FAT volume, or select its serial number when uuid is provided.
+int fat_mount_device(const char *path, device_t *dev, const uint32_t *uuid);
 
 #endif
 

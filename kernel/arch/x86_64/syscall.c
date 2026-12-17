@@ -785,7 +785,7 @@ static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
         if(st.type != FS_DIR)
             return E(ENOTDIR);
     }
-    return R(vfs_mount(abs, &fat_fs_type, dev->mount, dev));
+    return R(fat_mount_device(abs, dev, NULL));
 }
 
 /* umount2(target, flags): no flags (MNT_FORCE, MNT_DETACH) */

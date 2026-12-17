@@ -37,8 +37,8 @@ static int is_disk(device_t *d) {
 }
 
 // Mounts dev on "/"; with need_shell only if it has /apps/sh
-static int try_root(device_t *dev, int need_shell) {
-    if(vfs_mount("/", &fat_fs_type, dev->mount, dev) < 0)
+static int try_root(device_t *dev, int need_shell, const uint32_t *uuid) {
+    if(fat_mount_device("/", dev, uuid) < 0)
         return 0;
     if(need_shell && vfs_type("/apps/sh") != FS_FILE) {
         vfs_unmount("/");
@@ -77,12 +77,9 @@ static int parse_uuid(const char *s, uint32_t *id) {
 static int root_by_uuid(uint32_t id) {
     for(int i = 0; i < device_count(); i++) {
         device_t *d = get_dev_by_id(i);
-        if(d == NULL || d->mounted || !try_root(d, 0))
+        if(d == NULL || d->mounted || !try_root(d, 0, &id))
             continue;
-        if(d->fs_id == id)
-            return 1;
-        vfs_unmount("/");
-        strcpy(root_name, "tmpfs");
+        return 1;
     }
     return 0;
 }
@@ -99,7 +96,7 @@ void vfs_mount_boot() {
             printk(KERN_ERR "root=%s: no disk with that filesystem\n", want);
     } else if(asked && strcmp(want, "tmpfs") != 0) {
         device_t *dev = get_dev_by_name(want);
-        if(dev && try_root(dev, 0))
+        if(dev && try_root(dev, 0, NULL))
             found = 1;
         else
             printk(KERN_ERR "root=%s: no such disk or no filesystem on it\n", want);
@@ -120,7 +117,7 @@ void vfs_mount_boot() {
                 device_t *d = get_dev_by_id(i);
                 if(d == NULL || d->mounted || ((pass == 0 || pass == 2) && !is_disk(d)))
                     continue;
-                found = try_root(d, pass < 2);
+                found = try_root(d, pass < 2, NULL);
             }
         }
     }
@@ -147,7 +144,7 @@ void vfs_mount_boot() {
             continue;
         char path[32];
         snprintf(path, sizeof(path), "/mnt/%s", d->mount);
-        if(vfs_mount(path, &fat_fs_type, d->mount, d) == 0)
+        if(fat_mount_device(path, d, NULL) == 0)
             printk("Mounted %s on %s (%s)\n", d->mount, path, d->fsname);
     }
 }

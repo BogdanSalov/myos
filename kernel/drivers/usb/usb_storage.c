@@ -408,7 +408,7 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     if(usb_running()) {
         char path[32];
         snprintf(path, sizeof(path), "/mnt/%s", name);
-        if(vfs_mount(path, &fat_fs_type, name, dev) == 0)
+        if(fat_mount_device(path, dev, NULL) == 0)
             printk("Mounted %s on %s (%s)\n", name, path, dev->fsname);
     }
     return 0;

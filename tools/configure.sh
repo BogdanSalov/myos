@@ -44,8 +44,8 @@ esac
 case "$IMAGE_SIZE" in
     ''|*[!0-9]*) echo "configure: image size must be an integer in MiB" >&2; exit 2 ;;
 esac
-if [ "$IMAGE_SIZE" -lt 40 ] || [ "$IMAGE_SIZE" -gt 2000000 ]; then
-    echo "configure: image size must be between 40 and 2000000 MiB" >&2
+if [ "$IMAGE_SIZE" -lt 44 ] || [ "$IMAGE_SIZE" -gt 2000000 ]; then
+    echo "configure: image size must be between 44 and 2000000 MiB" >&2
     exit 2
 fi
 . "$platforms/$ARCH/toolchain.sh"

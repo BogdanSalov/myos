@@ -3,11 +3,11 @@
 # The EFI loader passes root=UUID through the UBS command-line record.
 
 set -e
+. tools/disk-layout.sh
 
 STATE=.usb-drive
+KERNEL_BIN=${KERNEL_BIN:-build/kernel/kernel.bin}
 EFI_LOADER=${EFI_LOADER:-build/uefi/x86_64-unknown-uefi/release/BOOTX64.efi}
-ESP_GUID=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
-LABEL=MYOS
 
 die() { echo "usb: $*" >&2; exit 1; }
 
@@ -35,7 +35,7 @@ usb_disks() {
 mountpoint_of() { findmnt -no TARGET -S "$1" 2>/dev/null | head -1; }
 
 check_files() {
-    for f in kernel.bin "$EFI_LOADER" build/bin/ls build/bin/core/init apps/init/init.cfg apps/netd/dns.cfg; do
+    for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/ls build/bin/core/init apps/init/init.cfg apps/netd/dns.cfg; do
         [ -f "$f" ] || die "$f not found: run make first"
     done
 }
@@ -77,47 +77,53 @@ unmount_part() {
     fi
 }
 
-# Copy the EFI loader, kernel, arguments and runtime files to the ESP.
-copy_files() {
-    local part=$1 stage uuid
-    uuid=$(lsblk -no UUID "$part" | head -1)
-    [ -n "$uuid" ] || die "no UUID on $part"
+copy_partition() (
+    local part=$1 source=$2
     mount_part "$part"
-    stage=$(mktemp -d)
-    mkdir -p "$stage/EFI/BOOT" "$stage/EFI/MyOS" "$stage/apps/core" "$stage/config"
-    cp "$EFI_LOADER" "$stage/EFI/BOOT/BOOTX64.EFI"
-    cp kernel.bin "$stage/EFI/MyOS/KERNEL.ELF"
-    printf 'root=UUID=%s%s' "$uuid" "${BOOT_ARGS:+ $BOOT_ARGS}" > "$stage/EFI/MyOS/BOOT.CFG"
-    for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
-        cp "$program" "$stage/apps/${program#build/bin/}"
-    done
-    sh tools/stage-resources.sh "$stage" ||
-        { rm -rf "$stage"; unmount_part "$part"; die "cannot stage resources"; }
-    # /system/lib: libc.so and the dynamic linker (Makefile: from MUSL_DIR)
-    SYSTEM_DIR=${SYSTEM_DIR-build/system}
-    if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then
-        cp -r "$SYSTEM_DIR" "$stage/system"
-    fi
+    trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
-    # FAT keeps no owners or modes: a plain copy, as root if the mount isn't ours
-    local cp_as=
-    [ -w "$MNT" ] || cp_as=as_root
-    if ! $cp_as cp -r "$stage/." "$MNT/"; then
-        rm -rf "$stage"; unmount_part "$part"; die "copy failed"
-    fi
-    rm -rf "$stage"
-    if [ "$UNMOUNT" = no ]; then
-        echo "== Written (sync); left mounted on $MNT as it was: unmount it before removing the drive"
+    if [ -w "$MNT" ]; then
+        cp -r "$source/." "$MNT/"
     else
-        echo "== Unmounting"
+        as_root cp -r "$source/." "$MNT/"
     fi
-    unmount_part "$part"
+)
+
+copy_files() (
+    local esp=$1 root=$2 stage uuid
+    uuid=$(lsblk -dno UUID "$root")
+    [ -n "$uuid" ] || die "no FAT UUID on $root"
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' EXIT
+    mkdir -p "$stage/esp/EFI/BOOT" "$stage/esp/EFI/MyOS" "$stage/root/apps/core"
+    cp "$EFI_LOADER" "$stage/esp/EFI/BOOT/BOOTX64.EFI"
+    cp "$KERNEL_BIN" "$stage/esp/EFI/MyOS/KERNEL.ELF"
+    myos_boot_config "$uuid" > "$stage/esp/EFI/MyOS/BOOT.CFG"
+    for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
+        cp "$program" "$stage/root/apps/${program#build/bin/}"
+    done
+    sh tools/stage-resources.sh "$stage/root"
+    local system_dir=${SYSTEM_DIR-build/system}
+    if [ -n "$system_dir" ] && [ -d "$system_dir" ]; then
+        cp -r "$system_dir" "$stage/root/system"
+    fi
+    copy_partition "$root" "$stage/root"
+    copy_partition "$esp" "$stage/esp"
+)
+
+find_partition_by_role() {
+    local disk=$1 type=$2 label=$3
+    lsblk -lnpo NAME,PARTTYPE,PARTLABEL "$disk" |
+        awk -v type="$type" -v label="$label" '
+            tolower($2) == tolower(type) && $3 == label { found = $1; count++ }
+            END { if (count == 1) print found; else exit 1 }
+        '
 }
 
 cmd_init() {
     local dev=$1
     check_files
-    for tool in sfdisk wipefs mkfs.fat lsblk findmnt; do
+    for tool in sfdisk wipefs mkfs.fat lsblk findmnt blkid; do
         command -v $tool >/dev/null || die "$tool not found"
     done
 
@@ -139,6 +145,9 @@ cmd_init() {
     if [ -z "$USB_ANY_DISK" ] && ! is_usb_disk "$dev"; then
         die "$dev is not a USB or removable disk: refusing to erase it"
     fi
+    [ "$(field LOG-SEC "$dev")" = 512 ] || die "$dev requires a 512-byte logical sector layout"
+    [ "$(lsblk -bdno SIZE "$dev")" -ge $((44 * 1024 * 1024)) ] ||
+        die "$dev is too small (minimum: 44 MiB)"
     local p m
     for p in $(lsblk -lnpo NAME "$dev"); do
         m=$(mountpoint_of "$p")
@@ -165,69 +174,73 @@ cmd_init() {
         fi
     done
 
-    echo "== Partitioning $dev: GPT, one EFI System Partition"
+    echo "== Partitioning $dev: GPT, EFI System and MyOS root partitions"
     # The signatures of the old partitions first (Ventoy's exFAT and VTOYEFI...),
     # then the partition tables (GPT at both ends, MBR)
     for p in $(lsblk -lnpo NAME,TYPE "$dev" | awk '$2 == "part" { print $1 }'); do
         as_root wipefs -qa "$p"
     done
     as_root wipefs -qa "$dev"
-    printf 'label: gpt\nstart=2048, type=%s, name="%s"\n' $ESP_GUID $LABEL | as_root sfdisk -q "$dev"
+    myos_partition_table | as_root sfdisk -q "$dev"
     command -v udevadm >/dev/null && as_root udevadm settle 2>/dev/null || true
 
-    local part='' _
+    local esp root _
     for _ in $(seq 50); do
-        part=$(lsblk -lnpo NAME,TYPE "$dev" | awk '$2 == "part" { print $1; exit }')
-        [ -n "$part" ] && [ -b "$part" ] && break
-        part=
+        esp=$(find_partition_by_role "$dev" "$ESP_GUID" "$ESP_LABEL") || esp=
+        root=$(find_partition_by_role "$dev" "$ROOT_GUID" "$ROOT_LABEL") || root=
+        [ -b "$esp" ] && [ -b "$root" ] && break
         sleep 0.1
     done
-    [ -n "$part" ] || die "the new partition of $dev didn't appear"
+    [ -b "$esp" ] && [ -b "$root" ] || die "the two new partitions of $dev did not appear"
 
-    echo "== Formatting $part as FAT32"
-    as_root mkfs.fat -F 32 -n $LABEL "$part" >/dev/null
+    echo "== Formatting $esp (FAT16) and $root (FAT32)"
+    as_root mkfs.fat -F 16 -s 1 -n "$ESP_LABEL" "$esp" >/dev/null
+    as_root mkfs.fat -F 32 -n "$ROOT_LABEL" "$root" >/dev/null
     local uuid
-    uuid=$(as_root blkid -p -s UUID -o value "$part")
-    [ -n "$uuid" ] || die "no UUID on $part after formatting"
+    uuid=$(as_root blkid -p -s UUID -o value "$root")
+    [ -n "$uuid" ] || die "no UUID on $root after formatting"
+    copy_files "$esp" "$root"
     echo "$uuid" > "$STATE"
-
-    copy_files "$part"
-    echo "== Done: $dev (filesystem UUID $uuid, saved in $STATE)"
+    echo "== Done: $dev (root UUID $uuid, saved in $STATE)"
     echo "Boot the PC from it in UEFI mode (Secure Boot off). After changes: make usb"
 }
 
 # --- update -------------------------------------------------------------------
 
-find_part() {
-    local uuid p
+find_root() {
+    local uuid part disk
     if [ -f "$STATE" ]; then
         uuid=$(cat "$STATE")
-        p=$(lsblk -lnpo NAME,UUID | awk -v u="$uuid" '$2 == u { print $1; exit }')
-        [ -n "$p" ] || p=$(blkid -U "$uuid" 2>/dev/null || true)
-        [ -n "$p" ] || die "the drive (UUID $uuid) is not plugged in. Another drive: make usb-init"
-        echo "$p"
-        return
+        part=$(lsblk -lnpo NAME,UUID | awk -v u="$uuid" 'toupper($2) == toupper(u) { print $1 }')
+        [ -n "$part" ] || die "the root volume (UUID $uuid) is not plugged in"
+    else
+        part=$(for disk in $(usb_disks); do
+            find_partition_by_role "$disk" "$ROOT_GUID" "$ROOT_LABEL" || true
+        done)
     fi
-    # No saved drive: the only MYOS partition on a USB drive
-    local found='' d
-    for d in $(usb_disks); do
-        for p in $(lsblk -lnpo NAME,LABEL "$d" | awk -v l=$LABEL '$2 == l { print $1 }'); do
-            found="$found $p"
-        done
-    done
-    set -- $found
-    [ $# = 1 ] || die "no drive prepared by make usb-init found (MYOS partitions on USB:${found:- none})"
-    uuid=$(lsblk -no UUID "$1" | head -1)
-    [ -n "$uuid" ] && echo "$uuid" > "$STATE"
-    echo "$1"
+    [ -n "$part" ] && [ -b "$part" ] ||
+        die "expected exactly one MyOS root volume; select or prepare a two-partition USB drive"
+    printf '%s\n' "$part"
 }
 
 cmd_update() {
     check_files
-    local part
-    part=$(find_part)
-    copy_files "$part"
-    echo "== Done: the kernel and programs are on $part"
+    local root esp disk uuid
+    root=$(find_root)
+    disk=$(lsblk -dno PKNAME "$root")
+    [ -n "$disk" ] || die "$root has no parent disk"
+    disk="/dev/$disk"
+    if [ -z "$USB_ANY_DISK" ] && ! is_usb_disk "$disk"; then
+        die "$disk is not a USB or removable disk"
+    fi
+    [ "$(find_partition_by_role "$disk" "$ROOT_GUID" "$ROOT_LABEL")" = "$root" ] ||
+        die "$root is not a MyOS root partition. Back up an older USB before using make usb-init"
+    esp=$(find_partition_by_role "$disk" "$ESP_GUID" "$ESP_LABEL") ||
+        die "no matching MyOS EFI partition on $disk"
+    copy_files "$esp" "$root"
+    uuid=$(lsblk -dno UUID "$root")
+    printf '%s\n' "$uuid" > "$STATE"
+    echo "== Done: EFI files on $esp, system files on $root"
 }
 
 case "$1" in

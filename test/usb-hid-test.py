@@ -73,13 +73,8 @@ def main():
     a = ap.parse_args()
     os.makedirs("build", exist_ok=True)
 
-    cfg = "build/grub-hidtest-%s.cfg" % a.tag
-    with open(cfg, "w") as f:
-        f.write("set default=0\nset timeout=0\ninsmod all_video\n"
-                "menuentry \"MyOS USB HID test\" {\n    multiboot2 /boot/kernel.bin single %s\n"
-                "    set gfxpayload=1024x768x32,1024x768,auto\n    boot\n}\n" % a.cmdline)
     img = "build/test-hid-%s.img" % a.tag
-    subprocess.run(["bash", "make-disk.sh", img], env=dict(os.environ, GRUB_CFG=cfg), stdout=subprocess.DEVNULL,
+    subprocess.run(["bash", "tools/make-disk.sh", img], env=dict(os.environ, BOOT_ARGS=("single " + a.cmdline).strip()), stdout=subprocess.DEVNULL,
                    check=True)
 
     code = (glob.glob("/usr/share/edk2/ovmf/OVMF_CODE.fd") + glob.glob("/usr/share/OVMF/OVMF_CODE_4M.fd") +

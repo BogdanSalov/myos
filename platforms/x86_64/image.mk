@@ -55,9 +55,9 @@ $(BUILD)/boot.cfg: FORCE
 	@printf '%s' "$$MYOS_IMAGE_BOOT_ARGS" > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
-IMAGE_INPUTS := kernel.bin $(EFI_LOADER) $(APPS) $(SYSTEM_FILES) $(RESOURCE_FILES) $(CONFIG_MK)
-$(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg make-disk.sh platforms/x86_64/image.mk
-	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash make-disk.sh $@ $(IMAGE_SIZE)
+IMAGE_INPUTS := $(KERNEL_BIN) $(EFI_LOADER) $(APPS) $(SYSTEM_FILES) $(RESOURCE_FILES) $(CONFIG_MK)
+$(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg tools/make-disk.sh tools/disk-layout.sh platforms/x86_64/image.mk
+	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash tools/make-disk.sh $@ $(IMAGE_SIZE)
 
 $(QEMU_VARS): $(OVMF_VARS)
 	@test -n "$(OVMF_CODE)" && test -n "$(OVMF_VARS)" || { echo "Install OVMF or set OVMF_CODE and OVMF_VARS"; exit 1; }
@@ -76,7 +76,7 @@ run: image $(QEMU_VARS)
 qemu-debug: image $(QEMU_VARS)
 	$(QEMU) $(QEMU_ARGS) -no-reboot -d int,cpu_reset -D $(BUILD)/qemu-debug.log -s
 
-usb-init usb: $(IMAGE_INPUTS) tools/usb.sh
+usb-init usb: $(IMAGE_INPUTS) tools/usb.sh tools/disk-layout.sh
 usb-init:
 	bash tools/usb.sh init $(DEV)
 usb:
