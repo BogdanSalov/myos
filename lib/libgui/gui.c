@@ -10,13 +10,13 @@
 #include <libsys.h>
 #include <gui_draw.h>
 #include <gui_text.h>
-#define QUEUE 64
 static int sock = H_INVALID;
 static gui_window_t *windows = NULL;
-static gui_msg_t queue[QUEUE];
-static int q_head = 0, q_count = 0;
+static gui_msg_t *queue;
+static size_t q_head, q_count, q_capacity;
 static int screen_w = 0, screen_h = 0;
 static void handle(gui_msg_t *m);
+static int reserve_event(void);
 static void enqueue(gui_msg_t *m);
 
 int gui_connect(void) {
@@ -48,7 +48,8 @@ static void free_window(gui_window_t *w) {
 void gui_disconnect(void) {
     while(windows) { gui_window_t *n = windows->next; free_window(windows); windows = n; }
     if(sock != H_INVALID) h_close(sock);
-    sock = H_INVALID; q_head = q_count = 0;
+    sock = H_INVALID;
+    free(queue); queue = NULL; q_head = q_count = q_capacity = 0;
 }
 static int send_msg(gui_msg_t *m, int handle) {
     if(sock == H_INVALID) { errno = ENOTCONN; return -1; }
@@ -77,9 +78,24 @@ static void handle(gui_msg_t *m) {
     gui_window_t *w = gui_window(m->win);
     if(w && m->type == GUI_FRAME) w->frame_pending = 0;
 }
+static int reserve_event(void) {
+    if(q_count < q_capacity) return 0;
+    size_t capacity = q_capacity ? q_capacity * 2 : 64;
+    if(capacity < q_capacity || capacity > SIZE_MAX / sizeof(*queue)) {
+        errno = ENOMEM;
+        return -1;
+    }
+    gui_msg_t *next = malloc(capacity * sizeof(*next));
+    if(!next) { errno = ENOMEM; return -1; }
+    for(size_t i = 0; i < q_count; i++)
+        next[i] = queue[(q_head + i) % q_capacity];
+    free(queue);
+    queue = next; q_head = 0; q_capacity = capacity;
+    return 0;
+}
 static void enqueue(gui_msg_t *m) {
-    if(q_count == QUEUE) { q_head = (q_head + 1) % QUEUE; q_count--; }
-    queue[(q_head + q_count) % QUEUE] = *m; q_count++;
+    queue[(q_head + q_count) % q_capacity] = *m;
+    q_count++;
 }
 static int new_buffer(int w, int h, uint32_t **pixels, int *vmo_out, int *surface_out) {
     size_t size = (size_t)w * h * 4;
@@ -116,6 +132,9 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     int transfer = h_duplicate(win->surface, H_RIGHTS_SURFACE);
     if(transfer < 0 || send_msg(m, transfer) < 0) { int e = errno; if(transfer >= 0) h_close(transfer); free_window(win); errno = e; return NULL; }
     while(1) {
+        if(reserve_event() < 0) {
+            int e = errno; free_window(win); gui_disconnect(); errno = e; return NULL;
+        }
         int r = read_msg(m, -1);
         if(r < 0) { free_window(win); errno = ECONNRESET; return NULL; }
         if(r == 0) continue;
@@ -163,7 +182,9 @@ int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
     m.type = GUI_DAMAGE; m.win = win->id;
     if(w <= 0 || h <= 0) { x = y = 0; w = win->canvas.width; h = win->canvas.height; }
     m.x = x; m.y = y; m.w = w; m.h = h;
-    win->frame_pending = 1; return send_msg(&m, -1);
+    if(send_msg(&m, -1) < 0) return -1;
+    win->frame_pending = 1;
+    return 0;
 }
 int gui_resize(gui_window_t *win, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
@@ -185,19 +206,22 @@ int gui_resize(gui_window_t *win, int w, int h) {
         errno = e; return -1;
     }
 
+    gui_msg_t m; memset(&m, 0, sizeof(m));
+    m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
+    int transfer = h_duplicate(surface, H_RIGHTS_SURFACE);
+    if(transfer < 0 || send_msg(&m, transfer) < 0) {
+        int e = errno;
+        if(transfer >= 0) h_close(transfer);
+        munmap(px, (size_t)w * h * 4); h_close(surface); h_close(vmo);
+        errno = e; return -1;
+    }
     munmap(old_pixels, old_size);
     h_close(win->surface);
     h_close(win->vmo);
     win->vmo = vmo;
     win->surface = surface;
     win->canvas = new_canvas;
-
-    gui_msg_t m; memset(&m, 0, sizeof(m));
-    m.type = GUI_BUFFER; m.win = win->id; m.w = w; m.h = h;
-    int transfer = h_duplicate(surface, H_RIGHTS_SURFACE);
-    if(transfer < 0) return -1;
     win->frame_pending = 1;
-    if(send_msg(&m, transfer) < 0) { int e = errno; h_close(transfer); errno = e; return -1; }
     return 0;
 }
 int gui_move(gui_window_t *win, int x, int y) {
@@ -225,7 +249,7 @@ int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0);
 int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
 int gui_pending(void) { return q_count; }
 int gui_event(gui_event_t *ev, int timeout_ms) {
-    if(q_count) { *ev = queue[q_head]; q_head = (q_head + 1) % QUEUE; q_count--; return 1; }
+    if(q_count) { *ev = queue[q_head]; q_head = (q_head + 1) % q_capacity; q_count--; return 1; }
     int r = read_msg(ev, timeout_ms);
     if(r == 1) handle(ev);
     return r;

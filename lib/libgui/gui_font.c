@@ -8,6 +8,8 @@
 #include <time.h>
 
 #define GUI_FONT_CURVE_STEPS 64u
+#define GUI_GLYPH_CACHE_SIZE 256u
+#define GUI_GLYPH_CACHE_MAX_BYTES (1024u * 1024u)
 
 static gui_font_profile_t gui_profile;
 
@@ -25,6 +27,13 @@ void gui_font_profile_reset(void) {
     memset(&gui_profile, 0, sizeof(gui_profile));
 }
 
+typedef struct {
+    uint16_t glyph;
+    uint32_t size;
+    int valid;
+    font_render_bitmap_t bitmap;
+} gui_cached_glyph_t;
+
 struct gui_font {
     uint8_t *data;
     size_t data_size;
@@ -32,6 +41,7 @@ struct gui_font {
     uint32_t pixel_size;
     font_render_workspace_t workspace;
     font_render_bitmap_t bitmap;
+    gui_cached_glyph_t cache[GUI_GLYPH_CACHE_SIZE];
 };
 
 static int64_t floor_div_i64(int64_t n, int64_t d) {
@@ -224,6 +234,8 @@ void gui_font_destroy(gui_font_t *font) {
     free(font->workspace.contour_vertex_ends);
     free(font->workspace.vertices);
     free(font->bitmap.pixels);
+    for(size_t i = 0; i < GUI_GLYPH_CACHE_SIZE; i++)
+        free(font->cache[i].bitmap.pixels);
     memset(font, 0, sizeof(*font));
     free(font);
 }
@@ -309,6 +321,11 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
         if(gxbase>INT_MAX || gxbase<INT_MIN ||
            adjusted_baseline>INT_MAX || adjusted_baseline<INT_MIN)
             return GUI_FONT_E_OVERFLOW;
+        gui_cached_glyph_t *entry = &font->cache[glyph % GUI_GLYPH_CACHE_SIZE];
+        font_render_bitmap_t *bitmap = &font->bitmap;
+        if(entry->valid && entry->glyph == glyph && entry->size == font->pixel_size) {
+            bitmap = &entry->bitmap;
+        } else {
         uint64_t prepare_start = profile_now_ns();
         int rc=prepare_glyph(font,glyph);
         uint64_t prepare_end = profile_now_ns();
@@ -324,17 +341,33 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
             if(elapsed > gui_profile.rasterize_max_ns) gui_profile.rasterize_max_ns = elapsed;
         }
         if(rc!=FONT_RENDER_OK) return GUI_FONT_E_FONT;
+        size_t bytes = (size_t)font->bitmap.width * font->bitmap.height;
+        if(bytes <= GUI_GLYPH_CACHE_MAX_BYTES / GUI_GLYPH_CACHE_SIZE) {
+            uint8_t *pixels = bytes ? malloc(bytes) : NULL;
+            if(!bytes || pixels) {
+                if(bytes) memcpy(pixels, font->bitmap.pixels, bytes);
+                free(entry->bitmap.pixels);
+                entry->bitmap = font->bitmap;
+                entry->bitmap.pixels = pixels;
+                entry->bitmap.capacity = bytes;
+                entry->glyph = glyph;
+                entry->size = font->pixel_size;
+                entry->valid = 1;
+                bitmap = &entry->bitmap;
+            }
+        }
+        }
         gui_profile.glyphs++;
-        gui_profile.glyph_pixels += (uint64_t)font->bitmap.width * font->bitmap.height;
+        gui_profile.glyph_pixels += (uint64_t)bitmap->width * bitmap->height;
         uint64_t blend_start = profile_now_ns();
-        int64_t gx0=gxbase+font->bitmap.left;
-        int64_t gy0=adjusted_baseline-font->bitmap.top;
-        for(uint32_t row=0;row<font->bitmap.height;row++) {
+        int64_t gx0=gxbase+bitmap->left;
+        int64_t gy0=adjusted_baseline-bitmap->top;
+        for(uint32_t row=0;row<bitmap->height;row++) {
             int64_t gy=gy0+row;
             if(gy<0 || gy>=canvas->height) continue;
-            for(uint32_t col=0;col<font->bitmap.width;col++) {
-                uint8_t alpha=font->bitmap.pixels[(size_t)row*
-                                                   font->bitmap.width+col];
+            for(uint32_t col=0;col<bitmap->width;col++) {
+                uint8_t alpha=bitmap->pixels[(size_t)row*
+                                                   bitmap->width+col];
                 int64_t gx=gx0+col;
                 if(!alpha || gx<0 || gx>=canvas->width) continue;
                 gui_rect_t clip=canvas->clip_stack[canvas->clip_depth-1];
@@ -351,7 +384,7 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
             gui_profile.blend_ns += elapsed;
             if(elapsed > gui_profile.blend_max_ns) gui_profile.blend_max_ns = elapsed;
         }
-        pen+=font->bitmap.advance;
+        pen+=bitmap->advance;
         pen+=scale_font_units_wide((int64_t)current_pair.first.x_advance+
                                    (have_previous?previous_pair.second.x_advance:0),
                                    font->pixel_size,font->face.units_per_em);
