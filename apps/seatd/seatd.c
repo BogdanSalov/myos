@@ -1,6 +1,6 @@
 /*
  * seatd: gives the screen and the input devices to one session at a time
- * (include/lib/seat.h). Started by init; the service "seat" of init's
+ * (lib/libseat/include/seat.h). Started by init; the service "seat" of init's
  * registry (libsys/svc.h).
  *
  * Sessions connect through the registry and register virtual terminals:
@@ -13,7 +13,7 @@
  * may) and keeps that descriptor; showing a session makes its open the fb
  * master and hands it an fd handle to that open.
  *
- * The input devices are channels (include/lib/input.h): seatd is the one
+ * The input devices are channels (kernel/include/shared/input.h): seatd is the one
  * program connected to the kernel's keyboard and mouse (mx_input_connect).
  * The session shown gets a new channel per device (its end without WRITE)
  * and seatd forwards every message of the device to it. Leaving a session

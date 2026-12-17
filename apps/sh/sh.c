@@ -668,7 +668,7 @@ static int builtin(stage_t *st) {
     } else if(strcmp(name, "halt") == 0 || strcmp(name, "reboot") == 0) {
         int off = strcmp(name, "halt") == 0;
         printf(off ? "Shutting down\n" : "Rebooting\n");
-        // init stops the programs first (config/init.cfg); if it can't, the kernel directly
+        // init stops the programs first (apps/init/init.cfg); if it can't, the kernel directly
         if(getpid() != 1 && kill(1, off ? SIGUSR2 : SIGTERM) == 0) {
             for(int i = 0; i < 100; i++)
                 msleep(100);

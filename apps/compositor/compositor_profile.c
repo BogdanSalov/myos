@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include <lib/time.h>
+#include <time.h>
 
 #include "compositor_internal.h"
 

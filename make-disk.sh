@@ -1,26 +1,7 @@
 #!/bin/bash
 #
-# Creates a hard disk image that boots with UEFI only (QEMU + OVMF, real PCs):
-#   - GPT partition table with one EFI System Partition, FAT32 (or FAT16), label MYOS, at 1MiB
-#     (the protective MBR is written by sfdisk; there is no BIOS boot code)
-#   - GRUB for UEFI (x86_64-efi): /EFI/BOOT/BOOTX64.EFI on the ESP (the removable media
-#     path, found by the firmware without a boot entry; Secure Boot must be off: GRUB is unsigned)
-#   - /boot/kernel.bin, /boot/grub/grub.cfg and the GRUB modules on the partition
-#   - the programs (build/bin) in /apps, where the console looks for commands
-#   - the system programs (build/bin/core: init, seatd, consoled) in /apps/core
-#   - /config (the config/ tree): init.cfg (what init starts), net/, applications/*.desktop
-#   - /assets (the assets/ tree): wallpaper.png of the compositor
-#   - /system/lib: musl's libc.so and the dynamic linker ld-myos.so (when built, see Makefile)
-#
-# No root, loop devices or mounting needed: everything is written into the image file.
-#
-# Usage:   ./make-disk.sh [image] [size in MB] [32|16]     (default: disk.img 64 32)
-#          FAT32 needs at least 40 MB, FAT16 at least 20 MB (and at most 2047 MB)
-# Needs:   sfdisk (util-linux), mkfs.fat (dosfstools), mtools,
-#          grub2-mkimage / grub-mkimage with the UEFI modules
-#          (Fedora: grub2-tools grub2-efi-x64-modules, Debian/Ubuntu: grub-efi-amd64-bin)
-# Run `make` first: the script uses kernel.bin and the compiled programs.
-#
+# Create a GPT disk with a FAT ESP, MyOS EFI loader, kernel and userspace.
+# Run from the repository root after building the kernel and EFI loader.
 
 set -e
 
@@ -40,35 +21,13 @@ if [ "$SIZE_MB" -lt $MIN_MB ] || [ "$SIZE_MB" -gt $MAX_MB ]; then
     exit 1
 fi
 
-# GRUB_CFG=file: another GRUB configuration (make test uses one that passes "autotest")
-GRUB_CFG=${GRUB_CFG:-grub.cfg}
-
-for f in kernel.bin "$GRUB_CFG" build/bin/ls build/bin/systest build/bin/core/init; do
+EFI_LOADER=${EFI_LOADER:-build/uefi/x86_64-unknown-uefi/release/BOOTX64.efi}
+for f in kernel.bin "$EFI_LOADER" build/bin/ls build/bin/core/init; do
     if [ ! -f "$f" ]; then
-        echo "$f not found: run make first"
+        echo "Missing build artifact: $f" >&2
         exit 1
     fi
 done
-
-MKIMAGE=$(command -v grub2-mkimage || command -v grub-mkimage || true)
-if [ -z "$MKIMAGE" ]; then
-    echo "grub2-mkimage / grub-mkimage not found"
-    exit 1
-fi
-
-find_mods() {
-    for d in /usr/lib/grub/$1 /usr/lib/grub2/$1 /usr/share/grub2/$1; do
-        if [ -f "$d/$2" ]; then
-            echo "$d"
-            return
-        fi
-    done
-}
-GRUB_EFI_MODS=$(find_mods x86_64-efi multiboot2.mod)
-if [ -z "$GRUB_EFI_MODS" ]; then
-    echo "GRUB UEFI modules not found (Fedora: grub2-efi-x64-modules, Debian/Ubuntu: grub-efi-amd64-bin)"
-    exit 1
-fi
 
 for tool in sfdisk mkfs.fat mcopy mmd; do
     if ! command -v $tool >/dev/null; then
@@ -106,37 +65,20 @@ else
     mkfs.fat -F 16 -n MYOS -r 512 -h $PART_START --offset=$PART_START "$IMG" $PART_KB >/dev/null 2> >(grep -v "block count mismatch" >&2)
 fi
 
-# GRUB finds the partition by its label, so the disk can be hd0, hd1...
-cat > "$TMP/early.cfg" <<'EOF'
-search --no-floppy --label MYOS --set=root
-set prefix=($root)/boot/grub
-EOF
-
-echo "== Building GRUB for UEFI"
-"$MKIMAGE" -O x86_64-efi -d "$GRUB_EFI_MODS" -o "$TMP/BOOTX64.EFI" -c "$TMP/early.cfg" -p /boot/grub \
-    part_gpt fat search normal configfile multiboot2 all_video efi_gop echo
-
-echo "== Copying the kernel, GRUB files and programs"
-mmd -i "$M" ::/boot ::/boot/grub
-mcopy -i "$M" kernel.bin ::/boot/kernel.bin
-mcopy -i "$M" "$GRUB_CFG" ::/boot/grub/grub.cfg
-# All the modules, so that insmod works from the GRUB command line too
-mmd -i "$M" ::/boot/grub/x86_64-efi ::/EFI ::/EFI/BOOT
-mcopy -i "$M" "$GRUB_EFI_MODS"/*.mod "$GRUB_EFI_MODS"/*.lst ::/boot/grub/x86_64-efi/
-mcopy -i "$M" "$TMP/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-mmd -i "$M" ::/apps
-mcopy -i "$M" $(find build/bin -maxdepth 1 -type f) ::/apps/
-mmd -i "$M" ::/apps/core
-mcopy -i "$M" build/bin/core/* ::/apps/core/
-# /config = the whole config/ tree: init.cfg (what init, pid 1, starts), net/dns.cfg
-# (name servers for host; dhcpc writes net/dhcp.cfg there), applications/*.desktop
-# (the programs of shell's start menu)
-mcopy -s -i "$M" config ::/config
-# /assets = the assets/ tree (the compositor's wallpaper.png); ASSETS_DIR from the
-# Makefile (empty: none; unset: assets if it is there)
-ASSETS_DIR=${ASSETS_DIR-assets}
-if [ -n "$ASSETS_DIR" ] && [ -d "$ASSETS_DIR" ]; then
-    mcopy -s -i "$M" "$ASSETS_DIR" ::/assets
+echo "== Copying the MyOS EFI loader, kernel and programs"
+mmd -i "$M" ::/EFI ::/EFI/BOOT ::/EFI/MyOS
+mcopy -i "$M" "$EFI_LOADER" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i "$M" kernel.bin ::/EFI/MyOS/KERNEL.ELF
+printf '%s' "${BOOT_ARGS:-}" > "$TMP/boot.cfg"
+mcopy -i "$M" "$TMP/boot.cfg" ::/EFI/MyOS/BOOT.CFG
+mmd -i "$M" ::/apps ::/apps/core
+for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
+    mcopy -i "$M" "$program" "::/apps/${program#build/bin/}"
+done
+sh tools/stage-resources.sh "$TMP/rootfs"
+mcopy -s -i "$M" "$TMP/rootfs/config" ::/config
+if [ -d "$TMP/rootfs/assets" ]; then
+    mcopy -s -i "$M" "$TMP/rootfs/assets" ::/assets
 fi
 # Shared libraries and the dynamic linker (Makefile: build/system from MUSL_DIR;
 # SYSTEM_DIR empty: none; unset: build/system if it is there)

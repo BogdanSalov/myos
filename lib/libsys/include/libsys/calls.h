@@ -1,0 +1,217 @@
+#ifndef LIBSYS_CALLS_H
+#define LIBSYS_CALLS_H
+
+#include <libsys/types.h>
+#include <libsys/status.h>
+
+/*
+ * libsys calls. Naming: mx_<object>_<action>, where object is the kind of
+ * kernel object (handle, object = any object, event, timer, channel, vmo,
+ * process, thread, waitset) and action a verb (create, close, read, wait_one,
+ * get_info...). Every call returns an mx_status_t; what it makes or finds
+ * comes back through out pointers, which are the last arguments (they may be
+ * NULL where noted). Timeouts are relative (MX_MSEC(100), MX_TIME_INFINITE).
+ */
+
+// --- Handles (any type) --------------------------------------------------
+// Closing MX_HANDLE_INVALID does nothing and returns MX_OK
+mx_status_t mx_handle_close(mx_handle_t h);
+// A new handle to the same object with rights (a subset, or MX_RIGHT_SAME_RIGHTS)
+mx_status_t mx_handle_duplicate(mx_handle_t h, mx_rights_t rights, mx_handle_t *out);
+// The same, and h is closed (needs no MX_RIGHT_DUPLICATE)
+mx_status_t mx_handle_replace(mx_handle_t h, mx_rights_t rights, mx_handle_t *out);
+
+// --- Objects (any type) --------------------------------------------------
+// Waits until (signals & waitfor) != 0; observed (or NULL) gets the signals
+// also on MX_ERR_TIMED_OUT
+mx_status_t mx_object_wait_one(mx_handle_t h, mx_signals_t waitfor, mx_duration_t timeout,
+                               mx_signals_t *observed);
+// Waits for any of count (1..MX_WAIT_MANY_MAX) items; each item's pending gets its signals
+mx_status_t mx_object_wait_many(mx_wait_item_t *items, uint32_t count, mx_duration_t timeout);
+// Clears, then sets signals (events: MX_SIGNAL_SIGNALED; any object: MX_SIGNAL_USER*).
+// One system call: safe in a signal handler
+mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set);
+mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out);
+// Rights granted to this handle, not the object's maximum rights.
+mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out);
+
+// --- Event: only signals -------------------------------------------------
+mx_status_t mx_event_create(uint32_t options, mx_handle_t *out);    // options 0
+
+/*
+ * --- Timer ----------------------------------------------------------------
+ * MX_SIGNAL_SIGNALED when it fires. set arms it (again) at deadline (a point
+ * of mx_clock_get_monotonic, or from now with MX_TIMER_RELATIVE), then every
+ * period if period > 0 (>= MX_TIMER_MIN_PERIOD). ack: how many times it fired
+ * since the last ack (0: not yet), clears SIGNALED. cancel disarms it
+ */
+mx_status_t mx_timer_create(uint32_t options, mx_handle_t *out);    // options 0
+mx_status_t mx_timer_set(mx_handle_t h, mx_time_t deadline, mx_duration_t period,
+                         uint32_t options);
+mx_status_t mx_timer_start_once(mx_handle_t h, mx_duration_t after);      // fires once, after that
+mx_status_t mx_timer_cancel(mx_handle_t h);
+mx_status_t mx_timer_ack(mx_handle_t h, uint64_t *count);           // count may be NULL
+
+/*
+ * --- Channel --------------------------------------------------------------
+ * Two ends; a message (up to MX_CHANNEL_MAX_BYTES bytes and
+ * MX_CHANNEL_MAX_HANDLES handles) written to one is read whole from the other,
+ * in order. Written handles leave the writer (each needs MX_RIGHT_TRANSFER; a
+ * failed write keeps them all). read: MX_ERR_SHOULD_WAIT when empty,
+ * MX_ERR_PEER_CLOSED when empty and the peer is gone, MX_ERR_BUFFER_TOO_SMALL
+ * (the message stays, the actual sizes are returned). actual_* may be NULL
+ */
+mx_status_t mx_channel_create(uint32_t options, mx_handle_t *out0, mx_handle_t *out1);
+mx_status_t mx_channel_write(mx_handle_t h, const void *bytes, uint32_t num_bytes,
+                             const mx_handle_t *handles, uint32_t num_handles);
+mx_status_t mx_channel_read(mx_handle_t h, void *bytes, uint32_t num_bytes,
+                            mx_handle_t *handles, uint32_t num_handles,
+                            uint32_t *actual_bytes, uint32_t *actual_handles);
+// Waits for a message (or the peer to close) up to timeout, then reads it
+mx_status_t mx_channel_read_wait(mx_handle_t h, void *bytes, uint32_t num_bytes,
+                                 mx_handle_t *handles, uint32_t num_handles,
+                                 mx_duration_t timeout,
+                                 uint32_t *actual_bytes, uint32_t *actual_handles);
+// Writes a request and reads the next message as its reply (one call in
+// flight on the channel at a time: there are no transaction ids)
+mx_status_t mx_channel_call(mx_handle_t h, const mx_channel_call_args_t *args, mx_duration_t timeout,
+                            uint32_t *actual_bytes, uint32_t *actual_handles);
+
+/*
+ * --- VMO: shared memory --------------------------------------------------
+ * Zeroed memory of a fixed size (up to MX_VMO_MAX_SIZE). read/write: actual
+ * (may be NULL) is short at the end. map: options = MX_VM_PERM_* (each needs
+ * the right: READ, WRITE; and MX_RIGHT_MAP) | MX_VM_SPECIFIC (at addr);
+ * offset page aligned. Every mapping, in any process, sees the same pages
+ * and keeps them after the handles are closed; munmap removes one
+ */
+mx_status_t mx_vmo_create(uint64_t size, uint32_t options, mx_handle_t *out);
+mx_status_t mx_vmo_read(mx_handle_t h, void *buf, uint64_t offset, uint64_t len,
+                        uint64_t *actual);
+mx_status_t mx_vmo_write(mx_handle_t h, const void *buf, uint64_t offset, uint64_t len,
+                         uint64_t *actual);
+mx_status_t mx_vmo_get_size(mx_handle_t h, uint64_t *size);
+mx_status_t mx_vmo_map(mx_handle_t h, void *addr, uint64_t offset, uint64_t len,
+                       uint32_t options, void **out);
+
+/*
+ * --- File descriptors <-> handles ----------------------------------------
+ * from_fd: a handle (MX_OBJ_TYPE_FD) to fd's open file; the fd stays, both
+ * share the file. rights: a subset of MX_RIGHTS_FD + READ/WRITE as opened, or
+ * MX_RIGHT_SAME_RIGHTS. Its signals follow poll (READABLE, WRITABLE,
+ * PEER_CLOSED, ERROR), so pipes, terminals and sockets can be waited on
+ * beside other handles. to_fd: a new fd for it (options 0 or MX_FD_CLOEXEC)
+ */
+mx_status_t mx_handle_from_fd(int fd, mx_rights_t rights, mx_handle_t *out);
+mx_status_t mx_handle_to_fd(mx_handle_t h, uint32_t options, int *out);
+
+/*
+ * --- Processes and threads ------------------------------------------------
+ * spawn starts the program path (argv, envp NULL-terminated; argv NULL: just
+ * the path; envp NULL: the default environment) without fork, in the
+ * caller's directory and process group (options MX_SPAWN_NEW_PGROUP: its own
+ * group; MX_SPAWN_NEW_SESSION: its own session, with the terminal on fd 0 as
+ * its controlling terminal) with its descriptors 0-2 and exactly the handles listed: they move
+ * to the child (MX_RIGHT_TRANSFER; on error none moves), which finds them
+ * with mx_process_get_startup_handles. The handle gets MX_SIGNAL_TERMINATED
+ * when it ends; once ended with no handle left the kernel reaps it.
+ * kill (MX_RIGHT_DESTROY) ends it like SIGKILL
+ */
+mx_status_t mx_process_self(mx_handle_t *out);
+mx_status_t mx_thread_self(mx_handle_t *out);
+mx_status_t mx_process_spawn(const char *path, char *const argv[], char *const envp[],
+                             const mx_handle_t *handles, uint32_t num_handles,
+                             uint32_t options, mx_handle_t *out);
+mx_status_t mx_process_kill(mx_handle_t h);
+mx_status_t mx_process_get_info(mx_handle_t h, mx_process_info_t *out);
+mx_status_t mx_thread_get_info(mx_handle_t h, mx_thread_info_t *out);
+// Waits until it ends, then status (may be NULL) gets its exit status
+// (MX_WAIT_EXITED, MX_WAIT_EXIT_CODE...)
+mx_status_t mx_process_wait(mx_handle_t h, mx_duration_t timeout, int32_t *status);
+// The handles spawn gave this program, in order: count gets how many there
+// are, out gets at most max of them
+mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint32_t *count);
+// Startup handle number i, MX_HANDLE_INVALID if there is none
+mx_handle_t mx_startup_handle(uint32_t i);
+
+// mx_spawn: starts a process with an optional initial working directory.
+// cwd is resolved by the kernel relative to the caller's cwd (or as absolute);
+// NULL inherits the caller's cwd. This is launch-time state, not a process-wide
+// chdir, and does not alter the caller. The internal representation is kept
+// behind this API so it can later become a directory capability.
+typedef struct mx_spawn {
+    const char *path;
+    char *const *argv;
+    char *const *envp;
+    const mx_handle_t *handles;
+    uint32_t num_handles;
+    uint32_t options;        // MX_SPAWN_*
+    const char *cwd;                // NULL: the caller's directory
+} mx_spawn_t;
+// A non-NULL cwd selects the child's initial working directory only.
+mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out);
+
+/*
+ * --- Wait set: a list of (handle, signals, cookie) for event loops --------
+ * Up to MX_WAIT_MANY_MAX entries (add: MX_ERR_NO_RESOURCES when full,
+ * MX_ERR_ALREADY_EXISTS for a handle already in it). wait: count gets how
+ * many results were written (the handles whose signals came, in the order
+ * they were added); a handle closed while in the set makes the wait fail
+ * with MX_ERR_BAD_HANDLE: remove it first. An empty set only sleeps
+ * (MX_ERR_TIMED_OUT; MX_ERR_INVALID_ARGS with no timeout)
+ */
+typedef struct mx_wait_result {
+    mx_handle_t handle;
+    mx_signals_t pending;           // all its signals now
+    uint64_t cookie;
+} mx_wait_result_t;
+
+typedef struct mx_waitset {
+    uint32_t count;
+    mx_wait_item_t items[MX_WAIT_MANY_MAX];
+    uint64_t cookies[MX_WAIT_MANY_MAX];
+} mx_waitset_t;
+
+void mx_waitset_init(mx_waitset_t *ws);
+mx_status_t mx_waitset_add(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor, uint64_t cookie);
+mx_status_t mx_waitset_modify(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor);
+mx_status_t mx_waitset_remove(mx_waitset_t *ws, mx_handle_t h);
+mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_result_t *out,
+                            uint32_t max, uint32_t *count);
+
+/*
+ * --- Inspection: the kernel's view of objects and handles ------------------
+ * Read from /proc (/proc/<pid>/handles, /proc/kobjects, /proc/<pid>/status),
+ * so any process can look at any other. The list calls fill at most max
+ * entries and set count to how many there are (more than max: call again
+ * with a bigger array). list_handles: pid 0 = the caller; MX_ERR_NOT_FOUND
+ * when there is no such process. object_list: every live object, oldest
+ * first (the kernel stops listing after a few thousand)
+ */
+mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32_t max, uint32_t *count);
+mx_status_t mx_object_get_stats(mx_object_stats_t *out);
+mx_status_t mx_object_list(mx_object_record_t *out, uint32_t max, uint32_t *count);
+// Processes (pid and name), in /proc's order
+mx_status_t mx_system_list_processes(mx_process_entry_t *out, uint32_t max, uint32_t *count);
+// "event", "channel"... ("?" for an unknown type); and back (MX_ERR_INVALID_ARGS)
+const char *mx_obj_type_name(mx_obj_type_t type);
+mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
+
+/*
+ * --- Input devices ------------------------------------------------------
+ * connect: a new connection to a kernel input device (MX_INPUT_KEYBOARD,
+ * MX_INPUT_MOUSE; MX_ERR_NOT_FOUND past the last one), options 0. It is a
+ * channel: the device writes its events to it (whole messages of
+ * kernel/include/shared/input.h, the first one INPUT_MSG_INFO); writing to it asks
+ * for the INFO again or injects events. seatd is the one that connects;
+ * sessions get the events from it (lib/libseat/include/seat.h)
+ */
+mx_status_t mx_input_connect(uint32_t device, uint32_t options, mx_handle_t *out);
+
+// --- Time ----------------------------------------------------------------
+mx_status_t mx_clock_get_monotonic_status(mx_time_t *out);
+mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns; 0 on error
+mx_time_t mx_deadline_after(mx_duration_t delay); // saturating monotonic deadline
+mx_status_t mx_nanosleep(mx_duration_t d);  // MX_ERR_INTERRUPTED if a signal handler ran
+
+#endif

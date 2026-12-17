@@ -1,14 +1,14 @@
 /*
- * term: a terminal emulator, a window of the compositor (include/lib/gui.h)
+ * term: a terminal emulator, a window of the compositor (lib/libgui/include/gui.h)
  *
  *   term [-s scale] [-g COLSxROWS] [program [arguments]]
  *
  * Opens a pty, runs the program (sh by default) on its slave side as a new
  * session with the pty as its controlling terminal, and shows what the program
  * writes. Keys typed in the window go to the master side, so the line
- * discipline of the kernel (fs/tty.c) does the echo, line editing and Ctrl+C.
+ * discipline of the kernel (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
- * The screen (VT100 / ANSI sequences, UTF-8, scrollback) is lib/vtscreen.c,
+ * The screen (VT100 / ANSI sequences, UTF-8, scrollback) is lib/libvtscreen/vtscreen.c,
  * shared with consoled; the font has ASCII only, other characters show as '?'.
  * Shift+PageUp / PageDown and the wheel scroll back. A resize of the window
  * changes the size of the pty (SIGWINCH).

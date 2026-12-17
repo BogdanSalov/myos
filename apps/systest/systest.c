@@ -3100,7 +3100,7 @@ static void pty_on_winch(int sig) {
 // Reads what is there now (non-blocking) into buf, as a string
 /*
  * AF_INET over the loopback interface: UDP sockets, ping sockets, the
- * interface ioctls (the network card is tested by tests/net-test.py)
+ * interface ioctls (the network card is tested by test/net-test.py)
  */
 static struct sockaddr_in sin_of(const char *addr, int port) {
     struct sockaddr_in a;
@@ -3781,7 +3781,7 @@ static void test_seat() {
     check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
-/* lib/zlib.c and lib/png.c (the compositor's wallpaper) */
+/* lib/libz/zlib.c and lib/libpng/png.c (the compositor's wallpaper) */
 static void test_png() {
     // zlib.compress(b"hello hello hello hello, MyOS", 9): a back reference
     static const uint8_t z[] = {
@@ -4108,7 +4108,7 @@ static int desktop_verify(void) {
 
 /*
  * init (pid 1): a user program (apps/init) that signals can't end, adopts the
- * orphans and removes them; its configuration (config/init.cfg)
+ * orphans and removes them; its configuration (apps/init/init.cfg)
  */
 static int run_capture(char **argv, char *buf, int size) {
     int p[2];
@@ -4133,7 +4133,7 @@ static int run_capture(char **argv, char *buf, int size) {
     return fork_wait(pid);
 }
 
-/* ---- Handles (include/lib/handle.h, proc/handle.c) ---- */
+/* ---- Handles (kernel/include/shared/handle.h, kernel/proc/handle.c) ---- */
 
 static int h_test_event;            // signalled by h_test_thread
 
@@ -4289,7 +4289,7 @@ static void test_handles(char *self) {
     h_close(e);
 }
 
-/* ---- The fd <-> handle bridge (proc/handle_fd.c) ---- */
+/* ---- The fd <-> handle bridge (kernel/proc/handle_fd.c) ---- */
 
 static int hfd_fd;                  // the fd / handle the hfd_* threads use
 

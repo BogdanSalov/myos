@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
-#include <lib/gui.h>
-#include <lib/errno.h>
+#include <gui.h>
+#include <errno.h>
 
 static int wait_frame(gui_window_t *win) {
     /* QEMU's multi-window stress test can be heavily delayed by framebuffer

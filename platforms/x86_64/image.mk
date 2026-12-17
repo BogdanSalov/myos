@@ -1,0 +1,87 @@
+# x86-64 UEFI disk image and QEMU launch.
+LOADER_DIR := kernel/arch/x86_64/boot/uefi
+CARGO ?= cargo
+EFI_LOADER := $(BUILD)/uefi/x86_64-unknown-uefi/release/BOOTX64.efi
+LOADER_FILES := $(shell find $(LOADER_DIR)/src -type f) $(LOADER_DIR)/Cargo.toml $(LOADER_DIR)/Cargo.lock
+export EFI_LOADER
+
+IMAGE := $(BUILD)/myos.img
+ASSETS_DIR ?= apps/compositor/assets
+RESOURCE_FILES := apps/init/init.cfg apps/netd/dns.cfg $(wildcard apps/*/*.desktop) \
+	$(shell find kernel/drivers/net/firmware -type f) \
+	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
+	tools/stage-resources.sh
+
+export ASSETS_DIR
+export MYOS_PROGRAMS := $(APPS)
+export SYSTEM_DIR := $(if $(SYSTEM_FILES),$(BUILD)/system)
+
+QEMU ?= qemu-system-x86_64
+QEMU_ACCEL ?= tcg
+QEMU_DISPLAY ?= default
+QEMU_NET ?= user
+MEM ?= 1G
+SMP_CORES ?= 4
+SMP_THREADS ?= 2
+TAP ?= tap0
+NET_IP ?= 192.168.56.2/24
+NET_GW ?= 192.168.56.1
+NET_DEV ?= e1000e
+NET_MAC ?= 52:54:00:12:34:56
+OVMF_CODE ?= $(firstword $(wildcard /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd))
+OVMF_VARS ?= $(firstword $(wildcard /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd))
+QEMU_VARS := $(BUILD)/ovmf_vars.fd
+
+ifeq ($(QEMU_NET),tap)
+QEMU_NETDEV := tap,id=n0,ifname=$(TAP),script=no,downscript=no
+NETWORK_BOOT_ARGS := ip=$(NET_IP) gw=$(NET_GW)
+else ifeq ($(QEMU_NET),user)
+QEMU_NETDEV := user,id=n0
+else
+$(error QEMU_NET must be user or tap)
+endif
+
+.PHONY: image run qemu-debug usb usb-init tap-nat
+image: $(IMAGE)
+
+$(EFI_LOADER): $(LOADER_FILES)
+	$(CARGO) build --manifest-path $(LOADER_DIR)/Cargo.toml --locked --release \
+		--target x86_64-unknown-uefi --features qemu-framebuffer --target-dir $(BUILD)/uefi
+
+export MYOS_IMAGE_BOOT_ARGS := $(strip $(BOOT_ARGS) $(NETWORK_BOOT_ARGS))
+
+$(BUILD)/boot.cfg: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s' "$$MYOS_IMAGE_BOOT_ARGS" > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
+IMAGE_INPUTS := kernel.bin $(EFI_LOADER) $(APPS) $(SYSTEM_FILES) $(RESOURCE_FILES) $(CONFIG_MK)
+$(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg make-disk.sh platforms/x86_64/image.mk
+	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash make-disk.sh $@ $(IMAGE_SIZE)
+
+$(QEMU_VARS): $(OVMF_VARS)
+	@test -n "$(OVMF_CODE)" && test -n "$(OVMF_VARS)" || { echo "Install OVMF or set OVMF_CODE and OVMF_VARS"; exit 1; }
+	cp "$(OVMF_VARS)" $@
+
+QEMU_ARGS = -machine q35 -accel $(QEMU_ACCEL) $(if $(filter kvm,$(QEMU_ACCEL)),-cpu host) \
+	-smp cores=$(SMP_CORES),threads=$(SMP_THREADS) -m $(MEM) -vga std -display $(QEMU_DISPLAY) \
+	-drive if=pflash,format=raw,readonly=on,file="$(OVMF_CODE)" \
+	-drive if=pflash,format=raw,file=$(QEMU_VARS) \
+	-drive file=$(IMAGE),format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=MYOS0001 \
+	-netdev $(QEMU_NETDEV) -device $(NET_DEV),netdev=n0,mac=$(NET_MAC) -serial stdio
+
+run: image $(QEMU_VARS)
+	$(QEMU) $(QEMU_ARGS)
+
+qemu-debug: image $(QEMU_VARS)
+	$(QEMU) $(QEMU_ARGS) -no-reboot -d int,cpu_reset -D $(BUILD)/qemu-debug.log -s
+
+usb-init usb: $(IMAGE_INPUTS) tools/usb.sh
+usb-init:
+	bash tools/usb.sh init $(DEV)
+usb:
+	bash tools/usb.sh update
+
+TAP_PREFIX = $(if $(findstring /,$(NET_IP)),$(lastword $(subst /, ,$(NET_IP))),24)
+tap-nat:
+	sudo sh tools/tap-nat.sh $(TAP) $(NET_GW)/$(TAP_PREFIX) $(shell id -un)

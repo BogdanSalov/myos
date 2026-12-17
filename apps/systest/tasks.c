@@ -1,5 +1,5 @@
 /*
- * systest: process and thread handles (include/lib/handle.h, proc/task.c).
+ * systest: process and thread handles (kernel/include/shared/handle.h, kernel/proc/task.c).
  * test_tasks(self, check) is called by main in systest.c; task_child() runs
  * the "htask ..." modes of the children it starts
  */

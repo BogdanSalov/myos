@@ -1,5 +1,5 @@
 /*
- * fbdemo: an animation in a window of the compositor (include/lib/gui.h)
+ * fbdemo: an animation in a window of the compositor (lib/libgui/include/gui.h)
  *
  *   fbdemo           in a window, for 10 seconds
  *   fbdemo -f [sec]  on the whole screen (asked from the compositor), for sec seconds
