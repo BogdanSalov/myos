@@ -123,6 +123,7 @@ typedef struct usb_urb {
     uint32_t len;
     void (*complete)(struct usb_urb *u, int status);
     void *ctx;              // for the class driver
+    struct usb_urb *retry_next; // xHCI deferred submission list
 } usb_urb_t;
 
 /*
@@ -206,6 +207,8 @@ void xhci_init();
 void xhci_text(textbuf_t *t);
 void xhci_hotplug_main();
 void xhci_io_main();
+/* Called by an URB completion callback running in usb-io. */
+void xhci_defer_urb(usb_urb_t *u);
 int xhci_count();
 
 #endif

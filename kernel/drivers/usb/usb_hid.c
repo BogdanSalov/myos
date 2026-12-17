@@ -356,7 +356,9 @@ static void hid_complete(usb_urb_t *u, int status) {
         hid_report(h, h->buf, status);
     }
     int r = usb_submit(u);
-    if(r < 0 && r != -ENODEV)
+    if(r == -EBUSY)
+        xhci_defer_urb(u);
+    else if(r < 0 && r != -ENODEV)
         printk(KERN_WARNING "usb-hid: %s: can't queue a transfer (%d)\n", h->dev->name, r);
 }
 

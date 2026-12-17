@@ -135,6 +135,14 @@ static waitq_t io_wq = WAITQ_INIT;
 // Held by "usb-io" while it completes URBs: port_detach takes it to know no
 // complete() of the device runs any more
 static mutex_t io_mutex = MUTEX_INIT;
+static usb_urb_t *retry_urbs;
+
+/* Completion callbacks hold io_mutex. Detach removes entries under that lock. */
+void xhci_defer_urb(usb_urb_t *u) {
+    u->retry_next = retry_urbs;
+    retry_urbs = u;
+    waitq_wake(&io_wq);
+}
 
 static const usb_hcd_ops_t xhci_ops;
 
@@ -1029,6 +1037,15 @@ static void port_detach(xhci_t *xc, int port) {
     spin_unlock_irqrestore(&xc->lock, f);
     // A complete() of the device that "usb-io" runs right now ends first
     mutex_lock(&io_mutex);
+    for(usb_urb_t **p = &retry_urbs; *p;) {
+        usb_urb_t *u = *p;
+        if(u->dev == &s->udev) {
+            *p = u->retry_next;
+            u->retry_next = NULL;
+        } else {
+            p = &u->retry_next;
+        }
+    }
     mutex_unlock(&io_mutex);
     int keep = s->udev.driver != NULL && s->udev.driver->keeps_device;
     usb_disconnect(&s->udev);
@@ -1345,6 +1362,19 @@ void xhci_io_main() {
         uint32_t seq = waitq_seq(&io_wq);
         int poll_fast = 0;
         mutex_lock(&io_mutex);
+        for(usb_urb_t **p = &retry_urbs; *p;) {
+            usb_urb_t *u = *p;
+            int r = usb_submit(u);
+            if(r == -EBUSY) {
+                p = &u->retry_next;
+                continue;
+            }
+            *p = u->retry_next;
+            u->retry_next = NULL;
+            if(r < 0 && r != -ENODEV)
+                printk(KERN_WARNING "xHCI: %s: deferred URB failed (%d)\n", u->dev->name, r);
+        }
+        int retry_pending = retry_urbs != NULL;
         for(int i = 0; i < nctrls; i++) {
             xhci_t *xc = &ctrls[i];
             int n = 0;
@@ -1389,7 +1419,7 @@ void xhci_io_main() {
         }
         mutex_unlock(&io_mutex);
         uint64_t f = irq_save();
-        waitq_sleep_seq(&io_wq, seq, (poll_fast ? 1 : 1000) * NSEC_PER_MSEC);
+        waitq_sleep_seq(&io_wq, seq, (poll_fast ? 1 : retry_pending ? 10 : 1000) * NSEC_PER_MSEC);
         irq_restore(f);
     }
 }
