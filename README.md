@@ -240,15 +240,15 @@ devfs на `/dev` (`null`, `zero`, `console` — системна консоль
 ## Робота з образом диска в Linux
 
 Образ і USB використовують дві GPT-партиції. Перша має мітку `MYOSEFI`.
-Вона займає 8 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
+Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
 Друга має мітку `MYOSROOT` і містить `/apps`, `/config`, `/assets`
 та `/system`, якщо зібрано динамічні бібліотеки. У стандартному образі
-кореневий розділ відформатовано у FAT32.
+обидва розділи відформатовано у FAT32; розмір стандартного образу — 128 МіБ.
 
 ```bash
 sfdisk --dump build/myos.img
 mdir -i build/myos.img@@1M ::/EFI/MyOS  # EFI System Partition
-mdir -i build/myos.img@@9M ::           # коренева файлова система MyOS
+mdir -i build/myos.img@@65M ::          # коренева файлова система MyOS
 ```
 
 Для монтування у Linux зупиніть QEMU, під'єднайте образ за допомогою

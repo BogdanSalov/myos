@@ -1,7 +1,6 @@
 # GNU Make dependency graph shared by all build and image commands.
 .DEFAULT_GOAL := image
 .DELETE_ON_ERROR:
-ROOT := $(CURDIR)
 BUILD := build
 CONFIG_DIR := $(BUILD)/config
 CONFIG_MK := $(CONFIG_DIR)/config.mk
@@ -29,9 +28,11 @@ BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib
 # Kernel: -mno-red-zone because interrupts use the kernel stack below rsp
 #   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
 #                          the running program (the scheduler saves them, kernel/include/arch/x86_64/fpu.h)
-KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I $(ROOT)/kernel/include -I $(ROOT)/kernel/include/shared
+KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I kernel/include -I kernel/include/shared
+# Keep depfile paths relative to the checkout so moving it or changing the
+# container mount path does not make every header look like it disappeared.
 USER_INCLUDES := $(sort $(wildcard lib/*/include))
-USER_CFLAGS := $(BASE_CFLAGS) $(addprefix -I $(ROOT)/,$(USER_INCLUDES)) -I $(ROOT)/kernel/include/shared
+USER_CFLAGS := $(BASE_CFLAGS) $(addprefix -I,$(USER_INCLUDES)) -I kernel/include/shared
 ASFLAGS := $(ARCH_ASFLAGS)
 LDFLAGS := $(ARCH_LDFLAGS) $(EXTRA_LDFLAGS)
 
@@ -42,7 +43,7 @@ include platforms/$(PLATFORM)/image.mk
 # compiled with the previous toolchain/settings.
 BUILD_RULES := $(filter-out %.d,$(MAKEFILE_LIST))
 $(KERNEL_OBJ) $(USER_LIB_OBJ) $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o $(BUILD)/libfont/font_ot.o $(BUILD)/libfont/font_render.o: $(BUILD_RULES)
-$(BUILD)/user/apps/systest/wpa2.o: $(BUILD_RULES)
+$(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/kernel/drivers/net/mt7921e_resources.o: $(BUILD_RULES)
 $(IMAGE): $(BUILD_RULES)
 $(NATIVE_APPS): $(BUILD_RULES)
 $(APPS) $(SYSTEM_FILES): $(CONFIG_MK)

@@ -7,10 +7,10 @@ set -e
 . tools/disk-layout.sh
 
 IMG=${1:-build/myos.img}
-SIZE_MB=${2:-64}
+SIZE_MB=${2:-128}
 FAT=${3:-32}
 case "$FAT" in
-    32) MIN_MB=44;  MAX_MB=2000000 ;;
+    32) MIN_MB=112; MAX_MB=2000000 ;;
     16) MIN_MB=20;  MAX_MB=2047    ;;
     *)  echo "Filesystem must be 32 or 16"; exit 1 ;;
 esac
@@ -46,7 +46,7 @@ myos_partition_table | sfdisk -q "$image"
 # Use the actual partition size because sfdisk aligns the final boundary.
 root_sectors=$(sfdisk -l -o Start,Sectors "$image" | awk -v start="$ROOT_START" '$1 == start && NF == 2 {print $2}')
 [ -n "$root_sectors" ] || { echo "Cannot determine the size of the MyOS root partition" >&2; exit 1; }
-mkfs.fat -F 16 -s 1 -n "$ESP_LABEL" -h "$ESP_START" --offset="$ESP_START" \
+mkfs.fat -F 32 -s 1 -n "$ESP_LABEL" -h "$ESP_START" --offset="$ESP_START" \
     "$image" "$((ESP_SECTORS / 2))" >/dev/null
 cluster_args=()
 if [ "$FAT" = 32 ] && [ "$root_sectors" -lt $((260 * 2048)) ]; then

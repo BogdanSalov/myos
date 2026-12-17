@@ -7,7 +7,7 @@ LIBSYS_C := $(wildcard lib/libsys/src/*.c)
 LIBSYS_OBJ := $(patsubst lib/libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
 LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin \
 	-fno-tree-loop-distribute-patterns -fPIE -fno-stack-protector -fno-common \
-	-fno-asynchronous-unwind-tables -MMD -MP -I $(ROOT)/lib/libsys/include
+	-fno-asynchronous-unwind-tables -MMD -MP -I lib/libsys/include
 
 $(BUILD)/libsys/%.o: lib/libsys/src/%.c
 	@mkdir -p $(dir $@)

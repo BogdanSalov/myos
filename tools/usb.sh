@@ -193,8 +193,8 @@ cmd_init() {
     done
     [ -b "$esp" ] && [ -b "$root" ] || die "the two new partitions of $dev did not appear"
 
-    echo "== Formatting $esp (FAT16) and $root (FAT32)"
-    as_root mkfs.fat -F 16 -s 1 -n "$ESP_LABEL" "$esp" >/dev/null
+    echo "== Formatting $esp (FAT32) and $root (FAT32)"
+    as_root mkfs.fat -F 32 -s 1 -n "$ESP_LABEL" "$esp" >/dev/null
     as_root mkfs.fat -F 32 -n "$ROOT_LABEL" "$root" >/dev/null
     local uuid
     uuid=$(as_root blkid -p -s UUID -o value "$root")

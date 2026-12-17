@@ -1,8 +1,8 @@
 PROGRAMS += systest
 
 # The Wi-Fi tests compile selected driver modules in userspace.
-$(BUILD)/user/kernel/drivers/net/%.o: private USER_CFLAGS += -I $(ROOT)/kernel/include
-$(BUILD)/user/apps/systest/wpa2.o: private USER_CFLAGS += -I $(ROOT)/kernel/include
+$(BUILD)/user/kernel/drivers/net/%.o: private USER_CFLAGS += -I kernel/include
+$(BUILD)/user/apps/systest/wpa2.o: private USER_CFLAGS += -I kernel/include
 
 $(BUILD)/user/kernel/drivers/net/mt7921e_resources.o: kernel/drivers/net/mt7921e_resources.c $(CONFIG_MK)
 	@mkdir -p $(dir $@)
