@@ -938,6 +938,8 @@ static int client_request(int c) {
                             (int)(x1 - x0), (int)(y1 - y0), 0,
                             fb.width, fb.height, 0, 0);
                         dirty = 1;
+                    } else {
+                        mark_full_dirty();
                     }
                 }
             }
@@ -1386,7 +1388,7 @@ static const char *resolve_program(const char *name, char *out, size_t capacity)
 }
 
 /**
- * Starts cmd ("windemo 2"). shell: with a connection of its own, made here
+ * Starts cmd ("term"). shell: with a connection of its own, made here
  * (a kernel channel endpoint), which is privileged: panels,
  * the window list (lib/libgui/include/gui.h). Nobody else can get such a connection
  */

@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Window Demo
-Exec=/apps/windemo
-Terminal=false
-X-MyOS-Windowed=true
-Categories=Graphics;Development;

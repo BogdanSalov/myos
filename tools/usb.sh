@@ -80,10 +80,16 @@ unmount_part() {
 }
 
 copy_partition() (
-    local part=$1 source=$2
+    local part=$1 source=$2 role=${3-}
     mount_part "$part"
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
+    if [ "$role" = root ]; then
+        as_root rm -f -- "$MNT/apps/windemo" "$MNT/apps/fbdemo" \
+            "$MNT/apps/compdemo" "$MNT/apps/demo" "$MNT/apps/mproc" \
+            "$MNT/config/applications/window-demo.desktop" \
+            "$MNT/config/applications/framebuffer-demo.desktop"
+    fi
     if [ -w "$MNT" ]; then
         cp -r "$source/." "$MNT/"
     else
@@ -102,6 +108,7 @@ copy_files() (
     cp "$KERNEL_BIN" "$stage/esp/EFI/MyOS/KERNEL.ELF"
     myos_boot_config "$uuid" > "$stage/esp/EFI/MyOS/BOOT.CFG"
     for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
+        case "$program" in build/bin/windemo|build/bin/fbdemo|build/bin/compdemo|build/bin/demo|build/bin/mproc) continue ;; esac
         cp "$program" "$stage/root/apps/${program#build/bin/}"
     done
     sh tools/stage-resources.sh "$stage/root"
@@ -109,7 +116,7 @@ copy_files() (
     if [ -n "$system_dir" ] && [ -d "$system_dir" ]; then
         cp -r "$system_dir" "$stage/root/system"
     fi
-    copy_partition "$root" "$stage/root"
+    copy_partition "$root" "$stage/root" root
     copy_partition "$esp" "$stage/esp"
 )
 

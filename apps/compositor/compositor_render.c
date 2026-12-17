@@ -138,7 +138,7 @@ bitmap_fallback:
     }
 }
 
-static void blit(uint32_t *src, int sw, int sh, int x, int y) {
+static void blit(uint32_t *src, int sw, int sh, int stride, int x, int y) {
     int sample = ((stats.blit_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t sample_start = sample ? profile_now_ns() : 0;
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
@@ -168,7 +168,7 @@ static void blit(uint32_t *src, int sw, int sh, int x, int y) {
         stats.blit_converted_pixels += copied_pixels;
     for(int j = y0; j < y1; j++) {
         uint8_t *dst = back + (uint64_t) (y + j) * fb.pitch + (uint64_t) (x + x0) * fb.bytes_per_pixel;
-        uint32_t *s = src + j * sw + x0;
+        uint32_t *s = src + (size_t)j * stride + x0;
         if(fast32) {
             memcpy(dst, s, (x1 - x0) * 4);
         } else {
@@ -257,7 +257,7 @@ static uint64_t blit_cached_composition(const compositor_scene_node_t *node) {
         visible += (uint64_t)(x1-x0) * (uint64_t)(y1-y0);
         stats.occlusion_spans++;
         blit(w->buf + (size_t)(y0-w->y)*(size_t)w->w + (size_t)(x0-w->x),
-             w->w, y1-y0, x0, y0);
+             x1-x0, y1-y0, w->w, x0, y0);
     }
     if(visible < original) {
         stats.occlusion_pixels_saved += original-visible;
@@ -288,7 +288,7 @@ void compositor_render_compose() {
             uint64_t stage_start_ns = window_start_ns;
             uint64_t surface_start_ns = profile_now_ns();
             uint8_t *save = back; back = screen;
-            blit(t->buf, t->w, t->h, 0, 0); draw_pointer(); back = save;
+            blit(t->buf, t->w, t->h, t->w, 0, 0); draw_pointer(); back = save;
             uint64_t surface_end_ns = profile_now_ns();
             if(surface_end_ns >= surface_start_ns) {
                 uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
@@ -415,7 +415,7 @@ void compositor_render_compose() {
             uint64_t window_start_ns = profile_now_ns();
             if(compositor_window_decorated(w)) { draw_frame(i); stats.decorated_windows++; }
             uint64_t surface_start_ns = profile_now_ns();
-            blit(w->buf,w->w,w->h,w->x,w->y);
+            blit(w->buf,w->w,w->h,w->w,w->x,w->y);
             int vx0 = w->x < x0 ? x0 : w->x, vy0 = w->y < y0 ? y0 : w->y;
             int vx1 = w->x + w->w, vy1 = w->y + w->h;
             if(vx1 > x1) vx1 = x1;

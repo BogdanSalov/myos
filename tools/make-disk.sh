@@ -72,6 +72,7 @@ echo "== Copying programs and resources to root UUID=$uuid"
 M="$image@@$root_offset"
 mmd -i "$M" ::/apps ::/apps/core
 for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
+    case "$program" in build/bin/windemo|build/bin/fbdemo|build/bin/compdemo|build/bin/demo|build/bin/mproc) continue ;; esac
     mcopy -i "$M" "$program" "::/apps/${program#build/bin/}"
 done
 sh tools/stage-resources.sh "$TMP/rootfs"
