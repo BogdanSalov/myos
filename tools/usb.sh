@@ -66,6 +66,7 @@ mount_part() {
 }
 
 unmount_part() {
+    local mounted
     sync
     if [ "$UNMOUNT" = no ]; then
         return
@@ -73,7 +74,8 @@ unmount_part() {
         as_root umount "$MNT" && rmdir "$MNT"
     elif ! { command -v udisksctl >/dev/null &&
              udisksctl unmount -b "$1" --no-user-interaction >/dev/null 2>&1; }; then
-        as_root umount "$1"
+        mounted=$(mountpoint_of "$1")
+        [ -z "$mounted" ] || as_root umount "$mounted"
     fi
 }
 
