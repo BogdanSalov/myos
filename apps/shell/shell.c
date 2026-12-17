@@ -1,5 +1,5 @@
 /*
- * shell: the desktop shell of the compositor (include/lib/gui.h)
+ * shell: the desktop shell of the compositor (lib/libgui/include/gui.h)
  *
  * A panel along the bottom of the screen (GUI_ROLE_PANEL: no frame, above the
  * windows, its height kept free of maximized windows) with the START button,
@@ -21,7 +21,7 @@
 #include <input.h>
 #include <app.h>
 #include <libsys.h>
-#include <lib/gui_font.h>
+#include <gui_font.h>
 
 #define PANEL_H     32
 #define MENU_W      420

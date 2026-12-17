@@ -5,13 +5,13 @@
  * its controlling terminal), started when the console is first shown and again
  * when it ends. The shells are started with mx_spawn (MX_SPAWN_NEW_SESSION) and
  * get a channel to init's registry, which they hand on to the programs they
- * start: the compositor typed in a console finds seatd that way. What the programs write goes through lib/vtscreen.c (VT100,
+ * start: the compositor typed in a console finds seatd that way. What the programs write goes through lib/libvtscreen/vtscreen.c (VT100,
  * UTF-8, scrollback) and is drawn with the 8x8 font (ASCII only for now: other
  * characters show as '?'). Keys come from seatd's keyboard channel through the keymap
- * (lib/keymap.c) and go to the master side, so the kernel's line discipline
- * (fs/tty.c) does the echo, line editing and Ctrl+C.
+ * (lib/libinput/keymap.c) and go to the master side, so the kernel's line discipline
+ * (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
- * The screen and the input devices come from seatd (include/lib/seat.h); without
+ * The screen and the input devices come from seatd (lib/libseat/include/seat.h); without
  * seatd consoled opens them itself. The event loop is a libsys wait set: the
  * seat channel, the input devices and the pty masters as handles. /dev/console (what the kernel's programs
  * write there) is redirected to console 1 (TIOCCONS).

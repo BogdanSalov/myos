@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# tools/tap-nat.sh [tap [address/len [user]]]: the tap interface of make qemu-full,
+# tools/tap-nat.sh [tap [address/len [user]]]: the tap interface of make run QEMU_NET=tap,
 # and the guest on it reaches the internet through this Linux host and can get its
 # address by DHCP. Run as root (make tap-nat does sudo). Undo: reboot, or
 # ip link del <tap> and the iptables commands below with -D
@@ -11,7 +11,7 @@
 #     interface of the default route (firewalld if it runs, else iptables)
 #   - if dnsmasq is installed: a DHCP server on the tap (addresses .100-.200 of
 #     its /24, the tap's address as router and DNS: dnsmasq forwards the
-#     queries to the host's own DNS). Then: make qemu-full NET_IP=dhcp
+#     queries to the host's own DNS). Then: make run QEMU_NET=tap NET_IP=dhcp
 #
 set -e
 TAP=${1:-tap0}

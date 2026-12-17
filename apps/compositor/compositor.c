@@ -1,13 +1,13 @@
 /*
- * compositor: the window server (protocol: include/lib/gui.h)
+ * compositor: the window server (protocol: lib/libgui/include/gui.h)
  *
  *   compositor [-r baseline|optimized] [-g on|off] [-P sample-rate] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
  *
  * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
  * repository, copied to every disk), else the same file on the disk the
- * compositor was started from; scaled to cover the screen (lib/png.c), the
+ * compositor was started from; scaled to cover the screen (lib/libpng/png.c), the
  * gradient if there is none.
- * Gets /dev/fb and the input devices from seatd as VT 7 (include/lib/seat.h:
+ * Gets /dev/fb and the input devices from seatd as VT 7 (lib/libseat/include/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
  * it opens the devices itself) and starts the programs
@@ -37,7 +37,7 @@
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
- *  - the characters of the keys (gui_event_t.ch) come from lib/keymap.c
+ *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c
  *
  * The clients see their channel close when the compositor ends; the consoles
  * come back.
@@ -60,7 +60,7 @@
 #include <keymap.h>
 #include <seat.h>
 #include <libsys.h>
-#include <lib/time.h>
+#include <time.h>
 #include <png.h>
 #include "compositor_internal.h"
 
@@ -236,7 +236,7 @@ static int load_wallpaper_png(const char *path) {
 }
 
 /*
- * The wallpaper file: -w path, else assets/wallpaper.png of the root and then of
+ * The wallpaper file: -w path, else apps/compositor/assets/wallpaper.png of the root and then of
  * the disk the compositor was started from (argv[0] = <disk>/apps/compositor)
  */
 /* Optimized renderer only: pre-fault the buffers before measurement.
@@ -1357,7 +1357,7 @@ static const char *resolve_program(const char *name, char *out, size_t capacity)
 /**
  * Starts cmd ("windemo 2"). shell: with a connection of its own, made here
  * (a kernel channel endpoint), which is privileged: panels,
- * the window list (include/lib/gui.h). Nobody else can get such a connection
+ * the window list (lib/libgui/include/gui.h). Nobody else can get such a connection
  */
 extern char **environ;
 

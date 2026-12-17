@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stage the configuration and assets shared by disk images, initrd and USB.
+set -eu
+
+dest=${1:?usage: stage-resources.sh destination}
+assets_dir=${ASSETS_DIR-apps/compositor/assets}
+
+mkdir -p "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
+cp apps/init/init.cfg "$dest/config/init.cfg"
+cp apps/netd/dns.cfg "$dest/config/net/dns.cfg"
+for desktop in apps/*/*.desktop; do
+    [ -f "$desktop" ] || continue
+    cp "$desktop" "$dest/config/applications/"
+done
+cp -r kernel/drivers/net/firmware/. "$dest/config/firmware/"
+
+if [ -n "$assets_dir" ] && [ -d "$assets_dir" ]; then
+    mkdir -p "$dest/assets"
+    cp -r "$assets_dir/." "$dest/assets/"
+fi

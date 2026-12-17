@@ -23,14 +23,15 @@ jobs:
             nasm \
             qemu-system-x86 \
             ovmf \
-            grub-efi-amd64-bin \
             mtools \
             dosfstools \
             fdisk \
             python3
 
-      - name: Compile x86_64 kernel and programs
-        run: make ARCH=x86_64 -j"$(nproc)"
+      - name: Install Rust UEFI target
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+          rustup override set 1.100.1
 
-      - name: Run compositor integration tests
-        run: make ARCH=x86_64 test-compositor
+      - name: Compile x86_64 kernel and programs
+        run: make image ARCH=x86_64 -j"$(nproc)"

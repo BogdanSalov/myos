@@ -1,47 +1,59 @@
 # MyOS
 Operating system
 
-Навчальна операційна система для **x86_64**. Завантажується через GRUB (Multiboot2) лише з **UEFI**: диск (GPT, розділ EFI System) у QEMU або флешка на справжньому ПК.
+Навчальна операційна система для **x86_64**. Завантажується з **UEFI** через завантажувач UBS: диск (GPT з EFI System Partition і окремим системним розділом) у QEMU або флешка на справжньому ПК.
 
 ## Що потрібно (Fedora)
 
 ```bash
 sudo dnf install gcc make nasm binutils util-linux dosfstools mtools \
-    grub2-tools grub2-efi-x64-modules qemu-system-x86 edk2-ovmf
+    qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk grub-common grub-efi-amd64-bin qemu-system-x86 ovmf`.
+Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk qemu-system-x86 ovmf`.
 
 Необов'язково: `musl-gcc` (Fedora `musl-gcc`, Debian/Ubuntu `musl-tools`) — тоді збирається ще тестова програма musl `musltest` (див. «Програми з musl»). Для динамічних програм — зібраний musl (папка з `include/` і `lib/`, типово `/home/bohdan/Завантажене/musl`, див. «Динамічні програми»).
 
-`make-disk.sh` і `tools/usb.sh` самі знаходять `grub-mkimage` (Debian/Ubuntu) або `grub2-mkimage` (Fedora). Запускайте `make` без `sudo`.
+Для EFI-завантажувача встановіть Rust 1.100.1 або новіший і ціль
+`rustup target add x86_64-unknown-uefi`. Rust і Cargo використовуються тільки
+в `kernel/arch/x86_64/boot/uefi/`. Ядро збирається GCC та NASM.
+Запускайте `make` без `sudo`.
 
 ## Збирання і запуск
 
 ```bash
-make -j$(nproc)      # ядро і програми; повторний make перезбирає лише змінені файли
-                     # (і ті, що залежать від змінених .h)
-make qemu-full       # запуск: UEFI (OVMF), q35, NVMe, KVM з -cpu host, 4 ядра × 2 потоки,
-                     # мережа на tap0 (див. «Мережа»); змінити: SMP_CORES, SMP_THREADS, MEM, TAP, NET_IP
-make qemu-debug      # налагодження: та сама машина без KVM і без tap, переривання й скидання
-                     # процесора — у build/qemu-debug.log, без перезавантаження при triple fault, gdb на :1234
-make tap-nat         # tap0 для qemu-full (створюється, якщо його нема), NAT і DHCP/DNS для гостя
-
-make usb-init        # один раз: стерти флешку і зробити її завантажувальною (див. «Флешка»)
-make usb             # після змін: ядро й програми на ту саму флешку, вона знаходиться сама
-
-make test            # автотест: QEMU + OVMF без вікна завантажує систему, init запускає systest
-                     # і вимикає машину; результат — «test (uefi): passed»
-                     # (make test-smp — з 4 процесорами: усі мають запуститися)
-make test-net        # мережа через емульовану картку e1000 (tests/net-test.py)
-make test-usb        # USB на емульованому xHCI: флешки (читання, запис, вставити й витягнути, корінь на флешці), миша й планшет
+make -j4                 # ядро, програми та готовий build/myos.img
+make build -j4           # лише ядро й програми
+make run                 # запуск у QEMU, за замовчуванням TCG і мережа QEMU
+make qemu                # те саме, що make run
+make run QEMU_DISPLAY=none
+make qemu-debug          # журнал переривань у build/qemu-debug.log, GDB на :1234
+make usb-init DEV=/dev/sdX  # підготувати флешку, команда стирає її після підтвердження
+make usb                  # оновити файли на підготовленій флешці
 ```
 
-Образи дисків для QEMU (`build/tap.img` для `qemu-full`, `build/debug.img` для `qemu-debug`, тестові) робить `make-disk.sh`: GPT з одним розділом EFI System (FAT32, мітка `MYOS`), GRUB для UEFI, ядро, програми, `/config`. Вони перезбираються самі, коли змінилось ядро чи програми.
+Ядро збирається в `build/kernel/kernel.bin`, програми — в `build/bin/`,
+а EFI-завантажувач — у `build/uefi/`.
+
+За першої збірки Make створює конфігурацію x86-64 у `build/config/`.
+Для власних параметрів запустіть, наприклад:
+
+```bash
+sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128 --without-musl
+make -j4
+```
+
+Скрипт також приймає `--cross-compile PREFIX` і `--ldflags FLAGS`.
+Нові платформи додаються в `platforms/<назва>/` із власними файлами
+`toolchain.sh`, `kernel.mk` та `image.mk`. Наразі реалізовано x86-64 UEFI.
+Правила компіляції лежать у `kernel/build.mk`, `apps/*/build.mk` і
+`lib/*/build.mk`, а правила формування образу й запуску — у профілі платформи.
 
 Збирання йде з `-Werror`: будь-яке попередження компілятора — помилка.
 
-**Командний рядок ядра** (у `grub.cfg` після `multiboot2 /boot/kernel.bin`):
+Сценарії в `test/`, які очікують конфігурацію GRUB, призначені для старого образу.
+
+**Командний рядок ядра.** Передайте `BOOT_ARGS="…"` до `make image`, `make run` або `make usb`. Завантажувач читає `/EFI/MyOS/BOOT.CFG` і передає до 255 друкованих ASCII-байтів у записі UBS.
 `root=<диск>` — коренева файлова система (`root=sda`, `root=nvme0`, `root=usb0`, `root=tmpfs` — без диска;
 `root=UUID=XXXX-XXXX` — диск, чия FAT має такий серійний номер, як показує `blkid`: так `make usb` вказує флешку);
 `nousb` — без драйвера USB (xHCI); `usbhid=boot` — USB-миші в boot protocol замість розбору дескриптора звітів (якщо якась миша поводиться дивно);
@@ -63,21 +75,21 @@ make test-usb        # USB на емульованому xHCI: флешки (ч�
 Програма може прив'язати потік до ядер через `sched_setaffinity` (`<sched.h>`, як у Linux).
 Програми можуть мати кілька потоків: `clone` з прапорцями Linux і базовий pthread у бібліотеці (`<pthread.h>`: потоки, м'ютекси, умовні змінні, `once`, ключі, бар'єри, rwlock); потоки однієї програми виконуються на різних ядрах одночасно.
 
-**Роздільна здатність.** Ядро приймає будь-який framebuffer від GRUB (UEFI GOP або VBE): будь-якого розміру, 15/16/24/32 біти на піксель, з будь-яким порядком кольорів. Текстові консолі, рання консоль ядра, фон і шрифт масштабуються під екран: шрифт удвічі більший від Full HD, учетверо — для 4K. `grub.cfg` просить Full HD, а якщо його нема — рідну роздільну здатність монітора з EDID (QEMU не передає EDID, тож там буде 800×600). Свій режим можна задати в `grub.cfg` рядком `set gfxpayload=...` після команди `multiboot2`.
+**Роздільна здатність.** Завантажувач передає поточний 32-бітний framebuffer GOP через UBS, коли він відповідає умовам профілю QEMU/OVMF. Доступність framebuffer після виходу з UEFI Boot Services на реальних ПК потребує перевірки.
 
 **Мережа.** Стек за шарами, як у Linux: пристрої (`lo` і `eth0` — Intel e1000 або Realtek RTL8111/8168, типова картка ноутбуків і материнських плат; QEMU додає `e1000` сам, `-device e1000e` має MSI), Ethernet, ARP з таблицею сусідів, IPv4 з таблицею маршрутів, ICMP, UDP і сокети `AF_INET`: UDP і ping-сокети (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`), `AF_UNIX` поряд. TCP поки немає. Програми: `ping`, `ifconfig`, `route`, `nc -u`, `dhcpc` (адреса від DHCP-сервера; init запускає його з `ip=dhcp` і на справжньому комп'ютері без `ip=`), `host` (DNS; сервери — `/config/net/dns.cfg`, оренда DHCP — `/config/net/dhcp.cfg`). Стан: `/proc/net/dev`, `nic`, `arp`, `route`, `udp`, `snmp`. Адреса картки — з командного рядка ядра (`ip=`, `gw=`) або `ifconfig`.
 
-Зв'язок з Linux через tap (`make tap-nat` після кожного перезавантаження Linux: створює `tap0` з адресою хоста `192.168.56.1/24`, якщо його нема, через `sudo`; це ті самі параметри, що й у `make qemu-full` за замовчуванням):
+Зв'язок з Linux через tap (`make tap-nat` після кожного перезавантаження Linux: створює `tap0` з адресою хоста `192.168.56.1/24`, якщо його нема, через `sudo`; це ті самі параметри, що й у `make run QEMU_NET=tap`):
 
 ```bash
 make tap-nat
-make qemu-full                  # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
-                                # (змінити: make qemu-full TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
+make run QEMU_NET=tap                  # гість 192.168.56.2/24, шлюз 192.168.56.1, картка e1000e
+                                # (змінити: make run QEMU_NET=tap TAP=tap1 NET_IP=10.1.0.2/24 NET_GW=10.1.0.1 NET_DEV=e1000)
 ping 192.168.56.2               # з Linux
 nc -u 192.168.56.2 6000         # з Linux, у гості перед цим: nc -u -l 6000
 ```
 
-Інтернет і DHCP для гостя: той самий `make tap-nat` вмикає NAT через хост, а якщо встановлено dnsmasq — ще й DHCP і DNS на tap0; тоді `make qemu-full NET_IP=dhcp`. З іншими `TAP`, `NET_IP`, `NET_GW` передайте їх і `make tap-nat` (адреса хоста — `NET_GW` з довжиною префікса з `NET_IP`). У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею): так працює `make qemu-debug`.
+Інтернет і DHCP для гостя: той самий `make tap-nat` вмикає NAT через хост, а якщо встановлено dnsmasq — ще й DHCP і DNS на tap0; тоді `make run QEMU_NET=tap NET_IP=dhcp`. З іншими `TAP`, `NET_IP`, `NET_GW` передайте їх і `make tap-nat` (адреса хоста — `NET_GW` з довжиною префікса з `NET_IP`). У гості: `ping 1.1.1.1`, `host example.com`. Без tap те саме дає звичайна мережа QEMU (`-netdev user`, адреса за замовчуванням 10.0.2.15 збігається з нею): так працюють `make run` і `make qemu-debug` за замовчуванням.
 
 У гості:
 
@@ -90,7 +102,7 @@ nc -u -l 6000                   друкує датаграми, що прийш
 cat /proc/net/arp               сусіди та їхній стан (REACHABLE, STALE, ...)
 ```
 
-`make qemu-full` і `make qemu-debug` запускають QEMU з `-serial stdio`: журнал ядра йде в термінал Linux (порт COM1, `/dev/ttyS0`), що зручно для налагодження.
+`make run QEMU_NET=tap` і `make qemu-debug` запускають QEMU з `-serial stdio`: журнал ядра йде в термінал Linux (порт COM1, `/dev/ttyS0`), що зручно для налагодження.
 
 **Консолі.** Після завантаження `init` (за `/config/init.cfg`) запускає дві програми: `seatd` (роздає екран і пристрої вводу) і `consoled` (текстові консолі). Alt+F1…F6 — шість консолей з окремою оболонкою в кожній (оболонка стартує, коли консоль показали вперше, і перезапускається, якщо завершилась), Ctrl+Alt+F1…F12 — будь-який віртуальний термінал (композитор займає F7). Shift+PageUp/PageDown або колесо миші — прокрутка назад (1000 рядків на консоль). Текст іде в UTF-8, але шрифт поки лише ASCII: інші символи показуються як `?`. До старту `consoled`, а також у разі `panic`, ядро саме показує журнал на екрані (рання консоль). Без `/dev/fb` (текстовий режим VGA) або коли `consoled` не запускається, оболонка працює на послідовному порту `/dev/ttyS0`.
 
@@ -156,7 +168,7 @@ compositor -s shell|none        оболонка робочого столу (т
                                 кнопками вікон (клік — показати, ще клік — згорнути, середня кнопка —
                                 закрити) і годинником; START — меню програм з /config/applications з
                                 пошуком (набирайте текст, Enter запускає), вимкнення й перезавантаження
-compositor -w файл.png           шпалери з файлу (типово /assets/wallpaper.png з теки assets/ репозиторію;
+compositor -w файл.png           шпалери з файлу (типово /assets/wallpaper.png з файлу apps/compositor/assets/wallpaper.png у репозиторії;
                                 -w none — градієнт); PNG масштабується на весь екран
 compositor term, term -s 1      термінал у вікні композитора: оболонка sh на псевдотерміналі, кольори й
                                 курсор ANSI, Shift+PageUp/PageDown чи колесо — прокрутка назад, вікно
@@ -173,7 +185,7 @@ halt, reboot, clear
 
 Оболонка — звичайна програма `/apps/sh` (`apps/sh/sh.c`), її запускає `consoled` у кожній консолі. Вбудованої консолі в ядрі більше немає: запасний варіант — `sh` на `/dev/ttyS0`.
 
-**init.** Системні програми (`init`, `seatd`, `consoled`) лежать у `/apps/core`, решта — в `/apps`. Останнє, що робить ядро, — перетворює pid 1 на програму `init` (як Linux). Шукає її ядро лише в теках `apps`: `init=` з командного рядка (назва — спершу в `apps/core`, потім в `apps`), інакше `apps/core/init`, а якщо й він не запуститься — `apps/sh`; якщо нічого — `panic`. Наш init (джерело `apps/init/init.c`) читає `/config/init.cfg` (у джерелах `config/init.cfg`, там і опис формату) а назви програм шукає через `PATH` (від ядра `/apps/core:/apps`; якщо init на іншому диску — спершу теки цього диска), як і оболонка:
+**init.** Системні програми (`init`, `seatd`, `consoled`) лежать у `/apps/core`, решта — в `/apps`. Останнє, що робить ядро, — перетворює pid 1 на програму `init` (як Linux). Шукає її ядро лише в теках `apps`: `init=` з командного рядка (назва — спершу в `apps/core`, потім в `apps`), інакше `apps/core/init`, а якщо й він не запуститься — `apps/sh`; якщо нічого — `panic`. Наш init (джерело `apps/init/init.c`) читає `/config/init.cfg` (у джерелах `apps/init/init.cfg`, там і опис формату) а назви програм шукає через `PATH` (від ядра `/apps/core:/apps`; якщо init на іншому диску — спершу теки цього диска), як і оболонка:
 
 ```
 # tty   : умови     : дія      : команда
@@ -206,7 +218,7 @@ mx_svc_accept(svc, MX_SEC(1), &conn);      // служба: інший кіне�
 
 **seatd** — служба `seat` у реєстрі. Вона вирішує, хто зараз володіє екраном і вводом, і більше нічого не робить: не малює, не складає вікна, не перекладає клавіші в символи. `consoled` (VT 1–6) і композитор (VT 7) під'єднуються до неї через реєстр. Framebuffer сеанс отримує як handle дескриптора з правами `READ | WRITE`, `DUPLICATE`, `TRANSFER`, `WAIT` і робить з нього дескриптор (`mx_handle_to_fd`); `seatd` тримає власний дескриптор того самого відкриття, щоб переносити master.
 
-**Ввід — це канали.** Файлів `/dev/input/*` більше нема. Пристрій вводу ядра (клавіатура PS/2; «миша» — усі вказівні пристрої разом, PS/2 і USB) — це канал: `mx_input_connect(MX_INPUT_KEYBOARD, 0, &h)` дає нове з'єднання, в яке ядро пише повідомлення `input_msg_t` (`input.h`): `INPUT_MSG_EVENTS` — до 64 подій `input_event_t` цілими групами (рух миші, клавіша, кожна закінчується `SYN_REPORT`), `INPUT_MSG_INFO` — що це за пристрій і його стан (перше повідомлення з'єднання; положення вказівника, кнопки, модифікатори). Запис у своє з'єднання: `INPUT_MSG_GET_INFO` — надіслати `INFO` ще раз, `INPUT_MSG_EVENTS` — підкинути події, ніби їх дав пристрій (усім з'єднанням; для тестів). Під'єднується до пристроїв лише `seatd`: сеанс, який зараз показано, отримує від нього по новому каналу на кожен пристрій (кінець без `WRITE`: сеанс не може підкидати події) і `seatd` пересилає туди кожне повідомлення пристрою. Під час перемикання VT `seatd` просто закриває свої кінці: те, що вже в черзі, сеанс ще прочитає, а потім побачить `MX_SIGNAL_PEER_CLOSED`. Нічого в ядрі відкликати не треба, і драйвер у програмі (пізніше) зможе так само віддати `seatd` свій канал. Ctrl+Alt+F1…F12 `seatd` бачить раніше за сеанс і залишає собі. Сеанс чекає на канали в `mx_waitset` (`MX_SIGNAL_READABLE`) і читає їх через `input_read`. Програма без каналу до реєстру (запущена через `fork`) або там, де `seatd` не працює, під'єднується до пристроїв сама (`lib/seat.c`). `evtest` — інструмент налагодження: має власне з'єднання поряд із `seatd` і бачить усі події, хоч який сеанс показано.
+**Ввід — це канали.** Файлів `/dev/input/*` більше нема. Пристрій вводу ядра (клавіатура PS/2; «миша» — усі вказівні пристрої разом, PS/2 і USB) — це канал: `mx_input_connect(MX_INPUT_KEYBOARD, 0, &h)` дає нове з'єднання, в яке ядро пише повідомлення `input_msg_t` (`input.h`): `INPUT_MSG_EVENTS` — до 64 подій `input_event_t` цілими групами (рух миші, клавіша, кожна закінчується `SYN_REPORT`), `INPUT_MSG_INFO` — що це за пристрій і його стан (перше повідомлення з'єднання; положення вказівника, кнопки, модифікатори). Запис у своє з'єднання: `INPUT_MSG_GET_INFO` — надіслати `INFO` ще раз, `INPUT_MSG_EVENTS` — підкинути події, ніби їх дав пристрій (усім з'єднанням; для тестів). Під'єднується до пристроїв лише `seatd`: сеанс, який зараз показано, отримує від нього по новому каналу на кожен пристрій (кінець без `WRITE`: сеанс не може підкидати події) і `seatd` пересилає туди кожне повідомлення пристрою. Під час перемикання VT `seatd` просто закриває свої кінці: те, що вже в черзі, сеанс ще прочитає, а потім побачить `MX_SIGNAL_PEER_CLOSED`. Нічого в ядрі відкликати не треба, і драйвер у програмі (пізніше) зможе так само віддати `seatd` свій канал. Ctrl+Alt+F1…F12 `seatd` бачить раніше за сеанс і залишає собі. Сеанс чекає на канали в `mx_waitset` (`MX_SIGNAL_READABLE`) і читає їх через `input_read`. Програма без каналу до реєстру (запущена через `fork`) або там, де `seatd` не працює, під'єднується до пристроїв сама (`lib/libseat/seat.c`). `evtest` — інструмент налагодження: має власне з'єднання поряд із `seatd` і бачить усі події, хоч який сеанс показано.
 
 Команди — це програми з каталогів `apps`. Оболонка шукає команду так:
 1. `apps/<назва>`: спершу на диску поточного каталогу (`/mnt/<диск>/apps`), потім `/apps` кореневого диска, потім `/mnt/<диск>/apps` жорстких дисків і решти;
@@ -223,59 +235,54 @@ mx_svc_accept(svc, MX_SEC(1), &conn);      // служба: інший кіне�
 підкаталоги, довгі імена (VFAT), запис на всі диски; procfs на `/proc`
 (`version`, `uptime`, `meminfo`, `cpuinfo`, `video`, `memmap`, `mounts`, `<pid>/status`, `<pid>/cwd`, `<pid>/fd`, `self`);
 devfs на `/dev` (`null`, `zero`, `console` — системна консоль: послідовний порт або консоль, куди її перенаправили, `ttyS0` — COM1, `tty` — керуючий термінал процесу, диски `sda`, `nvme0`... — сирі сектори, `pci/<шина:пристрій.функція>` — простір конфігурації, `acpi/<таблиця>` — таблиці як є); `/proc/pci` (`devices`, `<пристрій>`) і `/proc/acpi` (`info`, `tables`, `<таблиця>`) — те саме текстом; термінали `/dev/ptmx` і `/dev/pts/N` (pty); tmpfs на `/tmp` (файли в пам'яті, до половини RAM, зникають після перезавантаження) і на `/dev/shm` (спільна пам'ять: `shm_open`, `memfd_create`).
-Усе проходить через VFS (`fs/vfs.c`): монтування, vnode, відкриті файли; опис у `include/fs/vfs.h` і `FIXES.md`.
+Усе проходить через VFS (`kernel/fs/vfs.c`): монтування, vnode, відкриті файли; опис у `kernel/include/fs/vfs.h` і `FIXES.md`.
 
 ## Робота з образом диска в Linux
 
-Розділ FAT32 образів `build/tap.img` і `build/debug.img` починається з 1 МБ:
+Образ і USB використовують дві GPT-партиції. Перша має мітку `MYOSEFI`.
+Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
+Друга має мітку `MYOSROOT` і містить `/apps`, `/config`, `/assets`
+та `/system`, якщо зібрано динамічні бібліотеки. У стандартному образі
+обидва розділи відформатовано у FAT32; розмір стандартного образу — 128 МіБ.
 
 ```bash
-export MTOOLS_SKIP_CHECK=1
-mdir  -i build/tap.img@@1M ::                    # список файлів
-sudo mount -o loop,offset=1048576,uid=$(id -u),gid=$(id -g) build/tap.img /mnt/myos
+sfdisk --dump build/myos.img
+mdir -i build/myos.img@@1M ::/EFI/MyOS  # EFI System Partition
+mdir -i build/myos.img@@65M ::          # коренева файлова система MyOS
 ```
 
-Не змінюйте образ, поки його використовує QEMU (і пам'ятайте, що `make` перезбирає його, коли змінилось ядро чи програми). Перевірити файлову систему після роботи MyOS:
-
-```bash
-dd if=build/tap.img of=part.img bs=1M skip=1 && fsck.fat -n part.img && rm part.img
-```
+Для монтування у Linux зупиніть QEMU, під'єднайте образ за допомогою
+`sudo losetup --find --show --partscan build/myos.img` і монтуйте потрібний
+розділ створеного loop-пристрою. Скрипт створення образу лежить у
+`tools/make-disk.sh`.
 
 ## Флешка
 
-Флешка для реального ПК розмічається так само, як образи дисків QEMU: GPT, один розділ EFI System (FAT32, мітка `MYOS`), GRUB для UEFI як `/EFI/BOOT/BOOTX64.EFI`, ядро, програми й `/config`.
+Флешка має ту саму розмітку. EFI-завантажувач читає ядро з ESP і передає через UBS UUID кореневого розділу.
 
 ```bash
 make usb-init                  # один раз; бере єдину вставлену USB-флешку
 make usb-init DEV=/dev/sdb     # якщо флешок кілька
-make usb                       # після кожної зміни: копіює ядро, grub.cfg, програми і config, відмонтовує
+make usb                       # після кожної зміни: копіює ядро, EFI-завантажувач, програми і config, відмонтовує
 ```
 
 - `make usb-init` показує флешку (модель, розмір, розділи) і стирає її лише після введеного `yes`. Береться тільки USB- або знімний диск; диск, змонтований на `/` чи `/boot`, не береться ніколи. Ventoy чи іншу розмітку видаляти вручну не треба, але все на флешці (зокрема ISO з Ventoy) зникне.
-- Флешка запам'ятовується за UUID файлової системи у `.usb-drive` (його немає в git), тож `make usb` знаходить її сам, хоч би яке ім'я `/dev/sdX` вона отримала. Без цього файлу `make usb` бере єдиний розділ з міткою `MYOS` на USB-диску, тож флешка, розмічена вручну, теж підходить; якщо на ній немає GRUB, він ставиться сам, без форматування.
+- `make usb` знаходить флешку за збереженим UUID `MYOSROOT` у `.usb-drive`. Без цього файлу вона знаходить єдиний підготовлений кореневий розділ на USB. Для переходу зі старої схеми з одним розділом спочатку зробіть резервну копію, а потім виконайте `make usb-init`.
 - Команди для диска йдуть через `sudo` (пароль спитає сам). Для `make usb` флешка монтується через `udisksctl` (без пароля на робочому столі), інакше через `sudo mount`, і після копіювання відмонтовується. Якщо ви змонтували її самі (у файловому менеджері чи в каталог), вона так і лишається змонтованою: перед тим як витягати, відмонтуйте її.
-- GRUB збирається `grub2-mkimage` (як у `make-disk.sh`), а не `grub2-install`, і шукає свій розділ за UUID, тому інший диск `MYOS` у тому самому ПК не заважає. У BIOS ПК вимкніть Secure Boot і вантажтеся з флешки в режимі UEFI.
-- Ядро саме читає флешку (драйвер xHCI і USB mass storage): GRUB передає `root=UUID=<UUID розділу флешки>`, і флешка стає кореневою файловою системою, хоч би яке ім'я `usbN` вона отримала (інший диск з `/apps/sh` у тому самому ПК не заважає). Зміни в `/` лишаються на флешці. Диски SATA/NVMe цього ПК, як завжди, у `/mnt/<диск>`.
-- Запасний шлях, якщо драйвер USB не впорається з контролером якогось ПК: пункт меню **MyOS: programs from memory, USB off (nousb)**. Тоді GRUB завантажує ще архів програм `/boot/apps.tar` (`module2`, архів — `build/apps.tar`: `/apps`, `/apps/core`, `/config`), а ядро розпаковує його в tmpfs, що стає коренем (`fs/initrd.c`); зміни в `/` зникають після перезавантаження. `make usb USB_RAM=yes` робить так усі пункти меню (як було до драйвера USB).
-- Перевірка в QEMU без флешки: `make test-usb` (флешки на емульованому xHCI, зокрема старт з коренем на флешці за `root=UUID=`).
+- Ядро саме читає флешку (драйвер xHCI і USB mass storage): EFI-завантажувач передає через UBS `root=UUID=<UUID розділу MYOSROOT>`, і цей розділ стає кореневою файловою системою, хоч би яке ім'я `usbN` вона отримала (інший диск з `/apps/sh` у тому самому ПК не заважає). Зміни в `/` лишаються на флешці. Диски SATA/NVMe цього ПК, як завжди, у `/mnt/<диск>`.
 
 ### Якщо ПК перезавантажується чи зависає
 
-На флешці меню GRUB показується 5 секунд (`USB_MENU_TIMEOUT=n make usb` — інший час, `USB_DEBUG_MENU=no` — без пунктів налагодження). Стрілками виберіть:
+Передайте параметри діагностики під час оновлення флешки, наприклад
+`make usb BOOT_ARGS="bootdebug nosmp"`. Для завантаження потрібен режим UEFI.
+Поточний EFI-файл не підписано для Secure Boot.
 
-- **MyOS: debug** — ядро друкує всі повідомлення й кожен крок старту (`boot: acpi_init`...) і чекає після нього 1.5 с. Якщо ПК скидається чи зависає, останній рядок на екрані — крок, на якому це сталося. Зручно зняти екран на відео телефоном.
-- **MyOS: debug, one CPU (nosmp)** — без запуску інших ядер процесора.
-- **MyOS: debug, one CPU, 8259 PIC (nosmp noapic)** — ще й без APIC.
-- **MyOS: debug, the firmware's video mode** — режим екрана, який дала прошивка (`gfxpayload=keep`).
-- **MyOS: programs from memory, USB off (nousb)** — без драйвера USB, програми з архіву в пам'яті (див. вище). Якщо з цим пунктом система стартує, а з першим ні — справа в драйвері USB: `cat /proc/usb` і `dmesg` покажуть контролери й порти.
-
-Помилка в ядрі тепер завжди показується на екрані (`KERNEL PANIC` з регістрами і ланцюжком викликів), і ПК зупиняється, а не перезавантажується. Те саме можна вписати вручну: `e` у меню GRUB, дописати слова в рядок `multiboot2` (`bootdebug`, `bootdebug=3000` — пауза 3 с, `nosmp`, `noapic`, `nox2apic`), F10.
 
 Перевірка без флешки: `make usb-init DEV=/dev/loopN USB_ANY_DISK=1` на образі, підключеному через `losetup -fP --show файл.img`.
 
 ## Програми
 
-Програми пишуться на C з бібліотекою `lib/` (заголовки в `include/lib/`):
+Програми пишуться на C з бібліотеками в `lib/`. Кожна бібліотека має власний каталог з кодом і заголовками. Спільні з ядром заголовки лежать у `kernel/include/shared/`.
 
 - `stdio.h`: `printf`, `putchar`, `puts`, `getchar`, `scanf`, `perror`, `stdin`/`stdout`/`stderr`, `fopen` (режими `"r"`, `"w"`, `"a"`, `"+"`, `"x"`, `"e"`)/`fdopen`/`fclose`, `fread`/`fwrite`, `fgets`/`fputs`, `fprintf`, `fseek`/`ftell`/`fsize`, `feof`/`ferror`, `remove`, `rename`/`renameat`/`renameat2`. Шляхи відносні до поточного каталогу програми або абсолютні (`/mnt/fda/dir/file`).
 - Файли як у POSIX/Linux: `fcntl.h` — `open(path, O_RDWR | O_CREAT, 0644)`, `openat`, `creat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_NONBLOCK`, `O_CLOEXEC`, `O_DIRECTORY`, `O_NOCTTY`; `AT_FDCWD`); `sys/stat.h` — `stat`/`fstat`/`lstat`/`fstatat` заповнюють `struct stat` Linux (`S_ISREG`, `S_ISDIR`, `S_ISCHR`..., `st_size`, `st_ino`, `st_dev`, `st_mtime`), `mkdir(path, mode)`, `mkdirat`; `dirent.h` — `opendir`/`readdir`/`closedir`/`rewinddir`/`seekdir`/`telldir`/`dirfd`/`fdopendir` поверх `getdents64` (кожен каталог починається з `.` і `..`, `d_type` дає тип без `stat`). Користувачів і прав доступу немає: `st_mode` має фіксовані біти (FAT `rwxr-xr-x`, tmpfs `rw-r--r--`, `/proc` лише читання), символічних посилань немає (`lstat` = `stat`).
@@ -297,7 +304,7 @@ make usb                       # після кожної зміни: копію�
 - `termios.h`: термінали (псевдотермінали і `/dev/ttyS0` мають одну дисципліну лінії) і режими термінала. `openpty(&master, &slave, імʼя, NULL, &winsize)` або `posix_openpt` + `grantpt` + `unlockpt` + `ptsname` (`/dev/ptmx` → `/dev/pts/N`). Програма, що працює на `slave`, бачить звичайний термінал (`isatty` = 1), а `master` тримає той, хто показує текст (емулятор термінала). `tcgetattr`/`tcsetattr` з тими самими прапорцями, що в Linux: `ICANON` (рядок віддається після Enter, працюють Backspace, Ctrl+U, Ctrl+W, Ctrl+D), `ECHO`, `ISIG` (Ctrl+C — `SIGINT`, Ctrl+\\ — `SIGQUIT` для групи на передньому плані), `ICRNL`, `OPOST`/`ONLCR`, `VMIN`/`VTIME`; `cfmakeraw` — сирий режим для редакторів; простіше — `tty_raw(fd, &збережений)` (сирий режим, але NL у виводі лишається CR NL) і `tty_readkey(fd, мс)` (символ або код `KEY_UP`, `KEY_LEFT`...: стрілки й інші послідовності ESC вже розібрані), `tty_size(fd, &cols, &rows)`. `ioctl(fd, TIOCGWINSZ/TIOCSWINSZ, &ws)` — розмір вікна (зміна шле `SIGWINCH`), `tcsetpgrp`/`tcgetpgrp`, `TIOCSCTTY`, `tcdrain`, `tcflush`, `tcflow`, `tcsendbreak`, `TIOCOUTQ`, `TIOCCONS` (перенаправити `/dev/console` на цей термінал). Рядок редагується з урахуванням UTF-8 (Backspace стирає весь символ). Сесії: `setsid`, `setpgid`, `getpgid`, `getsid`. Коли `master` закрито, програма отримує `SIGHUP`.
 - `vtscreen.h`: екран термінала VT100/ANSI без малювання — розбір UTF-8 у коди Unicode, кольори, прокрутка назад, альтернативний екран (спільний для `term` і `consoled`).
 - `gui.h` (libgui): клієнт композитора. `gui_connect()`, `gui_create("назва", ширина, висота, 0)` дає вікно з полем `pixels` (XRGB8888, спільна пам'ять з композитором), малювати прямо в нього або `gui_fill`/`gui_text`, потім `gui_damage(win, x, y, w, h)`; `gui_event(&ev, мс)` дає події `GUI_KEY` (код, символ `ch`, модифікатори), `GUI_MOTION`, `GUI_BUTTON`, `GUI_WHEEL`, `GUI_FOCUS`, `GUI_ENTER`, `GUI_RESIZE` (тоді `gui_resize`), `GUI_CLOSE`, `GUI_FRAME` (кадр показано — можна малювати наступний), `GUI_STATE` (біти `GUI_STATE_FULLSCREEN`, `GUI_STATE_MAXIMIZED`, `GUI_STATE_MINIMIZED`). `gui_set_fullscreen(win, 1)` просить весь екран: композитор знімає рамку, шле `GUI_STATE`, потім `GUI_RESIZE` з розміром екрана, і такий буфер іде на екран напряму; `gui_set_fullscreen(win, 0)` повертає вікно. Так само `gui_set_maximized` (робоча область — екран без зон панелей) і `gui_minimize`. Меню: `gui_create_popup(батько, x, y, w, h)` — поверхня без рамки над усім, з клавіатурою, поки відкрита; `GUI_POPUP_DONE` (клік деінде) — знищити її. Лише оболонка, яку запустив композитор (`compositor -s`, з'єднання в `GUI_FD`): `gui_create_panel(назва, w, h, краї GUI_EDGE_*, зона)` — панель біля країв екрана, `gui_watch_windows(1)` — події `GUI_WINDOW`/`GUI_WINDOW_GONE` про всі вікна, `gui_manage(id, GUI_MANAGE_ACTIVATE|MINIMIZE|CLOSE)` — будь-яке вікно (своє — будь-хто). Приклад: `apps/shell/shell.c`. Приклад повного екрана: `apps/fbdemo/fbdemo.c`. `gui_fd()` — сокет для `poll` разом з іншими дескрипторами. Приклад: `apps/windemo/windemo.c`.
-- `sysinfo.h` (через `unistd.h`): `sysinfo` (пам'ять, час роботи, завантаження CPU), `proclist`, `memmap` — бібліотека читає їх з `/proc` (`lib/proctext.c`, допоміжні функції в `proctext.h`).
+- `sysinfo.h` (через `unistd.h`): `sysinfo` (пам'ять, час роботи, завантаження CPU), `proclist`, `memmap` — бібліотека читає їх з `/proc` (`lib/libproctext/proctext.c`, допоміжні функції в `proctext.h`).
 - `mount(джерело, каталог, тип)` і `umount(каталог)`: `mount("sdb", "/mnt/sdb", "fat")`, `mount("tmpfs", "/mnt/ram", "tmpfs")`.
 - Процеси й термінал (`unistd.h`): `fork()` (копія програми: пам'ять копіюється лише під час запису, відкриті файли спільні; нащадок отримує 0, батько — pid нащадка), `execve(path, argv, envp)`, `execv`, `execvp`, `execl` (замінити програму процесу іншою: pid, відкриті файли й каталог лишаються; повертає лише помилку), `spawn(path, args, flags)` (запуск програми з дескрипторами 0–2 того, хто запускає; `SPAWN_FOREGROUND` — зробити її групу передньою на терміналі, `SPAWN_BACKGROUND` — у фоні), `spawn_group(..., pgid)` (у групі процесів конвеєра), `spawn_handles(path, args, flags, pgid, handles, n)` (те саме, і handle переходять до нащадка як його стартові, як у `mx_process_spawn`; `waitpid` працює як завжди), `waitpid(pid, &status, WNOHANG)` (код виходу; `WIFSIGNALED(status)` і `WTERMSIG(status)`, якщо програму зупинив сигнал), `stat`, `poweroff`, `reboot`. Старі виклики `getkey`, `setfg`, `termctl`, `clear` прибрано: замість них термінал (`tty_readkey`), `tcsetpgrp`, режими `termios` і `ESC[2J`.
 
@@ -305,7 +312,7 @@ make usb                       # після кожної зміни: копію�
 
 Оболонка: змінні `export NAME=value` (або `NAME=value`), `unset NAME`, `$NAME`, `$?`; `env` показує їх. Програми шукаються в каталогах `PATH`, потім у `/apps` і `/mnt/*/apps`.
 
-Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/user.ld`) і копіюються в `/apps` образів дисків (`make qemu-full`, `make qemu-debug`) і флешки (`make usb`). Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `Makefile`.
+Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` (зі спільним `lib/libc/user.ld`) і копіюються в `/apps` образів дисків (`make run QEMU_NET=tap`, `make qemu-debug`) і флешки (`make usb`). Приклади: `apps/coreutils/*.c` (команди), `apps/editor/editor.c`, `apps/systest/systest.c`. Нова команда: файл `apps/coreutils/<назва>.c` і назва в `COREUTILS` у `apps/coreutils/build.mk`.
 
 ### Програми з musl
 
@@ -320,12 +327,12 @@ musl-gcc -static-pie -fPIE -O2 prog.c -o prog                     # або stati
 
 ### libsys: власний API MyOS
 
-`libsys` (каталог `libsys/`) — тонка бібліотека над об'єктами ядра: handle, event, таймер, канал, VMO, процеси й потоки. Вона не залежить від C-бібліотеки (власні заглушки інструкції `syscall`, без `errno`), тож той самий архів `build/libsys/libsys.a` працює і з програмами на вбудованій libc, і з програмами на musl. Підключення: `#include <libsys.h>`.
+`libsys` (каталог `lib/libsys/`) — тонка бібліотека над об'єктами ядра: handle, event, таймер, канал, VMO, процеси й потоки. Вона не залежить від C-бібліотеки (власні заглушки інструкції `syscall`, без `errno`), тож той самий архів `build/libsys/libsys.a` працює і з програмами на вбудованій libc, і з програмами на musl. Підключення: `#include <libsys.h>`.
 
 ```bash
 # вбудовані програми: заголовок і архів додає Makefile (USER_CFLAGS, правило $(APPS))
 # програма з musl:
-musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libsys/libsys.a -o prog
+musl-gcc -static -Wl,-Ttext-segment=0x800000 -I lib/libsys/include prog.c build/libsys/libsys.a -o prog
 ```
 
 Правила іменування:
@@ -341,9 +348,9 @@ musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libs
 
 Крім прямих обгорток над викликами 1001–1046, є помічники: `mx_waitset_*` (набір до 64 handle з `cookie` для циклу подій над `mx_object_wait_many`), `mx_channel_read_wait` і `mx_channel_call` (запит і відповідь, один запит у польоті), `mx_timer_start_once`, `mx_process_wait` (кінець процесу й код виходу; `MX_WAIT_EXITED`, `MX_WAIT_EXIT_CODE`...), `mx_spawn` (запуск у вказаній теці; змінює теку того, хто викликає, на час виклику, тож не для програм з потоками) і `mx_startup_handle(i)`. Опція `MX_SPAWN_NEW_PGROUP` дає дитині власну групу процесів ще до її старту, `MX_SPAWN_NEW_SESSION` — власну сесію, де керівним терміналом стає термінал на дескрипторі 0 (як `setsid` і `TIOCSCTTY`; `ENOTTY`, якщо там не термінал). `mx_object_signal` — один системний виклик без `errno`, його можна викликати з обробника сигналу. `mx_input_connect(MX_INPUT_KEYBOARD | MX_INPUT_MOUSE, 0, &h)` (виклик 1060) — з'єднання з пристроєм вводу ядра (канал, див. **Ввід — це канали**).
 
-Огляд об'єктів (`libsys/src/inspect.c`): `mx_process_list_handles(pid, записи, max, &n)` — усі handle процесу (`pid` 0 — свій) як `mx_handle_record_t` (значення, тип, `koid`, права, сигнали, кількість handle на об'єкт в усій системі, `peer_koid` — інший кінець каналу, рядок подробиць `info`: `queued=2`, `size=4096 pages=1/1`, `pid=12 exit=0`...); `mx_object_list` — кожен живий об'єкт ядра (`koid`, тип, посилання, handle, збережені сигнали), навіть без жодного handle в таблицях (у повідомленнях каналів чи лише в ядрі); `mx_object_get_stats` — живі й створені від старту об'єкти кожного типу; `mx_system_list_processes` — pid і назви процесів; `mx_obj_type_name`/`mx_obj_type_from_name`. Бібліотека читає ці дані з текстових файлів ядра `/proc/<pid>/handles` і `/proc/kobjects` (їх можна дивитися й `cat`), тож нових системних викликів немає, а будь-який процес бачить будь-який інший. Команда `handles` — приклад.
+Огляд об'єктів (`lib/libsys/src/inspect.c`): `mx_process_list_handles(pid, записи, max, &n)` — усі handle процесу (`pid` 0 — свій) як `mx_handle_record_t` (значення, тип, `koid`, права, сигнали, кількість handle на об'єкт в усій системі, `peer_koid` — інший кінець каналу, рядок подробиць `info`: `queued=2`, `size=4096 pages=1/1`, `pid=12 exit=0`...); `mx_object_list` — кожен живий об'єкт ядра (`koid`, тип, посилання, handle, збережені сигнали), навіть без жодного handle в таблицях (у повідомленнях каналів чи лише в ядрі); `mx_object_get_stats` — живі й створені від старту об'єкти кожного типу; `mx_system_list_processes` — pid і назви процесів; `mx_obj_type_name`/`mx_obj_type_from_name`. Бібліотека читає ці дані з текстових файлів ядра `/proc/<pid>/handles` і `/proc/kobjects` (їх можна дивитися й `cat`), тож нових системних викликів немає, а будь-який процес бачить будь-який інший. Команда `handles` — приклад.
 
-Старі обгортки `h_*` з `include/lib/handle.h` (`-1` і `errno`) лишаються для сумісності. Константи `libsys` перевіряються під час збирання проти заголовків ядра (`libsys/abi-check.c`), тож розійтися вони не можуть.
+Старі обгортки `h_*` з `kernel/include/shared/handle.h` (`-1` і `errno`) лишаються для сумісності. Константи `libsys` перевіряються під час збирання проти заголовків ядра (`lib/libsys/abi-check.c`), тож розійтися вони не можуть.
 
 ### Динамічні програми (musl, `/system/lib`)
 
@@ -358,7 +365,7 @@ musl-gcc -static -Wl,-Ttext-segment=0x800000 -I libsys/include prog.c build/libs
 
 Потрібна папка з уже зібраним musl, у якій є `include/` і `lib/` (`musl-gcc` не потрібен). `make` шукає її в `MUSL_DIR`: типово `/home/bohdan/Завантажене/musl`, якщо її немає — `~/musl/build`; інша папка: `make MUSL_DIR=/шлях` (без пробілів). З неї `make` складає файл `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`) і компілює програми musl звичайним `gcc -specs ...`. Якщо musl не знайдено, `make` пише `musl: no musl in MUSL_DIR=...` і просто не збирає цієї частини.
 
-З `lib/libc.so` виходять `build/system/lib/libc.so` і `build/system/lib/ld-myos.so` (той самий файл), а образи дисків QEMU, `make test`, `make usb` і архів `build/apps.tar` кладуть цю папку в `/system`. Заголовки лишаються на хості, у MyOS потрібен лише `libc.so`. Ще збираються тестова програма `dyntest` і бібліотеки `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`), їх запускає `systest`.
+З `lib/libc.so` виходять `build/system/lib/libc.so` і `build/system/lib/ld-myos.so` (той самий файл), а образ для QEMU та `make usb` кладуть цю папку в `/system`. Заголовки лишаються на хості, у MyOS потрібен лише `libc.so`. Ще збираються тестова програма `dyntest` і бібліотеки `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`), їх запускає `systest`.
 
 Щоб лінкер сам шукав бібліотеки в `/system/lib` і `/config/ld.path`, musl треба зібрати з правкою шляхів у `ldso/dynlink.c`. Це робить скрипт (встановлює в ту саму папку, або в другу вказану):
 
@@ -386,24 +393,28 @@ gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
 
 ## Будова
 
-- `bootloader/init.asm` — заголовок Multiboot2 і перехід з 32-бітного режиму в long mode.
-- `bootloader/multiboot2.c` — розбір інформації від GRUB (пам'ять, framebuffer).
-- `hal/` — GDT, IDT, TSS, обробка переривань (`isr.asm`), APIC/IOAPIC (`apic.c`), FPU/SSE (`fpu.c`), годинник (`clock.c`: TSC, HPET, PM timer), таймер подій і watchdog (`timer.c`), HPET (`hpet.c`), системні виклики (інструкція `syscall` і номери x86_64 Linux ABI, у `include/lib/syscall_nr.h` — спільні для ядра й бібліотеки; власні виклики MyOS від 1000), журнал ядра (`kmsg.c`), `panic` зі стеком викликів (`panic.c`), шар блокових пристроїв з кешем секторів (`block.c`).
-- `mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), відображення пам'яті `mmap` (`mmap.c`).
-- `proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`proc/mutex.c`).
-- `proc/kobject.c`, `proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `include/lib/handle.h`).
-- `proc/ktimer.c`, `proc/channel.c`, `proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map` — `MAP_SHARED` файла безшляхової `vmofs`); виклики 1010–1021.
-- `proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
-- `libsys/` — бібліотека `libsys` для програм (`<libsys.h>`, функції `mx_*`, коди `MX_ERR_*`) над усіма викликами handle; див. «libsys: власний API MyOS».
-- `proc/task.c` — handle процесів і потоків: `h_process_self`, `h_thread_self`, `h_process_spawn` (нова програма без `fork`, з явним набором handle, які дитина бере через `h_startup_handles`), `h_process_kill`, `h_process_info`/`h_thread_info` (код виходу); сигнал `TERMINATED` чекається в `h_wait_many`; дитину зі `spawn` прибирає `waitpid` або ядро, коли закрито останній handle на неї. Виклики 1040–1046.
-- `fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
-- `drivers/ahci/` — диски SATA (AHCI), `drivers/nvme/` — диски NVMe, `drivers/ata/` — IDE, `drivers/floppy/` — дискета; `hal/device.c` — таблиця дисків.
-- `drivers/net/e1000.c` — мережева картка Intel e1000; `drivers/net/r8168.c` — Realtek RTL8111/8168; `net/` — мережевий стек: `core/` (пристрої `netdev_t` і потік `net` — `dev.c`, буфери пакетів — `netbuf.c`, `loopback.c`), `ethernet/eth.c` (заголовки Ethernet), `ipv4/` (ARP, адреси інтерфейсів — `devinet.c`, маршрути — `route.c`, `ip_input.c`, `ip_output.c`, ICMP, UDP, ping-сокети, сокети `AF_INET` — `af_inet.c`, `ipconfig.c` — `ip=`/`gw=`), загальний шар сокетів (`socket.c`, системні виклики — `socket_syscalls.c`), локальні сокети (`unix.c`), `netinit.c` (запуск і `/proc/net`).
-- `drivers/acpi/` — таблиці ACPI (MADT, FADT, MCFG, HPET), вимкнення через \_S5 і перезавантаження; `drivers/pci/` — PCI і PCI Express (ECAM).
-- `drivers/video/` — рання консоль ядра (`video.c`: журнал на екрані до старту `consoled` і під час `panic`) і `/dev/fb` для програм (`fbdev.c`); `drivers/input/` — пристрої вводу як канали (`mx_input_connect`, потік ядра `input`); `drivers/x86/serial.c` — COM1 як термінал `/dev/ttyS0`.
-- `proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `apps/init/` — програма `init` (на диску `/apps/core/init`, як і `seatd` та `consoled`), `config/init.cfg` — її конфіг; `apps/seatd/` — роздача екрана й вводу сеансам (служба `seat` реєстру init), `apps/consoled/` — текстові консолі.
-- `apps/compositor/` — композитор (віконний сервер), `lib/gui.c` — бібліотека для його клієнтів, `apps/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні.
-- `lib/` — бібліотека C для програм, `lib/crt/crt0.c` — точка входу `_start`.
-- `tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `tests/` — `make test`.
+- `kernel/arch/x86_64/boot/init.asm` — точка входу UBS і перемикання на таблиці сторінок MyOS.
+- `kernel/arch/x86_64/boot/ubs.c` — заповнення `boot_info_t` з UBS.
+- `kernel/arch/x86_64/` — GDT, IDT, TSS, переривання, APIC, FPU/SSE, SMP, таймери та вхід у системні виклики. Заголовки платформи лежать у `kernel/include/arch/x86_64/`.
+- `kernel/kmsg.c` і `kernel/panic.c` — журнал і діагностика ядра. `kernel/drivers/block/` містить реєстр дисків і кеш секторів.
+- `kernel/include/shared/` — інтерфейси, спільні для ядра й програм, включно з номерами системних викликів. Спільна реалізація рядкових функцій у `kernel/lib/string.c` збирається окремо для ядра й для програм.
+- `kernel/mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), відображення пам'яті `mmap` (`mmap.c`).
+- `kernel/proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`kernel/proc/mutex.c`).
+- `kernel/proc/kobject.c`, `kernel/proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `kernel/include/shared/handle.h`).
+- `kernel/proc/ktimer.c`, `kernel/proc/channel.c`, `kernel/proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map` — `MAP_SHARED` файла безшляхової `vmofs`); виклики 1010–1021.
+- `kernel/proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
+- `lib/libsys/` — бібліотека `libsys` для програм (`<libsys.h>`, функції `mx_*`, коди `MX_ERR_*`) над усіма викликами handle; див. «libsys: власний API MyOS».
+- `kernel/proc/task.c` — handle процесів і потоків: `h_process_self`, `h_thread_self`, `h_process_spawn` (нова програма без `fork`, з явним набором handle, які дитина бере через `h_startup_handles`), `h_process_kill`, `h_process_info`/`h_thread_info` (код виходу); сигнал `TERMINATED` чекається в `h_wait_many`; дитину зі `spawn` прибирає `waitpid` або ядро, коли закрито останній handle на неї. Виклики 1040–1046.
+- `kernel/fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
+- `kernel/drivers/ahci/` — диски SATA (AHCI), `kernel/drivers/nvme/` — диски NVMe, `kernel/drivers/ata/` — IDE, `kernel/drivers/floppy/` — дискета; `kernel/drivers/block/device.c` — таблиця дисків.
+- `kernel/drivers/net/e1000.c` — мережева картка Intel e1000; `kernel/drivers/net/r8168.c` — Realtek RTL8111/8168; `kernel/net/` — мережевий стек: `core/` (пристрої `netdev_t` і потік `net` — `dev.c`, буфери пакетів — `netbuf.c`, `loopback.c`), `ethernet/eth.c` (заголовки Ethernet), `ipv4/` (ARP, адреси інтерфейсів — `devinet.c`, маршрути — `route.c`, `ip_input.c`, `ip_output.c`, ICMP, UDP, ping-сокети, сокети `AF_INET` — `af_inet.c`, `ipconfig.c` — `ip=`/`gw=`), загальний шар сокетів (`socket.c`, системні виклики — `socket_syscalls.c`), локальні сокети (`unix.c`), `netinit.c` (запуск і `/proc/net`).
+- `kernel/drivers/acpi/` — таблиці ACPI (MADT, FADT, MCFG, HPET), вимкнення через \_S5 і перезавантаження; `kernel/drivers/pci/` — PCI і PCI Express (ECAM).
+- `kernel/drivers/video/` — рання консоль ядра (`video.c`: журнал на екрані до старту `consoled` і під час `panic`) і `/dev/fb` для програм (`fbdev.c`); `kernel/drivers/input/` — пристрої вводу як канали (`mx_input_connect`, потік ядра `input`); `kernel/drivers/x86/serial.c` — COM1 як термінал `/dev/ttyS0`.
+- `kernel/proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `apps/init/` — програма `init` (на диску `/apps/core/init`, як і `seatd` та `consoled`), `apps/init/init.cfg` — її конфіг; `apps/seatd/` — роздача екрана й вводу сеансам (служба `seat` реєстру init), `apps/consoled/` — текстові консолі.
+- `apps/compositor/` — композитор (віконний сервер), `lib/libgui/gui.c` — бібліотека для його клієнтів, `apps/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні.
+- `lib/libc/` — бібліотека C для програм, `lib/libc/crt/crt0.c` — точка входу `_start`.
+- `kernel/tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `test/` — окремі сценарії перевірки.
+
+Ресурси зберігаються поруч із кодом. Налаштування `init` та DNS лежать у `apps/init/` і `apps/netd/`, файли `.desktop` — поруч із програмами, шпалери — в `apps/compositor/assets/`, а мікропрограми Wi-Fi — в `kernel/drivers/net/firmware/`. Скрипт `tools/stage-resources.sh` розкладає ці файли в `/config` та `/assets` для дискових образів і USB.
 
 Опис змін і відомих обмежень: `FIXES.md`.

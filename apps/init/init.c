@@ -1,6 +1,6 @@
 /*
  * init: the first program (pid 1), /apps/core/init on the disk (the system
- * programs are in /apps/core). The kernel starts it last (proc/init.c) and it
+ * programs are in /apps/core). The kernel starts it last (kernel/proc/init.c) and it
  * starts everything else, as /config/init.cfg says: services that are started
  * again when they end (seatd, consoled), programs run once or waited for, a
  * shell on the serial line when the consoles can't run. It also removes the
@@ -14,9 +14,9 @@
  * it doesn't know ("autotest", "single"). The first argument that some entry
  * names as a mode is the mode, otherwise "default".
  *
- * The configuration: -f, else /config/init.cfg, else config/init.cfg on the disk
+ * The configuration: -f, else /config/init.cfg, else apps/init/init.cfg on the disk
  * init was started from (/mnt/<disk>/config/init.cfg), else the built-in one (the
- * same as config/init.cfg of the sources). Format: see config/init.cfg.
+ * same as apps/init/init.cfg of the sources). Format: see config/init.cfg.
  * Commands without '/' are looked for in PATH, like execvp: /apps/core:/apps from
  * the kernel (with the apps folders of init's disk first, if it is not the root).
  *
@@ -87,7 +87,7 @@ static int is_pid1;
 static volatile int shutdown_req;       // A_POWEROFF or A_REBOOT, from a signal
 static int stopping;                    // power off or reboot under way: nothing starts again
 
-// Used when no configuration file is found: the same as config/init.cfg
+// Used when no configuration file is found: the same as apps/init/init.cfg
 static const char builtin_config[] =
     "      : /dev/fb  : respawn  : seatd\n"
     "      : /dev/fb  : respawn  : consoled\n"
@@ -368,7 +368,7 @@ static int split_args(char *buf, char **argv) {
  * Every program init spawns gets startup handle 0: a channel to init (a
  * "client" here). Over it, it can register a name, connect to a registered
  * name or ask for another registry channel (libsys/svc.h has the protocol,
- * libsys/src/svc.c the client calls). init keeps its end of each client
+ * lib/libsys/src/svc.c the client calls). init keeps its end of each client
  * channel and of each registered service's channel; nothing else is kept
  */
 

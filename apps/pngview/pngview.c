@@ -12,7 +12,7 @@
 #include <errno.h>
 #include <png.h>
 #include <gui.h>
-#include <lib/gui_text.h>
+#include <gui_text.h>
 #include <input.h>
 
 #define BAR_H 26
