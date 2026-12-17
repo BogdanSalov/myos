@@ -1329,7 +1329,7 @@ void xhci_hotplug_main() {
 
 /**
  * The "usb-io" kernel thread: completes the URBs. It drains every controller
- * (a polled one every 8 ms while it has URBs queued), then calls complete() of
+ * (a polled one every 1 ms while it has URBs queued), then calls complete() of
  * the finished ones outside the controller's lock, with io_mutex held; after
  * an error the endpoint is recovered first
  */
@@ -1389,7 +1389,7 @@ void xhci_io_main() {
         }
         mutex_unlock(&io_mutex);
         uint64_t f = irq_save();
-        waitq_sleep_seq(&io_wq, seq, (poll_fast ? 8 : 1000) * NSEC_PER_MSEC);
+        waitq_sleep_seq(&io_wq, seq, (poll_fast ? 1 : 1000) * NSEC_PER_MSEC);
         irq_restore(f);
     }
 }

@@ -1308,6 +1308,18 @@ static void read_input(mx_handle_t *h, int keyboard) {
                 cx = m.info.x < 0 ? 0 : m.info.x >= (int) fb.width ? (int) fb.width - 1 : m.info.x;
                 cy = m.info.y < 0 ? 0 : m.info.y >= (int) fb.height ? (int) fb.height - 1 : m.info.y;
                 mark_pointer_damage(cx, cy);
+                static const int codes[] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE };
+                for(int b = 0; b < 3; b++) {
+                    int mask = 1 << b;
+                    if(!!(buttons & mask) != !!(m.info.buttons & mask)) {
+                        input_event_t event;
+                        memset(&event, 0, sizeof(event));
+                        event.type = EV_KEY; event.code = codes[b];
+                        event.value = !!(m.info.buttons & mask);
+                        button_event(&event);
+                    }
+                }
+                motion();
             }
         } else if(keyboard) {
             for(uint32_t i = 0; i < m.count; i++)

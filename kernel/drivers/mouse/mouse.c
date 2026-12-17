@@ -69,6 +69,7 @@ uint8_t mouse_read() {
 
 static mouse_info_t info;
 static uint32_t ps2_held;           // the PS/2 mouse's buttons
+static unsigned button_counts[MOUSE_BUTTONS];
 static int other_wheels;            // USB mice with a wheel plugged in
 // One report at a time: the PS/2 interrupt and the "usb-io" thread both report,
 // and a group of events must not be split by another device's
@@ -92,29 +93,39 @@ void mouse_wheel_count(int delta) {
  * SYN_REPORT). Every device has its own *held, so two mice don't see each
  * other's buttons as released
  */
-void mouse_report(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_t buttons) {
+static void mouse_report_locked(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_t buttons) {
     static const uint16_t codes[MOUSE_BUTTONS] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA };
     buttons &= (1u << MOUSE_BUTTONS) - 1;
-    uint64_t f = spin_lock_irqsave(&report_lock);
-    info.x += dx;
-    info.y += dy;
-    mouse_check_bounds();
+    int64_t nx = (int64_t)info.x + dx, ny = (int64_t)info.y + dy;
+    int w = video_width(), h = video_height();
+    info.x = nx < 0 ? 0 : nx >= w ? (w > 0 ? w - 1 : 0) : (int)nx;
+    info.y = ny < 0 ? 0 : ny >= h ? (h > 0 ? h - 1 : 0) : (int)ny;
     uint32_t changed = buttons ^ *held;
+    uint32_t old = info.button;
+    for(int i = 0; i < MOUSE_BUTTONS; i++) {
+        if(changed & (1u << i)) {
+            if(buttons & (1u << i)) button_counts[i]++;
+            else if(button_counts[i]) button_counts[i]--;
+        }
+    }
     *held = buttons;
-    info.button = buttons & (LEFT_CLICK | RIGHT_CLICK | MIDDLE_CLICK);
-    if(dx)
-        input_report(INPUT_DEV_MOUSE, EV_REL, REL_X, dx, 0);
-    if(dy)
-        input_report(INPUT_DEV_MOUSE, EV_REL, REL_Y, dy, 0);
-    if(hwheel)
-        input_report(INPUT_DEV_MOUSE, EV_REL, REL_HWHEEL, hwheel, 0);
-    if(wheel)
-        input_report(INPUT_DEV_MOUSE, EV_REL, REL_WHEEL, wheel, 0);
+    info.button = 0;
+    for(int i = 0; i < MOUSE_BUTTONS; i++)
+        if(button_counts[i]) info.button |= 1u << i;
+    if(dx) input_report(INPUT_DEV_MOUSE, EV_REL, REL_X, dx, 0);
+    if(dy) input_report(INPUT_DEV_MOUSE, EV_REL, REL_Y, dy, 0);
+    if(hwheel) input_report(INPUT_DEV_MOUSE, EV_REL, REL_HWHEEL, hwheel, 0);
+    if(wheel) input_report(INPUT_DEV_MOUSE, EV_REL, REL_WHEEL, wheel, 0);
+    changed = old ^ info.button;
     for(int i = 0; i < MOUSE_BUTTONS; i++)
         if(changed & (1u << i))
-            input_report(INPUT_DEV_MOUSE, EV_KEY, codes[i], (buttons >> i) & 1, 0);
-    if(dx || dy || wheel || hwheel || changed)
-        input_sync(INPUT_DEV_MOUSE);
+            input_report(INPUT_DEV_MOUSE, EV_KEY, codes[i], (info.button >> i) & 1, 0);
+    if(dx || dy || wheel || hwheel || changed) input_sync(INPUT_DEV_MOUSE);
+}
+
+void mouse_report(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_t buttons) {
+    uint64_t f = spin_lock_irqsave(&report_lock);
+    mouse_report_locked(held, dx, dy, wheel, hwheel, buttons);
     spin_unlock_irqrestore(&report_lock, f);
 }
 
@@ -137,9 +148,9 @@ void mouse_report_abs(uint32_t *held, uint32_t x, uint32_t xmax, uint32_t y, uin
         y = ymax;
     int tx = (int) ((uint64_t) x * (w > 1 ? w - 1 : 0) / xmax);
     int ty = (int) ((uint64_t) y * (h > 1 ? h - 1 : 0) / ymax);
-    // info is read without the lock: the motion may be computed from a position
-    // another mouse just changed, the next report puts it right
-    mouse_report(held, tx - info.x, ty - info.y, wheel, hwheel, buttons);
+    uint64_t f = spin_lock_irqsave(&report_lock);
+    mouse_report_locked(held, tx - info.x, ty - info.y, wheel, hwheel, buttons);
+    spin_unlock_irqrestore(&report_lock, f);
 }
 
 /**

@@ -166,7 +166,7 @@ static int parse_report_desc(const uint8_t *d, int len, hid_layout_t *lay) {
             switch(tag) {
             case 0x0: g.page = uval; break;
             case 0x1: g.lmin = sval; break;
-            case 0x2: g.lmax = sval; break;
+            case 0x2: g.lmax = g.lmin < 0 ? sval : (int32_t)uval; break;
             case 0x7: g.rsize = uval; break;
             case 0x8:
                 g.rid = uval;
@@ -274,7 +274,7 @@ static void boot_layout(hid_layout_t *lay) {
     memset(&g, 0, sizeof(g));
     g.rsize = 1;
     g.lmax = 1;
-    for(int i = 0; i < MOUSE_BUTTONS; i++)
+    for(int i = 0; i < 3; i++)
         set_field(&lay->buttons[i], i, &g);
     lay->n_buttons = 3;
     g.rsize = 8;
@@ -315,6 +315,14 @@ static void hid_report(hid_t *h, const uint8_t *r, int n) {
     }
     if(n <= 0)
         return;
+    /* A short report must not synthesize releases or absolute coordinates. */
+    hid_field_t *required[] = { &l->x, &l->y };
+    for(unsigned i = 0; i < sizeof(required) / sizeof(required[0]); i++)
+        if(!required[i]->size || (required[i]->bit + required[i]->size + 7u) / 8u > (unsigned)n)
+            return;
+    for(int i = 0; i < MOUSE_BUTTONS; i++)
+        if(l->buttons[i].size && (l->buttons[i].bit + l->buttons[i].size + 7u) / 8u > (unsigned)n)
+            return;
     uint32_t buttons = 0;
     for(int i = 0; i < MOUSE_BUTTONS; i++)
         if(l->buttons[i].size && field_value(&l->buttons[i], r, n))
@@ -323,8 +331,8 @@ static void hid_report(hid_t *h, const uint8_t *r, int n) {
     if(h->boot && n < 4)
         wheel = 0;
     if(l->absolute) {
-        int32_t x = field_value(&l->x, r, n) - l->x.lmin, y = field_value(&l->y, r, n) - l->y.lmin;
-        int32_t xr = l->x.lmax - l->x.lmin, yr = l->y.lmax - l->y.lmin;
+        int64_t x = (int64_t)field_value(&l->x, r, n) - l->x.lmin, y = (int64_t)field_value(&l->y, r, n) - l->y.lmin;
+        int64_t xr = (int64_t)l->x.lmax - l->x.lmin, yr = (int64_t)l->y.lmax - l->y.lmin;
         mouse_report_abs(&h->held, x < 0 ? 0 : x, xr > 0 ? xr : 1, y < 0 ? 0 : y, yr > 0 ? yr : 1, wheel, hwheel,
                          buttons);
     } else {

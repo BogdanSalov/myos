@@ -326,6 +326,7 @@ static void forward(int d, input_msg_t *m, uint32_t size) {
     mx_status_t st = mx_channel_write(c->in[d], m, size, NULL, 0);
     if(st == MX_ERR_SHOULD_WAIT) {
         c->dropped[d] = 1;
+        if(d == DEV_MOUSE) input_get_info(devs[d]);
     } else if(st != MX_OK) {
         // It closed that channel: it doesn't want this device
         mx_handle_close(c->in[d]);
@@ -342,8 +343,13 @@ static void read_device(int d) {
     while((r = input_read(devs[d], &m)) == 1) {
         if(d == DEV_KBD && m.type == INPUT_MSG_EVENTS)
             forward_keys(&m);
-        else
+        else {
+            if(d == DEV_MOUSE && m.type == INPUT_MSG_EVENTS)
+                for(uint32_t i = 0; i < m.count; i++)
+                    if(m.ev[i].type == EV_SYN && m.ev[i].code == SYN_DROPPED)
+                        input_get_info(devs[d]);
             forward(d, &m, m.type == INPUT_MSG_EVENTS ? INPUT_MSG_SIZE(m.count) : INPUT_INFO_SIZE);
+        }
     }
     if(r < 0) {
         fprintf(stderr, "seatd: input device %d went away\n", d);
