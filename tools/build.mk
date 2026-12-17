@@ -9,6 +9,10 @@ $(CONFIG_MK):
 	sh tools/configure.sh --arch "$(or $(ARCH),x86_64)"
 
 include $(CONFIG_MK)
+ifneq ($(shell test "$(IMAGE_SIZE)" -ge 112 2>/dev/null && echo valid),valid)
+$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 128 MiB. Run 'sh tools/configure.sh --image-size 128' to save this setting.)
+IMAGE_SIZE := 128
+endif
 ifneq ($(PLATFORM),)
 ifneq ($(ARCH),$(PLATFORM))
 $(error Active platform is $(PLATFORM). Run tools/configure.sh --arch $(ARCH) to switch)
