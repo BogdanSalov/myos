@@ -279,7 +279,8 @@ void compositor_render_compose() {
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
         if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
-    if(top >= 0 && sizing < 0 && !popups) {
+    if(top >= 0 && sizing < 0 && !popups &&
+       (!renderer_optimized || compositor_damage_requires_full())) {
         window_t *t = &wins[top];
         if(t->fullscreen && t->w == (int)fb.width && t->h == (int)fb.height) {
             raster_clip_enabled = 0;

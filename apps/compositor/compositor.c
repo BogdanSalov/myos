@@ -116,6 +116,13 @@ static void mark_full_dirty(void) {
     compositor_damage_mark_full();
 }
 
+static void mark_pointer_damage(int x, int y) {
+    if(!renderer_optimized) { mark_full_dirty(); return; }
+    compositor_damage_add_window(x - 1, y - 1, 14, 18, 0,
+                                 fb.width, fb.height, 0, 0);
+    dirty = 1;
+}
+
 static void mark_damage_rect(const window_t *w) {
     compositor_damage_add_window(w->x, w->y, w->w, w->h,
         w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen,
@@ -918,7 +925,21 @@ static int client_request(int c) {
             if(i >= 0) {
                 wins[i].frame_wanted = 1;
                 if(!renderer_optimized || compositor_damage_requires_full()) mark_full_dirty();
-                else mark_damage_rect(&wins[i]);
+                else {
+                    window_t *w = &wins[i];
+                    int64_t x0 = m.x, y0 = m.y;
+                    int64_t x1 = x0 + m.w, y1 = y0 + m.h;
+                    if(x0 < 0) x0 = 0;
+                    if(y0 < 0) y0 = 0;
+                    if(x1 > w->w) x1 = w->w;
+                    if(y1 > w->h) y1 = w->h;
+                    if(x0 < x1 && y0 < y1) {
+                        compositor_damage_add_window(w->x + (int)x0, w->y + (int)y0,
+                            (int)(x1 - x0), (int)(y1 - y0), 0,
+                            fb.width, fb.height, 0, 0);
+                        dirty = 1;
+                    }
+                }
             }
             break;
         case GUI_MOVE:
@@ -1281,9 +1302,10 @@ static void read_input(mx_handle_t *h, int keyboard) {
     while(*h != MX_HANDLE_INVALID && (r = input_read(*h, &m)) == 1) {
         if(m.type == INPUT_MSG_INFO) {
             if(!keyboard && m.info.type == INPUT_TYPE_MOUSE) {
+                mark_pointer_damage(cx, cy);
                 cx = m.info.x < 0 ? 0 : m.info.x >= (int) fb.width ? (int) fb.width - 1 : m.info.x;
                 cy = m.info.y < 0 ? 0 : m.info.y >= (int) fb.height ? (int) fb.height - 1 : m.info.y;
-                mark_full_dirty();
+                mark_pointer_damage(cx, cy);
             }
         } else if(keyboard) {
             for(uint32_t i = 0; i < m.count; i++)
@@ -1299,6 +1321,7 @@ static void read_input(mx_handle_t *h, int keyboard) {
 
 static void mouse_events(input_event_t *ev, int n) {
     int moved = 0;
+    int old_cx = cx, old_cy = cy;
     for(int i = 0; i < n; i++) {
         input_event_t *e = &ev[i];
         if(e->type == EV_REL && (e->code == REL_X || e->code == REL_Y)) {
@@ -1312,16 +1335,22 @@ static void mouse_events(input_event_t *ev, int n) {
             if(cy >= (int) fb.height) cy = fb.height - 1;
             moved = 1;
         } else if(e->type == EV_SYN && moved) {
+            if(drag >= 0 || sizing >= 0) mark_full_dirty();
             motion();
+            mark_pointer_damage(old_cx, old_cy);
+            mark_pointer_damage(cx, cy);
+            old_cx = cx; old_cy = cy;
             moved = 0;
-            mark_full_dirty();
         } else if(e->type == EV_KEY) {
             if(moved) {
+                if(drag >= 0 || sizing >= 0) mark_full_dirty();
                 motion();
+                mark_pointer_damage(old_cx, old_cy);
+                mark_pointer_damage(cx, cy);
+                old_cx = cx; old_cy = cy;
                 moved = 0;
             }
             button_event(e);
-            mark_full_dirty();
         } else if(e->type == EV_REL && e->code == REL_WHEEL) {
             int part;
             int w = window_at(cx, cy, &part);
@@ -1330,8 +1359,10 @@ static void mouse_events(input_event_t *ev, int n) {
         }
     }
     if(moved) {
+        if(drag >= 0 || sizing >= 0) mark_full_dirty();
         motion();
-        mark_full_dirty();
+        mark_pointer_damage(old_cx, old_cy);
+        mark_pointer_damage(cx, cy);
     }
 }
 
