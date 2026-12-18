@@ -158,7 +158,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                 result.dtim_period = ie[1];
         } else if(id == WLAN_EID_DS_PARAMS && ie_length == 1U) {
             uint8_t channel = ie[0];
-            if(channel >= 1U && channel <= 14U) {
+            if(result.band <= 1U && channel >= 1U && channel <= 14U) {
                 result.channel = channel;
                 result.band = 1U;
             }
@@ -185,7 +185,8 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         }
         pos += ie_length;
     }
-    if(!ssid_seen || (rates_seen & 1U) == 0U)
+    /* Legacy rates are needed for association, not for listing a BSS. */
+    if(!ssid_seen)
         return -1;
 
     uint64_t flags = spin_lock_irqsave(&bss_lock);
@@ -210,6 +211,14 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
         slot = free_slot >= 0 ? free_slot : oldest_slot;
     if(!bss_table[slot].valid && bss_entries < MT7921E_BSS_TABLE_SIZE)
         bss_entries++;
+
+    /* A frame without legacy rates may follow one that supplied them. */
+    if(bss_table[slot].valid && memcmp(bss_table[slot].bssid, result.bssid, 6) == 0 &&
+       !result.supported_rates_length) {
+        result.supported_rates_length = bss_table[slot].supported_rates_length;
+        memcpy(result.supported_rates, bss_table[slot].supported_rates,
+               sizeof(result.supported_rates));
+    }
 
     /* Keep the freshest metadata, but do not replace a stronger RSSI sample. */
     if(!bss_table[slot].valid) {

@@ -20,6 +20,7 @@
 
 #include <types.h>
 #include <proc/ksig.h>
+#include <shared/sched.h>
 
 #define KERNEL_STACK_SIZE   (16 * 1024)     // KSTACK_PAGES in mm/kstack.h
 
@@ -58,7 +59,7 @@ typedef struct thread {
     struct thread *tm_next;         // sleeping with a timeout: in the timed list of `cpu`
     struct thread *tm_prev;
     int on_timed;
-    volatile uint64_t affinity;     // CPUs it may run on (bit i: CPU i; sched_setaffinity)
+    cpu_set_t affinity;     // CPUs it may run on (bit i: CPU i; sched_setaffinity)
     // Wait queues (kernel/proc/waitq.c): a blocked thread is not run until woken. The
     // one who ends the sleep turns blocked 1 -> 0 (sched_try_unblock) and queues it
     volatile int blocked;

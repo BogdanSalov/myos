@@ -32,6 +32,7 @@
 #include <arch/x86_64/hal.h>
 #include <shared/string.h>
 #include <mm/mm.h>
+#include <mm/kheap.h>
 #include <mm/paging.h>
 #include <boot_info.h>
 #include <drivers/acpi.h>
@@ -225,16 +226,28 @@ static int find_rsdp() {
 /* ------------------------------------------------------------------------- */
 
 // A CPU of the MADT, once (x2APIC firmwares may list a CPU in both forms)
-static void madt_add_cpu(uint8_t apic_id) {
+static void madt_add_cpu(uint32_t apic_id, int capacity) {
     for(int i = 0; i < info.ncpus; i++)
         if(info.cpu_apic_id[i] == apic_id)
             return;
-    if(info.ncpus < ACPI_MAX_CPUS)
+    if(info.ncpus < capacity)
         info.cpu_apic_id[info.ncpus++] = apic_id;
 }
 
 static void parse_madt(acpi_table_t *t) {
+    if(t->length < 44 || info.lapic_addr)
+        return;
     uint8_t *p = t->data;
+    /* CPU entries are at least eight bytes. Allocate once even if the table
+     * contains a mix of Local APIC and Local x2APIC entries. */
+    int capacity = (t->length - 44) / 8;
+    if(capacity)
+        info.cpu_apic_id = kmalloc((size_t) capacity * sizeof(*info.cpu_apic_id));
+    if(!info.cpu_apic_id) {
+        if(capacity)
+            printk(KERN_WARNING "ACPI: no memory for MADT CPU entries\n");
+        capacity = 0;
+    }
     info.lapic_addr = *(uint32_t *) (p + 36);
     info.legacy_pic = *(uint32_t *) (p + 40) & 1;
     for(int i = 0; i < 16; i++) {
@@ -252,11 +265,11 @@ static void parse_madt(acpi_table_t *t) {
             // (bit 1) for CPUs that are not there
             uint32_t flags = *(uint32_t *) (e + 4);
             if((flags & 1) && e[3] != 0xFF)
-                madt_add_cpu(e[3]);
+                madt_add_cpu(e[3], capacity);
         } else if(type == 9 && len >= 16) {     // processor local x2APIC (x2APIC firmwares)
             uint32_t id = *(uint32_t *) (e + 4), flags = *(uint32_t *) (e + 8);
-            if((flags & 1) && id < 255)         // the kernel's APIC ids are 8 bit
-                madt_add_cpu((uint8_t) id);
+            if((flags & 1) && id != 0xFFFFFFFFU)
+                madt_add_cpu(id, capacity);
         } else if(type == 1 && len >= 12 && info.nioapic < ACPI_MAX_IOAPIC) {   // I/O APIC
             info.ioapic_id[info.nioapic] = e[2];
             info.ioapic_addr[info.nioapic] = *(uint32_t *) (e + 4);

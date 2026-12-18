@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Host-side regression checks, independent of the OS image and QEMU.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+font=${1:-/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf}
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/incremental" "$tmp/damage"; rmdir "$tmp"' EXIT
+includes=(-Ikernel/include/shared)
+for dir in lib/*/include; do includes+=("-I$dir"); done
+compile() {
+    "${CC:-gcc}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
+        -Wl,--gc-sections -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
+        "${includes[@]}" "$@"
+}
+compile test/gui-incremental-test.c lib/libvtscreen/vtscreen.c \
+    lib/libgui/gui_{draw,regions,font,widget,controls,redraw,renderer}.c \
+    lib/libfont/font_{ot,render}.c -o "$tmp/incremental"
+"$tmp/incremental" < "$font"
+compile test/gui-damage-test.c apps/compositor/compositor_{damage,render,profile,scene,window}.c \
+    lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/damage"
+"$tmp/damage"
+echo "Incremental GUI tests passed"

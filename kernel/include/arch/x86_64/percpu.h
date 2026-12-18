@@ -11,7 +11,8 @@
  * change it. The NMI and double fault handlers use this_cpu_safe() (local
  * APIC id): they may arrive between the entry and the swapgs.
  */
-#define MAX_CPUS    64
+#include <arch/x86_64/tss.h>
+#include <shared/sched.h>
 
 struct thread;
 
@@ -22,7 +23,7 @@ typedef struct cpu {
     uint64_t syscall_rsp;       // %gs:8  kernel stack of the running thread (= TSS rsp0)
     uint64_t user_rsp;          // %gs:16 the program's rsp while the frame is built
     int id;                     // 0: the boot CPU
-    uint8_t apic_id;
+    uint32_t apic_id;
     volatile int online;
     int preempt_count;          // > 0: the scheduler doesn't switch on this CPU
     int locks_held;             // spinlocks held
@@ -42,7 +43,9 @@ typedef struct cpu {
     uint64_t wd_last_irqs;
     int wd_stuck;
     // Descriptor tables
-    void *tss;
+    uint64_t gdt[7];
+    tss_t tss;
+    void *ist_stacks[2];
     void *df_stack;             // stack of the double fault handler (IST1)
     // TLB shootdown: an address to flush, set by another CPU
     volatile uint64_t tlb_addr;
@@ -64,7 +67,11 @@ typedef struct cpu {
     uint32_t core_id;           // core in the package
     uint32_t smt_id;            // hardware thread in the core (0: the first)
     int smt_threads;            // started CPUs in the same core (2: hyper-threading)
+    struct cpu *smt_next;       // the next logical CPU of this core (a circular list)
     // TSC compared with the boot CPU's when the AP started (kernel/arch/x86_64/clock.c)
+    int ap_stage;               // BSP/AP startup handshake
+    int tsc_req, tsc_ack, tsc_done;
+    uint64_t tsc_sample;        // BSP sample published with tsc_ack
     int tsc_sync;               // TSC_SYNC_*
     int64_t tsc_adjusted;       // cycles added to this CPU's TSC (IA32_TSC_ADJUST)
     int64_t tsc_skew;           // offset to CPU 0 left after that (cycles, +- tsc_rtt / 2)
@@ -151,9 +158,10 @@ void percpu_early_init();       // the boot CPU: GS base (first thing in kmain)
 void percpu_set_gs(cpu_t *c);   // GS base of this CPU (after loading the segments)
 cpu_t *this_cpu_safe();
 cpu_t *get_cpu(int i);
-cpu_t *cpu_by_apic(uint8_t apic_id);
+cpu_t *cpu_by_apic(uint32_t apic_id);
 int cpu_count();                // known CPUs (online or not)
 int cpu_online_count();
+void cpu_mark_online(cpu_t *cpu);
 void smp_detect_cpus();         // the CPUs of the ACPI MADT (offline until started)
 int smp_page_ok();              // AP_TRAMPOLINE is usable RAM
 // Starts the other CPUs (kernel/arch/x86_64/smp.c): after timer_init and install_tss, before sched_init

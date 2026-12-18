@@ -11,8 +11,11 @@ static mx_status_t app_call(app_client_t *client, const app_request_t *request,
 
     if(nhandles > MX_CHANNEL_MAX_HANDLES || (nhandles && handles == 0))
         return MX_ERR_INVALID_ARGS;
+    uint32_t request_size = offsetof(app_request_t, target) + APP_TARGET_SHORT_MAX;
+    if(request->op == APP_OP_OPEN && strlen(request->target) >= APP_TARGET_SHORT_MAX)
+        request_size = sizeof(*request);
     mx_channel_call_args_t args = {
-        request, handles, sizeof(*request), nhandles,
+        request, handles, request_size, nhandles,
         reply, 0, sizeof(*reply), 0
     };
     uint32_t bytes = 0, actual_handles = 0;
@@ -205,4 +208,41 @@ mx_status_t app_event_read(app_client_t *client, app_event_t *event) {
        event->type != APP_EVENT_CATALOG_CHANGED)
         return MX_ERR_INVALID_ARGS;
     return MX_OK;
+}
+
+/* Turn the preserved Exec arguments into argv. Quotes and backslash escapes
+ * are supported; shell expansion and Desktop field codes intentionally are not. */
+int app_split_exec(char *s, char **argv, int max) {
+    int argc = 0;
+    char *p = s;
+    while(*p) {
+        char *out, *next;
+        int quoted = 0;
+        while(*p == ' ' || *p == '\t')
+            p++;
+        if(!*p)
+            break;
+        if(argc >= max - 1)
+            return -1;
+        argv[argc++] = out = p;
+        while(*p) {
+            if(*p == '"') {
+                quoted = !quoted;
+                p++;
+            } else if(!quoted && (*p == ' ' || *p == '\t')) {
+                break;
+            } else {
+                if(*p == '\\' && p[1])
+                    p++;
+                *out++ = *p++;
+            }
+        }
+        if(quoted)
+            return -1;
+        next = *p ? p + 1 : p;
+        *out = 0;
+        p = next;
+    }
+    argv[argc] = 0;
+    return argc;
 }

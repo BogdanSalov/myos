@@ -13,7 +13,7 @@
 #define KSTACK_PAGES        4           // 16KB of stack
 #define KSTACK_GUARD_PAGES  4           // 16KB of guard below it
 #define KSTACK_SLOT         ((KSTACK_PAGES + KSTACK_GUARD_PAGES) * 4096ULL)
-#define KSTACK_MAX          4096        // threads at the same time
+#define KSTACK_MAX          8192        // thread stacks and per-CPU startup/IST stacks
 #define KSTACK_END          (KSTACK_BASE + KSTACK_MAX * KSTACK_SLOT)
 
 void kstack_init();

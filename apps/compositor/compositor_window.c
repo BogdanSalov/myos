@@ -1,5 +1,15 @@
 #include "compositor_internal.h"
 
+int compositor_layer(int role) {
+    switch(role) {
+        case GUI_ROLE_DESKTOP: return LAYER_DESKTOP;
+        case GUI_ROLE_WINDOW: return LAYER_WINDOW;
+        case GUI_ROLE_PANEL: return LAYER_PANEL;
+        case GUI_ROLE_POPUP: return LAYER_POPUP;
+        default: return -1;
+    }
+}
+
 int compositor_window_decorated(const window_t *w) {
     return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
 }

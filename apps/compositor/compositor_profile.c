@@ -78,7 +78,7 @@ void compositor_profile_scene(const window_t *windows, const int *order, int nwi
     for(int k = 0; k < nwin; k++) {
         const window_t *w = &windows[order[k]];
         if(!w->used || w->minimized || w->dismissed ||
-           (w->role == GUI_ROLE_PANEL && fullscreen_on_top)) continue;
+           ((w->role == GUI_ROLE_PANEL || w->role == GUI_ROLE_DESKTOP) && fullscreen_on_top)) continue;
         if(w->role == GUI_ROLE_WINDOW) stats.shown_windows_total++;
         else if(w->role == GUI_ROLE_PANEL) stats.panels_total++;
         else if(w->role == GUI_ROLE_POPUP) stats.popups_total++;

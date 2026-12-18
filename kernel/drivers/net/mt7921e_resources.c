@@ -18,7 +18,6 @@
 #define MT7921E_WTBL_PEER_FIRST         1U
 #define MT7921E_WTBL_PEER_END          14U
 #define MT7921E_WTBL_INTERFACE_FIRST   16U
-#define MT7921E_WTBL_INTERFACE_LAST    19U
 
 #ifdef MT7921E_RESOURCES_TEST
 /* The user-space systest build is single-threaded and has no kernel lock ABI. */

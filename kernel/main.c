@@ -28,6 +28,7 @@
 #include <drivers/block.h>
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
+#include <drivers/intel_hda.h>
 #include <drivers/ahci.h>
 #include <drivers/nvme.h>
 #include <drivers/usb.h>
@@ -207,6 +208,8 @@ int kmain(int ok) {
     timer_init();
     boot_step("pci_init");
     pci_init();
+    boot_step("intel_hda_init");
+    intel_hda_init();
     
     boot_step("keyboard_init (PS/2)");
     keyboard_init();

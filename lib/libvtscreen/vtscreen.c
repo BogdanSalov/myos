@@ -86,10 +86,20 @@ static vt_cell_t *at(vtscreen_t *vt, int x, int y) {
 }
 
 // Row y of the screen changed: row y + view of the view
-void vt_mark_row(vtscreen_t *vt, int y) {
+static void mark_span(vtscreen_t *vt, int y, int first, int end) {
     y += vt->view;
-    if(y >= 0 && y < vt->rows)
-        vt->dirty[y] = 1;
+    if(y < 0 || y >= vt->rows || end <= first) return;
+    vt_span_t *s = &vt->dirty[y];
+    if(!s->end || first < s->first) s->first = first;
+    if(end > s->end) s->end = end;
+}
+
+void vt_mark_row(vtscreen_t *vt, int y) {
+    mark_span(vt, y, 0, vt->cols);
+}
+
+void vt_mark_cursor(vtscreen_t *vt) {
+    if(!vt->view && vt->cursor_on) mark_span(vt, vt->cy, vt->cx, vt->cx + 1);
 }
 
 void vt_mark_all(vtscreen_t *vt) {
@@ -101,7 +111,7 @@ static void clear_cells(vtscreen_t *vt, int x0, int y0, int x1, int y1) {   // [
     for(int y = y0; y <= y1; y++) {
         for(int x = x0; x < x1; x++)
             *at(vt, x, y) = b;
-        vt_mark_row(vt, y);
+        mark_span(vt, y, x0, x1);
     }
 }
 
@@ -171,7 +181,7 @@ static void put_char(vtscreen_t *vt, uint32_t c) {
     p->attr = vt->cur_attr;
     if((vt->cur_attr & VT_BOLD) && p->fg < 8)
         p->fg += 8;
-    vt_mark_row(vt, vt->cy);
+    mark_span(vt, vt->cy, vt->cx, vt->cx + 1);
     if(vt->cx == vt->cols - 1)
         vt->wrap_pending = 1;
     else
@@ -230,7 +240,7 @@ static void set_mode(vtscreen_t *vt, int on) {
         if(!vt->private_mode)
             continue;
         switch(vt->params[i]) {
-            case 25: vt->cursor_on = on; vt_mark_row(vt, vt->cy); break;
+            case 25: vt->cursor_on = on; break;
             case 47: case 1047: case 1049: alt_screen(vt, on); break;
         }
     }
@@ -366,12 +376,14 @@ static void csi(vtscreen_t *vt, char c) {
         case 'X': clear_cells(vt, cx, cy, cx + n > cols ? cols : cx + n, cy); break;
         case 'P': {         // delete characters
             if(n > cols - cx) n = cols - cx;
+            mark_span(vt, cy, cx, cols);
             memmove(at(vt, cx, cy), at(vt, cx + n, cy), (cols - cx - n) * sizeof(vt_cell_t));
             clear_cells(vt, cols - n, cy, cols, cy);
             break;
         }
         case '@': {         // insert blanks
             if(n > cols - cx) n = cols - cx;
+            mark_span(vt, cy, cx, cols);
             memmove(at(vt, cx + n, cy), at(vt, cx, cy), (cols - cx - n) * sizeof(vt_cell_t));
             clear_cells(vt, cx, cy, cx + n, cy);
             break;
@@ -537,11 +549,10 @@ static void feed_byte(vtscreen_t *vt, uint8_t c) {
 
 void vt_feed(vtscreen_t *vt, const void *buf, int n) {
     const uint8_t *b = buf;
-    int old_y = vt->cy;
+    vt_mark_cursor(vt);
     for(int i = 0; i < n; i++)
         feed_byte(vt, b[i]);
-    vt_mark_row(vt, old_y);     // the cursor moved away
-    vt_mark_row(vt, vt->cy);
+    vt_mark_cursor(vt);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -583,7 +594,7 @@ int vt_resize(vtscreen_t *vt, int c, int r) {
     if(c == vt->cols && r == vt->rows && vt->screen)
         return 0;
     vt_cell_t *s = malloc(c * r * sizeof(vt_cell_t));
-    uint8_t *d = calloc(r, 1);
+    vt_span_t *d = calloc(r, sizeof(*d));
     if(s == NULL || d == NULL) {
         free(s);
         free(d);
@@ -634,21 +645,24 @@ int vt_is_cursor(vtscreen_t *vt, int x, int y) {
     return vt->view == 0 && vt->cursor_on && y == vt->cy && x == vt->cx;
 }
 
+int vt_take_span(vtscreen_t *vt, int y, vt_span_t *span) {
+    if(y < 0 || y >= vt->rows) return 0;
+    *span = vt->all_dirty ? (vt_span_t){0, vt->cols} : vt->dirty[y];
+    vt->dirty[y] = (vt_span_t){0};
+    if(y == vt->rows - 1) vt->all_dirty = 0;
+    return span->end > span->first;
+}
+
 int vt_row_dirty(vtscreen_t *vt, int y) {
-    if(y < 0 || y >= vt->rows)
-        return 0;
-    int d = vt->all_dirty || vt->dirty[y];
-    vt->dirty[y] = 0;
-    if(y == vt->rows - 1)
-        vt->all_dirty = 0;
-    return d;
+    vt_span_t span;
+    return vt_take_span(vt, y, &span);
 }
 
 int vt_any_dirty(vtscreen_t *vt) {
     if(vt->all_dirty)
         return 1;
     for(int y = 0; y < vt->rows; y++)
-        if(vt->dirty[y])
+        if(vt->dirty[y].end)
             return 1;
     return 0;
 }

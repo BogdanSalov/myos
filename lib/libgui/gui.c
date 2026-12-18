@@ -9,6 +9,7 @@
 #include <handle.h>
 #include <libsys.h>
 #include <gui_draw.h>
+#include <gui_regions.h>
 #include <gui_text.h>
 static int sock = H_INVALID;
 static gui_window_t *windows = NULL;
@@ -156,6 +157,10 @@ gui_window_t *gui_create(const char *title, int w, int h, int flags) {
     strncpy(m.text, title ? title : "", GUI_TITLE_LEN - 1);
     return create_surface(&m, w, h);
 }
+gui_window_t *gui_create_desktop(int w, int h) {
+    gui_msg_t m = {.value = GUI_ROLE_DESKTOP};
+    return create_surface(&m, w, h);
+}
 gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int exclusive) {
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.value = GUI_ROLE_PANEL; m.x = anchor; m.y = exclusive;
@@ -177,6 +182,26 @@ void gui_destroy(gui_window_t *win) {
         if(*pp == win) { *pp = win->next; break; }
     free_window(win);
 }
+int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count) {
+    if(!regions || count < 1 || count > GUI_DAMAGE_MAX) { errno = EINVAL; return -1; }
+    gui_msg_t m = {.type = GUI_DAMAGE, .win = win->id, .code = count};
+    gui_rect_t bounds = regions[0];
+    for(int i = 0; i < count; i++) {
+        gui_rect_t r = regions[i];
+        if(r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
+           r.x > GUI_MAX_W - r.w || r.y > GUI_MAX_H - r.h) {
+            errno = EINVAL;
+            return -1;
+        }
+        bounds = gui_region_bounds(bounds, r);
+        m.regions[i] = (gui_damage_rect_t){r.x, r.y, r.w, r.h};
+    }
+    m.x = bounds.x; m.y = bounds.y; m.w = bounds.w; m.h = bounds.h;
+    if(send_msg(&m, -1) < 0) return -1;
+    win->frame_pending = 1;
+    return 0;
+}
+
 int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_DAMAGE; m.win = win->id;

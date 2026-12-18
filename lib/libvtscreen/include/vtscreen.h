@@ -37,6 +37,8 @@ typedef struct vt_cell {
 #define VT_DEF_BG       0
 #define VT_MAX_PARAMS   16
 
+typedef struct { int first, end; } vt_span_t;
+
 typedef struct vtscreen {
     int cols, rows;
     vt_cell_t *screen;          // rows * cols
@@ -50,7 +52,7 @@ typedef struct vtscreen {
     uint8_t cur_fg, cur_bg, cur_attr;
     int top, bottom;            // scroll region, inclusive
     int cursor_on;
-    uint8_t *dirty;             // per row of the view
+    vt_span_t *dirty;             // per row of the view
     int all_dirty;
     // Parser
     int state;
@@ -74,6 +76,9 @@ vt_cell_t vt_cell(vtscreen_t *vt, int x, int y);
 int vt_is_cursor(vtscreen_t *vt, int x, int y);
 // Rows to draw again: vt_row_dirty tells and clears (all of them after a change
 // of the view, a resize, the alternate screen). Ask for every row, 0..rows-1
+/* Consume a dirty [first,end) range. Visit rows in ascending order. */
+int vt_take_span(vtscreen_t *vt, int y, vt_span_t *span);
+void vt_mark_cursor(vtscreen_t *vt);
 int vt_row_dirty(vtscreen_t *vt, int y);
 int vt_any_dirty(vtscreen_t *vt);
 void vt_mark_all(vtscreen_t *vt);

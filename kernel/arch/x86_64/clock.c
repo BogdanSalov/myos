@@ -291,13 +291,11 @@ void clock_init() {
 #define SYNC_ROUNDS     64
 #define SYNC_PASSES     5
 
-static volatile int sync_req, sync_ack, sync_done;
-static volatile uint64_t sync_bsp_tsc;
 static int64_t sync_bsp_adjust;
 static int tsc_unsynced = 0;
 // crashtest=tsc / tscfail: an AP's TSC read as if it were off by sim_skew, and
 // "moved" in software (emulators ignore writes to the TSC MSRs)
-static int sim_active, sim_can_adjust;
+static int sim_can_adjust;
 static int64_t sim_skew;
 
 // rdtsc after every earlier load and store: on AMD lfence alone does not hold
@@ -324,7 +322,6 @@ static void wrmsr64(uint32_t msr, uint64_t v) {
  * Boot CPU, before starting an AP
  */
 void tsc_sync_prepare() {
-    sync_req = sync_ack = sync_done = 0;
     sync_bsp_adjust = tsc_adjust_supported ? (int64_t) rdmsr64(MSR_TSC_ADJUST) : 0;
 }
 
@@ -332,17 +329,16 @@ void tsc_sync_prepare() {
  * Boot CPU: answers the AP's rounds until it is done (interrupts off).
  * Returns 0 if the AP stopped asking (it hangs: the caller gives up on it)
  */
-int tsc_sync_bsp() {
+int tsc_sync_bsp(cpu_t *c) {
     uint64_t flags = irq_save();
     int last = 0, ok = 1;
     uint64_t t0 = rdtsc();
     uint64_t limit = tsc_freq ? tsc_freq * 2 : 4000000000ULL;   // ~2 s without any request
-    while(!sync_done) {
-        int r = sync_req;
+    while(!__atomic_load_n(&c->tsc_done, __ATOMIC_ACQUIRE)) {
+        int r = __atomic_load_n(&c->tsc_req, __ATOMIC_ACQUIRE);
         if(r != last) {
-            sync_bsp_tsc = rdtsc_ordered();
-            barrier();
-            sync_ack = r;
+            c->tsc_sample = rdtsc_ordered();
+            __atomic_store_n(&c->tsc_ack, r, __ATOMIC_RELEASE);
             last = r;
             t0 = rdtsc();
         } else if(rdtsc() - t0 > limit) {
@@ -355,33 +351,31 @@ int tsc_sync_bsp() {
     return ok;
 }
 
-static inline uint64_t ap_tsc() {
-    return rdtsc_ordered() + (sim_active ? (uint64_t) sim_skew : 0);
+static inline uint64_t ap_tsc(int64_t simulated_skew) {
+    return rdtsc_ordered() + (uint64_t) simulated_skew;
 }
 
 void tsc_sync_simulate(int64_t skew, int can_adjust) {
-    sim_active = skew != 0;
     sim_skew = skew;
     sim_can_adjust = can_adjust;
 }
 
 // One pass of rounds; returns the rounds that showed the TSCs not in step, -1 if no answer
-static int sync_measure(int64_t *offset, uint64_t *rtt) {
+static int sync_measure(cpu_t *c, int64_t simulated_skew, int64_t *offset, uint64_t *rtt) {
     int warps = 0;
     uint64_t best = ~0ULL, limit = tsc_freq ? tsc_freq : 2000000000ULL;
     for(int i = 0; i < SYNC_ROUNDS; i++) {
-        int r = sync_req + 1;
+        int r = __atomic_load_n(&c->tsc_req, __ATOMIC_RELAXED) + 1;
         uint64_t start = rdtsc();
-        uint64_t a1 = ap_tsc();
-        sync_req = r;
-        while(sync_ack != r) {
+        uint64_t a1 = ap_tsc(simulated_skew);
+        __atomic_store_n(&c->tsc_req, r, __ATOMIC_RELEASE);
+        while(__atomic_load_n(&c->tsc_ack, __ATOMIC_ACQUIRE) != r) {
             if(rdtsc() - start > limit)
                 return -1;
             asm volatile("pause");
         }
-        barrier();
-        uint64_t b = sync_bsp_tsc;
-        uint64_t a2 = ap_tsc();
+        uint64_t b = c->tsc_sample;
+        uint64_t a2 = ap_tsc(simulated_skew);
         if((int64_t) (b - a1) < 0 || (int64_t) (a2 - b) < 0)
             warps++;
         if(a2 - a1 < best) {
@@ -401,8 +395,10 @@ void tsc_sync_ap(cpu_t *c) {
     int64_t total = 0, offset = 0;
     uint64_t rtt = 0;
     int warps = -1;
-    int can_adjust = sim_active ? sim_can_adjust : tsc_adjust_supported;
-    if(tsc_adjust_supported && !sim_active) {
+    int64_t simulated_skew = c->id == 1 ? sim_skew : 0;
+    int simulated = simulated_skew != 0;
+    int can_adjust = simulated ? sim_can_adjust : tsc_adjust_supported;
+    if(tsc_adjust_supported && !simulated) {
         int64_t mine = (int64_t) rdmsr64(MSR_TSC_ADJUST);
         if(mine != sync_bsp_adjust) {
             wrmsr64(MSR_TSC_ADJUST, (uint64_t) sync_bsp_adjust);
@@ -410,11 +406,11 @@ void tsc_sync_ap(cpu_t *c) {
         }
     }
     for(int pass = 0; pass < SYNC_PASSES; pass++) {
-        warps = sync_measure(&offset, &rtt);
+        warps = sync_measure(c, simulated_skew, &offset, &rtt);
         if(warps <= 0 || !can_adjust)
             break;
-        if(sim_active)
-            sim_skew += offset;
+        if(simulated)
+            simulated_skew += offset;
         else
             wrmsr64(MSR_TSC_ADJUST, rdmsr64(MSR_TSC_ADJUST) + (uint64_t) offset);
         total += offset;
@@ -426,9 +422,7 @@ void tsc_sync_ap(cpu_t *c) {
         c->tsc_sync = TSC_SYNC_FAILED;      // still off, or the boot CPU stopped answering (-1)
     else
         c->tsc_sync = total ? TSC_SYNC_ADJUSTED : TSC_SYNC_OK;
-    sim_active = 0;
-    barrier();
-    sync_done = 1;
+    __atomic_store_n(&c->tsc_done, 1, __ATOMIC_RELEASE);
 }
 
 /**

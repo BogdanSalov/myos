@@ -12,11 +12,12 @@
  * -f: another configuration; -n: only print what would run in that mode.
  * The mode comes from the kernel command line: the kernel passes init the words
  * it doesn't know ("autotest", "single"). The first argument that some entry
- * names as a mode is the mode, otherwise "default".
+ * names as a mode overrides boot_profile from init.cfg. Older configurations
+ * without that setting keep the implicit "default" mode.
  *
  * The configuration: -f, else /config/init.cfg, else apps/init/init.cfg on the disk
- * init was started from (/mnt/<disk>/config/init.cfg), else the built-in one (the
- * same as apps/init/init.cfg of the sources). Format: see config/init.cfg.
+ * init was started from (/mnt/<disk>/config/init.cfg), else the built-in one.
+ * Format: see apps/init/init.cfg.
  * Commands without '/' are looked for in PATH, like execvp: /apps/core:/apps from
  * the kernel (with the apps folders of init's disk first, if it is not the root).
  *
@@ -82,21 +83,26 @@ typedef struct {
 static entry_t entries[MAX_ENTRIES];
 static int nentries;
 static const char *mode = "default";
+static char boot_profile[128];
 static char self_disk[PATH_LEN];        // the disk of init: "" (root) or "/mnt/hda"
 static int is_pid1;
 static volatile int shutdown_req;       // A_POWEROFF or A_REBOOT, from a signal
 static int stopping;                    // power off or reboot under way: nothing starts again
 
-// Used when no configuration file is found: the same as apps/init/init.cfg
+/* Regular boot and recovery when no configuration file is available. */
 static const char builtin_config[] =
-    "      : /dev/fb  : respawn  : seatd\n"
-    "      : /dev/fb  : respawn  : consoled\n"
-    "      : *        : respawn  : fontd\n"
-    "ttyS0 : !/dev/fb : respawn  : sh\n"
-    "ttyS0 :          : fallback : sh\n"
-    "console : single : respawn  : sh\n"
-    "      : autotest : wait     : systest\n"
-    "      : autotest : poweroff :\n";
+    "boot_profile = graphical\n"
+    "      : *                          : respawn  : netd\n"
+    "      : graphical,console,default,/dev/fb : respawn : seatd\n"
+    "      : graphical,console,default,/dev/fb : respawn : consoled\n"
+    "      : *                          : respawn  : fontd\n"
+    "      : graphical,console,default,/config/applications : respawn : appd\n"
+    "      : graphical,/dev/fb          : respawn  : compositor\n"
+    "ttyS0 : graphical,console,default,!/dev/fb : respawn : sh\n"
+    "ttyS0 : graphical,console,default  : fallback : sh\n"
+    "console : single                   : respawn  : sh\n"
+    "      : autotest                   : wait     : systest\n"
+    "      : autotest                   : poweroff :\n";
 
 static void copy(char *dst, const char *src, int size) {
     int i = 0;
@@ -120,12 +126,29 @@ static char *trim(char *s) {
 
 /**
  * One line "tty:when:action:command" (the command may contain ':').
- * 0 for a comment or an empty line, 1 for an entry, -1 for an error
+ * 0 for a setting, comment or empty line, 1 for an entry, -1 for an error
  */
 static int parse_line(char *line, int number) {
     char *s = trim(line);
     if(*s == 0 || *s == '#')
         return 0;
+    /* Settings appear before the first colon. Commands may contain '='. */
+    char *equals = strchr(s, '=');
+    char *colon = strchr(s, ':');
+    if(equals && (!colon || equals < colon)) {
+        *equals = 0;
+        char *value = trim(equals + 1);
+        if(strcmp(trim(s), "boot_profile") != 0) {
+            printf("init: config line %d: unknown setting '%s'\n", number, s);
+            return -1;
+        }
+        if(!*value || strlen(value) >= sizeof(boot_profile)) {
+            printf("init: config line %d: invalid boot_profile\n", number);
+            return -1;
+        }
+        copy(boot_profile, value, sizeof(boot_profile));
+        return 0;
+    }
     char *field[4];
     field[0] = s;
     for(int i = 1; i < 4; i++) {
@@ -248,11 +271,32 @@ static int names_mode(const char *when, const char *word) {
         if(comma)
             *comma = 0;
         char *w = trim(s);
-        if(*w && *w != '/' && *w != '!' && strcmp(w, word) == 0)
+        if(*w && *w != '/' && *w != '!' && strcmp(w, "*") != 0 && strcmp(w, word) == 0)
             return 1;
         s = comma ? comma + 1 : NULL;
     }
     return 0;
+}
+
+static int known_mode(const char *word) {
+    if(strcmp(word, "default") == 0)
+        return 1;
+    for(int i = 0; i < nentries; i++)
+        if(names_mode(entries[i].when, word))
+            return 1;
+    return 0;
+}
+
+static const char *select_mode(char *const *words, int count) {
+    for(int i = 0; i < count; i++)
+        if(known_mode(words[i]))
+            return words[i];
+    if(boot_profile[0]) {
+        if(known_mode(boot_profile))
+            return boot_profile;
+        printf("init: unknown boot_profile '%s', using default\n", boot_profile);
+    }
+    return "default";
 }
 
 /**
@@ -883,13 +927,7 @@ int main(int argc, char **argv) {
     set_path();
 
     const char *config = load_config(file);
-    // The mode: the first argument that some entry names as one
-    for(int w = 0; w < nwords && strcmp(mode, "default") == 0; w++)
-        for(int i = 0; i < nentries; i++)
-            if(names_mode(entries[i].when, words[w])) {
-                mode = words[w];
-                break;
-            }
+    mode = select_mode(words, nwords);
     printf("init: configuration %s, mode %s, PATH=%s\n", config, mode, getenv("PATH"));
 
     if(dry) {

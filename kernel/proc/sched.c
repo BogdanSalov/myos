@@ -191,6 +191,27 @@ process_t *proc_get(int id) {
 /* Run queues (the rq_lock of the CPU held)                                  */
 /* ------------------------------------------------------------------------- */
 
+static cpu_set_t idle_cpus, queued_cpus, sched_cpus;
+
+static int cpu_mask_words(void) {
+    return (cpu_count() + 63) / 64;
+}
+
+static void set_cpu_bit(cpu_set_t *mask, int id, int set) {
+    unsigned long *word = &mask->bits[id / 64];
+    unsigned long bit = 1UL << (id % 64);
+    /* Run queues update only their own bit, but share the word. */
+    unsigned long current = __atomic_load_n(word, __ATOMIC_RELAXED);
+    if(set && !(current & bit))
+        __atomic_fetch_or(word, bit, __ATOMIC_RELEASE);
+    else if(!set && (current & bit))
+        __atomic_fetch_and(word, ~bit, __ATOMIC_RELEASE);
+}
+
+static unsigned long cpu_mask_word(const cpu_set_t *mask, int word) {
+    return __atomic_load_n(&mask->bits[word], __ATOMIC_ACQUIRE);
+}
+
 static void rq_push(cpu_t *c, thread_t *t) {
     t->run_next = NULL;
     t->run_prev = c->rq_last;
@@ -201,7 +222,10 @@ static void rq_push(cpu_t *c, thread_t *t) {
     c->rq_last = t;
     t->on_rq = 1;
     t->cpu = c->id;
-    c->rq_len++;
+    if(c->rq_len++ == 0) {
+        set_cpu_bit(&idle_cpus, c->id, 0);
+        set_cpu_bit(&queued_cpus, c->id, 1);
+    }
 }
 
 static void rq_del(cpu_t *c, thread_t *t) {
@@ -215,7 +239,8 @@ static void rq_del(cpu_t *c, thread_t *t) {
         c->rq_last = t->run_prev;
     t->run_next = t->run_prev = NULL;
     t->on_rq = 0;
-    c->rq_len--;
+    if(--c->rq_len == 0)
+        set_cpu_bit(&queued_cpus, c->id, 0);
 }
 
 // The timed list: sleepers with a timeout, the soonest first
@@ -269,8 +294,13 @@ static cpu_t *task_rq_lock(thread_t *t, uint64_t *f) {
     }
 }
 
+/* Each word is also sampled outside the owner's run queue lock. */
+static unsigned long affinity_word(const thread_t *t, int word) {
+    return __atomic_load_n(&t->affinity.bits[word], __ATOMIC_RELAXED);
+}
+
 static inline int allowed(thread_t *t, cpu_t *c) {
-    return c->id < 64 && ((t->affinity >> c->id) & 1);
+    return (affinity_word(t, c->id / 64) >> (c->id % 64)) & 1UL;
 }
 
 // Threads that want this CPU: waiting in its queue and the one running (not idle)
@@ -292,15 +322,11 @@ static void idle_main() {
  * Creates the idle process of CPU c (marked idle before any CPU can see it)
  */
 static thread_t *start_idle(cpu_t *c) {
-    char name[16] = "idle";
-    if(c->id > 0) {
-        name[4] = '0' + c->id / 10 % 10;
-        name[5] = '0' + c->id % 10;
-        if(name[4] == '0') {
-            name[4] = name[5];
-            name[5] = 0;
-        }
-    }
+    char name[16];
+    if(c->id)
+        snprintf(name, sizeof(name), "idle%d", c->id);
+    else
+        strcpy(name, "idle");
     int idle = start_kernel_proc_ex(name, &idle_main, c->id);
     process_t *p = proc_get(idle);
     if(p == NULL)
@@ -333,16 +359,21 @@ static void sched_start_cpus() {
         lapic_send_ipi(c->apic_id, IRQ_IPI_RESCHED);
         n++;
     }
+    uint64_t deadline = clock_ns() + NSEC_PER_SEC;
+    int ready = 1;
     for(int i = 1; i < cpu_count(); i++) {
         cpu_t *c = get_cpu(i);
-        uint64_t start = clock_ns();
-        while(c->idle && !c->sched_ready && clock_ns() - start < NSEC_PER_SEC)
+        if(!c->idle)
+            continue;
+        while(!__atomic_load_n(&c->sched_ready, __ATOMIC_ACQUIRE) && clock_ns() < deadline)
             cpu_relax();
-        if(c->idle && !c->sched_ready)
+        if(c->sched_ready)
+            ready++;
+        else
             printk(KERN_ERR "SMP: CPU %d did not enter the scheduler\n", c->id);
     }
     if(n)
-        printk("SMP: the scheduler runs on %d CPUs (a run queue each)\n", n + 1);
+        printk("SMP: the scheduler runs on %d CPUs (a run queue each)\n", ready);
 }
 
 /**
@@ -359,7 +390,9 @@ void sched_enter_cpu() {
     c->current = t;
     c->slice_start = c->last_account = clock_ns();
     smp_mb();
-    c->sched_ready = 1;
+    set_cpu_bit(&sched_cpus, c->id, 1);
+    __atomic_store_n(&c->sched_ready, 1, __ATOMIC_RELEASE);
+    set_cpu_bit(&idle_cpus, c->id, 1);
     rq_unlock(c, f);
     set_rsp0(t->stack_kernel_limit);
     change_page_directory(thread_proc(t)->pdir);
@@ -390,56 +423,99 @@ void main_proc() {
  * A CPU already told to look for work (kick_pending) counts as busy
  */
 static int cpu_is_free(cpu_t *c) {
-    return c->online && c->sched_ready && c->current == c->idle && !c->kick_pending && c->rq_len == 0;
+    return c->online && c->sched_ready && c->current == c->idle && c->rq_len == 0 &&
+           !__atomic_load_n(&c->kick_pending, __ATOMIC_ACQUIRE);
 }
 
 // The other hardware threads of c's core run something (or are about to)
 static int sibling_busy(cpu_t *c) {
-    if(c->smt_threads < 2)
-        return 0;
-    for(int j = 0; j < cpu_count(); j++) {
-        cpu_t *s = get_cpu(j);
-        if(s != c && cpu_smt_siblings(c, s) && s->online &&
-           (s->current != s->idle || s->kick_pending || s->rq_len))
+    for(cpu_t *s = c->smt_next; s && s != c; s = s->smt_next)
+        if(s->sched_ready && !cpu_is_free(s))
             return 1;
-    }
     return 0;
 }
 
-/**
- * An idle CPU for t (NULL: any thread), not `not`, -1 if none: t's last CPU if
- * its whole core is idle, else one on a core whose threads are all idle, else
- * the last one if idle, else any idle one
- */
+static void refresh_idle(cpu_t *c) {
+    set_cpu_bit(&idle_cpus, c->id, cpu_is_free(c));
+}
+
+/* Prefer a whole core. Within that class prefer the previous CPU, then
+ * another in its package. Keep an allowed SMT thread as the fallback. */
 static int pick_idle_cpu_but(thread_t *t, cpu_t *not) {
     cpu_t *last = t ? get_cpu(t->last_cpu) : NULL;
+    cpu_t *home = last ? last : this_cpu_raw();
     if(last && (last == not || !allowed(t, last)))
         last = NULL;
     if(last && cpu_is_free(last) && !sibling_busy(last))
         return last->id;
-    int any = -1;
-    for(int i = 0; i < cpu_count(); i++) {
-        cpu_t *c = get_cpu(i);
-        if(c == not || (t && !allowed(t, c)) || !cpu_is_free(c))
-            continue;
-        if(!sibling_busy(c))
-            return i;       // a whole core for the thread
-        if(any < 0)
-            any = i;
+    int remote_core = -1, local_thread = -1, remote_thread = -1;
+    int words = cpu_mask_words();
+    for(int word = 0; word < words; word++) {
+        unsigned long candidates = cpu_mask_word(&idle_cpus, word);
+        if(t)
+            candidates &= affinity_word(t, word);
+        while(candidates) {
+            int id = word * 64 + __builtin_ctzl(candidates);
+            candidates &= candidates - 1;
+            cpu_t *c = get_cpu(id);
+            if(c == not || !cpu_is_free(c))
+                continue;
+            if(!sibling_busy(c)) {
+                if(c->package_id == home->package_id)
+                    return id;
+                if(remote_core < 0)
+                    remote_core = id;
+            } else if(c->package_id == home->package_id) {
+                if(local_thread < 0)
+                    local_thread = id;
+            } else if(remote_thread < 0) {
+                remote_thread = id;
+            }
+        }
     }
+    if(remote_core >= 0)
+        return remote_core;
     if(last && cpu_is_free(last))
         return last->id;
-    return any;
+    return local_thread >= 0 ? local_thread : remote_thread;
 }
 
-// Is there a core with all its hardware threads idle (other than c's)?
-static int free_core_but(cpu_t *c) {
-    for(int i = 0; i < cpu_count(); i++) {
-        cpu_t *o = get_cpu(i);
-        if(o != c && !cpu_smt_siblings(c, o) && cpu_is_free(o) && !sibling_busy(o))
-            return 1;
+static int free_core_but(cpu_t *c, thread_t *t) {
+    int words = cpu_mask_words();
+    for(int word = 0; word < words; word++) {
+        unsigned long candidates = cpu_mask_word(&idle_cpus, word);
+        if(t)
+            candidates &= affinity_word(t, word);
+        while(candidates) {
+            int id = word * 64 + __builtin_ctzl(candidates);
+            candidates &= candidates - 1;
+            cpu_t *other = get_cpu(id);
+            if(other != c && !cpu_smt_siblings(c, other) && cpu_is_free(other) && !sibling_busy(other))
+                return 1;
+        }
     }
     return 0;
+}
+
+static cpu_t *least_loaded_cpu(thread_t *t, int limit) {
+    cpu_t *best = NULL;
+    int words = cpu_mask_words();
+    for(int word = 0; word < words; word++) {
+        unsigned long candidates = cpu_mask_word(&sched_cpus, word) & affinity_word(t, word);
+        while(candidates) {
+            int id = word * 64 + __builtin_ctzl(candidates);
+            candidates &= candidates - 1;
+            cpu_t *c = get_cpu(id);
+            if(!c->sched_ready)
+                continue;
+            int load = cpu_load(c);
+            if(load < limit) {
+                best = c;
+                limit = load;
+            }
+        }
+    }
+    return best;
 }
 
 /**
@@ -461,13 +537,9 @@ static cpu_t *select_cpu(thread_t *t, cpu_t *home) {
             best_load = cpu_load(c);
         }
     }
-    for(int k = 0; k < cpu_count(); k++) {
-        cpu_t *c = get_cpu(k);
-        if(c->online && c->sched_ready && allowed(t, c) && cpu_load(c) + 1 < best_load) {
-            best = c;
-            best_load = cpu_load(c);
-        }
-    }
+    cpu_t *less_loaded = least_loaded_cpu(t, best ? best_load - 1 : best_load);
+    if(less_loaded)
+        return less_loaded;
     if(best == NULL) {
         // No allowed CPU schedules yet (boot): any that does
         best = (home && home->sched_ready) ? home : get_cpu(0);
@@ -480,10 +552,10 @@ static cpu_t *select_cpu(thread_t *t, cpu_t *home) {
  * one schedules on the way out of the interrupt or the call anyway)
  */
 static void kick(cpu_t *c) {
-    if(c == this_cpu_raw() || c->kick_pending || !c->online || !c->sched_ready)
+    if(c == this_cpu_raw() || !c->online || !c->sched_ready)
         return;
-    c->kick_pending = 1;
-    sched_kick(c->id);
+    if(!__atomic_exchange_n(&c->kick_pending, 1, __ATOMIC_ACQ_REL))
+        sched_kick(c->id);
 }
 
 // Threads wait in c's queue: an idle CPU takes one (it pulls, see pull_work)
@@ -704,26 +776,38 @@ static void pull_work(cpu_t *c, int idle) {
     if(cpu_count() < 2)
         return;
     // Hyper-threading: a core with nothing to do is a better place
-    if(idle && sibling_busy(c) && free_core_but(c))
+    if(idle && sibling_busy(c) && free_core_but(c, NULL))
         return;
     int mine = c->rq_len + (idle ? 0 : 1);
-    for(int tries = 0; tries < 2; tries++) {
-        cpu_t *best = NULL;
-        int best_len = 0;
-        for(int i = 0; i < cpu_count(); i++) {
-            cpu_t *s = get_cpu(i);
-            if(s == c || !s->online || !s->sched_ready || s->rq_len == 0)
+    cpu_t *best[2] = {NULL, NULL};
+    int score[2] = {0, 0};
+    int words = cpu_mask_words();
+    for(int word = 0; word < words; word++) {
+        unsigned long candidates = cpu_mask_word(&queued_cpus, word);
+        while(candidates) {
+            int id = word * 64 + __builtin_ctzl(candidates);
+            candidates &= candidates - 1;
+            cpu_t *src = get_cpu(id);
+            if(src == c || !src->sched_ready || (!idle && cpu_load(src) < mine + 2))
                 continue;
-            if(!idle && cpu_load(s) < mine + 2)
+            int len = src->rq_len;
+            if(len == 0)
                 continue;
-            if(s->rq_len > best_len) {
-                best = s;
-                best_len = s->rq_len;
+            /* Prefer the same package when queue lengths are equal. */
+            int rank = 2 * len + (src->package_id == c->package_id);
+            if(rank > score[0]) {
+                best[1] = best[0];
+                score[1] = score[0];
+                best[0] = src;
+                score[0] = rank;
+            } else if(rank > score[1]) {
+                best[1] = src;
+                score[1] = rank;
             }
         }
-        if(best == NULL || steal_one(c, best))
-            return;
     }
+    if(best[0] && !steal_one(c, best[0]) && best[1])
+        steal_one(c, best[1]);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -761,18 +845,10 @@ static void push_thread(cpu_t *c, thread_t *t) {
         d = get_cpu(i);
     else if(allowed(t, c))
         d = c;
-    else {
-        int best = 0x7FFFFFFF;
-        for(int k = 0; k < cpu_count(); k++) {
-            cpu_t *o = get_cpu(k);
-            if(o->online && o->sched_ready && allowed(t, o) && cpu_load(o) < best) {
-                d = o;
-                best = cpu_load(o);
-            }
-        }
-        if(d == NULL)
-            d = c;
-    }
+    else
+        d = least_loaded_cpu(t, 0x7FFFFFFF);
+    if(d == NULL)
+        d = c;
     uint64_t f = rq_lock(d);
     process_t *p = thread_proc(t);
     int alive = t->state != PROC_STOPPED && p->state != PROC_STOPPED;
@@ -859,7 +935,7 @@ uint64_t schedule(uint64_t rsp, int force) {
     uint64_t lock = rq_lock(c);
     thread_t *cur = c->current;
     process_t *cp = thread_proc(cur);
-    c->kick_pending = 0;
+    __atomic_store_n(&c->kick_pending, 0, __ATOMIC_RELEASE);
     c->sched_now = clock_ns();
     account(c, cur, (((struct regs *) rsp)->cs & 3) == 3);
     // Sleepers whose time came wake up now (one of them may take the CPU)
@@ -898,13 +974,14 @@ uint64_t schedule(uint64_t rsp, int force) {
     if(!stay && alive && cur != c->idle) {
         if(!here)
             push = 1;
-        else if(expired && !force && sibling_busy(c) && free_core_but(c))
+        else if(expired && !force && sibling_busy(c) && free_core_but(c, cur))
             push = 1;
     }
     if(stay) {
         if(cur == c->idle)
             c->woken = NULL;
         program_timer(c);
+        refresh_idle(c);
         rq_unlock(c, lock);
         kick_idle_for(c);
         after_schedule(c, clean);
@@ -943,6 +1020,7 @@ uint64_t schedule(uint64_t rsp, int force) {
     if(pd != get_page_directory())
         change_page_directory(pd);
     program_timer(c);
+    refresh_idle(c);
     rq_unlock(c, lock);
     after_schedule(c, clean);
     
@@ -1121,19 +1199,23 @@ void sched_remove_proc(int id) {
 /* Affinity                                                                  */
 /* ------------------------------------------------------------------------- */
 
-// The CPUs that run threads
-uint64_t sched_cpu_mask() {
-    uint64_t m = 0;
-    for(int i = 0; i < cpu_count() && i < 64; i++)
-        if(get_cpu(i)->online && get_cpu(i)->sched_ready)
-            m |= 1ULL << i;
-    return m ? m : 1;
+size_t sched_affinity_size(void) {
+    return (size_t) cpu_mask_words() * sizeof(unsigned long);
 }
 
-int sched_setaffinity(int tid, uint64_t mask) {
+void sched_copy_affinity(thread_t *dst, thread_t *src) {
+    uint64_t flags = sched_lock_irqsave();
+    dst->affinity = src->affinity;
+    sched_unlock_irqrestore(flags);
+}
+
+int sched_setaffinity(int tid, const cpu_set_t *mask) {
     if(tid < 0)
         return -ESRCH;
-    if((mask & sched_cpu_mask()) == 0)
+    int words = cpu_mask_words(), usable = 0;
+    for(int word = 0; word < words; word++)
+        usable |= (mask->bits[word] & cpu_mask_word(&sched_cpus, word)) != 0;
+    if(!usable)
         return -EINVAL;
     uint64_t f = sched_lock_irqsave();
     thread_t *t = tid ? tid_lookup(tid) : get_cur_thread();
@@ -1145,26 +1227,30 @@ int sched_setaffinity(int tid, uint64_t mask) {
         sched_unlock_irqrestore(f);
         return -EINVAL;
     }
-    t->affinity = mask;
+
+    uint64_t rq_flags;
+    cpu_t *c = task_rq_lock(t, &rq_flags);
+    for(int word = 0; word < words; word++)
+        __atomic_store_n(&t->affinity.bits[word], mask->bits[word], __ATOMIC_RELAXED);
     smp_mb();
-    // On (or queued for) a CPU it may not use now: that CPU moves it at its
-    // next scheduling (now: kick it; the caller itself switches below)
     int self = t == get_cur_thread();
-    cpu_t *c = get_cpu(t->cpu);
-    if(!self && !allowed(t, c) && c->current == t) {
-        c->need_resched = 1;
-        if(c != this_cpu())
-            sched_kick(c->id);
-    } else if(!self && !allowed(t, c) && t->on_rq) {
-        kick(c);
+    if(!self && !allowed(t, c)) {
+        if(c->current == t) {
+            c->need_resched = 1;
+            if(c != this_cpu_raw())
+                sched_kick(c->id);
+        } else if(t->on_rq) {
+            kick(c);
+        }
     }
+    rq_unlock(c, rq_flags);
     sched_unlock_irqrestore(f);
     if(self && !allowed(t, get_cpu(this_cpu_read(id))))
-        sched_yield();      // returns on a CPU of the mask
+        sched_yield();
     return 0;
 }
 
-int sched_getaffinity(int tid, uint64_t *mask) {
+int sched_getaffinity(int tid, cpu_set_t *mask) {
     if(tid < 0)
         return -ESRCH;
     uint64_t f = sched_lock_irqsave();
@@ -1173,7 +1259,10 @@ int sched_getaffinity(int tid, uint64_t *mask) {
         sched_unlock_irqrestore(f);
         return -ESRCH;
     }
-    *mask = t->affinity & sched_cpu_mask();
+    int words = cpu_mask_words();
+    CPU_ZERO(mask);
+    for(int word = 0; word < words; word++)
+        mask->bits[word] = affinity_word(t, word) & cpu_mask_word(&sched_cpus, word);
     sched_unlock_irqrestore(f);
     return 0;
 }
@@ -1186,6 +1275,7 @@ int sched_getaffinity(int tid, uint64_t *mask) {
  * Creates the console process and starts multitasking (never returns)
  */
 void sched_init() {
+    set_cpu_bit(&sched_cpus, 0, 1);
     for(int i = 0; i < cpu_count(); i++)
         spinlock_init(&get_cpu(i)->rq_lock, "run queue");
     process_t *proc = (process_t *) kmalloc(sizeof(process_t));

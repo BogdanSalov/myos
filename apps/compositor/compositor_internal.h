@@ -11,6 +11,7 @@
 #define MAX_START   8
 #define TITLE_H     24
 #define BORDER      2
+#define SHADOW_OFFSET 6
 #define CLOSE_W     18
 #define GRIP        14
 #define DOUBLE_MS   400
@@ -150,8 +151,7 @@ int compositor_damage_requires_full(void);
 void compositor_damage_add_window(int x, int y, int width, int height,
                                    int decorated, int screen_width, int screen_height,
                                    int border, int title_height);
-int compositor_damage_get_region(int screen_width, int screen_height,
-                                 int *x0, int *y0, int *x1, int *y1);
+int compositor_damage_regions(const gui_rect_t **out);
 void compositor_damage_complete(void);
 
 
@@ -159,7 +159,7 @@ void compositor_damage_complete(void);
 #include <gui_draw.h>
 /* Shared compositor state consumed by the renderer module. */
 extern fb_info_t fb;
-extern uint8_t *screen, *back, *wallpaper;
+extern uint8_t *screen, *back;
 extern int fast32;
 extern window_t wins[MAX_WINDOWS];
 extern int order[MAX_WINDOWS], nwin, focus, cx, cy;
@@ -177,8 +177,9 @@ extern uint32_t last_compose_slowest_id;
 extern int last_compose_slowest_role;
 extern char last_compose_slowest_title[GUI_TITLE_LEN];
 
-uint32_t pack(uint32_t rgb);
-void put(uint8_t *p, uint32_t value);
+enum { LAYER_DESKTOP, LAYER_WINDOW, LAYER_PANEL, LAYER_POPUP, LAYER_COUNT };
+int compositor_layer(int role);
+
 void rect(int x, int y, int w, int h, uint32_t rgb);
 void compositor_render_compose(void);
 int root_of(int i);

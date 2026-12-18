@@ -11,7 +11,14 @@ CPUS=${3:-1}
 LOG=build/test-$FW.log
 [ "$CPUS" -gt 1 ] && LOG=build/test-$FW-smp$CPUS.log
 QEMU=${QEMU:-qemu-system-x86_64}
-EXTRA=""
+if [ "$CPUS" -gt 255 ]; then
+    QEMU_MACHINE=${QEMU_MACHINE:-q35}
+    QEMU_CPU=${QEMU_CPU:-max}
+fi
+set --
+if [ -n "${QEMU_CPU:-}" ]; then
+    set -- -cpu "$QEMU_CPU"
+fi
 if [ "$FW" = uefi ]; then
     CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
     VARS=$(ls /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd 2>/dev/null | head -n 1)
@@ -20,11 +27,13 @@ if [ "$FW" = uefi ]; then
         exit 1
     fi
     cp "$VARS" build/test-vars-$CPUS.fd
-    EXTRA="-drive if=pflash,format=raw,readonly=on,file=$CODE -drive if=pflash,format=raw,file=build/test-vars-$CPUS.fd"
+    set -- "$@" -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
+        -drive "if=pflash,format=raw,file=build/test-vars-$CPUS.fd"
 fi
 RUN=build/test-run-$FW-$CPUS.img
 cp "$IMG" $RUN
-timeout ${TEST_TIMEOUT:-180} $QEMU -m 256 -smp $CPUS -display none -no-reboot $EXTRA \
+timeout ${TEST_TIMEOUT:-180} $QEMU -machine "${QEMU_MACHINE:-pc}" -m "${TEST_MEMORY:-256}" \
+    -smp "${QEMU_SMP:-$CPUS}" -display none -no-reboot "$@" \
     -drive file=$RUN,format=raw -serial file:$LOG
 STATUS=$?
 if [ $STATUS = 124 ]; then

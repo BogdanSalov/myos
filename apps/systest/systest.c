@@ -1854,14 +1854,6 @@ static void test_cpus() {
     check("TSCs of the CPUs in step", strstr_simple(info, "CPUs in step") && !strstr_simple(info, "NOT in step"));
 }
 
-// "Cpu:" of /proc/self/status and the core of that CPU in /proc/cpuinfo
-static int my_cpu() {
-    char path[32], buf[1024];
-    snprintf(path, sizeof(path), "/proc/%d/status", getpid());
-    read_text(path, buf, sizeof(buf));
-    return (int) number_after(buf, "Cpu:");
-}
-
 static long core_of(char *cpuinfo, int cpu) {
     char key[32];
     snprintf(key, sizeof(key), "processor:      %d\n", cpu);
@@ -1890,10 +1882,16 @@ static void test_cpus_parallel() {
         pids[i] = fork();
         if(pids[i] == 0) {
             volatile unsigned long x = 1;
-            while(now_ns(CLOCK_PROCESS_CPUTIME_ID) < 300000000L)
+            int cpu = -1;
+            long elapsed;
+            while((elapsed = now_ns(CLOCK_PROCESS_CPUTIME_ID)) < 300000000L) {
+                // Measure placement while the workloads still overlap.
+                if(cpu < 0 && elapsed >= 150000000L)
+                    cpu = sched_getcpu();
                 for(int k = 0; k < 100000; k++)
                     x = x * 6364136223846793005UL + 1442695040888963407UL;
-            exit(my_cpu());
+            }
+            exit(cpu >= 0 ? cpu : sched_getcpu());
         }
     }
     int ok = 1, cpus[4];
@@ -1943,7 +1941,7 @@ static void spin_cpu_ms(long ms) {
 
 // Sum of a column of /proc/sched ("Pulled": 6, "Switches": 4...)
 static long sched_column_sum(int col) {
-    static char text[4096];
+    static char text[160 * CPU_SETSIZE];
     read_text("/proc/sched", text, sizeof(text));
     long sum = 0;
     char *p = strchr(text, '\n');
@@ -1961,6 +1959,74 @@ static long sched_column_sum(int col) {
     return sum;
 }
 
+/* Test migration across the old 64-CPU boundary whenever those CPUs exist. */
+static void test_smp_affinity_width(void) {
+    cpu_set_t all;
+    CPU_ZERO(&all);
+    int result = sched_getaffinity(0, sizeof(all), &all);
+    int count = CPU_COUNT(&all);
+    check("SMP: online CPU count agrees with affinity",
+          result == 0 && count > 0 && count == sysconf(_SC_NPROCESSORS_ONLN));
+    if(result < 0 || count == 0)
+        return;
+    int last = CPU_SETSIZE - 1;
+    while(!CPU_ISSET(last, &all))
+        last--;
+    if(last >= 64) {
+        cpu_set_t short_set;
+        errno = 0;
+        check("SMP: getaffinity needs room for CPU 64",
+              sched_getaffinity(0, 8, &short_set) < 0 && errno == EINVAL);
+    }
+    int cpus[] = {0, 63, 64, last};
+    int pinned = 1;
+    for(unsigned i = 0; i < sizeof(cpus) / sizeof(cpus[0]); i++) {
+        int cpu = cpus[i];
+        if(!CPU_ISSET(cpu, &all))
+            continue;
+        cpu_set_t one, returned;
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        if(sched_setaffinity(0, sizeof(one), &one) < 0 || sched_getcpu() != cpu ||
+           sched_getaffinity(0, sizeof(returned), &returned) < 0 ||
+           CPU_COUNT(&returned) != 1 || !CPU_ISSET(cpu, &returned)) {
+            pinned = 0;
+            break;
+        }
+        msleep(2);
+        pinned &= sched_getcpu() == cpu;
+    }
+    check("SMP: pin and migrate across the available affinity words", pinned);
+    if(pinned) {
+        int pid = fork();
+        if(pid == 0) {
+            cpu_set_t inherited;
+            int ok = sched_getaffinity(0, sizeof(inherited), &inherited) == 0 &&
+                     CPU_COUNT(&inherited) == 1 && CPU_ISSET(last, &inherited) &&
+                     sched_getcpu() == last;
+            exit(ok ? 0 : 1);
+        }
+        check("SMP: fork inherits the last CPU's affinity", pid > 0 && fork_wait(pid) == 0);
+    }
+    check("SMP: restore all CPUs", sched_setaffinity(0, sizeof(all), &all) == 0);
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    char line[256];
+    int cpu = -1;
+    long apic = -1;
+    while(f && fgets(line, sizeof(line), f)) {
+        if(strncmp(line, "processor:", 10) == 0)
+            cpu = atoi(line + 10);
+        else if(cpu == last && strncmp(line, "apicid:", 7) == 0) {
+            apic = strtol(line + 7, NULL, 10);
+            break;
+        }
+    }
+    if(f)
+        fclose(f);
+    printf("SMP: affinity covers %d CPUs, last logical CPU %d, APIC ID %ld\n", count, last, apic);
+    check("SMP: /proc/cpuinfo describes the last running CPU", apic >= 0);
+}
+
 /*
  * Run queues of each CPU, CPU affinity (sched_setaffinity), balancing, and the
  * device interrupts spread over the CPUs
@@ -1976,10 +2042,15 @@ static void test_sched() {
     CPU_ZERO(&set);
     errno = 0;
     check("sched_setaffinity: an empty set is EINVAL", sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
-    CPU_SET(63, &set);
-    errno = 0;
-    check("sched_setaffinity: no running CPU in the set is EINVAL",
-          n < 64 && sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
+    int absent = 0;
+    while(absent < CPU_SETSIZE && CPU_ISSET(absent, &all))
+        absent++;
+    if(absent < CPU_SETSIZE) {
+        CPU_SET(absent, &set);
+        errno = 0;
+        check("sched_setaffinity: no running CPU in the set is EINVAL",
+              sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL);
+    }
     errno = 0;
     check("sched_setaffinity: a bad pointer is EFAULT",
           sched_setaffinity(0, sizeof(set), (cpu_set_t *) 0xFFFF800000001000UL) < 0 && errno == EFAULT);
@@ -1987,7 +2058,7 @@ static void test_sched() {
     check("sched_setaffinity: no such thread is ESRCH", sched_setaffinity(999999, sizeof(all), &all) < 0 && errno == ESRCH);
     errno = 0;
     check("sched_getaffinity: a short set is EINVAL", sched_getaffinity(0, 4, &set) < 0 && errno == EINVAL);
-    static char text[8192];
+    static char text[160 * CPU_SETSIZE];
     read_text("/proc/sched", text, sizeof(text));
     check("/proc/sched: a run queue per CPU", strstr_simple(text, "Queued") && strstr_simple(text, "Threads:"));
     if(n < 2) {
@@ -2011,7 +2082,9 @@ static void test_sched() {
     }
     check("sched_setaffinity: the thread runs on its CPU only", pinned);
     // A child inherits the mask (fork)
-    int last = (int) n - 1;
+    int last = CPU_SETSIZE - 1;
+    while(last > 0 && !CPU_ISSET(last, &all))
+        last--;
     CPU_ZERO(&set);
     CPU_SET(last, &set);
     sched_setaffinity(0, sizeof(set), &set);
@@ -2081,7 +2154,9 @@ static void test_sched() {
     // Device interrupts: not all on CPU 0 any more ("To" column of /proc/interrupts)
     read_text("/proc/interrupts", text, sizeof(text));
     check("/proc/interrupts: a column per CPU", strstr_simple(text, "CPU1"));
-    int dest_seen = 0, devices = 0;
+    cpu_set_t destinations;
+    CPU_ZERO(&destinations);
+    int devices = 0;
     for(char *p = text; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
         if(strncmp(p, "0x", 2) != 0)
             continue;
@@ -2096,15 +2171,13 @@ static void test_sched() {
         if(*q >= '0' && *q <= '9') {
             devices++;
             long to = strtol(q, NULL, 10);
-            if(to >= 0 && to < 32)
-                dest_seen |= 1 << to;
+            if(to >= 0 && to < CPU_SETSIZE)
+                CPU_SET(to, &destinations);
         }
     }
-    int dests = 0;
-    for(int k = 0; k < 32; k++)
-        dests += (dest_seen >> k) & 1;
+    int dests = CPU_COUNT(&destinations);
     printf("device interrupts: %d, sent to %d CPUs\n", devices, dests);
-    check("device interrupts spread over the CPUs", devices < 2 || (dests >= 2 && (dest_seen & ~1)));
+    check("device interrupts spread over the CPUs", devices < 2 || dests >= 2);
 }
 
 static void test_time(char *self) {
@@ -4767,6 +4840,11 @@ static void test_threads_prep(char *self) {
 }
 
 int main(int argc, char **argv, char **envp) {
+    if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
+        test_smp_affinity_width();
+        printf("%d tests failed\n", failed);
+        return failed != 0;
+    }
     start_envp = envp;
     if(argc > 1 && strcmp(argv[1], "desktop-client") == 0) {
         test_compositor();
@@ -4932,6 +5010,7 @@ int main(int argc, char **argv, char **envp) {
     test_time(argv[0]);
     test_cpus();
     test_cpus_parallel();
+    test_smp_affinity_width();
     test_sched();
     test_bad_pointers();
     test_mmap(argv[0]);

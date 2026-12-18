@@ -98,10 +98,8 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
        header_length > mpdu_length || header_length / 2U > 31U)
         return -1;
 
-    /* For station-to-AP frames the DA is Address 3, not the BSSID in A1. */
-    const uint8_t *destination =
-        (fc & IEEE80211_FCTL_TODS) ? frame + 16U : frame + 4U;
-    int multicast = (destination[0] & 1U) != 0;
+    /* A1 is the immediate receiver and determines whether an ACK is needed. */
+    int multicast = (frame[4U] & 1U) != 0;
     int fixed = (type == 0U) || multicast;
 
     if(type == 2U) {

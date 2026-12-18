@@ -40,7 +40,7 @@
 #define WIFI_SECURITY_UNKNOWN  (1U << 4)
 
 typedef struct {
-    uint8_t length;
+    uint8_t length; /* Zero-length entry selects wildcard probing. */
     uint8_t data[WIFI_SCAN_MAX_SSID_LEN];
 } wifi_scan_ssid_t;
 

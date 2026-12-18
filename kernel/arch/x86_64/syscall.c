@@ -25,6 +25,7 @@
 #include <drivers/rtc.h>
 #include <fs/vfs.h>
 #include <mm/memory.h>
+#include <mm/uaccess.h>
 #include <shared/string.h>
 #include <shared/sysinfo.h>
 #include <boot_info.h>
@@ -1982,34 +1983,29 @@ static uint64_t sys_rt_sigreturn(struct regs *r) {
     return r->rax;      // what the frame had
 }
 
-/*
- * 203: sched_setaffinity(tid, len, mask) like Linux: tid 0 = the calling thread,
- * bit i of the mask = CPU i (bytes past the kernel's 8 are ignored, as are CPUs
- * that don't exist; none of the running ones: EINVAL)
- */
+/* 203: accept a short mask, with missing bits considered clear. */
 static uint64_t sys_sched_setaffinity(uint64_t tid, uint64_t len, uint64_t mask) {
     if(len == 0)
         return E(EINVAL);
-    uint64_t n = len < sizeof(uint64_t) ? len : sizeof(uint64_t);
-    if(!vmm_user_ok(cur()->pdir, mask, n, 0))
+    cpu_set_t requested = {0};
+    size_t bytes = len < sched_affinity_size() ? len : sched_affinity_size();
+    if(copy_from_user(&requested, (const void *) mask, bytes) < 0)
         return E(EFAULT);
-    uint64_t m = 0;
-    memcpy(&m, (void *) mask, n);
-    return (uint64_t) (int64_t) sched_setaffinity((int) tid, m);
+    return (uint64_t) (int64_t) sched_setaffinity((int) tid, &requested);
 }
 
-/* 204: sched_getaffinity(tid, len, mask) -> 8 (bytes written), like Linux */
+/* 204: return the size of the kernel's mask, rounded to whole words. */
 static uint64_t sys_sched_getaffinity(uint64_t tid, uint64_t len, uint64_t mask) {
-    if(len < sizeof(uint64_t) || (len & (sizeof(uint64_t) - 1)))
+    size_t bytes = sched_affinity_size();
+    if(len < bytes || len % sizeof(unsigned long))
         return E(EINVAL);
-    if(!vmm_user_ok(cur()->pdir, mask, sizeof(uint64_t), 1))
-        return E(EFAULT);
-    uint64_t m;
-    int r = sched_getaffinity((int) tid, &m);
+    cpu_set_t result;
+    int r = sched_getaffinity((int) tid, &result);
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    memcpy((void *) mask, &m, sizeof(m));
-    return sizeof(uint64_t);
+    if(copy_to_user((void *) mask, &result, bytes) < 0)
+        return E(EFAULT);
+    return bytes;
 }
 
 /* 309: getcpu(cpu *, node *, cache) -> 0: the CPU running the caller (node 0) */

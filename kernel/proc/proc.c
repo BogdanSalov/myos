@@ -731,7 +731,7 @@ static int fork_common(struct regs *r, int vfork) {
     thread->alt_sp = parent_thread->alt_sp;         // and its sigaltstack
     thread->alt_size = parent_thread->alt_size;
     thread->fs_base = parent_thread->fs_base;       // its TLS (the memory is copied)
-    thread->affinity = parent_thread->affinity;     // its CPUs (sched_setaffinity)
+    sched_copy_affinity(thread, parent_thread);
     thread->eip = parent->eip;
     thread->esp = parent->esp;
     thread->stack_limit = parent->stack_limit;

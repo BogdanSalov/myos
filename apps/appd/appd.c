@@ -348,43 +348,6 @@ static app_entry_t *find_open_handler(const char *target) {
     return best;
 }
 
-/* Turn the preserved Exec arguments into argv. Quotes and backslash escapes
- * are supported; shell expansion and Desktop field codes intentionally are not. */
-static int split_args(char *s, char **argv, int max) {
-    int argc = 0;
-    char *p = s;
-    while(*p) {
-        char *out, *next;
-        int quoted = 0;
-        while(*p == ' ' || *p == '\t')
-            p++;
-        if(!*p)
-            break;
-        if(argc >= max - 1)
-            return -1;
-        argv[argc++] = out = p;
-        while(*p) {
-            if(*p == '"') {
-                quoted = !quoted;
-                p++;
-            } else if(!quoted && (*p == ' ' || *p == '\t')) {
-                break;
-            } else {
-                if(*p == '\\' && p[1])
-                    p++;
-                *out++ = *p++;
-            }
-        }
-        if(quoted)
-            return -1;
-        next = *p ? p + 1 : p;
-        *out = 0;
-        p = next;
-    }
-    argv[argc] = 0;
-    return argc;
-}
-
 static void reap_processes(void) {
     for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++) {
         app_process_t *p = &processes[i];
@@ -432,7 +395,7 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
         return MX_ERR_NO_RESOURCES;
     strcpy(args, app->args);
     argv[0] = app->exec;
-    argc = split_args(args, argv + 1, MAX_ARGS - 1);
+    argc = app_split_exec(args, argv + 1, MAX_ARGS - 1);
     if(argc < 0 || (file_arg && argc >= MAX_ARGS - 2))
         return MX_ERR_INVALID_ARGS;
     if(file_arg) {
@@ -478,7 +441,8 @@ static int serve_request(mx_handle_t channel) {
     uint32_t bytes = 0, handles = 0;
     mx_status_t st = mx_channel_read(channel, &req, sizeof(req), received,
                                      MX_CHANNEL_MAX_HANDLES, &bytes, &handles);
-    if(st != MX_OK || bytes != sizeof(req)) {
+    if(st != MX_OK || (bytes != sizeof(req) &&
+       bytes != offsetof(app_request_t, target) + APP_TARGET_SHORT_MAX)) {
         for(uint32_t i = 0; i < handles; i++)
             mx_handle_close(received[i]);
         mx_handle_close(channel);
@@ -562,7 +526,7 @@ static int serve_request(mx_handle_t channel) {
             struct stat stbuf;
             app_entry_t *app;
             int32_t pid = -1;
-            if(!req.target[0] || !has_nul(req.target, sizeof(req.target))) {
+            if(!req.target[0] || !has_nul(req.target, bytes - offsetof(app_request_t, target))) {
                 st = MX_ERR_INVALID_ARGS;
                 reply.status = st;
                 break;
@@ -572,13 +536,14 @@ static int serve_request(mx_handle_t channel) {
                 reply.status = st;
                 break;
             }
-            if(!S_ISREG(stbuf.st_mode)) {
+            if(!S_ISREG(stbuf.st_mode) && !S_ISDIR(stbuf.st_mode)) {
                 st = MX_ERR_INVALID_ARGS;
                 reply.status = st;
                 break;
             }
             st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
-            app = st == MX_OK ? find_open_handler(req.target) : 0;
+            app = st == MX_OK ? (S_ISDIR(stbuf.st_mode) ? find_app("files") :
+                                 find_open_handler(req.target)) : 0;
             if(st == MX_OK && !app)
                 st = MX_ERR_NOT_FOUND;
             if(st == MX_OK)

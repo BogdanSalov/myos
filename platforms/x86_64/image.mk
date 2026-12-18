@@ -6,8 +6,8 @@ LOADER_FILES := $(shell find $(LOADER_DIR)/src -type f) $(LOADER_DIR)/Cargo.toml
 export EFI_LOADER
 
 IMAGE := $(BUILD)/myos.img
-ASSETS_DIR ?= apps/compositor/assets
-RESOURCE_FILES := apps/init/init.cfg apps/netd/dns.cfg $(wildcard apps/*/*.desktop) \
+ASSETS_DIR ?= apps/shell/assets
+RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg apps/netd/dns.cfg $(wildcard apps/*/*.desktop) \
 	$(shell find kernel/drivers/net/firmware -type f) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
 	tools/stage-resources.sh

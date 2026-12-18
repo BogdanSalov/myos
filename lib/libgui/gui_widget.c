@@ -1,0 +1,238 @@
+#include <gui_widget.h>
+#include <input.h>
+
+typedef struct {
+    int64_t x, y;
+    gui_rect_t clip;
+} placement_t;
+
+static placement_t place(placement_t parent, gui_rect_t r) {
+    placement_t p = {parent.x + r.x, parent.y + r.y, {0}};
+    gui_rect_t clip = parent.clip;
+    int64_t x = p.x > clip.x ? p.x : clip.x;
+    int64_t y = p.y > clip.y ? p.y : clip.y;
+    int64_t right = p.x + r.w, bottom = p.y + r.h;
+    if(right > (int64_t)clip.x + clip.w) right = (int64_t)clip.x + clip.w;
+    if(bottom > (int64_t)clip.y + clip.h) bottom = (int64_t)clip.y + clip.h;
+    if(right > x && bottom > y)
+        p.clip = (gui_rect_t){x, y, right - x, bottom - y};
+    return p;
+}
+
+static placement_t window_space(gui_widgets_t *tree) {
+    return (placement_t){0, 0, {0, 0, tree->window->canvas.width,
+                                      tree->window->canvas.height}};
+}
+
+static placement_t widget_space(gui_widget_t *widget) {
+    if(!widget->parent) return window_space(widget->tree);
+    return place(widget_space(widget->parent), widget->bounds);
+}
+
+void gui_widgets_init(gui_widgets_t *tree, gui_window_t *win, gui_redraw_t *redraw) {
+    *tree = (gui_widgets_t){.window = win, .redraw = redraw, .active = 1};
+    tree->root.tree = tree;
+}
+
+void gui_widget_init(gui_widget_t *widget, const gui_widget_ops_t *ops, gui_rect_t bounds) {
+    *widget = (gui_widget_t){.ops = ops, .bounds = bounds};
+}
+
+void gui_widget_invalidate(gui_widget_t *widget) {
+    if(widget && widget->tree)
+        gui_redraw_add(widget->tree->redraw, widget->tree->window, widget_space(widget).clip);
+}
+
+int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child) {
+    if(!parent || !parent->tree || !child || child->tree || child->parent) return -1;
+    /* Bound recursion for paint, hit testing and invalidation. */
+    unsigned depth = 0;
+    for(gui_widget_t *node = parent; node; node = node->parent)
+        if(++depth >= 32) return -1;
+    gui_widget_t **link = &parent->children;
+    while(*link) link = &(*link)->next;
+    *link = child;
+    child->parent = parent;
+    child->tree = parent->tree;
+    gui_widget_invalidate(child);
+    return 0;
+}
+
+static void detach_children(gui_widget_t *widget) {
+    gui_widgets_t *tree = widget->tree;
+    while(widget->children) {
+        gui_widget_t *child = widget->children;
+        widget->children = child->next;
+        detach_children(child);
+    }
+    if(tree->hover == widget) tree->hover = NULL;
+    if(tree->focus == widget) tree->focus = NULL;
+    if(tree->capture == widget) tree->capture = NULL;
+    widget->parent = widget->next = NULL;
+    widget->tree = NULL;
+}
+
+void gui_widget_detach(gui_widget_t *widget) {
+    if(!widget || !widget->parent) return;
+    gui_widget_invalidate(widget);
+    gui_widget_t **link = &widget->parent->children;
+    while(*link != widget) link = &(*link)->next;
+    *link = widget->next;
+    detach_children(widget);
+}
+
+void gui_widget_set_bounds(gui_widget_t *widget, gui_rect_t bounds) {
+    gui_widget_invalidate(widget);
+    widget->bounds = bounds;
+    gui_widget_invalidate(widget);
+}
+
+static void paint_children(gui_widget_t *parent, gui_renderer_t *renderer, placement_t space) {
+    gui_widgets_t *tree = parent->tree;
+    for(gui_widget_t *widget = parent->children; widget; widget = widget->next) {
+        placement_t p = place(space, widget->bounds);
+        if(p.clip.w <= 0 || p.clip.h <= 0) continue;
+        if(widget->ops && widget->ops->paint) {
+            unsigned state = 0;
+            if(tree->hover == widget) state |= GUI_WIDGET_HOVERED;
+            if(tree->active && tree->focus == widget) state |= GUI_WIDGET_FOCUSED;
+            if(tree->capture == widget && tree->hover == widget) state |= GUI_WIDGET_PRESSED;
+            renderer->clip = p.clip;
+            widget->ops->paint(widget, renderer,
+                (gui_rect_t){p.x, p.y, widget->bounds.w, widget->bounds.h}, state);
+        }
+        paint_children(widget, renderer, p);
+    }
+}
+
+void gui_widgets_paint(gui_widgets_t *tree, gui_renderer_t *renderer) {
+    if(!renderer->drawing) return;
+    gui_rect_t clip = renderer->clip;
+    placement_t space = window_space(tree);
+    space.clip = gui_render_intersect(space.clip, clip);
+    paint_children(&tree->root, renderer, space);
+    renderer->clip = clip;
+}
+
+static gui_widget_t *hit(gui_widget_t *parent, placement_t space, int x, int y) {
+    gui_widget_t *target = NULL;
+    for(gui_widget_t *widget = parent->children; widget; widget = widget->next) {
+        placement_t p = place(space, widget->bounds);
+        gui_rect_t r = p.clip;
+        if(x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
+        gui_widget_t *child = hit(widget, p, x, y);
+        if(child) target = child;
+        else if(widget->ops && widget->ops->event) target = widget;
+    }
+    return target;
+}
+
+static void set_target(gui_widget_t **slot, gui_widget_t *widget) {
+    if(*slot == widget) return;
+    if(*slot && !(*slot)->ops->ignores_state) gui_widget_invalidate(*slot);
+    *slot = widget;
+    if(widget && !widget->ops->ignores_state) gui_widget_invalidate(widget);
+}
+
+static gui_widget_t *next_in_tree(gui_widget_t *node) {
+    if(node->children) return node->children;
+    while(node->parent) {
+        if(node->next) return node->next;
+        node = node->parent;
+    }
+    return NULL;
+}
+
+static gui_widget_t *tab_target(gui_widgets_t *tree, int reverse) {
+    gui_widget_t *previous = NULL;
+    int after = tree->focus == NULL;
+    for(gui_widget_t *w = tree->root.children; w; w = next_in_tree(w)) {
+        if(w == tree->focus) {
+            if(reverse) return previous;
+            after = 1;
+        } else if(w->ops && w->ops->focusable && widget_space(w).clip.w > 0) {
+            if(!reverse && after) return w;
+            previous = w;
+        }
+    }
+    return reverse ? previous : NULL;
+}
+
+int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
+    if(event->win != tree->window->id) return 0;
+    if(event->type == GUI_ENTER && !event->value) {
+        set_target(&tree->hover, NULL);
+        return 0;
+    }
+    if(event->type == GUI_FOCUS) {
+        tree->active = !!event->value;
+        if(tree->focus && !tree->focus->ops->ignores_state) gui_widget_invalidate(tree->focus);
+        if(!tree->active) {
+            set_target(&tree->capture, NULL);
+            set_target(&tree->hover, NULL);
+        }
+        return 0;
+    }
+    gui_widget_t *target;
+    if(event->type == GUI_KEY) {
+        if(tree->active && event->code == KC_TAB && event->value == 1) {
+            set_target(&tree->focus, tab_target(tree, event->mods & INPUT_MOD_SHIFT));
+            return 1;
+        }
+        target = tree->active ? tree->focus : NULL;
+    } else if(event->type == GUI_MOTION || event->type == GUI_BUTTON || event->type == GUI_WHEEL) {
+        target = hit(&tree->root, window_space(tree), event->x, event->y);
+        set_target(&tree->hover, target);
+        if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
+            if(event->value) {
+                set_target(&tree->focus, target && target->ops->focusable ? target : NULL);
+                set_target(&tree->capture, target);
+            } else if(tree->capture) {
+                target = tree->capture;
+                set_target(&tree->capture, NULL);
+                if(target != tree->hover) return 1;
+            } else {
+                return 0;
+            }
+        } else if(event->type == GUI_MOTION && tree->capture) {
+            target = tree->capture;
+        }
+    } else {
+        return 0;
+    }
+    return target && target->ops->event && target->ops->event(target, event);
+}
+
+static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, unsigned state) {
+    gui_button_t *button = (gui_button_t *)widget;
+    uint32_t bg = state & GUI_WIDGET_PRESSED ? button->highlight : button->background;
+    gui_render_fill(renderer, r, bg);
+    if(state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
+        gui_render_outline(renderer, r, button->highlight);
+    if(r.w > 16 && r.h >= 12)
+        gui_render_text(renderer, r.x + 8, r.y + (r.h - 12) / 2,
+                                   r.w - 16, button->label, button->foreground, 1);
+}
+
+static int button_event(gui_widget_t *widget, const gui_event_t *event) {
+    gui_button_t *button = (gui_button_t *)widget;
+    if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
+        if(!event->value && button->activate) button->activate(button->data);
+        return 1;
+    }
+    if(event->type == GUI_KEY && (event->ch == ' ' || event->code == KC_ENTER)) {
+        if(event->value == 1 && button->activate) button->activate(button->data);
+        return 1;
+    }
+    return 0;
+}
+
+void gui_button_init(gui_button_t *button, gui_rect_t bounds, const char *label,
+                     uint32_t background, uint32_t foreground, uint32_t highlight,
+                     void (*activate)(void *), void *data) {
+    static const gui_widget_ops_t ops = {.paint = button_paint, .event = button_event, .focusable = 1};
+    *button = (gui_button_t){.label = label, .background = background,
+                            .foreground = foreground, .highlight = highlight,
+                            .activate = activate, .data = data};
+    gui_widget_init(&button->widget, &ops, bounds);
+}
