@@ -8,8 +8,7 @@
  * when it ends. The shells are started with mx_spawn (MX_SPAWN_NEW_SESSION) and
  * get a channel to init's registry, which they hand on to the programs they
  * start: the compositor typed in a console finds seatd that way. What the programs write goes through lib/libvtscreen/vtscreen.c (VT100,
- * UTF-8, scrollback) and is drawn with the 8x8 font (ASCII only for now: other
- * characters show as '?'). Keys come from seatd's keyboard channel through the keymap
+ * UTF-8, scrollback) and uses installed TrueType fonts. Keys come from seatd's keyboard channel through the keymap
  * (lib/libinput/keymap.c) and go to the master side, so the kernel's line discipline
  * (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
@@ -32,7 +31,6 @@
 #include <sys/mman.h>
 #include <input.h>
 #include <fb.h>
-#include <font8x8.h>
 #include <gui_draw.h>
 #include <gui_text.h>
 #include <vtscreen.h>

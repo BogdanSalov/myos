@@ -10,7 +10,7 @@ ASSETS_DIR ?= apps/shell/assets
 RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg apps/netd/dns.cfg $(wildcard apps/*/*.desktop) \
 	$(shell find kernel/drivers/net/firmware -type f) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
-	tools/stage-resources.sh
+	tools/stage-resources.sh tools/stage-fonts.sh
 
 export ASSETS_DIR
 export MYOS_PROGRAMS := $(APPS)

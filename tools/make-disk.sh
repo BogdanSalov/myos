@@ -76,6 +76,7 @@ for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
     mcopy -i "$M" "$program" "::/apps/${program#build/bin/}"
 done
 sh tools/stage-resources.sh "$TMP/rootfs"
+sh tools/stage-fonts.sh "$TMP/rootfs"
 mcopy -s -i "$M" "$TMP/rootfs/config" ::/config
 mmd -i "$M" ::/Desktop
 if [ -d "$TMP/rootfs/assets" ]; then

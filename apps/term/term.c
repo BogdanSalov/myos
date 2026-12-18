@@ -11,7 +11,7 @@
  * discipline of the kernel (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
  * The screen (VT100 / ANSI sequences, UTF-8, scrollback) is lib/libvtscreen/vtscreen.c,
- * shared with consoled; the font has ASCII only, other characters show as '?'.
+ * shared with consoled. Both use the installed TrueType fonts.
  * Shift+PageUp / PageDown and the wheel scroll back. A resize of the window
  * changes the size of the pty (SIGWINCH).
  */
@@ -105,10 +105,10 @@ static void key(gui_event_t *ev) {
     // without one come from the key code
     char b[8];
     int n = 0;
-    if(ev->ch > 0 && ev->ch < 128 && ev->ch != '\n' && ev->ch != '\b') {
+    if(ev->ch > 0 && ev->ch != '\n' && ev->ch != '\b') {
         if(ev->mods & INPUT_MOD_ALT)
             b[n++] = 27;
-        b[n++] = (char) ev->ch;
+        n += utf8_encode(ev->ch, b + n);
     } else {
         n = keymap_bytes_mods(ev->code, ev->mods, 0, b);
     }

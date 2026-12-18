@@ -1,9 +1,8 @@
 /*
  * fontd: userspace font registry and immutable font-file provider.
  *
- * Version 1 discovers TrueType/OpenType files in /assets/fonts, assigns
- * stable IDs, and gives clients read-only VMOs. Parsing, shaping and glyph
- * rasterization will be implemented as later layers of this service.
+ * Discovers fonts in /config/fonts and /assets/fonts and serves read-only
+ * VMOs. At boot --console supplies the framebuffer console's glyph masks.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +16,8 @@
 #include <libsys.h>
 #include <font.h>
 #include <font_ot.h>
+#include <fb.h>
+#include <gui_terminal.h>
 
 #define FONT_DIR             "/assets/fonts"
 #define FONT_MAX_ENTRIES     128u
@@ -200,10 +201,10 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     mx_status_t status = MX_OK;
 
     *out = MX_HANDLE_INVALID;
-    printf("fontd: opening '%s'\\n", record->path);
+    printf("fontd: opening '%s'\n", record->path);
     fd = open(record->path, O_RDONLY);
     if(fd < 0) {
-        fprintf(stderr, "fontd: open('%s') failed: %d\\n", record->path, errno);
+        fprintf(stderr, "fontd: open('%s') failed: %d\n", record->path, errno);
         return MX_ERR_NOT_FOUND;
     }
     if(fstat(fd, &st) != 0 || st.st_size <= 0 ||
@@ -237,16 +238,16 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     font_ot_face_t face;
     int parse_status = font_ot_open(&face, file_data, (size_t)st.st_size);
     if(parse_status != FONT_OT_OK) {
-        fprintf(stderr, "fontd: '%s' rejected by TrueType parser (error=%d, size=%llu)\\n",
+        fprintf(stderr, "fontd: '%s' rejected by TrueType parser (error=%d, size=%llu)\n",
                 record->path, parse_status, (unsigned long long)st.st_size);
         free(file_data);
         return MX_ERR_INVALID_ARGS;
     }
-    printf("fontd: '%s' passed TrueType validation\\n", record->path);
+    printf("fontd: '%s' passed TrueType validation\n", record->path);
 
     status = mx_vmo_create((uint64_t)st.st_size, 0, &vmo);
     if(status != MX_OK)
-        fprintf(stderr, "fontd: VMO creation for '%s' failed (%d)\\n",
+        fprintf(stderr, "fontd: VMO creation for '%s' failed (%d)\n",
                 record->path, status);
     offset = 0;
     while(status == MX_OK && offset < (uint64_t)st.st_size) {
@@ -261,7 +262,7 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
     }
     free(file_data);
     if(status != MX_OK) {
-        fprintf(stderr, "fontd: VMO population for '%s' failed (%d)\\n",
+        fprintf(stderr, "fontd: VMO population for '%s' failed (%d)\n",
                 record->path, status);
         if(vmo != MX_HANDLE_INVALID)
             mx_handle_close(vmo);
@@ -273,12 +274,12 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         MX_RIGHT_READ | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER,
         &readonly);
     if(status != MX_OK) {
-        fprintf(stderr, "fontd: read-only handle creation for '%s' failed (%d)\\n",
+        fprintf(stderr, "fontd: read-only handle creation for '%s' failed (%d)\n",
                 record->path, status);
         mx_handle_close(vmo);
         return status;
     }
-    printf("fontd: served '%s' as read-only VMO (%llu bytes)\\n",
+    printf("fontd: served '%s' as read-only VMO (%llu bytes)\n",
            record->path, (unsigned long long)st.st_size);
     *out = readonly;
     record->info.size = (uint64_t)st.st_size;
@@ -385,7 +386,57 @@ static void accept_clients(void) {
     }
 }
 
-int main(void) {
+/* Runs before seatd takes the framebuffer. The kernel only receives fixed
+ * size pixel masks, never a font file or a userspace pointer to retain. */
+static int install_console_font(void) {
+    static fb_console_font_t masks;
+    uint32_t pixels[FB_FONT_HEIGHT * FB_FONT_WIDTH];
+    gui_canvas_t canvas;
+    gui_font_t *font = NULL;
+    int best = -1;
+    scan_fonts();
+    for(uint32_t i = 0; i < registry_count && best < 3; i++) {
+        gui_font_t *candidate;
+        mx_handle_t vmo;
+        if(registry_entries[i].info.format != FONT_FORMAT_TTF ||
+           load_font(&registry_entries[i], &vmo) != MX_OK)
+            continue;
+        int rc = gui_font_create_from_vmo(&candidate, vmo, 12);
+        mx_handle_close(vmo);
+        if(rc != GUI_FONT_OK) continue;
+        int rank = gui_font_preference(candidate, 1);
+        if(rank > best) {
+            gui_font_destroy(font);
+            font = candidate;
+            best = rank;
+        } else {
+            gui_font_destroy(candidate);
+        }
+    }
+    if(!font) {
+        fprintf(stderr, "fontd: no usable TrueType font for the framebuffer console\n");
+        return 1;
+    }
+    gui_canvas_init(&canvas, pixels, FB_FONT_WIDTH, FB_FONT_HEIGHT, FB_FONT_WIDTH);
+    for(unsigned slot = 32; slot < FB_FONT_COUNT; slot++) {
+        memset(pixels, 0, sizeof(pixels));
+        gui_terminal_glyph(font, &canvas, 0, 0, 1, fb_font_codepoint(slot), 0xffffff);
+        /* White on black gives 8-bit coverage in each color channel. */
+        for(unsigned y = 0; y < FB_FONT_HEIGHT; y++)
+            for(unsigned x = 0; x < FB_FONT_WIDTH; x++)
+                masks.alpha[slot][y][x] = (uint8_t)pixels[y * FB_FONT_WIDTH + x];
+    }
+    gui_font_destroy(font);
+    int fd = open("/dev/fb", O_RDWR);
+    if(fd < 0) return 1;
+    int rc = ioctl(fd, FBIO_SET_CONSOLE_FONT, &masks);
+    close(fd);
+    return rc < 0;
+}
+
+int main(int argc, char **argv) {
+    if(argc == 2 && strcmp(argv[1], "--console") == 0)
+        return install_console_font();
     for(uint32_t i = 0; i < FONT_MAX_CLIENTS; i++)
         clients[i] = MX_HANDLE_INVALID;
 

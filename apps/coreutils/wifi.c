@@ -1,4 +1,5 @@
 #include "util.h"
+#include <vtscreen.h>
 #include <errno.h>
 #include <net/netd_client.h>
 #include <arpa/inet.h>
@@ -21,8 +22,20 @@ static void print_ssid(const uint8_t *ssid, uint8_t length) {
         uint8_t c = ssid[i];
         if(c >= 32U && c < 127U && c != '"' && c != '\\')
             putchar(c);
-        else
-            printf("\\x%02x", c);
+        else {
+            /* An SSID is arbitrary bytes. Keep controls and malformed input
+             * escaped while displaying printable Unicode as written. */
+            int n;
+            uint32_t cp = utf8_decode((const char *)ssid + i, length - i, &n);
+            if(cp >= 0xa0 && cp != 0xfffd &&
+               !(cp >= 0x2028 && cp <= 0x202e) &&
+               !(cp >= 0x2066 && cp <= 0x2069)) {
+                for(int j = 0; j < n; j++) putchar(ssid[i + j]);
+                i += n - 1;
+            } else {
+                printf("\\x%02x", c);
+            }
+        }
     }
     putchar('"');
 }

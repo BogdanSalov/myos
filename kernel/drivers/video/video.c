@@ -19,7 +19,7 @@
  * and what is written to /dev/console (ttyS0) until a program takes the screen
  * (/dev/fb: kernel/drivers/video/fbdev.c), and again when no program has it. A panic
  * shows it over the program. Text only: no colors, no cursor, ANSI sequences
- * and UTF-8 characters beyond ASCII are skipped ('?').
+ * are skipped. The grid retains text until userspace supplies the font.
  *
  * The consoles people use live in userspace: consoled (text) and the
  * compositor (windows), see apps/consoled and apps/seatd.
@@ -35,19 +35,23 @@
 #include <arch/x86_64/percpu.h>
 #include <shared/string.h>
 #include <mm/memory.h>
-#include <shared/font8x8.h>
+#include <shared/fb.h>
 
 struct vbe_mem vbemem;
 
 static uint16_t *vga = (uint16_t *) 0xB8000;
 static int cols = 80, rows = 25;    // characters
 static int cx, cy;                  // where the next one goes
-static char *grid;                  // graphics mode: the characters shown (cols * rows)
-static int cell_w = 8, cell_h = 10; // pixels of a character (graphics mode)
+static uint8_t *grid;                  // graphics mode: the characters shown (cols * rows)
+static int cell_w = 8, cell_h = 14; // pixels of a character (graphics mode)
 static volatile int hidden;         // a program has the screen
 static int redraw_all;              // scrolled: redraw at the end of the write
 static int esc;                     // skipping an escape sequence (1: ESC seen, 2: CSI)
 static int utf8_left;
+static uint32_t utf8_cp, utf8_min;
+static fb_console_font_t console_font;
+static uint32_t shades[256];
+static int font_ready;
 static spinlock_t con_lock = SPINLOCK_INIT("earlycon");
 extern volatile int panic_cpu;
 
@@ -88,17 +92,15 @@ static inline void put_pixel(uint8_t *where, uint32_t value) {
 }
 
 // Character c at cell (x, y), with its background
-static void draw_cell(int x, int y, char c) {
-    uint32_t fg = pack_color(FG), bg = pack_color(BG);
-    const unsigned char *g = font8x8[(uint8_t) c & 0x7F];
+static void draw_cell(int x, int y, uint8_t slot) {
+    if(!font_ready) return;
     int s = vbemem.scale;
     int px = x * cell_w, py = y * cell_h;
     for(int r = 0; r < cell_h; r++) {
         uint8_t *line = vbemem.mem + (uint64_t) (py + r) * vbemem.pitch + (uint64_t) px * vbemem.bytes;
-        int gy = r - s;     // a line of space above the glyph
-        unsigned char bits = (gy >= 0 && gy < 8 * s) ? g[gy / s] : 0;
+        const uint8_t *alpha = console_font.alpha[slot][r / s];
         for(int k = 0; k < cell_w; k++)
-            put_pixel(line + k * vbemem.bytes, (bits & (0x80 >> (k / s))) ? fg : bg);
+            put_pixel(line + k * vbemem.bytes, shades[alpha[k / s]]);
     }
 }
 
@@ -130,7 +132,7 @@ static void vga_cursor() {
     outportb(0x3D5, pos >> 8);
 }
 
-static void put_at(int x, int y, char c) {
+static void put_at(int x, int y, uint8_t c) {
     if(grid) {
         grid[y * cols + x] = c;
         if(!hidden && !redraw_all)
@@ -160,6 +162,11 @@ static void new_line() {
     }
 }
 
+static void put_codepoint(uint32_t cp) {
+    if(cx >= cols) new_line();
+    put_at(cx++, cy, grid ? fb_font_slot(cp) : (cp < 128 ? cp : '?'));
+}
+
 static void put_char(char c) {
     unsigned char u = (unsigned char) c;
     if(esc == 1) {
@@ -171,11 +178,16 @@ static void put_char(char c) {
             esc = 0;
         return;
     }
-    if(utf8_left > 0 && (u & 0xC0) == 0x80) {
-        utf8_left--;
-        return;
+    if(utf8_left) {
+        if((u & 0xc0) == 0x80) {
+            utf8_cp = (utf8_cp << 6) | (u & 63);
+            if(--utf8_left == 0)
+                put_codepoint(utf8_cp < utf8_min ? '?' : utf8_cp);
+            return;
+        }
+        utf8_left = 0;
+        put_codepoint('?');
     }
-    utf8_left = 0;
     switch(c) {
         case 27: esc = 1; return;
         case '\n': new_line(); return;
@@ -189,13 +201,30 @@ static void put_char(char c) {
     }
     if(u < 32 || u == 127)
         return;
-    if(u >= 0x80) {
-        utf8_left = (u & 0xE0) == 0xC0 ? 1 : (u & 0xF0) == 0xE0 ? 2 : (u & 0xF8) == 0xF0 ? 3 : 0;
-        c = '?';
+    if(u < 128) {
+        put_codepoint(u);
+    } else if(u >= 0xc2 && u <= 0xf4) {
+        utf8_left = u < 0xe0 ? 1 : u < 0xf0 ? 2 : 3;
+        utf8_min = utf8_left == 1 ? 0x80 : utf8_left == 2 ? 0x800 : 0x10000;
+        utf8_cp = u & (0x3f >> utf8_left);
+    } else {
+        put_codepoint('?');
     }
-    if(cx >= cols)
-        new_line();
-    put_at(cx++, cy, c);
+}
+
+void earlycon_set_font(const struct fb_console_font *font) {
+    uint64_t flags = spin_lock_irqsave(&con_lock);
+    memcpy(&console_font, font, sizeof(console_font));
+    for(unsigned a = 0; a < 256; a++) {
+        uint32_t rgb = 0;
+        for(unsigned bit = 0; bit <= 16; bit += 8) {
+            unsigned fg = (FG >> bit) & 255, bg = (BG >> bit) & 255;
+            rgb |= ((fg * a + bg * (255 - a)) / 255) << bit;
+        }
+        shades[a] = pack_color(rgb);
+    }
+    font_ready = 1;
+    spin_unlock_irqrestore(&con_lock, flags);
 }
 
 void earlycon_write(const char *s, uint64_t n) {
@@ -245,7 +274,7 @@ void earlycon_panic() {
 // the first line of kmain, before the kernel heap (earlycon_early)
 #define GRID_MAX_COLS   256
 #define GRID_MAX_ROWS   256
-static char grid_buf[GRID_MAX_COLS * GRID_MAX_ROWS];
+static uint8_t grid_buf[GRID_MAX_COLS * GRID_MAX_ROWS];
 
 static int fb_usable(boot_info_t *info) {
     return info->has_framebuffer && info->fb_type == BOOT_FRAMEBUFFER_RGB &&
@@ -281,7 +310,7 @@ static void fb_params(boot_info_t *info) {
 
 // Shows the grid on framebuffer fb (mapped at virtual address fb), from an empty screen
 static void console_start(uint8_t *fb, uint64_t phys) {
-    int c = vbemem.xres / (8 * vbemem.scale), r = vbemem.yres / (10 * vbemem.scale);
+    int c = vbemem.xres / (FB_FONT_WIDTH * vbemem.scale), r = vbemem.yres / (FB_FONT_HEIGHT * vbemem.scale);
     if(c > GRID_MAX_COLS)
         c = GRID_MAX_COLS;
     if(r > GRID_MAX_ROWS)
@@ -289,8 +318,8 @@ static void console_start(uint8_t *fb, uint64_t phys) {
     memset(grid_buf, ' ', sizeof(grid_buf));
     vbemem.mem = fb;
     vbemem.phys = phys;
-    cell_w = 8 * vbemem.scale;
-    cell_h = 10 * vbemem.scale;
+    cell_w = FB_FONT_WIDTH * vbemem.scale;
+    cell_h = FB_FONT_HEIGHT * vbemem.scale;
     cols = c;
     rows = r;
     cx = cy = 0;
@@ -329,8 +358,8 @@ static uint8_t *early_map(uint64_t phys, uint64_t size) {
 
 /**
  * The console on the firmware's framebuffer right at the start of kmain (before the
- * memory managers, from the boot page tables): every message and every early crash
- * is on the screen, not only on the serial port. vbe_init later maps it properly
+ * memory managers). Serial output is immediate. The grid becomes visible
+ * after fontd installs the TrueType masks.
  */
 void earlycon_early(boot_info_t *info) {
     if(!fb_usable(info))

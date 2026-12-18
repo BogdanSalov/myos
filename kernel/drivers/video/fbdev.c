@@ -129,6 +129,14 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
             memcpy(arg, &info, sizeof(info));
             return 0;
         }
+        case FBIO_SET_CONSOLE_FONT: {
+            if(f != fb_master)
+                return -EPERM;
+            if(!p || !vmm_user_ok(p->pdir, (vmm_addr_t)arg, sizeof(fb_console_font_t), 0))
+                return -EFAULT;
+            earlycon_set_font(arg);
+            return 0;
+        }
         case FBIO_SET_MASTER: {
             if(!(f->mode & VFS_WRITE))
                 return -EBADF;

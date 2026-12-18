@@ -51,7 +51,6 @@
 #include <input.h>
 #include <gui.h>
 #include <handle.h>
-#include <font8x8.h>
 #include <gui_draw.h>
 #include <gui_text.h>
 #include <keymap.h>
@@ -137,7 +136,7 @@ static void mark_damage_rect(const window_t *w) {
 
 /* Title text uses the shared system TrueType font when available.  The
  * temporary RGB canvas keeps font rasterization independent of framebuffer
- * pixel layout; the old bitmap remains the no-font fallback. */
+ * pixel layout. */
 
 
 /* Optimized renderer only: pre-fault the buffers before measurement.

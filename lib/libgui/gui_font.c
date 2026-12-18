@@ -106,6 +106,29 @@ static uint32_t utf8_next(const unsigned char **cursor) {
     return 0xfffd;
 }
 
+/* Score actual cmap coverage and advances, independent of the filename. */
+int gui_font_preference(const gui_font_t *font, int terminal) {
+    static const char alphabet[] =
+        "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+        "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя";
+    const unsigned char *p = (const unsigned char *)alphabet;
+    int ukrainian = 1, mono = 1;
+    uint16_t advance = 0;
+    for(unsigned cp = 32; cp < 127 || *p; cp++) {
+        uint32_t code = cp < 127 ? cp : utf8_next(&p);
+        uint16_t glyph = font_ot_glyph_index(&font->face, code);
+        font_ot_metrics_t metrics;
+        if(!glyph || font_ot_get_metrics(&font->face, glyph, &metrics) != FONT_OT_OK) {
+            if(cp < 127) return -1;
+            ukrainian = 0;
+            continue;
+        }
+        if(cp == 32) advance = metrics.advance_width;
+        if(metrics.advance_width != advance) mono = 0;
+    }
+    return 2 * ukrainian + (mono == terminal);
+}
+
 static int ensure_array(void **buffer, size_t *capacity,
                         size_t required, size_t element_size) {
     void *next;

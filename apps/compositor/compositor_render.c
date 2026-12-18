@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fb.h>
-#include <font8x8.h>
 #include <gui_draw.h>
 #include <gui_pixels.h>
 #include <gui_text.h>
@@ -82,14 +81,14 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         if(x1 <= x0 || row1 <= row0) return;
         gui_canvas_fill(&title_canvas, x0, row0, x1 - x0, row1 - row0, background);
         if(gui_canvas_clip_push(&title_canvas, x0, row0, x1 - x0, row1 - row0) < 0)
-            goto bitmap_fallback;
+            return;
         system_start_ns = sample ? profile_now_ns() : 0;
         int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
                                        s, rgb, 16);
         system_end_ns = sample ? profile_now_ns() : 0;
         gui_canvas_clip_pop(&title_canvas);
         if(pen < 0)
-            goto bitmap_fallback;
+            return;
         for(int row = row0; row < row1; row++) {
             uint8_t *dst = back + (uint64_t)(title_y + row) * fb.pitch;
             gui_fb_copy(&fb, fast32, dst + (size_t)x0 * fb.bytes_per_pixel,
@@ -102,22 +101,6 @@ static void text(int x, int y, const char *s, uint32_t rgb,
             if(system_end_ns >= system_start_ns) stats.text_system_ns += system_end_ns - system_start_ns;
         }
         return;
-    }
-
-bitmap_fallback:
-    uint64_t fallback_start_ns = sample ? profile_now_ns() : 0;
-    for(; *s && x + 16 <= max_x; s++, x += 16) {
-        const unsigned char *g = font8x8[(unsigned char) *s & 0x7F];
-        for(int r = 0; r < 8; r++)
-            for(int col = 0; col < 8; col++)
-                if(g[r] & (0x80 >> col))
-                    rect(x + col * 2, y + r * 2, 2, 2, rgb);
-    }
-    if(sample) {
-        uint64_t text_end_ns = profile_now_ns();
-        stats.text_samples++;
-        if(text_end_ns >= text_start_ns) stats.text_ns += text_end_ns - text_start_ns;
-        if(text_end_ns >= fallback_start_ns) stats.text_fallback_ns += text_end_ns - fallback_start_ns;
     }
 }
 

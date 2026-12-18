@@ -32,6 +32,8 @@ int video_scale();
 void video_get_info(uint32_t *w, uint32_t *h, uint32_t *bpp, uint64_t *buffer_size);
 // The early console (the kernel log and /dev/console while no program has the screen)
 void earlycon_write(const char *s, uint64_t n);
+struct fb_console_font;
+void earlycon_set_font(const struct fb_console_font *font);
 void earlycon_hide(int hide);   // a program took the screen (1) or let it go (0)
 void earlycon_panic();          // over everything
 void fbdev_register();      // /dev/fb (kernel/drivers/video/fbdev.c), called by devfs_init

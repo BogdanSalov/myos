@@ -2,7 +2,7 @@
 #include "gui_font_internal.h"
 #include <font.h>
 #include <libsys.h>
-#include <font8x8.h>
+#include <unistd.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -60,93 +60,71 @@ static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
     return advance > INT_MAX ? INT_MAX : (int)advance;
 }
 
-/*
- * GUI text defaults to the first installed TrueType face from fontd.  The
- * 8x8 bitmap remains a fallback for early boot, missing fonts and unsupported
- * font files; callers keep the same API and do not depend on fontd directly.
- */
-static gui_font_t *system_font;
-static int system_font_attempted;
-static int system_font_draw_failure_logged;
+static gui_font_t *system_font, *terminal_font;
 
-static int load_system_font(void) {
-    mx_handle_t root = MX_HANDLE_INVALID;
-    mx_handle_t vmo = MX_HANDLE_INVALID;
+/* Startup handle 0 belongs to the process. Only the client channel and
+ * per-face VMOs are owned by this lookup. */
+static gui_font_t *select_font(int terminal) {
+    mx_handle_t root;
     font_client_t client = { MX_HANDLE_INVALID };
+    if(mx_svc_root(&root) != MX_OK) return NULL;
+    for(int i = 0; ; i++) {
+        mx_status_t status = font_connect(root, &client);
+        if(status == MX_OK) break;
+        if(status != MX_ERR_NOT_FOUND || i == 50) return NULL;
+        usleep(10000);
+    }
     font_info_t page[FONT_PAGE_SIZE];
-    uint32_t start = 0, count = 0, total = 0, next = UINT32_MAX;
-    mx_status_t status;
-
-    if(system_font || system_font_attempted)
-        return system_font != 0;
-    fprintf(stderr, "gui_text: looking up system font service\n");
-    status = mx_svc_root(&root);
-    if(status != MX_OK) {
-        fprintf(stderr, "gui_text: mx_svc_root failed (%d)\n", status);
-        return 0;
-    }
-    status = font_connect(root, &client);
-    mx_handle_close(root);
-    if(status != MX_OK) {
-        fprintf(stderr, "gui_text: font_connect failed (%d)\n", status);
-        return 0;
-    }
-    fprintf(stderr, "gui_text: connected to fontd\n");
-    system_font_attempted = 1;
-
+    uint32_t start = 0, count, total, next;
+    gui_font_t *best = NULL;
+    int score = -1;
     do {
-        status = font_list(&client, start, page, FONT_PAGE_SIZE,
-                           &count, &total, &next);
-        if(status != MX_OK) {
-            fprintf(stderr, "gui_text: font_list(start=%u) failed (%d)\n",
-                    start, status);
+        if(font_list(&client, start, page, FONT_PAGE_SIZE, &count, &total, &next) != MX_OK)
             break;
-        }
-        fprintf(stderr, "gui_text: font_list returned %u/%u entries (next=%u)\n",
-                count, total, next);
         for(uint32_t i = 0; i < count; i++) {
-            fprintf(stderr, "gui_text: candidate '%s' format=%u id=%llu size=%llu\n",
-                    page[i].filename, page[i].format,
-                    (unsigned long long)page[i].id,
-                    (unsigned long long)page[i].size);
-            if(page[i].format != FONT_FORMAT_TTF) {
-                fprintf(stderr, "gui_text: skipping '%s': not TTF\n",
-                        page[i].filename);
+            mx_handle_t vmo;
+            gui_font_t *candidate;
+            if(page[i].format != FONT_FORMAT_TTF ||
+               font_open(&client, page[i].id, &vmo, NULL) != MX_OK)
                 continue;
-            }
-            status = font_open(&client, page[i].id, &vmo, 0);
-            if(status != MX_OK) {
-                fprintf(stderr, "gui_text: font_open('%s') failed (%d)\n",
-                        page[i].filename, status);
-                continue;
-            }
-            fprintf(stderr, "gui_text: font_open('%s') returned VMO\n",
-                    page[i].filename);
-            int create_status = gui_font_create_from_vmo(&system_font, vmo, 12);
-            if(create_status != GUI_FONT_OK) {
-                fprintf(stderr, "gui_text: gui_font_create_from_vmo('%s') failed (%d)\n",
-                        page[i].filename, create_status);
-                system_font = 0;
-            } else {
-                fprintf(stderr, "gui_text: loaded system font '%s' at 12px\n",
-                        page[i].filename);
-            }
+            int result = gui_font_create_from_vmo(&candidate, vmo, 12);
             mx_handle_close(vmo);
-            vmo = MX_HANDLE_INVALID;
-            if(system_font)
-                break;
+            if(result != GUI_FONT_OK) continue;
+            int rank = gui_font_preference(candidate, terminal);
+            if(rank > score) {
+                gui_font_destroy(best);
+                best = candidate;
+                score = rank;
+                if(score == 3) break;
+            } else {
+                gui_font_destroy(candidate);
+            }
         }
-        if(system_font || next == UINT32_MAX || count == 0)
-            break;
+        if(score == 3 || !count || next <= start) break;
         start = next;
     } while(start < total);
-
-    if(vmo != MX_HANDLE_INVALID)
-        mx_handle_close(vmo);
     font_disconnect(&client);
-    if(!system_font)
-        fprintf(stderr, "gui_text: no usable system font; using 8x8 fallback\n");
-    return system_font != 0;
+    if(!best)
+        fprintf(stderr, "No usable TrueType font in /config/fonts or /assets/fonts\n");
+    return best;
+}
+
+static int load_system_font(void) {
+    static int attempted;
+    if(!attempted) {
+        attempted = 1;
+        system_font = select_font(0);
+    }
+    return system_font != NULL;
+}
+
+gui_font_t *gui_terminal_font(void) {
+    static int attempted;
+    if(!attempted) {
+        attempted = 1;
+        terminal_font = select_font(1);
+    }
+    return terminal_font;
 }
 
 int gui_system_font_available(void) {
@@ -169,79 +147,24 @@ static int text_pixel_size(int scale) {
 }
 
 int gui_text_width(const char *text, int scale) {
-    if(!text) return 0;
-    int size = text_pixel_size(scale);
-    if(load_system_font() &&
-       gui_font_set_size(system_font, (uint32_t)size) == GUI_FONT_OK)
-        return gui_font_width(system_font, text);
-    if(scale < 1) scale = 1;
-    if(scale > 256) scale = 256;
-    int64_t width = 0;
-    for(const unsigned char *p = (const unsigned char *)text; *p;) {
-        utf8_next(&p);
-        width += 8 * (int64_t)scale;
-        if(width > INT_MAX) return INT_MAX;
-    }
-    return (int)width;
+    return gui_text_width_px(text, text_pixel_size(scale));
 }
-
 
 int gui_text_width_px(const char *text, uint32_t pixel_size) {
-    if(!text || !pixel_size) return 0;
-    if(load_system_font() &&
-       gui_font_set_size(system_font, pixel_size) == GUI_FONT_OK)
-        return gui_font_width(system_font, text);
-    uint64_t width = 0;
-    for(const unsigned char *p = (const unsigned char *)text; *p;) {
-        utf8_next(&p);
-        width += pixel_size;
-        if(width > INT_MAX) return INT_MAX;
-    }
-    return (int)width;
-}
-
-/* The bitmap fallback scales its 8x8 source glyph to an exact
- * pixel_size-by-pixel_size cell, including non-multiples of eight. */
-static int draw_bitmap_text_px(gui_canvas_t *canvas, int x, int y,
-                               const char *text, uint32_t color,
-                               uint32_t pixel_size) {
-    int64_t pen = x;
-    for(const unsigned char *p = (const unsigned char *)text; *p;) {
-        uint32_t cp = utf8_next(&p);
-        const unsigned char *glyph = font8x8[cp < 128 ? cp : '?'];
-        for(uint32_t dy = 0; dy < pixel_size; dy++) {
-            unsigned src_y = (unsigned)(((uint64_t)dy * 8u) / pixel_size);
-            for(uint32_t dx = 0; dx < pixel_size; dx++) {
-                unsigned src_x = (unsigned)(((uint64_t)dx * 8u) / pixel_size);
-                if(glyph[src_y] & (0x80u >> src_x)) {
-                    int64_t px = pen + dx, py = (int64_t)y + dy;
-                    if(px >= INT_MIN && px <= INT_MAX &&
-                       py >= INT_MIN && py <= INT_MAX)
-                        gui_canvas_pixel(canvas, (int)px, (int)py, color);
-                }
-            }
-        }
-        pen += pixel_size;
-        if(pen > INT_MAX) return INT_MAX;
-    }
-    return (int)pen;
+    if(!text || !pixel_size || !load_system_font() ||
+       gui_font_set_size(system_font, pixel_size) != GUI_FONT_OK)
+        return 0;
+    return gui_font_width(system_font, text);
 }
 
 int gui_canvas_text_px(gui_canvas_t *canvas, int x, int y, const char *text,
                        uint32_t color, uint32_t pixel_size) {
-    int result;
     if(!canvas || !text || !pixel_size || pixel_size > INT_MAX ||
        y > INT_MAX - (int)pixel_size)
         return x;
-    result = gui_system_font_draw(canvas, x, y + (int)pixel_size,
-                                  text, color, pixel_size);
-    if(result >= 0) return result;
-    if(!system_font_draw_failure_logged) {
-        fprintf(stderr, "gui_text: system font draw failed (%d); using bitmap fallback\\n",
-                result);
-        system_font_draw_failure_logged = 1;
-    }
-    return draw_bitmap_text_px(canvas, x, y, text, color, pixel_size);
+    int pen = gui_system_font_draw(canvas, x, y + (int)pixel_size,
+                                   text, color, pixel_size);
+    return pen < 0 ? x : pen;
 }
 
 int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width,
@@ -260,35 +183,7 @@ int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width
 
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text,
                     uint32_t color, int scale) {
-    if(!text || !canvas) return x;
-    int size = text_pixel_size(scale);
-    int font_result = gui_system_font_draw(canvas, x, y + size, text, color,
-                                           (uint32_t)size);
-    if(font_result >= 0)
-        return font_result;
-    if(!system_font_draw_failure_logged) {
-        fprintf(stderr, "gui_text: system font draw failed (%d); switching to 8x8 fallback\n",
-                font_result);
-        system_font_draw_failure_logged = 1;
-    }
-
-    if(scale < 1) scale = 1;
-    if(scale > 256) scale = 256;
-    int64_t px = x;
-    for(const unsigned char *p = (const unsigned char *)text; *p;) {
-        uint32_t cp = utf8_next(&p);
-        const unsigned char *glyph = font8x8[cp < 128 ? cp : '?'];
-        for(int r = 0; r < 8; r++) for(int col = 0; col < 8; col++) {
-            if(!(glyph[r] & (0x80 >> col))) continue;
-            int64_t gx = px + (int64_t)col * scale;
-            int64_t gy = (int64_t)y + (int64_t)r * scale;
-            if(gx >= INT_MIN && gx <= INT_MAX && gy >= INT_MIN && gy <= INT_MAX)
-                gui_canvas_fill(canvas, (int)gx, (int)gy, scale, scale, color);
-        }
-        px += (int64_t)8 * scale;
-        if(px > INT_MAX) return INT_MAX;
-    }
-    return (int)px;
+    return gui_canvas_text_px(canvas, x, y, text, color, text_pixel_size(scale));
 }
 
 static int text_intersects_clip(const gui_canvas_t *canvas,
@@ -383,16 +278,7 @@ int gui_canvas_text_ellipsized(gui_canvas_t *canvas, int x, int y, int max_width
     int suffix_width;
     while((suffix_width = gui_text_width(suffix, scale)) > max_width) suffix++;
     if(!*suffix) return x;
-    size_t low;
-    if(system_font) {
-        low = gui_font_fit_dots(system_font, text, max_width, suffix_width);
-    } else {
-        const unsigned char *p = (const unsigned char *)text;
-        int cell = 8 * (text_pixel_size(scale) / 12);
-        int cells = (max_width - suffix_width) / cell;
-        while(*p && cells-- > 0) utf8_next(&p);
-        low = p - (const unsigned char *)text;
-    }
+    size_t low = gui_font_fit_dots(system_font, text, max_width, suffix_width);
     size_t suffix_size = strlen(suffix) + 1;
     if(low > SIZE_MAX - suffix_size) return x;
     char local[128];

@@ -86,6 +86,7 @@ copy_partition() (
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
     if [ "$role" = root ]; then
+        sh tools/stage-fonts.sh "$source" "$MNT"
         # Update the programs while keeping the wallpaper setting on the USB.
         if [ -f "$MNT/config/shell.cfg" ]; then
             rm -f -- "$source/config/shell.cfg" || exit 1

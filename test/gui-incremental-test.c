@@ -4,6 +4,8 @@
 #include <input.h>
 #include <gui.h>
 #include <vtscreen.h>
+#include <gui_terminal.h>
+#include <fb.h>
 #include "../lib/libgui/gui_font_internal.h"
 #include <unistd.h>
 #include <string.h>
@@ -82,6 +84,33 @@ static int regions(void) {
 static unsigned char data[4*1024*1024];
 static uint32_t full[200*32], clipped[200*32];
 
+static int ukrainian_text(gui_font_t *font) {
+    const char text[] = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+                        "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя";
+    vtscreen_t vt;
+    CHECK(gui_font_preference(font, 1) >= 2);
+    CHECK(!vt_init(&vt, 80, 3, 0));
+    for(unsigned i = 0; i < sizeof(text) - 1; i++)
+        vt_feed(&vt, text + i, 1);
+    gui_canvas_t c;
+    uint32_t pixels[8 * 14];
+    CHECK(!gui_canvas_init(&c, pixels, 8, 14, 8));
+    for(int i = 0; i < 66; i++) {
+        vt_cell_t cell = vt_cell(&vt, i, 0);
+        int len;
+        CHECK(cell.ch == utf8_decode(text + 2 * i, 2, &len) && len == 2);
+        CHECK(fb_font_codepoint(fb_font_slot(cell.ch)) == cell.ch);
+        memset(pixels, 0, sizeof(pixels));
+        gui_terminal_glyph(font, &c, 0, 0, 1, cell.ch, 0xffffff);
+        int visible = 0;
+        for(int j = 0; j < 8 * 14; j++)
+            visible |= pixels[j] != 0;
+        CHECK(visible);
+    }
+    vt_free(&vt);
+    return 0;
+}
+
 static int font_test(void) {
     gui_font_t *font;
     size_t bytes = 0;
@@ -115,6 +144,7 @@ static int font_test(void) {
     gui_font_profile_t profile;
     gui_font_profile_read(&profile);
     CHECK(profile.glyphs && !profile.blend_ns && !profile.rasterize_ns);
+    CHECK(!ukrainian_text(font));
     gui_font_destroy(font);
     return 0;
 }

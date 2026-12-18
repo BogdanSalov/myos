@@ -90,11 +90,12 @@ static int stopping;                    // power off or reboot under way: nothin
 /* Regular boot and recovery when no configuration file is available. */
 static const char builtin_config[] =
     "boot_profile = graphical\n"
+    "      : *,/dev/fb                          : sysinit  : fontd --console\n"
+    "      : *                          : respawn  : fontd\n"
     "      : *                          : respawn  : netd\n"
     "      : *                          : respawn  : audiod\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
-    "      : *                          : respawn  : fontd\n"
     "      : graphical,console,default,/config/applications : respawn : appd\n"
     "      : graphical,/dev/fb          : respawn  : compositor\n"
     "ttyS0 : graphical,console,default,!/dev/fb : respawn : sh\n"

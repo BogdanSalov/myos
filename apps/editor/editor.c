@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <errno.h>
 #include <termios.h>
+#include <vtscreen.h>
 
 /*
  * editor <file>: a small full-screen text editor
@@ -26,7 +27,7 @@ typedef struct {
 
 static line_t *lines;
 static int nlines, cap_lines;
-static int cx, cy;              // cursor in the text (column, line)
+static int cx, cy;              // cursor in the text (byte offset, line)
 static int top, left;           // first line and column shown
 static int cols = 80, rows = 24;
 static int modified, quit_armed;
@@ -144,6 +145,32 @@ static int save() {
 
 /* ------------------------------------------------------------------------- */
 
+/* The VT advances once per code point. Keep file offsets in bytes, but
+ * clip lines, move vertically and place the cursor in terminal cells. */
+static int advance_cells(const char *s, int bytes, int cells) {
+    int offset = 0;
+    while(offset < bytes && cells-- > 0) {
+        int n;
+        utf8_decode(s + offset, bytes - offset, &n);
+        offset += n;
+    }
+    return offset;
+}
+
+static int cell_count(const char *s, int bytes) {
+    int cells = 0;
+    for(int offset = 0; offset < bytes; cells++)
+        offset += advance_cells(s + offset, bytes - offset, 1);
+    return cells;
+}
+
+static int previous_char(const char *s, int end) {
+    int start = end - 1;
+    while(start > 0 && end - start < 4 && (s[start] & 0xc0) == 0x80)
+        start--;
+    return advance_cells(s + start, end - start, 1) == end - start ? start : end - 1;
+}
+
 static void draw() {
     tty_size(1, &cols, &rows);
     int text_rows = rows - 1;
@@ -154,20 +181,19 @@ static void draw() {
         top = cy;
     if(cy >= top + text_rows)
         top = cy - text_rows + 1;
-    if(cx < left)
-        left = cx;
-    if(cx >= left + cols)
-        left = cx - cols + 1;
+    int column = cell_count(lines[cy].s, cx);
+    if(column < left)
+        left = column;
+    if(column >= left + cols)
+        left = column - cols + 1;
     out_len = 0;
     puts_out("\x1b[?25l\x1b[H");
     for(int y = 0; y < text_rows; y++) {
         int i = top + y;
         if(i < nlines) {
             line_t *l = &lines[i];
-            if(l->len > left) {
-                int n = l->len - left;
-                put(l->s + left, n > cols ? cols : n);
-            }
+            int start = advance_cells(l->s, l->len, left);
+            put(l->s + start, advance_cells(l->s + start, l->len - start, cols));
         } else {
             puts_out("\x1b[34m~\x1b[0m");
         }
@@ -176,26 +202,27 @@ static void draw() {
     // Status line
     char st[256], pos[64];
     snprintf(st, sizeof(st), " %s%s  %s", path, modified ? " [changed]" : "", message);
-    snprintf(pos, sizeof(pos), "Ln %d, Col %d  ^S save ^Q quit ", cy + 1, cx + 1);
-    int sl = strlen(st), pl = strlen(pos);
+    snprintf(pos, sizeof(pos), "Ln %d, Col %d  ^S save ^Q quit ", cy + 1, column + 1);
+    int pl = strlen(pos);
+    int bytes = advance_cells(st, strlen(st), cols - pl);
+    int sl = cell_count(st, bytes);
     puts_out("\x1b[7m");
-    if(sl + pl > cols)
-        sl = cols - pl > 0 ? cols - pl : 0;
-    put(st, sl > cols ? cols : sl);
+    put(st, bytes);
     for(int i = sl; i < cols - pl; i++)
         put(" ", 1);
     if(pl <= cols)
         put(pos, pl);
     puts_out("\x1b[0m");
     char c[32];
-    snprintf(c, sizeof(c), "\x1b[%d;%dH\x1b[?25h", cy - top + 1, cx - left + 1);
+    snprintf(c, sizeof(c), "\x1b[%d;%dH\x1b[?25h", cy - top + 1, column - left + 1);
     puts_out(c);
     write(1, out, out_len);
 }
 
-static void clamp_x() {
-    if(cx > lines[cy].len)
-        cx = lines[cy].len;
+static void move_vertical(int row) {
+    int column = cell_count(lines[cy].s, cx);
+    cy = row;
+    cx = advance_cells(lines[cy].s, lines[cy].len, column);
 }
 
 static void insert_char(char c) {
@@ -212,20 +239,21 @@ static void key(int c) {
     if(c != 17)
         quit_armed = 0;
     switch(c) {
-        case KEY_UP: if(cy > 0) cy--; clamp_x(); break;
-        case KEY_DOWN: if(cy < nlines - 1) cy++; clamp_x(); break;
+        case KEY_UP: if(cy > 0) move_vertical(cy - 1); break;
+        case KEY_DOWN: if(cy < nlines - 1) move_vertical(cy + 1); break;
         case KEY_LEFT:
-            if(cx > 0) cx--;
+            if(cx > 0) cx = previous_char(lines[cy].s, cx);
             else if(cy > 0) { cy--; cx = lines[cy].len; }
             break;
         case KEY_RIGHT:
-            if(cx < lines[cy].len) cx++;
+            if(cx < lines[cy].len)
+                cx += advance_cells(lines[cy].s + cx, lines[cy].len - cx, 1);
             else if(cy < nlines - 1) { cy++; cx = 0; }
             break;
         case KEY_HOME: case 1: cx = 0; break;
         case KEY_END: case 5: cx = lines[cy].len; break;
-        case KEY_PGUP: cy = cy > page ? cy - page : 0; clamp_x(); break;
-        case KEY_PGDN: cy = cy + page < nlines ? cy + page : nlines - 1; clamp_x(); break;
+        case KEY_PGUP: move_vertical(cy > page ? cy - page : 0); break;
+        case KEY_PGDN: move_vertical(cy + page < nlines ? cy + page : nlines - 1); break;
         case '\n': {
             line_t *l = &lines[cy];
             insert_line(cy + 1, lines[cy].s + cx, l->len - cx);
@@ -239,9 +267,10 @@ static void key(int c) {
         case '\b':
             if(cx > 0) {
                 line_t *l = &lines[cy];
-                memmove(l->s + cx - 1, l->s + cx, l->len - cx + 1);
-                l->len--;
-                cx--;
+                int start = previous_char(l->s, cx);
+                memmove(l->s + start, l->s + cx, l->len - cx + 1);
+                l->len -= cx - start;
+                cx = start;
                 modified = 1;
             } else if(cy > 0) {
                 line_t *p = &lines[cy - 1], *l = &lines[cy];
@@ -257,8 +286,9 @@ static void key(int c) {
         case KEY_DELETE:
             if(cx < lines[cy].len) {
                 line_t *l = &lines[cy];
-                memmove(l->s + cx, l->s + cx + 1, l->len - cx);
-                l->len--;
+                int n = advance_cells(l->s + cx, l->len - cx, 1);
+                memmove(l->s + cx, l->s + cx + n, l->len - cx - n + 1);
+                l->len -= n;
                 modified = 1;
             } else if(cy < nlines - 1) {
                 line_t *l = &lines[cy], *n = &lines[cy + 1];
