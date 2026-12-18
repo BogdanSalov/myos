@@ -41,6 +41,19 @@
 #define HDA_SET_PIN_CONTROL       0x707U
 #define HDA_PIN_CONTROL_OUT       (1U << 6)
 #define HDA_GET_CONFIG_DEFAULT  0xf1cU
+#define HDA_SET_AMP_GAIN_MUTE   0x3U /* 4-bit verb with a 16-bit payload */
+#define HDA_AMP_SET_OUTPUT      (1U << 15)
+#define HDA_AMP_SET_INPUT       (1U << 14)
+#define HDA_AMP_SET_LEFT        (1U << 13)
+#define HDA_AMP_SET_RIGHT       (1U << 12)
+#define HDA_SET_POWER_STATE     0x705U
+#define HDA_GET_POWER_STATE     0xf05U
+#define HDA_SET_PIN_SENSE       0x709U
+#define HDA_GET_PIN_SENSE       0xf09U
+#define HDA_SET_EAPD            0x70cU
+#define HDA_GET_EAPD            0xf0cU
+#define HDA_EAPD_ENABLE         (1U << 1)
+#define HDA_PIN_CONTROL_HP      (1U << 7)
 
 #define HDA_PARAM_VENDOR_ID     0x00
 #define HDA_PARAM_NODE_COUNT    0x04
@@ -48,6 +61,8 @@
 #define HDA_PARAM_WIDGET_CAPS   0x09
 #define HDA_PARAM_CONNECTIONS   0x0e
 #define HDA_PARAM_PIN_CAPS      0x0c
+#define HDA_PARAM_INPUT_AMP_CAPS  0x0d
+#define HDA_PARAM_OUTPUT_AMP_CAPS 0x12
 
 #define HDA_AUDIO_FUNCTION      0x01
 #define HDA_WIDGET_OUTPUT       0x00
@@ -56,7 +71,15 @@
 #define HDA_WIDGET_DIGITAL      (1U << 9)
 #define HDA_WIDGET_HAS_LIST     (1U << 8)
 #define HDA_WIDGET_PIN          0x04
+#define HDA_WIDGET_IN_AMP       (1U << 1)
+#define HDA_WIDGET_OUT_AMP      (1U << 2)
+#define HDA_WIDGET_AMP_OVERRIDE (1U << 3)
+#define HDA_WIDGET_POWER        (1U << 10)
+#define HDA_PIN_TRIGGER_REQUIRED (1U << 1)
+#define HDA_PIN_PRESENCE_DETECT (1U << 2)
+#define HDA_PIN_HP_DRIVE        (1U << 3)
 #define HDA_PIN_OUTPUT_CAPABLE  (1U << 4)
+#define HDA_PIN_EAPD            (1U << 16)
 
 #define PCI_CAP_PM      0x01
 #define PCI_BAR0_REG    0x10
@@ -93,6 +116,30 @@ static int hda_power_up(pci_dev_t *dev) {
     return 0;
 }
 
+/* As Linux azx_init_pci: the PCM buffers are ordinary write-back memory, so
+ * the controller must snoop CPU caches, and TCSEL = TC0 avoids static on
+ * some codecs (AMD and ATI parts do not have that register). */
+static void hda_pci_setup(pci_dev_t *dev) {
+    uint16_t s = dev->segment;
+    uint8_t b = dev->bus, d = dev->dev, f = dev->func;
+    int amd = dev->vendor == 0x1022 || dev->vendor == 0x1002;
+    if(!amd) {
+        uint8_t tcsel = pci_config_read8(s, b, d, f, 0x44);
+        if(tcsel & 0x07U)
+            pci_config_write8(s, b, d, f, 0x44, tcsel & ~0x07U);
+    }
+    if(dev->vendor == 0x1022 ||
+       (dev->vendor == 0x1002 && (dev->device == 0x437b || dev->device == 0x4383))) {
+        uint8_t misc = pci_config_read8(s, b, d, f, 0x42);
+        if((misc & 0x07U) != 0x02U)
+            pci_config_write8(s, b, d, f, 0x42, (misc & ~0x07U) | 0x02U);
+    } else if(dev->vendor == 0x8086) {
+        uint16_t devc = pci_config_read16(s, b, d, f, 0x78);
+        if(devc != 0xffffU && (devc & (1U << 11)))
+            pci_config_write16(s, b, d, f, 0x78, devc & ~(1U << 11));
+    }
+}
+
 static int hda_set_reset(volatile void *mmio, uint32_t crst) {
     /* The other global control bits can stay clear in polling mode. */
     mmio_write32(mmio, HDA_GCTL, crst);
@@ -123,13 +170,14 @@ static int hda_reset(volatile void *mmio) {
     return 0;
 }
 
-/* Send one immediate verb with the CORB and RIRB engines stopped. */
-static int hda_command(volatile void *mmio, unsigned address, unsigned node,
-                         unsigned verb, unsigned payload, uint32_t *response) {
+/* Send one immediate 20-bit verb (12-bit verb + 8-bit payload or 4-bit verb
+ * + 16-bit payload) with the CORB and RIRB engines stopped. */
+static int hda_verb(volatile void *mmio, unsigned address, unsigned node,
+                    uint32_t verb, uint32_t *response) {
     if(mmio_read16(mmio, HDA_ICIS) & HDA_ICB)
         return -1;
     mmio_write16(mmio, HDA_ICIS, HDA_IRV); /* Clear the previous response (W1C). */
-    mmio_write32(mmio, HDA_ICOI, (address << 28) | (node << 20) | (verb << 8) | payload);
+    mmio_write32(mmio, HDA_ICOI, (address << 28) | (node << 20) | (verb & 0xfffffU));
     mmio_write16(mmio, HDA_ICIS, HDA_ICB);
     for(unsigned elapsed = 0; elapsed < 10000; elapsed += 10) {
         if((mmio_read16(mmio, HDA_ICIS) & (HDA_ICB | HDA_IRV)) == HDA_IRV) {
@@ -140,6 +188,12 @@ static int hda_command(volatile void *mmio, unsigned address, unsigned node,
         udelay(10);
     }
     return -1;
+}
+
+/* A 4-bit verb (SET_FORMAT 0x2 as 0x200) may carry a 16-bit payload. */
+static int hda_command(volatile void *mmio, unsigned address, unsigned node,
+                         unsigned verb, unsigned payload, uint32_t *response) {
+    return hda_verb(mmio, address, node, (verb << 8) | payload, response);
 }
 
 static int hda_parameter(volatile void *mmio, unsigned address, unsigned node,
@@ -158,22 +212,26 @@ static int hda_child_nodes(volatile void *mmio, unsigned address, unsigned node,
     return (*end <= 256U && (*first != 0 || count == 0)) ? 0 : -1;
 }
 
+#define HDA_ROUTE_MAX 16
+
 typedef struct {
-    /* Each entry describes the selector on the downstream node. */
-    struct {
-        uint8_t node, input;
-    } select[256];
+    /* nodes[0] is the pin, nodes[count - 1] the converter. input[i] is the
+     * index of nodes[i + 1] in the connection list of nodes[i]; select[i]
+     * says whether nodes[i] must pick it with SET_CONNECTION_SELECT. */
+    uint8_t nodes[HDA_ROUTE_MAX], select[HDA_ROUTE_MAX];
+    uint16_t input[HDA_ROUTE_MAX];
     unsigned count;
 } hda_route_t;
 
-/* Search upstream from the pin. Node IDs are eight bits, but long
- * connection entries may contain larger values, which cannot be routed here. */
+/* Search upstream from the pin for the nearest converter (or for want, if
+ * not 0). Node IDs are eight bits, but long connection entries may contain
+ * larger values, which cannot be routed here. */
 static int hda_find_output(volatile void *mmio, unsigned address, unsigned pin,
                            unsigned first, unsigned end, uint32_t pin_caps,
-                           unsigned *converter, unsigned *hops, hda_route_t *route) {
+                           unsigned want, unsigned *converter, hda_route_t *route) {
     uint16_t distance[256] = {0};
-    uint8_t queue[256], parent[256];
-    unsigned input[256];
+    uint8_t queue[256], parent[256], selected[256];
+    uint16_t input[256];
     route->count = 0;
     unsigned head = 0, tail = 0;
     distance[pin] = 1;
@@ -184,19 +242,23 @@ static int hda_find_output(volatile void *mmio, unsigned address, unsigned pin,
         if(hda_parameter(mmio, address, node, HDA_PARAM_WIDGET_CAPS, &caps) < 0)
             return -1;
         unsigned type = (caps >> 20) & 0xfU;
-        if(type == HDA_WIDGET_OUTPUT &&
+        if(type == HDA_WIDGET_OUTPUT && (!want || node == want) &&
            ((caps ^ pin_caps) & HDA_WIDGET_DIGITAL) == 0) {
+            unsigned count = distance[node];
+            if(count > HDA_ROUTE_MAX)
+                return 0;
             *converter = node;
-            *hops = distance[node] - 1;
-            while(node != pin) {
-                unsigned downstream = parent[node];
-                if(input[node] != ~0U) {
-                    if(input[node] > 0xffU)
+            route->count = count;
+            for(unsigned i = count; i-- > 0;) {
+                route->nodes[i] = (uint8_t)node;
+                if(i > 0) {
+                    unsigned downstream = parent[node];
+                    if(selected[node] && input[node] > 0xffU)
                         return 0;
-                    route->select[route->count].node = (uint8_t)downstream;
-                    route->select[route->count++].input = (uint8_t)input[node];
+                    route->input[i - 1] = input[node];
+                    route->select[i - 1] = selected[node];
+                    node = downstream;
                 }
-                node = downstream;
             }
             return 1;
         }
@@ -232,9 +294,9 @@ static int hda_find_output(volatile void *mmio, unsigned address, unsigned pin,
                 if(distance[next] == 0) {
                     distance[next] = distance[node] + 1;
                     parent[next] = (uint8_t)node;
+                    input[next] = (uint16_t)(expanded + next - start);
                     /* Mixers combine their inputs and have no selector. */
-                    input[next] = type == HDA_WIDGET_MIXER || (count == 1 && start == last) ?
-                                  ~0U : expanded + next - start;
+                    selected[next] = !(type == HDA_WIDGET_MIXER || (count == 1 && start == last));
                     queue[tail++] = (uint8_t)next;
                 }
             }
@@ -253,42 +315,150 @@ static int hda_write_verified(volatile void *mmio, unsigned address, unsigned no
     return (result & 0xffU) == value ? 0 : -1;
 }
 
-static int hda_prepare_output(volatile void *mmio, unsigned address, unsigned pin,
-                              const hda_route_t *route) {
-    uint8_t saved[256];
-    uint32_t pin_control;
-    if(hda_command(mmio, address, pin, HDA_GET_PIN_CONTROL, 0, &pin_control) < 0)
-        return -1;
-    for(unsigned i = 0; i < route->count; i++) {
-        uint32_t value;
-        if(hda_command(mmio, address, route->select[i].node,
-                       HDA_GET_CONNECTION_SELECT, 0, &value) < 0)
-            return -1;
-        saved[i] = (uint8_t)value;
-    }
+/* Kinds of output pins, in order of preference for the primary output. */
+#define HDA_OUT_LINE    1
+#define HDA_OUT_HP      2
+#define HDA_OUT_SPEAKER 3
+#define HDA_OUTPUTS_MAX 4
 
-    unsigned applied = 0;
-    while(applied < route->count) {
-        unsigned i = applied++;
-        if(hda_write_verified(mmio, address, route->select[i].node,
-                              HDA_SET_CONNECTION_SELECT, HDA_GET_CONNECTION_SELECT,
-                              route->select[i].input) < 0)
-            goto rollback;
+typedef struct {
+    uint8_t pin, kind;
+    uint32_t pin_caps;
+    hda_route_t route;
+} hda_output_t;
+
+/* Default configuration: device 0 line out, 1 speaker, 2 headphone; anything
+ * else (mic, S/PDIF...) is not driven as an analog output. */
+static unsigned hda_output_kind(uint32_t config) {
+    switch((config >> 20) & 0xfU) {
+    case 0: return HDA_OUT_LINE;
+    case 1: return HDA_OUT_SPEAKER;
+    case 2: return HDA_OUT_HP;
+    default: return 0;
     }
-    if(hda_write_verified(mmio, address, pin, HDA_SET_PIN_CONTROL,
-                          HDA_GET_PIN_CONTROL, (pin_control & 0xffU) | HDA_PIN_CONTROL_OUT) == 0)
-        return 0;
+}
+
+static void hda_power_node(volatile void *mmio, unsigned address, unsigned node) {
+    uint32_t state;
+    hda_command(mmio, address, node, HDA_SET_POWER_STATE, 0, &state);
+    /* The actual state (bits 7:4) follows the request within a few ms. */
+    for(unsigned i = 0; i < 100; i++) {
+        if(hda_command(mmio, address, node, HDA_GET_POWER_STATE, 0, &state) < 0 ||
+           (state & 0xf0U) == 0)
+            return;
+        udelay(100);
+    }
+}
+
+/* Unmute an amplifier at 0 dB (the caps offset) on both channels. */
+static void hda_unmute(volatile void *mmio, unsigned address, unsigned node,
+                       uint32_t amp_caps, unsigned direction, unsigned index) {
+    unsigned steps = (amp_caps >> 8) & 0x7fU;
+    unsigned gain = amp_caps & 0x7fU;
+    if(gain > steps)
+        gain = steps;
     uint32_t ignored;
-    hda_command(mmio, address, pin, HDA_SET_PIN_CONTROL, pin_control & 0xffU, &ignored);
+    hda_verb(mmio, address, node,
+             (HDA_SET_AMP_GAIN_MUTE << 16) | direction | HDA_AMP_SET_LEFT |
+             HDA_AMP_SET_RIGHT | ((index & 0xfU) << 8) | gain, &ignored);
+}
 
-rollback:
-    while(applied) {
-        unsigned i = --applied;
-        uint32_t ignored;
-        hda_command(mmio, address, route->select[i].node,
-                    HDA_SET_CONNECTION_SELECT, saved[i], &ignored);
+static void hda_route_power_amps(volatile void *mmio, unsigned address, unsigned group,
+                                 const hda_route_t *route) {
+    uint32_t group_out = 0, group_in = 0;
+    hda_parameter(mmio, address, group, HDA_PARAM_OUTPUT_AMP_CAPS, &group_out);
+    hda_parameter(mmio, address, group, HDA_PARAM_INPUT_AMP_CAPS, &group_in);
+    for(unsigned i = route->count; i-- > 0;) {
+        unsigned node = route->nodes[i];
+        uint32_t caps, out = group_out, in = group_in;
+        if(hda_parameter(mmio, address, node, HDA_PARAM_WIDGET_CAPS, &caps) < 0)
+            continue;
+        if(caps & HDA_WIDGET_POWER)
+            hda_power_node(mmio, address, node);
+        if(caps & HDA_WIDGET_AMP_OVERRIDE) {
+            hda_parameter(mmio, address, node, HDA_PARAM_OUTPUT_AMP_CAPS, &out);
+            hda_parameter(mmio, address, node, HDA_PARAM_INPUT_AMP_CAPS, &in);
+        }
+        if(caps & HDA_WIDGET_OUT_AMP)
+            hda_unmute(mmio, address, node, out, HDA_AMP_SET_OUTPUT, 0);
+        /* Only the input on the route: other mixer inputs (beep, loopback)
+         * stay as they are. A pin's input amp belongs to its input side. */
+        if((caps & HDA_WIDGET_IN_AMP) && i > 0 && i + 1 < route->count && route->input[i] < 16)
+            hda_unmute(mmio, address, node, in, HDA_AMP_SET_INPUT, route->input[i]);
     }
-    return -1;
+}
+
+static int hda_route_select(volatile void *mmio, unsigned address, const hda_route_t *route) {
+    for(unsigned i = 0; i + 1 < route->count; i++)
+        if(route->select[i] &&
+           hda_write_verified(mmio, address, route->nodes[i], HDA_SET_CONNECTION_SELECT,
+                              HDA_GET_CONNECTION_SELECT, route->input[i]) < 0)
+            return -1;
+    return 0;
+}
+
+static int hda_pin_enable(volatile void *mmio, unsigned address, const hda_output_t *out, int on) {
+    uint32_t control, value;
+    if(hda_command(mmio, address, out->pin, HDA_GET_PIN_CONTROL, 0, &control) < 0)
+        return -1;
+    control &= 0xffU & ~(HDA_PIN_CONTROL_OUT | HDA_PIN_CONTROL_HP);
+    if(on) {
+        control |= HDA_PIN_CONTROL_OUT;
+        if(out->kind == HDA_OUT_HP && (out->pin_caps & HDA_PIN_HP_DRIVE))
+            control |= HDA_PIN_CONTROL_HP;
+        /* Laptop speaker and headphone amplifiers are often powered by EAPD. */
+        if((out->pin_caps & HDA_PIN_EAPD) &&
+           hda_command(mmio, address, out->pin, HDA_GET_EAPD, 0, &value) == 0)
+            hda_command(mmio, address, out->pin, HDA_SET_EAPD,
+                        (value & 0xffU) | HDA_EAPD_ENABLE, &value);
+    }
+    return hda_write_verified(mmio, address, out->pin, HDA_SET_PIN_CONTROL,
+                              HDA_GET_PIN_CONTROL, control);
+}
+
+/* A headphone jack that reports a plug mutes the speakers. */
+static int hda_headphone_present(volatile void *mmio, unsigned address,
+                                 const hda_output_t *outs, unsigned count) {
+    for(unsigned i = 0; i < count; i++) {
+        uint32_t sense;
+        if(outs[i].kind != HDA_OUT_HP || !(outs[i].pin_caps & HDA_PIN_PRESENCE_DETECT))
+            continue;
+        if(outs[i].pin_caps & HDA_PIN_TRIGGER_REQUIRED) {
+            hda_command(mmio, address, outs[i].pin, HDA_SET_PIN_SENSE, 0, &sense);
+            udelay(200);
+        }
+        if(hda_command(mmio, address, outs[i].pin, HDA_GET_PIN_SENSE, 0, &sense) == 0 &&
+           (sense & (1U << 31)))
+            return 1;
+    }
+    return 0;
+}
+
+/* Power up the function group, then route, unmute and enable every output
+ * pin. The first output is the primary one and must work. */
+static int hda_prepare_outputs(volatile void *mmio, unsigned address, unsigned group,
+                               const hda_output_t *outs, unsigned count) {
+    hda_power_node(mmio, address, group);
+    int headphone = hda_headphone_present(mmio, address, outs, count);
+    int enabled = 0;
+    for(unsigned i = 0; i < count; i++) {
+        const hda_output_t *out = &outs[i];
+        int on = !(headphone && out->kind == HDA_OUT_SPEAKER);
+        if(on && hda_route_select(mmio, address, &out->route) < 0) {
+            if(i == 0)
+                return -1;
+            on = 0;
+        }
+        if(on)
+            hda_route_power_amps(mmio, address, group, &out->route);
+        if(hda_pin_enable(mmio, address, out, on) < 0 && on) {
+            if(i == 0)
+                return -1;
+            continue;
+        }
+        enabled += on;
+    }
+    return enabled ? 0 : -1;
 }
 
 #define HDA_STREAM_BASE      0x80U
@@ -357,10 +527,10 @@ static int hda_pcm_supported(pci_dev_t *dev, volatile void *mmio, unsigned addre
 typedef struct {
     pci_dev_t *dev;
     volatile void *mmio;
-    unsigned address, pin, converter;
+    unsigned address, group, converter;
     uint32_t rates;
-    hda_route_t route;
-    int prepared;
+    hda_output_t outputs[HDA_OUTPUTS_MAX]; /* [0] = primary */
+    unsigned output_count;
     int fault;
 } hda_pcm_device_t;
 
@@ -712,10 +882,10 @@ static int64_t hda_pcm_write(vfile_t *file, const void *buf, uint64_t off, uint6
         rc = s->error;
         if(rc == 0 && !s->ring) {
             hda_pcm_device_t *pcm = &pcm_device;
-            if(!pcm->prepared &&
-               hda_prepare_output(pcm->mmio, pcm->address, pcm->pin, &pcm->route) == 0)
-                pcm->prepared = 1;
-            rc = pcm->prepared ? hda_ring_alloc(s) : -EIO;
+            /* Prepared for every stream: the headphone jack may have changed. */
+            rc = hda_prepare_outputs(pcm->mmio, pcm->address, pcm->group,
+                                     pcm->outputs, pcm->output_count) == 0 ?
+                 hda_ring_alloc(s) : -EIO;
         }
         if(rc < 0) {
             mutex_unlock(&pcm_lock);
@@ -767,6 +937,83 @@ static const file_ops_t hda_pcm_ops = {
     .write = hda_pcm_write, .stream = 1,
 };
 
+static int hda_route_conflicts(const hda_route_t *route, const hda_output_t *outs, unsigned count) {
+    for(unsigned i = 0; i + 1 < route->count; i++) {
+        if(!route->select[i])
+            continue;
+        for(unsigned k = 0; k < count; k++) {
+            const hda_route_t *other = &outs[k].route;
+            for(unsigned j = 0; j + 1 < other->count; j++)
+                if(other->nodes[j] == route->nodes[i] && other->select[j] &&
+                   other->input[j] != route->input[i])
+                    return 1;
+        }
+    }
+    return 0;
+}
+
+/* Use the best pin (speaker, else headphone, else line out) and its
+ * converter for /dev/pcm0, and play the same converter on the other output
+ * pins that can reach it, so sound comes out wherever the user listens. */
+static void hda_choose_pcm(pci_dev_t *dev, volatile void *mmio, unsigned address, unsigned group,
+                           unsigned first, unsigned end, const hda_output_t *found,
+                           const unsigned *converters, unsigned count, int *prepare, int test_pcm) {
+    unsigned best = 0;
+    for(unsigned i = 1; i < count; i++)
+        if(found[i].kind > found[best].kind)
+            best = i;
+    uint32_t rates;
+    unsigned converter = converters[best];
+    if(!hda_pcm_supported(dev, mmio, address, group, converter, &rates))
+        return;
+
+    hda_pcm_device_t pcm = {
+        .dev = dev, .mmio = mmio, .address = address, .group = group,
+        .converter = converter, .rates = rates,
+    };
+    pcm.outputs[pcm.output_count++] = found[best];
+    for(unsigned i = 0; i < count && pcm.output_count < HDA_OUTPUTS_MAX; i++) {
+        if(i == best)
+            continue;
+        hda_output_t out = found[i];
+        unsigned ignored;
+        uint32_t caps;
+        if(hda_parameter(mmio, address, out.pin, HDA_PARAM_WIDGET_CAPS, &caps) < 0 ||
+           hda_find_output(mmio, address, out.pin, first, end, caps, converter,
+                           &ignored, &out.route) <= 0 ||
+           hda_route_conflicts(&out.route, pcm.outputs, pcm.output_count))
+            continue;
+        pcm.outputs[pcm.output_count++] = out;
+    }
+    pcm_device = pcm;
+    for(unsigned i = 0; i < pcm.output_count; i++)
+        printk(KERN_INFO "hda: codec %u /dev/pcm0 pin 0x%02x (%s) <- converter 0x%02x\n",
+               address, pcm.outputs[i].pin,
+               pcm.outputs[i].kind == HDA_OUT_SPEAKER ? "speaker" :
+               pcm.outputs[i].kind == HDA_OUT_HP ? "headphone" : "line out", converter);
+
+    if(!*prepare)
+        return;
+    *prepare = 0;
+    if(hda_prepare_outputs(mmio, address, group, pcm.outputs, pcm.output_count) < 0) {
+        printk(KERN_WARNING "hda: codec %u could not configure output pin 0x%02x\n",
+               address, pcm.outputs[0].pin);
+        return;
+    }
+    printk(KERN_INFO "hda: codec %u output pin 0x%02x enabled, converter 0x%02x selected\n",
+           address, pcm.outputs[0].pin, converter);
+    if(test_pcm) {
+        int fault = 0;
+        int rc = hda_play_test_tone(dev, mmio, address, converter, 32768U, &fault);
+        if(fault)
+            pcm_device.fault = 1;
+        if(rc == 0)
+            printk(KERN_INFO "hda: PCM test completed\n");
+        else
+            printk(KERN_WARNING "hda: PCM test failed\n");
+    }
+}
+
 static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned address, int *prepare, int test_pcm) {
     unsigned first_group, group_end;
     if(hda_child_nodes(mmio, address, 0, &first_group, &group_end) < 0)
@@ -782,6 +1029,8 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
         unsigned first_node, node_end;
         if(hda_child_nodes(mmio, address, group, &first_node, &node_end) < 0)
             return -1;
+        hda_output_t found[HDA_OUTPUTS_MAX];
+        unsigned converters[HDA_OUTPUTS_MAX], found_count = 0;
         for(unsigned node = first_node; node < node_end; node++) {
             uint32_t caps;
             if(hda_parameter(mmio, address, node, HDA_PARAM_WIDGET_CAPS, &caps) < 0)
@@ -801,49 +1050,32 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
                 /* Port connectivity 01 means the pin has no physical connection. */
                 if((config >> 30) == 1U)
                     continue;
-                unsigned converter, hops;
+                unsigned converter;
                 hda_route_t path;
                 int route = hda_find_output(mmio, address, node, first_node, node_end,
-                                            caps, &converter, &hops, &path);
+                                            caps, 0, &converter, &path);
                 if(route < 0)
                     return -1;
                 if(route > 0)
                     printk(KERN_INFO "hda: codec %u group %u output pin 0x%02x <- converter 0x%02x (%u links, config=0x%08x)\n",
-                           address, group, node, converter, hops, config);
+                           address, group, node, converter, path.count - 1, config);
                 else
                     printk(KERN_INFO "hda: codec %u group %u output pin 0x%02x has no supported converter route\n",
                            address, group, node);
-                if(route == 0 || (caps & HDA_WIDGET_DIGITAL))
+                unsigned kind = hda_output_kind(config);
+                if(route == 0 || (caps & HDA_WIDGET_DIGITAL) || !kind ||
+                   found_count == HDA_OUTPUTS_MAX)
                     continue;
-                uint32_t rates;
-                int supported = (!pcm_device.dev || (*prepare && test_pcm)) &&
-                                hda_pcm_supported(dev, mmio, address, group, converter, &rates);
-                if(supported && !pcm_device.dev)
-                    pcm_device = (hda_pcm_device_t){
-                        .dev = dev, .mmio = mmio, .address = address,
-                        .pin = node, .converter = converter, .rates = rates, .route = path,
-                    };
-                if(*prepare && (!test_pcm || supported)) {
-                    *prepare = 0;
-                    if(hda_prepare_output(mmio, address, node, &path) == 0) {
-                        printk(KERN_INFO "hda: codec %u output pin 0x%02x enabled, converter 0x%02x selected\n",
-                               address, node, converter);
-                        if(test_pcm) {
-                            int fault = 0;
-                            int rc = hda_play_test_tone(dev, mmio, address, converter, 32768U, &fault);
-                            if(fault && pcm_device.dev == dev)
-                                pcm_device.fault = 1;
-                            if(rc == 0)
-                                printk(KERN_INFO "hda: PCM test completed\n");
-                            else
-                                printk(KERN_WARNING "hda: PCM test failed\n");
-                        }
-                    } else
-                        printk(KERN_WARNING "hda: codec %u could not configure output pin 0x%02x\n",
-                               address, node);
-                }
+                converters[found_count] = converter;
+                found[found_count++] = (hda_output_t){
+                    .pin = (uint8_t)node, .kind = (uint8_t)kind,
+                    .pin_caps = pin_caps, .route = path,
+                };
             }
         }
+        if(found_count && !pcm_device.dev)
+            hda_choose_pcm(dev, mmio, address, group, first_node, node_end,
+                           found, converters, found_count, prepare, test_pcm);
     }
     return 0;
 }
@@ -858,6 +1090,7 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
     failure = "cannot enter D0";
     if(hda_power_up(dev) < 0)
         goto fail;
+    hda_pci_setup(dev);
     failure = "cannot disable PCI bus mastering";
     if(pci_disable_busmaster(dev) < 0)
         goto fail;
