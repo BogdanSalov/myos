@@ -14,6 +14,15 @@ static int player = -1;
 static unsigned state = AUDIO_IDLE;
 static int exit_code;
 static char current[AUDIO_PATH_SIZE];
+static char player_error[AUDIO_ERROR_SIZE];
+static int error_fd = -1;
+
+static void close_error_pipe(void) {
+    if(error_fd >= 0) {
+        close(error_fd);
+        error_fd = -1;
+    }
+}
 
 static void reap_player(void) {
     if(player < 0)
@@ -22,6 +31,15 @@ static void reap_player(void) {
     int pid = waitpid(player, &status, WNOHANG);
     if(pid == player) {
         player = -1;
+        if(error_fd >= 0) {
+            ssize_t n = read(error_fd, player_error, sizeof(player_error) - 1);
+            if(n > 0) {
+                while(n > 0 && (player_error[n - 1] == '\n' || player_error[n - 1] == '\r'))
+                    n--;
+                player_error[n] = 0;
+            }
+            close_error_pipe();
+        }
         exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         state = exit_code == 0 ? AUDIO_FINISHED : AUDIO_FAILED;
     }
@@ -35,6 +53,8 @@ static void stop_player(void) {
     while(waitpid(player, &status, 0) < 0 && errno == EINTR)
         ;
     player = -1;
+    close_error_pipe();
+    player_error[0] = 0;
     state = AUDIO_IDLE;
     exit_code = 0;
 }
@@ -47,14 +67,36 @@ static int play(const char *path) {
         return -errno;
     close(fd);
     stop_player();
-    int pid = fork();
-    if(pid < 0)
+    player_error[0] = 0;
+    int errors[2];
+    if(pipe(errors) < 0)
         return -errno;
+    if(fcntl(errors[0], F_SETFL, O_NONBLOCK) < 0) {
+        int error = errno;
+        close(errors[0]);
+        close(errors[1]);
+        return -error;
+    }
+    int pid = fork();
+    if(pid < 0) {
+        int error = errno;
+        close(errors[0]);
+        close(errors[1]);
+        return -error;
+    }
     if(pid == 0) {
+        close(errors[0]);
+        if(dup2(errors[1], 2) < 0)
+            exit(127);
+        if(errors[1] != 2)
+            close(errors[1]);
         char *argv[] = { "pcmplay", (char *)path, NULL };
         execv("/apps/pcmplay", argv);
+        fprintf(stderr, "pcmplay: cannot start: %s\n", strerror(errno));
         exit(127);
     }
+    close(errors[1]);
+    error_fd = errors[0];
     player = pid;
     state = AUDIO_PLAYING;
     exit_code = 0;
@@ -87,6 +129,7 @@ static int serve(mx_handle_t channel) {
     reply.state = state;
     reply.exit_code = exit_code;
     memcpy(reply.path, current, sizeof(reply.path));
+    memcpy(reply.error, player_error, sizeof(reply.error));
     return mx_channel_write(channel, &reply, sizeof(reply), NULL, 0) == MX_OK;
 }
 

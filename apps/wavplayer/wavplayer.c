@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #define WIDTH 560
-#define HEIGHT 220
+#define HEIGHT 250
 #define BACKGROUND 0x151C2B
 #define PANEL 0x202D42
 #define TEXT 0xE9F0FA
@@ -19,8 +19,22 @@ static gui_window_t *window;
 static gui_redraw_t dirty = { .full = 1 };
 static mx_handle_t channel = MX_HANDLE_INVALID;
 static char path[AUDIO_PATH_SIZE];
-static char status[128] = "Enter an absolute path to a WAV file";
+static char status[AUDIO_ERROR_SIZE] = "Enter an absolute path to a WAV file";
 static unsigned playback;
+
+static void show_playback_state(const audio_reply_t *reply) {
+    playback = reply->state;
+    if(playback == AUDIO_PLAYING)
+        snprintf(status, sizeof(status), "Playing");
+    else if(playback == AUDIO_FINISHED)
+        snprintf(status, sizeof(status), "Playback finished");
+    else if(playback == AUDIO_FAILED && reply->error[0])
+        snprintf(status, sizeof(status), "%.*s", (int)sizeof(reply->error), reply->error);
+    else if(playback == AUDIO_FAILED)
+        snprintf(status, sizeof(status), "Playback failed (code %d)", reply->exit_code);
+    else
+        snprintf(status, sizeof(status), "Stopped");
+}
 
 static void label(int x, int y, int width, const char *value, uint32_t color) {
     gui_canvas_text_ellipsized(&window->canvas, x, y, width, value, color, 1);
@@ -37,7 +51,16 @@ static void draw(gui_window_t *win) {
     gui_fill(win, 130, 120, 100, 34, PANEL);
     label(50, 130, 66, "Play", 0xffffff);
     label(160, 130, 66, "Stop", TEXT);
-    label(20, 175, width - 40, status, MUTED);
+    char line[65];
+    size_t length = strlen(status);
+    for(unsigned row = 0; row < 3 && row * 64 < length; row++) {
+        size_t offset = row * 64;
+        size_t count = length - offset;
+        if(count > 64) count = 64;
+        memcpy(line, status + offset, count);
+        line[count] = 0;
+        label(20, 175 + (int)row * 18, width - 40, line, MUTED);
+    }
 }
 
 static int connect_audio(void) {
@@ -69,8 +92,7 @@ static void command(unsigned op) {
             channel = MX_HANDLE_INVALID;
         }
     } else {
-        playback = reply.state;
-        snprintf(status, sizeof(status), "%s", playback == AUDIO_PLAYING ? "Playing" : "Stopped");
+        show_playback_state(&reply);
     }
     gui_redraw_all(&dirty);
 }
@@ -87,13 +109,7 @@ static void update_status(void) {
         playback = AUDIO_IDLE;
         gui_redraw_all(&dirty);
     } else if(reply.state != playback) {
-        playback = reply.state;
-        if(playback == AUDIO_FINISHED)
-            snprintf(status, sizeof(status), "Playback finished");
-        else if(playback == AUDIO_FAILED)
-            snprintf(status, sizeof(status), "Playback failed (code %d)", reply.exit_code);
-        else
-            snprintf(status, sizeof(status), "Stopped");
+        show_playback_state(&reply);
         gui_redraw_all(&dirty);
     }
 }
