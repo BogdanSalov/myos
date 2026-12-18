@@ -34,6 +34,12 @@ mx_status_t app_connect(mx_handle_t registry, app_client_t *client) {
         return MX_ERR_INVALID_ARGS;
     client->channel = MX_HANDLE_INVALID;
     client->event_channel = MX_HANDLE_INVALID;
+    /* No registry given: use the one this process was started with. */
+    if(registry == MX_HANDLE_INVALID) {
+        mx_status_t st = mx_svc_root(&registry);
+        if(st != MX_OK)
+            return st;
+    }
     return mx_svc_connect(registry, APP_SERVICE_NAME, &client->channel);
 }
 

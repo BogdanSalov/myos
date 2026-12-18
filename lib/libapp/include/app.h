@@ -88,7 +88,8 @@ typedef struct app_client {
     mx_handle_t event_channel;  /* One-way event stream; invalid until subscribed. */
 } app_client_t;
 
-/* Connect using the registry channel supplied by init (normally startup handle 0). */
+/* Connect through a registry channel; MX_HANDLE_INVALID means the process's own
+ * registry (startup handle 0, as given by init, appd, sh or the compositor). */
 mx_status_t app_connect(mx_handle_t registry, app_client_t *client);
 void app_disconnect(app_client_t *client);
 mx_status_t app_list(app_client_t *client, app_entry_t *out, uint32_t capacity, uint32_t *count);
@@ -103,7 +104,8 @@ mx_status_t app_refresh(app_client_t *client);
 /* Split Exec in place into a NULL-terminated argv. max includes the terminator.
  * Double quotes and backslash escapes are supported. Returns argc or -1. */
 int app_split_exec(char *text, char **argv, int max);
-/* Open a directory in Files or a file with its extension's application. */
+/* Open an absolute path: a directory in Files, a .desktop shortcut (Application:
+ * its Exec, Link: its URL target), or a file with its extension's application. */
 mx_status_t app_open(app_client_t *client, const char *target);
 /* Subscribe once; app_event_read is non-blocking (SHOULD_WAIT when empty). */
 mx_status_t app_subscribe(app_client_t *client);

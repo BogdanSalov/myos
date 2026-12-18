@@ -1,5 +1,4 @@
 #include "desktop.h"
-#include "desktop_shortcut.h"
 #include <app.h>
 #include <dirent.h>
 #include <gui_redraw.h>
@@ -165,6 +164,11 @@ static size_t page_size(const gui_window_t *desktop) {
     return (size_t)columns(desktop) * rows();
 }
 
+static int is_shortcut(const char *name) {
+    size_t len = strlen(name);
+    return len > 8 && strcmp(name + len - 8, ".desktop") == 0;
+}
+
 static gui_rect_t item_rect(size_t slot) {
     return (gui_rect_t){MARGIN + (int)(slot / rows()) * CELL_WIDTH,
                         MARGIN + (int)(slot % rows()) * CELL_HEIGHT,
@@ -175,7 +179,7 @@ static void paint_item(gui_canvas_t *canvas, const desktop_item_t *item,
                        gui_rect_t cell, int active) {
     int x = cell.x + (CELL_WIDTH - 32) / 2, y = cell.y + 9;
     int folder = item->type == DT_DIR;
-    int shortcut = !folder && desktop_is_shortcut(item->name);
+    int shortcut = !folder && is_shortcut(item->name);
     if(active)
         gui_canvas_fill(canvas, cell.x, cell.y, cell.w - 4, cell.h - 4, 0x315788);
     if(folder) {
@@ -338,9 +342,9 @@ static void open_item(size_t index, mx_status_t (*open_path)(const char *)) {
         strcpy(notice, "Item is no longer available");
         return;
     }
-    int shortcut = S_ISREG(st.st_mode) && desktop_is_shortcut(item->name);
-    mx_status_t status = shortcut ? desktop_open_shortcut(path, open_path) : open_path(path);
-    if(status == MX_ERR_NOT_FOUND && !shortcut)
+    /* Folders, shortcuts and files alike: appd decides what opens them. */
+    mx_status_t status = open_path(path);
+    if(status == MX_ERR_NOT_FOUND)
         strcpy(notice, "No application found for this item");
     else if(status != MX_OK)
         snprintf(notice, sizeof(notice), "Cannot open item: %s", strerror(-status));

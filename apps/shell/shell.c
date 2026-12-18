@@ -65,7 +65,7 @@ static gui_window_t *panel, *menu;
 static gui_redraw_t panel_dirty = { .full = 1 }, menu_dirty = { .full = 1 };
 static int panel_hover = -1;            // task button under the pointer, -2: START
 
-static char search[48];
+static char search[256];                // a path (starts with '/') opens via appd
 static int search_len;
 static int selected;                    // row of the visible list (keyboard)
 static int scroll_offset;
@@ -223,6 +223,22 @@ static void launch(uint32_t index) {
         printf("shell: %s: %s\n", apps[index].id, strerror(-st));
 }
 
+/* Open a path through appd (desktop items, a path typed in the menu). appd
+ * may have been restarted: reconnect once. */
+static mx_status_t open_desktop_path(const char *path) {
+    mx_status_t status = MX_ERR_PEER_CLOSED;
+    for(int attempt = 0; attempt < 2; attempt++) {
+        if(!connect_app_service())
+            return app_load_status;
+        status = app_open(&app_service, path);
+        if(status != MX_ERR_PEER_CLOSED && status != MX_ERR_BAD_HANDLE)
+            break;
+        app_disconnect(&app_service);
+        app_service_connected = 0;
+    }
+    return status;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Drawing                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -305,7 +321,8 @@ static void draw_menu(gui_window_t *w) {
         text(w, 42, y + 9, apps[index].name, SHELL_PANEL_TEXT, w->canvas.width - 60);
     }
     if(total == 0) {
-        const char *empty = app_load_status != MX_OK ? "appd unavailable" :
+        const char *empty = search[0] == '/' ? "Enter: open this path" :
+                            app_load_status != MX_OK ? "appd unavailable" :
                             app_count ? "Nothing found" : "No applications";
         text(w, 16, LIST_Y + 10, empty, SHELL_PANEL_MUTED, 244);
     }
@@ -444,6 +461,11 @@ static void menu_key(gui_event_t *ev) {
         if(index >= 0) {
             launch(index);
             close_menu();
+        } else if(search[0] == '/') {
+            mx_status_t st = open_desktop_path(search);
+            if(st != MX_OK)
+                printf("shell: open %s: %s\n", search, strerror(-st));
+            close_menu();
         }
     } else if(ev->ch == KEY_UP || ev->ch == KEY_DOWN) {
         selected += ev->ch == KEY_UP ? -1 : 1;
@@ -548,17 +570,6 @@ static void task_event(gui_event_t *ev) {
     }
     panel_hover = -1;
     gui_redraw_all(&panel_dirty);
-}
-
-static mx_status_t open_desktop_path(const char *path) {
-    if(!connect_app_service())
-        return app_load_status;
-    mx_status_t status = app_open(&app_service, path);
-    if(status == MX_ERR_PEER_CLOSED) {
-        app_disconnect(&app_service);
-        app_service_connected = 0;
-    }
-    return status;
 }
 
 int main(void) {

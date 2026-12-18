@@ -1,9 +1,11 @@
-#include <gui_redraw.h>
 /*
- * pngview: a small PNG image viewer.
+ * pngview: a small PNG image viewer (libgui widgets).
  *
- * Usage: pngview <file.png>
- * F: fit image to window; 1: show at native pixel size; Q/Esc: close.
+ * pngview [file.png]. appd starts it with the path when a .png is opened in
+ * Files, on the desktop or with `open`; from the Start menu it starts empty.
+ * The path field at the top names the image: Open (or Enter) loads it.
+ * F / Fit: fit the image to the window; 1 / 100%: native pixel size;
+ * Ctrl+O: go to the path field; Esc: leave the field, else close; Q: close.
  */
 
 #include <stdio.h>
@@ -11,169 +13,304 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <unistd.h>
 #include <png.h>
 #include <gui.h>
+#include <gui_controls.h>
+#include <gui_redraw.h>
 #include <gui_text.h>
 #include <gui_pixels.h>
 #include <input.h>
 
-#define BAR_H 26
+#define TOOLBAR_H   40
+#define STATUS_H    26
+#define PATH_LEN    512
+#define MAX_FILE    (128UL * 1024UL * 1024UL)
 
+#define C_BG        0x202020
+#define C_PANEL     0x222B39
+#define C_BUTTON    0x2D394B
+#define C_ACCENT    0x5794E8
+#define C_TEXT      0xE8EDF5
+#define C_MUTED     0x9AA9BC
+#define C_LINE      0x3A4658
+
+static gui_window_t *win;
+static gui_redraw_t redraw = { .full = 1 };
+static gui_widgets_t widgets;
+static gui_button_t open_button, fit_button, actual_button;
+static gui_text_field_t path_field;
+static char path_buf[GUI_TEXT_FIELD_MAX + 1];
+static gui_label_t status_label;
+static char status[192] = "Type the path of a PNG image and press Open";
 static PngImage image;
-static char *image_path;
+static char image_path[PATH_LEN];
 static int fit_mode = 1;
+static int done;
 
-static int load_png(char *path) {
-    FILE *f = fopen(path, "rb");
+static void set_status(const char *msg) {
+    snprintf(status, sizeof(status), "%s", msg);
+    gui_widget_invalidate(&status_label.widget);
+}
+
+static const char *base_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static void image_status(void) {
+    char msg[sizeof(status)];
+    snprintf(msg, sizeof(msg), "%s  %u x %u  %s", image_path, image.width, image.height,
+             fit_mode ? "Fit" : "100%");
+    set_status(msg);
+}
+
+static int read_png(const char *path, PngImage *out, char *err, size_t errlen) {
+    FILE *f = fopen((char *)path, "rb");
     if(!f) {
-        printf("pngview: cannot open %s: %s\n", path, strerror(errno));
+        snprintf(err, errlen, "Cannot open %s: %s", path, strerror(errno));
         return -1;
     }
-    if(fseek(f, 0, SEEK_END) != 0) {
+    long length = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if(length <= 0 || (unsigned long)length > MAX_FILE) {
         fclose(f);
-        printf("pngview: cannot seek %s\n", path);
-        return -1;
-    }
-    long length = ftell(f);
-    if(length <= 0 || (unsigned long) length > 128UL * 1024UL * 1024UL) {
-        fclose(f);
-        printf("pngview: invalid or too large file\n");
+        snprintf(err, errlen, "%s: not a file or too large", path);
         return -1;
     }
     rewind(f);
-    uint8_t *data = malloc((size_t) length);
+    uint8_t *data = malloc((size_t)length);
     if(!data) {
         fclose(f);
-        printf("pngview: out of memory\n");
+        snprintf(err, errlen, "Out of memory");
         return -1;
     }
-    size_t got = fread(data, 1, (size_t) length, f);
+    size_t got = fread(data, 1, (size_t)length, f);
     fclose(f);
-    if(got != (size_t) length) {
+    if(got != (size_t)length) {
         free(data);
-        printf("pngview: cannot read complete file\n");
+        snprintf(err, errlen, "Cannot read %s", path);
         return -1;
     }
-
-    int rc = png_decode(data, got, &image);
+    int rc = png_decode(data, got, out);
     free(data);
     if(rc != PNG_OK) {
-        printf("pngview: %s: %s\n", path, png_strerror(rc));
+        snprintf(err, errlen, "%s: %s", path, png_strerror(rc));
         return -1;
     }
     return 0;
 }
 
-static void draw(gui_window_t *win) {
-    int width = win->canvas.width;
-    int height = win->canvas.height;
-    int view_w = width;
-    int view_h = height - BAR_H * 2;
-    if(view_h < 1)
-        view_h = 1;
+/* Replace the shown image; a failure keeps the old one. */
+static int load(const char *path) {
+    char full[PATH_LEN], err[sizeof(status)];
+    if(path[0] != '/') {
+        char cwd[PATH_LEN];
+        if(!getcwd(cwd, sizeof(cwd)) ||
+           snprintf(full, sizeof(full), "%s/%s", strcmp(cwd, "/") ? cwd : "", path) >= (int)sizeof(full)) {
+            set_status("Path is too long");
+            return -1;
+        }
+    } else {
+        snprintf(full, sizeof(full), "%s", path);
+    }
+    PngImage next = {0};
+    if(read_png(full, &next, err, sizeof(err)) < 0) {
+        set_status(err);
+        return -1;
+    }
+    png_free(&image);
+    image = next;
+    snprintf(image_path, sizeof(image_path), "%s", full);
+    gui_text_field_set_text(&path_field, image_path);
 
-    gui_canvas_fill(&win->canvas, 0, 0, width, height, 0x202020);
-    gui_canvas_fill(&win->canvas, 0, 0, width, BAR_H, 0x30343B);
-    gui_canvas_fill(&win->canvas, 0, height - BAR_H, width, BAR_H, 0x30343B);
+    char title[GUI_TITLE_LEN];
+    snprintf(title, sizeof(title), "%s - PNG Viewer", base_name(image_path));
+    gui_set_title(win, title);
+    image_status();
+    gui_redraw_all(&redraw);
+    return 0;
+}
+
+static void open_action(void *data) {
+    (void)data;
+    if(!path_buf[0]) {
+        set_status("Type the path of a PNG image, then press Open or Enter.");
+        gui_widget_focus(&widgets, &path_field.widget);
+        return;
+    }
+    char copy[PATH_LEN];
+    snprintf(copy, sizeof(copy), "%s", path_buf);
+    if(load(copy) == 0)
+        gui_widget_focus(&widgets, NULL);
+}
+
+static void set_fit(int fit) {
+    fit_mode = fit;
+    if(image.rgba) {
+        image_status();
+        gui_redraw_all(&redraw);
+    }
+}
+
+static void fit_action(void *data) {
+    (void)data;
+    set_fit(1);
+}
+
+static void actual_action(void *data) {
+    (void)data;
+    set_fit(0);
+}
+
+static void add_button(gui_button_t *b, int x, int w, const char *label, void (*fn)(void *)) {
+    gui_button_init(b, (gui_rect_t){x, 6, w, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
+    gui_widget_attach(&widgets.root, &b->widget);
+}
+
+static void layout(void) {
+    int w = win->canvas.width, h = win->canvas.height;
+    int field_x = 8 + 3 * 72;
+    gui_widget_set_bounds(&path_field.widget, (gui_rect_t){field_x, 6, w - field_x - 8, 28});
+    gui_widget_set_bounds(&status_label.widget, (gui_rect_t){10, h - STATUS_H + 6, w - 20, 16});
+}
+
+/* The image area is drawn straight on the canvas: no renderer command
+ * covers it, so the order against the recorded commands does not matter. */
+static void paint_view(gui_canvas_t *canvas, gui_rect_t view, gui_rect_t damage) {
+    gui_rect_t clip = gui_render_intersect(view, damage);
+    if(clip.w <= 0 || clip.h <= 0 || gui_canvas_clip_push(canvas, clip.x, clip.y, clip.w, clip.h) < 0)
+        return;
+    if(!image.rgba) {
+        gui_canvas_fill(canvas, view.x, view.y, view.w, view.h, C_BG);
+        gui_canvas_text(canvas, view.x + 16, view.y + 16,
+                        "No image. Open a .png in Files or type its path above.", C_MUTED, 1);
+        gui_canvas_clip_pop(canvas);
+        return;
+    }
+    for(int y = view.y; y < view.y + view.h; y += 16)
+        for(int x = view.x; x < view.x + view.w; x += 16) {
+            uint32_t c = (((x / 16) + (y / 16)) & 1) ? 0x454545 : 0x383838;
+            gui_canvas_fill(canvas, x, y, 16, 16, c);
+        }
 
     uint32_t scale = 65536;
     if(fit_mode) {
-        uint32_t sx = (uint32_t) (((uint64_t) view_w << 16) / image.width);
-        uint32_t sy = (uint32_t) (((uint64_t) view_h << 16) / image.height);
+        uint32_t sx = (uint32_t)(((uint64_t)view.w << 16) / image.width);
+        uint32_t sy = (uint32_t)(((uint64_t)view.h << 16) / image.height);
         scale = sx < sy ? sx : sy;
         if(scale > 65536)
-            scale = 65536; /* do not enlarge small images */
+            scale = 65536;      /* do not enlarge small images */
         if(scale == 0)
             scale = 1;
     }
-
-    int draw_w = (int) (((uint64_t) image.width * scale) >> 16);
-    int draw_h = (int) (((uint64_t) image.height * scale) >> 16);
+    int draw_w = (int)(((uint64_t)image.width * scale) >> 16);
+    int draw_h = (int)(((uint64_t)image.height * scale) >> 16);
     if(draw_w < 1) draw_w = 1;
     if(draw_h < 1) draw_h = 1;
-    int ox = (width - draw_w) / 2;
-    int oy = BAR_H + (view_h - draw_h) / 2;
+    gui_rgba_scale(canvas, NULL, NULL,
+                   (gui_rect_t){view.x + (view.w - draw_w) / 2, view.y + (view.h - draw_h) / 2,
+                                draw_w, draw_h},
+                   image.rgba, image.width, (gui_rect_t){0, 0, image.width, image.height});
+    gui_canvas_clip_pop(canvas);
+}
 
-    /* Checkerboard and image pixels are restricted to the image viewport. */
-    int clipped = gui_canvas_clip_push(&win->canvas, 0, BAR_H, width, view_h) == 0;
-    for(int y = BAR_H; y < height - BAR_H; y += 16) {
-        int tile_h = height - BAR_H - y;
-        if(tile_h > 16) tile_h = 16;
-        for(int x = 0; x < width; x += 16) {
-            uint32_t c = (((x / 16) + (y / 16)) & 1) ? 0x454545 : 0x383838;
-            gui_canvas_fill(&win->canvas, x, y, 16, tile_h, c);
-        }
+static void draw(gui_window_t *w, gui_renderer_t *renderer) {
+    int width = w->canvas.width, height = w->canvas.height;
+    gui_rect_t view = {0, TOOLBAR_H, width, height - TOOLBAR_H - STATUS_H};
+    if(view.h < 1)
+        view.h = 1;
+    paint_view(&w->canvas, view, renderer->damage);
+    gui_render_fill(renderer, (gui_rect_t){0, 0, width, TOOLBAR_H}, C_PANEL);
+    gui_render_fill(renderer, (gui_rect_t){0, TOOLBAR_H - 1, width, 1}, C_LINE);
+    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, STATUS_H}, C_PANEL);
+    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, 1}, C_LINE);
+    gui_widgets_paint(&widgets, renderer);
+}
+
+static void key_event(const gui_event_t *ev) {
+    if(ev->value == 0)
+        return;
+    if(ev->mods & INPUT_MOD_CTRL) {
+        if(ev->code == KC_O)
+            gui_widget_focus(&widgets, &path_field.widget);
+        return;
     }
-    if(clipped)
-        gui_rgba_scale(&win->canvas, NULL, NULL, (gui_rect_t){ox, oy, draw_w, draw_h},
-                       image.rgba, image.width, (gui_rect_t){0, 0, image.width, image.height});
-    if(clipped)
-        gui_canvas_clip_pop(&win->canvas);
-
-    char info[128];
-    snprintf(info, sizeof(info), "%s  (%u x %u)", image_path, image.width, image.height);
-    gui_canvas_text(&win->canvas, 8, 8, info, 0xFFFFFF, 1);
-    snprintf(info, sizeof(info), "%s   F: fit   1: actual size   Q: close",
-             fit_mode ? "Fit" : "100%");
-    gui_canvas_text(&win->canvas, 8, height - BAR_H + 8, info, 0xD8D8D8, 1);
+    if(ev->ch == 27) {
+        if(widgets.focus)
+            gui_widget_focus(&widgets, NULL);
+        else
+            done = 1;
+    } else if(ev->ch == 'q' || ev->ch == 'Q') {
+        done = 1;
+    } else if(ev->ch == 'f' || ev->ch == 'F') {
+        set_fit(1);
+    } else if(ev->ch == '1') {
+        set_fit(0);
+    }
 }
 
 int main(int argc, char **argv) {
-    if(argc < 2) {
-        printf("usage: pngview <file.png>\n");
-        return 1;
-    }
-    image_path = argv[1];
-    if(load_png(image_path) < 0)
-        return 1;
-
     if(gui_connect() < 0) {
         printf("pngview: cannot connect to GUI compositor\n");
-        png_free(&image);
         return 1;
     }
-
-    char title[GUI_TITLE_LEN];
-    snprintf(title, sizeof(title), "PNG: %s", image_path);
-    gui_window_t *win = gui_create(title, 800, 600, 0);
+    win = gui_create("PNG Viewer", 800, 600, 0);
     if(!win) {
         printf("pngview: cannot create window: %s\n", strerror(errno));
         gui_disconnect();
-        png_free(&image);
         return 1;
     }
+    gui_widgets_init(&widgets, win, &redraw);
+    add_button(&open_button, 8, 64, "Open", open_action);
+    add_button(&fit_button, 80, 64, "Fit", fit_action);
+    add_button(&actual_button, 152, 64, "100%", actual_action);
+    gui_text_field_init(&path_field, (gui_rect_t){0}, path_buf, sizeof(path_buf), 0);
+    path_field.placeholder = "Image path, e.g. /Desktop/photo.png";
+    path_field.activate = open_action;
+    gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
+    gui_widget_attach(&widgets.root, &path_field.widget);
+    gui_widget_attach(&widgets.root, &status_label.widget);
+    layout();
 
-    gui_redraw_t redraw = { .full = 1 };
-    while(1) {
-        gui_redraw_run(&redraw, win, draw);
+    if(argc > 1)
+        load(argv[1]);
+    else
+        gui_widget_focus(&widgets, &path_field.widget);
 
+    gui_renderer_t renderer;
+    gui_renderer_init_software(&renderer, &win->canvas);
+    while(!done) {
+        gui_redraw_render(&redraw, win, &renderer, draw);
         gui_event_t ev;
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
-        if(r == 0)
+        if(r == 0 || ev.win != win->id)
             continue;
-        if(ev.win != win->id)
+        if(gui_widgets_event(&widgets, &ev))
             continue;
-
-        if(ev.type == GUI_CLOSE) {
+        switch(ev.type) {
+        case GUI_CLOSE:
+            done = 1;
             break;
-        } else if(ev.type == GUI_RESIZE) {
-            if(gui_resize(win, ev.w, ev.h) == 0)
-                gui_redraw_all(&redraw);
-        } else if(ev.type == GUI_KEY && ev.value != 0) {
-            if(ev.ch == 'q' || ev.ch == 'Q' || ev.ch == 27) {
-                break;
-            } else if(ev.ch == 'f' || ev.ch == 'F') {
-                fit_mode = 1;
-                gui_redraw_all(&redraw);
-            } else if(ev.ch == '1') {
-                fit_mode = 0;
+        case GUI_RESIZE:
+            if(gui_resize(win, ev.w, ev.h) == 0) {
+                layout();
                 gui_redraw_all(&redraw);
             }
+            break;
+        case GUI_KEY:
+            key_event(&ev);
+            break;
         }
     }
 
+    gui_widget_detach(&open_button.widget);
+    gui_widget_detach(&fit_button.widget);
+    gui_widget_detach(&actual_button.widget);
+    gui_widget_detach(&path_field.widget);
+    gui_widget_detach(&status_label.widget);
+    gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
     png_free(&image);

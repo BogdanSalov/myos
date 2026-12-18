@@ -3,7 +3,8 @@
  * fileman: a small graphical file manager.
  *
  * Browse directories, select entries with the mouse or keyboard, and open
- * directories with Enter or a double click. Backspace goes to the parent.
+ * them with Enter or a double click: directories here, files through appd
+ * (the application registered for the extension). Backspace goes to the parent.
  * F5 refreshes the current directory; the mouse wheel scrolls the list.
  */
 
@@ -256,6 +257,25 @@ static void draw(gui_window_t *win, gui_renderer_t *renderer) {
     gui_widgets_paint(&widgets, renderer);
 }
 
+/* appd may start after Files or be restarted: connect when needed, and
+ * once more if the old connection is gone. */
+static mx_status_t open_with_appd(const char *path) {
+    for(int attempt = 0; attempt < 2; attempt++) {
+        if(app_client.channel == MX_HANDLE_INVALID) {
+            mx_status_t st = app_connect(MX_HANDLE_INVALID, &app_client);
+            if(st != MX_OK) {
+                app_client.channel = MX_HANDLE_INVALID;
+                return st == MX_ERR_NOT_FOUND ? MX_ERR_PEER_CLOSED : st;
+            }
+        }
+        mx_status_t st = app_open(&app_client, path);
+        if(st != MX_ERR_PEER_CLOSED && st != MX_ERR_BAD_HANDLE)
+            return st;
+        app_disconnect(&app_client);
+    }
+    return MX_ERR_PEER_CLOSED;
+}
+
 static void activate_selected(void) {
     if(selected < 0 || selected >= entry_count)
         return;
@@ -266,17 +286,15 @@ static void activate_selected(void) {
         return;
     }
     if(!is_directory(&entries[selected])) {
-        if(app_client.channel == MX_HANDLE_INVALID) {
+        mx_status_t st = open_with_appd(path);
+        if(st == MX_OK)
+            snprintf(status, sizeof(status), "Opening %s", entries[selected].name);
+        else if(st == MX_ERR_NOT_FOUND)
+            snprintf(status, sizeof(status), "No application associated with this file type");
+        else if(st == MX_ERR_PEER_CLOSED || st == MX_ERR_BAD_HANDLE)
             snprintf(status, sizeof(status), "Application service is unavailable");
-        } else {
-            mx_status_t st = app_open(&app_client, path);
-            if(st == MX_OK)
-                snprintf(status, sizeof(status), "Opening with associated application");
-            else if(st == MX_ERR_NOT_FOUND)
-                snprintf(status, sizeof(status), "No application associated with this file type");
-            else
-                snprintf(status, sizeof(status), "Cannot open file: %s", strerror(-st));
-        }
+        else
+            snprintf(status, sizeof(status), "Cannot open file: %s", strerror(-st));
         gui_redraw_all(&redraw);
         return;
     }
@@ -348,7 +366,7 @@ int main(int argc, char **argv) {
         printf("fileman: %s\n", status);
         return 1;
     }
-    if(app_connect(0, &app_client) != MX_OK)
+    if(app_connect(MX_HANDLE_INVALID, &app_client) != MX_OK)
         app_client.channel = MX_HANDLE_INVALID;
     if(gui_connect() < 0) {
         printf("fileman: cannot connect to GUI compositor\n");

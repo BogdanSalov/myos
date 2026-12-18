@@ -4,8 +4,12 @@
  * The service deliberately owns desktop-file parsing and executable lookup.
  * Clients see stable application IDs and use the protocol in <app.h>.
  * File associations are declared by X-MyOS-Extensions in application entries.
- * The service resolves a file path to an application and launches it with the
- * path as the final argument.
+ * APP_OP_OPEN is the one "open by click" path of Files, the Shell desktop,
+ * the Start menu and the `open` command: a directory opens in Files, a
+ * .desktop shortcut starts its Exec (Type=Application) or opens its URL
+ * (Type=Link), any other file starts the application registered for its
+ * extension with the path as the final argument. Terminal=true programs run
+ * inside the terminal emulator.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +30,21 @@
 #define DESKTOP_PATH      384
 #define APP_EXEC_VALUE    (APP_EXEC_MAX + APP_ARGS_MAX)
 #define APP_EXTENSIONS_MAX 128
+#define TERMINAL_PATH     "/apps/term"
+
+enum { DESKTOP_OTHER, DESKTOP_APPLICATION, DESKTOP_LINK };
+
+/* The fields of one [Desktop Entry] group. */
+typedef struct desktop_file {
+    int type;
+    int terminal, windowed, hidden, no_display, priority;
+    char name[APP_NAME_MAX];
+    char exec[APP_EXEC_VALUE];
+    char icon[APP_ICON_MAX];
+    char categories[APP_CATEGORIES_MAX];
+    char extensions[APP_EXTENSIONS_MAX];
+    char url[APP_TARGET_MAX];
+} desktop_file_t;
 
 extern char **environ;
 
@@ -99,27 +118,18 @@ static int parse_exec(const char *value, char *path, size_t path_size,
     return n ? 0 : -1;
 }
 
-static int load_entry(const char *filename, app_entry_t *app,
-                      char *extensions, size_t extensions_size, int *open_priority) {
-    char path[DESKTOP_PATH], line[DESKTOP_LINE], exec_value[APP_EXEC_VALUE];
-    int in_entry = 0, type_ok = 0, have_name = 0, have_exec = 0;
-    int terminal = 0, windowed = 0, hidden = 0, no_display = 0;
-    int priority = 0;
-    size_t fn_len = strlen(filename);
-    if(fn_len < 9 || fn_len - 8 >= sizeof(app->id))
-        return 0;
+static void copy_value(char *dst, size_t size, const char *value) {
+    strncpy(dst, value, size - 1);
+    dst[size - 1] = 0;
+}
 
-    memset(app, 0, sizeof(*app));
-    memcpy(app->id, filename, fn_len - 8);
-    app->id[fn_len - 8] = 0;
-    snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, filename);
-    FILE *f = fopen(path, "r");
+static int read_desktop_file(const char *path, desktop_file_t *d) {
+    char line[DESKTOP_LINE];
+    int in_entry = 0;
+    memset(d, 0, sizeof(*d));
+    FILE *f = fopen((char *)path, "r");
     if(!f)
-        return 0;
-    exec_value[0] = 0;
-    if(extensions && extensions_size)
-        extensions[0] = 0;
-
+        return -1;
     while(fgets(line, sizeof(line), f)) {
         char *v = trim(line);
         if(*v == '#' || !*v)
@@ -137,50 +147,70 @@ static int load_entry(const char *filename, app_entry_t *app,
         char *key = trim(v);
         v = trim(eq);
         if(strcmp(key, "Type") == 0)
-            type_ok = strcmp(v, "Application") == 0;
-        else if(strcmp(key, "Name") == 0) {
-            strncpy(app->name, v, sizeof(app->name) - 1);
-            have_name = app->name[0] != 0;
-        } else if(strcmp(key, "Exec") == 0) {
-            strncpy(exec_value, v, sizeof(exec_value) - 1);
-            exec_value[sizeof(exec_value) - 1] = 0;
-            have_exec = 1;
-        } else if(strcmp(key, "Icon") == 0)
-            strncpy(app->icon, v, sizeof(app->icon) - 1);
+            d->type = strcmp(v, "Application") == 0 ? DESKTOP_APPLICATION :
+                      strcmp(v, "Link") == 0 ? DESKTOP_LINK : DESKTOP_OTHER;
+        else if(strcmp(key, "Name") == 0)
+            copy_value(d->name, sizeof(d->name), v);
+        else if(strcmp(key, "Exec") == 0)
+            copy_value(d->exec, sizeof(d->exec), v);
+        else if(strcmp(key, "URL") == 0)
+            copy_value(d->url, sizeof(d->url), v);
+        else if(strcmp(key, "Icon") == 0)
+            copy_value(d->icon, sizeof(d->icon), v);
         else if(strcmp(key, "Categories") == 0)
-            strncpy(app->categories, v, sizeof(app->categories) - 1);
+            copy_value(d->categories, sizeof(d->categories), v);
         else if(strcmp(key, "Terminal") == 0)
-            terminal = strcmp(v, "true") == 0;
+            d->terminal = strcmp(v, "true") == 0;
         else if(strcmp(key, "X-MyOS-Windowed") == 0)
-            windowed = strcmp(v, "true") == 0;
+            d->windowed = strcmp(v, "true") == 0;
         else if(strcmp(key, "Hidden") == 0 && strcmp(v, "true") == 0)
-            hidden = 1;
+            d->hidden = 1;
         else if(strcmp(key, "NoDisplay") == 0 && strcmp(v, "true") == 0)
-            no_display = 1;
-        else if(strcmp(key, "X-MyOS-Extensions") == 0 && extensions && extensions_size) {
-            strncpy(extensions, v, extensions_size - 1);
-            extensions[extensions_size - 1] = 0;
-        } else if(strcmp(key, "X-MyOS-OpenPriority") == 0)
-            priority = atoi(v);
+            d->no_display = 1;
+        else if(strcmp(key, "X-MyOS-Extensions") == 0)
+            copy_value(d->extensions, sizeof(d->extensions), v);
+        else if(strcmp(key, "X-MyOS-OpenPriority") == 0)
+            d->priority = atoi(v);
     }
     fclose(f);
+    return 0;
+}
 
-    if(!type_ok || !have_name || !have_exec ||
-       parse_exec(exec_value, app->exec, sizeof(app->exec), app->args, sizeof(app->args)) < 0)
+/* An Application entry as an app_entry_t: absolute, executable Exec. */
+static int desktop_app(const desktop_file_t *d, app_entry_t *app) {
+    if(d->type != DESKTOP_APPLICATION || !d->exec[0] ||
+       parse_exec(d->exec, app->exec, sizeof(app->exec), app->args, sizeof(app->args)) < 0 ||
+       app->exec[0] != '/' || access(app->exec, X_OK) != 0)
+        return 0;
+    strcpy(app->name, d->name);
+    strcpy(app->icon, d->icon);
+    strcpy(app->categories, d->categories);
+    app->flags = (d->terminal ? APP_FLAG_TERMINAL : 0) |
+                 (d->windowed ? APP_FLAG_WINDOWED : 0) |
+                 (d->hidden ? APP_FLAG_HIDDEN : 0) |
+                 (d->no_display ? APP_FLAG_NO_DISPLAY : 0);
+    return 1;
+}
+
+static int load_entry(const char *filename, app_entry_t *app,
+                      char *extensions, size_t extensions_size, int *open_priority) {
+    char path[DESKTOP_PATH];
+    desktop_file_t d;
+    size_t fn_len = strlen(filename);
+    if(fn_len < 9 || fn_len - 8 >= sizeof(app->id))
+        return 0;
+
+    memset(app, 0, sizeof(*app));
+    memcpy(app->id, filename, fn_len - 8);
+    app->id[fn_len - 8] = 0;
+    snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, filename);
+    if(read_desktop_file(path, &d) < 0 || !d.name[0] || !desktop_app(&d, app))
         return 0;
     /* MyOS application entries currently use absolute paths under /apps. */
-    if(strncmp(app->exec, "/apps/", 6) != 0 || access(app->exec, X_OK) != 0)
+    if(strncmp(app->exec, "/apps/", 6) != 0)
         return 0;
-    if(terminal)
-        app->flags |= APP_FLAG_TERMINAL;
-    if(windowed)
-        app->flags |= APP_FLAG_WINDOWED;
-    if(hidden)
-        app->flags |= APP_FLAG_HIDDEN;
-    if(no_display)
-        app->flags |= APP_FLAG_NO_DISPLAY;
-    if(open_priority)
-        *open_priority = priority;
+    copy_value(extensions, extensions_size, d.extensions);
+    *open_priority = d.priority;
     return 1;
 }
 
@@ -335,14 +365,18 @@ static app_entry_t *find_open_handler(const char *target) {
     dot = strrchr(base, '.');
     if(!dot || dot == base || !dot[1])
         return 0;
-    for(uint32_t i = 0; i < catalog_count; i++) {
-        if(!catalog_extensions[i][0] || (catalog[i].flags & APP_FLAG_TERMINAL))
-            continue;
-        if(!app_matches_extension(i, dot + 1))
-            continue;
-        if(!best || catalog_open_priority[i] > best_priority) {
-            best = &catalog[i];
-            best_priority = catalog_open_priority[i];
+    /* Windowed programs first; a terminal one only when nothing else fits. */
+    for(int terminal = 0; terminal < 2 && !best; terminal++) {
+        for(uint32_t i = 0; i < catalog_count; i++) {
+            if(!catalog_extensions[i][0] ||
+               !(catalog[i].flags & APP_FLAG_TERMINAL) != !terminal)
+                continue;
+            if(!app_matches_extension(i, dot + 1))
+                continue;
+            if(!best || catalog_open_priority[i] > best_priority) {
+                best = &catalog[i];
+                best_priority = catalog_open_priority[i];
+            }
         }
     }
     return best;
@@ -378,7 +412,8 @@ static int process_slot(void) {
 static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
                               uint32_t npassed, const char *file_arg, int32_t *pid) {
     char args[APP_ARGS_MAX];
-    char *argv[MAX_ARGS];
+    char *argv[MAX_ARGS + 1];
+    char **command = argv + 1;
     mx_handle_t child_registry;
     mx_handle_t child_handles[MX_CHANNEL_MAX_HANDLES + 1];
     mx_handle_t process;
@@ -386,21 +421,25 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
     mx_status_t st;
     int argc, slot;
 
-    /* Interactive applications need a terminal-session broker, not appd. */
-    if(app->flags & APP_FLAG_TERMINAL)
-        return MX_ERR_NOT_SUPPORTED;
     reap_processes();
     slot = process_slot();
     if(slot < 0)
         return MX_ERR_NO_RESOURCES;
     strcpy(args, app->args);
-    argv[0] = app->exec;
-    argc = app_split_exec(args, argv + 1, MAX_ARGS - 1);
+    argv[1] = app->exec;
+    argc = app_split_exec(args, argv + 2, MAX_ARGS - 1);
     if(argc < 0 || (file_arg && argc >= MAX_ARGS - 2))
         return MX_ERR_INVALID_ARGS;
     if(file_arg) {
-        argv[argc + 1] = (char *)file_arg;
-        argv[argc + 2] = 0;
+        argv[argc + 2] = (char *)file_arg;
+        argv[argc + 3] = 0;
+    }
+    /* A terminal program gets its own terminal window: term runs it on a pty. */
+    if(app->flags & APP_FLAG_TERMINAL) {
+        if(access(TERMINAL_PATH, X_OK) != 0)
+            return MX_ERR_NOT_SUPPORTED;
+        argv[0] = TERMINAL_PATH;
+        command = argv;
     }
     /* Each child receives its own registry channel as startup handle 0. */
     if(npassed > MX_CHANNEL_MAX_HANDLES || npassed >= MX_CHANNEL_MAX_HANDLES)
@@ -411,7 +450,7 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
     child_handles[0] = child_registry;
     for(uint32_t i = 0; i < npassed; i++)
         child_handles[i + 1] = passed[i];
-    st = mx_process_spawn(app->exec, argv, environ, child_handles, npassed + 1,
+    st = mx_process_spawn(command[0], command, environ, child_handles, npassed + 1,
                           MX_SPAWN_NEW_PGROUP, &process);
     if(st != MX_OK) {
         mx_handle_close(child_registry);
@@ -426,6 +465,64 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
     if(pid)
         *pid = processes[slot].info.pid;
     return MX_OK;
+}
+
+static int has_suffix(const char *s, const char *suffix) {
+    size_t n = strlen(s), m = strlen(suffix);
+    return n > m && extension_equal(s + n - m, m, suffix);
+}
+
+static mx_status_t open_target(const char *target, int follow_links, int32_t *pid);
+
+/* A .desktop shortcut: Application starts its Exec, Link opens its URL. */
+static mx_status_t open_shortcut(const char *path, int follow_links, int32_t *pid) {
+    desktop_file_t d;
+    app_entry_t app;
+    if(read_desktop_file(path, &d) < 0)
+        return MX_ERR_NOT_FOUND;
+    if(d.type == DESKTOP_LINK) {
+        const char *url = strncmp(d.url, "file://", 7) == 0 ? d.url + 7 : d.url;
+        if(url[0] != '/' || !follow_links)
+            return MX_ERR_INVALID_ARGS;
+        return open_target(url, 0, pid);
+    }
+    memset(&app, 0, sizeof(app));
+    if(!desktop_app(&d, &app))
+        return MX_ERR_NOT_FOUND;
+    /* The shortcut's name (without .desktop) identifies the instance. */
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t n = strlen(base) - 8;
+    if(n >= sizeof(app.id))
+        n = sizeof(app.id) - 1;
+    memcpy(app.id, base, n);
+    app.id[n] = 0;
+    return launch_app(&app, 0, 0, 0, pid);
+}
+
+static mx_status_t open_target(const char *target, int follow_links, int32_t *pid) {
+    struct stat stbuf;
+    app_entry_t *app;
+    if(target[0] != '/')
+        return MX_ERR_INVALID_ARGS;     /* appd's cwd is not the client's */
+    if(stat(target, &stbuf) < 0)
+        return MX_ERR_NOT_FOUND;
+    if(!S_ISREG(stbuf.st_mode) && !S_ISDIR(stbuf.st_mode))
+        return MX_ERR_INVALID_ARGS;
+    if(!catalog_snapshot_valid)
+        return MX_ERR_NOT_FOUND;
+    if(S_ISDIR(stbuf.st_mode)) {
+        app = find_app("files");
+        return app ? launch_app(app, 0, 0, target, pid) : MX_ERR_NOT_FOUND;
+    }
+    if(has_suffix(target, ".desktop")) {
+        mx_status_t st = open_shortcut(target, follow_links, pid);
+        /* Not a usable shortcut: fall back to the extension (a text editor). */
+        if(st != MX_ERR_NOT_FOUND)
+            return st;
+    }
+    app = find_open_handler(target);
+    return app ? launch_app(app, 0, 0, target, pid) : MX_ERR_NOT_FOUND;
 }
 
 static void reply_header(app_reply_t *reply, uint32_t op, mx_status_t status) {
@@ -523,31 +620,11 @@ static int serve_request(mx_handle_t channel) {
             break;
         }
         case APP_OP_OPEN: {
-            struct stat stbuf;
-            app_entry_t *app;
             int32_t pid = -1;
-            if(!req.target[0] || !has_nul(req.target, bytes - offsetof(app_request_t, target))) {
+            if(!req.target[0] || !has_nul(req.target, bytes - offsetof(app_request_t, target)))
                 st = MX_ERR_INVALID_ARGS;
-                reply.status = st;
-                break;
-            }
-            if(stat(req.target, &stbuf) < 0) {
-                st = MX_ERR_NOT_FOUND;
-                reply.status = st;
-                break;
-            }
-            if(!S_ISREG(stbuf.st_mode) && !S_ISDIR(stbuf.st_mode)) {
-                st = MX_ERR_INVALID_ARGS;
-                reply.status = st;
-                break;
-            }
-            st = catalog_snapshot_valid ? MX_OK : MX_ERR_NOT_FOUND;
-            app = st == MX_OK ? (S_ISDIR(stbuf.st_mode) ? find_app("files") :
-                                 find_open_handler(req.target)) : 0;
-            if(st == MX_OK && !app)
-                st = MX_ERR_NOT_FOUND;
-            if(st == MX_OK)
-                st = launch_app(app, 0, 0, req.target, &pid);
+            else
+                st = open_target(req.target, 1, &pid);
             reply.status = st;
             if(st == MX_OK)
                 reply.data.launch.pid = pid;
