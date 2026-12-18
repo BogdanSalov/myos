@@ -44,7 +44,7 @@
 #include <sysinfo.h>
 #include <libsys.h>
 
-#define MAX_ENTRIES     32
+#define MAX_ENTRIES     39
 #define MAX_ARGS        16
 #define LINE_LEN        512
 #define PATH_LEN        256
@@ -91,6 +91,7 @@ static int stopping;                    // power off or reboot under way: nothin
 static const char builtin_config[] =
     "boot_profile = graphical\n"
     "      : *                          : respawn  : netd\n"
+    "      : *                          : respawn  : audiod\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
     "      : *                          : respawn  : fontd\n"

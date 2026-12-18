@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WAV Player
+Exec=/apps/wavplayer
+Icon=audio-x-generic
+Categories=Audio;Player;
+X-MyOS-Windowed=true
+X-MyOS-Extensions=wav;
