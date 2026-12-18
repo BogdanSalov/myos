@@ -50,7 +50,7 @@ int mt7921e_wpa2_build_eapol_mpdu(
  * returned frame only after this function succeeds and retain PTK securely.
  * Returns MPDU length; all output buffers are wiped on failure.
  */
-#define MT7921E_WPA2_M2_MPDU_MAX (MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE + 99U)
+#define MT7921E_WPA2_M2_MPDU_MAX (MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE + 121U)
 int mt7921e_wpa2_process_message1(
     const mt7921e_eapol_key_t *key,
     const uint8_t pmk[32], const uint8_t authenticator[6],

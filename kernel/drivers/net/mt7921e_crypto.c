@@ -7,6 +7,7 @@
 #include <types.h>
 #include <shared/string.h>
 #include <drivers/net/mt7921e_crypto.h>
+#include <drivers/net/mt7921e_assoc.h>
 
 #define SHA1_BLOCK_SIZE 64U
 #define SHA1_DIGEST_SIZE 20U
@@ -335,13 +336,20 @@ int mt7921e_wpa2_build_message2(
     memset(eapol, 0, MT7921E_WPA2_EAPOL_M2_SIZE);
     eapol[0] = 2U;
     eapol[1] = 3U;
-    store_be16(eapol + 2U, 95U);
+    store_be16(eapol + 2U, (uint16_t)(MT7921E_WPA2_EAPOL_M2_SIZE - 4U));
     uint8_t *body = eapol + 4U;
     body[0] = 2U;
     store_be16(body + 1U, 0x010aU); /* descriptor v2 | pairwise | MIC */
-    store_be16(body + 3U, 16U);     /* CCMP-128 */
+    store_be16(body + 3U, 0U);      /* RSN: Key Length is 0 in message 2 */
     store_be64(body + 5U, replay_counter);
     memcpy(body + 13U, snonce, 32U);
+    /*
+     * Key Data = the RSNE of our association request. The authenticator
+     * drops a message 2 without it (or with a different one), so the
+     * handshake would stall in message 1 retries until it times out.
+     */
+    store_be16(body + 93U, MT7921E_ASSOC_RSN_IE_SIZE);
+    memcpy(body + 95U, mt7921e_assoc_rsn_ie, MT7921E_ASSOC_RSN_IE_SIZE);
 
     if(mt7921e_wpa2_eapol_mic(ptk, eapol,
                               MT7921E_WPA2_EAPOL_M2_SIZE,

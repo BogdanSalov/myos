@@ -23,9 +23,10 @@ int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
 /* Submit a plaintext Protected-bit station data MPDU; hardware applies CCMP. */
 int mt7921e_tx_submit_protected_data(const void *mpdu, size_t mpdu_length);
 /*
- * Validate AP M1, generate SNonce with the CPU RNG, and transmit M2 through
- * TXQ0. On success the caller receives PTK and accepted replay counter for
- * the remaining handshake; it must protect and erase them appropriately.
+ * Validate AP M1, generate SNonce with the CPU RNG (or reuse snonce_io when
+ * reuse_snonce, for a retransmitted M1 with the same ANonce), and transmit
+ * M2 through TXQ0. On success the caller receives PTK, the SNonce used and
+ * the accepted replay counter; it must protect and erase them appropriately.
  */
 int mt7921e_wpa2_send_message2(
     const mt7921e_eapol_key_t *key,
@@ -34,7 +35,8 @@ int mt7921e_wpa2_send_message2(
     uint16_t wlan_index, uint8_t own_mac_index, uint16_t sequence_number,
     int have_previous_replay, uint64_t previous_replay_counter,
     uint64_t *accepted_replay_counter,
-    uint8_t ptk[MT7921E_WPA2_PTK_SIZE]);
+    uint8_t ptk[MT7921E_WPA2_PTK_SIZE],
+    uint8_t snonce_io[32], int reuse_snonce);
 
 /*
  * Configure the station-side WPA2 worker after 802.11 association has
