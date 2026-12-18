@@ -114,6 +114,8 @@ void shell_applets_motion(gui_window_t *panel, gui_redraw_t *dirty, int x, int y
 void shell_applets_close(gui_window_t *panel, gui_redraw_t *dirty) {
     if(!popup)
         return;
+    if(expanded && expanded->applet->close_details)
+        expanded->applet->close_details();
     gui_destroy(popup);
     gui_redraw_add(dirty, panel, expanded->area);
     popup = NULL;
@@ -137,6 +139,8 @@ int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y) 
     popup = gui_create_popup(panel, left > 0 ? left : 0, -h, w, h);
     if(popup) {
         expanded = slot;
+        if(slot->applet->open_details)
+            slot->applet->open_details(popup, &popup_dirty);
         gui_redraw_add(dirty, panel, slot->area);
         gui_redraw_all(&popup_dirty);
     }
@@ -146,6 +150,9 @@ int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y) 
 int shell_applets_event(gui_window_t *panel, gui_redraw_t *dirty, const gui_event_t *ev) {
     if(!popup || ev->win != popup->id)
         return 0;
+    if(expanded && expanded->applet->event_details &&
+       expanded->applet->event_details(popup, &popup_dirty, ev))
+        return 1;
     if(ev->type == GUI_POPUP_DONE ||
        (ev->type == GUI_KEY && ev->ch == 27 && ev->value != 0))
         shell_applets_close(panel, dirty);

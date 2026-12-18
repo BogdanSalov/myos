@@ -6,7 +6,7 @@
 #include <net/wireless.h>
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 3U
+#define NETD_PROTOCOL_VERSION 4U
 #define NETD_MAX_INTERFACES 16U
 #define NETD_MAX_DNS_SERVERS 3U
 
@@ -36,11 +36,12 @@ typedef struct netd_interface {
     uint32_t mtu;
     uint16_t hardware_type;
     uint8_t address_length;
-    uint8_t reserved;
+    uint8_t wifi_status_valid;
     uint8_t hardware_address[6];
     uint8_t reserved2[2];
     uint32_t ipv4_address;       /* network byte order; 0 if not configured */
     uint32_t ipv4_netmask;       /* network byte order */
+    wifi_connect_status_t wifi_status;
     char name[IFNAMSIZ];
 } netd_interface_t;
 

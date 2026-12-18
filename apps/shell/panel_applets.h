@@ -16,7 +16,11 @@ typedef struct {
     int (*update)(void); /* Return nonzero when the displayed state changes. */
     void (*draw)(gui_canvas_t *canvas, gui_rect_t area);
     int details_width, details_height;
+    void (*open_details)(gui_window_t *popup, gui_redraw_t *dirty);
     void (*draw_details)(gui_window_t *popup);
+    int (*event_details)(gui_window_t *popup, gui_redraw_t *dirty,
+                         const gui_event_t *ev);
+    void (*close_details)(void);
 } shell_applet_t;
 
 extern const shell_applet_t shell_clock_applet;

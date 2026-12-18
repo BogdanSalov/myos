@@ -60,6 +60,12 @@ static int read_interface(uint32_t index, netd_interface_t *out) {
     if(interface_name(index, out->name) < 0)
         return -1;
 
+    if(strncmp(out->name, "wlan", 4) == 0) {
+        if(ioctl(control_socket, SIOCGWIFICONNECT,
+                 &out->wifi_status) == 0)
+            out->wifi_status_valid = 1;
+    }
+
     out->ifindex = index;
     memset(&req, 0, sizeof(req));
     memcpy(req.ifr_name, out->name, IFNAMSIZ);
