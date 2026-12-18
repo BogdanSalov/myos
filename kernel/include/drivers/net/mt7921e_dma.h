@@ -55,12 +55,26 @@ unsigned mt7921e_dma_data_tx_reclaim(void);
  *      event remains queued for a retry.
  */
 int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length);
+#define MT7921E_RX_CIPHER_CCMP 4U
+
 typedef struct {
     uint8_t cipher_mode;
     uint8_t key_id;
     uint8_t decrypted;
     uint64_t packet_number;
 } mt7921e_dma_rx_security_t;
+
+enum mt7921e_rx_packet_type {
+    MT7921E_RX_OTHER,
+    MT7921E_RX_MPDU,
+    MT7921E_RX_EVENT
+};
+
+enum mt7921e_rx_packet_type mt7921e_rx_packet_type(const void *packet, size_t length);
+/* The MPDU view borrows storage from the raw packet. */
+int mt7921e_rx_decode(const void *packet, size_t length, const uint8_t **mpdu,
+                      size_t *mpdu_length, int8_t *rssi_dbm, uint8_t *channel,
+                      mt7921e_dma_rx_security_t *security);
 
 /*
  * Extended RX poll returns Connac2 security metadata and the PN carried by

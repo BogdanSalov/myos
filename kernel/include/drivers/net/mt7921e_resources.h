@@ -3,6 +3,8 @@
 
 #include <types.h>
 
+#define MT7921E_WTBL_INTERFACE_LAST 19U
+
 /*
  * MyOS resource ownership for one non-MLO MT7921 station interface.
  *

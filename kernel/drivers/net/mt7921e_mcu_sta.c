@@ -41,7 +41,6 @@ int mt7921e_mcu_build_channel_switch(
 }
 
 #define STA_KEY_ENTRY_SIZE 36U
-#define STA_KEY_TLV_BODY_SIZE 40U
 
 #define BSS_HEADER_SIZE 4U
 #define STA_HEADER_SIZE 8U
@@ -79,13 +78,19 @@ static int valid_wlan_index(uint16_t index) {
 int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
                                 const mt7921e_mcu_bss_config_t *config) {
     if(output == NULL || config == NULL ||
-       capacity < MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE ||
-       !valid_unicast(config->bssid) ||
+       capacity < MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE)
+        return -1;
+
+    /* Firmware starts an unassociated station with a zero BSSID and interval. */
+    static const uint8_t no_bssid[6];
+    int idle = config->connection_state == MT7921E_MCU_BSS_STATE_DISCONNECTED &&
+               config->beacon_interval == 0U &&
+               memcmp(config->bssid, no_bssid, sizeof(no_bssid)) == 0;
+    if((!idle && (!valid_unicast(config->bssid) || config->beacon_interval == 0U)) ||
        !valid_wlan_index(config->wlan_index) ||
        config->omac_index > 63U || config->band_index > 1U ||
        config->active > 1U || config->connection_state > MT7921E_MCU_BSS_STATE_DISCONNECTED ||
-       config->phy_mode_ext > 1U ||
-       config->beacon_interval == 0U)
+       config->phy_mode_ext > 1U)
         return -1;
 
     uint8_t *p = (uint8_t *)output;
@@ -94,9 +99,9 @@ int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
     /* UNI BSS_INFO_UPDATE starts with bss_idx and three reserved bytes. */
     p[0] = config->bss_index;
 
-    /* UNI_BSS_INFO_BASIC (tag 0), length excludes its 4-byte TLV header. */
+    /* UNI_BSS_INFO_BASIC length includes the TLV header. */
     put_le16(p + BSS_HEADER_SIZE, MT7921E_MCU_UNI_BSS_INFO_BASIC);
-    put_le16(p + BSS_HEADER_SIZE + 2U, 28U);
+    put_le16(p + BSS_HEADER_SIZE + 2U, MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE - BSS_HEADER_SIZE);
     uint8_t *b = p + BSS_HEADER_SIZE + TLV_HEADER_SIZE;
     b[0] = config->active;
     b[1] = config->omac_index;
@@ -143,7 +148,7 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
 
     /* STA_REC_BASIC, 16-byte body. */
     put_le16(p + STA_HEADER_SIZE, MT7921E_MCU_STA_REC_BASIC);
-    put_le16(p + STA_HEADER_SIZE + 2U, 16U);
+    put_le16(p + STA_HEADER_SIZE + 2U, MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE - STA_HEADER_SIZE);
     uint8_t *s = p + STA_HEADER_SIZE + TLV_HEADER_SIZE;
     put_le32(s, CONN_TYPE_INFRA_AP);
     s[4] = config->connection_state;
@@ -182,7 +187,7 @@ int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
 
     /* STA_REC_KEY_V2: 40-byte body with one 36-byte sec_key entry. */
     put_le16(p + STA_HEADER_SIZE, MT7921E_MCU_STA_KEY_V2);
-    put_le16(p + STA_HEADER_SIZE + 2U, STA_KEY_TLV_BODY_SIZE);
+    put_le16(p + STA_HEADER_SIZE + 2U, MT7921E_MCU_STA_KEY_V2_PAYLOAD_SIZE - STA_HEADER_SIZE);
     uint8_t *sec = p + STA_HEADER_SIZE + TLV_HEADER_SIZE;
     sec[0] = MT7921E_MCU_KEY_ACTION_SET;
     sec[1] = 1U; /* one cipher */

@@ -447,7 +447,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload, sizeof(mcu_payload), &bss_cfg);
     int bss_payload_ok = bss_payload_length == 36 &&
         mcu_payload[0] == 2U && mcu_payload[4] == 0U &&
-        mcu_payload[6] == 28U && mcu_payload[8] == 1U &&
+        mcu_payload[6] == 32U && mcu_payload[8] == 1U &&
         mcu_payload[9] == 3U && mcu_payload[10] == 2U &&
         mcu_payload[12] == 1U && mcu_payload[14] == 1U &&
         mcu_payload[16] == MT7921E_MCU_BSS_STATE_CONNECTED &&
@@ -463,6 +463,16 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     check("MT7921 BSS builder encodes disconnected state independently",
           bss_disconnect_state_ok);
     bss_cfg.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
+    const mt7921e_mcu_bss_config_t scan_bss = {
+        .active = 1U,
+        .connection_state = MT7921E_MCU_BSS_STATE_DISCONNECTED,
+        .wlan_index = MT7921E_WTBL_INTERFACE_LAST
+    };
+    check("MT7921 unassociated scan BSS payload",
+          mt7921e_mcu_build_bss_basic(mcu_payload, sizeof(mcu_payload), &scan_bss) == 36 &&
+          mcu_payload[0] == 0U && mcu_payload[6] == 32U && mcu_payload[8] == 1U &&
+          mcu_payload[16] == MT7921E_MCU_BSS_STATE_DISCONNECTED &&
+          mcu_payload[24] == MT7921E_WTBL_INTERFACE_LAST && mcu_payload[26] == 0U);
     bss_cfg.wlan_index = 0x400U;
     int bss_reject_wlan = mt7921e_mcu_build_bss_basic(
         mcu_payload, sizeof(mcu_payload), &bss_cfg) < 0;
@@ -484,7 +494,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[0] == 2U && mcu_payload[1] == 0x45U &&
         mcu_payload[2] == 1U && mcu_payload[4] == 1U &&
         mcu_payload[5] == 3U && mcu_payload[6] == 3U &&
-        mcu_payload[8] == 0U && mcu_payload[10] == 16U &&
+        mcu_payload[8] == 0U && mcu_payload[10] == 20U &&
         mcu_payload[12] == 2U && mcu_payload[14] == 1U &&
         mcu_payload[15] == 0U && mcu_payload[16] == 1U &&
         mcu_payload[17] == 1U &&
@@ -581,9 +591,9 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     tx_mpdu[16]=0x01U; /* group destination in Address 3 */
     int protected_group_tx_ok =
         mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
-                                            0x13U,1U)==0 &&
-        read_le32(&txd[12])==0x00007813U;
-    check("MT7921 TXD marks protected multicast for GTK offload",
+                                            0x12U,1U)==0 &&
+        read_le32(&txd[12])==0x00007802U;
+    check("MT7921 TXD uses pairwise unicast to AP for a multicast destination",
           protected_group_tx_ok);
     tx_mpdu[1]=0x01U; /* clear Protected */
     int protected_tx_reject =
@@ -700,7 +710,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         key_payload[4] == 1U && key_payload[5] == 3U &&
         key_payload[6] == 3U &&
         key_payload[8] == MT7921E_MCU_STA_KEY_V2 &&
-        key_payload[9] == 0U && key_payload[10] == 40U &&
+        key_payload[9] == 0U && key_payload[10] == 44U &&
         key_payload[11] == 0U &&
         key_payload[12] == MT7921E_MCU_KEY_ACTION_SET &&
         key_payload[13] == 1U &&
@@ -943,9 +953,10 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         frame_tid == 5U && frame_nonce[0] == 5U &&
         memcmp(frame_nonce+1U, data_header+10U, 6U) == 0 &&
         frame_nonce[7] == 1U && frame_nonce[12] == 6U &&
-        frame_aad_length == 26U &&
+        frame_aad_length == 24U &&
         frame_aad[0] == 0x88U && frame_aad[1] == 0x01U &&
-        frame_aad[22] == 0U && frame_aad[23] == 0U;
+        frame_aad[20] == 0U && frame_aad[21] == 0U &&
+        frame_aad[22] == 5U && frame_aad[23] == 0U;
     check("CCMP builds QoS nonce and canonical three-address AAD",
           frame_parameters_ok);
     /* Complete MPDU protection round-trip, MIC failure and replay rejection. */

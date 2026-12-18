@@ -13,6 +13,7 @@
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e_dma.h>
+#include <drivers/net/mt7921e_mcu.h>
 #include <mm/memory.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
@@ -998,50 +999,33 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     return rx_poll_ring(&event_wa_ring, buffer, capacity, length);
 }
 
-static void rx_data_recycle(uint16_t idx) {
-    mt7921e_dma_desc_t *desc = &data_ring.desc[idx];
-    desc->buf0 = (uint32_t) data_ring.buffer_dma[idx];
-    desc->buf1 = 0;
-    desc->info = 0;
-    desc->ctrl = data_ring.buffer_size << MT7921E_DESC_LEN0_SHIFT;
-    dma_wmb();
-    data_ring.consumer = (uint16_t) ((idx + 1U) % data_ring.count);
-    ring_write(data_ring.reg_base + MT7921E_REG_CPU_INDEX, idx);
+enum mt7921e_rx_packet_type mt7921e_rx_packet_type(const void *packet, size_t length) {
+    if(packet == NULL || length < 4U)
+        return MT7921E_RX_OTHER;
+    const uint8_t *raw = packet;
+    unsigned type = raw[3] >> 3;
+    unsigned flag = raw[2] & 0x0fU;
+    /* Connac2 RX_EVENT with flag 1 carries a normal MCU-delivered MPDU. */
+    if(type == 7U && flag != 1U)
+        return MT7921E_RX_EVENT;
+    if(type == 2U || type == 8U || (type == 7U && flag == 1U))
+        return MT7921E_RX_MPDU;
+    return MT7921E_RX_OTHER;
 }
 
-/*
- * Decode the Connac2 RXD prefix. The optional groups are laid out after the
- * six-DWORD base descriptor in group order 4, 1, 2, 3, 5. The 802.11 MPDU
- * starts after those groups and the two-byte header-offset padding.
- */
-int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
-                                size_t *frame_length, int8_t *rssi_dbm,
-                                uint8_t *channel,
-                                mt7921e_dma_rx_security_t *security) {
-    if(frame_length == NULL || rssi_dbm == NULL || channel == NULL)
-        return -1;
+/* Connac2 RXD groups follow the six-DWORD base in order 4, 1, 2, 3, 5. */
+int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
+                      size_t *frame_length, int8_t *rssi_dbm, uint8_t *channel,
+                      mt7921e_dma_rx_security_t *security) {
     *frame_length = 0;
     *rssi_dbm = -127;
     *channel = 0;
-    if(security) memset(security,0,sizeof(*security));
-    if(!rings_prepared || !dma_running || frame == NULL || capacity == 0)
+    if(security)
+        memset(security, 0, sizeof(*security));
+    if(received < 24U || mt7921e_rx_packet_type(packet, received) != MT7921E_RX_MPDU)
         return -1;
 
-    uint16_t idx = data_ring.consumer;
-    mt7921e_dma_desc_t *desc = &data_ring.desc[idx];
-    dma_rmb();
-    uint32_t ctrl = desc->ctrl;
-    if(!(ctrl & MT7921E_DESC_DMA_DONE))
-        return 0;
-
-    size_t received = (ctrl & MT7921E_DESC_LEN0_MASK) >>
-                      MT7921E_DESC_LEN0_SHIFT;
-    if(received < 24U || received > data_ring.buffer_size) {
-        rx_data_recycle(idx);
-        return -1;
-    }
-
-    const uint8_t *raw = data_ring.buffers[idx];
+    const uint8_t *raw = packet;
     uint32_t rxd1 = (uint32_t) raw[4] | ((uint32_t) raw[5] << 8) |
                     ((uint32_t) raw[6] << 16) | ((uint32_t) raw[7] << 24);
     uint32_t rxd2 = (uint32_t) raw[8] | ((uint32_t) raw[9] << 8) |
@@ -1064,7 +1048,6 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
      */
     if((rxd1 & ((1U<<28)|(1U<<27)|(1U<<25)|(1U<<26)))!=0U ||
        (rxd2 & ((1U<<13)|(1U<<23)|(1U<<24)|(1U<<25)))!=0U) {
-        rx_data_recycle(idx);
         return -1;
     }
 
@@ -1074,9 +1057,8 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
     if(rxd1 & (1U << 11)) {
         /* Group 1 carries the six-byte PN for hardware-decrypted frames. */
         if(security && security->decrypted &&
-           security->cipher_mode==3U) {
+           security->cipher_mode==MT7921E_RX_CIPHER_CCMP) {
             if(offset>received || received-offset<6U) {
-                rx_data_recycle(idx);
                 return -1;
             }
             const uint8_t *iv=raw+offset;
@@ -1093,7 +1075,6 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
 
     if(rxd1 & (1U << 13)) {
         if(offset > received || received - offset < 8U) {
-            rx_data_recycle(idx);
             return -1;
         }
         uint32_t prxv1 = (uint32_t) raw[offset + 4U] |
@@ -1104,7 +1085,6 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
         if(rxd1 & (1U << 15)) {
             /* Group 5 carries the final RXV sample used for signal strength. */
             if(received - offset < 72U) {
-                rx_data_recycle(idx);
                 return -1;
             }
             prxv1 = (uint32_t) raw[offset + 24U] |
@@ -1119,26 +1099,49 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
 
     offset += (size_t) ((rxd2 >> 14) & 0x3U) * 2U;
     if(offset > received) {
-        rx_data_recycle(idx);
         return -1;
     }
 
-    size_t mpdu_length = received - offset;
-    if(mpdu_length == 0) {
-        rx_data_recycle(idx);
-        return -1;
-    }
-    if(mpdu_length > capacity) {
-        *frame_length = mpdu_length;
-        rx_data_recycle(idx);
-        return -2;
-    }
+    *channel = (uint8_t)((rxd3 >> 8) & 0xffU);
+    *mpdu = raw + offset;
+    *frame_length = received - offset;
+    return *frame_length >= 24U ? 1 : -1;
+}
 
-    *channel = (uint8_t) ((rxd3 >> 8) & 0xffU);
-    memcpy(frame, raw + offset, mpdu_length);
-    *frame_length = mpdu_length;
-    rx_data_recycle(idx);
-    return 1;
+int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
+                               size_t *frame_length, int8_t *rssi_dbm,
+                               uint8_t *channel,
+                               mt7921e_dma_rx_security_t *security) {
+    if(!frame || !capacity || !frame_length || !rssi_dbm || !channel)
+        return -1;
+    *frame_length = 0;
+    if(!rings_prepared || !dma_running)
+        return -1;
+
+    uint16_t idx = data_ring.consumer;
+    uint32_t ctrl = data_ring.desc[idx].ctrl;
+    if(!(ctrl & MT7921E_DESC_DMA_DONE))
+        return 0;
+    dma_rmb();
+    size_t received = (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
+    const uint8_t *raw = data_ring.buffers[idx], *mpdu;
+    int result = -1;
+    if(received <= data_ring.buffer_size) {
+        if(mt7921e_rx_packet_type(raw, received) == MT7921E_RX_EVENT) {
+            mt7921e_mcu_rx_event(raw, received);
+        } else {
+            result = mt7921e_rx_decode(raw, received, &mpdu, frame_length, rssi_dbm,
+                                       channel, security);
+            if(result > 0) {
+                if(*frame_length > capacity)
+                    result = -2;
+                else
+                    memcpy(frame, mpdu, *frame_length);
+            }
+        }
+    }
+    rx_recycle(&data_ring, idx);
+    return result;
 }
 
 /*

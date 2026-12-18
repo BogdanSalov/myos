@@ -1,0 +1,36 @@
+#ifndef SHELL_PANEL_APPLETS_H
+#define SHELL_PANEL_APPLETS_H
+
+#include <gui_redraw.h>
+#include <gui_text.h>
+
+#define SHELL_PANEL_BG     0x202838
+#define SHELL_PANEL_HOVER  0x34425A
+#define SHELL_PANEL_TEXT   0xEDF2FA
+#define SHELL_PANEL_MUTED  0x9BAAC0
+#define SHELL_PANEL_LINE   0x354258
+
+typedef struct {
+    int width;
+    unsigned interval_ms;
+    int (*update)(void); /* Return nonzero when the displayed state changes. */
+    void (*draw)(gui_canvas_t *canvas, gui_rect_t area);
+    int details_width, details_height;
+    void (*draw_details)(gui_window_t *popup);
+} shell_applet_t;
+
+extern const shell_applet_t shell_clock_applet;
+extern const shell_applet_t shell_network_applet;
+
+void shell_applets_layout(const gui_window_t *panel, int left_limit);
+int shell_applets_left(void);
+void shell_applets_update(gui_window_t *panel, gui_redraw_t *dirty);
+void shell_applets_draw(gui_canvas_t *canvas);
+void shell_applets_motion(gui_window_t *panel, gui_redraw_t *dirty, int x, int y);
+int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y);
+int shell_applets_event(gui_window_t *panel, gui_redraw_t *dirty, const gui_event_t *ev);
+void shell_applets_close(gui_window_t *panel, gui_redraw_t *dirty);
+void shell_applet_center_text(gui_canvas_t *canvas, gui_rect_t area, int y,
+                             const char *label, uint32_t color);
+
+#endif

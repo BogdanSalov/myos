@@ -71,8 +71,9 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
 /* Initialize the RX path on a passive-safe 2.4 GHz home channel. */
 int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms);
-/* Install the conservative Linux world regulatory fallback (2.4 GHz ch 1-11). */
-int mt7921e_mcu_set_world_channel_domain(uint32_t timeout_ms);
+/* Install the selected regulatory domain for bands reported by firmware. */
+int mt7921e_mcu_set_channel_domain(const char country[2], int band_5ghz, uint32_t timeout_ms);
+int mt7921e_mcu_init_scan_interface(const uint8_t mac[6], uint32_t timeout_ms);
 
 int mt7921e_mcu_send_uni(uint8_t command_id, uint8_t flags,
                          const void *payload, size_t payload_length,
@@ -93,10 +94,11 @@ int mt7921e_mcu_send(uint8_t command, uint8_t ext_command, uint8_t flags,
  * Returns 1 for an event, 0 if the queue is empty, -1 on invalid arguments,
  * or -2 when packet_capacity is too small (the event remains queued).
  */
-/* Drain up to budget RX descriptors into the unsolicited-event queue. */
+/* Read at most budget RX descriptors. Returns 1 if both MCU rings drained. */
 int mt7921e_mcu_poll_events(int budget);
 /* Number of unsolicited events dropped because the bounded queue was full. */
 uint32_t mt7921e_mcu_event_dropped(void);
+int mt7921e_mcu_rx_event(const void *packet, size_t length);
 uint8_t mt7921e_mcu_scan_done_sequence(void);
 
 int mt7921e_mcu_event_read(mt7921e_mcu_event_t *event,

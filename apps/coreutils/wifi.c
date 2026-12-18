@@ -7,10 +7,11 @@ static void usage(void) {
     fprintf(stderr,
         "usage:\n"
         "  wifi                         interactive command prompt\n"
-        "  wifi scan                    scan for nearby networks\n"
+        "  wifi scan                    scan all available channels passively\n"
+        "  wifi scan active             send probes on 2.4 GHz channels 1-11\n"
         "  wifi list                    list the latest scan results\n"
         "  wifi status                  show connection status\n"
-        "  wifi connect <SSID> --password <passphrase>\n"
+        "  wifi connect <SSID> --password <passphrase> [--channel N]\n"
         "  wifi disconnect              disconnect from the current network\n");
     exit(1);
 }
@@ -95,9 +96,16 @@ static int print_scan_results(netd_client_t *client) {
     return 0;
 }
 
-static int scan_networks(netd_client_t *client) {
+static int scan_networks(netd_client_t *client, int active) {
     wifi_scan_request_t request;
     memset(&request, 0, sizeof(request));
+    request.passive = !active;
+    if(active) {
+        request.ssid_count = 1; /* Empty SSID requests wildcard probing. */
+        request.channel_count = 11;
+        for(uint8_t i = 0; i < request.channel_count; i++)
+            request.channels[i] = (wifi_scan_channel_t){1U, i + 1U};
+    }
     mx_status_t st = netd_client_wifi_scan(client, &request);
     if(report_status("start scan", st))
         return 1;
@@ -113,7 +121,7 @@ static int scan_networks(netd_client_t *client) {
             return print_scan_results(client);
         }
         if(status.state == WIFI_SCAN_FAILED) {
-            fprintf(stderr, "\nwifi: firmware reported scan failure\n");
+            fprintf(stderr, "\nwifi: scan failed or firmware did not finish\n");
             return 1;
         }
         if(status.state != WIFI_SCAN_ACTIVE) {
@@ -169,7 +177,7 @@ static int show_status(netd_client_t *client) {
 }
 
 static int connect_network(netd_client_t *client, const char *ssid,
-                           const char *password) {
+                           const char *password, int channel) {
     size_t ssid_len = strlen(ssid);
     size_t pass_len = password ? strlen(password) : 0;
     if(ssid_len == 0 || ssid_len > WIFI_SCAN_MAX_SSID_LEN) {
@@ -201,7 +209,8 @@ static int connect_network(netd_client_t *client, const char *ssid,
         st = netd_client_wifi_scan_result(client, &result);
         if(st != MX_OK)
             return report_status("read scan result", st);
-        if(result.valid && result.ssid_length == ssid_len &&
+        if(result.valid && (!channel || result.channel == channel) &&
+           result.ssid_length == ssid_len &&
            memcmp(result.ssid, ssid, ssid_len) == 0) {
             if(selected < 0 || result.rssi_dbm > chosen.rssi_dbm) {
                 selected = (int) i;
@@ -213,16 +222,11 @@ static int connect_network(netd_client_t *client, const char *ssid,
         fprintf(stderr, "wifi: network not found in the latest scan; run 'wifi scan'\n");
         return 1;
     }
-    if(chosen.security != 0 &&
-       !(chosen.security & WIFI_SECURITY_WPA2)) {
-        fprintf(stderr, "wifi: this network's security mode is not supported by the current connect API\n");
+    if(!(chosen.security & WIFI_SECURITY_WPA2)) {
+        fprintf(stderr, "wifi: connecting currently requires WPA2-PSK\n");
         return 1;
     }
-    if(chosen.security == 0 && pass_len != 0) {
-        fprintf(stderr, "wifi: an open network does not use a passphrase\n");
-        return 1;
-    }
-    if(chosen.security != 0 && pass_len < 8) {
+    if(pass_len < 8) {
         fprintf(stderr, "wifi: WPA2 passphrase must contain at least 8 bytes\n");
         return 1;
     }
@@ -234,6 +238,11 @@ static int connect_network(netd_client_t *client, const char *ssid,
     if(pass_len)
         memcpy(request.passphrase, password, pass_len);
     st = netd_client_wifi_connect(client, &request);
+    if(st == -EACCES) {
+        fprintf(stderr, "wifi: channel %u does not allow joining in the current regulatory profile\n",
+                chosen.channel);
+        return 1;
+    }
     if(report_status("start connection", st))
         return 1;
 
@@ -283,8 +292,12 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         usage();
         return 0;
     }
-    if(strcmp(argv[0], "scan") == 0 && argc == 1)
-        return scan_networks(client);
+    if(strcmp(argv[0], "scan") == 0) {
+        if(argc == 1)
+            return scan_networks(client, 0);
+        if(argc == 2 && strcmp(argv[1], "active") == 0)
+            return scan_networks(client, 1);
+    }
     if(strcmp(argv[0], "list") == 0 && argc == 1)
         return print_scan_results(client);
     if(strcmp(argv[0], "status") == 0 && argc == 1)
@@ -296,14 +309,23 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         printf("Wi-Fi disconnected.\\n");
         return 0;
     }
-    if(strcmp(argv[0], "connect") == 0 && (argc == 2 || argc == 4)) {
+    if(strcmp(argv[0], "connect") == 0 && argc >= 2 && !(argc & 1)) {
         const char *password = NULL;
-        if(argc == 4) {
-            if(strcmp(argv[2], "--password") != 0)
+        int channel = 0;
+        for(int i = 2; i < argc; i += 2) {
+            if(strcmp(argv[i], "--password") == 0 && !password) {
+                password = argv[i + 1];
+            } else if(strcmp(argv[i], "--channel") == 0 && !channel) {
+                char *end;
+                long value = strtol(argv[i + 1], &end, 10);
+                if(*end || value < 1 || value > 165)
+                    usage();
+                channel = (int)value;
+            } else {
                 usage();
-            password = argv[3];
+            }
         }
-        return connect_network(client, argv[1], password);
+        return connect_network(client, argv[1], password, channel);
     }
     usage();
     return 1;
@@ -314,14 +336,16 @@ static int interactive(netd_client_t *client) {
     printf("MyOS Wi-Fi manager. Type 'help' or 'quit'.\n");
     for(;;) {
         printf("wifi> ");
-            if(fgets(line, sizeof(line), stdin) == NULL)
+        if(fgets(line, sizeof(line), stdin) == NULL)
             return 0;
-        char *args[5];
+        char *newline = strchr(line, '\n');
+        if(newline) *newline = 0;
+        char *args[7];
         int argc = 0;
         char *p = line;
         while(*p == ' ' || *p == '\t')
             p++;
-        while(*p && *p != '\n' && argc < 5) {
+        while(*p && argc < 7) {
             args[argc++] = p;
             while(*p && *p != ' ' && *p != '\t' && *p != '\n')
                 p++;
@@ -336,7 +360,7 @@ static int interactive(netd_client_t *client) {
         if(strcmp(args[0], "quit") == 0 || strcmp(args[0], "exit") == 0)
             return 0;
         if(strcmp(args[0], "help") == 0) {
-            printf("Commands: scan, list, status, connect <SSID> --password <passphrase>, disconnect, quit\n");
+            printf("Commands: scan [active], list, status, connect <SSID> --password <passphrase>, disconnect, quit\n");
             continue;
         }
         execute(client, argc, args);
