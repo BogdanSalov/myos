@@ -1,4 +1,4 @@
-/* Host regression test. Link with mt7921e_dma.c, mt7921e_scan.c and
+/* Host regression test. Link with mt7921e_assoc.c, mt7921e_dma.c, mt7921e_scan.c and
  * mt7921e_mcu_sta.c and mt7921e_regdom.c using -ffunction-sections -fdata-sections -Wl,--gc-sections.
  * Only the scan state and wire parsers run. The MCU transport is mocked.
  */
@@ -90,7 +90,28 @@ static int receive_join_response(uint8_t subtype) {
     return 0;
 }
 
+static int scan_rsn_policy(void) {
+    uint8_t beacon[] = {
+        [0] = 0x80, [16] = 2, [34] = 0x10, [36] = 0, 1, 'A',
+        48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4,
+        1, 0, 0, 15, 172, 2, 0, 0
+    };
+    mt7921e_scan_result_t bss;
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -40, 6) == 1);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && bss.wpa2_psk_ccmp);
+    beacon[58] = 1; /* A weaker beacon now advertises only enterprise WPA2. */
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -50, 6) == 1);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && !bss.wpa2_psk_ccmp);
+    beacon[58] = 2;
+    beacon[52] = 2; /* TKIP instead of pairwise CCMP */
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -30, 6) == 1);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && !bss.wpa2_psk_ccmp);
+    mt7921e_scan_results_clear();
+    return 0;
+}
+
 int main(void) {
+    CHECK(scan_rsn_policy() == 0);
     CHECK(receive_join_response(0xb0U) == 0);
     CHECK(receive_join_response(0x10U) == 0);
     CHECK(receive_protected_data() == 0);

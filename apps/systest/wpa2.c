@@ -410,19 +410,31 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     memcpy(mgmt + 30, rsn_ie, sizeof(rsn_ie));
     mt7921e_assoc_response_t assoc_response;
     int assoc_parse_ok = mt7921e_assoc_parse_response(
-        mgmt, 52U, local_mac, ap_mac, 1, &assoc_response) == 0 &&
+        mgmt, 52U, local_mac, ap_mac, &assoc_response) == 0 &&
         assoc_response.status_code == 0U &&
         assoc_response.association_id == 1U &&
         assoc_response.has_rsn == 1U;
     check("MT7921 association response validates WPA2 RSN IE",
           assoc_parse_ok);
     int assoc_missing_rsn = mt7921e_assoc_parse_response(
-        mgmt, 30U, local_mac, ap_mac, 1, &assoc_response) < 0;
-    check("MT7921 association response rejects missing WPA2 RSN IE",
+        mgmt, 30U, local_mac, ap_mac, &assoc_response) == 0 &&
+        assoc_response.has_rsn == 0U && assoc_response.association_id == 1U;
+    check("MT7921 association response accepts omitted RSN IE",
           assoc_missing_rsn);
+    mgmt[28] = 0U;
+    check("MT7921 rejects successful association without a valid AID",
+          mt7921e_assoc_parse_response(mgmt, 30U, local_mac, ap_mac, &assoc_response) ==
+              MT7921E_ASSOC_BAD_AID);
+    mgmt[28] = 1U;
+    mgmt[49] = 1U; /* 802.1X instead of PSK */
+    check("MT7921 rejects incompatible RSN in association response",
+          mt7921e_assoc_parse_response(mgmt, 52U, local_mac, ap_mac, &assoc_response) ==
+              MT7921E_ASSOC_BAD_RSN);
+    mgmt[49] = 2U;
     mgmt[31] = 21U;
     int assoc_bad_ie_length = mt7921e_assoc_parse_response(
-        mgmt, 52U, local_mac, ap_mac, 1, &assoc_response) < 0;
+        mgmt, 52U, local_mac, ap_mac, &assoc_response) ==
+              MT7921E_ASSOC_TRUNCATED_IE;
     check("MT7921 association response rejects truncated IE",
           assoc_bad_ie_length);
 
@@ -544,7 +556,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
                                  0x12U, 1U, 0U, 0) == 0 &&
         read_le32(&txd[0]) == 0x00000040U &&
-        read_le32(&txd[4]) == 0x820c8012U &&
+        read_le32(&txd[4]) == 0x81026012U &&
         read_le32(&txd[8]) == 0x00000020U &&
         read_le32(&txd[12]) == 0x00007800U &&
         read_le32(&txd[16]) == 0U &&
@@ -559,8 +571,8 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     int tx_mgmt_ok =
         mt7921e_txwi_build_80211(txd, tx_mpdu, 24U,
                                  0x12U, 1U, 0x40U, 0) == 0 &&
-        read_le32(&txd[0]) == 0x00000038U &&
-        read_le32(&txd[4]) == 0x820c8012U &&
+        read_le32(&txd[0]) == 0x20000038U &&
+        read_le32(&txd[4]) == 0x81026012U &&
         read_le32(&txd[8]) == 0x80002000U &&
         read_le32(&txd[12]) == 0x10007800U &&
         read_le32(&txd[24]) == 0x00400004U;
@@ -583,7 +595,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
                                             0x12U,1U)==0 &&
         read_le32(&txd[0])==0x00000040U &&
-        read_le32(&txd[4])==0x820c8012U &&
+        read_le32(&txd[4])==0x81026012U &&
         read_le32(&txd[8])==0x00000020U &&
         read_le32(&txd[12])==0x00007802U;
     check("MT7921 TXD selects hardware CCMP for protected unicast data",

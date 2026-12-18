@@ -1214,7 +1214,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
        bss.supported_rates_length > sizeof(bss.supported_rates) ||
        bss.beacon_interval == 0U ||
        (bss.band != 1U && bss.band != 2U) ||
-       (bss.security & MT7921E_SECURITY_WPA2) == 0U ||
+       !bss.wpa2_psk_ccmp || (bss.security & MT7921E_SECURITY_WPA2) == 0U ||
        (bss.security & (MT7921E_SECURITY_WEP |
                         MT7921E_SECURITY_UNKNOWN)) != 0U)
         return -EOPNOTSUPP;
@@ -1442,8 +1442,22 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         mt7921e_assoc_response_t response;
         int parsed = mt7921e_assoc_parse_response(
             frame, frame_length, mt7921e_capabilities.mac_address,
-            snapshot.bss.bssid, 1, &response);
+            snapshot.bss.bssid, &response);
         if(parsed < 0 || response.status_code != 0U) {
+            if(parsed < 0) {
+                const char *reason = "invalid header";
+                if(parsed == MT7921E_ASSOC_BAD_AID)
+                    reason = "invalid association ID";
+                else if(parsed == MT7921E_ASSOC_TRUNCATED_IE)
+                    reason = "truncated information element";
+                else if(parsed == MT7921E_ASSOC_BAD_RSN)
+                    reason = "duplicate, invalid or incompatible RSN";
+                printk(KERN_WARNING "mt7921e: invalid association response (%u bytes): %s\n",
+                       (unsigned)frame_length, reason);
+            } else {
+                printk(KERN_WARNING "mt7921e: AP rejected association (status %u)\n",
+                       (unsigned)response.status_code);
+            }
             mt7921e_crypto_wipe(frame, sizeof(frame));
             mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
             mt7921e_join_fail(parsed < 0 ? -EINVAL : -ECONNREFUSED);

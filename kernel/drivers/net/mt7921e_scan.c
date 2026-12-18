@@ -6,6 +6,7 @@
  */
 #include <types.h>
 #include <drivers/net/mt7921e.h>
+#include <drivers/net/mt7921e_assoc.h>
 #include <shared/string.h>
 #include <proc/spinlock.h>
 
@@ -119,7 +120,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
     if(capability & WLAN_CAPABILITY_PRIVACY)
         result.security = MT7921E_SECURITY_WEP;
 
-    int ssid_seen = 0;
+    int ssid_seen = 0, rsn_seen = 0;
     uint8_t rates_seen = 0U;
     size_t pos = 36U;
     while(pos < frame_length) {
@@ -163,6 +164,10 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                 result.band = 1U;
             }
         } else if(id == WLAN_EID_RSN) {
+            if(rsn_seen)
+                return -1;
+            rsn_seen = 1;
+            result.wpa2_psk_ccmp = mt7921e_rsn_supports_psk_ccmp(ie, ie_length);
             result.security &= (uint8_t) ~MT7921E_SECURITY_WEP;
             parse_security_suites(ie, ie_length, 1, &result.security);
             if((result.security & (MT7921E_SECURITY_WPA2 |
@@ -238,6 +243,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             bss_table[slot].channel = result.channel;
             bss_table[slot].band = result.band;
             bss_table[slot].security = result.security;
+            bss_table[slot].wpa2_psk_ccmp = result.wpa2_psk_ccmp;
             bss_table[slot].beacon_interval = result.beacon_interval;
             bss_table[slot].dtim_period = result.dtim_period;
             bss_table[slot].capability = result.capability;

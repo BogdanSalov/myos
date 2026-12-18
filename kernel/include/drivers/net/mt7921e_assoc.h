@@ -26,9 +26,17 @@ int mt7921e_auth_parse_response(const void *frame, size_t frame_length,
                                 const uint8_t local[6],
                                 const uint8_t bssid[6],
                                 uint16_t *status_code);
+/* RSN element body, excluding the element ID and length. */
+int mt7921e_rsn_supports_psk_ccmp(const uint8_t *body, size_t length);
+enum mt7921e_assoc_error {
+    MT7921E_ASSOC_BAD_HEADER = -1,
+    MT7921E_ASSOC_TRUNCATED_IE = -2,
+    MT7921E_ASSOC_BAD_RSN = -3,
+    MT7921E_ASSOC_BAD_AID = -4,
+};
+
 int mt7921e_assoc_parse_response(const void *frame, size_t frame_length,
                                  const uint8_t local[6],
                                  const uint8_t bssid[6],
-                                 int require_wpa2,
                                  mt7921e_assoc_response_t *response);
 #endif

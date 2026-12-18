@@ -109,6 +109,7 @@ typedef struct {
     uint8_t supported_rates[16];
     uint8_t supported_rates_length;
     uint8_t qos;
+    uint8_t wpa2_psk_ccmp;
 } mt7921e_scan_result_t;
 
 /*

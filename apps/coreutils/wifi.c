@@ -152,6 +152,11 @@ static void print_failure(FILE *out, const wifi_connect_status_t *status) {
                 status->error);
         return;
     }
+    if(status->failed_stage == WIFI_CONNECT_ASSOCIATING && status->error == -EINVAL) {
+        fprintf(out, "wifi: invalid association response (error %d). "
+                     "Check the mt7921e kernel log for details.\n", status->error);
+        return;
+    }
     fprintf(out, "wifi: connection failed during %s (error %d)\n",
             connection_stage(status->failed_stage), status->error);
 }

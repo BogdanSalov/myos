@@ -70,8 +70,8 @@ static int suite_is(const uint8_t *p, uint8_t type) {
 }
 
 /* Validate RSN version, CCMP group/pairwise cipher and PSK AKM suites. */
-static int rsn_valid(const uint8_t *p, size_t n) {
-    if(n < 18U || rd16(p) != 1U || !suite_is(p+2,4U))
+int mt7921e_rsn_supports_psk_ccmp(const uint8_t *p, size_t n) {
+    if(!p || n < 18U || rd16(p) != 1U || !suite_is(p+2,4U))
         return 0;
     size_t off=6U;
     uint16_t pairwise=rd16(p+off); off+=2U;
@@ -101,23 +101,38 @@ static int rsn_valid(const uint8_t *p, size_t n) {
     return 1;
 }
 
-int mt7921e_assoc_parse_response(const void *frame,size_t len,
- const uint8_t local[6],const uint8_t bssid[6],int require_wpa2,
- mt7921e_assoc_response_t *out){
- if(!frame||!out||(require_wpa2!=0&&require_wpa2!=1)||len<30U)return -1;
- const uint8_t *p=frame;if(response_header(p,len,FC_ASSOC_RESP,local,bssid)<0)
- return -1;
- mt7921e_assoc_response_t r;memset(&r,0,sizeof(r));
- r.capability=rd16(p+24);r.status_code=rd16(p+26);
- r.association_id=(uint16_t)(rd16(p+28)&0x3fffU);
- size_t o=30;
- while(o<len){if(len-o<2U)return -1;uint8_t id=p[o++],n=p[o++];
-  if((size_t)n>len-o)return -1;
-  if(id==48U){if(r.has_rsn||!rsn_valid(p+o,n))return -1;
-   r.has_rsn=1;}
-  o+=n;
- }
- if(r.status_code==0U&&(!r.association_id||r.association_id>2007U))return -1;
- if(r.status_code==0U&&require_wpa2&&!r.has_rsn)return -1;
- *out=r;return 0;
+int mt7921e_assoc_parse_response(const void *frame, size_t len,
+                                 const uint8_t local[6], const uint8_t bssid[6],
+                                 mt7921e_assoc_response_t *out) {
+    const uint8_t *p = frame;
+    if(!out || len < 30U ||
+       response_header(p, len, FC_ASSOC_RESP, local, bssid) < 0)
+        return MT7921E_ASSOC_BAD_HEADER;
+
+    mt7921e_assoc_response_t r = {0};
+    r.capability = rd16(p + 24);
+    r.status_code = rd16(p + 26);
+    r.association_id = rd16(p + 28) & 0x3fffU;
+    if(!r.status_code && (!r.association_id || r.association_id > 2007U))
+        return MT7921E_ASSOC_BAD_AID;
+
+    /* A WPA2 AP need not repeat its advertised RSN IE in the response.
+     * Validate it when present. The join path checks the scanned BSS first. */
+    size_t offset = 30U;
+    while(offset < len) {
+        if(len - offset < 2U)
+            return MT7921E_ASSOC_TRUNCATED_IE;
+        uint8_t id = p[offset++];
+        uint8_t size = p[offset++];
+        if(size > len - offset)
+            return MT7921E_ASSOC_TRUNCATED_IE;
+        if(id == 48U) {
+            if(r.has_rsn || !mt7921e_rsn_supports_psk_ccmp(p + offset, size))
+                return MT7921E_ASSOC_BAD_RSN;
+            r.has_rsn = 1;
+        }
+        offset += size;
+    }
+    *out = r;
+    return 0;
 }
