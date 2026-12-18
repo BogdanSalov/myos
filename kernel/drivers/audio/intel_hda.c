@@ -23,7 +23,19 @@
 #define HDA_CODEC_MASK  0x7fffU
 #define HDA_ICB         (1U << 0)
 #define HDA_IRV         (1U << 1)
-#define HDA_GET_VENDOR_ID 0x000f0000U /* Root node, GET_PARAMETER, parameter 0. */
+#define HDA_GET_PARAMETER       0xf00U
+#define HDA_GET_CONFIG_DEFAULT  0xf1cU
+
+#define HDA_PARAM_VENDOR_ID     0x00
+#define HDA_PARAM_NODE_COUNT    0x04
+#define HDA_PARAM_FUNCTION_TYPE 0x05
+#define HDA_PARAM_WIDGET_CAPS   0x09
+#define HDA_PARAM_PIN_CAPS      0x0c
+
+#define HDA_AUDIO_FUNCTION      0x01
+#define HDA_WIDGET_OUTPUT       0x00
+#define HDA_WIDGET_PIN          0x04
+#define HDA_PIN_OUTPUT_CAPABLE  (1U << 4)
 
 #define PCI_CAP_PM      0x01
 #define PCI_BAR0_REG    0x10
@@ -91,21 +103,79 @@ static int hda_reset(volatile void *mmio) {
 }
 
 /* Send one immediate verb with the CORB and RIRB engines stopped. */
-static int hda_codec_id(volatile void *mmio, unsigned address, uint32_t *id) {
+static int hda_read_verb(volatile void *mmio, unsigned address, unsigned node,
+                         unsigned verb, unsigned payload, uint32_t *response) {
     if(mmio_read16(mmio, HDA_ICIS) & HDA_ICB)
         return -1;
     mmio_write16(mmio, HDA_ICIS, HDA_IRV); /* Clear the previous response (W1C). */
-    mmio_write32(mmio, HDA_ICOI, (address << 28) | HDA_GET_VENDOR_ID);
+    mmio_write32(mmio, HDA_ICOI, (address << 28) | (node << 20) | (verb << 8) | payload);
     mmio_write16(mmio, HDA_ICIS, HDA_ICB);
     for(unsigned elapsed = 0; elapsed < 10000; elapsed += 10) {
         if((mmio_read16(mmio, HDA_ICIS) & (HDA_ICB | HDA_IRV)) == HDA_IRV) {
-            *id = mmio_read32(mmio, HDA_ICII);
+            *response = mmio_read32(mmio, HDA_ICII);
             mmio_write16(mmio, HDA_ICIS, HDA_IRV);
-            return (*id >> 16) != 0 && (*id >> 16) != 0xffffU ? 0 : -1;
+            return 0;
         }
         udelay(10);
     }
     return -1;
+}
+
+static int hda_parameter(volatile void *mmio, unsigned address, unsigned node,
+                         unsigned parameter, uint32_t *value) {
+    return hda_read_verb(mmio, address, node, HDA_GET_PARAMETER, parameter, value);
+}
+
+static int hda_child_nodes(volatile void *mmio, unsigned address, unsigned node,
+                           unsigned *first, unsigned *end) {
+    uint32_t value;
+    if(hda_parameter(mmio, address, node, HDA_PARAM_NODE_COUNT, &value) < 0)
+        return -1;
+    *first = (value >> 16) & 0xffU;
+    unsigned count = value & 0xffU;
+    *end = *first + count;
+    return (*end <= 256U && (*first != 0 || count == 0)) ? 0 : -1;
+}
+
+static int hda_discover_outputs(volatile void *mmio, unsigned address) {
+    unsigned first_group, group_end;
+    if(hda_child_nodes(mmio, address, 0, &first_group, &group_end) < 0)
+        return -1;
+
+    for(unsigned group = first_group; group < group_end; group++) {
+        uint32_t type;
+        if(hda_parameter(mmio, address, group, HDA_PARAM_FUNCTION_TYPE, &type) < 0)
+            return -1;
+        if((type & 0xffU) != HDA_AUDIO_FUNCTION)
+            continue;
+
+        unsigned first_node, node_end;
+        if(hda_child_nodes(mmio, address, group, &first_node, &node_end) < 0)
+            return -1;
+        for(unsigned node = first_node; node < node_end; node++) {
+            uint32_t caps;
+            if(hda_parameter(mmio, address, node, HDA_PARAM_WIDGET_CAPS, &caps) < 0)
+                return -1;
+            unsigned widget_type = (caps >> 20) & 0xfU;
+            if(widget_type == HDA_WIDGET_OUTPUT) {
+                printk(KERN_INFO "intel-hda: codec %u group %u node 0x%02x output converter (%s)\n",
+                       address, group, node, (caps & (1U << 9)) ? "digital" : "analog");
+            } else if(widget_type == HDA_WIDGET_PIN) {
+                uint32_t pin_caps, config;
+                if(hda_parameter(mmio, address, node, HDA_PARAM_PIN_CAPS, &pin_caps) < 0)
+                    return -1;
+                if(!(pin_caps & HDA_PIN_OUTPUT_CAPABLE))
+                    continue;
+                if(hda_read_verb(mmio, address, node, HDA_GET_CONFIG_DEFAULT, 0, &config) < 0)
+                    return -1;
+                /* Port connectivity 01 means the pin has no physical connection. */
+                if(config >> 30 != 1U)
+                    printk(KERN_INFO "intel-hda: codec %u group %u node 0x%02x output pin (config=0x%08x)\n",
+                           address, group, node, config);
+            }
+        }
+    }
+    return 0;
 }
 
 static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
@@ -141,7 +211,8 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
         if(!(codecs & (1U << address)))
             continue;
         uint32_t codec_id;
-        if(hda_codec_id(mmio, address, &codec_id) < 0) {
+        if(hda_parameter(mmio, address, 0, HDA_PARAM_VENDOR_ID, &codec_id) < 0 ||
+           (codec_id >> 16) == 0 || (codec_id >> 16) == 0xffffU) {
             printk(KERN_WARNING "intel-hda: %04x:%02x:%02x.%x codec %u did not return a valid ID\n",
                    dev->segment, dev->bus, dev->dev, dev->func, address);
             continue;
@@ -150,6 +221,9 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
         printk(KERN_INFO "intel-hda: %04x:%02x:%02x.%x codec %u %04x:%04x\n",
                dev->segment, dev->bus, dev->dev, dev->func,
                address, codec_id >> 16, codec_id & 0xffffU);
+        if(hda_discover_outputs(mmio, address) < 0)
+            printk(KERN_WARNING "intel-hda: %04x:%02x:%02x.%x codec %u topology incomplete\n",
+                   dev->segment, dev->bus, dev->dev, dev->func, address);
     }
     mmio_write16(mmio, HDA_STATESTS, codecs);
     printk(KERN_INFO "intel-hda: %04x:%02x:%02x.%x [%04x:%04x] ready, HDA %u.%u, "
