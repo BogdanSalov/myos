@@ -21,6 +21,5 @@ int mt7921e_firmware_download(void);
 /* 1 when the requested country is missing, 0 when applied, -1 on failure. */
 int mt7921e_firmware_apply_clc(uint64_t chip_cap, const char country[2]);
 void mt7921e_firmware_release(void);
-const mt7921e_firmware_t *mt7921e_firmware_get(void);
 
 #endif

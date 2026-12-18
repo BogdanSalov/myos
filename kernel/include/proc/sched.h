@@ -69,9 +69,10 @@ void sched_remove_thread(thread_t *t);
 void sched_take_main(thread_t *t);          // sched_lock held (exec by another thread)
 thread_t *sched_find_thread(int tid);       // sched_lock held
 // CPU affinity (bit i: CPU i). tid 0: the calling thread. 0 or -errno
-int sched_setaffinity(int tid, uint64_t mask);
-int sched_getaffinity(int tid, uint64_t *mask);
-uint64_t sched_cpu_mask();      // the CPUs that run threads
+int sched_setaffinity(int tid, const cpu_set_t *mask);
+int sched_getaffinity(int tid, cpu_set_t *mask);
+size_t sched_affinity_size(void);
+void sched_copy_affinity(thread_t *dst, thread_t *src);
 void sched_init();
 int get_nproc();
 int sched_proc_cpu(int pid);    // CPU of its main thread (now or last), -1 if none

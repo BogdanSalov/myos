@@ -714,6 +714,25 @@ static int proc_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
     return 1;
 }
 
+/* Per-CPU entries outgrow the general snapshot buffer on large systems. */
+static uint32_t proc_snapshot_capacity(const pfile_t *file) {
+    if(!file)
+        return GEN_MAX;
+    if(file->size)
+        return file->size;
+    unsigned cpus = cpu_count();
+    uint32_t bytes = 0;
+    if(file->gen == gen_cpuinfo)
+        bytes = cpus * 2048;
+    else if(file->gen == gen_timer)
+        bytes = cpus * 512;
+    else if(file->gen == gen_sched)
+        bytes = (cpus + 1) * 160;
+    else if(file->gen == gen_interrupts)
+        bytes = MAX_INTERRUPTS * (128 + cpu_online_count() * 22);
+    return bytes > GEN_MAX ? bytes : GEN_MAX;
+}
+
 static int proc_open(vfile_t *f) {
     pnode_t *n = (pnode_t *) f->vn->priv;
     if(f->mode & VFS_WRITE)
@@ -721,7 +740,7 @@ static int proc_open(vfile_t *f) {
     const pfile_t *pf = NULL;
     if(n->kind != P_DFILE)
         pf = (n->kind == P_FILE) ? &root_files[n->index] : &pid_files[n->index];
-    uint32_t cap = (pf && pf->size) ? pf->size : GEN_MAX;
+    uint32_t cap = proc_snapshot_capacity(pf);
     text_t t;
     t.buf = kmalloc(cap);
     t.len = 0;

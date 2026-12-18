@@ -79,7 +79,7 @@ int sched_setaffinity(int pid, size_t size, const cpu_set_t *set) {
 }
 
 int sched_getaffinity(int pid, size_t size, cpu_set_t *set) {
-    // The kernel writes its 8 bytes: the rest of the set is empty (like glibc)
+    // Clear any trailing bytes beyond the size reported by the kernel.
     long n = syscall(SYS_SCHED_GETAFFINITY, pid, (long) (size & ~7UL), (long) set, 0, 0);
     if(n < 0)
         return -1;

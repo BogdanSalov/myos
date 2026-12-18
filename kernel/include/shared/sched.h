@@ -27,8 +27,8 @@
 
 
 /*
- * CPU affinity like glibc/Linux: a set of CPUs (bit i: CPU i). The kernel
- * keeps 64 CPUs (MAX_CPUS); the set has room for 1024 like glibc's.
+ * CPU affinity like glibc/Linux: a set of logical CPU IDs (bit i: CPU i).
+ * The fixed-size libc set holds 1024 CPUs.
  *
  *     cpu_set_t set;
  *     CPU_ZERO(&set);

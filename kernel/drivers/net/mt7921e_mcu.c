@@ -94,25 +94,6 @@ static uint16_t load_le16(const void *ptr) {
     return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
 }
 
-/* Preserve malformed RXD evidence before recycling its DMA descriptor. */
-static void mcu_log_malformed_event(const void *packet, size_t length) {
-    const uint8_t *p = (const uint8_t *) packet;
-    if(packet == NULL || length < MT7921E_MCU_RXD_SIZE) {
-        printk(KERN_WARNING "mt7921e: malformed MCU RX length=%lu (<%u)\n",
-               (unsigned long) length, MT7921E_MCU_RXD_SIZE);
-        return;
-    }
-    printk(KERN_WARNING
-           "mt7921e: malformed MCU RX len=%lu rxd_len=%u pkt_type=0x%04x "
-           "eid=0x%02x seq=%u option=0x%02x ext=0x%02x src=%u\n",
-           (unsigned long) length, load_le16(p + 24U),
-           load_le16(p + 26U), p[28], p[29], p[30], p[32], p[35]);
-    if(length >= 44U)
-        printk(KERN_WARNING
-               "mt7921e: malformed MCU RX TLV prefix="
-               "%02x %02x %02x %02x %02x %02x %02x %02x\n",
-               p[36], p[37], p[38], p[39], p[40], p[41], p[42], p[43]);
-}
 /*
  * Submit a validated Connac2 CHANNEL_SWITCH request. The pure payload builder
  * lives in mt7921e_mcu_sta.c so it can be exercised by the userspace systest.
@@ -367,10 +348,8 @@ static int mcu_event_enqueue(const void *packet, size_t length) {
 
 int mt7921e_mcu_rx_event(const void *packet, size_t length) {
     mt7921e_mcu_event_t event;
-    if(mt7921e_mcu_decode_event(packet, length, &event) < 0) {
-        mcu_log_malformed_event(packet, length);
+    if(mt7921e_mcu_decode_event(packet, length, &event) < 0)
         return 0;
-    }
     return mcu_event_enqueue(packet, length);
 }
 
@@ -489,6 +468,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
     uint8_t *tx_packet = (uint8_t *) kmalloc(4096);
     uint8_t *rx_packet = (uint8_t *) kmalloc(4096);
     int result = -1;
+    const char *failure = NULL;
     int submitted = 0;
     int tx_completed = 0;
     int got_response = no_response ? 1 : 0;
@@ -506,20 +486,8 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
             payload, payload_length);
     if(packet_length < 0)
         goto out;
-    printk(KERN_INFO
-           "mt7921e: MCU TX begin cmd=0x%02x ext=0x%02x seq=%u mode=%s flags=0x%02x payload=%lu packet=%d\n",
-           command, ext_command, sequence, unified ? "UNI" : "legacy",
-           flags, (unsigned long)payload_length, packet_length);
-    if(packet_length >= 48) {
-        printk(KERN_INFO "mt7921e: MCU TXD=%02x%02x%02x%02x%02x%02x%02x%02x header=%02x%02x%02x%02x%02x%02x%02x%02x\n",
-               tx_packet[0], tx_packet[1], tx_packet[2], tx_packet[3],
-               tx_packet[4], tx_packet[5], tx_packet[6], tx_packet[7],
-               tx_packet[32], tx_packet[33], tx_packet[34], tx_packet[35],
-               tx_packet[36], tx_packet[37], tx_packet[38], tx_packet[39]);
-    }
     if(mt7921e_dma_tx_submit(0, tx_packet, (size_t) packet_length) < 0) {
-        printk(KERN_ERR "mt7921e: MCU TX submit failed cmd=0x%02x seq=%u\n",
-               command, sequence);
+        failure = "TX submit failed";
         goto out;
     }
     submitted = 1;
@@ -527,11 +495,8 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
         result = 0;
 
     for(uint32_t elapsed = 0; elapsed < timeout_ms; elapsed++) {
-        if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0) {
+        if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
             tx_completed = 1;
-            printk(KERN_INFO "mt7921e: MCU TX DMA done cmd=0x%02x seq=%u\n",
-                   command, sequence);
-        }
 
         if(!got_response) {
             size_t received = 0;
@@ -541,21 +506,6 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                     mcu_receive_mpdu(rx_packet, received);
                     continue;
                 }
-                printk(KERN_INFO "mt7921e: MCU RX packet cmd=0x%02x want_seq=%u len=%lu rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
-                       command, sequence, (unsigned long)received,
-                       received >= 36U ? (unsigned)(rx_packet[24] | ((uint16_t)rx_packet[25] << 8)) : 0U,
-                       received >= 36U ? rx_packet[26] : 0U,
-                       received >= 36U ? rx_packet[28] : 0U,
-                       received >= 36U ? rx_packet[29] : 0U,
-                       received >= 36U ? rx_packet[30] : 0U,
-                       received >= 36U ? rx_packet[32] : 0U,
-                       received >= 36U ? rx_packet[35] : 0U);
-                if(received >= 52U)
-                    printk(KERN_INFO "mt7921e: MCU RX payload[0..15]=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                           rx_packet[36], rx_packet[37], rx_packet[38], rx_packet[39],
-                           rx_packet[40], rx_packet[41], rx_packet[42], rx_packet[43],
-                           rx_packet[44], rx_packet[45], rx_packet[46], rx_packet[47],
-                           rx_packet[48], rx_packet[49], rx_packet[50], rx_packet[51]);
                 /*
                  * Connac2 PATCH_SEM_CONTROL and PATCH_FINISH_REQ responses
                  * are special: Linux consumes the RXD ext_eid byte at offset
@@ -596,40 +546,34 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                 } else {
                     mt7921e_mcu_event_t event;
                     if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
-                    if(mcu_is_legacy_scan_done(rx_packet, &event) || event.sequence != sequence) {
-                        mcu_event_enqueue(rx_packet, received);
-                    } else if(unified) {
-                        if(event.event_id != 0x01U || event.payload_length < 8U ||
-                           event.payload[0] != command) {
+                        if(mcu_is_legacy_scan_done(rx_packet, &event) || event.sequence != sequence) {
                             mcu_event_enqueue(rx_packet, received);
+                        } else if(unified) {
+                            if(event.event_id != 0x01U || event.payload_length < 8U ||
+                               event.payload[0] != command) {
+                                mcu_event_enqueue(rx_packet, received);
+                            } else {
+                                uint32_t status = load_le32(event.payload + 4U);
+                                if(response && response_capacity >= event.payload_length)
+                                    memcpy(response, event.payload, event.payload_length);
+                                *response_length = event.payload_length;
+                                result = status == 0 ? 0 : -1;
+                                got_response = 1;
+                            }
                         } else {
-                            uint32_t status = load_le32(event.payload + 4U);
-                            if(response && response_capacity >= event.payload_length)
-                                memcpy(response, event.payload, event.payload_length);
-                            *response_length = event.payload_length;
-                            result = status == 0 ? 0 : -1;
+                            if(event.payload_length > response_capacity) {
+                                *response_length = event.payload_length;
+                                result = -2;
+                            } else {
+                                if(event.payload_length && response)
+                                    memcpy(response, event.payload, event.payload_length);
+                                *response_length = event.payload_length;
+                                result = 0;
+                            }
                             got_response = 1;
                         }
-                    } else {
-                        if(event.payload_length > response_capacity) {
-                            *response_length = event.payload_length;
-                            result = -2;
-                        } else {
-                            if(event.payload_length && response)
-                                memcpy(response, event.payload, event.payload_length);
-                            *response_length = event.payload_length;
-                            result = 0;
-                        }
-                        got_response = 1;
-                    }
-                    } else {
-                        printk(KERN_ERR "mt7921e: MCU RX decode rejected cmd=0x%02x seq=%u len=%lu\n",
-                               command, sequence, (unsigned long)received);
-                        mcu_log_malformed_event(rx_packet, received);
                     }
                 }
-            } else if(poll == -1) {
-                printk(KERN_WARNING "mt7921e: discarded malformed MCU RX descriptor\n");
             } else if(poll == -2) {
                 result = -1;
                 goto out;
@@ -641,10 +585,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
         mdelay(1);
     }
 
-    printk(KERN_ERR "mt7921e: MCU command 0x%02x sequence %u timed out (tx_done=%u response=%u)\n",
-           command, sequence, (unsigned)tx_completed, (unsigned)got_response);
-    mt7921e_dma_debug_dump(0);
-    mt7921e_dma_rx_debug_dump();
+    failure = "timed out";
 out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
         tx_completed = 1;
@@ -653,19 +594,18 @@ out:
         irq_flags = spin_lock_irqsave(&mcu_state_lock);
         mcu_transport_fault = 1;
         spin_unlock_irqrestore(&mcu_state_lock, irq_flags);
-        printk(KERN_ERR "mt7921e: MCU TX did not complete; transport disabled\n");
     }
     if(tx_packet)
         kfree(tx_packet);
     if(rx_packet)
         kfree(rx_packet);
 
-    if(result == 0)
-        printk(KERN_INFO "mt7921e: MCU transaction complete cmd=0x%02x seq=%u response_len=%lu\n",
-               command, sequence, (unsigned long)*response_length);
-    else
-        printk(KERN_ERR "mt7921e: MCU transaction failed cmd=0x%02x seq=%u result=%d response_len=%lu\n",
-               command, sequence, result, (unsigned long)*response_length);
+    if(result < 0 || failure)
+        printk(KERN_ERR "mt7921e: MCU cmd=0x%02x seq=%u %s (result=%d tx_done=%u response=%u len=%lu)%s\n",
+               command, sequence, failure ? failure : "failed", result,
+               (unsigned)tx_completed, (unsigned)got_response,
+               (unsigned long)*response_length,
+               submitted && !tx_completed ? "; transport disabled" : "");
 
     irq_flags = spin_lock_irqsave(&mcu_state_lock);
     mcu_transaction_active = 0;
@@ -719,15 +659,12 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
 
     uint8_t response[MT7921E_MCU_MAX_PAYLOAD];
     size_t response_length = 0;
-    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: sending CE query command=0x8a\n");
     if(mt7921e_mcu_send(0x8aU, 0, MT7921E_MCU_F_QUERY,
                         NULL, 0, response, sizeof(response),
                         &response_length, 3000U) < 0) {
         printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: MCU transaction failed\n");
         return -1;
     }
-    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: response received (%lu bytes)\n",
-           (unsigned long)response_length);
     if(response_length < 4U) {
         printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: response too short (%lu < 4)\n",
                (unsigned long)response_length);
@@ -736,8 +673,6 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
 
     uint16_t count = (uint16_t) response[0] |
                      ((uint16_t) response[1] << 8);
-    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: firmware reports %u TLV element(s)\n",
-           count);
     size_t offset = 4U;
     for(uint16_t i = 0; i < count; i++) {
         if(offset > response_length || response_length - offset < 8U) {
@@ -748,8 +683,6 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
         uint32_t type = load_le32(response + offset);
         uint32_t length = load_le32(response + offset + 4U);
         offset += 8U;
-        printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: TLV %u type=%u len=%u offset=%lu\n",
-               i, type, length, (unsigned long)offset);
         if(length > response_length - offset) {
             printk(KERN_ERR "mt7921e: GET_NIC_CAPAB: TLV %u overruns response (len=%u remaining=%lu)\n",
                    i, length, (unsigned long)(response_length - offset));
@@ -814,12 +747,6 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
                capabilities->spatial_streams);
         return -1;
     }
-    printk(KERN_INFO "mt7921e: GET_NIC_CAPAB: validated MAC=%02x:%02x:%02x:%02x:%02x:%02x NSS=%u HT=%u VHT=%u HE=%u\n",
-           capabilities->mac_address[0], capabilities->mac_address[1],
-           capabilities->mac_address[2], capabilities->mac_address[3],
-           capabilities->mac_address[4], capabilities->mac_address[5],
-           capabilities->spatial_streams, capabilities->ht,
-           capabilities->vht, capabilities->he);
     return 0;
 }
 

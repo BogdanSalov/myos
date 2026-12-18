@@ -10,6 +10,7 @@
 #include <proc/atomic.h>
 #include <boot_info.h>
 #include <mm/mm.h>
+#include <mm/kheap.h>
 #include <mm/paging.h>
 #include <shared/string.h>
 #include <kmsg.h>
@@ -21,8 +22,11 @@
 #define MSR_GS_BASE         0xC0000101
 #define MSR_KERNEL_GS_BASE  0xC0000102
 
-static cpu_t cpus[MAX_CPUS];
+static cpu_t boot_cpu;
+static cpu_t *boot_cpu_table[] = { &boot_cpu };
+static cpu_t **cpus = boot_cpu_table;
 static int ncpus = 1;
+static int online_cpus = 1;
 static int page_ok = 0;
 
 static void wrmsr(uint32_t msr, uint64_t v) {
@@ -35,7 +39,7 @@ void percpu_set_gs(cpu_t *c) {
 }
 
 void percpu_early_init() {
-    cpu_t *c = &cpus[0];
+    cpu_t *c = &boot_cpu;
     c->self = c;
     c->id = 0;
     c->online = 1;
@@ -44,21 +48,22 @@ void percpu_early_init() {
 }
 
 cpu_t *get_cpu(int i) {
-    return (i >= 0 && i < ncpus) ? &cpus[i] : NULL;
+    return (i >= 0 && i < ncpus) ? cpus[i] : NULL;
 }
 
-cpu_t *cpu_by_apic(uint8_t apic) {
-    for(int i = 0; i < ncpus; i++)
-        if(cpus[i].apic_id == apic)
-            return &cpus[i];
+cpu_t *cpu_by_apic(uint32_t apic) {
+    int count = __atomic_load_n(&ncpus, __ATOMIC_ACQUIRE);
+    for(int i = 0; i < count; i++)
+        if(cpus[i]->apic_id == apic)
+            return cpus[i];
     return NULL;
 }
 
 cpu_t *this_cpu_safe() {
     if(!apic_enabled() || ncpus == 1)
-        return &cpus[0];
-    cpu_t *c = cpu_by_apic(lapic_read(0x20) >> 24);
-    return c ? c : &cpus[0];
+        return &boot_cpu;
+    cpu_t *c = cpu_by_apic(lapic_id());
+    return c ? c : &boot_cpu;
 }
 
 int cpu_count() {
@@ -66,10 +71,12 @@ int cpu_count() {
 }
 
 int cpu_online_count() {
-    int n = 0;
-    for(int i = 0; i < ncpus; i++)
-        n += cpus[i].online;
-    return n;
+    return __atomic_load_n(&online_cpus, __ATOMIC_ACQUIRE);
+}
+
+void cpu_mark_online(cpu_t *cpu) {
+    __atomic_store_n(&cpu->online, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&online_cpus, 1, __ATOMIC_RELEASE);
 }
 
 /**
@@ -78,16 +85,36 @@ int cpu_online_count() {
  */
 void smp_detect_cpus() {
     acpi_info_t *a = acpi_get_info();
-    cpus[0].apic_id = apic_id();
-    for(int i = 0; i < a->ncpus && ncpus < MAX_CPUS; i++) {
-        if(a->cpu_apic_id[i] == cpus[0].apic_id)
-            continue;
-        cpu_t *c = &cpus[ncpus];
-        memset(c, 0, sizeof(*c));
-        c->self = c;
-        c->id = ncpus++;
-        c->apic_id = a->cpu_apic_id[i];
+    boot_cpu.apic_id = apic_id();
+    int capacity = a->ncpus >= CPU_SETSIZE ? CPU_SETSIZE : a->ncpus + 1;
+    if(capacity > 1) {
+        cpu_t **table = kmalloc((size_t) capacity * sizeof(*table));
+        if(table) {
+            int count = 1;
+            table[0] = &boot_cpu;
+            for(int i = 0; i < a->ncpus && count < capacity; i++) {
+                uint32_t id = a->cpu_apic_id[i];
+                if(id == boot_cpu.apic_id || (!apic_is_x2apic() && id >= 255))
+                    continue;
+                cpu_t *c = kmalloc(sizeof(*c));
+                if(!c) {
+                    printk(KERN_WARNING "SMP: no memory for CPU %u\n", id);
+                    break;
+                }
+                memset(c, 0, sizeof(*c));
+                c->self = c;
+                c->id = count;
+                c->apic_id = id;
+                table[count++] = c;
+            }
+            cpus = table;
+            __atomic_store_n(&ncpus, count, __ATOMIC_RELEASE);
+        } else {
+            printk(KERN_WARNING "SMP: no memory for CPU table\n");
+        }
     }
+    if(a->ncpus > CPU_SETSIZE)
+        printk(KERN_WARNING "SMP: at most %d CPUs fit the affinity ABI\n", CPU_SETSIZE);
     // The start code of the other CPUs runs in real mode at AP_TRAMPOLINE: usable
     // RAM below 1MB, inside the kernel area (never given away by the memory manager)
     boot_info_t *bi = get_boot_info();
@@ -100,10 +127,8 @@ void smp_detect_cpus() {
             ok = 1;
     }
     page_ok = ok;
-    printk("SMP: %d CPU%s (APIC ids:", ncpus, ncpus == 1 ? "" : "s");
-    for(int i = 0; i < ncpus; i++)
-        printk(" %u", cpus[i].apic_id);
-    printk("), 1 running; start page 0x%x %s\n", AP_TRAMPOLINE, ok ? "free" : "NOT usable");
+    printk("SMP: %d CPU%s detected, boot APIC ID %u; start page 0x%x %s\n",
+           ncpus, ncpus == 1 ? "" : "s", boot_cpu.apic_id, AP_TRAMPOLINE, ok ? "free" : "NOT usable");
 }
 
 int smp_page_ok() {
@@ -191,7 +216,6 @@ static void tlb_ipi(struct regs *r) {
 }
 
 static int tlb_ipi_installed = 0;
-static int tlb_timeouts = 0;
 
 /*
  * Asks the other CPUs to flush addr (TLB_ALL_USER: their whole user TLB) and
@@ -200,10 +224,6 @@ static int tlb_timeouts = 0;
  * process). A CPU that loads pdir later reloads CR3, which flushes it anyway
  */
 static void tlb_shootdown(uint64_t addr, void *pdir) {
-    if(!tlb_ipi_installed) {
-        install_ir(IRQ_IPI_TLB, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &tlb_ipi);
-        tlb_ipi_installed = 1;
-    }
     uint64_t f;
     while(!spin_trylock_irqsave(&tlb_lock, &f)) {
         uint64_t g = irq_save();
@@ -211,24 +231,37 @@ static void tlb_shootdown(uint64_t addr, void *pdir) {
         irq_restore(g);
         cpu_relax();
     }
+    if(!tlb_ipi_installed) {
+        install_ir(IRQ_IPI_TLB, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &tlb_ipi);
+        tlb_ipi_installed = 1;
+    }
     cpu_t *me = this_cpu();
+    cpu_set_t targets = {0};
     for(int i = 0; i < ncpus; i++) {
-        cpu_t *c = &cpus[i];
+        cpu_t *c = cpus[i];
         if(c == me || !c->online || (pdir && c->pdir != pdir))
             continue;
+        CPU_SET(i, &targets);
         c->tlb_addr = addr;
         smp_mb();
         c->tlb_pending = 1;
         lapic_send_ipi(c->apic_id, IRQ_IPI_TLB);
     }
-    for(int i = 0; i < ncpus; i++) {
-        uint64_t start = clock_ns();
-        while(cpus[i].tlb_pending && clock_ns() - start < NSEC_PER_SEC)
-            cpu_relax();
-        if(cpus[i].tlb_pending) {
-            cpus[i].tlb_pending = 0;
-            if(tlb_timeouts++ < 4)
-                printk(KERN_ERR "BUG: CPU %d did not flush its TLB in 1 s (interrupts off too long?)\n", i);
+    /* Waiting can run with interrupts off even in PIT mode. A local TSC
+     * timeout works without timer interrupts or cross-CPU TSC agreement. */
+    uint64_t start = rdtsc(), cycles = tsc_hz();
+    if(!cycles)
+        cycles = 4000000000ULL;
+    for(int word = 0; word < (ncpus + 63) / 64; word++) {
+        unsigned long bits = targets.bits[word];
+        while(bits) {
+            int i = word * 64 + __builtin_ctzl(bits);
+            bits &= bits - 1;
+            while(cpus[i]->tlb_pending) {
+                if(rdtsc() - start >= cycles)
+                    panic("CPU %d did not acknowledge TLB invalidation", i);
+                cpu_relax();
+            }
         }
     }
     spin_unlock_irqrestore(&tlb_lock, f);
@@ -256,7 +289,7 @@ void tlb_flush_user(void *pdir, uint64_t start, uint64_t end) {
     cpu_t *me = this_cpu();
     int others = 0;
     for(int i = 0; i < ncpus && !others; i++)
-        others = &cpus[i] != me && cpus[i].online && cpus[i].pdir == pdir;
+        others = cpus[i] != me && cpus[i]->online && cpus[i]->pdir == pdir;
     if(!others) {
         irq_restore(f);
         return;

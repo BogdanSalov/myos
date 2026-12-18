@@ -1,17 +1,9 @@
 /*
  * Starting the other CPUs (application processors, APs) and the CPU topology
  *
- * smp_boot (boot CPU, from kmain): copies kernel/arch/x86_64/trampoline.asm to AP_TRAMPOLINE,
- * then for each CPU of the ACPI MADT: a kernel stack, INIT, SIPI, SIPI, and
- * waits until the AP reached ap_entry. The AP compares its TSC with the boot
- * CPU's (kernel/arch/x86_64/clock.c) while the boot CPU answers, then sets up its own
- * descriptor tables, local APIC and timer, and is online.
- *
- * A started AP runs no threads until the scheduler gives it an idle thread
- * (main_proc -> sched_start_cpus): until then it waits in hlt and only takes
- * its timer (once a second), the TLB shootdown IPI and NMIs (panic). Then it
- * enters the scheduler (sched_enter_cpu, cpu_t.sched_ready). The hardware
- * interrupts (I/O APIC, MSI) all go to the boot CPU.
+ * The BSP issues INIT and SIPI in batches. A trampoline selects the AP's
+ * immutable startup record using its local APIC ID. The BSP then compares
+ * TSCs individually and releases initialized APs to the scheduler.
  *
  * Kernel command line: nosmp (only the boot CPU), maxcpus=N; crashtest=tsc and
  * crashtest=tscfail: CPU 1 acts as if its TSC were a second behind, which the
@@ -28,6 +20,7 @@
 #include <arch/x86_64/fpu.h>
 #include <arch/x86_64/hal.h>
 #include <mm/kstack.h>
+#include <mm/kheap.h>
 #include <arch/x86_64/syscall.h>
 #include <mm/paging.h>
 #include <mm/mm.h>
@@ -39,20 +32,33 @@
 
 extern uint8_t ap_trampoline_start[], ap_trampoline_end[], ap_trampoline_data[];
 
-// The data part of kernel/arch/x86_64/trampoline.asm (same order)
+/* The trampoline assembles these layouts without a C stack. */
+struct ap_start {
+    uint32_t apic_id;
+    uint32_t reserved;
+    uint64_t stack;
+    cpu_t *cpu;
+};
 struct ap_boot {
     uint64_t cr3;
     uint64_t efer;
-    uint64_t stack;
     uint64_t entry;
-    uint64_t cpu;
-} __attribute__((packed));
+    const struct ap_start *cpus;
+    uint32_t count;
+    uint32_t x2apic;
+};
 
-// What the APs copy from the boot CPU
+_Static_assert(sizeof(struct ap_start) == 24 &&
+               __builtin_offsetof(struct ap_start, stack) == 8 &&
+               __builtin_offsetof(struct ap_start, cpu) == 16, "AP trampoline CPU layout");
+_Static_assert(sizeof(struct ap_boot) == 40 &&
+               __builtin_offsetof(struct ap_boot, x2apic) == 36, "AP trampoline data layout");
+
+enum { AP_STARTING, AP_ARRIVED, AP_SYNC, AP_ACCEPTED, AP_READY, AP_FAILED };
+#define AP_BATCH 32
+
 static uint64_t bsp_cr0, bsp_cr4, bsp_pat;
-static int has_pat;
-static volatile int ap_alive;       // the AP reached ap_entry
-static int tsc_skew_test;
+static int has_pat, release_aps;
 
 #define STACK_TOP(s)    ((uint64_t) (s) + KSTACK_PAGES * 4096)
 
@@ -151,17 +157,31 @@ int cpu_smt_siblings(cpu_t *a, cpu_t *b) {
     return a != b && a->package_id == b->package_id && a->core_id == b->core_id;
 }
 
-// Threads per core among the started CPUs
-static void count_smt() {
+/* Build each core's circular list once. Scheduling only walks its siblings. */
+static int build_smt_groups(void) {
+    int cores = 0;
     for(int i = 0; i < cpu_count(); i++) {
         cpu_t *c = get_cpu(i);
         if(!c->online)
             continue;
+        c->smt_next = c;
         c->smt_threads = 1;
-        for(int j = 0; j < cpu_count(); j++)
-            if(get_cpu(j)->online && cpu_smt_siblings(c, get_cpu(j)))
-                c->smt_threads++;
+        int j;
+        for(j = 0; j < i; j++) {
+            cpu_t *peer = get_cpu(j);
+            if(!peer->online || !cpu_smt_siblings(c, peer))
+                continue;
+            c->smt_next = peer->smt_next;
+            peer->smt_next = c;
+            c->smt_threads = peer->smt_threads + 1;
+            for(cpu_t *sibling = c->smt_next; sibling != c; sibling = sibling->smt_next)
+                sibling->smt_threads = c->smt_threads;
+            break;
+        }
+        if(j == i)
+            cores++;
     }
+    return cores;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -173,8 +193,8 @@ static void count_smt() {
  * tables, its own stack, interrupts off. Never returns
  */
 void ap_entry(cpu_t *c) {
-    gdt_load();
     percpu_set_gs(c);
+    gdt_init();
     c->pdir = get_kern_directory();     // the trampoline loaded the boot CPU's CR3 (kmain: the kernel's)
     idt_load();
     // Control registers as on the boot CPU (WP, FPU/SSE bits), then the FPU
@@ -187,87 +207,111 @@ void ap_entry(cpu_t *c) {
     syscall_init_cpu();
     lapic_init_ap();
     cpu_topology_detect(c);
-    smp_mb();
-    ap_alive = 1;
+    int expected = AP_STARTING;
+    if(!__atomic_compare_exchange_n(&c->ap_stage, &expected, AP_ARRIVED, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        goto failed;
+    int stage;
+    while((stage = __atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE)) == AP_ARRIVED)
+        asm volatile("sti; hlt; cli" ::: "memory");
+    if(stage != AP_SYNC)
+        goto failed;
     tsc_sync_ap(c);
+    while((stage = __atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE)) == AP_SYNC)
+        asm volatile("sti; hlt; cli" ::: "memory");
+    if(stage != AP_ACCEPTED)
+        goto failed;
+
+    /* Only the BSP may switch the clock source while synchronizing the APs. */
+    while(!__atomic_load_n(&release_aps, __ATOMIC_ACQUIRE))
+        asm volatile("sti; hlt; cli" ::: "memory");
     timer_init_ap();
-    smp_mb();
-    c->online = 1;
+    expected = AP_ACCEPTED;
+    if(!__atomic_compare_exchange_n(&c->ap_stage, &expected, AP_READY, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        goto failed;
     // Wait for the scheduler (sched_start_cpus gives this CPU its idle thread)
     while(1) {
         asm volatile("sti; hlt; cli");
         if(this_cpu_read(idle))
             sched_enter_cpu();
     }
+failed:
+    for(;;)
+        asm volatile("cli; hlt");
 }
 
 /* ------------------------------------------------------------------------- */
 /* Boot CPU side                                                             */
 /* ------------------------------------------------------------------------- */
 
-static int wait_flag(volatile int *flag, uint64_t ms) {
-    uint64_t end = clock_ns() + ms * NSEC_PER_MSEC;
-    while(!*flag) {
-        if(clock_ns() > end)
+static int prepare_ap(struct ap_start *start) {
+    cpu_t *c = start->cpu;
+    void *stacks[4] = {0};
+    for(int i = 0; i < 4; i++) {
+        stacks[i] = kstack_alloc();
+        if(!stacks[i]) {
+            for(int j = 0; j < i; j++)
+                kstack_free(stacks[j]);
+            printk(KERN_WARNING "SMP: no memory for CPU %d stacks\n", c->id);
             return 0;
-        asm volatile("pause");
+        }
     }
+    c->ap_stack = stacks[0];
+    c->df_stack = stacks[1];
+    c->ist_stacks[0] = stacks[2];
+    c->ist_stacks[1] = stacks[3];
+    start->stack = STACK_TOP(c->ap_stack);
     return 1;
 }
 
-/**
- * Starts one AP; 1 if it is online
- */
-static int start_ap(cpu_t *c, struct ap_boot *boot) {
-    void *stack = kstack_alloc(), *df = kstack_alloc();
-    if(stack == NULL || df == NULL) {
-        kstack_free(stack);
-        kstack_free(df);
-        printk(KERN_ERR "SMP: no memory for the stacks of CPU %d\n", c->id);
-        return 0;
-    }
-    c->ap_stack = stack;
-    c->df_stack = df;           // install_tss_cpu replaces it with the top
-    boot->stack = STACK_TOP(stack);
-    boot->cpu = (uint64_t) c;
-    ap_alive = 0;
-    tsc_sync_prepare();
-    // crashtest=tsc|tscfail: CPU 1 reads its TSC as if it were a second behind
-    if(c->id == 1 && tsc_skew_test)
-        tsc_sync_simulate(-(int64_t) (tsc_hz() ? tsc_hz() : 1000000000ULL), tsc_skew_test == 1);
+static void launch_batch(cpu_t **batch, int count) {
     smp_mb();
-
-    printk(KERN_DEBUG "SMP: starting CPU %d (APIC id %u)\n", c->id, c->apic_id);
-    // INIT, 10 ms, SIPI, 200 us, SIPI (a started CPU ignores the second one)
-    lapic_send_init(c->apic_id);
+    for(int i = 0; i < count; i++)
+        lapic_send_init(batch[i]->apic_id);
     mdelay(10);
-    for(int i = 0; i < 2 && !ap_alive; i++) {
-        lapic_send_sipi(c->apic_id, AP_TRAMPOLINE >> 12);
+    for(int attempt = 0; attempt < 2; attempt++) {
+        for(int i = 0; i < count; i++) {
+            cpu_t *c = batch[i];
+            if(__atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE) == AP_STARTING)
+                lapic_send_sipi(c->apic_id, AP_TRAMPOLINE >> 12);
+        }
         udelay(200);
     }
-    // Emulators without hardware help can be slow to get there
-    if(!wait_flag(&ap_alive, 1000)) {
+}
+
+static int sync_ap(cpu_t *c, uint64_t deadline) {
+    while(__atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE) == AP_STARTING && clock_ns() < deadline)
+        cpu_relax();
+    int expected = AP_ARRIVED;
+    if(!__atomic_compare_exchange_n(&c->ap_stage, &expected, AP_SYNC, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         printk(KERN_WARNING "SMP: CPU %d (APIC id %u) did not start\n", c->id, c->apic_id);
-        // Its stacks stay: it might still wake up and use them
-        return 0;
+        goto failed;
     }
-    if(!tsc_sync_bsp()) {
-        printk(KERN_ERR "SMP: CPU %d stopped answering while its TSC was compared\n", c->id);
-        return 0;
+    lapic_send_ipi(c->apic_id, IRQ_IPI_RESCHED);
+    if(!tsc_sync_bsp(c)) {
+        printk(KERN_ERR "SMP: CPU %d stopped answering during TSC synchronization\n", c->id);
+        goto failed;
     }
-    if(c->tsc_sync == TSC_SYNC_FAILED)
-        printk(KERN_WARNING "SMP: TSC of CPU %d is %ld cycles off CPU 0's and can't be moved\n", c->id,
-               (long) c->tsc_skew);
-    else if(c->tsc_sync == TSC_SYNC_ADJUSTED)
+    if(c->tsc_sync == TSC_SYNC_FAILED) {
+        printk(KERN_WARNING "SMP: TSC of CPU %d is %ld cycles off CPU 0's and can't be moved\n",
+               c->id, (long) c->tsc_skew);
+        clock_tsc_unsynced();
+        if(clock_source() == CLOCK_SRC_TSC)
+            goto failed;
+    } else if(c->tsc_sync == TSC_SYNC_ADJUSTED) {
         printk("SMP: TSC of CPU %d moved by %ld cycles (left: %ld, round trip %lu)\n", c->id,
                (long) c->tsc_adjusted, (long) c->tsc_skew, (unsigned long) c->tsc_rtt);
-    if(c->tsc_sync == TSC_SYNC_FAILED)
-        clock_tsc_unsynced();
-    if(!wait_flag(&c->online, 1000)) {
-        printk(KERN_WARNING "SMP: CPU %d started but did not get online\n", c->id);
-        return 0;
     }
+    __atomic_store_n(&c->ap_stage, AP_ACCEPTED, __ATOMIC_RELEASE);
     return 1;
+failed:
+    /* A late AP can still read its trampoline record and use its stacks. */
+    int prior = __atomic_exchange_n(&c->ap_stage, AP_FAILED, __ATOMIC_ACQ_REL);
+    if(prior == AP_ARRIVED || prior == AP_SYNC)
+        lapic_send_ipi(c->apic_id, IRQ_IPI_RESCHED);
+    return 0;
 }
 
 void smp_boot() {
@@ -275,14 +319,15 @@ void smp_boot() {
     cpu_topology_detect(bsp);
     bsp->smt_threads = 1;
     char val[8];
-    int max = MAX_CPUS;
+    int max = cpu_count();
     if(cmdline_get("maxcpus", val, sizeof(val)))
         max = atoi(val) > 0 ? atoi(val) : 1;
     if(cmdline_get("nosmp", val, sizeof(val)))
         max = 1;
     char crash[16];
-    if(cmdline_get("crashtest", crash, sizeof(crash)))
-        tsc_skew_test = strcmp(crash, "tsc") == 0 ? 1 : strcmp(crash, "tscfail") == 0 ? 2 : 0;
+    if(cmdline_get("crashtest", crash, sizeof(crash)) &&
+       (!strcmp(crash, "tsc") || !strcmp(crash, "tscfail")))
+        tsc_sync_simulate(-(int64_t) (tsc_hz() ? tsc_hz() : NSEC_PER_SEC), !strcmp(crash, "tsc"));
     if(!apic_enabled() || cpu_count() < 2 || max < 2)
         return;
     if(!smp_page_ok()) {
@@ -290,6 +335,16 @@ void smp_boot() {
         return;
     }
 
+    int count = cpu_count() - 1;
+    struct ap_start *records = kmalloc((size_t) count * sizeof(*records));
+    if(!records) {
+        printk(KERN_WARNING "SMP: no memory for AP startup records\n");
+        return;
+    }
+    for(int i = 0; i < count; i++) {
+        cpu_t *c = get_cpu(i + 1);
+        records[i] = (struct ap_start){ .apic_id = c->apic_id, .cpu = c };
+    }
     uint64_t efer;
     asm volatile("mov %%cr0, %0" : "=r" (bsp_cr0));
     asm volatile("mov %%cr4, %0" : "=r" (bsp_cr4));
@@ -313,19 +368,55 @@ void smp_boot() {
     // which resets the whole PC). Linux clears it too. LMA comes on with paging
     boot->efer = efer & ~(1ULL << 10);
     boot->entry = (uint64_t) &ap_entry;
+    boot->cpus = records;
+    boot->count = count;
+    boot->x2apic = apic_is_x2apic();
 
-    int started = 1;
+    int accepted = 1;
     uint64_t t0 = clock_ns();
-    for(int i = 1; i < cpu_count() && started < max; i++)
-        started += start_ap(get_cpu(i), boot);
-    count_smt();
-
-    int cores = 0;
-    for(int i = 0; i < cpu_count(); i++) {
-        cpu_t *c = get_cpu(i);
-        if(c->online && c->smt_id == 0)
-            cores++;
+    tsc_sync_prepare();
+    for(int i = 0; i < count && accepted < max; ) {
+        cpu_t *batch[AP_BATCH];
+        int n = 0;
+        while(i < count && n < AP_BATCH && accepted + n < max) {
+            struct ap_start *record = &records[i++];
+            if(prepare_ap(record))
+                batch[n++] = record->cpu;
+        }
+        if(n == 0)
+            continue;
+        launch_batch(batch, n);
+        uint64_t deadline = clock_ns() + NSEC_PER_SEC;
+        for(int j = 0; j < n; j++)
+            accepted += sync_ap(batch[j], deadline);
     }
+    __atomic_store_n(&release_aps, 1, __ATOMIC_RELEASE);
+    for(int i = 1; i < cpu_count(); i++) {
+        cpu_t *c = get_cpu(i);
+        if(__atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE) == AP_ACCEPTED)
+            lapic_send_ipi(c->apic_id, IRQ_IPI_RESCHED);
+    }
+    uint64_t deadline = clock_ns() + NSEC_PER_SEC;
+    int started = 1;
+    for(int i = 1; i < cpu_count(); i++) {
+        cpu_t *c = get_cpu(i);
+        int stage;
+        while((stage = __atomic_load_n(&c->ap_stage, __ATOMIC_ACQUIRE)) == AP_ACCEPTED &&
+              clock_ns() < deadline)
+            cpu_relax();
+        if(stage == AP_ACCEPTED) {
+            if(__atomic_compare_exchange_n(&c->ap_stage, &stage, AP_FAILED, 0,
+                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                printk(KERN_WARNING "SMP: CPU %d started but did not get online\n", c->id);
+                continue;
+            }
+        }
+        if(stage == AP_READY) {
+            cpu_mark_online(c);
+            started++;
+        }
+    }
+    int cores = build_smt_groups();
     printk("SMP: %d of %d CPUs running (%d core%s%s), started in %lu ms, TSC %s\n", started, cpu_count(), cores,
            cores == 1 ? "" : "s", started > cores ? ", hyper-threading" : "",
            (unsigned long) ((clock_ns() - t0) / NSEC_PER_MSEC), tsc_synchronized() ? "in step" : "NOT in step");

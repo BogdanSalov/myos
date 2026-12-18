@@ -67,12 +67,53 @@ bits 64
     xor eax, eax
     mov fs, ax
     mov gs, ax
-    mov rsp, [T(tr_stack)]
-    mov rdi, [T(tr_cpu)]
+    ; Read the local APIC's own ID before selecting a stack. Use the same
+    ; APIC mode as the BSP so sparse and full-width x2APIC IDs match MADT.
+    cmp dword [T(tr_x2apic)], 0
+    je .xapic_id
+    mov ecx, 0x1B                       ; IA32_APIC_BASE
+    rdmsr
+    test eax, 1 << 11
+    jnz .enable_x2apic
+    or eax, 1 << 11
+    wrmsr
+.enable_x2apic:
+    test eax, 1 << 10
+    jnz .read_x2apic_id
+    or eax, 1 << 10
+    wrmsr
+.read_x2apic_id:
+    mov ecx, 0x802                      ; x2APIC ID MSR
+    rdmsr
+    jmp .find_cpu
+.xapic_id:
+    mov eax, 1
+    cpuid
+    mov eax, ebx
+    shr eax, 24
+.find_cpu:
+    mov rsi, [T(tr_cpus)]
+    mov ecx, [T(tr_count)]
+.next_cpu:
+    test ecx, ecx
+    jz .halt
+    cmp eax, [rsi]
+    je .found
+    add rsi, 24                         ; sizeof(struct ap_start)
+    dec ecx
+    jmp .next_cpu
+.found:
+    mov rsp, [rsi + 8]
+    test rsp, rsp
+    jz .halt
+    mov rdi, [rsi + 16]
     mov rax, [T(tr_entry)]
     xor ebp, ebp                        ; end of the frame chain (backtraces)
     push rbp                            ; return address 0, stack aligned like after a call
     jmp rax
+.halt:
+    hlt
+    jmp .halt
 
 align 8
 tr_gdt:
@@ -86,14 +127,15 @@ tr_gdt_ptr:
     dw tr_gdt_end - tr_gdt - 1
     dd T(tr_gdt)
 
-; Filled by the boot CPU for each AP (struct ap_boot in kernel/arch/x86_64/smp.c)
+; Shared immutable boot parameters (struct ap_boot in kernel/arch/x86_64/smp.c)
 align 8
 ap_trampoline_data:
 tr_cr3:     dq 0
 tr_efer:    dq 0
-tr_stack:   dq 0
 tr_entry:   dq 0
-tr_cpu:     dq 0
+tr_cpus:    dq 0
+tr_count:   dd 0
+tr_x2apic:  dd 0
 ap_trampoline_end:
 
 section .note.GNU-stack noalloc noexec nowrite progbits

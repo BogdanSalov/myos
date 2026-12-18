@@ -23,8 +23,7 @@
  * 64 bit GDT: in long mode base and limit of code/data segments are ignored,
  * what matters are the type, the privilege level and the L (64 bit) bit.
  */
-// Segments, then one TSS descriptor (16 bytes) per CPU from 0x28 (shared by all the CPUs)
-static uint64_t gdt[5 + 2 * MAX_CPUS] __attribute__((aligned(16))) = {
+static const uint64_t segments[] = {
     0,                          // 0x00 null
     0x00AF9A000000FFFFULL,      // 0x08 kernel code (64 bit, DPL 0)
     0x00CF92000000FFFFULL,      // 0x10 kernel data
@@ -32,18 +31,11 @@ static uint64_t gdt[5 + 2 * MAX_CPUS] __attribute__((aligned(16))) = {
     0x00CFF2000000FFFFULL,      // 0x20 user data (DPL 3)
 };
 
-static struct gdt_ptr gdtr;
-
+/* Every CPU uses the same selectors with its own GDT and TSS descriptor. */
 void gdt_init() {
-    gdtr.limit = sizeof(gdt) - 1;
-    gdtr.base = (uint64_t) &gdt;
-    gdt_load();
-}
-
-/**
- * Loads the GDT on this CPU (the boot CPU, then each AP when it starts)
- */
-void gdt_load() {
+    cpu_t *cpu = this_cpu_raw();
+    memcpy(cpu->gdt, segments, sizeof(segments));
+    struct gdt_ptr gdtr = { sizeof(cpu->gdt) - 1, (uint64_t) cpu->gdt };
     // Loading GS below clears its base: keep the per-CPU pointer
     uint32_t lo, hi;
     asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0xC0000101));
@@ -68,13 +60,14 @@ void gdt_load() {
 /**
  * Writes the 16 bytes TSS descriptor
  */
-void gdt_set_tss(int cpu, uint64_t base, uint32_t limit) {
+void gdt_set_tss(uint64_t base, uint32_t limit) {
     uint64_t low = 0;
     low |= limit & 0xFFFF;
     low |= (base & 0xFFFFFF) << 16;
     low |= (uint64_t) 0x89 << 40;           // present, 64 bit TSS (available)
     low |= (uint64_t) ((limit >> 16) & 0xF) << 48;
     low |= ((base >> 24) & 0xFF) << 56;
-    gdt[5 + 2 * cpu] = low;
-    gdt[6 + 2 * cpu] = base >> 32;
+    cpu_t *cpu = this_cpu_raw();
+    cpu->gdt[5] = low;
+    cpu->gdt[6] = base >> 32;
 }

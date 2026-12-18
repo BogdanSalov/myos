@@ -312,10 +312,8 @@ int mt7921e_mcu_driver_own(void) {
     if(dma_mmio == NULL || !rings_prepared || !dma_running)
         return -1;
     /* Linux mt7921e_mcu_init() performs TOP_LPCR ownership after DMA init. */
-    printk(KERN_INFO "mt7921e: MCU init: requesting TOP_LPCR driver ownership\n");
     if(driver_own() < 0)
         return -1;
-    printk(KERN_INFO "mt7921e: MCU init: TOP_LPCR driver ownership acquired\n");
 
     uint32_t pcie_pm = mmio_read32(dma_mmio, MT7921E_PCIE_MAC_PM);
     mmio_write32(dma_mmio, MT7921E_PCIE_MAC_PM,
@@ -325,7 +323,6 @@ int mt7921e_mcu_driver_own(void) {
         printk(KERN_ERR "mt7921e: unable to disable PCIe L0s\n");
         return -1;
     }
-    printk(KERN_INFO "mt7921e: MCU init: PCIe L0s disabled\n");
     return 0;
 }
 
@@ -336,34 +333,26 @@ int mt7921e_power_init(volatile void *mmio, size_t mmio_size) {
         return -1;
     dma_mmio = (volatile uint8_t *) mmio;
 
-    printk(KERN_INFO "mt7921e: PCIe probe: request firmware ownership\n");
     if(pcie_firmware_own() < 0)
         goto fail;
-    printk(KERN_INFO "mt7921e: PCIe probe: firmware ownership synchronized\n");
-    printk(KERN_INFO "mt7921e: PCIe probe: request driver ownership\n");
     if(pcie_driver_own() < 0)
         goto fail;
-    printk(KERN_INFO "mt7921e: PCIe probe: driver ownership synchronized\n");
 
     /* Match mt792x_wfsys_reset(): assert reset for 50 ms, then poll INIT_DONE. */
-    printk(KERN_INFO "mt7921e: PCIe probe: asserting WFSYS reset for 50 ms\n");
     if(l1_update(MT7921E_WFSYS_SW_RST_B, MT7921E_WFSYS_RESET_B, 0U) < 0)
         goto fail;
     mdelay(50U);
     if(l1_update(MT7921E_WFSYS_SW_RST_B, 0U,
                  MT7921E_WFSYS_RESET_B) < 0)
         goto fail;
-    printk(KERN_INFO "mt7921e: PCIe probe: WFSYS reset released; waiting INIT_DONE\n");
 
     for(uint32_t elapsed = 0; elapsed < MT7921E_WFSYS_READY_TIMEOUT_MS;
         elapsed++) {
         uint32_t value;
         if(l1_read(MT7921E_WFSYS_SW_RST_B, &value) < 0)
             goto fail;
-        if(value & MT7921E_WFSYS_INIT_DONE) {
-            printk(KERN_INFO "mt7921e: PCIe ownership acquired; WFSYS reset and initialized\n");
+        if(value & MT7921E_WFSYS_INIT_DONE)
             return 0;
-        }
         mdelay(1);
     }
 
@@ -558,8 +547,6 @@ int mt7921e_power_release(volatile void *mmio, size_t mmio_size) {
     if(result == 0 && pcie_firmware_own() < 0)
         result = -1;
     dma_mmio = NULL;
-    if(result == 0)
-        printk(KERN_INFO "mt7921e: returned device ownership to firmware\n");
     return result;
 }
 
@@ -579,7 +566,6 @@ int mt7921e_wait_firmware_power(uint32_t timeout_ms) {
             return 0;
         mdelay(1);
     }
-    printk(KERN_WARNING "mt7921e: ROM MCU did not confirm firmware-download power state\n");
     return -1;
 }
 
@@ -594,7 +580,6 @@ int mt7921e_wait_firmware_ready(uint32_t timeout_ms) {
             return 0;
         mdelay(1);
     }
-    printk(KERN_ERR "mt7921e: N9 firmware did not become ready\n");
     return -1;
 }
 
@@ -630,8 +615,6 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
                      MT7921E_RX_EVENT_BUFFER_SIZE,
                      MT7921E_WFDMA0_BASE + 0x540U) < 0)
         goto fail;
-    printk(KERN_INFO "mt7921e: allocated post-firmware MCU-WA RX ring 4 (%u descriptors)\n",
-           MT7921E_RX_WA_COUNT);
     if(rx_ring_alloc(&data_ring, MT7921E_RX_DATA_COUNT,
                      MT7921E_RX_DATA_BUFFER_SIZE,
                      MT7921E_RX_DATA_RING_BASE) < 0)
@@ -648,7 +631,6 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     dma_wmb();
 
     rings_prepared = 1;
-    printk(KERN_INFO "mt7921e: WFDMA rings and prefetch prepared; engine remains disabled\n");
     return 0;
 
 fail:
@@ -724,150 +706,6 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
 }
 
 /* Read-only snapshot of the last submitted descriptor and hardware indices. */
-void mt7921e_dma_rx_debug_dump(void) {
-    if(!rings_prepared || dma_mmio == NULL)
-        return;
-    uint16_t idx = event_ring.consumer;
-    mt7921e_dma_desc_t *desc = &event_ring.desc[idx];
-    dma_rmb();
-    uint32_t ctrl = desc->ctrl;
-    uint32_t cpu = mmio_read32(dma_mmio,
-                               event_ring.reg_base + MT7921E_REG_CPU_INDEX);
-    uint32_t dma = mmio_read32(dma_mmio,
-                               event_ring.reg_base + MT7921E_REG_DMA_INDEX);
-    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
-    printk(KERN_ERR
-           "mt7921e: RX diag q=%u base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\n",
-           0U, event_ring.reg_base, event_ring.count, idx,
-           (uint32_t)event_ring.desc_dma,
-           (uint32_t)event_ring.buffer_dma[idx], ctrl, cpu, dma, global);
-    /*
-     * Inspect the complete event ring. A response may have been written to
-     * a slot other than the software consumer if ring indices diverge.
-     */
-    /* The post-firmware MCU-WA queue is RX ring 4 (512 entries). */
-    uint16_t wa_idx = event_wa_ring.consumer;
-    mt7921e_dma_desc_t *wa_desc = &event_wa_ring.desc[wa_idx];
-    dma_rmb();
-    uint32_t wa_ctrl = wa_desc->ctrl;
-    uint32_t wa_cpu = mmio_read32(dma_mmio,
-                                  event_wa_ring.reg_base + MT7921E_REG_CPU_INDEX);
-    uint32_t wa_dma = mmio_read32(dma_mmio,
-                                  event_wa_ring.reg_base + MT7921E_REG_DMA_INDEX);
-    printk(KERN_ERR
-           "mt7921e: RX diag q=4 base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\n",
-           event_wa_ring.reg_base, event_wa_ring.count, wa_idx,
-           (uint32_t)event_wa_ring.desc_dma,
-           (uint32_t)event_wa_ring.buffer_dma[wa_idx],
-           wa_ctrl, wa_cpu, wa_dma, global);
-    for(uint16_t i = 0; i < event_wa_ring.count; i++) {
-        mt7921e_dma_desc_t *entry = &event_wa_ring.desc[i];
-        dma_rmb();
-        uint32_t entry_ctrl = entry->ctrl;
-        if(!(entry_ctrl & MT7921E_DESC_DMA_DONE))
-            continue;
-        unsigned received = (unsigned)((entry_ctrl & MT7921E_DESC_LEN0_MASK) >>
-                                       MT7921E_DESC_LEN0_SHIFT);
-        if(received < 36U || received > event_wa_ring.buffer_size)
-            continue;
-        const uint8_t *p = event_wa_ring.buffers[i];
-        printk(KERN_ERR
-               "mt7921e: RX ring4 slot=%u ctrl=%08x len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
-               i, entry_ctrl, received,
-               (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
-               p[26], p[28], p[29], p[30], p[32], p[35]);
-    }
-    for(uint16_t i = 0; i < event_ring.count; i++) {
-        mt7921e_dma_desc_t *entry = &event_ring.desc[i];
-        dma_rmb();
-        uint32_t entry_ctrl = entry->ctrl;
-        if(!(entry_ctrl & MT7921E_DESC_DMA_DONE)) {
-            printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x state=dma-owned\n",
-                   i, entry_ctrl);
-            continue;
-        }
-        unsigned received = (unsigned)((entry_ctrl & MT7921E_DESC_LEN0_MASK) >>
-                                       MT7921E_DESC_LEN0_SHIFT);
-        if(received == 0 || received > event_ring.buffer_size) {
-            printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x invalid_len=%u\n",
-                   i, entry_ctrl, received);
-            continue;
-        }
-        const uint8_t *p = event_ring.buffers[i];
-        if(received >= 36U) {
-            printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x len=%u rxd_len=%u type=%u eid=%u seq=%u opt=%u ext=%u src=%u\n",
-                   i, entry_ctrl, received,
-                   (unsigned)(p[24] | ((uint16_t)p[25] << 8)),
-                   p[26], p[28], p[29], p[30], p[32], p[35]);
-            if(received >= 52U)
-                printk(KERN_ERR,
-                       "mt7921e: RX ring slot=%u payload[0..15]=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                       i, p[36], p[37], p[38], p[39],
-                       p[40], p[41], p[42], p[43],
-                       p[44], p[45], p[46], p[47],
-                       p[48], p[49], p[50], p[51]);
-        } else {
-            printk(KERN_ERR,
-                   "mt7921e: RX ring slot=%u ctrl=%08x short_len=%u\n",
-                   i, entry_ctrl, received);
-        }
-    }
-
-    /*
-     * Normal 802.11 frames arrive on RX ring 2 (0x520), not the MCU
-     * event rings above. Snapshot its hardware indices and descriptor
-     * ownership so a completed scan can distinguish an idle radio from
-     * a ring that hardware is filling but software is not consuming.
-     */
-    uint16_t data_idx = data_ring.consumer;
-    mt7921e_dma_desc_t *data_desc = &data_ring.desc[data_idx];
-    dma_rmb();
-    uint32_t data_ctrl = data_desc->ctrl;
-    uint32_t data_cpu = mmio_read32(dma_mmio,
-        data_ring.reg_base + MT7921E_REG_CPU_INDEX);
-    uint32_t data_dma = mmio_read32(dma_mmio,
-        data_ring.reg_base + MT7921E_REG_DMA_INDEX);
-    unsigned data_done = 0;
-    unsigned data_done_bytes = 0;
-    for(uint16_t i = 0; i < data_ring.count; i++) {
-        dma_rmb();
-        uint32_t entry_ctrl = data_ring.desc[i].ctrl;
-        if(entry_ctrl & MT7921E_DESC_DMA_DONE) {
-            data_done++;
-            data_done_bytes += (entry_ctrl & MT7921E_DESC_LEN0_MASK) >>
-                               MT7921E_DESC_LEN0_SHIFT;
-        }
-    }
-    printk(KERN_ERR
-           "mt7921e: RX data diag q=2 base=%08x count=%u cons=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x done=%u bytes=%u glo=%08x\n",
-           data_ring.reg_base, data_ring.count, data_idx,
-           (uint32_t)data_ring.desc_dma,
-           (uint32_t)data_ring.buffer_dma[data_idx], data_ctrl,
-           data_cpu, data_dma, data_done, data_done_bytes, global);
-}
-
-void mt7921e_dma_debug_dump(int firmware_download) {
-    if(!rings_prepared || dma_mmio == NULL)
-        return;
-    mt7921e_tx_ring_t *ring = firmware_download ? &fwdl_ring : &mcu_ring;
-    const char *name = firmware_download ? "FWDL" : "MCU";
-    uint16_t last = ring->producer ?
-        (uint16_t)(ring->producer - 1U) : (uint16_t)(ring->count - 1U);
-    mt7921e_dma_desc_t *desc = &ring->desc[last];
-    uint32_t cpu = mmio_read32(dma_mmio, ring->reg_base + MT7921E_REG_CPU_INDEX);
-    uint32_t dma = mmio_read32(dma_mmio, ring->reg_base + MT7921E_REG_DMA_INDEX);
-    uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
-    printk(KERN_ERR
-           "mt7921e: DMA diag %s q=%u base=%08x count=%u prod=%u last=%u desc=%08x buf=%08x ctrl=%08x cpu=%08x dma=%08x glo=%08x\n",
-           name, firmware_download ? MT7921E_TX_FWDL_Q : MT7921E_TX_MCU_Q,
-           ring->reg_base, ring->count, ring->producer, last,
-           (uint32_t)ring->desc_dma, (uint32_t)ring->slots[last].buffer_dma,
-           desc->ctrl, cpu, dma, global);
-}
-
 /*
  * Submit one Connac2 data frame to TXQ0. The caller supplies the complete
  * 8-DWORD TXD (32 bytes); this routine owns the hardware TXP and WFDMA
@@ -1254,7 +1092,6 @@ int mt7921e_dma_reset(void) {
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: WFDMA0 and DMASHDL reset; engines remain disabled\n");
     return 0;
 }
 
@@ -1344,7 +1181,6 @@ int mt7921e_dma_start(void) {
         (void) mt7921e_dma_stop();
         return -1;
     }
-    printk(KERN_INFO "mt7921e: WFDMA TX/RX engines started for MCU and data transport\n");
     return 0;
 }
 

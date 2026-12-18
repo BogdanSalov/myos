@@ -92,7 +92,7 @@ int main(void) {
     CHECK(receive_beacon() == 0 && mt7921e_scan_result_count() == 1);
     mt7921e_scan_progress(sent.sequence, now);
     CHECK(mt7921e_scan_status() == MT7921E_SCAN_COMPLETE);
-    CHECK(receive_beacon() == 0 && mt7921e_scan_rx_recorded == 1);
+    CHECK(receive_beacon() == 0 && mt7921e_scan_result_count() == 1);
 
     request.channel_count = 1;
     request.channels[0] = (wifi_scan_channel_t){2, 36};

@@ -17,6 +17,7 @@
 #include <drivers/io.h>
 #include <mm/paging.h>
 #include <kmsg.h>
+#include <panic.h>
 #include <boot_info.h>
 #include <proc/mutex.h>
 #include <arch/x86_64/percpu.h>
@@ -38,7 +39,7 @@
 
 static volatile uint32_t *lapic = NULL;
 static int enabled = 0;
-static uint8_t bsp_id = 0;
+static uint32_t bsp_id = 0;
 static uint8_t next_msi = IRQ_MSI_FIRST;
 
 typedef struct {
@@ -71,11 +72,8 @@ int apic_is_x2apic() {
 }
 
 uint32_t lapic_read(uint32_t reg) {
-    if(x2apic) {
-        if(reg == LAPIC_ID)
-            return (uint32_t) msr_read(X2APIC_MSR(reg)) << 24;
+    if(x2apic)
         return (uint32_t) msr_read(X2APIC_MSR(reg));
-    }
     return lapic[reg / 4];
 }
 
@@ -89,7 +87,7 @@ void lapic_write(uint32_t reg, uint32_t v) {
 }
 
 // Sends an IPI: low = the ICR low word (vector, delivery, shorthand), dest = APIC id
-static void lapic_icr(uint8_t dest, uint32_t low) {
+static void lapic_icr(uint32_t dest, uint32_t low) {
     if(x2apic) {
         msr_write(X2APIC_MSR(LAPIC_ICR_LOW), ((uint64_t) dest << 32) | low);
         return;
@@ -149,15 +147,20 @@ static ioapic_t *ioapic_for(uint32_t gsi) {
 static uint8_t vec_kind[256];
 static uint8_t vec_masked[256];
 static uint32_t vec_gsi[256];
-static uint8_t vec_cpu[256];        // cpu_t id (0: the boot CPU)
+static int vec_cpu[256];        // cpu_t id (0: the boot CPU)
 static int balancing = 0;           // irq_balance ran: new vectors take the next CPU
 static int balance_next = 0;        // index in balance_order of the next one
-static int balance_order[MAX_CPUS]; // CPU ids: one per physical core first, then their siblings
+static int balance_order[255]; // CPU ids: one per physical core first, then their siblings
 static int balance_n = 0;
 
-static uint8_t cpu_apic(int cpu) {
+/* Compatibility-format IOAPIC/MSI destinations exclude the broadcast ID. */
+static int irq_cpu_reachable(const cpu_t *cpu) {
+    return cpu && cpu->online && cpu->apic_id < 255;
+}
+
+static uint8_t irq_cpu_apic(int cpu) {
     cpu_t *c = get_cpu(cpu);
-    return (c && c->online) ? c->apic_id : bsp_id;
+    return irq_cpu_reachable(c) ? (uint8_t) c->apic_id : (uint8_t) bsp_id;
 }
 
 // The next CPU for a new device vector (ioapic_lock held)
@@ -187,7 +190,7 @@ static void route_mode(uint32_t gsi, uint8_t vector, int delivery, int active_lo
             vec_cpu[vector] = next_balance_cpu();
         }
         vec_masked[vector] = masked;
-        dest = cpu_apic(vec_cpu[vector]);
+        dest = irq_cpu_apic(vec_cpu[vector]);
     }
     ioapic_write(io, IOAPIC_REDIR + pin * 2 + 1, (uint32_t) dest << 24);
     ioapic_write(io, IOAPIC_REDIR + pin * 2, lo);
@@ -196,7 +199,10 @@ static void route_mode(uint32_t gsi, uint8_t vector, int delivery, int active_lo
 
 // Sends the vector to CPU cpu (ioapic_lock held)
 static int retarget(uint8_t vector, int cpu) {
-    uint8_t apic = cpu_apic(cpu);
+    cpu_t *target = get_cpu(cpu);
+    if(!irq_cpu_reachable(target))
+        return -1;
+    uint8_t apic = target->apic_id;
     if(vec_kind[vector] == VEC_PIN) {
         ioapic_t *io = ioapic_for(vec_gsi[vector]);
         if(io == NULL)
@@ -233,7 +239,7 @@ uint8_t irq_vector_apic(uint8_t vector) {
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     if(vec_kind[vector] != VEC_MSI)
         vec_cpu[vector] = next_balance_cpu();
-    uint8_t apic = cpu_apic(vec_cpu[vector]);
+    uint8_t apic = irq_cpu_apic(vec_cpu[vector]);
     spin_unlock_irqrestore(&ioapic_lock, flags);
     return apic;
 }
@@ -264,7 +270,7 @@ void irq_balance() {
     for(int pass = 0; pass < 2; pass++) {
         for(int i = 0; i < cpu_count(); i++) {
             cpu_t *c = get_cpu(i);
-            if(!c->online || !c->sched_ready)
+            if(!irq_cpu_reachable(c) || !c->sched_ready)
                 continue;
             if((pass == 0) == (c->smt_id == 0))
                 balance_order[balance_n++] = i;
@@ -335,7 +341,7 @@ void irq_disable_isa(int irq) {
  * Inter-processor interrupt to the local APIC apic_id (also to itself). The
  * other CPUs get them to run the scheduler, to flush their TLB, and to start
  */
-void lapic_send_ipi(uint8_t dest, uint8_t vector) {
+void lapic_send_ipi(uint32_t dest, uint8_t vector) {
     if(!enabled)
         return;
     uint64_t flags = irq_save();
@@ -370,7 +376,7 @@ static void icr_wait() {
         asm volatile("pause");
 }
 
-void lapic_send_init(uint8_t dest) {
+void lapic_send_init(uint32_t dest) {
     if(!enabled)
         return;
     uint64_t flags = irq_save();
@@ -387,7 +393,7 @@ void lapic_send_init(uint8_t dest) {
 /**
  * Startup IPI: the CPU starts in real mode at page * 4096
  */
-void lapic_send_sipi(uint8_t dest, uint8_t page) {
+void lapic_send_sipi(uint32_t dest, uint8_t page) {
     if(!enabled)
         return;
     uint64_t flags = irq_save();
@@ -413,15 +419,16 @@ void lapic_init_ap() {
     lapic_write(LAPIC_EOI, 0);
 }
 
-uint8_t lapic_id() {
-    return lapic_read(LAPIC_ID) >> 24;
+uint32_t lapic_id() {
+    uint32_t id = lapic_read(LAPIC_ID);
+    return x2apic ? id : id >> 24;
 }
 
 int apic_enabled() {
     return enabled;
 }
 
-uint8_t apic_id() {
+uint32_t apic_id() {
     return bsp_id;
 }
 
@@ -501,20 +508,19 @@ void apic_init() {
     if(base == 0)
         base = a->lapic_addr;
     x2apic = (apic_base & (APIC_BASE_EN | APIC_BASE_EXTD)) == (APIC_BASE_EN | APIC_BASE_EXTD);
-    // Command line: x2apic = switch it on (if the CPU has it), nox2apic = back to
-    // xAPIC (a CPU whose firmware locked x2APIC refuses: #GP, a panic on the screen)
-    if(cmdline_get("x2apic", flag, sizeof(flag)) && has_x2apic_cpu())
+    int needs_x2apic = 0;
+    for(int i = 0; i < a->ncpus; i++)
+        needs_x2apic |= a->cpu_apic_id[i] >= 255;
+    if(has_x2apic_cpu() && (cmdline_get("x2apic", flag, sizeof(flag)) || needs_x2apic))
         x2apic = 1;
     if(cmdline_get("nox2apic", flag, sizeof(flag)))
         x2apic = 0;
+    if(needs_x2apic && !x2apic)
+        printk(KERN_WARNING "APIC: CPUs with IDs above 254 require x2APIC\n");
     lapic_enable_cpu();
     lapic = (volatile uint32_t *) vmm_map_mmio(base, 4096, 0);
-    if(x2apic) {
-        uint32_t id = (uint32_t) msr_read(X2APIC_MSR(LAPIC_ID));
-        printk("APIC: x2APIC mode (left on by the firmware), APIC id %u\n", id);
-        if(id > 255)
-            printk(KERN_WARNING "APIC: id %u does not fit in 8 bits: interrupts may go astray\n", id);
-    }
+    if(x2apic)
+        printk("APIC: x2APIC mode, APIC id %u\n", lapic_id());
     for(int i = 0; i < a->nioapic; i++) {
         ioapic_t *io = &ioapics[nioapic];
         io->regs = (volatile uint32_t *) vmm_map_mmio(a->ioapic_addr[i], 4096, 0);
@@ -530,7 +536,9 @@ void apic_init() {
         nioapic = 0;
         return;
     }
-    bsp_id = lapic_read(LAPIC_ID) >> 24;
+    bsp_id = lapic_id();
+    if(bsp_id >= 255)
+        panic("APIC: boot CPU ID %u needs interrupt remapping for device IRQs", bsp_id);
     
     // Every pin masked, then the 8259s masked too (their pending interrupts are lost:
     // the drivers that need them are routed below)

@@ -53,8 +53,8 @@ void clock_text(textbuf_t *t);
 
 // TSC of the other CPUs compared with the boot CPU's (kernel/arch/x86_64/smp.c starts them)
 struct cpu;
-void tsc_sync_prepare();            // boot CPU, before an AP starts
-int tsc_sync_bsp();                 // boot CPU, while the AP runs tsc_sync_ap
+void tsc_sync_prepare();            // boot CPU, before synchronizing APs
+int tsc_sync_bsp(struct cpu *c);                 // boot CPU, while the AP runs tsc_sync_ap
 void tsc_sync_ap(struct cpu *c);    // the AP, interrupts off
 void clock_tsc_unsynced();          // not in step: clock_ns() leaves the TSC
 int tsc_synchronized();

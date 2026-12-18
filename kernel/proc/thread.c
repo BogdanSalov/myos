@@ -59,7 +59,7 @@ thread_t *create_thread() {
     thread->time = 10;
     thread->state = PROC_NEW;
     thread->on_cpu = -1;
-    thread->affinity = ~0ULL;       // any CPU (fork and clone copy the parent thread's)
+    memset(&thread->affinity, 0xff, sizeof(thread->affinity)); // any CPU
     thread->next = thread;
     thread->prec = thread;
     return thread;
@@ -140,7 +140,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     t->parent = (void *) p;
     t->time = me->time;
     t->sig_mask = me->sig_mask;
-    t->affinity = me->affinity;     // its CPUs (sched_setaffinity)
+    sched_copy_affinity(t, me);
     t->fs_base = (flags & CLONE_SETTLS) ? tls : me->fs_base;
     t->clear_tid = (flags & CLONE_CHILD_CLEARTID) ? ctid : 0;
     // The caller's FPU/SSE registers are in the CPU (the kernel doesn't use them)

@@ -29,7 +29,7 @@
 
 void apic_init();
 int apic_enabled();
-uint8_t apic_id();
+uint32_t apic_id();
 // End of interrupt for a hardware vector (APIC or 8259)
 void irq_eoi(uint64_t vector);
 // An ISA interrupt got a handler: routes it through the I/O APIC
@@ -55,13 +55,13 @@ int ioapic_has_gsi(uint32_t gsi);
 int ioapic_gsi_free(uint32_t gsi);
 void ioapic_route_nmi(uint32_t gsi);
 void irq_disable_isa(int irq);
-void lapic_send_ipi(uint8_t apic_id, uint8_t vector);
+void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
 void lapic_send_self_ipi(uint8_t vector);
 void lapic_send_nmi_others();
 // Starting the other CPUs (kernel/arch/x86_64/smp.c)
-void lapic_send_init(uint8_t apic_id);
-void lapic_send_sipi(uint8_t apic_id, uint8_t page);
+void lapic_send_init(uint32_t apic_id);
+void lapic_send_sipi(uint32_t apic_id, uint8_t page);
 void lapic_init_ap();           // on the AP
-uint8_t lapic_id();             // of this CPU
+uint32_t lapic_id();             // of this CPU
 
 #endif

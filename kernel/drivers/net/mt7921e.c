@@ -87,8 +87,6 @@ static int mt7921e_register_netdev(void) {
     if(netdev_register(&mt7921e_netdev,"wlan%d")<0)
         return -1;
     mt7921e_netdev_registered=1;
-    printk(KERN_INFO "mt7921e: registered network interface %s\n",
-           mt7921e_netdev.name);
     return 0;
 }
 
@@ -98,25 +96,6 @@ static uint8_t mt7921e_scan_seq;
 static uint64_t mt7921e_scan_deadline;
 /* Allow firmware time to finish before the CLI's 60-second timeout. */
 #define MT7921E_SCAN_TIMEOUT_NS (55ULL * NSEC_PER_SEC)
-/* Bounded per-scan RX diagnostics; counters are reset at each scan start. */
-static uint32_t mt7921e_scan_rx_frames;
-static uint32_t mt7921e_scan_rx_mgmt;
-static uint32_t mt7921e_scan_rx_beacons;
-static uint32_t mt7921e_scan_rx_recorded;
-static uint32_t mt7921e_scan_rx_rejected;
-static uint32_t mt7921e_scan_rx_log_budget;
-
-static const char *pcie_speed_name(unsigned speed) {
-    switch(speed) {
-        case 1: return "2.5 GT/s";
-        case 2: return "5.0 GT/s";
-        case 3: return "8.0 GT/s";
-        case 4: return "16.0 GT/s";
-        case 5: return "32.0 GT/s";
-        default: return "unknown";
-    }
-}
-
 static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     (void) id;
 
@@ -137,11 +116,6 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
-    uint16_t link = pci_config_read16(dev->segment, dev->bus, dev->dev,
-                                      dev->func, (uint16_t) (pcie + 0x12));
-    unsigned speed = link & 0xF;
-    unsigned width = (link >> 4) & 0x3F;
-
     void *mmio = pci_map_bar(dev, 0, 0);
     if(mmio == NULL) {
         printk(KERN_ERR "mt7921e: unable to map BAR0 at 0x%lx (%lu bytes)\n",
@@ -152,7 +126,6 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     mt7921e_pci_device = dev;
     mt7921e_mmio = (volatile uint8_t *) mmio;
 
-    printk(KERN_INFO "mt7921e: probe step 1/5: enable PCI bus mastering\n");
     if(pci_enable_busmaster(dev) < 0) {
         printk(KERN_ERR "mt7921e: unable to enable PCI bus mastering\n");
         mt7921e_pci_device = NULL;
@@ -160,7 +133,6 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: probe step 2/5: PCIe firmware-own/driver-own and WFSYS reset\n");
     if(mt7921e_power_init(mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: PCIe ownership or WFSYS reset failed\n");
         (void) pci_disable_busmaster(dev);
@@ -169,31 +141,22 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: probe step 3/5: prepare WFDMA rings\n");
     if(mt7921e_dma_prepare(mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: WFDMA pre-firmware preparation failed\n");
         mt7921e_bringup_failed("WFDMA ring preparation");
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: probe step 4/5: reset WFDMA/DMASHDL\n");
     if(mt7921e_dma_reset() < 0) {
         mt7921e_bringup_failed("WFDMA/DMASHDL reset");
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: probe step 5/5: start WFDMA TX/RX\n");
     if(mt7921e_dma_start() < 0) {
         mt7921e_bringup_failed("WFDMA start");
         return -1;
     }
 
-    printk(KERN_INFO "mt7921e: detected PCIe adapter %02x:%02x.%x [%04x:%04x], "
-           "BAR0 0x%lx (%lu bytes), link %s x%u\n",
-           dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
-           (unsigned long) bar->addr, (unsigned long) bar->size,
-           pcie_speed_name(speed), width);
-    printk(KERN_INFO "mt7921e: BAR0 mapped; bus mastering enabled and WFDMA rings active\n");
     return 0;
 }
 
@@ -227,29 +190,20 @@ static void mt7921e_bringup_failed(const char *stage) {
 void mt7921e_firmware_init(void) {
     if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
-    printk(KERN_INFO "mt7921e: init step 1/12: load and validate firmware files\n");
     if(mt7921e_firmware_load() < 0) {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\n");
         mt7921e_bringup_failed("firmware file validation");
         return;
     }
 
-    const mt7921e_firmware_t *fw = mt7921e_firmware_get();
-    printk(KERN_INFO "mt7921e: firmware images ready (%lu + %lu bytes)\n",
-           (unsigned long) fw->patch.size,
-           (unsigned long) fw->ram.size);
-
-    printk(KERN_INFO "mt7921e: init step 2/12: acquire MCU driver ownership and disable PCIe L0s\n");
     if(mt7921e_mcu_driver_own() < 0) {
         mt7921e_bringup_failed("MCU driver ownership");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 3/12: download patch and RAM firmware; start N9\n");
     if(mt7921e_firmware_download() < 0) {
         mt7921e_bringup_failed("firmware download or N9 readiness");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 4/12: query GET_NIC_CAPAB (0x8a)\n");
     if(mt7921e_mcu_get_capabilities(&mt7921e_capabilities) < 0) {
         mt7921e_bringup_failed("GET_NIC_CAPAB");
         return;
@@ -267,7 +221,6 @@ void mt7921e_firmware_init(void) {
         mt7921e_bringup_failed("invalid GET_NIC_CAPAB data");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 5/12: parse and apply CLC power/channel tables\n");
     char requested_country[8];
     if(cmdline_get("wifi_country", requested_country, sizeof(requested_country))) {
         if(strcmp(requested_country, "UA") == 0)
@@ -292,7 +245,6 @@ void mt7921e_firmware_init(void) {
      * Match mt76_connac_mcu_set_mac_enable(): MAC_INIT_CTRL, enable=1,
      * band=0. Wait for the MCU acknowledgement before publishing the device.
      */
-    printk(KERN_INFO "mt7921e: init step 6/12: enable MAC (MAC_INIT_CTRL 0x46)\n");
     const uint8_t mac_enable_request[4] = {1U, 0U, 0U, 0U};
     uint8_t mac_enable_response[16];
     size_t mac_enable_response_length = 0U;
@@ -304,14 +256,11 @@ void mt7921e_firmware_init(void) {
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 7/12: install channel domain %c%c (5 GHz=%u)\n",
-           mt7921e_country[0], mt7921e_country[1], !!mt7921e_capabilities.band_5ghz);
     if(mt7921e_mcu_set_channel_domain(mt7921e_country, mt7921e_capabilities.band_5ghz, 3000U) < 0) {
         mt7921e_bringup_failed("SET_CHAN_DOMAIN");
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 8/12: initialize RX path on 2.4 GHz channel 1\n");
     if(mt7921e_mcu_set_rx_path(1U, 1U,
                                mt7921e_capabilities.spatial_streams,
                                3000U) < 0) {
@@ -319,23 +268,19 @@ void mt7921e_firmware_init(void) {
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 9/12: initialize wireless resource profile\n");
     if(mt7921e_resources_init_station_profile() < 0) {
         mt7921e_bringup_failed("wireless resource profile");
         return;
     }
 
-    printk(KERN_INFO "mt7921e: init step 10/12: initialize unassociated scan interface\n");
     if(mt7921e_mcu_init_scan_interface(mt7921e_capabilities.mac_address, 3000U) < 0) {
         mt7921e_bringup_failed("scan interface and beacon filter");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 11/12: register wireless control interface\n");
     if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
         mt7921e_bringup_failed("wireless control registration");
         return;
     }
-    printk(KERN_INFO "mt7921e: init step 12/12: register network interface\n");
     if(mt7921e_register_netdev()<0) {
         mt7921e_bringup_failed("network device registration");
         return;
@@ -347,17 +292,9 @@ void mt7921e_firmware_init(void) {
      * earlier could let them touch partially initialized driver state.
      */
     mt7921e_ready = 1;
-    printk(KERN_INFO "mt7921e: firmware ready; MAC %02x:%02x:%02x:%02x:%02x:%02x, "
-           "%u spatial stream(s), HT=%u VHT=%u HE=%u 5GHz=%u\n",
-           mt7921e_capabilities.mac_address[0],
-           mt7921e_capabilities.mac_address[1],
-           mt7921e_capabilities.mac_address[2],
-           mt7921e_capabilities.mac_address[3],
-           mt7921e_capabilities.mac_address[4],
-           mt7921e_capabilities.mac_address[5],
-           mt7921e_capabilities.spatial_streams,
-           mt7921e_capabilities.ht, mt7921e_capabilities.vht,
-           mt7921e_capabilities.he, mt7921e_capabilities.band_5ghz);
+    printk(KERN_INFO "mt7921e: %s ready (regulatory domain %c%c, 5 GHz=%u)\n",
+           mt7921e_netdev.name, mt7921e_country[0], mt7921e_country[1],
+           !!mt7921e_capabilities.band_5ghz);
 }
 
 /*
@@ -550,12 +487,6 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     mt7921e_scan_seq = sequence;
     mt7921e_scan_state = MT7921E_SCAN_ACTIVE;
     mt7921e_scan_deadline = 0;
-    mt7921e_scan_rx_frames = 0;
-    mt7921e_scan_rx_mgmt = 0;
-    mt7921e_scan_rx_beacons = 0;
-    mt7921e_scan_rx_recorded = 0;
-    mt7921e_scan_rx_rejected = 0;
-    mt7921e_scan_rx_log_budget = 0;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
 
     mt7921e_hw_scan_request_t wire;
@@ -601,11 +532,6 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
             wire.extended_channels[i - 32U] = channel;
     }
 
-    printk(KERN_INFO
-           "mt7921e: scan submit seq=%u passive=%u ssids=%u channels=%u channel_type=%u payload=%u cmd=CE_START_HW_SCAN(0x03)\n",
-           sequence, !wire.scan_type, wire.ssids_count,
-           wire.channels_count + wire.extended_channels_count, wire.channel_type,
-           (unsigned)sizeof(wire));
     /*
      * Linux mt76 sends MCU_CE_CMD_START_HW_SCAN (0x03) without waiting for
      * a command-result event. 0x16 is SET_BSS_CONNECTED, not a scan command;
@@ -619,12 +545,9 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
         if(result != -EBUSY || attempt == 9U || sleep_ms(1U) < 0)
             break;
     }
-    if(result < 0)
+    if(result < 0 && result != -EBUSY)
         printk(KERN_ERR "mt7921e: START_HW_SCAN submit failed seq=%u result=%d\n",
                sequence, result);
-    else
-        printk(KERN_INFO "mt7921e: START_HW_SCAN TX completed seq=%u; awaiting scan-done event\n",
-               sequence);
     irq_flags = spin_lock_irqsave(&mt7921e_scan_lock);
     if(result < 0)
         mt7921e_scan_state = MT7921E_SCAN_FAILED;
@@ -651,14 +574,8 @@ static void mt7921e_scan_progress(uint8_t drained_sequence, uint64_t now) {
 
     uint8_t sequence = mt7921e_scan_seq;
     if(drained_sequence == sequence) {
-        uint32_t frames = mt7921e_scan_rx_frames, mgmt = mt7921e_scan_rx_mgmt;
-        uint32_t beacons = mt7921e_scan_rx_beacons, parsed = mt7921e_scan_rx_recorded;
-        uint32_t rejected = mt7921e_scan_rx_rejected, results = mt7921e_scan_result_count();
         mt7921e_scan_state = MT7921E_SCAN_COMPLETE;
         spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-        printk(KERN_INFO
-               "mt7921e: scan RX summary seq=%u frames=%u mgmt=%u beacon_probe=%u parsed=%u rejected=%u results=%u\n",
-               sequence, frames, mgmt, beacons, parsed, rejected, results);
         return;
     }
     if(now >= mt7921e_scan_deadline) {
@@ -678,30 +595,12 @@ void mt7921e_scan_receive(const uint8_t *frame, size_t length, int8_t rssi, uint
         spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
         return;
     }
-    mt7921e_scan_rx_frames++;
-    if((frame[0] & 0x0cU) != 0U) {
-        spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-        return;
+    if((frame[0] & 0x0cU) == 0U) {
+        uint8_t subtype = frame[0] >> 4;
+        if(subtype == 8U || subtype == 5U)
+            mt7921e_scan_rx_frame(frame, length, rssi, channel);
     }
-    mt7921e_scan_rx_mgmt++;
-    uint8_t subtype = frame[0] >> 4;
-    if(subtype != 8U && subtype != 5U) {
-        spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-        return;
-    }
-    int result = mt7921e_scan_rx_frame(frame, length, rssi, channel);
-    mt7921e_scan_rx_beacons++;
-    if(result > 0)
-        mt7921e_scan_rx_recorded++;
-    else
-        mt7921e_scan_rx_rejected++;
-    int log = mt7921e_scan_rx_log_budget < 8U;
-    if(log)
-        mt7921e_scan_rx_log_budget++;
     spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-    if(log)
-        printk(KERN_INFO "mt7921e: scan RX mgmt subtype=%u len=%lu channel=%u rssi=%d parser=%d\n",
-               subtype, (unsigned long)length, channel, (int)rssi, result);
 }
 
 
@@ -775,10 +674,6 @@ int mt7921e_wpa2_station_configure(
     mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_WAIT_M1;
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
     mt7921e_wpa2_rx_queue_clear();
-    printk(KERN_INFO "mt7921e: WPA2 station handshake armed for AP "
-           "%02x:%02x:%02x:%02x:%02x:%02x\n",
-           authenticator[0], authenticator[1], authenticator[2],
-           authenticator[3], authenticator[4], authenticator[5]);
     return 0;
 }
 
@@ -962,7 +857,6 @@ static void mt7921e_wpa2_station_process_m3(void) {
         mt7921e_wpa2_station.gtk_id = gtk_id;
         mt7921e_wpa2_station.state =
             MT7921E_WPA2_STATION_WAIT_PORT_SECURE;
-        printk(KERN_INFO "mt7921e: WPA2 M4 transmitted; securing port\n");
     }
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
@@ -1013,7 +907,6 @@ static void mt7921e_wpa2_station_secure_port(void) {
                             sizeof(mt7921e_wpa2_station.ptk));
         mt7921e_crypto_wipe(mt7921e_wpa2_station.anonce,
                             sizeof(mt7921e_wpa2_station.anonce));
-        printk(KERN_INFO "mt7921e: WPA2 four-way handshake complete; port secure\n");
     }
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
@@ -1111,7 +1004,6 @@ static void mt7921e_wpa2_station_worker(void) {
         mt7921e_wpa2_station.replay_counter = accepted_replay;
         mt7921e_wpa2_station.have_replay_counter = 1U;
         mt7921e_wpa2_station.state = MT7921E_WPA2_STATION_WAIT_M3;
-        printk(KERN_INFO "mt7921e: WPA2 M2 transmitted; waiting for M3\n");
     }
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock, flags);
 
@@ -1423,10 +1315,6 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
 
     mt7921e_crypto_wipe(pmk, sizeof(pmk));
-    printk(KERN_INFO "mt7921e: authenticating with WPA2 AP "
-           "%02x:%02x:%02x:%02x:%02x:%02x on channel %u\n",
-           bss.bssid[0], bss.bssid[1], bss.bssid[2],
-           bss.bssid[3], bss.bssid[4], bss.bssid[5], bss.channel);
     return 0;
 }
 
@@ -1444,7 +1332,6 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
                 mt7921e_join.deadline_ns = 0U;
             }
             spin_unlock_irqrestore(&mt7921e_join_lock, flags);
-            printk(KERN_INFO "mt7921e: station connected; WPA2 port secured\n");
         } else if(deadline != 0U && now_ns >= deadline) {
             /*
              * The four-way handshake has its own deadline. Without this
@@ -1544,7 +1431,6 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             mt7921e_join.deadline_ns = now_ns + MT7921E_JOIN_TIMEOUT_NS;
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
-        printk(KERN_INFO "mt7921e: open-system authentication accepted; association request sent\n");
     } else {
         if(subtype != 0x0010U) {
             mt7921e_crypto_wipe(frame, sizeof(frame));
@@ -1612,8 +1498,6 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
                                 sizeof(mt7921e_join.pmk));
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
-        printk(KERN_INFO "mt7921e: association accepted (AID %u); WPA2 handshake started\n",
-               response.association_id);
         mt7921e_crypto_wipe(&station, sizeof(station));
     }
 
@@ -1967,7 +1851,6 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
 }
 
 void mt7921e_init(void) {
-    int found = pci_register_driver(&mt7921e_driver);
+    pci_register_driver(&mt7921e_driver);
     net_timer_register(mt7921e_event_timer);
-    printk(KERN_INFO "mt7921e: bound %d PCI device(s)\n", found);
 }

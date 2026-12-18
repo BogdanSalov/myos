@@ -25,7 +25,7 @@
 #define GDT_KERNEL_DATA 0x10
 #define GDT_USER_CODE   0x18    // used with RPL 3: 0x1B
 #define GDT_USER_DATA   0x20    // used with RPL 3: 0x23
-#define GDT_TSS         0x28    // 16 bytes per CPU: CPU n at 0x28 + 16 * n
+#define GDT_TSS         0x28    // 16-byte descriptor in this CPU's GDT
 
 struct gdt_ptr {
     uint16_t limit;
@@ -33,7 +33,6 @@ struct gdt_ptr {
 } __attribute__((__packed__));
 
 void gdt_init();
-void gdt_load();      // this CPU (APs: the table made by gdt_init)
-void gdt_set_tss(int cpu, uint64_t base, uint32_t limit);
+void gdt_set_tss(uint64_t base, uint32_t limit);
 
 #endif

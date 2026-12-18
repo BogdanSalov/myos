@@ -68,7 +68,6 @@ typedef struct {
     int checksum_ok;
 } acpi_table_t;
 
-#define ACPI_MAX_CPUS   64
 #define ACPI_MAX_IOAPIC 8
 #define ACPI_MAX_ECAM   8
 
@@ -84,7 +83,7 @@ typedef struct {
     // MADT
     uint32_t lapic_addr;
     int ncpus;
-    uint8_t cpu_apic_id[ACPI_MAX_CPUS];
+    uint32_t *cpu_apic_id;
     int nioapic;
     uint8_t ioapic_id[ACPI_MAX_IOAPIC];
     uint32_t ioapic_addr[ACPI_MAX_IOAPIC];

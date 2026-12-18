@@ -23,22 +23,16 @@
 #include <mm/kstack.h>
 #include <panic.h>
 
-// One TSS per CPU: rsp0 is the kernel stack of the thread that runs on it
-static tss_t tss[MAX_CPUS] __attribute__((aligned(16)));
-
 // Stack of the double fault handler (IST1) of the boot CPU: a kernel stack
 // overflow can't use its own stack. The other CPUs get one when they start
 static uint8_t df_stack0[16384] __attribute__((aligned(16)));
-
-// NMI (IST2) and machine check (IST3) stacks of each CPU (kstack_alloc: guard pages)
-static void *ist_stacks[MAX_CPUS][2];
 
 /**
  * The TSS of this CPU (df_stack: top of its double fault stack, NULL: the boot CPU's)
  */
 void install_tss_cpu(void *df_stack) {
     cpu_t *c = this_cpu();
-    tss_t *t = &tss[c->id];
+    tss_t *t = &c->tss;
     memset(t, 0, sizeof(tss_t));
     t->iomap = sizeof(tss_t);       // no I/O permission bitmap
     t->ist[0] = df_stack ? (uint64_t) df_stack : (uint64_t) df_stack0 + sizeof(df_stack0);
@@ -46,16 +40,15 @@ void install_tss_cpu(void *df_stack) {
     // right after a syscall instruction, in ring 0 but still on the user stack
     // (kernel/arch/x86_64/isr.asm syscall_entry switches it a few instructions later)
     for(int i = 0; i < 2; i++) {
-        if(!ist_stacks[c->id][i])
-            ist_stacks[c->id][i] = kstack_alloc();
-        if(!ist_stacks[c->id][i])
+        if(!c->ist_stacks[i])
+            c->ist_stacks[i] = kstack_alloc();
+        if(!c->ist_stacks[i])
             panic("CPU %d: no memory for the NMI/#MC stacks", c->id);
-        t->ist[1 + i] = (uint64_t) ist_stacks[c->id][i] + KSTACK_PAGES * 4096ULL;
+        t->ist[1 + i] = (uint64_t) c->ist_stacks[i] + KSTACK_PAGES * 4096ULL;
     }
-    c->tss = t;
     c->df_stack = (void *) t->ist[0];
-    gdt_set_tss(c->id, (uint64_t) t, sizeof(tss_t) - 1);
-    asm volatile("ltr %0" : : "r" ((uint16_t) (GDT_TSS + 16 * c->id)));
+    gdt_set_tss((uint64_t) t, sizeof(tss_t) - 1);
+    asm volatile("ltr %0" : : "r" ((uint16_t) GDT_TSS));
 }
 
 void install_tss() {
@@ -68,6 +61,6 @@ void install_tss() {
  */
 void set_rsp0(uint64_t rsp) {
     cpu_t *c = this_cpu();
-    ((tss_t *) c->tss)->rsp0 = rsp;
+    c->tss.rsp0 = rsp;
     c->syscall_rsp = rsp;       // the same stack for the syscall instruction
 }
