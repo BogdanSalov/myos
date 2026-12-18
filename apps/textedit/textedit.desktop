@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Exec=/apps/textedit
+Icon=text-editor
+Categories=Utility;TextEditor;
+X-MyOS-Windowed=true
+X-MyOS-Extensions=txt;md;cfg;conf;desktop;c;h;sh;mk;log;

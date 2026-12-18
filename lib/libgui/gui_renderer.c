@@ -106,7 +106,8 @@ static void record_text(gui_renderer_t *renderer, gui_draw_kind_t kind, int x, i
     if(!text || !*text || width <= 0) return;
     if(scale < 1) scale = 1;
     if(scale > 256) scale = 256;
-    record(renderer, kind, (gui_rect_t){x, y, width, scale * 12}, color, scale, text);
+    /* 12 px per scale unit plus room for descenders (see gui_text.c). */
+    record(renderer, kind, (gui_rect_t){x, y, width, scale * 16}, color, scale, text);
 }
 
 void gui_render_text_clipped(gui_renderer_t *renderer, int x, int y, int width,

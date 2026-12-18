@@ -21,6 +21,7 @@ typedef struct {
     int (*event)(gui_widget_t *, const gui_event_t *);
     int focusable;
     int ignores_state; /* Paint is independent of hover, focus and capture. */
+    int wants_tab;     /* Tab goes to the focused widget; Ctrl+Tab still moves focus. */
 } gui_widget_ops_t;
 
 struct gui_widget {
@@ -54,6 +55,8 @@ int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child);
 void gui_widget_detach(gui_widget_t *);
 void gui_widget_set_bounds(gui_widget_t *, gui_rect_t);
 void gui_widget_invalidate(gui_widget_t *);
+/* Unclipped bounds in window coordinates, for mapping pointer events. */
+gui_rect_t gui_widget_window_bounds(gui_widget_t *);
 void gui_widgets_paint(gui_widgets_t *, gui_renderer_t *);
 int gui_widgets_event(gui_widgets_t *, const gui_event_t *);
 /* Move keyboard focus to an attached focusable widget, or clear it with NULL. */

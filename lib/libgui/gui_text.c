@@ -140,6 +140,12 @@ int gui_system_font_draw(gui_canvas_t *canvas, int x, int baseline,
     return gui_font_draw(system_font, canvas, x, baseline, utf8, color);
 }
 
+/* Text boxes start at the top of the em square, the baseline is at
+ * y + size; leave room below it for descenders (about a quarter em). */
+static int text_box_height(int size) {
+    return size + (size + 2) / 3;
+}
+
 static int text_pixel_size(int scale) {
     if(scale < 1) scale = 1;
     if(scale > 256) scale = 256;
@@ -174,7 +180,7 @@ int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width
     if(!canvas || !text || max_width <= 0 || !pixel_size ||
        pixel_size > INT_MAX)
         return x;
-    if(gui_canvas_clip_push(canvas, x, y, max_width, (int)pixel_size) < 0)
+    if(gui_canvas_clip_push(canvas, x, y, max_width, text_box_height((int)pixel_size)) < 0)
         return x;
     result = gui_canvas_text_px(canvas, x, y, text, color, pixel_size);
     gui_canvas_clip_pop(canvas);
@@ -199,7 +205,7 @@ int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
                             const char *text, uint32_t color, int scale) {
     if(!canvas || !text || max_width <= 0) return x;
     int size = text_pixel_size(scale);
-    int height = size;
+    int height = text_box_height(size);
     if(!text_intersects_clip(canvas, x, y, max_width, height)) return x;
     if(gui_canvas_clip_push(canvas, x, y, max_width, height) < 0) return x;
     int result = gui_canvas_text(canvas, x, y, text, color, scale);
@@ -270,7 +276,8 @@ int gui_canvas_text_ot_clipped(gui_canvas_t *canvas, int x, int baseline,
 int gui_canvas_text_ellipsized(gui_canvas_t *canvas, int x, int y, int max_width,
                                 const char *text, uint32_t color, int scale) {
     if(!text || max_width <= 0 ||
-       !text_intersects_clip(canvas, x, y, max_width, text_pixel_size(scale))) return x;
+       !text_intersects_clip(canvas, x, y, max_width,
+                            text_box_height(text_pixel_size(scale)))) return x;
     if(gui_text_width(text, scale) <= max_width)
         return gui_canvas_text_clipped(canvas, x, y, max_width, text, color, scale);
 

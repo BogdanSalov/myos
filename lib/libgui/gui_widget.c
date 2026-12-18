@@ -134,6 +134,11 @@ static void set_target(gui_widget_t **slot, gui_widget_t *widget) {
     if(widget && !widget->ops->ignores_state) gui_widget_invalidate(widget);
 }
 
+gui_rect_t gui_widget_window_bounds(gui_widget_t *widget) {
+    placement_t p = widget_space(widget);
+    return (gui_rect_t){p.x, p.y, widget->bounds.w, widget->bounds.h};
+}
+
 static gui_widget_t *next_in_tree(gui_widget_t *node) {
     if(node->children) return node->children;
     while(node->parent) {
@@ -175,7 +180,9 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     }
     gui_widget_t *target;
     if(event->type == GUI_KEY) {
-        if(tree->active && event->code == KC_TAB && event->value == 1) {
+        gui_widget_t *focus = tree->focus;
+        int tab_to_widget = focus && focus->ops->wants_tab && !(event->mods & INPUT_MOD_CTRL);
+        if(tree->active && event->code == KC_TAB && event->value == 1 && !tab_to_widget) {
             set_target(&tree->focus, tab_target(tree, event->mods & INPUT_MOD_SHIFT));
             return 1;
         }
