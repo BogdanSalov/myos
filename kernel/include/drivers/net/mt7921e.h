@@ -118,7 +118,7 @@ typedef struct {
  */
 int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                           int8_t rssi_dbm, uint8_t rx_channel);
-void mt7921e_scan_receive(const uint8_t *frame, size_t length,
+void mt7921e_mgmt_receive(const uint8_t *frame, size_t length,
                           int8_t rssi_dbm, uint8_t channel);
 uint32_t mt7921e_scan_result_count(void);
 int mt7921e_scan_result_get(uint32_t index, mt7921e_scan_result_t *result);

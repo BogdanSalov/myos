@@ -13,20 +13,19 @@
 #define TXD0_Q_IDX_DATA          0U
 
 #define TXD1_LONG_FORMAT         (1U << 31)
-#define TXD1_OWN_MAC_SHIFT       25U
-#define TXD1_TID_SHIFT           21U
-#define TXD1_HDR_FORMAT_80211    (2U << 14)
-#define TXD1_HDR_INFO_SHIFT      16U
+#define TXD1_OWN_MAC_SHIFT       24U
+#define TXD1_TID_SHIFT           20U
+#define TXD1_HDR_FORMAT_80211    (2U << 16)
+#define TXD1_HDR_INFO_SHIFT      11U
 #define TXD1_WLAN_IDX_MASK       0x000003ffU
 
 #define TXD2_FIX_RATE            (1U << 31)
 #define TXD2_HTC_VALID           (1U << 13)
-
+#define TXD2_MULTICAST           (1U << 10)
 #define TXD2_FRAME_TYPE_SHIFT    4U
 
 #define TXD3_BA_DISABLE          (1U << 28)
 #define TXD3_REM_TX_COUNT        (15U << 11)
-#define TXD3_BCM                 (1U << 4)
 #define TXD3_PROTECT_FRAME       (1U << 1)
 #define TXD3_NO_ACK              (1U << 0)
 
@@ -45,6 +44,17 @@ static void store_le32(uint8_t *p, uint32_t value) {
     p[1] = (uint8_t) (value >> 8);
     p[2] = (uint8_t) (value >> 16);
     p[3] = (uint8_t) (value >> 24);
+}
+
+/* Connac2 hardware TXP starts with four little-endian MSDU IDs.
+ * Only the first pointer and its corresponding ID are used here. */
+void mt7921e_txp_build(uint8_t txp[MT7921E_TXP_SIZE], uint16_t token,
+                       uint32_t frame_dma, uint16_t frame_length) {
+    for(unsigned i = 0; i < MT7921E_TXP_SIZE; i++)
+        txp[i] = 0;
+    store_le32(txp, token | (1U << 15)); /* MSDU_ID_VALID */
+    store_le32(txp + 8U, frame_dma);
+    store_le32(txp + 12U, frame_length | (1U << 15)); /* LEN_LAST */
 }
 
 static int tx_frame_header_length(uint16_t fc, size_t *header_length,
@@ -146,7 +156,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
                    (queue << TXD0_Q_IDX_SHIFT);
     txd_words[1] = TXD1_LONG_FORMAT |
                    ((uint32_t) own_mac_index << TXD1_OWN_MAC_SHIFT) |
-                   ((uint32_t) tid << TXD1_TID_SHIFT) |
+                   ((uint32_t) (tid & 7U) << TXD1_TID_SHIFT) |
                    TXD1_HDR_FORMAT_80211 |
                    ((uint32_t) (header_length / 2U) <<
                     TXD1_HDR_INFO_SHIFT) |
@@ -161,7 +171,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
     if(fixed)
         txd_words[3] |= TXD3_BA_DISABLE;
     if(multicast)
-        txd_words[3] |= TXD3_BCM;
+        txd_words[2] |= TXD2_MULTICAST;
     if(hardware_protect)
         txd_words[3] |= TXD3_PROTECT_FRAME;
     if(no_ack || multicast)

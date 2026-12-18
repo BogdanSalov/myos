@@ -587,23 +587,22 @@ static void mt7921e_scan_progress(uint8_t drained_sequence, uint64_t now) {
     spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
 }
 
-void mt7921e_scan_receive(const uint8_t *frame, size_t length, int8_t rssi, uint8_t channel) {
-    if(length < 24U)
+static void mt7921e_assoc_rx_enqueue(const void *frame, size_t length);
+
+/* Both the MCU event rings and the data ring can deliver management MPDUs. */
+void mt7921e_mgmt_receive(const uint8_t *frame, size_t length, int8_t rssi, uint8_t channel) {
+    if(length < 24U || (frame[0] & 0x0cU) != 0U)
         return;
+    uint8_t subtype = frame[0] >> 4;
+    if(subtype != 8U && subtype != 5U) {
+        mt7921e_assoc_rx_enqueue(frame, length);
+        return;
+    }
     uint64_t flags = spin_lock_irqsave(&mt7921e_scan_lock);
-    if(mt7921e_scan_state != MT7921E_SCAN_ACTIVE) {
-        spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-        return;
-    }
-    if((frame[0] & 0x0cU) == 0U) {
-        uint8_t subtype = frame[0] >> 4;
-        if(subtype == 8U || subtype == 5U)
-            mt7921e_scan_rx_frame(frame, length, rssi, channel);
-    }
+    if(mt7921e_scan_state == MT7921E_SCAN_ACTIVE)
+        mt7921e_scan_rx_frame(frame, length, rssi, channel);
     spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
 }
-
-
 
 typedef struct {
     mt7921e_wpa2_station_state_t state;
@@ -1657,13 +1656,8 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         uint16_t fc=(uint16_t)mt7921e_rx_frame[0]|
                     ((uint16_t)mt7921e_rx_frame[1]<<8);
         uint8_t type=(uint8_t)((fc>>2)&3U);
-        uint8_t subtype=(uint8_t)((fc>>4)&15U);
-
-        if(scanning)
-            mt7921e_scan_receive(mt7921e_rx_frame, frame_length, rssi_dbm, channel);
         if(type==0U) {
-            if(subtype==11U || subtype==1U)
-                mt7921e_assoc_rx_enqueue(mt7921e_rx_frame,frame_length);
+            mt7921e_mgmt_receive(mt7921e_rx_frame, frame_length, rssi_dbm, channel);
             continue;
         }
         if(type!=2U)

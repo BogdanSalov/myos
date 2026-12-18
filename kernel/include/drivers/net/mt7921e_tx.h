@@ -4,6 +4,12 @@
 #include <types.h>
 
 #define MT7921E_TXD_SIZE 32U
+#define MT7921E_TXP_SIZE 32U
+
+/* One segment, with a 15-bit ring token and a 12-bit length. */
+void mt7921e_txp_build(uint8_t txp[MT7921E_TXP_SIZE], uint16_t token,
+                       uint32_t frame_dma, uint16_t frame_length);
+
 #define MT7921E_TX_QUEUE_ALTX0 0x10U
 
 /*

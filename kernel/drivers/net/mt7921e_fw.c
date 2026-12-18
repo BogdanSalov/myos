@@ -691,8 +691,9 @@ int mt7921e_firmware_apply_clc(uint64_t chip_cap, const char country[2]) {
         return -1;
     }
     if((seen & (1U << MT7921E_CLC_CHANNEL)) == 0U)
-        printk(KERN_WARNING
-               "mt7921e: CLC_CHAN record absent; continuing with world regulatory fallback\n");
+        printk(KERN_INFO
+               "mt7921e: no applicable optional CLC_CHAN; using %c%c regulatory profile\n",
+               country[0], country[1]);
     return 0;
 }
 

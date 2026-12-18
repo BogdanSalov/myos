@@ -308,7 +308,7 @@ static void mcu_receive_mpdu(const void *packet, size_t length) {
     int8_t rssi;
     uint8_t channel;
     if(mt7921e_rx_decode(packet, length, &mpdu, &mpdu_length, &rssi, &channel, NULL) > 0)
-        mt7921e_scan_receive(mpdu, mpdu_length, rssi, channel);
+        mt7921e_mgmt_receive(mpdu, mpdu_length, rssi, channel);
 }
 
 static int mcu_is_legacy_scan_done(const void *packet, const mt7921e_mcu_event_t *event) {

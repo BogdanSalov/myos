@@ -144,6 +144,18 @@ static const char *connection_stage(uint32_t state) {
     }
 }
 
+static void print_failure(FILE *out, const wifi_connect_status_t *status) {
+    if(status->failed_stage == WIFI_CONNECT_AUTHENTICATING &&
+       status->error == -ETIMEDOUT) {
+        fprintf(out, "wifi: timed out waiting for an authentication response "
+                     "from the access point (error %d). WPA2 handshake has not started.\n",
+                status->error);
+        return;
+    }
+    fprintf(out, "wifi: connection failed during %s (error %d)\n",
+            connection_stage(status->failed_stage), status->error);
+}
+
 static int show_status(netd_client_t *client) {
     wifi_connect_status_t status;
     mx_status_t st = netd_client_wifi_connect_status(client, &status);
@@ -155,7 +167,7 @@ static int show_status(netd_client_t *client) {
     case WIFI_CONNECT_ASSOCIATING:    printf("Wi-Fi: associating\n"); break;
     case WIFI_CONNECT_WPA2:           printf("Wi-Fi: negotiating WPA2\n"); break;
     case WIFI_CONNECT_CONNECTED:      printf("Wi-Fi: connected\n"); break;
-    case WIFI_CONNECT_FAILED:          printf("Wi-Fi: connection failed during %s (error %d)\n", connection_stage(status.failed_stage), status.error); break;
+    case WIFI_CONNECT_FAILED:          print_failure(stdout, &status); break;
     default:                           printf("Wi-Fi: unknown state %u\n", status.state); break;
     }
     if(status.state == WIFI_CONNECT_CONNECTED ||
@@ -286,8 +298,7 @@ static int connect_network(netd_client_t *client, const char *ssid,
             return 0;
         }
         if(status.state == WIFI_CONNECT_FAILED) {
-            fprintf(stderr, "wifi: connection failed during %s (error %d)\n",
-                    connection_stage(status.failed_stage), status.error);
+            print_failure(stderr, &status);
             return 1;
         }
         sleep(1);

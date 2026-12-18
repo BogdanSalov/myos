@@ -50,7 +50,7 @@ static int receive_beacon(void) {
     uint8_t channel;
     CHECK(mt7921e_rx_decode(packet, sizeof(packet), &mpdu, &length, &rssi, &channel, NULL) > 0);
     CHECK(mpdu == packet + 24 && length == 39 && channel == 6);
-    mt7921e_scan_receive(mpdu, length, rssi, channel);
+    mt7921e_mgmt_receive(mpdu, length, rssi, channel);
     return 0;
 }
 
@@ -72,7 +72,27 @@ static int receive_protected_data(void) {
     return 0;
 }
 
+static int receive_join_response(uint8_t subtype) {
+    uint8_t packet[24 + 30] = {0};
+    packet[2] = 1U;
+    packet[3] = 7U << 3; /* MPDU delivered via RX_EVENT outside a scan. */
+    packet[24] = subtype;
+    const uint8_t *mpdu;
+    size_t length;
+    int8_t rssi;
+    uint8_t channel, queued[30];
+    CHECK(mt7921e_rx_decode(packet, sizeof(packet), &mpdu, &length,
+                            &rssi, &channel, NULL) > 0);
+    mt7921e_mgmt_receive(mpdu, length, rssi, channel);
+    CHECK(mt7921e_assoc_rx_dequeue(queued, sizeof(queued), &length) == 1);
+    CHECK(length == sizeof(queued) && queued[0] == subtype);
+    CHECK(mt7921e_assoc_rx_dequeue(queued, sizeof(queued), &length) == 0);
+    return 0;
+}
+
 int main(void) {
+    CHECK(receive_join_response(0xb0U) == 0);
+    CHECK(receive_join_response(0x10U) == 0);
     CHECK(receive_protected_data() == 0);
     mt7921e_ready = 1;
     wifi_scan_request_t request = {.ssid_count = 1};

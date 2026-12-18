@@ -13,6 +13,7 @@
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
 #include <drivers/net/mt7921e_dma.h>
+#include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <mm/memory.h>
 #include <proc/spinlock.h>
@@ -125,6 +126,7 @@ typedef struct {
     uint8_t *buffer;
     dma_addr_t buffer_dma;
     uint8_t busy;
+    uint8_t awaiting_tx_free;
 } mt7921e_tx_slot_t;
 
 typedef struct {
@@ -684,11 +686,35 @@ int mt7921e_dma_tx_submit(int firmware_download, const void *data,
                      data, length);
 }
 
+/* DMA_DONE releases the descriptor. In cut-through mode the device
+ * can still read the MPDU until TXRX_NOTIFY returns its MSDU token. */
+static int consume_tx_free(const uint8_t *raw, size_t received) {
+    if(received < 4U || (raw[3] >> 3) != 6U)
+        return 0;
+    size_t bytes = raw[0] | ((size_t)raw[1] << 8);
+    unsigned count = raw[2] | ((raw[3] & 3U) << 8);
+    if(bytes < 8U || bytes > received || count > (bytes - 8U) / 4U)
+        return 1;
+
+    uint64_t flags = spin_lock_irqsave(&data_tx_lock);
+    for(size_t pos = 8U; count && pos + 4U <= bytes; pos += 4U) {
+        /* WCID pair markers do not contribute to the MSDU count. */
+        if(raw[pos + 3U] & 0x80U)
+            continue;
+        unsigned token = raw[pos + 2U] | ((unsigned)raw[pos + 3U] << 8);
+        if(token < data_tx_ring.count)
+            data_tx_ring.slots[token].awaiting_tx_free = 0;
+        count--;
+    }
+    spin_unlock_irqrestore(&data_tx_lock, flags);
+    return 1;
+}
+
 static unsigned tx_reclaim(mt7921e_tx_ring_t *ring) {
     unsigned reclaimed = 0;
     for(uint16_t i = 0; i < ring->count; i++) {
         mt7921e_tx_slot_t *slot = &ring->slots[i];
-        if(!slot->busy)
+        if(!slot->busy || slot->awaiting_tx_free)
             continue;
         dma_rmb();
         if(ring->desc[i].ctrl & MT7921E_DESC_DMA_DONE) {
@@ -705,22 +731,13 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
     return tx_reclaim(firmware_download ? &fwdl_ring : &mcu_ring);
 }
 
-/* Read-only snapshot of the last submitted descriptor and hardware indices. */
-/*
- * Submit one Connac2 data frame to TXQ0. The caller supplies the complete
- * 8-DWORD TXD (32 bytes); this routine owns the hardware TXP and WFDMA
- * descriptor. TXD/TXP are contiguous, while TXP points at the MPDU stored
- * immediately after them in the same coherent allocation.
- *
- * TX-free status tokens are deliberately disabled for this first transport
- * stage (MSDU_ID_VALID remains clear). The slot is reusable only after the
- * WFDMA descriptor returns DMA_DONE, never merely after enqueueing it.
- */
+/* The TXD, hardware TXP and MPDU share one coherent allocation.
+ * Use the slot index as the token for this single data TX ring. */
 int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
                                const void *frame, size_t frame_length) {
-    const size_t txwi_length = 32U + 32U;
+    const size_t txwi_length = MT7921E_TXD_SIZE + MT7921E_TXP_SIZE;
     if(!rings_prepared || !dma_running || txd == NULL ||
-       txd_length != 32U || frame == NULL || frame_length == 0 ||
+       txd_length != MT7921E_TXD_SIZE || frame == NULL || frame_length == 0 ||
        frame_length > MT7921E_TX_BUFFER_SIZE - txwi_length ||
        frame_length > 0x0fffU)
         return -1;
@@ -740,20 +757,11 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
         return -1;
     }
 
-    memcpy(slot->buffer, txd, 32U);
-    memset(slot->buffer + 32U, 0, 32U);
+    memcpy(slot->buffer, txd, MT7921E_TXD_SIZE);
     memcpy(slot->buffer + txwi_length, frame, frame_length);
-
-    /* Connac2 hardware TXP: one MPDU buffer, marked as the final segment. */
-    uint8_t *txp = slot->buffer + 32U;
-    uint32_t frame_dma = (uint32_t) (slot->buffer_dma + txwi_length);
-    txp[8] = (uint8_t) frame_dma;
-    txp[9] = (uint8_t) (frame_dma >> 8);
-    txp[10] = (uint8_t) (frame_dma >> 16);
-    txp[11] = (uint8_t) (frame_dma >> 24);
-    uint16_t segment_length = (uint16_t) frame_length | 0x8000U;
-    txp[12] = (uint8_t) segment_length;
-    txp[13] = (uint8_t) (segment_length >> 8);
+    mt7921e_txp_build(slot->buffer + MT7921E_TXD_SIZE, idx,
+                       (uint32_t)(slot->buffer_dma + txwi_length),
+                       (uint16_t)frame_length);
 
     desc->buf0 = (uint32_t) slot->buffer_dma;
     desc->buf1 = 0;
@@ -761,6 +769,7 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
     desc->ctrl = ((uint32_t) txwi_length << MT7921E_DESC_LEN0_SHIFT) |
                  MT7921E_DESC_LAST_SEC0;
     slot->busy = 1;
+    slot->awaiting_tx_free = 1;
     data_tx_ring.producer = (uint16_t) ((idx + 1U) % data_tx_ring.count);
     dma_wmb();
     ring_write(data_tx_ring.reg_base + MT7921E_REG_CPU_INDEX,
@@ -809,6 +818,10 @@ static int rx_poll_ring(mt7921e_rx_ring_t *ring, void *buffer,
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
     if(received == 0 || received > ring->buffer_size) {
+        rx_recycle(ring, idx);
+        return -1;
+    }
+    if(consume_tx_free(ring->buffers[idx], received)) {
         rx_recycle(ring, idx);
         return -1;
     }
@@ -964,7 +977,7 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
     size_t received = (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
     const uint8_t *raw = data_ring.buffers[idx], *mpdu;
     int result = -1;
-    if(received <= data_ring.buffer_size) {
+    if(received <= data_ring.buffer_size && !consume_tx_free(raw, received)) {
         if(mt7921e_rx_packet_type(raw, received) == MT7921E_RX_EVENT) {
             mt7921e_mcu_rx_event(raw, received);
         } else {
