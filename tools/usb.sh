@@ -35,6 +35,7 @@ usb_disks() {
 mountpoint_of() { findmnt -no TARGET -S "$1" 2>/dev/null | head -1; }
 
 check_files() {
+    command -v rsync >/dev/null || die "rsync not found: install rsync to update USB drives"
     for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/ls build/bin/core/init apps/init/init.cfg apps/netd/dns.cfg; do
         [ -f "$f" ] || die "$f not found: run make first"
     done
@@ -95,9 +96,9 @@ copy_partition() (
             "$MNT/config/applications/framebuffer-demo.desktop"
     fi
     if [ -w "$MNT" ]; then
-        cp -r "$source/." "$MNT/"
+        rsync -rltc --modify-window=2 "$source/" "$MNT/"
     else
-        as_root cp -r "$source/." "$MNT/"
+        as_root rsync -rltc --modify-window=2 "$source/" "$MNT/"
     fi
 )
 

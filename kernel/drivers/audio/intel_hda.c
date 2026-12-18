@@ -404,7 +404,7 @@ static int hda_stop_dma(pci_dev_t *dev, volatile void *mmio, unsigned address,
     int master_disabled = pci_disable_busmaster(dev);
     if(stopped < 0 || master_disabled < 0) {
         *fault = 1;
-        printk(KERN_ERR "intel-hda: cannot safely stop PCM DMA; retaining buffers\n");
+        printk(KERN_ERR "hda: cannot safely stop PCM DMA; retaining buffers\n");
         return -EIO;
     }
     mmio_write8(stream, HDA_SD_STS, HDA_SD_COMPLETE | HDA_SD_ERRORS);
@@ -788,7 +788,7 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
                 return -1;
             unsigned widget_type = (caps >> 20) & 0xfU;
             if(widget_type == HDA_WIDGET_OUTPUT) {
-                printk(KERN_INFO "intel-hda: codec %u group %u node 0x%02x output converter (%s)\n",
+                printk(KERN_INFO "hda: codec %u group %u node 0x%02x output converter (%s)\n",
                        address, group, node, (caps & (1U << 9)) ? "digital" : "analog");
             } else if(widget_type == HDA_WIDGET_PIN) {
                 uint32_t pin_caps, config;
@@ -808,10 +808,10 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
                 if(route < 0)
                     return -1;
                 if(route > 0)
-                    printk(KERN_INFO "intel-hda: codec %u group %u output pin 0x%02x <- converter 0x%02x (%u links, config=0x%08x)\n",
+                    printk(KERN_INFO "hda: codec %u group %u output pin 0x%02x <- converter 0x%02x (%u links, config=0x%08x)\n",
                            address, group, node, converter, hops, config);
                 else
-                    printk(KERN_INFO "intel-hda: codec %u group %u output pin 0x%02x has no supported converter route\n",
+                    printk(KERN_INFO "hda: codec %u group %u output pin 0x%02x has no supported converter route\n",
                            address, group, node);
                 if(route == 0 || (caps & HDA_WIDGET_DIGITAL))
                     continue;
@@ -826,7 +826,7 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
                 if(*prepare && (!test_pcm || supported)) {
                     *prepare = 0;
                     if(hda_prepare_output(mmio, address, node, &path) == 0) {
-                        printk(KERN_INFO "intel-hda: codec %u output pin 0x%02x enabled, converter 0x%02x selected\n",
+                        printk(KERN_INFO "hda: codec %u output pin 0x%02x enabled, converter 0x%02x selected\n",
                                address, node, converter);
                         if(test_pcm) {
                             int fault = 0;
@@ -834,12 +834,12 @@ static int hda_discover_outputs(pci_dev_t *dev, volatile void *mmio, unsigned ad
                             if(fault && pcm_device.dev == dev)
                                 pcm_device.fault = 1;
                             if(rc == 0)
-                                printk(KERN_INFO "intel-hda: PCM test completed\n");
+                                printk(KERN_INFO "hda: PCM test completed\n");
                             else
-                                printk(KERN_WARNING "intel-hda: PCM test failed\n");
+                                printk(KERN_WARNING "hda: PCM test failed\n");
                         }
                     } else
-                        printk(KERN_WARNING "intel-hda: codec %u could not configure output pin 0x%02x\n",
+                        printk(KERN_WARNING "hda: codec %u could not configure output pin 0x%02x\n",
                                address, node);
                 }
             }
@@ -886,20 +886,20 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
         uint32_t codec_id;
         if(hda_parameter(mmio, address, 0, HDA_PARAM_VENDOR_ID, &codec_id) < 0 ||
            (codec_id >> 16) == 0 || (codec_id >> 16) == 0xffffU) {
-            printk(KERN_WARNING "intel-hda: %04x:%02x:%02x.%x codec %u did not return a valid ID\n",
+            printk(KERN_WARNING "hda: %04x:%02x:%02x.%x codec %u did not return a valid ID\n",
                    dev->segment, dev->bus, dev->dev, dev->func, address);
             continue;
         }
         identified++;
-        printk(KERN_INFO "intel-hda: %04x:%02x:%02x.%x codec %u %04x:%04x\n",
+        printk(KERN_INFO "hda: %04x:%02x:%02x.%x codec %u %04x:%04x\n",
                dev->segment, dev->bus, dev->dev, dev->func,
                address, codec_id >> 16, codec_id & 0xffffU);
         if(hda_discover_outputs(dev, mmio, address, &prepare, test_pcm) < 0)
-            printk(KERN_WARNING "intel-hda: %04x:%02x:%02x.%x codec %u topology incomplete\n",
+            printk(KERN_WARNING "hda: %04x:%02x:%02x.%x codec %u topology incomplete\n",
                    dev->segment, dev->bus, dev->dev, dev->func, address);
     }
     mmio_write16(mmio, HDA_STATESTS, codecs);
-    printk(KERN_INFO "intel-hda: %04x:%02x:%02x.%x [%04x:%04x] ready, HDA %u.%u, "
+    printk(KERN_INFO "hda: %04x:%02x:%02x.%x [%04x:%04x] ready, HDA %u.%u, "
            "streams in=%u out=%u bidi=%u, codec mask=0x%04x, identified=%u\n",
            dev->segment, dev->bus, dev->dev, dev->func, dev->vendor, dev->device,
            major, minor, (capabilities >> 8) & 0xfU, (capabilities >> 12) & 0xfU,
@@ -907,25 +907,30 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
     return 0;
 
 fail:
-    printk(KERN_WARNING "intel-hda: %04x:%02x:%02x.%x [%04x:%04x] probe failed: %s\n",
+    printk(KERN_WARNING "hda: %04x:%02x:%02x.%x [%04x:%04x] probe failed: %s\n",
            dev->segment, dev->bus, dev->dev, dev->func, dev->vendor, dev->device, failure);
     return -1;
 }
 
 static const pci_id_t hda_ids[] = {
-    {0x8086, PCI_ANY_ID, 0x04, 0x03, PCI_ANY_CLASS, 1},
+    {PCI_ANY_ID, PCI_ANY_ID, 0x04, 0x03, PCI_ANY_CLASS, 1},
     PCI_ID_END,
 };
 
 static pci_driver_t hda_driver = {
-    .name = "intel-hda",
+    .name = "hda",
     .ids = hda_ids,
     .probe = hda_probe,
 };
 
 void intel_hda_init(void) {
-    pci_register_driver(&hda_driver);
-    if(pcm_device.dev && !pcm_device.fault &&
-       devfs_register("pcm0", &hda_pcm_ops, 0, &pcm_device) < 0)
-        printk(KERN_WARNING "intel-hda: could not register /dev/pcm0\n");
+    int probed = pci_register_driver(&hda_driver);
+    if(!probed)
+        printk(KERN_WARNING "hda: no controller probe succeeded for PCI class 04:03\n");
+    if(!pcm_device.dev) {
+        printk(KERN_WARNING "hda: no supported analog PCM output; /dev/pcm0 unavailable\n");
+    } else if(!pcm_device.fault &&
+              devfs_register("pcm0", &hda_pcm_ops, 0, &pcm_device) < 0) {
+        printk(KERN_WARNING "hda: could not register /dev/pcm0\n");
+    }
 }
