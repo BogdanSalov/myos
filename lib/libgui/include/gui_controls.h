@@ -28,4 +28,45 @@ void gui_list_view_init(gui_list_view_t *, int row_height,
                         void (*select_row)(int));
 void gui_list_view_update(gui_list_view_t *, int count, int offset, int selected);
 
+/* Single-line text entry. The caller owns the NUL-terminated UTF-8 buffer;
+ * it holds at most GUI_TEXT_FIELD_MAX bytes of text. Keys: characters,
+ * Left/Right/Home/End, Backspace (Ctrl: to the start), Delete, Enter calls
+ * activate. Escape and Tab are left to the window. */
+#define GUI_TEXT_FIELD_MAX 255
+#define GUI_TEXT_FIELD_PASSWORD 1 /* Shown as '*' unless revealed. */
+#define GUI_TEXT_FIELD_ASCII    2 /* Accept only printable ASCII. */
+
+typedef struct {
+    gui_widget_t widget;
+    char *text;
+    size_t capacity, length, cursor; /* Byte offsets on UTF-8 boundaries. */
+    int scroll;                      /* Pixels hidden at the left edge. */
+    unsigned flags;
+    int reveal;
+    const char *placeholder;         /* Borrowed; shown while empty and unfocused. */
+    uint32_t background, foreground, border, focus_border, placeholder_color;
+    void (*changed)(void *);         /* After every edit. */
+    void (*activate)(void *);        /* Enter. */
+    void *data;
+} gui_text_field_t;
+
+void gui_text_field_init(gui_text_field_t *, gui_rect_t, char *buffer,
+                         size_t capacity, unsigned flags);
+/* Replaces the text (cleared buffer first, so old secrets do not linger). */
+void gui_text_field_set_text(gui_text_field_t *, const char *);
+void gui_text_field_set_reveal(gui_text_field_t *, int reveal);
+
+typedef struct {
+    gui_widget_t widget;
+    const char *label; /* Borrowed. */
+    int checked;
+    uint32_t box, mark, foreground, highlight;
+    void (*toggled)(void *);
+    void *data;
+} gui_check_box_t;
+
+/* Click, Space or Enter toggles and then calls toggled. */
+void gui_check_box_init(gui_check_box_t *, gui_rect_t, const char *label, int checked,
+                        void (*toggled)(void *), void *data);
+
 #endif

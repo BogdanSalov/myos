@@ -13,9 +13,12 @@
 typedef struct {
     int width;
     unsigned interval_ms;
+    unsigned (*interval)(void); /* Optional: overrides interval_ms while busy. */
     int (*update)(void); /* Return nonzero when the displayed state changes. */
     void (*draw)(gui_canvas_t *canvas, gui_rect_t area);
     int details_width, details_height;
+    /* Optional: size for a popup about to open (defaults to the fields above). */
+    void (*details_size)(int *width, int *height);
     void (*open_details)(gui_window_t *popup, gui_redraw_t *dirty);
     void (*draw_details)(gui_window_t *popup);
     int (*event_details)(gui_window_t *popup, gui_redraw_t *dirty,
@@ -34,6 +37,8 @@ void shell_applets_motion(gui_window_t *panel, gui_redraw_t *dirty, int x, int y
 int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y);
 int shell_applets_event(gui_window_t *panel, gui_redraw_t *dirty, const gui_event_t *ev);
 void shell_applets_close(gui_window_t *panel, gui_redraw_t *dirty);
+/* Run the applet's update on the next pass of the panel loop. */
+void shell_applets_refresh(const shell_applet_t *applet);
 void shell_applet_center_text(gui_canvas_t *canvas, gui_rect_t area, int y,
                              const char *label, uint32_t color);
 

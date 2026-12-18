@@ -61,6 +61,41 @@ static int list_input(void) {
     return 0;
 }
 
+/* gui_text.c needs fontd; the field only measures text. */
+int gui_text_width(const char *text, int scale) {
+    int n = 0;
+    for(; *text; text++) n += ((unsigned char)*text & 0xC0) != 0x80;
+    return n * 7 * scale;
+}
+
+static int key(gui_widgets_t *tree, uint32_t code, uint32_t ch) {
+    gui_event_t event = {.type = GUI_KEY, .code = code, .ch = ch, .value = 1};
+    return gui_widgets_event(tree, &event);
+}
+
+static int text_field(void) {
+    gui_window_t win = {.canvas = {.width = 100, .height = 30}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    char buffer[8] = "";
+    gui_text_field_t field;
+    gui_text_field_init(&field, (gui_rect_t){0, 0, 40, 20}, buffer, sizeof(buffer), 0);
+    CHECK(!gui_widget_attach(&tree.root, &field.widget));
+    gui_widget_focus(&tree, &field.widget);
+    CHECK(key(&tree, 0, 'a') && key(&tree, 0, 0x44f) && key(&tree, 0, 'b'));
+    CHECK(!strcmp(buffer, "a\xd1\x8f" "b") && field.cursor == 4);
+    CHECK(key(&tree, KC_LEFT, KEY_LEFT) && key(&tree, KC_BACKSPACE, '\b'));
+    CHECK(!strcmp(buffer, "ab") && field.cursor == 1);
+    CHECK(!key(&tree, KC_UP, KEY_UP) && !key(&tree, KC_ESC, 27));
+    for(int i = 0; i < 8; i++) key(&tree, 0, 'x');
+    CHECK(field.length == 7 && field.scroll > 0);  /* full buffer, scrolled */
+    field.flags = GUI_TEXT_FIELD_ASCII;
+    gui_text_field_set_text(&field, "");
+    CHECK(key(&tree, 0, 0x44f) && field.length == 0 && !buffer[1]);
+    return 0;
+}
+
 static int regions(void) {
     gui_rect_t r[GUI_DAMAGE_MAX];
     int n = 0;
@@ -153,6 +188,7 @@ int main(void) {
     int rc = terminal();
     if(!rc) rc = regions();
     if(!rc) rc = list_input();
+    if(!rc) rc = text_field();
     if(!rc) rc = font_test();
     return rc;
 }

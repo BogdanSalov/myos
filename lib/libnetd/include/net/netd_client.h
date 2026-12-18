@@ -73,5 +73,25 @@ mx_status_t netd_client_wifi_connect(netd_client_t *client,
 mx_status_t netd_client_wifi_connect_status(netd_client_t *client,
                                             wifi_connect_status_t *status);
 mx_status_t netd_client_wifi_disconnect(netd_client_t *client);
+/* flags: NETD_WIFI_STATE_NO_LIST. */
+mx_status_t netd_client_wifi_state(netd_client_t *client, uint32_t flags,
+                                   netd_wifi_state_t *state);
+/* passphrase NULL or "" uses the saved one; flags: NETD_WIFI_JOIN_SAVE. */
+mx_status_t netd_client_wifi_join(netd_client_t *client,
+                                  const uint8_t *ssid, size_t ssid_length,
+                                  const char *passphrase, uint32_t flags);
+mx_status_t netd_client_wifi_forget(netd_client_t *client,
+                                    const uint8_t *ssid, size_t ssid_length);
+
+/* Presentation helpers shared by the Wi-Fi tools. */
+const char *netd_wifi_security_text(uint8_t security);
+/* Short text for a connection state ("Authenticating", "Connected", ...). */
+const char *netd_wifi_state_text(uint32_t state);
+/* One-line explanation of a failed connection. */
+const char *netd_wifi_failure_text(const wifi_connect_status_t *status);
+/* 0 (none) .. 4 (excellent) from the signal strength. */
+int netd_wifi_signal_level(int8_t rssi_dbm);
+/* SSID bytes as printable UTF-8: controls and malformed bytes become '?'. */
+void netd_wifi_ssid_text(const uint8_t *ssid, size_t length, char *out, size_t size);
 
 #endif

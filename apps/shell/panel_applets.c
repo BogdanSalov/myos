@@ -60,12 +60,15 @@ void shell_applets_update(gui_window_t *panel, gui_redraw_t *dirty) {
         applet_slot_t *slot = &slots[i];
         if(slot->area.w == 0 || now < slot->next_update)
             continue;
-        slot->next_update = now + MX_MSEC(slot->applet->interval_ms);
         if(slot->applet->update()) {
             gui_redraw_add(dirty, panel, slot->area);
             if(expanded == slot)
                 gui_redraw_all(&popup_dirty);
         }
+        /* After the update, so the interval follows the new state. */
+        unsigned interval = slot->applet->interval ? slot->applet->interval()
+                                                    : slot->applet->interval_ms;
+        slot->next_update = now + MX_MSEC(interval);
     }
     gui_redraw_run(&popup_dirty, popup, draw_popup);
 }
@@ -131,11 +134,12 @@ int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y) 
     shell_applets_close(panel, dirty);
     if(was_expanded)
         return 1;
-    int w = slot->applet->details_width;
+    int w = slot->applet->details_width, h = slot->applet->details_height;
+    if(slot->applet->details_size)
+        slot->applet->details_size(&w, &h);
     if(w > panel->canvas.width)
         w = panel->canvas.width;
     int left = slot->area.x + slot->area.w - w;
-    int h = slot->applet->details_height;
     popup = gui_create_popup(panel, left > 0 ? left : 0, -h, w, h);
     if(popup) {
         expanded = slot;
@@ -157,4 +161,10 @@ int shell_applets_event(gui_window_t *panel, gui_redraw_t *dirty, const gui_even
        (ev->type == GUI_KEY && ev->ch == 27 && ev->value != 0))
         shell_applets_close(panel, dirty);
     return 1;
+}
+
+void shell_applets_refresh(const shell_applet_t *applet) {
+    for(size_t i = 0; i < SLOT_COUNT; ++i)
+        if(slots[i].applet == applet)
+            slots[i].next_update = 0;
 }

@@ -331,3 +331,151 @@ mx_status_t netd_client_wifi_disconnect(netd_client_t *client) {
     request.operation = NETD_OP_WIFI_DISCONNECT;
     return netd_client_call(client, &request, &reply);
 }
+
+mx_status_t netd_client_wifi_state(netd_client_t *client, uint32_t flags,
+                                   netd_wifi_state_t *state) {
+    if(state == NULL)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = NETD_OP_WIFI_STATE;
+    request.value = flags;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    if(status != MX_OK)
+        return status;
+    if(reply.data.wifi.count > NETD_MAX_WIFI_NETWORKS ||
+       reply.data.wifi.current_ssid_length > WIFI_SCAN_MAX_SSID_LEN)
+        return (-EIO);
+    *state = reply.data.wifi;
+    return MX_OK;
+}
+
+static mx_status_t wifi_join_request(netd_client_t *client, uint32_t operation,
+                                     const uint8_t *ssid, size_t ssid_length,
+                                     const char *passphrase, uint32_t flags) {
+    size_t pass_length = passphrase ? strlen(passphrase) : 0;
+    if(ssid == NULL || ssid_length == 0 || ssid_length > WIFI_SCAN_MAX_SSID_LEN ||
+       pass_length > WIFI_CONNECT_PASSPHRASE_MAX || flags > 0xFFU)
+        return MX_ERR_INVALID_ARGS;
+    netd_request_t request;
+    netd_reply_t reply;
+    memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.data.join.ssid_length = (uint8_t) ssid_length;
+    memcpy(request.data.join.ssid, ssid, ssid_length);
+    request.data.join.passphrase_length = (uint8_t) pass_length;
+    if(pass_length)
+        memcpy(request.data.join.passphrase, passphrase, pass_length);
+    request.data.join.flags = (uint8_t) flags;
+    mx_status_t status = netd_client_call(client, &request, &reply);
+    /* Do not leave the passphrase on the stack. */
+    volatile uint8_t *wipe = (volatile uint8_t *) &request;
+    for(size_t i = 0; i < sizeof(request); i++)
+        wipe[i] = 0;
+    return status;
+}
+
+mx_status_t netd_client_wifi_join(netd_client_t *client,
+                                  const uint8_t *ssid, size_t ssid_length,
+                                  const char *passphrase, uint32_t flags) {
+    return wifi_join_request(client, NETD_OP_WIFI_JOIN, ssid, ssid_length,
+                             passphrase, flags);
+}
+
+mx_status_t netd_client_wifi_forget(netd_client_t *client,
+                                    const uint8_t *ssid, size_t ssid_length) {
+    return wifi_join_request(client, NETD_OP_WIFI_FORGET, ssid, ssid_length,
+                             NULL, 0);
+}
+
+const char *netd_wifi_security_text(uint8_t security) {
+    if(security == 0)
+        return "Open";
+    if(security & WIFI_SECURITY_UNKNOWN)
+        return "Protected (unknown)";
+    if((security & (WIFI_SECURITY_WPA2 | WIFI_SECURITY_WPA3)) ==
+       (WIFI_SECURITY_WPA2 | WIFI_SECURITY_WPA3))
+        return "WPA2/WPA3";
+    if(security & WIFI_SECURITY_WPA3)
+        return "WPA3";
+    if(security & WIFI_SECURITY_WPA2)
+        return "WPA2";
+    if(security & WIFI_SECURITY_WPA)
+        return "WPA";
+    if(security & WIFI_SECURITY_WEP)
+        return "WEP";
+    return "Protected";
+}
+
+const char *netd_wifi_state_text(uint32_t state) {
+    switch(state) {
+    case WIFI_CONNECT_IDLE:           return "Disconnected";
+    case WIFI_CONNECT_AUTHENTICATING: return "Authenticating";
+    case WIFI_CONNECT_ASSOCIATING:    return "Associating";
+    case WIFI_CONNECT_WPA2:           return "Negotiating WPA2";
+    case WIFI_CONNECT_CONNECTED:      return "Connected";
+    case WIFI_CONNECT_FAILED:         return "Connection failed";
+    default:                          return "Unknown state";
+    }
+}
+
+const char *netd_wifi_failure_text(const wifi_connect_status_t *status) {
+    if(status == NULL)
+        return "Connection failed";
+    switch(status->failed_stage) {
+    case WIFI_CONNECT_AUTHENTICATING:
+        return status->error == -ETIMEDOUT ?
+               "The access point did not answer authentication" :
+               "Authentication failed";
+    case WIFI_CONNECT_ASSOCIATING:
+        return status->error == -EINVAL ?
+               "Invalid association response from the access point" :
+               "Association failed";
+    case WIFI_CONNECT_WPA2:
+        if(status->error == -ETIMEDOUT)
+            return "WPA2 handshake timed out: check the password";
+        if(status->error == -ECONNRESET)
+            return "The access point ended the handshake: check the password";
+        return "WPA2 handshake failed";
+    default:
+        return "Connection failed";
+    }
+}
+
+int netd_wifi_signal_level(int8_t rssi_dbm) {
+    if(rssi_dbm >= 0)
+        return 0;     /* not measured */
+    if(rssi_dbm >= -55)
+        return 4;
+    if(rssi_dbm >= -67)
+        return 3;
+    if(rssi_dbm >= -75)
+        return 2;
+    if(rssi_dbm >= -85)
+        return 1;
+    return 0;
+}
+
+void netd_wifi_ssid_text(const uint8_t *ssid, size_t length, char *out, size_t size) {
+    size_t n = 0;
+    if(size == 0)
+        return;
+    for(size_t i = 0; i < length && n + 1 < size;) {
+        uint8_t c = ssid[i];
+        size_t seq = c < 0x80 ? 1 : c >= 0xF0 && c < 0xF5 ? 4 :
+                     c >= 0xE0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+        int ok = seq != 0 && i + seq <= length && (seq > 1 || c >= 32) && c != 127;
+        for(size_t j = 1; ok && j < seq; j++)
+            ok = (ssid[i + j] & 0xC0) == 0x80;
+        if(!ok || n + seq >= size) {
+            out[n++] = '?';
+            i++;
+            continue;
+        }
+        memcpy(out + n, ssid + i, seq);
+        n += seq;
+        i += seq;
+    }
+    out[n] = 0;
+}

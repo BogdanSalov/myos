@@ -24,6 +24,13 @@
 
 int netd_dhcp_start_default(void);
 int netd_dns_resolve_a(const char *name, uint32_t server, netd_dns_result_t *result);
+void netd_wifi_init(int control_socket);
+mx_duration_t netd_wifi_tick(void);
+int netd_wifi_state(uint32_t flags, netd_wifi_state_t *out);
+int netd_wifi_join(const netd_wifi_join_t *request);
+int netd_wifi_forget(const netd_wifi_join_t *request);
+int netd_wifi_connect_index(const wifi_connect_request_t *request);
+int netd_wifi_disconnect(void);
 
 static mx_handle_t registry = MX_HANDLE_INVALID;
 static mx_handle_t service = MX_HANDLE_INVALID;
@@ -349,9 +356,18 @@ static int handle_request(const netd_request_t *req, netd_reply_t *reply) {
         return 0;
     }
     case NETD_OP_WIFI_CONNECT:
-        return ioctl(control_socket, SIOCWIFICONNECT, (void *) &req->data.connect) < 0 ? -errno : 0;
+        return netd_wifi_connect_index(&req->data.connect);
     case NETD_OP_WIFI_DISCONNECT:
-        return ioctl(control_socket, SIOCWIFIDISCONNECT, NULL) < 0 ? -errno : 0;
+        return netd_wifi_disconnect();
+    case NETD_OP_WIFI_STATE: {
+        int error = netd_wifi_state(req->value, &reply->data.wifi);
+        reply->count = reply->data.wifi.count;
+        return error;
+    }
+    case NETD_OP_WIFI_JOIN:
+        return netd_wifi_join(&req->data.join);
+    case NETD_OP_WIFI_FORGET:
+        return netd_wifi_forget(&req->data.join);
     case NETD_OP_WIFI_CONNECT_STATUS:
         return ioctl(control_socket, SIOCGWIFICONNECT, &reply->data.connect_status) < 0 ? -errno : 0;
     default:
@@ -373,6 +389,10 @@ static int serve_client(mx_handle_t channel) {
     if(st != MX_OK || bytes != sizeof(req))
         return 0;
     reply.status = handle_request(&req, &reply);
+    /* Requests may carry a Wi-Fi passphrase. */
+    volatile uint8_t *wipe = (volatile uint8_t *) &req;
+    for(size_t i = 0; i < sizeof(req); i++)
+        wipe[i] = 0;
     if(mx_channel_write(channel, &reply, sizeof(reply), NULL, 0) != MX_OK)
         return 0;
     return 1;
@@ -415,6 +435,7 @@ int main(void) {
            MX_NETD_SERVICE, NETD_PROTOCOL_VERSION);
     if(netd_dhcp_start_default() < 0)
         fprintf(stderr, "netd: DHCP worker could not start: %s\n", strerror(errno));
+    netd_wifi_init(control_socket);
     for(;;) {
         mx_waitset_t waitset;
         mx_wait_result_t results[1 + NETD_MAX_CLIENTS];
@@ -425,7 +446,8 @@ int main(void) {
             if(clients[i] != MX_HANDLE_INVALID)
                 mx_waitset_add(&waitset, clients[i],
                                MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i + 1);
-        st = mx_waitset_wait(&waitset, MX_TIME_INFINITE, results,
+        /* Wi-Fi joins and the startup join are followed by polling. */
+        st = mx_waitset_wait(&waitset, netd_wifi_tick(), results,
                              1 + NETD_MAX_CLIENTS, &count);
         if(st != MX_OK && st != MX_ERR_INTERRUPTED)
             continue;

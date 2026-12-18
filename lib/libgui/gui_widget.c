@@ -203,19 +203,32 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     return target && target->ops->event && target->ops->event(target, event);
 }
 
+void gui_widget_focus(gui_widgets_t *tree, gui_widget_t *widget) {
+    if(widget && (widget->tree != tree || !widget->ops || !widget->ops->focusable)) return;
+    set_target(&tree->focus, widget);
+}
+
+static uint32_t blend(uint32_t a, uint32_t b) {
+    return ((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1);
+}
+
 static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, unsigned state) {
     gui_button_t *button = (gui_button_t *)widget;
+    if(button->disabled) state = 0;
     uint32_t bg = state & GUI_WIDGET_PRESSED ? button->highlight : button->background;
+    uint32_t fg = button->disabled ? blend(button->foreground, button->background)
+                                   : button->foreground;
     gui_render_fill(renderer, r, bg);
     if(state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
         gui_render_outline(renderer, r, button->highlight);
     if(r.w > 16 && r.h >= 12)
         gui_render_text(renderer, r.x + 8, r.y + (r.h - 12) / 2,
-                                   r.w - 16, button->label, button->foreground, 1);
+                                   r.w - 16, button->label, fg, 1);
 }
 
 static int button_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_button_t *button = (gui_button_t *)widget;
+    if(button->disabled) return event->type != GUI_KEY;
     if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
         if(!event->value && button->activate) button->activate(button->data);
         return 1;

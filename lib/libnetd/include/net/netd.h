@@ -6,7 +6,7 @@
 #include <net/wireless.h>
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 4U
+#define NETD_PROTOCOL_VERSION 5U
 #define NETD_MAX_INTERFACES 16U
 #define NETD_MAX_DNS_SERVERS 3U
 
@@ -27,7 +27,10 @@ enum netd_operation {
     NETD_OP_SET_DNS,
     NETD_OP_RESOLVE_A,
     NETD_OP_SET_MTU,
-    NETD_OP_WIFI_DISCONNECT
+    NETD_OP_WIFI_DISCONNECT,
+    NETD_OP_WIFI_STATE,          /* value: NETD_WIFI_STATE_* */
+    NETD_OP_WIFI_JOIN,
+    NETD_OP_WIFI_FORGET
 };
 
 typedef struct netd_interface {
@@ -79,6 +82,55 @@ typedef struct netd_dns_result {
     uint32_t addresses[NETD_DNS_MAX_ADDRESSES];
 } netd_dns_result_t;
 
+/*
+ * Wi-Fi networks as netd presents them: one entry per SSID from the latest
+ * scan, represented by its strongest BSS. Hidden (empty) SSIDs are left out.
+ */
+#define NETD_MAX_WIFI_NETWORKS 32U
+#define NETD_WIFI_PASSPHRASE_MIN 8U
+
+#define NETD_WIFI_NETWORK_CURRENT   0x01U /* joined or being joined */
+#define NETD_WIFI_NETWORK_SAVED     0x02U /* netd remembers its passphrase */
+#define NETD_WIFI_NETWORK_SUPPORTED 0x04U /* WPA2-PSK: netd can join it */
+
+typedef struct netd_wifi_network {
+    uint8_t ssid_length;
+    uint8_t ssid[WIFI_SCAN_MAX_SSID_LEN];
+    uint8_t security;            /* WIFI_SECURITY_* */
+    int8_t rssi_dbm;
+    uint8_t band;                /* 1 = 2.4 GHz, 2 = 5 GHz, 3 = 6 GHz */
+    uint8_t channel;
+    uint8_t flags;               /* NETD_WIFI_NETWORK_* */
+    uint8_t bssid[6];
+    uint16_t bss_count;          /* access points seen with this SSID */
+} netd_wifi_network_t;
+
+#define NETD_WIFI_STATE_NO_LIST 1U /* request value: skip the network list */
+
+typedef struct netd_wifi_state {
+    wifi_scan_status_t scan;
+    wifi_connect_status_t connect;
+    uint8_t current_ssid_length; /* last network netd started to join */
+    uint8_t current_ssid[WIFI_SCAN_MAX_SSID_LEN];
+    uint8_t autojoin;            /* netd is joining a saved network by itself */
+    uint8_t reserved[2];
+    uint32_t count;              /* entries in networks, current one first */
+    netd_wifi_network_t networks[NETD_MAX_WIFI_NETWORKS];
+} netd_wifi_state_t;
+
+#define NETD_WIFI_JOIN_SAVE 0x01U  /* remember the passphrase once connected */
+
+/* Join by SSID: netd picks the strongest BSS of the latest scan, leaves the
+ * current network first, and restarts DHCP. passphrase_length 0 uses the
+ * saved passphrase. NETD_OP_WIFI_FORGET uses only the SSID. */
+typedef struct netd_wifi_join {
+    uint8_t ssid_length;
+    uint8_t ssid[WIFI_SCAN_MAX_SSID_LEN];
+    uint8_t passphrase_length;
+    uint8_t passphrase[WIFI_CONNECT_PASSPHRASE_MAX];
+    uint8_t flags;               /* NETD_WIFI_JOIN_* */
+} netd_wifi_join_t;
+
 typedef struct netd_request {
     uint32_t version;
     uint32_t operation;
@@ -93,6 +145,7 @@ typedef struct netd_request {
         netd_route_config_t route;
         netd_dns_config_t dns;
         netd_dns_query_t dns_query;
+        netd_wifi_join_t join;
     } data;
 } netd_request_t;
 
@@ -109,6 +162,7 @@ typedef struct netd_reply {
         wifi_connect_status_t connect_status;
         netd_dns_config_t dns;
         netd_dns_result_t dns_result;
+        netd_wifi_state_t wifi;
     } data;
 } netd_reply_t;
 

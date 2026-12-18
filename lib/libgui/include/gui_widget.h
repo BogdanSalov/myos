@@ -56,6 +56,8 @@ void gui_widget_set_bounds(gui_widget_t *, gui_rect_t);
 void gui_widget_invalidate(gui_widget_t *);
 void gui_widgets_paint(gui_widgets_t *, gui_renderer_t *);
 int gui_widgets_event(gui_widgets_t *, const gui_event_t *);
+/* Move keyboard focus to an attached focusable widget, or clear it with NULL. */
+void gui_widget_focus(gui_widgets_t *, gui_widget_t *);
 
 typedef struct {
     gui_widget_t widget;
@@ -63,6 +65,7 @@ typedef struct {
     uint32_t background, foreground, highlight;
     void (*activate)(void *);
     void *data;
+    int disabled; /* Drawn muted, ignores input. Invalidate after changing it. */
 } gui_button_t;
 
 void gui_button_init(gui_button_t *, gui_rect_t, const char *,

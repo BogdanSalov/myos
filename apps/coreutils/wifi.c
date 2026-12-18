@@ -12,7 +12,9 @@ static void usage(void) {
         "  wifi scan active             send probes on 2.4 GHz channels 1-11\n"
         "  wifi list                    list the latest scan results\n"
         "  wifi status                  show connection status\n"
-        "  wifi connect <SSID> [--password] <passphrase> [--channel N]\n"
+        "  wifi connect <SSID> [[--password] <passphrase>] [--channel N]\n"
+        "                               (no passphrase: the saved one; a new one is saved)\n"
+        "  wifi forget <SSID>           drop the saved passphrase\n"
         "  wifi disconnect              disconnect from the current network\n");
 }
 
@@ -38,25 +40,6 @@ static void print_ssid(const uint8_t *ssid, uint8_t length) {
         }
     }
     putchar('"');
-}
-
-static const char *security_name(uint8_t security) {
-    if(security == 0)
-        return "open";
-    if(security & WIFI_SECURITY_UNKNOWN)
-        return "protected/unknown";
-    if((security & (WIFI_SECURITY_WPA2 | WIFI_SECURITY_WPA3)) ==
-       (WIFI_SECURITY_WPA2 | WIFI_SECURITY_WPA3))
-        return "WPA2/WPA3";
-    if(security & WIFI_SECURITY_WPA3)
-        return "WPA3";
-    if(security & WIFI_SECURITY_WPA2)
-        return "WPA2";
-    if(security & WIFI_SECURITY_WPA)
-        return "WPA";
-    if(security & WIFI_SECURITY_WEP)
-        return "WEP";
-    return "protected";
 }
 
 static int report_status(const char *what, mx_status_t status) {
@@ -103,7 +86,7 @@ static int print_scan_results(netd_client_t *client) {
             printf("6 GHz ch %u  ", result.channel);
         else
             printf("band/channel ?  ");
-        printf("%s\n", security_name(result.security));
+        printf("%s\n", netd_wifi_security_text(result.security));
     }
     return 0;
 }
@@ -148,38 +131,9 @@ static int scan_networks(netd_client_t *client, int active) {
     return 1;
 }
 
-static const char *connection_stage(uint32_t state) {
-    switch(state) {
-    case WIFI_CONNECT_AUTHENTICATING: return "authentication";
-    case WIFI_CONNECT_ASSOCIATING: return "association";
-    case WIFI_CONNECT_WPA2: return "WPA2 handshake";
-    default: return "unknown stage";
-    }
-}
-
 static void print_failure(FILE *out, const wifi_connect_status_t *status) {
-    if(status->failed_stage == WIFI_CONNECT_AUTHENTICATING &&
-       status->error == -ETIMEDOUT) {
-        fprintf(out, "wifi: timed out waiting for an authentication response "
-                     "from the access point (error %d). WPA2 handshake has not started.\n",
-                status->error);
-        return;
-    }
-    if(status->failed_stage == WIFI_CONNECT_ASSOCIATING && status->error == -EINVAL) {
-        fprintf(out, "wifi: invalid association response (error %d). "
-                     "Check the mt7921e kernel log for details.\n", status->error);
-        return;
-    }
-    if(status->failed_stage == WIFI_CONNECT_WPA2 &&
-       (status->error == -ETIMEDOUT || status->error == -ECONNRESET)) {
-        fprintf(out, "wifi: WPA2 handshake %s (error %d). Check the password; "
-                     "the mt7921e kernel log has the details.\n",
-                status->error == -ETIMEDOUT ? "timed out" :
-                "was ended by the access point", status->error);
-        return;
-    }
-    fprintf(out, "wifi: connection failed during %s (error %d)\n",
-            connection_stage(status->failed_stage), status->error);
+    fprintf(out, "wifi: %s (stage: %s, error %d)\n", netd_wifi_failure_text(status),
+            netd_wifi_state_text(status->failed_stage), status->error);
 }
 
 static int show_status(netd_client_t *client) {
@@ -187,15 +141,10 @@ static int show_status(netd_client_t *client) {
     mx_status_t st = netd_client_wifi_connect_status(client, &status);
     if(report_status("read connection status", st))
         return 1;
-    switch(status.state) {
-    case WIFI_CONNECT_IDLE:           printf("Wi-Fi: disconnected\n"); break;
-    case WIFI_CONNECT_AUTHENTICATING: printf("Wi-Fi: authenticating\n"); break;
-    case WIFI_CONNECT_ASSOCIATING:    printf("Wi-Fi: associating\n"); break;
-    case WIFI_CONNECT_WPA2:           printf("Wi-Fi: negotiating WPA2\n"); break;
-    case WIFI_CONNECT_CONNECTED:      printf("Wi-Fi: connected\n"); break;
-    case WIFI_CONNECT_FAILED:          print_failure(stdout, &status); break;
-    default:                           printf("Wi-Fi: unknown state %u\n", status.state); break;
-    }
+    if(status.state == WIFI_CONNECT_FAILED)
+        print_failure(stdout, &status);
+    else
+        printf("Wi-Fi: %s\n", netd_wifi_state_text(status.state));
     if(status.state == WIFI_CONNECT_CONNECTED ||
        status.state == WIFI_CONNECT_FAILED) {
         printf("BSSID: %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -237,67 +186,68 @@ static int connect_network(netd_client_t *client, const char *ssid,
         return 1;
     }
 
-    wifi_scan_status_t scan;
-    mx_status_t st = netd_client_wifi_scan_status(client, &scan);
-    if(report_status("read scan status", st))
-        return 1;
-    if(scan.state != WIFI_SCAN_COMPLETE) {
-        fprintf(stderr, "wifi: run 'wifi scan' before connecting\n");
-        return 1;
-    }
-
-    int selected = -1;
-    wifi_scan_result_t chosen;
-    for(uint32_t i = 0; i < scan.result_count; i++) {
-        wifi_scan_result_t result;
-        memset(&result, 0, sizeof(result));
-        result.index = i;
-        st = netd_client_wifi_scan_result(client, &result);
-        if(st != MX_OK)
-            return report_status("read scan result", st);
-        if(result.valid && (!channel || result.channel == channel) &&
-           result.ssid_length == ssid_len &&
-           memcmp(result.ssid, ssid, ssid_len) == 0) {
-            if(selected < 0 || result.rssi_dbm > chosen.rssi_dbm) {
+    if(channel) {
+        /* Join one channel's BSS by scan index (the network is not saved). */
+        wifi_scan_status_t scan;
+        mx_status_t st = netd_client_wifi_scan_status(client, &scan);
+        if(report_status("read scan status", st))
+            return 1;
+        int selected = -1;
+        for(uint32_t i = 0; scan.state == WIFI_SCAN_COMPLETE && i < scan.result_count; i++) {
+            wifi_scan_result_t result;
+            memset(&result, 0, sizeof(result));
+            result.index = i;
+            if(netd_client_wifi_scan_result(client, &result) == MX_OK && result.valid &&
+               result.channel == channel && result.ssid_length == ssid_len &&
+               memcmp(result.ssid, ssid, ssid_len) == 0)
                 selected = (int) i;
-                chosen = result;
+        }
+        if(selected < 0 || pass_len < NETD_WIFI_PASSPHRASE_MIN) {
+            fprintf(stderr, selected < 0 ?
+                    "wifi: network not found on that channel; run 'wifi scan'\n" :
+                    "wifi: WPA2 passphrase must contain at least 8 bytes\n");
+            return 1;
+        }
+        wifi_connect_request_t request;
+        memset(&request, 0, sizeof(request));
+        request.index = (uint32_t) selected;
+        request.passphrase_length = (uint8_t) pass_len;
+        memcpy(request.passphrase, password, pass_len);
+        st = netd_client_wifi_connect(client, &request);
+        memset(&request, 0, sizeof(request));
+        if(report_status("start connection", st))
+            return 1;
+    } else {
+        if(pass_len && pass_len < NETD_WIFI_PASSPHRASE_MIN) {
+            fprintf(stderr, "wifi: WPA2 passphrase must contain at least 8 bytes\n");
+            return 1;
+        }
+        mx_status_t st = netd_client_wifi_join(client, (const uint8_t *) ssid, ssid_len,
+                                               password, NETD_WIFI_JOIN_SAVE);
+        switch(st) {
+        case MX_OK: break;
+        case -EAGAIN: fprintf(stderr, "wifi: run 'wifi scan' before connecting\n"); return 1;
+        case -EBUSY: fprintf(stderr, "wifi: a scan is still running\n"); return 1;
+        case -ENOENT: fprintf(stderr, "wifi: network not found in the latest scan; run 'wifi scan'\n"); return 1;
+        case -EOPNOTSUPP: fprintf(stderr, "wifi: connecting currently requires WPA2-PSK\n"); return 1;
+        case -EACCES: fprintf(stderr, "wifi: the channel does not allow joining in the current regulatory profile\n"); return 1;
+        case -EINVAL:
+            if(!pass_len) {
+                fprintf(stderr, "wifi: no saved passphrase for this network; give one\n");
+                return 1;
             }
+            /* fall through */
+        default:
+            return report_status("start connection", st);
         }
     }
-    if(selected < 0) {
-        fprintf(stderr, "wifi: network not found in the latest scan; run 'wifi scan'\n");
-        return 1;
-    }
-    if(!(chosen.security & WIFI_SECURITY_WPA2)) {
-        fprintf(stderr, "wifi: connecting currently requires WPA2-PSK\n");
-        return 1;
-    }
-    if(pass_len < 8) {
-        fprintf(stderr, "wifi: WPA2 passphrase must contain at least 8 bytes\n");
-        return 1;
-    }
-
-    wifi_connect_request_t request;
-    memset(&request, 0, sizeof(request));
-    request.index = (uint32_t) selected;
-    request.passphrase_length = (uint8_t) pass_len;
-    if(pass_len)
-        memcpy(request.passphrase, password, pass_len);
-    st = netd_client_wifi_connect(client, &request);
-    if(st == -EACCES) {
-        fprintf(stderr, "wifi: channel %u does not allow joining in the current regulatory profile\n",
-                chosen.channel);
-        return 1;
-    }
-    if(report_status("start connection", st))
-        return 1;
 
     printf("Connecting to ");
-    print_ssid(chosen.ssid, chosen.ssid_length);
+    print_ssid((const uint8_t *) ssid, (uint8_t) ssid_len);
     printf("...\n");
     for(unsigned elapsed = 0; elapsed < 45U; elapsed++) {
         wifi_connect_status_t status;
-        st = netd_client_wifi_connect_status(client, &status);
+        mx_status_t st = netd_client_wifi_connect_status(client, &status);
         if(report_status("read connection status", st))
             return 1;
         if(status.state == WIFI_CONNECT_CONNECTED) {
@@ -348,11 +298,23 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         return print_scan_results(client);
     if(strcmp(argv[0], "status") == 0 && argc == 1)
         return show_status(client);
+    if(strcmp(argv[0], "forget") == 0 && argc == 2) {
+        mx_status_t st = netd_client_wifi_forget(client, (const uint8_t *) argv[1],
+                                                 strlen(argv[1]));
+        if(st == -ENOENT) {
+            fprintf(stderr, "wifi: no saved network with that name\n");
+            return 1;
+        }
+        if(report_status("forget", st))
+            return 1;
+        printf("Forgot the saved passphrase.\n");
+        return 0;
+    }
     if(strcmp(argv[0], "disconnect") == 0 && argc == 1) {
         mx_status_t st = netd_client_wifi_disconnect(client);
         if(report_status("disconnect", st))
             return 1;
-        printf("Wi-Fi disconnected.\\n");
+        printf("Wi-Fi disconnected.\n");
         return 0;
     }
     if(strcmp(argv[0], "connect") == 0 && argc >= 2) {
@@ -428,7 +390,7 @@ static int interactive(netd_client_t *client) {
         if(strcmp(args[0], "quit") == 0 || strcmp(args[0], "exit") == 0)
             return 0;
         if(strcmp(args[0], "help") == 0) {
-            printf("Commands: scan [active], list, status, connect <SSID> --password <passphrase>, disconnect, quit\n");
+            printf("Commands: scan [active], list, status, connect <SSID> [--password <passphrase>], forget <SSID>, disconnect, quit\n");
             continue;
         }
         execute(client, argc, args);

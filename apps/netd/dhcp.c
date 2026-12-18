@@ -50,6 +50,7 @@ typedef struct dhcp_worker_context {
     pthread_t thread;
     char ifname[IFNAMSIZ];
     int started;
+    unsigned link_generation; /* bumped when netd changes the link (Wi-Fi join) */
 } dhcp_worker_context_t;
 
 static dhcp_worker_context_t dhcp_workers[DHCP_MAX_INTERFACES];
@@ -280,8 +281,48 @@ static void wait_for_carrier(int ctl, const char *ifname) {
         sleep_seconds(1);
 }
 
+static unsigned link_generation(dhcp_worker_context_t *context) {
+    return __atomic_load_n(&context->link_generation, __ATOMIC_ACQUIRE);
+}
+
+/* The lease is bound to the link it was obtained on: a lost carrier or a new
+ * Wi-Fi network means discovery starts again. */
+static int link_lost(int ctl, dhcp_worker_context_t *context, unsigned generation) {
+    return link_generation(context) != generation ||
+           !interface_has_carrier(ctl, context->ifname);
+}
+
+/* Sleep up to seconds; -1 as soon as the link is lost. */
+static int sleep_on_link(int ctl, dhcp_worker_context_t *context, unsigned generation,
+                         uint32_t seconds) {
+    for(uint32_t i = 0; i < seconds; i++) {
+        if(link_lost(ctl, context, generation))
+            return -1;
+        sleep_seconds(1);
+    }
+    return link_lost(ctl, context, generation) ? -1 : 0;
+}
+
+static void release_lease(int ctl, const char *ifname, const dhcp_lease_t *lease) {
+    struct rtentry route;
+    memset(&route, 0, sizeof(route));
+    sockaddr_ipv4(&route.rt_dst, (struct in_addr) {0});
+    sockaddr_ipv4(&route.rt_genmask, (struct in_addr) {0});
+    sockaddr_ipv4(&route.rt_gateway, lease->router);
+    route.rt_flags = RTF_UP | (lease->router.s_addr ? RTF_GATEWAY : 0);
+    route.rt_dev = (char *) ifname;
+    (void) ioctl(ctl, SIOCDELRT, &route);
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    snprintf(request.ifr_name, IFNAMSIZ, "%s", ifname);
+    sockaddr_ipv4(&request.ifr_addr, (struct in_addr) {0});
+    (void) ioctl(ctl, SIOCSIFADDR, &request);
+    printf("netd: %s link changed, DHCP lease dropped\n", ifname);
+}
+
 static void *dhcp_worker(void *opaque) {
-    const char *ifname = (const char *) opaque;
+    dhcp_worker_context_t *context = opaque;
+    const char *ifname = context->ifname;
     int ctl = socket(AF_INET, SOCK_DGRAM, 0);
     if(ctl < 0)
         return NULL;
@@ -334,14 +375,21 @@ static void *dhcp_worker(void *opaque) {
          * raises IFF_RUNNING only after link authentication is complete.
          * Ethernet uses the same path, so DHCP behaviour is consistent.
          */
+        if(have_lease) {
+            release_lease(ctl, ifname, &previous);
+            have_lease = 0;
+        }
         wait_for_carrier(ctl, ifname);
+        unsigned generation = link_generation(context);
         struct in_addr zero = {0};
         int acquired = 0;
-        for(int attempt = 0; !acquired; attempt++) {
+        for(int attempt = 0; !acquired && !link_lost(ctl, context, generation); attempt++) {
             uint32_t xid = (uint32_t) monotonic_ms() * 2654435761U ^ (uint32_t) getpid();
             int wait = attempt < 2 ? 4000 << attempt : 16000;
-            if(dhcp_send(fd, xid, mac, DHCP_DISCOVER, zero, zero, zero) < 0)
+            if(dhcp_send(fd, xid, mac, DHCP_DISCOVER, zero, zero, zero) < 0) {
+                sleep_seconds(1);
                 continue;
+            }
             dhcp_lease_t offer;
             if(dhcp_wait(fd, xid, mac, wait, DHCP_OFFER, DHCP_OFFER, &offer) < 0)
                 continue;
@@ -354,38 +402,44 @@ static void *dhcp_worker(void *opaque) {
                 acquired = 1;
             }
         }
+        if(!acquired)
+            continue;
 
-        if(apply_lease(ctl, ifname, &lease, have_lease ? &previous : NULL) < 0) {
+        if(apply_lease(ctl, ifname, &lease, NULL) < 0) {
             sleep_seconds(5);
             continue;
         }
         previous = lease;
         have_lease = 1;
 
-        uint32_t lease_time = lease.lease_seconds ? lease.lease_seconds : 3600;
-        uint64_t expires = monotonic_ms() + (uint64_t) lease_time * 1000;
-        sleep_seconds(lease_time / 2 ? lease_time / 2 : 1);
-        int renewed = 0;
-        while(!renewed && monotonic_ms() < expires) {
-            uint32_t xid = (uint32_t) monotonic_ms() * 2654435761U;
-            if(dhcp_send(fd, xid, mac, DHCP_REQUEST, previous.address, zero, zero) == 0 &&
-               dhcp_wait(fd, xid, mac, 4000, DHCP_ACK, DHCP_NAK, &lease) == 0) {
-                if(lease.type == DHCP_NAK)
-                    break;
-                if(!lease.router.s_addr)
-                    lease.router = previous.router;
-                if(!lease.netmask.s_addr)
-                    lease.netmask = previous.netmask;
-                if(apply_lease(ctl, ifname, &lease, &previous) == 0) {
-                    previous = lease;
-                    renewed = 1;
+        for(;;) {
+            uint32_t lease_time = lease.lease_seconds ? lease.lease_seconds : 3600;
+            uint64_t expires = monotonic_ms() + (uint64_t) lease_time * 1000;
+            if(sleep_on_link(ctl, context, generation, lease_time / 2 ? lease_time / 2 : 1) < 0)
+                break;
+            int renewed = 0, lost = 0;
+            while(!renewed && !lost && monotonic_ms() < expires) {
+                uint32_t xid = (uint32_t) monotonic_ms() * 2654435761U;
+                if(dhcp_send(fd, xid, mac, DHCP_REQUEST, previous.address, zero, zero) == 0 &&
+                   dhcp_wait(fd, xid, mac, 4000, DHCP_ACK, DHCP_NAK, &lease) == 0) {
+                    if(lease.type == DHCP_NAK)
+                        break;
+                    if(!lease.router.s_addr)
+                        lease.router = previous.router;
+                    if(!lease.netmask.s_addr)
+                        lease.netmask = previous.netmask;
+                    if(apply_lease(ctl, ifname, &lease, &previous) == 0) {
+                        previous = lease;
+                        renewed = 1;
+                    }
+                } else {
+                    lost = sleep_on_link(ctl, context, generation,
+                                         lease_time / 8 > 60 ? 60 : lease_time / 8 + 1) < 0;
                 }
-            } else {
-                sleep_seconds(lease_time / 8 > 60 ? 60 : lease_time / 8 + 1);
             }
+            if(!renewed)
+                break; /* expired, refused or link lost: discover again */
         }
-        if(!renewed)
-            have_lease = 0; /* restart discovery when the lease expires */
     }
     return NULL;
 }
@@ -416,7 +470,7 @@ int netd_dhcp_start_interface(const char *ifname) {
     memset(slot, 0, sizeof(*slot));
     memcpy(slot->ifname, ifname, strlen(ifname) + 1);
     slot->started = 1;
-    int error = pthread_create(&slot->thread, NULL, dhcp_worker, slot->ifname);
+    int error = pthread_create(&slot->thread, NULL, dhcp_worker, slot);
     if(error) {
         memset(slot, 0, sizeof(*slot));
         pthread_mutex_unlock(&dhcp_workers_lock);
@@ -426,6 +480,21 @@ int netd_dhcp_start_interface(const char *ifname) {
     (void) pthread_detach(slot->thread);
     pthread_mutex_unlock(&dhcp_workers_lock);
     return 0;
+}
+
+int netd_dhcp_link_changed(const char *ifname) {
+    int found = 0;
+    pthread_mutex_lock(&dhcp_workers_lock);
+    for(uint32_t i = 0; i < DHCP_MAX_INTERFACES; i++) {
+        if(dhcp_workers[i].started && strcmp(dhcp_workers[i].ifname, ifname) == 0) {
+            __atomic_add_fetch(&dhcp_workers[i].link_generation, 1, __ATOMIC_RELEASE);
+            found = 1;
+        }
+    }
+    pthread_mutex_unlock(&dhcp_workers_lock);
+    if(!found)
+        errno = ENOENT;
+    return found ? 0 : -1;
 }
 
 int netd_dhcp_start_default(void) {

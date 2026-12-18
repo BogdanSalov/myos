@@ -78,3 +78,49 @@ void gui_list_view_update(gui_list_view_t *list, int count, int offset, int sele
         gui_list_rows(list->widget.bounds.h, list->row_height));
     list->selected = selected;
 }
+
+static void check_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                        gui_rect_t r, unsigned state) {
+    gui_check_box_t *check = (gui_check_box_t *)widget;
+    int size = r.h < 14 ? r.h : 14;
+    gui_rect_t box = {r.x, r.y + (r.h - size) / 2, size, size};
+    gui_render_fill(renderer, box, check->box);
+    gui_render_outline(renderer, box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
+                                      ? check->highlight : check->foreground);
+    if(check->checked && size > 6)
+        gui_render_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6},
+                        check->mark);
+    if(check->label && r.w > size + 6)
+        gui_render_text(renderer, r.x + size + 6, r.y + (r.h - 12) / 2,
+                        r.w - size - 6, check->label, check->foreground, 1);
+}
+
+static void check_toggle(gui_check_box_t *check) {
+    check->checked = !check->checked;
+    gui_widget_invalidate(&check->widget);
+    if(check->toggled) check->toggled(check->data);
+}
+
+static int check_event(gui_widget_t *widget, const gui_event_t *event) {
+    gui_check_box_t *check = (gui_check_box_t *)widget;
+    if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
+        if(!event->value) check_toggle(check);
+        return 1;
+    }
+    if(event->type == GUI_KEY && (event->code == KC_SPACE || event->code == KC_ENTER)) {
+        if(event->value == 1) check_toggle(check);
+        return 1;
+    }
+    return 0;
+}
+
+void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label, int checked,
+                        void (*toggled)(void *), void *data) {
+    static const gui_widget_ops_t ops = {.paint = check_paint, .event = check_event,
+                                         .focusable = 1};
+    *check = (gui_check_box_t){.label = label, .checked = !!checked,
+                               .box = 0x141A24, .mark = 0x5A8FE0,
+                               .foreground = 0xEDF2FA, .highlight = 0x5A8FE0,
+                               .toggled = toggled, .data = data};
+    gui_widget_init(&check->widget, &ops, r);
+}
