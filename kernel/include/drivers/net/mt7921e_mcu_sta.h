@@ -25,6 +25,18 @@
 #define MT7921E_MCU_CIPHER_AES_CCMP 5U
 #define MT7921E_MCU_KEY_ACTION_SET 0U
 
+/*
+ * STA_REC_WTBL carries a nested WTBL update (generic, RX, header translation
+ * TLVs). Without it the hardware WTBL entry has no peer address and no RX
+ * valid bit, so protected frames from the AP are never matched to the entry
+ * and never decrypted. MUAR 0x0e selects the BSS broadcast/multicast entry.
+ */
+#define MT7921E_MCU_STA_REC_WTBL 13U
+#define MT7921E_MCU_WTBL_RESET_AND_SET 1U
+#define MT7921E_MCU_MUAR_BMC 0x0eU
+#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 80U
+#define MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE 60U
+
 /* The resource manager supplies firmware-visible identifiers. */
 typedef struct {
     uint8_t bss_index;
@@ -60,6 +72,17 @@ int mt7921e_mcu_build_bss_basic(void *output, size_t capacity,
                                 const mt7921e_mcu_bss_config_t *config);
 int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
                                 const mt7921e_mcu_station_config_t *config);
+/*
+ * Full peer STA_REC update: STA_REC_BASIC plus STA_REC_WTBL (reset and set)
+ * for CONNECT/DISCONNECT. PORT_SECURE sends STA_REC_BASIC only: a WTBL reset
+ * at that point would drop the keys installed after CONNECT.
+ */
+int mt7921e_mcu_build_sta_rec(void *output, size_t capacity,
+                              const mt7921e_mcu_station_config_t *config);
+/* WTBL of the interface's broadcast/multicast entry (group key, group RX). */
+int mt7921e_mcu_build_bmc_wtbl(void *output, size_t capacity,
+                               uint8_t bss_index, uint16_t wlan_index,
+                               const uint8_t bssid[6]);
 /* Build/install a WPA2 CCMP-128 key for an already-created peer WTBL entry. */
 int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
                                uint8_t bss_index, uint16_t wlan_index,
@@ -74,6 +97,8 @@ int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms);
 int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,
                                uint32_t timeout_ms);
+int mt7921e_mcu_update_bmc(uint8_t bss_index, uint16_t wlan_index,
+                           const uint8_t bssid[6], uint32_t timeout_ms);
 
 /* Pure consistency check; it performs no MCU I/O. */
 int mt7921e_mcu_association_validate(

@@ -352,7 +352,7 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         mx_status_t st = netd_client_wifi_disconnect(client);
         if(report_status("disconnect", st))
             return 1;
-        printf("Wi-Fi disconnected.\\n");
+        printf("Wi-Fi disconnected.\n");
         return 0;
     }
     if(strcmp(argv[0], "connect") == 0 && argc >= 2) {

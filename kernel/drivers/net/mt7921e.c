@@ -847,7 +847,8 @@ static void mt7921e_wpa2_station_process_m3(const uint8_t *frame,
         goto out;
     }
     if(!mt7921e_resources_valid(&resources) ||
-       mt7921e_mcu_install_ccmp_key(bss_index, interface_wlan, omac_index,
+       mt7921e_mcu_install_ccmp_key(bss_index, interface_wlan,
+                                     MT7921E_MCU_MUAR_BMC,
                                      gtk_id, gtk, 500U) < 0) {
         printk(KERN_WARNING "mt7921e: WPA2 group key install failed\n");
         goto out;

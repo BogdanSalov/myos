@@ -163,6 +163,103 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
     return (int)MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE;
 }
 
+#define WTBL_HEADER_SIZE     8U
+#define WTBL_GENERIC         0U
+#define WTBL_RX              1U
+#define WTBL_HDR_TRANS       6U
+#define WTBL_GENERIC_SIZE    20U
+#define WTBL_RX_SIZE         12U
+#define WTBL_HDR_TRANS_SIZE  8U
+#define STA_WTBL_SIZE(enable) (TLV_HEADER_SIZE + WTBL_HEADER_SIZE + \
+    ((enable) ? WTBL_GENERIC_SIZE + WTBL_RX_SIZE + WTBL_HDR_TRANS_SIZE : 0U))
+
+/*
+ * STA_REC_WTBL as mt76_connac_mcu_sta_cmd() builds it: WTBL_RESET_AND_SET,
+ * then (enabled peers) WTBL_GENERIC with the peer address and MUAR, WTBL_RX
+ * with RCA1/RCA2/RV so received frames match the entry (and its keys), and
+ * WTBL_HDR_TRANS with RX translation off: MyOS parses 802.11 MPDUs itself.
+ */
+static size_t put_sta_wtbl(uint8_t *t, uint16_t wlan_index,
+                           const uint8_t peer[6], uint8_t muar_index,
+                           uint8_t qos, uint16_t aid, int enable) {
+    size_t length = STA_WTBL_SIZE(enable);
+    memset(t, 0, length);
+    put_le16(t, MT7921E_MCU_STA_REC_WTBL);
+    put_le16(t + 2U, (uint16_t)length);
+
+    uint8_t *w = t + TLV_HEADER_SIZE;  /* wtbl_req_hdr */
+    w[0] = (uint8_t)wlan_index;
+    w[1] = MT7921E_MCU_WTBL_RESET_AND_SET;
+    put_le16(w + 2U, enable ? 3U : 0U);
+    w[4] = (uint8_t)((wlan_index >> 8) & 0x07U);
+    if(!enable)
+        return length;
+
+    uint8_t *g = w + WTBL_HEADER_SIZE;
+    put_le16(g, WTBL_GENERIC);
+    put_le16(g + 2U, WTBL_GENERIC_SIZE);
+    memcpy(g + 4U, peer, 6U);
+    g[10] = muar_index;
+    g[13] = qos;
+    put_le16(g + 16U, aid);            /* partial AID: our AID in station mode */
+
+    uint8_t *r = g + WTBL_GENERIC_SIZE;
+    put_le16(r, WTBL_RX);
+    put_le16(r + 2U, WTBL_RX_SIZE);
+    r[5] = 1U;                         /* rca1 */
+    r[6] = 1U;                         /* rca2 */
+    r[7] = 1U;                         /* rv */
+
+    uint8_t *h = r + WTBL_RX_SIZE;
+    put_le16(h, WTBL_HDR_TRANS);
+    put_le16(h + 2U, WTBL_HDR_TRANS_SIZE);
+    h[4] = 1U;                         /* to_ds: we are the station */
+    h[6] = 1U;                         /* no_rx_trans */
+    return length;
+}
+
+int mt7921e_mcu_build_sta_rec(void *output, size_t capacity,
+                              const mt7921e_mcu_station_config_t *config) {
+    if(capacity < MT7921E_MCU_STA_REC_PAYLOAD_MAX)
+        return -1;
+    int length = mt7921e_mcu_build_sta_basic(output, capacity, config);
+    if(length < 0 ||
+       config->connection_state == MT7921E_MCU_CONN_STATE_PORT_SECURE)
+        return length;
+
+    uint8_t *p = (uint8_t *)output;
+    length += (int)put_sta_wtbl(p + length, config->wlan_index,
+                                config->peer_address, config->omac_index,
+                                config->qos, config->association_id,
+                                config->connection_state !=
+                                MT7921E_MCU_CONN_STATE_DISCONNECT);
+    put_le16(p + 2U, 2U);  /* STA_REC_BASIC + STA_REC_WTBL */
+    return length;
+}
+
+int mt7921e_mcu_build_bmc_wtbl(void *output, size_t capacity,
+                               uint8_t bss_index, uint16_t wlan_index,
+                               const uint8_t bssid[6]) {
+    if(output == NULL || capacity < MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE ||
+       !valid_unicast(bssid) || wlan_index == 0U ||
+       !valid_wlan_index(wlan_index))
+        return -1;
+
+    /* No STA_REC_BASIC: firmware owns the broadcast entry's record. */
+    uint8_t *p = (uint8_t *)output;
+    memset(p, 0, STA_HEADER_SIZE);
+    p[0] = bss_index;
+    p[1] = (uint8_t)wlan_index;
+    put_le16(p + 2U, 1U);
+    p[4] = 1U;
+    p[5] = MT7921E_MCU_MUAR_BMC;
+    p[6] = (uint8_t)((wlan_index >> 8) & 0x07U);
+    /* Connac2 station mode: the BMC entry's peer is the BSSID. */
+    return (int)(STA_HEADER_SIZE +
+                 put_sta_wtbl(p + STA_HEADER_SIZE, wlan_index, bssid,
+                              MT7921E_MCU_MUAR_BMC, 0U, 0U, 1));
+}
+
 
 int mt7921e_mcu_build_ccmp_key(void *output, size_t capacity,
                                uint8_t bss_index, uint16_t wlan_index,
