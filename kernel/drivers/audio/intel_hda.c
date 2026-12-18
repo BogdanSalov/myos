@@ -309,6 +309,9 @@ rollback:
 #define HDA_SET_FORMAT       0x200U
 #define HDA_SET_STREAM       0x706U
 #define HDA_TEST_FORMAT      0x0011U /* 48 kHz, stereo, signed 16-bit PCM. */
+#define HDA_PCM_RATE_44100   (1U << 5)
+#define HDA_PCM_RATE_48000   (1U << 6)
+#define HDA_PCM_DEPTH_16     (1U << 17)
 #define HDA_PCM_PERIOD       4096U
 #define HDA_PCM_RING          (16U * HDA_PCM_PERIOD)
 #define HDA_PCM_SILENCE_BYTES 16384U /* Let the codec drain buffered samples. */
@@ -342,7 +345,8 @@ static int hda_pcm_supported(pci_dev_t *dev, volatile void *mmio, unsigned addre
     unsigned format_node = (caps & (1U << 4)) ? converter : group;
     if(hda_parameter(mmio, address, format_node, 0x0a, &pcm) < 0 ||
        hda_parameter(mmio, address, format_node, 0x0b, &formats) < 0 ||
-       !(pcm & (1U << 6)) || !(pcm & (1U << 17)) || !(formats & 1U))
+       !(pcm & (HDA_PCM_RATE_44100 | HDA_PCM_RATE_48000)) ||
+       !(pcm & HDA_PCM_DEPTH_16) || !(formats & 1U))
         return 0;
 
     if(rates)
@@ -669,7 +673,8 @@ static int hda_pcm_ioctl(vfile_t *file, uint64_t request, void *arg) {
     if((format.rate != 44100 && format.rate != 48000) ||
        (format.channels != 1 && format.channels != 2))
         return -EINVAL;
-    if(!(pcm_device.rates & (1U << (format.rate == 44100 ? 5 : 6))))
+    if(!(pcm_device.rates & (format.rate == 44100 ?
+                             HDA_PCM_RATE_44100 : HDA_PCM_RATE_48000)))
         return -ENOTSUP;
     mutex_lock(&pcm_io_lock);
     mutex_lock(&pcm_lock);
