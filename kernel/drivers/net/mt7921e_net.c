@@ -85,8 +85,8 @@ int mt7921e_net_mpdu_to_ethernet(
     size_t hdr_len=24U;
     if(subtype==8U) {
         hdr_len+=2U;
-        if(mpdu_length<hdr_len || (frame[25U]&0x80U)!=0U)
-            return -1; /* A-MSDU is not implemented. */
+        if(mpdu_length<hdr_len || (frame[24U]&0x80U)!=0U)
+            return -1; /* A-MSDU Present (QoS Control bit 7): not implemented. */
         if(fc&FC_ORDER)
             hdr_len+=4U; /* HT Control */
     }

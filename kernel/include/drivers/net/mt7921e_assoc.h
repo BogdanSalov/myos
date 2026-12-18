@@ -3,6 +3,8 @@
 #include <types.h>
 #define MT7921E_ASSOC_MAX_RATES 16U
 #define MT7921E_ASSOC_RSN_IE_SIZE 22U
+/* The RSNE sent in the association request and in EAPOL message 2. */
+extern const uint8_t mt7921e_assoc_rsn_ie[MT7921E_ASSOC_RSN_IE_SIZE];
 typedef struct {
     uint16_t capability;
     uint16_t association_id;

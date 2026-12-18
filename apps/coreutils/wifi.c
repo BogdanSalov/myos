@@ -170,6 +170,14 @@ static void print_failure(FILE *out, const wifi_connect_status_t *status) {
                      "Check the mt7921e kernel log for details.\n", status->error);
         return;
     }
+    if(status->failed_stage == WIFI_CONNECT_WPA2 &&
+       (status->error == -ETIMEDOUT || status->error == -ECONNRESET)) {
+        fprintf(out, "wifi: WPA2 handshake %s (error %d). Check the password; "
+                     "the mt7921e kernel log has the details.\n",
+                status->error == -ETIMEDOUT ? "timed out" :
+                "was ended by the access point", status->error);
+        return;
+    }
     fprintf(out, "wifi: connection failed during %s (error %d)\n",
             connection_stage(status->failed_stage), status->error);
 }

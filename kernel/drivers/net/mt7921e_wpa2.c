@@ -54,16 +54,24 @@ int mt7921e_wpa2_validate_message1(
     if(key == NULL || replay_counter == NULL || anonce == NULL ||
        (have_previous_replay != 0 && have_previous_replay != 1) ||
        key->eapol == NULL || key->eapol_length != EAPOL_HEADER_SIZE +
-                                                   EAPOL_KEY_FIXED ||
-       key->eapol_version != 2U || key->descriptor_type != 2U ||
-       key->key_length != 16U || key->nonce == NULL ||
-       key->key_data_length != 0U)
+                                                   EAPOL_KEY_FIXED +
+                                                   key->key_data_length ||
+       key->eapol_version < 1U || key->eapol_version > 3U ||
+       key->descriptor_type != 2U ||
+       key->key_length != 16U || key->nonce == NULL)
         return -1;
+    /*
+     * M1 Key Data is not MIC-protected and carries at most a PMKID KDE,
+     * which many APs send even for PSK. It is ignored, not rejected.
+     */
 
     uint16_t info = key->key_info;
-    /* M1 is exactly descriptor-v2 | pairwise | ACK (0x008a). */
-    if(info != (2U | MT7921E_EAPOL_KEY_INFO_PAIRWISE |
-                MT7921E_EAPOL_KEY_INFO_ACK))
+    /*
+     * M1 is descriptor-v2 | pairwise | ACK (0x008a); Secure may be set when
+     * the AP rekeys the PTK. Anything else (MIC, install, error) is not M1.
+     */
+    if((info & ~MT7921E_EAPOL_KEY_INFO_SECURE) !=
+       (2U | MT7921E_EAPOL_KEY_INFO_PAIRWISE | MT7921E_EAPOL_KEY_INFO_ACK))
         return -1;
 
     if(have_previous_replay &&
@@ -143,7 +151,7 @@ int mt7921e_wpa2_process_message1(
     void *mpdu, size_t mpdu_capacity, uint64_t *replay_counter,
     uint8_t ptk[64]) {
     uint8_t anonce[32];
-    uint8_t eapol[99];
+    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_SIZE];
     uint64_t accepted_replay = 0U;
     int frame_length = -1;
 
@@ -430,7 +438,12 @@ out:
     return result;
 }
 
-#define MT7921E_WPA2_M3_KEY_INFO 0x13caU
+/*
+ * M3: v2 | pairwise | install | ack | MIC | encrypted key data. Secure is
+ * set by RSN authenticators but not required; error/request/SMK must be 0.
+ */
+#define MT7921E_WPA2_M3_KEY_INFO 0x11caU
+#define MT7921E_WPA2_M3_KEY_INFO_MASK 0x3dcfU
 #define MT7921E_WPA2_EAPOL_MIC_OFFSET 81U
 #define MT7921E_WPA2_M3_EAPOL_MAX 1024U
 #define MT7921E_WPA2_M3_WRAPPED_MAX 256U
@@ -445,8 +458,10 @@ int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
        key->mic == NULL || key->key_data == NULL ||
        key->eapol_length < 4U + EAPOL_KEY_FIXED + 8U ||
        key->eapol_length > sizeof(packet) ||
-       key->eapol_version != 2U || key->descriptor_type != 2U ||
-       key->key_info != MT7921E_WPA2_M3_KEY_INFO ||
+       key->eapol_version < 1U || key->eapol_version > 3U ||
+       key->descriptor_type != 2U ||
+       (key->key_info & MT7921E_WPA2_M3_KEY_INFO_MASK) !=
+           MT7921E_WPA2_M3_KEY_INFO ||
        key->key_length != 16U || key->replay_counter <= previous_replay ||
        memcmp(key->nonce, expected_anonce, 32U) != 0 ||
        key->key_data_length == 0U ||
@@ -512,10 +527,14 @@ int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
 
         if(element_id == 48U) {
             /* RSN IE: structurally bounded here; negotiated policy is elsewhere. */
-        } else if(element_id == 0xddU) {
+        } else if(element_id == 0xddU && element_length >= 4U &&
+                  plaintext[offset + 2U] == 0x00U &&
+                  plaintext[offset + 3U] == 0x0fU &&
+                  plaintext[offset + 4U] == 0xacU &&
+                  plaintext[offset + 5U] == 1U) {
+            /* GTK KDE: key info, reserved, 16-byte CCMP group key. */
             const uint8_t *ie = plaintext + offset;
-            if(element_length != 22U || ie[2] != 0x00U ||
-               ie[3] != 0x0fU || ie[4] != 0xacU || ie[5] != 1U)
+            if(element_length != 22U)
                 goto out;
             uint8_t key_info = ie[6];
             if((key_info & 0xf8U) != 0U || ie[7] != 0U || found_gtk)
@@ -524,8 +543,11 @@ int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
             memcpy(gtk, ie + 8U, 16U);
             found_gtk = 1;
         } else {
-            /* Reject unknown KDE/IE types until their security semantics exist. */
-            goto out;
+            /*
+             * Other KDEs (IGTK, MAC address, ...) and vendor elements (the
+             * WPA IE of WPA/WPA2 mixed-mode APs) are authenticated by the
+             * M3 MIC but not needed here: skip them like wpa_supplicant.
+             */
         }
         offset += total;
     }

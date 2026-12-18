@@ -24,8 +24,13 @@ int mt7921e_auth_build_request(void *frame,size_t cap,
  uint8_t *p=frame;header(p,FC_AUTH,dst,src,bssid,seq);
  wr16(p+24,0U);wr16(p+26,1U);wr16(p+28,0U);return 30;
 }
-static const uint8_t rsn[22]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,
-                               1,0,0,15,172,2,0,0};
+/*
+ * Station RSNE: CCMP group + pairwise, PSK AKM. Message 2 must carry exactly
+ * this element; the AP compares it with the association request.
+ */
+const uint8_t mt7921e_assoc_rsn_ie[MT7921E_ASSOC_RSN_IE_SIZE]={
+    48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+#define rsn mt7921e_assoc_rsn_ie
 int mt7921e_assoc_build_request(void *frame,size_t cap,
  const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
  uint16_t seq,const void *ssid,

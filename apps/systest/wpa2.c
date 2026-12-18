@@ -92,7 +92,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
             restored,sizeof(restored),&restored_len)<0;
     check("MT7921 Ethernet RX rejects fragmented MPDUs",fragment_rejected);
     rx_net_frame[1]&=(uint8_t)~0x04U;
-    rx_net_frame[25U]=0x80U; /* A-MSDU present */
+    rx_net_frame[24U]=0x80U; /* QoS Control bit 7: A-MSDU present */
     int amsdu_rejected =
         mt7921e_net_mpdu_to_ethernet(rx_net_frame,54U,net_bssid,net_station,
             restored,sizeof(restored),&restored_len)<0;
@@ -164,9 +164,12 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         {1U,2U,3U,4U,5U,6U,7U,8U};
     int m2_ok = m2_length == (int) sizeof(m2) &&
         memcmp(m2_ptk, expected_ptk, sizeof(m2_ptk)) == 0 &&
-        m2[0] == 2U && m2[1] == 3U && m2[2] == 0U && m2[3] == 95U &&
+        m2[0] == 2U && m2[1] == 3U && m2[2] == 0U && m2[3] == 117U &&
         m2[4] == 2U && m2[5] == 1U && m2[6] == 0x0aU &&
-        m2[7] == 0U && m2[8] == 16U &&
+        m2[7] == 0U && m2[8] == 0U &&
+        m2[4U + 93U] == 0U && m2[4U + 94U] == MT7921E_ASSOC_RSN_IE_SIZE &&
+        memcmp(m2 + 4U + 95U, mt7921e_assoc_rsn_ie,
+               MT7921E_ASSOC_RSN_IE_SIZE) == 0 &&
         memcmp(m2 + 4U + 5U, replay_bytes, sizeof(replay_bytes)) == 0 &&
         memcmp(m2 + 4U + 13U, snonce, sizeof(snonce)) == 0 &&
         mt7921e_wpa2_eapol_mic_verify(m2_ptk, m2_check, sizeof(m2_check),
@@ -287,7 +290,7 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         &parsed, test_pmk, aa, spa, snonce, 0, 0U, 0x124U,
         handshake_mpdu, sizeof(handshake_mpdu),
         &handshake_replay, handshake_ptk);
-    uint8_t handshake_m2_check[99], handshake_m2_mic[16];
+    uint8_t handshake_m2_check[MT7921E_WPA2_EAPOL_M2_SIZE], handshake_m2_mic[16];
     memcpy(handshake_m2_check, handshake_mpdu + 32U, sizeof(handshake_m2_check));
     memcpy(handshake_m2_mic, handshake_m2_check + 4U + 77U,
            sizeof(handshake_m2_mic));
@@ -337,6 +340,22 @@ void test_wpa2(void (*check)(char *what, int ok)) {
             &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
     check("WPA2 message 1 rejects error/reserved flags", m1_reserved_reject);
     mpdu[body + 1U] = 0U;
+
+    /* Many APs put a PMKID KDE in M1 Key Data even for PSK: accept it. */
+    uint8_t m1_pmkid[sizeof(mpdu) + 22U];
+    memcpy(m1_pmkid, mpdu, sizeof(mpdu));
+    m1_pmkid[eapol_offset + 3U] = 95U + 22U;
+    m1_pmkid[body + 94U] = 22U;
+    static const uint8_t pmkid_kde[6] = {0xddU, 20U, 0x00U, 0x0fU, 0xacU, 4U};
+    memcpy(m1_pmkid + body + 95U, pmkid_kde, sizeof(pmkid_kde));
+    memset(m1_pmkid + body + 95U + sizeof(pmkid_kde), 0x3c, 16U);
+    int m1_pmkid_ok = mt7921e_wpa2_parse_rx_key(
+        m1_pmkid, sizeof(m1_pmkid), &parsed) == 1 &&
+        parsed.key_data_length == 22U &&
+        mt7921e_wpa2_validate_message1(
+            &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
+        m1_replay_out == 7U;
+    check("WPA2 message 1 accepts a PMKID KDE in key data", m1_pmkid_ok);
 
 
     mpdu[eapol_offset + 3U] = 96U; /* body claims one byte beyond MPDU */
