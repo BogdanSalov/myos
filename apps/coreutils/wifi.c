@@ -368,8 +368,15 @@ static int interactive(netd_client_t *client) {
 }
 
 int main(int argc, char **argv) {
+    mx_handle_t root;
+    mx_status_t st = mx_svc_root(&root);
+    if(st != MX_OK)
+        return report_status("no service registry available to this process", st);
+
     netd_client_t client = NETD_CLIENT_INITIALIZER;
-    mx_status_t st = netd_client_open(&client);
+    st = netd_client_open(&client);
+    if(st == MX_ERR_NOT_FOUND)
+        return report_status("netd is not registered with init", st);
     if(st != MX_OK)
         return report_status("cannot connect to netd", st);
 

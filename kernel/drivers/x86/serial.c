@@ -198,6 +198,10 @@ static const file_ops_t ttys0_ops = {
  * /dev/ttyS0 (devfs_init). It exists without a port too: then its output only
  * reaches the early console
  */
+int serial_is_tty_file(const struct vfile *f) {
+    return f && f->vn && f->vn->fops == &ttys0_ops;
+}
+
 void serial_register() {
     ttys0 = tty_create(TTY_SERIAL, TTY_SERIAL, &ttys0_driver, NULL);
     if(ttys0 == NULL)

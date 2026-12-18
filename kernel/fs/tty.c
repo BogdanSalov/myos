@@ -37,6 +37,7 @@
  */
 
 #include <fs/tty.h>
+#include <drivers/serial.h>
 #include <fs/vfs.h>
 #include <fs/devfs.h>
 #include <fs/poll.h>
@@ -877,8 +878,9 @@ static const file_ops_t tty_dev_ops = {
 };
 
 int tty_is_file(vfile_t *f) {
-    return f && f->vn && f->vn->fops && (f->vn->fops == &console_ops || f->vn->fops == &tty_dev_ops ||
-                                         f->vn->fops->ioctl == dev_ioctl);
+    return serial_is_tty_file(f) ||
+           (f && f->vn && f->vn->fops && (f->vn->fops == &console_ops || f->vn->fops == &tty_dev_ops ||
+                                         f->vn->fops->ioctl == dev_ioctl));
 }
 
 tty_t *tty_of_file(vfile_t *f) {
