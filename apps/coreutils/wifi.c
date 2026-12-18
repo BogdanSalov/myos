@@ -11,9 +11,8 @@ static void usage(void) {
         "  wifi scan active             send probes on 2.4 GHz channels 1-11\n"
         "  wifi list                    list the latest scan results\n"
         "  wifi status                  show connection status\n"
-        "  wifi connect <SSID> --password <passphrase> [--channel N]\n"
+        "  wifi connect <SSID> [--password] <passphrase> [--channel N]\n"
         "  wifi disconnect              disconnect from the current network\n");
-    exit(1);
 }
 
 static void print_ssid(const uint8_t *ssid, uint8_t length) {
@@ -136,6 +135,15 @@ static int scan_networks(netd_client_t *client, int active) {
     return 1;
 }
 
+static const char *connection_stage(uint32_t state) {
+    switch(state) {
+    case WIFI_CONNECT_AUTHENTICATING: return "authentication";
+    case WIFI_CONNECT_ASSOCIATING: return "association";
+    case WIFI_CONNECT_WPA2: return "WPA2 handshake";
+    default: return "unknown stage";
+    }
+}
+
 static int show_status(netd_client_t *client) {
     wifi_connect_status_t status;
     mx_status_t st = netd_client_wifi_connect_status(client, &status);
@@ -147,7 +155,7 @@ static int show_status(netd_client_t *client) {
     case WIFI_CONNECT_ASSOCIATING:    printf("Wi-Fi: associating\n"); break;
     case WIFI_CONNECT_WPA2:           printf("Wi-Fi: negotiating WPA2\n"); break;
     case WIFI_CONNECT_CONNECTED:      printf("Wi-Fi: connected\n"); break;
-    case WIFI_CONNECT_FAILED:          printf("Wi-Fi: connection failed (error %d)\n", status.error); break;
+    case WIFI_CONNECT_FAILED:          printf("Wi-Fi: connection failed during %s (error %d)\n", connection_stage(status.failed_stage), status.error); break;
     default:                           printf("Wi-Fi: unknown state %u\n", status.state); break;
     }
     if(status.state == WIFI_CONNECT_CONNECTED ||
@@ -278,7 +286,8 @@ static int connect_network(netd_client_t *client, const char *ssid,
             return 0;
         }
         if(status.state == WIFI_CONNECT_FAILED) {
-            fprintf(stderr, "wifi: connection failed (error %d)\n", status.error);
+            fprintf(stderr, "wifi: connection failed during %s (error %d)\n",
+                    connection_stage(status.failed_stage), status.error);
             return 1;
         }
         sleep(1);
@@ -309,20 +318,26 @@ static int execute(netd_client_t *client, int argc, char **argv) {
         printf("Wi-Fi disconnected.\\n");
         return 0;
     }
-    if(strcmp(argv[0], "connect") == 0 && argc >= 2 && !(argc & 1)) {
+    if(strcmp(argv[0], "connect") == 0 && argc >= 2) {
         const char *password = NULL;
         int channel = 0;
-        for(int i = 2; i < argc; i += 2) {
-            if(strcmp(argv[i], "--password") == 0 && !password) {
-                password = argv[i + 1];
-            } else if(strcmp(argv[i], "--channel") == 0 && !channel) {
+        for(int i = 2; i < argc; i++) {
+            if(strcmp(argv[i], "--password") == 0 && !password && i + 1 < argc) {
+                password = argv[++i];
+            } else if(strcmp(argv[i], "--channel") == 0 && !channel && i + 1 < argc) {
                 char *end;
-                long value = strtol(argv[i + 1], &end, 10);
-                if(*end || value < 1 || value > 165)
-                    usage();
+                long value = strtol(argv[++i], &end, 10);
+                if(*end || value < 1 || value > 165) {
+                    fprintf(stderr, "wifi: invalid channel: %s\n", argv[i]);
+                    return 1;
+                }
                 channel = (int)value;
+            } else if(argv[i][0] != '-' && !password) {
+                password = argv[i];
             } else {
+                fprintf(stderr, "wifi: invalid or incomplete option: %s\n", argv[i]);
                 usage();
+                return 1;
             }
         }
         return connect_network(client, argv[1], password, channel);
@@ -340,23 +355,39 @@ static int interactive(netd_client_t *client) {
             return 0;
         char *newline = strchr(line, '\n');
         if(newline) *newline = 0;
-        char *args[7];
+        char *args[8];
         int argc = 0;
         char *p = line;
-        while(*p == ' ' || *p == '\t')
-            p++;
-        while(*p && argc < 7) {
-            args[argc++] = p;
-            while(*p && *p != ' ' && *p != '\t' && *p != '\n')
-                p++;
-            if(*p == '\n' || *p == 0)
-                break;
-            *p++ = 0;
+        int invalid = 0;
+        while(*p) {
             while(*p == ' ' || *p == '\t')
                 p++;
+            if(!*p) break;
+            if(argc == 8) { invalid = 1; break; }
+            char *out = p;
+            args[argc++] = out;
+            char quote = 0;
+            while(*p && (quote || (*p != ' ' && *p != '\t'))) {
+                if(*p == '\'' || *p == '"') {
+                    if(!quote) { quote = *p++; continue; }
+                    if(*p == quote) { quote = 0; p++; continue; }
+                }
+                *out++ = *p++;
+            }
+            if(quote) { invalid = 1; break; }
+            while(*p == ' ' || *p == '\t') p++;
+            *out = 0;
+        }
+        if(invalid) {
+            fprintf(stderr, "wifi: too many arguments or unterminated quote\n");
+            continue;
         }
         if(argc == 0)
             continue;
+        if(strcmp(args[0], "wifi") == 0) {
+            for(int i = 1; i < argc; i++) args[i - 1] = args[i];
+            if(--argc == 0) continue;
+        }
         if(strcmp(args[0], "quit") == 0 || strcmp(args[0], "exit") == 0)
             return 0;
         if(strcmp(args[0], "help") == 0) {
@@ -368,8 +399,15 @@ static int interactive(netd_client_t *client) {
 }
 
 int main(int argc, char **argv) {
+    mx_handle_t root;
+    mx_status_t st = mx_svc_root(&root);
+    if(st != MX_OK)
+        return report_status("no service registry available to this process", st);
+
     netd_client_t client = NETD_CLIENT_INITIALIZER;
-    mx_status_t st = netd_client_open(&client);
+    st = netd_client_open(&client);
+    if(st == MX_ERR_NOT_FOUND)
+        return report_status("netd is not registered with init", st);
     if(st != MX_OK)
         return report_status("cannot connect to netd", st);
 

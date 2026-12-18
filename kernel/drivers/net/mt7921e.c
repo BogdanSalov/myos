@@ -1104,6 +1104,7 @@ uint32_t mt7921e_assoc_rx_dropped(void) {
 typedef struct {
     uint32_t state;
     int32_t error;
+    uint16_t failed_stage;
     uint32_t generation;
     uint64_t deadline_ns;
     uint16_t tx_sequence;
@@ -1126,6 +1127,7 @@ static void mt7921e_join_cleanup(uint32_t final_state, int error) {
     memcpy(&snapshot, &mt7921e_join, sizeof(snapshot));
     mt7921e_join.state = final_state;
     mt7921e_join.error = error;
+    mt7921e_join.failed_stage = final_state == WIFI_CONNECT_FAILED ? snapshot.state : 0U;
     mt7921e_join.deadline_ns = 0U;
     mt7921e_crypto_wipe(mt7921e_join.pmk, sizeof(mt7921e_join.pmk));
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
@@ -1168,6 +1170,7 @@ static int mt7921e_disconnect(void) {
         if(mt7921e_join.state == WIFI_CONNECT_FAILED) {
             mt7921e_join.state = WIFI_CONNECT_IDLE;
             mt7921e_join.error = 0;
+            mt7921e_join.failed_stage = 0U;
             memset(mt7921e_join.bss.bssid, 0, sizeof(mt7921e_join.bss.bssid));
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
@@ -1802,6 +1805,7 @@ int mt7921e_ioctl(uint64_t request, void *user_argument) {
         uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
         status.state = mt7921e_join.state;
         status.error = mt7921e_join.error;
+        status.failed_stage = mt7921e_join.failed_stage;
         memcpy(status.bssid, mt7921e_join.bss.bssid,
                sizeof(status.bssid));
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);

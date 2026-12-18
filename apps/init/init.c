@@ -21,14 +21,13 @@
  * Commands without '/' are looked for in PATH, like execvp: /apps/core:/apps from
  * the kernel (with the apps folders of init's disk first, if it is not the root).
  *
- * Built on the kernel objects (libsys): entries without a terminal are started
+ * Built on the kernel objects (libsys): entries are started
  * with mx_process_spawn (no fork) and watched through their process handles;
  * one wait set holds those, the restart timers (a service that keeps ending
  * soon after its start waits longer each time), the channels of the service
  * registry (every spawned program gets one as startup handle 0, see
- * libsys/svc.h) and an event the signal handlers set. Entries with a
- * terminal are still fork'ed (the child makes its own session) and, like the
- * orphans, found through SIGCHLD + waitpid.
+ * libsys/svc.h) and an event the signal handlers set. SIGCHLD and waitpid
+ * also reap adopted children.
  *
  * Signals: SIGTERM reboots, SIGUSR1 and SIGUSR2 power off (busybox init does the
  * same). Signals init doesn't catch can't end it (the kernel drops them).
@@ -42,11 +41,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <signal.h>
-#include <termios.h>
 #include <sysinfo.h>
 #include <libsys.h>
 
-#define MAX_ENTRIES     32
+#define MAX_ENTRIES     39
 #define MAX_ARGS        16
 #define LINE_LEN        512
 #define PATH_LEN        256
@@ -70,7 +68,7 @@ typedef struct {
     int line;
     int running;
     int pid;                    // while running (spawn: -1 if unknown)
-    mx_handle_t proc;           // spawned: its process handle; fork'ed (tty): none, waitpid
+    mx_handle_t proc;           // spawned: its process handle
     mx_handle_t timer;          // the restart timer, made when first needed
     int restart_wait;           // the timer is armed: start again when it fires
     unsigned long started;      // ticks() of the last start
@@ -93,6 +91,7 @@ static int stopping;                    // power off or reboot under way: nothin
 static const char builtin_config[] =
     "boot_profile = graphical\n"
     "      : *                          : respawn  : netd\n"
+    "      : *                          : respawn  : audiod\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
     "      : *                          : respawn  : fontd\n"
@@ -583,38 +582,62 @@ static void describe(int status, char *out, int size) {
         snprintf(out, size, "code %d", MX_WAIT_EXIT_CODE(status));
 }
 
-/**
- * The child of fork for an entry with a terminal: its own session with the
- * terminal as controlling terminal, then the program. Never returns
- */
-static void exec_on_tty(const char *tty, char *path, char **argv, char *disk) {
-    // init's signal handlers and blocked signals are not for it
-    for(int sig = 1; sig < NSIG; sig++)
-        signal(sig, SIG_DFL);
-    sigset_t none = 0;
-    sigprocmask(SIG_SETMASK, &none, NULL);
-    setsid();
-    int fd = open(tty, O_RDWR);
-    if(fd < 0)
-        exit(127);
-    ioctl(fd, TIOCSCTTY, 0);
-    for(int i = 0; i < 3; i++)
-        dup2(fd, i);
-    if(fd > 2)
+/* Bind the requested tty to the child's standard descriptors. A spawn
+ * transfers the registry handle and acquires the tty in a new session. */
+static mx_status_t spawn_on_tty(const char *tty, mx_spawn_t *spawn, mx_handle_t *proc) {
+    int saved[3] = {-1, -1, -1};
+    int changed = 0;
+    int fd = -1;
+    mx_status_t st = MX_OK;
+    for(int i = 0; i < 3; i++) {
+        saved[i] = fcntl(i, F_DUPFD_CLOEXEC, 3);
+        if(saved[i] < 0 && errno != EBADF) {
+            st = -errno;
+            goto restore;
+        }
+    }
+    fd = open(tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if(fd < 0) {
+        st = -errno;
+        goto restore;
+    }
+    /* Keep a separate source descriptor even if a standard fd was closed. */
+    if(fd < 3) {
+        int standard = fd;
+        fd = fcntl(standard, F_DUPFD_CLOEXEC, 3);
+        int error = errno;
+        close(standard);
+        if(fd < 0) {
+            st = -error;
+            goto restore;
+        }
+    }
+    for(int i = 0; i < 3; i++) {
+        if(dup2(fd, i) < 0) {
+            st = -errno;
+            goto restore;
+        }
+        changed++;
+    }
+    spawn->options = MX_SPAWN_NEW_SESSION;
+    st = mx_spawn(spawn, proc);
+
+restore:
+    if(fd >= 0)
         close(fd);
-    chdir(disk[0] ? disk : "/");
-    execve(path, argv, environ);
-    printf("init: %s: %s\n", path, strerror(errno));
-    exit(127);
+    for(int i = 0; i < 3; i++) {
+        if(i < changed) {
+            if(saved[i] >= 0)
+                dup2(saved[i], i);
+            else
+                close(i);
+        }
+        if(saved[i] >= 0)
+            close(saved[i]);
+    }
+    return st;
 }
 
-/**
- * Starts the program of an entry: 1 if it runs, 0 if it can't start.
- * Without a terminal: spawned (no fork), in its own process group, with a
- * registry channel as startup handle 0; init then watches its process handle.
- * With a terminal: fork, because the child must make its own session first;
- * its end comes through waitpid
- */
 static int start(entry_t *e) {
     static char buf[LINE_LEN];
     char *argv[MAX_ARGS];
@@ -632,33 +655,20 @@ static int start(entry_t *e) {
     disk_of(path, disk, sizeof(disk));
     e->started = ticks();
 
-    if(e->tty[0]) {
-        char tty[64];
-        snprintf(tty, sizeof(tty), "/dev/%s", e->tty);
-        if(access(tty, F_OK) != 0) {
-            printf("init: %s: no %s\n", argv[0], tty);
-            return 0;
-        }
-        int pid = fork();
-        if(pid < 0) {
-            printf("init: %s: fork failed\n", argv[0]);
-            return 0;
-        }
-        if(pid == 0)
-            exec_on_tty(tty, path, argv, disk);
-        e->pid = pid;
-        e->proc = MX_HANDLE_INVALID;
-        e->running = 1;
-        return 1;
-    }
-
     mx_handle_t reg = MX_HANDLE_INVALID;
     if(client_new(&reg) != MX_OK)
         reg = MX_HANDLE_INVALID;        // it runs without the registry
     mx_spawn_t s = { path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_PGROUP,
                      disk[0] ? disk : "/" };
     mx_handle_t proc;
-    mx_status_t st = mx_spawn(&s, &proc);
+    mx_status_t st;
+    if(e->tty[0]) {
+        char tty[64];
+        snprintf(tty, sizeof(tty), "/dev/%s", e->tty);
+        st = spawn_on_tty(tty, &s, &proc);
+    } else {
+        st = mx_spawn(&s, &proc);
+    }
     if(st != MX_OK) {
         printf("init: %s: %s\n", path, strerror(-st));
         if(reg != MX_HANDLE_INVALID)
@@ -740,7 +750,7 @@ static int reap() {
  * One wait for everything init watches: the process handles of the spawned
  * entries (TERMINATED), the restart timers (SIGNALED), the registry channels
  * (READABLE, PEER_CLOSED) and the event the signal handlers set (SIGCHLD:
- * orphans and the fork'ed entries ended; SIGTERM, SIGUSR1/2: shutdown). The
+ * orphans and children exited; SIGTERM, SIGUSR1/2: shutdown). The
  * set is built again for every wait: it is small, and nothing goes stale
  */
 enum { W_WAKE, W_PROC, W_TIMER, W_CLIENT };

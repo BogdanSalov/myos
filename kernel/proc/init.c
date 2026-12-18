@@ -49,7 +49,7 @@
 // The parameters of the kernel itself: they don't go to init
 static const char *kernel_params[] = {
     "root", "loglevel", "debug", "quiet", "noapic", "clocksource", "timer",
-    "nowatchdog", "crashtest", "init", "nosmp", "maxcpus", "noirqbalance", "ip", "gw", "bootdebug", "x2apic", "nox2apic", "nousb", "usbhid", "wifi_country", NULL
+    "nowatchdog", "crashtest", "init", "nosmp", "maxcpus", "noirqbalance", "ip", "gw", "bootdebug", "x2apic", "nox2apic", "nousb", "usbhid", "wifi_country", "hda_route", "hda_test_tone", NULL
 };
 
 // What is started when init= names nothing that works (in the apps folders)
