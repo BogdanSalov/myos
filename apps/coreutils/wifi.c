@@ -135,6 +135,15 @@ static int scan_networks(netd_client_t *client, int active) {
     return 1;
 }
 
+static const char *connection_stage(uint32_t state) {
+    switch(state) {
+    case WIFI_CONNECT_AUTHENTICATING: return "authentication";
+    case WIFI_CONNECT_ASSOCIATING: return "association";
+    case WIFI_CONNECT_WPA2: return "WPA2 handshake";
+    default: return "unknown stage";
+    }
+}
+
 static int show_status(netd_client_t *client) {
     wifi_connect_status_t status;
     mx_status_t st = netd_client_wifi_connect_status(client, &status);
@@ -146,7 +155,7 @@ static int show_status(netd_client_t *client) {
     case WIFI_CONNECT_ASSOCIATING:    printf("Wi-Fi: associating\n"); break;
     case WIFI_CONNECT_WPA2:           printf("Wi-Fi: negotiating WPA2\n"); break;
     case WIFI_CONNECT_CONNECTED:      printf("Wi-Fi: connected\n"); break;
-    case WIFI_CONNECT_FAILED:          printf("Wi-Fi: connection failed (error %d)\n", status.error); break;
+    case WIFI_CONNECT_FAILED:          printf("Wi-Fi: connection failed during %s (error %d)\n", connection_stage(status.failed_stage), status.error); break;
     default:                           printf("Wi-Fi: unknown state %u\n", status.state); break;
     }
     if(status.state == WIFI_CONNECT_CONNECTED ||
@@ -277,7 +286,8 @@ static int connect_network(netd_client_t *client, const char *ssid,
             return 0;
         }
         if(status.state == WIFI_CONNECT_FAILED) {
-            fprintf(stderr, "wifi: connection failed (error %d)\n", status.error);
+            fprintf(stderr, "wifi: connection failed during %s (error %d)\n",
+                    connection_stage(status.failed_stage), status.error);
             return 1;
         }
         sleep(1);
