@@ -1,0 +1,120 @@
+#include <gui_renderer.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <stdint.h>
+
+void gui_renderer_init(gui_renderer_t *renderer, const gui_renderer_ops_t *ops, void *target) {
+    *renderer = (gui_renderer_t){.ops = ops, .target = target};
+}
+
+void gui_renderer_destroy(gui_renderer_t *renderer) {
+    free(renderer->commands);
+    free(renderer->strings);
+    *renderer = (gui_renderer_t){0};
+}
+
+int gui_renderer_begin(gui_renderer_t *renderer, gui_rect_t damage) {
+    if(!renderer->ops || !renderer->ops->submit || renderer->drawing ||
+       damage.w <= 0 || damage.h <= 0) return -1;
+    renderer->clip = renderer->damage = damage;
+    renderer->count = renderer->strings_size = 0;
+    renderer->failed = 0;
+    renderer->drawing = 1;
+    return 0;
+}
+
+int gui_renderer_end(gui_renderer_t *renderer) {
+    if(!renderer->drawing) return -1;
+    renderer->drawing = 0;
+    if(renderer->failed) {
+        errno = ENOMEM;
+        return -1;
+    }
+    gui_draw_frame_t frame = {
+        .damage = renderer->damage, .commands = renderer->commands,
+        .count = renderer->count, .strings = renderer->strings,
+        .strings_size = renderer->strings_size,
+    };
+    return renderer->ops->submit(renderer->target, &frame);
+}
+
+gui_rect_t gui_render_intersect(gui_rect_t a, gui_rect_t b) {
+    int x = a.x > b.x ? a.x : b.x, y = a.y > b.y ? a.y : b.y;
+    int64_t right = (int64_t)a.x + a.w, bottom = (int64_t)a.y + a.h;
+    int64_t br = (int64_t)b.x + b.w, bb = (int64_t)b.y + b.h;
+    if(right > br) right = br;
+    if(bottom > bb) bottom = bb;
+    if(right <= x || bottom <= y) return (gui_rect_t){0};
+    return (gui_rect_t){x, y, right - x, bottom - y};
+}
+
+static void *reserve(void *buffer, size_t *capacity, size_t need, size_t element) {
+    if(need <= *capacity) return buffer;
+    if(need > SIZE_MAX / element) return NULL;
+    size_t next = *capacity;
+    if(next <= SIZE_MAX / element / 2) next *= 2;
+    if(next < need) next = need;
+    if(next < 16 && 16 <= SIZE_MAX / element) next = 16;
+    void *result = realloc(buffer, next * element);
+    if(result) *capacity = next;
+    return result;
+}
+
+static void record(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t bounds,
+                   uint32_t color, int scale, const char *text) {
+    if(!renderer->drawing || renderer->failed) return;
+    gui_rect_t clip = gui_render_intersect(renderer->damage, renderer->clip);
+    if(gui_render_intersect(clip, bounds).w == 0) return;
+
+    gui_draw_command_t *commands = reserve(renderer->commands, &renderer->capacity,
+                                          renderer->count + 1, sizeof(*commands));
+    if(!commands) goto out_of_memory;
+    renderer->commands = commands;
+
+    size_t offset = renderer->strings_size;
+    if(text) {
+        size_t len = strlen(text) + 1;
+        if(len > SIZE_MAX - offset) goto out_of_memory;
+        char *strings = reserve(renderer->strings, &renderer->strings_capacity, offset + len, 1);
+        if(!strings) goto out_of_memory;
+        renderer->strings = strings;
+        memcpy(strings + offset, text, len);
+        renderer->strings_size += len;
+    }
+
+    renderer->commands[renderer->count++] = (gui_draw_command_t){
+        .kind = kind, .clip = clip, .bounds = bounds, .color = color,
+        .scale = scale, .text_offset = offset,
+    };
+    return;
+
+out_of_memory:
+    renderer->failed = 1;
+}
+
+void gui_render_fill(gui_renderer_t *renderer, gui_rect_t rect, uint32_t color) {
+    record(renderer, GUI_DRAW_FILL, rect, color, 0, NULL);
+}
+
+void gui_render_outline(gui_renderer_t *renderer, gui_rect_t rect, uint32_t color) {
+    record(renderer, GUI_DRAW_OUTLINE, rect, color, 0, NULL);
+}
+
+static void record_text(gui_renderer_t *renderer, gui_draw_kind_t kind, int x, int y,
+                        int width, const char *text, uint32_t color, int scale) {
+    if(!text || !*text || width <= 0) return;
+    if(scale < 1) scale = 1;
+    if(scale > 256) scale = 256;
+    record(renderer, kind, (gui_rect_t){x, y, width, scale * 12}, color, scale, text);
+}
+
+void gui_render_text_clipped(gui_renderer_t *renderer, int x, int y, int width,
+                             const char *text, uint32_t color, int scale) {
+    record_text(renderer, GUI_DRAW_TEXT, x, y, width, text, color, scale);
+}
+
+void gui_render_text(gui_renderer_t *renderer, int x, int y, int width,
+                     const char *text, uint32_t color, int scale) {
+    record_text(renderer, GUI_DRAW_TEXT_ELLIPSIZED, x, y, width, text, color, scale);
+}

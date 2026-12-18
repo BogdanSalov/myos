@@ -22,6 +22,8 @@ typedef struct gui_font_profile {
     uint64_t glyph_pixels, workspace_growths, workspace_bytes;
     uint64_t rasterize_max_ns, blend_max_ns;
 } gui_font_profile_t;
+/* Timing is opt-in to keep clock syscalls out of the glyph loop. */
+void gui_font_profile_enable(int enabled);
 void gui_font_profile_read(gui_font_profile_t *out);
 void gui_font_profile_reset(void);
 

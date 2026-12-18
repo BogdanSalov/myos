@@ -1,3 +1,5 @@
+#include <gui_terminal.h>
+#include <gui_pixels.h>
 /*
  * consoled: the text consoles on the screen, VT 1..6 (Alt+F1..F6). Started by init.
  *
@@ -52,16 +54,12 @@ typedef struct console {
     unsigned long restart_at;   // ticks() when to start the shell again (0: now)
 } console_t;
 
-static const uint32_t palette_rgb[16] = {
-    0x000000, 0xCC4444, 0x44AA44, 0xCCAA33, 0x4477CC, 0xAA55AA, 0x33AAAA, 0xC0C0C0,
-    0x606870, 0xFF6666, 0x66DD66, 0xFFDD55, 0x77AAFF, 0xDD88DD, 0x66DDDD, 0xFFFFFF,
-};
-
 static console_t cons[NCONS];
 static seat_t seat;
 static fb_info_t fb;
-static uint8_t *screen;         // the framebuffer, mapped once
-static uint32_t palette[16];    // in the pixel format of the screen
+static uint8_t *screen;
+static int fb_xrgb;
+static uint32_t glyph_storage[32 * 56];    // in the pixel format of the screen
 static int scale = 1, cw, ch, cols, rows;
 static int active = 0;          // the console shown
 static int enabled = 0;         // we have the screen
@@ -69,99 +67,19 @@ static keymap_t km;
 static int ready = 0;           // the screens exist (after the first enable)
 static mx_handle_t registry = MX_HANDLE_INVALID;   // init's registry (startup handle 0)
 static char sh_path[128];
-static uint32_t *glyph_pixels;
 static gui_canvas_t glyph_canvas;
 
 /* ------------------------------------------------------------------------- */
 /* Drawing                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static uint32_t pack(uint32_t rgb) {
-    uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
-    return ((r >> (8 - fb.red_size)) << fb.red_pos) |
-           ((g >> (8 - fb.green_size)) << fb.green_pos) |
-           ((b >> (8 - fb.blue_size)) << fb.blue_pos);
-}
-
-static void put_pixel(uint8_t *p, uint32_t v) {
-    switch(fb.bytes_per_pixel) {
-        case 4: *(uint32_t *) p = v; break;
-        case 3: p[0] = v; p[1] = v >> 8; p[2] = v >> 16; break;
-        default: *(uint16_t *) p = (uint16_t) v; break;
-    }
-}
-
-static void fill(int x, int y, int w, int h, uint32_t v) {
-    for(int j = 0; j < h; j++) {
-        uint8_t *line = screen + (uint64_t) (y + j) * fb.pitch + (uint64_t) x * fb.bytes_per_pixel;
-        for(int i = 0; i < w; i++)
-            put_pixel(line + i * fb.bytes_per_pixel, v);
-    }
-}
-
 static void draw_cell(int x, int y, vt_cell_t c, int cursor) {
-    uint32_t fg = palette[c.fg & 15], bg = palette[c.bg & 15];
-    if(c.attr & VT_REVERSE) {
-        uint32_t t = fg; fg = bg; bg = t;
-    }
-    if(cursor) {
-        uint32_t t = fg; fg = bg; bg = t;
-    }
-    int px = x * cw, py = y * ch;
-    uint32_t fg_rgb = palette_rgb[c.fg & 15], bg_rgb = palette_rgb[c.bg & 15];
-    if(c.attr & VT_REVERSE) {
-        uint32_t t = fg_rgb; fg_rgb = bg_rgb; bg_rgb = t;
-    }
-    if(cursor) {
-        uint32_t t = fg_rgb; fg_rgb = bg_rgb; bg_rgb = t;
-    }
-
-    char utf8[5];
-    int utf8_len = utf8_encode(c.ch ? c.ch : ' ', utf8);
-    if(glyph_pixels && utf8_len > 0 && utf8_len < (int)sizeof(utf8) &&
-       gui_system_font_available()) {
-        static int ttf_draw_logged;
-        static int ttf_fallback_logged;
-        utf8[utf8_len] = 0;
-        gui_canvas_fill(&glyph_canvas, 0, 0, cw, ch, bg_rgb);
-        int pen = gui_system_font_draw(&glyph_canvas, 0, ch - 2 * scale,
-                                       utf8, fg_rgb, (uint32_t)(12 * scale));
-        if(pen >= 0) {
-            if(!ttf_draw_logged && c.ch != ' ') {
-                fprintf(stderr, "consoled: TTF rendering active (first glyph U+%04X, pen=%d, cell=%dx%d, size=%d)\n",
-                        (unsigned)c.ch, pen, cw, ch, 12 * scale);
-                ttf_draw_logged = 1;
-            }
-            if(c.attr & VT_UNDERLINE)
-                gui_canvas_fill(&glyph_canvas, 0, ch - scale, cw, scale, fg_rgb);
-            for(int r = 0; r < ch; r++) {
-                uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
-                                (uint64_t)px * fb.bytes_per_pixel;
-                for(int k = 0; k < cw; k++)
-                    put_pixel(line + k * fb.bytes_per_pixel,
-                              pack(glyph_pixels[(size_t)r * cw + k]));
-            }
-            return;
-        }
-        if(!ttf_fallback_logged && c.ch != ' ') {
-            fprintf(stderr, "consoled: TTF draw failed (first glyph U+%04X, rc=%d); using 8x8 fallback\n",
-                    (unsigned)c.ch, pen);
-            ttf_fallback_logged = 1;
-        }
-    }
-
-    const unsigned char *g = font8x8[c.ch < 128 ? c.ch : '?'];
-    for(int r = 0; r < ch; r++) {
-        uint8_t *line = screen + (uint64_t)(py + r) * fb.pitch +
-                        (uint64_t)px * fb.bytes_per_pixel;
-        int gy = r - scale;
-        unsigned char bits = (gy >= 0 && gy < 8 * scale) ? g[gy / scale] : 0;
-        if(c.attr & VT_UNDERLINE && r >= ch - scale)
-            bits = 0xFF;
-        for(int k = 0; k < cw; k++)
-            put_pixel(line + k * fb.bytes_per_pixel,
-                      (bits & (0x80 >> (k / scale))) ? fg : bg);
-    }
+    gui_terminal_cell(&glyph_canvas, 0, 0, scale, c,
+                      cursor ? GUI_CURSOR_BLOCK : GUI_CURSOR_NONE);
+    for(int row = 0; row < ch; row++)
+        gui_fb_copy(&fb, fb_xrgb, screen + (size_t)(y * ch + row) * fb.pitch +
+                    (size_t)(x * cw) * fb.bytes_per_pixel,
+                    glyph_storage + row * cw, cw);
 }
 
 static void render() {
@@ -169,9 +87,9 @@ static void render() {
         return;
     vtscreen_t *vt = &cons[active].vt;
     for(int y = 0; y < rows; y++) {
-        if(!vt_row_dirty(vt, y))
-            continue;
-        for(int x = 0; x < cols; x++)
+        vt_span_t span;
+        if(!vt_take_span(vt, y, &span)) continue;
+        for(int x = span.first; x < span.end; x++)
             draw_cell(x, y, vt_cell(vt, x, y), vt_is_cursor(vt, x, y));
     }
 }
@@ -180,7 +98,9 @@ static void render() {
 static void redraw_all() {
     if(!enabled || !ready)
         return;
-    fill(0, 0, fb.width, fb.height, palette[VT_DEF_BG]);
+    uint32_t bg = gui_fb_pack(&fb, gui_terminal_palette[VT_DEF_BG]);
+    for(uint32_t y = 0; y < fb.height; y++)
+        gui_fb_fill(&fb, screen + (size_t)y * fb.pitch, fb.width, bg);
     vt_mark_all(&cons[active].vt);
     render();
 }
@@ -306,8 +226,7 @@ static int setup_screen() {
         screen = NULL;
         return -1;
     }
-    for(int i = 0; i < 16; i++)
-        palette[i] = pack(palette_rgb[i]);
+    fb_xrgb = gui_fb_is_xrgb(&fb);
     // Text size: 1 up to about 1280x720, 2 for Full HD, 4 for 4K (as the kernel's)
     int sx = fb.width / 960, sy = fb.height / 540;
     scale = sx < sy ? sx : sy;
@@ -315,9 +234,7 @@ static int setup_screen() {
     if(scale > 4) scale = 4;
     cw = 8 * scale;
     ch = 14 * scale;
-    glyph_pixels = malloc((size_t)cw * ch * sizeof(uint32_t));
-    if(glyph_pixels)
-        gui_canvas_init(&glyph_canvas, glyph_pixels, cw, ch, cw);
+    gui_canvas_init(&glyph_canvas, glyph_storage, cw, ch, cw);
     cols = fb.width / cw;
     rows = fb.height / ch;
     // Do not allocate six screen and scrollback buffers here. A console is

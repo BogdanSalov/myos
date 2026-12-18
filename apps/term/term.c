@@ -1,3 +1,5 @@
+#include <gui_terminal.h>
+#include <gui_redraw.h>
 /*
  * term: a terminal emulator, a window of the compositor (lib/libgui/include/gui.h)
  *
@@ -34,10 +36,7 @@
 
 typedef vt_cell_t cell_t;
 
-static const uint32_t palette[16] = {
-    0x181C22, 0xCC4444, 0x44AA44, 0xCCAA33, 0x4477CC, 0xAA55AA, 0x33AAAA, 0xD0D0D0,
-    0x606870, 0xFF6666, 0x66DD66, 0xFFDD55, 0x77AAFF, 0xDD88DD, 0x66DDDD, 0xFFFFFF,
-};
+
 
 static gui_window_t *win;
 static int scale = 2, cw, ch;   // cell size in pixels
@@ -57,58 +56,25 @@ static void reply(void *ctx, const char *s, int n) {
 /* Drawing                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static void draw_cell(int x, int y, cell_t c, int cursor) {
-    uint32_t fg = palette[c.fg & 15], bg = palette[c.bg & 15];
-    if(c.attr & VT_REVERSE) {
-        uint32_t t = fg; fg = bg; bg = t;
-    }
-    if(cursor && focused) {
-        uint32_t t = fg; fg = bg; bg = t;
-    }
-
-    int px = PAD + x * cw, py = PAD + y * ch;
-    gui_canvas_fill(&win->canvas, px, py, cw, ch, bg);
-
-    if(c.ch != ' ') {
-        char utf8[5];
-        int n = utf8_encode(c.ch, utf8);
-        if(n > 0 && n < (int)sizeof(utf8)) {
-            utf8[n] = 0;
-            if(gui_canvas_clip_push(&win->canvas, px, py, cw, ch) == 0) {
-                gui_canvas_text(&win->canvas, px, py, utf8, fg, scale);
-                gui_canvas_clip_pop(&win->canvas);
-            }
-        }
-    }
-
-    if(c.attr & VT_UNDERLINE)
-        gui_canvas_fill(&win->canvas, px, py + ch - scale, cw, scale, fg);
-
-    if(cursor && !focused) {
-        gui_canvas_fill(&win->canvas, px, py, cw, scale, palette[VT_DEF_FG]);
-        gui_canvas_fill(&win->canvas, px, py + ch - scale, cw, scale, palette[VT_DEF_FG]);
-        gui_canvas_fill(&win->canvas, px, py, scale, ch, palette[VT_DEF_FG]);
-        gui_canvas_fill(&win->canvas, px + cw - scale, py, scale, ch, palette[VT_DEF_FG]);
-    }
-}
-
 static void render() {
     int all = vt.all_dirty;
     if(all)
-        gui_fill(win, 0, 0, win->canvas.width, win->canvas.height, palette[VT_DEF_BG]);
-    int y0 = rows, y1 = -1;
+        gui_fill(win, 0, 0, win->canvas.width, win->canvas.height, gui_terminal_palette[VT_DEF_BG]);
+    gui_redraw_t damage = {.full = all};
     for(int y = 0; y < rows; y++) {
-        if(!vt_row_dirty(&vt, y))
-            continue;
-        if(y < y0) y0 = y;
-        y1 = y;
-        for(int x = 0; x < cols; x++)
-            draw_cell(x, y, vt_cell(&vt, x, y), vt_is_cursor(&vt, x, y));
+        vt_span_t span;
+        if(!vt_take_span(&vt, y, &span)) continue;
+        gui_redraw_add(&damage, win, (gui_rect_t){PAD + span.first * cw, PAD + y * ch,
+                                                 (span.end - span.first) * cw, ch});
+        for(int x = span.first; x < span.end; x++)
+            gui_terminal_cell(&win->canvas, PAD + x * cw, PAD + y * ch, scale,
+                              vt_cell(&vt, x, y), !vt_is_cursor(&vt, x, y) ?
+                              GUI_CURSOR_NONE : focused ? GUI_CURSOR_BLOCK : GUI_CURSOR_OUTLINE);
     }
-    if(all)
-        gui_damage(win, 0, 0, win->canvas.width, win->canvas.height);
-    else if(y1 >= 0)
-        gui_damage(win, 0, PAD + y0 * ch, win->canvas.width, (y1 - y0 + 1) * ch);
+    int result = 0;
+    if(all) result = gui_damage(win, 0, 0, win->canvas.width, win->canvas.height);
+    else if(damage.count) result = gui_damage_regions(win, damage.areas, damage.count);
+    if(result < 0) vt_mark_all(&vt);
 }
 
 static int set_size(int c, int r) {
@@ -305,7 +271,7 @@ int main(int argc, char **argv) {
                     break;
                 case GUI_FOCUS:
                     focused = ev.value;
-                    vt_mark_row(&vt, vt.cy);
+                    vt_mark_cursor(&vt);
                     break;
                 case GUI_RESIZE: {
                     int c = (ev.w - 2 * PAD) / cw, rr = (ev.h - 2 * PAD) / ch;

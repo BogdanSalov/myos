@@ -16,6 +16,8 @@ int gui_canvas_text_clipped_px(gui_canvas_t *canvas, int x, int y, int max_width
 
 /* Legacy scale API: one scale unit means 12 px for TrueType and 8 px
  * per bitmap glyph cell. Prefer the explicit *_px functions above. */
+int gui_canvas_text_ellipsized(gui_canvas_t *canvas, int x, int y, int max_width,
+                                const char *text, uint32_t color, int scale);
 int gui_text_width(const char *text, int scale);
 
 /* Shared installed font used by GUI programs and framebuffer services.

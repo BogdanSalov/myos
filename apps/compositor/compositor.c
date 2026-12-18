@@ -1,12 +1,8 @@
 /*
  * compositor: the window server (protocol: lib/libgui/include/gui.h)
  *
- *   compositor [-r baseline|optimized] [-g on|off] [-P sample-rate] [-t <sec>] [-w <file.png>|none] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-g on|off] [-P sample-rate] [-t <sec>] [-s <shell>|none] [program ...]
  *
- * The wallpaper: -w file, else /assets/wallpaper.png (the assets/ folder of the
- * repository, copied to every disk), else the same file on the disk the
- * compositor was started from; scaled to cover the screen (lib/libpng/png.c), the
- * gradient if there is none.
  * Gets /dev/fb and the input devices from seatd as VT 7 (lib/libseat/include/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
  * the compositor was started with, e.g. from a console's shell; without one
@@ -22,7 +18,7 @@
  *    the boxes on the right of the title minimize, maximize (the work area:
  *    the screen minus the panels' zones) and ask the client to close (GUI_CLOSE)
  *  - the desktop shell: -s <program> (default "shell", "none": no shell) is
- *    started with a privileged channel: it may make panels
+ *    started with a privileged channel: it may draw the desktop and make panels
  *    (anchored to screen edges, no frame, above the windows, an exclusive
  *    zone), watch the window list and activate / minimize / close any window.
  *    Popups (menus) of any client sit above everything, have the keyboard
@@ -46,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <gui_pixels.h>
 #include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -61,7 +58,6 @@
 #include <seat.h>
 #include <libsys.h>
 #include <time.h>
-#include <png.h>
 #include "compositor_internal.h"
 
 #define MAX_CLIENTS 16
@@ -74,7 +70,7 @@
 #define DOUBLE_MS   400         // two clicks on a title this close: maximize / restore
 
 fb_info_t fb;
-uint8_t *screen, *back, *wallpaper;
+uint8_t *screen, *back;
 int fast32;
 static client_t clients[MAX_CLIENTS];
 window_t wins[MAX_WINDOWS];
@@ -125,7 +121,7 @@ static void mark_pointer_damage(int x, int y) {
 
 static void mark_damage_rect(const window_t *w) {
     compositor_damage_add_window(w->x, w->y, w->w, w->h,
-        w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen,
+        compositor_window_decorated(w),
         fb.width, fb.height, BORDER, TITLE_H);
     dirty = 1;
 }
@@ -144,141 +140,15 @@ static void mark_damage_rect(const window_t *w) {
  * pixel layout; the old bitmap remains the no-font fallback. */
 
 
-/* The default wallpaper: a vertical gradient (also under a PNG with transparency) */
-static void make_wallpaper() {
-    uint8_t *save = back;
-    back = wallpaper;
-    for(uint32_t y = 0; y < fb.height; y++) {
-        uint32_t g = 40 + y * 60 / fb.height;
-        rect(0, y, fb.width, 1, (g / 3) << 16 | g << 8 | (g + 30));
-    }
-    back = save;
-}
-
-/* The wallpaper pixel at p as 0xRRGGBB (the inverse of pack) */
-static uint32_t unpack(const uint8_t *p) {
-    uint32_t v;
-    switch(fb.bytes_per_pixel) {
-        case 4: v = *(const uint32_t *) p; break;
-        case 3: v = p[0] | p[1] << 8 | p[2] << 16; break;
-        default: v = *(const uint16_t *) p; break;
-    }
-    uint32_t r = (v >> fb.red_pos) & ((1u << fb.red_size) - 1);
-    uint32_t g = (v >> fb.green_pos) & ((1u << fb.green_size) - 1);
-    uint32_t b = (v >> fb.blue_pos) & ((1u << fb.blue_size) - 1);
-    return (r << (8 - fb.red_size)) << 16 | (g << (8 - fb.green_size)) << 8 | b << (8 - fb.blue_size);
-}
-
-/* Reads the whole file into a malloc'd buffer; NULL if it can't */
-static uint8_t *read_whole(const char *path, size_t *size) {
-    FILE *f = fopen((char *) path, "rb");
-    if(!f)
-        return NULL;
-    uint8_t *data = NULL;
-    long sz = -1;
-    if(fseek(f, 0, SEEK_END) == 0)
-        sz = ftell(f);
-    if(sz > 0 && fseek(f, 0, SEEK_SET) == 0 && (data = malloc((size_t) sz)) != NULL &&
-       fread(data, 1, (size_t) sz, f) != (size_t) sz) {
-        free(data);
-        data = NULL;
-    }
-    fclose(f);
-    *size = (size_t) sz;
-    return data;
-}
-
-/*
- * Draws a PNG over the whole wallpaper: scaled to cover the screen (the part that
- * doesn't fit is cut off evenly on both sides), nearest neighbour, alpha blended
- * over what is already there. 0 on success, -1 (and a message) if it can't
- */
-static int load_wallpaper_png(const char *path) {
-    size_t sz = 0;
-    uint8_t *data = read_whole(path, &sz);
-    if(!data) {
-        printf("compositor: %s: %s\n", path, strerror(errno));
-        return -1;
-    }
-    PngImage img = {0};
-    int rc = png_decode(data, sz, &img);
-    free(data);
-    if(rc != PNG_OK) {
-        printf("compositor: %s: %s\n", path, png_strerror(rc));
-        return -1;
-    }
-
-    // The part of the image that goes on the screen (same aspect ratio as the screen)
-    uint64_t sw = img.width, sh = img.height, dw = fb.width, dh = fb.height;
-    uint64_t crop_w = sw, crop_h = sh, crop_x = 0, crop_y = 0;
-    if(sw * dh > sh * dw) {
-        crop_w = sh * dw / dh;          // wider than the screen: cut the sides
-        crop_x = (sw - crop_w) / 2;
-    } else {
-        crop_h = sw * dh / dw;          // taller: cut the top and the bottom
-        crop_y = (sh - crop_h) / 2;
-    }
-
-    for(uint64_t y = 0; y < dh; y++) {
-        uint64_t sy = crop_y + y * crop_h / dh;
-        uint8_t *line = wallpaper + y * fb.pitch;
-        const uint8_t *srow = img.rgba + sy * sw * 4;
-        for(uint64_t x = 0; x < dw; x++) {
-            const uint8_t *sp = srow + (crop_x + x * crop_w / dw) * 4;
-            uint8_t *dp = line + x * fb.bytes_per_pixel;
-            uint32_t r = sp[0], g = sp[1], b = sp[2], a = sp[3];
-            if(a == 0)
-                continue;
-            if(a < 255) {
-                uint32_t under = unpack(dp);
-                r = (r * a + ((under >> 16) & 0xFF) * (255 - a)) / 255;
-                g = (g * a + ((under >> 8) & 0xFF) * (255 - a)) / 255;
-                b = (b * a + (under & 0xFF) * (255 - a)) / 255;
-            }
-            put(dp, pack(r << 16 | g << 8 | b));
-        }
-    }
-    png_free(&img);
-    return 0;
-}
-
-/*
- * The wallpaper file: -w path, else apps/compositor/assets/wallpaper.png of the root and then of
- * the disk the compositor was started from (argv[0] = <disk>/apps/compositor)
- */
 /* Optimized renderer only: pre-fault the buffers before measurement.
  * The baseline deliberately retains the historical lazy first-frame cost. */
 static void warm_framebuffers(void) {
     unsigned long start = ticks();
-    memcpy(back, wallpaper, fb.size);
-    memcpy(screen, wallpaper, fb.size);
+    memset(back, 0, fb.size);
+    memset(screen, 0, fb.size);
     printf("compositor: framebuffer warmup renderer=optimized bytes=%llu elapsed_ms=%llu\n",
            (unsigned long long)fb.size,
            (unsigned long long)(ticks() - start));
-}
-
-static void load_wallpaper(const char *path, const char *argv0) {
-    make_wallpaper();
-    if(path) {
-        if(strcmp(path, "none") != 0)
-            load_wallpaper_png(path);
-        return;
-    }
-    if(access("/assets/wallpaper.png", 0) == 0) {
-        load_wallpaper_png("/assets/wallpaper.png");
-        return;
-    }
-    char other[256];
-    const char *apps = NULL;
-    for(const char *p = argv0; *p && !apps; p++)
-        if(strncmp((char *) p, "/apps/", 6) == 0)
-            apps = p;
-    if(apps && apps != argv0 && (size_t) (apps - argv0) + 24 < sizeof(other)) {
-        memcpy(other, argv0, apps - argv0);
-        strcpy(other + (apps - argv0), "/assets/wallpaper.png");
-        if(access(other, 0) == 0)
-            load_wallpaper_png(other);
-    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -304,7 +174,7 @@ int fullscreen_on_top() {
 int shown(window_t *w) {
     if(!w->used || w->minimized || w->dismissed)
         return 0;
-    return w->role != GUI_ROLE_PANEL || !fullscreen_on_top();
+    return (w->role != GUI_ROLE_PANEL && w->role != GUI_ROLE_DESKTOP) || !fullscreen_on_top();
 }
 
 /* GUI_FRAME is a completion notification, not a best-effort input event.
@@ -403,11 +273,16 @@ static void set_focus(int i) {
     focus = i;
     if(i >= 0)
         compositor_client_send_simple(&wins[i], GUI_FOCUS, 0, 0, 0, 1);
-    if(old >= 0 && wins[old].used)
-        announce(root_of(old));
-    if(i >= 0)
-        announce(root_of(i));
-    mark_full_dirty();
+    int previous = old >= 0 && wins[old].used ? root_of(old) : -1;
+    int current = root_of(i);
+    if(previous >= 0) {
+        announce(previous);
+        mark_damage_rect(&wins[previous]);
+    }
+    if(current >= 0 && current != previous) {
+        announce(current);
+        mark_damage_rect(&wins[current]);
+    }
 }
 
 // The keyboard to the newest open popup, else to the top window
@@ -424,7 +299,7 @@ static void refocus() {
 // Back to the window that had the keyboard before a popup took it
 static void return_focus(uint32_t id) {
     int r = compositor_client_find_id(wins, id);
-    if(r >= 0 && shown(&wins[r]) && wins[r].role != GUI_ROLE_PANEL)
+    if(r >= 0 && shown(&wins[r]) && wins[r].role != GUI_ROLE_PANEL && wins[r].role != GUI_ROLE_DESKTOP)
         set_focus(r);
     else
         refocus();
@@ -434,12 +309,13 @@ static void raise_window(int i) {
     int k = 0;
     while(k < nwin && order[k] != i)
         k++;
-    if(k == nwin)
-        return;
+    if(k >= nwin - 1) return;
+    int fullscreen = fullscreen_on_top();
     for(; k < nwin - 1; k++)
         order[k] = order[k + 1];
     order[nwin - 1] = i;
-    mark_full_dirty();
+    if(fullscreen != fullscreen_on_top()) mark_full_dirty();
+    else mark_damage_rect(&wins[i]);
 }
 
 // No more pointer state for window i (gone, hidden or moved by the compositor)
@@ -729,13 +605,12 @@ static void clamp_popup(window_t *w) {
 
 enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
 
-// The window under the point (popups, then panels, then windows, top first) and which part of it
+// The topmost surface under the pointer, searched in reverse painting order.
 static int window_at(int x, int y, int *part) {
-    static const int layers[] = { GUI_ROLE_POPUP, GUI_ROLE_PANEL, GUI_ROLE_WINDOW };
-    for(int l = 0; l < 3; l++) {
+    for(int layer = LAYER_COUNT - 1; layer >= 0; layer--) {
         for(int k = nwin - 1; k >= 0; k--) {
             window_t *w = &wins[order[k]];
-            if(w->role != layers[l] || !shown(w))
+            if(compositor_layer(w->role) != layer || !shown(w))
                 continue;
             int fx, fy, fw, fh;
             compositor_window_frame_box(w, &fx, &fy, &fw, &fh);
@@ -782,7 +657,15 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     int role = m->value, parent = -1;
     if(surface < 0 || m->w <= 0 || m->h <= 0 || m->w > GUI_MAX_W || m->h > GUI_MAX_H)
         return EINVAL;
-    if(role == GUI_ROLE_PANEL) {
+    if(role == GUI_ROLE_DESKTOP) {
+        if(!clients[c].trusted)
+            return EPERM;
+        if(m->w != (int)fb.width || m->h != (int)fb.height)
+            return EINVAL;
+        for(int k = 0; k < MAX_WINDOWS; k++)
+            if(wins[k].used && wins[k].role == GUI_ROLE_DESKTOP)
+                return EBUSY;
+    } else if(role == GUI_ROLE_PANEL) {
         if(!clients[c].trusted)
             return EPERM;           // only the shell the compositor started
         if((m->x & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT)) == 0)
@@ -838,7 +721,7 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         w->y = wins[parent].y + m->y;
         clamp_popup(w);
         w->ret_focus = focus >= 0 ? wins[focus].id : 0;
-    } else {
+    } else if(role == GUI_ROLE_WINDOW) {
         // Cascade from the top left of the work area, inside it
         int k = (w->id - 1) % 8;
         w->x = wa_x + 60 + k * 48;
@@ -863,7 +746,7 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         send_resize(w, want_w, want_h);
     if(role == GUI_ROLE_PANEL)
         update_workarea();
-    else
+    else if(role != GUI_ROLE_DESKTOP)
         set_focus(slot);            // a popup takes the keyboard while it is open
     if(role == GUI_ROLE_WINDOW)
         announce(slot);
@@ -899,6 +782,8 @@ static int client_request(int c) {
         case GUI_BUFFER: {
             uint32_t *buf = NULL;
             if(i < 0 || surface < 0 || m.w <= 0 || m.h <= 0 || m.w > GUI_MAX_W || m.h > GUI_MAX_H ||
+               (wins[i].role == GUI_ROLE_DESKTOP &&
+                (m.w != (int)fb.width || m.h != (int)fb.height)) ||
                (buf = map_buffer(surface, m.w, m.h)) == NULL) {
                 err = EINVAL;
                 break;
@@ -909,6 +794,7 @@ static int client_request(int c) {
                 munmap(buf, (size_t) m.w * m.h * 4);
                 break;
             }
+            mark_damage_rect(w);
             munmap(w->buf, (size_t) w->w * w->h * 4);
             w->buf = buf;
             w->w = m.w;
@@ -918,7 +804,7 @@ static int client_request(int c) {
             else if(w->role == GUI_ROLE_POPUP)
                 clamp_popup(w);
             w->frame_wanted = 1;
-            mark_full_dirty();
+            mark_damage_rect(w);
             break;
         }
         case GUI_DAMAGE:
@@ -927,19 +813,24 @@ static int client_request(int c) {
                 if(!renderer_optimized || compositor_damage_requires_full()) mark_full_dirty();
                 else {
                     window_t *w = &wins[i];
-                    int64_t x0 = m.x, y0 = m.y;
-                    int64_t x1 = x0 + m.w, y1 = y0 + m.h;
-                    if(x0 < 0) x0 = 0;
-                    if(y0 < 0) y0 = 0;
-                    if(x1 > w->w) x1 = w->w;
-                    if(y1 > w->h) y1 = w->h;
-                    if(x0 < x1 && y0 < y1) {
+                    unsigned count = m.code <= GUI_DAMAGE_MAX ? m.code : 0;
+                    for(unsigned n = 0; n < (count ? count : 1); n++) {
+                        int64_t x0 = count ? m.regions[n].x : m.x;
+                        int64_t y0 = count ? m.regions[n].y : m.y;
+                        int64_t x1 = x0 + (count ? m.regions[n].w : m.w);
+                        int64_t y1 = y0 + (count ? m.regions[n].h : m.h);
+                        if(x0 < 0) x0 = 0;
+                        if(y0 < 0) y0 = 0;
+                        if(x1 > w->w) x1 = w->w;
+                        if(y1 > w->h) y1 = w->h;
+                        if(x0 >= x1 || y0 >= y1) {
+                            mark_full_dirty();
+                            break;
+                        }
                         compositor_damage_add_window(w->x + (int)x0, w->y + (int)y0,
                             (int)(x1 - x0), (int)(y1 - y0), 0,
                             fb.width, fb.height, 0, 0);
                         dirty = 1;
-                    } else {
-                        mark_full_dirty();
                     }
                 }
             }
@@ -961,7 +852,7 @@ static int client_request(int c) {
                 memcpy(wins[i].title, m.text, GUI_TITLE_LEN);
                 wins[i].title[GUI_TITLE_LEN - 1] = 0;
                 announce(i);
-                mark_full_dirty();
+                mark_damage_rect(&wins[i]);
             }
             break;
         case GUI_DESTROY:
@@ -1028,13 +919,6 @@ static int client_request(int c) {
  * from the current surface, then blit only the remaining horizontal spans.
  * The baseline renderer deliberately keeps its original full-surface blit.
  */
-static int compositor_layer(int role) {
-    if(role == GUI_ROLE_WINDOW) return 0;
-    if(role == GUI_ROLE_PANEL) return 1;
-    if(role == GUI_ROLE_POPUP) return 2;
-    return -1;
-}
-
 static uint64_t scene_hash_bytes(uint64_t h, const void *data, size_t size) {
     const uint8_t *p = (const uint8_t *)data;
     for(size_t i = 0; i < size; i++) {
@@ -1077,7 +961,7 @@ void scene_update(void) {
     uint64_t signature = scene_signature();
     if(!compositor_scene_cache_begin(signature)) return;
 
-    for(int layer = 0; layer < 3; layer++) {
+    for(int layer = 0; layer < LAYER_COUNT; layer++) {
         for(int k = 0; k < nwin; k++) {
             int index = order[k];
             if(index < 0 || index >= MAX_WINDOWS) continue;
@@ -1174,20 +1058,31 @@ static void key_event(input_event_t *e) {
     }
 }
 
+static void damage_resize_outline(void) {
+    window_t *w = &wins[sizing];
+    compositor_damage_add_window(w->x, w->y, size_w, size_h, 1,
+                                 fb.width, fb.height, BORDER, TITLE_H);
+    dirty = 1;
+}
+
 static void motion() {
     if(drag >= 0) {
+        mark_damage_rect(&wins[drag]);
         wins[drag].x = cx - drag_dx;
         wins[drag].y = cy - drag_dy;
+        mark_damage_rect(&wins[drag]);
         return;
     }
     if(sizing >= 0) {
         window_t *w = &wins[sizing];
+        damage_resize_outline();
         size_w = cx - w->x;
         size_h = cy - w->y;
         if(size_w < 64) size_w = 64;
         if(size_h < 32) size_h = 32;
         if(size_w > GUI_MAX_W) size_w = GUI_MAX_W;
         if(size_h > GUI_MAX_H) size_h = GUI_MAX_H;
+        damage_resize_outline();
         return;
     }
     int part;
@@ -1227,8 +1122,8 @@ static void button_event(input_event_t *e) {
                 m.h = size_h;
                 compositor_client_send(w, &m);
             }
+            damage_resize_outline();
             sizing = -1;
-            mark_full_dirty();
             return;
         }
         if(grab >= 0) {
@@ -1283,6 +1178,7 @@ static void button_event(input_event_t *e) {
         sizing = i;
         size_w = w->w;
         size_h = w->h;
+        damage_resize_outline();
     } else if(e->code == BTN_LEFT && part == AT_CLOSE) {
         compositor_client_send_simple(w, GUI_CLOSE, 0, 0, 0, 0);
     } else if(e->code == BTN_LEFT && part == AT_MAX) {
@@ -1349,7 +1245,6 @@ static void mouse_events(input_event_t *ev, int n) {
             if(cy >= (int) fb.height) cy = fb.height - 1;
             moved = 1;
         } else if(e->type == EV_SYN && moved) {
-            if(drag >= 0 || sizing >= 0) mark_full_dirty();
             motion();
             mark_pointer_damage(old_cx, old_cy);
             mark_pointer_damage(cx, cy);
@@ -1357,7 +1252,6 @@ static void mouse_events(input_event_t *ev, int n) {
             moved = 0;
         } else if(e->type == EV_KEY) {
             if(moved) {
-                if(drag >= 0 || sizing >= 0) mark_full_dirty();
                 motion();
                 mark_pointer_damage(old_cx, old_cy);
                 mark_pointer_damage(cx, cy);
@@ -1373,7 +1267,6 @@ static void mouse_events(input_event_t *ev, int n) {
         }
     }
     if(moved) {
-        if(drag >= 0 || sizing >= 0) mark_full_dirty();
         motion();
         mark_pointer_damage(old_cx, old_cy);
         mark_pointer_damage(cx, cy);
@@ -1469,7 +1362,6 @@ static int start_program(char *cmd, int shell) {
 
 int main(int argc, char **argv) {
     int seconds = 0;
-    char *wallpaper_path = NULL;
     char *shell = "shell";
     char *programs[MAX_START];
     int nprog = 0;
@@ -1497,9 +1389,10 @@ int main(int argc, char **argv) {
             }
             compositor_profile_set_sample_rate((uint32_t)rate);
         }
-        else if(strcmp(argv[i], "-w") == 0 && i + 1 < argc)
-            wallpaper_path = argv[++i];
-        else if(strcmp(argv[i], "-s") == 0 && i + 1 < argc)
+        else if(strcmp(argv[i], "-w") == 0) {
+            fprintf(stderr, "compositor: configure wallpaper in /config/shell.cfg\n");
+            return 2;
+        } else if(strcmp(argv[i], "-s") == 0 && i + 1 < argc)
             shell = argv[++i];
         else if(nprog < MAX_START)
             programs[nprog++] = argv[i];
@@ -1534,12 +1427,10 @@ int main(int argc, char **argv) {
     }
     wa_w = fb.width;
     wa_h = fb.height;
-    fast32 = fb.bytes_per_pixel == 4 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 &&
-             fb.red_size == 8 && fb.green_size == 8 && fb.blue_size == 8;
+    fast32 = gui_fb_is_xrgb(&fb);
     screen = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, seat.fb, 0);
     back = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    wallpaper = mmap(NULL, fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if(screen == MAP_FAILED || back == MAP_FAILED || wallpaper == MAP_FAILED) {
+    if(screen == MAP_FAILED || back == MAP_FAILED) {
         printf("compositor: mmap: %s\n", strerror(errno));
         return 1;
     }
@@ -1566,7 +1457,6 @@ int main(int argc, char **argv) {
         printf("compositor: cannot register GUI service\n");
         return 1;
     }
-    load_wallpaper(wallpaper_path, argv[0]);
     if(renderer_optimized)
         warm_framebuffers();
     else
@@ -1781,7 +1671,6 @@ int main(int argc, char **argv) {
         msleep(10);
     }
     munmap(back, fb.size);
-    munmap(wallpaper, fb.size);
     munmap(screen, fb.size);
     seat_close(&seat);      // seatd shows the consoles again
     printf("compositor: %d frames\n", frames);

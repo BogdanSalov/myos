@@ -13,7 +13,8 @@
 #define APP_ARGS_MAX           192u
 #define APP_ICON_MAX           96u
 #define APP_CATEGORIES_MAX     128u
-#define APP_TARGET_MAX         256u
+#define APP_TARGET_SHORT_MAX   256u  /* Original request size, used for short paths. */
+#define APP_TARGET_MAX         512u
 
 #define APP_FLAG_TERMINAL      (1u << 0)
 #define APP_FLAG_WINDOWED      (1u << 1)
@@ -99,7 +100,10 @@ mx_status_t app_list_running(app_client_t *client, app_instance_t *out, uint32_t
 mx_status_t app_terminate(app_client_t *client, int32_t pid);
 /* Re-scan the application catalog; subscribers are notified if it changed. */
 mx_status_t app_refresh(app_client_t *client);
-/* Open target with the application associated with its filename extension. */
+/* Split Exec in place into a NULL-terminated argv. max includes the terminator.
+ * Double quotes and backslash escapes are supported. Returns argc or -1. */
+int app_split_exec(char *text, char **argv, int max);
+/* Open a directory in Files or a file with its extension's application. */
 mx_status_t app_open(app_client_t *client, const char *target);
 /* Subscribe once; app_event_read is non-blocking (SHOULD_WAIT when empty). */
 mx_status_t app_subscribe(app_client_t *client);

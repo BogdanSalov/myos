@@ -1,3 +1,4 @@
+#include <gui_redraw.h>
 /*
  * pngview: a small PNG image viewer.
  *
@@ -13,6 +14,7 @@
 #include <png.h>
 #include <gui.h>
 #include <gui_text.h>
+#include <gui_pixels.h>
 #include <input.h>
 
 #define BAR_H 26
@@ -20,14 +22,6 @@
 static PngImage image;
 static char *image_path;
 static int fit_mode = 1;
-
-static uint32_t blend(uint32_t src, uint32_t dst, uint32_t a) {
-    uint32_t ia = 255 - a;
-    uint32_t r = (((src >> 16) & 255) * a + ((dst >> 16) & 255) * ia) / 255;
-    uint32_t g = (((src >> 8) & 255) * a + ((dst >> 8) & 255) * ia) / 255;
-    uint32_t b = ((src & 255) * a + (dst & 255) * ia) / 255;
-    return (r << 16) | (g << 8) | b;
-}
 
 static int load_png(char *path) {
     FILE *f = fopen(path, "rb");
@@ -110,27 +104,9 @@ static void draw(gui_window_t *win) {
             gui_canvas_fill(&win->canvas, x, y, 16, tile_h, c);
         }
     }
-    gui_canvas_fill(&win->canvas, 0, height - BAR_H, width, BAR_H, 0x30343B);
-
-    int x0 = ox < 0 ? 0 : ox;
-    int y0 = oy < BAR_H ? BAR_H : oy;
-    int x1 = ox + draw_w;
-    int y1 = oy + draw_h;
-    if(x1 > width) x1 = width;
-    if(y1 > height - BAR_H) y1 = height - BAR_H;
-
-    for(int y = y0; y < y1; y++) {
-        uint32_t *dst = win->canvas.pixels + (size_t)y * win->canvas.stride;
-        uint32_t iy = (uint32_t) (((uint64_t) (y - oy) << 16) / scale);
-        if(iy >= image.height) iy = image.height - 1;
-        for(int x = x0; x < x1; x++) {
-            uint32_t ix = (uint32_t) (((uint64_t) (x - ox) << 16) / scale);
-            if(ix >= image.width) ix = image.width - 1;
-            const uint8_t *p = image.rgba + ((size_t) iy * image.width + ix) * 4;
-            uint32_t bg = ((((x / 16) + (y / 16)) & 1) ? 0x454545 : 0x383838);
-            dst[x] = blend(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2], bg, p[3]);
-        }
-    }
+    if(clipped)
+        gui_rgba_scale(&win->canvas, NULL, NULL, (gui_rect_t){ox, oy, draw_w, draw_h},
+                       image.rgba, image.width, (gui_rect_t){0, 0, image.width, image.height});
     if(clipped)
         gui_canvas_clip_pop(&win->canvas);
 
@@ -167,16 +143,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int dirty = 1;
+    gui_redraw_t redraw = { .full = 1 };
     while(1) {
-        if(dirty && !win->frame_pending) {
-            draw(win);
-            gui_damage(win, 0, 0, 0, 0);
-            dirty = 0;
-        }
+        gui_redraw_run(&redraw, win, draw);
 
         gui_event_t ev;
-        int r = gui_event(&ev, dirty ? 16 : -1);
+        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
         if(r == 0)
@@ -188,16 +160,16 @@ int main(int argc, char **argv) {
             break;
         } else if(ev.type == GUI_RESIZE) {
             if(gui_resize(win, ev.w, ev.h) == 0)
-                dirty = 1;
+                gui_redraw_all(&redraw);
         } else if(ev.type == GUI_KEY && ev.value != 0) {
             if(ev.ch == 'q' || ev.ch == 'Q' || ev.ch == 27) {
                 break;
             } else if(ev.ch == 'f' || ev.ch == 'F') {
                 fit_mode = 1;
-                dirty = 1;
+                gui_redraw_all(&redraw);
             } else if(ev.ch == '1') {
                 fit_mode = 0;
-                dirty = 1;
+                gui_redraw_all(&redraw);
             }
         }
     }

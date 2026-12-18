@@ -85,6 +85,10 @@ copy_partition() (
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
     if [ "$role" = root ]; then
+        # Update the programs while keeping the wallpaper setting on the USB.
+        if [ -f "$MNT/config/shell.cfg" ]; then
+            rm -f -- "$source/config/shell.cfg" || exit 1
+        fi
         as_root rm -f -- "$MNT/apps/windemo" "$MNT/apps/fbdemo" \
             "$MNT/apps/compdemo" "$MNT/apps/demo" "$MNT/apps/mproc" \
             "$MNT/config/applications/window-demo.desktop" \

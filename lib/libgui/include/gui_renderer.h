@@ -1,0 +1,65 @@
+#ifndef GUI_RENDERER_H
+#define GUI_RENDERER_H
+
+#include <gui_canvas.h>
+
+typedef struct gui_renderer gui_renderer_t;
+
+typedef enum {
+    GUI_DRAW_FILL,
+    GUI_DRAW_OUTLINE,
+    GUI_DRAW_TEXT,
+    GUI_DRAW_TEXT_ELLIPSIZED
+} gui_draw_kind_t;
+
+typedef struct {
+    gui_draw_kind_t kind;
+    gui_rect_t clip;
+    gui_rect_t bounds; /* For text, x/y is the top left and w is the width limit. */
+    uint32_t color;
+    int scale;
+    size_t text_offset; /* Byte offset into the frame's NUL-terminated string data. */
+} gui_draw_command_t;
+
+typedef struct {
+    gui_rect_t damage;
+    const gui_draw_command_t *commands;
+    size_t count;
+    const char *strings;
+    size_t strings_size;
+} gui_draw_frame_t;
+
+typedef struct {
+    /* Execute commands in order, clipped to their clip rectangles. Coordinates
+     * are in target pixels and colors are 0xRRGGBB. The frame is borrowed for
+     * this call. Success means the target is ready for its consumer. */
+    int (*submit)(void *target, const gui_draw_frame_t *);
+} gui_renderer_ops_t;
+
+struct gui_renderer {
+    const gui_renderer_ops_t *ops;
+    void *target;
+    gui_rect_t clip, damage;
+    int drawing, failed;
+    gui_draw_command_t *commands;
+    size_t count, capacity;
+    char *strings;
+    size_t strings_size, strings_capacity;
+};
+
+/* The renderer owns reusable frame storage. Destroy it before reinitializing. */
+void gui_renderer_init(gui_renderer_t *, const gui_renderer_ops_t *, void *target);
+void gui_renderer_init_software(gui_renderer_t *, gui_canvas_t *);
+void gui_renderer_destroy(gui_renderer_t *);
+int gui_renderer_begin(gui_renderer_t *, gui_rect_t damage);
+int gui_renderer_end(gui_renderer_t *);
+gui_rect_t gui_render_intersect(gui_rect_t, gui_rect_t);
+void gui_render_fill(gui_renderer_t *, gui_rect_t, uint32_t color);
+void gui_render_outline(gui_renderer_t *, gui_rect_t, uint32_t color);
+/* The renderer copies the string at record time. */
+void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
+                             const char *, uint32_t color, int scale);
+void gui_render_text(gui_renderer_t *, int x, int y, int width,
+                     const char *, uint32_t color, int scale);
+
+#endif

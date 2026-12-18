@@ -12,6 +12,9 @@
 #define GUI_TITLE_LEN 40
 #define GUI_SERVICE_NAME "gui"
 
+#define GUI_DAMAGE_MAX 5
+typedef struct { uint16_t x, y, w, h; } gui_damage_rect_t;
+
 typedef struct {
     uint32_t type;
     uint32_t win;
@@ -20,7 +23,11 @@ typedef struct {
     int32_t value;
     uint32_t ch;
     uint32_t mods;
-    char text[GUI_TITLE_LEN];
+    union {
+        char text[GUI_TITLE_LEN];
+        /* GUI_DAMAGE: code is the region count, x/y/w/h retain the bounds. */
+        gui_damage_rect_t regions[GUI_DAMAGE_MAX];
+    };
 } gui_msg_t;
 
 #define GUI_CREATE 1
@@ -54,6 +61,7 @@ typedef struct {
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
+#define GUI_ROLE_DESKTOP 3
 #define GUI_EDGE_TOP 1
 #define GUI_EDGE_BOTTOM 2
 #define GUI_EDGE_LEFT 4
@@ -84,9 +92,12 @@ gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 int gui_connect(void);
 void gui_disconnect(void);
 gui_window_t *gui_create(const char *title, int w, int h, int flags);
+/* Privileged surface sized to the screen reported by gui_screen_size(). */
+gui_window_t *gui_create_desktop(int w, int h);
 gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int exclusive);
 gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h);
 void gui_destroy(gui_window_t *win);
+int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);
 int gui_resize(gui_window_t *win, int w, int h);
 int gui_set_title(gui_window_t *win, const char *title);

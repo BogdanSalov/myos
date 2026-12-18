@@ -6,23 +6,9 @@
 #include <fb.h>
 #include <font8x8.h>
 #include <gui_draw.h>
+#include <gui_pixels.h>
 #include <gui_text.h>
 #include "compositor_internal.h"
-
-uint32_t pack(uint32_t rgb) {
-    uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
-    return ((r >> (8 - fb.red_size)) << fb.red_pos) |
-           ((g >> (8 - fb.green_size)) << fb.green_pos) |
-           ((b >> (8 - fb.blue_size)) << fb.blue_pos);
-}
-
-void put(uint8_t *p, uint32_t v) {
-    switch(fb.bytes_per_pixel) {
-        case 4: *(uint32_t *) p = v; break;
-        case 3: p[0] = v; p[1] = v >> 8; p[2] = v >> 16; break;
-        default: *(uint16_t *) p = (uint16_t) v; break;
-    }
-}
 
 void rect(int x, int y, int w, int h, uint32_t rgb) {
     int sample = ((stats.rect_attempts++ % compositor_profile_sample_rate_value) == 0);
@@ -48,17 +34,10 @@ void rect(int x, int y, int w, int h, uint32_t rgb) {
     stats.rect_calls++;
     stats.rect_pixels += (uint64_t)w * (uint64_t)h;
     stats.color_pack_calls++;
-    uint32_t v = pack(rgb);
+    uint32_t v = gui_fb_pack(&fb, rgb);
     for(int j = 0; j < h; j++) {
         uint8_t *line = back + (uint64_t) (y + j) * fb.pitch + (uint64_t) x * fb.bytes_per_pixel;
-        if(fb.bytes_per_pixel == 4) {
-            uint32_t *px = (uint32_t *) line;
-            for(int i = 0; i < w; i++)
-                px[i] = v;
-        } else {
-            for(int i = 0; i < w; i++)
-                put(line + i * fb.bytes_per_pixel, v);
-        }
+        gui_fb_fill(&fb, line, w, v);
     }
     if(sample) {
         uint64_t sample_end = profile_now_ns();
@@ -77,22 +56,16 @@ static void outline(int x, int y, int w, int h, uint32_t rgb) {
 
 static void text(int x, int y, const char *s, uint32_t rgb,
                  uint32_t background, int max_x) {
+    if(max_x <= x || (raster_clip_enabled &&
+       (max_x <= raster_clip_x0 || x >= raster_clip_x1 ||
+        y - 4 >= raster_clip_y1 || y - 4 + TITLE_H <= raster_clip_y0)))
+        return;
     int sample = ((stats.text_attempts++ % compositor_profile_sample_rate_value) == 0);
     uint64_t text_start_ns = sample ? profile_now_ns() : 0;
     uint64_t system_start_ns = 0, system_end_ns = 0;
     if(sample) for(const char *p = s; *p; p++) stats.text_chars++;
     if(title_pixels && max_x > x && gui_system_font_available()) {
         int title_y = y - 4;
-        gui_canvas_fill(&title_canvas, 0, 0, (int)fb.width, TITLE_H, background);
-        if(gui_canvas_clip_push(&title_canvas, 0, 0, max_x, TITLE_H) < 0)
-            goto bitmap_fallback;
-        system_start_ns = sample ? profile_now_ns() : 0;
-        int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
-                                       s, rgb, 16);
-        system_end_ns = sample ? profile_now_ns() : 0;
-        gui_canvas_clip_pop(&title_canvas);
-        if(pen < 0)
-            goto bitmap_fallback;
         int x0 = x < 0 ? 0 : x;
         int x1 = max_x > (int)fb.width ? (int)fb.width : max_x;
         int row0 = title_y < 0 ? -title_y : 0;
@@ -106,11 +79,21 @@ static void text(int x, int y, const char *s, uint32_t rgb,
         }
         if(row0 < 0) row0 = 0;
         if(row1 > TITLE_H) row1 = TITLE_H;
+        if(x1 <= x0 || row1 <= row0) return;
+        gui_canvas_fill(&title_canvas, x0, row0, x1 - x0, row1 - row0, background);
+        if(gui_canvas_clip_push(&title_canvas, x0, row0, x1 - x0, row1 - row0) < 0)
+            goto bitmap_fallback;
+        system_start_ns = sample ? profile_now_ns() : 0;
+        int pen = gui_system_font_draw(&title_canvas, x, TITLE_H - 6,
+                                       s, rgb, 16);
+        system_end_ns = sample ? profile_now_ns() : 0;
+        gui_canvas_clip_pop(&title_canvas);
+        if(pen < 0)
+            goto bitmap_fallback;
         for(int row = row0; row < row1; row++) {
             uint8_t *dst = back + (uint64_t)(title_y + row) * fb.pitch;
-            for(int col = x0; col < x1; col++)
-                put(dst + (uint64_t)col * fb.bytes_per_pixel,
-                    pack(title_pixels[(size_t)row * fb.width + col]));
+            gui_fb_copy(&fb, fast32, dst + (size_t)x0 * fb.bytes_per_pixel,
+                        title_pixels + (size_t)row * fb.width + x0, x1 - x0);
         }
         if(sample) {
             uint64_t text_end_ns = profile_now_ns();
@@ -169,12 +152,8 @@ static void blit(uint32_t *src, int sw, int sh, int stride, int x, int y) {
     for(int j = y0; j < y1; j++) {
         uint8_t *dst = back + (uint64_t) (y + j) * fb.pitch + (uint64_t) (x + x0) * fb.bytes_per_pixel;
         uint32_t *s = src + (size_t)j * stride + x0;
-        if(fast32) {
-            memcpy(dst, s, (x1 - x0) * 4);
-        } else {
-            for(int i = 0; i < x1 - x0; i++)
-                { stats.color_pack_calls++; put(dst + i * fb.bytes_per_pixel, pack(s[i])); }
-        }
+        if(!fast32) stats.color_pack_calls += x1 - x0;
+        gui_fb_copy(&fb, fast32, dst, s, x1 - x0);
     }
     if(sample) {
         uint64_t sample_end = profile_now_ns();
@@ -202,7 +181,7 @@ static void draw_frame(int i) {
     int fx, fy, fw, fh;
     compositor_window_frame_box(w, &fx, &fy, &fw, &fh);
     int active = focus >= 0 && root_of(focus) == i;
-    rect(fx + 6, fy + 6, fw, fh, 0x101418);                         // shadow
+    rect(fx + SHADOW_OFFSET, fy + SHADOW_OFFSET, fw, fh, 0x101418);                         // shadow
     rect(fx, fy, fw, fh, active ? 0xE8E8E8 : 0x707070);             // frame
     rect(w->x, w->y - TITLE_H, w->w, TITLE_H, active ? 0x3060A0 : 0x484848);
     text(w->x + 6, w->y - TITLE_H + 4, w->title,
@@ -264,6 +243,171 @@ static uint64_t blit_cached_composition(const compositor_scene_node_t *node) {
         stats.occlusion_surfaces++;
     }
     return visible;
+}
+
+static int window_intersects(const window_t *w, gui_rect_t r) {
+    int x, y, width, height;
+    compositor_window_frame_box(w, &x, &y, &width, &height);
+    if(compositor_window_decorated(w)) {
+        width += SHADOW_OFFSET;
+        height += SHADOW_OFFSET;
+    }
+    return x < r.x + r.w && y < r.y + r.h &&
+           (int64_t)x + width > r.x && (int64_t)y + height > r.y;
+}
+
+static void compose_region(gui_rect_t r, int partial) {
+    int x0 = r.x, y0 = r.y, x1 = x0 + r.w, y1 = y0 + r.h;
+    size_t row_bytes = partial ? (size_t)(x1 - x0) * fb.bytes_per_pixel : fb.pitch;
+    raster_clip_enabled = partial;
+    raster_clip_x0=x0; raster_clip_y0=y0; raster_clip_x1=x1; raster_clip_y1=y1;
+
+    uint64_t stage_start_ns = profile_now_ns();
+    for(int y=y0; y<y1; y++)
+        memset(back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel, 0,
+               row_bytes);
+    uint64_t stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        last_compose_background_ns += stage_now_ns - stage_start_ns;
+        stats.background_ns += stage_now_ns - stage_start_ns;
+        stats.background_samples++;
+        stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
+    if(renderer_optimized && scenegraph_enabled) {
+        int scene_node_count = 0;
+        const compositor_scene_node_t *scene_nodes = compositor_scene_cache_nodes(&scene_node_count);
+        for(int n = 0; n < scene_node_count; n++) {
+            const compositor_scene_node_t *node = &scene_nodes[n];
+            int i = node->index;
+            window_t *w = &wins[i];
+            if(partial && !window_intersects(w, r)) continue;
+            uint64_t window_start_ns = profile_now_ns();
+            if(node->decorated) { draw_frame(i); stats.decorated_windows++; }
+            uint64_t surface_start_ns = profile_now_ns();
+            uint64_t visible_surface_pixels = blit_cached_composition(node);
+            uint64_t surface_end_ns = profile_now_ns();
+            stats.surface_blits++;
+            if(surface_end_ns >= surface_start_ns) {
+                uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
+                w->profile_surface_ns += surface_elapsed;
+                if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
+                if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
+                w->profile_surface_pixels += visible_surface_pixels;
+                w->profile_blit_calls++;
+            }
+            if(node->resizable && node->decorated && !w->maximized) {
+                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
+                for(int d=0; d<3; d++) {
+                    rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
+                    rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
+                }
+            }
+            uint64_t window_end_ns = profile_now_ns();
+            if(window_end_ns >= window_start_ns) {
+                uint64_t window_elapsed = window_end_ns - window_start_ns;
+                w->profile_render_ns += window_elapsed;
+                if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
+                if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
+                if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
+                if(window_elapsed > last_compose_slowest_ns) {
+                    last_compose_slowest_ns = window_elapsed;
+                    last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
+                        surface_end_ns - surface_start_ns : 0;
+                    last_compose_slowest_id = w->id;
+                    last_compose_slowest_role = w->role;
+                    memcpy(last_compose_slowest_title, w->title, sizeof(last_compose_slowest_title));
+                    last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
+                }
+                w->profile_frames++;
+            }
+        }
+    } else {
+        for(int layer = 0; layer < LAYER_COUNT; layer++) for(int k=0; k<nwin; k++) {
+            int i=order[k]; window_t *w=&wins[i];
+            if(compositor_layer(w->role) != layer || !shown(w)) continue;
+            if(partial && !window_intersects(w, r)) continue;
+            uint64_t window_start_ns = profile_now_ns();
+            if(compositor_window_decorated(w)) { draw_frame(i); stats.decorated_windows++; }
+            uint64_t surface_start_ns = profile_now_ns();
+            blit(w->buf,w->w,w->h,w->w,w->x,w->y);
+            int vx0 = w->x < x0 ? x0 : w->x, vy0 = w->y < y0 ? y0 : w->y;
+            int vx1 = w->x + w->w, vy1 = w->y + w->h;
+            if(vx1 > x1) vx1 = x1;
+            if(vy1 > y1) vy1 = y1;
+            uint64_t visible_surface_pixels = vx1 > vx0 && vy1 > vy0 ?
+                (uint64_t)(vx1-vx0) * (uint64_t)(vy1-vy0) : 0;
+            uint64_t surface_end_ns = profile_now_ns();
+            stats.surface_blits++;
+            if(surface_end_ns >= surface_start_ns) {
+                uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
+                w->profile_surface_ns += surface_elapsed;
+                if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
+                if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
+                w->profile_surface_pixels += visible_surface_pixels;
+                w->profile_blit_calls++;
+            }
+            if(compositor_window_resizable(w) && compositor_window_decorated(w) && !w->maximized) {
+                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
+                for(int d=0; d<3; d++) {
+                    rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
+                    rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
+                }
+            }
+            uint64_t window_end_ns = profile_now_ns();
+            if(window_end_ns >= window_start_ns) {
+                uint64_t window_elapsed = window_end_ns - window_start_ns;
+                w->profile_render_ns += window_elapsed;
+                if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
+                if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
+                if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
+                if(window_elapsed > last_compose_slowest_ns) {
+                    last_compose_slowest_ns = window_elapsed;
+                    last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
+                        surface_end_ns - surface_start_ns : 0;
+                    last_compose_slowest_id = w->id;
+                    last_compose_slowest_role = w->role;
+                    memcpy(last_compose_slowest_title, w->title, sizeof(last_compose_slowest_title));
+                    last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
+                }
+                w->profile_frames++;
+            }
+        }
+    }
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        last_compose_surfaces_ns += stage_now_ns - stage_start_ns;
+        stats.surfaces_ns += stage_now_ns - stage_start_ns;
+        stats.surfaces_samples++;
+        stats.surfaces_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
+    if(sizing>=0) {
+        window_t *w=&wins[sizing];
+        outline(w->x-BORDER,w->y-TITLE_H-BORDER,size_w+2*BORDER,size_h+TITLE_H+2*BORDER,0xFFD040);
+    }
+    draw_pointer();
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        last_compose_overlays_ns += stage_now_ns - stage_start_ns;
+        stats.overlays_ns += stage_now_ns - stage_start_ns;
+        stats.overlays_samples++;
+        stats.overlays_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+    stage_start_ns = stage_now_ns;
+    for(int y=y0; y<y1; y++)
+        memcpy(screen + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
+               row_bytes);
+    stage_now_ns = profile_now_ns();
+    if(stage_now_ns >= stage_start_ns) {
+        last_compose_present_ns += stage_now_ns - stage_start_ns;
+        stats.present_ns += stage_now_ns - stage_start_ns;
+        stats.present_samples++;
+        stats.present_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
+    }
+
+    raster_clip_enabled = 0;
 }
 
 void compositor_render_compose() {
@@ -334,167 +478,22 @@ void compositor_render_compose() {
         }
     }
 
-    int x0, y0, x1, y1;
-    int partial = renderer_optimized &&
-        compositor_damage_get_region((int)fb.width, (int)fb.height, &x0, &y0, &x1, &y1);
-    if(!partial) {
-        x0 = 0; y0 = 0;
-        x1 = (int)fb.width; y1 = (int)fb.height;
-    }
-    uint64_t region_pixels = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+    const gui_rect_t *regions;
+    int count = compositor_damage_regions(&regions);
+    int partial = renderer_optimized && count > 0;
     uint64_t full_pixels = (uint64_t)fb.width * fb.height;
-    size_t row_bytes = partial ? (size_t)(x1 - x0) * fb.bytes_per_pixel : fb.pitch;
-    raster_clip_enabled = partial;
-    raster_clip_x0=x0; raster_clip_y0=y0; raster_clip_x1=x1; raster_clip_y1=y1;
-
-    uint64_t stage_start_ns = profile_now_ns();
-    for(int y=y0; y<y1; y++)
-        memcpy(back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
-               wallpaper + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
-               row_bytes);
-    uint64_t stage_now_ns = profile_now_ns();
-    if(stage_now_ns >= stage_start_ns) {
-        last_compose_background_ns = stage_now_ns - stage_start_ns;
-        stats.background_ns += stage_now_ns - stage_start_ns;
-        stats.background_samples++;
-        stats.background_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
-    }
-    stage_start_ns = stage_now_ns;
-    if(renderer_optimized && scenegraph_enabled) {
-        int scene_node_count = 0;
-        const compositor_scene_node_t *scene_nodes = compositor_scene_cache_nodes(&scene_node_count);
-        for(int n = 0; n < scene_node_count; n++) {
-            const compositor_scene_node_t *node = &scene_nodes[n];
-            int i = node->index;
-            window_t *w = &wins[i];
-            uint64_t window_start_ns = profile_now_ns();
-            if(node->decorated) { draw_frame(i); stats.decorated_windows++; }
-            uint64_t surface_start_ns = profile_now_ns();
-            uint64_t visible_surface_pixels = blit_cached_composition(node);
-            uint64_t surface_end_ns = profile_now_ns();
-            stats.surface_blits++;
-            if(surface_end_ns >= surface_start_ns) {
-                uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
-                w->profile_surface_ns += surface_elapsed;
-                if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
-                if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
-                w->profile_surface_pixels += visible_surface_pixels;
-                w->profile_blit_calls++;
-            }
-            if(node->resizable && node->decorated && !w->maximized) {
-                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
-                for(int d=0; d<3; d++) {
-                    rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
-                    rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
-                }
-            }
-            uint64_t window_end_ns = profile_now_ns();
-            if(window_end_ns >= window_start_ns) {
-                uint64_t window_elapsed = window_end_ns - window_start_ns;
-                w->profile_render_ns += window_elapsed;
-                if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
-                if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
-                if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
-                if(window_elapsed > last_compose_slowest_ns) {
-                    last_compose_slowest_ns = window_elapsed;
-                    last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
-                        surface_end_ns - surface_start_ns : 0;
-                    last_compose_slowest_id = w->id;
-                    last_compose_slowest_role = w->role;
-                    memcpy(last_compose_slowest_title, w->title, sizeof(last_compose_slowest_title));
-                    last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
-                }
-                w->profile_frames++;
-            }
+    uint64_t region_pixels = 0;
+    if(partial) {
+        for(int n = 0; n < count; n++) {
+            compose_region(regions[n], 1);
+            region_pixels += (uint64_t)regions[n].w * regions[n].h;
         }
     } else {
-        static const int layers[] = { GUI_ROLE_WINDOW, GUI_ROLE_PANEL, GUI_ROLE_POPUP };
-        for(int l=0; l<3; l++) for(int k=0; k<nwin; k++) {
-            int i=order[k]; window_t *w=&wins[i];
-            if(w->role != layers[l] || !shown(w)) continue;
-            uint64_t window_start_ns = profile_now_ns();
-            if(compositor_window_decorated(w)) { draw_frame(i); stats.decorated_windows++; }
-            uint64_t surface_start_ns = profile_now_ns();
-            blit(w->buf,w->w,w->h,w->w,w->x,w->y);
-            int vx0 = w->x < x0 ? x0 : w->x, vy0 = w->y < y0 ? y0 : w->y;
-            int vx1 = w->x + w->w, vy1 = w->y + w->h;
-            if(vx1 > x1) vx1 = x1;
-            if(vy1 > y1) vy1 = y1;
-            uint64_t visible_surface_pixels = vx1 > vx0 && vy1 > vy0 ?
-                (uint64_t)(vx1-vx0) * (uint64_t)(vy1-vy0) : 0;
-            uint64_t surface_end_ns = profile_now_ns();
-            stats.surface_blits++;
-            if(surface_end_ns >= surface_start_ns) {
-                uint64_t surface_elapsed = surface_end_ns - surface_start_ns;
-                w->profile_surface_ns += surface_elapsed;
-                if(surface_elapsed < w->profile_surface_min_ns) w->profile_surface_min_ns = surface_elapsed;
-                if(surface_elapsed > w->profile_surface_max_ns) w->profile_surface_max_ns = surface_elapsed;
-                w->profile_surface_pixels += visible_surface_pixels;
-                w->profile_blit_calls++;
-            }
-            if(compositor_window_resizable(w) && compositor_window_decorated(w) && !w->maximized) {
-                int fx,fy,fw,fh; compositor_window_frame_box(w,&fx,&fy,&fw,&fh);
-                for(int d=0; d<3; d++) {
-                    rect(fx+fw-4-d*4,fy+fh-4,2,2,0x404040);
-                    rect(fx+fw-4,fy+fh-4-d*4,2,2,0x404040);
-                }
-            }
-            uint64_t window_end_ns = profile_now_ns();
-            if(window_end_ns >= window_start_ns) {
-                uint64_t window_elapsed = window_end_ns - window_start_ns;
-                w->profile_render_ns += window_elapsed;
-                if(window_elapsed < w->profile_render_min_ns) w->profile_render_min_ns = window_elapsed;
-                if(window_elapsed > w->profile_render_max_ns) w->profile_render_max_ns = window_elapsed;
-                if(window_elapsed > 16000000ULL) w->profile_slow_frames++;
-                if(window_elapsed > last_compose_slowest_ns) {
-                    last_compose_slowest_ns = window_elapsed;
-                    last_compose_slowest_surface_ns = surface_end_ns >= surface_start_ns ?
-                        surface_end_ns - surface_start_ns : 0;
-                    last_compose_slowest_id = w->id;
-                    last_compose_slowest_role = w->role;
-                    memcpy(last_compose_slowest_title, w->title, sizeof(last_compose_slowest_title));
-                    last_compose_slowest_title[sizeof(last_compose_slowest_title)-1] = 0;
-                }
-                w->profile_frames++;
-            }
-        }
+        compose_region((gui_rect_t){0, 0, fb.width, fb.height}, 0);
+        region_pixels = full_pixels;
     }
-    stage_now_ns = profile_now_ns();
-    if(stage_now_ns >= stage_start_ns) {
-        last_compose_surfaces_ns = stage_now_ns - stage_start_ns;
-        stats.surfaces_ns += stage_now_ns - stage_start_ns;
-        stats.surfaces_samples++;
-        stats.surfaces_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
-    }
-    stage_start_ns = stage_now_ns;
-    if(sizing>=0) {
-        window_t *w=&wins[sizing];
-        outline(w->x-BORDER,w->y-TITLE_H-BORDER,size_w+2*BORDER,size_h+TITLE_H+2*BORDER,0xFFD040);
-    }
-    draw_pointer();
-    stage_now_ns = profile_now_ns();
-    if(stage_now_ns >= stage_start_ns) {
-        last_compose_overlays_ns = stage_now_ns - stage_start_ns;
-        stats.overlays_ns += stage_now_ns - stage_start_ns;
-        stats.overlays_samples++;
-        stats.overlays_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
-    }
-    stage_start_ns = stage_now_ns;
-    for(int y=y0; y<y1; y++)
-        memcpy(screen + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
-               back + (uint64_t)y*fb.pitch + (uint64_t)x0*fb.bytes_per_pixel,
-               row_bytes);
-    stage_now_ns = profile_now_ns();
-    if(stage_now_ns >= stage_start_ns) {
-        last_compose_present_ns = stage_now_ns - stage_start_ns;
-        stats.present_ns += stage_now_ns - stage_start_ns;
-        stats.present_samples++;
-        stats.present_ms += (stage_now_ns - stage_start_ns) / 1000000ULL;
-    }
-
-    raster_clip_enabled = 0;
     last_compose_pixels = region_pixels;
-    last_compose_bytes = partial ? row_bytes * (size_t)(y1-y0) : (uint64_t)fb.pitch * fb.height;
+    last_compose_bytes = partial ? region_pixels * fb.bytes_per_pixel : (uint64_t)fb.pitch * fb.height;
     last_compose_partial = partial;
     if(partial) {
         stats.partial_redraw_frames++;

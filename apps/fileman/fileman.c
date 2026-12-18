@@ -1,3 +1,4 @@
+#include <gui_controls.h>
 /*
  * fileman: a small graphical file manager.
  *
@@ -54,7 +55,11 @@ static int truncated;
 static int selected = -1;
 static int scroll_offset;
 static char status[128] = "Ready";
-static int dirty = 1;
+static gui_redraw_t redraw = { .full = 1 };
+static gui_widgets_t widgets;
+static gui_button_t parent_button, refresh_button;
+static gui_label_t path_label, status_label;
+static gui_list_view_t files;
 static int last_click_row = -1;
 static unsigned long last_click_time;
 
@@ -144,7 +149,7 @@ static int load_directory(void) {
         snprintf(status, sizeof(status), "Showing first %d entries", MAX_ENTRIES);
     else
         snprintf(status, sizeof(status), "%d items", entry_count);
-    dirty = 1;
+    gui_redraw_all(&redraw);
     return 0;
 }
 
@@ -187,92 +192,68 @@ static void go_parent(void) {
 }
 
 static int visible_rows(void) {
-    int h = win->canvas.height - LIST_TOP - FOOTER_H;
-    return h > 0 ? h / ROW_H : 1;
+    return gui_list_rows(win->canvas.height - LIST_TOP - FOOTER_H, ROW_H);
 }
 
 static void keep_selection_visible(void) {
-    int rows = visible_rows();
-    if(selected < 0)
-        return;
-    if(selected < scroll_offset)
-        scroll_offset = selected;
-    if(selected >= scroll_offset + rows)
-        scroll_offset = selected - rows + 1;
-    int max = entry_count - rows;
-    if(max < 0) max = 0;
-    if(scroll_offset > max) scroll_offset = max;
+    scroll_offset = gui_list_reveal(scroll_offset, selected, entry_count, visible_rows());
 }
 
-static void draw(void) {
-    gui_canvas_t *c = &win->canvas;
-    int w = c->width, h = c->height;
-    gui_canvas_fill(&win->canvas, 0, 0, w, h, C_BG);
+static void selection_damage(int old, int old_scroll) {
+    if(scroll_offset != old_scroll) {
+        gui_redraw_all(&redraw);
+        return;
+    }
+    gui_list_damage_row(&redraw, win, old, scroll_offset, visible_rows(), LIST_TOP, ROW_H);
+    gui_list_damage_row(&redraw, win, selected, scroll_offset, visible_rows(), LIST_TOP, ROW_H);
+    gui_redraw_add(&redraw, win, (gui_rect_t){0, win->canvas.height - FOOTER_H,
+                                             win->canvas.width, FOOTER_H});
+}
 
-    gui_canvas_fill(&win->canvas, 0, 0, w, TOP_H, C_PANEL);
-    gui_canvas_fill(&win->canvas, 0, TOP_H - 1, w, 1, C_LINE);
-    gui_canvas_text_clipped(c, 12, 14, w - 24, current_path, C_TEXT, 1);
+static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, int chosen) {
+    (void)chosen;
+    int y = row.y, name_w = row.w - 150;
+    entry_t *e = &entries[index];
+    uint32_t icon = is_directory(e) ? C_FOLDER : C_FILE;
+    gui_render_fill(renderer, (gui_rect_t){16, y + 8, 16, 12}, icon);
+    if(is_directory(e))
+        gui_render_fill(renderer, (gui_rect_t){18, y + 5, 8, 4}, icon);
+    gui_render_text(renderer, 42, y + 10, name_w - 54, e->name, C_TEXT, 1);
 
-    int by = TOP_H + 5;
-    gui_canvas_fill(&win->canvas, 8, by, 76, 28, C_PANEL2);
-    gui_canvas_text(c, 22, by + 10, "< UP", C_TEXT, 1);
-    gui_canvas_fill(&win->canvas, 92, by, 92, 28, C_PANEL2);
-    gui_canvas_text(c, 104, by + 10, "REFRESH", C_TEXT, 1);
-    gui_canvas_fill(&win->canvas, 0, TOP_H + TOOLBAR_H - 1, w, 1, C_LINE);
+    char size[32];
+    if(is_directory(e))
+        strcpy(size, "<DIR>");
+    else if(e->type == DT_CHR)
+        strcpy(size, "<DEVICE>");
+    else
+        snprintf(size, sizeof(size), "%ld B", e->size);
+    gui_render_text_clipped(renderer, name_w + 16, y + 10, 120, size, C_MUTED, 1);
+}
+
+static void layout_widgets(void) {
+    int w = win->canvas.width, h = win->canvas.height;
+    gui_widget_set_bounds(&path_label.widget, (gui_rect_t){12, 14, w - 24, 12});
+    gui_widget_set_bounds(&status_label.widget, (gui_rect_t){10, h - FOOTER_H + 9, w - 20, 12});
+    gui_widget_set_bounds(&files.widget, (gui_rect_t){0, LIST_TOP, w, h - LIST_TOP - FOOTER_H});
+}
+
+static void draw(gui_window_t *win, gui_renderer_t *renderer) {
+    int w = win->canvas.width, h = win->canvas.height;
+    gui_render_fill(renderer, (gui_rect_t){0, 0, w, h}, C_BG);
+
+    gui_render_fill(renderer, (gui_rect_t){0, 0, w, TOP_H}, C_PANEL);
+    gui_render_fill(renderer, (gui_rect_t){0, TOP_H - 1, w, 1}, C_LINE);
+
+    gui_render_fill(renderer, (gui_rect_t){0, TOP_H + TOOLBAR_H - 1, w, 1}, C_LINE);
 
     int name_w = w - 150;
-    gui_canvas_fill(&win->canvas, 0, TOP_H + TOOLBAR_H, w, 26, C_PANEL);
-    gui_canvas_text(c, 14, TOP_H + TOOLBAR_H + 9, "NAME", C_MUTED, 1);
-    gui_canvas_text(c, name_w + 16, TOP_H + TOOLBAR_H + 9, "SIZE", C_MUTED, 1);
+    gui_render_fill(renderer, (gui_rect_t){0, TOP_H + TOOLBAR_H, w, 26}, C_PANEL);
+    gui_render_text_clipped(renderer, 14, TOP_H + TOOLBAR_H + 9, name_w - 14, "NAME", C_MUTED, 1);
+    gui_render_text_clipped(renderer, name_w + 16, TOP_H + TOOLBAR_H + 9, 134, "SIZE", C_MUTED, 1);
 
-    int rows = visible_rows();
-    int list_clip_h = h - FOOTER_H - LIST_TOP;
-    int list_clipped = list_clip_h > 0 &&
-        gui_canvas_clip_push(c, 0, LIST_TOP, w, list_clip_h) == 0;
-    for(int r = 0; r < rows; r++) {
-        int index = scroll_offset + r;
-        if(index >= entry_count)
-            break;
-        int y = LIST_TOP + r * ROW_H;
-        entry_t *e = &entries[index];
-        if(index == selected)
-            gui_canvas_fill(&win->canvas, 6, y, w - 12, ROW_H, C_HOVER);
-        else if(r & 1)
-            gui_canvas_fill(&win->canvas, 6, y, w - 12, ROW_H, 0x1B222D);
-
-        uint32_t icon = is_directory(e) ? C_FOLDER : C_FILE;
-        gui_canvas_fill(&win->canvas, 16, y + 8, 16, 12, icon);
-        if(is_directory(e))
-            gui_canvas_fill(&win->canvas, 18, y + 5, 8, 4, icon);
-        gui_canvas_text_clipped(c, 42, y + 10, name_w - 54, e->name, C_TEXT, 1);
-
-        char size[32];
-        if(is_directory(e))
-            strcpy(size, "<DIR>");
-        else if(e->type == DT_CHR)
-            strcpy(size, "<DEVICE>");
-        else
-            snprintf(size, sizeof(size), "%ld B", e->size);
-        gui_canvas_text_clipped(c, name_w + 16, y + 10, 120, size, C_MUTED, 1);
-    }
-
-    if(list_clipped)
-        gui_canvas_clip_pop(c);
-
-    if(entry_count > rows) {
-        int track_h = rows * ROW_H;
-        int thumb_h = track_h * rows / entry_count;
-        if(thumb_h < 12) thumb_h = 12;
-        int max_scroll = entry_count - rows;
-        int thumb_y = LIST_TOP + (track_h - thumb_h) * scroll_offset / max_scroll;
-        gui_canvas_fill(&win->canvas, w - 5, LIST_TOP, 2, track_h, C_PANEL2);
-        gui_canvas_fill(&win->canvas, w - 6, thumb_y, 4, thumb_h, C_ACCENT);
-    }
-
-    gui_canvas_fill(&win->canvas, 0, h - FOOTER_H, w, FOOTER_H, C_PANEL);
-    gui_canvas_fill(&win->canvas, 0, h - FOOTER_H, w, 1, C_LINE);
-    gui_canvas_text_clipped(c, 10, h - FOOTER_H + 9, w - 20, status, C_MUTED, 1);
-    gui_damage(win, 0, 0, 0, 0);
+    gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, FOOTER_H}, C_PANEL);
+    gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, 1}, C_LINE);
+    gui_widgets_paint(&widgets, renderer);
 }
 
 static void activate_selected(void) {
@@ -281,7 +262,7 @@ static void activate_selected(void) {
     char path[PATH_MAX_LEN];
     if(make_entry_path(path, sizeof(path), entries[selected].name) < 0) {
         snprintf(status, sizeof(status), "Path is too long");
-        dirty = 1;
+        gui_redraw_all(&redraw);
         return;
     }
     if(!is_directory(&entries[selected])) {
@@ -296,28 +277,25 @@ static void activate_selected(void) {
             else
                 snprintf(status, sizeof(status), "Cannot open file: %s", strerror(-st));
         }
-        dirty = 1;
+        gui_redraw_all(&redraw);
         return;
     }
     if(set_path(path) < 0)
-        dirty = 1;
+        gui_redraw_all(&redraw);
 }
 
-static void mouse_click(int x, int y) {
-    if(y >= TOP_H + 5 && y < TOP_H + 33) {
-        if(x >= 8 && x < 84)
-            go_parent();
-        else if(x >= 92 && x < 184)
-            load_directory();
-        dirty = 1;
-        return;
-    }
-    if(y < LIST_TOP || y >= win->canvas.height - FOOTER_H)
-        return;
-    int row = (y - LIST_TOP) / ROW_H;
-    int index = scroll_offset + row;
-    if(index < 0 || index >= entry_count)
-        return;
+static void parent_action(void *data) {
+    (void)data;
+    go_parent();
+}
+
+static void refresh_action(void *data) {
+    (void)data;
+    load_directory();
+}
+
+static void select_file(int index) {
+    int old = selected, old_scroll = scroll_offset;
     unsigned long now = ticks();
     if(last_click_row == index && now - last_click_time <= 450) {
         selected = index;
@@ -333,13 +311,14 @@ static void mouse_click(int x, int y) {
             snprintf(status, sizeof(status), "%s — %ld bytes", entries[index].name, entries[index].size);
     }
     keep_selection_visible();
-    dirty = 1;
+    selection_damage(old, old_scroll);
 }
 
 static void key_event(gui_event_t *ev) {
     if(ev->value == 0)
         return;
     int rows = visible_rows();
+    int old = selected, old_scroll = scroll_offset;
     if(ev->ch == KEY_UP) {
         if(selected > 0) selected--;
     } else if(ev->ch == KEY_DOWN) {
@@ -360,7 +339,7 @@ static void key_event(gui_event_t *ev) {
         /* Escape is intentionally not a global quit shortcut in a file manager. */
     }
     keep_selection_visible();
-    dirty = 1;
+    selection_damage(old, old_scroll);
 }
 
 int main(int argc, char **argv) {
@@ -386,46 +365,70 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    gui_widgets_init(&widgets, win, &redraw);
+    gui_button_init(&parent_button, (gui_rect_t){8, TOP_H + 5, 76, 28}, "< UP",
+                    C_PANEL2, C_TEXT, C_ACCENT, parent_action, NULL);
+    gui_button_init(&refresh_button, (gui_rect_t){92, TOP_H + 5, 92, 28}, "REFRESH",
+                    C_PANEL2, C_TEXT, C_ACCENT, refresh_action, NULL);
+    gui_widget_attach(&widgets.root, &parent_button.widget);
+    gui_widget_attach(&widgets.root, &refresh_button.widget);
+
+    gui_label_init(&path_label, (gui_rect_t){0}, current_path, C_TEXT);
+    gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
+    gui_list_view_init(&files, ROW_H, draw_file_row, select_file);
+    files.inset = 6;
+    files.selection = C_HOVER;
+    files.stripe = 0x1B222D;
+    files.scrollbar = 1;
+    files.track = C_PANEL2;
+    files.thumb = C_ACCENT;
+    gui_widget_attach(&widgets.root, &path_label.widget);
+    gui_widget_attach(&widgets.root, &status_label.widget);
+    gui_widget_attach(&widgets.root, &files.widget);
+    layout_widgets();
+
+    gui_renderer_t renderer;
+    gui_renderer_init_software(&renderer, &win->canvas);
     int done = 0;
     while(!done) {
-        if(dirty && !win->frame_pending) {
-            draw();
-            dirty = 0;
-        }
+        gui_list_view_update(&files, entry_count, scroll_offset, selected);
+        gui_redraw_render(&redraw, win, &renderer, draw);
         gui_event_t ev;
-        int r = gui_event(&ev, dirty ? 16 : -1);
+        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
         if(r == 0)
             continue;
-        if(ev.win != win->id)
+        if(ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         switch(ev.type) {
             case GUI_CLOSE:
                 done = 1;
                 break;
             case GUI_RESIZE:
-                if(gui_resize(win, ev.w, ev.h) == 0)
-                    dirty = 1;
+                if(gui_resize(win, ev.w, ev.h) == 0) {
+                    layout_widgets();
+                    keep_selection_visible();
+                    gui_redraw_all(&redraw);
+                }
                 break;
             case GUI_KEY:
                 key_event(&ev);
                 break;
-            case GUI_BUTTON:
-                if(ev.code == BTN_LEFT && ev.value == 1)
-                    mouse_click(ev.x, ev.y);
-                break;
             case GUI_WHEEL:
-                scroll_offset -= ev.value * 3;
-                if(scroll_offset < 0) scroll_offset = 0;
-                if(scroll_offset > entry_count - visible_rows())
-                    scroll_offset = entry_count - visible_rows();
-                if(scroll_offset < 0) scroll_offset = 0;
-                dirty = 1;
+                scroll_offset = gui_list_scroll((int64_t)scroll_offset - (int64_t)ev.value * 3,
+                                                entry_count, visible_rows());
+                gui_redraw_all(&redraw);
                 break;
         }
     }
 
+    gui_widget_detach(&parent_button.widget);
+    gui_widget_detach(&refresh_button.widget);
+    gui_widget_detach(&files.widget);
+    gui_widget_detach(&path_label.widget);
+    gui_widget_detach(&status_label.widget);
+    gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
     if(app_client.channel != MX_HANDLE_INVALID)

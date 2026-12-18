@@ -3,10 +3,11 @@
 set -eu
 
 dest=${1:?usage: stage-resources.sh destination}
-assets_dir=${ASSETS_DIR-apps/compositor/assets}
+assets_dir=${ASSETS_DIR-apps/shell/assets}
 
-mkdir -p "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
+mkdir -p "$dest/Desktop" "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
 cp apps/init/init.cfg "$dest/config/init.cfg"
+cp apps/shell/shell.cfg "$dest/config/shell.cfg"
 cp apps/netd/dns.cfg "$dest/config/net/dns.cfg"
 for desktop in apps/*/*.desktop; do
     [ -f "$desktop" ] || continue
