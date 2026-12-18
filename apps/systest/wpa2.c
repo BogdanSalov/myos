@@ -544,6 +544,25 @@ void test_wpa2(void (*check)(char *what, int ok)) {
         mcu_payload[26] == 1U && mcu_payload[27] == 0U;
     check("MT7921 STA_REC_BASIC controlled-port transition payload",
           secure_payload_ok);
+    /* The CONNECT record also resets and fills the peer WTBL (RX match,
+     * no RX header translation); PORT_SECURE must not reset it (keys). */
+    uint8_t sta_rec[MT7921E_MCU_STA_REC_PAYLOAD_MAX];
+    int secure_rec_length = mt7921e_mcu_build_sta_rec(
+        sta_rec, sizeof(sta_rec), &sta_cfg);
+    sta_cfg.connection_state = MT7921E_MCU_CONN_STATE_CONNECT;
+    int sta_rec_length = mt7921e_mcu_build_sta_rec(
+        sta_rec, sizeof(sta_rec), &sta_cfg);
+    int sta_rec_ok = secure_rec_length == 28 && sta_rec_length == 80 &&
+        sta_rec[2] == 2U &&
+        sta_rec[28] == MT7921E_MCU_STA_REC_WTBL && sta_rec[30] == 52U &&
+        sta_rec[32] == 0x45U &&
+        sta_rec[33] == MT7921E_MCU_WTBL_RESET_AND_SET &&
+        sta_rec[34] == 3U && sta_rec[36] == 3U &&
+        memcmp(sta_rec + 44, ap_mac, 6U) == 0 && sta_rec[50] == 3U &&
+        sta_rec[53] == 1U && sta_rec[65] == 1U && sta_rec[67] == 1U &&
+        sta_rec[72] == 6U && sta_rec[76] == 1U && sta_rec[78] == 1U;
+    check("MT7921 STA_REC_WTBL peer entry on CONNECT only", sta_rec_ok);
+    sta_cfg.connection_state = MT7921E_MCU_CONN_STATE_PORT_SECURE;
     sta_cfg.wlan_index = 0x400U;
     int sta_reject_wlan = mt7921e_mcu_build_sta_basic(
         mcu_payload, sizeof(mcu_payload), &sta_cfg) < 0;

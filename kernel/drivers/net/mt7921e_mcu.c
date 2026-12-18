@@ -804,8 +804,21 @@ int mt7921e_mcu_init_scan_interface(const uint8_t mac[6], uint32_t timeout_ms) {
  */
 int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,
                                uint32_t timeout_ms) {
-    uint8_t payload[MT7921E_MCU_STA_BASIC_PAYLOAD_SIZE];
-    int length = mt7921e_mcu_build_sta_basic(payload, sizeof(payload), config);
+    uint8_t payload[MT7921E_MCU_STA_REC_PAYLOAD_MAX];
+    int length = mt7921e_mcu_build_sta_rec(payload, sizeof(payload), config);
+    if(length < 0)
+        return -1;
+    return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_STA_REC_UPDATE,
+                                MT7921E_MCU_F_SET, payload,
+                                (size_t)length, timeout_ms);
+}
+
+/* Broadcast/multicast WTBL entry of the BSS: receives group-keyed frames. */
+int mt7921e_mcu_update_bmc(uint8_t bss_index, uint16_t wlan_index,
+                           const uint8_t bssid[6], uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE];
+    int length = mt7921e_mcu_build_bmc_wtbl(payload, sizeof(payload),
+                                            bss_index, wlan_index, bssid);
     if(length < 0)
         return -1;
     return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_STA_REC_UPDATE,
@@ -843,6 +856,11 @@ int mt7921e_mcu_configure_association(
         (void)mt7921e_mcu_configure_bss(&disconnect_bss, timeout_ms);
         return -1;
     }
+
+    /* mt76 updates the BMC entry on association too; its result is not fatal. */
+    if(mt7921e_mcu_update_bmc(bss->bss_index, resources->interface_wlan_index,
+                              bss->bssid, timeout_ms) < 0)
+        printk(KERN_WARNING "mt7921e: broadcast WTBL update failed\n");
 
     return 0;
 }
