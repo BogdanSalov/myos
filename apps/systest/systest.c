@@ -2403,7 +2403,10 @@ static void test_mmap(char *self) {
         same &= p[i] == (char) (i >> 9);
     sysinfo(&s2);
     check("mmap: write and read 8MB", same && s0.mem_free_kb - s2.mem_free_kb >= 8 * 1024);
-    check("/proc/self/maps", count_maps() == 1);
+    static char st[1024];
+    read_text("/proc/self/status", st, sizeof(st));
+    check("/proc/self/maps, status Mapped: the touched pages",
+          count_maps() == 1 && number_after(st, "Mapped:") >= 8 * 1024);
     check("munmap", munmap(p, 8 * MB) == 0);
     sysinfo(&s2);
     check("munmap gives the memory back", s2.mem_free_kb == s0.mem_free_kb &&

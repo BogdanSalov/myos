@@ -63,6 +63,7 @@ typedef struct {
     uint64_t stack_kb;
     uint64_t heap_kb;
     uint64_t kernel_stack_kb;
+    uint64_t mapped_kb;         // pages present in mmap areas (libraries, malloc'd blocks, shared memory)
     int ppid;                   // parent (the shell that started it, 1 = init)
     int foreground;             // reads the keyboard
     int pgid;                   // process group (the programs of a pipeline share it)

@@ -168,6 +168,7 @@ int proc_status(int pid, procinfo_t *o) {
     o->image_kb = text_num(text, "Image");
     o->stack_kb = text_num(text, "Stack");
     o->heap_kb = text_num(text, "Heap");
+    o->mapped_kb = text_num(text, "Mapped");
     o->kernel_stack_kb = text_num(text, "KernelStack");
     return 0;
 }

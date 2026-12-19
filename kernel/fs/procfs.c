@@ -294,6 +294,7 @@ static int gen_status(text_t *t, int pid) {
     put_kb(t, "Image", p.image_kb);
     put_kb(t, "Stack", p.stack_kb);
     put_kb(t, "Heap", p.heap_kb);
+    put_kb(t, "Mapped", p.mapped_kb);
     put_kb(t, "KernelStack", p.kernel_stack_kb);
     return VFS_OK;
 }

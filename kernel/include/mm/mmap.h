@@ -56,5 +56,7 @@ vm_area_t *mmap_detach(struct proc *p);
 void mmap_release(vm_area_t *list, page_dir_t *pdir);
 // For /proc/<pid>/maps (call with the scheduler lock held: p stays)
 int mmap_info(struct proc *p, vm_area_info_t *out, int max);
+// KB of pages present in p's mmap areas (device memory not counted)
+uint64_t mmap_resident_kb(struct proc *p);
 
 #endif

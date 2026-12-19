@@ -598,6 +598,34 @@ int mmap_info(process_t *p, vm_area_info_t *out, int max) {
 }
 
 /*
+ * Pages present in the areas: what a program has in mmap memory (musl's malloc
+ * puts large blocks there, the linker the libraries). Device pages (/dev/fb)
+ * are not memory of the process. Page tables can't go away meanwhile: they are
+ * taken from the address space under mmap_lock
+ */
+uint64_t mmap_resident_kb(process_t *p) {
+    uint64_t pages = 0;
+    uint64_t f = spin_lock_irqsave(&mmap_lock);
+    for(vm_area_t *a = p->mmaps; a; a = a->next) {
+        if(a->flags & VMA_DEVICE)
+            continue;
+        uint64_t addr = a->start;
+        while(addr < a->end) {
+            uint64_t *pte = vmm_pte(p->pdir, addr);
+            if(pte == NULL) {   // no page table: skip its 2 MB
+                addr = (addr + 0x200000) & ~(uint64_t) 0x1FFFFF;
+                continue;
+            }
+            if((*pte & PAGE_PRESENT) && !(*pte & PAGE_DEVICE))
+                pages++;
+            addr += PAGE_SIZE;
+        }
+    }
+    spin_unlock_irqrestore(&mmap_lock, f);
+    return pages * (PAGE_SIZE / 1024);
+}
+
+/*
  * The threads of a process share its mappings: one mmap, munmap, mprotect or
  * msync at a time per process (they may sleep: file reads and writes), so an
  * address being unmapped is not handed out again before its pages are gone.

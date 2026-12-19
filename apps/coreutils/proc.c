@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
         procinfo_t *p = &list[i];
         uint64_t alive = s.uptime_ms - p->start_ms;
         int cpu = alive ? (int) (p->cpu_ms * 100 / alive) : 0;
-        uint64_t mem_kb = p->image_kb + p->stack_kb + p->heap_kb + p->kernel_stack_kb;
+        uint64_t mem_kb = p->image_kb + p->stack_kb + p->heap_kb + p->mapped_kb + p->kernel_stack_kb;
         total_mem += mem_kb;
         char t_cpu[24], t_start[24], mem[16];
         fmt_duration(t_cpu, sizeof(t_cpu), p->cpu_ms);
@@ -55,8 +55,9 @@ int main(int argc, char **argv) {
             if(p->kernel)
                 printf("         kernel stack %lu KB\n", (unsigned long) p->kernel_stack_kb);
             else
-                printf("         image %lu KB, stack %lu KB, heap %lu KB, kernel stack %lu KB, %d open files\n",
+                printf("         image %lu KB, stack %lu KB, heap %lu KB, mapped %lu KB, kernel stack %lu KB, %d open files\n",
                        (unsigned long) p->image_kb, (unsigned long) p->stack_kb, (unsigned long) p->heap_kb,
+                       (unsigned long) p->mapped_kb,
                        (unsigned long) p->kernel_stack_kb, p->open_files);
         }
     }
