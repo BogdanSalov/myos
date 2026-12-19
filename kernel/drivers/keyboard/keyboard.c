@@ -146,30 +146,69 @@ static uint8_t key_down[32];        // pressed keys (bit per key code): repeats 
 static uint8_t shift = 0, ctrl = 0, alt = 0, meta = 0;
 
 /**
- * Scan code (set 1, without the release bit) to a key code; 0 if unknown
+ * Scan code (set 1, without the release bit) to a key code (Linux numbers,
+ * kernel/include/shared/input.h); 0 if unknown. The layout (which character a
+ * key gives) is the programs' business: this only names the physical key
  */
 static uint16_t keycode_of(uint8_t code, int ext) {
-    if(!ext)
-        return (code >= 1 && code <= 0x58 && code != 0x54 && code != 0x55 && code != 0x56) ? code : 0;
+    if(!ext) {
+        // 0x01..0x53 and F11/F12 have the same numbers as the key codes
+        if((code >= 0x01 && code <= 0x53) || code == 0x57 || code == 0x58)
+            return code;
+        switch(code) {
+            case 0x54: return KC_SYSRQ;     // Alt+Print Screen
+            case 0x56: return KC_102ND;     // ISO keyboards: the key left of Z
+            case 0x59: return KC_KPEQUAL;
+            case 0x70: return KC_KATAKANAHIRAGANA;
+            case 0x73: return KC_RO;        // JIS \ _, ABNT2 / ?
+            case 0x79: return KC_HENKAN;
+            case 0x7B: return KC_MUHENKAN;
+            case 0x7D: return KC_YEN;
+            case 0x7E: return KC_KPCOMMA;   // ABNT2 keypad .
+        }
+        return 0;
+    }
     switch(code) {
-        case 0x1C: return 96;   // keypad Enter
-        case 0x1D: return 97;   // right Ctrl
-        case 0x35: return 98;   // keypad /
-        case 0x37: return 99;   // Print Screen
-        case 0x38: return 100;  // right Alt
-        case 0x47: return 102;  // Home
-        case 0x48: return 103;  // Up
-        case 0x49: return 104;  // Page Up
-        case 0x4B: return 105;  // Left
-        case 0x4D: return 106;  // Right
-        case 0x4F: return 107;  // End
-        case 0x50: return 108;  // Down
-        case 0x51: return 109;  // Page Down
-        case 0x52: return 110;  // Insert
-        case 0x53: return 111;  // Delete
-        case 0x5B: return 125;  // left Windows
-        case 0x5C: return 126;  // right Windows
-        case 0x5D: return 127;  // Menu
+        case 0x10: return KC_PREVIOUSSONG;
+        case 0x19: return KC_NEXTSONG;
+        case 0x1C: return KC_KPENTER;
+        case 0x1D: return KC_RIGHTCTRL;
+        case 0x20: return KC_MUTE;
+        case 0x21: return KC_CALC;
+        case 0x22: return KC_PLAYPAUSE;
+        case 0x24: return KC_STOPCD;
+        case 0x2E: return KC_VOLUMEDOWN;
+        case 0x30: return KC_VOLUMEUP;
+        case 0x32: return KC_HOMEPAGE;
+        case 0x35: return KC_KPSLASH;
+        case 0x37: return KC_SYSRQ;     // Print Screen
+        case 0x38: return KC_RIGHTALT;
+        case 0x46: return KC_PAUSE;     // Ctrl+Break
+        case 0x47: return KC_HOME;
+        case 0x48: return KC_UP;
+        case 0x49: return KC_PAGEUP;
+        case 0x4B: return KC_LEFT;
+        case 0x4D: return KC_RIGHT;
+        case 0x4F: return KC_END;
+        case 0x50: return KC_DOWN;
+        case 0x51: return KC_PAGEDOWN;
+        case 0x52: return KC_INSERT;
+        case 0x53: return KC_DELETE;
+        case 0x5B: return KC_LEFTMETA;
+        case 0x5C: return KC_RIGHTMETA;
+        case 0x5D: return KC_COMPOSE;   // Menu
+        case 0x5E: return KC_POWER;
+        case 0x5F: return KC_SLEEP;
+        case 0x63: return KC_WAKEUP;
+        case 0x65: return KC_SEARCH;
+        case 0x66: return KC_BOOKMARKS;
+        case 0x67: return KC_REFRESH;
+        case 0x68: return KC_STOP;
+        case 0x69: return KC_FORWARD;
+        case 0x6A: return KC_BACK;
+        case 0x6B: return KC_COMPUTER;
+        case 0x6C: return KC_MAIL;
+        case 0x6D: return KC_MEDIA;
     }
     return 0;   // also the fake shifts (E0 2A, E0 36) of some keys
 }
@@ -191,8 +230,8 @@ void keyboard_handle_scancode(uint8_t scancode) {
     if(ev_skip) {
         // Pause has no release of its own: a press and a release at the end
         if(--ev_skip == 0) {
-            input_report(INPUT_DEV_KEYBOARD, EV_KEY, 119, 1, 0);
-            input_report(INPUT_DEV_KEYBOARD, EV_KEY, 119, 0, 0);
+            input_report(INPUT_DEV_KEYBOARD, EV_KEY, KC_PAUSE, 1, 0);
+            input_report(INPUT_DEV_KEYBOARD, EV_KEY, KC_PAUSE, 0, 0);
             input_sync(INPUT_DEV_KEYBOARD);
         }
         return;
@@ -206,13 +245,13 @@ void keyboard_handle_scancode(uint8_t scancode) {
         ev_extended = 0;
     }
     // The modifiers held (INPUT_MSG_INFO); characters are made by the programs
-    if(keycode == 42 || keycode == 54)
+    if(keycode == KC_LEFTSHIFT || keycode == KC_RIGHTSHIFT)
         shift = !release;
-    if(keycode == 29 || keycode == 97)
+    if(keycode == KC_LEFTCTRL || keycode == KC_RIGHTCTRL)
         ctrl = !release;
-    if(keycode == 56 || keycode == 100)
+    if(keycode == KC_LEFTALT || keycode == KC_RIGHTALT)
         alt = !release;
-    if(keycode == 125 || keycode == 126)
+    if(keycode == KC_LEFTMETA || keycode == KC_RIGHTMETA)
         meta = !release;
     if(keycode) {
         int bit = key_down[keycode / 8] & (1 << (keycode % 8));

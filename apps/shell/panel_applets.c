@@ -14,6 +14,7 @@ typedef struct {
 static applet_slot_t slots[] = {
     { .applet = &shell_clock_applet },
     { .applet = &shell_network_applet },
+    { .applet = &shell_keyboard_applet },
 };
 #define SLOT_COUNT (sizeof(slots) / sizeof(slots[0]))
 
@@ -103,7 +104,7 @@ static applet_slot_t *slot_at(int x, int y) {
 
 void shell_applets_motion(gui_window_t *panel, gui_redraw_t *dirty, int x, int y) {
     applet_slot_t *slot = slot_at(x, y);
-    if(slot && !slot->applet->draw_details)
+    if(slot && !slot->applet->draw_details && !slot->applet->click)
         slot = NULL;
     if(hovered == slot)
         return;
@@ -128,6 +129,10 @@ void shell_applets_close(gui_window_t *panel, gui_redraw_t *dirty) {
 
 int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y) {
     applet_slot_t *slot = slot_at(x, y);
+    if(slot && !slot->applet->draw_details && slot->applet->click) {
+        shell_applets_close(panel, dirty);
+        return slot->applet->click();
+    }
     if(!slot || !slot->applet->draw_details)
         return 0;
     int was_expanded = expanded == slot;

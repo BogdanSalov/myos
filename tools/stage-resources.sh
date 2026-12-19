@@ -7,6 +7,8 @@ assets_dir=${ASSETS_DIR-apps/shell/assets}
 
 mkdir -p "$dest/Desktop" "$dest/config/ssl" "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
 cp apps/init/init.cfg "$dest/config/init.cfg"
+# Keyboard layouts (lib/libinput/keymap.c)
+cp lib/libinput/keyboard.cfg "$dest/config/keyboard.cfg"
 cp apps/shell/shell.cfg "$dest/config/shell.cfg"
 cp apps/netd/dns.cfg "$dest/config/net/dns.cfg"
 # Mozilla's CA certificates for TLS (lib/libtls)

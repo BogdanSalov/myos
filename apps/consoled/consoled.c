@@ -265,7 +265,7 @@ static void seat_events() {
             // The keys released while another session had the keyboard (Ctrl+Alt
             // of the Ctrl+Alt+Fn that left) never came: start with none held
             if(!enabled)
-                memset(&km, 0, sizeof(km));
+                keymap_release_all(&km);    // the layout and the locks stay
             int n = e.vt - seat.first;
             if(n >= 0 && n < NCONS)
                 active = n;
@@ -319,7 +319,7 @@ static void key(input_event_t *e) {
         vt_scroll_view(vt, (e->code == KC_PAGEUP ? 1 : -1) * (rows / 2 > 0 ? rows / 2 : 1));
         return;
     }
-    char b[8];
+    char b[KEYMAP_BYTES_MAX];
     int n = keymap_bytes(&km, e->code, e->value, b);
     if(n > 0 && cons[active].master >= 0) {
         vt_set_view(vt, 0);
@@ -350,6 +350,7 @@ static void read_input(mx_handle_t *h, int keyboard) {
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
+    keymap_init(&km);       // layouts from /config/keyboard.cfg (Alt+Shift switches)
     for(int i = 0; i < NCONS; i++) {
         cons[i].master = -1;
         cons[i].master_h = MX_HANDLE_INVALID;

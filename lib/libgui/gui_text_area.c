@@ -1,6 +1,7 @@
 #include <gui_text_area.h>
 #include <gui_text.h>
 #include <input.h>
+#include <keymap.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -556,27 +557,10 @@ static int key_event(gui_text_area_t *e, const gui_event_t *ev) {
         changed = replace(e, lo, hi, "\t", 1) == 0;
         goto done;
     default: {
-        if(ch < 0x20 || ch == 0x7f || (ch >= 0x80 && ch < 0xa0) || ch > 0x10ffff)
+        if(!keymap_is_text(ch))
             return 0;
         char utf8[4];
-        size_t n;
-        if(ch < 0x80) { utf8[0] = (char)ch; n = 1; }
-        else if(ch < 0x800) {
-            utf8[0] = (char)(0xc0 | ch >> 6);
-            utf8[1] = (char)(0x80 | (ch & 0x3f));
-            n = 2;
-        } else if(ch < 0x10000) {
-            utf8[0] = (char)(0xe0 | ch >> 12);
-            utf8[1] = (char)(0x80 | ((ch >> 6) & 0x3f));
-            utf8[2] = (char)(0x80 | (ch & 0x3f));
-            n = 3;
-        } else {
-            utf8[0] = (char)(0xf0 | ch >> 18);
-            utf8[1] = (char)(0x80 | ((ch >> 12) & 0x3f));
-            utf8[2] = (char)(0x80 | ((ch >> 6) & 0x3f));
-            utf8[3] = (char)(0x80 | (ch & 0x3f));
-            n = 4;
-        }
+        size_t n = (size_t)keymap_utf8(ch, utf8);
         changed = replace(e, lo, hi, utf8, n) == 0;
         goto done;
     }

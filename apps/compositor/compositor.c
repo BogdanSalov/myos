@@ -37,7 +37,9 @@
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
- *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c
+ *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c: the
+ *    layouts of /config/keyboard.cfg, switched by Alt+Shift (or as configured) or by
+ *    the shell (GUI_KEYBOARD); watchers get GUI_LAYOUT
  *
  * The clients see their channel close when the compositor ends; the consoles
  * come back.
@@ -301,6 +303,31 @@ static void announce_gone(uint32_t id) {
     for(int c = 0; c < MAX_CLIENTS; c++)
         if(clients[c].active && clients[c].watch)
             h_channel_write(clients[c].h, &m, sizeof(m), 0, 0);
+}
+
+static keymap_t km;
+
+/* The keyboard layouts (GUI_LAYOUT) to one watcher, or all with c < 0 */
+static void announce_layout(int c) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_LAYOUT;
+    m.code = (uint32_t)km.group;
+    m.value = keymap_group_count(&km);
+    size_t used = 0;
+    for(int g = 0; g < m.value; g++) {
+        const char *label = keymap_group_label(&km, g);
+        size_t n = strlen(label);
+        if(used + n + 2 > GUI_TITLE_LEN)
+            break;
+        if(g)
+            m.text[used++] = ',';
+        memcpy(m.text + used, label, n);
+        used += n;
+    }
+    for(int k = 0; k < MAX_CLIENTS; k++)
+        if((c < 0 || k == c) && clients[k].active && clients[k].watch)
+            h_channel_write(clients[k].h, &m, sizeof(m), 0, 0);
 }
 
 static void send_state(int i) {
@@ -965,6 +992,21 @@ static int client_request(int c) {
             clients[c].watch = m.value != 0;
             for(int k = 0; k < nwin; k++)       // what there is now, bottom first
                 announce_to(c, order[k]);
+            announce_layout(c);
+            break;
+        case GUI_KEYBOARD:
+            if(!clients[c].trusted) {
+                err = EPERM;
+                break;
+            }
+            if(keymap_set_group(&km, (int)m.code) < 0) {
+                err = EINVAL;
+                break;
+            }
+            if(km.changed) {
+                km.changed = 0;
+                announce_layout(-1);
+            }
             break;
         case GUI_MANAGE: {
             int t = compositor_client_find_id(wins, m.code);
@@ -1076,13 +1118,16 @@ void scene_update(void) {
 /* Input                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static keymap_t km;
 static uint32_t mods = 0;
 static int quit = 0;
 static int buttons = 0;
 
 static void key_event(input_event_t *e) {
     mods = keymap_update(&km, e->code, e->value);
+    if(km.changed) {
+        km.changed = 0;
+        announce_layout(-1);
+    }
     int ctrl_alt = (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT);
     if(e->value == 1 && ctrl_alt && e->code == KC_P) {
         compositor_profile_set_sample_rate(compositor_profile_sample_rate_value == 64 ? 16 :
@@ -1458,6 +1503,7 @@ static int start_program(char *cmd, int shell) {
 
 int main(int argc, char **argv) {
     int seconds = 0;
+    keymap_init(&km);       // layouts from /config/keyboard.cfg
     char *shell = "shell";
     char *programs[MAX_START];
     int nprog = 0;
@@ -1571,8 +1617,7 @@ int main(int argc, char **argv) {
         int sr;
         while((sr = seat_dispatch(&seat, &se)) == 1) {
             if(se.type == SEAT_EV_ENABLE) {
-                memset(&km, 0, sizeof(km));
-                mods = 0;
+                mods = keymap_release_all(&km);     // keeps the layout and the locks
                 enabled = 1;
                 mark_full_dirty();
             } else {

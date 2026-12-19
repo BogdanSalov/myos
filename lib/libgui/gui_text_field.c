@@ -1,6 +1,7 @@
 #include <gui_controls.h>
 #include <gui_text.h>
 #include <input.h>
+#include <keymap.h>
 #include <string.h>
 
 #define FIELD_PAD 6
@@ -89,7 +90,7 @@ static void changed(gui_text_field_t *field) {
 
 static int insert(gui_text_field_t *field, uint32_t cp) {
     char bytes[4];
-    if(cp < 32 || cp == 127 || (cp >= 0x80 && cp < 0xA0)) return 0;
+    if(!keymap_is_text(cp)) return 0;
     if(field->flags & GUI_TEXT_FIELD_ASCII && cp > 126) return 0;
     size_t n = encode_utf8(cp, bytes);
     if(!n || field->length + n >= field->capacity) return 0;
@@ -196,7 +197,7 @@ static int field_event(gui_widget_t *widget, const gui_event_t *event) {
     default:
         if(event->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) return 0;
         /* Keys without a character (arrows, page keys) stay with the window. */
-        if(event->ch < 32 || (event->ch >= 0x80 && event->ch < 0xA0)) return 0;
+        if(!keymap_is_text(event->ch)) return 0;
         if(insert(field, event->ch)) changed(field);
         return 1;
     }

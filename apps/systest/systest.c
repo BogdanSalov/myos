@@ -3581,6 +3581,10 @@ static void test_pty_apps() {
     int k5 = tty_readkey(s, 500), k6 = tty_readkey(s, 500), k7 = tty_readkey(s, 500);
     check("tty_readkey: arrows, Home, Delete, PageUp, Enter, Backspace", k1 == KEY_UP && k2 == KEY_HOME &&
           k3 == KEY_DELETE && k4 == KEY_PGUP && k5 == '\n' && k6 == '\b' && k7 == 'q');
+    // UTF-8 comes as code points (KEY_* are above Unicode); a broken sequence as U+FFFD
+    write(m, "\xd0\xb6\xe2\x82\xb4\xf0\x9f\x99\x82\xd0" "a", 11);
+    int u1 = tty_readkey(s, 500), u2 = tty_readkey(s, 500), u3 = tty_readkey(s, 500), u4 = tty_readkey(s, 500);
+    check("tty_readkey: UTF-8 characters", u1 == 0x436 && u2 == 0x20B4 && u3 == 0x1F642 && u4 == 0xFFFD);
     write(m, "\x1b", 1);
     unsigned long t0 = ticks();
     int esc = tty_readkey(s, 500);
@@ -3754,6 +3758,54 @@ static void test_keys_screen() {
           keymap_bytes_mods(KC_ENTER, 0, 0, b) == 1 && b[0] == '\r' &&
           keymap_bytes_mods(KC_BACKSPACE, 0, 0, b) == 1 && b[0] == 0x7f &&
           keymap_bytes(&km, KC_A, 0, b) == 0);
+
+    // Layouts: us,ua switched by Alt+Shift (on release, alone), AltGr, Num Lock
+    memset(&km, 0, sizeof(km));
+    int set = keymap_set(&km, "layouts", "us,ua") == 0 && keymap_set(&km, "toggle", "alt_shift") == 0 &&
+              keymap_set(&km, "numlock", "on") == 0 && keymap_set(&km, "layouts", "xx") < 0;
+    km.changed = 0;
+    keymap_update(&km, KC_LEFTSHIFT, 1);
+    keymap_update(&km, KC_SEMICOLON, 1);
+    int colon = keymap_char(&km, KC_SEMICOLON) == ':';
+    keymap_update(&km, KC_SEMICOLON, 0);
+    keymap_update(&km, KC_LEFTSHIFT, 0);
+    keymap_update(&km, KC_LEFTALT, 1);
+    keymap_update(&km, KC_LEFTSHIFT, 1);
+    int still = km.group == 0;
+    keymap_update(&km, KC_LEFTSHIFT, 0);
+    keymap_update(&km, KC_LEFTALT, 0);
+    check("keymap: layouts, Alt+Shift switches on release", set && colon && still && km.group == 1 && km.changed &&
+          strcmp(keymap_group_label(&km, 1), "UA") == 0);
+    keymap_update(&km, KC_LEFTSHIFT, 1);
+    int ua = keymap_char(&km, KC_6) == ':' && keymap_char(&km, KC_SEMICOLON) == 0x416 &&     // Ж
+             keymap_char(&km, KC_SLASH) == ',';
+    keymap_update(&km, KC_LEFTSHIFT, 0);
+    keymap_update(&km, KC_CAPSLOCK, 1);
+    keymap_update(&km, KC_CAPSLOCK, 0);
+    ua = ua && keymap_char(&km, KC_BACKSLASH) == 0x490 && keymap_char(&km, KC_GRAVE) == '\'';   // Ґ, '
+    keymap_update(&km, KC_CAPSLOCK, 1);
+    keymap_update(&km, KC_CAPSLOCK, 0);
+    keymap_update(&km, KC_LEFTCTRL, 1);
+    ua = ua && keymap_char(&km, KC_C) == 3;     // Ctrl+C is the Latin key's
+    keymap_update(&km, KC_LEFTCTRL, 0);
+    keymap_update(&km, KC_RIGHTALT, 1);
+    int altgr = km.altgr && !(km.mods & INPUT_MOD_ALT) && keymap_char(&km, KC_3) == 0xA7;   // §
+    keymap_update(&km, KC_RIGHTALT, 0);
+    int nb = keymap_bytes(&km, KC_SEMICOLON, 1, b);
+    check("keymap: Ukrainian, Caps Lock on Cyrillic, Ctrl, AltGr, UTF-8 bytes", ua && altgr &&
+          nb == 2 && memcmp(b, "\xd0\xb6", 2) == 0);
+    keymap_update(&km, KC_LEFTALT, 1);
+    keymap_update(&km, KC_LEFTSHIFT, 1);
+    keymap_update(&km, KC_T, 1);                // a shortcut: no switch
+    keymap_update(&km, KC_T, 0);
+    keymap_update(&km, KC_LEFTSHIFT, 0);
+    keymap_update(&km, KC_LEFTALT, 0);
+    int kp = keymap_char(&km, KC_KP7) == '7' && keymap_char(&km, KC_KPDOT) == '.';
+    keymap_update(&km, KC_NUMLOCK, 1);
+    keymap_update(&km, KC_NUMLOCK, 0);
+    check("keymap: Alt+Shift+key keeps the layout, Num Lock", km.group == 1 && kp &&
+          keymap_char(&km, KC_KP7) == KEY_HOME && keymap_char(&km, KC_102ND) == '/' &&
+          keymap_is_text(0x436) && !keymap_is_text(KEY_UP) && !keymap_is_text(0x85));
 
     int len;
     char enc[4];
