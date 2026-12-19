@@ -1,5 +1,5 @@
 TODO (details: FIXES.md, "Що лишилося"):
-- TCP (AF_INET SOCK_STREAM)
+- TCP: масштабування вікна, SACK, мітки часу, Path MTU; getaddrinfo; TLS (HTTPS)
 - IPv6
 - IP fragmentation/reassembly, forwarding, raw sockets
 - scheduler priorities (nice)

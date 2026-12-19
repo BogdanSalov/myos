@@ -89,6 +89,7 @@ struct cmsghdr {
 #define MSG_CTRUNC      0x08
 #define MSG_TRUNC       0x20        // the datagram was longer than the buffer
 #define MSG_DONTWAIT    0x40
+#define MSG_WAITALL     0x100       // stream sockets: wait for the whole buffer
 #define MSG_NOSIGNAL    0x4000
 #define MSG_CMSG_CLOEXEC 0x40000000 // received descriptors get FD_CLOEXEC
 
@@ -99,9 +100,16 @@ struct cmsghdr {
 #define SO_BROADCAST    6
 #define SO_SNDBUF       7
 #define SO_RCVBUF       8
+#define SO_KEEPALIVE    9           // TCP: probe an idle connection (TCP_KEEPIDLE/INTVL/CNT)
+#define SO_LINGER       13          // struct linger; l_onoff with l_linger 0: close sends RST
 #define SO_BINDTODEVICE 25          // interface name ("eth0"; "" undoes it): send and receive only there
 #define SO_RCVTIMEO     20          // struct timeval: recv gives EAGAIN after it
 #define SO_SNDTIMEO     21
+
+struct linger {
+    int l_onoff;
+    int l_linger;
+};
 
 // shutdown
 #define SHUT_RD         0

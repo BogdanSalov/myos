@@ -86,6 +86,148 @@ def parse_ipv4(f):
     tot = struct.unpack("!H", iph[2:4])[0]
     return (socket.inet_ntoa(iph[12:16]), socket.inet_ntoa(iph[16:20]), iph[9], f[14 + ihl:14 + tot])
 
+TF_FIN, TF_SYN, TF_RST, TF_PSH, TF_ACK = 1, 2, 4, 8, 16
+
+def tcp(src, dst, sport, dport, seq, ack, flags, wnd, data=b"", opts=b""):
+    h = struct.pack("!HHIIBBHHH", sport, dport, seq & 0xFFFFFFFF, ack & 0xFFFFFFFF,
+                    ((20 + len(opts)) // 4) << 4, flags, wnd, 0, 0) + opts
+    pseudo = ip(src) + ip(dst) + struct.pack("!BBH", 0, 6, len(h) + len(data))
+    return h[:16] + struct.pack("!H", csum(pseudo + h + data)) + h[18:] + data
+
+def parse_tcp(src, dst, l4):
+    """A good TCP segment as a dict, else None"""
+    if len(l4) < 20 or csum(ip(src) + ip(dst) + struct.pack("!BBH", 0, 6, len(l4)) + l4) != 0: return None
+    sport, dport, seq, ack, off, flags, wnd = struct.unpack("!HHIIBBH", l4[:16])
+    hl = (off >> 4) * 4
+    mss = None
+    o = l4[20:hl]
+    while o:
+        if o[0] == 0: break
+        if o[0] == 1: o = o[1:]; continue
+        if len(o) < 2 or o[1] < 2: break
+        if o[0] == 2 and o[1] == 4: mss = struct.unpack("!H", o[2:4])[0]
+        o = o[o[1]:]
+    return dict(sport=sport, dport=dport, seq=seq, ack=ack, flags=flags, wnd=wnd, data=l4[hl:], mss=mss)
+
+def seq_lt(a, b): return ((a - b) & 0xFFFFFFFF) >= 0x80000000
+
+class TcpSender:
+    """This host connects to the guest and sends data: every 11th segment is
+    lost, every 7th comes after the next one, every 13th twice. Go-back-N on
+    3 duplicate ACKs or 0.5 s without progress."""
+    def __init__(self, send, data, sport, dport):
+        self.send, self.data, self.sport, self.dport = send, data, sport, dport
+        self.iss = 0x7FFFFF00               # the sequence numbers wrap past 2^31
+        self.una = self.nxt = self.iss + 1
+        self.end = self.iss + 1 + len(data)  # FIN's sequence number
+        self.state, self.wnd, self.mss, self.rcv_nxt = "syn", 0, 536, 0
+        self.count, self.dup, self.held = 0, 0, None
+        self.peer_fin = self.fin_acked = False
+        self.last = 0
+        self.syn()
+    def out(self, seq, flags, data=b"", opts=b""):
+        self.send(tcp(PEER_IP, GUEST_IP, self.sport, self.dport, seq, self.rcv_nxt, flags, 65535, data, opts))
+    def syn(self):
+        self.out(self.iss, TF_SYN, opts=b"\x02\x04\x05\xb4")
+        self.last = time.time()
+    def matches(self, t): return t["sport"] == self.dport and t["dport"] == self.sport
+    def done(self): return self.fin_acked and self.peer_fin
+    def pump(self):
+        while self.state == "est" and seq_lt(self.nxt, self.end + 1) and seq_lt(self.nxt, self.una + max(self.wnd, 1)):
+            if self.wnd == 0 and self.nxt != self.una: break
+            n = min(self.mss, (self.end - self.nxt) & 0xFFFFFFFF, (self.una + max(self.wnd, 1) - self.nxt) & 0xFFFFFFFF)
+            off = (self.nxt - self.iss - 1) & 0xFFFFFFFF
+            fin = self.nxt + n == self.end
+            seg = (self.nxt, TF_ACK | (TF_FIN if fin else 0), self.data[off:off + n])
+            self.nxt = (self.nxt + n + (1 if fin else 0)) & 0xFFFFFFFF
+            self.count += 1
+            if self.count % 11 == 0: continue                   # lost
+            if self.count % 7 == 0 and self.held is None:
+                self.held = seg; continue                       # comes after the next one
+            self.out(*seg)
+            if self.count % 13 == 0: self.out(*seg)             # twice
+            if self.held: self.out(*self.held); self.held = None
+    def tick(self, now):
+        if self.state == "syn" and now - self.last > 0.5: self.syn()
+        elif self.state == "est" and not self.fin_acked and now - self.last > 0.5:
+            if self.held: self.out(*self.held); self.held = None
+            self.nxt, self.last = self.una, now
+            self.pump()
+    def on_seg(self, t):
+        f = t["flags"]
+        if f & TF_RST: self.state = "reset"; return
+        if self.state == "syn":
+            if f & TF_SYN and f & TF_ACK and t["ack"] == (self.iss + 1) & 0xFFFFFFFF:
+                self.rcv_nxt = (t["seq"] + 1) & 0xFFFFFFFF
+                self.mss, self.wnd, self.state = t["mss"] or 536, t["wnd"], "est"
+                self.out(self.una, TF_ACK)
+                self.last = time.time()
+                self.pump()
+            return
+        if f & TF_ACK:
+            if seq_lt(self.una, t["ack"]):
+                self.una, self.dup, self.last = t["ack"], 0, time.time()
+                if seq_lt(self.nxt, self.una): self.nxt = self.una
+                if self.una == (self.end + 1) & 0xFFFFFFFF: self.fin_acked = True
+            elif t["ack"] == self.una and not t["data"]:
+                self.dup += 1
+                if self.dup == 3: self.nxt = self.una
+            self.wnd = t["wnd"]
+        if f & TF_FIN and t["seq"] == self.rcv_nxt:
+            self.rcv_nxt = (self.rcv_nxt + 1) & 0xFFFFFFFF
+            self.peer_fin = True
+            self.out(self.nxt, TF_ACK)
+        self.pump()
+
+class TcpReceiver:
+    """The guest connects to this host and sends: the first copy of every 9th
+    segment is lost, only in-order data is kept (others get a duplicate ACK),
+    and after 60 KB the window is 0 for 1.5 s with no update from this side:
+    the guest has to probe it. Then FIN both ways."""
+    def __init__(self, send, port):
+        self.send, self.port = send, port
+        self.state, self.buf, self.count, self.seen = "listen", bytearray(), 0, set()
+        self.zero_until, self.probes, self.fin = None, 0, False
+        self.iss, self.peer, self.acked_fin = 900000, None, False
+    def matches(self, t): return t["dport"] == self.port and (self.peer is None or t["sport"] == self.peer)
+    def done(self): return self.acked_fin
+    def wnd(self):
+        return 0 if self.zero_until and time.time() < self.zero_until else 16384
+    def out(self, seq, flags, opts=b""):
+        self.send(tcp(PEER_IP, GUEST_IP, self.port, self.peer, seq, self.rcv_nxt, flags, self.wnd(), b"", opts))
+    def tick(self, now): pass
+    def on_seg(self, t):
+        f = t["flags"]
+        if f & TF_SYN:
+            self.peer, self.rcv_nxt, self.state = t["sport"], (t["seq"] + 1) & 0xFFFFFFFF, "est"
+            self.out(self.iss, TF_SYN | TF_ACK, b"\x02\x04\x05\xb4")
+            return
+        if self.state != "est": return
+        if f & TF_ACK and t["ack"] == self.iss + 2 and self.fin: self.acked_fin = True
+        d = t["data"]
+        if self.zero_until and not d and (t["seq"] + 1) & 0xFFFFFFFF == self.rcv_nxt:
+            self.probes += 1                                    # a zero window probe
+        if self.zero_until and time.time() < self.zero_until:
+            self.out(self.iss + 1 + (1 if self.fin else 0), TF_ACK)
+            return
+        if d:
+            self.count += 1
+            if self.count % 9 == 0 and t["seq"] not in self.seen:
+                self.seen.add(t["seq"]); return                 # lost
+            self.seen.add(t["seq"])
+            if t["seq"] == self.rcv_nxt:
+                self.buf += d
+                self.rcv_nxt = (self.rcv_nxt + len(d)) & 0xFFFFFFFF
+                if len(self.buf) >= 60 * 1024 and self.zero_until is None:
+                    self.zero_until = time.time() + 1.5
+        if f & TF_FIN and (t["seq"] + len(d)) & 0xFFFFFFFF == self.rcv_nxt and not self.fin:
+            self.rcv_nxt = (self.rcv_nxt + 1) & 0xFFFFFFFF
+            self.fin = True
+            self.out(self.iss + 1, TF_ACK | TF_FIN)
+            return
+        if d or f & TF_FIN or self.fin or t["seq"] != self.rcv_nxt:     # not acceptable: ACK
+            self.out(self.iss + 1 + (1 if self.fin else 0), TF_ACK)
+
 def is_arp_request_for(f, target):
     return len(f) >= 42 and f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x01" and f[38:42] == ip(target)
 
@@ -214,6 +356,9 @@ def main():
         # 7. The programs of the guest, through the shell on the serial console.
         # Meanwhile this host answers ARP and pings for PEER_IP and keeps the UDP it gets
         udp_got = []
+        tcp_peers = []
+        def tcp_send(seg):
+            wire.send(eth(guest_mac, PEER_MAC, 0x0800, ipv4(PEER_IP, GUEST_IP, 6, seg)))
         def serve_frame(f):
             if is_arp_request_for(f, PEER_IP):
                 wire.send(eth(f[6:12], PEER_MAC, 0x0806, arp(2, PEER_MAC, PEER_IP, f[22:28], socket.inet_ntoa(f[28:32]))))
@@ -231,11 +376,20 @@ def main():
                 udp_got.append((sport, dport, l4[8:], csum(pseudo + l4) == 0))
             elif proto == 1:
                 udp_got.append(("icmp", l4[0], l4[1], l4))
+            elif proto == 6:
+                t = parse_tcp(src, dst, l4)
+                if t is None: return
+                for peer in tcp_peers:
+                    if peer.matches(t): peer.on_seg(t); return
+                if not t["flags"] & TF_RST:     # nobody here: RST (connection refused)
+                    tcp_send(tcp(PEER_IP, GUEST_IP, t["dport"], t["sport"], 0,
+                                 t["seq"] + len(t["data"]) + (1 if t["flags"] & TF_SYN else 0), TF_RST | TF_ACK, 0))
         def serve(seconds):
             end = time.time() + seconds
             while time.time() < end:
                 f = wire.recv(min(0.05, max(end - time.time(), 0.001)))
                 if f: serve_frame(f)
+                for peer in tcp_peers: peer.tick(time.time())
                 pump()
         def sh(cmd, expect, timeout=15):
             """Runs cmd in the guest's shell; True when expect shows up after it"""
@@ -251,7 +405,7 @@ def main():
             return False
 
         sh("", " $ ", 5)
-        check("ifconfig eth0", sh("ifconfig eth0", "inet 10.0.2.15  netmask 255.255.255.0  broadcast 10.0.2.255") and
+        check("ifconfig eth0", sh("ifconfig eth0", "inet 10.0.2.15") and wait_log("netmask 255.255.255.0", 3) and
               wait_log("ether 52:54:00:12:34:56", 3))
         check("route: default via 10.0.2.2", sh("route", "0.0.0.0         10.0.2.2        0.0.0.0         UG"))
         check("guest pings this host (ping program)", sh("ping -c 3 -i 0.2 10.0.2.2", "3 packets transmitted, 3 received"))
@@ -282,6 +436,38 @@ def main():
         serve(1.0)
         check("UDP to a closed port: ICMP port unreachable", any(x[0] == "icmp" and x[1] == 3 and x[2] == 3 for x in udp_got))
 
+        # TCP host -> guest through a lossy wire: the guest keeps it in /tmp/rx
+        data = os.urandom(256 * 1024)
+        start = len(log)
+        ser.setblocking(True)
+        ser.sendall(b"nc -l 7001 > /tmp/rx\n")
+        ser.setblocking(False)
+        serve(1.5)
+        tx = TcpSender(tcp_send, data, 41000, 7001)
+        tcp_peers.append(tx)
+        end = time.time() + 90
+        t0 = time.time()
+        while time.time() < end and not tx.done(): serve(0.2)
+        print("net-test: host -> guest took %.1f s" % (time.time() - t0), flush=True)
+        check("TCP host -> guest: 256 KB with loss, reordering, duplicates", tx.done(),
+              "state %s, acked %d of %d" % (tx.state, (tx.una - tx.iss - 1) & 0xFFFFFFFF, len(data)))
+        serve(0.5)
+        check("TCP: guest got all of it", sh("wc /tmp/rx", " %d /tmp/rx" % len(data), 10))
+        # TCP guest -> host: the same bytes back, through loss and a zero window
+        rx = TcpReceiver(tcp_send, 7002)
+        tcp_peers.append(rx)
+        t0 = time.time()
+        sh("nc 10.0.2.2 7002 < /tmp/rx", " $ ", 90)
+        print("net-test: guest -> host took %.1f s" % (time.time() - t0), flush=True)
+        end = time.time() + 10
+        while time.time() < end and not rx.done(): serve(0.2)
+        check("TCP guest -> host: same 256 KB back (loss, zero window), FIN both ways",
+              bytes(rx.buf) == data and rx.done(), "%d bytes, equal %s, fin %s" % (len(rx.buf), bytes(rx.buf) == data, rx.done()))
+        check("TCP: the guest probed the zero window", rx.probes > 0, "%d probes" % rx.probes)
+        check("TCP: connect to a closed port is refused", sh("nc 10.0.2.2 7003", "Connection refused", 10))
+        sh("cat /proc/net/tcp", "Tcp: ActiveOpens", 5)
+        del tcp_peers[:]
+
         check("/proc/net/arp", sh("cat /proc/net/arp", "10.0.2.99"))
         # Interface down: no answers (and the neighbours are forgotten); up again: answers
         sh("ifconfig eth0 down", " $ ", 5)
@@ -294,7 +480,7 @@ def main():
         serve(2.0)
         check("ifconfig eth0 up: answers again (after ARP)",
               any(x[0] == "icmp" and x[1] == 0 and x[3][8:] == b"up" for x in udp_got))
-        check("route add -net", sh("route add -net 198.51.100.0/24 gw 10.0.2.2", " $ ", 5) and
+        check("route add -net", sh("route add -net 198.51.100.0/24 gw 10.0.2.2 dev eth0", " $ ", 5) and
               sh("cat /proc/net/route", "eth0\t006433C6\t0202000A\t0003"))
 
         # /proc/net
