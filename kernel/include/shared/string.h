@@ -41,6 +41,11 @@ char *strchr(const char *str, int c);
 char *strcat(char *dest, const char *src);
 char *strrchr(const char *str, int c);
 int memcmp(const void *a, const void *b, size_t n);
+char *strstr(const char *haystack, const char *needle);
+void *memchr(const void *s, int c, size_t n);
+#ifndef __MYOS_KERNEL__
+void explicit_bzero(void *s, size_t n);
+#endif
 int snprintf(char *str, size_t size, char *format, ...);
 
 #endif

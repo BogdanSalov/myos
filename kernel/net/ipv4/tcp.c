@@ -33,6 +33,7 @@
  * Not done: window scaling, SACK, timestamps, delayed ACKs, Nagle, urgent
  * data, ICMP errors (path MTU), SYN cookies.
  */
+#include <drivers/random.h>
 #include <net/inet_sock.h>
 #include <net/ip.h>
 #include <net/route.h>
@@ -185,16 +186,7 @@ static uint64_t tcp_rto(const tcp_conn_t *c) {
 }
 
 static uint32_t tcp_random32(void) {
-    uint32_t v;
-    if(cpu_random_bytes(&v, sizeof(v)) == 0)
-        return v;
-    // No RDRAND: mix the TSC (not secret, but not a counter either)
-    uint64_t x = (uint64_t) clock_ns() * 0x9E3779B97F4A7C15ULL;
-    uint32_t lo, hi;
-    asm volatile("rdtsc" : "=a" (lo), "=d" (hi));
-    x ^= ((uint64_t) hi << 32 | lo) + 0xBF58476D1CE4E5B9ULL;
-    x = (x ^ (x >> 31)) * 0x94D049BB133111EBULL;
-    return (uint32_t) (x ^ (x >> 29));
+    return get_random_u32();
 }
 
 static uint16_t tcp_checksum(be32 src, be32 dst, const void *segment, size_t len) {

@@ -13,12 +13,9 @@ LOG=build/test-$FW.log
 QEMU=${QEMU:-qemu-system-x86_64}
 if [ "$CPUS" -gt 255 ]; then
     QEMU_MACHINE=${QEMU_MACHINE:-q35}
-    QEMU_CPU=${QEMU_CPU:-max}
 fi
-set --
-if [ -n "${QEMU_CPU:-}" ]; then
-    set -- -cpu "$QEMU_CPU"
-fi
+# max: RDRAND/RDSEED seed the kernel CRNG (QEMU_CPU=qemu64 tests the CPU jitter path)
+set -- -cpu "${QEMU_CPU:-max}"
 if [ "$FW" = uefi ]; then
     CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
     VARS=$(ls /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd 2>/dev/null | head -n 1)

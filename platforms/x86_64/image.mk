@@ -7,7 +7,7 @@ export EFI_LOADER
 
 IMAGE := $(BUILD)/myos.img
 ASSETS_DIR ?= apps/shell/assets
-RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg apps/netd/dns.cfg $(wildcard apps/*/*.desktop) \
+RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg apps/netd/dns.cfg lib/libtls/ca-certificates.pem $(wildcard apps/*/*.desktop) \
 	$(shell find kernel/drivers/net/firmware -type f) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
 	tools/stage-resources.sh tools/stage-fonts.sh
@@ -18,6 +18,8 @@ export SYSTEM_DIR := $(if $(SYSTEM_FILES),$(BUILD)/system)
 
 QEMU ?= qemu-system-x86_64
 QEMU_ACCEL ?= tcg
+# max: RDRAND/RDSEED for the entropy pool (TCG has them); KVM passes the host CPU
+QEMU_CPU ?= $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
 QEMU_DISPLAY ?= default
 QEMU_NET ?= user
 MEM ?= 1G
@@ -63,7 +65,7 @@ $(QEMU_VARS): $(OVMF_VARS)
 	@test -n "$(OVMF_CODE)" && test -n "$(OVMF_VARS)" || { echo "Install OVMF or set OVMF_CODE and OVMF_VARS"; exit 1; }
 	cp "$(OVMF_VARS)" $@
 
-QEMU_ARGS = -machine q35 -accel $(QEMU_ACCEL) $(if $(filter kvm,$(QEMU_ACCEL)),-cpu host) \
+QEMU_ARGS = -machine q35 -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU) \
 	-smp cores=$(SMP_CORES),threads=$(SMP_THREADS) -m $(MEM) -vga std -display $(QEMU_DISPLAY) \
 	-drive if=pflash,format=raw,readonly=on,file="$(OVMF_CODE)" \
 	-drive if=pflash,format=raw,file=$(QEMU_VARS) \

@@ -93,6 +93,10 @@ typedef struct cpu {
     uint64_t nr_wakeups;
     // Interrupts handled per vector (kernel/arch/x86_64/timer.c, /proc/interrupts)
     uint64_t vec_irqs[256];
+    // Interrupt timings on their way to the entropy pool (kernel/drivers/random/random.c)
+    uint64_t rnd_fast[4];
+    uint32_t rnd_count;
+    uint64_t rnd_last;
 } cpu_t;
 
 #define TSC_SYNC_NONE       0   // not measured (the boot CPU, or no other CPU)

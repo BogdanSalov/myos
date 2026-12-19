@@ -15,6 +15,7 @@
  */
 
 
+#include <drivers/random.h>
 #include <arch/x86_64/hal.h>
 #include <arch/x86_64/exception.h>
 #include <arch/x86_64/apic.h>
@@ -124,6 +125,9 @@ uint64_t isr_dispatch(struct regs *r) {
     // Spurious interrupt of the local APIC: no end of interrupt
     if(vector == IRQ_SPURIOUS)
         return rsp;
+    // When interrupts come (and where they found the CPU) feeds the entropy pool
+    if(vector >= 32 && vector != IRQ_YIELD)
+        add_interrupt_randomness(vector, r->rip);
     
     // Timer (local APIC or PIT): time slices, sleeps that end, the next event
     if(timer_is_tick(vector)) {
