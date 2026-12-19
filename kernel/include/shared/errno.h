@@ -71,6 +71,7 @@
 #define EADDRNOTAVAIL   99  // not an address of this machine
 #define ENETDOWN        100 // the interface is down
 #define ENETUNREACH     101 // no route to that network
+#define ECONNABORTED    103 // the connection was aborted here (its listener closed)
 #define ECONNRESET      104 // connection reset (the other end went away)
 #define ENOBUFS         105 // no buffer space (a queue is full)
 #define EISCONN         106 // already connected
@@ -79,6 +80,8 @@
 #define ECONNREFUSED    111 // nobody listens on that name / port
 #define EHOSTDOWN       112 // the host doesn't answer ARP
 #define EHOSTUNREACH    113 // no route to the host
+#define EALREADY        114 // a connect is already in progress
+#define EINPROGRESS     115 // non-blocking connect started; poll for POLLOUT, then SO_ERROR
 #define ECANCELED       125 // the wait was cancelled (its handle was closed)
 
 #define ERRNO_MAX       4095    // -1 .. -4095 are errors

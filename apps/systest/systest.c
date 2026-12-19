@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/ip_icmp.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <termios.h>
@@ -3184,15 +3185,94 @@ static struct sockaddr_in sin_of(const char *addr, int port) {
     return a;
 }
 
+// TCP over lo: non-blocking connect, a transfer bigger than the windows,
+// half close, RST when unread data is closed, a refused connect
+static void test_tcp_lo() {
+    enum { N = 300 * 1024 };
+    static char out[N], in[N];
+    for(int i = 0; i < N; i++)
+        out[i] = (char) (i * 7 + i / 251);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in la = sin_of("127.0.0.1", 0), addr;
+    socklen_t len = sizeof(addr);
+    check("tcp: bind, listen", l >= 0 && bind(l, (struct sockaddr *) &la, sizeof(la)) == 0 &&
+          listen(l, 4) == 0 && getsockname(l, (struct sockaddr *) &addr, &len) == 0 && addr.sin_port);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    fcntl(c, F_SETFL, O_NONBLOCK);
+    int r = connect(c, (struct sockaddr *) &addr, sizeof(addr));
+    int err = -1;
+    socklen_t elen = sizeof(err);
+    check("tcp: non-blocking connect: EINPROGRESS, then POLLOUT and SO_ERROR 0",
+          r == -1 && errno == EINPROGRESS && (poll1(c, POLLOUT, 3000) & POLLOUT) &&
+          getsockopt(c, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0);
+    int a = (poll1(l, POLLIN, 3000) & POLLIN) ? accept(l, NULL, NULL) : -1;
+    int mss = 0;
+    socklen_t mlen = sizeof(mss);
+    check("tcp: accept, TCP_NODELAY, TCP_MAXSEG", a >= 0 &&
+          setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int)) == 0 &&
+          getsockopt(a, IPPROTO_TCP, TCP_MAXSEG, &mss, &mlen) == 0 && mss > 0);
+    // The reader waits: both rings fill up, the sender gets EAGAIN
+    long sent = 0, got = 0;
+    int eagain = 0;
+    time_t until = time(NULL) + 5;
+    while(eagain < 20 && time(NULL) < until) {
+        long n = send(c, out + sent, N - sent, 0);
+        if(n > 0)
+            sent += n;
+        else if(n < 0 && errno == EAGAIN && ++eagain)
+            usleep(20000);
+        else
+            break;
+    }
+    check("tcp: a reader that waits: the sender gets EAGAIN once both rings are full",
+          eagain >= 20 && sent > 64 * 1024 && sent < N);
+    // Then all of it, reading as it comes (the window opens again)
+    until = time(NULL) + 20;
+    while(got < N && time(NULL) < until) {
+        if(sent < N) {
+            long n = send(c, out + sent, N - sent, 0);
+            if(n > 0)
+                sent += n;
+        }
+        if(poll1(a, POLLIN, 1000) & POLLIN) {
+            long n = recv(a, in + got, N - got, 0);
+            if(n > 0)
+                got += n;
+        }
+    }
+    check("tcp: 300 KB through lo, the same bytes", got == N && memcmp(in, out, N) == 0);
+    char buf[16];
+    check("tcp: shutdown(SHUT_WR): the reader gets the end",
+          shutdown(c, SHUT_WR) == 0 && (poll1(a, POLLIN, 3000) & POLLIN) && recv(a, buf, sizeof(buf), 0) == 0);
+    check("tcp: the other way after a half close, then the end",
+          send(a, "bye", 3, 0) == 3 && close(a) == 0 && (poll1(c, POLLIN, 3000) & POLLIN) &&
+          recv(c, buf, sizeof(buf), 0) == 3 && memcmp(buf, "bye", 3) == 0 &&
+          (poll1(c, POLLIN, 3000) & POLLIN) && recv(c, buf, sizeof(buf), 0) == 0);
+    close(c);
+    // Closing with unread data resets the connection (RFC 2525)
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    a = -1;
+    if(connect(c, (struct sockaddr *) &addr, sizeof(addr)) == 0 && (poll1(l, POLLIN, 3000) & POLLIN))
+        a = accept(l, NULL, NULL);
+    send(c, "unread", 6, 0);
+    poll1(a, POLLIN, 3000);
+    close(a);
+    check("tcp: close with unread data: the peer gets ECONNRESET",
+          (poll1(c, POLLIN, 3000) & POLLIN) && recv(c, buf, sizeof(buf), 0) == -1 && errno == ECONNRESET);
+    close(c);
+    close(l);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    check("tcp: connect to a closed port: ECONNREFUSED",
+          connect(c, (struct sockaddr *) &addr, sizeof(addr)) == -1 && errno == ECONNREFUSED);
+    close(c);
+}
+
 static void test_inet() {
     char buf[256];
     check("inet_pton / inet_ntop", inet_addr("192.168.56.2") == htonl(0xC0A83802) &&
           inet_addr("1.2.3") == INADDR_NONE && inet_addr("1.2.3.256") == INADDR_NONE &&
           strcmp(inet_ntop(AF_INET, &(struct in_addr){htonl(0x0A00020F)}, buf, sizeof(buf)), "10.0.2.15") == 0);
-    int tcp = socket(AF_INET, SOCK_STREAM, 0);
-    check("AF_INET SOCK_STREAM: TCP socket creation", tcp >= 0);
-    if(tcp >= 0)
-        close(tcp);
+    test_tcp_lo();
 
     // Interfaces
     int s = socket(AF_INET, SOCK_DGRAM, 0);

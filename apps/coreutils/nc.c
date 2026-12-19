@@ -62,6 +62,8 @@ int main(int argc, char **argv) {
     if(listen_mode) {
         a.sin_port = htons(port_arg(args[0]));
         a.sin_addr.s_addr = htonl(INADDR_ANY);
+        if(!udp)        // a port left in TIME-WAIT by the last run doesn't stop us
+            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int));
         if(bind(s, (struct sockaddr *) &a, sizeof(a)) < 0) {
             fail(argv[0], "bind");
             return 1;
