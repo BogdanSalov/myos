@@ -59,7 +59,13 @@ int getgid();
 int getegid();
 int pipe2(int fds[2], int flags);   // O_CLOEXEC, O_NONBLOCK
 int dup3(int fd, int newfd, int flags);     // O_CLOEXEC
+// Random bytes of the kernel CRNG; waits until it is seeded unless GRND_NONBLOCK
+// (EAGAIN) or GRND_INSECURE. getentropy: at most 256 bytes, all or -1
+#define GRND_NONBLOCK   1
+#define GRND_RANDOM     2
+#define GRND_INSECURE   4
 long getrandom(void *buf, unsigned long len, unsigned int flags);
+int getentropy(void *buf, unsigned long len);
 long lseek(int fd, long offset, int whence);    // SEEK_SET, SEEK_CUR, SEEK_END; after the end is allowed
 int dup(int fd);                            // a copy of fd on the lowest free descriptor
 int dup2(int fd, int newfd);                // newfd becomes a copy of fd

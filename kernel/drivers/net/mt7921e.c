@@ -4,6 +4,7 @@
  * Stage 8: PCIe/WFDMA bring-up, Connac2 firmware, unified MCU commands,
  * and the first hardware scan request.
  */
+#include <drivers/random.h>
 #include <types.h>
 #include <boot_info.h>
 #include <drivers/pci.h>
@@ -318,8 +319,8 @@ int mt7921e_tx_submit_80211(const void *mpdu, size_t mpdu_length,
 
 
 /*
- * Station-side first handshake response. Randomness is obtained only from
- * the CPU's fail-closed RDRAND interface; there is no time/PRNG fallback.
+ * Station-side first handshake response. The SNonce comes from the kernel
+ * CRNG and only once it is seeded (random_ready): no fallback.
  */
 int mt7921e_wpa2_send_message2(
     const mt7921e_eapol_key_t *key,
@@ -350,8 +351,10 @@ int mt7921e_wpa2_send_message2(
 
     if(reuse_snonce)
         memcpy(snonce, snonce_io, sizeof(snonce));
-    else if(cpu_random_bytes(snonce, sizeof(snonce)) < 0)
+    else if(!random_ready())
         goto out;
+    else
+        get_random_bytes(snonce, sizeof(snonce));
 
     int length = mt7921e_wpa2_process_message1(
         key, pmk, authenticator, supplicant, snonce,

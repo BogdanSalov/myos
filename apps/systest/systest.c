@@ -1379,6 +1379,18 @@ static void test_linux_calls() {
     for(int i = 32; i < 40; i++)
         nz |= rnd[i];
     check("getrandom fills the buffer", g == 40 && nz);
+    // The CRNG is seeded at boot (RDSEED/RDRAND or CPU jitter): nothing waits
+    // after that, and no two draws are the same
+    unsigned char rb[32], rc[32];
+    int ufd = open("/dev/urandom", O_RDWR);
+    check("CRNG: getrandom(GRND_NONBLOCK), /dev/urandom, mx_cprng_draw give fresh bytes",
+          getrandom(rb, 32, GRND_NONBLOCK) == 32 && ufd >= 0 && read(ufd, rc, 32) == 32 &&
+          memcmp(rb, rc, 32) != 0 && memcmp(rb, rnd, 32) != 0 &&
+          mx_cprng_draw(rnd, 32) == MX_OK && memcmp(rnd, rc, 32) != 0);
+    check("CRNG: writes to /dev/urandom and mx_cprng_add_entropy mix (at most 256 bytes)",
+          write(ufd, rb, 32) == 32 && mx_cprng_add_entropy(rb, 32) == MX_OK &&
+          mx_cprng_add_entropy(rb, 257) == MX_ERR_INVALID_ARGS && getrandom(rb, 8, 6) == -1 && errno == EINVAL);
+    close(ufd);
 
     int q[2];
     ok = pipe2(q, O_CLOEXEC | O_NONBLOCK) == 0 && (fcntl(q[0], F_GETFD) & FD_CLOEXEC) &&

@@ -199,6 +199,8 @@
 #define SYS_THREAD_INFO     1045    // thread_info(h, h_thread_info_t *)
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
 #define SYS_PROCESS_SPAWN_CWD 1047 // process_spawn with a child cwd (struct argument)
+#define SYS_CPRNG_DRAW      1050    // cprng_draw(buf, len): random bytes (kernel/drivers/random/random.c)
+#define SYS_CPRNG_ADD_ENTROPY 1051  // cprng_add_entropy(buf, len <= 256): mixed into the pool
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (kernel/drivers/input/input.c)
 
 // reboot()

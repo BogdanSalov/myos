@@ -208,6 +208,18 @@ mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
  */
 mx_status_t mx_input_connect(uint32_t device, uint32_t options, mx_handle_t *out);
 
+/*
+ * --- Random numbers ------------------------------------------------------
+ * draw: len bytes of the kernel CRNG (ChaCha20, seeded from the entropy pool);
+ * waits until the pool was seeded once (only early in boot without a CPU
+ * generator), MX_ERR_INTERRUPTED if a signal came meanwhile.
+ * add_entropy: up to MX_CPRNG_ADD_ENTROPY_MAX bytes mixed into the pool (no
+ * entropy is credited for them)
+ */
+#define MX_CPRNG_ADD_ENTROPY_MAX    256
+mx_status_t mx_cprng_draw(void *buf, uint64_t len);
+mx_status_t mx_cprng_add_entropy(const void *buf, uint64_t len);
+
 // --- Time ----------------------------------------------------------------
 mx_status_t mx_clock_get_monotonic_status(mx_time_t *out);
 mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns; 0 on error

@@ -21,6 +21,7 @@
  * lock (kchan_write).
  */
 
+#include <drivers/random.h>
 #include <drivers/input.h>
 #include <drivers/mouse.h>
 #include <drivers/keyboard.h>
@@ -85,6 +86,7 @@ static void ring_push(input_dev_t *d, const input_event_t *e) {
 }
 
 void input_report(int dev, uint16_t type, uint16_t code, int32_t value, uint32_t ch) {
+    add_input_randomness(type, code, value);
     if(dev < 0 || dev >= INPUT_DEVS || devs[dev].readers == 0)
         return;
     input_event_t e = { clock_ns(), type, code, value, ch, 0 };

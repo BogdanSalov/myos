@@ -263,7 +263,8 @@ def main():
     ser_l = socket.socket(); ser_l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ser_l.bind(("127.0.0.1", p_ser)); ser_l.listen(1)
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
-    cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-display", "none", "-no-reboot"] + fw + [
+    cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-cpu", os.environ.get("QEMU_CPU", "max"),
+           "-display", "none", "-no-reboot"] + fw + [
         "-drive", "file=%s,format=raw" % run_img,
         "-netdev", "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (p_peer, p_qemu),
         "-device", "%s,netdev=n0,mac=52:54:00:12:34:56" % a.device,

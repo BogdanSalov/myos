@@ -395,3 +395,22 @@ int dup3(int fd, int newfd, int flags) {
 long getrandom(void *buf, unsigned long len, unsigned int flags) {
     return syscall(SYS_GETRANDOM, (long) buf, (long) len, flags, 0, 0);
 }
+
+int getentropy(void *buf, unsigned long len) {
+    if(len > 256) {
+        errno = EIO;
+        return -1;
+    }
+    unsigned char *p = buf;
+    while(len) {
+        long n = getrandom(p, len, 0);
+        if(n < 0) {
+            if(errno == EINTR)
+                continue;
+            return -1;
+        }
+        p += n;
+        len -= n;
+    }
+    return 0;
+}

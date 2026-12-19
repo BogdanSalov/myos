@@ -32,6 +32,7 @@
  * Adding a file: write a generator and add it to root_files or pid_files.
  */
 
+#include <drivers/random.h>
 #include <arch/x86_64/timer.h>
 #include <kmsg.h>
 #include <drivers/block.h>
@@ -402,6 +403,13 @@ static int gen_timer(text_t *t, int pid) {
     return VFS_OK;
 }
 
+// Entropy pool and CRNG (kernel/drivers/random/random.c)
+static int gen_random(text_t *t, int pid) {
+    (void) pid;
+    random_text(t);
+    return VFS_OK;
+}
+
 // Interrupts by vector
 static int gen_interrupts(text_t *t, int pid) {
     (void) pid;
@@ -452,6 +460,7 @@ static const pfile_t root_files[] = {
     {"kmsg", gen_kmsg, 0},
     {"timer", gen_timer, 0},
     {"interrupts", gen_interrupts, 0},
+    {"random", gen_random, 0},
     {"sched", gen_sched, 0},
     {"kobjects", gen_kobjects, GEN_BIG},
 };

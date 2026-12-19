@@ -30,7 +30,7 @@ Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync qemu-system-x86 ovmf
 ```bash
 make -j4                 # ядро, програми та готовий build/myos.img
 make build -j4           # лише ядро й програми
-make run                 # запуск у QEMU, за замовчуванням TCG і мережа QEMU
+make run                 # запуск у QEMU, за замовчуванням TCG з -cpu max (RDRAND/RDSEED) і мережа QEMU
 make qemu                # те саме, що make run
 make run QEMU_DISPLAY=none
 make qemu-debug          # журнал переривань у build/qemu-debug.log, GDB на :1234
@@ -73,6 +73,7 @@ make -j4
 `init=<програма>` — інший перший процес (`init=/mnt/sda/apps/myinit`, `init=sh` — оболонка замість init);
 `nosmp` — лише перший процесор, `maxcpus=N` — не більше N процесорів, `noirqbalance` — переривання пристроїв лише на першому процесорі; `crashtest=tsc` і `crashtest=tscfail` —
 перевірка синхронізації TSC (процесор 1 поводиться так, ніби його TSC відстає на секунду).
+`random.trust_cpu=off` — не зараховувати RDSEED/RDRAND як ентропію (генератор чекатиме на джитер процесора й переривання; стан — `cat /proc/random`).
 `ip=a.b.c.d[/довжина]` і `gw=a.b.c.d` — адреса першої мережевої картки й шлюз (`ip=off` — не налаштовувати, `ip=dhcp` — адресу дасть `dhcpc`, `ip=qemu` — `10.0.2.15/24` і шлюз `10.0.2.2`, як у мережі QEMU, `gw=none` — без маршруту за замовчуванням). Без `ip=` на справжньому комп'ютері адресу бере `dhcpc` від роутера (DHCP), а у віртуальній машині (біт hypervisor у CPUID) — `ip=qemu`.
 Слова, яких ядро не знає (`single`, `autotest`), і все після `--` ядро передає init як аргументи, невідомі `назва=значення` — як змінні середовища.
 Стан: `cat /proc/timer` (джерело часу, таймер, процесори: який процес виконується, лічильник витіснення, замки,
@@ -414,7 +415,7 @@ gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
 
 `PT_INTERP` (`/system/lib/ld-myos.so`) у програму пише сам файл специфікацій. Не-PIE програма (`-no-pie`) потребує `-Wl,-Ttext-segment=0x800000`, як і статична. Лінкер можна запустити й як команду: `/system/lib/ld-myos.so /apps/prog аргументи`. Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog`), а на корені немає `/system/lib/ld-myos.so`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/lib/ld-myos.so`); бібліотеки ж лінкер шукає в `/system/lib` і в каталогах з `/config/ld.path`.
 
-Бібліотека MyOS теж має виклики, яких потребує musl: `readv`/`writev`, `pread`/`pwrite`, `select`, `pipe2`, `dup3`, `uname`, `getuid`..., `getrlimit`/`setrlimit`, `getrandom` (`unistd.h`, `sys/uio.h`, `sys/select.h`, `sys/utsname.h`, `sys/resource.h`). Сигнали — 1–64, `sigaction` з `SA_RESTART` і `SA_ONSTACK` (`sigaltstack`).
+Бібліотека MyOS теж має виклики, яких потребує musl: `readv`/`writev`, `pread`/`pwrite`, `select`, `pipe2`, `dup3`, `uname`, `getuid`..., `getrlimit`/`setrlimit`, `getrandom`/`getentropy` (CRNG ядра: ChaCha20 з пулу ентропії, також `/dev/urandom`, `/dev/random` і `mx_cprng_draw` у libsys; `unistd.h`, `sys/uio.h`, `sys/select.h`, `sys/utsname.h`, `sys/resource.h`). Сигнали — 1–64, `sigaction` з `SA_RESTART` і `SA_ONSTACK` (`sigaltstack`).
 
 ## Будова
 
