@@ -4,14 +4,17 @@
 #include <arpa/inet.h>
 
 #include <tls.h>
+#include <net/netd_client.h>
 
 /*
  * wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] URL
  *
  * HTTP/1.1 GET over TCP, or TLS (lib/libtls) for https:// with the server
- * certificate checked against /config/ssl/ca-certificates.pem. Follows up to
- * 10 redirects, decodes chunked bodies, checks Content-Length. No proxy, no
- * IPv6, no resuming
+ * certificate checked against /config/ssl/ca-certificates.pem. A URL without
+ * a scheme is http:// (as GNU wget). Host names are resolved by netd (the
+ * system resolver), or directly from /config/net/dns.cfg when netd can't be
+ * reached. Follows up to 10 redirects, decodes chunked bodies, checks
+ * Content-Length. No proxy, no IPv6, no resuming
  */
 #define HEADER_MAX 16384
 
@@ -20,10 +23,14 @@
 
 #define DNS_CFG "/config/net/dns.cfg"
 
-static int dns_server(struct in_addr *server) {
+#define DNS_DEFAULT "1.1.1.1"
+
+// First nameserver of dns.cfg, else DNS_DEFAULT (as netd without a config)
+static void dns_server(struct in_addr *server) {
+    inet_pton(AF_INET, DNS_DEFAULT, server);
     char cfg[2048];
     long n = read_file((char *) DNS_CFG, (unsigned char *) cfg, sizeof(cfg) - 1);
-    if(n <= 0) return -1;
+    if(n <= 0) return;
     cfg[n] = 0;
     for(char *line = cfg; line && *line; ) {
         char *next = strchr(line, '\n');
@@ -38,16 +45,14 @@ static int dns_server(struct in_addr *server) {
             char save = *e; *e = 0;
             int ok = inet_pton(AF_INET, v, server) == 1;
             *e = save;
-            if(ok) return 0;
+            if(ok) return;
         }
         line = next;
     }
-    return -1;
 }
 
-/* Minimal DNS A lookup, using the same nameserver configuration as host(1). */
-static int resolve_ipv4(const char *name, struct in_addr *address) {
-    if(inet_pton(AF_INET, name, address) == 1) return 0;
+// Minimal DNS A lookup over UDP: only when netd can't be reached
+static int resolve_direct(const char *name, struct in_addr *address) {
     size_t name_len = strlen(name);
     if(name_len == 0 || name_len > 253) return -1;
 
@@ -78,7 +83,7 @@ static int resolve_ipv4(const char *name, struct in_addr *address) {
     query[qlen++] = 0; query[qlen++] = 1;
 
     struct in_addr ns;
-    if(dns_server(&ns) < 0) return -1;
+    dns_server(&ns);
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if(fd < 0) return -1;
     struct sockaddr_in peer;
@@ -91,10 +96,18 @@ static int resolve_ipv4(const char *name, struct in_addr *address) {
         close(fd);
         return -1;
     }
-    struct pollfd wait = {fd, POLLIN, 0};
-    int ready;
-    do { ready = poll(&wait, 1, 2500); } while(ready < 0 && errno == EINTR);
-    long n = ready > 0 ? recv(fd, reply, sizeof(reply), 0) : -1;
+    // Two tries: one lost datagram on Wi-Fi is not a failure
+    long n = -1;
+    for(int attempt = 0; attempt < 2 && n < 12; attempt++) {
+        if(attempt && send(fd, query, (size_t) qlen, 0) < 0)
+            break;
+        struct pollfd wait = {fd, POLLIN, 0};
+        int ready;
+        do { ready = poll(&wait, 1, 2500); } while(ready < 0 && errno == EINTR);
+        n = ready > 0 ? recv(fd, reply, sizeof(reply), 0) : -1;
+        if(n >= 2 && (reply[0] != query[0] || reply[1] != query[1]))
+            n = -1;         // a late answer to something else
+    }
     close(fd);
     if(n < 12 || reply[0] != query[0] || reply[1] != query[1] ||
        !(reply[2] & 0x80) || (reply[3] & 0x0f) != 0)
@@ -145,13 +158,37 @@ static int resolve_ipv4(const char *name, struct in_addr *address) {
     return -1;
 }
 
+// netd (the system resolver: every nameserver, retries), else directly
+static int resolve_ipv4(const char *name, struct in_addr *address) {
+    if(inet_pton(AF_INET, name, address) == 1)
+        return 0;
+    netd_client_t client = NETD_CLIENT_INITIALIZER;
+    if(netd_client_open(&client) == MX_OK) {
+        netd_dns_result_t result;
+        mx_status_t status = netd_client_resolve_a(&client, name, 0, &result);
+        netd_client_close(&client);
+        if(status == MX_OK && result.count > 0) {
+            address->s_addr = result.addresses[0];
+            return 0;
+        }
+        if(status == MX_ERR_NOT_FOUND)     // netd has no dns.cfg: try DNS_DEFAULT
+            return resolve_direct(name, address);
+        if(status != MX_OK)
+            fprintf(stderr, "wget: %s: %s\n", name, strerror(-status));
+        return -1;
+    }
+    return resolve_direct(name, address);
+}
+
 #define IO_SIZE         16384
 #define MAX_REDIRECTS   10
 
 static int quiet;
 
 static void usage(void) {
-    fprintf(stderr, "usage: wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] http[s]://host[:port]/path\n");
+    fprintf(stderr, "usage: wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] [http[s]://]host[:port][/path]\n"
+            "  wget https://example.com/      saves index.html\n"
+            "  wget -O - http://10.0.2.2:8000/a.txt   prints it\n");
     exit(1);
 }
 
@@ -205,8 +242,10 @@ static int parse_url(const char *s, url_t *u) {
         s += 8;
         u->https = 1;
         u->port = 443;
+    } else if(strstr(s, "://") != NULL) {
+        return -1;          // ftp:// and the like
     } else {
-        return -1;
+        u->port = 80;       // "example.com/x" = http://example.com/x
     }
     const char *end = s;
     while(*end && *end != '/' && *end != '?' && *end != '#')
@@ -285,6 +324,11 @@ static int conn_open(conn_t *c, const url_t *u) {
     if(resolve_ipv4(u->host, &peer.sin_addr) < 0) {
         fprintf(stderr, "wget: cannot resolve host: %s\n", u->host);
         return -1;
+    }
+    if(!quiet) {
+        char ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
+        fprintf(stderr, "connecting to %s (%s):%d\n", u->host, ip, u->port);
     }
     c->fd = socket(AF_INET, SOCK_STREAM, 0);
     if(c->fd < 0) {
@@ -492,6 +536,8 @@ int main(int argc, char **argv) {
             if(++i >= argc || out_name)
                 usage();
             out_name = argv[i];
+        } else if(strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
         } else if(strcmp(argv[i], "-q") == 0) {
             quiet = 1;
         } else if(strcmp(argv[i], "--no-check-certificate") == 0) {
@@ -503,6 +549,7 @@ int main(int argc, char **argv) {
         } else if(strncmp(argv[i], "--ca-certificate=", 17) == 0) {
             tls_opt.ca_file = argv[i] + 17;
         } else if(argv[i][0] == '-' && argv[i][1]) {
+            fprintf(stderr, "wget: unknown option %s\n", argv[i]);
             usage();
         } else if(url_text == NULL) {
             url_text = argv[i];
@@ -511,8 +558,12 @@ int main(int argc, char **argv) {
         }
     }
     url_t url;
-    if(url_text == NULL || parse_url(url_text, &url) < 0)
+    if(url_text == NULL)
         usage();
+    if(parse_url(url_text, &url) < 0) {
+        fprintf(stderr, "wget: bad or unsupported URL: %s (http:// or https:// only)\n", url_text);
+        return 1;
+    }
 
     // The file is named after the URL given (as GNU wget does), not a redirect
     char default_name[256];
@@ -556,7 +607,8 @@ int main(int argc, char **argv) {
             return 1;
         }
         if(!quiet)
-            fprintf(stderr, "HTTP %d: %s://%s%s\n", resp.status, url.https ? "https" : "http", url.host, url.path);
+            fprintf(stderr, "HTTP %d: %s://%s%s%s\n", resp.status, url.https ? "https" : "http", url.host,
+                    host_header + strlen(url.host), url.path);
         int redirect = resp.status == 301 || resp.status == 302 || resp.status == 303 ||
                        resp.status == 307 || resp.status == 308;
         if(!redirect)
