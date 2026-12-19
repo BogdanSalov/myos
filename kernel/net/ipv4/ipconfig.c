@@ -4,7 +4,7 @@
  *
  *     ip=a.b.c.d[/len]    address of eth0
  *     ip=off              leave eth0 down, unconfigured
- *     ip=dhcp             eth0 up without an address: the program dhcpc (started
+ *     ip=dhcp             eth0 up without an address: netd (started
  *                         by init, /config/init.cfg) asks a DHCP server
  *     ip=qemu             10.0.2.15/24, gateway 10.0.2.2 (QEMU's user network)
  *     gw=a.b.c.d          default route (default 10.0.2.2 only with ip=qemu;
@@ -83,7 +83,7 @@ void ip_auto_config() {
     }
     if(strcmp(mode, "dhcp") == 0) {
         netdev_set_up(dev, 1);
-        printk("net: %s up, the address comes from DHCP (dhcpc)%s\n", dev->name,
+        printk("net: %s up, the address comes from DHCP (netd)%s\n", dev->name,
                have_ip ? "" : ": real computer, no ip=");
         return;
     }

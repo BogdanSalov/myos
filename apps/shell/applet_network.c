@@ -40,6 +40,12 @@ typedef struct {
 static network_status_t network;
 static netd_client_t netd = NETD_CLIENT_INITIALIZER;
 static int netd_connected;
+/* netd's change events: the state is read again only after one (or the
+ * fallback period); without a watch the applet polls. */
+static mx_handle_t netd_watch = MX_HANDLE_INVALID;
+static int network_stale = 1;
+static mx_time_t next_full_read;
+#define NETWORK_FALLBACK_MS 15000
 static netd_interface_t interfaces[NETD_MAX_INTERFACES];
 static uint32_t interface_count;
 static netd_interface_t previous_interfaces[NETD_MAX_INTERFACES];
@@ -112,12 +118,34 @@ static int connect_netd(void) {
     if(netd_client_open(&netd) != MX_OK)
         return 0;
     netd_connected = 1;
+    if(netd_client_watch(&netd, NETD_EVENT_INTERFACES | NETD_EVENT_DHCP |
+                         NETD_EVENT_WIFI_SCAN | NETD_EVENT_WIFI_CONNECT |
+                         NETD_EVENT_WIFI_SAVED, &netd_watch) != MX_OK)
+        netd_watch = MX_HANDLE_INVALID;
     return 1;
 }
 
 static void lost_netd(void) {
     netd_client_close(&netd);
+    if(netd_watch != MX_HANDLE_INVALID)
+        mx_handle_close(netd_watch);
+    netd_watch = MX_HANDLE_INVALID;
     netd_connected = 0;
+    network_stale = 1;
+}
+
+/* Takes the queued events: nonzero when something changed or netd went away */
+static int take_events(void) {
+    netd_event_t event;
+    int any = 0;
+    mx_status_t status;
+    while((status = netd_watch_read(netd_watch, 0, &event)) == MX_OK)
+        any = 1;
+    if(status == MX_ERR_PEER_CLOSED || status == MX_ERR_BAD_HANDLE) {
+        lost_netd();
+        any = 1;
+    }
+    return any;
 }
 
 static network_status_t read_network(void) {
@@ -140,12 +168,13 @@ static network_status_t read_network(void) {
         if(interface->flags & IFF_LOOPBACK)
             continue;
         interfaces[interface_count++] = *interface;
+        uint32_t address = netd_interface_ipv4(interface, NULL);
         if(is_wifi(interface->name) && !wifi_ipv4)
-            wifi_ipv4 = interface->ipv4_address;
+            wifi_ipv4 = address;
         net_state_t state = read_link(interface);
         uint32_t ipv4 = 0;
-        if(state == NET_LINK && interface->ipv4_address != 0) {
-            ipv4 = interface->ipv4_address;
+        if(state == NET_LINK && address != 0) {
+            ipv4 = address;
             state = NET_IPV4;
         }
         if(state > best.state) {
@@ -288,6 +317,7 @@ static void connect_selected(void *unused) {
         set_message(COLOR_ERROR, join_error(status));
     else
         message_until = 0; /* the connection state takes over */
+    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -297,6 +327,7 @@ static void disconnect_current(void *unused) {
     mx_status_t status = netd_client_wifi_disconnect(&netd);
     if(status != MX_OK)
         set_message(COLOR_ERROR, "Could not disconnect");
+    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -317,6 +348,7 @@ static void forget_selected(void *unused) {
     } else {
         set_message(COLOR_ERROR, "Could not forget the network");
     }
+    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     layout_details();
     redraw_popup();
@@ -334,6 +366,7 @@ static void start_scan(void *unused) {
         set_message(COLOR_ERROR, "Could not start a scan");
     else
         message_until = 0;
+    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -470,7 +503,23 @@ static int update_network(void) {
     return changed;
 }
 
+/* The panel's update: a full read only after an event, an action or the fallback period */
+static int poll_network(void) {
+    mx_time_t now = mx_clock_get_monotonic();
+    if(netd_connected && netd_watch != MX_HANDLE_INVALID && take_events())
+        network_stale = 1;
+    if(!network_stale && netd_watch != MX_HANDLE_INVALID && now < next_full_read &&
+       !(message_until && now >= message_until))
+        return 0;
+    network_stale = 0;
+    next_full_read = now + MX_MSEC(NETWORK_FALLBACK_MS);
+    return update_network();
+}
+
 static unsigned network_interval(void) {
+    /* With a watch the check is one channel read: often, so events show at once */
+    if(netd_watch != MX_HANDLE_INVALID)
+        return 200;
     int busy = wifi_valid &&
         (wifi.scan.state == WIFI_SCAN_ACTIVE || wifi_joining(wifi.connect.state) ||
          wifi.autojoin ||
@@ -514,10 +563,14 @@ static void paint_interface_row(gui_renderer_t *renderer, gui_rect_t bounds,
         return;
 
     const netd_interface_t *interface = &interfaces[index];
+    uint32_t address = netd_interface_ipv4(interface, NULL);
     const char *status = "Down";
     if(interface->flags & IFF_UP) {
         status = interface->flags & IFF_RUNNING ? "Link" : "No link";
-        if(interface->ipv4_address)
+        if(interface->mode == NETD_MODE_DHCP && interface->dhcp_state != NETD_DHCP_BOUND &&
+           interface->dhcp_state != NETD_DHCP_RENEWING && (interface->flags & IFF_RUNNING))
+            status = "DHCP...";
+        if(address)
             status = "IPv4";
         if(read_link(interface) == NET_JOINING)
             status = "Connecting";
@@ -527,14 +580,13 @@ static void paint_interface_row(gui_renderer_t *renderer, gui_rect_t bounds,
                     bounds.w - 16, interface->name, SHELL_PANEL_TEXT, 1);
     char details[64];
     char ip[INET_ADDRSTRLEN];
-    if(interface->ipv4_address &&
-       inet_ntop(AF_INET, &interface->ipv4_address, ip, sizeof(ip)))
+    if(address && inet_ntop(AF_INET, &address, ip, sizeof(ip)))
         snprintf(details, sizeof(details), "%s  %s", status, ip);
     else
         snprintf(details, sizeof(details), "%s", status);
     gui_render_text(renderer, bounds.x + 8, bounds.y + 17,
                     bounds.w - 16, details,
-                    interface->ipv4_address ? COLOR_GOOD : SHELL_PANEL_MUTED, 1);
+                    address ? COLOR_GOOD : SHELL_PANEL_MUTED, 1);
 }
 
 static void paint_signal(gui_renderer_t *renderer, int right, int bottom, int level) {
@@ -645,6 +697,7 @@ static void open_network_details(gui_window_t *popup, gui_redraw_t *dirty) {
     gui_widgets_init(&network_widgets, popup, dirty);
     gui_renderer_init_software(&network_renderer, &popup->canvas);
     network_popup_open = 1;
+    network_stale = 1;      /* the next read takes the network list too */
     int w = popup->canvas.width - 2 * POPUP_MARGIN;
     int h = popup->canvas.height;
 
@@ -876,7 +929,7 @@ const shell_applet_t shell_network_applet = {
     .width = 96,
     .interval_ms = 2000,
     .interval = network_interval,
-    .update = update_network,
+    .update = poll_network,
     .draw = draw_network,
     .details_width = POPUP_WIDTH,
     .details_height = IFACE_TOP + IFACE_ROW_HEIGHT + POPUP_MARGIN,

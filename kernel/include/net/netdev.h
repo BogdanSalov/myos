@@ -29,6 +29,7 @@
 #define ETH_P_ARP       0x0806
 
 typedef struct netdev netdev_t;
+struct wireless_ops;
 
 typedef struct netdev_stats {
     uint64_t rx_packets, rx_bytes, rx_errors, rx_dropped;
@@ -70,6 +71,7 @@ struct netdev {
     volatile uint32_t scheduled;
     void *priv;                     // the driver's
     void *ip_ptr;                   // IPv4 (kernel/net/ipv4/devinet.c), opaque here
+    const struct wireless_ops *wireless;    // Wi-Fi control (net/wireless.h), NULL: none
     netdev_stats_t stats;           // atomic adds (netdev_stat_add)
 };
 
@@ -98,6 +100,8 @@ netdev_t *netdev_get(int i);                    // i = 0 .. netdev_count() - 1
 int netdev_count();
 // Up / down (IFF_UP): runs the notifiers
 int netdev_set_up(netdev_t *dev, int up);
+// MTU: Ethernet 68..1500 (the receive buffers), others 68..65535. Runs the notifiers (CHANGE)
+int netdev_set_mtu(netdev_t *dev, uint32_t mtu);
 
 // Send a frame whose link header is there already. Takes nb: 0 or -errno
 int dev_queue_xmit(netbuf_t *nb);
@@ -109,6 +113,15 @@ void netdev_add_protocol(uint16_t type, void (*handler)(netbuf_t *nb));
 void netdev_notifier_register(void (*fn)(netdev_t *dev, int event));
 // Periodic work in the net thread (ARP timers): fn(now_ns) about every 250 ms or more often
 void net_timer_register(void (*fn)(uint64_t now_ns));
+// The timers run on the next pass of the net thread (any context)
+void net_kick();
+/*
+ * State changes for the control channel (kernel/net/netctl.c): the layers
+ * post what changed (NETCTL_EV_* bits of shared/net/netctl.h) for a device
+ * (NULL: not one device); the one sink registered gets it. Any context
+ */
+void netdev_event_post(netdev_t *dev, uint32_t events);
+void netdev_event_sink(void (*fn)(netdev_t *dev, uint32_t events));
 
 // ioctl on a socket for an interface (SIOCGIFFLAGS...): -ENOIOCTLCMD if not one of these
 #define ENOIOCTLCMD     515     // kernel only: "not mine, try the next handler"

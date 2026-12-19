@@ -202,6 +202,7 @@
 #define SYS_CPRNG_DRAW      1050    // cprng_draw(buf, len): random bytes (kernel/drivers/random/random.c)
 #define SYS_CPRNG_ADD_ENTROPY 1051  // cprng_add_entropy(buf, len <= 256): mixed into the pool
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (kernel/drivers/input/input.c)
+#define SYS_NET_CONNECT     1061    // net_connect(kind, flags, int32_t *out) (kernel/net/netctl.c)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

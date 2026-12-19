@@ -209,6 +209,16 @@ mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);
 mx_status_t mx_input_connect(uint32_t device, uint32_t options, mx_handle_t *out);
 
 /*
+ * --- Network control ------------------------------------------------------
+ * connect: a new channel to the kernel's network stack (MX_NET_CONTROL:
+ * every message written is a request whose reply is queued before the write
+ * returns; MX_NET_EVENTS: the kernel writes state change events to it),
+ * options 0. The messages are kernel/include/shared/net/netctl.h; netd is
+ * the one that connects, programs ask netd (lib/libnetd)
+ */
+mx_status_t mx_net_connect(uint32_t kind, uint32_t options, mx_handle_t *out);
+
+/*
  * --- Random numbers ------------------------------------------------------
  * draw: len bytes of the kernel CRNG (ChaCha20, seeded from the entropy pool);
  * waits until the pool was seeded once (only early in boot without a CPU
