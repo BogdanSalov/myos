@@ -51,6 +51,9 @@ struct gui_widget {
     int placed;
     gui_widget_t *parent, *children, *next;
     gui_widgets_t *tree;
+    /* Hidden with its children: not drawn, gets no input or focus
+     * (gui_widget_set_hidden). */
+    int hidden;
     /* Optional context menu (right click, Menu key, Shift+F10) of the widget
      * and its children: open one with gui_menu_open (gui_menu.h) at window
      * point x, y and return nonzero, or return 0 to let the parent's hook
@@ -97,6 +100,11 @@ void gui_widget_invalidate(gui_widget_t *);
 gui_rect_t gui_widget_window_bounds(gui_widget_t *);
 void gui_widgets_paint(gui_widgets_t *, gui_renderer_t *);
 int gui_widgets_event(gui_widgets_t *, const gui_event_t *);
+/* Hide or show a widget with its children (pages of tabs, optional parts).
+ * Hiding drops the hover, focus and capture inside it. */
+void gui_widget_set_hidden(gui_widget_t *, int hidden);
+/* Attached and neither it nor an ancestor is hidden. */
+int gui_widget_shown(const gui_widget_t *);
 /* Move keyboard focus to an attached focusable widget, or clear it with NULL. */
 void gui_widget_focus(gui_widgets_t *, gui_widget_t *);
 

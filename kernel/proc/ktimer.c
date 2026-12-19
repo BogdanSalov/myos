@@ -105,6 +105,7 @@ static void htimer_main() {
             continue;
         f = irq_save();
         // 0: no timer armed, sleep until one is
+        waitq_reason("timers");
         waitq_sleep_seq(&htimer_wq, seq, next ? next - now : 0);
         irq_restore(f);
     }

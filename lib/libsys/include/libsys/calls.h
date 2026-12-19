@@ -189,6 +189,8 @@ mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_res
  * first (the kernel stops listing after a few thousand)
  */
 mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32_t max, uint32_t *count);
+// The threads of pid (0: the caller), main first, from /proc/<pid>/threads
+mx_status_t mx_process_list_threads(int32_t pid, mx_thread_record_t *out, uint32_t max, uint32_t *count);
 mx_status_t mx_object_get_stats(mx_object_stats_t *out);
 mx_status_t mx_object_list(mx_object_record_t *out, uint32_t max, uint32_t *count);
 // Processes (pid and name), in /proc's order

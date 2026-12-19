@@ -109,6 +109,7 @@ static int64_t futex_wait(page_dir_t *pdir, uint64_t uaddr, int private, uint32_
         return -EAGAIN;
     }
     // sched_lock is let go once the thread is in the queue (taken again after)
+    waitq_reason("futex");
     int r = waitq_sleep_check_lock(bucket(&w.key), ns, &sched_lock, wait_check, &w);
     sched_unlock_irqrestore(f);
     if(r == 1)

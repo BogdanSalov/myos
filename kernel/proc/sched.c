@@ -827,10 +827,14 @@ static void account(cpu_t *c, thread_t *t, int user) {
     }
     process_t *p = thread_proc(t);
     p->cpu_ns += d;
-    if(user)
+    t->cpu_ns += d;
+    if(user) {
         p->user_ns += d;
-    else
+        t->user_ns += d;
+    } else {
         p->sys_ns += d;
+        t->sys_ns += d;
+    }
 }
 
 /**
@@ -1006,6 +1010,12 @@ uint64_t schedule(uint64_t rsp, int force) {
         c->prev = cur;      // free once this CPU leaves its stack (isr_after_switch)
         c->push_prev = push;
         c->nr_switches++;
+        if(cur != c->idle) {
+            if(alive)
+                cur->nivcsw++;
+            else
+                cur->nvcsw++;
+        }
     }
     next->on_cpu = c->id;
     next->last_cpu = c->id;
@@ -1344,17 +1354,18 @@ int get_nthreads() {
  * /proc/sched: the run queue of each CPU
  */
 void sched_text(textbuf_t *t) {
-    tb_printf(t, "CPU  Running          Queued  Load  Switches    Wakeups     Pulled   Pushed\n");
+    tb_printf(t, "CPU  Running          Queued  Load  Switches    Wakeups     Pulled   Pushed   IdleMs\n");
     for(int i = 0; i < cpu_count(); i++) {
         cpu_t *c = get_cpu(i);
         if(!c->online || !c->sched_ready)
             continue;
         thread_t *cur = c->current;
         process_t *p = cur ? thread_proc(cur) : NULL;
-        tb_printf(t, "%-4d %-16s %-7d %-5d %-11lu %-11lu %-8lu %lu\n", c->id,
+        tb_printf(t, "%-4d %-16s %-7d %-5d %-11lu %-11lu %-8lu %-8lu %lu\n", c->id,
                   (p && cur != c->idle) ? p->name : "-", c->rq_len, cpu_load(c),
                   (unsigned long) c->nr_switches, (unsigned long) c->nr_wakeups,
-                  (unsigned long) c->nr_pulled, (unsigned long) c->nr_pushed);
+                  (unsigned long) c->nr_pulled, (unsigned long) c->nr_pushed,
+                  (unsigned long) (c->idle_ns / 1000000));
     }
     tb_printf(t, "Threads: %d, processes: %d\n", n_threads, n_proc);
 }

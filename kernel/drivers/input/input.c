@@ -230,6 +230,7 @@ static void input_main() {
         if(any)
             continue;
         uint64_t f = irq_save();
+        waitq_reason("input");
         waitq_sleep_seq(&input_wq, seq, 0);
         irq_restore(f);
     }

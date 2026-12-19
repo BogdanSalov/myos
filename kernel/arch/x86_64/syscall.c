@@ -631,6 +631,7 @@ static uint64_t sys_wait4(uint64_t pid, uint64_t status, uint64_t options, uint6
             // Until one of our children stops (proc_exit_notify wakes child_wq)
             sched_unlock_irqrestore(flags);
             uint64_t f = irq_save();
+            waitq_reason("waitpid");
             waitq_sleep_seq(&me->child_wq, seq, 0);
             irq_restore(f);
             continue;

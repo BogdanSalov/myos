@@ -28,6 +28,7 @@
 #include <mm/memory.h>
 #include <shared/errno.h>
 #include <shared/sched.h>
+#include <drivers/pit.h>
 #include <arch/x86_64/idt.h>
 
 // The next thread id: taken with one atomic add (two CPUs that fork at the same
@@ -59,6 +60,7 @@ thread_t *create_thread() {
     thread->time = 10;
     thread->state = PROC_NEW;
     thread->on_cpu = -1;
+    thread->start_ticks = get_total_ticks();
     memset(&thread->affinity, 0xff, sizeof(thread->affinity)); // any CPU
     thread->next = thread;
     thread->prec = thread;

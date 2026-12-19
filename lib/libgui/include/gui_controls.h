@@ -88,4 +88,61 @@ typedef struct {
 void gui_image_init(gui_image_t *, gui_rect_t, const uint8_t *rgba,
                     uint32_t width, uint32_t height, int fit, uint32_t background);
 
+/* A plain area: fills its bounds with background and draws the edges
+ * named in borders (GUI_PANEL_*) in border. A container for other widgets
+ * (attach them to panel.widget); it takes no input itself. */
+enum { GUI_PANEL_TOP = 1, GUI_PANEL_BOTTOM = 2, GUI_PANEL_LEFT = 4, GUI_PANEL_RIGHT = 8 };
+
+typedef struct {
+    gui_widget_t widget;
+    uint32_t background, border;
+    unsigned borders;
+} gui_panel_t;
+
+void gui_panel_init(gui_panel_t *, uint32_t background, uint32_t border, unsigned borders);
+
+/* A horizontal bar showing a fraction (0..1000 permille) with a text over
+ * it ("CPU 12%"). gui_meter_set redraws only when something changed. */
+#define GUI_METER_TEXT 64
+
+typedef struct {
+    gui_widget_t widget;
+    int permille;
+    char text[GUI_METER_TEXT];
+    uint32_t background, fill, foreground, border;
+} gui_meter_t;
+
+void gui_meter_init(gui_meter_t *, uint32_t fill);
+void gui_meter_set(gui_meter_t *, int permille, const char *text);
+
+/* Tabs: a row of titles, each with an optional page: any widget the
+ * program attached and placed (usually all in the same spot). The chosen
+ * tab's page is shown, the others are hidden (gui_widget_set_hidden), so
+ * only that page is drawn and gets input. Click a title, or Left/Right while
+ * the tab row has the focus. changed runs after a switch made by the user or
+ * by gui_tabs_select. */
+#define GUI_TABS_MAX    12
+#define GUI_TABS_HEIGHT 28
+
+typedef struct gui_tabs gui_tabs_t;
+
+struct gui_tabs {
+    gui_widget_t widget;
+    const char *labels[GUI_TABS_MAX];   /* Borrowed. */
+    gui_widget_t *pages[GUI_TABS_MAX];  /* NULL: the tab has no page widget. */
+    int count, selected;
+    void (*changed)(gui_tabs_t *, int index);
+    void *data;
+    uint32_t background, foreground, active_background, active_foreground,
+             accent, line, hover;
+};
+
+void gui_tabs_init(gui_tabs_t *, void (*changed)(gui_tabs_t *, int), void *data);
+/* Its index, or -1 when full. The page is hidden unless it is the first. */
+int gui_tabs_add(gui_tabs_t *, const char *label, gui_widget_t *page);
+/* Show tab index. */
+void gui_tabs_select(gui_tabs_t *, int index);
+/* The tab under window point x, y, or -1. */
+int gui_tabs_at(const gui_tabs_t *, int x, int y);
+
 #endif

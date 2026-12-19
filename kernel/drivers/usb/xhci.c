@@ -1339,6 +1339,7 @@ void xhci_hotplug_main() {
                     port_event(xc, p);
         }
         uint64_t f = irq_save();
+        waitq_reason("usb-hotplug");
         waitq_sleep_seq(&hotplug_wq, seq, (polled ? 100 : 2000) * NSEC_PER_MSEC);
         irq_restore(f);
     }
@@ -1419,6 +1420,7 @@ void xhci_io_main() {
         }
         mutex_unlock(&io_mutex);
         uint64_t f = irq_save();
+        waitq_reason("usb-io");
         waitq_sleep_seq(&io_wq, seq, (poll_fast ? 1 : retry_pending ? 10 : 1000) * NSEC_PER_MSEC);
         irq_restore(f);
     }

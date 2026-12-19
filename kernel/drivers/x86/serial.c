@@ -143,6 +143,7 @@ static void serial_rx_main() {
             uint32_t seq = waitq_seq(&rx_wq);
             if(tail != load_acquire32(&rx_head))
                 break;
+            waitq_reason("serial");
             waitq_sleep_seq(&rx_wq, seq, 0);
         }
         uint32_t head = load_acquire32(&rx_head);

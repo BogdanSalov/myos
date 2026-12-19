@@ -107,6 +107,7 @@ static int64_t pipe_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
             spin_unlock_irqrestore(&p->lock, flags);
             return -EAGAIN;
         }
+        waitq_reason("pipe");
         int r = waitq_sleep_lock(&p->wq, 0, &p->lock);
         spin_unlock_irqrestore(&p->lock, flags);
         if(r < 0 || (me && proc_interrupted(me)))
@@ -148,6 +149,8 @@ static int64_t pipe_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n)
             spin_unlock_irqrestore(&p->lock, flags);
             return done ? (int64_t) done : -EAGAIN;
         }
+        if(k == 0)
+            waitq_reason("pipe");
         int r = (k == 0) ? waitq_sleep_lock(&p->wq, 0, &p->lock) : 0;     // full: wait for the reader
         spin_unlock_irqrestore(&p->lock, flags);
         if(r < 0 || (me && proc_interrupted(me)))

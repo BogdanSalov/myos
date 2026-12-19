@@ -42,6 +42,7 @@
 #include <shared/sysinfo.h>
 #include <fs/vfs.h>
 #include <fs/procfs.h>
+#include <fs/tty.h>
 #include <fs/textbuf.h>
 #include <mm/kheap.h>
 #include <proc/info.h>
@@ -298,6 +299,54 @@ static int gen_status(text_t *t, int pid) {
     put_kb(t, "Heap", p.heap_kb);
     put_kb(t, "Mapped", p.mapped_kb);
     put_kb(t, "KernelStack", p.kernel_stack_kb);
+    put(t, "Sid:            %d\n", p.sid);
+    if(p.tty < 0)
+        put(t, "Tty:            -\n");
+    else if(p.tty == TTY_SERIAL)
+        put(t, "Tty:            ttyS0\n");
+    else
+        put(t, "Tty:            pts/%d\n", p.tty);
+    put(t, "Threads:        %d\n", p.threads);
+    put(t, "ThreadsActive:  %d\n", p.active_threads);     // running or ready
+    put(t, "Handles:        %d\n", p.handles);
+    put(t, "UserMs:         %lu\n", (unsigned long) p.user_ms);
+    put(t, "SysMs:          %lu\n", (unsigned long) p.sys_ms);
+    // Linux names and layout: 16 hex digits, bit sig - 1
+    put(t, "SigPnd:         %016lx\n", (unsigned long) p.sig_pending);
+    put(t, "SigBlk:         %016lx\n", (unsigned long) p.sig_blocked);
+    put(t, "SigIgn:         %016lx\n", (unsigned long) p.sig_ignored);
+    put(t, "SigCgt:         %016lx\n", (unsigned long) p.sig_caught);
+    return VFS_OK;
+}
+
+/*
+ * One line per thread (main first): tid state cpu wait timeout cpu/user/sys ms,
+ * voluntary/involuntary switches, start, user stack, signals, affinity, TLS.
+ * lib/libsys/src/inspect.c parses it (mx_process_list_threads): keep both in step
+ */
+static int gen_threads(text_t *t, int pid) {
+    static thread_info_t list[256];     // the procfs lock is held
+    static const char *states[] = {"running", "ready", "sleeping", "exited"};
+    int n = proc_thread_info(pid, list, 256);
+    if(n < 0)
+        return VFS_ENOENT;
+    put(t, "Tid      State     Cpu  Wait     Timeout  CpuMs      UserMs     SysMs      "
+           "Vcsw       Ivcsw      StartMs    StackKb  SigPnd           SigBlk           "
+           "Affinity         Tls\n");
+    for(int i = 0; i < n; i++) {
+        thread_info_t *x = &list[i];
+        char timeout[24];
+        if(x->timeout_ms < 0)
+            strcpy(timeout, "-");
+        else
+            snprintf(timeout, sizeof(timeout), "%ld", (long) x->timeout_ms);
+        put(t, "%-8d %-9s %-4d %-8s %-8s %-10lu %-10lu %-10lu %-10lu %-10lu %-10lu %-8lu %016lx %016lx %016lx %lx\n",
+            x->tid, states[x->state], x->cpu, x->wait, timeout, (unsigned long) x->cpu_ms,
+            (unsigned long) x->user_ms, (unsigned long) x->sys_ms, (unsigned long) x->nvcsw,
+            (unsigned long) x->nivcsw, (unsigned long) x->start_ms, (unsigned long) x->stack_kb,
+            (unsigned long) x->sig_pending, (unsigned long) x->sig_blocked,
+            (unsigned long) x->affinity, (unsigned long) x->tls);
+    }
     return VFS_OK;
 }
 
@@ -475,6 +524,7 @@ static const pfile_t pid_files[] = {
     {"fd", gen_fd, 0},
     {"maps", gen_maps, 0},
     {"handles", gen_handles, GEN_BIG},
+    {"threads", gen_threads, GEN_BIG},
 };
 #define N_PID ((int) (sizeof(pid_files) / sizeof(pid_files[0])))
 

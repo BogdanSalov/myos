@@ -1001,7 +1001,48 @@ static int object_listed(mx_koid_t koid, mx_object_record_t *out) {
     return 0;
 }
 
+static pthread_mutex_t inspect_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *inspect_blocked(void *arg) {
+    (void) arg;
+    pthread_mutex_lock(&inspect_lock);
+    pthread_mutex_unlock(&inspect_lock);
+    return NULL;
+}
+
+// /proc/<pid>/threads through libsys: this thread runs, another one waits on a futex
+static void test_inspect_threads(void) {
+    static mx_thread_record_t th[16];
+    uint32_t n = 0;
+    check("inspect: threads of the caller (main thread running)",
+          mx_process_list_threads(0, th, 16, &n) == MX_OK && n >= 1 && th[0].tid == getpid() &&
+          th[0].state == MX_THREAD_RUNNING && th[0].affinity != 0);
+    pthread_mutex_lock(&inspect_lock);
+    pthread_t t;
+    int futex = 0;
+    if(pthread_create(&t, NULL, inspect_blocked, NULL) == 0) {
+        for(int i = 0; i < 100 && !futex; i++) {
+            n = 0;
+            mx_process_list_threads(0, th, 16, &n);
+            for(uint32_t j = 1; j < n && j < 16; j++)
+                if(th[j].state == MX_THREAD_SLEEPING && strcmp(th[j].wait, "futex") == 0)
+                    futex = 1;
+            if(!futex)
+                sleep_ms(10);
+        }
+        pthread_mutex_unlock(&inspect_lock);
+        pthread_join(t, NULL);
+    } else {
+        pthread_mutex_unlock(&inspect_lock);
+    }
+    check("inspect: a second thread blocked on a mutex waits on a futex", futex);
+    n = 99;
+    check("inspect: threads of no process: NOT_FOUND",
+          mx_process_list_threads(99999, th, 16, &n) == MX_ERR_NOT_FOUND && n == 0);
+}
+
 static void test_inspect(char *self) {
+    test_inspect_threads();
     mx_object_stats_t s0, s1;
     mx_status_t st0;
     st0 = mx_object_get_stats(&s0);
@@ -1045,6 +1086,7 @@ static void test_inspect(char *self) {
     mx_object_record_t o;
     check("inspect: the object list has the channel end",
           object_listed(ic0.koid, &o) && o.type == MX_OBJ_TYPE_CHANNEL && o.handle_count == 1 && o.ref_count >= 1);
+    check("inspect: and its peer and details", o.peer_koid == ic1.koid && strcmp(o.info, "queued=1") == 0);
 
     // The other end goes to a child: its list shows it, with our end as peer
     mx_handle_t ph = 0;
@@ -1059,6 +1101,19 @@ static void test_inspect(char *self) {
             if(recs[i].koid == ic1.koid && recs[i].peer_koid == ic0.koid)
                 found = 1;
     check("inspect: a moved channel end is in the child's list", found);
+    // Its one thread sleeps (sleep_ms in a loop) with a timeout
+    static mx_thread_record_t th[8];
+    uint32_t tn = 0;
+    int asleep = 0;
+    for(int i = 0; i < 100 && !asleep; i++) {
+        tn = 0;
+        if(mx_process_list_threads(pi.pid, th, 8, &tn) == MX_OK && tn == 1 && th[0].tid == pi.pid &&
+           th[0].state == MX_THREAD_SLEEPING && strcmp(th[0].wait, "sleep") == 0 && th[0].timeout_ms >= 0)
+            asleep = 1;
+        else
+            sleep_ms(20);
+    }
+    check("inspect: the child's thread sleeps (wait reason, timeout)", asleep);
     check("inspect: and no more in ours", find_handle(0, c[1], NULL) == NULL);
     r = find_handle(0, ph, NULL);
     char want[24];

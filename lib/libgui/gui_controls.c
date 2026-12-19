@@ -1,5 +1,7 @@
 #include <gui_controls.h>
 #include <input.h>
+#include <gui_text.h>
+#include <string.h>
 
 static void label_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
@@ -169,4 +171,146 @@ void gui_image_init(gui_image_t *image, gui_rect_t r, const uint8_t *rgba,
     *image = (gui_image_t){.rgba = rgba, .width = width, .height = height,
                           .fit = fit, .background = background};
     gui_widget_init(&image->widget, &ops, r);
+}
+
+static void panel_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                        gui_rect_t r, unsigned state) {
+    (void)state;
+    gui_panel_t *panel = (gui_panel_t *)widget;
+    gui_render_fill(renderer, r, panel->background);
+    if(panel->borders & GUI_PANEL_TOP)
+        gui_render_fill(renderer, (gui_rect_t){r.x, r.y, r.w, 1}, panel->border);
+    if(panel->borders & GUI_PANEL_BOTTOM)
+        gui_render_fill(renderer, (gui_rect_t){r.x, r.y + r.h - 1, r.w, 1}, panel->border);
+    if(panel->borders & GUI_PANEL_LEFT)
+        gui_render_fill(renderer, (gui_rect_t){r.x, r.y, 1, r.h}, panel->border);
+    if(panel->borders & GUI_PANEL_RIGHT)
+        gui_render_fill(renderer, (gui_rect_t){r.x + r.w - 1, r.y, 1, r.h}, panel->border);
+}
+
+void gui_panel_init(gui_panel_t *panel, uint32_t background, uint32_t border, unsigned borders) {
+    static const gui_widget_ops_t ops = {.paint = panel_paint, .ignores_state = 1};
+    *panel = (gui_panel_t){.background = background, .border = border, .borders = borders};
+    gui_widget_init(&panel->widget, &ops, (gui_rect_t){0});
+}
+
+static void meter_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                        gui_rect_t r, unsigned state) {
+    (void)state;
+    gui_meter_t *m = (gui_meter_t *)widget;
+    gui_render_fill(renderer, r, m->background);
+    int w = (int)((int64_t)(r.w - 2) * m->permille / 1000);
+    if(w > 0) gui_render_fill(renderer, (gui_rect_t){r.x + 1, r.y + 1, w, r.h - 2}, m->fill);
+    gui_render_outline(renderer, r, m->border);
+    if(m->text[0] && r.w > 12)
+        gui_render_text(renderer, r.x + 6, r.y + (r.h - 15) / 2, r.w - 12, m->text, m->foreground, 1);
+}
+
+void gui_meter_init(gui_meter_t *m, uint32_t fill) {
+    static const gui_widget_ops_t ops = {.paint = meter_paint, .ignores_state = 1};
+    *m = (gui_meter_t){.fill = fill, .background = 0x141A24, .foreground = 0xEDF2FA,
+                       .border = 0x354258};
+    gui_widget_init(&m->widget, &ops, (gui_rect_t){0});
+}
+
+void gui_meter_set(gui_meter_t *m, int permille, const char *text) {
+    if(permille < 0) permille = 0;
+    if(permille > 1000) permille = 1000;
+    if(!text) text = "";
+    if(permille == m->permille && strncmp(text, m->text, sizeof(m->text) - 1) == 0) return;
+    m->permille = permille;
+    strncpy(m->text, text, sizeof(m->text) - 1);
+    m->text[sizeof(m->text) - 1] = 0;
+    gui_widget_invalidate(&m->widget);
+}
+
+static int tab_width(const char *label) {
+    return gui_text_width(label ? label : "", 1) + 28;
+}
+
+int gui_tabs_at(const gui_tabs_t *tabs, int x, int y) {
+    if(!tabs->widget.tree) return -1;
+    gui_rect_t r = gui_widget_window_bounds((gui_widget_t *)&tabs->widget);
+    if(y < r.y || y >= r.y + r.h) return -1;
+    int pos = r.x + 4;
+    for(int i = 0; i < tabs->count; i++) {
+        int w = tab_width(tabs->labels[i]);
+        if(x >= pos && x < pos + w) return i;
+        pos += w + 2;
+    }
+    return -1;
+}
+
+static void tabs_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                       gui_rect_t r, unsigned state) {
+    gui_tabs_t *tabs = (gui_tabs_t *)widget;
+    gui_render_fill(renderer, r, tabs->background);
+    gui_render_fill(renderer, (gui_rect_t){r.x, r.y + r.h - 1, r.w, 1}, tabs->line);
+    int x = r.x + 4;
+    for(int i = 0; i < tabs->count; i++) {
+        int w = tab_width(tabs->labels[i]);
+        gui_rect_t tab = {x, r.y + 3, w, r.h - 3};
+        int active = i == tabs->selected;
+        if(active) {
+            gui_render_fill(renderer, tab, tabs->active_background);
+            gui_render_fill(renderer, (gui_rect_t){tab.x, tab.y, tab.w, 2}, tabs->accent);
+            if(state & GUI_WIDGET_FOCUSED)
+                gui_render_outline(renderer, tab, tabs->accent);
+        }
+        gui_render_text(renderer, x + 14, tab.y + (tab.h - 15) / 2 + 1, w - 20, tabs->labels[i],
+                        active ? tabs->active_foreground : tabs->foreground, 1);
+        x += w + 2;
+    }
+}
+
+void gui_tabs_select(gui_tabs_t *tabs, int index) {
+    if(index < 0 || index >= tabs->count || index == tabs->selected) return;
+    int old = tabs->selected;
+    if(old >= 0 && tabs->pages[old]) gui_widget_set_hidden(tabs->pages[old], 1);
+    tabs->selected = index;
+    if(tabs->pages[index]) gui_widget_set_hidden(tabs->pages[index], 0);
+    gui_widget_invalidate(&tabs->widget);
+    if(tabs->changed) tabs->changed(tabs, index);
+}
+
+static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
+    gui_tabs_t *tabs = (gui_tabs_t *)widget;
+    if(ev->type == GUI_BUTTON) {
+        if(ev->code == BTN_LEFT && ev->value) {
+            int i = gui_tabs_at(tabs, ev->x, ev->y);
+            if(i >= 0) gui_tabs_select(tabs, i);
+        }
+        return 1;
+    }
+    if(ev->type == GUI_KEY && ev->value) {
+        if(ev->code == KC_LEFT) {
+            gui_tabs_select(tabs, tabs->selected > 0 ? tabs->selected - 1 : tabs->count - 1);
+            return 1;
+        }
+        if(ev->code == KC_RIGHT) {
+            gui_tabs_select(tabs, tabs->selected + 1 < tabs->count ? tabs->selected + 1 : 0);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *data) {
+    static const gui_widget_ops_t ops = {.paint = tabs_paint, .event = tabs_event,
+                                         .focusable = 1};
+    *tabs = (gui_tabs_t){.selected = -1,
+                         .changed = changed, .data = data,
+                         .background = 0x1B2330, .foreground = 0x9AA9BC,
+                         .active_background = 0x2D394B, .active_foreground = 0xEDF2FA,
+                         .accent = 0x5A8FE0, .line = 0x3A4658, .hover = 0x252F3E};
+    gui_widget_init(&tabs->widget, &ops, (gui_rect_t){0});
+}
+
+int gui_tabs_add(gui_tabs_t *tabs, const char *label, gui_widget_t *page) {
+    if(tabs->count >= GUI_TABS_MAX) return -1;
+    tabs->labels[tabs->count] = label;
+    tabs->pages[tabs->count] = page;
+    if(page) gui_widget_set_hidden(page, tabs->count != 0);
+    if(tabs->selected < 0) tabs->selected = 0;
+    return tabs->count++;
 }

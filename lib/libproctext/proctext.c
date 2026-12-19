@@ -145,7 +145,7 @@ int proc_sysinfo(sysinfo_t *s) {
 
 // One process from /proc/<pid>/status
 int proc_status(int pid, procinfo_t *o) {
-    static char text[1024], path[32], word[16];
+    static char text[2048], path[32], word[16];
     snprintf(path, sizeof(path), "/proc/%d/status", pid);
     if(read_text(path, text, sizeof(text)) < 0)
         return -1;
@@ -170,7 +170,26 @@ int proc_status(int pid, procinfo_t *o) {
     o->heap_kb = text_num(text, "Heap");
     o->mapped_kb = text_num(text, "Mapped");
     o->kernel_stack_kb = text_num(text, "KernelStack");
+    o->pgid = text_num(text, "Pgid");
+    o->sid = text_num(text, "Sid");
+    text_str(text, "Tty", word, sizeof(word));
+    o->tty = strncmp(word, "pts/", 4) == 0 ? atoi(word + 4) : strcmp(word, "ttyS0") == 0 ? 16 : -1;
+    o->threads = text_num(text, "Threads");
+    o->active_threads = text_num(text, "ThreadsActive");
+    o->handles = text_num(text, "Handles");
+    o->user_ms = text_num(text, "UserMs");
+    o->sys_ms = text_num(text, "SysMs");
+    o->sig_pending = text_hex(text, "SigPnd");
+    o->sig_blocked = text_hex(text, "SigBlk");
+    o->sig_ignored = text_hex(text, "SigIgn");
+    o->sig_caught = text_hex(text, "SigCgt");
     return 0;
+}
+
+// Value of "key: <hex digits>" (no 0x), 0 if missing
+uint64_t text_hex(char *text, char *key) {
+    char *v = text_field(text, key);
+    return v ? parse_hex(&v) : 0;
 }
 
 // All the processes (by pid): their number, -1 if /proc is missing

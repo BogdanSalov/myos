@@ -156,6 +156,7 @@ void gui_widget_place(gui_widget_t *widget, gui_place_t place) {
 static void paint_children(gui_widget_t *parent, gui_renderer_t *renderer, placement_t space) {
     gui_widgets_t *tree = parent->tree;
     for(gui_widget_t *widget = parent->children; widget; widget = widget->next) {
+        if(widget->hidden) continue;
         placement_t p = place(space, widget->bounds);
         if(p.clip.w <= 0 || p.clip.h <= 0) continue;
         if(widget->ops && widget->ops->paint) {
@@ -183,6 +184,7 @@ void gui_widgets_paint(gui_widgets_t *tree, gui_renderer_t *renderer) {
 static gui_widget_t *hit(gui_widget_t *parent, placement_t space, int x, int y) {
     gui_widget_t *target = NULL;
     for(gui_widget_t *widget = parent->children; widget; widget = widget->next) {
+        if(widget->hidden) continue;
         placement_t p = place(space, widget->bounds);
         gui_rect_t r = p.clip;
         if(x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
@@ -221,7 +223,7 @@ static gui_widget_t *tab_target(gui_widgets_t *tree, int reverse) {
         if(w == tree->focus) {
             if(reverse) return previous;
             after = 1;
-        } else if(w->ops && w->ops->focusable && widget_space(w).clip.w > 0) {
+        } else if(w->ops && w->ops->focusable && gui_widget_shown(w) && widget_space(w).clip.w > 0) {
             if(!reverse && after) return w;
             previous = w;
         }
@@ -304,8 +306,38 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
 }
 
 void gui_widget_focus(gui_widgets_t *tree, gui_widget_t *widget) {
-    if(widget && (widget->tree != tree || !widget->ops || !widget->ops->focusable)) return;
+    if(widget && (widget->tree != tree || !widget->ops || !widget->ops->focusable ||
+                  !gui_widget_shown(widget))) return;
     set_target(&tree->focus, widget);
+}
+
+int gui_widget_shown(const gui_widget_t *widget) {
+    if(!widget || !widget->tree) return 0;
+    for(; widget; widget = widget->parent)
+        if(widget->hidden) return 0;
+    return 1;
+}
+
+static int inside(const gui_widget_t *node, const gui_widget_t *ancestor) {
+    for(; node; node = node->parent)
+        if(node == ancestor) return 1;
+    return 0;
+}
+
+void gui_widget_set_hidden(gui_widget_t *widget, int hidden) {
+    hidden = !!hidden;
+    if(widget->hidden == hidden) return;
+    if(hidden) gui_widget_invalidate(widget);
+    widget->hidden = hidden;
+    gui_widgets_t *tree = widget->tree;
+    if(!tree) return;
+    if(hidden) {
+        if(inside(tree->hover, widget)) set_target(&tree->hover, NULL);
+        if(inside(tree->focus, widget)) set_target(&tree->focus, NULL);
+        if(inside(tree->capture, widget)) set_target(&tree->capture, NULL);
+    } else {
+        gui_widget_invalidate(widget);
+    }
 }
 
 static uint32_t blend(uint32_t a, uint32_t b) {

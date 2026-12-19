@@ -196,6 +196,8 @@ typedef struct mx_object_record {
     mx_signals_t signals;       // the stored state (an fd object's poll state is not in it)
     uint32_t ref_count;         // kernel references (each handle holds one)
     uint32_t handle_count;
+    mx_koid_t peer_koid;        // as in mx_handle_record_t
+    char info[48];
 } mx_object_record_t;
 
 typedef struct mx_object_stats {
@@ -204,6 +206,29 @@ typedef struct mx_object_stats {
     uint32_t total;                         // all alive
     uint32_t reserved;
 } mx_object_stats_t;
+
+// One thread of a process (mx_process_list_threads)
+#define MX_THREAD_RUNNING   0u          // on a CPU now
+#define MX_THREAD_READY     1u          // waits for a CPU
+#define MX_THREAD_SLEEPING  2u          // blocked (wait says on what)
+#define MX_THREAD_EXITED    3u          // ended, not freed yet
+
+typedef struct mx_thread_record {
+    int32_t tid;
+    uint32_t state;             // MX_THREAD_*
+    int32_t cpu;                // the CPU running it, else the one it ran on last
+    int32_t timeout_ms;         // sleeping with a timeout: what is left, else -1
+    char wait[16];              // sleeping: what for ("futex", "pipe", "handles", "socket",
+                                // "tty", "sleep"..., "wait" when unnamed); else "-"
+    uint64_t cpu_ms, user_ms, sys_ms;   // CPU time: all, in the program, in the kernel
+    uint64_t voluntary_switches;        // gave the CPU away to sleep
+    uint64_t involuntary_switches;      // preempted while ready
+    uint64_t start_ms;          // uptime when it was made
+    uint64_t stack_kb;          // user stack mapped now
+    uint64_t sig_pending, sig_blocked;  // bit sig - 1
+    uint64_t affinity;          // CPUs 0-63 it may run on
+    uint64_t tls;               // its thread pointer (fs base)
+} mx_thread_record_t;
 
 typedef struct mx_process_entry {
     int32_t pid;

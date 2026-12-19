@@ -65,8 +65,27 @@ uint32_t waitq_seq(waitq_t *wq) {
  * changes the condition under lock and wakes wq can't be missed) and taken again
  * before returning. With check_seq, it doesn't sleep if wq was woken since seq
  */
+void waitq_reason(const char *what) {
+    thread_t *t = get_cur_thread();
+    if(t)
+        t->wait_what = what;
+}
+
+static int sleep_inner(waitq_t *wq, uint64_t timeout_ns, spinlock_t *lock, int check_seq, uint32_t seq,
+                       int (*check)(void *), void *arg);
+
+// The reason set by waitq_reason holds for this one sleep
 static int do_sleep(waitq_t *wq, uint64_t timeout_ns, spinlock_t *lock, int check_seq, uint32_t seq,
                     int (*check)(void *), void *arg) {
+    int r = sleep_inner(wq, timeout_ns, lock, check_seq, seq, check, arg);
+    thread_t *t = get_cur_thread();
+    if(t)
+        t->wait_what = NULL;
+    return r;
+}
+
+static int sleep_inner(waitq_t *wq, uint64_t timeout_ns, spinlock_t *lock, int check_seq, uint32_t seq,
+                       int (*check)(void *), void *arg) {
     thread_t *t = get_cur_thread();
     uint64_t start = clock_ns();
     if(t == NULL || !get_sched_state()) {
@@ -221,6 +240,7 @@ int sleep_ns(uint64_t ns) {
     int r = 0;
     uint64_t now;
     while((now = clock_ns()) < end) {
+        waitq_reason("sleep");
         if((r = waitq_sleep_ns(NULL, end - now)) < 0)
             break;
         r = 0;

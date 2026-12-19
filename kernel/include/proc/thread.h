@@ -96,6 +96,12 @@ typedef struct thread {
     // Its handle object (kernel/proc/task.c h_thread_self): made on first use, one
     // reference dropped by free_thread
     struct kobject *hobj;
+    // Accounting for /proc/<pid>/threads (kernel/proc/sched.c account, schedule)
+    uint64_t cpu_ns, user_ns, sys_ns;   // like process_t's, for this thread only
+    uint64_t nvcsw;                 // switched out because it went to sleep
+    uint64_t nivcsw;                // switched out while still ready (preempted)
+    uint64_t start_ticks;           // uptime when it was made
+    const char *wait_what;          // what its current sleep is for (waitq_reason), NULL: unnamed
 } thread_t;
 
 #define thread_proc(t)  ((struct proc *) (t)->parent)
