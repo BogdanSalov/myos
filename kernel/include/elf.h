@@ -21,6 +21,7 @@
 #include <proc/proc.h>
 #include <fs/vfs.h>
 #include <types.h>
+#include <mm/pagecache.h>
 
 #define ELF_X86_64          0x3E
 #define ELF_LITTLE_ENDIAN   1
@@ -68,15 +69,21 @@ typedef struct program_header {
 } __attribute__((__packed__)) program_header_t;
 
 int elf_validate(elf_header_t *eh, uint64_t file_size);
-uint8_t *load_elf_file(char *name, uint64_t *size);
+uint8_t *load_elf_file(char *name, uint64_t *size, pc_key_t *key);
 void free_elf_file(uint8_t *buf, uint64_t size);
 struct proc_image;
-// The dynamic linker of a program (PT_INTERP), read before the address space is
-// filled (may sleep) and kept for the next programs (kernel/proc/elf.c)
+/*
+ * What load_elf_relocate needs, made before the address space is filled (may
+ * sleep): the dynamic linker of a program (PT_INTERP, read once and kept for
+ * the next programs) and the page cache pages of the read-only segments of
+ * both (kernel/proc/elf.c). key: from load_elf_file. 0, or -errno (ENOENT,
+ * ELIBBAD, ENOMEM); give it back with elf_prepare_put
+ */
 typedef struct elf_interp elf_interp_t;
-int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out);
-void elf_interp_put(elf_interp_t *e);
+typedef struct elf_prep elf_prep_t;
+int elf_prepare(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, elf_prep_t **out);
+void elf_prepare_put(elf_prep_t *p);
 int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
-                      uint64_t file_size, elf_interp_t *interp);
+                      uint64_t file_size, elf_prep_t *prep);
 
 #endif
