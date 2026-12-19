@@ -169,11 +169,13 @@ static void add_button(gui_button_t *b, int x, int w, const char *label, void (*
     gui_widget_attach(&widgets.root, &b->widget);
 }
 
-static void layout(void) {
-    int w = win->canvas.width, h = win->canvas.height;
+/* Placed relative to the window: they follow a resize by themselves. */
+static void place_widgets(void) {
     int field_x = 8 + 3 * 72;
-    gui_widget_set_bounds(&path_field.widget, (gui_rect_t){field_x, 6, w - field_x - 8, 28});
-    gui_widget_set_bounds(&status_label.widget, (gui_rect_t){10, h - STATUS_H + 6, w - 20, 16});
+    gui_widget_place(&path_field.widget, (gui_place_t){
+        GUI_START(field_x), GUI_START(6), GUI_END(-8), GUI_START(34)});
+    gui_widget_place(&status_label.widget, (gui_place_t){
+        GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
 
 /* The image area is drawn straight on the canvas: no renderer command
@@ -300,7 +302,7 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &path_field.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
     widgets.root.context_menu = window_menu;
-    layout();
+    place_widgets();
 
     if(argc > 1)
         load(argv[1]);
@@ -325,8 +327,7 @@ int main(int argc, char **argv) {
             break;
         case GUI_RESIZE:
             if(gui_resize(win, ev.w, ev.h) == 0) {
-                layout();
-                gui_redraw_all(&redraw);
+                gui_widgets_layout(&widgets);
             }
             break;
         case GUI_KEY:

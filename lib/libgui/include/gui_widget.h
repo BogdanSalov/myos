@@ -26,9 +26,29 @@ typedef struct {
                         * not only over itself like a button. */
 } gui_widget_ops_t;
 
+/* Relative placement. Each edge of the widget sits at a fraction of the
+ * parent's size (anchor, 0..GUI_ANCHOR_MAX) plus a pixel offset:
+ * left = parent_w * left.anchor / GUI_ANCHOR_MAX + left.offset, the same for
+ * the other edges. Both edges on one anchor give a fixed size there; anchors
+ * on both sides stretch with the parent. The parent of tree.root's children
+ * is the window canvas. */
+#define GUI_ANCHOR_MAX 1000
+
+typedef struct { int anchor, offset; } gui_edge_t;
+typedef struct { gui_edge_t left, top, right, bottom; } gui_place_t;
+
+#define GUI_EDGE(permille, px) ((gui_edge_t){(permille), (px)})
+#define GUI_START(px)  GUI_EDGE(0, px)                  /* From the left/top. */
+#define GUI_CENTER(px) GUI_EDGE(GUI_ANCHOR_MAX / 2, px) /* From the middle. */
+#define GUI_END(px)    GUI_EDGE(GUI_ANCHOR_MAX, px)     /* From the right/bottom. */
+
 struct gui_widget {
     const gui_widget_ops_t *ops;
-    gui_rect_t bounds; /* Relative to parent. Use gui_widget_set_bounds after attachment. */
+    /* Relative to parent. Use gui_widget_set_bounds or gui_widget_place after
+     * attachment. A placed widget gets its bounds from place. */
+    gui_rect_t bounds;
+    gui_place_t place;
+    int placed;
     gui_widget_t *parent, *children, *next;
     gui_widgets_t *tree;
     /* Optional context menu (right click, Menu key, Shift+F10) of the widget
@@ -44,6 +64,7 @@ struct gui_widgets {
     gui_widget_t root;
     gui_widget_t *hover, *focus, *capture;
     int active;
+    int width, height; /* Canvas size the placed widgets were laid out for. */
 };
 
 /* Initialize after creating the window. Attach to tree.root first, then
@@ -61,7 +82,16 @@ void gui_widgets_init(gui_widgets_t *, gui_window_t *, gui_redraw_t *);
 void gui_widget_init(gui_widget_t *, const gui_widget_ops_t *, gui_rect_t);
 int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child);
 void gui_widget_detach(gui_widget_t *);
+/* Fixed bounds; drops any relative placement. Children placed relative to
+ * the widget follow a size change. */
 void gui_widget_set_bounds(gui_widget_t *, gui_rect_t);
+/* Relative placement, kept up to date when the parent's size changes. Before
+ * attachment it only records the placement; attaching computes the bounds. */
+void gui_widget_place(gui_widget_t *, gui_place_t);
+/* Lays the placed widgets out again after the canvas size changed (call it
+ * after gui_resize) and then redraws everything. Painting and event handling
+ * do it too when it was not called. */
+void gui_widgets_layout(gui_widgets_t *);
 void gui_widget_invalidate(gui_widget_t *);
 /* Unclipped bounds in window coordinates, for mapping pointer events. */
 gui_rect_t gui_widget_window_bounds(gui_widget_t *);

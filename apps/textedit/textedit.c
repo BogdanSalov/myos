@@ -269,13 +269,17 @@ static void path_enter(void *data) {
     open_action(data);
 }
 
-static void layout(void) {
-    int w = win->canvas.width, h = win->canvas.height;
+/* Placed relative to the window: they follow a resize by themselves. */
+static void place_widgets(void) {
     int field_x = 3 * 80 + 8;
-    gui_widget_set_bounds(&path_field.widget, (gui_rect_t){field_x, 6, w - field_x - 8, 28});
-    gui_widget_set_bounds(&text.widget, (gui_rect_t){0, TOOLBAR_H, w, h - TOOLBAR_H - STATUS_H});
-    gui_widget_set_bounds(&status_label.widget, (gui_rect_t){10, h - STATUS_H + 6, w - POS_W - 20, 16});
-    gui_widget_set_bounds(&pos_label.widget, (gui_rect_t){w - POS_W, h - STATUS_H + 6, POS_W - 10, 16});
+    gui_widget_place(&path_field.widget, (gui_place_t){
+        GUI_START(field_x), GUI_START(6), GUI_END(-8), GUI_START(34)});
+    gui_widget_place(&text.widget, (gui_place_t){
+        GUI_START(0), GUI_START(TOOLBAR_H), GUI_END(0), GUI_END(-STATUS_H)});
+    gui_widget_place(&status_label.widget, (gui_place_t){
+        GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-POS_W - 10), GUI_END(-STATUS_H + 22)});
+    gui_widget_place(&pos_label.widget, (gui_place_t){
+        GUI_END(-POS_W), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
 
 static void draw(gui_window_t *w, gui_renderer_t *renderer) {
@@ -375,7 +379,7 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &text.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
     gui_widget_attach(&widgets.root, &pos_label.widget);
-    layout();
+    place_widgets();
 
     if(argc > 1) load(argv[1], 1);
     else {
@@ -399,8 +403,7 @@ int main(int argc, char **argv) {
             break;
         case GUI_RESIZE:
             if(gui_resize(win, ev.w, ev.h) == 0) {
-                layout();
-                gui_redraw_all(&redraw);
+                gui_widgets_layout(&widgets);
             }
             break;
         case GUI_KEY:

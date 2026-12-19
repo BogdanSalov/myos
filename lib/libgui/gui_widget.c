@@ -19,7 +19,61 @@ static placement_t place(placement_t parent, gui_rect_t r) {
     return p;
 }
 
+static void layout_children(gui_widget_t *parent, int w, int h, int damage);
+
+static int edge_at(gui_edge_t e, int size) {
+    return (int)((int64_t)size * e.anchor / GUI_ANCHOR_MAX) + e.offset;
+}
+
+static gui_rect_t place_rect(const gui_place_t *p, int w, int h) {
+    int left = edge_at(p->left, w), top = edge_at(p->top, h);
+    int right = edge_at(p->right, w), bottom = edge_at(p->bottom, h);
+    return (gui_rect_t){left, top, right > left ? right - left : 0,
+                        bottom > top ? bottom - top : 0};
+}
+
+/* New bounds of one widget; its placed children follow a size change. */
+static void move_widget(gui_widget_t *widget, gui_rect_t r, int damage) {
+    gui_rect_t old = widget->bounds;
+    if(old.x == r.x && old.y == r.y && old.w == r.w && old.h == r.h) return;
+    if(damage) gui_widget_invalidate(widget);
+    widget->bounds = r;
+    if(damage) gui_widget_invalidate(widget);
+    if(old.w != r.w || old.h != r.h) layout_children(widget, r.w, r.h, damage);
+}
+
+static void layout_children(gui_widget_t *parent, int w, int h, int damage) {
+    for(gui_widget_t *child = parent->children; child; child = child->next)
+        if(child->placed) move_widget(child, place_rect(&child->place, w, h), damage);
+}
+
+/* Follows the canvas size. A new canvas is redrawn whole, so the moves
+ * add no damage of their own. */
+static void sync_layout(gui_widgets_t *tree) {
+    int w = tree->window->canvas.width, h = tree->window->canvas.height;
+    if(w == tree->width && h == tree->height) return;
+    tree->width = w;
+    tree->height = h;
+    layout_children(&tree->root, w, h, 0);
+    gui_redraw_all(tree->redraw);
+}
+
+void gui_widgets_layout(gui_widgets_t *tree) {
+    sync_layout(tree);
+    gui_redraw_all(tree->redraw);
+}
+
+/* Bounds of an attached widget from its placement and its parent's size. */
+static void place_attached(gui_widget_t *widget, int damage) {
+    gui_widget_t *parent = widget->parent;
+    sync_layout(widget->tree);
+    int w = parent->parent ? parent->bounds.w : widget->tree->width;
+    int h = parent->parent ? parent->bounds.h : widget->tree->height;
+    move_widget(widget, place_rect(&widget->place, w, h), damage);
+}
+
 static placement_t window_space(gui_widgets_t *tree) {
+    sync_layout(tree);
     return (placement_t){0, 0, {0, 0, tree->window->canvas.width,
                                       tree->window->canvas.height}};
 }
@@ -30,7 +84,8 @@ static placement_t widget_space(gui_widget_t *widget) {
 }
 
 void gui_widgets_init(gui_widgets_t *tree, gui_window_t *win, gui_redraw_t *redraw) {
-    *tree = (gui_widgets_t){.window = win, .redraw = redraw, .active = 1};
+    *tree = (gui_widgets_t){.window = win, .redraw = redraw, .active = 1,
+                            .width = win->canvas.width, .height = win->canvas.height};
     tree->root.tree = tree;
 }
 
@@ -54,6 +109,7 @@ int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child) {
     *link = child;
     child->parent = parent;
     child->tree = parent->tree;
+    if(child->placed) place_attached(child, 0);
     gui_widget_invalidate(child);
     return 0;
 }
@@ -82,9 +138,19 @@ void gui_widget_detach(gui_widget_t *widget) {
 }
 
 void gui_widget_set_bounds(gui_widget_t *widget, gui_rect_t bounds) {
+    gui_rect_t old = widget->bounds;
+    widget->placed = 0;
     gui_widget_invalidate(widget);
     widget->bounds = bounds;
     gui_widget_invalidate(widget);
+    if(old.w != bounds.w || old.h != bounds.h)
+        layout_children(widget, bounds.w, bounds.h, 1);
+}
+
+void gui_widget_place(gui_widget_t *widget, gui_place_t place) {
+    widget->place = place;
+    widget->placed = 1;
+    if(widget->parent) place_attached(widget, 1);
 }
 
 static void paint_children(gui_widget_t *parent, gui_renderer_t *renderer, placement_t space) {

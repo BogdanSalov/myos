@@ -233,11 +233,14 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
     gui_render_text_clipped(renderer, name_w + 16, y + 10, 120, size, C_MUTED, 1);
 }
 
-static void layout_widgets(void) {
-    int w = win->canvas.width, h = win->canvas.height;
-    gui_widget_set_bounds(&path_label.widget, (gui_rect_t){12, 14, w - 24, 12});
-    gui_widget_set_bounds(&status_label.widget, (gui_rect_t){10, h - FOOTER_H + 9, w - 20, 12});
-    gui_widget_set_bounds(&files.widget, (gui_rect_t){0, LIST_TOP, w, h - LIST_TOP - FOOTER_H});
+/* Placed relative to the window: they follow a resize by themselves. */
+static void place_widgets(void) {
+    gui_widget_place(&path_label.widget, (gui_place_t){
+        GUI_START(12), GUI_START(14), GUI_END(-12), GUI_START(26)});
+    gui_widget_place(&status_label.widget, (gui_place_t){
+        GUI_START(10), GUI_END(-FOOTER_H + 9), GUI_END(-10), GUI_END(-FOOTER_H + 21)});
+    gui_widget_place(&files.widget, (gui_place_t){
+        GUI_START(0), GUI_START(LIST_TOP), GUI_END(0), GUI_END(-FOOTER_H)});
 }
 
 static void draw(gui_window_t *win, gui_renderer_t *renderer) {
@@ -449,7 +452,7 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &files.widget);
     files.widget.context_menu = files_menu;
     widgets.root.context_menu = window_menu;
-    layout_widgets();
+    place_widgets();
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
@@ -471,9 +474,8 @@ int main(int argc, char **argv) {
                 break;
             case GUI_RESIZE:
                 if(gui_resize(win, ev.w, ev.h) == 0) {
-                    layout_widgets();
+                    gui_widgets_layout(&widgets);
                     keep_selection_visible();
-                    gui_redraw_all(&redraw);
                 }
                 break;
             case GUI_KEY:

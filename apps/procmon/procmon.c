@@ -174,12 +174,14 @@ static void draw_process_row(gui_renderer_t *renderer, gui_rect_t rect, int idx,
                                p->name, chosen ? ACCENT : TEXT, 1);
 }
 
-static void layout_widgets(void) {
-    int w = win->canvas.width, h = win->canvas.height;
-    gui_widget_set_bounds(&heading.widget, (gui_rect_t){16, 10, w - 32, 12});
-    gui_widget_set_bounds(&help_label.widget, (gui_rect_t){16, 31, w - 32, 12});
-    gui_widget_set_bounds(&process_list.widget,
-                          (gui_rect_t){0, LIST_Y - 3, w, h - LIST_Y - FOOTER_H - 8});
+/* Placed relative to the window: they follow a resize by themselves. */
+static void place_widgets(void) {
+    gui_widget_place(&heading.widget, (gui_place_t){
+        GUI_START(16), GUI_START(10), GUI_END(-16), GUI_START(22)});
+    gui_widget_place(&help_label.widget, (gui_place_t){
+        GUI_START(16), GUI_START(31), GUI_END(-16), GUI_START(43)});
+    gui_widget_place(&process_list.widget, (gui_place_t){
+        GUI_START(0), GUI_START(LIST_Y - 3), GUI_END(0), GUI_END(-FOOTER_H - 5)});
 }
 
 static int visible_rows(void) {
@@ -295,7 +297,7 @@ int main(void) {
     gui_widget_attach(&widgets.root, &heading.widget);
     gui_widget_attach(&widgets.root, &help_label.widget);
     gui_widget_attach(&widgets.root, &process_list.widget);
-    layout_widgets();
+    place_widgets();
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
 
@@ -317,9 +319,8 @@ int main(void) {
                 break;
             case GUI_RESIZE:
                 if(gui_resize(win, ev.w, ev.h) == 0) {
-                    layout_widgets();
+                    gui_widgets_layout(&widgets);
                     scroll_offset = gui_list_scroll(scroll_offset, process_count, visible_rows());
-                    gui_redraw_all(&redraw);
                 }
                 break;
             case GUI_KEY:
