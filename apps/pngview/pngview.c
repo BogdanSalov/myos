@@ -3,9 +3,10 @@
  *
  * pngview [file.png]. appd starts it with the path when a .png is opened in
  * Files, on the desktop or with `open`; from the Start menu it starts empty.
- * The path field at the top names the image: Open (or Enter) loads it.
- * F / Fit: fit the image to the window; 1 / 100%: native pixel size;
- * Ctrl+O: go to the path field; Esc: leave the field, else close; Q: close.
+ * Menu bar: File (Open, Quit), View (Fit to window, Actual size). The path
+ * field below it names the image: Open (or Enter) loads it.
+ * F: fit the image to the window; 1: native pixel size; Ctrl+O: go to the
+ * path field; Esc: leave the field, else close; Q or Ctrl+Q: close.
  * Right click: the same actions in a context menu.
  */
 
@@ -19,12 +20,13 @@
 #include <gui.h>
 #include <gui_controls.h>
 #include <gui_menu.h>
+#include <gui_menubar.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
 #include <gui_pixels.h>
 #include <input.h>
 
-#define TOOLBAR_H   40
+#define TOOLBAR_H   (GUI_MENUBAR_HEIGHT + 40)
 #define STATUS_H    26
 #define PATH_LEN    512
 #define MAX_FILE    (128UL * 1024UL * 1024UL)
@@ -40,7 +42,8 @@
 static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
-static gui_button_t open_button, fit_button, actual_button;
+static gui_menubar_t menubar;
+static gui_button_t open_button;
 static gui_text_field_t path_field;
 static char path_buf[GUI_TEXT_FIELD_MAX + 1];
 static gui_label_t status_label;
@@ -154,26 +157,18 @@ static void set_fit(int fit) {
     }
 }
 
-static void fit_action(void *data) {
-    (void)data;
-    set_fit(1);
-}
-
-static void actual_action(void *data) {
-    (void)data;
-    set_fit(0);
-}
-
 static void add_button(gui_button_t *b, int x, int w, const char *label, void (*fn)(void *)) {
-    gui_button_init(b, (gui_rect_t){x, 6, w, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
+    gui_button_init(b, (gui_rect_t){x, GUI_MENUBAR_HEIGHT + 6, w, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
     gui_widget_attach(&widgets.root, &b->widget);
 }
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    int field_x = 8 + 3 * 72;
+    int field_x = 8 + 72;
+    gui_widget_place(&menubar.widget, (gui_place_t){
+        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
     gui_widget_place(&path_field.widget, (gui_place_t){
-        GUI_START(field_x), GUI_START(6), GUI_END(-8), GUI_START(34)});
+        GUI_START(field_x), GUI_START(GUI_MENUBAR_HEIGHT + 6), GUI_END(-8), GUI_START(GUI_MENUBAR_HEIGHT + 34)});
     gui_widget_place(&status_label.widget, (gui_place_t){
         GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
@@ -233,6 +228,20 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
 
 enum { MENU_OPEN = 1, MENU_FIT, MENU_ACTUAL, MENU_CLOSE };
 
+static const gui_menu_item_t file_menu[] = {
+    {"&Open...", "Ctrl+O", MENU_OPEN, 0},
+    GUI_MENU_SEP,
+    {"&Quit", "Ctrl+Q", MENU_CLOSE, 0},
+};
+static const gui_menu_item_t view_menu[] = {
+    {"&Fit to window", "F", MENU_FIT, 0},
+    {"&Actual size", "1", MENU_ACTUAL, 0},
+};
+static const gui_menubar_menu_t menus[] = {
+    GUI_MENUBAR_MENU("&File", file_menu),
+    GUI_MENUBAR_MENU("&View", view_menu),
+};
+
 static void menu_activate(int id, void *data) {
     (void)data;
     switch(id) {
@@ -243,29 +252,32 @@ static void menu_activate(int id, void *data) {
     }
 }
 
+static unsigned menu_state(int id, void *data) {
+    (void)data;
+    if(id != MENU_FIT && id != MENU_ACTUAL)
+        return 0;
+    return (image.rgba ? 0 : GUI_MENU_DISABLED) |
+           ((id == MENU_FIT) == (fit_mode != 0) ? GUI_MENU_CHECKED : 0);
+}
+
+/* The menu bar's items in one context menu. */
 static int window_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
-    unsigned none = image.rgba ? 0 : GUI_MENU_DISABLED;
-    gui_menu_item_t items[] = {
-        {"Open...", "Ctrl+O", MENU_OPEN, 0},
-        {.flags = GUI_MENU_SEPARATOR},
-        {"Fit to window", "F", MENU_FIT, none | (fit_mode ? GUI_MENU_CHECKED : 0)},
-        {"Actual size", "1", MENU_ACTUAL, none | (fit_mode ? 0 : GUI_MENU_CHECKED)},
-        {.flags = GUI_MENU_SEPARATOR},
-        {"Close", "Q", MENU_CLOSE, 0},
-    };
-    return gui_menu_open(win, x, y, items, sizeof(items) / sizeof(items[0]),
-                         menu_activate, NULL) == 0;
+    gui_menu_item_t items[8];
+    int n = 0;
+    for(int m = 1; m >= 0; m--) {
+        for(int i = 0; i < menus[m].count; i++) {
+            items[n] = menus[m].items[i];
+            items[n++].flags |= menu_state(menus[m].items[i].id, NULL);
+        }
+        if(m) items[n++] = (gui_menu_item_t)GUI_MENU_SEP;
+    }
+    return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
 }
 
 static void key_event(const gui_event_t *ev) {
-    if(ev->value == 0)
+    if(ev->value == 0 || (ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)))
         return;
-    if(ev->mods & INPUT_MOD_CTRL) {
-        if(ev->code == KC_O)
-            gui_widget_focus(&widgets, &path_field.widget);
-        return;
-    }
     if(ev->ch == 27) {
         if(widgets.focus)
             gui_widget_focus(&widgets, NULL);
@@ -293,8 +305,9 @@ int main(int argc, char **argv) {
     }
     gui_widgets_init(&widgets, win, &redraw);
     add_button(&open_button, 8, 64, "Open", open_action);
-    add_button(&fit_button, 80, 64, "Fit", fit_action);
-    add_button(&actual_button, 152, 64, "100%", actual_action);
+    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
+    menubar.state = menu_state;
+    gui_widget_attach(&widgets.root, &menubar.widget);
     gui_text_field_init(&path_field, (gui_rect_t){0}, path_buf, sizeof(path_buf), 0);
     path_field.placeholder = "Image path, e.g. /Desktop/photo.png";
     path_field.activate = open_action;
@@ -317,7 +330,7 @@ int main(int argc, char **argv) {
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
-        if(r == 0 || gui_menu_event(&ev) || ev.win != win->id)
+        if(r == 0 || gui_menubar_event(&menubar, &ev) || ev.win != win->id)
             continue;
         if(gui_widgets_event(&widgets, &ev))
             continue;
@@ -338,8 +351,7 @@ int main(int argc, char **argv) {
 
     gui_menu_close();
     gui_widget_detach(&open_button.widget);
-    gui_widget_detach(&fit_button.widget);
-    gui_widget_detach(&actual_button.widget);
+    gui_widget_detach(&menubar.widget);
     gui_widget_detach(&path_field.widget);
     gui_widget_detach(&status_label.widget);
     gui_renderer_destroy(&renderer);

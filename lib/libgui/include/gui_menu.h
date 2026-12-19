@@ -2,6 +2,8 @@
 #define GUI_MENU_H
 
 #include <gui.h>
+#include <gui_renderer.h>
+#include <stddef.h>
 
 /* Context menus: a popup surface (GUI_ROLE_POPUP) with a list of items.
  *
@@ -13,8 +15,12 @@
  * parent window is also delivered to it, so a right click elsewhere opens
  * the next menu there).
  *
- * Feed every event to gui_menu_event() before the program's own handling.
- * Widget trees open menus through gui_widget_t.context_menu (gui_widget.h). */
+ * Feed every event to gui_menu_event() before the program's own handling
+ * (a program with a menu bar calls gui_menubar_event instead, which does it).
+ * Widget trees open menus through gui_widget_t.context_menu (gui_widget.h).
+ *
+ * An '&' in a label marks the next character as its key: it is underlined
+ * and typing it chooses the item ("&Open" -> O). "&&" is a plain '&'. */
 
 enum {
     GUI_MENU_SEPARATOR = 1, /* A line; label, id and other flags unused. */
@@ -25,11 +31,14 @@ enum {
 #define GUI_MENU_MAX_ITEMS 32
 
 typedef struct {
-    const char *label;    /* Copied when the menu opens. */
+    const char *label;    /* Copied when the menu opens. "&Save": S is its key. */
     const char *shortcut; /* Optional hint at the right, e.g. "Ctrl+S". */
     int id;               /* Passed to the activate callback. */
     unsigned flags;
 } gui_menu_item_t;
+
+/* A separator line in an item table. */
+#define GUI_MENU_SEP {.flags = GUI_MENU_SEPARATOR}
 
 typedef void (*gui_menu_activate_t)(int id, void *data);
 
@@ -42,5 +51,23 @@ void gui_menu_close(void);
 int gui_menu_is_open(void);
 /* Returns 1 when the event belonged to the menu (the program skips it). */
 int gui_menu_event(const gui_event_t *);
+
+/* For menu bars and other code that opens menus for a part of a window. */
+typedef struct {
+    void (*closed)(void *data);            /* The menu went away (before activate runs). */
+    void (*sideways)(int dir, void *data); /* Left (-1) or Right (+1) pressed in it. */
+    void *data;
+} gui_menu_owner_t;
+/* Attach the menu just opened to owner (copied). select_first highlights
+ * its first item, for a menu opened from the keyboard. */
+void gui_menu_set_owner(const gui_menu_owner_t *owner, int select_first);
+/* The text of label without its '&' marks into out (always terminated);
+ * returns the byte offset of the marked character in out, or -1. */
+int gui_menu_mnemonic(const char *label, char *out, size_t size);
+/* Draw label (with '&' marks) at x, y within width, underlining its key. */
+void gui_menu_draw_label(gui_renderer_t *, int x, int y, int width,
+                         const char *label, uint32_t color);
+/* Whether key code is the key of label's mark (any modifiers). */
+int gui_menu_mnemonic_key(const char *label, unsigned code);
 
 #endif

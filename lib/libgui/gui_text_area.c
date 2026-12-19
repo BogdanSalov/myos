@@ -374,20 +374,27 @@ int gui_text_area_command(gui_text_area_t *e, int command) {
     return 0;
 }
 
+const gui_menu_item_t gui_text_area_edit_menu[GUI_TEXT_AREA_EDIT_ITEMS] = {
+    {"Cu&t", "Ctrl+X", GUI_TEXT_AREA_CUT, 0},
+    {"&Copy", "Ctrl+C", GUI_TEXT_AREA_COPY, 0},
+    {"&Paste", "Ctrl+V", GUI_TEXT_AREA_PASTE, 0},
+    {"&Delete", "Del", GUI_TEXT_AREA_DELETE, 0},
+    GUI_MENU_SEP,
+    {"Select &all", "Ctrl+A", GUI_TEXT_AREA_SELECT_ALL, 0},
+};
+
+unsigned gui_text_area_item_state(const gui_text_area_t *e, int id) {
+    if(id < GUI_TEXT_AREA_CUT || id > GUI_TEXT_AREA_SELECT_ALL) return 0;
+    return gui_text_area_can(e, id) ? 0 : GUI_MENU_DISABLED;
+}
+
 int gui_text_area_menu_items(const gui_text_area_t *e, gui_menu_item_t *out, int max) {
-    static const gui_menu_item_t items[] = {
-        {"Cut", "Ctrl+X", GUI_TEXT_AREA_CUT, 0},
-        {"Copy", "Ctrl+C", GUI_TEXT_AREA_COPY, 0},
-        {"Paste", "Ctrl+V", GUI_TEXT_AREA_PASTE, 0},
-        {"Delete", "Del", GUI_TEXT_AREA_DELETE, 0},
-        {NULL, NULL, 0, GUI_MENU_SEPARATOR},
-        {"Select all", "Ctrl+A", GUI_TEXT_AREA_SELECT_ALL, 0},
-    };
+    const gui_menu_item_t *items = gui_text_area_edit_menu;
     int n = 0;
-    for(size_t i = 0; i < sizeof(items) / sizeof(items[0]) && n < max; i++) {
+    for(int i = 0; i < GUI_TEXT_AREA_EDIT_ITEMS && n < max; i++) {
         out[n] = items[i];
-        if(!(out[n].flags & GUI_MENU_SEPARATOR) && !gui_text_area_can(e, out[n].id))
-            out[n].flags |= GUI_MENU_DISABLED;
+        if(!(out[n].flags & GUI_MENU_SEPARATOR))
+            out[n].flags |= gui_text_area_item_state(e, out[n].id);
         n++;
     }
     return n;

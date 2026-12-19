@@ -1,12 +1,14 @@
 /*
  * textedit: a small graphical text editor (libgui widgets).
  *
- * textedit [file]. The path field at the top names the file: Open loads it,
- * Save writes the text there (so editing the path and saving = "save as").
- * Ctrl+S save, Ctrl+O go to the path field, Ctrl+N new text, Esc back to the
- * text. Right click: the edit menu plus file actions on the text, the file
- * actions elsewhere. Closing, opening or starting a new text with unsaved changes asks
- * for the same action again first.
+ * textedit [file]. Menu bar: File (New, Open, Save, Quit), Edit (the text's
+ * edit commands), View (line numbers). The path field below it names the
+ * file: Open (or Enter in the field) loads it, Save writes the text there (so
+ * editing the path and saving = "save as"). Ctrl+S save, Ctrl+O go to the
+ * path field, Ctrl+N new text, Ctrl+Q quit, Esc back to the text. Right
+ * click: the edit menu plus file actions on the text, the file actions
+ * elsewhere. Closing, opening or starting a new text with unsaved changes
+ * asks for the same action again first.
  */
 
 #include <stdio.h>
@@ -20,9 +22,11 @@
 #include <gui_controls.h>
 #include <gui_text_area.h>
 #include <gui_menu.h>
+#include <gui_menubar.h>
 #include <input.h>
 
-#define TOOLBAR_H   40
+#define MENU_H      GUI_MENUBAR_HEIGHT
+#define TOOLBAR_H   (MENU_H + 40)
 #define STATUS_H    26
 #define POS_W       150
 #define MAX_FILE    (8 * 1024 * 1024)
@@ -37,13 +41,30 @@
 #define C_LINE      0x3A4658
 
 enum { ACT_NONE, ACT_CLOSE, ACT_OPEN, ACT_NEW };
-/* Context menu ids after the text area's edit commands. */
-enum { MENU_NEW = 100, MENU_OPEN, MENU_SAVE };
+/* Menu ids after the text area's edit commands. */
+enum { MENU_NEW = 100, MENU_OPEN, MENU_SAVE, MENU_QUIT, MENU_LINE_NUMBERS };
+
+static const gui_menu_item_t file_menu[] = {
+    {"&New", "Ctrl+N", MENU_NEW, 0},
+    {"&Open...", "Ctrl+O", MENU_OPEN, 0},
+    {"&Save", "Ctrl+S", MENU_SAVE, 0},
+    GUI_MENU_SEP,
+    {"&Quit", "Ctrl+Q", MENU_QUIT, 0},
+};
+static const gui_menu_item_t view_menu[] = {
+    {"&Line numbers", NULL, MENU_LINE_NUMBERS, 0},
+};
+static const gui_menubar_menu_t menus[] = {
+    GUI_MENUBAR_MENU("&File", file_menu),
+    GUI_MENUBAR_MENU("&Edit", gui_text_area_edit_menu),
+    GUI_MENUBAR_MENU("&View", view_menu),
+};
 
 static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
-static gui_button_t new_button, open_button, save_button;
+static gui_menubar_t menubar;
+static gui_button_t open_button, save_button;
 static gui_text_field_t path_field;
 static gui_text_area_t text;
 static char path_buf[GUI_TEXT_FIELD_MAX + 1];
@@ -271,9 +292,11 @@ static void path_enter(void *data) {
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    int field_x = 3 * 80 + 8;
+    int field_x = 2 * 80 + 8;
+    gui_widget_place(&menubar.widget, (gui_place_t){
+        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(MENU_H)});
     gui_widget_place(&path_field.widget, (gui_place_t){
-        GUI_START(field_x), GUI_START(6), GUI_END(-8), GUI_START(34)});
+        GUI_START(field_x), GUI_START(MENU_H + 6), GUI_END(-8), GUI_START(MENU_H + 34)});
     gui_widget_place(&text.widget, (gui_place_t){
         GUI_START(0), GUI_START(TOOLBAR_H), GUI_END(0), GUI_END(-STATUS_H)});
     gui_widget_place(&status_label.widget, (gui_place_t){
@@ -293,34 +316,45 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
 }
 
 static void key_event(const gui_event_t *ev) {
-    if(ev->value != 1) return;
-    if(ev->mods & INPUT_MOD_CTRL) {
-        switch(ev->code) {
-        case KC_S: save(); break;
-        case KC_N: new_action(NULL); break;
-        case KC_O:
-            gui_widget_focus(&widgets, &path_field.widget);
-            break;
-        }
-        return;
-    }
-    if(ev->ch == 27) gui_widget_focus(&widgets, &text.widget);
+    if(ev->value == 1 && ev->ch == 27) gui_widget_focus(&widgets, &text.widget);
 }
 
+/* Every menu (bar, context, shortcut) ends here. */
 static void menu_activate(int id, void *data) {
     (void)data;
     switch(id) {
     case MENU_NEW: new_action(NULL); break;
     case MENU_OPEN: gui_widget_focus(&widgets, &path_field.widget); break;
     case MENU_SAVE: save(); break;
-    default: gui_text_area_command(&text, id); break;
+    case MENU_QUIT:
+        if(may_discard(ACT_CLOSE)) done = 1;
+        break;
+    case MENU_LINE_NUMBERS:
+        text.flags ^= GUI_TEXT_AREA_LINE_NUMBERS;
+        gui_widget_invalidate(&text.widget);
+        break;
+    default:
+        gui_text_area_command(&text, id);
+        gui_widget_focus(&widgets, &text.widget);
+        break;
     }
 }
 
+static unsigned menu_state(int id, void *data) {
+    (void)data;
+    switch(id) {
+    case MENU_SAVE: return path_buf[0] ? 0 : GUI_MENU_DISABLED;
+    case MENU_LINE_NUMBERS:
+        return text.flags & GUI_TEXT_AREA_LINE_NUMBERS ? GUI_MENU_CHECKED : 0;
+    }
+    return gui_text_area_item_state(&text, id);
+}
+
 static int file_items(gui_menu_item_t *items) {
-    items[0] = (gui_menu_item_t){"New", "Ctrl+N", MENU_NEW, 0};
-    items[1] = (gui_menu_item_t){"Open...", "Ctrl+O", MENU_OPEN, 0};
-    items[2] = (gui_menu_item_t){"Save", "Ctrl+S", MENU_SAVE, path_buf[0] ? 0 : GUI_MENU_DISABLED};
+    for(int i = 0; i < 3; i++) {
+        items[i] = file_menu[i];
+        items[i].flags |= menu_state(items[i].id, NULL);
+    }
     return 3;
 }
 
@@ -341,7 +375,7 @@ static int window_menu(gui_widget_t *widget, int x, int y) {
 }
 
 static void add_button(gui_button_t *b, int i, const char *label, void (*fn)(void *)) {
-    gui_button_init(b, (gui_rect_t){8 + i * 80, 6, 72, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
+    gui_button_init(b, (gui_rect_t){8 + i * 80, MENU_H + 6, 72, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
     gui_widget_attach(&widgets.root, &b->widget);
 }
 
@@ -365,9 +399,11 @@ int main(int argc, char **argv) {
         gui_disconnect();
         return 1;
     }
-    add_button(&new_button, 0, "New", new_action);
-    add_button(&open_button, 1, "Open", open_action);
-    add_button(&save_button, 2, "Save", save_action);
+    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
+    menubar.state = menu_state;
+    gui_widget_attach(&widgets.root, &menubar.widget);
+    add_button(&open_button, 0, "Open", open_action);
+    add_button(&save_button, 1, "Save", save_action);
     path_field.activate = path_enter;
     text.changed = text_changed;
     text.moved = text_moved;
@@ -395,7 +431,7 @@ int main(int argc, char **argv) {
         gui_event_t ev;
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0) break;
-        if(r == 0 || gui_menu_event(&ev) || ev.win != win->id) continue;
+        if(r == 0 || gui_menubar_event(&menubar, &ev) || ev.win != win->id) continue;
         if(gui_widgets_event(&widgets, &ev)) continue;
         switch(ev.type) {
         case GUI_CLOSE:
@@ -413,7 +449,7 @@ int main(int argc, char **argv) {
     }
 
     gui_menu_close();
-    gui_widget_detach(&new_button.widget);
+    gui_widget_detach(&menubar.widget);
     gui_widget_detach(&open_button.widget);
     gui_widget_detach(&save_button.widget);
     gui_widget_detach(&path_field.widget);

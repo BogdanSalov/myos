@@ -4,6 +4,7 @@
 #include <gui_renderer.h>
 #include <gui_text.h>
 #include <input.h>
+#include <keymap.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,8 +28,10 @@
 #define C_CHECK     0x5794E8
 
 typedef struct {
-    const char *label, *shortcut; /* Inside menu.strings. */
+    const char *label, *shortcut; /* Inside menu.strings, label without '&'. */
     int id, y, h;
+    int key_pos;                  /* Byte offset of the marked character, or -1. */
+    uint32_t key;                 /* Its unshifted ASCII character, or 0. */
     unsigned flags;
 } item_t;
 
@@ -42,7 +45,68 @@ static struct {
     gui_renderer_t renderer;
     gui_menu_activate_t activate;
     void *data;
+    gui_menu_owner_t owner;
 } menu;
+
+int gui_menu_mnemonic(const char *label, char *out, size_t size) {
+    int pos = -1;
+    size_t n = 0;
+    if(!out || !size) return -1;
+    for(const char *s = label ? label : ""; *s; s++) {
+        if(*s == '&') {
+            if(!*++s) break;
+            if(*s != '&' && pos < 0 && n + 1 < size) pos = (int)n;
+        }
+        if(n + 1 < size) out[n++] = *s;
+    }
+    out[n] = 0;
+    return pos;
+}
+
+/* The key of a marked character: ASCII only (the keymap is US). */
+static uint32_t key_char(const char *text, int pos) {
+    if(pos < 0) return 0;
+    unsigned char c = (unsigned char)text[pos];
+    if(c >= 'A' && c <= 'Z') return c + ('a' - 'A');
+    return c > ' ' && c < 0x7f ? c : 0;
+}
+
+static int key_matches(uint32_t key, unsigned code) {
+    return key && code < KC_MAX && keymap_char_mods((uint16_t)code, 0, 0) == key;
+}
+
+int gui_menu_mnemonic_key(const char *label, unsigned code) {
+    char text[128];
+    int pos = gui_menu_mnemonic(label, text, sizeof(text));
+    return key_matches(key_char(text, pos), code);
+}
+
+/* text (marks removed) with a line under its character at pos. */
+static void draw_marked(gui_renderer_t *r, int x, int y, int width,
+                        const char *text, int pos, uint32_t color) {
+    gui_render_text(r, x, y, width, text, color, 1);
+    if(pos < 0) return;
+    char part[128];
+    int n = pos < (int)sizeof(part) - 1 ? pos : (int)sizeof(part) - 1;
+    memcpy(part, text, (size_t)n);
+    part[n] = 0;
+    int ux = gui_text_width(part, 1);
+    int len = 1;
+    while(((unsigned char)text[pos + len] & 0xc0) == 0x80) len++;
+    if(len > (int)sizeof(part) - 1) return;
+    memcpy(part, text + pos, (size_t)len);
+    part[len] = 0;
+    int uw = gui_text_width(part, 1);
+    if(uw > 0 && ux + uw <= width)
+        gui_render_fill(r, (gui_rect_t){x + ux, y + 13, uw, 1}, color);
+}
+
+void gui_menu_draw_label(gui_renderer_t *r, int x, int y, int width,
+                         const char *label, uint32_t color) {
+    char text[256];
+    int pos = gui_menu_mnemonic(label, text, sizeof(text));
+    draw_marked(r, x, y, width, text, pos, color);
+}
 
 static int selectable(int i) {
     return i >= 0 && i < menu.count &&
@@ -73,8 +137,8 @@ static void paint(gui_window_t *win, gui_renderer_t *r) {
                             disabled ? C_MUTED : C_CHECK);
         int x = PAD_X + menu.check_w;
         int sw = text_w(it->shortcut);
-        gui_render_text(r, x, ty, w - x - PAD_X - (sw ? sw + SHORTCUT_GAP : 0),
-                        it->label, disabled ? C_MUTED : C_TEXT, 1);
+        draw_marked(r, x, ty, w - x - PAD_X - (sw ? sw + SHORTCUT_GAP : 0),
+                    it->label, it->key_pos, disabled ? C_MUTED : C_TEXT);
         if(sw)
             gui_render_text(r, w - PAD_X - sw, ty, sw, it->shortcut,
                             disabled ? C_MUTED : C_HINT, 1);
@@ -118,10 +182,21 @@ static int step_hover(int i, int step) {
 
 void gui_menu_close(void) {
     if(!menu.popup) return;
+    gui_menu_owner_t owner = menu.owner;
     gui_renderer_destroy(&menu.renderer);
     gui_destroy(menu.popup);
     free(menu.strings);
     memset(&menu, 0, sizeof(menu));
+    if(owner.closed) owner.closed(owner.data);
+}
+
+void gui_menu_set_owner(const gui_menu_owner_t *owner, int select_first) {
+    if(!menu.popup) return;
+    menu.owner = owner ? *owner : (gui_menu_owner_t){0};
+    if(select_first) {
+        set_hover(step_hover(menu.count - 1, 1));
+        repaint();
+    }
 }
 
 int gui_menu_is_open(void) {
@@ -156,12 +231,14 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
         } else {
             const char *s[2] = {items[i].label ? items[i].label : "",
                                 items[i].shortcut ? items[i].shortcut : ""};
-            for(int k = 0; k < 2; k++) {
-                size_t n = strlen(s[k]) + 1;
-                memcpy(p, s[k], n);
-                if(k) it->shortcut = p; else it->label = p;
-                p += n;
-            }
+            /* The label loses its '&' marks: never longer than given. */
+            it->label = p;
+            it->key_pos = gui_menu_mnemonic(s[0], p, strlen(s[0]) + 1);
+            it->key = key_char(p, it->key_pos);
+            p += strlen(p) + 1;
+            it->shortcut = p;
+            memcpy(p, s[1], strlen(s[1]) + 1);
+            p += strlen(p) + 1;
             it->h = ROW_H;
             int lw = text_w(it->label), sw = text_w(it->shortcut);
             if(lw > label_w) label_w = lw;
@@ -228,6 +305,20 @@ static void key(const gui_event_t *ev) {
     case KC_ESC:
     case KC_COMPOSE:
         if(ev->value == 1) gui_menu_close();
+        break;
+    case KC_LEFT:
+    case KC_RIGHT:
+        /* A menu bar moves on to the next menu. */
+        if(menu.owner.sideways)
+            menu.owner.sideways(ev->code == KC_LEFT ? -1 : 1, menu.owner.data);
+        break;
+    default:
+        if(ev->value != 1 || (ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_META))) break;
+        for(int i = 0; i < menu.count; i++)
+            if(selectable(i) && key_matches(menu.items[i].key, ev->code)) {
+                choose(i);
+                break;
+            }
         break;
     }
 }

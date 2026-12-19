@@ -73,6 +73,13 @@ int gui_text_area_command(gui_text_area_t *, int command);
  * adds its own items after them and passes the edit ids to
  * gui_text_area_command from its activate callback. */
 int gui_text_area_menu_items(const gui_text_area_t *, gui_menu_item_t *out, int max);
+/* The same items as a table, for an Edit menu of a menu bar
+ * (GUI_MENUBAR_MENU("&Edit", gui_text_area_edit_menu)); its state hook
+ * returns gui_text_area_item_state for them: GUI_MENU_DISABLED when the
+ * command cannot run now, 0 for ids that are not edit commands. */
+#define GUI_TEXT_AREA_EDIT_ITEMS 6
+extern const gui_menu_item_t gui_text_area_edit_menu[GUI_TEXT_AREA_EDIT_ITEMS];
+unsigned gui_text_area_item_state(const gui_text_area_t *, int id);
 /* The default context_menu hook: the edit items alone. */
 int gui_text_area_context_menu(gui_widget_t *, int x, int y);
 
