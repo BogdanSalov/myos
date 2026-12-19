@@ -163,6 +163,18 @@ static gui_widget_t *tab_target(gui_widgets_t *tree, int reverse) {
     return reverse ? previous : NULL;
 }
 
+/* The hook of w or of its nearest ancestor that opens a menu. */
+static int context_menu(gui_widgets_t *tree, gui_widget_t *w, int x, int y) {
+    for(w = w ? w : &tree->root; w; w = w->parent)
+        if(w->context_menu && w->context_menu(w, x, y)) return 1;
+    return 0;
+}
+
+static int menu_key(const gui_event_t *event) {
+    return event->value == 1 && (event->code == KC_COMPOSE ||
+           (event->code == KC_F10 && (event->mods & INPUT_MOD_SHIFT)));
+}
+
 int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     if(event->win != tree->window->id) return 0;
     if(event->type == GUI_ENTER && !event->value) {
@@ -186,10 +198,25 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
             set_target(&tree->focus, tab_target(tree, event->mods & INPUT_MOD_SHIFT));
             return 1;
         }
+        if(tree->active && menu_key(event)) {
+            /* From the keyboard the menu opens at the focused widget. */
+            int x = 8, y = 8;
+            if(focus) {
+                gui_rect_t r = gui_widget_window_bounds(focus);
+                x = r.x + 8;
+                y = r.y + (r.h < 24 ? r.h : 24);
+            }
+            if(context_menu(tree, focus, x, y)) return 1;
+        }
         target = tree->active ? tree->focus : NULL;
     } else if(event->type == GUI_MOTION || event->type == GUI_BUTTON || event->type == GUI_WHEEL) {
         target = hit(&tree->root, window_space(tree), event->x, event->y);
         set_target(&tree->hover, target);
+        if(event->type == GUI_BUTTON && event->code == BTN_RIGHT && event->value &&
+           context_menu(tree, target, event->x, event->y)) {
+            if(target && target->ops->focusable) set_target(&tree->focus, target);
+            return 1;
+        }
         if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
             if(event->value) {
                 set_target(&tree->focus, target && target->ops->focusable ? target : NULL);

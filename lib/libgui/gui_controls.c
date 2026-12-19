@@ -49,17 +49,23 @@ static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     }
 }
 
+int gui_list_view_row_at(const gui_list_view_t *list, int x, int y) {
+    if(!list->widget.tree) return -1;
+    gui_rect_t r = gui_widget_window_bounds((gui_widget_t *)&list->widget);
+    int64_t dy = (int64_t)y - r.y;
+    if(x < r.x || x >= (int64_t)r.x + r.w || dy < 0 ||
+       dy / list->row_height >= gui_list_rows(r.h, list->row_height))
+        return -1;
+    int row = (int)(dy / list->row_height);
+    return row < list->count - list->offset ? list->offset + row : -1;
+}
+
 static int list_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_list_view_t *list = (gui_list_view_t *)widget;
     if(event->type != GUI_BUTTON || event->code != BTN_LEFT) return 0;
     if(!event->value || !list->select_row) return 1;
-    int64_t y = event->y;
-    for(gui_widget_t *node = widget; node->parent; node = node->parent)
-        y -= node->bounds.y;
-    if(y < 0 || y / list->row_height >= gui_list_rows(widget->bounds.h, list->row_height))
-        return 1;
-    int row = (int)(y / list->row_height);
-    if(row < list->count - list->offset) list->select_row(list->offset + row);
+    int index = gui_list_view_row_at(list, event->x, event->y);
+    if(index >= 0) list->select_row(index);
     return 1;
 }
 

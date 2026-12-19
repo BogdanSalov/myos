@@ -27,6 +27,8 @@ void gui_list_view_init(gui_list_view_t *, int row_height,
                         void (*paint_row)(gui_renderer_t *, gui_rect_t, int, int),
                         void (*select_row)(int));
 void gui_list_view_update(gui_list_view_t *, int count, int offset, int selected);
+/* Index of the row at window point x, y, or -1 (e.g. for a context menu). */
+int gui_list_view_row_at(const gui_list_view_t *, int x, int y);
 
 /* Single-line text entry. The caller owns the NUL-terminated UTF-8 buffer;
  * it holds at most GUI_TEXT_FIELD_MAX bytes of text. Keys: characters,

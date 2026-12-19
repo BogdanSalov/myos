@@ -2,6 +2,7 @@
 #define GUI_TEXT_AREA_H
 
 #include <gui_widget.h>
+#include <gui_menu.h>
 #include <stddef.h>
 
 /* Multi-line editable UTF-8 text (one-line entry: gui_text_field_t).
@@ -12,7 +13,9 @@
  * Mouse: click places the cursor, drag selects, double click selects a word,
  * the wheel scrolls. Enter inserts a line break keeping the indentation,
  * Tab a tab character (Ctrl+Tab moves the focus). Keys the widget does not use
- * (other Ctrl combinations, Esc, F-keys) return to the application. */
+ * (other Ctrl combinations, Esc, F-keys) return to the application.
+ * A right click opens the edit menu below (widget.context_menu =
+ * gui_text_area_context_menu); replace the hook for a menu of your own. */
 
 enum {
     GUI_TEXT_AREA_LINE_NUMBERS = 1,
@@ -52,5 +55,25 @@ int gui_text_area_insert(gui_text_area_t *, const char *text, size_t length);
 void gui_text_area_select_all(gui_text_area_t *);
 /* 1-based line and column (in characters) of the cursor. */
 void gui_text_area_position(const gui_text_area_t *, int *line, int *column);
+
+/* Edit commands, also the ids of the edit menu items. */
+enum {
+    GUI_TEXT_AREA_CUT = 1,
+    GUI_TEXT_AREA_COPY,
+    GUI_TEXT_AREA_PASTE,
+    GUI_TEXT_AREA_DELETE,
+    GUI_TEXT_AREA_SELECT_ALL,
+};
+/* Nonzero if the command would do something now (selection, clipboard). */
+int gui_text_area_can(const gui_text_area_t *, int command);
+/* Run it like its key; -1 for an unknown command or no memory. */
+int gui_text_area_command(gui_text_area_t *, int command);
+/* Fill out with Cut, Copy, Paste, Delete, a separator and Select all,
+ * disabled where they cannot run. Returns the count (at most max). An app
+ * adds its own items after them and passes the edit ids to
+ * gui_text_area_command from its activate callback. */
+int gui_text_area_menu_items(const gui_text_area_t *, gui_menu_item_t *out, int max);
+/* The default context_menu hook: the edit items alone. */
+int gui_text_area_context_menu(gui_widget_t *, int x, int y);
 
 #endif

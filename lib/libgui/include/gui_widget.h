@@ -31,6 +31,11 @@ struct gui_widget {
     gui_rect_t bounds; /* Relative to parent. Use gui_widget_set_bounds after attachment. */
     gui_widget_t *parent, *children, *next;
     gui_widgets_t *tree;
+    /* Optional context menu (right click, Menu key, Shift+F10) of the widget
+     * and its children: open one with gui_menu_open (gui_menu.h) at window
+     * point x, y and return nonzero, or return 0 to let the parent's hook
+     * try. tree.root's hook is the menu of the whole window. */
+    int (*context_menu)(gui_widget_t *, int x, int y);
 };
 
 struct gui_widgets {
@@ -49,6 +54,7 @@ struct gui_widgets {
  *
  * The caller owns widget storage. Detach a subtree before releasing it.
  * Detaching clears the subtree's links and any focus, hover or capture.
+ * gui_widgets_init clears the root: set root.context_menu after it.
  * Paint callbacks must leave the tree and renderer frame intact. Event callbacks
  * may detach widgets. Detach all children before destroying the window. */
 void gui_widgets_init(gui_widgets_t *, gui_window_t *, gui_redraw_t *);

@@ -327,6 +327,84 @@ void gui_text_area_select_all(gui_text_area_t *e) {
     notify(e, 0);
 }
 
+int gui_text_area_can(const gui_text_area_t *e, int command) {
+    size_t lo, hi;
+    selection(e, &lo, &hi);
+    switch(command) {
+    case GUI_TEXT_AREA_CUT:
+    case GUI_TEXT_AREA_COPY:
+    case GUI_TEXT_AREA_DELETE:
+        return lo != hi;
+    case GUI_TEXT_AREA_PASTE:
+        return clipboard_len != 0;
+    case GUI_TEXT_AREA_SELECT_ALL:
+        return e->length != 0;
+    }
+    return 0;
+}
+
+int gui_text_area_command(gui_text_area_t *e, int command) {
+    size_t lo, hi;
+    selection(e, &lo, &hi);
+    int changed;
+    switch(command) {
+    case GUI_TEXT_AREA_SELECT_ALL:
+        gui_text_area_select_all(e);
+        return 0;
+    case GUI_TEXT_AREA_COPY:
+        copy_selection(e);
+        return 0;
+    case GUI_TEXT_AREA_CUT:
+        copy_selection(e);
+        /* fall through */
+    case GUI_TEXT_AREA_DELETE:
+        changed = delete_selection(e);
+        if(changed <= 0) return changed;
+        break;
+    case GUI_TEXT_AREA_PASTE:
+        if(!clipboard_len) return 0;
+        if(replace(e, lo, hi, clipboard, clipboard_len) < 0) return -1;
+        break;
+    default:
+        return -1;
+    }
+    reveal(e);
+    gui_widget_invalidate(&e->widget);
+    notify(e, 1);
+    return 0;
+}
+
+int gui_text_area_menu_items(const gui_text_area_t *e, gui_menu_item_t *out, int max) {
+    static const gui_menu_item_t items[] = {
+        {"Cut", "Ctrl+X", GUI_TEXT_AREA_CUT, 0},
+        {"Copy", "Ctrl+C", GUI_TEXT_AREA_COPY, 0},
+        {"Paste", "Ctrl+V", GUI_TEXT_AREA_PASTE, 0},
+        {"Delete", "Del", GUI_TEXT_AREA_DELETE, 0},
+        {NULL, NULL, 0, GUI_MENU_SEPARATOR},
+        {"Select all", "Ctrl+A", GUI_TEXT_AREA_SELECT_ALL, 0},
+    };
+    int n = 0;
+    for(size_t i = 0; i < sizeof(items) / sizeof(items[0]) && n < max; i++) {
+        out[n] = items[i];
+        if(!(out[n].flags & GUI_MENU_SEPARATOR) && !gui_text_area_can(e, out[n].id))
+            out[n].flags |= GUI_MENU_DISABLED;
+        n++;
+    }
+    return n;
+}
+
+static void menu_activate(int id, void *data) {
+    gui_text_area_command(data, id);
+}
+
+int gui_text_area_context_menu(gui_widget_t *widget, int x, int y) {
+    gui_text_area_t *e = (gui_text_area_t *)widget;
+    if(!widget->tree) return 0;
+    gui_menu_item_t items[8];
+    int n = gui_text_area_menu_items(e, items, 8);
+    return gui_menu_open(widget->tree->window, x, y, items, n, menu_activate, e) == 0;
+}
+
 static int is_word(unsigned char c) {
     return c >= 0x80 || c == '_' || (c >= '0' && c <= '9') ||
            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -393,21 +471,17 @@ static int key_event(gui_text_area_t *e, const gui_event_t *ev) {
     if(ctrl && !(ev->mods & INPUT_MOD_ALT)) {
         switch(ev->code) {
         case KC_A:
-            gui_text_area_select_all(e);
+            gui_text_area_command(e, GUI_TEXT_AREA_SELECT_ALL);
             return 1;
         case KC_C:
-            copy_selection(e);
+            gui_text_area_command(e, GUI_TEXT_AREA_COPY);
             return 1;
         case KC_X:
-            copy_selection(e);
-            changed = delete_selection(e) > 0;
-            moved = changed;
-            goto done;
+            gui_text_area_command(e, GUI_TEXT_AREA_CUT);
+            return 1;
         case KC_V:
-            if(!clipboard_len) return 1;
-            if(replace(e, lo, hi, clipboard, clipboard_len) < 0) return 1;
-            changed = 1;
-            goto done;
+            gui_text_area_command(e, GUI_TEXT_AREA_PASTE);
+            return 1;
         }
         if(ch == KEY_HOME || ch == KEY_END) {
             e->cursor = ch == KEY_HOME ? 0 : e->length;
@@ -582,6 +656,7 @@ int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
         .focus_border = 0x5794E8,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
+    e->widget.context_menu = gui_text_area_context_menu;
     if(reserve_text(e, 0) < 0 || rebuild_lines(e) < 0) {
         gui_text_area_destroy(e);
         return -1;

@@ -6,6 +6,7 @@
  * them with Enter or a double click: directories here, files through appd
  * (the application registered for the extension). Backspace goes to the parent.
  * F5 refreshes the current directory; the mouse wheel scrolls the list.
+ * Right click: Open on an entry, Up and Refresh anywhere.
  */
 
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <unistd.h>
 #include <gui.h>
 #include <gui_text.h>
+#include <gui_menu.h>
 #include <input.h>
 #include <app.h>
 
@@ -332,6 +334,48 @@ static void select_file(int index) {
     selection_damage(old, old_scroll);
 }
 
+enum { MENU_OPEN = 1, MENU_UP, MENU_REFRESH };
+
+static void menu_activate(int id, void *data) {
+    (void)data;
+    switch(id) {
+    case MENU_OPEN: activate_selected(); break;
+    case MENU_UP: go_parent(); break;
+    case MENU_REFRESH: load_directory(); break;
+    }
+}
+
+static int open_menu(int x, int y, int on_entry) {
+    gui_menu_item_t items[4];
+    int n = 0;
+    if(on_entry) {
+        items[n++] = (gui_menu_item_t){"Open", "Enter", MENU_OPEN, 0};
+        items[n++] = (gui_menu_item_t){.flags = GUI_MENU_SEPARATOR};
+    }
+    items[n++] = (gui_menu_item_t){"Up", "Backspace", MENU_UP,
+                                   strcmp(current_path, "/") ? 0 : GUI_MENU_DISABLED};
+    items[n++] = (gui_menu_item_t){"Refresh", "F5", MENU_REFRESH, 0};
+    return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
+}
+
+/* A right click on an entry selects it first. */
+static int files_menu(gui_widget_t *widget, int x, int y) {
+    (void)widget;
+    int index = gui_list_view_row_at(&files, x, y);
+    if(index >= 0 && index != selected) {
+        int old = selected;
+        selected = index;
+        last_click_row = -1;
+        selection_damage(old, scroll_offset);
+    }
+    return open_menu(x, y, index >= 0);
+}
+
+static int window_menu(gui_widget_t *widget, int x, int y) {
+    (void)widget;
+    return open_menu(x, y, 0);
+}
+
 static void key_event(gui_event_t *ev) {
     if(ev->value == 0)
         return;
@@ -403,6 +447,8 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &path_label.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
     gui_widget_attach(&widgets.root, &files.widget);
+    files.widget.context_menu = files_menu;
+    widgets.root.context_menu = window_menu;
     layout_widgets();
 
     gui_renderer_t renderer;
@@ -417,7 +463,7 @@ int main(int argc, char **argv) {
             break;
         if(r == 0)
             continue;
-        if(ev.win != win->id || gui_widgets_event(&widgets, &ev))
+        if(gui_menu_event(&ev) || ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         switch(ev.type) {
             case GUI_CLOSE:
@@ -441,6 +487,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    gui_menu_close();
     gui_widget_detach(&parent_button.widget);
     gui_widget_detach(&refresh_button.widget);
     gui_widget_detach(&files.widget);

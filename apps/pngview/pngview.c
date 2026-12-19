@@ -6,6 +6,7 @@
  * The path field at the top names the image: Open (or Enter) loads it.
  * F / Fit: fit the image to the window; 1 / 100%: native pixel size;
  * Ctrl+O: go to the path field; Esc: leave the field, else close; Q: close.
+ * Right click: the same actions in a context menu.
  */
 
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <png.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_menu.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
 #include <gui_pixels.h>
@@ -227,6 +229,33 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
     gui_widgets_paint(&widgets, renderer);
 }
 
+enum { MENU_OPEN = 1, MENU_FIT, MENU_ACTUAL, MENU_CLOSE };
+
+static void menu_activate(int id, void *data) {
+    (void)data;
+    switch(id) {
+    case MENU_OPEN: gui_widget_focus(&widgets, &path_field.widget); break;
+    case MENU_FIT: set_fit(1); break;
+    case MENU_ACTUAL: set_fit(0); break;
+    case MENU_CLOSE: done = 1; break;
+    }
+}
+
+static int window_menu(gui_widget_t *widget, int x, int y) {
+    (void)widget;
+    unsigned none = image.rgba ? 0 : GUI_MENU_DISABLED;
+    gui_menu_item_t items[] = {
+        {"Open...", "Ctrl+O", MENU_OPEN, 0},
+        {.flags = GUI_MENU_SEPARATOR},
+        {"Fit to window", "F", MENU_FIT, none | (fit_mode ? GUI_MENU_CHECKED : 0)},
+        {"Actual size", "1", MENU_ACTUAL, none | (fit_mode ? 0 : GUI_MENU_CHECKED)},
+        {.flags = GUI_MENU_SEPARATOR},
+        {"Close", "Q", MENU_CLOSE, 0},
+    };
+    return gui_menu_open(win, x, y, items, sizeof(items) / sizeof(items[0]),
+                         menu_activate, NULL) == 0;
+}
+
 static void key_event(const gui_event_t *ev) {
     if(ev->value == 0)
         return;
@@ -270,6 +299,7 @@ int main(int argc, char **argv) {
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
     gui_widget_attach(&widgets.root, &path_field.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
+    widgets.root.context_menu = window_menu;
     layout();
 
     if(argc > 1)
@@ -285,7 +315,7 @@ int main(int argc, char **argv) {
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
-        if(r == 0 || ev.win != win->id)
+        if(r == 0 || gui_menu_event(&ev) || ev.win != win->id)
             continue;
         if(gui_widgets_event(&widgets, &ev))
             continue;
@@ -305,6 +335,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    gui_menu_close();
     gui_widget_detach(&open_button.widget);
     gui_widget_detach(&fit_button.widget);
     gui_widget_detach(&actual_button.widget);
