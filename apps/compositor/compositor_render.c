@@ -405,7 +405,8 @@ void compositor_render_compose() {
     if(renderer_optimized && scenegraph_enabled) scene_update();
     int top = top_window(), popups = 0;
     for(int k = 0; k < nwin; k++)
-        if(wins[order[k]].role == GUI_ROLE_POPUP && shown(&wins[order[k]])) popups = 1;
+        if((wins[order[k]].role == GUI_ROLE_POPUP || wins[order[k]].role == GUI_ROLE_DIALOG) &&
+           shown(&wins[order[k]])) popups = 1;   // (a dialog may sit on a full screen window)
     if(top >= 0 && sizing < 0 && !popups &&
        (!renderer_optimized || compositor_damage_requires_full())) {
         window_t *t = &wins[top];
