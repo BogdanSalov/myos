@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <time.h>
 #include <fcntl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 
 #include <mbedtls/ssl.h>

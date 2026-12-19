@@ -1,5 +1,4 @@
 #include "util.h"
-#include <termios.h>
 
 /*
  * env                       lists the environment (NAME=value)
@@ -18,44 +17,10 @@ int main(int argc, char **argv) {
             printf("%s\n", environ[k]);
         return 0;
     }
-    // The program and its arguments (quoted if they have spaces)
-    char path[256], args[256];
-    args[0] = 0;
-    for(int k = i + 1; k < argc; k++) {
-        int quote = strchr(argv[k], ' ') != NULL;
-        if((int) (strlen(args) + strlen(argv[k]) + 4) >= (int) sizeof(args))
-            break;
-        if(args[0])
-            strcat(args, " ");
-        if(quote)
-            strcat(args, "\"");
-        strcat(args, argv[k]);
-        if(quote)
-            strcat(args, "\"");
-    }
-    // A name alone: in the directories of PATH
-    snprintf(path, sizeof(path), "%s", argv[i]);
-    if(!strchr(argv[i], '/') && !is_file(path)) {
-        char *p = getenv("PATH");
-        while(p && *p) {
-            int len = 0;
-            while(p[len] && p[len] != ':')
-                len++;
-            snprintf(path, sizeof(path), "%.*s/%s", len, p, argv[i]);
-            if(is_file(path))
-                break;
-            p += len;
-            if(*p == ':')
-                p++;
-        }
-    }
-    int pid = spawn(path, args, SPAWN_FOREGROUND);
-    if(pid < 0) {
+    int status = run_wait(argv + i);
+    if(status == -1) {
         fail(argv[0], argv[i]);
         return 127;
     }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    tcsetpgrp(0, getpgrp());    // the terminal comes back (if it is one)
-    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+    return exit_code(status);
 }

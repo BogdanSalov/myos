@@ -21,5 +21,11 @@ int is_number(char *s);
 int proc_pids(int *pids, int max);
 // One process from /proc/<pid>/status
 int proc_status(int pid, procinfo_t *o);
+// System information (memory, uptime, screen, process count): 0, -1 without /proc
+int proc_sysinfo(sysinfo_t *s);
+// All the processes (by pid): their number, -1 if /proc is missing
+int proc_list(procinfo_t *list, int max);
+// The firmware's memory map (/proc/memmap): the number of regions, -1 on error
+int proc_memmap(memregion_t *list, int max);
 
 #endif

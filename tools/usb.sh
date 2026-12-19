@@ -118,10 +118,12 @@ copy_files() (
         cp "$program" "$stage/root/apps/${program#build/bin/}"
     done
     sh tools/stage-resources.sh "$stage/root"
-    local system_dir=${SYSTEM_DIR-build/system}
-    if [ -n "$system_dir" ] && [ -d "$system_dir" ]; then
-        cp -r "$system_dir" "$stage/root/system"
+    # musl's linker and the shared libraries (/lib, /usr/lib)
+    local rootfs=${ROOTFS-build/rootfs}
+    if [ -d "$rootfs" ]; then
+        cp -r "$rootfs/." "$stage/root/"
     fi
+    mkdir -p "$stage/root/usr/local/lib"
     copy_partition "$root" "$stage/root" root
     copy_partition "$esp" "$stage/esp"
 )

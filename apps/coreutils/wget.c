@@ -145,10 +145,11 @@ static int resolve_location(const url_t *base, const char *loc, url_t *out) {
         return parse_url(loc, out);
     char full[2400];
     const char *scheme = base->https ? "https" : "http";
+    int n;
     if(loc[0] == '/' && loc[1] == '/') {
-        snprintf(full, sizeof(full), "%s:%s", scheme, loc);
+        n = snprintf(full, sizeof(full), "%s:%s", scheme, loc);
     } else if(loc[0] == '/') {
-        snprintf(full, sizeof(full), "%s://%s:%d%s", scheme, base->host, base->port, loc);
+        n = snprintf(full, sizeof(full), "%s://%s:%d%s", scheme, base->host, base->port, loc);
     } else {
         char dir[2049];
         snprintf(dir, sizeof(dir), "%s", base->path);
@@ -158,8 +159,10 @@ static int resolve_location(const url_t *base, const char *loc, url_t *out) {
         char *slash = strrchr(dir, '/');
         if(slash)
             slash[1] = 0;
-        snprintf(full, sizeof(full), "%s://%s:%d%s%s", scheme, base->host, base->port, dir, loc);
+        n = snprintf(full, sizeof(full), "%s://%s:%d%s%s", scheme, base->host, base->port, dir, loc);
     }
+    if(n < 0 || n >= (int) sizeof(full))
+        return -1;      // too long for parse_url anyway
     return parse_url(full, out);
 }
 
@@ -435,7 +438,8 @@ int main(int argc, char **argv) {
             *q = 0;
         const char *base = strrchr(p, '/');
         base = base ? base + 1 : p;
-        snprintf(default_name, sizeof(default_name), "%s", *base ? base : "index.html");
+        if(snprintf(default_name, sizeof(default_name), "%s", *base ? base : "index.html") >= (int) sizeof(default_name))
+            snprintf(default_name, sizeof(default_name), "index.html");
         out_name = default_name;
     }
 

@@ -19,3 +19,9 @@ $(BUILD)/libtls/tls.o: lib/libtls/tls.c lib/libtls/mbedtls_myos_config.h
 $(TLSLIB): $(BUILD)/libtls/tls.o $(MBEDTLS_OBJ)
 	@rm -f $@
 	$(AR) rcs $@ $^
+
+# The same for dynamic musl programs: /usr/lib/libtls.so (Mbed TLS inside)
+TLS_MUSL_FLAGS := -I $(MBEDTLS_DIR)/include -I lib/libtls -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_myos_config.h"'
+$(MUSL_OBJ)/$(MBEDTLS_DIR)/library/%.o $(MUSL_OBJ)/lib/libtls/%.o: MUSL_CFLAGS += $(TLS_MUSL_FLAGS)
+$(MUSL_OBJ)/$(MBEDTLS_DIR)/library/%.o $(MUSL_OBJ)/lib/libtls/%.o: lib/libtls/mbedtls_myos_config.h
+$(eval $(call musl_shlib,tls,lib/libtls/tls.c $(MBEDTLS_C)))

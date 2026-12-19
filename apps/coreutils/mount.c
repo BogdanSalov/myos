@@ -1,4 +1,5 @@
 #include "util.h"
+#include <sys/mount.h>
 
 /*
  * mount                         the mounted filesystems (/proc/mounts)
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: mount [-t fat|tmpfs] <disk> <dir>\n");
         return 1;
     }
-    if(mount(argv[i], argv[i + 1], type) != 0) {
+    if(mount(argv[i], argv[i + 1], type, 0, NULL) != 0) {
         fprintf(stderr, "mount: %s on %s: %s\n", argv[i], argv[i + 1], strerror(errno));
         return 1;
     }

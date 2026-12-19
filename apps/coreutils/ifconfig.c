@@ -1,5 +1,6 @@
 #include "util.h"
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <net/netd_client.h>
 
 static void usage(void) {

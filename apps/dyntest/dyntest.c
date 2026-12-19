@@ -1,8 +1,8 @@
 /*
  * dyntest: a dynamically linked musl program. The kernel loads it and its
- * interpreter (PT_INTERP /system/lib/ld-myos.so = musl's libc.so); the linker
- * maps libc and libdyntest.so (default path /system/lib) with mmap, relocates
- * them and runs the constructors. Checks calls both ways, data, TLS of the
+ * interpreter (PT_INTERP /lib/ld-musl-x86_64.so.1 = musl's libc.so); the linker
+ * maps libc and libdyntest.so (/usr/lib, on its default path) with mmap,
+ * relocates them and runs the constructors. Checks calls both ways, data, TLS of the
  * program and of a library (also in a new thread), dlopen/dlsym/dladdr, the
  * auxiliary vector and fork + exec of a dynamic program.
  * Prints "dyntest: N failed" (systest looks for "dyntest: 0 failed")

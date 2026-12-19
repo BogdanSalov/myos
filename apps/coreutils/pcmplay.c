@@ -1,5 +1,6 @@
 #include "util.h"
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <pcm.h>
 #include <unistd.h>
 

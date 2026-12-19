@@ -30,7 +30,8 @@ static void fmt_date(char *out, int len, long t) {
     long m = mp < 10 ? mp + 3 : mp - 9;
     if(m <= 2)
         y++;
-    snprintf(out, len, "%ld-%02ld-%02ld %02ld:%02ld", y, m, d, secs / 3600, (secs / 60) % 60);
+    if(snprintf(out, len, "%ld-%02ld-%02ld %02ld:%02ld", y, m, d, secs / 3600, (secs / 60) % 60) >= len)
+        snprintf(out, len, "?");
 }
 
 // One entry: st NULL if it can't be read

@@ -1,3 +1,3 @@
-PROGRAMS += editor
+MUSL_PROGRAMS += editor
 
-$(BIN)/editor: $(BUILD)/user/apps/editor/editor.o
+$(BIN)/editor: $(MUSL_OBJ)/apps/editor/editor.o $(ULIB)/libmyos.so $(ULIB)/libvtscreen.so $(ULIB)/libinput.so

@@ -100,8 +100,8 @@ int proc_pids(int *pids, int max) {
     return n;
 }
 
-// sysinfo from /proc/meminfo, /proc/uptime, /proc/video and the directories of /proc
-int sysinfo(sysinfo_t *s) {
+// System information from /proc/meminfo, /proc/uptime, /proc/video and the directories of /proc
+int proc_sysinfo(sysinfo_t *s) {
     static char text[1024];
     static int pids[64];
     memset(s, 0, sizeof(*s));
@@ -173,7 +173,7 @@ int proc_status(int pid, procinfo_t *o) {
 }
 
 // All the processes (by pid): their number, -1 if /proc is missing
-int proclist(procinfo_t *list, int max) {
+int proc_list(procinfo_t *list, int max) {
     static int pids[64];
     int n = proc_pids(pids, max < 64 ? max : 64);
     if(n < 0)
@@ -186,7 +186,7 @@ int proclist(procinfo_t *list, int max) {
 }
 
 // Memory map: /proc/memmap lines "base length type name" (hexadecimal, decimal type)
-int memmap(memregion_t *list, int max) {
+int proc_memmap(memregion_t *list, int max) {
     static char text[4096];
     if(read_text("/proc/memmap", text, sizeof(text)) < 0)
         return -1;
