@@ -83,14 +83,13 @@ if [ -d "$TMP/rootfs/assets" ]; then
     mcopy -s -i "$M" "$TMP/rootfs/assets" ::/assets
 fi
 # musl's dynamic linker and the shared libraries (lib/musl/build.mk: build/rootfs
-# = /lib/ld-musl-x86_64.so.1, /usr/lib/*.so), copied onto the root
+# = /system/libs: ld-musl-x86_64.so.1 and lib*.so), copied onto the root
 ROOTFS=${ROOTFS-build/rootfs}
 if [ -d "$ROOTFS" ]; then
     for dir in "$ROOTFS"/*; do
         [ -d "$dir" ] && mcopy -s -i "$M" "$dir" ::/
     done
 fi
-mmd -i "$M" ::/usr/local ::/usr/local/lib 2>/dev/null || true
 echo "Hello from MyOS disk" > "$TMP/hello.txt"
 mcopy -i "$M" "$TMP/hello.txt" ::/hello.txt
 mmd -i "$M" "::/Documents"

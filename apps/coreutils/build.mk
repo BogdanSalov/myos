@@ -7,7 +7,7 @@ MUSL_PROGRAMS += $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a
 CU := $(MUSL_OBJ)/apps/coreutils
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(CU)/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(CU)/$(lastword $(subst :, ,$(a))).o))
-# The /usr/lib libraries they use: util.h has the /proc text helpers (libproctext)
+# The /system/libs libraries they use: util.h has the /proc text helpers (libproctext)
 $(addprefix $(BIN)/,$(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))): $(ULIB)/libproctext.so
 $(BIN)/evtest $(BIN)/handles: $(ULIB)/libsys.so
 $(BIN)/host $(BIN)/ifconfig $(BIN)/ping $(BIN)/route $(BIN)/wifi: $(ULIB)/libnetd.so $(ULIB)/libsys.so

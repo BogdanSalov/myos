@@ -1525,13 +1525,14 @@ static void test_musl(char *self) {
 }
 
 /*
- * Dynamic linking: apps/dyntest (musl PIE with PT_INTERP /lib/ld-musl-x86_64.so.1,
- * needs /usr/lib/libdyntest.so, dlopens libdynplug.so). musl is built with the
- * system (third_party/musl, lib/musl/build.mk), so the disk always has /lib and
- * /usr/lib. The kernel loads the program and the linker, the linker maps the
+ * Dynamic linking: apps/dyntest (musl PIE with PT_INTERP
+ * /system/libs/ld-musl-x86_64.so.1, needs /system/libs/libdyntest.so, dlopens
+ * libdynplug.so). musl is built with the system (third_party/musl,
+ * lib/musl/build.mk), so the disk always has /system/libs, the linker's only
+ * default path. The kernel loads the program and the linker, the linker maps the
  * libraries with mmap
  */
-#define LDSO "/lib/ld-musl-x86_64.so.1"
+#define LDSO "/system/libs/ld-musl-x86_64.so.1"
 
 // Runs argv with stdout and stderr on a pipe: the exit code, the output in out
 static int run_output(char **argv, char *out, int size) {
@@ -1616,10 +1617,10 @@ static void test_dynamic(char *self) {
     check("ld-musl <program>: the linker maps it with mmap",
           code == 0 && strcmp(out, "dyntest child 42\n") == 0);
 
-    // The commands of /apps are musl programs too, with libraries of /usr/lib
+    // The commands of /apps are musl programs too, with libraries of /system/libs
     char *argv3[] = { "/apps/uptime", NULL };
     code = run_output(argv3, out, sizeof(out));
-    check("a command with a /usr/lib library (uptime: libproctext.so)",
+    check("a command with a /system/libs library (uptime: libproctext.so)",
           code == 0 && strncmp(out, "up ", 3) == 0 && strstr_simple(out, " processes, free memory "));
 
     // A missing interpreter: execve fails with ENOENT, the caller goes on
@@ -1633,7 +1634,7 @@ static void test_dynamic(char *self) {
     if(fd >= 0 && n > 0) {
         for(long i = 0; i + (long) sizeof(LDSO) <= n; i++) {
             if(memcmp(img + i, LDSO, sizeof(LDSO)) == 0) {
-                memcpy(img + i, "/lib/ld-nope-x86_64.so.1", sizeof(LDSO));
+                memcpy(img + i, "/system/libs/ld-nope-x86_64.so.1", sizeof(LDSO));
                 ok = 1;
                 break;
             }

@@ -1,3 +1,3 @@
 USER_LIB_C += lib/libgui/gui.c lib/libgui/gui_draw.c lib/libgui/gui_font.c lib/libgui/gui_text.c lib/libgui/gui_pixels.c lib/libgui/gui_terminal.c lib/libgui/gui_regions.c lib/libgui/gui_redraw.c lib/libgui/gui_widget.c lib/libgui/gui_renderer.c lib/libgui/gui_renderer_software.c lib/libgui/gui_controls.c lib/libgui/gui_icons.c lib/libgui/gui_text_field.c lib/libgui/gui_text_area.c lib/libgui/gui_menu.c lib/libgui/gui_menubar.c lib/libgui/gui_file_dialog.c
-# The same for musl programs: /usr/lib/libgui.so
+# The same for musl programs: /system/libs/libgui.so
 $(eval $(call musl_shlib,gui,$(filter lib/libgui/%,$(USER_LIB_C)),font fontclient vtscreen input sys myos))

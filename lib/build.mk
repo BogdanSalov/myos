@@ -14,7 +14,7 @@ $(MUSL_OBJ)/%.o: %.c $(MUSL_SPECS) $$(BUILD_RULES)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
 
-# Shared libraries for /usr/lib: the libraries they need are prerequisites (.so),
+# Shared libraries for /system/libs: the libraries they need are prerequisites (.so),
 # so they become DT_NEEDED by their SONAME
 ROOTFS_FILES += $(MUSL_SHLIBS)
 $(MUSL_SHLIBS): $(MUSL_SPECS)

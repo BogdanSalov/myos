@@ -1,5 +1,5 @@
 /*
- * libdyntest.so: a shared library for apps/dyntest (installed in /usr/lib,
+ * libdyntest.so: a shared library for apps/dyntest (installed in /system/libs,
  * found by the dynamic linker's default path). Data, TLS, a constructor and
  * memory from malloc shared with the program
  */

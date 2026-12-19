@@ -12,5 +12,5 @@ $(BUILD)/libfont/font_render.o: lib/libfont/font_render.c lib/libfont/include/fo
 $(FONTLIB): $(BUILD)/libfont/font_ot.o $(BUILD)/libfont/font_render.o
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
-# musl programs: /usr/lib/libfont.so
+# musl programs: /system/libs/libfont.so
 $(eval $(call musl_shlib,font,lib/libfont/font_ot.c lib/libfont/font_render.c))

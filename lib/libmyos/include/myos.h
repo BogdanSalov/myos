@@ -2,7 +2,7 @@
 #define MYOS_H
 
 /*
- * libmyos (/usr/lib/libmyos.so): the MyOS calls of lib/libc for programs built
+ * libmyos (/system/libs/libmyos.so): the MyOS calls of lib/libc for programs built
  * with musl, so a program moves to musl without changing these calls. musl gives
  * the standard C and POSIX ones (Linux system calls); what MyOS does its own way
  * is here, over the MyOS system calls and handles (libsys):
