@@ -32,6 +32,7 @@
  * Adding a file: write a generator and add it to root_files or pid_files.
  */
 
+#include <mm/pagecache.h>
 #include <drivers/random.h>
 #include <arch/x86_64/timer.h>
 #include <kmsg.h>
@@ -103,6 +104,7 @@ static int gen_meminfo(text_t *t, int pid) {
     put_kb(t, "KernelHeap", s.kernel_heap_kb);
     put_kb(t, "KernelHeapUsed", s.kernel_heap_used_kb);
     put_kb(t, "Framebuffer", s.framebuffer_kb);
+    put_kb(t, "PageCache", pagecache_pages() * (PAGE_SIZE / 1024));
     put(t, "PageSize:       %10u B\n", s.page_size);
     return VFS_OK;
 }

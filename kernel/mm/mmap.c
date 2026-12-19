@@ -10,7 +10,10 @@
  *  anonymous shared    pages allocated by mmap, PAGE_SHARED: fork maps the same
  *                      pages writable (pmm reference counts), so parent and
  *                      children see each other's writes
- *  file private        a copy of the file, read when mapped
+ *  file private        the file's pages when mapped: from the page cache
+ *                      (mm/pagecache.c, FAT files) the same page every process
+ *                      maps, read only, PAGE_COW if writable (a write copies
+ *                      it); else (or when the cache is full) a copy of its own
  *  file shared         the file's data read when mapped, PAGE_SHARED; pages the
  *                      program wrote (dirty bit) go back to the file on msync,
  *                      munmap, exec and exit
@@ -34,6 +37,7 @@
 #include <arch/x86_64/percpu.h>
 #include <mm/memory.h>
 #include <mm/kheap.h>
+#include <mm/pagecache.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/spinlock.h>
@@ -226,14 +230,30 @@ static int populate(vm_area_t *a, page_dir_t *pdir) {
     if(a->flags & MAP_SHARED)
         flags |= PAGE_SHARED;
     uint64_t size = a->file ? vfs_fsize(a->file) : 0;
+    // A private mapping of a cached file: the shared page, written only after a copy
+    uint64_t cow_flags = (flags & ~(uint64_t) PAGE_RW) | ((a->prot & PROT_WRITE) ? PAGE_COW : 0);
+    int cached = a->file && !(a->flags & MAP_SHARED);
     for(uint64_t i = 0; i < len; i += PAGE_SIZE) {
+        uint64_t foff = a->off + i;
+        if(cached && foff < size && (foff & PAGE_MASK_LOW) == 0) {
+            uint64_t phys;
+            int r = pagecache_get(a->file, foff / PAGE_SIZE, &phys);
+            if(r == 0 && !vmm_map_phys(pdir, a->start + i, phys, cow_flags)) {
+                pmm_free((void *) phys);
+                vmm_unmap_range(pdir, a->start, a->start + i);
+                return -ENOMEM;
+            }
+            if(r == 0)
+                continue;
+            if(r == -ENODEV)
+                cached = 0;     // not a cached file: copies from here on
+        }
         void *frame = pmm_malloc();
         if(frame == NULL) {
             vmm_unmap_range(pdir, a->start, a->start + i);
             return -ENOMEM;
         }
         memset(PHYS_TO_VIRT(frame), 0, PAGE_SIZE);
-        uint64_t foff = a->off + i;
         if(a->file && foff < size) {
             uint64_t n = size - foff < PAGE_SIZE ? size - foff : PAGE_SIZE;
             int64_t r = vfs_pread(a->file, PHYS_TO_VIRT(frame), foff, n);

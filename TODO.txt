@@ -5,7 +5,7 @@ TODO (details: FIXES.md, "Що лишилося"):
 - scheduler priorities (nice)
 - job control: Ctrl+Z, SIGTSTP/SIGCONT, process stop
 - USB: HID keyboard, hubs (xHCI, flash drives and mice are done)
-- mmap page cache, NX
+- спільний MAP_SHARED для FAT через кеш сторінок, NX
 - x2APIC, IRQ balancing by load
 - exFAT, NTFS
 - Secure Boot (signed GRUB)

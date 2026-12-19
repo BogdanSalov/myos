@@ -29,6 +29,7 @@
 #include <shared/string.h>
 #include <fs/vfs.h>
 #include <mm/kheap.h>
+#include <mm/pagecache.h>
 #include <proc/mutex.h>
 #include <shared/poll.h>
 #include <shared/errno.h>
@@ -339,6 +340,7 @@ int vfs_unmount(const char *path) {
     vnode_put(m->root);
     if(m->type->unmount)
         m->type->unmount(m);
+    pagecache_invalidate_mount(m);
     mutex_unlock(m->lock);
     kfree(m);
     return VFS_OK;
@@ -816,8 +818,10 @@ int vfs_remove(char *path, int how) {
                 r = VFS_ENOTEMPTY;  // before EBUSY (an open directory), like Linux
             else if(vn->refs > 1 && !((m->type->flags & FS_UNLINK_OPEN) && vn->type == FS_FILE))
                 r = VFS_EBUSY;      // open, or the current directory of a walk
-            else
+            else {
+                pagecache_invalidate(vn);
                 r = dir->ops->unlink(dir, last, vn);
+            }
             vnode_put(vn);
         }
         vnode_put(dir);
@@ -885,8 +889,12 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
             r = VFS_EROFS;
         else if(odir->ops->rename == NULL)
             r = -EPERM;
-        else
+        else {
+            // FAT: the inode number is the place of the entry, it changes
+            pagecache_invalidate(vn);
+            pagecache_invalidate(target);
             r = odir->ops->rename(odir, oname, vn, ndir, nname, target);
+        }
     }
     if(r == 1)
         r = VFS_OK;
@@ -991,8 +999,10 @@ vfile_t *vfs_open_flags(char *path, int flags, int *err) {
         if(f == NULL && r == VFS_OK) {
             if((m_flags & VFS_WRITE) && (m->readonly || vn->fops->write == NULL))
                 r = m->readonly ? VFS_EROFS : VFS_EACCES;
-            if(r == VFS_OK && (flags & O_TRUNC) && (m_flags & VFS_WRITE) && vn->size > 0 && !vn->fops->stream)
+            if(r == VFS_OK && (flags & O_TRUNC) && (m_flags & VFS_WRITE) && vn->size > 0 && !vn->fops->stream) {
                 r = vn->ops->truncate ? vn->ops->truncate(vn, 0) : VFS_EACCES;
+                pagecache_invalidate(vn);
+            }
             if(r == VFS_OK && (f = kmalloc(sizeof(vfile_t))) == NULL)
                 r = VFS_ENOMEM;
             if(r == VFS_OK) {
@@ -1168,6 +1178,8 @@ int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
         r = f->vn->fops->write(f, buf, f->pos, n);
     if(r > 0)
         f->pos += r;
+    if(n > 0 && !f->vn->fops->stream)
+        pagecache_invalidate(f->vn);
     if(lock)
         mutex_unlock(m->lock);
     return r;
@@ -1212,6 +1224,8 @@ int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     if(lock)
         mutex_lock(m->lock);
     int64_t r = f->vn->fops->write(f, buf, off, n);
+    if(n > 0)
+        pagecache_invalidate(f->vn);
     if(lock)
         mutex_unlock(m->lock);
     return r;
@@ -1278,6 +1292,7 @@ int vfs_ftruncate(vfile_t *f, uint64_t size) {
         return m->readonly ? VFS_EROFS : VFS_EACCES;
     mutex_lock(m->lock);
     int r = f->vn->ops->truncate(f->vn, size);
+    pagecache_invalidate(f->vn);
     mutex_unlock(m->lock);
     return r;
 }

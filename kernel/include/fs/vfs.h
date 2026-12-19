@@ -180,6 +180,8 @@ typedef struct fs_type {
                                 // until the last open and mapping go away)
 #define FS_NO_HOLES     4       // writes after the end need the gap written (FAT):
                                 // vfs_write fills it with zeros
+#define FS_PAGE_CACHE   8       // file pages are kept in the page cache and shared
+                                // by the processes that map them (mm/pagecache.c)
 
 typedef struct mount {
     char path[VFS_PATH_LEN];    // normalized: "/hda", "/proc"
