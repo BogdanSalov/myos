@@ -10,24 +10,33 @@
  * wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] URL
  *
  * HTTP/1.1 GET over TCP, or TLS (lib/libtls) for https:// with the server
- * certificate checked against /config/ssl/ca-certificates.pem. Follows up to
- * 10 redirects, decodes chunked bodies, checks Content-Length. Names are
- * resolved by netd. No proxy, no IPv6, no resuming
+ * certificate checked against /config/ssl/ca-certificates.pem. A URL without
+ * a scheme is http:// (as GNU wget). Names are resolved by netd. Follows up
+ * to 10 redirects, decodes chunked bodies, checks Content-Length. No proxy,
+ * no IPv6, no resuming
  */
 #define HEADER_MAX 16384
 
 #include <poll.h>
 #include <time.h>
 
-/* Names are resolved by netd (its servers, cache and DHCP-supplied DNS). */
+/*
+ * Names are resolved by netd (its servers, cache, retries and DHCP-supplied
+ * DNS). Says why when netd itself fails, so a lookup error is not silent
+ */
 static int resolve_ipv4(const char *name, struct in_addr *address) {
-    netd_client_t client = NETD_CLIENT_INITIALIZER;
     if(inet_pton(AF_INET, name, address) == 1)
         return 0;
-    if(netd_client_open(&client) != MX_OK)
+    netd_client_t client = NETD_CLIENT_INITIALIZER;
+    mx_status_t status = netd_client_open(&client);
+    if(status != MX_OK) {
+        fprintf(stderr, "wget: netd unreachable: %s\n", strerror(-status));
         return -1;
-    mx_status_t status = netd_client_resolve_ipv4(&client, name, &address->s_addr);
+    }
+    status = netd_client_resolve_ipv4(&client, name, &address->s_addr);
     netd_client_close(&client);
+    if(status != MX_OK && status != MX_ERR_NOT_FOUND)
+        fprintf(stderr, "wget: %s: %s\n", name, strerror(-status));
     return status == MX_OK ? 0 : -1;
 }
 
@@ -37,7 +46,9 @@ static int resolve_ipv4(const char *name, struct in_addr *address) {
 static int quiet;
 
 static void usage(void) {
-    fprintf(stderr, "usage: wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] http[s]://host[:port]/path\n");
+    fprintf(stderr, "usage: wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] [http[s]://]host[:port][/path]\n"
+            "  wget https://example.com/      saves index.html\n"
+            "  wget -O - http://10.0.2.2:8000/a.txt   prints it\n");
     exit(1);
 }
 
@@ -91,8 +102,10 @@ static int parse_url(const char *s, url_t *u) {
         s += 8;
         u->https = 1;
         u->port = 443;
+    } else if(strstr(s, "://") != NULL) {
+        return -1;          // ftp:// and the like
     } else {
-        return -1;
+        u->port = 80;       // "example.com/x" = http://example.com/x
     }
     const char *end = s;
     while(*end && *end != '/' && *end != '?' && *end != '#')
@@ -171,6 +184,11 @@ static int conn_open(conn_t *c, const url_t *u) {
     if(resolve_ipv4(u->host, &peer.sin_addr) < 0) {
         fprintf(stderr, "wget: cannot resolve host: %s\n", u->host);
         return -1;
+    }
+    if(!quiet) {
+        char ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
+        fprintf(stderr, "connecting to %s (%s):%d\n", u->host, ip, u->port);
     }
     c->fd = socket(AF_INET, SOCK_STREAM, 0);
     if(c->fd < 0) {
@@ -378,6 +396,8 @@ int main(int argc, char **argv) {
             if(++i >= argc || out_name)
                 usage();
             out_name = argv[i];
+        } else if(strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
         } else if(strcmp(argv[i], "-q") == 0) {
             quiet = 1;
         } else if(strcmp(argv[i], "--no-check-certificate") == 0) {
@@ -389,6 +409,7 @@ int main(int argc, char **argv) {
         } else if(strncmp(argv[i], "--ca-certificate=", 17) == 0) {
             tls_opt.ca_file = argv[i] + 17;
         } else if(argv[i][0] == '-' && argv[i][1]) {
+            fprintf(stderr, "wget: unknown option %s\n", argv[i]);
             usage();
         } else if(url_text == NULL) {
             url_text = argv[i];
@@ -397,8 +418,12 @@ int main(int argc, char **argv) {
         }
     }
     url_t url;
-    if(url_text == NULL || parse_url(url_text, &url) < 0)
+    if(url_text == NULL)
         usage();
+    if(parse_url(url_text, &url) < 0) {
+        fprintf(stderr, "wget: bad or unsupported URL: %s (http:// or https:// only)\n", url_text);
+        return 1;
+    }
 
     // The file is named after the URL given (as GNU wget does), not a redirect
     char default_name[256];
@@ -442,7 +467,8 @@ int main(int argc, char **argv) {
             return 1;
         }
         if(!quiet)
-            fprintf(stderr, "HTTP %d: %s://%s%s\n", resp.status, url.https ? "https" : "http", url.host, url.path);
+            fprintf(stderr, "HTTP %d: %s://%s%s%s\n", resp.status, url.https ? "https" : "http", url.host,
+                    host_header + strlen(url.host), url.path);
         int redirect = resp.status == 301 || resp.status == 302 || resp.status == 303 ||
                        resp.status == 307 || resp.status == 308;
         if(!redirect)

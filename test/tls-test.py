@@ -182,6 +182,8 @@ def main():
         check("boot to the shell", b" $ " in log)
         h = "10.0.2.2"
         check("HTTP: the test CA", sh("wget -O /tmp/ca.pem http://%s:%d/ca.pem" % (h, p_http), "saved %d bytes" % len(ca)))
+        # No scheme = http:// (it used to print the usage)
+        check("URL without http://", sh("wget -O /tmp/ca2.pem %s:%d/ca.pem" % (h, p_http), "saved %d bytes" % len(ca)))
         t0 = time.time()
         check("TLS 1.3 (ECDSA): 300 KB", sh("wget --ca-certificate /tmp/ca.pem -O /tmp/d13 https://%s:%d/data" % (h, p_tls13),
                                             "saved %d bytes" % len(BODY), 120) and b"TLSv1.3" in log[-4000:],
