@@ -37,6 +37,7 @@
 #include <shared/errno.h>
 #include <shared/syscall_nr.h>
 #include <fs/fat.h>
+#include <drivers/random.h>
 #include <fs/tmpfs.h>
 #include <drivers/device.h>
 #include <proc/signal.h>
@@ -1800,30 +1801,6 @@ static uint64_t sys_clock_nanosleep(uint64_t clock, uint64_t flags, uint64_t req
     return 0;
 }
 
-// 64 random bits: RDRAND when the CPU has it, else a mix of the TSC
-static uint64_t random64() {
-    static int has_rdrand = -1;
-    if(has_rdrand < 0) {
-        uint32_t a, b, c, d;
-        asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
-        has_rdrand = (c >> 30) & 1;
-    }
-    uint64_t v;
-    for(int i = 0; has_rdrand && i < 10; i++) {
-        uint8_t ok;
-        asm volatile("rdrand %0; setc %1" : "=r" (v), "=qm" (ok));
-        if(ok)
-            return v;
-    }
-    static uint64_t state;
-    uint32_t lo, hi;
-    asm volatile("rdtsc" : "=a" (lo), "=d" (hi));
-    uint64_t x = __atomic_add_fetch(&state, (((uint64_t) hi << 32) | lo) + 0x9E3779B97F4A7C15ULL, __ATOMIC_RELAXED);
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
-    return x ^ (x >> 31);
-}
-
 #define MEMBARRIER_CMD_QUERY                        0
 #define MEMBARRIER_CMD_PRIVATE_EXPEDITED            8
 #define MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED   16
@@ -1848,25 +1825,6 @@ static uint64_t sys_membarrier(uint64_t cmd, uint64_t flags) {
             return 0;
     }
     return E(EINVAL);
-}
-
-#define GRND_NONBLOCK   1
-#define GRND_RANDOM     2
-#define GRND_INSECURE   4
-
-/* getrandom(buf, len, flags): RDRAND (or TSC mixed) bytes; never blocks */
-static uint64_t sys_getrandom(uint64_t buf, uint64_t len, uint64_t flags) {
-    if(flags & ~(uint64_t) (GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE))
-        return E(EINVAL);
-    if(len > 0x1FFFFFF)
-        len = 0x1FFFFFF;        // Linux: at most 32 MB - 1 at a time
-    if(len && !buf_ok(buf, len, 1))
-        return E(EFAULT);
-    for(uint64_t i = 0; i < len; i += 8) {
-        uint64_t v = random64();
-        memcpy((void *) (buf + i), &v, len - i < 8 ? len - i : 8);
-    }
-    return len;
 }
 
 /* madvise(addr, len, advice): hints only; MADV_DONTNEED (the pages would have
@@ -2217,6 +2175,9 @@ static const syscall_t myos_syscalls[] = {
     [SYS_PROCESS_SPAWN_CWD - SYS_MYOS_BASE] = CALL(sys_process_spawn_cwd),
     [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
     [SYS_NET_CONNECT - SYS_MYOS_BASE] = CALL(sys_net_connect),
+    // Random numbers (kernel/drivers/random/random.c)
+    [SYS_CPRNG_DRAW - SYS_MYOS_BASE] = CALL(sys_cprng_draw),
+    [SYS_CPRNG_ADD_ENTROPY - SYS_MYOS_BASE] = CALL(sys_cprng_add_entropy),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))

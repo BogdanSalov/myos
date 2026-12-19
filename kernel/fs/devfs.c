@@ -34,6 +34,7 @@
  * Reads and writes run without the mount lock: reading a terminal waits.
  */
 
+#include <drivers/random.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/hal.h>
 #include <shared/string.h>
@@ -456,6 +457,7 @@ void devfs_init() {
         n_dev = 0;
         devfs_register("null", &null_ops, 0, NULL);
         devfs_register("zero", &zero_ops, 0, NULL);
+        random_register();
         tty_register();
         serial_register();
         for(int i = 0; i < nd && n_dev < MAX_DEVNODES; i++)

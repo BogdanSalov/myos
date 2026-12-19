@@ -100,3 +100,52 @@ int sched_getcpu() {
 double difftime(time_t end, time_t start) {
     return (double) (end - start);
 }
+
+// Days since 1970-01-01 -> civil date (Howard Hinnant's algorithm)
+struct tm *gmtime_r(const time_t *t, struct tm *out) {
+    long s = (long) *t, days = s / 86400, rem = s % 86400;
+    if(rem < 0) {
+        rem += 86400;
+        days--;
+    }
+    out->tm_hour = (int) (rem / 3600);
+    out->tm_min = (int) (rem / 60 % 60);
+    out->tm_sec = (int) (rem % 60);
+    out->tm_wday = (int) ((days % 7 + 11) % 7);     // 1970-01-01 was a Thursday
+    long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
+    long doe = z - era * 146097;
+    long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    long mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1;
+    long m = mp < 10 ? mp + 3 : mp - 9;
+    y += m <= 2;
+    out->tm_year = (int) (y - 1900);
+    out->tm_mon = (int) (m - 1);
+    out->tm_mday = (int) d;
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    static const short before[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    out->tm_yday = before[m - 1] + (int) d - 1 + (leap && m > 2);
+    out->tm_isdst = 0;
+    return out;
+}
+
+struct tm *gmtime(const time_t *t) {
+    static struct tm tm;
+    return gmtime_r(t, &tm);
+}
+
+time_t timegm(struct tm *tm) {
+    long y = tm->tm_year + 1900L, m = tm->tm_mon + 1L;
+    y += (m - 1) / 12;
+    m = (m - 1) % 12 + 1;
+    if(m <= 0) {
+        m += 12;
+        y--;
+    }
+    y -= m <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+    long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + tm->tm_mday - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097 + doe - 719468;
+    return (time_t) (days * 86400 + tm->tm_hour * 3600L + tm->tm_min * 60L + tm->tm_sec);
+}

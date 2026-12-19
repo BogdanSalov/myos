@@ -44,6 +44,7 @@
 #include <fs/initrd.h>
 #include <arch/x86_64/idt.h>
 #include <shared/string.h>
+#include <drivers/random.h>
 
 // Decoded boot information (in the kernel bss, safe from the heap)
 static boot_info_t boot_info;
@@ -206,6 +207,9 @@ int kmain(int ok) {
     clock_init();
     boot_step("timer_init (local APIC timer)");
     timer_init();
+    // Entropy pool and CRNG (needs the TSC and HPET; before anything draws keys)
+    boot_step("random_init (entropy, CRNG)");
+    random_init();
     boot_step("pci_init");
     pci_init();
     boot_step("intel_hda_init");

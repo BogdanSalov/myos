@@ -6,6 +6,7 @@
  * layer, ARP, IP, ICMP, UDP delivery) in process context, so nothing of the
  * protocols runs in an interrupt handler, and the timers of the protocols.
  */
+#include <drivers/random.h>
 #include <net/netdev.h>
 #include <net/wireless.h>
 #include <net/uaccess.h>
@@ -119,6 +120,8 @@ int netdev_register(netdev_t *dev, const char *name) {
     devs[ndevs] = dev;
     __atomic_store_n(&ndevs, ndevs + 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&dev_lock, f);
+    // MAC addresses differ between machines: into the entropy pool (no credit)
+    add_device_randomness(dev->dev_addr, sizeof(dev->dev_addr));
     notify(dev, NETDEV_REGISTER);
     return 0;
 }

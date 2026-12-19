@@ -15,6 +15,7 @@
  */
 
 
+#include <drivers/random.h>
 #include <proc/spinlock.h>
 #include <shared/sysinfo.h>
 #include <fs/vfs.h>
@@ -266,20 +267,9 @@ static char default_env[] = "PATH=/apps/core:/apps\0HOME=/\0SHELL=/apps/sh\0TERM
 #define USER_CLK_TCK    100     // times() / sysconf(_SC_CLK_TCK) units
 #define USER_MINSIGSTKSZ 2048   // room a signal frame needs (frame + FPU state)
 
-// 16 bytes for AT_RANDOM (stack protector, pointer guard): not cryptographic
+// 16 bytes for AT_RANDOM (stack protector, pointer guard): from the kernel CRNG
 static void aux_random(uint8_t *out) {
-    static uint64_t state;
-    uint32_t lo, hi;
-    asm volatile("rdtsc" : "=a" (lo), "=d" (hi));
-    uint64_t x = __atomic_add_fetch(&state, (((uint64_t) hi << 32) | lo) ^ 0x9E3779B97F4A7C15ULL, __ATOMIC_RELAXED);
-    for(int i = 0; i < 2; i++) {
-        x += 0x9E3779B97F4A7C15ULL;         // splitmix64
-        uint64_t z = x;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-        z ^= z >> 31;
-        memcpy(out + i * 8, &z, 8);
-    }
+    get_random_bytes(out, 16);
 }
 
 // AT_HWCAP on x86: CPUID.1:EDX

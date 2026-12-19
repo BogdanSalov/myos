@@ -60,7 +60,17 @@ struct rusage {
     long reserved[14];
 };
 
+// Broken-down time (UTC: there are no time zones)
+struct tm {
+    int tm_sec, tm_min, tm_hour;
+    int tm_mday, tm_mon, tm_year;   // month 0-11, year - 1900
+    int tm_wday, tm_yday, tm_isdst;
+};
+
 #ifndef __MYOS_KERNEL__
+struct tm *gmtime_r(const time_t *t, struct tm *out);
+struct tm *gmtime(const time_t *t);
+time_t timegm(struct tm *tm);
 int clock_gettime(clockid_t clock, struct timespec *ts);
 int clock_getres(clockid_t clock, struct timespec *ts);
 int nanosleep(const struct timespec *req, struct timespec *rem);    // -1 EINTR: rem is what is left
