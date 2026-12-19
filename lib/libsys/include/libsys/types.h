@@ -146,6 +146,10 @@ typedef struct mx_channel_call_args {
 #define MX_INPUT_KEYBOARD   0u
 #define MX_INPUT_MOUSE      1u
 
+// Network control channels of the kernel (mx_net_connect)
+#define MX_NET_CONTROL      0u          // requests and replies
+#define MX_NET_EVENTS       1u          // state change events, read only
+
 // Processes and threads
 #define MX_SPAWN_NEW_PGROUP 0x1u        // the child leads a new process group
 #define MX_SPAWN_NEW_SESSION 0x2u       // a new session; fd 0's terminal its controlling one

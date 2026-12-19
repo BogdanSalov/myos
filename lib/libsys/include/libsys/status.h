@@ -15,6 +15,7 @@
 #define MX_ERR_NOT_PERMITTED    (-1)    // EPERM: not allowed (killing init)
 #define MX_ERR_NOT_FOUND        (-2)    // ENOENT: no such file (spawn)
 #define MX_ERR_INTERRUPTED      (-4)    // EINTR: a signal handler ran during the wait
+#define MX_ERR_IO               (-5)    // EIO: a malformed or failed reply (service protocols)
 #define MX_ERR_BAD_HANDLE       (-9)    // EBADF: not a handle of this process (closed, moved)
 #define MX_ERR_SHOULD_WAIT      (-11)   // EAGAIN: nothing to read yet / the queue is full
 #define MX_ERR_NO_MEMORY        (-12)   // ENOMEM

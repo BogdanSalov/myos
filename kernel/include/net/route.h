@@ -35,6 +35,16 @@ int ip_route_output_dev(be32 daddr, be32 saddr, netdev_t *oif, rtable_t *rt);
 int ip_route_add(be32 dst, be32 mask, be32 gw, netdev_t *dev, int metric, int proto);
 int ip_route_del(be32 dst, be32 mask, be32 gw, netdev_t *dev);
 void ip_route_flush_dev(netdev_t *dev, int proto);
+
+// A copy of the table (at most max routes): how many were written
+#define IP_ROUTE_MAX 32
+typedef struct ip_route_info {
+    be32 dst, mask, gw;         // gw 0: on the link
+    netdev_t *dev;
+    int metric;
+    int proto;                  // RT_PROTO_*
+} ip_route_info_t;
+int ip_route_dump(ip_route_info_t *out, int max);
 int ip_route_ioctl(uint64_t req, void *uarg);   // SIOCADDRT/SIOCDELRT, -ENOIOCTLCMD otherwise
 void ip_route_text(textbuf_t *t);              // /proc/net/route
 

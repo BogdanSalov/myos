@@ -13,8 +13,9 @@
 #include <shared/errno.h>
 #include <shared/net/route.h>
 #include <shared/netinet/in.h>
+#include <shared/net/netctl.h>
 
-#define RT_MAX 32
+#define RT_MAX IP_ROUTE_MAX
 
 typedef struct route {
     int used;
@@ -47,6 +48,8 @@ int ip_route_add(be32 dst, be32 mask, be32 gw, netdev_t *dev, int metric, int pr
         }
     }
     spin_unlock_irqrestore(&rt_lock, f);
+    if(r == 0)
+        netdev_event_post(dev, NETCTL_EV_ROUTE);
     return r;
 }
 
@@ -58,20 +61,40 @@ int ip_route_del(be32 dst, be32 mask, be32 gw, netdev_t *dev) {
         route_t *e = &routes[i];
         if(e->used && e->dst == (dst & mask) && e->mask == mask && (!gw || e->gw == gw) && (!dev || e->dev == dev)) {
             e->used = 0;
+            dev = e->dev;
             r = 0;
             break;
         }
     }
     spin_unlock_irqrestore(&rt_lock, f);
+    if(r == 0)
+        netdev_event_post(dev, NETCTL_EV_ROUTE);
     return r;
 }
 
 void ip_route_flush_dev(netdev_t *dev, int proto) {
+    int n = 0;
     uint64_t f = spin_lock_irqsave(&rt_lock);
     for(int i = 0; i < RT_MAX; i++)
-        if(routes[i].used && routes[i].dev == dev && (proto == 0 || routes[i].proto == proto))
+        if(routes[i].used && routes[i].dev == dev && (proto == 0 || routes[i].proto == proto)) {
             routes[i].used = 0;
+            n++;
+        }
     spin_unlock_irqrestore(&rt_lock, f);
+    if(n)
+        netdev_event_post(dev, NETCTL_EV_ROUTE);
+}
+
+int ip_route_dump(ip_route_info_t *out, int max) {
+    int n = 0;
+    uint64_t f = spin_lock_irqsave(&rt_lock);
+    for(int i = 0; i < RT_MAX && n < max; i++) {
+        route_t *e = &routes[i];
+        if(e->used)
+            out[n++] = (ip_route_info_t) {e->dst, e->mask, e->gw, e->dev, e->metric, e->proto};
+    }
+    spin_unlock_irqrestore(&rt_lock, f);
+    return n;
 }
 
 // The best route to daddr (rt_lock held), NULL if none

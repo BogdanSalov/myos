@@ -2,182 +2,43 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <net/netd_client.h>
 
 #include <tls.h>
-#include <net/netd_client.h>
 
 /*
  * wget [-q] [-O file|-] [--ca-certificate file] [--no-check-certificate] URL
  *
  * HTTP/1.1 GET over TCP, or TLS (lib/libtls) for https:// with the server
  * certificate checked against /config/ssl/ca-certificates.pem. A URL without
- * a scheme is http:// (as GNU wget). Host names are resolved by netd (the
- * system resolver), or directly from /config/net/dns.cfg when netd can't be
- * reached. Follows up to 10 redirects, decodes chunked bodies, checks
- * Content-Length. No proxy, no IPv6, no resuming
+ * a scheme is http:// (as GNU wget). Names are resolved by netd. Follows up
+ * to 10 redirects, decodes chunked bodies, checks Content-Length. No proxy,
+ * no IPv6, no resuming
  */
 #define HEADER_MAX 16384
 
 #include <poll.h>
 #include <time.h>
 
-#define DNS_CFG "/config/net/dns.cfg"
-
-#define DNS_DEFAULT "1.1.1.1"
-
-// First nameserver of dns.cfg, else DNS_DEFAULT (as netd without a config)
-static void dns_server(struct in_addr *server) {
-    inet_pton(AF_INET, DNS_DEFAULT, server);
-    char cfg[2048];
-    long n = read_file((char *) DNS_CFG, (unsigned char *) cfg, sizeof(cfg) - 1);
-    if(n <= 0) return;
-    cfg[n] = 0;
-    for(char *line = cfg; line && *line; ) {
-        char *next = strchr(line, '\n');
-        if(next) *next++ = 0;
-        while(*line == ' ' || *line == '\t') line++;
-        if(strncmp(line, "nameserver", 10) == 0 &&
-           (line[10] == ' ' || line[10] == '\t')) {
-            char *v = line + 10;
-            while(*v == ' ' || *v == '\t') v++;
-            char *e = v;
-            while(*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '#') e++;
-            char save = *e; *e = 0;
-            int ok = inet_pton(AF_INET, v, server) == 1;
-            *e = save;
-            if(ok) return;
-        }
-        line = next;
-    }
-}
-
-// Minimal DNS A lookup over UDP: only when netd can't be reached
-static int resolve_direct(const char *name, struct in_addr *address) {
-    size_t name_len = strlen(name);
-    if(name_len == 0 || name_len > 253) return -1;
-
-    uint8_t query[512], reply[1024];
-    memset(query, 0, sizeof(query));
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint16_t id = (uint16_t) (ts.tv_nsec ^ getpid());
-    query[0] = (uint8_t) (id >> 8);
-    query[1] = (uint8_t) id;
-    query[2] = 1;
-    query[5] = 1;
-    int qlen = 12;
-    const char *p = name;
-    while(*p) {
-        const char *dot = strchr(p, '.');
-        size_t len = dot ? (size_t) (dot - p) : strlen(p);
-        if(len == 0 || len > 63 || qlen + (int) len + 6 > (int) sizeof(query))
-            return -1;
-        query[qlen++] = (uint8_t) len;
-        memcpy(query + qlen, p, len);
-        qlen += (int) len;
-        p += len + (dot ? 1 : 0);
-        if(!dot) break;
-    }
-    query[qlen++] = 0;
-    query[qlen++] = 0; query[qlen++] = 1;
-    query[qlen++] = 0; query[qlen++] = 1;
-
-    struct in_addr ns;
-    dns_server(&ns);
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if(fd < 0) return -1;
-    struct sockaddr_in peer;
-    memset(&peer, 0, sizeof(peer));
-    peer.sin_family = AF_INET;
-    peer.sin_port = htons(53);
-    peer.sin_addr = ns;
-    if(connect(fd, (struct sockaddr *) &peer, sizeof(peer)) < 0 ||
-       send(fd, query, (size_t) qlen, 0) < 0) {
-        close(fd);
-        return -1;
-    }
-    // Two tries: one lost datagram on Wi-Fi is not a failure
-    long n = -1;
-    for(int attempt = 0; attempt < 2 && n < 12; attempt++) {
-        if(attempt && send(fd, query, (size_t) qlen, 0) < 0)
-            break;
-        struct pollfd wait = {fd, POLLIN, 0};
-        int ready;
-        do { ready = poll(&wait, 1, 2500); } while(ready < 0 && errno == EINTR);
-        n = ready > 0 ? recv(fd, reply, sizeof(reply), 0) : -1;
-        if(n >= 2 && (reply[0] != query[0] || reply[1] != query[1]))
-            n = -1;         // a late answer to something else
-    }
-    close(fd);
-    if(n < 12 || reply[0] != query[0] || reply[1] != query[1] ||
-       !(reply[2] & 0x80) || (reply[3] & 0x0f) != 0)
-        return -1;
-
-    int qd = (reply[4] << 8) | reply[5];
-    int an = (reply[6] << 8) | reply[7];
-    int off = 12;
-    for(int i = 0; i < qd; i++) {
-        int jumped = 0;
-        while(off < n && reply[off] != 0) {
-            if((reply[off] & 0xc0) == 0xc0) {
-                if(off + 1 >= n) return -1;
-                off += 2; jumped = 1; break;
-            }
-            int l = reply[off++];
-            if(l > 63 || off + l > n) return -1;
-            off += l;
-        }
-        if(!jumped) off++;
-        if(off + 4 > n) return -1;
-        off += 4;
-    }
-    for(int i = 0; i < an && off < n; i++) {
-        if((reply[off] & 0xc0) == 0xc0) {
-            if(off + 1 >= n) return -1;
-            off += 2;
-        } else {
-            while(off < n && reply[off]) {
-                int l = reply[off++];
-                if(l > 63 || off + l > n) return -1;
-                off += l;
-            }
-            off++;
-        }
-        if(off + 10 > n) return -1;
-        int type = (reply[off] << 8) | reply[off + 1];
-        int cls = (reply[off + 2] << 8) | reply[off + 3];
-        int rdlen = (reply[off + 8] << 8) | reply[off + 9];
-        off += 10;
-        if(off + rdlen > n) return -1;
-        if(type == 1 && cls == 1 && rdlen == 4) {
-            memcpy(address, reply + off, 4);
-            return 0;
-        }
-        off += rdlen;
-    }
-    return -1;
-}
-
-// netd (the system resolver: every nameserver, retries), else directly
+/* Names are resolved by netd (its servers, cache and DHCP-supplied DNS). */
 static int resolve_ipv4(const char *name, struct in_addr *address) {
+    netd_client_t client = NETD_CLIENT_INITIALIZER;
     if(inet_pton(AF_INET, name, address) == 1)
         return 0;
-    netd_client_t client = NETD_CLIENT_INITIALIZER;
-    if(netd_client_open(&client) == MX_OK) {
-        netd_dns_result_t result;
-        mx_status_t status = netd_client_resolve_a(&client, name, 0, &result);
-        netd_client_close(&client);
-        if(status == MX_OK && result.count > 0) {
-            address->s_addr = result.addresses[0];
-            return 0;
-        }
-        if(status == MX_ERR_NOT_FOUND)     // netd has no dns.cfg: try DNS_DEFAULT
-            return resolve_direct(name, address);
-        if(status != MX_OK)
-            fprintf(stderr, "wget: %s: %s\n", name, strerror(-status));
+    mx_status_t status = netd_client_open(&client);
+    if(status != MX_OK) {
+        fprintf(stderr, "wget: netd is unavailable: %s\n", strerror(-status));
         return -1;
     }
-    return resolve_direct(name, address);
+    status = netd_client_resolve_ipv4(&client, name, &address->s_addr);
+    netd_client_close(&client);
+    if(status == MX_ERR_NOT_FOUND)
+        fprintf(stderr, "wget: %s: no such host\n", name);
+    else if(status == -ETIMEDOUT)
+        fprintf(stderr, "wget: %s: no answer from the DNS servers (/config/net/dns.cfg)\n", name);
+    else if(status != MX_OK)
+        fprintf(stderr, "wget: %s: %s\n", name, strerror(-status));
+    return status == MX_OK ? 0 : -1;
 }
 
 #define IO_SIZE         16384
@@ -322,8 +183,7 @@ static int conn_open(conn_t *c, const url_t *u) {
     peer.sin_family = AF_INET;
     peer.sin_port = htons((uint16_t) u->port);
     if(resolve_ipv4(u->host, &peer.sin_addr) < 0) {
-        fprintf(stderr, "wget: cannot resolve host: %s\n", u->host);
-        return -1;
+        return -1;          // resolve_ipv4 said why
     }
     if(!quiet) {
         char ip[INET_ADDRSTRLEN];

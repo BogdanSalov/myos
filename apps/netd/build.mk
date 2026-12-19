@@ -1,3 +1,4 @@
 PROGRAMS += core/netd
 
-$(BIN)/core/netd: $(BUILD)/user/apps/netd/netd.o $(BUILD)/user/apps/netd/dhcp.o $(BUILD)/user/apps/netd/dns.o $(BUILD)/user/apps/netd/wifi.o
+NETD_OBJS := $(patsubst %,$(BUILD)/user/apps/netd/%.o,main service kctl iface dhcp dns wifi store)
+$(BIN)/core/netd: $(NETD_OBJS)
