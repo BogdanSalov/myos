@@ -4,4 +4,6 @@ ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
 PROGRAMS += $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(BUILD)/user/apps/coreutils/$(c).o))
+# wget speaks TLS (lib/libtls, Mbed TLS)
+$(BIN)/wget: $(TLSLIB)
 $(foreach a,$(ALIASES),$(eval $(BIN)/$(firstword $(subst :, ,$(a))): $(BUILD)/user/apps/coreutils/$(lastword $(subst :, ,$(a))).o))

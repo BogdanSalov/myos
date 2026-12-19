@@ -252,10 +252,11 @@ int vsnprintf(char *str, size_t size, char *format, va_list args) {
             while(format[i] >= '0' && format[i] <= '9')
                 prec = prec * 10 + (format[i++] - '0');
         }
-        // 'l' / 'll': 64 bit argument
+        // 'l' / 'll' / 'z' / 'j' / 't': 64 bit argument; 'h' / 'hh': int as passed
         int is_long = 0;
-        while(format[i] == 'l') {
-            is_long = 1;
+        while(format[i] == 'l' || format[i] == 'z' || format[i] == 'j' || format[i] == 't' || format[i] == 'h') {
+            if(format[i] != 'h')
+                is_long = 1;
             i++;
         }
         char *out = buf;
@@ -401,3 +402,28 @@ int memcmp(const void *a, const void *b, size_t n) {
             return x[i] - y[i];
     return 0;
 }
+
+char *strstr(const char *haystack, const char *needle) {
+    size_t n = strlen(needle);
+    for(; *haystack; haystack++)
+        if(strncmp(haystack, needle, n) == 0)
+            return (char *) haystack;
+    return n == 0 ? (char *) haystack : NULL;
+}
+
+void *memchr(const void *s, int c, size_t n) {
+    const unsigned char *p = s;
+    for(size_t i = 0; i < n; i++)
+        if(p[i] == (unsigned char) c)
+            return (void *) (p + i);
+    return NULL;
+}
+
+#ifndef __MYOS_KERNEL__
+// memset the compiler may not drop (secrets)
+void explicit_bzero(void *s, size_t n) {
+    volatile unsigned char *p = s;
+    while(n--)
+        *p++ = 0;
+}
+#endif
