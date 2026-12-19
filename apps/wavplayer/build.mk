@@ -1,3 +1,3 @@
-PROGRAMS += wavplayer
+MUSL_PROGRAMS += wavplayer
 
-$(BIN)/wavplayer: $(BUILD)/user/apps/wavplayer/wavplayer.o
+$(BIN)/wavplayer: $(MUSL_OBJ)/apps/wavplayer/wavplayer.o $(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so $(ULIB)/libaudio.so

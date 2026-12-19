@@ -153,7 +153,7 @@ int tty_readkey(int fd, int timeout_ms) {
 extern char **environ;
 
 // The MyOS spawn call: 6 arguments, the 6th only with SPAWN_HANDLES
-static int do_spawn(const char *path, const char *args, int flags, int pgid, const int32_t *handles, int count) {
+static int do_spawn(char *path, char *args, int flags, int pgid, const int32_t *handles, int count) {
     struct {
         uint64_t handles;
         uint32_t count;
@@ -162,15 +162,15 @@ static int do_spawn(const char *path, const char *args, int flags, int pgid, con
     return (int) syscall(SYS_SPAWN, path, args, flags, pgid, environ, (flags & SPAWN_HANDLES) ? &h : NULL);
 }
 
-int spawn(const char *path, const char *args, int flags) {
+int spawn(char *path, char *args, int flags) {
     return do_spawn(path, args, flags & ~(SPAWN_GROUP | SPAWN_HANDLES), 0, NULL, 0);
 }
 
-int spawn_group(const char *path, const char *args, int flags, int pgid) {
+int spawn_group(char *path, char *args, int flags, int pgid) {
     return do_spawn(path, args, (flags & ~SPAWN_HANDLES) | SPAWN_GROUP, pgid, NULL, 0);
 }
 
-int spawn_handles(const char *path, const char *args, int flags, int pgid, const int32_t *handles, int count) {
+int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *handles, int count) {
     flags = (flags & ~(SPAWN_GROUP | SPAWN_HANDLES)) | (pgid > 0 ? SPAWN_GROUP : 0) | SPAWN_HANDLES;
     return do_spawn(path, args, flags, pgid, handles, count);
 }

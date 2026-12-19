@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
+#include <myos.h>
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -61,8 +61,9 @@
 #define MS_INVALIDATE   2
 #define MS_SYNC         4
 
-// memfd_create flags
-#define MFD_CLOEXEC     1
+// memfd_create flags (MFD_ALLOW_SEALING accepted, no seals are kept)
+#define MFD_CLOEXEC         1
+#define MFD_ALLOW_SEALING   2
 
 #ifndef __MYOS_KERNEL__
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long offset);

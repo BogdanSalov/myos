@@ -107,6 +107,8 @@ struct winsize {
 #define TIOCNOTTY   0x5422
 #define TIOCGSID    0x5429
 #define TIOCGPTN    0x80045430  // master: the number N of /dev/pts/N
+#define TIOCSPTLCK  0x40045431  // master: (un)lock the slave; slaves are never locked here
+#define TIOCGPTLCK  0x80045439  // master: lock state, always 0
 
 #ifndef __MYOS_KERNEL__
 int tcgetattr(int fd, struct termios *t);

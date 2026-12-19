@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <time.h>
 #include <poll.h>
+#include <pty.h>
 #include <dirent.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -138,6 +139,13 @@ static void test_files(void) {
     check("isatty on a pipe", pipe(pp) == 0 && !isatty(pp[1]) && errno == ENOTTY);
     close(pp[0]);
     close(pp[1]);
+    // TIOCSPTLCK, then TIOCGPTN: bit 31 set, musl passes it sign-extended
+    int pm = -1, ps = -1;
+    char pn[20];
+    check("openpty (TIOCSPTLCK, TIOCGPTN)", openpty(&pm, &ps, pn, NULL, NULL) == 0 &&
+          strncmp(pn, "/dev/pts/", 9) == 0 && isatty(ps) && ptsname(pm) && strcmp(ptsname(pm), pn) == 0);
+    close(pm);
+    close(ps);
 }
 
 static void test_system(void) {

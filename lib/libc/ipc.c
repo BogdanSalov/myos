@@ -209,48 +209,11 @@ int shm_unlink(const char *name) {
     return unlink(path);
 }
 
-static void put_num(char *s, unsigned long v) {
-    char tmp[24];
-    int n = 0;
-    do {
-        tmp[n++] = '0' + v % 10;
-        v /= 10;
-    } while(v);
-    s += strlen(s);
-    while(n)
-        *s++ = tmp[--n];
-    *s = 0;
-}
-
 /**
- * An anonymous file in memory: a /dev/shm file deleted at once, so it lives as
- * long as a descriptor or a mapping of it (send it to another program to share)
+ * An anonymous file in memory (the kernel's memfd_create: a /dev/shm file deleted
+ * at once, so it lives as long as a descriptor or a mapping of it; send it to
+ * another program to share)
  */
 int memfd_create(const char *name, unsigned int flags) {
-    static unsigned long counter = 0;
-    if(flags & ~(unsigned int) MFD_CLOEXEC) {
-        errno = EINVAL;
-        return -1;
-    }
-    char path[128];
-    for(int tries = 0; tries < 100; tries++) {
-        strcpy(path, SHM_DIR ".memfd-");
-        put_num(path, (unsigned long) getpid());
-        strcat(path, "-");
-        put_num(path, ++counter);
-        if(name && (size_t) (strlen(path) + 1 + strlen(name)) < sizeof(path) && !strchr(name, '/')) {
-            strcat(path, "-");
-            strcat(path, name);
-        }
-        int fd = open(path, O_RDWR | O_CREAT | O_EXCL | ((flags & MFD_CLOEXEC) ? O_CLOEXEC : 0), 0600);
-        if(fd < 0) {
-            if(errno == EEXIST)
-                continue;   // taken (by a program that died): the next number
-            return -1;
-        }
-        unlink(path);
-        return fd;
-    }
-    errno = EEXIST;
-    return -1;
+    return (int) syscall(SYS_MEMFD_CREATE, (long) (name ? name : ""), flags, 0, 0, 0);
 }

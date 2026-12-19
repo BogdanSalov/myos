@@ -153,6 +153,7 @@
 #define SYS_GETCPU          309     // getcpu(cpu *, node *, NULL)
 #define SYS_RENAMEAT2       316     // renameat2(olddirfd, old, newdirfd, new, flags): RENAME_NOREPLACE
 #define SYS_GETRANDOM       318     // getrandom(buf, len, flags)
+#define SYS_MEMFD_CREATE    319     // memfd_create(name, flags) -> fd
 #define SYS_MEMBARRIER      324     // membarrier(cmd, flags, cpu_id)
 #define SYS_PREADV2         327     // preadv2(fd, iov, iovcnt, off_lo, off_hi, flags)
 #define SYS_PWRITEV2        328     // pwritev2(fd, iov, iovcnt, off_lo, off_hi, flags)

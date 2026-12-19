@@ -11,6 +11,8 @@
  *     registry, which fork + exec can't (the handle table is not inherited)
  *   - keys and raw mode of a terminal (tty_raw, tty_readkey, KEY_* of keys.h)
  *   - milliseconds: ticks, msleep; fsize
+ * The prototypes are those of lib/libc, so code shared by both C libraries can
+ * include this header (spawnvp is only here)
  */
 
 #include <stdio.h>
@@ -44,10 +46,10 @@ int tty_size(int fd, int *cols, int *rows);
 #define SPAWN_FOREGROUND    2   // its group gets the terminal (if the caller has it)
 #define SPAWN_GROUP         4   // spawn_group: joins the process group pgid
 #define SPAWN_HANDLES       8   // spawn_handles: handles go to the child
-int spawn(const char *path, const char *args, int flags);
-int spawn_group(const char *path, const char *args, int flags, int pgid);
+int spawn(char *path, char *args, int flags);
+int spawn_group(char *path, char *args, int flags, int pgid);
 // Moves the handles to the child (its startup handles); on error they stay here
-int spawn_handles(const char *path, const char *args, int flags, int pgid, const int32_t *handles, int count);
+int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *handles, int count);
 /*
  * spawn with execvp's arguments: file without '/' is looked for in PATH, argv[1...]
  * become its arguments (EINVAL if one has a '"'); flags SPAWN_BACKGROUND or

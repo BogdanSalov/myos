@@ -1,3 +1,3 @@
-PROGRAMS += textedit
+MUSL_PROGRAMS += textedit
 
-$(BIN)/textedit: $(BUILD)/user/apps/textedit/textedit.o
+$(BIN)/textedit: $(MUSL_OBJ)/apps/textedit/textedit.o $(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so

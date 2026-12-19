@@ -62,10 +62,13 @@ $(ROOTFS)/lib/ld-musl-x86_64.so.1: $(MUSL_STAMP)
 # library but lib/libc, then musl's; kernel/include/shared last (-idirafter), so a
 # standard name (fcntl.h, sys/socket.h...) is musl's and only the MyOS ones
 # (handle.h, input.h, fb.h, sysinfo.h...) come from there. -fPIC: the same objects go
-# into programs (PIE) and shared libraries
+# into programs (PIE) and shared libraries. No -Wformat-truncation and
+# -Wstringop-truncation: gcc checks snprintf/strncpy only with builtins (lib/libc
+# code is built with -fno-builtin), and MyOS cuts long messages on purpose
 MUSL_OBJ := $(BUILD)/musl-user
 MUSL_INCLUDES = lib/libmyos/compat $(filter-out lib/libc/include,$(USER_INCLUDES))
-MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
+MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wno-stringop-truncation \
+	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
 	$(addprefix -I,$(MUSL_INCLUDES)) -idirafter kernel/include/shared
 

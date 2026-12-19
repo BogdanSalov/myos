@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <myos.h>
 #include <gui.h>
 #include <gui_text.h>
 #include <gui_menu.h>

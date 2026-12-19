@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <proctext.h>
+#include <errno.h>
+#include <myos.h>
 #include <gui.h>
 #include <input.h>
 
@@ -95,8 +98,8 @@ static void refresh(void) {
     sysinfo_t old = system_info;
     procinfo_t *prev = processes;
     processes = prev == snapshots[0] ? snapshots[1] : snapshots[0];
-    process_count = proclist(processes, MAX_PROCS);
-    if(process_count < 0 || sysinfo(&system_info) != 0) {
+    process_count = proc_list(processes, MAX_PROCS);
+    if(process_count < 0 || proc_sysinfo(&system_info) != 0) {
         process_count = 0;
         failed = 1;
     } else {

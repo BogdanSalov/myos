@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <myos.h>
 
 #define TEXT_SCALE   1
 #define TEXT_PX      (12 * TEXT_SCALE)
