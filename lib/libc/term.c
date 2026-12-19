@@ -146,10 +146,11 @@ int getsid(int pid) {
 }
 
 /*
- * A key from a terminal in raw mode (see tty_raw): a character or a KEY_* code
- * ('\n' for Enter, '\b' for Backspace, 3 for Ctrl+C, KEY_UP...), the escape
- * sequences of the arrows and editing keys decoded. 0 after timeout_ms (-1:
- * wait), -1 on an error or the end of the input (errno 0)
+ * A key from a terminal in raw mode (see tty_raw): a character (a Unicode code
+ * point, decoded from UTF-8) or a KEY_* code ('\n' for Enter, '\b' for
+ * Backspace, 3 for Ctrl+C, KEY_UP...), the escape sequences of the arrows and
+ * editing keys decoded. 0 after timeout_ms (-1: wait), -1 on an error or the end
+ * of the input (errno 0)
  */
 static int tty_byte(int fd, int timeout_ms) {
     struct pollfd pf = {fd, POLLIN, 0};
@@ -165,6 +166,37 @@ static int tty_byte(int fd, int timeout_ms) {
     return -1;
 }
 
+/*
+ * The rest of a UTF-8 sequence that started with lead: the code point, or
+ * U+FFFD for a broken sequence (a stray byte, a missing continuation byte)
+ */
+static int utf8_rest(int fd, int lead) {
+    int need, cp;
+    if(lead >= 0xF0 && lead < 0xF5) {
+        need = 3;
+        cp = lead & 0x07;
+    } else if(lead >= 0xE0 && lead < 0xF0) {
+        need = 2;
+        cp = lead & 0x0F;
+    } else if(lead >= 0xC2 && lead < 0xE0) {
+        need = 1;
+        cp = lead & 0x1F;
+    } else {
+        return 0xFFFD;
+    }
+    int min = need == 1 ? 0x80 : need == 2 ? 0x800 : 0x10000;
+    while(need-- > 0) {
+        // The bytes of one key come together: a short wait is enough
+        int b = tty_byte(fd, 30);
+        if(b < 0 || (b & 0xC0) != 0x80)
+            return 0xFFFD;
+        cp = cp << 6 | (b & 0x3F);
+    }
+    if(cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000))
+        return 0xFFFD;
+    return cp;
+}
+
 int tty_readkey(int fd, int timeout_ms) {
     int c = tty_byte(fd, timeout_ms);
     if(c == -2)
@@ -175,6 +207,8 @@ int tty_readkey(int fd, int timeout_ms) {
         return '\n';
     if(c == 127)
         return '\b';
+    if(c >= 0x80)
+        return utf8_rest(fd, c);
     if(c != 27)
         return c;
     // ESC [ x, ESC O x, ESC [ n ~ (a lone Esc: nothing follows soon)

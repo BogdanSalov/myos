@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <gui.h>
 #include <input.h>
+#include <keymap.h>
 #include <app.h>
 #include <libsys.h>
 #include <gui_font.h>
@@ -487,8 +488,7 @@ static void menu_event(gui_event_t *ev) {
     if(!menu)
         return;     // a callback closed it
     /* Typing always goes to the search line. */
-    if(!used && ev->type == GUI_KEY && ev->value && ev->ch >= 32 && ev->ch != 127 &&
-       (ev->ch < 0x80 || ev->ch >= 0xA0) &&
+    if(!used && ev->type == GUI_KEY && ev->value && keymap_is_text(ev->ch) &&
        !(ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) &&
        menu_widgets.focus != &search_field.widget) {
         gui_widget_focus(&menu_widgets, &search_field.widget);
@@ -728,6 +728,10 @@ int main(void) {
             continue;
         if(ev.type == GUI_WINDOW || ev.type == GUI_WINDOW_GONE) {
             task_event(&ev);
+            continue;
+        }
+        if(ev.type == GUI_LAYOUT) {
+            shell_keyboard_layout_event(&ev);
             continue;
         }
         if(desktop && ev.win == desktop->id) {

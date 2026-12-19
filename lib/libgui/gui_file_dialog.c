@@ -7,6 +7,7 @@
 #include <gui_text.h>
 #include <gui_widget.h>
 #include <input.h>
+#include <keymap.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -620,12 +621,15 @@ static int row_at(int x, int y) {
     return dlg.offset + row < dlg.count ? dlg.offset + row : -1;
 }
 
-/* The first entry after the selected one starting with c (any case). */
+/* The first entry after the selected one starting with c (ASCII: any case). */
 static void jump_to(uint32_t c) {
-    if(c >= 0x80 || !dlg.count) return;
-    for(int n = 1; n <= dlg.count; n++) {
-        int i = (dlg.selected + n + dlg.count) % dlg.count;
-        if(lower(dlg.entries[i].name[0]) == lower((char)c)) {
+    char u[4];
+    int n = keymap_utf8(c, u);
+    if(n == 0 || !dlg.count) return;
+    for(int k = 1; k <= dlg.count; k++) {
+        int i = (dlg.selected + k + dlg.count) % dlg.count;
+        const char *name = dlg.entries[i].name;
+        if(n == 1 ? lower(name[0]) == lower(u[0]) : strncmp(name, u, (size_t)n) == 0) {
             select_entry(i);
             return;
         }
@@ -682,7 +686,7 @@ static int files_event(gui_widget_t *widget, const gui_event_t *ev) {
         go_up();
         return 1;
     }
-    if(ev->ch > ' ' && ev->ch != 127) {
+    if(ev->ch != ' ' && keymap_is_text(ev->ch)) {
         jump_to(ev->ch);
         return 1;
     }

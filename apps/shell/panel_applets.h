@@ -24,10 +24,16 @@ typedef struct {
     int (*event_details)(gui_window_t *popup, gui_redraw_t *dirty,
                          const gui_event_t *ev);
     void (*close_details)(void);
+    /* Optional, for applets without details: a click; nonzero when used. */
+    int (*click)(void);
 } shell_applet_t;
 
 extern const shell_applet_t shell_clock_applet;
 extern const shell_applet_t shell_network_applet;
+extern const shell_applet_t shell_keyboard_applet;
+
+/* GUI_LAYOUT from the compositor: the keyboard layouts */
+void shell_keyboard_layout_event(const gui_event_t *ev);
 
 void shell_applets_layout(const gui_window_t *panel, int left_limit);
 int shell_applets_left(void);

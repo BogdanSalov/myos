@@ -272,14 +272,15 @@ static int window_menu(gui_widget_t *widget, int x, int y) {
 static void key_event(const gui_event_t *ev) {
     if(ev->value == 0 || (ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)))
         return;
-    if(ev->ch == 27 || ev->ch == 'q' || ev->ch == 'Q') {
+    // By key, not character: the same keys in every layout
+    if(ev->code == KC_ESC || ev->code == KC_Q) {
         done = 1;
-    } else if(ev->ch == 'o' || ev->ch == 'O') {
+    } else if(ev->code == KC_O) {
         open_action();
         done = 1;
-    } else if(ev->ch == 'f' || ev->ch == 'F') {
+    } else if(ev->code == KC_F) {
         set_fit(1);
-    } else if(ev->ch == '1') {
+    } else if(ev->code == KC_1 || ev->code == KC_KP1) {
         set_fit(0);
     }
 }

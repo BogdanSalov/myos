@@ -279,6 +279,7 @@ int gui_set_maximized(gui_window_t *win, int on) { return send_simple(GUI_MAXIMI
 int gui_minimize(gui_window_t *win) { return send_simple(GUI_MANAGE, 0, win->id, GUI_MANAGE_MINIMIZE); }
 int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0); }
 int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
+int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (uint32_t)group, 0); }
 int gui_pending(void) { return q_count; }
 int gui_event(gui_event_t *ev, int timeout_ms) {
     if(q_count) { *ev = queue[q_head]; q_head = (q_head + 1) % q_capacity; q_count--; return 1; }

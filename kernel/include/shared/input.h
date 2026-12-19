@@ -154,8 +154,14 @@ typedef struct input_event {
 #define KC_KP3          81
 #define KC_KP0          82
 #define KC_KPDOT        83
+#define KC_102ND        86      // the key left of Z on ISO keyboards
 #define KC_F11          87
 #define KC_F12          88
+#define KC_RO           89      // JIS keyboards (ABNT2: / ?)
+#define KC_KATAKANAHIRAGANA 93
+#define KC_HENKAN       92
+#define KC_MUHENKAN     94
+#define KC_KPJPCOMMA    95
 #define KC_KPENTER      96
 #define KC_RIGHTCTRL    97
 #define KC_KPSLASH      98
@@ -171,10 +177,34 @@ typedef struct input_event {
 #define KC_PAGEDOWN     109
 #define KC_INSERT       110
 #define KC_DELETE       111
+#define KC_MUTE         113
+#define KC_VOLUMEDOWN   114
+#define KC_VOLUMEUP     115
+#define KC_POWER        116
+#define KC_KPEQUAL      117
 #define KC_PAUSE        119
+#define KC_KPCOMMA      121     // ABNT2 keypad '.'
+#define KC_YEN          124
 #define KC_LEFTMETA     125
 #define KC_RIGHTMETA    126
-#define KC_COMPOSE      127
+#define KC_COMPOSE      127     // the Menu key
+#define KC_STOP         128
+#define KC_CALC         140
+#define KC_SLEEP        142
+#define KC_WAKEUP       143
+#define KC_MAIL         155
+#define KC_BOOKMARKS    156
+#define KC_COMPUTER     157
+#define KC_BACK         158
+#define KC_FORWARD      159
+#define KC_NEXTSONG     163
+#define KC_PLAYPAUSE    164
+#define KC_PREVIOUSSONG 165
+#define KC_STOPCD       166
+#define KC_HOMEPAGE     172
+#define KC_REFRESH      173
+#define KC_SEARCH       217
+#define KC_MEDIA        226
 #define KC_MAX          255
 
 // Kernel devices (mx_input_connect; MX_INPUT_KEYBOARD, MX_INPUT_MOUSE in libsys)

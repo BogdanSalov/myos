@@ -3,6 +3,7 @@
 #include <gui_redraw.h>
 #include <gui_text.h>
 #include <input.h>
+#include <keymap.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -167,12 +168,19 @@ int main(int argc, char **argv) {
             if(ev.ch == '\n' || ev.ch == '\r')
                 command(AUDIO_PLAY);
             else if((ev.ch == '\b' || ev.ch == 127) && length) {
-                path[length - 1] = 0;
+                // One character: a UTF-8 sequence
+                while(length > 0 && ((unsigned char) path[--length] & 0xC0) == 0x80)
+                    ;
+                path[length] = 0;
                 gui_redraw_all(&dirty);
-            } else if(ev.ch >= 32 && ev.ch < 127 && length + 1 < sizeof(path)) {
-                path[length] = ev.ch;
-                path[length + 1] = 0;
-                gui_redraw_all(&dirty);
+            } else if(keymap_is_text(ev.ch) && !(ev.mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT))) {
+                char u[4];
+                int n = keymap_utf8(ev.ch, u);
+                if(n > 0 && length + n < sizeof(path)) {
+                    memcpy(path + length, u, n);
+                    path[length + n] = 0;
+                    gui_redraw_all(&dirty);
+                }
             }
         }
     }

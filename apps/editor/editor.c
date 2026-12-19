@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <termios.h>
 #include <vtscreen.h>
+#include <keymap.h>
 
 /*
  * editor <file>: a small full-screen text editor
@@ -225,12 +226,18 @@ static void move_vertical(int row) {
     cx = advance_cells(lines[cy].s, lines[cy].len, column);
 }
 
-static void insert_char(char c) {
+// Inserts a character (a code point, stored as UTF-8)
+static void insert_char(uint32_t c) {
+    char u[4];
+    int n = keymap_utf8(c, u);
+    if(n == 0)
+        return;
     line_t *l = &lines[cy];
-    line_room(l, l->len + 1);
-    memmove(l->s + cx + 1, l->s + cx, l->len - cx + 1);
-    l->s[cx++] = c;
-    l->len++;
+    line_room(l, l->len + n);
+    memmove(l->s + cx + n, l->s + cx, l->len - cx + 1);
+    memcpy(l->s + cx, u, n);
+    cx += n;
+    l->len += n;
     modified = 1;
 }
 
@@ -307,8 +314,8 @@ static void key(int c) {
             save();
             break;
         default:
-            if(c >= 32 && c < 127)
-                insert_char((char) c);
+            if(keymap_is_text((uint32_t) c))
+                insert_char((uint32_t) c);
     }
 }
 

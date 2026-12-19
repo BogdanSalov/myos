@@ -101,11 +101,11 @@ static void key(gui_event_t *ev) {
         vt_scroll_view(&vt, (ev->code == KC_PAGEUP ? 1 : -1) * (rows / 2 > 0 ? rows / 2 : 1));
         return;
     }
-    // The compositor's keymap gave the character (with Caps Lock): only the keys
-    // without one come from the key code
+    // The compositor's keymap gave the character (layout, Caps Lock, AltGr): only
+    // the keys without one (KEY_*, Enter, Backspace, F1..F12) come from the key code
     char b[8];
     int n = 0;
-    if(ev->ch > 0 && ev->ch != '\n' && ev->ch != '\b') {
+    if(ev->ch > 0 && ev->ch <= 0x10FFFF && ev->ch != '\n' && ev->ch != '\b') {
         if(ev->mods & INPUT_MOD_ALT)
             b[n++] = 27;
         n += utf8_encode(ev->ch, b + n);

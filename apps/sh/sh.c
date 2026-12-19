@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <libsys.h>
+#include <keymap.h>
 
 /*
  * sh: the MyOS shell (started by the kernel as the first program)
@@ -87,6 +88,30 @@ static void erase_to_end() {
     printf("\x1b[K");
 }
 
+/*
+ * The line is UTF-8: line_pos and line_len count bytes, the screen counts
+ * characters (one column each)
+ */
+static int columns(int from, int to) {
+    int n = 0;
+    for(int i = from; i < to; i++)
+        if(((unsigned char) line[i] & 0xC0) != 0x80)
+            n++;
+    return n;
+}
+
+static int prev_char(int pos) {
+    while(pos > 0 && ((unsigned char) line[--pos] & 0xC0) == 0x80)
+        ;
+    return pos;
+}
+
+static int next_char(int pos) {
+    while(pos < line_len && ((unsigned char) line[++pos] & 0xC0) == 0x80)
+        ;
+    return pos;
+}
+
 // Errors of the shell itself go to stderr
 static void error(char *what, char *why) {
     fprintf(stderr, "sh: %s: %s\n", what, why);
@@ -146,7 +171,7 @@ static int add_job(int pid) {
  * Replaces the line on the screen and in the buffer
  */
 static void set_line(char *text) {
-    cursor_left(line_pos);
+    cursor_left(columns(0, line_pos));
     erase_to_end();
     strncpy(line, text, LINE_LEN - 1);
     line[LINE_LEN - 1] = 0;
@@ -154,29 +179,31 @@ static void set_line(char *text) {
     printf("%s", line);
 }
 
-static void insert_char(char c) {
-    if(line_len >= LINE_LEN - 1)
+// Inserts a character (a code point) at the cursor
+static void insert_char(uint32_t c) {
+    char u[4];
+    int n = keymap_utf8(c, u);
+    if(n == 0 || line_len + n > LINE_LEN - 1)
         return;
-    for(int i = line_len; i > line_pos; i--)
-        line[i] = line[i - 1];
-    line[line_pos] = c;
-    line_len++;
+    memmove(line + line_pos + n, line + line_pos, line_len - line_pos);
+    memcpy(line + line_pos, u, n);
+    line_len += n;
     line[line_len] = 0;
     printf("%s", line + line_pos);
-    line_pos++;
-    cursor_left(line_len - line_pos);
+    line_pos += n;
+    cursor_left(columns(line_pos, line_len));
 }
 
 /**
  * Deletes the character at pos (the one under the cursor)
  */
 static void delete_at(int pos) {
-    for(int i = pos; i < line_len; i++)
-        line[i] = line[i + 1];
-    line_len--;
+    int n = next_char(pos) - pos;
+    memmove(line + pos, line + pos + n, line_len - pos - n + 1);
+    line_len -= n;
     printf("%s", line + pos);
     erase_to_end();
-    cursor_left(line_len - pos);
+    cursor_left(columns(pos, line_len));
 }
 
 static void history_add(char *text) {
@@ -230,7 +257,7 @@ static int read_line_keys() {
             if(check_jobs()) {
                 prompt();
                 printf("%s", line);
-                cursor_left(line_len - line_pos);
+                cursor_left(columns(line_pos, line_len));
             }
             continue;
         }
@@ -246,14 +273,14 @@ static int read_line_keys() {
                 }
                 break;
             case '\n':
-                cursor_right(line_len - line_pos);
+                cursor_right(columns(line_pos, line_len));
                 printf("\n");
                 line[line_len] = 0;
                 return 1;
             case '\b':
                 if(line_pos > 0) {
                     cursor_left(1);
-                    line_pos--;
+                    line_pos = prev_char(line_pos);
                     delete_at(line_pos);
                 }
                 break;
@@ -264,23 +291,23 @@ static int read_line_keys() {
             case KEY_LEFT:
                 if(line_pos > 0) {
                     cursor_left(1);
-                    line_pos--;
+                    line_pos = prev_char(line_pos);
                 }
                 break;
             case KEY_RIGHT:
                 if(line_pos < line_len) {
                     cursor_right(1);
-                    line_pos++;
+                    line_pos = next_char(line_pos);
                 }
                 break;
             case KEY_HOME:
             case 1:         // Ctrl+A
-                cursor_left(line_pos);
+                cursor_left(columns(0, line_pos));
                 line_pos = 0;
                 break;
             case KEY_END:
             case 5:         // Ctrl+E
-                cursor_right(line_len - line_pos);
+                cursor_right(columns(line_pos, line_len));
                 line_pos = line_len;
                 break;
             case 21:        // Ctrl+U
@@ -290,7 +317,7 @@ static int read_line_keys() {
                 system("clear");
                 prompt();
                 printf("%s", line);
-                cursor_left(line_len - line_pos);
+                cursor_left(columns(line_pos, line_len));
                 break;
             case KEY_UP: {
                 int oldest = (hist_count > HISTORY) ? hist_count - HISTORY : 0;
@@ -309,8 +336,8 @@ static int read_line_keys() {
                 }
                 break;
             default:
-                if(c >= 32 && c <= 126)
-                    insert_char((char) c);
+                if(keymap_is_text((uint32_t) c))
+                    insert_char((uint32_t) c);
                 break;
         }
     }

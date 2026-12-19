@@ -40,6 +40,7 @@ typedef struct {
 #define GUI_WATCH 8
 #define GUI_MANAGE 9
 #define GUI_MOVE 10
+#define GUI_KEYBOARD 11          /* trusted: code = keyboard layout to make active */
 #define GUI_CREATED 20
 #define GUI_FRAME 21
 #define GUI_KEY 22
@@ -55,6 +56,9 @@ typedef struct {
 #define GUI_POPUP_DONE 32
 #define GUI_WINDOW 33
 #define GUI_WINDOW_GONE 34
+/* To watchers: the keyboard layouts; code = the active one, value = their count,
+ * text = their short names joined by ',' ("EN,UA") */
+#define GUI_LAYOUT 35
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2
@@ -113,6 +117,8 @@ int gui_set_maximized(gui_window_t *win, int on);
 int gui_minimize(gui_window_t *win);
 int gui_watch_windows(int on);
 int gui_manage(uint32_t id, int action);
+/* Trusted: makes keyboard layout `group` active (GUI_LAYOUT tells the watchers) */
+int gui_set_keyboard_layout(int group);
 void gui_screen_size(int *w, int *h);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
