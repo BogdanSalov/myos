@@ -98,6 +98,7 @@ const char *mx_status_str(mx_status_t st) {
         case MX_ERR_NOT_PERMITTED: return "MX_ERR_NOT_PERMITTED";
         case MX_ERR_NOT_FOUND: return "MX_ERR_NOT_FOUND";
         case MX_ERR_INTERRUPTED: return "MX_ERR_INTERRUPTED";
+        case MX_ERR_IO: return "MX_ERR_IO";
         case MX_ERR_BAD_HANDLE: return "MX_ERR_BAD_HANDLE";
         case MX_ERR_SHOULD_WAIT: return "MX_ERR_SHOULD_WAIT";
         case MX_ERR_NO_MEMORY: return "MX_ERR_NO_MEMORY";

@@ -101,16 +101,13 @@ int main(int argc, char **argv) {
                     strerror(st < 0 ? -st : st));
             return 2;
         }
-        netd_dns_result_t result;
-        st = netd_client_resolve_a(&client, host, 0, &result);
+        st = netd_client_resolve_ipv4(&client, host, &to.sin_addr.s_addr);
         netd_client_close(&client);
-        if(st != MX_OK || result.count == 0 ||
-           result.count > NETD_DNS_MAX_ADDRESSES) {
+        if(st != MX_OK) {
             fprintf(stderr, "ping: cannot resolve %s: %s\n", host,
                     strerror(st < 0 ? -st : EHOSTUNREACH));
             return 2;
         }
-        to.sin_addr.s_addr = result.addresses[0];
     }
     char destination[INET_ADDRSTRLEN];
     if(inet_ntop(AF_INET, &to.sin_addr, destination, sizeof(destination)) == NULL) {

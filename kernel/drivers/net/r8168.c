@@ -983,7 +983,7 @@ static int r8168_probe(pci_dev_t *dev, const pci_id_t *id) {
         wr16(d, R_INTR_STATUS, 0xFFFF);
         wr16(d, R_INTR_MASK, INT_MASK);
     }
-    // Registered down: the interface configuration (ip=, dhcpc, ifconfig) brings it up
+    // Registered down: the interface configuration (ip=, netd, ifconfig) brings it up
     if(netdev_register(&d->dev, "eth%d") < 0) {
         printk(KERN_ERR "r8168: too many network devices\n");
         return -1;

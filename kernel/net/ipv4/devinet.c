@@ -13,6 +13,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <shared/netinet/in.h>
+#include <shared/net/netctl.h>
 
 static spinlock_t inet_lock = SPINLOCK_INIT("devinet");
 
@@ -74,6 +75,8 @@ int inet_set_addr(netdev_t *dev, be32 addr, be32 mask) {
         if(!(dev->flags & IFF_NOARP))
             arp_announce(dev, addr);
     }
+    if(old.addr != addr || old.mask != mask)
+        netdev_event_post(dev, NETCTL_EV_ADDR);
     return 0;
 }
 
