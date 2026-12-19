@@ -43,7 +43,7 @@ typedef struct {
     int scroll;                      /* Pixels hidden at the left edge. */
     unsigned flags;
     int reveal;
-    const char *placeholder;         /* Borrowed; shown while empty and unfocused. */
+    const char *placeholder;         /* Borrowed; shown while empty. */
     uint32_t background, foreground, border, focus_border, placeholder_color;
     void (*changed)(void *);         /* After every edit. */
     void (*activate)(void *);        /* Enter. */

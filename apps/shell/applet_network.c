@@ -70,6 +70,9 @@ static gui_text_field_t password_field;
 static gui_check_box_t show_check, remember_check;
 static char password[WIFI_CONNECT_PASSPHRASE_MAX + 1];
 static char details_text[96];
+static gui_label_t title_label, summary_label, empty_label, wifi_label;
+static gui_label_t details_label, status_label;
+static char summary_text[96], status_text[128];
 
 static char message[96];
 static uint32_t message_color;
@@ -586,6 +589,12 @@ static void select_interface(int index) {
     gui_widget_invalidate(&interface_list.widget);
 }
 
+/* Labels go first: they take no input and stay out of the Tab order. */
+static void init_label(gui_label_t *label, const char *text, uint32_t color, gui_rect_t r) {
+    gui_label_init(label, r, text, color);
+    gui_widget_attach(&network_widgets.root, &label->widget);
+}
+
 static void init_list(gui_list_view_t *list, int row_height,
                       void (*paint)(gui_renderer_t *, gui_rect_t, int, int),
                       void (*select)(int)) {
@@ -637,18 +646,32 @@ static void open_network_details(gui_window_t *popup, gui_redraw_t *dirty) {
     gui_renderer_init_software(&network_renderer, &popup->canvas);
     network_popup_open = 1;
     int w = popup->canvas.width - 2 * POPUP_MARGIN;
+    int h = popup->canvas.height;
+
+    popup_has_wifi = have_wifi_interface();
+    wifi_top = IFACE_TOP + interface_rows() * IFACE_ROW_HEIGHT + POPUP_MARGIN;
+    wifi_list_top = wifi_top + 26;
+    details_top = wifi_list_top + WIFI_ROWS * WIFI_ROW_HEIGHT + 8;
+    summary_text[0] = status_text[0] = 0;
+    init_label(&title_label, "NETWORKS", SHELL_PANEL_TEXT, (gui_rect_t){12, 12, w - 4, 16});
+    init_label(&summary_label, summary_text, SHELL_PANEL_MUTED, (gui_rect_t){12, 28, w - 4, 16});
+    init_label(&empty_label, "", SHELL_PANEL_MUTED, (gui_rect_t){12, IFACE_TOP + 10, w - 4, 16});
+    if(popup_has_wifi) {
+        init_label(&wifi_label, "WI-FI", SHELL_PANEL_TEXT,
+                   (gui_rect_t){12, wifi_top + 3, w - 90, 16});
+        init_label(&details_label, details_text, SHELL_PANEL_TEXT,
+                   (gui_rect_t){12, details_top, w - 4, 16});
+        init_label(&status_label, status_text, SHELL_PANEL_MUTED,
+                   (gui_rect_t){12, h - 22, w - 4, 16});
+    }
 
     init_list(&interface_list, IFACE_ROW_HEIGHT, paint_interface_row, select_interface);
     gui_widget_attach(&network_widgets.root, &interface_list.widget);
     gui_widget_set_bounds(&interface_list.widget,
         (gui_rect_t){POPUP_MARGIN, IFACE_TOP, w, interface_rows() * IFACE_ROW_HEIGHT});
 
-    popup_has_wifi = have_wifi_interface();
     if(!popup_has_wifi)
         return;
-    wifi_top = IFACE_TOP + interface_rows() * IFACE_ROW_HEIGHT + POPUP_MARGIN;
-    wifi_list_top = wifi_top + 26;
-    details_top = wifi_list_top + WIFI_ROWS * WIFI_ROW_HEIGHT + 8;
 
     init_button(&scan_button, "Scan", start_scan);
     gui_widget_attach(&network_widgets.root, &scan_button.widget);
@@ -688,6 +711,8 @@ static void close_network_details(void) {
     if(!network_popup_open)
         return;
     gui_widget_t *widgets[] = {
+        &title_label.widget, &summary_label.widget, &empty_label.widget,
+        &wifi_label.widget, &details_label.widget, &status_label.widget,
         &interface_list.widget, &scan_button.widget, &wifi_list.widget,
         &password_field.widget, &show_check.widget, &remember_check.widget,
         &secondary_button.widget, &primary_button.widget,
@@ -745,34 +770,25 @@ static void draw_network_details(gui_window_t *popup) {
     int w = canvas->width, h = canvas->height;
     gui_canvas_fill(canvas, 0, 0, w, h, SHELL_PANEL_LINE);
     gui_canvas_fill(canvas, 1, 1, w - 2, h - 2, SHELL_PANEL_BG);
-    gui_canvas_text_ellipsized(canvas, 12, 12, w - 24, "NETWORKS",
-                               SHELL_PANEL_TEXT, 1);
-
-    char summary[96];
-    char ip[INET_ADDRSTRLEN];
-    if(network.state == NET_IPV4 && inet_ntop(AF_INET, &network.ipv4, ip, sizeof(ip)))
-        snprintf(summary, sizeof(summary), "%s (%s)  %s", network_label(), network.name, ip);
-    else
-        snprintf(summary, sizeof(summary), "%s", network_label());
-    gui_canvas_text_ellipsized(canvas, 12, 28, w - 24, summary, SHELL_PANEL_MUTED, 1);
-
-    if(interface_count == 0)
-        gui_canvas_text_ellipsized(canvas, 12, IFACE_TOP + 10, w - 24,
-                                   "No network interface", SHELL_PANEL_MUTED, 1);
     if(!network_popup_open)
         return;
 
+    /* The labels show these buffers: fill them before painting. */
+    char ip[INET_ADDRSTRLEN];
+    if(network.state == NET_IPV4 && inet_ntop(AF_INET, &network.ipv4, ip, sizeof(ip)))
+        snprintf(summary_text, sizeof(summary_text), "%s (%s)  %s", network_label(),
+                 network.name, ip);
+    else
+        snprintf(summary_text, sizeof(summary_text), "%s", network_label());
+    empty_label.text = interface_count ? "" : "No network interface";
+
     refresh_lists();
     if(popup_has_wifi) {
-        gui_canvas_text_ellipsized(canvas, 12, wifi_top + 3, w - 110, "WI-FI",
-                                   SHELL_PANEL_TEXT, 1);
-
-        gui_canvas_text_ellipsized(canvas, 12, details_top, w - 24, details_text,
-                                   SHELL_PANEL_TEXT, 1);
         char buffer[128];
         uint32_t color;
         const char *line = status_line(&color, buffer, sizeof(buffer));
-        gui_canvas_text_ellipsized(canvas, 12, h - 22, w - 24, line, color, 1);
+        snprintf(status_text, sizeof(status_text), "%s", line);
+        status_label.color = color;
     }
 
     gui_rect_t clip = canvas->clip_stack[canvas->clip_depth - 1];

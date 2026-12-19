@@ -125,7 +125,7 @@ static void field_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         visible_text(field, field->length, shown, sizeof(shown));
         gui_render_text_clipped(renderer, x, y, inner.w + field->scroll, shown,
                                 field->foreground, 1);
-    } else if(field->placeholder && !focused) {
+    } else if(field->placeholder) {
         gui_render_text(renderer, inner.x, y, inner.w, field->placeholder,
                         field->placeholder_color, 1);
     }
