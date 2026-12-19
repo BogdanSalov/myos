@@ -27,6 +27,7 @@
 #include <fs/tty.h>
 #include <mm/memory.h>
 #include <mm/heap.h>
+#include <mm/mmap.h>
 #include <shared/string.h>
 #include <boot_info.h>
 #include <drivers/video.h>
@@ -81,6 +82,7 @@ static void fill(process_t *p, procinfo_t *o) {
         o->image_kb = m->image_size / 1024;
         o->stack_kb = (t->stack_limit - t->stack_low) / 1024;
         o->heap_kb = (((m->heap_limit + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1)) - m->heap) / 1024;
+        o->mapped_kb = mmap_resident_kb(p);     // order sched_lock -> mmap_lock
     }
 }
 

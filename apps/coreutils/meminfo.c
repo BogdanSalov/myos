@@ -62,12 +62,12 @@ int main() {
         if(p->kernel)
             continue;
         programs++;
-        uint64_t total = p->image_kb + p->stack_kb + p->heap_kb;
+        uint64_t total = p->image_kb + p->stack_kb + p->heap_kb + p->mapped_kb;
         fmt_size(a, sizeof(a), total * 1024);
         fmt_size(b, sizeof(b), p->heap_kb * 1024);
         fmt_size(c, sizeof(c), p->image_kb * 1024);
-        printf("  %5d %-12s %10s  (code+data %s, stack %lu KB, heap %s)\n", p->pid, p->name, a, c,
-               (unsigned long) p->stack_kb, b);
+        printf("  %5d %-12s %10s  (code+data %s, stack %lu KB, heap %s, mapped %lu KB)\n", p->pid, p->name, a, c,
+               (unsigned long) p->stack_kb, b, (unsigned long) p->mapped_kb);
     }
     if(!programs)
         printf("  none\n");

@@ -77,7 +77,7 @@ static unsigned long cpu_percent(const procinfo_t *p, uint64_t uptime) {
 }
 
 static uint64_t memory_kb(const procinfo_t *p) {
-    return p->image_kb + p->stack_kb + p->heap_kb + p->kernel_stack_kb;
+    return p->image_kb + p->stack_kb + p->heap_kb + p->mapped_kb + p->kernel_stack_kb;
 }
 
 static int busy(const sysinfo_t *s) {
@@ -255,9 +255,9 @@ static void draw(gui_window_t *win, gui_renderer_t *renderer) {
         procinfo_t *p = &processes[idx];
         snprintf(s, sizeof(s), "PID %d  %s  |  parent %d  |  %s", p->pid, p->name, p->ppid, process_state(p));
         text(renderer, 14, fy + 9, s, ACCENT);
-        snprintf(s, sizeof(s), "Image %lu KB   Stack %lu KB   Heap %lu KB   Kernel stack %lu KB",
+        snprintf(s, sizeof(s), "Image %lu KB   Stack %lu KB   Heap %lu KB   Mapped %lu KB   Kernel stack %lu KB",
                  (unsigned long)p->image_kb, (unsigned long)p->stack_kb,
-                 (unsigned long)p->heap_kb, (unsigned long)p->kernel_stack_kb);
+                 (unsigned long)p->heap_kb, (unsigned long)p->mapped_kb, (unsigned long)p->kernel_stack_kb);
         text(renderer, 14, fy + 29, s, TEXT);
         snprintf(s, sizeof(s), "CPU time %lu ms   Open files %d   Started at %lu ms",
                  (unsigned long)p->cpu_ms, p->open_files, (unsigned long)p->start_ms);

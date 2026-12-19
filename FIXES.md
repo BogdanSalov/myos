@@ -1290,6 +1290,17 @@ Makefile почищено від цілей, якими не користуют�
 
 Перевірено: `make` без попереджень; `test/run-test.sh` (systest, UEFI) — 0 помилок; `test/desktop-e2e-test.sh` (init → seatd → compositor → shell на musl) — пройдено; `test/gui-e2e-test.sh optimized` (`guitest` на musl) — пройдено; вручну в режимі `single` з мережею QEMU — команди `coreutils` (файли, `/proc`, `ifconfig`, `route`, `host`, `ping`, `nc`, `wget`, `evtest`, `handles`, `time host -4 localhost` з реєстром служб) і `compositor -s none` з `term`, `textedit`, `procmon`, `pngview`, `fileman` у вікнах; у `dmesg` немає «system call N not implemented».
 
+## Пам'ять програм: `Mapped` у `/proc/<pid>/status`
+
+Після переходу на musl `procmon`, `proc` і `meminfo` показували композитору ~2,4 МБ замість ~12 МБ. Пам'ять рахувалась як образ + стек + купа (`brk`) + стек ядра, а пам'ять у областях `mmap` не рахувалась зовсім. Вбудована `lib/libc` усе брала з `brk`, тож раніше це не було помітно. musl ж кладе великі блоки `malloc` в `mmap`, а лінкер так само відображає бібліотеки, тож ця пам'ять випадала з підрахунку.
+
+- **Ядро**: `mmap_resident_kb` (`kernel/mm/mmap.c`) рахує сторінки, присутні в областях `mmap` процесу (без пам'яті пристроїв, як `/dev/fb`), під `mmap_lock`; `procinfo_t.mapped_kb`, рядок `Mapped:` у `/proc/<pid>/status`.
+- **Програми**: `libproctext` читає `Mapped`; `procmon` (і рядок подробиць), `proc` (`-l`) і `meminfo` додають його до пам'яті процесу.
+- Видно й ціну динамічних програм: бібліотеки (і `libc.so` у складі образу) кожен процес має своєю копією, бо спільних сторінок файлів між процесами ще немає (див. «Що лишилося»), тож дрібна програма на musl займає ~0,8 МБ проти ~0,4 МБ на `lib/libc`.
+- **Тест**: перевірка `/proc/self/maps` у `systest` тепер дивиться й `Mapped` після запису 8 МБ.
+
+Перевірено: `make` без попереджень; `test/run-test.sh` (UEFI) — 0 помилок; вручну в режимі `single`: `compositor -s none term textedit` — `proc -l` показує композитор 12 МБ (з них `mapped` 10 МБ), `term` 5 МБ, `textedit` 3,4 МБ.
+
 ## Що лишилося
 - Оболонка запускає програми через `spawn`, а не `fork` + `exec`. Потоки є (`clone`, pthread у бібліотеці, див. «Потоки: `clone` і базовий pthread»), але stdio без замків і немає `pthread_cancel`. Файлові виклики — як у POSIX, але без прав доступу й посилань (див. «Файли за POSIX»).
 - musl: на ньому програми користувача й графіка; на вбудованій `lib/libc` лишаються `init`, `seatd`, `consoled`, `netd`, `fontd`, `audiod`, `appd`, `sh` і `systest`. `/etc` (`resolv.conf`, `hosts`, `passwd`, `localtime`) немає: імена резолвить netd, час — UTC. `memfd_create` — файл tmpfs, а не VMO. Реєстр служб губиться при `fork` + `exec` (є `spawnvp` з `libmyos`). Бібліотеки відображаються копією файлу (без спільних сторінок між процесами, без page cache), права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).
