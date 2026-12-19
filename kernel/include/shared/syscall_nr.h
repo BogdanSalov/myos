@@ -200,6 +200,7 @@
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
 #define SYS_PROCESS_SPAWN_CWD 1047 // process_spawn with a child cwd (struct argument)
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (kernel/drivers/input/input.c)
+#define SYS_NET_CONNECT     1061    // net_connect(kind, flags, int32_t *out) (kernel/net/netctl.c)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

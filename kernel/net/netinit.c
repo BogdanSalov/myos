@@ -10,6 +10,7 @@
 #include <net/inet_sock.h>
 #include <net/loopback.h>
 #include <net/socket.h>
+#include <net/netctl.h>
 #include <drivers/net/e1000.h>
 #include <drivers/net/r8168.h>
 #include <drivers/net/mt7921e.h>
@@ -18,6 +19,7 @@
 void net_init() {
     inet_init();
     unix_init();
+    netctl_init();
     loopback_init();
     netdev_t *lo = loopback_dev();
     inet_set_addr(lo, htonl(INADDR_LOOPBACK), inet_make_mask(8));

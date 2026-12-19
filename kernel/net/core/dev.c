@@ -44,6 +44,8 @@ static int ntimers;
 
 static waitq_t net_wq = WAITQ_INIT;
 static int net_running;
+static volatile uint32_t kicked;
+static void (*event_sink)(netdev_t *dev, uint32_t events);
 
 /* ------------------------------------------------------------------------- */
 /* Registration (boot only: the tables are written before the net thread     */
@@ -71,6 +73,20 @@ void net_timer_register(void (*fn)(uint64_t now)) {
 static void notify(netdev_t *dev, int event) {
     for(int i = 0; i < nnotifiers; i++)
         notifiers[i](dev, event);
+}
+
+void netdev_event_sink(void (*fn)(netdev_t *dev, uint32_t events)) {
+    event_sink = fn;
+}
+
+void netdev_event_post(netdev_t *dev, uint32_t events) {
+    if(event_sink)
+        event_sink(dev, events);
+}
+
+void net_kick() {
+    __atomic_store_n(&kicked, 1, __ATOMIC_RELEASE);
+    waitq_wake(&net_wq);
 }
 
 int netdev_register(netdev_t *dev, const char *name) {
@@ -137,6 +153,16 @@ int netdev_set_up(netdev_t *dev, int up) {
         __atomic_and_fetch(&dev->flags, ~(uint32_t) IFF_UP, __ATOMIC_SEQ_CST);
     notify(dev, up ? NETDEV_UP : NETDEV_DOWN);
     netdev_schedule(dev);
+    return 0;
+}
+
+int netdev_set_mtu(netdev_t *dev, uint32_t mtu) {
+    if(mtu < 68 || mtu > 65535 || (dev->type == ARPHRD_ETHER && mtu > 1500))
+        return -EINVAL;
+    if(dev->mtu == mtu)
+        return 0;
+    dev->mtu = mtu;
+    notify(dev, NETDEV_CHANGE);
     return 0;
 }
 
@@ -218,6 +244,8 @@ static void net_main() {
             any |= got > 0;
         }
         uint64_t now = clock_ns();
+        if(__atomic_exchange_n(&kicked, 0, __ATOMIC_ACQ_REL))
+            next_tick = 0;
         if(now >= next_tick) {
             for(int i = 0; i < ntimers; i++)
                 timers[i](now);
@@ -280,11 +308,9 @@ int netdev_ioctl(uint64_t req, void *uarg) {
         r.ifr_mtu = (int) dev->mtu;
         break;
     case SIOCSIFMTU:
-        // Ethernet: 68 (the IPv4 minimum) .. 1500 (the receive buffers)
-        if(r.ifr_mtu < 68 || (dev->type == ARPHRD_ETHER && r.ifr_mtu > 1500))
+        if(r.ifr_mtu < 0)
             return -EINVAL;
-        dev->mtu = (uint32_t) r.ifr_mtu;
-        return 0;
+        return netdev_set_mtu(dev, (uint32_t) r.ifr_mtu);
     case SIOCGIFHWADDR:
         memset(&r.ifr_hwaddr, 0, sizeof(r.ifr_hwaddr));
         r.ifr_hwaddr.sa_family = dev->type;

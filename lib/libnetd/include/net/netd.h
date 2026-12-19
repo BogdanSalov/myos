@@ -5,88 +5,234 @@
 #include <net/if.h>
 #include <net/wireless.h>
 
+/*
+ * netd protocol: the network manager's service "netd" in init's registry.
+ *
+ * A client connects with mx_svc_connect and gets a channel. Each request is
+ * one message: netd_header_t, then the body of its operation. The reply is
+ * the same header (status, count, total) and the reply body. Replies carry
+ * the request's txid; a slow request (RESOLVE) is answered later, so replies
+ * may come in another order than the requests.
+ *
+ * NETD_OP_WATCH carries one handle: the end of a channel netd keeps and
+ * writes netd_event_t to whenever the state a client asked about changes
+ * (interfaces, routes, DNS, DHCP, Wi-Fi). Events are hints: the client reads
+ * the state again; several changes may come as one event.
+ *
+ * Addresses carry their family (netd_addr_t), so the same messages will carry
+ * IPv6 once the kernel speaks it; the resolver already returns AAAA records.
+ */
+
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 5U
+#define NETD_PROTOCOL_VERSION 6U
+#define NETD_MSG_MAX 16384U
+
 #define NETD_MAX_INTERFACES 16U
+#define NETD_MAX_ADDRESSES 4U          /* per interface */
+#define NETD_MAX_ROUTES 32U
 #define NETD_MAX_DNS_SERVERS 3U
 
 enum netd_operation {
-    NETD_OP_GET_INTERFACES = 1,
-    NETD_OP_GET_INTERFACE,
-    NETD_OP_SET_UP,
-    NETD_OP_WIFI_SCAN,
-    NETD_OP_WIFI_SCAN_STATUS,
-    NETD_OP_WIFI_SCAN_RESULT,
-    NETD_OP_WIFI_CONNECT,
-    NETD_OP_WIFI_CONNECT_STATUS,
-    NETD_OP_SET_IPV4,
-    NETD_OP_CLEAR_IPV4,
-    NETD_OP_ROUTE_ADD,
-    NETD_OP_ROUTE_DELETE,
-    NETD_OP_GET_DNS,
-    NETD_OP_SET_DNS,
-    NETD_OP_RESOLVE_A,
-    NETD_OP_SET_MTU,
+    NETD_OP_GET_INTERFACES = 1,  /* -> netd_interface_t[count] */
+    NETD_OP_GET_INTERFACE,       /* interface -> netd_interface_t */
+    NETD_OP_SET_UP,              /* interface, netd_value_t (0/1) */
+    NETD_OP_SET_MTU,             /* interface, netd_value_t */
+    NETD_OP_SET_CONFIG,          /* interface, netd_if_config_t */
+    NETD_OP_GET_LEASE,           /* interface -> netd_dhcp_lease_t */
+    NETD_OP_GET_ROUTES,          /* -> netd_route_t[count] */
+    NETD_OP_ROUTE_ADD,           /* interface, netd_route_t */
+    NETD_OP_ROUTE_DELETE,        /* interface, netd_route_t */
+    NETD_OP_GET_DNS,             /* -> netd_dns_config_t */
+    NETD_OP_SET_DNS,             /* netd_dns_config_t */
+    NETD_OP_RESOLVE,             /* netd_resolve_t -> netd_resolve_result_t */
+    NETD_OP_WATCH,               /* netd_value_t (NETD_EVENT_* mask) + a channel end */
+    NETD_OP_WIFI_SCAN,           /* wifi_scan_request_t */
+    NETD_OP_WIFI_RESULTS,        /* netd_value_t (first) -> wifi_scan_result_t[count], total */
+    NETD_OP_WIFI_STATE,          /* netd_value_t (NETD_WIFI_STATE_*) -> netd_wifi_state_t */
+    NETD_OP_WIFI_JOIN,           /* netd_wifi_join_t */
+    NETD_OP_WIFI_CONNECT_BSS,    /* wifi_connect_request_t (one BSS by scan index) */
     NETD_OP_WIFI_DISCONNECT,
-    NETD_OP_WIFI_STATE,          /* value: NETD_WIFI_STATE_* */
-    NETD_OP_WIFI_JOIN,
-    NETD_OP_WIFI_FORGET
+    NETD_OP_WIFI_FORGET,         /* netd_wifi_join_t (SSID only) */
+    NETD_OP_WIFI_SAVED,          /* -> netd_wifi_saved_t[count] */
 };
+
+typedef struct netd_header {
+    uint16_t version;            /* NETD_PROTOCOL_VERSION */
+    uint16_t op;                 /* NETD_OP_* */
+    uint32_t txid;               /* the client's; copied to the reply */
+    int32_t status;              /* reply: 0 or a negative errno value */
+    uint32_t count;              /* reply: entries in the body */
+    uint32_t total;              /* reply: entries there are (more than fit) */
+    uint32_t ifindex;            /* request: the interface, by index ... */
+    char ifname[IFNAMSIZ];       /* ... or by name */
+} netd_header_t;
+
+typedef struct netd_value {
+    uint32_t value;
+    uint32_t reserved;
+} netd_value_t;
+
+/* Address families: the AF_* values of sys/socket.h */
+#define NETD_AF_UNSPEC 0U
+#define NETD_AF_INET   2U
+#define NETD_AF_INET6  10U
+
+/* netd_addr_t.flags */
+#define NETD_ADDR_DHCP    0x01U      /* from a DHCP lease */
+#define NETD_ADDR_MANUAL  0x02U      /* set by hand or on the kernel command line */
+
+typedef struct netd_addr {
+    uint8_t family;              /* NETD_AF_*; NETD_AF_UNSPEC: none */
+    uint8_t prefix_len;          /* 0..32 / 0..128 */
+    uint16_t flags;              /* NETD_ADDR_* */
+    uint8_t bytes[16];           /* network order; IPv4 in the first 4 */
+} netd_addr_t;
+
+/* How netd configures an interface's addresses */
+#define NETD_MODE_MANUAL   0U    /* as set by hand (ifconfig) or the kernel (ip=) */
+#define NETD_MODE_DHCP     1U    /* a DHCP lease */
+#define NETD_MODE_DISABLED 2U    /* no address */
+
+/* DHCP client state of an interface */
+#define NETD_DHCP_OFF        0U  /* not in DHCP mode */
+#define NETD_DHCP_WAIT_LINK  1U  /* waiting for a carrier */
+#define NETD_DHCP_SELECTING  2U  /* DISCOVER sent */
+#define NETD_DHCP_REQUESTING 3U  /* REQUEST for an offer sent */
+#define NETD_DHCP_BOUND      4U
+#define NETD_DHCP_RENEWING   5U
+
+/* netd_interface_t.features */
+#define NETD_IF_WIRELESS 0x01U
+#define NETD_IF_LOOPBACK 0x02U
+
+typedef struct netd_if_stats {
+    uint64_t rx_packets, rx_bytes, rx_errors, rx_dropped;
+    uint64_t tx_packets, tx_bytes, tx_errors, tx_dropped;
+} netd_if_stats_t;
 
 typedef struct netd_interface {
     uint32_t ifindex;
-    uint32_t flags;
+    uint32_t flags;              /* IFF_* with IFF_RUNNING */
     uint32_t mtu;
-    uint16_t hardware_type;
+    uint16_t hardware_type;      /* ARPHRD_* */
     uint8_t address_length;
-    uint8_t wifi_status_valid;
-    uint8_t hardware_address[6];
-    uint8_t reserved2[2];
-    uint32_t ipv4_address;       /* network byte order; 0 if not configured */
-    uint32_t ipv4_netmask;       /* network byte order */
-    wifi_connect_status_t wifi_status;
+    uint8_t features;            /* NETD_IF_* */
+    uint8_t hardware_address[8];
     char name[IFNAMSIZ];
+    char driver[16];
+    uint8_t mode;                /* NETD_MODE_* */
+    uint8_t dhcp_state;          /* NETD_DHCP_* */
+    uint8_t address_count;
+    uint8_t wifi_status_valid;
+    netd_addr_t addresses[NETD_MAX_ADDRESSES];
+    netd_addr_t gateway;         /* default route out of it; family 0: none */
+    netd_if_stats_t stats;
+    wifi_connect_status_t wifi_status;
 } netd_interface_t;
 
-typedef struct netd_ipv4_config {
-    uint32_t address;            /* network byte order */
-    uint32_t netmask;            /* network byte order */
-} netd_ipv4_config_t;
+/* netd_if_config_t.flags */
+#define NETD_CONFIG_GATEWAY 0x01U    /* MANUAL: also set (or with family 0 remove) the default route */
 
-typedef struct netd_route_config {
-    uint32_t destination;        /* network byte order */
-    uint32_t netmask;            /* network byte order */
-    uint32_t gateway;            /* network byte order; 0 means on-link */
-    uint32_t metric;
-    uint32_t flags;              /* NETD_ROUTE_GATEWAY, NETD_ROUTE_HOST */
-} netd_route_config_t;
+typedef struct netd_if_config {
+    uint32_t mode;               /* NETD_MODE_* */
+    uint32_t flags;              /* NETD_CONFIG_* */
+    netd_addr_t address;         /* MANUAL: the address and its prefix */
+    netd_addr_t gateway;
+} netd_if_config_t;
 
+typedef struct netd_dhcp_lease {
+    uint32_t ifindex;
+    uint8_t state;               /* NETD_DHCP_* */
+    uint8_t dns_count;
+    uint16_t attempts;           /* DISCOVERs since the last lease */
+    netd_addr_t address;
+    netd_addr_t router;
+    netd_addr_t server;
+    netd_addr_t dns[NETD_MAX_DNS_SERVERS];
+    uint32_t lease_seconds;      /* as granted */
+    uint32_t remaining_seconds;  /* until it expires */
+    uint32_t renew_seconds;      /* until netd renews it */
+    uint32_t reserved;
+} netd_dhcp_lease_t;
+
+/* netd_route_t */
 #define NETD_ROUTE_GATEWAY 0x01U
 #define NETD_ROUTE_HOST    0x02U
+#define NETD_ROUTE_PROTO_KERNEL 2U   /* from an interface address */
+#define NETD_ROUTE_PROTO_STATIC 4U   /* by hand */
+#define NETD_ROUTE_PROTO_DHCP   16U  /* from a DHCP lease */
+
+typedef struct netd_route {
+    uint32_t ifindex;
+    uint32_t metric;
+    uint16_t flags;              /* NETD_ROUTE_* */
+    uint16_t proto;              /* NETD_ROUTE_PROTO_* */
+    char ifname[IFNAMSIZ];
+    netd_addr_t destination;     /* with its prefix */
+    netd_addr_t gateway;         /* family 0: on the link */
+} netd_route_t;
+
+/* netd_dns_config_t.source */
+#define NETD_DNS_FILE   0U       /* /config/net/dns.cfg as staged */
+#define NETD_DNS_MANUAL 1U       /* SET_DNS */
+#define NETD_DNS_DHCP   2U       /* the last DHCP lease */
 
 typedef struct netd_dns_config {
     uint32_t count;
-    uint32_t servers[NETD_MAX_DNS_SERVERS]; /* network byte order */
+    uint32_t source;             /* NETD_DNS_*; ignored by SET_DNS */
+    netd_addr_t servers[NETD_MAX_DNS_SERVERS];
 } netd_dns_config_t;
 
 #define NETD_DNS_NAME_MAX 256U
 #define NETD_DNS_MAX_ADDRESSES 8U
 
-typedef struct netd_dns_query {
-    char name[NETD_DNS_NAME_MAX];
-    uint32_t server;
-} netd_dns_query_t;
+/* netd_resolve_t.flags */
+#define NETD_RESOLVE_NO_CACHE 0x01U
 
-typedef struct netd_dns_result {
+typedef struct netd_resolve {
+    uint32_t family;             /* NETD_AF_INET (A), NETD_AF_INET6 (AAAA), UNSPEC: both */
+    uint32_t flags;              /* NETD_RESOLVE_* */
+    netd_addr_t server;          /* family 0: the configured servers */
+    char name[NETD_DNS_NAME_MAX];
+} netd_resolve_t;
+
+/* netd_resolve_result_t.flags */
+#define NETD_RESOLVE_CACHED 0x01U
+
+typedef struct netd_resolve_result {
     uint32_t count;
-    uint32_t addresses[NETD_DNS_MAX_ADDRESSES];
-} netd_dns_result_t;
+    uint32_t ttl;                /* seconds the answer stays valid */
+    uint32_t flags;              /* NETD_RESOLVE_CACHED */
+    uint32_t reserved;
+    netd_addr_t addresses[NETD_DNS_MAX_ADDRESSES];   /* IPv4 first */
+} netd_resolve_result_t;
+
+/* Events of NETD_OP_WATCH */
+#define NETD_EVENT_INTERFACES   0x01U  /* links, flags, addresses, statistics aside */
+#define NETD_EVENT_ROUTES       0x02U
+#define NETD_EVENT_DNS          0x04U
+#define NETD_EVENT_DHCP         0x08U  /* a lease changed state */
+#define NETD_EVENT_WIFI_SCAN    0x10U
+#define NETD_EVENT_WIFI_CONNECT 0x20U
+#define NETD_EVENT_WIFI_SAVED   0x40U
+#define NETD_EVENT_ALL          0x7FU
+#define NETD_EVENT_OVERFLOW     0x80000000U  /* events were merged while the queue was full */
+
+typedef struct netd_event {
+    uint16_t version;            /* NETD_PROTOCOL_VERSION */
+    uint16_t reserved;
+    uint32_t events;             /* NETD_EVENT_* */
+    uint32_t ifindex;            /* the one interface they are about; 0: several or none */
+    uint32_t seq;
+} netd_event_t;
 
 /*
  * Wi-Fi networks as netd presents them: one entry per SSID from the latest
  * scan, represented by its strongest BSS. Hidden (empty) SSIDs are left out.
  */
 #define NETD_MAX_WIFI_NETWORKS 32U
+#define NETD_MAX_WIFI_RESULTS 64U      /* per NETD_OP_WIFI_RESULTS reply */
+#define NETD_MAX_WIFI_SAVED 16U
 #define NETD_WIFI_PASSPHRASE_MIN 8U
 
 #define NETD_WIFI_NETWORK_CURRENT   0x01U /* joined or being joined */
@@ -110,6 +256,7 @@ typedef struct netd_wifi_network {
 typedef struct netd_wifi_state {
     wifi_scan_status_t scan;
     wifi_connect_status_t connect;
+    uint32_t ifindex;            /* the wireless interface */
     uint8_t current_ssid_length; /* last network netd started to join */
     uint8_t current_ssid[WIFI_SCAN_MAX_SSID_LEN];
     uint8_t autojoin;            /* netd is joining a saved network by itself */
@@ -131,39 +278,10 @@ typedef struct netd_wifi_join {
     uint8_t flags;               /* NETD_WIFI_JOIN_* */
 } netd_wifi_join_t;
 
-typedef struct netd_request {
-    uint32_t version;
-    uint32_t operation;
-    uint32_t ifindex;
-    uint32_t value;
-    char ifname[IFNAMSIZ];
-    union {
-        wifi_scan_request_t scan;
-        wifi_connect_request_t connect;
-        wifi_scan_result_t scan_result;
-        netd_ipv4_config_t ipv4;
-        netd_route_config_t route;
-        netd_dns_config_t dns;
-        netd_dns_query_t dns_query;
-        netd_wifi_join_t join;
-    } data;
-} netd_request_t;
-
-typedef struct netd_reply {
-    uint32_t version;
-    uint32_t operation;
-    int32_t status;              /* 0 or a negative errno value */
-    uint32_t count;
-    union {
-        netd_interface_t interfaces[NETD_MAX_INTERFACES];
-        netd_interface_t interface;
-        wifi_scan_status_t scan_status;
-        wifi_scan_result_t scan_result;
-        wifi_connect_status_t connect_status;
-        netd_dns_config_t dns;
-        netd_dns_result_t dns_result;
-        netd_wifi_state_t wifi;
-    } data;
-} netd_reply_t;
+typedef struct netd_wifi_saved {
+    uint8_t ssid_length;
+    uint8_t ssid[WIFI_SCAN_MAX_SSID_LEN];
+    uint8_t reserved[3];
+} netd_wifi_saved_t;
 
 #endif

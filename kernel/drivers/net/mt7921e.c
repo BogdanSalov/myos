@@ -74,6 +74,8 @@ static int mt7921e_capabilities_valid(const mt7921e_mcu_capabilities_t *caps) {
     return 1;
 }
 
+static const wireless_ops_t mt7921e_wireless_ops;
+
 static int mt7921e_register_netdev(void) {
     if(mt7921e_netdev_registered)
         return 0;
@@ -84,6 +86,7 @@ static int mt7921e_register_netdev(void) {
     mt7921e_netdev.ops=&mt7921e_netdev_ops;
     mt7921e_netdev.priv=&mt7921e_netdev;
     mt7921e_netdev.carrier=0;
+    mt7921e_netdev.wireless=&mt7921e_wireless_ops;
     if(netdev_register(&mt7921e_netdev,"wlan%d")<0)
         return -1;
     mt7921e_netdev_registered=1;
@@ -275,10 +278,6 @@ void mt7921e_firmware_init(void) {
 
     if(mt7921e_mcu_init_scan_interface(mt7921e_capabilities.mac_address, 3000U) < 0) {
         mt7921e_bringup_failed("scan interface and beacon filter");
-        return;
-    }
-    if(wireless_register_ioctl(mt7921e_ioctl) < 0) {
-        mt7921e_bringup_failed("wireless control registration");
         return;
     }
     if(mt7921e_register_netdev()<0) {
@@ -1836,9 +1835,9 @@ static void mt7921e_event_timer(uint64_t now_ns) {
 
 
 /*
- * Socket ioctl bridge for the shared MyOS wireless scan ABI. All user
- * structures are copied before touching driver state; no user pointer is
- * retained by the scan engine.
+ * Wireless operations (net/wireless.h) for the shared MyOS Wi-Fi ABI. The
+ * arguments are kernel copies: the socket ioctls and the netctl channel copy
+ * the user structures first; no pointer is retained by the scan engine.
  */
 static int mt7921e_scan_start_request(const wifi_scan_request_t *request) {
     if(request->passive > 1U ||
@@ -1866,88 +1865,88 @@ static int mt7921e_scan_start_request(const wifi_scan_request_t *request) {
     return mt7921e_scan_start(&scan);
 }
 
-int mt7921e_ioctl(uint64_t request, void *user_argument) {
-    if(request != SIOCWIFISCAN &&
-       request != SIOCGWIFISTATUS &&
-       request != SIOCGWIFISCANRESULT &&
-       request != SIOCWIFICONNECT &&
-       request != SIOCGWIFICONNECT &&
-       request != SIOCWIFIDISCONNECT)
-        return -ENOIOCTLCMD;
+static int mt7921e_wl_scan_start(netdev_t *dev, const wifi_scan_request_t *request) {
+    (void) dev;
     if(!mt7921e_ready)
         return -ENODEV;
-    if(request == SIOCWIFIDISCONNECT)
-        return mt7921e_disconnect();
-    if(user_argument == NULL)
-        return -EFAULT;
+    return mt7921e_scan_start_request(request);
+}
 
-    if(request == SIOCWIFICONNECT) {
-        wifi_connect_request_t connect;
-        if(copy_from_user(&connect, user_argument, sizeof(connect)) < 0)
-            return -EFAULT;
-        if(connect.passphrase_length > WIFI_CONNECT_PASSPHRASE_MAX) {
-            mt7921e_crypto_wipe(&connect, sizeof(connect));
-            return -EINVAL;
-        }
-        int result = mt7921e_connect_start(&connect);
-        mt7921e_crypto_wipe(&connect, sizeof(connect));
-        return result;
-    }
+static int mt7921e_wl_scan_status(netdev_t *dev, wifi_scan_status_t *status) {
+    (void) dev;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    uint64_t flags = spin_lock_irqsave(&mt7921e_scan_lock);
+    status->state = (uint32_t)mt7921e_scan_state;
+    status->sequence = mt7921e_scan_seq;
+    status->result_count = mt7921e_scan_result_count();
+    spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
+    return 0;
+}
 
-    if(request == SIOCGWIFICONNECT) {
-        wifi_connect_status_t status;
-        memset(&status, 0, sizeof(status));
-        uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
-        status.state = mt7921e_join.state;
-        status.error = mt7921e_join.error;
-        status.failed_stage = mt7921e_join.failed_stage;
-        memcpy(status.bssid, mt7921e_join.bss.bssid,
-               sizeof(status.bssid));
-        spin_unlock_irqrestore(&mt7921e_join_lock, flags);
-        return copy_to_user(user_argument, &status, sizeof(status)) < 0 ?
-               -EFAULT : 0;
-    }
-
-    if(request == SIOCWIFISCAN) {
-        wifi_scan_request_t user_request;
-        if(copy_from_user(&user_request, user_argument,
-                          sizeof(user_request)) < 0)
-            return -EFAULT;
-        return mt7921e_scan_start_request(&user_request);
-    }
-
-    if(request == SIOCGWIFISTATUS) {
-        wifi_scan_status_t status;
-        uint64_t flags = spin_lock_irqsave(&mt7921e_scan_lock);
-        status.state = (uint32_t)mt7921e_scan_state;
-        status.sequence = mt7921e_scan_seq;
-        status.result_count = mt7921e_scan_result_count();
-        spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
-        return copy_to_user(user_argument, &status, sizeof(status)) < 0 ?
-               -EFAULT : 0;
-    }
-
-    wifi_scan_result_t output;
-    if(copy_from_user(&output, user_argument, sizeof(output)) < 0)
-        return -EFAULT;
-    uint32_t index = output.index;
-    memset(&output, 0, sizeof(output));
-    output.index = index;
-    output.result_count = mt7921e_scan_result_count();
+static int mt7921e_wl_scan_result(netdev_t *dev, uint32_t index, wifi_scan_result_t *output) {
+    (void) dev;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    memset(output, 0, sizeof(*output));
+    output->index = index;
+    output->result_count = mt7921e_scan_result_count();
     mt7921e_scan_result_t result;
     if(mt7921e_scan_result_get(index, &result) < 0)
         return -ENOENT;
-    output.valid = result.valid;
-    memcpy(output.bssid, result.bssid, sizeof(output.bssid));
-    output.ssid_length = result.ssid_length;
-    memcpy(output.ssid, result.ssid, result.ssid_length);
-    output.band = result.band;
-    output.channel = result.channel;
-    output.rssi_dbm = result.rssi_dbm;
-    output.security = result.security;
-    return copy_to_user(user_argument, &output, sizeof(output)) < 0 ?
-           -EFAULT : 0;
+    output->valid = result.valid;
+    memcpy(output->bssid, result.bssid, sizeof(output->bssid));
+    output->ssid_length = result.ssid_length;
+    memcpy(output->ssid, result.ssid, result.ssid_length);
+    output->band = result.band;
+    output->channel = result.channel;
+    output->rssi_dbm = result.rssi_dbm;
+    output->security = result.security;
+    return 0;
 }
+
+static int mt7921e_wl_connect(netdev_t *dev, const wifi_connect_request_t *request) {
+    (void) dev;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    if(request->passphrase_length > WIFI_CONNECT_PASSPHRASE_MAX)
+        return -EINVAL;
+    wifi_connect_request_t connect = *request;
+    int result = mt7921e_connect_start(&connect);
+    mt7921e_crypto_wipe(&connect, sizeof(connect));
+    return result;
+}
+
+static int mt7921e_wl_connect_status(netdev_t *dev, wifi_connect_status_t *status) {
+    (void) dev;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    memset(status, 0, sizeof(*status));
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    status->state = mt7921e_join.state;
+    status->error = mt7921e_join.error;
+    status->failed_stage = mt7921e_join.failed_stage;
+    memcpy(status->bssid, mt7921e_join.bss.bssid,
+           sizeof(status->bssid));
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+    return 0;
+}
+
+static int mt7921e_wl_disconnect(netdev_t *dev) {
+    (void) dev;
+    if(!mt7921e_ready)
+        return -ENODEV;
+    return mt7921e_disconnect();
+}
+
+static const wireless_ops_t mt7921e_wireless_ops = {
+    .scan_start = mt7921e_wl_scan_start,
+    .scan_status = mt7921e_wl_scan_status,
+    .scan_result = mt7921e_wl_scan_result,
+    .connect = mt7921e_wl_connect,
+    .connect_status = mt7921e_wl_connect_status,
+    .disconnect = mt7921e_wl_disconnect,
+};
 
 void mt7921e_init(void) {
     pci_register_driver(&mt7921e_driver);

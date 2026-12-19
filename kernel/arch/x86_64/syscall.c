@@ -51,6 +51,7 @@
 #include <shared/sys/socket.h>
 #include <fs/poll.h>
 #include <net/socket_syscalls.h>
+#include <net/netctl.h>
 #include <fs/pty.h>
 #include <fs/tty.h>
 #include <drivers/cpu.h>
@@ -2215,6 +2216,7 @@ static const syscall_t myos_syscalls[] = {
     [SYS_STARTUP_HANDLES - SYS_MYOS_BASE] = CALL(sys_startup_handles),
     [SYS_PROCESS_SPAWN_CWD - SYS_MYOS_BASE] = CALL(sys_process_spawn_cwd),
     [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
+    [SYS_NET_CONNECT - SYS_MYOS_BASE] = CALL(sys_net_connect),
 };
 
 #define NR_LINUX    ((uint64_t) (sizeof(syscalls) / sizeof(syscalls[0])))
