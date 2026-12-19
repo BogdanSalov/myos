@@ -24,6 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/reboot.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <gui.h>
 #include <input.h>
 #include <keymap.h>
@@ -352,8 +356,8 @@ static void ask_power(void *action) {
 
 static void answer_power(void *yes) {
     if(yes) {
-        if(confirm_action == 1) poweroff();
-        else reboot();
+        if(confirm_action == 1) reboot(RB_POWER_OFF);
+        else reboot(RB_AUTOBOOT);
     }
     confirm_action = 0;
     layout_power();

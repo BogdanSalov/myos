@@ -1,4 +1,4 @@
-PROGRAMS += shell
+MUSL_PROGRAMS += shell
 
-$(BIN)/shell: $(BUILD)/user/apps/shell/shell.o $(BUILD)/user/apps/shell/desktop.o \
-	$(addprefix $(BUILD)/user/apps/shell/,panel_applets.o applet_clock.o applet_network.o applet_keyboard.o)
+$(BIN)/shell: $(addprefix $(MUSL_OBJ)/apps/shell/,shell.o desktop.o panel_applets.o applet_clock.o applet_network.o applet_keyboard.o) \
+	$(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so $(ULIB)/libnetd.so $(ULIB)/libapp.so $(ULIB)/libpng.so

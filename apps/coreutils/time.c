@@ -1,6 +1,5 @@
 #include "util.h"
-#include <termios.h>
-#include <time.h>
+#include <sys/resource.h>
 
 /*
  * time <program> [arguments]   runs a program and tells how long it took:
@@ -19,49 +18,15 @@ int main(int argc, char **argv) {
         printf("usage: time <program> [arguments]\n");
         return 1;
     }
-    // The program: a name alone is looked for in PATH
-    char path[256], args[256];
-    snprintf(path, sizeof(path), "%s", argv[1]);
-    if(!strchr(argv[1], '/') && !is_file(path)) {
-        char *p = getenv("PATH");
-        while(p && *p) {
-            int len = 0;
-            while(p[len] && p[len] != ':')
-                len++;
-            snprintf(path, sizeof(path), "%.*s/%s", len, p, argv[1]);
-            if(is_file(path))
-                break;
-            p += len;
-            if(*p == ':')
-                p++;
-        }
-    }
-    args[0] = 0;
-    for(int k = 2; k < argc; k++) {
-        int quote = strchr(argv[k], ' ') != NULL;
-        if((int) (strlen(args) + strlen(argv[k]) + 4) >= (int) sizeof(args))
-            break;
-        if(args[0])
-            strcat(args, " ");
-        if(quote)
-            strcat(args, "\"");
-        strcat(args, argv[k]);
-        if(quote)
-            strcat(args, "\"");
-    }
-
     struct rusage before, after;
     struct timespec t0, t1;
     getrusage(RUSAGE_CHILDREN, &before);
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int pid = spawn(path, args, SPAWN_FOREGROUND);
-    if(pid < 0) {
+    int status = run_wait(argv + 1);
+    if(status == -1) {
         fail(argv[0], argv[1]);
         return 127;
     }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    tcsetpgrp(0, getpgrp());    // the terminal comes back (if it is one)
     clock_gettime(CLOCK_MONOTONIC, &t1);
     getrusage(RUSAGE_CHILDREN, &after);
 
@@ -70,5 +35,5 @@ int main(int argc, char **argv) {
     show("real", real);
     show("user", tv_ns(&after.ru_utime) - tv_ns(&before.ru_utime));
     show("sys ", tv_ns(&after.ru_stime) - tv_ns(&before.ru_stime));
-    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+    return exit_code(status);
 }

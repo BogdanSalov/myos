@@ -300,7 +300,7 @@ static int same_file(vfs_stat_t *a, vfs_stat_t *b) {
 }
 
 /**
- * Where the interpreter is: its absolute path ("/system/lib/ld-myos.so"), or when
+ * Where the interpreter is: its absolute path ("/system/libs/ld-musl-x86_64.so.1"), or when
  * the program runs from another disk than the root ("/mnt/sdb/apps/x") and the
  * root has no such file, the same path on the program's disk (the part before
  * "/apps/", like init's PATH). 0 and the path in out, or -ENOENT

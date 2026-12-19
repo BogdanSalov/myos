@@ -2,17 +2,18 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
+#include <time.h>
 
 static char clock_text[16] = "--:--";
 static char date_text[16] = "----------";
 
 static int update_clock(void) {
-    time_info_t time;
     char clock[16] = "--:--", date[16] = "----------";
-    if(gettime(&time) == 0) {
-        snprintf(clock, sizeof(clock), "%02d:%02d", time.hour, time.minute);
-        snprintf(date, sizeof(date), "%04d-%02d-%02d", time.year, time.month, time.day);
+    time_t now = time(NULL);
+    struct tm tm;
+    if(now != (time_t) -1 && localtime_r(&now, &tm)) {
+        strftime(clock, sizeof(clock), "%H:%M", &tm);
+        strftime(date, sizeof(date), "%Y-%m-%d", &tm);
     }
     if(strcmp(clock_text, clock) == 0 && strcmp(date_text, date) == 0)
         return 0;

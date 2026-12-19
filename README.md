@@ -12,7 +12,6 @@ sudo dnf install gcc make nasm binutils util-linux dosfstools mtools rsync \
 
 Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync qemu-system-x86 ovmf`.
 
-Необов'язково: `musl-gcc` (Fedora `musl-gcc`, Debian/Ubuntu `musl-tools`) — тоді збирається ще тестова програма musl `musltest` (див. «Програми з musl»). Для динамічних програм — зібраний musl (папка з `include/` і `lib/`, типово `/home/bohdan/Завантажене/musl`, див. «Динамічні програми»).
 
 Для EFI-завантажувача встановіть Rust 1.100.1 або новіший і ціль
 `rustup target add x86_64-unknown-uefi`. Rust і Cargo використовуються тільки
@@ -45,7 +44,7 @@ make usb                  # оновити файли на підготовле�
 Для власних параметрів запустіть, наприклад:
 
 ```bash
-sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128 --without-musl
+sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128
 make -j4
 ```
 
@@ -288,8 +287,8 @@ Exec=/apps/term
 
 Образ і USB використовують дві GPT-партиції. Перша має мітку `MYOSEFI`.
 Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
-Друга має мітку `MYOSROOT` і містить `/apps`, `/config`, `/assets`
-та `/system`, якщо зібрано динамічні бібліотеки. У стандартному образі
+Друга має мітку `MYOSROOT` і містить `/apps`, `/config`, `/assets`,
+`/system/libs` (динамічний лінкер musl і спільні бібліотеки). У стандартному образі
 обидва розділи відформатовано у FAT32; розмір стандартного образу — 128 МіБ.
 
 ```bash
@@ -364,14 +363,20 @@ make usb                       # копіює лише змінений вміс
 
 ### Програми з musl
 
-Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож статично зібрана з musl програма працює без змін:
+C-бібліотека більшості програм MyOS — musl 1.2.6. Її код лежить у `third_party/musl/` без змін (як Mbed TLS у `third_party/mbedtls/`), і `make` збирає її сам: нічого завантажувати чи встановлювати на хості не треба (ні `musl-gcc`, ні готового musl). Збірка йде поза деревом у `build/musl/` (`lib/musl/build.mk`: `configure --prefix=/usr --syslibdir=/system/libs`, `CFLAGS=-fPIE`, щоб `libc.a` годився й для `-static-pie`), заголовки й бібліотеки — у `build/musl/sysroot`, журнал — `build/musl/make.log`. Перша збірка musl триває близько хвилини, далі вона повторюється лише після зміни `third_party/musl/VERSION` або `lib/musl/build.mk` (після інших правок у `third_party/musl/` — `rm -rf build/musl`).
+
+Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож програми musl працюють без змін. Компілятор — звичайний `gcc` з файлом специфікацій `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`):
 
 ```bash
-musl-gcc -static -Wl,-Ttext-segment=0x800000 -O2 prog.c -o prog   # образ з 8 МБ
-musl-gcc -static-pie -fPIE -O2 prog.c -o prog                     # або static-pie: ядро саме кладе його з 8 МБ
+S=build/musl/musl-gcc.specs
+gcc -specs $S -static -Wl,-Ttext-segment=0x800000 -O2 prog.c -o prog   # статична, образ з 8 МБ
+gcc -specs $S -static-pie -fPIE -O2 prog.c -o prog                     # static-pie: ядро саме кладе її з 8 МБ
+gcc -specs $S -fPIE -pie -O2 prog.c -o prog                            # динамічна (див. нижче)
 ```
 
-Адреси нижче 8 МБ належать ядру, тому звичайна `-static` програма (типово з 0x400000) потребує `-Ttext-segment`. Динамічні програми — див. нижче. musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Приклад і перевірки: `apps/musltest/musltest.c` (`make` збирає її, якщо знайде `musl-gcc`; `systest` її запускає).
+Адреси нижче 8 МБ належать ядру, тому звичайна `-static` або `-no-pie` програма (типово з 0x400000) потребує `-Ttext-segment`. musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Перевірки: `apps/musltest/musltest.c` (статична й static-pie, їх запускає `systest`).
+
+Що вже на musl (динамічні, з бібліотеками з `/system/libs`): усі команди `apps/coreutils`, `editor`, `term`, `textedit`, `pngview`, `fileman`, `procmon`, `wavplayer`, `guitest`, `compositor` і `shell`. На вбудованій бібліотеці (`lib/libc`) поки лишаються програми запуску системи (`init`, `seatd`, `consoled`, `netd`, `fontd`, `audiod`, `appd`), `sh` і `systest`.
 
 ### libsys: власний API MyOS
 
@@ -380,7 +385,9 @@ musl-gcc -static-pie -fPIE -O2 prog.c -o prog                     # або stati
 ```bash
 # вбудовані програми: заголовок і архів додає Makefile (USER_CFLAGS, правило $(APPS))
 # програма з musl:
-musl-gcc -static -Wl,-Ttext-segment=0x800000 -I lib/libsys/include prog.c build/libsys/libsys.a -o prog
+gcc -specs build/musl/musl-gcc.specs -static -Wl,-Ttext-segment=0x800000 -I lib/libsys/include prog.c build/libsys/libsys.a -o prog
+# або динамічно з /system/libs/libsys.so:
+gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L build/rootfs/system/libs -lsys -o prog
 ```
 
 Правила іменування:
@@ -400,44 +407,45 @@ musl-gcc -static -Wl,-Ttext-segment=0x800000 -I lib/libsys/include prog.c build/
 
 Старі обгортки `h_*` з `kernel/include/shared/handle.h` (`-1` і `errno`) лишаються для сумісності. Константи `libsys` перевіряються під час збирання проти заголовків ядра (`lib/libsys/abi-check.c`), тож розійтися вони не можуть.
 
-### Динамічні програми (musl, `/system/lib`)
+### Динамічні програми і бібліотеки (`/system/libs`)
 
-Динамічний лінкер — це сам `libc.so` з musl. Ядро лише читає `PT_INTERP` програми, кладе програму з 8 МБ, а лінкер одразу за нею, і передає йому керування (`AT_BASE`, `AT_PHDR`, `AT_ENTRY` в `auxv`). Далі лінкер сам відкриває бібліотеки, відображає їх через `mmap`, робить релокації, TLS, `dlopen`. Шляхи в MyOS:
+Динамічний лінкер — це сам `libc.so` з musl. Ядро лише читає `PT_INTERP` програми, кладе програму з 8 МБ, а лінкер одразу за нею, і передає йому керування (`AT_BASE`, `AT_PHDR`, `AT_ENTRY` в `auxv`). Далі лінкер сам відкриває бібліотеки, відображає їх через `mmap`, робить релокації, TLS, `dlopen`. Усе лежить в одному каталозі `/system/libs`:
 
 | Що | Де |
 |---|---|
-| лінкер (`PT_INTERP` кожної програми) | `/system/lib/ld-myos.so` |
-| `libc.so` (той самий файл) | `/system/lib/libc.so` |
-| де лінкер шукає бібліотеки | `/system/lib` |
-| додаткові каталоги (через `:` або з нового рядка) | `/config/ld.path` |
+| лінкер (`PT_INTERP` кожної програми) = `libc.so` | `/system/libs/ld-musl-x86_64.so.1` |
+| бібліотеки ОС і свої | `/system/libs` (єдиний типовий шлях лінкера) |
+| інші каталоги на час запуску | `LD_LIBRARY_PATH` |
 
-Потрібна папка з уже зібраним musl, у якій є `include/` і `lib/` (`musl-gcc` не потрібен). `make` шукає її в `MUSL_DIR`: типово `/home/bohdan/Завантажене/musl`, якщо її немає — `~/musl/build`; інша папка: `make MUSL_DIR=/шлях` (без пробілів). З неї `make` складає файл `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`) і компілює програми musl звичайним `gcc -specs ...`. Якщо musl не знайдено, `make` пише `musl: no musl in MUSL_DIR=...` і просто не збирає цієї частини.
+Шлях `PT_INTERP` задає `--syslibdir=/system/libs` під час збирання musl, а типовий шлях пошуку (у musl це `/lib:/usr/local/lib:/usr/lib`) `lib/musl/build.mk` замінює на `/system/libs` у копії джерел (`build/musl/src`), тож `third_party/musl` лишається таким, як у випуску.
 
-З `lib/libc.so` виходять `build/system/lib/libc.so` і `build/system/lib/ld-myos.so` (той самий файл), а образ для QEMU та `make usb` кладуть цю папку в `/system`. Заголовки лишаються на хості, у MyOS потрібен лише `libc.so`. Ще збираються тестова програма `dyntest` і бібліотеки `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`), їх запускає `systest`.
+Усе, що має лягти в корінь диска, `make` складає в `build/rootfs/` (`system/libs/ld-musl-x86_64.so.1`, `system/libs/*.so`); образ для QEMU (`tools/make-disk.sh`) і `make usb` (`tools/usb.sh`) копіюють цю теку в корінь `MYOSROOT`.
 
-Щоб лінкер сам шукав бібліотеки в `/system/lib` і `/config/ld.path`, musl треба зібрати з правкою шляхів у `ldso/dynlink.c`. Це робить скрипт (встановлює в ту саму папку, або в другу вказану):
+Бібліотеки з `lib/` збираються спільними (`-fPIC`, `SONAME`, `-z defs`) у `/system/libs`:
 
-```bash
-tar xf musl-1.2.5.tar.gz
-tools/musl-build.sh musl-1.2.5            # або: tools/musl-build.sh musl-1.2.5 /інша/папка
-```
+| Бібліотека | Що в ній |
+|---|---|
+| `libmyos.so` | прокладки MyOS для програм musl: `spawn`/`spawn_group`/`spawn_handles`, `spawnvp` (з пошуком у `PATH` і копією каналу реєстру служб), `tty_raw`, `tty_readkey`, `tty_size`, `ticks`, `msleep`, `fsize`, обгортки `h_*` (`<myos.h>`) |
+| `libsys.so` | API над об'єктами ядра (`<libsys.h>`) |
+| `libgui.so`, `libfont.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
+| `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
+| `libapp.so`, `libaudio.so`, `libproctext.so`, `libpng.so`, `libz.so` | служба `app`, звук, розбір `/proc`, PNG і zlib |
 
-Скрипт збирає musl з `-fPIE`: лише тоді `libc.a` складається з позиційно-незалежного коду, і з ним можна лінкувати `-static-pie` (gcc у Debian/Ubuntu робить такий код і так, а gcc у Fedora — ні). Якщо `libc.a` у `MUSL_DIR` не такий, `make` пише `musl: ... is not position independent code: musltest-pie skipped` і не збирає `musltest-pie` (решта, зокрема динамічні програми, збирається як завжди).
+Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, програми — `MUSL_PROGRAMS += назва` і `$(BIN)/назва: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
-Якщо `libc.so` зібрано без правки, `make` про це каже, і тестові програми отримують шлях `/system/lib` у себе (`DT_RUNPATH`); свої програми тоді лінкуйте з `-Wl,-rpath,/system/lib`.
-
-Своя програма (`S` — файл специфікацій, який склав `make`):
+Своя програма й бібліотека:
 
 ```bash
 S=build/musl/musl-gcc.specs
 gcc -specs $S -fPIE -pie -O2 prog.c -o prog                       # PIE: ядро кладе її з 8 МБ
-gcc -specs $S -shared -fPIC -O2 lib.c -o libmy.so                 # своя бібліотека → /system/lib
+gcc -specs $S -shared -fPIC -O2 lib.c -o libmy.so                 # → /system/libs
 gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
+gcc -specs $S -fPIE -pie -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # з прокладками MyOS
 ```
 
-`PT_INTERP` (`/system/lib/ld-myos.so`) у програму пише сам файл специфікацій. Не-PIE програма (`-no-pie`) потребує `-Wl,-Ttext-segment=0x800000`, як і статична. Лінкер можна запустити й як команду: `/system/lib/ld-myos.so /apps/prog аргументи`. Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog`), а на корені немає `/system/lib/ld-myos.so`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/lib/ld-myos.so`); бібліотеки ж лінкер шукає в `/system/lib` і в каталогах з `/config/ld.path`.
+Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`; її запускає `systest`.
 
-Бібліотека MyOS теж має виклики, яких потребує musl: `readv`/`writev`, `pread`/`pwrite`, `select`, `pipe2`, `dup3`, `uname`, `getuid`..., `getrlimit`/`setrlimit`, `getrandom`/`getentropy` (CRNG ядра: ChaCha20 з пулу ентропії, також `/dev/urandom`, `/dev/random` і `mx_cprng_draw` у libsys; `unistd.h`, `sys/uio.h`, `sys/select.h`, `sys/utsname.h`, `sys/resource.h`). Сигнали — 1–64, `sigaction` з `SA_RESTART` і `SA_ONSTACK` (`sigaltstack`).
+Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
 
 ## Будова
 

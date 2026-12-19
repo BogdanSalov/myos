@@ -24,6 +24,11 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <termios.h>
+#include <errno.h>
+#include <pty.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <gui.h>
 #include <input.h>
 #include <gui_text.h>

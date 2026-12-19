@@ -2,6 +2,7 @@
 #define KEYMAP_H
 
 #include <types.h>
+#include <keys.h>
 
 /*
  * Keys to characters, in the program (lib/libinput/keymap.c): the kernel gives only key
@@ -25,7 +26,7 @@
  *
  * keymap_char gives one code per key: a Unicode character, Ctrl+letter 1..26 (the
  * Latin letter of the key in every layout, so Ctrl+C is 3 also in Ukrainian), '\n'
- * for Enter, '\b' for Backspace, 27 for Esc, KEY_UP... (unistd.h, above Unicode)
+ * for Enter, '\b' for Backspace, 27 for Esc, KEY_UP... (keys.h, above Unicode)
  * for the keys without a character; it is what the compositor puts in
  * gui_event_t.ch. keymap_is_text tells the characters to insert in a text.
  * keymap_bytes gives the bytes a VT100 terminal sends for the key: the character in

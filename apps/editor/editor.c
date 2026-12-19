@@ -7,6 +7,7 @@
 #include <termios.h>
 #include <vtscreen.h>
 #include <keymap.h>
+#include <myos.h>
 
 /*
  * editor <file>: a small full-screen text editor
@@ -214,7 +215,7 @@ static void draw() {
     if(pl <= cols)
         put(pos, pl);
     puts_out("\x1b[0m");
-    char c[32];
+    char c[40];      // two ints of up to 11 characters each
     snprintf(c, sizeof(c), "\x1b[%d;%dH\x1b[?25h", cy - top + 1, column - left + 1);
     puts_out(c);
     write(1, out, out_len);

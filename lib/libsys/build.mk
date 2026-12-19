@@ -19,3 +19,5 @@ $(BUILD)/libsys/abi-check.o: lib/libsys/abi-check.c
 $(LIBSYS): $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o
 	@rm -f $@
 	$(AR) rcs $@ $(LIBSYS_OBJ)
+# The same for dynamic musl programs: /system/libs/libsys.so
+$(eval $(call musl_shlib,sys,$(LIBSYS_C)))

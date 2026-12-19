@@ -155,7 +155,7 @@ static int cmap_pick(const font_ot_face_t*f,uint32_t*off,uint16_t*fmt){
 
 uint16_t font_ot_glyph_index(const font_ot_face_t*f,uint32_t cp){
     if(!f||!f->data||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return 0;
-    uint32_t off;uint16_t fmt;if(!cmap_pick(f,&off,&fmt))return 0;
+    uint32_t off=0;uint16_t fmt=0;if(!cmap_pick(f,&off,&fmt))return 0;
     const uint8_t*p=f->data+off;
     if(fmt==12){
         uint32_t len=u32(p+4),n=u32(p+12);if(len>f->size-off||len<16||(uint64_t)16+(uint64_t)n*12>len)return 0;

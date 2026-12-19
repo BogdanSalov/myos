@@ -1525,12 +1525,14 @@ static void test_musl(char *self) {
 }
 
 /*
- * Dynamic linking: apps/dyntest (musl PIE with PT_INTERP /system/lib/ld-myos.so,
- * needs libdyntest.so, dlopens libdynplug.so), built when the Makefile found a
- * musl in MUSL_DIR; the disk then has /system/lib. The kernel loads the program
- * and the linker, the linker maps the libraries with mmap
+ * Dynamic linking: apps/dyntest (musl PIE with PT_INTERP
+ * /system/libs/ld-musl-x86_64.so.1, needs /system/libs/libdyntest.so, dlopens
+ * libdynplug.so). musl is built with the system (third_party/musl,
+ * lib/musl/build.mk), so the disk always has /system/libs, the linker's only
+ * default path. The kernel loads the program and the linker, the linker maps the
+ * libraries with mmap
  */
-#define LDSO "/system/lib/ld-myos.so"
+#define LDSO "/system/libs/ld-musl-x86_64.so.1"
 
 // Runs argv with stdout and stderr on a pipe: the exit code, the output in out
 static int run_output(char **argv, char *out, int size) {
@@ -1569,7 +1571,7 @@ static void test_dynamic(char *self) {
     char *slash = strrchr(path, '/');
     strcpy(slash ? slash + 1 : path, "dyntest");
     if(access(path, F_OK) != 0 || access(LDSO, F_OK) != 0) {
-        printf("dynamic linking: %s or " LDSO " not there (no musl in MUSL_DIR): skipped\n", path);
+        check("dynamic linking: dyntest and " LDSO " on the disk", 0);
         return;
     }
     static char out[4096];
@@ -1612,8 +1614,14 @@ static void test_dynamic(char *self) {
     // The linker as a command maps the program itself (ld.so <program> <args>)
     char *argv2[] = { LDSO, path, "child", NULL };
     code = run_output(argv2, out, sizeof(out));
-    check("ld-myos.so <program>: the linker maps it with mmap",
+    check("ld-musl <program>: the linker maps it with mmap",
           code == 0 && strcmp(out, "dyntest child 42\n") == 0);
+
+    // The commands of /apps are musl programs too, with libraries of /system/libs
+    char *argv3[] = { "/apps/uptime", NULL };
+    code = run_output(argv3, out, sizeof(out));
+    check("a command with a /system/libs library (uptime: libproctext.so)",
+          code == 0 && strncmp(out, "up ", 3) == 0 && strstr_simple(out, " processes, free memory "));
 
     // A missing interpreter: execve fails with ENOENT, the caller goes on
     int ok = 0;
@@ -1626,7 +1634,7 @@ static void test_dynamic(char *self) {
     if(fd >= 0 && n > 0) {
         for(long i = 0; i + (long) sizeof(LDSO) <= n; i++) {
             if(memcmp(img + i, LDSO, sizeof(LDSO)) == 0) {
-                memcpy(img + i, "/system/lib/ld-nope.so", sizeof(LDSO));
+                memcpy(img + i, "/system/libs/ld-nope-x86_64.so.1", sizeof(LDSO));
                 ok = 1;
                 break;
             }
@@ -3626,8 +3634,12 @@ static void test_pty_apps() {
     check("sh on a pty: echo of the line, the output", read_until(m, buf, sizeof(buf), "pty-ok\r\npty-ok\r\n", 3000) ||
           has(buf, "pty-ok\r\n"));
     read_until(m, buf, sizeof(buf), "$ ", 2000);
+    // Ctrl+C once sleep (a dynamic program: it starts slower) has the terminal
+    int sh_pgrp = tcgetpgrp(m);
     write(m, "sleep 20\r", 9);
-    msleep(400);
+    for(t0 = ticks(); ticks() - t0 < 3000 && tcgetpgrp(m) == sh_pgrp; )
+        msleep(20);
+    msleep(100);
     t0 = ticks();
     write(m, "\x03", 1);
     check("sh on a pty: Ctrl+C stops the command", read_until(m, buf, sizeof(buf), "$ ", 3000) &&

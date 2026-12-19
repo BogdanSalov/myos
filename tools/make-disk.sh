@@ -82,11 +82,13 @@ mmd -i "$M" ::/Desktop
 if [ -d "$TMP/rootfs/assets" ]; then
     mcopy -s -i "$M" "$TMP/rootfs/assets" ::/assets
 fi
-# Shared libraries and the dynamic linker (Makefile: build/system from MUSL_DIR;
-# SYSTEM_DIR empty: none; unset: build/system if it is there)
-SYSTEM_DIR=${SYSTEM_DIR-build/system}
-if [ -n "$SYSTEM_DIR" ] && [ -d "$SYSTEM_DIR" ]; then
-    mcopy -s -i "$M" "$SYSTEM_DIR" ::/system
+# musl's dynamic linker and the shared libraries (lib/musl/build.mk: build/rootfs
+# = /system/libs: ld-musl-x86_64.so.1 and lib*.so), copied onto the root
+ROOTFS=${ROOTFS-build/rootfs}
+if [ -d "$ROOTFS" ]; then
+    for dir in "$ROOTFS"/*; do
+        [ -d "$dir" ] && mcopy -s -i "$M" "$dir" ::/
+    done
 fi
 echo "Hello from MyOS disk" > "$TMP/hello.txt"
 mcopy -i "$M" "$TMP/hello.txt" ::/hello.txt

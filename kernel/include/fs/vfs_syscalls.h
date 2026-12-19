@@ -23,6 +23,7 @@ uint64_t sys_creat(uint64_t path, uint64_t mode);                               
 uint64_t sys_unlink(uint64_t path);                                                 // 87
 uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count);                // 217
 uint64_t sys_openat(uint64_t dirfd, uint64_t path, uint64_t flags, uint64_t mode);  // 257
+uint64_t sys_memfd_create(uint64_t name, uint64_t flags);                           // 319
 uint64_t sys_mkdirat(uint64_t dirfd, uint64_t path, uint64_t mode);                 // 258
 uint64_t sys_newfstatat(uint64_t dirfd, uint64_t path, uint64_t ust, uint64_t flags);   // 262
 uint64_t sys_unlinkat(uint64_t dirfd, uint64_t path, uint64_t flags);               // 263

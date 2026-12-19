@@ -8,10 +8,15 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <errno.h>
 #include <proctext.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <time.h>
+#include <myos.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 // Program name without the directories (argv[0] is the full path)
 static inline char *prog_name(char *argv0) {
@@ -56,10 +61,8 @@ static inline void fmt_bar(char *out, int width, int percent) {
 /* /proc: the system information comes from text files                       */
 /* ------------------------------------------------------------------------- */
 
-// The text helpers (read_text, text_field, text_num, parse_dec...) and sysinfo,
-// proclist, memmap are in the C library (proctext.h, unistd.h)
-#define proc_sysinfo(s)     sysinfo(s)
-#define proc_list(l, max)   proclist(l, max)
+// The text helpers (read_text, text_field, text_num, parse_dec...), proc_sysinfo,
+// proc_list and proc_memmap are in lib/libproctext (proctext.h)
 
 // Canonical hex dump: "00000010  01 02 ... |text|". base: offset printed for buf[0]
 static inline void hex_dump(unsigned char *buf, long len, long base) {
@@ -98,6 +101,41 @@ static inline long read_file(char *path, unsigned char *buf, long max) {
 static inline int is_file(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// Milliseconds of the monotonic clock
+static inline uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static inline void sleep_ms(long ms) {
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    while(nanosleep(&ts, &ts) != 0 && errno == EINTR)
+        ;
+}
+
+/*
+ * Runs argv[0] (a name alone is looked for in PATH) with argv and the environment
+ * in the foreground of the terminal, with a registry channel of its own (spawnvp
+ * of libmyos: services such as netd work in it), and waits for it: its wait
+ * status, -1 if it could not start (errno). The terminal comes back after it
+ */
+static inline int run_wait(char **argv) {
+    int pid = spawnvp(argv[0], argv, SPAWN_FOREGROUND);
+    if(pid < 0)
+        return -1;
+    int status = -1;
+    while(waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    tcsetpgrp(0, getpgrp());    // the terminal comes back (if it is one)
+    return status;
+}
+
+// The exit code of a shell for a wait status: the code, or 128 + the signal
+static inline int exit_code(int status) {
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }
 
 #endif

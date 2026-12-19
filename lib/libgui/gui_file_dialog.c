@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <myos.h>
 
 #define PATH_LEN     512
 #define MAX_ENTRIES  4096
@@ -370,8 +371,8 @@ static void update_places(void) {
 
 /* Show folder path (absolute, normalized): 0, or -1 with a message. */
 static int navigate(const char *path) {
-    entry_t *entries;
-    int count, truncated;
+    entry_t *entries = NULL;
+    int count = 0, truncated = 0;
     int r = read_folder(path, &entries, &count, &truncated);
     if(r < 0) {
         char msg[sizeof(dlg.message)];

@@ -184,11 +184,11 @@ int main(int argc, char **argv) {
             printf("Frequency        %u MHz base, %u MHz max (CPUID)\n", f.a & 0xFFFF, f.b & 0xFFFF);
     }
     if(r1.d & (1 << 4)) {
-        unsigned long t0 = ticks();
+        uint64_t t0 = now_ms();
         uint64_t c0 = rdtsc();
-        msleep(200);
+        sleep_ms(200);
         uint64_t c1 = rdtsc();
-        unsigned long dt = ticks() - t0;
+        unsigned long dt = now_ms() - t0;
         if(dt)
             printf("TSC frequency    %lu MHz (measured over %lu ms)%s\n", (unsigned long) ((c1 - c0) / dt / 1000), dt,
                    (max_ext >= 0x80000007 && (cpuid(0x80000007, 0).d & (1 << 8))) ? ", invariant" : "");

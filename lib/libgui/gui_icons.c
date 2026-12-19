@@ -3,6 +3,7 @@
 #include <input.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <myos.h>
 
 #define PICTURE 32
 #define DRAG_START 4         /* Pixels the pointer moves before a press drags. */

@@ -63,6 +63,10 @@
 #include <seat.h>
 #include <libsys.h>
 #include <time.h>
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include "compositor_internal.h"
 
 #define MAX_CLIENTS 16

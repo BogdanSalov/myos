@@ -1091,6 +1091,9 @@ static uint64_t sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
     vfile_t *kf = get_file(fd);
     if(kf == NULL)
         return E(EBADF);
+    // Linux takes the request as unsigned int: musl passes an int, so codes
+    // with bit 31 set (TIOCGPTN, _IOR) arrive sign-extended.
+    req = (uint32_t) req;
     // The requests of every descriptor (Linux handles them before the driver)
     switch(req) {
         case FIOCLEX:
@@ -2127,6 +2130,7 @@ static const syscall_t syscalls[] = {
     [SYS_DUP3] = CALL(sys_dup3),
     [SYS_PIPE2] = CALL(sys_pipe2),
     [SYS_GETRANDOM] = CALL(sys_getrandom),
+    [SYS_MEMFD_CREATE] = CALL(sys_memfd_create),
     [SYS_MEMBARRIER] = CALL(sys_membarrier),
 };
 

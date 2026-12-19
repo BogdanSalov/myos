@@ -414,3 +414,15 @@ int getentropy(void *buf, unsigned long len) {
     }
     return 0;
 }
+
+// sysinfo, proclist, memmap of unistd.h: read from /proc by lib/libproctext
+#include <proctext.h>
+int sysinfo(sysinfo_t *info) {
+    return proc_sysinfo(info);
+}
+int proclist(procinfo_t *list, int max) {
+    return proc_list(list, max);
+}
+int memmap(memregion_t *list, int max) {
+    return proc_memmap(list, max);
+}

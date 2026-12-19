@@ -50,17 +50,17 @@ $(KERNEL_OBJ) $(USER_LIB_OBJ) $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o $(BUILD)
 $(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/kernel/drivers/net/mt7921e_resources.o: $(BUILD_RULES)
 $(IMAGE): $(BUILD_RULES)
 $(NATIVE_APPS): $(BUILD_RULES)
-$(APPS) $(SYSTEM_FILES): $(CONFIG_MK)
+$(APPS) $(ROOTFS_FILES): $(CONFIG_MK)
 
 .PHONY: build kernel apps config-check FORCE
 build: kernel apps
 kernel: $(KERNEL_BIN)
-apps: $(APPS) $(SYSTEM_FILES)
+apps: $(APPS) $(ROOTFS_FILES)
 config-check:
 	@echo "PLATFORM=$(PLATFORM) CC=$(CC) LD=$(LD)"
 	@echo "CFLAGS=$(BASE_CFLAGS)"
 FORCE:
 
--include $(shell find $(BUILD)/kernel $(BUILD)/user $(BUILD)/libfont $(BUILD)/libsys -name '*.d' 2>/dev/null)
+-include $(shell find $(BUILD)/kernel $(BUILD)/user $(BUILD)/libfont $(BUILD)/libsys $(BUILD)/musl-user -name '*.d' 2>/dev/null)
 
 endif

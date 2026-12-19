@@ -22,6 +22,7 @@
 #include <shared/dirent.h>
 #include <shared/sys/stat.h>
 #include <shared/sys/uio.h>
+#include <shared/sys/mman.h>
 
 #define E(code) ((uint64_t) (int64_t) -(code))     // error result
 #define R(v)    ((uint64_t) (int64_t) (v))          // a result that may be a negative error
@@ -116,6 +117,42 @@ uint64_t sys_openat(uint64_t dirfd, uint64_t path, uint64_t flags, uint64_t mode
 /* 2: open(path, flags, mode) -> fd */
 uint64_t sys_open(uint64_t path, uint64_t flags, uint64_t mode) {
     return sys_openat((uint64_t) (int64_t) AT_FDCWD, path, flags, mode);
+}
+
+/*
+ * 319: memfd_create(name, flags) -> fd. An anonymous file in memory: a tmpfs
+ * file in /dev/shm removed at once (FS_UNLINK_OPEN), so it lives as long as a
+ * descriptor or a mapping holds it; ftruncate sizes it, MAP_SHARED maps its own
+ * pages. name (at most 249 bytes, as in Linux) is only checked. Flags:
+ * MFD_CLOEXEC; MFD_ALLOW_SEALING is accepted but no seals are kept
+ */
+uint64_t sys_memfd_create(uint64_t uname, uint64_t flags) {
+    static uint32_t counter;
+    if(flags & ~(uint64_t) (MFD_CLOEXEC | MFD_ALLOW_SEALING))
+        return E(EINVAL);
+    size_t len = vmm_user_str_ok(cur()->pdir, (char *) uname, 250);
+    if(len == 0)
+        return buf_ok(uname, 1, 0) ? E(EINVAL) : E(EFAULT);
+    char path[64];
+    for(int tries = 0; tries < 16; tries++) {
+        uint32_t n = __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED);
+        snprintf(path, sizeof(path), "/dev/shm/.memfd-%d-%u", cur()->thread_list->pid, n);
+        int r;
+        vfile_t *f = vfs_open_flags(path, O_RDWR | O_CREAT | O_EXCL, &r);
+        if(f == NULL) {
+            if(r == -EEXIST)
+                continue;
+            return R(r);
+        }
+        vfs_remove(path, VFS_RM_FILE);
+        int fd = fd_install(cur(), 0, f, (flags & MFD_CLOEXEC) ? 1 : 0);
+        if(fd < 0) {
+            vfs_close(f);
+            return E(EMFILE);
+        }
+        return fd;
+    }
+    return E(EEXIST);
 }
 
 /* 85: creat(path, mode) = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode) */

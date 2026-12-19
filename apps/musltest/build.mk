@@ -1,0 +1,11 @@
+# A test program built with musl, statically: musltest (-static, linked at 8 MB:
+# programs of another C library must start at or above it) and musltest-pie
+# (-static-pie). systest runs both. libsys from the archive (-I and libsys.a)
+OPTIONAL_APPS += $(BIN)/musltest $(BIN)/musltest-pie
+MUSLTEST_FLAGS := -O2 -Wall -Werror -s -I lib/libsys/include
+$(BIN)/musltest: apps/musltest/musltest.c $(MUSL_SPECS) $(LIBSYS)
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static $(MUSLTEST_FLAGS) -Wl,-Ttext-segment=0x800000 $< $(LIBSYS) -o $@
+$(BIN)/musltest-pie: apps/musltest/musltest.c $(MUSL_SPECS) $(LIBSYS)
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static-pie -fPIE $(MUSLTEST_FLAGS) $< $(LIBSYS) -o $@
