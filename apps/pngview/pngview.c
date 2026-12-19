@@ -3,10 +3,10 @@
  *
  * pngview [file.png]. appd starts it with the path when a .png is opened in
  * Files, on the desktop or with `open`; from the Start menu it starts empty.
- * The path field at the top names the image: Open (or Enter) loads it.
- * F / Fit: fit the image to the window; 1 / 100%: native pixel size;
- * Ctrl+O: go to the path field; Esc: leave the field, else close; Q: close.
- * Right click: the same actions in a context menu.
+ * Menu bar: File (Open..., Quit), View (Fit to window, Actual size). Open...
+ * (Ctrl+O, O) shows the file dialog of libgui (gui_file_dialog.h).
+ * F: fit the image to the window; 1: native pixel size; Esc, Q or Ctrl+Q:
+ * close. Right click: the same actions in a context menu.
  */
 
 #include <stdio.h>
@@ -19,20 +19,20 @@
 #include <gui.h>
 #include <gui_controls.h>
 #include <gui_menu.h>
+#include <gui_menubar.h>
+#include <gui_file_dialog.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
 #include <gui_pixels.h>
 #include <input.h>
 
-#define TOOLBAR_H   40
+#define TOOLBAR_H   GUI_MENUBAR_HEIGHT
 #define STATUS_H    26
 #define PATH_LEN    512
 #define MAX_FILE    (128UL * 1024UL * 1024UL)
 
 #define C_BG        0x202020
 #define C_PANEL     0x222B39
-#define C_BUTTON    0x2D394B
-#define C_ACCENT    0x5794E8
 #define C_TEXT      0xE8EDF5
 #define C_MUTED     0x9AA9BC
 #define C_LINE      0x3A4658
@@ -40,11 +40,9 @@
 static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
-static gui_button_t open_button, fit_button, actual_button;
-static gui_text_field_t path_field;
-static char path_buf[GUI_TEXT_FIELD_MAX + 1];
+static gui_menubar_t menubar;
 static gui_label_t status_label;
-static char status[192] = "Type the path of a PNG image and press Open";
+static char status[192] = "Open a PNG image with File > Open... (Ctrl+O)";
 static PngImage image;
 static char image_path[PATH_LEN];
 static int fit_mode = 1;
@@ -123,7 +121,6 @@ static int load(const char *path) {
     png_free(&image);
     image = next;
     snprintf(image_path, sizeof(image_path), "%s", full);
-    gui_text_field_set_text(&path_field, image_path);
 
     char title[GUI_TITLE_LEN];
     snprintf(title, sizeof(title), "%s - PNG Viewer", base_name(image_path));
@@ -133,17 +130,25 @@ static int load(const char *path) {
     return 0;
 }
 
-static void open_action(void *data) {
+static const gui_file_filter_t filters[] = {
+    {"PNG images", "*.png"},
+    {"All files", "*"},
+};
+
+static void open_chosen(const char *path, void *data) {
     (void)data;
-    if(!path_buf[0]) {
-        set_status("Type the path of a PNG image, then press Open or Enter.");
-        gui_widget_focus(&widgets, &path_field.widget);
-        return;
+    if(path)
+        load(path);
+}
+
+static void open_action(void) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_OPEN, .path = image_path, .filters = filters,
+                           .filter_count = sizeof(filters) / sizeof(filters[0])};
+    if(gui_file_dialog_open(win, &d, open_chosen, NULL) < 0) {
+        char msg[sizeof(status)];
+        snprintf(msg, sizeof(msg), "Cannot show the file dialog: %s", strerror(errno));
+        set_status(msg);
     }
-    char copy[PATH_LEN];
-    snprintf(copy, sizeof(copy), "%s", path_buf);
-    if(load(copy) == 0)
-        gui_widget_focus(&widgets, NULL);
 }
 
 static void set_fit(int fit) {
@@ -154,26 +159,10 @@ static void set_fit(int fit) {
     }
 }
 
-static void fit_action(void *data) {
-    (void)data;
-    set_fit(1);
-}
-
-static void actual_action(void *data) {
-    (void)data;
-    set_fit(0);
-}
-
-static void add_button(gui_button_t *b, int x, int w, const char *label, void (*fn)(void *)) {
-    gui_button_init(b, (gui_rect_t){x, 6, w, 28}, label, C_BUTTON, C_TEXT, C_ACCENT, fn, NULL);
-    gui_widget_attach(&widgets.root, &b->widget);
-}
-
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    int field_x = 8 + 3 * 72;
-    gui_widget_place(&path_field.widget, (gui_place_t){
-        GUI_START(field_x), GUI_START(6), GUI_END(-8), GUI_START(34)});
+    gui_widget_place(&menubar.widget, (gui_place_t){
+        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
     gui_widget_place(&status_label.widget, (gui_place_t){
         GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
@@ -187,7 +176,7 @@ static void paint_view(gui_canvas_t *canvas, gui_rect_t view, gui_rect_t damage)
     if(!image.rgba) {
         gui_canvas_fill(canvas, view.x, view.y, view.w, view.h, C_BG);
         gui_canvas_text(canvas, view.x + 16, view.y + 16,
-                        "No image. Open a .png in Files or type its path above.", C_MUTED, 1);
+                        "No image. Open one with File > Open... (Ctrl+O) or from Files.", C_MUTED, 1);
         gui_canvas_clip_pop(canvas);
         return;
     }
@@ -233,45 +222,60 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
 
 enum { MENU_OPEN = 1, MENU_FIT, MENU_ACTUAL, MENU_CLOSE };
 
+static const gui_menu_item_t file_menu[] = {
+    {"&Open...", "Ctrl+O", MENU_OPEN, 0},
+    GUI_MENU_SEP,
+    {"&Quit", "Ctrl+Q", MENU_CLOSE, 0},
+};
+static const gui_menu_item_t view_menu[] = {
+    {"&Fit to window", "F", MENU_FIT, 0},
+    {"&Actual size", "1", MENU_ACTUAL, 0},
+};
+static const gui_menubar_menu_t menus[] = {
+    GUI_MENUBAR_MENU("&File", file_menu),
+    GUI_MENUBAR_MENU("&View", view_menu),
+};
+
 static void menu_activate(int id, void *data) {
     (void)data;
     switch(id) {
-    case MENU_OPEN: gui_widget_focus(&widgets, &path_field.widget); break;
+    case MENU_OPEN: open_action(); break;
     case MENU_FIT: set_fit(1); break;
     case MENU_ACTUAL: set_fit(0); break;
     case MENU_CLOSE: done = 1; break;
     }
 }
 
+static unsigned menu_state(int id, void *data) {
+    (void)data;
+    if(id != MENU_FIT && id != MENU_ACTUAL)
+        return 0;
+    return (image.rgba ? 0 : GUI_MENU_DISABLED) |
+           ((id == MENU_FIT) == (fit_mode != 0) ? GUI_MENU_CHECKED : 0);
+}
+
+/* The menu bar's items in one context menu. */
 static int window_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
-    unsigned none = image.rgba ? 0 : GUI_MENU_DISABLED;
-    gui_menu_item_t items[] = {
-        {"Open...", "Ctrl+O", MENU_OPEN, 0},
-        {.flags = GUI_MENU_SEPARATOR},
-        {"Fit to window", "F", MENU_FIT, none | (fit_mode ? GUI_MENU_CHECKED : 0)},
-        {"Actual size", "1", MENU_ACTUAL, none | (fit_mode ? 0 : GUI_MENU_CHECKED)},
-        {.flags = GUI_MENU_SEPARATOR},
-        {"Close", "Q", MENU_CLOSE, 0},
-    };
-    return gui_menu_open(win, x, y, items, sizeof(items) / sizeof(items[0]),
-                         menu_activate, NULL) == 0;
+    gui_menu_item_t items[8];
+    int n = 0;
+    for(int m = 1; m >= 0; m--) {
+        for(int i = 0; i < menus[m].count; i++) {
+            items[n] = menus[m].items[i];
+            items[n++].flags |= menu_state(menus[m].items[i].id, NULL);
+        }
+        if(m) items[n++] = (gui_menu_item_t)GUI_MENU_SEP;
+    }
+    return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
 }
 
 static void key_event(const gui_event_t *ev) {
-    if(ev->value == 0)
+    if(ev->value == 0 || (ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)))
         return;
-    if(ev->mods & INPUT_MOD_CTRL) {
-        if(ev->code == KC_O)
-            gui_widget_focus(&widgets, &path_field.widget);
-        return;
-    }
-    if(ev->ch == 27) {
-        if(widgets.focus)
-            gui_widget_focus(&widgets, NULL);
-        else
-            done = 1;
-    } else if(ev->ch == 'q' || ev->ch == 'Q') {
+    if(ev->ch == 27 || ev->ch == 'q' || ev->ch == 'Q') {
+        done = 1;
+    } else if(ev->ch == 'o' || ev->ch == 'O') {
+        open_action();
         done = 1;
     } else if(ev->ch == 'f' || ev->ch == 'F') {
         set_fit(1);
@@ -292,22 +296,16 @@ int main(int argc, char **argv) {
         return 1;
     }
     gui_widgets_init(&widgets, win, &redraw);
-    add_button(&open_button, 8, 64, "Open", open_action);
-    add_button(&fit_button, 80, 64, "Fit", fit_action);
-    add_button(&actual_button, 152, 64, "100%", actual_action);
-    gui_text_field_init(&path_field, (gui_rect_t){0}, path_buf, sizeof(path_buf), 0);
-    path_field.placeholder = "Image path, e.g. /Desktop/photo.png";
-    path_field.activate = open_action;
+    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
+    menubar.state = menu_state;
+    gui_widget_attach(&widgets.root, &menubar.widget);
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
-    gui_widget_attach(&widgets.root, &path_field.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
     widgets.root.context_menu = window_menu;
     place_widgets();
 
     if(argc > 1)
         load(argv[1]);
-    else
-        gui_widget_focus(&widgets, &path_field.widget);
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
@@ -317,7 +315,8 @@ int main(int argc, char **argv) {
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0)
             break;
-        if(r == 0 || gui_menu_event(&ev) || ev.win != win->id)
+        if(r == 0 || gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) ||
+           ev.win != win->id)
             continue;
         if(gui_widgets_event(&widgets, &ev))
             continue;
@@ -336,11 +335,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    gui_file_dialog_close();
     gui_menu_close();
-    gui_widget_detach(&open_button.widget);
-    gui_widget_detach(&fit_button.widget);
-    gui_widget_detach(&actual_button.widget);
-    gui_widget_detach(&path_field.widget);
+    gui_widget_detach(&menubar.widget);
     gui_widget_detach(&status_label.widget);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);

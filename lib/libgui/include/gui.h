@@ -62,6 +62,10 @@ typedef struct {
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
 #define GUI_ROLE_DESKTOP 3
+/* A modal window of one of the client's own windows (ch = its id): framed,
+ * placed over the middle of it, kept above it; the parent gets no input and
+ * its activation goes to the dialog while it is open. Not in the window list. */
+#define GUI_ROLE_DIALOG 4
 #define GUI_EDGE_TOP 1
 #define GUI_EDGE_BOTTOM 2
 #define GUI_EDGE_LEFT 4
@@ -96,6 +100,8 @@ gui_window_t *gui_create(const char *title, int w, int h, int flags);
 gui_window_t *gui_create_desktop(int w, int h);
 gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int exclusive);
 gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h);
+/* A modal dialog window over parent (GUI_ROLE_DIALOG); flags as gui_create. */
+gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, int h, int flags);
 void gui_destroy(gui_window_t *win);
 int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);

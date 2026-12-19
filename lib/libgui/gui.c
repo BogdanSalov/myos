@@ -173,6 +173,13 @@ gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h)
     m.value = GUI_ROLE_POPUP; m.ch = parent->id; m.x = x; m.y = y;
     return create_surface(&m, w, h);
 }
+gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, int h, int flags) {
+    if(parent == NULL) { errno = EINVAL; return NULL; }
+    gui_msg_t m; memset(&m, 0, sizeof(m));
+    m.code = flags; m.value = GUI_ROLE_DIALOG; m.ch = parent->id;
+    strncpy(m.text, title ? title : "", GUI_TITLE_LEN - 1);
+    return create_surface(&m, w, h);
+}
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 void gui_destroy(gui_window_t *win) {
     if(win == NULL) return;

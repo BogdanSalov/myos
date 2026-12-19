@@ -3,19 +3,24 @@
 int compositor_layer(int role) {
     switch(role) {
         case GUI_ROLE_DESKTOP: return LAYER_DESKTOP;
-        case GUI_ROLE_WINDOW: return LAYER_WINDOW;
+        case GUI_ROLE_WINDOW:
+        case GUI_ROLE_DIALOG: return LAYER_WINDOW;
         case GUI_ROLE_PANEL: return LAYER_PANEL;
         case GUI_ROLE_POPUP: return LAYER_POPUP;
         default: return -1;
     }
 }
 
+static int framed(const window_t *w) {
+    return w->role == GUI_ROLE_WINDOW || w->role == GUI_ROLE_DIALOG;
+}
+
 int compositor_window_decorated(const window_t *w) {
-    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
+    return framed(w) && !(w->flags & GUI_FLAG_NODECOR) && !w->fullscreen;
 }
 
 int compositor_window_resizable(const window_t *w) {
-    return w->role == GUI_ROLE_WINDOW && !(w->flags & GUI_FLAG_NORESIZE);
+    return framed(w) && !(w->flags & GUI_FLAG_NORESIZE);
 }
 
 void compositor_window_frame_box(const window_t *w, int *x, int *y, int *fw, int *fh) {
@@ -31,5 +36,6 @@ int compositor_window_box_x(const window_t *w, int n) {
 }
 
 int compositor_window_boxes(const window_t *w) {
-    return compositor_window_resizable(w) ? 3 : 2;
+    int boxes = compositor_window_resizable(w) ? 3 : 2;
+    return w->role == GUI_ROLE_DIALOG ? boxes - 1 : boxes;    // no minimize
 }

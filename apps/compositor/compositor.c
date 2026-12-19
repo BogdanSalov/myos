@@ -23,6 +23,10 @@
  *    zone), watch the window list and activate / minimize / close any window.
  *    Popups (menus) of any client sit above everything, have the keyboard
  *    while open and go away on a press elsewhere (GUI_POPUP_DONE)
+ *  - dialogs (GUI_ROLE_DIALOG, e.g. file dialogs) belong to a window of the
+ *    same client: they open over its middle, stay above it (raising either
+ *    raises both) and are modal: the window gets no input while it has one,
+ *    a click on it or its activation brings the dialog up instead
  *  - keys go to the focused window, mouse events to the window under the
  *    pointer (or the one a button was pressed in, until it is released)
  *  - full screen (GUI_FULLSCREEN, F11 in the programs that offer it): the
@@ -173,6 +177,8 @@ int fullscreen_on_top() {
 int shown(window_t *w) {
     if(!w->used || w->minimized || w->dismissed)
         return 0;
+    if(w->role == GUI_ROLE_DIALOG && w->parent >= 0)
+        return shown(&wins[w->parent]);
     return (w->role != GUI_ROLE_PANEL && w->role != GUI_ROLE_DESKTOP) || !fullscreen_on_top();
 }
 
@@ -220,6 +226,45 @@ static int related(int t, int p) {
     return 0;
 }
 
+// The window a dialog belongs to in the end (itself for other surfaces)
+static int dialog_root(int i) {
+    for(int n = 0; i >= 0 && n < MAX_WINDOWS && wins[i].role == GUI_ROLE_DIALOG &&
+                   wins[i].parent >= 0; n++)
+        i = wins[i].parent;
+    return i;
+}
+
+// The ordinary window a surface belongs to: through its popups and dialogs
+static int window_of(int i) {
+    for(int n = 0; i >= 0 && n <= MAX_WINDOWS; n++) {
+        if(wins[i].role == GUI_ROLE_POPUP)
+            i = wins[i].parent;
+        else if(wins[i].role == GUI_ROLE_DIALOG && wins[i].parent >= 0)
+            i = wins[i].parent;
+        else
+            break;
+    }
+    return i;
+}
+
+// The dialog that has window (or dialog) i in its hold: the topmost shown
+// dialog of i, then the topmost of that one... -1 if i has none
+static int modal_dialog(int i) {
+    int d = -1;
+    for(int n = 0; i >= 0 && n < MAX_WINDOWS; n++) {
+        int next = -1;
+        for(int k = nwin - 1; k >= 0 && next < 0; k--) {
+            window_t *w = &wins[order[k]];
+            if(w->role == GUI_ROLE_DIALOG && w->parent == i && shown(w))
+                next = order[k];
+        }
+        if(next < 0)
+            break;
+        d = i = next;
+    }
+    return d;
+}
+
 static int state_of(window_t *w) {
     return (w->fullscreen ? GUI_STATE_FULLSCREEN : 0) | (w->maximized ? GUI_STATE_MAXIMIZED : 0) |
            (w->minimized ? GUI_STATE_MINIMIZED : 0);
@@ -234,7 +279,7 @@ static void announce_to(int c, int i) {
     memset(&m, 0, sizeof(m));
     m.type = GUI_WINDOW;
     m.code = w->id;
-    m.value = state_of(w) | (focus >= 0 && root_of(focus) == i ? GUI_WIN_FOCUSED : 0);
+    m.value = state_of(w) | (focus >= 0 && window_of(focus) == i ? GUI_WIN_FOCUSED : 0);
     m.x = w->x;
     m.y = w->y;
     m.w = w->w;
@@ -264,6 +309,12 @@ static void send_state(int i) {
 }
 
 static void set_focus(int i) {
+    // A window held by a dialog: the keyboard goes to the dialog
+    if(i >= 0 && wins[i].role != GUI_ROLE_POPUP) {
+        int d = modal_dialog(i);
+        if(d >= 0)
+            i = d;
+    }
     if(i == focus)
         return;
     int old = focus;
@@ -275,11 +326,11 @@ static void set_focus(int i) {
     int previous = old >= 0 && wins[old].used ? root_of(old) : -1;
     int current = root_of(i);
     if(previous >= 0) {
-        announce(previous);
+        announce(window_of(previous));
         mark_damage_rect(&wins[previous]);
     }
     if(current >= 0 && current != previous) {
-        announce(current);
+        announce(window_of(current));
         mark_damage_rect(&wins[current]);
     }
 }
@@ -304,7 +355,7 @@ static void return_focus(uint32_t id) {
         refocus();
 }
 
-static void raise_window(int i) {
+static void raise_one(int i) {
     int k = 0;
     while(k < nwin && order[k] != i)
         k++;
@@ -315,6 +366,21 @@ static void raise_window(int i) {
     order[nwin - 1] = i;
     if(fullscreen != fullscreen_on_top()) mark_full_dirty();
     else mark_damage_rect(&wins[i]);
+}
+
+// To the top: a window or dialog with its whole group of dialogs (their order kept)
+static void raise_window(int i) {
+    if(wins[i].role != GUI_ROLE_WINDOW && wins[i].role != GUI_ROLE_DIALOG) {
+        raise_one(i);
+        return;
+    }
+    int r = dialog_root(i), group[MAX_WINDOWS], n = 0;
+    for(int k = 0; k < nwin; k++)
+        if(order[k] != r && wins[order[k]].role == GUI_ROLE_DIALOG && dialog_root(order[k]) == r)
+            group[n++] = order[k];
+    raise_one(r);
+    for(int k = 0; k < n; k++)
+        raise_one(group[k]);
 }
 
 // No more pointer state for window i (gone, hidden or moved by the compositor)
@@ -517,9 +583,12 @@ static void set_minimized(int i, int on) {
         return;
     w->minimized = on;
     if(on) {
-        dismiss_children(i);
-        forget_pointer(i);
-        if(focus >= 0 && root_of(focus) == i)
+        for(int k = 0; k < MAX_WINDOWS; k++)
+            if(wins[k].used && (k == i || (wins[k].role == GUI_ROLE_DIALOG && dialog_root(k) == i))) {
+                dismiss_children(k);
+                forget_pointer(k);
+            }
+        if(focus >= 0 && window_of(focus) == i)
             refocus();
     }
     send_state(i);
@@ -538,12 +607,14 @@ static void remove_window(int i) {
     int role = w->role;
     client_t *owner = w->owner;
     uint32_t id = w->id, ret = w->ret_focus;
+    int parent = w->parent;
     if(owner && owner->window_count > 0)
         owner->window_count--;
     dismiss_children(i);
     for(int k = 0; k < MAX_WINDOWS; k++)
-        if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && wins[k].parent == i)
-            wins[k].parent = -1;
+        if(wins[k].used && (wins[k].role == GUI_ROLE_POPUP || wins[k].role == GUI_ROLE_DIALOG) &&
+           wins[k].parent == i)
+            wins[k].parent = -1;    // a dialog left alone stays as a window of its own
     forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
@@ -564,6 +635,8 @@ static void remove_window(int i) {
         focus = -1;
         if(role == GUI_ROLE_POPUP)
             return_focus(ret);
+        else if(role == GUI_ROLE_DIALOG && parent >= 0 && shown(&wins[parent]))
+            set_focus(parent);      // (or its next dialog)
         else
             refocus();
     }
@@ -673,6 +746,11 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         parent = compositor_client_find_window(wins, &clients[c], m->ch);     // one of its own surfaces, shown
         if(parent < 0 || !shown(&wins[parent]))
             return EINVAL;
+    } else if(role == GUI_ROLE_DIALOG) {
+        parent = compositor_client_find_window(wins, &clients[c], m->ch);     // its own window or dialog
+        if(parent < 0 || !shown(&wins[parent]) ||
+           (wins[parent].role != GUI_ROLE_WINDOW && wins[parent].role != GUI_ROLE_DIALOG))
+            return EINVAL;
     } else if(role != GUI_ROLE_WINDOW) {
         return EINVAL;
     }
@@ -720,6 +798,15 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         w->y = wins[parent].y + m->y;
         clamp_popup(w);
         w->ret_focus = focus >= 0 ? wins[focus].id : 0;
+    } else if(role == GUI_ROLE_DIALOG) {
+        // Over the middle of the parent, inside the work area
+        window_t *p = &wins[parent];
+        w->x = p->x + (p->w - w->w) / 2;
+        w->y = p->y + (p->h - w->h) / 3;
+        if(w->x + w->w > wa_x + wa_w) w->x = wa_x + wa_w - w->w;
+        if(w->y + w->h > wa_y + wa_h) w->y = wa_y + wa_h - w->h;
+        if(w->x < wa_x) w->x = wa_x;
+        if(w->y < wa_y + TITLE_H) w->y = wa_y + TITLE_H;
     } else if(role == GUI_ROLE_WINDOW) {
         // Cascade from the top left of the work area, inside it
         int k = (w->id - 1) % 8;
@@ -743,6 +830,10 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     compositor_client_send(w, &a);
     if(want_w != w->w || want_h != w->h)
         send_resize(w, want_w, want_h);
+    if(role == GUI_ROLE_DIALOG) {
+        dismiss_children(parent);
+        raise_window(slot);         // with its parent
+    }
     if(role == GUI_ROLE_PANEL)
         update_workarea();
     else if(role != GUI_ROLE_DESKTOP)
@@ -835,7 +926,7 @@ static int client_request(int c) {
             }
             break;
         case GUI_MOVE:
-            if(i >= 0 && wins[i].role == GUI_ROLE_WINDOW) {
+            if(i >= 0 && (wins[i].role == GUI_ROLE_WINDOW || wins[i].role == GUI_ROLE_DIALOG)) {
                 /* Redraw both the old and new window bounds. Their union is
                  * the minimal safe damage region for a move; forcing a full
                  * screen redraw here defeats the optimized renderer. */
@@ -889,6 +980,8 @@ static int client_request(int c) {
                 activate(t);
             else if(m.value == GUI_MANAGE_MINIMIZE)
                 set_minimized(t, 1);
+            else if(m.value == GUI_MANAGE_CLOSE && modal_dialog(t) >= 0)
+                activate(t);        // its dialog first
             else if(m.value == GUI_MANAGE_CLOSE)
                 compositor_client_send_simple(&wins[t], GUI_CLOSE, 0, 0, 0, 0);
             else
@@ -1086,7 +1179,7 @@ static void motion() {
     }
     int part;
     int i = grab >= 0 ? grab : window_at(cx, cy, &part);
-    if(grab < 0 && part != AT_CONTENT)
+    if(grab < 0 && (part != AT_CONTENT || modal_dialog(i) >= 0))
         i = -1;
     if(i != hover) {
         if(hover >= 0 && wins[hover].used)
@@ -1148,8 +1241,12 @@ static void button_event(input_event_t *e) {
         set_focus(-1);
         return;
     }
+    if(grab < 0 && wins[i].role != GUI_ROLE_POPUP && modal_dialog(i) >= 0) {
+        activate(dialog_root(i));   // held by a dialog: that comes up instead
+        return;
+    }
     window_t *w = &wins[i];
-    if(w->role == GUI_ROLE_WINDOW) {
+    if(w->role == GUI_ROLE_WINDOW || w->role == GUI_ROLE_DIALOG) {
         raise_window(i);
         if(focus < 0 || wins[focus].role != GUI_ROLE_POPUP || root_of(focus) != i)
             set_focus(i);       // (its open menu keeps the keyboard)
@@ -1261,7 +1358,7 @@ static void mouse_events(input_event_t *ev, int n) {
         } else if(e->type == EV_REL && e->code == REL_WHEEL) {
             int part;
             int w = window_at(cx, cy, &part);
-            if(w >= 0 && part == AT_CONTENT)
+            if(w >= 0 && part == AT_CONTENT && modal_dialog(w) < 0)
                 compositor_client_send_simple(&wins[w], GUI_WHEEL, cx - wins[w].x, cy - wins[w].y, 0, e->value);
         }
     }

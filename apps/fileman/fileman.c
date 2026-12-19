@@ -6,6 +6,7 @@
  * them with Enter or a double click: directories here, files through appd
  * (the application registered for the extension). Backspace goes to the parent.
  * F5 refreshes the current directory; the mouse wheel scrolls the list.
+ * Menu bar: File (Open, Quit), Go (Up, Root), View (Refresh).
  * Right click: Open on an entry, Up and Refresh anywhere.
  */
 
@@ -19,6 +20,7 @@
 #include <gui.h>
 #include <gui_text.h>
 #include <gui_menu.h>
+#include <gui_menubar.h>
 #include <input.h>
 #include <app.h>
 
@@ -26,7 +28,7 @@
 #define MAX_ENTRIES  256
 #define NAME_LEN     256
 
-#define TOP_H        38
+#define TOP_H        (GUI_MENUBAR_HEIGHT + 38)
 #define TOOLBAR_H    38
 #define LIST_TOP     (TOP_H + TOOLBAR_H + 26)
 #define FOOTER_H     26
@@ -60,6 +62,7 @@ static int scroll_offset;
 static char status[128] = "Ready";
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
+static gui_menubar_t menubar;
 static gui_button_t parent_button, refresh_button;
 static gui_label_t path_label, status_label;
 static gui_list_view_t files;
@@ -235,8 +238,10 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
+    gui_widget_place(&menubar.widget, (gui_place_t){
+        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
     gui_widget_place(&path_label.widget, (gui_place_t){
-        GUI_START(12), GUI_START(14), GUI_END(-12), GUI_START(26)});
+        GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 26)});
     gui_widget_place(&status_label.widget, (gui_place_t){
         GUI_START(10), GUI_END(-FOOTER_H + 9), GUI_END(-10), GUI_END(-FOOTER_H + 21)});
     gui_widget_place(&files.widget, (gui_place_t){
@@ -337,15 +342,46 @@ static void select_file(int index) {
     selection_damage(old, old_scroll);
 }
 
-enum { MENU_OPEN = 1, MENU_UP, MENU_REFRESH };
+enum { MENU_OPEN = 1, MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT };
+
+static const gui_menu_item_t file_menu[] = {
+    {"&Open", "Enter", MENU_OPEN, 0},
+    GUI_MENU_SEP,
+    {"&Quit", "Ctrl+Q", MENU_QUIT, 0},
+};
+static const gui_menu_item_t go_menu[] = {
+    {"&Up", "Alt+Up", MENU_UP, 0},
+    {"&Root", "Alt+Home", MENU_ROOT, 0},
+};
+static const gui_menu_item_t view_menu[] = {
+    {"&Refresh", "F5", MENU_REFRESH, 0},
+};
+static const gui_menubar_menu_t menus[] = {
+    GUI_MENUBAR_MENU("&File", file_menu),
+    GUI_MENUBAR_MENU("&Go", go_menu),
+    GUI_MENUBAR_MENU("&View", view_menu),
+};
+static int done;
 
 static void menu_activate(int id, void *data) {
     (void)data;
     switch(id) {
     case MENU_OPEN: activate_selected(); break;
     case MENU_UP: go_parent(); break;
+    case MENU_ROOT: set_path("/"); break;
     case MENU_REFRESH: load_directory(); break;
+    case MENU_QUIT: done = 1; break;
     }
+}
+
+static unsigned menu_state(int id, void *data) {
+    (void)data;
+    switch(id) {
+    case MENU_OPEN: return selected >= 0 && selected < entry_count ? 0 : GUI_MENU_DISABLED;
+    case MENU_UP:
+    case MENU_ROOT: return strcmp(current_path, "/") ? 0 : GUI_MENU_DISABLED;
+    }
+    return 0;
 }
 
 static int open_menu(int x, int y, int on_entry) {
@@ -437,6 +473,9 @@ int main(int argc, char **argv) {
                     C_PANEL2, C_TEXT, C_ACCENT, refresh_action, NULL);
     gui_widget_attach(&widgets.root, &parent_button.widget);
     gui_widget_attach(&widgets.root, &refresh_button.widget);
+    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
+    menubar.state = menu_state;
+    gui_widget_attach(&widgets.root, &menubar.widget);
 
     gui_label_init(&path_label, (gui_rect_t){0}, current_path, C_TEXT);
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
@@ -456,7 +495,6 @@ int main(int argc, char **argv) {
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
-    int done = 0;
     while(!done) {
         gui_list_view_update(&files, entry_count, scroll_offset, selected);
         gui_redraw_render(&redraw, win, &renderer, draw);
@@ -466,7 +504,7 @@ int main(int argc, char **argv) {
             break;
         if(r == 0)
             continue;
-        if(gui_menu_event(&ev) || ev.win != win->id || gui_widgets_event(&widgets, &ev))
+        if(gui_menubar_event(&menubar, &ev) || ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         switch(ev.type) {
             case GUI_CLOSE:
@@ -490,6 +528,7 @@ int main(int argc, char **argv) {
     }
 
     gui_menu_close();
+    gui_widget_detach(&menubar.widget);
     gui_widget_detach(&parent_button.widget);
     gui_widget_detach(&refresh_button.widget);
     gui_widget_detach(&files.widget);
