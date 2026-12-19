@@ -791,6 +791,7 @@ void proc_vfork_wait(int pid) {
             break;
         // exec and exit wake child_wq; the timeout covers a wake between the check and the sleep
         uint64_t f = irq_save();
+        waitq_reason("vfork");
         waitq_sleep_ns(&me->child_wq, 20 * NSEC_PER_MSEC);
         irq_restore(f);
     }
@@ -1304,6 +1305,7 @@ static void reaper_main() {
         uint32_t seq = waitq_seq(&reaper_wq);
         proc_autoreap();
         uint64_t f = irq_save();
+        waitq_reason("reaper");
         waitq_sleep_seq(&reaper_wq, seq, 0);
         irq_restore(f);
     }

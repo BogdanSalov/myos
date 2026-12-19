@@ -750,6 +750,7 @@ static void hda_ring_update(hda_pcm_stream_t *s) {
 
 static int hda_pcm_wait(uint32_t seq) {
     uint64_t flags = irq_save();
+    waitq_reason("audio");
     int rc = waitq_sleep_seq(&pcm_wake, seq, 0);
     irq_restore(flags);
     return rc;

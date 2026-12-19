@@ -243,6 +243,13 @@ void handle_table_free(handle_table_t *t) {
     kfree(t);
 }
 
+int handle_count(process_t *p) {
+    uint64_t f = spin_lock_irqsave(&p->h_lock);
+    int n = p->handles ? p->handles->used : 0;
+    spin_unlock_irqrestore(&p->h_lock, f);
+    return n;
+}
+
 void handle_table_release(process_t *p, int dead) {
     handle_table_free(handle_table_detach(p, dead));
 }
@@ -434,6 +441,7 @@ static int wait_objects(process_t *p, int n, const int *hv, kobject_t **objs, ui
             left = deadline - now;
         }
         uint64_t f = irq_save();
+        waitq_reason("handles");
         int r = waitq_sleep_seq(&w.wq, seq, left);
         irq_restore(f);
         if(r < 0) {

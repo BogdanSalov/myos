@@ -67,6 +67,15 @@ typedef struct {
     int ppid;                   // parent (the shell that started it, 1 = init)
     int foreground;             // reads the keyboard
     int pgid;                   // process group (the programs of a pipeline share it)
+    int sid;                    // session (0: started by the kernel)
+    int tty;                    // controlling terminal: tty slot (0-15 pts/N, 16 ttyS0), -1: none
+    int threads;                // threads that haven't exited
+    int active_threads;         // of them running or waiting for a CPU (not sleeping)
+    int handles;                // open handles
+    uint64_t user_ms, sys_ms;   // of cpu_ms: in the program, in the kernel (sampled)
+    // Signals, bit sig - 1: pending (process + main thread), blocked by the
+    // main thread, ignored (SIG_IGN), caught (a handler)
+    uint64_t sig_pending, sig_blocked, sig_ignored, sig_caught;
 } procinfo_t;
 
 // Memory map from the firmware (types: 1 usable, 2 reserved, 3 ACPI, 4 ACPI NVS, 5 bad)

@@ -364,6 +364,14 @@ int tty_is_fg(process_t *p) {
     return t && t->used && t->gen == p->ctty_gen && t->fg_pgid == p->pgid;
 }
 
+// The same for the slot index of p's terminal (-1: none)
+int tty_ctty_peek(process_t *p) {
+    if(p == NULL || p->ctty <= 0 || p->ctty > TTY_MAX)
+        return -1;
+    tty_t *t = ttys[p->ctty - 1];
+    return (t && t->used && t->gen == p->ctty_gen) ? t->index : -1;
+}
+
 void tty_make_ctty(process_t *p, tty_t *t) {
     uint64_t flags = spin_lock_irqsave(&tty_lock);
     if(t->used && t->sid == 0)
@@ -479,6 +487,7 @@ int64_t tty_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
             spin_unlock_irqrestore(&tty_lock, flags);
             return -EAGAIN;
         }
+        waitq_reason("tty");
         int r = waitq_sleep_lock(&tty_wq, wait, &tty_lock);
         if(r < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
@@ -516,6 +525,7 @@ int64_t tty_write(tty_t *t, vfile_t *f, const void *buf, uint64_t n) {
                 tty_changed();
             return done ? (int64_t) done : -EAGAIN;
         }
+        waitq_reason("tty");
         if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
             if(done)
@@ -584,6 +594,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             if(arg != NULL && !master) {
                 uint64_t flags = spin_lock_irqsave(&tty_lock);
                 while(t->out.count > 0 && t->used && !t->hungup) {
+                    waitq_reason("tty");
                     if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
                         spin_unlock_irqrestore(&tty_lock, flags);
                         return -EINTR;
@@ -761,6 +772,7 @@ int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
             spin_unlock_irqrestore(&tty_lock, flags);
             return -EAGAIN;
         }
+        waitq_reason("tty");
         if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
             return -EINTR;

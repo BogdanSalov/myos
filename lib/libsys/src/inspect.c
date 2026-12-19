@@ -144,6 +144,33 @@ static int parse_hex32(const char **s, uint32_t *out) {
     return 1;
 }
 
+// Bare hexadecimal digits at *s (after spaces), as in /proc/<pid>/threads
+static int parse_hex64(const char **s, uint64_t *out) {
+    const char *p = skip_spaces(*s);
+    uint64_t v = 0;
+    int digits = 0;
+    while(1) {
+        char c = *p;
+        int d;
+        if(is_digit(c))
+            d = c - '0';
+        else if(c >= 'a' && c <= 'f')
+            d = c - 'a' + 10;
+        else if(c >= 'A' && c <= 'F')
+            d = c - 'A' + 10;
+        else
+            break;
+        v = (v << 4) | (uint64_t) d;
+        p++;
+        digits++;
+    }
+    if(!digits)
+        return 0;
+    *out = v;
+    *s = p;
+    return 1;
+}
+
 // A word at *s (after spaces) into out (cut to max - 1): its length
 static int parse_word(const char **s, char *out, int max) {
     const char *p = skip_spaces(*s);
@@ -260,8 +287,67 @@ mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32
 }
 
 /*
+ * A line of /proc/<pid>/threads:
+ *   tid state cpu wait timeout cpu_ms user_ms sys_ms vcsw ivcsw start_ms
+ *   stack_kb sigpnd sigblk affinity tls (the last four in hex, no 0x;
+ *   timeout '-' or ms)
+ */
+static int parse_thread_line(const char *s, mx_thread_record_t *r) {
+    static const char *states[] = {"running", "ready", "sleeping", "exited"};
+    uint64_t tid, cpu;
+    char state[16], timeout[24];
+    if(!parse_u64(&s, &tid) || !parse_word(&s, state, sizeof(state)) || !parse_u64(&s, &cpu) ||
+       !parse_word(&s, r->wait, sizeof(r->wait)) || !parse_word(&s, timeout, sizeof(timeout)))
+        return 0;
+    if(!parse_u64(&s, &r->cpu_ms) || !parse_u64(&s, &r->user_ms) || !parse_u64(&s, &r->sys_ms) ||
+       !parse_u64(&s, &r->voluntary_switches) || !parse_u64(&s, &r->involuntary_switches) ||
+       !parse_u64(&s, &r->start_ms) || !parse_u64(&s, &r->stack_kb))
+        return 0;
+    if(!parse_hex64(&s, &r->sig_pending) || !parse_hex64(&s, &r->sig_blocked) ||
+       !parse_hex64(&s, &r->affinity) || !parse_hex64(&s, &r->tls))
+        return 0;
+    r->tid = (int32_t) tid;
+    r->cpu = (int32_t) cpu;
+    r->state = MX_THREAD_SLEEPING;
+    for(uint32_t i = 0; i < 4; i++)
+        if(str_eq(state, states[i]))
+            r->state = i;
+    r->timeout_ms = -1;
+    const char *t = timeout;
+    uint64_t ms;
+    if(parse_u64(&t, &ms))
+        r->timeout_ms = ms > 0x7fffffff ? 0x7fffffff : (int32_t) ms;
+    return 1;
+}
+
+mx_status_t mx_process_list_threads(int32_t pid, mx_thread_record_t *out, uint32_t max, uint32_t *count) {
+    if(count == 0 || (out == 0 && max))
+        return MX_ERR_INVALID_ARGS;
+    *count = 0;
+    char path[40];
+    proc_path(path, pid, "threads");
+    reader_t r;
+    mx_status_t st = rd_open(&r, path);
+    if(st < 0)
+        return st;
+    char line[256];
+    uint32_t n = 0;
+    mx_thread_record_t rec;
+    while(rd_line(&r, line, sizeof(line)) >= 0) {
+        if(!parse_thread_line(line, &rec))
+            continue;       // the header
+        if(n < max)
+            out[n] = rec;
+        n++;
+    }
+    rd_close(&r);
+    *count = n;
+    return MX_OK;
+}
+
+/*
  * /proc/kobjects: "type live created" lines, "total N", a blank line, then
- * "koid type refs handles 0xsignals" per object
+ * "koid type refs handles 0xsignals peer info" per object (peer a koid or '-')
  */
 static mx_status_t read_kobjects(mx_object_stats_t *stats, mx_object_record_t *out, uint32_t max, uint32_t *count) {
     if(count)
@@ -308,7 +394,7 @@ static mx_status_t read_kobjects(mx_object_stats_t *stats, mx_object_record_t *o
             break;              // only the counts were wanted
         uint64_t koid, refs, handles;
         uint32_t sig;
-        char type[16];
+        char type[16], peer[24];
         if(!parse_u64(&s, &koid) || !parse_word(&s, type, sizeof(type)) || !parse_u64(&s, &refs) ||
            !parse_u64(&s, &handles) || !parse_hex32(&s, &sig))
             continue;
@@ -318,6 +404,14 @@ static mx_status_t read_kobjects(mx_object_stats_t *stats, mx_object_record_t *o
             out[n].signals = sig;
             out[n].ref_count = (uint32_t) refs;
             out[n].handle_count = (uint32_t) handles;
+            out[n].peer_koid = 0;
+            out[n].info[0] = 0;
+            if(parse_word(&s, peer, sizeof(peer))) {
+                const char *pp = peer;
+                if(is_digit(peer[0]))
+                    parse_u64(&pp, &out[n].peer_koid);
+                copy_str(out[n].info, skip_spaces(s), sizeof(out[n].info));
+            }
         }
         n++;
     }

@@ -444,6 +444,7 @@ static int unix_accept(socket_t *so, socket_t *nso, int nonblock) {
             spin_unlock_irqrestore(&sock_lock, flags);
             return -EAGAIN;
         }
+        waitq_reason("socket");
         int r = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
         if(r < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&sock_lock, flags);
@@ -538,6 +539,7 @@ static int64_t stream_send(socket_t *so, const void *buf, uint64_t n, vfile_t **
             err = -EAGAIN;
             break;
         }
+        waitq_reason("socket");
         int w = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
         spin_unlock_irqrestore(&sock_lock, lf);
         if(w < 0 || (me && proc_interrupted(me))) {
@@ -616,6 +618,7 @@ static int64_t stream_recv(socket_t *so, void *buf, uint64_t n, vfile_t **fds, i
             spin_unlock_irqrestore(&sock_lock, lf);
             return -EAGAIN;
         }
+        waitq_reason("socket");
         int w = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
         spin_unlock_irqrestore(&sock_lock, lf);
         if(w < 0 || (me && proc_interrupted(me)))

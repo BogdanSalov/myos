@@ -185,6 +185,7 @@ static int64_t inet_recvmsg(socket_t *s, sock_msg_t *m, int flags) {
             spin_unlock_irqrestore(&sk->lock, f);
             return -EAGAIN;
         }
+        waitq_reason("socket");
         int w = waitq_sleep_lock(&sk->wq, s->rcvtimeo_ns, &sk->lock);
         if(w < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&sk->lock, f);

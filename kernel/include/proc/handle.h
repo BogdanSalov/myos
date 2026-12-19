@@ -51,6 +51,8 @@ int handle_table_prepare(struct proc *p);
 void handle_table_release(struct proc *p, int dead);
 // The same in two steps: detach under any lock (sched_lock too), free without
 struct handle_table *handle_table_detach(struct proc *p, int dead);
+// Open handles of p (h_lock is a leaf: fine under sched_lock)
+int handle_count(struct proc *p);
 void handle_table_free(struct handle_table *t);
 
 /*

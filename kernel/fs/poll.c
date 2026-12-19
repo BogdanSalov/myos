@@ -34,8 +34,10 @@ uint64_t poll_seq_now(void) {
 int poll_wait(uint64_t seq0, uint64_t timeout_ns) {
     uint64_t flags = spin_lock_irqsave(&poll_lock);
     int r = 0;
-    if(poll_seq == seq0)
+    if(poll_seq == seq0) {
+        waitq_reason("poll");
         r = waitq_sleep_lock(&poll_wq, timeout_ns, &poll_lock);
+    }
     spin_unlock_irqrestore(&poll_lock, flags);
     return r;
 }

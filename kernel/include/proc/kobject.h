@@ -142,8 +142,9 @@ const char *kobj_type_name(uint32_t type);
 void kobj_describe(kobject_t *o, kobj_desc_t *d);
 /*
  * /proc/kobjects: live and created objects per type, then one line per live
- * object (koid type refs handles signals). The signals are the stored word
- * only (the list lock is held while copying: get_signals can't run there)
+ * object (koid type refs handles signals peer info; peer and info from
+ * describe, like /proc/<pid>/handles). The signals are the stored word only
+ * (the list lock is held while copying: get_signals can't run there)
  */
 void kobj_text(textbuf_t *t);
 

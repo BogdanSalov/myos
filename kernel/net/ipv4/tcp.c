@@ -1316,6 +1316,7 @@ static int tcp_bind(socket_t *s, const struct sockaddr *a, socklen_t len) {
 // Sleeps on c->wq (c->lock held, f its flags). 0 woken, 1 timeout, -EINTR
 static int tcp_sleep(tcp_conn_t *c, uint64_t timeout_ns) {
     process_t *me = get_cur_proc();
+    waitq_reason("socket");
     int w = waitq_sleep_lock(&c->wq, timeout_ns, &c->lock);
     if(w < 0 || (me && proc_interrupted(me)))
         return -EINTR;

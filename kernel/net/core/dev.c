@@ -260,6 +260,7 @@ static void net_main() {
             busy_until = now + BUSY_NS;
         uint64_t timeout = !polled ? TICK_NS : now < busy_until ? POLL_FAST_NS : POLL_SLOW_NS;
         uint64_t f = irq_save();
+        waitq_reason("packets");
         waitq_sleep_seq(&net_wq, seq, timeout);
         irq_restore(f);
     }

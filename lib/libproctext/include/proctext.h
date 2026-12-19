@@ -13,6 +13,7 @@ int read_text(char *path, char *buf, int max);
 // Value of the line "key: value" (after the spaces), NULL if there is none
 char *text_field(char *text, char *key);
 uint64_t text_num(char *text, char *key);          // 0 if missing
+uint64_t text_hex(char *text, char *key);          // bare hex digits; 0 if missing
 void text_str(char *text, char *key, char *out, int max);
 uint64_t parse_dec(char **p);       // moves *p after the number
 uint64_t parse_hex(char **p);

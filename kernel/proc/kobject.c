@@ -205,16 +205,27 @@ void kobj_describe(kobject_t *o, kobj_desc_t *d) {
 }
 
 typedef struct {
+    kobject_t *o;               // a reference of ours, NULL: it was going away
     uint64_t koid;
     uint32_t type;
     uint32_t signals;
     int refs, handles;
 } obj_line_t;
 
+// A reference to a listed object unless its last one is already gone (all_lock held)
+static kobject_t *get_listed(kobject_t *o) {
+    int r = __atomic_load_n(&o->refs, __ATOMIC_RELAXED);
+    while(r > 0)
+        if(__atomic_compare_exchange_n(&o->refs, &r, r + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return o;
+    return NULL;
+}
+
 void kobj_text(textbuf_t *t) {
     uint64_t c[KOBJ_TYPES];
     int l[KOBJ_TYPES];
-    // Copied under the lock (no allocation there), printed without it
+    // Copied under the lock (no allocation there) with a reference each,
+    // described and printed without it (describe may take other locks)
     uint64_t f = spin_lock_irqsave(&all_lock);
     int want = all_count + 16;
     spin_unlock_irqrestore(&all_lock, f);
@@ -225,10 +236,11 @@ void kobj_text(textbuf_t *t) {
     memcpy(l, live, sizeof(l));
     total = all_count;
     for(kobject_t *o = all_first; o && lines && n < want; o = o->all_next) {
+        lines[n].o = get_listed(o);
         lines[n].koid = o->koid;
         lines[n].type = o->type;
         lines[n].signals = __atomic_load_n(&o->signals, __ATOMIC_RELAXED);
-        lines[n].refs = __atomic_load_n(&o->refs, __ATOMIC_RELAXED);
+        lines[n].refs = __atomic_load_n(&o->refs, __ATOMIC_RELAXED) - (lines[n].o != NULL);
         lines[n].handles = __atomic_load_n(&o->handles, __ATOMIC_RELAXED);
         n++;
     }
@@ -238,15 +250,27 @@ void kobj_text(textbuf_t *t) {
     for(int i = 1; i < KOBJ_TYPES; i++)
         tb_printf(t, "%-8s %-7d %lu\n", type_names[i], l[i], (unsigned long) c[i]);
     tb_printf(t, "total    %d\n\n", total);
-    tb_printf(t, "Koid     Type     Refs  Handles Signals\n");
+    tb_printf(t, "Koid     Type     Refs  Handles Signals    Peer     Info\n");
     // Oldest first (the list has the newest at the head); whole lines only
     int i;
-    for(i = n - 1; i >= 0 && t->len + 96 < t->cap; i--) {
+    for(i = n - 1; i >= 0 && t->len + 160 < t->cap; i--) {
         obj_line_t *x = &lines[i];
-        tb_printf(t, "%-8lu %-8s %-5d %-7d 0x%08x\n", (unsigned long) x->koid, kobj_type_name(x->type),
-                  x->refs, x->handles, x->signals);
+        kobj_desc_t d;
+        memset(&d, 0, sizeof(d));
+        if(x->o)
+            kobj_describe(x->o, &d);
+        char peer[24];
+        if(d.peer)
+            snprintf(peer, sizeof(peer), "%lu", (unsigned long) d.peer);
+        else
+            strcpy(peer, "-");
+        tb_printf(t, "%-8lu %-8s %-5d %-7d 0x%08x %-8s %s\n", (unsigned long) x->koid, kobj_type_name(x->type),
+                  x->refs, x->handles, x->signals, peer, d.info);
     }
     if(i >= 0 || n < total)
         tb_printf(t, "... %d more\n", i + 1 + (total - n));
+    // The last reference may go here (no locks held)
+    for(int j = 0; j < n; j++)
+        kobj_put(lines[j].o);
     kfree(lines);
 }

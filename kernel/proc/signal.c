@@ -354,6 +354,7 @@ static int sleep_signal(uint64_t timeout_ns) {
             }
             left = end - now;
         }
+        waitq_reason("signal");
         if((r = waitq_sleep_ns(NULL, left)) < 0)
             break;
     }
@@ -417,6 +418,7 @@ int proc_sigtimedwait(uint64_t set, int64_t timeout_ns) {
             left = end - now;
         }
         f = irq_save();
+        waitq_reason("signal");
         waitq_sleep_ns(NULL, left);
         irq_restore(f);
     }

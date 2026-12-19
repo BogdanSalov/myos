@@ -445,6 +445,7 @@ int random_wait_ready(void) {
         jitter_collect(POOL_READY_BITS, 1 << 14);
         if(random_ready())
             break;
+        waitq_reason("entropy");
         if(waitq_sleep_check(&ready_wq, 10 * 1000000ULL, ready_check, NULL) < 0)
             return -EINTR;
     }
