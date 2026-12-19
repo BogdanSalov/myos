@@ -22,6 +22,8 @@ typedef struct {
     int focusable;
     int ignores_state; /* Paint is independent of hover, focus and capture. */
     int wants_tab;     /* Tab goes to the focused widget; Ctrl+Tab still moves focus. */
+    int drags;         /* Gets the release of its press anywhere (drag and drop),
+                        * not only over itself like a button. */
 } gui_widget_ops_t;
 
 struct gui_widget {

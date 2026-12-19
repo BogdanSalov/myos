@@ -124,3 +124,43 @@ void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label,
                                .toggled = toggled, .data = data};
     gui_widget_init(&check->widget, &ops, r);
 }
+
+static void image_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                        gui_rect_t r, unsigned state) {
+    (void)state;
+    gui_image_t *image = (gui_image_t *)widget;
+    gui_render_fill(renderer, r, image->background);
+    if(!image->rgba || !image->width || !image->height || r.w <= 0 || r.h <= 0) return;
+    uint64_t w = image->width, h = image->height;
+    gui_rect_t source = {0, 0, w, h}, dst = r;
+    if(image->fit == GUI_IMAGE_COVER) {
+        if(w * r.h > h * r.w) {
+            source.w = h * r.w / r.h;
+            if(source.w < 1) source.w = 1;
+            source.x = (w - source.w) / 2;
+        } else {
+            source.h = w * r.h / r.w;
+            if(source.h < 1) source.h = 1;
+            source.y = (h - source.h) / 2;
+        }
+    } else if(image->fit == GUI_IMAGE_CONTAIN) {
+        if(w * r.h > h * r.w) {
+            dst.h = h * r.w / w;
+            if(dst.h < 1) dst.h = 1;
+            dst.y += (r.h - dst.h) / 2;
+        } else {
+            dst.w = w * r.h / h;
+            if(dst.w < 1) dst.w = 1;
+            dst.x += (r.w - dst.w) / 2;
+        }
+    }
+    gui_render_image(renderer, dst, image->rgba, image->width, source);
+}
+
+void gui_image_init(gui_image_t *image, gui_rect_t r, const uint8_t *rgba,
+                    uint32_t width, uint32_t height, int fit, uint32_t background) {
+    static const gui_widget_ops_t ops = {.paint = image_paint, .ignores_state = 1};
+    *image = (gui_image_t){.rgba = rgba, .width = width, .height = height,
+                          .fit = fit, .background = background};
+    gui_widget_init(&image->widget, &ops, r);
+}

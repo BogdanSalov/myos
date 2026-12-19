@@ -61,11 +61,12 @@ static void *reserve(void *buffer, size_t *capacity, size_t need, size_t element
     return result;
 }
 
-static void record(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t bounds,
-                   uint32_t color, int scale, const char *text) {
-    if(!renderer->drawing || renderer->failed) return;
+static gui_draw_command_t *record(gui_renderer_t *renderer, gui_draw_kind_t kind,
+                                  gui_rect_t bounds, uint32_t color, int scale,
+                                  const char *text) {
+    if(!renderer->drawing || renderer->failed) return NULL;
     gui_rect_t clip = gui_render_intersect(renderer->damage, renderer->clip);
-    if(gui_render_intersect(clip, bounds).w == 0) return;
+    if(gui_render_intersect(clip, bounds).w == 0) return NULL;
 
     gui_draw_command_t *commands = reserve(renderer->commands, &renderer->capacity,
                                           renderer->count + 1, sizeof(*commands));
@@ -87,10 +88,11 @@ static void record(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t bo
         .kind = kind, .clip = clip, .bounds = bounds, .color = color,
         .scale = scale, .text_offset = offset,
     };
-    return;
+    return &renderer->commands[renderer->count - 1];
 
 out_of_memory:
     renderer->failed = 1;
+    return NULL;
 }
 
 void gui_render_fill(gui_renderer_t *renderer, gui_rect_t rect, uint32_t color) {
@@ -118,4 +120,15 @@ void gui_render_text_clipped(gui_renderer_t *renderer, int x, int y, int width,
 void gui_render_text(gui_renderer_t *renderer, int x, int y, int width,
                      const char *text, uint32_t color, int scale) {
     record_text(renderer, GUI_DRAW_TEXT_ELLIPSIZED, x, y, width, text, color, scale);
+}
+
+void gui_render_image(gui_renderer_t *renderer, gui_rect_t dst, const uint8_t *rgba,
+                      uint32_t stride, gui_rect_t source) {
+    if(!rgba || source.w <= 0 || source.h <= 0 || source.x < 0 || source.y < 0 ||
+       (uint64_t)source.x + source.w > stride) return;
+    gui_draw_command_t *cmd = record(renderer, GUI_DRAW_IMAGE, dst, 0, 0, NULL);
+    if(!cmd) return;
+    cmd->image = rgba;
+    cmd->image_stride = stride;
+    cmd->source = source;
 }

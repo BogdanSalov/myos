@@ -697,7 +697,7 @@ int main(void) {
         return 1;
     }
 
-    gui_window_t *desktop = shell_desktop_create();
+    gui_window_t *desktop = shell_desktop_create(open_desktop_path);
     const char *profile = getenv("GUI_FONT_PROFILE");
     profile_fonts = profile && !strcmp(profile, "1");
     gui_font_profile_enable(profile_fonts);
@@ -731,7 +731,7 @@ int main(void) {
             continue;
         }
         if(desktop && ev.win == desktop->id) {
-            shell_desktop_event(desktop, &ev, panel->canvas.height, open_desktop_path);
+            shell_desktop_event(desktop, &ev);
             continue;
         }
         if(shell_applets_event(panel, &panel_dirty, &ev))

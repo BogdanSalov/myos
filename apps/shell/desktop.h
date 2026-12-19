@@ -4,10 +4,12 @@
 #include <gui.h>
 #include <libsys.h>
 
-gui_window_t *shell_desktop_create(void);
+/* The desktop: wallpaper and the items of the desktop directory as icons in
+ * cells of an invisible grid; drag an icon to move it to another cell.
+ * open_path opens an item (double click). */
+gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *));
 void shell_desktop_update(gui_window_t *desktop, int panel_height);
-void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event,
-                         int panel_height, mx_status_t (*open_path)(const char *));
+void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event);
 void shell_desktop_close(void);
 
 #endif

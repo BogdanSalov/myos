@@ -9,7 +9,8 @@ typedef enum {
     GUI_DRAW_FILL,
     GUI_DRAW_OUTLINE,
     GUI_DRAW_TEXT,
-    GUI_DRAW_TEXT_ELLIPSIZED
+    GUI_DRAW_TEXT_ELLIPSIZED,
+    GUI_DRAW_IMAGE
 } gui_draw_kind_t;
 
 typedef struct {
@@ -19,6 +20,10 @@ typedef struct {
     uint32_t color;
     int scale;
     size_t text_offset; /* Byte offset into the frame's NUL-terminated string data. */
+    /* GUI_DRAW_IMAGE: source rectangle of the RGBA pixels scaled into bounds. */
+    const uint8_t *image;
+    uint32_t image_stride; /* Pixels per row. */
+    gui_rect_t source;
 } gui_draw_command_t;
 
 typedef struct {
@@ -61,5 +66,9 @@ void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
                              const char *, uint32_t color, int scale);
 void gui_render_text(gui_renderer_t *, int x, int y, int width,
                      const char *, uint32_t color, int scale);
+/* Scale the source rectangle of RGBA8888 pixels (stride in pixels) into dst,
+ * blending by alpha. The pixels are borrowed until gui_renderer_end(). */
+void gui_render_image(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,
+                      uint32_t stride, gui_rect_t source);
 
 #endif

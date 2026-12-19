@@ -197,7 +197,7 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
             } else if(tree->capture) {
                 target = tree->capture;
                 set_target(&tree->capture, NULL);
-                if(target != tree->hover) return 1;
+                if(target != tree->hover && !target->ops->drags) return 1;
             } else {
                 return 0;
             }

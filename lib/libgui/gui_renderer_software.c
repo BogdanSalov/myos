@@ -1,5 +1,6 @@
 #include <gui_renderer.h>
 #include <gui_text.h>
+#include <gui_pixels.h>
 
 static int software_submit(void *target, const gui_draw_frame_t *frame) {
     gui_canvas_t *canvas = target;
@@ -24,6 +25,9 @@ static int software_submit(void *target, const gui_draw_frame_t *frame) {
         case GUI_DRAW_TEXT:
             gui_canvas_text_clipped(canvas, r.x, r.y, r.w, frame->strings + cmd->text_offset,
                                     cmd->color, cmd->scale);
+            break;
+        case GUI_DRAW_IMAGE:
+            gui_rgba_scale(canvas, NULL, NULL, r, cmd->image, cmd->image_stride, cmd->source);
             break;
         case GUI_DRAW_TEXT_ELLIPSIZED:
             gui_canvas_text_ellipsized(canvas, r.x, r.y, r.w, frame->strings + cmd->text_offset,

@@ -69,4 +69,21 @@ typedef struct {
 void gui_check_box_init(gui_check_box_t *, gui_rect_t, const char *label, int checked,
                         void (*toggled)(void *), void *data);
 
+/* A picture: RGBA8888 rows of width pixels, borrowed while the widget is in
+ * use. COVER fills the bounds and crops the middle, CONTAIN shows the whole
+ * picture centered, STRETCH ignores the aspect ratio. The background shows
+ * around and through the picture (alpha); with no pixels only it is drawn. */
+enum { GUI_IMAGE_COVER, GUI_IMAGE_CONTAIN, GUI_IMAGE_STRETCH };
+
+typedef struct {
+    gui_widget_t widget;
+    const uint8_t *rgba;
+    uint32_t width, height;
+    int fit;
+    uint32_t background;
+} gui_image_t;
+
+void gui_image_init(gui_image_t *, gui_rect_t, const uint8_t *rgba,
+                    uint32_t width, uint32_t height, int fit, uint32_t background);
+
 #endif

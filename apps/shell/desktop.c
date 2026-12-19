@@ -1,14 +1,12 @@
 #include "desktop.h"
 #include <app.h>
 #include <dirent.h>
+#include <gui_controls.h>
+#include <gui_icons.h>
 #include <gui_redraw.h>
-#include <gui_text.h>
-#include <input.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
-#include <gui_draw.h>
-#include <gui_pixels.h>
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,17 +17,26 @@
 #define WALLPAPER_LIMIT (32u * 1024u * 1024u)
 
 #define DEFAULT_DIRECTORY "/Desktop"
+/* Cells of the icons, by item name: "column row name" per line. */
+#define LAYOUT_FILE "/config/desktop-layout.cfg"
 #define CELL_WIDTH 108
 #define CELL_HEIGHT 76
 #define MARGIN 8
 #define STATUS_HEIGHT 24
 #define SCAN_INTERVAL_MS 1000
-#define DOUBLE_CLICK_MS 400
+
+#define NAME_SIZE sizeof(((struct dirent *)0)->d_name)
 
 typedef struct {
-    char name[sizeof(((struct dirent *)0)->d_name)];
+    char name[NAME_SIZE];
+    char label[NAME_SIZE];  /* The name without ".desktop" for shortcuts. */
     unsigned char type;
 } desktop_item_t;
+
+typedef struct {
+    char name[NAME_SIZE];
+    int column, row;
+} layout_entry_t;
 
 typedef struct {
     desktop_item_t *items;
@@ -40,10 +47,17 @@ static PngImage wallpaper;
 static char directory[APP_TARGET_MAX] = DEFAULT_DIRECTORY;
 static desktop_listing_t listing, scan;
 static gui_redraw_t redraw = {.full = 1};
-static size_t page, selected = SIZE_MAX, last_clicked = SIZE_MAX;
-static unsigned long last_scan, last_click;
-static char notice[128];
-static int directory_error;
+static gui_widgets_t widgets;
+static gui_renderer_t renderer;
+static gui_image_t background;
+static gui_icon_grid_t grid;
+static gui_widget_t status_bar;
+static gui_icon_t *icons;           /* One per listing item. */
+static layout_entry_t *layout;
+static size_t layout_count, shown;
+static unsigned long last_scan;
+static char notice[128], status[128];
+static int directory_error, need_layout, scanned;
 static int work_height;
 
 static char *trim(char *value) {
@@ -129,109 +143,132 @@ static void load_wallpaper(void) {
     fclose(file);
 }
 
-static void paint_wallpaper(gui_window_t *desktop) {
-    gui_canvas_t *canvas = &desktop->canvas;
-    int width = canvas->width, height = canvas->height;
-    gui_canvas_fill(canvas, 0, 0, width, height, 0);
-    if(wallpaper.rgba) {
-        uint64_t src_width = wallpaper.width, src_height = wallpaper.height;
-        gui_rect_t crop = {0, 0, src_width, src_height};
-        if(src_width * height > src_height * width) {
-            crop.w = src_height * width / height;
-            if(crop.w < 1) crop.w = 1;
-            crop.x = (src_width - crop.w) / 2;
-        } else {
-            crop.h = src_width * height / width;
-            if(crop.h < 1) crop.h = 1;
-            crop.y = (src_height - crop.h) / 2;
-        }
-        gui_rgba_scale(canvas, NULL, NULL, (gui_rect_t){0, 0, width, height},
-                       wallpaper.rgba, wallpaper.width, crop);
-    }
-}
-
-static int columns(const gui_window_t *desktop) {
-    int count = (desktop->canvas.width - 2 * MARGIN) / CELL_WIDTH;
-    return count > 0 ? count : 1;
-}
-
-static int rows(void) {
-    int count = (work_height - 2 * MARGIN - STATUS_HEIGHT) / CELL_HEIGHT;
-    return count > 0 ? count : 1;
-}
-
-static size_t page_size(const gui_window_t *desktop) {
-    return (size_t)columns(desktop) * rows();
-}
-
 static int is_shortcut(const char *name) {
     size_t len = strlen(name);
     return len > 8 && strcmp(name + len - 8, ".desktop") == 0;
 }
 
-static gui_rect_t item_rect(size_t slot) {
-    return (gui_rect_t){MARGIN + (int)(slot / rows()) * CELL_WIDTH,
-                        MARGIN + (int)(slot % rows()) * CELL_HEIGHT,
-                        CELL_WIDTH, CELL_HEIGHT};
+/* ------------------------------------------------------------------------- */
+/* Icon cells                                                                */
+/* ------------------------------------------------------------------------- */
+
+static void load_layout(void) {
+    FILE *file = fopen(LAYOUT_FILE, "r");
+    if(!file) {
+        if(errno != ENOENT)
+            fprintf(stderr, "shell: %s: %s\n", LAYOUT_FILE, strerror(errno));
+        return;
+    }
+    char line[NAME_SIZE + 32];
+    size_t capacity = 0;
+    while(fgets(line, sizeof(line), file)) {
+        char *newline = strchr(line, '\n'), *end, *name;
+        if(newline)
+            *newline = 0;
+        long column = strtol(line, &end, 10);
+        if(end == line || *end != ' ')
+            continue;
+        long row = strtol(end + 1, &name, 10);
+        if(name == end + 1 || *name++ != ' ' || column < 0 || row < 0 ||
+           column > 4096 || row > 4096 || !*name || strlen(name) >= NAME_SIZE)
+            continue;
+        if(layout_count == capacity) {
+            size_t next = capacity ? capacity * 2 : 32;
+            layout_entry_t *grown = realloc(layout, next * sizeof(*layout));
+            if(!grown)
+                break;
+            layout = grown;
+            capacity = next;
+        }
+        layout_entry_t *entry = &layout[layout_count++];
+        strcpy(entry->name, name);
+        entry->column = column;
+        entry->row = row;
+    }
+    fclose(file);
 }
 
-static void paint_item(gui_canvas_t *canvas, const desktop_item_t *item,
-                       gui_rect_t cell, int active) {
-    int x = cell.x + (CELL_WIDTH - 32) / 2, y = cell.y + 9;
-    int folder = item->type == DT_DIR;
-    int shortcut = !folder && is_shortcut(item->name);
-    if(active)
-        gui_canvas_fill(canvas, cell.x, cell.y, cell.w - 4, cell.h - 4, 0x315788);
-    if(folder) {
-        gui_canvas_fill(canvas, x, y, 14, 9, 0xEAC275);
-        gui_canvas_fill(canvas, x, y + 6, 32, 24, 0xDFA94F);
-    } else {
-        gui_canvas_fill(canvas, x + 4, y, 24, 32, shortcut ? 0x73A9F4 : 0xD4DFEF);
-        if(shortcut) {
-            gui_canvas_fill(canvas, x, y + 20, 14, 12, 0x20395C);
-            gui_canvas_text(canvas, x + 2, y + 20, ">", 0xFFFFFF, 1);
-        } else {
-            gui_canvas_fill(canvas, x + 9, y + 10, 14, 2, 0x7086A7);
-            gui_canvas_fill(canvas, x + 9, y + 16, 14, 2, 0x7086A7);
-        }
+/* Take the cells the grid gave the icons, so they stay put when items come
+ * and go or the screen size changes. */
+static void remember_layout(void) {
+    if(!scanned)
+        return;     /* Nothing listed yet: keep what the file said. */
+    if(listing.count > layout_count) {
+        layout_entry_t *grown = realloc(layout, listing.count * sizeof(*layout));
+        if(!grown)
+            return;
+        layout = grown;
     }
-    char label[sizeof(item->name)];
-    strcpy(label, item->name);
-    if(shortcut)
-        label[strlen(label) - 8] = 0;
-    gui_canvas_fill(canvas, cell.x + 2, cell.y + 47, cell.w - 8, 17,
-                    active ? 0x26466F : 0x1A2433);
-    gui_canvas_text_ellipsized(canvas, cell.x + 6, cell.y + 49, cell.w - 16,
-                               label, 0xF0F4FA, 1);
+    layout_count = listing.count;
+    for(size_t i = 0; i < listing.count; i++) {
+        strcpy(layout[i].name, listing.items[i].name);
+        layout[i].column = icons[i].column;
+        layout[i].row = icons[i].row;
+    }
 }
 
-static void paint_desktop(gui_window_t *desktop) {
-    paint_wallpaper(desktop);
-    gui_canvas_t *canvas = &desktop->canvas;
-    size_t visible = page_size(desktop);
-    size_t first = page * visible;
-    gui_rect_t clip = canvas->clip_stack[canvas->clip_depth - 1];
-    for(size_t slot = 0; slot < visible && first + slot < listing.count; slot++) {
-        gui_rect_t cell = item_rect(slot);
-        if(gui_render_intersect(cell, clip).w > 0)
-            paint_item(canvas, &listing.items[first + slot], cell, first + slot == selected);
+static void save_layout(void) {
+    FILE *file = fopen(LAYOUT_FILE, "w");
+    if(!file) {
+        fprintf(stderr, "shell: %s: %s\n", LAYOUT_FILE, strerror(errno));
+        return;
     }
+    for(size_t i = 0; i < layout_count; i++)
+        if(layout[i].column >= 0 && layout[i].row >= 0)
+            fprintf(file, "%d %d %s\n", layout[i].column, layout[i].row, layout[i].name);
+    if(fclose(file) != 0)
+        fprintf(stderr, "shell: cannot write %s\n", LAYOUT_FILE);
+}
 
-    if(notice[0] || directory_error || listing.count > visible) {
-        char counter[64];
-        const char *text = notice;
-        if(!*text && directory_error)
-            text = "Cannot read desktop directory";
-        if(!*text) {
-            snprintf(counter, sizeof(counter), "Page %lu / %lu",
-                     (unsigned long)(page + 1), (unsigned long)((listing.count - 1) / visible + 1));
-            text = counter;
-        }
-        int y = work_height - STATUS_HEIGHT;
-        gui_canvas_fill(canvas, MARGIN, y, canvas->width - 2 * MARGIN, STATUS_HEIGHT, 0x1A2433);
-        gui_canvas_text_ellipsized(canvas, MARGIN + 6, y + 6,
-                                   canvas->width - 2 * MARGIN - 12, text, 0xF0F4FA, 1);
+static const layout_entry_t *find_layout(const char *name) {
+    for(size_t i = 0; i < layout_count; i++)
+        if(strcmp(layout[i].name, name) == 0)
+            return &layout[i];
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Widgets                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static void status_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
+    (void)widget;
+    (void)state;
+    gui_render_fill(r, b, 0x1A2433);
+    gui_render_text(r, b.x + 6, b.y + 6, b.w - 12, status, 0xF0F4FA, 1);
+}
+
+static void update_status(void) {
+    status[0] = 0;
+    if(notice[0])
+        snprintf(status, sizeof(status), "%s", notice);
+    else if(directory_error)
+        strcpy(status, "Cannot read desktop directory");
+    else if(shown < listing.count)
+        snprintf(status, sizeof(status), "%lu items do not fit on the desktop",
+                 (unsigned long)(listing.count - shown));
+    if(!status[0]) {
+        gui_widget_detach(&status_bar);
+        return;
     }
+    if(!status_bar.tree)
+        gui_widget_attach(&widgets.root, &status_bar);
+    gui_widget_invalidate(&status_bar);
+}
+
+static void layout_desktop(gui_window_t *desktop) {
+    int width = desktop->canvas.width;
+    int grid_height = work_height - STATUS_HEIGHT;
+    gui_widget_set_bounds(&background.widget,
+                          (gui_rect_t){0, 0, width, desktop->canvas.height});
+    gui_widget_set_bounds(&grid.widget,
+                          (gui_rect_t){0, 0, width, grid_height > 0 ? grid_height : 0});
+    gui_widget_set_bounds(&status_bar, (gui_rect_t){MARGIN, work_height - STATUS_HEIGHT,
+                                                    width - 2 * MARGIN, STATUS_HEIGHT});
+    shown = gui_icon_grid_set(&grid, icons, listing.count);
+    remember_layout();
+    update_status();
+    need_layout = 0;
 }
 
 static int append_item(desktop_listing_t *list, const struct dirent *entry) {
@@ -248,14 +285,37 @@ static int append_item(desktop_listing_t *list, const struct dirent *entry) {
     desktop_item_t *item = &list->items[list->count++];
     memset(item, 0, sizeof(*item));
     strcpy(item->name, entry->d_name);
+    strcpy(item->label, entry->d_name);
     item->type = entry->d_type;
+    if(item->type != DT_DIR && is_shortcut(item->name))
+        item->label[strlen(item->label) - 8] = 0;
     return 0;
 }
 
-static void clamp_page(const gui_window_t *desktop) {
-    size_t last = listing.count ? (listing.count - 1) / page_size(desktop) : 0;
-    if(page > last)
-        page = last;
+/* New icons for the scanned items, in the cells remembered for their names. */
+static void show_scan(gui_window_t *desktop) {
+    gui_icon_t *fresh = NULL;
+    if(scan.count && !(fresh = calloc(scan.count, sizeof(*fresh))))
+        return;     /* Keep the old icons; the next scan tries again. */
+    desktop_listing_t old = listing;
+    listing = scan;
+    scan = old;
+    for(size_t i = 0; i < listing.count; i++) {
+        const desktop_item_t *item = &listing.items[i];
+        int kind = item->type == DT_DIR ? GUI_ICON_FOLDER :
+                   is_shortcut(item->name) ? GUI_ICON_SHORTCUT : GUI_ICON_FILE;
+        gui_icon_init(&fresh[i], item->label, kind, (void *)(uintptr_t)i);
+        const layout_entry_t *entry = find_layout(item->name);
+        if(entry) {
+            fresh[i].column = entry->column;
+            fresh[i].row = entry->row;
+        }
+    }
+    gui_icon_t *previous = icons;
+    icons = fresh;
+    notice[0] = 0;
+    layout_desktop(desktop);    /* Detaches the previous icons. */
+    free(previous);
 }
 
 static void scan_directory(gui_window_t *desktop) {
@@ -278,53 +338,14 @@ static void scan_directory(gui_window_t *desktop) {
     }
     if(error != directory_error) {
         directory_error = error;
-        gui_redraw_all(&redraw);
+        update_status();
     }
+    if(!error)
+        scanned = 1;
     if(error || (scan.count == listing.count &&
        (!scan.count || memcmp(scan.items, listing.items, scan.count * sizeof(*scan.items)) == 0)))
         return;
-    desktop_listing_t old = listing;
-    listing = scan;
-    scan = old;
-    selected = last_clicked = SIZE_MAX;
-    notice[0] = 0;
-    clamp_page(desktop);
-    gui_redraw_all(&redraw);
-}
-
-gui_window_t *shell_desktop_create(void) {
-    int width, height;
-    gui_screen_size(&width, &height);
-    load_wallpaper();
-    gui_window_t *desktop = gui_create_desktop(width, height);
-    if(!desktop) {
-        fprintf(stderr, "shell: cannot create desktop: %s\n", strerror(errno));
-        shell_desktop_close();
-        return NULL;
-    }
-    if(mkdir(directory, 0755) < 0 && errno != EEXIST)
-        fprintf(stderr, "shell: cannot create %s: %s\n", directory, strerror(errno));
-    work_height = height;
-    scan_directory(desktop);
-    last_scan = ticks();
-    return desktop;
-}
-
-void shell_desktop_update(gui_window_t *desktop, int panel_height) {
-    if(!desktop)
-        return;
-    int height = desktop->canvas.height - panel_height;
-    if(work_height != height) {
-        work_height = height;
-        clamp_page(desktop);
-        gui_redraw_all(&redraw);
-    }
-    unsigned long now = ticks();
-    if(now - last_scan >= SCAN_INTERVAL_MS) {
-        last_scan = now;
-        scan_directory(desktop);
-    }
-    gui_redraw_run(&redraw, desktop, paint_desktop);
+    show_scan(desktop);
 }
 
 static void open_item(size_t index, mx_status_t (*open_path)(const char *)) {
@@ -350,69 +371,106 @@ static void open_item(size_t index, mx_status_t (*open_path)(const char *)) {
         snprintf(notice, sizeof(notice), "Cannot open item: %s", strerror(-status));
 }
 
-static void damage_notice(gui_window_t *desktop) {
-    gui_redraw_add(&redraw, desktop,
-                   (gui_rect_t){0, work_height - STATUS_HEIGHT, desktop->canvas.width, STATUS_HEIGHT});
-}
-
-static void damage_item(gui_window_t *desktop, size_t index) {
-    size_t visible = page_size(desktop), first = page * visible;
-    if(index >= first && index - first < visible)
-        gui_redraw_add(&redraw, desktop, item_rect(index - first));
-}
-
-void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event,
-                         int panel_height, mx_status_t (*open_path)(const char *)) {
-    if(event->type == GUI_RESIZE) {
-        if(gui_resize(desktop, event->w, event->h) == 0)
-            gui_redraw_all(&redraw);
-        return;
-    }
-    if(event->type == GUI_WHEEL && event->value) {
-        size_t old_page = page;
-        if(event->value > 0) {
-            if(page) page--;
-        } else {
-            page++;
-            clamp_page(desktop);
-        }
-        if(page != old_page) {
-            selected = last_clicked = SIZE_MAX;
-            notice[0] = 0;
-            gui_redraw_all(&redraw);
-        }
-        return;
-    }
-    if(event->type != GUI_BUTTON || event->code != BTN_LEFT || event->value != 1)
-        return;
-    int x = event->x - MARGIN, y = event->y - MARGIN;
-    size_t index = SIZE_MAX;
-    if(x >= 0 && y >= 0 && event->y < desktop->canvas.height - panel_height &&
-       x / CELL_WIDTH < columns(desktop) && y / CELL_HEIGHT < rows()) {
-        index = page * page_size(desktop) + x / CELL_WIDTH * rows() + y / CELL_HEIGHT;
-        if(index >= listing.count) index = SIZE_MAX;
-    }
-    damage_item(desktop, selected);
-    selected = index;
-    damage_item(desktop, selected);
+static void icon_selected(gui_icon_t *icon, void *data) {
+    (void)icon;
+    (void)data;
     if(notice[0]) {
         notice[0] = 0;
-        damage_notice(desktop);
+        update_status();
+    }
+}
+
+static void icon_activated(gui_icon_t *icon, void *open_path) {
+    open_item((uintptr_t)icon->data, (mx_status_t (*)(const char *))open_path);
+    if(notice[0])
+        update_status();
+}
+
+static void icon_moved(gui_icon_t *icon, void *data) {
+    (void)icon;
+    (void)data;
+    remember_layout();
+    save_layout();
+}
+
+static void paint_desktop(gui_window_t *desktop, gui_renderer_t *r) {
+    (void)desktop;
+    gui_widgets_paint(&widgets, r);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Interface                                                                 */
+/* ------------------------------------------------------------------------- */
+
+gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
+    int width, height;
+    gui_screen_size(&width, &height);
+    load_wallpaper();
+    gui_window_t *desktop = gui_create_desktop(width, height);
+    if(!desktop) {
+        fprintf(stderr, "shell: cannot create desktop: %s\n", strerror(errno));
+        shell_desktop_close();
+        return NULL;
+    }
+    if(mkdir(directory, 0755) < 0 && errno != EEXIST)
+        fprintf(stderr, "shell: cannot create %s: %s\n", directory, strerror(errno));
+    load_layout();
+
+    gui_widgets_init(&widgets, desktop, &redraw);
+    gui_renderer_init_software(&renderer, &desktop->canvas);
+    gui_image_init(&background, (gui_rect_t){0}, wallpaper.rgba, wallpaper.width,
+                   wallpaper.height, GUI_IMAGE_COVER, 0);
+    gui_icon_grid_init(&grid, CELL_WIDTH, CELL_HEIGHT, MARGIN);
+    grid.select = icon_selected;
+    grid.activate = icon_activated;
+    grid.moved = icon_moved;
+    grid.data = (void *)open_path;
+    static const gui_widget_ops_t status_ops = {.paint = status_paint, .ignores_state = 1};
+    gui_widget_init(&status_bar, &status_ops, (gui_rect_t){0});
+    gui_widget_attach(&widgets.root, &background.widget);
+    gui_widget_attach(&widgets.root, &grid.widget);
+
+    work_height = height;
+    layout_desktop(desktop);
+    scan_directory(desktop);
+    last_scan = ticks();
+    return desktop;
+}
+
+void shell_desktop_update(gui_window_t *desktop, int panel_height) {
+    if(!desktop)
+        return;
+    int height = desktop->canvas.height - panel_height;
+    if(work_height != height || need_layout) {
+        work_height = height;
+        layout_desktop(desktop);
     }
     unsigned long now = ticks();
-    if(index != SIZE_MAX && index == last_clicked && now - last_click <= DOUBLE_CLICK_MS) {
-        open_item(index, open_path);
-        last_clicked = SIZE_MAX;
-        if(notice[0])
-            damage_notice(desktop);
-    } else {
-        last_clicked = index;
-        last_click = now;
+    if(now - last_scan >= SCAN_INTERVAL_MS) {
+        last_scan = now;
+        scan_directory(desktop);
     }
+    gui_redraw_render(&redraw, desktop, &renderer, paint_desktop);
+}
+
+void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event) {
+    if(event->type == GUI_RESIZE) {
+        if(gui_resize(desktop, event->w, event->h) == 0) {
+            need_layout = 1;
+            gui_redraw_all(&redraw);
+        }
+        return;
+    }
+    gui_widgets_event(&widgets, event);
 }
 
 void shell_desktop_close(void) {
+    while(widgets.root.children)
+        gui_widget_detach(widgets.root.children);
+    gui_renderer_destroy(&renderer);
     png_free(&wallpaper);
+    free(icons);
+    free(layout);
     free(listing.items);
     free(scan.items);
 }
