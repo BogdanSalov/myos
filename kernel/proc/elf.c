@@ -26,6 +26,7 @@
 #include <proc/mutex.h>
 #include <mm/kheap.h>
 #include <shared/sys/mman.h>
+#include <mm/pagecache.h>
 
 // Biggest alignment of the interpreter's segments honored (2 MB: large pages)
 #define INTERP_MAX_ALIGN        (2 * 1024 * 1024)
@@ -87,10 +88,11 @@ int elf_validate(elf_header_t *eh, uint64_t file_size) {
 
 /**
  * Reads the executable into a buffer of contiguous physical memory (used through
- * the direct map). Returns the buffer and sets *size, NULL on error.
- * Free the buffer with free_elf_file.
+ * the direct map). Returns the buffer and sets *size, NULL on error; *key (if
+ * not NULL) gets the file's page cache entry, taken before the read (no
+ * mnt: not cached). Free the buffer with free_elf_file.
  */
-uint8_t *load_elf_file(char *name, uint64_t *size) {
+uint8_t *load_elf_file(char *name, uint64_t *size, pc_key_t *key) {
     int err;
     vfile_t *f = vfs_open(name, "r", &err);
     if(f == NULL) {
@@ -113,6 +115,8 @@ uint8_t *load_elf_file(char *name, uint64_t *size) {
         return NULL;
     }
     uint8_t *buf = (uint8_t *) PHYS_TO_VIRT(phys);
+    if(key && !pagecache_open(f->vn, len, key))
+        key->mnt = NULL;
     uint64_t loaded = 0;
     while(loaded < len) {
         int64_t r = vfs_read(f, buf + loaded, len - loaded);
@@ -149,12 +153,108 @@ typedef struct {
     uint64_t entry, phdr, bias;
 } elf_map_t;
 
-/**
- * Copies the loadable segments of image into pdir (the active address space).
- * ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest segment
- * starts at base (page aligned). Every segment must be in [USER_SPACE_START, MMAP_BASE)
+/*
+ * Pages of a file from the page cache, by page of the file (0: none), taken
+ * before the address space is filled (elf_pages_get may sleep, the loader
+ * does not): the pages of its segments that are never written
  */
-static int map_segments(page_dir_t *pdir, uint8_t *image, uint64_t file_size, uint64_t base, elf_map_t *out) {
+typedef struct {
+    uint64_t n;
+    uint64_t *phys;
+} elf_pages_t;
+
+#define PF_X    1
+#define PF_W    2
+
+static void elf_pages_put(elf_pages_t *pg) {
+    if(pg->phys == NULL)
+        return;
+    for(uint64_t i = 0; i < pg->n; i++)
+        if(pg->phys[i])
+            pmm_free((void *) pg->phys[i]);
+    kfree(pg->phys);
+    pg->phys = NULL;
+    pg->n = 0;
+}
+
+static void elf_pages_get(uint8_t *image, uint64_t file_size, pc_key_t *key, elf_pages_t *pg) {
+    pg->n = 0;
+    pg->phys = NULL;
+    if(key == NULL || key->mnt == NULL)
+        return;
+    uint64_t n = (file_size + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t *phys = kmalloc(n * sizeof(uint64_t));
+    if(phys == NULL)
+        return;
+    memset(phys, 0, n * sizeof(uint64_t));
+    pg->n = n;
+    pg->phys = phys;
+    elf_header_t *eh = (elf_header_t *) image;
+    program_header_t *ph = (program_header_t *) (image + eh->program_header);
+    for(uint32_t i = 0; i < eh->entry_number_prog_header; i++) {
+        uint64_t off = ph[i].p_offset, len = ph[i].p_file_size;
+        if(ph[i].p_type != ELF_PT_LOAD || (ph[i].p_flags & PF_W) || len == 0 ||
+           off >= file_size || len > file_size - off ||
+           ((ph[i].p_vaddr ^ off) & (PAGE_SIZE - 1)))
+            continue;
+        for(uint64_t idx = off / PAGE_SIZE; idx < n && idx * PAGE_SIZE < off + len; idx++)
+            if(phys[idx] == 0 && pagecache_get_buf(key, idx, image, file_size, &phys[idx]) < 0)
+                phys[idx] = 0;
+    }
+}
+
+/*
+ * The page at page (part of segment ph, at vaddr) mapped read only from the page
+ * cache if it holds only bytes of the file: no bss in it. 1 if mapped
+ */
+static int share_page(page_dir_t *pdir, program_header_t *ph, uint64_t vaddr, uint64_t page, elf_pages_t *pg) {
+    if(pg == NULL || pg->phys == NULL || (ph->p_flags & PF_W) || ((vaddr ^ ph->p_offset) & (PAGE_SIZE - 1)))
+        return 0;
+    uint64_t end = vaddr + ph->p_mem_size;
+    uint64_t page_end = page + PAGE_SIZE < end ? page + PAGE_SIZE : end;
+    if(vaddr + ph->p_file_size < page_end)
+        return 0;
+    uint64_t idx = ((ph->p_offset & ~(uint64_t) (PAGE_SIZE - 1)) + (page - (vaddr & ~(uint64_t) (PAGE_SIZE - 1)))) / PAGE_SIZE;
+    if(idx >= pg->n || pg->phys[idx] == 0 || !pmm_ref((void *) pg->phys[idx]))
+        return 0;
+    if(!vmm_map_phys(pdir, page, pg->phys[idx], PAGE_PRESENT | PAGE_USER | vmm_nx_flag())) {
+        pmm_free((void *) pg->phys[idx]);
+        return 0;
+    }
+    return 1;
+}
+
+/*
+ * A page already mapped by an earlier segment that this one writes: writable
+ * and its own (a page from the cache is copied). 0 if out of memory
+ */
+static int own_page(page_dir_t *pdir, uint64_t page) {
+    uint64_t *pte = vmm_pte(pdir, page);
+    if(pte == NULL || !(*pte & PAGE_PRESENT))
+        return 0;
+    uint64_t frame = *pte & PAGE_FRAME_MASK;
+    if(pmm_shared((void *) frame)) {
+        void *copy = pmm_malloc();
+        if(copy == NULL)
+            return 0;
+        memcpy(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(frame), PAGE_SIZE);
+        *pte = (uint64_t) copy | (*pte & ~PAGE_FRAME_MASK);
+        pmm_free((void *) frame);
+    }
+    *pte |= PAGE_RW;
+    flush_tlb(page);        // pdir is the active one, no other CPU uses it yet
+    return 1;
+}
+
+/**
+ * Maps the loadable segments of image into pdir (the active address space):
+ * pages of read-only segments from the page cache when pg has them, the rest
+ * copied. ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest
+ * segment starts at base (page aligned). Every segment must be in
+ * [USER_SPACE_START, MMAP_BASE)
+ */
+static int map_segments(page_dir_t *pdir, uint8_t *image, uint64_t file_size, uint64_t base, elf_pages_t *pg,
+                        elf_map_t *out) {
     elf_header_t *eh = (elf_header_t *) image;
     program_header_t *ph = (program_header_t *) (image + eh->program_header);
     uint64_t phsize = (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t);
@@ -198,26 +298,36 @@ static int map_segments(page_dir_t *pdir, uint8_t *image, uint64_t file_size, ui
         uint64_t first_page = vaddr & ~(uint64_t) (PAGE_SIZE - 1);
         uint64_t last_page = (end + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
         
-        // Map the pages (segments can share a page)
+        // Map the pages (segments can share a page) and copy what is not
+        // shared; the bss is cleared (pages from vmm_map are already zeroed)
         for(uint64_t page = first_page; page < last_page; page += PAGE_SIZE) {
             if(get_phys_addr(pdir, page) == NULL) {
+                if(share_page(pdir, &ph[i], vaddr, page, pg))
+                    continue;
                 if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER)) {
                     printk(KERN_INFO "Error mapping memory\n");
                     return 0;
                 }
+            } else if(!own_page(pdir, page)) {
+                printk(KERN_INFO "Error mapping memory\n");
+                return 0;
             }
+            uint64_t lo = page > vaddr ? page : vaddr;
+            uint64_t hi = page + PAGE_SIZE < end ? page + PAGE_SIZE : end;
+            uint64_t file_end = vaddr + ph[i].p_file_size;
+            uint64_t copy_end = hi < file_end ? hi : file_end;
+            if(lo < copy_end)
+                memcpy((void *) lo, image + ph[i].p_offset + (lo - vaddr), copy_end - lo);
+            if(copy_end < hi)
+                memset((void *) (lo > copy_end ? lo : copy_end), 0, hi - (lo > copy_end ? lo : copy_end));
         }
-        
-        // Copy the segment and clear the bss (pages from vmm_map are already zeroed)
-        memcpy((void *) vaddr, (void *) (image + ph[i].p_offset), ph[i].p_file_size);
-        memset((void *) (vaddr + ph[i].p_file_size), 0, ph[i].p_mem_size - ph[i].p_file_size);
 
         // ELF PF_X/PF_W become page permissions only after the loader has copied
         // the segment. All newly allocated user pages start non-executable.
         int prot = PROT_READ;
-        if(ph[i].p_flags & 2)       // PF_W
+        if(ph[i].p_flags & PF_W)
             prot |= PROT_WRITE;
-        if(ph[i].p_flags & 1)       // PF_X
+        if(ph[i].p_flags & PF_X)
             prot |= PROT_EXEC;
         vmm_protect_range(pdir, first_page, last_page, prot);
         
@@ -273,6 +383,7 @@ struct elf_interp {
     vfs_stat_t st;
     uint8_t *buf;
     uint64_t size;
+    pc_key_t key;               // its pages in the page cache
     int refs;                   // the cache's own + one per user, under interp_lock
 };
 
@@ -286,7 +397,7 @@ static void interp_unref(elf_interp_t *e) {
     }
 }
 
-void elf_interp_put(elf_interp_t *e) {
+static void elf_interp_put(elf_interp_t *e) {
     if(e == NULL)
         return;
     mutex_lock(&interp_lock);
@@ -332,7 +443,7 @@ static int find_interp(const char *interp, const char *path, char *out, vfs_stat
  * is filled (it reads a file: may sleep). *out = NULL for a static program.
  * Give it back with elf_interp_put. 0, or -errno (ENOENT, ELIBBAD, ENOMEM)
  */
-int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out) {
+static int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out) {
     *out = NULL;
     const char *interp = elf_interp(image);
     if(interp == NULL)
@@ -355,7 +466,7 @@ int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out) {
     if(e == NULL)
         goto fail;
     memset(e, 0, sizeof(*e));
-    e->buf = load_elf_file(real, &e->size);
+    e->buf = load_elf_file(real, &e->size, &e->key);
     if(e->buf == NULL) {
         kfree(e);
         err = -ENOENT;
@@ -382,6 +493,40 @@ fail:
     return err;
 }
 
+// What the loader needs ready before it runs (it must not sleep)
+struct elf_prep {
+    elf_interp_t *interp;
+    elf_pages_t pages;          // of the program
+    elf_pages_t ipages;         // of the interpreter
+};
+
+int elf_prepare(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, elf_prep_t **out) {
+    *out = NULL;
+    elf_prep_t *p = kmalloc(sizeof(*p));
+    if(p == NULL)
+        return -ENOMEM;
+    memset(p, 0, sizeof(*p));
+    int err = elf_interp_get(image, path, &p->interp);
+    if(err < 0) {
+        kfree(p);
+        return err;
+    }
+    elf_pages_get(image, file_size, key, &p->pages);
+    if(p->interp)
+        elf_pages_get(p->interp->buf, p->interp->size, &p->interp->key, &p->ipages);
+    *out = p;
+    return 0;
+}
+
+void elf_prepare_put(elf_prep_t *p) {
+    if(p == NULL)
+        return;
+    elf_pages_put(&p->pages);
+    elf_pages_put(&p->ipages);
+    elf_interp_put(p->interp);
+    kfree(p);
+}
+
 /**
  * Loads a program into the process address space pdir (it must be the active
  * one) and fills img: image range, entry point (AT_ENTRY), the program headers
@@ -389,15 +534,17 @@ fail:
  * is loaded at its own addresses; an ET_DYN (PIE, static-pie) is moved so that
  * its lowest segment starts at USER_SPACE_START.
  * A dynamically linked program (PT_INTERP) also gets its interpreter (from
- * elf_interp_get), the dynamic linker (ld-myos.so = musl's libc.so), right after
+ * elf_prepare), the dynamic linker (musl's libc.so), right after
  * its image, and the thread starts there: the linker maps the libraries with
  * mmap, relocates and jumps to AT_ENTRY. image/file_size: the program's file
- * (validated). Nothing here sleeps. Sets thread->eip. 0, or -errno
+ * (validated). Read-only segments map the page cache's pages that elf_prepare
+ * took. Nothing here sleeps. Sets thread->eip. 0, or -errno
  */
 int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
-                      uint64_t file_size, elf_interp_t *interp) {
+                      uint64_t file_size, elf_prep_t *prep) {
+    elf_interp_t *interp = prep->interp;
     elf_map_t prog;
-    if(!map_segments(pdir, image, file_size, USER_SPACE_START, &prog))
+    if(!map_segments(pdir, image, file_size, USER_SPACE_START, &prep->pages, &prog))
         return -ENOEXEC;
     img->entry = prog.entry;
     img->phdr = prog.phdr;
@@ -420,7 +567,7 @@ int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir
             align = ph[i].align;
     uint64_t base = (prog.end + PAGE_SIZE + align - 1) & ~(align - 1);
     elf_map_t ld;
-    if(!map_segments(pdir, iimage, interp->size, base, &ld))
+    if(!map_segments(pdir, iimage, interp->size, base, &prep->ipages, &ld))
         return -ELIBBAD;
     img->interp_base = ld.start;
     img->image_size = ld.end - prog.start;

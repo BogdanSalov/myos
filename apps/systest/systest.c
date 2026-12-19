@@ -2506,6 +2506,29 @@ static void test_mmap(char *self) {
     }
     big[5000] = 'F';
     check("shared mapping of a file on FAT", p != MAP_FAILED && file_is_big("/mmapfat.txt", big));
+    // Private mappings of a FAT file map the page cache's pages: a write copies
+    // the page, a change of the file is seen by the next mapping
+    static char mi[2048];
+    read_text("/proc/meminfo", mi, sizeof(mi));
+    long cached = number_after(mi, "PageCache:");
+    fd = open("/mmapfat.txt", O_RDONLY);
+    char *pa = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
+    char *pb = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 4096);
+    close(fd);
+    read_text("/proc/meminfo", mi, sizeof(mi));
+    if(pa != MAP_FAILED)
+        pa[5000 - 4096] = 'P';
+    check("private mappings of a FAT file: from the page cache, a write copies the page",
+          pa != MAP_FAILED && pb != MAP_FAILED && number_after(mi, "PageCache:") >= cached + 4 &&
+          pa[5000 - 4096] == 'P' && pb[5000 - 4096] == 'F' && file_is_big("/mmapfat.txt", big));
+    write_file("/mmapfat.txt", "changed");
+    fd = open("/mmapfat.txt", O_RDONLY);
+    p = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    check("page cache: a written file is read again", p != MAP_FAILED && strcmp(p, "changed") == 0);
+    munmap(p, 4096);
+    munmap(pa, 4096);
+    munmap(pb, 4096);
     remove("/mmapfat.txt");
     free(big);
     
