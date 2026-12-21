@@ -14,120 +14,92 @@
  *  limitations under the License.
  */
 
-#include <arch/x86_64/hal.h>
-#include <mm/heap.h>
-#include <mm/mm.h>
-#include <mm/paging.h>
-#include <proc/sched.h>
-#include <proc/proc.h>
-#include <drivers/video.h>
+#include "heap_blocks.h"
 
-// Don't split a block if the remaining part would be smaller than this
-#define HEAP_MIN_SPLIT 16
-
-/**
- * Sets up a heap that manages the memory region [start, start + size)
- * The first block header is placed at the beginning of the region
- */
-void heap_create(heap_info_t *info, void *start, size_t size) {
-    info->start = (vmm_addr_t *) start;
-    info->size = size;
-    info->first_header = (heap_header_t *) start;
-    info->first_header->magic = HEAP_MAGIC;
-    info->first_header->size = size - sizeof(heap_header_t);
-    info->first_header->is_free = 1;
-    info->first_header->next = NULL;
-    // The first header is always "used" memory
-    info->used = sizeof(heap_header_t);
+void heap_create(heap_info_t *a, void *start, size_t size) {
+    *a = (heap_info_t){0};
+    if(!start || ((uintptr_t)start & HEAP_MASK) || (size & HEAP_MASK) ||
+       size < MIN_BLOCK || size > (uintptr_t)-1 - (uintptr_t)start)
+        return;
+    a->start = start;
+    a->size = size;
+    block_insert(a, block_append(a, NULL, start, size - sizeof(heap_header_t)));
 }
 
-/**
- * First-fit allocation
- */
-void *heap_alloc(heap_info_t *info, size_t len) {
-    if(len == 0)
+void *heap_alloc(heap_info_t *a, size_t len) {
+    if(!len || len > (size_t)-1 - HEAP_MASK || a->corrupt)
         return NULL;
-
-    // Keep blocks 16 bytes aligned (stacks and SSE data need it on x86_64)
-    len = (len + 15) & ~15UL;
-
-    for(heap_header_t *head = info->first_header; head != NULL; head = head->next) {
-        if(head->magic != HEAP_MAGIC)
-            return NULL; // Heap corrupted, refuse to go on
-
-        if(!head->is_free || head->size < len)
-            continue;
-
-        // Split the block if what remains can hold a header and some data
-        if(head->size >= len + sizeof(heap_header_t) + HEAP_MIN_SPLIT) {
-            heap_header_t *rest = (heap_header_t *) ((uint8_t *) head + sizeof(heap_header_t) + len);
-            rest->magic = HEAP_MAGIC;
-            rest->is_free = 1;
-            rest->size = head->size - len - sizeof(heap_header_t);
-            rest->next = head->next;
-            head->next = rest;
-            head->size = len;
-            info->used += sizeof(heap_header_t);
+    len = (len + HEAP_MASK) & ~HEAP_MASK;
+    uint32_t mask = a->nonempty & (~0U << block_bin(len));
+    size_t limit = a->size / MIN_BLOCK;
+    for(; mask; mask &= mask - 1) {
+        unsigned b = __builtin_ctz(mask);
+        for(heap_header_t *h = a->bins[b]; h; h = links(h)->next) {
+            a->probes++;
+            if(!limit-- || !block_valid(a, h) || !h->is_free || block_bin(h->size) != b) {
+                a->corrupt = 1;
+                return NULL;
+            }
+            if(h->size < len)
+                continue;
+            if(!block_remove(a, h))
+                return NULL;
+            size_t remaining = h->size - len;
+            if(remaining >= MIN_BLOCK) {
+                h->size = len;
+                block_insert(a, block_append(a, h, (uint8_t *)(h + 1) + len,
+                                             remaining - sizeof(*h)));
+                if(a->corrupt)
+                    return NULL;
+            }
+            a->used += h->size;
+            return h + 1;
         }
-
-        head->is_free = 0;
-        info->used += head->size;
-        return (uint8_t *) head + sizeof(heap_header_t);
     }
     return NULL;
 }
 
-/**
- * Frees a block and merges adjacent free blocks
- */
-void heap_free(heap_info_t *info, void *ptr) {
-    if(ptr == NULL)
+void heap_free(heap_info_t *a, void *ptr) {
+    if(!ptr || a->corrupt || ((uintptr_t)ptr & HEAP_MASK))
         return;
-
-    uint8_t *start = (uint8_t *) info->start;
-    if((uint8_t *) ptr < start + sizeof(heap_header_t) || (uint8_t *) ptr >= start + info->size)
-        return; // Not a pointer from this heap
-
-    heap_header_t *head = (heap_header_t *) ((uint8_t *) ptr - sizeof(heap_header_t));
-    if((head->magic != HEAP_MAGIC) || head->is_free)
-        return; // Invalid pointer or double free
-
-    head->is_free = 1;
-    info->used -= head->size;
-
-    // Blocks in the list are ordered by address, so neighbours in the list are neighbours in memory
-    heap_header_t *cur = info->first_header;
-    while(cur != NULL && cur->next != NULL) {
-        if(cur->is_free && cur->next->is_free) {
-            heap_header_t *next = cur->next;
-            cur->size += next->size + sizeof(heap_header_t);
-            cur->next = next->next;
-            next->magic = 0;
-            info->used -= sizeof(heap_header_t);
-        } else {
-            cur = cur->next;
-        }
+    heap_header_t *h = (void *)((uintptr_t)ptr - sizeof(*h));
+    if(!block_valid(a, h) || h->is_free)
+        return;
+#ifdef HEAP_DEBUG
+    // Free-list pointers will overwrite the first two words.
+    for(size_t i = 0; i < h->size; i++)
+        ((uint8_t *)ptr)[i] = 0xdd;
+#endif
+    a->used -= h->size;
+    if(h->next && h->next->is_free) {
+        if(!block_remove(a, h->next))
+            return;
+        block_merge(a, h);
     }
+    if(h->prev && h->prev->is_free) {
+        if(!block_remove(a, h->prev))
+            return;
+        h = h->prev;
+        block_merge(a, h);
+    }
+    block_insert(a, h);
 }
 
-/**
- * Adds size bytes at the end of the heap region (the memory must be mapped)
- */
-void heap_extend(heap_info_t *info, size_t size) {
-    heap_header_t *last = info->first_header;
-    while(last->next != NULL)
-        last = last->next;
+// The caller has already mapped the contiguous extension.
+void heap_extend(heap_info_t *a, size_t size) {
+    heap_header_t *last = a->last_header;
+    if(!last || a->corrupt || !size || (size & HEAP_MASK) ||
+       size > (uintptr_t)-1 - (uintptr_t)a->start - a->size)
+        return;
     if(last->is_free) {
+        if(!block_remove(a, last))
+            return;
         last->size += size;
     } else {
-        heap_header_t *h = (heap_header_t *) ((uint8_t *) info->start + info->size);
-        h->magic = HEAP_MAGIC;
-        h->is_free = 1;
-        h->size = size - sizeof(heap_header_t);
-        h->next = NULL;
-        last->next = h;
-        info->used += sizeof(heap_header_t);
+        if(size < MIN_BLOCK)
+            return;
+        last = block_append(a, last, a->start + a->size, size - sizeof(*last));
     }
-    info->size += size;
+    a->size += size;
+    block_insert(a, last);
 }
-

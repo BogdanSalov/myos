@@ -30,7 +30,6 @@
 #include <shared/sysinfo.h>
 #include <boot_info.h>
 #include <drivers/video.h>
-#include <mm/heap.h>
 #include <proc/info.h>
 #include <fs/pipe.h>
 #include <fs/devfs.h>

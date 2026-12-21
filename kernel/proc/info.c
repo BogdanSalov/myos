@@ -29,7 +29,6 @@
 #include <arch/x86_64/clock.h>
 #include <fs/tty.h>
 #include <mm/memory.h>
-#include <mm/heap.h>
 #include <mm/mmap.h>
 #include <shared/string.h>
 #include <boot_info.h>
@@ -48,8 +47,10 @@ void sysinfo_fill(sysinfo_t *s) {
     s->mem_free_kb = (uint64_t) (get_max_blocks() - get_used_blocks()) * 4;
     s->mem_kernel_kb = KERNEL_SPACE_END / 1024;
     s->kernel_image_kb = (uint64_t) (kernel_end - kernel_start) / 1024;
-    s->kernel_heap_kb = get_heap_size() / 1024;
-    s->kernel_heap_used_kb = get_used_heap() / 1024;
+    kheap_stats_t heap;
+    kheap_stats(&heap);
+    s->kernel_heap_kb = heap.total / 1024;
+    s->kernel_heap_used_kb = heap.used / 1024;
     uint64_t fb;
     video_get_info(&s->screen_width, &s->screen_height, &s->screen_bpp, &fb);
     s->framebuffer_kb = fb / 1024;

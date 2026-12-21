@@ -1,6 +1,11 @@
 KERNEL_C := $(wildcard kernel/*.c kernel/arch/$(ARCH)/*.c \
 	kernel/drivers/*.c kernel/drivers/*/*.c kernel/fs/*.c kernel/lib/*.c \
 	kernel/mm/*.c kernel/net/*.c kernel/net/*/*.c kernel/proc/*.c)
+# Select a single implementation of mm/kheap.h at link time. Keep alternate
+# implementations in subdirectories so the generic mm/*.c glob skips them.
+DEFAULT_HEAP_SRC := kernel/mm/kheap.c kernel/mm/heap.c kernel/mm/heap_blocks.c
+KHEAP_SRC ?= $(DEFAULT_HEAP_SRC)
+KERNEL_C := $(filter-out $(DEFAULT_HEAP_SRC),$(KERNEL_C)) $(KHEAP_SRC)
 include platforms/$(PLATFORM)/kernel.mk
 KERNEL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(KERNEL_C)) $(PLATFORM_KERNEL_OBJ)
 export KERNEL_BIN := $(BUILD)/kernel/kernel.bin

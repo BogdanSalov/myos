@@ -17,19 +17,24 @@
 #ifndef KHEAP_H
 #define KHEAP_H
 
-#include <mm/heap.h>
+#include <types.h>
 
-void kheap_init();
+void kheap_init(void);
 void *kmalloc(size_t len);
 void kfree(void *ptr);
-int kheap_areas();     // the first area and the ones added from the physical memory
+int kheap_areas(void);  // local, boot and dynamic arenas
 
-void *first_free(size_t len);
+typedef struct {
+    size_t total, used, probes, local_hits, local_misses;
+    int areas;
+#ifdef HEAP_PROFILE
+    uint64_t max_wait_ticks, max_irq_ticks;
+    size_t requests[8]; // <=16, 32, 64, 128, 256, 512, 1024, larger
+#endif
+} kheap_stats_t;
 
-int get_heap_size();
-int get_used_heap();
-
-void print_header(heap_header_t *head);
+void kheap_stats(kheap_stats_t *out);
+size_t get_heap_size(void);
+size_t get_used_heap(void);
 
 #endif
-

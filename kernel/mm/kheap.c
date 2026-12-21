@@ -14,141 +14,264 @@
  *  limitations under the License.
  */
 
-#include <proc/spinlock.h>
-#include <proc/mutex.h>
-#include <arch/x86_64/hal.h>
 #include <mm/kheap.h>
-#include <mm/mm.h>
-#include <mm/paging.h>
-#include <drivers/video.h>
+#include <mm/heap.h>
+#include <mm/heap_arch.h>
+#include <proc/spinlock.h>
+#include <panic.h>
 
-/*
- * The kernel heap: the first area goes from the end of the kernel to the end of the
- * kernel area (8MB). When it is full, more areas (1MB or more) come from the
- * physical memory manager and are used through the direct map. An area that becomes
- * completely free goes back to the physical memory (except the first one and one
- * spare, so a loop that allocates and frees doesn't take and return pages).
- */
-#define HEAP_END        KERNEL_SPACE_END
-#define MAX_AREAS       128
-#define AREA_MIN        (1024 * 1024)
+#define MAX_AREAS 128
+#define AREA_MIN (1024 * 1024)
+#define LOCAL_COUNT 16
+#define LOCAL_BYTES 4096
+#define LOCAL_LIMIT 256
 
-extern uint8_t kernel_end[];
+#ifdef HEAP_PROFILE
+#include <proc/mutex.h>
+#endif
 
-heap_info_t heap_info;              // the first area
+typedef struct {
+    spinlock_t spin;
+#ifdef HEAP_PROFILE
+    uint64_t start, max_wait, max_irq;
+    size_t requests[8];
+#endif
+} __attribute__((aligned(HEAP_CACHE_LINE))) arena_lock_t;
+
+static inline uint64_t arena_lock(arena_lock_t *lock) {
+#ifdef HEAP_PROFILE
+    // Pin the timestamp pair to one CPU even if TSCs are not synchronized.
+    uint64_t flags = irq_save();
+    uint64_t start = arch_heap_ticks();
+    spin_lock_irqsave(&lock->spin);
+    uint64_t wait = arch_heap_ticks() - start;
+    lock->start = start;
+    if(wait > lock->max_wait)
+        lock->max_wait = wait;
+    return flags;
+#else
+    return spin_lock_irqsave(&lock->spin);
+#endif
+}
+
+static inline void arena_unlock(arena_lock_t *lock, uint64_t flags) {
+#ifdef HEAP_PROFILE
+    uint64_t ticks = arch_heap_ticks() - lock->start;
+    if(ticks > lock->max_irq)
+        lock->max_irq = ticks;
+#endif
+    spin_unlock_irqrestore(&lock->spin, flags);
+}
+
+#ifdef HEAP_PROFILE
+static void profile_request(arena_lock_t *lock, size_t len) {
+    unsigned i = 0;
+    while(i < 7 && len > (16U << i))
+        i++;
+    lock->requests[i]++;
+}
+
+static void profile_read(kheap_stats_t *s, arena_lock_t *lock) {
+    if(lock->max_wait > s->max_wait_ticks)
+        s->max_wait_ticks = lock->max_wait;
+    if(lock->max_irq > s->max_irq_ticks)
+        s->max_irq_ticks = lock->max_irq;
+    for(int i = 0; i < 8; i++)
+        s->requests[i] += lock->requests[i];
+}
+#endif
+
+// A stable address range routes remote frees without touching the shared lock.
+// The CPU number is only a hint: migration after sampling it remains safe.
+typedef struct {
+    arena_lock_t lock;
+    heap_info_t heap;
+    size_t hits, misses;
+} __attribute__((aligned(HEAP_CACHE_LINE))) local_heap_t;
+
+static local_heap_t local[LOCAL_COUNT];
+static uint8_t storage[LOCAL_COUNT][LOCAL_BYTES] __attribute__((aligned(HEAP_CACHE_LINE)));
+static arena_lock_t shared_lock = {.spin = SPINLOCK_INIT("kheap")};
+static heap_info_t boot;
 static heap_info_t areas[MAX_AREAS];
-static uint64_t area_phys[MAX_AREAS];
-static int nareas = 0;
+static int nareas;
 
-void kheap_init() {
-    uintptr_t start = ((uintptr_t) kernel_end + 15) & ~15UL;
-    heap_create(&heap_info, (void *) start, HEAP_END - start);
+void kheap_init(void) {
+    heap_region_t r = arch_heap_boot();
+    heap_create(&boot, r.base, r.size);
+    if(!boot.size)
+        panic("invalid kernel heap");
+    for(int i = 0; i < LOCAL_COUNT; i++) {
+        spinlock_init(&local[i].lock.spin, "local heap");
+        heap_create(&local[i].heap, storage[i], LOCAL_BYTES);
+    }
 }
 
-/**
- * A new area for at least len bytes. NULL if there is no memory
- */
-static heap_info_t *new_area(size_t len) {
-    if(nareas >= MAX_AREAS)
-        return NULL;
-    size_t size = len + 2 * sizeof(heap_header_t);
-    if(size < AREA_MIN)
-        size = AREA_MIN;
-    uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    void *phys = pmm_malloc_contiguous(pages);
-    if(phys == NULL)
-        return NULL;
-    heap_info_t *a = &areas[nareas];
-    area_phys[nareas] = (uint64_t) phys;
-    nareas++;
-    heap_create(a, PHYS_TO_VIRT(phys), (size_t) pages * PAGE_SIZE);
-    return a;
+static void check_heap(heap_info_t *a) {
+    if(a->corrupt)
+        panic("corrupt heap at %p", a->start);
 }
 
-static heap_info_t *area_of(void *ptr) {
-    uint8_t *p = (uint8_t *) ptr;
-    if(p >= (uint8_t *) heap_info.start && p < (uint8_t *) heap_info.start + heap_info.size)
-        return &heap_info;
-    for(int i = 0; i < nareas; i++)
-        if(p >= (uint8_t *) areas[i].start && p < (uint8_t *) areas[i].start + areas[i].size)
-            return &areas[i];
-    return NULL;
-}
-
-// Kernel threads, system calls and interrupt handlers can all allocate:
-// the heap is changed with interrupts disabled
-static spinlock_t kheap_lock = SPINLOCK_INIT("kheap");
-
-void *kmalloc(size_t len) {
-    uint64_t flags = spin_lock_irqsave(&kheap_lock);
-    void *p = first_free(len);
-    spin_unlock_irqrestore(&kheap_lock, flags);
+static void *try_alloc(heap_info_t *a, size_t len) {
+    void *p = heap_alloc(a, len);
+    check_heap(a);
     return p;
 }
 
-/**
- * Gives an empty area back to the physical memory (one empty area is kept)
- */
-static void release_empty(heap_info_t *a) {
-    if(a == &heap_info || a->used != sizeof(heap_header_t))
-        return;
-    int empty = 0;
-    for(int i = 0; i < nareas; i++)
-        if(areas[i].used == sizeof(heap_header_t))
-            empty++;
-    if(empty < 2)
-        return;     // keep a spare
-    int i = a - areas;
-    uint32_t pages = a->size / PAGE_SIZE;
-    for(uint32_t k = 0; k < pages; k++)
-        pmm_free((void *) (area_phys[i] + (uint64_t) k * PAGE_SIZE));
-    areas[i] = areas[nareas - 1];
-    area_phys[i] = area_phys[nareas - 1];
-    nareas--;
+static void *first_free_locked(size_t len) {
+    void *p = try_alloc(&boot, len);
+    for(int i = 0; !p && i < nareas; i++)
+        p = try_alloc(&areas[i], len);
+    return p;
+}
+
+void *kmalloc(size_t len) {
+    if(!len || len > (size_t)-1 - HEAP_MASK - sizeof(heap_header_t))
+        return NULL;
+    if(len <= LOCAL_LIMIT) {
+        local_heap_t *l = &local[arch_heap_cpu() % LOCAL_COUNT];
+        uint64_t flags = arena_lock(&l->lock);
+#ifdef HEAP_PROFILE
+        profile_request(&l->lock, len);
+#endif
+        void *p = try_alloc(&l->heap, len);
+        if(p)
+            l->hits++;
+        else
+            l->misses++;
+        arena_unlock(&l->lock, flags);
+        if(p)
+            return p;
+    }
+
+    uint64_t flags = arena_lock(&shared_lock);
+#ifdef HEAP_PROFILE
+    if(len > LOCAL_LIMIT)
+        profile_request(&shared_lock, len);
+#endif
+    void *p = first_free_locked(len);
+    int full = nareas == MAX_AREAS;
+    arena_unlock(&shared_lock, flags);
+    if(p || full)
+        return p;
+
+    // PMM never runs under a heap lock. Recheck after concurrent growth or free.
+    size_t size = ((len + HEAP_MASK) & ~HEAP_MASK) + sizeof(heap_header_t);
+    heap_region_t r = arch_heap_acquire(size < AREA_MIN ? AREA_MIN : size);
+    flags = arena_lock(&shared_lock);
+    p = first_free_locked(len);
+    if(!p && r.base && nareas < MAX_AREAS) {
+        heap_info_t *a = &areas[nareas];
+        heap_create(a, r.base, r.size);
+        p = try_alloc(a, len);
+        if(p) {
+            nareas++;
+            r.base = NULL;
+        }
+    }
+    arena_unlock(&shared_lock, flags);
+    if(r.base)
+        arch_heap_release(r);
+    return p;
+}
+
+static int contains(heap_info_t *a, void *ptr) {
+    return (uintptr_t)ptr - (uintptr_t)a->start < a->size;
+}
+
+// Detach under the lock, return pages after unlocking. Keep one ordinary spare.
+static heap_region_t release_empty(int i) {
+    heap_info_t *a = &areas[i];
+    if(a->used != sizeof(heap_header_t))
+        return (heap_region_t){0};
+    if(a->size == AREA_MIN) {
+        int j = 0;
+        while(j < nareas && (j == i || areas[j].used != sizeof(heap_header_t)))
+            j++;
+        if(j == nareas)
+            return (heap_region_t){0};
+    }
+    heap_region_t r = {a->start, a->size};
+    *a = areas[--nareas];
+    return r;
 }
 
 void kfree(void *ptr) {
-    if(ptr == NULL)
+    if(!ptr || ((uintptr_t)ptr & HEAP_MASK))
         return;
-    uint64_t flags = spin_lock_irqsave(&kheap_lock);
-    heap_info_t *a = area_of(ptr);
-    if(a) {
-        heap_free(a, ptr);
-        release_empty(a);
+    uintptr_t offset = (uintptr_t)ptr - (uintptr_t)storage;
+    if(offset < sizeof(storage)) {
+        local_heap_t *l = &local[offset / LOCAL_BYTES];
+        uint64_t flags = arena_lock(&l->lock);
+        heap_free(&l->heap, ptr);
+        check_heap(&l->heap);
+        arena_unlock(&l->lock, flags);
+        return;
     }
-    spin_unlock_irqrestore(&kheap_lock, flags);
-}
-
-void *first_free(size_t len) {
-    void *p = heap_alloc(&heap_info, len);
-    for(int i = 0; p == NULL && i < nareas; i++)
-        p = heap_alloc(&areas[i], len);
-    if(p == NULL) {
-        heap_info_t *a = new_area(len);
-        if(a)
-            p = heap_alloc(a, len);
+    heap_region_t r = {0};
+    uint64_t flags = arena_lock(&shared_lock);
+    if(contains(&boot, ptr)) {
+        heap_free(&boot, ptr);
+        check_heap(&boot);
+    } else {
+        for(int i = 0; i < nareas; i++) {
+            if(!contains(&areas[i], ptr))
+                continue;
+            heap_free(&areas[i], ptr);
+            check_heap(&areas[i]);
+            r = release_empty(i);
+            break;
+        }
     }
-    return p;
+    arena_unlock(&shared_lock, flags);
+    if(r.base)
+        arch_heap_release(r);
 }
 
-int get_heap_size() {
-    uint64_t s = heap_info.size;
+static void count_heap(kheap_stats_t *s, heap_info_t *a) {
+    s->total += a->size;
+    s->used += a->used;
+    s->probes += a->probes;
+    s->areas++;
+}
+
+void kheap_stats(kheap_stats_t *s) {
+    *s = (kheap_stats_t){0};
+    // Each sample is consistent within its arena. Never nest arena locks.
+    for(int i = 0; i < LOCAL_COUNT; i++) {
+        uint64_t flags = arena_lock(&local[i].lock);
+#ifdef HEAP_PROFILE
+        profile_read(s, &local[i].lock);
+#endif
+        count_heap(s, &local[i].heap);
+        s->local_hits += local[i].hits;
+        s->local_misses += local[i].misses;
+        arena_unlock(&local[i].lock, flags);
+    }
+    uint64_t flags = arena_lock(&shared_lock);
+#ifdef HEAP_PROFILE
+    profile_read(s, &shared_lock);
+#endif
+    count_heap(s, &boot);
     for(int i = 0; i < nareas; i++)
-        s += areas[i].size;
-    return s;
+        count_heap(s, &areas[i]);
+    arena_unlock(&shared_lock, flags);
 }
 
-int get_used_heap() {
-    uint64_t u = heap_info.used;
-    for(int i = 0; i < nareas; i++)
-        u += areas[i].used;
-    return u;
+size_t get_heap_size(void) {
+    kheap_stats_t s;
+    kheap_stats(&s);
+    return s.total;
 }
 
-int kheap_areas() {
-    return 1 + nareas;
+size_t get_used_heap(void) {
+    kheap_stats_t s;
+    kheap_stats(&s);
+    return s.used;
 }
 
-void print_header(heap_header_t *head) {
-    printk(KERN_DEBUG "Size: %d Is free: %d Next: %x\n", head->size, head->is_free, head->next);
+int kheap_areas(void) {
+    kheap_stats_t s;
+    kheap_stats(&s);
+    return s.areas;
 }

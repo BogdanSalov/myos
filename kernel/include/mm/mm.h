@@ -81,6 +81,7 @@ void pmm_deinit_reg(uint64_t addr, uint64_t size);
 void *pmm_malloc();
 void *pmm_malloc_contiguous(uint32_t blocks);
 void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr);
+void pmm_free_range(void *frame, uint32_t pages);
 void pmm_free(void *frame);       // drops a reference of a shared block
 int pmm_ref(void *frame);         // copy-on-write: one more owner (0: can't share)
 int pmm_shared(void *frame);

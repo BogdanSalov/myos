@@ -245,18 +245,29 @@ void *pmm_malloc_contiguous(uint32_t blocks) {
  * Frees a block (physical address)
  */
 void pmm_free(void *frame) {
-    uint64_t addr = (uint64_t) frame;
+    pmm_free_range(frame, 1);
+}
+
+void pmm_free_range(void *frame, uint32_t pages) {
+    uint64_t addr = (uint64_t)frame;
     uint64_t bit = addr / BLOCKS_LEN;
-    if(addr < KERNEL_SPACE_END || bit >= pmm.max_blocks)
+    if(addr < KERNEL_SPACE_END || bit >= pmm.max_blocks || pages > pmm.max_blocks - bit)
         return;
-    uint64_t flags = spin_lock_irqsave(&pmm_lock);
-    if(refs && refs[bit]) {
-        refs[bit]--;        // shared (fork): another address space still uses it
-    } else if(pmm_test_bit(bit)) {
-        pmm_unset_bit(bit);
-        pmm.used_blocks--;
+    // Bound each IRQ-off section even when returning large heap areas.
+    while(pages) {
+        uint32_t batch = pages > 64 ? 64 : pages;
+        pages -= batch;
+        uint64_t flags = spin_lock_irqsave(&pmm_lock);
+        for(; batch; batch--, bit++) {
+            if(refs && refs[bit])
+                refs[bit]--;
+            else if(pmm_test_bit(bit)) {
+                pmm_unset_bit(bit);
+                pmm.used_blocks--;
+            }
+        }
+        spin_unlock_irqrestore(&pmm_lock, flags);
     }
-    spin_unlock_irqrestore(&pmm_lock, flags);
 }
 
 /**

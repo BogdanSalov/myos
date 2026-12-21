@@ -51,6 +51,9 @@ static int exec_single_thread(process_t *p);
 #define MAX_ARGS            10
 #define USER_STACK_START    16                  // pages mapped at the start (64KB)
 
+// Maximum size of the heap of a program (malloc runs in the program, with sbrk)
+#define USER_HEAP_MAX   (256 * 1024 * 1024)
+
 /*
  * Process address space (user part)
  * |--------- image_base (>= 8MB) --------|
