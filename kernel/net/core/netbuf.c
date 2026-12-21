@@ -4,6 +4,9 @@
 #include <net/netbuf.h>
 #include <mm/memory.h>
 #include <shared/string.h>
+#include <mm/object_cache.h>
+
+OBJECT_CACHE(netbuf_cache, netbuf_t);
 
 /**
  * A buffer for payload_size bytes after headroom bytes. Whole pages from the
@@ -18,7 +21,7 @@ netbuf_t *netbuf_alloc(size_t payload_size, size_t headroom) {
     void *phys = pages == 1 ? pmm_malloc() : pmm_malloc_contiguous((uint32_t) pages);
     if(phys == NULL)
         return NULL;
-    netbuf_t *nb = (netbuf_t *) kmalloc(sizeof(netbuf_t));
+    netbuf_t *nb = object_alloc(&netbuf_cache);
     if(nb == NULL) {
         for(size_t i = 0; i < pages; i++)
             pmm_free((void *) ((uint64_t) phys + i * PAGE_SIZE));
@@ -38,7 +41,7 @@ void netbuf_free(netbuf_t *nb) {
     size_t pages = (nb->capacity + PAGE_SIZE - 1) / PAGE_SIZE;
     for(size_t i = 0; i < pages; i++)
         pmm_free((void *) (nb->phys + i * PAGE_SIZE));
-    kfree(nb);
+    object_free(&netbuf_cache, nb);
 }
 
 void netbuf_reset(netbuf_t *nb, size_t headroom) {

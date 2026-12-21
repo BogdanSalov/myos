@@ -203,7 +203,9 @@ void tlb_poll() {
         uint64_t cr3;
         asm volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r" (cr3) : : "memory");
     } else {
-        asm volatile("invlpg (%0)" : : "r" (addr) : "memory");
+        unsigned pages = this_cpu_read(tlb_pages);
+        for(unsigned i = 0; i < pages; i++)
+            flush_tlb(addr + (uint64_t)i * PAGE_SIZE);
     }
     this_cpu_add(ipis, 1);
     smp_mb();
@@ -223,7 +225,7 @@ static int tlb_ipi_installed = 0;
  * address space), else only the CPUs whose CR3 is pdir (the threads of a
  * process). A CPU that loads pdir later reloads CR3, which flushes it anyway
  */
-static void tlb_shootdown(uint64_t addr, void *pdir) {
+static void tlb_shootdown(uint64_t addr, void *pdir, unsigned pages) {
     uint64_t f;
     while(!spin_trylock_irqsave(&tlb_lock, &f)) {
         uint64_t g = irq_save();
@@ -243,6 +245,7 @@ static void tlb_shootdown(uint64_t addr, void *pdir) {
             continue;
         CPU_SET(i, &targets);
         c->tlb_addr = addr;
+        c->tlb_pages = pages;
         smp_mb();
         c->tlb_pending = 1;
         lapic_send_ipi(c->apic_id, IRQ_IPI_TLB);
@@ -271,7 +274,7 @@ void tlb_flush_kernel(uint64_t addr) {
     asm volatile("invlpg (%0)" : : "r" (addr) : "memory");
     if(cpu_online_count() < 2)
         return;
-    tlb_shootdown(addr, NULL);
+    tlb_shootdown(addr, NULL, 1);
 }
 
 /**
@@ -294,10 +297,12 @@ void tlb_flush_user(void *pdir, uint64_t start, uint64_t end) {
         irq_restore(f);
         return;
     }
-    if(end - start <= PAGE_SIZE) {
-        tlb_shootdown(start & ~(uint64_t) (PAGE_SIZE - 1), pdir);
+    // One IPI per CPU. Keep unrelated translations for short ranges.
+    uint64_t pages = (end - 1) / PAGE_SIZE - start / PAGE_SIZE + 1;
+    if(pages <= 16) {
+        tlb_shootdown(start & ~(uint64_t)(PAGE_SIZE - 1), pdir, pages);
     } else {
-        tlb_shootdown(TLB_ALL_USER, pdir);
+        tlb_shootdown(TLB_ALL_USER, pdir, 0);
     }
     irq_restore(f);
 }

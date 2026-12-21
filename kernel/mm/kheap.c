@@ -85,11 +85,13 @@ static void profile_read(kheap_stats_t *s, arena_lock_t *lock) {
 // The CPU number is only a hint: migration after sampling it remains safe.
 typedef struct {
     arena_lock_t lock;
-    heap_info_t heap;
+    heap_info_t heap, extra;
     size_t hits, misses;
 } __attribute__((aligned(HEAP_CACHE_LINE))) local_heap_t;
 
 static local_heap_t local[LOCAL_COUNT];
+// Compact directory so a shared free does not read all the arena lock lines.
+static uintptr_t extra_base[LOCAL_COUNT];
 static uint8_t storage[LOCAL_COUNT][LOCAL_BYTES] __attribute__((aligned(HEAP_CACHE_LINE)));
 static arena_lock_t shared_lock = {.spin = SPINLOCK_INIT("kheap")};
 static heap_info_t boot;
@@ -125,21 +127,48 @@ static void *first_free_locked(size_t len) {
     return p;
 }
 
+// One optional overflow page per local arena. Acquire and return it outside
+// the lock. Another CPU may have filled the arena while we were away.
+static void *local_alloc(unsigned id, size_t len) {
+    local_heap_t *l = &local[id];
+    uint64_t flags = arena_lock(&l->lock);
+#ifdef HEAP_PROFILE
+    profile_request(&l->lock, len);
+#endif
+    void *p = try_alloc(&l->heap, len);
+    if(!p && !l->extra.size) {
+        arena_unlock(&l->lock, flags);
+        heap_region_t r = arch_heap_acquire(LOCAL_BYTES);
+        flags = arena_lock(&l->lock);
+        p = try_alloc(&l->heap, len);
+        if(!p && !l->extra.size && r.base && r.size == LOCAL_BYTES) {
+            heap_create(&l->extra, r.base, r.size);
+            if(l->extra.size) {
+                __atomic_store_n(&extra_base[id], (uintptr_t)r.base, __ATOMIC_RELEASE);
+                r.base = NULL;
+            }
+        }
+        if(r.base) {
+            arena_unlock(&l->lock, flags);
+            arch_heap_release(r);
+            flags = arena_lock(&l->lock);
+        }
+    }
+    if(!p && l->extra.size)
+        p = try_alloc(&l->extra, len);
+    if(p)
+        l->hits++;
+    else
+        l->misses++;
+    arena_unlock(&l->lock, flags);
+    return p;
+}
+
 void *kmalloc(size_t len) {
     if(!len || len > (size_t)-1 - HEAP_MASK - sizeof(heap_header_t))
         return NULL;
     if(len <= LOCAL_LIMIT) {
-        local_heap_t *l = &local[arch_heap_cpu() % LOCAL_COUNT];
-        uint64_t flags = arena_lock(&l->lock);
-#ifdef HEAP_PROFILE
-        profile_request(&l->lock, len);
-#endif
-        void *p = try_alloc(&l->heap, len);
-        if(p)
-            l->hits++;
-        else
-            l->misses++;
-        arena_unlock(&l->lock, flags);
+        void *p = local_alloc(arch_heap_cpu() % LOCAL_COUNT, len);
         if(p)
             return p;
     }
@@ -209,6 +238,27 @@ void kfree(void *ptr) {
         return;
     }
     heap_region_t r = {0};
+    for(unsigned i = 0; i < LOCAL_COUNT; i++) {
+        uintptr_t base = __atomic_load_n(&extra_base[i], __ATOMIC_ACQUIRE);
+        if(!base || (uintptr_t)ptr - base >= LOCAL_BYTES)
+            continue;
+        local_heap_t *l = &local[i];
+        uint64_t flags = arena_lock(&l->lock);
+        if(contains(&l->extra, ptr)) {
+            heap_free(&l->extra, ptr);
+            check_heap(&l->extra);
+            if(l->extra.used == sizeof(heap_header_t)) {
+                r = (heap_region_t){l->extra.start, l->extra.size};
+                __atomic_store_n(&extra_base[i], 0, __ATOMIC_RELEASE);
+                l->extra = (heap_info_t){0};
+            }
+            arena_unlock(&l->lock, flags);
+            if(r.base)
+                arch_heap_release(r);
+            return;
+        }
+        arena_unlock(&l->lock, flags);
+    }
     uint64_t flags = arena_lock(&shared_lock);
     if(contains(&boot, ptr)) {
         heap_free(&boot, ptr);
@@ -244,6 +294,8 @@ void kheap_stats(kheap_stats_t *s) {
         profile_read(s, &local[i].lock);
 #endif
         count_heap(s, &local[i].heap);
+        if(local[i].extra.size)
+            count_heap(s, &local[i].extra);
         s->local_hits += local[i].hits;
         s->local_misses += local[i].misses;
         arena_unlock(&local[i].lock, flags);

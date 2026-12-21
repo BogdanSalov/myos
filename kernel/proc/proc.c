@@ -219,10 +219,9 @@ static int build_stack_heap(thread_t *thread, proc_image_t *img, page_dir_t *pdi
     uintptr_t stack_bottom = img->image_base + img->image_size + PAGE_SIZE;
     thread->stack_limit = stack_bottom + USER_STACK_MAX;
     thread->stack_low = thread->stack_limit - USER_STACK_START * PAGE_SIZE;
-    for(uintptr_t page = thread->stack_low; page < thread->stack_limit; page += PAGE_SIZE) {
-        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag()))
-            return 0;
-    }
+    if(!vmm_map_zero_range(pdir, thread->stack_low, USER_STACK_START,
+                           PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag()))
+        return 0;
     thread->esp = thread->stack_limit;
     
     // Guard page, then the heap (nothing mapped yet)
@@ -445,34 +444,44 @@ int proc_stack_overflow(uint64_t addr) {
     return addr >= bottom - PAGE_SIZE && addr < bottom;
 }
 
-// sbrk of cur with brk_lock held: the old end, -1 on error
+// The break reserves addresses. Serialize first touch with shrink and fork.
+int proc_heap_fault(page_dir_t *pdir, uintptr_t addr) {
+    process_t *p = get_cur_proc();
+    if(!p || proc_is_kernel(p) || pdir != p->pdir || addr < p->mem.heap)
+        return 0;
+    uintptr_t page = addr & ~(uintptr_t)(PAGE_SIZE - 1);
+    uint64_t f = spin_lock_irqsave(&p->brk_lock);
+    int ok = 0;
+    if(page >= p->mem.heap && page < p->mem.heap_limit) {
+        uint64_t *pte = vmm_pte(pdir, page);
+        ok = (pte && (*pte & PAGE_PRESENT)) ||
+             vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag());
+    }
+    spin_unlock_irqrestore(&p->brk_lock, f);
+    return ok;
+}
+
+// mm_lock serializes break changes with fork and other address-space changes.
+// First touch only takes brk_lock. Publish the smaller limit before unmapping
+// so it cannot repopulate a removed page. Keep IRQs enabled for the long walk.
 static int64_t sbrk_locked(process_t *cur, int64_t increment) {
     proc_image_t *t = &cur->mem;
     uintptr_t old = t->heap_limit;
     if(increment == 0)
         return old;
     if(increment > 0) {
-        if((uint64_t) increment > USER_HEAP_MAX || old + increment > t->heap + USER_HEAP_MAX)
+        if((uint64_t)increment > USER_HEAP_MAX - (old - t->heap))
             return -1;
-        uintptr_t first = (old + PAGE_SIZE - 1) & ~(uintptr_t) (PAGE_SIZE - 1);
-        uintptr_t end = old + increment;
-        for(uintptr_t page = first; page < end; page += PAGE_SIZE) {
-            if(!vmm_map(cur->pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag())) {
-                for(uintptr_t p = first; p < page; p += PAGE_SIZE)
-                    vmm_unmap(cur->pdir, p);
-                return -1;
-            }
-        }
-        t->heap_limit = end;
-    } else {
-        if((uint64_t) (-increment) > old - t->heap)
-            return -1;
-        uintptr_t end = old + increment;
-        uintptr_t first = (end + PAGE_SIZE - 1) & ~(uintptr_t) (PAGE_SIZE - 1);
-        for(uintptr_t page = first; page < old; page += PAGE_SIZE)
-            vmm_unmap(cur->pdir, page);
-        t->heap_limit = end;
+    } else if(0 - (uint64_t)increment > old - t->heap) {
+        return -1;
     }
+    uintptr_t end = old + increment;
+    uint64_t lock = spin_lock_irqsave(&cur->brk_lock);
+    t->heap_limit = end;
+    spin_unlock_irqrestore(&cur->brk_lock, lock);
+    uintptr_t first = (end + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1);
+    if(first < old)
+        vmm_unmap_range(cur->pdir, first, (old + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1));
     return old;
 }
 
@@ -485,9 +494,9 @@ int64_t proc_sbrk(int64_t increment) {
     if(cur == NULL || proc_is_kernel(cur))
         return -1;
     // The threads share the heap: one sbrk at a time
-    uint64_t lock = spin_lock_irqsave(&cur->brk_lock);
+    mutex_lock(&cur->mm_lock);
     int64_t r = sbrk_locked(cur, increment);
-    spin_unlock_irqrestore(&cur->brk_lock, lock);
+    mutex_unlock(&cur->mm_lock);
     return r;
 }
 
@@ -499,11 +508,11 @@ int64_t proc_brk(uint64_t addr) {
     process_t *cur = get_cur_proc();
     if(cur == NULL || proc_is_kernel(cur))
         return -1;
-    uint64_t lock = spin_lock_irqsave(&cur->brk_lock);
+    mutex_lock(&cur->mm_lock);
     int64_t now = (int64_t) cur->mem.heap_limit;
     if(addr != 0 && addr < USER_SPACE_END && sbrk_locked(cur, (int64_t) (addr - (uint64_t) now)) >= 0)
         now = (int64_t) addr;
-    spin_unlock_irqrestore(&cur->brk_lock, lock);
+    mutex_unlock(&cur->mm_lock);
     return now;
 }
 
@@ -681,7 +690,7 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
 /**
  * fork(): a copy of the current program. r is the frame of its system call: the
  * child returns from the same call with 0 in rax. The memory is shared copy-on-write
- * (kernel/mm/vmm.c), the open files are shared (like dup), the signal handlers and the
+ * (kernel/arch/x86_64/vmm.c), the open files are shared (like dup), the signal handlers and the
  * blocked signals are kept; pending signals and the alarm are not.
  * Returns the child's pid, or -errno
  */
@@ -736,11 +745,14 @@ static int fork_common(struct regs *r, int vfork) {
     // Only the calling thread goes to the child (POSIX). The heap can't move
     // meanwhile; the other threads may still touch their memory (fork in a
     // threaded program copies what is mapped at this moment)
+    mutex_lock(&me->mm_lock);
     uint64_t bl = spin_lock_irqsave(&me->brk_lock);
     proc->mem = me->mem;
     spin_unlock_irqrestore(&me->brk_lock, bl);
     proc->pdir = vmm_fork_address_space(me->pdir);
-    if(proc->pdir == NULL || mmap_fork(me, proc) < 0) {
+    int copied = proc->pdir && mmap_fork(me, proc) == 0;
+    mutex_unlock(&me->mm_lock);
+    if(!copied) {
         free_proc(proc);
         return -ENOMEM;
     }

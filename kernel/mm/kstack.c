@@ -6,7 +6,6 @@
 #include <mm/kstack.h>
 #include <mm/paging.h>
 #include <mm/mm.h>
-#include <arch/x86_64/hal.h>
 #include <proc/mutex.h>
 #include <shared/string.h>
 

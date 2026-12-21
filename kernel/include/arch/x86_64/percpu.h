@@ -50,6 +50,7 @@ typedef struct cpu {
     // TLB shootdown: an address to flush, set by another CPU
     volatile uint64_t tlb_addr;
     volatile int tlb_pending;
+    volatile unsigned tlb_pages;
     // SMP (kernel/arch/x86_64/smp.c). sched_ready: this CPU runs the scheduler once sched_on is set.
     // The boot CPU always; a started AP only when sched.c gives it an idle thread
     // (until then it waits in hlt and only takes interrupts: timer, IPIs)

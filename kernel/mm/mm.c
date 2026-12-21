@@ -16,13 +16,15 @@
 
 
 #include <proc/spinlock.h>
-#include <proc/mutex.h>
-#include <arch/x86_64/hal.h>
+#include <mm/arch_memory.h>
+#include "frame_map.h"
 #include <shared/string.h>
 #include <boot_info.h>
-#include <drivers/video.h>
 
 mem_info_t pmm;
+static frame_index_t index_map;
+static pmm_stats_t stats;
+static void init_magazines(void);
 
 // 2MB bitmap: one bit for each 4KB block of the first 64GB
 static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
@@ -32,7 +34,7 @@ static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
  * block, through the direct map. 0 = one owner (every block starts like that),
  * so only shared blocks are counted. pmm_free drops a reference before it frees
  */
-static uint8_t *refs = NULL;
+static _Atomic uint8_t *refs;
 #define REFS_MAX 255
 
 static int pmm_test_bit(uint32_t bit) {
@@ -53,6 +55,7 @@ void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
      * Keep mem_size in the function signature for the existing kernel ABI.
      */
     (void) mem_size;
+    init_magazines();
     pmm.map = bitmap;
     mem_region_t *mm_reg = (mem_region_t *) mmap_addr;
     mem_region_t *mm_end = (mem_region_t *) ((uintptr_t) mmap_addr + mmap_len);
@@ -113,7 +116,7 @@ void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
     uint32_t ref_blocks = (pmm.max_blocks + BLOCKS_LEN - 1) / BLOCKS_LEN;
     void *r = pmm_malloc_contiguous(ref_blocks);
     if(r != NULL) {
-        refs = (uint8_t *) PHYS_TO_VIRT(r);
+        refs = PHYS_TO_VIRT(r);
         memset(refs, 0, (uint64_t) ref_blocks * BLOCKS_LEN);
     }
 }
@@ -122,30 +125,28 @@ void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
  * Sets the block as used
  */
 void pmm_set_bit(uint32_t bit) {
-    pmm.map[bit / 32] |= (1U << (bit % 32));
+    uint32_t *word = &pmm.map[bit / 32];
+    *word |= 1U << (bit % 32);
+    if(*word == BYTE_SET)
+        frame_update(&index_map, bit / 32, *word);
 }
 
 /**
  * Sets the block as free
  */
 void pmm_unset_bit(uint32_t bit) {
-    pmm.map[bit / 32] &= ~(1U << (bit % 32));
+    uint32_t *word = &pmm.map[bit / 32];
+    int full = *word == BYTE_SET;
+    *word &= ~(1U << (bit % 32));
+    if(full)
+        frame_update(&index_map, bit / 32, *word);
 }
 
 /**
  * Gets the first free block
  */
 int pmm_first_free() {
-    for(uint32_t i = 0; i < (pmm.max_blocks + 31) / 32; i++) {
-        if(pmm.map[i] != BYTE_SET) {
-            for(int j = 0; j < 32; j++) {
-                if(!(pmm.map[i] & (1U << j))) {
-                    return (i * 32) + j;
-                }
-            }
-        }
-    }
-    return -1;
+    return frame_find(&index_map, pmm.map);
 }
 
 /**
@@ -186,55 +187,142 @@ void pmm_deinit_reg(uint64_t addr, uint64_t size) {
     }
 }
 
-/**
- * Returns the physical address of a free 4KB block, NULL if memory is exhausted
- */
 static spinlock_t pmm_lock = SPINLOCK_INIT("pmm");
 
-void *pmm_malloc() {
+// Sample contention without a second atomic exchange on the lock line.
+static uint64_t lock_pmm(void) {
+    int busy = __atomic_load_n(&pmm_lock.locked, __ATOMIC_RELAXED);
     uint64_t flags = spin_lock_irqsave(&pmm_lock);
-    int p = pmm_first_free();
-    // pmm_first_free returns -1 when memory is exhausted; block 0 is never valid
-    if(p <= 0) {
-        spin_unlock_irqrestore(&pmm_lock, flags);
-        return NULL;
-    }
-    pmm_set_bit(p);
-    pmm.used_blocks++;
-    spin_unlock_irqrestore(&pmm_lock, flags);
-    return (void *) ((uint64_t) BLOCKS_LEN * p);
+    stats.lock_calls++;
+    stats.busy_on_entry += !!busy;
+    return flags;
 }
 
-/**
- * Returns the physical address of `blocks` contiguous free blocks, NULL if not found
- */
-void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
-    if(blocks == 0 || max_addr < BLOCKS_LEN)
-        return NULL;
-    uint64_t max_block = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
-    if(max_block > pmm.max_blocks)
-        max_block = pmm.max_blocks;
-    if(max_block <= (uint64_t) blocks)
-        return NULL;
+// Lock order: PMM -> one magazine. A hit never needs the PMM lock.
+// Reserved frames stay marked busy until consumed or returned on pressure.
+#define MAGAZINES 32
+#define REFILL 16
+typedef struct {
+    spinlock_t lock;
+    _Atomic uint32_t count;
+    uint32_t frame[REFILL];
+    uint64_t hits;
+} __attribute__((aligned(64))) magazine_t;
+static magazine_t magazines[MAGAZINES];
 
-    uint64_t flags = spin_lock_irqsave(&pmm_lock);
-    uint32_t run = 0;
-    for(uint32_t i = 1; i < max_block; i++) {
-        if(pmm_test_bit(i)) {
-            run = 0;
-            continue;
+static void init_magazines(void) {
+    for(unsigned i = 0; i < MAGAZINES; i++)
+        spinlock_init(&magazines[i].lock, "pmm local");
+}
+
+static void drain_locked(void) {
+    stats.drains++;
+    for(unsigned i = 0; i < MAGAZINES; i++) {
+        magazine_t *m = &magazines[i];
+        uint64_t f = spin_lock_irqsave(&m->lock);
+        while(m->count) {
+            pmm_unset_bit(m->frame[--m->count]);
+            pmm.used_blocks--;
         }
-        if(++run == blocks) {
-            uint32_t first = i - blocks + 1;
-            for(uint32_t j = first; j <= i; j++)
-                pmm_set_bit(j);
-            pmm.used_blocks += blocks;
-            spin_unlock_irqrestore(&pmm_lock, flags);
-            return (void *) ((uint64_t) BLOCKS_LEN * first);
+        spin_unlock_irqrestore(&m->lock, f);
+    }
+}
+
+static int take_locked(void) {
+    stats.searches++;
+    int p = pmm_first_free();
+    if(p <= 0)
+        return -1;
+    pmm_set_bit(p);
+    pmm.used_blocks++;
+    return p;
+}
+
+// Partial success is allowed. Keep each critical section bounded.
+size_t pmm_alloc_batch(void **pages, size_t count) {
+    size_t n = 0;
+    while(n < count) {
+        uint64_t flags = lock_pmm();
+        size_t start = n;
+        while(n < count && n - start < PMM_BATCH) {
+            int p = take_locked();
+            if(p < 0) {
+                drain_locked();
+                p = take_locked();
+                if(p < 0) {
+                    spin_unlock_irqrestore(&pmm_lock, flags);
+                    return n;
+                }
+            }
+            pages[n++] = (void *)((uintptr_t)p * BLOCKS_LEN);
         }
+        spin_unlock_irqrestore(&pmm_lock, flags);
+    }
+    return n;
+}
+
+void *pmm_malloc(void) {
+    magazine_t *m = &magazines[arch_memory_cpu() % MAGAZINES];
+    uint64_t f = spin_lock_irqsave(&m->lock);
+    if(m->count) {
+        uint32_t p = m->frame[--m->count];
+        m->hits++;
+        spin_unlock_irqrestore(&m->lock, f);
+        return (void *)((uintptr_t)p * BLOCKS_LEN);
+    }
+    spin_unlock_irqrestore(&m->lock, f);
+
+    uint64_t flags = lock_pmm();
+    int p = take_locked();
+    if(p < 0) {
+        drain_locked();
+        p = take_locked();
+    } else {
+        f = spin_lock_irqsave(&m->lock);
+        if(!m->count && pmm.max_blocks - pmm.used_blocks >= REFILL * 2) {
+            stats.refills++;
+            for(unsigned i = 1; i < REFILL; i++) {
+                int extra = take_locked();
+                if(extra < 0)
+                    break;
+                m->frame[m->count++] = extra;
+            }
+        }
+        spin_unlock_irqrestore(&m->lock, f);
     }
     spin_unlock_irqrestore(&pmm_lock, flags);
-    return NULL;
+    return p < 0 ? NULL : (void *)((uintptr_t)p * BLOCKS_LEN);
+}
+
+// Includes only whole frames below the inclusive DMA ceiling.
+void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
+    uint64_t end = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
+    if(end > pmm.max_blocks)
+        end = pmm.max_blocks;
+    if(!blocks || blocks >= end)
+        return NULL;
+    uint64_t flags = lock_pmm();
+    stats.searches++;
+    int first = frame_run(&index_map, pmm.map, blocks, end);
+    if(first < 0) {
+        drain_locked();
+        first = frame_run(&index_map, pmm.map, blocks, end);
+    }
+    if(first > 0) {
+        uint32_t i = first, stop = i + blocks;
+        while(i < stop && i % 32)
+            pmm_set_bit(i++);
+        while(stop - i >= 32) {
+            pmm.map[i / 32] = BYTE_SET;
+            frame_update(&index_map, i / 32, BYTE_SET);
+            i += 32;
+        }
+        while(i < stop)
+            pmm_set_bit(i++);
+        pmm.used_blocks += blocks;
+    }
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return first < 0 ? NULL : (void *)((uintptr_t)first * BLOCKS_LEN);
 }
 
 void *pmm_malloc_contiguous(uint32_t blocks) {
@@ -248,26 +336,37 @@ void pmm_free(void *frame) {
     pmm_free_range(frame, 1);
 }
 
-void pmm_free_range(void *frame, uint32_t pages) {
-    uint64_t addr = (uint64_t)frame;
-    uint64_t bit = addr / BLOCKS_LEN;
-    if(addr < KERNEL_SPACE_END || bit >= pmm.max_blocks || pages > pmm.max_blocks - bit)
+static void release_locked(uint64_t bit) {
+    if(bit < KERNEL_SPACE_END / BLOCKS_LEN || bit >= pmm.max_blocks)
         return;
-    // Bound each IRQ-off section even when returning large heap areas.
-    while(pages) {
-        uint32_t batch = pages > 64 ? 64 : pages;
-        pages -= batch;
-        uint64_t flags = spin_lock_irqsave(&pmm_lock);
-        for(; batch; batch--, bit++) {
-            if(refs && refs[bit])
-                refs[bit]--;
-            else if(pmm_test_bit(bit)) {
-                pmm_unset_bit(bit);
-                pmm.used_blocks--;
-            }
-        }
+    if(refs && refs[bit])
+        refs[bit] = refs[bit] - 1;
+    else if(pmm_test_bit(bit)) {
+        pmm_unset_bit(bit);
+        pmm.used_blocks--;
+    }
+}
+
+static void release_pages(void **pages, uint64_t first, size_t n) {
+    while(n) {
+        size_t batch = n > PMM_BATCH ? PMM_BATCH : n;
+        n -= batch;
+        uint64_t flags = lock_pmm();
+        stats.free_batches++;
+        while(batch--)
+            release_locked(pages ? (uintptr_t)*pages++ / BLOCKS_LEN : first++);
         spin_unlock_irqrestore(&pmm_lock, flags);
     }
+}
+
+void pmm_free_batch(void **pages, size_t count) {
+    release_pages(pages, 0, count);
+}
+
+void pmm_free_range(void *frame, uint32_t pages) {
+    uint64_t bit = (uintptr_t)frame / BLOCKS_LEN;
+    if((uintptr_t)frame >= KERNEL_SPACE_END && bit < pmm.max_blocks && pages <= pmm.max_blocks - bit)
+        release_pages(NULL, bit, pages);
 }
 
 /**
@@ -278,10 +377,10 @@ int pmm_ref(void *frame) {
     uint64_t bit = (uint64_t) frame / BLOCKS_LEN;
     if(refs == NULL || (uint64_t) frame < KERNEL_SPACE_END || bit >= pmm.max_blocks)
         return 0;
-    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    uint64_t flags = lock_pmm();
     int ok = refs[bit] < REFS_MAX;
     if(ok)
-        refs[bit]++;
+        refs[bit] = refs[bit] + 1;
     spin_unlock_irqrestore(&pmm_lock, flags);
     return ok;
 }
@@ -301,41 +400,28 @@ uint32_t get_mem_size() {
 }
 
 uint32_t get_used_blocks() {
-    return pmm.used_blocks;
+    uint64_t f = lock_pmm();
+    uint32_t used = pmm.used_blocks;
+    for(unsigned i = 0; i < MAGAZINES; i++)
+        used -= magazines[i].count;
+    spin_unlock_irqrestore(&pmm_lock, f);
+    return used;
 }
 
 uint32_t get_max_blocks() {
     return pmm.max_blocks;
 }
 
-/**
- * Loads CR3 with the physical address of a PML4
- */
-void load_pdbr(mm_addr_t addr) {
-    asm volatile("mov %0, %%cr3" : : "r" (addr) : "memory");
-}
-
-mm_addr_t get_pdbr() {
-    mm_addr_t ret;
-    asm volatile("mov %%cr3, %0" : "=r" (ret));
-    return ret;
-}
-
-/**
- * Flushes a TLB entry
- */
-void flush_tlb(vmm_addr_t addr) {
-    asm volatile("invlpg (%0)" : : "r" (addr) : "memory");
-}
-
-uint64_t get_cr0() {
-    uint64_t ret;
-    asm volatile("mov %%cr0, %0" : "=r" (ret));
-    return ret;
-}
-
-uint64_t get_cr2() {
-    uint64_t ret;
-    asm volatile("mov %%cr2, %0" : "=r" (ret));
-    return ret;
+void pmm_stats(pmm_stats_t *out) {
+    uint64_t flags = lock_pmm();
+    *out = stats;
+    out->probes = index_map.probes;
+    for(unsigned i = 0; i < MAGAZINES; i++) {
+        magazine_t *m = &magazines[i];
+        uint64_t f = spin_lock_irqsave(&m->lock);
+        out->hits += m->hits;
+        out->cached += m->count;
+        spin_unlock_irqrestore(&m->lock, f);
+    }
+    spin_unlock_irqrestore(&pmm_lock, flags);
 }

@@ -15,7 +15,7 @@
  */
 
 
-#include <shared/string.h>
+#include <mm/arch_memory.h>
 #include <mm/memory.h>
 
 /*
@@ -31,7 +31,7 @@ void *page_table_malloc() {
     if(phys == NULL)
         return NULL;
     void *table = PHYS_TO_VIRT(phys);
-    memset(table, 0, PAGE_SIZE);
+    arch_clear_page(table);
     return table;
 }
 

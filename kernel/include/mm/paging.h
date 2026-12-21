@@ -21,32 +21,12 @@
 #include <mm/mm.h>
 #include <types.h>
 
-#define PAGE_SIZE           4096
-#define PAGE_PRESENT        0x1
-#define PAGE_RW             0x2
-#define PAGE_USER           0x4
-#define PAGE_PWT            0x8     // with the PAT set by vmm_init: write combining
-#define PAGE_PCD            0x10    // (PWT + PCD: uncached)
-#define PAGE_ACCESSED       0x20
-#define PAGE_HUGE           0x80    // 2MB page (in a page directory entry)
-#define PAGE_DIRTY          0x40    // written since mapped (or since the last msync)
-#define PAGE_COW            0x200   // available bit: read only until written (fork)
-#define PAGE_DEVICE         0x400   // available bit: device memory (mmap of /dev/fb): never
-                                    // freed or counted, fork maps the same page
-#define PAGE_SHARED         0x800   // available bit: MAP_SHARED memory: fork maps the
-                                    // same page writable (one more reference, no copy)
-#define PAGE_NX             (1ULL << 63) // no instruction fetch when EFER.NXE is enabled
-#define PAGE_FRAME_MASK     0x000FFFFFFFFFF000ULL
-
-// A page_dir_t * is a PML4 (512 64 bit entries), reached through the direct map
-typedef uint64_t page_dir_t;
-#define PAGEDIR_SIZE        512
-
 void vmm_init();
 void change_page_directory(page_dir_t *p);
 page_dir_t *get_page_directory();
 page_dir_t *get_kern_directory();
 int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags);
+int vmm_map_zero_range(page_dir_t *pdir, vmm_addr_t start, size_t pages, uint64_t flags);
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags);
 void *get_phys_addr(page_dir_t *pdir, vmm_addr_t virt);
 uint64_t vmm_nx_flag();             // PAGE_NX when the CPU supports NX, otherwise 0

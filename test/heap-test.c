@@ -181,6 +181,16 @@ int main(void) {
     assert(big && regions == 1);
     kfree(big);
     assert(!regions);
+    void *small[20];
+    for(int i = 0; i < 20; i++) {
+        small[i] = kmalloc(256);
+        assert(small[i]);
+    }
+    assert(regions == 1);
+    cpu = 1;
+    for(int i = 0; i < 20; i++)
+        kfree(small[i]);
+    assert(!regions && get_used_heap() == initial);
     pthread_t threads[THREADS];
     pthread_barrier_init(&barrier, NULL, THREADS);
     for(uintptr_t i = 0; i < THREADS; i++)
@@ -190,10 +200,10 @@ int main(void) {
     assert(regions == 1 && get_used_heap() == initial + sizeof(heap_header_t));
     kheap_stats_t stats;
     kheap_stats(&stats);
-    assert(stats.local_hits == THREADS * 150 * 32);
+    assert(stats.local_hits == THREADS * 150 * 32 + 20);
 #ifdef HEAP_PROFILE
     assert(stats.max_irq_ticks >= stats.max_wait_ticks && stats.max_wait_ticks);
-    assert(stats.requests[1] == stats.local_hits && stats.requests[7] == 2);
+    assert(stats.requests[1] + stats.requests[4] == stats.local_hits && stats.requests[7] == 2);
 #endif
     puts("heap: arena invariants, overflow, growth, remote free and concurrent stats passed");
 }

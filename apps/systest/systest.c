@@ -2381,7 +2381,36 @@ static int write_file(char *path, char *text) {
     return n == (long) strlen(text);
 }
 
+// Isolate raw break changes from the parent libc allocator.
+static void test_lazy_brk(void) {
+    int pid = fork();
+    if(pid == 0) {
+        sysinfo_t before, reserved;
+        sysinfo(&before);
+        char *base = sbrk(8 * MB);
+        if(base == (void *)-1)
+            exit(1);
+        sysinfo(&reserved);
+        volatile char *last = base + 8 * MB - 1;
+        int ok = reserved.mem_free_kb + 256 >= before.mem_free_kb && *last == 0;
+        *last = 42;
+        // First touch by a kernel copy, then shrink and re-reserve.
+        int fd[2];
+        if(pipe(fd) < 0)
+            exit(2);
+        ok = ok && write(fd[1], "a", 1) == 1 &&
+             read(fd[0], base + MB, 1) == 1 && base[MB] == 'a';
+        close(fd[0]);
+        close(fd[1]);
+        ok = ok && sbrk(-8 * MB) != (void *)-1 &&
+             sbrk(8 * MB) == base && *last == 0 && base[MB] == 0;
+        exit(ok ? 0 : 3);
+    }
+    check("sbrk: lazy pages, kernel first touch and zero after shrink", pid > 0 && fork_wait(pid) == 0);
+}
+
 static void test_mmap(char *self) {
+    test_lazy_brk();
     sysinfo_t s0, s1, s2;
     // Anonymous private memory: pages come on the first touch
     sysinfo(&s0);
@@ -5021,7 +5050,75 @@ static void test_threads_prep(char *self) {
     munmap(sh, 4096);
 }
 
+// Run explicitly with "systest mmbench". Reserve and release the raw break
+// without calling libc allocation routines while the reservation is live.
+static int memory_bench(void) {
+    const char *names[] = {"brk-sparse", "brk-full", "map-private", "map-shared", "many-vmas"};
+    const long size = 16 * MB;
+    sysinfo_t before, reserved, touched;
+    sysinfo(&before);
+    volatile char *sample = sbrk(size);
+    if(sample == MAP_FAILED)
+        return 1;
+    sysinfo(&reserved);
+    for(long i = 0; i < size; i += MB)
+        sample[i] = 1;
+    sysinfo(&touched);
+    if(sbrk(-size) == (void *)-1)
+        return 1;
+    printf("mmbench RAM: reserved %ld KiB, after 16 touches %ld KiB\n",
+           (long)before.mem_free_kb - (long)reserved.mem_free_kb,
+           (long)before.mem_free_kb - (long)touched.mem_free_kb);
+    for(int mode = 0; mode < 5; mode++) {
+        long times[9];
+        for(int pass = -1; pass < 9; pass++) {
+            long t = now_ns(CLOCK_MONOTONIC);
+            if(mode == 4) {
+                void *maps[128];
+                for(int i = 0; i < 128; i++) {
+                    maps[i] = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+                    if(maps[i] == MAP_FAILED)
+                        return 1;
+                    *(volatile char *)maps[i] = 1;
+                }
+                for(int i = 127; i >= 0; i--)
+                    if(munmap(maps[i], 4096))
+                        return 1;
+            } else {
+                void *ptr = mode < 2 ? sbrk(size) :
+                    mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS |
+                         (mode == 2 ? MAP_PRIVATE : MAP_SHARED), -1, 0);
+                if(ptr == MAP_FAILED)
+                    return 1;
+                volatile char *p = ptr;
+                for(long i = 0; i < size; i += mode ? 4096 : MB) {
+                    if(p[i] != 0)
+                        return 1;
+                    p[i] = 1;
+                }
+                if(mode < 2 ? sbrk(-size) == (void *)-1 : munmap(ptr, size) != 0)
+                    return 1;
+            }
+            t = now_ns(CLOCK_MONOTONIC) - t;
+            if(pass >= 0) {
+                int i = pass;
+                while(i && times[i-1] > t) {
+                    times[i] = times[i-1];
+                    i--;
+                }
+                times[i] = t;
+            }
+        }
+        printf("mmbench %s median %ld us (min %ld, max %ld)\n",
+               names[mode], times[4]/1000, times[0]/1000, times[8]/1000);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp) {
+    if(argc == 2 && strcmp(argv[1], "mmbench") == 0)
+        return memory_bench();
     if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
         test_smp_affinity_width();
         printf("%d tests failed\n", failed);

@@ -103,8 +103,10 @@ typedef struct proc {
     uint64_t alarm_interval;        // setitimer: then every alarm_interval ns
     int alarm_cpu;                  // the CPU whose timer fires it (sched_alarm_set)
     // Memory mappings (kernel/mm/mmap.c)
+    struct vm_area *vma_recent, *vma_prefix;
+    unsigned vma_count;
     struct vm_area *mmaps;          // sorted by address
-    mutex_t mm_lock;                // one mmap/munmap/mprotect/msync at a time (threads)
+    mutex_t mm_lock;                // serialize mapping changes, brk and fork snapshots
     // Handles (kernel/proc/handle.c): the table is made on first use; fork doesn't
     // copy it, exec and exit close it
     struct handle_table *handles;
@@ -183,6 +185,7 @@ int proc_is_kernel(process_t *proc);
 void proc_check_killed();
 int64_t proc_sbrk(int64_t increment);
 int64_t proc_brk(uint64_t addr);     // brk(): the end after the call
+int proc_heap_fault(page_dir_t *pdir, uintptr_t addr);
 int proc_stack_fault(page_dir_t *pdir, uint64_t addr);
 int proc_stack_overflow(uint64_t addr);
 uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2);

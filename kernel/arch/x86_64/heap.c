@@ -28,7 +28,7 @@ heap_region_t arch_heap_acquire(size_t bytes) {
     size_t pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     if(pages > (uint32_t)-1)
         return (heap_region_t){0};
-    void *phys = pmm_malloc_contiguous(pages);
+    void *phys = pages == 1 ? pmm_malloc() : pmm_malloc_contiguous(pages);
     if(!phys)
         return (heap_region_t){0};
     return (heap_region_t){PHYS_TO_VIRT(phys), pages * PAGE_SIZE};
