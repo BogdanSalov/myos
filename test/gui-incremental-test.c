@@ -9,6 +9,7 @@
 #include "../lib/libgui/gui_font_internal.h"
 #include <unistd.h>
 #include <string.h>
+#include <myos.h>
 
 #define CHECK(expr) do { if(!(expr)) return __LINE__; } while(0)
 

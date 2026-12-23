@@ -69,14 +69,4 @@ struct stat {
 #define S_IWOTH     0002
 #define S_IXOTH     0001
 
-#ifndef __MYOS_KERNEL__
-int stat(const char *path, struct stat *st);
-int lstat(const char *path, struct stat *st);       // = stat (no symbolic links)
-int fstat(int fd, struct stat *st);
-int fstatat(int dirfd, const char *path, struct stat *st, int flags);  // AT_EMPTY_PATH: fd itself
-int mkdir(const char *path, mode_t mode);           // mode is accepted, not kept
-int mkdirat(int dirfd, const char *path, mode_t mode);
-mode_t umask(mode_t mask);                          // remembered, not applied
-#endif
-
 #endif

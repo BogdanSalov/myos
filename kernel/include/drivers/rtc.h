@@ -19,7 +19,6 @@
 
 #include <types.h>
 
-// Same layout as time_info_t of the programs (lib/libc/include/unistd.h)
 typedef struct {
     int year;
     int month;      // 1-12

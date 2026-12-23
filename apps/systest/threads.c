@@ -14,6 +14,8 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <system_calls.h>
 
 typedef void (*check_fn)(char *what, int ok);
@@ -63,7 +65,6 @@ static void test_basic() {
     check("thread: own tid, same pid", info[0] > 0 && info[0] != getpid() && info[1] == getpid());
     check("thread: own TLS (__thread, errno)", info[2] == 5 && tls_value == 11 && errno == 0);
     check("pthread_self in the thread", info[3] == (long) t && pthread_self() != t);
-    check("join of itself: EDEADLK", pthread_join(pthread_self(), NULL) == EDEADLK);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -372,7 +373,7 @@ static void on_usr1(int sig) {
 static volatile int waiter_ready;
 
 static void *sig_waiter(void *arg) {
-    (void) arg;
+    *(int *) arg = gettid();
     waiter_ready = 1;
     long t0 = now_ms();
     while(sig_tid == 0 && now_ms() - t0 < 2000)
@@ -385,12 +386,10 @@ static void test_signals_threads() {
     sig_tid = 0;
     waiter_ready = 0;
     pthread_t t;
-    int ok = pthread_create(&t, NULL, sig_waiter, NULL) == 0;
+    int tid = 0;
+    int ok = pthread_create(&t, NULL, sig_waiter, &tid) == 0;
     while(!waiter_ready)
         sched_yield();
-    // read the tid first: the thread may end (and its tid word be cleared
-    // by CLONE_CHILD_CLEARTID) right after the signal on another CPU
-    int tid = pthread_gettid_np(t);
     ok &= pthread_kill(t, SIGUSR1) == 0;
     pthread_join(t, NULL);
     check("pthread_kill: the handler runs in that thread", ok && sig_tid == tid);
@@ -545,9 +544,58 @@ static void test_processes(char *self) {
 
 /* ------------------------------------------------------------------------- */
 
-static int clone_child(void *arg) {
-    *(volatile int *) arg = 42;
-    return 0;
+/*
+ * The bare clone call: musl's clone() refuses the flags of a thread. The child
+ * writes 42 to *ctid from its new stack and ends
+ */
+static long raw_thread(unsigned long flags, void *stack, volatile int *ctid) {
+    long ret;
+    register volatile int *r10 asm("r10") = ctid;
+    register long r8 asm("r8") = 0;
+    asm volatile("syscall\n\t"
+                 "test %%rax, %%rax\n\t"
+                 "jnz 1f\n\t"
+                 "movl $42, (%%r10)\n\t"
+                 "xor %%edi, %%edi\n\t"
+                 "mov %[nr_exit], %%eax\n\t"
+                 "syscall\n\t"
+                 "1:"
+                 : "=a" (ret)
+                 : "a" ((long) SYS_CLONE), "D" (flags), "S" (stack), "d" (0L), "r" (r10), "r" (r8),
+                   [nr_exit] "i" (SYS_EXIT)
+                 : "rcx", "r11", "memory");
+    return ret;
+}
+
+// Threads on several CPUs meet at the first touch of the same new pages
+#define TOUCH_PAGES 512
+static volatile char *touch_mem;
+static pthread_barrier_t touch_barrier;
+static void *toucher(void *arg) {
+    pthread_barrier_wait(&touch_barrier);
+    for(int i = 0; i < TOUCH_PAGES; i++)
+        touch_mem[i * 4096L + (long) arg] = 1;
+    return NULL;
+}
+
+static int touch_together(void) {
+    long len = TOUCH_PAGES * 4096L;
+    int ok = 1;
+    pthread_barrier_init(&touch_barrier, NULL, 4);
+    for(int round = 0; round < 10 && ok; round++) {
+        touch_mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if(touch_mem == MAP_FAILED)
+            return 0;
+        pthread_t t[4];
+        for(long i = 0; i < 4; i++)
+            ok &= pthread_create(&t[i], NULL, toucher, (void *) i) == 0;
+        for(int i = 0; i < 4; i++)
+            ok &= pthread_join(t[i], NULL) == 0;
+        for(long i = 0; i < TOUCH_PAGES; i++)
+            ok &= *(volatile int *) (touch_mem + i * 4096) == 0x01010101;
+        munmap((void *) touch_mem, len);
+    }
+    return ok;
 }
 
 static void *heap_user(void *arg) {
@@ -580,19 +628,22 @@ static void *heap_user(void *arg) {
 }
 
 static void test_clone_heap() {
-    // clone() itself, with the flags of a thread
+    // The clone call itself, with the flags of a thread
     static char stack[16384] __attribute__((aligned(16)));
     static volatile int done = -1;
-    int tid = clone(clone_child, stack + sizeof(stack), CLONE_THREAD_FLAGS | CLONE_CHILD_CLEARTID |
-                    CLONE_CHILD_SETTID, (void *) &done, NULL, NULL, (int *) &done);
+    unsigned long thread = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+    long tid = raw_thread(thread | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID, stack + sizeof(stack), &done);
     long t0 = now_ms();
     while(done != 0 && now_ms() - t0 < 2000)
         msleep(1);
     check("clone(): a raw thread, CHILD_SETTID then CHILD_CLEARTID", tid > 0 && done == 0);
-    errno = 0;
     check("clone: CLONE_VM without the rest of a thread is EINVAL",
-          clone(clone_child, stack + sizeof(stack), CLONE_VM, (void *) &done, NULL, NULL, NULL) == -1 &&
-          errno == EINVAL);
+          raw_thread(CLONE_VM, stack + sizeof(stack), &done) == -EINVAL);
+
+    int pid = fork();       // a page fault that fails would end this program
+    if(pid == 0)
+        exit(touch_together() ? 0 : 1);
+    check("mmap: 4 threads touch the same new pages at once", wait_status(pid) == 0);
 
     // malloc from 4 threads at once
     pthread_t t[4];

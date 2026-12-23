@@ -33,6 +33,8 @@
 #include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <myos.h>
 #include <input.h>
 #include <fb.h>
 #include <seat.h>

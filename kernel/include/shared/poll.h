@@ -35,8 +35,4 @@ struct pollfd {
 
 typedef unsigned long nfds_t;
 
-#ifndef __MYOS_KERNEL__
-int poll(struct pollfd *fds, nfds_t nfds, int timeout_ms);
-#endif
-
 #endif

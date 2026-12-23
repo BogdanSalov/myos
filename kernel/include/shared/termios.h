@@ -110,32 +110,4 @@ struct winsize {
 #define TIOCSPTLCK  0x40045431  // master: (un)lock the slave; slaves are never locked here
 #define TIOCGPTLCK  0x80045439  // master: lock state, always 0
 
-#ifndef __MYOS_KERNEL__
-int tcgetattr(int fd, struct termios *t);
-int tcsetattr(int fd, int when, const struct termios *t);
-void cfmakeraw(struct termios *t);  // no line editing, echo, signals, CR/NL changes
-int tcgetpgrp(int fd);
-int tcsetpgrp(int fd, int pgid);
-int tcgetsid(int fd);
-int tcdrain(int fd);                // waits until the output was read / sent
-int tcflush(int fd, int queue);     // TCIFLUSH, TCOFLUSH, TCIOFLUSH
-int tcflow(int fd, int action);     // TCOOFF, TCOON, TCIOFF, TCION
-int tcsendbreak(int fd, int duration);  // nothing to send on these terminals
-// Pseudo-terminals: the master is the terminal emulator's end
-int posix_openpt(int flags);        // opens /dev/ptmx (flags: O_RDWR | O_NOCTTY...)
-int grantpt(int fd);                // nothing to do (always 0)
-int unlockpt(int fd);               // nothing to do (always 0)
-char *ptsname(int fd);              // "/dev/pts/N" (static buffer)
-int ptsname_r(int fd, char *buf, size_t len);
-// Both ends at once; t and ws may be NULL. name gets the slave's path if not NULL
-int openpty(int *master, int *slave, char *name, const struct termios *t, const struct winsize *ws);
-
-// MyOS helpers for programs that read keys (sh, editor): raw mode keeping
-// NL -> CR NL on output, a key decoded to a character or a KEY_* code (unistd.h;
-// 0 after the timeout, -1 at the end of the input), the window size
-int tty_raw(int fd, struct termios *saved);
-int tty_readkey(int fd, int timeout_ms);
-int tty_size(int fd, int *cols, int *rows);
-#endif
-
 #endif

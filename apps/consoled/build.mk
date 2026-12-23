@@ -1,3 +1,3 @@
 PROGRAMS += core/consoled
 
-$(BIN)/core/consoled: $(BUILD)/user/apps/consoled/consoled.o
+$(BIN)/core/consoled: $(MUSL_OBJ)/apps/consoled/consoled.o $(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libvtscreen.so $(ULIB)/libinput.so $(ULIB)/libseat.so $(ULIB)/libsys.so
