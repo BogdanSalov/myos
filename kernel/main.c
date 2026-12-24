@@ -45,6 +45,7 @@
 #include <arch/x86_64/idt.h>
 #include <shared/string.h>
 #include <drivers/random.h>
+#include <proc/subject.h>
 
 // Decoded boot information (in the kernel bss, safe from the heap)
 static boot_info_t boot_info;
@@ -250,6 +251,7 @@ int kmain(int ok) {
     boot_step("mt7921e_firmware_init");
     mt7921e_firmware_init();
     
+    subject_init();
     boot_step("sched_init (init process)");
     sched_init();
     

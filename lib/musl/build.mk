@@ -14,7 +14,10 @@
 # sources (build/musl/src), so third_party/musl stays as released. LD_LIBRARY_PATH
 # still comes first; musl also reads <ldso dir>/../etc/ld-musl-x86_64.path
 # (/system/etc/...) if someone creates it.
-# musl rebuilds when its VERSION or this file changes (after any other change to
+# User ids and the passwd and group files are MyOS's too: lib/musl/overlay has the
+# files of musl that ask the kernel for ids (they read them from the program's
+# subject), and /etc/passwd and /etc/group are looked for in /config.
+# musl rebuilds when its VERSION, the overlay or this file changes (after any other change to
 # third_party/musl: rm -rf build/musl)
 MUSL_SRC := third_party/musl
 MUSL_BUILD := $(BUILD)/musl
@@ -35,13 +38,18 @@ export ROOTFS
 
 # -fPIE: libc.a of position independent code (static-pie programs); Fedora's gcc
 # doesn't make it by default. The sub-make gets no variables or flags of this make
-$(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk
+MUSL_OVERLAY := $(shell find lib/musl/overlay -type f)
+$(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk $(MUSL_OVERLAY)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
 	cp -R $(MUSL_SRC) $(MUSL_BUILD)/src
 	sed -i 's|sys_path = "/lib:/usr/local/lib:/usr/lib";|sys_path = "$(MUSL_LIBDIR)";|' $(MUSL_BUILD)/src/ldso/dynlink.c
 	grep -q 'sys_path = "$(MUSL_LIBDIR)";' $(MUSL_BUILD)/src/ldso/dynlink.c || \
 		{ echo "musl: the default library path of ldso/dynlink.c was not found"; exit 1; }
+	cp -R lib/musl/overlay/. $(MUSL_BUILD)/src/
+	sed -i 's|"/etc/passwd"|"/config/passwd"|; s|"/etc/group"|"/config/group"|' $(MUSL_BUILD)/src/src/passwd/*.c
+	test $$(cat $(MUSL_BUILD)/src/src/passwd/*.c | grep -c '"/config/\(passwd\|group\)"') = 5 || \
+		{ echo "musl: the passwd and group files of src/passwd were not found"; exit 1; }
 	cd $(MUSL_BUILD)/obj && CC="$(CC)" CROSS_COMPILE="$(CROSS_COMPILE)" CFLAGS="-fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1

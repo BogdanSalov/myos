@@ -18,6 +18,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <kmsg.h>
+#include <proc/subject.h>
 
 #define NET_BUDGET      32                      // frames per device per pass
 #define POLL_FAST_NS    (1 * NSEC_PER_MSEC)     // polled device, traffic in the last BUSY_NS
@@ -289,6 +290,8 @@ int netdev_ioctl(uint64_t req, void *uarg) {
     default:
         return -ENOIOCTLCMD;
     }
+    if((req == SIOCSIFFLAGS || req == SIOCSIFMTU) && !subject_privileged(H_SUBJECT_PRIV_NET))
+        return -EPERM;
     struct ifreq r;
     if(copy_from_user(&r, uarg, sizeof(r)) < 0)
         return -EFAULT;

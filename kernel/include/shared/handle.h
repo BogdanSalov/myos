@@ -63,6 +63,7 @@
 #define H_TYPE_THREAD       7
 #define H_TYPE_SURFACE      8
 #define H_TYPE_WINDOW       9
+#define H_TYPE_SUBJECT      10  // on whose behalf processes run
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -197,6 +198,69 @@ typedef struct h_surface_info {
     uint64_t vmo_koid;
     uint64_t size;
 } h_surface_info_t;
+
+/*
+ * Subject (kernel/proc/subject.c): on whose behalf a process runs. Every
+ * process has one from its start to its end; children get the same unless the
+ * spawn call names another (it needs a handle to it with WRITE). There are no
+ * users in the kernel: a subject has
+ *   - privileges, for the calls that act on the whole machine;
+ *   - path rules: which files it can read and write. The longest rule that is
+ *     a prefix of the path decides, a path without a rule is refused, no rules
+ *     at all means no limit;
+ *   - a name and a badge, 64 bits the kernel gives no meaning (authd puts the
+ *     user there), so a service that holds a client's subject knows who it is;
+ *   - a parent: the subject it was derived from.
+ * A subject is derived from one the caller holds (parent H_INVALID: its own)
+ * and never changes. Whatever it is given, it can do only what its parent can
+ * too, so any program may run others with less than it has. Name and badge
+ * are copied from the parent; H_SUBJECT_SET_IDENTITY gives new ones and needs
+ * a parent with PRIV_IDENTITY. A process can signal and inspect the processes
+ * of its own subject and of those derived from it.
+ */
+#define H_RIGHTS_SUBJECT    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
+#define H_SUBJECT_PRIV_MOUNT    (1u << 0)   // mount, umount
+#define H_SUBJECT_PRIV_POWER    (1u << 1)   // power off, reboot
+#define H_SUBJECT_PRIV_INPUT    (1u << 2)   // input_connect: the keyboard and mouse
+#define H_SUBJECT_PRIV_NET      (1u << 3)   // network configuration
+#define H_SUBJECT_PRIV_CONSOLE  (1u << 4)   // TIOCCONS
+#define H_SUBJECT_PRIV_IDENTITY (1u << 5)   // derive subjects with another name and badge
+#define H_SUBJECT_PRIV_ALL      0x3Fu
+#define H_SUBJECT_PATH_READ     1u          // open to read, list, run
+#define H_SUBJECT_PATH_WRITE    2u          // open to write; make, remove, rename (its directory too)
+#define H_SUBJECT_PATH_ALL      3u
+#define H_SUBJECT_MAX_RULES     32
+#define H_SUBJECT_NAME_MAX      32
+#define H_SUBJECT_SET_IDENTITY  1u          // flags of h_subject_args_t
+
+typedef struct h_subject_rule {
+    uint64_t path;              // const char *, absolute. A rule with less than the one around
+                                // it needs plain 8.3 names (else EINVAL: FAT has aliases)
+    uint32_t rights;            // H_SUBJECT_PATH_*
+    uint32_t reserved;
+} h_subject_rule_t;
+
+typedef struct h_subject_args {
+    uint32_t size;              // sizeof(h_subject_args_t)
+    uint32_t flags;             // H_SUBJECT_SET_IDENTITY
+    int32_t parent;             // H_INVALID: the caller's subject
+    uint32_t privs;             // those the parent doesn't have are dropped
+    uint64_t badge;
+    uint64_t rules;             // h_subject_rule_t[nrules]
+    uint32_t nrules;
+    uint32_t reserved;
+    char name[H_SUBJECT_NAME_MAX];
+} h_subject_args_t;
+
+typedef struct h_subject_info {
+    uint64_t koid;
+    uint64_t parent_koid;       // 0: the system subject
+    uint64_t badge;
+    uint32_t privs;
+    uint32_t nrules;
+    char name[H_SUBJECT_NAME_MAX];
+} h_subject_info_t;
+
 #define H_SPAWN_MAX_HANDLES 64
 #define H_SPAWN_NEW_PGROUP  1u      // h_process_spawn flags
 #define H_SPAWN_NEW_SESSION 2u

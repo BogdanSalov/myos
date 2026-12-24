@@ -39,6 +39,7 @@
 #include <shared/input.h>
 #include <proc/handle.h>
 #include <mm/paging.h>
+#include <proc/subject.h>
 
 #define RING_LEN    512
 
@@ -309,6 +310,8 @@ uint64_t sys_input_connect(uint64_t dev, uint64_t flags, uint64_t out) {
         return (uint64_t) -EINVAL;
     if(dev >= INPUT_DEVS)
         return (uint64_t) -ENOENT;
+    if(!subject_privileged(H_SUBJECT_PRIV_INPUT))
+        return (uint64_t) -EPERM;
     process_t *p = get_cur_proc();
     if(!vmm_user_ok(p->pdir, out, sizeof(int32_t), 1))
         return (uint64_t) -EFAULT;

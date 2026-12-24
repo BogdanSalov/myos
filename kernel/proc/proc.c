@@ -45,6 +45,7 @@
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/task.h>
+#include <proc/subject.h>
 
 static int exec_single_thread(process_t *p);
 
@@ -198,6 +199,7 @@ static void free_struct(process_t *proc) {
         thread = next;
     }
     task_proc_free(proc);
+    subject_put(proc->subject);
     kfree(proc);
 }
 
@@ -558,6 +560,7 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
         return PROC_STOPPED;
     }
     proc_init_struct(proc);
+    proc->subject = subject_get(o && o->set_subject ? o->subject : subject_current());
     // Name: the file name without the directories
     char *base = name;
     for(char *c = name; *c; c++)
@@ -702,6 +705,7 @@ static int fork_common(struct regs *r, int vfork) {
     if(proc == NULL)
         return -ENOMEM;
     proc_init_struct(proc);
+    proc->subject = subject_get(me->subject);
     memcpy(proc->name, me->name, sizeof(proc->name));
     proc->state = PROC_NEW;
     proc->background = me->background;
@@ -723,6 +727,7 @@ static int fork_common(struct regs *r, int vfork) {
     thread_t *parent = me->thread_list;
     thread_t *thread = create_thread();
     if(thread == NULL) {
+        subject_put(proc->subject);
         kfree(proc);
         return -ENOMEM;
     }

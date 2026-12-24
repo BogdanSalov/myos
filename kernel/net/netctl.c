@@ -34,6 +34,7 @@
 #include <shared/net/netctl.h>
 #include <shared/string.h>
 #include <shared/errno.h>
+#include <proc/subject.h>
 
 #define IFINDEX_SEVERAL 0xFFFFFFFFu
 
@@ -487,6 +488,8 @@ static const kchan_ops_t netctl_kops = {
 uint64_t sys_net_connect(uint64_t kind, uint64_t flags, uint64_t out) {
     if(flags || (kind != NETCTL_CONNECT_CONTROL && kind != NETCTL_CONNECT_EVENTS))
         return (uint64_t) -EINVAL;
+    if(kind == NETCTL_CONNECT_CONTROL && !subject_privileged(H_SUBJECT_PRIV_NET))
+        return (uint64_t) -EPERM;
     process_t *p = get_cur_proc();
     if(!vmm_user_ok(p->pdir, out, sizeof(int32_t), 1))
         return (uint64_t) -EFAULT;

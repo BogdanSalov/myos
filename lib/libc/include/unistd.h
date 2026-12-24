@@ -53,7 +53,7 @@ long read(int fd, void *buf, long n);       // 0 at the end of the data
 long write(int fd, void *buf, long n);
 long pread(int fd, void *buf, long n, long off);           // at off; the position stays
 long pwrite(int fd, const void *buf, long n, long off);
-int getuid();                       // 0: there are no users (getgid, geteuid, getegid too)
+int getuid();                       // from the program's subject, 0: the system (getgid, geteuid, getegid too)
 int geteuid();
 int getgid();
 int getegid();

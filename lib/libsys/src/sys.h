@@ -53,6 +53,9 @@
 #define MX_SYS_CPRNG_ADD_ENTROPY 1051
 #define MX_SYS_INPUT_CONNECT    1060
 #define MX_SYS_NET_CONNECT      1061
+#define MX_SYS_SUBJECT_SELF     1070
+#define MX_SYS_SUBJECT_CREATE   1071
+#define MX_SYS_SUBJECT_INFO     1072
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
 typedef struct mx_sys_channel_read_args {

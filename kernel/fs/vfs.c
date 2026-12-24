@@ -31,6 +31,7 @@
 #include <mm/kheap.h>
 #include <mm/pagecache.h>
 #include <proc/mutex.h>
+#include <proc/subject.h>
 #include <shared/poll.h>
 #include <shared/errno.h>
 #include <shared/fcntl.h>
@@ -572,10 +573,22 @@ static int prepare(char *path, char *out) {
 /* Operations by path                                                        */
 /* ------------------------------------------------------------------------- */
 
+static int stat_path(const char *p, vfs_stat_t *st);
+
 int vfs_stat(char *path, vfs_stat_t *st) {
     char p[VFS_PATH_LEN];
     if(!prepare(path, p))
         return VFS_EINVAL;
+    if(!subject_path_visible(p))
+        return VFS_EACCES;
+    int r = stat_path(p, st);
+    if(r == VFS_OK && (st->mode & 0222) && subject_path_check(p, H_SUBJECT_PATH_WRITE) < 0)
+        st->mode &= ~0222;
+    return r;
+}
+
+// p is normalized, the path rules were checked
+static int stat_path(const char *p, vfs_stat_t *st) {
     memset(st, 0, sizeof(*st));
     char kids[1][VFS_NAME_MAX + 1];
     const char *rest;
@@ -653,10 +666,19 @@ static int drv_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
  * Entry number index of a directory. "/" lists the mounts.
  * Returns 1 if it exists, 0 after the last one, < 0 on errors
  */
+static int readdir_path(const char *p, int index, vfs_dirent_t *out);
+
 int vfs_readdir(char *path, int index, vfs_dirent_t *out) {
     char p[VFS_PATH_LEN];
     if(!prepare(path, p) || index < 0)
         return VFS_EINVAL;
+    if(subject_path_check(p, H_SUBJECT_PATH_READ) < 0)
+        return VFS_EACCES;
+    return readdir_path(p, index, out);
+}
+
+// p is normalized, the path rules were checked (an open directory: when it was opened)
+static int readdir_path(const char *p, int index, vfs_dirent_t *out) {
     static char kids[MAX_CHILDREN][VFS_NAME_MAX + 1];
     static mutex_t kids_lock = MUTEX_INIT;
     mutex_lock(&kids_lock);
@@ -735,6 +757,8 @@ static int create(char *path, int type) {
         return VFS_EINVAL;
     if(p[0] == 0)
         return VFS_EEXIST;
+    if(subject_name_check(p) < 0)
+        return VFS_EACCES;
     const char *rest;
     mount_t *m = mount_get(p, &rest);
     if(m == NULL)
@@ -793,6 +817,9 @@ int vfs_remove(char *path, int how) {
     char last[VFS_NAME_MAX + 1];
     if(!prepare(path, p))
         return VFS_EINVAL;
+    if(!(how & VFS_RM_KERNEL) && subject_name_check(p) < 0)
+        return VFS_EACCES;
+    how &= ~VFS_RM_KERNEL;
     if(p[0] == 0 || is_mount_point(p) || has_mounts_inside(p))
         return how == VFS_RM_FILE ? VFS_EISDIR : VFS_EBUSY;
     const char *rest;
@@ -840,6 +867,8 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
     char oname[VFS_NAME_MAX + 1], nname[VFS_NAME_MAX + 1];
     if(!prepare(oldpath, po) || !prepare(newpath, pn))
         return VFS_EINVAL;
+    if(subject_name_check(po) < 0 || subject_name_check(pn) < 0)
+        return VFS_EACCES;
     if(po[0] == 0 || pn[0] == 0 || is_mount_point(po) || is_mount_point(pn) ||
        has_mounts_inside(po) || has_mounts_inside(pn))
         return VFS_EBUSY;
@@ -939,7 +968,17 @@ static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
  * O_APPEND, O_NONBLOCK, O_DIRECTORY, O_NOCTTY (O_CLOEXEC is the caller's).
  * Directories open read only (VFS_DIR)
  */
+static vfile_t *open_path(char *path, int flags, int checked, int *err);
+
 vfile_t *vfs_open_flags(char *path, int flags, int *err) {
+    return open_path(path, flags, 1, err);
+}
+
+vfile_t *vfs_open_kernel(char *path, int flags, int *err) {
+    return open_path(path, flags, 0, err);
+}
+
+static vfile_t *open_path(char *path, int flags, int checked, int *err) {
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
     int dummy;
@@ -955,6 +994,14 @@ vfile_t *vfs_open_flags(char *path, int flags, int *err) {
         return NULL;
     }
     int m_flags = (acc == O_RDONLY) ? VFS_READ : (acc == O_WRONLY) ? VFS_WRITE : (VFS_READ | VFS_WRITE);
+    if(checked) {
+        uint32_t want = ((m_flags & VFS_READ) ? H_SUBJECT_PATH_READ : 0) |
+                        ((m_flags & VFS_WRITE) ? H_SUBJECT_PATH_WRITE : 0);
+        if(subject_path_check(p, want) < 0) {
+            *err = VFS_EACCES;
+            return NULL;
+        }
+    }
     if(flags & O_APPEND)
         m_flags |= VFS_APPEND;
     if(flags & O_NONBLOCK)
@@ -979,7 +1026,7 @@ vfile_t *vfs_open_flags(char *path, int flags, int *err) {
             if(r == VFS_OK) {
                 if(m->readonly)
                     r = VFS_EROFS;
-                else if(dir->ops->create == NULL)
+                else if(dir->ops->create == NULL || (checked && subject_name_check(p) < 0))
                     r = VFS_EACCES;
                 else
                     r = dir->ops->create(dir, last, FS_FILE, &vn);
@@ -1028,7 +1075,7 @@ vfile_t *vfs_open_flags(char *path, int flags, int *err) {
     if(f == NULL && (r == VFS_ENOENT || r == VFS_ENOTDIR) && vdir_mnt) {
         // "/" without a root filesystem, "/mnt", the way to a mount point
         vfs_stat_t st;
-        if(vfs_stat(p, &st) == VFS_OK && st.type == FS_DIR) {
+        if(stat_path(p, &st) == VFS_OK && st.type == FS_DIR) {
             if((flags & O_CREAT) && (flags & O_EXCL))
                 r = VFS_EEXIST;
             else if(acc != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))
@@ -1365,7 +1412,7 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
     if(pos >= 2) {
         if(pos - 2 > 0x7FFFFFFF)
             return 0;
-        return vfs_readdir(f->dpath, (int) (pos - 2), out);
+        return readdir_path(f->dpath, (int) (pos - 2), out);
     }
     memset(out, 0, sizeof(*out));
     strcpy(out->name, pos == 0 ? "." : "..");
@@ -1378,6 +1425,6 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
         vfs_normalize_path(p);
     }
     vfs_stat_t st;
-    out->ino = (vfs_stat(p, &st) == VFS_OK) ? st.ino : path_ino(p);
+    out->ino = (stat_path(p, &st) == VFS_OK) ? st.ino : path_ino(p);
     return 1;
 }

@@ -11,6 +11,7 @@
 #include <net/uaccess.h>
 #include <shared/errno.h>
 #include <shared/string.h>
+#include <proc/subject.h>
 
 struct netdev *wireless_dev(int ifindex) {
     if(ifindex > 0) {
@@ -34,6 +35,9 @@ int wireless_ioctl(uint64_t request, void *user_argument) {
     default:
         return -ENOIOCTLCMD;
     }
+    if((request == SIOCWIFISCAN || request == SIOCWIFICONNECT || request == SIOCWIFIDISCONNECT) &&
+       !subject_privileged(H_SUBJECT_PRIV_NET))
+        return -EPERM;
     netdev_t *dev = wireless_dev(0);
     if(dev == NULL)
         return -ENODEV;

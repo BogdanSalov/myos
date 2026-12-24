@@ -99,6 +99,7 @@ void tty_hangup(tty_t *t);              // SIGHUP to the foreground group, reads
 // Sessions
 int tty_set_fg(process_t *me, int pgid, int only_if_fg);   // 1 if me has a terminal
 int tty_ctty_index(process_t *p);       // -1 if none
+int tty_is_ctty(process_t *p, tty_t *t);    // t is its controlling terminal (tty lock held)
 int tty_is_fg(process_t *p);            // its group is the foreground of its terminal
 int tty_ctty_peek(process_t *p);        // tty_ctty_index without the lock (under sched_lock)
 void tty_make_ctty(process_t *p, tty_t *t);  // p leads a session: t becomes its terminal

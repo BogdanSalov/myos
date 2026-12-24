@@ -118,6 +118,9 @@ typedef struct proc {
     struct kobject *hobj;
     int32_t *h_startup;
     int h_startup_n;
+    // On whose behalf it runs (kernel/proc/subject.c), NULL: the system. Set before
+    // the process can run, never changed; one reference
+    struct subject *subject;
 } process_t;
 
 // Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
@@ -136,12 +139,15 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
  * split), and setup(p, ctx), the last step before the new process can run
  * (0, or -errno: it doesn't start)
  */
+struct subject;
 typedef struct proc_start_opts {
     char **args;
     int *lens;                      // without the 0
     int nargs;
     int (*setup)(process_t *p, void *ctx);
     void *ctx;
+    int set_subject;                // run it as subject (NULL: the system) instead of the
+    struct subject *subject;        // caller's (the caller keeps its reference)
 } proc_start_opts_t;
 int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err);

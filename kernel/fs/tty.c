@@ -54,6 +54,7 @@
 #include <shared/errno.h>
 #include <shared/poll.h>
 #include <shared/termios.h>
+#include <proc/subject.h>
 
 static tty_t tty_store[TTY_MAX];   // never freed: fg_pgid is read without the lock
 static tty_t *ttys[TTY_MAX];        // NULL: never used
@@ -315,6 +316,10 @@ static tty_t *ctty_of(process_t *p) {
     return (t && t->used && t->gen == p->ctty_gen) ? t : NULL;
 }
 
+int tty_is_ctty(process_t *p, tty_t *t) {
+    return ctty_of(p) == t;
+}
+
 // A live process of group pgid in session sid
 static int group_in_session(int pgid, int sid) {
     int found = 0;
@@ -562,6 +567,8 @@ static int user_buf(void *arg, uint64_t len, int write) {
 int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
     process_t *me = get_cur_proc();
     int r = 0, sig = 0, sig_pgid = 0;
+    if(req == TIOCCONS && !subject_privileged(H_SUBJECT_PRIV_CONSOLE))
+        return -EPERM;
     switch(req) {
         case TCGETS:
         case TIOCGWINSZ:

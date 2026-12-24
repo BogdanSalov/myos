@@ -234,6 +234,7 @@ int vfs_delete(char *path);
 // directory), VFS_RM_DIR (rmdir: ENOTDIR for a file)
 #define VFS_RM_FILE     1
 #define VFS_RM_DIR      2
+#define VFS_RM_KERNEL   4   // or-ed: the kernel's own file, no path rules
 int vfs_remove(char *path, int how);
 // rename(2): same mount (else EXDEV); flags VFS_RENAME_NOREPLACE
 #define VFS_RENAME_NOREPLACE 1
@@ -243,6 +244,9 @@ int vfs_rename(char *oldpath, char *newpath, int flags);
 vfile_t *vfs_open(char *path, char *mode, int *err);
 // open(2) flags (O_RDONLY... of lib/fcntl.h; O_CLOEXEC is for the caller)
 vfile_t *vfs_open_flags(char *path, int flags, int *err);
+// The same for a file the kernel uses itself: the path rules of the running
+// program's subject (kernel/proc/subject.c) don't apply
+vfile_t *vfs_open_kernel(char *path, int flags, int *err);
 int vfs_fstat(vfile_t *f, vfs_stat_t *st);
 // The next entry of an open directory (f->pos counts them; "." and ".." first):
 // 1 / 0 at the end / < 0. Doesn't move f->pos

@@ -14,6 +14,7 @@
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/fd.h>
+#include <proc/subject.h>
 #include <mm/paging.h>
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
@@ -138,13 +139,13 @@ uint64_t sys_memfd_create(uint64_t uname, uint64_t flags) {
         uint32_t n = __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED);
         snprintf(path, sizeof(path), "/dev/shm/.memfd-%d-%u", cur()->thread_list->pid, n);
         int r;
-        vfile_t *f = vfs_open_flags(path, O_RDWR | O_CREAT | O_EXCL, &r);
+        vfile_t *f = vfs_open_kernel(path, O_RDWR | O_CREAT | O_EXCL, &r);
         if(f == NULL) {
             if(r == -EEXIST)
                 continue;
             return R(r);
         }
-        vfs_remove(path, VFS_RM_FILE);
+        vfs_remove(path, VFS_RM_FILE | VFS_RM_KERNEL);
         int fd = fd_install(cur(), 0, f, (flags & MFD_CLOEXEC) ? 1 : 0);
         if(fd < 0) {
             vfs_close(f);
@@ -282,6 +283,9 @@ uint64_t sys_faccessat(uint64_t dirfd, uint64_t path, uint64_t mode, uint64_t fl
         r = vfs_stat(abs, &vs);
         if(r == 0 && slash && vs.type != FS_DIR)
             r = -ENOTDIR;
+        uint32_t want = ((mode & (R_OK | X_OK)) ? H_SUBJECT_PATH_READ : 0) | ((mode & W_OK) ? H_SUBJECT_PATH_WRITE : 0);
+        if(r == 0 && subject_path_check(abs, want) < 0)
+            r = -EACCES;
     }
     if(r < 0)
         return R(r);

@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <termios.h>
 #include <system_calls.h>
+#include <handle.h>
 #include <time.h>
 
 #include <errno.h>
@@ -356,20 +357,27 @@ int uname(struct utsname *u) {
     return (int) syscall(SYS_UNAME, (long) u, 0, 0, 0, 0);
 }
 
+// The kernel has no users: the ids are in the badge of the program's subject,
+// uid in the low half, gid in the high one (lib/musl/overlay does the same)
+static uint64_t subject_ids() {
+    h_subject_info_t info;
+    return syscall(SYS_SUBJECT_INFO, H_INVALID, (long) &info, 0, 0, 0) < 0 ? (uint64_t) -1 : info.badge;
+}
+
 int getuid() {
-    return (int) syscall(SYS_GETUID, 0, 0, 0, 0, 0);
+    return (int) (uint32_t) subject_ids();
 }
 
 int geteuid() {
-    return (int) syscall(SYS_GETEUID, 0, 0, 0, 0, 0);
+    return getuid();
 }
 
 int getgid() {
-    return (int) syscall(SYS_GETGID, 0, 0, 0, 0, 0);
+    return (int) (subject_ids() >> 32);
 }
 
 int getegid() {
-    return (int) syscall(SYS_GETEGID, 0, 0, 0, 0, 0);
+    return getgid();
 }
 
 int getrlimit(int resource, struct rlimit *rl) {
