@@ -1328,9 +1328,18 @@ Makefile почищено від цілей, якими не користуют�
 
 Перевірено: `make` без попереджень; `test/run-test.sh` (systest, UEFI) з 1 і 4 CPU — 0 помилок; `test/desktop-e2e-test.sh` — пройдено; вручну в режимі `single`: `compositor` з `term`, `textedit` і `pngview` у вікнах, порівняння `/proc/meminfo` зі старим ядром.
 
+## musl без `/etc`
+
+У MyOS немає каталогу `/etc`: налаштування лежать у `/config`. Але musl шукав свої файли в `/etc`, а лінкер на старті програм — `/system/etc/ld-musl-x86_64.path`.
+
+- **`MUSL_PATHS`** (`lib/musl/build.mk`): у копії джерел `build/musl/src` (`third_party/musl` без змін) `resolv.conf` → `/config/net/dns.cfg` (формат той самий, тож сервери спільні з netd), `hosts` і `services` → `/config/net/`, `mtab` → `/proc/mounts`, файл шляхів лінкера → `/config/ld.path`, решта `/etc/*` → `/config/*`. Заголовки (`paths.h`, `shadow.h`, `mntent.h`, `resolv.h`) — так само.
+- Збірка зупиняється, якщо в `libc.so` лишився шлях у `/etc` (наприклад, після оновлення musl).
+
+Перевірено: `make` без попереджень; у `build/bin`, `build/rootfs`, ядрі й завантажувачі немає рядка `/etc/`; `test/run-test.sh` (systest, UEFI) з 1 і 4 CPU — 0 помилок; зібраний `libc.so` у chroot на Linux читає `/config/ld.path`, `/config/localtime`, `/config/passwd`, `/config/net/{hosts,services,dns.cfg}`.
+
 ## Що лишилося
 - Оболонка запускає програми через `spawn`, а не `fork` + `exec`. Потоки є (`clone`, pthread у бібліотеці, див. «Потоки: `clone` і базовий pthread»), але stdio без замків і немає `pthread_cancel`. Файлові виклики — як у POSIX, але без прав доступу й посилань (див. «Файли за POSIX»).
-- musl: на ньому програми користувача й графіка; на вбудованій `lib/libc` лишаються `init`, `seatd`, `consoled`, `netd`, `fontd`, `audiod`, `appd`, `sh` і `systest`. `/etc` (`resolv.conf`, `hosts`, `passwd`, `localtime`) немає: імена резолвить netd, час — UTC. `memfd_create` — файл tmpfs, а не VMO. Реєстр служб губиться при `fork` + `exec` (є `spawnvp` з `libmyos`). Права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).
+- musl: на ньому програми користувача й графіка; на вбудованій `lib/libc` лишаються `init`, `seatd`, `consoled`, `netd`, `fontd`, `audiod`, `appd`, `sh` і `systest`. Файлів `/config/localtime`, `/config/passwd`, `/config/group`, `/config/net/hosts` немає: час — UTC, імена резолвить netd. `system()` і `popen()` musl шукають `/bin/sh`, якого в MyOS немає. `memfd_create` — файл tmpfs, а не VMO. Реєстр служб губиться при `fork` + `exec` (є `spawnvp` з `libmyos`). Права сторінок — без NX. Немає `epoll`, `eventfd`, `timerfd`, `signalfd`, `inotify`, `statx`, `utimensat`; `mremap` лише зменшує, `madvise(MADV_DONTNEED)` дає `EINVAL`; межі `rlimit` сталі; `vfork` копіює пам'ять, як `fork` (батько лише чекає `execve`).
 - Не підтримується exFAT. Операції одного FAT-диска йдуть по черзі (замок на монтування).
 - Диски: одна команда за раз, NCQ і кілька черг NVMe не використовуються. Переривання PCI без MSI (лінії INTx) в режимі APIC не маршрутизуються, бо для цього потрібен інтерпретатор AML; такі пристрої опитуються.
 - Кілька процесорів: черга на кожне ядро з балансуванням, переривання пристроїв розподілені між ядрами (лише при старті, не за навантаженням). NMI watchdog лише на першому процесорі; пріоритетів планування немає; x2APIC лише з ідентифікаторами APIC до 255 (без переназначення переривань).
