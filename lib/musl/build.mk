@@ -28,6 +28,7 @@ MUSL_SPECS := $(MUSL_BUILD)/musl-gcc.specs
 # PT_INTERP = MUSL_LDSO; -static, -static-pie, -shared work as usual
 MUSL_CC := $(CC) -specs $(MUSL_SPECS)
 
+# system() and popen() run /apps/sh -c: there is no /bin/sh either.
 # sed script: musl's paths -> the ones of MyOS. The library path file loses the
 # <ldso dir>/.. prefix; the last line takes every /etc file not named above it
 MUSL_PATHS := \
@@ -38,7 +39,8 @@ MUSL_PATHS := \
 	-e 's|/etc/hosts|/config/net/hosts|g' \
 	-e 's|/etc/services|/config/net/services|g' \
 	-e 's|/etc/mtab|/proc/mounts|g' \
-	-e 's|/etc/|/config/|g'
+	-e 's|/etc/|/config/|g' \
+	-e 's|/bin/sh|/apps/sh|g'
 
 # The tree copied onto the root of every disk (tools/make-disk.sh, tools/usb.sh)
 ROOTFS := $(BUILD)/rootfs
@@ -62,7 +64,7 @@ $(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk
 		--enable-shared --enable-static > configure.log 2>&1
 	$(MUSL_MAKE) -j$(MUSL_JOBS) > $(MUSL_BUILD)/make.log 2>&1 || { tail -20 $(MUSL_BUILD)/make.log; exit 1; }
 	$(MUSL_MAKE) install DESTDIR="$(abspath $(MUSL_SYSROOT))" > $(MUSL_BUILD)/install.log 2>&1
-	@! grep -aq '/etc/' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc"; exit 1; }
+	@! grep -aqE '/etc/|/bin/sh' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc or /bin/sh"; exit 1; }
 	@echo "musl $$(cat $(MUSL_SRC)/VERSION): $(MUSL_SYSROOT)"
 	touch $@
 MUSL_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
