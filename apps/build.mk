@@ -20,4 +20,4 @@ $(NATIVE_APPS): $(USER_LIB_OBJ) $(USER_LD) $(FONTLIB) $(LIBSYS)
 # linker after it); each .so prerequisite becomes a DT_NEEDED
 $(MUSL_APPS): $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
-	$(MUSL_CC) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(filter %.so,$^)
+	$(MUSL_CC) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(call so_files,$^)

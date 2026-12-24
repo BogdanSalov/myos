@@ -1,5 +1,6 @@
 # Dynamic linking test (systest test_dynamic): dyntest (PIE) needs libdyntest.so and
-# dlopens libdynplug.so (which needs libdyntest.so), both in /system/libs
+# dlopens libdynplug.so (which needs libdyntest.so), both in /system/libs. Also decodes a
+# PNG with libimage.so, which brings in libpng16.so.16 and libz.so.1
 ROOTFS_FILES += $(ULIB)/libdyntest.so $(ULIB)/libdynplug.so
 OPTIONAL_APPS += $(BIN)/dyntest
 $(ULIB)/libdyntest.so: apps/dyntest/libdyntest.c $(MUSL_SPECS) $(ROOTFS)$(MUSL_LDSO)
@@ -7,6 +8,7 @@ $(ULIB)/libdyntest.so: apps/dyntest/libdyntest.c $(MUSL_SPECS) $(ROOTFS)$(MUSL_L
 	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s -Wl,-soname,libdyntest.so $< -o $@
 $(ULIB)/libdynplug.so: apps/dyntest/libdynplug.c $(ULIB)/libdyntest.so $(MUSL_SPECS)
 	$(MUSL_CC) -shared -fPIC -O2 -Wall -Werror -s -Wl,-soname,libdynplug.so $< $(ULIB)/libdyntest.so -o $@
-$(BIN)/dyntest: apps/dyntest/dyntest.c $(ULIB)/libdyntest.so $(ULIB)/libdynplug.so $(MUSL_SPECS)
+$(BIN)/dyntest: apps/dyntest/dyntest.c $(ULIB)/libdyntest.so $(ULIB)/libimage.so $(ULIB)/libdynplug.so $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
-	$(MUSL_CC) -fPIE -pie -O2 -Wall -Werror -s $< $(ULIB)/libdyntest.so -o $@
+	$(MUSL_CC) -fPIE -pie -O2 -Wall -Werror -s -I lib/libimage/include -Wl,-rpath-link,$(ULIB) \
+		$< $(ULIB)/libdyntest.so $(ULIB)/libimage.so -o $@
