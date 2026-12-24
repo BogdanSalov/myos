@@ -1437,6 +1437,17 @@ static const char *resolve_program(const char *name, char *out, size_t capacity)
     return name;
 }
 
+// The subject of a client (closed here) is this program's own, or the system's
+static int same_subject(mx_handle_t subject) {
+    if(subject == MX_HANDLE_INVALID)
+        return 1;
+    mx_subject_info_t own, client;
+    int same = mx_subject_get_info(MX_HANDLE_INVALID, &own) == MX_OK &&
+               mx_subject_get_info(subject, &client) == MX_OK && own.koid == client.koid;
+    mx_handle_close(subject);
+    return same;
+}
+
 /**
  * Starts cmd ("term"). shell: with a connection of its own, made here
  * (a kernel channel endpoint), which is privileged: panels,
@@ -1687,8 +1698,8 @@ int main(int argc, char **argv) {
             int who = (int) (int64_t) res[k].cookie;
             if(who == W_SERVICE) {
                 for(;;) {
-                    mx_handle_t channel = MX_HANDLE_INVALID;
-                    mx_status_t st = mx_svc_accept(gui_service, MX_MSEC(0), &channel);
+                    mx_handle_t channel = MX_HANDLE_INVALID, subject;
+                    mx_status_t st = mx_svc_accept_client(gui_service, MX_MSEC(0), &channel, &subject);
                     if(st == MX_ERR_TIMED_OUT)
                         break;
                     if(st != MX_OK) {
@@ -1698,6 +1709,8 @@ int main(int argc, char **argv) {
                     int slot = -1;
                     for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
                         if(!clients[i].active) slot = i;
+                    // A desktop is for the programs of one subject (and the system's)
+                    if(!same_subject(subject)) slot = -1;
                     if(slot < 0) {
                         mx_handle_close(channel);
                         continue;

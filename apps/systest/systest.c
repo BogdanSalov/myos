@@ -52,6 +52,8 @@ void test_threads(char *self, void (*check)(char *what, int ok));
 void test_kobjects(char *self, void (*check)(char *what, int ok));
 void test_tasks(char *self, void (*check)(char *what, int ok));
 int task_child(int argc, char **argv);
+void test_subjects(char *self, void (*check)(char *what, int ok));
+int subject_child(int argc, char **argv);
 void test_wpa2(void (*check)(char *what, int ok));
 
 static int strstr_simple(char *text, char *word) {
@@ -5230,6 +5232,8 @@ int main(int argc, char **argv, char **envp) {
     }
     if(argc > 1 && strcmp(argv[1], "htask") == 0)
         return task_child(argc, argv);
+    if(argc > 1 && strcmp(argv[1], "subject") == 0)
+        return subject_child(argc, argv);
     if(argc > 1 && strcmp(argv[1], "exectls") == 0)
         return exec_tls_ok() ? 0 : 1;
     if(argc > 1 && strcmp(argv[1], "overflow") == 0)
@@ -5309,6 +5313,7 @@ int main(int argc, char **argv, char **envp) {
     test_kobjects(argv[0], check);
     test_handle_fd();
     test_tasks(argv[0], check);
+    test_subjects(argv[0], check);
     test_init(argv[0]);
     test_wpa2(check);
 

@@ -64,7 +64,7 @@ static int enabled = 0;         // we have the screen
 static keymap_t km;
 static int ready = 0;           // the screens exist (after the first enable)
 static mx_handle_t registry = MX_HANDLE_INVALID;   // init's registry (startup handle 0)
-static char sh_path[128];
+static char login_path[128];
 static gui_canvas_t glyph_canvas;
 
 /* ------------------------------------------------------------------------- */
@@ -113,8 +113,8 @@ static void reply(void *ctx, const char *s, int n) {
         write(c->master, (char *) s, n);
 }
 
-// sh in PATH, as execvp would find it
-static int find_sh() {
+// login in PATH, as execvp would find it
+static int find_login() {
     const char *path = getenv("PATH");
     if(path == NULL)
         path = "/apps/core:/apps";
@@ -122,10 +122,10 @@ static int find_sh() {
         const char *end = strchr(path, ':');
         int len = end ? (int) (end - path) : (int) strlen(path);
         struct stat st;
-        if(len > 0 && len + 4 < (int) sizeof(sh_path)) {
-            memcpy(sh_path, path, len);
-            strcpy(sh_path + len, "/sh");
-            if(stat(sh_path, &st) == 0 && S_ISREG(st.st_mode))
+        if(len > 0 && len + 7 < (int) sizeof(login_path)) {
+            memcpy(login_path, path, len);
+            strcpy(login_path + len, "/login");
+            if(stat(login_path, &st) == 0 && S_ISREG(st.st_mode))
                 return 0;
         }
         if(end == NULL)
@@ -136,12 +136,12 @@ static int find_sh() {
 }
 
 /*
- * sh on the slave: spawned with the slave as its descriptors 0-2 (ours for the
+ * login (which starts the shell of the user) on the slave: spawned with the slave as its descriptors 0-2 (ours for the
  * moment of the call), in a new session with the slave as its terminal, with
  * a registry channel of its own
  */
 static mx_status_t spawn_shell(int slave) {
-    if(sh_path[0] == 0 && find_sh() < 0)
+    if(login_path[0] == 0 && find_login() < 0)
         return MX_ERR_NOT_FOUND;
     int saved[3];
     for(int k = 0; k < 3; k++) {
@@ -151,8 +151,8 @@ static mx_status_t spawn_shell(int slave) {
     mx_handle_t reg = MX_HANDLE_INVALID;
     if(registry != MX_HANDLE_INVALID && mx_svc_clone(registry, &reg) != MX_OK)
         reg = MX_HANDLE_INVALID;
-    char *argv[] = {"sh", NULL};
-    mx_spawn_t sp = { sh_path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_SESSION, NULL };
+    char *argv[] = {"login", NULL};
+    mx_spawn_t sp = { login_path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_SESSION, NULL };
     mx_handle_t proc = MX_HANDLE_INVALID;
     mx_status_t st = mx_spawn(&sp, &proc);
     if(st != MX_OK)
@@ -190,7 +190,7 @@ static void start_shell(int i) {
     close(slave);
     if(st != MX_OK || mx_handle_from_fd(c->master, MX_RIGHT_WAIT, &c->master_h) != MX_OK) {
         if(st != MX_OK)
-            fprintf(stderr, "consoled: sh: %s\n", strerror(-st));
+            fprintf(stderr, "consoled: login: %s\n", strerror(-st));
         close(c->master);
         c->master = -1;
         c->master_h = MX_HANDLE_INVALID;

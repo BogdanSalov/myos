@@ -11,6 +11,7 @@ $(BIN)/systest: $(BUILD)/user/apps/systest/systest.o \
 	$(BUILD)/user/apps/systest/threads.o \
 	$(BUILD)/user/apps/systest/kobjects.o \
 	$(BUILD)/user/apps/systest/tasks.o \
+	$(BUILD)/user/apps/systest/subjects.o \
 	$(BUILD)/user/apps/systest/wpa2.o \
 	$(BUILD)/user/kernel/drivers/net/mt7921e_crypto.o \
 	$(BUILD)/user/kernel/drivers/net/mt7921e_ccmp.o \

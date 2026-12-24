@@ -26,7 +26,7 @@
  * dialog has closed, so it may open another one.
  *
  * The dialog: a folder field at the top (type a path, Enter goes there) with
- * an Up button, places on the left (the root, /Desktop, /Documents, /tmp and
+ * an Up button, places on the left (the root, the home directory, its Desktop and Documents, /tmp and
  * the disks in /mnt), the folder's entries (folders first) with their sizes,
  * a name field, a type list made of the filters and the Open/Save and Cancel
  * buttons. Mouse: a click selects, a double click opens a folder or chooses

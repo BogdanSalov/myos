@@ -54,7 +54,7 @@
 #define MAX_STAGES  8
 #define MAX_WORDS   32
 #define HISTORY     32
-#define USER        "MyOS"
+#define USER        "MyOS"      // in the prompt, if $USER is not set
 
 static char line[LINE_LEN];
 static int line_len = 0, line_pos = 0;
@@ -120,7 +120,8 @@ static void error(char *what, char *why) {
 static void prompt() {
     if(getcwd(cwd, sizeof(cwd)) == NULL)
         cwd[0] = 0;
-    printf("%s %s $ ", USER, cwd[0] ? cwd : "/");
+    char *user = getenv("USER");
+    printf("%s %s $ ", user && user[0] ? user : USER, cwd[0] ? cwd : "/");
 }
 
 /* ------------------------------------------------------------------------- */
