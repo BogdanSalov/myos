@@ -429,7 +429,9 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | `libsys.so` | API над об'єктами ядра (`<libsys.h>`) |
 | `libgui.so`, `libfont.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
 | `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
-| `libapp.so`, `libaudio.so`, `libproctext.so`, `libpng.so`, `libz.so` | служба `app`, звук, розбір `/proc`, PNG і zlib |
+| `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
+| `libimage.so` | PNG → пікселі RGBA8 одним викликом (`<image.h>`), поверх libpng |
+| `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (`third_party/`, без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, програми — `MUSL_PROGRAMS += назва` і `$(BIN)/назва: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
@@ -443,7 +445,13 @@ gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
 gcc -specs $S -fPIE -pie -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # з прокладками MyOS
 ```
 
-Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`; її запускає `systest`.
+Для програм з Linux заголовки, статичні архіви й `.pc` оригінальних zlib і libpng лежать у sysroot musl (`build/musl/sysroot`), тож досить звичайних `-lz` і `-lpng16`:
+
+```bash
+make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # потім скопіювати pigz у /apps
+```
+
+Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`apps/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`, декодування PNG через `libimage`; її запускає `systest`.
 
 Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
 
