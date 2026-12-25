@@ -14,7 +14,7 @@ compile() {
         "${includes[@]}" "$@"
 }
 compile test/gui-incremental-test.c lib/libvtscreen/vtscreen.c lib/libinput/keymap.c \
-    lib/libgui/gui_{draw,regions,font,terminal,widget,controls,text_field,redraw,renderer}.c \
+    lib/libgui/gui_{draw,regions,font,terminal,widget,controls,edit,text_field,redraw,renderer}.c \
     lib/libfont/font_{ot,render}.c -o "$tmp/incremental"
 "$tmp/incremental" < "$font"
 compile test/gui-damage-test.c system/services/compositor/compositor_{damage,render,scene,window}.c \

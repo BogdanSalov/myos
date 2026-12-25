@@ -1,8 +1,10 @@
 #include <gui_table.h>
+#include <gui_edit.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
 #include <input.h>
 #include <myos.h>
+#include <string.h>
 
 #define PAD          6
 #define SCROLLBAR_W  8
@@ -213,6 +215,21 @@ static void header_click(gui_table_t *t, int x) {
     }
 }
 
+/* The cells of the selected row as shown, separated by tabs. */
+static void copy_row(gui_table_t *t) {
+    char text[GUI_TABLE_MAX_COLUMNS * 256];
+    size_t n = 0;
+    for(int c = 0; c < t->column_count; c++) {
+        uint32_t color = t->foreground;
+        if(c) text[n++] = '\t';
+        text[n] = 0;
+        if(t->cell) t->cell(t, t->selected, c, text + n, 255, &color);
+        text[n + 254] = 0;
+        n += strlen(text + n);
+    }
+    gui_clipboard_set(text, n);
+}
+
 static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
     gui_table_t *t = (gui_table_t *)widget;
     gui_rect_t r = gui_widget_window_bounds(widget);
@@ -256,6 +273,10 @@ static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
         return 1;
     }
     if(ev->type != GUI_KEY || !ev->value) return 0;
+    if(gui_edit_key(ev) == GUI_EDIT_COPY && t->selected >= 0) {
+        copy_row(t);
+        return 1;
+    }
     int page = gui_table_visible_rows(t);
     if(page < 1) page = 1;
     int cur = t->selected;

@@ -90,7 +90,8 @@ int tty_poll(tty_t *t);
 int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg);
 
 // The device side
-void tty_input(tty_t *t, const uint8_t *buf, uint64_t n);
+void tty_input(tty_t *t, const uint8_t *buf, uint64_t n);          // drops what doesn't fit
+uint64_t tty_input_fit(tty_t *t, const uint8_t *buf, uint64_t n);   // stops there: how much it took
 int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n);
 int tty_out_poll(tty_t *t);
 int tty_out_get(tty_t *t, uint8_t *c);  // one output byte (tty lock held), 0 if none
