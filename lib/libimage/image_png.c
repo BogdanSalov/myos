@@ -1,0 +1,117 @@
+#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <png.h>
+#include <image.h>
+
+/* Changed after setjmp, so it lives in memory and not in the registers longjmp restores */
+typedef struct {
+    const uint8_t *data;
+    size_t left;
+    int error;
+    uint8_t *rgba;
+} png_source_t;
+
+static void read_data(png_structp png, png_bytep out, size_t size) {
+    png_source_t *src = png_get_io_ptr(png);
+    if(size > src->left) {
+        src->error = IMAGE_EINPUT;
+        png_error(png, "truncated");
+    }
+    memcpy(out, src->data, size);
+    src->data += size;
+    src->left -= size;
+}
+
+/* The default handlers print to stderr */
+static void on_error(png_structp png, png_const_charp message) {
+    (void) message;
+    png_longjmp(png, 1);
+}
+
+static void on_warning(png_structp png, png_const_charp message) {
+    (void) png;
+    (void) message;
+}
+
+static void fail(png_structp png, png_source_t *src, int error) {
+    src->error = error;
+    png_error(png, "rejected");
+}
+
+int image_decode_png(const void *data, size_t size, image_t *out) {
+    if(!data || !out)
+        return IMAGE_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if(size < 8)
+        return IMAGE_EINPUT;
+    if(png_sig_cmp(data, 0, 8) != 0)
+        return IMAGE_EFORMAT;
+
+    png_source_t src = {data, size, IMAGE_EDATA, NULL};
+    png_infop info = NULL;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, on_error, on_warning);
+    if(png)
+        info = png_create_info_struct(png);
+    if(!info) {
+        png_destroy_read_struct(&png, NULL, NULL);
+        return IMAGE_ENOMEM;
+    }
+    if(setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, NULL);
+        free(src.rgba);
+        return src.error;
+    }
+
+    png_set_read_fn(png, &src, read_data);
+    // The size is checked below, with an error code of its own
+    png_set_user_limits(png, PNG_UINT_31_MAX, PNG_UINT_31_MAX);
+    png_read_info(png, info);
+    uint32_t width = png_get_image_width(png, info), height = png_get_image_height(png, info);
+    if(width > IMAGE_MAX_DIM || height > IMAGE_MAX_DIM || (uint64_t) width * height > IMAGE_MAX_PIXELS)
+        fail(png, &src, IMAGE_ESIZE);
+
+    png_set_expand(png);            // palette, 1-4 bit gray and tRNS → 8 bit samples and alpha
+    png_set_strip_16(png);
+    png_set_gray_to_rgb(png);
+    png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
+    int passes = png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+
+    size_t stride = (size_t) width * 4;
+    if(png_get_rowbytes(png, info) != stride)
+        fail(png, &src, IMAGE_EDATA);
+    src.rgba = malloc(stride * height);
+    if(!src.rgba)
+        fail(png, &src, IMAGE_ENOMEM);
+    for(int pass = 0; pass < passes; pass++)
+        for(uint32_t y = 0; y < height; y++)
+            png_read_row(png, src.rgba + y * stride, NULL);
+    png_read_end(png, NULL);
+    png_destroy_read_struct(&png, &info, NULL);
+
+    out->width = width;
+    out->height = height;
+    out->rgba = src.rgba;
+    return IMAGE_OK;
+}
+
+void image_free(image_t *image) {
+    if(!image)
+        return;
+    free(image->rgba);
+    memset(image, 0, sizeof(*image));
+}
+
+const char *image_strerror(int code) {
+    switch(code) {
+        case IMAGE_OK:      return "ok";
+        case IMAGE_EINVAL:  return "invalid argument";
+        case IMAGE_EFORMAT: return "not a PNG file";
+        case IMAGE_EDATA:   return "corrupt image data";
+        case IMAGE_EINPUT:  return "truncated file";
+        case IMAGE_ESIZE:   return "image too large";
+        case IMAGE_ENOMEM:  return "out of memory";
+        default:            return "unknown error";
+    }
+}

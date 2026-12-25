@@ -42,8 +42,6 @@
 #include <myos.h>
 #include <proctext.h>
 #include <libsys.h>
-#include <png.h>
-#include <zlib.h>
 
 /*
  * Tests and demos of the system calls
@@ -4137,49 +4135,6 @@ static void test_seat() {
     check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
-/* lib/libz/zlib.c and lib/libpng/png.c (the compositor's wallpaper) */
-static void test_png() {
-    // zlib.compress(b"hello hello hello hello, MyOS", 9): a back reference
-    static const uint8_t z[] = {
-        0x78, 0xda, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x75, 0x14, 0x7c, 0x2b, 0xfd,
-        0x83, 0x01, 0xa1, 0x61, 0x0a, 0x65
-    };
-    char out[64];
-    size_t used = 0, got = 0;
-    check("inflate: zlib stream", inflate_zlib(z, sizeof(z), (uint8_t *) out, sizeof(out), &used, &got) == INFLATE_OK &&
-          used == sizeof(z) && got == 29 && memcmp(out, "hello hello hello hello, MyOS", 29) == 0);
-    check("inflate: output too small", inflate_zlib(z, sizeof(z), (uint8_t *) out, 10, &used, &got) == INFLATE_EOUTPUT);
-    uint8_t bad[sizeof(z)];
-    memcpy(bad, z, sizeof(z));
-    bad[sizeof(z) - 1] ^= 1;
-    check("inflate: Adler-32 is checked", inflate_zlib(bad, sizeof(bad), (uint8_t *) out, sizeof(out), &used, &got) ==
-          INFLATE_ECHECKSUM);
-
-    // 3x2 RGBA8: row 0 filter None, row 1 filter Sub
-    static const uint8_t png[] = {
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x9d, 0x74, 0x66,
-        0x1a, 0x00, 0x00, 0x00, 0x1b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
-        0x1f, 0x08, 0x1b, 0x40, 0x14, 0x23, 0x97, 0x88, 0x9c, 0x06, 0x23, 0x10, 0x30, 0x01, 0x01, 0x00,
-        0x5e, 0xeb, 0x04, 0xee, 0x8a, 0x76, 0x6f, 0x2e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
-        0xae, 0x42, 0x60, 0x82
-    };
-    static const uint8_t want[24] = {
-        255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0,
-        10, 20, 30, 40, 11, 21, 31, 41, 13, 23, 33, 43
-    };
-    PngImage img = {0};
-    check("png: 3x2 RGBA with filters", png_decode(png, sizeof(png), &img) == PNG_OK && img.width == 3 &&
-          img.height == 2 && img.rgba != NULL && memcmp(img.rgba, want, sizeof(want)) == 0);
-    png_free(&img);
-    uint8_t broken[sizeof(png)];
-    memcpy(broken, png, sizeof(png));
-    broken[50] ^= 0x40;     // inside IDAT: its CRC no longer matches
-    check("png: chunk CRC is checked", png_decode(broken, sizeof(broken), &img) == PNG_ECRC && img.rgba == NULL);
-    check("png: a truncated file", png_decode(png, 60, &img) == PNG_EINPUT);
-    check("png: not a PNG", png_decode(z, sizeof(z), &img) == PNG_EINPUT || png_decode(z, sizeof(z), &img) == PNG_EFORMAT);
-}
-
 static void test_compositor() {
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
@@ -5362,7 +5317,6 @@ int main(int argc, char **argv, char **envp) {
     test_console();
     test_keys_screen();
     test_seat();
-    test_png();
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
     test_handle_fd();

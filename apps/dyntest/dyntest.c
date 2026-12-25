@@ -4,7 +4,8 @@
  * linker maps libc and libdyntest.so (/system/libs, its only default path) with mmap,
  * relocates them and runs the constructors. Checks calls both ways, data, TLS of the
  * program and of a library (also in a new thread), dlopen/dlsym/dladdr, the
- * auxiliary vector and fork + exec of a dynamic program.
+ * auxiliary vector, fork + exec of a dynamic program and PNG decoding (libimage →
+ * libpng16.so.16 → libz.so.1).
  * Prints "dyntest: N failed" (systest looks for "dyntest: 0 failed")
  */
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <pthread.h>
 #include <sys/auxv.h>
 #include <sys/wait.h>
+#include <image.h>
 
 extern int dyn_counter;
 extern __thread int dyn_tls;
@@ -47,6 +49,31 @@ static void *thread_fn(void *arg) {
     dyn_tls = 100;
     main_tls = 200;
     return (void *) (long) ok;
+}
+
+static void test_image(void) {
+    // 3x2 RGBA8: row 0 filter None, row 1 filter Sub
+    static const unsigned char png[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x9d, 0x74, 0x66,
+        0x1a, 0x00, 0x00, 0x00, 0x1b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+        0x1f, 0x08, 0x1b, 0x40, 0x14, 0x23, 0x97, 0x88, 0x9c, 0x06, 0x23, 0x10, 0x30, 0x01, 0x01, 0x00,
+        0x5e, 0xeb, 0x04, 0xee, 0x8a, 0x76, 0x6f, 0x2e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+        0xae, 0x42, 0x60, 0x82
+    };
+    static const unsigned char want[24] = {
+        255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0,
+        10, 20, 30, 40, 11, 21, 31, 41, 13, 23, 33, 43
+    };
+    image_t img;
+    check("png: 3x2 RGBA with filters", image_decode_png(png, sizeof(png), &img) == IMAGE_OK && img.width == 3 &&
+          img.height == 2 && memcmp(img.rgba, want, sizeof(want)) == 0);
+    image_free(&img);
+    unsigned char broken[sizeof(png)];
+    memcpy(broken, png, sizeof(png));
+    broken[50] ^= 0x40;     // inside IDAT: its CRC no longer matches
+    check("png: chunk CRC is checked", image_decode_png(broken, sizeof(broken), &img) == IMAGE_EDATA && !img.rgba);
+    check("png: a truncated file", image_decode_png(png, 60, &img) == IMAGE_EINPUT && !img.rgba);
 }
 
 int main(int argc, char **argv) {
@@ -110,6 +137,8 @@ int main(int argc, char **argv) {
         check("dlclose", dlclose(h) == 0);
     }
     check("dlopen of a missing library fails", dlopen("libnothere.so", RTLD_NOW) == NULL && dlerror() != NULL);
+
+    test_image();
 
     // fork + exec of a dynamic program, output through a pipe
     int p[2];

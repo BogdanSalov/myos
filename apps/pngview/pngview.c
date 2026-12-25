@@ -15,7 +15,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
-#include <png.h>
+#include <image.h>
 #include <gui.h>
 #include <gui_controls.h>
 #include <gui_menu.h>
@@ -43,7 +43,7 @@ static gui_widgets_t widgets;
 static gui_menubar_t menubar;
 static gui_label_t status_label;
 static char status[192] = "Open a PNG image with File > Open... (Ctrl+O)";
-static PngImage image;
+static image_t image;
 static char image_path[PATH_LEN];
 static int fit_mode = 1;
 static int done;
@@ -65,7 +65,7 @@ static void image_status(void) {
     set_status(msg);
 }
 
-static int read_png(const char *path, PngImage *out, char *err, size_t errlen) {
+static int read_png(const char *path, image_t *out, char *err, size_t errlen) {
     FILE *f = fopen((char *)path, "rb");
     if(!f) {
         snprintf(err, errlen, "Cannot open %s: %s", path, strerror(errno));
@@ -91,10 +91,10 @@ static int read_png(const char *path, PngImage *out, char *err, size_t errlen) {
         snprintf(err, errlen, "Cannot read %s", path);
         return -1;
     }
-    int rc = png_decode(data, got, out);
+    int rc = image_decode_png(data, got, out);
     free(data);
-    if(rc != PNG_OK) {
-        snprintf(err, errlen, "%s: %s", path, png_strerror(rc));
+    if(rc != IMAGE_OK) {
+        snprintf(err, errlen, "%s: %s", path, image_strerror(rc));
         return -1;
     }
     return 0;
@@ -113,12 +113,12 @@ static int load(const char *path) {
     } else {
         snprintf(full, sizeof(full), "%s", path);
     }
-    PngImage next = {0};
+    image_t next = {0};
     if(read_png(full, &next, err, sizeof(err)) < 0) {
         set_status(err);
         return -1;
     }
-    png_free(&image);
+    image_free(&image);
     image = next;
     snprintf(image_path, sizeof(image_path), "%s", full);
 
@@ -343,6 +343,6 @@ int main(int argc, char **argv) {
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
-    png_free(&image);
+    image_free(&image);
     return 0;
 }

@@ -1342,6 +1342,18 @@ Makefile почищено від цілей, якими не користуют�
 
 Перевірено: `make` без попереджень; `test/run-test.sh` (systest, UEFI) з 1 і 4 CPU — 0 помилок; `test/desktop-e2e-test.sh` — пройдено; вручну в режимі `single`: `compositor` з `term`, `textedit` і `pngview` у вікнах, порівняння `/proc/meminfo` зі старим ядром.
 
+## Оригінальні zlib і libpng замість самописних
+
+Самописні `libz` і `libpng` мали лише назви оригіналів: по три власні функції (`inflate_*`, `png_decode`/`png_free`/`png_strerror`) і `SONAME` `libz.so`/`libpng.so`. Чужа програма з `#include <zlib.h>` не компілювалась, а готовий бінарник для musl не знайшов би `libz.so.1`. Тепер це справжні бібліотеки.
+
+- **`third_party/zlib`** (1.4) і **`third_party/libpng`** (1.6.59) — файли з тегів випусків без змін, лише потрібні для збирання; версія у `VERSION`. Збираються з прапорцями інших бібліотек (`-Wall -Wextra -Werror`) без `configure`: `lib/libz/build.mk`, `lib/libpng/build.mk`. Експорт обмежують `zlib.map` і список із `symbols.def` (256 функцій, стільки ж, як після `configure`).
+- **На диску** — `/system/libs/libz.so.1` і `/system/libs/libpng16.so.16`. Другої назви без версії немає: FAT не має посилань, а копію лінкер завантажив би вдруге. `musl_shlib` приймає назву з версією (`z.so.1`), додаткові прапорці лінкера — `MUSL_LDFLAGS`.
+- **У sysroot musl** — заголовки, `libz.a`, `libpng16.a`, посилання для `-lz`, `-lpng16`, `-lpng` і файли `pkg-config`: чужі програми збираються через `musl-gcc.specs` без додаткових шляхів.
+- **`lib/libimage`** (`<image.h>`: `image_decode_png`, `image_free`, `image_strerror`) — PNG у RGBA8 через libpng для `pngview` і `shell`. Межі ті самі: 16384 точки по стороні, 64 мегапікселі. Гама з файлу не застосовується, як і раніше. Пошкоджений додатковий чанк (не `IHDR`/`PLTE`/`IDAT`/`IEND`) тепер пропускається, а не відхиляє файл.
+- Для програм на `lib/libc` zlib і libpng немає (libpng потребує `setjmp`); їх там використовував лише `systest`.
+- **Тести**: 7 перевірок `inflate`/`png` із `systest` замінено трьома для `libimage` у `dyntest` (зображення з фільтрами, CRC, обрізаний файл); вони ж перевіряють завантаження обох бібліотек.
+
+Перевірено: `make build` без попереджень; `test/run-test.sh` (systest, UEFI) — 0 помилок; `test/desktop-e2e-test.sh` — пройдено; у QEMU: шпалери на робочому столі, PNG у `pngview`, `pngtest` з libpng — «passes test», pigz 2.8 (зібраний без змін) стискає файл і перевіряє архів. На хості: 52 тестові PNG і шпалери дають ті самі пікселі, що й старий декодер, шпалери декодуються втричі швидше (35 мс проти 111); 3060 зіпсованих і цілих файлів під AddressSanitizer і UBSan без помилок.
 ## musl без `/etc`
 
 У MyOS немає каталогу `/etc`: налаштування лежать у `/config`. Але musl шукав свої файли в `/etc`, а лінкер на старті програм — `/system/etc/ld-musl-x86_64.path`.
