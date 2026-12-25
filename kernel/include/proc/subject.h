@@ -29,11 +29,11 @@ subject_t *subject_current(void);
 int subject_privileged(uint32_t privs);
 /*
  * Path rules, for the running process. path is normalized ("" is the root);
- * want: H_SUBJECT_PATH_READ / WRITE. Every ancestor of the subject must allow
+ * want: H_SUBJECT_PATH_READ / WRITE / LIST. Every ancestor of the subject must allow
  * it too. 0 or -EACCES
  */
 int subject_path_check(const char *path, uint32_t want);
-// It may know that path exists: it can read it, or something inside it
+// It may know that path exists: it can list it, or something inside it
 int subject_path_visible(const char *path);
 /*
  * The name path may be made, removed or replaced: it and its directory are

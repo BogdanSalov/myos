@@ -180,8 +180,8 @@ static int set_path(const char *path) {
     return load_directory(absolute);
 }
 
-/* The nearest parent that opens: a user may not list /home, only their own
- * directory in it, and still gets from there to the root. */
+/* The nearest parent that opens: some may be closed to this user, or gone with
+ * the disk they were on. */
 static void go_parent(void) {
     char path[PATH_MAX_LEN];
     strcpy(path, current_path);

@@ -265,8 +265,9 @@ static void adopt_files(const auth_user_t *u) {
 
 /**
  * The subject of an account. The system's accounts have the system's own. The
- * others read the system's files but change only their own; the accounts, the
- * network's configuration (passphrases) and the devices are closed to them.
+ * others see every directory and read the system's files, but change only their
+ * own; what is in the accounts, the network's configuration (passphrases), the
+ * devices and the home directories of others is closed to them.
  * The names of the closed paths are plain 8.3 ones, as the kernel wants
  */
 static mx_status_t subject_of(account_t *a, mx_handle_t *out) {
@@ -280,18 +281,18 @@ static mx_status_t subject_of(account_t *a, mx_handle_t *out) {
             int admin = a->u.role == AUTH_ROLE_ADMIN;
             const mx_subject_rule_t rules[] = {
                 { "/", MX_PATH_READ, 0 },
-                { "/config/auth", 0, 0 },
-                { "/config/net", 0, 0 },
+                { "/config/auth", MX_PATH_LIST, 0 },
+                { "/config/net", MX_PATH_LIST, 0 },
                 // What musl's resolver reads (getaddrinfo, getservbyname)
                 { "/config/net/dns.cfg", MX_PATH_READ, 0 },
                 { "/config/net/hosts", MX_PATH_READ, 0 },
                 { "/config/net/services", MX_PATH_READ, 0 },
-                { "/root", 0, 0 },
-                { "/home", 0, 0 },
+                { "/root", MX_PATH_LIST, 0 },
+                { "/home", MX_PATH_LIST, 0 },
                 { a->u.home, rw, 0 },
                 { "/tmp", rw, 0 },
                 { "/mnt", admin ? rw : MX_PATH_READ, 0 },
-                { "/dev", 0, 0 },
+                { "/dev", MX_PATH_LIST, 0 },
                 { "/dev/null", rw, 0 },
                 { "/dev/zero", rw, 0 },
                 { "/dev/random", rw, 0 },
