@@ -36,7 +36,7 @@ mountpoint_of() { findmnt -no TARGET -S "$1" 2>/dev/null | head -1; }
 
 check_files() {
     command -v rsync >/dev/null || die "rsync not found: install rsync to update USB drives"
-    for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/ls build/bin/core/init apps/init/init.cfg apps/netd/dns.cfg; do
+    for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/system/bin/ls build/bin/system/core/init system/core/init/init.cfg system/services/netd/dns.cfg; do
         [ -f "$f" ] || die "$f not found: run make first"
     done
 }
@@ -86,15 +86,16 @@ copy_partition() (
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
     if [ "$role" = root ]; then
+        if [ -w "$MNT" ]; then
+            bash tools/migrate-root.sh "$MNT" || exit 1
+        else
+            as_root env MYOS_PROGRAMS="$MYOS_PROGRAMS" bash tools/migrate-root.sh "$MNT" || exit 1
+        fi
         sh tools/stage-fonts.sh "$source" "$MNT"
         # Update the programs while keeping the wallpaper setting on the USB.
-        if [ -f "$MNT/config/shell.cfg" ]; then
-            rm -f -- "$source/config/shell.cfg" || exit 1
+        if [ -f "$MNT/config/shell/shell.cfg" ]; then
+            rm -f -- "$source/config/shell/shell.cfg" || exit 1
         fi
-        as_root rm -f -- "$MNT/apps/windemo" "$MNT/apps/fbdemo" \
-            "$MNT/apps/compdemo" "$MNT/apps/demo" "$MNT/apps/mproc" \
-            "$MNT/config/applications/window-demo.desktop" \
-            "$MNT/config/applications/framebuffer-demo.desktop"
     fi
     if [ -w "$MNT" ]; then
         rsync -rltc --modify-window=2 "$source/" "$MNT/"
@@ -109,20 +110,11 @@ copy_files() (
     [ -n "$uuid" ] || die "no FAT UUID on $root"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    mkdir -p "$stage/esp/EFI/BOOT" "$stage/esp/EFI/MyOS" "$stage/root/apps/core"
+    mkdir -p "$stage/esp/EFI/BOOT" "$stage/esp/EFI/MyOS" "$stage/root"
     cp "$EFI_LOADER" "$stage/esp/EFI/BOOT/BOOTX64.EFI"
     cp "$KERNEL_BIN" "$stage/esp/EFI/MyOS/KERNEL.ELF"
     myos_boot_config "$uuid" > "$stage/esp/EFI/MyOS/BOOT.CFG"
-    for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
-        case "$program" in build/bin/windemo|build/bin/fbdemo|build/bin/compdemo|build/bin/demo|build/bin/mproc) continue ;; esac
-        cp "$program" "$stage/root/apps/${program#build/bin/}"
-    done
-    sh tools/stage-resources.sh "$stage/root"
-    # musl's linker and the shared libraries (/system/libs)
-    local rootfs=${ROOTFS-build/rootfs}
-    if [ -d "$rootfs" ]; then
-        cp -r "$rootfs/." "$stage/root/"
-    fi
+    sh tools/stage-root.sh "$stage/root"
     copy_partition "$root" "$stage/root" root
     copy_partition "$esp" "$stage/esp"
 )

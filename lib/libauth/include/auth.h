@@ -2,7 +2,7 @@
 #define MYOS_AUTH_H
 
 /*
- * Users: the client side and the protocol of authd (apps/authd, service "auth").
+ * Users: the client side and the protocol of authd (system/services/authd, service "auth").
  *
  * The kernel knows only subjects (mx_subject_*). authd keeps the accounts and
  * makes the subject of a user, and gives a handle to it to whoever proves to be

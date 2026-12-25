@@ -1,0 +1,489 @@
+#include "desktop.h"
+#include <app.h>
+#include <dirent.h>
+#include <gui_controls.h>
+#include <gui_icons.h>
+#include <gui_redraw.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+#include <myos.h>
+#include <image.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SHELL_CONFIG "/config/shell/shell.cfg"
+#define DEFAULT_WALLPAPER "/assets/wallpaper.png"
+#define WALLPAPER_LIMIT (32u * 1024u * 1024u)
+
+/* Cells of the icons, by item name: "column row name" per line. */
+#define CELL_WIDTH 108
+#define CELL_HEIGHT 76
+#define MARGIN 8
+#define STATUS_HEIGHT 24
+#define SCAN_INTERVAL_MS 1000
+
+#define NAME_SIZE sizeof(((struct dirent *)0)->d_name)
+
+typedef struct {
+    char name[NAME_SIZE];
+    char label[NAME_SIZE];  /* The name without ".desktop" for shortcuts. */
+    unsigned char type;
+} desktop_item_t;
+
+typedef struct {
+    char name[NAME_SIZE];
+    int column, row;
+} layout_entry_t;
+
+typedef struct {
+    desktop_item_t *items;
+    size_t count, capacity;
+} desktop_listing_t;
+
+static image_t wallpaper;
+static char directory[APP_TARGET_MAX], layout_file[APP_TARGET_MAX];
+static desktop_listing_t listing, scan;
+static gui_redraw_t redraw = {.full = 1};
+static gui_widgets_t widgets;
+static gui_renderer_t renderer;
+static gui_image_t background;
+static gui_icon_grid_t grid;
+static gui_widget_t status_bar;
+static gui_icon_t *icons;           /* One per listing item. */
+static layout_entry_t *layout;
+static size_t layout_count, shown;
+static unsigned long last_scan;
+static char notice[128], status[128];
+static int directory_error, need_layout, scanned;
+static int work_height;
+
+/*
+ * The desktop belongs to the user: $HOME/Desktop and the places of its icons
+ * next to it. Programs of the system (tests, "single") have HOME=/: /Desktop
+ */
+static void set_paths(void) {
+    const char *home = getenv("HOME");
+    if(!home || strcmp(home, "/") == 0 || strlen(home) >= sizeof(layout_file) - 32)
+        home = "";
+    snprintf(directory, sizeof(directory), "%s/Desktop", home);
+    snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/shell/desktop-layout.cfg", home);
+}
+
+static char *trim(char *value) {
+    while(*value && strchr(" \t\r\n", *value))
+        value++;
+    char *end = value + strlen(value);
+    while(end > value && strchr(" \t\r\n", end[-1]))
+        *--end = 0;
+    return value;
+}
+
+static void load_settings(char *path, size_t capacity) {
+    strcpy(path, DEFAULT_WALLPAPER);
+    set_paths();
+    FILE *file = fopen(SHELL_CONFIG, "r");
+    if(!file) {
+        if(errno != ENOENT)
+            fprintf(stderr, "shell: %s: %s\n", SHELL_CONFIG, strerror(errno));
+        return;
+    }
+
+    char line[512];
+    while(fgets(line, sizeof(line), file)) {
+        if(!strchr(line, '\n') && strlen(line) == sizeof(line) - 1) {
+            int ch;
+            while((ch = fgetc(file)) != '\n' && ch != EOF)
+                ;
+            continue;
+        }
+        char *key = trim(line);
+        if(!*key || *key == '#')
+            continue;
+        char *value = strchr(key, '=');
+        if(!value)
+            continue;
+        *value++ = 0;
+        key = trim(key);
+        value = trim(value);
+        if(strcmp(key, "wallpaper") == 0) {
+            if((value[0] == '/' || strcmp(value, "none") == 0) && strlen(value) < capacity)
+                strcpy(path, value);
+            else
+                fprintf(stderr, "shell: %s: wallpaper must be an absolute path or none\n", SHELL_CONFIG);
+        } else if(strcmp(key, "desktop_dir") == 0) {
+            // A directory that is gone (the /Desktop of before there were users): the user's own
+            if(value[0] != '/' || strlen(value) >= sizeof(directory))
+                fprintf(stderr, "shell: %s: desktop_dir must be an absolute path\n", SHELL_CONFIG);
+            else if(access(value, R_OK) == 0)
+                strcpy(directory, value);
+        }
+    }
+    if(ferror(file))
+        fprintf(stderr, "shell: cannot read %s\n", SHELL_CONFIG);
+    fclose(file);
+}
+
+static void load_wallpaper(void) {
+    char path[512];
+    load_settings(path, sizeof(path));
+    if(strcmp(path, "none") == 0)
+        return;
+
+    FILE *file = fopen(path, "rb");
+    if(!file) {
+        fprintf(stderr, "shell: %s: %s\n", path, strerror(errno));
+        return;
+    }
+    long size = fsize(file);
+    if(size <= 0 || size > WALLPAPER_LIMIT) {
+        fprintf(stderr, "shell: %s: invalid wallpaper file size\n", path);
+        fclose(file);
+        return;
+    }
+    uint8_t *data = malloc((size_t)size);
+    if(!data || fread(data, 1, (size_t)size, file) != (size_t)size) {
+        fprintf(stderr, "shell: cannot load wallpaper %s\n", path);
+    } else {
+        int result = image_decode_png(data, (size_t)size, &wallpaper);
+        if(result != IMAGE_OK) {
+            fprintf(stderr, "shell: %s: %s\n", path, image_strerror(result));
+            image_free(&wallpaper);
+        }
+    }
+    free(data);
+    fclose(file);
+}
+
+static int is_shortcut(const char *name) {
+    size_t len = strlen(name);
+    return len > 8 && strcmp(name + len - 8, ".desktop") == 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Icon cells                                                                */
+/* ------------------------------------------------------------------------- */
+
+static void load_layout(void) {
+    FILE *file = fopen(layout_file, "r");
+    if(!file) {
+        if(errno != ENOENT)
+            fprintf(stderr, "shell: %s: %s\n", layout_file, strerror(errno));
+        return;
+    }
+    char line[NAME_SIZE + 32];
+    size_t capacity = 0;
+    while(fgets(line, sizeof(line), file)) {
+        char *newline = strchr(line, '\n'), *end, *name;
+        if(newline)
+            *newline = 0;
+        long column = strtol(line, &end, 10);
+        if(end == line || *end != ' ')
+            continue;
+        long row = strtol(end + 1, &name, 10);
+        if(name == end + 1 || *name++ != ' ' || column < 0 || row < 0 ||
+           column > 4096 || row > 4096 || !*name || strlen(name) >= NAME_SIZE)
+            continue;
+        if(layout_count == capacity) {
+            size_t next = capacity ? capacity * 2 : 32;
+            layout_entry_t *grown = realloc(layout, next * sizeof(*layout));
+            if(!grown)
+                break;
+            layout = grown;
+            capacity = next;
+        }
+        layout_entry_t *entry = &layout[layout_count++];
+        strcpy(entry->name, name);
+        entry->column = column;
+        entry->row = row;
+    }
+    fclose(file);
+}
+
+/* Take the cells the grid gave the icons, so they stay put when items come
+ * and go or the screen size changes. */
+static void remember_layout(void) {
+    if(!scanned)
+        return;     /* Nothing listed yet: keep what the file said. */
+    if(listing.count > layout_count) {
+        layout_entry_t *grown = realloc(layout, listing.count * sizeof(*layout));
+        if(!grown)
+            return;
+        layout = grown;
+    }
+    layout_count = listing.count;
+    for(size_t i = 0; i < listing.count; i++) {
+        strcpy(layout[i].name, listing.items[i].name);
+        layout[i].column = icons[i].column;
+        layout[i].row = icons[i].row;
+    }
+}
+
+static void save_layout(void) {
+    FILE *file = fopen(layout_file, "w");
+    if(!file) {
+        fprintf(stderr, "shell: %s: %s\n", layout_file, strerror(errno));
+        return;
+    }
+    for(size_t i = 0; i < layout_count; i++)
+        if(layout[i].column >= 0 && layout[i].row >= 0)
+            fprintf(file, "%d %d %s\n", layout[i].column, layout[i].row, layout[i].name);
+    if(fclose(file) != 0)
+        fprintf(stderr, "shell: cannot write %s\n", layout_file);
+}
+
+static const layout_entry_t *find_layout(const char *name) {
+    for(size_t i = 0; i < layout_count; i++)
+        if(strcmp(layout[i].name, name) == 0)
+            return &layout[i];
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Widgets                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static void status_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
+    (void)widget;
+    (void)state;
+    gui_render_fill(r, b, 0x1A2433);
+    gui_render_text(r, b.x + 6, b.y + 6, b.w - 12, status, 0xF0F4FA, 1);
+}
+
+static void update_status(void) {
+    status[0] = 0;
+    if(notice[0])
+        snprintf(status, sizeof(status), "%s", notice);
+    else if(directory_error)
+        strcpy(status, "Cannot read desktop directory");
+    else if(shown < listing.count)
+        snprintf(status, sizeof(status), "%lu items do not fit on the desktop",
+                 (unsigned long)(listing.count - shown));
+    if(!status[0]) {
+        gui_widget_detach(&status_bar);
+        return;
+    }
+    if(!status_bar.tree)
+        gui_widget_attach(&widgets.root, &status_bar);
+    gui_widget_invalidate(&status_bar);
+}
+
+static void layout_desktop(gui_window_t *desktop) {
+    int width = desktop->canvas.width;
+    int grid_height = work_height - STATUS_HEIGHT;
+    gui_widget_set_bounds(&background.widget,
+                          (gui_rect_t){0, 0, width, desktop->canvas.height});
+    gui_widget_set_bounds(&grid.widget,
+                          (gui_rect_t){0, 0, width, grid_height > 0 ? grid_height : 0});
+    gui_widget_set_bounds(&status_bar, (gui_rect_t){MARGIN, work_height - STATUS_HEIGHT,
+                                                    width - 2 * MARGIN, STATUS_HEIGHT});
+    shown = gui_icon_grid_set(&grid, icons, listing.count);
+    remember_layout();
+    update_status();
+    need_layout = 0;
+}
+
+static int append_item(desktop_listing_t *list, const struct dirent *entry) {
+    if(list->count == list->capacity) {
+        if(list->capacity > SIZE_MAX / sizeof(*list->items) / 2)
+            return -1;
+        size_t capacity = list->capacity ? list->capacity * 2 : 32;
+        desktop_item_t *items = realloc(list->items, capacity * sizeof(*items));
+        if(!items)
+            return -1;
+        list->items = items;
+        list->capacity = capacity;
+    }
+    desktop_item_t *item = &list->items[list->count++];
+    memset(item, 0, sizeof(*item));
+    strcpy(item->name, entry->d_name);
+    strcpy(item->label, entry->d_name);
+    item->type = entry->d_type;
+    if(item->type != DT_DIR && is_shortcut(item->name))
+        item->label[strlen(item->label) - 8] = 0;
+    return 0;
+}
+
+/* New icons for the scanned items, in the cells remembered for their names. */
+static void show_scan(gui_window_t *desktop) {
+    gui_icon_t *fresh = NULL;
+    if(scan.count && !(fresh = calloc(scan.count, sizeof(*fresh))))
+        return;     /* Keep the old icons; the next scan tries again. */
+    desktop_listing_t old = listing;
+    listing = scan;
+    scan = old;
+    for(size_t i = 0; i < listing.count; i++) {
+        const desktop_item_t *item = &listing.items[i];
+        int kind = item->type == DT_DIR ? GUI_ICON_FOLDER :
+                   is_shortcut(item->name) ? GUI_ICON_SHORTCUT : GUI_ICON_FILE;
+        gui_icon_init(&fresh[i], item->label, kind, (void *)(uintptr_t)i);
+        const layout_entry_t *entry = find_layout(item->name);
+        if(entry) {
+            fresh[i].column = entry->column;
+            fresh[i].row = entry->row;
+        }
+    }
+    gui_icon_t *previous = icons;
+    icons = fresh;
+    notice[0] = 0;
+    layout_desktop(desktop);    /* Detaches the previous icons. */
+    free(previous);
+}
+
+static void scan_directory(gui_window_t *desktop) {
+    DIR *dir = opendir(directory);
+    scan.count = 0;
+    int error = !dir;
+    if(dir) {
+        struct dirent *entry;
+        errno = 0;
+        while((entry = readdir(dir))) {
+            if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+                continue;
+            if(append_item(&scan, entry) < 0) {
+                errno = ENOMEM;
+                break;
+            }
+        }
+        error = errno != 0;
+        closedir(dir);
+    }
+    if(error != directory_error) {
+        directory_error = error;
+        update_status();
+    }
+    if(!error)
+        scanned = 1;
+    if(error || (scan.count == listing.count &&
+       (!scan.count || memcmp(scan.items, listing.items, scan.count * sizeof(*scan.items)) == 0)))
+        return;
+    show_scan(desktop);
+}
+
+static void open_item(size_t index, mx_status_t (*open_path)(const char *)) {
+    const desktop_item_t *item = &listing.items[index];
+    char path[APP_TARGET_MAX];
+    size_t length = strlen(directory);
+    int result = snprintf(path, sizeof(path), "%s%s%s", directory,
+                          directory[length - 1] == '/' ? "" : "/", item->name);
+    if(result < 0 || (size_t)result >= sizeof(path)) {
+        strcpy(notice, "Path is too long");
+        return;
+    }
+    struct stat st;
+    if(stat(path, &st) < 0) {
+        strcpy(notice, "Item is no longer available");
+        return;
+    }
+    /* Folders, shortcuts and files alike: appd decides what opens them. */
+    mx_status_t status = open_path(path);
+    if(status == MX_ERR_NOT_FOUND)
+        strcpy(notice, "No application found for this item");
+    else if(status != MX_OK)
+        snprintf(notice, sizeof(notice), "Cannot open item: %s", strerror(-status));
+}
+
+static void icon_selected(gui_icon_t *icon, void *data) {
+    (void)icon;
+    (void)data;
+    if(notice[0]) {
+        notice[0] = 0;
+        update_status();
+    }
+}
+
+static void icon_activated(gui_icon_t *icon, void *open_path) {
+    open_item((uintptr_t)icon->data, (mx_status_t (*)(const char *))open_path);
+    if(notice[0])
+        update_status();
+}
+
+static void icon_moved(gui_icon_t *icon, void *data) {
+    (void)icon;
+    (void)data;
+    remember_layout();
+    save_layout();
+}
+
+static void paint_desktop(gui_window_t *desktop, gui_renderer_t *r) {
+    (void)desktop;
+    gui_widgets_paint(&widgets, r);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Interface                                                                 */
+/* ------------------------------------------------------------------------- */
+
+gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
+    int width, height;
+    gui_screen_size(&width, &height);
+    load_wallpaper();
+    gui_window_t *desktop = gui_create_desktop(width, height);
+    if(!desktop) {
+        fprintf(stderr, "shell: cannot create desktop: %s\n", strerror(errno));
+        shell_desktop_close();
+        return NULL;
+    }
+    if(mkdir(directory, 0755) < 0 && errno != EEXIST)
+        fprintf(stderr, "shell: cannot create %s: %s\n", directory, strerror(errno));
+    load_layout();
+
+    gui_widgets_init(&widgets, desktop, &redraw);
+    gui_renderer_init_software(&renderer, &desktop->canvas);
+    gui_image_init(&background, (gui_rect_t){0}, wallpaper.rgba, wallpaper.width,
+                   wallpaper.height, GUI_IMAGE_COVER, 0);
+    gui_icon_grid_init(&grid, CELL_WIDTH, CELL_HEIGHT, MARGIN);
+    grid.select = icon_selected;
+    grid.activate = icon_activated;
+    grid.moved = icon_moved;
+    grid.data = (void *)open_path;
+    static const gui_widget_ops_t status_ops = {.paint = status_paint, .ignores_state = 1};
+    gui_widget_init(&status_bar, &status_ops, (gui_rect_t){0});
+    gui_widget_attach(&widgets.root, &background.widget);
+    gui_widget_attach(&widgets.root, &grid.widget);
+
+    work_height = height;
+    layout_desktop(desktop);
+    scan_directory(desktop);
+    last_scan = ticks();
+    return desktop;
+}
+
+void shell_desktop_update(gui_window_t *desktop, int panel_height) {
+    if(!desktop)
+        return;
+    int height = desktop->canvas.height - panel_height;
+    if(work_height != height || need_layout) {
+        work_height = height;
+        layout_desktop(desktop);
+    }
+    unsigned long now = ticks();
+    if(now - last_scan >= SCAN_INTERVAL_MS) {
+        last_scan = now;
+        scan_directory(desktop);
+    }
+    gui_redraw_render(&redraw, desktop, &renderer, paint_desktop);
+}
+
+void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event) {
+    if(event->type == GUI_RESIZE) {
+        if(gui_resize(desktop, event->w, event->h) == 0) {
+            need_layout = 1;
+            gui_redraw_all(&redraw);
+        }
+        return;
+    }
+    gui_widgets_event(&widgets, event);
+}
+
+void shell_desktop_close(void) {
+    while(widgets.root.children)
+        gui_widget_detach(widgets.root.children);
+    gui_renderer_destroy(&renderer);
+    image_free(&wallpaper);
+    free(icons);
+    free(layout);
+    free(listing.items);
+    free(scan.items);
+}

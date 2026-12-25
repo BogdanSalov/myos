@@ -8,7 +8,7 @@
  * The root disk: root=<name> on the kernel command line (root=tmpfs: no disk),
  * or root=UUID=XXXX-XXXX: the FAT filesystem with that volume serial number
  * (blkid's UUID; tools/usb.sh puts the flash drive's there, whatever usbN it gets),
- * otherwise the first hard disk with the shell (/apps/sh), then any disk with
+ * otherwise the first hard disk with the shell (/system/bin/sh), then any disk with
  * the shell, then the first hard disk with a filesystem, then any disk.
  * With an archive of the programs from the loader (see kernel/fs/initrd.c) and no
  * root=<disk>: a tmpfs filled from the archive (USB flash drives).
@@ -25,6 +25,7 @@
 #include <boot_info.h>
 #include <shared/string.h>
 #include <kmsg.h>
+#include <myos_paths.h>
 
 static char root_name[16] = "tmpfs";
 
@@ -36,11 +37,11 @@ static int is_disk(device_t *d) {
     return d->type != DEV_FLOPPY;
 }
 
-// Mounts dev on "/"; with need_shell only if it has /apps/sh
+// Mounts dev on "/"; with need_shell only if it has the shell
 static int try_root(device_t *dev, int need_shell, const uint32_t *uuid) {
     if(fat_mount_device("/", dev, uuid) < 0)
         return 0;
-    if(need_shell && vfs_type("/apps/sh") != FS_FILE) {
+    if(need_shell && vfs_type(MYOS_SH) != FS_FILE) {
         vfs_unmount("/");
         return 0;
     }

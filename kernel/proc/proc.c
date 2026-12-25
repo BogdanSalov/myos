@@ -46,6 +46,7 @@
 #include <proc/handle.h>
 #include <proc/task.h>
 #include <proc/subject.h>
+#include <myos_paths.h>
 
 static int exec_single_thread(process_t *p);
 
@@ -233,7 +234,7 @@ static int build_stack_heap(thread_t *thread, proc_image_t *img, page_dir_t *pdi
 }
 
 // Environment of the programs started by the kernel (the shell by init)
-static char default_env[] = "PATH=/apps/core:/apps\0HOME=/\0SHELL=/apps/sh\0TERM=myos\0";
+static char default_env[] = "PATH=" MYOS_PATH "\0HOME=/\0SHELL=" MYOS_SH "\0TERM=myos\0";
 
 /*
  * The initial stack of a program (System V x86_64 ABI, like Linux): at the entry

@@ -10,7 +10,7 @@
  * Unicode characters through keyboard layouts (groups), like XKB:
  *
  *   keymap_t km;
- *   keymap_init(&km);                                  // /config/keyboard.cfg
+ *   keymap_init(&km);                                  // /config/input/keyboard.cfg
  *   // for every EV_KEY event of the keyboard (an input channel):
  *   keymap_update(&km, ev.code, ev.value);
  *   uint32_t c = keymap_char(&km, ev.code);            // a GUI program's character
@@ -35,13 +35,13 @@
  *
  * A zeroed keymap_t works too: the US layout only, Num Lock off, no switching.
  *
- * /config/keyboard.cfg (lines, '#' comments):
+ * /config/input/keyboard.cfg (lines, '#' comments):
  *   layouts us,ua          the layouts in switching order (keymap_layout_names)
  *   toggle alt_shift       alt_shift, ctrl_shift, win_space or none
  *   numlock on             Num Lock at start (on / off)
  */
 
-#define KEYMAP_CONFIG       "/config/keyboard.cfg"
+#define KEYMAP_CONFIG       "/config/input/keyboard.cfg"
 #define KEYMAP_MAX_GROUPS   4
 #define KEYMAP_BYTES_MAX    8   // the most bytes keymap_bytes writes
 
@@ -65,7 +65,7 @@ typedef struct keymap {
     int changed;        // set when the group changed; the program clears it
 } keymap_t;
 
-// Defaults (US, Num Lock on, Alt+Shift), then /config/keyboard.cfg if there is one
+// Defaults (US, Num Lock on, Alt+Shift), then /config/input/keyboard.cfg if there is one
 void keymap_init(keymap_t *km);
 // Reads a configuration file over km; 0, or -1 if it can't be read
 int keymap_load(keymap_t *km, const char *path);

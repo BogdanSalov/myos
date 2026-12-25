@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Terminal
-Exec=/apps/term
+Exec=/apps/term/term
 Terminal=false
 X-MyOS-Windowed=true
 Categories=System;TerminalEmulator;

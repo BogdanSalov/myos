@@ -127,7 +127,7 @@ static gui_font_t *shared_font(shared_font_t *f) {
     if(mx_svc_root(&root) == MX_OK)
         f->font = find_font(root, f->terminal, f->retry ? 1 : FIRST_TRIES);
     if(!f->font && !f->retry)
-        fprintf(stderr, "No usable TrueType font in /config/fonts or /assets/fonts\n");
+        fprintf(stderr, "No usable TrueType font in /config/fontd or /assets/fonts\n");
     f->pause = !f->retry ? RETRY_MIN : f->pause < RETRY_MAX / 2 ? f->pause * 2 : RETRY_MAX;
     f->retry = mx_clock_get_monotonic() + f->pause;
     return f->font;

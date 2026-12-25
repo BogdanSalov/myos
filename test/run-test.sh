@@ -1,6 +1,6 @@
 #!/bin/sh
 # make test: boots build/test.img in QEMU (no window, serial on stdout), init (mode
-# "autotest" of /config/init.cfg) runs systest and powers off. Passes if systest
+# "autotest" of /config/init/init.cfg) runs systest and powers off. Passes if systest
 # reports "0 tests failed".
 # With a CPU count > 1 (make test-smp) QEMU gets that many CPUs and the kernel
 # must report all of them started ("SMP: N of N CPUs running").

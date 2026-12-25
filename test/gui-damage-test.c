@@ -2,7 +2,7 @@
  * is drawn for the damage alone must be what drawing everything gives. */
 #include <stdlib.h>
 #include <string.h>
-#include "../apps/compositor/compositor.h"
+#include "../system/services/compositor/compositor.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
 client_t clients[MAX_CLIENTS];

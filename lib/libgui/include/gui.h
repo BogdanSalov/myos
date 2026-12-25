@@ -8,7 +8,7 @@
 #endif
 
 /*
- * The protocol between the compositor (apps/compositor) and its clients.
+ * The protocol between the compositor (system/services/compositor) and its clients.
  *
  * A client connects to the service GUI_SERVICE_NAME of init's registry; the
  * desktop shell gets its privileged channel from the compositor as a startup

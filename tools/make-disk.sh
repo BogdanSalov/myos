@@ -21,7 +21,7 @@ fi
 
 KERNEL_BIN=${KERNEL_BIN:-build/kernel/kernel.bin}
 EFI_LOADER=${EFI_LOADER:-build/uefi/x86_64-unknown-uefi/release/BOOTX64.efi}
-for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/ls build/bin/core/init; do
+for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/system/bin/ls build/bin/system/core/init; do
     if [ ! -f "$f" ]; then
         echo "Missing build artifact: $f" >&2
         exit 1
@@ -69,31 +69,13 @@ mcopy -i "$E" "$KERNEL_BIN" ::/EFI/MyOS/KERNEL.ELF
 mcopy -i "$E" "$TMP/boot.cfg" ::/EFI/MyOS/BOOT.CFG
 
 echo "== Copying programs and resources to root UUID=$uuid"
-M="$image@@$root_offset"
-mmd -i "$M" ::/apps ::/apps/core
-for program in ${MYOS_PROGRAMS-$(find build/bin -maxdepth 2 -type f)}; do
-    case "$program" in build/bin/windemo|build/bin/fbdemo|build/bin/compdemo|build/bin/demo|build/bin/mproc) continue ;; esac
-    mcopy -i "$M" "$program" "::/apps/${program#build/bin/}"
-done
-sh tools/stage-resources.sh "$TMP/rootfs"
-sh tools/stage-fonts.sh "$TMP/rootfs"
-mcopy -s -i "$M" "$TMP/rootfs/config" ::/config
-if [ -d "$TMP/rootfs/assets" ]; then
-    mcopy -s -i "$M" "$TMP/rootfs/assets" ::/assets
-fi
-# musl's dynamic linker and the shared libraries (lib/musl/build.mk: build/rootfs
-# = /system/libs: ld-musl-x86_64.so.1 and lib*.so), copied onto the root
-ROOTFS=${ROOTFS-build/rootfs}
-if [ -d "$ROOTFS" ]; then
-    for dir in "$ROOTFS"/*; do
-        [ -d "$dir" ] && mcopy -s -i "$M" "$dir" ::/
-    done
-fi
-echo "Hello from MyOS disk" > "$TMP/hello.txt"
-mcopy -i "$M" "$TMP/hello.txt" ::/hello.txt
-mmd -i "$M" "::/Documents"
-echo "A file with a long name in a subdirectory" > "$TMP/readme.txt"
-mcopy -i "$M" "$TMP/readme.txt" "::/Documents/Read me first.txt"
+root=$TMP/rootfs
+sh tools/stage-root.sh "$root"
+sh tools/stage-fonts.sh "$root"
+echo "Hello from MyOS disk" > "$root/hello.txt"
+mkdir -p "$root/Documents"
+echo "A file with a long name in a subdirectory" > "$root/Documents/Read me first.txt"
+mcopy -s -i "$image@@$root_offset" "$root"/* ::/
 
 mv -f -- "$image" "$IMG"
 echo "== Done: $IMG"

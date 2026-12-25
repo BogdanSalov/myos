@@ -12,9 +12,10 @@
 # --syslibdir gives the PT_INTERP path; the linker's default search path
 # (/lib:/usr/local/lib:/usr/lib in dynlink.c) becomes /system/libs in a copy of the
 # sources (build/musl/src), so third_party/musl stays as released. LD_LIBRARY_PATH
-# still comes first; /config/ld.path, if someone creates it, replaces the default.
+# still comes first; /config/musl/ld.path, if someone creates it, replaces the default.
 # MyOS has no /etc: MUSL_PATHS moves every /etc path of musl in the same copy to
-# /config (the DNS servers are netd's dns.cfg, which has the resolv.conf format).
+# /config: the files of netd and authd to their directories (netd's dns.cfg has the
+# resolv.conf format), the rest to /config/musl.
 # The kernel has no user ids: lib/musl/overlay replaces the files of musl that ask it
 # for them (they read the ids from the program's subject).
 # musl rebuilds when its VERSION, the overlay or this file changes (after any other
@@ -30,19 +31,21 @@ MUSL_SPECS := $(MUSL_BUILD)/musl-gcc.specs
 # PT_INTERP = MUSL_LDSO; -static, -static-pie, -shared work as usual
 MUSL_CC := $(CC) -specs $(MUSL_SPECS)
 
-# system() and popen() run /apps/sh -c: there is no /bin/sh either.
+# system() and popen() run /system/bin/sh -c: there is no /bin/sh either.
 # sed script: musl's paths -> the ones of MyOS. The library path file loses the
 # <ldso dir>/.. prefix; the last line takes every /etc file not named above it
 MUSL_PATHS := \
 	-e 's|sys_path = "/lib:/usr/local/lib:/usr/lib";|sys_path = "$(MUSL_LIBDIR)";|' \
-	-e 's|/etc/ld-musl-" LDSO_ARCH "\.path"|/config/ld.path"|' \
+	-e 's|/etc/ld-musl-" LDSO_ARCH "\.path"|/config/musl/ld.path"|' \
 	-e 's|prefix_len = z-ldso\.name;|prefix_len = 0;|' \
-	-e 's|/etc/resolv\.conf|/config/net/dns.cfg|g' \
-	-e 's|/etc/hosts|/config/net/hosts|g' \
-	-e 's|/etc/services|/config/net/services|g' \
+	-e 's|/etc/resolv\.conf|/config/netd/dns.cfg|g' \
+	-e 's|/etc/hosts|/config/netd/hosts|g' \
+	-e 's|/etc/services|/config/netd/services|g' \
 	-e 's|/etc/mtab|/proc/mounts|g' \
-	-e 's|/etc/|/config/|g' \
-	-e 's|/bin/sh|/apps/sh|g'
+	-e 's|/etc/passwd|/config/authd/passwd|g' \
+	-e 's|/etc/group|/config/authd/group|g' \
+	-e 's|/etc/|/config/musl/|g' \
+	-e 's|/bin/sh|/system/bin/sh|g'
 
 # The tree copied onto the root of every disk (tools/make-disk.sh, tools/usb.sh)
 ROOTFS := $(BUILD)/rootfs
@@ -61,14 +64,14 @@ $(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk $(MUSL_OVERLAY)
 	cd $(MUSL_BUILD)/src && find src include ldso -name '*.[ch]' -exec sed -i $(MUSL_PATHS) {} +
 	grep -q 'sys_path = "$(MUSL_LIBDIR)";' $(MUSL_BUILD)/src/ldso/dynlink.c && \
 		grep -q 'prefix_len = 0;$$' $(MUSL_BUILD)/src/ldso/dynlink.c && \
-		grep -q '"%.\*s/config/ld\.path"' $(MUSL_BUILD)/src/ldso/dynlink.c || \
+		grep -q '"%.\*s/config/musl/ld\.path"' $(MUSL_BUILD)/src/ldso/dynlink.c || \
 		{ echo "musl: the library paths of ldso/dynlink.c were not found"; exit 1; }
 	cd $(MUSL_BUILD)/obj && CC="$(CC)" CROSS_COMPILE="$(CROSS_COMPILE)" CFLAGS="-fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1
 	$(MUSL_MAKE) -j$(MUSL_JOBS) > $(MUSL_BUILD)/make.log 2>&1 || { tail -20 $(MUSL_BUILD)/make.log; exit 1; }
 	$(MUSL_MAKE) install DESTDIR="$(abspath $(MUSL_SYSROOT))" > $(MUSL_BUILD)/install.log 2>&1
-	@! grep -aqE '/etc/|/bin/sh' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc or /bin/sh"; exit 1; }
+	@! LC_ALL=C grep -aqE '/etc/|[^m]/bin/sh' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc or /bin/sh"; exit 1; }
 	@echo "musl $$(cat $(MUSL_SRC)/VERSION): $(MUSL_SYSROOT)"
 	touch $@
 MUSL_JOBS ?= $(shell nproc 2>/dev/null || echo 2)

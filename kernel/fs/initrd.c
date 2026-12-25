@@ -92,7 +92,7 @@ static void make_parents(char *path) {
     }
 }
 
-// "./apps/sh" in the archive -> "<dir>/apps/sh"; 0 if the name is refused or empty
+// "./apps/x" in the archive -> "<dir>/apps/x"; 0 if the name is refused or empty
 static int entry_path(const char *dir, tar_header_t *h, char *out) {
     char name[256];
     char pre[156], nm[101];

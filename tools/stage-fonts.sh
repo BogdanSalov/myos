@@ -4,7 +4,7 @@
 set -eu
 dest=$1
 for root in "$@"; do
-    for dir in "$root/config/fonts" "$root/assets/fonts"; do
+    for dir in "$root/config/fontd" "$root/assets/fonts"; do
         if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -iname '*.ttf' -print -quit)" ]; then
             exit 0
         fi
