@@ -101,12 +101,18 @@ static int make_entry_path(char *out, size_t cap, const char *name) {
     return n > 0 && (size_t)n < cap ? 0 : -1;
 }
 
-static int load_directory(void) {
-    DIR *dir = opendir(current_path);
+/* Shows the directory path (absolute). One that can't be opened (closed to
+ * this user, removed) changes nothing: the entries on the screen always belong
+ * to current_path, which is what they are opened by. */
+static int load_directory(const char *path) {
+    DIR *dir = opendir(path);
     if(!dir) {
-        snprintf(status, sizeof(status), "Cannot open directory: %s", strerror(errno));
+        snprintf(status, sizeof(status), "Cannot open %s: %s", path, strerror(errno));
+        gui_redraw_all(&redraw);
         return -1;
     }
+    if(path != current_path)
+        strcpy(current_path, path);
 
     entry_count = 0;
     truncated = 0;
@@ -161,41 +167,36 @@ static int load_directory(void) {
 }
 
 static int set_path(const char *path) {
-    struct stat st;
-    if(strlen(path) >= sizeof(current_path)) {
+    char cwd[PATH_MAX_LEN] = "", absolute[PATH_MAX_LEN];
+    if(path[0] != '/' && !getcwd(cwd, sizeof(cwd))) {
+        snprintf(status, sizeof(status), "Cannot open %s: %s", path, strerror(errno));
+        return -1;
+    }
+    int n = snprintf(absolute, sizeof(absolute), "%s%s%s", cwd, cwd[0] ? "/" : "", path);
+    if(n < 0 || (size_t)n >= sizeof(absolute)) {
         snprintf(status, sizeof(status), "Path is too long");
         return -1;
     }
-    if(stat(path, &st) < 0 || !S_ISDIR(st.st_mode)) {
-        snprintf(status, sizeof(status), "Not a directory: %s", path);
-        return -1;
-    }
-    strcpy(current_path, path);
-    if(current_path[0] != '/') {
-        char cwd[PATH_MAX_LEN], absolute[PATH_MAX_LEN];
-        if(!getcwd(cwd, sizeof(cwd)))
-            return -1;
-        int n = snprintf(absolute, sizeof(absolute), "%s/%s", cwd, current_path);
-        if(n < 0 || (size_t)n >= sizeof(absolute))
-            return -1;
-        strcpy(current_path, absolute);
-    }
-    return load_directory();
+    return load_directory(absolute);
 }
 
+/* The nearest parent that opens: a user may not list /home, only their own
+ * directory in it, and still gets from there to the root. */
 static void go_parent(void) {
-    if(strcmp(current_path, "/") == 0)
-        return;
-    size_t n = strlen(current_path);
-    while(n > 1 && current_path[n - 1] == '/')
-        current_path[--n] = 0;
-    while(n > 1 && current_path[n - 1] != '/')
-        current_path[--n] = 0;
-    if(n > 1)
-        current_path[n - 1] = 0;
-    if(!current_path[0])
-        strcpy(current_path, "/");
-    load_directory();
+    char path[PATH_MAX_LEN];
+    strcpy(path, current_path);
+    while(strcmp(path, "/") != 0) {
+        size_t n = strlen(path);
+        while(n > 1 && path[n - 1] == '/')
+            n--;
+        while(n > 1 && path[n - 1] != '/')
+            n--;
+        while(n > 1 && path[n - 1] == '/')
+            n--;
+        path[n] = 0;
+        if(load_directory(path) == 0)
+            return;
+    }
 }
 
 static int visible_rows(void) {
@@ -320,7 +321,7 @@ static void parent_action(void *data) {
 
 static void refresh_action(void *data) {
     (void)data;
-    load_directory();
+    load_directory(current_path);
 }
 
 static void select_file(int index) {
@@ -370,7 +371,7 @@ static void menu_activate(int id, void *data) {
     case MENU_OPEN: activate_selected(); break;
     case MENU_UP: go_parent(); break;
     case MENU_ROOT: set_path("/"); break;
-    case MENU_REFRESH: load_directory(); break;
+    case MENU_REFRESH: load_directory(current_path); break;
     case MENU_QUIT: done = 1; break;
     }
 }
@@ -436,7 +437,7 @@ static void key_event(gui_event_t *ev) {
     } else if(ev->ch == '\b' || ev->ch == 127) {
         go_parent();
     } else if(ev->code == KC_F5 || ev->code == KC_R) {     /* by key: any layout */
-        load_directory();
+        load_directory(current_path);
     } else if(ev->ch == 27 || ev->code == KC_Q) {
         /* Escape is intentionally not a global quit shortcut in a file manager. */
     }
