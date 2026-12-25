@@ -203,6 +203,14 @@ int gui_menu_is_open(void) {
     return menu.popup != NULL;
 }
 
+/* Menus work in every program, also in one that never calls gui_menu_event.
+ * A press in the parent of a menu bar's menu is left to gui_menubar_event. */
+static int filter(const gui_event_t *ev) {
+    if(!menu.popup) return 0;
+    if(ev->win == menu.popup->id || !menu.owner.closed) return gui_menu_event(ev);
+    return 0;
+}
+
 int gui_menu_open(gui_window_t *parent, int x, int y,
                   const gui_menu_item_t *items, int count,
                   gui_menu_activate_t activate, void *data) {
@@ -270,6 +278,7 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
     gui_renderer_init_software(&menu.renderer, &popup->canvas);
     gui_redraw_all(&menu.dirty);
     repaint();
+    gui_set_event_filter(filter);
     return 0;
 }
 

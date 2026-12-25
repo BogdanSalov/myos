@@ -672,7 +672,7 @@ int vfs_readdir(char *path, int index, vfs_dirent_t *out) {
     char p[VFS_PATH_LEN];
     if(!prepare(path, p) || index < 0)
         return VFS_EINVAL;
-    if(subject_path_check(p, H_SUBJECT_PATH_READ) < 0)
+    if(subject_path_check(p, H_SUBJECT_PATH_LIST) < 0)
         return VFS_EACCES;
     return readdir_path(p, index, out);
 }
@@ -994,12 +994,18 @@ static vfile_t *open_path(char *path, int flags, int checked, int *err) {
         return NULL;
     }
     int m_flags = (acc == O_RDONLY) ? VFS_READ : (acc == O_WRONLY) ? VFS_WRITE : (VFS_READ | VFS_WRITE);
+    int dir_only = 0;
     if(checked) {
         uint32_t want = ((m_flags & VFS_READ) ? H_SUBJECT_PATH_READ : 0) |
                         ((m_flags & VFS_WRITE) ? H_SUBJECT_PATH_WRITE : 0);
         if(subject_path_check(p, want) < 0) {
-            *err = VFS_EACCES;
-            return NULL;
+            // It may still be a directory that can be listed: known after the walk
+            dir_only = acc == O_RDONLY && !(flags & (O_CREAT | O_TRUNC)) &&
+                       subject_path_check(p, H_SUBJECT_PATH_LIST) == 0;
+            if(!dir_only) {
+                *err = VFS_EACCES;
+                return NULL;
+            }
         }
     }
     if(flags & O_APPEND)
@@ -1017,7 +1023,9 @@ static vfile_t *open_path(char *path, int flags, int checked, int *err) {
     if(m) {
         mutex_lock(m->lock);
         r = walk(m, rest, &vn);
-        if(r == VFS_OK && (flags & O_CREAT) && (flags & O_EXCL)) {
+        if(r == VFS_OK && dir_only && vn->type != FS_DIR) {
+            r = VFS_EACCES;
+        } else if(r == VFS_OK && (flags & O_CREAT) && (flags & O_EXCL)) {
             r = VFS_EEXIST;
         } else if(r == VFS_ENOENT && (flags & O_CREAT)) {
             // Create it (the walk didn't find the last name, or the directory of it)

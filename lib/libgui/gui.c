@@ -406,10 +406,18 @@ int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0);
 int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
 int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (uint32_t)group, 0); }
 int gui_pending(void) { return q_count; }
-int gui_event(gui_event_t *ev, int timeout_ms) {
+static int next_event(gui_event_t *ev, int timeout_ms) {
     if(q_count) { *ev = queue[q_head]; q_head = (q_head + 1) % q_capacity; q_count--; return 1; }
     int r = read_msg(ev, timeout_ms);
     if(r == 1) handle(ev);
+    return r;
+}
+static int (*event_filter)(const gui_event_t *);
+void gui_set_event_filter(int (*filter)(const gui_event_t *)) { event_filter = filter; }
+int gui_event(gui_event_t *ev, int timeout_ms) {
+    int r = next_event(ev, timeout_ms);
+    /* Not skipped but emptied: the program's loop has to draw what changed. */
+    if(r == 1 && event_filter && event_filter(ev)) memset(ev, 0, sizeof(*ev));
     return r;
 }
 

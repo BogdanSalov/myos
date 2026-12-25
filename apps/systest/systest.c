@@ -3562,6 +3562,21 @@ static void test_pty() {
           buf[1] == 3 && buf[2] == 'q' && poll1(m, POLLIN, 0) == 0);
     write(s, "a\n", 2);
     check("raw: no output processing", drain(m, buf, sizeof(buf)) == 2 && strcmp(buf, "a\n") == 0);
+    static char big[6000], back[6000];
+    for(int i = 0; i < (int) sizeof(big); i++)
+        big[i] = 'a' + i % 26;
+    long put = write(m, big, sizeof(big)), took = 0;
+    int full = write(m, "x", 1) == -1 && errno == EAGAIN && !(poll1(m, POLLOUT, 0) & POLLOUT);
+    while(took < put) {
+        long k = read(s, back + took, sizeof(back) - took);
+        if(k <= 0)
+            break;
+        took += k;
+    }
+    long rest = write(m, big + put, sizeof(big) - put);
+    check("pty: a master write takes what fits, nothing is lost", put > 0 && put < (long) sizeof(big) && full &&
+          took == put && rest == (long) sizeof(big) - put && read(s, back + took, sizeof(back) - took) == rest &&
+          memcmp(big, back, sizeof(big)) == 0);
     t.c_cc[VMIN] = 0;
     t.c_cc[VTIME] = 2;
     tcsetattr(s, TCSANOW, &t);
@@ -4239,6 +4254,17 @@ static void test_compositor() {
     while(gui_event(&ev, 100) == 1)
         kept = kept && ev.type != GUI_POPUP_DONE;
     check("compositor: a click in its parent keeps it", kept);
+    // A popup of the popup (a context menu in a menu): a click in it is no click outside
+    gui_window_t *sub = pop ? gui_create_popup(pop, 0, 0, 30, 30) : NULL;
+    kept = sub && gui_damage(sub, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);   // on the screen: can be clicked
+    INJECT(ms, EV(EV_REL, REL_X, 5), EV(EV_REL, REL_Y, 20), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    kept = kept && gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == sub->id;
+    while(gui_event(&ev, 100) == 1)
+        kept = kept && ev.type != GUI_POPUP_DONE;
+    check("compositor: a click in a popup of the popup keeps both", kept);
+    gui_destroy(sub);
     // To the desktop in the bottom right corner
     INJECT(ms, EV(EV_REL, REL_X, 5000), EV(EV_REL, REL_Y, 5000), EV(EV_SYN, SYN_REPORT, 0));
     INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));

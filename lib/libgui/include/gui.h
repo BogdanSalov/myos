@@ -50,6 +50,8 @@ typedef struct {
     };
 } gui_msg_t;
 
+#define GUI_NONE        0       /* from gui_event: an event libgui used itself (an open menu) */
+
 /* --- Requests. One that can't be done is answered with GUI_ERROR -------- */
 
 /* A new window, GUI_CREATED answers. value = GUI_ROLE_*, w, h = its size,
@@ -184,6 +186,9 @@ void gui_screen_size(int *w, int *h);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
 int gui_pending(void);
+/* For libgui itself (gui_menu.c): sees every event before gui_event returns it;
+ * one it uses (nonzero) reaches the program as GUI_NONE. */
+void gui_set_event_filter(int (*filter)(const gui_event_t *));
 
 /* Clip coordinates are absolute in the window. Push intersects with the top.
  * A zero-sized clip suppresses drawing. The base clip cannot be popped.

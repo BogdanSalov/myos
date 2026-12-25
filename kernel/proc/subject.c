@@ -138,10 +138,10 @@ int subject_path_check(const char *path, uint32_t want) {
 int subject_path_visible(const char *path) {
     int len = strlen(path);
     for(subject_t *s = subject_current(); s; s = s->parent) {
-        if(s->nrules == 0 || (rights_of(s->rules, s->nrules, path) & H_SUBJECT_PATH_READ))
+        if(s->nrules == 0 || (rights_of(s->rules, s->nrules, path) & H_SUBJECT_PATH_LIST))
             continue;
         uint32_t i = 0;
-        while(i < s->nrules && !((s->rules[i].rights & H_SUBJECT_PATH_READ) && s->rules[i].len > len &&
+        while(i < s->nrules && !((s->rules[i].rights & H_SUBJECT_PATH_LIST) && s->rules[i].len > len &&
                                  covers(path, len, s->rules[i].path)))
             i++;
         if(i == s->nrules)
@@ -258,6 +258,8 @@ static int copy_rules(subject_t *s, uint64_t urules, uint32_t n) {
         rule_t *r = &s->rules[i];
         r->len = strlen(path);
         r->rights = u.rights;
+        if(r->rights & H_SUBJECT_PATH_READ)
+            r->rights |= H_SUBJECT_PATH_LIST;
         r->path = kmalloc(r->len + 1);
         if(r->path == NULL)
             return -ENOMEM;

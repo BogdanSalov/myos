@@ -1,6 +1,9 @@
 /* Host tests. Supply a TrueType font on stdin (e.g. DejaVuSans.ttf). */
 #include <gui_regions.h>
 #include <gui_controls.h>
+#include <gui_edit.h>
+#include <clipboard.h>
+#include <stdlib.h>
 #include <input.h>
 #include <gui.h>
 #include <vtscreen.h>
@@ -32,6 +35,38 @@ static int terminal(void) {
     vt_feed(&vt, "я", 2);
     CHECK(vt_take_span(&vt, 1, &s) && s.first == 5 && s.end == 6);
     CHECK(!vt_any_dirty(&vt));
+    vt_free(&vt);
+    return 0;
+}
+
+static int selected_text(vtscreen_t *vt, const char *want) {
+    size_t n;
+    char *text = vt_selection_text(vt, &n);
+    int same = text ? n == strlen(want) && !strcmp(text, want) : !*want;
+    free(text);
+    return same;
+}
+
+static int terminal_selection(void) {
+    vtscreen_t vt;
+    CHECK(!vt_init(&vt, 8, 3, 2));
+    vt_feed(&vt, "ab  \r\nls /usr/lib", 17);     /* the path wraps to a second row */
+    vt_select_start(&vt, 6, 1, 0, VT_SELECT_WORDS);
+    CHECK(selected_text(&vt, "/usr/lib"));
+    vt_select_start(&vt, 1, 0, 0, VT_SELECT_CHARS);
+    CHECK(!vt_has_selection(&vt));
+    vt_select_extend(&vt, 1, 2, 1);
+    CHECK(selected_text(&vt, "b\nls /usr/li") && vt_is_selected(&vt, 0, 1) && !vt_is_selected(&vt, 0, 0));
+    vt_select_extend(&vt, 0, 0, 0);     /* back over the start */
+    CHECK(selected_text(&vt, "a"));
+    vt_select_start(&vt, 0, 1, 0, VT_SELECT_LINES);
+    CHECK(selected_text(&vt, "ls /usr/lib"));
+    vt_feed(&vt, "\r\nx\r\n", 5);          /* it scrolls away with its text */
+    CHECK(vt.hist_len == 2 && selected_text(&vt, "ls /usr/lib"));
+    vt_set_view(&vt, 2);
+    CHECK(vt_is_selected(&vt, 0, 1) && !vt_is_selected(&vt, 0, 0));
+    vt_feed(&vt, "\033[1;1Hq", 7);       /* written over */
+    CHECK(!vt_has_selection(&vt));
     vt_free(&vt);
     return 0;
 }
@@ -69,6 +104,37 @@ int gui_text_width(const char *text, int scale) {
     return n * 7 * scale;
 }
 
+/* clipd, without the service. */
+static char board[64];
+static size_t board_size;
+mx_status_t clipboard_set(mx_handle_t registry, uint32_t format, const void *data, size_t size) {
+    (void)registry; (void)format;
+    memcpy(board, data, size);
+    board_size = size;
+    return MX_OK;
+}
+mx_status_t clipboard_get(mx_handle_t registry, uint32_t format, char **data, size_t *size) {
+    (void)registry; (void)format;
+    *data = calloc(1, board_size + 1);
+    memcpy(*data, board, board_size);
+    *size = board_size;
+    return MX_OK;
+}
+mx_status_t clipboard_info(mx_handle_t registry, uint32_t format, size_t *size) {
+    (void)registry; (void)format;
+    *size = board_size;
+    return MX_OK;
+}
+int gui_menu_open(gui_window_t *parent, int x, int y, const gui_menu_item_t *items, int count,
+                  gui_menu_activate_t activate, void *data) {
+    (void)parent; (void)x; (void)y; (void)items; (void)count; (void)activate; (void)data;
+    return -1;
+}
+unsigned long ticks(void) {
+    static unsigned long now;
+    return now += 1000;
+}
+
 static int key(gui_widgets_t *tree, uint32_t code, uint32_t ch) {
     gui_event_t event = {.type = GUI_KEY, .code = code, .ch = ch, .value = 1};
     return gui_widgets_event(tree, &event);
@@ -94,6 +160,45 @@ static int text_field(void) {
     field.flags = GUI_TEXT_FIELD_ASCII;
     gui_text_field_set_text(&field, "");
     CHECK(key(&tree, 0, 0x44f) && field.length == 0 && !buffer[1]);
+    return 0;
+}
+
+static int ctrl(gui_widgets_t *tree, uint32_t code) {
+    gui_event_t event = {.type = GUI_KEY, .code = code, .value = 1, .mods = INPUT_MOD_CTRL};
+    return gui_widgets_event(tree, &event);
+}
+
+static void drag(gui_widgets_t *tree, int y, int from, int to) {
+    gui_event_t event = {.type = GUI_BUTTON, .code = BTN_LEFT, .value = 1, .x = from, .y = y};
+    gui_widgets_event(tree, &event);
+    event = (gui_event_t){.type = GUI_MOTION, .x = to, .y = y};
+    gui_widgets_event(tree, &event);
+    event = (gui_event_t){.type = GUI_BUTTON, .code = BTN_LEFT, .x = to, .y = y};
+    gui_widgets_event(tree, &event);
+}
+
+/* What every program gets from the widgets without code of its own. */
+static int copy_paste(void) {
+    gui_window_t win = {.canvas = {.width = 200, .height = 60}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    char buffer[16] = "one two";
+    gui_text_field_t field;
+    gui_label_t label;
+    gui_text_field_init(&field, (gui_rect_t){0, 0, 200, 20}, buffer, sizeof(buffer), 0);
+    gui_label_init(&label, (gui_rect_t){0, 30, 200, 16}, "status text", 0);
+    CHECK(!gui_widget_attach(&tree.root, &field.widget) && !gui_widget_attach(&tree.root, &label.widget));
+    drag(&tree, 10, 6 + 4 * 7, 6 + 7 * 7);
+    CHECK(ctrl(&tree, KC_X) && !strcmp(buffer, "one ") && board_size == 3 && !memcmp(board, "two", 3));
+    CHECK(ctrl(&tree, KC_V) && ctrl(&tree, KC_V) && !strcmp(buffer, "one twotwo"));
+    CHECK(ctrl(&tree, KC_A) && ctrl(&tree, KC_V) && !strcmp(buffer, "two"));
+    memcpy(board, "a\nb\n", board_size = 4);
+    CHECK(ctrl(&tree, KC_V) && !strcmp(buffer, "twoa b"));
+    field.flags = GUI_TEXT_FIELD_PASSWORD;
+    CHECK(ctrl(&tree, KC_A) && ctrl(&tree, KC_C) && board_size == 4);
+    drag(&tree, 35, 0, 6 * 7);
+    CHECK(ctrl(&tree, KC_C) && board_size == 6 && !memcmp(board, "status", 6));
     return 0;
 }
 
@@ -187,9 +292,11 @@ static int font_test(void) {
 
 int main(void) {
     int rc = terminal();
+    if(!rc) rc = terminal_selection();
     if(!rc) rc = regions();
     if(!rc) rc = list_input();
     if(!rc) rc = text_field();
+    if(!rc) rc = copy_paste();
     if(!rc) rc = font_test();
     return rc;
 }

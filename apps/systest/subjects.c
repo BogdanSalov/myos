@@ -1,6 +1,6 @@
 /*
  * systest: subjects (kernel/proc/subject.c), the identity of clients in init's
- * service registry and authd. test_subjects(self, check) is called by main in
+ * service registry, authd and clipd. test_subjects(self, check) is called by main in
  * systest.c; subject_child() runs the "subject ..." modes of its children
  */
 
@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <libsys.h>
 #include <auth.h>
+#include <clipboard.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -96,6 +97,17 @@ static int child_main(char *self) {
     expect("a closed directory in it", denied(stat(DIR_T "/open/shut", &st)) && opendir(DIR_T "/open/shut") == NULL &&
            denied(can_open(DIR_T "/open/shut/b", O_RDONLY)) && denied(can_open(DIR_T "/open/x/../shut/b", O_RDONLY)) &&
            denied(chdir(DIR_T "/open/shut")));
+    DIR *d = opendir(DIR_T "/list/in");
+    struct dirent *de;
+    int seen = 0;
+    while(d && (de = readdir(d)) != NULL)
+        seen |= strcmp(de->d_name, "c") == 0;
+    if(d)
+        closedir(d);
+    expect("directories that can only be listed", seen && access(DIR_T "/list", R_OK | X_OK) == 0 &&
+           stat(DIR_T "/list/in/c", &st) == 0 && denied(can_open(DIR_T "/list/in/c", O_RDONLY)) &&
+           denied(access(DIR_T "/list/in/c", R_OK)) && denied(can_open(DIR_T "/list/in/c", O_RDONLY | O_CREAT)) &&
+           denied(can_open(DIR_T "/list/new", O_WRONLY | O_CREAT)) && denied(unlink(DIR_T "/list/in/c")));
     expect("no way around by renaming what is around it", denied(rename(DIR_T "/open/mid", DIR_T "/open/mid2")));
     expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Net/dns.cfg", O_RDONLY)));
     expect("access and the mode agree", denied(access(DIR_T "/a", W_OK)) && access(DIR_T "/a", R_OK) == 0 &&
@@ -228,6 +240,61 @@ static void test_authd(mx_handle_t root, mx_handle_t user) {
     exit_code(proc);
 }
 
+/* ---- clipd ---- */
+
+static int clip_is(mx_handle_t reg, const char *want) {
+    char *text;
+    size_t n;
+    if(clipboard_get(reg, CLIPBOARD_TEXT, &text, &n) != MX_OK)
+        return want == NULL;
+    int same = want && n == strlen(want) && strcmp(text, want) == 0;
+    free(text);
+    return same;
+}
+
+static void test_clipd(mx_handle_t root, mx_handle_t user) {
+    char *argv[] = { "/apps/core/clipd", NULL };
+    mx_handle_t reg = MX_HANDLE_INVALID, proc = MX_HANDLE_INVALID, ch = MX_HANDLE_INVALID, vmo = MX_HANDLE_INVALID;
+    mx_status_t st = mx_svc_clone(root, &reg);
+    if(st == MX_OK) {
+        mx_spawn_t s = { argv[0], argv, environ, &reg, 1, 0, NULL };
+        st = mx_spawn(&s, &proc);
+    }
+    for(int i = 0; st == MX_OK && i < 100 && (st = mx_svc_connect(root, CLIPBOARD_SERVICE_NAME, &ch)) != MX_OK; i++) {
+        mx_nanosleep(MX_MSEC(20));
+        st = MX_OK;
+    }
+    if(ch == MX_HANDLE_INVALID) {
+        check("clipd starts", 0);
+        return;
+    }
+    check("clipd: text goes from one program to another", clip_is(root, NULL) &&
+          clipboard_set(root, CLIPBOARD_TEXT, "first", 5) == MX_OK && clip_is(root, "first"));
+    check("clipd: every subject has its own", clip_is(user, NULL) &&
+          clipboard_set(user, CLIPBOARD_TEXT, "mine", 4) == MX_OK && clip_is(user, "mine") && clip_is(root, "first"));
+
+    // The sender still has its VMO, a reader gets one it can't change
+    clipboard_msg_t req = { CLIPBOARD_OP_SET, 0, CLIPBOARD_TEXT, 4 }, rep = {0};
+    mx_handle_t give = MX_HANDLE_INVALID, got = MX_HANDLE_INVALID;
+    uint32_t nb = 0, nh = 0;
+    uint64_t done = 0;
+    mx_channel_call_args_t set = { &req, &give, sizeof(req), 1, &rep, &got, sizeof(rep), 1 };
+    int ok = mx_vmo_create(4, 0, &vmo) == MX_OK && mx_vmo_write(vmo, "good", 0, 4, &done) == MX_OK &&
+             mx_handle_duplicate(vmo, MX_RIGHT_SAME_RIGHTS, &give) == MX_OK &&
+             mx_channel_call(ch, &set, MX_SEC(5), &nb, &nh) == MX_OK && rep.status == MX_OK && nh == 0 &&
+             mx_vmo_write(vmo, "evil", 0, 4, &done) == MX_OK && clip_is(root, "good");
+    req = (clipboard_msg_t) { CLIPBOARD_OP_GET, 0, CLIPBOARD_TEXT, 0 };
+    mx_channel_call_args_t get = { &req, NULL, sizeof(req), 0, &rep, &got, sizeof(rep), 1 };
+    ok = ok && mx_channel_call(ch, &get, MX_SEC(5), &nb, &nh) == MX_OK && rep.status == MX_OK && nh == 1 &&
+         mx_vmo_write(got, "evil", 0, 4, &done) == MX_ERR_ACCESS_DENIED && clip_is(root, "good");
+    check("clipd: nobody can change what was copied", ok);
+    mx_handle_close(vmo);
+    mx_handle_close(got);
+    mx_handle_close(ch);
+    mx_process_kill(proc);
+    exit_code(proc);
+}
+
 void test_subjects(char *self, check_fn chk) {
     check = chk;
     mx_handle_t s = MX_HANDLE_INVALID, h = MX_HANDLE_INVALID, p = MX_HANDLE_INVALID;
@@ -235,16 +302,17 @@ void test_subjects(char *self, check_fn chk) {
     check("subject: this program runs in the system's", mx_subject_get_info(MX_HANDLE_INVALID, &info) == MX_OK &&
           info.parent_koid == 0 && info.badge == 0 && info.privs == MX_PRIV_ALL && info.num_rules == 0);
 
-    static const char *const dirs[] = { DIR_T, DIR_T "/open", DIR_T "/open/shut", DIR_T "/open/mid", DIR_T "/open/mid/shut" };
-    static const char *const files[] = { DIR_T "/a", DIR_T "/open/f", DIR_T "/open/shut/b" };
-    for(int i = 0; i < 5; i++)
+    static const char *const dirs[] = { DIR_T, DIR_T "/open", DIR_T "/open/shut", DIR_T "/open/mid", DIR_T "/open/mid/shut",
+                                       DIR_T "/list", DIR_T "/list/in" };
+    static const char *const files[] = { DIR_T "/a", DIR_T "/open/f", DIR_T "/open/shut/b", DIR_T "/list/in/c" };
+    for(int i = 0; i < 7; i++)
         mkdir(dirs[i], 0755);
-    for(int i = 0; i < 3; i++)
+    for(int i = 0; i < 4; i++)
         can_open(files[i], O_WRONLY | O_CREAT);
     mx_subject_rule_t rules[] = {
         { "/", MX_PATH_READ, 0 }, { DIR_T "/open", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/open/shut", 0, 0 },
         { DIR_T "/open/mid/shut", 0, 0 }, { "/config/net", 0, 0 }, { "/dev", 0, 0 },
-        { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 },
+        { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/list", MX_PATH_LIST, 0 },
     };
     mx_subject_args_t a;
     memset(&a, 0, sizeof(a));
@@ -269,6 +337,7 @@ void test_subjects(char *self, check_fn chk) {
     if(mx_svc_root(&root) == MX_OK && mx_svc_clone_as(root, s, &user) == MX_OK) {
         test_identity(root, user, info.koid);
         test_authd(root, user);
+        test_clipd(root, user);
         mx_handle_close(user);
     } else {
         printf("subject: no registry channel (not started by init), registry and authd not checked\n");

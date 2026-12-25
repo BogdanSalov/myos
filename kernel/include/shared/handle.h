@@ -225,7 +225,8 @@ typedef struct h_surface_info {
 #define H_SUBJECT_PRIV_ALL      0x3Fu
 #define H_SUBJECT_PATH_READ     1u          // open to read, list, run
 #define H_SUBJECT_PATH_WRITE    2u          // open to write; make, remove, rename (its directory too)
-#define H_SUBJECT_PATH_ALL      3u
+#define H_SUBJECT_PATH_LIST     4u          // list directories, stat; files stay closed (READ includes it)
+#define H_SUBJECT_PATH_ALL      7u
 #define H_SUBJECT_MAX_RULES     32
 #define H_SUBJECT_NAME_MAX      32
 #define H_SUBJECT_SET_IDENTITY  1u          // flags of h_subject_args_t
