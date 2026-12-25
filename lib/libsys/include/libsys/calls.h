@@ -177,7 +177,7 @@ mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *o
  */
 typedef struct mx_subject_rule {
     const char *path;               // absolute
-    uint32_t rights;                // MX_PATH_READ | MX_PATH_WRITE, 0: closed
+    uint32_t rights;                // MX_PATH_*, 0: closed
     uint32_t reserved;
 } mx_subject_rule_t;
 
