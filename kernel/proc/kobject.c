@@ -19,7 +19,7 @@ static uint64_t created[KOBJ_TYPES];
 static int live[KOBJ_TYPES];
 
 static const char *type_names[KOBJ_TYPES] = {
-    "none", "event", "timer", "channel", "vmo", "fd", "process", "thread", "surface", "window",
+    "none", "event", "timer", "channel", "vmo", "fd", "process", "thread", "surface",
     "subject",
 };
 

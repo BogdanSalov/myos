@@ -73,26 +73,6 @@ int h_channel_read(int h, void *bytes, uint32_t nbytes, int32_t *handles, uint32
     return r;
 }
 
-int h_surface_create(int vmo, uint32_t width, uint32_t height, uint32_t stride, uint32_t format) {
-    return (int) syscall6(SYS_SURFACE_CREATE, vmo, width, height, stride, format, 0);
-}
-
-int h_surface_get_vmo(int surface, uint32_t rights) {
-    return (int) syscall(SYS_SURFACE_GET_VMO, surface, rights, 0, 0, 0);
-}
-
-int h_surface_info(int surface, h_surface_info_t *info) {
-    return (int) syscall(SYS_SURFACE_INFO, surface, (long) info, 0, 0, 0);
-}
-
-int h_window_create(int surface) {
-    return (int) syscall(SYS_WINDOW_CREATE, surface, 0, 0, 0, 0);
-}
-
-int h_window_set_surface(int window, int surface) {
-    return (int) syscall(SYS_WINDOW_SET_SURFACE, window, surface, 0, 0, 0);
-}
-
 int h_vmo_from_fd(int fd) {
     return (int) syscall(SYS_VMO_FROM_FD, fd, 0, 0, 0, 0);
 }

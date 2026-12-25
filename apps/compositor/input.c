@@ -1,0 +1,405 @@
+/* The keyboard and the mouse: shortcuts, window dragging, events to clients */
+
+#include <string.h>
+#include <input.h>
+#include <seat.h>
+#include <myos.h>
+#include "compositor.h"
+
+#define DOUBLE_MS   400     // two clicks on a title this close: maximize / restore
+#define KEYS        768
+#define KEY_OURS    0xFFFFFFFFu     // the press was a shortcut of the compositor
+
+input_state_t input = { .drag = -1, .sizing = -1, .grab = -1, .hover = -1 };
+
+/* Which window got the press of each held key (its id, or KEY_OURS): the
+ * release goes there too, wherever the keyboard is by then */
+static uint32_t key_owner[KEYS];
+
+static const uint16_t button_codes[] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE };
+
+void input_init(void) {
+    keymap_init(&input.keymap);
+    input.x = SCREEN_W / 2;     // until the mouse's INFO comes with the first events
+    input.y = SCREEN_H / 2;
+}
+
+void input_forget_window(int i) {
+    if(input.drag == i) input.drag = -1;
+    if(input.sizing == i) {
+        input_damage_outline();
+        input.sizing = -1;
+    }
+    if(input.grab == i) input.grab = -1;
+    if(input.hover == i) input.hover = -1;
+}
+
+void input_announce_layout(client_t *c) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_LAYOUT;
+    m.code = (uint32_t) input.keymap.group;
+    m.value = keymap_group_count(&input.keymap);
+    size_t used = 0;
+    for(int g = 0; g < m.value; g++) {
+        const char *label = keymap_group_label(&input.keymap, g);
+        size_t n = strlen(label);
+        if(used + n + 2 > GUI_TITLE_LEN)
+            break;
+        if(g)
+            m.text[used++] = ',';
+        memcpy(m.text + used, label, n);
+        used += n;
+    }
+    for(int k = 0; k < MAX_CLIENTS; k++)
+        if((!c || c == &clients[k]) && clients[k].active && clients[k].watch)
+            client_send(&clients[k], &m);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Keyboard                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void send_key(int i, uint16_t code, int value) {
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_KEY;
+    m.code = code;
+    m.value = value;
+    m.ch = value ? keymap_char(&input.keymap, code) : 0;
+    m.mods = input.mods;
+    window_send(&desk.win[i], &m);
+}
+
+// Alt+Tab: the bottom window (minimized ones too) comes to the top: all in turn
+static void next_window(void) {
+    int top = window_top();
+    for(int k = 0; k < desk.count; k++) {
+        int i = desk.order[k];
+        if(desk.win[i].role == GUI_ROLE_WINDOW && i != top) {
+            policy_activate(i);
+            return;
+        }
+    }
+}
+
+static int function_key(uint16_t code) {
+    return code >= KC_F1 && code <= KC_F10 ? code - KC_F1 + 1 :
+           code == KC_F11 ? 11 : code == KC_F12 ? 12 : 0;
+}
+
+// A press that is a shortcut of ours: 1
+static int shortcut(seat_t *seat, uint16_t code) {
+    const uint32_t both = INPUT_MOD_CTRL | INPUT_MOD_ALT;
+    if((input.mods & both) == both) {
+        if(code == KC_BACKSPACE) {
+            input.quit = 1;
+            return 1;
+        }
+        // Another VT (seatd sees it too: asking twice does no harm)
+        if(function_key(code)) {
+            seat_switch(seat, function_key(code));
+            return 1;
+        }
+    }
+    if((input.mods & INPUT_MOD_ALT) && code == KC_TAB) {
+        next_window();
+        return 1;
+    }
+    if((input.mods & INPUT_MOD_ALT) && code == KC_F4) {
+        if(desk.focus >= 0 && desk.win[desk.focus].role == GUI_ROLE_POPUP)
+            policy_dismiss(desk.focus);
+        else if(desk.focus >= 0)
+            window_send_simple(&desk.win[desk.focus], GUI_CLOSE, 0, 0, 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+static void key_event(seat_t *seat, const input_event_t *e) {
+    if(e->code >= KEYS)
+        return;
+    input.mods = keymap_update(&input.keymap, e->code, e->value);
+    if(input.keymap.changed) {
+        input.keymap.changed = 0;
+        input_announce_layout(NULL);
+    }
+    uint32_t *owner = &key_owner[e->code];
+    int focus = desk.focus >= 0 && window_shown(&desk.win[desk.focus]) ? desk.focus : -1;
+    if(e->value == 1) {
+        input.pressed = ticks();
+        if(shortcut(seat, e->code)) {
+            *owner = KEY_OURS;
+            return;
+        }
+        *owner = focus >= 0 ? desk.win[focus].id : 0;
+        if(focus >= 0)
+            send_key(focus, e->code, 1);
+        return;
+    }
+    int i = window_find(*owner);
+    if(e->value == 0)
+        *owner = 0;
+    // Repeats only while the same window has the keyboard
+    if(i >= 0 && (e->value == 0 || i == focus))
+        send_key(i, e->code, e->value);
+}
+
+static void release_keys(void) {
+    input.mods = keymap_release_all(&input.keymap);     // keeps the layout and the locks
+    for(int code = 0; code < KEYS; code++) {
+        int i = window_find(key_owner[code]);
+        key_owner[code] = 0;
+        if(i >= 0)
+            send_key(i, (uint16_t) code, 0);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Mouse                                                                     */
+/* ------------------------------------------------------------------------- */
+
+static void send_pointer(int i, uint32_t type, uint32_t code, int value) {
+    const window_t *w = &desk.win[i];
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.x = input.x - w->x;
+    m.y = input.y - w->y;
+    m.code = code;
+    m.value = value;
+    m.mods = input.mods;
+    window_send(w, &m);
+}
+
+void input_damage_outline(void) {
+    const window_t *w = &desk.win[input.sizing];
+    damage_frame_of(w->x, w->y, input.size_w, input.size_h);
+}
+
+static void motion(void) {
+    if(input.drag >= 0) {
+        window_t *w = &desk.win[input.drag];
+        damage_window(w);
+        w->x = input.x - input.drag_dx;
+        w->y = input.y - input.drag_dy;
+        policy_keep_reachable(w);
+        damage_window(w);
+        return;
+    }
+    if(input.sizing >= 0) {
+        const window_t *w = &desk.win[input.sizing];
+        input_damage_outline();
+        input.size_w = clamp_int(input.x - w->x, 64, GUI_MAX_W);
+        input.size_h = clamp_int(input.y - w->y, 32, GUI_MAX_H);
+        input_damage_outline();
+        return;
+    }
+    int part = AT_CONTENT;
+    int i = input.grab >= 0 ? input.grab : window_at(input.x, input.y, &part);
+    if(part != AT_CONTENT || (input.grab < 0 && window_modal(i) >= 0))
+        i = -1;
+    if(i != input.hover) {
+        if(input.hover >= 0)
+            send_pointer(input.hover, GUI_ENTER, 0, 0);
+        if(i >= 0)
+            send_pointer(i, GUI_ENTER, 0, 1);
+        input.hover = i;
+    }
+    if(i >= 0)
+        send_pointer(i, GUI_MOTION, input.buttons, 0);
+}
+
+static void move_pointer(int x, int y) {
+    damage_pointer(input.x, input.y);
+    input.x = clamp_int(x, 0, SCREEN_W - 1);
+    input.y = clamp_int(y, 0, SCREEN_H - 1);
+    damage_pointer(input.x, input.y);
+    motion();
+}
+
+static void release(int b) {
+    if(b == 0 && input.drag >= 0) {
+        policy_announce(input.drag);        // the window list has positions too
+        input.drag = -1;
+    } else if(b == 0 && input.sizing >= 0) {
+        window_t *w = &desk.win[input.sizing];
+        if(input.size_w != w->w || input.size_h != w->h)
+            window_send_resize(w, input.size_w, input.size_h);
+        input_damage_outline();
+        input.sizing = -1;
+    } else if(input.grab >= 0) {
+        send_pointer(input.grab, GUI_BUTTON, button_codes[b], 0);
+        if(input.buttons == 0)
+            input.grab = -1;
+    }
+}
+
+static void press_title(int i) {
+    static uint32_t last_id;
+    static unsigned long last_ms;
+    window_t *w = &desk.win[i];
+    unsigned long now = ticks();
+    int twice = last_id == w->id && now - last_ms < DOUBLE_MS;
+    last_id = twice ? 0 : w->id;
+    last_ms = now;
+    if(twice && window_resizable(w))
+        policy_maximize(i, !w->maximized);
+    else if(!w->maximized) {
+        policy_dismiss_children(i);
+        input.drag = i;
+        input.drag_dx = input.x - w->x;
+        input.drag_dy = input.y - w->y;
+    }
+}
+
+static void press(int b) {
+    input.pressed = ticks();
+    if(input.grab >= 0) {
+        send_pointer(input.grab, GUI_BUTTON, button_codes[b], 1);
+        return;
+    }
+    if(input.drag >= 0 || input.sizing >= 0)
+        return;
+    int part;
+    int i = window_at(input.x, input.y, &part);
+    // A press outside the open popups closes them; on the contents of a
+    // surface they belong to (the menu's button) they stay: its client decides.
+    // A press on a popup's own popup (a menu opened from it) isn't outside either
+    for(int k = 0; k < MAX_WINDOWS; k++)
+        if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP &&
+           !(i >= 0 && part == AT_CONTENT && (window_popup_of(i, k) || window_popup_of(k, i))))
+            policy_dismiss(k);
+    if(i < 0) {
+        policy_focus(-1);
+        return;
+    }
+    window_t *w = &desk.win[i];
+    if(w->role != GUI_ROLE_POPUP && window_modal(i) >= 0) {
+        policy_activate(window_dialog_root(i));     // held by a dialog: that comes up instead
+        return;
+    }
+    if(window_framed(w)) {
+        policy_raise(i);
+        if(desk.focus < 0 || desk.win[desk.focus].role != GUI_ROLE_POPUP || window_popup_root(desk.focus) != i)
+            policy_focus(i);        // (its open menu keeps the keyboard)
+    } else if(w->role == GUI_ROLE_POPUP) {
+        policy_raise(i);
+    }   // a panel: no raise, the keyboard stays where it is
+    if(part == AT_CONTENT) {
+        input.grab = i;
+        send_pointer(i, GUI_BUTTON, button_codes[b], 1);
+        return;
+    }
+    if(b != 0)
+        return;
+    switch(part) {
+        case AT_TITLE:
+            press_title(i);
+            break;
+        case AT_GRIP:
+            input.sizing = i;
+            input.size_w = w->w;
+            input.size_h = w->h;
+            input_damage_outline();
+            break;
+        case AT_CLOSE:
+            window_send_simple(w, GUI_CLOSE, 0, 0, 0, 0);
+            break;
+        case AT_MAX:
+            policy_maximize(i, !w->maximized);
+            break;
+        case AT_MIN:
+            policy_minimize(i, 1);
+            break;
+    }
+}
+
+static void set_button(int b, int down) {
+    int bit = 1 << b;
+    if(!!(input.buttons & bit) == down)
+        return;
+    input.buttons ^= bit;
+    if(down)
+        press(b);
+    else
+        release(b);
+}
+
+static void release_buttons(void) {
+    for(int b = 0; b < 3; b++)
+        set_button(b, 0);
+    input.drag = -1;
+    input.grab = -1;
+}
+
+static void wheel(int value) {
+    int part;
+    int i = window_at(input.x, input.y, &part);
+    if(i >= 0 && part == AT_CONTENT && window_modal(i) < 0)
+        send_pointer(i, GUI_WHEEL, 0, value);
+}
+
+static void mouse_events(const input_event_t *ev, uint32_t n) {
+    int dx = 0, dy = 0;
+    for(uint32_t k = 0; k < n; k++) {
+        const input_event_t *e = &ev[k];
+        if(e->type == EV_REL && e->code == REL_X) {
+            dx = clamp_int((int64_t) dx + e->value, -SCREEN_W, SCREEN_W);
+            continue;
+        }
+        if(e->type == EV_REL && e->code == REL_Y) {
+            dy = clamp_int((int64_t) dy + e->value, -SCREEN_H, SCREEN_H);
+            continue;
+        }
+        // Anything else happens where the motion before it ended
+        if(dx || dy) {
+            move_pointer(input.x + dx, input.y + dy);
+            dx = dy = 0;
+        }
+        if(e->type == EV_SYN && e->code == SYN_DROPPED)
+            release_buttons();      // a release may be among the lost events
+        else if(e->type == EV_REL && e->code == REL_WHEEL)
+            wheel(e->value);
+        else if(e->type == EV_KEY && (e->value == 0 || e->value == 1))
+            for(int b = 0; b < 3; b++)
+                if(e->code == button_codes[b])
+                    set_button(b, e->value);
+    }
+    if(dx || dy)
+        move_pointer(input.x + dx, input.y + dy);
+}
+
+/* ------------------------------------------------------------------------- */
+
+void input_release_all(void) {
+    release_keys();
+    release_buttons();
+    input.hover = -1;
+}
+
+// Everything an input channel has; closed once seatd closed its end
+void input_read_seat(seat_t *seat, int keyboard) {
+    static input_msg_t m;
+    mx_handle_t *h = keyboard ? &seat->kbd : &seat->mouse;
+    int r = 0;
+    while(*h != MX_HANDLE_INVALID && (r = input_read(*h, &m)) == 1) {
+        if(m.type == INPUT_MSG_INFO) {
+            if(keyboard || m.info.type != INPUT_TYPE_MOUSE)
+                continue;
+            move_pointer(m.info.x, m.info.y);
+            for(int b = 0; b < 3; b++)
+                set_button(b, (m.info.buttons >> b) & 1);
+        } else if(keyboard) {
+            for(uint32_t k = 0; k < m.count; k++)
+                if(m.ev[k].type == EV_KEY)
+                    key_event(seat, &m.ev[k]);
+                else if(m.ev[k].type == EV_SYN && m.ev[k].code == SYN_DROPPED)
+                    release_keys();
+        } else {
+            mouse_events(m.ev, m.count);
+        }
+    }
+    if(r < 0)
+        seat_input_gone(h);
+}

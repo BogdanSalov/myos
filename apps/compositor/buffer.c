@@ -1,0 +1,32 @@
+/* Window buffers: a client's Surface mapped here, read only */
+
+#include <errno.h>
+#include <sys/mman.h>
+#include "compositor.h"
+
+int buffer_map(mx_handle_t surface, int w, int h, buffer_t *out) {
+    mx_surface_info_t info;
+    mx_status_t st = mx_surface_get_info(surface, &info);
+    if(st != MX_OK)
+        return -st;
+    if(info.width != (uint32_t) w || info.height != (uint32_t) h ||
+       info.format != MX_SURFACE_FORMAT_XRGB8888 || info.stride != (uint32_t) w * 4)
+        return EINVAL;
+    mx_handle_t vmo;
+    st = mx_surface_get_vmo(surface, MX_RIGHT_READ | MX_RIGHT_MAP, &vmo);
+    if(st != MX_OK)
+        return -st;
+    void *p;
+    st = mx_vmo_map(vmo, NULL, 0, info.size, MX_VM_PERM_READ, &p);
+    mx_handle_close(vmo);
+    if(st != MX_OK)
+        return -st;
+    *out = (buffer_t){ p, w, h };
+    return 0;
+}
+
+void buffer_unmap(buffer_t *b) {
+    if(b->pixels)
+        munmap(b->pixels, (size_t) b->w * b->h * 4);
+    *b = (buffer_t){0};
+}

@@ -3,6 +3,7 @@
 #include <gui_draw.h>
 #include <font_ot.h>
 #include <font_render.h>
+#include <gui_font.h>
 
 /* Default GUI text API: installed TrueType font via fontd. */
 /* Explicit pixel-size API. pixel_size is the requested em size in pixels;
@@ -22,6 +23,10 @@ int gui_text_width(const char *text, int scale);
 /* Shared installed font used by GUI programs and framebuffer services.
  * Returns 1 when fontd supplied a usable TrueType font, otherwise 0. */
 int gui_system_font_available(void);
+/* Finds that font (terminal: a monospaced one) through fontd, 12 px, or NULL.
+ * It may take a while; registry is used by nobody else meanwhile. The caller
+ * owns the font. */
+gui_font_t *gui_font_load(mx_handle_t registry, int terminal);
 int gui_system_font_draw(gui_canvas_t *canvas, int x, int baseline,
                          const char *utf8, uint32_t color, uint32_t pixel_size);
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32_t color, int scale);

@@ -54,10 +54,11 @@
 #define C_PANEL2    0x293448
 #define C_ACCENT    0x4D8DFF
 #define C_RED       0xE06C75
+#define C_URGENT    0x8A5A1E    // a window that wants attention
 
 typedef struct {
     uint32_t id;
-    int state;                          // GUI_STATE_* | GUI_WIN_FOCUSED
+    int state;                          // GUI_STATE_* | GUI_WIN_*
     char title[GUI_TITLE_LEN];
 } task_t;
 
@@ -565,7 +566,8 @@ static void panel_layout(void) {
         if(i >= task_count)
             continue;
         b->label = t->title[0] ? t->title : "(untitled)";
-        b->background = task_focused(t) ? SHELL_PANEL_HOVER : SHELL_PANEL_BG;
+        b->background = task_focused(t) ? SHELL_PANEL_HOVER :
+                        (t->state & GUI_WIN_URGENT) ? C_URGENT : SHELL_PANEL_BG;
         b->foreground = (t->state & GUI_STATE_MINIMIZED) ? SHELL_PANEL_MUTED : SHELL_PANEL_TEXT;
     }
     gui_redraw_all(&panel_dirty);

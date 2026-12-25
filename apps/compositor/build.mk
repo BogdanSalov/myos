@@ -1,5 +1,5 @@
 PROGRAMS += compositor
 
-$(BIN)/compositor: $(addprefix $(MUSL_OBJ)/apps/compositor/,compositor.o compositor_client.o compositor_window.o \
-	compositor_scene.o compositor_damage.o compositor_render.o) \
+COMPOSITOR_OBJ := $(patsubst apps/compositor/%.c,$(MUSL_OBJ)/apps/compositor/%.o,$(wildcard apps/compositor/*.c))
+$(BIN)/compositor: $(COMPOSITOR_OBJ) \
 	$(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so $(ULIB)/libseat.so $(ULIB)/libfont.so $(ULIB)/libfontclient.so

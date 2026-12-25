@@ -40,7 +40,7 @@ int main(void) {
         return fail("create primary window");
 
     uint32_t first_id = a->id;
-    int first_surface = a->surface;
+    const uint32_t *first_pixels = a->canvas.pixels;
     gui_fill(a, 0, 0, a->canvas.width, a->canvas.height, 0x203060);
     gui_fill(a, 12, 12, 80, 40, 0xE0A020);
     if(gui_damage(a, 0, 0, 0, 0) < 0 || wait_frame(a) < 0)
@@ -48,7 +48,7 @@ int main(void) {
 
     if(gui_resize(a, 400, 260) < 0)
         return fail("replace window Surface");
-    if(a->id != first_id || a->surface == first_surface ||
+    if(a->id != first_id || a->canvas.pixels == first_pixels ||
        a->canvas.width != 400 || a->canvas.height != 260)
         return fail("Window identity, Surface replacement or client buffer dimensions changed incorrectly");
 

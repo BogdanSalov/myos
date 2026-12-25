@@ -1,0 +1,365 @@
+/* The protocol (lib/libgui/include/gui.h): what the messages of a client do */
+
+#include <errno.h>
+#include <string.h>
+#include "compositor.h"
+
+#define BATCH       32      // requests of one client before the others' turn
+#define EDGES       (GUI_EDGE_TOP | GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT)
+
+static void set_title(window_t *w, const gui_msg_t *m) {
+    memcpy(w->title, m->text, GUI_TITLE_LEN);
+    w->title[GUI_TITLE_LEN - 1] = 0;
+}
+
+static int valid_size(int w, int h) {
+    return w > 0 && h > 0 && w <= GUI_MAX_W && h <= GUI_MAX_H;
+}
+
+// May client c make a surface of this role now, and below which one
+static int check_role(const client_t *c, const gui_msg_t *m, int *parent) {
+    *parent = -1;
+    switch(m->value) {
+        case GUI_ROLE_WINDOW:
+            return 0;
+        case GUI_ROLE_DESKTOP:
+            if(!c->trusted)
+                return EPERM;
+            if(m->w != SCREEN_W || m->h != SCREEN_H)
+                return EINVAL;
+            for(int k = 0; k < MAX_WINDOWS; k++)
+                if(desk.win[k].used && desk.win[k].role == GUI_ROLE_DESKTOP)
+                    return EBUSY;
+            return 0;
+        case GUI_ROLE_PANEL:
+            if(!c->trusted)
+                return EPERM;       // only the shell the compositor started
+            return (m->x & EDGES) ? 0 : EINVAL;
+        case GUI_ROLE_POPUP:        // of one of its own surfaces, shown
+        case GUI_ROLE_DIALOG:       // of its own window or dialog
+            *parent = window_find_of(c, m->ch);
+            if(*parent < 0 || !window_shown(&desk.win[*parent]))
+                return EINVAL;
+            if(m->value == GUI_ROLE_DIALOG)
+                return window_framed(&desk.win[*parent]) ? 0 : EINVAL;
+            // It takes the keyboard: not from another program's window
+            return c->trusted || desk.focus < 0 || desk.win[desk.focus].owner == c ? 0 : EPERM;
+        default:
+            return EINVAL;
+    }
+}
+
+// Where a new window goes; want_w, want_h: the size a panel gets
+static void place(window_t *w, const gui_msg_t *m) {
+    gui_rect_t a = desk.work;
+    const window_t *p = w->parent >= 0 ? &desk.win[w->parent] : NULL;
+    switch(w->role) {
+        case GUI_ROLE_PANEL: {
+            w->anchor = m->x & EDGES;
+            int dim = (policy_panel_edge(w->anchor) & (GUI_EDGE_TOP | GUI_EDGE_BOTTOM)) ? SCREEN_H : SCREEN_W;
+            w->exclusive = clamp_int(m->y, 0, dim / 2);
+            policy_panel_size(w->anchor, &w->want_w, &w->want_h);
+            policy_panel_place(w, w->want_w, w->want_h);
+            break;
+        }
+        case GUI_ROLE_POPUP:
+            w->x = clamp_int((int64_t) p->x + m->x, 0, SCREEN_W);
+            w->y = clamp_int((int64_t) p->y + m->y, 0, SCREEN_H);
+            policy_clamp_popup(w);
+            break;
+        case GUI_ROLE_DIALOG:       // over the middle of its window, inside the work area
+            w->x = p->x + (p->w - w->w) / 2;
+            w->y = p->y + (p->h - w->h) / 3;
+            if(w->x + w->w > a.x + a.w) w->x = a.x + a.w - w->w;
+            if(w->y + w->h > a.y + a.h) w->y = a.y + a.h - w->h;
+            if(w->x < a.x) w->x = a.x;
+            if(w->y < a.y + TITLE_H) w->y = a.y + TITLE_H;
+            break;
+        case GUI_ROLE_WINDOW: {     // cascade from the top left of the work area, inside it
+            int k = (w->id - 1) % 8;
+            w->x = a.x + 60 + k * 48;
+            w->y = a.y + 60 + TITLE_H + k * 40;
+            if(w->x + w->w > a.x + a.w)
+                w->x = a.w > w->w ? a.x + a.w - w->w : a.x;
+            if(w->y + w->h > a.y + a.h)
+                w->y = a.h > w->h + TITLE_H ? a.y + a.h - w->h : a.y + TITLE_H;
+            break;
+        }
+    }
+}
+
+// GUI_CREATE: 0, or an errno for GUI_ERROR
+static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
+    int parent;
+    if(!valid_size(m->w, m->h))
+        return EINVAL;
+    int err = check_role(c, m, &parent);
+    if(err)
+        return err;
+    int slot = window_alloc();
+    if(slot < 0 || (!c->trusted && (c->windows >= CLIENT_WINDOWS ||
+                                    desk.count >= MAX_WINDOWS - SHELL_WINDOWS)))
+        return ENOMEM;
+    buffer_t buf;
+    err = buffer_map(surface, m->w, m->h, &buf);
+    if(err)
+        return err;
+    window_t *w = &desk.win[slot];
+    *w = (window_t){ .used = 1, .id = desk.next_id++, .owner = c, .role = m->value, .front = -1,
+                     .w = m->w, .h = m->h, .want_w = m->w, .want_h = m->h, .flags = m->code,
+                     .parent = parent, .buf[0] = buf };
+    c->windows++;
+    set_title(w, m);
+    place(w, m);
+    int focus = policy_may_focus(c);
+    if(w->role == GUI_ROLE_POPUP)
+        w->ret_focus = desk.focus >= 0 ? desk.win[desk.focus].id : 0;
+    window_order_append(slot);
+
+    gui_msg_t a;
+    memset(&a, 0, sizeof(a));
+    a.type = GUI_CREATED;
+    a.x = w->x;
+    a.y = w->y;
+    a.w = w->want_w;
+    a.h = w->want_h;
+    window_send(w, &a);
+    if(w->want_w != w->w || w->want_h != w->h)
+        window_send_resize(w, w->want_w, w->want_h);
+
+    if(w->role == GUI_ROLE_PANEL) {
+        policy_workarea();
+    } else if(w->role != GUI_ROLE_DESKTOP) {
+        if(w->role == GUI_ROLE_DIALOG)
+            policy_dismiss_children(parent);
+        if(focus) {
+            policy_dismiss_unrelated(slot);
+            if(w->role == GUI_ROLE_DIALOG)
+                policy_raise(slot);         // with its window
+            policy_focus(slot);             // a popup has the keyboard while it is open
+        } else {
+            policy_place_behind(slot);
+            policy_attention(slot);
+        }
+    }
+    if(w->role == GUI_ROLE_WINDOW) {
+        c->had_window = 1;
+        policy_announce(slot);
+    }
+    damage_all();
+    return 0;
+}
+
+// GUI_BUFFER: a new buffer for a place that isn't on the screen
+static int attach(window_t *w, const gui_msg_t *m, mx_handle_t surface) {
+    if(m->value < 0 || m->value >= GUI_BUFFERS || !valid_size(m->w, m->h) ||
+       (w->role == GUI_ROLE_DESKTOP && (m->w != SCREEN_W || m->h != SCREEN_H)))
+        return EINVAL;
+    if(m->value == w->front)
+        return EBUSY;
+    buffer_t buf;
+    int err = buffer_map(surface, m->w, m->h, &buf);
+    if(err)
+        return err;
+    buffer_unmap(&w->buf[m->value]);
+    w->buf[m->value] = buf;
+    return 0;
+}
+
+// GUI_DAMAGE: buffer m->value has the contents now; what changed in it
+static int commit(int i, const gui_msg_t *m) {
+    window_t *w = &desk.win[i];
+    if(m->value < 0 || m->value >= GUI_BUFFERS || !w->buf[m->value].pixels)
+        return EINVAL;
+    const buffer_t *b = &w->buf[m->value];
+    int whole = w->front < 0 || b->w != w->w || b->h != w->h;
+    if(whole) {
+        if(input.sizing == i)
+            input_damage_outline();
+        damage_window(w);
+        if(b->w != w->w || b->h != w->h) {
+            w->w = w->want_w = b->w;
+            w->h = w->want_h = b->h;
+            if(w->role == GUI_ROLE_PANEL)
+                policy_panel_place(w, w->w, w->h);
+            else if(w->role == GUI_ROLE_POPUP)
+                policy_clamp_popup(w);
+            else if(window_framed(w) && !w->fullscreen && !w->maximized)
+                policy_keep_reachable(w);
+            policy_announce(i);
+        }
+    }
+    w->front = m->value;
+    w->serial = m->ch;
+    w->frame_wanted = 1;
+    if(whole) {
+        damage_window(w);
+        if(input.sizing == i)
+            input_damage_outline();
+        return 0;
+    }
+    for(unsigned n = 0; n < m->code && n < GUI_DAMAGE_MAX; n++) {
+        gui_damage_rect_t r = m->regions[n];
+        int x1 = r.x + r.w < w->w ? r.x + r.w : w->w, y1 = r.y + r.h < w->h ? r.y + r.h : w->h;
+        if(r.x < x1 && r.y < y1)
+            damage_contents(i, (gui_rect_t){r.x, r.y, x1 - r.x, y1 - r.y});
+    }
+    return 0;
+}
+
+static int move(int i, const gui_msg_t *m) {
+    window_t *w = &desk.win[i];
+    if(!window_framed(w) || w->fullscreen || w->maximized)
+        return EPERM;
+    if(input.sizing == i)
+        input_damage_outline();
+    damage_window(w);
+    policy_dismiss_children(i);
+    w->x = m->x;
+    w->y = m->y;
+    policy_keep_reachable(w);
+    policy_announce(i);
+    damage_window(w);
+    if(input.sizing == i)
+        input_damage_outline();
+    w->frame_wanted = 1;
+    return 0;
+}
+
+// GUI_MANAGE: on any window for the shell, on its own ones for the others
+static int manage(client_t *c, const gui_msg_t *m) {
+    int i = window_find(m->code);
+    if(i < 0 || desk.win[i].role != GUI_ROLE_WINDOW)
+        return ENOENT;
+    if(!c->trusted && desk.win[i].owner != c)
+        return EPERM;
+    switch(m->value) {
+        case GUI_MANAGE_ACTIVATE:
+            if(policy_may_focus(c))
+                policy_activate(i);
+            else
+                policy_attention(i);
+            return 0;
+        case GUI_MANAGE_MINIMIZE:
+            policy_minimize(i, 1);
+            return 0;
+        case GUI_MANAGE_CLOSE:
+            if(window_modal(i) >= 0)
+                policy_activate(i);     // its dialog first
+            else
+                window_send_simple(&desk.win[i], GUI_CLOSE, 0, 0, 0, 0);
+            return 0;
+        default:
+            return EINVAL;
+    }
+}
+
+// Requests about the whole session, not a window
+static int session_request(client_t *c, const gui_msg_t *m) {
+    if(m->type == GUI_MANAGE)
+        return manage(c, m);
+    if(!c->trusted)
+        return EPERM;
+    if(m->type == GUI_WATCH) {
+        c->watch = m->value != 0;
+        policy_announce_all(c);
+        input_announce_layout(c);
+        return 0;
+    }
+    if(keymap_set_group(&input.keymap, (int) m->code) < 0)
+        return EINVAL;
+    if(input.keymap.changed) {
+        input.keymap.changed = 0;
+        input_announce_layout(NULL);
+    }
+    return 0;
+}
+
+static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
+    window_t *w = &desk.win[i];
+    switch(m->type) {
+        case GUI_BUFFER:
+            return attach(w, m, surface);
+        case GUI_DAMAGE:
+            return commit(i, m);
+        case GUI_MOVE:
+            return move(i, m);
+        case GUI_TITLE:
+            set_title(w, m);
+            policy_announce(i);
+            damage_window(w);
+            return 0;
+        case GUI_DESTROY:
+            policy_remove(i);
+            return 0;
+        case GUI_FULLSCREEN:
+            policy_fullscreen(i, m->value != 0);
+            return 0;
+        case GUI_MAXIMIZE:
+            policy_maximize(i, m->value != 0);
+            return 0;
+        default:
+            return EINVAL;
+    }
+}
+
+static void hello(client_t *c, const gui_msg_t *m) {
+    gui_msg_t a;
+    if(m->code != GUI_PROTOCOL_VERSION) {
+        client_send_error(c, EPROTONOSUPPORT, GUI_HELLO, 0, 0);
+        c->dead = 1;
+        return;
+    }
+    c->hello = 1;
+    memset(&a, 0, sizeof(a));
+    a.type = GUI_WELCOME;
+    a.code = GUI_PROTOCOL_VERSION;
+    a.w = SCREEN_W;
+    a.h = SCREEN_H;
+    client_send(c, &a);
+}
+
+static void request(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
+    int err, i = 0;
+    switch(m->type) {
+        case GUI_HELLO:
+            hello(c, m);
+            return;
+        case GUI_CREATE:
+            err = create(c, m, surface);
+            break;
+        case GUI_WATCH:
+        case GUI_MANAGE:
+        case GUI_KEYBOARD:
+            err = session_request(c, m);
+            break;
+        default:
+            i = window_find_of(c, m->win);
+            err = i < 0 ? ENOENT : window_request(i, m, surface);
+    }
+    if(err)
+        client_send_error(c, err, m->type, m->win, m->value);
+}
+
+void client_requests(client_t *c) {
+    for(int n = 0; n < BATCH && c->active && !c->dead; n++) {
+        gui_msg_t m;
+        mx_handle_t handles[MX_CHANNEL_MAX_HANDLES];
+        uint32_t bytes = 0, count = 0;
+        m.type = 0;
+        mx_status_t st = mx_channel_read(c->h, &m, sizeof(m), handles, MX_CHANNEL_MAX_HANDLES,
+                                         &bytes, &count);
+        if(st == MX_ERR_SHOULD_WAIT)
+            return;
+        // Something that isn't our protocol ends the connection
+        int surfaces = m.type == GUI_CREATE || m.type == GUI_BUFFER;
+        if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) surfaces ||
+           (!c->hello && m.type != GUI_HELLO))
+            c->dead = 1;
+        else
+            request(c, &m, count ? handles[0] : MX_HANDLE_INVALID);
+        if(st == MX_OK)
+            for(uint32_t k = 0; k < count; k++)
+                mx_handle_close(handles[k]);
+    }
+}

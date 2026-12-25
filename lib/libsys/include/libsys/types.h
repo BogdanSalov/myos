@@ -89,9 +89,8 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_PROCESS     6u
 #define MX_OBJ_TYPE_THREAD      7u
 #define MX_OBJ_TYPE_SURFACE     8u
-#define MX_OBJ_TYPE_WINDOW      9u
-#define MX_OBJ_TYPE_SUBJECT     10u // on whose behalf processes run (mx_subject_*)
-#define MX_OBJ_TYPE_COUNT       11u // one past the last public kernel object type
+#define MX_OBJ_TYPE_SUBJECT     9u // on whose behalf processes run (mx_subject_*)
+#define MX_OBJ_TYPE_COUNT       10u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -139,6 +138,19 @@ typedef struct mx_channel_call_args {
 #define MX_VM_PERM_WRITE    0x2u
 #define MX_VM_PERM_EXECUTE  0x4u
 #define MX_VM_SPECIFIC      0x10u       // exactly at addr (MAP_FIXED)
+
+// Surface: a window buffer's layout over a VMO
+#define MX_RIGHTS_SURFACE   (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | \
+                             MX_RIGHT_TRANSFER | MX_RIGHT_WAIT)
+#define MX_SURFACE_FORMAT_XRGB8888 1u
+typedef struct mx_surface_info {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;            // bytes per row
+    uint32_t format;            // MX_SURFACE_FORMAT_*
+    mx_koid_t vmo_koid;
+    uint64_t size;              // stride * height
+} mx_surface_info_t;
 
 // mx_handle_to_fd options
 #define MX_FD_CLOEXEC       02000000u   // O_CLOEXEC
