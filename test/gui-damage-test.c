@@ -13,8 +13,12 @@ enum { W = 400, H = 200 };
 static uint32_t front[W*H], scratch[W*H], bg[W*H], saved[W*H], surface[120*80];
 
 static int matches_full(void) {
+    const gui_rect_t *regions;
+    int count = compositor_damage_regions(&regions);
+    uint64_t pixels = 0;
+    for(int i = 0; i < count; i++) pixels += (uint64_t)regions[i].w * regions[i].h;
+    if(compositor_damage_requires_full() || count <= 0 || pixels >= W*H) return 0;
     compositor_render_compose();
-    if(!last_compose_partial || last_compose_pixels >= W*H) return 0;
     memcpy(saved, front, sizeof(saved));
     renderer_optimized = 0;
     compositor_render_compose();
@@ -30,6 +34,14 @@ int main(void) {
     back = (uint8_t *)scratch;
     for(int i=0; i<W*H; i++) bg[i] = i + 100;
     for(int i=0; i<120*80; i++) surface[i] = 0x654321;
+    if(clamp_coordinate(INT32_MIN, -GUI_MAX_W, W) != -GUI_MAX_W ||
+       clamp_coordinate(INT32_MAX, -GUI_MAX_W, W) != W) return __LINE__;
+    wins[0].used = 1;
+    wins[0].frame_wanted = 1;
+    if(frame_notifications_pending()) return __LINE__;
+    complete_frame_notifications();
+    if(!frame_notifications_pending() || wins[0].frame_wanted) return __LINE__;
+    wins[0] = (window_t){0};
     nwin = 3;
     order[1] = 1;
     order[2] = 2;
