@@ -2,17 +2,14 @@
 #define MYOS_H
 
 /*
- * libmyos (/system/libs/libmyos.so): the MyOS calls of lib/libc for programs built
- * with musl, so a program moves to musl without changing these calls. musl gives
- * the standard C and POSIX ones (Linux system calls); what MyOS does its own way
- * is here, over the MyOS system calls and handles (libsys):
+ * libmyos (/system/libs/libmyos.so): the MyOS calls of the programs. musl gives the
+ * standard C and POSIX ones (Linux system calls); what MyOS does its own way is here, over the MyOS system calls and handles (libsys):
  *   - spawn: start a program the MyOS way (a new process group, the terminal,
  *     startup handles), spawnvp also hands it a channel to init's service
  *     registry, which fork + exec can't (the handle table is not inherited)
  *   - keys and raw mode of a terminal (tty_raw, tty_readkey, KEY_* of keys.h)
  *   - milliseconds: ticks, msleep; fsize
- * The prototypes are those of lib/libc, so code shared by both C libraries can
- * include this header (spawnvp is only here)
+ *   - the h_* handle calls of handle.h (handle.c)
  */
 
 #include <stdio.h>

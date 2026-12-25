@@ -7,11 +7,7 @@ include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
 USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
 .SECONDEXPANSION:
-$(BUILD)/user/%.o: %.c $$(BUILD_RULES)
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-# Objects of programs and libraries built with musl (lib/musl/build.mk)
+# Objects of programs and libraries (lib/musl/build.mk)
 $(MUSL_OBJ)/%.o: %.c $(MUSL_SPECS) $$(BUILD_RULES)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@

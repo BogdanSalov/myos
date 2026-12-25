@@ -283,6 +283,22 @@ static void test_processes(char *self) {
         _exit(7);
     check("vfork", pid > 0 && waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 7);
 
+    // system and popen: /apps/sh -c (no prompt or messages in the output)
+    char out[64] = "";
+    FILE *f = popen("echo 'a  b' | cat", "r");
+    size_t got = f ? fread(out, 1, sizeof(out) - 1, f) : 0;
+    int closed = f ? pclose(f) : -1;
+    check("popen", closed == 0 && got == 5 && strcmp(out, "a  b\n") == 0);
+    int st_ok = system("echo one > /tmp/musl-sh\necho two >> /tmp/musl-sh");
+    int st_code = system("/apps/musltest child"), st_none = system("no-such-program 2> /dev/null");
+    f = fopen("/tmp/musl-sh", "r");
+    got = f ? fread(out, 1, sizeof(out) - 1, f) : 0;
+    if(f)
+        fclose(f);
+    unlink("/tmp/musl-sh");
+    check("system: output, exit status", st_ok == 0 && got == 8 && memcmp(out, "one\ntwo\n", 8) == 0 &&
+          WEXITSTATUS(st_code) == 42 && WEXITSTATUS(st_none) == 127);
+
     // pipe2, dup3, select, poll
     int p[2];
     int ok = pipe2(p, O_CLOEXEC | O_NONBLOCK) == 0 && (fcntl(p[0], F_GETFD) & FD_CLOEXEC) &&

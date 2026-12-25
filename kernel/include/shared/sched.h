@@ -4,8 +4,7 @@
 #include <types.h>
 
 /*
- * clone() flags: the Linux values (shared by the kernel, kernel/proc/thread.c, and the
- * C library). A thread is CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+ * clone() flags: the Linux values (kernel/proc/thread.c). A thread is CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
  * CLONE_THREAD (all five: MyOS has no other kind of sharing); without
  * CLONE_VM clone is fork (exit signal SIGCHLD or 0, optional child stack).
  */
@@ -24,7 +23,6 @@
 #define CLONE_CHILD_SETTID      0x01000000  // *ctid = tid (threads only)
 
 #define CLONE_THREAD_FLAGS      (CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD)
-
 
 /*
  * CPU affinity like glibc/Linux: a set of logical CPU IDs (bit i: CPU i).
@@ -45,16 +43,5 @@ typedef struct {
 #define CPU_SET(c, s)       ((void) ((c) < CPU_SETSIZE ? ((s)->bits[(c) / 64] |= 1UL << ((c) % 64)) : 0))
 #define CPU_CLR(c, s)       ((void) ((c) < CPU_SETSIZE ? ((s)->bits[(c) / 64] &= ~(1UL << ((c) % 64))) : 0))
 #define CPU_ISSET(c, s)     ((c) < CPU_SETSIZE && ((s)->bits[(c) / 64] >> ((c) % 64)) & 1)
-#define CPU_COUNT(s)        __cpu_count(s)
-
-#ifndef __MYOS_KERNEL__
-int __cpu_count(const cpu_set_t *s);
-// pid: a thread id (0: the calling thread). 0, -1 with errno
-int sched_setaffinity(int pid, size_t size, const cpu_set_t *set);
-int sched_getaffinity(int pid, size_t size, cpu_set_t *set);
-int sched_yield();
-int sched_getcpu();         // the CPU running the caller now (getcpu), -1 on error
-int getcpu(unsigned *cpu, unsigned *node);
-#endif
 
 #endif

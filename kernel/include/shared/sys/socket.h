@@ -124,27 +124,4 @@ struct linger {
                              (struct cmsghdr *) (m)->msg_control : (struct cmsghdr *) 0)
 #define CMSG_NXTHDR(m, c)   ((struct cmsghdr *) 0)     // one SCM_RIGHTS block at most
 
-#ifndef __MYOS_KERNEL__
-int socket(int domain, int type, int protocol);
-int bind(int fd, const struct sockaddr *addr, socklen_t len);
-int listen(int fd, int backlog);
-int accept(int fd, struct sockaddr *addr, socklen_t *len);
-int connect(int fd, const struct sockaddr *addr, socklen_t len);
-int socketpair(int domain, int type, int protocol, int sv[2]);
-long send(int fd, const void *buf, size_t len, int flags);
-long recv(int fd, void *buf, size_t len, int flags);
-long sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to, socklen_t tolen);
-long recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen);
-long sendmsg(int fd, const struct msghdr *msg, int flags);
-long recvmsg(int fd, struct msghdr *msg, int flags);
-int shutdown(int fd, int how);
-int getsockname(int fd, struct sockaddr *addr, socklen_t *len);
-int getpeername(int fd, struct sockaddr *addr, socklen_t *len);
-int setsockopt(int fd, int level, int name, const void *val, socklen_t len);
-int getsockopt(int fd, int level, int name, void *val, socklen_t *len);
-// Simpler: data with descriptors. recv_fds: *nfds in = room in fds, out = got
-long send_fds(int fd, const void *buf, size_t len, const int *fds, int nfds);
-long recv_fds(int fd, void *buf, size_t len, int *fds, int *nfds);
-#endif
-
 #endif

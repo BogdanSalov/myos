@@ -2,7 +2,7 @@
 #define SHARED_NET_NETCTL_H
 
 #include <types.h>
-#include "if.h"
+#include <net/if.h>
 #include "wireless.h"
 
 /*

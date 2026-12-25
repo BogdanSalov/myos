@@ -16,8 +16,4 @@ struct utsname {
     char domainname[UTS_LEN];
 };
 
-#ifndef __MYOS_KERNEL__
-int uname(struct utsname *u);
-#endif
-
 #endif

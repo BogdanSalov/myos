@@ -65,17 +65,4 @@
 #define MFD_CLOEXEC         1
 #define MFD_ALLOW_SEALING   2
 
-#ifndef __MYOS_KERNEL__
-void *mmap(void *addr, size_t len, int prot, int flags, int fd, long offset);
-int munmap(void *addr, size_t len);
-int mprotect(void *addr, size_t len, int prot);
-int msync(void *addr, size_t len, int flags);
-// Shared memory: files in /dev/shm (tmpfs). MAP_SHARED of them maps the same
-// pages in every process: ftruncate to the size first, then mmap
-int shm_open(const char *name, int oflag, int mode);   // "/name", O_CREAT | O_RDWR...
-int shm_unlink(const char *name);
-// A file in memory with no name: share it by sending the descriptor (sys/socket.h)
-int memfd_create(const char *name, unsigned int flags);
-#endif
-
 #endif

@@ -29,9 +29,4 @@ struct rlimit {
     rlim_t rlim_max;
 };
 
-#ifndef __MYOS_KERNEL__
-int getrlimit(int resource, struct rlimit *rl);
-int setrlimit(int resource, const struct rlimit *rl);
-#endif
-
 #endif

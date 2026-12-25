@@ -6,8 +6,8 @@
 /*
  * Handles: capabilities to kernel objects (events, timers, channels, memory
  * objects, processes, threads), a system beside the POSIX file descriptors.
- * Shared by the kernel (kernel/proc/handle.c, kernel/include/proc/kobject.h) and the C
- * library (lib/handle.c).
+ * Shared by the kernel (kernel/proc/handle.c, kernel/include/proc/kobject.h) and
+ * the programs (libsys; the h_* calls of lib/libmyos/handle.c).
  *
  * A handle is a positive int, always odd and >= 2049, so it is never mistaken
  * for a file descriptor; H_INVALID (0) is "no handle". It names one entry of
@@ -221,7 +221,7 @@ typedef struct h_thread_info {
 
 #ifndef __MYOS_KERNEL__
 /*
- * The calls (lib/handle.c): -1 and errno on error, like the POSIX ones.
+ * The calls (lib/libmyos/handle.c): -1 and errno on error, like the POSIX ones.
  * Timeouts are relative, in nanoseconds: < 0 forever (H_TIMEOUT_INFINITE),
  * 0 only checks. Waits end with ETIMEDOUT, EINTR (a signal handler ran) or
  * ECANCELED: another thread closed a handle being waited on, or moved it

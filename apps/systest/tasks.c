@@ -17,6 +17,9 @@
 #include <system_calls.h>
 #include <sys/stat.h>
 #include <termios.h>
+#include <pty.h>
+#include <sys/wait.h>
+#include <myos.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;

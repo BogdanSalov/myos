@@ -21,8 +21,4 @@ typedef struct {
 #define FD_CLR(fd, s)   ((s)->fds_bits[__FD_WORD(fd)] &= ~__FD_BIT(fd))
 #define FD_ISSET(fd, s) (((s)->fds_bits[__FD_WORD(fd)] & __FD_BIT(fd)) != 0)
 
-#ifndef __MYOS_KERNEL__
-int select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *timeout);
-#endif
-
 #endif
