@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: lib/libgui/include/gui.h)
  *
- *   compositor [-r baseline|optimized] [-g on|off] [-P sample-rate] [-t <sec>] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-g on|off] [-t <sec>] [-s <shell>|none] [program ...]
  *
  * Gets /dev/fb and the input devices from seatd as VT 7 (lib/libseat/include/seat.h:
  * the service "seat" of init's registry, reached with the registry channel
@@ -92,8 +92,6 @@ int renderer_optimized = 1; /* 0: full-redraw baseline, 1: partial redraw */
 int scenegraph_enabled = 1; /* independent A/B switch for SceneGraph/composition cache */
 
 int raster_clip_enabled, raster_clip_x0, raster_clip_y0, raster_clip_x1, raster_clip_y1;
-uint64_t last_compose_pixels, last_compose_bytes;
-int last_compose_partial;
 static int drag = -1, drag_dx, drag_dy;     // moving a window
 int sizing = -1, size_w, size_h;     // resizing: the new size so far
 static int grab = -1;                       // a button was pressed in this window
@@ -105,16 +103,6 @@ int enabled = 0;                     // we have the screen (seatd)
 uint32_t *title_pixels;
 gui_canvas_t title_canvas;
 
-/* Cumulative renderer telemetry. ticks() is expressed in milliseconds. */
-
-
-/* Most expensive visible surface in the most recent composition. */
-uint32_t last_compose_slowest_id;
-int last_compose_slowest_role;
-char last_compose_slowest_title[GUI_TITLE_LEN];
-uint64_t last_compose_slowest_ns, last_compose_slowest_surface_ns;
-uint64_t last_compose_background_ns, last_compose_surfaces_ns;
-uint64_t last_compose_overlays_ns, last_compose_present_ns, last_wait_ns;
 
 static void mark_full_dirty(void) {
     dirty = 1;
@@ -149,15 +137,12 @@ static void mark_damage_rect(const window_t *w) {
  * pixel layout. */
 
 
-/* Optimized renderer only: pre-fault the buffers before measurement.
- * The baseline deliberately retains the historical lazy first-frame cost. */
+/* Optimized renderer only: pre-fault the buffers before rendering.
+ * The baseline deliberately retains the lazy first-frame allocation. */
 static void warm_framebuffers(void) {
-    unsigned long start = ticks();
     memset(back, 0, fb.size);
     memset(screen, 0, fb.size);
-    printf("compositor: framebuffer warmup renderer=optimized bytes=%llu elapsed_ms=%llu\n",
-           (unsigned long long)fb.size,
-           (unsigned long long)(ticks() - start));
+    printf("compositor: framebuffer warmup renderer=optimized\n");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -183,20 +168,19 @@ int fullscreen_on_top() {
 int shown(window_t *w) {
     if(!w->used || w->minimized || w->dismissed)
         return 0;
-    if(w->role == GUI_ROLE_DIALOG && w->parent >= 0)
+    if((w->role == GUI_ROLE_DIALOG || w->role == GUI_ROLE_POPUP) && w->parent >= 0)
         return shown(&wins[w->parent]);
+    if(w->role == GUI_ROLE_POPUP && w->parent < 0) return 0;
     return (w->role != GUI_ROLE_PANEL && w->role != GUI_ROLE_DESKTOP) || !fullscreen_on_top();
 }
 
 /* GUI_FRAME is a completion notification, not a best-effort input event.
  * Keep it pending until the client channel accepts it. A full channel must
  * never make the client wait forever for a frame that was already composed. */
-static unsigned long frame_notify_retries;
-static unsigned long frame_notify_sent;
 
 static int frame_notifications_pending(void) {
     for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].frame_wanted)
+        if(wins[i].used && wins[i].frame_ready)
             return 1;
     return 0;
 }
@@ -204,13 +188,21 @@ static int frame_notifications_pending(void) {
 static void flush_frame_notifications(void) {
     for(int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &wins[i];
-        if(!w->used || !w->frame_wanted)
+        if(!w->used || !w->frame_ready)
             continue;
-        if(compositor_client_send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0) {
+        if(compositor_client_send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0)
+            w->frame_ready = 0;
+    }
+}
+
+/* Promote damage only after composition; retries must not acknowledge
+ * a new request that has not been composed yet. */
+static void complete_frame_notifications(void) {
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &wins[i];
+        if(w->used && w->frame_wanted) {
             w->frame_wanted = 0;
-            frame_notify_sent++;
-        } else {
-            frame_notify_retries++;
+            w->frame_ready = 1;
         }
     }
 }
@@ -278,6 +270,7 @@ static int state_of(window_t *w) {
 
 /* The window list (GUI_WATCH): ordinary windows only */
 static void announce_to(int c, int i) {
+    if(i < 0 || i >= MAX_WINDOWS || !wins[i].used) return;
     window_t *w = &wins[i];
     if(w->role != GUI_ROLE_WINDOW || !clients[c].active || !clients[c].watch)
         return;
@@ -649,7 +642,7 @@ static void remove_window(int i) {
     forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
-    if(w->kernel_window > 0)
+    if(w->kernel_window >= 0)
         h_close(w->kernel_window);
     int k = 0;
     while(k < nwin && order[k] != i)
@@ -659,8 +652,6 @@ static void remove_window(int i) {
             order[k] = order[k + 1];
         nwin--;
     }
-    /* Preserve telemetry when a client destroys its surface before shutdown. */
-    compositor_profile_report_window(w);
     memset(w, 0, sizeof(*w));
     if(focus == i) {
         focus = -1;
@@ -697,6 +688,15 @@ static uint32_t *map_buffer(int surface, int w, int h) {
 }
 static int create_kernel_window(int surface) { return h_window_create(surface); }
 static int replace_kernel_surface(int window, int surface) { return h_window_set_surface(window, surface); }
+
+/* Keep all client-controlled coordinates within the range used by the
+ * integer clipping, frame and scene geometry calculations. Allow fully
+ * off-screen windows, but never arbitrary INT_MIN/INT_MAX positions. */
+static int clamp_coordinate(int64_t value, int low, int high) {
+    if(value < low) return low;
+    if(value > high) return high;
+    return (int)value;
+}
 
 // Keeps a popup on the screen
 static void clamp_popup(window_t *w) {
@@ -804,8 +804,6 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
     memset(w, 0, sizeof(*w));
     w->used = 1;
     w->id = next_id++;
-    w->profile_render_min_ns = UINT64_MAX;
-    w->profile_surface_min_ns = UINT64_MAX;
     w->owner = &clients[c];
     clients[c].window_count++;
     w->role = role;
@@ -825,8 +823,8 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         panel_size(w->anchor, &want_w, &want_h);
         panel_place(w, want_w, want_h);
     } else if(role == GUI_ROLE_POPUP) {
-        w->x = wins[parent].x + m->x;
-        w->y = wins[parent].y + m->y;
+        w->x = clamp_coordinate((int64_t)wins[parent].x + m->x, 0, (int)fb.width);
+        w->y = clamp_coordinate((int64_t)wins[parent].y + m->y, 0, (int)fb.height);
         clamp_popup(w);
         w->ret_focus = focus >= 0 ? wins[focus].id : 0;
     } else if(role == GUI_ROLE_DIALOG) {
@@ -957,13 +955,16 @@ static int client_request(int c) {
             }
             break;
         case GUI_MOVE:
-            if(i >= 0 && (wins[i].role == GUI_ROLE_WINDOW || wins[i].role == GUI_ROLE_DIALOG)) {
+            if(i >= 0 && (wins[i].role == GUI_ROLE_WINDOW || wins[i].role == GUI_ROLE_DIALOG) &&
+               !wins[i].fullscreen && !wins[i].maximized) {
                 /* Redraw both the old and new window bounds. Their union is
                  * the minimal safe damage region for a move; forcing a full
                  * screen redraw here defeats the optimized renderer. */
                 mark_damage_rect(&wins[i]);
-                wins[i].x = m.x;
-                wins[i].y = m.y;
+                dismiss_children(i);
+                wins[i].x = clamp_coordinate(m.x, -GUI_MAX_W, (int)fb.width);
+                wins[i].y = clamp_coordinate(m.y, -GUI_MAX_H, (int)fb.height);
+                announce(i);
                 mark_damage_rect(&wins[i]);
                 wins[i].frame_wanted = 1;
             } else if(i >= 0) err = EPERM;
@@ -1050,8 +1051,6 @@ static int client_request(int c) {
 
 
 
-/* Submitted surface area is counted per surface, so overlapping windows
- * contribute more than once. This is workload, not visible/occlusion area. */
 /*
  * Optimized renderer only: subtract opaque surfaces drawn later in Z order
  * from the current surface, then blit only the remaining horizontal spans.
@@ -1117,7 +1116,6 @@ void scene_update(void) {
 }
 
 
-/* One timing record per visible surface; includes its frame decorations. */
 
 /* Input                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -1133,14 +1131,6 @@ static void key_event(input_event_t *e) {
         announce_layout(-1);
     }
     int ctrl_alt = (mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) == (INPUT_MOD_CTRL | INPUT_MOD_ALT);
-    if(e->value == 1 && ctrl_alt && e->code == KC_P) {
-        compositor_profile_set_sample_rate(compositor_profile_sample_rate_value == 64 ? 16 :
-                                            compositor_profile_sample_rate_value == 16 ? 1 :
-                                            compositor_profile_sample_rate_value == 1 ? 256 : 64);
-        printf("compositor: profiler sample rate=%u (1=maximum detail)\n",
-               compositor_profile_sample_rate_value);
-        return;
-    }
     if(e->value == 1 && ctrl_alt && e->code == KC_R) {
         renderer_optimized = !renderer_optimized;
         mark_full_dirty();
@@ -1187,7 +1177,7 @@ static void key_event(input_event_t *e) {
             compositor_client_send_simple(&wins[focus], GUI_CLOSE, 0, 0, 0, 0);
         return;
     }
-    if(focus >= 0) {
+    if(focus >= 0 && shown(&wins[focus])) {
         gui_msg_t m;
         memset(&m, 0, sizeof(m));
         m.type = GUI_KEY;
@@ -1209,8 +1199,8 @@ static void damage_resize_outline(void) {
 static void motion() {
     if(drag >= 0) {
         mark_damage_rect(&wins[drag]);
-        wins[drag].x = cx - drag_dx;
-        wins[drag].y = cy - drag_dy;
+        wins[drag].x = clamp_coordinate((int64_t)cx - drag_dx, -GUI_MAX_W, (int)fb.width);
+        wins[drag].y = clamp_coordinate((int64_t)cy - drag_dy, -GUI_MAX_H, (int)fb.height);
         mark_damage_rect(&wins[drag]);
         return;
     }
@@ -1243,6 +1233,8 @@ static void motion() {
 
 static void button_event(input_event_t *e) {
     int bit = e->code == BTN_LEFT ? 1 : e->code == BTN_RIGHT ? 2 : e->code == BTN_MIDDLE ? 4 : 0;
+    if(!bit || (e->value != 0 && e->value != 1)) return;
+    if(!!(buttons & bit) == !!e->value) return;
     if(e->value)
         buttons |= bit;
     else
@@ -1381,13 +1373,9 @@ static void mouse_events(input_event_t *ev, int n) {
         input_event_t *e = &ev[i];
         if(e->type == EV_REL && (e->code == REL_X || e->code == REL_Y)) {
             if(e->code == REL_X)
-                cx += e->value;
+                cx = clamp_coordinate((int64_t)cx + e->value, 0, (int)fb.width - 1);
             else
-                cy += e->value;
-            if(cx < 0) cx = 0;
-            if(cy < 0) cy = 0;
-            if(cx >= (int) fb.width) cx = fb.width - 1;
-            if(cy >= (int) fb.height) cy = fb.height - 1;
+                cy = clamp_coordinate((int64_t)cy + e->value, 0, (int)fb.height - 1);
             moved = 1;
         } else if(e->type == EV_SYN && moved) {
             motion();
@@ -1538,14 +1526,6 @@ int main(int argc, char **argv) {
             else { printf("compositor: invalid scenegraph mode: %s\n", mode); return 2; }
         } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
-        else if(strcmp(argv[i], "-P") == 0 && i + 1 < argc) {
-            int rate = atoi(argv[++i]);
-            if(rate < 1 || rate > 4096) {
-                printf("compositor: profile sample rate must be 1..4096\n");
-                return 2;
-            }
-            compositor_profile_set_sample_rate((uint32_t)rate);
-        }
         else if(strcmp(argv[i], "-w") == 0) {
             fprintf(stderr, "compositor: configure wallpaper in /config/shell.cfg\n");
             return 2;
@@ -1580,6 +1560,19 @@ int main(int argc, char **argv) {
            renderer_optimized ? "optimized" : "baseline");
     if(seat.fb < 0 || ioctl(seat.fb, FBIOGET_INFO, &fb) < 0) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
+        return 1;
+    }
+    if(!fb.width || !fb.height || fb.width > GUI_MAX_W || fb.height > GUI_MAX_H ||
+       fb.bytes_per_pixel < 2 || fb.bytes_per_pixel > 4 ||
+       (uint64_t)fb.width * fb.bytes_per_pixel > fb.pitch ||
+       (uint64_t)fb.pitch * fb.height > fb.size || fb.size > SIZE_MAX ||
+       !fb.red_size || fb.red_size > 8 || !fb.green_size || fb.green_size > 8 ||
+       !fb.blue_size || fb.blue_size > 8 ||
+       fb.red_pos + fb.red_size > 8 * fb.bytes_per_pixel ||
+       fb.green_pos + fb.green_size > 8 * fb.bytes_per_pixel ||
+       fb.blue_pos + fb.blue_size > 8 * fb.bytes_per_pixel) {
+        fprintf(stderr, "compositor: unsupported framebuffer layout\n");
+        seat_close(&seat);
         return 1;
     }
     wa_w = fb.width;
@@ -1625,8 +1618,6 @@ int main(int argc, char **argv) {
 
     unsigned long start = ticks();
     unsigned long end = seconds > 0 ? start + seconds * 1000UL : 0, last = 0;
-    stats.started_ms = stats.last_report_ms = start;
-    int frames = 0;
     while(!quit && (end == 0 || ticks() < end)) {
         // seatd: shown again (new input descriptors) or left (stop drawing)
         int sr;
@@ -1637,6 +1628,8 @@ int main(int argc, char **argv) {
                 mark_full_dirty();
             } else {
                 enabled = 0;
+                buttons = 0;
+                drag = sizing = grab = hover = -1;
                 seat_ack_disable(&seat);
             }
         }
@@ -1668,29 +1661,7 @@ int main(int argc, char **argv) {
             timeout = 0;
         mx_wait_result_t res[4 + MAX_CLIENTS];
         uint32_t nres = 0;
-        uint64_t wait_start_ns = profile_now_ns();
         mx_status_t ws_st = mx_waitset_wait(&ws, MX_MSEC(timeout), res, 4 + MAX_CLIENTS, &nres);
-        uint64_t wait_end_ns = profile_now_ns();
-        last_wait_ns = wait_end_ns >= wait_start_ns ? wait_end_ns - wait_start_ns : 0;
-        stats.wait_ns_total += last_wait_ns;
-        if(last_wait_ns > stats.wait_ns_max) stats.wait_ns_max = last_wait_ns;
-        stats.wait_samples++;
-        if(ws_st == MX_OK) stats.wait_ready_wakes++;
-        else if(ws_st == MX_ERR_TIMED_OUT) stats.wait_timeout_wakes++;
-        if(frame_wait) {
-            uint64_t requested_ns = (uint64_t)timeout * 1000000ULL;
-            uint64_t overshoot_ns = last_wait_ns > requested_ns ? last_wait_ns - requested_ns : 0;
-            stats.wait_frame_ns_total += last_wait_ns;
-            stats.wait_frame_timeout_ns_total += requested_ns;
-            stats.wait_frame_overshoot_ns_total += overshoot_ns;
-            if(last_wait_ns > stats.wait_frame_ns_max) stats.wait_frame_ns_max = last_wait_ns;
-            if(overshoot_ns > stats.wait_frame_overshoot_max) stats.wait_frame_overshoot_max = overshoot_ns;
-            stats.wait_frame_samples++;
-        } else {
-            stats.wait_idle_ns_total += last_wait_ns;
-            if(last_wait_ns > stats.wait_idle_ns_max) stats.wait_idle_ns_max = last_wait_ns;
-            stats.wait_idle_samples++;
-        }
         if(ws_st != MX_OK && ws_st != MX_ERR_TIMED_OUT && ws_st != MX_ERR_INTERRUPTED &&
            ws_st != MX_ERR_CANCELED)
             break;
@@ -1728,7 +1699,7 @@ int main(int argc, char **argv) {
                 read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
                 read_input(&seat.mouse, 0);
-            } else if(clients[who].active && client_request(who) < 0) {
+            } else if(who >= 0 && who < MAX_CLIENTS && clients[who].active && client_request(who) < 0) {
                 int c = who;
                 if(drag >= 0 && wins[drag].owner == &clients[c]) drag = -1;
                 if(sizing >= 0 && wins[sizing].owner == &clients[c]) sizing = -1;
@@ -1743,81 +1714,17 @@ int main(int argc, char **argv) {
             ;
         now = ticks();
         if(dirty && enabled && now - last >= 16) {
-            uint64_t render_start_ns = profile_now_ns();
-            uint64_t precompose_ns = render_start_ns >= wait_end_ns ? render_start_ns - wait_end_ns : 0;
-            stats.precompose_ns_total += precompose_ns;
-            if(precompose_ns > stats.precompose_ns_max) stats.precompose_ns_max = precompose_ns;
-            stats.precompose_samples++;
-            uint64_t render_start = ticks();
             compositor_render_compose();
-            uint64_t render_end_ns = profile_now_ns();
-            uint64_t render_elapsed_ns = render_end_ns >= render_start_ns ?
-                                         render_end_ns - render_start_ns : 0;
-            if(render_end_ns >= render_start_ns) {
-                if(last_compose_partial) stats.partial_redraw_ns += render_elapsed_ns;
-                else stats.full_redraw_ns += render_elapsed_ns;
-            }
-            uint64_t rendered_ns = profile_now_ns();
+            complete_frame_notifications();
             uint64_t rendered = ticks();
-            uint64_t render_time = rendered >= render_start ? rendered - render_start : 0;
-            uint64_t interval = stats.last_frame_ms && rendered >= stats.last_frame_ms ?
-                                rendered - stats.last_frame_ms : 0;
-            /* A slow compose (>33 ms) or a stalled frame interval (>50 ms). */
-            if(render_elapsed_ns > 33000000ULL || (interval && interval > 50000000ULL)) {
-                const char *cause = render_elapsed_ns > 33000000ULL ? "compose" : "frame_gap";
-                printf("compositor: frame outlier cause=%s render_ns=%llu interval_ms=%llu "
-                       "slowest_window_id=%u role=%d title=%.24s window_ns=%llu surface_ns=%llu "
-                       "wait_ns=%llu bg_ns=%llu surfaces_ns=%llu overlays_ns=%llu present_ns=%llu\n",
-                       cause, (unsigned long long)render_elapsed_ns,
-                       (unsigned long long)interval,
-                       last_compose_slowest_id, last_compose_slowest_role,
-                       last_compose_slowest_title,
-                       (unsigned long long)last_compose_slowest_ns,
-                       (unsigned long long)last_compose_slowest_surface_ns,
-                       (unsigned long long)last_wait_ns,
-                       (unsigned long long)last_compose_background_ns,
-                       (unsigned long long)last_compose_surfaces_ns,
-                       (unsigned long long)last_compose_overlays_ns,
-                       (unsigned long long)last_compose_present_ns);
-            }
-            compositor_profile_record_frame(rendered_ns, render_elapsed_ns);
-            stats.frames++;
-            stats.render_ms += render_time;
-            if(render_time <= 1) stats.frame_le_1ms++;
-            else if(render_time <= 4) stats.frame_le_4ms++;
-            else if(render_time <= 8) stats.frame_le_8ms++;
-            else if(render_time <= 16) stats.frame_le_16ms++;
-            else if(render_time <= 33) stats.frame_le_33ms++;
-            else stats.frame_gt_33ms++;
-            if(stats.frames == 1 || render_time < stats.render_min_ms) stats.render_min_ms = render_time;
-            if(render_time > stats.render_max_ms) stats.render_max_ms = render_time;
-            if(stats.last_frame_ms) {
-                stats.frame_interval_ms += interval;
-                if(stats.frames == 2 || interval < stats.frame_min_ms) stats.frame_min_ms = interval;
-                if(interval > stats.frame_max_ms) stats.frame_max_ms = interval;
-            }
-            stats.last_frame_ms = rendered;
-            if(last_compose_pixels > stats.max_compose_pixels)
-                stats.max_compose_pixels = last_compose_pixels;
-            stats.pixels_composed += last_compose_pixels;
-            stats.bytes_written += last_compose_bytes;
-            frames++;
             last = rendered;
             dirty = 0;
         }
         /* Also runs on idle iterations to retry any notification that could
          * not be queued immediately after the previous composition. */
         flush_frame_notifications();
-        now = ticks();
-        if(now - stats.last_report_ms >= 5000 && stats.frames) {
-            compositor_profile_report("periodic", now, (int)fb.width, (int)fb.height, renderer_optimized, scenegraph_enabled);
-            compositor_profile_report_windows(wins, MAX_WINDOWS);
-            stats.last_report_ms = now;
-        }
     }
 
-    compositor_profile_report("final", ticks(), (int)fb.width, (int)fb.height, renderer_optimized, scenegraph_enabled);
-    compositor_profile_report_windows(wins, MAX_WINDOWS);
     for(int i = 0; i < MAX_CLIENTS; i++)
         if(clients[i].active)
             drop_client(i);
@@ -1828,9 +1735,9 @@ int main(int argc, char **argv) {
             break;
         msleep(10);
     }
+    free(title_pixels);
     munmap(back, fb.size);
     munmap(screen, fb.size);
     seat_close(&seat);      // seatd shows the consoles again
-    printf("compositor: %d frames\n", frames);
     return 0;
 }

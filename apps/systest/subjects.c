@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <dirent.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <libsys.h>
 #include <auth.h>
@@ -112,7 +113,7 @@ static int child_main(char *self) {
 
     // Privileges
     mx_handle_t h = MX_HANDLE_INVALID;
-    expect("no mount", mount("tmpfs", DIR_T "/open", "tmpfs") == -1 && errno == EPERM);
+    expect("no mount", mount("tmpfs", DIR_T "/open", "tmpfs", 0, NULL) == -1 && errno == EPERM);
     expect("no input devices", mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) == MX_ERR_NOT_PERMITTED);
     expect("the network with its privilege", mx_net_connect(MX_NET_CONTROL, 0, &h) == MX_OK);
     mx_handle_close(h);

@@ -543,9 +543,12 @@ int mmap_fault(page_dir_t *pdir, uint64_t addr, int write) {
     if(a && a->file == NULL && !(a->flags & MAP_SHARED) &&
        (a->prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) && (!write || (a->prot & PROT_WRITE))) {
         uint64_t *pte = vmm_pte(pdir, page);
-        // A page that is there already faulted for another reason (rights)
+        // There already: another thread touched it first on another CPU (try again),
+        // or the fault has another reason (rights)
         if(pte == NULL || !(*pte & PAGE_PRESENT))
             ok = vmm_map(pdir, page, page_flags(a->prot));
+        else
+            ok = arch_user_page_ok(pdir, page, write);
     }
     spin_unlock_irqrestore(&mmap_lock, f);
     return ok;

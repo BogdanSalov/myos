@@ -5,7 +5,7 @@
  *
  * Paths: relative ones start at the current directory, or at dirfd for the *at
  * calls (an open directory, or AT_FDCWD). There are no symbolic links, users or
- * permissions (lib/sys/stat.h tells what st_mode holds).
+ * permissions (shared/sys/stat.h tells what st_mode holds).
  * The handlers are registered in the table of kernel/arch/x86_64/syscall.c.
  */
 

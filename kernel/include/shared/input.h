@@ -254,7 +254,7 @@ typedef struct input_msg {
 #include <libsys/types.h>
 
 /*
- * Reading and writing an input channel (lib/input.c). input_read: 1 a message
+ * Reading and writing an input channel (lib/libinput/input.c). input_read: 1 a message
  * in *m (bad ones are skipped), 0 none now, -1 the device is gone (or the
  * handle is bad). input_inject: events to a device (a connection of
  * mx_input_connect), input_get_info: asks for INFO; both 0 or -1 (errno)

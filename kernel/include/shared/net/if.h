@@ -64,9 +64,4 @@ struct ifreq {
 #define ARPHRD_ETHER    1
 #define ARPHRD_LOOPBACK 772
 
-#ifndef __MYOS_KERNEL__
-unsigned int if_nametoindex(const char *name);     // 0: no such interface
-char *if_indextoname(unsigned int index, char *name);
-#endif
-
 #endif

@@ -282,6 +282,10 @@ static mx_status_t subject_of(account_t *a, mx_handle_t *out) {
                 { "/", MX_PATH_READ, 0 },
                 { "/config/auth", 0, 0 },
                 { "/config/net", 0, 0 },
+                // What musl's resolver reads (getaddrinfo, getservbyname)
+                { "/config/net/dns.cfg", MX_PATH_READ, 0 },
+                { "/config/net/hosts", MX_PATH_READ, 0 },
+                { "/config/net/services", MX_PATH_READ, 0 },
                 { "/root", 0, 0 },
                 { "/home", 0, 0 },
                 { a->u.home, rw, 0 },

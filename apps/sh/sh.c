@@ -3,12 +3,14 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <errno.h>
-#include <system_calls.h>
 #include <signal.h>
 #include <termios.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <libsys.h>
 #include <keymap.h>
 
@@ -46,6 +48,10 @@
  * A shell started with a channel to init's service registry (startup handle 0:
  * the shells of consoled) gives every program it starts a registry channel of
  * its own (spawn_handles), so they can reach services such as seatd.
+ *
+ * sh -c "command" runs the command (one or more lines) and exits with its status:
+ * system() and popen() of musl call it (lib/musl/build.mk). No prompt or messages
+ * of its own on stdout, and the programs stay in the process group of the caller.
  */
 
 #define LINE_LEN    256
@@ -66,6 +72,7 @@ static mx_handle_t registry = MX_HANDLE_INVALID;
 static char history[HISTORY][LINE_LEN];
 static int hist_count = 0;      // lines stored (the last HISTORY ones are kept)
 
+static int interactive = 1;     // 0: sh -c
 static int on_tty;              // stdin is a terminal
 static struct termios cooked;   // its normal mode, for the commands
 
@@ -86,6 +93,10 @@ static void cursor_right(int n) {
 
 static void erase_to_end() {
     printf("\x1b[K");
+}
+
+static void clear_screen() {
+    printf("\x1b[H\x1b[2J");
 }
 
 /*
@@ -315,7 +326,7 @@ static int read_line_keys() {
                 set_line("");
                 break;
             case 12:        // Ctrl+L
-                system("clear");
+                clear_screen();
                 prompt();
                 printf("%s", line);
                 cursor_left(columns(line_pos, line_len));
@@ -488,11 +499,16 @@ static int parse(char *s, command_t *cmd) {
                 s++;
             }
         }
+        // Never run a command that was cut
+        if(w >= end || (target == NULL && st->nwords == MAX_WORDS)) {
+            error("syntax error", "the command is too long");
+            return 0;
+        }
         *w++ = 0;
         if(target) {
             *target = start;
             target = NULL;
-        } else if(st->nwords < MAX_WORDS) {
+        } else {
             st->words[st->nwords++] = start;
         }
     }
@@ -508,14 +524,15 @@ static int parse(char *s, command_t *cmd) {
 }
 
 /**
- * The arguments of a stage as one string for spawn (words with spaces quoted)
+ * The arguments of a stage as one string for spawn (words with spaces quoted).
+ * Returns 0 if they don't fit
  */
-static void join_args(stage_t *st, int first, char *out, int max) {
+static int join_args(stage_t *st, int first, char *out, int max) {
     out[0] = 0;
     for(int i = first; i < st->nwords; i++) {
         int quote = (strchr(st->words[i], ' ') != NULL || st->words[i][0] == 0);
         if((int) (strlen(out) + strlen(st->words[i]) + 4) >= max)
-            break;
+            return 0;
         if(out[0])
             strcat(out, " ");
         if(quote)
@@ -524,6 +541,7 @@ static void join_args(stage_t *st, int first, char *out, int max) {
         if(quote)
             strcat(out, "\"");
     }
+    return 1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -690,7 +708,7 @@ static int builtin(stage_t *st) {
     } else if(strcmp(name, "help") == 0) {
         help();
     } else if(strcmp(name, "clear") == 0) {
-        system("clear");
+        clear_screen();
     } else if(strcmp(name, "exit") == 0) {
         exit(arg ? atoi(arg) : 0);
     } else if(strcmp(name, "halt") == 0 || strcmp(name, "reboot") == 0) {
@@ -701,10 +719,7 @@ static int builtin(stage_t *st) {
             for(int i = 0; i < 100; i++)
                 msleep(100);
         }
-        if(off)
-            poweroff();
-        else
-            reboot();
+        reboot(off ? RB_POWER_OFF : RB_AUTOBOOT);
     } else if(strcmp(name, "start") == 0 && st->nwords == 1) {
         printf("usage: start <program> [arguments] [&]\n");
     } else if(strcmp(name, "export") == 0 || strchr(name, '=')) {
@@ -811,13 +826,17 @@ static void execute(command_t *cmd) {
     }
 
     int pids[MAX_STAGES];
-    int n = 0, pgid = 0, prev_read = -1;
+    // sh -c: the programs join the shell's own group (0: a new group per pipeline)
+    int n = 0, pgid = interactive ? 0 : getpid(), prev_read = -1;
+    int failed = 0;     // the last stage did not start: its status
     for(int i = 0; i < cmd->nstages; i++) {
         stage_t *st = &cmd->stages[i];
         int fds[2] = {-1, -1};
+        failed = 0;
         if(i < cmd->nstages - 1 && pipe(fds) != 0) {
             dup2(saved[2], 2);
             error("pipe", strerror(errno));
+            failed = 1;
             break;
         }
         int ok = setup_fds(st, prev_read, fds[1], saved);
@@ -827,13 +846,16 @@ static void execute(command_t *cmd) {
         if(fds[1] >= 0)
             close(fds[1]);
         prev_read = fds[0];
-        if(!ok)
+        if(!ok) {
+            failed = 1;
             continue;
+        }
 
         if(is_builtin(st->words[0])) {
             if(cmd->nstages > 1) {
                 dup2(saved[2], 2);
                 error(st->words[0], "a built-in command can't be in a pipeline");
+                failed = 1;
                 continue;
             }
             last_status = 0;
@@ -847,17 +869,23 @@ static void execute(command_t *cmd) {
                 printf("usage: start <program> [arguments] [&]\n");
             else
                 error(st->words[0], "command not found (help lists the commands)");
-            last_status = 127;
+            failed = 127;
             continue;
         }
         char args[LINE_LEN];
-        join_args(st, first, args, sizeof(args));
-        int flags = cmd->background ? SPAWN_BACKGROUND : SPAWN_FOREGROUND;
+        if(!join_args(st, first, args, sizeof(args))) {
+            dup2(saved[2], 2);
+            error(st->words[first - 1], strerror(E2BIG));
+            failed = 126;
+            continue;
+        }
+        int flags = cmd->background ? SPAWN_BACKGROUND : interactive ? SPAWN_FOREGROUND : 0;
         int pid = start(path, args, flags, pgid);
         if(pid < 0) {
             int e = errno;
             dup2(saved[2], 2);
             error(path, strerror(e));
+            failed = 126;
             continue;
         }
         if(pgid == 0)
@@ -873,7 +901,10 @@ static void execute(command_t *cmd) {
     }
 
     if(cmd->background) {
+        last_status = failed;
         for(int i = 0; i < n; i++) {
+            if(!interactive)
+                continue;
             if(add_job(pids[i]))
                 printf("[%d] started\n", pids[i]);
             else
@@ -887,25 +918,62 @@ static void execute(command_t *cmd) {
         waitpid(pids[i], &status, 0);
     if(on_tty)
         tcsetpgrp(0, getpgrp());    // the terminal comes back to the shell
-    if(n == 0)
+    if(failed)
+        last_status = failed;
+    if(n == 0 || failed)
         return;
     if(WIFSIGNALED(status)) {
         int sig = WTERMSIG(status);
         if(sig == SIGINT) {
-            if(!on_tty)     // a terminal echoes ^C itself
+            if(interactive && !on_tty)     // a terminal echoes ^C itself
                 printf("^C\n");
         }
         else if(sig != SIGPIPE)
-            printf("%s\n", strsignal(sig));
+            fprintf(interactive ? stdout : stderr, "%s\n", strsignal(sig));
         last_status = 128 + sig;
     } else {
         last_status = WEXITSTATUS(status);
     }
 }
 
-int main() {
+/**
+ * sh -c: runs the lines of s (a newline in quotes belongs to a word). Returns the
+ * exit code of the last command
+ */
+static int run_string(char *s) {
+    static command_t cmd;
+    while(*s) {
+        char quote = 0;
+        char *end = s;
+        for(; *end && (quote || *end != '\n'); end++) {
+            if(quote ? *end == quote : (*end == '"' || *end == '\''))
+                quote = quote ? 0 : *end;
+        }
+        int more = (*end != 0);
+        *end = 0;
+        if(parse(s, &cmd))
+            execute(&cmd);
+        else
+            last_status = 2;
+        s = end + more;
+    }
+    return last_status;
+}
+
+int main(int argc, char **argv) {
+    // The prompt and the edited line have no newline, and descriptor 1 changes
+    // for redirections: every printf goes out at once
+    setvbuf(stdout, NULL, _IONBF, 0);
     if(mx_svc_root(&registry) != MX_OK)
         registry = MX_HANDLE_INVALID;
+    if(argc > 1 && strcmp(argv[1], "-c") == 0) {
+        if(argc < 3) {
+            error("-c", "a command is missing");
+            return 2;
+        }
+        interactive = 0;
+        return run_string(argv[2]);
+    }
     // Ctrl+C at the prompt is a key for the shell (raw mode), not a signal
     on_tty = tcgetattr(0, &cooked) == 0;
     if(on_tty) {

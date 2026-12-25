@@ -12,13 +12,13 @@
 # --syslibdir gives the PT_INTERP path; the linker's default search path
 # (/lib:/usr/local/lib:/usr/lib in dynlink.c) becomes /system/libs in a copy of the
 # sources (build/musl/src), so third_party/musl stays as released. LD_LIBRARY_PATH
-# still comes first; musl also reads <ldso dir>/../etc/ld-musl-x86_64.path
-# (/system/etc/...) if someone creates it.
-# User ids and the passwd and group files are MyOS's too: lib/musl/overlay has the
-# files of musl that ask the kernel for ids (they read them from the program's
-# subject), and /etc/passwd and /etc/group are looked for in /config.
-# musl rebuilds when its VERSION, the overlay or this file changes (after any other change to
-# third_party/musl: rm -rf build/musl)
+# still comes first; /config/ld.path, if someone creates it, replaces the default.
+# MyOS has no /etc: MUSL_PATHS moves every /etc path of musl in the same copy to
+# /config (the DNS servers are netd's dns.cfg, which has the resolv.conf format).
+# The kernel has no user ids: lib/musl/overlay replaces the files of musl that ask it
+# for them (they read the ids from the program's subject).
+# musl rebuilds when its VERSION, the overlay or this file changes (after any other
+# change to third_party/musl: rm -rf build/musl)
 MUSL_SRC := third_party/musl
 MUSL_BUILD := $(BUILD)/musl
 MUSL_SYSROOT := $(MUSL_BUILD)/sysroot
@@ -29,6 +29,20 @@ MUSL_SPECS := $(MUSL_BUILD)/musl-gcc.specs
 # gcc with the specs file works like musl-gcc: musl's headers and startup files,
 # PT_INTERP = MUSL_LDSO; -static, -static-pie, -shared work as usual
 MUSL_CC := $(CC) -specs $(MUSL_SPECS)
+
+# system() and popen() run /apps/sh -c: there is no /bin/sh either.
+# sed script: musl's paths -> the ones of MyOS. The library path file loses the
+# <ldso dir>/.. prefix; the last line takes every /etc file not named above it
+MUSL_PATHS := \
+	-e 's|sys_path = "/lib:/usr/local/lib:/usr/lib";|sys_path = "$(MUSL_LIBDIR)";|' \
+	-e 's|/etc/ld-musl-" LDSO_ARCH "\.path"|/config/ld.path"|' \
+	-e 's|prefix_len = z-ldso\.name;|prefix_len = 0;|' \
+	-e 's|/etc/resolv\.conf|/config/net/dns.cfg|g' \
+	-e 's|/etc/hosts|/config/net/hosts|g' \
+	-e 's|/etc/services|/config/net/services|g' \
+	-e 's|/etc/mtab|/proc/mounts|g' \
+	-e 's|/etc/|/config/|g' \
+	-e 's|/bin/sh|/apps/sh|g'
 
 # The tree copied onto the root of every disk (tools/make-disk.sh, tools/usb.sh)
 ROOTFS := $(BUILD)/rootfs
@@ -43,18 +57,18 @@ $(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk $(MUSL_OVERLAY)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
 	cp -R $(MUSL_SRC) $(MUSL_BUILD)/src
-	sed -i 's|sys_path = "/lib:/usr/local/lib:/usr/lib";|sys_path = "$(MUSL_LIBDIR)";|' $(MUSL_BUILD)/src/ldso/dynlink.c
-	grep -q 'sys_path = "$(MUSL_LIBDIR)";' $(MUSL_BUILD)/src/ldso/dynlink.c || \
-		{ echo "musl: the default library path of ldso/dynlink.c was not found"; exit 1; }
 	cp -R lib/musl/overlay/. $(MUSL_BUILD)/src/
-	sed -i 's|"/etc/passwd"|"/config/passwd"|; s|"/etc/group"|"/config/group"|' $(MUSL_BUILD)/src/src/passwd/*.c
-	test $$(cat $(MUSL_BUILD)/src/src/passwd/*.c | grep -c '"/config/\(passwd\|group\)"') = 5 || \
-		{ echo "musl: the passwd and group files of src/passwd were not found"; exit 1; }
+	cd $(MUSL_BUILD)/src && find src include ldso -name '*.[ch]' -exec sed -i $(MUSL_PATHS) {} +
+	grep -q 'sys_path = "$(MUSL_LIBDIR)";' $(MUSL_BUILD)/src/ldso/dynlink.c && \
+		grep -q 'prefix_len = 0;$$' $(MUSL_BUILD)/src/ldso/dynlink.c && \
+		grep -q '"%.\*s/config/ld\.path"' $(MUSL_BUILD)/src/ldso/dynlink.c || \
+		{ echo "musl: the library paths of ldso/dynlink.c were not found"; exit 1; }
 	cd $(MUSL_BUILD)/obj && CC="$(CC)" CROSS_COMPILE="$(CROSS_COMPILE)" CFLAGS="-fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1
 	$(MUSL_MAKE) -j$(MUSL_JOBS) > $(MUSL_BUILD)/make.log 2>&1 || { tail -20 $(MUSL_BUILD)/make.log; exit 1; }
 	$(MUSL_MAKE) install DESTDIR="$(abspath $(MUSL_SYSROOT))" > $(MUSL_BUILD)/install.log 2>&1
+	@! grep -aqE '/etc/|/bin/sh' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc or /bin/sh"; exit 1; }
 	@echo "musl $$(cat $(MUSL_SRC)/VERSION): $(MUSL_SYSROOT)"
 	touch $@
 MUSL_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
@@ -73,16 +87,16 @@ $(ROOTFS)$(MUSL_LDSO): $(MUSL_STAMP)
 	@mkdir -p $(dir $@)
 	cp $(MUSL_SYSROOT)/usr/lib/libc.so $@
 
-# Programs and libraries compiled against musl. Headers: lib/libmyos/compat first
-# (MyOS headers that are different for musl, like types.h), the include/ of every
-# library but lib/libc, then musl's; kernel/include/shared last (-idirafter), so a
-# standard name (fcntl.h, sys/socket.h...) is musl's and only the MyOS ones
-# (handle.h, input.h, fb.h, sysinfo.h...) come from there. -fPIC: the same objects go
-# into programs (PIE) and shared libraries. No -Wformat-truncation and
-# -Wstringop-truncation: gcc checks snprintf/strncpy only with builtins (lib/libc
-# code is built with -fno-builtin), and MyOS cuts long messages on purpose
+# How programs and libraries are compiled. Headers: lib/libmyos/compat first (MyOS
+# headers that are different for musl, like types.h), the include/ of every library,
+# then musl's; kernel/include/shared last (-idirafter), so a standard name (fcntl.h,
+# sys/socket.h...) is musl's and only the MyOS ones (handle.h, input.h, fb.h,
+# sysinfo.h...) come from there. -fPIC: the same objects go into programs (PIE),
+# shared libraries and archives. No -Wformat-truncation and -Wstringop-truncation:
+# MyOS cuts long messages on purpose
 MUSL_OBJ := $(BUILD)/musl-user
-MUSL_INCLUDES = lib/libmyos/compat $(filter-out lib/libc/include,$(USER_INCLUDES))
+MUSL_ARLIB := $(MUSL_OBJ)/archives
+MUSL_INCLUDES := lib/libmyos/compat $(sort $(wildcard lib/*/include))
 MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wno-stringop-truncation \
 	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
@@ -90,9 +104,15 @@ MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wn
 
 # A shared library of lib/ for /system/libs: $(eval $(call musl_shlib,name,sources,libraries))
 # gives $(ULIB)/lib<name>.so (SONAME lib<name>.so) from the sources, linked with the
-# libraries it needs (names without lib/.so); link rule in lib/build.mk
+# libraries it needs (names without lib/.so); link rule in lib/build.mk. A name with
+# .so in it is a versioned file name: z.so.1 = libz.so.1. MUSL_LDFLAGS of the target:
+# more linker options
+musl_so = $(ULIB)/lib$(1)$(if $(findstring .so,$(1)),,.so)
+# The shared libraries among the prerequisites, versioned ones too
+so_files = $(foreach f,$(1),$(if $(findstring .so,$(notdir $(f))),$(f)))
 define musl_shlib
-MUSL_SHLIBS += $(ULIB)/lib$(1).so
-$(ULIB)/lib$(1).so: $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2)) $(foreach l,$(3),$(ULIB)/lib$(l).so)
+MUSL_SHLIBS += $(call musl_so,$(1))
+$(call musl_so,$(1)): $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2)) $(foreach l,$(3),$(call musl_so,$(l)))
 endef
 MUSL_SHLIBS :=
+MUSL_ARCHIVES :=

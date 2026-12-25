@@ -26,9 +26,14 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <pty.h>
 #include <termios.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <input.h>
 #include <fb.h>
 #include <gui_draw.h>

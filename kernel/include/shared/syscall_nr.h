@@ -19,7 +19,7 @@
 #define SYS_WRITE           1       // write(fd, buf, n)
 #define SYS_OPEN            2       // open(path, flags, mode) -> fd (lib/fcntl.h)
 #define SYS_CLOSE           3       // close(fd)
-#define SYS_STAT            4       // stat(path, struct stat *) (lib/sys/stat.h)
+#define SYS_STAT            4       // stat(path, struct stat *) (shared/sys/stat.h)
 #define SYS_FSTAT           5       // fstat(fd, struct stat *)
 #define SYS_LSTAT           6       // lstat(path, struct stat *): = stat (no symbolic links)
 #define SYS_POLL            7       // poll(fds, nfds, timeout_ms)
@@ -34,11 +34,11 @@
 #define SYS_IOCTL           16      // ioctl(fd, request, arg)
 #define SYS_PREAD64         17      // pread64(fd, buf, n, offset)
 #define SYS_PWRITE64        18      // pwrite64(fd, buf, n, offset)
-#define SYS_READV           19      // readv(fd, iov, iovcnt) (lib/sys/uio.h)
+#define SYS_READV           19      // readv(fd, iov, iovcnt) (shared/sys/uio.h)
 #define SYS_WRITEV          20      // writev(fd, iov, iovcnt)
 #define SYS_ACCESS          21      // access(path, mode): F_OK, R_OK, W_OK, X_OK
 #define SYS_PIPE            22      // pipe(int fds[2])
-#define SYS_SELECT          23      // select(nfds, rd, wr, ex, timeval *) (lib/sys/select.h)
+#define SYS_SELECT          23      // select(nfds, rd, wr, ex, timeval *) (shared/sys/select.h)
 #define SYS_SCHED_YIELD     24
 #define SYS_MREMAP          25      // mremap(old, old_len, new_len, flags): only shrinks
 #define SYS_MSYNC           26      // msync(addr, len, flags)
@@ -73,7 +73,7 @@
 #define SYS_EXIT            60      // exit(code): the calling thread (the process with its last thread)
 #define SYS_WAIT4           61      // wait4(pid, status *, options, rusage *)
 #define SYS_KILL            62      // kill(pid, sig): pid < 0 is the process group -pid
-#define SYS_UNAME           63      // uname(struct utsname *) (lib/sys/utsname.h)
+#define SYS_UNAME           63      // uname(struct utsname *) (shared/sys/utsname.h)
 #define SYS_FCNTL           72      // fcntl(fd, cmd, arg)
 #define SYS_FSYNC           74      // fsync(fd)
 #define SYS_FDATASYNC       75      // fdatasync(fd)
@@ -95,7 +95,7 @@
 #define SYS_LCHOWN          94
 #define SYS_UMASK           95      // umask(mask) -> the old one
 #define SYS_GETTIMEOFDAY    96      // gettimeofday(timeval *, timezone *)
-#define SYS_GETRLIMIT       97      // getrlimit(resource, rlimit *) (lib/sys/resource.h)
+#define SYS_GETRLIMIT       97      // getrlimit(resource, rlimit *) (shared/sys/resource.h)
 #define SYS_GETRUSAGE       98      // getrusage(who, usage)
 #define SYS_SYSINFO         99      // sysinfo(Linux struct sysinfo *)
 #define SYS_TIMES           100     // times(struct tms *) -> ticks (100 a second)

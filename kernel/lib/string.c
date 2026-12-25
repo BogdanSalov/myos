@@ -14,12 +14,7 @@
  *  limitations under the License.
  */
 
-#ifdef __MYOS_KERNEL__
 #include <shared/string.h>
-#else
-#include <string.h>
-void libc_format_double(double v, int prec, char conv, char *out, int max);
-#endif
 
 void strcpy(char *str, const char *format) {
     while((*str++ = *format++))
@@ -311,19 +306,6 @@ int vsnprintf(char *str, size_t size, char *format, va_list args) {
                     out = buf;
                 }
                 break;
-#ifndef __MYOS_KERNEL__
-            case 'f':
-            case 'e':
-            case 'g': {
-                double v = va_arg(args, double);
-                libc_format_double(v, prec, format[i], buf, sizeof(buf));
-                if(buf[0] == '-') {
-                    neg = 1;
-                    out = buf + 1;
-                }
-                break;
-            }
-#endif
             case '%':
                 buf[0] = '%';
                 buf[1] = '\0';
@@ -418,12 +400,3 @@ void *memchr(const void *s, int c, size_t n) {
             return (void *) (p + i);
     return NULL;
 }
-
-#ifndef __MYOS_KERNEL__
-// memset the compiler may not drop (secrets)
-void explicit_bzero(void *s, size_t n) {
-    volatile unsigned char *p = s;
-    while(n--)
-        *p++ = 0;
-}
-#endif

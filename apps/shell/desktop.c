@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <myos.h>
-#include <png.h>
+#include <image.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +42,7 @@ typedef struct {
     size_t count, capacity;
 } desktop_listing_t;
 
-static PngImage wallpaper;
+static image_t wallpaper;
 static char directory[APP_TARGET_MAX], layout_file[APP_TARGET_MAX];
 static desktop_listing_t listing, scan;
 static gui_redraw_t redraw = {.full = 1};
@@ -146,10 +146,10 @@ static void load_wallpaper(void) {
     if(!data || fread(data, 1, (size_t)size, file) != (size_t)size) {
         fprintf(stderr, "shell: cannot load wallpaper %s\n", path);
     } else {
-        int result = png_decode(data, (size_t)size, &wallpaper);
-        if(result != PNG_OK) {
-            fprintf(stderr, "shell: %s: %s\n", path, png_strerror(result));
-            png_free(&wallpaper);
+        int result = image_decode_png(data, (size_t)size, &wallpaper);
+        if(result != IMAGE_OK) {
+            fprintf(stderr, "shell: %s: %s\n", path, image_strerror(result));
+            image_free(&wallpaper);
         }
     }
     free(data);
@@ -481,7 +481,7 @@ void shell_desktop_close(void) {
     while(widgets.root.children)
         gui_widget_detach(widgets.root.children);
     gui_renderer_destroy(&renderer);
-    png_free(&wallpaper);
+    image_free(&wallpaper);
     free(icons);
     free(layout);
     free(listing.items);
