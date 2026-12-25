@@ -414,8 +414,23 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | лінкер (`PT_INTERP` кожної програми) = `libc.so` | `/system/libs/ld-musl-x86_64.so.1` |
 | бібліотеки ОС і свої | `/system/libs` (єдиний типовий шлях лінкера) |
 | інші каталоги на час запуску | `LD_LIBRARY_PATH` |
+| інший типовий шлях, якщо файл існує (замість `/system/libs`) | `/config/ld.path` |
 
 Шлях `PT_INTERP` задає `--syslibdir=/system/libs` під час збирання musl, а типовий шлях пошуку (у musl це `/lib:/usr/local/lib:/usr/lib`) `lib/musl/build.mk` замінює на `/system/libs` у копії джерел (`build/musl/src`), тож `third_party/musl` лишається таким, як у випуску.
+
+Каталогу `/etc` у MyOS немає. Усі його файли, які читає musl, у тій самій копії джерел перенесено (`MUSL_PATHS` у `lib/musl/build.mk`; збірка зупиниться, якщо в `libc.so` лишиться шлях у `/etc`):
+
+| У musl | У MyOS |
+|---|---|
+| `/etc/resolv.conf` | `/config/net/dns.cfg` (той самий файл, що й у `netd`) |
+| `/etc/hosts`, `/etc/services` | `/config/net/hosts`, `/config/net/services` |
+| `/etc/mtab` | `/proc/mounts` |
+| `/etc/ld-musl-x86_64.path` | `/config/ld.path` |
+| решта: `/etc/localtime`, `/etc/passwd`, `/etc/group`... | `/config/localtime`, `/config/passwd`, `/config/group`... |
+
+На диску з них є лише `dns.cfg`; без решти musl бере типові значення (час — UTC).
+
+Так само `/bin/sh` замінено на `/apps/sh`: `system()` і `popen()` запускають `sh -c "команда"`. Команда — те, що розуміє оболонка (конвеєри, перенаправлення, змінні, кілька рядків), без `;`, `&&` і `||`; аргументи однієї програми — до 255 байтів (довші — помилка, а не обрізана команда). Код виходу — останньої команди, 127 — програму не знайдено.
 
 Усе, що має лягти в корінь диска, `make` складає в `build/rootfs/` (`system/libs/ld-musl-x86_64.so.1`, `system/libs/*.so`); образ для QEMU (`tools/make-disk.sh`) і `make usb` (`tools/usb.sh`) копіюють цю теку в корінь `MYOSROOT`.
 
