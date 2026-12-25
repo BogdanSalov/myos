@@ -90,16 +90,11 @@ void compositor_scene_build_node(compositor_scene_node_t *node,
  * generation remain in compositor.c; this module owns cached geometry/spans. */
 static compositor_scene_node_t scene_cache_nodes[COMPOSITOR_SCENE_MAX_NODES];
 static int scene_cache_node_count;
-static int scene_cache_node_peak;
 static uint64_t scene_cache_signature;
-static uint64_t scene_cache_rebuild_count, scene_cache_hit_count;
-static uint64_t composition_cache_rebuild_count, composition_cache_hit_count;
 static int scene_cache_is_valid;
 
 int compositor_scene_cache_begin(uint64_t signature) {
     if(scene_cache_is_valid && scene_cache_signature == signature) {
-        scene_cache_hit_count++;
-        composition_cache_hit_count++;
         return 0;
     }
     scene_cache_node_count = 0;
@@ -118,11 +113,7 @@ void compositor_scene_cache_finish(int screen_width, int screen_height) {
     for(int n = 0; n < scene_cache_node_count; n++)
         compositor_scene_build_node(&scene_cache_nodes[n], scene_cache_nodes,
                                     scene_cache_node_count, screen_width, screen_height);
-    if(scene_cache_node_count > scene_cache_node_peak)
-        scene_cache_node_peak = scene_cache_node_count;
     scene_cache_is_valid = 1;
-    scene_cache_rebuild_count++;
-    composition_cache_rebuild_count++;
 }
 
 void compositor_scene_cache_invalidate(int clear_nodes) {
@@ -135,12 +126,3 @@ const compositor_scene_node_t *compositor_scene_cache_nodes(int *node_count) {
     return scene_cache_nodes;
 }
 
-void compositor_scene_cache_get_stats(compositor_scene_cache_stats_t *stats) {
-    if(!stats) return;
-    stats->node_count = scene_cache_node_count;
-    stats->node_peak = scene_cache_node_peak;
-    stats->scene_rebuilds = scene_cache_rebuild_count;
-    stats->scene_hits = scene_cache_hit_count;
-    stats->composition_rebuilds = composition_cache_rebuild_count;
-    stats->composition_hits = composition_cache_hit_count;
-}

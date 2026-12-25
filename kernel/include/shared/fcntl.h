@@ -69,11 +69,4 @@
 #define W_OK    2
 #define R_OK    4
 
-#ifndef __MYOS_KERNEL__
-int fcntl(int fd, int cmd, ...);
-int open(const char *path, int flags, ...);                 // ... = mode_t mode (O_CREAT)
-int openat(int dirfd, const char *path, int flags, ...);
-int creat(const char *path, unsigned int mode);             // O_WRONLY | O_CREAT | O_TRUNC
-#endif
-
 #endif

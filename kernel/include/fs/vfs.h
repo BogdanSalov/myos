@@ -89,7 +89,7 @@ typedef struct {
     uint32_t date;      // FAT format: (year - 1980) << 9 | month << 5 | day
     uint32_t time;      // FAT format: hour << 11 | minute << 5 | second / 2
     uint64_t ino;       // the driver's inode number (0: vfs_readdir finds it)
-    uint32_t mode;      // S_IF* type (lib/sys/stat.h), set by vfs_readdir
+    uint32_t mode;      // S_IF* type (shared/sys/stat.h), set by vfs_readdir
 } vfs_dirent_t;
 
 typedef struct {
@@ -98,7 +98,7 @@ typedef struct {
     uint64_t ino;
     uint32_t date;      // FAT format, 0 if unknown
     uint32_t time;
-    uint32_t mode;      // S_IF* type | permission bits (lib/sys/stat.h)
+    uint32_t mode;      // S_IF* type | permission bits (shared/sys/stat.h)
     uint64_t dev;       // the mount (vfs_mount_dev)
 } vfs_stat_t;
 

@@ -1,6 +1,6 @@
 /*
- * libmyos: the MyOS calls of lib/libc for programs built with musl (myos.h).
- * Code of lib/libc (term.c, unistd.c, stdio.c) on top of musl and libsys
+ * libmyos: the MyOS calls that musl doesn't have (myos.h), on top of musl and
+ * libsys
  */
 #include <myos.h>
 #include <errno.h>
@@ -94,13 +94,15 @@ static int utf8_rest(int fd, int lead) {
     } else {
         return 0xFFFD;
     }
+    int min = need == 1 ? 0x80 : need == 2 ? 0x800 : 0x10000;
     while(need--) {
+        // The bytes of one key come together: a short wait is enough
         int c = tty_byte(fd, 30);
         if(c < 0 || (c & 0xC0) != 0x80)
             return 0xFFFD;
         cp = (cp << 6) | (c & 0x3F);
     }
-    if(cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+    if(cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
         return 0xFFFD;
     return cp;
 }
@@ -145,7 +147,7 @@ int tty_readkey(int fd, int timeout_ms) {
                 case 6: return KEY_PGDN;
             }
     }
-    return 27;
+    return 0;           // a key we don't know: as if nothing was typed
 }
 
 /* --- Starting programs ------------------------------------------------------ */

@@ -86,11 +86,4 @@
 
 #define ERRNO_MAX       4095    // -1 .. -4095 are errors
 
-// Programs (lib/libc/errno.c): the error of the last call that failed, one per
-// thread (TLS: %fs, set up by lib/libc/crt/crt0.c)
-#ifndef __MYOS_KERNEL__
-extern __thread int errno;
-#endif
-char *strerror(int err);
-
 #endif

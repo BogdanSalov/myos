@@ -1,15 +1,9 @@
-USER_LIB_C :=
 # musl first: the libraries' build.mk use its variables (musl_shlib)
 include lib/musl/build.mk
 include $(filter-out lib/musl/build.mk,$(sort $(wildcard lib/*/build.mk)))
-USER_LIB_OBJ := $(patsubst %.c,$(BUILD)/user/%.o,$(USER_LIB_C))
 
 .SECONDEXPANSION:
-$(BUILD)/user/%.o: %.c $$(BUILD_RULES)
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-# Objects of programs and libraries built with musl (lib/musl/build.mk)
+# Objects of programs and libraries (lib/musl/build.mk)
 $(MUSL_OBJ)/%.o: %.c $(MUSL_SPECS) $$(BUILD_RULES)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
@@ -20,3 +14,9 @@ ROOTFS_FILES += $(MUSL_SHLIBS)
 $(MUSL_SHLIBS): $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -shared -s -Wl,-soname,$(notdir $@) -Wl,-z,defs -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(filter %.so,$^)
+
+# The same objects for static programs; an archive is made only when one needs it
+$(MUSL_ARCHIVES):
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	$(AR) rcs $@ $(filter %.o,$^)

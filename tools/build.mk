@@ -24,7 +24,7 @@ LD := $(ARCH_LD)
 AR := $(ARCH_AR)
 NM := $(ARCH_NM)
 
-# Common C flags (kernel and programs)
+# C flags of the kernel (programs: MUSL_CFLAGS in lib/musl/build.mk)
 BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -fno-pie -fno-pic -fno-stack-protector \
 	-fno-common -fno-asynchronous-unwind-tables -MMD -MP -Werror
@@ -33,10 +33,6 @@ BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib
 #   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
 #                          the running program (the scheduler saves them, kernel/include/arch/x86_64/fpu.h)
 KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I kernel/include -I kernel/include/shared
-# Keep depfile paths relative to the checkout so moving it or changing the
-# container mount path does not make every header look like it disappeared.
-USER_INCLUDES := $(sort $(wildcard lib/*/include))
-USER_CFLAGS := $(BASE_CFLAGS) $(addprefix -I,$(USER_INCLUDES)) -I kernel/include/shared
 ASFLAGS := $(ARCH_ASFLAGS)
 LDFLAGS := $(ARCH_LDFLAGS) $(EXTRA_LDFLAGS)
 
@@ -46,10 +42,9 @@ include platforms/$(PLATFORM)/image.mk
 # Any change to generated configuration or build recipes invalidates outputs
 # compiled with the previous toolchain/settings.
 BUILD_RULES := $(filter-out %.d,$(MAKEFILE_LIST))
-$(KERNEL_OBJ) $(USER_LIB_OBJ) $(LIBSYS_OBJ) $(BUILD)/libsys/abi-check.o $(BUILD)/libfont/font_ot.o $(BUILD)/libfont/font_render.o: $(BUILD_RULES)
-$(BUILD)/user/apps/systest/wpa2.o $(BUILD)/user/kernel/drivers/net/mt7921e_resources.o: $(BUILD_RULES)
+$(KERNEL_OBJ) $(LIBSYS_OBJ): $(BUILD_RULES)
 $(IMAGE): $(BUILD_RULES)
-$(NATIVE_APPS): $(BUILD_RULES)
+$(STATIC_APPS): $(BUILD_RULES)
 $(APPS) $(ROOTFS_FILES): $(CONFIG_MK)
 
 .PHONY: build kernel apps config-check FORCE
@@ -61,6 +56,6 @@ config-check:
 	@echo "CFLAGS=$(BASE_CFLAGS)"
 FORCE:
 
--include $(shell find $(BUILD)/kernel $(BUILD)/user $(BUILD)/libfont $(BUILD)/libsys $(BUILD)/musl-user -name '*.d' 2>/dev/null)
+-include $(shell find $(BUILD)/kernel $(BUILD)/libsys $(BUILD)/musl-user -name '*.d' 2>/dev/null)
 
 endif

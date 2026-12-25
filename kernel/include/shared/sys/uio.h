@@ -16,11 +16,4 @@ struct iovec {
 #define UIO_MAXIOV  1024        // entries in one call (Linux IOV_MAX)
 #define IOV_MAX     UIO_MAXIOV
 
-#ifndef __MYOS_KERNEL__
-long readv(int fd, const struct iovec *iov, int iovcnt);
-long writev(int fd, const struct iovec *iov, int iovcnt);
-long preadv(int fd, const struct iovec *iov, int iovcnt, long off);
-long pwritev(int fd, const struct iovec *iov, int iovcnt, long off);
-#endif
-
 #endif

@@ -3,12 +3,14 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <errno.h>
-#include <system_calls.h>
 #include <signal.h>
 #include <termios.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <myos.h>
 #include <libsys.h>
 #include <keymap.h>
 
@@ -91,6 +93,10 @@ static void cursor_right(int n) {
 
 static void erase_to_end() {
     printf("\x1b[K");
+}
+
+static void clear_screen() {
+    printf("\x1b[H\x1b[2J");
 }
 
 /*
@@ -319,7 +325,7 @@ static int read_line_keys() {
                 set_line("");
                 break;
             case 12:        // Ctrl+L
-                system("clear");
+                clear_screen();
                 prompt();
                 printf("%s", line);
                 cursor_left(columns(line_pos, line_len));
@@ -701,7 +707,7 @@ static int builtin(stage_t *st) {
     } else if(strcmp(name, "help") == 0) {
         help();
     } else if(strcmp(name, "clear") == 0) {
-        system("clear");
+        clear_screen();
     } else if(strcmp(name, "exit") == 0) {
         exit(arg ? atoi(arg) : 0);
     } else if(strcmp(name, "halt") == 0 || strcmp(name, "reboot") == 0) {
@@ -712,10 +718,7 @@ static int builtin(stage_t *st) {
             for(int i = 0; i < 100; i++)
                 msleep(100);
         }
-        if(off)
-            poweroff();
-        else
-            reboot();
+        reboot(off ? RB_POWER_OFF : RB_AUTOBOOT);
     } else if(strcmp(name, "start") == 0 && st->nwords == 1) {
         printf("usage: start <program> [arguments] [&]\n");
     } else if(strcmp(name, "export") == 0 || strchr(name, '=')) {
@@ -957,6 +960,9 @@ static int run_string(char *s) {
 }
 
 int main(int argc, char **argv) {
+    // The prompt and the edited line have no newline, and descriptor 1 changes
+    // for redirections: every printf goes out at once
+    setvbuf(stdout, NULL, _IONBF, 0);
     if(mx_svc_root(&registry) != MX_OK)
         registry = MX_HANDLE_INVALID;
     if(argc > 1 && strcmp(argv[1], "-c") == 0) {
