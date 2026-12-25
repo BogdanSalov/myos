@@ -39,6 +39,9 @@
 #define MX_SYS_VMO_WRITE        1019
 #define MX_SYS_VMO_GET_SIZE     1020
 #define MX_SYS_VMO_MAP          1021
+#define MX_SYS_SURFACE_CREATE   1022
+#define MX_SYS_SURFACE_GET_VMO  1023
+#define MX_SYS_SURFACE_INFO     1024
 #define MX_SYS_H_FROM_FD        1030
 #define MX_SYS_FD_FROM_H        1031
 #define MX_SYS_PROCESS_SELF     1040

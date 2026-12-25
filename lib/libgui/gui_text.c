@@ -60,33 +60,30 @@ static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
     return advance > INT_MAX ? INT_MAX : (int)advance;
 }
 
-static gui_font_t *system_font, *terminal_font;
-
-/* Startup handle 0 belongs to the process. Only the client channel and
- * per-face VMOs are owned by this lookup. */
-static gui_font_t *select_font(int terminal) {
-    mx_handle_t root;
+/* Only the client channel and per-face VMOs are owned by this lookup. */
+static gui_font_t *find_font(mx_handle_t registry, int terminal, int tries) {
     font_client_t client = { MX_HANDLE_INVALID };
-    if(mx_svc_root(&root) != MX_OK) return NULL;
-    for(int i = 0; ; i++) {
-        mx_status_t status = font_connect(root, &client);
+    for(int i = 1; ; i++) {
+        mx_status_t status = font_connect(registry, &client);
         if(status == MX_OK) break;
-        if(status != MX_ERR_NOT_FOUND || i == 50) return NULL;
+        if(status != MX_ERR_NOT_FOUND || i >= tries) return NULL;
         usleep(10000);
     }
     font_info_t page[FONT_PAGE_SIZE];
     uint32_t start = 0, count, total, next;
     gui_font_t *best = NULL;
-    int score = -1;
+    int score = -1, gone = 0;
     do {
         if(font_list(&client, start, page, FONT_PAGE_SIZE, &count, &total, &next) != MX_OK)
             break;
-        for(uint32_t i = 0; i < count; i++) {
+        for(uint32_t i = 0; i < count && !gone; i++) {
             mx_handle_t vmo;
             gui_font_t *candidate;
-            if(page[i].format != FONT_FORMAT_TTF ||
-               font_open(&client, page[i].id, &vmo, NULL) != MX_OK)
-                continue;
+            if(page[i].format != FONT_FORMAT_TTF) continue;
+            mx_status_t status = font_open(&client, page[i].id, &vmo, NULL);
+            /* An answer that comes too late would be taken for the next one */
+            gone = status == MX_ERR_TIMED_OUT || status == MX_ERR_PEER_CLOSED;
+            if(status != MX_OK) continue;
             int result = gui_font_create_from_vmo(&candidate, vmo, 12);
             mx_handle_close(vmo);
             if(result != GUI_FONT_OK) continue;
@@ -100,31 +97,51 @@ static gui_font_t *select_font(int terminal) {
                 gui_font_destroy(candidate);
             }
         }
-        if(score == 3 || !count || next <= start) break;
+        if(gone || score == 3 || !count || next <= start) break;
         start = next;
     } while(start < total);
     font_disconnect(&client);
-    if(!best)
-        fprintf(stderr, "No usable TrueType font in /config/fontd or /assets/fonts\n");
     return best;
 }
 
+#define FIRST_TRIES     50          /* fontd may be starting: half a second */
+#define RETRY_MIN       MX_SEC(2)
+#define RETRY_MAX       MX_SEC(60)
+
+gui_font_t *gui_font_load(mx_handle_t registry, int terminal) {
+    return find_font(registry, terminal, FIRST_TRIES);
+}
+
+/* A font this process looks for when it first needs it. If there is none it
+ * asks again later, less and less often, without waiting for fontd to start */
+typedef struct {
+    gui_font_t *font;
+    int terminal;
+    mx_time_t retry;                /* 0: never asked */
+    mx_duration_t pause;
+} shared_font_t;
+
+static gui_font_t *shared_font(shared_font_t *f) {
+    mx_handle_t root;
+    if(f->font || (f->retry && mx_clock_get_monotonic() < f->retry)) return f->font;
+    if(mx_svc_root(&root) == MX_OK)
+        f->font = find_font(root, f->terminal, f->retry ? 1 : FIRST_TRIES);
+    if(!f->font && !f->retry)
+        fprintf(stderr, "No usable TrueType font in /config/fontd or /assets/fonts\n");
+    f->pause = !f->retry ? RETRY_MIN : f->pause < RETRY_MAX / 2 ? f->pause * 2 : RETRY_MAX;
+    f->retry = mx_clock_get_monotonic() + f->pause;
+    return f->font;
+}
+
+static shared_font_t system_shared, terminal_shared = {.terminal = 1};
+#define system_font system_shared.font
+
 static int load_system_font(void) {
-    static int attempted;
-    if(!attempted) {
-        attempted = 1;
-        system_font = select_font(0);
-    }
-    return system_font != NULL;
+    return shared_font(&system_shared) != NULL;
 }
 
 gui_font_t *gui_terminal_font(void) {
-    static int attempted;
-    if(!attempted) {
-        attempted = 1;
-        terminal_font = select_font(1);
-    }
-    return terminal_font;
+    return shared_font(&terminal_shared);
 }
 
 int gui_system_font_available(void) {

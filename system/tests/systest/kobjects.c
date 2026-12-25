@@ -763,10 +763,10 @@ static void test_vmo() {
 
 
 /* ------------------------------------------------------------------------- */
-/* Window / Surface resources and the VMO <-> fd bridge                     */
+/* Surfaces and the VMO <-> fd bridge                                        */
 /* ------------------------------------------------------------------------- */
 
-static void test_window_surface() {
+static void test_surface() {
     const uint64_t size = 4096;
     int vmo = h_vmo_create(size, 0);
     void *map1 = vmo > 0 ? h_vmo_map(vmo, NULL, size, PROT_READ | PROT_WRITE, 0, 0) : MAP_FAILED;
@@ -782,15 +782,22 @@ static void test_window_surface() {
         ok = ((uint32_t *) map_fd)[17] == 0xA1B2C3D4 &&
              ((uint32_t *) map2)[17] == 0xA1B2C3D4;
     }
-    check("window/surface: VMO handle, fd and imported VMO share the same pages", ok);
+    check("surface: VMO handle, fd and imported VMO share the same pages", ok);
 
-    int surface = imported > 0 ? h_surface_create(imported, 16, 16, 64, H_SURFACE_FORMAT_XRGB8888) : -1;
-    h_surface_info_t info;
+    mx_handle_t surface = MX_HANDLE_INVALID, small, back = MX_HANDLE_INVALID;
+    mx_surface_info_t info;
     memset(&info, 0, sizeof(info));
-    int info_ok = surface > 0 && h_surface_info(surface, &info) == 0 &&
+    int info_ok = mx_surface_create(imported, 16, 16, 64, MX_SURFACE_FORMAT_XRGB8888, &surface) == MX_OK &&
+                  mx_surface_get_info(surface, &info) == MX_OK &&
                   info.width == 16 && info.height == 16 && info.stride == 64 &&
-                  info.format == H_SURFACE_FORMAT_XRGB8888 && info.size == 1024;
-    check("window/surface: Surface metadata describes its VMO", info_ok);
+                  info.format == MX_SURFACE_FORMAT_XRGB8888 && info.size == 1024;
+    check("surface: its layout describes the VMO", info_ok);
+    uint32_t pixel = 0;
+    check("surface: gives its VMO back, not one too small for it",
+          mx_surface_get_vmo(surface, MX_RIGHT_READ | MX_RIGHT_MAP, &back) == MX_OK &&
+          mx_vmo_read(back, &pixel, 17 * 4, 4, NULL) == MX_OK && pixel == 0xA1B2C3D4 &&
+          mx_surface_create(imported, 64, 64, 256, MX_SURFACE_FORMAT_XRGB8888, &small) != MX_OK);
+    mx_handle_close(back);
 
     int channel[2] = { H_INVALID, H_INVALID };
     int duplicate = surface > 0 ? h_duplicate(surface, H_RIGHTS_SURFACE) : -1;
@@ -807,20 +814,11 @@ static void test_window_surface() {
                  h_info(received, &received_info) == 0 &&
                  original_info.type == H_TYPE_SURFACE && received_info.type == H_TYPE_SURFACE &&
                  original_info.koid == received_info.koid;
-    check("window/surface: channel transfer preserves the original Surface capability and koid", channel_ok);
+    check("surface: channel transfer preserves the original Surface capability and koid", channel_ok);
 
-    int window = received > 0 ? h_window_create(received) : -1;
-    int surface2 = imported > 0 ? h_surface_create(imported, 8, 32, 32, H_SURFACE_FORMAT_XRGB8888) : -1;
-    int replace_ok = window > 0 && surface2 > 0 && h_window_set_surface(window, surface2) == 0;
-    h_info_t wi;
-    replace_ok = replace_ok && h_info(window, &wi) == 0 && wi.type == H_TYPE_WINDOW;
-    check("window/surface: Window is a distinct object and can replace its Surface", replace_ok);
-
-    if(window > 0) h_close(window);
     if(received > 0) h_close(received);
     if(channel[0] > 0) h_close(channel[0]);
     if(channel[1] > 0) h_close(channel[1]);
-    if(surface2 > 0) h_close(surface2);
     if(surface > 0) h_close(surface);
     if(map2 != MAP_FAILED) munmap(map2, size);
     if(map_fd != MAP_FAILED) munmap(map_fd, size);
@@ -1252,7 +1250,7 @@ void test_kobjects(char *self, check_fn chk) {
     test_channel_cycle_race();
     test_wait_cancel();
     test_vmo();
-    test_window_surface();
+    test_surface();
     test_libsys_helpers();
     test_registry();
     test_netctl();

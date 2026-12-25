@@ -6,7 +6,7 @@
 
 /*
  * libsys calls. Naming: mx_<object>_<action>, where object is the kind of
- * kernel object (handle, object = any object, event, timer, channel, vmo,
+ * kernel object (handle, object = any object, event, timer, channel, vmo, surface,
  * process, thread, waitset) and action a verb (create, close, read, wait_one,
  * get_info...). Every call returns an mx_status_t; what it makes or finds
  * comes back through out pointers, which are the last arguments (they may be
@@ -93,6 +93,18 @@ mx_status_t mx_vmo_write(mx_handle_t h, const void *buf, uint64_t offset, uint64
 mx_status_t mx_vmo_get_size(mx_handle_t h, uint64_t *size);
 mx_status_t mx_vmo_map(mx_handle_t h, void *addr, uint64_t offset, uint64_t len,
                        uint32_t options, void **out);
+
+/*
+ * --- Surface: pixels in a VMO ----------------------------------------------
+ * create describes the start of vmo (READ, WRITE and MAP rights; at least
+ * stride * height bytes) as width x height pixels; the surface keeps the VMO.
+ * get_vmo: a handle to it with rights, at most those of both the surface
+ * handle and the VMO handle it was made from
+ */
+mx_status_t mx_surface_create(mx_handle_t vmo, uint32_t width, uint32_t height, uint32_t stride,
+                              uint32_t format, mx_handle_t *out);
+mx_status_t mx_surface_get_vmo(mx_handle_t surface, mx_rights_t rights, mx_handle_t *out);
+mx_status_t mx_surface_get_info(mx_handle_t surface, mx_surface_info_t *out);
 
 /*
  * --- File descriptors <-> handles ----------------------------------------

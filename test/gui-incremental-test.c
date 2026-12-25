@@ -205,7 +205,7 @@ static int copy_paste(void) {
 static int regions(void) {
     gui_rect_t r[GUI_DAMAGE_MAX];
     int n = 0;
-    CHECK(sizeof(gui_msg_t) == 80);
+    CHECK(sizeof(gui_msg_t) == 40 + GUI_TITLE_LEN);
     for(int i=0; i<32; i++) {
         gui_region_add(r, &n, GUI_DAMAGE_MAX, (gui_rect_t){i*5, (i%3)*10, 2, 2});
         CHECK(n <= GUI_DAMAGE_MAX);

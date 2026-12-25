@@ -3,6 +3,9 @@
 #include <string.h>
 #include <stddef.h>
 
+#define CALL_TIMEOUT    MX_SEC(5)   /* a fontd that hangs must not hang its clients */
+
+/* After a timeout the channel is of no use any more: disconnect */
 static mx_status_t font_call(font_client_t *client, const font_request_t *request,
                              font_reply_t *reply, mx_handle_t *received,
                              uint32_t *actual_bytes, uint32_t *actual_handles) {
@@ -16,7 +19,7 @@ static mx_status_t font_call(font_client_t *client, const font_request_t *reques
         reply, &handle, sizeof(*reply), 1
     };
     uint32_t bytes = 0, handles = 0;
-    mx_status_t st = mx_channel_call(client->channel, &args, MX_TIME_INFINITE,
+    mx_status_t st = mx_channel_call(client->channel, &args, CALL_TIMEOUT,
                                      &bytes, &handles);
     if(st != MX_OK) {
         if(handle != MX_HANDLE_INVALID)

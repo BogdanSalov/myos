@@ -62,8 +62,7 @@
 #define H_TYPE_PROCESS      6
 #define H_TYPE_THREAD       7
 #define H_TYPE_SURFACE      8
-#define H_TYPE_WINDOW       9
-#define H_TYPE_SUBJECT      10  // on whose behalf processes run
+#define H_TYPE_SUBJECT      9  // on whose behalf processes run
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -181,11 +180,9 @@ typedef struct h_channel_read_args {
                              H_RIGHT_DESTROY)
 #define H_RIGHTS_THREAD     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 
-/* A Surface describes pixel storage backed by a VMO. Window is a logical
- * compositor resource that references a Surface; neither type contains
- * geometry, stacking, focus, or drawing state. */
+/* Surface (kernel/proc/surface.c): describes pixel storage backed by a VMO; the
+ * compositor's clients hand their window buffers over as Surfaces. */
 #define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
-#define H_RIGHTS_WINDOW     (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 #define H_SURFACE_FORMAT_XRGB8888 1u
 #define H_SURFACE_MAX_WIDTH  8192u
 #define H_SURFACE_MAX_HEIGHT 8192u
@@ -309,11 +306,6 @@ int h_channel_create(uint32_t flags, int out[2]);   // flags 0
 int h_channel_write(int h, const void *bytes, uint32_t nbytes, const int32_t *handles, uint32_t nhandles);
 int h_channel_read(int h, void *bytes, uint32_t nbytes, int32_t *handles, uint32_t nhandles,
                    uint32_t *actual_bytes, uint32_t *actual_handles);
-int h_surface_create(int vmo, uint32_t width, uint32_t height, uint32_t stride, uint32_t format);
-int h_surface_get_vmo(int surface, uint32_t rights);
-int h_surface_info(int surface, h_surface_info_t *info);
-int h_window_create(int surface);
-int h_window_set_surface(int window, int surface);
 int h_vmo_from_fd(int fd);
 
 int h_vmo_create(uint64_t size, uint32_t flags);    // flags 0

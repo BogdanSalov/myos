@@ -1,17 +1,13 @@
 /*
- * Window and Surface resource objects.
- *
- * These objects deliberately contain no compositor policy. A Surface is a
- * typed description of pixel storage backed by a VMO. A Window is a logical
- * resource which retains a reference to a Surface. Geometry, stacking,
- * focus, input routing and composition remain in the userspace compositor.
+ * Surface objects: a typed description (size, stride, format) of pixel storage
+ * backed by a VMO, immutable once made. Windows, stacking, focus and
+ * composition belong to the userspace compositor.
  */
 #include <proc/kobject.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
-#include <proc/mutex.h>
 #include <mm/kheap.h>
 #include <mm/paging.h>
 #include <shared/string.h>
@@ -24,12 +20,6 @@ typedef struct surface_object {
     uint32_t width, height, stride, format;
     uint64_t size;
 } surface_object_t;
-
-typedef struct window_object {
-    kobject_t obj;
-    mutex_t lock;
-    surface_object_t *surface;
-} window_object_t;
 
 static void surface_destroy(kobject_t *o) {
     surface_object_t *s = (surface_object_t *) o;
@@ -47,25 +37,6 @@ static const kobject_ops_t surface_ops = {
     .name = "surface",
     .destroy = surface_destroy,
     .describe = surface_describe,
-};
-
-static void window_destroy(kobject_t *o) {
-    window_object_t *w = (window_object_t *) o;
-    kobj_put(&w->surface->obj);
-    kfree(w);
-}
-
-static void window_describe(kobject_t *o, kobj_desc_t *d) {
-    window_object_t *w = (window_object_t *) o;
-    mutex_lock(&w->lock);
-    d->peer = w->surface->obj.koid;
-    mutex_unlock(&w->lock);
-}
-
-static const kobject_ops_t window_ops = {
-    .name = "window",
-    .destroy = window_destroy,
-    .describe = window_describe,
 };
 
 uint64_t sys_surface_create(uint64_t vh, uint64_t width, uint64_t height,
@@ -156,46 +127,5 @@ uint64_t sys_surface_info(uint64_t sh, uint64_t out) {
     };
     memcpy((void *) out, &info, sizeof(info));
     kobj_put(&s->obj);
-    return 0;
-}
-
-uint64_t sys_window_create(uint64_t sh) {
-    surface_object_t *s;
-    int r = get_surface(sh, H_RIGHT_READ, &s);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-
-    window_object_t *w = kmalloc(sizeof(*w));
-    if(w == NULL) {
-        kobj_put(&s->obj);
-        return (uint64_t) -ENOMEM;
-    }
-    memset(w, 0, sizeof(*w));
-    w->surface = s;               // consumes the reference returned by get_surface
-    w->lock = (mutex_t) MUTEX_INIT;
-    kobj_init(&w->obj, H_TYPE_WINDOW, &window_ops, 0);
-    int h = handle_create(get_cur_proc(), &w->obj, H_RIGHTS_WINDOW);
-    kobj_put(&w->obj);
-    return (uint64_t) (int64_t) h;
-}
-
-uint64_t sys_window_set_surface(uint64_t wh, uint64_t sh) {
-    kobject_t *wo;
-    int r = handle_get(get_cur_proc(), (int) wh, H_TYPE_WINDOW, H_RIGHT_WRITE, &wo, NULL);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    surface_object_t *s;
-    r = get_surface(sh, H_RIGHT_READ, &s);
-    if(r < 0) {
-        kobj_put(wo);
-        return (uint64_t) (int64_t) r;
-    }
-    window_object_t *w = (window_object_t *) wo;
-    mutex_lock(&w->lock);
-    surface_object_t *old = w->surface;
-    w->surface = s;
-    mutex_unlock(&w->lock);
-    kobj_put(&old->obj);
-    kobj_put(wo);
     return 0;
 }

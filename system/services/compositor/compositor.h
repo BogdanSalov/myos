@@ -1,0 +1,275 @@
+#ifndef COMPOSITOR_H
+#define COMPOSITOR_H
+
+/*
+ * The compositor's modules. State belongs to one module each and is changed
+ * through its functions:
+ *
+ *   compositor.c  start, the event loop, pacing of the frames
+ *   client.c      connections: the table, the queue of events to each
+ *   request.c     the protocol: what a client's message does
+ *   buffer.c      window buffers (Surfaces) mapped here
+ *   window.c      the window table, stacking order, geometry (desk)
+ *   policy.c      focus, popups, dialogs, work area, window states
+ *   input.c       keyboard and mouse (input)
+ *   launch.c      the shell and the programs of the command line
+ *   title.c       the font of the title bars
+ *   damage.c      what has to be drawn again
+ *   scene.c       which part of each window can be seen
+ *   render.c      drawing (screen)
+ */
+
+#include <stdint.h>
+#include <fb.h>
+#include <gui.h>
+#include <gui_draw.h>
+#include <keymap.h>
+#include <libsys.h>
+
+#define MAX_CLIENTS     16      // client 0 is the shell's place
+#define MAX_WINDOWS     32
+#define CLIENT_WINDOWS  16      // windows of one ordinary client
+#define SHELL_WINDOWS   4       // places in the table only the shell gets
+#define MAX_START       8
+#define TITLE_H         24
+#define BORDER          2
+#define SHADOW_OFFSET   6
+#define CLOSE_W         18      // a box on the right of the title (close, maximize, minimize)
+#define GRIP            20      // the resize corner: this far along the frame...
+#define GRIP_OUT        6       // ...and outside of it
+#define FRAME_MS        16      // at most one composition in this time
+#define HIDDEN_FRAME_MS 250     // GUI_FRAME pace of windows that are not shown
+
+/* --- compositor.c ------------------------------------------------------- */
+
+typedef struct {
+    int optimized;              // 0: baseline, everything drawn each time
+    int scene;                  // blit only the visible parts of the windows
+} options_t;
+extern options_t options;
+
+/* --- client.c ----------------------------------------------------------- */
+
+typedef struct client {
+    int active;
+    int dead;                   // to be dropped: gone, or it doesn't read its events
+    int hello;                  // it said GUI_HELLO with our version
+    int trusted;                // the shell's connection (-s): panels, the window list
+    int watch;                  // GUI_WATCH: gets GUI_WINDOW / GUI_WINDOW_GONE
+    mx_handle_t h;
+    int windows;                // it has now
+    int had_window;             // it has shown one already
+    unsigned long connected;    // ticks()
+    gui_msg_t *out;             // events its channel had no room for
+    uint32_t out_count, out_size;
+} client_t;
+extern client_t clients[MAX_CLIENTS];
+
+client_t *client_add(mx_handle_t channel, int trusted);     // NULL: no place
+void client_drop(client_t *c);
+void clients_drop_dead(void);
+// Never waits and never loses a state: what the channel can't take is kept
+void client_send(client_t *c, const gui_msg_t *m);
+void client_flush(client_t *c);
+void client_forget_window(client_t *c, uint32_t id);        // its queued events
+void client_send_error(client_t *c, uint32_t err, uint32_t request, uint32_t win, int slot);
+
+/* --- buffer.c ----------------------------------------------------------- */
+
+typedef struct {
+    uint32_t *pixels;           // NULL: none
+    int w, h;
+} buffer_t;
+
+int buffer_map(mx_handle_t surface, int w, int h, buffer_t *out);   // 0 or an errno
+void buffer_unmap(buffer_t *b);
+
+/* --- window.c ----------------------------------------------------------- */
+
+typedef struct {
+    int used;
+    uint32_t id;
+    client_t *owner;
+    int role;                   // GUI_ROLE_*
+    int x, y;                   // top left of the contents on the screen
+    int w, h;                   // of the contents: the front buffer's size
+    int want_w, want_h;         // the size it was asked to have last
+    buffer_t buf[GUI_BUFFERS];
+    int front;                  // the one shown, -1: nothing committed yet
+    uint32_t serial;            // of the last commit
+    int frame_wanted;           // GUI_FRAME is due after the next composition
+    unsigned long framed;       // when the last one was sent
+    int flags;
+    char title[GUI_TITLE_LEN];
+    int urgent;                 // wanted the keyboard and didn't get it
+    int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
+    int saved_x, saved_y, saved_w, saved_h;     // the window before it
+    int maximized;              // GUI_MAXIMIZE: the work area
+    int max_x, max_y, max_w, max_h;             // the window before it
+    int minimized;              // not shown, still in the window list
+    int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
+    int parent;                 // popup, dialog: index of the surface it belongs to (-1: gone)
+    uint32_t ret_focus;         // popup: id of the window that had the keyboard before
+    int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
+} window_t;
+
+typedef struct {
+    window_t win[MAX_WINDOWS];
+    int order[MAX_WINDOWS];     // stacking, bottom first (each role is a layer)
+    int count;                  // of order
+    int focus;                  // the window with the keyboard, -1: none
+    gui_rect_t work;            // the screen minus the panels' zones
+    uint32_t next_id;
+} desk_t;
+extern desk_t desk;
+
+enum { LAYER_DESKTOP, LAYER_WINDOW, LAYER_PANEL, LAYER_POPUP, LAYER_COUNT };
+enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
+
+int window_alloc(void);                             // a free place, -1: none
+int window_find(uint32_t id);                       // index, -1: none
+int window_find_of(const client_t *c, uint32_t id);
+void window_send(const window_t *w, gui_msg_t *m);  // to its client, m->win filled in
+void window_send_simple(const window_t *w, uint32_t type, int x, int y, uint32_t code, int value);
+void window_send_resize(window_t *w, int width, int height);
+
+int window_layer(int role);
+int window_framed(const window_t *w);               // a window or a dialog
+int window_decorated(const window_t *w);
+int window_resizable(const window_t *w);
+gui_rect_t window_frame(const window_t *w);         // contents + frame
+int window_box_x(const window_t *w, int n);         // title box n (0: close)
+int window_boxes(const window_t *w);
+
+int window_top(void);                               // topmost ordinary window
+int window_fullscreen_on_top(void);
+int window_shown(const window_t *w);                // gets input, unless it has no contents yet
+int window_drawn(const window_t *w);                // shown and has contents
+int window_at(int x, int y, int *part);             // the topmost one there, part = AT_*
+
+int window_popup_root(int i);       // what a popup belongs to in the end (window or panel)
+int window_dialog_root(int i);      // the window a dialog belongs to in the end
+int window_owner_of(int i);         // the same through popups and dialogs
+int window_modal(int i);            // the dialog that holds window i, -1: none
+int window_popup_of(int surface, int popup);    // popup is surface or opened from it
+
+void window_order_append(int i);
+void window_order_remove(int i);
+void window_order_place(int i, int pos);            // pos: in the order without i
+int window_order_pos(int i);
+
+int clamp_int(int64_t value, int low, int high);
+
+/* --- policy.c ----------------------------------------------------------- */
+
+int policy_may_focus(const client_t *c);    // may its window come to the front by itself?
+void policy_focus(int i);                   // -1: no window
+void policy_activate(int i);                // shown, on top, with the keyboard
+void policy_attention(int i);               // instead of that: marked in the window list
+void policy_raise(int i);                   // with its dialogs
+void policy_place_behind(int i);            // a new window that doesn't get the keyboard
+void policy_dismiss(int i);                 // a popup and those opened from it
+void policy_dismiss_children(int i);
+void policy_dismiss_unrelated(int i);       // popups that don't belong to surface i's window
+void policy_fullscreen(int i, int on);
+void policy_maximize(int i, int on);
+void policy_minimize(int i, int on);
+void policy_remove(int i);                  // the window is destroyed
+void policy_workarea(void);                 // after a panel came, went or changed
+void policy_panel_size(int anchor, int *w, int *h);
+void policy_panel_place(window_t *p, int w, int h);
+int policy_panel_edge(int anchor);
+void policy_keep_reachable(window_t *w);    // its title stays in the work area
+void policy_clamp_popup(window_t *w);
+void policy_announce(int i);                // to the watchers (GUI_WINDOW)
+void policy_announce_all(client_t *c);
+
+/* --- request.c ---------------------------------------------------------- */
+
+// Reads and carries out waiting requests; the client may be marked dead
+void client_requests(client_t *c);
+
+/* --- input.c ------------------------------------------------------------ */
+
+typedef struct {
+    keymap_t keymap;
+    uint32_t mods;
+    int x, y;                   // the pointer
+    int buttons;                // held: bit 0 left, 1 right, 2 middle
+    int drag, drag_dx, drag_dy; // the window being moved, -1
+    int sizing, size_w, size_h; // the one being resized and its new size so far, -1
+    int grab;                   // a button was pressed in this window, -1
+    int hover;                  // the pointer is over its contents, -1
+    unsigned long pressed;      // ticks() of the last key or button press
+    int quit;                   // Ctrl+Alt+Backspace
+} input_state_t;
+extern input_state_t input;
+
+struct seat;
+void input_init(void);
+void input_read_seat(struct seat *seat, int keyboard);
+void input_release_all(void);           // the devices went to another session
+void input_forget_window(int i);        // no pointer state for it any more
+void input_damage_outline(void);        // of the window being resized
+void input_announce_layout(client_t *c);    // GUI_LAYOUT; NULL: to all watchers
+
+/* --- launch.c ----------------------------------------------------------- */
+
+void launch_shell(const char *command);
+void launch_program(const char *command);
+mx_handle_t launch_shell_process(void);     // to wait on for its end, or MX_HANDLE_INVALID
+int launch_poll(unsigned long now);         // restarts the shell; ms until it wants to be called, -1
+void launch_wait_programs(int ms);          // when the compositor ends
+
+/* --- title.c ------------------------------------------------------------ */
+
+void title_load(void);                      // starts loading the font
+mx_handle_t title_event(void);              // signaled when it is there, or MX_HANDLE_INVALID
+void title_loaded(void);                    // after the event
+int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_t rgb);
+
+/* --- damage.c ----------------------------------------------------------- */
+
+void damage_all(void);
+void damage_rect(int x, int y, int w, int h);
+void damage_window(const window_t *w);              // with its frame and shadow
+void damage_frame_of(int x, int y, int w, int h);   // a decorated window of that contents box
+void damage_contents(int i, gui_rect_t r);          // part of window i, where it can be seen
+void damage_pointer(int x, int y);
+int damage_is_full(void);
+int damage_pending(void);
+int damage_regions(const gui_rect_t **out);
+void damage_done(void);
+
+/* --- scene.c ------------------------------------------------------------ */
+
+typedef struct {
+    int x0, y0, x1, y1;
+} span_t;
+typedef struct {
+    int index, layer, order_pos;
+    int x, y, w, h;
+    uint32_t first, count;      // its visible rectangles
+} scene_node_t;
+
+// Follows the windows; the nodes come in painting order. -1: out of memory
+int scene_update(const scene_node_t **nodes);
+const span_t *scene_spans(const scene_node_t *node);
+
+/* --- render.c ----------------------------------------------------------- */
+
+typedef struct {
+    fb_info_t fb;
+    uint8_t *front, *back;      // the framebuffer and the picture being drawn
+    int fast32;                 // XRGB8888 like the windows
+} screen_t;
+extern screen_t screen;
+#define SCREEN_W ((int) screen.fb.width)
+#define SCREEN_H ((int) screen.fb.height)
+
+int render_init(int fd);        // 0, or -1 (said why)
+void render_title_canvas(uint32_t *pixels);
+void render_close(void);
+void render_compose(void);      // draws the damage
+
+#endif

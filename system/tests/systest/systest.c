@@ -4190,10 +4190,14 @@ static void test_compositor() {
     INJECT(ms, EV(EV_REL, REL_X, w->x + 10), EV(EV_REL, REL_Y, w->y + 7), EV(EV_SYN, SYN_REPORT, 0));
     check("compositor: motion in window coordinates", gui_wait(&ev, GUI_MOTION, 1000) && ev.x == 10 &&
           ev.y == 7);
+    INJECT(kb, EV(EV_KEY, KC_LEFTSHIFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    gui_wait(&ev, GUI_KEY, 1000);
     INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
     INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
     int down = gui_wait(&ev, GUI_BUTTON, 1000) && ev.code == BTN_LEFT && ev.value == 1 && ev.x == 10;
-    check("compositor: a click", down && gui_wait(&ev, GUI_BUTTON, 1000) && ev.value == 0);
+    check("compositor: a click, with the modifier keys", down && ev.mods == INPUT_MOD_SHIFT &&
+          gui_wait(&ev, GUI_BUTTON, 1000) && ev.value == 0);
+    INJECT(kb, EV(EV_KEY, KC_LEFTSHIFT, 0), EV(EV_SYN, SYN_REPORT, 0));
     // Alt+F4 asks the window to close
     INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_F4, 1), EV(EV_KEY, KC_F4, 0), EV(EV_KEY, KC_LEFTALT, 0),
            EV(EV_SYN, SYN_REPORT, 0));
@@ -4232,7 +4236,7 @@ static void test_compositor() {
           ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28 && gui_resize(w, ev.w, ev.h) == 0);
     check("compositor: restore", gui_set_maximized(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100 &&
-          gui_resize(w, 200, 100) == 0);
+          gui_resize(w, 200, 100) == 0 && gui_damage(w, 0, 0, 0, 0) == 0);
     // Only the compositor's shell gets panels and the window list
     gui_window_t *panel = gui_create_panel("bar", 100, 20, GUI_EDGE_BOTTOM, 20);
     check("compositor: a panel needs the shell's connection", panel == NULL && errno == EPERM);
@@ -4253,10 +4257,11 @@ static void test_compositor() {
     check("compositor: a click in its parent keeps it", kept);
     // A popup of the popup (a context menu in a menu): a click in it is no click outside
     gui_window_t *sub = pop ? gui_create_popup(pop, 0, 0, 30, 30) : NULL;
+    kept = sub && gui_damage(sub, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);   // on the screen: can be clicked
     INJECT(ms, EV(EV_REL, REL_X, 5), EV(EV_REL, REL_Y, 20), EV(EV_SYN, SYN_REPORT, 0));
     INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
     INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
-    kept = sub && gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == sub->id;
+    kept = kept && gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == sub->id;
     while(gui_event(&ev, 100) == 1)
         kept = kept && ev.type != GUI_POPUP_DONE;
     check("compositor: a click in a popup of the popup keeps both", kept);
@@ -4275,6 +4280,29 @@ static void test_compositor() {
           ev.value == 0 && gui_wait(&ev, GUI_FOCUS, 1000) && ev.value == 1);
     check("compositor: no GUI_MANAGE on a window that isn't there", gui_manage(9999, GUI_MANAGE_CLOSE) == 0 &&
           gui_wait(&ev, GUI_ERROR, 1000) && ev.code == ENOENT);
+    // Another window activated: the popup goes, the key held then is released
+    // where it was pressed
+    pop = gui_create_popup(w, 10, 20, 60, 40);
+    INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    gui_wait(&ev, GUI_KEY, 1000);
+    uint32_t pop_id = pop ? pop->id : 0;
+    gui_window_t *other = gui_create("other", 50, 50, 0);
+    check("compositor: a new window dismisses the popup of another one", pop && other &&
+          gui_wait(&ev, GUI_POPUP_DONE, 1000) && ev.win == pop_id);
+    INJECT(kb, EV(EV_KEY, KC_LEFTALT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor: a release goes where the press went", gui_wait(&ev, GUI_KEY, 1000) &&
+          ev.win == pop_id && ev.value == 0);
+    if(pop)
+        gui_destroy(pop);
+    // More events than the channel holds, none read: the state comes through
+    for(int i = 0; i < 200; i++)
+        INJECT(kb, EV(EV_KEY, KC_A, 1), EV(EV_SYN, SYN_REPORT, 0), EV(EV_KEY, KC_A, 0), EV(EV_SYN, SYN_REPORT, 0));
+    msleep(300);
+    gui_set_maximized(other, 1);
+    msleep(300);
+    check("compositor: a state is not lost when the queue is full", gui_wait(&ev, GUI_STATE, 2000) &&
+          ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000) && ev.win == other->id);
+    gui_destroy(other);
     gui_destroy(w);
     /* Keep the registry connection for test_compositor_shell below. Reopening
      * it immediately here races the compositor's asynchronous peer-closed
@@ -4301,7 +4329,7 @@ typedef struct desktop_result {
 static int gui_shell_child() {
     int failed0 = failed;
     gui_event_t ev;
-    check("compositor shell: the privileged connection", gui_connect() == 0 && getenv("GUI_FD") == NULL);
+    check("compositor shell: the privileged connection", gui_connect() == 0 && getenv(GUI_HANDLE_ENV) == NULL);
     gui_window_t *p = gui_create_panel("bar", 100, 30, GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT, 30);
     int sw = 0, sh = 0;
     gui_screen_size(&sw, &sh);

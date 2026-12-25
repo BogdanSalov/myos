@@ -3,21 +3,42 @@
 
 #include <types.h>
 #include "gui_canvas.h"
+#ifndef __MYOS_KERNEL__
+#include <libsys/types.h>
+#endif
 
-
-/* Windows of the compositor and client library. Pixel storage is a shared VMO;
- * Surface capabilities and GUI messages travel over kernel channels. */
-#define GUI_MAX_W 4096
-#define GUI_MAX_H 4096
-#define GUI_TITLE_LEN 40
+/*
+ * The protocol between the compositor (system/services/compositor) and its clients.
+ *
+ * A client connects to the service GUI_SERVICE_NAME of init's registry; the
+ * desktop shell gets its privileged channel from the compositor as a startup
+ * handle, whose index is in the environment variable GUI_HANDLE_ENV. Every
+ * message in both directions is one gui_msg_t; fields not named below are 0.
+ * The first request must be GUI_HELLO. A message of another size, with other
+ * handles than described or before GUI_HELLO ends the connection.
+ *
+ * Buffers: a window has GUI_BUFFERS places for buffers (Surface objects over
+ * shared memory). One of them, the last one named by GUI_DAMAGE, is on the
+ * screen: the compositor may read it at any time, so the client doesn't draw
+ * there. It draws in the other one, sends GUI_DAMAGE for that, and once
+ * GUI_FRAME with the same serial came the first one is free again. A window is
+ * shown from its first GUI_DAMAGE on; a new size comes with the first
+ * GUI_DAMAGE of a buffer of that size.
+ */
+#define GUI_PROTOCOL_VERSION 2
 #define GUI_SERVICE_NAME "gui"
+#define GUI_HANDLE_ENV  "GUI_HANDLE"
 
-#define GUI_DAMAGE_MAX 5
+#define GUI_MAX_W       4096
+#define GUI_MAX_H       4096
+#define GUI_TITLE_LEN   96      /* bytes of UTF-8 with the final 0 */
+#define GUI_BUFFERS     2
+#define GUI_DAMAGE_MAX  5
 typedef struct { uint16_t x, y, w, h; } gui_damage_rect_t;
 
 typedef struct {
     uint32_t type;
-    uint32_t win;
+    uint32_t win;               /* the window's id */
     int32_t x, y, w, h;
     uint32_t code;
     int32_t value;
@@ -25,41 +46,60 @@ typedef struct {
     uint32_t mods;
     union {
         char text[GUI_TITLE_LEN];
-        /* GUI_DAMAGE: code is the region count, x/y/w/h retain the bounds. */
         gui_damage_rect_t regions[GUI_DAMAGE_MAX];
     };
 } gui_msg_t;
 
-#define GUI_NONE 0               /* From gui_event: an event libgui used itself (an open menu) */
-#define GUI_CREATE 1
-#define GUI_DAMAGE 2
-#define GUI_BUFFER 3
-#define GUI_TITLE 4
-#define GUI_DESTROY 5
-#define GUI_FULLSCREEN 6
-#define GUI_MAXIMIZE 7
-#define GUI_WATCH 8
-#define GUI_MANAGE 9
-#define GUI_MOVE 10
-#define GUI_KEYBOARD 11          /* trusted: code = keyboard layout to make active */
-#define GUI_CREATED 20
-#define GUI_FRAME 21
-#define GUI_KEY 22
-#define GUI_MOTION 23
-#define GUI_BUTTON 24
-#define GUI_WHEEL 25
-#define GUI_FOCUS 26
-#define GUI_CLOSE 27
-#define GUI_RESIZE 28
-#define GUI_ENTER 29
-#define GUI_ERROR 30
-#define GUI_STATE 31
-#define GUI_POPUP_DONE 32
-#define GUI_WINDOW 33
-#define GUI_WINDOW_GONE 34
+#define GUI_NONE        0       /* from gui_event: an event libgui used itself (an open menu) */
+
+/* --- Requests. One that can't be done is answered with GUI_ERROR -------- */
+
+/* A new window, GUI_CREATED answers. value = GUI_ROLE_*, w, h = its size,
+ * code = GUI_FLAG_*, text = title; + the Surface for buffer 0.
+ * Panel: x = GUI_EDGE_*, y = pixels along its edge to keep free.
+ * Popup: ch = id of the window it belongs to, x, y = position in it.
+ * Dialog: ch = id of its window */
+#define GUI_CREATE      1
+/* The contents are in buffer value now: ch = serial, for GUI_FRAME (a counter
+ * of the client), code = number of regions that changed */
+#define GUI_DAMAGE      2
+/* Buffer value (not the one on the screen: EBUSY) is this w x h Surface */
+#define GUI_BUFFER      3
+#define GUI_TITLE       4       /* text */
+#define GUI_DESTROY     5
+#define GUI_FULLSCREEN  6       /* value: on. GUI_STATE and GUI_RESIZE follow */
+#define GUI_MAXIMIZE    7       /* value: on. The same */
+#define GUI_WATCH       8       /* trusted; value: on. Sends GUI_WINDOW..., GUI_LAYOUT */
+#define GUI_MANAGE      9       /* code = window id (any for the shell), value = GUI_MANAGE_* */
+#define GUI_MOVE        10      /* x, y; kept in reach. Answered by a GUI_FRAME */
+#define GUI_KEYBOARD    11      /* trusted: code = keyboard layout to make active */
+#define GUI_HELLO       12      /* code = GUI_PROTOCOL_VERSION, GUI_WELCOME answers */
+
+/* --- Events ------------------------------------------------------------- */
+
+#define GUI_CREATED     20      /* x, y = position; w, h = the size it should have */
+#define GUI_FRAME       21      /* ch = serial of the last GUI_DAMAGE, now on the screen */
+/* mods = INPUT_MOD_* in the input events; x, y = in the window's contents */
+#define GUI_KEY         22      /* code = KC_*, value = 0 up, 1 down, 2 repeat, ch = character */
+#define GUI_MOTION      23      /* x, y, code = held buttons */
+#define GUI_BUTTON      24      /* x, y, code = BTN_*, value = 1 down */
+#define GUI_WHEEL       25      /* x, y, value > 0: away from the user */
+#define GUI_FOCUS       26      /* value: has the keyboard */
+#define GUI_CLOSE       27      /* the user wants it closed */
+#define GUI_RESIZE      28      /* w, h: answer with a buffer of about that size */
+#define GUI_ENTER       29      /* value = 1: the pointer came (x, y), 0: it left */
+/* code = errno, value = the request's type, win = its window, ch = its value */
+#define GUI_ERROR       30
+#define GUI_STATE       31      /* value = GUI_STATE_* */
+#define GUI_POPUP_DONE  32      /* the popup is not shown any more: destroy it */
+/* To watchers. code = window id, value = GUI_STATE_* | GUI_WIN_*, x, y, w, h,
+ * text = title: an ordinary window is there or changed */
+#define GUI_WINDOW      33
+#define GUI_WINDOW_GONE 34      /* code = window id */
 /* To watchers: the keyboard layouts; code = the active one, value = their count,
  * text = their short names joined by ',' ("EN,UA") */
-#define GUI_LAYOUT 35
+#define GUI_LAYOUT      35
+#define GUI_WELCOME     36      /* code = the version, w, h = the screen */
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2
@@ -67,9 +107,9 @@ typedef struct {
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
 #define GUI_ROLE_DESKTOP 3
-/* A modal window of one of the client's own windows (ch = its id): framed,
- * placed over the middle of it, kept above it; the parent gets no input and
- * its activation goes to the dialog while it is open. Not in the window list. */
+/* A modal window of one of the client's own windows: framed, placed over the
+ * middle of it, kept above it; the parent gets no input and its activation
+ * goes to the dialog while it is open. Not in the window list. */
 #define GUI_ROLE_DIALOG 4
 #define GUI_EDGE_TOP 1
 #define GUI_EDGE_BOTTOM 2
@@ -79,25 +119,45 @@ typedef struct {
 #define GUI_STATE_MAXIMIZED 2
 #define GUI_STATE_MINIMIZED 4
 #define GUI_WIN_FOCUSED 8
+#define GUI_WIN_URGENT 16       /* wanted the keyboard while the user worked elsewhere */
 #define GUI_MANAGE_ACTIVATE 1
 #define GUI_MANAGE_MINIMIZE 2
 #define GUI_MANAGE_CLOSE 3
 
 #ifndef __MYOS_KERNEL__
 typedef gui_msg_t gui_event_t;
+
+typedef struct {
+    uint32_t *pixels;           /* NULL: none */
+    int w, h;
+    mx_handle_t surface;        /* to send it (again) */
+    int sent;                   /* the compositor has it */
+} gui_buffer_t;
+
+/*
+ * Draw into canvas, then call gui_damage for all that was drawn, before the
+ * next gui_event: the canvas moves on to the other buffer when the frame is on
+ * the screen, and only damaged parts are copied there. While frame_pending is
+ * set the last frame isn't shown yet; drawing then may be seen half done.
+ */
 typedef struct gui_window {
     uint32_t id;
     gui_canvas_t canvas;
     int frame_pending;
-    int x, y;
+    int x, y;                   /* where it was created or put by gui_move */
     void *user;
-    int vmo;                    // client-side VMO handle
-    int surface;                // client-side Surface resource
+    gui_buffer_t buf[GUI_BUFFERS];
+    int draw;                   /* canvas is this buffer */
+    int front;                  /* the last one damaged, -1: none yet */
+    uint32_t serial;            /* of the last gui_damage */
+    gui_rect_t stale[GUI_DAMAGE_MAX];   /* damaged since the buffers were the same */
+    int stale_count;
     struct gui_window *next;
 } gui_window_t;
 
 gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 
+/* Waits for the compositor's answer. ENOENT: it isn't there (yet) */
 int gui_connect(void);
 void gui_disconnect(void);
 gui_window_t *gui_create(const char *title, int w, int h, int flags);
@@ -110,6 +170,8 @@ gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, 
 void gui_destroy(gui_window_t *win);
 int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);
+/* A canvas of the new size with the old contents where they fit. The screen
+ * shows it with the next gui_damage */
 int gui_resize(gui_window_t *win, int w, int h);
 int gui_set_title(gui_window_t *win, const char *title);
 int gui_move(gui_window_t *win, int x, int y);

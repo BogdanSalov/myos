@@ -1,97 +1,167 @@
-/* Exercise the real compositor against an in-memory XRGB framebuffer. */
-#define main compositor_main
-#include "../system/services/compositor/compositor.c"
-#undef main
+/* Exercise the compositor's drawing against an in-memory XRGB framebuffer: what
+ * is drawn for the damage alone must be what drawing everything gives. */
+#include <stdlib.h>
+#include <string.h>
+#include "../system/services/compositor/compositor.h"
 
-int gui_system_font_available(void) { return 0; }
-int gui_system_font_draw(gui_canvas_t *c, int x, int y, const char *s, uint32_t rgb, uint32_t size) {
-    (void)c; (void)x; (void)y; (void)s; (void)rgb; (void)size;
-    return -1;
+enum { W = 400, H = 200, WINDOWS = 6 };
+client_t clients[MAX_CLIENTS];
+options_t options = {.optimized = 1, .scene = 1};
+input_state_t input = {.drag = -1, .sizing = -1, .grab = -1, .hover = -1};
+
+int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_t rgb) {
+    gui_canvas_fill(canvas, x, baseline - 8, 8 * (int)strlen(s), 8, rgb);
+    return 1;
+}
+void client_send(client_t *c, const gui_msg_t *m) { (void)c; (void)m; }
+void client_forget_window(client_t *c, uint32_t id) { (void)c; (void)id; }
+void input_forget_window(int i) { (void)i; }
+void buffer_unmap(buffer_t *b) { (void)b; }
+unsigned long ticks(void) { return 0; }
+void input_damage_outline(void) {
+    const window_t *w = &desk.win[input.sizing];
+    damage_frame_of(w->x, w->y, input.size_w, input.size_h);
 }
 
-enum { W = 400, H = 200 };
-static uint32_t front[W*H], scratch[W*H], bg[W*H], saved[W*H], surface[120*80];
+static uint32_t front[W*H], back[W*H], saved[W*H], bg[W*H], title[W*TITLE_H], pixels[WINDOWS][W*H];
 
 static int matches_full(void) {
-    const gui_rect_t *regions;
-    int count = compositor_damage_regions(&regions);
-    uint64_t pixels = 0;
-    for(int i = 0; i < count; i++) pixels += (uint64_t)regions[i].w * regions[i].h;
-    if(compositor_damage_requires_full() || count <= 0 || pixels >= W*H) return 0;
-    compositor_render_compose();
+    if(damage_is_full()) return 0;
+    render_compose();
     memcpy(saved, front, sizeof(saved));
-    renderer_optimized = 0;
-    compositor_render_compose();
-    renderer_optimized = 1;
+    damage_all();
+    options.scene = !options.scene;     /* the other way to draw it, too */
+    render_compose();
+    options.scene = !options.scene;
     return !memcmp(saved, front, sizeof(saved));
 }
 
-int main(void) {
-    fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,
-                     .red_pos=16, .green_pos=8, .red_size=8, .green_size=8, .blue_size=8};
-    fast32 = 1;
-    screen = (uint8_t *)front;
-    back = (uint8_t *)scratch;
-    for(int i=0; i<W*H; i++) bg[i] = i + 100;
-    for(int i=0; i<120*80; i++) surface[i] = 0x654321;
-    if(clamp_coordinate(INT32_MIN, -GUI_MAX_W, W) != -GUI_MAX_W ||
-       clamp_coordinate(INT32_MAX, -GUI_MAX_W, W) != W) return __LINE__;
-    wins[0].used = 1;
-    wins[0].frame_wanted = 1;
-    if(frame_notifications_pending()) return __LINE__;
-    complete_frame_notifications();
-    if(!frame_notifications_pending() || wins[0].frame_wanted) return __LINE__;
-    wins[0] = (window_t){0};
-    nwin = 3;
-    order[1] = 1;
-    order[2] = 2;
-    /* Even when created last, the desktop belongs below every window. */
-    wins[2] = (window_t){.used=1, .role=GUI_ROLE_DESKTOP, .w=W, .h=H, .buf=bg};
-    wins[0] = (window_t){.used=1, .role=GUI_ROLE_WINDOW, .x=45, .y=70,
-                         .w=120, .h=80, .buf=surface, .title="Test"};
-    wins[1] = wins[0];
-    for(int scene=0; scene<=1; scene++) {
-        scenegraph_enabled = scene;
-        wins[1].x = 90;
-        wins[1].y = 50;
-        cx = 10; cy = 10;
-        mark_full_dirty();
-        compositor_render_compose();
-        int hit_part;
-        if(window_at(380, 90, &hit_part) != 2 || hit_part != AT_CONTENT ||
-           window_at(110, 90, &hit_part) != 1 || hit_part != AT_CONTENT ||
-           front[90*W+380] != bg[90*W+380] ||
-           front[90*W+110] != surface[0]) return __LINE__;
-        mark_pointer_damage(cx, cy);
-        cx = 370; cy = 170;
-        mark_pointer_damage(cx, cy);
-        if(!matches_full()) return __LINE__;
-        mark_damage_rect(&wins[1]);
-        wins[1].x = 268;
-        mark_damage_rect(&wins[1]);
-        if(!matches_full()) return __LINE__;
-        sizing = 1;
-        size_w = 90;
-        size_h = 100;
-        damage_resize_outline();
-        if(!matches_full()) return __LINE__;
-        damage_resize_outline();
-        sizing = -1;
-        if(!matches_full()) return __LINE__;
-        mark_damage_rect(&wins[1]);
-        wins[1].x = -20;
-        wins[1].y = 12;
-        mark_damage_rect(&wins[1]);
-        if(!matches_full()) return __LINE__;
+static int covers(gui_rect_t r) {
+    const gui_rect_t *regions;
+    int count = damage_regions(&regions), area = 0;
+    for(int i = 0; i < count; i++) {
+        gui_rect_t a = regions[i];
+        int w = (a.x + a.w < r.x + r.w ? a.x + a.w : r.x + r.w) - (a.x > r.x ? a.x : r.x);
+        int h = (a.y + a.h < r.y + r.h ? a.y + a.h : r.y + r.h) - (a.y > r.y ? a.y : r.y);
+        if(w > 0 && h > 0) area += w * h;
+    }
+    return area;
+}
 
-        wins[1].fullscreen = 1;
-        if(shown(&wins[2]) || window_at(380, 90, &hit_part) != -1) return __LINE__;
-        wins[1].fullscreen = 0;
-        wins[2].used = 0;
-        mark_full_dirty();
-        compositor_render_compose();
-        if(front[90*W+380] != 0) return __LINE__;
-        wins[2].used = 1;
+static void add(int i, int role, int x, int y, int w, int h, uint32_t *buf) {
+    desk.win[i] = (window_t){.used = 1, .id = i + 1, .role = role, .x = x, .y = y, .w = w, .h = h,
+                             .buf[0] = {buf, w, h}, .parent = -1, .title = "Test"};
+    window_order_append(i);
+}
+
+static int fixed_scene(void) {
+    int part;
+    damage_all();
+    render_compose();
+    if(window_at(380, 90, &part) != 2 || part != AT_CONTENT || window_at(110, 90, &part) != 1 ||
+       part != AT_CONTENT || front[90*W+380] != bg[90*W+380] || front[90*W+110] != pixels[1][0])
+        return __LINE__;
+    /* The corner of the frame resizes, the contents next to it do not */
+    if(window_at(90+120, 50+80, &part) != 1 || part != AT_GRIP ||
+       window_at(90+119, 50+79, &part) != 1 || part != AT_CONTENT)
+        return __LINE__;
+    /* Damage nobody can see draws nothing: outside of the screen or below a window */
+    damage_rect(-50, -50, 20, 20);
+    damage_contents(0, (gui_rect_t){60, 10, 20, 20});
+    if(options.scene && damage_pending()) return __LINE__;
+    damage_contents(0, (gui_rect_t){0, 0, 60, 10});
+    if(options.scene && covers((gui_rect_t){0, 0, W, H}) != 45*10) return __LINE__;
+    if(!matches_full()) return __LINE__;
+    /* A desktop is not shown below a full screen window; nor one without contents */
+    desk.win[1].fullscreen = 1;
+    if(window_shown(&desk.win[2]) || window_at(380, 90, &part) != -1) return __LINE__;
+    desk.win[1].fullscreen = 0;
+    desk.win[1].front = -1;
+    if(window_at(170, 60, &part) != 2) return __LINE__;
+    desk.win[1].front = 0;
+    return 0;
+}
+
+static int some(int n) { return rand() % n; }
+
+/* Windows moving, resized, raised and drawing at random */
+static int random_steps(int steps) {
+    for(int n = 0; n < steps; n++) {
+        int i = some(WINDOWS - 1);
+        if(i >= 2) i++;                 /* not the desktop */
+        window_t *w = &desk.win[i];
+        switch(some(6)) {
+            case 0:
+                damage_window(w);
+                w->x = some(W + 100) - 100;
+                w->y = some(H + 60) - 40;
+                damage_window(w);
+                break;
+            case 1:
+                for(int y = 0; y < w->h / 2; y++)
+                    for(int x = 0; x < w->w / 2; x++) w->buf[0].pixels[y * w->w + x] = n * 77;
+                damage_contents(i, (gui_rect_t){0, 0, w->w / 2, w->h / 2});
+                break;
+            case 2:
+                policy_raise(i);
+                break;
+            case 3:
+                policy_focus(i);
+                break;
+            case 4:
+                damage_pointer(input.x, input.y);
+                input.x = some(W);
+                input.y = some(H);
+                damage_pointer(input.x, input.y);
+                break;
+            case 5:
+                if(input.sizing >= 0) input_damage_outline();
+                input.sizing = input.sizing >= 0 ? -1 : i;
+                input.size_w = 64 + some(200);
+                input.size_h = 32 + some(100);
+                if(input.sizing >= 0) input_damage_outline();
+                break;
+        }
+        /* The outline goes with its window */
+        if(input.sizing == i) {
+            input_damage_outline();
+            input.sizing = -1;
+        }
+        if(n % 3 == 0 && !matches_full()) return n + 1;
     }
     return 0;
+}
+
+int main(void) {
+    screen.fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,
+                            .red_pos=16, .green_pos=8, .red_size=8, .green_size=8, .blue_size=8};
+    screen.fast32 = 1;
+    screen.front = (uint8_t *)front;
+    screen.back = (uint8_t *)back;
+    render_title_canvas(title);
+    desk.work = (gui_rect_t){0, 0, W, H - 20};
+    for(int i = 0; i < W*H; i++) bg[i] = i + 100;
+    for(int n = 0; n < WINDOWS; n++)
+        for(int i = 0; i < W*H; i++) pixels[n][i] = 0x654321 + n * 0x10101;
+    /* Even when created last, the desktop belongs below every window. */
+    add(0, GUI_ROLE_WINDOW, 45, 60, 120, 80, pixels[0]);
+    add(1, GUI_ROLE_WINDOW, 90, 50, 120, 80, pixels[1]);
+    add(2, GUI_ROLE_DESKTOP, 0, 0, W, H, bg);
+    input.x = input.y = 10;
+    for(options.scene = 0; options.scene <= 1; options.scene++) {
+        int line = fixed_scene();
+        if(line) return line;
+    }
+    options.scene = 1;
+    /* A title bar can't be put where nobody could reach it */
+    desk.win[0].y = H;
+    desk.win[0].x = W + 50;
+    policy_keep_reachable(&desk.win[0]);
+    if(desk.win[0].y > H - 20 || desk.win[0].x > W - 48) return __LINE__;
+    for(int i = 3; i < WINDOWS; i++)
+        add(i, i == 3 ? GUI_ROLE_POPUP : GUI_ROLE_WINDOW, 30 * i, 20 * i, 60 + 20 * i, 50, pixels[i]);
+    desk.win[3].parent = 0;
+    damage_all();
+    render_compose();
+    return random_steps(3000) ? __LINE__ : 0;
 }
