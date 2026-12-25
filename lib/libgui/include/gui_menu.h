@@ -15,8 +15,8 @@
  * parent window is also delivered to it, so a right click elsewhere opens
  * the next menu there).
  *
- * Feed every event to gui_menu_event() before the program's own handling
- * (a program with a menu bar calls gui_menubar_event instead, which does it).
+ * gui_event() handles the events of an open menu, a program does nothing for
+ * it (calling gui_menu_event() with every event, as before, does no harm).
  * Widget trees open menus through gui_widget_t.context_menu (gui_widget.h).
  *
  * An '&' in a label marks the next character as its key: it is underlined

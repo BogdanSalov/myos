@@ -1272,10 +1272,11 @@ static void button_event(input_event_t *e) {
         part = AT_CONTENT;
     } else {
         // A press outside the open popups closes them; on the contents of a
-        // surface they belong to (the menu's button) they stay: its client decides
+        // surface they belong to (the menu's button) they stay: its client decides.
+        // A press on a popup's own popup (a menu opened from it) isn't outside either
         for(int k = 0; k < MAX_WINDOWS; k++)
             if(wins[k].used && wins[k].role == GUI_ROLE_POPUP && !wins[k].dismissed &&
-               !(i >= 0 && part == AT_CONTENT && related(i, k)))
+               !(i >= 0 && part == AT_CONTENT && (related(i, k) || related(k, i))))
                 dismiss(k);
     }
     if(i < 0) {

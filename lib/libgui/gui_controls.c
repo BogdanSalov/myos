@@ -1,19 +1,122 @@
 #include <gui_controls.h>
 #include <input.h>
+#include <gui_edit.h>
 #include <gui_text.h>
+#include <myos.h>
 #include <string.h>
+
+/* Width of the first end bytes of a label. */
+static int label_x(const gui_label_t *label, size_t end) {
+    char part[512];
+    if(end > sizeof(part) - 1) end = sizeof(part) - 1;
+    memcpy(part, label->text, end);
+    part[end] = 0;
+    return gui_text_width(part, 1);
+}
+
+/* The program may have changed the text since: never beyond its end. */
+static int label_selection(const gui_label_t *label, size_t *lo, size_t *hi) {
+    if(!label->text || !label->widget.tree || label->widget.tree->selection != &label->widget)
+        return 0;
+    size_t length = strlen(label->text);
+    *lo = label->cursor < label->anchor ? label->cursor : label->anchor;
+    *hi = label->cursor < label->anchor ? label->anchor : label->cursor;
+    if(*hi > length) *hi = length;
+    return *lo < *hi;
+}
 
 static void label_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
     (void)state;
     gui_label_t *label = (gui_label_t *)widget;
+    size_t lo, hi;
+    if(label_selection(label, &lo, &hi)) {
+        int x = label_x(label, lo);
+        gui_render_fill(renderer, (gui_rect_t){r.x + x, r.y, label_x(label, hi) - x, r.h},
+                        GUI_EDIT_SELECTION);
+    }
     gui_render_text(renderer, r.x, r.y, r.w, label->text, label->color, 1);
 }
 
+static size_t label_pos(gui_label_t *label, int x) {
+    x -= gui_widget_window_bounds(&label->widget).x;
+    size_t length = strlen(label->text), pos = 0;
+    int before = 0;
+    while(pos < length) {
+        size_t next = gui_edit_next(label->text, length, pos);
+        int w = label_x(label, next);
+        if(w >= x) return x - before < w - x ? pos : next;
+        before = w;
+        pos = next;
+    }
+    return length;
+}
+
+static int label_can(const gui_widget_t *widget, int command) {
+    size_t lo, hi;
+    return command == GUI_EDIT_SELECT_ALL ||
+           (command == GUI_EDIT_COPY && label_selection((const gui_label_t *)widget, &lo, &hi));
+}
+
+static int label_run(gui_widget_t *widget, int command) {
+    gui_label_t *label = (gui_label_t *)widget;
+    size_t lo, hi;
+    if(command == GUI_EDIT_SELECT_ALL && label->text) {
+        label->anchor = 0;
+        label->cursor = strlen(label->text);
+        widget->tree->selection = widget;
+        gui_widget_invalidate(widget);
+    } else if(command == GUI_EDIT_COPY && label_selection(label, &lo, &hi)) {
+        return gui_clipboard_set(label->text + lo, hi - lo);
+    }
+    return 0;
+}
+
+/* Only with a selection: else the click is for the menu of the window. */
+static int label_menu(gui_widget_t *widget, int x, int y) {
+    size_t lo, hi;
+    return label_selection((gui_label_t *)widget, &lo, &hi) &&
+           gui_edit_open_menu(widget, x, y, 1, label_can, label_run);
+}
+
+static int label_event(gui_widget_t *widget, const gui_event_t *event) {
+    gui_label_t *label = (gui_label_t *)widget;
+    size_t lo, hi;
+    if(event->type == GUI_KEY)
+        return gui_edit_key(event) == GUI_EDIT_COPY && label_selection(label, &lo, &hi) &&
+               (label_run(widget, GUI_EDIT_COPY), 1);
+    if(!label->text) return 0;
+    if(event->type == GUI_BUTTON && event->code == BTN_LEFT && event->value) {
+        size_t pos = label_pos(label, event->x);
+        unsigned long now = ticks();
+        label->cursor = label->anchor = pos;
+        if(pos == label->last_click_pos && now - label->last_click <= GUI_EDIT_DOUBLE_CLICK_MS) {
+            gui_edit_word(label->text, strlen(label->text), pos, &label->anchor, &label->cursor);
+            now = 0;
+        }
+        label->last_click = now;
+        label->last_click_pos = pos;
+        widget->tree->selection = widget;
+        gui_widget_invalidate(widget);
+        return 0;   /* A click on the label is still the window's. */
+    }
+    if(event->type == GUI_MOTION && widget->tree->capture == widget) {
+        size_t pos = label_pos(label, event->x);
+        /* The pointer trembling after a double click keeps the word. */
+        if(pos == label->cursor || (!label->last_click && pos == label->last_click_pos)) return 1;
+        label->cursor = pos;
+        gui_widget_invalidate(widget);
+        return 1;
+    }
+    return 0;
+}
+
 void gui_label_init(gui_label_t *label, gui_rect_t r, const char *text, uint32_t color) {
-    static const gui_widget_ops_t ops = {.paint = label_paint};
-    *label = (gui_label_t){.text = text, .color = color};
+    static const gui_widget_ops_t ops = {.paint = label_paint, .event = label_event,
+                                         .ignores_state = 1, .passive = 1};
+    *label = (gui_label_t){.text = text, .color = color, .last_click_pos = (size_t)-1};
     gui_widget_init(&label->widget, &ops, r);
+    label->widget.context_menu = label_menu;
 }
 
 static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,

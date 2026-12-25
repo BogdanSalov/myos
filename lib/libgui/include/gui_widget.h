@@ -24,6 +24,8 @@ typedef struct {
     int wants_tab;     /* Tab goes to the focused widget; Ctrl+Tab still moves focus. */
     int drags;         /* Gets the release of its press anywhere (drag and drop),
                         * not only over itself like a button. */
+    int passive;       /* Gets the pointer only where no other widget takes it
+                        * (labels: they never cover what is behind them). */
 } gui_widget_ops_t;
 
 /* Relative placement. Each edge of the widget sits at a fraction of the
@@ -66,6 +68,9 @@ struct gui_widgets {
     gui_redraw_t *redraw;
     gui_widget_t root;
     gui_widget_t *hover, *focus, *capture;
+    /* A widget without the keyboard whose text was selected with the mouse
+     * (a label): gets the keys nobody else used, until the next left press. */
+    gui_widget_t *selection;
     int active;
     int width, height; /* Canvas size the placed widgets were laid out for. */
 };

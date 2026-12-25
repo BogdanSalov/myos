@@ -236,6 +236,19 @@ static int input_char(tty_t *t, uint8_t c) {
     return 0;
 }
 
+// Whether there is room for c now: a full queue would lose it. A line longer than
+// TTY_LINE never fits: its end is dropped as before, waiting wouldn't help
+static int input_fits(tty_t *t, uint8_t c) {
+    struct termios *tio = &t->tio;
+    if((tio->c_lflag & ISIG) && c != 0 && (c == tio->c_cc[VINTR] || c == tio->c_cc[VQUIT]))
+        return 1;
+    if(!(tio->c_lflag & ICANON))
+        return q_room(&t->in) > 0;
+    if(c == '\n' || c == '\r' || c == tio->c_cc[VEOF] || (tio->c_cc[VEOL] && c == tio->c_cc[VEOL]))
+        return q_room(&t->in) > t->line_len;
+    return 1;
+}
+
 static void default_termios(struct termios *t) {
     memset(t, 0, sizeof(*t));
     t->c_iflag = ICRNL;
@@ -748,10 +761,11 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
 /* The device side                                                           */
 /* ------------------------------------------------------------------------- */
 
-void tty_input(tty_t *t, const uint8_t *buf, uint64_t n) {
+static uint64_t do_input(tty_t *t, const uint8_t *buf, uint64_t n, int drop) {
     int sig = 0, pgid = 0;
+    uint64_t i = 0;
     uint64_t flags = spin_lock_irqsave(&tty_lock);
-    for(uint64_t i = 0; i < n; i++) {
+    for(; i < n && (drop || input_fits(t, buf[i])); i++) {
         int s = input_char(t, buf[i]);
         if(s) {
             sig = s;
@@ -763,6 +777,15 @@ void tty_input(tty_t *t, const uint8_t *buf, uint64_t n) {
     tty_changed();
     if(sig && pgid > 0)
         proc_signal_pid(-pgid, sig);
+    return i;
+}
+
+void tty_input(tty_t *t, const uint8_t *buf, uint64_t n) {
+    do_input(t, buf, n, 1);
+}
+
+uint64_t tty_input_fit(tty_t *t, const uint8_t *buf, uint64_t n) {
+    return do_input(t, buf, n, 0);
 }
 
 int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
@@ -795,7 +818,7 @@ int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
 
 int tty_out_poll(tty_t *t) {
     uint64_t flags = spin_lock_irqsave(&tty_lock);
-    int ev = POLLOUT;
+    int ev = q_room(&t->in) > t->line_len ? POLLOUT : 0;
     if(t->out.count && !t->stopped)
         ev |= POLLIN;
     if(t->opened && t->opens == 0)

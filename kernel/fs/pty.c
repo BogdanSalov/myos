@@ -12,8 +12,9 @@
  * slave reads give 0 and writes EIO; when every slave is closed, master reads
  * give EIO (the emulator knows the shell ended).
  *
- * Writes of the master never wait: input that doesn't fit (4KB, a line of 1KB)
- * is dropped. Slave writes wait for room in the output (4KB) unless O_NONBLOCK.
+ * Writes of the master never wait: they take what fits in the input (4KB) and
+ * return less or EAGAIN; the end of a line over 1KB is dropped. Slave writes wait
+ * for room in the output (4KB) unless O_NONBLOCK.
  */
 
 #include <fs/pty.h>
@@ -91,8 +92,10 @@ static int64_t ptmx_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
 
 static int64_t ptmx_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     (void) off;
-    tty_input(f->priv, buf, n);
-    return n;
+    // Never waits, so that a terminal emulator can't block against a program that
+    // waits for its output to be read: the rest is the caller's to write again
+    uint64_t done = tty_input_fit(f->priv, buf, n);
+    return done || n == 0 ? (int64_t) done : -EAGAIN;
 }
 
 static int ptmx_poll(vfile_t *f) {

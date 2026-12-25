@@ -106,8 +106,40 @@ void vt_mark_all(vtscreen_t *vt) {
     vt->all_dirty = 1;
 }
 
+static int pos_cmp(vt_pos_t a, vt_pos_t b) {
+    if(a.line != b.line)
+        return a.line < b.line ? -1 : 1;
+    return a.col < b.col ? -1 : a.col > b.col;
+}
+
+// The rows of lines a..b are drawn again
+static void mark_lines(vtscreen_t *vt, int64_t a, int64_t b) {
+    int64_t top = vt->first_line - vt->view;
+    if(a < top) a = top;
+    if(b >= top + vt->rows) b = top + vt->rows - 1;
+    for(; a <= b; a++)
+        vt_mark_row(vt, (int) (a - vt->first_line));
+}
+
+void vt_select_clear(vtscreen_t *vt) {
+    if(vt->sel_mode == VT_SELECT_NONE)
+        return;
+    vt->sel_mode = VT_SELECT_NONE;
+    mark_lines(vt, vt->sel_start.line, vt->sel_end.line);
+}
+
+// Cells [x0, x1) of screen rows y0..y1 get other text: a selection there ends
+static void touch(vtscreen_t *vt, int x0, int y0, int x1, int y1) {
+    if(vt->sel_mode == VT_SELECT_NONE)
+        return;
+    vt_pos_t a = {vt->first_line + y0, x0}, b = {vt->first_line + y1, x1};
+    if(pos_cmp(a, vt->sel_end) < 0 && pos_cmp(vt->sel_start, b) < 0)
+        vt_select_clear(vt);
+}
+
 static void clear_cells(vtscreen_t *vt, int x0, int y0, int x1, int y1) {   // [x0, x1) of rows y0..y1
     vt_cell_t b = blank(vt);
+    touch(vt, x0, y0, x1, y1);
     for(int y = y0; y <= y1; y++) {
         for(int x = x0; x < x1; x++)
             *at(vt, x, y) = b;
@@ -116,6 +148,9 @@ static void clear_cells(vtscreen_t *vt, int x0, int y0, int x1, int y1) {   // [
 }
 
 static void history_push(vtscreen_t *vt, vt_cell_t *line) {
+    vt->first_line++;
+    if(vt->sel_mode && vt->sel_start.line < vt->first_line - (vt->hist_len < vt->hist_max ? vt->hist_len + 1 : vt->hist_max))
+        vt_select_clear(vt);    // its first line is forgotten
     if(vt->hist == NULL)
         return;
     int i = (vt->hist_start + vt->hist_len) % vt->hist_max;
@@ -140,6 +175,8 @@ static void scroll_up_keep(vtscreen_t *vt, int n, int keep) {
     if(keep && vt->top == 0 && vt->bottom == vt->rows - 1 && vt->alt_saved == NULL)
         for(int i = 0; i < n; i++)
             history_push(vt, at(vt, 0, i));
+    else
+        touch(vt, 0, vt->top, vt->cols, vt->bottom);
     for(int y = vt->top; y <= vt->bottom - n; y++)
         memcpy(at(vt, 0, y), at(vt, 0, y + n), vt->cols * sizeof(vt_cell_t));
     clear_cells(vt, 0, vt->bottom - n + 1, vt->cols, vt->bottom);
@@ -154,6 +191,7 @@ static void scroll_up(vtscreen_t *vt, int n) {
 static void scroll_down(vtscreen_t *vt, int n) {
     if(n > vt->bottom - vt->top + 1)
         n = vt->bottom - vt->top + 1;
+    touch(vt, 0, vt->top, vt->cols, vt->bottom);
     for(int y = vt->bottom; y >= vt->top + n; y--)
         memcpy(at(vt, 0, y), at(vt, 0, y - n), vt->cols * sizeof(vt_cell_t));
     clear_cells(vt, 0, vt->top, vt->cols, vt->top + n - 1);
@@ -170,10 +208,12 @@ static void line_feed(vtscreen_t *vt) {
 
 static void put_char(vtscreen_t *vt, uint32_t c) {
     if(vt->wrap_pending) {
+        at(vt, vt->cols - 1, vt->cy)->attr |= VT_WRAPPED;
         vt->cx = 0;
         line_feed(vt);
         vt->wrap_pending = 0;
     }
+    touch(vt, vt->cx, vt->cy, vt->cx + 1, vt->cy);
     vt_cell_t *p = at(vt, vt->cx, vt->cy);
     p->ch = c;
     p->fg = vt->cur_fg;
@@ -217,6 +257,8 @@ static void reply(vtscreen_t *vt, const char *s) {
 }
 
 static void alt_screen(vtscreen_t *vt, int on) {
+    if(on != (vt->alt_saved != NULL))
+        vt_select_clear(vt);
     int size = vt->rows * vt->cols * sizeof(vt_cell_t);
     if(on && vt->alt_saved == NULL) {
         vt->alt_saved = malloc(size);
@@ -377,6 +419,7 @@ static void csi(vtscreen_t *vt, char c) {
         case 'P': {         // delete characters
             if(n > cols - cx) n = cols - cx;
             mark_span(vt, cy, cx, cols);
+            touch(vt, cx, cy, cols, cy);
             memmove(at(vt, cx, cy), at(vt, cx + n, cy), (cols - cx - n) * sizeof(vt_cell_t));
             clear_cells(vt, cols - n, cy, cols, cy);
             break;
@@ -384,6 +427,7 @@ static void csi(vtscreen_t *vt, char c) {
         case '@': {         // insert blanks
             if(n > cols - cx) n = cols - cx;
             mark_span(vt, cy, cx, cols);
+            touch(vt, cx, cy, cols, cy);
             memmove(at(vt, cx + n, cy), at(vt, cx, cy), (cols - cx - n) * sizeof(vt_cell_t));
             clear_cells(vt, cx, cy, cx + n, cy);
             break;
@@ -600,6 +644,7 @@ int vt_resize(vtscreen_t *vt, int c, int r) {
         free(d);
         return -1;
     }
+    vt_select_clear(vt);
     if(vt->alt_saved)
         alt_screen(vt, 0);
     for(int i = 0; i < c * r; i++)
@@ -628,17 +673,24 @@ int vt_resize(vtscreen_t *vt, int c, int r) {
     return 0;
 }
 
-vt_cell_t vt_cell(vtscreen_t *vt, int x, int y) {
-    int h = y - vt->view;   // < 0: a scrollback line
-    if(x < 0 || x >= vt->cols || y < 0 || y >= vt->rows)
+// The cell at x of a line; blank where there is none
+static vt_cell_t line_cell(const vtscreen_t *vt, int64_t line, int x) {
+    int64_t y = line - vt->first_line;      // < 0: a scrollback line
+    if(x < 0 || x >= vt->cols || y >= vt->rows)
         return default_blank;
-    if(h < 0) {
-        if(-h > vt->hist_len || x >= vt->hist_cols)
+    if(y < 0) {
+        if(-y > vt->hist_len || x >= vt->hist_cols)
             return default_blank;
-        int i = (vt->hist_start + vt->hist_len + h) % vt->hist_max;
+        int i = (vt->hist_start + vt->hist_len + (int) y) % vt->hist_max;
         return vt->hist[i * vt->hist_cols + x];
     }
-    return *at(vt, x, h);
+    return vt->screen[y * vt->cols + x];
+}
+
+vt_cell_t vt_cell(vtscreen_t *vt, int x, int y) {
+    if(y < 0 || y >= vt->rows)
+        return default_blank;
+    return line_cell(vt, vt->first_line - vt->view + y, x);
 }
 
 int vt_is_cursor(vtscreen_t *vt, int x, int y) {
@@ -678,4 +730,139 @@ void vt_set_view(vtscreen_t *vt, int v) {
 
 void vt_scroll_view(vtscreen_t *vt, int delta) {
     vt_set_view(vt, vt->view + delta);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Selection                                                                 */
+/* ------------------------------------------------------------------------- */
+
+static int line_wraps(const vtscreen_t *vt, int64_t line) {
+    return line_cell(vt, line, vt->cols - 1).attr & VT_WRAPPED;
+}
+
+// What a double click takes together: letters and what paths, addresses and
+// options are made of
+static int word_char(uint32_t c) {
+    return c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c && strchr("_-./~:@%+=?&#", (int) c));
+}
+
+// The piece of text at a place that sel_mode selects at once
+static void unit_at(vtscreen_t *vt, int x, int y, int right, vt_pos_t *from, vt_pos_t *to) {
+    int64_t line = vt->first_line - vt->view + y;
+    int64_t oldest = vt->first_line - vt->hist_len, newest = vt->first_line + vt->rows - 1;
+    if(line < oldest) { line = oldest; x = right = 0; }
+    if(line > newest) { line = newest; x = vt->cols; }
+    if(x < 0) x = right = 0;
+    if(x >= vt->cols) { x = vt->cols - 1; right = 1; }
+    *from = *to = (vt_pos_t) {line, x + (right != 0)};
+    if(vt->sel_mode == VT_SELECT_LINES) {
+        while(from->line > oldest && line_wraps(vt, from->line - 1)) from->line--;
+        while(to->line < newest && line_wraps(vt, to->line)) to->line++;
+        from->col = 0;
+        to->col = vt->cols;
+    } else if(vt->sel_mode == VT_SELECT_WORDS) {
+        from->col = x;
+        to->col = x + 1;
+        if(!word_char(line_cell(vt, line, x).ch))
+            return;
+        while(1) {
+            if(from->col > 0) {
+                if(!word_char(line_cell(vt, from->line, from->col - 1).ch)) break;
+                from->col--;
+            } else {
+                if(from->line <= oldest || !line_wraps(vt, from->line - 1) ||
+                   !word_char(line_cell(vt, from->line - 1, vt->cols - 1).ch)) break;
+                *from = (vt_pos_t) {from->line - 1, vt->cols - 1};
+            }
+        }
+        while(1) {
+            if(to->col < vt->cols) {
+                if(!word_char(line_cell(vt, to->line, to->col).ch)) break;
+                to->col++;
+            } else {
+                if(to->line >= newest || !line_wraps(vt, to->line) ||
+                   !word_char(line_cell(vt, to->line + 1, 0).ch)) break;
+                *to = (vt_pos_t) {to->line + 1, 1};
+            }
+        }
+    }
+}
+
+void vt_select_start(vtscreen_t *vt, int x, int y, int right, int mode) {
+    vt_select_clear(vt);
+    vt->sel_mode = mode;
+    unit_at(vt, x, y, right, &vt->sel_from, &vt->sel_to);
+    vt->sel_start = vt->sel_from;
+    vt->sel_end = vt->sel_to;
+    mark_lines(vt, vt->sel_start.line, vt->sel_end.line);
+}
+
+void vt_select_extend(vtscreen_t *vt, int x, int y, int right) {
+    if(vt->sel_mode == VT_SELECT_NONE)
+        return;
+    vt_pos_t from, to, start = vt->sel_from, end = vt->sel_to;
+    unit_at(vt, x, y, right, &from, &to);
+    if(pos_cmp(from, start) < 0) start = from;
+    if(pos_cmp(to, end) > 0) end = to;
+    if(pos_cmp(start, vt->sel_start) == 0 && pos_cmp(end, vt->sel_end) == 0)
+        return;
+    mark_lines(vt, vt->sel_start.line, vt->sel_end.line);
+    vt->sel_start = start;
+    vt->sel_end = end;
+    mark_lines(vt, start.line, end.line);
+}
+
+void vt_select_all(vtscreen_t *vt) {
+    int64_t last = vt->first_line + vt->rows - 1;
+    vt->sel_mode = VT_SELECT_CHARS;
+    vt->sel_start = vt->sel_from = (vt_pos_t) {vt->first_line - vt->hist_len, 0};
+    vt->sel_end = vt->sel_to = (vt_pos_t) {last, vt->cols};
+    vt->all_dirty = 1;
+}
+
+int vt_has_selection(const vtscreen_t *vt) {
+    return vt->sel_mode != VT_SELECT_NONE && pos_cmp(vt->sel_start, vt->sel_end) < 0;
+}
+
+int vt_is_selected(const vtscreen_t *vt, int x, int y) {
+    vt_pos_t p = {vt->first_line - vt->view + y, x};
+    return vt->sel_mode != VT_SELECT_NONE && pos_cmp(vt->sel_start, p) <= 0 && pos_cmp(p, vt->sel_end) < 0;
+}
+
+char *vt_selection_text(vtscreen_t *vt, size_t *length) {
+    *length = 0;
+    if(!vt_has_selection(vt))
+        return NULL;
+    size_t rows = (size_t) (vt->sel_end.line - vt->sel_start.line + 1);
+    char *out = malloc(rows * ((size_t) vt->cols * 4 + 1) + 1);
+    if(out == NULL)
+        return NULL;
+    size_t n = 0, blank_lines = 0;
+    for(int64_t line = vt->sel_start.line; line <= vt->sel_end.line; line++) {
+        int x = line == vt->sel_start.line ? vt->sel_start.col : 0;
+        int end = line == vt->sel_end.line ? vt->sel_end.col : vt->cols;
+        int wraps = line_wraps(vt, line);
+        if(!wraps || end < vt->cols) {
+            // Blanks up to the edge are where nothing was written
+            int last = vt->cols;
+            while(last > 0 && (line_cell(vt, line, last - 1).ch == ' ' || !line_cell(vt, line, last - 1).ch)) last--;
+            if(end > last) end = last;
+        }
+        for(; x < end; x++) {
+            uint32_t c = line_cell(vt, line, x).ch;
+            while(blank_lines) { out[n++] = '\n'; blank_lines--; }
+            n += utf8_encode(c ? c : ' ', out + n);
+        }
+        // Empty lines at the end (below the prompt) are left out
+        if(!wraps && line < vt->sel_end.line)
+            blank_lines++;
+    }
+    out[n] = 0;
+    *length = n;
+    if(n == 0) {
+        free(out);
+        return NULL;
+    }
+    return out;
 }

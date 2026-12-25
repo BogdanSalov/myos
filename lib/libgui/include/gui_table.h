@@ -16,7 +16,7 @@
  *
  * Mouse: click selects, double click activates, wheel scrolls, the scroll
  * bar at the right can be dragged. Keys (focused): Up/Down, PgUp/PgDn,
- * Home/End move the selection, Enter activates.
+ * Home/End move the selection, Enter activates, Ctrl+C copies the row.
  *
  * After the data changed in place, call gui_widget_invalidate(&t.widget);
  * after the number of rows changed, gui_table_set_count. */

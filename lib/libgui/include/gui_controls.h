@@ -7,9 +7,13 @@ typedef struct {
     gui_widget_t widget;
     const char *text;
     uint32_t color;
+    size_t cursor, anchor;           /* Byte offsets; the selection lies between them */
+    unsigned long last_click;        /* while it is widget.tree->selection. */
+    size_t last_click_pos;
 } gui_label_t;
 
-/* Text is borrowed. Invalidate the label after changing the contents in place. */
+/* Its text can be selected with the mouse and copied (gui_edit.h).
+ * Text is borrowed. Invalidate the label after changing the contents in place. */
 void gui_label_init(gui_label_t *, gui_rect_t, const char *, uint32_t color);
 
 typedef struct {
@@ -32,8 +36,10 @@ int gui_list_view_row_at(const gui_list_view_t *, int x, int y);
 
 /* Single-line text entry. The caller owns the NUL-terminated UTF-8 buffer;
  * it holds at most GUI_TEXT_FIELD_MAX bytes of text. Keys: characters,
- * Left/Right/Home/End, Backspace (Ctrl: to the start), Delete, Enter calls
- * activate. Escape and Tab are left to the window. */
+ * Left/Right/Home/End (Shift selects), Backspace (Ctrl: to the start), Delete,
+ * Enter calls activate. Escape and Tab are left to the window. The mouse
+ * selects, a double click a word; copy and paste: gui_edit.h. A hidden
+ * password can't be copied; pasted line breaks become spaces. */
 #define GUI_TEXT_FIELD_MAX 255
 #define GUI_TEXT_FIELD_PASSWORD 1 /* Shown as '*' unless revealed. */
 #define GUI_TEXT_FIELD_ASCII    2 /* Accept only printable ASCII. */
@@ -42,11 +48,14 @@ typedef struct {
     gui_widget_t widget;
     char *text;
     size_t capacity, length, cursor; /* Byte offsets on UTF-8 boundaries. */
+    size_t anchor;                   /* The selection lies between it and cursor. */
+    unsigned long last_click;
+    size_t last_click_pos;
     int scroll;                      /* Pixels hidden at the left edge. */
     unsigned flags;
     int reveal;
     const char *placeholder;         /* Borrowed; shown while empty. */
-    uint32_t background, foreground, border, focus_border, placeholder_color;
+    uint32_t background, foreground, border, focus_border, placeholder_color, selection;
     void (*changed)(void *);         /* After every edit. */
     void (*activate)(void *);        /* Enter. */
     void *data;
