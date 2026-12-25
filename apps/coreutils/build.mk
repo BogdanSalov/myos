@@ -17,4 +17,4 @@ $(BIN)/evtest: $(ULIB)/libinput.so
 $(BIN)/wifi: $(ULIB)/libvtscreen.so
 $(BIN)/su $(BIN)/passwd $(BIN)/useradd $(BIN)/userdel: $(ULIB)/libauth.so $(ULIB)/libsys.so
 $(BIN)/open: $(ULIB)/libapp.so $(ULIB)/libsys.so
-$(BIN)/env $(BIN)/time: $(ULIB)/libmyos.so
+$(BIN)/env $(BIN)/su $(BIN)/time: $(ULIB)/libmyos.so

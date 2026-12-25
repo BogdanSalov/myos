@@ -7,6 +7,7 @@
 #include "util.h"
 #include <signal.h>
 #include <auth.h>
+#include <myos.h>
 
 extern char **environ;
 
@@ -40,7 +41,10 @@ int main(int argc, char **argv) {
     char *shell[] = { path, NULL }, **args = shell;
     if(argc > 2) {
         args = argv + 2;
-        snprintf(path, sizeof(path), strchr(args[0], '/') ? "%s" : "/apps/%s", args[0]);
+        if(!find_program(args[0], path, sizeof(path))) {
+            fprintf(stderr, "su: %s: no such command\n", args[0]);
+            return 1;
+        }
     }
     // A shell starts at home, a command here
     mx_spawn_t s = { path, args, environ, NULL, 0, 0, argc > 2 ? NULL : u.home };

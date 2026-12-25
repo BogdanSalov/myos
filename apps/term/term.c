@@ -125,21 +125,6 @@ static void key(gui_event_t *ev) {
 
 /* ------------------------------------------------------------------------- */
 
-static const char *resolve_program(const char *name, char *out, size_t capacity) {
-    if(strchr(name, '/')) return name;
-    const char *path = getenv("PATH");
-    while(path && *path) {
-        const char *end = strchr(path, ':');
-        size_t len = end ? (size_t)(end - path) : strlen(path);
-        int n = snprintf(out, capacity, "%.*s/%s", (int)len, path, name);
-        if(n > 0 && (size_t)n < capacity && access(out, 0) == 0)
-            return out;
-        if(!end) break;
-        path = end + 1;
-    }
-    return name;
-}
-
 /* Spawn the terminal program with a registry handle so its shell can launch
  * GUI applications through the compositor service. fd 0 becomes its pty and
  * MX_SPAWN_NEW_SESSION makes that terminal its controlling terminal. */
@@ -162,7 +147,7 @@ static int start_child(char **argv, int slave) {
         st = mx_svc_clone(root, &registry);
     if(st == MX_OK) {
         char resolved[256];
-        const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+        const char *exec_path = find_program(argv[0], resolved, sizeof(resolved)) ? resolved : argv[0];
         setenv("TERM", "ansi", 1);
         mx_spawn_t spawn = { exec_path, argv, environ, &registry, 1, MX_SPAWN_NEW_SESSION, NULL };
         signal(SIGPIPE, SIG_DFL);

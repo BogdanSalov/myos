@@ -118,35 +118,13 @@ static void reply(void *ctx, const char *s, int n) {
         write(c->master, (char *) s, n);
 }
 
-// login in PATH, as execvp would find it
-static int find_login() {
-    const char *path = getenv("PATH");
-    if(path == NULL)
-        path = "/apps/core:/apps";
-    while(*path) {
-        const char *end = strchr(path, ':');
-        int len = end ? (int) (end - path) : (int) strlen(path);
-        struct stat st;
-        if(len > 0 && len + 7 < (int) sizeof(login_path)) {
-            memcpy(login_path, path, len);
-            strcpy(login_path + len, "/login");
-            if(stat(login_path, &st) == 0 && S_ISREG(st.st_mode))
-                return 0;
-        }
-        if(end == NULL)
-            break;
-        path = end + 1;
-    }
-    return -1;
-}
-
 /*
  * login (which starts the shell of the user) on the slave: spawned with the slave as its descriptors 0-2 (ours for the
  * moment of the call), in a new session with the slave as its terminal, with
  * a registry channel of its own
  */
 static mx_status_t spawn_shell(int slave) {
-    if(login_path[0] == 0 && find_login() < 0)
+    if(login_path[0] == 0 && !find_program("login", login_path, sizeof(login_path)))
         return MX_ERR_NOT_FOUND;
     int saved[3];
     for(int k = 0; k < 3; k++) {

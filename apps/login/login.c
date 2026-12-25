@@ -18,28 +18,13 @@
 #include <unistd.h>
 #include <libsys.h>
 #include <auth.h>
+#include <myos.h>
 
 extern char **environ;
 
 static void wipe(char *p, size_t n) {
     for(volatile char *c = p; n; n--)
         *c++ = 0;
-}
-
-// First in PATH: "compositor" -> "/apps/compositor"
-static const char *find(const char *name) {
-    static char path[256];
-    const char *dirs = getenv("PATH");
-    if(strchr(name, '/'))
-        return name;
-    for(const char *p = dirs ? dirs : "/apps/core:/apps"; *p;) {
-        size_t n = strcspn(p, ":");
-        snprintf(path, sizeof(path), "%.*s/%s", (int) n, p, name);
-        if(n && access(path, X_OK) == 0)
-            return path;
-        p += n + (p[n] == ':');
-    }
-    return NULL;
 }
 
 /**
@@ -94,14 +79,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     if(automatic) {
-        const char *path = find(argv[3]);
+        char path[256];
+        int found = find_program(argv[3], path, sizeof(path));
         st = auth_session(auth, argv[2], &u, &subject);
         mx_handle_close(auth);
-        if(st != MX_OK || path == NULL) {
-            fprintf(stderr, "login: %s\n", path ? strerror(-st) : "no such command");
+        if(st != MX_OK || !found) {
+            fprintf(stderr, "login: %s\n", st != MX_OK ? strerror(-st) : "no such command");
             return 1;
         }
-        argv[3] = (char *) path;
+        argv[3] = path;
         return session(&u, subject, path, argv + 3);
     }
 

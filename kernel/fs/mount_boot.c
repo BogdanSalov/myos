@@ -25,6 +25,7 @@
 #include <boot_info.h>
 #include <shared/string.h>
 #include <kmsg.h>
+#include <myos_paths.h>
 
 static char root_name[16] = "tmpfs";
 
@@ -36,11 +37,11 @@ static int is_disk(device_t *d) {
     return d->type != DEV_FLOPPY;
 }
 
-// Mounts dev on "/"; with need_shell only if it has /apps/sh
+// Mounts dev on "/"; with need_shell only if it has the shell
 static int try_root(device_t *dev, int need_shell, const uint32_t *uuid) {
     if(fat_mount_device("/", dev, uuid) < 0)
         return 0;
-    if(need_shell && vfs_type("/apps/sh") != FS_FILE) {
+    if(need_shell && vfs_type(MYOS_SH) != FS_FILE) {
         vfs_unmount("/");
         return 0;
     }

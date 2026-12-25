@@ -602,20 +602,8 @@ static int is_file(const char *p) {
 static int find_in_apps(char *name) {
     if(strchr(name, '/') || name[0] == '.' || name[0] == 0)
         return 0;
-    char *p = getenv("PATH");
-    while(p && *p) {
-        int len = 0;
-        while(p[len] && p[len] != ':')
-            len++;
-        if(len > 0 && len < PATH_LEN - 2) {
-            snprintf(path, sizeof(path), "%.*s/%s", len, p, name);
-            if(is_file(path))
-                return 1;
-        }
-        p += len;
-        if(*p == ':')
-            p++;
-    }
+    if(find_program(name, path, sizeof(path)))
+        return 1;
     static char dirs[MAX_APPS_DIRS][PATH_LEN];
     int n = apps_dirs(dirs);
     for(int i = 0; i < n; i++) {

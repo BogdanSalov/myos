@@ -1410,21 +1410,6 @@ static void mouse_events(input_event_t *ev, int n) {
 /* Start                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static const char *resolve_program(const char *name, char *out, size_t capacity) {
-    if(strchr(name, '/')) return name;
-    const char *path = getenv("PATH");
-    while(path && *path) {
-        const char *end = strchr(path, ':');
-        size_t dirlen = end ? (size_t)(end - path) : strlen(path);
-        int n = snprintf(out, capacity, "%.*s/%s", (int)dirlen, path, name);
-        if(n > 0 && (size_t)n < capacity && access(out, 0) == 0)
-            return out;
-        if(!end) break;
-        path = end + 1;
-    }
-    return name;
-}
-
 // The subject of a client (closed here) is this program's own, or the system's
 static int same_subject(mx_handle_t subject) {
     if(subject == MX_HANDLE_INVALID)
@@ -1480,7 +1465,7 @@ static int start_program(char *cmd, int shell) {
     int32_t child_handles[2] = { child_registry, pair[1] };
     uint32_t nhandles = shell ? 2 : 1;
     char resolved[256];
-    const char *exec_path = resolve_program(argv[0], resolved, sizeof(resolved));
+    const char *exec_path = find_program(argv[0], resolved, sizeof(resolved)) ? resolved : argv[0];
     int process = h_process_spawn(exec_path, argv, environ, child_handles, nhandles, H_SPAWN_NEW_PGROUP);
     if(process < 0) {
         h_close(child_registry);

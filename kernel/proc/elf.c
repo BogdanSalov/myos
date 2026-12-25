@@ -413,19 +413,17 @@ static int same_file(vfs_stat_t *a, vfs_stat_t *b) {
 /**
  * Where the interpreter is: its absolute path ("/system/libs/ld-musl-x86_64.so.1"), or when
  * the program runs from another disk than the root ("/mnt/sdb/apps/x") and the
- * root has no such file, the same path on the program's disk (the part before
- * "/apps/", like init's PATH). 0 and the path in out, or -ENOENT
+ * root has no such file, the same path on the program's disk ("/mnt/sdb").
+ * 0 and the path in out, or -ENOENT
  */
 static int find_interp(const char *interp, const char *path, char *out, vfs_stat_t *st) {
     strcpy(out, (char *) interp);
     if(vfs_stat(out, st) == 0 && st->type == FS_FILE)
         return 0;
-    const char *apps = NULL;
-    for(const char *c = path; c && *c && apps == NULL; c++)
-        if(strncmp((char *) c, "/apps/", 6) == 0)
-            apps = c;
-    if(apps && apps != path) {
-        uint64_t n = apps - path;
+    if(path && strncmp((char *) path, "/mnt/", 5) == 0) {
+        uint64_t n = 5;
+        while(path[n] && path[n] != '/')
+            n++;
         if(n + strlen((char *) interp) < VFS_PATH_LEN) {
             memcpy(out, path, n);
             strcpy(out + n, (char *) interp);

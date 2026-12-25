@@ -92,7 +92,7 @@ static int play(const char *path) {
         if(errors[1] != 2)
             close(errors[1]);
         char *argv[] = { "pcmplay", (char *)path, NULL };
-        execv("/apps/pcmplay", argv);
+        execvp(argv[0], argv);
         fprintf(stderr, "pcmplay: cannot start: %s\n", strerror(errno));
         exit(127);
     }

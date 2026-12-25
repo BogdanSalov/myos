@@ -42,6 +42,7 @@
 #include <drivers/io.h>
 #include <panic.h>
 #include <kmsg.h>
+#include <myos_paths.h>
 
 #define APPS_DIR        "apps"  // programs: /apps, /mnt/<disk>/apps
 #define INIT_MAX_ARGS   16
@@ -122,7 +123,7 @@ static char init_env[PROC_ENV_SIZE];
  * Splits the kernel command line: the words for init's argv and its environment
  */
 static void init_cmdline() {
-    static const char base_env[] = "PATH=/apps/core:/apps\0HOME=/\0SHELL=/apps/sh\0TERM=myos\0";
+    static const char base_env[] = "PATH=" MYOS_PATH "\0HOME=/\0SHELL=" MYOS_SH "\0TERM=myos\0";
     int env_len = sizeof(base_env) - 1;
     memcpy(init_env, base_env, env_len);
     strncpy(cmd_copy, get_boot_info()->cmdline, sizeof(cmd_copy) - 1);

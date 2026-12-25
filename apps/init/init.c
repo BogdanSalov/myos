@@ -45,6 +45,7 @@
 #include <sys/reboot.h>
 #include <sys/wait.h>
 #include <myos.h>
+#include <myos_paths.h>
 #include <proctext.h>
 #include <libsys.h>
 
@@ -229,20 +230,13 @@ static int load_file(const char *path) {
 }
 
 /**
- * The disk of a program: "/mnt/hda/apps/core/x" -> "/mnt/hda", "/apps/x" -> ""
- * (the part before "/apps/"; a path without it: its directory)
+ * The disk of a program: "/mnt/hda/apps/x" -> "/mnt/hda", "/apps/x" -> ""
  */
 static void disk_of(const char *path, char *out, int size) {
     copy(out, path, size);
-    for(char *p = out; *p; p++) {
-        if(strncmp(p, "/apps/", 6) == 0) {
-            *p = 0;
-            return;
-        }
-    }
-    char *slash = strrchr(out, '/');
-    if(slash)
-        *slash = 0;
+    char *end = strncmp(out, "/mnt/", 5) == 0 ? strchr(out + 5, '/') : out;
+    if(end)
+        *end = 0;
 }
 
 static const char *load_config(const char *file) {
@@ -339,50 +333,22 @@ static int applies(entry_t *e) {
 /* Starting programs                                                         */
 /* ------------------------------------------------------------------------- */
 
-static int is_file(const char *path) {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
-
 /**
- * The path of a program: as it is with a '/', else the first directory of PATH
- * that has it (like execvp; PATH is /apps/core:/apps, see main)
- */
-static int find_program(const char *name, char *out) {
-    if(strchr(name, '/')) {
-        copy(out, name, PATH_LEN);
-        return is_file(out);
-    }
-    char *path = getenv("PATH");
-    char dirs[PATH_LEN];
-    copy(dirs, path ? path : "", sizeof(dirs));
-    char *s = dirs;
-    while(s && *s) {
-        char *colon = strchr(s, ':');
-        if(colon)
-            *colon = 0;
-        snprintf(out, PATH_LEN, "%s/%s", s, name);
-        if(*s && is_file(out))
-            return 1;
-        s = colon ? colon + 1 : NULL;
-    }
-    return 0;
-}
-
-/**
- * PATH (and LD_LIBRARY_PATH) for init and everything it starts: the one from the kernel (/apps/core:/apps),
- * with the apps folders of init's own disk first when that is not the root disk
- * (root=tmpfs: init in /mnt/<disk>/apps/core). The shared libraries of those
+ * PATH (and LD_LIBRARY_PATH) for init and everything it starts: the one from the
+ * kernel (MYOS_PATH), with the same directories of init's own disk first when that is
+ * not the root disk (root=tmpfs: init in /mnt/<disk>). The shared libraries of those
  * programs are on that disk too: the dynamic linker only looks in /system/libs
  */
 static void set_path() {
-    char *old = getenv("PATH");
+    const char *old = getenv("PATH");
     static char path[1024];
-    if(self_disk[0])
-        snprintf(path, sizeof(path), "%s/apps/core:%s/apps:%s", self_disk, self_disk,
-                 old && *old ? old : "/apps/core:/apps");
-    else
-        snprintf(path, sizeof(path), "%s", old && *old ? old : "/apps/core:/apps");
+    int n = 0;
+    for(const char *p = MYOS_PATH; self_disk[0] && *p; p += *p == ':') {
+        int len = strcspn(p, ":");
+        n += snprintf(path + n, sizeof(path) - n, "%s%.*s:", self_disk, len, p);
+        p += len;
+    }
+    snprintf(path + n, sizeof(path) - n, "%s", old && *old ? old : MYOS_PATH);
     setenv("PATH", path, 1);
     if(self_disk[0] && getenv("LD_LIBRARY_PATH") == NULL) {
         snprintf(path, sizeof(path), "%s/system/libs", self_disk);
@@ -725,7 +691,7 @@ static int start(entry_t *e) {
     copy(buf, e->command, sizeof(buf));
     if(split_args(buf, argv) == 0)
         return 0;
-    if(!find_program(argv[0], path)) {
+    if(!find_program(argv[0], path, sizeof(path))) {
         printf("init: %s not found\n", argv[0]);
         return 0;
     }

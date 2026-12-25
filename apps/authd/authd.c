@@ -36,6 +36,7 @@
 #include <sys/stat.h>
 #include <libsys.h>
 #include <auth.h>
+#include <myos_paths.h>
 
 #define MAX_ACCOUNTS    32
 #define MAX_CLIENTS     16
@@ -116,7 +117,7 @@ static account_t *add_account(const char *name, uint32_t uid, uint32_t gid, uint
         a->u.gid = gid;
         a->u.role = role;
         snprintf(a->u.home, sizeof(a->u.home), "%s", home);
-        snprintf(a->u.shell, sizeof(a->u.shell), "/apps/sh");
+        snprintf(a->u.shell, sizeof(a->u.shell), MYOS_SH);
         a->u.flags = AUTH_USER_NO_PASSWORD;
         a->subject = MX_HANDLE_INVALID;
         return a;

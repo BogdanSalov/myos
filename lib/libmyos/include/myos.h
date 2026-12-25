@@ -33,6 +33,13 @@ int tty_readkey(int fd, int timeout_ms);
 int tty_size(int fd, int *cols, int *rows);
 
 /*
+ * The file of a program, into out: 1, or 0 if there is none. A name without '/'
+ * is looked for in the directories of PATH (MYOS_PATH if it is not set), a path is
+ * taken as it is
+ */
+int find_program(const char *name, char *out, size_t size);
+
+/*
  * Starting programs (MyOS system call spawn). path: the program; args: its
  * arguments in one string ("a b \"c d\""); the child gets the environment, the
  * current directory and descriptors 0-2. Returns its pid (a child for waitpid),
