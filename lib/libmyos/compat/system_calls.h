@@ -1,7 +1,6 @@
 /*
- * <system_calls.h> of lib/libc for code built with musl (lib/libc/handle.c in
- * libmyos): the MyOS system call numbers and syscall/syscall6 over musl's
- * syscall(), which has the same result (-1 and errno on error)
+ * Raw system calls: the numbers of the kernel (syscall_nr.h: SYS_READ, the MyOS
+ * ones like SYS_SPAWN) for musl's syscall(), which gives -1 and errno on error
  */
 #ifndef SYSTEM_CALLS_H
 #define SYSTEM_CALLS_H

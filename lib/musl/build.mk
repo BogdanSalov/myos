@@ -65,16 +65,16 @@ $(ROOTFS)$(MUSL_LDSO): $(MUSL_STAMP)
 	@mkdir -p $(dir $@)
 	cp $(MUSL_SYSROOT)/usr/lib/libc.so $@
 
-# Programs and libraries compiled against musl. Headers: lib/libmyos/compat first
-# (MyOS headers that are different for musl, like types.h), the include/ of every
-# library but lib/libc, then musl's; kernel/include/shared last (-idirafter), so a
-# standard name (fcntl.h, sys/socket.h...) is musl's and only the MyOS ones
-# (handle.h, input.h, fb.h, sysinfo.h...) come from there. -fPIC: the same objects go
-# into programs (PIE) and shared libraries. No -Wformat-truncation and
-# -Wstringop-truncation: gcc checks snprintf/strncpy only with builtins (lib/libc
-# code is built with -fno-builtin), and MyOS cuts long messages on purpose
+# How programs and libraries are compiled. Headers: lib/libmyos/compat first (MyOS
+# headers that are different for musl, like types.h), the include/ of every library,
+# then musl's; kernel/include/shared last (-idirafter), so a standard name (fcntl.h,
+# sys/socket.h...) is musl's and only the MyOS ones (handle.h, input.h, fb.h,
+# sysinfo.h...) come from there. -fPIC: the same objects go into programs (PIE),
+# shared libraries and archives. No -Wformat-truncation and -Wstringop-truncation:
+# MyOS cuts long messages on purpose
 MUSL_OBJ := $(BUILD)/musl-user
-MUSL_INCLUDES = lib/libmyos/compat $(filter-out lib/libc/include,$(USER_INCLUDES))
+MUSL_ARLIB := $(MUSL_OBJ)/archives
+MUSL_INCLUDES := lib/libmyos/compat $(sort $(wildcard lib/*/include))
 MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wno-stringop-truncation \
 	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
@@ -82,9 +82,13 @@ MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wn
 
 # A shared library of lib/ for /system/libs: $(eval $(call musl_shlib,name,sources,libraries))
 # gives $(ULIB)/lib<name>.so (SONAME lib<name>.so) from the sources, linked with the
-# libraries it needs (names without lib/.so); link rule in lib/build.mk
+# libraries it needs (names without lib/.so), and $(MUSL_ARLIB)/lib<name>.a of the same
+# objects for static programs; link rules in lib/build.mk
 define musl_shlib
 MUSL_SHLIBS += $(ULIB)/lib$(1).so
 $(ULIB)/lib$(1).so: $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2)) $(foreach l,$(3),$(ULIB)/lib$(l).so)
+MUSL_ARCHIVES += $(MUSL_ARLIB)/lib$(1).a
+$(MUSL_ARLIB)/lib$(1).a: $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2))
 endef
 MUSL_SHLIBS :=
+MUSL_ARCHIVES :=

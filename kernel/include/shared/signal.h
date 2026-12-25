@@ -123,33 +123,4 @@ typedef struct ucontext {
     unsigned long uc_sigmask;       // the kernel's 8 byte set (bit sig - 1)
 } ucontext_t;
 
-#ifndef __MYOS_KERNEL__
-/*
- * sigaction(): sa_handler or sa_sigaction (SA_SIGINFO), sa_mask blocked while it
- * runs (and the signal itself without SA_NODEFER), SA_RESETHAND
- */
-struct sigaction {
-    union {
-        sighandler_t sa_handler;
-        void (*sa_sigaction)(int, siginfo_t *, void *);
-    };
-    sigset_t sa_mask;
-    int sa_flags;
-    void (*sa_restorer)(void);      // set by the library
-};
-int sigaction(int sig, const struct sigaction *act, struct sigaction *old);
-int sigemptyset(sigset_t *set);
-int sigfillset(sigset_t *set);
-int sigaddset(sigset_t *set, int sig);
-int sigdelset(sigset_t *set, int sig);
-int sigismember(const sigset_t *set, int sig);
-sighandler_t signal(int sig, sighandler_t handler);    // the old handler
-int raise(int sig);
-int sigprocmask(int how, const sigset_t *set, sigset_t *old);
-unsigned int alarm(unsigned int seconds);   // 0: cancel; returns the seconds left
-unsigned long alarm_ms(unsigned long ms);
-const char *strsignal(int sig);
-int kill(int pid, int sig);
-#endif
-
 #endif

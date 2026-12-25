@@ -1,4 +1,4 @@
-MUSL_PROGRAMS += compositor
+PROGRAMS += compositor
 
 $(BIN)/compositor: $(addprefix $(MUSL_OBJ)/apps/compositor/,compositor.o compositor_client.o compositor_window.o \
 	compositor_profile.o compositor_scene.o compositor_damage.o compositor_render.o) \

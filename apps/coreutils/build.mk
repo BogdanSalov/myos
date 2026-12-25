@@ -1,8 +1,8 @@
-# The commands are dynamic musl programs (apps/build.mk MUSL_PROGRAMS)
+# The commands are dynamic musl programs (apps/build.mk PROGRAMS)
 COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc host handles netstat wget wifi pcmplay open
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount
-MUSL_PROGRAMS += $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
+PROGRAMS += $(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))
 
 CU := $(MUSL_OBJ)/apps/coreutils
 $(foreach c,$(COREUTILS),$(eval $(BIN)/$(c): $(CU)/$(c).o))

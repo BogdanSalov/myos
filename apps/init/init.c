@@ -37,11 +37,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <signal.h>
-#include <sysinfo.h>
+#include <sys/reboot.h>
+#include <sys/wait.h>
+#include <myos.h>
+#include <proctext.h>
 #include <libsys.h>
 
 #define MAX_ENTRIES     39
@@ -363,9 +367,10 @@ static int find_program(const char *name, char *out) {
 }
 
 /**
- * PATH for init and everything it starts: the one from the kernel (/apps/core:/apps),
+ * PATH (and LD_LIBRARY_PATH) for init and everything it starts: the one from the kernel (/apps/core:/apps),
  * with the apps folders of init's own disk first when that is not the root disk
- * (root=tmpfs: init in /mnt/<disk>/apps/core)
+ * (root=tmpfs: init in /mnt/<disk>/apps/core). The shared libraries of those
+ * programs are on that disk too: the dynamic linker only looks in /system/libs
  */
 static void set_path() {
     char *old = getenv("PATH");
@@ -376,6 +381,10 @@ static void set_path() {
     else
         snprintf(path, sizeof(path), "%s", old && *old ? old : "/apps/core:/apps");
     setenv("PATH", path, 1);
+    if(self_disk[0] && getenv("LD_LIBRARY_PATH") == NULL) {
+        snprintf(path, sizeof(path), "%s/system/libs", self_disk);
+        setenv("LD_LIBRARY_PATH", path, 1);
+    }
 }
 
 /**
@@ -832,7 +841,7 @@ static void run_wait(entry_t *e) {
  */
 static int signal_all(int sig) {
     static procinfo_t list[128];
-    int n = proclist(list, 128), sent = 0;
+    int n = proc_list(list, 128), sent = 0;
     int me = getpid();
     for(int i = 0; i < n; i++) {
         if(list[i].kernel || list[i].pid == me || list[i].pid <= 1)
@@ -876,10 +885,7 @@ static void shutdown_system(int action) {
     printf("init: %s\n", what);
     if(!is_pid1)
         exit(0);
-    if(action == A_REBOOT)
-        reboot();
-    else
-        poweroff();
+    reboot(action == A_REBOOT ? RB_AUTOBOOT : RB_POWER_OFF);
     while(1)
         msleep(1000);
 }
