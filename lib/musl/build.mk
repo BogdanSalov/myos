@@ -104,15 +104,19 @@ MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wn
 
 # A shared library of lib/ for /system/libs: $(eval $(call musl_shlib,name,sources,libraries))
 # gives $(ULIB)/lib<name>.so (SONAME lib<name>.so) from the sources, linked with the
-# libraries it needs (names without lib/.so); link rule in lib/build.mk. A name with
-# .so in it is a versioned file name: z.so.1 = libz.so.1. MUSL_LDFLAGS of the target:
-# more linker options
+# libraries it needs (names without lib/.so), and $(MUSL_ARLIB)/lib<name>.a of the same
+# objects for static programs; link rules in lib/build.mk. A name with .so in it is a
+# versioned file name: z.so.1 = libz.so.1 and libz.a. MUSL_LDFLAGS of the target: more
+# linker options
 musl_so = $(ULIB)/lib$(1)$(if $(findstring .so,$(1)),,.so)
+musl_ar = $(MUSL_ARLIB)/lib$(firstword $(subst .so, ,$(1))).a
 # The shared libraries among the prerequisites, versioned ones too
 so_files = $(foreach f,$(1),$(if $(findstring .so,$(notdir $(f))),$(f)))
 define musl_shlib
 MUSL_SHLIBS += $(call musl_so,$(1))
 $(call musl_so,$(1)): $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2)) $(foreach l,$(3),$(call musl_so,$(l)))
+MUSL_ARCHIVES += $(call musl_ar,$(1))
+$(call musl_ar,$(1)): $(patsubst %.c,$(MUSL_OBJ)/%.o,$(2))
 endef
 MUSL_SHLIBS :=
 MUSL_ARCHIVES :=
