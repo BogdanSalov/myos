@@ -1,5 +1,5 @@
 # zlib (third_party/zlib: the files of the release that are compiled, unmodified,
-# version in VERSION), only for musl programs. On the disks /system/libs/libz.so.1:
+# version in VERSION). On the disks /system/libs/libz.so.1:
 # the SONAME other people's programs ask for. FAT has no links and a second copy
 # named libz.so would be loaded twice, so the link name exists only in the sysroot,
 # where `$(MUSL_CC) ... -lz` and pkg-config find the library, its headers and libz.a
