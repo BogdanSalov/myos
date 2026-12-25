@@ -6,7 +6,7 @@
 
 /*
  * The seat: the screen and the input devices, given to one session at a time
- * by seatd (apps/seatd). Client side: lib/libseat/seat.c, over libsys handles.
+ * by seatd (system/services/seatd). Client side: lib/libseat/seat.c, over libsys handles.
  *
  * A session owns one or more virtual terminals: consoled has 1..6, the
  * compositor 7, and seatd gives no others (a program that wants the whole

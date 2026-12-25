@@ -5,7 +5,7 @@
 #include <libsys/status.h>
 
 /*
- * The service registry of init (apps/init/init.c serves it). Every program
+ * The service registry of init (system/core/init/init.c serves it). Every program
  * init starts with mx_process_spawn (the entries of init.cfg without a
  * terminal) gets startup handle 0: a channel to init, the "registry
  * channel". Over it a program can

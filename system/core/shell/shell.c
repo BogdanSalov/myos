@@ -1,0 +1,757 @@
+#include "desktop.h"
+#include "panel_applets.h"
+#include <gui_controls.h>
+#include <gui_redraw.h>
+#include <gui_text.h>
+/*
+ * shell: the desktop shell of the compositor (lib/libgui/include/gui.h)
+ *
+ * A panel along the bottom of the screen (GUI_ROLE_PANEL: no frame, above the
+ * windows, its height kept free of maximized windows) with the START button,
+ * a button for every window (GUI_WATCH: the compositor's window list; click:
+ * activate, or minimize the active one; middle click: close) and a row of applets.
+ * START opens the start menu, a popup of the panel (GUI_ROLE_POPUP): the
+ * programs of the .desktop files in /apps/<name> (Type=Application,
+ * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
+ * open menu), power off and restart. A press outside the menu closes it.
+ * Buttons, the search line, the program list and the labels are libgui
+ * widgets (gui_controls.h); only the backgrounds are drawn here.
+ *
+ * The compositor starts it (compositor -s shell, the default) with a
+ * privileged connection; started any other way it can't make the panel.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/reboot.h>
+#include <sys/wait.h>
+#include <myos.h>
+#include <gui.h>
+#include <input.h>
+#include <keymap.h>
+#include <app.h>
+#include <libsys.h>
+#include <gui_font.h>
+
+#define PANEL_H     32
+#define MENU_W      420
+#define MENU_H      440
+#define MAX_APPS    APP_MAX_APPS
+#define MAX_TASKS   32
+#define NAME_LEN    64
+#define EXEC_LEN    128
+#define ARGS_LEN    192
+#define ROW_H       30
+#define LIST_Y      72                  // first row of the menu's list
+#define POWER_H     52                  // the power row at the bottom of the menu
+#define START_W     76
+#define TASK_X0     (START_W + 12)
+#define TASK_MAX_W  180
+
+#define C_BG        0x151923
+#define C_PANEL2    0x293448
+#define C_ACCENT    0x4D8DFF
+#define C_RED       0xE06C75
+
+typedef struct {
+    uint32_t id;
+    int state;                          // GUI_STATE_* | GUI_WIN_FOCUSED
+    char title[GUI_TITLE_LEN];
+} task_t;
+
+static app_entry_t apps[MAX_APPS];
+static uint32_t app_count;
+static mx_status_t app_load_status;
+static app_client_t app_service = { MX_HANDLE_INVALID, MX_HANDLE_INVALID };
+static int app_service_connected;
+static task_t tasks[MAX_TASKS];
+static int task_count;
+
+static gui_window_t *panel, *menu;
+static gui_redraw_t panel_dirty = { .full = 1 }, menu_dirty = { .full = 1 };
+static gui_widgets_t panel_widgets, menu_widgets;
+static gui_renderer_t panel_renderer, menu_renderer;
+static gui_button_t start_button, task_buttons[MAX_TASKS];
+static gui_text_field_t search_field;
+static gui_label_t apps_label, empty_label, confirm_label;
+static gui_list_view_t apps_view;
+static gui_button_t power_button, restart_button, yes_button, no_button;
+
+static char search[256];                // a path (starts with '/') opens via appd
+static int search_len;
+static int selected;                    // row of the visible list (keyboard)
+static int scroll_offset;
+static int confirm_action;              // 0 none, 1 power off, 2 restart
+
+/* ------------------------------------------------------------------------- */
+/* Applications (.desktop files)                                             */
+/* ------------------------------------------------------------------------- */
+
+static int connect_app_service(void) {
+    if(app_service_connected)
+        return 1;
+
+    mx_handle_t root = mx_startup_handle(0);
+    mx_status_t st;
+    if(root == MX_HANDLE_INVALID) {
+        app_load_status = MX_ERR_BAD_HANDLE;
+        fprintf(stderr, "shell: no startup registry handle for appd\n");
+        return 0;
+    }
+    st = app_connect(root, &app_service);
+    if(st != MX_OK) {
+        app_load_status = st;
+        fprintf(stderr, "shell: failed to connect to appd: %s\n", strerror(-st));
+        return 0;
+    }
+
+    app_service_connected = 1;
+    printf("shell: successfully connected to appd\n");
+    st = app_subscribe(&app_service);
+    if(st != MX_OK)
+        fprintf(stderr, "shell: appd event subscription failed: %s\n", strerror(-st));
+    return 1;
+}
+
+static int filtered[MAX_APPS], filtered_count;
+static int filter_dirty = 1;
+static void keep_selected_visible(void);
+
+static void load_apps(void) {
+    filter_dirty = 1;
+    app_entry_t found[APP_MAX_APPS];
+    uint32_t count = 0;
+    app_count = 0;
+    app_load_status = MX_OK;
+
+    if(!connect_app_service())
+        return;
+
+    mx_status_t st = app_list(&app_service, found, APP_MAX_APPS, &count);
+
+    if(st != MX_OK) {
+        app_disconnect(&app_service);
+        app_service_connected = 0;
+        if(!connect_app_service())
+            return;
+        st = app_list(&app_service, found, APP_MAX_APPS, &count);
+        if(st != MX_OK) {
+            app_load_status = st;
+            fprintf(stderr, "shell: appd list request failed: %s\n", strerror(-st));
+            return;
+        }
+    }
+
+    for(uint32_t i = 0; i < count && app_count < MAX_APPS; i++) {
+        uint32_t flags = found[i].flags;
+        if(!(flags & APP_FLAG_WINDOWED) ||
+            (flags & (APP_FLAG_TERMINAL | APP_FLAG_HIDDEN | APP_FLAG_NO_DISPLAY)))
+            continue;
+
+        apps[app_count++] = found[i];
+    }
+    /* appd already supplies entries sorted by name. */
+}
+
+static void handle_app_events(void) {
+    if(!app_service_connected || app_service.event_channel == MX_HANDLE_INVALID)
+        return;
+
+    int changed = 0;
+    for(;;) {
+        app_event_t event;
+        mx_status_t st = app_event_read(&app_service, &event);
+        if(st == MX_ERR_SHOULD_WAIT)
+            break;
+        if(st == MX_ERR_PEER_CLOSED) {
+            mx_handle_close(app_service.event_channel);
+            app_service.event_channel = MX_HANDLE_INVALID;
+            fprintf(stderr, "shell: appd event channel closed; resubscribing\n");
+            changed = 1;
+            st = app_subscribe(&app_service);
+            if(st != MX_OK)
+                fprintf(stderr, "shell: appd resubscription failed: %s\n", strerror(-st));
+            break;
+        }
+        if(st != MX_OK) {
+            fprintf(stderr, "shell: invalid appd event: %s\n", strerror(-st));
+            break;
+        }
+        if(event.type == APP_EVENT_CATALOG_CHANGED) changed = 1;
+    }
+    if(changed) {
+        load_apps();
+        keep_selected_visible();
+        if(menu) gui_redraw_all(&menu_dirty);
+    }
+}
+
+static int lower(int c) {
+    return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
+}
+
+// The search text anywhere in the name, case ignored
+static int matches(const char *name) {
+    for(const char *s = name; ; s++) {
+        int k = 0;
+        while(k < search_len && s[k] && lower(s[k]) == lower(search[k]))
+            k++;
+        if(k == search_len)
+            return 1;
+        if(!*s)
+            return 0;
+    }
+}
+
+static int visible_count(void) {
+    if(filter_dirty) {
+        filtered_count = 0;
+        for(uint32_t i = 0; i < app_count; i++)
+            if(!search_len || matches(apps[i].name)) filtered[filtered_count++] = i;
+        filter_dirty = 0;
+    }
+    return filtered_count;
+}
+
+static int visible_app(int n) {
+    return n >= 0 && n < visible_count() ? filtered[n] : -1;
+}
+
+static int list_rows(void) {
+    return gui_list_rows(MENU_H - LIST_Y - POWER_H - 8, ROW_H);
+}
+
+static void launch(uint32_t index) {
+    if(index >= app_count)
+        return;
+    if(!connect_app_service()) {
+        printf("shell: appd is unavailable\n");
+        return;
+    }
+
+    mx_status_t st = app_launch(&app_service, apps[index].id, 0);
+    if(st != MX_OK)
+        printf("shell: %s: %s\n", apps[index].id, strerror(-st));
+}
+
+/* Open a path through appd (desktop items, a path typed in the menu). appd
+ * may have been restarted: reconnect once. */
+static mx_status_t open_desktop_path(const char *path) {
+    mx_status_t status = MX_ERR_PEER_CLOSED;
+    for(int attempt = 0; attempt < 2; attempt++) {
+        if(!connect_app_service())
+            return app_load_status;
+        status = app_open(&app_service, path);
+        if(status != MX_ERR_PEER_CLOSED && status != MX_ERR_BAD_HANDLE)
+            break;
+        app_disconnect(&app_service);
+        app_service_connected = 0;
+    }
+    return status;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Fonts profile (GUI_FONT_PROFILE=1)                                        */
+/* ------------------------------------------------------------------------- */
+
+static int profile_fonts;
+
+static void report_font_profile(const char *phase) {
+    if(!profile_fonts) return;
+    gui_font_profile_t profile;
+    gui_font_profile_read(&profile);
+    fprintf(stderr,
+        "shell: font-profile phase=%s draws=%llu glyphs=%llu prepare_ns=%llu raster_ns=%llu raster_max_ns=%llu blend_ns=%llu blend_max_ns=%llu glyph_pixels=%llu workspace_growths=%llu workspace_bytes=%llu\n",
+        phase,
+        (unsigned long long)profile.draws,
+        (unsigned long long)profile.glyphs,
+        (unsigned long long)profile.prepare_ns,
+        (unsigned long long)profile.rasterize_ns,
+        (unsigned long long)profile.rasterize_max_ns,
+        (unsigned long long)profile.blend_ns,
+        (unsigned long long)profile.blend_max_ns,
+        (unsigned long long)profile.glyph_pixels,
+        (unsigned long long)profile.workspace_growths,
+        (unsigned long long)profile.workspace_bytes);
+    gui_font_profile_reset();
+}
+
+/* ------------------------------------------------------------------------- */
+/* The menu                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void close_menu(void);
+static void panel_layout(void);
+
+/* Show a widget at r, or hide it (detached widgets get no input). */
+static void place(gui_widget_t *parent, gui_widget_t *widget, int visible, gui_rect_t r) {
+    if(!visible) {
+        gui_widget_detach(widget);
+        return;
+    }
+    if(!widget->tree)
+        gui_widget_attach(parent, widget);
+    gui_widget_set_bounds(widget, r);
+}
+
+static void paint_app_row(gui_renderer_t *r, gui_rect_t row, int n, int is_selected) {
+    (void) is_selected;
+    static const uint32_t colors[] = { 0x5686D8, 0x4AAB88, 0xB47BCB, 0xC18A50 };
+    int index = visible_app(n);
+    if(index < 0)
+        return;
+    gui_render_fill(r, (gui_rect_t){row.x + 8, row.y + 7, 16, 16}, colors[index % 4]);
+    gui_render_text(r, row.x + 34, row.y + 9, row.w - 52, apps[index].name,
+                    SHELL_PANEL_TEXT, 1);
+}
+
+static void select_app(int n) {
+    int index = visible_app(n);
+    if(index < 0)
+        return;
+    launch(index);
+    close_menu();
+}
+
+/* Enter in the search line: the selected program, else a typed path. */
+static void menu_activate(void *unused) {
+    (void) unused;
+    if(visible_app(selected) >= 0) {
+        select_app(selected);
+    } else if(search[0] == '/') {
+        mx_status_t st = open_desktop_path(search);
+        if(st != MX_OK)
+            printf("shell: open %s: %s\n", search, strerror(-st));
+        close_menu();
+    }
+}
+
+static void search_changed(void *unused) {
+    (void) unused;
+    search_len = (int) search_field.length;
+    filter_dirty = 1;
+    selected = scroll_offset = 0;
+    gui_widget_invalidate(&apps_view.widget);
+}
+
+/* The power row: two buttons, or the question with Yes / No. */
+static void layout_power(void) {
+    int w = MENU_W, py = MENU_H - POWER_H;
+    gui_widget_t *root = &menu_widgets.root;
+    place(root, &power_button.widget, !confirm_action, (gui_rect_t){w - 220, py + 11, 100, 30});
+    place(root, &restart_button.widget, !confirm_action, (gui_rect_t){w - 112, py + 11, 100, 30});
+    confirm_label.text = confirm_action == 1 ? "Power off?" : "Restart?";
+    place(root, &confirm_label.widget, confirm_action, (gui_rect_t){16, py + 20, 140, 16});
+    place(root, &yes_button.widget, confirm_action, (gui_rect_t){w - 172, py + 11, 76, 30});
+    place(root, &no_button.widget, confirm_action, (gui_rect_t){w - 88, py + 11, 76, 30});
+    gui_redraw_add(&menu_dirty, menu, (gui_rect_t){0, py, w, POWER_H});
+}
+
+static void ask_power(void *action) {
+    confirm_action = (int) (intptr_t) action;
+    layout_power();
+}
+
+static void answer_power(void *yes) {
+    if(yes) {
+        if(confirm_action == 1) reboot(RB_POWER_OFF);
+        else reboot(RB_AUTOBOOT);
+    }
+    confirm_action = 0;
+    layout_power();
+}
+
+/* Give the list the current data (it hit-tests against it too). */
+static void menu_sync(void) {
+    if(!menu)
+        return;
+    int total = visible_count();
+    gui_list_view_update(&apps_view, total, scroll_offset, selected);
+    scroll_offset = apps_view.offset;
+    empty_label.text = total ? "" :
+                       search[0] == '/' ? "Enter: open this path" :
+                       app_load_status != MX_OK ? "appd unavailable" :
+                       app_count ? "Nothing found" : "No applications";
+}
+
+static void paint_menu(gui_window_t *w, gui_renderer_t *r) {
+    int width = w->canvas.width, height = w->canvas.height;
+    menu_sync();
+    gui_render_fill(r, (gui_rect_t){0, 0, width, height}, SHELL_PANEL_LINE);
+    gui_render_fill(r, (gui_rect_t){1, 1, width - 2, height - 1}, C_BG);
+    gui_render_fill(r, (gui_rect_t){1, 1, width - 2, 48}, SHELL_PANEL_BG);
+    gui_render_fill(r, (gui_rect_t){12, 10, 28, 28}, C_ACCENT);
+    gui_render_text(r, 22, 20, 12, "M", 0xFFFFFF, 1);
+    gui_render_fill(r, (gui_rect_t){1, height - POWER_H, width - 2, POWER_H - 1}, SHELL_PANEL_BG);
+    gui_widgets_paint(&menu_widgets, r);
+}
+
+static void init_menu_button(gui_button_t *b, const char *label, uint32_t bg,
+                             void (*activate)(void *), intptr_t data) {
+    gui_button_init(b, (gui_rect_t){0}, label, bg, SHELL_PANEL_TEXT, C_ACCENT,
+                    activate, (void *) data);
+}
+
+static void close_menu(void) {
+    if(!menu)
+        return;
+    report_font_profile("close");
+    while(menu_widgets.root.children)
+        gui_widget_detach(menu_widgets.root.children);
+    gui_renderer_destroy(&menu_renderer);
+    gui_destroy(menu);
+    menu = NULL;
+    panel_layout();
+}
+
+static void open_menu(void) {
+    if(menu)
+        return;
+    if(!app_service_connected || app_load_status != MX_OK ||
+       app_service.event_channel == MX_HANDLE_INVALID)
+        load_apps();
+    if(search_len) filter_dirty = 1;
+    search_len = 0;
+    search[0] = 0;
+    selected = scroll_offset = 0;
+    confirm_action = 0;
+    // Above the panel, at its left end (the compositor keeps it on the screen)
+    menu = gui_create_popup(panel, 0, -MENU_H, MENU_W, MENU_H);
+    if(!menu) {
+        printf("shell: no menu: %s\n", strerror(errno));
+        return;
+    }
+    gui_widgets_init(&menu_widgets, menu, &menu_dirty);
+    gui_renderer_init_software(&menu_renderer, &menu->canvas);
+    gui_widget_t *root = &menu_widgets.root;
+
+    gui_text_field_init(&search_field, (gui_rect_t){52, 10, MENU_W - 64, 28},
+                        search, sizeof(search), 0);
+    search_field.background = C_BG;
+    search_field.border = SHELL_PANEL_LINE;
+    search_field.focus_border = C_ACCENT;
+    search_field.placeholder = "Type to search";
+    search_field.changed = search_changed;
+    search_field.activate = menu_activate;
+    gui_widget_attach(root, &search_field.widget);
+
+    gui_label_init(&apps_label, (gui_rect_t){16, LIST_Y - 18, 164, 16}, "APPLICATIONS",
+                   SHELL_PANEL_MUTED);
+    gui_widget_attach(root, &apps_label.widget);
+
+    gui_list_view_init(&apps_view, ROW_H, paint_app_row, select_app);
+    apps_view.selection = C_PANEL2;
+    apps_view.stripe = C_BG;
+    apps_view.scrollbar = 1;
+    apps_view.track = C_BG;
+    apps_view.thumb = SHELL_PANEL_LINE;
+    gui_widget_attach(root, &apps_view.widget);
+    gui_widget_set_bounds(&apps_view.widget,
+        (gui_rect_t){8, LIST_Y, MENU_W - 16, list_rows() * ROW_H});
+
+    gui_label_init(&empty_label, (gui_rect_t){16, LIST_Y + 10, MENU_W - 32, 16}, "",
+                   SHELL_PANEL_MUTED);
+    gui_widget_attach(root, &empty_label.widget);
+
+    gui_label_init(&confirm_label, (gui_rect_t){0}, "", SHELL_PANEL_TEXT);
+    init_menu_button(&power_button, "Power off", C_PANEL2, ask_power, 1);
+    init_menu_button(&restart_button, "Restart", C_PANEL2, ask_power, 2);
+    init_menu_button(&yes_button, "Yes", C_RED, answer_power, 1);
+    init_menu_button(&no_button, "No", SHELL_PANEL_LINE, answer_power, 0);
+    layout_power();
+
+    gui_widget_focus(&menu_widgets, &search_field.widget);
+    menu_sync();
+    gui_redraw_all(&menu_dirty);
+    panel_layout();
+}
+
+static void keep_selected_visible(void) {
+    int rows = list_rows(), total = visible_count();
+    if(selected >= total) selected = total - 1;
+    if(selected < 0) selected = 0;
+    scroll_offset = gui_list_reveal(scroll_offset, selected, total, rows);
+}
+
+static void menu_select(int n) {
+    if(n == selected)
+        return;
+    selected = n;
+    keep_selected_visible();
+    gui_widget_invalidate(&apps_view.widget);
+}
+
+static void menu_event(gui_event_t *ev) {
+    if(ev->type == GUI_POPUP_DONE) {
+        close_menu();
+        return;
+    }
+    int used = gui_widgets_event(&menu_widgets, ev);
+    if(!menu)
+        return;     // a callback closed it
+    /* Typing always goes to the search line. */
+    if(!used && ev->type == GUI_KEY && ev->value && keymap_is_text(ev->ch) &&
+       !(ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) &&
+       menu_widgets.focus != &search_field.widget) {
+        gui_widget_focus(&menu_widgets, &search_field.widget);
+        used = gui_widgets_event(&menu_widgets, ev);
+    }
+    if(!menu_widgets.focus)
+        gui_widget_focus(&menu_widgets, &search_field.widget);
+    if(used)
+        return;
+    switch(ev->type) {
+        case GUI_KEY:
+            if(!ev->value)
+                break;
+            if(ev->code == KC_ESC) {
+                if(confirm_action)
+                    answer_power(NULL);
+                else
+                    close_menu();
+            } else if(ev->code == KC_UP || ev->code == KC_DOWN) {
+                menu_select(selected + (ev->code == KC_UP ? -1 : 1));
+            }
+            break;
+        case GUI_WHEEL:
+            scroll_offset = gui_list_scroll((int64_t) scroll_offset - ev->value,
+                                            visible_count(), list_rows());
+            gui_widget_invalidate(&apps_view.widget);
+            break;
+        case GUI_MOTION: {
+            /* The pointer selects the row under it, like the arrow keys. */
+            gui_rect_t r = apps_view.widget.bounds;
+            if(ev->x >= r.x && ev->x < r.x + r.w && ev->y >= r.y && ev->y < r.y + r.h) {
+                int n = scroll_offset + (ev->y - r.y) / ROW_H;
+                if(n < visible_count())
+                    menu_select(n);
+            }
+            break;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* The panel                                                                 */
+/* ------------------------------------------------------------------------- */
+
+// Width of one task button, and where they start
+static int task_w(void) {
+    int room = shell_applets_left() - TASK_X0 - 4;
+    if(task_count == 0 || room <= 0)
+        return 0;
+    int bw = room / task_count;
+    return bw <= 4 ? 0 : bw > TASK_MAX_W ? TASK_MAX_W : bw;
+}
+
+static int task_focused(const task_t *t) {
+    return (t->state & GUI_WIN_FOCUSED) && !(t->state & GUI_STATE_MINIMIZED);
+}
+
+/* Widgets for the current menu state and window list. */
+static void panel_layout(void) {
+    int h = panel->canvas.height;
+    start_button.background = menu ? C_ACCENT : C_PANEL2;
+    start_button.highlight = menu ? SHELL_PANEL_HOVER : C_ACCENT;
+    gui_widget_set_bounds(&start_button.widget, (gui_rect_t){4, 4, START_W, h - 8});
+    int bw = task_w();
+    for(int i = 0; i < MAX_TASKS; i++) {
+        task_t *t = &tasks[i];
+        gui_button_t *b = &task_buttons[i];
+        place(&panel_widgets.root, &b->widget, i < task_count && bw > 0,
+              (gui_rect_t){TASK_X0 + i * bw, 4, bw - 4, h - 8});
+        if(i >= task_count)
+            continue;
+        b->label = t->title[0] ? t->title : "(untitled)";
+        b->background = task_focused(t) ? SHELL_PANEL_HOVER : SHELL_PANEL_BG;
+        b->foreground = (t->state & GUI_STATE_MINIMIZED) ? SHELL_PANEL_MUTED : SHELL_PANEL_TEXT;
+    }
+    gui_redraw_all(&panel_dirty);
+}
+
+static void paint_panel(gui_renderer_t *r, int width, int height) {
+    gui_render_fill(r, (gui_rect_t){0, 0, width, height}, SHELL_PANEL_BG);
+    gui_render_fill(r, (gui_rect_t){0, 0, width, 1}, SHELL_PANEL_LINE);
+    gui_widgets_paint(&panel_widgets, r);
+    // The active window's button gets a stripe along its bottom
+    for(int i = 0; i < task_count; i++)
+        if(task_buttons[i].widget.tree && task_focused(&tasks[i])) {
+            gui_rect_t b = task_buttons[i].widget.bounds;
+            gui_render_fill(r, (gui_rect_t){b.x, height - 6, b.w, 2}, C_ACCENT);
+        }
+}
+
+static void draw_panel(gui_window_t *w) {
+    gui_rect_t clip = w->canvas.clip_stack[w->canvas.clip_depth - 1];
+    if(gui_renderer_begin(&panel_renderer, clip) == 0) {
+        paint_panel(&panel_renderer, w->canvas.width, w->canvas.height);
+        gui_renderer_end(&panel_renderer);
+    }
+    shell_applets_draw(&w->canvas);
+}
+
+static void toggle_menu(void *unused) {
+    (void) unused;
+    if(menu)
+        close_menu();
+    else
+        open_menu();
+}
+
+// Click: activate the window, or minimize it when it is the active one
+static void task_click(void *data) {
+    task_t *t = &tasks[(intptr_t) data];
+    gui_manage(t->id, task_focused(t) ? GUI_MANAGE_MINIMIZE : GUI_MANAGE_ACTIVATE);
+}
+
+static int task_at(int x) {
+    int bw = task_w();
+    if(bw <= 0 || x < TASK_X0)
+        return -1;
+    int i = (x - TASK_X0) / bw;
+    return i < task_count && x - TASK_X0 - i * bw < bw - 4 ? i : -1;
+}
+
+static void panel_init(void) {
+    gui_widgets_init(&panel_widgets, panel, &panel_dirty);
+    gui_renderer_init_software(&panel_renderer, &panel->canvas);
+    gui_button_init(&start_button, (gui_rect_t){0}, "START", C_PANEL2, SHELL_PANEL_TEXT,
+                    C_ACCENT, toggle_menu, NULL);
+    gui_widget_attach(&panel_widgets.root, &start_button.widget);
+    for(int i = 0; i < MAX_TASKS; i++)
+        gui_button_init(&task_buttons[i], (gui_rect_t){0}, "", SHELL_PANEL_BG,
+                        SHELL_PANEL_TEXT, C_ACCENT, task_click, (void *) (intptr_t) i);
+    shell_applets_layout(panel, TASK_X0);
+    panel_layout();
+}
+
+static void panel_event(gui_event_t *ev) {
+    if(ev->type == GUI_RESIZE) {
+        if(gui_resize(panel, ev->w, ev->h) == 0) {
+            shell_applets_close(panel, &panel_dirty);
+            shell_applets_layout(panel, TASK_X0);
+            panel_layout();
+        }
+        return;
+    }
+    if(ev->type == GUI_BUTTON && ev->value == 1) {
+        if(ev->code == BTN_LEFT && ev->x >= shell_applets_left()) {
+            close_menu();
+            if(shell_applets_click(panel, &panel_dirty, ev->x, ev->y))
+                return;
+        }
+        shell_applets_close(panel, &panel_dirty);
+        int i = task_at(ev->x);
+        if(i >= 0)
+            close_menu();
+        if(i >= 0 && ev->code == BTN_MIDDLE) {
+            gui_manage(tasks[i].id, GUI_MANAGE_CLOSE);
+            return;
+        }
+    } else if(ev->type == GUI_MOTION) {
+        shell_applets_motion(panel, &panel_dirty, ev->x, ev->y);
+    } else if(ev->type == GUI_ENTER && ev->value == 0) {
+        shell_applets_motion(panel, &panel_dirty, -1, -1);
+    }
+    gui_widgets_event(&panel_widgets, ev);
+    // The panel never has the keyboard: no button keeps a focus frame
+    if(panel_widgets.focus)
+        gui_widget_focus(&panel_widgets, NULL);
+}
+
+// GUI_WINDOW / GUI_WINDOW_GONE: the window list (kept in the order they came)
+static void task_event(gui_event_t *ev) {
+    int i = 0;
+    while(i < task_count && tasks[i].id != ev->code)
+        i++;
+    if(ev->type == GUI_WINDOW_GONE) {
+        if(i < task_count) {
+            memmove(&tasks[i], &tasks[i + 1], (task_count - i - 1) * sizeof(task_t));
+            task_count--;
+        }
+    } else {
+        if(i == task_count) {
+            if(task_count == MAX_TASKS)
+                return;
+            task_count++;
+        }
+        tasks[i].id = ev->code;
+        tasks[i].state = ev->value;
+        memcpy(tasks[i].title, ev->text, GUI_TITLE_LEN);
+        tasks[i].title[GUI_TITLE_LEN - 1] = 0;
+    }
+    panel_layout();
+}
+
+int main(void) {
+    if(gui_connect() < 0) {
+        printf("shell: no compositor (%s)\n", strerror(errno));
+        return 1;
+    }
+    // Along the bottom edge, as wide as the screen (the compositor sends the size)
+    panel = gui_create_panel("shell", 640, PANEL_H, GUI_EDGE_BOTTOM | GUI_EDGE_LEFT | GUI_EDGE_RIGHT, PANEL_H);
+    if(!panel) {
+        if(errno == EPERM)
+            printf("shell: only the compositor can start the desktop shell (compositor -s shell)\n");
+        else
+            printf("shell: no panel (%s)\n", strerror(errno));
+        gui_disconnect();
+        return 1;
+    }
+
+    gui_window_t *desktop = shell_desktop_create(open_desktop_path);
+    const char *profile = getenv("GUI_FONT_PROFILE");
+    profile_fonts = profile && !strcmp(profile, "1");
+    gui_font_profile_enable(profile_fonts);
+    fprintf(stderr, "shell\n");
+    load_apps();
+    gui_watch_windows(1);
+    panel_init();
+    while(1) {
+        handle_app_events();
+        shell_desktop_update(desktop, panel->canvas.height);
+        shell_applets_update(panel, &panel_dirty);
+        gui_redraw_run(&panel_dirty, panel, draw_panel);
+        menu_sync();
+        if(gui_redraw_render(&menu_dirty, menu, &menu_renderer, paint_menu) > 0) {
+            /* Emit a per-redraw sample: waiting until menu close loses the
+             * only useful profile when the menu appears to freeze. */
+            report_font_profile("menu-redraw");
+        }
+        // Programs started from the menu that ended
+        int status;
+        while(waitpid(-1, &status, WNOHANG) > 0)
+            ;
+        gui_event_t ev;
+        int r = gui_event(&ev, 100);
+        if(r < 0)
+            break;          // the compositor is gone
+        if(r == 0)
+            continue;
+        if(ev.type == GUI_WINDOW || ev.type == GUI_WINDOW_GONE) {
+            task_event(&ev);
+            continue;
+        }
+        if(ev.type == GUI_LAYOUT) {
+            shell_keyboard_layout_event(&ev);
+            continue;
+        }
+        if(desktop && ev.win == desktop->id) {
+            shell_desktop_event(desktop, &ev);
+            continue;
+        }
+        if(shell_applets_event(panel, &panel_dirty, &ev))
+            continue;
+        if(ev.win == panel->id)
+            panel_event(&ev);
+        else if(menu && ev.win == menu->id)
+            menu_event(&ev);
+    }
+    close_menu();
+    shell_applets_close(panel, &panel_dirty);
+    shell_desktop_close();
+    gui_disconnect();
+    return 0;
+}

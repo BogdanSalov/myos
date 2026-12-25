@@ -173,7 +173,7 @@ typedef struct netd_route {
 } netd_route_t;
 
 /* netd_dns_config_t.source */
-#define NETD_DNS_FILE   0U       /* /config/net/dns.cfg as staged */
+#define NETD_DNS_FILE   0U       /* /config/netd/dns.cfg as staged */
 #define NETD_DNS_MANUAL 1U       /* SET_DNS */
 #define NETD_DNS_DHCP   2U       /* the last DHCP lease */
 

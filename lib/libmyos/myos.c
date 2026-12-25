@@ -3,6 +3,7 @@
  * libsys
  */
 #include <myos.h>
+#include <myos_paths.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -177,40 +178,43 @@ int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *ha
     return do_spawn(path, args, flags, pgid, handles, count);
 }
 
-// A regular file
-static int is_program(const char *path) {
+// The program at path, if there is one: a file, or path/x for a directory x
+static int program_at(const char *path, char *out, size_t size) {
     struct stat st;
-    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    const char *name = strrchr(path, '/');
+    if(snprintf(out, size, "%s", path) >= (int) size || stat(out, &st) < 0)
+        return 0;
+    if(S_ISDIR(st.st_mode) &&
+       (snprintf(out, size, "%s/%s", path, name ? name + 1 : path) >= (int) size || stat(out, &st) < 0))
+        return 0;
+    return S_ISREG(st.st_mode);
+}
+
+int find_program_in(const char *root, const char *dirs, const char *name, char *out, size_t size) {
+    char path[256];
+    for(const char *p = dirs; name[0] && *p; p += *p == ':') {
+        int len = strcspn(p, ":");
+        if(len && snprintf(path, sizeof(path), "%s%.*s/%s", root, len, p, name) < (int) sizeof(path) &&
+           program_at(path, out, size))
+            return 1;
+        p += len;
+    }
+    return 0;
+}
+
+int find_program(const char *name, char *out, size_t size) {
+    if(strchr(name, '/'))
+        return program_at(name, out, size);
+    const char *dirs = getenv("PATH");
+    return find_program_in("", dirs ? dirs : MYOS_PATH, name, out, size);
 }
 
 pid_t spawnvp(const char *file, char *const argv[], int flags) {
-    // The program: a name alone is looked for in PATH (like execvp)
+    // A name alone: the current directory, then PATH
     char path[256];
-    if(strchr(file, '/') || (strlen(file) < sizeof(path) && is_program(file))) {
-        if(strlen(file) >= sizeof(path)) {
-            errno = ENAMETOOLONG;
-            return -1;
-        }
-        strcpy(path, file);
-    } else {
-        const char *p = getenv("PATH");
-        int found = 0;
-        while(p && *p && !found) {
-            size_t len = strcspn(p, ":");
-            if(len + 1 + strlen(file) < sizeof(path)) {
-                memcpy(path, p, len);
-                path[len] = '/';
-                strcpy(path + len + 1, file);
-                found = is_program(path);
-            }
-            p += len;
-            if(*p == ':')
-                p++;
-        }
-        if(!found) {
-            errno = ENOENT;
-            return -1;
-        }
+    if(!program_at(file, path, sizeof(path)) && !find_program(file, path, sizeof(path))) {
+        errno = ENOENT;
+        return -1;
     }
     // The arguments in one string: quoted when they have spaces (or are empty)
     char args[1024];

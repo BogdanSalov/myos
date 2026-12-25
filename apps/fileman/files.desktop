@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Files
-Exec=/apps/fileman
+Exec=/apps/fileman/fileman
 Icon=folder
 Categories=System;FileManager;
 X-MyOS-Windowed=true

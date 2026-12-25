@@ -1,6 +1,6 @@
 /* Exercise the real compositor against an in-memory XRGB framebuffer. */
 #define main compositor_main
-#include "../apps/compositor/compositor.c"
+#include "../system/services/compositor/compositor.c"
 #undef main
 
 int gui_system_font_available(void) { return 0; }

@@ -3,7 +3,7 @@
 
 /*
  * The clipboard of all programs: the client side and the protocol of clipd
- * (apps/clipd, service "clipboard").
+ * (system/services/clipd, service "clipboard").
  *
  * GUI programs need nothing of this: the widgets of libgui and term copy and
  * paste by themselves (gui_edit.h).
