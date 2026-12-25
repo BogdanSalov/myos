@@ -96,6 +96,17 @@ static int child_main(char *self) {
     expect("a closed directory in it", denied(stat(DIR_T "/open/shut", &st)) && opendir(DIR_T "/open/shut") == NULL &&
            denied(can_open(DIR_T "/open/shut/b", O_RDONLY)) && denied(can_open(DIR_T "/open/x/../shut/b", O_RDONLY)) &&
            denied(chdir(DIR_T "/open/shut")));
+    DIR *d = opendir(DIR_T "/list/in");
+    struct dirent *de;
+    int seen = 0;
+    while(d && (de = readdir(d)) != NULL)
+        seen |= strcmp(de->d_name, "c") == 0;
+    if(d)
+        closedir(d);
+    expect("directories that can only be listed", seen && access(DIR_T "/list", R_OK | X_OK) == 0 &&
+           stat(DIR_T "/list/in/c", &st) == 0 && denied(can_open(DIR_T "/list/in/c", O_RDONLY)) &&
+           denied(access(DIR_T "/list/in/c", R_OK)) && denied(can_open(DIR_T "/list/in/c", O_RDONLY | O_CREAT)) &&
+           denied(can_open(DIR_T "/list/new", O_WRONLY | O_CREAT)) && denied(unlink(DIR_T "/list/in/c")));
     expect("no way around by renaming what is around it", denied(rename(DIR_T "/open/mid", DIR_T "/open/mid2")));
     expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Net/dns.cfg", O_RDONLY)));
     expect("access and the mode agree", denied(access(DIR_T "/a", W_OK)) && access(DIR_T "/a", R_OK) == 0 &&
@@ -235,16 +246,17 @@ void test_subjects(char *self, check_fn chk) {
     check("subject: this program runs in the system's", mx_subject_get_info(MX_HANDLE_INVALID, &info) == MX_OK &&
           info.parent_koid == 0 && info.badge == 0 && info.privs == MX_PRIV_ALL && info.num_rules == 0);
 
-    static const char *const dirs[] = { DIR_T, DIR_T "/open", DIR_T "/open/shut", DIR_T "/open/mid", DIR_T "/open/mid/shut" };
-    static const char *const files[] = { DIR_T "/a", DIR_T "/open/f", DIR_T "/open/shut/b" };
-    for(int i = 0; i < 5; i++)
+    static const char *const dirs[] = { DIR_T, DIR_T "/open", DIR_T "/open/shut", DIR_T "/open/mid", DIR_T "/open/mid/shut",
+                                       DIR_T "/list", DIR_T "/list/in" };
+    static const char *const files[] = { DIR_T "/a", DIR_T "/open/f", DIR_T "/open/shut/b", DIR_T "/list/in/c" };
+    for(int i = 0; i < 7; i++)
         mkdir(dirs[i], 0755);
-    for(int i = 0; i < 3; i++)
+    for(int i = 0; i < 4; i++)
         can_open(files[i], O_WRONLY | O_CREAT);
     mx_subject_rule_t rules[] = {
         { "/", MX_PATH_READ, 0 }, { DIR_T "/open", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/open/shut", 0, 0 },
         { DIR_T "/open/mid/shut", 0, 0 }, { "/config/net", 0, 0 }, { "/dev", 0, 0 },
-        { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 },
+        { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/list", MX_PATH_LIST, 0 },
     };
     mx_subject_args_t a;
     memset(&a, 0, sizeof(a));

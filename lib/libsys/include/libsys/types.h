@@ -167,6 +167,7 @@ typedef struct mx_channel_call_args {
 #define MX_PRIV_ALL         0x3Fu
 #define MX_PATH_READ        1u          // open to read, list, run
 #define MX_PATH_WRITE       2u          // open to write; make, remove, rename
+#define MX_PATH_LIST        4u          // list directories, stat; files stay closed (READ includes it)
 #define MX_SUBJECT_MAX_RULES 32u
 #define MX_SUBJECT_NAME_MAX 32u
 #define MX_SUBJECT_SET_IDENTITY 1u
