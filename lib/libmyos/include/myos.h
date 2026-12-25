@@ -35,9 +35,12 @@ int tty_size(int fd, int *cols, int *rows);
 /*
  * The file of a program, into out: 1, or 0 if there is none. A name without '/'
  * is looked for in the directories of PATH (MYOS_PATH if it is not set), a path is
- * taken as it is
+ * taken as it is. A directory stands for the program of its name inside:
+ * "term" and "/apps/term" are /apps/term/term
  */
 int find_program(const char *name, char *out, size_t size);
+// name in the directories dirs ("/a:/b"), each inside root ("", "/mnt/sda")
+int find_program_in(const char *root, const char *dirs, const char *name, char *out, size_t size);
 
 /*
  * Starting programs (MyOS system call spawn). path: the program; args: its

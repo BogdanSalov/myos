@@ -1,3 +1,3 @@
-PROGRAMS += core/audiod
+PROGRAMS += system/services/audiod
 
-$(BIN)/core/audiod: $(MUSL_OBJ)/apps/audiod/audiod.o $(ULIB)/libsys.so
+$(BIN)/system/services/audiod: $(MUSL_OBJ)/apps/audiod/audiod.o $(ULIB)/libsys.so

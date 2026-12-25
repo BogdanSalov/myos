@@ -1,6 +1,6 @@
 /*
  * Wi-Fi management inside netd: networks grouped by SSID, join by SSID,
- * saved passphrases (/config/net/wifi.cfg) and joining a saved network at
+ * saved passphrases (/config/netd/wifi.cfg) and joining a saved network at
  * startup. The kernel driver keeps only one scan snapshot and one join; netd
  * reaches it through the kernel's control channel (NETCTL_WIFI_*) and learns
  * about scan and join progress from the kernel's events, not by polling.

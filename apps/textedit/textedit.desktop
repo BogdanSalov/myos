@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Text Editor
-Exec=/apps/textedit
+Exec=/apps/textedit/textedit
 Icon=text-editor
 Categories=Utility;TextEditor;
 X-MyOS-Windowed=true

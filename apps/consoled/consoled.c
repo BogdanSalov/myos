@@ -333,7 +333,7 @@ static void read_input(mx_handle_t *h, int keyboard) {
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
-    keymap_init(&km);       // layouts from /config/keyboard.cfg (Alt+Shift switches)
+    keymap_init(&km);       // layouts from /config/input/keyboard.cfg (Alt+Shift switches)
     for(int i = 0; i < NCONS; i++) {
         cons[i].master = -1;
         cons[i].master_h = MX_HANDLE_INVALID;

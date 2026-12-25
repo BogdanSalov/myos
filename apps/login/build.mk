@@ -1,3 +1,3 @@
-PROGRAMS += core/login
+PROGRAMS += system/core/login
 
-$(BIN)/core/login: $(MUSL_OBJ)/apps/login/login.o $(ULIB)/libauth.so $(ULIB)/libmyos.so $(ULIB)/libsys.so
+$(BIN)/system/core/login: $(MUSL_OBJ)/apps/login/login.o $(ULIB)/libauth.so $(ULIB)/libmyos.so $(ULIB)/libsys.so

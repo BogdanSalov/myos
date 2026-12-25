@@ -17,13 +17,12 @@
 /*
  * The last steps of the kernel in pid 1 (like Linux kernel_init): the kernel
  * tests of the command line, then pid 1 becomes the user program init
- * (/apps/core/init, source apps/init; its configuration is /config/init.cfg),
+ * (/system/core/init, source apps/init; its configuration is /config/init/init.cfg),
  * which starts everything else.
  *
- * Which program, only from the apps folders (the system programs are in
- * apps/core): init=<path> on the kernel command line (a name is looked for in
- * apps/core, then apps: init=sh), then core/init, then sh (a shell when init is
- * broken). Each in /apps of the root disk, then /mnt/<disk>/apps. None: panic.
+ * Which program: init=<path> on the kernel command line, or init=<name>, looked
+ * for in the directories of MYOS_PATH (init=sh); then "init", then "sh" (a shell when
+ * init is broken). Each on the root disk, then in /mnt/<disk>. None: panic.
  *
  * What it gets, like Linux: argv[0] is its path, then the words of the command
  * line the kernel doesn't know ("autotest", "single") and every word after "--";
@@ -44,7 +43,6 @@
 #include <kmsg.h>
 #include <myos_paths.h>
 
-#define APPS_DIR        "apps"  // programs: /apps, /mnt/<disk>/apps
 #define INIT_MAX_ARGS   16
 
 // The parameters of the kernel itself: they don't go to init
@@ -53,8 +51,8 @@ static const char *kernel_params[] = {
     "nowatchdog", "crashtest", "init", "nosmp", "maxcpus", "noirqbalance", "ip", "gw", "bootdebug", "x2apic", "nox2apic", "nousb", "usbhid", "wifi_country", "hda_route", "hda_test_tone", "random.trust_cpu", NULL
 };
 
-// What is started when init= names nothing that works (in the apps folders)
-static const char *default_inits[] = { "core/init", "sh" };
+// What is started when init= names nothing that works
+static const char *default_inits[] = { "init", "sh" };
 
 /**
  * Hard disks (IDE, SATA, NVMe) are searched before the floppies
@@ -64,39 +62,40 @@ static int is_hard_disk(const char *name) {
            strncmp(name, "nvme", 4) == 0;
 }
 
-/**
- * Looks for a program in the apps directories: the disk of cwd first (inside
- * /mnt/<disk>), then /apps of the root filesystem, then /mnt/<disk>/apps of the
- * hard disks and of the other disks. name may be in a folder of apps
- * ("core/init"). The path goes to out (VFS_PATH_LEN bytes)
- */
-int find_in_apps(const char *name, const char *cwd, char *out) {
-    if(name[0] == '/' || name[0] == '.' || name[0] == 0 || strlen(name) > 64)
-        return 0;
-    for(const char *c = name; *c; c++)
-        if(c[0] == '.' && c[1] == '.')
-            return 0;   // stays inside the apps folders
-    char first[32] = "";
-    if(strncmp(cwd, "/mnt/", 5) == 0) {
+// name in the directories of MYOS_PATH on one disk (root: "" or "/mnt/<disk>")
+static int find_on_disk(const char *root, const char *name, char *out) {
+    const char *d = MYOS_PATH;
+    while(*d) {
         int len = 0;
-        while(cwd[5 + len] && cwd[5 + len] != '/' && len < 31)
+        while(d[len] && d[len] != ':')
             len++;
-        memcpy(first, cwd + 5, len);
-        first[len] = 0;
-        snprintf(out, VFS_PATH_LEN, "/mnt/%s/%s/%s", first, APPS_DIR, name);
-        if(first[0] && vfs_type(out) == FS_FILE)
+        char dir[32] = "";
+        memcpy(dir, d, len < 31 ? len : 31);
+        snprintf(out, VFS_PATH_LEN, "%s%s/%s", root, dir, name);
+        if(vfs_type(out) == FS_FILE)
             return 1;
+        d += len + (d[len] == ':');
     }
-    snprintf(out, VFS_PATH_LEN, "/%s/%s", APPS_DIR, name);
-    if(vfs_type(out) == FS_FILE)
+    return 0;
+}
+
+/**
+ * Looks for a program by its name: on the root disk, then on the hard disks, then
+ * on the others. The path goes to out (VFS_PATH_LEN bytes)
+ */
+static int find_program(const char *name, char *out) {
+    if(name[0] == '.' || name[0] == 0 || strchr(name, '/') || strlen(name) > 64)
+        return 0;
+    if(find_on_disk("", name, out))
         return 1;
     vfs_dirent_t e;
     for(int pass = 0; pass < 2; pass++) {
         for(int i = 0; vfs_readdir("/mnt", i, &e) == 1; i++) {
-            if(is_hard_disk(e.name) != (pass == 0) || strcmp(e.name, first) == 0 || strlen(e.name) > 31)
+            if(is_hard_disk(e.name) != (pass == 0) || strlen(e.name) > 31)
                 continue;   // hard disks in the first pass
-            snprintf(out, VFS_PATH_LEN, "/mnt/%s/%s/%s", e.name, APPS_DIR, name);
-            if(vfs_type(out) == FS_FILE)
+            char root[40];
+            snprintf(root, sizeof(root), "/mnt/%s", e.name);
+            if(find_on_disk(root, name, out))
                 return 1;
         }
     }
@@ -181,18 +180,16 @@ static void start_init() {
     init_cmdline();
     if(cmdline_get("init", want, sizeof(want)) && want[0]) {
         int err = -ENOENT;
-        static char core[VFS_PATH_LEN];
-        snprintf(core, sizeof(core), "core/%s", want);
         if(want[0] == '/')
             err = try_init(want);
-        else if(find_in_apps(core, "/", path) || find_in_apps(want, "/", path))
+        else if(find_program(want, path))
             err = try_init(path);
         printk(KERN_ERR "init=%s failed (error %d): trying the default ones\n", want, err);
     }
     for(unsigned i = 0; i < sizeof(default_inits) / sizeof(default_inits[0]); i++)
-        if(find_in_apps(default_inits[i], "/", path))
+        if(find_program(default_inits[i], path))
             try_init(path);
-    panic("No working init found (/apps/core/init): try init=<program> on the kernel command line");
+    panic("No working init found (/system/core/init): try init=<program> on the kernel command line");
 }
 
 // Uses about 1KB of kernel stack per call (kernel command line crashtest=stack)

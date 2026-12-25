@@ -10,7 +10,7 @@ ASSETS_DIR ?= apps/shell/assets
 RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg lib/libinput/keyboard.cfg apps/netd/dns.cfg lib/libtls/ca-certificates.pem $(wildcard apps/*/*.desktop) \
 	$(shell find kernel/drivers/net/firmware -type f) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
-	tools/stage-resources.sh tools/stage-fonts.sh
+	tools/stage-root.sh tools/stage-fonts.sh
 
 export ASSETS_DIR
 export MYOS_PROGRAMS := $(APPS)
@@ -77,7 +77,7 @@ run: image $(QEMU_VARS)
 qemu-debug: image $(QEMU_VARS)
 	$(QEMU) $(QEMU_ARGS) -no-reboot -d int,cpu_reset -D $(BUILD)/qemu-debug.log -s
 
-usb-init usb: $(IMAGE_INPUTS) tools/usb.sh tools/disk-layout.sh
+usb-init usb: $(IMAGE_INPUTS) tools/usb.sh tools/migrate-root.sh tools/disk-layout.sh
 usb-init:
 	bash tools/usb.sh init $(DEV)
 usb:

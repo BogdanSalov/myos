@@ -1,7 +1,7 @@
 /*
- * init: the first program (pid 1), /apps/core/init on the disk (the system
- * programs are in /apps/core). The kernel starts it last (kernel/proc/init.c) and it
- * starts everything else, as /config/init.cfg says: services that are started
+ * init: the first program (pid 1), /system/core/init on the disk.
+ * The kernel starts it last (kernel/proc/init.c) and it
+ * starts everything else, as /config/init/init.cfg says: services that are started
  * again when they end (seatd, consoled), programs run once or waited for, a
  * shell on the serial line when the consoles can't run. It also removes the
  * programs that ended and that nobody waits for (orphans: their parent ended,
@@ -15,11 +15,11 @@
  * names as a mode overrides boot_profile from init.cfg. Older configurations
  * without that setting keep the implicit "default" mode.
  *
- * The configuration: -f, else /config/init.cfg, else apps/init/init.cfg on the disk
- * init was started from (/mnt/<disk>/config/init.cfg), else the built-in one.
+ * The configuration: -f, else /config/init/init.cfg, else apps/init/init.cfg on the disk
+ * init was started from (/mnt/<disk>/config/init/init.cfg), else the built-in one.
  * Format: see apps/init/init.cfg.
- * Commands without '/' are looked for in PATH, like execvp: /apps/core:/apps from
- * the kernel (with the apps folders of init's disk first, if it is not the root).
+ * Commands without '/' are looked for in PATH: MYOS_PATH from the kernel
+ * (with the same directories of init's disk first, if it is not the root).
  *
  * Built on the kernel objects (libsys): entries are started
  * with mx_process_spawn (no fork) and watched through their process handles;
@@ -104,7 +104,7 @@ static const char builtin_config[] =
     "      : *                          : respawn  : audiod\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
-    "      : graphical,console,default,/config/applications : respawn : appd\n"
+    "      : graphical,console,default,/apps : respawn : appd\n"
     "      : graphical,/dev/fb          : respawn  : login -a user compositor\n"
     "ttyS0 : graphical,console,default,!/dev/fb : respawn : login\n"
     "ttyS0 : graphical,console,default  : fallback : login\n"
@@ -245,11 +245,11 @@ static const char *load_config(const char *file) {
             return file;
         printf("init: %s: cannot read it, using the built-in configuration\n", file);
     } else {
-        if(load_file("/config/init.cfg"))
-            return "/config/init.cfg";
+        if(load_file("/config/init/init.cfg"))
+            return "/config/init/init.cfg";
         static char path[PATH_LEN + 16];
         if(self_disk[0]) {
-            snprintf(path, sizeof(path), "%s/config/init.cfg", self_disk);
+            snprintf(path, sizeof(path), "%s/config/init/init.cfg", self_disk);
             if(load_file(path))
                 return path;
         }

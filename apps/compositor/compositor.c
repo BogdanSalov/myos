@@ -38,7 +38,7 @@
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
  *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c: the
- *    layouts of /config/keyboard.cfg, switched by Alt+Shift (or as configured) or by
+ *    layouts of /config/input/keyboard.cfg, switched by Alt+Shift (or as configured) or by
  *    the shell (GUI_KEYBOARD); watchers get GUI_LAYOUT
  *
  * The clients see their channel close when the compositor ends; the consoles
@@ -1491,7 +1491,7 @@ static int start_program(char *cmd, int shell) {
 
 int main(int argc, char **argv) {
     int seconds = 0;
-    keymap_init(&km);       // layouts from /config/keyboard.cfg
+    keymap_init(&km);       // layouts from /config/input/keyboard.cfg
     char *shell = "shell";
     char *programs[MAX_START];
     int nprog = 0;
@@ -1512,7 +1512,7 @@ int main(int argc, char **argv) {
         } else if(strcmp(argv[i], "-t") == 0 && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if(strcmp(argv[i], "-w") == 0) {
-            fprintf(stderr, "compositor: configure wallpaper in /config/shell.cfg\n");
+            fprintf(stderr, "compositor: configure wallpaper in /config/shell/shell.cfg\n");
             return 2;
         } else if(strcmp(argv[i], "-s") == 0 && i + 1 < argc)
             shell = argv[++i];

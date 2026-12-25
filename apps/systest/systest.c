@@ -40,6 +40,7 @@
 #include <pthread.h>
 #include <handle.h>
 #include <myos.h>
+#include <myos_paths.h>
 #include <proctext.h>
 #include <libsys.h>
 
@@ -1498,7 +1499,7 @@ static int run_musl(char *path, char *arg, char *input, char *out, int size) {
         dup2(o[1], 2);
         close(in[0]); close(in[1]); close(o[0]); close(o[1]);
         char *argv[] = { "musltest", arg, NULL };
-        char *env[] = { "MUSLTEST=yes", "PATH=/apps", NULL };
+        char *env[] = { "MUSLTEST=yes", "PATH=" MYOS_PATH, NULL };
         execve(path, argv, env);
         exit(99);
     }
@@ -1665,8 +1666,8 @@ static void test_dynamic(char *self) {
     check("ld-musl <program>: the linker maps it with mmap",
           code == 0 && strcmp(out, "dyntest child 42\n") == 0);
 
-    // The commands of /apps are musl programs too, with libraries of /system/libs
-    char *argv3[] = { "/apps/uptime", NULL };
+    // The commands are musl programs too, with libraries of /system/libs
+    char *argv3[] = { "/system/bin/uptime", NULL };
     code = run_output(argv3, out, sizeof(out));
     check("a command with a /system/libs library (uptime: libproctext.so)",
           code == 0 && strncmp(out, "up ", 3) == 0 && strstr_simple(out, " processes, free memory "));
@@ -3739,7 +3740,7 @@ static void test_pty_apps() {
     if(pid == 0) {
         setsid();
         int t = open(name, O_RDWR);
-        int c = spawn("/apps/sleep", "0.3", SPAWN_FOREGROUND);
+        int c = spawn("/system/bin/sleep", "0.3", SPAWN_FOREGROUND);
         int fg1 = tcgetpgrp(t);
         int status;
         waitpid(c, &status, 0);
@@ -3750,7 +3751,7 @@ static void test_pty_apps() {
     close(m);
 
     // sh in a terminal: a command, Ctrl+C of a command, Ctrl+D
-    char *sh[] = {"/apps/sh", NULL};
+    char *sh[] = {"/system/bin/sh", NULL};
     pid = run_on_pty(&m, sh);
     check("sh on a pty: the prompt", read_until(m, buf, sizeof(buf), "$ ", 10000));
     write(m, "echo pty-ok\r", 12);
@@ -3773,7 +3774,7 @@ static void test_pty_apps() {
 
     // editor in a terminal: type, save, quit
     remove("/tmp/ed.txt");
-    char *ed[] = {"/apps/editor", "/tmp/ed.txt", NULL};
+    char *ed[] = {"/system/bin/editor", "/tmp/ed.txt", NULL};
     pid = run_on_pty(&m, ed);
     int alt = read_until(m, buf, sizeof(buf), "\x1b[?1049h", 10000);
     write(m, "abc\rdef\x1b[D\x7fX\x13", 13);
@@ -3809,7 +3810,7 @@ static void test_console() {
     int c = open("/dev/console", O_RDWR);
     struct termios t;
     check("/dev/console is a terminal", c >= 0 && isatty(c) && tcgetattr(c, &t) == 0);
-    check("isatty: a file is not one", !isatty(open("/apps/systest", O_RDONLY)));
+    check("isatty: a file is not one", !isatty(open("/system/tests/systest", O_RDONLY)));
     check("calls not implemented: ENOSYS", syscall(174, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
           syscall(177, 0, 0, 0, 0, 0) == -1 && syscall(1005, 0, 0, 0, 0, 0) == -1);
     char buf[256];
@@ -4014,7 +4015,7 @@ static mx_rights_t rights_of(mx_handle_t h) {
 }
 
 static void test_seat() {
-    if(path_type("/dev/fb") != STAT_FILE || path_type("/apps/core/seatd") != STAT_FILE) {
+    if(path_type("/dev/fb") != STAT_FILE || path_type("/system/services/seatd") != STAT_FILE) {
         printf("seatd: no /dev/fb, skipped\n");
         return;
     }
@@ -4042,8 +4043,8 @@ static void test_seat() {
         printf("seatd: one runs already, skipped\n");
         return;
     }
-    char *sargv[] = {"/apps/core/seatd", NULL};
-    mx_spawn_t sp = {"/apps/core/seatd", sargv, NULL, &reg, 1, 0, NULL};
+    char *sargv[] = {"/system/services/seatd", NULL};
+    mx_spawn_t sp = {"/system/services/seatd", sargv, NULL, &reg, 1, 0, NULL};
     int up = mx_svc_clone(root, &reg) == MX_OK && mx_spawn(&sp, &proc) == MX_OK;
     mx_status_t cst = MX_ERR_NOT_FOUND;
     for(int i = 0; i < 100 && up && cst == MX_ERR_NOT_FOUND; i++) {
@@ -4863,8 +4864,8 @@ static void test_init(char *self) {
     }
     check("init: removes the orphan that ended", gone);
 
-    if(path_type("/apps/core/init") != STAT_FILE) {
-        printf("init: no /apps/core/init, the configuration is not checked\n");
+    if(path_type("/system/core/init") != STAT_FILE) {
+        printf("init: no /system/core/init, the configuration is not checked\n");
         return;
     }
     static char conf[1024];
@@ -4881,19 +4882,19 @@ static void test_init(char *self) {
              "  :  t          : poweroff :\n",
              self, self, self, self, self, self);
     write_file("/tmp/init-test.cfg", conf);
-    char *dry[] = {"/apps/core/init", "-n", "-f", "/tmp/init-test.cfg", "x", "t", NULL};
+    char *dry[] = {"/system/core/init", "-n", "-f", "/tmp/init-test.cfg", "x", "t", NULL};
     int code = run_capture(dry, buf, sizeof(buf));
     check("init -n: the mode, the entries for it, a bad line reported",
           code == 0 && has(buf, "mode t") && has(buf, "console:wait:") && has(buf, "code 5") &&
           !has(buf, "code 6") && !has(buf, "code 7") && has(buf, "ttyS0:respawn:") &&
           has(buf, "line 9") && has(buf, "console:poweroff:"));
-    char *run[] = {"/apps/core/init", "-f", "/tmp/init-test.cfg", "t", NULL};
+    char *run[] = {"/system/core/init", "-f", "/tmp/init-test.cfg", "t", NULL};
     code = run_capture(run, buf, sizeof(buf));
     check("init: wait entries in order, then power off (not pid 1: it ends)",
           code == 0 && has(buf, "code 5 ended with code 5") && has(buf, "two words\n") &&
           has(buf, "init: power off") && !has(buf, "code 8"));
-    check("init: a name is looked for in PATH (/apps/core:/apps from the kernel)",
-          has(buf, "via-PATH\n") && getenv("PATH") && strncmp(getenv("PATH"), "/apps/core:", 11) == 0);
+    check("init: a name is looked for in PATH (MYOS_PATH from the kernel)",
+          has(buf, "via-PATH\n") && getenv("PATH") && strstr(getenv("PATH"), MYOS_PATH));
     remove("/tmp/init-test.cfg");
 }
 

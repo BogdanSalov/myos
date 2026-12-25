@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <myos.h>
+#include <myos_paths.h>
 #include <libsys.h>
 #include <keymap.h>
 
@@ -20,9 +21,9 @@
  * A command is looked for:
  *   1. among the built-in commands: cd, pwd, start, jobs, history, help, clear,
  *      exit, halt, reboot, export, unset
- *   2. in the directories of PATH (separated by ':'), then in the apps
- *      directories: /mnt/<disk>/apps of the current disk, /apps, then
- *      /mnt/<disk>/apps of the hard disks and of the others
+ *   2. in the directories of PATH (separated by ':'), then in those of MYOS_PATH
+ *      (myos_paths.h) on the current disk (/mnt/<disk>), the root disk, the
+ *      hard disks and the others. "term" also finds /apps/term/term
  *   3. in the current directory, or at the given path ("dir/prog", "/mnt/fda/x/prog")
  *
  * Variables (the environment, given to the programs): export NAME=value,
@@ -557,12 +558,12 @@ static int is_hard_disk(char *name) {
 }
 
 /**
- * The apps directories, in search order: the disk of the current directory
- * (inside /mnt/<disk>), /apps of the root filesystem, then /mnt/<disk>/apps of
- * the hard disks and of the other disks. Returns how many
+ * The disks with programs, in search order, as the start of a path: the disk of the
+ * current directory ("/mnt/<disk>"), the root (""), then the hard disks and the
+ * other disks. Returns how many
  */
-#define MAX_APPS_DIRS 16
-static int apps_dirs(char dirs[][PATH_LEN]) {
+#define MAX_ROOTS 16
+static int program_roots(char roots[][PATH_LEN]) {
     int n = 0;
     char first[32] = "";
     getcwd(cwd, sizeof(cwd));
@@ -573,16 +574,16 @@ static int apps_dirs(char dirs[][PATH_LEN]) {
         memcpy(first, cwd + 5, len);
         first[len] = 0;
         if(first[0])
-            snprintf(dirs[n++], PATH_LEN, "/mnt/%s/apps", first);
+            snprintf(roots[n++], PATH_LEN, "/mnt/%s", first);
     }
-    snprintf(dirs[n++], PATH_LEN, "/apps");
+    roots[n++][0] = 0;
     for(int pass = 0; pass < 2; pass++) {
         DIR *d = opendir("/mnt");
         struct dirent *e;
-        while(d && n < MAX_APPS_DIRS && (e = readdir(d)) != NULL) {
+        while(d && n < MAX_ROOTS && (e = readdir(d)) != NULL) {
             if(e->d_name[0] == '.' || is_hard_disk(e->d_name) != (pass == 0) || strcmp(e->d_name, first) == 0)
                 continue;   // hard disks first
-            snprintf(dirs[n++], PATH_LEN, "/mnt/%s/apps", e->d_name);
+            snprintf(roots[n++], PATH_LEN, "/mnt/%s", e->d_name);
         }
         if(d)
             closedir(d);
@@ -596,21 +597,19 @@ static int is_file(const char *p) {
 }
 
 /**
- * Looks for a program in the directories of PATH, then in the apps directories;
- * the path is left in path
+ * Looks for a program in the directories of PATH, then in the same places of every
+ * disk; the path is left in path
  */
-static int find_in_apps(char *name) {
+static int find_command(char *name) {
     if(strchr(name, '/') || name[0] == '.' || name[0] == 0)
         return 0;
     if(find_program(name, path, sizeof(path)))
         return 1;
-    static char dirs[MAX_APPS_DIRS][PATH_LEN];
-    int n = apps_dirs(dirs);
-    for(int i = 0; i < n; i++) {
-        snprintf(path, sizeof(path), "%s/%s", dirs[i], name);
-        if(is_file(path))
+    static char roots[MAX_ROOTS][PATH_LEN];
+    int n = program_roots(roots);
+    for(int i = 0; i < n; i++)
+        if(find_program_in(roots[i], MYOS_PATH, name, path, sizeof(path)))
             return 1;
-    }
     return 0;
 }
 
@@ -623,33 +622,39 @@ static int resolve(stage_t *st, int *first_arg) {
         i = 1;
     *first_arg = i + 1;
     char *name = st->words[i];
-    if(find_in_apps(name))
+    if(find_command(name))
         return 1;
     if(is_file(name)) {
         strncpy(path, name, sizeof(path) - 1);
         return 1;
     }
-    return 0;
+    // "/apps/term": the program of that directory
+    return strchr(name, '/') && find_program(name, path, sizeof(path));
 }
 
 static void list_programs() {
-    static char dirs[MAX_APPS_DIRS][PATH_LEN];
-    int n = apps_dirs(dirs);
-    for(int d = 0; d < n; d++) {
-        int count = 0;
-        DIR *dir = opendir(dirs[d]);
-        struct dirent *e;
-        while(dir && (e = readdir(dir)) != NULL) {
-            if(e->d_type == DT_DIR)
-                continue;
-            if(count++ == 0)
-                printf("Programs in %s:\n ", dirs[d]);
-            printf(" %s", e->d_name);
+    static char roots[MAX_ROOTS][PATH_LEN];
+    char dir[PATH_LEN], file[PATH_LEN];
+    int n = program_roots(roots);
+    for(int r = 0; r < n; r++) {
+        for(const char *p = MYOS_PATH; *p; p += *p == ':') {
+            int len = strcspn(p, ":"), count = 0;
+            snprintf(dir, sizeof(dir), "%s%.*s", roots[r], len, p);
+            p += len;
+            DIR *d = opendir(dir);
+            struct dirent *e;
+            while(d && (e = readdir(d)) != NULL) {
+                if(e->d_name[0] == '.' || !find_program_in("", dir, e->d_name, file, sizeof(file)))
+                    continue;
+                if(count++ == 0)
+                    printf("Programs in %s:\n ", dir);
+                printf(" %s", e->d_name);
+            }
+            if(d)
+                closedir(d);
+            if(count)
+                printf("\n");
         }
-        if(dir)
-            closedir(dir);
-        if(count)
-            printf("\n");
     }
 }
 

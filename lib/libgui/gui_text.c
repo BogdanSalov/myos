@@ -105,7 +105,7 @@ static gui_font_t *select_font(int terminal) {
     } while(start < total);
     font_disconnect(&client);
     if(!best)
-        fprintf(stderr, "No usable TrueType font in /config/fonts or /assets/fonts\n");
+        fprintf(stderr, "No usable TrueType font in /config/fontd or /assets/fonts\n");
     return best;
 }
 

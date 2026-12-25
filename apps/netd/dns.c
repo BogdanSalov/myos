@@ -1,5 +1,5 @@
 /*
- * Resolver owned by netd: the server list (/config/net/dns.cfg, SET_DNS,
+ * Resolver owned by netd: the server list (/config/netd/dns.cfg, SET_DNS,
  * DHCP), asynchronous A/AAAA queries and a cache.
  *
  * A query is a small state machine in netd's event loop: its UDP socket is a

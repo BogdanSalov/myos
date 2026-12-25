@@ -8,7 +8,7 @@
  * The root disk: root=<name> on the kernel command line (root=tmpfs: no disk),
  * or root=UUID=XXXX-XXXX: the FAT filesystem with that volume serial number
  * (blkid's UUID; tools/usb.sh puts the flash drive's there, whatever usbN it gets),
- * otherwise the first hard disk with the shell (/apps/sh), then any disk with
+ * otherwise the first hard disk with the shell (/system/bin/sh), then any disk with
  * the shell, then the first hard disk with a filesystem, then any disk.
  * With an archive of the programs from the loader (see kernel/fs/initrd.c) and no
  * root=<disk>: a tmpfs filled from the archive (USB flash drives).

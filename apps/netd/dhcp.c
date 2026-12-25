@@ -161,7 +161,7 @@ static const char *ip_text(uint32_t address, char *out) {
     return inet_ntop(AF_INET, &a, out, INET_ADDRSTRLEN) ? out : "?";
 }
 
-/* /config/net/dhcp.cfg: the lease for programs that read files */
+/* /config/netd/dhcp.cfg: the lease for programs that read files */
 static void write_lease_file(const char *ifname, const lease_t *l) {
     char buffer[512], a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
     int n = snprintf(buffer, sizeof(buffer), "# managed by netd\ninterface %s\naddress %s\nnetmask %s\n",

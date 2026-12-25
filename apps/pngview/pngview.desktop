@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=PNG Viewer
-Exec=/apps/pngview
+Exec=/apps/pngview/pngview
 Icon=image-x-generic
 Categories=Graphics;Viewer;
 X-MyOS-Windowed=true

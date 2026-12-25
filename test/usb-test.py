@@ -153,9 +153,9 @@ def main():
         out = sh("echo written by myos > /mnt/usb0/NEW.TXT")
         out = sh("cat /mnt/usb0/NEW.TXT")
         check("write a small file", "written by myos" in out)
-        sh("cat /apps/sh > /mnt/usb0/SH.BIN", 60)
+        sh("cat /system/bin/sh > /mnt/usb0/SH.BIN", 60)
         out = sh("wc /mnt/usb0/SH.BIN", 60)
-        size = os.path.getsize("build/bin/sh")
+        size = os.path.getsize("build/bin/system/bin/sh")
         check("write a big file", re.search(r"\b%d\b" % size, out) is not None, "size %d" % size)
 
         # Hotplug: a second drive
@@ -198,7 +198,7 @@ def main():
 
     check("no kernel BUG or panic", b"BUG:" not in log and b"PANIC" not in log and b"panic" not in log)
     check("small file on the drive (host)", read_file(stick1, "NEW.TXT") == b"written by myos\n")
-    with open("build/bin/sh", "rb") as f:
+    with open("build/bin/system/bin/sh", "rb") as f:
         sh_bin = f.read()
     # (cat shows NUL bytes as dots)
     check("big file on the drive (host)", read_file(stick1, "SH.BIN") == sh_bin.replace(b"\0", b"."))

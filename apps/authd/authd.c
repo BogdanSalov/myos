@@ -10,12 +10,12 @@
  * while authd runs, so the sessions of one user can work together (signals,
  * services a user's program registers).
  *
- * Accounts: /config/auth/accounts, closed to everybody but the system. A line
+ * Accounts: /config/authd/accounts, closed to everybody but the system. A line
  * per account, "name:uid:gid:role:home:shell:password", the password hashed
  * with crypt ($6$: SHA-512, salted), empty: none. An account without a password
  * can only be used at the consoles (login runs as the system). Every change
  * writes a new file and renames it. For the C library (getpwnam, getpwuid)
- * authd writes the open part to /config/passwd and /config/group.
+ * authd writes the open part to /config/authd/passwd and /config/authd/group.
  *
  * With no accounts file (a new disk) there are two accounts without passwords:
  * root (system) and user (admin), whose desktop starts by itself.
@@ -44,9 +44,9 @@
 #define FAIL_DELAY      MX_MSEC(1000)
 #define HASH_MAX        128
 #define FIRST_UID       1000
-#define DB_DIR          "/config/auth"
-#define DB_FILE         "/config/auth/accounts"
-#define DB_NEW          "/config/auth/accounts.new"
+#define DB_DIR          "/config/authd"
+#define DB_FILE         "/config/authd/accounts"
+#define DB_NEW          "/config/authd/accounts.new"
 
 typedef struct {
     auth_user_t u;              // name "": the slot is free
@@ -169,8 +169,8 @@ static int save(void) {
     int ok = replace_file(DB_FILE, DB_NEW, db);
     wipe(db, sizeof(db));
     if(ok) {
-        replace_file("/config/passwd", "/config/passwd.new", passwd);
-        replace_file("/config/group", "/config/group.new", group);
+        replace_file("/config/authd/passwd", "/config/authd/passwd.new", passwd);
+        replace_file("/config/authd/group", "/config/authd/group.new", group);
     }
     return ok;
 }
@@ -249,7 +249,7 @@ static void make_home(const auth_user_t *u) {
 static void adopt_files(const auth_user_t *u) {
     static const char *const files[][2] = {
         { "/Desktop", "/Desktop" }, { "/Documents", "/Documents" },
-        { "/config/desktop-layout.cfg", "/.desktop-layout.cfg" },
+        { "/config/shell/desktop-layout.cfg", "/.desktop-layout.cfg" },
     };
     char from[256], to[256], path[256];
     for(int i = 0; i < 3; i++) {
@@ -281,12 +281,14 @@ static mx_status_t subject_of(account_t *a, mx_handle_t *out) {
             int admin = a->u.role == AUTH_ROLE_ADMIN;
             const mx_subject_rule_t rules[] = {
                 { "/", MX_PATH_READ, 0 },
-                { "/config/auth", 0, 0 },
-                { "/config/net", 0, 0 },
+                { "/config/authd", 0, 0 },
+                { "/config/authd/passwd", MX_PATH_READ, 0 },
+                { "/config/authd/group", MX_PATH_READ, 0 },
+                { "/config/netd", 0, 0 },
                 // What musl's resolver reads (getaddrinfo, getservbyname)
-                { "/config/net/dns.cfg", MX_PATH_READ, 0 },
-                { "/config/net/hosts", MX_PATH_READ, 0 },
-                { "/config/net/services", MX_PATH_READ, 0 },
+                { "/config/netd/dns.cfg", MX_PATH_READ, 0 },
+                { "/config/netd/hosts", MX_PATH_READ, 0 },
+                { "/config/netd/services", MX_PATH_READ, 0 },
                 { "/root", 0, 0 },
                 { "/home", 0, 0 },
                 { a->u.home, rw, 0 },
@@ -566,7 +568,7 @@ int main(int argc, char **argv) {
         adopt_files(&user->u);
         printf("authd: new accounts root and user, without passwords (set them with passwd)\n");
     }
-    // Also after a start with only the new file, or without /config/passwd
+    // Also after a start with only the new file, or without /config/authd/passwd
     save();
 
     while(1) {

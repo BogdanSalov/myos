@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SHELL_CONFIG "/config/shell.cfg"
+#define SHELL_CONFIG "/config/shell/shell.cfg"
 #define DEFAULT_WALLPAPER "/assets/wallpaper.png"
 #define WALLPAPER_LIMIT (32u * 1024u * 1024u)
 
@@ -68,7 +68,7 @@ static void set_paths(void) {
     if(!home || strcmp(home, "/") == 0 || strlen(home) >= sizeof(layout_file) - 32)
         home = "";
     snprintf(directory, sizeof(directory), "%s/Desktop", home);
-    snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/desktop-layout.cfg", home);
+    snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/shell/desktop-layout.cfg", home);
 }
 
 static char *trim(char *value) {

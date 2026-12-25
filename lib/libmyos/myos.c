@@ -178,27 +178,35 @@ int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *ha
     return do_spawn(path, args, flags, pgid, handles, count);
 }
 
-// The program at path, if there is one
+// The program at path, if there is one: a file, or path/x for a directory x
 static int program_at(const char *path, char *out, size_t size) {
     struct stat st;
-    return snprintf(out, size, "%s", path) < (int) size && stat(out, &st) == 0 && S_ISREG(st.st_mode);
+    const char *name = strrchr(path, '/');
+    if(snprintf(out, size, "%s", path) >= (int) size || stat(out, &st) < 0)
+        return 0;
+    if(S_ISDIR(st.st_mode) &&
+       (snprintf(out, size, "%s/%s", path, name ? name + 1 : path) >= (int) size || stat(out, &st) < 0))
+        return 0;
+    return S_ISREG(st.st_mode);
 }
 
-int find_program(const char *name, char *out, size_t size) {
-    if(strchr(name, '/'))
-        return program_at(name, out, size);
-    const char *p = getenv("PATH");
+int find_program_in(const char *root, const char *dirs, const char *name, char *out, size_t size) {
     char path[256];
-    if(name[0] == 0)
-        return 0;
-    for(p = p ? p : MYOS_PATH; *p; p += *p == ':') {
+    for(const char *p = dirs; name[0] && *p; p += *p == ':') {
         int len = strcspn(p, ":");
-        if(len && snprintf(path, sizeof(path), "%.*s/%s", len, p, name) < (int) sizeof(path) &&
+        if(len && snprintf(path, sizeof(path), "%s%.*s/%s", root, len, p, name) < (int) sizeof(path) &&
            program_at(path, out, size))
             return 1;
         p += len;
     }
     return 0;
+}
+
+int find_program(const char *name, char *out, size_t size) {
+    if(strchr(name, '/'))
+        return program_at(name, out, size);
+    const char *dirs = getenv("PATH");
+    return find_program_in("", dirs ? dirs : MYOS_PATH, name, out, size);
 }
 
 pid_t spawnvp(const char *file, char *const argv[], int flags) {

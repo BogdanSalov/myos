@@ -1,0 +1,47 @@
+#!/bin/sh
+# Stage the root partition shared by disk images and USB drives: programs,
+# libraries, configuration and assets. Run from the repository root after a build.
+#
+# /system/{core,services,bin,tests,libs}  the system (apps/build.mk)
+# /apps/<name>                            a program with windows and its .desktop file
+# /config/<name>                          the files of the program <name>; shared ones:
+#                                         input, ssl, firmware, musl
+set -eu
+
+dest=${1:?usage: stage-root.sh destination}
+assets_dir=${ASSETS_DIR-apps/shell/assets}
+rootfs=${ROOTFS-build/rootfs}
+
+# file, its path on the disk
+stage() {
+    mkdir -p "$(dirname "$dest/$2")"
+    cp "$1" "$dest/$2"
+}
+
+# build/bin/system/bin/ls -> /system/bin/ls
+for program in ${MYOS_PROGRAMS-$(find build/bin/system build/bin/apps -type f)}; do
+    stage "$program" "${program#build/bin/}"
+done
+for desktop in apps/*/*.desktop; do
+    stage "$desktop" "$desktop"
+done
+
+# musl's dynamic linker and the shared libraries (lib/musl/build.mk): /system/libs
+if [ -d "$rootfs" ]; then
+    cp -r "$rootfs/." "$dest/"
+fi
+
+stage apps/init/init.cfg config/init/init.cfg
+stage apps/shell/shell.cfg config/shell/shell.cfg
+stage apps/netd/dns.cfg config/netd/dns.cfg
+# Keyboard layouts (lib/libinput/keymap.c)
+stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
+# Mozilla's CA certificates for TLS (lib/libtls)
+stage lib/libtls/ca-certificates.pem config/ssl/ca-certificates.pem
+mkdir -p "$dest/config/firmware"
+cp -r kernel/drivers/net/firmware/. "$dest/config/firmware/"
+
+if [ -n "$assets_dir" ] && [ -d "$assets_dir" ]; then
+    mkdir -p "$dest/assets"
+    cp -r "$assets_dir/." "$dest/assets/"
+fi

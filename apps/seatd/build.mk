@@ -1,3 +1,3 @@
-PROGRAMS += core/seatd
+PROGRAMS += system/services/seatd
 
-$(BIN)/core/seatd: $(MUSL_OBJ)/apps/seatd/seatd.o $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so
+$(BIN)/system/services/seatd: $(MUSL_OBJ)/apps/seatd/seatd.o $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so

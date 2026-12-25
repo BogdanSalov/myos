@@ -27,8 +27,10 @@
 #include <libsys.h>
 #include <app.h>
 #include <auth.h>
+#include <myos.h>
 
-#define DESKTOP_DIR       "/config/applications"
+/* A program has its .desktop file beside it: /apps/term/terminal.desktop. */
+#define APPS_DIR          "/apps"
 #define MAX_CLIENTS       24
 #define MAX_SUBSCRIBERS   24
 #define MAX_ARGS          32
@@ -36,7 +38,7 @@
 #define DESKTOP_PATH      384
 #define APP_EXEC_VALUE    (APP_EXEC_MAX + APP_ARGS_MAX)
 #define APP_EXTENSIONS_MAX 128
-#define TERMINAL_PATH     "/apps/term"
+#define TERMINAL_PATH     "/apps/term/term"
 
 enum { DESKTOP_OTHER, DESKTOP_APPLICATION, DESKTOP_LINK };
 
@@ -191,11 +193,13 @@ static int read_desktop_file(const char *path, desktop_file_t *d) {
     return 0;
 }
 
-/* An Application entry as an app_entry_t: absolute, executable Exec. */
+/* An Application entry as an app_entry_t: absolute, executable Exec. The
+ * directory of a program will do ("/apps/textedit"), as in find_program. */
 static int desktop_app(const desktop_file_t *d, app_entry_t *app) {
+    char exec[sizeof(app->exec)];
     if(d->type != DESKTOP_APPLICATION || !d->exec[0] ||
-       parse_exec(d->exec, app->exec, sizeof(app->exec), app->args, sizeof(app->args)) < 0 ||
-       app->exec[0] != '/' || access(app->exec, X_OK) != 0)
+       parse_exec(d->exec, exec, sizeof(exec), app->args, sizeof(app->args)) < 0 ||
+       exec[0] != '/' || !find_program(exec, app->exec, sizeof(app->exec)))
         return 0;
     strcpy(app->name, d->name);
     strcpy(app->icon, d->icon);
@@ -207,7 +211,7 @@ static int desktop_app(const desktop_file_t *d, app_entry_t *app) {
     return 1;
 }
 
-static int load_entry(const char *filename, app_entry_t *app,
+static int load_entry(const char *dir, const char *filename, app_entry_t *app,
                       char *extensions, size_t extensions_size, int *open_priority) {
     char path[DESKTOP_PATH];
     desktop_file_t d;
@@ -218,11 +222,8 @@ static int load_entry(const char *filename, app_entry_t *app,
     memset(app, 0, sizeof(*app));
     memcpy(app->id, filename, fn_len - 8);
     app->id[fn_len - 8] = 0;
-    snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, filename);
+    snprintf(path, sizeof(path), "%s/%s", dir, filename);
     if(read_desktop_file(path, &d) < 0 || !d.name[0] || !desktop_app(&d, app))
-        return 0;
-    /* MyOS application entries currently use absolute paths under /apps. */
-    if(strncmp(app->exec, "/apps/", 6) != 0)
         return 0;
     copy_value(extensions, extensions_size, d.extensions);
     *open_priority = d.priority;
@@ -287,22 +288,35 @@ static uint64_t current_catalog_signature(void) {
     return hash;
 }
 
-static int scan_catalog(void) {
-    DIR *dir;
+static void scan_app(const char *dir) {
     struct dirent *entry;
-    catalog_count = 0;
-    dir = opendir(DESKTOP_DIR);
-    if(!dir)
-        return -errno;
-    while((entry = readdir(dir)) != 0 && catalog_count < APP_MAX_APPS) {
+    DIR *d = opendir(dir);
+    while(d && (entry = readdir(d)) != 0 && catalog_count < APP_MAX_APPS) {
         size_t n = strlen(entry->d_name);
         if(n < 9 || strcmp(entry->d_name + n - 8, ".desktop") != 0)
             continue;
-        if(load_entry(entry->d_name, &catalog[catalog_count],
+        if(load_entry(dir, entry->d_name, &catalog[catalog_count],
                       catalog_extensions[catalog_count],
                       sizeof(catalog_extensions[catalog_count]),
                       &catalog_open_priority[catalog_count]))
             catalog_count++;
+    }
+    if(d)
+        closedir(d);
+}
+
+static int scan_catalog(void) {
+    char path[DESKTOP_PATH];
+    struct dirent *entry;
+    DIR *dir = opendir(APPS_DIR);
+    catalog_count = 0;
+    if(!dir)
+        return -errno;
+    while((entry = readdir(dir)) != 0) {
+        if(entry->d_type != DT_DIR || entry->d_name[0] == '.')
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", APPS_DIR, entry->d_name);
+        scan_app(path);
     }
     closedir(dir);
     for(uint32_t i = 0; i < catalog_count; i++) {
@@ -777,7 +791,7 @@ int main(void) {
     }
     st = scan_catalog();
     if(st != MX_OK)
-        fprintf(stderr, "appd: can't read %s: %s\n", DESKTOP_DIR, strerror(-st));
+        fprintf(stderr, "appd: can't read %s: %s\n", APPS_DIR, strerror(-st));
     printf("appd: registered '%s', %u applications\n", APP_SERVICE_NAME, catalog_count);
 
     for(;;) {

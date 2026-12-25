@@ -12,7 +12,7 @@
  *   dhcp.c     DHCP client state machines, one per DHCP interface
  *   dns.c      resolver: servers, asynchronous A/AAAA queries, cache
  *   wifi.c     Wi-Fi: networks by SSID, joins, saved passphrases
- *   store.c    the files under /config/net (the VFS is still POSIX)
+ *   store.c    the files under /config/netd (the VFS is still POSIX)
  *
  * Every module that waits adds its handles to the loop's wait set with a
  * cookie (NETD_SRC_* << 32 | index) and gives the loop its next deadline.
@@ -136,10 +136,10 @@ void service_flush(void);
 void service_reply(uint32_t client, uint32_t txid, uint16_t op, int status,
                    const void *body, uint32_t body_len);
 
-/* store.c: files of /config/net */
-#define NETD_DNS_FILE_PATH  "/config/net/dns.cfg"
-#define NETD_DHCP_FILE_PATH "/config/net/dhcp.cfg"
-#define NETD_WIFI_FILE_PATH "/config/net/wifi.cfg"
+/* store.c: files of /config/netd */
+#define NETD_DNS_FILE_PATH  "/config/netd/dns.cfg"
+#define NETD_DHCP_FILE_PATH "/config/netd/dhcp.cfg"
+#define NETD_WIFI_FILE_PATH "/config/netd/wifi.cfg"
 /* The file's bytes with a 0 after them: length, or -errno */
 long store_read(const char *path, char *buffer, size_t size);
 int store_write(const char *path, const char *data, size_t length, int private_file);

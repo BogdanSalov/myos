@@ -1,5 +1,5 @@
 /*
- * Files of /config/net. The VFS is still reached through POSIX calls; this
+ * Files of /config/netd. The VFS is still reached through POSIX calls; this
  * is the one place netd does that, so moving to a VFS service (or a
  * directory handle given at start) touches only this file.
  */

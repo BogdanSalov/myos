@@ -1,7 +1,7 @@
 /*
  * fontd: userspace font registry and immutable font-file provider.
  *
- * Discovers fonts in /config/fonts and /assets/fonts and serves read-only
+ * Discovers fonts in /config/fontd and /assets/fonts and serves read-only
  * VMOs. At boot --console supplies the framebuffer console's glyph masks.
  */
 #include <stdio.h>
@@ -171,7 +171,7 @@ static void scan_fonts(void) {
     registry_count = 0;
     /* Support both the documented configuration location and packaged assets.
      * Walk subdirectories so families such as noto-sans/regular.ttf are found. */
-    scan_font_directory("/config/fonts", 0);
+    scan_font_directory("/config/fontd", 0);
     scan_font_directory("/assets/fonts", 0);
 
     /* Keep the registry deterministic without depending on libc qsort. */

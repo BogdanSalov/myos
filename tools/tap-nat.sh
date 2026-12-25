@@ -62,5 +62,5 @@ if command -v dnsmasq >/dev/null 2>&1; then
         --dhcp-option=option:router,"$HOST" --dhcp-option=option:dns-server,"$HOST"
     echo "tap-nat: DHCP and DNS on $HOST (dnsmasq, pid $(cat "$PIDF"))"
 else
-    echo "tap-nat: no dnsmasq: no DHCP server (static ip= still works; DNS: 1.1.1.1 in /config/net/dns.cfg)"
+    echo "tap-nat: no dnsmasq: no DHCP server (static ip= still works; DNS: 1.1.1.1 in /config/netd/dns.cfg)"
 fi

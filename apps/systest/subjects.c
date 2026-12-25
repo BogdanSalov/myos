@@ -97,7 +97,7 @@ static int child_main(char *self) {
            denied(can_open(DIR_T "/open/shut/b", O_RDONLY)) && denied(can_open(DIR_T "/open/x/../shut/b", O_RDONLY)) &&
            denied(chdir(DIR_T "/open/shut")));
     expect("no way around by renaming what is around it", denied(rename(DIR_T "/open/mid", DIR_T "/open/mid2")));
-    expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Net/dns.cfg", O_RDONLY)));
+    expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Netd/dns.cfg", O_RDONLY)));
     expect("access and the mode agree", denied(access(DIR_T "/a", W_OK)) && access(DIR_T "/a", R_OK) == 0 &&
            stat(DIR_T "/a", &st) == 0 && (st.st_mode & 0222) == 0);
     expect("/dev: only what is open", denied(can_open("/dev/zero", O_RDONLY)) && can_open("/dev/null", O_RDWR) == 0 &&
@@ -181,7 +181,7 @@ static void test_identity(mx_handle_t root, mx_handle_t user, mx_koid_t koid) {
 /* ---- authd, with its files in a directory of the test ---- */
 
 static void test_authd(mx_handle_t root, mx_handle_t user) {
-    char *argv[] = { "/apps/core/authd", "-d", DIR_T "/auth", NULL };
+    char *argv[] = { "/system/services/authd", "-d", DIR_T "/auth", NULL };
     mx_handle_t reg = 0, proc = 0, sys = 0, usr = 0, s = 0, s2 = 0;
     mx_subject_info_t info, info2;
     auth_user_t u;
@@ -243,7 +243,7 @@ void test_subjects(char *self, check_fn chk) {
         can_open(files[i], O_WRONLY | O_CREAT);
     mx_subject_rule_t rules[] = {
         { "/", MX_PATH_READ, 0 }, { DIR_T "/open", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/open/shut", 0, 0 },
-        { DIR_T "/open/mid/shut", 0, 0 }, { "/config/net", 0, 0 }, { "/dev", 0, 0 },
+        { DIR_T "/open/mid/shut", 0, 0 }, { "/config/netd", 0, 0 }, { "/dev", 0, 0 },
         { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 },
     };
     mx_subject_args_t a;

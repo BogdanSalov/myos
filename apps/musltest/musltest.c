@@ -126,7 +126,7 @@ static void test_files(void) {
     close(fd);
     unlink("/tmp/musl.txt");
 
-    DIR *d = opendir("/apps");
+    DIR *d = opendir("/system/tests");
     int found = 0;
     struct dirent *de;
     while(d && (de = readdir(d)))
@@ -283,14 +283,14 @@ static void test_processes(char *self) {
         _exit(7);
     check("vfork", pid > 0 && waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 7);
 
-    // system and popen: /apps/sh -c (no prompt or messages in the output)
+    // system and popen: /system/bin/sh -c (no prompt or messages in the output)
     char out[64] = "";
     FILE *f = popen("echo 'a  b' | cat", "r");
     size_t got = f ? fread(out, 1, sizeof(out) - 1, f) : 0;
     int closed = f ? pclose(f) : -1;
     check("popen", closed == 0 && got == 5 && strcmp(out, "a  b\n") == 0);
     int st_ok = system("echo one > /tmp/musl-sh\necho two >> /tmp/musl-sh");
-    int st_code = system("/apps/musltest child"), st_none = system("no-such-program 2> /dev/null");
+    int st_code = system("/system/tests/musltest child"), st_none = system("no-such-program 2> /dev/null");
     f = fopen("/tmp/musl-sh", "r");
     got = f ? fread(out, 1, sizeof(out) - 1, f) : 0;
     if(f)
@@ -471,7 +471,7 @@ int main(int argc, char **argv) {
     }
     scripted = getenv("MUSLTEST") != NULL;
     startup(argc, argv);
-    char *self = argv[0][0] == '/' ? argv[0] : "/apps/musltest";
+    char *self = argv[0][0] == '/' ? argv[0] : "/system/tests/musltest";
     test_libsys(self);
     if(argc > 1 && strcmp(argv[1], "quick") == 0) {
         printf("musltest quick: %d failed\n", failed);

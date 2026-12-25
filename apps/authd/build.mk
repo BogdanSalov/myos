@@ -1,3 +1,3 @@
-PROGRAMS += core/authd
+PROGRAMS += system/services/authd
 
-$(BIN)/core/authd: $(MUSL_OBJ)/apps/authd/authd.o $(ULIB)/libauth.so $(ULIB)/libsys.so
+$(BIN)/system/services/authd: $(MUSL_OBJ)/apps/authd/authd.o $(ULIB)/libauth.so $(ULIB)/libsys.so

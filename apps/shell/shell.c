@@ -11,7 +11,7 @@
  * a button for every window (GUI_WATCH: the compositor's window list; click:
  * activate, or minimize the active one; middle click: close) and a row of applets.
  * START opens the start menu, a popup of the panel (GUI_ROLE_POPUP): the
- * programs of the .desktop files in /config/applications (Type=Application,
+ * programs of the .desktop files in /apps/<name> (Type=Application,
  * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
  * open menu), power off and restart. A press outside the menu closes it.
  * Buttons, the search line, the program list and the labels are libgui
