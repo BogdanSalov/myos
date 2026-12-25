@@ -124,6 +124,7 @@ static void detach_children(gui_widget_t *widget) {
     if(tree->hover == widget) tree->hover = NULL;
     if(tree->focus == widget) tree->focus = NULL;
     if(tree->capture == widget) tree->capture = NULL;
+    if(tree->selection == widget) tree->selection = NULL;
     widget->parent = widget->next = NULL;
     widget->tree = NULL;
 }
@@ -181,16 +182,17 @@ void gui_widgets_paint(gui_widgets_t *tree, gui_renderer_t *renderer) {
     renderer->clip = clip;
 }
 
-static gui_widget_t *hit(gui_widget_t *parent, placement_t space, int x, int y) {
+static gui_widget_t *hit(gui_widget_t *parent, placement_t space, int x, int y, int passive) {
     gui_widget_t *target = NULL;
     for(gui_widget_t *widget = parent->children; widget; widget = widget->next) {
         if(widget->hidden) continue;
         placement_t p = place(space, widget->bounds);
         gui_rect_t r = p.clip;
         if(x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
-        gui_widget_t *child = hit(widget, p, x, y);
+        gui_widget_t *child = hit(widget, p, x, y, passive);
         if(child) target = child;
-        else if(widget->ops && widget->ops->event) target = widget;
+        else if(widget->ops && widget->ops->event && (passive || !widget->ops->passive))
+            target = widget;
     }
     return target;
 }
@@ -278,7 +280,8 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
         }
         target = tree->active ? tree->focus : NULL;
     } else if(event->type == GUI_MOTION || event->type == GUI_BUTTON || event->type == GUI_WHEEL) {
-        target = hit(&tree->root, window_space(tree), event->x, event->y);
+        target = hit(&tree->root, window_space(tree), event->x, event->y, 0);
+        if(!target) target = hit(&tree->root, window_space(tree), event->x, event->y, 1);
         set_target(&tree->hover, target);
         if(event->type == GUI_BUTTON && event->code == BTN_RIGHT && event->value &&
            context_menu(tree, target, event->x, event->y)) {
@@ -287,6 +290,8 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
         }
         if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
             if(event->value) {
+                gui_widget_invalidate(tree->selection);
+                tree->selection = NULL;
                 set_target(&tree->focus, target && target->ops->focusable ? target : NULL);
                 set_target(&tree->capture, target);
             } else if(tree->capture) {
@@ -302,7 +307,9 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     } else {
         return 0;
     }
-    return target && target->ops->event && target->ops->event(target, event);
+    if(target && target->ops->event && target->ops->event(target, event)) return 1;
+    gui_widget_t *selection = event->type == GUI_KEY && tree->active ? tree->selection : NULL;
+    return selection && selection != target && selection->ops->event(selection, event);
 }
 
 void gui_widget_focus(gui_widgets_t *tree, gui_widget_t *widget) {
@@ -335,6 +342,7 @@ void gui_widget_set_hidden(gui_widget_t *widget, int hidden) {
         if(inside(tree->hover, widget)) set_target(&tree->hover, NULL);
         if(inside(tree->focus, widget)) set_target(&tree->focus, NULL);
         if(inside(tree->capture, widget)) set_target(&tree->capture, NULL);
+        if(inside(tree->selection, widget)) tree->selection = NULL;
     } else {
         gui_widget_invalidate(widget);
     }

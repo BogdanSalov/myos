@@ -32,12 +32,20 @@ typedef struct vt_cell {
 #define VT_BOLD         1
 #define VT_REVERSE      2
 #define VT_UNDERLINE    4
+#define VT_WRAPPED      8       // last cell of a row: the line goes on in the next row
 
 #define VT_DEF_FG       7
 #define VT_DEF_BG       0
 #define VT_MAX_PARAMS   16
 
 typedef struct { int first, end; } vt_span_t;
+
+// Selected text (vt_select_*). A place is a line and a gap between its cells:
+// 0 before the first one. Lines are counted from the start of the output, so a
+// selection stays on its text while that scrolls into the scrollback
+typedef struct { int64_t line; int col; } vt_pos_t;
+
+enum { VT_SELECT_NONE, VT_SELECT_CHARS, VT_SELECT_WORDS, VT_SELECT_LINES };
 
 typedef struct vtscreen {
     int cols, rows;
@@ -47,6 +55,10 @@ typedef struct vtscreen {
     vt_cell_t *hist;            // hist_max * hist_cols, a ring
     int hist_cols, hist_max, hist_start, hist_len;
     int view;                   // lines scrolled back (0: the live screen)
+    int64_t first_line;         // number of the screen's top line
+    int sel_mode;               // VT_SELECT_*
+    vt_pos_t sel_start, sel_end;    // the selection is between them
+    vt_pos_t sel_from, sel_to;  // what the first click took (a word, a line)
     int cx, cy, wrap_pending;
     int saved_cx, saved_cy;
     uint8_t cur_fg, cur_bg, cur_attr;
@@ -86,6 +98,20 @@ void vt_mark_row(vtscreen_t *vt, int y);
 
 void vt_set_view(vtscreen_t *vt, int lines_back);  // 0: the live screen
 void vt_scroll_view(vtscreen_t *vt, int delta);     // > 0 back in time
+
+// Selection. start: a press at cell (x, y) of the view, right: in its right half;
+// mode: by characters, words or lines. extend: the pointer moved there (x, y may
+// be outside). It ends when the program changes the text under it
+void vt_select_start(vtscreen_t *vt, int x, int y, int right, int mode);
+void vt_select_extend(vtscreen_t *vt, int x, int y, int right);
+void vt_select_all(vtscreen_t *vt);         // with the scrollback
+void vt_select_clear(vtscreen_t *vt);
+int vt_has_selection(const vtscreen_t *vt);
+int vt_is_selected(const vtscreen_t *vt, int x, int y);     // the cell of the view
+// The text, UTF-8, malloc'd and 0-terminated: wrapped rows joined, blanks at the
+// end of a line left out, no line break at the end (a pasted command waits for
+// Enter). NULL if nothing is selected
+char *vt_selection_text(vtscreen_t *vt, size_t *length);
 
 // UTF-8: decodes one code point at s (n bytes); *len gets its length (>= 1).
 // U+FFFD for a bad sequence

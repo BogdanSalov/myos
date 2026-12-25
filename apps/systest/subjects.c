@@ -1,6 +1,6 @@
 /*
  * systest: subjects (kernel/proc/subject.c), the identity of clients in init's
- * service registry and authd. test_subjects(self, check) is called by main in
+ * service registry, authd and clipd. test_subjects(self, check) is called by main in
  * systest.c; subject_child() runs the "subject ..." modes of its children
  */
 
@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <libsys.h>
 #include <auth.h>
+#include <clipboard.h>
 
 typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
@@ -239,6 +240,61 @@ static void test_authd(mx_handle_t root, mx_handle_t user) {
     exit_code(proc);
 }
 
+/* ---- clipd ---- */
+
+static int clip_is(mx_handle_t reg, const char *want) {
+    char *text;
+    size_t n;
+    if(clipboard_get(reg, CLIPBOARD_TEXT, &text, &n) != MX_OK)
+        return want == NULL;
+    int same = want && n == strlen(want) && strcmp(text, want) == 0;
+    free(text);
+    return same;
+}
+
+static void test_clipd(mx_handle_t root, mx_handle_t user) {
+    char *argv[] = { "/apps/core/clipd", NULL };
+    mx_handle_t reg = MX_HANDLE_INVALID, proc = MX_HANDLE_INVALID, ch = MX_HANDLE_INVALID, vmo = MX_HANDLE_INVALID;
+    mx_status_t st = mx_svc_clone(root, &reg);
+    if(st == MX_OK) {
+        mx_spawn_t s = { argv[0], argv, environ, &reg, 1, 0, NULL };
+        st = mx_spawn(&s, &proc);
+    }
+    for(int i = 0; st == MX_OK && i < 100 && (st = mx_svc_connect(root, CLIPBOARD_SERVICE_NAME, &ch)) != MX_OK; i++) {
+        mx_nanosleep(MX_MSEC(20));
+        st = MX_OK;
+    }
+    if(ch == MX_HANDLE_INVALID) {
+        check("clipd starts", 0);
+        return;
+    }
+    check("clipd: text goes from one program to another", clip_is(root, NULL) &&
+          clipboard_set(root, CLIPBOARD_TEXT, "first", 5) == MX_OK && clip_is(root, "first"));
+    check("clipd: every subject has its own", clip_is(user, NULL) &&
+          clipboard_set(user, CLIPBOARD_TEXT, "mine", 4) == MX_OK && clip_is(user, "mine") && clip_is(root, "first"));
+
+    // The sender still has its VMO, a reader gets one it can't change
+    clipboard_msg_t req = { CLIPBOARD_OP_SET, 0, CLIPBOARD_TEXT, 4 }, rep = {0};
+    mx_handle_t give = MX_HANDLE_INVALID, got = MX_HANDLE_INVALID;
+    uint32_t nb = 0, nh = 0;
+    uint64_t done = 0;
+    mx_channel_call_args_t set = { &req, &give, sizeof(req), 1, &rep, &got, sizeof(rep), 1 };
+    int ok = mx_vmo_create(4, 0, &vmo) == MX_OK && mx_vmo_write(vmo, "good", 0, 4, &done) == MX_OK &&
+             mx_handle_duplicate(vmo, MX_RIGHT_SAME_RIGHTS, &give) == MX_OK &&
+             mx_channel_call(ch, &set, MX_SEC(5), &nb, &nh) == MX_OK && rep.status == MX_OK && nh == 0 &&
+             mx_vmo_write(vmo, "evil", 0, 4, &done) == MX_OK && clip_is(root, "good");
+    req = (clipboard_msg_t) { CLIPBOARD_OP_GET, 0, CLIPBOARD_TEXT, 0 };
+    mx_channel_call_args_t get = { &req, NULL, sizeof(req), 0, &rep, &got, sizeof(rep), 1 };
+    ok = ok && mx_channel_call(ch, &get, MX_SEC(5), &nb, &nh) == MX_OK && rep.status == MX_OK && nh == 1 &&
+         mx_vmo_write(got, "evil", 0, 4, &done) == MX_ERR_ACCESS_DENIED && clip_is(root, "good");
+    check("clipd: nobody can change what was copied", ok);
+    mx_handle_close(vmo);
+    mx_handle_close(got);
+    mx_handle_close(ch);
+    mx_process_kill(proc);
+    exit_code(proc);
+}
+
 void test_subjects(char *self, check_fn chk) {
     check = chk;
     mx_handle_t s = MX_HANDLE_INVALID, h = MX_HANDLE_INVALID, p = MX_HANDLE_INVALID;
@@ -281,6 +337,7 @@ void test_subjects(char *self, check_fn chk) {
     if(mx_svc_root(&root) == MX_OK && mx_svc_clone_as(root, s, &user) == MX_OK) {
         test_identity(root, user, info.koid);
         test_authd(root, user);
+        test_clipd(root, user);
         mx_handle_close(user);
     } else {
         printf("subject: no registry channel (not started by init), registry and authd not checked\n");

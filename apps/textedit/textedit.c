@@ -61,7 +61,7 @@ static const gui_file_filter_t filters[] = {
 
 static const gui_menubar_menu_t menus[] = {
     GUI_MENUBAR_MENU("&File", file_menu),
-    GUI_MENUBAR_MENU("&Edit", gui_text_area_edit_menu),
+    GUI_MENUBAR_MENU("&Edit", gui_edit_menu),
     GUI_MENUBAR_MENU("&View", view_menu),
 };
 

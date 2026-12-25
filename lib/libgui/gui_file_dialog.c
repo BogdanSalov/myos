@@ -1080,6 +1080,11 @@ int gui_file_dialog_event(const gui_event_t *ev) {
         settle();
         return 1;
     }
+    if(ev->type == GUI_NONE) {
+        /* An item of that menu ran inside gui_event. */
+        settle();
+        return 0;
+    }
     if(ev->win != dlg.win->id) return 0;
     switch(ev->type) {
     case GUI_CLOSE:

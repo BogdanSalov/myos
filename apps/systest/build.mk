@@ -9,4 +9,4 @@ $(MUSL_OBJ)/kernel/drivers/net/mt7921e_resources.o: private MUSL_CFLAGS += -DMT7
 $(MUSL_OBJ)/apps/systest/wpa2.o: private MUSL_CFLAGS += -I kernel/include
 
 $(BIN)/systest: $(addprefix $(MUSL_OBJ)/apps/systest/,systest.o threads.o kobjects.o tasks.o subjects.o wpa2.o) $(SYSTEST_WIFI) \
-	$(addprefix $(ULIB)/,libgui.so libmyos.so libinput.so libseat.so libvtscreen.so libproctext.so libauth.so libsys.so)
+	$(addprefix $(ULIB)/,libgui.so libmyos.so libinput.so libseat.so libvtscreen.so libproctext.so libauth.so libclipboard.so libsys.so)

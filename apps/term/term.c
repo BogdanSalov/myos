@@ -14,6 +14,12 @@
  * shared with consoled. Both use the installed TrueType fonts.
  * Shift+PageUp / PageDown and the wheel scroll back. A resize of the window
  * changes the size of the pty (SIGWINCH).
+ *
+ * The mouse selects text: drag, double click for words, triple for lines,
+ * Shift+click extends; past the edge the view scrolls. Ctrl+Shift+C copies,
+ * Ctrl+Shift+V (Shift+Insert) pastes, a right click opens the menu. The clipboard
+ * is the one of all programs (lib/libgui/include/gui_edit.h). Programs with
+ * full screens work the same: there is no mouse reporting to them.
  */
 
 #include <stdio.h>
@@ -30,6 +36,8 @@
 #include <sys/wait.h>
 #include <myos.h>
 #include <gui.h>
+#include <gui_edit.h>
+#include <gui_menu.h>
 #include <input.h>
 #include <gui_text.h>
 #include <vtscreen.h>
@@ -38,6 +46,7 @@
 
 #define PAD         4           // pixels around the text
 #define HISTORY     1000        // lines kept for the scroll back
+#define SCROLL_MS   40          // a line per this time while selecting past the edge
 
 typedef vt_cell_t cell_t;
 
@@ -51,6 +60,35 @@ static int focused = 1;
 static int master = -1, child = -1;
 static mx_handle_t child_handle = MX_HANDLE_INVALID;
 extern char **environ;
+
+// What was typed and pasted and the terminal has no room for yet: a program
+// reads a long paste piece by piece
+static char *input;
+static size_t input_off, input_len, input_size;     // [off, len) is left to write
+
+static void flush_input(void) {
+    while(input_off < input_len) {
+        ssize_t n = write(master, input + input_off, input_len - input_off);
+        if(n <= 0)
+            return;
+        input_off += (size_t) n;
+    }
+    input_off = input_len = 0;
+}
+
+static void send_input(const char *s, size_t n) {
+    if(input_len + n > input_size) {
+        size_t size = (input_len + n) * 2;
+        char *p = realloc(input, size);
+        if(p == NULL)
+            return;
+        input = p;
+        input_size = size;
+    }
+    memcpy(input + input_len, s, n);
+    input_len += n;
+    flush_input();
+}
 
 static void reply(void *ctx, const char *s, int n) {
     (void) ctx;
@@ -71,10 +109,14 @@ static void render() {
         if(!vt_take_span(&vt, y, &span)) continue;
         gui_redraw_add(&damage, win, (gui_rect_t){PAD + span.first * cw, PAD + y * ch,
                                                  (span.end - span.first) * cw, ch});
-        for(int x = span.first; x < span.end; x++)
+        for(int x = span.first; x < span.end; x++) {
+            cell_t cell = vt_cell(&vt, x, y);
+            if(vt_is_selected(&vt, x, y))
+                cell.attr ^= VT_REVERSE;
             gui_terminal_cell(&win->canvas, PAD + x * cw, PAD + y * ch, scale,
-                              vt_cell(&vt, x, y), !vt_is_cursor(&vt, x, y) ?
+                              cell, !vt_is_cursor(&vt, x, y) ?
                               GUI_CURSOR_NONE : focused ? GUI_CURSOR_BLOCK : GUI_CURSOR_OUTLINE);
+        }
     }
     int result = 0;
     if(all) result = gui_damage(win, 0, 0, win->canvas.width, win->canvas.height);
@@ -95,6 +137,112 @@ static int set_size(int c, int r) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Selection, clipboard                                                      */
+/* ------------------------------------------------------------------------- */
+
+static int selecting;                   // the left button is held
+static int mouse_x, mouse_y;            // where, in the window
+static unsigned long last_scroll;
+
+static void copy(void) {
+    size_t n;
+    char *text = vt_selection_text(&vt, &n);
+    if(text)
+        gui_clipboard_set(text, n);
+    free(text);
+}
+
+static void paste(void) {
+    size_t n, out = 0;
+    char *text = gui_clipboard_get(&n);
+    if(text == NULL)
+        return;
+    // As if typed: Enter is CR. No control characters, which could be commands
+    // to the program (Ctrl+C, escape sequences)
+    for(size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char) text[i];
+        if(c == '\n')
+            text[out++] = '\r';
+        else if((c >= 32 && c != 127) || c == '\t' || c == '\r')
+            text[out++] = (char) c;
+    }
+    vt_set_view(&vt, 0);
+    send_input(text, out);
+    free(text);
+}
+
+static void edit_command(int id, void *data) {
+    (void) data;
+    switch(id) {
+        case GUI_EDIT_COPY: copy(); break;
+        case GUI_EDIT_PASTE: paste(); break;
+        case GUI_EDIT_SELECT_ALL: vt_select_all(&vt); break;
+    }
+}
+
+static void edit_menu(int x, int y) {
+    const gui_menu_item_t items[] = {
+        {"&Copy", "Ctrl+Shift+C", GUI_EDIT_COPY, vt_has_selection(&vt) ? 0 : GUI_MENU_DISABLED},
+        {"&Paste", "Ctrl+Shift+V", GUI_EDIT_PASTE, gui_clipboard_has_text() ? 0 : GUI_MENU_DISABLED},
+        GUI_MENU_SEP,
+        {"Select &all", NULL, GUI_EDIT_SELECT_ALL, 0},
+    };
+    gui_menu_open(win, x, y, items, sizeof(items) / sizeof(items[0]), edit_command, NULL);
+}
+
+// The cell under the pointer (outside the grid: < 0 or past the end), and
+// whether it is over its right half
+static void mouse_cell(int *x, int *y, int *right) {
+    int px = mouse_x - PAD, py = mouse_y - PAD;
+    *x = px < 0 ? -1 : px / cw;
+    *y = py < 0 ? -1 : py / ch;
+    *right = px >= 0 && px % cw >= cw / 2;
+}
+
+static void extend_selection(void) {
+    int x, y, right;
+    mouse_cell(&x, &y, &right);
+    vt_select_extend(&vt, x, y, right);
+}
+
+static void mouse_button(gui_event_t *ev) {
+    static unsigned long last_click;
+    static int clicks, last_x, last_y;
+    if(ev->code == BTN_RIGHT && ev->value)
+        edit_menu(ev->x, ev->y);
+    if(ev->code != BTN_LEFT)
+        return;
+    mouse_x = ev->x;
+    mouse_y = ev->y;
+    selecting = ev->value;
+    if(!ev->value)
+        return;
+    int x, y, right;
+    mouse_cell(&x, &y, &right);
+    if((ev->mods & INPUT_MOD_SHIFT) && vt_has_selection(&vt)) {
+        vt_select_extend(&vt, x, y, right);
+        return;
+    }
+    unsigned long now = ticks();
+    clicks = now - last_click <= GUI_EDIT_DOUBLE_CLICK_MS && x == last_x && y == last_y ? clicks % 3 + 1 : 1;
+    last_click = now;
+    last_x = x;
+    last_y = y;
+    vt_select_start(&vt, x, y, right, clicks == 3 ? VT_SELECT_LINES :
+                    clicks == 2 ? VT_SELECT_WORDS : VT_SELECT_CHARS);
+}
+
+// The pointer is held above or below the text: the view follows
+static void scroll_selection(void) {
+    int up = mouse_y < PAD, down = mouse_y >= PAD + rows * ch;
+    if(!selecting || (!up && !down) || ticks() - last_scroll < SCROLL_MS)
+        return;
+    last_scroll = ticks();
+    vt_scroll_view(&vt, up ? 1 : -1);
+    extend_selection();
+}
+
+/* ------------------------------------------------------------------------- */
 /* Keys                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -104,6 +252,17 @@ static void key(gui_event_t *ev) {
     int shift = ev->mods & INPUT_MOD_SHIFT;
     if(shift && (ev->code == KC_PAGEUP || ev->code == KC_PAGEDOWN)) {
         vt_scroll_view(&vt, (ev->code == KC_PAGEUP ? 1 : -1) * (rows / 2 > 0 ? rows / 2 : 1));
+        return;
+    }
+    int mods = ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_SHIFT | INPUT_MOD_ALT);
+    if((mods == (INPUT_MOD_CTRL | INPUT_MOD_SHIFT) && ev->code == KC_C) ||
+       (mods == INPUT_MOD_CTRL && ev->code == KC_INSERT)) {
+        copy();
+        return;
+    }
+    if((mods == (INPUT_MOD_CTRL | INPUT_MOD_SHIFT) && ev->code == KC_V) ||
+       (mods == INPUT_MOD_SHIFT && ev->code == KC_INSERT)) {
+        paste();
         return;
     }
     // The compositor's keymap gave the character (layout, Caps Lock, AltGr): only
@@ -119,7 +278,9 @@ static void key(gui_event_t *ev) {
     }
     if(n > 0) {
         vt_set_view(&vt, 0);
-        write(master, b, n);
+        if(b[0] == 3)
+            input_off = input_len = 0;  // Ctrl+C also stops a paste under way
+        send_input(b, (size_t) n);
     }
 }
 
@@ -250,6 +411,8 @@ int main(int argc, char **argv) {
     static unsigned char buf[4096];
     int done = 0;
     while(!done) {
+        flush_input();
+        scroll_selection();
         if(!win->frame_pending && vt_any_dirty(&vt))
             render();
         struct pollfd pf = { master, POLLIN, 0 };
@@ -259,7 +422,8 @@ int main(int argc, char **argv) {
             long n = read(master, buf, sizeof(buf));
             if(n > 0) {
                 vt_feed(&vt, buf, (int) n);
-                vt_set_view(&vt, 0);
+                if(!selecting)
+                    vt_set_view(&vt, 0);
             } else if(n < 0 && errno != EAGAIN && errno != EINTR) {
                 done = 1;       // the program and everything it started ended
             }
@@ -273,6 +437,16 @@ int main(int argc, char **argv) {
                     break;
                 case GUI_WHEEL:
                     vt_scroll_view(&vt, ev.value * 3);
+                    break;
+                case GUI_BUTTON:
+                    mouse_button(&ev);
+                    break;
+                case GUI_MOTION:
+                    if(selecting) {
+                        mouse_x = ev.x;
+                        mouse_y = ev.y;
+                        extend_selection();
+                    }
                     break;
                 case GUI_FOCUS:
                     focused = ev.value;

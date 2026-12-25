@@ -14,10 +14,6 @@
 #define SCROLLBAR_W  8
 #define DOUBLE_CLICK_MS 400
 
-/* One clipboard for every edit of the process (no system clipboard yet). */
-static char *clipboard;
-static size_t clipboard_len;
-
 static int is_cont(unsigned char c) {
     return (c & 0xc0) == 0x80;
 }
@@ -308,17 +304,10 @@ static int delete_selection(gui_text_area_t *e) {
     return replace(e, lo, hi, "", 0) < 0 ? -1 : 1;
 }
 
-static void copy_selection(gui_text_area_t *e) {
+static int copy_selection(const gui_text_area_t *e) {
     size_t lo, hi;
     selection(e, &lo, &hi);
-    if(lo == hi) return;
-    char *copy = malloc(hi - lo + 1);
-    if(!copy) return;
-    memcpy(copy, e->text + lo, hi - lo);
-    copy[hi - lo] = 0;
-    free(clipboard);
-    clipboard = copy;
-    clipboard_len = hi - lo;
+    return gui_clipboard_set(e->text + lo, hi - lo);
 }
 
 void gui_text_area_select_all(gui_text_area_t *e) {
@@ -333,13 +322,13 @@ int gui_text_area_can(const gui_text_area_t *e, int command) {
     size_t lo, hi;
     selection(e, &lo, &hi);
     switch(command) {
-    case GUI_TEXT_AREA_CUT:
-    case GUI_TEXT_AREA_COPY:
-    case GUI_TEXT_AREA_DELETE:
+    case GUI_EDIT_CUT:
+    case GUI_EDIT_COPY:
+    case GUI_EDIT_DELETE:
         return lo != hi;
-    case GUI_TEXT_AREA_PASTE:
-        return clipboard_len != 0;
-    case GUI_TEXT_AREA_SELECT_ALL:
+    case GUI_EDIT_PASTE:
+        return gui_clipboard_has_text();
+    case GUI_EDIT_SELECT_ALL:
         return e->length != 0;
     }
     return 0;
@@ -350,23 +339,28 @@ int gui_text_area_command(gui_text_area_t *e, int command) {
     selection(e, &lo, &hi);
     int changed;
     switch(command) {
-    case GUI_TEXT_AREA_SELECT_ALL:
+    case GUI_EDIT_SELECT_ALL:
         gui_text_area_select_all(e);
         return 0;
-    case GUI_TEXT_AREA_COPY:
-        copy_selection(e);
-        return 0;
-    case GUI_TEXT_AREA_CUT:
-        copy_selection(e);
+    case GUI_EDIT_COPY:
+        return copy_selection(e);
+    case GUI_EDIT_CUT:
+        /* Not stored: keep the text. */
+        if(copy_selection(e) < 0) return -1;
         /* fall through */
-    case GUI_TEXT_AREA_DELETE:
+    case GUI_EDIT_DELETE:
         changed = delete_selection(e);
         if(changed <= 0) return changed;
         break;
-    case GUI_TEXT_AREA_PASTE:
-        if(!clipboard_len) return 0;
-        if(replace(e, lo, hi, clipboard, clipboard_len) < 0) return -1;
+    case GUI_EDIT_PASTE: {
+        size_t n;
+        char *text = gui_clipboard_get(&n);
+        if(!text) return 0;
+        changed = replace(e, lo, hi, text, n);
+        free(text);
+        if(changed < 0) return -1;
         break;
+    }
     default:
         return -1;
     }
@@ -376,24 +370,15 @@ int gui_text_area_command(gui_text_area_t *e, int command) {
     return 0;
 }
 
-const gui_menu_item_t gui_text_area_edit_menu[GUI_TEXT_AREA_EDIT_ITEMS] = {
-    {"Cu&t", "Ctrl+X", GUI_TEXT_AREA_CUT, 0},
-    {"&Copy", "Ctrl+C", GUI_TEXT_AREA_COPY, 0},
-    {"&Paste", "Ctrl+V", GUI_TEXT_AREA_PASTE, 0},
-    {"&Delete", "Del", GUI_TEXT_AREA_DELETE, 0},
-    GUI_MENU_SEP,
-    {"Select &all", "Ctrl+A", GUI_TEXT_AREA_SELECT_ALL, 0},
-};
-
 unsigned gui_text_area_item_state(const gui_text_area_t *e, int id) {
-    if(id < GUI_TEXT_AREA_CUT || id > GUI_TEXT_AREA_SELECT_ALL) return 0;
+    if(id < GUI_EDIT_CUT || id > GUI_EDIT_SELECT_ALL) return 0;
     return gui_text_area_can(e, id) ? 0 : GUI_MENU_DISABLED;
 }
 
 int gui_text_area_menu_items(const gui_text_area_t *e, gui_menu_item_t *out, int max) {
-    const gui_menu_item_t *items = gui_text_area_edit_menu;
+    const gui_menu_item_t *items = gui_edit_menu;
     int n = 0;
-    for(int i = 0; i < GUI_TEXT_AREA_EDIT_ITEMS && n < max; i++) {
+    for(int i = 0; i < GUI_EDIT_ITEMS && n < max; i++) {
         out[n] = items[i];
         if(!(out[n].flags & GUI_MENU_SEPARATOR))
             out[n].flags |= gui_text_area_item_state(e, out[n].id);
@@ -402,30 +387,16 @@ int gui_text_area_menu_items(const gui_text_area_t *e, gui_menu_item_t *out, int
     return n;
 }
 
-static void menu_activate(int id, void *data) {
-    gui_text_area_command(data, id);
+static int menu_can(const gui_widget_t *widget, int command) {
+    return gui_text_area_can((const gui_text_area_t *)widget, command);
+}
+
+static int menu_run(gui_widget_t *widget, int command) {
+    return gui_text_area_command((gui_text_area_t *)widget, command);
 }
 
 int gui_text_area_context_menu(gui_widget_t *widget, int x, int y) {
-    gui_text_area_t *e = (gui_text_area_t *)widget;
-    if(!widget->tree) return 0;
-    gui_menu_item_t items[8];
-    int n = gui_text_area_menu_items(e, items, 8);
-    return gui_menu_open(widget->tree->window, x, y, items, n, menu_activate, e) == 0;
-}
-
-static int is_word(unsigned char c) {
-    return c >= 0x80 || c == '_' || (c >= '0' && c <= '9') ||
-           (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
-static void select_word(gui_text_area_t *e, size_t pos) {
-    size_t lo = pos, hi = pos;
-    while(lo > 0 && is_word((unsigned char)e->text[lo - 1])) lo--;
-    while(hi < e->length && is_word((unsigned char)e->text[hi])) hi++;
-    while(lo > 0 && is_cont((unsigned char)e->text[lo])) lo--;
-    e->anchor = lo;
-    e->cursor = hi;
+    return gui_edit_open_menu(widget, x, y, 0, menu_can, menu_run);
 }
 
 static size_t pos_at_point(gui_text_area_t *e, int wx, int wy) {
@@ -477,21 +448,14 @@ static int key_event(gui_text_area_t *e, const gui_event_t *ev) {
     selection(e, &lo, &hi);
     uint32_t ch = ev->ch;
 
+    int command = gui_edit_key(ev);
+    if((command == GUI_EDIT_COPY || command == GUI_EDIT_CUT) && lo == hi)
+        command = 0;    /* Shift+Delete deletes; Ctrl+C may be for a label's selection. */
+    if(command) {
+        gui_text_area_command(e, command);
+        return 1;
+    }
     if(ctrl && !(ev->mods & INPUT_MOD_ALT)) {
-        switch(ev->code) {
-        case KC_A:
-            gui_text_area_command(e, GUI_TEXT_AREA_SELECT_ALL);
-            return 1;
-        case KC_C:
-            gui_text_area_command(e, GUI_TEXT_AREA_COPY);
-            return 1;
-        case KC_X:
-            gui_text_area_command(e, GUI_TEXT_AREA_CUT);
-            return 1;
-        case KC_V:
-            gui_text_area_command(e, GUI_TEXT_AREA_PASTE);
-            return 1;
-        }
         if(ch == KEY_HOME || ch == KEY_END) {
             e->cursor = ch == KEY_HOME ? 0 : e->length;
             goto moved;
@@ -594,7 +558,7 @@ static int edit_event(gui_widget_t *widget, const gui_event_t *ev) {
             size_t pos = pos_at_point(e, ev->x, ev->y);
             unsigned long now = ticks();
             if(pos == e->last_click_pos && now - e->last_click <= DOUBLE_CLICK_MS) {
-                select_word(e, pos);
+                gui_edit_word(e->text, e->length, pos, &e->anchor, &e->cursor);
                 e->last_click = 0;
             } else {
                 e->cursor = pos;
@@ -613,6 +577,8 @@ static int edit_event(gui_widget_t *widget, const gui_event_t *ev) {
         {
             size_t pos = pos_at_point(e, ev->x, ev->y);
             if(pos == e->cursor) return 1;
+            /* The pointer trembling after a double click keeps the word. */
+            if(!e->last_click && pos == e->last_click_pos) return 1;
             e->cursor = pos;
             e->goal_x = -1;
             reveal(e);
