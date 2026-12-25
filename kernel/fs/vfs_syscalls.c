@@ -283,7 +283,8 @@ uint64_t sys_faccessat(uint64_t dirfd, uint64_t path, uint64_t mode, uint64_t fl
         r = vfs_stat(abs, &vs);
         if(r == 0 && slash && vs.type != FS_DIR)
             r = -ENOTDIR;
-        uint32_t want = ((mode & (R_OK | X_OK)) ? H_SUBJECT_PATH_READ : 0) | ((mode & W_OK) ? H_SUBJECT_PATH_WRITE : 0);
+        uint32_t see = vs.type == FS_DIR ? H_SUBJECT_PATH_LIST : H_SUBJECT_PATH_READ;
+        uint32_t want = ((mode & (R_OK | X_OK)) ? see : 0) | ((mode & W_OK) ? H_SUBJECT_PATH_WRITE : 0);
         if(r == 0 && subject_path_check(abs, want) < 0)
             r = -EACCES;
     }
