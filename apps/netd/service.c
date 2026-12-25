@@ -20,6 +20,7 @@
 typedef struct {
     mx_handle_t channel;
     uint32_t generation;        /* a late reply goes only to the client that asked */
+    int may_change;             /* the system, or a subject with MX_PRIV_NET */
 } client_t;
 
 typedef struct {
@@ -67,9 +68,14 @@ void service_wait_add(mx_waitset_t *ws, mx_time_t *deadline) {
 
 void service_accept(void) {
     for(;;) {
-        mx_handle_t channel;
-        if(mx_svc_accept(service, 0, &channel) != MX_OK)
+        mx_handle_t channel, subject;
+        if(mx_svc_accept_client(service, 0, &channel, &subject) != MX_OK)
             return;
+        mx_subject_info_t who;
+        int may_change = subject == MX_HANDLE_INVALID ||
+                         (mx_subject_get_info(subject, &who) == MX_OK && (who.privs & MX_PRIV_NET));
+        if(subject != MX_HANDLE_INVALID)
+            mx_handle_close(subject);
         uint32_t slot;
         for(slot = 0; slot < CLIENTS; slot++)
             if(clients[slot].channel == MX_HANDLE_INVALID)
@@ -80,6 +86,7 @@ void service_accept(void) {
         }
         clients[slot].channel = channel;
         clients[slot].generation = ++generations;
+        clients[slot].may_change = may_change;
     }
 }
 
@@ -215,11 +222,27 @@ typedef struct {
     uint32_t count, total, length;
 } result_t;
 
+/* The requests that change something: everybody may look and resolve names */
+static int is_change(uint16_t op) {
+    switch(op) {
+    case NETD_OP_SET_UP: case NETD_OP_SET_MTU: case NETD_OP_SET_CONFIG:
+    case NETD_OP_ROUTE_ADD: case NETD_OP_ROUTE_DELETE: case NETD_OP_SET_DNS:
+    case NETD_OP_WIFI_SCAN: case NETD_OP_WIFI_JOIN: case NETD_OP_WIFI_CONNECT_BSS:
+    case NETD_OP_WIFI_DISCONNECT: case NETD_OP_WIFI_FORGET:
+        return 1;
+    }
+    return 0;
+}
+
 static result_t handle(uint32_t slot, const netd_header_t *h, const void *body,
                        uint32_t body_len, mx_handle_t handle_in, int *handle_taken,
                        uint8_t *out, uint32_t room) {
     result_t r = {0, 0, 0, 0};
     iface_t *f = NULL;
+    if(is_change(h->op) && !clients[slot].may_change) {
+        r.status = -EPERM;
+        return r;
+    }
     switch(h->op) {
     case NETD_OP_GET_INTERFACE: case NETD_OP_SET_UP: case NETD_OP_SET_MTU:
     case NETD_OP_SET_CONFIG: case NETD_OP_GET_LEASE:

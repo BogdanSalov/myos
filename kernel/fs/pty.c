@@ -25,8 +25,12 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <shared/termios.h>
+#include <proc/subject.h>
 
 static int master_open[PTY_MAX];    // tty lock held
+// Whose terminal it is: who opened the master (NULL: the system). Changed with
+// the tty lock held, one reference
+static subject_t *master_subject[PTY_MAX];
 
 static void pty_closed(tty_t *t);
 static const tty_driver_t pty_driver = { .output = NULL, .closed = pty_closed };
@@ -58,6 +62,7 @@ static int ptmx_open(vfile_t *f) {
     uint64_t flags;
     tty_lock_all(&flags);
     master_open[t->index] = 1;
+    master_subject[t->index] = subject_get(subject_current());
     tty_unlock_all(flags);
     f->priv = t;
     return 0;
@@ -70,7 +75,10 @@ static void ptmx_close(vfile_t *f) {
     uint64_t flags;
     tty_lock_all(&flags);
     master_open[t->index] = 0;
+    subject_t *s = master_subject[t->index];
+    master_subject[t->index] = NULL;
     tty_unlock_all(flags);
+    subject_put(s);
     f->priv = NULL;
     tty_hangup(t);
     maybe_release(t);
@@ -138,11 +146,23 @@ static tty_t *pty_tty(int idx) {
     return t;
 }
 
+// The terminals of other subjects are closed to a program, unless one is its
+// own controlling terminal (a login shell on a pty of the system)
+static int may_open(tty_t *t) {
+    uint64_t flags;
+    tty_lock_all(&flags);
+    int ok = subject_within(master_subject[t->index], subject_current()) || tty_is_ctty(get_cur_proc(), t);
+    tty_unlock_all(flags);
+    return ok;
+}
+
 static int pts_open(vfile_t *f) {
     int idx = (int) (uintptr_t) f->vn->priv;
     tty_t *t = pty_tty(idx);
     if(t == NULL)
         return -EIO;
+    if(!may_open(t))
+        return -EACCES;
     int r = tty_open(t, f);
     if(r == 0)
         f->priv = t;

@@ -14,6 +14,7 @@
 #include <shared/errno.h>
 #include <shared/netinet/in.h>
 #include <shared/net/netctl.h>
+#include <proc/subject.h>
 
 static spinlock_t inet_lock = SPINLOCK_INIT("devinet");
 
@@ -121,6 +122,8 @@ int devinet_ioctl(uint64_t req, void *uarg) {
     default:
         return -ENOIOCTLCMD;
     }
+    if((req == SIOCSIFADDR || req == SIOCSIFNETMASK) && !subject_privileged(H_SUBJECT_PRIV_NET))
+        return -EPERM;
     struct ifreq r;
     if(copy_from_user(&r, uarg, sizeof(r)) < 0)
         return -EFAULT;

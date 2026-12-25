@@ -29,6 +29,7 @@
 #include <shared/errno.h>
 #include <proc/waitq.h>
 #include <arch/x86_64/clock.h>
+#include <proc/subject.h>
 
 #define RED_ZONE        128
 #define UNCATCHABLE     ksig(SIGKILL)
@@ -162,6 +163,8 @@ int thread_signal_tid(int tgid, int tid, int sig) {
     int r = 0;
     if(t == NULL || t->state == PROC_STOPPED || !is_user(p) || (tgid > 0 && p->thread_list->pid != tgid)) {
         r = -ESRCH;
+    } else if(!subject_controls(p)) {
+        r = -EPERM;
     } else if(sig == 0) {
         // Only checks that the thread exists
     } else if(p->thread_list->pid == INIT_PID &&
@@ -184,30 +187,42 @@ int thread_signal_tid(int tgid, int tid, int sig) {
     return r;
 }
 
-int proc_signal_pid(int pid, int sig) {
-    if(pid > 0) {
-        process_t *p = proc_get(pid);
-        int r = proc_signal(p, sig);
-        proc_put(p);
-        return r;
-    }
-    if(pid == 0)
-        return 0;
-    // A process group
+// To the group pgid; caller: only to the processes its subject controls.
+// Returns how many got it, *found: how many there are
+static int signal_group(int pgid, int sig, int caller, int *found) {
     int pids[64], n = 0, sent = 0;
     uint64_t flags = sched_lock_irqsave();
     process_t *p = get_cur_proc();
     int count = get_nproc();
     for(int i = 0; i < count && n < 64; i++, p = p->next)
-        if(p->pgid == -pid && is_user(p) && p->thread_list)
+        if(p->pgid == pgid && is_user(p) && p->thread_list)
             pids[n++] = p->thread_list->pid;
     sched_unlock_irqrestore(flags);
     for(int i = 0; i < n; i++) {
         process_t *q = proc_get(pids[i]);
-        sent += proc_signal(q, sig);
+        if(q && (!caller || subject_controls(q)))
+            sent += proc_signal(q, sig);
         proc_put(q);
     }
+    *found = n;
     return sent;
+}
+
+int proc_signal_pid(int pid, int sig) {
+    int found;
+    if(pid <= 0)
+        return pid ? signal_group(-pid, sig, 0, &found) : 0;
+    process_t *p = proc_get(pid);
+    int r = proc_signal(p, sig);
+    proc_put(p);
+    return r;
+}
+
+int proc_signal_group(int pid, int sig) {
+    int found = 0;
+    if(pid && signal_group(-pid, sig, 1, &found) > 0)
+        return 0;
+    return found ? -EPERM : -ESRCH;
 }
 
 /**

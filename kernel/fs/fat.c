@@ -1034,7 +1034,13 @@ static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attrs,
     int n_lfn = 0;
 
     if(fits_short_name(name)) {
+        // The 8.3 entry has no case and reads as lower case: a name with capital
+        // letters gets a long one too. No "~1" then: the two are the same name for
+        // the path rules of a subject (kernel/proc/subject.c), which ignore the case
         to_dos_file_name((char *) name, (char *) d.filename);
+        for(char *c = name; *c; c++)
+            if(lower((uint8_t) *c) != (uint8_t) *c)
+                n_lfn = (strlen(name) + LFN_CHARS - 1) / LFN_CHARS;
     } else {
         if(!make_alias(fs, dir, name, d.filename))
             return 0;

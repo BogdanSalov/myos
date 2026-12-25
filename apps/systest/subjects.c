@@ -1,0 +1,277 @@
+/*
+ * systest: subjects (kernel/proc/subject.c), the identity of clients in init's
+ * service registry and authd. test_subjects(self, check) is called by main in
+ * systest.c; subject_child() runs the "subject ..." modes of its children
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <dirent.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <libsys.h>
+#include <auth.h>
+
+typedef void (*check_fn)(char *what, int ok);
+static check_fn check;
+
+#define DIR_T   "/tmp/subj"
+#define BADGE   ((5ULL << 32) | 7)
+
+extern char **environ;
+
+/* ---- The children: run in the restricted subject, count what is wrong ---- */
+
+static int wrong;
+
+static void expect(const char *what, int ok) {
+    if(!ok) {
+        printf("  subject child: FAIL %s (errno %d)\n", what, errno);
+        wrong++;
+    }
+}
+
+static int denied(int r) {
+    return r < 0 && errno == EACCES;
+}
+
+static int can_open(const char *path, int flags) {
+    int fd = open(path, flags, 0644);
+    if(fd >= 0)
+        close(fd);
+    return fd >= 0 ? 0 : -1;
+}
+
+// "subject deep": in a subject derived by the restricted one, with nothing taken away
+static int child_deep(void) {
+    expect("a derived subject can't write what its parent can't", denied(can_open(DIR_T "/a", O_WRONLY)));
+    expect("a derived subject can't see what its parent can't", denied(can_open(DIR_T "/open/shut/b", O_RDONLY)));
+    expect("a derived subject can't signal its parent's processes", kill(getppid(), 0) == -1 && errno == EPERM);
+    return wrong;
+}
+
+// "subject wait": until it is killed
+static int child_wait(void) {
+    sleep(60);
+    return 1;
+}
+
+static mx_status_t run(char *self, char *mode, mx_handle_t subject, mx_handle_t *proc) {
+    char *argv[] = { self, "subject", mode, NULL };
+    mx_spawn_t s = { self, argv, environ, NULL, 0, 0, NULL };
+    return mx_spawn_as(&s, subject, proc);
+}
+
+static int exit_code(mx_handle_t proc) {
+    int32_t status = -1;
+    mx_status_t st = mx_process_wait(proc, MX_SEC(20), &status);
+    mx_handle_close(proc);
+    return st == MX_OK && MX_WAIT_EXITED(status) ? MX_WAIT_EXIT_CODE(status) : -1;
+}
+
+static int child_main(char *self) {
+    char path[64];
+    struct stat st;
+    mx_subject_info_t me, info;
+    int up = getppid();
+    expect("badge and name", mx_subject_get_info(MX_HANDLE_INVALID, &me) == MX_OK && me.badge == BADGE &&
+           strcmp(me.name, "tester") == 0 && me.privs == MX_PRIV_NET);
+    expect("getuid and getgid come from the badge", getuid() == 7 && getgid() == 5);
+
+    // Path rules
+    expect("read", can_open(DIR_T "/a", O_RDONLY) == 0);
+    expect("no write", denied(can_open(DIR_T "/a", O_WRONLY)));
+    expect("no truncate", denied(can_open(DIR_T "/a", O_RDWR | O_TRUNC)));
+    expect("no create", denied(can_open(DIR_T "/new", O_WRONLY | O_CREAT)));
+    expect("no unlink, mkdir, rename", denied(unlink(DIR_T "/a")) && denied(mkdir(DIR_T "/d", 0755)) &&
+           denied(rename(DIR_T "/a", DIR_T "/open/a")) && denied(rename(DIR_T "/open/f", DIR_T "/f")));
+    expect("a writable directory", can_open(DIR_T "/open/n", O_WRONLY | O_CREAT) == 0 &&
+           rename(DIR_T "/open/n", DIR_T "/open/m") == 0 && unlink(DIR_T "/open/m") == 0);
+    expect("but not its name", denied(rmdir(DIR_T "/open")) && denied(rename(DIR_T "/open", "/tmp/x")));
+    expect("a closed directory in it", denied(stat(DIR_T "/open/shut", &st)) && opendir(DIR_T "/open/shut") == NULL &&
+           denied(can_open(DIR_T "/open/shut/b", O_RDONLY)) && denied(can_open(DIR_T "/open/x/../shut/b", O_RDONLY)) &&
+           denied(chdir(DIR_T "/open/shut")));
+    expect("no way around by renaming what is around it", denied(rename(DIR_T "/open/mid", DIR_T "/open/mid2")));
+    expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Net/dns.cfg", O_RDONLY)));
+    expect("access and the mode agree", denied(access(DIR_T "/a", W_OK)) && access(DIR_T "/a", R_OK) == 0 &&
+           stat(DIR_T "/a", &st) == 0 && (st.st_mode & 0222) == 0);
+    expect("/dev: only what is open", denied(can_open("/dev/zero", O_RDONLY)) && can_open("/dev/null", O_RDWR) == 0 &&
+           denied(can_open("/dev", O_RDONLY)) && stat("/dev", &st) == 0);
+
+    // Other processes
+    expect("no signal to the system's processes", kill(up, 0) == -1 && errno == EPERM &&
+           kill(-getpgid(up), 0) == 0);     // the group has this process too
+    snprintf(path, sizeof(path), "/proc/%d/handles", up);
+    expect("their handles are closed", denied(can_open(path, O_RDONLY)));
+    snprintf(path, sizeof(path), "/proc/%d/status", up);
+    expect("their status is open", can_open(path, O_RDONLY) == 0);
+
+    // Privileges
+    mx_handle_t h = MX_HANDLE_INVALID;
+    expect("no mount", mount("tmpfs", DIR_T "/open", "tmpfs", 0, NULL) == -1 && errno == EPERM);
+    expect("no input devices", mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) == MX_ERR_NOT_PERMITTED);
+    expect("the network with its privilege", mx_net_connect(MX_NET_CONTROL, 0, &h) == MX_OK);
+    mx_handle_close(h);
+
+    // Derived subjects
+    mx_subject_args_t a;
+    memset(&a, 0, sizeof(a));
+    a.privs = MX_PRIV_ALL;
+    a.options = MX_SUBJECT_SET_IDENTITY;
+    expect("no other identity", mx_subject_create(&a, &h) == MX_ERR_NOT_PERMITTED);
+    a.options = 0;
+    a.badge = 0;
+    expect("a derived subject has the badge and no more privileges",
+           mx_subject_create(&a, &h) == MX_OK && mx_subject_get_info(h, &info) == MX_OK && info.badge == BADGE &&
+           info.privs == MX_PRIV_NET && info.parent_koid == me.koid);
+    mx_handle_t p = MX_HANDLE_INVALID;
+    expect("a derived subject is not wider", run(self, "deep", h, &p) == MX_OK && exit_code(p) == 0);
+    mx_process_info_t pi;
+    int32_t status = 0;
+    expect("it controls the programs of a derived subject", run(self, "wait", h, &p) == MX_OK &&
+           mx_process_get_info(p, &pi) == MX_OK && kill(pi.pid, SIGKILL) == 0 &&
+           mx_process_wait(p, MX_SEC(5), &status) == MX_OK && MX_WAIT_SIGNALED(status));
+    return wrong;
+}
+
+int subject_child(int argc, char **argv) {
+    if(argc > 2 && strcmp(argv[2], "deep") == 0)
+        return child_deep();
+    if(argc > 2 && strcmp(argv[2], "wait") == 0)
+        return child_wait();
+    return child_main(argv[0]);
+}
+
+/* ---- The registry ---- */
+
+// root: the system's registry channel; user: a clone that speaks for the subject koid
+static void test_identity(mx_handle_t root, mx_handle_t user, mx_koid_t koid) {
+    mx_handle_t svc = 0, own = 0, cl = 0, srv = 0, who = 0, h = 0;
+    mx_subject_info_t info;
+    int ok = mx_svc_register(root, "systest.sys", &svc) == MX_OK &&
+             mx_svc_connect(user, "systest.sys", &cl) == MX_OK &&
+             mx_svc_accept_client(svc, MX_SEC(1), &srv, &who) == MX_OK && who != MX_HANDLE_INVALID &&
+             mx_subject_get_info(who, &info) == MX_OK && info.koid == koid;
+    check("registry: a service gets the subject of its client", ok);
+    mx_handle_close(cl);
+    mx_handle_close(srv);
+    mx_handle_close(who);
+    ok = mx_svc_connect(root, "systest.sys", &cl) == MX_OK &&
+         mx_svc_accept_client(svc, MX_SEC(1), &srv, &who) == MX_OK && who == MX_HANDLE_INVALID;
+    check("registry: a client of the system comes without one", ok);
+    mx_handle_close(cl);
+    mx_handle_close(srv);
+    check("registry: a name of the system can't be taken",
+          mx_svc_register(user, "systest.sys", &h) == MX_ERR_ALREADY_EXISTS);
+    ok = mx_svc_register(user, "systest.own", &own) == MX_OK &&
+         mx_svc_connect(root, "systest.own", &h) == MX_ERR_NOT_FOUND &&
+         mx_svc_clone(user, &h) == MX_OK && mx_svc_connect(h, "systest.own", &cl) == MX_OK;
+    check("registry: a name of a subject is seen only by that subject", ok);
+    mx_handle_close(h);
+    mx_handle_close(cl);
+    mx_handle_close(own);
+    mx_handle_close(svc);
+}
+
+/* ---- authd, with its files in a directory of the test ---- */
+
+static void test_authd(mx_handle_t root, mx_handle_t user) {
+    char *argv[] = { "/apps/core/authd", "-d", DIR_T "/auth", NULL };
+    mx_handle_t reg = 0, proc = 0, sys = 0, usr = 0, s = 0, s2 = 0;
+    mx_subject_info_t info, info2;
+    auth_user_t u;
+    mkdir(DIR_T "/auth", 0755);
+    int ok = mx_svc_clone(root, &reg) == MX_OK;
+    mx_spawn_t sp = { argv[0], argv, environ, &reg, 1, 0, NULL };
+    if(!ok || mx_spawn(&sp, &proc) != MX_OK || auth_connect(root, MX_SEC(5), &sys) != MX_OK) {
+        check("authd starts", 0);
+        return;
+    }
+    check("authd: a new disk has root and user, open to the consoles",
+          auth_lookup(sys, "root", 0, &u) == MX_OK && u.uid == 0 && (u.flags & AUTH_USER_NO_PASSWORD) &&
+          auth_login(sys, "user", "", &u, &s) == MX_OK && u.uid == 1000 && u.role == AUTH_ROLE_ADMIN &&
+          mx_subject_get_info(s, &info) == MX_OK && auth_badge_uid(info.badge) == 1000 && strcmp(info.name, "user") == 0);
+    check("authd: the sessions of a user share a subject", auth_session(sys, "user", &u, &s2) == MX_OK &&
+          mx_subject_get_info(s2, &info2) == MX_OK && info2.koid == info.koid);
+    mx_handle_close(s);
+    mx_handle_close(s2);
+    ok = auth_connect(user, 0, &usr) == MX_OK && auth_login(usr, "root", "", &u, &s) == MX_ERR_ACCESS_DENIED &&
+         auth_session(usr, "user", &u, &s) == MX_ERR_ACCESS_DENIED &&
+         auth_add_user(usr, "eve", AUTH_ROLE_SYSTEM, &u) == MX_ERR_ACCESS_DENIED;
+    check("authd: users can't use open accounts, sessions without a password or add users", ok);
+    ok = auth_set_password(sys, "user", "", "secret") == MX_OK &&
+         auth_login(usr, "user", "Secret", &u, &s) == MX_ERR_ACCESS_DENIED &&
+         auth_login(usr, "user", "secret", &u, &s) == MX_OK && mx_subject_get_info(s, &info2) == MX_OK &&
+         info2.koid == info.koid;
+    check("authd: a password gives the user's subject, a wrong one doesn't", ok);
+    mx_handle_close(s);
+    ok = auth_add_user(sys, "../x", AUTH_ROLE_USER, &u) == MX_ERR_INVALID_ARGS &&
+         auth_add_user(sys, "bob", AUTH_ROLE_USER, &u) == MX_OK && u.uid == 1001 &&
+         auth_add_user(sys, "bob", AUTH_ROLE_USER, &u) == MX_ERR_ALREADY_EXISTS;
+    // What was written is what the next start reads
+    mx_handle_close(sys);
+    mx_handle_close(usr);
+    mx_process_kill(proc);
+    exit_code(proc);
+    ok = ok && mx_svc_clone(root, &reg) == MX_OK && mx_spawn(&sp, &proc) == MX_OK &&
+         auth_connect(root, MX_SEC(5), &sys) == MX_OK && auth_lookup(sys, NULL, 1001, &u) == MX_OK &&
+         strcmp(u.name, "bob") == 0 && auth_lookup(sys, "user", 0, &u) == MX_OK && !(u.flags & AUTH_USER_NO_PASSWORD) &&
+         auth_remove_user(sys, "bob") == MX_OK && auth_lookup(sys, "bob", 0, &u) == MX_ERR_NOT_FOUND;
+    check("authd: accounts are added, kept and removed", ok);
+    mx_handle_close(sys);
+    mx_process_kill(proc);
+    exit_code(proc);
+}
+
+void test_subjects(char *self, check_fn chk) {
+    check = chk;
+    mx_handle_t s = MX_HANDLE_INVALID, h = MX_HANDLE_INVALID, p = MX_HANDLE_INVALID;
+    mx_subject_info_t info;
+    check("subject: this program runs in the system's", mx_subject_get_info(MX_HANDLE_INVALID, &info) == MX_OK &&
+          info.parent_koid == 0 && info.badge == 0 && info.privs == MX_PRIV_ALL && info.num_rules == 0);
+
+    static const char *const dirs[] = { DIR_T, DIR_T "/open", DIR_T "/open/shut", DIR_T "/open/mid", DIR_T "/open/mid/shut" };
+    static const char *const files[] = { DIR_T "/a", DIR_T "/open/f", DIR_T "/open/shut/b" };
+    for(int i = 0; i < 5; i++)
+        mkdir(dirs[i], 0755);
+    for(int i = 0; i < 3; i++)
+        can_open(files[i], O_WRONLY | O_CREAT);
+    mx_subject_rule_t rules[] = {
+        { "/", MX_PATH_READ, 0 }, { DIR_T "/open", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/open/shut", 0, 0 },
+        { DIR_T "/open/mid/shut", 0, 0 }, { "/config/net", 0, 0 }, { "/dev", 0, 0 },
+        { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 },
+    };
+    mx_subject_args_t a;
+    memset(&a, 0, sizeof(a));
+    a.options = MX_SUBJECT_SET_IDENTITY;
+    a.badge = BADGE;
+    a.privs = MX_PRIV_NET;
+    a.rules = rules;
+    a.num_rules = sizeof(rules) / sizeof(rules[0]);
+    strcpy(a.name, "tester");
+    check("subject: create", mx_subject_create(&a, &s) == MX_OK);
+    check("subject: a program in it can do what the rules say and no more",
+          run(self, "main", s, &p) == MX_OK && exit_code(p) == 0);
+    rules[2].path = DIR_T "/open/long file name";
+    check("subject: a rule that closes a name with a FAT alias is refused",
+          mx_subject_create(&a, &h) == MX_ERR_INVALID_ARGS);
+    mx_handle_t ro = MX_HANDLE_INVALID;
+    check("subject: starting programs needs the WRITE right", mx_handle_duplicate(s, MX_RIGHT_READ, &ro) == MX_OK &&
+          run(self, "wait", ro, &p) == MX_ERR_ACCESS_DENIED && mx_subject_get_info(ro, &info) == MX_OK);
+    mx_handle_close(ro);
+
+    mx_handle_t root = MX_HANDLE_INVALID, user = MX_HANDLE_INVALID;
+    if(mx_svc_root(&root) == MX_OK && mx_svc_clone_as(root, s, &user) == MX_OK) {
+        test_identity(root, user, info.koid);
+        test_authd(root, user);
+        mx_handle_close(user);
+    } else {
+        printf("subject: no registry channel (not started by init), registry and authd not checked\n");
+    }
+    mx_handle_close(s);
+}

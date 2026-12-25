@@ -14,6 +14,7 @@
 #include <shared/net/route.h>
 #include <shared/netinet/in.h>
 #include <shared/net/netctl.h>
+#include <proc/subject.h>
 
 #define RT_MAX IP_ROUTE_MAX
 
@@ -173,6 +174,8 @@ int ip_route_output_dev(be32 daddr, be32 saddr, netdev_t *oif, rtable_t *rt) {
 int ip_route_ioctl(uint64_t req, void *uarg) {
     if(req != SIOCADDRT && req != SIOCDELRT)
         return -ENOIOCTLCMD;
+    if(!subject_privileged(H_SUBJECT_PRIV_NET))
+        return -EPERM;
     struct rtentry rte;
     if(copy_from_user(&rte, uarg, sizeof(rte)) < 0)
         return -EFAULT;

@@ -445,7 +445,8 @@ static void key_event(gui_event_t *ev) {
 }
 
 int main(int argc, char **argv) {
-    const char *start = argc > 1 ? argv[1] : "/";
+    const char *home = getenv("HOME");
+    const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {
         printf("fileman: %s\n", status);
         return 1;

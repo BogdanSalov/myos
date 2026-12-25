@@ -17,9 +17,7 @@
 #define DEFAULT_WALLPAPER "/assets/wallpaper.png"
 #define WALLPAPER_LIMIT (32u * 1024u * 1024u)
 
-#define DEFAULT_DIRECTORY "/Desktop"
 /* Cells of the icons, by item name: "column row name" per line. */
-#define LAYOUT_FILE "/config/desktop-layout.cfg"
 #define CELL_WIDTH 108
 #define CELL_HEIGHT 76
 #define MARGIN 8
@@ -45,7 +43,7 @@ typedef struct {
 } desktop_listing_t;
 
 static image_t wallpaper;
-static char directory[APP_TARGET_MAX] = DEFAULT_DIRECTORY;
+static char directory[APP_TARGET_MAX], layout_file[APP_TARGET_MAX];
 static desktop_listing_t listing, scan;
 static gui_redraw_t redraw = {.full = 1};
 static gui_widgets_t widgets;
@@ -61,6 +59,18 @@ static char notice[128], status[128];
 static int directory_error, need_layout, scanned;
 static int work_height;
 
+/*
+ * The desktop belongs to the user: $HOME/Desktop and the places of its icons
+ * next to it. Programs of the system (tests, "single") have HOME=/: /Desktop
+ */
+static void set_paths(void) {
+    const char *home = getenv("HOME");
+    if(!home || strcmp(home, "/") == 0 || strlen(home) >= sizeof(layout_file) - 32)
+        home = "";
+    snprintf(directory, sizeof(directory), "%s/Desktop", home);
+    snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/desktop-layout.cfg", home);
+}
+
 static char *trim(char *value) {
     while(*value && strchr(" \t\r\n", *value))
         value++;
@@ -72,6 +82,7 @@ static char *trim(char *value) {
 
 static void load_settings(char *path, size_t capacity) {
     strcpy(path, DEFAULT_WALLPAPER);
+    set_paths();
     FILE *file = fopen(SHELL_CONFIG, "r");
     if(!file) {
         if(errno != ENOENT)
@@ -102,10 +113,11 @@ static void load_settings(char *path, size_t capacity) {
             else
                 fprintf(stderr, "shell: %s: wallpaper must be an absolute path or none\n", SHELL_CONFIG);
         } else if(strcmp(key, "desktop_dir") == 0) {
-            if(value[0] == '/' && strlen(value) < sizeof(directory))
-                strcpy(directory, value);
-            else
+            // A directory that is gone (the /Desktop of before there were users): the user's own
+            if(value[0] != '/' || strlen(value) >= sizeof(directory))
                 fprintf(stderr, "shell: %s: desktop_dir must be an absolute path\n", SHELL_CONFIG);
+            else if(access(value, R_OK) == 0)
+                strcpy(directory, value);
         }
     }
     if(ferror(file))
@@ -154,10 +166,10 @@ static int is_shortcut(const char *name) {
 /* ------------------------------------------------------------------------- */
 
 static void load_layout(void) {
-    FILE *file = fopen(LAYOUT_FILE, "r");
+    FILE *file = fopen(layout_file, "r");
     if(!file) {
         if(errno != ENOENT)
-            fprintf(stderr, "shell: %s: %s\n", LAYOUT_FILE, strerror(errno));
+            fprintf(stderr, "shell: %s: %s\n", layout_file, strerror(errno));
         return;
     }
     char line[NAME_SIZE + 32];
@@ -209,16 +221,16 @@ static void remember_layout(void) {
 }
 
 static void save_layout(void) {
-    FILE *file = fopen(LAYOUT_FILE, "w");
+    FILE *file = fopen(layout_file, "w");
     if(!file) {
-        fprintf(stderr, "shell: %s: %s\n", LAYOUT_FILE, strerror(errno));
+        fprintf(stderr, "shell: %s: %s\n", layout_file, strerror(errno));
         return;
     }
     for(size_t i = 0; i < layout_count; i++)
         if(layout[i].column >= 0 && layout[i].row >= 0)
             fprintf(file, "%d %d %s\n", layout[i].column, layout[i].row, layout[i].name);
     if(fclose(file) != 0)
-        fprintf(stderr, "shell: cannot write %s\n", LAYOUT_FILE);
+        fprintf(stderr, "shell: cannot write %s\n", layout_file);
 }
 
 static const layout_entry_t *find_layout(const char *name) {

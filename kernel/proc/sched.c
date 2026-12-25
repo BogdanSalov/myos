@@ -42,6 +42,7 @@
 
 #include <shared/errno.h>
 #include <fs/textbuf.h>
+#include <proc/subject.h>
 
 /*
  * The scheduler runs threads. Each CPU has its own run queue (cpu_t.rq_first,
@@ -1236,6 +1237,10 @@ int sched_setaffinity(int tid, const cpu_set_t *mask) {
     if(thread_proc(t)->idle) {
         sched_unlock_irqrestore(f);
         return -EINVAL;
+    }
+    if(!subject_controls(thread_proc(t))) {
+        sched_unlock_irqrestore(f);
+        return -EPERM;
     }
 
     uint64_t rq_flags;

@@ -99,17 +99,10 @@
 #define SYS_GETRUSAGE       98      // getrusage(who, usage)
 #define SYS_SYSINFO         99      // sysinfo(Linux struct sysinfo *)
 #define SYS_TIMES           100     // times(struct tms *) -> ticks (100 a second)
-#define SYS_GETUID          102
-#define SYS_GETGID          104
-#define SYS_GETEUID         107
-#define SYS_GETEGID         108
 #define SYS_SETPGID         109     // setpgid(pid, pgid)
 #define SYS_GETPPID         110
 #define SYS_GETPGRP         111
 #define SYS_SETSID          112     // setsid() -> the new session (= pid)
-#define SYS_GETGROUPS       115     // getgroups(size, list): none
-#define SYS_GETRESUID       118
-#define SYS_GETRESGID       120
 #define SYS_GETPGID         121     // getpgid(pid)
 #define SYS_GETSID          124     // getsid(pid)
 #define SYS_RT_SIGPENDING   127     // rt_sigpending(set *, 8)
@@ -163,7 +156,7 @@
 #define SYS_SPAWN           1000    // spawn(path, args, flags, pgid, envp) -> pid
 // Handles (kernel/include/shared/handle.h, kernel/proc/handle.c): 1001-1009 the table and
 // waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge,
-// 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 devices
+// 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 devices, 1070-1079 subjects
 #define SYS_H_CLOSE         1001    // h_close(h)
 #define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
 #define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
@@ -204,6 +197,10 @@
 #define SYS_CPRNG_ADD_ENTROPY 1051  // cprng_add_entropy(buf, len <= 256): mixed into the pool
 #define SYS_INPUT_CONNECT   1060    // input_connect(dev, flags, int32_t *out) (kernel/drivers/input/input.c)
 #define SYS_NET_CONNECT     1061    // net_connect(kind, flags, int32_t *out) (kernel/net/netctl.c)
+// Subjects (kernel/proc/subject.c, handle.h)
+#define SYS_SUBJECT_SELF    1070    // subject_self() -> handle
+#define SYS_SUBJECT_CREATE  1071    // subject_create(h_subject_args_t *) -> handle
+#define SYS_SUBJECT_INFO    1072    // subject_info(h, h_subject_info_t *); h 0: the caller's
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

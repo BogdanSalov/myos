@@ -61,6 +61,7 @@
 #include <mm/mmap.h>
 #include <arch/x86_64/percpu.h>
 #include <net/net.h>
+#include <proc/subject.h>
 
 /* ------------------------------------------------------------------------- */
 /* Text buffer                                                               */
@@ -311,6 +312,14 @@ static int gen_status(text_t *t, int pid) {
     put(t, "Handles:        %d\n", p.handles);
     put(t, "UserMs:         %lu\n", (unsigned long) p.user_ms);
     put(t, "SysMs:          %lu\n", (unsigned long) p.sys_ms);
+    // subject_text: koid, badge, name
+    process_t *q = proc_get(pid);
+    if(q) {
+        char s[80];
+        subject_text(q, s, sizeof(s));
+        put(t, "Subject:        %s\n", s);
+        proc_put(q);
+    }
     // Linux names and layout: 16 hex digits, bit sig - 1
     put(t, "SigPnd:         %016lx\n", (unsigned long) p.sig_pending);
     put(t, "SigBlk:         %016lx\n", (unsigned long) p.sig_blocked);
@@ -802,6 +811,15 @@ static int proc_open(vfile_t *f) {
     const pfile_t *pf = NULL;
     if(n->kind != P_DFILE)
         pf = (n->kind == P_FILE) ? &root_files[n->index] : &pid_files[n->index];
+    // The status of any process is open to all; its files, memory and handles only
+    // to the subjects that control it
+    if(n->kind == P_PIDFILE && pf->gen != gen_status) {
+        process_t *p = proc_get(n->pid);
+        int ok = p == NULL || subject_controls(p);
+        proc_put(p);
+        if(!ok)
+            return VFS_EACCES;
+    }
     uint32_t cap = proc_snapshot_capacity(pf);
     text_t t;
     t.buf = kmalloc(cap);

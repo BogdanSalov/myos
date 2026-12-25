@@ -150,6 +150,62 @@ typedef struct mx_spawn {
 } mx_spawn_t;
 // A non-NULL cwd selects the child's initial working directory only.
 mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out);
+// The same with the child in subject (MX_RIGHT_WRITE; the handle stays the
+// caller's). MX_HANDLE_INVALID: the caller's subject, like mx_spawn
+mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *out);
+
+/*
+ * --- Subjects: on whose behalf programs run --------------------------------
+ * Every process belongs to one subject and its children get the same. A
+ * subject says which files its programs can use (rules: the longest path
+ * prefix decides, no rule: refused, no rules at all: no limit) and which
+ * privileges they have (MX_PRIV_*). It has a name and a badge, a number whose
+ * meaning is up to the programs (authd: uid in the low 32 bits, gid in the
+ * high ones). There are no users in the kernel.
+ *
+ * create derives one from parent (MX_HANDLE_INVALID: the caller's own; else
+ * MX_RIGHT_WRITE). The new subject never can more than its parent, whatever
+ * it is given: MX_PRIV_* the parent lacks are dropped, paths it can't use stay
+ * closed. So any program may run another one with less than it has itself.
+ * MX_SUBJECT_SET_IDENTITY gives it badge and name (parent with
+ * MX_PRIV_IDENTITY, else MX_ERR_NOT_PERMITTED), without it they are the
+ * parent's. A rule that closes what the rule around it opens needs plain 8.3
+ * names in its path (MX_ERR_INVALID_ARGS): FAT knows long ones by a second name.
+ *
+ * Signals, /proc/<pid>/{fd,maps,handles,cwd,threads} and terminals (/dev/pts)
+ * of another subject are open only to the subjects it was derived from
+ */
+typedef struct mx_subject_rule {
+    const char *path;               // absolute
+    uint32_t rights;                // MX_PATH_READ | MX_PATH_WRITE, 0: closed
+    uint32_t reserved;
+} mx_subject_rule_t;
+
+typedef struct mx_subject_args {
+    uint32_t size;                  // set by mx_subject_create
+    uint32_t options;               // MX_SUBJECT_SET_IDENTITY
+    mx_handle_t parent;
+    uint32_t privs;                 // MX_PRIV_*
+    uint64_t badge;
+    const mx_subject_rule_t *rules;
+    uint32_t num_rules;             // <= MX_SUBJECT_MAX_RULES
+    uint32_t reserved;
+    char name[MX_SUBJECT_NAME_MAX];
+} mx_subject_args_t;
+
+typedef struct mx_subject_info {
+    mx_koid_t koid;
+    mx_koid_t parent_koid;          // 0: the system's subject
+    uint64_t badge;
+    uint32_t privs;
+    uint32_t num_rules;
+    char name[MX_SUBJECT_NAME_MAX];
+} mx_subject_info_t;
+
+mx_status_t mx_subject_self(mx_handle_t *out);
+mx_status_t mx_subject_create(const mx_subject_args_t *args, mx_handle_t *out);
+// MX_RIGHT_READ; MX_HANDLE_INVALID: the caller's own subject
+mx_status_t mx_subject_get_info(mx_handle_t subject, mx_subject_info_t *out);
 
 /*
  * --- Wait set: a list of (handle, signals, cookie) for event loops --------

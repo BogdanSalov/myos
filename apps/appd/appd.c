@@ -10,6 +10,11 @@
  * (Type=Link), any other file starts the application registered for its
  * extension with the path as the final argument. Terminal=true programs run
  * inside the terminal emulator.
+ *
+ * appd belongs to the system, the applications to the users: a program starts in
+ * the subject of the client that asked, with the user's environment (authd) and
+ * a registry channel of that subject. A client sees and ends only what its
+ * subject started.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +26,7 @@
 #include <dirent.h>
 #include <libsys.h>
 #include <app.h>
+#include <auth.h>
 
 #define DESKTOP_DIR       "/config/applications"
 #define MAX_CLIENTS       24
@@ -51,7 +57,15 @@ extern char **environ;
 typedef struct app_process {
     mx_handle_t handle;
     app_instance_t info;
+    mx_koid_t owner;            /* The subject it runs in; 0: the system's. */
 } app_process_t;
+
+typedef struct app_peer {
+    mx_handle_t channel;
+    mx_handle_t subject;        /* MX_HANDLE_INVALID: the system. */
+    mx_koid_t koid;
+    uint32_t uid;
+} app_peer_t;
 
 static app_entry_t catalog[APP_MAX_APPS];
 static char catalog_extensions[APP_MAX_APPS][APP_EXTENSIONS_MAX];
@@ -59,7 +73,8 @@ static int catalog_open_priority[APP_MAX_APPS];
 static uint32_t catalog_count;
 static app_process_t processes[APP_MAX_INSTANCES];
 static uint32_t process_hint;
-static mx_handle_t clients[MAX_CLIENTS];
+static app_peer_t clients[MAX_CLIENTS];
+static const app_peer_t *peer;     /* Whose request is being served. */
 static mx_handle_t subscribers[MAX_SUBSCRIBERS];
 static uint64_t catalog_generation;
 static uint64_t catalog_signature;
@@ -409,6 +424,17 @@ static int process_slot(void) {
     return -1;
 }
 
+/* The account of the client that is being served. */
+static mx_status_t peer_user(auth_user_t *user) {
+    mx_handle_t auth;
+    mx_status_t st = auth_connect(registry, MX_SEC(1), &auth);
+    if(st != MX_OK)
+        return st;
+    st = auth_lookup(auth, 0, peer->uid, user);
+    mx_handle_close(auth);
+    return st;
+}
+
 static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
                               uint32_t npassed, const char *file_arg, int32_t *pid) {
     char args[APP_ARGS_MAX];
@@ -444,20 +470,31 @@ static mx_status_t launch_app(app_entry_t *app, const mx_handle_t *passed,
     /* Each child receives its own registry channel as startup handle 0. */
     if(npassed > MX_CHANNEL_MAX_HANDLES || npassed >= MX_CHANNEL_MAX_HANDLES)
         return MX_ERR_INVALID_ARGS;
-    st = mx_svc_clone(registry, &child_registry);
-    if(st != MX_OK)
-        return st;
-    child_handles[0] = child_registry;
-    for(uint32_t i = 0; i < npassed; i++)
-        child_handles[i + 1] = passed[i];
-    st = mx_process_spawn(command[0], command, environ, child_handles, npassed + 1,
-                          MX_SPAWN_NEW_PGROUP, &process);
-    if(st != MX_OK) {
-        mx_handle_close(child_registry);
-        return st;
+    if(peer->subject != MX_HANDLE_INVALID) {
+        auth_user_t user;
+        mx_spawn_t spawn = { command[0], command, environ, passed, npassed, MX_SPAWN_NEW_PGROUP, user.home };
+        st = peer_user(&user);
+        if(st == MX_OK)
+            st = auth_spawn(registry, peer->subject, &user, &spawn, &process);
+        if(st != MX_OK)
+            return st;
+    } else {
+        st = mx_svc_clone(registry, &child_registry);
+        if(st != MX_OK)
+            return st;
+        child_handles[0] = child_registry;
+        for(uint32_t i = 0; i < npassed; i++)
+            child_handles[i + 1] = passed[i];
+        st = mx_process_spawn(command[0], command, environ, child_handles, npassed + 1,
+                              MX_SPAWN_NEW_PGROUP, &process);
+        if(st != MX_OK) {
+            mx_handle_close(child_registry);
+            return st;
+        }
     }
     memset(&processes[slot], 0, sizeof(processes[slot]));
     processes[slot].handle = process;
+    processes[slot].owner = peer->koid;
     processes[slot].info.flags = APP_INSTANCE_RUNNING;
     strncpy(processes[slot].info.id, app->id, sizeof(processes[slot].info.id) - 1);
     if(mx_process_get_info(process, &info) == MX_OK)
@@ -531,7 +568,14 @@ static void reply_header(app_reply_t *reply, uint32_t op, mx_status_t status) {
     reply->status = status;
 }
 
-static int serve_request(mx_handle_t channel) {
+/* The system sees everything, a subject what runs in it. */
+static int visible(const app_process_t *p) {
+    return peer->koid == 0 || p->owner == peer->koid;
+}
+
+static int serve_request(const app_peer_t *client) {
+    mx_handle_t channel = client->channel;
+    peer = client;
     app_request_t req;
     app_reply_t reply;
     mx_handle_t received[MX_CHANNEL_MAX_HANDLES];
@@ -599,7 +643,7 @@ static int serve_request(mx_handle_t channel) {
             break;
         case APP_OP_LIST_RUNNING:
             for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++) {
-                if(processes[i].handle == MX_HANDLE_INVALID)
+                if(processes[i].handle == MX_HANDLE_INVALID || !visible(&processes[i]))
                     continue;
                 reply.data.instances[reply.count++] = processes[i].info;
             }
@@ -607,7 +651,7 @@ static int serve_request(mx_handle_t channel) {
         case APP_OP_TERMINATE: {
             int found = 0;
             for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++) {
-                if(processes[i].handle != MX_HANDLE_INVALID &&
+                if(processes[i].handle != MX_HANDLE_INVALID && visible(&processes[i]) &&
                    processes[i].info.pid == req.value) {
                     st = mx_process_kill(processes[i].handle);
                     found = 1;
@@ -680,29 +724,44 @@ static int serve_request(mx_handle_t channel) {
     return 1;
 }
 
+static void drop_client(app_peer_t *client) {
+    mx_handle_close(client->subject);
+    memset(client, 0, sizeof(*client));
+}
+
 static void accept_clients(void) {
     while(1) {
-        mx_handle_t channel;
-        mx_status_t st = mx_svc_accept(service, 0, &channel);
+        app_peer_t client = { 0 };
+        mx_subject_info_t info;
+        mx_status_t st = mx_svc_accept_client(service, 0, &client.channel, &client.subject);
         if(st != MX_OK)
             break;
+        if(client.subject != MX_HANDLE_INVALID) {
+            if(mx_subject_get_info(client.subject, &info) != MX_OK) {
+                mx_handle_close(client.channel);
+                mx_handle_close(client.subject);
+                continue;
+            }
+            client.koid = info.koid;
+            client.uid = auth_badge_uid(info.badge);
+        }
         int slot = -1;
         for(int i = 0; i < MAX_CLIENTS; i++) {
-            if(clients[i] == MX_HANDLE_INVALID) {
+            if(clients[i].channel == MX_HANDLE_INVALID) {
                 slot = i;
                 break;
             }
         }
-        if(slot < 0)
-            mx_handle_close(channel);
-        else
-            clients[slot] = channel;
+        if(slot < 0) {
+            mx_handle_close(client.channel);
+            mx_handle_close(client.subject);
+        } else {
+            clients[slot] = client;
+        }
     }
 }
 
 int main(void) {
-    for(uint32_t i = 0; i < MAX_CLIENTS; i++)
-        clients[i] = MX_HANDLE_INVALID;
     for(uint32_t i = 0; i < MAX_SUBSCRIBERS; i++)
         subscribers[i] = MX_HANDLE_INVALID;
     for(uint32_t i = 0; i < APP_MAX_INSTANCES; i++)
@@ -728,8 +787,8 @@ int main(void) {
         mx_waitset_init(&waitset);
         mx_waitset_add(&waitset, service, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
         for(uint32_t i = 0; i < MAX_CLIENTS; i++) {
-            if(clients[i] != MX_HANDLE_INVALID)
-                mx_waitset_add(&waitset, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i + 1);
+            if(clients[i].channel != MX_HANDLE_INVALID)
+                mx_waitset_add(&waitset, clients[i].channel, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i + 1);
         }
         st = mx_waitset_wait(&waitset, MX_TIME_INFINITE, results,
                              1 + MAX_CLIENTS, &count);
@@ -742,21 +801,20 @@ int main(void) {
         }
         accept_clients();
         for(uint32_t i = 0; i < MAX_CLIENTS; i++) {
-            if(clients[i] == MX_HANDLE_INVALID)
+            if(clients[i].channel == MX_HANDLE_INVALID)
                 continue;
             mx_signals_t pending = 0;
-            mx_status_t ws = mx_object_wait_one(clients[i],
+            mx_status_t ws = mx_object_wait_one(clients[i].channel,
                 MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0, &pending);
             if(ws != MX_OK)
                 continue;
-            if((pending & MX_SIGNAL_READABLE) && !serve_request(clients[i])) {
-                clients[i] = MX_HANDLE_INVALID;
+            if((pending & MX_SIGNAL_READABLE) && !serve_request(&clients[i])) {
+                drop_client(&clients[i]);
                 continue;
             }
-            if(clients[i] != MX_HANDLE_INVALID &&
-               mx_object_wait_one(clients[i], MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
-                mx_handle_close(clients[i]);
-                clients[i] = MX_HANDLE_INVALID;
+            if(mx_object_wait_one(clients[i].channel, MX_SIGNAL_PEER_CLOSED, 0, 0) == MX_OK) {
+                mx_handle_close(clients[i].channel);
+                drop_client(&clients[i]);
             }
         }
         reap_processes();

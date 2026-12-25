@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
             if(pid == 0)
                 errno = EINVAL;
             fprintf(stderr, "kill: %s: %s%s\n", argv[i], strerror(errno),
-                    errno == EPERM ? " (kernel threads can't be stopped)" : "");
+                    errno == EPERM ? " (a kernel thread or a program of another user)" : "");
             err = 1;
         }
     }

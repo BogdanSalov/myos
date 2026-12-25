@@ -15,8 +15,10 @@
 # still comes first; /config/ld.path, if someone creates it, replaces the default.
 # MyOS has no /etc: MUSL_PATHS moves every /etc path of musl in the same copy to
 # /config (the DNS servers are netd's dns.cfg, which has the resolv.conf format).
-# musl rebuilds when its VERSION or this file changes (after any other change to
-# third_party/musl: rm -rf build/musl)
+# The kernel has no user ids: lib/musl/overlay replaces the files of musl that ask it
+# for them (they read the ids from the program's subject).
+# musl rebuilds when its VERSION, the overlay or this file changes (after any other
+# change to third_party/musl: rm -rf build/musl)
 MUSL_SRC := third_party/musl
 MUSL_BUILD := $(BUILD)/musl
 MUSL_SYSROOT := $(MUSL_BUILD)/sysroot
@@ -50,10 +52,12 @@ export ROOTFS
 
 # -fPIE: libc.a of position independent code (static-pie programs); Fedora's gcc
 # doesn't make it by default. The sub-make gets no variables or flags of this make
-$(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk
+MUSL_OVERLAY := $(shell find lib/musl/overlay -type f)
+$(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk $(MUSL_OVERLAY)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
 	cp -R $(MUSL_SRC) $(MUSL_BUILD)/src
+	cp -R lib/musl/overlay/. $(MUSL_BUILD)/src/
 	cd $(MUSL_BUILD)/src && find src include ldso -name '*.[ch]' -exec sed -i $(MUSL_PATHS) {} +
 	grep -q 'sys_path = "$(MUSL_LIBDIR)";' $(MUSL_BUILD)/src/ldso/dynlink.c && \
 		grep -q 'prefix_len = 0;$$' $(MUSL_BUILD)/src/ldso/dynlink.c && \

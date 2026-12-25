@@ -48,7 +48,7 @@
 #include <proctext.h>
 #include <libsys.h>
 
-#define MAX_ENTRIES     39
+#define MAX_ENTRIES     48
 #define MAX_ARGS        16
 #define LINE_LEN        512
 #define PATH_LEN        256
@@ -56,8 +56,10 @@
 #define RESTART_WINDOW  5000
 #define RESTART_DELAY   250     // ms before starting again a service that ended soon after its start,
 #define RESTART_DELAY_MAX 8000  // doubled for each such end in a row, at most this
-#define MAX_CLIENTS     24      // registry channels init serves
-#define MAX_SERVICES    16      // registered names
+#define MAX_CLIENTS     40      // registry channels init serves
+#define SYSTEM_CLIENTS  8       // of them only for the system: users can't use up all
+#define MAX_SERVICES    24      // registered names
+#define SYSTEM_SERVICES 12      // of them only for the system
 
 enum { A_SYSINIT, A_WAIT, A_ONCE, A_RESPAWN, A_FALLBACK, A_SHUTDOWN, A_POWEROFF, A_REBOOT };
 static const char *action_names[] = {
@@ -97,13 +99,14 @@ static const char builtin_config[] =
     "      : *,/dev/fb                          : sysinit  : fontd --console\n"
     "      : *                          : respawn  : fontd\n"
     "      : *                          : respawn  : netd\n"
+    "      : graphical,console,default  : respawn  : authd\n"
     "      : *                          : respawn  : audiod\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
     "      : graphical,console,default,/config/applications : respawn : appd\n"
-    "      : graphical,/dev/fb          : respawn  : compositor\n"
-    "ttyS0 : graphical,console,default,!/dev/fb : respawn : sh\n"
-    "ttyS0 : graphical,console,default  : fallback : sh\n"
+    "      : graphical,/dev/fb          : respawn  : login -a user compositor\n"
+    "ttyS0 : graphical,console,default,!/dev/fb : respawn : login\n"
+    "ttyS0 : graphical,console,default  : fallback : login\n"
     "console : single                   : respawn  : sh\n"
     "      : autotest                   : wait     : systest\n"
     "      : autotest                   : poweroff :\n";
@@ -422,37 +425,55 @@ static int split_args(char *buf, char **argv) {
  * "client" here). Over it, it can register a name, connect to a registered
  * name or ask for another registry channel (libsys/svc.h has the protocol,
  * lib/libsys/src/svc.c the client calls). init keeps its end of each client
- * channel and of each registered service's channel; nothing else is kept
+ * channel, with the subject it belongs to, and of each registered service's
+ * channel; nothing else is kept.
+ *
+ * Whom a client speaks for is not what it says but what it holds: its channel
+ * was made for a subject, by a program that had a handle to that subject.
  */
 
 typedef struct {
     char name[MX_SVC_NAME_MAX];
     mx_handle_t ch;             // init's end: connections are sent here
+    mx_koid_t owner;            // the subject that registered it, 0: the system
 } service_t;
 
-static mx_handle_t clients[MAX_CLIENTS];
+typedef struct {
+    mx_handle_t ch;             // init's end
+    mx_handle_t subject;        // whom it speaks for, MX_HANDLE_INVALID: the system
+    mx_koid_t koid;             // of the subject, 0: the system
+} client_t;
+
+static client_t clients[MAX_CLIENTS];
 static service_t services[MAX_SERVICES];
 
 /**
- * A new registry channel: init keeps one end as a client, *theirs gets the other
+ * A new registry channel for subject (moves here if it works; MX_HANDLE_INVALID:
+ * the system): init keeps one end as a client, *theirs gets the other
  */
-static mx_status_t client_new(mx_handle_t *theirs) {
-    int slot = -1;
-    for(int i = 0; i < MAX_CLIENTS && slot < 0; i++)
-        if(clients[i] == MX_HANDLE_INVALID)
+static mx_status_t client_new(mx_handle_t subject, mx_koid_t koid, mx_handle_t *theirs) {
+    int slot = -1, room = 0;
+    for(int i = 0; i < MAX_CLIENTS; i++) {
+        if(clients[i].ch != MX_HANDLE_INVALID)
+            continue;
+        if(slot < 0)
             slot = i;
-    if(slot < 0)
+        room++;
+    }
+    if(room <= (koid ? SYSTEM_CLIENTS : 0))
         return MX_ERR_NO_RESOURCES;
     mx_handle_t mine;
     mx_status_t st = mx_channel_create(0, &mine, theirs);
     if(st == MX_OK)
-        clients[slot] = mine;
+        clients[slot] = (client_t) { mine, subject, koid };
     return st;
 }
 
 static void client_drop(int i) {
-    mx_handle_close(clients[i]);
-    clients[i] = MX_HANDLE_INVALID;
+    mx_handle_close(clients[i].ch);
+    if(clients[i].subject != MX_HANDLE_INVALID)
+        mx_handle_close(clients[i].subject);
+    clients[i] = (client_t) { MX_HANDLE_INVALID, MX_HANDLE_INVALID, 0 };
 }
 
 // A client's end without its process (spawn failed): taken back
@@ -460,10 +481,36 @@ static void client_forget(mx_handle_t theirs) {
     mx_handle_close(theirs);
     for(int i = 0; i < MAX_CLIENTS; i++) {
         mx_signals_t s = 0;
-        if(clients[i] != MX_HANDLE_INVALID &&
-           mx_object_wait_one(clients[i], MX_SIGNAL_PEER_CLOSED, 0, &s) == MX_OK)
+        if(clients[i].ch != MX_HANDLE_INVALID &&
+           mx_object_wait_one(clients[i].ch, MX_SIGNAL_PEER_CLOSED, 0, &s) == MX_OK)
             client_drop(i);
     }
+}
+
+/**
+ * CLONE: a channel for the client's own subject, or for the one it sent
+ */
+static mx_status_t client_clone(client_t *c, mx_handle_t given, mx_handle_t *theirs) {
+    mx_object_info_t o;
+    mx_subject_info_t info;
+    if(given == MX_HANDLE_INVALID) {
+        if(c->subject == MX_HANDLE_INVALID)
+            return client_new(MX_HANDLE_INVALID, 0, theirs);
+        given = c->subject;
+    } else if(mx_object_get_info(given, &o) != MX_OK || o.type != MX_OBJ_TYPE_SUBJECT ||
+              (o.rights & MX_RIGHTS_SUBJECT) != MX_RIGHTS_SUBJECT) {
+        return MX_ERR_ACCESS_DENIED;    // not a proof that it may act for it
+    }
+    mx_status_t st = mx_subject_get_info(given, &info);
+    if(st != MX_OK)
+        return st;
+    if(info.parent_koid == 0)
+        return client_new(MX_HANDLE_INVALID, 0, theirs);
+    mx_handle_t mine;
+    st = mx_handle_duplicate(given, MX_RIGHTS_SUBJECT, &mine);
+    if(st == MX_OK && (st = client_new(mine, info.koid, theirs)) != MX_OK)
+        mx_handle_close(mine);
+    return st;
 }
 
 // Is the service still there (its end of the channel open)?
@@ -477,10 +524,10 @@ static void service_drop(service_t *s) {
     s->name[0] = 0;
 }
 
-static service_t *service_find(const char *name) {
+static service_t *service_find(const char *name, mx_koid_t owner) {
     for(int i = 0; i < MAX_SERVICES; i++) {
         service_t *s = &services[i];
-        if(s->ch == MX_HANDLE_INVALID || strcmp(s->name, name) != 0)
+        if(s->ch == MX_HANDLE_INVALID || s->owner != owner || strcmp(s->name, name) != 0)
             continue;
         if(service_alive(s))
             return s;
@@ -500,22 +547,36 @@ static void reply(mx_handle_t c, mx_status_t status, mx_handle_t h) {
         mx_handle_close(h);
 }
 
-static mx_status_t svc_connect(const char *name, mx_handle_t *out) {
-    service_t *s = service_find(name);
+static mx_status_t svc_connect(client_t *c, const char *name, mx_handle_t *out) {
+    // The system's services first; its programs never meet somebody else's
+    service_t *s = service_find(name, 0);
+    if(s == NULL && c->koid)
+        s = service_find(name, c->koid);
     if(s == NULL)
         return MX_ERR_NOT_FOUND;
-    mx_handle_t a, b;
-    mx_status_t st = mx_channel_create(0, &a, &b);
+    mx_handle_t a, hv[2];
+    int n = 1;
+    mx_status_t st = mx_channel_create(0, &a, &hv[0]);
     if(st != MX_OK)
         return st;
+    if(c->koid) {
+        st = mx_handle_duplicate(c->subject, MX_RIGHTS_SUBJECT, &hv[1]);
+        if(st != MX_OK) {
+            mx_handle_close(a);
+            mx_handle_close(hv[0]);
+            return st;
+        }
+        n = 2;
+    }
     mx_svc_msg_t m;
     memset(&m, 0, sizeof(m));
     m.op = MX_SVC_CONNECT;
     copy(m.name, s->name, sizeof(m.name));
-    st = mx_channel_write(s->ch, &m, sizeof(m), &b, 1);
+    st = mx_channel_write(s->ch, &m, sizeof(m), hv, n);
     if(st != MX_OK) {
         mx_handle_close(a);
-        mx_handle_close(b);
+        for(int i = 0; i < n; i++)
+            mx_handle_close(hv[i]);
         if(st == MX_ERR_PEER_CLOSED) {
             service_drop(s);
             st = MX_ERR_NOT_FOUND;
@@ -526,11 +587,16 @@ static mx_status_t svc_connect(const char *name, mx_handle_t *out) {
     return MX_OK;
 }
 
-static mx_status_t svc_register(const char *name, mx_handle_t *out) {
+static mx_status_t svc_register(client_t *c, const char *name, mx_handle_t *out) {
     if(name[0] == 0)
         return MX_ERR_INVALID_ARGS;
-    if(service_find(name))
+    if(service_find(name, 0) || (c->koid && service_find(name, c->koid)))
         return MX_ERR_ALREADY_EXISTS;
+    int room = 0;
+    for(int i = 0; i < MAX_SERVICES; i++)
+        room += services[i].ch == MX_HANDLE_INVALID;
+    if(c->koid && room <= SYSTEM_SERVICES)
+        return MX_ERR_NO_RESOURCES;
     for(int i = 0; i < MAX_SERVICES; i++) {
         service_t *s = &services[i];
         if(s->ch != MX_HANDLE_INVALID)
@@ -541,6 +607,7 @@ static mx_status_t svc_register(const char *name, mx_handle_t *out) {
             return st;
         }
         copy(s->name, name, sizeof(s->name));
+        s->owner = c->koid;
         return MX_OK;
     }
     return MX_ERR_NO_RESOURCES;
@@ -550,7 +617,8 @@ static mx_status_t svc_register(const char *name, mx_handle_t *out) {
  * One request of client i (or its end: the client is dropped)
  */
 static void serve_client(int i) {
-    mx_handle_t c = clients[i];
+    client_t *cl = &clients[i];
+    mx_handle_t c = cl->ch;
     mx_svc_msg_t m;
     mx_handle_t hv[4];
     uint32_t nb = 0, nh = 0;
@@ -562,22 +630,24 @@ static void serve_client(int i) {
         client_drop(i);
         return;
     }
-    for(uint32_t k = 0; k < nh; k++)
-        mx_handle_close(hv[k]);     // requests carry none
     if(nb != sizeof(m)) {
+        for(uint32_t k = 0; k < nh; k++)
+            mx_handle_close(hv[k]);
         reply(c, MX_ERR_INVALID_ARGS, MX_HANDLE_INVALID);
         return;
     }
     m.name[MX_SVC_NAME_MAX - 1] = 0;
     mx_handle_t h = MX_HANDLE_INVALID;
     if(m.op == MX_SVC_CONNECT)
-        st = svc_connect(m.name, &h);
+        st = svc_connect(cl, m.name, &h);
     else if(m.op == MX_SVC_REGISTER)
-        st = svc_register(m.name, &h);
+        st = svc_register(cl, m.name, &h);
     else if(m.op == MX_SVC_CLONE)
-        st = client_new(&h);
+        st = client_clone(cl, nh ? hv[0] : MX_HANDLE_INVALID, &h);
     else
         st = MX_ERR_INVALID_ARGS;
+    for(uint32_t k = 0; k < nh; k++)
+        mx_handle_close(hv[k]);
     reply(c, st, st == MX_OK ? h : MX_HANDLE_INVALID);
 }
 
@@ -666,7 +736,7 @@ static int start(entry_t *e) {
     e->started = ticks();
 
     mx_handle_t reg = MX_HANDLE_INVALID;
-    if(client_new(&reg) != MX_OK)
+    if(client_new(MX_HANDLE_INVALID, 0, &reg) != MX_OK)
         reg = MX_HANDLE_INVALID;        // it runs without the registry
     mx_spawn_t s = { path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_PGROUP,
                      disk[0] ? disk : "/" };
@@ -788,8 +858,8 @@ static void loop_once(mx_duration_t timeout) {
             mx_waitset_add(&ws, e->timer, MX_SIGNAL_SIGNALED, COOKIE(W_TIMER, i));
     }
     for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i] != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, COOKIE(W_CLIENT, i));
+        if(clients[i].ch != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, clients[i].ch, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, COOKIE(W_CLIENT, i));
     // No event (can't be): look at the children every second
     if(wake == MX_HANDLE_INVALID && (timeout < 0 || timeout > MX_SEC(1)))
         timeout = MX_SEC(1);
@@ -811,7 +881,7 @@ static void loop_once(mx_duration_t timeout) {
         } else if(kind == W_TIMER && entries[i].restart_wait) {
             mx_timer_ack(entries[i].timer, NULL);
             entries[i].restart_wait = 0;
-        } else if(kind == W_CLIENT && clients[i] == res[k].handle) {
+        } else if(kind == W_CLIENT && clients[i].ch == res[k].handle) {
             serve_client(i);
         }
     }

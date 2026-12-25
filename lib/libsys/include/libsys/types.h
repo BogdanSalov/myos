@@ -90,7 +90,8 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_THREAD      7u
 #define MX_OBJ_TYPE_SURFACE     8u
 #define MX_OBJ_TYPE_WINDOW      9u
-#define MX_OBJ_TYPE_COUNT       10u // one past the last public kernel object type
+#define MX_OBJ_TYPE_SUBJECT     10u // on whose behalf processes run (mx_subject_*)
+#define MX_OBJ_TYPE_COUNT       11u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -154,6 +155,21 @@ typedef struct mx_channel_call_args {
 #define MX_SPAWN_NEW_PGROUP 0x1u        // the child leads a new process group
 #define MX_SPAWN_NEW_SESSION 0x2u       // a new session; fd 0's terminal its controlling one
 #define MX_SPAWN_MAX_HANDLES 64u
+
+// Subjects (mx_subject_*)
+#define MX_RIGHTS_SUBJECT   (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER)
+#define MX_PRIV_MOUNT       (1u << 0)   // mount, umount
+#define MX_PRIV_POWER       (1u << 1)   // power off, reboot
+#define MX_PRIV_INPUT       (1u << 2)   // mx_input_connect
+#define MX_PRIV_NET         (1u << 3)   // change the network configuration
+#define MX_PRIV_CONSOLE     (1u << 4)   // take the output of /dev/console
+#define MX_PRIV_IDENTITY    (1u << 5)   // subjects with another name and badge
+#define MX_PRIV_ALL         0x3Fu
+#define MX_PATH_READ        1u          // open to read, list, run
+#define MX_PATH_WRITE       2u          // open to write; make, remove, rename
+#define MX_SUBJECT_MAX_RULES 32u
+#define MX_SUBJECT_NAME_MAX 32u
+#define MX_SUBJECT_SET_IDENTITY 1u
 #define MX_TASK_EXITED      1u          // info flags: it has ended
 
 typedef struct mx_process_info {

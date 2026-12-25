@@ -5,7 +5,7 @@ set -eu
 dest=${1:?usage: stage-resources.sh destination}
 assets_dir=${ASSETS_DIR-apps/shell/assets}
 
-mkdir -p "$dest/Desktop" "$dest/config/ssl" "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
+mkdir -p "$dest/config/ssl" "$dest/config/net" "$dest/config/applications" "$dest/config/firmware"
 cp apps/init/init.cfg "$dest/config/init.cfg"
 # Keyboard layouts (lib/libinput/keymap.c)
 cp lib/libinput/keyboard.cfg "$dest/config/keyboard.cfg"

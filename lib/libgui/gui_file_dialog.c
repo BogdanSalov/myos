@@ -707,10 +707,18 @@ static void add_place(const char *label, const char *path, int disk) {
 }
 
 static void find_places(void) {
-    static const char *const folders[] = {"/Desktop", "/Documents", "/tmp"};
+    static const char *const folders[] = {"Desktop", "Documents"};
+    const char *home = getenv("HOME");
     add_place("Root", "/", 1);
-    for(size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++)
-        if(is_dir(folders[i])) add_place(folders[i] + 1, folders[i], 0);
+    // "/": a program of the system, its folders are in the root
+    if(home && strcmp(home, "/") != 0 && is_dir(home)) add_place("Home", home, 0);
+    else home = "";
+    for(size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
+        char path[128];
+        if(snprintf(path, sizeof(path), "%s/%s", home, folders[i]) < (int)sizeof(path) && is_dir(path))
+            add_place(folders[i], path, 0);
+    }
+    if(is_dir("/tmp")) add_place("tmp", "/tmp", 0);
     DIR *mnt = opendir("/mnt");
     if(!mnt) return;
     struct dirent *de;

@@ -10,6 +10,9 @@
 int proc_signal(process_t *p, int sig);
 // To a pid, or to the group -pid if pid < 0: how many processes got it
 int proc_signal_pid(int pid, int sig);
+// kill(pid <= 0): the group -pid, only the processes the caller's subject
+// controls. 0, -ESRCH (no such group), -EPERM (none of them is the caller's)
+int proc_signal_group(int pid, int sig);
 // A signal is waiting that thread t doesn't block (sent to t or to its process):
 // its waits end (EINTR)
 int thread_sig_waiting(thread_t *t);

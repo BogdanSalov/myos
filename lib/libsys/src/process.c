@@ -92,9 +92,15 @@ typedef struct mx_spawn_syscall_args {
     uint64_t path, argv, envp, handles;
     uint32_t num_handles, options;
     uint64_t cwd;
+    mx_handle_t subject;
+    uint32_t reserved;
 } mx_spawn_syscall_args_t;
 
 mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out) {
+    return mx_spawn_as(s, MX_HANDLE_INVALID, out);
+}
+
+mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
     *out = MX_HANDLE_INVALID;
@@ -104,9 +110,10 @@ mx_status_t mx_spawn(const mx_spawn_t *s, mx_handle_t *out) {
         return MX_ERR_INVALID_ARGS;
 
     mx_spawn_syscall_args_t args = {
-        sizeof(mx_spawn_syscall_args_t), 1,
+        sizeof(mx_spawn_syscall_args_t), 2,
         (uint64_t) s->path, (uint64_t) s->argv, (uint64_t) s->envp,
-        (uint64_t) s->handles, s->num_handles, s->options, (uint64_t) s->cwd
+        (uint64_t) s->handles, s->num_handles, s->options, (uint64_t) s->cwd,
+        subject, 0
     };
     return mx_out_handle(mx_syscall1(MX_SYS_PROCESS_SPAWN_CWD, (long) &args), out);
 }

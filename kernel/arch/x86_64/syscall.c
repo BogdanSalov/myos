@@ -68,6 +68,7 @@
 #include <shared/sys/resource.h>
 #include <shared/sys/select.h>
 #include <shared/sys/uio.h>
+#include <proc/subject.h>
 
 extern uint8_t kernel_start[];
 extern uint8_t kernel_end[];
@@ -244,12 +245,14 @@ static uint64_t sys_kill(uint64_t pid, uint64_t sig) {
         return E(EINVAL);
     if((int) pid > 0) {
         process_t *p = proc_get((int) pid);
-        int r = (p == NULL || p->state == PROC_STOPPED) ? ESRCH : proc_is_kernel(p) ? EPERM : 0;
+        int r = (p == NULL || p->state == PROC_STOPPED) ? ESRCH :
+                (proc_is_kernel(p) || !subject_controls(p)) ? EPERM : 0;
         proc_put(p);
         if(r)
             return E(r);
+        return proc_signal_pid((int) pid, (int) sig) ? 0 : E(ESRCH);
     }
-    return proc_signal_pid((int) pid, (int) sig) ? 0 : E(ESRCH);
+    return R(proc_signal_group((int) pid, (int) sig));
 }
 
 /*
@@ -353,7 +356,7 @@ static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t
         err = s ? task_spawn_begin(s, hv, nh, TASK_SPAWN_NO_HANDLE) : -ENOMEM;
         pid = PROC_STOPPED;
         if(err == 0) {
-            proc_start_opts_t o = { NULL, NULL, 0, task_spawn_setup, s };
+            proc_start_opts_t o = { .setup = task_spawn_setup, .ctx = s };
             pid = start_proc_opts(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
                                   me->cwd, me->files, group, envp ? env : NULL, NULL, &o, &err);
             if(pid == PROC_STOPPED)
@@ -471,10 +474,14 @@ typedef struct h_process_spawn_cwd_args {
     uint64_t path, argv, envp, handles;
     uint32_t nhandles, flags;
     uint64_t cwd;             // NULL: inherit; otherwise a path resolved for the child
+    // version 2
+    int32_t subject;          // H_INVALID: the caller's; else a subject with H_RIGHT_WRITE
+    uint32_t reserved;
 } h_process_spawn_cwd_args_t;
+#define SPAWN_ARGS_SIZE_1     __builtin_offsetof(h_process_spawn_cwd_args_t, subject)
 
 static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
-                                       uint64_t nhandles, uint64_t flags, uint64_t ucwd) {
+                                       uint64_t nhandles, uint64_t flags, uint64_t ucwd, int subject) {
     if(flags & ~(uint64_t) (H_SPAWN_NEW_PGROUP | H_SPAWN_NEW_SESSION))
         return E(EINVAL);
     tty_t *ctty = NULL;
@@ -526,7 +533,10 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
         strncpy(child_cwd, me->cwd, sizeof(child_cwd) - 1);
         child_cwd[sizeof(child_cwd) - 1] = 0;
     }
+    subject_t *as = NULL;
     int n = user_path(path, a->path);
+    if(n == 0 && subject != H_INVALID)
+        n = subject_from_handle(subject, &as);
     vfs_stat_t st;
     memset(&st, 0, sizeof(st));
     if(n == 0)
@@ -541,7 +551,8 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
     if(err == 0)
         err = task_spawn_begin(s, hv, (uint32_t) nhandles, 0);
     if(err == 0) {
-        proc_start_opts_t o = { a->args, a->lens, n, task_spawn_setup, s };
+        proc_start_opts_t o = { .args = a->args, .lens = a->lens, .nargs = n, .setup = task_spawn_setup, .ctx = s,
+                                .set_subject = subject != H_INVALID, .subject = as };
         mutex_lock(&spawn_lock);
         // pgid 0: a new group led by the child (set before it runs)
         int pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid;
@@ -554,6 +565,7 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
         else
             task_spawn_done(s);
     }
+    subject_put(as);
     int h = s->handle;
     kfree(a);
     kfree(s);
@@ -563,19 +575,23 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
 /* Preserve the original six-argument process_spawn ABI (cwd inherited). */
 static uint64_t sys_process_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp, uint64_t uhandles,
                                   uint64_t nhandles, uint64_t flags) {
-    return sys_process_spawn_impl(path, uargv, uenvp, uhandles, nhandles, flags, 0);
+    return sys_process_spawn_impl(path, uargv, uenvp, uhandles, nhandles, flags, 0, H_INVALID);
 }
 
-/* 1047: structured spawn arguments with an optional child working directory. */
+/* 1047: structured spawn arguments: optional working directory and (version 2)
+ * subject of the child. */
 static uint64_t sys_process_spawn_cwd(uint64_t uargs) {
-    if(!buf_ok(uargs, sizeof(h_process_spawn_cwd_args_t), 0))
-        return E(EFAULT);
     h_process_spawn_cwd_args_t args;
-    memcpy(&args, (void *) uargs, sizeof(args));
-    if(args.size != sizeof(args) || args.version != 1)
+    memset(&args, 0, sizeof(args));
+    if(copy_from_user(&args, (void *) uargs, 2 * sizeof(uint32_t)) < 0)
+        return E(EFAULT);
+    uint32_t size = args.size, version = args.version;
+    if(!(version == 1 && size == SPAWN_ARGS_SIZE_1) && !(version == 2 && size == sizeof(args)))
         return E(EINVAL);
+    if(copy_from_user(&args, (void *) uargs, size) < 0)
+        return E(EFAULT);
     return sys_process_spawn_impl(args.path, args.argv, args.envp, args.handles,
-                                  args.nhandles, args.flags, args.cwd);
+                                  args.nhandles, args.flags, args.cwd, args.subject);
 }
 
 /*
@@ -658,6 +674,8 @@ static uint64_t sys_wait4(uint64_t pid, uint64_t status, uint64_t options, uint6
 static uint64_t sys_reboot(uint64_t magic1, uint64_t magic2, uint64_t cmd) {
     if((uint32_t) magic1 != LINUX_REBOOT_MAGIC1 || (uint32_t) magic2 != LINUX_REBOOT_MAGIC2)
         return E(EINVAL);
+    if(!subject_privileged(H_SUBJECT_PRIV_POWER))
+        return E(EPERM);
     if((uint32_t) cmd == LINUX_REBOOT_CMD_POWER_OFF || (uint32_t) cmd == LINUX_REBOOT_CMD_HALT)
         power_off();
     else if((uint32_t) cmd == LINUX_REBOOT_CMD_RESTART)
@@ -754,6 +772,8 @@ static uint64_t do_pipe(uint64_t fds, uint64_t flags) {
  * on a directory. fstype "fat", "vfat", "tmpfs" or NULL (from the source); flags and
  * data are ignored */
 static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
+    if(!subject_privileged(H_SUBJECT_PRIV_MOUNT))
+        return E(EPERM);
     char abs[VFS_PATH_LEN], type[16] = "";
     int r = user_path(target, abs);
     if(r < 0)
@@ -793,6 +813,8 @@ static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
 
 /* umount2(target, flags): no flags (MNT_FORCE, MNT_DETACH) */
 static uint64_t sys_umount2(uint64_t target, uint64_t uflags) {
+    if(!subject_privileged(H_SUBJECT_PRIV_MOUNT))
+        return E(EPERM);
     if(uflags)
         return E(EINVAL);
     char abs[VFS_PATH_LEN];
@@ -1636,29 +1658,6 @@ static uint64_t sys_uname(uint64_t u) {
     return 0;
 }
 
-/* getuid, geteuid, getgid, getegid: there are no users, everything is root's */
-static uint64_t sys_getid() {
-    return 0;
-}
-
-/* getresuid(ruid *, euid *, suid *), getresgid: all 0 */
-static uint64_t sys_getresid(uint64_t a, uint64_t b, uint64_t c) {
-    uint64_t ids[3] = { a, b, c };
-    for(int i = 0; i < 3; i++)
-        if(!buf_ok(ids[i], sizeof(uint32_t), 1))
-            return E(EFAULT);
-    for(int i = 0; i < 3; i++)
-        *(uint32_t *) ids[i] = 0;
-    return 0;
-}
-
-/* getgroups(size, list): no supplementary groups */
-static uint64_t sys_getgroups(uint64_t size, uint64_t list) {
-    (void) size;
-    (void) list;
-    return 0;
-}
-
 /* umask(mask) -> the old one (kept for programs; files have no permissions) */
 static uint64_t sys_umask(uint64_t mask) {
     process_t *p = cur();
@@ -2114,13 +2113,6 @@ static const syscall_t syscalls[] = {
     [SYS_PRLIMIT64] = CALL(sys_prlimit64),
     [SYS_SYSINFO] = CALL(sys_sysinfo),
     [SYS_TIMES] = CALL(sys_times),
-    [SYS_GETUID] = CALL(sys_getid),
-    [SYS_GETGID] = CALL(sys_getid),
-    [SYS_GETEUID] = CALL(sys_getid),
-    [SYS_GETEGID] = CALL(sys_getid),
-    [SYS_GETRESUID] = CALL(sys_getresid),
-    [SYS_GETRESGID] = CALL(sys_getresid),
-    [SYS_GETGROUPS] = CALL(sys_getgroups),
     [SYS_RT_SIGPENDING] = CALL(sys_rt_sigpending),
     [SYS_RT_SIGTIMEDWAIT] = CALL(sys_rt_sigtimedwait),
     [SYS_RT_SIGSUSPEND] = CALL(sys_rt_sigsuspend),
@@ -2179,6 +2171,9 @@ static const syscall_t myos_syscalls[] = {
     [SYS_PROCESS_SPAWN_CWD - SYS_MYOS_BASE] = CALL(sys_process_spawn_cwd),
     [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
     [SYS_NET_CONNECT - SYS_MYOS_BASE] = CALL(sys_net_connect),
+    [SYS_SUBJECT_SELF - SYS_MYOS_BASE] = CALL(sys_subject_self),
+    [SYS_SUBJECT_CREATE - SYS_MYOS_BASE] = CALL(sys_subject_create),
+    [SYS_SUBJECT_INFO - SYS_MYOS_BASE] = CALL(sys_subject_info),
     // Random numbers (kernel/drivers/random/random.c)
     [SYS_CPRNG_DRAW - SYS_MYOS_BASE] = CALL(sys_cprng_draw),
     [SYS_CPRNG_ADD_ENTROPY - SYS_MYOS_BASE] = CALL(sys_cprng_add_entropy),
