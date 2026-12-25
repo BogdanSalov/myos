@@ -168,20 +168,19 @@ int fullscreen_on_top() {
 int shown(window_t *w) {
     if(!w->used || w->minimized || w->dismissed)
         return 0;
-    if(w->role == GUI_ROLE_DIALOG && w->parent >= 0)
+    if((w->role == GUI_ROLE_DIALOG || w->role == GUI_ROLE_POPUP) && w->parent >= 0)
         return shown(&wins[w->parent]);
+    if(w->role == GUI_ROLE_POPUP && w->parent < 0) return 0;
     return (w->role != GUI_ROLE_PANEL && w->role != GUI_ROLE_DESKTOP) || !fullscreen_on_top();
 }
 
 /* GUI_FRAME is a completion notification, not a best-effort input event.
  * Keep it pending until the client channel accepts it. A full channel must
  * never make the client wait forever for a frame that was already composed. */
-static unsigned long frame_notify_retries;
-static unsigned long frame_notify_sent;
 
 static int frame_notifications_pending(void) {
     for(int i = 0; i < MAX_WINDOWS; i++)
-        if(wins[i].used && wins[i].frame_wanted)
+        if(wins[i].used && wins[i].frame_ready)
             return 1;
     return 0;
 }
@@ -189,13 +188,21 @@ static int frame_notifications_pending(void) {
 static void flush_frame_notifications(void) {
     for(int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &wins[i];
-        if(!w->used || !w->frame_wanted)
+        if(!w->used || !w->frame_ready)
             continue;
-        if(compositor_client_send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0) {
+        if(compositor_client_send_simple(w, GUI_FRAME, 0, 0, 0, 0) == 0)
+            w->frame_ready = 0;
+    }
+}
+
+/* Promote damage only after composition; retries must not acknowledge
+ * a new request that has not been composed yet. */
+static void complete_frame_notifications(void) {
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &wins[i];
+        if(w->used && w->frame_wanted) {
             w->frame_wanted = 0;
-            frame_notify_sent++;
-        } else {
-            frame_notify_retries++;
+            w->frame_ready = 1;
         }
     }
 }
@@ -263,6 +270,7 @@ static int state_of(window_t *w) {
 
 /* The window list (GUI_WATCH): ordinary windows only */
 static void announce_to(int c, int i) {
+    if(i < 0 || i >= MAX_WINDOWS || !wins[i].used) return;
     window_t *w = &wins[i];
     if(w->role != GUI_ROLE_WINDOW || !clients[c].active || !clients[c].watch)
         return;
@@ -634,7 +642,7 @@ static void remove_window(int i) {
     forget_pointer(i);
     if(w->buf)
         munmap(w->buf, (size_t) w->w * w->h * 4);
-    if(w->kernel_window > 0)
+    if(w->kernel_window >= 0)
         h_close(w->kernel_window);
     int k = 0;
     while(k < nwin && order[k] != i)
@@ -680,6 +688,15 @@ static uint32_t *map_buffer(int surface, int w, int h) {
 }
 static int create_kernel_window(int surface) { return h_window_create(surface); }
 static int replace_kernel_surface(int window, int surface) { return h_window_set_surface(window, surface); }
+
+/* Keep all client-controlled coordinates within the range used by the
+ * integer clipping, frame and scene geometry calculations. Allow fully
+ * off-screen windows, but never arbitrary INT_MIN/INT_MAX positions. */
+static int clamp_coordinate(int64_t value, int low, int high) {
+    if(value < low) return low;
+    if(value > high) return high;
+    return (int)value;
+}
 
 // Keeps a popup on the screen
 static void clamp_popup(window_t *w) {
@@ -806,8 +823,8 @@ static int create_surface(int c, gui_msg_t *m, int surface) {
         panel_size(w->anchor, &want_w, &want_h);
         panel_place(w, want_w, want_h);
     } else if(role == GUI_ROLE_POPUP) {
-        w->x = wins[parent].x + m->x;
-        w->y = wins[parent].y + m->y;
+        w->x = clamp_coordinate((int64_t)wins[parent].x + m->x, 0, (int)fb.width);
+        w->y = clamp_coordinate((int64_t)wins[parent].y + m->y, 0, (int)fb.height);
         clamp_popup(w);
         w->ret_focus = focus >= 0 ? wins[focus].id : 0;
     } else if(role == GUI_ROLE_DIALOG) {
@@ -938,13 +955,16 @@ static int client_request(int c) {
             }
             break;
         case GUI_MOVE:
-            if(i >= 0 && (wins[i].role == GUI_ROLE_WINDOW || wins[i].role == GUI_ROLE_DIALOG)) {
+            if(i >= 0 && (wins[i].role == GUI_ROLE_WINDOW || wins[i].role == GUI_ROLE_DIALOG) &&
+               !wins[i].fullscreen && !wins[i].maximized) {
                 /* Redraw both the old and new window bounds. Their union is
                  * the minimal safe damage region for a move; forcing a full
                  * screen redraw here defeats the optimized renderer. */
                 mark_damage_rect(&wins[i]);
-                wins[i].x = m.x;
-                wins[i].y = m.y;
+                dismiss_children(i);
+                wins[i].x = clamp_coordinate(m.x, -GUI_MAX_W, (int)fb.width);
+                wins[i].y = clamp_coordinate(m.y, -GUI_MAX_H, (int)fb.height);
+                announce(i);
                 mark_damage_rect(&wins[i]);
                 wins[i].frame_wanted = 1;
             } else if(i >= 0) err = EPERM;
@@ -1031,8 +1051,6 @@ static int client_request(int c) {
 
 
 
-/* Submitted surface area is counted per surface, so overlapping windows
- * contribute more than once. This is workload, not visible/occlusion area. */
 /*
  * Optimized renderer only: subtract opaque surfaces drawn later in Z order
  * from the current surface, then blit only the remaining horizontal spans.
@@ -1159,7 +1177,7 @@ static void key_event(input_event_t *e) {
             compositor_client_send_simple(&wins[focus], GUI_CLOSE, 0, 0, 0, 0);
         return;
     }
-    if(focus >= 0) {
+    if(focus >= 0 && shown(&wins[focus])) {
         gui_msg_t m;
         memset(&m, 0, sizeof(m));
         m.type = GUI_KEY;
@@ -1181,8 +1199,8 @@ static void damage_resize_outline(void) {
 static void motion() {
     if(drag >= 0) {
         mark_damage_rect(&wins[drag]);
-        wins[drag].x = cx - drag_dx;
-        wins[drag].y = cy - drag_dy;
+        wins[drag].x = clamp_coordinate((int64_t)cx - drag_dx, -GUI_MAX_W, (int)fb.width);
+        wins[drag].y = clamp_coordinate((int64_t)cy - drag_dy, -GUI_MAX_H, (int)fb.height);
         mark_damage_rect(&wins[drag]);
         return;
     }
@@ -1215,6 +1233,8 @@ static void motion() {
 
 static void button_event(input_event_t *e) {
     int bit = e->code == BTN_LEFT ? 1 : e->code == BTN_RIGHT ? 2 : e->code == BTN_MIDDLE ? 4 : 0;
+    if(!bit || (e->value != 0 && e->value != 1)) return;
+    if(!!(buttons & bit) == !!e->value) return;
     if(e->value)
         buttons |= bit;
     else
@@ -1353,13 +1373,9 @@ static void mouse_events(input_event_t *ev, int n) {
         input_event_t *e = &ev[i];
         if(e->type == EV_REL && (e->code == REL_X || e->code == REL_Y)) {
             if(e->code == REL_X)
-                cx += e->value;
+                cx = clamp_coordinate((int64_t)cx + e->value, 0, (int)fb.width - 1);
             else
-                cy += e->value;
-            if(cx < 0) cx = 0;
-            if(cy < 0) cy = 0;
-            if(cx >= (int) fb.width) cx = fb.width - 1;
-            if(cy >= (int) fb.height) cy = fb.height - 1;
+                cy = clamp_coordinate((int64_t)cy + e->value, 0, (int)fb.height - 1);
             moved = 1;
         } else if(e->type == EV_SYN && moved) {
             motion();
@@ -1535,6 +1551,19 @@ int main(int argc, char **argv) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
         return 1;
     }
+    if(!fb.width || !fb.height || fb.width > GUI_MAX_W || fb.height > GUI_MAX_H ||
+       fb.bytes_per_pixel < 2 || fb.bytes_per_pixel > 4 ||
+       (uint64_t)fb.width * fb.bytes_per_pixel > fb.pitch ||
+       (uint64_t)fb.pitch * fb.height > fb.size || fb.size > SIZE_MAX ||
+       !fb.red_size || fb.red_size > 8 || !fb.green_size || fb.green_size > 8 ||
+       !fb.blue_size || fb.blue_size > 8 ||
+       fb.red_pos + fb.red_size > 8 * fb.bytes_per_pixel ||
+       fb.green_pos + fb.green_size > 8 * fb.bytes_per_pixel ||
+       fb.blue_pos + fb.blue_size > 8 * fb.bytes_per_pixel) {
+        fprintf(stderr, "compositor: unsupported framebuffer layout\n");
+        seat_close(&seat);
+        return 1;
+    }
     wa_w = fb.width;
     wa_h = fb.height;
     fast32 = gui_fb_is_xrgb(&fb);
@@ -1588,6 +1617,8 @@ int main(int argc, char **argv) {
                 mark_full_dirty();
             } else {
                 enabled = 0;
+                buttons = 0;
+                drag = sizing = grab = hover = -1;
                 seat_ack_disable(&seat);
             }
         }
@@ -1655,7 +1686,7 @@ int main(int argc, char **argv) {
                 read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
                 read_input(&seat.mouse, 0);
-            } else if(clients[who].active && client_request(who) < 0) {
+            } else if(who >= 0 && who < MAX_CLIENTS && clients[who].active && client_request(who) < 0) {
                 int c = who;
                 if(drag >= 0 && wins[drag].owner == &clients[c]) drag = -1;
                 if(sizing >= 0 && wins[sizing].owner == &clients[c]) sizing = -1;
@@ -1671,6 +1702,7 @@ int main(int argc, char **argv) {
         now = ticks();
         if(dirty && enabled && now - last >= 16) {
             compositor_render_compose();
+            complete_frame_notifications();
             uint64_t rendered = ticks();
             last = rendered;
             dirty = 0;
@@ -1690,6 +1722,7 @@ int main(int argc, char **argv) {
             break;
         msleep(10);
     }
+    free(title_pixels);
     munmap(back, fb.size);
     munmap(screen, fb.size);
     seat_close(&seat);      // seatd shows the consoles again

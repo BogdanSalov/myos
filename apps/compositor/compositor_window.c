@@ -37,5 +37,7 @@ int compositor_window_box_x(const window_t *w, int n) {
 
 int compositor_window_boxes(const window_t *w) {
     int boxes = compositor_window_resizable(w) ? 3 : 2;
-    return w->role == GUI_ROLE_DIALOG ? boxes - 1 : boxes;    // no minimize
+    if(w->role == GUI_ROLE_DIALOG) boxes--;
+    while(boxes > 0 && compositor_window_box_x(w, boxes - 1) < w->x) boxes--;
+    return boxes;
 }

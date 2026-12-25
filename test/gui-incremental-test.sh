@@ -16,7 +16,7 @@ compile test/gui-incremental-test.c lib/libvtscreen/vtscreen.c \
     lib/libgui/gui_{draw,regions,font,terminal,widget,controls,text_field,redraw,renderer}.c \
     lib/libfont/font_{ot,render}.c -o "$tmp/incremental"
 "$tmp/incremental" < "$font"
-compile test/gui-damage-test.c apps/compositor/compositor_{damage,render,profile,scene,window}.c \
+compile test/gui-damage-test.c apps/compositor/compositor_{damage,render,scene,window}.c \
     lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/damage"
 "$tmp/damage"
 echo "Incremental GUI tests passed"

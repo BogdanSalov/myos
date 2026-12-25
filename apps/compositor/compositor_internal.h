@@ -35,7 +35,8 @@ typedef struct {
     int kernel_window;          // H_TYPE_WINDOW handle; compositor owns its lifetime
     int flags;
     char title[GUI_TITLE_LEN];
-    int frame_wanted;           // damage came: send GUI_FRAME after the next frame
+    int frame_wanted;           // damage awaiting composition
+    int frame_ready;            // composed, completion awaiting channel space
     int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
     int maximized;              // GUI_MAXIMIZE: the work area
