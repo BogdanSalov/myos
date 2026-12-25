@@ -17,3 +17,8 @@ APPS := $(DYNAMIC_APPS) $(STATIC_APPS) $(OPTIONAL_APPS)
 $(DYNAMIC_APPS): $(MUSL_SPECS)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(call so_files,$^)
+
+# Everything inside, no PT_INTERP: only the kernel is needed to start it
+$(STATIC_APPS): $(MUSL_SPECS)
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static-pie -s -o $@ $(filter %.o,$^) -Wl,--start-group $(filter %.a,$^) -Wl,--end-group
