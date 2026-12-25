@@ -4895,6 +4895,9 @@ static void test_init(char *self) {
           has(buf, "init: power off") && !has(buf, "code 8"));
     check("init: a name is looked for in PATH (MYOS_PATH from the kernel)",
           has(buf, "via-PATH\n") && getenv("PATH") && strstr(getenv("PATH"), MYOS_PATH));
+    check("find_program: a name or a directory in /apps is the program inside",
+          find_program("term", buf, sizeof(buf)) && strcmp(buf, "/apps/term/term") == 0 &&
+          find_program("/apps/term", buf, sizeof(buf)) && strcmp(buf, "/apps/term/term") == 0);
     remove("/tmp/init-test.cfg");
 }
 
