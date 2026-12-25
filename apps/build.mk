@@ -1,4 +1,5 @@
-# build/bin has the directories of the root disk (tools/stage-root.sh copies it there):
+# The programs: sources in system/ and apps/, in the directories they have on the
+# disk. build/bin has the same ones (tools/stage-root.sh copies it to the root disk):
 #   system/core      what the system itself starts, not services: init, login, shell
 #   system/services  services and other programs in the background
 #   system/bin       commands
@@ -12,7 +13,7 @@ BIN := $(BUILD)/bin
 # static one $(MUSL_ARLIB)/lib*.a (lib/musl/build.mk)
 PROGRAMS :=
 STATIC_PROGRAMS :=
-include $(sort $(wildcard apps/*/build.mk))
+include $(sort $(wildcard system/*/*/build.mk apps/*/build.mk))
 
 DYNAMIC_APPS := $(addprefix $(BIN)/,$(PROGRAMS))
 STATIC_APPS := $(addprefix $(BIN)/,$(STATIC_PROGRAMS))

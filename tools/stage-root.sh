@@ -9,7 +9,7 @@
 set -eu
 
 dest=${1:?usage: stage-root.sh destination}
-assets_dir=${ASSETS_DIR-apps/shell/assets}
+assets_dir=${ASSETS_DIR-system/core/shell/assets}
 rootfs=${ROOTFS-build/rootfs}
 
 # file, its path on the disk
@@ -31,9 +31,9 @@ if [ -d "$rootfs" ]; then
     cp -r "$rootfs/." "$dest/"
 fi
 
-stage apps/init/init.cfg config/init/init.cfg
-stage apps/shell/shell.cfg config/shell/shell.cfg
-stage apps/netd/dns.cfg config/netd/dns.cfg
+stage system/core/init/init.cfg config/init/init.cfg
+stage system/core/shell/shell.cfg config/shell/shell.cfg
+stage system/services/netd/dns.cfg config/netd/dns.cfg
 # Keyboard layouts (lib/libinput/keymap.c)
 stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
 # Mozilla's CA certificates for TLS (lib/libtls)

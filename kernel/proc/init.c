@@ -17,7 +17,7 @@
 /*
  * The last steps of the kernel in pid 1 (like Linux kernel_init): the kernel
  * tests of the command line, then pid 1 becomes the user program init
- * (/system/core/init, source apps/init; its configuration is /config/init/init.cfg),
+ * (/system/core/init, source system/core/init; its configuration is /config/init/init.cfg),
  * which starts everything else.
  *
  * Which program: init=<path> on the kernel command line, or init=<name>, looked

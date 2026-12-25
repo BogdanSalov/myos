@@ -6,8 +6,8 @@ LOADER_FILES := $(shell find $(LOADER_DIR)/src -type f) $(LOADER_DIR)/Cargo.toml
 export EFI_LOADER
 
 IMAGE := $(BUILD)/myos.img
-ASSETS_DIR ?= apps/shell/assets
-RESOURCE_FILES := apps/shell/shell.cfg apps/init/init.cfg lib/libinput/keyboard.cfg apps/netd/dns.cfg lib/libtls/ca-certificates.pem $(wildcard apps/*/*.desktop) \
+ASSETS_DIR ?= system/core/shell/assets
+RESOURCE_FILES := system/core/shell/shell.cfg system/core/init/init.cfg lib/libinput/keyboard.cfg system/services/netd/dns.cfg lib/libtls/ca-certificates.pem $(wildcard apps/*/*.desktop) \
 	$(shell find kernel/drivers/net/firmware -type f) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
 	tools/stage-root.sh tools/stage-fonts.sh

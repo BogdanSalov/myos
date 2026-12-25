@@ -36,7 +36,7 @@ mountpoint_of() { findmnt -no TARGET -S "$1" 2>/dev/null | head -1; }
 
 check_files() {
     command -v rsync >/dev/null || die "rsync not found: install rsync to update USB drives"
-    for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/system/bin/ls build/bin/system/core/init apps/init/init.cfg apps/netd/dns.cfg; do
+    for f in "$KERNEL_BIN" "$EFI_LOADER" build/bin/system/bin/ls build/bin/system/core/init system/core/init/init.cfg system/services/netd/dns.cfg; do
         [ -f "$f" ] || die "$f not found: run make first"
     done
 }

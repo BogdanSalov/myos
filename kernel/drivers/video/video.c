@@ -22,7 +22,7 @@
  * are skipped. The grid retains text until userspace supplies the font.
  *
  * The consoles people use live in userspace: consoled (text) and the
- * compositor (windows), see apps/consoled and apps/seatd.
+ * compositor (windows), see system/services/consoled and system/services/seatd.
  *
  * Graphics mode: the framebuffer supplied by the bootloader, any
  * resolution and pixel format; otherwise the 80x25 VGA text mode.

@@ -402,7 +402,7 @@ void sched_enter_cpu() {
 }
 
 /**
- * pid 1: starts the programs (apps/init.c)
+ * pid 1: starts the programs (system/core/init)
  */
 void main_proc() {
     sched_start_idle();
