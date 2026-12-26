@@ -7,7 +7,16 @@ die() { echo "libcurl: $*" >&2; exit 1; }
 logged() {
     log=$1
     shift
-    "$@" > "$log" 2>&1 || { tail -n 40 "$log" >&2; die "failed, see $log"; }
+    if ! "$@" > "$log" 2>&1; then
+        tail -n 40 "$log" >&2
+        if [ "$log" = "$CURL_WORK/configure.log" ] && [ -f config.log ]; then
+            echo "== Mbed TLS configure link check (config.log)" >&2
+            awk '/checking for mbedtls_ssl_init in -lmbedtls/{show=1}
+                 show && /checking for/ && !/mbedtls_ssl_init/{show=0}
+                 show{print}' config.log >&2
+        fi
+        die "failed, see $log"
+    fi
 }
 
 # The release archive has configure, config.guess and all generated Makefiles.
@@ -33,14 +42,36 @@ if [ "$("$CURL_SRC/config.sub" "$build")" = "$("$CURL_SRC/config.sub" "$CURL_HOS
 fi
 
 cd "$obj"
+# Do not rely on the host Clang driver's implicit library search order.
+# Fedora and Ubuntu can select different multilib paths even with --sysroot.
+sdk=$MUSL_SYSROOT/usr
+for f in libmbedtls.so libmbedx509.so libmbedcrypto.so libz.so; do
+    [ -f "$sdk/lib/$f" ] || die "missing $sdk/lib/$f (rebuild the dependency stamp)"
+done
+cat > tls-link.c <<'EOF'
+#include <mbedtls/ssl.h>
+int main(void) {
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_init(&ssl);
+    mbedtls_ssl_free(&ssl);
+    return 0;
+}
+EOF
+# Link only; do not execute a MyOS executable on the host.
+logged "$CURL_WORK/tls-link.log" "$MUSL_CC" -I"$sdk/include" \
+    -L"$sdk/lib" -Wl,-rpath-link,"$sdk/lib" -Wl,-z,defs \
+    tls-link.c -lmbedtls -lmbedx509 -lmbedcrypto -o tls-link
+"$READELF" -d tls-link > "$CURL_WORK/tls-link.elf"
+grep -q '(NEEDED).*\[libmbedtls.so\]' "$CURL_WORK/tls-link.elf" ||
+    die "TLS probe did not link the MyOS shared Mbed TLS"
 # Clang's sysroot supplies the shared zlib and Mbed TLS of MyOS. All configure
 # installation paths are target paths; host SDK paths are handled separately below.
 logged "$CURL_WORK/configure.log" env \
     -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u LIBRARY_PATH \
     -u PKG_CONFIG_PATH -u PKG_CONFIG_DIR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
     CC="$MUSL_CC" AR="$AR" NM="$NM" LD="$LD" RANLIB="$AR s" \
-    PKG_CONFIG=false CFLAGS="$CURL_CFLAGS -fPIC -fno-common" CPPFLAGS= \
-    LDFLAGS="-Wl,-z,defs -Wl,-rpath-link,$MUSL_SYSROOT/usr/lib" LIBS= \
+    PKG_CONFIG=false CFLAGS="$CURL_CFLAGS -fPIC -fno-common" CPPFLAGS="-I$sdk/include" \
+    LDFLAGS="-L$sdk/lib -Wl,-z,defs -Wl,-rpath-link,$sdk/lib" LIBS= \
     "$CURL_SRC/configure" --build="$build" --host="$CURL_HOST" \
     --with-sysroot="$MUSL_SYSROOT" --prefix=/system --libdir="$MUSL_LIBDIR" \
     --bindir=/system/bin --includedir=/system/include --sysconfdir=/config/curl \
