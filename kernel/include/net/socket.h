@@ -39,6 +39,7 @@ typedef struct proto_ops {
     int64_t (*sendmsg)(socket_t *s, sock_msg_t *m, int flags);
     int64_t (*recvmsg)(socket_t *s, sock_msg_t *m, int flags);
     int (*poll)(socket_t *s);
+    sigsrc_t *(*source)(socket_t *s);   // file_ops_t.source: the same as long as the socket has its file
     int (*ioctl)(socket_t *s, uint64_t req, void *uarg);        // -ENOIOCTLCMD: not its own
     int (*setsockopt)(socket_t *s, int level, int name, const void *val, socklen_t len);  // kernel copy
     int (*getsockopt)(socket_t *s, int level, int name, void *val, socklen_t *len);

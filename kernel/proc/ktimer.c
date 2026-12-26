@@ -94,6 +94,8 @@ static void htimer_main() {
                 due[ndue++] = t;    // the list's reference, put below
             }
             kobj_signal(&t->obj, 0, H_SIGNAL_SIGNALED);
+            // A timerfd shows it as READABLE (objfile_poll)
+            sigsrc_notify(&t->obj.src, H_SIGNAL_READABLE);
         }
         uint64_t next = timers ? timers->deadline : 0;
         spin_unlock_irqrestore(&timers_lock, f);
@@ -155,79 +157,53 @@ static const kobject_ops_t ktimer_ops = {
     .describe = ktimer_describe,
 };
 
-uint64_t sys_timer_create(uint64_t flags) {
-    if(flags)
-        return (uint64_t) -EINVAL;
+/* ---- For the system calls below and timerfd (kernel/fs/eventfd.c) ---- */
+
+uint64_t ktimer_after(uint64_t ns) {
+    uint64_t now = clock_ns();
+    return ns > DEADLINE_MAX - now ? DEADLINE_MAX : ns + now;
+}
+
+kobject_t *ktimer_new(void) {
     ktimer_t *t = kmalloc(sizeof(ktimer_t));
     if(t == NULL)
-        return (uint64_t) -ENOMEM;
+        return NULL;
     memset(t, 0, sizeof(*t));
     kobj_init(&t->obj, H_TYPE_TIMER, &ktimer_ops, 0);
     htimer_start();
-    int h = handle_create(get_cur_proc(), &t->obj, H_RIGHTS_TIMER);
-    kobj_put(&t->obj);
-    return (uint64_t) (int64_t) h;
+    return &t->obj;
 }
 
-static int get_timer(uint64_t h, uint32_t need, ktimer_t **t) {
-    kobject_t *o;
-    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_TIMER, need, &o, NULL);
-    if(r < 0)
-        return r;
-    *t = (ktimer_t *) o;
-    return 0;
-}
-
-uint64_t sys_timer_set(uint64_t h, uint64_t deadline, uint64_t period, uint64_t flags) {
-    int64_t dl = (int64_t) deadline, per = (int64_t) period;
-    if((flags & ~(uint64_t) H_TIMER_RELATIVE) || dl < 0 || per < 0 || (per && per < H_TIMER_MIN_PERIOD))
-        return (uint64_t) -EINVAL;
-    ktimer_t *t;
-    int r = get_timer(h, H_RIGHT_WRITE, &t);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    uint64_t now = clock_ns();
-    if(flags & H_TIMER_RELATIVE)
-        dl = dl > DEADLINE_MAX - (int64_t) now ? DEADLINE_MAX : dl + (int64_t) now;
-
+void ktimer_set(kobject_t *o, uint64_t deadline, uint64_t period) {
+    ktimer_t *t = (ktimer_t *) o;
     // Setting it again starts over: no firing pending
     uint64_t f = spin_lock_irqsave(&timers_lock);
     kobj_signal(&t->obj, H_SIGNAL_SIGNALED, 0);
     int had = unlink_timer(t);
     t->fired = 0;
-    t->deadline = (uint64_t) dl;
-    t->period = (uint64_t) per;
+    t->deadline = deadline;
+    t->period = period;
     if(!had)
         kobj_get(&t->obj);      // the list's reference
     int first = link_timer(t);
     spin_unlock_irqrestore(&timers_lock, f);
     if(first)
         waitq_wake(&htimer_wq);
-    kobj_put(&t->obj);
-    return 0;
 }
 
-uint64_t sys_timer_cancel(uint64_t h) {
-    ktimer_t *t;
-    int r = get_timer(h, H_RIGHT_WRITE, &t);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
+void ktimer_cancel(kobject_t *o) {
+    ktimer_t *t = (ktimer_t *) o;
     uint64_t f = spin_lock_irqsave(&timers_lock);
     int had = unlink_timer(t);
-    t->fired = 0;
+    t->fired = t->period = 0;
     kobj_signal(&t->obj, H_SIGNAL_SIGNALED, 0);
     spin_unlock_irqrestore(&timers_lock, f);
     if(had)
         kobj_put(&t->obj);
-    kobj_put(&t->obj);
-    return 0;
 }
 
-uint64_t sys_timer_ack(uint64_t h) {
-    ktimer_t *t;
-    int r = get_timer(h, H_RIGHT_READ, &t);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
+uint64_t ktimer_ack(kobject_t *o) {
+    ktimer_t *t = (ktimer_t *) o;
     // A firing comes either before (counted here) or after (SIGNALED again)
     uint64_t f = spin_lock_irqsave(&timers_lock);
     uint64_t n = t->fired;
@@ -235,6 +211,67 @@ uint64_t sys_timer_ack(uint64_t h) {
     if(n)
         kobj_signal(&t->obj, H_SIGNAL_SIGNALED, 0);
     spin_unlock_irqrestore(&timers_lock, f);
-    kobj_put(&t->obj);
+    return n;
+}
+
+int ktimer_get(kobject_t *o, uint64_t *deadline, uint64_t *period) {
+    ktimer_t *t = (ktimer_t *) o;
+    uint64_t f = spin_lock_irqsave(&timers_lock);
+    int armed = t->armed;
+    *deadline = t->deadline;
+    *period = t->period;
+    spin_unlock_irqrestore(&timers_lock, f);
+    return armed;
+}
+
+/* ---- System calls ---- */
+
+uint64_t sys_timer_create(uint64_t flags) {
+    if(flags)
+        return (uint64_t) -EINVAL;
+    kobject_t *t = ktimer_new();
+    if(t == NULL)
+        return (uint64_t) -ENOMEM;
+    int h = handle_create(get_cur_proc(), t, H_RIGHTS_TIMER);
+    kobj_put(t);
+    return (uint64_t) (int64_t) h;
+}
+
+static int get_timer(uint64_t h, uint32_t need, kobject_t **t) {
+    return handle_get(get_cur_proc(), (int) h, H_TYPE_TIMER, need, t, NULL);
+}
+
+uint64_t sys_timer_set(uint64_t h, uint64_t deadline, uint64_t period, uint64_t flags) {
+    int64_t dl = (int64_t) deadline, per = (int64_t) period;
+    if((flags & ~(uint64_t) H_TIMER_RELATIVE) || dl < 0 || per < 0 || (per && per < H_TIMER_MIN_PERIOD))
+        return (uint64_t) -EINVAL;
+    kobject_t *t;
+    int r = get_timer(h, H_RIGHT_WRITE, &t);
+    if(r < 0)
+        return (uint64_t) (int64_t) r;
+    if(flags & H_TIMER_RELATIVE)
+        dl = (int64_t) ktimer_after((uint64_t) dl);
+    ktimer_set(t, (uint64_t) dl, (uint64_t) per);
+    kobj_put(t);
+    return 0;
+}
+
+uint64_t sys_timer_cancel(uint64_t h) {
+    kobject_t *t;
+    int r = get_timer(h, H_RIGHT_WRITE, &t);
+    if(r < 0)
+        return (uint64_t) (int64_t) r;
+    ktimer_cancel(t);
+    kobj_put(t);
+    return 0;
+}
+
+uint64_t sys_timer_ack(uint64_t h) {
+    kobject_t *t;
+    int r = get_timer(h, H_RIGHT_READ, &t);
+    if(r < 0)
+        return (uint64_t) (int64_t) r;
+    uint64_t n = ktimer_ack(t);
+    kobj_put(t);
     return n;
 }

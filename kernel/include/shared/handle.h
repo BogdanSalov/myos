@@ -45,6 +45,7 @@
 #define H_SIGNAL_ERROR          (1u << 3)
 #define H_SIGNAL_SIGNALED       (1u << 4)   // event set, timer fired, process ended
 #define H_SIGNAL_TERMINATED     H_SIGNAL_SIGNALED   // process / thread: it has ended
+#define H_SIGNAL_READ_ENDED     (1u << 5)   // file (fd): the other side sends no more (POLLRDHUP)
 // Not a state: set in the pending signals of a wait that ended with ECANCELED
 // because another thread closed (or moved, or replaced) that handle
 #define H_SIGNAL_HANDLE_CLOSED  (1u << 23)
@@ -58,7 +59,7 @@
 #define H_TYPE_TIMER        2
 #define H_TYPE_CHANNEL      3
 #define H_TYPE_VMO          4
-#define H_TYPE_FD           5   // a file descriptor's file (fd <-> handle bridge)
+#define H_TYPE_FD           5   // an open file: what a descriptor names
 #define H_TYPE_PROCESS      6
 #define H_TYPE_THREAD       7
 #define H_TYPE_SURFACE      8
@@ -66,6 +67,8 @@
 #define H_TYPE_DEVICE       10  // a hardware device for its driver (shared/device.h)
 #define H_TYPE_INTERRUPT    11
 #define H_TYPE_DMA          12  // memory pinned for a device
+#define H_TYPE_PORT         13  // what became ready of many objects
+#define H_TYPE_COUNTER      14
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -122,6 +125,58 @@ typedef struct h_info {
  */
 #define H_TIMER_RELATIVE    1
 #define H_TIMER_MIN_PERIOD  100000LL    // 100 us: shorter periods are refused (EINVAL)
+
+/*
+ * Counter (kernel/proc/counter.c): a 64-bit number, for telling another thread
+ * or process how much there is to do. h_counter_add (WRITE) adds to it, EAGAIN
+ * when it would pass H_COUNTER_MAX. h_counter_take (READ) gives its value and
+ * makes it 0, or with H_COUNTER_ONE takes 1 of it; EAGAIN when it is 0.
+ * Signals: READABLE (not 0), WRITABLE (there is room for 1, and no add was refused
+ * since the last take)
+ */
+#define H_COUNTER_MAX       0xFFFFFFFFFFFFFFFEULL
+#define H_COUNTER_ONE       1u
+
+/*
+ * Port (kernel/proc/port.c): one wait for any number of objects. h_port_bind (WRITE
+ * on the port, WAIT on h) tells the port once which signals of h matter and a
+ * key to know it by; h_port_wait (READ) gives packets with the key and those
+ * signals of the objects that have them now. The cost of a wait depends on how
+ * many objects changed, not on how many are bound. options:
+ *   0             in every wait as long as a signal is there
+ *   H_PORT_EDGE   once each time the object announces a signal, also again
+ *                 (another message in a channel): do all the work it stands for
+ *   H_PORT_ONCE   once; then it is off until h is bound again
+ * Binding h again changes its key, signals and options. The binding belongs to
+ * the handle: h_port_unbind, closing or moving h ends it, and a port keeps no
+ * object alive. The signals are those of the moment of the wait: what came and
+ * went before nobody hears of. h_port_queue (WRITE) sends a packet of
+ * the program's own (key and data).
+ *
+ * h_port_wait: how many packets (at most H_PORT_WAIT_MAX), ETIMEDOUT, EINTR,
+ * ECANCELED (the last handle of the port was closed). Several threads may wait: a
+ * change wakes one. A port is READABLE when a wait would give something, so it
+ * can be bound to another port: ELOOP for a circle or more than H_PORT_MAX_NESTING
+ * in a row. h_port_queue: EAGAIN with H_PORT_MAX_QUEUED packets waiting
+ */
+#define H_PORT_ONCE         1u
+#define H_PORT_EDGE         2u
+#define H_PORT_WAIT_MAX     64
+#define H_PORT_MAX_QUEUED   1024
+#define H_PORT_MAX_NESTING  5
+
+#define H_PORT_PACKET_SIGNAL    1u
+#define H_PORT_PACKET_USER      2u
+
+typedef struct h_port_packet {
+    uint64_t key;
+    uint32_t type;              // H_PORT_PACKET_*
+    uint32_t signals;           // SIGNAL: which of the bound ones are set
+    uint64_t data[2];           // USER
+} h_port_packet_t;
+
+#define H_RIGHTS_PORT       (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+#define H_RIGHTS_COUNTER    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 
 /*
  * Channel (kernel/proc/channel.c): two ends; a message (bytes and handles) written

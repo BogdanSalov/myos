@@ -29,6 +29,7 @@
 #define MX_ERR_OUT_OF_RANGE     (-27)   // EFBIG: past the end of a VMO, size over the limit
 #define MX_ERR_PEER_CLOSED      (-32)   // EPIPE: the other end of the channel is gone
 #define MX_ERR_NOT_SUPPORTED    (-38)   // ENOSYS: the kernel doesn't have this call
+#define MX_ERR_LOOP             (-40)   // ELOOP: a port would watch itself
 #define MX_ERR_BUFFER_TOO_SMALL (-90)   // EMSGSIZE: the message stays queued, sizes returned
 #define MX_ERR_TIMED_OUT        (-110)  // ETIMEDOUT
 #define MX_ERR_CANCELED         (-125)  // ECANCELED: another thread closed a handle being waited on

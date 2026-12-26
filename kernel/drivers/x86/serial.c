@@ -185,6 +185,11 @@ static int ttys0_poll(vfile_t *f) {
     return tty_poll(ttys0);
 }
 
+static sigsrc_t *ttys0_source(vfile_t *f) {
+    (void) f;
+    return &ttys0->src;
+}
+
 static int ttys0_ioctl(vfile_t *f, uint64_t req, void *arg) {
     (void) f;
     return tty_ioctl(ttys0, 0, req, arg);
@@ -192,7 +197,7 @@ static int ttys0_ioctl(vfile_t *f, uint64_t req, void *arg) {
 
 static const file_ops_t ttys0_ops = {
     .open = ttys0_open, .read = ttys0_read, .write = ttys0_write, .close = ttys0_close,
-    .ioctl = ttys0_ioctl, .poll = ttys0_poll, .stream = 1,
+    .ioctl = ttys0_ioctl, .poll = ttys0_poll, .source = ttys0_source, .stream = 1,
 };
 
 /**

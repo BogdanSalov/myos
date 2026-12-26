@@ -45,6 +45,7 @@
 
 #include <types.h>
 #include <proc/mutex.h>
+#include <proc/kobject.h>
 #include <shared/errno.h>
 
 #define VFS_PATH_LEN    256
@@ -149,6 +150,9 @@ typedef struct file_ops {
     int64_t (*write) (struct vfile *f, const void *buf, uint64_t off, uint64_t n);
     uint64_t (*size) (struct vfile *f);                                // optional: vn->size
     void (*close) (struct vfile *f);                                   // optional
+    // After close, without the lock of the mount: for what may close other files
+    // (f->vn is no longer there). Optional
+    void (*released) (struct vfile *f);
     // Device control: arg is a pointer of the program (check it with vmm_user_ok)
     int (*ioctl) (struct vfile *f, uint64_t req, void *arg);           // optional: ENOTTY
     // Device memory for mmap: *phys gets the physical address of the bytes
@@ -159,9 +163,12 @@ typedef struct file_ops {
     int (*mmap_page) (struct vfile *f, uint64_t off, uint64_t *phys);  // optional
     // The memory object that is the file (vmofs): MAP_SHARED maps it
     struct memobj *(*memobj) (struct vfile *f);                        // optional
-    // poll: POLLIN, POLLOUT, POLLHUP, POLLERR (kernel/include/shared/poll.h) as they are now
-    // (optional: always ready). Whoever changes them calls poll_notify (kernel/fs/poll.c)
+    // poll: POLLIN, POLLOUT, POLLHUP, POLLERR, POLLRDHUP (kernel/include/shared/poll.h) as
+    // they are now (optional: always ready). Called without spinlocks, may sleep
     int (*poll) (struct vfile *f);
+    // With poll: the signal source of what the file is open on, the same one until close.
+    // Whoever changes the answer of poll calls sigsrc_notify on it (proc/kobject.h)
+    sigsrc_t *(*source) (struct vfile *f);
     int stream;         // pipe, terminal: no position (seek gives ESPIPE), reads may wait
 } file_ops_t;
 
@@ -178,11 +185,16 @@ typedef struct vnode {
     struct vnode *next;         // table of live vnodes of the mount
 } vnode_t;
 
+/*
+ * An open file is a kernel object of type H_TYPE_FD: descriptors, handles
+ * (h_from_fd) and the system calls using it hold references to that one
+ * object, its signals are the answer of poll (file_signals)
+ */
 typedef struct vfile {
+    kobject_t obj;              // first. vfs_dup, vfs_close: its references
     vnode_t *vn;
     int mode;
     uint64_t pos;
-    volatile int refs;
     void *priv;                 // per open data of the driver (procfs: the text)
     char *dpath;                // VFS_DIR: the normalized path (getdents, *at calls)
 } vfile_t;
@@ -310,6 +322,9 @@ int64_t vfs_pread(vfile_t *f, void *buf, uint64_t off, uint64_t n);
 int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n);
 int vfs_ioctl(vfile_t *f, uint64_t req, void *arg);
 int vfs_poll(vfile_t *f);                                   // POLL* bits now
+// POLL* bits <-> the signals of a file's object
+uint32_t poll_to_signals(int ev);
+int signals_to_poll(uint32_t signals);
 int vfs_mmap_page(vfile_t *f, uint64_t off, uint64_t *phys);
 int vfs_ftruncate(vfile_t *f, uint64_t size);
 int vfs_fchmod(vfile_t *f, uint32_t mode);

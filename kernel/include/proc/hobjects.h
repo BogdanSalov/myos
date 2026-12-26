@@ -8,9 +8,27 @@
 
 /*
  * Object types behind handles besides the event (kernel/include/shared/handle.h):
- * timer (kernel/proc/ktimer.c), channel (kernel/proc/channel.c), memory object
- * (kernel/proc/vmo.c). The system calls, for the tables of kernel/arch/x86_64/syscall.c
+ * timer (kernel/proc/ktimer.c), counter (kernel/proc/counter.c), channel
+ * (kernel/proc/channel.c), memory object (kernel/proc/vmo.c). Ports: proc/port.h.
+ * The system calls, for the tables of kernel/arch/x86_64/syscall.c
  */
+
+// Timers and counters inside the kernel: the h_* calls and the file descriptors
+// of Linux (kernel/fs/eventfd.c) are made of these. The caller has a reference
+kobject_t *ktimer_new(void);            // one reference, NULL: no memory
+uint64_t ktimer_after(uint64_t ns);     // the deadline that far from now
+void ktimer_set(kobject_t *t, uint64_t deadline, uint64_t period);  // clock_ns, period 0: once
+void ktimer_cancel(kobject_t *t);
+uint64_t ktimer_ack(kobject_t *t);      // times fired since the last one, clears SIGNALED
+int ktimer_get(kobject_t *t, uint64_t *deadline, uint64_t *period);     // 1: armed
+
+kobject_t *counter_new(uint64_t value);
+int counter_add(kobject_t *c, uint64_t n);                  // -EAGAIN: no room
+int counter_take(kobject_t *c, int one, uint64_t *value);   // -EAGAIN: it is 0
+
+uint64_t sys_counter_create(uint64_t value, uint64_t flags);
+uint64_t sys_counter_add(uint64_t h, uint64_t n);
+uint64_t sys_counter_take(uint64_t h, uint64_t flags, uint64_t value);
 
 uint64_t sys_timer_create(uint64_t flags);
 uint64_t sys_timer_set(uint64_t h, uint64_t deadline, uint64_t period, uint64_t flags);

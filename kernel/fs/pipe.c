@@ -38,7 +38,6 @@
 #include <proc/sched.h>
 #include <proc/mutex.h>
 #include <proc/spinlock.h>
-#include <fs/poll.h>
 #include <shared/poll.h>
 #include <shared/errno.h>
 
@@ -51,6 +50,7 @@ typedef struct {
     int readers;            // open read ends
     int writers;            // open write ends
     waitq_t wq;             // readers and writers waiting
+    sigsrc_t rsrc, wsrc;    // who watches the read end, the write end
     spinlock_t lock;        // the fields above (the ends may be on two CPUs)
 } pipe_t;
 
@@ -77,7 +77,8 @@ static void pipe_close(vfile_t *f) {
         p->writers--;
     spin_unlock_irqrestore(&p->lock, flags);
     waitq_wake(&p->wq);
-    poll_notify();
+    sigsrc_notify(&p->rsrc, SIG_ANY);
+    sigsrc_notify(&p->wsrc, SIG_ANY);
 }
 
 static int64_t pipe_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
@@ -96,7 +97,7 @@ static int64_t pipe_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
             p->count -= got;
             spin_unlock_irqrestore(&p->lock, flags);
             waitq_wake(&p->wq);     // room for the writers
-            poll_notify();
+            sigsrc_notify(&p->wsrc, H_SIGNAL_WRITABLE);
             return got;
         }
         if(p->writers == 0) {
@@ -139,7 +140,7 @@ static int64_t pipe_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n)
         done += k;
         if(k) {
             waitq_wake(&p->wq);     // data for the readers
-            poll_notify();
+            sigsrc_notify(&p->rsrc, H_SIGNAL_READABLE);
         }
         if(done == n) {
             spin_unlock_irqrestore(&p->lock, flags);
@@ -184,6 +185,11 @@ static int pipe_poll(vfile_t *f) {
     return ev;
 }
 
+static sigsrc_t *pipe_source(vfile_t *f) {
+    pipe_t *p = (pipe_t *) f->vn->priv;
+    return (f->mode & VFS_READ) ? &p->rsrc : &p->wsrc;
+}
+
 static void pipe_release(vnode_t *vn) {
     kfree(vn->priv);
 }
@@ -196,6 +202,7 @@ static const file_ops_t pipe_file_ops = {
     .size = pipe_size,
     .close = pipe_close,
     .poll = pipe_poll,
+    .source = pipe_source,
     .stream = 1,
 };
 static const vnode_ops_t pipe_root_ops = { 0 };
@@ -227,6 +234,8 @@ int pipe_create(vfile_t **rd, vfile_t **wr) {
         return VFS_ENOMEM;
     memset(p, 0, sizeof(pipe_t));
     spinlock_init(&p->lock, "pipe");
+    spinlock_init(&p->rsrc.lock, "pipe source");
+    spinlock_init(&p->wsrc.lock, "pipe source");
 
     mutex_lock(pipe_mnt->lock);
     vnode_t *vn = vnode_new(pipe_mnt, ++next_ino, FS_FILE, &pipe_vnode_ops, &pipe_file_ops, p);

@@ -40,6 +40,9 @@ int handle_is_open(struct proc *p, int h, kobject_t *obj);
 int handle_take(struct proc *p, int h, kobject_t **obj, uint32_t *rights);
 int handle_install(struct proc *p, kobject_t *obj, uint32_t rights);
 void handle_drop(kobject_t *obj);
+// A handle in no table (obj, counted and referenced), for a file that stands for the
+// object (kernel/fs/objfile.c). Ended with handle_drop
+kobject_t *handle_hold(kobject_t *obj);
 
 // Makes p's table now if it has none (installs grow it: they fail when it is
 // full, or without memory)

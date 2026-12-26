@@ -63,6 +63,7 @@ int task_child(int argc, char **argv);
 void test_subjects(char *self, void (*check)(char *what, int ok));
 void test_drivers(void (*check)(char *what, int ok));
 void test_audio(void (*check)(char *what, int ok));
+void test_ports(void (*check)(char *what, int ok));
 int driver_bench(const char *self, const char *mode);
 int subject_child(int argc, char **argv);
 void test_wpa2(void (*check)(char *what, int ok));
@@ -1294,7 +1295,7 @@ static void test_tree() {
 
     // Removed system calls: sysinfo, proclist, memmap come from /proc now
     check("unknown system call gives ENOSYS", syscall(999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
-          syscall(1100, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
+          syscall(1999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
     sysinfo_t si;
     check("sysinfo from /proc", proc_sysinfo(&si) == 0 && si.mem_total_kb > 0 && si.nproc > 0);
     procinfo_t pl[32];
@@ -4916,8 +4917,9 @@ static void test_handle_fd() {
           h_from_fd(p[0], H_RIGHT_SIGNAL) == -1 && errno == EINVAL);
     int hwait = h_from_fd(p[0], H_RIGHT_WAIT);
     check("handle fd: a subset of the rights", hwait > 0 && h_info(hwait, &in) == 0 && in.rights == H_RIGHT_WAIT);
-    check("handle fd: two handles to one fd are two objects",
-          h_info(hr, &in) == 0 && in.koid != 0 && in.handles == 1);
+    uint64_t koid = in.koid;
+    check("handle fd: the object is the open file: two handles of one fd have one koid",
+          h_info(hr, &in) == 0 && in.koid != 0 && in.koid == koid && in.handles == 2);
 
     // Signals follow poll
     check("handle fd: empty pipe: read end not readable, write end writable",
@@ -5425,6 +5427,11 @@ int main(int argc, char **argv, char **envp) {
         printf("%d tests failed\n", failed);
         return failed;
     }
+    if(argc > 1 && strcmp(argv[1], "ports") == 0) {
+        test_ports(check);
+        printf("%d tests failed\n", failed);
+        return failed;
+    }
     if(argc > 1 && strcmp(argv[1], "drvbench") == 0)
         return driver_bench(argv[0], argv[2]);
     if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
@@ -5601,6 +5608,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
+    test_ports(check);
     test_handle_fd();
     test_tasks(argv[0], check);
     test_subjects(argv[0], check);

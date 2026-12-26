@@ -71,6 +71,10 @@ struct tty {
     struct winsize ws;
     int sid;                    // session it is the controlling terminal of (0: none)
     int fg_pgid;                // foreground process group
+    // From here on kept when the slot is reused
+    waitq_t wq;                 // readers and writers of both sides
+    sigsrc_t src;               // who watches the terminal side
+    sigsrc_t dev_src;           // who watches the device side (pty master)
 };
 
 // A free terminal in [first, last] (its slot is reused, never freed), NULL if none
@@ -79,7 +83,6 @@ void tty_release(tty_t *t);         // both sides gone: the slot can be reused
 tty_t *tty_get(int index);          // NULL if not in use
 void tty_lock_all(uint64_t *flags);
 void tty_unlock_all(uint64_t flags);
-void tty_changed();                 // wakes readers and writers, poll_notify
 
 // The terminal side: what programs open
 int tty_open(tty_t *t, vfile_t *f);

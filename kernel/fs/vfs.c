@@ -1176,6 +1176,58 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
 /* Open files                                                                */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * poll bits <-> signals, one to one. As with poll, a pipe whose reader is gone
+ * shows ERROR on the write end (and PEER_CLOSED only on the read end)
+ */
+uint32_t poll_to_signals(int ev) {
+    uint32_t s = 0;
+    if(ev & (POLLIN | POLLRDNORM))
+        s |= H_SIGNAL_READABLE;
+    if(ev & (POLLOUT | POLLWRNORM))
+        s |= H_SIGNAL_WRITABLE;
+    if(ev & POLLHUP)
+        s |= H_SIGNAL_PEER_CLOSED;
+    if(ev & POLLERR)
+        s |= H_SIGNAL_ERROR;
+    if(ev & POLLRDHUP)
+        s |= H_SIGNAL_READ_ENDED;
+    return s;
+}
+
+int signals_to_poll(uint32_t s) {
+    return ((s & H_SIGNAL_READABLE) ? POLLIN | POLLRDNORM : 0) | ((s & H_SIGNAL_WRITABLE) ? POLLOUT | POLLWRNORM : 0) |
+           ((s & H_SIGNAL_PEER_CLOSED) ? POLLHUP : 0) | ((s & H_SIGNAL_ERROR) ? POLLERR : 0) |
+           ((s & H_SIGNAL_READ_ENDED) ? POLLRDHUP : 0);
+}
+
+static uint32_t file_signals(kobject_t *o) {
+    return poll_to_signals(vfs_poll((vfile_t *) o));
+}
+
+// Its own list for a file that is always ready: nothing is ever told there
+static sigsrc_t *file_source(kobject_t *o) {
+    vfile_t *f = (vfile_t *) o;
+    return f->vn->fops->source && !(f->mode & VFS_DIR) ? f->vn->fops->source(f) : &o->src;
+}
+
+// The file like /proc/<pid>/fd shows it: filesystem, inode, access
+static void file_describe(kobject_t *o, kobj_desc_t *d) {
+    vfile_t *f = (vfile_t *) o;
+    snprintf(d->info, sizeof(d->info), "file=%s:%lu %s%s", f->vn->mnt ? f->vn->mnt->fsname : "?",
+             (unsigned long) f->vn->ino, (f->mode & VFS_READ) ? "r" : "-", (f->mode & VFS_WRITE) ? "w" : "-");
+}
+
+static void file_destroy(kobject_t *o);
+
+static const kobject_ops_t file_obj_ops = {
+    .name = "fd",
+    .destroy = file_destroy,
+    .get_signals = file_signals,
+    .source = file_source,
+    .describe = file_describe,
+};
+
 /**
  * A new open directory on vn (referenced, the caller's reference goes to it)
  */
@@ -1192,8 +1244,8 @@ static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
     strcpy(dp, p);
     f->vn = vn;
     f->mode = VFS_READ | VFS_DIR | ((flags & O_NONBLOCK) ? VFS_NONBLOCK : 0);
-    f->refs = 1;
     f->dpath = dp;
+    kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
     *err = VFS_OK;
     return f;
 }
@@ -1313,13 +1365,13 @@ static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int
                 memset(f, 0, sizeof(vfile_t));
                 f->vn = vn;
                 f->mode = m_flags;
-                f->refs = 1;
                 if(vn->fops->open)
                     r = vn->fops->open(f);
                 if(r < 0) {
                     kfree(f);
                     f = NULL;
                 } else {
+                    kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
                     m->open_files++;
                 }
             }
@@ -1390,13 +1442,13 @@ vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err) {
     memset(f, 0, sizeof(vfile_t));
     f->vn = vn;
     f->mode = mode;
-    f->refs = 1;
     mutex_lock(m->lock);
     int r = vn->fops->open ? vn->fops->open(f) : VFS_OK;
     if(r < 0) {
         kfree(f);
         f = NULL;
     } else {
+        kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
         vnode_ref(vn);
         m->open_files++;
     }
@@ -1407,20 +1459,28 @@ vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err) {
 
 vfile_t *vfs_dup(vfile_t *f) {
     if(f)
-        __atomic_add_fetch(&f->refs, 1, __ATOMIC_SEQ_CST);
+        kobj_get(&f->obj);
     return f;
 }
 
 void vfs_close(vfile_t *f) {
-    if(f == NULL || __atomic_sub_fetch(&f->refs, 1, __ATOMIC_SEQ_CST) > 0)
-        return;
+    if(f)
+        kobj_put(&f->obj);
+}
+
+// The last reference is gone
+static void file_destroy(kobject_t *o) {
+    vfile_t *f = (vfile_t *) o;
     mount_t *m = f->vn->mnt;
+    void (*released)(vfile_t *) = f->vn->fops->released;
     mutex_lock(m->lock);
     if(f->vn->fops->close && !(f->mode & VFS_DIR))
         f->vn->fops->close(f);
     vnode_put(f->vn);
     m->open_files--;
     mutex_unlock(m->lock);
+    if(released && !(f->mode & VFS_DIR))
+        released(f);
     kfree(f->dpath);
     kfree(f);
 }

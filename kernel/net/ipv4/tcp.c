@@ -40,7 +40,6 @@
 #include <net/devinet.h>
 #include <net/socket.h>
 #include <net/uaccess.h>
-#include <fs/poll.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/signal.h>
@@ -123,6 +122,9 @@ struct tcp_conn {
 
     spinlock_t lock;
     waitq_t wq;                 // readers, writers, connect, accept
+    sigsrc_t src;               // who watches the socket
+    uint32_t told_rcv;          // rcv_nxt when they were last told there is data
+    int no_room;                // someone was told or saw that it isn't writable
     socket_t *sock;             // NULL: closed by the program (orphan)
     int state;
     int err;                    // pending error (positive errno)
@@ -229,9 +231,34 @@ static void tcp_put(tcp_conn_t *c) {
     kfree(c);
 }
 
+// Writable for poll (c->lock held): connected with a third of the buffer free
+static int tcp_has_room(tcp_conn_t *c) {
+    uint32_t free = TCP_SNDBUF - c->sbuf_len;
+    return (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT) && free >= c->sbuf_len / 2 && free;
+}
+
+/*
+ * After anything happened to c. The watchers are told only what is new: most
+ * segments are plain ACKs, and an edge-triggered watcher must not see
+ * data that was announced before as new
+ */
 static void tcp_wake(tcp_conn_t *c) {
     waitq_wake(&c->wq);
-    poll_notify();
+    uint32_t may_set = 0;
+    uint64_t f = spin_lock_irqsave(&c->lock);
+    if(c->state == TCP_CLOSED || c->err || c->shut_rd || c->shut_wr)
+        may_set = SIG_ANY;
+    if(c->rcv_nxt != c->told_rcv) {
+        c->told_rcv = c->rcv_nxt;       // the FIN counts too
+        may_set |= H_SIGNAL_READABLE | H_SIGNAL_READ_ENDED | H_SIGNAL_PEER_CLOSED;
+    }
+    if(c->no_room && tcp_has_room(c)) {
+        c->no_room = 0;
+        may_set |= H_SIGNAL_WRITABLE;
+    }
+    spin_unlock_irqrestore(&c->lock, f);
+    if(may_set)
+        sigsrc_notify(&c->src, may_set);
 }
 
 static tcp_conn_t *tcp_alloc(void) {
@@ -242,6 +269,7 @@ static tcp_conn_t *tcp_alloc(void) {
     c->refs = 1;
     c->lock = (spinlock_t) SPINLOCK_INIT("tcp conn");
     c->wq = (waitq_t) WAITQ_INIT;
+    spinlock_init(&c->src.lock, "tcp source");
     c->state = TCP_CLOSED;
     c->mss = TCP_MSS_DEFAULT;
     c->rto = TCP_RTO_INIT;
@@ -993,7 +1021,8 @@ static void tcp_child_settle(tcp_conn_t *c, int established) {
     }
     if(queued) {
         tcp_stats_passive++;
-        tcp_wake(l);
+        waitq_wake(&l->wq);
+        sigsrc_notify(&l->src, H_SIGNAL_READABLE);
     }
     tcp_put(l);
 }
@@ -1529,6 +1558,7 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
             break;
         uint32_t room = TCP_SNDBUF - c->sbuf_len;
         if(room == 0) {
+            c->no_room = 1;
             if(nonblock) {
                 r = -EAGAIN;
                 break;
@@ -1685,18 +1715,24 @@ static int tcp_poll(socket_t *s) {
     } else if(c->state != TCP_SYN_SENT) {
         if(c->rbuf_len || c->fin_rcvd || c->shut_rd)
             ev |= POLLIN;
-        uint32_t free = TCP_SNDBUF - c->sbuf_len;
-        if(c->shut_wr || c->state == TCP_CLOSED)
-            ev |= POLLOUT;              // writing tells why it can't
-        else if((c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT) && free >= c->sbuf_len / 2 && free)
+        if(c->fin_rcvd || c->shut_rd)
+            ev |= POLLRDHUP;
+        // Shut or closed: writing tells why it can't
+        if(c->shut_wr || c->state == TCP_CLOSED || tcp_has_room(c))
             ev |= POLLOUT;
         if(c->state == TCP_CLOSED || (c->shut_wr && c->fin_rcvd))
             ev |= POLLHUP;
     }
     if(c->err)
         ev |= POLLERR;
+    if(!(ev & POLLOUT))
+        c->no_room = 1;
     spin_unlock_irqrestore(&c->lock, f);
     return ev;
+}
+
+static sigsrc_t *tcp_source(socket_t *s) {
+    return &tc(s)->src;
 }
 
 // Closes a connection the program no longer has: RST, nothing more
@@ -1911,6 +1947,7 @@ static const proto_ops_t tcp_ops = {
     .sendmsg = tcp_sendmsg,
     .recvmsg = tcp_recvmsg,
     .poll = tcp_poll,
+    .source = tcp_source,
     .ioctl = tcp_ioctl,
     .setsockopt = tcp_setsockopt,
     .getsockopt = tcp_getsockopt,
