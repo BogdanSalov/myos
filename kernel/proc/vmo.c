@@ -233,7 +233,7 @@ int64_t vmo_new_contiguous(uint64_t size, uint64_t max_addr) {
     }
     memset(PHYS_TO_VIRT(frames), 0, m->npages * PAGE_SIZE);
     for(uint64_t i = 0; i < m->npages; i++) {
-        if(memobj_set_page(m, i, frames + i * PAGE_SIZE) < 0) {
+        if(memobj_set_page(m, i, frames + i * PAGE_SIZE, 0) < 0) {
             pmm_free_range((void *) (frames + i * PAGE_SIZE), (uint32_t) (m->npages - i));
             memobj_put(m);          // frees the ones it has
             return -ENOMEM;

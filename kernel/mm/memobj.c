@@ -15,19 +15,25 @@ spinlock_t mmap_lock = SPINLOCK_INIT("mmap");
 static uint64_t next_id = 1;
 
 memobj_t *memobj_new(uint64_t size, int flags) {
-    memobj_t *o = kmalloc(sizeof(memobj_t));
+    uint64_t npages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    // Most private areas are small: one allocation, not a page for the table
+    uint64_t bytes = sizeof(memobj_t) + (npages <= MEMOBJ_SMALL ? npages * sizeof(uint64_t) : 0);
+    memobj_t *o = kmalloc(bytes);
     if(o == NULL)
         return NULL;
-    memset(o, 0, sizeof(*o));
+    memset(o, 0, bytes);
     static const mutex_t io_init = MUTEX_INIT;
     o->io = io_init;
     o->refs = 1;
     o->flags = flags;
     o->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
     o->size = size;
-    o->npages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t n = (o->npages + MEMOBJ_CHUNK - 1) / MEMOBJ_CHUNK;
-    if(n) {
+    o->npages = npages;
+    uint64_t n = (npages + MEMOBJ_CHUNK - 1) / MEMOBJ_CHUNK;
+    if(npages && npages <= MEMOBJ_SMALL) {
+        o->small = o->entries;
+        o->chunks = &o->small;
+    } else if(n) {
         o->chunks = kmalloc(n * sizeof(uint64_t *));
         if(o->chunks == NULL) {
             kfree(o);
@@ -51,7 +57,7 @@ void memobj_put(memobj_t *o) {
     unsigned n = 0;
     for(uint64_t c = 0; o->chunks && c * MEMOBJ_CHUNK < o->npages; c++) {
         uint64_t *chunk = o->chunks[c];
-        for(int i = 0; chunk && i < MEMOBJ_CHUNK; i++) {
+        for(uint64_t i = 0; chunk && i < MEMOBJ_CHUNK && c * MEMOBJ_CHUNK + i < o->npages; i++) {
             if(chunk[i] == 0)
                 continue;
             batch[n++] = (void *) (chunk[i] & ~MEMOBJ_COW);
@@ -60,12 +66,14 @@ void memobj_put(memobj_t *o) {
                 n = 0;
             }
         }
-        page_table_free(chunk);
+        if(chunk != o->entries)
+            page_table_free(chunk);
     }
     pmm_free_batch(batch, n);
     if(o->release)
         o->release(o->ctx);
-    kfree(o->chunks);
+    if(o->chunks != &o->small)
+        kfree(o->chunks);
     kfree(o);
 }
 
@@ -90,6 +98,8 @@ int memobj_lookup(memobj_t *o, uint64_t index, uint64_t *phys) {
     if(e == NULL || *e == 0)
         return -ENOENT;
     *phys = *e & ~MEMOBJ_COW;
+    if((*e & MEMOBJ_COW) && !pmm_shared((void *) *phys))
+        *e = *phys;             // the last owner
     return !(*e & MEMOBJ_COW);
 }
 
@@ -125,13 +135,37 @@ int memobj_page(memobj_t *o, uint64_t index, int write, uint64_t *phys) {
     return !(*e & MEMOBJ_COW);
 }
 
-int memobj_set_page(memobj_t *o, uint64_t index, uint64_t phys) {
+int memobj_set_page(memobj_t *o, uint64_t index, uint64_t phys, int shared) {
     uint64_t *e = entry_of(o, index, 1);
     if(e == NULL)
         return -ENOMEM;
-    *e = phys;
+    *e = shared ? phys | MEMOBJ_COW : phys;
     o->used++;
     return 0;
+}
+
+void memobj_discard(memobj_t *o, uint64_t first, uint64_t n) {
+    uint64_t end = first + n < o->npages ? first + n : o->npages;
+    void *batch[PMM_BATCH];
+    while(first < end) {
+        unsigned nb = 0;
+        uint64_t f = spin_lock_irqsave(&mmap_lock);
+        while(first < end && nb < PMM_BATCH) {
+            uint64_t *e = entry_of(o, first, 0);
+            if(e == NULL) {     // no table: nothing up to the next one
+                first = (first / MEMOBJ_CHUNK + 1) * MEMOBJ_CHUNK;
+                continue;
+            }
+            if(*e) {
+                batch[nb++] = (void *) (*e & ~MEMOBJ_COW);
+                *e = 0;
+                o->used--;
+            }
+            first++;
+        }
+        spin_unlock_irqrestore(&mmap_lock, f);
+        pmm_free_batch(batch, nb);
+    }
 }
 
 // memobj_page for writing: the page's address, 0 without memory. With io held it
