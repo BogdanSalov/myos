@@ -205,6 +205,8 @@ typedef struct fs_type {
 #define FS_PAGE_CACHE   8       // file pages are kept in the page cache and shared
                                 // by the processes that map them (mm/pagecache.c)
 #define FS_LINKS        16      // has symbolic links (readlink)
+#define FS_LONG_WRITES  32      // on a disk: a long write lets others use the filesystem
+                                // between its pieces
 
 // fs_type_t.sync
 #define VFS_SYNC_DATA   0       // fsync, sync

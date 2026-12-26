@@ -49,6 +49,7 @@ void mutex_lock(mutex_t *m) {
             m->locked = 1;
             m->owner = pid;
             m->depth = 1;
+            m->taken++;
             spin_unlock_irqrestore(&m->lock, flags);
             return;
         }
@@ -59,7 +60,9 @@ void mutex_lock(mutex_t *m) {
         }
         // Sleep until the owner unlocks it (a killed thread can't sleep: it waits its turn)
         waitq_reason("mutex");
+        m->waiting++;
         int r = waitq_sleep_lock(&m->wq, 0, &m->lock);
+        m->waiting--;
         spin_unlock_irqrestore(&m->lock, flags);
         if(r < 0)
             sched_yield();
@@ -71,6 +74,7 @@ int mutex_trylock(mutex_t *m) {
     uint64_t flags = spin_lock_irqsave(&m->lock);
     int taken = !m->locked || m->owner == pid;
     if(taken) {
+        m->taken += !m->locked;
         m->depth = m->locked ? m->depth + 1 : 1;
         m->locked = 1;
         m->owner = pid;
@@ -88,4 +92,18 @@ void mutex_unlock(mutex_t *m) {
         waitq_wake(&m->wq);
     }
     spin_unlock_irqrestore(&m->lock, flags);
+}
+
+void mutex_let_others(mutex_t *m) {
+    uint64_t flags = spin_lock_irqsave(&m->lock);
+    int others = m->waiting > 0 && m->depth == 1;
+    uint32_t taken = m->taken;
+    spin_unlock_irqrestore(&m->lock, flags);
+    if(!others)
+        return;
+    mutex_unlock(m);
+    // Taken again at once, the threads woken now would find it locked every time
+    for(int i = 0; i < 5 && *(volatile uint32_t *) &m->taken == taken; i++)
+        sleep_ms(1);
+    mutex_lock(m);
 }
