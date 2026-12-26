@@ -739,6 +739,7 @@ int main(void) {
             continue;
         if(ev.type == GUI_WINDOW || ev.type == GUI_WINDOW_GONE) {
             task_event(&ev);
+            shell_screenshot_window(&ev);
             continue;
         }
         if(ev.type == GUI_LAYOUT) {

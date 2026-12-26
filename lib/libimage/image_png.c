@@ -96,37 +96,66 @@ int image_decode_png(const void *data, size_t size, image_t *out) {
     return IMAGE_OK;
 }
 
-/* Print Screen should not take seconds: most of the size is gone at this level */
-#define WRITE_LEVEL 3
+/* For Print Screen: the time matters more than the last percents of the size. With one
+ * filter for all rows libpng doesn't try each on every row, and the average one makes
+ * desktops as small at level 1 as that choice does at level 3, in less than half the time */
+#define WRITE_LEVEL     1
+#define WRITE_FILTER    PNG_FILTER_AVG
+
+typedef struct {
+    uint8_t *data;
+    size_t size, room;
+} png_sink_t;
 
 static void write_data(png_structp png, png_bytep data, size_t size) {
-    if(fwrite(data, 1, size, png_get_io_ptr(png)) != size)
-        png_error(png, "write");
+    png_sink_t *sink = png_get_io_ptr(png);
+    if(size > sink->room - sink->size) {
+        size_t room = sink->room * 2;
+        while(size > room - sink->size)
+            room *= 2;
+        uint8_t *bigger = realloc(sink->data, room);
+        if(!bigger)
+            png_error(png, "memory");
+        sink->data = bigger;
+        sink->room = room;
+    }
+    memcpy(sink->data + sink->size, data, size);
+    sink->size += size;
 }
 
 static void flush_data(png_structp png) {
     (void) png;
 }
 
-int image_write_png(FILE *file, const uint32_t *xrgb, uint32_t width, uint32_t height, uint32_t stride) {
-    if(!file || !xrgb || !width || !height || stride < width)
+int image_encode_png(const uint32_t *xrgb, uint32_t width, uint32_t height, uint32_t stride,
+                     uint8_t **out, size_t *size) {
+    if(!out || !size)
+        return IMAGE_EINVAL;
+    *out = NULL;
+    *size = 0;
+    if(!xrgb || !width || !height || stride < width)
         return IMAGE_EINVAL;
     if(width > IMAGE_MAX_DIM || height > IMAGE_MAX_DIM || (uint64_t) width * height > IMAGE_MAX_PIXELS)
         return IMAGE_ESIZE;
+    png_sink_t sink = {.room = (size_t) width * height + 4096};      // a third of the pixels
+    sink.data = malloc(sink.room);
     png_infop info = NULL;
-    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, on_error, on_warning);
+    png_structp png = sink.data ? png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, on_error, on_warning) : NULL;
     if(png)
         info = png_create_info_struct(png);
     if(!info) {
         png_destroy_write_struct(&png, NULL);
+        free(sink.data);
         return IMAGE_ENOMEM;
     }
-    if(setjmp(png_jmpbuf(png))) {
+    if(setjmp(png_jmpbuf(png))) {       // the arguments are right: only memory can be short
         png_destroy_write_struct(&png, &info);
-        return ferror(file) ? IMAGE_EWRITE : IMAGE_ENOMEM;
+        free(sink.data);
+        return IMAGE_ENOMEM;
     }
-    png_set_write_fn(png, file, write_data, flush_data);
+    png_set_write_fn(png, &sink, write_data, flush_data);
     png_set_compression_level(png, WRITE_LEVEL);
+    png_set_filter(png, PNG_FILTER_TYPE_BASE, WRITE_FILTER);
     png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info(png, info);
@@ -136,6 +165,8 @@ int image_write_png(FILE *file, const uint32_t *xrgb, uint32_t width, uint32_t h
         png_write_row(png, (png_const_bytep) (xrgb + (size_t) y * stride));
     png_write_end(png, info);
     png_destroy_write_struct(&png, &info);
+    *out = sink.data;
+    *size = sink.size;
     return IMAGE_OK;
 }
 
@@ -155,7 +186,6 @@ const char *image_strerror(int code) {
         case IMAGE_EINPUT:  return "truncated file";
         case IMAGE_ESIZE:   return "image too large";
         case IMAGE_ENOMEM:  return "out of memory";
-        case IMAGE_EWRITE:  return "can't write the file";
         default:            return "unknown error";
     }
 }

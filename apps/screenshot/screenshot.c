@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 #include <unistd.h>
 #include <gui.h>
 #include <gui_redraw.h>
+#include <gui_regions.h>
 #include <gui_text.h>
 #include <image.h>
 #include <input.h>
@@ -97,14 +99,34 @@ static void draw(gui_window_t *win) {
     gui_canvas_text_ellipsized(c, l.x + 6, l.y + 4, l.w - 12, text, C_TEXT, 1);
 }
 
-// All that draw() puts on the dimmed picture now
-static void redraw_area(gui_redraw_t *dirty, const gui_window_t *win) {
-    if(!area.w) {
-        gui_redraw_add(dirty, win, hint_box());
+static gui_rect_t framed(gui_rect_t a) {
+    return (gui_rect_t){a.x - LINE, a.y - LINE, a.w + 2 * LINE, a.h + 2 * LINE};
+}
+
+// What draw() puts on the picture besides the area and its frame
+static gui_rect_t text_box(gui_rect_t a) {
+    return a.w ? label_box(a) : hint_box();
+}
+
+// What differs between the picture with the area old and the one with the area now: the
+// texts and the strips around the part that is selected in both
+static void area_changed(gui_redraw_t *dirty, const gui_window_t *win, gui_rect_t old, gui_rect_t now) {
+    gui_redraw_add(dirty, win, text_box(old));
+    gui_redraw_add(dirty, win, text_box(now));
+    gui_rect_t both = old.w && now.w ? gui_render_intersect(old, now) : (gui_rect_t){0};
+    if(both.w <= 0 || both.h <= 0) {
+        if(old.w)
+            gui_redraw_add(dirty, win, framed(old));
+        if(now.w)
+            gui_redraw_add(dirty, win, framed(now));
         return;
     }
-    gui_redraw_add(dirty, win, (gui_rect_t){area.x - LINE, area.y - LINE, area.w + 2 * LINE, area.h + 2 * LINE});
-    gui_redraw_add(dirty, win, label_box(area));
+    gui_rect_t all = gui_region_bounds(framed(old), framed(now));
+    int right = both.x + both.w, bottom = both.y + both.h;
+    gui_redraw_add(dirty, win, (gui_rect_t){all.x, all.y, all.w, both.y - all.y});
+    gui_redraw_add(dirty, win, (gui_rect_t){all.x, bottom, all.w, all.y + all.h - bottom});
+    gui_redraw_add(dirty, win, (gui_rect_t){all.x, both.y, both.x - all.x, both.h});
+    gui_redraw_add(dirty, win, (gui_rect_t){right, both.y, all.x + all.w - right, both.h});
 }
 
 static int limit(int v, int max) {
@@ -119,23 +141,35 @@ static gui_rect_t span(int x0, int y0, int x1, int y1) {
     return (gui_rect_t){x, y, abs(x1 - x0) + 1, abs(y1 - y0) + 1};
 }
 
-// The user selects area: 0, else the exit code
+static int no_window(void) {
+    fprintf(stderr, "screenshot: no window: %s\n", strerror(errno));
+    return EXIT_FAILED;
+}
+
+// The user selects area: 0, else the exit code. The shell knows the window by its title
 static int select_area(void) {
     gui_window_t *win = gui_create("Screenshot", shot.w, shot.h, GUI_FLAG_NODECOR | GUI_FLAG_NORESIZE);
-    if(!win) {
-        fprintf(stderr, "screenshot: no window: %s\n", strerror(errno));
-        return EXIT_FAILED;
-    }
+    if(!win)
+        return no_window();
     // Drawn before it covers the screen: the first text waits for the font
     draw(win);
     if(gui_set_fullscreen(win, 1) < 0 || gui_damage(win, 0, 0, 0, 0) < 0)
-        return EXIT_FAILED;
+        return no_window();
     gui_redraw_t dirty = {0};
+    gui_rect_t drawn = area;
     int pressed = 0, x0 = 0, y0 = 0;
     for(;;) {
+        // Compared once per frame, however often the mouse moved since the last one
+        if(!win->frame_pending && memcmp(&drawn, &area, sizeof(area)) != 0) {
+            area_changed(&dirty, win, drawn, area);
+            drawn = area;
+        }
         gui_event_t ev;
-        if(gui_redraw_run(&dirty, win, draw) < 0 || gui_event(&ev, -1) < 0)
-            return EXIT_FAILED;
+        int r = gui_redraw_run(&dirty, win, draw) < 0 ? -1 : gui_event(&ev, -1);
+        if(r < 0)
+            return no_window();
+        if(r == 0)                      // interrupted: nothing in ev
+            continue;
         switch(ev.type) {
             case GUI_CLOSE:
                 return EXIT_CANCELLED;
@@ -159,71 +193,99 @@ static int select_area(void) {
                 } else if(pressed) {
                     pressed = 0;
                     gui_rect_t a = span(x0, y0, ev.x, ev.y);
-                    redraw_area(&dirty, win);
                     area = a.w >= MIN_AREA || a.h >= MIN_AREA ? a : (gui_rect_t){0};
                     if(area.w)
                         return 0;
-                    redraw_area(&dirty, win);
                 }
                 break;
             case GUI_MOTION:
-                if(pressed) {
-                    redraw_area(&dirty, win);
+                if(pressed)
                     area = span(x0, y0, ev.x, ev.y);
-                    redraw_area(&dirty, win);
-                }
                 break;
         }
     }
 }
 
-// A new file in $HOME/Pictures, its path in path; NULL: errno
-static FILE *new_picture(char *path, size_t size) {
-    const char *home = getenv("HOME");
-    char base[256], stamp[32];
-    if(!home || strcmp(home, "/") == 0)
-        home = "";
-    snprintf(base, sizeof(base), "%s/Pictures", home);
-    if(mkdir(base, 0755) < 0 && errno != EEXIST) {
-        snprintf(path, size, "%s", base);
-        return NULL;
-    }
-    time_t now = time(NULL);
-    strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", localtime(&now));
-    int fd = -1;
-    for(int n = 1; n < 100 && fd < 0; n++) {
-        char again[8] = "";             // more than one in a second
-        if(n > 1)
-            snprintf(again, sizeof(again), "_%d", n);
-        snprintf(path, size, "%s/Screenshot_%s%s.png", base, stamp, again);
-        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
-        if(fd < 0 && errno != EEXIST)
-            break;
-    }
-    return fd < 0 ? NULL : fdopen(fd, "wb");
+// path = the text and what it is made of: 0, or -1 if it doesn't fit
+static int make_path(char *path, size_t size, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(path, size, format, args);
+    va_end(args);
+    if(n >= 0 && (size_t) n < size)
+        return 0;
+    errno = ENAMETOOLONG;
+    return -1;
 }
 
-static int save(const char *file) {
-    char path[512];
-    FILE *f;
-    if(file) {
-        snprintf(path, sizeof(path), "%s", file);
-        f = fopen(path, "wb");
-    } else
-        f = new_picture(path, sizeof(path));
-    if(!f) {
-        fprintf(stderr, "screenshot: %s: %s\n", path, strerror(errno));
-        return EXIT_FAILED;
+// A new file in $HOME/Pictures, named by the time of the picture, its path in path; -1: errno
+static int new_picture(char *path, size_t size, time_t taken) {
+    const char *home = getenv("HOME");
+    char stamp[32], again[8] = "";
+    if(!home || strcmp(home, "/") == 0)
+        home = "";
+    if(make_path(path, size, "%s/Pictures", home) < 0 || (mkdir(path, 0755) < 0 && errno != EEXIST))
+        return -1;
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", localtime(&taken));
+    for(int n = 2; ; n++) {
+        if(make_path(path, size, "%s/Pictures/Screenshot_%s%s.png", home, stamp, again) < 0)
+            return -1;
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if(fd >= 0 || errno != EEXIST || n == 100)
+            return fd;
+        snprintf(again, sizeof(again), "_%d", n);       // more than one in a second
     }
-    int r = image_write_png(f, shot.pixels + (size_t) area.y * shot.w + area.x, area.w, area.h, shot.w);
-    if(fclose(f) != 0 && r == IMAGE_OK)
-        r = IMAGE_EWRITE;
+}
+
+static int write_all(int fd, const uint8_t *data, size_t size) {
+    while(size > 0) {
+        ssize_t n = write(fd, data, size);
+        if(n < 0 && errno == EINTR)
+            continue;
+        if(n <= 0) {
+            if(n == 0)
+                errno = ENOSPC;
+            return -1;
+        }
+        data += n;
+        size -= (size_t) n;
+    }
+    return 0;
+}
+
+// The PNG is ready before the file is opened: running out of memory leaves an old file alone, and
+// one big write costs a file system much less than many small ones
+static int save(const char *file, time_t taken) {
+    uint8_t *png;
+    size_t size;
+    int r = image_encode_png(shot.pixels + (size_t) area.y * shot.w + area.x, area.w, area.h, shot.w, &png, &size);
     if(r != IMAGE_OK) {
-        fprintf(stderr, "screenshot: %s: %s\n", path, image_strerror(r));
-        unlink(path);                   // half a picture is of no use
+        fprintf(stderr, "screenshot: %s\n", image_strerror(r));
         return EXIT_FAILED;
     }
-    printf("%s\n", path);
+    char path[512] = "";
+    int fd = file ? open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644) : new_picture(path, sizeof(path), taken);
+    if(!file)
+        file = path;
+    int error = 0;
+    if(fd < 0)
+        error = errno;
+    else {
+        struct stat st;
+        int regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+        if(write_all(fd, png, size) < 0)
+            error = errno;
+        if(close(fd) < 0 && !error)
+            error = errno;
+        if(error && regular)
+            unlink(file);               // half a picture is of no use
+    }
+    free(png);
+    if(error) {
+        fprintf(stderr, "screenshot: %s: %s\n", file, strerror(error));
+        return EXIT_FAILED;
+    }
+    printf("%s\n", file);
     return EXIT_SAVED;
 }
 
@@ -252,8 +314,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "screenshot: %s\n", strerror(errno));
         return EXIT_FAILED;
     }
+    time_t taken = time(NULL);
     area = (gui_rect_t){0, 0, select ? 0 : w, select ? 0 : h};
     int r = select ? select_area() : 0;
     gui_disconnect();                   // the desktop is back while the file is written
-    return r ? r : save(file);
+    return r ? r : save(file, taken);
 }
