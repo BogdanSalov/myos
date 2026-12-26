@@ -1,6 +1,6 @@
 #include <audio_service.h>
-#include <string.h>
 #include <errno.h>
+#include <stddef.h>
 
 mx_status_t audio_connect(mx_handle_t *channel) {
     mx_handle_t registry;
@@ -23,15 +23,8 @@ static mx_status_t call(mx_handle_t channel, const audio_request_t *request, aud
     return reply->status;
 }
 
-mx_status_t audio_call(mx_handle_t channel, uint32_t operation, const char *path,
-                       audio_reply_t *reply) {
-    audio_request_t request = { .version = AUDIO_PROTOCOL_VERSION, .operation = operation };
-    if(path) {
-        size_t n = strlen(path);
-        if(n >= sizeof(request.path))
-            return -ENAMETOOLONG;
-        memcpy(request.path, path, n + 1);
-    }
+mx_status_t audio_get_status(mx_handle_t channel, audio_reply_t *reply) {
+    audio_request_t request = { .version = AUDIO_PROTOCOL_VERSION, .operation = AUDIO_STATUS };
     return call(channel, &request, reply);
 }
 

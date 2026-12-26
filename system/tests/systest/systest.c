@@ -62,6 +62,7 @@ void test_tasks(char *self, void (*check)(char *what, int ok));
 int task_child(int argc, char **argv);
 void test_subjects(char *self, void (*check)(char *what, int ok));
 void test_drivers(void (*check)(char *what, int ok));
+void test_audio(void (*check)(char *what, int ok));
 int driver_bench(const char *self, const char *mode);
 int subject_child(int argc, char **argv);
 void test_wpa2(void (*check)(char *what, int ok));
@@ -5307,6 +5308,11 @@ int main(int argc, char **argv, char **envp) {
         printf("%d tests failed\n", failed);
         return failed;
     }
+    if(argc > 1 && strcmp(argv[1], "audio") == 0) {
+        test_audio(check);
+        printf("%d tests failed\n", failed);
+        return failed;
+    }
     if(argc > 1 && strcmp(argv[1], "drvbench") == 0)
         return driver_bench(argv[0], argv[2]);
     if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
@@ -5487,6 +5493,7 @@ int main(int argc, char **argv, char **envp) {
     test_tasks(argv[0], check);
     test_subjects(argv[0], check);
     test_drivers(check);
+    test_audio(check);
     test_init(argv[0]);
     test_wpa2(check);
 

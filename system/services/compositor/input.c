@@ -119,7 +119,8 @@ static int shortcut(seat_t *seat, uint16_t code) {
 // Keys of the whole desktop go to the watchers (the shell): 1 if there is one
 static int hotkey(const input_event_t *e) {
     if(e->code != KC_MUTE && e->code != KC_VOLUMEDOWN && e->code != KC_VOLUMEUP &&
-       e->code != KC_SYSRQ)
+       e->code != KC_NEXTSONG && e->code != KC_PLAYPAUSE && e->code != KC_PREVIOUSSONG &&
+       e->code != KC_STOPCD && e->code != KC_SYSRQ)
         return 0;
     gui_msg_t m;
     memset(&m, 0, sizeof(m));

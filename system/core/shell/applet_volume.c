@@ -25,7 +25,7 @@ static void ask(int set, int new_volume, int new_muted) {
     }
     audio_reply_t reply;
     mx_status_t st = set ? audio_set_volume(channel, new_volume, new_muted, &reply)
-                         : audio_call(channel, AUDIO_STATUS, NULL, &reply);
+                         : audio_get_status(channel, &reply);
     if(st != MX_OK) {
         mx_handle_close(channel);
         channel = MX_HANDLE_INVALID;

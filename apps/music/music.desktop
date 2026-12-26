@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Music Player
+Exec=/apps/music/music
+Icon=audio-x-generic
+Categories=AudioVideo;Audio;Player;
+X-MyOS-Windowed=true
+X-MyOS-Extensions=wav;wave;mp3;mp2;mpga;flac;fla;m3u;m3u8;

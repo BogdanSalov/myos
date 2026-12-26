@@ -124,6 +124,26 @@ typedef struct {
 void gui_meter_init(gui_meter_t *, uint32_t fill);
 void gui_meter_set(gui_meter_t *, int permille, const char *text);
 
+/* A slider: a value from 0 to max chosen on a line. Press or drag anywhere on
+ * it, the wheel, or Left/Right while it has the focus. changed runs for every
+ * step; final is 0 while the user still drags, for programs that act on the
+ * end only. gui_slider_set does not call it and is ignored during a drag. */
+typedef struct gui_slider gui_slider_t;
+
+struct gui_slider {
+    gui_widget_t widget;
+    int value, max, step;            /* step: of the wheel and the keys. */
+    int disabled;                    /* Drawn without its handle, ignores input. */
+    int dragging;
+    uint32_t track, fill, handle;
+    void (*changed)(gui_slider_t *, int final);
+    void *data;
+};
+
+void gui_slider_init(gui_slider_t *, int max, int step,
+                     void (*changed)(gui_slider_t *, int final), void *data);
+void gui_slider_set(gui_slider_t *, int value);
+
 /* Tabs: a row of titles, each with an optional page: any widget the
  * program attached and placed (usually all in the same spot). The chosen
  * tab's page is shown, the others are hidden (gui_widget_set_hidden), so

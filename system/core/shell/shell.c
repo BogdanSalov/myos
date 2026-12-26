@@ -15,7 +15,8 @@
  * programs of the .desktop files in /apps/<name> (Type=Application,
  * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
  * open menu), power off and restart. A press outside the menu closes it.
- * Print Screen (GUI_HOTKEY) starts /apps/screenshot (screenshot.c).
+ * Print Screen (GUI_HOTKEY) starts /apps/screenshot (screenshot.c), the media
+ * keys go to the music player that runs (music_remote.h), if there is one.
  * Buttons, the search line, the program list and the labels are libgui
  * widgets (gui_controls.h); only the backgrounds are drawn here.
  *
@@ -29,6 +30,7 @@
 #include <errno.h>
 #include <sys/reboot.h>
 #include <sys/wait.h>
+#include <music_remote.h>
 #include <myos.h>
 #include <gui.h>
 #include <input.h>
@@ -689,6 +691,13 @@ static void task_event(gui_event_t *ev) {
     panel_layout();
 }
 
+static void media_key(const gui_event_t *ev) {
+    uint32_t order = ev->code == KC_PLAYPAUSE ? MUSIC_PLAY_PAUSE : ev->code == KC_STOPCD ? MUSIC_STOP :
+                     ev->code == KC_NEXTSONG ? MUSIC_NEXT : ev->code == KC_PREVIOUSSONG ? MUSIC_PREVIOUS : 0;
+    if(order && ev->value == 1)
+        music_remote(order, NULL);
+}
+
 int main(void) {
     if(gui_connect() < 0) {
         printf("shell: no compositor (%s)\n", strerror(errno));
@@ -749,6 +758,7 @@ int main(void) {
         if(ev.type == GUI_HOTKEY) {
             shell_volume_key_event(&ev);
             shell_screenshot_key(&ev);
+            media_key(&ev);
             continue;
         }
         if(shell_screenshot_event(&ev, open_desktop_path))

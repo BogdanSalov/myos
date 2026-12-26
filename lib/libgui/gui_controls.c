@@ -417,3 +417,81 @@ int gui_tabs_add(gui_tabs_t *tabs, const char *label, gui_widget_t *page) {
     if(tabs->selected < 0) tabs->selected = 0;
     return tabs->count++;
 }
+
+#define SLIDER_KNOB 10
+
+static int slider_x(const gui_slider_t *slider, gui_rect_t r) {
+    int room = r.w - SLIDER_KNOB;
+    return slider->max > 0 && room > 0 ? (int)((int64_t)slider->value * room / slider->max) : 0;
+}
+
+static void slider_paint(gui_widget_t *widget, gui_renderer_t *renderer,
+                         gui_rect_t r, unsigned state) {
+    gui_slider_t *slider = (gui_slider_t *)widget;
+    int x = slider_x(slider, r), y = r.y + r.h / 2;
+    int active = !slider->disabled &&
+                 ((state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)) || slider->dragging);
+    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, slider->track);
+    if(slider->disabled) return;
+    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, slider->fill);
+    /* A round handle out of three boxes */
+    int size = active ? SLIDER_KNOB + 2 : SLIDER_KNOB, left = r.x + x - (size - SLIDER_KNOB) / 2;
+    gui_render_fill(renderer, (gui_rect_t){left + 3, y - size / 2, size - 6, size}, slider->handle);
+    gui_render_fill(renderer, (gui_rect_t){left + 1, y - size / 2 + 1, size - 2, size - 2}, slider->handle);
+    gui_render_fill(renderer, (gui_rect_t){left, y - size / 2 + 3, size, size - 6}, slider->handle);
+}
+
+static void slider_change(gui_slider_t *slider, int64_t value, int final) {
+    value = value < 0 ? 0 : value > slider->max ? slider->max : value;
+    if(value == slider->value && !final) return;
+    slider->value = (int)value;
+    gui_widget_invalidate(&slider->widget);
+    if(slider->changed) slider->changed(slider, final);
+}
+
+static int slider_event(gui_widget_t *widget, const gui_event_t *event) {
+    gui_slider_t *slider = (gui_slider_t *)widget;
+    if(slider->disabled) return 0;
+    if(event->type == GUI_WHEEL) {
+        slider_change(slider, (int64_t)slider->value + (int64_t)event->value * slider->step, 1);
+        return 1;
+    }
+    if(event->type == GUI_KEY) {
+        if(event->code != KC_LEFT && event->code != KC_RIGHT) return 0;
+        if(event->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) return 0;
+        if(event->value)
+            slider_change(slider, (int64_t)slider->value +
+                                  (event->code == KC_LEFT ? -slider->step : slider->step), 1);
+        return 1;
+    }
+    if(event->type == GUI_BUTTON && event->code != BTN_LEFT) return 0;
+    if(event->type == GUI_BUTTON && event->value) slider->dragging = 1;
+    if(!slider->dragging) return event->type == GUI_MOTION;
+    gui_rect_t r = gui_widget_window_bounds(widget);
+    int room = r.w - SLIDER_KNOB, released = event->type == GUI_BUTTON && !event->value;
+    if(released) slider->dragging = 0;
+    if(room > 0)
+        slider_change(slider, ((int64_t)(event->x - r.x - SLIDER_KNOB / 2) * slider->max + room / 2) / room,
+                      released);
+    return 1;
+}
+
+void gui_slider_init(gui_slider_t *slider, int max, int step,
+                     void (*changed)(gui_slider_t *, int final), void *data) {
+    static const gui_widget_ops_t ops = {.paint = slider_paint, .event = slider_event,
+                                         .focusable = 1, .drags = 1};
+    *slider = (gui_slider_t){.max = max > 0 ? max : 0, .step = step > 0 ? step : 1,
+                             .track = 0x3A4658, .fill = 0x5A8FE0, .handle = 0xEDF2FA,
+                             .changed = changed, .data = data};
+    gui_widget_init(&slider->widget, &ops, (gui_rect_t){0});
+}
+
+void gui_slider_set(gui_slider_t *slider, int value) {
+    /* The drag ended without its release: the window lost the pointer */
+    if(slider->dragging && slider->widget.tree && slider->widget.tree->capture != &slider->widget)
+        slider->dragging = 0;
+    value = value < 0 ? 0 : value > slider->max ? slider->max : value;
+    if(slider->dragging || value == slider->value) return;
+    slider->value = value;
+    gui_widget_invalidate(&slider->widget);
+}
