@@ -5,6 +5,10 @@
 #include <gui_renderer.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Context menus: a popup surface (GUI_ROLE_POPUP) with a list of items.
  *
  * A process has at most one open menu; opening another closes the first.
@@ -69,5 +73,9 @@ void gui_menu_draw_label(gui_renderer_t *, int x, int y, int width,
                          const char *label, uint32_t color);
 /* Whether key code is the key of label's mark (any modifiers). */
 int gui_menu_mnemonic_key(const char *label, unsigned code);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

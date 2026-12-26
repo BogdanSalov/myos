@@ -34,9 +34,6 @@ typedef struct ext4_mnt {
 typedef struct {
     ext4_inode_t *in;
     int64_t mtime;              // that vn->date and time were made from
-    // A directory being listed: its entry number next is at pos
-    int next;
-    uint64_t pos;
 } node_t;
 
 // All mounted volumes: a second mount of one would not see the changes of the first
@@ -183,19 +180,14 @@ static int op_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return r < 0 ? r : get_vnode(dir->mnt, ino, out);
 }
 
-static int op_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int op_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     static const uint16_t modes[] = {0, S_IFREG, S_IFDIR, S_IFCHR, S_IFBLK, S_IFIFO, S_IFSOCK, S_IFLNK};
-    node_t *n = NODE(dir);
-    if(index < n->next || index == 0)
-        n->next = 0, n->pos = 0;
     ext4_dirent_t *e = kmalloc(sizeof(*e));
     if(e == NULL)
         return -ENOMEM;
-    int r;
-    // Entries asked for in turn are found at once, also after others were removed
-    while((r = ext4_readdir(n->in, &n->pos, e)) == 1 && n->next++ < index)
-        ;
+    int r = ext4_readdir(INODE(dir), &pos, e);
     if(r == 1) {
+        out->next = pos;
         strcpy(out->name, e->name);
         out->ino = e->ino;
         out->mode = e->type < sizeof(modes) / sizeof(*modes) ? modes[e->type] : 0;

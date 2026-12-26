@@ -21,8 +21,9 @@
  *  - when one side closes, the other reads the rest and then 0 (POLLHUP);
  *    writing gives EPIPE (and SIGPIPE unless MSG_NOSIGNAL)
  *
- * One spinlock (sock_lock) protects every socket and connection, one wait
- * queue wakes the readers, writers and accepts; poll_notify after each change.
+ * One spinlock (sock_lock) protects every socket and connection. Each socket has
+ * its own wait queue and signal source: a change wakes the side it concerns
+ * (wake, under sock_lock: the other side can't go away meanwhile).
  * Copies to and from the program happen under the lock, like pipes (the system
  * calls checked the buffers, so they can't fault).
  *
@@ -32,7 +33,6 @@
 
 #include <net/socket.h>
 #include <fs/vfs.h>
-#include <fs/poll.h>
 #include <mm/kheap.h>
 #include <mm/mm.h>
 #include <mm/memory.h>
@@ -65,7 +65,10 @@ typedef struct fdbatch {
     struct fdbatch *next;
 } fdbatch_t;
 
+struct sock;
+
 typedef struct conn {
+    struct sock *side[2];       // NULL: closed
     ring_t ring[2];             // ring[i]: bytes going to side i
     uint64_t rpos[2];           // bytes side i has read (stream offset of ring[i]'s head)
     fdbatch_t *fds[2];          // descriptors going to side i, in stream order
@@ -76,6 +79,8 @@ typedef struct conn {
 enum { S_NEW, S_LISTEN, S_CONN };
 
 typedef struct sock {
+    waitq_t wq;                 // its readers, writers and accepts
+    sigsrc_t src;
     int state;
     conn_t *conn;               // S_CONN
     int side;                   // 0: connected / first of a pair, 1: accepted / second
@@ -92,12 +97,20 @@ typedef struct sock {
 
 
 static spinlock_t sock_lock = SPINLOCK_INIT("unix socket");
-static waitq_t sock_wq = WAITQ_INIT;
 static sock_t *names = NULL;
 
-static void changed() {
-    waitq_wake(&sock_wq);
-    poll_notify();
+// Something changed for s (NULL: it is closed); sock_lock held
+static void wake(sock_t *s, uint32_t may_set) {
+    if(s == NULL)
+        return;
+    waitq_wake(&s->wq);
+    sigsrc_notify(&s->src, may_set);
+}
+
+// s (S_CONN) and the other side
+static void wake_both(sock_t *s) {
+    wake(s, SIG_ANY);
+    wake(s->conn->side[1 - s->side], SIG_ANY);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -184,6 +197,8 @@ static void batch_append(fdbatch_t **list, fdbatch_t *b) {
  */
 static conn_t *conn_leave(conn_t *c, int side, fdbatch_t **dead) {
     c->closed[side] = 1;
+    c->side[side] = NULL;
+    wake(c->side[1 - side], SIG_ANY);
     fdbatch_t *b = c->fds[side];
     c->fds[side] = NULL;
     while(b) {
@@ -215,8 +230,11 @@ static sock_t *us(socket_t *so) {
 
 static sock_t *sock_alloc() {
     sock_t *s = kmalloc(sizeof(sock_t));
-    if(s)
+    if(s) {
         memset(s, 0, sizeof(*s));
+        s->wq = (waitq_t) WAITQ_INIT;
+        spinlock_init(&s->src.lock, "unix source");
+    }
     return s;
 }
 
@@ -260,9 +278,11 @@ static int unix_poll(socket_t *so) {
         if(c->ring[s->side].count || s->shut_rd)
             ev |= POLLIN;
         if(c->closed[peer] || c->shut_wr[peer])
-            ev |= POLLIN | POLLHUP;     // the rest, then the end of the data
+            ev |= POLLIN | POLLRDHUP;   // the rest, then the end of the data
         if(c->closed[peer])
-            ev |= POLLERR;              // writes fail
+            ev |= POLLHUP | POLLERR;    // writes fail
+        else if(c->shut_wr[peer] && c->shut_wr[s->side])
+            ev |= POLLHUP;
         else if(!c->shut_wr[s->side] && c->ring[peer].count < SOCK_BUF_SIZE)
             ev |= POLLOUT;
     } else {
@@ -270,6 +290,10 @@ static int unix_poll(socket_t *so) {
     }
     spin_unlock_irqrestore(&sock_lock, flags);
     return ev;
+}
+
+static sigsrc_t *unix_source(socket_t *so) {
+    return &us(so)->src;
 }
 
 static void unbind(sock_t *s) {
@@ -318,7 +342,6 @@ static void unix_release(socket_t *so) {
     }
     s->state = S_NEW;
     spin_unlock_irqrestore(&sock_lock, flags);
-    changed();
     while(queued) {
         sock_t *next = queued->qnext;
         kfree(queued);
@@ -405,6 +428,8 @@ static int unix_connect(socket_t *so, const struct sockaddr *addr, socklen_t len
     else {
         s->state = ns->state = S_CONN;
         s->conn = ns->conn = c;
+        c->side[0] = s;
+        c->side[1] = ns;
         s->side = 0;
         ns->side = 1;
         sock_t **pp = &l->queue;
@@ -412,6 +437,8 @@ static int unix_connect(socket_t *so, const struct sockaddr *addr, socklen_t len
             pp = &(*pp)->qnext;
         *pp = ns;
         l->nqueue++;
+        wake(l, H_SIGNAL_READABLE);
+        wake(s, SIG_ANY);
     }
     spin_unlock_irqrestore(&sock_lock, flags);
     if(r < 0) {
@@ -419,7 +446,6 @@ static int unix_connect(socket_t *so, const struct sockaddr *addr, socklen_t len
         conn_free(c);
         return r;
     }
-    changed();
     return 0;
 }
 
@@ -445,7 +471,7 @@ static int unix_accept(socket_t *so, socket_t *nso, int nonblock) {
             return -EAGAIN;
         }
         waitq_reason("socket");
-        int r = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
+        int r = waitq_sleep_lock(&s->wq, 0, &sock_lock);
         if(r < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&sock_lock, flags);
             return -EINTR;
@@ -455,7 +481,6 @@ static int unix_accept(socket_t *so, socket_t *nso, int nonblock) {
     // If the new socket gets no file, the generic layer releases it: the
     // client then sees the end
     nso->sk = ns;
-    changed();      // room in the queue
     return 0;
 }
 
@@ -470,9 +495,9 @@ static int unix_shutdown(socket_t *so, int how) {
             s->shut_rd = 1;
         if(how != SHUT_RD)
             s->conn->shut_wr[s->side] = 1;
+        wake_both(s);
     }
     spin_unlock_irqrestore(&sock_lock, flags);
-    changed();
     return r;
 }
 
@@ -524,8 +549,8 @@ static int64_t stream_send(socket_t *so, const void *buf, uint64_t n, vfile_t **
             }
             ring_put(r, (const uint8_t *) buf + done, (uint32_t) k);
             done += k;
+            wake(c->side[peer], H_SIGNAL_READABLE);
             spin_unlock_irqrestore(&sock_lock, lf);
-            changed();
             if(done == n || n == 0)
                 break;
             continue;
@@ -540,7 +565,7 @@ static int64_t stream_send(socket_t *so, const void *buf, uint64_t n, vfile_t **
             break;
         }
         waitq_reason("socket");
-        int w = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
+        int w = waitq_sleep_lock(&s->wq, 0, &sock_lock);
         spin_unlock_irqrestore(&sock_lock, lf);
         if(w < 0 || (me && proc_interrupted(me))) {
             err = -EINTR;
@@ -592,8 +617,8 @@ static int64_t stream_recv(socket_t *so, void *buf, uint64_t n, vfile_t **fds, i
                 k = b->at - pos;    // the next batch starts the next read
             ring_get(r, (uint8_t *) buf, (uint32_t) k);
             c->rpos[side] += k;
+            wake(c->side[1 - side], H_SIGNAL_WRITABLE);
             spin_unlock_irqrestore(&sock_lock, lf);
-            changed();
             if(got) {
                 int i = 0;
                 for(; i < got->n && i < room; i++) {
@@ -619,7 +644,7 @@ static int64_t stream_recv(socket_t *so, void *buf, uint64_t n, vfile_t **fds, i
             return -EAGAIN;
         }
         waitq_reason("socket");
-        int w = waitq_sleep_lock(&sock_wq, 0, &sock_lock);
+        int w = waitq_sleep_lock(&s->wq, 0, &sock_lock);
         spin_unlock_irqrestore(&sock_lock, lf);
         if(w < 0 || (me && proc_interrupted(me)))
             return -EINTR;
@@ -754,6 +779,7 @@ static int unix_socketpair(socket_t *a, socket_t *b) {
         s[i]->state = S_CONN;
         s[i]->conn = c;
         s[i]->side = i;
+        c->side[i] = s[i];
     }
     return 0;
 }
@@ -769,6 +795,7 @@ static const proto_ops_t unix_ops = {
     .sendmsg = unix_sendmsg,
     .recvmsg = unix_recvmsg,
     .poll = unix_poll,
+    .source = unix_source,
     .socketpair = unix_socketpair,
     .release = unix_release,
 };

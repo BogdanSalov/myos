@@ -4,8 +4,8 @@
 #include <types.h>
 
 /*
- * The fd <-> handle bridge (kernel/proc/handle_fd.c): an H_TYPE_FD object wraps an
- * open file; its signals are the file's poll state
+ * The fd <-> handle bridge (kernel/proc/handle_fd.c): an H_TYPE_FD object is an
+ * open file (vfile_t); its signals are the file's poll state
  */
 
 // h_from_fd(fd, rights) -> h: the fd stays open, both share the open file

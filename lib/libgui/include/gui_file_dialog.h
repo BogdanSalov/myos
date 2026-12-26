@@ -3,6 +3,10 @@
 
 #include <gui.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* File dialogs: Open, Save As and Select Folder in a modal window over the
  * program's window (gui_create_dialog: the compositor keeps it above its
  * parent and gives the parent no input while it is open).
@@ -77,5 +81,9 @@ int gui_file_dialog_is_open(void);
 /* Closes the dialog without calling its callback (e.g. before the program
  * destroys the parent window). */
 void gui_file_dialog_close(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

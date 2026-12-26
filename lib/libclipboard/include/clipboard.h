@@ -19,6 +19,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define CLIPBOARD_SERVICE_NAME  "clipboard"
 #define CLIPBOARD_MAX_SIZE      (8u << 20)
 
@@ -50,5 +54,9 @@ mx_status_t clipboard_set(mx_handle_t registry, uint32_t format, const void *dat
 /* A malloc'd copy with a 0 after it (not counted in size). */
 mx_status_t clipboard_get(mx_handle_t registry, uint32_t format, char **data, size_t *size);
 mx_status_t clipboard_info(mx_handle_t registry, uint32_t format, size_t *size);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

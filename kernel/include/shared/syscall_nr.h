@@ -51,6 +51,7 @@
 #define SYS_ALARM           37      // alarm(seconds) -> seconds left of the previous one
 #define SYS_SETITIMER       38      // setitimer(which, new, old)
 #define SYS_GETPID          39
+#define SYS_SENDFILE        40      // sendfile(out_fd, in_fd, off_t *offset, count)
 #define SYS_SOCKET          41      // socket(domain, type, protocol)
 #define SYS_CONNECT         42      // connect(fd, addr, len)
 #define SYS_ACCEPT          43      // accept(fd, addr, len *)
@@ -122,12 +123,15 @@
 #define SYS_FUTEX           202     // futex(uaddr, op, val, timeout, uaddr2, val3)
 #define SYS_SCHED_SETAFFINITY 203   // sched_setaffinity(tid, len, mask *)
 #define SYS_SCHED_GETAFFINITY 204   // sched_getaffinity(tid, len, mask *) -> bytes written
+#define SYS_EPOLL_CREATE    213     // epoll_create(size): size only > 0
 #define SYS_GETDENTS64      217     // getdents64(fd, buf, count): struct linux_dirent64 (dirent.h)
 #define SYS_SET_TID_ADDRESS 218     // set_tid_address(int *ctid) -> tid: cleared + futex wake at exit
 #define SYS_CLOCK_GETTIME   228     // clock_gettime(clock, struct timespec *)
 #define SYS_CLOCK_GETRES    229
 #define SYS_CLOCK_NANOSLEEP 230     // clock_nanosleep(clock, flags, req, rem): TIMER_ABSTIME
 #define SYS_EXIT_GROUP      231     // exit_group(code): the whole process
+#define SYS_EPOLL_WAIT      232     // epoll_wait(epfd, events, max, timeout_ms) (kernel/fs/epoll.c)
+#define SYS_EPOLL_CTL       233     // epoll_ctl(epfd, op, fd, event)
 #define SYS_TGKILL          234     // tgkill(tgid, tid, sig): a signal to one thread
 #define SYS_OPENAT          257     // openat(dirfd, path, flags, mode): AT_FDCWD (lib/fcntl.h)
 #define SYS_MKDIRAT         258     // mkdirat(dirfd, path, mode)
@@ -143,6 +147,13 @@
 #define SYS_PSELECT6        270     // pselect6(nfds, rd, wr, ex, timespec *, {sigmask *, 8} *)
 #define SYS_PPOLL           271     // ppoll(fds, nfds, timespec *, sigmask *, 8)
 #define SYS_SET_ROBUST_LIST 273     // set_robust_list(head, 24): accepted, not walked at exit
+#define SYS_EPOLL_PWAIT     281     // epoll_pwait(epfd, events, max, timeout_ms, sigmask *, 8)
+#define SYS_TIMERFD_CREATE  283     // timerfd_create(clock, flags) (kernel/fs/eventfd.c)
+#define SYS_EVENTFD         284     // eventfd(value)
+#define SYS_TIMERFD_SETTIME 286     // timerfd_settime(fd, flags, new, old)
+#define SYS_TIMERFD_GETTIME 287     // timerfd_gettime(fd, value)
+#define SYS_EVENTFD2        290     // eventfd2(value, flags)
+#define SYS_EPOLL_CREATE1   291     // epoll_create1(flags)
 #define SYS_DUP3            292     // dup3(fd, newfd, O_CLOEXEC)
 #define SYS_PIPE2           293     // pipe2(fds, O_CLOEXEC | O_NONBLOCK)
 #define SYS_PREADV          295     // preadv(fd, iov, iovcnt, offset)
@@ -155,6 +166,7 @@
 #define SYS_MEMBARRIER      324     // membarrier(cmd, flags, cpu_id)
 #define SYS_PREADV2         327     // preadv2(fd, iov, iovcnt, off_lo, off_hi, flags)
 #define SYS_PWRITEV2        328     // pwritev2(fd, iov, iovcnt, off_lo, off_hi, flags)
+#define SYS_EPOLL_PWAIT2    441     // epoll_pwait2(epfd, events, max, timespec *, sigmask *, 8)
 
 // MyOS only
 #define SYS_MYOS_BASE       1000
@@ -162,7 +174,8 @@
 // Handles (kernel/include/shared/handle.h, kernel/proc/handle.c): 1001-1009 the table and
 // waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge,
 // 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 kernel services,
-// 1070-1079 subjects, 1080-1099 devices for drivers in user space
+// 1070-1079 subjects, 1080-1099 devices for drivers in user space,
+// 1100-1109 ports and counters, 1110-1119 processes made step by step
 #define SYS_H_CLOSE         1001    // h_close(h)
 #define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
 #define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
@@ -223,14 +236,23 @@
 #define SYS_DMA_UNPIN               1092    // dma_unpin(h): the device is done with it; closes h
 #define SYS_PCI_CONFIG_READ         1093    // pci_config_read(h, off, width) -> value (ENOSYS: not a PCI device)
 #define SYS_PCI_CONFIG_WRITE        1094    // pci_config_write(h, off, width, value)
+// Ports (kernel/proc/port.c), counters (kernel/proc/counter.c)
+#define SYS_PORT_CREATE     1100    // port_create(flags) -> h
+#define SYS_PORT_BIND       1101    // port_bind(port, h, key, signals, options)
+#define SYS_PORT_UNBIND     1102    // port_unbind(port, h)
+#define SYS_PORT_WAIT       1103    // port_wait(port, h_port_packet_t *, max, timeout_ns) -> packets
+#define SYS_PORT_QUEUE      1104    // port_queue(port, h_port_packet_t *): key and data
+#define SYS_COUNTER_CREATE  1105    // counter_create(value, flags) -> h
+#define SYS_COUNTER_ADD     1106    // counter_add(h, n)
+#define SYS_COUNTER_TAKE    1107    // counter_take(h, flags, uint64_t *value)
 // Processes made step by step (handle.h; kernel/proc/task.c, kernel/mm/aspace.c)
-#define SYS_PROCESS_CREATE          1100    // process_create(h_process_create_args_t *, int32_t out[2])
-#define SYS_ASPACE_MAP              1101    // aspace_map(as, vmo, addr, len, options, off) -> addr
-#define SYS_ASPACE_UNMAP            1102    // aspace_unmap(as, addr, len)
-#define SYS_ASPACE_PROTECT          1103    // aspace_protect(as, addr, len, prot)
-#define SYS_THREAD_CREATE           1104    // thread_create(process) -> h
-#define SYS_THREAD_START            1105    // thread_start(h, h_thread_regs_t *)
-#define SYS_PROCESS_START           1106    // process_start(h, h_process_start_args_t *)
+#define SYS_PROCESS_CREATE          1110    // process_create(h_process_create_args_t *, int32_t out[2])
+#define SYS_ASPACE_MAP              1111    // aspace_map(as, vmo, addr, len, options, off) -> addr
+#define SYS_ASPACE_UNMAP            1112    // aspace_unmap(as, addr, len)
+#define SYS_ASPACE_PROTECT          1113    // aspace_protect(as, addr, len, prot)
+#define SYS_THREAD_CREATE           1114    // thread_create(process) -> h
+#define SYS_THREAD_START            1115    // thread_start(h, h_thread_regs_t *)
+#define SYS_PROCESS_START           1116    // process_start(h, h_process_start_args_t *)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

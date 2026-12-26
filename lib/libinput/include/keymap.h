@@ -4,6 +4,10 @@
 #include <types.h>
 #include <keys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Keys to characters, in the program (lib/libinput/keymap.c): the kernel gives only key
  * codes (kernel/include/shared/input.h), the physical keys. The keymap turns them into
@@ -101,5 +105,9 @@ const char *keymap_layout_name(int index);
 int keymap_is_text(uint32_t c);
 // UTF-8 of a code point (1-4 bytes; 0 if not a character)
 int keymap_utf8(uint32_t c, char *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

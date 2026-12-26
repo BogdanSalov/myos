@@ -4,6 +4,10 @@
 #include <libsys.h>
 #include "netd.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Client side of the netd service (lib/libnetd).
  *
@@ -124,5 +128,9 @@ int netd_wifi_signal_level(int8_t rssi_dbm);
 void netd_wifi_ssid_text(const uint8_t *ssid, size_t length, char *out, size_t size);
 /* The first IPv4 address of an interface, 0 if none */
 uint32_t netd_interface_ipv4(const netd_interface_t *interface, uint32_t *netmask);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

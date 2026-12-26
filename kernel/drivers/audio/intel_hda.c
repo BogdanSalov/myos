@@ -7,7 +7,6 @@
 #include <drivers/pci.h>
 #include <kmsg.h>
 #include <fs/devfs.h>
-#include <fs/poll.h>
 #include <mm/uaccess.h>
 #include <mm/kheap.h>
 #include <proc/mutex.h>
@@ -661,6 +660,7 @@ static hda_pcm_stream_t *pcm_owner;
 static pcm_volume_t pcm_volume = { PCM_VOLUME_MAX, 0 };     /* pcm_lock */
 static mutex_t pcm_io_lock = MUTEX_INIT;
 static waitq_t pcm_wake = WAITQ_INIT;
+static sigsrc_t pcm_source = SIGSRC_INIT("pcm source");
 #define HDA_RING_ENTRIES (HDA_PCM_RING / HDA_PCM_PERIOD)
 #define HDA_QUEUE_MAX (HDA_PCM_RING - HDA_PCM_PERIOD)
 #define HDA_QUEUE_MIN (3 * HDA_PCM_PERIOD)     /* a late write starts one period ahead */
@@ -678,7 +678,7 @@ static void hda_update_ready(hda_pcm_stream_t *s) {
         return;
     s->ready = ready;
     if(ready)
-        poll_notify();
+        sigsrc_notify(&pcm_source, H_SIGNAL_WRITABLE);
 }
 
 /* Requires pcm_lock. The worker never takes pcm_io_lock. */
@@ -696,7 +696,7 @@ static void hda_ring_stop(hda_pcm_stream_t *s, int error) {
     s->error = error;
     hda_update_ready(s);
     if(error)
-        poll_notify();
+        sigsrc_notify(&pcm_source, SIG_ANY);
     waitq_wake(&pcm_wake);
 }
 
@@ -914,6 +914,11 @@ static int hda_buffer_ioctl(hda_pcm_stream_t *s, uint64_t request, void *arg) {
     return 0;
 }
 
+static sigsrc_t *hda_pcm_source(vfile_t *file) {
+    (void) file;
+    return &pcm_source;
+}
+
 static int hda_pcm_poll(vfile_t *file) {
     const hda_pcm_stream_t *s = file->priv;
     if(!s)
@@ -1047,7 +1052,7 @@ done:
 
 static const file_ops_t hda_pcm_ops = {
     .open = hda_pcm_open, .close = hda_pcm_close, .ioctl = hda_pcm_ioctl,
-    .write = hda_pcm_write, .poll = hda_pcm_poll, .stream = 1,
+    .write = hda_pcm_write, .poll = hda_pcm_poll, .source = hda_pcm_source, .stream = 1,
 };
 
 static int hda_route_conflicts(const hda_route_t *route, const hda_output_t *outs, unsigned count) {

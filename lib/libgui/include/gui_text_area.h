@@ -6,6 +6,10 @@
 #include <gui_menu.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Multi-line editable UTF-8 text (one-line entry: gui_text_field_t).
  *
  * The widget owns its text. Keys: arrows, Home/End (Ctrl: whole text),
@@ -72,5 +76,9 @@ int gui_text_area_menu_items(const gui_text_area_t *, gui_menu_item_t *out, int 
 unsigned gui_text_area_item_state(const gui_text_area_t *, int id);
 /* The default context_menu hook: the edit items alone. */
 int gui_text_area_context_menu(gui_widget_t *, int x, int y);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

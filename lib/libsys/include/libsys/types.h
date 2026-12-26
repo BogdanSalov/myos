@@ -54,6 +54,9 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
                              MX_RIGHT_SIGNAL)
 #define MX_RIGHTS_VMO       (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | \
                              MX_RIGHT_TRANSFER | MX_RIGHT_WAIT | MX_RIGHT_SIGNAL)
+#define MX_RIGHTS_PORT      (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER | \
+                             MX_RIGHT_WAIT)
+#define MX_RIGHTS_COUNTER   MX_RIGHTS_PORT
 #define MX_RIGHTS_PROCESS   (MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER | MX_RIGHT_WAIT | \
                              MX_RIGHT_DESTROY)
 #define MX_RIGHTS_THREAD    (MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER | MX_RIGHT_WAIT)
@@ -71,6 +74,7 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_SIGNAL_PEER_CLOSED   (1u << 2)   // channel: the other end is gone; fd: POLLHUP
 #define MX_SIGNAL_ERROR         (1u << 3)   // fd: POLLERR
 #define MX_SIGNAL_SIGNALED      (1u << 4)   // event set, timer fired
+#define MX_SIGNAL_READ_ENDED    (1u << 5)   // fd: POLLRDHUP, the peer sends nothing more
 #define MX_SIGNAL_TERMINATED    MX_SIGNAL_SIGNALED  // process / thread ended
 // Not a state: in the pending signals of a wait that ended with
 // MX_ERR_CANCELED because another thread closed, moved or replaced the handle
@@ -93,8 +97,10 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_DEVICE      10u // a hardware device for its driver (libsys/device.h)
 #define MX_OBJ_TYPE_INTERRUPT   11u
 #define MX_OBJ_TYPE_DMA         12u // memory pinned for a device
-#define MX_OBJ_TYPE_ASPACE      13u // the memory of a process (mx_aspace_*)
-#define MX_OBJ_TYPE_COUNT       14u // one past the last public kernel object type
+#define MX_OBJ_TYPE_PORT        13u // many objects in one wait (mx_port_*)
+#define MX_OBJ_TYPE_COUNTER     14u
+#define MX_OBJ_TYPE_ASPACE      15u // the memory of a process (mx_aspace_*)
+#define MX_OBJ_TYPE_COUNT       16u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -119,6 +125,27 @@ typedef struct mx_wait_item {
 // Timer: mx_timer_set options
 #define MX_TIMER_RELATIVE   1u          // the deadline counts from now
 #define MX_TIMER_MIN_PERIOD MX_USEC(100)
+
+// Port: mx_port_bind options (0: reported by every wait as long as a signal is there)
+#define MX_PORT_ONCE        1u          // once, then off until it is bound again
+#define MX_PORT_EDGE        2u          // once each time the object announces a signal
+#define MX_PORT_WAIT_MAX    64u         // packets one wait gives
+#define MX_PORT_MAX_QUEUED  1024u       // packets of programs waiting in a port
+#define MX_PORT_MAX_NESTING 5u          // ports bound to ports, in a row
+
+#define MX_PORT_PACKET_SIGNAL   1u      // of a bound object
+#define MX_PORT_PACKET_USER     2u      // of mx_port_queue
+
+typedef struct mx_port_packet {
+    uint64_t key;
+    uint32_t type;              // MX_PORT_PACKET_*
+    mx_signals_t signals;       // SIGNAL: which of the bound ones are set
+    uint64_t data[2];           // USER
+} mx_port_packet_t;
+
+// Counter
+#define MX_COUNTER_MAX      0xFFFFFFFFFFFFFFFEull
+#define MX_COUNTER_ONE      1u          // mx_counter_take: 1, not all of it
 
 // Channel limits
 #define MX_CHANNEL_MAX_BYTES    65536u

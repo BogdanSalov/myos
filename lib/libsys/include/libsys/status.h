@@ -3,6 +3,10 @@
 
 #include <libsys/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Every libsys call returns an mx_status_t: MX_OK (0) or one of MX_ERR_*,
  * which are negative Linux errno values, so -status is an errno where a
@@ -29,6 +33,7 @@
 #define MX_ERR_OUT_OF_RANGE     (-27)   // EFBIG: past the end of a VMO, size over the limit
 #define MX_ERR_PEER_CLOSED      (-32)   // EPIPE: the other end of the channel is gone
 #define MX_ERR_NOT_SUPPORTED    (-38)   // ENOSYS: the kernel doesn't have this call
+#define MX_ERR_LOOP             (-40)   // ELOOP: a port would watch itself
 #define MX_ERR_BAD_STATE        (-77)   // EBADFD: not started yet, started already, or ended
 #define MX_ERR_BUFFER_TOO_SMALL (-90)   // EMSGSIZE: the message stays queued, sizes returned
 #define MX_ERR_TIMED_OUT        (-110)  // ETIMEDOUT
@@ -37,5 +42,9 @@
 // The name of a status ("MX_ERR_BAD_HANDLE"), "MX_ERR_UNKNOWN" for others
 const char *mx_status_str(mx_status_t st);
 int mx_status_to_errno(mx_status_t st); // positive errno, or 0 for MX_OK
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

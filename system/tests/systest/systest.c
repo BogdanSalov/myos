@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/sendfile.h>
 #include <fb.h>
 #include <input.h>
 #include <fcntl.h>
@@ -63,6 +64,7 @@ int task_child(int argc, char **argv);
 void test_subjects(char *self, void (*check)(char *what, int ok));
 void test_drivers(void (*check)(char *what, int ok));
 void test_audio(void (*check)(char *what, int ok));
+void test_ports(void (*check)(char *what, int ok));
 int driver_bench(const char *self, const char *mode);
 int subject_child(int argc, char **argv);
 void test_wpa2(void (*check)(char *what, int ok));
@@ -991,9 +993,12 @@ static void test_posix_fs_on(char *base) {
     snprintf(moved, sizeof(moved), "%s/b-long name.text", sub2);
     check("posix: rename across filesystems: EXDEV", rename(moved, "/proc/x") == -1 && errno == EXDEV);
     check("posix: unlink, rmdir", unlink(moved) == 0 && rmdir(sub2) == 0 && unlinkat(dfd, "a.txt", 0) == 0 &&
-          unlinkat(AT_FDCWD, d, AT_REMOVEDIR) == -1 && errno == EBUSY);
+          unlinkat(AT_FDCWD, d, AT_REMOVEDIR) == 0 && stat(d, &st) == -1);
+    // d was still open: a new directory with its name is another one
+    mkdir(d, 0755);
+    check("posix: a deleted open directory has no entries", syscall(SYS_GETDENTS64, dfd, buf, sizeof(buf)) == -1 &&
+          errno == ENOENT && fstat(dfd, &st) == 0 && rmdir(d) == 0);
     close(dfd);
-    check("posix: rmdir when closed", rmdir(d) == 0 && stat(d, &st) == -1);
 }
 
 // One long write to a disk: the filesystem answers others before it ends, so they
@@ -1584,6 +1589,20 @@ static void test_linux_calls() {
     long r3 = preadv(fd, pv, 2, 0);
     check("pread/pwrite/preadv keep the position", r1 == 3 && memcmp(c3, "456", 3) == 0 && r2 == 2 && pos == 10 &&
           r3 == 5 && memcmp(a, "xy", 2) == 0 && memcmp(b, "234", 3) == 0);
+
+    // From an offset, then from the position to the end, into a pipe; a pipe can't be the source
+    pipe(p);
+    off_t from = 2;
+    lseek(fd, 7, SEEK_SET);
+    long sent1 = sendfile(p[1], fd, &from, 3);
+    long sent2 = sendfile(p[1], fd, NULL, 100);
+    char sent[8] = "";
+    long got = read(p[0], sent, sizeof(sent));
+    check("sendfile: from an offset and from the position", sent1 == 3 && from == 5 && sent2 == 3 && got == 6 &&
+          memcmp(sent, "234789", 6) == 0 && lseek(fd, 0, SEEK_CUR) == 10);
+    check("sendfile from a pipe is EINVAL", sendfile(fd, p[0], NULL, 1) == -1 && errno == EINVAL);
+    close(p[0]);
+    close(p[1]);
     close(fd);
     unlink("/tmp/pread.txt");
 
@@ -1786,6 +1805,30 @@ static int run_output(char **argv, char *out, int size) {
     out[got] = 0;
     close(o[0]);
     return fork_wait(pid);
+}
+
+/*
+ * C++: system/tests/cpptest with libc++.so.1, libc++abi.so.1 and libunwind.so.1. The
+ * build leaves all of it out when the machine has no C++ compiler (lib/libcxx)
+ */
+static void test_cpp(char *self) {
+    char path[128];
+    strcpy(path, self);
+    char *slash = strrchr(path, '/');
+    strcpy(slash ? slash + 1 : path, "cpptest");
+    if(access(path, F_OK) != 0) {
+        printf("C++ is not in this build: not tested\n");
+        return;
+    }
+    static char out[4096];
+    char *argv[] = { path, NULL };
+    int code = run_output(argv, out, sizeof(out));
+    int len = (int) strlen(out);
+    // "bye" comes from the destructor of a global object
+    int ok = code == 0 && strstr_simple(out, "cpptest: 0 failed") && len >= 4 && strcmp(out + len - 4, "bye\n") == 0;
+    if(!ok)
+        printf("  cpptest exit %d: %s\n", code, out);
+    check("C++ program: exceptions, threads, files, libraries of MyOS", ok);
 }
 
 static void test_dynamic(char *self) {
@@ -4372,6 +4415,20 @@ static void test_seat() {
     check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
+// Waits up to a second until this pixel has the color, or hasn't it
+static int screen_becomes(int fd, const fb_info_t *fi, int x, int y, uint32_t color, int has) {
+    gui_event_t ev;
+    uint32_t px = 0;
+    for(int i = 0; i < 10; i++) {
+        lseek(fd, (uint64_t) y * fi->pitch + (uint64_t) x * fi->bytes_per_pixel, SEEK_SET);
+        read(fd, &px, 4);
+        if(((px & 0xFFFFFF) == color) == has)
+            return 1;
+        gui_wait(&ev, GUI_FRAME, 100);
+    }
+    return 0;
+}
+
 static void test_compositor() {
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
@@ -4435,16 +4492,14 @@ static void test_compositor() {
     int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
     // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
     // before this damage was drawn: the next frames bring it
-    uint32_t px = 0;
-    for(int i = 0; i < 10; i++) {
-        lseek(fbr, (uint64_t) (fi.height - 2) * fi.pitch + (fi.width - 2) * fi.bytes_per_pixel, SEEK_SET);
-        read(fbr, &px, 4);
-        if(fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF)
-            break;
-        gui_wait(&ev, GUI_FRAME, 100);
-    }
-    check("compositor: full screen: the buffer is on the screen", shown &&
-          (fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF));
+    int plain = fi.bpp != 32 || screen_becomes(fbr, &fi, (int) fi.width - 2, (int) fi.height - 2, 0xABCDEF, 1);
+    check("compositor: full screen: the buffer is on the screen", shown && plain);
+    // The pointer is where the click was: one pixel right of and below its tip
+    int px = w->x + 11, py = w->y + 9;
+    check("compositor: the pointer hides over a window that wants it", fi.bpp != 32 ||
+          (screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0) && gui_show_pointer(w, 0) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 1) && gui_show_pointer(w, 1) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0)));
     close(fbr);
     // A picture of the screen: this window everywhere, without the pointer over it
     gui_buffer_t pic;
@@ -4945,8 +5000,9 @@ static void test_handle_fd() {
           h_from_fd(p[0], H_RIGHT_SIGNAL) == -1 && errno == EINVAL);
     int hwait = h_from_fd(p[0], H_RIGHT_WAIT);
     check("handle fd: a subset of the rights", hwait > 0 && h_info(hwait, &in) == 0 && in.rights == H_RIGHT_WAIT);
-    check("handle fd: two handles to one fd are two objects",
-          h_info(hr, &in) == 0 && in.koid != 0 && in.handles == 1);
+    uint64_t koid = in.koid;
+    check("handle fd: the object is the open file: two handles of one fd have one koid",
+          h_info(hr, &in) == 0 && in.koid != 0 && in.koid == koid && in.handles == 2);
 
     // Signals follow poll
     check("handle fd: empty pipe: read end not readable, write end writable",
@@ -5454,6 +5510,11 @@ int main(int argc, char **argv, char **envp) {
         printf("%d tests failed\n", failed);
         return failed;
     }
+    if(argc > 1 && strcmp(argv[1], "ports") == 0) {
+        test_ports(check);
+        printf("%d tests failed\n", failed);
+        return failed;
+    }
     if(argc > 1 && strcmp(argv[1], "drvbench") == 0)
         return driver_bench(argv[0], argv[2]);
     if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
@@ -5610,6 +5671,7 @@ int main(int argc, char **argv, char **envp) {
     test_linux_calls();
     test_musl(argv[0]);
     test_dynamic(argv[0]);
+    test_cpp(argv[0]);
     test_env(argv[0]);
     test_time(argv[0]);
     test_cpus();
@@ -5631,6 +5693,7 @@ int main(int argc, char **argv, char **envp) {
     test_seat();
     test_handles(argv[0]);
     test_kobjects(argv[0], check);
+    test_ports(check);
     test_handle_fd();
     test_tasks(argv[0], check);
     test_subjects(argv[0], check);

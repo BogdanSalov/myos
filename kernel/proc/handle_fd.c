@@ -1,14 +1,9 @@
 /*
  * The fd <-> handle bridge (kernel/include/proc/handle_fd.h, kernel/include/shared/handle.h):
- * an object of type H_TYPE_FD holds a reference to an open file (vfile_t),
- * so a pipe, terminal, pty or socket can be waited on with h_wait_many next
- * to events, channels and timers.
- *
- * The file is shared, not copied: the fd and the handle are two references
- * to one open file (like dup). The signals come from vfs_poll() when someone
- * asks (get_signals); the drivers already call poll_notify() whenever their
- * poll answer changes, and poll_notify() wakes the h_wait_* callers watching
- * such objects (kobj_poll_notify), so the drivers need nothing new.
+ * an open file (vfile_t, kernel/fs/vfs.c) is a kernel object of type H_TYPE_FD; a
+ * descriptor and a handle are two names of that one object (like dup). So a
+ * pipe, terminal, pty or socket can be waited on with h_wait_many or bound to a
+ * port next to events, channels and timers.
  */
 
 #include <proc/handle_fd.h>
@@ -18,54 +13,8 @@
 #include <proc/sched.h>
 #include <proc/fd.h>
 #include <fs/vfs.h>
-#include <mm/kheap.h>
-#include <shared/string.h>
-#include <shared/poll.h>
 #include <shared/fcntl.h>
 #include <shared/errno.h>
-
-typedef struct fd_obj {
-    kobject_t obj;              // first: the handle code sees a kobject_t
-    vfile_t *file;              // one reference of its own
-} fd_obj_t;
-
-static void fd_obj_destroy(kobject_t *o) {
-    fd_obj_t *fo = (fd_obj_t *) o;
-    vfs_close(fo->file);        // may sleep: destroy runs in thread context
-    kfree(fo);
-}
-
-/*
- * poll bits -> signals, one to one. As with poll, a pipe whose reader is gone
- * shows ERROR on the write end (and PEER_CLOSED only on the read end)
- */
-static uint32_t fd_obj_signals(kobject_t *o) {
-    int ev = vfs_poll(((fd_obj_t *) o)->file);
-    uint32_t s = 0;
-    if(ev & POLLIN)
-        s |= H_SIGNAL_READABLE;
-    if(ev & POLLOUT)
-        s |= H_SIGNAL_WRITABLE;
-    if(ev & POLLHUP)
-        s |= H_SIGNAL_PEER_CLOSED;
-    if(ev & (POLLERR | POLLNVAL))
-        s |= H_SIGNAL_ERROR;
-    return s;
-}
-
-// The file like /proc/<pid>/fd shows it: access, filesystem, inode
-static void fd_obj_describe(kobject_t *o, kobj_desc_t *d) {
-    vfile_t *f = ((fd_obj_t *) o)->file;
-    snprintf(d->info, sizeof(d->info), "file=%s:%lu %s%s", f->vn->mnt ? f->vn->mnt->fsname : "?",
-             (unsigned long) f->vn->ino, (f->mode & VFS_READ) ? "r" : "-", (f->mode & VFS_WRITE) ? "w" : "-");
-}
-
-static const kobject_ops_t fd_obj_ops = {
-    .name = "fd",
-    .destroy = fd_obj_destroy,
-    .get_signals = fd_obj_signals,
-    .describe = fd_obj_describe,
-};
 
 // What a handle to f may have at most: READ / WRITE as the file was opened
 static uint32_t fd_rights_max(vfile_t *f) {
@@ -89,15 +38,8 @@ uint64_t sys_h_from_fd(uint64_t fd, uint64_t rights) {
         fd_put(f);
         return (uint64_t) -EINVAL;
     }
-    fd_obj_t *fo = kmalloc(sizeof(fd_obj_t));
-    if(fo == NULL) {
-        fd_put(f);
-        return (uint64_t) -ENOMEM;
-    }
-    fo->file = f;               // fd_get's reference is now the object's
-    kobj_init(&fo->obj, H_TYPE_FD, &fd_obj_ops, 0);
-    int h = handle_create(p, &fo->obj, r);
-    kobj_put(&fo->obj);         // on error this destroys it and closes f
+    int h = handle_create(p, &f->obj, r);
+    fd_put(f);
     return (uint64_t) (int64_t) h;
 }
 
@@ -118,7 +60,7 @@ uint64_t sys_fd_from_h(uint64_t h, uint64_t flags) {
             kobj_put(o);
             return (uint64_t) -EACCES;
         }
-        vfile_t *f = ((fd_obj_t *) o)->file;
+        vfile_t *f = (vfile_t *) o;
         uint32_t need = fd_rights_max(f) & (H_RIGHT_READ | H_RIGHT_WRITE);
         if(need & ~rights) {
             kobj_put(o);

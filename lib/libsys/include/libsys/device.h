@@ -4,6 +4,10 @@
 #include <libsys/types.h>
 #include <libsys/status.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * libsys: devices for drivers in user space (the kernel's side and the rules:
  * kernel/include/shared/device.h). Drivers are written with lib/libdriver, which
@@ -110,5 +114,9 @@ mx_status_t mx_dma_pin(mx_handle_t dev, mx_handle_t vmo, uint32_t options, uint6
                        uint64_t max_addr, mx_dma_seg_t *segs, uint32_t max_segs, uint32_t *num_segs,
                        mx_handle_t *out);
 mx_status_t mx_dma_unpin(mx_handle_t pin);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

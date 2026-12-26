@@ -3,6 +3,10 @@
 
 #include <gui_widget.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     gui_widget_t widget;
     const char *text;
@@ -173,5 +177,9 @@ int gui_tabs_add(gui_tabs_t *, const char *label, gui_widget_t *page);
 void gui_tabs_select(gui_tabs_t *, int index);
 /* The tab under window point x, y, or -1. */
 int gui_tabs_at(const gui_tabs_t *, int x, int y);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

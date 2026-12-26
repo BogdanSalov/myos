@@ -35,6 +35,7 @@ struct inet_sock {
     const inet_proto_t *prot;
     spinlock_t lock;            // rxq, err, shut_rd
     waitq_t wq;
+    sigsrc_t src;               // who watches it
     netbuf_queue_t rxq;         // received datagrams, data at the payload
     uint32_t rcvbuf;            // bytes the queue may hold
     be32 laddr, raddr;          // local (0: any), remote (connected)

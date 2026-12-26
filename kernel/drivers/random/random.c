@@ -30,7 +30,6 @@
 #include <arch/x86_64/percpu.h>
 #include <drivers/rtc.h>
 #include <fs/devfs.h>
-#include <fs/poll.h>
 #include <mm/uaccess.h>
 #include <proc/mutex.h>
 #include <proc/spinlock.h>
@@ -64,6 +63,7 @@ static volatile unsigned pool_bits;     // credited, up to POOL_READY_BITS
 static volatile int crng_is_ready;
 static volatile int inited;
 static waitq_t ready_wq = WAITQ_INIT;
+static sigsrc_t ready_src = SIGSRC_INIT("random source");  // /dev/random
 
 // CPU random number instructions (CPUID 1 ECX 30, 7 EBX 18)
 static int has_rdrand, has_rdseed, trust_cpu = 1;
@@ -219,7 +219,7 @@ static void credit_init_bits(unsigned bits, const char *source) {
         st.ready_by = source;
         __atomic_store_n(&crng_is_ready, 1, __ATOMIC_RELEASE);
         waitq_wake(&ready_wq);
-        poll_notify();      // /dev/random is readable now
+        sigsrc_notify(&ready_src, H_SIGNAL_READABLE);
         printk(KERN_INFO "random: crng ready (%s)\n", source);
     } else if(orig < POOL_EARLY_BITS && nb >= POOL_EARLY_BITS) {
         crng_reseed();
@@ -557,7 +557,14 @@ static int random_poll(vfile_t *f) {
     return POLLOUT | (random_ready() ? POLLIN : 0);
 }
 
-static const file_ops_t random_ops = { .read = random_read, .write = random_write, .poll = random_poll };
+static sigsrc_t *random_source(vfile_t *f) {
+    (void) f;
+    return &ready_src;
+}
+
+static const file_ops_t random_ops = {
+    .read = random_read, .write = random_write, .poll = random_poll, .source = random_source
+};
 static const file_ops_t urandom_ops = { .read = urandom_read, .write = random_write };
 
 void random_register(void) {

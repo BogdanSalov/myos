@@ -27,14 +27,39 @@
  *     kobj_put(&m->obj);                                         // the creator's
  *     return h;           // < 0: the put above already destroyed it
  *
- * Locks: kobject_t.lock guards signals and the observer list only. It is
+ * Locks: the lock of kobject_t.src guards signals and the observer list only. It is
  * taken with interrupts off, so kobj_signal works in any context (interrupt
- * handlers too); it is a leaf lock except for the waiters' waitq locks taken
- * under it. ops callbacks never run under it.
+ * handlers too). Under it only the observers' own locks are taken: a waiting thread's
+ * waitq, a port's queue (kernel/proc/port.c). ops callbacks never run under it.
  */
 
 struct kobject;
 struct kobj_observer;
+
+/*
+ * A signal source: who watches one thing whose state changes (kobj_observer_t
+ * below). Every object has its own; what is behind an open file (one direction
+ * of a pipe, a terminal, a socket) has one too, and the file's object points to it
+ * (ops->source), so a change wakes exactly those who watch that thing. Whoever
+ * changes the state calls sigsrc_notify after the change. A zeroed one is valid.
+ */
+typedef struct sigsrc {
+    spinlock_t lock;
+    struct kobj_observer *observers;
+} sigsrc_t;
+
+#define SIGSRC_INIT(name)   {SPINLOCK_INIT(name), NULL}
+
+#define SIG_ANY     0xFFFFFFFFu
+
+/*
+ * Tells the observers of src that signals of may_set may have become set, or
+ * came again (more data): those that wait for one of them look at the object
+ * (kobj_signals). SIG_ANY when it can be anything. Any context, also under the
+ * locks of the thing itself: nothing here takes them. The files' ops->poll
+ * must see the change already
+ */
+void sigsrc_notify(sigsrc_t *src, uint32_t may_set);
 
 // What describe() fills in for /proc/<pid>/handles
 typedef struct kobj_desc {
@@ -49,10 +74,12 @@ typedef struct kobject_ops {
     // Optional: the last handle was closed (thread context, no spinlocks held)
     void (*on_zero_handles)(struct kobject *o);
     // Optional: signals computed now (e.g. vfs_poll of a file), ORed with the
-    // stored word. Called without locks, may take its own. Waiters on such an
-    // object are also woken by poll_notify() (kernel/fs/poll.c), and kobj_signal(o, 0, 0)
-    // wakes them too
+    // stored word. Called without locks, may take its own (and sleep). Whoever
+    // changes what it returns calls sigsrc_notify on the object's source
     uint32_t (*get_signals)(struct kobject *o);
+    // Optional: where its observers go instead of its own list (the same one
+    // as long as the object lives)
+    sigsrc_t *(*source)(struct kobject *o);
     // Bits besides H_SIGNAL_USER_ALL that h_signal may change (event: SIGNALED)
     uint32_t user_signals;
     // Optional: details for /proc (d is zeroed). Called with a reference held
@@ -66,21 +93,22 @@ typedef struct kobject {
     uint64_t koid;                  // unique id, never reused
     volatile int refs;
     volatile int handles;
-    spinlock_t lock;                // signals, observers
+    sigsrc_t src;                   // its lock guards signals too
     volatile uint32_t signals;
-    struct kobj_observer *observers;
     struct kobject *all_next, *all_prev;    // every live object (/proc/kobjects)
 } kobject_t;
 
 // H_TYPE_* values are below this (the per-type counters)
-#define KOBJ_TYPES      14
+#define KOBJ_TYPES      16
 
 // refs = 1 (the caller's), handles = 0
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals);
 kobject_t *kobj_get(kobject_t *o);      // o (NULL is fine)
+// A reference unless the last one is already gone (NULL then). Only where
+// something keeps the memory of o from being freed meanwhile
+kobject_t *kobj_tryget(kobject_t *o);
 void kobj_put(kobject_t *o);            // may call ops->destroy: thread context, no spinlocks
-// signals = (signals & ~clear) | set, then wakes the waiters it satisfies.
-// clear = set = 0 wakes every waiter of o (a get_signals object changed)
+// signals = (signals & ~clear) | set, then tells the observers of the bits set
 void kobj_signal(kobject_t *o, uint32_t clear, uint32_t set);
 // Clears the signals of mask that are set and returns them (of several waiters one gets each)
 uint32_t kobj_take_signals(kobject_t *o, uint32_t mask);
@@ -88,55 +116,75 @@ uint32_t kobj_take_signals(kobject_t *o, uint32_t mask);
 uint32_t kobj_signals(kobject_t *o);
 
 /*
- * Waiting on several objects (h_wait_many): one kobj_waiter_t per waiting
- * thread with its own wait queue, and one observer per object, in the
- * object's list. kobj_signal wakes the waiter of each observer whose mask
- * matches the new signals. Use:
- *     kobj_waiter_init(&w);
- *     kobj_observe(o, &obs[i], mask, &w, p, h); // for each object
- *     check each handle is still open, else cancelled
- *     while(1) {
- *         uint32_t seq = waitq_seq(&w.wq);
- *         if(w.cancelled) break;                  // obs[i].cancelled says which
- *         if(any kobj_signals(o) & mask) break;
- *         sleep: waitq_sleep_seq(&w.wq, seq, timeout) with interrupts off
- *     }
- *     kobj_unobserve(&obs[i]);                   // for each, before w goes
- *     kobj_waiter_done(&w);
+ * Watching an object: an observer in the list of its source. Two kinds:
+ *   - a waiting thread (kobj_wait): the thread holds a reference to the object
+ *     and takes its observers out itself;
+ *   - a binding of a port (kernel/proc/port.c): it stays while nobody waits and
+ *     holds no reference, so watching a file or an object never keeps it alive.
+ *     When the handle it was made through is closed, or the object dies, it is
+ *     detached: ops->detached and then, without locks, ops->release.
  */
-typedef struct kobj_waiter {
-    waitq_t wq;
-    volatile int cancelled;         // the handle of one of its observers was closed
-    int on_poll;                    // in the list woken by poll_notify
-    struct kobj_waiter *poll_next, *poll_prev;
-} kobj_waiter_t;
+typedef struct kobj_observer_ops {
+    // Signals of may_set may be set (matched against the mask already).
+    // Under the source's lock, any context
+    void (*notify)(struct kobj_observer *obs, uint32_t may_set);
+    // Its handle was closed: 1 to take it out of the list, 0 it stays (both under the lock)
+    int (*closed)(struct kobj_observer *obs);
+    // Just taken out of the list, under the source's lock; NULL: its owner holds
+    // references and always takes it out before the object goes
+    void (*detached)(struct kobj_observer *obs);
+    void (*release)(struct kobj_observer *obs);     // after detached, no locks held
+} kobj_observer_ops_t;
 
 typedef struct kobj_observer {
     struct kobj_observer *next, *prev;
+    const kobj_observer_ops_t *ops;
     kobject_t *obj;
-    uint32_t mask;
-    kobj_waiter_t *w;
-    const void *owner;              // the handle waited through: table owner + value
-    int handle;
-    volatile int cancelled;         // that handle was closed (kobj_cancel_waits)
+    sigsrc_t *src;                  // the list it is in (NULL: none)
+    uint32_t mask;                  // signals it waits for
+    const void *owner;              // the handle watched through: table owner + value
+    int handle;                     // (owner NULL: none, the number means nothing here)
 } kobj_observer_t;
 
-void kobj_waiter_init(kobj_waiter_t *w);
-void kobj_waiter_done(kobj_waiter_t *w);
-// owner + handle: the handle the waiter reached o through (NULL: none)
-void kobj_observe(kobject_t *o, kobj_observer_t *obs, uint32_t mask, kobj_waiter_t *w,
-                  const void *owner, int handle);
-void kobj_unobserve(kobj_observer_t *obs);
+// Into the list of o's source; ops, mask, owner, handle are set. From then on it is told
+void kobj_observe(kobject_t *o, kobj_observer_t *obs);
+// Out of the list if it is still there: 1, and ops->detached ran (not
+// release). The caller holds a reference to the object
+int kobj_unobserve(kobj_observer_t *obs);
+// Another mask, the observer being in the list or not
+void kobj_observe_mask(kobj_observer_t *obs, uint32_t mask);
 /*
  * Handle h of owner was closed (or moved, or replaced): the waits through it
- * end with ECANCELED. The closer calls it after removing the table entry; a
- * waiter checks its handles again after kobj_observe, so one of the two
- * always sees the other
+ * end with ECANCELED and the port bindings made through it go away. The closer
+ * calls it after removing the table entry, with a reference to o; who observes
+ * checks its handle again after kobj_observe, so one of the two always sees the other
  */
 void kobj_cancel_waits(kobject_t *o, const void *owner, int handle);
 
-// From poll_notify(): wakes the waiters on objects with get_signals
-void kobj_poll_notify(void);
+/*
+ * Waits until one of n objects has a signal of its mask. The caller holds a
+ * reference to each object; owner and handle: the handle it came from (owner NULL:
+ * none). pending gets the signals of each. timeout_ns < 0: forever, 0: only a
+ * check. what names the wait in /proc/<pid>/threads. Returns how many are
+ * satisfied, -ETIMEDOUT, -EINTR (a signal, or killed), -ECANCELED (another thread
+ * closed one of the handles: its pending has H_SIGNAL_HANDLE_CLOSED). n 0: sleeps
+ */
+struct kobj_waiter;
+typedef struct kobj_wait_item {
+    kobject_t *obj;
+    uint32_t mask;
+    uint32_t pending;               // out
+    const void *owner;
+    int handle;
+    // Of kobj_wait
+    volatile int cancelled;
+    struct kobj_waiter *w;
+    kobj_observer_t obs;
+} kobj_wait_item_t;
+
+int kobj_wait(kobj_wait_item_t *items, int n, int64_t timeout_ns, const char *what);
+// One object without a handle: 0 when a signal of mask is there, else as above
+int kobj_wait_signal(kobject_t *o, uint32_t mask, int64_t timeout_ns, const char *what);
 
 // "event", "channel"... ("?" for an unknown type)
 const char *kobj_type_name(uint32_t type);

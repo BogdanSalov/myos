@@ -5,6 +5,10 @@
 #include <string.h>
 #include <libsys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * How a program talks to a driver in user space. Common part of driver.h (the
  * driver) and driver_client.h (its client); programs use those.
@@ -31,8 +35,8 @@
 #define DRV_CACHE_LINE      64
 
 typedef struct drv_ring_shared {
-    _Alignas(DRV_CACHE_LINE) uint32_t tail;     // the producer's: entries put
-    _Alignas(DRV_CACHE_LINE) uint32_t head;     // the consumer's: entries taken
+    __attribute__((aligned(DRV_CACHE_LINE))) uint32_t tail;     // the producer's: entries put
+    __attribute__((aligned(DRV_CACHE_LINE))) uint32_t head;     // the consumer's: entries taken
     uint32_t waiting;                           // the consumer's: ring when there is something
 } drv_ring_shared_t;
 
@@ -140,5 +144,9 @@ static inline void drv_cpu_relax(void) {
     __asm__ __volatile__("" ::: "memory");
 #endif
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

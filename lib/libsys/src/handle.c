@@ -117,6 +117,7 @@ const char *mx_status_str(mx_status_t st) {
         case MX_ERR_OUT_OF_RANGE: return "MX_ERR_OUT_OF_RANGE";
         case MX_ERR_PEER_CLOSED: return "MX_ERR_PEER_CLOSED";
         case MX_ERR_NOT_SUPPORTED: return "MX_ERR_NOT_SUPPORTED";
+        case MX_ERR_LOOP: return "MX_ERR_LOOP";
         case MX_ERR_BUFFER_TOO_SMALL: return "MX_ERR_BUFFER_TOO_SMALL";
         case MX_ERR_TIMED_OUT: return "MX_ERR_TIMED_OUT";
         case MX_ERR_CANCELED: return "MX_ERR_CANCELED";

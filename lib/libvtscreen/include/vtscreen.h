@@ -3,6 +3,10 @@
 
 #include <types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * A VT100 / ANSI terminal screen without the drawing (lib/libvtscreen/vtscreen.c): what a
  * program wrote to a pty, as a grid of cells. Used by the terminal window (term)
@@ -118,5 +122,9 @@ char *vt_selection_text(vtscreen_t *vt, size_t *length);
 uint32_t utf8_decode(const char *s, int n, int *len);
 // Encodes c in out (at most 4 bytes), returns the length
 int utf8_encode(uint32_t c, char *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
