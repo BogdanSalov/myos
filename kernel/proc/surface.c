@@ -61,6 +61,13 @@ uint64_t sys_surface_create(uint64_t vh, uint64_t width, uint64_t height,
         return (uint64_t) -EINVAL;
     }
 
+    // Whoever maps the surface (the compositor: every program's windows) must not
+    // be the one that runs out of memory for its pages
+    if((r = vmo_commit(vmo, size)) < 0) {
+        kobj_put(vmo);
+        return (uint64_t) (int64_t) r;
+    }
+
     surface_object_t *s = kmalloc(sizeof(*s));
     if(s == NULL) {
         kobj_put(vmo);

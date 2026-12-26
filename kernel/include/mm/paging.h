@@ -45,6 +45,10 @@ uint64_t *vmm_pte(page_dir_t *pdir, vmm_addr_t virt);      // NULL if no page ta
 void vmm_unmap_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end);
 int vmm_take_empty_tables(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, void **out, int max);
 void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int prot);
+// Pages of memory objects (kernel/mm/memobj.c), with mmap_lock held: one leaves the page
+// tables, a range becomes read only; no CPU uses the old entries after that
+void vmm_unmap_object_page(page_dir_t *pdir, vmm_addr_t virt);
+void vmm_protect_object_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end);
 uint64_t vmm_cache_flags(int write_combining);             // PWT/PCD bits for device memory
 void *page_table_malloc();
 void page_table_free(void *addr);

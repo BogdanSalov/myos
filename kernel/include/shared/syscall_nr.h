@@ -187,6 +187,7 @@
 #define SYS_SURFACE_CREATE  1022    // surface_create(vmo, width, height, stride, format) -> h
 #define SYS_SURFACE_GET_VMO 1023    // surface_get_vmo(surface, rights) -> VMO handle
 #define SYS_SURFACE_INFO    1024    // surface_info(surface, h_surface_info_t *)
+#define SYS_VMO_CREATE_CHILD 1025   // vmo_create_child(h, options, off, len) -> h: a copy-on-write copy
 #define SYS_VMO_FROM_FD     1026    // vmo_from_fd(fd) -> VMO handle (VMO-backed fd only)
 #define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (kernel/proc/handle_fd.c)
 #define SYS_FD_FROM_H       1031    // fd_from_h(h, flags) -> fd

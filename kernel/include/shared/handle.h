@@ -153,14 +153,23 @@ typedef struct h_channel_read_args {
 
 /*
  * Memory object, VMO (kernel/proc/vmo.c): zeroed memory of a fixed size (pages are
- * allocated when first used), read and written with h_vmo_read/h_vmo_write
+ * allocated when first used, also through a mapping: a program that touches one
+ * when there is no memory gets SIGSEGV), read and written with h_vmo_read/h_vmo_write
  * (READ/WRITE) and mapped shared with h_vmo_map (MAP, and READ for PROT_READ,
  * WRITE for PROT_WRITE; a mapping made without WRITE can't be mprotect'ed to
  * writable). Every mapping, in any process, sees the same pages; a mapping
  * keeps them after the handles are closed; munmap removes one. fork shares
  * the mappings, not the handles.
+ *
+ * SYS_VMO_CREATE_CHILD (libsys mx_vmo_create_child) with H_VMO_CHILD_SNAPSHOT
+ * makes a new object with what [off,
+ * off + len) of h holds now (READ and DUPLICATE; off page aligned, len too
+ * unless it ends at the end of the object). Neither sees what is written to the
+ * other later. The pages are shared until one of them writes, so it costs little.
+ * EBUSY: pages are pinned for a device; EINVAL: device or contiguous memory
  */
 #define H_VMO_MAX_SIZE      (256ULL << 20)
+#define H_VMO_CHILD_SNAPSHOT    1u
 
 /*
  * Processes and threads (kernel/proc/task.c). A handle to a process or thread gets

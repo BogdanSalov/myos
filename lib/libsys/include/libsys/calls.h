@@ -89,7 +89,13 @@ mx_status_t mx_channel_call(mx_handle_t h, const mx_channel_call_args_t *args, m
  * (may be NULL) is short at the end. map: options = MX_VM_PERM_* (each needs
  * the right: READ, WRITE; and MX_RIGHT_MAP) | MX_VM_SPECIFIC (at addr);
  * offset page aligned. Every mapping, in any process, sees the same pages
- * and keeps them after the handles are closed; munmap removes one
+ * and keeps them after the handles are closed; munmap removes one. Pages are
+ * allocated when first used, also through a mapping.
+ * create_child: options MX_VMO_CHILD_SNAPSHOT. A new object with what [offset,
+ * offset + len) holds now (READ and DUPLICATE); later writes to one are not seen
+ * in the other. The pages are shared until then. offset page aligned, len too
+ * unless it ends at the object's end. MX_ERR_BUSY: pinned for a device;
+ * MX_ERR_INVALID_ARGS: device or contiguous memory
  */
 mx_status_t mx_vmo_create(uint64_t size, uint32_t options, mx_handle_t *out);
 mx_status_t mx_vmo_read(mx_handle_t h, void *buf, uint64_t offset, uint64_t len,
@@ -97,6 +103,8 @@ mx_status_t mx_vmo_read(mx_handle_t h, void *buf, uint64_t offset, uint64_t len,
 mx_status_t mx_vmo_write(mx_handle_t h, const void *buf, uint64_t offset, uint64_t len,
                          uint64_t *actual);
 mx_status_t mx_vmo_get_size(mx_handle_t h, uint64_t *size);
+mx_status_t mx_vmo_create_child(mx_handle_t h, uint32_t options, uint64_t offset, uint64_t len,
+                                mx_handle_t *out);
 mx_status_t mx_vmo_map(mx_handle_t h, void *addr, uint64_t offset, uint64_t len,
                        uint32_t options, void **out);
 

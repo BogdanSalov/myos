@@ -51,6 +51,9 @@ static inline mm_addr_t virt_to_phys(void *v) {
                                     // freed or counted, fork maps the same page
 #define PAGE_SHARED         0x800   // available bit: MAP_SHARED memory: fork maps the
                                     // same page writable (one more reference, no copy)
+#define PAGE_OBJECT         (1ULL << 52)    // available bit: a page of a memory object
+                                    // (mm/memobj.h), which owns it: never freed or
+                                    // counted here, fork leaves it to a page fault
 #define PAGE_NX             (1ULL << 63) // no instruction fetch when EFER.NXE is enabled
 #define PAGE_FRAME_MASK     0x000FFFFFFFFFF000ULL
 

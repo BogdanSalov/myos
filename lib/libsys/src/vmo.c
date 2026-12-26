@@ -37,6 +37,13 @@ mx_status_t mx_vmo_get_size(mx_handle_t h, uint64_t *size) {
     return mx_st(mx_syscall2(MX_SYS_VMO_GET_SIZE, h, size));
 }
 
+mx_status_t mx_vmo_create_child(mx_handle_t h, uint32_t options, uint64_t offset, uint64_t len,
+                                mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_out_handle(mx_syscall4(MX_SYS_VMO_CREATE_CHILD, h, options, offset, len), out);
+}
+
 mx_status_t mx_vmo_map(mx_handle_t h, void *addr, uint64_t offset, uint64_t len, uint32_t options,
                        void **out) {
     if(out == 0)
