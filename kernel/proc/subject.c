@@ -247,7 +247,7 @@ static int copy_rules(subject_t *s, uint64_t urules, uint32_t n) {
         h_subject_rule_t u;
         if(copy_from_user(&u, (const void *) (urules + i * sizeof(u)), sizeof(u)) < 0)
             return -EFAULT;
-        size_t len = vmm_user_str_ok(me->pdir, (char *) u.path, VFS_PATH_LEN);
+        size_t len = vmm_user_str_ok(proc_pdir(me), (char *) u.path, VFS_PATH_LEN);
         if(len == 0)
             return -EFAULT;
         memcpy(path, (const char *) u.path, len);

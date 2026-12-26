@@ -5,6 +5,7 @@
 #include <proc/kobject.h>
 #include <fs/vfs.h>
 #include <mm/memobj.h>
+#include <mm/aspace.h>
 
 /*
  * Object types behind handles besides the event (kernel/include/shared/handle.h):
@@ -27,6 +28,10 @@ uint64_t sys_vmo_write(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
 uint64_t sys_vmo_get_size(uint64_t h, uint64_t size);
 uint64_t sys_vmo_create_child(uint64_t h, uint64_t options, uint64_t off, uint64_t len);
 uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off);
+// Maps the VMO behind handle h of the caller in as. options: PROT_* and MAP_FIXED;
+// vma_flags: VMA_LOW or 0 (mm/mmap.h). The address or -errno
+int64_t vmo_map_into(aspace_t *as, uint64_t h, uint64_t addr, uint64_t len, uint64_t options, uint64_t off,
+                     int vma_flags);
 
 /* Surface and Window are lightweight resource objects; rendering remains in
  * userspace. Surface owns a reference to its backing VMO, Window to Surface. */

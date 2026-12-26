@@ -120,7 +120,7 @@ uint64_t sys_surface_info(uint64_t sh, uint64_t out) {
     int r = get_surface(sh, H_RIGHT_READ, &s);
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    if(!vmm_user_ok(get_cur_proc()->pdir, out, sizeof(h_surface_info_t), 1)) {
+    if(!vmm_user_ok(proc_pdir(get_cur_proc()), out, sizeof(h_surface_info_t), 1)) {
         kobj_put(&s->obj);
         return (uint64_t) -EFAULT;
     }

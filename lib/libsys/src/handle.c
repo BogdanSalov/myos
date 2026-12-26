@@ -120,6 +120,7 @@ const char *mx_status_str(mx_status_t st) {
         case MX_ERR_BUFFER_TOO_SMALL: return "MX_ERR_BUFFER_TOO_SMALL";
         case MX_ERR_TIMED_OUT: return "MX_ERR_TIMED_OUT";
         case MX_ERR_CANCELED: return "MX_ERR_CANCELED";
+        case MX_ERR_BAD_STATE: return "MX_ERR_BAD_STATE";
     }
     return "MX_ERR_UNKNOWN";
 }

@@ -86,7 +86,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
                      CLONE_CHILD_CLEARTID | CLONE_DETACHED | CLONE_CHILD_SETTID | CLONE_VFORK;
     if(flags & ~known)
         return -EINVAL;
-    if((flags & CLONE_PARENT_SETTID) && ((ptid & 3) || !vmm_user_ok(p->pdir, ptid, sizeof(int), 1)))
+    if((flags & CLONE_PARENT_SETTID) && ((ptid & 3) || !vmm_user_ok(proc_pdir(p), ptid, sizeof(int), 1)))
         return -EFAULT;
     if(stack >= USER_SPACE_END)
         return -EINVAL;
@@ -131,15 +131,14 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
         return -EINVAL;
     if((flags & CLONE_SETTLS) && tls >= USER_SPACE_END)
         return -EPERM;
-    if((flags & CLONE_CHILD_SETTID) && ((ctid & 3) || !vmm_user_ok(p->pdir, ctid, sizeof(int), 1)))
+    if((flags & CLONE_CHILD_SETTID) && ((ctid & 3) || !vmm_user_ok(proc_pdir(p), ctid, sizeof(int), 1)))
         return -EFAULT;
     
     // Exited threads of this process go now (their kernel stacks)
     proc_reap_threads(p);
-    thread_t *t = create_thread();
+    thread_t *t = thread_new(p);
     if(t == NULL)
         return -EAGAIN;
-    t->parent = (void *) p;
     t->time = me->time;
     t->sig_mask = me->sig_mask;
     sched_copy_affinity(t, me);
@@ -152,24 +151,15 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     cr->rax = 0;
     cr->rsp = stack;
     t->esp_kernel = (uint64_t) cr;
-    t->eip = r->rip;
-    t->esp = stack;
     if(flags & CLONE_PARENT_SETTID)
         *(int *) ptid = t->pid;
     if(flags & CLONE_CHILD_SETTID)
         *(int *) ctid = t->pid;
-    t->state = PROC_ACTIVE;
     
-    // Not while the process ends or runs exec (it would wait for this one)
-    uint64_t f = sched_lock_irqsave();
-    if(thread_must_exit(me) || p->state == PROC_STOPPED) {
-        sched_unlock_irqrestore(f);
-        free_thread(t);
-        return -EINTR;      // this thread stops at the end of the call
-    }
-    p->live_threads++;
-    sched_unlock_irqrestore(f);
     int tid = t->pid;
-    sched_add_thread(t);
+    if(!sched_add_thread(t)) {
+        free_thread(t);
+        return -EINTR;      // killed or exec: this thread stops at the end of the call
+    }
     return tid;
 }

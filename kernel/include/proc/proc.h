@@ -27,6 +27,7 @@
 #include <proc/waitq.h>
 #include <proc/spinlock.h>
 #include <proc/mutex.h>
+#include <mm/aspace.h>
 
 #define PROC_NULL       -1
 
@@ -40,42 +41,32 @@
 #define PROC_ENV_SIZE   4096    // environment of a program: the strings "NAME=value"
 #define PROC_MAX_ENV    64      // at most this many
 
-// The program in memory: shared by the threads of a process (exec replaces it)
-typedef struct proc_image {
-    uintptr_t image_base;           // the ELF image (>= 8 MB)
-    uintptr_t image_size;
-    uintptr_t stack_top;            // of the main thread's stack: USER_STACK_MAX below it
-    uintptr_t heap;                 // sbrk heap: start
-    uintptr_t heap_limit;           // and end (mm_lock)
-    uintptr_t entry;                // entry point (load bias added)
-    uintptr_t phdr;                 // the program headers in the image (AT_PHDR), 0: not loaded
-    uintptr_t load_bias;            // added to every address of a static-pie (ET_DYN), else 0
-    uintptr_t interp_base;          // the dynamic linker (AT_BASE), 0: static program
-} proc_image_t;
-
 typedef struct proc {
     char name[16];
     int state;
-    page_dir_t *pdir;
+    // Its memory, shared by its threads (one reference). NULL: a kernel process. exec
+    // replaces it under sched_lock
+    aspace_t *as;
     int threads;                    // threads in thread_list (exited ones too, until freed)
     int live_threads;               // threads that haven't exited (sched_lock)
     thread_t *thread_list;          // the main thread first (its id is the pid); kept until
                                     // the process is removed, even if it exited before the others
     struct proc *next;
     struct proc *prec;
-    volatile int refs;              // proc_get/proc_put; the process list holds one
+    volatile int refs;              // proc_get/proc_put; the process list holds one, before
+                                    // that whoever makes the process
     volatile int reaped;            // remove_proc has started (only one does the work)
     volatile int killed;            // kill requested (Ctrl+C, kill, exit_group): every thread
                                     // stops at its next safe point
     volatile int group_exit;        // killed by exit_group: exit_code is the code
     struct thread *exec_thread;     // exec waits for the other threads to exit (sched_lock)
+    int ending;                     // its last thread is on its way out: no new ones (sched_lock)
     int background;                 // started with &: no keyboard input
     int exit_code;
     char cwd[PROC_PATH_LEN];        // current directory ("/hda/dir"), relative paths start here
     void *files[PROC_MAX_FILES];    // open files (vfile_t *), the program sees their index
     uint8_t fd_flags[PROC_MAX_FILES];   // FD_CLOEXEC: closed by exec (kernel/include/shared/fcntl.h)
     spinlock_t fd_lock;             // files[] and fd_flags[] (taken last: under sched_lock is fine)
-    proc_image_t mem;               // where the image, stack and heap are
     uint64_t cpu_ns;                // CPU time (ns), measured at every switch
     uint64_t user_ns, sys_ns;       // of it in the program, in the kernel (sampled)
     uint64_t child_user_ns, child_sys_ns;   // of the children it waited for
@@ -102,11 +93,6 @@ typedef struct proc {
     uint64_t alarm_at;              // clock_ns() of SIGALRM (0: no alarm)
     uint64_t alarm_interval;        // setitimer: then every alarm_interval ns
     int alarm_cpu;                  // the CPU whose timer fires it (sched_alarm_set)
-    // Its memory (kernel/mm/mmap.c)
-    struct vm_area *vma_recent, *vma_prefix;
-    unsigned vma_count;
-    struct vm_area *mmaps;          // sorted by address
-    mutex_t mm_lock;                // serialize mapping changes, brk and fork snapshots
     // Handles (kernel/proc/handle.c): the table is made on first use; fork doesn't
     // copy it, exec and exit close it
     struct handle_table *handles;
@@ -122,6 +108,11 @@ typedef struct proc {
     // the process can run, never changed; one reference
     struct subject *subject;
 } process_t;
+
+// The page tables p runs on
+static inline page_dir_t *proc_pdir(process_t *p) {
+    return p->as ? p->as->pdir : get_kern_directory();
+}
 
 // Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
 #define PROC_STDIO 3
@@ -139,7 +130,6 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
  * split), and setup(p, ctx), the last step before the new process can run
  * (0, or -errno: it doesn't start)
  */
-struct subject;
 typedef struct proc_start_opts {
     char **args;
     int *lens;                      // without the 0
@@ -170,8 +160,25 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
 void proc_exit_redirect(thread_t *t);
 // Frees the exited threads of p (not the main one) that no CPU runs any more
 void proc_reap_threads(process_t *p);
-// A new process_t is set up (zeroed, locks)
+// A new process_t is set up (zeroed, locks, one reference)
 void proc_init_struct(process_t *p);
+/*
+ * Making a process, whoever asks for it (spawn, fork, process_create, the kernel):
+ *   process_new: with the address space as (its reference is taken, also on failure;
+ *     NULL: a kernel process), on behalf of subject, and a main thread without
+ *     registers. Nobody sees it yet: it is in no list. NULL without memory
+ *   the caller gives it what it needs: files, session, the thread's frame...
+ *   process_launch: listed, and it runs. Its pid (p may be gone already)
+ *   or process_discard, if something failed
+ */
+struct subject;
+process_t *process_new(const char *name, aspace_t *as, struct subject *subject);
+int process_launch(process_t *p);
+void process_discard(process_t *p);
+// A new thread of p, not in its list yet: NULL without memory
+thread_t *thread_new(process_t *p);
+// The new process p belongs to the session of from, and starts in its directory
+void proc_inherit_session(process_t *p, process_t *from);
 // p stopped (state PROC_STOPPED, sched_lock held): wakes waitpid of its parent, and
 // the "reaper" thread when nobody will wait for it (spawned, no handle left)
 void proc_exit_notify(process_t *p);

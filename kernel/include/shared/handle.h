@@ -66,6 +66,7 @@
 #define H_TYPE_DEVICE       10  // a hardware device for its driver (shared/device.h)
 #define H_TYPE_INTERRUPT    11
 #define H_TYPE_DMA          12  // memory pinned for a device
+#define H_TYPE_ASPACE       13  // the memory of a process
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -203,6 +204,67 @@ typedef struct h_channel_read_args {
                              H_RIGHT_DESTROY)
 #define H_RIGHTS_THREAD     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 
+/*
+ * A process made step by step (kernel/proc/task.c), what h_process_spawn does in one:
+ *
+ *   process_create    an empty process that doesn't run: no memory, descriptors or
+ *                     handles. Two handles: the process (H_RIGHTS_PROCESS + WRITE: to
+ *                     start it and make threads in it) and its address space
+ *   aspace_map...     its memory: VMOs mapped where the caller wants them, shared
+ *                     with whoever has the VMO (a private copy: h_vmo_create_child first)
+ *   process_start     its first thread runs, with the registers given
+ *
+ * Until it starts nobody sees it: it is in no list, has no parent and gets no
+ * signals; its pid (h_process_info, H_TASK_NEW) is taken already. The last handle
+ * to it closed, or h_process_kill, and it is gone. From process_start on it is
+ * a child of the caller like one from h_process_spawn: directory, session and
+ * process group are the caller's, waitpid and SIGCHLD work, and the kernel
+ * reaps it when no handle is left. It never has more rights than the caller of
+ * process_create: the same subject, or one that caller has a handle to (WRITE).
+ * It has no brk heap and no stack that grows by itself: only what is mapped.
+ *
+ * The address space (H_RIGHTS_ASPACE; WRITE for the three calls) stays the
+ * process's while it runs, so its holder can change the memory later too. It ends
+ * with the process, or when that runs exec: EBADFD then. aspace_map is
+ * h_vmo_map into it: options PROT_* and MAP_FIXED, here anywhere from 8 MB
+ * (H_ASPACE_MIN) to the end of the mmap area; without MAP_FIXED the kernel chooses.
+ *
+ * thread_create makes a thread that doesn't run in a process (WRITE; H_INVALID:
+ * the caller's own), thread_start (WRITE) runs it. EBADFD: the process has not
+ * started, has ended or runs exec, or the thread has started already.
+ */
+#define H_RIGHTS_ASPACE     (H_RIGHT_WRITE | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
+#define H_ASPACE_MIN        0x800000ULL
+#define H_PROCESS_NAME_MAX  16
+
+typedef struct h_process_create_args {
+    uint32_t size;              // sizeof(h_process_create_args_t)
+    uint32_t flags;             // 0
+    int32_t subject;            // H_INVALID: the caller's; else a subject with H_RIGHT_WRITE
+    uint32_t reserved;
+    char name[H_PROCESS_NAME_MAX];
+} h_process_create_args_t;
+
+// The registers a thread starts with. rip, rsp and fs_base are user addresses
+// (else EINVAL); of rflags only the arithmetic flags and DF are used. The FPU, SSE and AVX
+// registers are as in a new program
+typedef struct h_thread_regs {
+    uint64_t rip, rsp, rflags, fs_base;
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+} h_thread_regs_t;
+
+typedef struct h_process_start_args {
+    uint32_t size;              // sizeof(h_process_start_args_t)
+    uint32_t flags;             // 0
+    uint64_t handles;           // const int32_t *: they move to the process like with h_process_spawn
+    uint64_t fds;               // const int32_t *: the caller's descriptors that become its 0, 1, 2...
+    uint32_t nhandles;          // <= H_SPAWN_MAX_HANDLES
+    uint32_t nfds;              // <= H_START_MAX_FDS; -1 in fds: that one stays closed
+    h_thread_regs_t regs;
+} h_process_start_args_t;
+#define H_START_MAX_FDS     64
+
 /* Surface (kernel/proc/surface.c): describes pixel storage backed by a VMO; the
  * compositor's clients hand their window buffers over as Surfaces. */
 #define H_RIGHTS_SURFACE    (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
@@ -288,11 +350,12 @@ typedef struct h_subject_info {
 #define H_SPAWN_NEW_SESSION 2u
 
 #define H_TASK_EXITED       1       // flags: it has ended (TERMINATED)
+#define H_TASK_NEW          2       // it hasn't started
 
 // h_process_info (READ)
 typedef struct h_process_info {
     int32_t pid;
-    uint32_t flags;             // H_TASK_EXITED
+    uint32_t flags;             // H_TASK_*
     int32_t status;             // once exited: as waitpid gives it (WIFEXITED, WEXITSTATUS, WTERMSIG...)
     uint32_t reserved;
 } h_process_info_t;
@@ -301,7 +364,7 @@ typedef struct h_process_info {
 typedef struct h_thread_info {
     int32_t tid;
     int32_t pid;                // its process
-    uint32_t flags;             // H_TASK_EXITED
+    uint32_t flags;             // H_TASK_*
     uint32_t reserved;
 } h_thread_info_t;
 

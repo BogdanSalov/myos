@@ -3,11 +3,12 @@
 
 #include <types.h>
 #include <mm/paging.h>
+#include <mm/aspace.h>
 
 /*
- * The memory of a process (kernel/mm/mmap.c): a sorted list of areas (vm_area_t),
- * for its image, stack, heap and mappings. Their pages are in memory objects
- * (mm/memobj.h), or are device memory
+ * The memory of a program (kernel/mm/mmap.c): its address space (mm/aspace.h) is a
+ * sorted list of areas (vm_area_t), for its image, stack, heap and mappings. Their
+ * pages are in memory objects (mm/memobj.h), or are device memory
  */
 
 #define MMAP_BASE       0x0000100000000000ULL   // 16 TB: far above image, stack and heap
@@ -24,8 +25,8 @@
 #define VMA_IMAGE       0x80000                 // the program or its dynamic linker
 #define VMA_HEAP        0x100000                // brk
 #define VMA_STACK       0x200000                // the main thread's
+#define VMA_LOW         0x400000                // only for mmap_map_object: MAP_FIXED below MMAP_BASE too
 
-struct proc;
 struct vfile;
 struct memobj;
 
@@ -60,37 +61,33 @@ typedef struct {
     uint64_t mapped_kb;         // mmap
 } mmap_usage_t;
 
-// System calls of the current process: an address / 0, or -errno
-int64_t mmap_map(uint64_t addr, uint64_t len, int prot, int flags, struct vfile *file, uint64_t off);
-// Maps [off, off + len) of an object shared. flags: 0 or MAP_FIXED, and VMA_READONLY
-int64_t mmap_map_object(uint64_t addr, uint64_t len, int prot, int flags, struct memobj *obj, uint64_t off);
-int mmap_unmap(uint64_t addr, uint64_t len);
-int mmap_protect(uint64_t addr, uint64_t len, int prot);
-int mmap_sync(uint64_t addr, uint64_t len);
+/*
+ * Changing an address space: an address / 0, or -errno (-EPERM: as is NULL, a
+ * kernel process; -EBADFD: it ended). They wait for its lock. as is that of the
+ * current process or any other
+ */
+int64_t mmap_map(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, struct vfile *file, uint64_t off);
+// Maps [off, off + len) of an object shared. flags: MAP_FIXED, VMA_READONLY, VMA_LOW
+int64_t mmap_map_object(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, struct memobj *obj,
+                        uint64_t off);
+int mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len);
+int mmap_protect(aspace_t *as, uint64_t addr, uint64_t len, int prot);
+int mmap_sync(aspace_t *as, uint64_t addr, uint64_t len);
+// The heap ends at end from now on (as->mem.heap_limit: still the old end). The lock
+// is held. 0 or -errno
+int mmap_move_brk(aspace_t *as, uint64_t end);
 // Page fault of the current process (a page not mapped yet, or a write to one
 // mapped read only): 1 if a page was mapped (the access can be retried)
 int mmap_fault(page_dir_t *pdir, uint64_t addr, int write);
-// fork: the child (its page tables are empty) gets a copy of the list, with
-// copy-on-write clones of the private memory. mm_lock of the parent held
-int mmap_fork(struct proc *parent, struct proc *child);
-// The memory of a new program, before a process has it: adds an area with private
-// memory from obj (a reference of its own) to the end of the list. 0 or -errno
-int mmap_add(vm_area_t **list, page_dir_t *pdir, uint64_t start, uint64_t end, int prot, int flags,
-             struct memobj *obj, uint64_t obj_off);
-// Gives p an address space and its areas (exec; exit: none). Returns the old areas
-vm_area_t *mmap_replace(struct proc *p, vm_area_t *list, page_dir_t *pdir);
-// Areas no process has any more: writes the dirty pages of shared file mappings back
-// (pdir: the page tables that still map them, or NULL), closes the files, frees them
-void mmap_release(vm_area_t *list, page_dir_t *pdir);
-// The heap ends at end from now on (p->mem.heap_limit: still the old end). mm_lock
-// held. 0 or -errno
-int mmap_move_brk(struct proc *p, uint64_t end);
-// For /proc/<pid>/maps (call with the scheduler lock held: p stays)
-int mmap_info(struct proc *p, vm_area_info_t *out, int max);
-// Is shared memory mapped at addr in p: the object and the offset in it (a name of that
+// The memory of a new program, before a process has it: an area with private memory
+// from obj (a reference of its own). 0 or -errno
+int mmap_add(aspace_t *as, uint64_t start, uint64_t end, int prot, int flags, struct memobj *obj, uint64_t obj_off);
+// For /proc/<pid>/maps (call with the scheduler lock held: the process keeps as)
+int mmap_info(aspace_t *as, vm_area_info_t *out, int max);
+// Is shared memory mapped at addr: the object and the offset in it (a name of that
 // memory for futexes, no reference; sched_lock may be held). obj NULL: pages of a file, the
 // same in the objects of all its mappings
-int mmap_shared_at(struct proc *p, uint64_t addr, struct memobj **obj, uint64_t *off);
-void mmap_usage(struct proc *p, mmap_usage_t *out);
+int mmap_shared_at(aspace_t *as, uint64_t addr, struct memobj **obj, uint64_t *off);
+void mmap_usage(aspace_t *as, mmap_usage_t *out);
 
 #endif

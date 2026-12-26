@@ -7,8 +7,9 @@
 /*
  * Process and thread objects behind handles (kernel/proc/task.c,
  * kernel/include/shared/handle.h). A process_t / thread_t holds one reference to its
- * object (hobj, made on first use); the object never points back to a thread,
- * and to its process only while that is in the process list (sched_lock).
+ * object (hobj, made on first use); the object points back to its process only
+ * while that is in the process list (sched_lock), and owns one that hasn't
+ * started, or a thread that hasn't.
  */
 
 struct proc;
@@ -31,16 +32,16 @@ int task_reap_ready(struct proc *p);
 /*
  * h_process_spawn, in steps (kernel/arch/x86_64/syscall.c copies the arguments):
  *   task_spawn_begin: the object, the caller's handle to it (not with
- *     TASK_SPAWN_NO_HANDLE), the handles to pass taken out of the caller's table
- *   start_proc_opts with setup = task_spawn_setup, ctx = the task_spawn_t
- *   on failure task_spawn_abort (the handles go back), else the handle is s->handle
+ *     TASK_SPAWN_NO_HANDLE), the handles to pass checked
+ *   start_proc_opts with setup = task_spawn_setup, ctx = the task_spawn_t: the program
+ *     is loaded, the handles move to it
+ *   on failure task_spawn_abort, else task_spawn_done: the handle is s->handle
  */
 typedef struct task_spawn {
     kobject_t *obj;                 // the new process's object (our reference)
     int handle;                     // the caller's handle to it
     uint32_t n;
-    kobject_t *objs[H_SPAWN_MAX_HANDLES];
-    uint32_t rights[H_SPAWN_MAX_HANDLES];
+    int32_t hv[H_SPAWN_MAX_HANDLES];    // the handles to pass, in the caller's table
 } task_spawn_t;
 
 #define TASK_SPAWN_NO_HANDLE 1      // spawn (1000): no handle for the caller, no autoreap
@@ -56,5 +57,9 @@ uint64_t sys_process_kill(uint64_t h);
 uint64_t sys_process_info(uint64_t h, uint64_t info);
 uint64_t sys_thread_info(uint64_t h, uint64_t info);
 uint64_t sys_startup_handles(uint64_t out, uint64_t max);
+uint64_t sys_process_create(uint64_t args, uint64_t out);
+uint64_t sys_process_start(uint64_t h, uint64_t args);
+uint64_t sys_thread_create(uint64_t process);
+uint64_t sys_thread_start(uint64_t h, uint64_t regs);
 
 #endif

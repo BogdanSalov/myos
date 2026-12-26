@@ -106,7 +106,7 @@ static int ptmx_ioctl(vfile_t *f, uint64_t req, void *arg) {
     tty_t *t = f->priv;
     if(req == TIOCGPTN) {
         process_t *me = get_cur_proc();
-        if(me == NULL || !vmm_user_ok(me->pdir, (vmm_addr_t) arg, sizeof(int), 1))
+        if(me == NULL || !vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, sizeof(int), 1))
             return -EFAULT;
         *(int *) arg = t->index - TTY_PTY_FIRST;
         return 0;
@@ -115,7 +115,7 @@ static int ptmx_ioctl(vfile_t *f, uint64_t req, void *arg) {
     // soon as the master exists, so the lock is accepted and always reads 0.
     if(req == TIOCSPTLCK || req == TIOCGPTLCK) {
         process_t *me = get_cur_proc();
-        if(me == NULL || !vmm_user_ok(me->pdir, (vmm_addr_t) arg, sizeof(int), req == TIOCGPTLCK))
+        if(me == NULL || !vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, sizeof(int), req == TIOCGPTLCK))
             return -EFAULT;
         if(req == TIOCGPTLCK)
             *(int *) arg = 0;

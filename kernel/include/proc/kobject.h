@@ -73,7 +73,7 @@ typedef struct kobject {
 } kobject_t;
 
 // H_TYPE_* values are below this (the per-type counters)
-#define KOBJ_TYPES      13
+#define KOBJ_TYPES      14
 
 // refs = 1 (the caller's), handles = 0
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals);

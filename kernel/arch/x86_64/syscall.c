@@ -100,11 +100,11 @@ static process_t *cur() {
 }
 
 static int buf_ok(uint64_t p, uint64_t len, int write) {
-    return vmm_user_ok(cur()->pdir, p, len, write);
+    return vmm_user_ok(proc_pdir(cur()), p, len, write);
 }
 
 static int str_ok(uint64_t p, size_t max) {
-    return vmm_user_str_ok(cur()->pdir, (char *) p, max) != 0;
+    return vmm_user_str_ok(proc_pdir(cur()), (char *) p, max) != 0;
 }
 
 /**
@@ -295,7 +295,7 @@ static int copy_env(uint64_t envp, char *env, int size) {
         uint64_t s = ((uint64_t *) envp)[i];
         if(s == 0)
             break;
-        size_t len = vmm_user_str_ok(cur()->pdir, (char *) s, size - used - 1);
+        size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) s, size - used - 1);
         if(len == 0)
             return -E2BIG;  // too long, or not readable
         memcpy(env + used, (char *) s, len);
@@ -420,9 +420,9 @@ static int copy_argv(uint64_t uargv, uint64_t path, exec_args_t *a) {
         if(n >= EXEC_MAX_ARGS)
             return -E2BIG;
         int room = EXEC_ARGS_SIZE - used;
-        size_t len = vmm_user_str_ok(cur()->pdir, (char *) s, room);
+        size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) s, room);
         if(len == 0)    // unreadable, or longer than what is left
-            return vmm_user_ok(cur()->pdir, s, room, 0) ? -E2BIG : -EFAULT;
+            return vmm_user_ok(proc_pdir(cur()), s, room, 0) ? -E2BIG : -EFAULT;
         memcpy(a->strs + used, (char *) s, len);
         a->args[n] = a->strs + used;
         a->lens[n] = (int) len - 1;
@@ -1176,10 +1176,10 @@ static uint64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fl
     }
     if(!(flags & MAP_ANONYMOUS) && (kf = get_file(fd)) == NULL)
         return E(EBADF);
-    int64_t r = mmap_map(addr, len, (int) prot, (int) flags, kf, off);
+    int64_t r = mmap_map(cur()->as, addr, len, (int) prot, (int) flags, kf, off);
     if(noreplace && r >= 0 && (uint64_t) r != addr) {
         // The address was taken (or outside the mapping area): not elsewhere
-        mmap_unmap((uint64_t) r, len);
+        mmap_unmap(cur()->as, (uint64_t) r, len);
         return E(EEXIST);
     }
     return R(r);
@@ -1187,19 +1187,19 @@ static uint64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fl
 
 /* munmap(addr, len) */
 static uint64_t sys_munmap(uint64_t addr, uint64_t len) {
-    return R(mmap_unmap(addr, len));
+    return R(mmap_unmap(cur()->as, addr, len));
 }
 
 /* mprotect(addr, len, prot) */
 static uint64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot) {
-    return R(mmap_protect(addr, len, (int) prot));
+    return R(mmap_protect(cur()->as, addr, len, (int) prot));
 }
 
 /* msync(addr, len, flags): writes the dirty pages of shared file mappings */
 static uint64_t sys_msync(uint64_t addr, uint64_t len, uint64_t flags) {
     if(flags & ~(uint64_t) (MS_ASYNC | MS_SYNC | MS_INVALIDATE))
         return E(EINVAL);
-    return R(mmap_sync(addr, len));
+    return R(mmap_sync(cur()->as, addr, len));
 }
 
 /* fcntl(fd, cmd, arg): descriptor flags (FD_CLOEXEC), O_NONBLOCK, F_DUPFD */
@@ -1842,7 +1842,7 @@ static uint64_t sys_membarrier(uint64_t cmd, uint64_t flags) {
             return 0;
         case MEMBARRIER_CMD_PRIVATE_EXPEDITED:
             smp_mb();
-            tlb_flush_user(cur()->pdir, USER_SPACE_START, USER_SPACE_START + PAGE_SIZE);
+            tlb_flush_user(proc_pdir(cur()), USER_SPACE_START, USER_SPACE_START + PAGE_SIZE);
             return 0;
     }
     return E(EINVAL);
@@ -1880,7 +1880,7 @@ static uint64_t sys_mremap(uint64_t old, uint64_t old_len, uint64_t new_len, uin
     if(new_len == old_len)
         return old;
     if(new_len < old_len) {
-        int64_t r = mmap_unmap(old + new_len, old_len - new_len);
+        int64_t r = mmap_unmap(cur()->as, old + new_len, old_len - new_len);
         return r < 0 ? R(r) : old;
     }
     return E(ENOMEM);
@@ -1992,8 +1992,8 @@ static uint64_t sys_sched_getaffinity(uint64_t tid, uint64_t len, uint64_t mask)
 static uint64_t sys_getcpu(uint64_t cpu, uint64_t node, uint64_t cache) {
     (void) cache;
     process_t *p = cur();
-    if((cpu && !vmm_user_ok(p->pdir, cpu, sizeof(unsigned), 1)) ||
-       (node && !vmm_user_ok(p->pdir, node, sizeof(unsigned), 1)))
+    if((cpu && !vmm_user_ok(proc_pdir(p), cpu, sizeof(unsigned), 1)) ||
+       (node && !vmm_user_ok(proc_pdir(p), node, sizeof(unsigned), 1)))
         return E(EFAULT);
     unsigned c = (unsigned) this_cpu_read(id);
     if(cpu)
@@ -2214,6 +2214,14 @@ static const syscall_t myos_syscalls[] = {
     [SYS_VMO_CREATE_CONTIGUOUS - SYS_MYOS_BASE] = CALL(sys_vmo_create_contiguous),
     [SYS_DMA_PIN - SYS_MYOS_BASE] = CALL(sys_dma_pin),
     [SYS_DMA_UNPIN - SYS_MYOS_BASE] = CALL(sys_dma_unpin),
+    // Processes made step by step (kernel/proc/task.c, kernel/mm/aspace.c)
+    [SYS_PROCESS_CREATE - SYS_MYOS_BASE] = CALL(sys_process_create),
+    [SYS_ASPACE_MAP - SYS_MYOS_BASE] = CALL(sys_aspace_map),
+    [SYS_ASPACE_UNMAP - SYS_MYOS_BASE] = CALL(sys_aspace_unmap),
+    [SYS_ASPACE_PROTECT - SYS_MYOS_BASE] = CALL(sys_aspace_protect),
+    [SYS_THREAD_CREATE - SYS_MYOS_BASE] = CALL(sys_thread_create),
+    [SYS_THREAD_START - SYS_MYOS_BASE] = CALL(sys_thread_start),
+    [SYS_PROCESS_START - SYS_MYOS_BASE] = CALL(sys_process_start),
     // Random numbers (kernel/drivers/random/random.c)
     [SYS_CPRNG_DRAW - SYS_MYOS_BASE] = CALL(sys_cprng_draw),
     [SYS_CPRNG_ADD_ENTROPY - SYS_MYOS_BASE] = CALL(sys_cprng_add_entropy),

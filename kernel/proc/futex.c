@@ -51,7 +51,7 @@ static uint32_t *key_of(page_dir_t *pdir, uint64_t uaddr, int private, fkey_t *k
         return NULL;
     uint64_t phys = (*pte & PAGE_FRAME_MASK) + (uaddr & (PAGE_SIZE - 1));
     memobj_t *obj;
-    if(private || !mmap_shared_at(get_cur_proc(), uaddr, &obj, &k->addr)) {
+    if(private || !mmap_shared_at(get_cur_proc()->as, uaddr, &obj, &k->addr)) {
         k->space = (uint64_t) pdir;
         k->addr = uaddr;
     } else {
@@ -134,28 +134,28 @@ int64_t futex_op(uint64_t uaddr, int op, uint32_t val, uint64_t timeout, uint64_
     if(uaddr & 3)
         return -EINVAL;
     // Readable (a lazily mapped page is mapped now: the reads under the lock don't fault)
-    if(!vmm_user_ok(p->pdir, uaddr, sizeof(uint32_t), 0))
+    if(!vmm_user_ok(proc_pdir(p), uaddr, sizeof(uint32_t), 0))
         return -EFAULT;
     if(cmd == FUTEX_WAIT)
-        return futex_wait(p->pdir, uaddr, private, val, timeout);
+        return futex_wait(proc_pdir(p), uaddr, private, val, timeout);
     if(cmd == FUTEX_WAKE) {
         fkey_t k;
         uint64_t f = sched_lock_irqsave();
-        uint32_t *word = key_of(p->pdir, uaddr, private, &k);
+        uint32_t *word = key_of(proc_pdir(p), uaddr, private, &k);
         int n = word ? waitq_wake_match(bucket(&k), (int) (val > 0x7FFFFFFF ? 0x7FFFFFFF : val), key_match, &k) : 0;
         sched_unlock_irqrestore(f);
         return n;
     }
     if(cmd == FUTEX_REQUEUE || cmd == FUTEX_CMP_REQUEUE) {
-        if((uaddr2 & 3) || !vmm_user_ok(p->pdir, uaddr2, sizeof(uint32_t), 0))
+        if((uaddr2 & 3) || !vmm_user_ok(proc_pdir(p), uaddr2, sizeof(uint32_t), 0))
             return uaddr2 & 3 ? -EINVAL : -EFAULT;
         int nreq = (int) (timeout > 0x7FFFFFFF ? 0x7FFFFFFF : timeout);
         int nwake = (int) (val > 0x7FFFFFFF ? 0x7FFFFFFF : val);
         fkey_t k1, k2;
         int64_t r;
         uint64_t f = sched_lock_irqsave();
-        uint32_t *w1 = key_of(p->pdir, uaddr, private, &k1);
-        uint32_t *w2 = key_of(p->pdir, uaddr2, private, &k2);
+        uint32_t *w1 = key_of(proc_pdir(p), uaddr, private, &k1);
+        uint32_t *w2 = key_of(proc_pdir(p), uaddr2, private, &k2);
         if(w1 == NULL || w2 == NULL) {
             r = -EAGAIN;
         } else if(cmd == FUTEX_CMP_REQUEUE && __atomic_load_n(w1, __ATOMIC_SEQ_CST) != val3) {

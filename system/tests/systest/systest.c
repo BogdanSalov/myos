@@ -1307,7 +1307,7 @@ static void test_tree() {
 
     // Removed system calls: sysinfo, proclist, memmap come from /proc now
     check("unknown system call gives ENOSYS", syscall(999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
-          syscall(1100, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
+          syscall(1999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
     sysinfo_t si;
     check("sysinfo from /proc", proc_sysinfo(&si) == 0 && si.mem_total_kb > 0 && si.nproc > 0);
     procinfo_t pl[32];

@@ -223,6 +223,14 @@
 #define SYS_DMA_UNPIN               1092    // dma_unpin(h): the device is done with it; closes h
 #define SYS_PCI_CONFIG_READ         1093    // pci_config_read(h, off, width) -> value (ENOSYS: not a PCI device)
 #define SYS_PCI_CONFIG_WRITE        1094    // pci_config_write(h, off, width, value)
+// Processes made step by step (handle.h; kernel/proc/task.c, kernel/mm/aspace.c)
+#define SYS_PROCESS_CREATE          1100    // process_create(h_process_create_args_t *, int32_t out[2])
+#define SYS_ASPACE_MAP              1101    // aspace_map(as, vmo, addr, len, options, off) -> addr
+#define SYS_ASPACE_UNMAP            1102    // aspace_unmap(as, addr, len)
+#define SYS_ASPACE_PROTECT          1103    // aspace_protect(as, addr, len, prot)
+#define SYS_THREAD_CREATE           1104    // thread_create(process) -> h
+#define SYS_THREAD_START            1105    // thread_start(h, h_thread_regs_t *)
+#define SYS_PROCESS_START           1106    // process_start(h, h_process_start_args_t *)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead
