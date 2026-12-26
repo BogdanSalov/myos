@@ -75,6 +75,11 @@ mx_status_t auth_connect(mx_handle_t registry, mx_duration_t timeout, mx_handle_
 // The user's subject, MX_ERR_ACCESS_DENIED: wrong name or password. user may be NULL
 mx_status_t auth_login(mx_handle_t auth, const char *name, const char *password, auth_user_t *user,
                        mx_handle_t *subject);
+// The same in two steps, for a program that can't wait: a wrong password is
+// answered after a delay. finish: once auth is readable (or its peer closed); one
+// login at a time on a channel
+mx_status_t auth_login_start(mx_handle_t auth, const char *name, const char *password);
+mx_status_t auth_login_finish(mx_handle_t auth, auth_user_t *user, mx_handle_t *subject);
 // Without the password: only for programs of the system
 mx_status_t auth_session(mx_handle_t auth, const char *name, auth_user_t *user, mx_handle_t *subject);
 // name NULL: the user with uid
@@ -105,6 +110,17 @@ void auth_environment(const auth_user_t *user, char *const base[], auth_env_t *e
  */
 mx_status_t auth_spawn(mx_handle_t registry, mx_handle_t subject, const auth_user_t *user,
                        const mx_spawn_t *s, mx_handle_t *proc);
+
+// The shell of the user at home (in / without a home directory): what a login
+// starts. path and argv NULL: the user's shell, else this program. options:
+// MX_SPAWN_*, envp: the base of its environment
+mx_status_t auth_spawn_session(mx_handle_t registry, mx_handle_t subject, const auth_user_t *user,
+                               const char *path, char *const argv[], char *const envp[],
+                               uint32_t options, mx_handle_t *proc);
+
+// A new system says who can log in: "Accounts without a password: root, user", of
+// the default accounts. out is "" when they all have one
+void auth_open_accounts(mx_handle_t auth, char *out, size_t size);
 
 // Asks on the terminal: a line from descriptor 0, without the echo if hidden
 // (passwords). 0 at the end of input

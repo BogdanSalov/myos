@@ -57,17 +57,22 @@ mx_status_t auth_connect(mx_handle_t registry, mx_duration_t timeout, mx_handle_
 }
 
 // Wipes the request
-static mx_status_t call(mx_handle_t auth, auth_request_t *req, auth_user_t *user, mx_handle_t *subject) {
+static mx_status_t send(mx_handle_t auth, auth_request_t *req) {
+    mx_status_t st = mx_channel_write(auth, req, sizeof(*req), 0, 0);
+    wipe(req, sizeof(*req));
+    return st;
+}
+
+static mx_status_t receive(mx_handle_t auth, uint32_t op, mx_duration_t timeout, auth_user_t *user,
+                           mx_handle_t *subject) {
     auth_reply_t rep;
     mx_handle_t h = MX_HANDLE_INVALID;
     uint32_t nb = 0, nh = 0;
-    mx_channel_call_args_t a = { req, 0, sizeof(*req), 0, &rep, &h, sizeof(rep), 1 };
-    mx_status_t st = mx_channel_call(auth, &a, MX_TIME_INFINITE, &nb, &nh);
-    if(st == MX_OK && (nb != sizeof(rep) || rep.op != req->op))
+    mx_status_t st = mx_channel_read_wait(auth, &rep, sizeof(rep), &h, 1, timeout, &nb, &nh);
+    if(st == MX_OK && (nb != sizeof(rep) || rep.op != op))
         st = MX_ERR_INVALID_ARGS;
     if(st == MX_OK)
         st = rep.status;
-    wipe(req, sizeof(*req));
     if(st == MX_OK && subject && nh == 0)
         st = MX_ERR_INVALID_ARGS;
     if(nh && (st != MX_OK || subject == 0))
@@ -81,15 +86,32 @@ static mx_status_t call(mx_handle_t auth, auth_request_t *req, auth_user_t *user
     return MX_OK;
 }
 
-mx_status_t auth_login(mx_handle_t auth, const char *name, const char *password, auth_user_t *user,
-                       mx_handle_t *subject) {
+// Wipes the request
+static mx_status_t call(mx_handle_t auth, auth_request_t *req, auth_user_t *user, mx_handle_t *subject) {
+    uint32_t op = req->op;
+    mx_status_t st = send(auth, req);
+    return st == MX_OK ? receive(auth, op, MX_TIME_INFINITE, user, subject) : st;
+}
+
+mx_status_t auth_login_start(mx_handle_t auth, const char *name, const char *password) {
     auth_request_t req;
     memset(&req, 0, sizeof(req));
-    *subject = MX_HANDLE_INVALID;
     req.op = AUTH_OP_LOGIN;
     if(!put(req.name, sizeof(req.name), name) || !put(req.password, sizeof(req.password), password))
         return MX_ERR_ACCESS_DENIED;
-    return call(auth, &req, user, subject);
+    return send(auth, &req);
+}
+
+mx_status_t auth_login_finish(mx_handle_t auth, auth_user_t *user, mx_handle_t *subject) {
+    *subject = MX_HANDLE_INVALID;
+    return receive(auth, AUTH_OP_LOGIN, 0, user, subject);
+}
+
+mx_status_t auth_login(mx_handle_t auth, const char *name, const char *password, auth_user_t *user,
+                       mx_handle_t *subject) {
+    *subject = MX_HANDLE_INVALID;
+    mx_status_t st = auth_login_start(auth, name, password);
+    return st == MX_OK ? receive(auth, AUTH_OP_LOGIN, MX_TIME_INFINITE, user, subject) : st;
 }
 
 mx_status_t auth_session(mx_handle_t auth, const char *name, auth_user_t *user, mx_handle_t *subject) {
@@ -189,6 +211,30 @@ mx_status_t auth_spawn(mx_handle_t registry, mx_handle_t subject, const auth_use
     if(st != MX_OK)
         mx_handle_close(hv[0]);     // a failed spawn moves none
     return st;
+}
+
+mx_status_t auth_spawn_session(mx_handle_t registry, mx_handle_t subject, const auth_user_t *user,
+                               const char *path, char *const argv[], char *const envp[],
+                               uint32_t options, mx_handle_t *proc) {
+    char *shell[] = { (char *) user->shell, 0 };
+    mx_spawn_t s = { path ? path : user->shell, argv ? argv : shell, envp, 0, 0, options, user->home };
+    mx_status_t st = auth_spawn(registry, subject, user, &s, proc);
+    if(st == MX_ERR_NOT_FOUND || st == MX_ERR_ACCESS_DENIED) {
+        s.cwd = "/";            // no home directory
+        st = auth_spawn(registry, subject, user, &s, proc);
+    }
+    return st;
+}
+
+void auth_open_accounts(mx_handle_t auth, char *out, size_t size) {
+    static const char *const names[] = { "root", "user" };
+    auth_user_t u;
+    out[0] = 0;
+    for(int i = 0; i < 2; i++) {
+        size_t n = strlen(out);
+        if(auth_lookup(auth, names[i], 0, &u) == MX_OK && (u.flags & AUTH_USER_NO_PASSWORD))
+            snprintf(out + n, size - n, "%s%s", n ? ", " : "Accounts without a password: ", names[i]);
+    }
 }
 
 int auth_ask(const char *prompt, char *out, size_t size, int hidden) {

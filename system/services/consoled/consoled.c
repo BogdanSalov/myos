@@ -3,11 +3,13 @@
 /*
  * consoled: the text consoles on the screen, VT 1..6 (Alt+F1..F6). Started by init.
  *
- * Each console is a pty with a shell on its slave side (a new session, the pty
- * its controlling terminal), started when the console is first shown and again
- * when it ends. The shells are started with mx_spawn (MX_SPAWN_NEW_SESSION) and
- * get a channel to init's registry, which they hand on to the programs they
- * start: the compositor typed in a console finds seatd that way. What the programs write goes through lib/libvtscreen/vtscreen.c (VT100,
+ * Each console is a pty. When it is first shown, and again when its shell ends,
+ * consoled asks for a name and a password there itself: no program waits on a
+ * console nobody uses. authd checks them and gives the subject of the user, and
+ * the user's shell starts in it on the slave side (auth_spawn_session: a new
+ * session, the pty its controlling terminal), with a channel to init's registry,
+ * which it hands on to the programs it starts: the compositor typed in a console
+ * finds seatd that way. What the programs write goes through lib/libvtscreen/vtscreen.c (VT100,
  * UTF-8, scrollback) and uses installed TrueType fonts. Keys come from seatd's keyboard channel through the keymap
  * (lib/libinput/keymap.c) and go to the master side, so the kernel's line discipline
  * (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
@@ -41,20 +43,32 @@
 #include <vtscreen.h>
 #include <keymap.h>
 #include <seat.h>
+#include <auth.h>
 #include <sys/stat.h>
 #include <libsys.h>
 
 #define NCONS       6
 #define HISTORY     1000        // lines of scrollback per console
-#define RESTART_MS  1000        // a shell that ended is started again after this
+#define RESTART_MS  1000        // a console whose shell ended asks again after this
+#define AUTHD_RETRY_MS 100      // authd doesn't run yet: tried again after this
+#define AUTHD_TRIES 50          // said on the console after so many
+
+typedef enum { STARTING, ASK_NAME, ASK_PASSWORD, CHECKING, SHELL } console_state_t;
 
 typedef struct console {
     vtscreen_t vt;
     int initialized;            // screen and scrollback allocated on first use
-    int master;                 // -1: no shell
+    int master;                 // -1: no terminal
+    int slave;                  // ours until the shell has it, then -1
     mx_handle_t master_h;       // master as a handle, to wait on
-    int started;                // shown once: has a shell
-    unsigned long restart_at;   // ticks() when to start the shell again (0: now)
+    int started;                // shown once
+    console_state_t state;
+    unsigned long wake_at;      // STARTING: ticks() when to go on
+    int tries;                  // to reach authd
+    mx_handle_t auth;           // CHECKING: the channel authd answers on
+    char name[AUTH_NAME_MAX];
+    char line[AUTH_PASSWORD_MAX];   // what is typed: the name or the password
+    int len;
 } console_t;
 
 static console_t cons[NCONS];
@@ -69,7 +83,6 @@ static int enabled = 0;         // we have the screen
 static keymap_t km;
 static int ready = 0;           // the screens exist (after the first enable)
 static mx_handle_t registry = MX_HANDLE_INVALID;   // init's registry (startup handle 0)
-static char login_path[128];
 static gui_canvas_t glyph_canvas;
 
 /* ------------------------------------------------------------------------- */
@@ -109,37 +122,50 @@ static void redraw_all() {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Shells                                                                    */
+/* Logging in and shells                                                     */
 /* ------------------------------------------------------------------------- */
 
 static void reply(void *ctx, const char *s, int n) {
     console_t *c = ctx;
-    if(c->master >= 0)
+    if(c->state == SHELL && c->master >= 0)
         write(c->master, (char *) s, n);
 }
 
+static void say(console_t *c, const char *s) {
+    vt_feed(&c->vt, s, (int) strlen(s));
+}
+
+static void wipe(char *p, size_t n) {
+    for(volatile char *c = p; n; n--)
+        *c++ = 0;
+}
+
+// Asks for the name (again): on a line of its own, after what went wrong
+static void ask_name(console_t *c, const char *message) {
+    if(message) {
+        say(c, message);
+        say(c, "\r\n");
+    }
+    wipe(c->line, sizeof(c->line));
+    c->len = 0;
+    c->state = ASK_NAME;
+    say(c, "login: ");
+}
+
 /*
- * login (which starts the shell of the user) on the slave: spawned with the slave as its descriptors 0-2 (ours for the
- * moment of the call), in a new session with the slave as its terminal, with
- * a registry channel of its own
+ * The shell of the user on the slave: spawned with the slave as its descriptors
+ * 0-2 (ours for the moment of the call), in a new session with the slave as its
+ * terminal, with a registry channel of its own. The slave is closed only now:
+ * without any, a read of the master would see a hangup
  */
-static mx_status_t spawn_shell(int slave) {
-    if(login_path[0] == 0 && !find_program("login", login_path, sizeof(login_path)))
-        return MX_ERR_NOT_FOUND;
+static mx_status_t spawn_shell(console_t *c, const auth_user_t *u, mx_handle_t subject) {
     int saved[3];
     for(int k = 0; k < 3; k++) {
         saved[k] = dup(k);
-        dup2(slave, k);
+        dup2(c->slave, k);
     }
-    mx_handle_t reg = MX_HANDLE_INVALID;
-    if(registry != MX_HANDLE_INVALID && mx_svc_clone(registry, &reg) != MX_OK)
-        reg = MX_HANDLE_INVALID;
-    char *argv[] = {"login", NULL};
-    mx_spawn_t sp = { login_path, argv, environ, &reg, reg != MX_HANDLE_INVALID, MX_SPAWN_NEW_SESSION, NULL };
     mx_handle_t proc = MX_HANDLE_INVALID;
-    mx_status_t st = mx_spawn(&sp, &proc);
-    if(st != MX_OK)
-        mx_handle_close(reg);
+    mx_status_t st = auth_spawn_session(registry, subject, u, NULL, NULL, environ, MX_SPAWN_NEW_SESSION, &proc);
     // Nothing to wait for: the pty tells when it ends, the kernel reaps it
     mx_handle_close(proc);
     for(int k = 0; k < 3; k++) {
@@ -150,38 +176,155 @@ static mx_status_t spawn_shell(int slave) {
             close(k);
         }
     }
+    if(st == MX_OK) {
+        close(c->slave);
+        c->slave = -1;
+    }
     return st;
 }
 
-static void start_shell(int i) {
+// authd answered (or went away)
+static void login_answered(console_t *c) {
+    auth_user_t u;
+    mx_handle_t subject;
+    mx_status_t st = auth_login_finish(c->auth, &u, &subject);
+    if(st == MX_ERR_TIMED_OUT || st == MX_ERR_SHOULD_WAIT)
+        return;
+    mx_handle_close(c->auth);
+    c->auth = MX_HANDLE_INVALID;
+    if(st != MX_OK) {
+        ask_name(c, st == MX_ERR_ACCESS_DENIED ? "Login incorrect" : strerror(-st));
+        return;
+    }
+    if(u.flags & AUTH_USER_NO_PASSWORD)
+        say(c, "This account has no password. Set one with passwd.\r\n");
+    st = spawn_shell(c, &u, subject);
+    mx_handle_close(subject);
+    if(st == MX_OK)
+        c->state = SHELL;
+    else
+        ask_name(c, strerror(-st));
+}
+
+// Enter: the name or the password is complete. authd is asked without waiting for
+// the answer: it takes its time with a wrong password, the other consoles go on
+static void line_done(console_t *c) {
+    say(c, "\r\n");
+    c->line[c->len] = 0;
+    if(c->state == ASK_NAME) {
+        if(c->len == 0) {
+            ask_name(c, NULL);
+            return;
+        }
+        memcpy(c->name, c->line, c->len + 1);     // ASK_NAME takes no more than fits
+        c->len = 0;
+    }
+    mx_handle_t auth;
+    mx_status_t st = auth_connect(registry, 0, &auth);
+    if(st != MX_OK) {
+        ask_name(c, "The accounts service (authd) does not answer");
+        return;
+    }
+    auth_user_t u;
+    if(c->state == ASK_NAME) {
+        c->line[0] = 0;
+        if(auth_lookup(auth, c->name, 0, &u) != MX_OK || !(u.flags & AUTH_USER_NO_PASSWORD)) {
+            mx_handle_close(auth);
+            c->state = ASK_PASSWORD;
+            say(c, "Password: ");
+            return;
+        }
+    }
+    st = auth_login_start(auth, c->name, c->line);
+    wipe(c->line, sizeof(c->line));
+    c->len = 0;
+    if(st != MX_OK) {
+        mx_handle_close(auth);
+        ask_name(c, st == MX_ERR_ACCESS_DENIED ? "Login incorrect" : strerror(-st));
+        return;
+    }
+    c->auth = auth;
+    c->state = CHECKING;
+}
+
+// A key while consoled asks: a small line editor, the password without echo
+static void prompt_key(console_t *c, const char *b, int n) {
+    if(c->state != ASK_NAME && c->state != ASK_PASSWORD)
+        return;
+    int echo = c->state == ASK_NAME;
+    int erase = 0;          // characters
+    if(b[0] == '\r' || b[0] == '\n') {
+        line_done(c);
+    } else if(b[0] == 3 || b[0] == 4) {     // Ctrl+C, Ctrl+D: from the start
+        ask_name(c, "");
+    } else if(b[0] == '\b' || b[0] == 127) {
+        erase = 1;
+    } else if(b[0] == 21) {                 // Ctrl+U
+        erase = c->len;
+    } else if((unsigned char) b[0] >= ' ') {
+        // More than any account has is not taken
+        int max = c->state == ASK_NAME ? AUTH_NAME_MAX : AUTH_PASSWORD_MAX;
+        if(c->len + n < max) {
+            memcpy(c->line + c->len, b, n);
+            c->len += n;
+            if(echo)
+                vt_feed(&c->vt, b, n);
+        }
+    }
+    for(; erase > 0 && c->len > 0; erase--) {
+        while(c->len > 0 && ((unsigned char) c->line[--c->len] & 0xC0) == 0x80)
+            ;                               // the rest of a UTF-8 character
+        if(echo)
+            say(c, "\b \b");
+    }
+}
+
+// Asks who it is once authd runs (at boot it starts at the same time as we do)
+static void start_prompt(console_t *c) {
+    mx_handle_t auth;
+    if(auth_connect(registry, 0, &auth) != MX_OK) {
+        if(++c->tries == AUTHD_TRIES)
+            say(c, "Waiting for the accounts service (authd)\r\n");
+        c->wake_at = ticks() + AUTHD_RETRY_MS;
+        return;
+    }
+    c->wake_at = 0;
+    char open_accounts[96];
+    auth_open_accounts(auth, open_accounts, sizeof(open_accounts));
+    mx_handle_close(auth);
+    say(c, "MyOS\r\n");
+    ask_name(c, open_accounts[0] ? open_accounts : NULL);
+}
+
+// A new terminal for console i. No process yet: consoled holds the slave until
+// somebody logs in and gets a shell on it
+static void start_console(int i) {
     console_t *c = &cons[i];
     char name[32];
     struct winsize ws = {rows, cols, cols * cw, rows * ch};
-    int slave;
-    if(openpty(&c->master, &slave, name, NULL, &ws) < 0) {
-        c->master = -1;
-        c->restart_at = ticks() + RESTART_MS;
+    c->started = 1;
+    c->state = STARTING;
+    c->tries = 0;
+    if(openpty(&c->master, &c->slave, name, NULL, &ws) < 0) {
+        c->master = c->slave = -1;
+        c->wake_at = ticks() + RESTART_MS;
         return;
     }
     fcntl(c->master, F_SETFD, FD_CLOEXEC);
+    fcntl(c->slave, F_SETFD, FD_CLOEXEC);
     fcntl(c->master, F_SETFL, O_NONBLOCK);
-    // What the kernel's programs write to /dev/console shows on console 1
-    if(i == 0)
-        ioctl(slave, TIOCCONS, 0);
-    mx_status_t st = spawn_shell(slave);
-    // Only now: until the child has the slave, a master read would see a hangup
-    close(slave);
-    if(st != MX_OK || mx_handle_from_fd(c->master, MX_RIGHT_WAIT, &c->master_h) != MX_OK) {
-        if(st != MX_OK)
-            fprintf(stderr, "consoled: login: %s\n", strerror(-st));
+    if(mx_handle_from_fd(c->master, MX_RIGHT_WAIT, &c->master_h) != MX_OK) {
+        close(c->slave);
         close(c->master);
-        c->master = -1;
+        c->master = c->slave = -1;
         c->master_h = MX_HANDLE_INVALID;
-        c->restart_at = ticks() + RESTART_MS;
+        c->wake_at = ticks() + RESTART_MS;
         return;
     }
-    c->started = 1;
-    c->restart_at = 0;
+    // What the kernel's programs write to /dev/console shows on console 1
+    if(i == 0)
+        ioctl(c->slave, TIOCCONS, 0);
+    start_prompt(c);
 }
 
 // The shell of console i and everything on its terminal ended
@@ -191,8 +334,9 @@ static void shell_ended(int i) {
     c->master = -1;
     mx_handle_close(c->master_h);
     c->master_h = MX_HANDLE_INVALID;
-    vt_feed(&c->vt, "\r\n[the shell ended]\r\n", 21);
-    c->restart_at = ticks() + RESTART_MS;
+    say(c, "\r\n[the shell ended]\r\n");
+    c->state = STARTING;
+    c->wake_at = ticks() + RESTART_MS;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -259,7 +403,7 @@ static void seat_events() {
             }
             enabled = 1;
             if(!cons[active].started)
-                start_shell(active);
+                start_console(active);
             redraw_all();
         } else if(e.type == SEAT_EV_DISABLE) {
             enabled = 0;
@@ -304,7 +448,10 @@ static void key(input_event_t *e) {
     }
     char b[KEYMAP_BYTES_MAX];
     int n = keymap_bytes(&km, e->code, e->value, b);
-    if(n > 0 && cons[active].master >= 0) {
+    if(n > 0 && cons[active].state != SHELL) {
+        vt_set_view(vt, 0);
+        prompt_key(&cons[active], b, n);
+    } else if(n > 0 && cons[active].master >= 0) {
         vt_set_view(vt, 0);
         write(cons[active].master, b, n);
     }
@@ -330,13 +477,14 @@ static void read_input(mx_handle_t *h, int keyboard) {
 #define W_SEAT  (-1)
 #define W_KBD   (-2)
 #define W_MOUSE (-3)
+#define W_AUTH  NCONS           // + console: the answer of authd
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
     keymap_init(&km);       // layouts from /config/input/keyboard.cfg (Alt+Shift switches)
     for(int i = 0; i < NCONS; i++) {
-        cons[i].master = -1;
-        cons[i].master_h = MX_HANDLE_INVALID;
+        cons[i].master = cons[i].slave = -1;
+        cons[i].master_h = cons[i].auth = MX_HANDLE_INVALID;
     }
     if(mx_svc_root(&registry) != MX_OK)
         registry = MX_HANDLE_INVALID;
@@ -360,19 +508,21 @@ int main() {
         int timeout = -1;
         unsigned long now = ticks();
         for(int i = 0; i < NCONS; i++) {
-            if(cons[i].master >= 0) {
+            if(cons[i].master >= 0)
                 mx_waitset_add(&ws, cons[i].master_h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) i);
-            } else if(cons[i].started && cons[i].restart_at) {
-                int left = cons[i].restart_at > now ? (int) (cons[i].restart_at - now) : 0;
+            if(cons[i].state == CHECKING)
+                mx_waitset_add(&ws, cons[i].auth, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, (uint64_t) (W_AUTH + i));
+            if(cons[i].started && cons[i].state == STARTING) {
+                int left = cons[i].wake_at > now ? (int) (cons[i].wake_at - now) : 0;
                 if(timeout < 0 || left < timeout)
                     timeout = left;
             }
         }
         if(seat.pending)
             timeout = 0;
-        mx_wait_result_t res[3 + NCONS];
+        mx_wait_result_t res[3 + 2 * NCONS];
         uint32_t n = 0;
-        mx_waitset_wait(&ws, timeout < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout), res, 3 + NCONS, &n);
+        mx_waitset_wait(&ws, timeout < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout), res, 3 + 2 * NCONS, &n);
         for(uint32_t k = 0; k < n; k++) {
             int who = (int) (int64_t) res[k].cookie;
             if(who == W_SEAT) {
@@ -381,6 +531,9 @@ int main() {
                 read_input(&seat.kbd, 1);
             } else if(who == W_MOUSE) {
                 read_input(&seat.mouse, 0);
+            } else if(who >= W_AUTH) {
+                if(cons[who - W_AUTH].state == CHECKING)
+                    login_answered(&cons[who - W_AUTH]);
             } else if(cons[who].master >= 0) {
                 long got = read(cons[who].master, buf, sizeof(buf));
                 if(got > 0) {
@@ -397,9 +550,14 @@ int main() {
         while(waitpid(-1, &status, WNOHANG) > 0)
             ;
         now = ticks();
-        for(int i = 0; i < NCONS; i++)
-            if(cons[i].started && cons[i].master < 0 && now >= cons[i].restart_at)
-                start_shell(i);
+        for(int i = 0; i < NCONS; i++) {
+            if(!cons[i].started || cons[i].state != STARTING || now < cons[i].wake_at)
+                continue;
+            if(cons[i].master < 0)
+                start_console(i);
+            else
+                start_prompt(&cons[i]);
+        }
         render();
     }
     return 0;
