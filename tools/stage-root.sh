@@ -36,6 +36,11 @@ if [ -d "$rootfs" ]; then
     cp -r "$rootfs/." "$dest/"
 fi
 
+# FFmpeg, once `make ffmpeg` has built it (lib/ffmpeg/build.mk)
+if [ -n "${FFMPEG_DISK-}" ]; then
+    cp -r "$FFMPEG_DISK/." "$dest/"
+fi
+
 stage system/core/init/init.cfg config/init/init.cfg
 stage system/core/shell/shell.cfg config/shell/shell.cfg
 stage system/services/netd/dns.cfg config/netd/dns.cfg

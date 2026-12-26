@@ -50,7 +50,7 @@
 
 static int exec_single_thread(process_t *p);
 
-#define MAX_ARGS            10
+#define MAX_ARGS            64                  // like EXEC_MAX_ARGS of execve
 #define USER_STACK_START    16                  // pages mapped at the start (64KB)
 
 // Maximum size of the heap of a program (malloc runs in the program, with sbrk)
@@ -391,7 +391,7 @@ static int heap_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64
     args[n] = name;
     lens[n++] = strlen(name);
     
-    while(arguments && *arguments && n < MAX_ARGS - 1) {
+    while(arguments && *arguments && n < MAX_ARGS) {
         if(*arguments == ' ') {
             arguments++;
             continue;

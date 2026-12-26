@@ -4,3 +4,4 @@ ovmf_vars.fd
 __pycache__/
 *.pyc
 .usb-drive
+external/
