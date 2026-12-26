@@ -52,20 +52,10 @@ void exception_handler(struct regs *r) {
     if(!user && !sched_on)
         goto report;
 
-    // Write to a copy-on-write page (after fork): the page is copied, try again
-    // (also when the kernel writes into it for the program in a system call)
-    if(r->int_no == 14 && (r->error & 3) == 3 && get_cr2() < USER_SPACE_END &&
-       vmm_cow_fault(get_page_directory(), get_cr2()))
-        return;
-    // Page not present in the room of the user stack: the stack grows, try again
-    // (also when the kernel touches it for the program in a system call)
-    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
-       proc_stack_fault(get_page_directory(), get_cr2()))
-        return;
-    // First touch of an mmap page, or a write to a page of an object that is
-    // still read only: mapped now, try again
-    if(r->int_no == 14 && get_cr2() < USER_SPACE_END &&
-       (!(r->error & 1) || ((r->error & 2) && get_cr2() >= MMAP_BASE)) &&
+    // The program (or the kernel for it, in a system call) touched memory it has
+    // that is not mapped yet, or writes to a page still read only, such as a
+    // copy-on-write one (after fork): mapped now, try again
+    if(r->int_no == 14 && get_cr2() < USER_SPACE_END && (!(r->error & 1) || (r->error & 2)) &&
        mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
         return;
     /*

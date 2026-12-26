@@ -11,7 +11,7 @@
  * handles or signals here, so private mmap memory uses them too.
  *
  * A page belongs to the objects (and caches) that hold it: each has one pmm
- * reference. Mappings have none (PAGE_OBJECT in the page table entry): a page
+ * reference. Mappings have none: a page
  * leaves the page tables before its object lets go of it. So a page with one
  * reference has one owner, however many processes map it.
  *
