@@ -4343,6 +4343,20 @@ static void test_seat() {
     check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
+// Waits up to a second until this pixel has the color, or hasn't it
+static int screen_becomes(int fd, const fb_info_t *fi, int x, int y, uint32_t color, int has) {
+    gui_event_t ev;
+    uint32_t px = 0;
+    for(int i = 0; i < 10; i++) {
+        lseek(fd, (uint64_t) y * fi->pitch + (uint64_t) x * fi->bytes_per_pixel, SEEK_SET);
+        read(fd, &px, 4);
+        if(((px & 0xFFFFFF) == color) == has)
+            return 1;
+        gui_wait(&ev, GUI_FRAME, 100);
+    }
+    return 0;
+}
+
 static void test_compositor() {
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
@@ -4406,16 +4420,14 @@ static void test_compositor() {
     int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
     // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
     // before this damage was drawn: the next frames bring it
-    uint32_t px = 0;
-    for(int i = 0; i < 10; i++) {
-        lseek(fbr, (uint64_t) (fi.height - 2) * fi.pitch + (fi.width - 2) * fi.bytes_per_pixel, SEEK_SET);
-        read(fbr, &px, 4);
-        if(fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF)
-            break;
-        gui_wait(&ev, GUI_FRAME, 100);
-    }
-    check("compositor: full screen: the buffer is on the screen", shown &&
-          (fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF));
+    int plain = fi.bpp != 32 || screen_becomes(fbr, &fi, (int) fi.width - 2, (int) fi.height - 2, 0xABCDEF, 1);
+    check("compositor: full screen: the buffer is on the screen", shown && plain);
+    // The pointer is where the click was: one pixel right of and below its tip
+    int px = w->x + 11, py = w->y + 9;
+    check("compositor: the pointer hides over a window that wants it", fi.bpp != 32 ||
+          (screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0) && gui_show_pointer(w, 0) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 1) && gui_show_pointer(w, 1) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0)));
     close(fbr);
     // A picture of the screen: this window everywhere, without the pointer over it
     gui_buffer_t pic;

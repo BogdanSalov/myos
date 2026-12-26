@@ -65,8 +65,8 @@ static spectrum_t spectrum;
 static gui_table_t table;
 static gui_slider_t position, loudness;
 static gui_label_t elapsed_label, length_label, status_label;
-static icon_button_t shuffle_button, previous_button, play_button, next_button, stop_button,
-                     repeat_button, mute_button;
+static gui_tool_button_t shuffle_button, previous_button, play_button, next_button, stop_button,
+                         repeat_button, mute_button;
 static char elapsed_text[16], length_text[16], status_text[256];
 
 static mx_handle_t wake, service = MX_HANDLE_INVALID, clients[CLIENTS];
@@ -248,7 +248,7 @@ static void apply_volume(void) {
     unsigned v = settings.muted ? 0 : (unsigned)(settings.volume * settings.volume);
     engine_set_volume(v * AUDIO_STREAM_VOLUME_MAX / 10000);
     gui_slider_set(&loudness, settings.volume);
-    icon_button_set(&mute_button, settings.muted || !settings.volume ? ICON_MUTE : ICON_VOLUME, 0);
+    gui_tool_button_set(&mute_button, settings.muted || !settings.volume ? GUI_SYMBOL_MUTE : GUI_SYMBOL_VOLUME, 0);
     changed();
 }
 
@@ -264,9 +264,9 @@ static void toggle_mute(void) {
 }
 
 static void order_changed(void) {
-    icon_button_set(&shuffle_button, ICON_SHUFFLE, settings.shuffle);
-    icon_button_set(&repeat_button, settings.repeat == REPEAT_ONE ? ICON_REPEAT_ONE : ICON_REPEAT,
-                    settings.repeat != REPEAT_OFF);
+    gui_tool_button_set(&shuffle_button, GUI_SYMBOL_SHUFFLE, settings.shuffle);
+    gui_tool_button_set(&repeat_button, settings.repeat == REPEAT_ONE ? GUI_SYMBOL_REPEAT_ONE : GUI_SYMBOL_REPEAT,
+                        settings.repeat != REPEAT_OFF);
     repeat_button.hint = settings.repeat == REPEAT_ONE ? "Repeat: this track (R)" :
                          settings.repeat == REPEAT_ALL ? "Repeat: the whole list (R)" : "Repeat: off (R)";
     update_next();
@@ -605,10 +605,10 @@ static void put(gui_widget_t *w, gui_edge_t left, gui_edge_t top, gui_edge_t rig
     gui_widget_place(w, (gui_place_t){ left, top, right, bottom });
 }
 
-static void put_button(icon_button_t *b, icon_t icon, int size, const char *hint, void (*activate)(void),
+static void put_button(gui_tool_button_t *b, gui_symbol_t icon, int size, const char *hint, void (*activate)(void),
                        int x, int half) {
     int y = -STATUS_H - 30;     /* the middle of the row */
-    icon_button_init(b, icon, size, hint, activate);
+    gui_tool_button_init(b, icon, size, hint, activate);
     put(&b->widget, GUI_CENTER(x - half), GUI_END(y - half), GUI_CENTER(x + half), GUI_END(y + half));
 }
 
@@ -651,15 +651,15 @@ static void create_widgets(void) {
     gui_label_init(&length_label, (gui_rect_t){0}, length_text, C_MUTED);
     put(&length_label.widget, GUI_END(-TIME_W + 10), GUI_END(bar + 10), GUI_END(-4), GUI_END(bar + 26));
 
-    put_button(&shuffle_button, ICON_SHUFFLE, 20, "Shuffle (S)", toggle_shuffle, -124, 18);
-    put_button(&previous_button, ICON_PREVIOUS, 18, "Previous track (Ctrl+Left)", previous_track, -52, 18);
-    put_button(&play_button, ICON_PLAY, 18, "Play (Space)", play_pause, 0, 21);
+    put_button(&shuffle_button, GUI_SYMBOL_SHUFFLE, 20, "Shuffle (S)", toggle_shuffle, -124, 18);
+    put_button(&previous_button, GUI_SYMBOL_PREVIOUS, 18, "Previous track (Ctrl+Left)", previous_track, -52, 18);
+    put_button(&play_button, GUI_SYMBOL_PLAY, 18, "Play (Space)", play_pause, 0, 21);
     play_button.primary = 1;
-    put_button(&next_button, ICON_NEXT, 18, "Next track (Ctrl+Right)", next_track, 52, 18);
-    put_button(&stop_button, ICON_STOP, 16, "Stop", stop_playing, -88, 18);
-    put_button(&repeat_button, ICON_REPEAT, 20, "Repeat", cycle_repeat, 88, 18);
+    put_button(&next_button, GUI_SYMBOL_NEXT, 18, "Next track (Ctrl+Right)", next_track, 52, 18);
+    put_button(&stop_button, GUI_SYMBOL_STOP, 16, "Stop", stop_playing, -88, 18);
+    put_button(&repeat_button, GUI_SYMBOL_REPEAT, 20, "Repeat", cycle_repeat, 88, 18);
 
-    icon_button_init(&mute_button, ICON_VOLUME, 20, "Mute (M)", toggle_mute);
+    gui_tool_button_init(&mute_button, GUI_SYMBOL_VOLUME, 20, "Mute (M)", toggle_mute);
     put(&mute_button.widget, GUI_END(-178), GUI_END(-STATUS_H - 46), GUI_END(-146), GUI_END(-STATUS_H - 14));
     gui_slider_init(&loudness, 100, 5, loudness_changed, NULL);
     put(&loudness.widget, GUI_END(-138), GUI_END(-STATUS_H - 40), GUI_END(-MARGIN), GUI_END(-STATUS_H - 20));
@@ -804,9 +804,9 @@ static void update_window(void) {
 
     int playing = status.state == ENGINE_PLAYING;
     play_button.hint = playing ? "Pause (Space)" : "Play (Space)";
-    icon_button_set(&play_button, playing ? ICON_PAUSE : ICON_PLAY, 0);
+    gui_tool_button_set(&play_button, playing ? GUI_SYMBOL_PAUSE : GUI_SYMBOL_PLAY, 0);
 
-    const char *hint = icon_button_hint(&widgets);
+    const char *hint = gui_tool_button_hint(&widgets);
     if(message[0] && ticks() >= message_until)
         message[0] = 0;
     if(hint) {

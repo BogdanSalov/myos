@@ -414,6 +414,7 @@ static int send_simple(uint32_t type, uint32_t win, uint32_t code, int value) {
 }
 int gui_set_fullscreen(gui_window_t *win, int on) { return send_simple(GUI_FULLSCREEN, win->id, 0, on ? 1 : 0); }
 int gui_set_maximized(gui_window_t *win, int on) { return send_simple(GUI_MAXIMIZE, win->id, 0, on ? 1 : 0); }
+int gui_show_pointer(gui_window_t *win, int on) { return send_simple(GUI_POINTER, win->id, 0, on ? 1 : 0); }
 int gui_minimize(gui_window_t *win) { return send_simple(GUI_MANAGE, 0, win->id, GUI_MANAGE_MINIMIZE); }
 int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0); }
 int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
