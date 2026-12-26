@@ -6,8 +6,14 @@
  * them with Enter or a double click: directories here, files through appd
  * (the application registered for the extension). Backspace goes to the parent.
  * F5 refreshes the current directory; the mouse wheel scrolls the list.
- * Menu bar: File (Open, Quit), Go (Up, Root), View (Refresh).
- * Right click: Open on an entry, Up and Refresh anywhere.
+ * On the left: the usual places and the mounted disks (the list follows disks
+ * that come and go).
+ *
+ * New folders and files, cut, copy, paste, rename, delete and properties are in
+ * the menu bar, on keys and in the menu of a right click (on an entry: for it,
+ * elsewhere: for the folder). Files are cut and copied through the clipboard
+ * (CLIPBOARD_FILES), so also from one window of Files to another. Long work is
+ * done by a thread (fileops.c); Esc stops it.
  */
 
 #include <stdio.h>
@@ -16,14 +22,22 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
 #include <myos.h>
 #include <gui.h>
 #include <gui_text.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
+#include <gui_edit.h>
+#include <gui_files.h>
+#include <gui_prompt.h>
+#include <clipboard.h>
 #include <input.h>
 #include <app.h>
+#include "fileops.h"
 
 #define PATH_MAX_LEN 512
 #define MAX_ENTRIES  256
@@ -34,6 +48,11 @@
 #define LIST_TOP     (TOP_H + TOOLBAR_H + 26)
 #define FOOTER_H     26
 #define ROW_H        28
+#define PLACES_W     160
+#define SIZE_COL_W   110
+
+#define WORK_POLL_MS   100     /* Looks after the thread that copies. */
+#define MOUNTS_POLL_MS 1000    /* Looks for disks that came or went. */
 
 #define C_BG         0x171C25
 #define C_PANEL      0x222B39
@@ -60,13 +79,19 @@ static int entry_count;
 static int truncated;
 static int selected = -1;
 static int scroll_offset;
-static char status[128] = "Ready";
+static char status[320] = "Ready";
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
-static gui_button_t parent_button, refresh_button;
+static gui_button_t parent_button, refresh_button, new_folder_button, new_file_button;
 static gui_label_t path_label, status_label;
-static gui_list_view_t files;
+static gui_list_view_t files, places_view;
+static gui_files_place_t places[GUI_FILES_PLACES];
+static int place_count;
+static uint32_t mounts;                 /* gui_files_mounts() of places. */
+static unsigned long mounts_time;
+static fileop_t work, measure;
+static int done, close_warning;
 static int last_click_row = -1;
 static unsigned long last_click_time;
 
@@ -161,7 +186,7 @@ static int load_directory(const char *path) {
     if(truncated)
         snprintf(status, sizeof(status), "Showing first %d entries", MAX_ENTRIES);
     else
-        snprintf(status, sizeof(status), "%d items", entry_count);
+        snprintf(status, sizeof(status), "%d item%s", entry_count, entry_count == 1 ? "" : "s");
     gui_redraw_all(&redraw);
     return 0;
 }
@@ -220,13 +245,13 @@ static void selection_damage(int old, int old_scroll) {
 
 static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, int chosen) {
     (void)chosen;
-    int y = row.y, name_w = row.w - 150;
+    int x = row.x, y = row.y, name_w = row.w - SIZE_COL_W;
     entry_t *e = &entries[index];
     uint32_t icon = is_directory(e) ? C_FOLDER : C_FILE;
-    gui_render_fill(renderer, (gui_rect_t){16, y + 8, 16, 12}, icon);
+    gui_render_fill(renderer, (gui_rect_t){x + 16, y + 8, 16, 12}, icon);
     if(is_directory(e))
-        gui_render_fill(renderer, (gui_rect_t){18, y + 5, 8, 4}, icon);
-    gui_render_text(renderer, 42, y + 10, name_w - 54, e->name, C_TEXT, 1);
+        gui_render_fill(renderer, (gui_rect_t){x + 18, y + 5, 8, 4}, icon);
+    gui_render_text(renderer, x + 42, y + 10, name_w - 46, e->name, C_TEXT, 1);
 
     char size[32];
     if(is_directory(e))
@@ -234,8 +259,8 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
     else if(e->type == DT_CHR)
         strcpy(size, "<DEVICE>");
     else
-        snprintf(size, sizeof(size), "%ld B", e->size);
-    gui_render_text_clipped(renderer, name_w + 16, y + 10, 120, size, C_MUTED, 1);
+        gui_files_format_size((uint64_t)e->size, size, sizeof(size));
+    gui_render_text_clipped(renderer, x + name_w, y + 10, SIZE_COL_W - 14, size, C_MUTED, 1);
 }
 
 /* Placed relative to the window: they follow a resize by themselves. */
@@ -243,11 +268,13 @@ static void place_widgets(void) {
     gui_widget_place(&menubar.widget, (gui_place_t){
         GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
     gui_widget_place(&path_label.widget, (gui_place_t){
-        GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 26)});
+        GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 30)});
     gui_widget_place(&status_label.widget, (gui_place_t){
-        GUI_START(10), GUI_END(-FOOTER_H + 9), GUI_END(-10), GUI_END(-FOOTER_H + 21)});
+        GUI_START(10), GUI_END(-FOOTER_H + 7), GUI_END(-10), GUI_END(-FOOTER_H + 24)});
+    gui_widget_place(&places_view.widget, (gui_place_t){
+        GUI_START(0), GUI_START(TOP_H + TOOLBAR_H + 4), GUI_START(PLACES_W - 1), GUI_END(-FOOTER_H)});
     gui_widget_place(&files.widget, (gui_place_t){
-        GUI_START(0), GUI_START(LIST_TOP), GUI_END(0), GUI_END(-FOOTER_H)});
+        GUI_START(PLACES_W), GUI_START(LIST_TOP), GUI_END(0), GUI_END(-FOOTER_H)});
 }
 
 static void draw(gui_window_t *win, gui_renderer_t *renderer) {
@@ -259,10 +286,11 @@ static void draw(gui_window_t *win, gui_renderer_t *renderer) {
 
     gui_render_fill(renderer, (gui_rect_t){0, TOP_H + TOOLBAR_H - 1, w, 1}, C_LINE);
 
-    int name_w = w - 150;
-    gui_render_fill(renderer, (gui_rect_t){0, TOP_H + TOOLBAR_H, w, 26}, C_PANEL);
-    gui_render_text_clipped(renderer, 14, TOP_H + TOOLBAR_H + 9, name_w - 14, "NAME", C_MUTED, 1);
-    gui_render_text_clipped(renderer, name_w + 16, TOP_H + TOOLBAR_H + 9, 134, "SIZE", C_MUTED, 1);
+    gui_render_fill(renderer, (gui_rect_t){PLACES_W - 1, TOP_H + TOOLBAR_H, 1, h - TOP_H - TOOLBAR_H}, C_LINE);
+    int size_x = w - SIZE_COL_W;
+    gui_render_fill(renderer, (gui_rect_t){PLACES_W, TOP_H + TOOLBAR_H, w - PLACES_W, 26}, C_PANEL);
+    gui_render_text_clipped(renderer, PLACES_W + 16, TOP_H + TOOLBAR_H + 9, size_x - PLACES_W - 20, "NAME", C_MUTED, 1);
+    gui_render_text_clipped(renderer, size_x, TOP_H + TOOLBAR_H + 9, SIZE_COL_W, "SIZE", C_MUTED, 1);
 
     gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, FOOTER_H}, C_PANEL);
     gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, 1}, C_LINE);
@@ -314,16 +342,6 @@ static void activate_selected(void) {
         gui_redraw_all(&redraw);
 }
 
-static void parent_action(void *data) {
-    (void)data;
-    go_parent();
-}
-
-static void refresh_action(void *data) {
-    (void)data;
-    load_directory(current_path);
-}
-
 static void select_file(int index) {
     int old = selected, old_scroll = scroll_offset;
     unsigned long now = ticks();
@@ -337,19 +355,539 @@ static void select_file(int index) {
         last_click_time = now;
         if(is_directory(&entries[index]))
             snprintf(status, sizeof(status), "Directory — Enter or double-click to open");
-        else
-            snprintf(status, sizeof(status), "%s — %ld bytes", entries[index].name, entries[index].size);
+        else {
+            char size[32];
+            gui_files_format_size((uint64_t)entries[index].size, size, sizeof(size));
+            snprintf(status, sizeof(status), "%s — %s", entries[index].name, size);
+        }
     }
     keep_selection_visible();
     selection_damage(old, old_scroll);
 }
 
-enum { MENU_OPEN = 1, MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT };
+/* ------------------------------------------------------------------------- */
+/* Files and folders: create, rename, delete, cut, copy, paste, properties    */
+/* ------------------------------------------------------------------------- */
+
+static int has_selection(void) {
+    return selected >= 0 && selected < entry_count;
+}
+
+static void show_status(const char *text) {
+    snprintf(status, sizeof(status), "%s", text);
+    gui_redraw_all(&redraw);
+}
+
+/* Reads the folder again and selects name, or what was selected before. */
+static void reload(const char *name) {
+    char keep[NAME_LEN] = "";
+    int offset = scroll_offset;
+    if(name)
+        snprintf(keep, sizeof(keep), "%s", name);
+    else if(has_selection())
+        strcpy(keep, entries[selected].name);
+    if(load_directory(current_path) < 0)
+        return;
+    scroll_offset = gui_list_scroll(offset, entry_count, visible_rows());
+    for(int i = 0; i < entry_count; i++)
+        if(strcmp(entries[i].name, keep) == 0)
+            selected = i;
+    last_click_row = -1;
+    keep_selection_visible();
+}
+
+static const char *error_text(int error, const char *name) {
+    switch(error) {
+        case EACCES:
+        case EPERM: return "You may not change this folder";
+        case EROFS: return "The disk is read only";
+        case EBUSY: return "It is in use";
+        case EEXIST: return "This name is already taken";
+        case ENOSPC: return "The disk is full";
+        case ENAMETOOLONG: return "The name or the path is too long";
+        case ELOOP: return "A folder cannot go into itself";
+        case ENOTSUP: return "Only files and folders can be copied";
+        case ECANCELED: return "Stopped";
+        case EINVAL:
+            for(const char *s = name ? name : ""; *s; s++)
+                if((unsigned char)*s > 126)
+                    return "This disk takes only Latin letters in names";
+            return "Names on this disk have no \" * : < > ? \\ | and no space or dot at the end";
+    }
+    return strerror(error);
+}
+
+/* What is wrong with a name typed by the user, or NULL. */
+static const char *check_name(const char *name) {
+    if(!*name)
+        return "Type a name";
+    if(strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strchr(name, '/'))
+        return "This cannot be a name";
+    return NULL;
+}
+
+static void ask(const gui_prompt_t *p, gui_prompt_done_t answer) {
+    if(gui_prompt_open(win, p, answer, NULL) < 0) {
+        snprintf(status, sizeof(status), "Cannot open a dialog: %s", strerror(errno));
+        gui_redraw_all(&redraw);
+    }
+}
+
+/* The path of the selected entry: -1 and a message when there is none. */
+static int selected_path(char *out, size_t cap) {
+    if(!has_selection())
+        return -1;
+    if(make_entry_path(out, cap, entries[selected].name) < 0) {
+        show_status("Path is too long");
+        return -1;
+    }
+    return 0;
+}
+
+static const char *create_entry(const char *name, int folder) {
+    char path[PATH_MAX_LEN];
+    const char *wrong = check_name(name);
+    if(wrong)
+        return wrong;
+    if(make_entry_path(path, sizeof(path), name) < 0)
+        return error_text(ENAMETOOLONG, name);
+    if(folder) {
+        if(mkdir(path, 0777) < 0)
+            return error_text(errno, name);
+    } else {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if(fd < 0)
+            return error_text(errno, name);
+        close(fd);
+    }
+    reload(name);
+    snprintf(status, sizeof(status), "Created %s", name);
+    return NULL;
+}
+
+static const char *folder_named(int button, const char *name, void *data) {
+    (void)data;
+    return button == GUI_PROMPT_ACCEPT ? create_entry(name, 1) : NULL;
+}
+
+static const char *file_named(int button, const char *name, void *data) {
+    (void)data;
+    return button == GUI_PROMPT_ACCEPT ? create_entry(name, 0) : NULL;
+}
+
+static void new_entry(int folder) {
+    char name[NAME_LEN];
+    const char *first = folder ? "New folder" : "New file.txt";
+    if(fileop_free_name(current_path, first, folder, name, sizeof(name)) < 0)
+        snprintf(name, sizeof(name), "%s", first);
+    ask(&(gui_prompt_t){.title = folder ? "New Folder" : "New File",
+                        .message = folder ? "Name of the new folder:" : "Name of the new file:",
+                        .text = name, .select = (int)fileop_stem(name, folder), .accept = "Create"},
+        folder ? folder_named : file_named);
+}
+
+static char prompt_path[PATH_MAX_LEN];  /* What the open prompt is about. */
+
+static const char *renamed(int button, const char *name, void *data) {
+    (void)data;
+    char to[PATH_MAX_LEN];
+    if(button != GUI_PROMPT_ACCEPT)
+        return NULL;
+    const char *wrong = check_name(name);
+    if(wrong)
+        return wrong;
+    if(make_entry_path(to, sizeof(to), name) < 0)
+        return error_text(ENAMETOOLONG, name);
+    if(fileop_rename(prompt_path, to) < 0)
+        return error_text(errno, name);
+    reload(name);
+    snprintf(status, sizeof(status), "Renamed to %s", name);
+    return NULL;
+}
+
+static void rename_selected(void) {
+    if(selected_path(prompt_path, sizeof(prompt_path)) < 0)
+        return;
+    const entry_t *e = &entries[selected];
+    ask(&(gui_prompt_t){.title = "Rename", .message = "New name:", .text = e->name,
+                        .select = (int)fileop_stem(e->name, is_directory(e)), .accept = "Rename"},
+        renamed);
+}
+
+/* paths: absolute, each with its 0, an empty one at the end. */
+static void start_work(fileop_kind_t kind, const char *paths, const char *dest, int replace) {
+    if(fileop_start(&work, kind, paths, dest, replace) == 0)
+        return;
+    if(errno == EBUSY)
+        show_status("Wait until the work before has ended, or stop it with Esc");
+    else
+        show_status(error_text(errno, NULL));
+}
+
+static const char *delete_answer(int button, const char *text, void *data) {
+    (void)text;
+    (void)data;
+    if(button == GUI_PROMPT_ACCEPT) {
+        char paths[PATH_MAX_LEN + 1] = "";
+        strcpy(paths, prompt_path);     /* The second 0 ends the list. */
+        paths[strlen(paths) + 1] = 0;
+        start_work(FILEOP_DELETE, paths, NULL, 0);
+    }
+    return NULL;
+}
+
+static void delete_selected(void) {
+    if(selected_path(prompt_path, sizeof(prompt_path)) < 0)
+        return;
+    char message[NAME_LEN + 128];
+    snprintf(message, sizeof(message), "Delete \"%s\"%s?\nThis cannot be undone.",
+             entries[selected].name, is_directory(&entries[selected]) ? " and everything in it" : "");
+    ask(&(gui_prompt_t){.title = "Delete", .message = message, .accept = "Delete", .danger = 1},
+        delete_answer);
+}
+
+/* The selected entry goes to the clipboard, to be pasted by any Files window. */
+static void clip_selected(int cut) {
+    char path[PATH_MAX_LEN], data[PATH_MAX_LEN + 16];
+    if(selected_path(path, sizeof(path)) < 0)
+        return;
+    int n = snprintf(data, sizeof(data), "%s%c%s", cut ? CLIPBOARD_FILES_CUT : CLIPBOARD_FILES_COPY, 0, path);
+    if(clipboard_set(MX_HANDLE_INVALID, CLIPBOARD_FILES, data, (size_t)n + 1) != MX_OK)
+        show_status("The clipboard is unavailable");
+    else {
+        snprintf(status, sizeof(status), cut ? "%s will be moved where you paste it"
+                                            : "%s will be copied where you paste it",
+                 entries[selected].name);
+        gui_redraw_all(&redraw);
+    }
+}
+
+static int can_paste(void) {
+    size_t size;
+    return clipboard_info(MX_HANDLE_INVALID, CLIPBOARD_FILES, &size) == MX_OK && size;
+}
+
+/* A paste that waits for an answer or for its end. clip: the whole contents of
+ * the clipboard, first the word that tells cut from copy. */
+static struct {
+    char *clip;
+    size_t size;
+    int cut;
+    char dest[PATH_MAX_LEN];
+} pasting;
+
+static void forget_paste(void) {
+    free(pasting.clip);
+    pasting.clip = NULL;
+}
+
+static void start_paste(int replace) {
+    start_work(pasting.cut ? FILEOP_MOVE : FILEOP_COPY, pasting.clip + strlen(pasting.clip) + 1,
+               pasting.dest, replace);
+    if(!fileop_active(&work))
+        forget_paste();
+}
+
+static const char *paste_answer(int button, const char *text, void *data) {
+    (void)text;
+    (void)data;
+    if(button == GUI_PROMPT_CANCEL)
+        forget_paste();
+    else
+        start_paste(button == GUI_PROMPT_OTHER);
+    return NULL;
+}
+
+static void paste_into(const char *dest) {
+    char *clip;
+    size_t size;
+    if(fileop_active(&work)) {
+        show_status("Wait until the work before has ended, or stop it with Esc");
+        return;
+    }
+    if(clipboard_get(MX_HANDLE_INVALID, CLIPBOARD_FILES, &clip, &size) != MX_OK) {
+        show_status("There are no files to paste");
+        return;
+    }
+    forget_paste();
+    pasting.clip = clip;            /* clipboard_get put a 0 after it: the end of the list. */
+    pasting.size = size;
+    pasting.cut = strcmp(clip, CLIPBOARD_FILES_CUT) == 0;
+    snprintf(pasting.dest, sizeof(pasting.dest), "%s", dest);
+    if(!size || clip[size - 1] || (!pasting.cut && strcmp(clip, CLIPBOARD_FILES_COPY) != 0)) {
+        forget_paste();
+        show_status("There are no files to paste");
+        return;
+    }
+
+    /* Names that are there already, except the files themselves. */
+    const char *taken = NULL;
+    int count = 0, only_files = 1;
+    for(const char *p = clip + strlen(clip) + 1; *p; p += strlen(p) + 1) {
+        const char *name = strrchr(p, '/');
+        char target[FILEOP_PATH];
+        struct stat from, to;
+        if(!name || fileop_join(dest, name + 1, target, sizeof(target)) < 0 ||
+           lstat(p, &from) < 0 || lstat(target, &to) < 0 ||
+           (from.st_dev == to.st_dev && from.st_ino == to.st_ino))
+            continue;
+        taken = name + 1;
+        count++;
+        if(S_ISDIR(from.st_mode) || S_ISDIR(to.st_mode))
+            only_files = 0;
+    }
+    if(!count) {
+        start_paste(0);
+        return;
+    }
+    char message[NAME_LEN + 128];
+    if(count == 1)
+        snprintf(message, sizeof(message), "\"%s\" is already in this folder.", taken);
+    else
+        snprintf(message, sizeof(message), "%d of the names are already in this folder.", count);
+    ask(&(gui_prompt_t){.title = "Paste", .message = message, .accept = "Keep both",
+                        .other = only_files ? "Replace" : NULL}, paste_answer);
+    if(!gui_prompt_is_open())
+        forget_paste();
+}
+
+static void copy_path(void) {
+    char path[PATH_MAX_LEN];
+    if(selected_path(path, sizeof(path)) < 0)
+        return;
+    show_status(gui_clipboard_set(path, strlen(path)) == 0 ? "The path is in the clipboard"
+                                                          : "The clipboard is unavailable");
+}
+
+static void edit_selected(void) {
+    char path[PATH_MAX_LEN];
+    if(selected_path(path, sizeof(path)) < 0)
+        return;
+    char *argv[] = {"textedit", path, NULL};
+    if(spawnvp(argv[0], argv, SPAWN_BACKGROUND) < 0) {
+        snprintf(status, sizeof(status), "Cannot start Text Editor: %s", strerror(errno));
+        gui_redraw_all(&redraw);
+    }
+}
+
+/* Properties: the size of a folder is counted while the prompt is open. */
+static struct {
+    int open, wanted;           /* wanted: count prompt_path once measure is free. */
+    struct stat st;
+} properties;
+
+static void properties_text(char *out, size_t cap, const char *size) {
+    char modified[32] = "?", folder[PATH_MAX_LEN];
+    struct tm tm;
+    const char *type = S_ISDIR(properties.st.st_mode) ? "Folder" : S_ISREG(properties.st.st_mode) ? "File" :
+                       S_ISLNK(properties.st.st_mode) ? "Link" : "Device";
+    const char *name = strrchr(prompt_path, '/') + 1;
+    snprintf(folder, sizeof(folder), "%.*s", name - 1 == prompt_path ? 1 : (int)(name - 1 - prompt_path), prompt_path);
+    if(properties.st.st_mtime && localtime_r(&properties.st.st_mtime, &tm))
+        strftime(modified, sizeof(modified), "%Y-%m-%d %H:%M", &tm);
+    snprintf(out, cap, "Name: %s\nType: %s\nFolder: %s\nSize: %s\nModified: %s",
+             *name ? name : "/", type, folder, size, modified);
+}
+
+static void exact_size(uint64_t bytes, char *out, size_t cap) {
+    char size[32];
+    gui_files_format_size(bytes, size, sizeof(size));
+    if(bytes < 1024)
+        snprintf(out, cap, "%s", size);
+    else
+        snprintf(out, cap, "%s (%llu bytes)", size, (unsigned long long)bytes);
+}
+
+static const char *properties_closed(int button, const char *text, void *data) {
+    (void)button;
+    (void)text;
+    (void)data;
+    properties.open = properties.wanted = 0;
+    fileop_cancel(&measure);
+    return NULL;
+}
+
+static void show_properties(const char *path) {
+    char text[1024], size[64] = "-";
+    if(lstat(path, &properties.st) < 0) {
+        show_status(error_text(errno, NULL));
+        return;
+    }
+    if(path != prompt_path)
+        snprintf(prompt_path, sizeof(prompt_path), "%s", path);
+    int folder = S_ISDIR(properties.st.st_mode);
+    if(folder)
+        strcpy(size, "counting...");
+    else if(S_ISREG(properties.st.st_mode))
+        exact_size((uint64_t)properties.st.st_size, size, sizeof(size));
+    properties_text(text, sizeof(text), size);
+    ask(&(gui_prompt_t){.title = "Properties", .message = text}, properties_closed);
+    properties.open = gui_prompt_is_open();
+    properties.wanted = properties.open && folder;
+}
+
+static void selected_properties(void) {
+    if(selected_path(prompt_path, sizeof(prompt_path)) == 0)
+        show_properties(prompt_path);
+}
+
+static void check_measure(void) {
+    if(fileop_end(&measure) && !measure.cancel && properties.open) {
+        char total[64], size[160], text[1024];
+        exact_size(measure.bytes, total, sizeof(total));
+        /* The folder itself is counted too. */
+        unsigned folders = measure.folders ? measure.folders - 1 : 0;
+        snprintf(size, sizeof(size), "%s%s in %u file%s, %u folder%s", measure.error ? "at least " : "",
+                 total, measure.files, measure.files == 1 ? "" : "s", folders, folders == 1 ? "" : "s");
+        properties_text(text, sizeof(text), size);
+        gui_prompt_set_message(text);
+    }
+    if(properties.wanted && !fileop_active(&measure)) {
+        char paths[PATH_MAX_LEN + 1];
+        strcpy(paths, prompt_path);
+        paths[strlen(paths) + 1] = 0;
+        properties.wanted = 0;
+        fileop_start(&measure, FILEOP_MEASURE, paths, NULL, 0);
+    }
+}
+
+/* The cut files are where they were pasted: pasting them again makes no sense. */
+static void clear_pasted_clip(void) {
+    char *clip;
+    size_t size;
+    if(clipboard_get(MX_HANDLE_INVALID, CLIPBOARD_FILES, &clip, &size) != MX_OK)
+        return;
+    if(size == pasting.size && memcmp(clip, pasting.clip, size) == 0)
+        clipboard_set(MX_HANDLE_INVALID, CLIPBOARD_FILES, NULL, 0);
+    free(clip);
+}
+
+static void check_work(void) {
+    if(!fileop_active(&work))
+        return;
+    static const char *const doing[] = {"Copying", "Moving", "Deleting"};
+    static const char *const did[] = {"Copied", "Moved", "Deleted"};
+    static const char *const failed[] = {"copy", "move", "delete"};
+    int kind = work.kind;
+    if(!fileop_end(&work)) {
+        char size[32], text[96];
+        uint64_t bytes = __atomic_load_n(&work.bytes, __ATOMIC_RELAXED);
+        gui_files_format_size(bytes, size, sizeof(size));
+        const char *how = close_warning ? "Close the window again to stop it." : "Esc stops it.";
+        if(bytes)
+            snprintf(text, sizeof(text), "%s: %s done. %s", doing[kind], size, how);
+        else
+            snprintf(text, sizeof(text), "%s... %s", doing[kind], how);
+        if(strcmp(text, status) != 0)
+            show_status(text);
+        return;
+    }
+    close_warning = 0;
+    /* Shown where the files went to, or where something went away. */
+    reload(work.last[0] && strcmp(work.dest, current_path) == 0 ? work.last : NULL);
+    if(!work.error)
+        snprintf(status, sizeof(status), work.last[0] ? "%s %s" : "%s", did[kind], work.last);
+    else if(work.error == ECANCELED)
+        snprintf(status, sizeof(status), "Stopped");
+    else
+        snprintf(status, sizeof(status), "Cannot %s %s: %s", failed[kind], work.error_name,
+                 error_text(work.error, work.error_name));
+    if(kind == FILEOP_MOVE && !work.error && pasting.clip)
+        clear_pasted_clip();
+    if(kind != FILEOP_DELETE)
+        forget_paste();
+    gui_redraw_all(&redraw);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Places                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static void read_places(void) {
+    mounts = gui_files_mounts();
+    mounts_time = ticks();
+    place_count = gui_files_places(places, GUI_FILES_PLACES);
+    gui_redraw_all(&redraw);
+}
+
+static void draw_place_row(gui_renderer_t *renderer, gui_rect_t row, int index, int chosen) {
+    (void)chosen;
+    gui_files_paint_place(renderer, row, &places[index]);
+}
+
+static void open_place(int index) {
+    last_click_row = -1;
+    load_directory(places[index].path);
+}
+
+/* The place shown, or the disk the folder shown is on. */
+static int current_place(void) {
+    int best = -1;
+    size_t longest = 0;
+    for(int i = 0; i < place_count; i++) {
+        size_t n = strlen(places[i].path);
+        if(strcmp(places[i].path, current_path) == 0)
+            return i;
+        if(places[i].disk && n > longest && n > 1 && strncmp(current_path, places[i].path, n) == 0 &&
+           current_path[n] == '/') {
+            best = i;
+            longest = n;
+        }
+    }
+    return best;
+}
+
+/* A disk came or went: the list on the left follows, and the folder shown is
+ * left when its disk is gone. */
+static void check_mounts(void) {
+    if(ticks() - mounts_time < MOUNTS_POLL_MS)
+        return;
+    mounts_time = ticks();
+    if(gui_files_mounts() == mounts)
+        return;
+    read_places();
+    struct stat st;
+    if(stat(current_path, &st) < 0) {
+        const char *home = getenv("HOME");
+        if(!home || !*home || load_directory(home) < 0)
+            load_directory("/");
+        show_status("The disk was removed");
+    } else if(strcmp(current_path, "/mnt") == 0) {
+        reload(NULL);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Commands                                                                  */
+/* ------------------------------------------------------------------------- */
+
+enum {
+    MENU_OPEN = 1, MENU_NEW_WINDOW, MENU_EDIT, MENU_NEW_FOLDER, MENU_NEW_FILE,
+    MENU_CUT, MENU_COPY, MENU_PASTE, MENU_PASTE_INTO, MENU_COPY_PATH,
+    MENU_RENAME, MENU_DELETE, MENU_PROPERTIES, MENU_FOLDER_PROPERTIES,
+    MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT
+};
 
 static const gui_menu_item_t file_menu[] = {
+    {"New &folder...", "Ctrl+Shift+N", MENU_NEW_FOLDER, 0},
+    {"&New file...", "Ctrl+N", MENU_NEW_FILE, 0},
+    GUI_MENU_SEP,
     {"&Open", "Enter", MENU_OPEN, 0},
+    {"Open in &text editor", NULL, MENU_EDIT, 0},
+    GUI_MENU_SEP,
+    {"&Rename...", "F2", MENU_RENAME, 0},
+    {"&Delete...", "Del", MENU_DELETE, 0},
+    GUI_MENU_SEP,
+    {"&Properties", "Alt+Enter", MENU_PROPERTIES, 0},
     GUI_MENU_SEP,
     {"&Quit", "Ctrl+Q", MENU_QUIT, 0},
+};
+static const gui_menu_item_t edit_menu[] = {
+    {"Cu&t", "Ctrl+X", MENU_CUT, 0},
+    {"&Copy", "Ctrl+C", MENU_COPY, 0},
+    {"&Paste", "Ctrl+V", MENU_PASTE, 0},
+    GUI_MENU_SEP,
+    {"Copy p&ath", NULL, MENU_COPY_PATH, 0},
 };
 static const gui_menu_item_t go_menu[] = {
     {"&Up", "Alt+Up", MENU_UP, 0},
@@ -360,42 +898,124 @@ static const gui_menu_item_t view_menu[] = {
 };
 static const gui_menubar_menu_t menus[] = {
     GUI_MENUBAR_MENU("&File", file_menu),
+    GUI_MENUBAR_MENU("&Edit", edit_menu),
     GUI_MENUBAR_MENU("&Go", go_menu),
     GUI_MENUBAR_MENU("&View", view_menu),
 };
-static int done;
+
+/* Closing while files are copied stops that: it takes a second try. */
+static void close_window(void) {
+    if(fileop_active(&work) && !close_warning)
+        close_warning = 1;
+    else
+        done = 1;
+}
 
 static void menu_activate(int id, void *data) {
     (void)data;
+    char path[PATH_MAX_LEN];
     switch(id) {
     case MENU_OPEN: activate_selected(); break;
+    case MENU_NEW_WINDOW:
+        if(selected_path(path, sizeof(path)) == 0 && open_with_appd(path) != MX_OK)
+            show_status("Application service is unavailable");
+        break;
+    case MENU_EDIT: edit_selected(); break;
+    case MENU_NEW_FOLDER: new_entry(1); break;
+    case MENU_NEW_FILE: new_entry(0); break;
+    case MENU_CUT: clip_selected(1); break;
+    case MENU_COPY: clip_selected(0); break;
+    case MENU_PASTE: paste_into(current_path); break;
+    case MENU_PASTE_INTO:
+        if(selected_path(path, sizeof(path)) == 0)
+            paste_into(path);
+        break;
+    case MENU_COPY_PATH: copy_path(); break;
+    case MENU_RENAME: rename_selected(); break;
+    case MENU_DELETE: delete_selected(); break;
+    case MENU_PROPERTIES: selected_properties(); break;
+    case MENU_FOLDER_PROPERTIES: show_properties(current_path); break;
     case MENU_UP: go_parent(); break;
     case MENU_ROOT: set_path("/"); break;
-    case MENU_REFRESH: load_directory(current_path); break;
-    case MENU_QUIT: done = 1; break;
+    case MENU_REFRESH: reload(NULL); break;
+    case MENU_QUIT: close_window(); break;
     }
 }
 
 static unsigned menu_state(int id, void *data) {
     (void)data;
+    int enabled = 1;
     switch(id) {
-    case MENU_OPEN: return selected >= 0 && selected < entry_count ? 0 : GUI_MENU_DISABLED;
+    case MENU_OPEN:
+    case MENU_CUT:
+    case MENU_COPY:
+    case MENU_COPY_PATH:
+    case MENU_RENAME:
+    case MENU_DELETE:
+    case MENU_PROPERTIES: enabled = has_selection(); break;
+    case MENU_EDIT: enabled = has_selection() && entries[selected].type == DT_REG; break;
+    case MENU_PASTE:
+    case MENU_PASTE_INTO: enabled = can_paste(); break;
     case MENU_UP:
-    case MENU_ROOT: return strcmp(current_path, "/") ? 0 : GUI_MENU_DISABLED;
+    case MENU_ROOT: enabled = strcmp(current_path, "/") != 0; break;
     }
-    return 0;
+    return enabled ? 0 : GUI_MENU_DISABLED;
 }
 
 static int open_menu(int x, int y, int on_entry) {
-    gui_menu_item_t items[4];
-    int n = 0;
-    if(on_entry) {
-        items[n++] = (gui_menu_item_t){"Open", "Enter", MENU_OPEN, 0};
-        items[n++] = (gui_menu_item_t){.flags = GUI_MENU_SEPARATOR};
+    static const gui_menu_item_t folder_items[] = {
+        {"&Open", "Enter", MENU_OPEN, 0},
+        {"Open in new &window", NULL, MENU_NEW_WINDOW, 0},
+        GUI_MENU_SEP,
+        {"Cu&t", "Ctrl+X", MENU_CUT, 0},
+        {"&Copy", "Ctrl+C", MENU_COPY, 0},
+        {"&Paste into folder", NULL, MENU_PASTE_INTO, 0},
+        {"Copy p&ath", NULL, MENU_COPY_PATH, 0},
+        GUI_MENU_SEP,
+        {"&Rename...", "F2", MENU_RENAME, 0},
+        {"&Delete...", "Del", MENU_DELETE, 0},
+        GUI_MENU_SEP,
+        {"Propert&ies", "Alt+Enter", MENU_PROPERTIES, 0},
+    };
+    static const gui_menu_item_t file_items[] = {
+        {"&Open", "Enter", MENU_OPEN, 0},
+        {"Open in text &editor", NULL, MENU_EDIT, 0},
+        GUI_MENU_SEP,
+        {"Cu&t", "Ctrl+X", MENU_CUT, 0},
+        {"&Copy", "Ctrl+C", MENU_COPY, 0},
+        {"Copy p&ath", NULL, MENU_COPY_PATH, 0},
+        GUI_MENU_SEP,
+        {"&Rename...", "F2", MENU_RENAME, 0},
+        {"&Delete...", "Del", MENU_DELETE, 0},
+        GUI_MENU_SEP,
+        {"Propert&ies", "Alt+Enter", MENU_PROPERTIES, 0},
+    };
+    static const gui_menu_item_t empty_items[] = {
+        {"New &folder...", "Ctrl+Shift+N", MENU_NEW_FOLDER, 0},
+        {"&New file...", "Ctrl+N", MENU_NEW_FILE, 0},
+        GUI_MENU_SEP,
+        {"&Paste", "Ctrl+V", MENU_PASTE, 0},
+        GUI_MENU_SEP,
+        {"&Up", "Backspace", MENU_UP, 0},
+        {"&Refresh", "F5", MENU_REFRESH, 0},
+        GUI_MENU_SEP,
+        {"Propert&ies", NULL, MENU_FOLDER_PROPERTIES, 0},
+    };
+    const gui_menu_item_t *from = empty_items;
+    int n = sizeof(empty_items) / sizeof(empty_items[0]);
+    if(on_entry && is_directory(&entries[selected])) {
+        from = folder_items;
+        n = sizeof(folder_items) / sizeof(folder_items[0]);
+    } else if(on_entry) {
+        from = file_items;
+        n = sizeof(file_items) / sizeof(file_items[0]);
     }
-    items[n++] = (gui_menu_item_t){"Up", "Backspace", MENU_UP,
-                                   strcmp(current_path, "/") ? 0 : GUI_MENU_DISABLED};
-    items[n++] = (gui_menu_item_t){"Refresh", "F5", MENU_REFRESH, 0};
+    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
+    for(int i = 0; i < n; i++) {
+        items[i] = from[i];
+        if(!(items[i].flags & GUI_MENU_SEPARATOR))
+            items[i].flags |= menu_state(items[i].id, NULL);
+    }
     return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
 }
 
@@ -417,9 +1037,38 @@ static int window_menu(gui_widget_t *widget, int x, int y) {
     return open_menu(x, y, 0);
 }
 
+/* Menu key or Shift+F10: the menu of the selected entry, below it. */
+static int menu_key(const gui_event_t *ev) {
+    if(ev->type != GUI_KEY || ev->value != 1 || !has_selection() || widgets.focus ||
+       (ev->code != KC_COMPOSE && !(ev->code == KC_F10 && (ev->mods & INPUT_MOD_SHIFT))))
+        return 0;
+    keep_selection_visible();
+    gui_rect_t r = gui_widget_window_bounds(&files.widget);
+    return open_menu(r.x + 42, r.y + (selected - scroll_offset + 1) * ROW_H, 1);
+}
+
+/* The buttons of the toolbar. They don't keep the keyboard: Enter is for the list. */
+static void toolbar_action(void *data) {
+    gui_widget_focus(&widgets, NULL);
+    menu_activate((int)(intptr_t)data, NULL);
+}
+
 static void key_event(gui_event_t *ev) {
     if(ev->value == 0)
         return;
+    if(ev->code == KC_DELETE) {
+        delete_selected();
+        return;
+    }
+    switch(gui_edit_key(ev)) {      /* Ctrl+Insert, Shift+Insert; Ctrl+C is the menu bar's. */
+        case GUI_EDIT_COPY: clip_selected(0); return;
+        case GUI_EDIT_PASTE: paste_into(current_path); return;
+    }
+    if(ev->ch == 27) {
+        if(fileop_active(&work))
+            fileop_cancel(&work);
+        return;
+    }
     int rows = visible_rows();
     int old = selected, old_scroll = scroll_offset;
     if(ev->ch == KEY_UP) {
@@ -437,9 +1086,7 @@ static void key_event(gui_event_t *ev) {
     } else if(ev->ch == '\b' || ev->ch == 127) {
         go_parent();
     } else if(ev->code == KC_F5 || ev->code == KC_R) {     /* by key: any layout */
-        load_directory(current_path);
-    } else if(ev->ch == 27 || ev->code == KC_Q) {
-        /* Escape is intentionally not a global quit shortcut in a file manager. */
+        reload(NULL);
     }
     keep_selection_visible();
     selection_damage(old, old_scroll);
@@ -471,11 +1118,17 @@ int main(int argc, char **argv) {
 
     gui_widgets_init(&widgets, win, &redraw);
     gui_button_init(&parent_button, (gui_rect_t){8, TOP_H + 5, 76, 28}, "< UP",
-                    C_PANEL2, C_TEXT, C_ACCENT, parent_action, NULL);
+                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_UP);
     gui_button_init(&refresh_button, (gui_rect_t){92, TOP_H + 5, 92, 28}, "REFRESH",
-                    C_PANEL2, C_TEXT, C_ACCENT, refresh_action, NULL);
+                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_REFRESH);
+    gui_button_init(&new_folder_button, (gui_rect_t){192, TOP_H + 5, 112, 28}, "NEW FOLDER",
+                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FOLDER);
+    gui_button_init(&new_file_button, (gui_rect_t){312, TOP_H + 5, 92, 28}, "NEW FILE",
+                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FILE);
     gui_widget_attach(&widgets.root, &parent_button.widget);
     gui_widget_attach(&widgets.root, &refresh_button.widget);
+    gui_widget_attach(&widgets.root, &new_folder_button.widget);
+    gui_widget_attach(&widgets.root, &new_file_button.widget);
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
     menubar.state = menu_state;
     gui_widget_attach(&widgets.root, &menubar.widget);
@@ -489,6 +1142,15 @@ int main(int argc, char **argv) {
     files.scrollbar = 1;
     files.track = C_PANEL2;
     files.thumb = C_ACCENT;
+    gui_list_view_init(&places_view, ROW_H, draw_place_row, open_place);
+    places_view.inset = 4;
+    places_view.selection = C_HOVER;
+    places_view.stripe = C_BG;
+    places_view.scrollbar = 1;
+    places_view.track = C_PANEL2;
+    places_view.thumb = C_ACCENT;
+    gui_widget_attach(&widgets.root, &places_view.widget);
+    read_places();
     gui_widget_attach(&widgets.root, &path_label.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
     gui_widget_attach(&widgets.root, &files.widget);
@@ -499,19 +1161,37 @@ int main(int argc, char **argv) {
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
     while(!done) {
+        check_work();
+        check_measure();
+        check_mounts();
+        while(waitpid(-1, NULL, WNOHANG) > 0)
+            ;       /* The text editors started here. */
         gui_list_view_update(&files, entry_count, scroll_offset, selected);
+        gui_list_view_update(&places_view, place_count, places_view.offset, current_place());
         gui_redraw_render(&redraw, win, &renderer, draw);
         gui_event_t ev;
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
+        int busy = fileop_active(&work) || fileop_active(&measure);
+        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 :
+                               busy ? WORK_POLL_MS : MOUNTS_POLL_MS);
         if(r < 0)
             break;
         if(r == 0)
             continue;
+        if(gui_prompt_event(&ev))
+            continue;
+        if(ev.win == win->id) {
+            /* Text selected in a label is copied rather than the file. */
+            if(ev.type == GUI_KEY && widgets.selection && gui_edit_key(&ev) == GUI_EDIT_COPY &&
+               gui_widgets_event(&widgets, &ev))
+                continue;
+            if(menu_key(&ev))
+                continue;
+        }
         if(gui_menubar_event(&menubar, &ev) || ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         switch(ev.type) {
             case GUI_CLOSE:
-                done = 1;
+                close_window();
                 break;
             case GUI_RESIZE:
                 if(gui_resize(win, ev.w, ev.h) == 0) {
@@ -523,6 +1203,11 @@ int main(int argc, char **argv) {
                 key_event(&ev);
                 break;
             case GUI_WHEEL:
+                if(ev.x < PLACES_W) {
+                    places_view.offset -= ev.value * 3;     /* Kept in range by the update. */
+                    gui_redraw_all(&redraw);
+                    break;
+                }
                 scroll_offset = gui_list_scroll((int64_t)scroll_offset - (int64_t)ev.value * 3,
                                                 entry_count, visible_rows());
                 gui_redraw_all(&redraw);
@@ -530,10 +1215,23 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* What was half copied is removed before the end. */
+    fileop_cancel(&work);
+    fileop_cancel(&measure);
+    while(fileop_active(&work) || fileop_active(&measure)) {
+        fileop_end(&work);
+        fileop_end(&measure);
+        msleep(10);
+    }
+    forget_paste();
+    gui_prompt_close();
     gui_menu_close();
     gui_widget_detach(&menubar.widget);
     gui_widget_detach(&parent_button.widget);
     gui_widget_detach(&refresh_button.widget);
+    gui_widget_detach(&new_folder_button.widget);
+    gui_widget_detach(&new_file_button.widget);
+    gui_widget_detach(&places_view.widget);
     gui_widget_detach(&files.widget);
     gui_widget_detach(&path_label.widget);
     gui_widget_detach(&status_label.widget);

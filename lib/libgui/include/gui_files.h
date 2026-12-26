@@ -1,0 +1,31 @@
+#ifndef GUI_FILES_H
+#define GUI_FILES_H
+
+#include <gui_renderer.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* What the file dialogs and the file manager show alike: places to start
+ * from, with the mounted disks, and sizes of files. */
+
+#define GUI_FILES_PLACES 24
+
+typedef struct {
+    char label[64];
+    char path[128];
+    int disk;       /* Drawn as a disk, not as a folder. */
+} gui_files_place_t;
+
+/* The root, the home directory with its Desktop and Documents, /tmp, then
+ * every mounted disk. Returns how many. */
+int gui_files_places(gui_files_place_t *out, int max);
+/* A number that changes when a disk is mounted or unmounted (it reads only
+ * /proc/mounts: cheap, never waits for a disk). */
+uint32_t gui_files_mounts(void);
+/* A row of a list of places: picture and label. */
+void gui_files_paint_place(gui_renderer_t *, gui_rect_t row, const gui_files_place_t *);
+
+/* "512 B", "1.5 KB", "640 KB", "2.3 GB": rounded to the nearest. */
+void gui_files_format_size(uint64_t bytes, char *out, size_t size);
+
+#endif
