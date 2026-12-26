@@ -60,10 +60,14 @@ void spin_unlock_irqrestore(spinlock_t *l, uint64_t f) { (void) f; l->locked = 0
 void mutex_lock(mutex_t *m) { CHECK(!m->locked); m->locked = 1; }
 void mutex_unlock(mutex_t *m) { m->locked = 0; }
 
-// The objects, what they should hold, and one mapping of each: 0 or frame | writable
+// The objects, what PAGES of them should hold, and one mapping of each: 0 or frame |
+// writable. The pages start at base[i]: 0 in small objects, else on both sides of
+// the end of a page table
 #define OBJECTS 12
 #define PAGES 9
+#define FAR (MEMOBJ_CHUNK - 4)
 static memobj_t *obj[OBJECTS];
+static unsigned base[OBJECTS];
 static uint8_t model[OBJECTS][PAGES];       // the byte every byte of the page has
 static uint64_t map[OBJECTS][PAGES];
 static int id_of(memobj_t *o) {
@@ -73,10 +77,16 @@ static int id_of(memobj_t *o) {
     CHECK(0);
     return -1;
 }
-void memobj_unmap_page(memobj_t *o, uint64_t index) { map[id_of(o)][index] = 0; }
+void memobj_unmap_page(memobj_t *o, uint64_t index) {
+    int i = id_of(o);
+    if(index >= base[i])
+        map[i][index - base[i]] = 0;
+}
 void memobj_write_protect(memobj_t *o, uint64_t first, uint64_t n) {
-    while(n--)
-        map[id_of(o)][first + n] &= ~1ULL;
+    int i = id_of(o);
+    for(uint64_t p = 0; p < PAGES; p++)
+        if(base[i] + p >= first && base[i] + p < first + n)
+            map[i][p] &= ~1ULL;
 }
 
 static unsigned seed = 7;
@@ -87,7 +97,7 @@ static uint8_t *touch(int i, unsigned p, int write) {
     if(!map[i][p] || (write && !(map[i][p] & 1))) {
         uint64_t phys;
         uint64_t f = spin_lock_irqsave(&mmap_lock);
-        int r = memobj_page(obj[i], p, write, &phys);
+        int r = memobj_page(obj[i], base[i] + p, write, &phys);
         spin_unlock_irqrestore(&mmap_lock, f);
         if(r < 0)
             return NULL;
@@ -105,24 +115,25 @@ static void drop(int i) {
 
 int main(void) {
     static uint8_t buf[PAGE_SIZE];
-    unsigned clones = 0, failed = 0;
+    unsigned clones = 0, failed = 0, discards = 0;
     for(unsigned step = 0; step < 200000; step++) {
         limit = step % 1000 < 900 ? FRAMES : used;      // sometimes no memory is left
         int i = rnd(OBJECTS), k = rnd(OBJECTS), p = rnd(PAGES), v = rnd(256);
         if(obj[i] == NULL) {
-            if((obj[i] = memobj_new(PAGES * PAGE_SIZE, MEMOBJ_RESERVE)))
+            base[i] = i % 2 ? FAR : 0;
+            if((obj[i] = memobj_new((base[i] + PAGES) * PAGE_SIZE, MEMOBJ_RESERVE)))
                 memset(model[i], 0, PAGES);
             continue;
         }
         uint8_t *m;
-        switch(rnd(6)) {
+        switch(rnd(7)) {
             case 0:
                 memset(buf, v, PAGE_SIZE);
-                if(memobj_write(obj[i], buf, p * PAGE_SIZE, PAGE_SIZE) == PAGE_SIZE)
+                if(memobj_write(obj[i], buf, (base[i] + p) * PAGE_SIZE, PAGE_SIZE) == PAGE_SIZE)
                     model[i][p] = v;
                 break;
             case 1:
-                if(memobj_read(obj[i], buf, p * PAGE_SIZE, PAGE_SIZE) == PAGE_SIZE)
+                if(memobj_read(obj[i], buf, (base[i] + p) * PAGE_SIZE, PAGE_SIZE) == PAGE_SIZE)
                     CHECK(buf[0] == model[i][p] && buf[PAGE_SIZE - 1] == model[i][p]);
                 break;
             case 2:
@@ -137,22 +148,32 @@ int main(void) {
                 if(k != i) {
                     if(obj[k])
                         drop(k);
-                    int first = rnd(PAGES);
-                    if(memobj_clone(obj[i], first, (PAGES - first) * PAGE_SIZE, &obj[k]) < 0) {
+                    unsigned first = rnd(PAGES), from = first ? base[i] + first : 0;
+                    if(memobj_clone(obj[i], from, (base[i] + PAGES - from) * PAGE_SIZE, &obj[k]) < 0) {
                         failed++;
                         break;
                     }
                     clones++;
                     // Back to a whole object, so that every index works
                     memobj_t *part = obj[k];
-                    CHECK(part->npages == (uint64_t) (PAGES - first));
+                    CHECK(part->npages == base[i] + PAGES - from);
                     if(first) {
-                        for(int j = 0; j < PAGES - first; j++)
+                        for(unsigned j = 0; j < PAGES - first; j++)
                             CHECK(memobj_read(part, buf, j * PAGE_SIZE, 1) < 1 || buf[0] == model[i][first + j]);
                         drop(k);
                     } else {
+                        base[k] = base[i];
                         memcpy(model[k], model[i], PAGES);
                     }
+                }
+                break;
+            case 5:     // munmap of a part of a private area
+                if(rnd(4) == 0) {
+                    int n = 1 + rnd(PAGES - p);
+                    memset(&map[i][p], 0, n * sizeof(map[i][p]));
+                    memobj_discard(obj[i], base[i] + p, n);
+                    memset(&model[i][p], 0, n);
+                    discards++;
                 }
                 break;
             default:
@@ -164,7 +185,7 @@ int main(void) {
     for(int i = 0; i < OBJECTS; i++)
         if(obj[i])
             drop(i);
-    CHECK(clones > 1000 && failed > 10 && used == 0 && heap_live == 0);
+    CHECK(clones > 1000 && failed > 10 && discards > 1000 && used == 0 && heap_live == 0);
 
     // Pinned pages stay where they are; contiguous objects have no clones
     memobj_t *o = memobj_new(PAGE_SIZE, 0), *c;

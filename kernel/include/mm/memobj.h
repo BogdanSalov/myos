@@ -8,7 +8,7 @@
 /*
  * Memory objects (kernel/mm/memobj.c): pages by their index, and the areas
  * (vm_area_t) that map them. A VMO is a handle to one. Not a kobject: no
- * handles or signals here, so other memory can use them too.
+ * handles or signals here, so private mmap memory uses them too.
  *
  * A page belongs to the objects (and caches) that hold it: each has one pmm
  * reference. Mappings have none (PAGE_OBJECT in the page table entry): a page
@@ -32,6 +32,7 @@ extern spinlock_t mmap_lock;
 #define MEMOBJ_KEEP     4096    // 16 MB
 
 #define MEMOBJ_CHUNK    512     // pages of one second level table (one page itself)
+#define MEMOBJ_SMALL    128     // up to so many pages the table is in the object
 
 typedef struct memobj {
     volatile int refs;
@@ -53,6 +54,8 @@ typedef struct memobj {
     int wc;                     // write combining, else uncached
     void (*release)(void *ctx); // when the object goes
     void *ctx;
+    uint64_t *small;            // chunks[] of a small object: its entries
+    uint64_t entries[];
 } memobj_t;
 
 // An empty object with one reference, NULL without memory
@@ -60,14 +63,18 @@ memobj_t *memobj_new(uint64_t size, int flags);
 memobj_t *memobj_get(memobj_t *o);
 void memobj_put(memobj_t *o);           // the last one frees the pages (may sleep)
 
-// The page index for an access, with mmap_lock held. A missing one is allocated; a shared one is copied before a write (the old page
-// leaves every mapping first). 1: may be mapped writable, 0: only read only, or
-// -ENOMEM, -EINVAL past the end
+// The page index for an access, with mmap_lock held. A missing one is allocated; a
+// shared one is copied before a write (the old page leaves every mapping first).
+// 1: may be mapped writable, 0: only read only, or -ENOMEM, -EINVAL past the end
 int memobj_page(memobj_t *o, uint64_t index, int write, uint64_t *phys);
 // The same without allocating: 1, 0 or -ENOENT
 int memobj_lookup(memobj_t *o, uint64_t index, uint64_t *phys);
-// Gives the object, not shared yet, a frame as page index (no such page yet). 0 or -ENOMEM
-int memobj_set_page(memobj_t *o, uint64_t index, uint64_t phys);
+// Gives the object, not mapped yet, a frame as page index (no such page yet) with
+// the caller's reference. shared: others have it too (the page cache), so it is
+// copied before a write. 0 or -ENOMEM
+int memobj_set_page(memobj_t *o, uint64_t index, uint64_t phys, int shared);
+// Lets go of n pages no area maps any more: they read as zeros again
+void memobj_discard(memobj_t *o, uint64_t first, uint64_t n);
 
 // Allocates every page of the first size bytes. 0 or -ENOMEM
 int memobj_commit(memobj_t *o, uint64_t size);

@@ -33,9 +33,9 @@ int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write) {
         // A copy-on-write page the kernel will write into: copied now
         if(!arch_user_page_ok(pdir, page, write) &&
            !(proc_stack_fault(pdir, page) && arch_user_page_ok(pdir, page, write)) &&
-           !(mmap_fault(pdir, page, write) && arch_user_page_ok(pdir, page, write)) &&
-           // (not checked again: another thread's fork may share it right away,
-           // then the access faults and the page is copied there)
+           // (a page copied here or below is not checked again: another thread's fork
+           // may share it right away, then the access faults and it is copied there)
+           !(mmap_fault(pdir, page, write) && (page >= MMAP_BASE || arch_user_page_ok(pdir, page, write))) &&
            !(write && vmm_cow_fault(pdir, page)))
             return 0;
     }

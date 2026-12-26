@@ -2647,6 +2647,27 @@ static void test_mmap(char *self) {
     check("munmap gives the memory back", nothing_lost(&s0, &s2));
     check("access after munmap: SIGSEGV", in_child(touch_read, p) == 40 + SIGSEGV);
     
+    // The two ends of a mapping without its middle: the middle's memory is free,
+    // fork copies each end
+    mem_settled(&s0, &s0);
+    p = mmap(NULL, 8 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(p, 'm', 8 * MB);
+    p[0] = 'a';
+    p[8 * MB - 1] = 'z';
+    munmap(p + MB, 6 * MB);
+    mem_info(&s1);
+    check("munmap of the middle gives its memory back", s0.mem_free_kb - s1.mem_free_kb < 3 * 1024);
+    int child = fork();
+    if(child == 0) {
+        int ok = p[0] == 'a' && p[MB - 1] == 'm' && p[7 * MB] == 'm' && p[8 * MB - 1] == 'z';
+        p[0] = p[7 * MB] = 'c';
+        exit(ok && p[0] == 'c' && p[1] == 'm' && p[7 * MB] == 'c' ? 0 : 1);
+    }
+    p[8 * MB - 1] = 'y';
+    check("fork copies the parts of a mapping", fork_wait(child) == 0 && p[0] == 'a' && p[7 * MB] == 'm' &&
+          p[8 * MB - 1] == 'y');
+    munmap(p, 8 * MB);
+
     // A system call writes into a page not touched yet
     p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     write_file("/tmp/mmap.txt", "hello mmap");

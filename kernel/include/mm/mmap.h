@@ -31,8 +31,12 @@ typedef struct vm_area {
     int prot;                   // PROT_*
     int flags;
     struct vfile *file;         // NULL: anonymous (one reference per area)
-    struct memobj *obj;         // its memory (mm/memobj.h; one reference), or NULL
-    uint64_t off;               // offset in the file or object of start
+    // Its memory (mm/memobj.h; one reference), or NULL: a VMO other areas may map
+    // too, or private memory: then only areas split from the same one have it,
+    // each a part of its own, and an anonymous area gets it on the first touch
+    struct memobj *obj;
+    uint64_t off;               // offset in the file or VMO of start
+    uint64_t obj_off;           // offset in obj of start
     // In the object's list of areas, and the page tables that map it (mmap_lock)
     struct vm_area *obj_next, **obj_link;
     page_dir_t *pdir;
@@ -54,11 +58,12 @@ int64_t mmap_map_object(uint64_t addr, uint64_t len, int prot, int flags, struct
 int mmap_unmap(uint64_t addr, uint64_t len);
 int mmap_protect(uint64_t addr, uint64_t len, int prot);
 int mmap_sync(uint64_t addr, uint64_t len);
-// Page fault of the current process in anonymous private memory not touched yet, or
-// in an object (a missing page, or a write to one mapped read only): 1 if a page
-// was mapped (the access can be retried)
+// Page fault of the current process in the memory of an object (a page not mapped
+// yet, or a write to one mapped read only): 1 if a page was mapped (the access can
+// be retried)
 int mmap_fault(page_dir_t *pdir, uint64_t addr, int write);
-// fork: the child gets a copy of the list (the pages come with vmm_fork_address_space)
+// fork: the child gets a copy of the list, with copy-on-write clones of the private
+// memory (the pages without an object come with vmm_fork_address_space)
 int mmap_fork(struct proc *parent, struct proc *child);
 // exit, exec: takes the list away from the process, then writes the dirty pages of
 // shared file mappings back (pdir: the page tables that still map them), closes the
@@ -67,7 +72,7 @@ vm_area_t *mmap_detach(struct proc *p);
 void mmap_release(vm_area_t *list, page_dir_t *pdir);
 // For /proc/<pid>/maps (call with the scheduler lock held: p stays)
 int mmap_info(struct proc *p, vm_area_info_t *out, int max);
-// The object mapped at addr in p and the offset in it, 0 if there is none (a name of
+// The object mapped shared at addr in p and the offset in it, 0 if there is none (a name of
 // that memory for futexes, no reference; sched_lock may be held)
 int mmap_object_at(struct proc *p, uint64_t addr, struct memobj **obj, uint64_t *off);
 // KB of pages present in p's mmap areas (device memory not counted)
