@@ -1205,7 +1205,8 @@ static int fat_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
 /**
  * Creates an empty file or directory
  */
-static int fat_create(vnode_t *dir, const char *cname, int type, vnode_t **out) {
+static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, vnode_t **out) {
+    (void) mode;
     fat_node_t *d = (fat_node_t *) dir->priv;
     fat_fs_t *fs = d->fs;
     uint32_t parent = d->cluster;

@@ -23,7 +23,7 @@
  *  mount_t   a filesystem attached to a path ("/hda", "/proc"). The mount used for
  *            a path is the one with the longest matching path, so a filesystem can
  *            also be mounted on a directory of another one.
- *  vnode_t   a file or directory of a mounted filesystem, with a reference count.
+ *  vnode_t   a file, directory or symbolic link of a mounted filesystem, with a reference count.
  *            Every mount keeps a table of its live vnodes: the same file opened
  *            twice is the same vnode (one size, one place to lock).
  *  vfile_t   an open file: vnode + mode + position, with a reference count so it
@@ -36,6 +36,9 @@
  *                ioctl and mmap (devices)
  *
  * Paths are normalized by the VFS before the walk: drivers never see "." or "..".
+ * Symbolic links (FS_LINKS filesystems) are resolved on the path, before the path
+ * rules of the subject are checked, so a link never leads around them. ".." is
+ * resolved in the text: "link/.." is the directory of the link.
  * Every driver call runs with the lock of the mount held (drivers that share
  * buffers, like FAT, use one lock for all their mounts).
  */
@@ -51,6 +54,7 @@
 #define FS_FILE     0
 #define FS_DIR      1
 #define FS_NULL     2
+#define FS_LINK     3       // a symbolic link (vfs_lstat, readdir)
 
 // Errors: negative errno values (kernel/include/shared/errno.h)
 #define VFS_OK          0
@@ -80,6 +84,7 @@
 #define VFS_NONBLOCK 8      // O_NONBLOCK (fcntl): reads/writes that would wait give EAGAIN
 #define VFS_DIR     16      // an open directory (O_DIRECTORY): only getdents, stat, seek
 #define VFS_NOCTTY  32      // O_NOCTTY: a terminal doesn't become the controlling one
+#define VFS_SYNC    64      // O_SYNC, O_DSYNC: a write is on the disk when it returns
 
 // Directory entry for readdir
 typedef struct {
@@ -100,6 +105,11 @@ typedef struct {
     uint32_t time;
     uint32_t mode;      // S_IF* type | permission bits (shared/sys/stat.h)
     uint64_t dev;       // the mount (vfs_mount_dev)
+    // Only from drivers with a stat operation:
+    int64_t mtime;      // seconds since 1970 (0: date and time say it)
+    uint32_t nlink;     // 0: not counted
+    uint32_t uid, gid;
+    uint64_t blocks;    // used on the disk, in 512 bytes
 } vfs_stat_t;
 
 struct vnode;
@@ -110,7 +120,8 @@ typedef struct vnode_ops {
     // Directories. lookup and create return a referenced vnode in *out
     int (*lookup) (struct vnode *dir, const char *name, struct vnode **out);
     int (*readdir) (struct vnode *dir, int index, vfs_dirent_t *out);  // 1 entry, 0 end, < 0 error
-    int (*create) (struct vnode *dir, const char *name, int type, struct vnode **out);
+    // mode: permission bits, for filesystems that keep them
+    int (*create) (struct vnode *dir, const char *name, int type, uint32_t mode, struct vnode **out);
     int (*unlink) (struct vnode *dir, const char *name, struct vnode *vn);
     // vn (name in dir) becomes name in ndir (same mount). target: the vnode that
     // has that name now (NULL if none): the VFS checked the types and that a
@@ -119,6 +130,14 @@ typedef struct vnode_ops {
                    struct vnode *ndir, const char *nname, struct vnode *target);
     // Files
     int (*truncate) (struct vnode *vn, uint64_t size);
+    // Fills in what the driver keeps of st: permissions (mode), nlink, uid...
+    // st has the rest already. Optional
+    void (*stat) (struct vnode *vn, vfs_stat_t *st);
+    int (*chmod) (struct vnode *vn, uint32_t mode);         // optional: nothing is kept
+    // FS_LINKS: the target of vn into buf (0-terminated), 0 or < 0
+    int (*readlink) (struct vnode *vn, char *buf, int size);
+    int (*symlink) (struct vnode *dir, const char *name, const char *target);
+    int (*link) (struct vnode *dir, const char *name, struct vnode *vn);
     // The last reference went away: free priv
     void (*release) (struct vnode *vn);
 } vnode_ops_t;
@@ -146,7 +165,7 @@ typedef struct file_ops {
 typedef struct vnode {
     struct mount *mnt;
     uint64_t ino;               // unique inside the mount
-    int type;                   // FS_FILE, FS_DIR
+    int type;                   // FS_FILE, FS_DIR, FS_LINK
     uint64_t size;
     uint32_t date, time;        // last change, FAT format (0: unknown)
     int refs;
@@ -169,6 +188,9 @@ typedef struct fs_type {
     const char *name;
     int (*mount) (struct mount *m, void *source);   // sets m->root
     void (*unmount) (struct mount *m);              // optional
+    // Writes what the driver keeps in memory to the disk. how: VFS_SYNC_*.
+    // Optional: every change is on the disk at once
+    int (*sync) (struct mount *m, int how);
     mutex_t *lock;              // shared by all its mounts (NULL: one lock per mount)
     int flags;
 } fs_type_t;
@@ -182,6 +204,13 @@ typedef struct fs_type {
                                 // vfs_write fills it with zeros
 #define FS_PAGE_CACHE   8       // file pages are kept in the page cache and shared
                                 // by the processes that map them (mm/pagecache.c)
+#define FS_LINKS        16      // has symbolic links (readlink)
+
+// fs_type_t.sync
+#define VFS_SYNC_DATA   0       // fsync, sync
+#define VFS_SYNC_TICK   1       // every VFS_TICK_MS
+#define VFS_SYNC_CLEAN  2       // before power off: also mark the volume clean
+#define VFS_TICK_MS     5000
 
 typedef struct mount {
     char path[VFS_PATH_LEN];    // normalized: "/hda", "/proc"
@@ -204,7 +233,11 @@ void vfs_init();
 /* Mounts */
 // The tree at boot (kernel/fs/mount_boot.c): the root filesystem, /proc, /dev, /tmp, /mnt/<disk>
 void vfs_mount_boot();
-const char *vfs_root_device();      // "sda", "hda", "tmpfs"
+const char *vfs_root_device();      // "sda", "nvme0p2", "tmpfs"
+struct device;
+// Mounts what a disk holds and isn't mounted yet: FAT on /mnt/<disk>, each ext4
+// volume on /mnt/<disk or partition>
+void vfs_mount_disk(struct device *dev);
 int vfs_mount(const char *path, fs_type_t *type, const char *source, void *data);
 int vfs_unmount(const char *path);
 int vfs_mount_info(int index, mount_t *out);    // 1: *out filled, 0: no more mounts
@@ -225,10 +258,18 @@ int vfs_make_path(char *cwd, char *path, char *out);
 
 /* By path: 0 or a negative error, readdir 1 / 0 / negative */
 int vfs_stat(char *path, vfs_stat_t *st);
+int vfs_lstat(char *path, vfs_stat_t *st);      // of a link itself
+// path (normalized, VFS_PATH_LEN bytes) without symbolic links: 0, -ELOOP or
+// -ENAMETOOLONG. What doesn't exist stays as it is. follow_last: the last name too
+int vfs_resolve(char *path, int follow_last);
 int vfs_type(char *path);
 int vfs_readdir(char *path, int index, vfs_dirent_t *out);
-int vfs_mkdir(char *path);
+int vfs_mkdir(char *path, uint32_t mode);
 int vfs_touch(char *path);
+int vfs_readlink(char *path, char *buf, int size);          // 0-terminated
+int vfs_symlink(char *path, const char *target);
+int vfs_link(char *oldpath, char *newpath);
+int vfs_chmod(char *path, uint32_t mode);
 int vfs_delete(char *path);
 // how: 0 a file or an empty directory, VFS_RM_FILE (unlink: EISDIR for a
 // directory), VFS_RM_DIR (rmdir: ENOTDIR for a file)
@@ -244,6 +285,7 @@ int vfs_rename(char *oldpath, char *newpath, int flags);
 vfile_t *vfs_open(char *path, char *mode, int *err);
 // open(2) flags (O_RDONLY... of lib/fcntl.h; O_CLOEXEC is for the caller)
 vfile_t *vfs_open_flags(char *path, int flags, int *err);
+vfile_t *vfs_open_mode(char *path, int flags, uint32_t mode, int *err);     // permissions of a new file
 // The same for a file the kernel uses itself: the path rules of the running
 // program's subject (kernel/proc/subject.c) don't apply
 vfile_t *vfs_open_kernel(char *path, int flags, int *err);
@@ -265,5 +307,11 @@ int vfs_ioctl(vfile_t *f, uint64_t req, void *arg);
 int vfs_poll(vfile_t *f);                                   // POLL* bits now
 int vfs_mmap_page(vfile_t *f, uint64_t off, uint64_t *phys);
 int vfs_ftruncate(vfile_t *f, uint64_t size);
+int vfs_fchmod(vfile_t *f, uint32_t mode);
+// The file is on the disk when it returns
+int vfs_fsync(vfile_t *f);
+// All mounts: how is VFS_SYNC_DATA or VFS_SYNC_CLEAN
+void vfs_sync_all(int how);
+void vfs_sync_start();          // the kernel thread "sync" (VFS_SYNC_TICK)
 
 #endif

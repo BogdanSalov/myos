@@ -86,7 +86,7 @@ static void make_parents(char *path) {
     for(char *p = path + 1; *p; p++) {
         if(*p == '/') {
             *p = 0;
-            vfs_mkdir(path);
+            vfs_mkdir(path, 0755);
             *p = '/';
         }
     }
@@ -162,7 +162,7 @@ int initrd_unpack(const char *dir) {
         if(entry_path(dir, h, path)) {
             if(h->typeflag == '5') {
                 make_parents(path);
-                vfs_mkdir(path);
+                vfs_mkdir(path, 0755);
             } else if(h->typeflag == '0' || h->typeflag == 0) {
                 make_parents(path);
                 int err = 0;

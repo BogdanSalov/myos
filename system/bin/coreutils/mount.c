@@ -4,7 +4,8 @@
 /*
  * mount                         the mounted filesystems (/proc/mounts)
  * mount [-t type] <disk> <dir>  attaches a disk ("sdb", "/dev/fda") or tmpfs to a
- *                               directory: mount fda /mnt/fda, mount -t tmpfs x /mnt/ram
+ *                               directory: mount fda /mnt/fda, mount -t tmpfs x /mnt/ram.
+ *                               ext4 also by partition: mount sdb2 /mnt/linux
  * umount <dir>                  detaches it (refused while files are open there)
  * The disks are listed in /proc/disks and /dev
  */
@@ -62,7 +63,7 @@ int main(int argc, char **argv) {
         i += 2;
     }
     if(argc - i != 2) {
-        fprintf(stderr, "usage: mount [-t fat|tmpfs] <disk> <dir>\n");
+        fprintf(stderr, "usage: mount [-t fat|ext4|tmpfs] <disk> <dir>\n");
         return 1;
     }
     if(mount(argv[i], argv[i + 1], type, 0, NULL) != 0) {

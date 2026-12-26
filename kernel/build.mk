@@ -1,5 +1,5 @@
 KERNEL_C := $(wildcard kernel/*.c kernel/arch/$(ARCH)/*.c \
-	kernel/drivers/*.c kernel/drivers/*/*.c kernel/fs/*.c kernel/lib/*.c \
+	kernel/drivers/*.c kernel/drivers/*/*.c kernel/fs/*.c kernel/fs/*/*.c kernel/lib/*.c \
 	kernel/mm/*.c kernel/net/*.c kernel/net/*/*.c kernel/proc/*.c)
 # Select a single implementation of mm/kheap.h at link time. Keep alternate
 # implementations in subdirectories so the generic mm/*.c glob skips them.

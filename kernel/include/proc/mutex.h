@@ -37,6 +37,7 @@ typedef struct {
 
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
+int mutex_trylock(mutex_t *m);      // 1: taken
 
 /*
  * Short critical sections that interrupt handlers may also touch (heaps, frame

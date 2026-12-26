@@ -36,6 +36,7 @@
 #include <shared/errno.h>
 #include <shared/syscall_nr.h>
 #include <fs/fat.h>
+#include <fs/ext4_vfs.h>
 #include <drivers/random.h>
 #include <fs/tmpfs.h>
 #include <drivers/device.h>
@@ -228,6 +229,8 @@ static uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t n) {
 static uint64_t sys_chdir(uint64_t path) {
     char abs[VFS_PATH_LEN];
     int r = user_path(path, abs);
+    if(r == 0)
+        r = vfs_resolve(abs, 1);        // ".." from there goes to its real parent
     if(r < 0)
         return R(r);
     vfs_stat_t st;
@@ -236,6 +239,8 @@ static uint64_t sys_chdir(uint64_t path) {
         return R(r);
     if(st.type != FS_DIR)
         return E(ENOTDIR);
+    if(strlen(abs) >= PROC_PATH_LEN)
+        return E(ENAMETOOLONG);
     strcpy(cur()->cwd, abs[0] ? abs : "/");
     return 0;
 }
@@ -677,6 +682,7 @@ static uint64_t sys_reboot(uint64_t magic1, uint64_t magic2, uint64_t cmd) {
         return E(EINVAL);
     if(!subject_privileged(H_SUBJECT_PRIV_POWER))
         return E(EPERM);
+    vfs_sync_all(VFS_SYNC_CLEAN);
     if((uint32_t) cmd == LINUX_REBOOT_CMD_POWER_OFF || (uint32_t) cmd == LINUX_REBOOT_CMD_HALT)
         power_off();
     else if((uint32_t) cmd == LINUX_REBOOT_CMD_RESTART)
@@ -770,13 +776,15 @@ static uint64_t do_pipe(uint64_t fds, uint64_t flags) {
 }
 
 /* mount(source, target, fstype, flags, data): a disk ("sdb" or "/dev/sdb") or tmpfs
- * on a directory. fstype "fat", "vfat", "tmpfs" or NULL (from the source); flags and
- * data are ignored */
+ * on a directory, or an ext4 partition ("sdb2"). fstype "fat", "vfat", "ext4", "tmpfs"
+ * or NULL (what is there); flags and data are ignored */
 static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
     if(!subject_privileged(H_SUBJECT_PRIV_MOUNT))
         return E(EPERM);
     char abs[VFS_PATH_LEN], type[16] = "";
     int r = user_path(target, abs);
+    if(r == 0)
+        r = vfs_resolve(abs, 1);
     if(r < 0)
         return R(r);
     if(fstype) {
@@ -794,12 +802,18 @@ static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
     }
     if(strcmp(type, "tmpfs") == 0 || (type[0] == 0 && src && strcmp(src, "tmpfs") == 0))
         return R(vfs_mount(abs, &tmpfs_type, "tmpfs", NULL));
-    if(type[0] && strncmp(type, "fat", 3) != 0 && strcmp(type, "vfat") != 0)
+    int ext4 = strcmp(type, "ext4") == 0;
+    if(type[0] && !ext4 && strncmp(type, "fat", 3) != 0 && strcmp(type, "vfat") != 0)
         return E(ENODEV);
     if(src == NULL)
         return E(EINVAL);
+    volume_t vol;
     device_t *dev = get_dev_by_name(src);
-    if(dev == NULL || strcmp(dev->mount, src) != 0)
+    if(dev && strcmp(dev->mount, src) != 0)
+        dev = NULL;
+    if(!volume_by_name(src, &vol))      // (floppies have no volumes)
+        vol.dev = NULL;
+    if(dev == NULL && vol.dev == NULL)
         return E(ENODEV);
     // A target that is a file, or a path whose parent is missing, can't be used
     vfs_stat_t st;
@@ -809,7 +823,9 @@ static uint64_t sys_mount(uint64_t source, uint64_t target, uint64_t fstype) {
         if(st.type != FS_DIR)
             return E(ENOTDIR);
     }
-    return R(fat_mount_device(abs, dev, NULL));
+    if(ext4 || (vol.dev && type[0] == 0 && ext4_volume_probe(&vol, NULL)))
+        return R(vol.dev ? ext4_mount_volume(abs, &vol, 1) : -EINVAL);
+    return R(dev ? fat_mount_device(abs, dev, NULL) : -EINVAL);     // FAT: by the disk
 }
 
 /* umount2(target, flags): no flags (MNT_FORCE, MNT_DETACH) */
@@ -820,6 +836,8 @@ static uint64_t sys_umount2(uint64_t target, uint64_t uflags) {
         return E(EINVAL);
     char abs[VFS_PATH_LEN];
     int r = user_path(target, abs);
+    if(r == 0)
+        r = vfs_resolve(abs, 1);
     if(r < 0)
         return R(r);
     // The current directory of a process holds no reference: refuse to pull it away
@@ -2037,6 +2055,7 @@ static const syscall_t syscalls[] = {
     [SYS_LSEEK] = CALL(sys_lseek),
     [SYS_ACCESS] = CALL(sys_access),
     [SYS_FSYNC] = CALL(sys_fsync),
+    [SYS_SYNC] = CALL(sys_sync),
     [SYS_FDATASYNC] = CALL(sys_fsync),
     [SYS_TRUNCATE] = CALL(sys_truncate),
     [SYS_FCHDIR] = CALL(sys_fchdir),
@@ -2098,6 +2117,10 @@ static const syscall_t syscalls[] = {
     [SYS_PAUSE] = CALL(sys_pause),
     [SYS_VFORK] = FRAME(sys_vfork),
     [SYS_UNAME] = CALL(sys_uname),
+    [SYS_LINK] = CALL(sys_link),
+    [SYS_LINKAT] = CALL(sys_linkat),
+    [SYS_SYMLINK] = CALL(sys_symlink),
+    [SYS_SYMLINKAT] = CALL(sys_symlinkat),
     [SYS_READLINK] = CALL(sys_readlink),
     [SYS_READLINKAT] = CALL(sys_readlinkat),
     [SYS_CHMOD] = CALL(sys_chmod),

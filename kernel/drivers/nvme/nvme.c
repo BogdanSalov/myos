@@ -35,6 +35,7 @@
 #include <arch/x86_64/hal.h>
 #include <drivers/device.h>
 #include <shared/string.h>
+#include <shared/errno.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <drivers/pci.h>
@@ -341,7 +342,7 @@ static int nvme_write_multi(device_t *dev, uint64_t lba, uint32_t count, const v
     if((lba % spb || (lba + count) % spb) && !io_blocks(ns, IO_READ, first, n))
         return -1;
     memcpy(ns->ctrl->buf + (lba * 512 - first * ns->block_size), buf, count * 512);
-    if(!io_blocks(ns, IO_WRITE, first, n) || !io_block(ns, IO_FLUSH, 0))
+    if(!io_blocks(ns, IO_WRITE, first, n))
         return -1;
     return 1;
 }
@@ -366,9 +367,13 @@ static int nvme_write(device_t *dev, uint32_t lba) {
     if(ns->block_size > 512 && !io_block(ns, IO_READ, block))
         return -1;
     memcpy(ns->ctrl->buf + byte % ns->block_size, ns->sector, 512);
-    if(!io_block(ns, IO_WRITE, block) || !io_block(ns, IO_FLUSH, 0))
+    if(!io_block(ns, IO_WRITE, block))
         return -1;
     return 1;
+}
+
+static int nvme_flush(device_t *dev) {
+    return io_block((nvme_ns_t *) dev->priv, IO_FLUSH, 0) ? 0 : -EIO;
 }
 
 static void copy_string(char *out, uint8_t *in, int len) {
@@ -408,6 +413,7 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     strncpy(dev->model, c->model, sizeof(dev->model) - 1);
     dev->read = nvme_read;
     dev->write = nvme_write;
+    dev->flush = nvme_flush;
     dev->iobuf = ns->sector;
     dev->read_multi = nvme_read_multi;
     dev->write_multi = nvme_write_multi;

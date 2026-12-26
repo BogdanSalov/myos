@@ -276,7 +276,7 @@ static int read_folder(const char *path, entry_t **out, int *count, int *truncat
         char full[PATH_LEN];
         struct stat st;
         int have = join(path, de->d_name, full, sizeof(full)) == 0 && stat(full, &st) == 0;
-        int d = de->d_type == DT_DIR || (de->d_type == DT_UNKNOWN && have && S_ISDIR(st.st_mode));
+        int d = de->d_type == DT_DIR || ((de->d_type == DT_UNKNOWN || de->d_type == DT_LNK) && have && S_ISDIR(st.st_mode));
         if(!wanted(de->d_name, d)) continue;
         if(n == MAX_ENTRIES) {
             *truncated = 1;

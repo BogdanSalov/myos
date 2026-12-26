@@ -13,7 +13,7 @@
  *
  * open(path, flags[, mode]) / openat(dirfd, path, flags[, mode]): one of O_RDONLY,
  * O_WRONLY, O_RDWR, plus
- *   O_CREAT      create the file if it is missing (mode is accepted, not kept)
+ *   O_CREAT      create the file if it is missing (mode & ~umask is kept by ext4)
  *   O_EXCL       with O_CREAT: EEXIST if it exists
  *   O_TRUNC      empty a file opened for writing
  *   O_APPEND     every write goes at the end
@@ -22,7 +22,7 @@
  *   O_DIRECTORY  ENOTDIR unless it is a directory (directories open read only:
  *                getdents64, fstat, fchdir, the dirfd of the *at calls)
  *   O_NOCTTY     a terminal doesn't become the controlling one
- *   O_NOFOLLOW   accepted (there are no symbolic links)
+ *   O_NOFOLLOW   ELOOP if it is a symbolic link
  * Relative paths of the *at calls start at dirfd (AT_FDCWD: the current directory).
  */
 

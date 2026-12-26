@@ -22,6 +22,7 @@ typedef void (*check_fn)(char *what, int ok);
 static check_fn check;
 
 #define DIR_T   "/tmp/subj"
+#define DIR_L   "/subj"        // on the root, for the links of ext4
 #define BADGE   ((5ULL << 32) | 7)
 
 extern char **environ;
@@ -109,6 +110,16 @@ static int child_main(char *self) {
            denied(access(DIR_T "/list/in/c", R_OK)) && denied(can_open(DIR_T "/list/in/c", O_RDONLY | O_CREAT)) &&
            denied(can_open(DIR_T "/list/new", O_WRONLY | O_CREAT)) && denied(unlink(DIR_T "/list/in/c")));
     expect("no way around by renaming what is around it", denied(rename(DIR_T "/open/mid", DIR_T "/open/mid2")));
+    if(lstat(DIR_L "/cfg", &st) == 0) {
+        expect("a link leads to what the rules let it", can_open(DIR_L "/hello", O_RDONLY) == 0 &&
+               denied(can_open(DIR_L "/hello", O_WRONLY)));
+        expect("a link isn't a way around them", denied(can_open(DIR_L "/cfg", O_RDONLY)) &&
+               denied(access(DIR_L "/cfg", R_OK)) && symlink("../config/netd", DIR_L "/net") == 0 &&
+               denied(can_open(DIR_L "/net/dns.cfg", O_RDONLY)) && denied(stat(DIR_L "/net/dns.cfg", &st)) &&
+               denied(unlink(DIR_L "/net/dns.cfg")) && unlink(DIR_L "/net") == 0);
+        expect("nor is a second name", denied(link("/config/netd/dns.cfg", DIR_L "/hard")) &&
+               denied(link("/hello.txt", DIR_L "/hard")));
+    }
     expect("the case of a name doesn't matter (FAT)", denied(can_open("/CONFIG/Netd/dns.cfg", O_RDONLY)));
     expect("access and the mode agree", denied(access(DIR_T "/a", W_OK)) && access(DIR_T "/a", R_OK) == 0 &&
            stat(DIR_T "/a", &st) == 0 && (st.st_mode & 0222) == 0);
@@ -310,10 +321,14 @@ void test_subjects(char *self, check_fn chk) {
         mkdir(dirs[i], 0755);
     for(int i = 0; i < 4; i++)
         can_open(files[i], O_WRONLY | O_CREAT);
+    mkdir(DIR_L, 0755);
+    if(symlink("/config/netd/dns.cfg", DIR_L "/cfg") == 0)      // else the root is FAT
+        symlink("../hello.txt", DIR_L "/hello");
     mx_subject_rule_t rules[] = {
         { "/", MX_PATH_READ, 0 }, { DIR_T "/open", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/open/shut", 0, 0 },
         { DIR_T "/open/mid/shut", 0, 0 }, { "/config/netd", 0, 0 }, { "/dev", 0, 0 },
         { "/dev/null", MX_PATH_READ | MX_PATH_WRITE, 0 }, { DIR_T "/list", MX_PATH_LIST, 0 },
+        { DIR_L, MX_PATH_READ | MX_PATH_WRITE, 0 },
     };
     mx_subject_args_t a;
     memset(&a, 0, sizeof(a));
@@ -326,6 +341,9 @@ void test_subjects(char *self, check_fn chk) {
     check("subject: create", mx_subject_create(&a, &s) == MX_OK);
     check("subject: a program in it can do what the rules say and no more",
           run(self, "main", s, &p) == MX_OK && exit_code(p) == 0);
+    unlink(DIR_L "/cfg");
+    unlink(DIR_L "/hello");
+    rmdir(DIR_L);
     rules[2].path = DIR_T "/open/long file name";
     check("subject: a rule that closes a name with a FAT alias is refused",
           mx_subject_create(&a, &h) == MX_ERR_INVALID_ARGS);

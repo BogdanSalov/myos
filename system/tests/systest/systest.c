@@ -759,10 +759,13 @@ static void test_vfs() {
     char buf[16];
     memset(buf, 0, sizeof(buf));
     check("and the data", b && fread(buf, 1, 10, b) == 10 && strcmp(buf, "0123456789") == 0);
-    check("an open file can't be removed", remove("vfs.tmp") != 0);
+    // FAT refuses it, elsewhere (ext4) the data stays until the last close
+    int gone = remove("vfs.tmp") == 0;
+    check("an open file can't be removed, or keeps its data", !gone || (fseek(b, 0, SEEK_SET) == 0 &&
+          fread(buf, 1, 10, b) == 10 && access("vfs.tmp", F_OK) != 0));
     fclose(a);
     fclose(b);
-    check("a closed one can", remove("vfs.tmp") == 0);
+    check("a closed one can", gone || remove("vfs.tmp") == 0);
 
     static char text[1024], path[64];
     FILE *f = fopen("/proc/meminfo", "r");
@@ -862,7 +865,7 @@ static void test_posix_fs_on(char *base) {
     check("posix: the gap is zeros", zeros);
     check("posix: lseek to a negative position: EINVAL", lseek(fd, -20, SEEK_CUR) == -1 && errno == EINVAL);
     check("posix: fstat of a file", fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 11 &&
-          st.st_nlink == 1 && st.st_blocks == 1 && st.st_mtime > 1600000000L);
+          st.st_nlink == 1 && st.st_blocks >= 1 && st.st_mtime > 1600000000L);
     check("posix: stat = fstat", stat(a, &st2) == 0 && st2.st_ino == st.st_ino && st2.st_dev == st.st_dev &&
           st2.st_size == 11 && lstat(a, &st2) == 0 && st2.st_ino == st.st_ino);
     close(fd);
@@ -956,10 +959,55 @@ static void test_posix_fs_on(char *base) {
     check("posix: rmdir when closed", rmdir(d) == 0 && stat(d, &st) == -1);
 }
 
+// Symbolic and hard links, permissions: only on a root with ext4
+static void test_links() {
+    char buf[64];
+    struct stat st, st2;
+    mkdir("/links", 0755);
+    if(symlink("a", "/links/l") != 0) {
+        check("links: EPERM where there are none (FAT)", errno == EPERM && rmdir("/links") == 0);
+        return;
+    }
+    check("links: readlink, lstat", readlink("/links/l", buf, sizeof(buf)) == 1 && buf[0] == 'a' &&
+          lstat("/links/l", &st) == 0 && S_ISLNK(st.st_mode) && st.st_size == 1);
+    check("links: a link to nothing", stat("/links/l", &st) == -1 && errno == ENOENT &&
+          open("/links/l", O_WRONLY | O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+    check("links: a file is made where it leads", px_write("/links/l", "xyz") == 3 && lstat("/links/a", &st) == 0 &&
+          S_ISREG(st.st_mode) && st.st_size == 3 && stat("/links/l", &st2) == 0 && st2.st_ino == st.st_ino);
+    check("links: O_NOFOLLOW: ELOOP", open("/links/l", O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP);
+    // Relative with "..", absolute, one through another, a directory on the way
+    check("links: on the way", mkdir("/links/d", 0755) == 0 && symlink("../links/d", "/links/up") == 0 &&
+          symlink("/links/up", "/links/abs") == 0 && px_write("/links/abs/f", "12") == 2 &&
+          stat("/links/d/f", &st) == 0 && st.st_size == 2);
+    check("links: the directory of a link", chdir("/links/abs") == 0 && getcwd(buf, sizeof(buf)) &&
+          strcmp(buf, "/links/d") == 0 && chdir("/") == 0);
+    check("links: a loop: ELOOP", symlink("two", "/links/one") == 0 && symlink("one", "/links/two") == 0 &&
+          open("/links/one", O_RDONLY) == -1 && errno == ELOOP);
+    check("links: a second name", link("/links/a", "/links/d/a2") == 0 && stat("/links/d/a2", &st) == 0 &&
+          st.st_nlink == 2 && st.st_ino == st2.st_ino && link("/links/a", "/links/d/a2") == -1 && errno == EEXIST);
+    check("links: rename and unlink the link itself", rename("/links/l", "/links/l2") == 0 &&
+          unlink("/links/l2") == 0 && unlink("/links/a") == 0 && read_all("/links/d/a2", buf, sizeof(buf)) == 3 &&
+          stat("/links/d/a2", &st) == 0 && st.st_nlink == 1);
+    int fd = open("/links/d/m", O_WRONLY | O_CREAT, 0666);
+    check("links: permissions are kept", fd >= 0 && fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0644 &&
+          fchmod(fd, 0600) == 0 && chmod("/links/abs/a2", 0751) == 0 && stat("/links/d/m", &st) == 0 &&
+          (st.st_mode & 07777) == 0600 && stat("/links/d/a2", &st2) == 0 && (st2.st_mode & 07777) == 0751);
+    check("links: fsync", write(fd, "x", 1) == 1 && fsync(fd) == 0);
+    close(fd);
+    static const char *const names[] = {"d/m", "d/a2", "d/f", "abs", "up", "one", "two"};
+    int left = 0;
+    for(int i = 0; i < 7; i++) {
+        snprintf(buf, sizeof(buf), "/links/%s", names[i]);
+        left += unlink(buf) != 0;
+    }
+    check("links: nothing is left", left == 0 && rmdir("/links/d") == 0 && rmdir("/links") == 0);
+}
+
 static void test_posix_files() {
     char cwd[256];
     if(getcwd(cwd, sizeof(cwd)))
         test_posix_fs_on(cwd);
+    test_links();
     test_posix_fs_on("/tmp");
 
     // A tmpfs file renamed while open keeps working

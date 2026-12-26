@@ -32,6 +32,8 @@
 #include <mm/pagecache.h>
 #include <proc/mutex.h>
 #include <proc/subject.h>
+#include <proc/waitq.h>
+#include <proc/proc.h>
 #include <shared/poll.h>
 #include <shared/errno.h>
 #include <shared/fcntl.h>
@@ -385,6 +387,8 @@ static uint32_t mode_of(mount_t *m, int type, const file_ops_t *fops, vnode_t *v
     uint32_t mode;
     if(type == FS_DIR)
         mode = S_IFDIR | 0755;
+    else if(type == FS_LINK)
+        return S_IFLNK | 0777;
     else if(m->type == &devfs_type)
         mode = vn ? devfs_mode(vn) : (S_IFCHR | 0666);
     else if(strcmp(m->fsname, "pipefs") == 0)
@@ -406,6 +410,23 @@ static uint32_t mode_of(mount_t *m, int type, const file_ops_t *fops, vnode_t *v
 
 static uint32_t node_mode(vnode_t *vn) {
     return mode_of(vn->mnt, vn->type, vn->fops, vn);
+}
+
+/**
+ * What a stat of vn tells (mount lock held); not st->dev
+ */
+static void fill_stat(vnode_t *vn, vfs_stat_t *st) {
+    memset(st, 0, sizeof(*st));
+    st->type = vn->type;
+    st->size = vn->size;
+    st->ino = vn->ino;
+    st->date = vn->date;
+    st->time = vn->time;
+    st->mode = node_mode(vn);
+    if(vn->ops && vn->ops->stat)
+        vn->ops->stat(vn, st);
+    if(vn->mnt->readonly && vn->type != FS_LINK)
+        st->mode &= ~0222;
 }
 
 /**
@@ -570,21 +591,115 @@ static int prepare(char *path, char *out) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Symbolic links                                                            */
+/* ------------------------------------------------------------------------- */
+
+#define MAX_LINKS   40      // of one path, like Linux
+
+/**
+ * The first symbolic link on the way rest (inside m; mount lock held). 1: *out
+ * is the link (referenced), *start and *end its place in rest with the '/'
+ * before it. 0: none, or the way ends early (the operation finds the error)
+ */
+static int find_link(mount_t *m, const char *rest, int follow_last, vnode_t **out, int *start, int *end) {
+    char name[VFS_NAME_MAX + 1];
+    const char *p = rest;
+    vnode_t *vn = m->root;
+    vnode_ref(vn);
+    while(1) {
+        const char *before = p;
+        if(vn->type != FS_DIR || vn->ops->lookup == NULL || next_component(&p, name) <= 0)
+            break;
+        vnode_t *child = NULL;
+        int r = vn->ops->lookup(vn, name, &child);
+        vnode_put(vn);
+        if(r < 0)
+            return 0;
+        vn = child;
+        if(vn->type == FS_LINK && (follow_last || !is_last_component(p))) {
+            *out = vn;
+            *start = (int) (before - rest);
+            *end = (int) (p - rest);
+            return 1;
+        }
+    }
+    vnode_put(vn);
+    return 0;
+}
+
+int vfs_resolve(char *path, int follow_last) {
+    char target[VFS_PATH_LEN] = "", next[VFS_PATH_LEN];
+    for(int n = 0; n <= MAX_LINKS; n++) {
+        const char *rest;
+        mount_t *m = mount_get(path, &rest);
+        if(m == NULL)
+            return VFS_OK;
+        vnode_t *vn;
+        int start = 0, end = 0, found = 0, r = 0;
+        if(m->type->flags & FS_LINKS) {
+            mutex_lock(m->lock);
+            found = find_link(m, rest, follow_last, &vn, &start, &end);
+            if(found) {
+                r = vn->ops->readlink(vn, target, sizeof(target));
+                vnode_put(vn);
+            }
+            mutex_unlock(m->lock);
+        }
+        // "<directory>/link<after>" becomes "<directory>/<target><after>", or
+        // "<target><after>". There is no other link in <directory>, so a ".." of
+        // the target can be resolved in the text
+        int head = found && target[0] == '/' ? 0 : m->path_len + start;
+        mount_put(m);
+        if(!found || r < 0)
+            return r;
+        const char *after = rest + end;
+        int tlen = strlen(target), alen = strlen(after);
+        if(tlen == 0)
+            return VFS_ENOENT;
+        if(head + 1 + tlen + alen >= VFS_PATH_LEN)
+            return VFS_ENAMETOOLONG;
+        memcpy(next, path, head);
+        next[head] = '/';
+        memcpy(next + head + 1, target, tlen);
+        memcpy(next + head + 1 + tlen, after, alen + 1);
+        vfs_normalize_path(next);
+        strcpy(path, next);
+    }
+    return -ELOOP;
+}
+
+/**
+ * prepare and vfs_resolve: 0 or -errno
+ */
+static int prepare_links(char *path, char *out, int follow_last) {
+    return prepare(path, out) ? vfs_resolve(out, follow_last) : VFS_EINVAL;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Operations by path                                                        */
 /* ------------------------------------------------------------------------- */
 
 static int stat_path(const char *p, vfs_stat_t *st);
 
-int vfs_stat(char *path, vfs_stat_t *st) {
+static int do_stat(char *path, vfs_stat_t *st, int follow) {
     char p[VFS_PATH_LEN];
-    if(!prepare(path, p))
-        return VFS_EINVAL;
+    int l = prepare_links(path, p, follow);
+    if(l < 0)
+        return l;
     if(!subject_path_visible(p))
         return VFS_EACCES;
     int r = stat_path(p, st);
     if(r == VFS_OK && (st->mode & 0222) && subject_path_check(p, H_SUBJECT_PATH_WRITE) < 0)
         st->mode &= ~0222;
     return r;
+}
+
+int vfs_stat(char *path, vfs_stat_t *st) {
+    return do_stat(path, st, 1);
+}
+
+int vfs_lstat(char *path, vfs_stat_t *st) {
+    return do_stat(path, st, 0);
 }
 
 // p is normalized, the path rules were checked
@@ -607,12 +722,7 @@ static int stat_path(const char *p, vfs_stat_t *st) {
     vnode_t *vn;
     int r = walk(m, rest, &vn);
     if(r == VFS_OK) {
-        st->type = vn->type;
-        st->size = vn->size;
-        st->ino = vn->ino;
-        st->date = vn->date;
-        st->time = vn->time;
-        st->mode = node_mode(vn);
+        fill_stat(vn, st);
         vnode_put(vn);
     }
     mutex_unlock(m->lock);
@@ -658,7 +768,8 @@ static int drv_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
     }
     if(out->ino == 0)
         out->ino = path_ino(out->name);
-    out->mode = mode_of(dir->mnt, out->is_dir ? FS_DIR : FS_FILE, dir->fops, NULL);
+    if(out->mode == 0)
+        out->mode = mode_of(dir->mnt, out->is_dir ? FS_DIR : FS_FILE, dir->fops, NULL);
     return 1;
 }
 
@@ -670,8 +781,9 @@ static int readdir_path(const char *p, int index, vfs_dirent_t *out);
 
 int vfs_readdir(char *path, int index, vfs_dirent_t *out) {
     char p[VFS_PATH_LEN];
-    if(!prepare(path, p) || index < 0)
-        return VFS_EINVAL;
+    int l = index < 0 ? VFS_EINVAL : prepare_links(path, p, 1);
+    if(l < 0)
+        return l;
     if(subject_path_check(p, H_SUBJECT_PATH_LIST) < 0)
         return VFS_EACCES;
     return readdir_path(p, index, out);
@@ -750,11 +862,15 @@ static int readdir_path(const char *p, int index, vfs_dirent_t *out) {
     return r;
 }
 
-static int create(char *path, int type) {
+/**
+ * A new name: a file or directory, or a symbolic link to target
+ */
+static int create(char *path, int type, uint32_t mode, const char *target) {
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
-    if(!prepare(path, p))
-        return VFS_EINVAL;
+    int l = prepare_links(path, p, 0);
+    if(l < 0)
+        return l;
     if(p[0] == 0)
         return VFS_EEXIST;
     if(subject_name_check(p) < 0)
@@ -769,11 +885,13 @@ static int create(char *path, int type) {
     if(r == VFS_OK) {
         if(m->readonly)
             r = VFS_EROFS;
+        else if(type == FS_LINK)
+            r = dir->ops->symlink ? dir->ops->symlink(dir, last, target) : -EPERM;
         else if(dir->ops->create == NULL)
             r = VFS_EACCES;
         else {
             vnode_t *vn = NULL;
-            r = dir->ops->create(dir, last, type, &vn);
+            r = dir->ops->create(dir, last, type, mode, &vn);
             if(r == VFS_OK)
                 vnode_put(vn);
         }
@@ -786,12 +904,125 @@ static int create(char *path, int type) {
     return r;
 }
 
-int vfs_mkdir(char *path) {
-    return create(path, FS_DIR);
+int vfs_mkdir(char *path, uint32_t mode) {
+    return create(path, FS_DIR, mode, NULL);
 }
 
 int vfs_touch(char *path) {
-    return create(path, FS_FILE);
+    return create(path, FS_FILE, 0644, NULL);
+}
+
+int vfs_symlink(char *path, const char *target) {
+    return create(path, FS_LINK, 0777, target);
+}
+
+/**
+ * link(2): a second name of the file oldpath, on the same mount. Who may use
+ * the new name may use the file, so the caller needs all rights to it
+ */
+int vfs_link(char *oldpath, char *newpath) {
+    char po[VFS_PATH_LEN], pn[VFS_PATH_LEN];
+    char last[VFS_NAME_MAX + 1];
+    int r = prepare_links(oldpath, po, 0);
+    if(r == VFS_OK)
+        r = prepare_links(newpath, pn, 0);
+    if(r < 0)
+        return r;
+    if(subject_path_check(po, H_SUBJECT_PATH_READ | H_SUBJECT_PATH_WRITE) < 0 || subject_name_check(pn) < 0)
+        return VFS_EACCES;
+    const char *ro, *rn;
+    mount_t *m = mount_get(po, &ro);
+    if(m == NULL)
+        return VFS_ENOENT;
+    mount_t *mn = mount_get(pn, &rn);
+    if(mn != m) {
+        if(mn)
+            mount_put(mn);
+        mount_put(m);
+        return VFS_EXDEV;
+    }
+    mutex_lock(m->lock);
+    vnode_t *vn = NULL, *dir = NULL;
+    r = walk(m, ro, &vn);
+    if(r == VFS_OK)
+        r = walk_parent(m, rn, &dir, last);
+    if(r == VFS_EBUSY)
+        r = VFS_EEXIST;             // the root of the mount
+    if(r == VFS_OK) {
+        if(m->readonly)
+            r = VFS_EROFS;
+        else if(dir->ops->link == NULL || vn->type == FS_DIR)
+            r = -EPERM;
+        else
+            r = dir->ops->link(dir, last, vn);
+    }
+    vnode_put(dir);
+    vnode_put(vn);
+    mutex_unlock(m->lock);
+    mount_put(m);
+    mount_put(m);
+    return r;
+}
+
+int vfs_readlink(char *path, char *buf, int size) {
+    char p[VFS_PATH_LEN];
+    vfs_stat_t st;
+    int r = prepare_links(path, p, 0);
+    if(r < 0)
+        return r;
+    if(!subject_path_visible(p))
+        return VFS_EACCES;
+    if((r = stat_path(p, &st)) < 0)
+        return r;
+    if(st.type != FS_LINK)
+        return VFS_EINVAL;
+    const char *rest;
+    mount_t *m = mount_get(p, &rest);
+    if(m == NULL)
+        return VFS_ENOENT;
+    mutex_lock(m->lock);
+    vnode_t *vn;
+    r = walk(m, rest, &vn);
+    if(r == VFS_OK) {
+        r = vn->type == FS_LINK ? vn->ops->readlink(vn, buf, size) : VFS_EINVAL;
+        vnode_put(vn);
+    }
+    mutex_unlock(m->lock);
+    mount_put(m);
+    return r;
+}
+
+/**
+ * chmod(2). Where no permissions are kept (FAT, tmpfs) it only has to exist
+ */
+int vfs_chmod(char *path, uint32_t mode) {
+    char p[VFS_PATH_LEN];
+    vfs_stat_t st;
+    int r = prepare_links(path, p, 1);
+    if(r < 0)
+        return r;
+    if(!subject_path_visible(p))
+        return VFS_EACCES;
+    if((r = stat_path(p, &st)) < 0)
+        return r;
+    const char *rest;
+    mount_t *m = mount_get(p, &rest);
+    if(m == NULL)
+        return VFS_OK;
+    mutex_lock(m->lock);
+    vnode_t *vn;
+    if(walk(m, rest, &vn) == VFS_OK) {
+        if(vn->ops->chmod) {
+            if(subject_path_check(p, H_SUBJECT_PATH_WRITE) < 0)
+                r = VFS_EACCES;
+            else
+                r = m->readonly ? VFS_EROFS : vn->ops->chmod(vn, mode);
+        }
+        vnode_put(vn);
+    }
+    mutex_unlock(m->lock);
+    mount_put(m);
+    return r;
 }
 
 /**
@@ -815,8 +1046,9 @@ int vfs_remove(char *path, int how) {
     vfs_dirent_t dent;
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
-    if(!prepare(path, p))
-        return VFS_EINVAL;
+    int l = prepare_links(path, p, 0);
+    if(l < 0)
+        return l;
     if(!(how & VFS_RM_KERNEL) && subject_name_check(p) < 0)
         return VFS_EACCES;
     how &= ~VFS_RM_KERNEL;
@@ -843,7 +1075,7 @@ int vfs_remove(char *path, int how) {
                 r = VFS_EACCES;
             else if(vn->type == FS_DIR && vn->refs > 1 && vn->ops->readdir && drv_readdir(vn, 0, &dent) == 1)
                 r = VFS_ENOTEMPTY;  // before EBUSY (an open directory), like Linux
-            else if(vn->refs > 1 && !((m->type->flags & FS_UNLINK_OPEN) && vn->type == FS_FILE))
+            else if(vn->refs > 1 && !((m->type->flags & FS_UNLINK_OPEN) && vn->type != FS_DIR))
                 r = VFS_EBUSY;      // open, or the current directory of a walk
             else {
                 pagecache_invalidate(vn);
@@ -865,8 +1097,11 @@ int vfs_remove(char *path, int how) {
 int vfs_rename(char *oldpath, char *newpath, int flags) {
     char po[VFS_PATH_LEN], pn[VFS_PATH_LEN];
     char oname[VFS_NAME_MAX + 1], nname[VFS_NAME_MAX + 1];
-    if(!prepare(oldpath, po) || !prepare(newpath, pn))
-        return VFS_EINVAL;
+    int l = prepare_links(oldpath, po, 0);
+    if(l == VFS_OK)
+        l = prepare_links(newpath, pn, 0);
+    if(l < 0)
+        return l;
     if(subject_name_check(po) < 0 || subject_name_check(pn) < 0)
         return VFS_EACCES;
     if(po[0] == 0 || pn[0] == 0 || is_mount_point(po) || is_mount_point(pn) ||
@@ -912,7 +1147,7 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
         else if(target && vn->type != FS_DIR && target->type == FS_DIR)
             r = VFS_EISDIR;
         else if(target && target->refs > 1 &&
-                !((m->type->flags & FS_UNLINK_OPEN) && target->type == FS_FILE))
+                !((m->type->flags & FS_UNLINK_OPEN) && target->type != FS_DIR))
             r = VFS_EBUSY;
         else if(m->readonly)
             r = VFS_EROFS;
@@ -968,17 +1203,21 @@ static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
  * O_APPEND, O_NONBLOCK, O_DIRECTORY, O_NOCTTY (O_CLOEXEC is the caller's).
  * Directories open read only (VFS_DIR)
  */
-static vfile_t *open_path(char *path, int flags, int checked, int *err);
+static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int *err);
 
 vfile_t *vfs_open_flags(char *path, int flags, int *err) {
-    return open_path(path, flags, 1, err);
+    return open_path(path, flags, 0644, 1, err);
+}
+
+vfile_t *vfs_open_mode(char *path, int flags, uint32_t mode, int *err) {
+    return open_path(path, flags, mode, 1, err);
 }
 
 vfile_t *vfs_open_kernel(char *path, int flags, int *err) {
-    return open_path(path, flags, 0, err);
+    return open_path(path, flags, 0644, 0, err);
 }
 
-static vfile_t *open_path(char *path, int flags, int checked, int *err) {
+static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int *err) {
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
     int dummy;
@@ -991,6 +1230,12 @@ static vfile_t *open_path(char *path, int flags, int checked, int *err) {
     }
     if((flags & O_TMPFILE) == O_TMPFILE || (flags & O_PATH)) {
         *err = -EOPNOTSUPP;
+        return NULL;
+    }
+    // The rules below are for the file the links lead to
+    int l = vfs_resolve(p, !(flags & O_NOFOLLOW) && (flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
+    if(l < 0) {
+        *err = l;
         return NULL;
     }
     int m_flags = (acc == O_RDONLY) ? VFS_READ : (acc == O_WRONLY) ? VFS_WRITE : (VFS_READ | VFS_WRITE);
@@ -1014,6 +1259,8 @@ static vfile_t *open_path(char *path, int flags, int checked, int *err) {
         m_flags |= VFS_NONBLOCK;
     if(flags & O_NOCTTY)
         m_flags |= VFS_NOCTTY;
+    if(flags & O_SYNC)              // its bits include O_DSYNC
+        m_flags |= VFS_SYNC;
 
     vfile_t *f = NULL;
     vnode_t *vn = NULL;
@@ -1037,13 +1284,15 @@ static vfile_t *open_path(char *path, int flags, int checked, int *err) {
                 else if(dir->ops->create == NULL || (checked && subject_name_check(p) < 0))
                     r = VFS_EACCES;
                 else
-                    r = dir->ops->create(dir, last, FS_FILE, &vn);
+                    r = dir->ops->create(dir, last, FS_FILE, mode, &vn);
                 vnode_put(dir);
             } else if(r == VFS_EBUSY) {
                 r = VFS_EISDIR;     // the root of the mount
             }
         }
-        if(r == VFS_OK && vn->type == FS_DIR) {
+        if(r == VFS_OK && vn->type == FS_LINK) {
+            r = -ELOOP;     // O_NOFOLLOW, or made after the links were resolved
+        } else if(r == VFS_OK && vn->type == FS_DIR) {
             if(acc != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))
                 r = VFS_EISDIR;
             else if((f = open_dir(vn, p, flags, &r)) != NULL)
@@ -1215,6 +1464,17 @@ static int64_t fill_gap(vfile_t *f, uint64_t off) {
     return 0;
 }
 
+/**
+ * The result of a write of done bytes: with O_SYNC they are on the disk first
+ */
+static int64_t write_through(vfile_t *f, int64_t done) {
+    mount_t *m = f->vn->mnt;
+    if(!(f->mode & VFS_SYNC) || m->type->sync == NULL)
+        return done;
+    int r = m->type->sync(m, VFS_SYNC_DATA);
+    return r < 0 ? r : done;
+}
+
 int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
     if(f == NULL)
         return -EBADF;
@@ -1235,6 +1495,8 @@ int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
         f->pos += r;
     if(n > 0 && !f->vn->fops->stream)
         pagecache_invalidate(f->vn);
+    if(r > 0)
+        r = write_through(f, r);
     if(lock)
         mutex_unlock(m->lock);
     return r;
@@ -1281,6 +1543,8 @@ int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     int64_t r = f->vn->fops->write(f, buf, off, n);
     if(n > 0)
         pagecache_invalidate(f->vn);
+    if(r > 0)
+        r = write_through(f, r);
     if(lock)
         mutex_unlock(m->lock);
     return r;
@@ -1394,19 +1658,96 @@ int vfs_fstat(vfile_t *f, vfs_stat_t *st) {
         return -EBADF;
     memset(st, 0, sizeof(*st));
     vnode_t *vn = f->vn;
-    st->type = vn->type;
-    st->size = (vn->type == FS_FILE) ? vfs_fsize(f) : 0;
-    st->date = vn->date;
-    st->time = vn->time;
     if(vn->mnt == vdir_mnt) {
+        st->type = FS_DIR;
         st->mode = S_IFDIR | 0755;
         st->ino = path_ino(f->dpath ? f->dpath : "");
-    } else {
-        st->mode = node_mode(vn);
-        st->ino = vn->ino;
-        st->dev = vfs_mount_dev(vn->mnt);
+        return VFS_OK;
     }
+    int lock = vn->ops && vn->ops->stat;
+    if(lock)
+        mutex_lock(vn->mnt->lock);
+    fill_stat(vn, st);
+    st->size = (vn->type == FS_FILE) ? vfs_fsize(f) : 0;
+    if(lock)
+        mutex_unlock(vn->mnt->lock);
+    st->dev = vfs_mount_dev(vn->mnt);
     return VFS_OK;
+}
+
+/**
+ * fchmod: of a file open for writing, or a directory the caller may write
+ */
+int vfs_fchmod(vfile_t *f, uint32_t mode) {
+    if(f == NULL)
+        return -EBADF;
+    vnode_t *vn = f->vn;
+    if(vn->ops == NULL || vn->ops->chmod == NULL)
+        return VFS_OK;
+    if(subject_current() && !(f->mode & VFS_WRITE) &&
+       !(f->dpath && subject_path_check(f->dpath, H_SUBJECT_PATH_WRITE) == 0))
+        return VFS_EACCES;
+    mutex_lock(vn->mnt->lock);
+    int r = vn->mnt->readonly ? VFS_EROFS : vn->ops->chmod(vn, mode);
+    mutex_unlock(vn->mnt->lock);
+    return r;
+}
+
+/* ------------------------------------------------------------------------- */
+/* To the disk                                                               */
+/* ------------------------------------------------------------------------- */
+
+int vfs_fsync(vfile_t *f) {
+    if(f == NULL)
+        return -EBADF;
+    mount_t *m = f->vn->mnt;
+    if(m->type->sync == NULL)
+        return VFS_OK;
+    mutex_lock(m->lock);
+    int r = m->type->sync(m, VFS_SYNC_DATA);
+    mutex_unlock(m->lock);
+    return r;
+}
+
+/**
+ * sync of every mount, waiting at most wait_ms for one that is busy. The mount
+ * isn't counted as in use: an unmount meanwhile would fail for no reason anybody
+ * sees. Its lock keeps it there, taken with mounts_lock held (a trylock: the
+ * order of the two is the other way round)
+ */
+static void sync_mounts(int how, int wait_ms) {
+    for(int i = 0; i < MAX_MOUNTS; i++) {
+        for(int waited = 0; ; waited += 10) {
+            mutex_lock(&mounts_lock);
+            mount_t *m = mount_slot[i];
+            if(m && m->type->sync == NULL)
+                m = NULL;
+            int locked = m && mutex_trylock(m->lock);
+            mutex_unlock(&mounts_lock);
+            if(locked) {
+                m->type->sync(m, how);
+                mutex_unlock(m->lock);
+            }
+            if(m == NULL || locked || waited >= wait_ms)
+                break;
+            sleep_ms(10);
+        }
+    }
+}
+
+void vfs_sync_all(int how) {
+    sync_mounts(how, 10000);
+}
+
+static void sync_main() {
+    while(1) {
+        sleep_ms(VFS_TICK_MS);
+        sync_mounts(VFS_SYNC_TICK, 0);
+    }
+}
+
+void vfs_sync_start() {
+    start_kernel_proc("sync", &sync_main);
 }
 
 /**

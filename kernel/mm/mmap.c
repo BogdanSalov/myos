@@ -522,6 +522,8 @@ static int do_mmap_sync(uint64_t addr, uint64_t len) {
         uint64_t from = a->start > addr ? a->start : addr;
         uint64_t to = a->end < end ? a->end : end;
         int e = write_back(a, p->pdir, from, to);
+        if(e == 0 && a->file && (a->flags & MAP_SHARED))
+            e = vfs_fsync(a->file);
         if(e < 0)
             err = e;
     }

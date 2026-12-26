@@ -66,6 +66,19 @@ void mutex_lock(mutex_t *m) {
     }
 }
 
+int mutex_trylock(mutex_t *m) {
+    int pid = current_pid();
+    uint64_t flags = spin_lock_irqsave(&m->lock);
+    int taken = !m->locked || m->owner == pid;
+    if(taken) {
+        m->depth = m->locked ? m->depth + 1 : 1;
+        m->locked = 1;
+        m->owner = pid;
+    }
+    spin_unlock_irqrestore(&m->lock, flags);
+    return taken;
+}
+
 void mutex_unlock(mutex_t *m) {
     uint64_t flags = spin_lock_irqsave(&m->lock);
     if(m->locked && --m->depth <= 0) {

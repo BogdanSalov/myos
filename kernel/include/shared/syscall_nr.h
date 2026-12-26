@@ -87,8 +87,10 @@
 #define SYS_RMDIR           84      // rmdir(path)
 #define SYS_CREAT           85      // creat(path, mode)
 #define SYS_UNLINK          87      // unlink(path)
-#define SYS_READLINK        89      // readlink(path, buf, size): no links (EINVAL)
-#define SYS_CHMOD           90      // chmod(path, mode): no permissions kept
+#define SYS_LINK            86      // link(old, new)
+#define SYS_SYMLINK         88      // symlink(target, path): filesystems with links (ext4)
+#define SYS_READLINK        89      // readlink(path, buf, size)
+#define SYS_CHMOD           90      // chmod(path, mode): kept by ext4, asked by nobody
 #define SYS_FCHMOD          91
 #define SYS_CHOWN           92      // chown(path, uid, gid): only 0 (or -1)
 #define SYS_FCHOWN          93
@@ -112,6 +114,7 @@
 #define SYS_ARCH_PRCTL      158     // arch_prctl(code, addr): ARCH_SET_FS / ARCH_GET_FS (TLS)
 #define SYS_SETRLIMIT       160     // setrlimit(resource, rlimit *): only the current values
 #define SYS_MOUNT           165     // mount(source, target, fstype, flags, data): flags, data ignored
+#define SYS_SYNC            162     // sync()
 #define SYS_UMOUNT2         166     // umount2(target, flags): flags must be 0
 #define SYS_REBOOT          169     // reboot(LINUX_REBOOT_MAGIC1, MAGIC2, cmd, arg)
 #define SYS_GETTID          186     // gettid() -> the id of the calling thread
@@ -132,6 +135,8 @@
 #define SYS_NEWFSTATAT      262     // newfstatat(dirfd, path, struct stat *, flags): AT_EMPTY_PATH
 #define SYS_UNLINKAT        263     // unlinkat(dirfd, path, flags): AT_REMOVEDIR
 #define SYS_RENAMEAT        264     // renameat(olddirfd, old, newdirfd, new)
+#define SYS_LINKAT          265     // linkat(olddirfd, old, newdirfd, new, flags)
+#define SYS_SYMLINKAT       266     // symlinkat(target, dirfd, path)
 #define SYS_READLINKAT      267     // readlinkat(dirfd, path, buf, size)
 #define SYS_FCHMODAT        268     // fchmodat(dirfd, path, mode)
 #define SYS_FACCESSAT       269     // faccessat(dirfd, path, mode, flags)

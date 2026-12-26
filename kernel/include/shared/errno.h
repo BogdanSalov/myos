@@ -50,12 +50,14 @@
 #define ENOSPC          28  // no space left on the device
 #define ESPIPE          29  // can't seek (pipe, terminal)
 #define EROFS           30  // read only filesystem
+#define EMLINK          31  // too many links
 #define EPIPE           32  // the other end of the pipe is closed
 #define ERANGE          34  // result too large (a buffer too small)
 #define EDEADLK         35  // the thread would wait for itself (pthread)
 #define ENAMETOOLONG    36  // name too long
 #define ENOSYS          38  // not implemented
 #define ENOTEMPTY       39  // directory not empty
+#define ELOOP           40  // too many symbolic links
 #define ELIBBAD         80  // the program interpreter (dynamic linker) is broken
 #define ENOTSOCK        88  // not a socket
 #define EDESTADDRREQ    89  // a datagram without a destination (not connected)
