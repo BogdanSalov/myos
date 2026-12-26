@@ -138,6 +138,8 @@ typedef struct mx_channel_call_args {
 
 // VMO
 #define MX_VMO_MAX_SIZE     (256ULL << 20)
+// mx_vmo_create_child options
+#define MX_VMO_CHILD_SNAPSHOT 1u        // copy-on-write
 // mx_vmo_map options: permissions (the same bits as PROT_*) and placement
 #define MX_VM_PERM_READ     0x1u
 #define MX_VM_PERM_WRITE    0x2u

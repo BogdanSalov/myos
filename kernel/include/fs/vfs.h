@@ -115,6 +115,7 @@ typedef struct {
 struct vnode;
 struct vfile;
 struct mount;
+struct memobj;
 
 typedef struct vnode_ops {
     // Directories. lookup and create return a referenced vnode in *out
@@ -156,6 +157,8 @@ typedef struct file_ops {
     // Files kept in memory pages (tmpfs): the page at off (allocated if missing), so
     // MAP_SHARED maps the file's own page in every process
     int (*mmap_page) (struct vfile *f, uint64_t off, uint64_t *phys);  // optional
+    // The memory object that is the file (vmofs): MAP_SHARED maps it
+    struct memobj *(*memobj) (struct vfile *f);                        // optional
     // poll: POLLIN, POLLOUT, POLLHUP, POLLERR (kernel/include/shared/poll.h) as they are now
     // (optional: always ready). Whoever changes them calls poll_notify (kernel/fs/poll.c)
     int (*poll) (struct vfile *f);

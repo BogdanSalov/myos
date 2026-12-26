@@ -350,8 +350,9 @@ void delete_address_space(page_dir_t *pml4) {
                 void *batch[PMM_BATCH];
                 unsigned n = 0;
                 for(int l = 0; l < 512; l++) {
-                    // Device memory (mmap of /dev/fb) is not the pmm's
-                    if((pt[l] & PAGE_PRESENT) && !(pt[l] & PAGE_DEVICE))
+                    // Device memory (mmap of /dev/fb) is not the pmm's,
+                    // an object's page is the object's
+                    if((pt[l] & PAGE_PRESENT) && !(pt[l] & (PAGE_DEVICE | PAGE_OBJECT)))
                         batch[n++] = (void *)(pt[l] & PAGE_FRAME_MASK);
                     if(n == PMM_BATCH) {
                         pmm_free_batch(batch, n);
@@ -409,7 +410,8 @@ page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
                 uint64_t irq = spin_lock_irqsave(&cow_lock);
                 for(int l = 0; l < 512; l++) {
                     uint64_t e = pt[l];
-                    if(!(e & PAGE_PRESENT))
+                    // An object's page: the child's area finds it on the first touch
+                    if(!(e & PAGE_PRESENT) || (e & PAGE_OBJECT))
                         continue;
                     vmm_addr_t virt = base | ((uint64_t) l << 12);
                     uint64_t frame = e & PAGE_FRAME_MASK;
@@ -538,7 +540,7 @@ uint64_t *vmm_pte(page_dir_t *pdir, vmm_addr_t virt) {
 
 /**
  * munmap: removes the user pages of [start, end) (page aligned). Memory pages lose
- * a reference (freed by the last owner), device pages are only unmapped. Page
+ * a reference (freed by the last owner), device and object pages are only unmapped. Page
  * tables stay: another thread of the process may be filling one of them right
  * now (a page fault next to the range). See vmm_take_empty_tables
  */
@@ -577,11 +579,11 @@ void vmm_unmap_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end) {
             // replacing the frame (vmm_cow_fault)
             uint64_t old = __atomic_exchange_n(pte, 0, __ATOMIC_ACQ_REL);
             stale = 1;
-            if(!(old & PAGE_DEVICE))
+            if(!(old & (PAGE_DEVICE | PAGE_OBJECT)))
                 batch[nb++] = (void *) (old & PAGE_FRAME_MASK);
         }
     }
-    // The device pages too: one flush for the range
+    // The device and object pages too: one flush for the range
     if(stale)
         tlb_flush_user(pdir, batch_start, end);
     pmm_free_batch(batch, nb);
@@ -632,7 +634,8 @@ int vmm_take_empty_tables(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, vo
 /**
  * mprotect: new rights for the mapped user pages of [start, end) (PROT_* bits:
  * 1 read, 2 write). PROT_NONE keeps the page but takes it away from user mode.
- * A private page shared copy-on-write becomes copy-on-write again, not writable
+ * A private page shared copy-on-write becomes copy-on-write again, not writable;
+ * a page of an object is made writable by the next write to it (mmap_fault)
  */
 void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int prot) {
     uint64_t flags = spin_lock_irqsave(&cow_lock);
@@ -658,7 +661,7 @@ void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int p
                 e |= vmm_nx_flag();
             if(prot & 7)
                 e |= PAGE_USER;
-            if(prot & 2) {
+            if((prot & 2) && !(e & PAGE_OBJECT)) {
                 if((e & (PAGE_DEVICE | PAGE_SHARED)) || !pmm_shared((void *) (e & PAGE_FRAME_MASK)))
                     e |= PAGE_RW;
                 else
@@ -668,6 +671,33 @@ void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int p
     }
     tlb_flush_user(pdir, start, end);
     spin_unlock_irqrestore(&cow_lock, flags);
+}
+
+void vmm_unmap_object_page(page_dir_t *pdir, vmm_addr_t virt) {
+    uint64_t *pte = get_pte(pdir, virt, 0, 0);
+    if(pte && (__atomic_exchange_n(pte, 0, __ATOMIC_ACQ_REL) & PAGE_PRESENT))
+        tlb_flush_user(pdir, virt, virt + PAGE_SIZE);
+}
+
+void vmm_protect_object_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end) {
+    int changed = 0;
+    uint64_t *pt = NULL;
+    for(vmm_addr_t v = start; v < end; v += PAGE_SIZE) {
+        if(v == start || !PT_INDEX(v)) {
+            pt = get_pte(pdir, v & ~(vmm_addr_t) 0x1fffff, 0, 0);
+            if(!pt) {
+                v = (v | 0x1fffff) + 1 - PAGE_SIZE;
+                continue;
+            }
+        }
+        uint64_t *pte = &pt[PT_INDEX(v)];
+        if((*pte & (PAGE_PRESENT | PAGE_RW)) == (PAGE_PRESENT | PAGE_RW)) {
+            __atomic_fetch_and(pte, ~(uint64_t) PAGE_RW, __ATOMIC_ACQ_REL);
+            changed = 1;
+        }
+    }
+    if(changed)
+        tlb_flush_user(pdir, start, end);
 }
 
 /**

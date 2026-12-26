@@ -32,7 +32,7 @@ static const hw_bus_t *const buses[] = { &pci_hw_bus };
 typedef struct dma_pin {
     kobject_t obj;
     hwdev_t *dev;              // referenced
-    vfile_t *pages;                 // holds the VMO's pages; NULL: released (dev->lock)
+    memobj_t *pages;                // the VMO's memory, pinned; NULL: released (dev->lock)
     uint64_t offset, len;
     struct dma_pin *next;           // in dev->orphans, which has a reference
 } dma_pin_t;
@@ -40,11 +40,11 @@ typedef struct dma_pin {
 // The device doesn't use them any more (whoever comes first frees them)
 static void release_pages(dma_pin_t *p) {
     mutex_lock(&p->dev->lock);
-    vfile_t *pages = p->pages;
+    memobj_t *pages = p->pages;
     p->pages = NULL;
     mutex_unlock(&p->dev->lock);
     if(pages)
-        vfs_close(pages);
+        vmo_unpin(pages);
 }
 
 /* ---- The device object ---- */
@@ -341,15 +341,15 @@ static const kobject_ops_t dma_pin_ops = {
 };
 
 /**
- * The pieces of [a->offset, + a->len) of the pages f holds, into the program's
+ * The pieces of [a->offset, + a->len) of the pinned object o, into the program's
  * a->segs: a->num_segs. 0 or -errno
  */
-static int find_segments(vfile_t *f, h_dma_pin_args_t *a) {
+static int find_segments(memobj_t *o, h_dma_pin_args_t *a) {
     h_dma_seg_t *out = (h_dma_seg_t *) a->segs;
     h_dma_seg_t seg = { 0, 0 };
     a->num_segs = 0;
     for(uint64_t off = a->offset; off < a->offset + a->len; off += PAGE_SIZE) {
-        uint64_t phys = vmo_page(f, off / PAGE_SIZE);
+        uint64_t phys = memobj_pinned_page(o, off / PAGE_SIZE);
         if(phys == 0)
             return -ENOMEM;
         if(phys + PAGE_LOW > a->max_addr)
@@ -381,12 +381,12 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
         return (uint64_t) (int64_t) r;
     uint32_t need = ((a.options & H_DMA_READ) ? H_RIGHT_READ : 0) | ((a.options & H_DMA_WRITE) ? H_RIGHT_WRITE : 0);
     kobject_t *vmo;
-    vfile_t *pages = NULL;
+    memobj_t *pages = NULL;
     dma_pin_t *p = NULL;
     r = handle_get(get_cur_proc(), a.vmo, H_TYPE_VMO, need, &vmo, NULL);
     if(r == 0) {
         uint64_t size = (vmo_object_size(vmo) + PAGE_LOW) & ~PAGE_LOW;
-        if(a.offset >= size || a.len > size - a.offset || (pages = vmo_hold_pages(vmo)) == NULL)
+        if(a.offset >= size || a.len > size - a.offset || (pages = vmo_pin(vmo)) == NULL)
             r = -EINVAL;
         kobj_put(vmo);
     }
@@ -398,7 +398,7 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
         r = -ENOMEM;
     if(r < 0) {
         if(pages)
-            vfs_close(pages);
+            vmo_unpin(pages);
         kobj_put(&dev->obj);
         return (uint64_t) (int64_t) r;
     }
@@ -410,7 +410,7 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
     kobj_init(&p->obj, H_TYPE_DMA, &dma_pin_ops, 0);
     r = handle_create(get_cur_proc(), &p->obj, H_RIGHTS_DMA);
     if(r < 0) {
-        vfs_close(pages);           // the device never heard of it
+        vmo_unpin(pages);           // the device never heard of it
         p->pages = NULL;
     }
     kobj_put(&p->obj);

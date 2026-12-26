@@ -8,6 +8,8 @@
  *     wait started (fork): the address doesn't change, the physical page does
  *   - shared (a MAP_SHARED page, PAGE_SHARED in its page table entry): space 0
  *     and the physical address, the same in every process that maps the page
+ *   - in a memory object (PAGE_OBJECT): the object and the offset in it. Not the
+ *     physical address: a clone of the object may change it
  * FUTEX_WAIT reads the word (through its physical page: no page fault with a
  * lock held) under sched_lock (the page tables stay) and its queue's lock, and
  * goes into the queue under them, so a FUTEX_WAKE (which takes the queue's lock)
@@ -20,6 +22,8 @@
 #include <proc/mutex.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
+#include <mm/mmap.h>
+#include <mm/memobj.h>
 #include <arch/x86_64/clock.h>
 #include <shared/errno.h>
 #include <shared/time.h>
@@ -49,6 +53,11 @@ static uint32_t *key_of(page_dir_t *pdir, uint64_t uaddr, int private, fkey_t *k
     if(!private && (*pte & PAGE_SHARED)) {
         k->space = 0;
         k->addr = phys;
+    } else if(!private && (*pte & PAGE_OBJECT)) {
+        memobj_t *obj;
+        if(!mmap_object_at(get_cur_proc(), uaddr, &obj, &k->addr))
+            return NULL;
+        k->space = (uint64_t) obj;
     } else {
         k->space = (uint64_t) pdir;
         k->addr = uaddr;

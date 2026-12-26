@@ -2179,6 +2179,7 @@ static const syscall_t myos_syscalls[] = {
     [SYS_SURFACE_CREATE - SYS_MYOS_BASE] = CALL(sys_surface_create),
     [SYS_SURFACE_GET_VMO - SYS_MYOS_BASE] = CALL(sys_surface_get_vmo),
     [SYS_SURFACE_INFO - SYS_MYOS_BASE] = CALL(sys_surface_info),
+    [SYS_VMO_CREATE_CHILD - SYS_MYOS_BASE] = CALL(sys_vmo_create_child),
     [SYS_VMO_FROM_FD - SYS_MYOS_BASE] = CALL(sys_vmo_from_fd),
     // The fd <-> handle bridge (kernel/proc/handle_fd.c)
     [SYS_H_FROM_FD - SYS_MYOS_BASE] = CALL(sys_h_from_fd),
