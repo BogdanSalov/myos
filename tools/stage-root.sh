@@ -23,8 +23,10 @@ for program in ${MYOS_PROGRAMS-$(find build/bin/system build/bin/apps -type f)};
     stage "$program" "${program#build/bin/}"
 done
 # Only of the programs that are there: the video player needs FFmpeg (apps/video/build.mk)
+# The program has the name of its directory, the .desktop may have another one (term/terminal.desktop)
 for desktop in apps/*/*.desktop; do
-    if [ -f "$dest/${desktop%.desktop}" ]; then
+    app=${desktop%/*}
+    if [ -f "$dest/$app/${app##*/}" ]; then
         stage "$desktop" "$desktop"
     fi
 done
