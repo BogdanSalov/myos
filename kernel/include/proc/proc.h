@@ -141,9 +141,9 @@ typedef struct proc_start_opts {
 } proc_start_opts_t;
 int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err);
-int proc_fork(struct regs *r);
-int proc_fork_vfork(struct regs *r, uint64_t stack);   // vfork: the child on stack
-void proc_vfork_wait(int pid);                          // the parent: until exec or exit
+// fork: the child's pid, or -errno. The child on stack (0: the caller's address)
+int proc_fork(const struct regs *r, uint64_t stack, int vfork);
+void proc_vfork_wait(int pid);                          // vfork, the parent: until exec or exit
 // exec: a new program in the current process (args, env in kernel memory)
 int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *env);
 // pid 1 (a kernel process) becomes the user program init: only returns on error

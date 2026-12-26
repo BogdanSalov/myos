@@ -1671,7 +1671,7 @@ typedef struct {
 typedef uint64_t (*syscall_frame_func)(struct regs *);
 
 static uint64_t sys_fork(struct regs *r) {
-    return R(proc_fork(r));
+    return R(proc_fork(r, 0, 0));
 }
 
 /* clone(flags, stack, ptid, ctid, tls): the new thread or process starts from a
@@ -1972,7 +1972,7 @@ static uint64_t sys_sigaltstack(struct regs *r) {
 /* vfork(): fork, and the parent waits until the child runs exec or ends (the
  * memory is a copy-on-write one, not shared like on Linux) */
 static uint64_t sys_vfork(struct regs *r) {
-    int pid = proc_fork_vfork(r, r->rsp);
+    int pid = proc_fork(r, 0, 1);
     if(pid > 0)
         proc_vfork_wait(pid);
     return R(pid);

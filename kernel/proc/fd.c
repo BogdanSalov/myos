@@ -82,6 +82,15 @@ vfile_t *fd_borrow(int fd) {
     return f;
 }
 
+void fd_table_copy(process_t *dst, process_t *src) {
+    uint64_t fl = spin_lock_irqsave(&src->fd_lock);
+    for(int i = 0; i < PROC_MAX_FILES; i++) {
+        dst->files[i] = vfs_dup((vfile_t *) src->files[i]);
+        dst->fd_flags[i] = src->fd_flags[i];
+    }
+    spin_unlock_irqrestore(&src->fd_lock, fl);
+}
+
 // At the end of a system call (interrupts on: the last close may sleep)
 void fd_release_borrowed() {
     thread_t *t = get_cur_thread();

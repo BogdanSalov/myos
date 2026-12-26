@@ -48,6 +48,7 @@
 #include <proc/handle.h>
 #include <proc/task.h>
 #include <proc/subject.h>
+#include <proc/fd.h>
 #include <myos_paths.h>
 
 static int exec_single_thread(process_t *p);
@@ -652,76 +653,47 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
     return process_launch(proc);
 }
 
+// What fork gives the child p of me besides memory, descriptors and a thread. Its
+// pending signals, alarm and handles are not among it
+static void posix_inherit(process_t *p, process_t *me, thread_t *caller) {
+    proc_inherit_session(p, me);
+    p->background = me->background;
+    p->umask = me->umask;
+    memcpy(p->sig_handler, me->sig_handler, sizeof(p->sig_handler));
+    memcpy(p->sig_restorer, me->sig_restorer, sizeof(p->sig_restorer));
+    memcpy(p->sig_flags, me->sig_flags, sizeof(p->sig_flags));
+    memcpy(p->sig_act_mask, me->sig_act_mask, sizeof(p->sig_act_mask));
+    p->thread_list->alt_sp = caller->alt_sp;        // sigaltstack: in the copied memory
+    p->thread_list->alt_size = caller->alt_size;
+}
+
 /**
- * fork(): a copy of the current program. r is the frame of its system call: the
- * child returns from the same call with 0 in rax. The memory is shared copy-on-write
- * (aspace_clone), the open files are shared (like dup), the signal handlers and the
- * blocked signals are kept; pending signals and the alarm are not.
+ * fork(): a copy of the current program, made with the operations every process is
+ * made with. r is the frame of its system call: the child returns from the
+ * same call with 0 in rax, on stack (0: the same address as the caller's). Only the
+ * calling thread goes to the child (POSIX). vfork: the caller goes on to
+ * proc_vfork_wait; the child's memory is a copy all the same.
  * Returns the child's pid, or -errno
  */
-static int fork_common(struct regs *r, int vfork) {
+int proc_fork(const struct regs *r, uint64_t stack, int vfork) {
     process_t *me = get_cur_proc();
     if(me == NULL || proc_is_kernel(me))
         return -EPERM;
     aspace_t *as = aspace_clone(me->as);
-    process_t *proc = as ? process_new(me->name, as, me->subject) : NULL;
-    if(proc == NULL)
+    process_t *p = as ? process_new(me->name, as, me->subject) : NULL;
+    if(p == NULL)
         return -ENOMEM;
-    proc_inherit_session(proc, me);
-    proc->background = me->background;
-    proc->umask = me->umask;
-    proc->vfork_pending = vfork;
-    thread_t *parent_thread = get_cur_thread();
-    memcpy(proc->sig_handler, me->sig_handler, sizeof(proc->sig_handler));
-    memcpy(proc->sig_restorer, me->sig_restorer, sizeof(proc->sig_restorer));
-    memcpy(proc->sig_flags, me->sig_flags, sizeof(proc->sig_flags));
-    memcpy(proc->sig_act_mask, me->sig_act_mask, sizeof(proc->sig_act_mask));
-    
-    // Only the calling thread goes to the child (POSIX)
-    thread_t *thread = proc->thread_list;
-    thread->time = parent_thread->time;
-    thread->sig_mask = parent_thread->sig_mask;     // the forking thread's mask
-    thread->alt_sp = parent_thread->alt_sp;         // and its sigaltstack
-    thread->alt_size = parent_thread->alt_size;
-    thread->fs_base = parent_thread->fs_base;       // its TLS (the memory is copied)
-    sched_copy_affinity(thread, parent_thread);
-    // The program's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
-    fpu_save(thread->fpu);
-    
-    uint64_t fl = spin_lock_irqsave(&me->fd_lock);
-    for(int i = 0; i < PROC_MAX_FILES; i++) {
-        if(me->files[i]) {
-            proc->files[i] = vfs_dup((vfile_t *) me->files[i]);
-            proc->fd_flags[i] = me->fd_flags[i];
-        }
-    }
-    spin_unlock_irqrestore(&me->fd_lock, fl);
-    
-    // The child "returns" from the system call with the parent's registers
-    struct regs *cr = (struct regs *) (thread->stack_kernel_limit - sizeof(struct regs));
-    *cr = *r;
-    cr->rax = 0;
-    thread->esp_kernel = (uint64_t) cr;
-    return process_launch(proc);
+    posix_inherit(p, me, get_cur_thread());
+    fd_table_copy(p, me);
+    thread_copy_context(p->thread_list, r, stack);
+    p->vfork_pending = vfork;
+    return process_launch(p);
 }
 
-int proc_fork(struct regs *r) {
-    return fork_common(r, 0);
-}
-
-/**
- * vfork / clone(CLONE_VM | CLONE_VFORK): a fork whose child starts on stack
- * (its own copy of the memory: copy-on-write, not shared), and the parent
- * waits in proc_vfork_wait until the child runs exec or ends
+/*
+ * vfork / clone(CLONE_VM | CLONE_VFORK): the parent waits until the child runs exec
+ * or ends
  */
-int proc_fork_vfork(struct regs *r, uint64_t stack) {
-    uint64_t sp = r->rsp;
-    r->rsp = stack;
-    int pid = fork_common(r, 1);
-    r->rsp = sp;
-    return pid;
-}
-
 void proc_vfork_wait(int pid) {
     process_t *me = get_cur_proc();
     while(!proc_interrupted(me)) {

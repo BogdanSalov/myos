@@ -21,6 +21,8 @@ int fd_install(process_t *p, int min, vfile_t *f, int cloexec);
 vfile_t *fd_remove(process_t *p, int fd);
 // dup2: f goes to fd; returns the file that was there (to vfs_close) or NULL
 vfile_t *fd_replace(process_t *p, int fd, vfile_t *f, int cloexec);
+// fork: dst, that nobody sees yet, gets the descriptors of src (the same open files)
+void fd_table_copy(process_t *dst, process_t *src);
 // The file of fd of the current process for the running system call: the
 // reference is dropped by fd_release_borrowed when the call ends
 vfile_t *fd_borrow(int fd);
