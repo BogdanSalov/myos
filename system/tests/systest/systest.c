@@ -4349,21 +4349,17 @@ static int gui_shell_child() {
     check("compositor shell: a popup above the panel", pop != NULL && pop->x == 0 && pop->y == sh - 130);
     gui_destroy(pop);
     check("compositor shell: the window list", gui_watch_windows(1) == 0);
-    mx_handle_t kb = MX_HANDLE_INVALID;
-    mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb);
-    INJECT(kb, EV(EV_KEY, KC_SYSRQ, 1), EV(EV_KEY, KC_SYSRQ, 0), EV(EV_SYN, SYN_REPORT, 0));
-    check("compositor shell: Print Screen comes to the watcher", gui_wait(&ev, GUI_SHORTCUT, 1000) &&
-          ev.code == KC_SYSRQ);
-    mx_handle_close(kb);
     FILE *f = fopen(GUISHELL_READY, "w");
     if(f)
         fclose(f);
     uint32_t id = 0;
-    int stage = 0;
+    int stage = 0, hotkeys = 0;
     unsigned long end = ticks() + 45000;
     while(stage < 4 && ticks() < end) {
         if(gui_event(&ev, 100) != 1)
             continue;
+        if(ev.type == GUI_HOTKEY)
+            hotkeys = hotkeys * 10 + (ev.code == KC_VOLUMEUP ? ev.value : 9);
         if(stage == 3 && ev.type == GUI_WINDOW_GONE && ev.code == id)
             stage = 4;
         if(ev.type != GUI_WINDOW || strcmp(ev.text, "tracked") != 0)
@@ -4380,10 +4376,13 @@ static int gui_shell_child() {
         }
     }
     check("compositor shell: minimize and activate another program's window, see it go", stage == 4);
-    f = fopen(GUISHELL_RESULT, "w");
+    check("compositor shell: a volume key comes as GUI_HOTKEY, pressed and repeated", hotkeys == 12);
+    // Renamed when complete: the reader waits for the name
+    f = fopen(GUISHELL_RESULT ".new", "w");
     if(f) {
         fprintf(f, "%d\n", failed - failed0);
         fclose(f);
+        rename(GUISHELL_RESULT ".new", GUISHELL_RESULT);
     }
     while(gui_event(&ev, 1000) >= 0)      // until the compositor ends
         ;
@@ -4435,6 +4434,15 @@ static void test_compositor_shell() {
           ev.value == (GUI_STATE_MAXIMIZED | GUI_STATE_MINIMIZED));
     check("compositor shell: and activates it", gui_wait(&ev, GUI_STATE, 3000) && ev.value == GUI_STATE_MAXIMIZED &&
           gui_wait(&ev, GUI_FOCUS, 1000) && ev.value == 1);
+    mx_handle_t kb = MX_HANDLE_INVALID;
+    int have_kb = mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == 0;
+    check("compositor: test can inject keys", have_kb);
+    // The volume key goes to the shell only, F5 to the window
+    if(have_kb)
+        INJECT(kb, EV(EV_KEY, KC_VOLUMEUP, 1), EV(EV_KEY, KC_VOLUMEUP, 2), EV(EV_KEY, KC_VOLUMEUP, 0),
+               EV(EV_KEY, KC_F5, 1), EV(EV_KEY, KC_F5, 0), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor shell: the window gets F5 but not the volume key",
+          gui_wait(&ev, GUI_KEY, 1000) && ev.code == KC_F5 && ev.value == 1);
     if(w)
         gui_destroy(w);
     int result = -1;
@@ -4450,10 +4458,6 @@ static void test_compositor_shell() {
     }
     check("compositor shell: privileged shell checks passed", result == 0);
     gui_disconnect();
-
-    mx_handle_t kb = MX_HANDLE_INVALID;
-    int have_kb = mx_input_connect(MX_INPUT_KEYBOARD, 0, &kb) == 0;
-    check("compositor: test can inject shutdown shortcut", have_kb);
 
     /*
      * init runs a verifier after the compositor exits. Save the client result

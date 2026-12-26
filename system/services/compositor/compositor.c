@@ -31,6 +31,7 @@
  *    pointer (or the one a button was pressed in, until it is released). A
  *    program can't take the keyboard from another one the user works with:
  *    its window opens behind and is marked in the window list (policy.c)
+ *    The volume keys and Print Screen go to the watchers (GUI_HOTKEY) instead, if there are any
  *  - full screen (GUI_FULLSCREEN, F11 in the programs that offer it): the
  *    window goes to 0,0 without a frame and gets the size of the screen; while
  *    it is the top window only its buffer is copied to the screen (and the
@@ -39,8 +40,8 @@
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
- *  - Print Screen: GUI_SHORTCUT to the shell, which starts /apps/screenshot;
- *    that program gets the picture with GUI_CAPTURE, like any other
+ *  - a client gets a picture of the screen with GUI_CAPTURE (/apps/screenshot,
+ *    which the shell starts for Print Screen)
  *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c: the
  *    layouts of /config/input/keyboard.cfg, switched by Alt+Shift (or as configured) or by
  *    the shell (GUI_KEYBOARD); watchers get GUI_LAYOUT

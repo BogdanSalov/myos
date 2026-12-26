@@ -189,9 +189,13 @@ typedef struct input_event {
 #define KC_RIGHTMETA    126
 #define KC_COMPOSE      127     // the Menu key
 #define KC_STOP         128
+#define KC_HELP         138
 #define KC_CALC         140
+#define KC_SETUP        141
 #define KC_SLEEP        142
 #define KC_WAKEUP       143
+#define KC_PROG1        148     // programmable buttons of laptops
+#define KC_PROG2        149
 #define KC_MAIL         155
 #define KC_BOOKMARKS    156
 #define KC_COMPUTER     157
@@ -203,8 +207,17 @@ typedef struct input_event {
 #define KC_STOPCD       166
 #define KC_HOMEPAGE     172
 #define KC_REFRESH      173
+#define KC_F22          192     // laptops: the touchpad was switched on
+#define KC_F23          193     // laptops: the touchpad was switched off
 #define KC_SEARCH       217
+#define KC_BRIGHTNESSDOWN 224
+#define KC_BRIGHTNESSUP 225
 #define KC_MEDIA        226
+#define KC_SWITCHVIDEOMODE 227
+#define KC_BATTERY      236
+#define KC_BLUETOOTH    237
+#define KC_WLAN         238
+#define KC_MICMUTE      248
 #define KC_MAX          255
 
 // Kernel devices (mx_input_connect; MX_INPUT_KEYBOARD, MX_INPUT_MOUSE in libsys)

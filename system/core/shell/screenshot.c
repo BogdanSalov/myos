@@ -24,7 +24,7 @@ static void close_notice(void) {
 }
 
 void shell_screenshot_key(const gui_event_t *ev) {
-    if(ev->code != KC_SYSRQ || running)
+    if(ev->code != KC_SYSRQ || ev->value != 1 || running)
         return;
     close_notice();             // not in the next picture
     char *all[] = { "screenshot", NULL }, *selected[] = { "screenshot", "-a", NULL };

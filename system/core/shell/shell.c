@@ -15,7 +15,7 @@
  * programs of the .desktop files in /apps/<name> (Type=Application,
  * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
  * open menu), power off and restart. A press outside the menu closes it.
- * Print Screen (GUI_SHORTCUT) starts /apps/screenshot (screenshot.c).
+ * Print Screen (GUI_HOTKEY) starts /apps/screenshot (screenshot.c).
  * Buttons, the search line, the program list and the labels are libgui
  * widgets (gui_controls.h); only the backgrounds are drawn here.
  *
@@ -744,7 +744,8 @@ int main(void) {
             shell_keyboard_layout_event(&ev);
             continue;
         }
-        if(ev.type == GUI_SHORTCUT) {
+        if(ev.type == GUI_HOTKEY) {
+            shell_volume_key_event(&ev);
             shell_screenshot_key(&ev);
             continue;
         }

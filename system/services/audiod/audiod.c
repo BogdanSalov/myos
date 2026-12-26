@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pcm.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 
 #define AUDIO_CLIENTS 16
@@ -105,6 +107,23 @@ static int play(const char *path) {
     return 0;
 }
 
+/* The driver keeps the volume, so a restarted audiod finds it as it was. */
+static int volume_ioctl(unsigned long request, pcm_volume_t *volume) {
+    int fd = open(PCM_DEVICE, O_RDONLY);
+    if(fd < 0)
+        return -errno;
+    int rc = ioctl(fd, request, volume) < 0 ? -errno : 0;
+    close(fd);
+    return rc;
+}
+
+static int set_volume(const audio_request_t *request) {
+    if(request->volume < 0 || request->volume > AUDIO_VOLUME_MAX || request->muted > 1)
+        return -EINVAL;
+    pcm_volume_t volume = { (uint32_t)request->volume, request->muted };
+    return volume_ioctl(PCM_SET_VOLUME, &volume);
+}
+
 static int serve(mx_handle_t channel) {
     audio_request_t request;
     uint32_t bytes = 0, handles = 0;
@@ -125,10 +144,18 @@ static int serve(mx_handle_t channel) {
     else if(request.operation == AUDIO_STOP) {
         stop_player();
         current[0] = 0;
-    } else if(request.operation != AUDIO_STATUS)
+    } else if(request.operation == AUDIO_SET_VOLUME)
+        reply.status = set_volume(&request);
+    else if(request.operation != AUDIO_STATUS)
         reply.status = -EINVAL;
     reply.state = state;
     reply.exit_code = exit_code;
+    pcm_volume_t volume;
+    reply.volume = -1;
+    if(volume_ioctl(PCM_GET_VOLUME, &volume) == 0) {
+        reply.volume = (int32_t)volume.volume;
+        reply.muted = volume.muted;
+    }
     memcpy(reply.path, current, sizeof(reply.path));
     memcpy(reply.error, player_error, sizeof(reply.error));
     return mx_channel_write(channel, &reply, sizeof(reply), NULL, 0) == MX_OK;

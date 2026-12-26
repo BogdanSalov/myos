@@ -654,6 +654,7 @@ typedef struct {
 } hda_pcm_stream_t;
 
 static hda_pcm_stream_t *pcm_owner;
+static pcm_volume_t pcm_volume = { PCM_VOLUME_MAX, 0 };     /* pcm_lock */
 static mutex_t pcm_io_lock = MUTEX_INIT;
 static waitq_t pcm_wake = WAITQ_INIT;
 #define HDA_RING_ENTRIES (HDA_PCM_RING / HDA_PCM_PERIOD)
@@ -771,8 +772,41 @@ static void hda_pcm_worker(void) {
     }
 }
 
+/* In software: not every codec has an amplifier with steps on the route.
+ * The square of the volume is closer to how loud it sounds. */
+static void hda_pcm_scale(int16_t *samples, unsigned count, pcm_volume_t v) {
+    int32_t max = PCM_VOLUME_MAX * PCM_VOLUME_MAX;
+    int32_t gain = v.muted ? 0 : (int32_t)(v.volume * v.volume);
+    if(gain == max)
+        return;
+    for(unsigned i = 0; i < count; i++)
+        samples[i] = (int16_t)(samples[i] * gain / max);
+}
+
+static int hda_volume_ioctl(uint64_t request, void *arg) {
+    pcm_volume_t v;
+    if(request == PCM_GET_VOLUME) {
+        mutex_lock(&pcm_lock);
+        v = pcm_volume;
+        mutex_unlock(&pcm_lock);
+        return copy_to_user(arg, &v, sizeof(v)) < 0 ? -EFAULT : 0;
+    }
+    if(copy_from_user(&v, arg, sizeof(v)) < 0)
+        return -EFAULT;
+    if(v.volume > PCM_VOLUME_MAX || v.muted > 1)
+        return -EINVAL;
+    mutex_lock(&pcm_lock);
+    pcm_volume = v;
+    mutex_unlock(&pcm_lock);
+    return 0;
+}
+
 static int hda_pcm_open(vfile_t *file) {
     static int worker_started;
+    if((file->mode & (VFS_READ | VFS_WRITE)) == VFS_READ) {
+        file->priv = NULL;      /* no stream: the volume only */
+        return 0;
+    }
     if(!(file->mode & VFS_WRITE) || (file->mode & VFS_READ))
         return -EACCES;
     mutex_lock(&pcm_lock);
@@ -830,6 +864,10 @@ static int hda_pcm_drain(vfile_t *file) {
 
 static int hda_pcm_ioctl(vfile_t *file, uint64_t request, void *arg) {
     hda_pcm_stream_t *s = file->priv;
+    if(request == PCM_GET_VOLUME || request == PCM_SET_VOLUME)
+        return hda_volume_ioctl(request, arg);
+    if(!s)
+        return -EBADF;
     if(request == PCM_DRAIN) {
         mutex_lock(&pcm_io_lock);
         int rc = hda_pcm_drain(file);
@@ -911,6 +949,7 @@ static int64_t hda_pcm_write(vfile_t *file, const void *buf, uint64_t off, uint6
             }
             continue;
         }
+        hda_pcm_scale((int16_t *)s->staging, chunk / 2, pcm_volume);
         unsigned offset = cursor % HDA_PCM_RING;
         unsigned first = HDA_PCM_RING - offset;
         if(first > chunk)

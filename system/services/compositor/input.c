@@ -88,22 +88,6 @@ static int function_key(uint16_t code) {
            code == KC_F11 ? 11 : code == KC_F12 ? 12 : 0;
 }
 
-// GUI_SHORTCUT to the watchers: 1, 0 if there is none
-static int announce_shortcut(uint16_t code) {
-    gui_msg_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GUI_SHORTCUT;
-    m.code = code;
-    m.mods = input.mods;
-    int told = 0;
-    for(int k = 0; k < MAX_CLIENTS; k++)
-        if(clients[k].active && clients[k].watch) {
-            client_send(&clients[k], &m);
-            told = 1;
-        }
-    return told;
-}
-
 // A press that is a shortcut of ours: 1
 static int shortcut(seat_t *seat, uint16_t code) {
     const uint32_t both = INPUT_MOD_CTRL | INPUT_MOD_ALT;
@@ -129,8 +113,27 @@ static int shortcut(seat_t *seat, uint16_t code) {
             window_send_simple(&desk.win[desk.focus], GUI_CLOSE, 0, 0, 0, 0);
         return 1;
     }
-    // The shell decides what is done with a picture of the screen
-    return code == KC_SYSRQ && announce_shortcut(code);
+    return 0;
+}
+
+// Keys of the whole desktop go to the watchers (the shell): 1 if there is one
+static int hotkey(const input_event_t *e) {
+    if(e->code != KC_MUTE && e->code != KC_VOLUMEDOWN && e->code != KC_VOLUMEUP &&
+       e->code != KC_SYSRQ)
+        return 0;
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_HOTKEY;
+    m.code = e->code;
+    m.value = e->value;
+    m.mods = input.mods;
+    int sent = 0;
+    for(int k = 0; k < MAX_CLIENTS; k++)
+        if(clients[k].active && clients[k].watch) {
+            client_send(&clients[k], &m);
+            sent = 1;
+        }
+    return sent;
 }
 
 static void key_event(seat_t *seat, const input_event_t *e) {
@@ -143,6 +146,10 @@ static void key_event(seat_t *seat, const input_event_t *e) {
     }
     uint32_t *owner = &key_owner[e->code];
     int focus = desk.focus >= 0 && window_shown(&desk.win[desk.focus]) ? desk.focus : -1;
+    if((e->value == 1 || (e->value == 2 && *owner == KEY_OURS)) && hotkey(e)) {
+        *owner = KEY_OURS;
+        return;
+    }
     if(e->value == 1) {
         input.pressed = ticks();
         if(shortcut(seat, e->code)) {

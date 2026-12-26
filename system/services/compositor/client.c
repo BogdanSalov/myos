@@ -81,7 +81,7 @@ static int replaces(const gui_msg_t *m, const gui_msg_t *old) {
 
 // An input event for a client that is far behind: 1 if it can go
 static int droppable(const client_t *c, const gui_msg_t *m) {
-    if(m->type == GUI_MOTION || m->type == GUI_WHEEL)
+    if(m->type == GUI_MOTION || m->type == GUI_WHEEL || m->type == GUI_HOTKEY)
         return 1;
     if(m->type != GUI_KEY && m->type != GUI_BUTTON)
         return 0;

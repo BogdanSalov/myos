@@ -8,7 +8,7 @@
 /* Print Screen: the program /apps/screenshot, and a notice when it is done.
  * open_path opens the folder of the pictures (a click on the notice) */
 
-/* GUI_SHORTCUT from the compositor */
+/* GUI_HOTKEY from the compositor */
 void shell_screenshot_key(const gui_event_t *ev);
 /* A child of the shell ended: the notice, if it was the screenshot */
 void shell_screenshot_ended(pid_t pid, int status);
