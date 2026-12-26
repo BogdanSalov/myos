@@ -12,7 +12,6 @@
 #include <net/devinet.h>
 #include <net/route.h>
 #include <net/socket.h>
-#include <fs/poll.h>
 #include <net/uaccess.h>
 #include <mm/kheap.h>
 #include <proc/proc.h>
@@ -32,9 +31,9 @@ static inet_sock_t *isk(socket_t *s) {
     return (inet_sock_t *) s->sk;
 }
 
-static void wake(inet_sock_t *sk) {
+static void wake(inet_sock_t *sk, uint32_t may_set) {
     waitq_wake(&sk->wq);
-    poll_notify();
+    sigsrc_notify(&sk->src, may_set);
 }
 
 int inet_deliver(inet_sock_t *sk, netbuf_t *nb) {
@@ -47,7 +46,7 @@ int inet_deliver(inet_sock_t *sk, netbuf_t *nb) {
     }
     nbq_push(&sk->rxq, nb);
     spin_unlock_irqrestore(&sk->lock, f);
-    wake(sk);
+    wake(sk, H_SIGNAL_READABLE);
     return 0;
 }
 
@@ -55,7 +54,7 @@ void inet_set_err(inet_sock_t *sk, int err) {
     uint64_t f = spin_lock_irqsave(&sk->lock);
     sk->err = err;
     spin_unlock_irqrestore(&sk->lock, f);
-    wake(sk);
+    wake(sk, SIG_ANY);
 }
 
 void inet_err(uint8_t proto, be32 saddr, be32 daddr, const uint8_t *l4, int err) {
@@ -227,10 +226,16 @@ static int inet_poll(socket_t *s) {
     int ev = POLLOUT;
     if(sk->rxq.head || sk->shut_rd)
         ev |= POLLIN;
+    if(sk->shut_rd)
+        ev |= POLLRDHUP;
     if(sk->err)
         ev |= POLLERR;
     spin_unlock_irqrestore(&sk->lock, f);
     return ev;
+}
+
+static sigsrc_t *inet_source(socket_t *s) {
+    return &isk(s)->src;
 }
 
 static int inet_shutdown(socket_t *s, int how) {
@@ -241,7 +246,7 @@ static int inet_shutdown(socket_t *s, int how) {
         uint64_t f = spin_lock_irqsave(&sk->lock);
         sk->shut_rd = 1;
         spin_unlock_irqrestore(&sk->lock, f);
-        wake(sk);
+        wake(sk, SIG_ANY);
     }
     return 0;
 }
@@ -346,6 +351,7 @@ static const proto_ops_t inet_dgram_ops = {
     .sendmsg = inet_sendmsg,
     .recvmsg = inet_recvmsg,
     .poll = inet_poll,
+    .source = inet_source,
     .ioctl = inet_ioctl,
     .setsockopt = inet_setsockopt,
     .getsockopt = inet_getsockopt,

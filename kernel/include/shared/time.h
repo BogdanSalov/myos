@@ -45,6 +45,12 @@ struct itimerval {
     struct timeval it_value;        // first SIGALRM after it_value (0: off)
 };
 
+// timerfd (kernel/fs/eventfd.c)
+struct itimerspec {
+    struct timespec it_interval;
+    struct timespec it_value;
+};
+
 // times(): CPU time in clock ticks (sysconf(_SC_CLK_TCK) = 100 a second)
 struct tms {
     clock_t tms_utime;

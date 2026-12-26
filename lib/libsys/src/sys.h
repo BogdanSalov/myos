@@ -76,6 +76,14 @@
 #define MX_SYS_DMA_UNPIN              1092
 #define MX_SYS_PCI_CONFIG_READ        1093
 #define MX_SYS_PCI_CONFIG_WRITE       1094
+#define MX_SYS_PORT_CREATE      1100
+#define MX_SYS_PORT_BIND        1101
+#define MX_SYS_PORT_UNBIND      1102
+#define MX_SYS_PORT_WAIT        1103
+#define MX_SYS_PORT_QUEUE       1104
+#define MX_SYS_COUNTER_CREATE   1105
+#define MX_SYS_COUNTER_ADD      1106
+#define MX_SYS_COUNTER_TAKE     1107
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
 typedef struct mx_sys_channel_read_args {

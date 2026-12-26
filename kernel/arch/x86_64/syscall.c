@@ -50,7 +50,6 @@
 #include <shared/fcntl.h>
 #include <shared/poll.h>
 #include <shared/sys/socket.h>
-#include <fs/poll.h>
 #include <net/socket_syscalls.h>
 #include <net/netctl.h>
 #include <fs/pty.h>
@@ -60,6 +59,8 @@
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
+#include <proc/port.h>
+#include <fs/epoll.h>
 #include <proc/hwdev.h>
 #include <proc/handle_fd.h>
 #include <proc/task.h>
@@ -1152,7 +1153,6 @@ static uint64_t sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg) {
                 __atomic_or_fetch(&kf->mode, VFS_NONBLOCK, __ATOMIC_SEQ_CST);
             else
                 __atomic_and_fetch(&kf->mode, ~VFS_NONBLOCK, __ATOMIC_SEQ_CST);
-            poll_notify();
             return 0;
     }
     return R(vfs_ioctl(kf, req, (void *) arg));
@@ -1240,52 +1240,50 @@ static uint64_t sys_fcntl(uint64_t fd, uint64_t cmd, uint64_t arg) {
                 __atomic_or_fetch(&f->mode, VFS_APPEND, __ATOMIC_SEQ_CST);
             else if(!(arg & O_APPEND))
                 __atomic_and_fetch(&f->mode, ~VFS_APPEND, __ATOMIC_SEQ_CST);
-            poll_notify();
             return 0;
     }
     return E(EINVAL);
 }
 
 /*
- * The poll loop on a kernel copy of the entries: waits until one of the files
- * is ready. timeout_ns < 0: no limit, 0: only checks. How many have revents, or
- * -EINTR (a signal or a kill)
+ * The wait of poll, ppoll and select: kobj_wait on the objects of the files.
+ * Fills in the revents of kp; timeout_ns < 0: no limit, 0: only checks. How many
+ * entries have revents, or -EINTR
  */
 static int64_t do_poll(struct pollfd *kp, uint64_t nfds, int64_t timeout_ns) {
     process_t *me = cur();
-    uint64_t deadline = timeout_ns > 0 ? clock_ns() + (uint64_t) timeout_ns : 0;
-    int ready;
-    while(1) {
-        uint64_t seq0 = poll_seq_now();
-        ready = 0;
-        for(uint64_t i = 0; i < nfds; i++) {
-            kp[i].revents = 0;
-            if(kp[i].fd < 0)
-                continue;
-            vfile_t *f = get_file((uint64_t) kp[i].fd);
-            int ev = f ? vfs_poll(f) : POLLNVAL;
-            if(ev & POLLIN)
-                ev |= POLLRDNORM;
-            if(ev & POLLOUT)
-                ev |= POLLWRNORM;
-            kp[i].revents = (short) (ev & (kp[i].events | POLLERR | POLLHUP | POLLNVAL));
-            if(kp[i].revents)
-                ready++;
+    kobj_wait_item_t small[4];
+    kobj_wait_item_t *w = nfds <= 4 ? small : kmalloc(nfds * sizeof(kobj_wait_item_t));
+    if(w == NULL)
+        return -ENOMEM;
+    int n = 0, bad = 0;
+    for(uint64_t i = 0; i < nfds; i++) {
+        kp[i].revents = 0;
+        if(kp[i].fd < 0)
+            continue;
+        vfile_t *f = fd_get(me, kp[i].fd);
+        if(f == NULL) {
+            kp[i].revents = POLLNVAL;
+            bad++;
+            continue;
         }
-        if(ready || timeout_ns == 0)
-            break;
-        uint64_t wait = 0;
-        if(timeout_ns > 0) {
-            uint64_t now = clock_ns();
-            if(now >= deadline)
-                break;
-            wait = deadline - now;
-        }
-        int r = poll_wait(seq0, wait);
-        if(r < 0 || proc_interrupted(me))
-            return -EINTR;
+        w[n++] = (kobj_wait_item_t) {
+            .obj = &f->obj,
+            .mask = poll_to_signals(kp[i].events) | H_SIGNAL_ERROR | H_SIGNAL_PEER_CLOSED,
+        };
     }
-    return ready;
+    int64_t r = kobj_wait(w, n, bad ? 0 : timeout_ns, "poll");
+    int ready = bad;
+    for(uint64_t i = 0, k = 0; i < nfds; i++) {
+        if(kp[i].fd < 0 || kp[i].revents)
+            continue;
+        kp[i].revents = (short) (signals_to_poll(w[k].pending) & (kp[i].events | POLLERR | POLLHUP));
+        ready += kp[i].revents != 0;
+        kobj_put(w[k++].obj);
+    }
+    if(w != small)
+        kfree(w);
+    return ready == 0 && r == -EINTR ? -EINTR : ready;
 }
 
 /* poll(fds, nfds, timeout_ms): timeout -1: no limit, 0: only checks.
@@ -1459,6 +1457,30 @@ static uint64_t sys_select(uint64_t nfds, uint64_t rd, uint64_t wr, uint64_t ex,
         ns_to_tv(tmo > 0 && (uint64_t) tmo > used ? (uint64_t) tmo - used : 0, (struct timeval *) utv);
     }
     return R(r);
+}
+
+/* epoll_pwait and epoll_pwait2 (kernel/fs/epoll.c does the rest) */
+static uint64_t epoll_masked(uint64_t epfd, uint64_t events, uint64_t max, int64_t tmo, uint64_t umask,
+                             uint64_t size) {
+    int r = temp_mask_set(umask, size);
+    if(r < 0)
+        return R(r);
+    int64_t res = epoll_wait_ns(epfd, events, max, tmo);
+    temp_mask_end(umask, res);
+    return R(res);
+}
+
+static uint64_t sys_epoll_pwait(uint64_t epfd, uint64_t events, uint64_t max, uint64_t timeout_ms, uint64_t umask,
+                                uint64_t size) {
+    int ms = (int) timeout_ms;
+    return epoll_masked(epfd, events, max, ms < 0 ? -1 : (int64_t) ms * 1000000LL, umask, size);
+}
+
+static uint64_t sys_epoll_pwait2(uint64_t epfd, uint64_t events, uint64_t max, uint64_t uts, uint64_t umask,
+                                 uint64_t size) {
+    int64_t tmo;
+    int r = user_timeout(uts, &tmo);
+    return r < 0 ? R(r) : epoll_masked(epfd, events, max, tmo, umask, size);
 }
 
 /* pselect6(nfds, readfds, writefds, exceptfds, timespec, {sigmask *, size} *) */
@@ -2113,6 +2135,18 @@ static const syscall_t syscalls[] = {
     [SYS_SELECT] = CALL(sys_select),
     [SYS_PSELECT6] = CALL(sys_pselect6),
     [SYS_PPOLL] = CALL(sys_ppoll),
+    // Kernel objects as Linux descriptors (kernel/fs/epoll.c, eventfd.c)
+    [SYS_EPOLL_CREATE] = CALL(sys_epoll_create),
+    [SYS_EPOLL_CREATE1] = CALL(sys_epoll_create1),
+    [SYS_EPOLL_CTL] = CALL(sys_epoll_ctl),
+    [SYS_EPOLL_WAIT] = CALL(sys_epoll_wait),
+    [SYS_EPOLL_PWAIT] = CALL(sys_epoll_pwait),
+    [SYS_EPOLL_PWAIT2] = CALL(sys_epoll_pwait2),
+    [SYS_EVENTFD] = CALL(sys_eventfd),
+    [SYS_EVENTFD2] = CALL(sys_eventfd2),
+    [SYS_TIMERFD_CREATE] = CALL(sys_timerfd_create),
+    [SYS_TIMERFD_SETTIME] = CALL(sys_timerfd_settime),
+    [SYS_TIMERFD_GETTIME] = CALL(sys_timerfd_gettime),
     [SYS_MREMAP] = CALL(sys_mremap),
     [SYS_MADVISE] = CALL(sys_madvise),
     [SYS_PAUSE] = CALL(sys_pause),
@@ -2169,6 +2203,15 @@ static const syscall_t myos_syscalls[] = {
     [SYS_TIMER_SET - SYS_MYOS_BASE] = CALL(sys_timer_set),
     [SYS_TIMER_CANCEL - SYS_MYOS_BASE] = CALL(sys_timer_cancel),
     [SYS_TIMER_ACK - SYS_MYOS_BASE] = CALL(sys_timer_ack),
+    // Port, counter (kernel/proc/port.c, counter.c)
+    [SYS_PORT_CREATE - SYS_MYOS_BASE] = CALL(sys_port_create),
+    [SYS_PORT_BIND - SYS_MYOS_BASE] = CALL(sys_port_bind),
+    [SYS_PORT_UNBIND - SYS_MYOS_BASE] = CALL(sys_port_unbind),
+    [SYS_PORT_WAIT - SYS_MYOS_BASE] = CALL(sys_port_wait),
+    [SYS_PORT_QUEUE - SYS_MYOS_BASE] = CALL(sys_port_queue),
+    [SYS_COUNTER_CREATE - SYS_MYOS_BASE] = CALL(sys_counter_create),
+    [SYS_COUNTER_ADD - SYS_MYOS_BASE] = CALL(sys_counter_add),
+    [SYS_COUNTER_TAKE - SYS_MYOS_BASE] = CALL(sys_counter_take),
     [SYS_CHANNEL_CREATE - SYS_MYOS_BASE] = CALL(sys_channel_create),
     [SYS_CHANNEL_WRITE - SYS_MYOS_BASE] = CALL(sys_channel_write),
     [SYS_CHANNEL_READ - SYS_MYOS_BASE] = CALL(sys_channel_read),

@@ -33,14 +33,13 @@
  *
  * The slots are never freed (only reused with a new generation): the foreground
  * group can be read without the lock (procfs, under the scheduler lock).
- * One spinlock and one wait queue for all terminals; poll_notify after changes.
+ * One spinlock for all terminals; each has its own wait queue and signal sources.
  */
 
 #include <fs/tty.h>
 #include <drivers/serial.h>
 #include <fs/vfs.h>
 #include <fs/devfs.h>
-#include <fs/poll.h>
 #include <fs/pty.h>
 #include <mm/kheap.h>
 #include <mm/memory.h>
@@ -60,13 +59,23 @@ static tty_t tty_store[TTY_MAX];   // never freed: fg_pgid is read without the l
 static tty_t *ttys[TTY_MAX];        // NULL: never used
 static uint32_t next_gen = 1;
 static spinlock_t tty_lock = SPINLOCK_INIT("tty");
-static waitq_t tty_wq = WAITQ_INIT;
 static tty_t *console_redirect;     // TIOCCONS
 static uint32_t console_redirect_gen;
 
-void tty_changed() {
-    waitq_wake(&tty_wq);
-    poll_notify();
+/*
+ * After a change (no lock held): what may be ready now for the programs of the
+ * terminal and for its device side (the pty master)
+ */
+static void tty_wake(tty_t *t, uint32_t programs, uint32_t device) {
+    waitq_wake(&t->wq);
+    if(programs)
+        sigsrc_notify(&t->src, programs);
+    if(device)
+        sigsrc_notify(&t->dev_src, device);
+}
+
+static void tty_changed(tty_t *t) {
+    tty_wake(t, SIG_ANY, SIG_ANY);
 }
 
 void tty_lock_all(uint64_t *flags) {
@@ -277,7 +286,8 @@ tty_t *tty_create(int first, int last, const tty_driver_t *drv, void *priv) {
         if(ttys[i] && ttys[i]->used)
             continue;
         tty_t *t = ttys[i] = &tty_store[i];
-        memset(t, 0, sizeof(*t));
+        // Not the queue and the sources: a waker of the last use may still be there
+        memset(t, 0, __builtin_offsetof(tty_t, wq));
         t->index = i;
         t->gen = next_gen++;
         t->used = 1;
@@ -287,7 +297,7 @@ tty_t *tty_create(int first, int last, const tty_driver_t *drv, void *priv) {
         t->ws.ws_row = 24;
         t->ws.ws_col = 80;
         spin_unlock_irqrestore(&tty_lock, flags);
-        tty_changed();
+        tty_changed(t);
         return t;
     }
     spin_unlock_irqrestore(&tty_lock, flags);
@@ -303,7 +313,7 @@ void tty_release(tty_t *t) {
     if(console_redirect == t)
         console_redirect = NULL;
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_changed(t);
 }
 
 tty_t *tty_get(int index) {
@@ -435,7 +445,7 @@ int tty_open(tty_t *t, vfile_t *f) {
        t->sid == 0)
         set_ctty(me, t);
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_changed(t);
     return 0;
 }
 
@@ -443,7 +453,7 @@ void tty_close(tty_t *t) {
     uint64_t flags = spin_lock_irqsave(&tty_lock);
     int last = --t->opens == 0;
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_changed(t);
     if(last && t->drv && t->drv->closed)
         t->drv->closed(t);
 }
@@ -478,7 +488,7 @@ int64_t tty_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
                     break;  // one line per read
             }
             spin_unlock_irqrestore(&tty_lock, flags);
-            tty_changed();
+            tty_wake(t, 0, H_SIGNAL_WRITABLE);
             return k;
         }
         if(canon && t->eof) {
@@ -506,7 +516,7 @@ int64_t tty_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
             return -EAGAIN;
         }
         waitq_reason("tty");
-        int r = waitq_sleep_lock(&tty_wq, wait, &tty_lock);
+        int r = waitq_sleep_lock(&t->wq, wait, &tty_lock);
         if(r < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
             return -EINTR;
@@ -533,26 +543,26 @@ int64_t tty_write(tty_t *t, vfile_t *f, const void *buf, uint64_t n) {
         if(done > before) {
             // Wake the reader of the output before waiting for it
             spin_unlock_irqrestore(&tty_lock, flags);
-            tty_changed();
+            tty_wake(t, 0, H_SIGNAL_READABLE);
             flags = spin_lock_irqsave(&tty_lock);
             continue;
         }
         if(f && (f->mode & VFS_NONBLOCK)) {
             spin_unlock_irqrestore(&tty_lock, flags);
             if(done)
-                tty_changed();
+                tty_wake(t, 0, H_SIGNAL_READABLE);
             return done ? (int64_t) done : -EAGAIN;
         }
         waitq_reason("tty");
-        if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
+        if(waitq_sleep_lock(&t->wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
             if(done)
-                tty_changed();
+                tty_wake(t, 0, H_SIGNAL_READABLE);
             return done ? (int64_t) done : -EINTR;
         }
     }
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_wake(t, 0, H_SIGNAL_READABLE);
     return done;
 }
 
@@ -615,7 +625,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
                 uint64_t flags = spin_lock_irqsave(&tty_lock);
                 while(t->out.count > 0 && t->used && !t->hungup) {
                     waitq_reason("tty");
-                    if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
+                    if(waitq_sleep_lock(&t->wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
                         spin_unlock_irqrestore(&tty_lock, flags);
                         return -EINTR;
                     }
@@ -751,7 +761,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             r = -ENOTTY;
     }
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_changed(t);
     if(sig && sig_pgid > 0)
         proc_signal_pid(-sig_pgid, sig);
     return r;
@@ -774,7 +784,7 @@ static uint64_t do_input(tty_t *t, const uint8_t *buf, uint64_t n, int drop) {
     }
     kick(t);    // the echo
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_wake(t, SIG_ANY, H_SIGNAL_READABLE);      // the echo
     if(sig && pgid > 0)
         proc_signal_pid(-pgid, sig);
     return i;
@@ -803,7 +813,7 @@ int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
             return -EAGAIN;
         }
         waitq_reason("tty");
-        if(waitq_sleep_lock(&tty_wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
+        if(waitq_sleep_lock(&t->wq, 0, &tty_lock) < 0 || (me && proc_interrupted(me))) {
             spin_unlock_irqrestore(&tty_lock, flags);
             return -EINTR;
         }
@@ -812,7 +822,7 @@ int64_t tty_out_read(tty_t *t, vfile_t *f, void *buf, uint64_t n) {
     while(k < n && t->out.count)
         ((uint8_t *) buf)[k++] = q_get(&t->out);
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_wake(t, H_SIGNAL_WRITABLE, 0);
     return k;
 }
 
@@ -832,7 +842,7 @@ void tty_hangup(tty_t *t) {
     t->hungup = 1;
     int hup = t->fg_pgid;
     spin_unlock_irqrestore(&tty_lock, flags);
-    tty_changed();
+    tty_changed(t);
     // The programs of the terminal learn the device is gone
     if(hup > 0)
         proc_signal_pid(-hup, SIGHUP);
@@ -905,18 +915,22 @@ static int dev_poll(vfile_t *f) {
     return tty_poll(file_tty(f));
 }
 
+static sigsrc_t *dev_source(vfile_t *f) {
+    return &file_tty(f)->src;
+}
+
 static int dev_ioctl(vfile_t *f, uint64_t req, void *arg) {
     return tty_ioctl(file_tty(f), 0, req, arg);
 }
 
 static const file_ops_t console_ops = {
     .open = console_open, .read = dev_read, .write = console_write, .close = dev_close,
-    .ioctl = dev_ioctl, .poll = dev_poll, .stream = 1,
+    .ioctl = dev_ioctl, .poll = dev_poll, .source = dev_source, .stream = 1,
 };
 
 static const file_ops_t tty_dev_ops = {
     .open = tty_dev_open, .read = dev_read, .write = dev_write, .close = dev_close,
-    .ioctl = dev_ioctl, .poll = dev_poll, .stream = 1,
+    .ioctl = dev_ioctl, .poll = dev_poll, .source = dev_source, .stream = 1,
 };
 
 int tty_is_file(vfile_t *f) {

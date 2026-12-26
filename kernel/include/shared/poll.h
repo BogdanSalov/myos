@@ -24,6 +24,7 @@
 #define POLLNVAL        0x020
 #define POLLRDNORM      0x040
 #define POLLWRNORM      0x100
+#define POLLRDHUP       0x2000  // the other side sends no more (only reported when asked for)
 
 #define POLL_MAX        64      // entries in one call
 

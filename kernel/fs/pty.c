@@ -102,6 +102,10 @@ static int ptmx_poll(vfile_t *f) {
     return tty_out_poll(f->priv);
 }
 
+static sigsrc_t *ptmx_source(vfile_t *f) {
+    return &((tty_t *) f->priv)->dev_src;
+}
+
 static int ptmx_ioctl(vfile_t *f, uint64_t req, void *arg) {
     tty_t *t = f->priv;
     if(req == TIOCGPTN) {
@@ -131,6 +135,7 @@ static const file_ops_t ptmx_ops = {
     .close = ptmx_close,
     .ioctl = ptmx_ioctl,
     .poll = ptmx_poll,
+    .source = ptmx_source,
     .stream = 1,
 };
 
@@ -194,6 +199,10 @@ static int pts_poll(vfile_t *f) {
     return tty_poll(f->priv);
 }
 
+static sigsrc_t *pts_source(vfile_t *f) {
+    return &((tty_t *) f->priv)->src;
+}
+
 static int pts_ioctl(vfile_t *f, uint64_t req, void *arg) {
     return tty_ioctl(f->priv, 0, req, arg);
 }
@@ -205,6 +214,7 @@ static const file_ops_t pts_ops = {
     .close = pts_close,
     .ioctl = pts_ioctl,
     .poll = pts_poll,
+    .source = pts_source,
     .stream = 1,
 };
 static const vnode_ops_t pts_vnode_ops = { 0 };

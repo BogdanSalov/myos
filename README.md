@@ -497,7 +497,7 @@ gcc -specs $S -fPIE -pie -O2 prog.c -o prog                            # дин�
 
 ### libsys: власний API MyOS
 
-`libsys` (каталог `lib/libsys/`) — тонка бібліотека над об'єктами ядра: handle, event, таймер, канал, VMO, процеси й потоки. Вона не залежить від C-бібліотеки (власні заглушки інструкції `syscall`, без `errno`), тож підходить будь-якій програмі: статичній (`build/musl-user/archives/libsys.a`) чи динамічній (`libsys.so`). Підключення: `#include <libsys.h>`.
+`libsys` (каталог `lib/libsys/`) — тонка бібліотека над об'єктами ядра: handle, event, таймер, лічильник, порт, канал, VMO, процеси й потоки. Вона не залежить від C-бібліотеки (власні заглушки інструкції `syscall`, без `errno`), тож підходить будь-якій програмі: статичній (`build/musl-user/archives/libsys.a`) чи динамічній (`libsys.so`). Підключення: `#include <libsys.h>`.
 
 ```bash
 # програми з дерева: заголовки додає MUSL_CFLAGS, бібліотеку — $(ULIB)/libsys.so у правилі програми
@@ -516,7 +516,23 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | константи | `MX_<ГРУПА>_<НАЗВА>` | `MX_RIGHT_READ`, `MX_SIGNAL_READABLE`, `MX_OBJ_TYPE_VMO` |
 | коди стану | `MX_OK`, `MX_ERR_<НАЗВА>` | `MX_ERR_BAD_HANDLE`, `MX_ERR_TIMED_OUT` |
 
-`mx` — скорочено «MyOS» (як `zx` у Zircon); `sys_*`/`SYS_*` лишаються за обробниками й номерами викликів у ядрі. Об'єкт — це вид об'єкта ядра (`handle`, `object` — будь-який об'єкт, `event`, `timer`, `channel`, `vmo`, `process`, `thread`, `waitset`), дія — дієслово (`create`, `close`, `read`, `wait_one`, `get_info`). Кожен виклик повертає `mx_status_t`, а те, що він створює чи знаходить, віддає через вказівники в кінці списку аргументів. `MX_ERR_*` — це від'ємні номери `errno` Linux, тож `-st` можна віддати в `strerror`; `mx_status_str(st)` дає назву коду. Тайм-аути відносні: `MX_MSEC(100)`, `MX_SEC(1)`, `MX_TIME_INFINITE`.
+`mx` — скорочено «MyOS» (як `zx` у Zircon); `sys_*`/`SYS_*` лишаються за обробниками й номерами викликів у ядрі. Об'єкт — це вид об'єкта ядра (`handle`, `object` — будь-який об'єкт, `event`, `timer`, `port`, `counter`, `channel`, `vmo`, `process`, `thread`, `waitset`), дія — дієслово (`create`, `close`, `read`, `wait_one`, `get_info`). Кожен виклик повертає `mx_status_t`, а те, що він створює чи знаходить, віддає через вказівники в кінці списку аргументів. `MX_ERR_*` — це від'ємні номери `errno` Linux, тож `-st` можна віддати в `strerror`; `mx_status_str(st)` дає назву коду. Тайм-аути відносні: `MX_MSEC(100)`, `MX_SEC(1)`, `MX_TIME_INFINITE`.
+
+**Порт** (`mx_port_*`) — одне очікування на будь-яку кількість об'єктів. Об'єкт прив'язують один раз, а очікування віддає пакети лише від тих, хто готовий: його ціна залежить від кількості подій, а не прив'язок.
+
+```c
+mx_handle_t port;
+mx_port_packet_t got[16];
+uint32_t n;
+mx_port_create(0, &port);
+mx_port_bind(port, channel, 1, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
+mx_port_bind(port, timer, 2, MX_SIGNAL_SIGNALED, 0);
+while(mx_port_wait(port, MX_TIME_INFINITE, got, 16, &n) == MX_OK)
+    for(uint32_t i = 0; i < n; i++)
+        handle_event(got[i].key, got[i].signals);
+```
+
+Без опцій об'єкт приходить у кожному очікуванні, доки сигнал стоїть; `MX_PORT_EDGE` — раз на кожну нову подію; `MX_PORT_ONCE` — раз, доки не прив'язати знову. Прив'язка зникає разом зі своїм handle і не тримає об'єкт живим. `mx_port_queue` кладе в порт власний пакет програми, порт можна прив'язати до іншого порту, чекати на одному порті можуть кілька потоків. Файли, сокети й термінали прив'язуються через `mx_handle_from_fd`. **Лічильник** (`mx_counter_*`) — число, яке один потік чи процес збільшує, а інший забирає; `READABLE`, доки він не 0. З порту, лічильника й таймера зроблені `epoll`, `eventfd` і `timerfd` для програм Linux.
 
 `mx_vmo_create_child(vmo, MX_VMO_CHILD_SNAPSHOT, offset, len, &copy)` створює VMO з тим, що зараз є в частині іншого: записи в один не видно в другому, а сторінки спільні, доки їх хтось не змінить.
 
@@ -698,12 +714,13 @@ open = any                   # хто може користуватися: syste
 - `kernel/proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`kernel/proc/mutex.c`).
 - `kernel/proc/kobject.c`, `kernel/proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `kernel/include/shared/handle.h`).
 - `kernel/proc/ktimer.c`, `kernel/proc/channel.c`, `kernel/proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map`, копія при записі `mx_vmo_create_child`; сторінки тримає `kernel/mm/memobj.c`); виклики 1010–1021, 1025.
+- `kernel/proc/port.c`, `kernel/proc/counter.c` — порт (одне очікування на багато об'єктів) і лічильник; виклики 1100–1107. Поверх них і таймера — `kernel/fs/epoll.c`, `kernel/fs/eventfd.c`: `epoll`, `eventfd` і `timerfd` Linux, файли-обгортки над об'єктом (`kernel/fs/objfile.c`).
 - `kernel/proc/handle_fd.c` — міст між дескрипторами й handle: `h_from_fd`, `fd_from_h`; канали, термінали й сокети можна чекати в `h_wait_many` разом з іншими handle.
 - `lib/libsys/` — бібліотека `libsys` для програм (`<libsys.h>`, функції `mx_*`, коди `MX_ERR_*`) над усіма викликами handle; див. «libsys: власний API MyOS».
 - `kernel/proc/task.c` — handle процесів і потоків: `h_process_self`, `h_thread_self`, `h_process_spawn` (нова програма без `fork`, з явним набором handle, які дитина бере через `h_startup_handles`), `h_process_kill`, `h_process_info`/`h_thread_info` (код виходу); сигнал `TERMINATED` чекається в `h_wait_many`; дитину зі `spawn` прибирає `waitpid` або ядро, коли закрито останній handle на неї. Виклики 1040–1046.
 - `kernel/proc/hwdev.c`, `kernel/proc/interrupt.c` — пристрої, переривання й пам'ять DMA для драйверів у просторі користувача (виклики 1080–1094, `kernel/include/shared/device.h`); `kernel/drivers/pci/pci_hwdev.c` — PCI як їх джерело; `lib/libdriver/`, `system/services/devmgr/`, `system/drivers/` — бібліотека, менеджер і самі драйвери.
 - `kernel/proc/subject.c` — суб'єкти: від чийого імені працює процес і що йому дозволено (виклики 1070–1072); `lib/libauth/`, `system/services/authd/`, `system/core/login/` — облікові записи й вхід.
-- `kernel/fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), ext4 (`ext4/` — сама файлова система, не залежить від ядра; `ext4_vfs.c` — її зв'язок з VFS), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), пробудження `poll` (`poll.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
+- `kernel/fs/` — VFS (`vfs.c`), дерево при завантаженні (`mount_boot.c`), FAT12/16/32 (`fat.c`), ext4 (`ext4/` — сама файлова система, не залежить від ядра; `ext4_vfs.c` — її зв'язок з VFS), procfs, devfs, tmpfs (і спільна пам'ять `/dev/shm`), канали (`pipe.c`), термінали (`tty.c`: дисципліна лінії, сесії, `/dev/console`, `/dev/tty`), псевдотермінали (`pty.c`).
 - `kernel/drivers/ahci/` — диски SATA (AHCI), `kernel/drivers/nvme/` — диски NVMe, `kernel/drivers/ata/` — IDE, `kernel/drivers/floppy/` — дискета; `kernel/drivers/block/device.c` — таблиця дисків.
 - `kernel/drivers/net/e1000.c` — мережева картка Intel e1000; `kernel/drivers/net/r8168.c` — Realtek RTL8111/8168; `kernel/net/` — мережевий стек: `core/` (пристрої `netdev_t` і потік `net` — `dev.c`, буфери пакетів — `netbuf.c`, `loopback.c`), `ethernet/eth.c` (заголовки Ethernet), `ipv4/` (ARP, адреси інтерфейсів — `devinet.c`, маршрути — `route.c`, `ip_input.c`, `ip_output.c`, ICMP, UDP, ping-сокети, сокети `AF_INET` — `af_inet.c`, `ipconfig.c` — `ip=`/`gw=`), загальний шар сокетів (`socket.c`, системні виклики — `socket_syscalls.c`), локальні сокети (`unix.c`), `netinit.c` (запуск і `/proc/net`).
 - `kernel/drivers/acpi/` — таблиці ACPI (MADT, FADT, MCFG, HPET), вимкнення через \_S5 і перезавантаження; `kernel/drivers/pci/` — PCI і PCI Express (ECAM).

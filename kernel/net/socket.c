@@ -14,7 +14,6 @@
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <shared/errno.h>
-#include <shared/poll.h>
 
 #define MAX_FAMILIES    4
 
@@ -92,7 +91,12 @@ static int64_t sockf_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n
 
 static int sockf_poll(vfile_t *f) {
     socket_t *s = sock_of(f);
-    return s->ops->poll ? s->ops->poll(s) : POLLIN | POLLOUT;
+    return s->ops->poll(s);
+}
+
+static sigsrc_t *sockf_source(vfile_t *f) {
+    socket_t *s = sock_of(f);
+    return s->ops->source(s);
 }
 
 static int sockf_ioctl(vfile_t *f, uint64_t req, void *arg) {
@@ -122,6 +126,7 @@ static const file_ops_t sock_file_ops = {
     .write = sockf_write,
     .close = sockf_close,
     .poll = sockf_poll,
+    .source = sockf_source,
     .ioctl = sockf_ioctl,
     .stream = 1,
 };

@@ -11,7 +11,7 @@ extern "C" {
 /*
  * libsys calls. Naming: mx_<object>_<action>, where object is the kind of
  * kernel object (handle, object = any object, event, timer, channel, vmo, surface,
- * process, thread, waitset) and action a verb (create, close, read, wait_one,
+ * process, thread, port, counter, waitset) and action a verb (create, close, read, wait_one,
  * get_info...). Every call returns an mx_status_t; what it makes or finds
  * comes back through out pointers, which are the last arguments (they may be
  * NULL where noted). Timeouts are relative (MX_MSEC(100), MX_TIME_INFINITE).
@@ -61,6 +61,38 @@ mx_status_t mx_timer_set(mx_handle_t h, mx_time_t deadline, mx_duration_t period
 mx_status_t mx_timer_start_once(mx_handle_t h, mx_duration_t after);      // fires once, after that
 mx_status_t mx_timer_cancel(mx_handle_t h);
 mx_status_t mx_timer_ack(mx_handle_t h, uint64_t *count);           // count may be NULL
+
+/*
+ * --- Port -----------------------------------------------------------------
+ * One wait for any number of objects. bind tells the port once which signals of
+ * h matter and a key to know it by (again: changes them); wait gives a packet for each
+ * object that has them now, up to max (at most MX_PORT_WAIT_MAX). What a wait
+ * costs depends on how many objects changed, not on how many are bound. options:
+ * 0, MX_PORT_EDGE, MX_PORT_ONCE (libsys/types.h). A binding ends with
+ * unbind or when its handle is closed or moved, and keeps no object alive. queue
+ * sends a packet of the program's own (key and data; MX_ERR_SHOULD_WAIT:
+ * MX_PORT_MAX_QUEUED are waiting).
+ * Several threads may wait at one port, each change wakes one of them. A port is
+ * READABLE when a wait would give something, so it can be bound to another port
+ * (MX_ERR_LOOP: in a circle, or more than MX_PORT_MAX_NESTING in a row)
+ */
+mx_status_t mx_port_create(uint32_t options, mx_handle_t *out);     // options 0
+mx_status_t mx_port_bind(mx_handle_t port, mx_handle_t h, uint64_t key, mx_signals_t signals,
+                         uint32_t options);
+mx_status_t mx_port_unbind(mx_handle_t port, mx_handle_t h);
+mx_status_t mx_port_queue(mx_handle_t port, const mx_port_packet_t *packet);
+mx_status_t mx_port_wait(mx_handle_t port, mx_duration_t timeout, mx_port_packet_t *out, uint32_t max,
+                         uint32_t *count);
+
+/*
+ * --- Counter --------------------------------------------------------------
+ * A number another thread or process adds to, for telling how much there is to do.
+ * take gives it and makes it 0, or takes 1 of it (MX_COUNTER_ONE). READABLE: not 0.
+ * MX_ERR_SHOULD_WAIT: take at 0, add past MX_COUNTER_MAX (WRITABLE after the next take)
+ */
+mx_status_t mx_counter_create(uint64_t value, uint32_t options, mx_handle_t *out);  // options 0
+mx_status_t mx_counter_add(mx_handle_t h, uint64_t n);
+mx_status_t mx_counter_take(mx_handle_t h, uint32_t options, uint64_t *value);      // value may be NULL
 
 /*
  * --- Channel --------------------------------------------------------------
