@@ -1737,7 +1737,7 @@ static void test_musl(char *self) {
 /*
  * Dynamic linking: system/tests/dyntest (musl PIE with PT_INTERP
  * /system/libs/ld-musl-x86_64.so.1, needs /system/libs/libdyntest.so, dlopens
- * libdynplug.so). musl is built with the system (third_party/musl,
+ * libdynplug.so). musl is built with the system (lib/musl/build.mk,
  * lib/musl/build.mk), so the disk always has /system/libs, the linker's only
  * default path. The kernel loads the program and the linker, the linker maps the
  * libraries with mmap

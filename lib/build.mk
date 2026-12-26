@@ -1,3 +1,18 @@
+# The sources of other people's libraries: downloaded before the rules below look for
+# their files, when external/ doesn't have the versions of third_party/sources.cfg
+THIRD_PARTY := $(shell sh tools/fetch.sh sources musl zlib libpng mbedtls minimp3)
+ifneq ($(words $(THIRD_PARTY)),5)
+$(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
+endif
+# external/<name>/<version>-<checksum>
+third_party = $(filter external/$(1)/%,$(THIRD_PARTY))
+third_party_version = $(shell sh tools/fetch.sh version $(1))
+# Changes with the versions, and then everything is built again (BUILD_RULES): the files
+# of a release keep their old dates, so make can't see a new version by them
+THIRD_PARTY_STAMP := $(BUILD)/third-party
+$(THIRD_PARTY_STAMP): FORCE
+	@[ "$$(cat $@ 2>/dev/null)" = "$(THIRD_PARTY)" ] || echo "$(THIRD_PARTY)" > $@
+
 # These first and in this order: later ones use the variables of the earlier ones
 # (musl_shlib, ZLIB_STAMP, PNG_STAMP)
 LIB_RULES_FIRST := lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk

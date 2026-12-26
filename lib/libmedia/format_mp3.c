@@ -2,7 +2,7 @@
 
 #include <stdlib.h>
 
-/* MPEG-1/2/2.5 layers I-III, decoded by minimp3 (third_party/minimp3) */
+/* MPEG-1/2/2.5 layers I-III, decoded by minimp3 (third_party/sources.cfg) */
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_FLOAT_OUTPUT
 #define MINIMP3_NO_STDIO
