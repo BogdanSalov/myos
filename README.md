@@ -508,7 +508,7 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
 | `libclipboard.so` | клієнт спільного буфера обміну (`clipd`) |
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
-| `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → файл PNG (`<image.h>`), поверх libpng |
+| `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
 | `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (`third_party/`, без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.

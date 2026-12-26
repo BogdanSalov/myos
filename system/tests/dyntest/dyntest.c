@@ -73,20 +73,16 @@ static void test_image(void) {
     memcpy(broken, png, sizeof(png));
     broken[50] ^= 0x40;     // inside IDAT: its CRC no longer matches
     check("png: chunk CRC is checked", image_decode_png(broken, sizeof(broken), &img) == IMAGE_EDATA && !img.rgba);
-    // Written, then read back: the middle column of rows four pixels apart
+    // Encoded, then decoded: the middle column of rows four pixels apart
     static const uint32_t xrgb[] = {1, 0x112233, 3, 4, 5, 0xFF8001, 7, 8};
     static const unsigned char rgba[] = {0x11, 0x22, 0x33, 0xFF, 0xFF, 0x80, 0x01, 0xFF};
-    unsigned char file[256];
-    FILE *f = tmpfile();
-    int written = f && image_write_png(f, xrgb + 1, 1, 2, 4) == IMAGE_OK;
-    if(f)
-        rewind(f);
-    size_t size = written ? fread(file, 1, sizeof(file), f) : 0;
-    check("png: a written file", image_decode_png(file, size, &img) == IMAGE_OK && img.width == 1 &&
+    uint8_t *file;
+    size_t size;
+    check("png: an encoded file", image_encode_png(xrgb + 1, 1, 2, 4, &file, &size) == IMAGE_OK &&
+          image_decode_png(file, size, &img) == IMAGE_OK && img.width == 1 &&
           img.height == 2 && memcmp(img.rgba, rgba, sizeof(rgba)) == 0);
     image_free(&img);
-    if(f)
-        fclose(f);
+    free(file);
     check("png: a truncated file", image_decode_png(png, 60, &img) == IMAGE_EINPUT && !img.rgba);
 }
 
