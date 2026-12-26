@@ -703,7 +703,7 @@ curl --fail --max-time 20 https://expired.badssl.com/
 
 ### Бібліотеки для браузерного рушія
 
-Звичайний `make` збирає SQLite3 3.54.1, Brotli 1.2.1, Zstandard 1.5.7, libjpeg-turbo 3.2.1, libwebp 1.6.0, а за наявності C++ SDK — fast_float 8.3.3, zmij 1.2 і simdutf 9.5.0. Версії зафіксовано в `third_party/sources.cfg`. Для окремої збірки: `make -f tools/build.mk browser-deps -j$(nproc)`. Потрібні host CMake і C compiler (для генераторів SQLite); Tcl потрібен лише на хості, не в MyOS. `BROWSER_DEPS_JOBS` задає кількість внутрішніх задач.
+Звичайний `make` збирає SQLite3 3.54.1, Brotli 1.2.1, Zstandard 1.5.7, libjpeg-turbo 3.2.1, libwebp 1.6.0, а за наявності C++ SDK — fast_float 8.3.3, zmij 1.2 і simdutf 9.5.0. Версії зафіксовано в `third_party/sources.cfg`. Для окремої збірки: `make browser-deps -j$(nproc)`. Потрібні host CMake і C compiler (для генераторів SQLite); Tcl потрібен лише на хості, не в MyOS. `BROWSER_DEPS_JOBS` задає кількість внутрішніх задач.
 
 Динамічні бібліотеки на диску — лише файли з SONAME у `/system/libs`; заголовки, статичні архіви, pkg-config і CMake-конфігурації — у SDK. fast_float є header-only. Для SQLite використовується згенерована upstream amalgamation. Тести та утиліти сторонніх бібліотек не встановлюються; кодування, декодування, SIMD та багатопотоковість не вимикаються. Журнали — `build/browser-deps/<name>/`. Перевірка `sh tools/test-browser-deps.sh` компонує тестові програми для MyOS без запуску на хості. Для роботи в Ladybird ще потрібні інші залежності та runtime-тести.
 

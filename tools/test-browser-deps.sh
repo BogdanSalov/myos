@@ -40,7 +40,9 @@ int main() {
     double value = 0;
     char const input[] = "1.25";
     auto result = fast_float::from_chars(input, input + 4, value);
-    return result.ptr != input + 4 || !simdutf::validate_utf8(input, 4);
+    char out[zmij::double_buffer_size];
+    auto end = zmij::write(out, sizeof(out), value);
+    return end == out || result.ptr != input + 4 || !simdutf::validate_utf8(input, 4);
 }
 EOF
     build/musl/musl-clang++ -pie -std=c++23 -I"$sdk/include" -L"$sdk/lib" \

@@ -108,7 +108,8 @@ EOF
     libjpeg-turbo)
         cmake_build shared "$src" -DENABLE_SHARED=ON -DENABLE_STATIC=ON \
             -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_TURBOJPEG=ON -DWITH_SIMD=ON \
-            -DWITH_SYSTEM_ZLIB=OFF -DWITH_SYSTEM_SPNG=OFF
+            -DWITH_SYSTEM_ZLIB=ON -DWITH_SYSTEM_SPNG=OFF -DZLIB_ROOT="$sdk" \
+            -DRIGHT_SHIFT_IS_UNSIGNED=0 -DRIGHT_SHIFT_IS_UNSIGNED_COMPILES=TRUE
         ;;
     libwebp)
         for mode in static shared; do
@@ -148,7 +149,7 @@ done
 # Publish relocatable upstream CMake package files and pkg-config files along
 # with archives and headers. /system/libs aliases exist only in the host SDK.
 mkdir -p "$sdk/include" "$sdk/lib" "$sdk/share" "$MUSL_SYSROOT/system" "$ROOTFS$MUSL_LIBDIR" "$ROOTFS/system/licenses"
-# All ports may run concurrently; atomic replacement of identical symlinks.
+# These aliases are identical for all ports and are for the host SDK only.
 ln -sfn ../usr/lib "$MUSL_SYSROOT/system/libs"
 ln -sfn ../usr/include "$MUSL_SYSROOT/system/include"
 ln -sfn ../usr/share "$MUSL_SYSROOT/system/share"
@@ -161,7 +162,7 @@ for soname in $PORT_SONAMES; do
 done
 # SQLite is public domain. Its source-tree LICENSE may not exist.
 license=
-for file in LICENSE LICENSE.md LICENSE.txt COPYING COPYING.txt README.md; do
+for file in LICENSE LICENSE.md LICENSE.txt LICENSE-MIT LICENSE-APACHE LICENSE-BOOST COPYING COPYING.txt; do
     if [ -f "$src/$file" ]; then license=$src/$file; break; fi
 done
 if [ "$PORT_NAME" = sqlite ]; then
@@ -170,6 +171,12 @@ if [ "$PORT_NAME" = sqlite ]; then
 else
     [ -n "$license" ] || die "upstream license not found"
     cp "$license" "$ROOTFS/system/licenses/$PORT_NAME.txt"
+    for file in LICENSE-MIT LICENSE-APACHE LICENSE-BOOST; do
+        if [ -f "$src/$file" ] && [ "$src/$file" != "$license" ]; then
+            printf '\n' >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
+            cat "$src/$file" >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
+        fi
+    done
     if [ "$PORT_NAME" = libwebp ] && [ -f "$src/PATENTS" ]; then
         printf '\n' >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
         cat "$src/PATENTS" >> "$ROOTFS/system/licenses/$PORT_NAME.txt"

@@ -4,7 +4,7 @@
 BROWSER_DEPS_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 BROWSER_DEPS_MAKE := $(MAKE)
 BROWSER_DEPS_STAMPS :=
-# name, runtime SONAMEs, headers, SDK library/metadata files, C++ prerequisites
+# name, runtime SONAMEs, headers, SDK library/metadata files, C++ flag, other SDK prerequisites
 define browser_dependency
 $(1)_STAMP := $(BUILD)/musl/$(1)-installed
 $(1)_RUNTIME := $(addprefix $(ULIB)/,$(2))
@@ -13,7 +13,7 @@ $(1)_SDK_FILES := $(addprefix $(MUSL_SYSROOT)/usr/include/,$(3)) $(addprefix $(M
 $(1)_SDK_MISSING := $$(filter-out $$(wildcard $$($(1)_SDK_FILES)),$$($(1)_SDK_FILES))
 BROWSER_DEPS_STAMPS += $$($(1)_STAMP)
 ROOTFS_FILES += $$($(1)_STAMP) $$($(1)_RUNTIME) $$($(1)_LICENSE)
-$$($(1)_STAMP) $$($(1)_RUNTIME) $$($(1)_LICENSE) &: $(MUSL_CC) $(MUSL_STAMP) $(if $(5),$(CXX_STAMP)) \
+$$($(1)_STAMP) $$($(1)_RUNTIME) $$($(1)_LICENSE) &: $(MUSL_CC) $(MUSL_STAMP) $(if $(5),$(CXX_STAMP)) $(6) \
 		$(THIRD_PARTY_STAMP) $(CONFIG_MK) lib/browser-deps/common.mk lib/$(1)/build.mk tools/browser-dependency.sh \
 		$$(if $$($(1)_SDK_MISSING),FORCE)
 	$$(call begin_step,Browser libraries,Building $(1))

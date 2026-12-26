@@ -1,6 +1,6 @@
 # Project entry points. Component build rules live beside their sources.
 .DEFAULT_GOAL := all
-.PHONY: all build image run qemu qemu-debug kernel apps config-check configure clean usb usb-init tap-nat ffmpeg
+.PHONY: all build image run qemu qemu-debug kernel apps config-check configure clean usb usb-init tap-nat ffmpeg browser-deps
 
 all: image
 
@@ -10,7 +10,7 @@ qemu: run
 BUILD_MAKE = $(MAKE) --no-print-directory -f tools/build.mk
 PROGRESS = $(if $(filter 1,$(V)),,bash tools/progress.sh)
 
-build image kernel apps:
+build image kernel apps browser-deps:
 	+@$(PROGRESS) $(BUILD_MAKE) $@
 
 # What these do after the build needs the terminal: QEMU, questions, passwords
