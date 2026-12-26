@@ -32,7 +32,12 @@ jobs:
             fdisk \
             python3 \
             cmake \
-            tcl
+            tcl \
+            libarchive-dev
+
+      - name: Exercise Files archive operations on the host
+        if: github.ref_name == 'port/libcurl'
+        run: sh tools/test-fileman-archives.sh
 
       - name: Install Rust UEFI target
         run: |
@@ -63,6 +68,7 @@ jobs:
           test -f build/rootfs/system/libs/libzstd.so.1
           ! grep -q 'CXX compiler identification' build/browser-deps/zstd/shared-configure.log
           sh tools/test-browser-deps.sh
+          test -f build/rootfs/system/libs/libarchive.so.13
 
       - name: Check and build native Git
         if: github.ref_name == 'port/libcurl'

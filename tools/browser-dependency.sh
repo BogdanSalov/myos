@@ -134,6 +134,8 @@ EOF
             -DZLIB_ROOT="$sdk" -DZLIB_LIBRARY="$sdk/lib/libz.so" \
             -DZLIB_INCLUDE_DIR="$sdk/include" -DZSTD_LIBRARY="$sdk/lib/libzstd.so" \
             -DZSTD_INCLUDE_DIR="$sdk/include"
+        # Upstream CMake's .pc generator hardcodes lib, not CMAKE_INSTALL_LIBDIR.
+        sed -i 's|^libdir=.*|libdir=/system/libs|' "$stage/system/libs/pkgconfig/libarchive.pc"
         ;;
     libjpeg-turbo)
         cmake_build shared "$src" -DENABLE_SHARED=ON -DENABLE_STATIC=ON \

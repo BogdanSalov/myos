@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <locale.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1153,6 +1154,8 @@ static void key_event(gui_event_t *ev) {
 }
 
 int main(int argc, char **argv) {
+    /* libarchive converts member names using the current character locale. */
+    setlocale(LC_CTYPE, "C.UTF-8");
     const char *home = getenv("HOME");
     const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {
