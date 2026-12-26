@@ -36,6 +36,8 @@
 #include <proc/atomic.h>
 #include <arch/x86_64/percpu.h>
 #include <mm/mmap.h>
+#include <mm/memobj.h>
+#include <shared/sys/mman.h>
 #include <shared/fcntl.h>
 #include <fs/tty.h>
 #include <proc/init.h>
@@ -51,7 +53,7 @@
 static int exec_single_thread(process_t *p);
 
 #define MAX_ARGS            64                  // like EXEC_MAX_ARGS of execve
-#define USER_STACK_START    16                  // pages mapped at the start (64KB)
+#define MAX_START_DATA      (32 * 1024)         // arguments, environment... on the first stack
 
 // Maximum size of the heap of a program (malloc runs in the program, with sbrk)
 #define USER_HEAP_MAX   (256 * 1024 * 1024)
@@ -64,15 +66,15 @@ static int exec_single_thread(process_t *p);
  * |   then the dynamic linker, AT_BASE)  |
  * |------ image_base + image_size -------|
  * |          guard page (unmapped)       |
- * |  room for the stack (USER_STACK_MAX) |  pages mapped on the first use (page fault)
- * |----------- stack_low ----------------|
- * |       user stack (mapped pages)      |  USER_STACK_START pages at the start
- * |---------------- esp -----------------|  stack_limit
+ * |    room for the stack, grows down    |  USER_STACK_MAX
+ * |------------- stack_top --------------|
  * |          guard page (unmapped)       |
- * |-------------- user heap -------------|  USER_HEAP_SIZE, grows up to USER_HEAP_MAX
+ * |-------------- user heap -------------|  brk, grows up to USER_HEAP_MAX
  * |--------------------------------------|
- * |     mmap areas (MMAP_BASE: 16 TB)    |  kernel/mm/mmap.c, up to MMAP_END
+ * |     mmap areas (MMAP_BASE: 16 TB)    |  up to MMAP_END
  * |--------------------------------------|
+ * All of it is areas over memory objects, with pages from the first touch on
+ * (kernel/mm/mmap.c).
  * Every thread also has a kernel stack (kernel/mm/kstack.c, with guard pages).
  */
 
@@ -113,7 +115,6 @@ void free_thread(thread_t *thread) {
 void proc_init_struct(process_t *p) {
     memset(p, 0, sizeof(process_t));
     spinlock_init(&p->fd_lock, "fd table");
-    spinlock_init(&p->brk_lock, "brk");
     spinlock_init(&p->h_lock, "handles");
     static const mutex_t mm_init = MUTEX_INIT;
     p->mm_lock = mm_init;
@@ -175,7 +176,7 @@ static void proc_autoreap() {
 static void exit_release(process_t *p) {
     close_files(p);
     mutex_lock(&p->mm_lock);
-    vm_area_t *list = mmap_detach(p);
+    vm_area_t *list = mmap_replace(p, NULL, p->pdir);
     mutex_unlock(&p->mm_lock);
     mmap_release(list, p->pdir);
 }
@@ -183,7 +184,7 @@ static void exit_release(process_t *p) {
 // Files, mappings, address space: may sleep (filesystem locks)
 static void release_resources(process_t *proc) {
     close_files(proc);
-    mmap_release(mmap_detach(proc), proc->pdir);
+    mmap_release(mmap_replace(proc, NULL, proc->pdir), proc->pdir);
     if(proc->pdir && proc->pdir != get_kern_directory())
         delete_address_space(proc->pdir);
     proc->pdir = NULL;
@@ -214,24 +215,15 @@ void proc_put(process_t *p) {
         free_struct(p);
 }
 
-/**
- * Maps the user stack of a thread; the heap starts empty after it and grows with
- * sbrk (the process address space must be active)
+/*
+ * A program loaded from its file, ready to start: its memory, not in a process yet
  */
-static int build_stack_heap(thread_t *thread, proc_image_t *img, page_dir_t *pdir) {
-    uintptr_t stack_bottom = img->image_base + img->image_size + PAGE_SIZE;
-    thread->stack_limit = stack_bottom + USER_STACK_MAX;
-    thread->stack_low = thread->stack_limit - USER_STACK_START * PAGE_SIZE;
-    if(!vmm_map_zero_range(pdir, thread->stack_low, USER_STACK_START,
-                           PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag()))
-        return 0;
-    thread->esp = thread->stack_limit;
-    
-    // Guard page, then the heap (nothing mapped yet)
-    img->heap = thread->stack_limit + PAGE_SIZE;
-    img->heap_limit = img->heap;
-    return 1;
-}
+typedef struct {
+    page_dir_t *pdir;
+    vm_area_t *maps;
+    proc_image_t mem;
+    uintptr_t rip, rsp;     // where it starts
+} program_t;
 
 // Environment of the programs started by the kernel (the shell by init)
 static char default_env[] = "PATH=" MYOS_PATH "\0HOME=/\0SHELL=" MYOS_SH "\0TERM=myos\0";
@@ -284,30 +276,36 @@ static uint64_t aux_hwcap() {
     return d;
 }
 
-// Puts len bytes below *sp (rounded down to align): their user address
-static uintptr_t stack_put(uintptr_t *sp, const void *data, uint64_t len, uintptr_t align) {
-    *sp = (*sp - len) & ~(align - 1);
-    memcpy((void *) *sp, data, len);
-    return *sp;
+// The first stack while the kernel fills it: buf is the memory from the user
+// address base on, sp goes down in it
+typedef struct {
+    uint8_t *buf;
+    uintptr_t base, sp;
+} start_stack_t;
+
+// Puts len bytes below sp (rounded down to align): their user address
+static uintptr_t stack_put(start_stack_t *s, const void *data, uint64_t len, uintptr_t align) {
+    s->sp = (s->sp - len) & ~(align - 1);
+    memcpy(s->buf + (s->sp - s->base), data, len);
+    return s->sp;
 }
 
 /**
- * Builds the initial stack (see above) of a program: the arguments args[0..n-1]
- * (lens without the 0), the environment env (strings one after the other, an
- * empty one at the end; NULL: default_env) and the auxiliary vector of the
- * image img loaded from image (the ELF file, for the program headers when they
- * are not in a loaded segment). execfn: the file name (AT_EXECFN).
- * The process address space must be active. Sets thread->esp
+ * Makes the stack of a program, with the data it starts with (see above): the
+ * arguments args[0..n-1] (lens without the 0), the environment env (strings
+ * one after the other, an empty one at the end; NULL: default_env) and the
+ * auxiliary vector of the program loaded from image (its file, for the program
+ * headers when they are not in a loaded segment). execfn: the file name
+ * (AT_EXECFN). Sets pr->rsp. 0, -E2BIG or -ENOMEM
  */
-static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64_t file_size, const char *execfn,
-                      char **args, int *lens, int n, char *env) {
-    uintptr_t sp = thread->stack_limit;
-    uintptr_t limit = thread->stack_limit - USER_STACK_START * PAGE_SIZE / 2;
+static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const char *execfn, char **args,
+                       int *lens, int n, char *env) {
+    proc_image_t *img = &pr->mem;
     elf_header_t *eh = (elf_header_t *) image;
     uint64_t phnum = eh->entry_number_prog_header;
     uint64_t phsize = phnum * sizeof(program_header_t);
     if(phnum > 64 || eh->program_header + phsize > file_size)
-        return 0;
+        return -E2BIG;
     if(env == NULL)
         env = default_env;
     int env_size = 0, nenv = 0;
@@ -315,40 +313,40 @@ static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint6
         env_size += strlen(env + env_size) + 1;
         nenv++;
     }
-    if(env_size > PROC_ENV_SIZE)
-        return 0;
     uint64_t execfn_len = strlen(execfn) + 1;
-    if(execfn_len > VFS_PATH_LEN)
-        return 0;
-    // Everything must fit in the half of the first stack pages
+    if(env_size > PROC_ENV_SIZE || execfn_len > VFS_PATH_LEN)
+        return -E2BIG;
     uint64_t need = phsize + 16 + sizeof("x86_64") + execfn_len + env_size + 64 +
                     (1 + (n + 1) + (nenv + 1) + 2 * N_AUXV) * sizeof(uint64_t);
     for(int i = 0; i < n; i++)
         need += lens[i] + 1;
-    if(need > thread->stack_limit - limit)
-        return 0;
+    if(need > MAX_START_DATA)
+        return -E2BIG;
+    start_stack_t s = { .buf = kmalloc(need), .base = img->stack_top - need, .sp = img->stack_top };
+    if(s.buf == NULL)
+        return -ENOMEM;
+    memset(s.buf, 0, need);
 
     // The data the vectors point to, from the top
     uintptr_t phdr = img->phdr;
     if(phdr == 0)       // the headers are not in a loaded segment: a copy
-        phdr = stack_put(&sp, image + eh->program_header, phsize, 8);
+        phdr = stack_put(&s, image + eh->program_header, phsize, 8);
     uint8_t rnd[16];
     aux_random(rnd);
-    uintptr_t random = stack_put(&sp, rnd, 16, 16);
-    uintptr_t platform = stack_put(&sp, "x86_64", sizeof("x86_64"), 1);
-    uintptr_t execfn_at = stack_put(&sp, execfn, execfn_len, 1);
-    uintptr_t env_strings = stack_put(&sp, env, env_size, 1);
+    uintptr_t random = stack_put(&s, rnd, 16, 16);
+    uintptr_t platform = stack_put(&s, "x86_64", sizeof("x86_64"), 1);
+    uintptr_t execfn_at = stack_put(&s, execfn, execfn_len, 1);
+    uintptr_t env_strings = stack_put(&s, env, env_size, 1);
     for(int i = n - 1; i >= 0; i--) {
-        sp -= lens[i] + 1;
-        memcpy((void *) sp, args[i], lens[i]);
-        ((char *) sp)[lens[i]] = 0;
+        s.sp--;                             // the 0 after it is there
+        stack_put(&s, args[i], lens[i], 1);
     }
-    uintptr_t arg_strings = sp;
+    uintptr_t arg_strings = s.sp;
 
     // argc, argv, envp, auxv: one block from a 16-byte aligned rsp
     uint64_t words = 1 + (n + 1) + (nenv + 1) + 2 * N_AUXV;
-    sp = (sp - words * sizeof(uint64_t)) & ~(uintptr_t) 15;
-    uint64_t *w = (uint64_t *) sp;
+    s.sp = (s.sp - words * sizeof(uint64_t)) & ~(uintptr_t) 15;
+    uint64_t *w = (uint64_t *) (s.buf + (s.sp - s.base));
     *w++ = n;
     for(int i = 0, off = 0; i < n; i++) {
         *w++ = arg_strings + off;
@@ -368,25 +366,59 @@ static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint6
         AT_RANDOM, random, AT_EXECFN, execfn_at, AT_MINSIGSTKSZ, USER_MINSIGSTKSZ, AT_NULL, 0
     };
     memcpy(w, auxv, sizeof(auxv));
-    thread->esp = sp;
-    // Most programs use little of it: one page to start with, the others come
-    // back on the first touch (proc_stack_fault)
-    uintptr_t keep = (sp & ~(uintptr_t) (PAGE_SIZE - 1)) - PAGE_SIZE;
-    if(keep > thread->stack_low) {
-        vmm_unmap_range(get_page_directory(), thread->stack_low, keep);
-        thread->stack_low = keep;
-    }
-    return 1;
+    pr->rsp = s.sp;
+
+    int r = -ENOMEM;
+    memobj_t *obj = memobj_new(USER_STACK_MAX, 0);
+    uint64_t len = img->stack_top - s.sp;
+    if(obj && memobj_write(obj, s.buf + (s.sp - s.base), USER_STACK_MAX - len, len) == len)
+        r = mmap_add(&pr->maps, pr->pdir, img->stack_top - USER_STACK_MAX, img->stack_top,
+                     PROT_READ | PROT_WRITE, VMA_STACK, obj, 0);
+    memobj_put(obj);
+    kfree(s.buf);
+    return r;
+}
+
+static void program_free(program_t *pr) {
+    mmap_release(pr->maps, NULL);
+    delete_address_space(pr->pdir);
 }
 
 /**
- * Splits the argument string of spawn ("a b \"c d\"") and copies it with the
- * program name (argv[0]) and the environment to the user stack
+ * Loads the program path into memory of its own: image, stack with the arguments
+ * and the environment (see build_stack), an empty heap. May sleep. 0, or
+ * -errno (nothing left to free)
  */
-static int heap_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64_t file_size, char *name,
-                     char *arguments, char *env) {
-    char *args[MAX_ARGS];
-    int lens[MAX_ARGS];
+static int program_load(program_t *pr, char *path, char **args, int *lens, int n, char *env) {
+    memset(pr, 0, sizeof(*pr));
+    uint64_t file_size = 0;
+    pc_key_t key;
+    uint8_t *image = load_elf_file(path, &file_size, &key);
+    if(image == NULL)
+        return -ENOENT;
+    int r = -ENOEXEC;
+    if(elf_validate((elf_header_t *) image, file_size)) {
+        pr->pdir = create_address_space();
+        r = pr->pdir ? elf_load(image, file_size, &key, path, pr->pdir, &pr->maps, &pr->mem, &pr->rip) : -ENOMEM;
+    }
+    if(r == 0) {
+        proc_image_t *m = &pr->mem;
+        m->stack_top = m->image_base + m->image_size + PAGE_SIZE + USER_STACK_MAX;
+        m->heap = m->heap_limit = m->stack_top + PAGE_SIZE;
+        r = m->heap + USER_HEAP_MAX > MMAP_BASE ? -ENOEXEC :
+            build_stack(pr, image, file_size, path, args, lens, n, env);
+    }
+    free_elf_file(image, file_size);
+    if(r < 0)
+        program_free(pr);
+    return r;
+}
+
+/**
+ * Splits the argument string of spawn ("a b \"c d\"") into args (and lens), after
+ * the program name (argv[0]). Returns their number
+ */
+static int split_args(char *name, char *arguments, char **args, int *lens) {
     int n = 0;
     args[n] = name;
     lens[n++] = strlen(name);
@@ -411,36 +443,17 @@ static int heap_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint64
         if(*arguments == '"')
             arguments++;
     }
-    return stack_fill(thread, img, image, file_size, name, args, lens, n, env);
+    return n;
 }
 
-static spinlock_t stack_grow_lock = SPINLOCK_INIT("stack grow");
-
-/**
- * The stack grows on demand: a program (or a system call for it) touched the
- * address addr below the mapped part of its stack. Maps the pages from there up
- * to the stack. Returns 1 if the access can be retried, 0 if the address is not
- * in the room of the stack (or there is no memory)
- */
-int proc_stack_fault(page_dir_t *pdir, uint64_t addr) {
-    process_t *cur = get_cur_proc();
-    if(cur == NULL || proc_is_kernel(cur) || cur->pdir != pdir)
-        return 0;
-    thread_t *t = cur->thread_list;
-    uintptr_t bottom = t->stack_limit - USER_STACK_MAX;
-    if(addr < bottom || addr >= t->stack_low)
-        return 0;
-    uintptr_t first = addr & ~(uintptr_t) (PAGE_SIZE - 1);
-    uint64_t flags = spin_lock_irqsave(&stack_grow_lock);
-    for(uintptr_t page = t->stack_low - PAGE_SIZE; page >= first; page -= PAGE_SIZE) {
-        if(!vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag())) {
-            spin_unlock_irqrestore(&stack_grow_lock, flags);
-            return 0;
-        }
-        t->stack_low = page;
-    }
-    spin_unlock_irqrestore(&stack_grow_lock, flags);
-    return 1;
+// Name of a process: the file name without the directories
+static void set_name(process_t *p, const char *path) {
+    const char *base = path;
+    for(const char *c = path; *c; c++)
+        if(*c == '/')
+            base = c + 1;
+    memset(p->name, 0, sizeof(p->name));
+    strncpy(p->name, (char *) base, sizeof(p->name) - 1);
 }
 
 /**
@@ -450,30 +463,11 @@ int proc_stack_overflow(uint64_t addr) {
     process_t *cur = get_cur_proc();
     if(cur == NULL || proc_is_kernel(cur))
         return 0;
-    uintptr_t bottom = cur->thread_list->stack_limit - USER_STACK_MAX;
+    uintptr_t bottom = cur->mem.stack_top - USER_STACK_MAX;
     return addr >= bottom - PAGE_SIZE && addr < bottom;
 }
 
-// The break reserves addresses. Serialize first touch with shrink and fork.
-int proc_heap_fault(page_dir_t *pdir, uintptr_t addr) {
-    process_t *p = get_cur_proc();
-    if(!p || proc_is_kernel(p) || pdir != p->pdir || addr < p->mem.heap)
-        return 0;
-    uintptr_t page = addr & ~(uintptr_t)(PAGE_SIZE - 1);
-    uint64_t f = spin_lock_irqsave(&p->brk_lock);
-    int ok = 0;
-    if(page >= p->mem.heap && page < p->mem.heap_limit) {
-        uint64_t *pte = vmm_pte(pdir, page);
-        ok = (pte && (*pte & PAGE_PRESENT)) ||
-             vmm_map(pdir, page, PAGE_PRESENT | PAGE_RW | PAGE_USER | vmm_nx_flag());
-    }
-    spin_unlock_irqrestore(&p->brk_lock, f);
-    return ok;
-}
-
-// mm_lock serializes break changes with fork and other address-space changes.
-// First touch only takes brk_lock. Publish the smaller limit before unmapping
-// so it cannot repopulate a removed page. Keep IRQs enabled for the long walk.
+// With mm_lock held (the threads share the heap; fork copies it)
 static int64_t sbrk_locked(process_t *cur, int64_t increment) {
     proc_image_t *t = &cur->mem;
     uintptr_t old = t->heap_limit;
@@ -485,13 +479,9 @@ static int64_t sbrk_locked(process_t *cur, int64_t increment) {
     } else if(0 - (uint64_t)increment > old - t->heap) {
         return -1;
     }
-    uintptr_t end = old + increment;
-    uint64_t lock = spin_lock_irqsave(&cur->brk_lock);
-    t->heap_limit = end;
-    spin_unlock_irqrestore(&cur->brk_lock, lock);
-    uintptr_t first = (end + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1);
-    if(first < old)
-        vmm_unmap_range(cur->pdir, first, (old + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1));
+    if(mmap_move_brk(cur, old + increment) < 0)
+        return -1;
+    t->heap_limit = old + increment;
     return old;
 }
 
@@ -503,7 +493,6 @@ int64_t proc_sbrk(int64_t increment) {
     process_t *cur = get_cur_proc();
     if(cur == NULL || proc_is_kernel(cur))
         return -1;
-    // The threads share the heap: one sbrk at a time
     mutex_lock(&cur->mm_lock);
     int64_t r = sbrk_locked(cur, increment);
     mutex_unlock(&cur->mm_lock);
@@ -561,21 +550,29 @@ int start_proc_full(char *name, char *arguments, int background, int parent_pid,
 
 int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
                     void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err) {
+    program_t pr;
+    if(o && o->args) {
+        *err = program_load(&pr, name, o->args, o->lens, o->nargs, env);
+    } else {
+        char *args[MAX_ARGS];
+        int lens[MAX_ARGS];
+        int n = split_args(name, arguments, args, lens);
+        *err = program_load(&pr, name, args, lens, n, env);
+    }
+    if(*err < 0) {
+        printk(KERN_INFO "%s: can't start (error %d)\n", name, *err);
+        return PROC_STOPPED;
+    }
     *err = -ENOMEM;
     process_t *proc = (process_t *) kmalloc(sizeof(process_t));
     if(proc == NULL) {
         printk(KERN_INFO "Out of kernel memory\n");
+        program_free(&pr);
         return PROC_STOPPED;
     }
     proc_init_struct(proc);
     proc->subject = subject_get(o && o->set_subject ? o->subject : subject_current());
-    // Name: the file name without the directories
-    char *base = name;
-    for(char *c = name; *c; c++)
-        if(*c == '/')
-            base = c + 1;
-    strncpy(proc->name, base, sizeof(proc->name) - 1);
-    proc->name[sizeof(proc->name) - 1] = 0;
+    set_name(proc, name);
     proc->state = PROC_NEW;
     proc->background = background;
     proc->start_ticks = get_total_ticks();
@@ -583,12 +580,8 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
     strncpy(proc->cwd, cwd ? cwd : "", sizeof(proc->cwd) - 1);
     proc->parent_pid = parent_pid;
     
-    proc->pdir = create_address_space();
-    if(!proc->pdir) {
-        printk(KERN_INFO "Failed creating the address space\n");
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
+    proc->mem = pr.mem;
+    mmap_replace(proc, pr.maps, pr.pdir);
     
     proc->thread_list = create_thread();
     if(proc->thread_list == NULL) {
@@ -600,63 +593,6 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
     thread->main = 1;
     thread->parent = (void *) proc;
     
-    // Read the executable into kernel memory
-    uint64_t file_size = 0;
-    pc_key_t key;
-    uint8_t *image = load_elf_file(name, &file_size, &key);
-    if(image == NULL) {
-        printk(KERN_INFO "Error loading file\n");
-        *err = -ENOENT;
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
-    elf_header_t *eh = (elf_header_t *) image;
-    if(!elf_validate(eh, file_size)) {
-        free_elf_file(image, file_size);
-        *err = -ENOEXEC;
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
-    // The dynamic linker and the cached pages now: nothing may sleep with preemption off
-    elf_prep_t *prep;
-    int lerr = elf_prepare(image, file_size, &key, name, &prep);
-    if(lerr < 0) {
-        free_elf_file(image, file_size);
-        *err = lerr;
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
-    
-    // Fill the new address space: switch to it with preemption off (the scheduler
-    // would put back the address space of this process)
-    preempt_disable();
-    page_dir_t *prev = get_page_directory();
-    change_page_directory(proc->pdir);
-    
-    lerr = load_elf_relocate(thread, &proc->mem, proc->pdir, image, file_size, prep);
-    int ok = lerr == 0;
-    if(ok && !build_stack_heap(thread, &proc->mem, proc->pdir)) {
-        printk(KERN_INFO "Failed allocating memory for the stack\n");
-        ok = 0;
-    }
-    if(ok && (o && o->args ? !stack_fill(thread, &proc->mem, image, file_size, name, o->args, o->lens,
-                                         o->nargs, env)
-                           : !heap_fill(thread, &proc->mem, image, file_size, name, arguments, env))) {
-        printk(KERN_INFO "Failed allocating memory for the arguments\n");
-        ok = 0;
-    }
-    
-    change_page_directory(prev);
-    preempt_enable();
-    free_elf_file(image, file_size);
-    elf_prepare_put(prep);
-    
-    if(!ok) {
-        *err = lerr ? lerr : -ENOMEM;
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
-
     // stdin, stdout, stderr: the caller's, or the system console
     if(stdio) {
         for(int i = 0; i < PROC_STDIO; i++)
@@ -668,7 +604,7 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
     }
     
     // _start finds argc, argv, envp and auxv on the stack; the registers are 0
-    thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 1, 0, 0);
+    thread->esp_kernel = build_thread_frame(thread, pr.rip, pr.rsp, 1, 0, 0);
     
     proc->threads = 1;
     thread->state = PROC_ACTIVE;
@@ -701,7 +637,7 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
 /**
  * fork(): a copy of the current program. r is the frame of its system call: the
  * child returns from the same call with 0 in rax. The memory is shared copy-on-write
- * (kernel/arch/x86_64/vmm.c), the open files are shared (like dup), the signal handlers and the
+ * (mmap_fork), the open files are shared (like dup), the signal handlers and the
  * blocked signals are kept; pending signals and the alarm are not.
  * Returns the child's pid, or -errno
  */
@@ -750,19 +686,14 @@ static int fork_common(struct regs *r, int vfork) {
     sched_copy_affinity(thread, parent_thread);
     thread->eip = parent->eip;
     thread->esp = parent->esp;
-    thread->stack_limit = parent->stack_limit;
-    thread->stack_low = parent->stack_low;
     // The program's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
     fpu_save(thread->fpu);
     
-    // Only the calling thread goes to the child (POSIX). The heap can't move
-    // meanwhile; the other threads may still touch their memory (fork in a
-    // threaded program copies what is mapped at this moment)
+    // Only the calling thread goes to the child (POSIX). The other threads may
+    // touch their memory meanwhile, but not change what is mapped
     mutex_lock(&me->mm_lock);
-    uint64_t bl = spin_lock_irqsave(&me->brk_lock);
     proc->mem = me->mem;
-    spin_unlock_irqrestore(&me->brk_lock, bl);
-    proc->pdir = vmm_fork_address_space(me->pdir);
+    proc->pdir = create_address_space();
     int copied = proc->pdir && mmap_fork(me, proc) == 0;
     mutex_unlock(&me->mm_lock);
     if(!copied) {
@@ -847,63 +778,16 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         return err;
     thread_t *t = me->thread_list;
     
-    uint64_t file_size = 0;
-    pc_key_t key;
-    uint8_t *image = load_elf_file(path, &file_size, &key);
-    if(image == NULL)
-        return -ENOENT;
-    if(!elf_validate((elf_header_t *) image, file_size)) {
-        free_elf_file(image, file_size);
-        return -ENOEXEC;
-    }
-    // The dynamic linker and the cached pages now: nothing may sleep with preemption off
-    elf_prep_t *prep;
-    int ierr = elf_prepare(image, file_size, &key, path, &prep);
-    if(ierr < 0) {
-        free_elf_file(image, file_size);
-        return ierr;
-    }
-    page_dir_t *pdir = create_address_space();
-    if(pdir == NULL) {
-        free_elf_file(image, file_size);
-        elf_prepare_put(prep);
-        return -ENOMEM;
-    }
-    
-    // The new layout is built in a scratch thread and copied once it is complete
-    thread_t nt;
-    proc_image_t nm;
-    memset(&nt, 0, sizeof(nt));
-    memset(&nm, 0, sizeof(nm));
-    
-    // With preemption off: the scheduler would put back the old address space
-    preempt_disable();
-    page_dir_t *old = get_page_directory();
-    change_page_directory(pdir);
-    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, prep)) < 0)
-        ;
-    else if(!build_stack_heap(&nt, &nm, pdir))
-        err = -ENOMEM;
-    else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))
-        err = -E2BIG;
-    if(err) {
-        change_page_directory(old);
-        preempt_enable();
-        free_elf_file(image, file_size);
-        elf_prepare_put(prep);
-        delete_address_space(pdir);
+    program_t pr;
+    if((err = program_load(&pr, path, args, lens, n, env)) < 0)
         return err;
-    }
     
     // Point of no return: the process runs the new program from here
-    vm_area_t *maps = mmap_detach(me);
     uint64_t flags = sched_lock_irqsave();
-    me->pdir = pdir;
-    t->eip = nt.eip;
-    t->esp = nt.esp;
-    t->stack_limit = nt.stack_limit;
-    t->stack_low = nt.stack_low;
-    me->mem = nm;
+    page_dir_t *old = me->pdir;
+    vm_area_t *maps = mmap_replace(me, pr.maps, pr.pdir);
+    change_page_directory(pr.pdir);
+    me->mem = pr.mem;
     t->clear_tid = 0;
     if(me->vfork_pending) {
         // The parent of a vfork goes on now (it sleeps on its child_wq)
@@ -912,13 +796,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         if(parent)
             waitq_wake(&parent->child_wq);
     }
-    // Name: the file name without the directories
-    char *base = path;
-    for(char *c = path; *c; c++)
-        if(*c == '/')
-            base = c + 1;
-    memset(me->name, 0, sizeof(me->name));
-    strncpy(me->name, base, sizeof(me->name) - 1);
+    set_name(me, path);
     // The handlers were in the old program
     for(int i = 0; i < KSIG_NSIG; i++) {
         if(me->sig_handler[i] != (uint64_t) SIG_IGN)
@@ -928,7 +806,9 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         me->sig_act_mask[i] = 0;
     }
     sched_unlock_irqrestore(flags);
-    // A clean FPU/SSE/AVX state, like a new program
+    // A clean FPU/SSE/AVX state, like a new program. Not another thread's
+    // meanwhile: a switch would save the old one
+    preempt_disable();
     fpu_copy_initial(t->fpu);
     fpu_restore(t->fpu);
     // No TLS yet: the C library of the new program sets it (arch_prctl)
@@ -937,12 +817,9 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     t->alt_sp = t->alt_size = 0;    // no sigaltstack in the new program
     preempt_enable();
     
-    free_elf_file(image, file_size);
-    elf_prepare_put(prep);
-    // The old mappings: shared files get their written pages back, files close
+    // The old memory: shared files get their written pages back, files close.
+    // Nothing uses the old address space any more (one thread per program)
     mmap_release(maps, old);
-    // Nothing uses the old address space any more (one thread per program);
-    // pages shared copy-on-write with a parent or a child lose one owner
     delete_address_space(old);
     // Handles never reach the new program (passed only explicitly)
     handle_table_release(me, 0);
@@ -965,8 +842,8 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     uint64_t vector = r->int_no;
     memset(r, 0, sizeof(struct regs));
     r->int_no = vector;
-    r->rip = nt.eip;
-    r->rsp = nt.esp;
+    r->rip = pr.rip;
+    r->rsp = pr.rsp;
     r->rflags = 0x202;
     r->cs = GDT_USER_CODE | 3;
     r->ss = GDT_USER_DATA | 3;
@@ -988,73 +865,19 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
         return -EPERM;
     thread_t *t = me->thread_list;
 
-    uint64_t file_size = 0;
-    pc_key_t key;
-    uint8_t *image = load_elf_file(path, &file_size, &key);
-    if(image == NULL)
-        return -ENOENT;
-    if(!elf_validate((elf_header_t *) image, file_size)) {
-        free_elf_file(image, file_size);
-        return -ENOEXEC;
-    }
-    // The dynamic linker and the cached pages now: nothing may sleep with preemption off
-    elf_prep_t *prep;
-    int ierr = elf_prepare(image, file_size, &key, path, &prep);
-    if(ierr < 0) {
-        free_elf_file(image, file_size);
-        return ierr;
-    }
-    page_dir_t *pdir = create_address_space();
-    if(pdir == NULL) {
-        free_elf_file(image, file_size);
-        elf_prepare_put(prep);
-        return -ENOMEM;
-    }
-    // The console may sleep in open: before preemption goes off
+    program_t pr;
+    int err = program_load(&pr, path, args, lens, n, env);
+    if(err < 0)
+        return err;
+    // Before pid 1 is a program
     vfile_t *console = vfs_open("/dev/console", "r+", NULL);
 
-    thread_t nt;
-    proc_image_t nm;
-    memset(&nt, 0, sizeof(nt));
-    memset(&nm, 0, sizeof(nm));
-    preempt_disable();
-    page_dir_t *old = get_page_directory();
-    change_page_directory(pdir);
-    int err = 0;
-    if((err = load_elf_relocate(&nt, &nm, pdir, image, file_size, prep)) < 0)
-        ;
-    else if(!build_stack_heap(&nt, &nm, pdir))
-        err = -ENOMEM;
-    else if(!stack_fill(&nt, &nm, image, file_size, path, args, lens, n, env))
-        err = -E2BIG;
-    if(err) {
-        change_page_directory(old);
-        preempt_enable();
-        free_elf_file(image, file_size);
-        elf_prepare_put(prep);
-        delete_address_space(pdir);
-        if(console)
-            vfs_close(console);
-        return err;
-    }
-    free_elf_file(image, file_size);
-    elf_prepare_put(prep);
-
-    // Point of no return. The new address space stays active: pid 1 is a
-    // program from now on (the scheduler switches to me->pdir)
+    // Point of no return: pid 1 is a program from now on
     uint64_t flags = sched_lock_irqsave();
-    me->pdir = pdir;
-    t->eip = nt.eip;
-    t->esp = nt.esp;
-    t->stack_limit = nt.stack_limit;
-    t->stack_low = nt.stack_low;
-    me->mem = nm;
-    char *base = path;
-    for(char *c = path; *c; c++)
-        if(*c == '/')
-            base = c + 1;
-    memset(me->name, 0, sizeof(me->name));
-    strncpy(me->name, base, sizeof(me->name) - 1);
+    mmap_replace(me, pr.maps, pr.pdir);
+    change_page_directory(pr.pdir);
+    me->mem = pr.mem;
+    set_name(me, path);
     strcpy(me->cwd, "/");
     me->pgid = me->sid = INIT_PID;
     me->parent_pid = 0;
@@ -1072,6 +895,7 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     get_cur_thread()->sig_pending = 0;
     me->sig_pending = 0;
     sched_unlock_irqrestore(flags);
+    preempt_disable();
     fpu_copy_initial(t->fpu);
     fpu_restore(t->fpu);
     // No TLS yet: the C library of the new program sets it (arch_prctl)
@@ -1083,8 +907,8 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     // the top (rsp0): nothing below it is needed any more
     struct regs r;
     memset(&r, 0, sizeof(r));
-    r.rip = nt.eip;
-    r.rsp = nt.esp;
+    r.rip = pr.rip;
+    r.rsp = pr.rsp;
     r.rflags = 0x202;
     r.cs = GDT_USER_CODE | 3;
     r.ss = GDT_USER_DATA | 3;
@@ -1440,7 +1264,6 @@ int start_kernel_proc_ex(char *name, void *addr, int idle_cpu) {
     thread->parent = (void *) proc;
     thread->eip = (uintptr_t) addr;
     // Kernel threads run on their kernel stack (8 bytes below the top, like after a call)
-    thread->stack_limit = thread->stack_kernel_limit;
     thread->esp = thread->stack_kernel_limit - 8;
     thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 0, 0, 0);
     

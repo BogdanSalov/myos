@@ -100,11 +100,12 @@ static void fill(process_t *p, procinfo_t *o) {
             o->sig_caught |= 1ULL << (s - 1);
     }
     if(!o->kernel) {
-        proc_image_t *m = &p->mem;
-        o->image_kb = m->image_size / 1024;
-        o->stack_kb = (t->stack_limit - t->stack_low) / 1024;
-        o->heap_kb = (((m->heap_limit + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1)) - m->heap) / 1024;
-        o->mapped_kb = mmap_resident_kb(p);     // order sched_lock -> mmap_lock
+        mmap_usage_t u;
+        mmap_usage(p, &u);      // order sched_lock -> mmap_lock
+        o->image_kb = u.image_kb;
+        o->stack_kb = u.stack_kb;
+        o->heap_kb = u.heap_kb;
+        o->mapped_kb = u.mapped_kb;
     }
 }
 
@@ -175,8 +176,11 @@ int proc_thread_info(int pid, thread_info_t *out, int max) {
         o->nvcsw = t->nvcsw;
         o->nivcsw = t->nivcsw;
         o->start_ms = t->start_ticks;
-        if(!proc_is_kernel(p) && t->stack_limit > t->stack_low)
-            o->stack_kb = (t->stack_limit - t->stack_low) / 1024;
+        if(!proc_is_kernel(p) && t->main) {     // the others' are mmap memory
+            mmap_usage_t u;
+            mmap_usage(p, &u);
+            o->stack_kb = u.stack_kb;
+        }
         o->sig_pending = t->sig_pending;
         o->sig_blocked = t->sig_mask;
         o->affinity = t->affinity.bits[0];
