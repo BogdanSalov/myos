@@ -22,7 +22,7 @@ while [ "$#" -gt 0 ]; do
         -h|--help)
             echo "Usage: $0 [--arch PLATFORM] [--cross-compile PREFIX] [--output-dir DIR]
        [--cflags FLAGS] [--ldflags FLAGS] [--image-size MIB]
-       [--image-fs 32|ext4]     root filesystem of the image: FAT32 or ext4"
+       [--image-fs 32|ext4]     root filesystem of the image and of new USB drives: FAT32 or ext4"
             exit 0 ;;
         *) echo "configure: unknown argument: $1" >&2; exit 2 ;;
     esac

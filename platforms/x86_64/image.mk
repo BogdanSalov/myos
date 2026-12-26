@@ -77,9 +77,11 @@ run: image $(QEMU_VARS)
 qemu-debug: image $(QEMU_VARS)
 	$(QEMU) $(QEMU_ARGS) -no-reboot -d int,cpu_reset -D $(BUILD)/qemu-debug.log -s
 
+# The root filesystem usb-init makes, 32 or ext4; usb keeps the one of the drive
+USB_FS ?= $(IMAGE_FS)
 usb-init usb: $(IMAGE_INPUTS) tools/usb.sh tools/migrate-root.sh tools/disk-layout.sh
 usb-init:
-	bash tools/usb.sh init $(DEV)
+	USB_FS=$(USB_FS) bash tools/usb.sh init $(DEV)
 usb:
 	bash tools/usb.sh update
 

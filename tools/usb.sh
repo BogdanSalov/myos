@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install or update a MyOS GPT/FAT32 UEFI USB drive.
+# Install or update a MyOS UEFI USB drive: GPT, a FAT32 ESP and a FAT32 or ext4 root.
 # The EFI loader passes root=UUID through the UBS command-line record.
 
 set -e
@@ -46,8 +46,9 @@ check_files() {
 MNT=
 UNMOUNT=
 
-# Mounts partition $1 (if it isn't mounted yet): sets MNT. A partition that was
-# already mounted (by the user, the file manager) stays mounted afterwards
+# Mounts partition $1 with filesystem $2 (if it isn't mounted yet): sets MNT.
+# A partition that was already mounted (by the user, the file manager) stays
+# mounted afterwards
 mount_part() {
     MNT=$(mountpoint_of "$1")
     UNMOUNT=udisks
@@ -61,7 +62,10 @@ mount_part() {
         [ -n "$MNT" ] && return
     fi
     MNT=$(mktemp -d /tmp/myos-usb.XXXXXX)
-    as_root mount -t vfat -o uid="$(id -u)",gid="$(id -g)" "$1" "$MNT" ||
+    local options=()
+    # ext4 keeps its own owners: files are copied there as root
+    [ "$2" = ext4 ] || options=(-o uid="$(id -u)",gid="$(id -g)")
+    as_root mount -t "$2" "${options[@]}" "$1" "$MNT" ||
         { rmdir "$MNT"; die "cannot mount $1"; }
     UNMOUNT=tmp
 }
@@ -81,33 +85,27 @@ unmount_part() {
 }
 
 copy_partition() (
-    local part=$1 source=$2 role=${3-}
-    mount_part "$part"
+    local part=$1 fs=$2 source=$3 role=${4-} run=as_root
+    mount_part "$part" "$fs"
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
+    # On ext4 the system's files belong to root, even if the top directory is writable
+    if [ "$fs" != ext4 ] && [ -w "$MNT" ]; then
+        run=
+    fi
     if [ "$role" = root ]; then
-        if [ -w "$MNT" ]; then
-            bash tools/migrate-root.sh "$MNT" || exit 1
-        else
-            as_root env MYOS_PROGRAMS="$MYOS_PROGRAMS" bash tools/migrate-root.sh "$MNT" || exit 1
-        fi
+        $run env MYOS_PROGRAMS="$MYOS_PROGRAMS" bash tools/migrate-root.sh "$MNT" || exit 1
         sh tools/stage-fonts.sh "$source" "$MNT"
         # Update the programs while keeping the wallpaper setting on the USB.
         if [ -f "$MNT/config/shell/shell.cfg" ]; then
             rm -f -- "$source/config/shell/shell.cfg" || exit 1
         fi
     fi
-    if [ -w "$MNT" ]; then
-        rsync -rltc --modify-window=2 "$source/" "$MNT/"
-    else
-        as_root rsync -rltc --modify-window=2 "$source/" "$MNT/"
-    fi
+    $run rsync -rltc --modify-window=2 "$source/" "$MNT/"
 )
 
 copy_files() (
-    local esp=$1 root=$2 stage uuid
-    uuid=$(lsblk -dno UUID "$root")
-    [ -n "$uuid" ] || die "no FAT UUID on $root"
+    local esp=$1 root=$2 fs=$3 uuid=$4 stage
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     mkdir -p "$stage/esp/EFI/BOOT" "$stage/esp/EFI/MyOS" "$stage/root"
@@ -115,23 +113,34 @@ copy_files() (
     cp "$KERNEL_BIN" "$stage/esp/EFI/MyOS/KERNEL.ELF"
     myos_boot_config "$uuid" > "$stage/esp/EFI/MyOS/BOOT.CFG"
     sh tools/stage-root.sh "$stage/root"
-    copy_partition "$root" "$stage/root" root
-    copy_partition "$esp" "$stage/esp"
+    copy_partition "$root" "$fs" "$stage/root" root
+    copy_partition "$esp" vfat "$stage/esp"
 )
 
+# The only partition of disk $1 with label $2 and one of the type GUIDs $3...
 find_partition_by_role() {
-    local disk=$1 type=$2 label=$3
+    local disk=$1 label=$2
+    shift 2
     lsblk -lnpo NAME,PARTTYPE,PARTLABEL "$disk" |
-        awk -v type="$type" -v label="$label" '
-            tolower($2) == tolower(type) && $3 == label { found = $1; count++ }
+        awk -v types=" $* " -v label="$label" '
+            index(tolower(types), " " tolower($2) " ") && $3 == label { found = $1; count++ }
             END { if (count == 1) print found; else exit 1 }
         '
 }
 
+find_esp() { find_partition_by_role "$1" "$ESP_LABEL" "$ESP_GUID"; }
+# FAT32 or ext4
+find_root_on() { find_partition_by_role "$1" "$ROOT_LABEL" "$ROOT_GUID" "$LINUX_GUID"; }
+
 cmd_init() {
-    local dev=$1
+    local dev=$1 fs=${USB_FS:-32} fs_name=FAT32 min_mb=44
+    case "$fs" in
+        32)   fs=vfat ;;
+        ext4) fs_name=ext4; min_mb=128; ROOT_GUID=$LINUX_GUID ;;
+        *)    die "USB_FS must be 32 or ext4, not $fs" ;;
+    esac
     check_files
-    for tool in sfdisk wipefs mkfs.fat lsblk findmnt blkid; do
+    for tool in sfdisk wipefs mkfs.fat lsblk findmnt blkid $([ "$fs" != ext4 ] || echo mkfs.ext4); do
         command -v $tool >/dev/null || die "$tool not found"
     done
 
@@ -154,8 +163,8 @@ cmd_init() {
         die "$dev is not a USB or removable disk: refusing to erase it"
     fi
     [ "$(field LOG-SEC "$dev")" = 512 ] || die "$dev requires a 512-byte logical sector layout"
-    [ "$(lsblk -bdno SIZE "$dev")" -ge $((44 * 1024 * 1024)) ] ||
-        die "$dev is too small (minimum: 44 MiB)"
+    [ "$(lsblk -bdno SIZE "$dev")" -ge $((min_mb * 1024 * 1024)) ] ||
+        die "$dev is too small (minimum: $min_mb MiB)"
     local p m
     for p in $(lsblk -lnpo NAME "$dev"); do
         m=$(mountpoint_of "$p")
@@ -168,6 +177,7 @@ cmd_init() {
     lsblk -po NAME,SIZE,TRAN,MODEL,FSTYPE,LABEL,MOUNTPOINT "$dev"
     echo
     echo "EVERYTHING on $dev ($(field MODEL "$dev") $(field SIZE "$dev")) will be erased."
+    echo "The MyOS root filesystem will be $fs_name."
     if lsblk -no LABEL "$dev" | grep -qi '^ventoy$\|^vtoyefi$'; then
         echo "It is a Ventoy drive: Ventoy and all the ISO files on it will be gone."
     fi
@@ -194,22 +204,27 @@ cmd_init() {
 
     local esp root _
     for _ in $(seq 50); do
-        esp=$(find_partition_by_role "$dev" "$ESP_GUID" "$ESP_LABEL") || esp=
-        root=$(find_partition_by_role "$dev" "$ROOT_GUID" "$ROOT_LABEL") || root=
+        esp=$(find_esp "$dev") || esp=
+        root=$(find_root_on "$dev") || root=
         [ -b "$esp" ] && [ -b "$root" ] && break
         sleep 0.1
     done
     [ -b "$esp" ] && [ -b "$root" ] || die "the two new partitions of $dev did not appear"
 
-    echo "== Formatting $esp (FAT32) and $root (FAT32)"
+    echo "== Formatting $esp (FAT32) and $root ($fs_name)"
     as_root mkfs.fat -F 32 -s 1 -n "$ESP_LABEL" "$esp" >/dev/null
-    as_root mkfs.fat -F 32 -n "$ROOT_LABEL" "$root" >/dev/null
+    if [ "$fs" = ext4 ]; then
+        # -F: no question about what an older filesystem left at this place
+        as_root mkfs.ext4 -q -F -L "$ROOT_LABEL" -E root_owner=0:0 "$root"
+    else
+        as_root mkfs.fat -F 32 -n "$ROOT_LABEL" "$root" >/dev/null
+    fi
     local uuid
     uuid=$(as_root blkid -p -s UUID -o value "$root")
     [ -n "$uuid" ] || die "no UUID on $root after formatting"
-    copy_files "$esp" "$root"
+    copy_files "$esp" "$root" "$fs" "$uuid"
     echo "$uuid" > "$STATE"
-    echo "== Done: $dev (root UUID $uuid, saved in $STATE)"
+    echo "== Done: $dev ($fs_name root, UUID $uuid, saved in $STATE)"
     echo "Boot the PC from it in UEFI mode (Secure Boot off). After changes: make usb"
 }
 
@@ -223,7 +238,7 @@ find_root() {
         [ -n "$part" ] || die "the root volume (UUID $uuid) is not plugged in"
     else
         part=$(for disk in $(usb_disks); do
-            find_partition_by_role "$disk" "$ROOT_GUID" "$ROOT_LABEL" || true
+            find_root_on "$disk" || true
         done)
     fi
     [ -n "$part" ] && [ -b "$part" ] ||
@@ -233,7 +248,7 @@ find_root() {
 
 cmd_update() {
     check_files
-    local root esp disk uuid
+    local root esp disk uuid fs
     root=$(find_root)
     disk=$(lsblk -dno PKNAME "$root")
     [ -n "$disk" ] || die "$root has no parent disk"
@@ -241,12 +256,18 @@ cmd_update() {
     if [ -z "$USB_ANY_DISK" ] && ! is_usb_disk "$disk"; then
         die "$disk is not a USB or removable disk"
     fi
-    [ "$(find_partition_by_role "$disk" "$ROOT_GUID" "$ROOT_LABEL")" = "$root" ] ||
+    [ "$(find_root_on "$disk")" = "$root" ] ||
         die "$root is not a MyOS root partition. Back up an older USB before using make usb-init"
-    esp=$(find_partition_by_role "$disk" "$ESP_GUID" "$ESP_LABEL") ||
+    esp=$(find_esp "$disk") ||
         die "no matching MyOS EFI partition on $disk"
-    copy_files "$esp" "$root"
+    fs=$(lsblk -dno FSTYPE "$root")
+    case "$fs" in
+        vfat|ext4) ;;
+        *) die "$root has neither FAT nor ext4 (${fs:-no filesystem})" ;;
+    esac
     uuid=$(lsblk -dno UUID "$root")
+    [ -n "$uuid" ] || die "no UUID on $root"
+    copy_files "$esp" "$root" "$fs" "$uuid"
     printf '%s\n' "$uuid" > "$STATE"
     echo "== Done: EFI files on $esp, system files on $root"
 }
@@ -254,5 +275,5 @@ cmd_update() {
 case "$1" in
     init)   cmd_init "$2" ;;
     update) cmd_update ;;
-    *)      echo "Usage: $0 init [/dev/sdX] | update"; exit 1 ;;
+    *)      echo "Usage: [USB_FS=32|ext4] $0 init [/dev/sdX] | $0 update"; exit 1 ;;
 esac
