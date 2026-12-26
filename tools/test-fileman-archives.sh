@@ -12,7 +12,7 @@ cat > "$tmp/runner.c" <<'EOF'
 int main(int argc, char **argv) {
     if(argc != 5) return 2;
     setlocale(LC_CTYPE, "C.UTF-8");
-    static const char *const names[] = {"zip", "tar", "tgz", "tzst", "gz", "zst", "extract"};
+    static const char *const names[] = {"zip", "tar", "tgz", "tzst", "gz", "zst", "txz", "tbz2", "7z", "xz", "bz2", "extract"};
     int kind = -1;
     for(unsigned i = 0; i < sizeof(names)/sizeof(names[0]); i++)
         if(!strcmp(names[i], argv[1])) kind = (int)i + FILEOP_ZIP;
@@ -54,14 +54,14 @@ with tarfile.open(root/'src/link.tar', 'w') as t:
 (root/'src/broken.zst').write_bytes(b'not a zstd stream')
 PY
 run="$tmp/runner"
-for format in zip tar tgz tzst; do
+for format in zip tar tgz tzst txz tbz2 7z; do
     name=$("$run" "$format" "$tmp/src/tree" "$tmp/out" ok)
     test -f "$tmp/out/$name"
     target=$("$run" extract "$tmp/out/$name" "$tmp/extracted" ok)
     diff -r "$tmp/src/tree" "$tmp/extracted/$target/tree"
     test -d "$tmp/extracted/$target/tree/empty"
 done
-for format in gz zst; do
+for format in gz zst xz bz2; do
     for source in "$tmp/src/tree/sub/large.bin" "$tmp/src/zero"; do
         name=$("$run" "$format" "$source" "$tmp/out" ok)
         target=$("$run" extract "$tmp/out/$name" "$tmp/extracted" ok)

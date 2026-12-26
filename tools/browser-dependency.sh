@@ -122,18 +122,50 @@ EOF
         cmake_build static "$src" -DSIMDUTF_TESTS=OFF -DSIMDUTF_TOOLS=OFF -DSIMDUTF_BENCHMARKS=OFF
         cmake_build shared "$src" -DSIMDUTF_TESTS=OFF -DSIMDUTF_TOOLS=OFF -DSIMDUTF_BENCHMARKS=OFF
         ;;
+    xz)
+        for mode in static shared; do
+            cmake_build "$mode" "$src" -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF \
+                -DXZ_TOOL_LZMADEC=OFF -DXZ_TOOL_LZMAINFO=OFF -DXZ_TOOL_SCRIPTS=OFF \
+                -DXZ_DOC=OFF -DXZ_NLS=OFF -DXZ_THREADS=posix -DXZ_SYMBOL_VERSIONING=generic
+        done
+        ;;
+    bzip2)
+        # bzip2 1.0.8 upstream C sources, shared SONAME compatible with 1.0.
+        mkdir -p "$stage/system/libs/pkgconfig" "$stage/system/include" "$PORT_WORK/bzobj"
+        cd "$PORT_WORK/bzobj"
+        for unit in blocksort huffman crctable randtable compress decompress bzlib; do
+            "$MUSL_CC" $PORT_CFLAGS -fPIC -I"$src" -c "$src/$unit.c" -o "$unit.o"
+        done
+        "$AR" rcs "$stage/system/libs/libbz2.a" ./*.o
+        "$MUSL_CC" -shared -Wl,-z,defs -Wl,-soname,libbz2.so.1.0 \
+            -o "$stage/system/libs/libbz2.so.1.0" ./*.o
+        ln -sf libbz2.so.1.0 "$stage/system/libs/libbz2.so"
+        cp "$src/bzlib.h" "$stage/system/include/"
+        cat > "$stage/system/libs/pkgconfig/bzip2.pc" <<EOF
+prefix=/system
+libdir=/system/libs
+includedir=/system/include
+Name: bzip2
+Description: bzip2 compression library
+Version: $PORT_VERSION
+Libs: -L/system/libs -lbz2
+Cflags: -I/system/include
+EOF
+        ;;
     libarchive)
         cmake_build shared "$src" -DENABLE_TEST=OFF -DENABLE_TAR=OFF \
             -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
             -DENABLE_XATTR=OFF -DENABLE_ACL=OFF -DENABLE_ICONV=ON \
             -DENABLE_OPENSSL=OFF -DENABLE_MBEDTLS=OFF -DENABLE_NETTLE=OFF \
             -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZO=OFF \
-            -DENABLE_LZMA=OFF -DENABLE_BZip2=OFF -DENABLE_LIBXML2=OFF \
+            -DENABLE_LZMA=ON -DENABLE_BZip2=ON -DENABLE_LIBXML2=OFF \
             -DENABLE_EXPAT=OFF -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF \
             -DENABLE_LIBGCC=OFF -DENABLE_ZLIB=ON -DENABLE_ZSTD=ON \
             -DZLIB_ROOT="$sdk" -DZLIB_LIBRARY="$sdk/lib/libz.so" \
             -DZLIB_INCLUDE_DIR="$sdk/include" -DZSTD_LIBRARY="$sdk/lib/libzstd.so" \
-            -DZSTD_INCLUDE_DIR="$sdk/include"
+            -DZSTD_INCLUDE_DIR="$sdk/include" \
+            -DLIBLZMA_LIBRARY="$sdk/lib/liblzma.so" -DLIBLZMA_INCLUDE_DIR="$sdk/include" \
+            -DBZIP2_LIBRARY_RELEASE="$sdk/lib/libbz2.so" -DBZIP2_INCLUDE_DIR="$sdk/include"
         # Upstream CMake's .pc generator hardcodes lib, not CMAKE_INSTALL_LIBDIR.
         sed -i 's|^libdir=.*|libdir=/system/libs|' "$stage/system/libs/pkgconfig/libarchive.pc"
         ;;
@@ -179,7 +211,7 @@ for soname in $PORT_SONAMES; do
     done
 done
 if [ "$PORT_NAME" = libarchive ]; then
-    for needed in libz.so.1 libzstd.so.1; do
+    for needed in libz.so.1 libzstd.so.1 liblzma.so.5 libbz2.so.1.0; do
         grep -F '(NEEDED)' "$PORT_WORK/libarchive.so.13.dynamic" | grep -Fq "[$needed]" ||
             die "missing compression dependency $needed"
     done
@@ -215,6 +247,14 @@ else
             cat "$src/$file" >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
         fi
     done
+    if [ "$PORT_NAME" = xz ]; then
+        for file in COPYING.0BSD COPYING.LGPLv2.1 COPYING.GPLv2 COPYING.GPLv3; do
+            if [ -f "$src/$file" ]; then
+                printf '\n' >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
+                cat "$src/$file" >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
+            fi
+        done
+    fi
     if [ "$PORT_NAME" = libwebp ] && [ -f "$src/PATENTS" ]; then
         printf '\n' >> "$ROOTFS/system/licenses/$PORT_NAME.txt"
         cat "$src/PATENTS" >> "$ROOTFS/system/licenses/$PORT_NAME.txt"

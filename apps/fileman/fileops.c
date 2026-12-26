@@ -348,7 +348,8 @@ static int put_into_dest(fileop_t *op, const char *source) {
  * Never restore links, special files, ownership or privileged mode bits. */
 static const char *archive_suffix(const char *name) {
     static const char *const suffixes[] = {
-        ".tar.zst", ".tar.gz", ".tzst", ".tgz", ".zip", ".tar", ".zst", ".gz"
+        ".tar.zst", ".tar.gz", ".tar.xz", ".tar.bz2", ".tzst", ".tgz", ".txz", ".tbz2", ".tbz",
+        ".zip", ".tar", ".7z", ".rar", ".zst", ".gz", ".xz", ".bz2"
     };
     size_t len = strlen(name);
     for(size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
@@ -458,17 +459,23 @@ static int archive_add_tree(fileop_t *op, struct archive *a, const char *path,
 static int archive_create(fileop_t *op, const char *source, const char *temp, int fd) {
     struct stat st;
     if(lstat(source, &st) < 0) return fail(op, source);
-    int raw = op->kind == FILEOP_GZIP || op->kind == FILEOP_ZSTD;
+    int raw = op->kind == FILEOP_GZIP || op->kind == FILEOP_ZSTD ||
+              op->kind == FILEOP_XZ || op->kind == FILEOP_BZIP2;
     if(raw && !S_ISREG(st.st_mode)) { errno = ENOTSUP; return fail(op, source); }
     struct archive *a = archive_write_new();
     if(!a) { errno = ENOMEM; return fail(op, source); }
     int result = op->kind == FILEOP_ZIP ? archive_write_set_format_zip(a) :
+                 op->kind == FILEOP_7Z ? archive_write_set_format_7zip(a) :
                  raw ? archive_write_set_format_raw(a) : archive_write_set_format_pax_restricted(a);
     int r = result == ARCHIVE_OK ? 0 : archive_fail(op, a, source);
     if(!r && (op->kind == FILEOP_GZIP || op->kind == FILEOP_TARGZ))
         result = archive_write_add_filter_gzip(a);
     else if(!r && (op->kind == FILEOP_ZSTD || op->kind == FILEOP_TARZST))
         result = archive_write_add_filter_zstd(a);
+    else if(!r && (op->kind == FILEOP_XZ || op->kind == FILEOP_TARXZ))
+        result = archive_write_add_filter_xz(a);
+    else if(!r && (op->kind == FILEOP_BZIP2 || op->kind == FILEOP_TARBZ2))
+        result = archive_write_add_filter_bzip2(a);
     if(!r && result != ARCHIVE_OK) r = archive_fail(op, a, source);
     if(!r && archive_write_set_bytes_per_block(a, 0) != ARCHIVE_OK)
         r = archive_fail(op, a, source);
@@ -554,14 +561,21 @@ static int archive_extract(fileop_t *op, const char *source, int output,
     int r = 0;
     if(archive_read_support_filter_gzip(a) != ARCHIVE_OK ||
        archive_read_support_filter_zstd(a) != ARCHIVE_OK ||
+       archive_read_support_filter_xz(a) != ARCHIVE_OK ||
+       archive_read_support_filter_bzip2(a) != ARCHIVE_OK ||
        (raw ? archive_read_set_format(a, ARCHIVE_FORMAT_RAW) != ARCHIVE_OK :
         (archive_read_support_format_tar(a) != ARCHIVE_OK ||
-         archive_read_support_format_zip(a) != ARCHIVE_OK)) ||
+         archive_read_support_format_zip(a) != ARCHIVE_OK ||
+         archive_read_support_format_7zip(a) != ARCHIVE_OK ||
+         archive_read_support_format_rar(a) != ARCHIVE_OK ||
+         archive_read_support_format_rar5(a) != ARCHIVE_OK)) ||
        archive_read_open_fd(a, fd, BUFFER_SIZE) != ARCHIVE_OK) {
         r = archive_fail(op, a, source);
     }
     if(!r && raw) {
-        int filter = strcmp(suffix, ".gz") == 0 ? ARCHIVE_FILTER_GZIP : ARCHIVE_FILTER_ZSTD;
+        int filter = strcmp(suffix, ".gz") == 0 ? ARCHIVE_FILTER_GZIP :
+                     strcmp(suffix, ".xz") == 0 ? ARCHIVE_FILTER_XZ :
+                     strcmp(suffix, ".bz2") == 0 ? ARCHIVE_FILTER_BZIP2 : ARCHIVE_FILTER_ZSTD;
         if(archive_filter_code(a, 0) != filter) {
             errno = EBADMSG;
             r = fail(op, source);
@@ -614,7 +628,8 @@ static int archive_operation(fileop_t *op, const char *source) {
     if(extract) {
         suffix = archive_suffix(base);
         if(!suffix) { errno = ENOTSUP; return fail(op, source); }
-        raw = strcmp(suffix, ".gz") == 0 || strcmp(suffix, ".zst") == 0;
+        raw = strcmp(suffix, ".gz") == 0 || strcmp(suffix, ".zst") == 0 ||
+              strcmp(suffix, ".xz") == 0 || strcmp(suffix, ".bz2") == 0;
         directory = !raw;
         n = snprintf(wanted, sizeof(wanted), "%.*s", (int)(strlen(base) - strlen(suffix)), base);
     } else {
@@ -625,6 +640,11 @@ static int archive_operation(fileop_t *op, const char *source) {
             case FILEOP_TARZST: suffix = ".tar.zst"; break;
             case FILEOP_GZIP: suffix = ".gz"; break;
             case FILEOP_ZSTD: suffix = ".zst"; break;
+            case FILEOP_TARXZ: suffix = ".tar.xz"; break;
+            case FILEOP_TARBZ2: suffix = ".tar.bz2"; break;
+            case FILEOP_7Z: suffix = ".7z"; break;
+            case FILEOP_XZ: suffix = ".xz"; break;
+            case FILEOP_BZIP2: suffix = ".bz2"; break;
             default: errno = EINVAL; return fail(op, source);
         }
         n = snprintf(wanted, sizeof(wanted), "%s%s", base, suffix);

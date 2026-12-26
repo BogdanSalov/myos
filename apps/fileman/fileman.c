@@ -528,13 +528,39 @@ static void start_work(fileop_kind_t kind, const char *paths, const char *dest, 
 static void archive_selected(fileop_kind_t kind) {
     if(!has_selection() || (entries[selected].type != DT_REG &&
        !is_directory(&entries[selected]))) return;
-    if((kind == FILEOP_EXTRACT || kind == FILEOP_GZIP || kind == FILEOP_ZSTD) &&
+    if((kind == FILEOP_EXTRACT || kind == FILEOP_GZIP || kind == FILEOP_ZSTD ||
+        kind == FILEOP_XZ || kind == FILEOP_BZIP2) &&
        entries[selected].type != DT_REG) return;
     if(kind == FILEOP_EXTRACT && !fileop_is_archive(entries[selected].name)) return;
     char paths[PATH_MAX_LEN + 1] = "";
     if(selected_path(paths, PATH_MAX_LEN) < 0) return;
     paths[strlen(paths) + 1] = 0;
     start_work(kind, paths, current_path, 0);
+}
+
+/* Snapshot the source path before the destination prompt is opened. */
+static const char *extract_destination(int button, const char *text, void *data) {
+    (void)data;
+    if(button != GUI_PROMPT_ACCEPT) return NULL;
+    if(!text || text[0] != '/' || strlen(text) >= FILEOP_PATH)
+        return "Enter an absolute folder path";
+    struct stat st;
+    if(stat(text, &st) < 0) return error_text(errno, text);
+    if(!S_ISDIR(st.st_mode)) return "The destination must be a folder";
+    char paths[PATH_MAX_LEN + 1] = "";
+    strcpy(paths, prompt_path);
+    paths[strlen(paths) + 1] = 0;
+    if(fileop_start(&work, FILEOP_EXTRACT, paths, text, 0) < 0)
+        return error_text(errno, text);
+    return NULL;
+}
+
+static void extract_to(void) {
+    if(!has_selection() || entries[selected].type != DT_REG ||
+       !fileop_is_archive(entries[selected].name) || fileop_active(&work)) return;
+    if(selected_path(prompt_path, sizeof(prompt_path)) < 0) return;
+    ask(&(gui_prompt_t){.title = "Extract to", .message = "Destination folder (absolute path):",
+                        .text = current_path, .accept = "Extract"}, extract_destination);
 }
 
 static const char *delete_answer(int button, const char *text, void *data) {
@@ -780,15 +806,18 @@ static void check_work(void) {
         return;
     static const char *const doing[] = {
         "Copying", "Moving", "Deleting", "Measuring", "Compressing", "Archiving",
-        "Compressing", "Compressing", "Compressing", "Compressing", "Extracting"
+        "Compressing", "Compressing", "Compressing", "Compressing",
+        "Compressing", "Compressing", "Compressing", "Compressing", "Compressing", "Extracting"
     };
     static const char *const did[] = {
         "Copied", "Moved", "Deleted", "Measured", "Created", "Created",
-        "Created", "Created", "Created", "Created", "Extracted"
+        "Created", "Created", "Created", "Created",
+        "Created", "Created", "Created", "Created", "Created", "Extracted"
     };
     static const char *const failed[] = {
         "copy", "move", "delete", "measure", "compress", "archive",
-        "compress", "compress", "compress", "compress", "extract"
+        "compress", "compress", "compress", "compress",
+        "compress", "compress", "compress", "compress", "compress", "extract"
     };
     int kind = work.kind;
     if(!fileop_end(&work)) {
@@ -890,7 +919,8 @@ enum {
     MENU_CUT, MENU_COPY, MENU_PASTE, MENU_PASTE_INTO, MENU_COPY_PATH,
     MENU_RENAME, MENU_DELETE, MENU_PROPERTIES, MENU_FOLDER_PROPERTIES,
     MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT,
-    MENU_ZIP, MENU_TAR, MENU_TARGZ, MENU_TARZST, MENU_GZIP, MENU_ZSTD, MENU_EXTRACT
+    MENU_ZIP, MENU_TAR, MENU_TARGZ, MENU_TARZST, MENU_GZIP, MENU_ZSTD,
+    MENU_TARXZ, MENU_TARBZ2, MENU_7Z, MENU_XZ, MENU_BZIP2, MENU_EXTRACT, MENU_EXTRACT_TO
 };
 
 static const gui_menu_item_t file_menu[] = {
@@ -964,7 +994,13 @@ static void menu_activate(int id, void *data) {
     case MENU_TARZST: archive_selected(FILEOP_TARZST); break;
     case MENU_GZIP: archive_selected(FILEOP_GZIP); break;
     case MENU_ZSTD: archive_selected(FILEOP_ZSTD); break;
+    case MENU_TARXZ: archive_selected(FILEOP_TARXZ); break;
+    case MENU_TARBZ2: archive_selected(FILEOP_TARBZ2); break;
+    case MENU_7Z: archive_selected(FILEOP_7Z); break;
+    case MENU_XZ: archive_selected(FILEOP_XZ); break;
+    case MENU_BZIP2: archive_selected(FILEOP_BZIP2); break;
     case MENU_EXTRACT: archive_selected(FILEOP_EXTRACT); break;
+    case MENU_EXTRACT_TO: extract_to(); break;
     case MENU_PROPERTIES: selected_properties(); break;
     case MENU_FOLDER_PROPERTIES: show_properties(current_path); break;
     case MENU_UP: go_parent(); break;
@@ -989,12 +1025,18 @@ static unsigned menu_state(int id, void *data) {
     case MENU_TAR:
     case MENU_TARGZ:
     case MENU_TARZST:
+    case MENU_TARXZ:
+    case MENU_TARBZ2:
+    case MENU_7Z:
         enabled = !fileop_active(&work) && has_selection() &&
                   (entries[selected].type == DT_REG || is_directory(&entries[selected])); break;
     case MENU_GZIP:
     case MENU_ZSTD:
+    case MENU_XZ:
+    case MENU_BZIP2:
         enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG; break;
     case MENU_EXTRACT:
+    case MENU_EXTRACT_TO:
         enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG &&
                   fileop_is_archive(entries[selected].name); break;
     case MENU_EDIT: enabled = has_selection() && entries[selected].type == DT_REG; break;
@@ -1015,6 +1057,9 @@ static int open_menu(int x, int y, int on_entry) {
         {"Archive as TAR", NULL, MENU_TAR, 0},
         {"Compress to TAR.GZ", NULL, MENU_TARGZ, 0},
         {"Compress to TAR.ZST", NULL, MENU_TARZST, 0},
+        {"Compress to TAR.XZ", NULL, MENU_TARXZ, 0},
+        {"Compress to TAR.BZ2", NULL, MENU_TARBZ2, 0},
+        {"Compress to 7Z", NULL, MENU_7Z, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
@@ -1031,12 +1076,18 @@ static int open_menu(int x, int y, int on_entry) {
         {"Open in text &editor", NULL, MENU_EDIT, 0},
         GUI_MENU_SEP,
         {"E&xtract here", NULL, MENU_EXTRACT, 0},
+        {"Extract to...", NULL, MENU_EXTRACT_TO, 0},
         {"Compress to ZIP", NULL, MENU_ZIP, 0},
         {"Archive as TAR", NULL, MENU_TAR, 0},
         {"Compress to TAR.GZ", NULL, MENU_TARGZ, 0},
         {"Compress to TAR.ZST", NULL, MENU_TARZST, 0},
+        {"Compress to TAR.XZ", NULL, MENU_TARXZ, 0},
+        {"Compress to TAR.BZ2", NULL, MENU_TARBZ2, 0},
+        {"Compress to 7Z", NULL, MENU_7Z, 0},
         {"Compress to GZ", NULL, MENU_GZIP, 0},
         {"Compress to ZST", NULL, MENU_ZSTD, 0},
+        {"Compress to XZ", NULL, MENU_XZ, 0},
+        {"Compress to BZ2", NULL, MENU_BZIP2, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
