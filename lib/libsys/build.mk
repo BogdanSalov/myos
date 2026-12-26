@@ -11,8 +11,10 @@ LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_C
 	-fno-asynchronous-unwind-tables -MMD -MP -I lib/libsys/include
 
 $(BUILD)/libsys/%.o: lib/libsys/src/%.c
+	$(call begin_step,Libraries,Compiling $<)
 	@mkdir -p $(dir $@)
 	$(CC) $(LIBSYS_CFLAGS) -c $< -o $@
+	$(end_step)
 
 $(LIBSYS): $(LIBSYS_OBJ) | $(LIBSYS_CHECK)
 MUSL_ARCHIVES += $(LIBSYS)

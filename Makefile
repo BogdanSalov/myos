@@ -6,8 +6,23 @@ all: image
 
 qemu: run
 
-build image run qemu-debug kernel apps config-check usb usb-init tap-nat ffmpeg:
-	+$(MAKE) -f tools/build.mk $@
+# tools/progress.sh shows the parts, a bar and the time left; make V=1 the commands
+BUILD_MAKE = $(MAKE) --no-print-directory -f tools/build.mk
+PROGRESS = $(if $(filter 1,$(V)),,bash tools/progress.sh)
+
+build image kernel apps:
+	+@$(PROGRESS) $(BUILD_MAKE) $@
+
+# What these do after the build needs the terminal: QEMU, questions, passwords
+run qemu-debug: BUILD_FIRST := image
+usb usb-init: BUILD_FIRST := disk-files
+ffmpeg: BUILD_FIRST := ffmpeg-needs
+run qemu-debug usb usb-init ffmpeg:
+	+@$(PROGRESS) $(BUILD_MAKE) $(BUILD_FIRST)
+	+@$(BUILD_MAKE) $@
+
+config-check tap-nat:
+	+@$(BUILD_MAKE) $@
 
 configure:
 	sh tools/configure.sh $(CONFIGURE_ARGS)

@@ -4,6 +4,8 @@ CARGO ?= cargo
 EFI_LOADER := $(BUILD)/uefi/x86_64-unknown-uefi/release/BOOTX64.efi
 LOADER_FILES := $(shell find $(LOADER_DIR)/src -type f) $(LOADER_DIR)/Cargo.toml $(LOADER_DIR)/Cargo.lock
 export EFI_LOADER
+# cargo runs its own jobs: the ones of make are not given to it
+CARGO_ENV = env -u MAKEFLAGS -u MFLAGS $(if $(filter 1,$(BUILD_COLOR)),CARGO_TERM_COLOR=always)
 
 IMAGE := $(BUILD)/myos.img
 ASSETS_DIR ?= system/core/shell/assets
@@ -42,12 +44,14 @@ else
 $(error QEMU_NET must be user or tap)
 endif
 
-.PHONY: image run qemu-debug usb usb-init tap-nat
+.PHONY: image disk-files run qemu-debug usb usb-init tap-nat
 image: $(IMAGE)
 
 $(EFI_LOADER): $(LOADER_FILES)
-	$(CARGO) build --manifest-path $(LOADER_DIR)/Cargo.toml --locked --release \
+	$(call begin_step,Boot loader,Building the UEFI boot loader)
+	$(CARGO_ENV) $(CARGO) build --quiet --manifest-path $(LOADER_DIR)/Cargo.toml --locked --release \
 		--target x86_64-unknown-uefi --features qemu-framebuffer --target-dir $(BUILD)/uefi
+	$(end_step)
 
 export MYOS_IMAGE_BOOT_ARGS := $(strip $(BOOT_ARGS) $(NETWORK_BOOT_ARGS))
 
@@ -58,7 +62,12 @@ $(BUILD)/boot.cfg: FORCE
 
 IMAGE_INPUTS := $(KERNEL_BIN) $(EFI_LOADER) $(APPS) $(ROOTFS_FILES) $(RESOURCE_FILES) $(CONFIG_MK)
 $(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg tools/make-disk.sh tools/disk-layout.sh platforms/x86_64/image.mk
+	$(call begin_step,Disk image,Making $@)
 	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash tools/make-disk.sh $@ $(IMAGE_SIZE) $(IMAGE_FS)
+	$(end_step)
+
+# Everything that goes onto a disk, for make usb
+disk-files: $(IMAGE_INPUTS)
 
 $(QEMU_VARS): $(OVMF_VARS)
 	@test -n "$(OVMF_CODE)" && test -n "$(OVMF_VARS)" || { echo "Install OVMF or set OVMF_CODE and OVMF_VARS"; exit 1; }
