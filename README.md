@@ -7,16 +7,16 @@ Operating system
 
 ```bash
 sudo dnf install clang lld llvm make nasm util-linux dosfstools mtools rsync \
-    git curl xz qemu-system-x86 edk2-ovmf
+    git curl xz cmake qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl xz-utils cmake qemu-system-x86 ovmf`.
 
 Усе збирає LLVM: ядро, програми, musl, libc++, FFmpeg і навіть EFI-завантажувач (Rust). GCC не потрібен
 і не підтримується. Досить Clang 18, але програми на C++ потребують версії 21 або новішої: зі старішою
 `make` попередить і збере систему без них (див. «Програми на C++»).
 
-Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, libcurl, minimp3 і libc++
+Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, minimp3, curl, Git, libarchive з бібліотеками стиснення і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -64,7 +64,7 @@ make V=1                 # будь-яка збірка з повними ком
 Для власних параметрів запустіть, наприклад:
 
 ```bash
-sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128
+sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 512
 sh tools/configure.sh --image-fs ext4      # коренева файлова система образу й нових флешок — ext4 замість FAT32
 sh tools/configure.sh --llvm -21           # clang-21, ld.lld-21, llvm-ar-21... замість типових
 sh tools/configure.sh --llvm /opt/llvm/bin/   # LLVM з іншої теки
@@ -408,7 +408,7 @@ Exec=/apps/term/term
 Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
 Друга має мітку `MYOSROOT` і містить `/system`, `/apps`, `/config` і `/assets`
 (див. «Де що лежить»). У стандартному образі
-обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 512 МіБ (64 МіБ ESP). Для вже налаштованої збірки можна змінити тільки розмір образу командою `make image IMAGE_SIZE=512`, або зберегти налаштування командою `sh tools/configure.sh --refresh --image-size 512`.
+обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 512 МіБ. Інший розмір: `make IMAGE_SIZE=1024` на один раз або `sh tools/configure.sh --refresh --image-size 1024` назавжди.
 
 ```bash
 sfdisk --dump build/myos.img
@@ -586,13 +586,14 @@ while(mx_port_wait(port, MX_TIME_INFINITE, got, 16, &n) == MX_OK)
 | `libmyos.so` | те, чого немає в musl: `spawn`/`spawn_group`/`spawn_handles`, `spawnvp` (з пошуком у `PATH` і копією каналу реєстру служб), `tty_raw`, `tty_readkey`, `tty_size`, `ticks`, `msleep`, `fsize`, обгортки `h_*` (`<myos.h>`) |
 | `libsys.so` | API над об'єктами ядра (`<libsys.h>`) |
 | `libgui.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
-| `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
+| `libnetd.so`, `libtls.so` | клієнт `netd`, TLS для програм MyOS (поверх `libmbedtls.so`) |
 | `libclipboard.so` | клієнт спільного буфера обміну (`clipd`) |
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
 | `libc++.so.1`, `libc++abi.so.1`, `libunwind.so.1` | C++ (див. «Програми на C++») |
-| `libz.so.1`, `libpng16.so.16`, `libfreetype.so.6` | оригінальні zlib 1.4, libpng 1.6.59 і FreeType 2.14.3 (без змін) |
+| `libz.so.1`, `libpng16.so.16`, `libfreetype.so.6`, `libmbedtls.so` | оригінальні zlib 1.4, libpng 1.6.59, FreeType 2.14.3 і Mbed TLS 3.6.8 (без змін) |
+| `libcurl.so.4`, `libarchive.so.13`, `libzstd.so.1`, `liblzma.so.5`, `libbz2.so.1.0` | порти (див. «Чужі бібліотеки») |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
@@ -671,73 +672,52 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, FreeType, curl, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Чужого коду (musl, Mbed TLS, curl, Git, LLVM та іншого) у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, бібліотеки для браузера — `make browser-deps`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
-- **архіви** (musl, libpng, FreeType, curl, FFmpeg) перевіряються за SHA-256;
-- **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+- **архіви** (musl, libpng, FreeType, curl, Zstandard, FFmpeg) перевіряються за SHA-256;
+- **git** (решта) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
 
 MyOS частково спирається на роботу FreeType Team (© The FreeType Project, <https://freetype.org>, ліцензія FTL).
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
 
-### curl / libcurl
+### Порти: curl, Git, libarchive
 
-Звичайний `make`, `make apps` і `make usb` збирають curl та libcurl разом з іншими бібліотеками, без окремої команди. Версію curl визначає `third_party/sources.cfg`; джерела завантажує `tools/fetch.sh`, збірка йде через `lib/libcurl/build.mk` і `tools/libcurl.sh` з тим самим musl-clang, що й решта програм. Журнали configure, make та install — у `build/libcurl/`. Кількість потоків внутрішньої збірки можна змінити параметром `CURL_JOBS=4`.
+Те, що має власну систему збирання (configure, CMake, make), збирає спільний скрипт `tools/port.sh`. Він сам перевіряє, що в готових файлах немає нічого від Linux, на якому йде збирання: лінкер програми — musl з `/system/libs`, усі потрібні бібліотеки є в MyOS.
 
-На диску: `/system/bin/curl`, `/system/libs/libcurl.so.4`, ліцензія `/system/licenses/curl.txt`. У sysroot: заголовки `<curl/curl.h>`, `libcurl.so`, `libcurl.a` та `libcurl.pc`. Для нового компонента залежність від `$(CURL_STAMP)` гарантує готовність заголовків і бібліотек; компонування через `-lcurl` (або `$(ULIB)/libcurl.so.4` у правилах програм MyOS).
+Зібране лежить в `external/<назва>/built-<версія>-<сума>/`, і `make clean` його не чіпає. Порт збирається знову, лише коли змінилися його версія, рецепт, бібліотеки під ним, musl або параметри компілятора; інакше файли просто копіюються. Непотрібні теки `built-*` можна видалити. Журнали — у `build/ports/<назва>/`.
 
-Профіль зберігає протоколи HTTP/1.1, HTTPS, file, FTP/FTPS, DICT, GOPHER/GOPHERS, IMAP/IMAPS, POP3/POP3S, SMTP/SMTPS, RTSP, TELNET, TFTP, MQTT, IPFS/IPNS і WebSockets, UNIX stream sockets та threaded DNS через musl. Відключено IPv6 (немає відповідного мережевого стека), LDAP, SSH, HTTP/2/3 та опціональні бібліотеки, яких ще немає у MyOS. Стандартна перевірка TLS використовує `/config/ssl/ca-certificates.pem`, який уже встановлює stage-root.sh. `libcurl.so.4` та `libtls.so` динамічно використовують одну `/system/libs/libmbedtls.so`; curl звільняє власний RNG, а спільний PSA-стан живе до завершення процесу. Усі шляхи configure належать MyOS (`/system`, `/system/bin`, `/system/libs`, `/system/include`, `/config/curl`). Заголовки і статичні бібліотеки існують тільки в SDK на машині розробника, не в образі. Його штатні каталоги `usr/include` та `usr/lib` залишаються для musl-clang, а `system/include` та `system/libs` у sysroot — лише посилання на них. `libcurl.pc` містить цільові шляхи, для pkg-config використовуйте `PKG_CONFIG_SYSROOT_DIR` і `PKG_CONFIG_LIBDIR` цього SDK.
+Щоб додати порт, потрібні рядок у `third_party/sources.cfg`, назва в `THIRD_PARTY_NAMES` (`lib/build.mk`) і два короткі файли:
 
-Перевірка після завантаження MyOS (команди виконуються окремо):
-
-```sh
-curl --version
-curl file:///config/netd/dns.cfg
-curl --fail --max-time 20 http://example.com/
-curl --fail --max-time 20 https://example.com/
-curl --fail --max-time 20 https://api.github.com/
-curl --fail --max-time 20 https://expired.badssl.com/
+```make
+# lib/xz/build.mk: назва, файли на диску, що має бути в sysroot раніше
+$(eval $(call port,xz,system/libs/liblzma.so.5))
 ```
 
-Остання команда має завершитися помилкою перевірки сертифіката. Перший профіль потребує перевірки в QEMU/на обладнанні, зокрема DNS, неблокувальних TCP-сокетів, таймерів, HTTPS і помилок сертифікатів. Перевірка ELF (SONAME, інтерпретатор і динамічні залежності) виконується під час збирання автоматично.
+```sh
+# lib/xz/port.sh: ліцензії та функція, яка ставить порт у $stage/usr
+licenses="COPYING COPYING.0BSD"
+port_build() { cmake_port shared "$src" -DXZ_TOOL_XZ=OFF; }
+```
+
+Чужі програми збираються з цими бібліотеками через `musl-clang`, як із zlib: `-lcurl`, `-larchive`, `-lmbedtls`. Для `pkg-config` задайте `PKG_CONFIG_LIBDIR=$PWD/build/musl/sysroot/usr/lib/pkgconfig` і `PKG_CONFIG_SYSROOT_DIR=$PWD/build/musl/sysroot`.
+
+**curl** 8.24.0 (`/system/bin/curl`, `libcurl.so.4`): HTTP/1.1, HTTPS, FTP(S), SMTP, IMAP, POP3, MQTT, WebSockets та інші протоколи curl. Сертифікати — `/config/ssl/ca-certificates.pem`. Немає IPv6, HTTP/2, HTTP/3, SSH, LDAP.
+
+```sh
+curl https://example.com/
+curl -L -o main.zip https://github.com/BogdanSalov/myos/archive/main.zip
+```
+
+**Git** 2.55.0 (`/system/bin/git/git`; команду `git` оболонка знаходить сама): локальні репозиторії, `clone`, `fetch` і `push` через `http://` та `https://`. Загальні налаштування — `/config/git/gitconfig`. Немає `git submodule`, `filter-branch`, `mergetool` і хуків, бо це скрипти, яких оболонка MyOS не виконує, а також SSH. Локальний репозиторій клонуйте через `file://`: `git clone file:///Documents/demo`.
+
+**Бібліотеки для браузерного рушія** — SQLite, Brotli, Zstandard, libjpeg-turbo, libwebp, а з Clang 21 і новішим ще fast_float, zmij і simdutf — збирає `make browser-deps`. Жодна програма MyOS ними ще не користується, тому звичайний `make` їх не збирає; після цієї команди вони потрапляють у кожен образ.
 
 ### Архіви у файловому менеджері
 
-Пункт Compress... у контекстному меню файлу або каталогу відкриває вибір формату та підтримує ZIP, TAR, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2 і 7z; окремий файл можна також стиснути в GZ, ZST, XZ або BZ2. Для цих форматів, а також незашифрованих RAR/RAR5, доступне Extract here або Extract to... (вказати абсолютний шлях до каталогу). Архіви розпаковуються в новий однойменний каталог, а потоки GZ/ZST/XZ/BZ2 — в окремий файл. Наявні файли не замінюються: вибирається вільне ім'я. Оригінал зберігається, робота виконується у фоновому потоці, Esc скасовує її. Незавершений тимчасовий результат видаляється. Підтримуються звичайні файли й каталоги; посилання, спеціальні файли та вихід за межі каталогу розпакування відхиляються.
+У контекстному меню файлу чи каталогу є **Compress...** (ZIP, 7z, TAR, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2; для окремого файлу ще GZ, ZST, XZ, BZ2), а в меню архіву — **Extract here** та **Extract to...**. Розпаковуються ті самі формати й RAR.
 
-Збірка використовує libarchive 3.8.5, динамічно скомпоновану з системними zlib, zstd, liblzma (XZ 5.8.3) та libbz2 (1.0.8). Зашифровані архіви та створення RAR не підтримуються. Тести на хості перевіряють цикли створення/розпакування для всіх форматів запису; RAR і роботу в MyOS потрібно перевірити окремо.
-
-### Бібліотеки для браузерного рушія
-
-Звичайний `make` збирає SQLite3 3.54.1, Brotli 1.2.1, Zstandard 1.5.7, libjpeg-turbo 3.2.1, libwebp 1.6.0, а за наявності C++ SDK — fast_float 8.3.3, zmij 1.2 і simdutf 9.5.0. Версії зафіксовано в `third_party/sources.cfg`. Для окремої збірки: `make browser-deps -j$(nproc)`. Потрібні host CMake і C compiler (для генераторів SQLite); Tcl потрібен лише на хості, не в MyOS. `BROWSER_DEPS_JOBS` задає кількість внутрішніх задач.
-
-Динамічні бібліотеки на диску — лише файли з SONAME у `/system/libs`; заголовки, статичні архіви, pkg-config і CMake-конфігурації — у SDK. fast_float є header-only. Для SQLite використовується згенерована upstream amalgamation. Тести та утиліти сторонніх бібліотек не встановлюються; кодування, декодування, SIMD та багатопотоковість не вимикаються. Журнали — `build/browser-deps/<name>/`. Перевірка `sh tools/test-browser-deps.sh` компонує тестові програми для MyOS без запуску на хості. Для роботи в Ladybird ще потрібні інші залежності та runtime-тести.
-
-### Git
-
-Git 2.55.0 завантажується штатним `tools/fetch.sh` за зафіксованим upstream commit у `third_party/sources.cfg`. Звичайний `make` збирає його через `system/bin/git/build.mk` і `tools/git.sh`, з Clang/musl та динамічними zlib/libcurl. `GIT_JOBS` керує внутрішньою паралельністю; журнали у `build/git/`. Вихідне дерево стороннього проєкту не змінюється.
-
-Увесь Git міститься в `/system/bin/git/`: виконуваний файл — `/system/bin/git/git`, допоміжні команди — там само, шаблони — `/system/bin/git/templates`. `find_program` знаходить програму за ім'ям `git` через штатний механізм MyOS `назва/назва`; Git додає свій exec-path до PATH дочірніх процесів. Для зовнішніх POSIX-програм, які використовують звичайний `execvp`, можна вказати повний шлях `/system/bin/git/git`. Глобальна конфігурація системи — `/config/git/gitconfig`, системні атрибути — `/config/git/gitattributes`. TLS використовує сховище CA, задане в libcurl (`/config/ssl/ca-certificates.pem`). Скрипти Git використовують `/system/bin/sh`, не оболонку Linux. Збірка перевіряє ELF interpreter та динамічні залежності; на FAT встановлюються реальні файли замість посилань.
-
-Git зберігає вбудовані команди, pthread, iconv, mmap, хешування SHA-1/SHA-256, HTTP(S) smart transport. Вимкнені лише компоненти з відсутніми залежностями (Perl, Python, Tcl/Tk, gettext, Expat для старого WebDAV push, OpenSSL замінений вбудованим хешуванням і libcurl/Mbed TLS, IPv6). Для regex використовується реалізація Git. SSH потребує окремого клієнта, а допоміжні shell-скрипти можуть потребувати додаткових Unix-утиліт. Підтримка цих операцій у MyOS потребує runtime-тестів.
-
-Після завантаження ОС:
-
-```sh
-git --version
-git --exec-path
-git init demo
-cd demo
-git config user.name MyOS
-git config user.email myos@example.invalid
-echo hello > hello.txt
-git add hello.txt
-git commit -m initial
-git status
-git log --oneline
-git fsck
-git clone https://github.com/BogdanSalov/myos.git
-```
+Архів розпаковується в новий каталог зі своєю назвою. Наявні файли не замінюються, Esc скасовує роботу й прибирає недороблене. Архів із посиланнями, спеціальними файлами або шляхами за межі каталогу (`../`) відхиляється. Зашифровані архіви не підтримуються. Перевірка на хості — `sh test/files-archive-test.sh` (потрібен `libarchive-dev`).
 
 ### Драйвери в просторі користувача
 

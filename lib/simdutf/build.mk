@@ -1,3 +1,1 @@
-ifneq ($(CXX_FOUND),)
-$(eval $(call browser_dependency,simdutf,libsimdutf.so.39,simdutf.h,libsimdutf.a libsimdutf.so,yes))
-endif
+$(eval $(call port,simdutf,system/libs/libsimdutf.so.39,libcxx))

@@ -1228,19 +1228,9 @@ static void key_event(gui_event_t *ev) {
 }
 
 int main(int argc, char **argv) {
-    /* libarchive converts member names using the current character locale. */
+    /* libarchive converts the names in archives to the encoding of the locale. */
     setlocale(LC_CTYPE, "C.UTF-8");
     const char *home = getenv("HOME");
-    /* libarchive's 7z writer needs a seekable temporary file. Respect an
-     * existing TMPDIR; older images may not yet have /tmp. Set the fallback
-     * before starting workers, never change the environment during a job. */
-    const char *tmp = getenv("TMPDIR");
-    if(!tmp || !*tmp) {
-        if(access("/tmp", W_OK | X_OK) == 0)
-            setenv("TMPDIR", "/tmp", 0);
-        else if(home && home[0] == '/' && access(home, W_OK | X_OK) == 0)
-            setenv("TMPDIR", home, 0);
-    }
     const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {
         printf("fileman: %s\n", status);

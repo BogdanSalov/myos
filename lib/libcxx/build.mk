@@ -108,11 +108,8 @@ $(CXX_ARCHIVES):
 	$(end_step)
 ROOTFS_FILES += $(CXX_SHLIBS)
 
-# A sysroot can be partially removed while runtime files and stamps survive.
-CXX_SDK_FILES := $(addprefix $(CXX_SYSROOT)/lib/,libc++.so libc++.so.1 libc++.a libc++abi.so libc++abi.so.1 libc++abi.a libunwind.so libunwind.so.1 libunwind.a)
-CXX_SDK_MISSING := $(filter-out $(wildcard $(CXX_SDK_FILES)),$(CXX_SDK_FILES))
-$(CXX_STAMP): $(CXX_SHLIBS) $(CXX_ARCHIVES) $(MUSL_STAMP) $(if $(CXX_SDK_MISSING),FORCE)
-	@mkdir -p $(CXX_SYSROOT)/lib
+# After MUSL_STAMP: a rebuild of musl makes the sysroot anew
+$(CXX_STAMP): $(CXX_SHLIBS) $(CXX_ARCHIVES) $(MUSL_STAMP)
 	cp $(CXX_SHLIBS) $(CXX_ARCHIVES) $(CXX_SYSROOT)/lib/
 	for name in unwind c++abi; do ln -sf lib$$name.so.1 $(CXX_SYSROOT)/lib/lib$$name.so; done
 	echo 'INPUT(libc++.so.1 AS_NEEDED(-lc++abi))' > $(CXX_SYSROOT)/lib/libc++.so

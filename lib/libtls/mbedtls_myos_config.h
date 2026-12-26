@@ -1,18 +1,20 @@
 /*
  * Mbed TLS 3.6 settings for MyOS (third_party/sources.cfg; read after the default
- * include/mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE).
- * A TLS 1.2 + 1.3 client: no server, DTLS, sockets or timing of the
- * library (lib/libtls does the I/O); randomness from the kernel CRNG.
- * File I/O is used by libcurl to load CA bundles and client keys.
+ * include/mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE; in the sysroot at
+ * the end of that file). A TLS 1.2 + 1.3 client: no server, DTLS, sockets or timing of
+ * the library (its users do the I/O); randomness from the kernel CRNG. libtls needs less
+ * than this: files, CRLs, encrypted keys (DES, PKCS5), renegotiation, resumed sessions
+ * and threads are for libcurl.
  */
 
 // Entropy: getrandom() (kernel/drivers/random), mbedtls_platform.c
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
 
-// Keep MBEDTLS_FS_IO for libcurl; no BSD sockets, signals or PSA key storage.
 #define MBEDTLS_THREADING_C
 #define MBEDTLS_THREADING_PTHREAD
+
+// No BSD sockets, signals or PSA key storage in the library
 #undef MBEDTLS_NET_C
 #undef MBEDTLS_TIMING_C
 #undef MBEDTLS_PSA_ITS_FILE_C

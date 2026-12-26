@@ -1,0 +1,26 @@
+# tools/port.sh: curl and libcurl. Left out is what MyOS has no library for (HTTP/2 and 3,
+# SSH, LDAP, public suffixes, Brotli and Zstandard) or no network (IPv6)
+licenses=COPYING
+
+port_build() {
+    mkdir "$work/obj"
+    cd "$work/obj"
+    # --build: configure must not take MyOS for this machine and start what it compiles
+    logged configure "$src/configure" --build="$(uname -m)-build-linux-gnu" --host="$TRIPLE" \
+        CC="$MUSL_CC" AR="$AR" NM="$NM" LD="$LD" RANLIB="$AR s" PKG_CONFIG=false \
+        CFLAGS="$CFLAGS" CPPFLAGS="$CPPFLAGS" LDFLAGS="$LDFLAGS" LIBS= \
+        --prefix=/usr --disable-docs --disable-manual \
+        --with-mbedtls --with-zlib --with-ca-bundle=/config/ssl/ca-certificates.pem --without-ca-path \
+        --without-brotli --without-zstd --without-libpsl --without-libidn2 --without-gssapi \
+        --without-libgsasl --without-libssh2 --without-libssh --without-nghttp2 --without-ngtcp2 \
+        --without-nghttp3 --without-quiche --disable-ldap --disable-ldaps --disable-ipv6 \
+        --enable-threaded-resolver --enable-websockets
+    logged make submake CURL_LDFLAGS_BIN=-pie
+    logged install submake install DESTDIR="$stage"
+    check_needed "$stage/usr/lib/libcurl.so.4" libmbedtls.so libz.so.1
+    check_needed "$stage/usr/bin/curl" libcurl.so.4
+    mkdir -p "$stage/disk/system/bin"
+    mv "$stage/usr/bin/curl" "$stage/disk/system/bin/"
+    # curl-config would give paths of this machine: programs use libcurl.pc
+    rm -r "$stage/usr/bin"
+}

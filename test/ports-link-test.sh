@@ -1,8 +1,8 @@
 #!/bin/sh
-# Link target SDK consumers without executing MyOS programs on Linux.
+# After `make browser-deps`: programs link with the headers and libraries in the sysroot
 set -eu
 sdk=$(realpath build/musl/sysroot/usr)
-work=build/browser-deps/smoke
+work=build/ports-link-test
 mkdir -p "$work"
 cat > "$work/c.c" <<'EOF'
 #include <stddef.h>

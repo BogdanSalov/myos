@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run the actual Files worker on the host with libarchive, independently of GUI.
+# The archive work of the file manager (apps/fileman/fileops.c) on this machine, with its
+# libarchive: every format there and back, names that are taken, archives that must be refused
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

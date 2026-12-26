@@ -83,7 +83,7 @@ unpack() {
     fi
     mkdir -p "external/$name" "$(dirname "$to")"
     for url in $urls; do
-        url=$(echo "$url" | sed "s/VERSION/$version/g")
+        url=$(echo "$url" | sed -e "s/VERSION/$version/g" -e "s/V_V_V/$(echo "$version" | tr . _)/g")
         part=$(mktemp -d "$to.XXXXXX")
         case "$url" in
             *.git|*.git#*) from_git "$url" "$part" ;;

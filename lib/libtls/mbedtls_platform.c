@@ -1,4 +1,4 @@
-/* MyOS platform hooks for the shared Mbed TLS library. */
+/* What Mbed TLS asks the system for (mbedtls_myos_config.h) */
 #include <errno.h>
 #include <time.h>
 #include <sys/random.h>
@@ -30,4 +30,3 @@ mbedtls_ms_time_t mbedtls_ms_time(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (mbedtls_ms_time_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
-

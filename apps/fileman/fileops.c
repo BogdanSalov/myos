@@ -685,6 +685,8 @@ static int archive_operation(fileop_t *op, const char *source) {
     }
     int r = extract ? archive_extract(op, source, fd, raw, suffix) :
                       archive_create(op, source, temp, fd);
+    /* mkstemp and mkdtemp made it for its owner only. */
+    if(!r && fchmod(fd, directory ? 0755 : 0644) < 0) r = fail(op, source);
     if(close(fd) < 0 && !r) r = fail(op, source);
     if(!r && cancelled(op, source)) r = -1;
     if(!r && renameat2(AT_FDCWD, temp, AT_FDCWD, target, RENAME_NOREPLACE) < 0)
