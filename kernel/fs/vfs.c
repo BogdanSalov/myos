@@ -1475,6 +1475,45 @@ static int64_t write_through(vfile_t *f, int64_t done) {
     return r < 0 ? r : done;
 }
 
+/**
+ * Writes at *pos and moves it (the mount lock is held). Everything else on the disk
+ * waits for that lock: opening a menu, starting a program. So a long write is done in
+ * pieces, and whoever waits gets its turn after each. Another write to the same file
+ * can come in between, as between two write calls
+ */
+#define WRITE_PIECE (128 * 1024)
+
+static int64_t write_pieces(vfile_t *f, const uint8_t *buf, uint64_t *pos, uint64_t n, int append) {
+    mount_t *m = f->vn->mnt;
+    int stream = f->vn->fops->stream;
+    int split = !stream && (m->type->flags & FS_LONG_WRITES);
+    uint64_t done = 0;
+    int64_t r;
+    do {
+        uint64_t k = n - done;
+        if(split && k > WRITE_PIECE)
+            k = WRITE_PIECE;
+        if(append && !stream)
+            *pos = vfs_fsize(f);
+        r = 0;
+        if(n > 0 && !stream && (m->type->flags & FS_NO_HOLES) && *pos > vfs_fsize(f))
+            r = fill_gap(f, *pos);
+        if(r == 0)
+            r = f->vn->fops->write(f, buf + done, *pos, k);
+        if(n > 0 && !stream)
+            pagecache_invalidate(f->vn);
+        if(r > 0) {
+            *pos += r;
+            done += r;
+        }
+        if(r <= 0 || (uint64_t) r < k)
+            break;
+        if(done < n)
+            mutex_let_others(m->lock);
+    } while(done < n);
+    return done > 0 ? write_through(f, (int64_t) done) : r;
+}
+
 int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
     if(f == NULL)
         return -EBADF;
@@ -1484,19 +1523,7 @@ int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
     int lock = io_locked(m);
     if(lock)
         mutex_lock(m->lock);
-    if((f->mode & VFS_APPEND) && !f->vn->fops->stream)
-        f->pos = vfs_fsize(f);
-    int64_t r = 0;
-    if(n > 0 && !f->vn->fops->stream && (m->type->flags & FS_NO_HOLES) && f->pos > vfs_fsize(f))
-        r = fill_gap(f, f->pos);
-    if(r == 0)
-        r = f->vn->fops->write(f, buf, f->pos, n);
-    if(r > 0)
-        f->pos += r;
-    if(n > 0 && !f->vn->fops->stream)
-        pagecache_invalidate(f->vn);
-    if(r > 0)
-        r = write_through(f, r);
+    int64_t r = write_pieces(f, buf, &f->pos, n, f->mode & VFS_APPEND);
     if(lock)
         mutex_unlock(m->lock);
     return r;

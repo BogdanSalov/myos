@@ -394,7 +394,7 @@ static fs_type_t ext4_fs_type = {
     .mount = fs_mount,
     .unmount = fs_unmount,
     .sync = fs_sync,
-    .flags = FS_UNLINK_OPEN | FS_PAGE_CACHE | FS_LINKS,
+    .flags = FS_UNLINK_OPEN | FS_PAGE_CACHE | FS_LINKS | FS_LONG_WRITES,
 };
 
 int ext4_volume_probe(const volume_t *v, uint8_t *uuid) {

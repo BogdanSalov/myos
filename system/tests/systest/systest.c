@@ -959,6 +959,32 @@ static void test_posix_fs_on(char *base) {
     check("posix: rmdir when closed", rmdir(d) == 0 && stat(d, &st) == -1);
 }
 
+// One long write to a disk: the filesystem answers others before it ends, so they
+// see the file grow
+static void test_long_write(void) {
+    enum { HEAD = 100, SIZE = 2 << 20 };
+    uint8_t *data = malloc(SIZE), *back = malloc(SIZE);
+    for(int i = 0; data && i < SIZE; i++)
+        data[i] = (uint8_t) (i ^ i >> 9);
+    int fd = open("long.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    int ok = data && back && fd >= 0 && write(fd, data, HEAD) == HEAD;
+    pid_t pid = ok ? fork() : -1;
+    if(pid == 0)
+        _exit(write(fd, data + HEAD, SIZE - HEAD) == SIZE - HEAD ? 0 : 1);
+    int status = -1, between = 0;
+    struct stat st;
+    while(pid > 0 && waitpid(pid, &status, WNOHANG) == 0) {
+        between += stat("long.bin", &st) == 0 && st.st_size > HEAD && st.st_size < SIZE;
+        msleep(1);
+    }
+    check("a long write lets others use the disk", status == 0 && between > 0);
+    check("a long write: the contents", ok && pread(fd, back, SIZE, 0) == SIZE && memcmp(data, back, SIZE) == 0);
+    close(fd);
+    unlink("long.bin");
+    free(data);
+    free(back);
+}
+
 // Symbolic and hard links, permissions: only on a root with ext4
 static void test_links() {
     char buf[64];
@@ -1007,6 +1033,7 @@ static void test_posix_files() {
     char cwd[256];
     if(getcwd(cwd, sizeof(cwd)))
         test_posix_fs_on(cwd);
+    test_long_write();
     test_links();
     test_posix_fs_on("/tmp");
 

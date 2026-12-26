@@ -96,10 +96,14 @@ static int sec_read(fat_fs_t *fs, uint32_t lba, void *buf) {
 }
 
 /**
- * Writes buf to a sector (relative to the start of the FAT partition)
+ * Writes buf to sectors (relative to the start of the FAT partition)
  */
+static int sec_write_n(fat_fs_t *fs, uint32_t lba, uint32_t count, const void *buf) {
+    return block_write(fs->dev, (uint64_t) fs->minfo.part_offset + lba, count, buf) == 0;
+}
+
 static int sec_write(fat_fs_t *fs, uint32_t lba, void *buf) {
-    return block_write(fs->dev, (uint64_t) fs->minfo.part_offset + lba, 1, buf) == 0;
+    return sec_write_n(fs, lba, 1, buf);
 }
 
 static int fat_writable(fat_fs_t *fs) {
@@ -1473,6 +1477,9 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
  * Returns the number of bytes written (less than n if the disk is full).
  */
 static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos, int truncate) {
+    // Whole sectors that follow each other on the disk, not written yet: one request
+    // for all of them, since each one also waits for the disk's own cache
+    struct { uint32_t lba, count, end; const char *data; } run = {0, 0, 0, NULL};
     fat_node_t *f = (fat_node_t *) vn->priv;
     fat_fs_t *fs = f->fs;
 
@@ -1493,7 +1500,17 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
     uint32_t written = 0;
     int full = 0;
 
-    for(uint32_t k = 0; k < needed; k++) {
+    // Not through the whole chain for every piece of a long file
+    uint32_t k = 0;
+    if(!truncate && pos > 0) {
+        uint32_t c = node_cluster(f, (pos - 1) / cluster_bytes);
+        if(c != 0) {
+            k = (pos - 1) / cluster_bytes;
+            cluster = c;
+        }
+    }
+    uint32_t last = 0;      // index of the cluster prev
+    for(; k < needed; k++) {
         if(cluster < 2 || cluster > max) {
             cluster = fat_alloc(fs, prev, 0);
             if(cluster == 0) {
@@ -1517,9 +1534,27 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
                     continue;
                 uint32_t from = (pos > s_start) ? pos : s_start;
                 uint32_t to = (end < s_end) ? end : s_end;
+                uint32_t lba = first_sector + s;
+                int whole = to - from == SECTOR_SIZE;
+                if(run.count && (!whole || run.lba + run.count != lba)) {
+                    if(!sec_write_n(fs, run.lba, run.count, run.data)) {
+                        fs->fat_io_error = 1;
+                        break;
+                    }
+                    written = run.end - pos;
+                    run.count = 0;
+                }
+                if(whole) {
+                    if(run.count++ == 0) {
+                        run.lba = lba;
+                        run.data = data + (from - pos);
+                    }
+                    run.end = to;
+                    continue;
+                }
                 // Keep the old data around the written part
-                if(s_start < old_len && (from > s_start || to < s_end)) {
-                    if(!sec_read(fs, first_sector + s, fs->sector_buf)) {
+                if(s_start < old_len) {
+                    if(!sec_read(fs, lba, fs->sector_buf)) {
                         fs->fat_io_error = 1;
                         break;
                     }
@@ -1527,7 +1562,7 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
                     memset(fs->sector_buf, 0, SECTOR_SIZE);
                 }
                 memcpy(fs->sector_buf + (from - s_start), data + (from - pos), to - from);
-                if(!sec_write(fs, first_sector + s, fs->sector_buf)) {
+                if(!sec_write(fs, lba, fs->sector_buf)) {
                     fs->fat_io_error = 1;
                     break;
                 }
@@ -1538,10 +1573,18 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
         }
 
         prev = cluster;
+        last = k;
         uint32_t next = (k + 1 < needed) ? fat_get(fs, cluster) : 0;
         if(next == 0xFFFFFFFF)
             break;
         cluster = (k + 1 < needed && !fat_is_end(fs, next)) ? next : 0;
+    }
+
+    if(run.count && !fs->fat_io_error) {
+        if(sec_write_n(fs, run.lba, run.count, run.data))
+            written = run.end - pos;
+        else
+            fs->fat_io_error = 1;
     }
 
     uint32_t new_len = pos + written;
@@ -1586,9 +1629,9 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
     if(fs->fat_io_error)
         printk(KERN_WARNING "write: disk I/O error\n");
 
-    // The chain may have changed
-    f->rd_index = 0;
-    f->rd_cluster = 0;
+    // The next write or read most likely goes on here. A chain that was cut is walked anew
+    f->rd_index = truncate ? 0 : last;
+    f->rd_cluster = truncate ? 0 : prev;
     return written;
 }
 
@@ -1709,7 +1752,7 @@ static fs_type_t fat_fs_type = {
     .name = "fat",
     .mount = fat_fs_mount,
     .unmount = fat_fs_unmount,
-    .flags = FS_NO_HOLES | FS_PAGE_CACHE,
+    .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_LONG_WRITES,
 };
 
 int fat_mount_device(const char *path, device_t *dev, const uint32_t *uuid) {
