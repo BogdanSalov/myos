@@ -1,7 +1,7 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls curl minimp3 $(if $(CXX_FOUND),llvm)
+THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls curl git minimp3 $(if $(CXX_FOUND),llvm)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)

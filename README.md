@@ -701,6 +701,32 @@ curl --fail --max-time 20 https://expired.badssl.com/
 
 Остання команда має завершитися помилкою перевірки сертифіката. Перший профіль потребує перевірки в QEMU/на обладнанні, зокрема DNS, неблокувальних TCP-сокетів, таймерів, HTTPS і помилок сертифікатів. Перевірка ELF (SONAME, інтерпретатор і динамічні залежності) виконується під час збирання автоматично.
 
+### Git
+
+Git 2.55.0 завантажується штатним `tools/fetch.sh` за зафіксованим upstream commit у `third_party/sources.cfg`. Звичайний `make` збирає його через `system/bin/git/build.mk` і `tools/git.sh`, з Clang/musl та динамічними zlib/libcurl. `GIT_JOBS` керує внутрішньою паралельністю; журнали у `build/git/`. Вихідне дерево стороннього проєкту не змінюється.
+
+Головний виконуваний файл — `/system/bin/git`, допоміжні команди — `/system/git`, шаблони — `/system/git/templates`, глобальна конфігурація системи — `/config/git/gitconfig`, системні атрибути — `/config/git/gitattributes`. TLS використовує сховище CA, задане в libcurl (`/config/ssl/ca-certificates.pem`). Скрипти Git використовують `/system/bin/sh`, не оболонку Linux. Збірка перевіряє ELF interpreter та динамічні залежності; на FAT встановлюються реальні файли замість посилань.
+
+Git зберігає вбудовані команди, pthread, iconv, mmap, хешування SHA-1/SHA-256, HTTP(S) smart transport. Вимкнені лише компоненти з відсутніми залежностями (Perl, Python, Tcl/Tk, gettext, Expat для старого WebDAV push, OpenSSL замінений вбудованим хешуванням і libcurl/Mbed TLS, IPv6). Для regex використовується реалізація Git. SSH потребує окремого клієнта, а допоміжні shell-скрипти можуть потребувати додаткових Unix-утиліт. Підтримка цих операцій у MyOS потребує runtime-тестів.
+
+Після завантаження ОС:
+
+```sh
+git --version
+git --exec-path
+git init demo
+cd demo
+git config user.name MyOS
+git config user.email myos@example.invalid
+echo hello > hello.txt
+git add hello.txt
+git commit -m initial
+git status
+git log --oneline
+git fsck
+git clone https://github.com/BogdanSalov/myos.git
+```
+
 ### Драйвери в просторі користувача
 
 Драйвер може бути звичайним процесом. Зразок — `system/drivers/edu/`, драйвер навчального пристрою QEMU (`-device edu`): регістри, переривання й DMA вміщаються у двісті рядків. Стан пристроїв показує `lsdev`.

@@ -50,5 +50,15 @@ jobs:
           make -f tools/build.mk build/musl/curl-installed ARCH=x86_64 -j"$(nproc)"
           test -f build/musl/sysroot/usr/lib/libmbedtls.so
 
+      - name: Check and build native Git
+        if: github.ref_name == 'port/libcurl'
+        run: |
+          sh -n tools/git.sh
+          make -f tools/build.mk -n -o FORCE build/git/installed ARCH=x86_64 > /tmp/myos-git-dry-run.log
+          test ! -e build/git/src
+          make -f tools/build.mk build/git/installed ARCH=x86_64 -j"$(nproc)"
+          test -f build/bin/system/bin/git
+          test -f build/rootfs/system/git/git-remote-https
+
       - name: Compile x86_64 kernel and programs
         run: make image ARCH=x86_64 -j"$(nproc)"
