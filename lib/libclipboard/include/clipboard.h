@@ -24,6 +24,11 @@
 
 // What the bytes are
 #define CLIPBOARD_TEXT          1u      // UTF-8, lines end with \n, no terminating 0
+/* Files and folders to paste: CLIPBOARD_FILES_COPY or _CUT, then absolute paths,
+ * every one of these strings with its terminating 0. Files (apps/fileman) */
+#define CLIPBOARD_FILES         2u
+#define CLIPBOARD_FILES_COPY    "copy"
+#define CLIPBOARD_FILES_CUT     "cut"
 
 typedef enum clipboard_opcode {
     CLIPBOARD_OP_SET = 1,   // format, size + a VMO (READ) -> status. Size 0, no VMO: empties it

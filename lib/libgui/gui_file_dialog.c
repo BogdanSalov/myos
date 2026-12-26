@@ -1,5 +1,6 @@
 /* File dialogs: Open, Save As, Select Folder (lib/libgui/include/gui_file_dialog.h) */
 #include <gui_file_dialog.h>
+#include <gui_files.h>
 #include <gui_controls.h>
 #include <gui_menu.h>
 #include <gui_redraw.h>
@@ -20,7 +21,6 @@
 #define PATH_LEN     512
 #define MAX_ENTRIES  4096
 #define MAX_FILTERS  16
-#define MAX_PLACES   16
 
 #define DIALOG_W     640
 #define DIALOG_H     440
@@ -50,7 +50,6 @@
 #define C_WARN       0xF0B45A
 #define C_FOLDER     0xE4B65B
 #define C_FILE       0x8FA4BF
-#define C_DISK       0x7FB0E8
 
 typedef struct {
     char *name;
@@ -62,12 +61,6 @@ typedef struct {
     const char *name, *patterns; /* Inside dlg.strings. */
     char label[96];              /* "Text files (*.txt;*.md)" */
 } filter_t;
-
-typedef struct {
-    char label[32];
-    char path[64];
-    int disk;
-} place_t;
 
 enum { FINISH_NONE, FINISH_ACCEPT, FINISH_CANCEL };
 
@@ -86,7 +79,7 @@ static struct {
     gui_label_t name_label, type_label, folder_label, message_label;
     char accept_text[32], folder_text[PATH_LEN], message[256];
     gui_list_view_t places;
-    place_t place[MAX_PLACES];
+    gui_files_place_t place[GUI_FILES_PLACES];
     int place_count;
     gui_widget_t files;
 
@@ -218,15 +211,6 @@ static int is_dir(const char *path) {
 static int exists(const char *path) {
     struct stat st;
     return stat(path, &st) == 0;
-}
-
-static void format_size(unsigned long size, char *out, size_t cap) {
-    if(size < 1024) snprintf(out, cap, "%lu B", size);
-    else if(size < 1024UL * 1024) snprintf(out, cap, "%lu KB", (size + 1023) / 1024);
-    else if(size < 1024UL * 1024 * 1024)
-        snprintf(out, cap, "%lu.%lu MB", size >> 20, ((size & 0xFFFFF) * 10) >> 20);
-    else
-        snprintf(out, cap, "%lu.%lu GB", size >> 30, ((size & 0x3FFFFFFF) * 10) >> 30);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -598,7 +582,7 @@ static void files_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, u
         gui_render_text(r, rect.x + 34, y, name_w, e->name, C_TEXT, 1);
         if(!e->dir) {
             char size[32];
-            format_size(e->size, size, sizeof(size));
+            gui_files_format_size(e->size, size, sizeof(size));
             int w = gui_text_width(size, 1);
             gui_render_text(r, rect.x + rect.w - 8 - w, y, w, size, C_MUTED, 1);
         }
@@ -698,50 +682,9 @@ static int files_event(gui_widget_t *widget, const gui_event_t *ev) {
 /* Places                                                                    */
 /* ------------------------------------------------------------------------- */
 
-static void add_place(const char *label, const char *path, int disk) {
-    if(dlg.place_count >= MAX_PLACES || strlen(path) >= sizeof(dlg.place[0].path)) return;
-    place_t *p = &dlg.place[dlg.place_count++];
-    snprintf(p->label, sizeof(p->label), "%s", label);
-    snprintf(p->path, sizeof(p->path), "%s", path);
-    p->disk = disk;
-}
-
-static void find_places(void) {
-    static const char *const folders[] = {"Desktop", "Documents"};
-    const char *home = getenv("HOME");
-    add_place("Root", "/", 1);
-    // "/": a program of the system, its folders are in the root
-    if(home && strcmp(home, "/") != 0 && is_dir(home)) add_place("Home", home, 0);
-    else home = "";
-    for(size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
-        char path[128];
-        if(snprintf(path, sizeof(path), "%s/%s", home, folders[i]) < (int)sizeof(path) && is_dir(path))
-            add_place(folders[i], path, 0);
-    }
-    if(is_dir("/tmp")) add_place("tmp", "/tmp", 0);
-    DIR *mnt = opendir("/mnt");
-    if(!mnt) return;
-    struct dirent *de;
-    while((de = readdir(mnt)) != NULL) {
-        if(de->d_name[0] == '.') continue;
-        char path[64];
-        if(snprintf(path, sizeof(path), "/mnt/%s", de->d_name) < (int)sizeof(path))
-            add_place(de->d_name, path, 1);
-    }
-    closedir(mnt);
-}
-
 static void place_paint(gui_renderer_t *r, gui_rect_t rect, int index, int selected) {
     (void)selected;
-    place_t *p = &dlg.place[index];
-    if(p->disk) {
-        gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 7, 16, 10}, C_DISK);
-        gui_render_fill(r, (gui_rect_t){rect.x + 21, rect.y + 13, 3, 2}, C_LIST);
-    } else {
-        gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 5, 7, 3}, C_FOLDER);
-        gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 7, 15, 11}, C_FOLDER);
-    }
-    gui_render_text(r, rect.x + 32, rect.y + (ROW_H - 12) / 2, rect.w - 40, p->label, C_TEXT, 1);
+    gui_files_paint_place(r, rect, &dlg.place[index]);
 }
 
 static void place_select(int index) {
@@ -1024,7 +967,7 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     }
     gui_renderer_init_software(&dlg.renderer, &dlg.win->canvas);
     build();
-    find_places();
+    dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
 
     char folder[PATH_LEN], name[GUI_TEXT_FIELD_MAX + 1];
     start_place(d, folder, name);
