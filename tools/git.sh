@@ -27,6 +27,14 @@ printf '%s\n' "$GIT_VERSION" > version
 # SHELL_PATH is embedded in Git and its generated scripts. Its build-time
 # generators must run on the host instead. Keep the downloaded tree intact.
 sed -i 's|$(QUIET_GEN)$(SHELL_PATH) |$(QUIET_GEN)/bin/sh |g' Makefile
+# shared.mak's version_gen also invokes SHELL_PATH directly, including during
+# make's initial remake of GIT-VERSION-FILE. It is a host-only generator.
+sed -i 's|$(SHELL_PATH) "$(1)/GIT-VERSION-GEN"|/bin/sh "$(1)/GIT-VERSION-GEN"|' shared.mak
+grep -Fq '/bin/sh "$(1)/GIT-VERSION-GEN"' shared.mak ||
+    die "upstream version generator changed"
+GIT_VERSION="$GIT_VERSION" GIT_BUILT_FROM_COMMIT="$GIT_SOURCE_COMMIT" \
+    /bin/sh ./GIT-VERSION-GEN "$src" GIT-VERSION-FILE.in GIT-VERSION-FILE
+[ -s GIT-VERSION-FILE ] || die "missing version metadata"
 # musl's paths.h may contain a Linux default PATH. Git must not use it.
 sed -i 's|#ifndef _PATH_DEFPATH|#undef _PATH_DEFPATH\n#ifndef _PATH_DEFPATH|; s|"/usr/local/bin:/usr/bin:/bin"|"/system/bin:/apps:/system/core:/system/services:/system/tests"|' git-compat-util.h
 grep -q '"/system/bin:/apps:/system/core:/system/services:/system/tests"' git-compat-util.h ||
@@ -39,6 +47,7 @@ grep -q '"/system/bin:/apps:/system/core:/system/services:/system/tests"' git-co
 git_make() {
     "$MAKE" -j"$GIT_JOBS" \
         uname_S=MyOS uname_M=x86_64 SHELL=/bin/sh SHELL_PATH=/system/bin/sh \
+        GIT_VERSION="$GIT_VERSION" GIT_BUILT_FROM_COMMIT="$GIT_SOURCE_COMMIT" \
         CC="$MUSL_CC" AR="$AR" \
         CFLAGS="$CFLAGS -fPIE" CPPFLAGS="-I$sdk/include" \
         LDFLAGS="-pie -s -L$sdk/lib -Wl,-rpath-link,$sdk/lib -Wl,-z,defs" \
