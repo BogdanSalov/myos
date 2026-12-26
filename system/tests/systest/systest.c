@@ -653,6 +653,9 @@ static void test_exec(char *self) {
         many[i] = "x";
     many[66] = NULL;
     check("exec: 66 arguments fail with E2BIG", execve(self, many, environ) == -1 && errno == E2BIG);
+    // Programs of the shell get theirs through spawn
+    pid = spawn(self, "execargc 24 x x x x x x x x x x x x x x x x x x x x x", SPAWN_BACKGROUND);
+    check("spawn: 24 arguments", pid > 0 && fork_wait(pid) == 0);
 
     // Errors: the caller keeps running
     char *a4[] = {"x", NULL};
@@ -2678,6 +2681,14 @@ static void test_mmap(char *self) {
     munmap(want, 4096);
     
     // Errors
+    // Many areas: malloc makes one of every big block
+    void *many[1000];
+    int got = 0;
+    while(got < 1000 && (many[got] = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != MAP_FAILED)
+        *(char *) many[got++] = 1;
+    check("mmap 1000 areas", got == 1000);
+    while(got > 0)
+        munmap(many[--got], 4096);
     check("mmap length 0: EINVAL", mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
           errno == EINVAL);
     check("mmap neither shared nor private: EINVAL", mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&

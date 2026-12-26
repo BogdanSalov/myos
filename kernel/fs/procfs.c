@@ -405,13 +405,14 @@ static int gen_fd(text_t *t, int pid) {
 }
 
 // Memory mappings: start-end rights shared/private offset filesystem inode
+#define MAPS_SHOWN  1024        // the first ones of the process
 static int gen_maps(text_t *t, int pid) {
-    static vm_area_info_t list[MMAP_MAX_AREAS];     // the procfs lock is held
+    static vm_area_info_t list[MAPS_SHOWN];         // the procfs lock is held
     int n = 0;
     uint64_t flags = sched_lock_irqsave();
     process_t *p = get_proc_by_id(pid);
     if(p)
-        n = mmap_info(p, list, MMAP_MAX_AREAS);
+        n = mmap_info(p, list, MAPS_SHOWN);
     sched_unlock_irqrestore(flags);
     if(p == NULL)
         return VFS_ENOENT;
@@ -541,7 +542,7 @@ static const pfile_t pid_files[] = {
     {"status", gen_status, 0},
     {"cwd", gen_cwd, 0},
     {"fd", gen_fd, 0},
-    {"maps", gen_maps, 0},
+    {"maps", gen_maps, GEN_BIG},
     {"handles", gen_handles, GEN_BIG},
     {"threads", gen_threads, GEN_BIG},
 };

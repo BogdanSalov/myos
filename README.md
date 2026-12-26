@@ -33,6 +33,7 @@ make run                 # запуск у QEMU, за замовчуванням
 make qemu                # те саме, що make run
 make run QEMU_DISPLAY=none
 make qemu-debug          # журнал переривань у build/qemu-debug.log, GDB на :1234
+make ffmpeg              # один раз: завантажити й зібрати FFmpeg (див. «FFmpeg»)
 make usb-init DEV=/dev/sdX  # підготувати флешку, команда стирає її після підтвердження
 make usb-init DEV=/dev/sdX USB_FS=ext4  # те саме з кореневою файловою системою ext4
 make usb                  # оновити файли на підготовленій флешці
@@ -565,6 +566,32 @@ make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # пот�
 
 Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
 
+### FFmpeg
+
+`make ffmpeg` завантажує FFmpeg 9.1 з ffmpeg.org, перевіряє контрольну суму SHA-256 і збирає його тим самим musl, що й решту програм. Потрібні `curl` (або `wget`), `xz` і `nasm`. Після цього кожен `make`, `make run` і `make usb` кладе на диск бібліотеки `libavcodec`, `libavformat`, `libavfilter`, `libavutil`, `libswscale`, `libswresample` і команди `ffmpeg` та `ffprobe`. Без цієї команди образ збирається як раніше, без FFmpeg і без інтернету.
+
+```bash
+make ffmpeg                    # формати, які справді трапляються: близько 13 МБ на диску
+make ffmpeg FFMPEG_SET=full    # усе, що є у FFmpeg: близько 30 МБ
+```
+
+У MyOS:
+
+```bash
+ffprobe film.mp4                     # що у файлі
+ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показати швидкість
+```
+
+- **Типовий набір:** MP4/MOV, MKV/WebM, AVI, MPEG-TS/PS, FLV, OGG; відео H.264, H.265, VP8, VP9, MPEG-1/2/4, MJPEG, Theora; звук AAC, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, DTS, PCM; субтитри SRT, ASS, WebVTT, DVD, Blu-ray. Список — на початку `tools/ffmpeg.sh`. Кодувати відео цей набір не вміє.
+- **AV1** не декодується в жодному наборі: власний декодер FFmpeg працює лише з відеокартою, для процесора потрібна окрема бібліотека `dav1d`.
+- **Асемблер:** SSE й AVX2, без AVX-512 і старих наборів AMD. FFmpeg сам вибирає потрібний код під час запуску. Ядро поки не зберігає регістри AVX, тож зараз працює лише SSE.
+- **`https://`** FFmpeg не відкриває, лише файли й `http://`.
+- **Ліцензія** LGPL 2.1+: програми мають брати бібліотеки динамічно, як зараз.
+
+Код FFmpeg у репозиторій не потрапляє. Архів і зібране лежать у `external/ffmpeg/` (у `.gitignore`), `make clean` їх не чіпає. Повторний `make ffmpeg` нічого не завантажує й не збирає, поки не змінилися версія, набір або musl. Кожна збірка має свій каталог, тож повернення до попереднього набору миттєве; непотрібні каталоги можна видалити.
+
+Версії, адреси й контрольні суми завантажуваних бібліотек записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`. Щоб оновити FFmpeg, змініть там версію й суму та запустіть `make ffmpeg`.
+
 ### Драйвери в просторі користувача
 
 Драйвер може бути звичайним процесом. Зразок — `system/drivers/edu/`, драйвер навчального пристрою QEMU (`-device edu`): регістри, переривання й DMA вміщаються у двісті рядків. Стан пристроїв показує `lsdev`.
@@ -621,6 +648,7 @@ open = any                   # хто може користуватися: syste
 - `kernel/proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `system/core/init/` — програма `init` (на диску `/system/core/init`), `system/core/init/init.cfg` — її конфіг; `system/services/seatd/` — роздача екрана й вводу сеансам (служба `seat` реєстру init), `system/services/consoled/` — текстові консолі.
 - `system/services/compositor/` — композитор (віконний сервер; карта модулів у `compositor.h`), `lib/libgui/gui.c` — бібліотека для його клієнтів, `system/core/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні, `apps/textedit/` — редактор тексту у вікні.
 - `third_party/musl/` — бібліотека C для програм (збірка — `lib/musl/build.mk`), `lib/libmyos/` — доповнення MyOS до неї (`<myos.h>`).
+- `third_party/sources.cfg`, `tools/fetch.sh` — бібліотеки, які завантажуються, а не лежать у репозиторії; `tools/ffmpeg.sh`, `lib/ffmpeg/build.mk` — збірка FFmpeg.
 - `kernel/tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `test/` — окремі сценарії перевірки.
 
 Ресурси зберігаються поруч із кодом. Налаштування `init` та DNS лежать у `system/core/init/` і `system/services/netd/`, файли `.desktop` — поруч із програмами, шпалери — в `system/core/shell/assets/`, а мікропрограми Wi-Fi — в `kernel/drivers/net/firmware/`. Скрипт `tools/stage-root.sh` складає з них і зі зібраних програм кореневий розділ для дискових образів і USB.

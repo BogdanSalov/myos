@@ -12,7 +12,9 @@
 
 #define MMAP_BASE       0x0000100000000000ULL   // 16 TB: far above image, stack and heap
 #define MMAP_END        0x00007F0000000000ULL
-#define MMAP_MAX_AREAS  256                     // per process
+// Per process. malloc makes one of every big block: a video decoder with a few
+// threads has several hundred
+#define MMAP_MAX_AREAS  4096
 #define MMAP_MAX_LEN    (1ULL << 32)            // one mapping: at most 4 GB
 
 // vm_area_t flags: MAP_SHARED, MAP_PRIVATE, MAP_ANONYMOUS (sys/mman.h) and
