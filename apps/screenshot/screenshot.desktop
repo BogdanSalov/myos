@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Exec=/apps/screenshot/screenshot -a
+Icon=applets-screenshooter
+Categories=Graphics;Utility;
+X-MyOS-Windowed=true

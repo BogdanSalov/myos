@@ -74,6 +74,11 @@ typedef struct {
 #define GUI_MOVE        10      /* x, y; kept in reach. Answered by a GUI_FRAME */
 #define GUI_KEYBOARD    11      /* trusted: code = keyboard layout to make active */
 #define GUI_HELLO       12      /* code = GUI_PROTOCOL_VERSION, GUI_WELCOME answers */
+/* A picture of the screen from x, y on, w x h, into the client's Surface that
+ * comes with it (of that size, WRITE right): the windows as they are now,
+ * without the pointer. GUI_CAPTURED answers. Any client may: a desktop only has
+ * programs of one subject (and the system's) */
+#define GUI_CAPTURE     13
 
 /* --- Events ------------------------------------------------------------- */
 
@@ -100,6 +105,10 @@ typedef struct {
  * text = their short names joined by ',' ("EN,UA") */
 #define GUI_LAYOUT      35
 #define GUI_WELCOME     36      /* code = the version, w, h = the screen */
+#define GUI_CAPTURED    37      /* the picture GUI_CAPTURE asked for is ready */
+/* To watchers: a key for the whole desktop was pressed (Print Screen): code =
+ * KC_*, mods. Without a watcher it goes to the focused window like the others */
+#define GUI_SHORTCUT    38
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2
@@ -183,6 +192,10 @@ int gui_manage(uint32_t id, int action);
 /* Trusted: makes keyboard layout `group` active (GUI_LAYOUT tells the watchers) */
 int gui_set_keyboard_layout(int group);
 void gui_screen_size(int *w, int *h);
+/* A picture of this part of the screen, all of it inside; waits for it. The
+ * caller frees it with gui_buffer_free */
+int gui_capture(int x, int y, int w, int h, gui_buffer_t *out);
+void gui_buffer_free(gui_buffer_t *b);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
 int gui_pending(void);

@@ -1,10 +1,10 @@
-/* Window buffers: a client's Surface mapped here, read only */
+/* A client's Surface mapped here: window buffers (read only), pictures of the screen */
 
 #include <errno.h>
 #include <sys/mman.h>
 #include "compositor.h"
 
-int buffer_map(mx_handle_t surface, int w, int h, buffer_t *out) {
+int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out) {
     mx_surface_info_t info;
     mx_status_t st = mx_surface_get_info(surface, &info);
     if(st != MX_OK)
@@ -13,11 +13,11 @@ int buffer_map(mx_handle_t surface, int w, int h, buffer_t *out) {
        info.format != MX_SURFACE_FORMAT_XRGB8888 || info.stride != (uint32_t) w * 4)
         return EINVAL;
     mx_handle_t vmo;
-    st = mx_surface_get_vmo(surface, MX_RIGHT_READ | MX_RIGHT_MAP, &vmo);
+    st = mx_surface_get_vmo(surface, MX_RIGHT_READ | MX_RIGHT_MAP | (writable ? MX_RIGHT_WRITE : 0), &vmo);
     if(st != MX_OK)
         return -st;
     void *p;
-    st = mx_vmo_map(vmo, NULL, 0, info.size, MX_VM_PERM_READ, &p);
+    st = mx_vmo_map(vmo, NULL, 0, info.size, MX_VM_PERM_READ | (writable ? MX_VM_PERM_WRITE : 0), &p);
     mx_handle_close(vmo);
     if(st != MX_OK)
         return -st;

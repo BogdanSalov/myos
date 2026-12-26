@@ -8,7 +8,7 @@
  *   compositor.c  start, the event loop, pacing of the frames
  *   client.c      connections: the table, the queue of events to each
  *   request.c     the protocol: what a client's message does
- *   buffer.c      window buffers (Surfaces) mapped here
+ *   buffer.c      clients' Surfaces (window buffers) mapped here
  *   window.c      the window table, stacking order, geometry (desk)
  *   policy.c      focus, popups, dialogs, work area, window states
  *   input.c       keyboard and mouse (input)
@@ -81,7 +81,7 @@ typedef struct {
     int w, h;
 } buffer_t;
 
-int buffer_map(mx_handle_t surface, int w, int h, buffer_t *out);   // 0 or an errno
+int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out);     // 0 or an errno
 void buffer_unmap(buffer_t *b);
 
 /* --- window.c ----------------------------------------------------------- */
@@ -271,5 +271,7 @@ int render_init(int fd);        // 0, or -1 (said why)
 void render_title_canvas(uint32_t *pixels);
 void render_close(void);
 void render_compose(void);      // draws the damage
+// That part of the screen, w x h pixels, as it would be drawn now, without the pointer
+void render_capture(gui_rect_t r, uint32_t *pixels);
 
 #endif

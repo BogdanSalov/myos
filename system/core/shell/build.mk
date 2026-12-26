@@ -1,4 +1,4 @@
 PROGRAMS += system/core/shell
 
-$(BIN)/system/core/shell: $(addprefix $(MUSL_OBJ)/system/core/shell/,shell.o desktop.o panel_applets.o applet_clock.o applet_network.o applet_keyboard.o) \
+$(BIN)/system/core/shell: $(addprefix $(MUSL_OBJ)/system/core/shell/,shell.o desktop.o screenshot.o panel_applets.o applet_clock.o applet_network.o applet_keyboard.o) \
 	$(ULIB)/libgui.so $(ULIB)/libmyos.so $(ULIB)/libinput.so $(ULIB)/libsys.so $(ULIB)/libnetd.so $(ULIB)/libapp.so $(ULIB)/libimage.so

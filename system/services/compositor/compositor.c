@@ -39,6 +39,8 @@
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds)
+ *  - Print Screen: GUI_SHORTCUT to the shell, which starts /apps/screenshot;
+ *    that program gets the picture with GUI_CAPTURE, like any other
  *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c: the
  *    layouts of /config/input/keyboard.cfg, switched by Alt+Shift (or as configured) or by
  *    the shell (GUI_KEYBOARD); watchers get GUI_LAYOUT
