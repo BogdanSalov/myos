@@ -752,7 +752,7 @@ static int fork_common(struct regs *r, int vfork) {
     thread->esp = parent->esp;
     thread->stack_limit = parent->stack_limit;
     thread->stack_low = parent->stack_low;
-    // The program's FPU/SSE registers are in the CPU (the kernel doesn't use them)
+    // The program's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
     fpu_save(thread->fpu);
     
     // Only the calling thread goes to the child (POSIX). The heap can't move
@@ -928,7 +928,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
         me->sig_act_mask[i] = 0;
     }
     sched_unlock_irqrestore(flags);
-    // A clean FPU/SSE state, like a new program
+    // A clean FPU/SSE/AVX state, like a new program
     fpu_copy_initial(t->fpu);
     fpu_restore(t->fpu);
     // No TLS yet: the C library of the new program sets it (arch_prctl)

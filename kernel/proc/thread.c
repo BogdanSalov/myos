@@ -145,7 +145,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     sched_copy_affinity(t, me);
     t->fs_base = (flags & CLONE_SETTLS) ? tls : me->fs_base;
     t->clear_tid = (flags & CLONE_CHILD_CLEARTID) ? ctid : 0;
-    // The caller's FPU/SSE registers are in the CPU (the kernel doesn't use them)
+    // The caller's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
     fpu_save(t->fpu);
     struct regs *cr = (struct regs *) (t->stack_kernel_limit - sizeof(struct regs));
     *cr = *r;

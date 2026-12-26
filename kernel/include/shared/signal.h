@@ -111,9 +111,11 @@ struct sigcontext {
     unsigned long rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags;
     unsigned short cs, gs, fs, ss;
     unsigned long err, trapno, oldmask, cr2;
-    void *fpstate;                  // fxsave area (512 bytes, 16 byte aligned)
+    void *fpstate;                  // fxsave area (512 bytes), an xsave area if uc_flags has UC_FP_XSTATE
     unsigned long reserved1[8];
 };
+
+#define UC_FP_XSTATE    1           // uc_flags: the state goes on after the fxsave area (AVX)
 
 typedef struct ucontext {
     unsigned long uc_flags;

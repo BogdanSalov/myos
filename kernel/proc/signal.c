@@ -7,7 +7,7 @@
  * handled by a thread that doesn't block it when it goes back to user mode (end
  * of a system call or of an interrupt):
  *   - default action: the process ends (killed, exit code EXIT_SIGNALED(sig))
- *   - handler: a frame with the registers (and the FPU/SSE state) is written on
+ *   - handler: a frame with the registers (and the FPU/SSE/AVX state) is written on
  *     the user stack, below the red zone: the Linux x86_64 rt_sigframe (return
  *     address, ucontext_t, siginfo_t; kernel/include/shared/signal.h), so an SA_SIGINFO
  *     handler gets siginfo and ucontext like on Linux. The program continues in
@@ -35,7 +35,7 @@
 #define UNCATCHABLE     ksig(SIGKILL)
 
 // Saved on the user stack by a signal (Linux struct rt_sigframe); the handler
-// starts with rsp at "ret". The FPU/SSE state is above it (uc_mcontext.fpstate)
+// starts with rsp at "ret". The FPU/SSE/AVX state is above it (uc_mcontext.fpstate)
 typedef struct {
     uint64_t ret;           // return address of the handler: the restorer
     ucontext_t uc;
@@ -238,7 +238,7 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     int alt = (p->sig_flags[sig] & SA_ONSTACK) && t->alt_size && !on_alt_stack(t, r->rsp);
     if(alt)
         sp = t->alt_sp + t->alt_size;
-    sp = (sp - FPU_STATE_SIZE) & ~63ULL;
+    sp = (sp - fpu_frame_size()) & ~63ULL;
     uint64_t fpu = sp;
     sp = ((sp - sizeof(sigframe_t)) & ~15ULL) - 8;     // rsp % 16 == 8 at the entry, like after a call
     uint64_t top = alt ? t->alt_sp + t->alt_size : r->rsp;
@@ -246,14 +246,12 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     if(sp >= top || (alt && sp < t->alt_sp) || !vmm_user_ok(p->pdir, sp, size, 1))
         return 0;
     
-    // The FPU/SSE registers of the running process are in the CPU
-    // On the stack (one per CPU at a time; 32: gcc aligns it whatever the rsp)
-    uint8_t state[FPU_STATE_SIZE] __attribute__((aligned(32)));
-    fpu_save(state);
-    memcpy((void *) fpu, state, FPU_STATE_SIZE);
+    // The FPU/SSE/AVX registers of the running process are in the CPU
+    fpu_frame_save((void *) fpu);
     
     sigframe_t *f = (sigframe_t *) sp;
     memset(f, 0, sizeof(*f));
+    f->uc.uc_flags = fpu_avx ? UC_FP_XSTATE : 0;
     f->ret = p->sig_restorer[sig];
     if(t->alt_size) {
         f->uc.uc_stack.ss_sp = (void *) t->alt_sp;
@@ -501,17 +499,9 @@ void proc_sigreturn(struct regs *r) {
     struct sigcontext *m = &f.uc.uc_mcontext;
     uint64_t fpu = (uint64_t) m->fpstate;
     if(m->rip >= USER_SPACE_END || m->rsp >= USER_SPACE_END ||
-       (fpu && ((fpu & 15) || !vmm_user_ok(p->pdir, fpu, FPU_STATE_SIZE, 0)))) {
+       (fpu && !fpu_frame_restore(p->pdir, fpu))) {
         terminate(p, SIGSEGV);
         return;
-    }
-    if(fpu) {
-        // On the stack (one per CPU at a time; 32: gcc aligns it whatever the rsp)
-        uint8_t state[FPU_STATE_SIZE] __attribute__((aligned(32)));
-        memcpy(state, (void *) fpu, FPU_STATE_SIZE);
-        *(uint32_t *) (state + 24) &= 0xFFBF;       // MXCSR: only valid bits (no DAZ)
-        *(uint32_t *) (state + 28) = 0;             // MXCSR mask (ignored by fxrstor)
-        fpu_restore(state);
     }
     
     // The program can change the frame: only the flags it may set, its own segments

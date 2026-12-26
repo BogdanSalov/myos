@@ -999,10 +999,10 @@ uint64_t schedule(uint64_t rsp, int force) {
     }
     c->slice_start = c->sched_now;
     
-    // Save the stack pointer and the FPU/SSE registers
+    // Save the stack pointer and the FPU/SSE/AVX registers
     cur->esp_kernel = rsp;
     if(cur->fpu)
-        fpu_save(cur->fpu);
+        fpu_save_switch(cur->fpu);
     // Still ready: back in the queue (behind the others)
     if(alive && cur != c->idle && !push)
         rq_push(c, cur);

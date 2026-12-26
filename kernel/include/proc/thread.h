@@ -48,7 +48,7 @@ typedef struct thread {
     uintptr_t stack_kernel_limit;   // top of the kernel stack
     void *kernel_stack;             // kernel stack (with a guard page below it)
     int wake_here;                  // about to sleep: a thread it wakes should run on its CPU
-    void *fpu;                      // FPU/SSE registers while it doesn't run (kernel/include/arch/x86_64/fpu.h)
+    void *fpu;                      // FPU/SSE/AVX registers while it doesn't run (kernel/include/arch/x86_64/fpu.h)
     struct thread *next;            // the threads of the same process (circular)
     struct thread *prec;
     struct thread *hash_next;       // in the id table (kernel/proc/sched.c, pid_lock)
