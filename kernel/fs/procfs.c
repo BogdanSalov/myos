@@ -34,6 +34,7 @@
 
 #include <mm/pagecache.h>
 #include <drivers/random.h>
+#include <arch/x86_64/fpu.h>
 #include <arch/x86_64/timer.h>
 #include <kmsg.h>
 #include <drivers/block.h>
@@ -176,7 +177,7 @@ static void cpuid(uint32_t leaf, uint32_t *r) {
 }
 
 static const struct {
-    int reg;        // 2 ecx, 3 edx of leaf 1; 4 ecx, 5 edx of leaf 0x80000001
+    int reg;        // 2 ecx, 3 edx of leaf 1; 4 ecx, 5 edx of leaf 0x80000001; 1 ebx of leaf 7
     int bit;
     char *name;
 } cpu_flags[] = {
@@ -189,18 +190,27 @@ static const struct {
     {2, 31, "hypervisor"},
     {5, 11, "syscall"}, {5, 20, "nx"}, {5, 26, "pdpe1gb"}, {5, 27, "rdtscp"}, {5, 29, "lm"},
     {4, 0, "lahf_lm"}, {4, 5, "abm"},
+    {1, 3, "bmi1"}, {1, 5, "avx2"}, {1, 8, "bmi2"}, {1, 9, "erms"}, {1, 18, "rdseed"},
+    {1, 19, "adx"}, {1, 29, "sha_ni"},
 };
 
 // What CPUID says (read on the CPU of the reader: all the CPUs are the same model)
 static void cpu_identity(text_t *t) {
-    uint32_t r[4], l1[4], e1[4] = {0, 0, 0, 0};
+    uint32_t r[4], l1[4], l7[4] = {0, 0, 0, 0}, e1[4] = {0, 0, 0, 0};
     char vendor[13];
     cpuid(0, r);
     memcpy(vendor, &r[1], 4);
     memcpy(vendor + 4, &r[3], 4);
     memcpy(vendor + 8, &r[2], 4);
     vendor[12] = 0;
+    uint32_t max_leaf = r[0];
     cpuid(1, l1);
+    if(max_leaf >= 7)
+        cpuid(7, l7);
+    if(!fpu_avx) {      // the kernel doesn't keep the ymm registers: no use for programs
+        l1[2] &= ~((1u << 12) | (1u << 28) | (1u << 29));   // FMA, AVX, F16C
+        l7[1] &= ~(1u << 5);                                // AVX2
+    }
 
     uint32_t ext[4];
     cpuid(0x80000000, ext);
@@ -238,7 +248,7 @@ static void cpu_identity(text_t *t) {
         put(t, "address sizes:  %u bits physical, %u bits virtual\n", ext[0] & 0xFF, (ext[0] >> 8) & 0xFF);
     }
     put(t, "flags:         ");
-    uint32_t regs[6] = {0, 0, l1[2], l1[3], e1[2], e1[3]};
+    uint32_t regs[6] = {0, l7[1], l1[2], l1[3], e1[2], e1[3]};
     for(uint32_t i = 0; i < sizeof(cpu_flags) / sizeof(cpu_flags[0]); i++)
         if(regs[cpu_flags[i].reg] & (1u << cpu_flags[i].bit))
             put(t, " %s", cpu_flags[i].name);

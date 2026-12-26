@@ -316,6 +316,19 @@ static int fork_wait(int pid) {
     return WIFSIGNALED(status) ? -1000 - WTERMSIG(status) : WEXITSTATUS(status);
 }
 
+// ymm6 holds a pattern during a system call: 1 if it is still there after it
+static int ymm_across_syscall(long nr, long arg1, long arg2, long *ret) {
+    uint64_t in[4] = {0x1111, 0x2222, 0x3333, 0x4444}, out[4];
+    asm volatile("vmovdqu %[in], %%ymm6\n\t"
+                 "syscall\n\t"
+                 "vmovdqu %%ymm6, %[out]\n\t"
+                 "vzeroupper"
+                 : [out] "=m" (out), "=a" (*ret)
+                 : [in] "m" (in), "a" (nr), "D" (arg1), "S" (arg2)
+                 : "xmm6", "rcx", "r11", "memory");
+    return memcmp(in, out, sizeof(in)) == 0;
+}
+
 
 static int proc_dir_exists(int pid) {
     char path[32];
@@ -517,6 +530,13 @@ static void test_fork() {
     if(pid == 0)
         exit(x * 4 == 5.0 ? 0 : 1);
     check("fork: FPU state", fork_wait(pid) == 0);
+    if(__builtin_cpu_supports("avx2")) {
+        long child;
+        int kept = ymm_across_syscall(SYS_FORK, 0, 0, &child);
+        if(child == 0)
+            _exit(kept ? 0 : 1);
+        check("fork: AVX registers", kept && fork_wait((int) child) == 0);
+    }
     
     // Signal handlers are kept: the child catches SIGTERM like the parent
     signal(SIGTERM, exit_on_signal);
@@ -1298,6 +1318,31 @@ static int fpu_spin(double step, long n) {
     return a == step * n && b == -step * 2 * n;
 }
 
+// The same with whole ymm registers
+static int ymm_spin(uint64_t step, long n) {
+    uint64_t add[4] = {step, step * 2, step * 3, step * 4}, sum[4];
+    long left = n;
+    asm volatile("vmovdqu %[add], %%ymm6\n\t"
+                 "vpxor %%ymm7, %%ymm7, %%ymm7\n"
+                 "1:\tvpaddq %%ymm6, %%ymm7, %%ymm7\n\t"
+                 "dec %[left]\n\t"
+                 "jnz 1b\n\t"
+                 "vmovdqu %%ymm7, %[sum]\n\t"
+                 "vzeroupper"
+                 : [sum] "=m" (sum), [left] "+r" (left)
+                 : [add] "m" (add)
+                 : "xmm6", "xmm7", "cc");
+    for(int i = 0; i < 4; i++)
+        if(sum[i] != add[i] * n)
+            return 0;
+    return 1;
+}
+
+static int spin(double step) {
+    return fpu_spin(step, 3000000) &&
+           (!__builtin_cpu_supports("avx2") || ymm_spin((uint64_t) (step * 1000), 3000000));
+}
+
 // A system call writes into a big stack buffer whose pages were never touched
 static int __attribute__((noinline)) read_to_stack() {
     char buf[600 * 1024];
@@ -1323,11 +1368,11 @@ static void test_float(char *self) {
     // Two programs and this one count at the same time
     int p1 = spawn(self, "fpu 0.5", SPAWN_BACKGROUND);
     int p2 = spawn(self, "fpu 0.125", SPAWN_BACKGROUND);
-    int ok = fpu_spin(0.25, 3000000);
+    int ok = spin(0.25);
     int s1 = -1, s2 = -1;
     waitpid(p1, &s1, 0);
     waitpid(p2, &s2, 0);
-    check("float registers kept between programs", ok && s1 == 0 && s2 == 0);
+    check("SSE and AVX registers kept between programs", ok && s1 == 0 && s2 == 0);
 }
 
 /*
@@ -1340,7 +1385,10 @@ static void on_signal(int sig) {
     // The handler uses the FPU/SSE registers too: the program's must come back
     volatile double x = (double) sig * 3.5;
     (void) x;
-    asm volatile("xorpd %%xmm6, %%xmm6" : : : "xmm6");
+    if(__builtin_cpu_supports("avx2"))
+        asm volatile("vpxor %%ymm6, %%ymm6, %%ymm6" : : : "xmm6");
+    else
+        asm volatile("xorpd %%xmm6, %%xmm6" : : : "xmm6");
 }
 
 static void exit_on_signal(int sig) {
@@ -1363,12 +1411,44 @@ static int xmm_across_signal() {
     return ret == 0 && out == 6.25;
 }
 
+// What the kernel must not load as it is: the CPU faults on these bits
+static void break_fpu_frame(int sig, siginfo_t *info, void *context) {
+    (void) sig;
+    (void) info;
+    uint8_t *state = (uint8_t *) ((ucontext_t *) context)->uc_mcontext.fpregs;
+    memset(state + 24, 0xFF, 8);        // MXCSR and its mask
+    memset(state + 512, 0xFF, 64);      // the XSAVE header
+    got_count++;
+}
+
+static void test_avx_signals() {
+    long ret;
+    got_count = 0;
+    check("AVX registers kept across a handler",
+          ymm_across_syscall(SYS_KILL, getpid(), SIGUSR1, &ret) && ret == 0 && got_count == 1);
+
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = break_fpu_frame;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR1, &sa, &old);
+    uint32_t mxcsr;
+    asm volatile("stmxcsr %0" : "=m" (mxcsr));
+    got_count = 0;
+    int kept = ymm_across_syscall(SYS_KILL, getpid(), SIGUSR1, &ret);
+    asm volatile("ldmxcsr %0" : : "m" (mxcsr));
+    check("broken XSAVE header in a signal frame", kept && ret == 0 && got_count == 1);
+    sigaction(SIGUSR1, &old, NULL);
+}
+
 static void test_signals(char *self) {
     got_count = 0;
     check("signal handler", signal(SIGUSR1, on_signal) == SIG_DFL && raise(SIGUSR1) == 0 &&
           got_sig == SIGUSR1 && got_count == 1);
     got_count = 0;
     check("SSE registers kept across a handler", xmm_across_signal() && got_count == 1);
+    if(__builtin_cpu_supports("avx2"))
+        test_avx_signals();
     check("ignored signal", signal(SIGUSR2, SIG_IGN) == SIG_DFL && raise(SIGUSR2) == 0);
     sigset_t set = sigmask(SIGUSR1), old;
     got_count = 0;
@@ -5341,7 +5421,7 @@ int main(int argc, char **argv, char **envp) {
     if(argc > 2 && strcmp(argv[1], "code") == 0)
         return atoi(argv[2]);
     if(argc > 2 && strcmp(argv[1], "fpu") == 0)
-        return fpu_spin(atof(argv[2]), 3000000) ? 0 : 1;
+        return spin(atof(argv[2])) ? 0 : 1;
     if(argc > 2 && strcmp(argv[1], "say") == 0) {
         printf("%s\n", argv[2]);
         return 0;
