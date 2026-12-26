@@ -23,6 +23,7 @@
 #include <drivers/io.h>
 #include <drivers/input.h>
 #include <shared/input.h>
+#include <kmsg.h>
 
 enum KBD_PORTS {
 	KBD_CHECK = 0x64,
@@ -143,6 +144,7 @@ void keyboard_init() {
 static uint8_t ev_extended = 0;     // the previous byte was 0xE0 (the copy of the events)
 static uint8_t ev_skip = 0;         // bytes left of the Pause sequence (E1 1D 45 E1 9D C5)
 static uint8_t key_down[32];        // pressed keys (bit per key code): repeats get value 2
+#define REPEAT_MAX_MS 1100          // the longest delay before the first repeat is 1 s
 static uint8_t shift = 0, ctrl = 0, alt = 0, meta = 0;
 
 /**
@@ -209,8 +211,54 @@ static uint16_t keycode_of(uint8_t code, int ext) {
         case 0x6B: return KC_COMPUTER;
         case 0x6C: return KC_MAIL;
         case 0x6D: return KC_MEDIA;
+        // Fn+F1..F12 of laptops. Fn itself is not seen: the embedded controller
+        // sends a plain F key or one of these. There is no standard for them:
+        // these are Acer's (the numbers of udev's 60-keyboard.hwdb)
+        case 0x06: case 0x55: case 0x56: return KC_WLAN;
+        case 0x0A: return KC_MICMUTE;
+        case 0x25: return KC_HELP;
+        case 0x26: return KC_SETUP;
+        case 0x27: return KC_BATTERY;
+        case 0x29: return KC_SWITCHVIDEOMODE;
+        case 0x4E: case 0x6E: return KC_BRIGHTNESSUP;
+        case 0x6F: return KC_BRIGHTNESSDOWN;
+        case 0x54: case 0x57: case 0x58: return KC_BLUETOOTH;
+        case 0x71: return KC_F22;
+        case 0x72: return KC_F23;
+        case 0x73: return KC_PROG2;
+        case 0x74: return KC_PROG1;
     }
     return 0;   // also the fake shifts (E0 2A, E0 36) of some keys
+}
+
+/**
+ * Names an unknown key in the log, once: the way to learn what a laptop's Fn
+ * keys send
+ */
+static void unknown_scancode(uint8_t code, int ext) {
+    static uint8_t seen[2][16];
+    // The controller's own bytes, and the fake shifts around some E0 keys
+    if(code == 0 || (ext && (code == 0x2A || code == 0x36)))
+        return;
+    if(seen[ext][code / 8] & (1 << (code % 8)))
+        return;
+    seen[ext][code / 8] |= 1 << (code % 8);
+    printk(KERN_INFO "keyboard: unknown scan code %s%02x\n", ext ? "e0 " : "", code);
+}
+
+/**
+ * 1: this press of a key that is down is a new one, its release never came
+ * (the firmware sends none for some Fn keys). The keyboard repeats only the
+ * last key pressed, and at least every REPEAT_MAX_MS
+ */
+static int release_lost(uint16_t keycode) {
+    static uint16_t last;
+    static uint32_t last_ms;
+    uint32_t now = get_total_ticks();
+    int lost = keycode != last || now - last_ms > REPEAT_MAX_MS;
+    last = keycode;
+    last_ms = now;
+    return lost;
 }
 
 /**
@@ -242,6 +290,8 @@ void keyboard_handle_scancode(uint8_t scancode) {
         ev_extended = 1;
     } else {
         keycode = keycode_of(scancode & 0x7F, ev_extended);
+        if(!keycode && !release)
+            unknown_scancode(scancode, ev_extended);
         ev_extended = 0;
     }
     // The modifiers held (INPUT_MSG_INFO); characters are made by the programs
@@ -256,6 +306,11 @@ void keyboard_handle_scancode(uint8_t scancode) {
     if(keycode) {
         int bit = key_down[keycode / 8] & (1 << (keycode % 8));
         int value = release ? 0 : (bit ? 2 : 1);
+        if(!release && release_lost(keycode) && bit) {
+            input_report(INPUT_DEV_KEYBOARD, EV_KEY, keycode, 0, 0);
+            input_sync(INPUT_DEV_KEYBOARD);
+            value = 1;
+        }
         if(release)
             key_down[keycode / 8] &= ~(1 << (keycode % 8));
         else

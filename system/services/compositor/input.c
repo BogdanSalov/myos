@@ -116,6 +116,24 @@ static int shortcut(seat_t *seat, uint16_t code) {
     return 0;
 }
 
+// Keys of the whole desktop go to the watchers (the shell): 1 if there is one
+static int hotkey(const input_event_t *e) {
+    if(e->code != KC_MUTE && e->code != KC_VOLUMEDOWN && e->code != KC_VOLUMEUP)
+        return 0;
+    gui_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GUI_HOTKEY;
+    m.code = e->code;
+    m.value = e->value;
+    int sent = 0;
+    for(int k = 0; k < MAX_CLIENTS; k++)
+        if(clients[k].active && clients[k].watch) {
+            client_send(&clients[k], &m);
+            sent = 1;
+        }
+    return sent;
+}
+
 static void key_event(seat_t *seat, const input_event_t *e) {
     if(e->code >= KEYS)
         return;
@@ -126,6 +144,10 @@ static void key_event(seat_t *seat, const input_event_t *e) {
     }
     uint32_t *owner = &key_owner[e->code];
     int focus = desk.focus >= 0 && window_shown(&desk.win[desk.focus]) ? desk.focus : -1;
+    if((e->value == 1 || (e->value == 2 && *owner == KEY_OURS)) && hotkey(e)) {
+        *owner = KEY_OURS;
+        return;
+    }
     if(e->value == 1) {
         input.pressed = ticks();
         if(shortcut(seat, e->code)) {

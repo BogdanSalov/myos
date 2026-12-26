@@ -14,6 +14,7 @@ typedef struct {
 static applet_slot_t slots[] = {
     { .applet = &shell_clock_applet },
     { .applet = &shell_network_applet },
+    { .applet = &shell_volume_applet },
     { .applet = &shell_keyboard_applet },
 };
 #define SLOT_COUNT (sizeof(slots) / sizeof(slots[0]))
