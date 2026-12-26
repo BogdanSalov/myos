@@ -4,7 +4,7 @@
 #include <types.h>
 
 /*
- * Atomic operations (lock prefixed instructions through the GCC builtins) and
+ * Atomic operations (lock prefixed instructions through the compiler's __atomic builtins) and
  * memory barriers: what several CPUs need to share counters and flags
  */
 typedef struct {

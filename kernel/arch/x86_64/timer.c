@@ -28,7 +28,7 @@ static uint64_t lapic_hz = 0;       // local APIC timer counts per second (divid
 static int ipi_test_ok = 0;
 extern volatile int panic_cpu;
 static int watchdog_on = 0;
-static uint64_t nmis = 0, nmis_other = 0;
+static uint64_t nmis = 0;
 
 // Interrupt counts per vector (/proc/interrupts)
 static const char *vector_name[MAX_INTERRUPTS];
@@ -259,7 +259,6 @@ void nmi_handler(struct regs *r) {
     }
     nmis++;
     if(!watchdog_on) {
-        nmis_other++;
         printk(KERN_WARNING "NMI at 0x%lx (not from the watchdog)\n", r->rip);
         return;
     }

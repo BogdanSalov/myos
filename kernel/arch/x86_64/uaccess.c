@@ -21,36 +21,34 @@ int arch_uaccess_copy(void *kernel, void *user, size_t len, int to_user) {
         return -EFAULT;             // nested user access is not supported
     }
 
-    this_cpu_write(uaccess_fixup, (uintptr_t) &&fault);
-    this_cpu_write(uaccess_start, (uintptr_t) &&copy_start);
-    this_cpu_write(uaccess_end, (uintptr_t) &&copy_end);
+    void *to = to_user ? user : kernel, *from = to_user ? kernel : user;
+    int failed;
     if(vmm_smap_active())
         asm volatile("stac" ::: "memory");
-
-copy_start:
-    if(to_user) {
-        asm volatile("cld; rep movsb"
-                     : "+D"(user), "+S"(kernel), "+c"(len)
-                     : : "memory", "cc");
-    } else {
-        asm volatile("cld; rep movsb"
-                     : "+D"(kernel), "+S"(user), "+c"(len)
-                     : : "memory", "cc");
-    }
-
-copy_end:
+    // In one piece, the addresses too: the compiler knows of no way from the copy to the
+    // code after a fault, so of C code there (a label) it would keep nothing
+    asm volatile("lea 1f(%%rip), %q[failed]\n\t"
+                 "mov %q[failed], %%gs:%c[start]\n\t"
+                 "lea 2f(%%rip), %q[failed]\n\t"
+                 "mov %q[failed], %%gs:%c[end]\n\t"
+                 "lea 3f(%%rip), %q[failed]\n\t"
+                 "mov %q[failed], %%gs:%c[fixup]\n\t"
+                 "cld\n"
+                 "1: rep movsb\n"
+                 "2: xor %k[failed], %k[failed]\n\t"
+                 "jmp 4f\n"
+                 "3: mov $1, %k[failed]\n"
+                 "4:"
+                 : [failed] "=&r"(failed), "+D"(to), "+S"(from), "+c"(len)
+                 : [start] "i"(PERCPU_OFF(uaccess_start)), [end] "i"(PERCPU_OFF(uaccess_end)),
+                   [fixup] "i"(PERCPU_OFF(uaccess_fixup))
+                 : "memory", "cc");
+    // After a fault exception_handler did these already
     if(vmm_smap_active())
         asm volatile("clac" ::: "memory");
     this_cpu_write(uaccess_fixup, 0);
     this_cpu_write(uaccess_start, 0);
     this_cpu_write(uaccess_end, 0);
     preempt_enable();
-    return 0;
-
-fault:
-    /* exception_handler cleared the recovery slot and AC before redirecting. */
-    this_cpu_write(uaccess_start, 0);
-    this_cpu_write(uaccess_end, 0);
-    preempt_enable();
-    return -EFAULT;
+    return failed ? -EFAULT : 0;
 }

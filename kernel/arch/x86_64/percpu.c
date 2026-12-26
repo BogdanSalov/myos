@@ -156,7 +156,6 @@ int preemptible() {
  */
 #define UNSAFE_SEEN 32
 static uint64_t unsafe_seen[UNSAFE_SEEN];
-static int unsafe_reports;
 
 void percpu_unsafe_use() {
     uint64_t where = (uint64_t) __builtin_return_address(0);
@@ -166,7 +165,6 @@ void percpu_unsafe_use() {
             irq_restore(f);
             return;
         }
-    unsafe_reports++;
     for(int i = 0; i < UNSAFE_SEEN; i++)
         if(unsafe_seen[i] == 0) {
             unsafe_seen[i] = where;

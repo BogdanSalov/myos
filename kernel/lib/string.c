@@ -57,7 +57,7 @@ int strncmp(const char *str1, const char *str2, size_t len) {
     return 0;
 }
 
-void memset(void *start, uint32_t val, size_t len) {
+void *memset(void *start, uint32_t val, size_t len) {
     // rdi and rcx are changed by rep stosb: declare them as outputs
     void *d = start;
     size_t n = len;
@@ -65,9 +65,10 @@ void memset(void *start, uint32_t val, size_t len) {
                  : "+D" (d), "+c" (n)
                  : "a" (val)
                  : "flags", "memory");
+    return start;
 }
 
-void memcpy(void *dest, const void *src, int size) {
+void *memcpy(void *dest, const void *src, int size) {
     void *d = dest;
     const void *s = src;
     size_t n = (size > 0) ? (size_t) size : 0;
@@ -75,6 +76,7 @@ void memcpy(void *dest, const void *src, int size) {
                  : "+D" (d), "+S" (s), "+c" (n)
                  :
                  : "flags", "memory");
+    return dest;
 }
 
 // Like memcpy, but the areas may overlap (copies backwards when dest is above src)

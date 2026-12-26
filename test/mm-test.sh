@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 build() {
     out=$1
     shift
-    ${CC:-cc} -O2 -g -ffreestanding -Wall -Wextra -Werror -no-pie \
+    ${CC:-clang} -O2 -g -ffreestanding -Wall -Wextra -Werror -no-pie \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
         -Ikernel/include -Ikernel/include/shared -Ikernel/mm "$@" -o "$tmp/$out"
 }

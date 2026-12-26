@@ -34,6 +34,8 @@
 #include <arch/x86_64/timer.h>
 #include <arch/x86_64/hal.h>
 #include <fs/vfs.h>
+#include <mm/arch_memory.h>
+#include <mm/paging.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <proc/proc.h>
@@ -201,9 +203,18 @@ static int __attribute__((noinline)) stack_eater(int n) {
     return stack_eater(n + 1) + buf[0];
 }
 
+// Self test: a fault in copy_from_user must come back as an error. Programs hardly ever
+// cause one (the address is checked before), so a broken way back would stay unnoticed
+static void uaccess_test() {
+    char c;
+    if(arch_uaccess_copy(&c, (void *) (USER_SPACE_END - 1), 1, 0) != -EFAULT)
+        panic("copy_from_user: a fault isn't reported");
+}
+
 void init_main() {
     char flag[16];
     watchdog_start();
+    uaccess_test();
     // Test of the watchdog: the CPU stays with the interrupts off
     if(cmdline_get("crashtest", flag, sizeof(flag)) && strcmp(flag, "lockup") == 0) {
         disable_int();

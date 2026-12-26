@@ -24,6 +24,15 @@ endif
 $(CONFIG_MK):
 	sh tools/configure.sh --arch "$(or $(ARCH),x86_64)"
 
+# Made again with the same settings when the toolchain in it may be another one. Not by the
+# rule: make would read the rest of the build files with the old settings first
+ifneq ($(if $(wildcard $(CONFIG_MK)),$(shell find tools/configure.sh platforms/*/toolchain.sh -newer $(CONFIG_MK))),)
+CONFIG_MADE := $(shell sh tools/configure.sh --refresh && touch $(CONFIG_MK))
+ifneq ($(.SHELLSTATUS),0)
+$(error The settings in $(CONFIG_MK) could not be made again)
+endif
+endif
+
 include $(CONFIG_MK)
 ifneq ($(shell test "$(IMAGE_SIZE)" -ge 112 2>/dev/null && echo valid),valid)
 $(if $(IMAGE_SIZE),$(if $(filter 1,$(BUILD_PROGRESS)),,$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 128 MiB. Run 'sh tools/configure.sh --image-size 128' to save this setting.)))
@@ -45,15 +54,26 @@ ifeq ($(BUILD_COLOR),1)
 EXTRA_CFLAGS += -fdiagnostics-color=always
 endif
 
-# C flags of the kernel (programs: MUSL_CFLAGS in lib/musl/build.mk)
-BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib \
+# For every file of the kernel, the programs and the libraries; another level:
+# tools/configure.sh --cflags -O1 (EXTRA_CFLAGS come later on the command line)
+OPT_CFLAGS := -O2
+# Without the options that a Linux distribution gives its clang in /etc/clang
+CLANG := $(CC) --no-default-config
+
+# C flags of the kernel (programs: MUSL_CFLAGS in lib/musl/build.mk). -nostdlibinc: no
+# headers of the host, only the ones of the compiler
+BASE_CFLAGS := -Wall -Wextra -g $(OPT_CFLAGS) -std=gnu99 -ffreestanding -fno-builtin -nostdlibinc \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -fno-pie -fno-pic -fno-stack-protector \
 	-fno-common -fno-asynchronous-unwind-tables -MMD -MP -Werror
 
 # Kernel: -mno-red-zone because interrupts use the kernel stack below rsp
 #   -mgeneral-regs-only    the kernel never touches the FPU/SSE registers: they belong to
 #                          the running program (the scheduler saves them, kernel/include/arch/x86_64/fpu.h)
-KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer -D__MYOS_KERNEL__ -I kernel/include -I kernel/include/shared
+#   -fno-strict-aliasing, -fwrapv, -fno-delete-null-pointer-checks    like Linux: the kernel
+#                          reads the same bytes as different types (packets, disk blocks),
+#                          its counters wrap around, and address 0 can be memory
+KERNEL_CFLAGS := $(BASE_CFLAGS) $(ARCH_KERNEL_CFLAGS) -fno-omit-frame-pointer \
+	-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -D__MYOS_KERNEL__ -I kernel/include -I kernel/include/shared
 ASFLAGS := $(ARCH_ASFLAGS)
 LDFLAGS := $(ARCH_LDFLAGS) $(EXTRA_LDFLAGS)
 

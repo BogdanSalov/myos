@@ -6,14 +6,14 @@ LIBSYS := $(MUSL_ARLIB)/libsys.a
 LIBSYS_C := $(wildcard lib/libsys/src/*.c)
 LIBSYS_OBJ := $(patsubst lib/libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
 LIBSYS_CHECK := $(MUSL_OBJ)/lib/libsys/abi-check.o
-LIBSYS_CFLAGS := -std=gnu99 -O2 -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin \
-	-fno-tree-loop-distribute-patterns -fPIC -fno-stack-protector -fno-common \
+LIBSYS_CFLAGS := --target=$(ARCH_TRIPLE) -std=gnu99 $(OPT_CFLAGS) -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin -nostdlibinc \
+	-fPIC -fno-stack-protector -fno-common \
 	-fno-asynchronous-unwind-tables -MMD -MP -I lib/libsys/include
 
 $(BUILD)/libsys/%.o: lib/libsys/src/%.c
 	$(call begin_step,Libraries,Compiling $<)
 	@mkdir -p $(dir $@)
-	$(CC) $(LIBSYS_CFLAGS) -c $< -o $@
+	$(CLANG) $(LIBSYS_CFLAGS) -c $< -o $@
 	$(end_step)
 
 $(LIBSYS): $(LIBSYS_OBJ) | $(LIBSYS_CHECK)

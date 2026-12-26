@@ -4,8 +4,10 @@ CARGO ?= cargo
 EFI_LOADER := $(BUILD)/uefi/x86_64-unknown-uefi/release/BOOTX64.efi
 LOADER_FILES := $(shell find $(LOADER_DIR)/src -type f) $(LOADER_DIR)/Cargo.toml $(LOADER_DIR)/Cargo.lock
 export EFI_LOADER
-# cargo runs its own jobs: the ones of make are not given to it
-CARGO_ENV = env -u MAKEFLAGS -u MFLAGS $(if $(filter 1,$(BUILD_COLOR)),CARGO_TERM_COLOR=always)
+# cargo runs its own jobs: the ones of make are not given to it. It links the macros of the
+# loader's libraries for the build machine with cc, which is there only with gcc
+CARGO_ENV = env -u MAKEFLAGS -u MFLAGS $(if $(filter 1,$(BUILD_COLOR)),CARGO_TERM_COLOR=always) \
+	$(if $(shell command -v cc),,CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$(CC))
 
 IMAGE := $(BUILD)/myos.img
 ASSETS_DIR ?= system/core/shell/assets

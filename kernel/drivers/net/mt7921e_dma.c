@@ -130,7 +130,7 @@ typedef struct {
 } mt7921e_tx_slot_t;
 
 typedef struct {
-    mt7921e_dma_desc_t *desc;
+    volatile mt7921e_dma_desc_t *desc;   // the device reads and writes it too
     dma_addr_t desc_dma;
     mt7921e_tx_slot_t *slots;
     uint16_t count;
@@ -139,7 +139,7 @@ typedef struct {
 } mt7921e_tx_ring_t;
 
 typedef struct {
-    mt7921e_dma_desc_t *desc;
+    volatile mt7921e_dma_desc_t *desc;   // the device reads and writes it too
     dma_addr_t desc_dma;
     uint8_t *buffers[MT7921E_RX_MAX_COUNT];
     dma_addr_t buffer_dma[MT7921E_RX_MAX_COUNT];
@@ -409,7 +409,7 @@ fail:
         kfree(ring->slots);
     }
     if(ring->desc)
-        dma_free_coherent(ring->desc, desc_bytes);
+        dma_free_coherent((void *) ring->desc, desc_bytes);
     memset(ring, 0, sizeof(*ring));
     return -1;
 }
@@ -424,7 +424,7 @@ static void tx_ring_free(mt7921e_tx_ring_t *ring) {
         kfree(ring->slots);
     }
     if(ring->desc)
-        dma_free_coherent(ring->desc,
+        dma_free_coherent((void *) ring->desc,
                           (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
     memset(ring, 0, sizeof(*ring));
 }
@@ -471,7 +471,7 @@ fail:
             dma_free_coherent(ring->buffers[i], ring->buffer_size);
     }
     if(ring->desc)
-        dma_free_coherent(ring->desc,
+        dma_free_coherent((void *) ring->desc,
                           (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
     memset(ring, 0, sizeof(*ring));
     return -1;
@@ -483,7 +483,7 @@ static void rx_ring_free(mt7921e_rx_ring_t *ring) {
             dma_free_coherent(ring->buffers[i], ring->buffer_size);
     }
     if(ring->desc)
-        dma_free_coherent(ring->desc,
+        dma_free_coherent((void *) ring->desc,
                           (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
     memset(ring, 0, sizeof(*ring));
 }
@@ -746,7 +746,7 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
     (void) tx_reclaim(&data_tx_ring);
     uint16_t idx = data_tx_ring.producer;
     mt7921e_tx_slot_t *slot = &data_tx_ring.slots[idx];
-    mt7921e_dma_desc_t *desc = &data_tx_ring.desc[idx];
+    volatile mt7921e_dma_desc_t *desc = &data_tx_ring.desc[idx];
     if(slot->busy || !(desc->ctrl & MT7921E_DESC_DMA_DONE)) {
         spin_unlock_irqrestore(&data_tx_lock, irq_flags);
         return -1;
@@ -788,7 +788,7 @@ unsigned mt7921e_dma_data_tx_reclaim(void) {
 }
 
 static void rx_recycle(mt7921e_rx_ring_t *ring, uint16_t idx) {
-    mt7921e_dma_desc_t *desc = &ring->desc[idx];
+    volatile mt7921e_dma_desc_t *desc = &ring->desc[idx];
     desc->buf0 = (uint32_t) ring->buffer_dma[idx];
     desc->buf1 = 0;
     desc->info = 0;
@@ -809,11 +809,12 @@ static void rx_recycle(mt7921e_rx_ring_t *ring, uint16_t idx) {
 static int rx_poll_ring(mt7921e_rx_ring_t *ring, void *buffer,
                          size_t capacity, size_t *length) {
     uint16_t idx = ring->consumer;
-    mt7921e_dma_desc_t *desc = &ring->desc[idx];
+    volatile mt7921e_dma_desc_t *desc = &ring->desc[idx];
     dma_rmb();
     uint32_t ctrl = desc->ctrl;
     if(!(ctrl & MT7921E_DESC_DMA_DONE))
         return 0;
+    dma_rmb();      // the packet is read after the bit
 
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;

@@ -9,7 +9,7 @@ for mode in regular profile; do
     if [ "$mode" = profile ]; then
         set -- -DHEAP_DEBUG -DHEAP_PROFILE
     fi
-    ${CC:-cc} "$@" -std=gnu11 -O2 -g -pthread -Wall -Wextra -Werror \
+    ${CC:-clang} "$@" -std=gnu11 -O2 -g -pthread -Wall -Wextra -Werror \
         -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie \
         -I"$tmp" -Ikernel/include -Ikernel/mm test/heap-test.c \
         kernel/mm/heap.c kernel/mm/heap_blocks.c kernel/mm/kheap.c -o "$tmp/test"

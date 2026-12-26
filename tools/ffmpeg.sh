@@ -8,8 +8,8 @@
 #   <version>-<set>-<sum of build_key>/usr    what `make install` gave
 #   <version>-<set>-<sum of build_key>/disk   the files for the disks of MyOS
 #   current                                   the name of the one to use
-# Variables from lib/ffmpeg/build.mk: FFMPEG_DIR FFMPEG_WORK MUSL_SYSROOT MUSL_SPECS
-# MUSL_LIBDIR CC AR NM CROSS_COMPILE FFMPEG_SET
+# Variables from lib/ffmpeg/build.mk: FFMPEG_DIR FFMPEG_WORK MUSL_SYSROOT MUSL_CC
+# MUSL_LIBDIR CC AR NM READELF OPT_CFLAGS FFMPEG_SET
 set -eu
 
 die() { echo "ffmpeg: $*" >&2; exit 1; }
@@ -21,7 +21,7 @@ options="--prefix=/usr --libdir=/usr/lib --shlibdir=/usr/lib
     --enable-cross-compile --target-os=linux --arch=x86_64
     --enable-shared --disable-static --enable-pic
     --disable-autodetect --enable-zlib --enable-pthreads
-    --disable-doc --disable-debug"
+    --disable-doc --disable-debug --optflags=$OPT_CFLAGS"
 
 # FFMPEG_SET=play: what the video and audio files people have are made of. No AV1:
 # FFmpeg's own decoder of it only drives video cards. The few encoders, muxers and
@@ -66,7 +66,7 @@ case "$FFMPEG_SET" in
     *) die "FFMPEG_SET must be play or full, not $FFMPEG_SET" ;;
 esac
 
-# The compiler is not part of it: a new gcc is no reason to build again
+# The compiler is not part of it: a new clang is no reason to build again
 build_key() {
     sh tools/fetch.sh key ffmpeg
     echo "musl $(sh tools/fetch.sh version musl), $MUSL_LIBDIR"
@@ -84,7 +84,7 @@ logged() {
 make_disk() {
     mkdir -p "$1/disk$MUSL_LIBDIR" "$1/disk/system/bin"
     for lib in "$1"/usr/lib/lib*.so; do
-        soname=$("${CROSS_COMPILE}readelf" -d "$lib" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
+        soname=$("$READELF" -d "$lib" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
         [ -n "$soname" ] || die "$lib has no SONAME"
         cp -L "$lib" "$1/disk$MUSL_LIBDIR/$soname"
     done
@@ -106,15 +106,15 @@ build() {
         work=$root/$FFMPEG_WORK/$name
         mkdir -p "$work/obj"
         sh tools/fetch.sh unpack ffmpeg "$root/$FFMPEG_WORK/src-$version"
-        cc="$CC -specs $root/$MUSL_SPECS"
+        cc=$root/$MUSL_CC
 
         echo "== Configuring FFmpeg $version ($FFMPEG_SET)"
         cd "$work/obj"
         # -pie like the other programs of MyOS
         [ -f configured ] || logged "$work/configure.log" "../../src-$version/configure" $options \
-            --cross-prefix="$CROSS_COMPILE" --cc="$cc" --ld="$cc" --ar="$AR" --nm="$NM" \
-            --host-cc=gcc --pkg-config=false \
-            --extra-ldflags="-Wl,-z,noexecstack" --extra-ldexeflags=-pie
+            --cc="$cc" --ld="$cc" --ar="$AR" --nm="$NM" --ranlib="$AR s" --disable-stripping \
+            --host-cc="$CC" --pkg-config=false \
+            --extra-ldflags="-s -Wl,-z,noexecstack" --extra-ldexeflags=-pie
         touch configured
         # Its make prints a line for each file: the dry run says how many there will be
         steps=$(make -n 2>/dev/null | grep -c '^printf ') || true

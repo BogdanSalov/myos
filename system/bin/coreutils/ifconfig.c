@@ -3,7 +3,7 @@
 #include <net/if_arp.h>
 #include <net/netd_client.h>
 
-static void usage(void) {
+static void __attribute__((noreturn)) usage(void) {
     fprintf(stderr,
         "usage: ifconfig [-a] [interface [address[/prefix]] [netmask mask] [gw address]\n"
         "                [dhcp|static|none] [mtu N] [up|down]]\n");

@@ -9,7 +9,7 @@ includes=(-Ilib/libmyos/compat)
 for dir in lib/*/include; do includes+=("-I$dir"); done
 includes+=(-idirafter kernel/include/shared)     # like MUSL_CFLAGS: the C library's headers first
 compile() {
-    "${CC:-gcc}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
+    "${CC:-clang}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
         -Wl,--gc-sections -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
         "${includes[@]}" "$@"
 }

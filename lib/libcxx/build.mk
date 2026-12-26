@@ -1,7 +1,7 @@
 # --- libc++: the C++ library of the programs -----------------------------------
 #
-# From LLVM (unmodified, version in third_party/sources.cfg), built with the GCC of
-# compiler.mk for musl. On the disks, under the names other people's programs ask for:
+# From LLVM (unmodified, version in third_party/sources.cfg), built for musl when
+# compiler.mk finds clang new enough. On the disks, under the names other people's programs ask for:
 #   /system/libs/libc++.so.1      the standard library
 #   /system/libs/libc++abi.so.1   the runtime of the language: exceptions, RTTI, new
 #   /system/libs/libunwind.so.1   walks the stack for exceptions
@@ -10,13 +10,9 @@
 # The rules here do what LLVM's CMake files would: the lists of sources and the
 # definitions come from libcxx/src/CMakeLists.txt and its neighbours; compare them when
 # the version changes
-CXX_SPECS := $(MUSL_BUILD)/musl-g++.specs
 CXX_HEADERS := $(MUSL_BUILD)/libcxx-headers
 CXX_STAMP := $(MUSL_BUILD)/libcxx-installed
-# -nostdlib++: g++ would add its own libstdc++; the specs add libc++
-MUSL_CXX := $(CXX) -specs $(CXX_SPECS) -nostdlib++
-# gcc warns about impossible sizes in std::string and containers that it has inlined
-MUSL_CXXFLAGS = $(patsubst -std=%,-std=gnu++23,$(MUSL_CFLAGS)) -Wno-alloc-size-larger-than
+MUSL_CXXFLAGS = $(patsubst -std=%,-std=gnu++23,$(MUSL_CFLAGS))
 
 ifneq ($(CXX_FOUND),)
 LLVM_DIR := $(call third_party,llvm)
@@ -31,18 +27,6 @@ CXX_CONFIG := ABI_VERSION=1 ABI_NAMESPACE=__1 HAS_THREADS=1 HAS_THREAD_API_PTHRE
 	HAS_MONOTONIC_CLOCK=1 HAS_MUSL_LIBC=1 HAS_FILESYSTEM=1 HAS_RANDOM_DEVICE=1 \
 	HAS_LOCALIZATION=1 HAS_UNICODE=1 HAS_WIDE_CHARACTERS=1 PSTL_BACKEND_STD_THREAD= \
 	HARDENING_MODE_DEFAULT=2 ASSERTION_SEMANTIC_DEFAULT=2
-
-# gcc can't leave single functions out of the classes that libc++.so has ready, so the
-# headers force it to inline almost every function instead: a file with one std::format
-# took a minute to compile (3 s without that). Nothing of std::format is in libc++.so,
-# so in the installed copy its functions are ordinary ones: hidden, with libc++'s tag
-CXX_FORMAT_MACRO := _LIBCPP_HIDE_FROM_ABI_FORMAT
-define CXX_FORMAT_CONFIG
-
-// MyOS (lib/libcxx/build.mk): _LIBCPP_HIDE_FROM_ABI without always_inline
-#define $(CXX_FORMAT_MACRO) _LIBCPP_HIDDEN __attribute__((__abi_tag__(_LIBCPP_TOSTRING(_LIBCPP_ODR_SIGNATURE))))
-endef
-export CXX_FORMAT_CONFIG
 
 # After MUSL_STAMP: a rebuild of musl makes the sysroot anew
 $(CXX_HEADERS): $(MUSL_STAMP) $(THIRD_PARTY_STAMP) lib/libcxx/build.mk
@@ -59,18 +43,9 @@ $(CXX_HEADERS): $(MUSL_STAMP) $(THIRD_PARTY_STAMP) lib/libcxx/build.mk
 		{ print } \
 		END { for(name in value) if(!(name in seen)) { print "libc++: no setting " name > "/dev/stderr"; exit 1 } }' \
 		$(LLVM_DIR)/libcxx/include/__config_site.in > $(CXX_INCLUDE)/__config_site
-	echo "$$CXX_FORMAT_CONFIG" >> $(CXX_INCLUDE)/__config_site
-	sed -i 's/\b_LIBCPP_HIDE_FROM_ABI\b/$(CXX_FORMAT_MACRO)/' $(CXX_INCLUDE)/__format/*.h $(CXX_INCLUDE)/format
-	grep -q '$(CXX_FORMAT_MACRO) ' $(CXX_INCLUDE)/__format/format_functions.h && \
-		! grep -rq '_LIBCPP_EXTERN_TEMPLATE\|extern template' $(CXX_INCLUDE)/__format || \
-		{ echo "libc++: std::format is not like lib/libcxx/build.mk expects"; exit 1; }
 	cp $(LLVM_DIR)/libunwind/include/*.h $(CXX_SYSROOT)/include/
 	touch $@
 	$(end_step)
-
-$(CXX_SPECS): tools/musl-specs.sh $(MUSL_STAMP) FORCE
-	@{ sh tools/musl-specs.sh "$(abspath $(CXX_SYSROOT))" $(MUSL_LDSO) c++; } > $@.tmp
-	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 # Sources. Left out: the time zone database (experimental) and libc++'s own operator
 # new, which libc++abi has
@@ -83,7 +58,7 @@ cxx_objects = $(patsubst %,$(CXX_OBJ)/%.o,$(1))
 
 # Only what the headers mark as public is exported. -w: warnings of the sources of
 # others say nothing here
-CXX_LIB_FLAGS := -O2 -fPIC -fvisibility=hidden -DNDEBUG -D_GNU_SOURCE -w -MMD -MP $(ARCH_CFLAGS)
+CXX_LIB_FLAGS := $(OPT_CFLAGS) -fPIC -fvisibility=hidden -DNDEBUG -D_GNU_SOURCE -w -MMD -MP $(ARCH_CFLAGS)
 $(CXX_OBJ)/libcxx/%: CXX_PART_FLAGS := -std=c++26 -fvisibility-inlines-hidden \
 	-D_LIBCPP_BUILDING_LIBRARY -D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES -DLIBCXX_BUILDING_LIBCXXABI \
 	-DLIBC_NAMESPACE=__llvm_libc_common_utils -I$(LLVM_DIR)/libcxx/src -I$(LLVM_DIR)/libc -Ilib/libcxx/compat
@@ -94,12 +69,12 @@ $(CXX_OBJ)/libunwind/src/libunwind.cpp.o: CXX_PART_FLAGS += -std=c++17 -fno-exce
 $(CXX_OBJ)/libunwind/src/%.c.o: CXX_PART_FLAGS += -std=gnu99 -fexceptions
 
 # Not after BUILD_RULES: a change of any other library's rules would build all of it again
-$(CXX_OBJ)/%.cpp.o: $(LLVM_DIR)/%.cpp $(CXX_HEADERS) $(CXX_SPECS) $(CONFIG_MK)
+$(CXX_OBJ)/%.cpp.o: $(LLVM_DIR)/%.cpp $(CXX_HEADERS) $(MUSL_CC) $(CONFIG_MK)
 	$(call begin_step,C++ library,Compiling $*.cpp)
 	@mkdir -p $(dir $@)
 	$(MUSL_CXX) $(CXX_LIB_FLAGS) $(CXX_PART_FLAGS) -c $< -o $@
 	$(end_step)
-$(call cxx_objects,$(filter %.c %.S,$(CXX_UNWIND))): $(CXX_OBJ)/%.o: $(LLVM_DIR)/% $(CXX_HEADERS) $(MUSL_SPECS) $(CONFIG_MK)
+$(call cxx_objects,$(filter %.c %.S,$(CXX_UNWIND))): $(CXX_OBJ)/%.o: $(LLVM_DIR)/% $(CXX_HEADERS) $(MUSL_CC) $(CONFIG_MK)
 	$(call begin_step,C++ library,Compiling $*)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(CXX_LIB_FLAGS) $(CXX_PART_FLAGS) -c $< -o $@
@@ -117,12 +92,14 @@ CXX_ARCHIVES :=
 $(eval $(call cxx_library,unwind,$(CXX_UNWIND),))
 $(eval $(call cxx_library,c++abi,$(CXX_ABI),unwind))
 $(eval $(call cxx_library,c++,$(CXX_C++),c++abi unwind))
+# clang names only libc++ for a static program: libc++abi is in the same archive
+$(CXX_OBJ)/libc++.a: $(call cxx_objects,$(CXX_ABI))
 
-# -nodefaultlibs: the specs would add the libraries that are made here
+# -nodefaultlibs: musl-clang++ would add the libraries that are made here
 $(CXX_SHLIBS):
 	$(call begin_step,C++ library,Linking $@)
 	@mkdir -p $(dir $@)
-	$(MUSL_CXX) -shared -s -nodefaultlibs -Wl,-soname,$(notdir $@) -Wl,-z,defs -o $@ $(filter %.o,$^) $(filter %.so.1,$^) -lc -lgcc
+	$(MUSL_CXX) -shared -s -nodefaultlibs -Wl,-soname,$(notdir $@) -Wl,-z,defs -o $@ $(filter %.o,$^) $(filter %.so.1,$^) -lc $(RT_LIB)
 	$(end_step)
 $(CXX_ARCHIVES):
 	$(call begin_step,C++ library,Archiving $@)
@@ -133,7 +110,8 @@ ROOTFS_FILES += $(CXX_SHLIBS)
 
 $(CXX_STAMP): $(CXX_SHLIBS) $(CXX_ARCHIVES)
 	cp $^ $(CXX_SYSROOT)/lib/
-	for name in unwind c++abi c++; do ln -sf lib$$name.so.1 $(CXX_SYSROOT)/lib/lib$$name.so; done
+	for name in unwind c++abi; do ln -sf lib$$name.so.1 $(CXX_SYSROOT)/lib/lib$$name.so; done
+	echo 'INPUT(libc++.so.1 AS_NEEDED(-lc++abi))' > $(CXX_SYSROOT)/lib/libc++.so
 	touch $@
 ROOTFS_FILES += $(CXX_STAMP)
 

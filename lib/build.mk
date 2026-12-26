@@ -1,7 +1,7 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-THIRD_PARTY_NAMES := musl zlib libpng mbedtls minimp3 $(if $(CXX_FOUND),llvm)
+THIRD_PARTY_NAMES := compiler-rt musl zlib libpng mbedtls minimp3 $(if $(CXX_FOUND),llvm)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -16,20 +16,20 @@ $(THIRD_PARTY_STAMP): FORCE
 	@[ "$$(cat $@ 2>/dev/null)" = "$(THIRD_PARTY)" ] || echo "$(THIRD_PARTY)" > $@
 
 # These first and in this order: later ones use the variables of the earlier ones
-# (musl_shlib, ZLIB_STAMP, PNG_STAMP, CXX_SPECS)
-LIB_RULES_FIRST := lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk lib/libcxx/build.mk
+# (RT_STAMP, musl_shlib, ZLIB_STAMP, PNG_STAMP)
+LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk lib/libcxx/build.mk
 include $(LIB_RULES_FIRST)
 include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
 
 .SECONDEXPANSION:
 # Objects of programs and libraries (lib/musl/build.mk)
-$(MUSL_OBJ)/%.o: %.c $(MUSL_SPECS) $$(BUILD_RULES)
+$(MUSL_OBJ)/%.o: %.c $(MUSL_CC) $$(BUILD_RULES)
 	$(call begin_step,$(if $(filter lib/% third_party/% external/%,$<),Libraries,Programs),Compiling $<)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
 	$(end_step)
 
-$(MUSL_OBJ)/%.o: %.cpp $(CXX_SPECS) $(CXX_HEADERS) $$(BUILD_RULES)
+$(MUSL_OBJ)/%.o: %.cpp $(MUSL_CC) $(CXX_HEADERS) $$(BUILD_RULES)
 	$(call begin_step,$(if $(filter lib/%,$<),Libraries,Programs),Compiling $<)
 	@mkdir -p $(dir $@)
 	$(MUSL_CXX) $(MUSL_CXXFLAGS) -c $< -o $@
@@ -38,7 +38,7 @@ $(MUSL_OBJ)/%.o: %.cpp $(CXX_SPECS) $(CXX_HEADERS) $$(BUILD_RULES)
 # Shared libraries for /system/libs: the libraries they need are prerequisites (.so),
 # so they become DT_NEEDED by their SONAME
 ROOTFS_FILES += $(MUSL_SHLIBS)
-$(MUSL_SHLIBS): $(MUSL_SPECS)
+$(MUSL_SHLIBS): $(MUSL_CC)
 	$(call begin_step,Libraries,Linking $@)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -shared -s -Wl,-soname,$(notdir $@) -Wl,-z,defs -Wl,-rpath-link,$(ULIB) $(MUSL_LDFLAGS) -o $@ $(filter %.o,$^) $(call so_files,$^)

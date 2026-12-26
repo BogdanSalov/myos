@@ -23,8 +23,9 @@ void strcpy(char *str, const char *format);
 void strncpy(char *str, const char *format, size_t len);
 int strcmp(const char *str1, const char *str2);
 int strncmp(const char *str1, const char *str2, size_t len);
-void memset(void *start, uint32_t val, size_t len);
-void memcpy(void *dest, const void *src, int size);
+// The compiler calls these too (struct copies) and uses the returned pointer
+void *memset(void *start, uint32_t val, size_t len);
+void *memcpy(void *dest, const void *src, int size);
 void *memmove(void *dest, const void *src, size_t n);
 void itoa(int val, char *str, int base);
 void ultoa(unsigned long val, char *str, int base);

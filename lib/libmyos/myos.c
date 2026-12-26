@@ -162,7 +162,7 @@ static int do_spawn(char *path, char *args, int flags, int pgid, const int32_t *
         uint32_t count;
         uint32_t reserved;
     } h = { (uint64_t) (uintptr_t) handles, (uint32_t) count, 0 };
-    return (int) syscall(SYS_SPAWN, path, args, flags, pgid, environ, (flags & SPAWN_HANDLES) ? &h : NULL);
+    return (int) syscall(SYS_SPAWN, path, args, (long) flags, (long) pgid, environ, (flags & SPAWN_HANDLES) ? &h : NULL);
 }
 
 int spawn(char *path, char *args, int flags) {

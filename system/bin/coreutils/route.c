@@ -2,7 +2,7 @@
 #include <net/if.h>
 #include <net/netd_client.h>
 
-static void usage(void) {
+static void __attribute__((noreturn)) usage(void) {
     fprintf(stderr,
         "usage: route [-n]\n"
         "       route add|del default gw ADDR [dev IF] [metric N]\n"

@@ -4,12 +4,13 @@
 #include <png.h>
 #include <image.h>
 
-/* Changed after setjmp, so it lives in memory and not in the registers longjmp restores */
+/* volatile: read after longjmp and changed since setjmp, the compiler may use the value
+ * from before otherwise */
 typedef struct {
     const uint8_t *data;
     size_t left;
-    int error;
-    uint8_t *rgba;
+    volatile int error;
+    uint8_t *volatile rgba;
 } png_source_t;
 
 static void read_data(png_structp png, png_bytep out, size_t size) {
@@ -103,7 +104,7 @@ int image_decode_png(const void *data, size_t size, image_t *out) {
 #define WRITE_FILTER    PNG_FILTER_AVG
 
 typedef struct {
-    uint8_t *data;
+    uint8_t *volatile data;         // like png_source_t.rgba
     size_t size, room;
 } png_sink_t;
 

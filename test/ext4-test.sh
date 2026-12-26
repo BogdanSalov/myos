@@ -9,7 +9,7 @@ SEEDS=${1:-2}
 command -v mkfs.ext4 >/dev/null || { echo "mkfs.ext4 not found (e2fsprogs)"; exit 1; }
 export TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+${CC:-clang} -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-sanitize-recover=all -Ikernel/fs/ext4 test/ext4-test.c kernel/fs/ext4/*.c -o "$TMP/ext4-test" || exit 1
 
 fail() {

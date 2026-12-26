@@ -1,6 +1,6 @@
 /*
- * A test program built with musl (musl-gcc -static, and -static-pie) when
- * musl-gcc is installed: what a foreign C library needs from the kernel
+ * A test program built like a foreign one (musl-clang -static, and -static-pie):
+ * what a C library made for Linux needs from the kernel
  * (initial stack and auxv, TLS, stdio over readv/writev, signals, vfork,
  * threads...), and libsys (<libsys.h>) linked into a musl program. Run by
  * systest (test_musl) with stdin/stdout on pipes:

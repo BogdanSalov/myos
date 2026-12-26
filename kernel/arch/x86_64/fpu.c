@@ -125,7 +125,7 @@ uint64_t fpu_frame_size() {
 }
 
 void fpu_frame_save(void *to) {
-    // On the stack (one per CPU at a time; gcc aligns it whatever the rsp)
+    // On the stack (one per CPU at a time; the compiler aligns it whatever the rsp)
     uint8_t state[FPU_STATE_SIZE] __attribute__((aligned(FPU_STATE_ALIGN)));
     memset(state, 0, sizeof(state));
     fpu_save(state);
