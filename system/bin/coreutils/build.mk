@@ -1,5 +1,5 @@
 # The commands are dynamic musl programs (apps/build.mk PROGRAMS)
-COREUTILS := ls cat write touch mkdir rm kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc host handles netstat wget wifi pcmplay open su passwd useradd id
+COREUTILS := ls cat write touch mkdir rm ln kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc host handles netstat wget wifi pcmplay open su passwd useradd id
 # Same program under another name (it can check argv[0])
 ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount userdel:useradd whoami:id
 PROGRAMS += $(addprefix system/bin/,$(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a)))))

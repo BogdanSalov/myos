@@ -6,6 +6,7 @@ ARCH=x86_64
 EXTRA_CFLAGS=""
 EXTRA_LDFLAGS=""
 IMAGE_SIZE=128
+IMAGE_FS=32
 CROSS_COMPILE=""
 OUTPUT_DIR="build/config"
 
@@ -17,9 +18,11 @@ while [ "$#" -gt 0 ]; do
         --cflags) EXTRA_CFLAGS="${2?missing value for --cflags}"; shift 2 ;;
         --ldflags) EXTRA_LDFLAGS="${2?missing value for --ldflags}"; shift 2 ;;
         --image-size) IMAGE_SIZE="${2:?missing size in MiB}"; shift 2 ;;
+        --image-fs) IMAGE_FS="${2:?missing filesystem}"; shift 2 ;;
         -h|--help)
             echo "Usage: $0 [--arch PLATFORM] [--cross-compile PREFIX] [--output-dir DIR]
-       [--cflags FLAGS] [--ldflags FLAGS] [--image-size MIB]"
+       [--cflags FLAGS] [--ldflags FLAGS] [--image-size MIB]
+       [--image-fs 32|ext4]     root filesystem of the image: FAT32 or ext4"
             exit 0 ;;
         *) echo "configure: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -46,6 +49,10 @@ if [ "$IMAGE_SIZE" -lt 112 ] || [ "$IMAGE_SIZE" -gt 2000000 ]; then
     echo "configure: image size must be between 112 and 2000000 MiB (64 MiB ESP plus FAT32 root)" >&2
     exit 2
 fi
+case "$IMAGE_FS" in
+    32|ext4) ;;
+    *) echo "configure: image filesystem must be 32 or ext4" >&2; exit 2 ;;
+esac
 . "$platforms/$ARCH/toolchain.sh"
 
 for tool in "$CC" "$LD" "$AR" "$NM" "$READELF"; do
@@ -71,6 +78,7 @@ cat > "$tmp_mk" <<EOF
 PLATFORM := $ARCH
 ARCH ?= $ARCH
 IMAGE_SIZE := $IMAGE_SIZE
+IMAGE_FS := $IMAGE_FS
 EXTRA_CFLAGS := $EXTRA_CFLAGS
 EXTRA_LDFLAGS := $EXTRA_LDFLAGS
 CROSS_COMPILE := $CROSS_COMPILE

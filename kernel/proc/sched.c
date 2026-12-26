@@ -410,6 +410,7 @@ void main_proc() {
     irq_balance();          // the device interrupts go to all the CPUs now (kernel/arch/x86_64/apic.c)
     serial_start();
     net_start();            // the "net" thread (devices and protocol timers)
+    vfs_sync_start();       // the "sync" thread (filesystems that write later)
     usb_start();            // the "usb" thread (devices plugged in later)
     proc_reaper_start();    // the "reaper" thread (files of zombies)
     init_main();

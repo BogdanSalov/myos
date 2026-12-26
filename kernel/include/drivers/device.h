@@ -50,6 +50,10 @@ typedef struct device {
     int (*read_multi) (struct device *dev, uint64_t lba, uint32_t count, void *buf);
     int (*write_multi) (struct device *dev, uint64_t lba, uint32_t count, const void *buf);
     uint32_t max_multi;
+    // Written sectors may be in the disk's own cache until this returns. 0 or -errno.
+    // Optional: a write is on the medium when it returns
+    int (*flush) (struct device *dev);
+    int flush_asked;            // only block_flush does it, not every block_write
     char *iobuf;
     void *priv;                 // data of the driver
     uint64_t sectors;           // size in 512 byte sectors (0: unknown)
@@ -59,8 +63,9 @@ typedef struct device {
     // (NULL: device_register uses own_lock)
     mutex_t *io_lock;
     mutex_t own_lock;
-    // Set by the filesystem that uses it (a device is mounted at most once)
+    // Its FAT filesystem is mounted (at most one, at most once)
     int mounted;
+    int volumes;                // ext4 volumes of it that are mounted (kernel/fs/ext4_vfs.c)
     char fsname[16];            // "fat32", "fat16*" (* in a partition)
     uint32_t fs_id;             // volume serial number (root=UUID=XXXX-XXXX)
 } device_t;

@@ -22,6 +22,7 @@
 #include <drivers/device.h>
 #include <drivers/video.h>
 #include <shared/string.h>
+#include <shared/errno.h>
 #include <fs/fat.h>
 
 static ata_drives_t ata_info;
@@ -35,6 +36,8 @@ static char ata_buffer[512];
 static mutex_t ata_io_lock = MUTEX_INIT;
 
 static char *ata_dev_read(device_t *dev, uint32_t lba);
+static int ata_flush(device_t *dev);
+
 static int ata_dev_write(device_t *dev, uint32_t lba);
 
 static void ata_irq(struct regs *r) {
@@ -85,6 +88,7 @@ void ata_init() {
             dev_info[i].mount[3] = 0;
             dev_info[i].read = ata_dev_read;
             dev_info[i].write = ata_dev_write;
+            dev_info[i].flush = ata_flush;
             dev_info[i].iobuf = ata_buffer;
             dev_info[i].io_lock = &ata_io_lock;
             dev_info[i].priv = drives[i];
@@ -240,7 +244,7 @@ static char *ata_read(drive_t *drive, uint32_t lba) {
 }
 
 /**
- * Writes ata_buffer to a sector and flushes the drive cache
+ * Writes ata_buffer to a sector (it may stay in the drive's cache)
  */
 static int ata_write(drive_t *drive, uint32_t lba) {
     if(!ata_wait(drive, 0))
@@ -257,11 +261,20 @@ static int ata_write(drive_t *drive, uint32_t lba) {
         outportw(drive->data_reg, *(uint16_t *) (ata_buffer + i * 2));
     if(!ata_wait(drive, 0))
         return -1;
-    // Make sure the data reaches the disk
-    outportb(drive->status_reg, mode ? ATA_CACHE_FLUSH_EXT : ATA_CACHE_FLUSH);
-    if(!ata_wait(drive, 0))
-        return -1;
     return 1;
+}
+
+static int ata_flush(device_t *dev) {
+    drive_t *drive = (drive_t *) dev->priv;
+    if(!ata_wait(drive, 0))
+        return -EIO;
+    int mode = ata_setup(drive, 0);
+    if(mode < 0)
+        return -EIO;
+    outportb(drive->status_reg, mode ? ATA_CACHE_FLUSH_EXT : ATA_CACHE_FLUSH);
+    for(int i = 0; i < 4; i++)
+        inportb(drive->status_reg);
+    return ata_wait(drive, 0) ? 0 : -EIO;
 }
 
 char *ata_read_sector(uint32_t lba) {

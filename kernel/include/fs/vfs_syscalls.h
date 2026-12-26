@@ -39,6 +39,11 @@ uint64_t sys_preadv(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off);     
 uint64_t sys_pwritev(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off);        // 296
 uint64_t sys_preadv2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uint64_t hi, uint64_t flags);   // 327
 uint64_t sys_pwritev2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uint64_t hi, uint64_t flags);  // 328
+uint64_t sys_sync(void);                                                            // 162
+uint64_t sys_link(uint64_t oldpath, uint64_t newpath);                              // 86
+uint64_t sys_linkat(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64_t newpath, uint64_t flags);  // 265
+uint64_t sys_symlink(uint64_t target, uint64_t path);                               // 88
+uint64_t sys_symlinkat(uint64_t target, uint64_t dirfd, uint64_t path);             // 266
 uint64_t sys_readlink(uint64_t path, uint64_t buf, uint64_t size);                  // 89
 uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t size);    // 267
 uint64_t sys_chmod(uint64_t path, uint64_t mode);                                   // 90

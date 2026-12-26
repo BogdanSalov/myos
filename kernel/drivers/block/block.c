@@ -231,7 +231,7 @@ int block_read(device_t *dev, uint64_t lba, uint32_t count, void *buf) {
     return r;
 }
 
-int block_write(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
+int block_write_cached(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
     if(dev == NULL || (dev->write == NULL && dev->write_multi == NULL))
         return -EROFS;
     if(dev->sectors && (lba >= dev->sectors || count > dev->sectors - lba))
@@ -240,13 +240,27 @@ int block_write(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
     mutex_lock(dev->io_lock);
     int r = dev_write(dev, lba, count, in);
     for(uint32_t k = 0; k < count; k++) {
-        if(r == 0)
+        if(r == 0 && count <= BYPASS_COUNT)
             cache_put(dev->id, lba + k, in + k * SECTOR);
         else
-            cache_drop(dev->id, lba + k);   // unknown content on the disk now
+            cache_drop(dev->id, lba + k);   // large, or unknown content on the disk now
     }
     mutex_unlock(dev->io_lock);
     return r;
+}
+
+int block_flush(device_t *dev) {
+    if(dev == NULL || dev->flush == NULL)
+        return 0;
+    mutex_lock(dev->io_lock);
+    int r = dev->flush(dev);
+    mutex_unlock(dev->io_lock);
+    return r;
+}
+
+int block_write(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
+    int r = block_write_cached(dev, lba, count, buf);
+    return r < 0 || dev->flush_asked ? r : block_flush(dev);
 }
 
 void block_get_stats(block_stats_t *s) {

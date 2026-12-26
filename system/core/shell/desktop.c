@@ -284,7 +284,7 @@ static void layout_desktop(gui_window_t *desktop) {
     need_layout = 0;
 }
 
-static int append_item(desktop_listing_t *list, const struct dirent *entry) {
+static int append_item(desktop_listing_t *list, DIR *dir, const struct dirent *entry) {
     if(list->count == list->capacity) {
         if(list->capacity > SIZE_MAX / sizeof(*list->items) / 2)
             return -1;
@@ -300,6 +300,9 @@ static int append_item(desktop_listing_t *list, const struct dirent *entry) {
     strcpy(item->name, entry->d_name);
     strcpy(item->label, entry->d_name);
     item->type = entry->d_type;
+    struct stat st;
+    if(item->type == DT_LNK && fstatat(dirfd(dir), entry->d_name, &st, 0) == 0 && S_ISDIR(st.st_mode))
+        item->type = DT_DIR;    /* A link counts as what it leads to. */
     if(item->type != DT_DIR && is_shortcut(item->name))
         item->label[strlen(item->label) - 8] = 0;
     return 0;
@@ -341,7 +344,7 @@ static void scan_directory(gui_window_t *desktop) {
         while((entry = readdir(dir))) {
             if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
                 continue;
-            if(append_item(&scan, entry) < 0) {
+            if(append_item(&scan, dir, entry) < 0) {
                 errno = ENOMEM;
                 break;
             }

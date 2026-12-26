@@ -173,7 +173,8 @@ static int tmp_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
     return 1;
 }
 
-static int tmp_create(vnode_t *dir, const char *name, int type, vnode_t **out) {
+static int tmp_create(vnode_t *dir, const char *name, int type, uint32_t mode, vnode_t **out) {
+    (void) mode;
     tnode_t *d = (tnode_t *) dir->priv;
     if(child(d, name))
         return VFS_EEXIST;

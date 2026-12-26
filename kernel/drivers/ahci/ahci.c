@@ -24,7 +24,7 @@
  *  - every port with a SATA disk (signature 0x101) gets a command list, a FIS
  *    receive area and a command table in one 4KB page, and a 4KB data buffer
  *  - IDENTIFY DEVICE gives the model and the size; sectors are read and written
- *    with READ/WRITE DMA EXT (LBA48), and FLUSH CACHE EXT after every write
+ *    with READ/WRITE DMA EXT (LBA48), and FLUSH CACHE EXT when the block layer asks
  *  - the disks are sda, sdb... (/sda in the filesystem)
  */
 
@@ -34,6 +34,7 @@
 #include <arch/x86_64/hal.h>
 #include <drivers/device.h>
 #include <shared/string.h>
+#include <shared/errno.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <drivers/pci.h>
@@ -344,13 +345,11 @@ static int ahci_write_multi(device_t *dev, uint64_t lba, uint32_t count, const v
     memcpy(d->buf, buf, count * 512);
     if(!ahci_command(d, ATA_WRITE_DMA_EXT, lba, count, count * 512, 1))
         return -1;
-    if(!ahci_command(d, ATA_FLUSH_EXT, 0, 0, 0, 0))
-        return -1;
     return 1;
 }
 
 /**
- * Writes iobuf (the data buffer) to sector lba and flushes the disk cache
+ * Writes iobuf (the data buffer) to sector lba
  */
 static int ahci_write(device_t *dev, uint32_t lba) {
     ahci_disk_t *d = (ahci_disk_t *) dev->priv;
@@ -358,9 +357,11 @@ static int ahci_write(device_t *dev, uint32_t lba) {
         return -1;
     if(!ahci_command(d, ATA_WRITE_DMA_EXT, lba, 1, 512, 1))
         return -1;
-    if(!ahci_command(d, ATA_FLUSH_EXT, 0, 0, 0, 0))
-        return -1;
     return 1;
+}
+
+static int ahci_flush(device_t *dev) {
+    return ahci_command((ahci_disk_t *) dev->priv, ATA_FLUSH_EXT, 0, 0, 0, 0) ? 0 : -EIO;
 }
 
 static void ata_string(char *out, uint16_t *id, int first, int words) {
@@ -453,6 +454,7 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     snprintf(dev->mount, sizeof(dev->mount), "sd%c", 'a' + ndisks);
     dev->read = ahci_read;
     dev->write = ahci_write;
+    dev->flush = ahci_flush;
     dev->read_multi = ahci_read_multi;
     dev->write_multi = ahci_write_multi;
     dev->max_multi = MULTI_SECTORS;

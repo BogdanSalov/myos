@@ -2,7 +2,7 @@
 
 /*
  * ls [-l] [-a] [path...]   lists directories ("ls /" lists the mounts) or files
- *   -l: size and date of every entry
+ *   -l: size and date of every entry, where a symbolic link leads
  *   -a: also the names that start with '.' ("." and ".." too)
  */
 // Output to a file or a pipe: one name per line (ls | wc counts the entries)
@@ -34,8 +34,8 @@ static void fmt_date(char *out, int len, long t) {
         snprintf(out, len, "?");
 }
 
-// One entry: st NULL if it can't be read
-static void show(char *name, struct stat *st, int is_dir) {
+// One entry: st NULL if it can't be read, dir the open directory it is in
+static void show(int dir, char *name, struct stat *st, int is_dir) {
     if(longfmt) {
         char size[16], date[32];
         if(st == NULL)
@@ -44,6 +44,8 @@ static void show(char *name, struct stat *st, int is_dir) {
             strcpy(size, "<DIR>");
         else if(S_ISCHR(st->st_mode))
             strcpy(size, "<CHR>");
+        else if(S_ISLNK(st->st_mode))
+            strcpy(size, "<LINK>");
         else if(S_ISBLK(st->st_mode))
             fmt_size(size, sizeof(size), st->st_size);
         else
@@ -52,7 +54,10 @@ static void show(char *name, struct stat *st, int is_dir) {
             fmt_date(date, sizeof(date), st->st_mtime);
         else
             date[0] = 0;
-        printf("%10s  %16s  %s%s\n", size, date, name, is_dir ? "/" : "");
+        char target[256];
+        ssize_t n = st && S_ISLNK(st->st_mode) ? readlinkat(dir, name, target, sizeof(target) - 1) : -1;
+        target[n > 0 ? n : 0] = 0;
+        printf("%10s  %16s  %s%s%s%s\n", size, date, name, is_dir ? "/" : "", n > 0 ? " -> " : "", target);
     } else if(one_per_line) {
         printf("%s%s\n", name, is_dir ? "/" : "");
     } else {
@@ -62,13 +67,16 @@ static void show(char *name, struct stat *st, int is_dir) {
 
 static int list(char *path) {
     struct stat st;
-    if(stat(path, &st) < 0) {
+    // A link to nothing (or, with -l, to a file) is shown itself
+    if(stat(path, &st) < 0 && lstat(path, &st) < 0) {
         fail("ls", path);
         return 1;
     }
     if(!S_ISDIR(st.st_mode)) {
         // A file: itself
-        show(path, &st, 0);
+        if(longfmt)
+            lstat(path, &st);
+        show(AT_FDCWD, path, &st, 0);
         if(!longfmt && !one_per_line)
             printf("\n");
         return 0;
@@ -88,7 +96,7 @@ static int list(char *path) {
         struct stat es;
         int have = 1;
         if(longfmt)
-            have = fstatat(dirfd(d), e->d_name, &es, 0) == 0;
+            have = fstatat(dirfd(d), e->d_name, &es, AT_SYMLINK_NOFOLLOW) == 0;
         if(is_dir)
             dirs++;
         else {
@@ -96,7 +104,7 @@ static int list(char *path) {
             if(longfmt && have && S_ISREG(es.st_mode))
                 total += es.st_size;
         }
-        show(e->d_name, have ? &es : NULL, is_dir);
+        show(dirfd(d), e->d_name, have ? &es : NULL, is_dir);
         shown++;
     }
     closedir(d);

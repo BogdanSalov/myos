@@ -131,7 +131,7 @@ static int load_directory(const char *path) {
         e->type = de->d_type;
         e->size = 0;
 
-        if(e->type == DT_UNKNOWN) {
+        if(e->type == DT_UNKNOWN || e->type == DT_LNK) {    // a link counts as what it leads to
             char full[PATH_MAX_LEN];
             struct stat st;
             if(make_entry_path(full, sizeof(full), e->name) == 0 && stat(full, &st) == 0) {

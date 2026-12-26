@@ -4,8 +4,9 @@
  * unlink/rmdir/rename and their *at forms, access, fchdir, truncate, fsync.
  *
  * Paths: relative ones start at the current directory, or at dirfd for the *at
- * calls (an open directory, or AT_FDCWD). There are no symbolic links, users or
- * permissions (shared/sys/stat.h tells what st_mode holds).
+ * calls (an open directory, or AT_FDCWD). Symbolic links are followed by the VFS.
+ * No permissions are checked: st_mode is what the filesystem keeps (ext4) or
+ * what shared/sys/stat.h tells.
  * The handlers are registered in the table of kernel/arch/x86_64/syscall.c.
  */
 
@@ -91,9 +92,12 @@ static int at_path(int dirfd, uint64_t upath, char *out, int allow_empty) {
 /* open                                                                      */
 /* ------------------------------------------------------------------------- */
 
+static uint32_t new_mode(uint64_t mode) {
+    return (uint32_t) mode & 07777 & ~cur()->umask;
+}
+
 /* 257: openat(dirfd, path, flags, mode) -> fd */
 uint64_t sys_openat(uint64_t dirfd, uint64_t path, uint64_t flags, uint64_t mode) {
-    (void) mode;        // no permissions are kept
     char abs[VFS_PATH_LEN];
     int fl = (int) flags;
     int r = at_path((int) dirfd, path, abs, 0);
@@ -104,7 +108,7 @@ uint64_t sys_openat(uint64_t dirfd, uint64_t path, uint64_t flags, uint64_t mode
             return E(EISDIR);
         fl |= O_DIRECTORY;
     }
-    vfile_t *f = vfs_open_flags(abs, fl, &r);
+    vfile_t *f = vfs_open_mode(abs, fl, new_mode(mode), &r);
     if(f == NULL)
         return R(r);
     int fd = fd_install(cur(), 0, f, fl & O_CLOEXEC);
@@ -188,13 +192,19 @@ static void fill_stat(vfs_stat_t *vs, struct stat *st) {
     memset(st, 0, sizeof(*st));
     st->st_dev = vs->dev;
     st->st_ino = vs->ino;
-    st->st_nlink = (vs->type == FS_DIR) ? 2 : 1;
+    st->st_nlink = vs->nlink ? vs->nlink : (vs->type == FS_DIR) ? 2 : 1;
+    st->st_uid = vs->uid;
+    st->st_gid = vs->gid;
     st->st_mode = vs->mode;
     st->st_size = (vs->type == FS_DIR) ? 0 : (off_t) vs->size;
     st->st_blksize = 4096;
-    st->st_blocks = (st->st_size + 511) / 512;
+    // (a file in an ext4 inode uses none: nlink tells that the driver counted)
+    st->st_blocks = vs->nlink ? vs->blocks : ((uint64_t) st->st_size + 511) / 512;
     struct timespec t;
-    if(vs->date) {
+    if(vs->mtime) {
+        t.tv_sec = vs->mtime;
+        t.tv_nsec = 0;
+    } else if(vs->date) {
         t.tv_sec = fat_to_unix(vs->date, vs->time);
         t.tv_nsec = 0;
     } else {
@@ -241,7 +251,7 @@ uint64_t sys_newfstatat(uint64_t dirfd, uint64_t path, uint64_t ust, uint64_t fl
             return sys_fstat(dirfd, ust);
     }
     vfs_stat_t vs;
-    int s = vfs_stat(abs, &vs);
+    int s = (flags & AT_SYMLINK_NOFOLLOW) && !(r & AT_SLASH) ? vfs_lstat(abs, &vs) : vfs_stat(abs, &vs);
     if(s < 0)
         return R(s);
     if((r & AT_SLASH) && vs.type != FS_DIR)
@@ -254,7 +264,7 @@ uint64_t sys_stat(uint64_t path, uint64_t ust) {
     return sys_newfstatat((uint64_t) (int64_t) AT_FDCWD, path, ust, 0);
 }
 
-/* 6: lstat(path, struct stat *): no symbolic links, the same as stat */
+/* 6: lstat(path, struct stat *): of a symbolic link itself */
 uint64_t sys_lstat(uint64_t path, uint64_t ust) {
     return sys_newfstatat((uint64_t) (int64_t) AT_FDCWD, path, ust, AT_SYMLINK_NOFOLLOW);
 }
@@ -280,7 +290,9 @@ uint64_t sys_faccessat(uint64_t dirfd, uint64_t path, uint64_t mode, uint64_t fl
         }
     } else {
         int slash = r & AT_SLASH;
-        r = vfs_stat(abs, &vs);
+        if(!(flags & AT_SYMLINK_NOFOLLOW) && (r = vfs_resolve(abs, 1)) < 0)
+            return R(r);        // the rules below are for the file itself
+        r = vfs_lstat(abs, &vs);
         if(r == 0 && slash && vs.type != FS_DIR)
             r = -ENOTDIR;
         uint32_t see = vs.type == FS_DIR ? H_SUBJECT_PATH_LIST : H_SUBJECT_PATH_READ;
@@ -369,9 +381,8 @@ uint64_t sys_lseek(uint64_t fd, uint64_t off, uint64_t whence) {
     return R(r);
 }
 
-/* 258: mkdirat(dirfd, path, mode); 83: mkdir(path, mode) (mode accepted, not kept) */
+/* 258: mkdirat(dirfd, path, mode); 83: mkdir(path, mode) */
 uint64_t sys_mkdirat(uint64_t dirfd, uint64_t path, uint64_t mode) {
-    (void) mode;
     char abs[VFS_PATH_LEN];
     int r = at_path((int) dirfd, path, abs, 0);
     if(r < 0)
@@ -379,9 +390,9 @@ uint64_t sys_mkdirat(uint64_t dirfd, uint64_t path, uint64_t mode) {
     if(abs[0] == 0)
         return E(EEXIST);
     vfs_stat_t vs;
-    if(vfs_stat(abs, &vs) == 0)
+    if(vfs_lstat(abs, &vs) == 0)
         return E(EEXIST);       // also the directories on the way to the mounts
-    return R(vfs_mkdir(abs));
+    return R(vfs_mkdir(abs, new_mode(mode)));
 }
 
 uint64_t sys_mkdir(uint64_t path, uint64_t mode) {
@@ -479,12 +490,19 @@ uint64_t sys_truncate(uint64_t path, uint64_t length) {
     return R(r);
 }
 
-/* 74: fsync(fd), 75: fdatasync(fd): the block layer writes through, nothing waits */
+/* 74: fsync(fd), 75: fdatasync(fd) */
 uint64_t sys_fsync(uint64_t fd) {
     vfile_t *f = fd_get(cur(), (int) fd);
     if(f == NULL)
         return E(EBADF);
+    int r = vfs_fsync(f);
     fd_put(f);
+    return R(r);
+}
+
+/* 162: sync() */
+uint64_t sys_sync(void) {
+    vfs_sync_all(VFS_SYNC_DATA);
     return 0;
 }
 
@@ -585,8 +603,8 @@ uint64_t sys_pwritev(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off) {
 }
 
 /* 327, 328: preadv2 / pwritev2(fd, iov, iovcnt, off_lo, off_hi, flags): offset
- * -1 = the file position (readv/writev). The RWF_* flags are hints (HIPRI,
- * DSYNC, SYNC: writes go through at once anyway); NOWAIT / APPEND: EOPNOTSUPP */
+ * -1 = the file position (readv/writev). RWF_HIPRI is a hint, DSYNC and SYNC are
+ * an fsync after the write; NOWAIT / APPEND: EOPNOTSUPP */
 #define RWF_HIPRI   1
 #define RWF_DSYNC   2
 #define RWF_SYNC    4
@@ -605,7 +623,9 @@ uint64_t sys_pwritev2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uin
         return E(EOPNOTSUPP);
     if((int64_t) off < -1)
         return E(EINVAL);
-    return vector_io(fd, iov, cnt, (int64_t) off, 1);
+    uint64_t done = vector_io(fd, iov, cnt, (int64_t) off, 1);
+    uint64_t r = (int64_t) done > 0 && (flags & (RWF_DSYNC | RWF_SYNC)) ? sys_fsync(fd) : 0;
+    return r ? r : done;
 }
 
 // pread64 / pwrite64: one buffer at an offset; the file position stays
@@ -637,7 +657,7 @@ uint64_t sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Links, owners, permissions: MyOS has none of them                         */
+/* Links, permissions, owners (which can't be changed)                       */
 /* ------------------------------------------------------------------------- */
 
 // The file (dirfd, path, AT_EMPTY_PATH in flags) exists: 0 or -errno
@@ -658,21 +678,74 @@ static int at_exists(uint64_t dirfd, uint64_t path, uint64_t flags) {
         return r;
     }
     int slash = r & AT_SLASH;
-    r = vfs_stat(abs, &vs);
+    r = (flags & AT_SYMLINK_NOFOLLOW) ? vfs_lstat(abs, &vs) : vfs_stat(abs, &vs);
     if(r == 0 && slash && vs.type != FS_DIR)
         r = -ENOTDIR;
     return r;
 }
 
-/* 267: readlinkat(dirfd, path, buf, size): there are no symbolic links, so an
- * existing file is EINVAL (not a link) like on Linux */
+/* 267: readlinkat(dirfd, path, buf, size) -> length, without a final 0 */
 uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t size) {
     if((int64_t) size <= 0)
         return E(EINVAL);
     if(!buf_ok(buf, size, 1))
         return E(EFAULT);
-    int r = at_exists(dirfd, path, 0);
-    return r < 0 ? R(r) : E(EINVAL);
+    char abs[VFS_PATH_LEN], target[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, 0);
+    if(r >= 0)
+        r = (r & AT_SLASH) ? -EINVAL : vfs_readlink(abs, target, sizeof(target));
+    if(r < 0)
+        return R(r);
+    uint64_t len = strlen(target);
+    if(len > size)
+        len = size;
+    memcpy((void *) buf, target, len);
+    return len;
+}
+
+/* 266: symlinkat(target, dirfd, path) */
+uint64_t sys_symlinkat(uint64_t utarget, uint64_t dirfd, uint64_t path) {
+    char abs[VFS_PATH_LEN], target[VFS_PATH_LEN];
+    int r = copy_path(utarget, target);
+    if(r == 0)
+        r = at_path((int) dirfd, path, abs, 0);
+    if(r < 0)
+        return R(r);
+    if(target[0] == 0 || (r & AT_SLASH))
+        return E(ENOENT);
+    vfs_stat_t vs;
+    if(vfs_lstat(abs, &vs) == 0)
+        return E(EEXIST);
+    return R(vfs_symlink(abs, target));
+}
+
+/* 88: symlink(target, path) */
+uint64_t sys_symlink(uint64_t target, uint64_t path) {
+    return sys_symlinkat(target, (uint64_t) (int64_t) AT_FDCWD, path);
+}
+
+/* 265: linkat(olddirfd, old, newdirfd, new, flags): AT_SYMLINK_FOLLOW */
+uint64_t sys_linkat(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint64_t newpath, uint64_t flags) {
+    if(flags & ~(uint64_t) AT_SYMLINK_FOLLOW)
+        return E(EINVAL);
+    char o[VFS_PATH_LEN], n[VFS_PATH_LEN];
+    int r = at_path((int) odirfd, oldpath, o, 0);
+    if(r >= 0 && (r & AT_SLASH))
+        return E(ENOTDIR);
+    if(r >= 0 && flags)
+        r = vfs_resolve(o, 1);
+    if(r >= 0)
+        r = at_path((int) ndirfd, newpath, n, 0);
+    if(r < 0)
+        return R(r);
+    if(r & AT_SLASH)
+        return E(ENOENT);
+    return R(vfs_link(o, n));
+}
+
+/* 86: link(old, new) */
+uint64_t sys_link(uint64_t oldpath, uint64_t newpath) {
+    return sys_linkat((uint64_t) (int64_t) AT_FDCWD, oldpath, (uint64_t) (int64_t) AT_FDCWD, newpath, 0);
 }
 
 /* 89: readlink(path, buf, size) */
@@ -680,10 +753,11 @@ uint64_t sys_readlink(uint64_t path, uint64_t buf, uint64_t size) {
     return sys_readlinkat((uint64_t) (int64_t) AT_FDCWD, path, buf, size);
 }
 
-/* 268: fchmodat(dirfd, path, mode): no permission bits are kept, the file must exist */
+/* 268: fchmodat(dirfd, path, mode) */
 uint64_t sys_fchmodat(uint64_t dirfd, uint64_t path, uint64_t mode) {
-    (void) mode;
-    return R(at_exists(dirfd, path, 0));
+    char abs[VFS_PATH_LEN];
+    int r = at_path((int) dirfd, path, abs, 0);
+    return R(r < 0 ? r : vfs_chmod(abs, (uint32_t) mode & 07777));
 }
 
 /* 90: chmod(path, mode) */
@@ -693,12 +767,12 @@ uint64_t sys_chmod(uint64_t path, uint64_t mode) {
 
 /* 91: fchmod(fd, mode) */
 uint64_t sys_fchmod(uint64_t fd, uint64_t mode) {
-    (void) mode;
     vfile_t *f = fd_get(cur(), (int) fd);
     if(f == NULL)
         return E(EBADF);
+    int r = vfs_fchmod(f, (uint32_t) mode & 07777);
     fd_put(f);
-    return 0;
+    return R(r);
 }
 
 // Everything belongs to user 0, group 0: only those (or -1, "unchanged") are accepted
@@ -717,7 +791,7 @@ uint64_t sys_fchownat(uint64_t dirfd, uint64_t path, uint64_t uid, uint64_t gid,
     return owner_ok(uid, gid) ? 0 : E(EPERM);
 }
 
-/* 92: chown(path, uid, gid); 94: lchown (no links: the same) */
+/* 92: chown(path, uid, gid); 94: lchown (nothing is changed: the same) */
 uint64_t sys_chown(uint64_t path, uint64_t uid, uint64_t gid) {
     return sys_fchownat((uint64_t) (int64_t) AT_FDCWD, path, uid, gid, 0);
 }

@@ -23,7 +23,7 @@
 #include <proc/sched.h>
 #include <drivers/pit.h>
 #include <fs/vfs.h>
-#include <fs/fat.h>
+#include <fs/ext4_vfs.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <shared/string.h>
@@ -43,8 +43,10 @@
 #define SCSI_READ_CAPACITY10    0x25
 #define SCSI_READ10             0x28
 #define SCSI_WRITE10            0x2A
+#define SCSI_SYNC_CACHE10       0x35
 
 #define SENSE_NOT_READY         2
+#define SENSE_ILLEGAL_REQUEST   5
 #define SENSE_UNIT_ATTENTION    6
 
 typedef struct {
@@ -63,6 +65,7 @@ typedef struct {
     char vendor[9], product[17];
     char usbname[16];           // the USB device ("1-3")
     int registered;             // a block device (devs[i])
+    int no_flush;               // refused SYNCHRONIZE CACHE
     char sector[512];           // iobuf of the block layer
     volatile int gone;
     uint64_t errors, resets;
@@ -245,6 +248,23 @@ static int usbd_write_multi(device_t *dev, uint64_t lba, uint32_t count, const v
     return rw10(k, 1, (uint32_t) lba, count) < 0 ? -1 : 1;
 }
 
+/**
+ * SYNCHRONIZE CACHE(10). A lot of flash drives have no cache and refuse it:
+ * asked once
+ */
+static int usbd_flush(device_t *dev) {
+    disk_t *k = dev->priv;
+    uint8_t cb[10] = {SCSI_SYNC_CACHE10};
+    if(k->no_flush)
+        return 0;
+    int r = scsi(k, cb, 10, 0, 0, NULL);
+    if(r == -EIO && k->sense_key == SENSE_ILLEGAL_REQUEST) {
+        k->no_flush = 1;
+        return 0;
+    }
+    return r;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Driver                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -262,7 +282,7 @@ static void copy_trim(char *out, const uint8_t *in, int len) {
 // A free entry: never used, or a drive that was pulled out and is unmounted
 static int free_disk() {
     for(int i = 0; i < MAX_DISKS; i++)
-        if(disks[i].udev == NULL || (disks[i].gone && !devs[i].mounted))
+        if(disks[i].udev == NULL || (disks[i].gone && !devs[i].mounted && !devs[i].volumes))
             return i;
     return -1;
 }
@@ -394,6 +414,8 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     dev->write = usbd_write;
     dev->read_multi = usbd_read_multi;
     dev->write_multi = usbd_write_multi;
+    dev->flush = usbd_flush;
+    dev->flush_asked = 1;       // one more command after each sector FAT writes otherwise
     dev->max_multi = MULTI_MAX;
     dev->iobuf = k->sector;
     dev->priv = k;
@@ -405,12 +427,8 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     device_register(dev);
     k->registered = 1;
     // After boot: mounted now (at boot vfs_mount_boot does it)
-    if(usb_running()) {
-        char path[32];
-        snprintf(path, sizeof(path), "/mnt/%s", name);
-        if(fat_mount_device(path, dev, NULL) == 0)
-            printk("Mounted %s on %s (%s)\n", name, path, dev->fsname);
-    }
+    if(usb_running())
+        vfs_mount_disk(dev);
     return 0;
 }
 
@@ -431,6 +449,7 @@ static void storage_disconnect(usb_device_t *d) {
             printk(KERN_WARNING "usb-storage: %s: pulled out while in use (%s stays, I/O fails)\n", dev->mount,
                    path);
     }
+    ext4_unmount_device(dev);
 }
 
 static usb_class_driver_t storage_driver = {
