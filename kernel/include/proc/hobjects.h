@@ -31,7 +31,7 @@ uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uin
 uint64_t vmo_object_size(kobject_t *o);
 
 /*
- * VMOs for drivers in user space (kernel/drivers/pci/pci_object.c); both
+ * VMOs for drivers in user space (kernel/proc/hwdev.c); both
  * return a handle of the caller or -errno. device: size bytes of registers at phys
  * (whole pages), wc: write combining, holding a reference to owner while a
  * handle or a mapping is left. contiguous: ordinary memory in one piece at or below max_addr

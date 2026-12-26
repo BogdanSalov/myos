@@ -11,6 +11,7 @@
 #include <mm/paging.h>
 #include <arch/x86_64/clock.h>
 #include <drivers/pit.h>
+#include <arch/x86_64/percpu.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <panic.h>
@@ -590,8 +591,13 @@ static uint64_t wait_many(uint64_t items, uint64_t count, uint64_t timeout, kobj
     if(mem != (uint8_t *) small)
         kfree(mem);
     // It didn't have to sleep after all: the thread it woke waits on this CPU
-    if(sig && sched_need_resched())
-        sched_yield();
+    if(sig) {
+        preempt_disable();
+        int yield = sched_need_resched();
+        preempt_enable();
+        if(yield)
+            sched_yield();
+    }
     return (uint64_t) (int64_t) r;
 }
 

@@ -59,7 +59,7 @@
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
-#include <drivers/pci_object.h>
+#include <proc/hwdev.h>
 #include <proc/handle_fd.h>
 #include <proc/task.h>
 #include <proc/fd.h>
@@ -2174,18 +2174,18 @@ static const syscall_t myos_syscalls[] = {
     [SYS_SUBJECT_SELF - SYS_MYOS_BASE] = CALL(sys_subject_self),
     [SYS_SUBJECT_CREATE - SYS_MYOS_BASE] = CALL(sys_subject_create),
     [SYS_SUBJECT_INFO - SYS_MYOS_BASE] = CALL(sys_subject_info),
-    // Devices for drivers in user space (kernel/drivers/pci/pci_object.c, kernel/proc/interrupt.c)
-    [SYS_PCI_ENUM - SYS_MYOS_BASE] = CALL(sys_pci_enum),
-    [SYS_PCI_OPEN - SYS_MYOS_BASE] = CALL(sys_pci_open),
-    [SYS_PCI_INFO - SYS_MYOS_BASE] = CALL(sys_pci_info),
+    // Devices for drivers in user space (kernel/proc/hwdev.c, kernel/proc/interrupt.c)
+    [SYS_DEVICE_ENUM - SYS_MYOS_BASE] = CALL(sys_device_enum),
+    [SYS_DEVICE_OPEN - SYS_MYOS_BASE] = CALL(sys_device_open),
+    [SYS_DEVICE_INFO - SYS_MYOS_BASE] = CALL(sys_device_info),
     [SYS_PCI_CONFIG_READ - SYS_MYOS_BASE] = CALL(sys_pci_config_read),
     [SYS_PCI_CONFIG_WRITE - SYS_MYOS_BASE] = CALL(sys_pci_config_write),
-    [SYS_PCI_GET_BAR - SYS_MYOS_BASE] = CALL(sys_pci_get_bar),
-    [SYS_PCI_IO_READ - SYS_MYOS_BASE] = CALL(sys_pci_io_read),
-    [SYS_PCI_IO_WRITE - SYS_MYOS_BASE] = CALL(sys_pci_io_write),
-    [SYS_PCI_SET_MASTER - SYS_MYOS_BASE] = CALL(sys_pci_set_master),
-    [SYS_PCI_RESET - SYS_MYOS_BASE] = CALL(sys_pci_reset),
-    [SYS_PCI_GET_INTERRUPT - SYS_MYOS_BASE] = CALL(sys_pci_get_interrupt),
+    [SYS_DEVICE_GET_MMIO - SYS_MYOS_BASE] = CALL(sys_device_get_mmio),
+    [SYS_DEVICE_IO_READ - SYS_MYOS_BASE] = CALL(sys_device_io_read),
+    [SYS_DEVICE_IO_WRITE - SYS_MYOS_BASE] = CALL(sys_device_io_write),
+    [SYS_DEVICE_SET_DMA - SYS_MYOS_BASE] = CALL(sys_device_set_dma),
+    [SYS_DEVICE_RESET - SYS_MYOS_BASE] = CALL(sys_device_reset),
+    [SYS_DEVICE_GET_INTERRUPT - SYS_MYOS_BASE] = CALL(sys_device_get_interrupt),
     [SYS_INTERRUPT_SET_CPU - SYS_MYOS_BASE] = CALL(sys_interrupt_set_cpu),
     [SYS_VMO_CREATE_CONTIGUOUS - SYS_MYOS_BASE] = CALL(sys_vmo_create_contiguous),
     [SYS_DMA_PIN - SYS_MYOS_BASE] = CALL(sys_dma_pin),

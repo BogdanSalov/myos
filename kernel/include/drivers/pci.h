@@ -105,7 +105,7 @@ int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector);
 int pci_msi_retarget(uint8_t vector, uint8_t apic);
 
 /*
- * For devices that change hands while the system runs (kernel/drivers/pci/pci_object.c):
+ * For devices that change hands while the system runs (kernel/proc/hwdev.c):
  * the number of vectors the device can have (MSI-X entries, else 1 with MSI,
  * 0: none), vector for its interrupt index, and off again
  */

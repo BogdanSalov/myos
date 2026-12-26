@@ -1,0 +1,153 @@
+/*
+ * PCI as a source of devices for drivers in user space (hw_bus_t of
+ * kernel/include/proc/hwdev.h). A device is one function; it is taken like a
+ * kernel driver takes it with probe (pci_dev_t.driver). A driver may change what
+ * belongs to its device alone: the header (BARs, decoding) and the MSI
+ * registers in the configuration space stay the kernel's.
+ */
+
+#include <proc/hwdev.h>
+#include <proc/mutex.h>
+#include <drivers/pci.h>
+#include <shared/string.h>
+#include <shared/errno.h>
+
+#define CLASS_BRIDGE    0x06
+
+static const char user_driver[] = "user";
+static mutex_t open_lock = MUTEX_INIT;      // who takes a device (pci_dev_t.driver)
+
+static void *bus_get(uint32_t index) {
+    return index < PCI_MAX_DEVICES ? pci_get((int) index) : NULL;
+}
+
+static void bus_info(void *node, h_device_info_t *i) {
+    pci_dev_t *d = node;
+    snprintf(i->name, sizeof(i->name), "pci/%02x:%02x.%x", d->bus, d->dev, d->func);
+    i->pci.segment = d->segment;
+    i->pci.bus = d->bus;
+    i->pci.dev = d->dev;
+    i->pci.func = d->func;
+    i->pci.vendor = d->vendor;
+    i->pci.device = d->device;
+    i->pci.subsys_vendor = d->subsys_vendor;
+    i->pci.subsys_id = d->subsys_id;
+    i->pci.class_code = d->class_code;
+    i->pci.subclass = d->subclass;
+    i->pci.progif = d->progif;
+    i->pci.revision = d->revision;
+    i->pci.config_size = d->ecam ? 4096 : 256;
+    const char *driver = __atomic_load_n(&d->driver, __ATOMIC_ACQUIRE);     // a constant string
+    if(driver) {
+        i->flags |= H_DEVICE_TAKEN;
+        snprintf(i->driver, sizeof(i->driver), "%s", driver);
+    }
+    if(pci_can_reset(d))
+        i->flags |= H_DEVICE_CAN_RESET;
+    i->interrupts = pci_irq_count(d);
+}
+
+static int bus_resource(void *node, uint32_t index, h_resource_t *r) {
+    pci_dev_t *d = node;
+    if(index >= 6 || d->bar[index].type == PCI_BAR_NONE || d->bar[index].addr == 0 || d->bar[index].size == 0)
+        return -ENOENT;
+    r->addr = d->bar[index].addr;
+    r->size = d->bar[index].size;
+    r->type = d->bar[index].type == PCI_BAR_IO ? H_RESOURCE_IO : H_RESOURCE_MMIO;
+    r->flags = d->bar[index].prefetch ? H_RESOURCE_PREFETCH : 0;
+    return 0;
+}
+
+static int bus_open(void *node) {
+    pci_dev_t *d = node;
+    // Bridges stay the kernel's: other devices are behind them
+    if(d->header_type != 0 || d->class_code == CLASS_BRIDGE)
+        return -EPERM;
+    mutex_lock(&open_lock);
+    int busy = d->driver != NULL;
+    if(!busy)
+        d->driver = user_driver;
+    mutex_unlock(&open_lock);
+    if(busy)
+        return -EBUSY;
+    pci_disable_busmaster(d);
+    uint16_t decode = 0;
+    for(int i = 0; i < 6; i++)
+        if(d->bar[i].type != PCI_BAR_NONE && d->bar[i].addr)
+            decode |= d->bar[i].type == PCI_BAR_IO ? 1 : 2;
+    pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04,
+                       pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) | decode);
+    return 0;
+}
+
+static void bus_release(void *node) {
+    __atomic_store_n(&((pci_dev_t *) node)->driver, NULL, __ATOMIC_RELEASE);
+}
+
+static int bus_set_dma(void *node, int on) {
+    if(on)
+        return pci_enable_busmaster(node) < 0 ? -EIO : 0;
+    pci_stop_dma(node);
+    return 0;
+}
+
+static int bus_reset(void *node) {
+    if(!pci_can_reset(node))
+        return -ENOSYS;
+    return pci_reset_function(node) < 0 ? -EIO : 0;
+}
+
+static int bus_irq_attach(void *node, uint32_t index, uint8_t vector) {
+    return pci_irq_attach(node, (int) index, vector) < 0 ? -EIO : 0;
+}
+
+static void bus_irq_detach(void *node, uint8_t vector) {
+    pci_irq_detach(node, vector);
+}
+
+static int config_range(pci_dev_t *d, uint32_t off, uint32_t width) {
+    return (width == 1 || width == 2 || width == 4) && off % width == 0 && off < (d->ecam ? 4096u : 256u);
+}
+
+static int64_t bus_config_read(void *node, uint32_t off, uint32_t width) {
+    pci_dev_t *d = node;
+    if(!config_range(d, off, width))
+        return -EINVAL;
+    uint32_t v = pci_config_read32(d->segment, d->bus, d->dev, d->func, off & ~3u) >> ((off & 3) * 8);
+    return width < 4 ? v & ((1u << (width * 8)) - 1) : v;
+}
+
+// [off, off + width) touches [start, start + len)
+static int touches(uint32_t off, uint32_t width, uint32_t start, uint32_t len) {
+    return start && off < start + len && start < off + width;
+}
+
+static int bus_config_write(void *node, uint32_t off, uint32_t width, uint32_t value) {
+    pci_dev_t *d = node;
+    if(!config_range(d, off, width))
+        return -EINVAL;
+    if(off < 0x40 || touches(off, width, pci_find_cap(d, 0x05), 24) || touches(off, width, pci_find_cap(d, 0x11), 12))
+        return -EPERM;
+    if(width == 1)
+        pci_config_write8(d->segment, d->bus, d->dev, d->func, off, value);
+    else if(width == 2)
+        pci_config_write16(d->segment, d->bus, d->dev, d->func, off, value);
+    else
+        pci_config_write32(d->segment, d->bus, d->dev, d->func, off, value);
+    return 0;
+}
+
+const hw_bus_t pci_hw_bus = {
+    .type = H_BUS_PCI,
+    .get = bus_get,
+    .info = bus_info,
+    .resource = bus_resource,
+    .open = bus_open,
+    .release = bus_release,
+    .set_dma = bus_set_dma,
+    .reset = bus_reset,
+    .irq_attach = bus_irq_attach,
+    .irq_detach = bus_irq_detach,
+    .config_read = bus_config_read,
+    .config_write = bus_config_write,
+};

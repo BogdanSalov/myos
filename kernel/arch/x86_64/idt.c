@@ -126,7 +126,8 @@ uint64_t isr_dispatch(struct regs *r) {
     if(vector == IRQ_SPURIOUS)
         return rsp;
     // When interrupts come (and where they found the CPU) feeds the entropy pool
-    if(vector >= 32 && vector != IRQ_YIELD)
+    // (not system calls: a program chooses when it makes them)
+    if(vector >= 32 && vector != IRQ_YIELD && vector != 0x72)
         add_interrupt_randomness(vector, r->rip);
     
     // Timer (local APIC or PIT): time slices, sleeps that end, the next event

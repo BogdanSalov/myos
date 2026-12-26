@@ -5,15 +5,19 @@
 #include "handle.h"
 
 /*
- * Devices for drivers in user space (kernel/drivers/pci/pci_object.c,
- * kernel/proc/interrupt.c; libsys: mx_pci_*, mx_interrupt_*, mx_dma_*).
+ * Devices for drivers in user space (kernel/proc/hwdev.c, kernel/proc/interrupt.c;
+ * libsys: mx_device_*, mx_interrupt_*, mx_dma_*).
  *
- * pci_open gives a handle to one PCI function nobody drives yet: it needs
+ * device_open gives a handle to one device nobody drives yet: it needs
  * H_SUBJECT_PRIV_DEVICE, everything after it only the handle. So a device
  * manager opens the devices and starts each driver with one handle and no
  * privileges. What a driver does then costs no system calls: registers are
- * mapped memory (pci_get_bar gives a VMO), DMA memory is a VMO that driver,
+ * mapped memory (device_get_mmio gives a VMO), DMA memory is a VMO that driver,
  * device and client share, and h_signal_wait sleeps for interrupts and clients.
+ *
+ * A device is a list of resources (registers, I/O ports) and interrupts. Which
+ * bus it was found on matters for choosing its driver (h_device_info_t) and
+ * for pci_config_*, nothing else. Today all of them come from PCI.
  *
  * The device is the driver's while a handle to it is open. When the last one
  * closes (or the driver ends, however it ends) the kernel stops its interrupts
@@ -25,47 +29,61 @@
  * addresses for the program (they are the same number only today).
  */
 
-#define H_RIGHTS_PCI        (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
+#define H_RIGHTS_DEVICE     (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
 #define H_RIGHTS_INTERRUPT  (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
 #define H_RIGHTS_DMA        (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_TRANSFER)
 
-#define H_PCI_BAR_NONE      0
-#define H_PCI_BAR_MEM       1       // memory: pci_get_bar
-#define H_PCI_BAR_IO        2       // I/O ports: pci_io_read, pci_io_write
-#define H_PCI_BAR_PREFETCH  1u      // h_pci_bar_t flags: may be mapped write combining
+#define H_RESOURCE_NONE     0
+#define H_RESOURCE_MMIO     1       // registers in memory: device_get_mmio
+#define H_RESOURCE_IO       2       // I/O ports: device_io_read, device_io_write
+#define H_RESOURCE_PREFETCH 1u      // flags: may be mapped write combining
 
-typedef struct h_pci_bar {
+typedef struct h_resource {
     uint64_t addr;                  // its place in the first page of the mapping: addr & 4095
     uint64_t size;
-    uint32_t type;                  // H_PCI_BAR_*
+    uint32_t type;                  // H_RESOURCE_*
     uint32_t flags;
-} h_pci_bar_t;
+} h_resource_t;
 
-#define H_PCI_EXPRESS       1u      // 4096 bytes of configuration space (else 256)
-#define H_PCI_CAN_RESET     2u      // pci_reset works
-#define H_PCI_TAKEN         4u      // it has a driver (driver)
-
-typedef struct h_pci_info {
+typedef struct h_pci_id {
     uint16_t segment;
     uint8_t bus, dev, func;
-    uint8_t header_type;            // 0: a device (others can't be opened)
+    uint8_t class_code, subclass, progif, revision;
+    uint8_t reserved;
     uint16_t vendor, device;
     uint16_t subsys_vendor, subsys_id;
-    uint8_t class_code, subclass, progif, revision;
-    uint16_t reserved;
-    uint32_t flags;                 // H_PCI_*
-    uint32_t interrupts;            // how many pci_get_interrupt can give (0: poll it)
-    h_pci_bar_t bar[6];
-    char driver[16];                // of the kernel, "user" for a driver in user space, or ""
-} h_pci_info_t;
+    uint16_t config_size;           // bytes: 256, or 4096 (PCI Express)
+} h_pci_id_t;
 
-// pci_get_bar flags
-#define H_PCI_BAR_WC        1u      // write combining instead of uncached
+#define H_BUS_PCI           1u      // resource i is BAR i
+
+#define H_DEVICE_CAN_RESET  1u      // device_reset works
+#define H_DEVICE_TAKEN      2u      // it has a driver (driver)
+#define H_DEVICE_RESOURCES  8
+
+typedef struct h_device_info {
+    uint32_t bus;                   // H_BUS_*
+    uint32_t flags;                 // H_DEVICE_*
+    uint32_t interrupts;            // how many device_get_interrupt can give (0: poll it)
+    uint32_t reserved;
+    char name[24];                  // its place: "pci/00:04.0"
+    char driver[16];                // of the kernel, "user" for a driver in user space, or ""
+    h_resource_t resource[H_DEVICE_RESOURCES];
+    union {                         // what identifies it on its bus
+        h_pci_id_t pci;
+        uint8_t space[64];
+    };
+} h_device_info_t;
+
+// device_get_mmio flags
+#define H_MMIO_WC           1u      // write combining instead of uncached
 
 /*
- * An interrupt (MSI or MSI-X vector): SIGNALED when it came. It is a state, as
- * for every object: clear it (H_WAIT_CLEAR in h_signal_wait, or h_signal), then
- * look at the device. PEER_CLOSED: the device was closed
+ * An interrupt: SIGNALED when it came. It is a state, as for every object: clear
+ * it (H_WAIT_CLEAR in h_signal_wait, or h_signal), then serve the device, and only
+ * then wait again (a level interrupt can be let through only from there).
+ * PEER_CLOSED: the device was closed. PCI sends interrupts as memory writes (MSI):
+ * none comes before device_set_dma(1), also from a device without other DMA
  */
 
 /*

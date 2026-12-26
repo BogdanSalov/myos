@@ -201,22 +201,22 @@
 #define SYS_SUBJECT_SELF    1070    // subject_self() -> handle
 #define SYS_SUBJECT_CREATE  1071    // subject_create(h_subject_args_t *) -> handle
 #define SYS_SUBJECT_INFO    1072    // subject_info(h, h_subject_info_t *); h 0: the caller's
-// Devices (shared/device.h; kernel/drivers/pci/pci_object.c)
-#define SYS_PCI_ENUM        1080    // pci_enum(index, h_pci_info_t *): ENOENT after the last one
-#define SYS_PCI_OPEN        1081    // pci_open(index, flags) -> h
-#define SYS_PCI_INFO        1082    // pci_info(h, h_pci_info_t *)
-#define SYS_PCI_CONFIG_READ 1083    // pci_config_read(h, off, width) -> value
-#define SYS_PCI_CONFIG_WRITE 1084   // pci_config_write(h, off, width, value)
-#define SYS_PCI_GET_BAR     1085    // pci_get_bar(h, bar, flags) -> VMO handle
-#define SYS_PCI_IO_READ     1086    // pci_io_read(h, bar, off, width) -> value
-#define SYS_PCI_IO_WRITE    1087    // pci_io_write(h, bar, off, width, value)
-#define SYS_PCI_SET_MASTER  1088    // pci_set_master(h, on): the device may do DMA
-#define SYS_PCI_RESET       1089    // pci_reset(h)
-#define SYS_PCI_GET_INTERRUPT 1090  // pci_get_interrupt(h, index, flags) -> h
-#define SYS_INTERRUPT_SET_CPU 1091  // interrupt_set_cpu(h, cpu)
-#define SYS_VMO_CREATE_CONTIGUOUS 1092  // vmo_create_contiguous(pci, size, max_addr) -> VMO handle
-#define SYS_DMA_PIN         1093    // dma_pin(pci, h_dma_pin_args_t *) -> h
-#define SYS_DMA_UNPIN       1094    // dma_unpin(h): the device is done with it; closes h
+// Devices (shared/device.h; kernel/proc/hwdev.c)
+#define SYS_DEVICE_ENUM             1080    // device_enum(index, h_device_info_t *): ENOENT after the last one
+#define SYS_DEVICE_OPEN             1081    // device_open(index, flags) -> h
+#define SYS_DEVICE_INFO             1082    // device_info(h, h_device_info_t *)
+#define SYS_DEVICE_GET_MMIO         1083    // device_get_mmio(h, resource, flags) -> VMO handle
+#define SYS_DEVICE_IO_READ          1084    // device_io_read(h, resource, off, width) -> value
+#define SYS_DEVICE_IO_WRITE         1085    // device_io_write(h, resource, off, width, value)
+#define SYS_DEVICE_SET_DMA          1086    // device_set_dma(h, on): the device may do DMA
+#define SYS_DEVICE_RESET            1087    // device_reset(h)
+#define SYS_DEVICE_GET_INTERRUPT    1088    // device_get_interrupt(h, index, flags) -> h
+#define SYS_INTERRUPT_SET_CPU       1089    // interrupt_set_cpu(h, cpu)
+#define SYS_VMO_CREATE_CONTIGUOUS   1090    // vmo_create_contiguous(dev, size, max_addr) -> VMO handle
+#define SYS_DMA_PIN                 1091    // dma_pin(dev, h_dma_pin_args_t *) -> h
+#define SYS_DMA_UNPIN               1092    // dma_unpin(h): the device is done with it; closes h
+#define SYS_PCI_CONFIG_READ         1093    // pci_config_read(h, off, width) -> value (ENOSYS: not a PCI device)
+#define SYS_PCI_CONFIG_WRITE        1094    // pci_config_write(h, off, width, value)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

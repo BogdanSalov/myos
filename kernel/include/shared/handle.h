@@ -63,7 +63,7 @@
 #define H_TYPE_THREAD       7
 #define H_TYPE_SURFACE      8
 #define H_TYPE_SUBJECT      9  // on whose behalf processes run
-#define H_TYPE_PCI          10  // a PCI device for its driver (shared/device.h)
+#define H_TYPE_DEVICE       10  // a hardware device for its driver (shared/device.h)
 #define H_TYPE_INTERRUPT    11
 #define H_TYPE_DMA          12  // memory pinned for a device
 

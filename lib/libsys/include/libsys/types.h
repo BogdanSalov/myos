@@ -90,7 +90,7 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_THREAD      7u
 #define MX_OBJ_TYPE_SURFACE     8u
 #define MX_OBJ_TYPE_SUBJECT     9u // on whose behalf processes run (mx_subject_*)
-#define MX_OBJ_TYPE_PCI         10u // a PCI device for its driver (libsys/device.h)
+#define MX_OBJ_TYPE_DEVICE      10u // a hardware device for its driver (libsys/device.h)
 #define MX_OBJ_TYPE_INTERRUPT   11u
 #define MX_OBJ_TYPE_DMA         12u // memory pinned for a device
 #define MX_OBJ_TYPE_COUNT       13u // one past the last public kernel object type

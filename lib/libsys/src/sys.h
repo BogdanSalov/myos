@@ -60,21 +60,21 @@
 #define MX_SYS_SUBJECT_SELF     1070
 #define MX_SYS_SUBJECT_CREATE   1071
 #define MX_SYS_SUBJECT_INFO     1072
-#define MX_SYS_PCI_ENUM        1080
-#define MX_SYS_PCI_OPEN        1081
-#define MX_SYS_PCI_INFO        1082
-#define MX_SYS_PCI_CONFIG_READ 1083
-#define MX_SYS_PCI_CONFIG_WRITE 1084
-#define MX_SYS_PCI_GET_BAR     1085
-#define MX_SYS_PCI_IO_READ     1086
-#define MX_SYS_PCI_IO_WRITE    1087
-#define MX_SYS_PCI_SET_MASTER  1088
-#define MX_SYS_PCI_RESET       1089
-#define MX_SYS_PCI_GET_INTERRUPT 1090
-#define MX_SYS_INTERRUPT_SET_CPU 1091
-#define MX_SYS_VMO_CREATE_CONTIGUOUS 1092
-#define MX_SYS_DMA_PIN         1093
-#define MX_SYS_DMA_UNPIN       1094
+#define MX_SYS_DEVICE_ENUM            1080
+#define MX_SYS_DEVICE_OPEN            1081
+#define MX_SYS_DEVICE_INFO            1082
+#define MX_SYS_DEVICE_GET_MMIO        1083
+#define MX_SYS_DEVICE_IO_READ         1084
+#define MX_SYS_DEVICE_IO_WRITE        1085
+#define MX_SYS_DEVICE_SET_DMA         1086
+#define MX_SYS_DEVICE_RESET           1087
+#define MX_SYS_DEVICE_GET_INTERRUPT   1088
+#define MX_SYS_INTERRUPT_SET_CPU      1089
+#define MX_SYS_VMO_CREATE_CONTIGUOUS  1090
+#define MX_SYS_DMA_PIN                1091
+#define MX_SYS_DMA_UNPIN              1092
+#define MX_SYS_PCI_CONFIG_READ        1093
+#define MX_SYS_PCI_CONFIG_WRITE       1094
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
 typedef struct mx_sys_channel_read_args {

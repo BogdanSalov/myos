@@ -2,7 +2,7 @@
 # Stage the root partition shared by disk images and USB drives: programs,
 # libraries, configuration and assets. Run from the repository root after a build.
 #
-# /system/{core,services,bin,tests,libs}  the system (apps/build.mk)
+# /system/{core,services,drivers,bin,tests,libs}  the system (apps/build.mk)
 # /apps/<name>                            a program with windows and its .desktop file
 # /config/<name>                          the files of the program <name>; shared ones:
 #                                         input, ssl, firmware, musl
@@ -24,6 +24,11 @@ for program in ${MYOS_PROGRAMS-$(find build/bin/system build/bin/apps -type f)};
 done
 for desktop in apps/*/*.desktop; do
     stage "$desktop" "$desktop"
+done
+
+# Which devices each driver in user space is for (system/services/devmgr)
+for manifest in system/drivers/*/*.drv; do
+    stage "$manifest" "$manifest"
 done
 
 # musl's dynamic linker and the shared libraries (lib/musl/build.mk): /system/libs

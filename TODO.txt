@@ -7,5 +7,7 @@ TODO (details: FIXES.md, "Що лишилося"):
 - USB: HID keyboard, hubs (xHCI, flash drives and mice are done)
 - спільний MAP_SHARED для FAT через кеш сторінок, NX
 - x2APIC, IRQ balancing by load
+- драйвери в просторі користувача: мости до мережі й дисків, IOMMU, шини крім PCI
+- ядро збирається без -O2
 - exFAT, NTFS
 - Secure Boot (signed GRUB)

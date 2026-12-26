@@ -3,12 +3,13 @@
  * a driver in user space drives.
  *
  * The handler only counts and sets SIGNALED, which wakes the driver's thread;
- * nothing is masked, because MSI is a message, not a level that would come
- * again at once. While SIGNALED is still set (the driver is busy) further ones
+ * nothing is masked, because MSI, all that the buses give today, is a message,
+ * not a level that would come again at once. A bus with level interrupts would
+ * mask here and unmask when the driver waits again. While SIGNALED is still set (the driver is busy) further ones
  * only count, so a driver under load is not interrupted for each.
  */
 
-#include <drivers/pci_object.h>
+#include <proc/hwdev.h>
 #include <proc/handle.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
@@ -22,7 +23,7 @@
 
 typedef struct interrupt {
     kobject_t obj;
-    pci_object_t *dev;              // referenced
+    hwdev_t *dev;              // referenced
     int index;                      // of the device's interrupts
     uint8_t vector;                 // 0: not attached any more (dev->lock)
     uint64_t count;                 // times it came (the slot's lock)
@@ -60,7 +61,7 @@ static void set_slot(uint8_t vector, interrupt_t *irq) {
 static void detach(interrupt_t *irq) {
     if(irq->vector == 0)
         return;
-    pci_irq_detach(irq->dev->d, irq->vector);
+    irq->dev->bus->irq_detach(irq->dev->node, irq->vector);
     set_slot(irq->vector, NULL);
     irq_set_name(irq->vector, NULL);
     irq_free_vector(irq->vector);
@@ -72,7 +73,7 @@ static void detach(interrupt_t *irq) {
         }
 }
 
-void interrupts_close(pci_object_t *dev) {
+void interrupts_close(hwdev_t *dev) {
     while(dev->interrupts) {
         interrupt_t *irq = dev->interrupts;
         detach(irq);
@@ -110,10 +111,12 @@ static const kobject_ops_t interrupt_ops = {
 
 // Interrupt index of dev for a new object (dev->lock held): 0 or -errno
 static int attach(interrupt_t *irq) {
-    pci_object_t *dev = irq->dev;
+    hwdev_t *dev = irq->dev;
     if(dev->closed)
         return -ENODEV;
-    if(irq->index >= pci_irq_count(dev->d))
+    h_device_info_t info = { .interrupts = 0 };
+    dev->bus->info(dev->node, &info);
+    if((uint32_t) irq->index >= info.interrupts)
         return -ENOENT;
     for(interrupt_t *i = dev->interrupts; i; i = i->next)
         if(i->index == irq->index)
@@ -125,7 +128,7 @@ static int attach(interrupt_t *irq) {
     set_slot(vector, irq);
     install_ir(vector, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &user_irq);
     irq_set_name(vector, "user driver");
-    if(pci_irq_attach(dev->d, irq->index, vector) < 0) {
+    if(dev->bus->irq_attach(dev->node, irq->index, vector) < 0) {
         set_slot(vector, NULL);
         irq_set_name(vector, NULL);
         irq_free_vector(vector);
@@ -137,11 +140,11 @@ static int attach(interrupt_t *irq) {
     return 0;
 }
 
-uint64_t sys_pci_get_interrupt(uint64_t h, uint64_t index, uint64_t flags) {
+uint64_t sys_device_get_interrupt(uint64_t h, uint64_t index, uint64_t flags) {
     kobject_t *o;
     if(flags || index > 0x7FF)
         return (uint64_t) -EINVAL;
-    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_PCI, H_RIGHT_WRITE, &o, NULL);
+    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_DEVICE, H_RIGHT_WRITE, &o, NULL);
     if(r < 0)
         return (uint64_t) (int64_t) r;
     interrupt_t *irq = kmalloc(sizeof(*irq));
@@ -150,7 +153,7 @@ uint64_t sys_pci_get_interrupt(uint64_t h, uint64_t index, uint64_t flags) {
         return (uint64_t) -ENOMEM;
     }
     memset(irq, 0, sizeof(*irq));
-    irq->dev = (pci_object_t *) o;      // the reference is the object's now
+    irq->dev = (hwdev_t *) o;      // the reference is the object's now
     irq->index = (int) index;
     kobj_init(&irq->obj, H_TYPE_INTERRUPT, &interrupt_ops, 0);
     // The handle first: closing it (or a failure below) detaches
