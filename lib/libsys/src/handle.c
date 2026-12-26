@@ -43,6 +43,11 @@ mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set
     return mx_st(mx_syscall3(MX_SYS_H_SIGNAL, h, clear, set));
 }
 
+mx_status_t mx_object_signal_wait(mx_handle_t h, mx_signals_t clear, mx_signals_t set,
+                                  mx_wait_item_t *items, uint32_t count, mx_duration_t timeout) {
+    return mx_st(mx_syscall6(MX_SYS_H_SIGNAL_WAIT, h, clear, set, (long) items, count, timeout));
+}
+
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
@@ -104,6 +109,8 @@ const char *mx_status_str(mx_status_t st) {
         case MX_ERR_NO_MEMORY: return "MX_ERR_NO_MEMORY";
         case MX_ERR_ACCESS_DENIED: return "MX_ERR_ACCESS_DENIED";
         case MX_ERR_BAD_ADDRESS: return "MX_ERR_BAD_ADDRESS";
+        case MX_ERR_BUSY: return "MX_ERR_BUSY";
+        case MX_ERR_NO_DEVICE: return "MX_ERR_NO_DEVICE";
         case MX_ERR_ALREADY_EXISTS: return "MX_ERR_ALREADY_EXISTS";
         case MX_ERR_INVALID_ARGS: return "MX_ERR_INVALID_ARGS";
         case MX_ERR_NO_RESOURCES: return "MX_ERR_NO_RESOURCES";

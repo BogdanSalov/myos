@@ -29,7 +29,7 @@ mx_status_t mx_waitset_add(mx_waitset_t *ws, mx_handle_t h, mx_signals_t waitfor
     it->handle = h;
     it->waitfor = waitfor;
     it->pending = 0;
-    it->reserved = 0;
+    it->flags = 0;
     ws->cookies[ws->count++] = cookie;
     return MX_OK;
 }

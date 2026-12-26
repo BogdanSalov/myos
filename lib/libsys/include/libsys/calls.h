@@ -31,6 +31,12 @@ mx_status_t mx_object_wait_many(mx_wait_item_t *items, uint32_t count, mx_durati
 // Clears, then sets signals (events: MX_SIGNAL_SIGNALED; any object: MX_SIGNAL_USER*).
 // One system call: safe in a signal handler
 mx_status_t mx_object_signal(mx_handle_t h, mx_signals_t clear, mx_signals_t set);
+// signal (h MX_HANDLE_INVALID: none) and wait_many in one call: answer and wait
+// for the next request, or ask and wait for the answer. Who the signal wakes gets this
+// CPU when the caller sleeps, without an interrupt to another one. Items with
+// MX_WAIT_CLEAR have the signals that ended the wait cleared
+mx_status_t mx_object_signal_wait(mx_handle_t h, mx_signals_t clear, mx_signals_t set,
+                                  mx_wait_item_t *items, uint32_t count, mx_duration_t timeout);
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out);
 // Rights granted to this handle, not the object's maximum rights.
 mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out);

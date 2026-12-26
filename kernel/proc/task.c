@@ -226,8 +226,8 @@ int task_spawn_begin(task_spawn_t *s, const int32_t *hv, uint32_t n, int flags) 
 
 /*
  * The child is built but not listed yet: its handles go in. Every step that
- * can fail comes first; installing into its new, empty table can't fail
- * (n <= 64 of 1024 entries), but is undone if it ever did
+ * can fail comes first; installing into its new, empty table fails only
+ * without memory to grow it, and is undone then
  */
 int task_spawn_setup(process_t *child, void *ctx) {
     task_spawn_t *s = ctx;

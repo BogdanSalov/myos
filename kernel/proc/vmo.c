@@ -36,7 +36,11 @@
 typedef struct {
     uint64_t size;
     uint64_t npages;
-    uint64_t *pages;
+    uint64_t *pages;            // NULL for device memory
+    // Device memory (vmo_new_device): registers, only mapped, never read or written here
+    uint64_t phys;
+    int wc;                     // write combining, else uncached
+    kobject_t *owner;           // the device, referenced: it stays while its memory is mapped
 } vmo_data_t;
 
 typedef struct vmo {
@@ -137,12 +141,22 @@ static void vmofs_release(vnode_t *vn) {
     vmo_data_t *d = vn->priv;
     if(d == NULL)
         return;
-    for(uint64_t i = 0; i < d->npages; i++)
+    for(uint64_t i = 0; d->pages && i < d->npages; i++)
         if(d->pages[i])
             pmm_free((void *) d->pages[i]);
     kfree(d->pages);
+    kobj_put(d->owner);
     kfree(d);
     vn->priv = NULL;
+}
+
+static int vmofs_mmap_device(vfile_t *f, uint64_t off, uint64_t len, uint64_t *phys, int *wc) {
+    vmo_data_t *d = f->vn->priv;
+    if(off > d->size || len > d->size - off)
+        return -EINVAL;
+    *phys = d->phys + off;
+    *wc = d->wc;
+    return 0;
 }
 
 static const vnode_ops_t vmofs_vnode_ops = { .release = vmofs_release };
@@ -151,6 +165,10 @@ static const file_ops_t vmofs_file_ops = {
     .write = vmofs_write,
     .size = vmofs_size,
     .mmap_page = vmofs_mmap_page,
+};
+static const file_ops_t vmofs_device_fops = {
+    .size = vmofs_size,
+    .mmap = vmofs_mmap_device,
 };
 static const vnode_ops_t vmofs_root_ops = { 0 };
 static const file_ops_t vmofs_root_fops = { 0 };
@@ -178,6 +196,12 @@ static void vmo_destroy(kobject_t *o) {
 static void vmo_describe(kobject_t *o, kobj_desc_t *d) {
     vmo_data_t *v = ((vmo_t *) o)->d;
     uint64_t used = 0;
+    if(v->owner) {
+        d->peer = v->owner->koid;
+        snprintf(d->info, sizeof(d->info), "size=%lu device=0x%lx%s", (unsigned long) v->size,
+                 (unsigned long) v->phys, v->wc ? " wc" : "");
+        return;
+    }
     for(uint64_t i = 0; i < v->npages; i++)
         if(__atomic_load_n(&v->pages[i], __ATOMIC_RELAXED))
             used++;
@@ -192,39 +216,28 @@ static const kobject_ops_t vmo_ops = {
 };
 
 /**
- * The vnode with its pages and both open files in v. 0 or -errno
+ * The vnode of d (which goes with it, also on an error) and both open files in v.
+ * 0 or -errno
  */
-static int vmo_make_file(vmo_t *v, uint64_t size) {
+static int vmo_make_file(vmo_t *v, vmo_data_t *d) {
+    int err = -ENOMEM;
+    vnode_t *vn = NULL;
     mutex_lock(&vmo_mnt_lock);
     if(vmo_mnt == NULL)
         vmo_mnt = vfs_kern_mount(&vmofs_type, "vmo", NULL);
     mutex_unlock(&vmo_mnt_lock);
-    if(vmo_mnt == NULL)
-        return -ENOMEM;
-    vmo_data_t *d = kmalloc(sizeof(vmo_data_t));
-    if(d == NULL)
-        return -ENOMEM;
-    d->size = size;
-    d->npages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    d->pages = NULL;
-    if(d->npages) {
-        d->pages = kmalloc(d->npages * sizeof(uint64_t));
-        if(d->pages == NULL) {
-            kfree(d);
-            return -ENOMEM;
-        }
-        memset(d->pages, 0, d->npages * sizeof(uint64_t));
+    if(vmo_mnt) {
+        mutex_lock(vmo_mnt->lock);
+        vn = vnode_new(vmo_mnt, next_ino++, FS_FILE, &vmofs_vnode_ops,
+                       d->owner ? &vmofs_device_fops : &vmofs_file_ops, d);
+        mutex_unlock(vmo_mnt->lock);
     }
-    mutex_lock(vmo_mnt->lock);
-    vnode_t *vn = vnode_new(vmo_mnt, next_ino++, FS_FILE, &vmofs_vnode_ops, &vmofs_file_ops, d);
-    mutex_unlock(vmo_mnt->lock);
     if(vn == NULL) {
-        kfree(d->pages);
-        kfree(d);
-        return -ENOMEM;
+        vnode_t gone = { .priv = d };
+        vmofs_release(&gone);
+        return err;
     }
-    vn->size = size;
-    int err;
+    vn->size = d->size;
     v->rw = vfs_open_vnode(vn, VFS_READ | VFS_WRITE, &err);
     v->ro = v->rw ? vfs_open_vnode(vn, VFS_READ, &err) : NULL;
     v->d = d;
@@ -239,24 +252,98 @@ static int vmo_make_file(vmo_t *v, uint64_t size) {
     return 0;
 }
 
+// The data of an object of size bytes, no pages yet. NULL: no memory
+static vmo_data_t *new_data(uint64_t size, int with_pages) {
+    vmo_data_t *d = kmalloc(sizeof(vmo_data_t));
+    if(d == NULL)
+        return NULL;
+    memset(d, 0, sizeof(*d));
+    d->size = size;
+    d->npages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    if(d->npages && with_pages) {
+        d->pages = kmalloc(d->npages * sizeof(uint64_t));
+        if(d->pages == NULL) {
+            kfree(d);
+            return NULL;
+        }
+        memset(d->pages, 0, d->npages * sizeof(uint64_t));
+    }
+    return d;
+}
+
+// A handle of the caller to a new object with d (NULL: no memory), or -errno
+static int64_t new_vmo(vmo_data_t *d, uint32_t rights) {
+    if(d == NULL)
+        return -ENOMEM;
+    vmo_t *v = kmalloc(sizeof(vmo_t));
+    if(v == NULL) {
+        vnode_t gone = { .priv = d };
+        vmofs_release(&gone);
+        return -ENOMEM;
+    }
+    memset(v, 0, sizeof(*v));
+    int r = vmo_make_file(v, d);
+    if(r < 0) {
+        kfree(v);
+        return r;
+    }
+    kobj_init(&v->obj, H_TYPE_VMO, &vmo_ops, 0);
+    r = handle_create(get_cur_proc(), &v->obj, rights);
+    kobj_put(&v->obj);
+    return r;
+}
+
 uint64_t sys_vmo_create(uint64_t size, uint64_t flags) {
     if(flags)
         return (uint64_t) -EINVAL;
     if(size > H_VMO_MAX_SIZE)
         return (uint64_t) -EFBIG;
-    vmo_t *v = kmalloc(sizeof(vmo_t));
-    if(v == NULL)
-        return (uint64_t) -ENOMEM;
-    memset(v, 0, sizeof(*v));
-    int r = vmo_make_file(v, size);
-    if(r < 0) {
-        kfree(v);
-        return (uint64_t) (int64_t) r;
+    return (uint64_t) new_vmo(new_data(size, 1), H_RIGHTS_VMO);
+}
+
+int64_t vmo_new_device(uint64_t phys, uint64_t size, int wc, kobject_t *owner, uint32_t rights) {
+    vmo_data_t *d = new_data(size, 0);
+    if(d) {
+        d->phys = phys;
+        d->wc = wc;
+        d->owner = kobj_get(owner);
     }
-    kobj_init(&v->obj, H_TYPE_VMO, &vmo_ops, 0);
-    int h = handle_create(get_cur_proc(), &v->obj, H_RIGHTS_VMO);
-    kobj_put(&v->obj);
-    return (uint64_t) (int64_t) h;
+    return new_vmo(d, rights);
+}
+
+int64_t vmo_new_contiguous(uint64_t size, uint64_t max_addr) {
+    if(size == 0)
+        return -EINVAL;
+    if(size > H_VMO_MAX_SIZE)
+        return -EFBIG;
+    vmo_data_t *d = new_data(size, 1);
+    if(d == NULL)
+        return -ENOMEM;
+    uint64_t frames = 0;
+    if(get_max_blocks() - get_used_blocks() >= VMO_RESERVE + d->npages)
+        frames = (uint64_t) pmm_malloc_contiguous_below((uint32_t) d->npages, max_addr);
+    if(frames == 0) {
+        kfree(d->pages);
+        kfree(d);
+        return -ENOMEM;
+    }
+    memset(PHYS_TO_VIRT(frames), 0, d->npages * PAGE_SIZE);
+    for(uint64_t i = 0; i < d->npages; i++)
+        d->pages[i] = frames + i * PAGE_SIZE;
+    return new_vmo(d, H_RIGHTS_VMO);
+}
+
+vfile_t *vmo_hold_pages(kobject_t *o) {
+    vmo_t *v = (vmo_t *) o;
+    if(v->d->owner)
+        return NULL;
+    vfs_dup(v->rw);
+    return v->rw;
+}
+
+uint64_t vmo_page(vfile_t *f, uint64_t index) {
+    vmo_data_t *d = f->vn->priv;
+    return index < d->npages ? page_get(d, index, 1) : 0;
 }
 
 static int get_vmo(uint64_t h, uint32_t need, vmo_t **v, uint32_t *rights) {
@@ -274,7 +361,9 @@ static uint64_t vmo_rw(uint64_t h, uint64_t buf, uint64_t off, uint64_t len, int
         return (uint64_t) (int64_t) r;
     int64_t done;
     uint64_t n = clamp(v->d, off, len);
-    if(n == 0)
+    if(v->d->owner)
+        done = -EINVAL;         // registers: only mapped
+    else if(n == 0)
         done = (write && len && off >= v->d->size) ? -EFBIG : 0;
     else if(!vmm_user_ok(get_cur_proc()->pdir, buf, n, !write))
         done = -EFAULT;

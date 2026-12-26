@@ -33,7 +33,7 @@ static void acquire(spinlock_t *l, void *where) {
         }
         panic("spinlock \"%s\" taken twice by CPU %d (first at %p, again at %p)", l->name, c->id, l->where, where);
     }
-    uint64_t start = 0, limit = tsc_hz() ? tsc_hz() * 5 : 0;
+    uint64_t start = 0;
     uint32_t spins = 0;
     while(__atomic_exchange_n(&l->locked, 1, __ATOMIC_ACQUIRE)) {
         while(l->locked) {
@@ -44,7 +44,7 @@ static void acquire(spinlock_t *l, void *where) {
                 continue;
             spins = 0;
             // Held for 5 seconds: a lost unlock or a deadlock
-            uint64_t now = rdtsc();
+            uint64_t now = rdtsc(), limit = tsc_hz() * 5;
             if(start == 0)
                 start = now;
             else if(limit && now - start > limit)
