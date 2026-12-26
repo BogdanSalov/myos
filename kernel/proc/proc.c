@@ -369,6 +369,13 @@ static int stack_fill(thread_t *thread, proc_image_t *img, uint8_t *image, uint6
     };
     memcpy(w, auxv, sizeof(auxv));
     thread->esp = sp;
+    // Most programs use little of it: one page to start with, the others come
+    // back on the first touch (proc_stack_fault)
+    uintptr_t keep = (sp & ~(uintptr_t) (PAGE_SIZE - 1)) - PAGE_SIZE;
+    if(keep > thread->stack_low) {
+        vmm_unmap_range(get_page_directory(), thread->stack_low, keep);
+        thread->stack_low = keep;
+    }
     return 1;
 }
 

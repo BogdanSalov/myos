@@ -20,7 +20,7 @@ static int live[KOBJ_TYPES];
 
 static const char *type_names[KOBJ_TYPES] = {
     "none", "event", "timer", "channel", "vmo", "fd", "process", "thread", "surface",
-    "subject",
+    "subject", "pci", "irq", "dma",
 };
 
 const char *kobj_type_name(uint32_t type) {
@@ -94,6 +94,14 @@ void kobj_signal(kobject_t *o, uint32_t clear, uint32_t set) {
         if(all || (obs->mask & s))
             waitq_wake(&obs->w->wq);
     spin_unlock_irqrestore(&o->lock, f);
+}
+
+uint32_t kobj_take_signals(kobject_t *o, uint32_t mask) {
+    uint64_t f = spin_lock_irqsave(&o->lock);
+    uint32_t got = o->signals & mask;
+    o->signals &= ~got;
+    spin_unlock_irqrestore(&o->lock, f);
+    return got;
 }
 
 uint32_t kobj_signals(kobject_t *o) {

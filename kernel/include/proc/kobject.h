@@ -73,7 +73,7 @@ typedef struct kobject {
 } kobject_t;
 
 // H_TYPE_* values are below this (the per-type counters)
-#define KOBJ_TYPES      11
+#define KOBJ_TYPES      13
 
 // refs = 1 (the caller's), handles = 0
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals);
@@ -82,6 +82,8 @@ void kobj_put(kobject_t *o);            // may call ops->destroy: thread context
 // signals = (signals & ~clear) | set, then wakes the waiters it satisfies.
 // clear = set = 0 wakes every waiter of o (a get_signals object changed)
 void kobj_signal(kobject_t *o, uint32_t clear, uint32_t set);
+// Clears the signals of mask that are set and returns them (of several waiters one gets each)
+uint32_t kobj_take_signals(kobject_t *o, uint32_t mask);
 // The signals now: the stored word | ops->get_signals
 uint32_t kobj_signals(kobject_t *o);
 

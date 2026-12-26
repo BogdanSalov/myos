@@ -156,7 +156,8 @@
 #define SYS_SPAWN           1000    // spawn(path, args, flags, pgid, envp) -> pid
 // Handles (kernel/include/shared/handle.h, kernel/proc/handle.c): 1001-1009 the table and
 // waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge,
-// 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 devices, 1070-1079 subjects
+// 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 kernel services,
+// 1070-1079 subjects, 1080-1099 devices for drivers in user space
 #define SYS_H_CLOSE         1001    // h_close(h)
 #define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
 #define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
@@ -165,6 +166,7 @@
 #define SYS_H_SIGNAL        1006    // h_signal(h, clear, set)
 #define SYS_H_INFO          1007    // h_info(h, h_info_t *)
 #define SYS_EVENT_CREATE    1008    // event_create(flags) -> h
+#define SYS_H_SIGNAL_WAIT   1009    // h_signal_wait(h, clear, set, h_wait_item_t *, count, timeout_ns) -> satisfied
 #define SYS_TIMER_CREATE    1010    // timer_create(flags) -> h
 #define SYS_TIMER_SET       1011    // timer_set(h, deadline_ns, period_ns, flags)
 #define SYS_TIMER_CANCEL    1012    // timer_cancel(h)
@@ -199,6 +201,22 @@
 #define SYS_SUBJECT_SELF    1070    // subject_self() -> handle
 #define SYS_SUBJECT_CREATE  1071    // subject_create(h_subject_args_t *) -> handle
 #define SYS_SUBJECT_INFO    1072    // subject_info(h, h_subject_info_t *); h 0: the caller's
+// Devices (shared/device.h; kernel/drivers/pci/pci_object.c)
+#define SYS_PCI_ENUM        1080    // pci_enum(index, h_pci_info_t *): ENOENT after the last one
+#define SYS_PCI_OPEN        1081    // pci_open(index, flags) -> h
+#define SYS_PCI_INFO        1082    // pci_info(h, h_pci_info_t *)
+#define SYS_PCI_CONFIG_READ 1083    // pci_config_read(h, off, width) -> value
+#define SYS_PCI_CONFIG_WRITE 1084   // pci_config_write(h, off, width, value)
+#define SYS_PCI_GET_BAR     1085    // pci_get_bar(h, bar, flags) -> VMO handle
+#define SYS_PCI_IO_READ     1086    // pci_io_read(h, bar, off, width) -> value
+#define SYS_PCI_IO_WRITE    1087    // pci_io_write(h, bar, off, width, value)
+#define SYS_PCI_SET_MASTER  1088    // pci_set_master(h, on): the device may do DMA
+#define SYS_PCI_RESET       1089    // pci_reset(h)
+#define SYS_PCI_GET_INTERRUPT 1090  // pci_get_interrupt(h, index, flags) -> h
+#define SYS_INTERRUPT_SET_CPU 1091  // interrupt_set_cpu(h, cpu)
+#define SYS_VMO_CREATE_CONTIGUOUS 1092  // vmo_create_contiguous(pci, size, max_addr) -> VMO handle
+#define SYS_DMA_PIN         1093    // dma_pin(pci, h_dma_pin_args_t *) -> h
+#define SYS_DMA_UNPIN       1094    // dma_unpin(h): the device is done with it; closes h
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

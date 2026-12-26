@@ -29,6 +29,20 @@ uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uin
 /* Surface and Window are lightweight resource objects; rendering remains in
  * userspace. Surface owns a reference to its backing VMO, Window to Surface. */
 uint64_t vmo_object_size(kobject_t *o);
+
+/*
+ * VMOs for drivers in user space (kernel/drivers/pci/pci_object.c); both
+ * return a handle of the caller or -errno. device: size bytes of registers at phys
+ * (whole pages), wc: write combining, holding a reference to owner while a
+ * handle or a mapping is left. contiguous: ordinary memory in one piece at or below max_addr
+ */
+int64_t vmo_new_device(uint64_t phys, uint64_t size, int wc, kobject_t *owner, uint32_t rights);
+int64_t vmo_new_contiguous(uint64_t size, uint64_t max_addr);
+// The pages of VMO o stay until vfs_close of the result (NULL: device memory);
+// vmo_page: the address of one, allocated now if it wasn't used yet (0: no
+// memory, or past the end)
+vfile_t *vmo_hold_pages(kobject_t *o);
+uint64_t vmo_page(vfile_t *f, uint64_t index);
 uint64_t sys_surface_create(uint64_t vmo, uint64_t width, uint64_t height, uint64_t stride, uint64_t format);
 uint64_t sys_surface_get_vmo(uint64_t surface, uint64_t rights);
 uint64_t sys_surface_info(uint64_t surface, uint64_t info);

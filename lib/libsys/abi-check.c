@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <syscall_nr.h>
 #include <handle.h>
+#include <device.h>
 #include <input.h>
 #include <net/netctl.h>
 #include "src/sys.h"
@@ -28,7 +29,9 @@ SAME(MX_ERR_SHOULD_WAIT, -EAGAIN);
 SAME(MX_ERR_NO_MEMORY, -ENOMEM);
 SAME(MX_ERR_ACCESS_DENIED, -EACCES);
 SAME(MX_ERR_BAD_ADDRESS, -EFAULT);
+SAME(MX_ERR_BUSY, -EBUSY);
 SAME(MX_ERR_ALREADY_EXISTS, -EEXIST);
+SAME(MX_ERR_NO_DEVICE, -ENODEV);
 SAME(MX_ERR_INVALID_ARGS, -EINVAL);
 SAME(MX_ERR_NO_RESOURCES, -EMFILE);
 SAME(MX_ERR_OUT_OF_RANGE, -EFBIG);
@@ -83,7 +86,10 @@ SAME_FIELD(mx_surface_info_t, stride, h_surface_info_t, stride);
 SAME_FIELD(mx_surface_info_t, vmo_koid, h_surface_info_t, vmo_koid);
 SAME_FIELD(mx_surface_info_t, size, h_surface_info_t, size);
 SAME(MX_OBJ_TYPE_SUBJECT, H_TYPE_SUBJECT);
-SAME(MX_OBJ_TYPE_COUNT, H_TYPE_SUBJECT + 1);
+SAME(MX_OBJ_TYPE_PCI, H_TYPE_PCI);
+SAME(MX_OBJ_TYPE_INTERRUPT, H_TYPE_INTERRUPT);
+SAME(MX_OBJ_TYPE_DMA, H_TYPE_DMA);
+SAME(MX_OBJ_TYPE_COUNT, H_TYPE_DMA + 1);
 SAME(MX_RIGHTS_SUBJECT, H_RIGHTS_SUBJECT);
 SAME(MX_PRIV_MOUNT, H_SUBJECT_PRIV_MOUNT);
 SAME(MX_PRIV_POWER, H_SUBJECT_PRIV_POWER);
@@ -91,6 +97,7 @@ SAME(MX_PRIV_INPUT, H_SUBJECT_PRIV_INPUT);
 SAME(MX_PRIV_NET, H_SUBJECT_PRIV_NET);
 SAME(MX_PRIV_CONSOLE, H_SUBJECT_PRIV_CONSOLE);
 SAME(MX_PRIV_IDENTITY, H_SUBJECT_PRIV_IDENTITY);
+SAME(MX_PRIV_DEVICE, H_SUBJECT_PRIV_DEVICE);
 SAME(MX_PRIV_ALL, H_SUBJECT_PRIV_ALL);
 SAME(MX_PATH_READ, H_SUBJECT_PATH_READ);
 SAME(MX_PATH_WRITE, H_SUBJECT_PATH_WRITE);
@@ -142,6 +149,8 @@ SAME_SIZE(mx_wait_item_t, h_wait_item_t);
 SAME_FIELD(mx_wait_item_t, handle, h_wait_item_t, handle);
 SAME_FIELD(mx_wait_item_t, waitfor, h_wait_item_t, waitfor);
 SAME_FIELD(mx_wait_item_t, pending, h_wait_item_t, pending);
+SAME_FIELD(mx_wait_item_t, flags, h_wait_item_t, flags);
+SAME(MX_WAIT_CLEAR, H_WAIT_CLEAR);
 SAME_SIZE(mx_process_info_t, h_process_info_t);
 SAME_FIELD(mx_process_info_t, pid, h_process_info_t, pid);
 SAME_FIELD(mx_process_info_t, flags, h_process_info_t, flags);
@@ -205,3 +214,56 @@ SAME(MX_SYS_SUBJECT_CREATE, SYS_SUBJECT_CREATE);
 SAME(MX_SYS_SUBJECT_INFO, SYS_SUBJECT_INFO);
 SAME(MX_NET_CONTROL, NETCTL_CONNECT_CONTROL);
 SAME(MX_NET_EVENTS, NETCTL_CONNECT_EVENTS);
+
+// Devices (libsys/device.h)
+SAME(MX_SYS_H_SIGNAL_WAIT, SYS_H_SIGNAL_WAIT);
+SAME(MX_SYS_PCI_ENUM, SYS_PCI_ENUM);
+SAME(MX_SYS_PCI_OPEN, SYS_PCI_OPEN);
+SAME(MX_SYS_PCI_INFO, SYS_PCI_INFO);
+SAME(MX_SYS_PCI_CONFIG_READ, SYS_PCI_CONFIG_READ);
+SAME(MX_SYS_PCI_CONFIG_WRITE, SYS_PCI_CONFIG_WRITE);
+SAME(MX_SYS_PCI_GET_BAR, SYS_PCI_GET_BAR);
+SAME(MX_SYS_PCI_IO_READ, SYS_PCI_IO_READ);
+SAME(MX_SYS_PCI_IO_WRITE, SYS_PCI_IO_WRITE);
+SAME(MX_SYS_PCI_SET_MASTER, SYS_PCI_SET_MASTER);
+SAME(MX_SYS_PCI_RESET, SYS_PCI_RESET);
+SAME(MX_SYS_PCI_GET_INTERRUPT, SYS_PCI_GET_INTERRUPT);
+SAME(MX_SYS_INTERRUPT_SET_CPU, SYS_INTERRUPT_SET_CPU);
+SAME(MX_SYS_VMO_CREATE_CONTIGUOUS, SYS_VMO_CREATE_CONTIGUOUS);
+SAME(MX_SYS_DMA_PIN, SYS_DMA_PIN);
+SAME(MX_SYS_DMA_UNPIN, SYS_DMA_UNPIN);
+SAME(MX_RIGHTS_PCI, H_RIGHTS_PCI);
+SAME(MX_RIGHTS_INTERRUPT, H_RIGHTS_INTERRUPT);
+SAME(MX_RIGHTS_DMA, H_RIGHTS_DMA);
+SAME(MX_PCI_BAR_NONE, H_PCI_BAR_NONE);
+SAME(MX_PCI_BAR_MEM, H_PCI_BAR_MEM);
+SAME(MX_PCI_BAR_IO, H_PCI_BAR_IO);
+SAME(MX_PCI_BAR_PREFETCH, H_PCI_BAR_PREFETCH);
+SAME(MX_PCI_BAR_WC, H_PCI_BAR_WC);
+SAME(MX_PCI_EXPRESS, H_PCI_EXPRESS);
+SAME(MX_PCI_CAN_RESET, H_PCI_CAN_RESET);
+SAME(MX_PCI_TAKEN, H_PCI_TAKEN);
+SAME(MX_DMA_READ, H_DMA_READ);
+SAME(MX_DMA_WRITE, H_DMA_WRITE);
+SAME_SIZE(mx_pci_bar_t, h_pci_bar_t);
+SAME_SIZE(mx_pci_info_t, h_pci_info_t);
+SAME_FIELD(mx_pci_info_t, vendor, h_pci_info_t, vendor);
+SAME_FIELD(mx_pci_info_t, class_code, h_pci_info_t, class_code);
+SAME_FIELD(mx_pci_info_t, flags, h_pci_info_t, flags);
+SAME_FIELD(mx_pci_info_t, interrupts, h_pci_info_t, interrupts);
+SAME_FIELD(mx_pci_info_t, bar, h_pci_info_t, bar);
+SAME_FIELD(mx_pci_info_t, driver, h_pci_info_t, driver);
+SAME_FIELD(mx_pci_bar_t, size, h_pci_bar_t, size);
+SAME_FIELD(mx_pci_bar_t, type, h_pci_bar_t, type);
+SAME_FIELD(mx_pci_bar_t, flags, h_pci_bar_t, flags);
+SAME_SIZE(mx_dma_seg_t, h_dma_seg_t);
+SAME_FIELD(mx_dma_seg_t, len, h_dma_seg_t, len);
+SAME_SIZE(mx_sys_dma_pin_args_t, h_dma_pin_args_t);
+SAME_FIELD(mx_sys_dma_pin_args_t, vmo, h_dma_pin_args_t, vmo);
+SAME_FIELD(mx_sys_dma_pin_args_t, options, h_dma_pin_args_t, options);
+SAME_FIELD(mx_sys_dma_pin_args_t, offset, h_dma_pin_args_t, offset);
+SAME_FIELD(mx_sys_dma_pin_args_t, len, h_dma_pin_args_t, len);
+SAME_FIELD(mx_sys_dma_pin_args_t, max_addr, h_dma_pin_args_t, max_addr);
+SAME_FIELD(mx_sys_dma_pin_args_t, segs, h_dma_pin_args_t, segs);
+SAME_FIELD(mx_sys_dma_pin_args_t, max_segs, h_dma_pin_args_t, max_segs);
+SAME_FIELD(mx_sys_dma_pin_args_t, num_segs, h_dma_pin_args_t, num_segs);

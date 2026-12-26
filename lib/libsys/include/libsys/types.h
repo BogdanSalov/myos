@@ -90,7 +90,10 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_THREAD      7u
 #define MX_OBJ_TYPE_SURFACE     8u
 #define MX_OBJ_TYPE_SUBJECT     9u // on whose behalf processes run (mx_subject_*)
-#define MX_OBJ_TYPE_COUNT       10u // one past the last public kernel object type
+#define MX_OBJ_TYPE_PCI         10u // a PCI device for its driver (libsys/device.h)
+#define MX_OBJ_TYPE_INTERRUPT   11u
+#define MX_OBJ_TYPE_DMA         12u // memory pinned for a device
+#define MX_OBJ_TYPE_COUNT       13u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -106,9 +109,11 @@ typedef struct mx_wait_item {
     mx_handle_t handle;
     mx_signals_t waitfor;       // satisfied when (signals & waitfor) != 0
     mx_signals_t pending;       // out
-    uint32_t reserved;
+    uint32_t flags;             // MX_WAIT_CLEAR (only mx_object_signal_wait; else 0)
 } mx_wait_item_t;
 #define MX_WAIT_MANY_MAX    64u
+// Clear the signals that end the wait (MX_RIGHT_SIGNAL; the ones mx_object_signal may change)
+#define MX_WAIT_CLEAR       1u
 
 // Timer: mx_timer_set options
 #define MX_TIMER_RELATIVE   1u          // the deadline counts from now
@@ -176,7 +181,8 @@ typedef struct mx_surface_info {
 #define MX_PRIV_NET         (1u << 3)   // change the network configuration
 #define MX_PRIV_CONSOLE     (1u << 4)   // take the output of /dev/console
 #define MX_PRIV_IDENTITY    (1u << 5)   // subjects with another name and badge
-#define MX_PRIV_ALL         0x3Fu
+#define MX_PRIV_DEVICE      (1u << 6)   // mx_pci_open: drive devices
+#define MX_PRIV_ALL         0x7Fu
 #define MX_PATH_READ        1u          // open to read, list, run
 #define MX_PATH_WRITE       2u          // open to write; make, remove, rename
 #define MX_PATH_LIST        4u          // list directories, stat; files stay closed (READ includes it)

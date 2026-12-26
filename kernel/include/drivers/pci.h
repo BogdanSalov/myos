@@ -47,6 +47,7 @@ typedef struct {
     int ecam;               // 4KB configuration space (PCI Express)
     pci_bar_t bar[6];
     const char *driver;     // name of the driver that took it, NULL if none
+    volatile uint32_t *msix_table;      // mapped by the first pci_enable_msix
 } pci_dev_t;
 
 /*
@@ -102,6 +103,19 @@ int pci_enable_msi(pci_dev_t *d, uint8_t vector);
 int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector);
 // An MSI/MSI-X vector goes to another local APIC (kernel/arch/x86_64/apic.c irq_set_cpu): 0, -1 if unknown
 int pci_msi_retarget(uint8_t vector, uint8_t apic);
+
+/*
+ * For devices that change hands while the system runs (kernel/drivers/pci/pci_object.c):
+ * the number of vectors the device can have (MSI-X entries, else 1 with MSI,
+ * 0: none), vector for its interrupt index, and off again
+ */
+int pci_irq_count(pci_dev_t *d);
+int pci_irq_attach(pci_dev_t *d, int index, uint8_t vector);    // 0 or -1
+void pci_irq_detach(pci_dev_t *d, uint8_t vector);
+// Bus mastering off and the requests on their way done. May sleep
+void pci_stop_dma(pci_dev_t *d);
+int pci_can_reset(pci_dev_t *d);
+int pci_reset_function(pci_dev_t *d);   // function level reset: 0 or -1. Sleeps
 
 // Text of /proc/pci/devices and /proc/pci/<device>
 void pci_text_list(textbuf_t *t);

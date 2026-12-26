@@ -14,7 +14,7 @@
 
 static const char *type_names[MX_OBJ_TYPE_COUNT] = {
     "none", "event", "timer", "channel", "vmo", "fd", "process", "thread",
-    "surface", "subject",
+    "surface", "subject", "pci", "irq", "dma",
 };
 
 const char *mx_obj_type_name(mx_obj_type_t type) {

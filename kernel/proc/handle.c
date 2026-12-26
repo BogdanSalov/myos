@@ -10,6 +10,7 @@
 #include <mm/kheap.h>
 #include <mm/paging.h>
 #include <arch/x86_64/clock.h>
+#include <drivers/pit.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <panic.h>
@@ -20,10 +21,16 @@ typedef struct handle_entry {
     uint32_t gen;                   // 1..GEN_MAX, part of the value; bumped when freed
 } handle_entry_t;
 
+// Starts small (most programs have a few handles) and grows up to HANDLE_MAX:
+// a table that is full is replaced by a bigger copy, so entries have no fixed
+// address outside p->h_lock
+#define TABLE_START     32
+
 typedef struct handle_table {
     int used;
     int hint;                       // where the search for a free entry starts
-    handle_entry_t e[HANDLE_MAX];
+    int size;                       // entries, a power of two
+    handle_entry_t e[];
 } handle_table_t;
 
 /*
@@ -44,16 +51,18 @@ static handle_entry_t *lookup(handle_table_t *t, int h) {
         return NULL;
     int idx = (h >> 1) & (HANDLE_MAX - 1);
     uint32_t gen = (uint32_t) h >> (IDX_BITS + 1);
+    if(idx >= t->size)
+        return NULL;
     handle_entry_t *e = &t->e[idx];
     return (e->obj && e->gen == gen) ? e : NULL;
 }
 
 // A free entry (p->h_lock held): its index, -1 if full
 static int find_free(handle_table_t *t) {
-    for(int n = 0; n < HANDLE_MAX; n++) {
-        int i = (t->hint + n) & (HANDLE_MAX - 1);
+    for(int n = 0; n < t->size && t->used < t->size; n++) {
+        int i = (t->hint + n) & (t->size - 1);
         if(t->e[i].obj == NULL) {
-            t->hint = (i + 1) & (HANDLE_MAX - 1);
+            t->hint = (i + 1) & (t->size - 1);
             return i;
         }
     }
@@ -67,12 +76,14 @@ static void free_entry(handle_table_t *t, handle_entry_t *e) {
     t->used--;
 }
 
-static handle_table_t *new_table(void) {
-    handle_table_t *t = kmalloc(sizeof(handle_table_t));
+static handle_table_t *new_table(int size) {
+    size_t bytes = sizeof(handle_table_t) + size * sizeof(handle_entry_t);
+    handle_table_t *t = kmalloc(bytes);
     if(t == NULL)
         return NULL;
-    memset(t, 0, sizeof(handle_table_t));
-    for(int i = 0; i < HANDLE_MAX; i++)
+    memset(t, 0, bytes);
+    t->size = size;
+    for(int i = 0; i < size; i++)
         t->e[i].gen = 1;
     return t;
 }
@@ -103,8 +114,54 @@ static handle_table_t *table_lock(process_t *p, uint64_t *f) {
             spare = NULL;
             continue;
         }
-        if((spare = new_table()) == NULL)
+        if((spare = new_table(TABLE_START)) == NULL)
             return NULL;
+    }
+}
+
+/**
+ * A free entry of p's table (made or grown when needed): its index with
+ * p->h_lock held (*f) and the table in *tab; -ENOMEM or -EMFILE without the lock
+ */
+static int free_entry_lock(process_t *p, handle_table_t **tab, uint64_t *f) {
+    handle_table_t *bigger = NULL;
+    while(1) {
+        handle_table_t *t = table_lock(p, f);
+        if(t == NULL) {
+            kfree(bigger);
+            return -ENOMEM;
+        }
+        handle_table_t *old = NULL;
+        int i = find_free(t);
+        if(i < 0 && bigger && bigger->size > t->size) {
+            memcpy(bigger->e, t->e, t->size * sizeof(handle_entry_t));
+            bigger->used = t->used;
+            bigger->hint = t->size;
+            p->handles = bigger;
+            old = t;
+            t = bigger;
+            bigger = NULL;
+            i = find_free(t);
+        }
+        if(i >= 0) {
+            *tab = t;
+            if(old || bigger) {
+                // Freed without the lock; the entry is ours only with it
+                spin_unlock_irqrestore(&p->h_lock, *f);
+                kfree(old);
+                kfree(bigger);
+                bigger = NULL;
+                continue;
+            }
+            return i;
+        }
+        int size = t->size;
+        spin_unlock_irqrestore(&p->h_lock, *f);
+        kfree(bigger);
+        if(size >= HANDLE_MAX)
+            return -EMFILE;
+        if((bigger = new_table(size * 4 > HANDLE_MAX ? HANDLE_MAX : size * 4)) == NULL)
+            return -ENOMEM;
     }
 }
 
@@ -128,14 +185,10 @@ void handle_drop(kobject_t *obj) {
 
 int handle_create(process_t *p, kobject_t *o, uint32_t rights) {
     uint64_t f;
-    handle_table_t *t = table_lock(p, &f);
-    if(t == NULL)
-        return -ENOMEM;
-    int i = find_free(t);
-    if(i < 0) {
-        spin_unlock_irqrestore(&p->h_lock, f);
-        return -EMFILE;
-    }
+    handle_table_t *t;
+    int i = free_entry_lock(p, &t, &f);
+    if(i < 0)
+        return i;
     __atomic_add_fetch(&o->handles, 1, __ATOMIC_ACQ_REL);
     t->e[i].obj = kobj_get(o);
     t->e[i].rights = rights & H_RIGHTS_ALL;
@@ -147,14 +200,10 @@ int handle_create(process_t *p, kobject_t *o, uint32_t rights) {
 
 int handle_install(process_t *p, kobject_t *obj, uint32_t rights) {
     uint64_t f;
-    handle_table_t *t = table_lock(p, &f);
-    if(t == NULL)
-        return -ENOMEM;
-    int i = find_free(t);
-    if(i < 0) {
-        spin_unlock_irqrestore(&p->h_lock, f);
-        return -EMFILE;
-    }
+    handle_table_t *t;
+    int i = free_entry_lock(p, &t, &f);
+    if(i < 0)
+        return i;
     t->e[i].obj = obj;
     t->e[i].rights = rights & H_RIGHTS_ALL;
     t->used++;
@@ -237,7 +286,7 @@ handle_table_t *handle_table_detach(process_t *p, int dead) {
 void handle_table_free(handle_table_t *t) {
     if(t == NULL)
         return;
-    for(int i = 0; i < HANDLE_MAX; i++)
+    for(int i = 0; i < t->size; i++)
         if(t->e[i].obj)
             handle_drop(t->e[i].obj);
     kfree(t);
@@ -283,7 +332,7 @@ int handle_text(int pid, textbuf_t *t) {
     int n = 0;
     uint64_t f = spin_lock_irqsave(&p->h_lock);
     handle_table_t *tab = p->handles;
-    for(int i = 0; tab && i < HANDLE_MAX; i++) {
+    for(int i = 0; tab && i < tab->size; i++) {
         handle_entry_t *e = &tab->e[i];
         if(e->obj == NULL)
             continue;
@@ -474,55 +523,114 @@ uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t
     return (uint64_t) (int64_t) (r > 0 ? 0 : r);
 }
 
-uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout) {
+#define WAIT_ON_STACK   8       // items: more need an allocation
+
+/**
+ * h_wait_many; with sig not NULL also h_signal_wait: signals it first (clear,
+ * set) and honours the flags of the items
+ */
+static uint64_t wait_many(uint64_t items, uint64_t count, uint64_t timeout, kobject_t *sig,
+                          uint32_t clear, uint32_t set, int use_flags) {
     process_t *p = get_cur_proc();
     int n = (int) count;
     if(count == 0 || count > H_WAIT_MANY_MAX)
         return (uint64_t) -EINVAL;
     if(!user_ok(items, n * sizeof(h_wait_item_t), 1))
         return (uint64_t) -EFAULT;
-    // The arrays wait_objects wants, in one allocation
-    size_t size = n * (sizeof(kobject_t *) + 2 * sizeof(uint32_t) + sizeof(int) + sizeof(kobj_observer_t));
-    uint8_t *mem = kmalloc(size);
+    // The arrays wait_objects wants, in one piece
+    size_t size = n * (sizeof(kobject_t *) + 3 * sizeof(uint32_t) + sizeof(int) + sizeof(kobj_observer_t));
+    uint64_t small[WAIT_ON_STACK * (sizeof(kobject_t *) + 3 * sizeof(uint32_t) + sizeof(int) +
+                                    sizeof(kobj_observer_t)) / sizeof(uint64_t)];
+    uint8_t *mem = n <= WAIT_ON_STACK ? (uint8_t *) small : kmalloc(size);
     if(mem == NULL)
         return (uint64_t) -ENOMEM;
     kobj_observer_t *obs = (kobj_observer_t *) mem;
     kobject_t **objs = (kobject_t **) (obs + n);
     uint32_t *masks = (uint32_t *) (objs + n);
     uint32_t *pending = masks + n;
-    int *hv = (int *) (pending + n);
+    uint32_t *take = pending + n;       // the signals to clear (H_WAIT_CLEAR)
+    int *hv = (int *) (take + n);
     h_wait_item_t *it = (h_wait_item_t *) items;
     int r = 0, got = 0;
     for(; got < n; got++) {
+        uint32_t flags = use_flags ? it[got].flags : 0;
         masks[got] = it[got].waitfor;
         hv[got] = it[got].handle;
-        if((r = handle_get(p, it[got].handle, 0, H_RIGHT_WAIT, &objs[got], NULL)) < 0)
+        take[got] = 0;
+        if(flags & ~H_WAIT_CLEAR) {
+            r = -EINVAL;
             break;
+        }
+        if((r = handle_get(p, hv[got], 0, H_RIGHT_WAIT | (flags ? H_RIGHT_SIGNAL : 0), &objs[got], NULL)) < 0)
+            break;
+        if(flags)
+            take[got] = masks[got] & (H_SIGNAL_USER_ALL | objs[got]->ops->user_signals);
+    }
+    if(r == 0 && sig) {
+        // Going to sleep: who this wakes takes over the CPU (sched.c select_cpu)
+        thread_t *t = get_cur_thread();
+        int ready = 0;
+        for(int i = 0; i < n && !ready; i++)
+            ready = (kobj_signals(objs[i]) & masks[i]) != 0;
+        t->wake_here = !ready && timeout != 0;
+        kobj_signal(sig, clear, set);
+        t->wake_here = 0;
     }
     if(r == 0)
         r = wait_objects(p, n, hv, objs, masks, pending, obs, (int64_t) timeout);
-    for(int i = 0; i < got; i++)
+    for(int i = 0; i < got; i++) {
+        if(r > 0 && (pending[i] & take[i]))
+            kobj_take_signals(objs[i], pending[i] & take[i]);
         kobj_put(objs[i]);
+    }
     // The caller's memory may have changed meanwhile (another thread): check again
     if(got == n && user_ok(items, n * sizeof(h_wait_item_t), 1))
         for(int i = 0; i < n; i++)
             it[i].pending = pending[i];
-    kfree(mem);
+    if(mem != (uint8_t *) small)
+        kfree(mem);
+    // It didn't have to sleep after all: the thread it woke waits on this CPU
+    if(sig && sched_need_resched())
+        sched_yield();
     return (uint64_t) (int64_t) r;
+}
+
+uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout) {
+    return wait_many(items, count, timeout, NULL, 0, 0, 0);
+}
+
+// The object of h, whose signals clear and set h_signal may change, referenced
+static int get_to_signal(uint64_t h, uint64_t clear, uint64_t set, kobject_t **o) {
+    int err = handle_get(get_cur_proc(), (int) h, 0, H_RIGHT_SIGNAL, o, NULL);
+    if(err < 0)
+        return err;
+    uint32_t allowed = H_SIGNAL_USER_ALL | ((*o)->ops ? (*o)->ops->user_signals : 0);
+    if((clear | set) & ~(uint64_t) allowed) {
+        kobj_put(*o);
+        return -EINVAL;
+    }
+    return 0;
+}
+
+uint64_t sys_h_signal_wait(uint64_t h, uint64_t clear, uint64_t set, uint64_t items, uint64_t count,
+                           uint64_t timeout) {
+    kobject_t *o = NULL;
+    int err = h == H_INVALID ? 0 : get_to_signal(h, clear, set, &o);
+    if(err < 0)
+        return (uint64_t) (int64_t) err;
+    uint64_t r = wait_many(items, count, timeout, o, (uint32_t) clear, (uint32_t) set, 1);
+    kobj_put(o);
+    return r;
 }
 
 uint64_t sys_h_signal(uint64_t h, uint64_t clear, uint64_t set) {
     kobject_t *o;
-    int err = handle_get(get_cur_proc(), (int) h, 0, H_RIGHT_SIGNAL, &o, NULL);
+    int err = get_to_signal(h, clear, set, &o);
     if(err < 0)
         return (uint64_t) (int64_t) err;
-    uint32_t allowed = H_SIGNAL_USER_ALL | (o->ops ? o->ops->user_signals : 0);
-    if((clear | set) & ~(uint64_t) allowed)
-        err = -EINVAL;
-    else
-        kobj_signal(o, (uint32_t) clear, (uint32_t) set);
+    kobj_signal(o, (uint32_t) clear, (uint32_t) set);
     kobj_put(o);
-    return (uint64_t) (int64_t) err;
+    return 0;
 }
 
 uint64_t sys_h_info(uint64_t h, uint64_t info) {
