@@ -5,6 +5,7 @@
 #include <proc/spinlock.h>
 #include <drivers/block.h>
 #include <mm/kheap.h>
+#include <proc/info.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <kmsg.h>
@@ -25,7 +26,7 @@ typedef struct centry {
 static centry_t *cache = NULL;
 static int hash[HASH_SIZE];
 static int clock_hand = 0;
-static block_stats_t stats;
+static mx_disk_cache_info_t stats;
 
 static inline int hash_of(int dev, uint64_t lba) {
     return (int) ((lba * 31 + (uint64_t) dev * 7919) % HASH_SIZE);
@@ -43,7 +44,7 @@ void block_init() {
         cache[i].dev = -1;
         cache[i].next = -1;
     }
-    stats.entries = CACHE_ENTRIES;
+    stats.sectors = CACHE_ENTRIES;
 }
 
 static int cache_find(int dev, uint64_t lba) {
@@ -263,8 +264,11 @@ int block_write(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
     return r < 0 || dev->flush_asked ? r : block_flush(dev);
 }
 
-void block_get_stats(block_stats_t *s) {
+void disk_cache_info(info_buf_t *b) {
+    mx_disk_cache_info_t *i = info_next(b);
+    if(i == NULL)
+        return;
     uint64_t flags = spin_lock_irqsave(&bcache_lock);
-    *s = stats;
+    *i = stats;
     spin_unlock_irqrestore(&bcache_lock, flags);
 }

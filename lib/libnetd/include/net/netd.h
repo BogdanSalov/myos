@@ -3,6 +3,7 @@
 
 #include <types.h>
 #include <net/if.h>
+#include <net/stats.h>
 #include <net/wireless.h>
 
 /*
@@ -24,7 +25,7 @@
  */
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 7U
+#define NETD_PROTOCOL_VERSION 8U
 #define NETD_MSG_MAX 16384U
 
 #define NETD_MAX_INTERFACES 16U
@@ -42,6 +43,9 @@ enum netd_operation {
     NETD_OP_GET_ROUTES,          /* -> netd_route_t[count] */
     NETD_OP_ROUTE_ADD,           /* interface, netd_route_t */
     NETD_OP_ROUTE_DELETE,        /* interface, netd_route_t */
+    NETD_OP_GET_SOCKETS,         /* netd_range_t -> netd_socket_t[count], total: TCP, then UDP */
+    NETD_OP_GET_NEIGHBORS,       /* netd_range_t -> netd_neighbor_t[count], total */
+    NETD_OP_GET_STATS,           /* -> net_stats_t */
     NETD_OP_GET_DNS,             /* -> netd_dns_config_t */
     NETD_OP_SET_DNS,             /* netd_dns_config_t */
     NETD_OP_RESOLVE,             /* netd_resolve_t -> netd_resolve_result_t */
@@ -180,6 +184,59 @@ typedef struct netd_route {
     netd_addr_t destination;     /* with its prefix */
     netd_addr_t gateway;         /* family 0: on the link */
 } netd_route_t;
+
+/* The part of a long list a client wants */
+#define NETD_RANGE_MAX 64U           /* entries in one reply */
+
+typedef struct netd_range {
+    uint32_t first;
+    uint32_t max;                /* <= NETD_RANGE_MAX */
+} netd_range_t;
+
+/* netd_socket_t.state, Linux's numbers. A UDP socket is ESTABLISHED (connected) or CLOSED */
+#define NETD_TCP_ESTABLISHED  1U
+#define NETD_TCP_SYN_SENT     2U
+#define NETD_TCP_SYN_RECEIVED 3U
+#define NETD_TCP_FIN_WAIT_1   4U
+#define NETD_TCP_FIN_WAIT_2   5U
+#define NETD_TCP_TIME_WAIT    6U
+#define NETD_TCP_CLOSED       7U
+#define NETD_TCP_CLOSE_WAIT   8U
+#define NETD_TCP_LAST_ACK     9U
+#define NETD_TCP_LISTEN       10U
+#define NETD_TCP_CLOSING      11U
+
+#define NETD_SOCKET_ORPHAN 0x01U     /* flags: no program has it any more */
+
+typedef struct netd_socket {
+    uint8_t protocol;            /* IPPROTO_TCP, IPPROTO_UDP */
+    uint8_t state;               /* NETD_TCP_* */
+    uint16_t flags;              /* NETD_SOCKET_* */
+    int32_t error;               /* pending, a positive errno value */
+    netd_addr_t local, remote;   /* all zeros: any */
+    uint16_t local_port, remote_port;
+    uint32_t send_queue, receive_queue;     /* bytes waiting */
+    uint32_t mss, congestion_window;        /* TCP, as the rest but drops */
+    uint32_t rto_ms, srtt_ms;               /* retransmission timeout, round trip time */
+    uint32_t accept_queue, syn_queue;       /* LISTEN: connections waiting, half open ones */
+    uint64_t drops;              /* UDP: datagrams that found the queue full */
+} netd_socket_t;
+
+/* netd_neighbor_t.state */
+#define NETD_NEIGHBOR_INCOMPLETE 1U  /* asked, no answer yet */
+#define NETD_NEIGHBOR_REACHABLE  2U
+#define NETD_NEIGHBOR_STALE      3U  /* used, and asked again at the same time */
+#define NETD_NEIGHBOR_FAILED     4U
+
+typedef struct netd_neighbor {
+    uint32_t ifindex;
+    uint8_t state;               /* NETD_NEIGHBOR_* */
+    uint8_t address_length;
+    uint16_t waiting;            /* packets that wait for the answer */
+    char ifname[IFNAMSIZ];
+    netd_addr_t address;
+    uint8_t hardware_address[8]; /* INCOMPLETE, FAILED: zeros */
+} netd_neighbor_t;
 
 /* netd_dns_config_t.source */
 #define NETD_DNS_FILE   0U       /* /config/netd/dns.cfg as staged */

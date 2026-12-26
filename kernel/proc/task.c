@@ -346,24 +346,46 @@ static int user_ok(uint64_t addr, size_t len, int write) {
     return vmm_user_ok(proc_pdir(get_cur_proc()), addr, len, write);
 }
 
-uint64_t sys_process_self(void) {
-    process_t *me = get_cur_proc();
-    proc_obj_t *spare = proc_obj_new(me->thread_list->pid, 0);
-    if(spare == NULL)
-        return (uint64_t) -ENOMEM;
+process_t *task_process(kobject_t *o) {
     uint64_t f = sched_lock_irqsave();
-    if(me->hobj == NULL) {
-        spare->p = me;
-        me->hobj = &spare->obj;     // the process's reference
-        spare = NULL;
+    process_t *p = PO(o)->p;
+    if(p)
+        __atomic_add_fetch(&p->refs, 1, __ATOMIC_ACQ_REL);
+    sched_unlock_irqrestore(f);
+    return p;
+}
+
+int task_process_object(int pid, kobject_t **out) {
+    proc_obj_t *spare = proc_obj_new(pid, 0);
+    if(spare == NULL)
+        return -ENOMEM;
+    kobject_t *o = NULL;
+    uint64_t f = sched_lock_irqsave();
+    process_t *p = get_proc_by_id(pid);
+    if(p && p->thread_list && p->thread_list->pid == pid) {     // (else pid is another thread's)
+        if(p->hobj == NULL) {
+            spare->p = p;
+            p->hobj = &spare->obj;      // the process's reference
+            spare = NULL;
+        }
+        o = kobj_get(p->hobj);
     }
-    kobject_t *o = kobj_get(me->hobj);
     sched_unlock_irqrestore(f);
     if(spare)
         kobj_put(&spare->obj);
-    int h = handle_create(me, o, H_RIGHTS_PROCESS);
+    *out = o;
+    return o ? 0 : -ENOENT;
+}
+
+uint64_t sys_process_self(void) {
+    process_t *me = get_cur_proc();
+    kobject_t *o;
+    int r = task_process_object(me->thread_list->pid, &o);
+    if(r < 0)
+        return (uint64_t) (int64_t) r;
+    r = handle_create(me, o, H_RIGHTS_PROCESS);
     kobj_put(o);
-    return (uint64_t) (int64_t) h;
+    return (uint64_t) (int64_t) r;
 }
 
 uint64_t sys_thread_self(void) {
@@ -419,48 +441,30 @@ uint64_t sys_process_kill(uint64_t h) {
     return (uint64_t) (int64_t) r;
 }
 
-uint64_t sys_process_info(uint64_t h, uint64_t info) {
-    if(!user_ok(info, sizeof(h_process_info_t), 1))
-        return (uint64_t) -EFAULT;
-    kobject_t *o;
-    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_PROCESS, H_RIGHT_READ, &o, NULL);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    h_process_info_t i;
-    memset(&i, 0, sizeof(i));
-    i.pid = PO(o)->pid;
-    i.flags = __atomic_load_n(&PO(o)->flags, __ATOMIC_ACQUIRE);
-    if(i.flags & H_TASK_EXITED)
-        i.status = PO(o)->status;
+int task_process_info(kobject_t *o, info_buf_t *b) {
+    mx_process_info_t *i = info_next(b);
+    if(i == NULL)
+        return 0;
+    i->pid = PO(o)->pid;
+    i->flags = __atomic_load_n(&PO(o)->flags, __ATOMIC_ACQUIRE);
+    if(i->flags & H_TASK_EXITED)
+        i->status = PO(o)->status;
     else if(__atomic_load_n(&PO(o)->fresh, __ATOMIC_ACQUIRE))
-        i.flags |= H_TASK_NEW;
-    kobj_put(o);
-    if(!user_ok(info, sizeof(i), 1))
-        return (uint64_t) -EFAULT;
-    memcpy((void *) info, &i, sizeof(i));
+        i->flags |= H_TASK_NEW;
     return 0;
 }
 
-uint64_t sys_thread_info(uint64_t h, uint64_t info) {
-    if(!user_ok(info, sizeof(h_thread_info_t), 1))
-        return (uint64_t) -EFAULT;
-    kobject_t *o;
-    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_THREAD, H_RIGHT_READ, &o, NULL);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    h_thread_info_t i;
-    memset(&i, 0, sizeof(i));
+int task_thread_info(kobject_t *o, info_buf_t *b) {
+    mx_thread_info_t *i = info_next(b);
+    if(i == NULL)
+        return 0;
     uint64_t f = sched_lock_irqsave();
-    i.tid = TO(o)->tid;
+    i->tid = TO(o)->tid;
     sched_unlock_irqrestore(f);
-    i.pid = TO(o)->pid;
-    i.flags = __atomic_load_n(&TO(o)->flags, __ATOMIC_ACQUIRE);
+    i->pid = TO(o)->pid;
+    i->flags = __atomic_load_n(&TO(o)->flags, __ATOMIC_ACQUIRE);
     if(__atomic_load_n(&TO(o)->fresh, __ATOMIC_ACQUIRE))
-        i.flags |= H_TASK_NEW;
-    kobj_put(o);
-    if(!user_ok(info, sizeof(i), 1))
-        return (uint64_t) -EFAULT;
-    memcpy((void *) info, &i, sizeof(i));
+        i->flags |= H_TASK_NEW;
     return 0;
 }
 

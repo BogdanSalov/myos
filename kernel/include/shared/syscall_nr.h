@@ -182,7 +182,6 @@
 #define SYS_H_WAIT_ONE      1004    // h_wait_one(h, signals, timeout_ns, uint32_t *observed)
 #define SYS_H_WAIT_MANY     1005    // h_wait_many(h_wait_item_t *, count, timeout_ns) -> satisfied
 #define SYS_H_SIGNAL        1006    // h_signal(h, clear, set)
-#define SYS_H_INFO          1007    // h_info(h, h_info_t *)
 #define SYS_EVENT_CREATE    1008    // event_create(flags) -> h
 #define SYS_H_SIGNAL_WAIT   1009    // h_signal_wait(h, clear, set, h_wait_item_t *, count, timeout_ns) -> satisfied
 #define SYS_TIMER_CREATE    1010    // timer_create(flags) -> h
@@ -199,7 +198,6 @@
 #define SYS_VMO_MAP         1021    // vmo_map(h, addr, len, prot, flags, off) -> addr
 #define SYS_SURFACE_CREATE  1022    // surface_create(vmo, width, height, stride, format) -> h
 #define SYS_SURFACE_GET_VMO 1023    // surface_get_vmo(surface, rights) -> VMO handle
-#define SYS_SURFACE_INFO    1024    // surface_info(surface, h_surface_info_t *)
 #define SYS_VMO_CREATE_CHILD 1025   // vmo_create_child(h, options, off, len) -> h: a copy-on-write copy
 #define SYS_VMO_FROM_FD     1026    // vmo_from_fd(fd) -> VMO handle (VMO-backed fd only)
 #define SYS_H_FROM_FD       1030    // h_from_fd(fd, rights) -> h (kernel/proc/handle_fd.c)
@@ -208,8 +206,6 @@
 #define SYS_THREAD_SELF     1041    // thread_self() -> h
 #define SYS_PROCESS_SPAWN   1042    // process_spawn(path, argv, envp, handles, nhandles, flags) -> h
 #define SYS_PROCESS_KILL    1043    // process_kill(h)
-#define SYS_PROCESS_INFO    1044    // process_info(h, h_process_info_t *)
-#define SYS_THREAD_INFO     1045    // thread_info(h, h_thread_info_t *)
 #define SYS_STARTUP_HANDLES 1046    // startup_handles(int32_t *out, max) -> count
 #define SYS_PROCESS_SPAWN_CWD 1047 // process_spawn with a child cwd (struct argument)
 #define SYS_CPRNG_DRAW      1050    // cprng_draw(buf, len): random bytes (kernel/drivers/random/random.c)
@@ -219,11 +215,8 @@
 // Subjects (kernel/proc/subject.c, handle.h)
 #define SYS_SUBJECT_SELF    1070    // subject_self() -> handle
 #define SYS_SUBJECT_CREATE  1071    // subject_create(h_subject_args_t *) -> handle
-#define SYS_SUBJECT_INFO    1072    // subject_info(h, h_subject_info_t *); h 0: the caller's
 // Devices (shared/device.h; kernel/proc/hwdev.c)
-#define SYS_DEVICE_ENUM             1080    // device_enum(index, h_device_info_t *): ENOENT after the last one
 #define SYS_DEVICE_OPEN             1081    // device_open(index, flags) -> h
-#define SYS_DEVICE_INFO             1082    // device_info(h, h_device_info_t *)
 #define SYS_DEVICE_GET_MMIO         1083    // device_get_mmio(h, resource, flags) -> VMO handle
 #define SYS_DEVICE_IO_READ          1084    // device_io_read(h, resource, off, width) -> value
 #define SYS_DEVICE_IO_WRITE         1085    // device_io_write(h, resource, off, width, value)
@@ -253,6 +246,10 @@
 #define SYS_THREAD_CREATE           1114    // thread_create(process) -> h
 #define SYS_THREAD_START            1115    // thread_start(h, h_thread_regs_t *)
 #define SYS_PROCESS_START           1116    // process_start(h, h_process_start_args_t *)
+// What the kernel tells about its objects (object_info.h; kernel/proc/info.c)
+#define SYS_OBJECT_QUERY            1120    // object_query(h, topic, buf, size, uint32_t counts[2])
+#define SYS_SYSTEM_OPEN             1121    // system_open() -> h
+#define SYS_PROCESS_OPEN            1122    // process_open(system, pid) -> h
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

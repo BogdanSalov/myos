@@ -305,6 +305,25 @@ static result_t handle(uint32_t slot, const netd_header_t *h, const void *body,
         r.status = rt ? iface_route(f, rt, h->op == NETD_OP_ROUTE_ADD) : -EINVAL;
         break;
     }
+    case NETD_OP_GET_SOCKETS:
+    case NETD_OP_GET_NEIGHBORS: {
+        const netd_range_t *q = BODY(netd_range_t);
+        if(q == NULL) {
+            r.status = -EINVAL;
+        } else if(h->op == NETD_OP_GET_SOCKETS) {
+            r.status = stack_sockets(q, (netd_socket_t *) out, &r.count, &r.total);
+            r.length = r.count * (uint32_t) sizeof(netd_socket_t);
+        } else {
+            r.status = stack_neighbors(q, (netd_neighbor_t *) out, &r.count, &r.total);
+            r.length = r.count * (uint32_t) sizeof(netd_neighbor_t);
+        }
+        break;
+    }
+    case NETD_OP_GET_STATS:
+        r.status = stack_stats((net_stats_t *) out);
+        r.count = r.total = 1;
+        r.length = sizeof(net_stats_t);
+        break;
     case NETD_OP_GET_DNS:
         dns_get((netd_dns_config_t *) out);
         r.count = r.total = 1;

@@ -44,6 +44,7 @@
 
 #include <mm/mmap.h>
 #include <mm/memobj.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <mm/arch_memory.h>
 #include "vma_index.h"
@@ -886,30 +887,30 @@ void aspace_clear(aspace_t *as) {
     mutex_unlock(&as->lock);
 }
 
-int mmap_info(aspace_t *as, vm_area_info_t *out, int max) {
-    int n = 0;
+void mmap_list(aspace_t *as, info_buf_t *b) {
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    for(vm_area_t *a = as->areas; a && n < max; a = a->next, n++) {
-        out[n].start = a->start;
-        out[n].end = a->end;
-        out[n].off = a->off;
-        out[n].prot = a->prot;
-        out[n].flags = a->flags;
-        out[n].fs[0] = 0;
-        out[n].ino = 0;
+    for(vm_area_t *a = as->areas; a; a = a->next) {
+        mx_map_record_t *r = info_next(b);
+        if(r == NULL)
+            continue;
+        r->start = a->start;
+        r->end = a->end;
+        r->offset = a->off;
+        r->prot = (uint32_t) a->prot;
+        r->flags = ((a->flags & MAP_SHARED) ? MX_MAP_SHARED : 0) | ((a->flags & VMA_DEVICE) ? MX_MAP_DEVICE : 0);
+        const char *kind = "";
         if(a->file) {
-            strncpy(out[n].fs, a->file->vn->mnt->fsname, sizeof(out[n].fs) - 1);
-            out[n].fs[sizeof(out[n].fs) - 1] = 0;
-            out[n].ino = a->file->vn->ino;
+            kind = a->file->vn->mnt->fsname;
+            r->ino = a->file->vn->ino;
         } else if(a->flags & (VMA_IMAGE | VMA_HEAP | VMA_STACK)) {
-            strcpy(out[n].fs, (a->flags & VMA_IMAGE) ? "image" : (a->flags & VMA_HEAP) ? "heap" : "stack");
+            kind = (a->flags & VMA_IMAGE) ? "image" : (a->flags & VMA_HEAP) ? "heap" : "stack";
         } else if(a->obj && !(a->flags & MAP_ANONYMOUS)) {
-            strcpy(out[n].fs, "vmo");
-            out[n].ino = a->obj->id;
+            kind = "vmo";
+            r->ino = a->obj->id;
         }
+        strncpy(r->fs, kind, sizeof(r->fs) - 1);
     }
     spin_unlock_irqrestore(&mmap_lock, f);
-    return n;
 }
 
 int mmap_shared_at(aspace_t *as, uint64_t addr, memobj_t **obj, uint64_t *off) {

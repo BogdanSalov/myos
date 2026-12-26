@@ -13,7 +13,7 @@
 
 #define ICMP_RATE_PER_SEC   20
 
-icmp_mib_t icmp_mib;
+net_icmp_stats_t icmp_mib;
 static uint64_t rate_window;
 static uint32_t rate_count;
 
@@ -128,7 +128,7 @@ void icmp_init() {
 }
 
 void icmp_text_snmp(textbuf_t *t) {
-    icmp_mib_t m = icmp_mib;
+    net_icmp_stats_t m = icmp_mib;
     tb_printf(t, "Icmp: InMsgs InErrors InDestUnreachs InEchos InEchoReps "
                  "OutMsgs OutDestUnreachs OutEchos OutEchoReps OutRateLimited\n");
     tb_printf(t, "Icmp: %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n", (unsigned long) m.InMsgs,

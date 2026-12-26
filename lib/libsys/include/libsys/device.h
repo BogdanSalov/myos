@@ -22,51 +22,7 @@ extern "C" {
 #define MX_RIGHTS_INTERRUPT (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_TRANSFER | MX_RIGHT_WAIT | MX_RIGHT_SIGNAL)
 #define MX_RIGHTS_DMA       (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_TRANSFER)
 
-#define MX_RESOURCE_NONE    0u
-#define MX_RESOURCE_MMIO    1u          // registers in memory: mx_device_get_mmio
-#define MX_RESOURCE_IO      2u          // I/O ports: mx_device_io_read, mx_device_io_write
-#define MX_RESOURCE_PREFETCH 1u         // flags: may be mapped write combining
-
-typedef struct mx_resource {
-    uint64_t addr;                      // addr & 4095: where it starts in the VMO
-    uint64_t size;
-    uint32_t type;                      // MX_RESOURCE_*
-    uint32_t flags;
-} mx_resource_t;
-
-typedef struct mx_pci_id {
-    uint16_t segment;
-    uint8_t bus, dev, func;
-    uint8_t class_code, subclass, progif, revision;
-    uint8_t reserved;
-    uint16_t vendor, device;
-    uint16_t subsys_vendor, subsys_id;
-    uint16_t config_size;               // bytes: 256, or 4096 (PCI Express)
-} mx_pci_id_t;
-
-#define MX_BUS_PCI          1u          // resource i is BAR i
-
-#define MX_DEVICE_CAN_RESET 1u          // mx_device_reset works
-#define MX_DEVICE_TAKEN     2u          // it has a driver
-#define MX_DEVICE_RESOURCES 8u
-
-typedef struct mx_device_info {
-    uint32_t bus;                       // MX_BUS_*
-    uint32_t flags;                     // MX_DEVICE_*
-    uint32_t interrupts;                // how many mx_device_get_interrupt has; 0: poll the device
-    uint32_t reserved;
-    char name[24];                      // its place: "pci/00:04.0"
-    char driver[16];                    // the kernel's driver, "user", or ""
-    mx_resource_t resource[MX_DEVICE_RESOURCES];
-    union {                             // what identifies it on its bus
-        mx_pci_id_t pci;
-        uint8_t space[64];
-    };
-} mx_device_info_t;
-
-// The devices of all buses, 0, 1...: MX_ERR_NOT_FOUND after the last one
-mx_status_t mx_device_enum(uint32_t index, mx_device_info_t *out);
-// Takes device index to drive it: MX_PRIV_DEVICE, MX_ERR_BUSY if it has a
+// Takes a device to drive it, index: its place in the list MX_INFO_DEVICES gives: MX_PRIV_DEVICE, MX_ERR_BUSY if it has a
 // driver. It is free again when the handles and the mappings of its registers
 // are gone; its interrupts and DMA stop with the last handle
 mx_status_t mx_device_open(uint32_t index, uint32_t options, mx_handle_t *out);     // options 0

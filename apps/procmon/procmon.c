@@ -10,8 +10,8 @@
  *   System         CPUs (load from the idle time of each), memory, interrupts,
  *                  kernel (clock, timers, random pool)
  *
- * Data: /proc through lib/libproctext (process status, memory) and libsys
- * inspection (threads, handles, kernel objects). Process menu: send SIGTERM,
+ * Data: what the kernel tells about the system object and the processes
+ * (mx_object_query, topics of object_info.h). Process menu: send SIGTERM,
  * SIGKILL, SIGINT, SIGHUP (not to the kernel's processes or init).
  */
 #include <stdio.h>
@@ -22,7 +22,6 @@
 #include <signal.h>
 #include <unistd.h>
 #include <myos.h>
-#include <proctext.h>
 #include <libsys.h>
 #include <gui.h>
 #include <gui_controls.h>
@@ -64,16 +63,18 @@
 /* ---- Data ---- */
 
 typedef struct {
-    procinfo_t p;
+    mx_process_record_t p;
     int cpu_permille;       /* since the last update */
 } proc_row_t;
 
-static proc_row_t procs[MAX_PROCS];             /* every process, by pid */
+static proc_row_t procs[MAX_PROCS];             /* every process */
 static int nprocs;
 static proc_row_t rows[MAX_PROCS];              /* shown: filtered and sorted */
 static int nrows;
 static int selected_pid = -1;
-static sysinfo_t sys;
+static mx_handle_t system_object;
+static mx_system_info_t sys;
+static mx_memory_info_t mem;
 static int show_kernel = 1, paused;
 static unsigned long interval = 1000, last_refresh;
 
@@ -92,19 +93,9 @@ static int nthreads;
 static mx_handle_record_t handles[MAX_HANDLES];
 static int nhandles;
 
-typedef struct {
-    uint64_t start, end, off, ino;
-    char perm[8], fs[16];
-} map_t;
-static map_t maps[MAX_MAPS];
+static mx_map_record_t maps[MAX_MAPS];
 static int nmaps;
-
-typedef struct {
-    int fd;
-    uint64_t ino;
-    char mode[4], fs[16];
-} file_t;
-static file_t files[MAX_FILES];
+static mx_file_record_t files[MAX_FILES];
 static int nfiles;
 
 /* Every handle of every process: who holds an object */
@@ -127,14 +118,11 @@ static int holder_rows[MAX_HOLDS];
 static int nholder_rows;
 
 typedef struct {
-    int id, online;
-    char running[24];
-    int queued, load;
-    uint64_t switches, wakeups, pulled, pushed, idle_ms;
+    mx_cpu_record_t c;
     int busy_permille;
 } cpu_row_t;
 static cpu_row_t cpus[MAX_CPUS], cpus_prev[MAX_CPUS];
-static int ncpus, ncpus_prev, sched_threads;
+static int ncpus, ncpus_prev;
 static uint64_t cpus_prev_uptime;
 static int cpu_total_permille;
 
@@ -146,11 +134,7 @@ typedef struct {
 } kv_t;
 static kv_t general_kv, memory_kv, kernel_kv;
 
-typedef struct {
-    char vector[8], to[8], source[40];
-    uint64_t total;
-} irq_t;
-static irq_t irqs[MAX_IRQS];
+static mx_interrupt_record_t irqs[MAX_IRQS];
 static int nirqs;
 
 /* ---- Widgets ---- */
@@ -250,23 +234,27 @@ static void fmt_signals(char *out, size_t n, uint32_t s) {
 
 static const char *tty_name(int tty, char *buf, size_t n) {
     if(tty < 0) return "-";
-    if(tty == 16) return "ttyS0";
+    if(tty == MX_TTY_SERIAL) return "ttyS0";
     snprintf(buf, n, "pts/%d", tty);
     return buf;
 }
 
-static const char *process_state(const procinfo_t *p) {
-    if(p->killed && p->state != PROC_INFO_STOPPED) return "stopping";
+static const char *process_state(const mx_process_record_t *p) {
+    if((p->flags & MX_PROCESS_KILLED) && p->state != MX_PROCESS_STOPPED) return "stopping";
     switch(p->state) {
-        case PROC_INFO_RUNNING: return p->active_threads ? "running" : "sleeping";
-        case PROC_INFO_NEW: return "new";
+        case MX_PROCESS_RUNNING: return p->active_threads ? "running" : "sleeping";
+        case MX_PROCESS_NEW: return "new";
         default: return "stopped";
     }
 }
 
-static uint64_t memory_kb(const procinfo_t *p) {
+static const char *process_type(const mx_process_record_t *p) {
+    return p->flags & MX_PROCESS_KERNEL ? "kernel" : p->flags & MX_PROCESS_BACKGROUND ? "background" : "program";
+}
+
+static uint64_t memory_kb(const mx_process_record_t *p) {
     return p->image_kb + p->stack_kb + p->heap_kb + p->mapped_kb +
-           p->kernel_stack_kb * (uint64_t)(p->threads > 0 ? p->threads : 1);
+           p->kernel_stack_kb * (p->threads ? p->threads : 1);
 }
 
 static proc_row_t *find_proc(int pid) {
@@ -319,13 +307,13 @@ static int proc_compare(const void *pa, const void *pb) {
         case 1: c = a->p.ppid - b->p.ppid; break;
         case 2: c = strcmp(a->p.name, b->p.name); break;
         case 3: c = strcmp(process_state(&a->p), process_state(&b->p)); break;
-        case 4: c = (a->p.kernel * 2 + a->p.background) - (b->p.kernel * 2 + b->p.background); break;
-        case 5: c = a->p.threads - b->p.threads; break;
+        case 4: c = strcmp(process_type(&a->p), process_type(&b->p)); break;
+        case 5: c = (int)a->p.threads - (int)b->p.threads; break;
         case 6: c = a->cpu_permille - b->cpu_permille; break;
         case 7: c = cmp_u64(a->p.cpu_ms, b->p.cpu_ms); break;
         case 8: c = cmp_u64(memory_kb(&a->p), memory_kb(&b->p)); break;
-        case 9: c = a->p.handles - b->p.handles; break;
-        case 10: c = a->p.open_files - b->p.open_files; break;
+        case 9: c = (int)a->p.handles - (int)b->p.handles; break;
+        case 10: c = (int)a->p.files - (int)b->p.files; break;
         case 11: c = a->p.tty - b->p.tty; break;
     }
     if(c == 0) c = a->p.pid - b->p.pid;
@@ -392,12 +380,39 @@ static int object_compare(const void *pa, const void *pb) {
 
 /* ---- Loading ---- */
 
+/* A list (at most size bytes of it) or one record: how many, -1 on error */
+static int query(mx_handle_t h, uint32_t topic, void *buf, size_t size) {
+    uint32_t n = 0;
+    return mx_object_query(h, topic, buf, size, &n, NULL) == MX_OK ? (int)n : -1;
+}
+
+/* A list about a process: how many. Why there is none goes into *why */
+static int query_process(int pid, uint32_t topic, void *buf, size_t size, const char **why) {
+    mx_handle_t h;
+    mx_status_t st = mx_process_open(system_object, pid, &h);
+    if(st != MX_OK) {
+        if(why) *why = st == MX_ERR_ACCESS_DENIED ? "The process belongs to another user" : "The process has ended";
+        return 0;
+    }
+    int n = query(h, topic, buf, size);
+    mx_handle_close(h);
+    return n < 0 ? 0 : n;
+}
+
+/* The same about the selected process, for a table: none is what it says then */
+static int query_selected(gui_table_t *table, const char *none, uint32_t topic, void *buf, size_t size) {
+    proc_row_t *r = selected_proc();
+    table->empty_text = none;
+    return r ? query_process(r->p.pid, topic, buf, size, &table->empty_text) : 0;
+}
+
 static void load_processes(void) {
-    static procinfo_t list[MAX_PROCS];
-    int n = proc_list(list, MAX_PROCS);
-    if(n < 0 || proc_sysinfo(&sys) != 0) {
+    static mx_process_record_t list[MAX_PROCS];
+    int n = query(system_object, MX_INFO_PROCESSES, list, sizeof(list));
+    if(n < 0 || query(system_object, MX_INFO_SYSTEM, &sys, sizeof(sys)) < 0 ||
+       query(system_object, MX_INFO_MEMORY, &mem, sizeof(mem)) < 0) {
         nprocs = nrows = 0;
-        set_status("Cannot read process information from /proc");
+        set_status("The kernel does not tell about the system");
         return;
     }
     uint64_t span = prev_uptime && sys.uptime_ms > prev_uptime ? sys.uptime_ms - prev_uptime : 0;
@@ -417,7 +432,7 @@ static void load_processes(void) {
 static void build_proc_rows(void) {
     nrows = 0;
     for(int i = 0; i < nprocs; i++)
-        if(show_kernel || !procs[i].p.kernel) rows[nrows++] = procs[i];
+        if(show_kernel || !(procs[i].p.flags & MX_PROCESS_KERNEL)) rows[nrows++] = procs[i];
     if(proc_table.sort_column < 0) proc_table.sort_column = 0;
     qsort(rows, nrows, sizeof(rows[0]), proc_compare);
     int sel = -1;
@@ -432,42 +447,14 @@ static void build_proc_rows(void) {
     gui_table_set_selected(&proc_table, sel);
 }
 
-static void load_sched(void) {
-    static char text[160 * MAX_CPUS + 256];
+static void load_cpus(void) {
+    static mx_cpu_record_t list[MAX_CPUS];
     memcpy(cpus_prev, cpus, sizeof(cpus));
     ncpus_prev = ncpus;
     ncpus = 0;
-    if(read_text("/proc/sched", text, sizeof(text)) < 0) return;
-    char *line = strchr(text, '\n');
-    while(line && line[1]) {
-        line++;
-        if(line[0] >= '0' && line[0] <= '9' && ncpus < MAX_CPUS) {
-            cpu_row_t *c = &cpus[ncpus];
-            memset(c, 0, sizeof(*c));
-            char *p = line;
-            c->id = (int)parse_dec(&p);
-            while(*p == ' ') p++;
-            int k = 0;
-            while(*p && *p != ' ' && k < (int)sizeof(c->running) - 1) c->running[k++] = *p++;
-            uint64_t *nums[] = {NULL, NULL, &c->switches, &c->wakeups, &c->pulled, &c->pushed, &c->idle_ms};
-            uint64_t queued = 0, load = 0;
-            nums[0] = &queued;
-            nums[1] = &load;
-            for(int i = 0; i < 7; i++) {
-                while(*p == ' ') p++;
-                *nums[i] = parse_dec(&p);
-            }
-            c->queued = (int)queued;
-            c->load = (int)load;
-            c->online = 1;
-            ncpus++;
-        } else if(strncmp(line, "Threads:", 8) == 0) {
-            char *p = line + 8;
-            while(*p == ' ') p++;
-            sched_threads = (int)parse_dec(&p);
-        }
-        line = strchr(line, '\n');
-    }
+    int n = query(system_object, MX_INFO_CPUS, list, sizeof(list));
+    for(int i = 0; i < n; i++)
+        if(list[i].flags & MX_CPU_SCHEDULING) cpus[ncpus++].c = list[i];
     /* Busy = the part of the time each CPU was not idle */
     uint64_t span = cpus_prev_uptime && sys.uptime_ms > cpus_prev_uptime ? sys.uptime_ms - cpus_prev_uptime : 0;
     uint64_t idle_sum = 0, span_sum = 0;
@@ -476,12 +463,12 @@ static void load_sched(void) {
         uint64_t idle = 0, s = span;
         int found = 0;
         for(int j = 0; j < ncpus_prev; j++)
-            if(cpus_prev[j].id == c->id && c->idle_ms >= cpus_prev[j].idle_ms) {
-                idle = c->idle_ms - cpus_prev[j].idle_ms;
+            if(cpus_prev[j].c.id == c->c.id && c->c.idle_ms >= cpus_prev[j].c.idle_ms) {
+                idle = c->c.idle_ms - cpus_prev[j].c.idle_ms;
                 found = 1;
             }
         if(!found || !s) {
-            idle = c->idle_ms;
+            idle = c->c.idle_ms;
             s = sys.uptime_ms;
         }
         if(idle > s) idle = s;
@@ -498,24 +485,21 @@ static void load_threads(void) {
     nthreads = 0;
     if(r) {
         static mx_thread_record_t list[MAX_THREADS];
-        uint32_t n = 0;
-        if(mx_process_list_threads(r->p.pid, list, MAX_THREADS, &n) == MX_OK) {
-            if(n > MAX_THREADS) n = MAX_THREADS;
-            uint64_t span = thread_prev_pid == r->p.pid && sys.uptime_ms > thread_prev_uptime
-                            ? sys.uptime_ms - thread_prev_uptime : 0;
-            for(uint32_t i = 0; i < n; i++) {
-                threads[i].t = list[i];
-                uint64_t alive = sys.uptime_ms > list[i].start_ms ? sys.uptime_ms - list[i].start_ms : 0;
-                threads[i].cpu_permille = cpu_since(thread_prev, thread_prev_pid == r->p.pid ? nthread_prev : 0,
-                                                    list[i].tid, list[i].cpu_ms, span, alive);
-            }
-            for(uint32_t i = 0; i < n; i++)
-                thread_prev[i] = (sample_t){list[i].tid, list[i].cpu_ms};
-            nthread_prev = (int)n;
-            thread_prev_pid = r->p.pid;
-            thread_prev_uptime = sys.uptime_ms;
-            nthreads = (int)n;
+        int n = query_selected(&thread_table, NULL, MX_INFO_PROCESS_THREADS, list, sizeof(list));
+        uint64_t span = thread_prev_pid == r->p.pid && sys.uptime_ms > thread_prev_uptime
+                        ? sys.uptime_ms - thread_prev_uptime : 0;
+        for(int i = 0; i < n; i++) {
+            threads[i].t = list[i];
+            uint64_t alive = sys.uptime_ms > list[i].start_ms ? sys.uptime_ms - list[i].start_ms : 0;
+            threads[i].cpu_permille = cpu_since(thread_prev, thread_prev_pid == r->p.pid ? nthread_prev : 0,
+                                                list[i].tid, list[i].cpu_ms, span, alive);
         }
+        for(int i = 0; i < n; i++)
+            thread_prev[i] = (sample_t){list[i].tid, list[i].cpu_ms};
+        nthread_prev = n;
+        thread_prev_pid = r->p.pid;
+        thread_prev_uptime = sys.uptime_ms;
+        nthreads = n;
     }
     if(thread_table.sort_column < 0) thread_table.sort_column = 0;
     qsort(threads, nthreads, sizeof(threads[0]), thread_compare);
@@ -524,20 +508,15 @@ static void load_threads(void) {
 
 /* Every handle of every process (holders of objects, owners of peers) */
 static void load_holds(void) {
-    static mx_process_entry_t list[MAX_PROCS];
-    uint32_t n = 0;
-    nholds = 0;
-    if(mx_system_list_processes(list, MAX_PROCS, &n) != MX_OK) return;
-    if(n > MAX_PROCS) n = MAX_PROCS;
     static mx_handle_record_t buf[MAX_HANDLES];
-    for(uint32_t i = 0; i < n; i++) {
-        uint32_t count = 0;
-        if(mx_process_list_handles(list[i].pid, buf, MAX_HANDLES, &count) != MX_OK) continue;
-        if(count > MAX_HANDLES) count = MAX_HANDLES;
-        for(uint32_t j = 0; j < count && nholds < MAX_HOLDS; j++) {
+    nholds = 0;
+    for(int i = 0; i < nprocs; i++) {
+        const mx_process_record_t *p = &procs[i].p;
+        int count = query_process(p->pid, MX_INFO_PROCESS_HANDLES, buf, sizeof(buf), NULL);
+        for(int j = 0; j < count && nholds < MAX_HOLDS; j++) {
             hold_t *h = &holds[nholds++];
-            h->pid = list[i].pid;
-            snprintf(h->name, sizeof(h->name), "%s", list[i].name);
+            h->pid = p->pid;
+            snprintf(h->name, sizeof(h->name), "%s", p->name);
             h->h = buf[j];
         }
     }
@@ -563,11 +542,7 @@ static void holder_text(char *out, size_t n, uint64_t koid, int skip_pid) {
 }
 
 static void load_handles(void) {
-    proc_row_t *r = selected_proc();
-    nhandles = 0;
-    uint32_t n = 0;
-    if(r && mx_process_list_handles(r->p.pid, handles, MAX_HANDLES, &n) == MX_OK)
-        nhandles = n > MAX_HANDLES ? MAX_HANDLES : (int)n;
+    nhandles = query_selected(&handle_table, "No handles", MX_INFO_PROCESS_HANDLES, handles, sizeof(handles));
     load_holds();
     if(handle_table.sort_column < 0) handle_table.sort_column = 0;
     qsort(handles, nhandles, sizeof(handles[0]), handle_compare);
@@ -575,70 +550,12 @@ static void load_handles(void) {
 }
 
 static void load_maps(void) {
-    static char text[MAX_MAPS * 80];
-    char path[40];
-    proc_row_t *r = selected_proc();
-    nmaps = 0;
-    if(r) {
-        snprintf(path, sizeof(path), "/proc/%d/maps", r->p.pid);
-        if(read_text(path, text, sizeof(text)) >= 0) {
-            char *p = text;
-            while(*p && nmaps < MAX_MAPS) {
-                map_t *m = &maps[nmaps];
-                m->start = parse_hex(&p);
-                if(*p == '-') p++;
-                m->end = parse_hex(&p);
-                while(*p == ' ') p++;
-                int k = 0;
-                while(*p && *p != ' ' && k < 7) m->perm[k++] = *p++;
-                m->perm[k] = 0;
-                while(*p == ' ') p++;
-                m->off = parse_hex(&p);
-                while(*p == ' ') p++;
-                k = 0;
-                while(*p && *p != ' ' && *p != '\n' && k < 15) m->fs[k++] = *p++;
-                m->fs[k] = 0;
-                while(*p == ' ') p++;
-                m->ino = parse_dec(&p);
-                if(m->end > m->start) nmaps++;
-                char *nl = strchr(p, '\n');
-                if(!nl) break;
-                p = nl + 1;
-            }
-        }
-    }
+    nmaps = query_selected(&map_table, "No memory mappings (kernel thread)", MX_INFO_PROCESS_MAPS, maps, sizeof(maps));
     gui_table_set_count(&map_table, nmaps);
 }
 
 static void load_files(void) {
-    static char text[MAX_FILES * 48];
-    char path[40];
-    proc_row_t *r = selected_proc();
-    nfiles = 0;
-    if(r) {
-        snprintf(path, sizeof(path), "/proc/%d/fd", r->p.pid);
-        if(read_text(path, text, sizeof(text)) >= 0) {
-            char *p = text;
-            while(*p && nfiles < MAX_FILES) {
-                file_t *f = &files[nfiles];
-                f->fd = (int)parse_dec(&p);
-                while(*p == ' ') p++;
-                int k = 0;
-                while(*p && *p != ' ' && k < 3) f->mode[k++] = *p++;
-                f->mode[k] = 0;
-                while(*p == ' ') p++;
-                k = 0;
-                while(*p && *p != ' ' && *p != '\n' && k < 15) f->fs[k++] = *p++;
-                f->fs[k] = 0;
-                while(*p == ' ') p++;
-                f->ino = parse_dec(&p);
-                nfiles++;
-                char *nl = strchr(p, '\n');
-                if(!nl) break;
-                p = nl + 1;
-            }
-        }
-    }
+    nfiles = query_selected(&file_table, "No open files", MX_INFO_PROCESS_FILES, files, sizeof(files));
     gui_table_set_count(&file_table, nfiles);
 }
 
@@ -673,7 +590,7 @@ static void load_general(void) {
     kv->n = 0;
     proc_row_t *r = selected_proc();
     if(r) {
-        procinfo_t *p = &r->p;
+        mx_process_record_t *p = &r->p;
         char a[64], b[64], c[160];
         kv_heading(kv, "Process");
         kv_add(kv, "Name", "%s", p->name);
@@ -681,10 +598,10 @@ static void load_general(void) {
         kv_add(kv, "Parent", "%d (%s)", p->ppid, p->ppid ? proc_name(p->ppid) : "kernel");
         kv_add(kv, "Process group / session", "%d / %d", p->pgid, p->sid);
         kv_add(kv, "Terminal", "%s%s", tty_name(p->tty, a, sizeof(a)),
-               p->tty >= 0 ? (p->foreground ? ", foreground" : ", background") : "");
+               p->tty >= 0 ? (p->flags & MX_PROCESS_FOREGROUND ? ", foreground" : ", background") : "");
         kv_add(kv, "State", "%s", process_state(p));
-        kv_add(kv, "Type", "%s", p->kernel ? "kernel thread" : p->background ? "background program" : "program");
-        kv_add(kv, "Working directory", "%s", p->cwd[0] ? p->cwd : "-");
+        kv_add(kv, "Type", "%s", process_type(p));
+        kv_add(kv, "Working directory", "%s", p->cwd);
         kv_heading(kv, "CPU");
         fmt_pct(a, sizeof(a), r->cpu_permille);
         kv_add(kv, "CPU now", "%s", a);
@@ -695,7 +612,7 @@ static void load_general(void) {
         fmt_ms(a, sizeof(a), p->start_ms);
         fmt_ms(b, sizeof(b), sys.uptime_ms > p->start_ms ? sys.uptime_ms - p->start_ms : 0);
         kv_add(kv, "Started", "at %s of uptime, running for %s", a, b);
-        kv_add(kv, "Threads", "%d (%d running or ready)", p->threads, p->active_threads);
+        kv_add(kv, "Threads", "%u (%u running or ready)", p->threads, p->active_threads);
         kv_heading(kv, "Memory");
         kv_kb(kv, "Total", memory_kb(p));
         kv_kb(kv, "Program image", p->image_kb);
@@ -703,10 +620,10 @@ static void load_general(void) {
         kv_kb(kv, "Main stack", p->stack_kb);
         kv_kb(kv, "Mapped (mmap)", p->mapped_kb);
         fmt_kb(a, sizeof(a), p->kernel_stack_kb);
-        kv_add(kv, "Kernel stacks", "%s x %d", a, p->threads > 0 ? p->threads : 1);
+        kv_add(kv, "Kernel stacks", "%s x %u", a, p->threads ? p->threads : 1);
         kv_heading(kv, "Resources");
-        kv_add(kv, "Handles", "%d", p->handles);
-        kv_add(kv, "Open files", "%d", p->open_files);
+        kv_add(kv, "Handles", "%u", p->handles);
+        kv_add(kv, "Open files", "%u", p->files);
         kv_heading(kv, "Signals");
         fmt_sigset(c, sizeof(c), p->sig_pending);
         kv_add(kv, "Pending", "%s", c);
@@ -745,10 +662,9 @@ static void build_holder_rows(void) {
 }
 
 static void load_objects(void) {
-    uint32_t n = 0;
-    mx_object_get_stats(&obj_stats);
-    if(mx_object_list(objects, MAX_OBJECTS, &n) != MX_OK) n = 0;
-    nobjects_all = n > MAX_OBJECTS ? MAX_OBJECTS : (int)n;
+    query(system_object, MX_INFO_OBJECT_STATS, &obj_stats, sizeof(obj_stats));
+    nobjects_all = query(system_object, MX_INFO_OBJECTS, objects, sizeof(objects));
+    if(nobjects_all < 0) nobjects_all = 0;
     load_holds();
     gui_table_set_count(&type_table, MX_OBJ_TYPE_COUNT);
     gui_widget_invalidate(&type_table.widget);
@@ -760,17 +676,18 @@ static void load_memory(void) {
     kv_t *kv = &memory_kv;
     kv->n = 0;
     kv_heading(kv, "Physical memory");
-    kv_kb(kv, "Installed (firmware)", sys.mem_installed_kb);
-    kv_kb(kv, "Managed by the kernel", sys.mem_total_kb);
-    kv_kb(kv, "Used", sys.mem_total_kb - sys.mem_free_kb);
-    kv_kb(kv, "Free", sys.mem_free_kb);
+    kv_kb(kv, "Installed (firmware)", mem.installed_kb);
+    kv_kb(kv, "Managed by the kernel", mem.total_kb);
+    kv_kb(kv, "Used", mem.total_kb - mem.free_kb);
+    kv_kb(kv, "Free", mem.free_kb);
     kv_add(kv, "Page size", "%u B", sys.page_size);
     kv_heading(kv, "Kernel");
-    kv_kb(kv, "Kernel area", sys.mem_kernel_kb);
-    kv_kb(kv, "Kernel image", sys.kernel_image_kb);
-    kv_kb(kv, "Kernel heap", sys.kernel_heap_kb);
-    kv_kb(kv, "Kernel heap used", sys.kernel_heap_used_kb);
-    kv_kb(kv, "Framebuffer", sys.framebuffer_kb);
+    kv_kb(kv, "Kernel area", mem.kernel_area_kb);
+    kv_kb(kv, "Kernel image", mem.kernel_image_kb);
+    kv_kb(kv, "Kernel heap", mem.kernel_heap_kb);
+    kv_kb(kv, "Kernel heap used", mem.kernel_heap_used_kb);
+    kv_kb(kv, "Page cache", mem.page_cache_kb);
+    kv_kb(kv, "Framebuffer", mem.framebuffer_kb);
     kv_heading(kv, "Processes");
     uint64_t image = 0, heap = 0, stack = 0, mapped = 0;
     for(int i = 0; i < nprocs; i++) {
@@ -787,90 +704,77 @@ static void load_memory(void) {
     gui_widget_invalidate(&memory_table.widget);
 }
 
-/* "Key:   value" lines of a /proc file (continuation lines are skipped) */
-static void kv_from_file(kv_t *kv, const char *path) {
-    static char text[8192];
-    if(read_text((char *)path, text, sizeof(text)) < 0) return;
-    char *line = text;
-    while(*line) {
-        char *nl = strchr(line, '\n');
-        if(nl) *nl = 0;
-        char *colon = strchr(line, ':');
-        if(line[0] != ' ' && colon && colon - line < 39) {
-            *colon = 0;
-            char *v = colon + 1;
-            while(*v == ' ') v++;
-            kv_add(kv, line, "%s", v);
-        }
-        if(!nl) break;
-        line = nl + 1;
+static void add_timers(kv_t *kv) {
+    mx_timer_info_t t;
+    if(query(system_object, MX_INFO_TIMER, &t, sizeof(t)) < 0) return;
+    kv_heading(kv, "Clock and timers");
+    kv_add(kv, "Clock source", "%s, %lu Hz, resolution %u ns", t.clock_source, t.clock_hz, t.resolution_ns);
+    kv_add(kv, "Event timer", "%s", t.event_timer);
+    kv_add(kv, "TSC", "%lu Hz (%s), %s, CPUs %s", t.tsc_hz, t.tsc_from,
+           t.flags & MX_TIMER_TSC_INVARIANT ? "invariant" : "not invariant",
+           t.flags & MX_TIMER_TSC_IN_STEP ? "in step" : "NOT in step");
+    if(t.lapic_hz) kv_add(kv, "Local APIC timer", "%lu Hz", t.lapic_hz);
+    if(t.hpet_hz)
+        kv_add(kv, "HPET", "%lu Hz, %d bit counter, %u comparators", t.hpet_hz,
+               t.flags & MX_TIMER_HPET_64BIT ? 64 : 32, t.hpet_comparators);
+    else
+        kv_add(kv, "HPET", "none");
+    if(t.pm_timer_port) kv_add(kv, "ACPI PM timer", "port 0x%x, %u bit", t.pm_timer_port, t.pm_timer_bits);
+    kv_add(kv, "Interrupts between CPUs", "%s", t.flags & MX_TIMER_IPI_OK ? "work" :
+           t.flags & MX_TIMER_LOCAL_APIC ? "failed" : "no local APIC");
+    kv_add(kv, "Watchdog", "%s, %lu NMIs", t.flags & MX_TIMER_WATCHDOG ? "on" : "off", t.nmis);
+    for(int i = 0; i < ncpus; i++) {
+        const mx_cpu_record_t *c = &cpus[i].c;
+        char name[16];
+        snprintf(name, sizeof(name), "CPU %u", c->id);
+        kv_add(kv, name, "APIC id %u, package %u, core %u, thread %u; %lu timer interrupts, %lu interrupts", c->apic_id,
+               c->package_id, c->core_id, c->smt_id, c->timer_interrupts, c->interrupts);
     }
 }
 
+static void add_random(kv_t *kv) {
+    mx_random_info_t r;
+    if(query(system_object, MX_INFO_RANDOM, &r, sizeof(r)) < 0) return;
+    kv_heading(kv, "Random numbers");
+    if(r.flags & MX_RANDOM_READY)
+        kv_add(kv, "Ready", "yes (%s, %lu ms after boot)", r.ready_by, r.ready_ms);
+    else
+        kv_add(kv, "Ready", "no");
+    kv_add(kv, "Pool", "%u of %u bits credited", r.pool_bits, r.pool_size_bits);
+    kv_add(kv, "CPU generator", "%s%s%s", r.flags & MX_RANDOM_RDSEED ? "RDSEED " : "",
+           r.flags & MX_RANDOM_RDRAND ? "RDRAND" : "none", r.flags & MX_RANDOM_CPU_TRUSTED ? "" : " (not trusted)");
+    kv_add(kv, "CPU jitter", "%lu samples, %lu bits", r.jitter_samples, r.jitter_bits);
+    kv_add(kv, "Interrupts", "%lu times", r.interrupt_dumps);
+    kv_add(kv, "Input events", "%lu", r.input_events);
+    kv_add(kv, "Bytes of devices / programs", "%lu / %lu", r.device_bytes, r.user_bytes);
+    kv_add(kv, "Reseeds", "%lu, the last %lu ms ago", r.reseeds, r.reseeded_ago_ms);
+}
+
 static void load_kernel(void) {
-    static char version[128];
     kv_t *kv = &kernel_kv;
     kv->n = 0;
     char a[32];
+    mx_display_info_t screen;
     kv_heading(kv, "System");
-    if(read_text("/proc/version", version, sizeof(version)) > 0) {
-        char *nl = strchr(version, '\n');
-        if(nl) *nl = 0;
-        kv_add(kv, "Version", "%s", version);
-    }
+    kv_add(kv, "Version", "%s", sys.version);
     fmt_ms(a, sizeof(a), sys.uptime_ms);
     kv_add(kv, "Uptime", "%s", a);
     kv_add(kv, "CPUs scheduling", "%d", ncpus);
-    kv_add(kv, "Processes / threads", "%u / %d", sys.nproc, sched_threads);
+    kv_add(kv, "Processes / threads", "%u / %u", sys.processes, sys.threads);
     kv_add(kv, "Kernel objects", "%u", obj_stats.total);
-    if(sys.screen_bpp)
-        kv_add(kv, "Screen", "%u x %u, %u bpp", sys.screen_width, sys.screen_height, sys.screen_bpp);
+    if(query(system_object, MX_INFO_DISPLAY, &screen, sizeof(screen)) > 0 && screen.bpp)
+        kv_add(kv, "Screen", "%u x %u, %u bpp", screen.width, screen.height, screen.bpp);
     else
         kv_add(kv, "Screen", "text mode");
-    kv_heading(kv, "Clock and timers (/proc/timer)");
-    kv_from_file(kv, "/proc/timer");
-    kv_heading(kv, "Random numbers (/proc/random)");
-    kv_from_file(kv, "/proc/random");
+    add_timers(kv);
+    add_random(kv);
     gui_table_set_count(&kernel_table, kv->n);
     gui_widget_invalidate(&kernel_table.widget);
 }
 
 static void load_irqs(void) {
-    static char text[MAX_IRQS * (24 + 11 * MAX_CPUS)];
-    nirqs = 0;
-    if(read_text("/proc/interrupts", text, sizeof(text)) < 0) {
-        gui_table_set_count(&irq_table, 0);
-        return;
-    }
-    /* Header: "Vector Total CPU0 CPU1 ... To Source": one number per CPU */
-    int cpu_cols = 0;
-    char *line = text, *nl = strchr(line, '\n');
-    for(char *p = line; nl && p < nl; p++)
-        if(strncmp(p, "CPU", 3) == 0) cpu_cols++;
-    while(nl && nirqs < MAX_IRQS) {
-        line = nl + 1;
-        nl = strchr(line, '\n');
-        if(nl) *nl = 0;
-        if(strncmp(line, "0x", 2) != 0) continue;
-        irq_t *q = &irqs[nirqs];
-        char *p = line;
-        int k = 0;
-        while(*p && *p != ' ' && k < 7) q->vector[k++] = *p++;
-        q->vector[k] = 0;
-        while(*p == ' ') p++;
-        q->total = parse_dec(&p);
-        for(int i = 0; i < cpu_cols; i++) {
-            while(*p == ' ') p++;
-            parse_dec(&p);
-        }
-        while(*p == ' ') p++;
-        k = 0;
-        while(*p && *p != ' ' && k < 7) q->to[k++] = *p++;
-        q->to[k] = 0;
-        while(*p == ' ') p++;
-        snprintf(q->source, sizeof(q->source), "%s", p);
-        nirqs++;
-    }
+    nirqs = query(system_object, MX_INFO_INTERRUPTS, irqs, sizeof(irqs));
+    if(nirqs < 0) nirqs = 0;
     gui_table_set_count(&irq_table, nirqs);
     gui_widget_invalidate(&irq_table.widget);
 }
@@ -881,14 +785,14 @@ static void update_summary(void) {
     char text[80];
     snprintf(text, sizeof(text), "CPU %s  (%d CPUs)", s, ncpus);
     gui_meter_set(&cpu_meter, cpu_total_permille, text);
-    uint64_t used = sys.mem_total_kb > sys.mem_free_kb ? sys.mem_total_kb - sys.mem_free_kb : 0;
+    uint64_t used = mem.total_kb > mem.free_kb ? mem.total_kb - mem.free_kb : 0;
     snprintf(text, sizeof(text), "Memory %lu / %lu MB", (unsigned long)(used / 1024),
-             (unsigned long)(sys.mem_total_kb / 1024));
-    gui_meter_set(&mem_meter, sys.mem_total_kb ? (int)(used * 1000 / sys.mem_total_kb) : 0, text);
+             (unsigned long)(mem.total_kb / 1024));
+    gui_meter_set(&mem_meter, mem.total_kb ? (int)(used * 1000 / mem.total_kb) : 0, text);
     fmt_ms(s, sizeof(s), sys.uptime_ms);
     snprintf(summary_text, sizeof(summary_text),
-             "Processes %d   Threads %d   Kernel objects %u   Uptime %s",
-             nprocs, sched_threads, obj_stats.total, s);
+             "Processes %d   Threads %u   Kernel objects %u   Uptime %s",
+             nprocs, sys.threads, obj_stats.total, s);
     gui_widget_invalidate(&summary_label.widget);
 }
 
@@ -916,8 +820,9 @@ static void load_view(void) {
 
 static void refresh(void) {
     load_processes();
-    load_sched();
-    if(main_tabs.selected != TAB_OBJECTS) mx_object_get_stats(&obj_stats);
+    load_cpus();
+    if(main_tabs.selected != TAB_OBJECTS)
+        query(system_object, MX_INFO_OBJECT_STATS, &obj_stats, sizeof(obj_stats));
     build_proc_rows();
     load_view();
     update_summary();
@@ -935,28 +840,28 @@ static void update_mode(void) {
 
 static void proc_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint32_t *color) {
     (void)t;
-    procinfo_t *p = &rows[row].p;
+    mx_process_record_t *p = &rows[row].p;
     switch(col) {
         case 0: snprintf(buf, n, "%d", p->pid); break;
         case 1: snprintf(buf, n, "%d", p->ppid); *color = C_MUTED; break;
         case 2: snprintf(buf, n, "%s", p->name); break;
         case 3:
             snprintf(buf, n, "%s", process_state(p));
-            *color = p->killed ? C_RED : p->state == PROC_INFO_RUNNING && p->active_threads ? C_GREEN : C_MUTED;
+            *color = p->flags & MX_PROCESS_KILLED ? C_RED : p->state == MX_PROCESS_RUNNING && p->active_threads ? C_GREEN : C_MUTED;
             break;
         case 4:
-            snprintf(buf, n, "%s", p->kernel ? "kernel" : p->background ? "background" : "program");
+            snprintf(buf, n, "%s", process_type(p));
             *color = C_MUTED;
             break;
-        case 5: snprintf(buf, n, "%d", p->threads); break;
+        case 5: snprintf(buf, n, "%u", p->threads); break;
         case 6:
             fmt_pct(buf, n, rows[row].cpu_permille);
             if(rows[row].cpu_permille >= 500) *color = C_YELLOW;
             break;
         case 7: fmt_ms(buf, n, p->cpu_ms); break;
         case 8: fmt_kb(buf, n, memory_kb(p)); break;
-        case 9: snprintf(buf, n, "%d", p->handles); break;
-        case 10: snprintf(buf, n, "%d", p->open_files); break;
+        case 9: snprintf(buf, n, "%u", p->handles); break;
+        case 10: snprintf(buf, n, "%u", p->files); break;
         case 11: {
             char tmp[16];
             snprintf(buf, n, "%s", tty_name(p->tty, tmp, sizeof(tmp)));
@@ -1011,7 +916,7 @@ static void thread_cell(gui_table_t *t, int row, int col, char *buf, size_t n, u
                 snprintf(buf, n, "-");
                 *color = C_MUTED;
             } else if(x->timeout_ms >= 0) {
-                snprintf(buf, n, "%s, %d ms left", x->wait, x->timeout_ms);
+                snprintf(buf, n, "%s, %ld ms left", x->wait, x->timeout_ms);
             } else {
                 snprintf(buf, n, "%s", x->wait);
             }
@@ -1097,16 +1002,17 @@ static void handle_cell(gui_table_t *t, int row, int col, char *buf, size_t n, u
 
 static void map_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint32_t *color) {
     (void)t;
-    map_t *m = &maps[row];
+    mx_map_record_t *m = &maps[row];
     switch(col) {
         case 0: snprintf(buf, n, "%016lx", (unsigned long)m->start); break;
         case 1: snprintf(buf, n, "%016lx", (unsigned long)m->end); break;
         case 2: fmt_kb(buf, n, (m->end - m->start) / 1024); break;
-        case 3: snprintf(buf, n, "%s", m->perm); break;
-        case 4: snprintf(buf, n, "%lx", (unsigned long)m->off); *color = C_MUTED; break;
+        case 3: snprintf(buf, n, "%c%c%c%c", m->prot & MX_VM_PERM_READ ? 'r' : '-', m->prot & MX_VM_PERM_WRITE ? 'w' : '-',
+                         m->prot & MX_VM_PERM_EXECUTE ? 'x' : '-', m->flags & MX_MAP_SHARED ? 's' : 'p'); break;
+        case 4: snprintf(buf, n, "%lx", (unsigned long)m->offset); *color = C_MUTED; break;
         case 5:
-            if(!strcmp(m->fs, "anon")) snprintf(buf, n, "anonymous memory");
-            else if(!strcmp(m->fs, "device")) snprintf(buf, n, "device memory");
+            if(m->flags & MX_MAP_DEVICE) snprintf(buf, n, "device memory");
+            else if(!m->fs[0]) snprintf(buf, n, "anonymous memory");
             else snprintf(buf, n, "%s, inode %lu", m->fs, (unsigned long)m->ino);
             break;
     }
@@ -1126,10 +1032,10 @@ static const char *file_kind(const char *fs) {
 
 static void file_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint32_t *color) {
     (void)t;
-    file_t *f = &files[row];
+    mx_file_record_t *f = &files[row];
     switch(col) {
         case 0: snprintf(buf, n, "%d", f->fd); break;
-        case 1: snprintf(buf, n, "%s", f->mode); break;
+        case 1: snprintf(buf, n, "%s%s", f->mode & MX_FILE_READ ? "r" : "-", f->mode & MX_FILE_WRITE ? "w" : "-"); break;
         case 2: snprintf(buf, n, "%s", f->fs); *color = C_ACCENT; break;
         case 3: snprintf(buf, n, "%lu", (unsigned long)f->ino); break;
         case 4:
@@ -1204,22 +1110,22 @@ static void holder_cell(gui_table_t *t, int row, int col, char *buf, size_t n, u
 
 static void cpu_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint32_t *color) {
     (void)t;
-    cpu_row_t *c = &cpus[row];
+    mx_cpu_record_t *c = &cpus[row].c;
     switch(col) {
-        case 0: snprintf(buf, n, "%d", c->id); break;
+        case 0: snprintf(buf, n, "%u", c->id); break;
         case 1:
-            fmt_pct(buf, n, c->busy_permille);
-            if(c->busy_permille >= 800) *color = C_YELLOW;
+            fmt_pct(buf, n, cpus[row].busy_permille);
+            if(cpus[row].busy_permille >= 800) *color = C_YELLOW;
             break;
         case 2:
             snprintf(buf, n, "%s", c->running);
-            if(!strcmp(c->running, "-")) {
+            if(!c->running[0]) {
                 snprintf(buf, n, "idle");
                 *color = C_MUTED;
             }
             break;
-        case 3: snprintf(buf, n, "%d", c->queued); break;
-        case 4: snprintf(buf, n, "%d", c->load); break;
+        case 3: snprintf(buf, n, "%u", c->queued); break;
+        case 4: snprintf(buf, n, "%u", c->load); break;
         case 5: snprintf(buf, n, "%lu", (unsigned long)c->switches); break;
         case 6: snprintf(buf, n, "%lu", (unsigned long)c->wakeups); break;
         case 7: snprintf(buf, n, "%lu / %lu", (unsigned long)c->pulled, (unsigned long)c->pushed); break;
@@ -1229,12 +1135,16 @@ static void cpu_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint
 
 static void irq_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint32_t *color) {
     (void)t;
-    irq_t *q = &irqs[row];
+    mx_interrupt_record_t *q = &irqs[row];
     switch(col) {
-        case 0: snprintf(buf, n, "%s", q->vector); break;
-        case 1: snprintf(buf, n, "%lu", (unsigned long)q->total); break;
-        case 2: snprintf(buf, n, "%s", q->to); *color = C_MUTED; break;
-        case 3: snprintf(buf, n, "%s", q->source); break;
+        case 0: snprintf(buf, n, "0x%02x", q->vector); break;
+        case 1: snprintf(buf, n, "%lu", (unsigned long)q->count); break;
+        case 2:
+            if(q->target_cpu >= 0) snprintf(buf, n, "%d", q->target_cpu);
+            else snprintf(buf, n, "-");
+            *color = C_MUTED;
+            break;
+        case 3: snprintf(buf, n, "%s", q->name); break;
     }
 }
 
@@ -1310,7 +1220,7 @@ static void show_process(int pid, int detail) {
         set_status("Process %d is gone", pid);
         return;
     }
-    if(!show_kernel && find_proc(pid)->p.kernel) {
+    if(!show_kernel && (find_proc(pid)->p.flags & MX_PROCESS_KERNEL)) {
         show_kernel = 1;
         build_proc_rows();
     }
@@ -1359,8 +1269,8 @@ static void sub_tab_changed(gui_tabs_t *t, int index) {
     load_view();
 }
 
-static int may_signal(const procinfo_t *p) {
-    return p && !p->kernel && p->pid != 1;
+static int may_signal(const mx_process_record_t *p) {
+    return p && !(p->flags & MX_PROCESS_KERNEL) && p->pid != 1;
 }
 
 static void send_signal(int sig) {
@@ -1656,7 +1566,7 @@ static void build(void) {
     proc_table.select = proc_selected;
     proc_table.activate = proc_activated;
     proc_table.sort = proc_sorted;
-    proc_table.empty_text = "Cannot read /proc";
+    proc_table.empty_text = "The kernel does not tell about processes";
     proc_table.widget.context_menu = proc_context;
     gui_widget_attach(&proc_page.widget, &proc_table.widget);
     gui_widget_place(&proc_table.widget, (gui_place_t){GUI_START(0), GUI_START(0), GUI_END(0), GUI_EDGE(480, 0)});
@@ -1679,11 +1589,8 @@ static void build(void) {
     handle_table.sort_column = 0;
     handle_table.sort = handle_sorted;
     handle_table.activate = handle_activated;
-    handle_table.empty_text = "No handles";
     table(&map_table, COLUMNS(map_columns), map_cell, NULL);
-    map_table.empty_text = "No memory mappings (kernel thread)";
     table(&file_table, COLUMNS(file_columns), file_cell, NULL);
-    file_table.empty_text = "No open files";
     gui_table_t *details[] = {&general_table, &thread_table, &handle_table, &map_table, &file_table};
     const char *detail_names[] = {"General", "Threads", "Handles", "Memory", "Files"};
     for(int i = 0; i < 5; i++) {
@@ -1730,7 +1637,7 @@ static void build(void) {
     table(&cpu_table, COLUMNS(cpu_columns), cpu_cell, NULL);
     table(&memory_table, COLUMNS(kv_columns), kv_cell, &memory_kv);
     table(&irq_table, COLUMNS(irq_columns), irq_cell, NULL);
-    irq_table.empty_text = "Cannot read /proc/interrupts";
+    irq_table.empty_text = "No interrupts";
     table(&kernel_table, COLUMNS(kv_columns), kv_cell, &kernel_kv);
     gui_table_t *sys_tables[] = {&cpu_table, &memory_table, &irq_table, &kernel_table};
     const char *sys_names[] = {"CPUs", "Memory", "Interrupts", "Kernel"};
@@ -1764,6 +1671,11 @@ static void key(const gui_event_t *ev) {
 }
 
 int main(void) {
+    mx_status_t st = mx_system_open(&system_object);
+    if(st != MX_OK) {
+        printf("procmon: cannot look at the system: %s\n", strerror(mx_status_to_errno(st)));
+        return 1;
+    }
     if(gui_connect() < 0) {
         printf("procmon: cannot connect to compositor: %s\n", strerror(errno));
         return 1;

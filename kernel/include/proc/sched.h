@@ -20,7 +20,6 @@
 
 #include <proc/proc.h>
 #include <proc/spinlock.h>
-#include <fs/textbuf.h>
 
 process_t *get_cur_proc();
 thread_t *get_cur_thread();     // the thread that runs this code
@@ -75,8 +74,8 @@ size_t sched_affinity_size(void);
 void sched_copy_affinity(thread_t *dst, thread_t *src);
 void sched_init();
 int get_nproc();
-int sched_proc_cpu(int pid);    // CPU of its main thread (now or last), -1 if none
 int get_nthreads();
-void sched_text(textbuf_t *t);  // /proc/sched
+struct info_buf;
+void sched_cpus_list(struct info_buf *b);   // MX_INFO_CPUS
 
 #endif

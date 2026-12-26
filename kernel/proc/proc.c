@@ -17,7 +17,6 @@
 
 #include <drivers/random.h>
 #include <proc/spinlock.h>
-#include <shared/sysinfo.h>
 #include <fs/vfs.h>
 #include <proc/proc.h>
 #include <drivers/io.h>

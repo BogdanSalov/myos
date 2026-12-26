@@ -18,7 +18,5 @@ mx_status_t mx_surface_get_vmo(mx_handle_t surface, mx_rights_t rights, mx_handl
 }
 
 mx_status_t mx_surface_get_info(mx_handle_t surface, mx_surface_info_t *out) {
-    if(out == 0)
-        return MX_ERR_INVALID_ARGS;
-    return mx_st(mx_syscall2(MX_SYS_SURFACE_INFO, surface, out));
+    return mx_query_one(surface, MX_INFO_SURFACE, out, sizeof(*out));
 }

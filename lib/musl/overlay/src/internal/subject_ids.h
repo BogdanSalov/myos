@@ -12,19 +12,22 @@
 #include <stdint.h>
 #include "syscall.h"
 
-#define SYS_subject_info 1072
+// object_query with MX_INFO_SUBJECT about the caller's own subject: numbers and
+// mx_subject_info_t of kernel/include/shared/object_info.h (checked by
+// lib/libsys/abi-check.c)
+#define SYS_object_query 1120
+#define INFO_SUBJECT 0x400021
 
-// h_subject_info_t of kernel/include/shared/handle.h
 struct subject_info {
 	uint64_t koid, parent_koid, badge;
-	uint32_t privs, nrules;
+	uint32_t privs, num_rules;
 	char name[32];
 };
 
 static inline uint64_t subject_ids(void)
 {
 	struct subject_info i;
-	return __syscall(SYS_subject_info, 0, &i) ? (uint64_t)-1 : i.badge;
+	return __syscall(SYS_object_query, 0, INFO_SUBJECT, &i, sizeof i, 0) ? (uint64_t)-1 : i.badge;
 }
 
 #define subject_uid() ((uid_t)subject_ids())

@@ -59,6 +59,15 @@ mx_status_t netd_client_get_routes(netd_client_t *client, netd_route_t *routes,
 mx_status_t netd_client_route(netd_client_t *client, const char *name,
                               uint32_t ifindex, const netd_route_t *route, int add);
 
+/* What the kernel's stack has now. A long list comes in parts: ask again from
+ * first + *count while that is below *total */
+mx_status_t netd_client_get_sockets(netd_client_t *client, uint32_t first, netd_socket_t *sockets,
+                                    uint32_t capacity, uint32_t *count, uint32_t *total);
+mx_status_t netd_client_get_neighbors(netd_client_t *client, uint32_t first, netd_neighbor_t *neighbors,
+                                      uint32_t capacity, uint32_t *count, uint32_t *total);
+/* Counters of the protocols since boot */
+mx_status_t netd_client_get_stats(netd_client_t *client, net_stats_t *stats);
+
 /* DNS */
 mx_status_t netd_client_get_dns(netd_client_t *client, netd_dns_config_t *config);
 mx_status_t netd_client_set_dns(netd_client_t *client, const netd_dns_config_t *config);
@@ -115,6 +124,9 @@ uint32_t netd_prefix_mask(unsigned prefix_len);
 int netd_mask_prefix(uint32_t mask);
 
 /* Presentation helpers shared by the network tools. */
+/* "LISTEN", "ESTABLISHED"... of NETD_TCP_*; "REACHABLE"... of NETD_NEIGHBOR_* */
+const char *netd_tcp_state_text(uint32_t state);
+const char *netd_neighbor_state_text(uint32_t state);
 const char *netd_mode_text(uint32_t mode);
 const char *netd_dhcp_state_text(uint32_t state);
 const char *netd_wifi_security_text(uint8_t security);

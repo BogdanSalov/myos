@@ -128,11 +128,7 @@ int devfs_register(const char *name, const file_ops_t *ops, uint64_t size, void 
 /* ------------------------------------------------------------------------- */
 
 static void pci_name(int i, char *out, int len) {
-    pci_dev_t *d = pci_get(i);
-    if(d->segment)
-        snprintf(out, len, "%04x:%02x:%02x.%x", d->segment, d->bus, d->dev, d->func);
-    else
-        snprintf(out, len, "%02x:%02x.%x", d->bus, d->dev, d->func);
+    pci_dev_name(pci_get(i), out, len);
 }
 
 static uint64_t pci_size(int i) {

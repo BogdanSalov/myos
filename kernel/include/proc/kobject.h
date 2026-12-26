@@ -5,7 +5,6 @@
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
 #include <shared/handle.h>
-#include <fs/textbuf.h>
 
 /*
  * Kernel objects behind handles (kernel/include/shared/handle.h for the user side).
@@ -61,7 +60,7 @@ typedef struct sigsrc {
  */
 void sigsrc_notify(sigsrc_t *src, uint32_t may_set);
 
-// What describe() fills in for /proc/<pid>/handles
+// What describe() fills in for people to read (mx_handle_record_t, mx_object_record_t)
 typedef struct kobj_desc {
     uint64_t peer;                  // a related object's koid (channel: the other end), 0: none
     char info[48];                  // the type's details ("queued=2", "pid=12"...), "" for none
@@ -99,7 +98,7 @@ typedef struct kobject {
 } kobject_t;
 
 // H_TYPE_* values are below this (the per-type counters)
-#define KOBJ_TYPES      16
+#define KOBJ_TYPES      MX_OBJ_TYPE_COUNT
 
 // refs = 1 (the caller's), handles = 0
 void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t signals);
@@ -190,12 +189,10 @@ int kobj_wait_signal(kobject_t *o, uint32_t mask, int64_t timeout_ns, const char
 const char *kobj_type_name(uint32_t type);
 // d for o: zeroed, then ops->describe (no locks held, o referenced)
 void kobj_describe(kobject_t *o, kobj_desc_t *d);
-/*
- * /proc/kobjects: live and created objects per type, then one line per live
- * object (koid type refs handles signals peer info; peer and info from
- * describe, like /proc/<pid>/handles). The signals are the stored word only
- * (the list lock is held while copying: get_signals can't run there)
- */
-void kobj_text(textbuf_t *t);
+// Every live object, the oldest first (MX_INFO_OBJECTS). The signals are the stored
+// word only: the state of a file isn't asked for
+struct info_buf;
+void kobj_list(struct info_buf *b);
+void kobj_stats(struct info_buf *b);        // MX_INFO_OBJECT_STATS
 
 #endif

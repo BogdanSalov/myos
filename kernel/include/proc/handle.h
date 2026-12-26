@@ -14,6 +14,7 @@
  */
 
 struct proc;
+struct info_buf;
 
 #define HANDLE_MAX      1024
 
@@ -59,13 +60,8 @@ struct handle_table *handle_table_detach(struct proc *p, int dead);
 int handle_count(struct proc *p);
 void handle_table_free(struct handle_table *t);
 
-/*
- * /proc/<pid>/handles: a header, then one line per handle: value, type,
- * koid, rights (letters rwmdtWsk, '-' for a missing one), signals now, the
- * object's handle count, the peer's koid ("-": none), the type's details.
- * -ENOENT: no such process
- */
-int handle_text(int pid, textbuf_t *t);
+// MX_INFO_PROCESS_HANDLES
+int process_handles(struct proc *p, struct info_buf *b);
 
 // The system calls (kernel/arch/x86_64/syscall.c tables)
 uint64_t sys_h_close(uint64_t h);
@@ -76,7 +72,6 @@ uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout);
 uint64_t sys_h_signal(uint64_t h, uint64_t clear, uint64_t set);
 uint64_t sys_h_signal_wait(uint64_t h, uint64_t clear, uint64_t set, uint64_t items, uint64_t count,
                            uint64_t timeout);
-uint64_t sys_h_info(uint64_t h, uint64_t info);
 uint64_t sys_event_create(uint64_t flags);
 
 #endif

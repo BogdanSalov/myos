@@ -2,42 +2,23 @@
 #include <sys/mount.h>
 
 /*
- * mount                         the mounted filesystems (/proc/mounts)
+ * mount                         the mounted filesystems
  * mount [-t type] <disk> <dir>  attaches a disk ("sdb", "/dev/fda") or tmpfs to a
  *                               directory: mount fda /mnt/fda, mount -t tmpfs x /mnt/ram.
  *                               ext4 also by partition: mount sdb2 /mnt/linux
  * umount <dir>                  detaches it (refused while files are open there)
- * The disks are listed in /proc/disks and /dev
+ * The disks are listed in /dev
  */
 static int list() {
-    static char text[4096];
-    if(read_text("/proc/mounts", text, sizeof(text)) < 0) {
-        fail("mount", "/proc/mounts");
+    uint32_t n;
+    mx_mount_record_t *m = system_list(MX_INFO_MOUNTS, &n);
+    if(m == NULL) {
+        fail("mount", "list");
         return 1;
     }
     printf("%-10s %-20s %-8s %s\n", "Source", "Directory", "Type", "Mode");
-    char *p = text;
-    while(*p) {
-        char src[32], dir[128], type[16], mode[8];
-        char *fields[4] = {src, dir, type, mode};
-        int sizes[4] = {32, 128, 16, 8};
-        for(int i = 0; i < 4; i++) {
-            int n = 0;
-            while(*p && *p != ' ' && *p != '\n') {
-                if(n < sizes[i] - 1)
-                    fields[i][n++] = *p;
-                p++;
-            }
-            fields[i][n] = 0;
-            if(*p == ' ')
-                p++;
-        }
-        printf("%-10s %-20s %-8s %s\n", src, dir, type, mode);
-        while(*p && *p != '\n')
-            p++;
-        if(*p == '\n')
-            p++;
-    }
+    for(uint32_t i = 0; i < n; i++)
+        printf("%-10s %-20s %-8s %s\n", m[i].source, m[i].path, m[i].type, (m[i].flags & MX_MOUNT_READ_ONLY) ? "ro" : "rw");
     return 0;
 }
 

@@ -3,6 +3,7 @@
 
 #include <types.h>
 #include <net/if.h>
+#include "stats.h"
 #include "wireless.h"
 
 /*
@@ -26,7 +27,7 @@
  * messages; the kernel speaks IPv4 only for now (EAFNOSUPPORT otherwise).
  */
 
-#define NETCTL_VERSION          1u
+#define NETCTL_VERSION          2u
 #define NETCTL_MSG_MAX          8192u   // the longest request or reply
 
 // net_connect kinds
@@ -42,9 +43,12 @@ enum netctl_op {
     NETCTL_ROUTE_LIST,          // -> netctl_route_t[count]
     NETCTL_ROUTE_ADD,           // netctl_route_t (its ifindex)
     NETCTL_ROUTE_DEL,           // netctl_route_t (ifindex 0 / no gateway: any)
+    NETCTL_SOCKET_LIST,         // netctl_range_t -> netctl_socket_t[count]: TCP, then UDP
+    NETCTL_NEIGHBOR_LIST,       // netctl_range_t -> netctl_neighbor_t[count]
+    NETCTL_STATS,               // -> net_stats_t
     NETCTL_WIFI_SCAN,           // ifindex (0: the first wireless one), wifi_scan_request_t
     NETCTL_WIFI_STATUS,         // -> netctl_wifi_status_t
-    NETCTL_WIFI_RESULTS,        // netctl_wifi_results_t -> wifi_scan_result_t[count]
+    NETCTL_WIFI_RESULTS,        // netctl_range_t -> wifi_scan_result_t[count]
     NETCTL_WIFI_CONNECT,        // wifi_connect_request_t
     NETCTL_WIFI_DISCONNECT,
 };
@@ -56,7 +60,7 @@ typedef struct netctl_header {
     uint32_t ifindex;
     int32_t status;             // reply: 0 or -errno
     uint32_t count;             // reply: entries after the header
-    uint32_t total;             // reply: entries there are (WIFI_RESULTS: more than fit)
+    uint32_t total;             // reply: entries there are (more than fit)
 } netctl_header_t;
 
 // Address families: the AF_* values of sys/socket.h
@@ -127,12 +131,57 @@ typedef struct netctl_wifi_status {
     wifi_connect_status_t connect;
 } netctl_wifi_status_t;
 
-#define NETCTL_WIFI_RESULTS_MAX 64u
+// The part of a list that is wanted
+#define NETCTL_RANGE_MAX        64u
 
-typedef struct netctl_wifi_results {
-    uint32_t first;             // index of the first result wanted
-    uint32_t max;               // at most this many (<= NETCTL_WIFI_RESULTS_MAX)
-} netctl_wifi_results_t;
+typedef struct netctl_range {
+    uint32_t first;             // index of the first entry
+    uint32_t max;               // at most this many (<= NETCTL_RANGE_MAX)
+} netctl_range_t;
+
+// netctl_socket_t.state, Linux's numbers. A UDP socket is ESTABLISHED (connected) or CLOSED
+#define NETCTL_TCP_ESTABLISHED  1u
+#define NETCTL_TCP_SYN_SENT     2u
+#define NETCTL_TCP_SYN_RECEIVED 3u
+#define NETCTL_TCP_FIN_WAIT_1   4u
+#define NETCTL_TCP_FIN_WAIT_2   5u
+#define NETCTL_TCP_TIME_WAIT    6u
+#define NETCTL_TCP_CLOSED       7u
+#define NETCTL_TCP_CLOSE_WAIT   8u
+#define NETCTL_TCP_LAST_ACK     9u
+#define NETCTL_TCP_LISTEN       10u
+#define NETCTL_TCP_CLOSING      11u
+
+#define NETCTL_SOCKET_ORPHAN    0x01u   // no program has it any more
+
+typedef struct netctl_socket {
+    uint8_t protocol;           // IPPROTO_TCP, IPPROTO_UDP
+    uint8_t state;              // NETCTL_TCP_*
+    uint16_t flags;             // NETCTL_SOCKET_*
+    int32_t error;              // pending, a positive errno
+    netctl_ip_t local, remote;  // all zeros: any
+    uint16_t local_port, remote_port;
+    uint32_t send_queue, receive_queue;     // bytes waiting
+    uint32_t mss, congestion_window;        // TCP, as the rest but drops
+    uint32_t rto_ms, srtt_ms;               // retransmission timeout, round trip time
+    uint32_t accept_queue, syn_queue;       // LISTEN: connections waiting for accept, half open ones
+    uint64_t drops;             // UDP: datagrams that found the queue full
+} netctl_socket_t;
+
+// netctl_neighbor_t.state
+#define NETCTL_NEIGHBOR_INCOMPLETE  1u  // asked, no answer yet
+#define NETCTL_NEIGHBOR_REACHABLE   2u
+#define NETCTL_NEIGHBOR_STALE       3u  // its address is used and checked at the same time
+#define NETCTL_NEIGHBOR_FAILED      4u
+
+typedef struct netctl_neighbor {
+    uint32_t ifindex;
+    uint8_t state;              // NETCTL_NEIGHBOR_*
+    uint8_t mac_len;
+    uint16_t waiting;           // packets that wait for the answer
+    netctl_ip_t address;
+    uint8_t mac[8];             // INCOMPLETE, FAILED: zeros
+} netctl_neighbor_t;
 
 // netctl_event_t.events
 #define NETCTL_EV_LINK          0x01u   // registered, up / down, carrier, MTU

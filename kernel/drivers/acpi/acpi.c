@@ -38,7 +38,7 @@
 #include <drivers/acpi.h>
 #include <drivers/io.h>
 #include <drivers/pci.h>
-#include <fs/textbuf.h>
+#include <proc/info.h>
 
 static acpi_info_t info;
 static acpi_table_t tables[ACPI_MAX_TABLES];
@@ -84,56 +84,6 @@ static uint8_t sum(const uint8_t *p, uint32_t len) {
     for(uint32_t i = 0; i < len; i++)
         s += p[i];
     return s;
-}
-
-static const struct {
-    char *sig;
-    char *text;
-} descriptions[] = {
-    {"RSDP", "Root System Description Pointer"},
-    {"RSDT", "Root System Description Table (32 bit)"},
-    {"XSDT", "Extended System Description Table (64 bit)"},
-    {"FACP", "Fixed ACPI Description Table (FADT): power management"},
-    {"APIC", "Multiple APIC Description Table (MADT): processors, interrupt controllers"},
-    {"DSDT", "Differentiated System Description Table (AML code)"},
-    {"SSDT", "Secondary System Description Table (AML code)"},
-    {"FACS", "Firmware ACPI Control Structure"},
-    {"MCFG", "PCI Express memory mapped configuration space"},
-    {"HPET", "High Precision Event Timer"},
-    {"WAET", "Windows ACPI Emulated devices Table"},
-    {"BGRT", "Boot Graphics Resource Table (boot logo)"},
-    {"SRAT", "System Resource Affinity Table (NUMA)"},
-    {"SLIT", "System Locality Information Table (NUMA distances)"},
-    {"DMAR", "DMA Remapping (Intel VT-d IOMMU)"},
-    {"IVRS", "I/O Virtualization Reporting (AMD IOMMU)"},
-    {"TPM2", "Trusted Platform Module 2.0"},
-    {"FPDT", "Firmware Performance Data Table"},
-    {"LPIT", "Low Power Idle Table"},
-    {"SPCR", "Serial Port Console Redirection"},
-    {"DBG2", "Debug Port Table 2"},
-    {"BERT", "Boot Error Record Table"},
-    {"EINJ", "Error Injection Table"},
-    {"ERST", "Error Record Serialization Table"},
-    {"HEST", "Hardware Error Source Table"},
-    {"MSDM", "Microsoft Data Management (Windows license key)"},
-    {"UEFI", "UEFI ACPI data table"},
-    {"VFCT", "AMD video BIOS table"},
-    {"ASF!", "Alert Standard Format"},
-    {"BOOT", "Simple Boot Flag"},
-    {"SBST", "Smart Battery Specification Table"},
-    {"ECDT", "Embedded Controller Boot Resources"},
-    {"CRAT", "Component Resource Attribute Table (AMD)"},
-    {"PCCT", "Platform Communications Channel"},
-    {"NHLT", "Non HD Audio Link Table (microphones)"},
-    {"SSDT", "Secondary System Description Table"},
-    {NULL, NULL}
-};
-
-const char *acpi_table_description(const char *signature) {
-    for(int i = 0; descriptions[i].sig; i++)
-        if(strncmp(descriptions[i].sig, signature, 4) == 0)
-            return descriptions[i].text;
-    return "";
 }
 
 /**
@@ -506,276 +456,24 @@ int acpi_reset() {
     return 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* Text for /proc/acpi                                                       */
-/* ------------------------------------------------------------------------- */
-
-static char *gas_space(uint8_t s) {
-    switch(s) {
-        case 0: return "memory";
-        case 1: return "I/O";
-        case 2: return "PCI config";
-        case 3: return "embedded controller";
-        case 4: return "SMBus";
-        case 0x7F: return "functional fixed hardware";
-        default: return "other";
-    }
-}
-
-static void text_gas(textbuf_t *t, char *name, uint8_t *p) {
-    acpi_gas_t *g = (acpi_gas_t *) p;
-    if(g->address == 0)
-        return;
-    tb_printf(t, "  %-22s %s 0x%lx (%u bits)\n", name, gas_space(g->space), (unsigned long) g->address, g->bit_width);
-}
-
-static void text_header(textbuf_t *t, acpi_table_t *tb) {
-    tb_printf(t, "Table:          %s\n", tb->name);
-    const char *d = acpi_table_description(tb->name);
-    if(*d)
-        tb_printf(t, "Description:    %s\n", d);
-    tb_printf(t, "Address:        0x%lx\n", (unsigned long) tb->phys);
-    tb_printf(t, "Length:         %u bytes\n", tb->length);
-    if(strncmp(tb->name, "FACS", 4) == 0) {
-        if(tb->length >= 24) {
-            tb_printf(t, "Hardware signature: 0x%x\n", *(uint32_t *) (tb->data + 8));
-            tb_printf(t, "Waking vector:  0x%x\n", *(uint32_t *) (tb->data + 12));
+// The RSDP (at 0: the loader gave a copy), then the tables: the files of /dev/acpi
+void acpi_tables_list(info_buf_t *b) {
+    if(rsdp_len) {
+        mx_firmware_table_record_t *r = info_next(b);
+        if(r) {
+            strcpy(r->name, "RSDP");
+            r->address = info.rsdp_phys;
+            r->length = rsdp_len;
+            r->checksum_ok = 1;             // else it would not have been taken
         }
-        return;
     }
-    acpi_header_t *h = (acpi_header_t *) tb->data;
-    char oem[7], oemt[9], creator[5];
-    memcpy(oem, h->oem_id, 6);
-    oem[6] = 0;
-    memcpy(oemt, h->oem_table_id, 8);
-    oemt[8] = 0;
-    memcpy(creator, &h->creator_id, 4);
-    creator[4] = 0;
-    for(int i = 0; i < 4; i++)
-        if(creator[i] < 32 || creator[i] > 126)
-            creator[i] = '?';
-    tb_printf(t, "Revision:       %u\n", h->revision);
-    tb_printf(t, "Checksum:       0x%02x (%s)\n", h->checksum, tb->checksum_ok ? "valid" : "WRONG");
-    tb_printf(t, "OEM:            %s %s rev 0x%x\n", oem, oemt, h->oem_revision);
-    tb_printf(t, "Creator:        %s rev 0x%x\n", creator, h->creator_revision);
-}
-
-static void text_madt(textbuf_t *t, acpi_table_t *tb) {
-    uint8_t *p = tb->data;
-    tb_printf(t, "Local APIC:     0x%x\n", *(uint32_t *) (p + 36));
-    tb_printf(t, "Flags:          0x%x%s\n", *(uint32_t *) (p + 40), (*(uint32_t *) (p + 40) & 1) ? " (8259 PICs present)" : "");
-    tb_printf(t, "Entries:\n");
-    static char *polarity[] = {"bus default", "active high", "reserved", "active low"};
-    static char *trigger[] = {"bus default", "edge", "reserved", "level"};
-    uint32_t off = 44;
-    while(off + 2 <= tb->length) {
-        uint8_t type = p[off], len = p[off + 1];
-        if(len < 2 || off + len > tb->length)
-            break;
-        uint8_t *e = p + off;
-        uint16_t f16 = (len >= 10) ? *(uint16_t *) (e + 8) : 0;
-        switch(type) {
-            case 0: {
-                uint32_t fl = *(uint32_t *) (e + 4);
-                tb_printf(t, "  CPU            processor %u, APIC id %u, %s\n", e[2], e[3],
-                          (fl & 1) ? "enabled" : (fl & 2) ? "can be enabled" : "disabled");
-                break;
-            }
-            case 1:
-                tb_printf(t, "  I/O APIC       id %u at 0x%x, interrupts from %u\n", e[2], *(uint32_t *) (e + 4), *(uint32_t *) (e + 8));
-                break;
-            case 2:
-                tb_printf(t, "  Override       IRQ %u -> GSI %u, %s, %s\n", e[3], *(uint32_t *) (e + 4),
-                          polarity[f16 & 3], trigger[(f16 >> 2) & 3]);
-                break;
-            case 3:
-                tb_printf(t, "  NMI source     GSI %u\n", *(uint32_t *) (e + 4));
-                break;
-            case 4:
-                tb_printf(t, "  Local APIC NMI processor %s%u, LINT%u\n", e[2] == 0xFF ? "all " : "", e[2] == 0xFF ? 0 : e[2], e[5]);
-                break;
-            case 5:
-                tb_printf(t, "  APIC address   0x%lx (64 bit)\n", (unsigned long) *(uint64_t *) (e + 4));
-                break;
-            case 9:
-                tb_printf(t, "  CPU (x2APIC)   x2APIC id %u, %s\n", *(uint32_t *) (e + 4), (*(uint32_t *) (e + 8) & 1) ? "enabled" : "disabled");
-                break;
-            default:
-                tb_printf(t, "  type %u         (%u bytes)\n", type, len);
-                break;
-        }
-        off += len;
-    }
-}
-
-static void text_fadt(textbuf_t *t, acpi_table_t *tb) {
-    uint8_t *p = tb->data;
-    uint32_t len = tb->length;
-    static char *profiles[] = {"unspecified", "desktop", "mobile", "workstation", "enterprise server",
-                               "SOHO server", "appliance PC", "performance server", "tablet"};
-    if(len > 45)
-        tb_printf(t, "PM profile:     %s\n", p[45] < 9 ? profiles[p[45]] : "other");
-    tb_printf(t, "SCI interrupt:  %u\n", *(uint16_t *) (p + 46));
-    tb_printf(t, "SMI command:    0x%x (enable 0x%x, disable 0x%x)\n", *(uint32_t *) (p + 48), p[52], p[53]);
-    tb_printf(t, "PM1a event:     0x%x\n", *(uint32_t *) (p + 56));
-    tb_printf(t, "PM1a control:   0x%x\n", *(uint32_t *) (p + 64));
-    if(*(uint32_t *) (p + 68))
-        tb_printf(t, "PM1b control:   0x%x\n", *(uint32_t *) (p + 68));
-    tb_printf(t, "PM timer:       0x%x\n", *(uint32_t *) (p + 76));
-    tb_printf(t, "GPE0 block:     0x%x (%u bytes)\n", *(uint32_t *) (p + 80), p[92]);
-    tb_printf(t, "DSDT:           0x%x\n", *(uint32_t *) (p + 40));
-    tb_printf(t, "FACS:           0x%x\n", *(uint32_t *) (p + 36));
-    if(len > 108)
-        tb_printf(t, "RTC century:    %s\n", p[108] ? "yes" : "no");
-    if(len >= 111) {
-        uint16_t ba = *(uint16_t *) (p + 109);
-        tb_printf(t, "Boot arch:      0x%x%s%s%s%s%s\n", ba, (ba & 1) ? " legacy-devices" : "", (ba & 2) ? " 8042" : "",
-                  (ba & 4) ? " no-VGA" : "", (ba & 8) ? " no-MSI" : "", (ba & 16) ? " no-ASPM" : "");
-    }
-    if(len >= 116) {
-        uint32_t f = *(uint32_t *) (p + 112);
-        tb_printf(t, "Flags:          0x%x%s%s%s%s%s\n", f, (f & 1) ? " WBINVD" : "", (f & (1 << 4)) ? " power-button-device" : "",
-                  (f & (1 << 10)) ? " reset-register" : "", (f & (1 << 20)) ? " hardware-reduced" : "",
-                  (f & (1 << 21)) ? " low-power-S0" : "");
-    }
-    if(len >= 129) {
-        text_gas(t, "Reset register:", p + 116);
-        tb_printf(t, "Reset value:    0x%x\n", p[128]);
-    }
-    if(len >= 148) {
-        tb_printf(t, "X_FACS:         0x%lx\n", (unsigned long) *(uint64_t *) (p + 132));
-        tb_printf(t, "X_DSDT:         0x%lx\n", (unsigned long) *(uint64_t *) (p + 140));
-    }
-    if(len >= 244) {
-        tb_printf(t, "Extended registers:\n");
-        text_gas(t, "PM1a event", p + 148);
-        text_gas(t, "PM1b event", p + 160);
-        text_gas(t, "PM1a control", p + 172);
-        text_gas(t, "PM1b control", p + 184);
-        text_gas(t, "PM2 control", p + 196);
-        text_gas(t, "PM timer", p + 208);
-        text_gas(t, "GPE0", p + 220);
-        text_gas(t, "GPE1", p + 232);
-    }
-}
-
-static void text_mcfg(textbuf_t *t, acpi_table_t *tb) {
-    for(uint32_t off = 44; off + 16 <= tb->length; off += 16) {
-        uint8_t *e = tb->data + off;
-        uint64_t base = *(uint64_t *) e;
-        uint32_t buses = e[11] - e[10] + 1;
-        tb_printf(t, "ECAM:           0x%lx, segment %u, buses %u-%u (%u MB)\n", (unsigned long) base,
-                  *(uint16_t *) (e + 8), e[10], e[11], buses);
-    }
-}
-
-static void text_hpet(textbuf_t *t, acpi_table_t *tb) {
-    if(tb->length < 56)
-        return;
-    uint8_t *p = tb->data;
-    uint32_t id = *(uint32_t *) (p + 36);
-    tb_printf(t, "Hardware id:    0x%x (vendor 0x%04x, revision %u)\n", id, id >> 16, id & 0xFF);
-    tb_printf(t, "Comparators:    %u\n", ((id >> 8) & 0x1F) + 1);
-    tb_printf(t, "Counter:        %u bits\n", (id & (1 << 13)) ? 64 : 32);
-    tb_printf(t, "Legacy routing: %s\n", (id & (1 << 15)) ? "yes" : "no");
-    text_gas(t, "Address:", p + 40);
-    tb_printf(t, "Number:         %u\n", p[52]);
-    tb_printf(t, "Minimum tick:   %u\n", *(uint16_t *) (p + 53));
-}
-
-static void text_rsdt(textbuf_t *t, acpi_table_t *tb, int entry) {
-    int n = (tb->length - sizeof(acpi_header_t)) / entry;
-    tb_printf(t, "Entries:        %d\n", n);
-    for(int i = 0; i < n; i++) {
-        uint8_t *e = tb->data + sizeof(acpi_header_t) + i * entry;
-        uint64_t a = (entry == 8) ? *(uint64_t *) e : *(uint32_t *) e;
-        char sig[5] = "????";
-        for(int k = 0; k < ntables; k++)
-            if(tables[k].phys == a)
-                memcpy(sig, tables[k].data, 4);
-        tb_printf(t, "  0x%lx  %s\n", (unsigned long) a, sig);
-    }
-}
-
-/**
- * Text of table index (header and, for the tables the kernel knows, their content)
- */
-void acpi_text_table(textbuf_t *t, int index) {
-    acpi_table_t *tb = acpi_table(index);
-    if(tb == NULL)
-        return;
-    text_header(t, tb);
-    if(strcmp(tb->name, "APIC") == 0)
-        text_madt(t, tb);
-    else if(strcmp(tb->name, "FACP") == 0)
-        text_fadt(t, tb);
-    else if(strcmp(tb->name, "MCFG") == 0)
-        text_mcfg(t, tb);
-    else if(strcmp(tb->name, "HPET") == 0)
-        text_hpet(t, tb);
-    else if(strcmp(tb->name, "XSDT") == 0)
-        text_rsdt(t, tb, 8);
-    else if(strcmp(tb->name, "RSDT") == 0)
-        text_rsdt(t, tb, 4);
-    else if(strncmp(tb->name, "DSDT", 4) == 0 || strncmp(tb->name, "SSDT", 4) == 0)
-        tb_printf(t, "AML code:       %u bytes (not interpreted)\n", tb->length - (uint32_t) sizeof(acpi_header_t));
-}
-
-/**
- * One line per table
- */
-void acpi_text_list(textbuf_t *t) {
     for(int i = 0; i < ntables; i++) {
-        acpi_table_t *tb = &tables[i];
-        tb_printf(t, "%-6s 0x%016lx %7u %s %s\n", tb->name, (unsigned long) tb->phys, tb->length,
-                  tb->checksum_ok ? "ok " : "BAD", acpi_table_description(tb->name));
-    }
-}
-
-/**
- * Summary: RSDP, what the kernel found, how it switches off and resets
- */
-void acpi_text_info(textbuf_t *t) {
-    if(!info.present) {
-        tb_printf(t, "ACPI:           not found\n");
-        return;
-    }
-    acpi_rsdp_t *r = (acpi_rsdp_t *) rsdp_copy;
-    tb_printf(t, "ACPI:           %s (RSDP revision %u)\n", r->revision >= 2 ? "2.0 or later" : "1.0", r->revision);
-    tb_printf(t, "OEM:            %s\n", info.oem_id);
-    if(info.rsdp_phys)
-        tb_printf(t, "RSDP:           0x%lx (BIOS area)\n", (unsigned long) info.rsdp_phys);
-    else
-        tb_printf(t, "RSDP:           copy from the bootloader (UBS)\n");
-    tb_printf(t, "Root table:     %s at 0x%lx\n", info.xsdt ? "XSDT" : "RSDT", (unsigned long) info.root_phys);
-    tb_printf(t, "Tables:         %d\n", ntables);
-    tb_printf(t, "CPUs:           %d (APIC ids", info.ncpus);
-    for(int i = 0; i < info.ncpus; i++)
-        tb_printf(t, " %u", info.cpu_apic_id[i]);
-    tb_printf(t, ")\n");
-    tb_printf(t, "Local APIC:     0x%x\n", info.lapic_addr);
-    for(int i = 0; i < info.nioapic; i++)
-        tb_printf(t, "I/O APIC:       id %u at 0x%x, GSI %u+\n", info.ioapic_id[i], info.ioapic_addr[i], info.ioapic_gsi[i]);
-    tb_printf(t, "8259 PICs:      %s\n", info.legacy_pic ? "yes" : "no");
-    for(int i = 0; i < info.necam; i++)
-        tb_printf(t, "PCIe ECAM:      0x%lx, segment %u, buses %u-%u\n", (unsigned long) info.ecam_base[i],
-                  info.ecam_segment[i], info.ecam_start[i], info.ecam_end[i]);
-    if(info.has_hpet)
-        tb_printf(t, "HPET:           0x%lx\n", (unsigned long) info.hpet_addr);
-    if(info.has_fadt) {
-        tb_printf(t, "SCI interrupt:  %u\n", info.sci_irq);
-        tb_printf(t, "PM timer:       0x%x\n", info.pm_timer);
-        tb_printf(t, "Power off:      %s", info.has_s5 && info.pm1a_cnt ? "ACPI S5" : "not possible with ACPI");
-        if(info.has_s5)
-            tb_printf(t, " (SLP_TYP %u/%u, PM1a control 0x%x)", info.s5_a, info.s5_b, info.pm1a_cnt);
-        tb_printf(t, "\n");
-        if(info.has_reset)
-            tb_printf(t, "Reset:          ACPI reset register (%s 0x%lx = 0x%x)\n", gas_space(info.reset_reg.space),
-                      (unsigned long) info.reset_reg.address, info.reset_value);
-        else
-            tb_printf(t, "Reset:          keyboard controller / port 0xCF9\n");
-        tb_printf(t, "Hardware:       %s%s%s\n", (info.fadt_flags & (1 << 20)) ? "hardware reduced ACPI" : "full ACPI",
-                  (info.boot_arch & 2) ? ", 8042 keyboard controller" : "",
-                  (info.boot_arch & 1) ? ", legacy ISA devices" : "");
+        mx_firmware_table_record_t *r = info_next(b);
+        if(r == NULL)
+            continue;
+        strncpy(r->name, tables[i].name, sizeof(r->name) - 1);
+        r->address = tables[i].phys;
+        r->length = tables[i].length;
+        r->checksum_ok = (uint32_t) tables[i].checksum_ok;
     }
 }

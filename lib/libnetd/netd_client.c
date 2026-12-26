@@ -211,6 +211,30 @@ mx_status_t netd_client_route(netd_client_t *client, const char *name, uint32_t 
                       route, sizeof(*route), NULL, 0);
 }
 
+static mx_status_t call_range(netd_client_t *client, uint16_t op, uint32_t first, void *out,
+                              size_t size, uint32_t capacity, uint32_t *count, uint32_t *total) {
+    netd_range_t range = {first, capacity < NETD_RANGE_MAX ? capacity : NETD_RANGE_MAX};
+    return call_list(client, op, &range, sizeof(range), out, size, capacity, count, total);
+}
+
+mx_status_t netd_client_get_sockets(netd_client_t *client, uint32_t first, netd_socket_t *sockets,
+                                    uint32_t capacity, uint32_t *count, uint32_t *total) {
+    return call_range(client, NETD_OP_GET_SOCKETS, first, sockets, sizeof(*sockets), capacity,
+                      count, total);
+}
+
+mx_status_t netd_client_get_neighbors(netd_client_t *client, uint32_t first, netd_neighbor_t *neighbors,
+                                      uint32_t capacity, uint32_t *count, uint32_t *total) {
+    return call_range(client, NETD_OP_GET_NEIGHBORS, first, neighbors, sizeof(*neighbors), capacity,
+                      count, total);
+}
+
+mx_status_t netd_client_get_stats(netd_client_t *client, net_stats_t *stats) {
+    if(stats == NULL)
+        return MX_ERR_INVALID_ARGS;
+    return call_fixed(client, NETD_OP_GET_STATS, NULL, 0, NULL, 0, stats, sizeof(*stats));
+}
+
 mx_status_t netd_client_get_dns(netd_client_t *client, netd_dns_config_t *config) {
     if(config == NULL)
         return MX_ERR_INVALID_ARGS;
@@ -592,6 +616,19 @@ uint32_t netd_interface_ipv4(const netd_interface_t *interface, uint32_t *netmas
     if(netmask)
         *netmask = 0;
     return 0;
+}
+
+const char *netd_tcp_state_text(uint32_t state) {
+    static const char *const names[] = {
+        "?", "ESTABLISHED", "SYN-SENT", "SYN-RECV", "FIN-WAIT-1", "FIN-WAIT-2", "TIME-WAIT",
+        "CLOSED", "CLOSE-WAIT", "LAST-ACK", "LISTEN", "CLOSING",
+    };
+    return names[state <= NETD_TCP_CLOSING ? state : 0];
+}
+
+const char *netd_neighbor_state_text(uint32_t state) {
+    static const char *const names[] = {"?", "INCOMPLETE", "REACHABLE", "STALE", "FAILED"};
+    return names[state <= NETD_NEIGHBOR_FAILED ? state : 0];
 }
 
 const char *netd_mode_text(uint32_t mode) {

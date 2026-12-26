@@ -140,14 +140,13 @@ void hpet_nmi_rearm() {
         wr(HPET_TN_COMP(nmi_timer), hpet_counter() + nmi_period);
 }
 
-void hpet_text(textbuf_t *t) {
-    if(!regs) {
-        tb_printf(t, "HPET:            none\n");
+void hpet_info(mx_timer_info_t *i) {
+    i->nmi_comparator = nmi_timer;
+    i->nmi_gsi = nmi_gsi;
+    if(!regs)
         return;
-    }
-    tb_printf(t, "HPET:            %lu Hz, %d bit counter, %d comparators, vendor 0x%04x\n",
-              (unsigned long) (1000000000000000ULL / period_fs), counter64 ? 64 : 32, ntimers, vendor);
-    if(nmi_timer >= 0)
-        tb_printf(t, "HPET watchdog:   comparator %d, GSI %u (NMI), %s\n", nmi_timer, nmi_gsi,
-                  nmi_periodic ? "periodic" : "one-shot");
+    i->hpet_hz = 1000000000000000ULL / period_fs;
+    i->hpet_comparators = (uint32_t) ntimers;
+    i->hpet_vendor = vendor;
+    i->flags |= (counter64 ? MX_TIMER_HPET_64BIT : 0) | (nmi_periodic ? MX_TIMER_NMI_PERIODIC : 0);
 }

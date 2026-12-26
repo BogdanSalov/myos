@@ -10,13 +10,9 @@
 
 #include <libsys.h>
 
-#define MX_SYS_READ             0
-#define MX_SYS_OPEN             2
-#define MX_SYS_CLOSE            3
 #define MX_SYS_NANOSLEEP        35
 #define MX_SYS_GETCWD           79
 #define MX_SYS_CHDIR            80
-#define MX_SYS_GETDENTS64       217
 #define MX_SYS_CLOCK_GETTIME    228
 
 #define MX_SYS_H_CLOSE          1001
@@ -25,7 +21,6 @@
 #define MX_SYS_H_WAIT_ONE       1004
 #define MX_SYS_H_WAIT_MANY      1005
 #define MX_SYS_H_SIGNAL         1006
-#define MX_SYS_H_INFO           1007
 #define MX_SYS_EVENT_CREATE     1008
 #define MX_SYS_H_SIGNAL_WAIT    1009
 #define MX_SYS_TIMER_CREATE     1010
@@ -43,15 +38,12 @@
 #define MX_SYS_VMO_CREATE_CHILD 1025
 #define MX_SYS_SURFACE_CREATE   1022
 #define MX_SYS_SURFACE_GET_VMO  1023
-#define MX_SYS_SURFACE_INFO     1024
 #define MX_SYS_H_FROM_FD        1030
 #define MX_SYS_FD_FROM_H        1031
 #define MX_SYS_PROCESS_SELF     1040
 #define MX_SYS_THREAD_SELF      1041
 #define MX_SYS_PROCESS_SPAWN    1042
 #define MX_SYS_PROCESS_KILL     1043
-#define MX_SYS_PROCESS_INFO     1044
-#define MX_SYS_THREAD_INFO      1045
 #define MX_SYS_STARTUP_HANDLES  1046
 #define MX_SYS_PROCESS_SPAWN_CWD 1047
 #define MX_SYS_CPRNG_DRAW       1050
@@ -60,10 +52,7 @@
 #define MX_SYS_NET_CONNECT      1061
 #define MX_SYS_SUBJECT_SELF     1070
 #define MX_SYS_SUBJECT_CREATE   1071
-#define MX_SYS_SUBJECT_INFO     1072
-#define MX_SYS_DEVICE_ENUM            1080
 #define MX_SYS_DEVICE_OPEN            1081
-#define MX_SYS_DEVICE_INFO            1082
 #define MX_SYS_DEVICE_GET_MMIO        1083
 #define MX_SYS_DEVICE_IO_READ         1084
 #define MX_SYS_DEVICE_IO_WRITE        1085
@@ -91,6 +80,9 @@
 #define MX_SYS_THREAD_CREATE          1114
 #define MX_SYS_THREAD_START           1115
 #define MX_SYS_PROCESS_START          1116
+#define MX_SYS_OBJECT_QUERY           1120
+#define MX_SYS_SYSTEM_OPEN            1121
+#define MX_SYS_PROCESS_OPEN           1122
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
 typedef struct mx_sys_channel_read_args {
@@ -153,6 +145,9 @@ static inline long mx_syscall6(long n, long a1, long a2, long a3, long a4, long 
 static inline mx_status_t mx_st(long r) {
     return r < 0 ? (mx_status_t) r : MX_OK;
 }
+
+// One record of a topic about one object; all zeros when it fails
+mx_status_t mx_query_one(mx_handle_t h, uint32_t topic, void *out, uint32_t size);
 
 // A result that is a new handle (> 0) or -errno
 static inline mx_status_t mx_out_handle(long r, mx_handle_t *out) {

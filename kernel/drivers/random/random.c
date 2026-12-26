@@ -31,6 +31,7 @@
 #include <drivers/rtc.h>
 #include <fs/devfs.h>
 #include <mm/uaccess.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
@@ -572,21 +573,26 @@ void random_register(void) {
     devfs_register("urandom", &urandom_ops, 0, NULL);
 }
 
-void random_text(textbuf_t *t) {
-    uint64_t now = clock_ns();
-    tb_printf(t, "Ready:          %s", random_ready() ? "yes" : "no");
-    if(random_ready())
-        tb_printf(t, " (%s, %lu ms after boot)", st.ready_by, (unsigned long) (st.ready_ns / 1000000));
-    tb_printf(t, "\nPool bits:      %u of %u credited\n", pool_bits, POOL_READY_BITS);
-    tb_printf(t, "CPU generator:  %s%s%s\n", has_rdseed ? "RDSEED " : "", has_rdrand ? "RDRAND" : "none",
-              trust_cpu ? "" : " (not trusted)");
-    tb_printf(t, "CPU words:      %lu at boot\n", (unsigned long) st.cpu_words);
-    tb_printf(t, "Jitter:         %lu samples, %lu bits\n", (unsigned long) st.jitter_samples,
-              (unsigned long) st.jitter_bits);
-    tb_printf(t, "Interrupts:     %lu fast pool dumps\n", (unsigned long) st.irq_dumps);
-    tb_printf(t, "Input events:   %lu\n", (unsigned long) st.input_events);
-    tb_printf(t, "Device bytes:   %lu\n", (unsigned long) st.device_bytes);
-    tb_printf(t, "User bytes:     %lu\n", (unsigned long) st.user_bytes);
-    tb_printf(t, "Reseeds:        %lu (last %lu ms ago), %lu extractions\n", (unsigned long) st.reseeds,
-              (unsigned long) ((now - crng.reseeded_ns) / 1000000), (unsigned long) st.extracts);
+void random_info(info_buf_t *b) {
+    mx_random_info_t *i = info_next(b);
+    if(i == NULL)
+        return;
+    i->flags = (random_ready() ? MX_RANDOM_READY : 0) | (has_rdseed ? MX_RANDOM_RDSEED : 0) |
+               (has_rdrand ? MX_RANDOM_RDRAND : 0) | (trust_cpu ? MX_RANDOM_CPU_TRUSTED : 0);
+    i->pool_bits = pool_bits;
+    i->pool_size_bits = POOL_READY_BITS;
+    if(random_ready()) {
+        strncpy(i->ready_by, st.ready_by, sizeof(i->ready_by) - 1);
+        i->ready_ms = st.ready_ns / NSEC_PER_MSEC;
+    }
+    i->cpu_words = st.cpu_words;
+    i->jitter_samples = st.jitter_samples;
+    i->jitter_bits = st.jitter_bits;
+    i->interrupt_dumps = st.irq_dumps;
+    i->input_events = st.input_events;
+    i->device_bytes = st.device_bytes;
+    i->user_bytes = st.user_bytes;
+    i->reseeds = st.reseeds;
+    i->extractions = st.extracts;
+    i->reseeded_ago_ms = (clock_ns() - crng.reseeded_ns) / NSEC_PER_MSEC;
 }

@@ -1,12 +1,13 @@
 #include "util.h"
 
 /*
- * uptime   time since boot, CPU use, programs (from /proc)
+ * uptime   time since boot, CPU use, programs
  */
 int main() {
-    sysinfo_t s;
-    if(proc_sysinfo(&s) != 0) {
-        printf("uptime: cannot read /proc\n");
+    mx_system_info_t s;
+    mx_memory_info_t m;
+    if(system_info(MX_INFO_SYSTEM, &s) < 0 || system_info(MX_INFO_MEMORY, &m) < 0) {
+        fail("uptime", "system");
         return 1;
     }
     char up[24], busy[24];
@@ -17,7 +18,7 @@ int main() {
     fmt_bar(bar, 20, load);
     printf("up %s (%lu ms)\n", up, (unsigned long) s.uptime_ms);
     printf("CPU busy %s of the time: %d%% %s\n", busy, load, bar);
-    printf("%u processes, free memory %lu MB of %lu MB\n", s.nproc,
-           (unsigned long) (s.mem_free_kb / 1024), (unsigned long) (s.mem_total_kb / 1024));
+    printf("%u processes, free memory %lu MB of %lu MB\n", s.processes,
+           (unsigned long) (m.free_kb / 1024), (unsigned long) (m.total_kb / 1024));
     return 0;
 }

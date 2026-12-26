@@ -35,17 +35,11 @@ mx_status_t mx_process_kill(mx_handle_t h) {
 }
 
 mx_status_t mx_process_get_info(mx_handle_t h, mx_process_info_t *out) {
-    if(out == 0)
-        return MX_ERR_INVALID_ARGS;
-    out->pid = 0; out->flags = 0; out->status = 0; out->reserved = 0;
-    return mx_st(mx_syscall2(MX_SYS_PROCESS_INFO, h, out));
+    return mx_query_one(h, MX_INFO_PROCESS, out, sizeof(*out));
 }
 
 mx_status_t mx_thread_get_info(mx_handle_t h, mx_thread_info_t *out) {
-    if(out == 0)
-        return MX_ERR_INVALID_ARGS;
-    out->tid = 0; out->pid = 0; out->flags = 0; out->reserved = 0;
-    return mx_st(mx_syscall2(MX_SYS_THREAD_INFO, h, out));
+    return mx_query_one(h, MX_INFO_THREAD, out, sizeof(*out));
 }
 
 mx_status_t mx_process_wait(mx_handle_t h, mx_duration_t timeout, int32_t *status) {

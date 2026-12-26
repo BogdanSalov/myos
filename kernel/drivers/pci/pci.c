@@ -22,8 +22,8 @@
  *    function, every segment). ECAM is mapped uncached, one bus (1MB) at a time
  *  - the buses are walked from the host bridges through the PCI-to-PCI bridges
  *  - the size of every BAR is measured once at boot (decoding off meanwhile)
- *  - capabilities (MSI, MSI-X, PCI Express, power management...) are read when
- *    /proc/pci/<device> is opened
+ *  - what the configuration space means is for lspci to tell: programs read it
+ *    from /dev/pci
  */
 
 #include <proc/spinlock.h>
@@ -49,6 +49,11 @@ int pci_count() {
 
 pci_dev_t *pci_get(int index) {
     return (index >= 0 && index < ndevices) ? &devices[index] : NULL;
+}
+
+void pci_dev_name(const pci_dev_t *d, char *out, int len) {
+    int n = d->segment ? snprintf(out, len, "%04x:", d->segment) : 0;
+    snprintf(out + n, len - n, "%02x:%02x.%x", d->bus, d->dev, d->func);
 }
 
 pci_dev_t *pci_find_class(uint8_t class_code, uint8_t subclass, int from) {
@@ -619,112 +624,6 @@ void pci_init() {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Names                                                                     */
-/* ------------------------------------------------------------------------- */
-
-static const struct {
-    uint8_t cls, sub;       // sub 0xFF: any
-    int progif;             // -1: any
-    char *name;
-} class_names[] = {
-    {0x00, 0x01, -1, "VGA compatible unclassified device"},
-    {0x01, 0x00, -1, "SCSI storage controller"},
-    {0x01, 0x01, -1, "IDE interface"},
-    {0x01, 0x02, -1, "Floppy disk controller"},
-    {0x01, 0x04, -1, "RAID bus controller"},
-    {0x01, 0x05, -1, "ATA controller"},
-    {0x01, 0x06, 0x01, "SATA controller (AHCI)"},
-    {0x01, 0x06, -1, "SATA controller"},
-    {0x01, 0x07, -1, "Serial attached SCSI controller"},
-    {0x01, 0x08, 0x02, "NVMe controller"},
-    {0x01, 0x08, -1, "Non-volatile memory controller"},
-    {0x01, 0xFF, -1, "Mass storage controller"},
-    {0x02, 0x00, -1, "Ethernet controller"},
-    {0x02, 0x80, -1, "Network controller"},
-    {0x02, 0xFF, -1, "Network controller"},
-    {0x03, 0x00, -1, "VGA compatible controller"},
-    {0x03, 0x01, -1, "XGA controller"},
-    {0x03, 0x02, -1, "3D controller"},
-    {0x03, 0xFF, -1, "Display controller"},
-    {0x04, 0x00, -1, "Multimedia video controller"},
-    {0x04, 0x01, -1, "Multimedia audio controller"},
-    {0x04, 0x03, -1, "Audio device (HD Audio)"},
-    {0x04, 0xFF, -1, "Multimedia controller"},
-    {0x05, 0x00, -1, "RAM memory"},
-    {0x05, 0xFF, -1, "Memory controller"},
-    {0x06, 0x00, -1, "Host bridge"},
-    {0x06, 0x01, -1, "ISA bridge"},
-    {0x06, 0x04, -1, "PCI bridge"},
-    {0x06, 0x07, -1, "CardBus bridge"},
-    {0x06, 0x80, -1, "Bridge"},
-    {0x06, 0xFF, -1, "Bridge"},
-    {0x07, 0x00, -1, "Serial controller"},
-    {0x07, 0x01, -1, "Parallel controller"},
-    {0x07, 0x03, -1, "Modem"},
-    {0x07, 0xFF, -1, "Communication controller"},
-    {0x08, 0x00, -1, "PIC"},
-    {0x08, 0x01, -1, "DMA controller"},
-    {0x08, 0x02, -1, "Timer"},
-    {0x08, 0x03, -1, "RTC"},
-    {0x08, 0x05, -1, "SD host controller"},
-    {0x08, 0x06, -1, "IOMMU"},
-    {0x08, 0xFF, -1, "System peripheral"},
-    {0x09, 0x00, -1, "Keyboard controller"},
-    {0x09, 0x02, -1, "Mouse controller"},
-    {0x09, 0xFF, -1, "Input device controller"},
-    {0x0B, 0xFF, -1, "Processor"},
-    {0x0C, 0x00, -1, "FireWire (IEEE 1394)"},
-    {0x0C, 0x03, 0x00, "USB controller (UHCI)"},
-    {0x0C, 0x03, 0x10, "USB controller (OHCI)"},
-    {0x0C, 0x03, 0x20, "USB controller (EHCI, USB 2.0)"},
-    {0x0C, 0x03, 0x30, "USB controller (xHCI, USB 3)"},
-    {0x0C, 0x03, 0x40, "USB4 host controller"},
-    {0x0C, 0x03, -1, "USB controller"},
-    {0x0C, 0x05, -1, "SMBus"},
-    {0x0C, 0x80, -1, "Serial bus controller"},
-    {0x0C, 0xFF, -1, "Serial bus controller"},
-    {0x0D, 0xFF, -1, "Wireless controller"},
-    {0x0E, 0xFF, -1, "Intelligent controller"},
-    {0x0F, 0xFF, -1, "Satellite communication controller"},
-    {0x10, 0xFF, -1, "Encryption controller"},
-    {0x11, 0xFF, -1, "Signal processing controller"},
-    {0x12, 0xFF, -1, "Processing accelerator"},
-    {0x13, 0xFF, -1, "Non-essential instrumentation"},
-    {0xFF, 0xFF, -1, "Unassigned class"},
-};
-
-const char *pci_class_name(uint8_t class_code, uint8_t subclass, uint8_t progif) {
-    for(unsigned i = 0; i < sizeof(class_names) / sizeof(class_names[0]); i++) {
-        if(class_names[i].cls != class_code)
-            continue;
-        if(class_names[i].sub != 0xFF && class_names[i].sub != subclass)
-            continue;
-        if(class_names[i].progif >= 0 && class_names[i].progif != progif)
-            continue;
-        return class_names[i].name;
-    }
-    return "Unknown device";
-}
-
-/* ------------------------------------------------------------------------- */
-/* Text for /proc/pci                                                        */
-/* ------------------------------------------------------------------------- */
-
-static void size_text(char *out, int len, uint64_t s) {
-    if(s >= (1ULL << 30) && !(s & ((1ULL << 30) - 1)))
-        snprintf(out, len, "%lu GB", (unsigned long) (s >> 30));
-    else if(s >= (1 << 20) && !(s & ((1 << 20) - 1)))
-        snprintf(out, len, "%lu MB", (unsigned long) (s >> 20));
-    else if(s >= 1024 && !(s & 1023))
-        snprintf(out, len, "%lu KB", (unsigned long) (s >> 10));
-    else
-        snprintf(out, len, "%lu bytes", (unsigned long) s);
-}
-
-/**
- * One line per device: address vendor:device class revision irq secondary-bus name
- */
-/* ------------------------------------------------------------------------- */
 /* Drivers                                                                   */
 /* ------------------------------------------------------------------------- */
 
@@ -780,188 +679,4 @@ int pci_register_driver(pci_driver_t *drv) {
         }
     }
     return taken;
-}
-
-void pci_text_list(textbuf_t *t) {
-    for(int i = 0; i < ndevices; i++) {
-        pci_dev_t *d = &devices[i];
-        tb_printf(t, "%04x:%02x:%02x.%x %04x:%04x %02x%02x%02x %02x %u %d %s\n", d->segment, d->bus, d->dev,
-                  d->func, d->vendor, d->device, d->class_code, d->subclass, d->progif, d->revision, d->irq_line,
-                  d->header_type == 1 ? d->secondary : -1, pci_class_name(d->class_code, d->subclass, d->progif));
-    }
-}
-
-static const char *pcie_speed(int s) {
-    static char *speeds[] = {"?", "2.5 GT/s", "5 GT/s", "8 GT/s", "16 GT/s", "32 GT/s", "64 GT/s"};
-    return (s >= 1 && s <= 6) ? speeds[s] : "?";
-}
-
-static void text_caps(textbuf_t *t, pci_dev_t *d) {
-    if(!(R16(d, 0x06) & (1 << 4)))
-        return;
-    tb_printf(t, "Capabilities:\n");
-    uint8_t ptr = R8(d, d->header_type == 2 ? 0x14 : 0x34) & 0xFC;
-    for(int n = 0; ptr >= 0x40 && n < 48; n++) {
-        uint8_t id = R8(d, ptr);
-        switch(id) {
-            case 0x01: {
-                uint16_t pmc = R16(d, ptr + 2);
-                uint16_t csr = R16(d, ptr + 4);
-                tb_printf(t, "  [%02x] Power management: version %u, now D%u, supports D0%s%s D3", ptr, pmc & 7,
-                          csr & 3, (pmc & (1 << 9)) ? " D1" : "", (pmc & (1 << 10)) ? " D2" : "");
-                if(pmc >> 11)
-                    tb_printf(t, ", wake (PME) from%s%s%s%s%s", (pmc & (1 << 11)) ? " D0" : "", (pmc & (1 << 12)) ? " D1" : "",
-                              (pmc & (1 << 13)) ? " D2" : "", (pmc & (1 << 14)) ? " D3hot" : "", (pmc & (1 << 15)) ? " D3cold" : "");
-                tb_printf(t, "\n");
-                break;
-            }
-            case 0x05: {
-                uint16_t ctl = R16(d, ptr + 2);
-                tb_printf(t, "  [%02x] MSI: %s, %u vector%s (enabled %u), %s%s\n", ptr, (ctl & 1) ? "enabled" : "disabled",
-                          1 << ((ctl >> 1) & 7), ((ctl >> 1) & 7) ? "s" : "", 1 << ((ctl >> 4) & 7),
-                          (ctl & (1 << 7)) ? "64 bit" : "32 bit", (ctl & (1 << 8)) ? ", per vector masking" : "");
-                break;
-            }
-            case 0x10: {
-                uint16_t cap = R16(d, ptr + 2);
-                static char *types[] = {"endpoint", "legacy endpoint", "?", "?", "root port", "upstream switch port",
-                                        "downstream switch port", "PCIe to PCI bridge", "PCI to PCIe bridge",
-                                        "root complex integrated endpoint", "root complex event collector"};
-                int type = (cap >> 4) & 0xF;
-                tb_printf(t, "  [%02x] PCI Express %u: %s", ptr, cap & 0xF, type <= 10 ? types[type] : "?");
-                if(type != 9 && type != 10) {
-                    uint32_t lcap = R32(d, ptr + 0x0C);
-                    uint16_t lsta = R16(d, ptr + 0x12);
-                    tb_printf(t, ", link %s x%u (max %s x%u)", pcie_speed(lsta & 0xF), (lsta >> 4) & 0x3F,
-                              pcie_speed(lcap & 0xF), (lcap >> 4) & 0x3F);
-                }
-                uint32_t dcap = R32(d, ptr + 4);
-                tb_printf(t, ", max payload %u bytes\n", 128 << (dcap & 7));
-                break;
-            }
-            case 0x11: {
-                uint16_t ctl = R16(d, ptr + 2);
-                uint32_t table = R32(d, ptr + 4);
-                uint32_t pba = R32(d, ptr + 8);
-                tb_printf(t, "  [%02x] MSI-X: %s, %u vectors, table BAR%u+0x%x, pending bits BAR%u+0x%x\n", ptr,
-                          (ctl & (1 << 15)) ? "enabled" : "disabled", (ctl & 0x7FF) + 1, table & 7, table & ~7u,
-                          pba & 7, pba & ~7u);
-                break;
-            }
-            case 0x09:
-                tb_printf(t, "  [%02x] Vendor specific (%u bytes)\n", ptr, R8(d, ptr + 2));
-                break;
-            case 0x0D:
-                tb_printf(t, "  [%02x] Bridge subsystem: %04x:%04x\n", ptr, R16(d, ptr + 4), R16(d, ptr + 6));
-                break;
-            case 0x12:
-                tb_printf(t, "  [%02x] SATA index/data pair\n", ptr);
-                break;
-            case 0x13:
-                tb_printf(t, "  [%02x] Advanced features\n", ptr);
-                break;
-            case 0x03:
-                tb_printf(t, "  [%02x] VPD (vital product data)\n", ptr);
-                break;
-            case 0x0A:
-                tb_printf(t, "  [%02x] Debug port\n", ptr);
-                break;
-            case 0x0E:
-                tb_printf(t, "  [%02x] AGP 8x\n", ptr);
-                break;
-            default:
-                tb_printf(t, "  [%02x] capability 0x%02x\n", ptr, id);
-                break;
-        }
-        ptr = R8(d, ptr + 1) & 0xFC;
-    }
-}
-
-static void text_ext_caps(textbuf_t *t, pci_dev_t *d) {
-    if(!d->ecam)
-        return;
-    uint16_t off = 0x100;
-    uint32_t h = R32(d, off);
-    if(h == 0 || h == 0xFFFFFFFF)
-        return;
-    static const struct { uint16_t id; char *name; } ext[] = {
-        {0x01, "Advanced Error Reporting"}, {0x02, "Virtual Channel"}, {0x03, "Device serial number"},
-        {0x04, "Power budgeting"}, {0x0B, "Vendor specific"}, {0x0D, "Access control services"},
-        {0x0E, "Alternative routing ID"}, {0x0F, "Address translation services"},
-        {0x10, "SR-IOV"}, {0x13, "Page request"}, {0x15, "Resizable BAR"}, {0x17, "TPH requester"},
-        {0x18, "Latency tolerance reporting"}, {0x19, "Secondary PCI Express"}, {0x1E, "L1 PM substates"},
-        {0x1F, "Precision time measurement"}, {0x25, "Data link feature"}, {0x26, "Physical layer 16 GT/s"},
-        {0x27, "Lane margining"}, {0, NULL}
-    };
-    tb_printf(t, "Extended capabilities:\n");
-    for(int n = 0; n < 64 && off >= 0x100; n++) {
-        h = R32(d, off);
-        if(h == 0 || h == 0xFFFFFFFF)
-            break;
-        uint16_t id = h & 0xFFFF;
-        char *name = "?";
-        for(int i = 0; ext[i].name; i++)
-            if(ext[i].id == id)
-                name = ext[i].name;
-        tb_printf(t, "  [%03x] %s (id 0x%04x, version %u)\n", off, name, id, (h >> 16) & 0xF);
-        off = (h >> 20) & 0xFFC;
-    }
-}
-
-/**
- * Details of device index
- */
-void pci_text_device(textbuf_t *t, int index) {
-    pci_dev_t *d = pci_get(index);
-    if(d == NULL)
-        return;
-    tb_printf(t, "Address:        %04x:%02x:%02x.%x\n", d->segment, d->bus, d->dev, d->func);
-    tb_printf(t, "Vendor:         0x%04x\n", d->vendor);
-    tb_printf(t, "Device:         0x%04x\n", d->device);
-    tb_printf(t, "Class:          %02x.%02x.%02x %s\n", d->class_code, d->subclass, d->progif,
-              pci_class_name(d->class_code, d->subclass, d->progif));
-    tb_printf(t, "Revision:       0x%02x\n", d->revision);
-    tb_printf(t, "Driver:         %s\n", d->driver ? d->driver : "none");
-    static char *headers[] = {"device", "PCI-to-PCI bridge", "CardBus bridge"};
-    tb_printf(t, "Header:         type %u (%s)%s\n", d->header_type, d->header_type < 3 ? headers[d->header_type] : "?",
-              d->multifunction ? ", multifunction" : "");
-    if(d->subsys_vendor || d->subsys_id)
-        tb_printf(t, "Subsystem:      %04x:%04x\n", d->subsys_vendor, d->subsys_id);
-    uint16_t cmd = R16(d, 0x04), sta = R16(d, 0x06);
-    tb_printf(t, "Command:        0x%04x%s%s%s%s%s\n", cmd, (cmd & 1) ? " I/O" : "", (cmd & 2) ? " memory" : "",
-              (cmd & 4) ? " bus-master" : "", (cmd & (1 << 8)) ? " SERR" : "", (cmd & (1 << 10)) ? " INTx-disabled" : "");
-    tb_printf(t, "Status:         0x%04x%s%s%s%s\n", sta, (sta & (1 << 3)) ? " interrupt" : "",
-              (sta & (1 << 4)) ? " capabilities" : "", (sta & (1 << 5)) ? " 66MHz" : "",
-              (sta & 0xF900) ? " errors" : "");
-    if(d->irq_pin)
-        tb_printf(t, "Interrupt:      pin %c, line %u\n", 'A' + d->irq_pin - 1, d->irq_line);
-    else
-        tb_printf(t, "Interrupt:      none\n");
-    for(int i = 0; i < 6; i++) {
-        pci_bar_t *b = &d->bar[i];
-        if(b->type == PCI_BAR_NONE)
-            continue;
-        char s[24];
-        size_text(s, sizeof(s), b->size);
-        if(b->type == PCI_BAR_IO)
-            tb_printf(t, "BAR%d:           I/O ports 0x%lx, %s\n", i, (unsigned long) b->addr, s);
-        else
-            tb_printf(t, "BAR%d:           memory %s at 0x%lx, %s%s%s\n", i, b->type == PCI_BAR_MEM64 ? "64 bit" : "32 bit",
-                      (unsigned long) b->addr, s, b->prefetch ? ", prefetchable" : "",
-                      (b->addr == 0) ? ", not assigned" : "");
-    }
-    if(d->header_type == 0 && R32(d, 0x30))
-        tb_printf(t, "Expansion ROM:  0x%x%s\n", R32(d, 0x30) & ~0x7FFu, (R32(d, 0x30) & 1) ? " (enabled)" : "");
-    if(d->header_type == 1) {
-        tb_printf(t, "Buses:          primary %u, secondary %u, subordinate %u\n", R8(d, 0x18), d->secondary, d->subordinate);
-        uint16_t mb = R16(d, 0x20), ml = R16(d, 0x22);
-        if(ml >= mb)
-            tb_printf(t, "Memory window:  0x%x-0x%x\n", (uint32_t) (mb & 0xFFF0) << 16, ((uint32_t) (ml & 0xFFF0) << 16) | 0xFFFFF);
-        uint8_t ib = R8(d, 0x1C), il = R8(d, 0x1D);
-        if(il >= ib)
-            tb_printf(t, "I/O window:     0x%x-0x%x\n", (ib & 0xF0) << 8, ((il & 0xF0) << 8) | 0xFFF);
-    }
-    tb_printf(t, "Config space:   %s\n", d->ecam ? "4096 bytes (PCI Express, ECAM)" : "256 bytes (I/O ports)");
-    text_caps(t, d);
-    text_ext_caps(t, d);
 }

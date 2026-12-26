@@ -11,6 +11,7 @@
  */
 
 #include <drivers/usb.h>
+#include <proc/info.h>
 #include <proc/proc.h>
 #include <shared/string.h>
 #include <shared/errno.h>
@@ -294,6 +295,29 @@ void usb_device_text(textbuf_t *t, usb_device_t *d) {
                   class_name(d->if_class[i]));
     tb_printf(t, "; driver: %s\n", d->driver ? d->driver->name : "none");
 }
+
+void usb_device_info(info_buf_t *b, usb_device_t *d) {
+    mx_usb_device_record_t *r = info_next(b);
+    if(r == NULL)
+        return;
+    strncpy(r->name, d->name, sizeof(r->name) - 1);
+    strncpy(r->manufacturer, d->maker_str, sizeof(r->manufacturer) - 1);
+    strncpy(r->product, d->product_str, sizeof(r->product) - 1);
+    strncpy(r->speed, usb_speed_name(d->speed), sizeof(r->speed) - 1);
+    if(d->driver)
+        strncpy(r->driver, d->driver->name, sizeof(r->driver) - 1);
+    r->vendor_id = d->vendor;
+    r->product_id = d->product;
+    r->usb_version = d->bcd_usb;
+    r->interfaces = d->n_ifaces;
+    for(int i = 0; i < d->n_ifaces; i++) {
+        r->interface[i].class_code = d->if_class[i];
+        r->interface[i].subclass = d->if_subclass[i];
+        r->interface[i].protocol = d->if_protocol[i];
+    }
+}
+
+_Static_assert(MX_USB_INTERFACES == USB_MAX_INTERFACES, "mx_usb_device_record_t has all of if_class");
 
 int usb_running() {
     return running;

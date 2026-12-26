@@ -10,7 +10,6 @@
  */
 
 #include <types.h>
-#include <fs/textbuf.h>
 
 // After clock_init: boot data, RDSEED/RDRAND, CPU jitter (until ready)
 void random_init(void);
@@ -32,8 +31,9 @@ int random_ready(void);
 // Waits until random_ready (it collects CPU jitter meanwhile): 0, or -EINTR
 int random_wait_ready(void);
 
-// /proc/random
-void random_text(textbuf_t *t);
+// MX_INFO_RANDOM
+struct info_buf;
+void random_info(struct info_buf *b);
 
 // getrandom(buf, len, flags) and the MyOS calls cprng_draw(buf, len),
 // cprng_add_entropy(buf, len)
