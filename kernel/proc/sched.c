@@ -1187,8 +1187,6 @@ void sched_take_main(thread_t *t) {
     task_thread_renamed(m);
     m->main = 0;
     t->main = 1;
-    t->stack_limit = m->stack_limit;
-    t->stack_low = m->stack_low;
     p->thread_list = t;
 }
 
@@ -1312,7 +1310,6 @@ void sched_init() {
     main_thread->state = PROC_ACTIVE;
     main_thread->parent = (void *) proc;
     main_thread->eip = (uintptr_t) &main_proc;
-    main_thread->stack_limit = main_thread->stack_kernel_limit;
     main_thread->esp = main_thread->stack_kernel_limit - 8;
     main_thread->esp_kernel = build_thread_frame(main_thread, main_thread->eip, main_thread->esp, 0, 0, 0);
     proc->pdir = get_kern_directory();

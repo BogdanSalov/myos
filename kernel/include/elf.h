@@ -72,18 +72,9 @@ int elf_validate(elf_header_t *eh, uint64_t file_size);
 uint8_t *load_elf_file(char *name, uint64_t *size, pc_key_t *key);
 void free_elf_file(uint8_t *buf, uint64_t size);
 struct proc_image;
-/*
- * What load_elf_relocate needs, made before the address space is filled (may
- * sleep): the dynamic linker of a program (PT_INTERP, read once and kept for
- * the next programs) and the page cache pages of the read-only segments of
- * both (kernel/proc/elf.c). key: from load_elf_file. 0, or -errno (ENOENT,
- * ELIBBAD, ENOMEM); give it back with elf_prepare_put
- */
-typedef struct elf_interp elf_interp_t;
-typedef struct elf_prep elf_prep_t;
-int elf_prepare(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, elf_prep_t **out);
-void elf_prepare_put(elf_prep_t *p);
-int load_elf_relocate(thread_t *thread, struct proc_image *img, page_dir_t *pdir, uint8_t *image,
-                      uint64_t file_size, elf_prep_t *prep);
+struct vm_area;
+// The memory of a new program, not in a process yet (kernel/proc/elf.c). May sleep
+int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, page_dir_t *pdir,
+             struct vm_area **maps, struct proc_image *img, uintptr_t *start);
 
 #endif

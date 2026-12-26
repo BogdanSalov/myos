@@ -1,6 +1,24 @@
 #include <gui_renderer.h>
 #include <gui_text.h>
 #include <gui_pixels.h>
+#include <string.h>
+
+/* Inside the clip rectangle */
+static void draw_pixels(gui_canvas_t *canvas, gui_rect_t clip, const gui_draw_command_t *cmd) {
+    gui_rect_t d = cmd->bounds, s = cmd->source;
+    gui_rect_t full = {0, 0, canvas->width, canvas->height};
+    gui_rect_t r = gui_render_intersect(gui_render_intersect(clip, full), d);
+    for(int y = r.y; y < r.y + r.h; y++) {
+        uint32_t *out = canvas->pixels + (size_t)y * canvas->stride + r.x;
+        const uint32_t *in = cmd->pixels + (size_t)(s.y + (int64_t)(y - d.y) * s.h / d.h) *
+                                           cmd->image_stride + s.x;
+        if(s.w == d.w)
+            memcpy(out, in + (r.x - d.x), (size_t)r.w * 4);
+        else
+            for(int x = 0; x < r.w; x++)
+                out[x] = in[(int64_t)(r.x - d.x + x) * s.w / d.w];
+    }
+}
 
 static int software_submit(void *target, const gui_draw_frame_t *frame) {
     gui_canvas_t *canvas = target;
@@ -14,6 +32,10 @@ static int software_submit(void *target, const gui_draw_frame_t *frame) {
         if(cmd->kind == GUI_DRAW_FILL) {
             r = gui_render_intersect(clip, r);
             gui_canvas_fill(canvas, r.x, r.y, r.w, r.h, cmd->color);
+            continue;
+        }
+        if(cmd->kind == GUI_DRAW_PIXELS) {
+            draw_pixels(canvas, clip, cmd);
             continue;
         }
         if(gui_canvas_clip_push(canvas, clip.x, clip.y, clip.w, clip.h) < 0)

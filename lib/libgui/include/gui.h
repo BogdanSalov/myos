@@ -84,6 +84,8 @@ typedef struct {
  * without the pointer. GUI_CAPTURED answers. Any client may: a desktop only has
  * programs of one subject (and the system's) */
 #define GUI_CAPTURE     13
+/* value: the pointer is drawn over the contents of the window (at first it is) */
+#define GUI_POINTER     14
 
 /* --- Events ------------------------------------------------------------- */
 
@@ -194,6 +196,8 @@ int gui_move(gui_window_t *win, int x, int y);
 int gui_set_fullscreen(gui_window_t *win, int on);
 int gui_set_maximized(gui_window_t *win, int on);
 int gui_minimize(gui_window_t *win);
+/* Whether the mouse pointer is seen over the contents (0: a film on the full screen) */
+int gui_show_pointer(gui_window_t *win, int on);
 int gui_watch_windows(int on);
 int gui_manage(uint32_t id, int action);
 /* Trusted: makes keyboard layout `group` active (GUI_LAYOUT tells the watchers) */

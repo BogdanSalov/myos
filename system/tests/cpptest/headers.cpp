@@ -28,6 +28,7 @@
 #include <gui_redraw.h>
 #include <gui_regions.h>
 #include <gui_renderer.h>
+#include <gui_symbols.h>
 #include <gui_table.h>
 #include <gui_terminal.h>
 #include <gui_text.h>

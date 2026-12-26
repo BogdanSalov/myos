@@ -6,10 +6,10 @@
  *   - private (FUTEX_PRIVATE_FLAG, or private memory): the address space and the
  *     user address. Right also when a copy-on-write page is copied after the
  *     wait started (fork): the address doesn't change, the physical page does
- *   - shared (a MAP_SHARED page, PAGE_SHARED in its page table entry): space 0
- *     and the physical address, the same in every process that maps the page
- *   - in a memory object (PAGE_OBJECT): the object and the offset in it. Not the
+ *   - shared (MAP_SHARED) memory: the object and the offset in it. Not the
  *     physical address: a clone of the object may change it
+ *   - a file mapped shared: space 0 and the physical address, the same in every
+ *     process that maps the file (tmpfs), each with an object of its own
  * FUTEX_WAIT reads the word (through its physical page: no page fault with a
  * lock held) under sched_lock (the page tables stay) and its queue's lock, and
  * goes into the queue under them, so a FUTEX_WAKE (which takes the queue's lock)
@@ -50,17 +50,14 @@ static uint32_t *key_of(page_dir_t *pdir, uint64_t uaddr, int private, fkey_t *k
     if(pte == NULL || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
         return NULL;
     uint64_t phys = (*pte & PAGE_FRAME_MASK) + (uaddr & (PAGE_SIZE - 1));
-    if(!private && (*pte & PAGE_SHARED)) {
-        k->space = 0;
-        k->addr = phys;
-    } else if(!private && (*pte & PAGE_OBJECT)) {
-        memobj_t *obj;
-        if(!mmap_object_at(get_cur_proc(), uaddr, &obj, &k->addr))
-            return NULL;
-        k->space = (uint64_t) obj;
-    } else {
+    memobj_t *obj;
+    if(private || !mmap_shared_at(get_cur_proc(), uaddr, &obj, &k->addr)) {
         k->space = (uint64_t) pdir;
         k->addr = uaddr;
+    } else {
+        k->space = (uint64_t) obj;
+        if(obj == NULL)
+            k->addr = phys;
     }
     return (uint32_t *) PHYS_TO_VIRT(phys);
 }

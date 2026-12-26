@@ -22,8 +22,11 @@ stage() {
 for program in ${MYOS_PROGRAMS-$(find build/bin/system build/bin/apps -type f)}; do
     stage "$program" "${program#build/bin/}"
 done
+# Only of the programs that are there: the video player needs FFmpeg (apps/video/build.mk)
 for desktop in apps/*/*.desktop; do
-    stage "$desktop" "$desktop"
+    if [ -f "$dest/${desktop%.desktop}" ]; then
+        stage "$desktop" "$desktop"
+    fi
 done
 
 # Which devices each driver in user space is for (system/services/devmgr)

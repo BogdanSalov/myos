@@ -178,14 +178,18 @@ static int commit(int i, const gui_msg_t *m) {
             input_damage_outline();
         damage_window(w);
         if(b->w != w->w || b->h != w->h) {
+            int own_size = b->w != w->want_w || b->h != w->want_h;  // not the user's
             w->w = w->want_w = b->w;
             w->h = w->want_h = b->h;
             if(w->role == GUI_ROLE_PANEL)
                 policy_panel_place(w, w->w, w->h);
             else if(w->role == GUI_ROLE_POPUP)
                 policy_clamp_popup(w);
-            else if(window_framed(w) && !w->fullscreen && !w->maximized)
+            else if(window_framed(w) && !w->fullscreen && !w->maximized) {
+                if(own_size)
+                    policy_keep_inside(w);
                 policy_keep_reachable(w);
+            }
             policy_announce(i);
         }
     }
@@ -314,6 +318,10 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
             return 0;
         case GUI_MAXIMIZE:
             policy_maximize(i, m->value != 0);
+            return 0;
+        case GUI_POINTER:
+            w->no_pointer = m->value == 0;
+            damage_pointer(input.x, input.y);
             return 0;
         default:
             return EINVAL;

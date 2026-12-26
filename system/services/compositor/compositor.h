@@ -111,6 +111,7 @@ typedef struct {
     int parent;                 // popup, dialog: index of the surface it belongs to (-1: gone)
     uint32_t ret_focus;         // popup: id of the window that had the keyboard before
     int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
+    int no_pointer;             // GUI_POINTER: the pointer isn't drawn over its contents
 } window_t;
 
 typedef struct {
@@ -180,6 +181,7 @@ void policy_panel_size(int anchor, int *w, int *h);
 void policy_panel_place(window_t *p, int w, int h);
 int policy_panel_edge(int anchor);
 void policy_keep_reachable(window_t *w);    // its title stays in the work area
+void policy_keep_inside(window_t *w);       // all of it, as far as there is room
 void policy_clamp_popup(window_t *w);
 void policy_announce(int i);                // to the watchers (GUI_WINDOW)
 void policy_announce_all(client_t *c);

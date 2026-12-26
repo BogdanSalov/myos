@@ -122,13 +122,25 @@ void gui_render_text(gui_renderer_t *renderer, int x, int y, int width,
     record_text(renderer, GUI_DRAW_TEXT_ELLIPSIZED, x, y, width, text, color, scale);
 }
 
-void gui_render_image(gui_renderer_t *renderer, gui_rect_t dst, const uint8_t *rgba,
-                      uint32_t stride, gui_rect_t source) {
-    if(!rgba || source.w <= 0 || source.h <= 0 || source.x < 0 || source.y < 0 ||
+static void record_image(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t dst,
+                         const uint8_t *rgba, const uint32_t *pixels, uint32_t stride,
+                         gui_rect_t source) {
+    if((!rgba && !pixels) || source.w <= 0 || source.h <= 0 || source.x < 0 || source.y < 0 ||
        (uint64_t)source.x + source.w > stride) return;
-    gui_draw_command_t *cmd = record(renderer, GUI_DRAW_IMAGE, dst, 0, 0, NULL);
+    gui_draw_command_t *cmd = record(renderer, kind, dst, 0, 0, NULL);
     if(!cmd) return;
     cmd->image = rgba;
+    cmd->pixels = pixels;
     cmd->image_stride = stride;
     cmd->source = source;
+}
+
+void gui_render_image(gui_renderer_t *renderer, gui_rect_t dst, const uint8_t *rgba,
+                      uint32_t stride, gui_rect_t source) {
+    record_image(renderer, GUI_DRAW_IMAGE, dst, rgba, NULL, stride, source);
+}
+
+void gui_render_pixels(gui_renderer_t *renderer, gui_rect_t dst, const uint32_t *pixels,
+                       uint32_t stride, gui_rect_t source) {
+    record_image(renderer, GUI_DRAW_PIXELS, dst, NULL, pixels, stride, source);
 }

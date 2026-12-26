@@ -124,6 +124,19 @@ static int nothing_lost(const sysinfo_t *before, const sysinfo_t *after) {
     return after->mem_free_kb >= before->mem_free_kb && after->kernel_heap_used_kb <= before->kernel_heap_used_kb + 1;
 }
 
+/*
+ * The memory of the test itself comes on the first touch too: its zeroed data and
+ * some of the stack now, so that they don't count as a loss later
+ */
+static void __attribute__((noinline)) touch_own_memory() {
+    extern char __bss_start[], _end[];
+    volatile char stack[64 * 1024];
+    for(volatile char *p = __bss_start; p < _end; p += 4096)
+        (void) *p;
+    for(unsigned i = 0; i < sizeof(stack); i += 4096)
+        stack[i] = 0;
+}
+
 // The kernel frees the last program that ended a moment later: waits for that
 static void mem_settled(const sysinfo_t *before, sysinfo_t *after) {
     for(int i = 0; i < 20; i++) {
@@ -2650,11 +2663,18 @@ static void test_lazy_brk(void) {
              read(fd[0], base + MB, 1) == 1 && base[MB] == 'a';
         close(fd[0]);
         close(fd[1]);
+        // A child has a heap of its own to grow and to write
+        int child = fork();
+        if(child == 0) {
+            char *more = raw_sbrk(MB);
+            exit(more == base + 8 * MB && more[MB - 1] == 0 && *last == 42 && (*last = 1) == 1 ? 0 : 1);
+        }
+        ok = ok && fork_wait(child) == 0 && *last == 42 && raw_sbrk(0) == base + 8 * MB;
         ok = ok && raw_sbrk(-8 * MB) != (void *)-1 &&
              raw_sbrk(8 * MB) == base && *last == 0 && base[MB] == 0;
         exit(ok ? 0 : 3);
     }
-    check("brk: lazy pages, kernel first touch and zero after shrink", pid > 0 && fork_wait(pid) == 0);
+    check("brk: lazy pages, kernel first touch, fork and zero after shrink", pid > 0 && fork_wait(pid) == 0);
 }
 
 static void test_mmap(char *self) {
@@ -2743,7 +2763,6 @@ static void test_mmap(char *self) {
     check("MAP_FIXED replaces a mapping", q == want && q[0] == 0 && count_maps(want, 4096) == 1);
     munmap(want, 4096);
     
-    // Errors
     // Many areas: malloc makes one of every big block
     void *many[1000];
     int got = 0;
@@ -2752,6 +2771,16 @@ static void test_mmap(char *self) {
     check("mmap 1000 areas", got == 1000);
     while(got > 0)
         munmap(many[--got], 4096);
+    // The program's own memory: areas like the others
+    static char own[2 * 4096];
+    char *page = (char *) (((unsigned long) own + 4095) & ~4095UL);
+    page[0] = 'o';
+    check("the program's data and stack in /proc/self/maps, mprotect there",
+          count_maps(page, 1) == 1 && count_maps(&got, 1) == 1 && mprotect(page, 4096, PROT_READ) == 0 &&
+          count_maps(page, 1) == 1 && page[0] == 'o' && mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0 &&
+          (page[0] = 'k') == 'k');
+
+    // Errors
     check("mmap length 0: EINVAL", mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
           errno == EINVAL);
     check("mmap neither shared nor private: EINVAL", mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
@@ -4385,6 +4414,20 @@ static void test_seat() {
     check("seatd gone: \"seat\" is not registered", mx_svc_connect(root, SEAT_SERVICE, &probe) == MX_ERR_NOT_FOUND);
 }
 
+// Waits up to a second until this pixel has the color, or hasn't it
+static int screen_becomes(int fd, const fb_info_t *fi, int x, int y, uint32_t color, int has) {
+    gui_event_t ev;
+    uint32_t px = 0;
+    for(int i = 0; i < 10; i++) {
+        lseek(fd, (uint64_t) y * fi->pitch + (uint64_t) x * fi->bytes_per_pixel, SEEK_SET);
+        read(fd, &px, 4);
+        if(((px & 0xFFFFFF) == color) == has)
+            return 1;
+        gui_wait(&ev, GUI_FRAME, 100);
+    }
+    return 0;
+}
+
 static void test_compositor() {
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
@@ -4448,16 +4491,14 @@ static void test_compositor() {
     int shown = gui_damage(w, 0, 0, 0, 0) == 0 && gui_wait(&ev, GUI_FRAME, 1000);
     // The GUI_FRAME that came may be the one of the new buffer (gui_resize), sent
     // before this damage was drawn: the next frames bring it
-    uint32_t px = 0;
-    for(int i = 0; i < 10; i++) {
-        lseek(fbr, (uint64_t) (fi.height - 2) * fi.pitch + (fi.width - 2) * fi.bytes_per_pixel, SEEK_SET);
-        read(fbr, &px, 4);
-        if(fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF)
-            break;
-        gui_wait(&ev, GUI_FRAME, 100);
-    }
-    check("compositor: full screen: the buffer is on the screen", shown &&
-          (fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF));
+    int plain = fi.bpp != 32 || screen_becomes(fbr, &fi, (int) fi.width - 2, (int) fi.height - 2, 0xABCDEF, 1);
+    check("compositor: full screen: the buffer is on the screen", shown && plain);
+    // The pointer is where the click was: one pixel right of and below its tip
+    int px = w->x + 11, py = w->y + 9;
+    check("compositor: the pointer hides over a window that wants it", fi.bpp != 32 ||
+          (screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0) && gui_show_pointer(w, 0) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 1) && gui_show_pointer(w, 1) == 0 &&
+           screen_becomes(fbr, &fi, px, py, 0xABCDEF, 0)));
     close(fbr);
     // A picture of the screen: this window everywhere, without the pointer over it
     gui_buffer_t pic;
@@ -5603,6 +5644,7 @@ int main(int argc, char **argv, char **envp) {
 
     check("100KB of stack", deep(100) == 5050);
 
+    touch_own_memory();
     test_files();
     test_spawn(argv[0]);
     test_fork();
