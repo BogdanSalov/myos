@@ -63,7 +63,7 @@ mount_part() {
     fi
     MNT=$(mktemp -d /tmp/myos-usb.XXXXXX)
     local options=()
-    # ext4 keeps its own owners: files are copied there as root
+    # ext4 keeps the owners itself: take_files
     [ "$2" = ext4 ] || options=(-o uid="$(id -u)",gid="$(id -g)")
     as_root mount -t "$2" "${options[@]}" "$1" "$MNT" ||
         { rmdir "$MNT"; die "cannot mount $1"; }
@@ -84,13 +84,29 @@ unmount_part() {
     fi
 }
 
+# ext4: everything on the root partition belongs to the user who runs this, so
+# that the file manager can write there. MyOS doesn't look at owners, and what it
+# creates gets the owner of the directory. -h: never the target of a link
+take_files() {
+    local uid gid
+    uid=$(id -u) gid=$(id -g)
+    if [ "$uid" = 0 ]; then
+        uid=${SUDO_UID:-0} gid=${SUDO_GID:-0}
+    fi
+    if [ -n "$(find "$MNT" \( ! -uid "$uid" -o ! -gid "$gid" \) -print -quit 2>/dev/null)" ]; then
+        as_root chown -hR "$uid:$gid" "$MNT"
+    fi
+}
+
 copy_partition() (
     local part=$1 fs=$2 source=$3 role=${4-} run=as_root
     mount_part "$part" "$fs"
     trap 'unmount_part' EXIT
     echo "== Copying to $part ($MNT)"
-    # On ext4 the system's files belong to root, even if the top directory is writable
-    if [ "$fs" != ext4 ] && [ -w "$MNT" ]; then
+    if [ "$fs" = ext4 ]; then
+        take_files
+    fi
+    if [ -w "$MNT" ]; then
         run=
     fi
     if [ "$role" = root ]; then
@@ -102,6 +118,10 @@ copy_partition() (
         fi
     fi
     $run rsync -rltc --modify-window=2 "$source/" "$MNT/"
+    # Again for new files when all of this runs as root (sudo make usb)
+    if [ "$fs" = ext4 ]; then
+        take_files
+    fi
 )
 
 copy_files() (
