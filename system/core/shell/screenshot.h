@@ -10,6 +10,8 @@
 
 /* GUI_HOTKEY from the compositor */
 void shell_screenshot_key(const gui_event_t *ev);
+/* GUI_WINDOW, GUI_WINDOW_GONE: brings the window where the area is selected to the front */
+void shell_screenshot_window(const gui_event_t *ev);
 /* A child of the shell ended: the notice, if it was the screenshot */
 void shell_screenshot_ended(pid_t pid, int status);
 /* An event of the notice: 1, used */

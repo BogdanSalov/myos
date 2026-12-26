@@ -15,6 +15,7 @@
 #define NOTICE_MS   4000
 
 static pid_t running;           // one at a time: a second one would show the first one's selection
+static uint32_t selection;      // the window of running where the area is selected
 static gui_window_t *notice;
 static unsigned long notice_end;
 
@@ -24,8 +25,13 @@ static void close_notice(void) {
 }
 
 void shell_screenshot_key(const gui_event_t *ev) {
-    if(ev->code != KC_SYSRQ || ev->value != 1 || running)
+    if(ev->code != KC_SYSRQ || ev->value != 1)
         return;
+    if(running) {
+        if(selection)           // it may be behind another window by now
+            gui_manage(selection, GUI_MANAGE_ACTIVATE);
+        return;
+    }
     close_notice();             // not in the next picture
     char *all[] = { "screenshot", NULL }, *selected[] = { "screenshot", "-a", NULL };
     char **argv = (ev->mods & INPUT_MOD_SHIFT) ? selected : all;
@@ -36,10 +42,26 @@ void shell_screenshot_key(const gui_event_t *ev) {
         running = pid;
 }
 
+// The compositor puts a new window behind the one in use if the user pressed something
+// while its program was starting. Here they asked for it, and wouldn't see it
+void shell_screenshot_window(const gui_event_t *ev) {
+    if(ev->type == GUI_WINDOW_GONE) {
+        if(ev->code == selection)
+            selection = 0;
+        return;
+    }
+    if(!running || selection || !(ev->value & GUI_STATE_FULLSCREEN) || strcmp(ev->text, "Screenshot") != 0)
+        return;
+    selection = ev->code;
+    if(!(ev->value & GUI_WIN_FOCUSED))
+        gui_manage(selection, GUI_MANAGE_ACTIVATE);
+}
+
 void shell_screenshot_ended(pid_t pid, int status) {
     if(pid != running)
         return;
     running = 0;
+    selection = 0;
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
     if(code == 3)               // cancelled
         return;
