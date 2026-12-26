@@ -1,7 +1,7 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-THIRD_PARTY_NAMES := compiler-rt musl zlib libpng mbedtls minimp3 $(if $(CXX_FOUND),llvm)
+THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -16,8 +16,9 @@ $(THIRD_PARTY_STAMP): FORCE
 	@[ "$$(cat $@ 2>/dev/null)" = "$(THIRD_PARTY)" ] || echo "$(THIRD_PARTY)" > $@
 
 # These first and in this order: later ones use the variables of the earlier ones
-# (RT_STAMP, musl_shlib, ZLIB_STAMP, PNG_STAMP)
-LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk lib/libcxx/build.mk
+# (RT_STAMP, musl_shlib, ZLIB_STAMP, PNG_STAMP, FREETYPE_STAMP)
+LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk \
+	lib/libfreetype/build.mk lib/libcxx/build.mk
 include $(LIB_RULES_FIRST)
 include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
 

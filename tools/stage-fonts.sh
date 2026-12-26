@@ -1,11 +1,11 @@
 #!/bin/sh
 # Populate a new system only. An existing USB installation or a custom
-# ASSETS_DIR may already supply the user's preferred TrueType faces.
+# ASSETS_DIR may already supply the user's preferred fonts.
 set -eu
 dest=$1
 for root in "$@"; do
     for dir in "$root/config/fontd" "$root/assets/fonts"; do
-        if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -iname '*.ttf' -print -quit)" ]; then
+        if [ -d "$dir" ] && [ -n "$(find "$dir" -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit)" ]; then
             exit 0
         fi
     done
@@ -27,4 +27,4 @@ for dir in /usr/share/fonts/truetype/dejavu /usr/share/fonts/dejavu-sans-fonts /
         exit 0
     done
 done
-echo "No TrueType fonts found. Install DejaVu or provide .ttf files in ASSETS_DIR/fonts for graphical text." >&2
+echo "No fonts found. Install DejaVu or provide .ttf or .otf files in ASSETS_DIR/fonts for graphical text." >&2

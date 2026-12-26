@@ -10,8 +10,6 @@
 #include <driver_client.h>
 #include <driver_ring.h>
 #include <font.h>
-#include <font_ot.h>
-#include <font_render.h>
 #include <gui.h>
 #include <gui_canvas.h>
 #include <gui_controls.h>

@@ -17,31 +17,30 @@ extern "C" {
 #define GUI_FONT_E_CAPACITY    -4
 #define GUI_FONT_E_OVERFLOW    -5
 
-/* Opaque font instance; implementation and rasterizer buffers stay private. */
+/* Opaque font instance on top of FreeType: everything it reads with an outline
+ * (TrueType, OpenType with CFF...). One thread at a time uses an instance. */
 typedef struct gui_font gui_font_t;
 
-/* Per-process TrueType rendering profile, accumulated since reset. */
+/* Per-process rendering profile, accumulated since reset. */
 typedef struct gui_font_profile {
-    uint64_t draws, glyphs, rasterize_ns, prepare_ns, blend_ns;
-    uint64_t glyph_pixels, workspace_growths, workspace_bytes;
-    uint64_t rasterize_max_ns, blend_max_ns;
+    uint64_t draws, glyphs, glyph_pixels;
+    uint64_t rasterize_ns, rasterize_max_ns, blend_ns, blend_max_ns;
 } gui_font_profile_t;
 /* Timing is opt-in to keep clock syscalls out of the glyph loop. */
 void gui_font_profile_enable(int enabled);
 void gui_font_profile_read(gui_font_profile_t *out);
 void gui_font_profile_reset(void);
 
-/* Copy and parse a TrueType font. The instance owns its font bytes and all
- * rasterizer scratch buffers. pixel_size is pixels per em. */
+/* Copy and parse a font file. pixel_size is pixels per em. */
 int gui_font_create(gui_font_t **out, const void *data, size_t size,
                     uint32_t pixel_size);
 
-/* Map a read-only VMO (for example, one returned by font_open()), copy and
- * parse it, then unmap it. The caller retains ownership of the VMO handle. */
+/* The same without a copy: the instance keeps the VMO mapped, so nothing may change
+ * it (font_open() returns such ones). The caller can close the handle at once. */
 int gui_font_create_from_vmo(gui_font_t **out, mx_handle_t vmo,
                              uint32_t pixel_size);
 
-/* Change the em size. Scratch buffers grow lazily when new glyphs are drawn. */
+/* Change the em size. Costs nothing until a glyph not drawn at that size yet. */
 int gui_font_set_size(gui_font_t *font, uint32_t pixel_size);
 
 /* Release the instance and all owned memory. NULL is accepted. */

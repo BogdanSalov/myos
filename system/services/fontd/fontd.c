@@ -16,7 +16,6 @@
 #include <sys/stat.h>
 #include <libsys.h>
 #include <font.h>
-#include <font_ot.h>
 #include <fb.h>
 #include <gui_terminal.h>
 
@@ -235,17 +234,6 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         return status;
     }
 
-    /* Validate the SFNT and supported TrueType tables before exposing it. */
-    font_ot_face_t face;
-    int parse_status = font_ot_open(&face, file_data, (size_t)st.st_size);
-    if(parse_status != FONT_OT_OK) {
-        fprintf(stderr, "fontd: '%s' rejected by TrueType parser (error=%d, size=%llu)\n",
-                record->path, parse_status, (unsigned long long)st.st_size);
-        free(file_data);
-        return MX_ERR_INVALID_ARGS;
-    }
-    printf("fontd: '%s' passed TrueType validation\n", record->path);
-
     status = mx_vmo_create((uint64_t)st.st_size, 0, &vmo);
     if(status != MX_OK)
         fprintf(stderr, "fontd: VMO creation for '%s' failed (%d)\n",
@@ -280,6 +268,16 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         mx_handle_close(vmo);
         return status;
     }
+    /* Only what FreeType can read goes to the clients */
+    gui_font_t *font;
+    int parsed = gui_font_create_from_vmo(&font, readonly, 12);
+    if(parsed != GUI_FONT_OK) {
+        fprintf(stderr, "fontd: '%s' is not a usable font (error=%d, size=%llu)\n",
+                record->path, parsed, (unsigned long long)st.st_size);
+        mx_handle_close(readonly);
+        return MX_ERR_INVALID_ARGS;
+    }
+    gui_font_destroy(font);
     printf("fontd: served '%s' as read-only VMO (%llu bytes)\n",
            record->path, (unsigned long long)st.st_size);
     *out = readonly;
@@ -399,8 +397,7 @@ static int install_console_font(void) {
     for(uint32_t i = 0; i < registry_count && best < 3; i++) {
         gui_font_t *candidate;
         mx_handle_t vmo;
-        if(registry_entries[i].info.format != FONT_FORMAT_TTF ||
-           load_font(&registry_entries[i], &vmo) != MX_OK)
+        if(load_font(&registry_entries[i], &vmo) != MX_OK)
             continue;
         int rc = gui_font_create_from_vmo(&candidate, vmo, 12);
         mx_handle_close(vmo);
@@ -415,7 +412,7 @@ static int install_console_font(void) {
         }
     }
     if(!font) {
-        fprintf(stderr, "fontd: no usable TrueType font for the framebuffer console\n");
+        fprintf(stderr, "fontd: no usable font for the framebuffer console\n");
         return 1;
     }
     gui_canvas_init(&canvas, pixels, FB_FONT_WIDTH, FB_FONT_HEIGHT, FB_FONT_WIDTH);
