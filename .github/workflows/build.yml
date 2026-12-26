@@ -59,6 +59,9 @@ jobs:
           make -f tools/build.mk -n -o FORCE browser-deps ARCH=x86_64 > /tmp/myos-browser-deps-dry-run.log
           test ! -e build/browser-deps/sqlite/src
           make -f tools/build.mk browser-deps ARCH=x86_64 -j"$(nproc)" BROWSER_DEPS_JOBS=2
+          # libzstd must remain buildable without the optional C++ SDK.
+          test -f build/rootfs/system/libs/libzstd.so.1
+          ! grep -q 'CXX compiler identification' build/browser-deps/zstd/shared-configure.log
           sh tools/test-browser-deps.sh
 
       - name: Check and build native Git

@@ -91,6 +91,23 @@ EOF
         cmake_build shared "$src" -DBROTLI_BUILD_FOR_PACKAGE=ON -DBROTLI_BUILD_TOOLS=OFF -DBROTLI_DISABLE_TESTS=ON
         ;;
     zstd)
+        # Upstream enables CXX unconditionally for contributed tests, even
+        # when all tests/programs are disabled. libzstd itself is C and ASM.
+        # Keep full C/ASM optimizations and do not make a C-only build
+        # depend on the optional MyOS C++ SDK (clang >= 21).
+        zcm=$src/build/cmake/CMakeLists.txt
+        zflags=$src/build/cmake/CMakeModules/AddZstdCompilationFlags.cmake
+        grep -Eq '^[[:space:]]+CXX[[:space:]]+# Testing contributed code' "$zcm" ||
+            die "upstream zstd language declaration changed"
+        sed -i '/^[[:space:]]*CXX[[:space:]]*# Testing contributed code/d' "$zcm"
+        grep -Fq 'if (_CXX)' "$zflags" || die "upstream zstd flag checks changed"
+        # No C++ compiler flag checks are meaningful in this C-only project.
+        # Preserve the noexecstack requirement for its C/ASM objects.
+        sed -i \
+            -e 's/if (_CXX)/if (_CXX AND CMAKE_CXX_COMPILER_LOADED)/' \
+            -e 's/CMAKE_CXX_COMPILER_ID/CMAKE_C_COMPILER_ID/g' \
+            -e 's/if (${CXX_FLAG_WA_NOEXECSTACK})/if (C_FLAG_WA_NOEXECSTACK)/' \
+            "$zflags"
         cmake_build shared "$src/build/cmake" -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=ON \
             -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF -DZSTD_BUILD_CONTRIB=OFF -DZSTD_MULTITHREAD_SUPPORT=ON
         ;;
