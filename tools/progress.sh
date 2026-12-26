@@ -14,6 +14,7 @@ set -u
 weight_of() {
     case "$1" in
         musl)               echo 220 ;;
+        libcurl)            echo 100 ;;
         "Boot loader")      echo 120 ;;
         "Disk image")       echo 10 ;;
         "C++ library")      echo 8 ;;

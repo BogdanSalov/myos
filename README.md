@@ -16,7 +16,7 @@ Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl 
 і не підтримується. Досить Clang 18, але програми на C++ потребують версії 21 або новішої: зі старішою
 `make` попередить і збере систему без них (див. «Програми на C++»).
 
-Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, minimp3 і libc++
+Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, libcurl, minimp3 і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -671,14 +671,35 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, FreeType, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Коду musl, Mbed TLS, zlib, libpng, FreeType, curl, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
-- **архіви** (musl, libpng, FreeType, FFmpeg) перевіряються за SHA-256;
+- **архіви** (musl, libpng, FreeType, curl, FFmpeg) перевіряються за SHA-256;
 - **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
 
 MyOS частково спирається на роботу FreeType Team (© The FreeType Project, <https://freetype.org>, ліцензія FTL).
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
+
+### curl / libcurl
+
+Звичайний `make`, `make apps` і `make usb` збирають curl та libcurl разом з іншими бібліотеками, без окремої команди. Версію curl визначає `third_party/sources.cfg`; джерела завантажує `tools/fetch.sh`, збірка йде через `lib/libcurl/build.mk` і `tools/libcurl.sh` з тим самим musl-clang, що й решта програм. Журнали configure, make та install — у `build/libcurl/`. Кількість потоків внутрішньої збірки можна змінити параметром `CURL_JOBS=4`.
+
+На диску: `/system/bin/curl`, `/system/libs/libcurl.so.4`, ліцензія `/system/licenses/curl.txt`. У sysroot: заголовки `<curl/curl.h>`, `libcurl.so`, `libcurl.a` та `libcurl.pc`. Для нового компонента залежність від `$(CURL_STAMP)` гарантує готовність заголовків і бібліотек; компонування через `-lcurl` (або `$(ULIB)/libcurl.so.4` у правилах програм MyOS).
+
+Початковий профіль — HTTP/1.1, HTTPS і file, zlib, Mbed TLS 3.6 з наявної збірки MyOS, системний IPv4 DNS, без HTTP/2/3, SSH, IPv6, PSL та додаткових протоколів. Стандартна перевірка TLS використовує `/config/ssl/ca-certificates.pem`, який уже встановлює stage-root.sh. Mbed TLS лінкується в libcurl з наявного статичного архіву з прихованими символами; окремої копії джерел або іншої TLS-бібліотеки немає.
+
+Перевірка після завантаження MyOS (команди виконуються окремо):
+
+```sh
+curl --version
+curl file:///config/netd/dns.cfg
+curl --fail --max-time 20 http://example.com/
+curl --fail --max-time 20 https://example.com/
+curl --fail --max-time 20 https://api.github.com/
+curl --fail --max-time 20 https://expired.badssl.com/
+```
+
+Остання команда має завершитися помилкою перевірки сертифіката. Перший профіль потребує перевірки в QEMU/на обладнанні, зокрема DNS, неблокувальних TCP-сокетів, таймерів, HTTPS і помилок сертифікатів. Перевірка ELF (SONAME, інтерпретатор і динамічні залежності) виконується під час збирання автоматично.
 
 ### Драйвери в просторі користувача
 
