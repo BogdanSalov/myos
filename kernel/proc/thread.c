@@ -67,6 +67,22 @@ thread_t *create_thread() {
     return thread;
 }
 
+void thread_copy_context(thread_t *t, const struct regs *r, uint64_t stack) {
+    thread_t *me = get_cur_thread();
+    t->time = me->time;
+    t->sig_mask = me->sig_mask;
+    t->fs_base = me->fs_base;
+    sched_copy_affinity(t, me);
+    // The caller's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
+    fpu_save(t->fpu);
+    struct regs *cr = (struct regs *) (t->stack_kernel_limit - sizeof(struct regs));
+    *cr = *r;
+    cr->rax = 0;
+    if(stack)
+        cr->rsp = stack;
+    t->esp_kernel = (uint64_t) cr;
+}
+
 /**
  * clone(flags, stack, ptid, ctid, tls) (Linux argument order and flags,
  * kernel/include/shared/sched.h). r is the caller's system call frame: the new thread
@@ -100,7 +116,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
             return -EINVAL;
         if((flags & CSIGNAL) != 0 && (flags & CSIGNAL) != SIGCHLD)
             return -EINVAL;
-        int pid = proc_fork_vfork(r, stack ? stack : r->rsp);
+        int pid = proc_fork(r, stack, 1);
         if(pid > 0 && (flags & CLONE_PARENT_SETTID))
             *(int *) ptid = pid;
         if(pid > 0)
@@ -113,11 +129,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
             return -EINVAL;
         if((flags & CSIGNAL) != 0 && (flags & CSIGNAL) != SIGCHLD)
             return -EINVAL;
-        uint64_t sp = r->rsp;
-        if(stack)
-            r->rsp = stack;     // proc_fork copies the frame: the child's stack
-        int pid = proc_fork(r);
-        r->rsp = sp;
+        int pid = proc_fork(r, stack, 0);
         if(pid > 0 && (flags & CLONE_PARENT_SETTID))
             *(int *) ptid = pid;
         return pid;
@@ -139,18 +151,10 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
     thread_t *t = thread_new(p);
     if(t == NULL)
         return -EAGAIN;
-    t->time = me->time;
-    t->sig_mask = me->sig_mask;
-    sched_copy_affinity(t, me);
-    t->fs_base = (flags & CLONE_SETTLS) ? tls : me->fs_base;
+    thread_copy_context(t, r, stack);
+    if(flags & CLONE_SETTLS)
+        t->fs_base = tls;
     t->clear_tid = (flags & CLONE_CHILD_CLEARTID) ? ctid : 0;
-    // The caller's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
-    fpu_save(t->fpu);
-    struct regs *cr = (struct regs *) (t->stack_kernel_limit - sizeof(struct regs));
-    *cr = *r;
-    cr->rax = 0;
-    cr->rsp = stack;
-    t->esp_kernel = (uint64_t) cr;
     if(flags & CLONE_PARENT_SETTID)
         *(int *) ptid = t->pid;
     if(flags & CLONE_CHILD_SETTID)

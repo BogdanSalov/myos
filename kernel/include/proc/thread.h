@@ -26,6 +26,7 @@
 
 struct waitq;
 struct proc;
+struct regs;
 
 /*
  * A thread is what the scheduler runs (kernel/proc/sched.c): its own kernel stack,
@@ -107,5 +108,8 @@ typedef struct thread {
 
 thread_t *create_thread();
 void free_thread(thread_t *thread);
+// The new thread t goes on where the calling one is (fork, clone): it returns from the
+// system call with frame r with 0, on stack (0: the address the caller has)
+void thread_copy_context(thread_t *t, const struct regs *r, uint64_t stack);
 
 #endif
