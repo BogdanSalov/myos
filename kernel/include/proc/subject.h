@@ -16,6 +16,7 @@
  */
 
 struct proc;
+struct info_buf;
 typedef struct subject subject_t;
 
 // Makes the system subject's object (before the first program)
@@ -47,14 +48,17 @@ int subject_within(const subject_t *s, const subject_t *by);
 // The running process may signal p and look inside it
 int subject_controls(struct proc *p);
 
-// "koid badge name" for /proc/<pid>/status
-void subject_text(struct proc *p, char *out, int size);
+// The object of p's subject (the system's too), referenced
+kobject_t *subject_object(struct proc *p);
+// The subject_* fields of r for s
+void subject_status(const subject_t *s, mx_process_record_t *r);
+// MX_INFO_SUBJECT
+int subject_info(kobject_t *o, struct info_buf *b);
 // The subject behind handle h of the caller (H_RIGHT_WRITE: to start programs
 // in it), referenced (NULL for the system one): 0 or -errno
 int subject_from_handle(int h, subject_t **out);
 
 uint64_t sys_subject_self(void);
 uint64_t sys_subject_create(uint64_t args);
-uint64_t sys_subject_info(uint64_t h, uint64_t info);
 
 #endif

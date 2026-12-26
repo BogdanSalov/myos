@@ -76,7 +76,8 @@ int device_count();     // MAX_DEVICES (ids may be empty)
 device_t *get_dev_by_name(char *name);
 device_t *get_dev_by_id(int id);
 int get_dev_id_by_name(char *name);
-const char *device_type_name(int type);
+struct info_buf;
+void disks_list(struct info_buf *b);        // MX_INFO_DISKS
 
 #endif
 

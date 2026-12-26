@@ -114,7 +114,7 @@ static int attach(interrupt_t *irq) {
     hwdev_t *dev = irq->dev;
     if(dev->closed)
         return -ENODEV;
-    h_device_info_t info = { .interrupts = 0 };
+    mx_device_info_t info = { .interrupts = 0 };
     dev->bus->info(dev->node, &info);
     if((uint32_t) irq->index >= info.interrupts)
         return -ENOENT;

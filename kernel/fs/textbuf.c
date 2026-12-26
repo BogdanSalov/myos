@@ -26,6 +26,15 @@ void tb_printf(textbuf_t *t, char *format, ...) {
     va_end(args);
 }
 
+void tb_append(textbuf_t *t, const char *data, uint32_t len) {
+    uint32_t room = t->cap - t->len - 1;
+    if(len > room)
+        len = room;
+    memcpy(t->buf + t->len, data, len);
+    t->len += len;
+    t->buf[t->len] = 0;
+}
+
 void tb_kb(textbuf_t *t, char *key, uint64_t kb) {
     tb_printf(t, "%s:", key);
     for(int n = strlen(key) + 1; n < 16; n++)

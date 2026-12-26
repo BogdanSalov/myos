@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <handle.h>
 #include <libsys.h>
 #include <driver_client.h>
 
@@ -53,7 +54,7 @@ typedef struct {
 // A device with a driver of ours
 typedef struct {
     const driver_t *driver;
-    uint32_t index;                     // of mx_device_enum
+    uint32_t index;                     // in MX_INFO_DEVICES
     devmgr_record_t r;
     mx_handle_t process, control;       // INVALID: not running
     mx_time_t started, start_at;
@@ -206,10 +207,19 @@ static const driver_t *find_driver(const mx_device_info_t *i) {
 }
 
 static void find_devices(void) {
-    mx_device_info_t info;
-    for(uint32_t i = 0; num_devices < MAX_DEVICES && mx_device_enum(i, &info) == MX_OK; i++) {
-        const driver_t *drv = find_driver(&info);
-        if(drv == NULL || (info.flags & MX_DEVICE_TAKEN))
+    mx_handle_t system;
+    mx_status_t st = mx_system_open(&system);
+    if(st != MX_OK) {
+        printf("devmgr: no list of devices: %s\n", mx_status_str(st));
+        return;
+    }
+    uint32_t count;
+    mx_device_info_t *list = h_query_list(system, MX_INFO_DEVICES, &count);
+    mx_handle_close(system);
+    for(uint32_t i = 0; list && i < count && num_devices < MAX_DEVICES; i++) {
+        const mx_device_info_t *info = &list[i];
+        const driver_t *drv = find_driver(info);
+        if(drv == NULL || (info->flags & MX_DEVICE_TAKEN))
             continue;                   // nobody's, or the kernel drives it
         int number = 0;
         for(int k = 0; k < num_devices; k++)
@@ -219,10 +229,11 @@ static void find_devices(void) {
         d->index = i;
         d->delay = DELAY_MIN;
         snprintf(d->r.name, sizeof(d->r.name), "%s%d", drv->name, number);
-        snprintf(d->r.device, sizeof(d->r.device), "%s", info.name);
+        snprintf(d->r.device, sizeof(d->r.device), "%s", info->name);
         strcpy(d->r.class_name, drv->class_name);
         d->r.state = DEVMGR_WAITING;
     }
+    free(list);
 }
 
 // What a driver may do besides its device: nothing

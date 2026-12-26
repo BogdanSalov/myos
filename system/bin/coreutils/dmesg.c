@@ -1,7 +1,7 @@
 #include "util.h"
 
 /*
- * dmesg [-l N] [-r]    the kernel log (/proc/kmsg)
+ * dmesg [-l N] [-r]    the kernel log (MX_INFO_LOG)
  *   -l N   only messages with level <= N (0 emergency ... 3 error, 4 warning ... 7 debug)
  *   -r     raw lines, with the "<level>" prefix
  */
@@ -19,13 +19,18 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    FILE *f = fopen("/proc/kmsg", "r");
-    if(f == NULL) {
-        fail(argv[0], "/proc/kmsg");
+    uint32_t size;
+    char *log = system_list(MX_INFO_LOG, &size);
+    if(log == NULL) {
+        fail(argv[0], "kernel log");
         return 1;
     }
-    static char line[600];
-    while(fgets(line, sizeof(line), f)) {
+    for(char *line = log, *end; *line; line = end) {
+        end = strchr(line, '\n');
+        if(end == NULL)
+            end = line + strlen(line);
+        else
+            *end++ = 0;
         int level = 6;
         char *text = line;
         if(line[0] == '<' && line[1] >= '0' && line[1] <= '7' && line[2] == '>') {
@@ -35,12 +40,11 @@ int main(int argc, char **argv) {
         if(level > max)
             continue;
         if(raw)
-            fputs(line, stdout);
+            puts(line);
         else if(level <= 4)
-            printf("%s: %s", level_names[level], text);
+            printf("%s: %s\n", level_names[level], text);
         else
-            fputs(text, stdout);
+            puts(text);
     }
-    fclose(f);
     return 0;
 }

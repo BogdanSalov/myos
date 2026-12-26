@@ -51,11 +51,14 @@ static mx_status_t ask(drv_conn_t *c, uint32_t op, uint64_t a, uint64_t b, uint6
 
 // A device without a driver, taken by this process itself
 static void test_device_object(void) {
-    mx_device_info_t info;
     mx_handle_t dev = MX_HANDLE_INVALID, other, vmo, pin;
-    uint32_t i = 0, value = 0;
-    while(mx_device_enum(i, &info) == MX_OK &&
-          ((info.flags & MX_DEVICE_TAKEN) || mx_device_open(i, 0, &dev) != MX_OK))
+    static mx_device_info_t devs[64];
+    mx_handle_t system = MX_HANDLE_INVALID;
+    uint32_t i = 0, count = 0, value = 0;
+    mx_system_open(&system);
+    mx_object_query(system, MX_INFO_DEVICES, devs, sizeof(devs), &count, NULL);
+    mx_handle_close(system);
+    while(i < count && ((devs[i].flags & MX_DEVICE_TAKEN) || mx_device_open(i, 0, &dev) != MX_OK))
         i++;
     if(dev == MX_HANDLE_INVALID) {
         printf("no PCI device without a driver: skipped\n");
@@ -63,7 +66,7 @@ static void test_device_object(void) {
     }
     check("a device has one driver at a time", mx_device_open(i, 0, &other) == MX_ERR_BUSY);
     check("a driver reads the configuration space but can't move the device",
-          mx_pci_config_read(dev, 0, 2, &value) == MX_OK && value == info.pci.vendor &&
+          mx_pci_config_read(dev, 0, 2, &value) == MX_OK && value == devs[i].pci.vendor &&
           mx_pci_config_write(dev, 0x10, 4, 0) == MX_ERR_NOT_PERMITTED);
     mx_dma_seg_t seg;
     uint32_t n = 0;
@@ -168,9 +171,12 @@ static uint64_t switches;           // times the driver went to sleep before
 static uint64_t driver_switches(void) {
     devmgr_record_t r = { .pid = 0 };
     mx_thread_record_t t = { .voluntary_switches = 0 };
-    uint32_t n = 0;
-    if(list(0, &r) == MX_OK)
-        mx_process_list_threads(r.pid, &t, 1, &n);
+    mx_handle_t system = MX_HANDLE_INVALID, driver = MX_HANDLE_INVALID;
+    mx_system_open(&system);
+    if(list(0, &r) == MX_OK && mx_process_open(system, r.pid, &driver) == MX_OK)
+        mx_object_query(driver, MX_INFO_PROCESS_THREADS, &t, sizeof(t), NULL, NULL);
+    mx_handle_close(driver);
+    mx_handle_close(system);
     return t.voluntary_switches;
 }
 

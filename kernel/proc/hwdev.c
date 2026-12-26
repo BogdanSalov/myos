@@ -12,6 +12,7 @@
 
 #include <proc/hwdev.h>
 #include <proc/handle.h>
+#include <proc/info.h>
 #include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
@@ -26,7 +27,7 @@
 
 #define PAGE_LOW        ((uint64_t) PAGE_SIZE - 1)
 
-// Where devices come from; device_enum counts through them in this order
+// Where devices come from; device_open counts through them in this order
 static const hw_bus_t *const buses[] = { &pci_hw_bus };
 
 typedef struct dma_pin {
@@ -72,17 +73,17 @@ static void hwdev_closed(kobject_t *o) {
     }
 }
 
-static void fill_info(const hw_bus_t *bus, void *node, h_device_info_t *i) {
+static void fill_info(const hw_bus_t *bus, void *node, mx_device_info_t *i) {
     memset(i, 0, sizeof(*i));
     i->bus = bus->type;
     bus->info(node, i);
-    for(uint32_t r = 0; r < H_DEVICE_RESOURCES; r++)
+    for(uint32_t r = 0; r < MX_DEVICE_RESOURCES; r++)
         bus->resource(node, r, &i->resource[r]);
 }
 
 static void hwdev_describe(kobject_t *o, kobj_desc_t *d) {
     hwdev_t *dev = (hwdev_t *) o;
-    h_device_info_t i;
+    mx_device_info_t i;
     fill_info(dev->bus, dev->node, &i);
     snprintf(d->info, sizeof(d->info), "%s%s", i.name, dev->closed ? " closed" : "");
 }
@@ -133,26 +134,21 @@ static void *find_node(uint64_t index, const hw_bus_t **bus) {
     return NULL;
 }
 
-static uint64_t give_info(const hw_bus_t *bus, void *node, uint64_t out) {
-    h_device_info_t info;
-    fill_info(bus, node, &info);
-    return (uint64_t) (int64_t) copy_to_user((void *) out, &info, sizeof(info));
+int device_info(kobject_t *o, info_buf_t *b) {
+    mx_device_info_t *i = info_next(b);
+    if(i)
+        fill_info(((hwdev_t *) o)->bus, ((hwdev_t *) o)->node, i);
+    return 0;
 }
 
-uint64_t sys_device_enum(uint64_t index, uint64_t info) {
+void devices_list(info_buf_t *b) {
     const hw_bus_t *bus;
-    void *node = find_node(index, &bus);
-    return node ? give_info(bus, node, info) : (uint64_t) -ENOENT;
-}
-
-uint64_t sys_device_info(uint64_t h, uint64_t info) {
-    hwdev_t *dev;
-    int r = get_dev(h, H_RIGHT_READ, &dev);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    uint64_t ret = give_info(dev->bus, dev->node, info);
-    kobj_put(&dev->obj);
-    return ret;
+    void *node;
+    while((node = find_node(b->count, &bus))) {
+        mx_device_info_t *i = info_next(b);
+        if(i)
+            fill_info(bus, node, i);
+    }
 }
 
 uint64_t sys_device_open(uint64_t index, uint64_t flags) {
@@ -223,8 +219,8 @@ uint64_t sys_pci_config_write(uint64_t h, uint64_t off, uint64_t width, uint64_t
 
 /* ---- Registers ---- */
 
-static int get_resource(hwdev_t *dev, uint64_t index, uint32_t type, h_resource_t *r) {
-    if(index >= H_DEVICE_RESOURCES)
+static int get_resource(hwdev_t *dev, uint64_t index, uint32_t type, mx_resource_t *r) {
+    if(index >= MX_DEVICE_RESOURCES)
         return -EINVAL;
     memset(r, 0, sizeof(*r));
     return dev->bus->resource(dev->node, index, r) < 0 || r->type != type ? -ENOENT : 0;
@@ -237,8 +233,8 @@ uint64_t sys_device_get_mmio(uint64_t h, uint64_t index, uint64_t flags) {
     int64_t ret = get_dev(h, H_RIGHT_MAP | H_RIGHT_READ | H_RIGHT_WRITE, &dev);
     if(ret < 0)
         return (uint64_t) ret;
-    h_resource_t res;
-    ret = get_resource(dev, index, H_RESOURCE_MMIO, &res);
+    mx_resource_t res;
+    ret = get_resource(dev, index, MX_RESOURCE_MMIO, &res);
     if(ret == 0) {
         // Whole pages: a small one may start inside a page (the info has its address)
         uint64_t start = res.addr & ~PAGE_LOW;
@@ -254,8 +250,8 @@ uint64_t sys_device_get_mmio(uint64_t h, uint64_t index, uint64_t flags) {
 static int64_t io_port(hwdev_t *dev, uint64_t index, uint64_t off, uint64_t width) {
     if((width != 1 && width != 2 && width != 4) || off % width)
         return -EINVAL;
-    h_resource_t r;
-    int ret = get_resource(dev, index, H_RESOURCE_IO, &r);
+    mx_resource_t r;
+    int ret = get_resource(dev, index, MX_RESOURCE_IO, &r);
     if(ret < 0)
         return ret;
     if(off >= r.size || width > r.size - off || r.addr + r.size > 0x10000)

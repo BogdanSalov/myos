@@ -17,7 +17,6 @@
 
 #include <proc/sched.h>
 #include <proc/task.h>
-#include <shared/sysinfo.h>
 #include <mm/memory.h>
 #include <arch/x86_64/hal.h>
 #include <shared/string.h>
@@ -1346,17 +1345,6 @@ void sched_init() {
     isr_enter_frame(main_thread->esp_kernel);
 }
 
-/**
- * The CPU the main thread of pid runs on, or ran on last (-1: no such process)
- */
-int sched_proc_cpu(int pid) {
-    uint64_t f = spin_lock_irqsave(&sched_lock);
-    process_t *p = get_proc_by_id(pid);
-    int cpu = (p && p->thread_list) ? p->thread_list->last_cpu : -1;
-    spin_unlock_irqrestore(&sched_lock, f);
-    return cpu;
-}
-
 int get_nproc() {
     return n_proc;
 }
@@ -1365,22 +1353,43 @@ int get_nthreads() {
     return n_threads;
 }
 
-/**
- * /proc/sched: the run queue of each CPU
- */
-void sched_text(textbuf_t *t) {
-    tb_printf(t, "CPU  Running          Queued  Load  Switches    Wakeups     Pulled   Pushed   IdleMs\n");
+// The numbers other CPUs change are read without locks: a snapshot that is good enough
+void sched_cpus_list(info_buf_t *b) {
+    uint64_t f = spin_lock_irqsave(&sched_lock);    // the processes stay
+    uint64_t now = clock_ns();
     for(int i = 0; i < cpu_count(); i++) {
         cpu_t *c = get_cpu(i);
-        if(!c->online || !c->sched_ready)
+        mx_cpu_record_t *r = info_next(b);
+        if(r == NULL)
             continue;
+        r->id = (uint32_t) c->id;
+        r->flags = (c->online ? MX_CPU_ONLINE : 0) | (c->online && c->sched_ready ? MX_CPU_SCHEDULING : 0);
+        r->apic_id = c->apic_id;
+        r->x2apic_id = c->x2apic_id;
+        r->package_id = c->package_id;
+        r->core_id = c->core_id;
+        r->smt_id = c->smt_id;
+        r->smt_threads = c->smt_threads ? (uint32_t) c->smt_threads : 1;
         thread_t *cur = c->current;
-        process_t *p = cur ? thread_proc(cur) : NULL;
-        tb_printf(t, "%-4d %-16s %-7d %-5d %-11lu %-11lu %-8lu %-8lu %lu\n", c->id,
-                  (p && cur != c->idle) ? p->name : "-", c->rq_len, cpu_load(c),
-                  (unsigned long) c->nr_switches, (unsigned long) c->nr_wakeups,
-                  (unsigned long) c->nr_pulled, (unsigned long) c->nr_pushed,
-                  (unsigned long) (c->idle_ns / 1000000));
+        if(cur && cur != c->idle)
+            strncpy(r->running, thread_proc(cur)->name, sizeof(r->running) - 1);
+        r->queued = (uint32_t) c->rq_len;
+        r->load = (uint32_t) cpu_load(c);
+        r->switches = c->nr_switches;
+        r->wakeups = c->nr_wakeups;
+        r->pulled = c->nr_pulled;
+        r->pushed = c->nr_pushed;
+        r->idle_ms = c->idle_ns / NSEC_PER_MSEC;
+        r->interrupts = c->irqs;
+        r->timer_interrupts = c->timer_irqs;
+        uint64_t next = c->next_event;
+        r->next_event_us = next > now ? (next - now) / 1000 : 0;
+        r->preempt_count = c->preempt_count;
+        r->locks_held = c->locks_held;
+        r->tsc_sync = (uint32_t) c->tsc_sync;
+        r->tsc_adjusted = c->tsc_adjusted;
+        r->tsc_skew = c->tsc_skew;
+        r->tsc_round_trip = c->tsc_rtt;
     }
-    tb_printf(t, "Threads: %d, processes: %d\n", n_threads, n_proc);
+    spin_unlock_irqrestore(&sched_lock, f);
 }

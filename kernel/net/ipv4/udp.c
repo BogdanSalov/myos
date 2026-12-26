@@ -7,8 +7,11 @@
 #include <net/inet_sock.h>
 #include <net/ip.h>
 #include <net/icmp.h>
+#include <net/netctl.h>
 #include <net/route.h>
+#include <proc/info.h>
 #include <proc/spinlock.h>
+#include <mm/kheap.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <shared/netinet/in.h>
@@ -25,10 +28,7 @@ typedef struct __attribute__((packed)) udphdr {
     uint16_t check;
 } udphdr_t;
 
-typedef struct {
-    uint64_t InDatagrams, NoPorts, InErrors, OutDatagrams, RcvbufErrors;
-} udp_mib_t;
-static udp_mib_t udp_mib;
+net_udp_stats_t udp_mib;
 #define UDP_INC(field) __atomic_add_fetch(&udp_mib.field, 1, __ATOMIC_RELAXED)
 
 static inet_sock_t *socks;
@@ -207,22 +207,42 @@ const inet_proto_t udp_prot = {
     .src_port = udp_src_port,
 };
 
+void udp_list(info_buf_t *b) {
+    uint64_t f = spin_lock_irqsave(&udp_lock);
+    for(inet_sock_t *sk = socks; sk; sk = sk->next) {
+        netctl_socket_t *r = info_next(b);
+        if(r == NULL)
+            continue;
+        r->protocol = IPPROTO_UDP;
+        r->state = sk->connected ? NETCTL_TCP_ESTABLISHED : NETCTL_TCP_CLOSED;
+        r->error = sk->err;
+        netctl_ip4(&r->local, sk->laddr, 32);
+        netctl_ip4(&r->remote, sk->raddr, 32);
+        r->local_port = ntohs(sk->lport);
+        r->remote_port = ntohs(sk->rport);
+        r->receive_queue = (uint32_t) sk->rxq.bytes;
+        r->drops = sk->drops;
+    }
+    spin_unlock_irqrestore(&udp_lock, f);
+}
+
 /**
  * /proc/net/udp (Linux's columns that mean something here)
  */
 void udp_text(textbuf_t *t) {
+    info_buf_t b;
+    if(info_gather(udp_list, sizeof(netctl_socket_t), 0xFFFFFFFFu, &b) < 0)
+        return;
     tb_printf(t, "  sl  local_address rem_address   st rx_queue drops\n");
-    int i = 0;
-    uint64_t f = spin_lock_irqsave(&udp_lock);
-    for(inet_sock_t *sk = socks; sk; sk = sk->next, i++)
-        tb_printf(t, "%4d: %08X:%04X %08X:%04X %02X %08lX %lu\n", i, sk->laddr, ntohs(sk->lport), sk->raddr,
-                  ntohs(sk->rport), sk->connected ? 1 : 7, (unsigned long) sk->rxq.bytes,
-                  (unsigned long) sk->drops);
-    spin_unlock_irqrestore(&udp_lock, f);
+    netctl_socket_t *s = (netctl_socket_t *) b.rec;
+    for(uint32_t i = 0; i < info_stored(&b); i++, s++)
+        tb_printf(t, "%4u: %08X:%04X %08X:%04X %02X %08X %lu\n", i, netctl_ip4_addr(&s->local), s->local_port,
+                  netctl_ip4_addr(&s->remote), s->remote_port, s->state, s->receive_queue, (unsigned long) s->drops);
+    kfree(b.rec);
 }
 
 void udp_text_snmp(textbuf_t *t) {
-    udp_mib_t m = udp_mib;
+    net_udp_stats_t m = udp_mib;
     tb_printf(t, "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors\n");
     tb_printf(t, "Udp: %lu %lu %lu %lu %lu\n", (unsigned long) m.InDatagrams, (unsigned long) m.NoPorts,
               (unsigned long) m.InErrors, (unsigned long) m.OutDatagrams, (unsigned long) m.RcvbufErrors);

@@ -43,7 +43,7 @@
 #include <net/netd_client.h>
 #include <pcm.h>
 #include <fb.h>
-#include <proctext.h>
+#include <object_info.h>
 #include <seat.h>
 #include <tls.h>
 #include <vtscreen.h>

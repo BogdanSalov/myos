@@ -2,6 +2,7 @@
  * Handles: the system calls of kernel/include/shared/handle.h (-1 and errno on error)
  */
 
+#include <stdlib.h>
 #include <handle.h>
 #include <system_calls.h>
 
@@ -29,8 +30,36 @@ int h_signal(int h, uint32_t clear, uint32_t set) {
     return (int) syscall5(SYS_H_SIGNAL, h, clear, set, 0, 0);
 }
 
-int h_info(int h, h_info_t *info) {
-    return (int) syscall5(SYS_H_INFO, h, (long) info, 0, 0, 0);
+static int query(int h, uint32_t topic, void *buf, size_t size, uint32_t counts[2]) {
+    return (int) syscall5(SYS_OBJECT_QUERY, h, topic, (long) buf, (long) size, (long) counts);
+}
+
+int h_info(int h, mx_object_info_t *info) {
+    return query(h, MX_INFO_OBJECT, info, sizeof(*info), NULL);
+}
+
+void *h_query_list(int h, uint32_t topic, uint32_t *count) {
+    size_t rec = MX_INFO_RECORD_SIZE(topic);
+    uint32_t n[2] = {0, 0};
+    *count = 0;
+    if(query(h, topic, NULL, 0, n) < 0)
+        return NULL;
+    // It can grow meanwhile. calloc: text (MX_INFO_LOG) ends with a 0
+    for(;;) {
+        uint32_t room = n[1] + n[1] / 8 + 4;
+        char *buf = calloc(room + 1, rec);
+        if(buf == NULL)
+            return NULL;
+        if(query(h, topic, buf, room * rec, n) < 0) {
+            free(buf);
+            return NULL;
+        }
+        if(n[1] <= room) {
+            *count = n[0];
+            return buf;
+        }
+        free(buf);
+    }
 }
 
 int h_event_create(uint32_t flags) {
@@ -123,12 +152,12 @@ int h_process_kill(int h) {
     return (int) syscall5(SYS_PROCESS_KILL, h, 0, 0, 0, 0);
 }
 
-int h_process_info(int h, h_process_info_t *info) {
-    return (int) syscall5(SYS_PROCESS_INFO, h, (long) info, 0, 0, 0);
+int h_process_info(int h, mx_process_info_t *info) {
+    return query(h, MX_INFO_PROCESS, info, sizeof(*info), NULL);
 }
 
-int h_thread_info(int h, h_thread_info_t *info) {
-    return (int) syscall5(SYS_THREAD_INFO, h, (long) info, 0, 0, 0);
+int h_thread_info(int h, mx_thread_info_t *info) {
+    return query(h, MX_INFO_THREAD, info, sizeof(*info), NULL);
 }
 
 int h_startup_handles(int32_t *out, uint32_t max) {

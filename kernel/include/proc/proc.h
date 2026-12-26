@@ -201,6 +201,16 @@ int64_t proc_brk(uint64_t addr);     // brk(): the end after the call
 int proc_stack_overflow(uint64_t addr);
 uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2);
 
+// Records of kernel/include/proc/info.h (kernel/proc/process_info.c): every process, and what is
+// asked about one (-EBADFD: it is gone)
+struct info_buf;
+void processes_list(struct info_buf *b);
+int process_next_pid(int from);     // the smallest pid >= from of a process there is, -1
+int process_status(process_t *p, struct info_buf *b);
+int process_threads(process_t *p, struct info_buf *b);
+int process_maps(process_t *p, struct info_buf *b);
+int process_files(process_t *p, struct info_buf *b);
+
 // kernel/arch/x86_64/isr.asm: jumps into a thread frame (first task switch)
 extern void isr_enter_frame(uint64_t rsp);
 

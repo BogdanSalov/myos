@@ -188,6 +188,8 @@ usb_endpoint_t *usb_get_endpoint(usb_device_t *d, uint8_t addr);
 
 const char *usb_speed_name(int speed);
 void usb_device_text(textbuf_t *t, usb_device_t *d);
+struct info_buf;
+void usb_device_info(struct info_buf *b, usb_device_t *d);  // its record of MX_INFO_USB_DEVICES
 
 // Starts the controllers and the class drivers (kmain, before vfs_mount_boot):
 // the devices plugged in at boot are found before the root filesystem is chosen
@@ -205,6 +207,7 @@ void usb_hid_init();
 // The host controller driver
 void xhci_init();
 void xhci_text(textbuf_t *t);
+void usb_devices_list(struct info_buf *b);  // MX_INFO_USB_DEVICES
 void xhci_hotplug_main();
 void xhci_io_main();
 /* Called by an URB completion callback running in usb-io. */

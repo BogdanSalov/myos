@@ -9,6 +9,8 @@
  *              requests, and the kernel's events in
  *   iface.c    the interface model: links, addresses, routes as the kernel
  *              has them, plus netd's configuration of each (mode)
+ *   stack.c    what the kernel's stack has beside them: sockets, neighbours,
+ *              counters
  *   dhcp.c     DHCP client state machines, one per DHCP interface
  *   dns.c      resolver: servers, asynchronous A/AAAA queries, cache
  *   wifi.c     Wi-Fi: networks by SSID, joins, saved passphrases, joining
@@ -64,6 +66,8 @@ typedef struct iface {
     int dhcp;                   /* dhcp.c slot, -1: none */
 } iface_t;
 
+/* An address of the kernel for a client */
+void ip_from_kernel(netd_addr_t *out, const netctl_ip_t *ip);
 void iface_init(void);
 /* Re-read the kernel's state; posts the events of what changed */
 void iface_refresh(void);
@@ -84,6 +88,11 @@ int iface_apply_lease(iface_t *iface, uint32_t address, uint32_t netmask,
 void iface_link_changed(uint32_t ifindex);
 /* The interface of the default route, NULL if there is none that works */
 iface_t *iface_default(void);
+
+/* stack.c: parts of the kernel's lists, 0 or -errno */
+int stack_sockets(const netd_range_t *range, netd_socket_t *out, uint32_t *count, uint32_t *total);
+int stack_neighbors(const netd_range_t *range, netd_neighbor_t *out, uint32_t *count, uint32_t *total);
+int stack_stats(net_stats_t *out);
 
 /* dhcp.c */
 void dhcp_init(void);

@@ -7,6 +7,7 @@
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
 #include <fs/textbuf.h>
+#include <shared/net/stats.h>
 
 /*
  * AF_INET datagram sockets (kernel/net/ipv4/af_inet.c): the part UDP and ping
@@ -55,13 +56,18 @@ void inet_set_err(inet_sock_t *sk, int err);
 // An ICMP error about a packet we sent (saddr/daddr/l4 = its headers)
 void inet_err(uint8_t proto, be32 saddr, be32 daddr, const uint8_t *l4, int err);
 
+extern net_udp_stats_t udp_mib;
+extern net_tcp_stats_t tcp_mib;
 extern const inet_proto_t udp_prot;
 extern const inet_proto_t ping_prot;
 void udp_init();
 int tcp_create(socket_t *s, int protocol);
 void tcp_init(void);
+struct info_buf;
+void tcp_list(struct info_buf *b);      // netctl_socket_t
 void tcp_text(textbuf_t *t);
 void udp_err(be32 saddr, be32 daddr, const uint8_t *l4, int err);
+void udp_list(struct info_buf *b);
 void udp_text(textbuf_t *t);
 void udp_text_snmp(textbuf_t *t);
 void ping_rcv(netbuf_t *nb);    // an echo reply (nb->data at the ICMP header), takes nb

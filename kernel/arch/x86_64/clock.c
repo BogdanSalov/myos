@@ -447,23 +447,23 @@ int tsc_synchronized() {
     return !tsc_unsynced;
 }
 
-void clock_text(textbuf_t *t) {
-    tb_printf(t, "Clock source:    %s, %lu Hz, resolution %lu ns\n", clock_source_name(),
-              (unsigned long) (source == CLOCK_SRC_PIT ? 1000 : source_hz), (unsigned long) clock_resolution_ns());
-    tb_printf(t, "Monotonic:       %lu ns\n", (unsigned long) clock_ns());
-    uint64_t rt = clock_realtime_ns();
-    tb_printf(t, "Realtime:        %lu.%09lu s since 1970\n", (unsigned long) (rt / NSEC_PER_SEC),
-              (unsigned long) (rt % NSEC_PER_SEC));
-    tb_printf(t, "TSC:             %lu Hz (%s), %s, deadline mode %s, %s\n", (unsigned long) tsc_freq,
-              tsc_freq_from[0] ? tsc_freq_from : "unknown", tsc_inv ? "invariant" : "not invariant",
-              tsc_dl ? "supported" : "not supported", tsc_unsynced ? "CPUs NOT in step" : "CPUs in step");
+void clock_info(mx_timer_info_t *i) {
+    strncpy(i->clock_source, clock_source_name(), sizeof(i->clock_source) - 1);
+    i->clock_hz = source == CLOCK_SRC_PIT ? 1000 : source_hz;
+    i->resolution_ns = (uint32_t) clock_resolution_ns();
+    i->monotonic_ns = clock_ns();
+    i->realtime_ns = clock_realtime_ns();
+    i->tsc_hz = tsc_freq;
+    strncpy(i->tsc_from, tsc_freq_from[0] ? tsc_freq_from : "unknown", sizeof(i->tsc_from) - 1);
+    i->flags |= (tsc_inv ? MX_TIMER_TSC_INVARIANT : 0) | (tsc_dl ? MX_TIMER_TSC_DEADLINE : 0) |
+                (tsc_unsynced ? 0 : MX_TIMER_TSC_IN_STEP);
     if(tsc_adjust_supported) {
         uint32_t lo, hi;
         asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x3B));
-        tb_printf(t, "TSC adjust:      %ld\n", (long) (((uint64_t) hi << 32) | lo));
+        i->flags |= MX_TIMER_TSC_ADJUST;
+        i->tsc_adjust = (int64_t) (((uint64_t) hi << 32) | lo);
     }
-    hpet_text(t);
     acpi_info_t *a = acpi_get_info();
-    if(a->pm_timer)
-        tb_printf(t, "PM timer:        port 0x%x, %d bit\n", a->pm_timer, (a->fadt_flags & (1 << 8)) ? 32 : 24);
+    i->pm_timer_port = a->pm_timer;
+    i->pm_timer_bits = a->pm_timer ? ((a->fadt_flags & (1 << 8)) ? 32 : 24) : 0;
 }

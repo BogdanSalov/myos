@@ -71,7 +71,8 @@ void vmo_unpin(memobj_t *m);
 int vmo_commit(kobject_t *o, uint64_t size);
 uint64_t sys_surface_create(uint64_t vmo, uint64_t width, uint64_t height, uint64_t stride, uint64_t format);
 uint64_t sys_surface_get_vmo(uint64_t surface, uint64_t rights);
-uint64_t sys_surface_info(uint64_t surface, uint64_t info);
+struct info_buf;
+int surface_info(kobject_t *o, struct info_buf *b);      // MX_INFO_SURFACE
 uint64_t sys_vmo_from_fd(uint64_t fd);
 vfile_t *vmo_file_open(kobject_t *o, uint32_t rights, int *err);
 

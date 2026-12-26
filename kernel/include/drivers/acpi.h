@@ -18,7 +18,6 @@
 #define ACPI_H
 
 #include <types.h>
-#include <fs/textbuf.h>
 
 /*
  * ACPI: the tables the firmware leaves in memory (no AML interpreter: only the
@@ -126,14 +125,12 @@ acpi_info_t *acpi_get_info();
 int acpi_table_count();
 acpi_table_t *acpi_table(int index);
 acpi_table_t *acpi_find(const char *name);
-const char *acpi_table_description(const char *signature);
 uint8_t *acpi_rsdp_data(uint32_t *len);
 int acpi_poweroff();            // returns only if it didn't work
 int acpi_reset();
 
-// Text of /proc/acpi/info, /proc/acpi/tables and /proc/acpi/<table>
-void acpi_text_info(textbuf_t *t);
-void acpi_text_list(textbuf_t *t);
-void acpi_text_table(textbuf_t *t, int index);
+// MX_INFO_FIRMWARE_TABLES
+struct info_buf;
+void acpi_tables_list(struct info_buf *b);
 
 #endif

@@ -45,7 +45,6 @@
 #include <sys/wait.h>
 #include <myos.h>
 #include <myos_paths.h>
-#include <proctext.h>
 #include <libsys.h>
 
 #define MAX_ENTRIES     48
@@ -877,11 +876,16 @@ static void run_wait(entry_t *e) {
  * Sends sig to every other program; returns how many got it
  */
 static int signal_all(int sig) {
-    static procinfo_t list[128];
-    int n = proc_list(list, 128), sent = 0;
-    int me = getpid();
-    for(int i = 0; i < n; i++) {
-        if(list[i].kernel || list[i].pid == me || list[i].pid <= 1)
+    static mx_process_record_t list[128];   // not malloc: memory may be why the system stops
+    mx_handle_t system;
+    uint32_t n = 0;
+    int me = getpid(), sent = 0;
+    if(mx_system_open(&system) == MX_OK) {
+        mx_object_query(system, MX_INFO_PROCESSES, list, sizeof(list), &n, NULL);
+        mx_handle_close(system);
+    }
+    for(uint32_t i = 0; i < n; i++) {
+        if((list[i].flags & MX_PROCESS_KERNEL) || list[i].pid == me || list[i].pid <= 1)
             continue;
         if(kill(list[i].pid, sig) == 0)
             sent++;

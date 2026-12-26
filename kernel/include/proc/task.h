@@ -3,6 +3,7 @@
 
 #include <types.h>
 #include <proc/kobject.h>
+#include <proc/info.h>
 
 /*
  * Process and thread objects behind handles (kernel/proc/task.c,
@@ -29,6 +30,14 @@ void task_exec(struct proc *p);
 // p ended and the kernel may reap it now (spawned by handle, no handle left; sched_lock held)
 int task_reap_ready(struct proc *p);
 
+// The process behind its object, referenced (proc_put); NULL: not started, or gone
+struct proc *task_process(kobject_t *o);
+// The object of process pid, referenced, made if it has none: 0, -ENOENT, -ENOMEM
+int task_process_object(int pid, kobject_t **out);
+// MX_INFO_PROCESS, MX_INFO_THREAD
+int task_process_info(kobject_t *o, info_buf_t *b);
+int task_thread_info(kobject_t *o, info_buf_t *b);
+
 /*
  * h_process_spawn, in steps (kernel/arch/x86_64/syscall.c copies the arguments):
  *   task_spawn_begin: the object, the caller's handle to it (not with
@@ -54,8 +63,6 @@ void task_spawn_done(task_spawn_t *s);
 uint64_t sys_process_self(void);
 uint64_t sys_thread_self(void);
 uint64_t sys_process_kill(uint64_t h);
-uint64_t sys_process_info(uint64_t h, uint64_t info);
-uint64_t sys_thread_info(uint64_t h, uint64_t info);
 uint64_t sys_startup_handles(uint64_t out, uint64_t max);
 uint64_t sys_process_create(uint64_t args, uint64_t out);
 uint64_t sys_process_start(uint64_t h, uint64_t args);

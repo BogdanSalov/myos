@@ -22,7 +22,5 @@ mx_status_t mx_subject_create(const mx_subject_args_t *args, mx_handle_t *out) {
 }
 
 mx_status_t mx_subject_get_info(mx_handle_t subject, mx_subject_info_t *out) {
-    if(out == 0)
-        return MX_ERR_INVALID_ARGS;
-    return mx_st(mx_syscall2(MX_SYS_SUBJECT_INFO, subject, out));
+    return mx_query_one(subject, MX_INFO_SUBJECT, out, sizeof(*out));
 }

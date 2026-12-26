@@ -308,7 +308,7 @@ static mx_status_t subject_of(account_t *a, mx_handle_t *out) {
             mx_subject_args_t args = {
                 .options = MX_SUBJECT_SET_IDENTITY,
                 .parent = MX_HANDLE_INVALID,
-                .privs = admin ? MX_PRIV_NET | MX_PRIV_POWER : 0,
+                .privs = MX_PRIV_INSPECT | (admin ? MX_PRIV_NET | MX_PRIV_POWER : 0),
                 .badge = ((uint64_t) a->u.gid << 32) | a->u.uid,
                 .rules = rules,
                 .num_rules = sizeof(rules) / sizeof(rules[0]),

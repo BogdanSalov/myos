@@ -2,7 +2,7 @@
 #define HPET_H
 
 #include <types.h>
-#include <fs/textbuf.h>
+#include <shared/object_info.h>
 
 /*
  * HPET (High Precision Event Timer, kernel/arch/x86_64/hpet.c): a 64 bit (or 32 bit) counter
@@ -18,6 +18,6 @@ uint64_t hpet_mask();           // counter width
 // A comparator that sends an NMI every period_ms through the I/O APIC. 0 if not possible
 int hpet_nmi_start(uint32_t period_ms);
 void hpet_nmi_rearm();          // one-shot comparators: called by the NMI handler
-void hpet_text(textbuf_t *t);
+void hpet_info(mx_timer_info_t *i);     // its part of MX_INFO_TIMER
 
 #endif

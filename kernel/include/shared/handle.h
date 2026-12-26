@@ -2,6 +2,7 @@
 #define LIB_HANDLE_H
 
 #include <types.h>
+#include "object_info.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +58,7 @@ extern "C" {
 #define H_SIGNAL_USER(n)        (H_SIGNAL_USER0 << (n))     // n 0-7
 #define H_SIGNAL_USER_ALL       0xFF000000u
 
-// Object types (h_info)
+// Object types (MX_INFO_OBJECT)
 #define H_TYPE_NONE         0
 #define H_TYPE_EVENT        1
 #define H_TYPE_TIMER        2
@@ -74,6 +75,7 @@ extern "C" {
 #define H_TYPE_PORT         13  // what became ready of many objects
 #define H_TYPE_COUNTER      14
 #define H_TYPE_ASPACE       15  // the memory of a process
+#define H_TYPE_SYSTEM       16  // the machine and the kernel, to ask about
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -101,15 +103,6 @@ typedef struct h_wait_item {
  * change): an interrupt or a doorbell event costs no second call
  */
 #define H_WAIT_CLEAR        1u
-
-// h_info
-typedef struct h_info {
-    uint32_t type;              // H_TYPE_*
-    uint32_t rights;
-    uint64_t koid;              // the object's id: the same for every handle to it
-    uint32_t signals;           // now
-    uint32_t handles;           // handles to the object, in every process
-} h_info_t;
 
 #define H_TIMEOUT_INFINITE  (-1LL)
 
@@ -234,7 +227,7 @@ typedef struct h_channel_read_args {
 /*
  * Processes and threads (kernel/proc/task.c). A handle to a process or thread gets
  * TERMINATED when it ends; the exit status stays readable through the handle
- * (h_process_info) after the process is gone.
+ * (MX_INFO_PROCESS) after the process is gone.
  *
  * h_process_spawn starts the program path (argv and envp NULL-terminated;
  * argv NULL: only the path; envp NULL: the default environment PATH, HOME...)
@@ -274,7 +267,7 @@ typedef struct h_channel_read_args {
  *   process_start     its first thread runs, with the registers given
  *
  * Until it starts nobody sees it: it is in no list, has no parent and gets no
- * signals; its pid (h_process_info, H_TASK_NEW) is taken already. The last handle
+ * signals; its pid (MX_INFO_PROCESS, H_TASK_NEW) is taken already. The last handle
  * to it closed, or h_process_kill, and it is gone. From process_start on it is
  * a child of the caller like one from h_process_spawn: directory, session and
  * process group are the caller's, waitpid and SIGCHLD work, and the kernel
@@ -331,15 +324,6 @@ typedef struct h_process_start_args {
 #define H_SURFACE_MAX_WIDTH  8192u
 #define H_SURFACE_MAX_HEIGHT 8192u
 
-typedef struct h_surface_info {
-    uint32_t width;
-    uint32_t height;
-    uint32_t stride;       // bytes per row
-    uint32_t format;       // H_SURFACE_FORMAT_*
-    uint64_t vmo_koid;
-    uint64_t size;
-} h_surface_info_t;
-
 /*
  * Subject (kernel/proc/subject.c): on whose behalf a process runs. Every
  * process has one from its start to its end; children get the same unless the
@@ -367,7 +351,8 @@ typedef struct h_surface_info {
 #define H_SUBJECT_PRIV_CONSOLE  (1u << 4)   // TIOCCONS
 #define H_SUBJECT_PRIV_IDENTITY (1u << 5)   // derive subjects with another name and badge
 #define H_SUBJECT_PRIV_DEVICE   (1u << 6)   // open devices to drive them (shared/device.h)
-#define H_SUBJECT_PRIV_ALL      0x7Fu
+#define H_SUBJECT_PRIV_INSPECT  (1u << 7)   // system_open: look at the whole system
+#define H_SUBJECT_PRIV_ALL      0xFFu
 #define H_SUBJECT_PATH_READ     1u          // open to read, list, run
 #define H_SUBJECT_PATH_WRITE    2u          // open to write; make, remove, rename (its directory too)
 #define H_SUBJECT_PATH_LIST     4u          // list directories, stat; files stay closed (READ includes it)
@@ -395,37 +380,21 @@ typedef struct h_subject_args {
     char name[H_SUBJECT_NAME_MAX];
 } h_subject_args_t;
 
-typedef struct h_subject_info {
-    uint64_t koid;
-    uint64_t parent_koid;       // 0: the system subject
-    uint64_t badge;
-    uint32_t privs;
-    uint32_t nrules;
-    char name[H_SUBJECT_NAME_MAX];
-} h_subject_info_t;
+/*
+ * The system object (kernel/proc/info.c): what a program looks at the whole machine
+ * through. system_open needs H_SUBJECT_PRIV_INSPECT, after it the handle is enough
+ * (a program can be given one): object_query with the topics of the system
+ * (object_info.h), and process_open(system, pid): a handle to a process that runs, of
+ * those the caller's subject controls (EACCES).
+ */
+#define H_RIGHTS_SYSTEM     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
 
 #define H_SPAWN_MAX_HANDLES 64
 #define H_SPAWN_NEW_PGROUP  1u      // h_process_spawn flags
 #define H_SPAWN_NEW_SESSION 2u
 
-#define H_TASK_EXITED       1       // flags: it has ended (TERMINATED)
+#define H_TASK_EXITED       1       // flags of mx_process_info_t, mx_thread_info_t: it has ended (TERMINATED)
 #define H_TASK_NEW          2       // it hasn't started
-
-// h_process_info (READ)
-typedef struct h_process_info {
-    int32_t pid;
-    uint32_t flags;             // H_TASK_*
-    int32_t status;             // once exited: as waitpid gives it (WIFEXITED, WEXITSTATUS, WTERMSIG...)
-    uint32_t reserved;
-} h_process_info_t;
-
-// h_thread_info (READ)
-typedef struct h_thread_info {
-    int32_t tid;
-    int32_t pid;                // its process
-    uint32_t flags;             // H_TASK_*
-    uint32_t reserved;
-} h_thread_info_t;
 
 #ifndef __MYOS_KERNEL__
 /*
@@ -442,7 +411,9 @@ int h_replace(int h, uint32_t rights);      // the same, h is closed (needs no D
 int h_wait_one(int h, uint32_t signals, int64_t timeout_ns, uint32_t *observed);
 int h_wait_many(h_wait_item_t *items, int count, int64_t timeout_ns);   // satisfied items
 int h_signal(int h, uint32_t clear, uint32_t set);
-int h_info(int h, h_info_t *info);
+int h_info(int h, mx_object_info_t *info);
+// A whole list the kernel gives about an object (object_info.h): malloc'ed, free it. NULL: errno
+void *h_query_list(int h, uint32_t topic, uint32_t *count);
 int h_event_create(uint32_t flags);         // flags 0
 int h_timer_create(uint32_t flags);         // flags 0
 int h_timer_set(int h, int64_t deadline_ns, int64_t period_ns, uint32_t flags);
@@ -480,8 +451,8 @@ int h_thread_self(void);
 int h_process_spawn(const char *path, char *const argv[], char *const envp[],
                     const int32_t *handles, uint32_t nhandles, uint32_t flags);
 int h_process_kill(int h);
-int h_process_info(int h, h_process_info_t *info);
-int h_thread_info(int h, h_thread_info_t *info);
+int h_process_info(int h, mx_process_info_t *info);
+int h_thread_info(int h, mx_thread_info_t *info);
 // The handles h_process_spawn gave this program: how many (copies at most max)
 int h_startup_handles(int32_t *out, uint32_t max);
 #endif

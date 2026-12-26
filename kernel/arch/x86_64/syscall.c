@@ -27,7 +27,6 @@
 #include <mm/memory.h>
 #include <mm/uaccess.h>
 #include <shared/string.h>
-#include <shared/sysinfo.h>
 #include <boot_info.h>
 #include <drivers/video.h>
 #include <proc/info.h>
@@ -1761,7 +1760,7 @@ static uint64_t sys_setrlimit(uint64_t res, uint64_t rl) {
     return sys_prlimit64(0, res, rl, 0);
 }
 
-// Linux struct sysinfo (x86_64, 112 bytes); MyOS's own sysinfo_t is another thing
+// Linux struct sysinfo (x86_64, 112 bytes)
 struct linux_sysinfo {
     int64_t uptime;
     uint64_t loads[3];
@@ -1778,13 +1777,14 @@ _Static_assert(sizeof(struct linux_sysinfo) == 112, "Linux struct sysinfo");
 static uint64_t sys_sysinfo(uint64_t u) {
     if(!buf_ok(u, sizeof(struct linux_sysinfo), 1))
         return E(EFAULT);
-    sysinfo_t si;
-    sysinfo_fill(&si);
+    mx_memory_info_t mem;
+    info_buf_t b = {(uint8_t *) &mem, sizeof(mem), 1, 0};
+    memory_info(&b);
     struct linux_sysinfo *l = (struct linux_sysinfo *) u;
     memset(l, 0, sizeof(*l));
     l->uptime = (int64_t) (clock_ns() / NSEC_PER_SEC);
-    l->totalram = si.mem_total_kb * 1024;
-    l->freeram = si.mem_free_kb * 1024;
+    l->totalram = mem.total_kb * 1024;
+    l->freeram = mem.free_kb * 1024;
     l->procs = (uint16_t) get_nproc();
     l->mem_unit = 1;
     return 0;
@@ -2195,7 +2195,6 @@ static const syscall_t myos_syscalls[] = {
     [SYS_H_WAIT_ONE - SYS_MYOS_BASE] = CALL(sys_h_wait_one),
     [SYS_H_WAIT_MANY - SYS_MYOS_BASE] = CALL(sys_h_wait_many),
     [SYS_H_SIGNAL - SYS_MYOS_BASE] = CALL(sys_h_signal),
-    [SYS_H_INFO - SYS_MYOS_BASE] = CALL(sys_h_info),
     [SYS_EVENT_CREATE - SYS_MYOS_BASE] = CALL(sys_event_create),
     [SYS_H_SIGNAL_WAIT - SYS_MYOS_BASE] = CALL(sys_h_signal_wait),
     // Timer, channel, memory object (kernel/proc/ktimer.c, channel.c, vmo.c)
@@ -2222,7 +2221,6 @@ static const syscall_t myos_syscalls[] = {
     [SYS_VMO_MAP - SYS_MYOS_BASE] = CALL(sys_vmo_map),
     [SYS_SURFACE_CREATE - SYS_MYOS_BASE] = CALL(sys_surface_create),
     [SYS_SURFACE_GET_VMO - SYS_MYOS_BASE] = CALL(sys_surface_get_vmo),
-    [SYS_SURFACE_INFO - SYS_MYOS_BASE] = CALL(sys_surface_info),
     [SYS_VMO_CREATE_CHILD - SYS_MYOS_BASE] = CALL(sys_vmo_create_child),
     [SYS_VMO_FROM_FD - SYS_MYOS_BASE] = CALL(sys_vmo_from_fd),
     // The fd <-> handle bridge (kernel/proc/handle_fd.c)
@@ -2233,19 +2231,18 @@ static const syscall_t myos_syscalls[] = {
     [SYS_THREAD_SELF - SYS_MYOS_BASE] = CALL(sys_thread_self),
     [SYS_PROCESS_SPAWN - SYS_MYOS_BASE] = CALL(sys_process_spawn),
     [SYS_PROCESS_KILL - SYS_MYOS_BASE] = CALL(sys_process_kill),
-    [SYS_PROCESS_INFO - SYS_MYOS_BASE] = CALL(sys_process_info),
-    [SYS_THREAD_INFO - SYS_MYOS_BASE] = CALL(sys_thread_info),
     [SYS_STARTUP_HANDLES - SYS_MYOS_BASE] = CALL(sys_startup_handles),
     [SYS_PROCESS_SPAWN_CWD - SYS_MYOS_BASE] = CALL(sys_process_spawn_cwd),
     [SYS_INPUT_CONNECT - SYS_MYOS_BASE] = CALL(sys_input_connect),
     [SYS_NET_CONNECT - SYS_MYOS_BASE] = CALL(sys_net_connect),
     [SYS_SUBJECT_SELF - SYS_MYOS_BASE] = CALL(sys_subject_self),
     [SYS_SUBJECT_CREATE - SYS_MYOS_BASE] = CALL(sys_subject_create),
-    [SYS_SUBJECT_INFO - SYS_MYOS_BASE] = CALL(sys_subject_info),
+    // What the kernel tells about its objects (kernel/proc/info.c)
+    [SYS_OBJECT_QUERY - SYS_MYOS_BASE] = CALL(sys_object_query),
+    [SYS_SYSTEM_OPEN - SYS_MYOS_BASE] = CALL(sys_system_open),
+    [SYS_PROCESS_OPEN - SYS_MYOS_BASE] = CALL(sys_process_open),
     // Devices for drivers in user space (kernel/proc/hwdev.c, kernel/proc/interrupt.c)
-    [SYS_DEVICE_ENUM - SYS_MYOS_BASE] = CALL(sys_device_enum),
     [SYS_DEVICE_OPEN - SYS_MYOS_BASE] = CALL(sys_device_open),
-    [SYS_DEVICE_INFO - SYS_MYOS_BASE] = CALL(sys_device_info),
     [SYS_PCI_CONFIG_READ - SYS_MYOS_BASE] = CALL(sys_pci_config_read),
     [SYS_PCI_CONFIG_WRITE - SYS_MYOS_BASE] = CALL(sys_pci_config_write),
     [SYS_DEVICE_GET_MMIO - SYS_MYOS_BASE] = CALL(sys_device_get_mmio),

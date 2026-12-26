@@ -23,8 +23,8 @@ typedef struct {
 /* The root, the home directory with its Desktop and Documents, /tmp, then
  * every mounted disk. Returns how many. */
 int gui_files_places(gui_files_place_t *out, int max);
-/* A number that changes when a disk is mounted or unmounted (it reads only
- * /proc/mounts: cheap, never waits for a disk). */
+/* A number that changes when a disk is mounted or unmounted (it asks only
+ * the kernel for its list: cheap, never waits for a disk). */
 uint32_t gui_files_mounts(void);
 /* A row of a list of places: picture and label. */
 void gui_files_paint_place(gui_renderer_t *, gui_rect_t row, const gui_files_place_t *);

@@ -15,15 +15,16 @@
  */
 
 /*
- * procfs: system information as text files, mounted on /proc
+ * procfs: what the kernel tells about itself as text files, mounted on /proc, for
+ * programs that were not written for MyOS (its own ask with object_query)
  *
- *  /proc/version  /proc/uptime  /proc/meminfo  /proc/cpuinfo  /proc/video
- *  /proc/memmap   /proc/mounts
- *  /proc/<pid>/status  /proc/<pid>/cwd  /proc/<pid>/fd (open files)
- *  /proc/<pid>/handles  /proc/kobjects (kernel objects behind handles)
- *  /proc/self     the directory of the process that reads it
- *  /proc/pci      devices (list), <bus:dev.fn> (details of a device)
- *  /proc/acpi     info, tables (list), <signature> (details of a table)
+ *  /proc/<name>        the machine (root_files)
+ *  /proc/<pid>/<name>  a process (pid_files); /proc/self: the one that reads it
+ *  /proc/net/<name>    the network stack (kernel/net/netinit.c)
+ *
+ * The generators print the records of kernel/include/proc/info.h, the same
+ * object_query gives, and need the same rights. Only what the drivers of disks and
+ * USB controllers say about their hardware exists as text alone.
  *
  * The text of a file is made when it is opened (a snapshot): reading it in small
  * parts gives consistent values. The files are read only and their size is 0
@@ -32,144 +33,134 @@
  * Adding a file: write a generator and add it to root_files or pid_files.
  */
 
-#include <mm/pagecache.h>
-#include <drivers/random.h>
 #include <arch/x86_64/fpu.h>
-#include <arch/x86_64/timer.h>
-#include <kmsg.h>
-#include <drivers/block.h>
-#include <arch/x86_64/hal.h>
-#include <shared/string.h>
-#include <shared/sysinfo.h>
-#include <fs/vfs.h>
-#include <fs/procfs.h>
-#include <fs/tty.h>
-#include <fs/textbuf.h>
-#include <mm/kheap.h>
-#include <proc/info.h>
-#include <proc/sched.h>
-#include <proc/proc.h>
-#include <proc/mutex.h>
-#include <proc/handle.h>
-#include <boot_info.h>
-#include <drivers/video.h>
-#include <drivers/pci.h>
 #include <drivers/ahci.h>
 #include <drivers/nvme.h>
 #include <drivers/usb.h>
-#include <drivers/device.h>
-#include <drivers/acpi.h>
-#include <mm/mmap.h>
-#include <arch/x86_64/percpu.h>
+#include <fs/procfs.h>
+#include <fs/textbuf.h>
+#include <fs/vfs.h>
+#include <mm/kheap.h>
 #include <net/net.h>
+#include <proc/info.h>
+#include <proc/proc.h>
+#include <proc/sched.h>
 #include <proc/subject.h>
-
-/* ------------------------------------------------------------------------- */
-/* Text buffer                                                               */
-/* ------------------------------------------------------------------------- */
-
-#define GEN_MAX (48 * 1024)
+#include <proc/task.h>
+#include <shared/errno.h>
+#include <shared/string.h>
 
 typedef textbuf_t text_t;
 #define put tb_printf
 #define put_kb tb_kb
+#define UL(x)   ((unsigned long) (x))
 
 /* ------------------------------------------------------------------------- */
-/* Files                                                                     */
+/* The machine                                                               */
 /* ------------------------------------------------------------------------- */
 
-static int gen_version(text_t *t, int pid) {
-    (void) pid;
-    put(t, "MyOS x86_64 (built %s %s)\n", __DATE__, __TIME__);
-    return VFS_OK;
+// Every record of a topic; b->rec is the caller's (kfree)
+static int all(uint32_t topic, kobject_t *o, info_buf_t *b) {
+    return info_collect(topic, o, 0xFFFFFFFFu, b);
+}
+
+// for(each(mx_disk_record_t, d, b)): the records of b, which all() filled
+#define each(type, x, b)    type *x = (type *) (b).rec; x < (type *) (b).rec + info_stored(&(b)); x++
+
+static int gen_version(text_t *t, kobject_t *o) {
+    (void) o;
+    put(t, "%s\n", kernel_version);
+    return 0;
 }
 
 // "seconds since boot" "seconds the CPU waited", like Linux
-static int gen_uptime(text_t *t, int pid) {
-    (void) pid;
-    sysinfo_t s;
-    sysinfo_fill(&s);
-    put(t, "%lu.%02lu %lu.%02lu\n", (unsigned long) (s.uptime_ms / 1000), (unsigned long) (s.uptime_ms % 1000 / 10),
-        (unsigned long) (s.idle_ms / 1000), (unsigned long) (s.idle_ms % 1000 / 10));
-    return VFS_OK;
+static int gen_uptime(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_SYSTEM, o, &b);
+    if(r < 0)
+        return r;
+    mx_system_info_t *s = (mx_system_info_t *) b.rec;
+    put(t, "%lu.%02lu %lu.%02lu\n", UL(s->uptime_ms / 1000), UL(s->uptime_ms % 1000 / 10),
+        UL(s->idle_ms / 1000), UL(s->idle_ms % 1000 / 10));
+    kfree(b.rec);
+    return 0;
 }
 
-static int gen_meminfo(text_t *t, int pid) {
-    (void) pid;
-    sysinfo_t s;
-    sysinfo_fill(&s);
-    put_kb(t, "MemInstalled", s.mem_installed_kb);
-    put_kb(t, "MemTotal", s.mem_total_kb);
-    put_kb(t, "MemFree", s.mem_free_kb);
-    put_kb(t, "MemUsed", s.mem_total_kb - s.mem_free_kb);
-    put_kb(t, "KernelArea", s.mem_kernel_kb);
-    put_kb(t, "KernelImage", s.kernel_image_kb);
-    put_kb(t, "KernelHeap", s.kernel_heap_kb);
-    put_kb(t, "KernelHeapUsed", s.kernel_heap_used_kb);
-    put_kb(t, "Framebuffer", s.framebuffer_kb);
-    put_kb(t, "PageCache", pagecache_pages() * (PAGE_SIZE / 1024));
-    put(t, "PageSize:       %10u B\n", s.page_size);
-    return VFS_OK;
+static int gen_meminfo(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_MEMORY, o, &b);
+    if(r < 0)
+        return r;
+    mx_memory_info_t *m = (mx_memory_info_t *) b.rec;
+    put_kb(t, "MemInstalled", m->installed_kb);
+    put_kb(t, "MemTotal", m->total_kb);
+    put_kb(t, "MemFree", m->free_kb);
+    put_kb(t, "MemUsed", m->total_kb - m->free_kb);
+    put_kb(t, "KernelArea", m->kernel_area_kb);
+    put_kb(t, "KernelImage", m->kernel_image_kb);
+    put_kb(t, "KernelHeap", m->kernel_heap_kb);
+    put_kb(t, "KernelHeapUsed", m->kernel_heap_used_kb);
+    put_kb(t, "Framebuffer", m->framebuffer_kb);
+    put_kb(t, "PageCache", m->page_cache_kb);
+    put(t, "PageSize:       %10u B\n", (uint32_t) PAGE_SIZE);
+    kfree(b.rec);
+    return 0;
 }
 
-static int gen_video(text_t *t, int pid) {
-    (void) pid;
-    uint32_t w, h, bpp;
-    uint64_t buf;
-    video_get_info(&w, &h, &bpp, &buf);
-    boot_info_t *bi = get_boot_info();
-    put(t, "Mode:           %s\n", bpp ? "graphics" : "text");
-    put(t, "Width:          %u\n", w);
-    put(t, "Height:         %u\n", h);
-    put(t, "Bpp:            %u\n", bpp);
-    if(bpp) {
-        put(t, "Pitch:          %u\n", bi->fb_pitch);
-        put(t, "Address:        0x%lx\n", (unsigned long) bi->fb_addr);
-        put(t, "Scale:          %d\n", video_scale());
-        put(t, "Framebuffer:    %lu kB\n", (unsigned long) (buf / 1024));
+static int gen_video(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_DISPLAY, o, &b);
+    if(r < 0)
+        return r;
+    mx_display_info_t *d = (mx_display_info_t *) b.rec;
+    put(t, "Mode:           %s\n", d->bpp ? "graphics" : "text");
+    put(t, "Width:          %u\n", d->width);
+    put(t, "Height:         %u\n", d->height);
+    put(t, "Bpp:            %u\n", d->bpp);
+    if(d->bpp) {
+        put(t, "Pitch:          %u\n", d->pitch);
+        put(t, "Address:        0x%lx\n", UL(d->address));
+        put(t, "Scale:          %u\n", d->scale);
+        put(t, "Framebuffer:    %lu kB\n", UL(d->size / 1024));
     }
-    return VFS_OK;
-}
-
-static char *region_name(uint32_t type) {
-    switch(type) {
-        case 1: return "usable";
-        case 2: return "reserved";
-        case 3: return "acpi";
-        case 4: return "acpi-nvs";
-        case 5: return "bad";
-        default: return "other";
-    }
+    kfree(b.rec);
+    return 0;
 }
 
 // base length type name (hexadecimal)
-static int gen_memmap(text_t *t, int pid) {
-    (void) pid;
-    boot_info_t *bi = get_boot_info();
-    for(uint32_t i = 0; i < bi->mmap_count; i++) {
-        boot_mmap_entry_t *e = &bi->mmap[i];
-        uint64_t base = ((uint64_t) e->addr_high << 32) | e->addr_low;
-        uint64_t len = ((uint64_t) e->len_high << 32) | e->len_low;
-        put(t, "%016lx %016lx %u %s\n", (unsigned long) base, (unsigned long) len, e->type, region_name(e->type));
-    }
-    return VFS_OK;
+static int gen_memmap(text_t *t, kobject_t *o) {
+    static const char *names[] = {"other", "usable", "reserved", "acpi", "acpi-nvs", "bad"};
+    info_buf_t b;
+    int r = all(MX_INFO_MEMORY_MAP, o, &b);
+    if(r < 0)
+        return r;
+    for(each(mx_memory_region_record_t, m, b))
+        put(t, "%016lx %016lx %u %s\n", UL(m->base), UL(m->length), m->type, names[m->type < 6 ? m->type : 0]);
+    kfree(b.rec);
+    return 0;
 }
 
 // source path type rw|ro
-static int gen_mounts(text_t *t, int pid) {
-    (void) pid;
-    static mount_t m;   // the procfs lock is held
-    for(int i = 0; vfs_mount_info(i, &m); i++)
-        put(t, "%s %s %s %s\n", m.source, m.path[0] ? m.path : "/", m.fsname, m.readonly ? "ro" : "rw");
-    return VFS_OK;
+static int gen_mounts(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_MOUNTS, o, &b);
+    if(r < 0)
+        return r;
+    for(each(mx_mount_record_t, m, b))
+        put(t, "%s %s %s %s\n", m->source, m->path, m->type, (m->flags & MX_MOUNT_READ_ONLY) ? "ro" : "rw");
+    kfree(b.rec);
+    return 0;
 }
 
 // The kernel log (dmesg): "<level>[seconds] message" lines
-static int gen_kmsg(text_t *t, int pid) {
-    (void) pid;
-    t->len += kmsg_read(t->buf + t->len, 0, t->cap - t->len - 1);
-    t->buf[t->len] = 0;
-    return VFS_OK;
+static int gen_kmsg(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_LOG, o, &b);
+    if(r < 0)
+        return r;
+    tb_append(t, (char *) b.rec, info_stored(&b));
+    kfree(b.rec);
+    return 0;
 }
 
 static void cpuid(uint32_t leaf, uint32_t *r) {
@@ -259,375 +250,456 @@ static void cpu_identity(text_t *t) {
  * One entry per running CPU (like Linux): number, APIC ids and topology, then
  * the model. Entries are separated by an empty line
  */
-static int gen_cpuinfo(text_t *t, int pid) {
-    (void) pid;
+static int gen_cpuinfo(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_CPUS, o, &b);
+    if(r < 0)
+        return r;
     int first = 1;
-    for(int i = 0; i < cpu_count(); i++) {
-        cpu_t *c = get_cpu(i);
-        if(!c->online)
+    for(each(mx_cpu_record_t, c, b)) {
+        if(!(c->flags & MX_CPU_ONLINE))
             continue;
         if(!first)
             put(t, "\n");
         first = 0;
-        put(t, "processor:      %d\n", c->id);
+        put(t, "processor:      %u\n", c->id);
         put(t, "apicid:         %u\n", c->apic_id);
         put(t, "x2apicid:       %u\n", c->x2apic_id);
         put(t, "physical id:    %u\n", c->package_id);
         put(t, "core id:        %u\n", c->core_id);
         put(t, "thread id:      %u\n", c->smt_id);
-        put(t, "core threads:   %d\n", c->smt_threads ? c->smt_threads : 1);
+        put(t, "core threads:   %u\n", c->smt_threads);
         cpu_identity(t);
     }
-    return VFS_OK;
+    kfree(b.rec);
+    return 0;
 }
 
-static char *state_name(procinfo_t *p) {
-    if(p->state == PROC_INFO_STOPPED)
-        return "stopped";
-    if(p->killed)
-        return "killed";
-    return (p->state == PROC_INFO_NEW) ? "new" : "running";
+static void put_size(char *out, int len, uint64_t bytes) {
+    uint64_t mb = bytes >> 20;
+    if(bytes == 0)
+        strcpy(out, "?");
+    else if(mb >= 10240)
+        snprintf(out, len, "%lu GB", UL(mb / 1024));
+    else if(mb > 0)
+        snprintf(out, len, "%lu MB", UL(mb));
+    else
+        snprintf(out, len, "%lu KB", UL(bytes / 1024));
 }
 
-static int gen_status(text_t *t, int pid) {
-    procinfo_t p;
-    if(!proc_info_get(pid, &p))
-        return VFS_ENOENT;
-    put(t, "Name:           %s\n", p.name);
-    put(t, "Pid:            %d\n", p.pid);
-    put(t, "PPid:           %d\n", p.ppid);
-    put(t, "Pgid:           %d\n", p.pgid);
-    put(t, "State:          %s\n", state_name(&p));
-    put(t, "Type:           %s\n", p.kernel ? "kernel" : (p.background ? "background" : "program"));
-    put(t, "Foreground:     %d\n", p.foreground);
-    put(t, "Cwd:            %s\n", p.cwd);
-    put(t, "Files:          %d\n", p.open_files);
-    put(t, "CpuMs:          %lu\n", (unsigned long) p.cpu_ms);
-    put(t, "Cpu:            %d\n", sched_proc_cpu(pid));     // runs on, or ran on last
-    put(t, "StartMs:        %lu\n", (unsigned long) p.start_ms);
-    put_kb(t, "Image", p.image_kb);
-    put_kb(t, "Stack", p.stack_kb);
-    put_kb(t, "Heap", p.heap_kb);
-    put_kb(t, "Mapped", p.mapped_kb);
-    put_kb(t, "KernelStack", p.kernel_stack_kb);
-    put(t, "Sid:            %d\n", p.sid);
-    if(p.tty < 0)
+// Disks: name, driver, size, filesystem, model; then the controllers
+static int gen_disks(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_DISKS, o, &b);
+    if(r < 0)
+        return r;
+    put(t, "Name    Driver  Size        Sector  Filesystem  Model\n");
+    for(each(mx_disk_record_t, d, b)) {
+        char size[16];
+        put_size(size, sizeof(size), d->size);
+        put(t, "%-7s %-7s %-11s %-7u %-11s %s\n", d->name, d->driver, size, d->sector_size,
+            d->filesystem[0] ? d->filesystem : "-", d->model);
+    }
+    kfree(b.rec);
+    r = all(MX_INFO_DISK_CACHE, o, &b);
+    if(r < 0)
+        return r;
+    mx_disk_cache_info_t *c = (mx_disk_cache_info_t *) b.rec;
+    uint64_t total = c->hits + c->misses;
+    put(t, "(* in a partition)\n");
+    put(t, "\nSector cache: %u of %u sectors used, %lu hits, %lu misses (%lu%%), %lu reads and %lu writes to the drivers\n",
+        c->used, c->sectors, UL(c->hits), UL(c->misses), UL(total ? c->hits * 100 / total : 0), UL(c->reads),
+        UL(c->writes));
+    kfree(b.rec);
+    ahci_text(t);
+    nvme_text(t);
+    usb_storage_text(t);
+    return 0;
+}
+
+// USB controllers, ports and devices
+static int gen_usb(text_t *t, kobject_t *o) {
+    (void) o;
+    usb_text(t);
+    return 0;
+}
+
+static void put_clock(text_t *t, const mx_timer_info_t *i) {
+    put(t, "Clock source:    %s, %lu Hz, resolution %u ns\n", i->clock_source, UL(i->clock_hz), i->resolution_ns);
+    put(t, "Monotonic:       %lu ns\n", UL(i->monotonic_ns));
+    put(t, "Realtime:        %lu.%09lu s since 1970\n", UL(i->realtime_ns / 1000000000), UL(i->realtime_ns % 1000000000));
+    put(t, "TSC:             %lu Hz (%s), %s, deadline mode %s, %s\n", UL(i->tsc_hz), i->tsc_from,
+        (i->flags & MX_TIMER_TSC_INVARIANT) ? "invariant" : "not invariant",
+        (i->flags & MX_TIMER_TSC_DEADLINE) ? "supported" : "not supported",
+        (i->flags & MX_TIMER_TSC_IN_STEP) ? "CPUs in step" : "CPUs NOT in step");
+    if(i->flags & MX_TIMER_TSC_ADJUST)
+        put(t, "TSC adjust:      %ld\n", (long) i->tsc_adjust);
+    if(i->hpet_hz == 0)
+        put(t, "HPET:            none\n");
+    else
+        put(t, "HPET:            %lu Hz, %d bit counter, %u comparators, vendor 0x%04x\n", UL(i->hpet_hz),
+            (i->flags & MX_TIMER_HPET_64BIT) ? 64 : 32, i->hpet_comparators, i->hpet_vendor);
+    if(i->nmi_comparator >= 0)
+        put(t, "HPET watchdog:   comparator %d, GSI %u (NMI), %s\n", i->nmi_comparator, i->nmi_gsi,
+            (i->flags & MX_TIMER_NMI_PERIODIC) ? "periodic" : "one-shot");
+    if(i->pm_timer_port)
+        put(t, "PM timer:        port 0x%x, %u bit\n", i->pm_timer_port, i->pm_timer_bits);
+    put(t, "Event timer:     %s\n", i->event_timer);
+    if(i->lapic_hz)
+        put(t, "Local APIC timer: %lu Hz\n", UL(i->lapic_hz));
+    put(t, "IPI self test:   %s\n", (i->flags & MX_TIMER_IPI_OK) ? "ok" :
+        (i->flags & MX_TIMER_LOCAL_APIC) ? "failed" : "no local APIC");
+    put(t, "Watchdog:        %s, %lu NMIs\n", (i->flags & MX_TIMER_WATCHDOG) ? "on" : "off", UL(i->nmis));
+}
+
+// Clock source, event timers, CPUs, watchdog
+static int gen_timer(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_TIMER, o, &b);
+    if(r < 0)
+        return r;
+    put_clock(t, (mx_timer_info_t *) b.rec);
+    kfree(b.rec);
+    r = all(MX_INFO_CPUS, o, &b);
+    if(r < 0)
+        return r;
+    uint32_t online = 0;
+    for(each(mx_cpu_record_t, c, b))
+        online += (c->flags & MX_CPU_ONLINE) != 0;
+    put(t, "CPUs:            %u known, %u running\n", info_stored(&b), online);
+    for(each(mx_cpu_record_t, c, b)) {
+        if(!(c->flags & MX_CPU_ONLINE)) {
+            put(t, "CPU %u:           APIC id %u, not started\n", c->id, c->apic_id);
+            continue;
+        }
+        put(t, "CPU %u:           APIC id %u, %lu timer interrupts, %lu interrupts, idle %lu ms", c->id, c->apic_id,
+            UL(c->timer_interrupts), UL(c->interrupts), UL(c->idle_ms));
+        if(c->next_event_us)
+            put(t, ", next event in %lu us", UL(c->next_event_us));
+        put(t, "\n                 package %u, core %u, thread %u%s\n", c->package_id, c->core_id, c->smt_id,
+            c->smt_threads > 1 ? " (hyper-threading)" : "");
+        if(c->tsc_sync != MX_TSC_NOT_MEASURED)
+            put(t, "                 TSC %s (adjusted by %ld, skew %ld, round trip %lu cycles)\n",
+                c->tsc_sync == MX_TSC_IN_STEP ? "in step" : c->tsc_sync == MX_TSC_ADJUSTED ? "moved into step" :
+                "NOT in step", (long) c->tsc_adjusted, (long) c->tsc_skew, UL(c->tsc_round_trip));
+        put(t, "                 running %s, preempt count %d, spinlocks held %d\n", c->running[0] ? c->running : "-",
+            c->preempt_count, c->locks_held);
+    }
+    kfree(b.rec);
+    return 0;
+}
+
+// Entropy pool and CRNG (kernel/drivers/random/random.c)
+static int gen_random(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_RANDOM, o, &b);
+    if(r < 0)
+        return r;
+    mx_random_info_t *i = (mx_random_info_t *) b.rec;
+    put(t, "Ready:          %s", (i->flags & MX_RANDOM_READY) ? "yes" : "no");
+    if(i->flags & MX_RANDOM_READY)
+        put(t, " (%s, %lu ms after boot)", i->ready_by, UL(i->ready_ms));
+    put(t, "\nPool bits:      %u of %u credited\n", i->pool_bits, i->pool_size_bits);
+    put(t, "CPU generator:  %s%s%s\n", (i->flags & MX_RANDOM_RDSEED) ? "RDSEED " : "",
+        (i->flags & MX_RANDOM_RDRAND) ? "RDRAND" : "none", (i->flags & MX_RANDOM_CPU_TRUSTED) ? "" : " (not trusted)");
+    put(t, "CPU words:      %lu at boot\n", UL(i->cpu_words));
+    put(t, "Jitter:         %lu samples, %lu bits\n", UL(i->jitter_samples), UL(i->jitter_bits));
+    put(t, "Interrupts:     %lu fast pool dumps\n", UL(i->interrupt_dumps));
+    put(t, "Input events:   %lu\n", UL(i->input_events));
+    put(t, "Device bytes:   %lu\n", UL(i->device_bytes));
+    put(t, "User bytes:     %lu\n", UL(i->user_bytes));
+    put(t, "Reseeds:        %lu (last %lu ms ago), %lu extractions\n", UL(i->reseeds), UL(i->reseeded_ago_ms),
+        UL(i->extractions));
+    kfree(b.rec);
+    return 0;
+}
+
+// Interrupts by vector: a column per CPU (counted by the CPU that took the
+// interrupt) and the CPU a device interrupt is sent to now
+static int gen_interrupts(text_t *t, kobject_t *o) {
+    info_buf_t cpus, counts, b;
+    cpus.rec = counts.rec = b.rec = NULL;
+    int r = all(MX_INFO_CPUS, o, &cpus);
+    if(r == 0)
+        r = all(MX_INFO_INTERRUPT_COUNTS, o, &counts);
+    if(r == 0)
+        r = all(MX_INFO_INTERRUPTS, o, &b);
+    if(r == 0) {
+        put(t, "Vector  Total       ");
+        for(each(mx_cpu_record_t, c, cpus))
+            if(c->flags & MX_CPU_ONLINE)
+                put(t, " CPU%-7u", c->id);
+        put(t, " To   Source\n");
+        for(each(mx_interrupt_record_t, v, b)) {
+            put(t, "0x%02x    %-12lu", v->vector, UL(v->count));
+            for(each(mx_cpu_record_t, c, cpus)) {
+                uint64_t n = 0;
+                for(each(mx_interrupt_count_record_t, x, counts))
+                    if(x->vector == v->vector && x->cpu == c->id)
+                        n = x->count;
+                if(c->flags & MX_CPU_ONLINE)
+                    put(t, " %-10lu", UL(n));
+            }
+            if(v->target_cpu >= 0)
+                put(t, " %-4d", v->target_cpu);
+            else
+                put(t, " -   ");
+            put(t, " %s\n", v->name);
+        }
+    }
+    kfree(b.rec);
+    kfree(counts.rec);
+    kfree(cpus.rec);
+    return r;
+}
+
+// The run queue of each CPU
+static int gen_sched(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_CPUS, o, &b);
+    if(r < 0)
+        return r;
+    put(t, "CPU  Running          Queued  Load  Switches    Wakeups     Pulled   Pushed   IdleMs\n");
+    for(each(mx_cpu_record_t, c, b))
+        if(c->flags & MX_CPU_SCHEDULING)
+            put(t, "%-4u %-16s %-7u %-5u %-11lu %-11lu %-8lu %-8lu %lu\n", c->id, c->running[0] ? c->running : "-",
+                c->queued, c->load, UL(c->switches), UL(c->wakeups), UL(c->pulled), UL(c->pushed), UL(c->idle_ms));
+    kfree(b.rec);
+    r = all(MX_INFO_SYSTEM, o, &b);
+    if(r < 0)
+        return r;
+    mx_system_info_t *s = (mx_system_info_t *) b.rec;
+    put(t, "Threads: %u, processes: %u\n", s->threads, s->processes);
+    kfree(b.rec);
+    return 0;
+}
+
+static void put_peer(char *out, int len, uint64_t koid) {
+    if(koid)
+        snprintf(out, len, "%lu", UL(koid));
+    else
+        strcpy(out, "-");
+}
+
+// Kernel objects: counts per type, then every live one
+static int gen_kobjects(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_OBJECT_STATS, o, &b);
+    if(r < 0)
+        return r;
+    mx_object_stats_t *s = (mx_object_stats_t *) b.rec;
+    put(t, "Type     Live    Created\n");
+    for(uint32_t i = 1; i < MX_OBJ_TYPE_COUNT; i++)
+        put(t, "%-8s %-7u %lu\n", kobj_type_name(i), s->live[i], UL(s->created[i]));
+    put(t, "total    %u\n\n", s->total);
+    kfree(b.rec);
+    r = all(MX_INFO_OBJECTS, o, &b);
+    if(r < 0)
+        return r;
+    put(t, "Koid     Type     Refs  Handles Signals    Peer     Info\n");
+    for(each(mx_object_record_t, x, b)) {
+        char peer[24];
+        put_peer(peer, sizeof(peer), x->peer_koid);
+        put(t, "%-8lu %-8s %-5u %-7u 0x%08x %-8s %s\n", UL(x->koid), kobj_type_name(x->type), x->ref_count,
+            x->handle_count, x->signals, peer, x->info);
+    }
+    kfree(b.rec);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* A process (o: its object)                                                 */
+/* ------------------------------------------------------------------------- */
+
+static int gen_status(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_STATUS, o, &b);
+    if(r < 0)
+        return r;
+    mx_process_record_t *p = (mx_process_record_t *) b.rec;
+    put(t, "Name:           %s\n", p->name);
+    put(t, "Pid:            %d\n", p->pid);
+    put(t, "PPid:           %d\n", p->ppid);
+    put(t, "Pgid:           %d\n", p->pgid);
+    put(t, "State:          %s\n", p->state == MX_PROCESS_STOPPED ? "stopped" :
+        (p->flags & MX_PROCESS_KILLED) ? "killed" : p->state == MX_PROCESS_NEW ? "new" : "running");
+    put(t, "Type:           %s\n", (p->flags & MX_PROCESS_KERNEL) ? "kernel" :
+        (p->flags & MX_PROCESS_BACKGROUND) ? "background" : "program");
+    put(t, "Foreground:     %d\n", (p->flags & MX_PROCESS_FOREGROUND) != 0);
+    put(t, "Cwd:            %s\n", p->cwd);
+    put(t, "Files:          %u\n", p->files);
+    put(t, "CpuMs:          %lu\n", UL(p->cpu_ms));
+    put(t, "Cpu:            %d\n", p->cpu);        // runs on, or ran on last
+    put(t, "StartMs:        %lu\n", UL(p->start_ms));
+    put_kb(t, "Image", p->image_kb);
+    put_kb(t, "Stack", p->stack_kb);
+    put_kb(t, "Heap", p->heap_kb);
+    put_kb(t, "Mapped", p->mapped_kb);
+    put_kb(t, "KernelStack", p->kernel_stack_kb);
+    put(t, "Sid:            %d\n", p->sid);
+    if(p->tty == MX_TTY_NONE)
         put(t, "Tty:            -\n");
-    else if(p.tty == TTY_SERIAL)
+    else if(p->tty == MX_TTY_SERIAL)
         put(t, "Tty:            ttyS0\n");
     else
-        put(t, "Tty:            pts/%d\n", p.tty);
-    put(t, "Threads:        %d\n", p.threads);
-    put(t, "ThreadsActive:  %d\n", p.active_threads);     // running or ready
-    put(t, "Handles:        %d\n", p.handles);
-    put(t, "UserMs:         %lu\n", (unsigned long) p.user_ms);
-    put(t, "SysMs:          %lu\n", (unsigned long) p.sys_ms);
-    // subject_text: koid, badge, name
-    process_t *q = proc_get(pid);
-    if(q) {
-        char s[80];
-        subject_text(q, s, sizeof(s));
-        put(t, "Subject:        %s\n", s);
-        proc_put(q);
-    }
+        put(t, "Tty:            pts/%d\n", p->tty);
+    put(t, "Threads:        %u\n", p->threads);
+    put(t, "ThreadsActive:  %u\n", p->active_threads);     // running or ready
+    put(t, "Handles:        %u\n", p->handles);
+    put(t, "UserMs:         %lu\n", UL(p->user_ms));
+    put(t, "SysMs:          %lu\n", UL(p->sys_ms));
+    put(t, "Subject:        %lu %lx %s\n", UL(p->subject_koid), UL(p->subject_badge), p->subject_name);
     // Linux names and layout: 16 hex digits, bit sig - 1
-    put(t, "SigPnd:         %016lx\n", (unsigned long) p.sig_pending);
-    put(t, "SigBlk:         %016lx\n", (unsigned long) p.sig_blocked);
-    put(t, "SigIgn:         %016lx\n", (unsigned long) p.sig_ignored);
-    put(t, "SigCgt:         %016lx\n", (unsigned long) p.sig_caught);
-    return VFS_OK;
+    put(t, "SigPnd:         %016lx\n", UL(p->sig_pending));
+    put(t, "SigBlk:         %016lx\n", UL(p->sig_blocked));
+    put(t, "SigIgn:         %016lx\n", UL(p->sig_ignored));
+    put(t, "SigCgt:         %016lx\n", UL(p->sig_caught));
+    kfree(b.rec);
+    return 0;
 }
 
-/*
- * One line per thread (main first): tid state cpu wait timeout cpu/user/sys ms,
- * voluntary/involuntary switches, start, user stack, signals, affinity, TLS.
- * lib/libsys/src/inspect.c parses it (mx_process_list_threads): keep both in step
- */
-static int gen_threads(text_t *t, int pid) {
-    static thread_info_t list[256];     // the procfs lock is held
+static int gen_cwd(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_STATUS, o, &b);
+    if(r < 0)
+        return r;
+    mx_process_record_t *p = (mx_process_record_t *) b.rec;
+    put(t, "%s\n", p->cwd);
+    kfree(b.rec);
+    return 0;
+}
+
+// One line per thread, main first
+static int gen_threads(text_t *t, kobject_t *o) {
     static const char *states[] = {"running", "ready", "sleeping", "exited"};
-    int n = proc_thread_info(pid, list, 256);
-    if(n < 0)
-        return VFS_ENOENT;
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_THREADS, o, &b);
+    if(r < 0)
+        return r;
     put(t, "Tid      State     Cpu  Wait     Timeout  CpuMs      UserMs     SysMs      "
            "Vcsw       Ivcsw      StartMs    StackKb  SigPnd           SigBlk           "
            "Affinity         Tls\n");
-    for(int i = 0; i < n; i++) {
-        thread_info_t *x = &list[i];
+    for(each(mx_thread_record_t, x, b)) {
         char timeout[24];
         if(x->timeout_ms < 0)
             strcpy(timeout, "-");
         else
             snprintf(timeout, sizeof(timeout), "%ld", (long) x->timeout_ms);
         put(t, "%-8d %-9s %-4d %-8s %-8s %-10lu %-10lu %-10lu %-10lu %-10lu %-10lu %-8lu %016lx %016lx %016lx %lx\n",
-            x->tid, states[x->state], x->cpu, x->wait, timeout, (unsigned long) x->cpu_ms,
-            (unsigned long) x->user_ms, (unsigned long) x->sys_ms, (unsigned long) x->nvcsw,
-            (unsigned long) x->nivcsw, (unsigned long) x->start_ms, (unsigned long) x->stack_kb,
-            (unsigned long) x->sig_pending, (unsigned long) x->sig_blocked,
-            (unsigned long) x->affinity, (unsigned long) x->tls);
+            x->tid, states[x->state], x->cpu, x->wait, timeout, UL(x->cpu_ms), UL(x->user_ms), UL(x->sys_ms),
+            UL(x->voluntary_switches), UL(x->involuntary_switches), UL(x->start_ms), UL(x->stack_kb),
+            UL(x->sig_pending), UL(x->sig_blocked), UL(x->affinity), UL(x->tls));
     }
-    return VFS_OK;
-}
-
-static int gen_cwd(text_t *t, int pid) {
-    procinfo_t p;
-    if(!proc_info_get(pid, &p))
-        return VFS_ENOENT;
-    put(t, "%s\n", p.cwd[0] ? p.cwd : "/");
-    return VFS_OK;
+    kfree(b.rec);
+    return 0;
 }
 
 // One line per open file: "fd mode filesystem inode"
-static int gen_fd(text_t *t, int pid) {
-    static struct { int fd; int mode; char fs[16]; uint64_t ino; } list[PROC_MAX_FILES];  // the procfs lock is held
-    int n = 0;
-    uint64_t flags = sched_lock_irqsave();
-    process_t *p = get_proc_by_id(pid);
-    if(p) {
-        for(int i = 0; i < PROC_MAX_FILES; i++) {
-            vfile_t *f = (vfile_t *) p->files[i];
-            if(f == NULL)
-                continue;
-            list[n].fd = i;
-            list[n].mode = f->mode;
-            strcpy(list[n].fs, f->vn->mnt->fsname);
-            list[n].ino = f->vn->ino;
-            n++;
-        }
-    }
-    sched_unlock_irqrestore(flags);
-    if(p == NULL)
-        return VFS_ENOENT;
-    for(int i = 0; i < n; i++)
-        put(t, "%d %s%s %s %lu\n", list[i].fd, (list[i].mode & VFS_READ) ? "r" : "-",
-            (list[i].mode & VFS_WRITE) ? "w" : "-", list[i].fs, (unsigned long) list[i].ino);
-    return VFS_OK;
+static int gen_fd(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_FILES, o, &b);
+    if(r < 0)
+        return r;
+    for(each(mx_file_record_t, f, b))
+        put(t, "%d %s%s %s %lu\n", f->fd, (f->mode & MX_FILE_READ) ? "r" : "-", (f->mode & MX_FILE_WRITE) ? "w" : "-",
+            f->fs, UL(f->ino));
+    kfree(b.rec);
+    return 0;
 }
 
 // Memory mappings: start-end rights shared/private offset filesystem inode
-#define MAPS_SHOWN  1024        // the first ones of the process
-static int gen_maps(text_t *t, int pid) {
-    static vm_area_info_t list[MAPS_SHOWN];         // the procfs lock is held
-    int n = 0;
-    uint64_t flags = sched_lock_irqsave();
-    process_t *p = get_proc_by_id(pid);
-    if(p && p->as)
-        n = mmap_info(p->as, list, MAPS_SHOWN);
-    sched_unlock_irqrestore(flags);
-    if(p == NULL)
-        return VFS_ENOENT;
-    for(int i = 0; i < n; i++) {
-        vm_area_info_t *a = &list[i];
-        put(t, "%016lx-%016lx %c%c%c%c %08lx %s %lu\n", (unsigned long) a->start, (unsigned long) a->end,
-            (a->prot & 1) ? 'r' : '-', (a->prot & 2) ? 'w' : '-', (a->prot & 4) ? 'x' : '-',
-            (a->flags & 1) ? 's' : 'p', (unsigned long) a->off,
-            (a->flags & VMA_DEVICE) ? "device" : (a->fs[0] ? a->fs : "anon"), (unsigned long) a->ino);
+static int gen_maps(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_MAPS, o, &b);
+    if(r < 0)
+        return r;
+    for(each(mx_map_record_t, a, b))
+        put(t, "%016lx-%016lx %c%c%c%c %08lx %s %lu\n", UL(a->start), UL(a->end), (a->prot & 1) ? 'r' : '-',
+            (a->prot & 2) ? 'w' : '-', (a->prot & 4) ? 'x' : '-', (a->flags & MX_MAP_SHARED) ? 's' : 'p',
+            UL(a->offset), (a->flags & MX_MAP_DEVICE) ? "device" : a->fs[0] ? a->fs : "anon", UL(a->ino));
+    kfree(b.rec);
+    return 0;
+}
+
+static int gen_handles(text_t *t, kobject_t *o) {
+    info_buf_t b;
+    int r = all(MX_INFO_PROCESS_HANDLES, o, &b);
+    if(r < 0)
+        return r;
+    put(t, "Handle   Type     Koid     Rights   Signals    Handles Peer     Info\n");
+    for(each(mx_handle_record_t, h, b)) {
+        // A letter per right, H_RIGHT_READ first
+        char rights[] = "rwmdtWsk", peer[24];
+        for(int i = 0; rights[i]; i++)
+            if(!(h->rights & (1u << i)))
+                rights[i] = '-';
+        put_peer(peer, sizeof(peer), h->peer_koid);
+        put(t, "%-8d %-8s %-8lu %s 0x%08x %-7u %-8s %s\n", h->handle, kobj_type_name(h->type), UL(h->koid), rights,
+            h->signals, h->handle_count, peer, h->info);
     }
-    return VFS_OK;
+    kfree(b.rec);
+    return 0;
 }
 
-// Disks: name, driver, size, filesystem, model; then the controllers
-static int gen_disks(text_t *t, int pid) {
-    (void) pid;
-    put(t, "Name    Driver  Size        Sector  Filesystem  Model\n");
-    for(int i = 0; i < MAX_DEVICES; i++) {
-        device_t *d = get_dev_by_id(i);
-        if(d == NULL)
-            continue;
-        char size[16];
-        uint64_t mb = d->sectors / 2048;
-        if(d->sectors == 0)
-            strcpy(size, "?");
-        else if(mb >= 10240)
-            snprintf(size, sizeof(size), "%lu GB", (unsigned long) (mb / 1024));
-        else if(mb > 0)
-            snprintf(size, sizeof(size), "%lu MB", (unsigned long) mb);
-        else
-            snprintf(size, sizeof(size), "%lu KB", (unsigned long) (d->sectors / 2));
-        char fs[24];
-        strcpy(fs, d->fsname[0] ? d->fsname : "-");
-        put(t, "%-7s %-7s %-11s %-7u %-11s %s\n", d->mount, device_type_name(d->type), size, d->block_size, fs, d->model);
-    }
-    put(t, "(* in a partition)\n");
-    block_stats_t bs;
-    block_get_stats(&bs);
-    uint64_t total = bs.hits + bs.misses;
-    put(t, "\nSector cache: %u of %u sectors used, %lu hits, %lu misses (%lu%%), %lu reads and %lu writes to the drivers\n",
-        bs.used, bs.entries, (unsigned long) bs.hits, (unsigned long) bs.misses,
-        (unsigned long) (total ? bs.hits * 100 / total : 0), (unsigned long) bs.reads, (unsigned long) bs.writes);
-    ahci_text(t);
-    nvme_text(t);
-    usb_storage_text(t);
-    return VFS_OK;
-}
+/* ------------------------------------------------------------------------- */
+/* Files                                                                     */
+/* ------------------------------------------------------------------------- */
 
-// USB controllers, ports and devices
-static int gen_usb(text_t *t, int pid) {
-    (void) pid;
-    usb_text(t);
-    return VFS_OK;
-}
-
-// Clock source, event timers, CPUs, watchdog
-static int gen_timer(text_t *t, int pid) {
-    (void) pid;
-    timer_text(t);
-    return VFS_OK;
-}
-
-// Entropy pool and CRNG (kernel/drivers/random/random.c)
-static int gen_random(text_t *t, int pid) {
-    (void) pid;
-    random_text(t);
-    return VFS_OK;
-}
-
-// Interrupts by vector
-static int gen_interrupts(text_t *t, int pid) {
-    (void) pid;
-    interrupts_text(t);
-    return VFS_OK;
-}
-
-// Handles of a process (kernel/proc/handle.c handle_text)
-static int gen_handles(text_t *t, int pid) {
-    return handle_text(pid, t) < 0 ? VFS_ENOENT : VFS_OK;
-}
-
-// Kernel objects: counts per type, then every live one
-static int gen_kobjects(text_t *t, int pid) {
-    (void) pid;
-    kobj_text(t);
-    return VFS_OK;
-}
-
-// The run queue of each CPU
-static int gen_sched(text_t *t, int pid) {
-    (void) pid;
-    sched_text(t);
-    return VFS_OK;
-}
-
-typedef int (*gen_t)(text_t *t, int pid);
+// o: the process, NULL for the files of the machine. 0 or -errno
+typedef int (*gen_t)(text_t *t, kobject_t *o);
 
 typedef struct {
     char *name;
     gen_t gen;
-    uint32_t size;      // text buffer, 0: GEN_MAX
 } pfile_t;
 
-// 1024 handles of ~70 characters
-#define GEN_BIG (128 * 1024)
-
 static const pfile_t root_files[] = {
-    {"version", gen_version, 0},
-    {"uptime", gen_uptime, 0},
-    {"meminfo", gen_meminfo, 0},
-    {"cpuinfo", gen_cpuinfo, 0},
-    {"video", gen_video, 0},
-    {"memmap", gen_memmap, 0},
-    {"mounts", gen_mounts, 0},
-    {"disks", gen_disks, 0},
-    {"usb", gen_usb, 0},
-    {"kmsg", gen_kmsg, 0},
-    {"timer", gen_timer, 0},
-    {"interrupts", gen_interrupts, 0},
-    {"random", gen_random, 0},
-    {"sched", gen_sched, 0},
-    {"kobjects", gen_kobjects, GEN_BIG},
+    {"version", gen_version},
+    {"uptime", gen_uptime},
+    {"meminfo", gen_meminfo},
+    {"cpuinfo", gen_cpuinfo},
+    {"video", gen_video},
+    {"memmap", gen_memmap},
+    {"mounts", gen_mounts},
+    {"disks", gen_disks},
+    {"usb", gen_usb},
+    {"kmsg", gen_kmsg},
+    {"timer", gen_timer},
+    {"interrupts", gen_interrupts},
+    {"random", gen_random},
+    {"sched", gen_sched},
+    {"kobjects", gen_kobjects},
 };
 #define N_ROOT ((int) (sizeof(root_files) / sizeof(root_files[0])))
 
 static const pfile_t pid_files[] = {
-    {"status", gen_status, 0},
-    {"cwd", gen_cwd, 0},
-    {"fd", gen_fd, 0},
-    {"maps", gen_maps, GEN_BIG},
-    {"handles", gen_handles, GEN_BIG},
-    {"threads", gen_threads, GEN_BIG},
+    {"status", gen_status},
+    {"cwd", gen_cwd},
+    {"fd", gen_fd},
+    {"maps", gen_maps},
+    {"handles", gen_handles},
+    {"threads", gen_threads},
 };
 #define N_PID ((int) (sizeof(pid_files) / sizeof(pid_files[0])))
+
+// The text of a file, longer than any of them needs to be
+#define TEXT_MAX    (16u << 20)
 
 /* ------------------------------------------------------------------------- */
 /* Vnodes                                                                    */
 /* ------------------------------------------------------------------------- */
 
-/*
- * Directories whose entries come from a driver: /proc/pci, /proc/net and /proc/acpi
- */
-typedef struct {
-    char *name;
-    int (*count)();
-    void (*entry_name)(int i, char *out, int len);
-    void (*gen)(textbuf_t *t, int i);
-} pdir_t;
-
-static int pci_entries() {
-    return 1 + pci_count();
-}
-
-static void pci_entry_name(int i, char *out, int len) {
-    if(i == 0) {
-        strcpy(out, "devices");
-        return;
-    }
-    pci_dev_t *d = pci_get(i - 1);
-    if(d->segment)
-        snprintf(out, len, "%04x:%02x:%02x.%x", d->segment, d->bus, d->dev, d->func);
-    else
-        snprintf(out, len, "%02x:%02x.%x", d->bus, d->dev, d->func);
-}
-
-static void pci_gen(textbuf_t *t, int i) {
-    if(i == 0)
-        pci_text_list(t);
-    else
-        pci_text_device(t, i - 1);
-}
-
-static int acpi_entries() {
-    return 2 + acpi_table_count();
-}
-
-static void acpi_entry_name(int i, char *out, int len) {
-    if(i < 2)
-        strcpy(out, i == 0 ? "info" : "tables");
-    else
-        snprintf(out, len, "%s", acpi_table(i - 2)->name);
-}
-
-static void acpi_gen(textbuf_t *t, int i) {
-    if(i == 0)
-        acpi_text_info(t);
-    else if(i == 1)
-        acpi_text_list(t);
-    else
-        acpi_text_table(t, i - 2);
-}
-
-// /proc/net: the files of the network stack (kernel/net/netinit.c)
-static void net_entry_name(int i, char *out, int len) {
-    snprintf(out, len, "%s", net_proc_name(i));
-}
-
-static const pdir_t dyn_dirs[] = {
-    {"pci", pci_entries, pci_entry_name, pci_gen},
-    {"net", net_proc_count, net_entry_name, net_proc_text},
-    {"acpi", acpi_entries, acpi_entry_name, acpi_gen},
-};
-#define N_DYN ((int) (sizeof(dyn_dirs) / sizeof(dyn_dirs[0])))
-
 #define P_ROOT      0
 #define P_FILE      1   // /proc/<name>
 #define P_PIDDIR    2   // /proc/<pid>
 #define P_PIDFILE   3   // /proc/<pid>/<name>
-#define P_DDIR      4   // /proc/pci
-#define P_DFILE     5   // /proc/pci/<device>
+#define P_NETDIR    4   // /proc/net
+#define P_NETFILE   5   // /proc/net/<name>
 
 typedef struct {
     int kind;
     int pid;
-    int index;          // in root_files or pid_files
+    int index;          // in root_files, pid_files or the files of the network stack
 } pnode_t;
 
 typedef struct {
@@ -643,8 +715,8 @@ static uint64_t ino_of(int kind, int pid, int index) {
         case P_ROOT:    return 1;
         case P_FILE:    return 2 + index;
         case P_PIDDIR:  return (uint64_t) (pid + 1) << 8;
-        case P_DDIR:    return (1ULL << 40) | index;
-        case P_DFILE:   return (2ULL << 40) | ((uint64_t) pid << 20) | index;     // pid: the directory
+        case P_NETDIR:  return 1ULL << 40;
+        case P_NETFILE: return (2ULL << 40) | index;
         default:        return ((uint64_t) (pid + 1) << 8) | (index + 1);
     }
 }
@@ -662,7 +734,7 @@ static int get_node(mount_t *m, int kind, int pid, int index, vnode_t **out) {
     n->kind = kind;
     n->pid = pid;
     n->index = index;
-    int type = (kind == P_ROOT || kind == P_PIDDIR || kind == P_DDIR) ? FS_DIR : FS_FILE;
+    int type = (kind == P_ROOT || kind == P_PIDDIR || kind == P_NETDIR) ? FS_DIR : FS_FILE;
     vn = vnode_new(m, ino, type, &proc_vnode_ops, &proc_file_ops, n);
     if(vn == NULL) {
         kfree(n);
@@ -692,8 +764,7 @@ static int parse_pid(const char *name) {
 }
 
 static int proc_exists(int pid) {
-    procinfo_t p;
-    return proc_info_get(pid, &p);
+    return process_next_pid(pid) == pid;
 }
 
 static int proc_lookup(vnode_t *dir, const char *name, vnode_t **out) {
@@ -702,9 +773,8 @@ static int proc_lookup(vnode_t *dir, const char *name, vnode_t **out) {
         for(int i = 0; i < N_ROOT; i++)
             if(strcmp(name, root_files[i].name) == 0)
                 return get_node(dir->mnt, P_FILE, 0, i, out);
-        for(int i = 0; i < N_DYN; i++)
-            if(strcmp(name, dyn_dirs[i].name) == 0)
-                return get_node(dir->mnt, P_DDIR, 0, i, out);
+        if(strcmp(name, "net") == 0)
+            return get_node(dir->mnt, P_NETDIR, 0, 0, out);
         int pid;
         if(strcmp(name, "self") == 0) {
             process_t *p = get_cur_proc();
@@ -718,15 +788,10 @@ static int proc_lookup(vnode_t *dir, const char *name, vnode_t **out) {
             return VFS_ENOENT;
         return get_node(dir->mnt, P_PIDDIR, pid, 0, out);
     }
-    if(d->kind == P_DDIR) {
-        const pdir_t *dd = &dyn_dirs[d->index];
-        char entry[32];
-        int n = dd->count();
-        for(int i = 0; i < n; i++) {
-            dd->entry_name(i, entry, sizeof(entry));
-            if(strcmp(name, entry) == 0)
-                return get_node(dir->mnt, P_DFILE, d->index, i, out);
-        }
+    if(d->kind == P_NETDIR) {
+        for(int i = 0; i < net_proc_count(); i++)
+            if(strcmp(name, net_proc_name(i)) == 0)
+                return get_node(dir->mnt, P_NETFILE, 0, i, out);
         return VFS_ENOENT;
     }
     if(d->kind == P_PIDDIR) {
@@ -739,127 +804,100 @@ static int proc_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return VFS_ENOENT;
 }
 
-static procinfo_t plist[64];   // the procfs lock is held
+// Positions in /proc: the files, "net", "self", then POS_PID + pid
+#define POS_PID     0x10000
 
 static int proc_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     pnode_t *d = (pnode_t *) dir->priv;
     memset(out, 0, sizeof(*out));
-    if(pos > 0x7FFFFFFF)
-        return 0;
-    int index = (int) pos;
-    if(d->kind == P_DDIR) {
-        const pdir_t *dd = &dyn_dirs[d->index];
-        if(index >= dd->count())
+    out->next = pos + 1;
+    if(d->kind == P_NETDIR) {
+        if(pos >= (uint64_t) net_proc_count())
             return 0;
-        dd->entry_name(index, out->name, sizeof(out->name));
+        strncpy(out->name, net_proc_name((int) pos), sizeof(out->name) - 1);
         return 1;
     }
     if(d->kind == P_PIDDIR) {
         if(!proc_exists(d->pid))
             return VFS_ENOENT;
-        if(index >= N_PID)
+        if(pos >= N_PID)
             return 0;
-        strcpy(out->name, pid_files[index].name);
+        strcpy(out->name, pid_files[pos].name);
         return 1;
     }
-    // Root: the files, "self", then the processes by pid
-    if(index < N_ROOT) {
-        strcpy(out->name, root_files[index].name);
+    if(pos < N_ROOT) {
+        strcpy(out->name, root_files[pos].name);
         return 1;
     }
-    index -= N_ROOT;
-    if(index < N_DYN) {
-        strcpy(out->name, dyn_dirs[index].name);
-        out->is_dir = 1;
+    out->is_dir = 1;
+    if(pos < N_ROOT + 2) {
+        strcpy(out->name, pos == N_ROOT ? "net" : "self");
         return 1;
     }
-    index -= N_DYN;
-    if(index == 0) {
-        strcpy(out->name, "self");
-        out->is_dir = 1;
-        return 1;
-    }
-    index--;
-    int n = proc_info_list(plist, 64);
-    if(index >= n)
+    if(pos > 0x7FFFFFFF)
         return 0;
-    // index-th smallest pid
-    int last = -1, pid = -1;
-    for(int k = 0; k <= index; k++) {
-        pid = -1;
-        for(int i = 0; i < n; i++)
-            if(plist[i].pid > last && (pid < 0 || plist[i].pid < pid))
-                pid = plist[i].pid;
-        last = pid;
-    }
+    int pid = process_next_pid(pos > POS_PID ? (int) pos - POS_PID : 0);
     if(pid < 0)
         return 0;
     snprintf(out->name, sizeof(out->name), "%d", pid);
-    out->is_dir = 1;
+    out->next = (uint64_t) POS_PID + pid + 1;
     return 1;
 }
 
-/* Per-CPU entries outgrow the general snapshot buffer on large systems. */
-static uint32_t proc_snapshot_capacity(const pfile_t *file) {
-    if(!file)
-        return GEN_MAX;
-    if(file->size)
-        return file->size;
-    unsigned cpus = cpu_count();
-    uint32_t bytes = 0;
-    if(file->gen == gen_cpuinfo)
-        bytes = cpus * 2048;
-    else if(file->gen == gen_timer)
-        bytes = cpus * 512;
-    else if(file->gen == gen_sched)
-        bytes = (cpus + 1) * 160;
-    else if(file->gen == gen_interrupts)
-        bytes = MAX_INTERRUPTS * (128 + cpu_online_count() * 22);
-    return bytes > GEN_MAX ? bytes : GEN_MAX;
+/*
+ * What a program must be allowed to, the same as for object_query: to look at the
+ * machine for its files, to control a process for the process's. Its status
+ * is also in the list of processes, which belongs to the machine
+ */
+static int may_open(pnode_t *n) {
+    int inspect = subject_privileged(H_SUBJECT_PRIV_INSPECT);
+    if(n->kind != P_PIDFILE || (inspect && pid_files[n->index].gen == gen_status))
+        return inspect;
+    process_t *p = proc_get(n->pid);
+    int ok = p == NULL || subject_controls(p);
+    proc_put(p);
+    return ok;
 }
 
 static int proc_open(vfile_t *f) {
     pnode_t *n = (pnode_t *) f->vn->priv;
-    if(f->mode & VFS_WRITE)
+    if((f->mode & VFS_WRITE) || !may_open(n))
         return VFS_EACCES;
-    const pfile_t *pf = NULL;
-    if(n->kind != P_DFILE)
-        pf = (n->kind == P_FILE) ? &root_files[n->index] : &pid_files[n->index];
-    // The status of any process is open to all; its files, memory and handles only
-    // to the subjects that control it
-    if(n->kind == P_PIDFILE && pf->gen != gen_status) {
-        process_t *p = proc_get(n->pid);
-        int ok = p == NULL || subject_controls(p);
-        proc_put(p);
-        if(!ok)
-            return VFS_EACCES;
+    kobject_t *o = NULL;
+    if(n->kind == P_PIDFILE) {
+        int r = task_process_object(n->pid, &o);
+        if(r < 0)
+            return r;
     }
-    uint32_t cap = proc_snapshot_capacity(pf);
-    text_t t;
-    t.buf = kmalloc(cap);
-    t.len = 0;
-    t.cap = cap;
-    if(t.buf == NULL)
-        return VFS_ENOMEM;
-    t.buf[0] = 0;
+    // Again with more room if the text filled the buffer
+    snapshot_t *s = NULL;
     int r = VFS_OK;
-    if(n->kind == P_DFILE)
-        dyn_dirs[n->pid].gen(&t, n->index);
-    else
-        r = pf->gen(&t, n->pid);
+    for(uint32_t cap = 4096; cap <= TEXT_MAX; cap *= 2) {
+        s = kmalloc(sizeof(snapshot_t) + cap);
+        if(s == NULL) {
+            r = VFS_ENOMEM;
+            break;
+        }
+        text_t t = {s->data, 0, cap};
+        s->data[0] = 0;
+        if(n->kind == P_NETFILE)
+            net_proc_text(&t, n->index);
+        else
+            r = (n->kind == P_FILE ? &root_files[n->index] : &pid_files[n->index])->gen(&t, o);
+        s->len = t.len;
+        if(r < 0 || t.len + 1 < cap)
+            break;
+        kfree(s);
+        s = NULL;
+    }
+    if(o)
+        kobj_put(o);
+    if(r == 0 && s == NULL)
+        r = VFS_ENOMEM;
     if(r < 0) {
-        kfree(t.buf);
-        return r;
+        kfree(s);
+        return r == -EBADFD ? VFS_ENOENT : r;       // the process is gone
     }
-    // Keep only what was written
-    snapshot_t *s = kmalloc(sizeof(snapshot_t) + t.len + 1);
-    if(s == NULL) {
-        kfree(t.buf);
-        return VFS_ENOMEM;
-    }
-    s->len = t.len;
-    memcpy(s->data, t.buf, t.len + 1);
-    kfree(t.buf);
     f->priv = s;
     return VFS_OK;
 }

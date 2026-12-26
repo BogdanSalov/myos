@@ -132,10 +132,11 @@ static int child_main(char *self) {
     snprintf(path, sizeof(path), "/proc/%d/handles", up);
     expect("their handles are closed", denied(can_open(path, O_RDONLY)));
     snprintf(path, sizeof(path), "/proc/%d/status", up);
-    expect("their status is open", can_open(path, O_RDONLY) == 0);
+    expect("so is their status, as part of the whole system", denied(can_open(path, O_RDONLY)));
 
     // Privileges
     mx_handle_t h = MX_HANDLE_INVALID;
+    expect("no look at the whole system", mx_system_open(&h) == MX_ERR_NOT_PERMITTED);
     expect("no mount", mount("tmpfs", DIR_T "/open", "tmpfs", 0, NULL) == -1 && errno == EPERM);
     expect("no input devices", mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) == MX_ERR_NOT_PERMITTED);
     expect("no hardware", mx_device_open(0, 0, &h) == MX_ERR_NOT_PERMITTED);
