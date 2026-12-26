@@ -54,6 +54,7 @@
 #include <shared/netinet/in.h>
 #include <shared/netinet/tcp.h>
 #include <shared/net/if.h>
+#include <shared/net/netctl.h>
 #include <shared/termios.h>
 #include <shared/poll.h>
 
@@ -73,6 +74,7 @@
 #define TCP_RTO_MAX     MS(60000)
 #define TCP_SYN_RETRIES 6               // ~127 s with backoff, as Linux
 #define TCP_SYNACK_RETRIES 5
+#define TCP_UNANSWERED  3               // timeouts in a row that make the path suspect
 #define TCP_RETRIES     12              // data: several minutes with backoff
 #define TCP_TIMEWAIT    MS(60000)
 #define TCP_FIN_TIMEOUT MS(60000)       // orphan in FIN-WAIT-2
@@ -1208,7 +1210,7 @@ static int tcp_timer_due(tcp_conn_t *c, uint64_t now) {
 
 static void tcp_timeout(tcp_conn_t *c, uint64_t now) {
     netbuf_queue_t out = NETBUF_QUEUE_INIT;
-    int settle = -1;
+    int settle = -1, unanswered = 0;
     uint64_t f = spin_lock_irqsave(&c->lock);
     if(c->linger_at && now >= c->linger_at) {
         // TIME-WAIT over, or an orphan stuck in FIN-WAIT-2
@@ -1221,6 +1223,10 @@ static void tcp_timeout(tcp_conn_t *c, uint64_t now) {
                 settle = 0;
             tcp_done(c, ETIMEDOUT);
         } else {
+            // Told once per stall. A SYN starts with a longer timeout; the
+            // peer of SYN-RECEIVED may never have been there
+            unanswered = c->state != TCP_SYN_RECEIVED &&
+                         c->retries == (c->state == TCP_SYN_SENT ? TCP_UNANSWERED - 1 : TCP_UNANSWERED);
             c->backoff++;
             c->rtt_timing = 0;
             tcp_stats_rexmit++;
@@ -1264,6 +1270,8 @@ static void tcp_timeout(tcp_conn_t *c, uint64_t now) {
     tcp_flush(c, &out);
     if(settle >= 0)
         tcp_child_settle(c, settle);
+    if(unanswered)
+        netdev_event_post(NULL, NETCTL_EV_UNANSWERED);
     tcp_wake(c);
     tcp_reap(c);
 }

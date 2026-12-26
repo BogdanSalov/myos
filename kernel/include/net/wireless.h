@@ -11,6 +11,11 @@ struct netdev;
  * these operations (netdev_t.wireless); the network core and the control
  * channel (kernel/net/netctl.c) only see them. All arguments are kernel
  * memory; a driver keeps no pointer after returning.
+ *
+ * The driver says when the state behind scan_status or connect_status
+ * changes: netdev_event_post(dev, NETCTL_EV_WIFI_SCAN / NETCTL_EV_WIFI_CONNECT)
+ * after the change. That includes a join that ends by itself (the access point
+ * left or is out of range): state FAILED, failed_stage CONNECTED.
  */
 typedef struct wireless_ops {
     int (*scan_start)(struct netdev *dev, const wifi_scan_request_t *request);

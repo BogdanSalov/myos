@@ -171,6 +171,7 @@ int netdev_set_mtu(netdev_t *dev, uint32_t mtu) {
 }
 
 void netdev_carrier(netdev_t *dev, int on) {
+    on = on && !dev->dormant;
     if(dev->carrier == on)
         return;
     dev->carrier = on;

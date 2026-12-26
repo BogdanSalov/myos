@@ -4,6 +4,7 @@
 #define FC_AUTH 0x00b0U
 #define FC_ASSOC_REQ 0x0000U
 #define FC_ASSOC_RESP 0x0010U
+#define FC_PROBE_REQ 0x0040U
 #define FC_TYPE_SUBTYPE_MASK 0x00fcU
 #define FC_DS_PROTECTED 0x4300U
 #define HDR_LEN 24U
@@ -50,6 +51,37 @@ int mt7921e_assoc_build_request(void *frame,size_t cap,
  if(extended){p[o++]=50;p[o++]=(uint8_t)extended;
   memcpy(p+o,rates+supported,extended);o+=extended;}
  memcpy(p+o,rsn,sizeof(rsn));o+=sizeof(rsn);return (int)o;
+}
+/* Directed at the one access point: it answers with a unicast probe response. */
+int mt7921e_probe_build_request(void *frame, size_t cap,
+                                const uint8_t src[6], const uint8_t bssid[6],
+                                uint16_t seq, const void *ssid, size_t ssid_len,
+                                const uint8_t *rates, size_t rates_len) {
+    if(!frame || !ssid || !ssid_len || ssid_len > 32U || !rates || !rates_len ||
+       rates_len > MT7921E_ASSOC_MAX_RATES || !addresses_ok(bssid, src, bssid))
+        return -1;
+    size_t supported = rates_len > 8U ? 8U : rates_len;
+    size_t extended = rates_len - supported;
+    if(HDR_LEN + 2U + ssid_len + 2U + supported + (extended ? 2U + extended : 0U) > cap)
+        return -1;
+    uint8_t *p = frame;
+    header(p, FC_PROBE_REQ, bssid, src, bssid, seq);
+    size_t o = HDR_LEN;
+    p[o++] = 0;
+    p[o++] = (uint8_t)ssid_len;
+    memcpy(p + o, ssid, ssid_len);
+    o += ssid_len;
+    p[o++] = 1;
+    p[o++] = (uint8_t)supported;
+    memcpy(p + o, rates, supported);
+    o += supported;
+    if(extended) {
+        p[o++] = 50;
+        p[o++] = (uint8_t)extended;
+        memcpy(p + o, rates + supported, extended);
+        o += extended;
+    }
+    return (int)o;
 }
 static int response_header(const uint8_t *p,size_t len,uint16_t subtype,
  const uint8_t *local,const uint8_t *bssid){

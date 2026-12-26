@@ -24,7 +24,7 @@
  */
 
 #define MX_NETD_SERVICE "netd"
-#define NETD_PROTOCOL_VERSION 6U
+#define NETD_PROTOCOL_VERSION 7U
 #define NETD_MSG_MAX 16384U
 
 #define NETD_MAX_INTERFACES 16U
@@ -105,6 +105,13 @@ typedef struct netd_addr {
 #define NETD_IF_WIRELESS 0x01U
 #define NETD_IF_LOOPBACK 0x02U
 
+/* netd_interface_t.connectivity: what lies behind the default route. netd
+ * opens a TCP connection to a known host (/config/netd/online.cfg) when the
+ * network changes, when traffic gets no answer, and now and then. */
+#define NETD_NET_UNKNOWN 0U      /* not checked yet, or not the default route */
+#define NETD_NET_LIMITED 1U      /* an address, but nothing outside answers */
+#define NETD_NET_ONLINE  2U
+
 typedef struct netd_if_stats {
     uint64_t rx_packets, rx_bytes, rx_errors, rx_dropped;
     uint64_t tx_packets, tx_bytes, tx_errors, tx_dropped;
@@ -128,6 +135,8 @@ typedef struct netd_interface {
     netd_addr_t gateway;         /* default route out of it; family 0: none */
     netd_if_stats_t stats;
     wifi_connect_status_t wifi_status;
+    uint8_t connectivity;        /* NETD_NET_* */
+    uint8_t reserved[3];
 } netd_interface_t;
 
 /* netd_if_config_t.flags */
@@ -208,7 +217,7 @@ typedef struct netd_resolve_result {
 } netd_resolve_result_t;
 
 /* Events of NETD_OP_WATCH */
-#define NETD_EVENT_INTERFACES   0x01U  /* links, flags, addresses, statistics aside */
+#define NETD_EVENT_INTERFACES   0x01U  /* links, flags, addresses, connectivity; not statistics */
 #define NETD_EVENT_ROUTES       0x02U
 #define NETD_EVENT_DNS          0x04U
 #define NETD_EVENT_DHCP         0x08U  /* a lease changed state */
@@ -228,7 +237,8 @@ typedef struct netd_event {
 
 /*
  * Wi-Fi networks as netd presents them: one entry per SSID from the latest
- * scan, represented by its strongest BSS. Hidden (empty) SSIDs are left out.
+ * complete scan (kept while the next one runs), represented by its strongest
+ * BSS. Hidden (empty) SSIDs are left out.
  */
 #define NETD_MAX_WIFI_NETWORKS 32U
 #define NETD_MAX_WIFI_RESULTS 64U      /* per NETD_OP_WIFI_RESULTS reply */
@@ -238,6 +248,8 @@ typedef struct netd_event {
 #define NETD_WIFI_NETWORK_CURRENT   0x01U /* joined or being joined */
 #define NETD_WIFI_NETWORK_SAVED     0x02U /* netd remembers its passphrase */
 #define NETD_WIFI_NETWORK_SUPPORTED 0x04U /* WPA2-PSK: netd can join it */
+#define NETD_WIFI_NETWORK_REFUSED   0x08U /* its last join failed in the WPA2 handshake:
+                                             most likely a wrong passphrase */
 
 typedef struct netd_wifi_network {
     uint8_t ssid_length;
@@ -253,22 +265,29 @@ typedef struct netd_wifi_network {
 
 #define NETD_WIFI_STATE_NO_LIST 1U /* request value: skip the network list */
 
+/* netd_wifi_state_t.autojoin. netd joins saved networks by itself whenever one
+ * is in range and nothing is joined; WIFI_DISCONNECT stops that until the
+ * next join (or start). */
+#define NETD_WIFI_AUTO_ENABLED 0x01U
+#define NETD_WIFI_AUTO_JOINED  0x02U  /* the current network is netd's choice */
+
 typedef struct netd_wifi_state {
     wifi_scan_status_t scan;
     wifi_connect_status_t connect;
     uint32_t ifindex;            /* the wireless interface */
     uint8_t current_ssid_length; /* last network netd started to join */
     uint8_t current_ssid[WIFI_SCAN_MAX_SSID_LEN];
-    uint8_t autojoin;            /* netd is joining a saved network by itself */
+    uint8_t autojoin;            /* NETD_WIFI_AUTO_* */
     uint8_t reserved[2];
     uint32_t count;              /* entries in networks, current one first */
+    uint64_t list_time;          /* when their scan ended, monotonic ns; 0: no scan yet */
     netd_wifi_network_t networks[NETD_MAX_WIFI_NETWORKS];
 } netd_wifi_state_t;
 
 #define NETD_WIFI_JOIN_SAVE 0x01U  /* remember the passphrase once connected */
 
-/* Join by SSID: netd picks the strongest BSS of the latest scan, leaves the
- * current network first, and restarts DHCP. passphrase_length 0 uses the
+/* Join by SSID: netd picks the strongest BSS of the latest scan (waits for the
+ * one that runs), leaves the current network first, and restarts DHCP. passphrase_length 0 uses the
  * saved passphrase. NETD_OP_WIFI_FORGET uses only the SSID. */
 typedef struct netd_wifi_join {
     uint8_t ssid_length;

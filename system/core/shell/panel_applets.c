@@ -1,5 +1,4 @@
 #include "panel_applets.h"
-#include <libsys.h>
 
 #define PANEL_APPLET_GAP 4
 #define PANEL_APPLET_DIVIDER 5
@@ -73,6 +72,28 @@ void shell_applets_update(gui_window_t *panel, gui_redraw_t *dirty) {
         slot->next_update = now + MX_MSEC(interval);
     }
     gui_redraw_run(&popup_dirty, popup, draw_popup);
+}
+
+void shell_applets_wait(int timeout_ms) {
+    mx_waitset_t ws;
+    mx_wait_result_t results[SLOT_COUNT + 1];
+    uint32_t count = 0;
+    if(gui_pending())
+        return;
+    mx_waitset_init(&ws);
+    mx_waitset_add(&ws, gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, SLOT_COUNT);
+    for(size_t i = 0; i < SLOT_COUNT; ++i) {
+        const shell_applet_t *applet = slots[i].applet;
+        mx_handle_t h = applet->event_handle && slots[i].area.w ? applet->event_handle()
+                                                                : MX_HANDLE_INVALID;
+        if(h != MX_HANDLE_INVALID)
+            mx_waitset_add(&ws, h, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, i);
+    }
+    if(mx_waitset_wait(&ws, MX_MSEC(timeout_ms), results, SLOT_COUNT + 1, &count) != MX_OK)
+        return;
+    for(uint32_t i = 0; i < count; ++i)
+        if(results[i].cookie < SLOT_COUNT)
+            slots[results[i].cookie].next_update = 0;
 }
 
 void shell_applets_draw(gui_canvas_t *canvas) {

@@ -178,6 +178,21 @@ void iface_refresh(void) {
         refresh_once();
     } while(again);
     refreshing = 0;
+    online_update();
+}
+
+iface_t *iface_default(void) {
+    iface_t *best = NULL;
+    uint32_t metric = 0;
+    for(uint32_t i = 0; i < route_count; i++) {
+        iface_t *f = iface_find(routes[i].ifindex, NULL);
+        if(f && is_default(&routes[i]) && (f->link.flags & IFF_RUNNING) && f->address_count &&
+           (best == NULL || routes[i].metric < metric)) {
+            best = f;
+            metric = routes[i].metric;
+        }
+    }
+    return best;
 }
 
 void iface_init(void) {
@@ -211,6 +226,7 @@ void iface_describe(const iface_t *f, netd_interface_t *out) {
         out->addresses[i].flags = f->mode == NETD_MODE_DHCP ? NETD_ADDR_DHCP : NETD_ADDR_MANUAL;
     }
     out->gateway = f->gateway;
+    out->connectivity = online_connectivity(f);
     out->stats = (netd_if_stats_t) {
         f->link.rx_packets, f->link.rx_bytes, f->link.rx_errors, f->link.rx_dropped,
         f->link.tx_packets, f->link.tx_bytes, f->link.tx_errors, f->link.tx_dropped,

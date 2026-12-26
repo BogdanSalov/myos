@@ -4,8 +4,8 @@
  * Programs reach it through the "netd" service (lib/libnetd); netd reaches
  * the kernel through its network control channels (mx_net_connect). One
  * thread runs one loop over a wait set: the service and client channels,
- * the kernel's events channel, the DHCP and DNS sockets (fds bridged to
- * handles) and the earliest deadline of the modules (netd.h has the map).
+ * the kernel's events channel, the DHCP, DNS and online check sockets (fds
+ * bridged to handles) and the earliest deadline of the modules (netd.h has the map).
  */
 #include <stdio.h>
 #include <string.h>
@@ -26,8 +26,11 @@ static void kernel_events(void) {
     uint32_t events = kctl_take_events();
     if(events & (NETCTL_EV_LINK | NETCTL_EV_ADDR | NETCTL_EV_ROUTE | NETCTL_EV_OVERFLOW))
         iface_refresh();
-    if(events & (NETCTL_EV_WIFI_SCAN | NETCTL_EV_WIFI_CONNECT | NETCTL_EV_OVERFLOW))
+    if(events & (NETCTL_EV_WIFI_SCAN | NETCTL_EV_WIFI_CONNECT | NETCTL_EV_LINK |
+                 NETCTL_EV_OVERFLOW))
         wifi_kernel_events(events);
+    if(events & NETCTL_EV_UNANSWERED)
+        online_suspect();
 }
 
 int main(void) {
@@ -45,6 +48,7 @@ int main(void) {
     printf("netd: registered '%s', protocol v%u\n", MX_NETD_SERVICE, NETD_PROTOCOL_VERSION);
     dhcp_init();
     dns_init();
+    online_init();
     iface_init();
     wifi_init();
 
@@ -59,7 +63,8 @@ int main(void) {
         service_wait_add(&ws, &deadline);
         dhcp_wait_add(&ws, &deadline);
         dns_wait_add(&ws, &deadline);
-        netd_deadline(&deadline, wifi_deadline());
+        wifi_wait_add(&deadline);
+        online_wait_add(&ws, &deadline);
 
         mx_time_t now = netd_now();
         mx_duration_t timeout = deadline == NETD_NEVER ? MX_TIME_INFINITE :
@@ -81,12 +86,14 @@ int main(void) {
             case NETD_SRC_KERNEL:  kernel_events(); break;
             case NETD_SRC_DHCP:    dhcp_ready(index); break;
             case NETD_SRC_DNS:     dns_ready(index); break;
+            case NETD_SRC_ONLINE:  online_ready(index); break;
             }
         }
         now = netd_now();
         dhcp_timers(now);
         dns_timers(now);
         wifi_timers(now);
+        online_timers(now);
         service_flush();
     }
 }

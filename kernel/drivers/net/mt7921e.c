@@ -18,6 +18,7 @@
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_assoc.h>
+#include <drivers/net/mt7921e_link.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_ccmp.h>
 #include <drivers/net/mt7921e_net.h>
@@ -31,6 +32,7 @@
 #include <net/wireless.h>
 #include <net/uaccess.h>
 #include <shared/errno.h>
+#include <shared/net/netctl.h>
 #include <proc/spinlock.h>
 #include <proc/waitq.h>
 #include <kmsg.h>
@@ -92,6 +94,11 @@ static int mt7921e_register_netdev(void) {
         return -1;
     mt7921e_netdev_registered=1;
     return 0;
+}
+
+/* The scan or join state changed: say so on the network events channels. */
+static void mt7921e_state_changed(uint32_t events) {
+    netdev_event_post(&mt7921e_netdev, events);
 }
 
 static spinlock_t mt7921e_scan_lock = SPINLOCK_INIT("mt7921e scan");
@@ -292,6 +299,7 @@ void mt7921e_firmware_init(void) {
      * earlier could let them touch partially initialized driver state.
      */
     mt7921e_ready = 1;
+    mt7921e_state_changed(NETCTL_EV_WIFI_SCAN | NETCTL_EV_WIFI_CONNECT);
     printk(KERN_INFO "mt7921e: %s ready (regulatory domain %c%c, 5 GHz=%u)\n",
            mt7921e_netdev.name, mt7921e_country[0], mt7921e_country[1],
            !!mt7921e_capabilities.band_5ghz);
@@ -494,6 +502,7 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     mt7921e_scan_state = MT7921E_SCAN_ACTIVE;
     mt7921e_scan_deadline = 0;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    mt7921e_state_changed(NETCTL_EV_WIFI_SCAN);
 
     mt7921e_hw_scan_request_t wire;
     memset(&wire, 0, sizeof(wire));
@@ -560,6 +569,8 @@ int mt7921e_scan_start(const mt7921e_scan_request_t *request) {
     else
         mt7921e_scan_deadline = clock_ns() + MT7921E_SCAN_TIMEOUT_NS;
     spin_unlock_irqrestore(&mt7921e_scan_lock, irq_flags);
+    if(result < 0)
+        mt7921e_state_changed(NETCTL_EV_WIFI_SCAN);
     return result == -EBUSY ? -EBUSY : result < 0 ? -EIO : 0;
 }
 
@@ -582,11 +593,13 @@ static void mt7921e_scan_progress(uint8_t drained_sequence, uint64_t now) {
     if(drained_sequence == sequence) {
         mt7921e_scan_state = MT7921E_SCAN_COMPLETE;
         spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
+        mt7921e_state_changed(NETCTL_EV_WIFI_SCAN);
         return;
     }
     if(now >= mt7921e_scan_deadline) {
         mt7921e_scan_state = MT7921E_SCAN_FAILED;
         spin_unlock_irqrestore(&mt7921e_scan_lock, flags);
+        mt7921e_state_changed(NETCTL_EV_WIFI_SCAN);
         printk(KERN_WARNING "mt7921e: scan seq=%u timed out before RX completion\n", sequence);
         return;
     }
@@ -594,12 +607,14 @@ static void mt7921e_scan_progress(uint8_t drained_sequence, uint64_t now) {
 }
 
 static void mt7921e_assoc_rx_enqueue(const void *frame, size_t length);
+static void mt7921e_join_heard(const uint8_t *frame, int beacon);
 
 /* Both the MCU event rings and the data ring can deliver management MPDUs. */
 void mt7921e_mgmt_receive(const uint8_t *frame, size_t length, int8_t rssi, uint8_t channel) {
     if(length < 24U || (frame[0] & 0x0cU) != 0U)
         return;
     uint8_t subtype = frame[0] >> 4;
+    mt7921e_join_heard(frame, subtype == 8U || subtype == 5U);
     if(subtype != 8U && subtype != 5U) {
         mt7921e_assoc_rx_enqueue(frame, length);
         return;
@@ -1162,12 +1177,30 @@ typedef struct {
     mt7921e_resource_handle_t resources;
     mt7921e_mcu_bss_config_t bss_config;
     mt7921e_mcu_station_config_t station_config;
+    mt7921e_link_t link;        /* while CONNECTED */
     uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
 } mt7921e_join_context_t;
 
 static mt7921e_join_context_t mt7921e_join;
 static spinlock_t mt7921e_join_lock =
     SPINLOCK_INIT("mt7921e station join");
+
+/* A received frame with a complete header: is it from the joined access point? */
+static void mt7921e_join_heard(const uint8_t *frame, int beacon) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    if(mt7921e_join.state == WIFI_CONNECT_CONNECTED &&
+       memcmp(frame + 10U, mt7921e_join.bss.bssid, 6U) == 0)
+        mt7921e_link_heard(&mt7921e_join.link, clock_ns(), beacon);
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+}
+
+void mt7921e_beacon_loss(uint8_t bss_index) {
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    if(mt7921e_join.state == WIFI_CONNECT_CONNECTED &&
+       mt7921e_join.resources.bss_index == bss_index)
+        mt7921e_link_suspect(&mt7921e_join.link, clock_ns());
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+}
 
 static void mt7921e_join_cleanup(uint32_t final_state, int error) {
     mt7921e_join_context_t snapshot;
@@ -1201,6 +1234,8 @@ static void mt7921e_join_cleanup(uint32_t final_state, int error) {
         mt7921e_crypto_wipe(&disconnect_bss, sizeof(disconnect_bss));
     }
     mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+    /* After the firmware records are gone: a listener may join again at once. */
+    mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
 }
 
 static void mt7921e_join_fail(int error) {
@@ -1222,6 +1257,7 @@ static int mt7921e_disconnect(void) {
             memset(mt7921e_join.bss.bssid, 0, sizeof(mt7921e_join.bss.bssid));
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
         return 0;
     }
     mt7921e_join_cleanup(WIFI_CONNECT_IDLE, 0);
@@ -1364,15 +1400,16 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     memcpy(&mt7921e_join.bss_config, &bss_config, sizeof(bss_config));
     memcpy(mt7921e_join.pmk, pmk, sizeof(pmk));
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+    mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
 
     mt7921e_crypto_wipe(pmk, sizeof(pmk));
     return 0;
 }
 
 /*
- * A deauthentication/disassociation from our AP during the handshake ends
- * the attempt at once (reason 15 = 4-way handshake timeout, typically a
- * wrong passphrase) instead of waiting for the WPA2 deadline.
+ * A deauthentication/disassociation from our AP ends the join at once: in the
+ * handshake (reason 15 = 4-way handshake timeout, typically a wrong
+ * passphrase) or later (the AP restarts, or dropped this station).
  */
 static int mt7921e_join_peer_left(void) {
     uint8_t frame[MT7921E_JOIN_FRAME_MAX];
@@ -1388,11 +1425,13 @@ static int mt7921e_join_peer_left(void) {
         uint16_t subtype = frame[0] & 0xfcU;
         if(frame_length < 26U ||
            (subtype != 0xc0U && subtype != 0xa0U) ||
-           memcmp(frame + 4U, mt7921e_capabilities.mac_address, 6U) != 0 ||
+           /* An access point that shuts down may tell everybody (broadcast). */
+           ((frame[4] & 1U) == 0U &&
+            memcmp(frame + 4U, mt7921e_capabilities.mac_address, 6U) != 0) ||
            memcmp(frame + 10U, bssid, 6U) != 0)
             continue;
         unsigned reason = (unsigned)frame[24] | ((unsigned)frame[25] << 8);
-        printk(KERN_WARNING "mt7921e: AP sent %s during WPA2 handshake, reason %u%s\n",
+        printk(KERN_WARNING "mt7921e: AP sent %s, reason %u%s\n",
                subtype == 0xc0U ? "deauthentication" : "disassociation", reason,
                reason == 15U ? " (4-way handshake timeout: wrong passphrase?)" :
                reason == 14U ? " (MIC failure)" : "");
@@ -1402,12 +1441,52 @@ static int mt7921e_join_peer_left(void) {
     return left;
 }
 
+/* CONNECTED: notice that the access point left us, or that it is gone. */
+static void mt7921e_link_worker(uint64_t now_ns) {
+    if(mt7921e_join_peer_left()) {
+        mt7921e_join_fail(-ECONNRESET);
+        return;
+    }
+    int scanning = mt7921e_scan_status() == MT7921E_SCAN_ACTIVE;
+    mt7921e_scan_result_t bss;
+    mt7921e_resource_handle_t resources;
+    uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
+    mt7921e_link_verdict_t verdict = mt7921e_join.state != WIFI_CONNECT_CONNECTED ?
+        MT7921E_LINK_OK : mt7921e_link_check(&mt7921e_join.link, now_ns, scanning);
+    uint16_t sequence = mt7921e_join.tx_sequence;
+    if(verdict == MT7921E_LINK_PROBE) {
+        mt7921e_join.tx_sequence = (uint16_t)((sequence + 1U) & 0x0fffU);
+        memcpy(&bss, &mt7921e_join.bss, sizeof(bss));
+        memcpy(&resources, &mt7921e_join.resources, sizeof(resources));
+    }
+    spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+    if(verdict == MT7921E_LINK_LOST) {
+        printk(KERN_WARNING "mt7921e: no beacons and no answer from the access point: link lost\n");
+        mt7921e_join_fail(-ETIMEDOUT);
+    } else if(verdict == MT7921E_LINK_PROBE) {
+        uint8_t probe[128];
+        int length = mt7921e_probe_build_request(
+            probe, sizeof(probe), mt7921e_capabilities.mac_address, bss.bssid, sequence,
+            bss.ssid, bss.ssid_length, bss.supported_rates, bss.supported_rates_length);
+        if(length > 0)
+            (void)mt7921e_tx_submit_80211(probe, (size_t)length,
+                                          resources.interface_wlan_index,
+                                          resources.omac_index,
+                                          mt7921e_management_rate(bss.band), 0);
+    }
+}
+
 static void mt7921e_connect_worker(uint64_t now_ns) {
     uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
     uint32_t state = mt7921e_join.state;
     uint64_t deadline = mt7921e_join.deadline_ns;
     spin_unlock_irqrestore(&mt7921e_join_lock, flags);
 
+    if(state == WIFI_CONNECT_CONNECTED) {
+        mt7921e_link_worker(now_ns);
+        return;
+    }
     if(state == WIFI_CONNECT_WPA2) {
         if(mt7921e_wpa2_station_state() != MT7921E_WPA2_STATION_SECURED &&
            mt7921e_join_peer_left()) {
@@ -1419,8 +1498,10 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             if(mt7921e_join.state == WIFI_CONNECT_WPA2) {
                 mt7921e_join.state = WIFI_CONNECT_CONNECTED;
                 mt7921e_join.deadline_ns = 0U;
+                mt7921e_link_start(&mt7921e_join.link, now_ns);
             }
             spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+            mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
         } else if(deadline != 0U && now_ns >= deadline) {
             /*
              * The four-way handshake has its own deadline. Without this
@@ -1522,6 +1603,7 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             mt7921e_join.deadline_ns = now_ns + MT7921E_JOIN_TIMEOUT_NS;
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
     } else {
         if(subtype != 0x0010U) {
             mt7921e_crypto_wipe(frame, sizeof(frame));
@@ -1603,6 +1685,7 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
                                 sizeof(mt7921e_join.pmk));
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+        mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
         mt7921e_crypto_wipe(&station, sizeof(station));
     }
 
@@ -1765,6 +1848,7 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         }
         if(type!=2U)
             continue;
+        mt7921e_join_heard(mt7921e_rx_frame,0);
 
         int was_protected=(fc&0x4000U)!=0U;
         if(was_protected) {

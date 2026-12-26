@@ -11,9 +11,6 @@
  * context) into one pending mask, and the net thread (the timer below)
  * writes it to every events channel. A full queue keeps a channel's events
  * pending (merged, with NETCTL_EV_OVERFLOW) until it has room.
- *
- * Wi-Fi drivers do not post: while an events channel exists the timer
- * compares their scan and join state with the last look.
  */
 #include <net/net.h>
 #include <net/netctl.h>
@@ -49,20 +46,13 @@ typedef struct netctl_conn {
 
 static netctl_conn_t *conns;
 static mutex_t conn_lock = MUTEX_INIT;
-static volatile uint32_t event_conns;   // events channels open: the Wi-Fi look runs
+static volatile uint32_t event_conns;   // events channels open
 
 // Posted, not yet handed to the channels (any context: irq-safe lock)
 static spinlock_t post_lock = SPINLOCK_INIT("netctl post");
 static uint32_t posted, posted_ifindex;
 static volatile uint32_t sweep;
 static uint32_t event_seq;
-
-typedef struct {
-    int valid;
-    wifi_scan_status_t scan;
-    wifi_connect_status_t connect;
-} wifi_seen_t;
-static wifi_seen_t wifi_seen[NETDEV_MAX];
 
 static uint32_t merge_ifindex(uint32_t have, uint32_t pending, uint32_t ifindex) {
     if(pending == 0)
@@ -88,30 +78,6 @@ static void link_event(netdev_t *dev, int event) {
 /* ------------------------------------------------------------------------- */
 /* Events: the net thread                                                    */
 /* ------------------------------------------------------------------------- */
-
-static void look_at_wifi(void) {
-    int n = netdev_count();
-    for(int i = 0; i < n && i < NETDEV_MAX; i++) {
-        netdev_t *dev = netdev_get(i);
-        if(!dev->wireless)
-            continue;
-        wifi_seen_t now;
-        memset(&now, 0, sizeof(now));
-        now.valid = dev->wireless->scan_status(dev, &now.scan) == 0 &&
-                    dev->wireless->connect_status(dev, &now.connect) == 0;
-        wifi_seen_t *was = &wifi_seen[i];
-        if(!now.valid)
-            continue;
-        uint32_t events = 0;
-        if(!was->valid || memcmp(&was->scan, &now.scan, sizeof(now.scan)) != 0)
-            events |= NETCTL_EV_WIFI_SCAN;
-        if(!was->valid || memcmp(&was->connect, &now.connect, sizeof(now.connect)) != 0)
-            events |= NETCTL_EV_WIFI_CONNECT;
-        *was = now;
-        if(events)
-            post(dev, events);
-    }
-}
 
 static void deliver(netctl_conn_t *c) {
     if(c->closed || !c->events || c->pending == 0)
@@ -141,8 +107,6 @@ static void netctl_timer(uint64_t now) {
         return;
 
     mutex_lock(&conn_lock);
-    if(event_conns)
-        look_at_wifi();
     uint64_t f = spin_lock_irqsave(&post_lock);
     uint32_t events = posted, ifindex = posted_ifindex;
     posted = 0;
@@ -509,11 +473,10 @@ uint64_t sys_net_connect(uint64_t kind, uint64_t flags, uint64_t out) {
     c->next = conns;
     conns = c;
     if(c->events) {
-        // The first listener starts from nothing: the first look reports
-        // the Wi-Fi state, and it gets everything as changed
-        if(__atomic_add_fetch(&event_conns, 1, __ATOMIC_ACQ_REL) == 1)
-            memset(wifi_seen, 0, sizeof(wifi_seen));
-        c->pending = NETCTL_EV_LINK | NETCTL_EV_ADDR | NETCTL_EV_ROUTE;
+        // A listener starts from nothing: everything counts as changed
+        __atomic_add_fetch(&event_conns, 1, __ATOMIC_ACQ_REL);
+        c->pending = NETCTL_EV_LINK | NETCTL_EV_ADDR | NETCTL_EV_ROUTE |
+                     NETCTL_EV_WIFI_SCAN | NETCTL_EV_WIFI_CONNECT;
         c->ifindex = IFINDEX_SEVERAL;
     }
     mutex_unlock(&conn_lock);

@@ -14,6 +14,7 @@
 #include <drivers/net/e1000.h>
 #include <drivers/net/r8168.h>
 #include <drivers/net/mt7921e.h>
+#include <drivers/net/wifisim.h>
 #include <shared/string.h>
 
 void net_init() {
@@ -27,6 +28,7 @@ void net_init() {
     e1000_init();
     r8168_init();
     mt7921e_init();
+    wifisim_init();
     ip_auto_config();
 }
 

@@ -202,6 +202,9 @@ void gui_buffer_free(gui_buffer_t *b);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
 int gui_pending(void);
+/* The connection, for programs that wait for other handles too (READABLE,
+ * PEER_CLOSED; then gui_event). Events may be queued already: gui_pending() */
+mx_handle_t gui_handle(void);
 /* For libgui itself (gui_menu.c): sees every event before gui_event returns it;
  * one it uses (nonzero) reaches the program as GUI_NONE. */
 void gui_set_event_filter(int (*filter)(const gui_event_t *));

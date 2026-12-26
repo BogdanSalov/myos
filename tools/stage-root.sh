@@ -34,6 +34,7 @@ fi
 stage system/core/init/init.cfg config/init/init.cfg
 stage system/core/shell/shell.cfg config/shell/shell.cfg
 stage system/services/netd/dns.cfg config/netd/dns.cfg
+stage system/services/netd/online.cfg config/netd/online.cfg
 # Keyboard layouts (lib/libinput/keymap.c)
 stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
 # Mozilla's CA certificates for TLS (lib/libtls)

@@ -19,20 +19,25 @@
 #define WIFI_ROWS 5
 #define BUTTON_HEIGHT 24
 #define MESSAGE_MS 6000
+#define RECONNECT_MS 2000
+/* An older network list is refreshed when the popup opens */
+#define LIST_FRESH_MS 30000
 
 #define COLOR_GOOD  0x75D6AA
 #define COLOR_ERROR 0xF08080
+#define COLOR_WARN  0xE8C070
 #define COLOR_FIELD 0x141A24
 #define COLOR_ACCENT 0x5A8FE0
 
 typedef enum {
     NET_UNAVAILABLE, NET_NO_INTERFACE, NET_DOWN, NET_NO_LINK, NET_JOINING,
-    NET_LINK, NET_IPV4
+    NET_LINK, NET_IPV4, NET_LIMITED, NET_ONLINE
 } net_state_t;
 
 typedef struct {
     net_state_t state;
     char name[IFNAMSIZ];
+    int wifi;
     uint32_t ipv4;
 } network_status_t;
 
@@ -40,12 +45,9 @@ typedef struct {
 static network_status_t network;
 static netd_client_t netd = NETD_CLIENT_INITIALIZER;
 static int netd_connected;
-/* netd's change events: the state is read again only after one (or the
- * fallback period); without a watch the applet polls. */
+/* netd's change events: the panel waits on it, and the state is read again
+ * when one came */
 static mx_handle_t netd_watch = MX_HANDLE_INVALID;
-static int network_stale = 1;
-static mx_time_t next_full_read;
-#define NETWORK_FALLBACK_MS 15000
 static netd_interface_t interfaces[NETD_MAX_INTERFACES];
 static uint32_t interface_count;
 static netd_interface_t previous_interfaces[NETD_MAX_INTERFACES];
@@ -53,6 +55,7 @@ static uint32_t previous_interface_count;
 static netd_wifi_state_t wifi, previous_wifi;
 static int wifi_valid, previous_wifi_valid;
 static uint32_t wifi_ipv4;          /* address of the Wi-Fi interface */
+static uint8_t wifi_connectivity;   /* NETD_NET_* of it */
 
 /* Popup state. */
 static int network_popup_open;
@@ -84,8 +87,8 @@ static char message[96];
 static uint32_t message_color;
 static mx_time_t message_until;
 
-static int is_wifi(const char *name) {
-    return strncmp(name, "wlan", 4) == 0;
+static int is_wifi(const netd_interface_t *interface) {
+    return (interface->features & NETD_IF_WIRELESS) != 0;
 }
 
 static int wifi_joining(uint32_t state) {
@@ -103,7 +106,7 @@ static net_state_t read_link(const netd_interface_t *interface) {
         return NET_DOWN;
     if(interface->flags & IFF_RUNNING)
         return NET_LINK;
-    if(is_wifi(interface->name) && interface->wifi_status_valid) {
+    if(is_wifi(interface) && interface->wifi_status_valid) {
         if(wifi_joining(interface->wifi_status.state))
             return NET_JOINING;
         if(interface->wifi_status.state == WIFI_CONNECT_CONNECTED)
@@ -131,27 +134,23 @@ static void lost_netd(void) {
         mx_handle_close(netd_watch);
     netd_watch = MX_HANDLE_INVALID;
     netd_connected = 0;
-    network_stale = 1;
 }
 
-/* Takes the queued events: nonzero when something changed or netd went away */
-static int take_events(void) {
+/* The events only say that something changed: the whole state is read anyway */
+static void take_events(void) {
     netd_event_t event;
-    int any = 0;
     mx_status_t status;
     while((status = netd_watch_read(netd_watch, 0, &event)) == MX_OK)
-        any = 1;
-    if(status == MX_ERR_PEER_CLOSED || status == MX_ERR_BAD_HANDLE) {
+        ;
+    if(status == MX_ERR_PEER_CLOSED || status == MX_ERR_BAD_HANDLE)
         lost_netd();
-        any = 1;
-    }
-    return any;
 }
 
 static network_status_t read_network(void) {
     network_status_t best = { .state = NET_NO_INTERFACE };
     interface_count = 0;
     wifi_ipv4 = 0;
+    wifi_connectivity = NETD_NET_UNKNOWN;
     if(!connect_netd())
         return (network_status_t){ .state = NET_UNAVAILABLE };
 
@@ -169,17 +168,21 @@ static network_status_t read_network(void) {
             continue;
         interfaces[interface_count++] = *interface;
         uint32_t address = netd_interface_ipv4(interface, NULL);
-        if(is_wifi(interface->name) && !wifi_ipv4)
+        if(is_wifi(interface) && !wifi_ipv4) {
             wifi_ipv4 = address;
+            wifi_connectivity = interface->connectivity;
+        }
         net_state_t state = read_link(interface);
         uint32_t ipv4 = 0;
         if(state == NET_LINK && address != 0) {
             ipv4 = address;
-            state = NET_IPV4;
+            state = interface->connectivity == NETD_NET_ONLINE ? NET_ONLINE :
+                    interface->connectivity == NETD_NET_LIMITED ? NET_LIMITED : NET_IPV4;
         }
         if(state > best.state) {
             best.state = state;
             best.ipv4 = ipv4;
+            best.wifi = is_wifi(interface);
             memcpy(best.name, interface->name, sizeof(best.name));
         }
     }
@@ -188,7 +191,7 @@ static network_status_t read_network(void) {
 
 static int have_wifi_interface(void) {
     for(uint32_t i = 0; i < interface_count; i++)
-        if(is_wifi(interfaces[i].name))
+        if(is_wifi(&interfaces[i]))
             return 1;
     return 0;
 }
@@ -199,7 +202,7 @@ static void read_wifi(void) {
         memset(&wifi, 0, sizeof(wifi));
         return;
     }
-    /* The network list costs a driver call per BSS: only for the popup. */
+    /* Only the popup shows the network list. */
     uint32_t flags = network_popup_open ? 0 : NETD_WIFI_STATE_NO_LIST;
     mx_status_t status = netd_client_wifi_state(&netd, flags, &wifi);
     if(status == MX_OK)
@@ -271,7 +274,8 @@ static void refresh_lists(void) {
 static void update_connect_button(void) {
     int index = selected_network();
     int saved = index >= 0 && (wifi.networks[index].flags & NETD_WIFI_NETWORK_SAVED);
-    int disabled = password_field.length < NETD_WIFI_PASSPHRASE_MIN &&
+    int disabled = password_field.widget.tree &&
+                   password_field.length < NETD_WIFI_PASSPHRASE_MIN &&
                    !(saved && password_field.length == 0);
     if(primary_button.activate == connect_selected && primary_button.disabled != disabled) {
         primary_button.disabled = disabled;
@@ -289,16 +293,19 @@ static void show_toggled(void *unused) {
     gui_text_field_set_reveal(&password_field, show_check.checked);
 }
 
+static const char *action_error(mx_status_t status, const char *other) {
+    return status == -EPERM ? "This user may not change the network" : other;
+}
+
 static const char *join_error(mx_status_t status) {
     switch(status) {
-    case -EAGAIN:     return "Scan for networks first";
-    case -EBUSY:      return "Wait until the scan finishes";
+    case -EBUSY:      return "The adapter is busy: try again";
     case -ENOENT:     return "The network is out of range: scan again";
     case -EOPNOTSUPP: return "Only WPA2-PSK networks are supported";
     case -EACCES:     return "This channel is not allowed in the regulatory profile";
     case -EINVAL:     return "The password must have 8 to 63 characters";
     case -ENODEV:     return "The Wi-Fi adapter is not ready";
-    default:          return "Could not start the connection";
+    default:          return action_error(status, "Could not start the connection");
     }
 }
 
@@ -308,7 +315,8 @@ static void connect_selected(void *unused) {
     if(index < 0 || primary_button.disabled)
         return;
     const netd_wifi_network_t *n = &wifi.networks[index];
-    uint32_t flags = remember_check.checked ? NETD_WIFI_JOIN_SAVE : 0;
+    /* No password typed: netd takes the one it saved */
+    uint32_t flags = password_field.length && remember_check.checked ? NETD_WIFI_JOIN_SAVE : 0;
     mx_status_t status = netd_client_wifi_join(&netd, n->ssid, n->ssid_length,
                                                password_field.length ? password : NULL,
                                                flags);
@@ -317,7 +325,6 @@ static void connect_selected(void *unused) {
         set_message(COLOR_ERROR, join_error(status));
     else
         message_until = 0; /* the connection state takes over */
-    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -326,8 +333,7 @@ static void disconnect_current(void *unused) {
     (void) unused;
     mx_status_t status = netd_client_wifi_disconnect(&netd);
     if(status != MX_OK)
-        set_message(COLOR_ERROR, "Could not disconnect");
-    network_stale = 1;
+        set_message(COLOR_ERROR, action_error(status, "Could not disconnect"));
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -340,33 +346,36 @@ static void forget_selected(void *unused) {
     const netd_wifi_network_t *n = &wifi.networks[index];
     char name[WIFI_SCAN_MAX_SSID_LEN * 3 + 1];
     ssid_text(n->ssid, n->ssid_length, name, sizeof(name));
-    if(netd_client_wifi_forget(&netd, n->ssid, n->ssid_length) == MX_OK) {
+    mx_status_t status = netd_client_wifi_forget(&netd, n->ssid, n->ssid_length);
+    if(status == MX_OK) {
         char text[sizeof(message)];
         snprintf(text, sizeof(text), "Forgot the password of %s", name);
         set_message(SHELL_PANEL_MUTED, text);
         wifi.networks[index].flags &= (uint8_t) ~NETD_WIFI_NETWORK_SAVED;
     } else {
-        set_message(COLOR_ERROR, "Could not forget the network");
+        set_message(COLOR_ERROR, action_error(status, "Could not forget the network"));
     }
-    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     layout_details();
     redraw_popup();
 }
 
-static void start_scan(void *unused) {
-    (void) unused;
+static mx_status_t request_scan(void) {
     wifi_scan_request_t request;
     memset(&request, 0, sizeof(request));
     request.passive = 1; /* every allowed channel */
-    mx_status_t status = netd_client_wifi_scan(&netd, &request);
+    return netd_client_wifi_scan(&netd, &request);
+}
+
+static void start_scan(void *unused) {
+    (void) unused;
+    mx_status_t status = request_scan();
     if(status == -EBUSY)
         set_message(SHELL_PANEL_MUTED, "A scan or connection is in progress");
     else if(status != MX_OK)
-        set_message(COLOR_ERROR, "Could not start a scan");
+        set_message(COLOR_ERROR, action_error(status, "Could not start a scan"));
     else
         message_until = 0;
-    network_stale = 1;
     shell_applets_refresh(&shell_network_applet);
     redraw_popup();
 }
@@ -407,10 +416,17 @@ static void layout_details(void) {
                  name, netd_wifi_security_text(n->security));
     } else {
         int saved = (n->flags & NETD_WIFI_NETWORK_SAVED) != 0;
-        snprintf(details_text, sizeof(details_text), "Password for %s", name);
+        int refused = (n->flags & NETD_WIFI_NETWORK_REFUSED) != 0;
+        /* The password is asked for only when netd has none that works. */
+        field = !saved || refused;
+        if(!field)
+            snprintf(details_text, sizeof(details_text), "%s: the password is saved", name);
+        else
+            snprintf(details_text, sizeof(details_text), refused ? "New password for %s" :
+                     "Password for %s", name);
         password_field.placeholder = saved ? "Saved password" : "At least 8 characters";
         set_buttons(connect_selected, "Connect", forget_selected, "Forget");
-        field = primary = 1;
+        primary = 1;
         secondary = saved;
     }
 
@@ -431,7 +447,7 @@ static void layout_details(void) {
           (gui_rect_t){POPUP_MARGIN + w - 2 * button_w - 8, y, button_w, BUTTON_HEIGHT});
     place(&primary_button.widget, primary,
           (gui_rect_t){POPUP_MARGIN + w - button_w, y, button_w, BUTTON_HEIGHT});
-    if(field)
+    if(primary)
         update_connect_button();
     if(focus && focus->tree)
         gui_widget_focus(&network_widgets, focus);
@@ -503,57 +519,55 @@ static int update_network(void) {
     return changed;
 }
 
-/* The panel's update: a full read only after an event, an action or the fallback period */
+/* The panel's update: after an event of netd, an action, or the interval */
 static int poll_network(void) {
-    mx_time_t now = mx_clock_get_monotonic();
-    if(netd_connected && netd_watch != MX_HANDLE_INVALID && take_events())
-        network_stale = 1;
-    if(!network_stale && netd_watch != MX_HANDLE_INVALID && now < next_full_read &&
-       !(message_until && now >= message_until))
-        return 0;
-    network_stale = 0;
-    next_full_read = now + MX_MSEC(NETWORK_FALLBACK_MS);
+    if(netd_connected && netd_watch != MX_HANDLE_INVALID)
+        take_events();
     return update_network();
 }
 
+static mx_handle_t network_events(void) {
+    return netd_connected ? netd_watch : MX_HANDLE_INVALID;
+}
+
 static unsigned network_interval(void) {
-    /* With a watch the check is one channel read: often, so events show at once */
-    if(netd_watch != MX_HANDLE_INVALID)
-        return 200;
-    int busy = wifi_valid &&
-        (wifi.scan.state == WIFI_SCAN_ACTIVE || wifi_joining(wifi.connect.state) ||
-         wifi.autojoin ||
-         (wifi.connect.state == WIFI_CONNECT_CONNECTED && !wifi_ipv4));
-    if(busy)
-        return network_popup_open ? 500 : 1000;
-    return 2000;
+    /* Without netd or its events: look for it again */
+    if(!netd_connected || netd_watch == MX_HANDLE_INVALID)
+        return RECONNECT_MS;
+    /* Else only the end of a message is not an event */
+    mx_time_t now = mx_clock_get_monotonic();
+    if(message_until)
+        return message_until > now ? (unsigned) ((message_until - now) / MX_MSEC(1)) + 1 : 0;
+    return 60000;
 }
 
 static const char *network_label(void) {
-    if(is_wifi(network.name))
+    if(network.wifi)
         return "Wi-Fi";
     return network.name[0] ? "Ethernet" : "Network";
 }
 
 static void draw_network(gui_canvas_t *canvas, gui_rect_t area) {
     const char *status = "Offline";
-    if(network.state == NET_IPV4)
-        status = "IPv4";
-    else if(network.state == NET_LINK)
-        status = "No address";
-    else if(network.state == NET_JOINING)
-        status = "Connecting";
+    uint32_t color = SHELL_PANEL_MUTED;
+    switch(network.state) {
+    case NET_ONLINE:  status = "Online"; color = COLOR_GOOD; break;
+    case NET_LIMITED: status = "No internet"; color = COLOR_WARN; break;
+    case NET_IPV4:    status = "Connected"; color = COLOR_GOOD; break;
+    case NET_LINK:    status = "No address"; break;
+    case NET_JOINING: status = "Connecting"; break;
+    default: break;
+    }
     const char *label = network_label();
     char ssid[WIFI_SCAN_MAX_SSID_LEN * 3 + 1];
-    if(is_wifi(network.name) && wifi_valid && wifi.current_ssid_length &&
+    if(network.wifi && wifi_valid && wifi.current_ssid_length &&
        network.state >= NET_JOINING) {
         ssid_text(wifi.current_ssid, wifi.current_ssid_length, ssid, sizeof(ssid));
         label = ssid;
     }
-    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 10,
+    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 13,
                              label, SHELL_PANEL_TEXT);
-    shell_applet_center_text(canvas, area, area.y + area.h / 2 + 2, status,
-                             network.state == NET_IPV4 ? COLOR_GOOD : SHELL_PANEL_MUTED);
+    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 1, status, color);
 }
 
 static void paint_interface_row(gui_renderer_t *renderer, gui_rect_t bounds,
@@ -565,15 +579,27 @@ static void paint_interface_row(gui_renderer_t *renderer, gui_rect_t bounds,
     const netd_interface_t *interface = &interfaces[index];
     uint32_t address = netd_interface_ipv4(interface, NULL);
     const char *status = "Down";
-    if(interface->flags & IFF_UP) {
-        status = interface->flags & IFF_RUNNING ? "Link" : "No link";
-        if(interface->mode == NETD_MODE_DHCP && interface->dhcp_state != NETD_DHCP_BOUND &&
-           interface->dhcp_state != NETD_DHCP_RENEWING && (interface->flags & IFF_RUNNING))
+    uint32_t color = SHELL_PANEL_MUTED;
+    switch(read_link(interface)) {
+    case NET_JOINING:
+        status = "Connecting";
+        break;
+    case NET_LINK:
+        status = "Link";
+        if(address) {
+            int limited = interface->connectivity == NETD_NET_LIMITED;
+            status = limited ? "No internet" :
+                     interface->connectivity == NETD_NET_ONLINE ? "Internet" : "IPv4";
+            color = limited ? COLOR_WARN : COLOR_GOOD;
+        } else if(interface->mode == NETD_MODE_DHCP) {
             status = "DHCP...";
-        if(address)
-            status = "IPv4";
-        if(read_link(interface) == NET_JOINING)
-            status = "Connecting";
+        }
+        break;
+    case NET_NO_LINK:
+        status = "No link";
+        break;
+    default:
+        break;
     }
 
     gui_render_text(renderer, bounds.x + 8, bounds.y + 3,
@@ -585,8 +611,7 @@ static void paint_interface_row(gui_renderer_t *renderer, gui_rect_t bounds,
     else
         snprintf(details, sizeof(details), "%s", status);
     gui_render_text(renderer, bounds.x + 8, bounds.y + 17,
-                    bounds.w - 16, details,
-                    address ? COLOR_GOOD : SHELL_PANEL_MUTED, 1);
+                    bounds.w - 16, details, color, 1);
 }
 
 static void paint_signal(gui_renderer_t *renderer, int right, int bottom, int level) {
@@ -697,7 +722,6 @@ static void open_network_details(gui_window_t *popup, gui_redraw_t *dirty) {
     gui_widgets_init(&network_widgets, popup, dirty);
     gui_renderer_init_software(&network_renderer, &popup->canvas);
     network_popup_open = 1;
-    network_stale = 1;      /* the next read takes the network list too */
     int w = popup->canvas.width - 2 * POPUP_MARGIN;
     int h = popup->canvas.height;
 
@@ -755,9 +779,12 @@ static void open_network_details(gui_window_t *popup, gui_redraw_t *dirty) {
     sync_selection();
     layout_details();
     refresh_lists();
-    /* Nothing scanned yet: start right away. */
-    if(wifi_valid && wifi.scan.state == WIFI_SCAN_IDLE && !wifi.autojoin)
-        start_scan(NULL);
+    /* No list or an old one: ask for a new one right away. */
+    mx_time_t now = mx_clock_get_monotonic();
+    if(wifi_valid && wifi.scan.state != WIFI_SCAN_ACTIVE && !wifi_joining(wifi.connect.state) &&
+       (wifi.list_time == 0 || now - (mx_time_t) wifi.list_time >= MX_MSEC(LIST_FRESH_MS)) &&
+       request_scan() == MX_OK)
+        shell_applets_refresh(&shell_network_applet);
 }
 
 static void close_network_details(void) {
@@ -792,30 +819,32 @@ static const char *status_line(uint32_t *color, char *buffer, size_t size) {
         return "The Wi-Fi adapter does not answer";
     if(wifi.connect.state == WIFI_CONNECT_FAILED) {
         *color = COLOR_ERROR;
-        return netd_wifi_failure_text(&wifi.connect);
+        if(wifi.connect.failed_stage != WIFI_CONNECT_CONNECTED)
+            return netd_wifi_failure_text(&wifi.connect);
+        snprintf(buffer, size, "Lost the connection to %s", name);
+        return buffer;
     }
-    if(wifi.scan.state == WIFI_SCAN_ACTIVE)
-        return wifi.autojoin ? "Looking for saved networks..." : "Scanning...";
     if(wifi_joining(wifi.connect.state)) {
         snprintf(buffer, size, "Connecting to %s: %s...", name,
                  netd_wifi_state_text(wifi.connect.state));
         return buffer;
     }
     if(wifi.connect.state == WIFI_CONNECT_CONNECTED) {
-        *color = COLOR_GOOD;
-        snprintf(buffer, size, wifi_ipv4 ? "Connected to %s" :
-                 "Connected to %s, waiting for DHCP...", name);
+        int limited = wifi_connectivity == NETD_NET_LIMITED;
+        *color = limited ? COLOR_WARN : COLOR_GOOD;
+        snprintf(buffer, size, !wifi_ipv4 ? "Connected to %s, waiting for DHCP..." :
+                 limited ? "Connected to %s, no internet" : "Connected to %s", name);
         return buffer;
     }
+    if(wifi.scan.state == WIFI_SCAN_ACTIVE)
+        return "Scanning...";
     if(wifi.scan.state == WIFI_SCAN_FAILED) {
         *color = COLOR_ERROR;
         return "The scan failed";
     }
-    if(wifi.scan.state == WIFI_SCAN_COMPLETE && wifi.count == 0)
-        return "No networks found";
-    if(wifi.scan.state != WIFI_SCAN_COMPLETE)
+    if(wifi.list_time == 0)
         return "Press Scan to look for networks";
-    return "";
+    return wifi.count == 0 ? "No networks found" : "";
 }
 
 static void draw_network_details(gui_window_t *popup) {
@@ -828,7 +857,7 @@ static void draw_network_details(gui_window_t *popup) {
 
     /* The labels show these buffers: fill them before painting. */
     char ip[INET_ADDRSTRLEN];
-    if(network.state == NET_IPV4 && inet_ntop(AF_INET, &network.ipv4, ip, sizeof(ip)))
+    if(network.state >= NET_IPV4 && inet_ntop(AF_INET, &network.ipv4, ip, sizeof(ip)))
         snprintf(summary_text, sizeof(summary_text), "%s (%s)  %s", network_label(),
                  network.name, ip);
     else
@@ -929,6 +958,7 @@ const shell_applet_t shell_network_applet = {
     .width = 96,
     .interval_ms = 2000,
     .interval = network_interval,
+    .event_handle = network_events,
     .update = poll_network,
     .draw = draw_network,
     .details_width = POPUP_WIDTH,

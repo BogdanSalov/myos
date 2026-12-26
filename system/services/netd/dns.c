@@ -316,6 +316,8 @@ static void finish(query_t *q) {
         q->result.ttl = q->ttl;
     if(status != -ETIMEDOUT)
         cache_put(q, status);
+    else if(q->shared)
+        online_suspect();
     for(uint32_t i = 0; i < q->nwaiters; i++)
         service_reply(q->waiters[i].client, q->waiters[i].txid, NETD_OP_RESOLVE, status,
                       &q->result, sizeof(q->result));
