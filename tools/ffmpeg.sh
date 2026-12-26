@@ -69,7 +69,7 @@ esac
 # The compiler is not part of it: a new gcc is no reason to build again
 build_key() {
     sh tools/fetch.sh key ffmpeg
-    echo "musl $(cat third_party/musl/VERSION), $MUSL_LIBDIR"
+    echo "musl $(sh tools/fetch.sh version musl), $MUSL_LIBDIR"
     echo $options
 }
 

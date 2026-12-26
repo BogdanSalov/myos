@@ -7,10 +7,13 @@ Operating system
 
 ```bash
 sudo dnf install gcc make nasm binutils util-linux dosfstools mtools rsync \
-    qemu-system-x86 edk2-ovmf
+    git curl xz qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync qemu-system-x86 ovmf`.
+Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+
+Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng і minimp3
+(див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
 Для EFI-завантажувача встановіть Rust 1.100.1 або новіший і ціль
@@ -128,7 +131,7 @@ make -j4
 
 **Звук.** Програми не відкривають `/dev/pcm0`, а просять потік у служби `audiod` (`<audio_stream.h>`, `libaudio`): кільцевий буфер у спільній пам'яті (VMO), подія «є місце» і канал для команд (старт, пауза, скидання, гучність потоку). Файлів `audiod` не читає: декодує сама програма зі своїми правами. Потоків може бути кілька, служба їх зводить. Карта працює на 44,1 або 48 кГц: якщо грає одна програма, береться частота її роду (44,1 кГц для 22,05; 44,1; 88,2, інакше 48), тож звичайна музика йде без перерахунку; інші частоти перераховуються (віконний sinc). `pcmplay файл...` грає ті самі формати в терміналі; для `.raw` формат — 48 кГц, стерео, signed 16-bit little-endian.
 
-**Формати музики** читає `libmedia` (`<media.h>`): `media_open`, `media_read` (завжди стерео float), `media_seek`, теги й обкладинка. Є WAV (PCM 8–32 біт, float), MP3 (minimp3, `third_party/minimp3`) і FLAC (до 24 біт), 1–8 каналів. Новий формат — це один файл `lib/libmedia/format_<ім'я>.c` з таблицею функцій `media_format_t` (`media_format.h`) і рядок у списку `media.c`: після цього його грають програвач і `pcmplay`, і він є у файлових діалогах. Щоб файли відкривалися подвійним кліком, додай розширення в `apps/music/music.desktop`.
+**Формати музики** читає `libmedia` (`<media.h>`): `media_open`, `media_read` (завжди стерео float), `media_seek`, теги й обкладинка. Є WAV (PCM 8–32 біт, float), MP3 (minimp3) і FLAC (до 24 біт), 1–8 каналів. Новий формат — це один файл `lib/libmedia/format_<ім'я>.c` з таблицею функцій `media_format_t` (`media_format.h`) і рядок у списку `media.c`: після цього його грають програвач і `pcmplay`, і він є у файлових діалогах. Щоб файли відкривалися подвійним кліком, додай розширення в `apps/music/music.desktop`.
 
 **Мережа.** Стек за шарами, як у Linux: пристрої (`lo` і `eth0` — Intel e1000 або Realtek RTL8111/8168, типова картка ноутбуків і материнських плат; QEMU додає `e1000` сам, `-device e1000e` має MSI), Ethernet, ARP з таблицею сусідів, IPv4 з таблицею маршрутів, ICMP, UDP, TCP і сокети `AF_INET`: TCP (`SOCK_STREAM`: повторна передача, керування перевантаженням, сегменти не по порядку, нульове вікно, неблокувальний `connect`), UDP і ping-сокети (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`), `AF_UNIX` поряд. Програми: `ping`, `ifconfig`, `route`, `nc` (TCP, з `-u` — UDP), `wget` (HTTP і HTTPS), `host` (DNS), `wifi`. Стан: `/proc/net/dev`, `nic`, `arp`, `route`, `udp`, `tcp`, `snmp`. Адреса картки — з командного рядка ядра (`ip=`, `gw=`), від DHCP або з `ifconfig`.
 
@@ -152,7 +155,7 @@ route add -net 198.51.100.0/24 gw 10.0.2.2    # dev не обов'язковий
 host example.com                  # A і AAAA через netd; -4, -6, -s сервер
 ```
 
-**HTTPS.** `wget https://github.com/.../archive/main.zip` — TLS 1.2/1.3 через Mbed TLS 3.6 LTS (`third_party/mbedtls`, Apache-2.0; обгортка — `lib/libtls`). Сертифікат сервера перевіряється за набором кореневих сертифікатів Mozilla у `/config/ssl/ca-certificates.pem` (`--ca-certificate файл` — інший набір, `--no-check-certificate` — без перевірки). Адреса без схеми — це `http://` (`wget github.com/...`: сервер сам переадресує на https). Імена розв'язує netd (як `host`). `wget` іде за переадресаціями (до 10), розуміє chunked-відповіді; `-O файл` або `-O -` (stdout), `-q` — тихо. Строк дії сертифікатів перевіряється за годинником RTC, тож він має йти за UTC. Тест на хості: `python3 test/tls-test.py build/myos.img` (образ з `BOOT_ARGS="single ip=qemu"`, потрібен `openssl`).
+**HTTPS.** `wget https://github.com/.../archive/main.zip` — TLS 1.2/1.3 через Mbed TLS 3.6 LTS (Apache-2.0; обгортка — `lib/libtls`). Сертифікат сервера перевіряється за набором кореневих сертифікатів Mozilla у `/config/ssl/ca-certificates.pem` (`--ca-certificate файл` — інший набір, `--no-check-certificate` — без перевірки). Адреса без схеми — це `http://` (`wget github.com/...`: сервер сам переадресує на https). Імена розв'язує netd (як `host`). `wget` іде за переадресаціями (до 10), розуміє chunked-відповіді; `-O файл` або `-O -` (stdout), `-q` — тихо. Строк дії сертифікатів перевіряється за годинником RTC, тож він має йти за UTC. Тест на хості: `python3 test/tls-test.py build/myos.img` (образ з `BOOT_ARGS="single ip=qemu"`, потрібен `openssl`).
 
 Зв'язок з Linux через tap (`make tap-nat` після кожного перезавантаження Linux: створює `tap0` з адресою хоста `192.168.56.1/24`, якщо його нема, через `sudo`; це ті самі параметри, що й у `make run QEMU_NET=tap`):
 
@@ -456,7 +459,7 @@ make usb                       # копіює лише змінений вміс
 
 ### Програми з musl
 
-C-бібліотека всіх програм MyOS — musl 1.2.6 (ядро її не використовує: у нього своє в `kernel/lib/`). Її код лежить у `third_party/musl/` без змін (як Mbed TLS у `third_party/mbedtls/`), і `make` збирає її сам: нічого завантажувати чи встановлювати на хості не треба (ні `musl-gcc`, ні готового musl). Збірка йде поза деревом у `build/musl/` (`lib/musl/build.mk`: `configure --prefix=/usr --syslibdir=/system/libs`, `CFLAGS=-fPIE`, щоб `libc.a` годився й для `-static-pie`), заголовки й бібліотеки — у `build/musl/sysroot`, журнал — `build/musl/make.log`. Перша збірка musl триває близько хвилини, далі вона повторюється лише після зміни `third_party/musl/VERSION` або `lib/musl/build.mk` (після інших правок у `third_party/musl/` — `rm -rf build/musl`).
+C-бібліотека всіх програм MyOS — musl 1.2.6 (ядро її не використовує: у нього своє в `kernel/lib/`). `make` сам завантажує її код (див. «Чужі бібліотеки») і збирає його: ні `musl-gcc`, ні готовий musl на хості не потрібні. Збірка йде поза деревом у `build/musl/` (`lib/musl/build.mk`: `configure --prefix=/usr --syslibdir=/system/libs`, `CFLAGS=-fPIE`, щоб `libc.a` годився й для `-static-pie`), заголовки й бібліотеки — у `build/musl/sysroot`, журнал — `build/musl/make.log`. Перша збірка musl триває близько хвилини, далі вона повторюється лише після зміни версії в `third_party/sources.cfg`, `lib/musl/build.mk` або `lib/musl/overlay`.
 
 Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож програми musl працюють без змін. Компілятор — звичайний `gcc` з файлом специфікацій `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`):
 
@@ -511,7 +514,7 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | інші каталоги на час запуску | `LD_LIBRARY_PATH` |
 | інший типовий шлях, якщо файл існує (замість `/system/libs`) | `/config/musl/ld.path` |
 
-Шлях `PT_INTERP` задає `--syslibdir=/system/libs` під час збирання musl, а типовий шлях пошуку (у musl це `/lib:/usr/local/lib:/usr/lib`) `lib/musl/build.mk` замінює на `/system/libs` у копії джерел (`build/musl/src`), тож `third_party/musl` лишається таким, як у випуску.
+Шлях `PT_INTERP` задає `--syslibdir=/system/libs` під час збирання musl, а типовий шлях пошуку (у musl це `/lib:/usr/local/lib:/usr/lib`) `lib/musl/build.mk` замінює на `/system/libs` у копії джерел (`build/musl/src`), тож завантажений код лишається таким, як у випуску.
 
 Каталогу `/etc` у MyOS немає. Усі його файли, які читає musl, у тій самій копії джерел перенесено (`MUSL_PATHS` у `lib/musl/build.mk`; збірка зупиниться, якщо в `libc.so` лишиться шлях у `/etc`):
 
@@ -542,7 +545,7 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
-| `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (`third_party/`, без змін) |
+| `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
@@ -568,7 +571,7 @@ make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # пот�
 
 ### FFmpeg
 
-`make ffmpeg` завантажує FFmpeg 9.1 з ffmpeg.org, перевіряє контрольну суму SHA-256 і збирає його тим самим musl, що й решту програм. Потрібні `curl` (або `wget`), `xz` і `nasm`. Після цього кожен `make`, `make run` і `make usb` кладе на диск бібліотеки `libavcodec`, `libavformat`, `libavfilter`, `libavutil`, `libswscale`, `libswresample` і команди `ffmpeg` та `ffprobe`. Без цієї команди образ збирається як раніше, без FFmpeg і без інтернету.
+`make ffmpeg` завантажує FFmpeg 9.1 з ffmpeg.org, перевіряє контрольну суму SHA-256 і збирає його тим самим musl, що й решту програм. Потрібні `curl` (або `wget`), `xz` і `nasm`. Після цього кожен `make`, `make run` і `make usb` кладе на диск бібліотеки `libavcodec`, `libavformat`, `libavfilter`, `libavutil`, `libswscale`, `libswresample` і команди `ffmpeg` та `ffprobe`. Без цієї команди образ збирається без FFmpeg.
 
 ```bash
 make ffmpeg                    # формати, які справді трапляються: близько 13 МБ на диску
@@ -584,13 +587,22 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 - **Типовий набір:** MP4/MOV, MKV/WebM, AVI, MPEG-TS/PS, FLV, OGG; відео H.264, H.265, VP8, VP9, MPEG-1/2/4, MJPEG, Theora; звук AAC, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, DTS, PCM; субтитри SRT, ASS, WebVTT, DVD, Blu-ray. Список — на початку `tools/ffmpeg.sh`. Кодувати відео цей набір не вміє.
 - **AV1** не декодується в жодному наборі: власний декодер FFmpeg працює лише з відеокартою, для процесора потрібна окрема бібліотека `dav1d`.
-- **Асемблер:** SSE й AVX2, без AVX-512 і старих наборів AMD. FFmpeg сам вибирає потрібний код під час запуску. Ядро поки не зберігає регістри AVX, тож зараз працює лише SSE.
+- **Асемблер:** SSE й AVX2, без AVX-512 і старих наборів AMD. FFmpeg сам вибирає потрібний код під час запуску.
 - **`https://`** FFmpeg не відкриває, лише файли й `http://`.
 - **Ліцензія** LGPL 2.1+: програми мають брати бібліотеки динамічно, як зараз.
 
 Код FFmpeg у репозиторій не потрапляє. Архів і зібране лежать у `external/ffmpeg/` (у `.gitignore`), `make clean` їх не чіпає. Повторний `make ffmpeg` нічого не завантажує й не збирає, поки не змінилися версія, набір або musl. Кожна збірка має свій каталог, тож повернення до попереднього набору миттєве; непотрібні каталоги можна видалити.
 
-Версії, адреси й контрольні суми завантажуваних бібліотек записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`. Щоб оновити FFmpeg, змініть там версію й суму та запустіть `make ffmpeg`.
+Щоб оновити FFmpeg, змініть версію й суму в `third_party/sources.cfg` та запустіть `make ffmpeg`.
+
+### Чужі бібліотеки
+
+Коду musl, Mbed TLS, zlib, libpng, minimp3 і FFmpeg у репозиторії немає. Перші п'ять завантажує кожен `make`, якщо їх ще немає, FFmpeg — лише `make ffmpeg`. Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+
+- **архіви** (musl, libpng, FFmpeg) перевіряються за SHA-256;
+- **git** (Mbed TLS, zlib, minimp3) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+
+Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
 
 ### Драйвери в просторі користувача
 
@@ -647,7 +659,7 @@ open = any                   # хто може користуватися: syste
 - `kernel/drivers/video/` — рання консоль ядра (`video.c`: журнал на екрані до старту `consoled` і під час `panic`) і `/dev/fb` для програм (`fbdev.c`); `kernel/drivers/input/` — пристрої вводу як канали (`mx_input_connect`, потік ядра `input`); `kernel/drivers/x86/serial.c` — COM1 як термінал `/dev/ttyS0`.
 - `kernel/proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `system/core/init/` — програма `init` (на диску `/system/core/init`), `system/core/init/init.cfg` — її конфіг; `system/services/seatd/` — роздача екрана й вводу сеансам (служба `seat` реєстру init), `system/services/consoled/` — текстові консолі.
 - `system/services/compositor/` — композитор (віконний сервер; карта модулів у `compositor.h`), `lib/libgui/gui.c` — бібліотека для його клієнтів, `system/core/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні, `apps/textedit/` — редактор тексту у вікні.
-- `third_party/musl/` — бібліотека C для програм (збірка — `lib/musl/build.mk`), `lib/libmyos/` — доповнення MyOS до неї (`<myos.h>`).
+- `lib/musl/` — збірка бібліотеки C для програм, `lib/libmyos/` — доповнення MyOS до неї (`<myos.h>`).
 - `third_party/sources.cfg`, `tools/fetch.sh` — бібліотеки, які завантажуються, а не лежать у репозиторії; `tools/ffmpeg.sh`, `lib/ffmpeg/build.mk` — збірка FFmpeg.
 - `kernel/tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `test/` — окремі сценарії перевірки.
 

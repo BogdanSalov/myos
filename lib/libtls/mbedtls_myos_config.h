@@ -1,5 +1,5 @@
 /*
- * Mbed TLS 3.6 settings for MyOS (third_party/mbedtls; read after the default
+ * Mbed TLS 3.6 settings for MyOS (third_party/sources.cfg; read after the default
  * include/mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE).
  * A TLS 1.2 + 1.3 client: no server, DTLS, files, sockets or timing of the
  * library (lib/libtls does the I/O); randomness from the kernel CRNG

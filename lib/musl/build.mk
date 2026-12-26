@@ -1,7 +1,7 @@
 # --- musl: the C library of the programs ---------------------------------------
 #
-# third_party/musl is musl as released (the tarball, unmodified; version in its
-# VERSION file). It is built here out of tree and installed into a sysroot:
+# musl as released (unmodified, version in third_party/sources.cfg). It is built here
+# out of tree and installed into a sysroot:
 #   $(MUSL_SYSROOT)/usr/include               headers (only for building, on this machine)
 #   $(MUSL_SYSROOT)/usr/lib/{libc.a,libc.so,crt1.o,Scrt1.o,rcrt1.o,crti.o,crtn.o}
 # On the disks there is one directory for all of it (ROOTFS, copied onto the root of
@@ -11,16 +11,15 @@
 #   /system/libs/lib*.so               shared libraries of lib/ built with musl
 # --syslibdir gives the PT_INTERP path; the linker's default search path
 # (/lib:/usr/local/lib:/usr/lib in dynlink.c) becomes /system/libs in a copy of the
-# sources (build/musl/src), so third_party/musl stays as released. LD_LIBRARY_PATH
+# sources (build/musl/src), so $(MUSL_SRC) stays as released. LD_LIBRARY_PATH
 # still comes first; /config/musl/ld.path, if someone creates it, replaces the default.
 # MyOS has no /etc: MUSL_PATHS moves every /etc path of musl in the same copy to
 # /config: the files of netd and authd to their directories (netd's dns.cfg has the
 # resolv.conf format), the rest to /config/musl.
 # The kernel has no user ids: lib/musl/overlay replaces the files of musl that ask it
 # for them (they read the ids from the program's subject).
-# musl rebuilds when its VERSION, the overlay or this file changes (after any other
-# change to third_party/musl: rm -rf build/musl)
-MUSL_SRC := third_party/musl
+# musl rebuilds when a version there, the overlay or this file changes
+MUSL_SRC := $(call third_party,musl)
 MUSL_BUILD := $(BUILD)/musl
 MUSL_SYSROOT := $(MUSL_BUILD)/sysroot
 MUSL_STAMP := $(MUSL_BUILD)/installed
@@ -56,7 +55,7 @@ export ROOTFS
 # -fPIE: libc.a of position independent code (static-pie programs); Fedora's gcc
 # doesn't make it by default. The sub-make gets no variables or flags of this make
 MUSL_OVERLAY := $(shell find lib/musl/overlay -type f)
-$(MUSL_STAMP): $(MUSL_SRC)/VERSION lib/musl/build.mk $(MUSL_OVERLAY)
+$(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
 	cp -R $(MUSL_SRC) $(MUSL_BUILD)/src

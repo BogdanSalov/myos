@@ -41,7 +41,7 @@ include platforms/$(PLATFORM)/image.mk
 
 # Any change to generated configuration or build recipes invalidates outputs
 # compiled with the previous toolchain/settings.
-BUILD_RULES := $(filter-out %.d,$(MAKEFILE_LIST))
+BUILD_RULES := $(filter-out %.d,$(MAKEFILE_LIST)) $(THIRD_PARTY_STAMP)
 $(KERNEL_OBJ) $(LIBSYS_OBJ): $(BUILD_RULES)
 $(IMAGE): $(BUILD_RULES)
 $(STATIC_APPS): $(BUILD_RULES)

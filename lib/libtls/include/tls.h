@@ -3,7 +3,7 @@
 
 /*
  * TLS client over a connected socket (lib/libtls, on Mbed TLS 3.6 in
- * third_party/mbedtls): TLS 1.2 and 1.3, the server certificate checked
+ * third_party/sources.cfg): TLS 1.2 and 1.3, the server certificate checked
  * against the CA bundle (Mozilla's, /config/ssl/ca-certificates.pem) and the
  * host name (SNI too). Link $(TLSLIB) into the program (see lib/libtls/build.mk)
  */
