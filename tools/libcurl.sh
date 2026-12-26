@@ -53,7 +53,8 @@ logged "$CURL_WORK/configure.log" env \
 # Fail explicitly if a required feature was not configured, rather than
 # shipping a curl that silently cannot use HTTPS or compressed HTTP.
 grep -q '^#define USE_MBEDTLS 1' lib/curl_config.h || die "Mbed TLS was not enabled"
-grep -q '^#define HAVE_LIBZ 1' lib/curl_config.h || die "zlib was not enabled"
+grep -q '^#define CURL_HAVE_ZLIB 1' lib/curl_config.h || die "zlib was not enabled"
+grep -q '^#define HAVE_GETADDRINFO 1' lib/curl_config.h || die "the system DNS resolver was not enabled"
 grep -q '^#define CURL_CA_BUNDLE "/config/ssl/ca-certificates.pem"' lib/curl_config.h ||
     die "the MyOS CA bundle was not configured"
 

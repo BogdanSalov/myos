@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/copilot-write-access
+      - port/libcurl
   workflow_dispatch:
 
 permissions:
@@ -35,6 +36,12 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
           rustup override set 1.100.1
+
+      - name: Check and build the curl port
+        if: github.ref_name == 'port/libcurl'
+        run: |
+          sh -n tools/libcurl.sh
+          make -f tools/build.mk build/musl/curl-installed ARCH=x86_64 -j"$(nproc)"
 
       - name: Compile x86_64 kernel and programs
         run: make image ARCH=x86_64 -j"$(nproc)"
