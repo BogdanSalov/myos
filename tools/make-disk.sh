@@ -8,7 +8,7 @@ set -e
 . tools/disk-layout.sh
 
 IMG=${1:-build/myos.img}
-SIZE_MB=${2:-128}
+SIZE_MB=${2:-512}
 FAT=${3:-32}
 case "$FAT" in
     32) MIN_MB=112; MAX_MB=2000000 ;;
@@ -79,7 +79,11 @@ if [ "$FAT" = ext4 ]; then
 else
     format_fat -F "$FAT" "${cluster_args[@]}" -n "$ROOT_LABEL" -h "$ROOT_START" \
         --offset="$ROOT_START" "$image" "$((root_sectors / 2))"
-    mcopy -s -i "$image@@$root_offset" "$root"/* ::/
+    if ! mcopy -s -i "$image@@$root_offset" "$root"/* ::/; then
+        echo "Root partition copy failed: image $SIZE_MB MiB, root $((root_sectors / 2048)) MiB; staged files $(du -sh "$root" | cut -f1)." >&2
+        echo "If mtools reports Disk full, retry with make image IMAGE_SIZE=$((SIZE_MB * 2))." >&2
+        exit 1
+    fi
 fi
 
 uuid=$(blkid -p -O "$root_offset" -S "$((root_sectors * 512))" -s UUID -o value "$image")

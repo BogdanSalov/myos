@@ -408,7 +408,7 @@ Exec=/apps/term/term
 Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
 Друга має мітку `MYOSROOT` і містить `/system`, `/apps`, `/config` і `/assets`
 (див. «Де що лежить»). У стандартному образі
-обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 128 МіБ.
+обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 512 МіБ (64 МіБ ESP). Для вже налаштованої збірки можна змінити тільки розмір образу командою `make image IMAGE_SIZE=512`, або зберегти налаштування командою `sh tools/configure.sh --refresh --image-size 512`.
 
 ```bash
 sfdisk --dump build/myos.img

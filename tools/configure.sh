@@ -5,7 +5,7 @@ set -eu
 ARCH=x86_64
 EXTRA_CFLAGS=""
 EXTRA_LDFLAGS=""
-IMAGE_SIZE=128
+IMAGE_SIZE=512
 IMAGE_FS=32
 LLVM=""
 OUTPUT_DIR="build/config"
@@ -36,6 +36,7 @@ while [ "$#" -gt 0 ]; do
   --llvm       another LLVM than the default one: -21 = clang-21, ld.lld-21...,
                /opt/llvm/bin/ = the tools of that directory
   --cflags     added to the flags of every C and C++ file, after -O2
+  --image-size  disk image size in MiB (default: 512)
   --image-fs   root filesystem of the image and of new USB drives: FAT32 or ext4
   --refresh    start with the settings of the last time"
             exit 0 ;;
