@@ -10,7 +10,14 @@
 
 #define FILEOP_PATH 1024
 
-typedef enum { FILEOP_COPY, FILEOP_MOVE, FILEOP_DELETE, FILEOP_MEASURE } fileop_kind_t;
+typedef enum {
+    FILEOP_COPY, FILEOP_MOVE, FILEOP_DELETE, FILEOP_MEASURE,
+    FILEOP_ZIP, FILEOP_TAR, FILEOP_TARGZ, FILEOP_TARZST,
+    FILEOP_GZIP, FILEOP_ZSTD, FILEOP_EXTRACT
+} fileop_kind_t;
+
+/* Which filename suffix is supported for extraction (case insensitive). */
+int fileop_is_archive(const char *name);
 
 typedef struct {
     fileop_kind_t kind;
@@ -26,6 +33,7 @@ typedef struct {
     int finished, cancel;
     /* Results, valid once finished. */
     int error;                  /* errno, 0: all done. ELOOP: a folder into itself. */
+    char detail[160];           /* Optional codec diagnostic. */
     char error_name[256];       /* What it happened to. */
     char last[256];             /* Name of the last thing put into dest. */
     /* Used by the thread only. */

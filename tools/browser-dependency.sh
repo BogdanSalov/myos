@@ -122,6 +122,19 @@ EOF
         cmake_build static "$src" -DSIMDUTF_TESTS=OFF -DSIMDUTF_TOOLS=OFF -DSIMDUTF_BENCHMARKS=OFF
         cmake_build shared "$src" -DSIMDUTF_TESTS=OFF -DSIMDUTF_TOOLS=OFF -DSIMDUTF_BENCHMARKS=OFF
         ;;
+    libarchive)
+        cmake_build shared "$src" -DENABLE_TEST=OFF -DENABLE_TAR=OFF \
+            -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
+            -DENABLE_XATTR=OFF -DENABLE_ACL=OFF -DENABLE_ICONV=ON \
+            -DENABLE_OPENSSL=OFF -DENABLE_MBEDTLS=OFF -DENABLE_NETTLE=OFF \
+            -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZO=OFF \
+            -DENABLE_LZMA=OFF -DENABLE_BZip2=OFF -DENABLE_LIBXML2=OFF \
+            -DENABLE_EXPAT=OFF -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF \
+            -DENABLE_LIBGCC=OFF -DENABLE_ZLIB=ON -DENABLE_ZSTD=ON \
+            -DZLIB_ROOT="$sdk" -DZLIB_LIBRARY="$sdk/lib/libz.so" \
+            -DZLIB_INCLUDE_DIR="$sdk/include" -DZSTD_LIBRARY="$sdk/lib/libzstd.so" \
+            -DZSTD_INCLUDE_DIR="$sdk/include"
+        ;;
     libjpeg-turbo)
         cmake_build shared "$src" -DENABLE_SHARED=ON -DENABLE_STATIC=ON \
             -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_TURBOJPEG=ON -DWITH_SIMD=ON \
@@ -163,6 +176,12 @@ for soname in $PORT_SONAMES; do
         [ "$path" = "$MUSL_LIBDIR" ] || die "host runtime path $path"
     done
 done
+if [ "$PORT_NAME" = libarchive ]; then
+    for needed in libz.so.1 libzstd.so.1; do
+        grep -F '(NEEDED)' "$PORT_WORK/libarchive.so.13.dynamic" | grep -Fq "[$needed]" ||
+            die "missing compression dependency $needed"
+    done
+fi
 # Publish relocatable upstream CMake package files and pkg-config files along
 # with archives and headers. /system/libs aliases exist only in the host SDK.
 mkdir -p "$sdk/include" "$sdk/lib" "$sdk/share" "$MUSL_SYSROOT/system" "$ROOTFS$MUSL_LIBDIR" "$ROOTFS/system/licenses"
