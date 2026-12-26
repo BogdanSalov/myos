@@ -14,6 +14,7 @@ KERNEL_LD := kernel/arch/$(ARCH)/linker.ld
 # Two links: the second one adds the symbol table of the first (names in panic backtraces).
 # The table is read-only data after the code: the functions keep their addresses
 $(KERNEL_BIN): $(KERNEL_OBJ) $(KERNEL_LD) kernel/tools/gen-ksyms.sh
+	$(call begin_step,Kernel,Linking $@)
 	@mkdir -p $(BUILD)/kernel/ksyms
 	NM=$(NM) sh kernel/tools/gen-ksyms.sh /dev/null > $(BUILD)/kernel/ksyms/ksyms0.c
 	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/kernel/ksyms/ksyms0.c -o $(BUILD)/kernel/ksyms/ksyms0.o
@@ -24,7 +25,10 @@ $(KERNEL_BIN): $(KERNEL_OBJ) $(KERNEL_LD) kernel/tools/gen-ksyms.sh
 	@$(NM) -n $(BUILD)/kernel/ksyms/kernel0.bin | grep -i ' t ' > $(BUILD)/kernel/ksyms/a.txt; \
 	 $(NM) -n $@ | grep -i ' t ' > $(BUILD)/kernel/ksyms/b.txt; \
 	 cmp -s $(BUILD)/kernel/ksyms/a.txt $(BUILD)/kernel/ksyms/b.txt || { echo "kernel symbols moved between the two links"; rm -f $@; exit 1; }
+	$(end_step)
 
 $(BUILD)/kernel/%.o: kernel/%.c
+	$(call begin_step,Kernel,Compiling $<)
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	$(end_step)
