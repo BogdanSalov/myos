@@ -16,7 +16,7 @@ Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl 
 і не підтримується. Досить Clang 18, але програми на C++ потребують версії 21 або новішої: зі старішою
 `make` попередить і збере систему без них (див. «Програми на C++»).
 
-Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, minimp3 і libc++
+Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, minimp3 і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -27,9 +27,9 @@ Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl 
 
 ## Шрифти
 
-Служба `fontd` шукає файли TrueType у `/config/fontd` і `/assets/fonts`, включно з підкаталогами. Для українського тексту потрібен шрифт із повною абеткою. За однакового покриття термінал віддає перевагу моноширинному шрифту, а графічні програми — пропорційному.
+Служба `fontd` шукає шрифти TrueType і OpenType (`.ttf`, `.otf`) у `/config/fontd` і `/assets/fonts`, включно з підкаталогами. Для українського тексту потрібен шрифт із повною абеткою. За однакового покриття термінал віддає перевагу моноширинному шрифту, а графічні програми — пропорційному.
 
-Власні файли `.ttf` для образу можна покласти в `system/core/shell/assets/fonts/`. Якщо шрифтів немає ні в ресурсах, ні на цільовому USB, під час збирання скрипт шукає в системі розробника DejaVu Sans і DejaVu Sans Mono та копіює їх разом із ліцензією. Без доступного TrueType графічний текст не відображатиметься.
+Власні файли `.ttf` чи `.otf` для образу можна покласти в `system/core/shell/assets/fonts/`. Якщо шрифтів немає ні в ресурсах, ні на цільовому USB, під час збирання скрипт шукає в системі розробника DejaVu Sans і DejaVu Sans Mono та копіює їх разом із ліцензією. Без доступного шрифту графічний текст не відображатиметься.
 
 ## Збирання і запуск
 
@@ -585,14 +585,14 @@ while(mx_port_wait(port, MX_TIME_INFINITE, got, 16, &n) == MX_OK)
 |---|---|
 | `libmyos.so` | те, чого немає в musl: `spawn`/`spawn_group`/`spawn_handles`, `spawnvp` (з пошуком у `PATH` і копією каналу реєстру служб), `tty_raw`, `tty_readkey`, `tty_size`, `ticks`, `msleep`, `fsize`, обгортки `h_*` (`<myos.h>`) |
 | `libsys.so` | API над об'єктами ядра (`<libsys.h>`) |
-| `libgui.so`, `libfont.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
+| `libgui.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
 | `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
 | `libclipboard.so` | клієнт спільного буфера обміну (`clipd`) |
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
 | `libc++.so.1`, `libc++abi.so.1`, `libunwind.so.1` | C++ (див. «Програми на C++») |
-| `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (без змін) |
+| `libz.so.1`, `libpng16.so.16`, `libfreetype.so.6` | оригінальні zlib 1.4, libpng 1.6.59 і FreeType 2.14.3 (без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
@@ -606,7 +606,7 @@ $CC prog.c -L. -lmy -o prog
 $CC -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # з прокладками MyOS
 ```
 
-Для програм з Linux заголовки, статичні архіви й `.pc` оригінальних zlib і libpng лежать у sysroot musl (`build/musl/sysroot`), тож досить звичайних `-lz` і `-lpng16`:
+Для програм з Linux заголовки, статичні архіви й `.pc` оригінальних zlib, libpng і FreeType лежать у sysroot musl (`build/musl/sysroot`), тож досить звичайних `-lz`, `-lpng16` і `-lfreetype` (її заголовки — у `/usr/include/freetype2` цього sysroot, `pkg-config` знає її як `freetype2`):
 
 ```bash
 make CC=$PWD/build/musl/musl-clang -C ../pigz pigz    # потім скопіювати pigz у /apps/pigz/
@@ -671,10 +671,12 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Коду musl, Mbed TLS, zlib, libpng, FreeType, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
-- **архіви** (musl, libpng, FFmpeg) перевіряються за SHA-256;
+- **архіви** (musl, libpng, FreeType, FFmpeg) перевіряються за SHA-256;
 - **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+
+MyOS частково спирається на роботу FreeType Team (© The FreeType Project, <https://freetype.org>, ліцензія FTL).
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
 

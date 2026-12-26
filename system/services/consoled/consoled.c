@@ -10,7 +10,7 @@
  * session, the pty its controlling terminal), with a channel to init's registry,
  * which it hands on to the programs it starts: the compositor typed in a console
  * finds seatd that way. What the programs write goes through lib/libvtscreen/vtscreen.c (VT100,
- * UTF-8, scrollback) and uses installed TrueType fonts. Keys come from seatd's keyboard channel through the keymap
+ * UTF-8, scrollback) and uses the installed fonts. Keys come from seatd's keyboard channel through the keymap
  * (lib/libinput/keymap.c) and go to the master side, so the kernel's line discipline
  * (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
