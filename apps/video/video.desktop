@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Video Player
+Exec=/apps/video/video
+Icon=video-x-generic
+Categories=AudioVideo;Video;Player;
+X-MyOS-Windowed=true
+X-MyOS-Extensions=mkv;mp4;m4v;webm;avi;mov;mpg;mpeg;vob;ts;mts;m2ts;flv;ogv;3gp;ogg;oga;opus;m4a;mka;aac;ac3;

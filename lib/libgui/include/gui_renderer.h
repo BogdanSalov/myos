@@ -10,7 +10,8 @@ typedef enum {
     GUI_DRAW_OUTLINE,
     GUI_DRAW_TEXT,
     GUI_DRAW_TEXT_ELLIPSIZED,
-    GUI_DRAW_IMAGE
+    GUI_DRAW_IMAGE,
+    GUI_DRAW_PIXELS
 } gui_draw_kind_t;
 
 typedef struct {
@@ -24,6 +25,8 @@ typedef struct {
     const uint8_t *image;
     uint32_t image_stride; /* Pixels per row. */
     gui_rect_t source;
+    /* GUI_DRAW_PIXELS: the same, opaque XRGB8888. */
+    const uint32_t *pixels;
 } gui_draw_command_t;
 
 typedef struct {
@@ -70,5 +73,9 @@ void gui_render_text(gui_renderer_t *, int x, int y, int width,
  * blending by alpha. The pixels are borrowed until gui_renderer_end(). */
 void gui_render_image(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,
                       uint32_t stride, gui_rect_t source);
+/* The same for opaque XRGB8888 pixels, those of a canvas (video): in their own
+ * size they are only copied. */
+void gui_render_pixels(gui_renderer_t *, gui_rect_t dst, const uint32_t *pixels,
+                       uint32_t stride, gui_rect_t source);
 
 #endif

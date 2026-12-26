@@ -93,6 +93,9 @@ static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y) 
 }
 
 static void draw_pointer(void) {
+    int part, under = window_at(input.x, input.y, &part);
+    if(under >= 0 && part == AT_CONTENT && desk.win[under].no_pointer)
+        return;
     // An arrow with an outline
     for(int r = 0; r < 16; r++) {
         int len = r < 11 ? r + 1 : 16 - r;
