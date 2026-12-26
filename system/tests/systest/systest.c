@@ -5237,6 +5237,10 @@ static void test_init(char *self) {
     check("find_program: a name or a directory in /apps is the program inside",
           find_program("term", buf, sizeof(buf)) && strcmp(buf, "/apps/term/term") == 0 &&
           find_program("/apps/term", buf, sizeof(buf)) && strcmp(buf, "/apps/term/term") == 0);
+    // Without its .desktop a program is missing in the Start menu
+    check("the .desktop files with another name than their program are on the disk",
+          access("/apps/term/terminal.desktop", R_OK) == 0 &&
+          access("/apps/fileman/files.desktop", R_OK) == 0);
     remove("/tmp/init-test.cfg");
 }
 
