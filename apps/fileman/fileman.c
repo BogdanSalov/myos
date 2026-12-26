@@ -920,7 +920,8 @@ enum {
     MENU_RENAME, MENU_DELETE, MENU_PROPERTIES, MENU_FOLDER_PROPERTIES,
     MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT,
     MENU_ZIP, MENU_TAR, MENU_TARGZ, MENU_TARZST, MENU_GZIP, MENU_ZSTD,
-    MENU_TARXZ, MENU_TARBZ2, MENU_7Z, MENU_XZ, MENU_BZIP2, MENU_EXTRACT, MENU_EXTRACT_TO
+    MENU_TARXZ, MENU_TARBZ2, MENU_7Z, MENU_XZ, MENU_BZIP2, MENU_EXTRACT, MENU_EXTRACT_TO,
+    MENU_COMPRESS
 };
 
 static const gui_menu_item_t file_menu[] = {
@@ -966,6 +967,9 @@ static void close_window(void) {
         done = 1;
 }
 
+static int archive_menu_x, archive_menu_y;
+static void open_compression_menu(void);
+
 static void menu_activate(int id, void *data) {
     (void)data;
     char path[PATH_MAX_LEN];
@@ -988,6 +992,7 @@ static void menu_activate(int id, void *data) {
     case MENU_COPY_PATH: copy_path(); break;
     case MENU_RENAME: rename_selected(); break;
     case MENU_DELETE: delete_selected(); break;
+    case MENU_COMPRESS: open_compression_menu(); break;
     case MENU_ZIP: archive_selected(FILEOP_ZIP); break;
     case MENU_TAR: archive_selected(FILEOP_TAR); break;
     case MENU_TARGZ: archive_selected(FILEOP_TARGZ); break;
@@ -1021,6 +1026,7 @@ static unsigned menu_state(int id, void *data) {
     case MENU_RENAME:
     case MENU_DELETE:
     case MENU_PROPERTIES: enabled = has_selection(); break;
+    case MENU_COMPRESS:
     case MENU_ZIP:
     case MENU_TAR:
     case MENU_TARGZ:
@@ -1048,18 +1054,45 @@ static unsigned menu_state(int id, void *data) {
     return enabled ? 0 : GUI_MENU_DISABLED;
 }
 
+/* A second popup is intentional: the compact context menu stays usable on
+ * small framebuffers, while all supported compression formats remain visible. */
+static void open_compression_menu(void) {
+    if(menu_state(MENU_COMPRESS, NULL)) return;
+    static const gui_menu_item_t formats[] = {
+        {"ZIP (.zip)", NULL, MENU_ZIP, 0},
+        {"7z (.7z)", NULL, MENU_7Z, 0},
+        {"TAR (.tar)", NULL, MENU_TAR, 0},
+        {"TAR + gzip (.tar.gz)", NULL, MENU_TARGZ, 0},
+        {"TAR + Zstandard (.tar.zst)", NULL, MENU_TARZST, 0},
+        {"TAR + XZ (.tar.xz)", NULL, MENU_TARXZ, 0},
+        {"TAR + bzip2 (.tar.bz2)", NULL, MENU_TARBZ2, 0},
+        GUI_MENU_SEP,
+        {"gzip (.gz)", NULL, MENU_GZIP, 0},
+        {"Zstandard (.zst)", NULL, MENU_ZSTD, 0},
+        {"XZ (.xz)", NULL, MENU_XZ, 0},
+        {"bzip2 (.bz2)", NULL, MENU_BZIP2, 0},
+    };
+    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
+    int n = 0;
+    for(unsigned i = 0; i < sizeof(formats)/sizeof(formats[0]); i++) {
+        if(is_directory(&entries[selected]) && i >= 7) break;
+        items[n] = formats[i];
+        if(!(items[n].flags & GUI_MENU_SEPARATOR))
+            items[n].flags |= menu_state(items[n].id, NULL);
+        n++;
+    }
+    if(gui_menu_open(win, archive_menu_x, archive_menu_y, items, n, menu_activate, NULL) < 0)
+        show_status("Cannot open archive format menu");
+}
+
 static int open_menu(int x, int y, int on_entry) {
+    archive_menu_x = x;
+    archive_menu_y = y;
     static const gui_menu_item_t folder_items[] = {
         {"&Open", "Enter", MENU_OPEN, 0},
         {"Open in new &window", NULL, MENU_NEW_WINDOW, 0},
         GUI_MENU_SEP,
-        {"Compress to ZIP", NULL, MENU_ZIP, 0},
-        {"Archive as TAR", NULL, MENU_TAR, 0},
-        {"Compress to TAR.GZ", NULL, MENU_TARGZ, 0},
-        {"Compress to TAR.ZST", NULL, MENU_TARZST, 0},
-        {"Compress to TAR.XZ", NULL, MENU_TARXZ, 0},
-        {"Compress to TAR.BZ2", NULL, MENU_TARBZ2, 0},
-        {"Compress to 7Z", NULL, MENU_7Z, 0},
+        {"Compress...", NULL, MENU_COMPRESS, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
@@ -1077,17 +1110,7 @@ static int open_menu(int x, int y, int on_entry) {
         GUI_MENU_SEP,
         {"E&xtract here", NULL, MENU_EXTRACT, 0},
         {"Extract to...", NULL, MENU_EXTRACT_TO, 0},
-        {"Compress to ZIP", NULL, MENU_ZIP, 0},
-        {"Archive as TAR", NULL, MENU_TAR, 0},
-        {"Compress to TAR.GZ", NULL, MENU_TARGZ, 0},
-        {"Compress to TAR.ZST", NULL, MENU_TARZST, 0},
-        {"Compress to TAR.XZ", NULL, MENU_TARXZ, 0},
-        {"Compress to TAR.BZ2", NULL, MENU_TARBZ2, 0},
-        {"Compress to 7Z", NULL, MENU_7Z, 0},
-        {"Compress to GZ", NULL, MENU_GZIP, 0},
-        {"Compress to ZST", NULL, MENU_ZSTD, 0},
-        {"Compress to XZ", NULL, MENU_XZ, 0},
-        {"Compress to BZ2", NULL, MENU_BZIP2, 0},
+        {"Compress...", NULL, MENU_COMPRESS, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
@@ -1208,6 +1231,16 @@ int main(int argc, char **argv) {
     /* libarchive converts member names using the current character locale. */
     setlocale(LC_CTYPE, "C.UTF-8");
     const char *home = getenv("HOME");
+    /* libarchive's 7z writer needs a seekable temporary file. Respect an
+     * existing TMPDIR; older images may not yet have /tmp. Set the fallback
+     * before starting workers, never change the environment during a job. */
+    const char *tmp = getenv("TMPDIR");
+    if(!tmp || !*tmp) {
+        if(access("/tmp", W_OK | X_OK) == 0)
+            setenv("TMPDIR", "/tmp", 0);
+        else if(home && home[0] == '/' && access(home, W_OK | X_OK) == 0)
+            setenv("TMPDIR", home, 0);
+    }
     const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {
         printf("fileman: %s\n", status);

@@ -52,6 +52,8 @@ stage system/services/netd/online.cfg config/netd/online.cfg
 stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
 # Mozilla's CA certificates for TLS (lib/libtls)
 stage lib/libtls/ca-certificates.pem config/ssl/ca-certificates.pem
+mkdir -p "$dest/tmp"
+chmod 1777 "$dest/tmp"
 mkdir -p "$dest/config/firmware"
 cp -r kernel/drivers/net/firmware/. "$dest/config/firmware/"
 
