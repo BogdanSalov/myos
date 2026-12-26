@@ -10,6 +10,10 @@
 
 #include <types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define TLS_CA_BUNDLE   "/config/ssl/ca-certificates.pem"
 
 typedef struct tls tls_t;
@@ -37,5 +41,9 @@ const char *tls_error(tls_t *t);
 // "TLSv1.3", "TLS1-3-AES-128-GCM-SHA256"... of the connection
 const char *tls_version(tls_t *t);
 const char *tls_cipher(tls_t *t);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

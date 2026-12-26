@@ -6,13 +6,16 @@ Operating system
 ## Що потрібно (Fedora)
 
 ```bash
-sudo dnf install gcc make nasm binutils util-linux dosfstools mtools rsync \
+sudo dnf install gcc gcc-c++ make nasm binutils util-linux dosfstools mtools rsync \
     git curl xz qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+Debian/Ubuntu: `gcc g++ make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
 
-Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng і minimp3
+Програми на C++ потребують `g++` версії 15 або новішої. Зі старішим `g++` чи без нього `make`
+попередить і збере систему без них (див. «Програми на C++»).
+
+Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng, minimp3 і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -125,7 +128,7 @@ make -j4
 
 Копіювання, перенесення й видалення йдуть у фоні, стан видно внизу вікна. Esc зупиняє: недокопійоване прибирається. На дисках FAT у нових іменах можливі лише латинські літери (обмеження драйвера), на ext4 — будь-які.
 
-**Відкриття файлів.** Подвійний клік (або Enter) у Files, подвійний клік на робочому столі, шлях, набраний у пошуку меню «Пуск» (починається з `/`, Enter), і команда `open <файл або тека>...` у терміналі роблять одне й те саме: просять службу `appd` відкрити шлях. Тека відкривається у Files, ярлик `.desktop` запускає свою програму (`Type=Application`) або відкриває свій `URL` (`Type=Link`), інший файл — програма, у `.desktop` якої розширення є в `X-MyOS-Extensions` (за `X-MyOS-OpenPriority`, віконні програми перед `Terminal=true`, а ті запускаються в терміналі). Зараз: `.png` — PNG Viewer, `.wav`, `.mp3`, `.flac`, `.m3u` — Music Player, текстові файли — Text Editor.
+**Відкриття файлів.** Подвійний клік (або Enter) у Files, подвійний клік на робочому столі, шлях, набраний у пошуку меню «Пуск» (починається з `/`, Enter), і команда `open <файл або тека>...` у терміналі роблять одне й те саме: просять службу `appd` відкрити шлях. Тека відкривається у Files, ярлик `.desktop` запускає свою програму (`Type=Application`) або відкриває свій `URL` (`Type=Link`), інший файл — програма, у `.desktop` якої розширення є в `X-MyOS-Extensions` (за `X-MyOS-OpenPriority`, віконні програми перед `Terminal=true`, а ті запускаються в терміналі). Зараз: `.png` — PNG Viewer, `.wav`, `.mp3`, `.flac`, `.m3u` — Music Player, відео (`.mkv`, `.mp4`, `.avi` та інші) і решта звукових файлів (`.ogg`, `.opus`, `.m4a`, `.aac`) — Video Player, текстові файли — Text Editor.
 
 **Знімки екрана.** Print Screen зберігає весь екран, Shift+Print Screen — область: екран завмирає й темнішає, потрібну частину обводять мишею з натиснутою лівою кнопкою і відпускають (Enter — весь екран, Esc або права кнопка — скасувати). Відкриті меню теж потрапляють на знімок, вказівник миші — ні. Файл — `~/Pictures/Screenshot_<дата>_<час>.png`; угорі на 4 секунди з'являється сповіщення, клік по ньому відкриває теку. У меню «Пуск» є Screenshot (вибір області), у терміналі — `screenshot` (весь екран), `screenshot -a` (область), `screenshot файл.png` (в інший файл); команда друкує шлях до файла.
 
@@ -139,6 +142,13 @@ make -j4
 - **Відтворення.** Пробіл — пауза, стрілки ліворуч і праворуч — 5 секунд, Ctrl+Left/Right — попередній і наступний трек, S — випадковий порядок, R — повтор (вимкнено, список, один трек), M — без звуку, Ctrl+Up/Down — гучність програвача. Смугу часу можна тягнути. Медіаклавіші клавіатури працюють, яке б вікно не було активним. Треки однієї частоти йдуть один за одним без паузи.
 - **Вигляд.** Обкладинка з файлу (лише PNG), формат, спектр (вимикається у View), еквалайзер із готовими налаштуваннями (меню Equalizer).
 - Список, гучність, порядок і місце в треку зберігаються в `~/.music.m3u` і `~/.music.cfg`; після запуску трек чекає там, де його залишили.
+
+**Video Player.** `video [файл]`, у меню «Пуск» — Video Player; Files, робочий стіл і `open` відкривають ним відео. Програма є в образі, лише якщо раз виконати `make ffmpeg` (див. «FFmpeg»): формати й кодеки — ті, що у зібраному наборі.
+
+- **Керування.** Пробіл або клік по картинці — пауза, стрілки ліворуч і праворуч — 5 секунд, з Ctrl — хвилина, Home — спочатку, стрілки вгору і вниз або колесо — гучність, M — без звуку, PgUp/PgDn — попередній і наступний файл теки. Смугу часу можна тягнути, картинка йде за нею.
+- **На весь екран** — F, F11, Enter або подвійний клік, назад — ще раз або Esc. Керування і вказівник миші ховаються за 2,5 секунди без руху.
+- **Доріжки.** Меню Audio і Subtitles (або права кнопка): мова звуку й субтитри; A і S перемикають їх по черзі. Субтитри з файлів поруч (`film.srt`, `film.uk.srt`, `.ass`, `.vtt`) підхоплюються самі, інші — Subtitles > Open a File...; старі файли в cp1251 читаються.
+- Місце, де залишили фільм, довший за 5 хвилин, і гучність зберігаються в `~/.video.cfg`: наступного разу він продовжиться звідти.
 
 **Звук.** Програми не відкривають `/dev/pcm0`, а просять потік у служби `audiod` (`<audio_stream.h>`, `libaudio`): кільцевий буфер у спільній пам'яті (VMO), подія «є місце» і канал для команд (старт, пауза, скидання, гучність потоку). Файлів `audiod` не читає: декодує сама програма зі своїми правами. Потоків може бути кілька, служба їх зводить. Карта працює на 44,1 або 48 кГц: якщо грає одна програма, береться частота її роду (44,1 кГц для 22,05; 44,1; 88,2, інакше 48), тож звичайна музика йде без перерахунку; інші частоти перераховуються (віконний sinc). `pcmplay файл...` грає ті самі формати в терміналі; для `.raw` формат — 48 кГц, стерео, signed 16-bit little-endian.
 
@@ -280,7 +290,7 @@ halt, reboot, clear
 | `/system/core` | що запускає сама система, але це не служби: `init`, `login`, `shell` |
 | `/system/services` | служби: `netd`, `authd`, `audiod`, `fontd`, `clipd`, `seatd`, `consoled`, `appd`, `compositor` |
 | `/system/bin` | команди: `sh`, `editor`, `ls`... |
-| `/system/tests` | тести, що працюють у MyOS: `systest`, `guitest`, `dyntest`, `musltest` |
+| `/system/tests` | тести, що працюють у MyOS: `systest`, `guitest`, `dyntest`, `cpptest`, `musltest` |
 | `/system/libs` | лінкер musl і спільні бібліотеки |
 | `/apps/<назва>` | програма з вікном і все її: `/apps/term/term`, `/apps/term/terminal.desktop` |
 | `/config/<назва>` | файли програми `<назва>`: `/config/init`, `/config/netd`, `/config/authd`, `/config/shell`; спільні — `/config/input` (розкладки), `/config/ssl`, `/config/firmware`, `/config/musl` |
@@ -574,6 +584,7 @@ while(mx_port_wait(port, MX_TIME_INFINITE, got, 16, &n) == MX_OK)
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
+| `libc++.so.1`, `libc++abi.so.1`, `libunwind.so.1` | C++ (див. «Програми на C++») |
 | `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
@@ -598,9 +609,36 @@ make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # пот�
 
 Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
 
+### Програми на C++
+
+Стандартна бібліотека C++ — libc++ 23 від LLVM, зібрана під musl: винятки, потоки, `<filesystem>`, `<format>`, `<regex>` та решта. На диску це `libc++.so.1`, `libc++abi.so.1` (винятки, RTTI, `new`) і `libunwind.so.1` (обхід стека) у `/system/libs`, разом 1,7 МБ на всі програми. Ядро, служби й наявні програми лишаються на C.
+
+Потрібен GCC 15 або новіший: старіші libc++ не підтримує. Якщо типовий `g++` старий, вкажіть інший: `make CXX=g++-15`.
+
+Програма з дерева — файли `.cpp` і правило в її `build.mk`:
+
+```make
+CXX_PROGRAMS += apps/prog/prog
+$(BIN)/apps/prog/prog: $(MUSL_OBJ)/apps/prog/prog.o $(ULIB)/libgui.so
+```
+
+Заголовки бібліотек MyOS (`gui.h`, `libsys.h`, `myos.h` та інші) можна підключати з C++ напряму: у них є `extern "C"`. Стандарт мови — `gnu++23`.
+
+Своя програма поза деревом:
+
+```bash
+S=build/musl/musl-g++.specs
+g++ -specs $S -nostdlib++ -fPIE -pie -O2 prog.cpp -o prog      # динамічна
+g++ -specs $S -nostdlib++ -static-pie -fPIE -O2 prog.cpp -o prog   # усе всередині, близько 1,5 МБ
+```
+
+`-nostdlib++` обов'язковий: без нього `g++` шукає власну libstdc++. Для чужих проєктів те саме йде в `CXX`: `CXX="g++ -specs $PWD/build/musl/musl-g++.specs -nostdlib++"`.
+
+Перевірка — `system/tests/cpptest`, її запускає `systest`.
+
 ### FFmpeg
 
-`make ffmpeg` завантажує FFmpeg 9.1 з ffmpeg.org, перевіряє контрольну суму SHA-256 і збирає його тим самим musl, що й решту програм. Потрібні `curl` (або `wget`), `xz` і `nasm`. Після цього кожен `make`, `make run` і `make usb` кладе на диск бібліотеки `libavcodec`, `libavformat`, `libavfilter`, `libavutil`, `libswscale`, `libswresample` і команди `ffmpeg` та `ffprobe`. Без цієї команди образ збирається без FFmpeg.
+`make ffmpeg` завантажує FFmpeg 9.1 з ffmpeg.org, перевіряє контрольну суму SHA-256 і збирає його тим самим musl, що й решту програм. Потрібні `curl` (або `wget`), `xz` і `nasm`. Після цього кожен `make`, `make run` і `make usb` кладе на диск бібліотеки `libavcodec`, `libavformat`, `libavfilter`, `libavutil`, `libswscale`, `libswresample` і команди `ffmpeg` та `ffprobe`. Без цієї команди образ збирається без FFmpeg і без Video Player.
 
 ```bash
 make ffmpeg                    # формати, які справді трапляються: близько 13 МБ на диску
@@ -626,10 +664,10 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, minimp3 і FFmpeg у репозиторії немає. Перші п'ять завантажує кожен `make`, якщо їх ще немає, FFmpeg — лише `make ffmpeg`. Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Коду musl, Mbed TLS, zlib, libpng, minimp3, LLVM (libc++) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (LLVM — лише коли є придатний `g++`). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
 - **архіви** (musl, libpng, FFmpeg) перевіряються за SHA-256;
-- **git** (Mbed TLS, zlib, minimp3) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+- **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
 
@@ -672,7 +710,7 @@ open = any                   # хто може користуватися: syste
 - `kernel/arch/x86_64/` — GDT, IDT, TSS, переривання, APIC, FPU/SSE, SMP, таймери та вхід у системні виклики. Заголовки платформи лежать у `kernel/include/arch/x86_64/`.
 - `kernel/kmsg.c` і `kernel/panic.c` — журнал і діагностика ядра. `kernel/drivers/block/` містить реєстр дисків і кеш секторів.
 - `kernel/include/shared/` — інтерфейси, спільні для ядра й програм, включно з номерами системних викликів. Програми бачать їх після заголовків musl, тож `<signal.h>`, `<fcntl.h>` тощо для них — завжди з musl.
-- `kernel/mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), відображення пам'яті `mmap` (`mmap.c`), об'єкт пам'яті під кожним VMO і приватною областю `mmap` (`memobj.c`).
+- `kernel/mm/` — фізична пам'ять, 4-рівнева сторінкова адресація, купи, стеки ядра зі сторінками-охоронцями (`kstack.c`), пам'ять програм: області образу, стека, купи й `mmap`, сторінкові помилки, `fork` (`mmap.c`), об'єкт пам'яті під кожним VMO і кожною областю (`memobj.c`).
 - `kernel/proc/` — процеси, планувальник, черги очікування (`waitq.c`), сигнали (`signal.c`), завантажувач ELF64, м'ютекси (`kernel/proc/mutex.c`).
 - `kernel/proc/kobject.c`, `kernel/proc/handle.c` — об'єкти ядра й таблиця handle процесу (паралельна до дескрипторів файлів система можливостей: `h_close`, `h_duplicate`, `h_replace`, `h_wait_one`, `h_wait_many`, `h_signal`, `h_info`, `event_create`; виклики від 1001, бібліотека — `kernel/include/shared/handle.h`).
 - `kernel/proc/ktimer.c`, `kernel/proc/channel.c`, `kernel/proc/vmo.c` — таймер (потік ядра `htimer`, одноразовий і періодичний, `h_timer_ack` як `read` у `timerfd`), канал (повідомлення з байтів і handle, що переносяться між процесами; `READABLE`/`WRITABLE`/`PEER_CLOSED`) і VMO (спільна пам'ять: `h_vmo_read`/`h_vmo_write`, `h_vmo_map`, копія при записі `mx_vmo_create_child`; сторінки тримає `kernel/mm/memobj.c`); виклики 1010–1021, 1025.
@@ -688,7 +726,7 @@ open = any                   # хто може користуватися: syste
 - `kernel/drivers/acpi/` — таблиці ACPI (MADT, FADT, MCFG, HPET), вимкнення через \_S5 і перезавантаження; `kernel/drivers/pci/` — PCI і PCI Express (ECAM).
 - `kernel/drivers/video/` — рання консоль ядра (`video.c`: журнал на екрані до старту `consoled` і під час `panic`) і `/dev/fb` для програм (`fbdev.c`); `kernel/drivers/input/` — пристрої вводу як канали (`mx_input_connect`, потік ядра `input`); `kernel/drivers/x86/serial.c` — COM1 як термінал `/dev/ttyS0`.
 - `kernel/proc/init.c` — останні кроки ядра в pid 1 і вибір init (`init=`); `system/core/init/` — програма `init` (на диску `/system/core/init`), `system/core/init/init.cfg` — її конфіг; `system/services/seatd/` — роздача екрана й вводу сеансам (служба `seat` реєстру init), `system/services/consoled/` — текстові консолі.
-- `system/services/compositor/` — композитор (віконний сервер; карта модулів у `compositor.h`), `lib/libgui/gui.c` — бібліотека для його клієнтів, `system/core/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні, `apps/textedit/` — редактор тексту у вікні.
+- `system/services/compositor/` — композитор (віконний сервер; карта модулів у `compositor.h`), `lib/libgui/gui.c` — бібліотека для його клієнтів, `system/core/shell/` — оболонка робочого столу (панель і меню «Пуск»), `apps/term/` — термінал у вікні, `apps/textedit/` — редактор тексту у вікні, `apps/video/` — програвач відео (на бібліотеках FFmpeg).
 - `lib/musl/` — збірка бібліотеки C для програм, `lib/libmyos/` — доповнення MyOS до неї (`<myos.h>`).
 - `third_party/sources.cfg`, `tools/fetch.sh` — бібліотеки, які завантажуються, а не лежать у репозиторії; `tools/ffmpeg.sh`, `lib/ffmpeg/build.mk` — збірка FFmpeg.
 - `kernel/tools/gen-ksyms.sh` — таблиця символів ядра (імена функцій у `panic`), `test/` — окремі сценарії перевірки.

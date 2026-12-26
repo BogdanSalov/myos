@@ -3,6 +3,10 @@
 
 #include <gui_widget.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Desktop style icons: a picture with a label under it, laid out by an icon
  * grid in cells of an invisible table. */
 
@@ -54,5 +58,9 @@ gui_rect_t gui_icon_grid_cell(const gui_icon_grid_t *, int column, int row);
  * left detached (widget.tree NULL). Clears the selection and any drag.
  * Call again after the grid's bounds change. Returns the number placed. */
 size_t gui_icon_grid_set(gui_icon_grid_t *, gui_icon_t *icons, size_t count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

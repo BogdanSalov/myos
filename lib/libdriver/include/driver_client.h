@@ -3,6 +3,10 @@
 
 #include <driver_ring.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Using a driver in user space: devmgr finds it by the name of its device, then
  * the program and the driver talk directly (driver_ring.h). One thread at a
@@ -77,5 +81,9 @@ void drv_flush(drv_conn_t *c);
 mx_status_t drv_wait(drv_conn_t *c, void *reply, mx_duration_t timeout);
 // One request and its reply, with nothing else in flight
 mx_status_t drv_call(drv_conn_t *c, const void *request, void *reply, mx_duration_t timeout);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

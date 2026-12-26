@@ -266,6 +266,10 @@ typedef struct input_msg {
 #ifndef __MYOS_KERNEL__
 #include <libsys/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Reading and writing an input channel (lib/libinput/input.c). input_read: 1 a message
  * in *m (bad ones are skipped), 0 none now, -1 the device is gone (or the
@@ -275,6 +279,10 @@ typedef struct input_msg {
 int input_read(mx_handle_t h, input_msg_t *m);
 int input_inject(mx_handle_t h, const input_event_t *ev, int n);
 int input_get_info(mx_handle_t h);
+
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 #endif

@@ -4,6 +4,10 @@
 #include <fb.h>
 #include <gui_draw.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int gui_fb_is_xrgb(const fb_info_t *fb);
 uint32_t gui_fb_pack(const fb_info_t *fb, uint32_t rgb);
 uint32_t gui_fb_read(const fb_info_t *fb, const uint8_t *pixel);
@@ -16,5 +20,9 @@ void gui_fb_copy(const fb_info_t *fb, int xrgb, uint8_t *dst,
 void gui_rgba_scale(gui_canvas_t *canvas, const fb_info_t *fb, uint8_t *target,
                     gui_rect_t dst, const uint8_t *rgba, uint32_t stride,
                     gui_rect_t src);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

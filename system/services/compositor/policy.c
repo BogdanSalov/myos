@@ -272,6 +272,16 @@ void policy_keep_reachable(window_t *w) {
         w->y = clamp_int(w->y, a.y + ny - w->h, a.y + a.h - ny);
 }
 
+void policy_keep_inside(window_t *w) {
+    gui_rect_t a = desk.work;
+    int border = window_decorated(w) ? BORDER : 0, title = border ? TITLE_H + BORDER : 0;
+    int x = a.x + a.w - border - w->w, y = a.y + a.h - border - w->h;
+    w->x = w->x > x ? x : w->x;
+    w->y = w->y > y ? y : w->y;
+    if(w->x < a.x + border) w->x = a.x + border;
+    if(w->y < a.y + title) w->y = a.y + title;
+}
+
 // Where a maximized window goes: its contents inside the work area
 static gui_rect_t max_box(const window_t *w) {
     gui_rect_t r = desk.work;

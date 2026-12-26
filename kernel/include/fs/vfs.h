@@ -94,6 +94,7 @@ typedef struct {
     uint32_t is_dir;
     uint32_t date;      // FAT format: (year - 1980) << 9 | month << 5 | day
     uint32_t time;      // FAT format: hour << 11 | minute << 5 | second / 2
+    uint64_t next;      // where the next readdir goes on
     uint64_t ino;       // the driver's inode number (0: vfs_readdir finds it)
     uint32_t mode;      // S_IF* type (shared/sys/stat.h), set by vfs_readdir
 } vfs_dirent_t;
@@ -121,7 +122,10 @@ struct memobj;
 typedef struct vnode_ops {
     // Directories. lookup and create return a referenced vnode in *out
     int (*lookup) (struct vnode *dir, const char *name, struct vnode **out);
-    int (*readdir) (struct vnode *dir, int index, vfs_dirent_t *out);  // 1 entry, 0 end, < 0 error
+    // The entry at pos (0: the first one): 1 entry, 0 end, < 0 error. out->next is the
+    // pos after it. A driver whose entries can be deleted chooses positions that the
+    // others keep then: programs delete while they read. Left 0, next is pos + 1
+    int (*readdir) (struct vnode *dir, uint64_t pos, vfs_dirent_t *out);
     // mode: permission bits, for filesystems that keep them
     int (*create) (struct vnode *dir, const char *name, int type, uint32_t mode, struct vnode **out);
     int (*unlink) (struct vnode *dir, const char *name, struct vnode *vn);
@@ -179,6 +183,7 @@ typedef struct vnode {
     uint64_t size;
     uint32_t date, time;        // last change, FAT format (0: unknown)
     int refs;
+    int removed;                // a directory that is only still open
     const vnode_ops_t *ops;
     const file_ops_t *fops;
     void *priv;                 // data of the driver
@@ -280,7 +285,7 @@ int vfs_lstat(char *path, vfs_stat_t *st);      // of a link itself
 // -ENAMETOOLONG. What doesn't exist stays as it is. follow_last: the last name too
 int vfs_resolve(char *path, int follow_last);
 int vfs_type(char *path);
-int vfs_readdir(char *path, int index, vfs_dirent_t *out);
+int vfs_readdir(char *path, uint64_t pos, vfs_dirent_t *out);     // pos: 0, then out->next
 int vfs_mkdir(char *path, uint32_t mode);
 int vfs_touch(char *path);
 int vfs_readlink(char *path, char *buf, int size);          // 0-terminated
@@ -307,7 +312,7 @@ vfile_t *vfs_open_mode(char *path, int flags, uint32_t mode, int *err);     // p
 // program's subject (kernel/proc/subject.c) don't apply
 vfile_t *vfs_open_kernel(char *path, int flags, int *err);
 int vfs_fstat(vfile_t *f, vfs_stat_t *st);
-// The next entry of an open directory (f->pos counts them; "." and ".." first):
+// The entry of an open directory at pos (0, then out->next; "." and ".." first):
 // 1 / 0 at the end / < 0. Doesn't move f->pos
 int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out);
 void vfs_close(vfile_t *f);

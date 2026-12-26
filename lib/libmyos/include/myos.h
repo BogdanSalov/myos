@@ -18,6 +18,10 @@
 #include <sys/types.h>
 #include <keys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Milliseconds since boot (CLOCK_MONOTONIC)
 unsigned long ticks(void);
 void msleep(unsigned long ms);
@@ -65,5 +69,9 @@ int spawn_handles(char *path, char *args, int flags, int pgid, const int32_t *ha
  * (netd, seatd...) like the programs the shell starts
  */
 pid_t spawnvp(const char *file, char *const argv[], int flags);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

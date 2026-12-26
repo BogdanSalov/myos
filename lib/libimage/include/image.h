@@ -8,6 +8,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum {
     IMAGE_OK      =  0,
     IMAGE_EINVAL  = -1,
@@ -35,5 +39,9 @@ int image_encode_png(const uint32_t *xrgb, uint32_t width, uint32_t height, uint
                      uint8_t **png, size_t *size);
 void image_free(image_t *image);
 const char *image_strerror(int code);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

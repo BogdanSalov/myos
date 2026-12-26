@@ -26,9 +26,7 @@ void change_page_directory(page_dir_t *p);
 page_dir_t *get_page_directory();
 page_dir_t *get_kern_directory();
 int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags);
-int vmm_map_zero_range(page_dir_t *pdir, vmm_addr_t start, size_t pages, uint64_t flags);
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags);
-void *get_phys_addr(page_dir_t *pdir, vmm_addr_t virt);
 uint64_t vmm_nx_flag();             // PAGE_NX when the CPU supports NX, otherwise 0
 int vmm_smap_active();              // true only after CR4.SMAP is enabled
 int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write);
@@ -38,8 +36,6 @@ page_dir_t *create_address_space();
 void delete_address_space(page_dir_t *pdir);
 void vmm_unmap(page_dir_t *pdir, vmm_addr_t virt);
 void vmm_unmap_phys(page_dir_t *pdir, vmm_addr_t virt);
-page_dir_t *vmm_fork_address_space(page_dir_t *parent);
-int vmm_cow_fault(page_dir_t *pdir, vmm_addr_t virt);
 // Mappings (kernel/mm/mmap.c)
 uint64_t *vmm_pte(page_dir_t *pdir, vmm_addr_t virt);      // NULL if no page table
 void vmm_unmap_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end);

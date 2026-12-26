@@ -44,8 +44,9 @@
 typedef struct proc_image {
     uintptr_t image_base;           // the ELF image (>= 8 MB)
     uintptr_t image_size;
+    uintptr_t stack_top;            // of the main thread's stack: USER_STACK_MAX below it
     uintptr_t heap;                 // sbrk heap: start
-    uintptr_t heap_limit;           // and end (brk_lock)
+    uintptr_t heap_limit;           // and end (mm_lock)
     uintptr_t entry;                // entry point (load bias added)
     uintptr_t phdr;                 // the program headers in the image (AT_PHDR), 0: not loaded
     uintptr_t load_bias;            // added to every address of a static-pie (ET_DYN), else 0
@@ -74,8 +75,7 @@ typedef struct proc {
     void *files[PROC_MAX_FILES];    // open files (vfile_t *), the program sees their index
     uint8_t fd_flags[PROC_MAX_FILES];   // FD_CLOEXEC: closed by exec (kernel/include/shared/fcntl.h)
     spinlock_t fd_lock;             // files[] and fd_flags[] (taken last: under sched_lock is fine)
-    proc_image_t mem;               // image and heap (the heap under brk_lock)
-    spinlock_t brk_lock;
+    proc_image_t mem;               // where the image, stack and heap are
     uint64_t cpu_ns;                // CPU time (ns), measured at every switch
     uint64_t user_ns, sys_ns;       // of it in the program, in the kernel (sampled)
     uint64_t child_user_ns, child_sys_ns;   // of the children it waited for
@@ -102,7 +102,7 @@ typedef struct proc {
     uint64_t alarm_at;              // clock_ns() of SIGALRM (0: no alarm)
     uint64_t alarm_interval;        // setitimer: then every alarm_interval ns
     int alarm_cpu;                  // the CPU whose timer fires it (sched_alarm_set)
-    // Memory mappings (kernel/mm/mmap.c)
+    // Its memory (kernel/mm/mmap.c)
     struct vm_area *vma_recent, *vma_prefix;
     unsigned vma_count;
     struct vm_area *mmaps;          // sorted by address
@@ -191,8 +191,6 @@ int proc_is_kernel(process_t *proc);
 void proc_check_killed();
 int64_t proc_sbrk(int64_t increment);
 int64_t proc_brk(uint64_t addr);     // brk(): the end after the call
-int proc_heap_fault(page_dir_t *pdir, uintptr_t addr);
-int proc_stack_fault(page_dir_t *pdir, uint64_t addr);
 int proc_stack_overflow(uint64_t addr);
 uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2);
 

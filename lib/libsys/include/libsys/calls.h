@@ -4,6 +4,10 @@
 #include <libsys/types.h>
 #include <libsys/status.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * libsys calls. Naming: mx_<object>_<action>, where object is the kind of
  * kernel object (handle, object = any object, event, timer, channel, vmo, surface,
@@ -351,5 +355,9 @@ mx_status_t mx_clock_get_monotonic_status(mx_time_t *out);
 mx_time_t mx_clock_get_monotonic(void);     // CLOCK_MONOTONIC in ns; 0 on error
 mx_time_t mx_deadline_after(mx_duration_t delay); // saturating monotonic deadline
 mx_status_t mx_nanosleep(mx_duration_t d);  // MX_ERR_INTERRUPTED if a signal handler ran
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

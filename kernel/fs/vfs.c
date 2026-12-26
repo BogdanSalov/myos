@@ -445,7 +445,7 @@ static uint64_t path_ino(const char *p) {
 
 vnode_t *vnode_find(mount_t *m, uint64_t ino) {
     for(vnode_t *vn = m->vnodes; vn; vn = vn->next) {
-        if(vn->ino == ino) {
+        if(vn->ino == ino && !vn->removed) {
             vn->refs++;
             return vn;
         }
@@ -751,13 +751,15 @@ int vfs_type(char *path) {
 }
 
 /**
- * Entry index of the driver, with ino and mode filled in (mount lock held)
+ * The driver's entry at pos, with ino and mode filled in (mount lock held)
  */
-static int drv_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int drv_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     memset(out, 0, sizeof(*out));
-    int r = dir->ops->readdir(dir, index, out);
+    int r = dir->ops->readdir(dir, pos, out);
     if(r != 1)
         return r;
+    if(out->next == 0)
+        out->next = pos + 1;
     vnode_t *c = NULL;
     if(out->ino == 0 && dir->ops->lookup && dir->ops->lookup(dir, out->name, &c) == VFS_OK) {
         // The driver doesn't give inode numbers (procfs, devfs): its vnode does
@@ -774,63 +776,59 @@ static int drv_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
 }
 
 /**
- * Entry number index of a directory. "/" lists the mounts.
+ * The entry of a directory at pos (0: the first one, then out->next). "/" lists the mounts.
  * Returns 1 if it exists, 0 after the last one, < 0 on errors
  */
-static int readdir_path(const char *p, int index, vfs_dirent_t *out);
+static int readdir_path(const char *p, uint64_t pos, vfs_dirent_t *out);
 
-int vfs_readdir(char *path, int index, vfs_dirent_t *out) {
+int vfs_readdir(char *path, uint64_t pos, vfs_dirent_t *out) {
     char p[VFS_PATH_LEN];
-    int l = index < 0 ? VFS_EINVAL : prepare_links(path, p, 1);
+    int l = prepare_links(path, p, 1);
     if(l < 0)
         return l;
     if(subject_path_check(p, H_SUBJECT_PATH_LIST) < 0)
         return VFS_EACCES;
-    return readdir_path(p, index, out);
+    return readdir_path(p, pos, out);
 }
 
+// Positions of the mount points in a directory: after all the driver's ones
+#define POS_MOUNTS  (1ULL << 62)
+
 // p is normalized, the path rules were checked (an open directory: when it was opened)
-static int readdir_path(const char *p, int index, vfs_dirent_t *out) {
+static int readdir_path(const char *p, uint64_t pos, vfs_dirent_t *out) {
     static char kids[MAX_CHILDREN][VFS_NAME_MAX + 1];
     static mutex_t kids_lock = MUTEX_INIT;
     mutex_lock(&kids_lock);
     int nk = mount_children(p, kids, MAX_CHILDREN);
 
     // The entries of the filesystem, then the mount points that are not one of them
-    int r = 0, own = 0;
+    int r = 0;
     const char *rest;
     mount_t *m = mount_get(p, &rest);
-    if(m) {
+    if(m && pos < POS_MOUNTS) {
         mutex_lock(m->lock);
         vnode_t *vn;
         r = walk(m, rest, &vn);
         if(r == VFS_OK) {
             if(vn->type != FS_DIR || vn->ops->readdir == NULL) {
                 r = VFS_ENOTDIR;
-            } else if(nk == 0) {
-                r = drv_readdir(vn, index, out);
             } else {
                 // Skip the entries that a mount point hides
-                int left = index;
-                for(int j = 0; ; j++) {
-                    r = drv_readdir(vn, j, out);
-                    if(r <= 0)
-                        break;
-                    int hidden = 0;
-                    for(int k = 0; k < nk && !hidden; k++)
+                int hidden;
+                do {
+                    hidden = 0;
+                    r = drv_readdir(vn, pos, out);
+                    for(int k = 0; k < nk && r == 1 && !hidden; k++)
                         hidden = (strcmp(out->name, kids[k]) == 0);
-                    if(hidden)
-                        continue;
-                    own++;
-                    if(left-- == 0)
-                        break;
-                }
+                    pos = out->next;
+                } while(hidden);
             }
             vnode_put(vn);
         }
         mutex_unlock(m->lock);
-        mount_put(m);
     }
+    if(m)
+        mount_put(m);
     if(r < 0 && nk == 0 && strcmp(p, "/mnt") == 0)
         r = 0;      // where disks are mounted: always there
     if(r == 1 || (r < 0 && nk == 0) || nk == 0) {
@@ -838,9 +836,10 @@ static int readdir_path(const char *p, int index, vfs_dirent_t *out) {
         return (m == NULL && nk == 0) ? ((p[0] == 0 || strcmp(p, "/mnt") == 0) ? 0 : VFS_ENOENT) : r;
     }
     // A mount point (r == 0: after the entries, r < 0: a directory on the way to a mount)
-    int k = index - (r < 0 ? 0 : own);
-    if(k >= 0 && k < nk) {
+    uint64_t k = pos < POS_MOUNTS ? 0 : pos - POS_MOUNTS;
+    if(k < (uint64_t) nk) {
         memset(out, 0, sizeof(*out));
+        out->next = POS_MOUNTS + k + 1;
         strcpy(out->name, kids[k]);
         out->is_dir = 1;
         out->mode = S_IFDIR | 0755;
@@ -1034,6 +1033,17 @@ int vfs_delete(char *path) {
 }
 
 /**
+ * The driver has deleted vn (r == VFS_OK). A directory can be open then: programs that
+ * delete a tree remove each directory while they still read it. It was empty, so
+ * nothing of the disk is needed for it any more; only vn must not be found again when a
+ * new file gets its inode number (FAT: the place of the entry)
+ */
+static void dir_removed(vnode_t *vn, int r) {
+    if(vn && r == VFS_OK && vn->type == FS_DIR)
+        vn->removed = 1;
+}
+
+/**
  * Directories on the way to a mount point ("/mnt" for "/mnt/sda") can't be
  * removed or renamed
  */
@@ -1043,7 +1053,6 @@ static int has_mounts_inside(const char *p) {
 }
 
 int vfs_remove(char *path, int how) {
-    vfs_dirent_t dent;
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
     int l = prepare_links(path, p, 0);
@@ -1073,13 +1082,12 @@ int vfs_remove(char *path, int how) {
                 r = VFS_EROFS;
             else if(dir->ops->unlink == NULL)
                 r = VFS_EACCES;
-            else if(vn->type == FS_DIR && vn->refs > 1 && vn->ops->readdir && drv_readdir(vn, 0, &dent) == 1)
-                r = VFS_ENOTEMPTY;  // before EBUSY (an open directory), like Linux
-            else if(vn->refs > 1 && !((m->type->flags & FS_UNLINK_OPEN) && vn->type != FS_DIR))
-                r = VFS_EBUSY;      // open, or the current directory of a walk
+            else if(vn->refs > 1 && vn->type != FS_DIR && !(m->type->flags & FS_UNLINK_OPEN))
+                r = VFS_EBUSY;
             else {
                 pagecache_invalidate(vn);
                 r = dir->ops->unlink(dir, last, vn);
+                dir_removed(vn, r);
             }
             vnode_put(vn);
         }
@@ -1146,8 +1154,7 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
             r = VFS_ENOTDIR;
         else if(target && vn->type != FS_DIR && target->type == FS_DIR)
             r = VFS_EISDIR;
-        else if(target && target->refs > 1 &&
-                !((m->type->flags & FS_UNLINK_OPEN) && target->type != FS_DIR))
+        else if(target && target->refs > 1 && target->type != FS_DIR && !(m->type->flags & FS_UNLINK_OPEN))
             r = VFS_EBUSY;
         else if(m->readonly)
             r = VFS_EROFS;
@@ -1158,6 +1165,7 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
             pagecache_invalidate(vn);
             pagecache_invalidate(target);
             r = odir->ops->rename(odir, oname, vn, ndir, nname, target);
+            dir_removed(target, r);
         }
     }
     if(r == 1)
@@ -1845,12 +1853,15 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
         return -EBADF;
     if(!(f->mode & VFS_DIR) || f->dpath == NULL)
         return VFS_ENOTDIR;
+    if(f->vn->removed)
+        return VFS_ENOENT;      // there may be a new directory with its name
     if(pos >= 2) {
-        if(pos - 2 > 0x7FFFFFFF)
-            return 0;
-        return readdir_path(f->dpath, (int) (pos - 2), out);
+        int r = readdir_path(f->dpath, pos - 2, out);
+        out->next += 2;
+        return r;
     }
     memset(out, 0, sizeof(*out));
+    out->next = pos + 1;
     strcpy(out->name, pos == 0 ? "." : "..");
     out->is_dir = 1;
     out->mode = S_IFDIR | 0755;

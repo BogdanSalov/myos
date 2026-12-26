@@ -16,7 +16,10 @@
 #include <proc/sched.h>
 #include <proc/fd.h>
 #include <proc/subject.h>
+#include <proc/signal.h>
 #include <mm/paging.h>
+#include <mm/kheap.h>
+#include <mm/uaccess.h>
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <shared/errno.h>
@@ -358,13 +361,13 @@ uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count) {
         }
         struct linux_dirent64 *d = (struct linux_dirent64 *) (ubuf + done);
         d->d_ino = e.ino;
-        d->d_off = pos + 1;
+        d->d_off = e.next;
         d->d_reclen = reclen;
         d->d_type = (e.mode >> 12) & 15;        // IFTODT: S_IFDIR -> DT_DIR...
         memcpy(d->d_name, e.name, nlen + 1);
         memset(d->d_name + nlen + 1, 0, reclen - head - nlen - 1);
         done += reclen;
-        pos++;
+        pos = e.next;
     }
     f->pos = pos;
     fd_put(f);
@@ -654,6 +657,74 @@ uint64_t sys_pread64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off) {
 /* 18: pwrite64(fd, buf, count, offset) */
 uint64_t sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off) {
     return positioned_io(fd, buf, n, off, 1);
+}
+
+/*
+ * 40: sendfile(out_fd, in_fd, off_t *offset, count): a file into another file, a pipe
+ * or a socket. From *offset, which moves instead of the position of in_fd, or without
+ * offset from that position. A signal ends a long copy early, with what is done
+ */
+#define SENDFILE_CHUNK  (64 * 1024)
+static int64_t sendfile_copy(vfile_t *out, vfile_t *in, uint64_t pos, uint64_t n) {
+    // Checked before anything is read. in: only what can be read at an offset
+    if(!(out->mode & VFS_WRITE) || !(in->mode & VFS_READ))
+        return -EBADF;
+    if((in->mode & VFS_DIR) || in->vn->fops->stream || (out->mode & VFS_APPEND))
+        return -EINVAL;
+    if(n > IO_MAX)
+        n = IO_MAX;
+    if(n == 0)
+        return 0;
+    uint64_t size = n < SENDFILE_CHUNK ? n : SENDFILE_CHUNK;
+    char *buf = kmalloc(size);
+    if(buf == NULL)
+        return -ENOMEM;
+    uint64_t done = 0;
+    int64_t r = 0;
+    while(done < n && !(done && thread_interrupted(get_cur_thread()))) {
+        uint64_t len = n - done < size ? n - done : size;
+        r = vfs_pread(in, buf, pos + done, len);
+        if(r <= 0)
+            break;
+        len = r;
+        r = vfs_write(out, buf, len);
+        if(r < 0)
+            break;
+        done += r;
+        if((uint64_t) r < len)
+            break;
+    }
+    kfree(buf);
+    return done ? (int64_t) done : r;
+}
+
+uint64_t sys_sendfile(uint64_t out_fd, uint64_t in_fd, uint64_t uoff, uint64_t n) {
+    int64_t pos = 0;
+    if(uoff && copy_from_user(&pos, (void *) uoff, sizeof(pos)) < 0)
+        return E(EFAULT);
+    if(pos < 0)
+        return E(EINVAL);
+    vfile_t *out = fd_get(cur(), (int) out_fd);
+    vfile_t *in = fd_get(cur(), (int) in_fd);
+    int64_t r = -EBADF;
+    if(out != NULL && in != NULL) {
+        // A pipe has no position: the copy refuses it
+        if(!uoff)
+            pos = vfs_seek(in, 0, 1);
+        r = sendfile_copy(out, in, pos, n);
+        if(r > 0) {
+            pos += r;
+            if(!uoff)
+                vfs_seek(in, pos, 0);
+            else if(copy_to_user((void *) uoff, &pos, sizeof(pos)) < 0)
+                r = -EFAULT;
+        }
+    }
+    if(in != NULL)
+        fd_put(in);
+    if(out != NULL)
+        fd_put(out);
+    return R(r);
 }
 
 /* ------------------------------------------------------------------------- */

@@ -90,7 +90,7 @@ static int find_program(const char *name, char *out) {
         return 1;
     vfs_dirent_t e;
     for(int pass = 0; pass < 2; pass++) {
-        for(int i = 0; vfs_readdir("/mnt", i, &e) == 1; i++) {
+        for(uint64_t pos = 0; vfs_readdir("/mnt", pos, &e) == 1; pos = e.next) {
             if(is_hard_disk(e.name) != (pass == 0) || strlen(e.name) > 31)
                 continue;   // hard disks in the first pass
             char root[40];

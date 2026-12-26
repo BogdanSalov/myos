@@ -741,9 +741,12 @@ static int proc_lookup(vnode_t *dir, const char *name, vnode_t **out) {
 
 static procinfo_t plist[64];   // the procfs lock is held
 
-static int proc_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int proc_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     pnode_t *d = (pnode_t *) dir->priv;
     memset(out, 0, sizeof(*out));
+    if(pos > 0x7FFFFFFF)
+        return 0;
+    int index = (int) pos;
     if(d->kind == P_DDIR) {
         const pdir_t *dd = &dyn_dirs[d->index];
         if(index >= dd->count())

@@ -33,6 +33,7 @@ uint64_t sys_renameat2(uint64_t odirfd, uint64_t oldpath, uint64_t ndirfd, uint6
                        uint64_t flags);                                             // 316
 uint64_t sys_pread64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off);          // 17
 uint64_t sys_pwrite64(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off);         // 18
+uint64_t sys_sendfile(uint64_t out_fd, uint64_t in_fd, uint64_t uoff, uint64_t n);   // 40
 uint64_t sys_readv(uint64_t fd, uint64_t iov, uint64_t cnt);                        // 19
 uint64_t sys_writev(uint64_t fd, uint64_t iov, uint64_t cnt);                       // 20
 uint64_t sys_preadv(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off);         // 295

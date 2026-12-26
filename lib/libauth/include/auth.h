@@ -15,6 +15,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define AUTH_SERVICE_NAME   "auth"
 #define AUTH_NAME_MAX       MX_SUBJECT_NAME_MAX
 #define AUTH_PATH_MAX       96
@@ -125,5 +129,9 @@ void auth_open_accounts(mx_handle_t auth, char *out, size_t size);
 // Asks on the terminal: a line from descriptor 0, without the echo if hidden
 // (passwords). 0 at the end of input
 int auth_ask(const char *prompt, char *out, size_t size, int hidden);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

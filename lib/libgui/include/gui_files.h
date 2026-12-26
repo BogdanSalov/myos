@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* What the file dialogs and the file manager show alike: places to start
  * from, with the mounted disks, and sizes of files. */
 
@@ -27,5 +31,9 @@ void gui_files_paint_place(gui_renderer_t *, gui_rect_t row, const gui_files_pla
 
 /* "512 B", "1.5 KB", "640 KB", "2.3 GB": rounded to the nearest. */
 void gui_files_format_size(uint64_t bytes, char *out, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

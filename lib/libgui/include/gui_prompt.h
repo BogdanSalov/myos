@@ -3,6 +3,10 @@
 
 #include <gui.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* A small modal dialog over the program's window: a message, an optional line
  * of text to enter, one or two actions and Cancel. For a question ("Delete
  * this?"), a name ("New folder") or facts to read (no action: only Close).
@@ -52,5 +56,9 @@ int gui_prompt_is_open(void);
 void gui_prompt_set_message(const char *message);
 /* Closes the prompt without calling its callback. */
 void gui_prompt_close(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

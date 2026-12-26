@@ -29,14 +29,10 @@ int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write) {
     if(pdir == NULL || addr < USER_SPACE_START || addr + len < addr || addr + len > USER_SPACE_END)
         return 0;
     for(vmm_addr_t page = addr & ~(vmm_addr_t) (PAGE_SIZE - 1); page < addr + len; page += PAGE_SIZE) {
-        // A buffer on the stack in pages not used yet: the stack grows now.
-        // A copy-on-write page the kernel will write into: copied now
-        if(!arch_user_page_ok(pdir, page, write) &&
-           !(proc_stack_fault(pdir, page) && arch_user_page_ok(pdir, page, write)) &&
-           // (a page copied here or below is not checked again: another thread's fork
-           // may share it right away, then the access faults and it is copied there)
-           !(mmap_fault(pdir, page, write) && (page >= MMAP_BASE || arch_user_page_ok(pdir, page, write))) &&
-           !(write && vmm_cow_fault(pdir, page)))
+        // Not touched yet, or copy-on-write and the kernel will write into it: now.
+        // (Such a page is not checked again: another thread's fork may share it right
+        // away, then the access faults and it is copied there)
+        if(!arch_user_page_ok(pdir, page, write) && !mmap_fault(pdir, page, write))
             return 0;
     }
     return 1;
@@ -62,32 +58,4 @@ size_t vmm_user_str_ok(page_dir_t *pdir, char *str, size_t max) {
             return i + 1;
     }
     return 0;
-}
-
-// Install fresh anonymous pages. Caller owns the unmapped range. A failed
-// partial batch returns every unpublished frame before undoing the prefix.
-int vmm_map_zero_range(page_dir_t *pdir, vmm_addr_t start, size_t pages, uint64_t flags) {
-    void *batch[PMM_BATCH];
-    vmm_addr_t v = start;
-    while(pages) {
-        size_t n = pages > PMM_BATCH ? PMM_BATCH : pages;
-        size_t got = pmm_alloc_batch(batch, n);
-        size_t i = 0;
-        if(got == n) {
-            for(; i < n; i++) {
-                arch_clear_page(PHYS_TO_VIRT(batch[i]));
-                if(!vmm_map_phys(pdir, v, (mm_addr_t)batch[i], flags))
-                    break;
-                v += PAGE_SIZE;
-            }
-        }
-        if(i < n) {
-            pmm_free_batch(batch + i, got - i);
-            if(v > start)
-                vmm_unmap_range(pdir, start, v);
-            return 0;
-        }
-        pages -= n;
-    }
-    return 1;
 }

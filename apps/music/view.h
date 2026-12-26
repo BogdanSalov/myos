@@ -1,6 +1,7 @@
 #ifndef MUSIC_VIEW_H
 #define MUSIC_VIEW_H
 
+#include <gui_symbols.h>
 #include <gui_widget.h>
 #include <image.h>
 
@@ -13,29 +14,6 @@
 #define C_MUTED     0x9AA9BC
 #define C_ACCENT    0x69A7FF
 #define C_RED       0xEF7777
-
-typedef enum {
-    ICON_PLAY, ICON_PAUSE, ICON_STOP, ICON_PREVIOUS, ICON_NEXT, ICON_SHUFFLE,
-    ICON_REPEAT, ICON_REPEAT_ONE, ICON_VOLUME, ICON_MUTE, ICON_NOTE, ICON_DISC, ICON_COUNT
-} icon_t;
-
-/* Smooth edges, unlike what the renderer draws; size x size at x, y. */
-void icon_draw(gui_renderer_t *, icon_t, int x, int y, int size, uint32_t color);
-
-typedef struct {
-    gui_widget_t widget;
-    icon_t icon;
-    int size;
-    int primary;                /* on a colored disc */
-    int on;                     /* a switch that is on */
-    const char *hint;           /* what it does, for the status line */
-    void (*activate)(void);
-} icon_button_t;
-
-void icon_button_init(icon_button_t *, icon_t, int size, const char *hint, void (*activate)(void));
-void icon_button_set(icon_button_t *, icon_t, int on);
-/* The hint of the button under the pointer, or NULL. */
-const char *icon_button_hint(const gui_widgets_t *);
 
 #define COVER_SIZE 104
 

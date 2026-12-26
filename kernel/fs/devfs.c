@@ -278,9 +278,12 @@ static int dev_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return VFS_OK;
 }
 
-static int dev_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int dev_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     (void) dir;
     memset(out, 0, sizeof(*out));
+    if(pos > 0x7FFFFFFF)
+        return 0;
+    int index = (int) pos;
     // Plain devices, and one entry for each directory of devices
     for(int i = 0; i < N_DEV; i++) {
         int len = prefix_len(devices[i].name);
@@ -321,10 +324,13 @@ static int nested_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return VFS_ENOENT;
 }
 
-static int nested_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int nested_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     int first = (int) (uintptr_t) dir->priv;
     int len = prefix_len(devices[first].name);
     memset(out, 0, sizeof(*out));
+    if(pos > 0x7FFFFFFF)
+        return 0;
+    int index = (int) pos;
     for(int i = first; i < N_DEV; i++) {
         if(!same_dir(first, i))
             continue;
@@ -355,9 +361,12 @@ static int sub_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return VFS_ENOENT;
 }
 
-static int sub_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int sub_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     int d = (int) (uintptr_t) dir->priv;
     memset(out, 0, sizeof(*out));
+    if(pos > 0x7FFFFFFF)
+        return 0;
+    int index = (int) pos;
     if(index >= dirs[d].count())
         return 0;
     dirs[d].entry_name(index, out->name, sizeof(out->name));
