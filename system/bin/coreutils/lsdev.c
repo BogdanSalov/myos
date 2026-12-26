@@ -1,5 +1,4 @@
 #include "util.h"
-#include <libsys.h>
 #include <driver_client.h>
 
 /*
@@ -29,25 +28,26 @@ static uint32_t user_drivers(devmgr_record_t *r, uint32_t max) {
 int main(void) {
     static devmgr_record_t records[MAX_RECORDS];
     uint32_t n = user_drivers(records, MAX_RECORDS);
-    mx_device_info_t d;
-    mx_status_t st;
+    uint32_t count;
+    mx_device_info_t *list = system_list(MX_INFO_DEVICES, &count);
+    if(list == NULL) {
+        fail("lsdev", "devices");
+        return 1;
+    }
     printf("DEVICE        ID         CLASS     IRQS  DRIVER\n");
-    for(uint32_t i = 0; (st = mx_device_enum(i, &d)) == MX_OK; i++) {
-        printf("%-13s %04x:%04x  %02x:%02x:%02x  %4u  ", d.name, d.pci.vendor, d.pci.device, d.pci.class_code,
-               d.pci.subclass, d.pci.progif, d.interrupts);
+    for(uint32_t i = 0; i < count; i++) {
+        const mx_device_info_t *d = &list[i];
+        printf("%-13s %04x:%04x  %02x:%02x:%02x  %4u  ", d->name, d->pci.vendor, d->pci.device, d->pci.class_code,
+               d->pci.subclass, d->pci.progif, d->interrupts);
         const devmgr_record_t *r = NULL;
         for(uint32_t k = 0; k < n; k++)
-            if(strcmp(records[k].device, d.name) == 0)
+            if(strcmp(records[k].device, d->name) == 0)
                 r = &records[k];
         if(r)
             printf("%s: user space, %s, pid %d, restarts %u\n", r->name, states[r->state < 5 ? r->state : 0], r->pid,
                    r->restarts);
         else
-            printf("%s\n", d.driver[0] ? d.driver : "-");
-    }
-    if(st != MX_ERR_NOT_FOUND) {
-        fprintf(stderr, "lsdev: %s\n", mx_status_str(st));
-        return 1;
+            printf("%s\n", d->driver[0] ? d->driver : "-");
     }
     return 0;
 }

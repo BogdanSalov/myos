@@ -22,10 +22,10 @@ struct dma_pin;
  * hwdev_t.lock held (or before anybody else has the node)
  */
 typedef struct hw_bus {
-    uint32_t type;                                              // H_BUS_*
+    uint32_t type;                                              // MX_BUS_*
     void *(*get)(uint32_t index);                               // NULL after the last one
-    void (*info)(void *node, h_device_info_t *i);               // all but the resources
-    int (*resource)(void *node, uint32_t index, h_resource_t *r);   // 0, or -ENOENT: no such one
+    void (*info)(void *node, mx_device_info_t *i);               // all but the resources
+    int (*resource)(void *node, uint32_t index, mx_resource_t *r);   // 0, or -ENOENT: no such one
     int (*open)(void *node);                                    // -EPERM: the kernel's, -EBUSY: has a driver
     void (*release)(void *node);                                // free for the next open
     int (*set_dma)(void *node, int on);                         // off: returns when it has ended
@@ -53,9 +53,11 @@ typedef struct hwdev {
 // All of dev->interrupts off, their waiters get PEER_CLOSED (dev->lock held)
 void interrupts_close(hwdev_t *dev);
 
-uint64_t sys_device_enum(uint64_t index, uint64_t info);
+struct info_buf;
+int device_info(kobject_t *o, struct info_buf *b);      // MX_INFO_DEVICE
+void devices_list(struct info_buf *b);                  // MX_INFO_DEVICES: record i is device i of device_open
+
 uint64_t sys_device_open(uint64_t index, uint64_t flags);
-uint64_t sys_device_info(uint64_t h, uint64_t info);
 uint64_t sys_device_get_mmio(uint64_t h, uint64_t res, uint64_t flags);
 uint64_t sys_device_io_read(uint64_t h, uint64_t res, uint64_t off, uint64_t width);
 uint64_t sys_device_io_write(uint64_t h, uint64_t res, uint64_t off, uint64_t width, uint64_t value);

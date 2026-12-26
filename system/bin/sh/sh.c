@@ -667,7 +667,7 @@ static void help() {
     printf("  export NAME=value, unset NAME   variables ($NAME, $?; env lists them)\n");
     printf("Pipelines and redirections: a | b, > file, >> file, < file, 2> file, 2>&1, &\n");
     printf("Keys: Left/Right, Home/End, Up/Down (history), Ctrl+U, Ctrl+L, Ctrl+C\n");
-    printf("Directories: /proc (system, pci, acpi), /dev (null, zero, tty, disks, pci, acpi),\n");
+    printf("Directories: /proc (the system as text), /dev (null, zero, tty, disks, pci, acpi),\n");
     printf("  /tmp (in memory), /mnt/<disk> (the other disks: mount, umount)\n");
     list_programs();
 }

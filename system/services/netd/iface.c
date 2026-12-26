@@ -16,7 +16,7 @@ static netctl_route_t routes[NETD_MAX_ROUTES];
 static uint32_t route_count;
 static int started;
 
-static void ip_from_kernel(netd_addr_t *out, const netctl_ip_t *ip) {
+void ip_from_kernel(netd_addr_t *out, const netctl_ip_t *ip) {
     memset(out, 0, sizeof(*out));
     out->family = ip->family;
     out->prefix_len = ip->prefix_len;

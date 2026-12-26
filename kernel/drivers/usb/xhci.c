@@ -23,6 +23,7 @@
  */
 
 #include <proc/spinlock.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <proc/waitq.h>
 #include <proc/sched.h>
@@ -135,6 +136,8 @@ static waitq_t io_wq = WAITQ_INIT;
 // Held by "usb-io" while it completes URBs: port_detach takes it to know no
 // complete() of the device runs any more
 static mutex_t io_mutex = MUTEX_INIT;
+// Held while a device leaves xhci_t.port_slot, and by who shows them all
+static mutex_t ports_mutex = MUTEX_INIT;
 static usb_urb_t *retry_urbs;
 
 /* Completion callbacks hold io_mutex. Detach removes entries under that lock. */
@@ -982,8 +985,10 @@ static void slot_destroy(xhci_t *xc, slot_t *s, int keep_memory) {
     command(xc, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(s->id), NULL);
     xc->dcbaa[s->id] = 0;
     xc->slots[s->id] = NULL;
+    mutex_lock(&ports_mutex);
     if(xc->port_slot[s->port] == s)
         xc->port_slot[s->port] = NULL;
+    mutex_unlock(&ports_mutex);
     // A device a class driver took stays referenced (its I/O fails): kept
     if(!keep_memory)
         slot_free_mem(s);
@@ -1467,10 +1472,21 @@ void xhci_text(textbuf_t *t) {
                 tb_printf(t, " over-current");
             tb_printf(t, "\n");
         }
+        mutex_lock(&ports_mutex);
         for(uint32_t port = 1; port <= xc->max_ports; port++) {
             slot_t *s = xc->port_slot[port];
             if(s)
                 usb_device_text(t, &s->udev);
         }
+        mutex_unlock(&ports_mutex);
     }
+}
+
+void usb_devices_list(info_buf_t *b) {
+    mutex_lock(&ports_mutex);
+    for(int i = 0; i < nctrls; i++)
+        for(uint32_t port = 1; port <= ctrls[i].max_ports; port++)
+            if(ctrls[i].port_slot[port])
+                usb_device_info(b, &ctrls[i].port_slot[port]->udev);
+    mutex_unlock(&ports_mutex);
 }

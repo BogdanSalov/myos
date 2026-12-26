@@ -916,7 +916,7 @@ static void test_surface() {
                      h_channel_write(channel[0], &marker, sizeof(marker), &duplicate, 1) == 0 &&
                      h_channel_read(channel[1], &returned, sizeof(returned), &received, 1,
                                     &actual_bytes, &actual_handles) == 0;
-    h_info_t original_info, received_info;
+    mx_object_info_t original_info, received_info;
     channel_ok = channel_ok && returned == marker && actual_bytes == sizeof(marker) &&
                  actual_handles == 1 && h_info(surface, &original_info) == 0 &&
                  h_info(received, &received_info) == 0 &&
@@ -1076,15 +1076,77 @@ static void test_registry() {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Inspection: /proc/<pid>/handles and /proc/kobjects through libsys          */
+/* What the kernel tells about its objects (mx_object_query)                  */
 /* ------------------------------------------------------------------------- */
 
 static mx_handle_record_t recs[256];
 
+static mx_status_t query_system(uint32_t topic, void *buf, uint64_t size, uint32_t *n) {
+    mx_handle_t system;
+    mx_status_t st = mx_system_open(&system);
+    if(st != MX_OK)
+        return st;
+    st = mx_object_query(system, topic, buf, size, n, NULL);
+    mx_handle_close(system);
+    return st;
+}
+
+// pid 0: the caller
+static mx_status_t query_process(int32_t pid, uint32_t topic, void *buf, uint64_t size, uint32_t *n) {
+    mx_handle_t system, p = MX_HANDLE_INVALID;
+    mx_status_t st = MX_OK;
+    if(pid) {
+        st = mx_system_open(&system);
+        if(st != MX_OK)
+            return st;
+        st = mx_process_open(system, pid, &p);
+        mx_handle_close(system);
+        if(st != MX_OK)
+            return st;
+    }
+    st = mx_object_query(p, topic, buf, size, n, NULL);
+    mx_handle_close(p);
+    return st;
+}
+
+// The rules of the call itself
+static void test_query(void) {
+    static mx_process_record_t procs[128];
+    mx_handle_t system = MX_HANDLE_INVALID, ev = new_event(), weak = MX_HANDLE_INVALID, h;
+    mx_system_info_t sys;
+    uint32_t n = 0, avail = 0;
+    check("query: one record about the system", mx_system_open(&system) == MX_OK &&
+          mx_object_query(system, MX_INFO_SYSTEM, &sys, sizeof(sys), &n, &avail) == MX_OK && n == 1 && avail == 1 &&
+          strncmp(sys.version, "MyOS", 4) == 0 && sys.processes > 1 && sys.page_size == 4096);
+    check("query: a list cut short tells how long it is",
+          mx_object_query(system, MX_INFO_PROCESSES, procs, 2 * sizeof(procs[0]) + 1, &n, &avail) == MX_OK &&
+          n == 2 && avail > 2 &&
+          mx_object_query(system, MX_INFO_PROCESSES, NULL, 0, &n, &avail) == MX_OK && n == 0 && avail > 2);
+    int me = 0;
+    mx_object_query(system, MX_INFO_PROCESSES, procs, sizeof(procs), &n, NULL);
+    for(uint32_t i = 0; i < n; i++)
+        me += procs[i].pid == getpid() && strcmp(procs[i].name, "systest") == 0 && procs[i].ppid == getppid();
+    check("query: the process list has this program once", me == 1);
+    check("query: bad topic, buffer or object",
+          mx_object_query(system, MX_INFO_SYSTEM ^ 0x10000, &sys, sizeof(sys), NULL, NULL) == MX_ERR_INVALID_ARGS &&
+          mx_object_query(system, MX_INFO_SYSTEM, &sys, sizeof(sys) - 1, NULL, NULL) == MX_ERR_BUFFER_TOO_SMALL &&
+          mx_object_query(system, MX_INFO_SYSTEM, (void *) 0x10, sizeof(sys), NULL, NULL) == MX_ERR_BAD_ADDRESS &&
+          mx_object_query(ev, MX_INFO_SYSTEM, &sys, sizeof(sys), NULL, NULL) == MX_ERR_INVALID_ARGS &&
+          mx_process_open(ev, 1, &h) == MX_ERR_INVALID_ARGS);
+    // Data needs READ; what kind of object it is needs nothing
+    mx_object_info_t info;
+    check("query: a handle without READ", mx_handle_duplicate(system, MX_RIGHT_TRANSFER, &weak) == MX_OK &&
+          mx_object_query(weak, MX_INFO_SYSTEM, &sys, sizeof(sys), NULL, NULL) == MX_ERR_ACCESS_DENIED &&
+          mx_object_get_info(weak, &info) == MX_OK && info.type == MX_OBJ_TYPE_SYSTEM);
+    mx_handle_close(weak);
+    mx_handle_close(ev);
+    mx_handle_close(system);
+}
+
 // The record of handle h in pid's list (NULL: not there)
 static mx_handle_record_t *find_handle(int32_t pid, mx_handle_t h, uint32_t *count) {
     uint32_t n = 0;
-    if(mx_process_list_handles(pid, recs, 256, &n) != MX_OK)
+    if(query_process(pid, MX_INFO_PROCESS_HANDLES, recs, sizeof(recs), &n) != MX_OK)
         return NULL;
     if(count)
         *count = n;
@@ -1097,7 +1159,7 @@ static mx_handle_record_t *find_handle(int32_t pid, mx_handle_t h, uint32_t *cou
 static int object_listed(mx_koid_t koid, mx_object_record_t *out) {
     static mx_object_record_t list[2048];
     uint32_t n = 0;
-    if(mx_object_list(list, 2048, &n) != MX_OK)
+    if(query_system(MX_INFO_OBJECTS, list, sizeof(list), &n) != MX_OK)
         return 0;
     for(uint32_t i = 0; i < n && i < 2048; i++)
         if(list[i].koid == koid) {
@@ -1117,12 +1179,12 @@ static void *inspect_blocked(void *arg) {
     return NULL;
 }
 
-// /proc/<pid>/threads through libsys: this thread runs, another one waits on a futex
+// Threads: this thread runs, another one waits on a futex
 static void test_inspect_threads(void) {
     static mx_thread_record_t th[16];
     uint32_t n = 0;
     check("inspect: threads of the caller (main thread running)",
-          mx_process_list_threads(0, th, 16, &n) == MX_OK && n >= 1 && th[0].tid == getpid() &&
+          query_process(0, MX_INFO_PROCESS_THREADS, th, sizeof(th), &n) == MX_OK && n >= 1 && th[0].tid == getpid() &&
           th[0].state == MX_THREAD_RUNNING && th[0].affinity != 0);
     pthread_mutex_lock(&inspect_lock);
     pthread_t t;
@@ -1130,7 +1192,7 @@ static void test_inspect_threads(void) {
     if(pthread_create(&t, NULL, inspect_blocked, NULL) == 0) {
         for(int i = 0; i < 100 && !futex; i++) {
             n = 0;
-            mx_process_list_threads(0, th, 16, &n);
+            query_process(0, MX_INFO_PROCESS_THREADS, th, sizeof(th), &n);
             for(uint32_t j = 1; j < n && j < 16; j++)
                 if(th[j].state == MX_THREAD_SLEEPING && strcmp(th[j].wait, "futex") == 0)
                     futex = 1;
@@ -1143,16 +1205,14 @@ static void test_inspect_threads(void) {
         pthread_mutex_unlock(&inspect_lock);
     }
     check("inspect: a second thread blocked on a mutex waits on a futex", futex);
-    n = 99;
-    check("inspect: threads of no process: NOT_FOUND",
-          mx_process_list_threads(99999, th, 16, &n) == MX_ERR_NOT_FOUND && n == 0);
 }
 
 static void test_inspect(char *self) {
+    test_query();
     test_inspect_threads();
     mx_object_stats_t s0, s1;
     mx_status_t st0;
-    st0 = mx_object_get_stats(&s0);
+    st0 = query_system(MX_INFO_OBJECT_STATS, &s0, sizeof(s0), NULL);
     uint32_t sum = 0;
     for(uint32_t t = 0; t < MX_OBJ_TYPE_COUNT; t++)
         sum += s0.live[t];
@@ -1171,7 +1231,7 @@ static void test_inspect(char *self) {
     mx_vmo_write(vmo, "y", 4096, 1, NULL);
     mx_timer_set(tm, MX_SEC(10), 0, MX_TIMER_RELATIVE);
 
-    check("inspect: counts grew", mx_object_get_stats(&s1) == MX_OK &&
+    check("inspect: counts grew", query_system(MX_INFO_OBJECT_STATS, &s1, sizeof(s1), NULL) == MX_OK &&
           s1.live[MX_OBJ_TYPE_CHANNEL] >= s0.live[MX_OBJ_TYPE_CHANNEL] + 2 &&
           s1.created[MX_OBJ_TYPE_EVENT] > s0.created[MX_OBJ_TYPE_EVENT] && s1.live[MX_OBJ_TYPE_VMO] >= 1);
 
@@ -1203,7 +1263,7 @@ static void test_inspect(char *self) {
     mx_process_get_info(ph, &pi);
     int found = 0;
     uint32_t cn = 0;
-    if(st == MX_OK && mx_process_list_handles(pi.pid, recs, 256, &cn) == MX_OK)
+    if(st == MX_OK && query_process(pi.pid, MX_INFO_PROCESS_HANDLES, recs, sizeof(recs), &cn) == MX_OK)
         for(uint32_t i = 0; i < cn; i++)
             if(recs[i].koid == ic1.koid && recs[i].peer_koid == ic0.koid)
                 found = 1;
@@ -1214,7 +1274,7 @@ static void test_inspect(char *self) {
     int asleep = 0;
     for(int i = 0; i < 100 && !asleep; i++) {
         tn = 0;
-        if(mx_process_list_threads(pi.pid, th, 8, &tn) == MX_OK && tn == 1 && th[0].tid == pi.pid &&
+        if(query_process(pi.pid, MX_INFO_PROCESS_THREADS, th, sizeof(th), &tn) == MX_OK && tn == 1 && th[0].tid == pi.pid &&
            th[0].state == MX_THREAD_SLEEPING && strcmp(th[0].wait, "sleep") == 0 && th[0].timeout_ms >= 0)
             asleep = 1;
         else
@@ -1229,6 +1289,10 @@ static void test_inspect(char *self) {
     mx_process_kill(ph);
     int32_t status = 0;
     mx_process_wait(ph, MX_SEC(5), &status);
+    waitpid(pi.pid, NULL, 0);
+    check("inspect: how it ended is all that is left of it",
+          mx_process_get_info(ph, &pi) == MX_OK && (pi.flags & MX_TASK_EXITED) &&
+          mx_object_query(ph, MX_INFO_PROCESS_THREADS, th, sizeof(th), NULL, NULL) == MX_ERR_BAD_STATE);
     r = find_handle(0, ph, NULL);
     snprintf(want, sizeof(want), "pid=%d signal=9", pi.pid);
     check("inspect: an ended process", r && (r->signals & MX_SIGNAL_TERMINATED) && strcmp(r->info, want) == 0);
@@ -1236,10 +1300,9 @@ static void test_inspect(char *self) {
     check("inspect: peer gone: no peer koid, PEER_CLOSED", r && r->peer_koid == 0 && (r->signals & MX_SIGNAL_PEER_CLOSED));
     mx_handle_close(ph);
 
-    // A process that isn't there; a closed handle leaves the lists
-    n = 99;
-    check("inspect: no such process NOT_FOUND and count is zero",
-          mx_process_list_handles(99999, recs, 256, &n) == MX_ERR_NOT_FOUND && n == 0);
+    check("inspect: no such process NOT_FOUND",
+          query_process(99999, MX_INFO_PROCESS_HANDLES, recs, sizeof(recs), &n) == MX_ERR_NOT_FOUND);
+    // A closed handle leaves the lists
     mx_koid_t koid = iev.koid;
     mx_handle_close(ev);
     check("inspect: a closed event leaves both lists", find_handle(0, ev, NULL) == NULL && !object_listed(koid, NULL));
@@ -1247,15 +1310,6 @@ static void test_inspect(char *self) {
     mx_handle_close(tm);
     mx_handle_close(vmo);
 
-    // Processes
-    static mx_process_entry_t procs[128];
-    uint32_t np = 0;
-    int me = 0;
-    if(mx_system_list_processes(procs, 128, &np) == MX_OK)
-        for(uint32_t i = 0; i < np && i < 128; i++)
-            if(procs[i].pid == getpid() && strcmp(procs[i].name, "systest") == 0)
-                me = 1;
-    check("inspect: the process list has this program", me && np > 2);
     mx_obj_type_t t = 0;
     check("inspect: type names", strcmp(mx_obj_type_name(MX_OBJ_TYPE_VMO), "vmo") == 0 &&
           mx_obj_type_from_name("channel", &t) == MX_OK && t == MX_OBJ_TYPE_CHANNEL &&

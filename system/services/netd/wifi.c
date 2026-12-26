@@ -204,7 +204,7 @@ static void remember(const saved_network_t *network) {
 static int load_results(void) {
     uint32_t have = 0, total = 0;
     do {
-        netctl_wifi_results_t q = {have, NETCTL_WIFI_RESULTS_MAX};
+        netctl_range_t q = {have, NETCTL_RANGE_MAX};
         uint32_t count = 0;
         int e = kctl_call(NETCTL_WIFI_RESULTS, 0, &q, sizeof(q), results + have,
                           (uint32_t) ((WIFI_SCAN_RESULTS_MAX - have) * sizeof(results[0])),

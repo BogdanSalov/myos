@@ -2,7 +2,7 @@
 #define CLOCK_H
 
 #include <types.h>
-#include <fs/textbuf.h>
+#include <shared/object_info.h>
 
 /*
  * Time keeping (kernel/arch/x86_64/clock.c)
@@ -49,7 +49,7 @@ void udelay(uint64_t us);
 void ndelay(uint64_t ns);
 void mdelay(uint64_t ms);
 
-void clock_text(textbuf_t *t);
+void clock_info(mx_timer_info_t *i);    // its part of MX_INFO_TIMER
 
 // TSC of the other CPUs compared with the boot CPU's (kernel/arch/x86_64/smp.c starts them)
 struct cpu;

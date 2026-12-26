@@ -5,6 +5,7 @@
 
 #include <proc/kobject.h>
 #include <proc/handle.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <mm/kheap.h>
 #include <arch/x86_64/clock.h>
@@ -14,17 +15,17 @@
 
 static volatile uint64_t next_koid = 1024;
 
-// Every live object, for /proc/kobjects (a leaf lock). An object is listed
+// Every live object, for MX_INFO_OBJECTS (a leaf lock). An object is listed
 // from kobj_init until its last reference goes, before destroy
 static spinlock_t all_lock = SPINLOCK_INIT("kobject list");
-static kobject_t *all_first;
+static kobject_t *all_first, *all_last;     // the newest, the oldest
 static int all_count;
 static uint64_t created[KOBJ_TYPES];
 static int live[KOBJ_TYPES];
 
 static const char *type_names[KOBJ_TYPES] = {
     "none", "event", "timer", "channel", "vmo", "fd", "process", "thread", "surface",
-    "subject", "device", "irq", "dma", "port", "counter", "aspace",
+    "subject", "device", "irq", "dma", "port", "counter", "aspace", "system",
 };
 
 const char *kobj_type_name(uint32_t type) {
@@ -46,6 +47,8 @@ void kobj_init(kobject_t *o, uint32_t type, const kobject_ops_t *ops, uint32_t s
     o->all_next = all_first;
     if(all_first)
         all_first->all_prev = o;
+    else
+        all_last = o;
     all_first = o;
     all_count++;
     created[ti]++;
@@ -62,6 +65,8 @@ static void unlist(kobject_t *o) {
         all_first = o->all_next;
     if(o->all_next)
         o->all_next->all_prev = o->all_prev;
+    else
+        all_last = o->all_prev;
     o->all_next = o->all_prev = NULL;
     all_count--;
     live[o->type < KOBJ_TYPES ? o->type : 0]--;
@@ -337,64 +342,53 @@ void kobj_describe(kobject_t *o, kobj_desc_t *d) {
     d->info[sizeof(d->info) - 1] = 0;
 }
 
-typedef struct {
-    kobject_t *o;               // a reference of ours, NULL: it was going away
-    uint64_t koid;
-    uint32_t type;
-    uint32_t signals;
-    int refs, handles;
-} obj_line_t;
-
-void kobj_text(textbuf_t *t) {
-    uint64_t c[KOBJ_TYPES];
-    int l[KOBJ_TYPES];
-    // Copied under the lock (no allocation there) with a reference each,
-    // described and printed without it (describe may take other locks)
+void kobj_stats(info_buf_t *b) {
+    mx_object_stats_t *s = info_next(b);
+    if(s == NULL)
+        return;
     uint64_t f = spin_lock_irqsave(&all_lock);
-    int want = all_count + 16;
-    spin_unlock_irqrestore(&all_lock, f);
-    obj_line_t *lines = kmalloc(want * sizeof(obj_line_t));
-    int n = 0, total;
-    f = spin_lock_irqsave(&all_lock);
-    memcpy(c, created, sizeof(c));
-    memcpy(l, live, sizeof(l));
-    total = all_count;
-    for(kobject_t *o = all_first; o && lines && n < want; o = o->all_next) {
-        lines[n].o = kobj_tryget(o);
-        lines[n].koid = o->koid;
-        lines[n].type = o->type;
-        lines[n].signals = __atomic_load_n(&o->signals, __ATOMIC_RELAXED);
-        lines[n].refs = __atomic_load_n(&o->refs, __ATOMIC_RELAXED) - (lines[n].o != NULL);
-        lines[n].handles = __atomic_load_n(&o->handles, __ATOMIC_RELAXED);
-        n++;
+    for(int i = 0; i < KOBJ_TYPES; i++) {
+        s->live[i] = (uint32_t) live[i];
+        s->created[i] = created[i];
     }
+    s->total = (uint32_t) all_count;
     spin_unlock_irqrestore(&all_lock, f);
+}
 
-    tb_printf(t, "Type     Live    Created\n");
-    for(int i = 1; i < KOBJ_TYPES; i++)
-        tb_printf(t, "%-8s %-7d %lu\n", type_names[i], l[i], (unsigned long) c[i]);
-    tb_printf(t, "total    %d\n\n", total);
-    tb_printf(t, "Koid     Type     Refs  Handles Signals    Peer     Info\n");
-    // Oldest first (the list has the newest at the head); whole lines only
-    int i;
-    for(i = n - 1; i >= 0 && t->len + 160 < t->cap; i--) {
-        obj_line_t *x = &lines[i];
+// The next one towards the newest (o NULL: the oldest) that isn't going away,
+// referenced. all_lock held; o is in the list as long as somebody has a reference
+static kobject_t *newer(kobject_t *o) {
+    o = o ? o->all_prev : all_last;
+    while(o && kobj_tryget(o) == NULL)
+        o = o->all_prev;
+    return o;
+}
+
+void kobj_list(info_buf_t *b) {
+    uint64_t f = spin_lock_irqsave(&all_lock);
+    kobject_t *o = b->cap ? newer(NULL) : NULL;
+    while(o) {
+        spin_unlock_irqrestore(&all_lock, f);
+        // Without the lock: describe and get_signals may take others
+        mx_object_record_t *r = info_next(b);
         kobj_desc_t d;
-        memset(&d, 0, sizeof(d));
-        if(x->o)
-            kobj_describe(x->o, &d);
-        char peer[24];
-        if(d.peer)
-            snprintf(peer, sizeof(peer), "%lu", (unsigned long) d.peer);
-        else
-            strcpy(peer, "-");
-        tb_printf(t, "%-8lu %-8s %-5d %-7d 0x%08x %-8s %s\n", (unsigned long) x->koid, kobj_type_name(x->type),
-                  x->refs, x->handles, x->signals, peer, d.info);
+        kobj_describe(o, &d);
+        r->koid = o->koid;
+        r->type = o->type;
+        r->ref_count = (uint32_t) __atomic_load_n(&o->refs, __ATOMIC_RELAXED) - 1;
+        r->handle_count = (uint32_t) __atomic_load_n(&o->handles, __ATOMIC_RELAXED);
+        r->signals = __atomic_load_n(&o->signals, __ATOMIC_RELAXED);
+        r->peer_koid = d.peer;
+        memcpy(r->info, d.info, sizeof(r->info));
+
+        f = spin_lock_irqsave(&all_lock);
+        kobject_t *next = b->count < b->cap ? newer(o) : NULL;
+        spin_unlock_irqrestore(&all_lock, f);
+        kobj_put(o);            // the last reference may go here
+        o = next;
+        f = spin_lock_irqsave(&all_lock);
     }
-    if(i >= 0 || n < total)
-        tb_printf(t, "... %d more\n", i + 1 + (total - n));
-    // The last reference may go here (no locks held)
-    for(int j = 0; j < n; j++)
-        kobj_put(lines[j].o);
-    kfree(lines);
+    if(b->count == b->cap && (uint32_t) all_count > b->cap)
+        b->count = (uint32_t) all_count;
+    spin_unlock_irqrestore(&all_lock, f);
 }

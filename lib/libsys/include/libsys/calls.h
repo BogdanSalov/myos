@@ -264,8 +264,8 @@ mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *o
  * parent's. A rule that closes what the rule around it opens needs plain 8.3
  * names in its path (MX_ERR_INVALID_ARGS): FAT knows long ones by a second name.
  *
- * Signals, /proc/<pid>/{fd,maps,handles,cwd,threads} and terminals (/dev/pts)
- * of another subject are open only to the subjects it was derived from
+ * Signals, process_open, /proc/<pid>/{fd,maps,handles,cwd,threads} and terminals
+ * (/dev/pts) of another subject are open only to the subjects it was derived from
  */
 typedef struct mx_subject_rule {
     const char *path;               // absolute
@@ -284,15 +284,6 @@ typedef struct mx_subject_args {
     uint32_t reserved;
     char name[MX_SUBJECT_NAME_MAX];
 } mx_subject_args_t;
-
-typedef struct mx_subject_info {
-    mx_koid_t koid;
-    mx_koid_t parent_koid;          // 0: the system's subject
-    uint64_t badge;
-    uint32_t privs;
-    uint32_t num_rules;
-    char name[MX_SUBJECT_NAME_MAX];
-} mx_subject_info_t;
 
 mx_status_t mx_subject_self(mx_handle_t *out);
 mx_status_t mx_subject_create(const mx_subject_args_t *args, mx_handle_t *out);
@@ -328,21 +319,25 @@ mx_status_t mx_waitset_wait(mx_waitset_t *ws, mx_duration_t timeout, mx_wait_res
                             uint32_t max, uint32_t *count);
 
 /*
- * --- Inspection: the kernel's view of objects and handles ------------------
- * Read from /proc (/proc/<pid>/handles, /proc/kobjects, /proc/<pid>/status),
- * so any process can look at any other. The list calls fill at most max
- * entries and set count to how many there are (more than max: call again
- * with a bigger array). list_handles: pid 0 = the caller; MX_ERR_NOT_FOUND
- * when there is no such process. object_list: every live object, oldest
- * first (the kernel stops listing after a few thousand)
+ * --- Questions ------------------------------------------------------------
+ * query: what the kernel tells about an object. topic: MX_INFO_* of object_info.h,
+ * which also says for which type of object it is and what record it gives.
+ * buf gets one record, or as many of a list as fit in size bytes; actual: how many it got,
+ * avail: how many there are now (more than actual: again with more room). Both may be
+ * NULL. MX_RIGHT_READ (MX_INFO_OBJECT: none); MX_HANDLE_INVALID: the caller's own
+ * process or subject. MX_ERR_BUFFER_TOO_SMALL: no room for the one record,
+ * MX_ERR_BAD_STATE: about a process that has not started or is gone.
+ * The mx_*_get_info calls are the same for one topic each.
+ *
+ * system_open: the object of the whole machine (memory, CPUs, processes, disks...),
+ * MX_PRIV_INSPECT. process_open: a process that runs, by its pid, with
+ * MX_RIGHTS_PROCESS. MX_ERR_NOT_FOUND; MX_ERR_ACCESS_DENIED: neither the caller's subject
+ * nor one derived from it
  */
-mx_status_t mx_process_list_handles(int32_t pid, mx_handle_record_t *out, uint32_t max, uint32_t *count);
-// The threads of pid (0: the caller), main first, from /proc/<pid>/threads
-mx_status_t mx_process_list_threads(int32_t pid, mx_thread_record_t *out, uint32_t max, uint32_t *count);
-mx_status_t mx_object_get_stats(mx_object_stats_t *out);
-mx_status_t mx_object_list(mx_object_record_t *out, uint32_t max, uint32_t *count);
-// Processes (pid and name), in /proc's order
-mx_status_t mx_system_list_processes(mx_process_entry_t *out, uint32_t max, uint32_t *count);
+mx_status_t mx_object_query(mx_handle_t h, uint32_t topic, void *buf, uint64_t size,
+                            uint32_t *actual, uint32_t *avail);
+mx_status_t mx_system_open(mx_handle_t *out);
+mx_status_t mx_process_open(mx_handle_t system, int32_t pid, mx_handle_t *out);
 // "event", "channel"... ("?" for an unknown type); and back (MX_ERR_INVALID_ARGS)
 const char *mx_obj_type_name(mx_obj_type_t type);
 mx_status_t mx_obj_type_from_name(const char *name, mx_obj_type_t *out);

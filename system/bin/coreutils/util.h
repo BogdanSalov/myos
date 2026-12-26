@@ -10,11 +10,12 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <errno.h>
-#include <proctext.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <time.h>
 #include <myos.h>
+#include <libsys.h>
+#include <handle.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -57,12 +58,35 @@ static inline void fmt_bar(char *out, int width, int percent) {
     out[width + 2] = 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* /proc: the system information comes from text files                       */
-/* ------------------------------------------------------------------------- */
+/*
+ * What the kernel tells about the whole system (topics of object_info.h), for the
+ * commands linked with libsys and libmyos. They fail with errno: EPERM without
+ * the right to look (MX_PRIV_INSPECT)
+ */
+static inline mx_handle_t system_handle(void) {
+    static mx_handle_t system;
+    if(system == MX_HANDLE_INVALID)
+        errno = mx_status_to_errno(mx_system_open(&system));
+    return system;
+}
 
-// The text helpers (read_text, text_field, text_num, parse_dec...), proc_sysinfo,
-// proc_list and proc_memmap are in lib/libproctext (proctext.h)
+// One record: 0, or -1
+static inline int system_info(uint32_t topic, void *record) {
+    mx_handle_t system = system_handle();
+    if(system == MX_HANDLE_INVALID)
+        return -1;
+    mx_status_t st = mx_object_query(system, topic, record, MX_INFO_RECORD_SIZE(topic), NULL, NULL);
+    if(st != MX_OK)
+        errno = mx_status_to_errno(st);
+    return st == MX_OK ? 0 : -1;
+}
+
+// A whole list (malloc'ed), NULL on error
+static inline void *system_list(uint32_t topic, uint32_t *count) {
+    mx_handle_t system = system_handle();
+    *count = 0;
+    return system == MX_HANDLE_INVALID ? NULL : h_query_list(system, topic, count);
+}
 
 // Canonical hex dump: "00000010  01 02 ... |text|". base: offset printed for buf[0]
 static inline void hex_dump(unsigned char *buf, long len, long base) {

@@ -33,8 +33,8 @@ static int my_tid() {
     return (int) syscall(SYS_GETTID, 0, 0, 0, 0, 0);
 }
 
-static h_info_t info_of(int h) {
-    h_info_t in;
+static mx_object_info_t info_of(int h) {
+    mx_object_info_t in;
     memset(&in, 0, sizeof(in));
     if(h_info(h, &in) < 0)
         in.type = 0xFFFF;
@@ -42,7 +42,7 @@ static h_info_t info_of(int h) {
 }
 
 static int closed(int h) {
-    h_info_t in;
+    mx_object_info_t in;
     return h_info(h, &in) == -1 && errno == EBADF;
 }
 
@@ -53,7 +53,7 @@ static int spawn_mode(char *self, char *mode, char *arg, int32_t *hv, uint32_t n
 }
 
 // Waits for TERMINATED (at most ms) and gives the info; 0 if it didn't end
-static int wait_end(int h, int ms, h_process_info_t *pi) {
+static int wait_end(int h, int ms, mx_process_info_t *pi) {
     uint32_t obs = 0;
     if(h_wait_one(h, H_SIGNAL_TERMINATED, ms * 1000000LL, &obs) < 0 || !(obs & H_SIGNAL_TERMINATED))
         return 0;
@@ -164,9 +164,9 @@ int task_child(int argc, char **argv) {
 
 static void test_self() {
     int p = h_process_self(), p2 = h_process_self(), t = h_thread_self();
-    h_info_t pi = info_of(p), ti = info_of(t);
-    h_process_info_t ppi;
-    h_thread_info_t tti;
+    mx_object_info_t pi = info_of(p), ti = info_of(t);
+    mx_process_info_t ppi;
+    mx_thread_info_t tti;
     check("task: process_self is a process handle with its rights",
           p > 2048 && pi.type == H_TYPE_PROCESS && pi.rights == H_RIGHTS_PROCESS &&
           info_of(p2).koid == pi.koid && pi.signals == 0);
@@ -207,7 +207,7 @@ static void test_thread_end() {
     while(__atomic_load_n(&out[0], __ATOMIC_SEQ_CST) == -1)
         sleep_ms(1);
     int h = out[0];
-    h_thread_info_t ti;
+    mx_thread_info_t ti;
     int alive = h_thread_info(h, &ti) == 0 && ti.flags == 0 && !(info_of(h).signals & H_SIGNAL_TERMINATED);
     uint32_t obs = 0;
     int r = h_wait_one(h, H_SIGNAL_TERMINATED, 3000000000LL, &obs);
@@ -224,7 +224,7 @@ static void test_thread_end() {
 
 static void test_spawn_wait(char *self) {
     // TERMINATED and the exit code through the handle; the zombie goes with the handle
-    h_process_info_t pi;
+    mx_process_info_t pi;
     int h = spawn_mode(self, "exit", "7", NULL, 0);
     int ok = h > 0 && wait_end(h, 3000, &pi) && WIFEXITED(pi.status) && WEXITSTATUS(pi.status) == 7;
     int pid = pi.pid;
@@ -268,7 +268,7 @@ static void test_spawn_wait(char *self) {
 }
 
 static void test_spawn_kill(char *self) {
-    h_process_info_t pi;
+    mx_process_info_t pi;
     int h = spawn_mode(self, "spin", NULL, NULL, 0);
     sleep_ms(50);
     int alive = h > 0 && h_process_info(h, &pi) == 0 && pi.flags == 0;
@@ -317,7 +317,7 @@ static void test_spawn_handles(char *self) {
     int r = h_wait_one(ch[0], H_SIGNAL_READABLE, 3000000000LL, NULL);
     if(r == 0)
         r = h_channel_read(ch[0], buf, sizeof(buf), got, 2, &nb, &nh);
-    h_process_info_t pi, pi2;
+    mx_process_info_t pi, pi2;
     int ended = wait_end(h, 3000, &pi);
     uint32_t obs = 0;
     check("task: the child gets its handles in order, talks on the channel, signals the event",
@@ -395,7 +395,7 @@ static void test_new_session(char *self) {
     int bad = h_process_spawn(self, argv, NULL, NULL, 0, H_SPAWN_NEW_SESSION);
     int notty = bad == -1 && errno == ENOTTY;
     int h = -1;
-    h_process_info_t pi;
+    mx_process_info_t pi;
     int ok = 0;
     if(openpty(&m, &sl, NULL, NULL, NULL) == 0) {
         dup2(sl, 0);

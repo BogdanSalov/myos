@@ -9,6 +9,7 @@
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
 #include <drivers/pit.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <proc/sched.h>
 #include <boot_info.h>
@@ -278,69 +279,53 @@ void nmi_handler(struct regs *r) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* /proc/timer, /proc/interrupts                                             */
+/* What is told about them (kernel/include/proc/info.h)                      */
 /* ------------------------------------------------------------------------- */
 
-void timer_text(textbuf_t *t) {
-    clock_text(t);
-    tb_printf(t, "Event timer:     %s\n", timer_mode_name());
-    if(lapic_hz)
-        tb_printf(t, "Local APIC timer: %lu Hz\n", (unsigned long) lapic_hz);
-    tb_printf(t, "IPI self test:   %s\n", ipi_test_ok ? "ok" : (apic_enabled() ? "failed" : "no local APIC"));
-    tb_printf(t, "Watchdog:        %s, %lu NMIs\n", watchdog_on ? "on" : "off", (unsigned long) nmis);
-    uint64_t now = clock_ns();
-    tb_printf(t, "CPUs:            %d known, %d running\n", cpu_count(), cpu_online_count());
-    for(int i = 0; i < cpu_count(); i++) {
-        cpu_t *c = get_cpu(i);
-        if(!c->online) {
-            tb_printf(t, "CPU %d:           APIC id %u, not started\n", c->id, c->apic_id);
+_Static_assert(MX_TSC_IN_STEP == TSC_SYNC_OK && MX_TSC_ADJUSTED == TSC_SYNC_ADJUSTED &&
+               MX_TSC_FAILED == TSC_SYNC_FAILED, "MX_TSC_* are the values of cpu_t.tsc_sync");
+
+void timer_info(info_buf_t *b) {
+    mx_timer_info_t *i = info_next(b);
+    if(i == NULL)
+        return;
+    clock_info(i);
+    hpet_info(i);
+    strncpy(i->event_timer, timer_mode_name(), sizeof(i->event_timer) - 1);
+    i->lapic_hz = lapic_hz;
+    i->flags |= (apic_enabled() ? MX_TIMER_LOCAL_APIC : 0) | (ipi_test_ok ? MX_TIMER_IPI_OK : 0) |
+                (watchdog_on ? MX_TIMER_WATCHDOG : 0);
+    i->nmis = nmis;
+}
+
+void interrupts_list(info_buf_t *b) {
+    for(int v = 0; v < MAX_INTERRUPTS; v++) {
+        uint64_t total = 0;
+        for(int i = 0; i < cpu_count(); i++)
+            total += get_cpu(i)->vec_irqs[v];
+        // (the timer is there even before it ticks)
+        if(total == 0 && !(vector_name[v] && (v == IRQ_LOCAL_TIMER || v == IRQ_VECTOR_BASE)))
             continue;
-        }
-        tb_printf(t, "CPU %d:           APIC id %u, %lu timer interrupts, %lu interrupts, idle %lu ms",
-                  c->id, c->apic_id, (unsigned long) c->timer_irqs, (unsigned long) c->irqs,
-                  (unsigned long) (c->idle_ns / NSEC_PER_MSEC));
-        if(c->next_event > now)
-            tb_printf(t, ", next event in %lu us", (unsigned long) ((c->next_event - now) / 1000));
-        tb_printf(t, "\n");
-        tb_printf(t, "                 package %u, core %u, thread %u%s\n", c->package_id, c->core_id, c->smt_id,
-                  c->smt_threads > 1 ? " (hyper-threading)" : "");
-        if(c->tsc_sync != TSC_SYNC_NONE)
-            tb_printf(t, "                 TSC %s (adjusted by %ld, skew %ld, round trip %lu cycles)\n",
-                      c->tsc_sync == TSC_SYNC_OK ? "in step" : c->tsc_sync == TSC_SYNC_ADJUSTED ? "moved into step" :
-                      "NOT in step", (long) c->tsc_adjusted, (long) c->tsc_skew, (unsigned long) c->tsc_rtt);
-        // The reader's own CPU: preemption and locks of this very read
-        process_t *p = c->current ? thread_proc(c->current) : NULL;
-        tb_printf(t, "                 running %s, preempt count %d, spinlocks held %d\n",
-                  p ? p->name : "-", c->preempt_count, c->locks_held);
+        mx_interrupt_record_t *r = info_next(b);
+        if(r == NULL)
+            continue;
+        r->vector = (uint32_t) v;
+        r->target_cpu = irq_get_cpu((uint8_t) v);
+        if(vector_name[v])
+            strncpy(r->name, vector_name[v], sizeof(r->name) - 1);
+        r->count = total;
     }
 }
 
-void interrupts_text(textbuf_t *t) {
-    // A column per CPU (counted by the CPU that took the interrupt) and the CPU
-    // a device interrupt is sent to now (kernel/arch/x86_64/apic.c irq_balance)
-    int n = cpu_count();
-    tb_printf(t, "Vector  Total       ");
-    for(int i = 0; i < n; i++)
-        if(get_cpu(i)->online)
-            tb_printf(t, " CPU%-7d", i);
-    tb_printf(t, " To   Source\n");
-    for(int v = 0; v < MAX_INTERRUPTS; v++) {
-        uint64_t total = 0;
-        for(int i = 0; i < n; i++)
-            total += get_cpu(i)->vec_irqs[v];
-        if(total == 0 && v != IRQ_LOCAL_TIMER && v != IRQ_VECTOR_BASE)
-            continue;
-        if(total == 0 && !vector_name[v])
-            continue;
-        tb_printf(t, "0x%02x    %-12lu", v, (unsigned long) total);
-        for(int i = 0; i < n; i++)
-            if(get_cpu(i)->online)
-                tb_printf(t, " %-10lu", (unsigned long) get_cpu(i)->vec_irqs[v]);
-        int to = irq_get_cpu((uint8_t) v);
-        if(to >= 0)
-            tb_printf(t, " %-4d", to);
-        else
-            tb_printf(t, " -   ");
-        tb_printf(t, " %s\n", vector_name[v] ? vector_name[v] : "");
-    }
+void interrupt_counts_list(info_buf_t *b) {
+    for(int v = 0; v < MAX_INTERRUPTS; v++)
+        for(int i = 0; i < cpu_count(); i++) {
+            uint64_t n = get_cpu(i)->vec_irqs[v];
+            mx_interrupt_count_record_t *r = n ? info_next(b) : NULL;
+            if(r) {
+                r->vector = (uint32_t) v;
+                r->cpu = (uint32_t) i;
+                r->count = n;
+            }
+        }
 }

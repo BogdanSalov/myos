@@ -15,6 +15,7 @@
  */
 
 #include <drivers/device.h>
+#include <proc/info.h>
 #include <shared/string.h>
 #include <fs/vfs.h>
 #include <fs/devfs.h>
@@ -67,7 +68,18 @@ int get_dev_id_by_name(char *name) {
     return d ? d->id : -1;
 }
 
-const char *device_type_name(int type) {
-    static const char *names[] = {"floppy", "ide", "ahci", "nvme", "usb"};
-    return (type >= 0 && type < 5) ? names[type] : "?";
+void disks_list(info_buf_t *b) {
+    static const char *drivers[] = {"floppy", "ide", "ahci", "nvme", "usb"};    // DEV_*
+    for(int i = 0; i < MAX_DEVICES; i++) {
+        device_t *d = devices[i];
+        mx_disk_record_t *r = d ? info_next(b) : NULL;
+        if(r == NULL)
+            continue;
+        strncpy(r->name, d->mount, sizeof(r->name) - 1);
+        strncpy(r->driver, d->type >= 0 && d->type < 5 ? drivers[d->type] : "?", sizeof(r->driver) - 1);
+        strncpy(r->filesystem, d->fsname, sizeof(r->filesystem) - 1);
+        strncpy(r->model, d->model, sizeof(r->model) - 1);
+        r->size = d->sectors * 512;
+        r->sector_size = d->block_size;
+    }
 }

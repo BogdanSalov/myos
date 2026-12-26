@@ -3,7 +3,6 @@
 
 #include <types.h>
 #include <arch/x86_64/idt.h>
-#include <fs/textbuf.h>
 #include <arch/x86_64/percpu.h>
 
 /*
@@ -43,8 +42,10 @@ int timer_is_tick(uint64_t vector);
 void watchdog_start();
 void nmi_handler(struct regs *r);
 
-void timer_text(textbuf_t *t);
-void interrupts_text(textbuf_t *t);
+struct info_buf;
+void timer_info(struct info_buf *b);        // MX_INFO_TIMER
+void interrupts_list(struct info_buf *b);   // MX_INFO_INTERRUPTS
+void interrupt_counts_list(struct info_buf *b); // MX_INFO_INTERRUPT_COUNTS
 void irq_count(uint64_t vector);
 void irq_set_name(uint64_t vector, const char *name);
 

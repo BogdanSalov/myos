@@ -262,7 +262,8 @@ struct device;
 void vfs_mount_disk(struct device *dev);
 int vfs_mount(const char *path, fs_type_t *type, const char *source, void *data);
 int vfs_unmount(const char *path);
-int vfs_mount_info(int index, mount_t *out);    // 1: *out filled, 0: no more mounts
+struct info_buf;
+void vfs_mounts_list(struct info_buf *b);       // MX_INFO_MOUNTS
 uint64_t vfs_mount_dev(mount_t *m);             // st_dev of its files
 // A mount that has no path (pipes): its vnodes are reached only through open files
 mount_t *vfs_kern_mount(fs_type_t *type, const char *source, void *data);

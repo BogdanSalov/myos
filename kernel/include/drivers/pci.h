@@ -18,7 +18,6 @@
 #define PCI_H
 
 #include <types.h>
-#include <fs/textbuf.h>
 
 #define PCI_MAX_DEVICES 256
 
@@ -80,8 +79,9 @@ int pci_register_driver(pci_driver_t *drv);
 void pci_init();
 int pci_count();
 pci_dev_t *pci_get(int index);
+// "00:04.0", its file in /dev/pci (with the segment in front if that is not 0)
+void pci_dev_name(const pci_dev_t *d, char *out, int len);
 pci_dev_t *pci_find_class(uint8_t class_code, uint8_t subclass, int from);
-const char *pci_class_name(uint8_t class_code, uint8_t subclass, uint8_t progif);
 
 // Configuration space (segment 0 through the I/O ports, any segment with ECAM)
 uint32_t pci_config_read32(uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func, uint16_t off);
@@ -116,9 +116,5 @@ void pci_irq_detach(pci_dev_t *d, uint8_t vector);
 void pci_stop_dma(pci_dev_t *d);
 int pci_can_reset(pci_dev_t *d);
 int pci_reset_function(pci_dev_t *d);   // function level reset: 0 or -1. Sleeps
-
-// Text of /proc/pci/devices and /proc/pci/<device>
-void pci_text_list(textbuf_t *t);
-void pci_text_device(textbuf_t *t, int index);
 
 #endif

@@ -23,11 +23,8 @@ int block_flush(device_t *dev);
 void block_invalidate(device_t *dev);
 void block_init();
 
-// Statistics (/proc/meminfo-like text in /proc/disks)
-typedef struct {
-    uint64_t hits, misses, reads, writes;   // reads/writes: requests to the drivers
-    uint32_t entries, used;
-} block_stats_t;
-void block_get_stats(block_stats_t *s);
+// MX_INFO_DISK_CACHE
+struct info_buf;
+void disk_cache_info(struct info_buf *b);
 
 #endif

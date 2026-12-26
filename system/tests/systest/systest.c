@@ -42,7 +42,6 @@
 #include <handle.h>
 #include <myos.h>
 #include <myos_paths.h>
-#include <proctext.h>
 #include <libsys.h>
 
 /*
@@ -68,6 +67,17 @@ void test_ports(void (*check)(char *what, int ok));
 int driver_bench(const char *self, const char *mode);
 int subject_child(int argc, char **argv);
 void test_wpa2(void (*check)(char *what, int ok));
+
+// A file of /proc into buf, "" if it can't be read
+static void read_text(const char *path, char *buf, int max) {
+    int fd = open(path, O_RDONLY), len = 0;
+    long n;
+    while(fd >= 0 && len < max - 1 && (n = read(fd, buf + len, max - 1 - len)) > 0)
+        len += (int) n;
+    if(fd >= 0)
+        close(fd);
+    buf[len] = 0;
+}
 
 static int strstr_simple(char *text, char *word) {
     int n = strlen(word);
@@ -106,23 +116,20 @@ int arch_prctl(int code, unsigned long addr);   // in musl, without a prototype
 
 /*
  * Free memory and the used kernel heap, for the checks that nothing is lost.
- * Without malloc or stdio (proc_sysinfo has both): the C library's heap is made
- * of mappings, and one more of them would count as a loss
+ * Without malloc or stdio: the C library's heap is made of mappings, and one more
+ * of them would count as a loss
  */
-static void mem_info(sysinfo_t *s) {
-    static char text[2048];
-    int fd = open("/proc/meminfo", O_RDONLY);
-    long n = fd < 0 ? 0 : read(fd, text, sizeof(text) - 1);
-    if(fd >= 0)
-        close(fd);
-    text[n > 0 ? n : 0] = 0;
-    s->mem_free_kb = text_num(text, "MemFree");
-    s->kernel_heap_used_kb = text_num(text, "KernelHeapUsed");
+static void mem_info(mx_memory_info_t *s) {
+    mx_handle_t system = MX_HANDLE_INVALID;
+    memset(s, 0, sizeof(*s));
+    mx_system_open(&system);
+    mx_object_query(system, MX_INFO_MEMORY, s, sizeof(*s), NULL, NULL);
+    mx_handle_close(system);
 }
 
 // The heap is given in whole KB: a few bytes of another program can turn the last one
-static int nothing_lost(const sysinfo_t *before, const sysinfo_t *after) {
-    return after->mem_free_kb >= before->mem_free_kb && after->kernel_heap_used_kb <= before->kernel_heap_used_kb + 1;
+static int nothing_lost(const mx_memory_info_t *before, const mx_memory_info_t *after) {
+    return after->free_kb >= before->free_kb && after->kernel_heap_used_kb <= before->kernel_heap_used_kb + 1;
 }
 
 /*
@@ -139,7 +146,7 @@ static void __attribute__((noinline)) touch_own_memory() {
 }
 
 // The kernel frees the last program that ended a moment later: waits for that
-static void mem_settled(const sysinfo_t *before, sysinfo_t *after) {
+static void mem_settled(const mx_memory_info_t *before, mx_memory_info_t *after) {
     for(int i = 0; i < 20; i++) {
         mem_info(after);
         if(nothing_lost(before, after))
@@ -289,7 +296,7 @@ static void test_files() {
 
 static void test_spawn(char *self) {
     // 100 programs one after the other: the memory must be the same afterwards
-    sysinfo_t before, after;
+    mx_memory_info_t before, after;
     mem_info(&before);
     int ok = 1;
     for(int i = 0; i < 100 && ok; i++) {
@@ -301,7 +308,7 @@ static void test_spawn(char *self) {
     mem_settled(&before, &after);
     check("spawn + waitpid 100 times, exit code 7", ok);
     printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
-           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.free_kb, (unsigned long) after.free_kb,
            (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
     check("no memory lost", nothing_lost(&before, &after));
 
@@ -565,7 +572,7 @@ static void test_fork() {
     signal(SIGTERM, SIG_DFL);
     
     // Copy-on-write: a child of a program with 4MB of heap costs much less than 4MB
-    sysinfo_t before, after;
+    mx_memory_info_t before, after;
     char *big = (char *) malloc(4 * 1024 * 1024);
     if(big)
         memset(big, 'b', 4 * 1024 * 1024);
@@ -582,8 +589,8 @@ static void test_fork() {
     mem_info(&after);
     write(fds[1], "x", 1);
     close(fds[1]);
-    printf("fork with 4MB of heap: %lu KB used\n", (unsigned long) (before.mem_free_kb - after.mem_free_kb));
-    check("fork: pages shared, not copied", big && pid > 0 && before.mem_free_kb - after.mem_free_kb < 1024);
+    printf("fork with 4MB of heap: %lu KB used\n", (unsigned long) (before.free_kb - after.free_kb));
+    check("fork: pages shared, not copied", big && pid > 0 && before.free_kb - after.free_kb < 1024);
     check("fork: child reads the shared heap", fork_wait(pid) == 0);
     free(big);
     
@@ -601,7 +608,7 @@ static void test_fork() {
     mem_settled(&before, &after);
     check("fork + waitpid 50 times", ok);
     printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
-           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.free_kb, (unsigned long) after.free_kb,
            (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
     check("fork: no memory lost", nothing_lost(&before, &after));
 }
@@ -764,7 +771,7 @@ static void test_exec(char *self) {
     check("execvp searches PATH", fork_wait(pid) == 13);
 
     // exec from a child with a big heap: the old address space is freed
-    sysinfo_t before, after;
+    mx_memory_info_t before, after;
     mem_info(&before);
     int ok = 1;
     for(int i = 0; i < 30 && ok; i++) {
@@ -783,7 +790,7 @@ static void test_exec(char *self) {
     mem_settled(&before, &after);
     check("fork + exec + waitpid 30 times", ok);
     printf("free memory %lu KB -> %lu KB, kernel heap used %lu KB -> %lu KB\n",
-           (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+           (unsigned long) before.free_kb, (unsigned long) after.free_kb,
            (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
     check("exec: no memory lost", nothing_lost(&before, &after));
 }
@@ -1193,7 +1200,7 @@ static void test_io(char *self) {
     close(fd);
 
     // tmpfs: 1MB file, the memory comes back when it is deleted
-    sysinfo_t before, after;
+    mx_memory_info_t before, after;
     mem_info(&before);
     FILE *f = fopen("/tmp/systest.bin", "w");
     char *big = (char *) malloc(1024 * 1024);
@@ -1213,31 +1220,30 @@ static void test_io(char *self) {
     check("tmpfs mkdir, remove", mkdir("/tmp/systest.d", 0755) == 0 && remove("/tmp/systest.d") == 0 &&
           remove("/tmp/systest.bin") == 0);
     mem_settled(&before, &after);
-    check("tmpfs memory released", after.mem_free_kb >= before.mem_free_kb);
+    check("tmpfs memory released", after.free_kb >= before.free_kb);
 }
 
 /*
  * PCI and ACPI files
  */
 static void test_hw() {
-    static char text[4096];
-    FILE *f = fopen("/proc/pci/devices", "r");
-    int n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
-    text[n] = 0;
-    if(f)
-        fclose(f);
-    check("/proc/pci/devices", n > 0 && strncmp(text, "0000:00:00.0 ", 13) == 0);
+    static mx_device_info_t devs[64];
+    static mx_firmware_table_record_t tables[64];
+    mx_handle_t system = MX_HANDLE_INVALID;
+    uint32_t ndevs = 0, ntables = 0;
+    mx_system_open(&system);
+    mx_object_query(system, MX_INFO_DEVICES, devs, sizeof(devs), &ndevs, NULL);
+    mx_object_query(system, MX_INFO_FIRMWARE_TABLES, tables, sizeof(tables), &ntables, NULL);
+    mx_handle_close(system);
+    check("the devices of the machine: the host bridge first", ndevs > 0 && strcmp(devs[0].name, "pci/00:00.0") == 0);
     unsigned char cfg[256];
     int fd = open("/dev/pci/00:00.0", O_RDONLY);
     long got = (fd >= 0) ? read(fd, cfg, sizeof(cfg)) : -1;
     if(fd >= 0)
         close(fd);
-    // The vendor id of the first line is the first two bytes of the configuration space
-    char want[5];
-    snprintf(want, sizeof(want), "%02x%02x", cfg[1], cfg[0]);
-    check("/dev/pci configuration space", got == 256 && strncmp(text + 13, want, 4) == 0);
+    check("/dev/pci configuration space", got == 256 && devs[0].pci.vendor == (cfg[1] << 8 | cfg[0]));
     check("/dev/pci is read only", open("/dev/pci/00:00.0", O_WRONLY | O_CREAT | O_TRUNC, 0644) < 0 && errno == EACCES);
-    if(path_type("/proc/acpi/info") == STAT_FILE) {
+    if(ntables) {
         unsigned char sig[8];
         fd = open("/dev/acpi/RSDP", O_RDONLY);
         got = (fd >= 0) ? read(fd, sig, 8) : -1;
@@ -1252,11 +1258,7 @@ static void test_hw() {
     }
     // Disks with interrupts (MSI/MSI-X): the interrupts must arrive
     static char disks[4096];
-    f = fopen("/proc/disks", "r");
-    n = f ? (int) fread(disks, 1, sizeof(disks) - 1, f) : 0;
-    disks[n > 0 ? n : 0] = 0;
-    if(f)
-        fclose(f);
+    read_text("/proc/disks", disks, sizeof(disks));
     if(strstr_simple(disks, "interrupts: MSI"))
         check("disk interrupts (MSI) arrive", !strstr_simple(disks, " 0 received"));
 }
@@ -1310,18 +1312,8 @@ static void test_tree() {
         fclose(f);
     check("/proc/kmsg", n > 0 && text[0] == '<' && strstr_simple(text, "MyOS"));
 
-    // Removed system calls: sysinfo, proclist, memmap come from /proc now
     check("unknown system call gives ENOSYS", syscall(999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS &&
           syscall(1999, 0, 0, 0, 0, 0) == -1 && errno == ENOSYS && syscall(-1, 0, 0, 0, 0, 0) == -1);
-    sysinfo_t si;
-    check("sysinfo from /proc", proc_sysinfo(&si) == 0 && si.mem_total_kb > 0 && si.nproc > 0);
-    procinfo_t pl[32];
-    int np = proc_list(pl, 32), me = 0;
-    for(int i = 0; i < np; i++)
-        me += pl[i].pid == getpid();
-    check("proclist from /proc", np > 1 && me == 1);
-    memregion_t mr[32];
-    check("memmap from /proc", proc_memmap(mr, 32) > 0 && mr[0].length > 0);
 }
 
 /*
@@ -1860,7 +1852,7 @@ static void test_dynamic(char *self) {
           code == 0 && strstr_simple(out, "dyntest: 0 failed"));
 
     // spawn (the shell's way) of a dynamic program, 20 times: no memory lost
-    sysinfo_t before, after;
+    mx_memory_info_t before, after;
     mem_info(&before);
     int ok20 = 1;
     for(int i = 0; i < 20 && ok20; i++) {
@@ -1874,7 +1866,7 @@ static void test_dynamic(char *self) {
           nothing_lost(&before, &after));
     if(!nothing_lost(&before, &after))
         printf("  free %lu -> %lu KB, kernel heap %lu -> %lu KB\n",
-               (unsigned long) before.mem_free_kb, (unsigned long) after.mem_free_kb,
+               (unsigned long) before.free_kb, (unsigned long) after.free_kb,
                (unsigned long) before.kernel_heap_used_kb, (unsigned long) after.kernel_heap_used_kb);
 
     // The linker as a command maps the program itself (ld.so <program> <args>)
@@ -1886,7 +1878,7 @@ static void test_dynamic(char *self) {
     // The commands are musl programs too, with libraries of /system/libs
     char *argv3[] = { "/system/bin/uptime", NULL };
     code = run_output(argv3, out, sizeof(out));
-    check("a command with a /system/libs library (uptime: libproctext.so)",
+    check("a command with a /system/libs library (uptime: libmyos.so)",
           code == 0 && strncmp(out, "up ", 3) == 0 && strstr_simple(out, " processes, free memory "));
 
     // A missing interpreter: execve fails with ENOENT, the caller goes on
@@ -2647,14 +2639,14 @@ static int write_file(char *path, char *text) {
 static void test_lazy_brk(void) {
     int pid = fork();
     if(pid == 0) {
-        sysinfo_t before, reserved;
+        mx_memory_info_t before, reserved;
         mem_info(&before);
         char *base = raw_sbrk(8 * MB);
         if(base == (void *)-1)
             exit(1);
         mem_info(&reserved);
         volatile char *last = base + 8 * MB - 1;
-        int ok = reserved.mem_free_kb + 256 >= before.mem_free_kb && *last == 0;
+        int ok = reserved.free_kb + 256 >= before.free_kb && *last == 0;
         *last = 42;
         // First touch by a kernel copy, then shrink and re-reserve.
         int fd[2];
@@ -2680,14 +2672,14 @@ static void test_lazy_brk(void) {
 
 static void test_mmap(char *self) {
     test_lazy_brk();
-    sysinfo_t s0, s1, s2;
+    mx_memory_info_t s0, s1, s2;
     // Anonymous private memory: pages come on the first touch
     mem_info(&s0);
     char *p = mmap(NULL, 8 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     mem_info(&s1);
     check("mmap anonymous 8MB", p != MAP_FAILED && (unsigned long) p >= 0x100000000000UL &&
           ((unsigned long) p & 4095) == 0);
-    check("mmap: pages given on the first touch", s0.mem_free_kb - s1.mem_free_kb < 256);
+    check("mmap: pages given on the first touch", s0.free_kb - s1.free_kb < 256);
     if(p == MAP_FAILED)
         return;
     int zero = 1;
@@ -2700,7 +2692,7 @@ static void test_mmap(char *self) {
     for(int i = 0; i < 8 * MB; i += 512)
         same &= p[i] == (char) (i >> 9);
     mem_info(&s2);
-    check("mmap: write and read 8MB", same && s0.mem_free_kb - s2.mem_free_kb >= 8 * 1024);
+    check("mmap: write and read 8MB", same && s0.free_kb - s2.free_kb >= 8 * 1024);
     static char st[1024];
     read_text("/proc/self/status", st, sizeof(st));
     check("/proc/self/maps, status Mapped: the touched pages",
@@ -2719,7 +2711,7 @@ static void test_mmap(char *self) {
     p[8 * MB - 1] = 'z';
     munmap(p + MB, 6 * MB);
     mem_info(&s1);
-    check("munmap of the middle gives its memory back", s0.mem_free_kb - s1.mem_free_kb < 3 * 1024);
+    check("munmap of the middle gives its memory back", s0.free_kb - s1.free_kb < 3 * 1024);
     int child = fork();
     if(child == 0) {
         int ok = p[0] == 'a' && p[MB - 1] == 'm' && p[7 * MB] == 'm' && p[8 * MB - 1] == 'z';
@@ -3162,7 +3154,7 @@ static void test_input() {
     msleep(50);
 
     // Nothing lost
-    sysinfo_t s0, s1;
+    mx_memory_info_t s0, s1;
     mem_info(&s0);
     for(int i = 0; i < 50; i++) {
         if(mx_input_connect(i & 1 ? MX_INPUT_MOUSE : MX_INPUT_KEYBOARD, 0, &x) == MX_OK) {
@@ -3279,7 +3271,7 @@ static void test_poll(char *self) {
 
 static void test_shm(char *self) {
     (void) self;
-    sysinfo_t s0, s1;
+    mx_memory_info_t s0, s1;
     mem_info(&s0);
     check("/dev/shm is a tmpfs", path_type("/dev/shm") == STAT_DIR && dir_has("/dev", "shm", 1));
     shm_unlink("/systest");
@@ -3329,7 +3321,7 @@ static void test_shm(char *self) {
     munmap(a, 3 * 4096);
     munmap(b, 3 * 4096);
     mem_settled(&s0, &s1);
-    check("shm: everything freed after the last munmap", s1.mem_free_kb >= s0.mem_free_kb);
+    check("shm: everything freed after the last munmap", s1.free_kb >= s0.free_kb);
 
     // memfd: no name, shared by sending the descriptor (or by fork)
     mem_info(&s0);
@@ -3348,7 +3340,7 @@ static void test_shm(char *self) {
     close(fd);
     munmap(a, 8192);
     mem_settled(&s0, &s1);
-    check("memfd: freed with the last user", s1.mem_free_kb >= s0.mem_free_kb);
+    check("memfd: freed with the last user", s1.free_kb >= s0.free_kb);
 }
 
 static struct sockaddr_un sun_of(char *path) {
@@ -3397,7 +3389,7 @@ static long recv_fds(int fd, void *buf, size_t len, int *fds, int *nfds) {
 }
 
 static void test_sockets() {
-    sysinfo_t s0, s1;
+    mx_memory_info_t s0, s1;
     char buf[256];
     int sv[2];
     // The first socket mounts the kernel's socket filesystem (kept): before the count
@@ -3782,7 +3774,7 @@ static long drain(int fd, char *buf, long size) {
 }
 
 static void test_pty() {
-    sysinfo_t s0, s1;
+    mx_memory_info_t s0, s1;
     mem_info(&s0);
     int m, s;
     char name[32], buf[128];
@@ -4823,7 +4815,7 @@ static void *h_test_killer(void *arg) {
 }
 
 static void test_handles(char *self) {
-    h_info_t in;
+    mx_object_info_t in;
     uint32_t obs = 0xFFFFFFFF;
 
     int e = h_event_create(0);
@@ -4831,8 +4823,8 @@ static void test_handles(char *self) {
     check("handles: event_create(bad flags) EINVAL", h_event_create(1) == -1 && errno == EINVAL);
     check("handles: h_info of an event",
           h_info(e, &in) == 0 && in.type == H_TYPE_EVENT && in.rights == H_RIGHTS_EVENT &&
-          in.signals == 0 && in.handles == 1 && in.koid != 0);
-    check("handles: h_info bad pointer EFAULT", h_info(e, (h_info_t *) 0x10) == -1 && errno == EFAULT);
+          in.signals == 0 && in.handle_count == 1 && in.koid != 0);
+    check("handles: h_info bad pointer EFAULT", h_info(e, (mx_object_info_t *) 0x10) == -1 && errno == EFAULT);
     check("handles: a handle is no file descriptor", close(e) == -1 && errno == EBADF && h_info(e, &in) == 0);
     check("handles: h_close of a bad handle EBADF",
           h_close(12345) == -1 && errno == EBADF && h_close(2) == -1 && errno == EBADF);
@@ -4859,10 +4851,10 @@ static void test_handles(char *self) {
 
     // Rights: a duplicate can only have fewer
     int d = h_duplicate(e, H_RIGHT_WAIT);
-    h_info_t din;
+    mx_object_info_t din;
     check("handles: duplicate with fewer rights, same object",
           d > 0 && d != e && h_info(d, &din) == 0 && h_info(e, &in) == 0 && din.koid == in.koid &&
-          din.rights == H_RIGHT_WAIT && in.handles == 2);
+          din.rights == H_RIGHT_WAIT && in.handle_count == 2);
     check("handles: no SIGNAL right: h_signal EACCES", h_signal(d, 0, H_SIGNAL_SIGNALED) == -1 && errno == EACCES);
     check("handles: no DUPLICATE right: EACCES", h_duplicate(d, H_RIGHT_SAME_RIGHTS) == -1 && errno == EACCES);
     check("handles: more rights than the handle has EINVAL",
@@ -4879,7 +4871,7 @@ static void test_handles(char *self) {
     check("handles: h_replace to no rights: no WAIT, wait EACCES",
           d3 > 0 && h_wait_one(d3, H_SIGNAL_SIGNALED, 0, &obs) == -1 && errno == EACCES);
     check("handles: h_close, then the value is stale",
-          h_close(d3) == 0 && h_close(d3) == -1 && errno == EBADF && h_info(e, &in) == 0 && in.handles == 1);
+          h_close(d3) == 0 && h_close(d3) == -1 && errno == EBADF && h_info(e, &in) == 0 && in.handle_count == 1);
 
     // Waiting on several: another thread signals the second one
     int e2 = h_event_create(0);
@@ -4938,7 +4930,7 @@ static void test_handles(char *self) {
           n == 1024 - 2 - h_startup_handles(NULL, 0) && err == EMFILE);
     for(int i = 0; i < n; i++)
         h_close(many[i]);
-    check("handles: all duplicates closed", h_info(e, &in) == 0 && in.handles == 1);
+    check("handles: all duplicates closed", h_info(e, &in) == 0 && in.handle_count == 1);
 
     // A closed entry's value doesn't come back
     int old = e2;
@@ -4976,12 +4968,12 @@ static void *hfd_h_closer(void *arg) {
 
 // The signals now (h_info), 0xFFFFFFFF on error
 static uint32_t hfd_sigs(int h) {
-    h_info_t in;
+    mx_object_info_t in;
     return h_info(h, &in) == 0 ? in.signals : 0xFFFFFFFF;
 }
 
 static void test_handle_fd() {
-    h_info_t in;
+    mx_object_info_t in;
     uint32_t obs = 0;
     char buf[16];
     int p[2];
@@ -4990,7 +4982,7 @@ static void test_handle_fd() {
     int hr = h_from_fd(p[0], H_RIGHT_SAME_RIGHTS), hw = h_from_fd(p[1], H_RIGHT_SAME_RIGHTS);
     check("handle fd: h_from_fd of a pipe's read end, rights as opened",
           hr > 2048 && h_info(hr, &in) == 0 && in.type == H_TYPE_FD &&
-          in.rights == (H_RIGHTS_FD | H_RIGHT_READ) && in.handles == 1);
+          in.rights == (H_RIGHTS_FD | H_RIGHT_READ) && in.handle_count == 1);
     check("handle fd: write end", hw > 2048 && h_info(hw, &in) == 0 && in.rights == (H_RIGHTS_FD | H_RIGHT_WRITE));
     check("handle fd: h_from_fd of a closed fd / a handle EBADF",
           h_from_fd(60, H_RIGHT_SAME_RIGHTS) == -1 && errno == EBADF &&
@@ -5002,7 +4994,7 @@ static void test_handle_fd() {
     check("handle fd: a subset of the rights", hwait > 0 && h_info(hwait, &in) == 0 && in.rights == H_RIGHT_WAIT);
     uint64_t koid = in.koid;
     check("handle fd: the object is the open file: two handles of one fd have one koid",
-          h_info(hr, &in) == 0 && in.koid != 0 && in.koid == koid && in.handles == 2);
+          h_info(hr, &in) == 0 && in.koid != 0 && in.koid == koid && in.handle_count == 2);
 
     // Signals follow poll
     check("handle fd: empty pipe: read end not readable, write end writable",
@@ -5434,7 +5426,7 @@ static void test_threads_prep(char *self) {
 static int memory_bench(void) {
     const char *names[] = {"brk-sparse", "brk-full", "map-private", "map-shared", "many-vmas"};
     const long size = 16 * MB;
-    sysinfo_t before, reserved, touched;
+    mx_memory_info_t before, reserved, touched;
     mem_info(&before);
     volatile char *sample = raw_sbrk(size);
     if(sample == MAP_FAILED)
@@ -5446,8 +5438,8 @@ static int memory_bench(void) {
     if(raw_sbrk(-size) == (void *)-1)
         return 1;
     printf("mmbench RAM: reserved %ld KiB, after 16 touches %ld KiB\n",
-           (long)before.mem_free_kb - (long)reserved.mem_free_kb,
-           (long)before.mem_free_kb - (long)touched.mem_free_kb);
+           (long)before.free_kb - (long)reserved.free_kb,
+           (long)before.free_kb - (long)touched.free_kb);
     for(int mode = 0; mode < 5; mode++) {
         long times[9];
         for(int pass = -1; pass < 9; pass++) {
@@ -5623,7 +5615,7 @@ int main(int argc, char **argv, char **envp) {
             msleep(1000);
     }
     if(argc > 2 && strcmp(argv[1], "hexec") == 0) {
-        h_info_t in;
+        mx_object_info_t in;
         return (h_info(atoi(argv[2]), &in) == -1 && errno == EBADF) ? 0 : 1;
     }
     if(argc > 1 && strcmp(argv[1], "htask") == 0)

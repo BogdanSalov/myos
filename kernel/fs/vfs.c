@@ -30,6 +30,7 @@
 #include <fs/vfs.h>
 #include <mm/kheap.h>
 #include <mm/pagecache.h>
+#include <proc/info.h>
 #include <proc/mutex.h>
 #include <proc/subject.h>
 #include <proc/waitq.h>
@@ -349,18 +350,18 @@ int vfs_unmount(const char *path) {
     return VFS_OK;
 }
 
-/**
- * Copy of mount number index (for /proc/mounts). Returns 0 after the last one
- */
-int vfs_mount_info(int index, mount_t *out) {
+void vfs_mounts_list(info_buf_t *b) {
     mutex_lock(&mounts_lock);
-    mount_t *m = mounts;
-    while(m && index-- > 0)
-        m = m->next;
-    if(m)
-        memcpy(out, m, sizeof(mount_t));
+    for(mount_t *m = mounts; m; m = m->next) {
+        mx_mount_record_t *r = info_next(b);
+        if(r == NULL)
+            continue;
+        strncpy(r->source, m->source, sizeof(r->source) - 1);
+        strncpy(r->type, m->fsname, sizeof(r->type) - 1);
+        strncpy(r->path, m->path[0] ? m->path : "/", sizeof(r->path) - 1);
+        r->flags = m->readonly ? MX_MOUNT_READ_ONLY : 0;
+    }
     mutex_unlock(&mounts_lock);
-    return m != NULL;
 }
 
 /**

@@ -1,6 +1,7 @@
 #ifndef NET_IP_H
 #define NET_IP_H
 
+#include <shared/net/stats.h>
 #include <types.h>
 #include <net/netbuf.h>
 #include <net/netdev.h>
@@ -55,11 +56,7 @@ int ip_output(netbuf_t *nb, const rtable_t *rt, be32 saddr, be32 daddr, uint8_t 
 int ip_send(netbuf_t *nb, be32 saddr, be32 daddr, uint8_t proto);
 
 // Counters of /proc/net/snmp (RFC 1213 names), atomic adds
-typedef struct ip_mib {
-    uint64_t InReceives, InHdrErrors, InAddrErrors, InUnknownProtos, InDiscards, InDelivers;
-    uint64_t OutRequests, OutDiscards, OutNoRoutes, ReasmFails, FragFails;
-} ip_mib_t;
-extern ip_mib_t ip_mib;
+extern net_ip_stats_t ip_mib;
 #define IP_INC(field) __atomic_add_fetch(&ip_mib.field, 1, __ATOMIC_RELAXED)
 
 void inet_init();               // the whole IPv4 stack (kernel/net/ipv4/af_inet.c)

@@ -1,5 +1,4 @@
 #include "util.h"
-#include <libsys.h>
 
 /*
  * handles [-t type] [-k koid] [pid...]   handles of the processes (all by
@@ -7,14 +6,14 @@
  * handles -o [-t type] [-k koid]          every live kernel object and its holders
  * handles -s                              objects per type (alive, created)
  *
- * The data comes from libsys (mx_system_list_processes,
- * mx_process_list_handles, mx_object_list, mx_object_get_stats), which reads
- * /proc/<pid>/handles and /proc/kobjects
+ * The kernel tells it about its objects (object_info.h): the list of processes and
+ * of objects from the system object, the handles of a process from a handle to it.
+ * Processes that the caller doesn't control are left out
  */
 
 typedef struct {
     int32_t pid;
-    char name[32];
+    char name[16];
     uint32_t n;
     mx_handle_record_t *h;
 } proc_t;
@@ -29,8 +28,8 @@ static void usage(void) {
            "types: event timer channel vmo fd process thread\n");
 }
 
-static void die(const char *what, mx_status_t st) {
-    fprintf(stderr, "handles: %s: %s\n", what, strerror(-st));
+static void die(char *what) {
+    fail("handles", what);
     exit(1);
 }
 
@@ -47,50 +46,27 @@ static uint64_t parse_num(const char *s, int *ok) {
     return v;
 }
 
-// Every process with its handles (a process gone meanwhile is left out)
+// Every process with its handles (one that ended meanwhile is left out)
 static void load_all(void) {
-    uint32_t count = 0;
-    mx_status_t st = mx_system_list_processes(NULL, 0, &count);
-    if(st != MX_OK)
-        die("/proc", st);
-    mx_process_entry_t *list = malloc((count + 16) * sizeof(mx_process_entry_t));
-    uint32_t got = 0;
-    if(list == NULL || (st = mx_system_list_processes(list, count + 16, &got)) != MX_OK)
-        die("process list", list ? st : MX_ERR_NO_MEMORY);
-    count = got < count + 16 ? got : count + 16;
-    procs = malloc((count + 1) * sizeof(proc_t));
+    uint32_t count;
+    mx_process_record_t *list = system_list(MX_INFO_PROCESSES, &count);
+    if(list == NULL)
+        die("processes");
+    procs = calloc(count + 1, sizeof(proc_t));
     if(procs == NULL)
-        die("memory", MX_ERR_NO_MEMORY);
+        die("memory");
     for(uint32_t i = 0; i < count; i++) {
+        mx_handle_t h;
+        if(mx_process_open(system_handle(), list[i].pid, &h) != MX_OK)
+            continue;
         proc_t *p = &procs[nprocs];
         p->pid = list[i].pid;
         strcpy(p->name, list[i].name);
-        p->h = NULL;
-        p->n = 0;
-        uint32_t cap = 16, n = 0;
-        while(1) {
-            mx_handle_record_t *h = realloc(p->h, cap * sizeof(mx_handle_record_t));
-            if(h == NULL)
-                die("memory", MX_ERR_NO_MEMORY);
-            p->h = h;
-            st = mx_process_list_handles(p->pid, p->h, cap, &n);
-            if(st != MX_OK || n <= cap)
-                break;
-            cap = n + 16;
-        }
-        if(st != MX_OK)
-            continue;       // ended meanwhile
-        p->n = n;
-        nprocs++;
+        p->h = h_query_list(h, MX_INFO_PROCESS_HANDLES, &p->n);
+        nprocs += p->h != NULL;
+        mx_handle_close(h);
     }
     free(list);
-    // By pid
-    for(uint32_t i = 1; i < nprocs; i++)
-        for(uint32_t j = i; j > 0 && procs[j].pid < procs[j - 1].pid; j--) {
-            proc_t t = procs[j];
-            procs[j] = procs[j - 1];
-            procs[j - 1] = t;
-        }
 }
 
 // "readable,writable" ("-" for none); terminated for processes and threads
@@ -205,18 +181,10 @@ static int show_handles(int32_t *pids, int npids, int has_type, mx_obj_type_t ft
 }
 
 static int show_objects(int has_type, mx_obj_type_t ftype, int has_koid, mx_koid_t fkoid) {
-    uint32_t count = 0;
-    mx_status_t st = mx_object_list(NULL, 0, &count);
-    if(st != MX_OK)
-        die("/proc/kobjects", st);
-    uint32_t cap = count + 64;
-    mx_object_record_t *list = malloc(cap * sizeof(mx_object_record_t));
+    uint32_t count;
+    mx_object_record_t *list = system_list(MX_INFO_OBJECTS, &count);
     if(list == NULL)
-        die("memory", MX_ERR_NO_MEMORY);
-    if((st = mx_object_list(list, cap, &count)) != MX_OK)
-        die("/proc/kobjects", st);
-    if(count > cap)
-        count = cap;
+        die("objects");
     printf("KOID   TYPE      REFS HANDLES SIGNALS              HELD BY\n");
     int lines = 0;
     for(uint32_t i = 0; i < count; i++) {
@@ -243,9 +211,8 @@ static int show_objects(int has_type, mx_obj_type_t ftype, int has_koid, mx_koid
 
 static int show_stats(void) {
     mx_object_stats_t s;
-    mx_status_t st = mx_object_get_stats(&s);
-    if(st != MX_OK)
-        die("/proc/kobjects", st);
+    if(system_info(MX_INFO_OBJECT_STATS, &s) < 0)
+        die("statistics");
     printf("TYPE       ALIVE   CREATED\n");
     for(uint32_t t = 1; t < MX_OBJ_TYPE_COUNT; t++)
         printf("%-8s %7u %9lu\n", mx_obj_type_name(t), s.live[t], (unsigned long) s.created[t]);

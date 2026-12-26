@@ -1,12 +1,12 @@
 /* Places and sizes for programs that show files (lib/libgui/include/gui_files.h) */
 #include <gui_files.h>
-#include <fcntl.h>
+#include <handle.h>
+#include <libsys.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #define C_TEXT   0xE8EDF5
 #define C_FOLDER 0xE4B65B
@@ -18,23 +18,21 @@ static int is_dir(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static size_t read_mounts(char *out, size_t size) {
-    int fd = open("/proc/mounts", O_RDONLY | O_CLOEXEC);
-    size_t n = 0;
-    if(fd >= 0) {
-        ssize_t r;
-        while(n < size - 1 && (r = read(fd, out + n, size - 1 - n)) > 0) n += (size_t)r;
-        close(fd);
-    }
-    out[n] = 0;
-    return n;
+/* The mounted filesystems; free the list. The system handle stays open: programs
+ * ask every second. */
+static mx_mount_record_t *read_mounts(uint32_t *count) {
+    static mx_handle_t system;
+    *count = 0;
+    if(system == MX_HANDLE_INVALID && mx_system_open(&system) != MX_OK) return NULL;
+    return h_query_list(system, MX_INFO_MOUNTS, count);
 }
 
 uint32_t gui_files_mounts(void) {
-    char text[4096];
-    size_t n = read_mounts(text, sizeof(text));
-    uint32_t hash = 2166136261u;    /* FNV-1a */
-    for(size_t i = 0; i < n; i++) hash = (hash ^ (unsigned char)text[i]) * 16777619u;
+    uint32_t count, hash = 2166136261u;    /* FNV-1a */
+    mx_mount_record_t *mounts = read_mounts(&count);
+    const unsigned char *bytes = (const unsigned char *)mounts;
+    for(size_t i = 0; i < count * sizeof(*mounts); i++) hash = (hash ^ bytes[i]) * 16777619u;
+    free(mounts);
     return hash;
 }
 
@@ -51,23 +49,22 @@ static void add(places_t *p, const char *label, const char *path, int disk) {
     place->disk = disk;
 }
 
-/* "<source> <directory> <type> <mode>" per line. A disk is what isn't one of
- * the kernel's own filesystems; anything in /mnt was put there to be found. */
+/* A disk is what isn't one of the kernel's own filesystems; anything in /mnt was
+ * put there to be found. */
 static void add_mounts(places_t *p) {
-    char text[4096], *line = text;
-    read_mounts(text, sizeof(text));
-    while(*line) {
-        char *next = line + strcspn(line, "\n");
-        if(*next) *next++ = 0;
-        char source[32], path[128], type[16], label[64];
-        if(sscanf(line, "%31s %127s %15s", source, path, type) == 3 && strcmp(path, "/") != 0 &&
-           (strncmp(path, "/mnt/", 5) == 0 || strncasecmp(type, "fat", 3) == 0 || strcmp(type, "ext4") == 0)) {
-            const char *name = strrchr(path, '/') + 1;
-            snprintf(label, sizeof(label), strncmp(source, "usb", 3) == 0 ? "USB drive (%s)" : "Disk (%s)", name);
-            add(p, label, path, 1);
-        }
-        line = next;
+    uint32_t count;
+    mx_mount_record_t *mounts = read_mounts(&count);
+    for(uint32_t i = 0; i < count; i++) {
+        const mx_mount_record_t *m = &mounts[i];
+        if(strcmp(m->path, "/") == 0 || (strncmp(m->path, "/mnt/", 5) != 0 &&
+           strncasecmp(m->type, "fat", 3) != 0 && strcmp(m->type, "ext4") != 0))
+            continue;
+        char label[64];
+        snprintf(label, sizeof(label), strncmp(m->source, "usb", 3) == 0 ? "USB drive (%.40s)" : "Disk (%.40s)",
+                 strrchr(m->path, '/') + 1);
+        add(p, label, m->path, 1);
     }
+    free(mounts);
 }
 
 int gui_files_places(gui_files_place_t *out, int max) {

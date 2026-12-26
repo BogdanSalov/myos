@@ -21,9 +21,10 @@ static void *bus_get(uint32_t index) {
     return index < PCI_MAX_DEVICES ? pci_get((int) index) : NULL;
 }
 
-static void bus_info(void *node, h_device_info_t *i) {
+static void bus_info(void *node, mx_device_info_t *i) {
     pci_dev_t *d = node;
-    snprintf(i->name, sizeof(i->name), "pci/%02x:%02x.%x", d->bus, d->dev, d->func);
+    strcpy(i->name, "pci/");
+    pci_dev_name(d, i->name + 4, sizeof(i->name) - 4);
     i->pci.segment = d->segment;
     i->pci.bus = d->bus;
     i->pci.dev = d->dev;
@@ -39,22 +40,22 @@ static void bus_info(void *node, h_device_info_t *i) {
     i->pci.config_size = d->ecam ? 4096 : 256;
     const char *driver = __atomic_load_n(&d->driver, __ATOMIC_ACQUIRE);     // a constant string
     if(driver) {
-        i->flags |= H_DEVICE_TAKEN;
+        i->flags |= MX_DEVICE_TAKEN;
         snprintf(i->driver, sizeof(i->driver), "%s", driver);
     }
     if(pci_can_reset(d))
-        i->flags |= H_DEVICE_CAN_RESET;
+        i->flags |= MX_DEVICE_CAN_RESET;
     i->interrupts = pci_irq_count(d);
 }
 
-static int bus_resource(void *node, uint32_t index, h_resource_t *r) {
+static int bus_resource(void *node, uint32_t index, mx_resource_t *r) {
     pci_dev_t *d = node;
     if(index >= 6 || d->bar[index].type == PCI_BAR_NONE || d->bar[index].addr == 0 || d->bar[index].size == 0)
         return -ENOENT;
     r->addr = d->bar[index].addr;
     r->size = d->bar[index].size;
-    r->type = d->bar[index].type == PCI_BAR_IO ? H_RESOURCE_IO : H_RESOURCE_MMIO;
-    r->flags = d->bar[index].prefetch ? H_RESOURCE_PREFETCH : 0;
+    r->type = d->bar[index].type == PCI_BAR_IO ? MX_RESOURCE_IO : MX_RESOURCE_MMIO;
+    r->flags = d->bar[index].prefetch ? MX_RESOURCE_PREFETCH : 0;
     return 0;
 }
 
@@ -138,7 +139,7 @@ static int bus_config_write(void *node, uint32_t off, uint32_t width, uint32_t v
 }
 
 const hw_bus_t pci_hw_bus = {
-    .type = H_BUS_PCI,
+    .type = MX_BUS_PCI,
     .get = bus_get,
     .info = bus_info,
     .resource = bus_resource,

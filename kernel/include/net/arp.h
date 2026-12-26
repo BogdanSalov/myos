@@ -16,6 +16,9 @@ void arp_init();
 // Sends an IPv4 packet (IP header in place) to next_hop on dev. Takes nb: 0 or -errno
 int neigh_output(netdev_t *dev, be32 next_hop, netbuf_t *nb);
 void arp_announce(netdev_t *dev, be32 addr);    // gratuitous ARP for a new address
+struct info_buf;
+void arp_list(struct info_buf *b);              // netctl_neighbor_t
+uint64_t arp_dropped(void);                     // packets that got no answer
 void arp_text(textbuf_t *t);                    // /proc/net/arp
 
 #endif

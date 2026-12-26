@@ -15,10 +15,15 @@
 #include <net/net.h>
 #include <net/netctl.h>
 #include <net/netdev.h>
+#include <net/arp.h>
 #include <net/devinet.h>
+#include <net/icmp.h>
+#include <net/inet_sock.h>
+#include <net/ip.h>
 #include <net/route.h>
 #include <net/wireless.h>
 #include <net/uaccess.h>
+#include <proc/info.h>
 #include <proc/kchannel.h>
 #include <proc/handle.h>
 #include <proc/proc.h>
@@ -144,13 +149,6 @@ static void netctl_peer_closed(kchan_t *k, void *ctx) {
 /* Requests: the writer's system call                                        */
 /* ------------------------------------------------------------------------- */
 
-static void ip4(netctl_ip_t *ip, be32 addr, int prefix) {
-    memset(ip, 0, sizeof(*ip));
-    ip->family = NETCTL_AF_INET;
-    ip->prefix_len = (uint8_t) prefix;
-    memcpy(ip->addr, &addr, 4);
-}
-
 static int ip4_get(const netctl_ip_t *ip, be32 *addr, be32 *mask) {
     if(ip->family != NETCTL_AF_INET)
         return ip->family == NETCTL_AF_INET6 ? -EAFNOSUPPORT : -EINVAL;
@@ -251,8 +249,8 @@ static int addr_list(req_t *r) {
         netctl_addr_t *e = &out[r->rh->count++];
         memset(e, 0, sizeof(*e));
         e->ifindex = (uint32_t) dev->ifindex;
-        ip4(&e->local, a.addr, inet_mask_len(a.mask));
-        ip4(&e->broadcast, a.broadcast, 32);
+        netctl_ip4(&e->local, a.addr, inet_mask_len(a.mask));
+        netctl_ip4(&e->broadcast, a.broadcast, 32);
     }
     r->rh->total = r->rh->count;
     return 0;
@@ -293,9 +291,9 @@ static int route_list(req_t *r) {
         o->metric = (uint32_t) e->metric;
         o->proto = (uint16_t) (e->proto == RT_PROTO_KERNEL ? NETCTL_RTPROTO_KERNEL : NETCTL_RTPROTO_STATIC);
         o->flags = (uint16_t) ((e->gw ? NETCTL_RT_GATEWAY : 0) | (e->mask == 0xFFFFFFFFU ? NETCTL_RT_HOST : 0));
-        ip4(&o->dst, e->dst, inet_mask_len(e->mask));
+        netctl_ip4(&o->dst, e->dst, inet_mask_len(e->mask));
         if(e->gw)
-            ip4(&o->gateway, e->gw, 32);
+            netctl_ip4(&o->gateway, e->gw, 32);
     }
     r->rh->total = (uint32_t) n;
     return 0;
@@ -332,6 +330,42 @@ static int route_change(req_t *r, int add) {
     return ip_route_add(dst, mask, gw, dev, (int) rt->metric, RT_PROTO_STATIC);
 }
 
+// The wanted part of a list whose entries fill gives (kernel/include/proc/info.h)
+static int part_list(req_t *r, info_fill_t fill, uint32_t size) {
+    const netctl_range_t *q = BODY(r, netctl_range_t);
+    if(q == NULL || q->max > NETCTL_RANGE_MAX || q->first > 0xFFFFFFFFu - q->max)
+        return -EINVAL;
+    info_buf_t b;
+    int e = info_gather(fill, size, q->first + q->max, &b);
+    if(e < 0)
+        return e;
+    uint32_t have = info_stored(&b), room = r->out_max / size;
+    uint32_t n = have > q->first ? have - q->first : 0;
+    if(n > room)
+        n = room;
+    memcpy(r->out, b.rec + (uint64_t) q->first * size, n * size);
+    r->rh->count = n;
+    r->rh->total = b.count;
+    kfree(b.rec);
+    return 0;
+}
+
+static void sockets_list(info_buf_t *b) {
+    tcp_list(b);
+    udp_list(b);
+}
+
+static int stats(req_t *r) {
+    net_stats_t *s = r->out;
+    s->ip = ip_mib;
+    s->icmp = icmp_mib;
+    s->udp = udp_mib;
+    s->tcp = tcp_mib;
+    s->neighbor_dropped = arp_dropped();
+    r->rh->count = r->rh->total = 1;
+    return 0;
+}
+
 static int wifi_request(req_t *r) {
     netdev_t *dev = wireless_dev((int) r->h->ifindex);
     if(dev == NULL)
@@ -352,8 +386,8 @@ static int wifi_request(req_t *r) {
         return e;
     }
     case NETCTL_WIFI_RESULTS: {
-        const netctl_wifi_results_t *q = BODY(r, netctl_wifi_results_t);
-        if(q == NULL || q->max > NETCTL_WIFI_RESULTS_MAX)
+        const netctl_range_t *q = BODY(r, netctl_range_t);
+        if(q == NULL || q->max > NETCTL_RANGE_MAX)
             return -EINVAL;
         wifi_scan_status_t st;
         int e = ops->scan_status(dev, &st);
@@ -414,6 +448,13 @@ static int netctl_recv(kchan_t *k, void *ctx, const void *bytes, uint32_t n) {
         case NETCTL_ROUTE_LIST: status = route_list(&r); break;
         case NETCTL_ROUTE_ADD:  status = route_change(&r, 1); break;
         case NETCTL_ROUTE_DEL:  status = route_change(&r, 0); break;
+        case NETCTL_SOCKET_LIST:
+            status = part_list(&r, sockets_list, sizeof(netctl_socket_t));
+            break;
+        case NETCTL_NEIGHBOR_LIST:
+            status = part_list(&r, arp_list, sizeof(netctl_neighbor_t));
+            break;
+        case NETCTL_STATS:      status = stats(&r); break;
         case NETCTL_WIFI_SCAN: case NETCTL_WIFI_STATUS: case NETCTL_WIFI_RESULTS:
         case NETCTL_WIFI_CONNECT: case NETCTL_WIFI_DISCONNECT:
             status = wifi_request(&r);
@@ -430,6 +471,9 @@ static int netctl_recv(kchan_t *k, void *ctx, const void *bytes, uint32_t n) {
             [NETCTL_LINK_LIST] = sizeof(netctl_link_t),
             [NETCTL_ADDR_LIST] = sizeof(netctl_addr_t),
             [NETCTL_ROUTE_LIST] = sizeof(netctl_route_t),
+            [NETCTL_SOCKET_LIST] = sizeof(netctl_socket_t),
+            [NETCTL_NEIGHBOR_LIST] = sizeof(netctl_neighbor_t),
+            [NETCTL_STATS] = sizeof(net_stats_t),
             [NETCTL_WIFI_STATUS] = sizeof(netctl_wifi_status_t),
             [NETCTL_WIFI_RESULTS] = sizeof(wifi_scan_result_t),
         };

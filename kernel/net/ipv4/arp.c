@@ -18,12 +18,14 @@
 #include <net/arp.h>
 #include <net/ip.h>
 #include <net/devinet.h>
+#include <net/netctl.h>
 #include <net/netdev.h>
+#include <mm/kheap.h>
+#include <proc/info.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <shared/errno.h>
-#include <shared/net/netctl.h>
 #include <kmsg.h>
 
 #define ARPOP_REQUEST   1
@@ -63,7 +65,7 @@ typedef struct neigh {
 
 static neigh_t table[NEIGH_MAX];
 static spinlock_t neigh_lock = SPINLOCK_INIT("neigh");
-static uint64_t arp_dropped;    // packets that waited for an answer that never came
+static uint64_t dropped;        // packets that waited for an answer that never came
 
 /* ------------------------------------------------------------------------- */
 /* Sending ARP                                                               */
@@ -198,7 +200,7 @@ int neigh_output(netdev_t *dev, be32 next_hop, netbuf_t *nb) {
     case NUD_INCOMPLETE:
         if(e->queue.count >= NEIGH_QUEUE_MAX) {
             nbq_push(&drop, nbq_pop(&e->queue));
-            arp_dropped++;
+            dropped++;
         }
         nbq_push(&e->queue, nb);
         if(e->probes == 0 || now - e->probed >= RETRANS_NS) {
@@ -290,7 +292,7 @@ static void arp_timer(uint64_t now) {
         neigh_t *e = &table[i];
         if(e->state == NUD_INCOMPLETE && now - e->probed >= RETRANS_NS) {
             if(e->probes >= NEIGH_PROBES) {
-                arp_dropped += e->queue.count;
+                dropped += e->queue.count;
                 netdev_stat_add(&e->dev->stats.tx_dropped, e->queue.count);
                 while(e->queue.count)
                     nbq_push(&drop, nbq_pop(&e->queue));
@@ -343,36 +345,57 @@ static void arp_event(netdev_t *dev, int event) {
     nbq_purge(&drop);
 }
 
+uint64_t arp_dropped(void) {
+    return __atomic_load_n(&dropped, __ATOMIC_RELAXED);
+}
+
+_Static_assert(NETCTL_NEIGHBOR_INCOMPLETE == NUD_INCOMPLETE && NETCTL_NEIGHBOR_REACHABLE == NUD_REACHABLE &&
+               NETCTL_NEIGHBOR_STALE == NUD_STALE && NETCTL_NEIGHBOR_FAILED == NUD_FAILED,
+               "NETCTL_NEIGHBOR_* are the states here");
+
+void arp_list(info_buf_t *b) {
+    uint64_t f = spin_lock_irqsave(&neigh_lock);
+    for(int i = 0; i < NEIGH_MAX; i++) {
+        neigh_t *e = &table[i];
+        netctl_neighbor_t *r = e->state != NUD_NONE ? info_next(b) : NULL;
+        if(r == NULL)
+            continue;
+        r->ifindex = (uint32_t) e->dev->ifindex;
+        r->state = (uint8_t) e->state;
+        r->waiting = (uint16_t) e->queue.count;
+        netctl_ip4(&r->address, e->ip, 32);
+        r->mac_len = ETH_ALEN;
+        if(e->state == NUD_REACHABLE || e->state == NUD_STALE)
+            memcpy(r->mac, e->mac, ETH_ALEN);
+    }
+    spin_unlock_irqrestore(&neigh_lock, f);
+}
+
 /**
  * /proc/net/arp in Linux's format (flags 0x2: complete), plus the state
  */
 void arp_text(textbuf_t *t) {
     static const char *names[] = {"NONE", "INCOMPLETE", "REACHABLE", "STALE", "FAILED"};
-    neigh_t copy[NEIGH_MAX];
-    uint64_t f = spin_lock_irqsave(&neigh_lock);
-    for(int i = 0; i < NEIGH_MAX; i++) {
-        copy[i] = table[i];
-        copy[i].queue.head = copy[i].queue.tail = NULL;
-    }
-    uint64_t dropped = arp_dropped;
-    spin_unlock_irqrestore(&neigh_lock, f);
+    info_buf_t b;
+    if(info_gather(arp_list, sizeof(netctl_neighbor_t), 0xFFFFFFFFu, &b) < 0)
+        return;
     tb_printf(t, "IP address       HW type     Flags       HW address            Mask     Device   State\n");
-    for(int i = 0; i < NEIGH_MAX; i++) {
-        neigh_t *e = &copy[i];
-        if(e->state == NUD_NONE)
-            continue;
-        uint8_t *ip = (uint8_t *) &e->ip, *m = e->mac;
+    netctl_neighbor_t *e = (netctl_neighbor_t *) b.rec;
+    for(uint32_t i = 0; i < info_stored(&b); i++, e++) {
+        uint8_t *ip = e->address.addr, *m = e->mac;
         char addr[16];
         snprintf(addr, sizeof(addr), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
         int complete = e->state == NUD_REACHABLE || e->state == NUD_STALE;
+        netdev_t *dev = netdev_by_index((int) e->ifindex);
         tb_printf(t, "%-16s 0x1         0x%-9x %02x:%02x:%02x:%02x:%02x:%02x     *        %-8s %s", addr,
-                  complete ? 2 : 0, m[0], m[1], m[2], m[3], m[4], m[5], e->dev->name, names[e->state]);
-        if(e->queue.count)
-            tb_printf(t, " (%u waiting)", e->queue.count);
+                  complete ? 2 : 0, m[0], m[1], m[2], m[3], m[4], m[5], dev ? dev->name : "?", names[e->state]);
+        if(e->waiting)
+            tb_printf(t, " (%u waiting)", e->waiting);
         tb_printf(t, "\n");
     }
-    if(dropped)
-        tb_printf(t, "# %lu packets dropped without an answer\n", (unsigned long) dropped);
+    kfree(b.rec);
+    if(arp_dropped())
+        tb_printf(t, "# %lu packets dropped without an answer\n", (unsigned long) arp_dropped());
 }
 
 void arp_init() {

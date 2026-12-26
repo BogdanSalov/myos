@@ -8,13 +8,13 @@ SYSBIN := $(BIN)/system/bin
 CU := $(MUSL_OBJ)/system/bin/coreutils
 $(foreach c,$(COREUTILS),$(eval $(SYSBIN)/$(c): $(CU)/$(c).o))
 $(foreach a,$(ALIASES),$(eval $(SYSBIN)/$(firstword $(subst :, ,$(a))): $(CU)/$(lastword $(subst :, ,$(a))).o))
-# The /system/libs libraries they use: util.h has the /proc text helpers (libproctext)
-$(addprefix $(SYSBIN)/,$(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a))))): $(ULIB)/libproctext.so
-$(SYSBIN)/evtest $(SYSBIN)/handles: $(ULIB)/libsys.so
-$(SYSBIN)/host $(SYSBIN)/ifconfig $(SYSBIN)/ping $(SYSBIN)/route $(SYSBIN)/wifi: $(ULIB)/libnetd.so $(ULIB)/libsys.so
+# The /system/libs libraries they use. First the ones that ask the system object (util.h system_info, system_list)
+$(addprefix $(SYSBIN)/,acpi dmesg handles lsdev lspci meminfo mount umount proc uptime): $(ULIB)/libmyos.so $(ULIB)/libsys.so
+$(SYSBIN)/evtest: $(ULIB)/libsys.so
+$(SYSBIN)/host $(SYSBIN)/ifconfig $(SYSBIN)/netstat $(SYSBIN)/ping $(SYSBIN)/route $(SYSBIN)/wifi: $(ULIB)/libnetd.so $(ULIB)/libsys.so
 # wget speaks TLS (lib/libtls, Mbed TLS) and resolves names through netd
 $(SYSBIN)/wget: $(ULIB)/libtls.so $(ULIB)/libnetd.so $(ULIB)/libsys.so
-$(SYSBIN)/lsdev: $(ULIB)/libdrvclient.so $(ULIB)/libsys.so
+$(SYSBIN)/lsdev: $(ULIB)/libdrvclient.so
 $(SYSBIN)/evtest: $(ULIB)/libinput.so
 $(SYSBIN)/wifi: $(ULIB)/libvtscreen.so
 $(SYSBIN)/su $(SYSBIN)/passwd $(SYSBIN)/useradd $(SYSBIN)/userdel: $(ULIB)/libauth.so $(ULIB)/libsys.so

@@ -47,14 +47,6 @@ typedef struct vm_area {
     struct vm_area *next;       // sorted by address
 } vm_area_t;
 
-// What /proc/<pid>/maps shows of an area
-typedef struct {
-    uint64_t start, end, off;
-    int prot, flags;
-    char fs[16];                // filesystem of the file, "vmo", "image", "heap", "stack" ("" anonymous)
-    uint64_t ino;
-} vm_area_info_t;
-
 // Memory present in the page tables of a process, in KB (device memory not counted)
 typedef struct {
     uint64_t image_kb, stack_kb, heap_kb;
@@ -83,7 +75,7 @@ int mmap_fault(page_dir_t *pdir, uint64_t addr, int write);
 // from obj (a reference of its own). 0 or -errno
 int mmap_add(aspace_t *as, uint64_t start, uint64_t end, int prot, int flags, struct memobj *obj, uint64_t obj_off);
 // For /proc/<pid>/maps (call with the scheduler lock held: the process keeps as)
-int mmap_info(aspace_t *as, vm_area_info_t *out, int max);
+void mmap_list(aspace_t *as, struct info_buf *b);      // mx_map_record_t, by address
 // Is shared memory mapped at addr: the object and the offset in it (a name of that
 // memory for futexes, no reference; sched_lock may be held). obj NULL: pages of a file, the
 // same in the objects of all its mappings

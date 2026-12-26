@@ -15,6 +15,7 @@
 
 #include <proc/subject.h>
 #include <proc/handle.h>
+#include <proc/info.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <fs/vfs.h>
@@ -207,9 +208,32 @@ int subject_controls(process_t *p) {
     return subject_within(p->subject, subject_current());
 }
 
-void subject_text(process_t *p, char *out, int size) {
-    subject_t *s = p->subject ? p->subject : system_subject;
-    snprintf(out, size, "%lu %lx %s", (unsigned long) s->obj.koid, (unsigned long) s->badge, s->name);
+/* ---- What is told about them ---- */
+
+kobject_t *subject_object(process_t *p) {
+    return kobj_get(p->subject ? &p->subject->obj : &system_subject->obj);
+}
+
+void subject_status(const subject_t *s, mx_process_record_t *r) {
+    if(s == NULL)
+        s = system_subject;
+    r->subject_koid = s->obj.koid;
+    r->subject_badge = s->badge;
+    memcpy(r->subject_name, s->name, sizeof(r->subject_name));
+}
+
+int subject_info(kobject_t *o, info_buf_t *b) {
+    subject_t *s = SO(o);
+    mx_subject_info_t *i = info_next(b);
+    if(i) {
+        i->koid = s->obj.koid;
+        i->parent_koid = s->parent ? s->parent->obj.koid : 0;
+        i->badge = s->badge;
+        i->privs = s->privs;
+        i->num_rules = s->nrules;
+        memcpy(i->name, s->name, sizeof(i->name));
+    }
+    return 0;
 }
 
 /* ---- System calls ---- */
@@ -333,29 +357,4 @@ uint64_t sys_subject_create(uint64_t uargs) {
         r = handle_create(get_cur_proc(), &s->obj, H_RIGHTS_SUBJECT);
     subject_put(s);
     return (uint64_t) (int64_t) r;
-}
-
-uint64_t sys_subject_info(uint64_t h, uint64_t info) {
-    subject_t *s;
-    if((int) h == H_INVALID) {
-        s = subject_get(subject_current());
-        if(s == NULL)
-            s = subject_get(system_subject);
-    } else {
-        kobject_t *o;
-        int r = handle_get(get_cur_proc(), (int) h, H_TYPE_SUBJECT, H_RIGHT_READ, &o, NULL);
-        if(r < 0)
-            return (uint64_t) (int64_t) r;
-        s = SO(o);
-    }
-    h_subject_info_t i;
-    memset(&i, 0, sizeof(i));
-    i.koid = s->obj.koid;
-    i.parent_koid = s->parent ? s->parent->obj.koid : 0;
-    i.badge = s->badge;
-    i.privs = s->privs;
-    i.nrules = s->nrules;
-    memcpy(i.name, s->name, sizeof(i.name));
-    subject_put(s);
-    return copy_to_user((void *) info, &i, sizeof(i)) < 0 ? (uint64_t) -EFAULT : 0;
 }

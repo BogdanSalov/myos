@@ -36,10 +36,12 @@
 #include <drivers/random.h>
 #include <net/inet_sock.h>
 #include <net/ip.h>
+#include <net/netctl.h>
 #include <net/route.h>
 #include <net/devinet.h>
 #include <net/socket.h>
 #include <net/uaccess.h>
+#include <proc/info.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/signal.h>
@@ -53,7 +55,6 @@
 #include <shared/netinet/in.h>
 #include <shared/netinet/tcp.h>
 #include <shared/net/if.h>
-#include <shared/net/netctl.h>
 #include <shared/termios.h>
 #include <shared/poll.h>
 
@@ -178,8 +179,7 @@ static spinlock_t tcp_lock = SPINLOCK_INIT("tcp");
 static uint16_t tcp_rover;
 static int timer_pass;
 
-static uint64_t tcp_stats_active, tcp_stats_passive, tcp_stats_rexmit, tcp_stats_fast,
-                tcp_stats_resets, tcp_stats_ooo;
+net_tcp_stats_t tcp_mib;
 
 static tcp_conn_t *tc(socket_t *s) { return (tcp_conn_t *) s->sk; }
 
@@ -575,7 +575,7 @@ static void tcp_retransmit_one(tcp_conn_t *c, netbuf_queue_t *out) {
     if(n == 0 && !fin)
         return;
     tcp_build(c, out, TF_ACK | (fin ? TF_FIN : 0), c->snd_una, n);
-    tcp_stats_rexmit++;
+    tcp_mib.RetransSegs++;
     // Karn: no sample from the timed segment if it is this one
     if(c->rtt_timing && SEQ_LEQ(c->rtt_seq, c->snd_una + n + (fin ? 1 : 0)))
         c->rtt_timing = 0;
@@ -656,7 +656,7 @@ static void tcp_rst_to(be32 saddr, be32 daddr, be16 sport, be16 dport, uint32_t 
     h->flags = flags;
     h->check = tcp_checksum(saddr, daddr, h, TCP_HLEN);
     nb->transport_header = nb->data;
-    tcp_stats_resets++;
+    tcp_mib.OutRsts++;
     ip_output(nb, &rt, saddr, daddr, IPPROTO_TCP, 0);
 }
 
@@ -788,7 +788,7 @@ static void tcp_ooo_insert(tcp_conn_t *c, uint32_t seq, netbuf_t *nb, int fin) {
     s->next = *p;
     *p = s;
     c->ooo_count++;
-    tcp_stats_ooo++;
+    tcp_mib.OfoQueued++;
 }
 
 /*
@@ -884,7 +884,7 @@ static int tcp_ack_in(tcp_conn_t *c, uint32_t seq, uint32_t ack, uint32_t wnd, u
                 c->recovery = 1;
                 c->recover = c->snd_max;
                 tcp_retransmit_one(c, out);
-                tcp_stats_fast++;
+                tcp_mib.FastRetrans++;
             } else if(c->dupacks > 3 && c->recovery) {
                 c->cwnd += c->mss;  // a segment left the network
             }
@@ -1020,7 +1020,7 @@ static void tcp_child_settle(tcp_conn_t *c, int established) {
         tcp_reap(c);
     }
     if(queued) {
-        tcp_stats_passive++;
+        tcp_mib.PassiveOpens++;
         waitq_wake(&l->wq);
         sigsrc_notify(&l->src, H_SIGNAL_READABLE);
     }
@@ -1105,7 +1105,7 @@ static void tcp_rcv(netbuf_t *nb) {
             tcp_rtt_sample(c, clock_ns() - c->rtt_start);
         }
         c->state = TCP_ESTABLISHED;
-        tcp_stats_active++;
+        tcp_mib.ActiveOpens++;
         netbuf_pull(nb, hlen);
         tcp_data_in(c, seq + 1, nb, fin);
         nb = NULL;
@@ -1258,7 +1258,7 @@ static void tcp_timeout(tcp_conn_t *c, uint64_t now) {
                          c->retries == (c->state == TCP_SYN_SENT ? TCP_UNANSWERED - 1 : TCP_UNANSWERED);
             c->backoff++;
             c->rtt_timing = 0;
-            tcp_stats_rexmit++;
+            tcp_mib.RetransSegs++;
             if(c->state == TCP_SYN_SENT) {
                 tcp_build(c, &out, TF_SYN, c->iss, 0);
             } else if(c->state == TCP_SYN_RECEIVED) {
@@ -1968,52 +1968,78 @@ int tcp_create(socket_t *s, int protocol) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* /proc/net/tcp                                                             */
+/* What is told about them: netctl, /proc/net/tcp                            */
 /* ------------------------------------------------------------------------- */
 
-static const struct {
-    const char *name;
-    int linux_state;
-} tcp_states[] = {
-    [TCP_CLOSED] = {"CLOSED", 0x07},
-    [TCP_LISTEN] = {"LISTEN", 0x0A},
-    [TCP_SYN_SENT] = {"SYN-SENT", 0x02},
-    [TCP_SYN_RECEIVED] = {"SYN-RECV", 0x03},
-    [TCP_ESTABLISHED] = {"ESTABLISHED", 0x01},
-    [TCP_FIN_WAIT_1] = {"FIN-WAIT-1", 0x04},
-    [TCP_FIN_WAIT_2] = {"FIN-WAIT-2", 0x05},
-    [TCP_CLOSE_WAIT] = {"CLOSE-WAIT", 0x08},
-    [TCP_CLOSING] = {"CLOSING", 0x0B},
-    [TCP_LAST_ACK] = {"LAST-ACK", 0x09},
-    [TCP_TIME_WAIT] = {"TIME-WAIT", 0x06},
+static const uint8_t told_states[] = {
+    [TCP_CLOSED] = NETCTL_TCP_CLOSED,
+    [TCP_LISTEN] = NETCTL_TCP_LISTEN,
+    [TCP_SYN_SENT] = NETCTL_TCP_SYN_SENT,
+    [TCP_SYN_RECEIVED] = NETCTL_TCP_SYN_RECEIVED,
+    [TCP_ESTABLISHED] = NETCTL_TCP_ESTABLISHED,
+    [TCP_FIN_WAIT_1] = NETCTL_TCP_FIN_WAIT_1,
+    [TCP_FIN_WAIT_2] = NETCTL_TCP_FIN_WAIT_2,
+    [TCP_CLOSE_WAIT] = NETCTL_TCP_CLOSE_WAIT,
+    [TCP_CLOSING] = NETCTL_TCP_CLOSING,
+    [TCP_LAST_ACK] = NETCTL_TCP_LAST_ACK,
+    [TCP_TIME_WAIT] = NETCTL_TCP_TIME_WAIT,
 };
 
-void tcp_text(textbuf_t *t) {
-    tb_printf(t, "  sl  local_address rem_address   st tx_queue rx_queue state mss cwnd rto_ms srtt_ms\n");
-    int i = 0;
+void tcp_list(info_buf_t *b) {
     uint64_t f = spin_lock_irqsave(&tcp_lock);
-    for(tcp_conn_t *c = tcp_conns; c; c = c->next, i++) {
+    for(tcp_conn_t *c = tcp_conns; c; c = c->next) {
+        netctl_socket_t *r = info_next(b);
+        if(r == NULL)
+            continue;
         uint64_t cf = spin_lock_irqsave(&c->lock);
-        tb_printf(t, "%4d: %08X:%04X %08X:%04X %02X %08X %08X %s %u %u %u %u",
-                  i, c->laddr, ntohs(c->lport), c->raddr, ntohs(c->rport),
-                  tcp_states[c->state].linux_state, c->sbuf_len, c->rbuf_len,
-                  tcp_states[c->state].name, c->mss, c->cwnd,
-                  (unsigned) (tcp_rto(c) / NSEC_PER_MSEC), (unsigned) (c->srtt / NSEC_PER_MSEC));
-        if(c->state == TCP_LISTEN)
-            tb_printf(t, " queued=%d syn=%d", c->acc_len, c->synq);
-        if(c->sock == NULL)
-            tb_printf(t, " orphan");
-        if(c->err)
-            tb_printf(t, " error=%d", c->err);
-        tb_printf(t, "\n");
+        r->protocol = IPPROTO_TCP;
+        r->state = told_states[c->state];
+        r->flags = c->sock == NULL ? NETCTL_SOCKET_ORPHAN : 0;
+        r->error = c->err;
+        netctl_ip4(&r->local, c->laddr, 32);
+        netctl_ip4(&r->remote, c->raddr, 32);
+        r->local_port = ntohs(c->lport);
+        r->remote_port = ntohs(c->rport);
+        r->send_queue = c->sbuf_len;
+        r->receive_queue = c->rbuf_len;
+        r->mss = c->mss;
+        r->congestion_window = c->cwnd;
+        r->rto_ms = (uint32_t) (tcp_rto(c) / NSEC_PER_MSEC);
+        r->srtt_ms = (uint32_t) (c->srtt / NSEC_PER_MSEC);
+        if(c->state == TCP_LISTEN) {
+            r->accept_queue = (uint32_t) c->acc_len;
+            r->syn_queue = (uint32_t) c->synq;
+        }
         spin_unlock_irqrestore(&c->lock, cf);
     }
     spin_unlock_irqrestore(&tcp_lock, f);
-    tb_printf(t, "Tcp: ActiveOpens %llu PassiveOpens %llu RetransSegs %llu FastRetrans %llu "
-                 "OutRsts %llu OfoQueued %llu\n",
-              (unsigned long long) tcp_stats_active, (unsigned long long) tcp_stats_passive,
-              (unsigned long long) tcp_stats_rexmit, (unsigned long long) tcp_stats_fast,
-              (unsigned long long) tcp_stats_resets, (unsigned long long) tcp_stats_ooo);
+}
+
+void tcp_text(textbuf_t *t) {
+    static const char *names[] = {"?", "ESTABLISHED", "SYN-SENT", "SYN-RECV", "FIN-WAIT-1", "FIN-WAIT-2", "TIME-WAIT",
+                                  "CLOSED", "CLOSE-WAIT", "LAST-ACK", "LISTEN", "CLOSING"};     // NETCTL_TCP_*
+    info_buf_t b;
+    if(info_gather(tcp_list, sizeof(netctl_socket_t), 0xFFFFFFFFu, &b) < 0)
+        return;
+    tb_printf(t, "  sl  local_address rem_address   st tx_queue rx_queue state mss cwnd rto_ms srtt_ms\n");
+    netctl_socket_t *s = (netctl_socket_t *) b.rec;
+    for(uint32_t i = 0; i < info_stored(&b); i++, s++) {
+        tb_printf(t, "%4u: %08X:%04X %08X:%04X %02X %08X %08X %s %u %u %u %u", i, netctl_ip4_addr(&s->local),
+                  s->local_port, netctl_ip4_addr(&s->remote), s->remote_port, s->state, s->send_queue,
+                  s->receive_queue, names[s->state], s->mss, s->congestion_window, s->rto_ms, s->srtt_ms);
+        if(s->state == NETCTL_TCP_LISTEN)
+            tb_printf(t, " queued=%u syn=%u", s->accept_queue, s->syn_queue);
+        if(s->flags & NETCTL_SOCKET_ORPHAN)
+            tb_printf(t, " orphan");
+        if(s->error)
+            tb_printf(t, " error=%d", s->error);
+        tb_printf(t, "\n");
+    }
+    kfree(b.rec);
+    net_tcp_stats_t m = tcp_mib;
+    tb_printf(t, "Tcp: ActiveOpens %lu PassiveOpens %lu RetransSegs %lu FastRetrans %lu OutRsts %lu OfoQueued %lu\n",
+              (unsigned long) m.ActiveOpens, (unsigned long) m.PassiveOpens, (unsigned long) m.RetransSegs,
+              (unsigned long) m.FastRetrans, (unsigned long) m.OutRsts, (unsigned long) m.OfoQueued);
 }
 
 void tcp_init(void) {

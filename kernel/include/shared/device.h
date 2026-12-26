@@ -16,7 +16,8 @@
  * device and client share, and h_signal_wait sleeps for interrupts and clients.
  *
  * A device is a list of resources (registers, I/O ports) and interrupts. Which
- * bus it was found on matters for choosing its driver (h_device_info_t) and
+ * bus it was found on matters for choosing its driver (mx_device_info_t of
+ * object_info.h) and
  * for pci_config_*, nothing else. Today all of them come from PCI.
  *
  * The device is the driver's while a handle to it is open. When the last one
@@ -32,48 +33,6 @@
 #define H_RIGHTS_DEVICE     (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_MAP | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
 #define H_RIGHTS_INTERRUPT  (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
 #define H_RIGHTS_DMA        (H_RIGHT_READ | H_RIGHT_WRITE | H_RIGHT_TRANSFER)
-
-#define H_RESOURCE_NONE     0
-#define H_RESOURCE_MMIO     1       // registers in memory: device_get_mmio
-#define H_RESOURCE_IO       2       // I/O ports: device_io_read, device_io_write
-#define H_RESOURCE_PREFETCH 1u      // flags: may be mapped write combining
-
-typedef struct h_resource {
-    uint64_t addr;                  // its place in the first page of the mapping: addr & 4095
-    uint64_t size;
-    uint32_t type;                  // H_RESOURCE_*
-    uint32_t flags;
-} h_resource_t;
-
-typedef struct h_pci_id {
-    uint16_t segment;
-    uint8_t bus, dev, func;
-    uint8_t class_code, subclass, progif, revision;
-    uint8_t reserved;
-    uint16_t vendor, device;
-    uint16_t subsys_vendor, subsys_id;
-    uint16_t config_size;           // bytes: 256, or 4096 (PCI Express)
-} h_pci_id_t;
-
-#define H_BUS_PCI           1u      // resource i is BAR i
-
-#define H_DEVICE_CAN_RESET  1u      // device_reset works
-#define H_DEVICE_TAKEN      2u      // it has a driver (driver)
-#define H_DEVICE_RESOURCES  8
-
-typedef struct h_device_info {
-    uint32_t bus;                   // H_BUS_*
-    uint32_t flags;                 // H_DEVICE_*
-    uint32_t interrupts;            // how many device_get_interrupt can give (0: poll it)
-    uint32_t reserved;
-    char name[24];                  // its place: "pci/00:04.0"
-    char driver[16];                // of the kernel, "user" for a driver in user space, or ""
-    h_resource_t resource[H_DEVICE_RESOURCES];
-    union {                         // what identifies it on its bus
-        h_pci_id_t pci;
-        uint8_t space[64];
-    };
-} h_device_info_t;
 
 // device_get_mmio flags
 #define H_MMIO_WC           1u      // write combining instead of uncached

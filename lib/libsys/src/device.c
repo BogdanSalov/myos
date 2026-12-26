@@ -4,10 +4,6 @@
 
 #include "sys.h"
 
-mx_status_t mx_device_enum(uint32_t index, mx_device_info_t *out) {
-    return mx_st(mx_syscall2(MX_SYS_DEVICE_ENUM, index, out));
-}
-
 mx_status_t mx_device_open(uint32_t index, uint32_t options, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;
@@ -15,7 +11,7 @@ mx_status_t mx_device_open(uint32_t index, uint32_t options, mx_handle_t *out) {
 }
 
 mx_status_t mx_device_get_info(mx_handle_t dev, mx_device_info_t *out) {
-    return mx_st(mx_syscall2(MX_SYS_DEVICE_INFO, dev, out));
+    return mx_query_one(dev, MX_INFO_DEVICE, out, sizeof(*out));
 }
 
 // A 32-bit value, or -errno

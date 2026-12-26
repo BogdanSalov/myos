@@ -45,7 +45,7 @@ static void ata_irq(struct regs *r) {
     ata_irq_done++;
 }
 
-// The IDE controller (legacy ports): shown as taken in lspci -k and /proc/pci
+// The IDE controller (legacy ports): shown as taken in lspci -k
 static int ata_probe(pci_dev_t *d, const pci_id_t *id) {
     (void) d;
     (void) id;

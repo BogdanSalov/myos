@@ -9,7 +9,7 @@
 #include <net/devinet.h>
 #include <shared/string.h>
 
-ip_mib_t ip_mib;
+net_ip_stats_t ip_mib;
 static void (*inet_protos[256])(netbuf_t *nb);
 
 void inet_add_protocol(uint8_t proto, void (*handler)(netbuf_t *nb)) {
@@ -62,7 +62,7 @@ drop:
 }
 
 void ip_text_snmp(textbuf_t *t) {
-    ip_mib_t m = ip_mib;
+    net_ip_stats_t m = ip_mib;
     tb_printf(t, "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors InUnknownProtos InDiscards "
                  "InDelivers OutRequests OutDiscards OutNoRoutes ReasmFails FragFails\n");
     tb_printf(t, "Ip: 2 %d %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n", IP_DEFAULT_TTL,

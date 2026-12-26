@@ -5,6 +5,7 @@
  */
 #include <proc/kobject.h>
 #include <proc/handle.h>
+#include <proc/info.h>
 #include <proc/hobjects.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
@@ -87,14 +88,6 @@ uint64_t sys_surface_create(uint64_t vh, uint64_t width, uint64_t height,
     return (uint64_t) (int64_t) h;
 }
 
-static int get_surface(uint64_t h, uint32_t need, surface_object_t **out) {
-    kobject_t *o;
-    int r = handle_get(get_cur_proc(), (int) h, H_TYPE_SURFACE, need, &o, NULL);
-    if(r == 0)
-        *out = (surface_object_t *) o;
-    return r;
-}
-
 uint64_t sys_surface_get_vmo(uint64_t sh, uint64_t want) {
     surface_object_t *s;
     uint32_t surface_rights = 0;
@@ -115,24 +108,16 @@ uint64_t sys_surface_get_vmo(uint64_t sh, uint64_t want) {
     return (uint64_t) (int64_t) r;
 }
 
-uint64_t sys_surface_info(uint64_t sh, uint64_t out) {
-    surface_object_t *s;
-    int r = get_surface(sh, H_RIGHT_READ, &s);
-    if(r < 0)
-        return (uint64_t) (int64_t) r;
-    if(!vmm_user_ok(proc_pdir(get_cur_proc()), out, sizeof(h_surface_info_t), 1)) {
-        kobj_put(&s->obj);
-        return (uint64_t) -EFAULT;
+int surface_info(kobject_t *o, info_buf_t *b) {
+    surface_object_t *s = (surface_object_t *) o;
+    mx_surface_info_t *i = info_next(b);
+    if(i) {
+        i->width = s->width;
+        i->height = s->height;
+        i->stride = s->stride;
+        i->format = s->format;
+        i->vmo_koid = s->vmo->koid;
+        i->size = s->size;
     }
-    h_surface_info_t info = {
-        .width = s->width,
-        .height = s->height,
-        .stride = s->stride,
-        .format = s->format,
-        .vmo_koid = s->vmo->koid,
-        .size = s->size,
-    };
-    memcpy((void *) out, &info, sizeof(info));
-    kobj_put(&s->obj);
     return 0;
 }

@@ -2,6 +2,7 @@
 #define LIBSYS_TYPES_H
 
 #include <stdint.h>
+#include <object_info.h>
 
 /*
  * libsys: types and constants of MyOS's kernel objects (handles, rights,
@@ -9,7 +10,9 @@
  * the program uses (MyOS's own, musl); libsys itself needs none.
  *
  * The values are the kernel's ABI (kernel/include/shared/handle.h in the source tree;
- * lib/libsys/abi-check.c checks at build time that both agree).
+ * lib/libsys/abi-check.c checks at build time that both agree). What the kernel tells
+ * about its objects (MX_INFO_*, mx_*_info_t, mx_*_record_t) is in object_info.h, the
+ * kernel's own header.
  */
 
 typedef int32_t  mx_handle_t;    // a handle: odd, >= 2049; MX_HANDLE_INVALID = none
@@ -100,16 +103,7 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_PORT        13u // many objects in one wait (mx_port_*)
 #define MX_OBJ_TYPE_COUNTER     14u
 #define MX_OBJ_TYPE_ASPACE      15u // the memory of a process (mx_aspace_*)
-#define MX_OBJ_TYPE_COUNT       16u // one past the last public kernel object type
-
-// mx_object_get_info
-typedef struct mx_object_info {
-    mx_obj_type_t type;
-    mx_rights_t rights;         // of this handle
-    mx_koid_t koid;
-    mx_signals_t signals;       // now
-    uint32_t handle_count;   // handles to the object, in every process
-} mx_object_info_t;
+#define MX_OBJ_TYPE_SYSTEM      16u // the machine and the kernel, to ask about (mx_system_open)
 
 // mx_object_wait_many: one entry per handle; pending gets the signals on return
 typedef struct mx_wait_item {
@@ -178,14 +172,6 @@ typedef struct mx_channel_call_args {
 #define MX_RIGHTS_SURFACE   (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | \
                              MX_RIGHT_TRANSFER | MX_RIGHT_WAIT)
 #define MX_SURFACE_FORMAT_XRGB8888 1u
-typedef struct mx_surface_info {
-    uint32_t width;
-    uint32_t height;
-    uint32_t stride;            // bytes per row
-    uint32_t format;            // MX_SURFACE_FORMAT_*
-    mx_koid_t vmo_koid;
-    uint64_t size;              // stride * height
-} mx_surface_info_t;
 
 // mx_handle_to_fd options
 #define MX_FD_CLOEXEC       02000000u   // O_CLOEXEC
@@ -212,7 +198,8 @@ typedef struct mx_surface_info {
 #define MX_PRIV_CONSOLE     (1u << 4)   // take the output of /dev/console
 #define MX_PRIV_IDENTITY    (1u << 5)   // subjects with another name and badge
 #define MX_PRIV_DEVICE      (1u << 6)   // mx_pci_open: drive devices
-#define MX_PRIV_ALL         0x7Fu
+#define MX_PRIV_INSPECT     (1u << 7)   // mx_system_open: look at the whole system
+#define MX_PRIV_ALL         0xFFu
 #define MX_PATH_READ        1u          // open to read, list, run
 #define MX_PATH_WRITE       2u          // open to write; make, remove, rename
 #define MX_PATH_LIST        4u          // list directories, stat; files stay closed (READ includes it)
@@ -221,20 +208,6 @@ typedef struct mx_surface_info {
 #define MX_SUBJECT_SET_IDENTITY 1u
 #define MX_TASK_EXITED      1u          // info flags: it has ended
 #define MX_TASK_NEW         2u          // it hasn't started (mx_process_create, mx_thread_create)
-
-typedef struct mx_process_info {
-    int32_t pid;
-    uint32_t flags;      // MX_TASK_*
-    int32_t status;      // once exited: MX_WAIT_* below decode it
-    uint32_t reserved;
-} mx_process_info_t;
-
-typedef struct mx_thread_info {
-    int32_t tid;
-    int32_t pid;         // its process
-    uint32_t flags;      // MX_TASK_*
-    uint32_t reserved;
-} mx_thread_info_t;
 
 // Processes made step by step (mx_process_create)
 #define MX_RIGHTS_ASPACE    (MX_RIGHT_WRITE | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER)
@@ -259,70 +232,8 @@ typedef struct mx_process_start_args {
     mx_thread_regs_t regs;          // of its first thread
 } mx_process_start_args_t;
 
-/*
- * Inspection (mx_process_list_handles, mx_object_*): what the kernel shows
- * of its objects. A snapshot: it may have changed by the time it is read
- */
-typedef struct mx_handle_record {
-    mx_handle_t handle;         // its value in that process
-    mx_obj_type_t type;
-    mx_koid_t koid;
-    mx_rights_t rights;
-    mx_signals_t signals;       // now
-    uint32_t handle_count;      // handles to the object, in every process
-    uint32_t reserved;
-    mx_koid_t peer_koid;        // channel: the other end while it has handles; else 0
-    char info[48];              // the type's details: "queued=2" (channel), "size=4096 pages=1/1"
-                                // (VMO), "armed next=10ms period=0ms fired=0" (timer), "pid=12
-                                // exit=0" (process), "tid=13 pid=12" (thread), "file=tmpfs:3 rw" (fd)
-} mx_handle_record_t;
-
-// One live kernel object (with or without handles: in flight in a channel
-// message, or only held by the kernel)
-typedef struct mx_object_record {
-    mx_koid_t koid;
-    mx_obj_type_t type;
-    mx_signals_t signals;       // the stored state (an fd object's poll state is not in it)
-    uint32_t ref_count;         // kernel references (each handle holds one)
-    uint32_t handle_count;
-    mx_koid_t peer_koid;        // as in mx_handle_record_t
-    char info[48];
-} mx_object_record_t;
-
-typedef struct mx_object_stats {
-    uint32_t live[MX_OBJ_TYPE_COUNT];       // by type: objects alive now
-    uint64_t created[MX_OBJ_TYPE_COUNT];    // since boot
-    uint32_t total;                         // all alive
-    uint32_t reserved;
-} mx_object_stats_t;
-
-// One thread of a process (mx_process_list_threads)
-#define MX_THREAD_RUNNING   0u          // on a CPU now
-#define MX_THREAD_READY     1u          // waits for a CPU
-#define MX_THREAD_SLEEPING  2u          // blocked (wait says on what)
-#define MX_THREAD_EXITED    3u          // ended, not freed yet
-
-typedef struct mx_thread_record {
-    int32_t tid;
-    uint32_t state;             // MX_THREAD_*
-    int32_t cpu;                // the CPU running it, else the one it ran on last
-    int32_t timeout_ms;         // sleeping with a timeout: what is left, else -1
-    char wait[16];              // sleeping: what for ("futex", "pipe", "handles", "socket",
-                                // "tty", "sleep"..., "wait" when unnamed); else "-"
-    uint64_t cpu_ms, user_ms, sys_ms;   // CPU time: all, in the program, in the kernel
-    uint64_t voluntary_switches;        // gave the CPU away to sleep
-    uint64_t involuntary_switches;      // preempted while ready
-    uint64_t start_ms;          // uptime when it was made
-    uint64_t stack_kb;          // user stack mapped now
-    uint64_t sig_pending, sig_blocked;  // bit sig - 1
-    uint64_t affinity;          // CPUs 0-63 it may run on
-    uint64_t tls;               // its thread pointer (fs base)
-} mx_thread_record_t;
-
-typedef struct mx_process_entry {
-    int32_t pid;
-    char name[32];
-} mx_process_entry_t;
+// The system (mx_system_open)
+#define MX_RIGHTS_SYSTEM    (MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER)
 
 // An exit status (waitpid form): exited with a code, or ended by a signal
 #define MX_WAIT_EXITED(s)       (((s) & 0x7f) == 0)

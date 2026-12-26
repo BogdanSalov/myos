@@ -49,14 +49,7 @@ mx_status_t mx_object_signal_wait(mx_handle_t h, mx_signals_t clear, mx_signals_
 }
 
 mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out) {
-    if(out == 0)
-        return MX_ERR_INVALID_ARGS;
-    out->type = MX_OBJ_TYPE_NONE;
-    out->rights = MX_RIGHT_NONE;
-    out->koid = 0;
-    out->signals = MX_SIGNAL_NONE;
-    out->handle_count = 0;
-    return mx_st(mx_syscall2(MX_SYS_H_INFO, h, out));
+    return mx_query_one(h, MX_INFO_OBJECT, out, sizeof(*out));
 }
 
 mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out) {
