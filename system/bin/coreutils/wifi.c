@@ -202,7 +202,7 @@ static int show_status(netd_client_t *client) {
     if(state.current_ssid_length) {
         printf("Network: ");
         print_ssid(state.current_ssid, state.current_ssid_length);
-        printf("%s\n", state.autojoin ? " (joined automatically)" : "");
+        printf("%s\n", state.autojoin & NETD_WIFI_AUTO_JOINED ? " (joined automatically)" : "");
     }
     if(status->state == WIFI_CONNECT_CONNECTED ||
        status->state == WIFI_CONNECT_FAILED) {
@@ -298,8 +298,7 @@ static int connect_network(netd_client_t *client, const char *ssid,
                                                password, NETD_WIFI_JOIN_SAVE);
         switch(st) {
         case MX_OK: break;
-        case -EAGAIN: fprintf(stderr, "wifi: run 'wifi scan' before connecting\n"); return 1;
-        case -EBUSY: fprintf(stderr, "wifi: a scan is still running\n"); return 1;
+        case -EBUSY: fprintf(stderr, "wifi: the adapter is busy\n"); return 1;
         case -ENOENT: fprintf(stderr, "wifi: network not found in the latest scan; run 'wifi scan'\n"); return 1;
         case -EOPNOTSUPP: fprintf(stderr, "wifi: connecting currently requires WPA2-PSK\n"); return 1;
         case -EACCES: fprintf(stderr, "wifi: the channel does not allow joining in the current regulatory profile\n"); return 1;

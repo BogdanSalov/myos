@@ -11,7 +11,9 @@
  *              has them, plus netd's configuration of each (mode)
  *   dhcp.c     DHCP client state machines, one per DHCP interface
  *   dns.c      resolver: servers, asynchronous A/AAAA queries, cache
- *   wifi.c     Wi-Fi: networks by SSID, joins, saved passphrases
+ *   wifi.c     Wi-Fi: networks by SSID, joins, saved passphrases, joining
+ *              saved networks by itself
+ *   online.c   is there an internet behind the default route
  *   store.c    the files under /config/netd (the VFS is still POSIX)
  *
  * Every module that waits adds its handles to the loop's wait set with a
@@ -27,6 +29,7 @@
 #define NETD_SRC_KERNEL   4U    /* the kernel's events channel */
 #define NETD_SRC_DHCP     5U    /* index: interface slot */
 #define NETD_SRC_DNS      6U    /* index: query slot */
+#define NETD_SRC_ONLINE   7U    /* index: target slot */
 
 #define NETD_COOKIE(src, index) ((uint64_t) (src) << 32 | (uint32_t) (index))
 
@@ -79,6 +82,8 @@ int iface_apply_lease(iface_t *iface, uint32_t address, uint32_t netmask,
                       uint32_t router, uint32_t old_router);
 /* Wi-Fi joined or left a network: the lease belongs to the old one */
 void iface_link_changed(uint32_t ifindex);
+/* The interface of the default route, NULL if there is none that works */
+iface_t *iface_default(void);
 
 /* dhcp.c */
 void dhcp_init(void);
@@ -108,7 +113,7 @@ void dns_timers(mx_time_t now);
 /* wifi.c */
 void wifi_init(void);
 void wifi_kernel_events(uint32_t events);
-mx_time_t wifi_deadline(void);
+void wifi_wait_add(mx_time_t *deadline);
 void wifi_timers(mx_time_t now);
 int wifi_scan(const wifi_scan_request_t *request);
 int wifi_results(uint32_t first, wifi_scan_result_t *out, uint32_t max, uint32_t *count,
@@ -121,6 +126,17 @@ int wifi_forget(const netd_wifi_join_t *request);
 uint32_t wifi_saved(netd_wifi_saved_t *out, uint32_t max);
 /* The current join state of the wireless interface (for netd_interface_t) */
 int wifi_status(uint32_t ifindex, wifi_connect_status_t *out);
+
+/* online.c */
+void online_init(void);
+/* Links, addresses or routes changed */
+void online_update(void);
+/* Somebody got no answer: check now, not at the next turn */
+void online_suspect(void);
+uint8_t online_connectivity(const iface_t *iface);      /* NETD_NET_* */
+void online_wait_add(mx_waitset_t *ws, mx_time_t *deadline);
+void online_ready(uint32_t index);
+void online_timers(mx_time_t now);
 
 /* service.c */
 int service_init(void);
@@ -140,6 +156,7 @@ void service_reply(uint32_t client, uint32_t txid, uint16_t op, int status,
 #define NETD_DNS_FILE_PATH  "/config/netd/dns.cfg"
 #define NETD_DHCP_FILE_PATH "/config/netd/dhcp.cfg"
 #define NETD_WIFI_FILE_PATH "/config/netd/wifi.cfg"
+#define NETD_ONLINE_FILE_PATH "/config/netd/online.cfg"
 /* The file's bytes with a 0 after them: length, or -errno */
 long store_read(const char *path, char *buffer, size_t size);
 int store_write(const char *path, const char *data, size_t length, int private_file);

@@ -1,6 +1,7 @@
 #include <string.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_ccmp.h>
+#include <drivers/net/mt7921e_link.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
@@ -1059,6 +1060,27 @@ void test_wpa2(void (*check)(char *what, int ok)) {
     mt7921e_crypto_wipe(recovered_mpdu,sizeof(recovered_mpdu));
     mt7921e_crypto_wipe(&tx_state,sizeof(tx_state));
     mt7921e_crypto_wipe(&rx_state,sizeof(rx_state));
+    /* An access point that went silent is probed, then given up; one that was
+     * never heard (its beacons don't reach the host) is not */
+    mt7921e_link_t link;
+    uint64_t now = 0U;
+    unsigned probes = 0U;
+    mt7921e_link_verdict_t verdict = MT7921E_LINK_OK;
+    mt7921e_link_start(&link, now);
+    mt7921e_link_heard(&link, now, 1);
+    for(; now < 10000000000ULL && verdict != MT7921E_LINK_LOST; now += 100000000ULL) {
+        verdict = mt7921e_link_check(&link, now, 0);
+        probes += verdict == MT7921E_LINK_PROBE;
+    }
+    int silent_lost = verdict == MT7921E_LINK_LOST && probes == MT7921E_LINK_PROBES &&
+                      now >= MT7921E_LINK_QUIET_NS && now < 4000000000ULL;
+    mt7921e_link_start(&link, now);
+    verdict = MT7921E_LINK_OK;
+    for(uint64_t end = now + 10000000000ULL; now < end && verdict != MT7921E_LINK_LOST;
+        now += 100000000ULL)
+        verdict = mt7921e_link_check(&link, now, 0);
+    check("a silent access point is probed and given up only if it was heard before",
+          silent_lost && verdict != MT7921E_LINK_LOST);
     mt7921e_ccmp_pn_init(&pn_state);
     mt7921e_crypto_wipe(frame_nonce, sizeof(frame_nonce));
     mt7921e_crypto_wipe(frame_aad, sizeof(frame_aad));

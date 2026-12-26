@@ -664,6 +664,12 @@ const char *netd_wifi_failure_text(const wifi_connect_status_t *status) {
         if(status->error == -ECONNRESET)
             return "The access point ended the handshake: check the password";
         return "WPA2 handshake failed";
+    case WIFI_CONNECT_CONNECTED:
+        return "The connection to the access point was lost";
+    case WIFI_CONNECT_IDLE:
+        if(status->error == -ENOENT)
+            return "The network is out of range";
+        /* fall through */
     default:
         return "Connection failed";
     }

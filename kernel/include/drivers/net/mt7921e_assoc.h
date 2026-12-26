@@ -24,6 +24,12 @@ int mt7921e_assoc_build_request(void *frame, size_t capacity,
                                 const void *ssid, size_t ssid_length,
                                 const uint8_t *rates, size_t rates_length,
                                 uint16_t capability, uint16_t listen_interval);
+int mt7921e_probe_build_request(void *frame, size_t capacity,
+                                const uint8_t source[6],
+                                const uint8_t bssid[6],
+                                uint16_t sequence_number,
+                                const void *ssid, size_t ssid_length,
+                                const uint8_t *rates, size_t rates_length);
 int mt7921e_auth_parse_response(const void *frame, size_t frame_length,
                                 const uint8_t local[6],
                                 const uint8_t bssid[6],

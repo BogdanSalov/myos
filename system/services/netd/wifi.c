@@ -1,9 +1,18 @@
 /*
  * Wi-Fi management inside netd: networks grouped by SSID, join by SSID,
- * saved passphrases (/config/netd/wifi.cfg) and joining a saved network at
- * startup. The kernel driver keeps only one scan snapshot and one join; netd
- * reaches it through the kernel's control channel (NETCTL_WIFI_*) and learns
- * about scan and join progress from the kernel's events, not by polling.
+ * saved passphrases (/config/netd/wifi.cfg) and joining saved networks
+ * whenever one is in range. The kernel driver keeps only one scan snapshot
+ * and one join; netd reaches it through the kernel's control channel
+ * (NETCTL_WIFI_*) and learns about scan and join progress, and about a lost
+ * access point, from the kernel's events.
+ *
+ * Joining by itself: update() looks at the state after every event and at
+ * its own deadline and does the next step: not joined and allowed to
+ * (auto_enabled) -> scan -> join the strongest saved network of the list.
+ * The radio must look around for a network to appear, so while nothing is
+ * joined scans repeat, less and less often (5 to 30 s); while joined there
+ * is neither a scan nor a timer. A network that refuses the join is left
+ * alone for a while, so the next saved one gets its turn.
  */
 #include <stdio.h>
 #include <string.h>
@@ -13,11 +22,27 @@
 #define WIFI_SAVED_MAX NETD_MAX_WIFI_SAVED
 #define WIFI_SCAN_RESULTS_MAX 256U
 
+/* Scans for a saved network while not joined: the first pause and the longest */
+#define RESCAN_FIRST MX_SEC(5)
+#define RESCAN_MAX   MX_SEC(30)
+/* A saved network after a failed join: the first pause and the longest */
+#define RETRY_FIRST  MX_SEC(10)
+#define RETRY_MAX    MX_SEC(300)
+/* A list this old doesn't say what is in range now */
+#define LIST_FRESH   MX_SEC(10)
+/* After a join the user asked for failed: time to read why and try again */
+#define USER_PAUSE   MX_SEC(15)
+/* A connection that lasted this long was a good one: look for it eagerly */
+#define STABLE_LINK  MX_SEC(30)
+
 typedef struct {
     uint8_t ssid_length;
     uint8_t ssid[WIFI_SCAN_MAX_SSID_LEN];
     uint8_t passphrase_length;
     char passphrase[WIFI_CONNECT_PASSPHRASE_MAX];
+    /* Not in the file: joins that failed in a row, and when to try again */
+    uint32_t failures;
+    mx_time_t retry_at;
 } saved_network_t;
 
 static saved_network_t saved[WIFI_SAVED_MAX];
@@ -26,14 +51,34 @@ static uint32_t saved_count;
 static uint8_t current_ssid[WIFI_SCAN_MAX_SSID_LEN];
 static uint8_t current_ssid_length;
 
-/* Passphrase to save once the pending join is connected. */
+/* The network whose last join ended in the WPA2 handshake: a wrong passphrase? */
+static uint8_t refused_ssid[WIFI_SCAN_MAX_SSID_LEN];
+static uint8_t refused_ssid_length;
+
+/* The join being made; its passphrase is saved once it is connected */
+enum { JOIN_NONE, JOIN_WAITING /* for the scan to end */, JOIN_STARTED };
 static saved_network_t pending;
-static int pending_active, pending_save;
+static int pending_state, pending_save;
 
-enum { AUTOJOIN_OFF, AUTOJOIN_SCANNING };
-static int autojoin;
+static int auto_enabled = 1;    /* off after a disconnect by hand */
+static int auto_joined;         /* the current network is netd's own choice */
+static mx_time_t auto_after;    /* not before this time */
+static mx_time_t next_scan;
+static mx_duration_t rescan = RESCAN_FIRST;
+static mx_time_t next_update = NETD_NEVER;
 
+static uint32_t link_state = WIFI_CONNECT_IDLE;     /* the last one seen */
+static mx_time_t connected_at;
+static mx_time_t lost_at;
+
+/* A join that ended before the driver heard of it (WIFI_CONNECT_FAILED), or idle */
+static wifi_connect_status_t refused;
+
+/* The list of the last complete scan: the driver drops its own when the next
+ * scan starts */
 static wifi_scan_result_t results[WIFI_SCAN_RESULTS_MAX];
+static uint32_t result_count, list_sequence;
+static mx_time_t list_time;     /* 0: there is no list */
 
 static void wipe(void *data, size_t size) {
     netd_wipe(data, size);
@@ -57,9 +102,13 @@ static int valid_passphrase(const uint8_t *text, size_t length) {
     return 1;
 }
 
+static int same_ssid(const uint8_t *a, size_t a_length, const uint8_t *b, size_t b_length) {
+    return a_length == b_length && memcmp(a, b, a_length) == 0;
+}
+
 static saved_network_t *find_saved(const uint8_t *ssid, size_t length) {
     for(uint32_t i = 0; i < saved_count; i++)
-        if(saved[i].ssid_length == length && memcmp(saved[i].ssid, ssid, length) == 0)
+        if(same_ssid(saved[i].ssid, saved[i].ssid_length, ssid, length))
             return &saved[i];
     return NULL;
 }
@@ -151,27 +200,8 @@ static void remember(const saved_network_t *network) {
     (void) store_saved();
 }
 
-static int kernel_status(netctl_wifi_status_t *status) {
-    memset(status, 0, sizeof(*status));
-    return kctl_call(NETCTL_WIFI_STATUS, 0, NULL, 0, status, sizeof(*status), NULL, NULL);
-}
-
-static int scan_status(wifi_scan_status_t *status) {
-    netctl_wifi_status_t st;
-    int e = kernel_status(&st);
-    *status = st.scan;
-    return e;
-}
-
-static int connect_status(wifi_connect_status_t *status) {
-    netctl_wifi_status_t st;
-    int e = kernel_status(&st);
-    *status = st.connect;
-    return e;
-}
-
-/* The BSS list of the latest scan, many per request: how many, or -errno */
-static int load_results(uint32_t *total_out) {
+/* The BSS list of the driver, many per request */
+static int load_results(void) {
     uint32_t have = 0, total = 0;
     do {
         netctl_wifi_results_t q = {have, NETCTL_WIFI_RESULTS_MAX};
@@ -179,15 +209,42 @@ static int load_results(uint32_t *total_out) {
         int e = kctl_call(NETCTL_WIFI_RESULTS, 0, &q, sizeof(q), results + have,
                           (uint32_t) ((WIFI_SCAN_RESULTS_MAX - have) * sizeof(results[0])),
                           &count, &total);
-        if(e < 0)
+        if(e < 0) {
+            list_time = 0;
+            result_count = 0;
             return e;
+        }
         if(count == 0)
             break;
         have += count;
     } while(have < total && have < WIFI_SCAN_RESULTS_MAX);
-    if(total_out)
-        *total_out = total;
-    return (int) have;
+    result_count = have;
+    return 0;
+}
+
+/* The driver's state; the list of a scan that ended is taken over */
+static int kernel_status(netctl_wifi_status_t *status) {
+    memset(status, 0, sizeof(*status));
+    int e = kctl_call(NETCTL_WIFI_STATUS, 0, NULL, 0, status, sizeof(*status), NULL, NULL);
+    if(e < 0)
+        return e;
+    if(status->scan.state == WIFI_SCAN_COMPLETE &&
+       (list_time == 0 || list_sequence != status->scan.sequence) && load_results() == 0) {
+        list_sequence = status->scan.sequence;
+        list_time = netd_now();
+    }
+    return 0;
+}
+
+/* The join as clients see it: a join that waits for a scan is under way too */
+static void shown_status(const wifi_connect_status_t *kernel, wifi_connect_status_t *out) {
+    *out = *kernel;
+    if(pending_state == JOIN_WAITING) {
+        memset(out, 0, sizeof(*out));
+        out->state = WIFI_CONNECT_AUTHENTICATING;
+    } else if(refused.state != WIFI_CONNECT_IDLE) {
+        *out = refused;
+    }
 }
 
 static int wireless_ifindex(void) {
@@ -207,7 +264,8 @@ static void set_current(const uint8_t *ssid, size_t length) {
 
 static void drop_pending(void) {
     wipe(&pending, sizeof(pending));
-    pending_active = pending_save = 0;
+    pending_state = JOIN_NONE;
+    pending_save = 0;
 }
 
 int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
@@ -217,25 +275,26 @@ int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
     if(error < 0)
         return error;
     out->scan = st.scan;
-    out->connect = st.connect;
+    shown_status(&st.connect, &out->connect);
     out->ifindex = (uint32_t) wireless_ifindex();
-    out->autojoin = autojoin != AUTOJOIN_OFF;
+    out->autojoin = (uint8_t) ((auto_enabled ? NETD_WIFI_AUTO_ENABLED : 0) |
+                               (auto_joined ? NETD_WIFI_AUTO_JOINED : 0));
+    out->list_time = (uint64_t) list_time;
     if(out->connect.state != WIFI_CONNECT_IDLE) {
         out->current_ssid_length = current_ssid_length;
         memcpy(out->current_ssid, current_ssid, current_ssid_length);
     }
-    if(flags & NETD_WIFI_STATE_NO_LIST || out->scan.state != WIFI_SCAN_COMPLETE)
+    if(flags & NETD_WIFI_STATE_NO_LIST)
         return 0;
 
-    int total = load_results(NULL);
-    for(int i = 0; i < total; i++) {
+    for(uint32_t i = 0; i < result_count; i++) {
         wifi_scan_result_t r = results[i];
         if(!r.valid || r.ssid_length == 0 || r.ssid_length > WIFI_SCAN_MAX_SSID_LEN)
             continue;
         netd_wifi_network_t *n = NULL;
         for(uint32_t j = 0; j < out->count; j++)
-            if(out->networks[j].ssid_length == r.ssid_length &&
-               memcmp(out->networks[j].ssid, r.ssid, r.ssid_length) == 0)
+            if(same_ssid(out->networks[j].ssid, out->networks[j].ssid_length,
+                         r.ssid, r.ssid_length))
                 n = &out->networks[j];
         if(n == NULL) {
             if(out->count == NETD_MAX_WIFI_NETWORKS)
@@ -264,9 +323,11 @@ int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
             n->flags |= NETD_WIFI_NETWORK_SUPPORTED;
         if(find_saved(n->ssid, n->ssid_length))
             n->flags |= NETD_WIFI_NETWORK_SAVED;
-        if(joining(out->connect.state) && n->ssid_length == out->current_ssid_length &&
-           memcmp(n->ssid, out->current_ssid, n->ssid_length) == 0)
+        if(joining(out->connect.state) &&
+           same_ssid(n->ssid, n->ssid_length, out->current_ssid, out->current_ssid_length))
             n->flags |= NETD_WIFI_NETWORK_CURRENT;
+        if(same_ssid(n->ssid, n->ssid_length, refused_ssid, refused_ssid_length))
+            n->flags |= NETD_WIFI_NETWORK_REFUSED;
     }
     /* Current network first, then by signal strength (insertion sort). */
     for(uint32_t i = 1; i < out->count; i++) {
@@ -287,77 +348,78 @@ int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
     return 0;
 }
 
-/* Strongest supported BSS with this SSID in the scan snapshot. */
-static int find_bss(const uint8_t *ssid, size_t length, uint32_t *index,
-                    wifi_scan_result_t *chosen) {
-    wifi_scan_status_t scan;
-    int error = scan_status(&scan);
-    if(error < 0)
-        return error;
-    if(scan.state == WIFI_SCAN_ACTIVE)
-        return -EBUSY;
-    if(scan.state != WIFI_SCAN_COMPLETE)
-        return -EAGAIN;
+/* Strongest supported BSS with this SSID in the list: its index, or -errno */
+static int find_bss(const uint8_t *ssid, size_t length) {
     int found = -1, unsupported = 0;
-    int total = load_results(NULL);
-    if(total < 0)
-        return total;
-    for(int i = 0; i < total; i++) {
-        wifi_scan_result_t r = results[i];
-        if(!r.valid || r.ssid_length != length || memcmp(r.ssid, ssid, length) != 0)
+    for(uint32_t i = 0; i < result_count; i++) {
+        const wifi_scan_result_t *r = &results[i];
+        if(!r->valid || !same_ssid(r->ssid, r->ssid_length, ssid, length))
             continue;
-        if(!supported(r.security)) {
+        if(!supported(r->security))
             unsupported = 1;
-            continue;
-        }
-        if(found < 0 || r.rssi_dbm > chosen->rssi_dbm) {
-            found = i;
-            *chosen = r;
-        }
+        else if(found < 0 || r->rssi_dbm > results[found].rssi_dbm)
+            found = (int) i;
     }
-    if(found < 0)
-        return unsupported ? -EOPNOTSUPP : -ENOENT;
-    *index = (uint32_t) found;
-    return 0;
+    return found >= 0 ? found : unsupported ? -EOPNOTSUPP : -ENOENT;
 }
 
 /* Leave the current network so the driver accepts a new join. */
 static void leave_current(void) {
-    wifi_connect_status_t status;
-    if(connect_status(&status) == 0 && status.state != WIFI_CONNECT_IDLE)
+    netctl_wifi_status_t st;
+    if(kernel_status(&st) == 0 && st.connect.state != WIFI_CONNECT_IDLE)
         (void) kctl_call(NETCTL_WIFI_DISCONNECT, 0, NULL, 0, NULL, 0, NULL, NULL);
+    link_state = WIFI_CONNECT_IDLE;
 }
 
-static int join(const uint8_t *ssid, size_t ssid_length,
-                const char *passphrase, size_t pass_length, int save) {
-    uint32_t index = 0;
-    wifi_scan_result_t bss;
-    int error = find_bss(ssid, ssid_length, &index, &bss);
-    if(error < 0)
-        return error;
+static void notify_connect(void) {
+    service_notify(NETD_EVENT_WIFI_CONNECT | NETD_EVENT_INTERFACES,
+                   (uint32_t) wireless_ifindex());
+}
 
+static int start_scan(void) {
+    /* Passive scan of every allowed channel, as "wifi scan" does. */
+    wifi_scan_request_t request;
+    memset(&request, 0, sizeof(request));
+    request.passive = 1;
+    return kctl_call(NETCTL_WIFI_SCAN, 0, &request, sizeof(request), NULL, 0, NULL, NULL);
+}
+
+/* The network of pending, from the driver's list as it is now */
+static int join_pending(void) {
+    int bss = find_bss(pending.ssid, pending.ssid_length);
+    if(bss < 0)
+        return bss;
     leave_current();
     wifi_connect_request_t request;
     memset(&request, 0, sizeof(request));
-    request.index = index;
-    request.passphrase_length = (uint8_t) pass_length;
-    memcpy(request.passphrase, passphrase, pass_length);
-    error = kctl_call(NETCTL_WIFI_CONNECT, 0, &request, sizeof(request), NULL, 0, NULL, NULL);
+    request.index = (uint32_t) bss;
+    request.passphrase_length = pending.passphrase_length;
+    memcpy(request.passphrase, pending.passphrase, pending.passphrase_length);
+    int error = kctl_call(NETCTL_WIFI_CONNECT, 0, &request, sizeof(request), NULL, 0, NULL, NULL);
     wipe(&request, sizeof(request));
     /* The old lease belongs to the network that was left. */
     iface_link_changed((uint32_t) wireless_ifindex());
-    drop_pending();
     if(error < 0)
         return error;
-
-    set_current(ssid, ssid_length);
-    pending.ssid_length = (uint8_t) ssid_length;
-    memcpy(pending.ssid, ssid, ssid_length);
-    pending.passphrase_length = (uint8_t) pass_length;
-    memcpy(pending.passphrase, passphrase, pass_length);
-    pending_active = 1;
-    pending_save = save;
+    pending_state = JOIN_STARTED;
+    link_state = WIFI_CONNECT_AUTHENTICATING;
     return 0;
+}
+
+static void set_pending(const uint8_t *ssid, size_t ssid_length,
+                        const char *passphrase, size_t pass_length, int save) {
+    saved_network_t next;
+    memset(&next, 0, sizeof(next));
+    next.ssid_length = (uint8_t) ssid_length;
+    memcpy(next.ssid, ssid, ssid_length);
+    next.passphrase_length = (uint8_t) pass_length;
+    memcpy(next.passphrase, passphrase, pass_length);
+    pending = next;
+    pending_state = JOIN_WAITING;
+    pending_save = save;
+    wipe(&next, sizeof(next));
+    set_current(ssid, ssid_length);
+    memset(&refused, 0, sizeof(refused));
 }
 
 int wifi_join(const netd_wifi_join_t *request) {
@@ -376,9 +438,35 @@ int wifi_join(const netd_wifi_join_t *request) {
     } else if(!valid_passphrase(request->passphrase, pass_length)) {
         return -EINVAL;
     }
-    autojoin = AUTOJOIN_OFF;
-    return join(request->ssid, request->ssid_length, passphrase, pass_length,
+
+    netctl_wifi_status_t st;
+    int error = kernel_status(&st);
+    if(error < 0)
+        return error;
+    /* The driver joins only what its last scan found. When that list is being
+     * made anew (or there is none) the join waits for it. */
+    int wait = st.scan.state != WIFI_SCAN_COMPLETE;
+    if(list_time) {
+        int bss = find_bss(request->ssid, request->ssid_length);
+        if(bss < 0)
+            return bss;
+    }
+    if(wait && st.scan.state != WIFI_SCAN_ACTIVE && (error = start_scan()) < 0)
+        return error;
+
+    set_pending(request->ssid, request->ssid_length, passphrase, pass_length,
                 (request->flags & NETD_WIFI_JOIN_SAVE) != 0);
+    if(wait) {
+        notify_connect();
+    } else if((error = join_pending()) < 0) {
+        drop_pending();
+        return error;
+    }
+    if(same_ssid(request->ssid, request->ssid_length, refused_ssid, refused_ssid_length))
+        refused_ssid_length = 0;
+    auto_enabled = 1;
+    auto_joined = 0;
+    return 0;
 }
 
 int wifi_forget(const netd_wifi_join_t *request) {
@@ -389,9 +477,10 @@ int wifi_forget(const netd_wifi_join_t *request) {
     memmove(&saved[at], &saved[at + 1], (saved_count - at - 1) * sizeof(saved[0]));
     saved_count--;
     wipe(&saved[saved_count], sizeof(saved[0]));
-    if(pending_active && pending.ssid_length == request->ssid_length &&
-       memcmp(pending.ssid, request->ssid, request->ssid_length) == 0)
+    if(same_ssid(pending.ssid, pending.ssid_length, request->ssid, request->ssid_length))
         pending_save = 0;
+    if(same_ssid(refused_ssid, refused_ssid_length, request->ssid, request->ssid_length))
+        refused_ssid_length = 0;
     return store_saved() < 0 ? -EIO : 0;
 }
 
@@ -399,23 +488,30 @@ int wifi_forget(const netd_wifi_join_t *request) {
 int wifi_connect_bss(const wifi_connect_request_t *request) {
     if(request->passphrase_length > WIFI_CONNECT_PASSPHRASE_MAX)
         return -EINVAL;
-    int total = load_results(NULL);
-    int have = total > 0 && request->index < (uint32_t) total && results[request->index].valid;
-    autojoin = AUTOJOIN_OFF;
     drop_pending();
     leave_current();
     int e = kctl_call(NETCTL_WIFI_CONNECT, 0, request, sizeof(*request), NULL, 0, NULL, NULL);
     if(e < 0)
         return e;
     iface_link_changed((uint32_t) wireless_ifindex());
-    if(have)
-        set_current(results[request->index].ssid, results[request->index].ssid_length);
+    if(request->index < result_count) {
+        const wifi_scan_result_t *r = &results[request->index];
+        set_pending(r->ssid, r->ssid_length, (const char *) request->passphrase,
+                    request->passphrase_length, 0);
+        pending_state = JOIN_STARTED;
+    }
+    link_state = WIFI_CONNECT_AUTHENTICATING;
+    auto_enabled = 1;
+    auto_joined = 0;
     return 0;
 }
 
 int wifi_disconnect(void) {
-    autojoin = AUTOJOIN_OFF;
+    auto_enabled = auto_joined = 0;
     drop_pending();
+    memset(&refused, 0, sizeof(refused));
+    link_state = WIFI_CONNECT_IDLE;
+    notify_connect();
     int e = kctl_call(NETCTL_WIFI_DISCONNECT, 0, NULL, 0, NULL, 0, NULL, NULL);
     if(e < 0)
         return e;
@@ -424,27 +520,30 @@ int wifi_disconnect(void) {
 }
 
 int wifi_scan(const wifi_scan_request_t *request) {
-    return kctl_call(NETCTL_WIFI_SCAN, 0, request, sizeof(*request), NULL, 0, NULL, NULL);
+    int e = kctl_call(NETCTL_WIFI_SCAN, 0, request, sizeof(*request), NULL, 0, NULL, NULL);
+    /* netd's own scan is running: it serves a request for everything as well */
+    return e == -EBUSY && request->passive && request->channel_count == 0 ? 0 : e;
 }
 
 int wifi_results(uint32_t first, wifi_scan_result_t *out, uint32_t max, uint32_t *count,
                  uint32_t *total) {
-    wifi_scan_status_t scan;
-    int e = scan_status(&scan);
+    netctl_wifi_status_t st;
+    int e = kernel_status(&st);
     if(e < 0)
         return e;
-    if(scan.state != WIFI_SCAN_COMPLETE)
+    if(list_time == 0)
         return -EAGAIN;
-    netctl_wifi_results_t q = {first, max < NETCTL_WIFI_RESULTS_MAX ? max : NETCTL_WIFI_RESULTS_MAX};
-    return kctl_call(NETCTL_WIFI_RESULTS, 0, &q, sizeof(q), out,
-                     (uint32_t) (q.max * sizeof(*out)), count, total);
+    *count = first >= result_count ? 0 : result_count - first < max ? result_count - first : max;
+    *total = result_count;
+    memcpy(out, results + first, *count * sizeof(*out));
+    return 0;
 }
 
 int wifi_status(uint32_t ifindex, wifi_connect_status_t *out) {
     netctl_wifi_status_t st;
     memset(&st, 0, sizeof(st));
     int e = kctl_call(NETCTL_WIFI_STATUS, ifindex, NULL, 0, &st, sizeof(st), NULL, NULL);
-    *out = st.connect;
+    shown_status(&st.connect, out);
     return e;
 }
 
@@ -459,90 +558,155 @@ uint32_t wifi_saved(netd_wifi_saved_t *out, uint32_t max) {
     return n;
 }
 
-static void autojoin_pick(void) {
-    netd_wifi_state_t *state = &(netd_wifi_state_t){0};
-    autojoin = AUTOJOIN_OFF;
-    if(wifi_state(0, state) < 0)
-        return;
-    /* The list is sorted by signal: take the strongest saved network. */
-    for(uint32_t i = 0; i < state->count; i++) {
-        const netd_wifi_network_t *n = &state->networks[i];
-        saved_network_t *known = find_saved(n->ssid, n->ssid_length);
-        if(known == NULL || !(n->flags & NETD_WIFI_NETWORK_SUPPORTED))
-            continue;
-        int error = join(known->ssid, known->ssid_length, known->passphrase,
-                         known->passphrase_length, 0);
-        if(error < 0)
-            fprintf(stderr, "netd: joining a saved Wi-Fi network failed: %s\n",
-                    strerror(-error));
-        return;
+/* ------------------------------------------------------------------------ */
+/* Joining saved networks                                                   */
+/* ------------------------------------------------------------------------ */
+
+static void join_succeeded(mx_time_t now) {
+    connected_at = now;
+    if(same_ssid(current_ssid, current_ssid_length, refused_ssid, refused_ssid_length))
+        refused_ssid_length = 0;
+    if(pending_state == JOIN_STARTED && pending_save)
+        remember(&pending);
+    saved_network_t *known = find_saved(current_ssid, current_ssid_length);
+    if(known) {
+        known->failures = 0;
+        known->retry_at = 0;
     }
+    drop_pending();
 }
 
-/* Scan and join progress: from the kernel's events, and a slow look while
- * something is pending in case an event was merged away */
-static void check_progress(void) {
-    if(autojoin == AUTOJOIN_SCANNING) {
-        wifi_scan_status_t scan;
-        if(scan_status(&scan) < 0 || scan.state == WIFI_SCAN_FAILED ||
-           scan.state == WIFI_SCAN_IDLE)
-            autojoin = AUTOJOIN_OFF;
-        else if(scan.state == WIFI_SCAN_COMPLETE)
-            autojoin_pick();
+static void join_failed(mx_time_t now, int wrong_passphrase) {
+    if(wrong_passphrase) {
+        refused_ssid_length = pending.ssid_length;
+        memcpy(refused_ssid, pending.ssid, sizeof(refused_ssid));
     }
-    if(pending_active) {
-        wifi_connect_status_t status;
-        if(connect_status(&status) < 0) {
-            drop_pending();
-        } else if(status.state == WIFI_CONNECT_CONNECTED) {
-            if(pending_save)
-                remember(&pending);
-            drop_pending();
-        } else if(!joining(status.state)) {
-            drop_pending();
+    saved_network_t *known = find_saved(pending.ssid, pending.ssid_length);
+    if(known) {
+        mx_duration_t pause = RETRY_FIRST;
+        for(uint32_t i = 0; i < known->failures && pause < RETRY_MAX; i++)
+            pause *= 2;
+        known->failures++;
+        known->retry_at = now + (pause < RETRY_MAX ? pause : RETRY_MAX);
+    }
+    if(!auto_joined)
+        auto_after = now + USER_PAUSE;
+    drop_pending();
+}
+
+/* What happened to the join since the last look */
+static void follow_join(const wifi_connect_status_t *st, mx_time_t now) {
+    int lost = st->state == WIFI_CONNECT_FAILED && st->failed_stage == WIFI_CONNECT_CONNECTED;
+    if((st->state == WIFI_CONNECT_CONNECTED || lost) && link_state != WIFI_CONNECT_CONNECTED &&
+       joining(link_state)) {
+        join_succeeded(now);
+        link_state = WIFI_CONNECT_CONNECTED;
+    }
+    if(link_state == WIFI_CONNECT_CONNECTED && !joining(st->state)) {
+        if(lost)
+            printf("netd: Wi-Fi connection lost (%s)\n", strerror(-st->error));
+        if(now - connected_at >= STABLE_LINK)
+            rescan = RESCAN_FIRST;
+        lost_at = next_scan = now;
+    } else if(pending_state == JOIN_STARTED && !joining(st->state)) {
+        join_failed(now, st->failed_stage == WIFI_CONNECT_WPA2);
+    }
+    link_state = st->state;
+}
+
+/* The strongest saved network of the list that may be tried now */
+static saved_network_t *best_saved(mx_time_t now) {
+    saved_network_t *best = NULL;
+    int8_t best_rssi = 0;
+    for(uint32_t i = 0; i < saved_count; i++) {
+        if(saved[i].retry_at > now)
+            continue;
+        int bss = find_bss(saved[i].ssid, saved[i].ssid_length);
+        if(bss >= 0 && (best == NULL || results[bss].rssi_dbm > best_rssi)) {
+            best = &saved[i];
+            best_rssi = results[bss].rssi_dbm;
         }
     }
+    return best;
+}
+
+/* The next step, if there is one: see the top of the file */
+static void update(void) {
+    netctl_wifi_status_t st;
+    mx_time_t now = netd_now();
+    next_update = NETD_NEVER;
+    if(kernel_status(&st) < 0)
+        return;
+    follow_join(&st.connect, now);
+
+    if(st.scan.state == WIFI_SCAN_ACTIVE)
+        return;                 /* its end is an event */
+    if(pending_state == JOIN_WAITING) {
+        int error = st.scan.state == WIFI_SCAN_COMPLETE ? join_pending() : -EIO;
+        if(error < 0) {
+            memset(&refused, 0, sizeof(refused));
+            refused.state = WIFI_CONNECT_FAILED;
+            refused.error = error;
+            join_failed(now, 0);
+        }
+        notify_connect();
+    }
+    if(!auto_enabled || saved_count == 0 || pending_state != JOIN_NONE || joining(link_state))
+        return;
+    iface_t *f = iface_find((uint32_t) wireless_ifindex(), NULL);
+    if(f == NULL || !(f->link.flags & IFF_UP))
+        return;                 /* the link's event comes when it is up */
+    if(now < auto_after) {
+        next_update = auto_after;
+        return;
+    }
+
+    saved_network_t *known;
+    while(st.scan.state == WIFI_SCAN_COMPLETE && list_time > lost_at &&
+          now - list_time < LIST_FRESH && (known = best_saved(now)) != NULL) {
+        set_pending(known->ssid, known->ssid_length, known->passphrase,
+                    known->passphrase_length, 0);
+        auto_joined = 1;
+        int error = join_pending();
+        if(error == 0) {
+            printf("netd: joining a saved Wi-Fi network\n");
+            return;
+        }
+        fprintf(stderr, "netd: joining a saved Wi-Fi network failed: %s\n", strerror(-error));
+        join_failed(now, 0);
+    }
+    if(now >= next_scan) {
+        /* Refused (-EBUSY, not ready): the same pause, then again */
+        (void) start_scan();
+        next_scan = now + rescan;
+        rescan = rescan * 2 < RESCAN_MAX ? rescan * 2 : RESCAN_MAX;
+    }
+    next_update = next_scan;
 }
 
 void wifi_kernel_events(uint32_t events) {
     uint32_t ifindex = (uint32_t) wireless_ifindex();
-    if(events & NETCTL_EV_WIFI_SCAN)
+    if(ifindex == 0)
+        return;
+    if(events & (NETCTL_EV_WIFI_SCAN | NETCTL_EV_OVERFLOW))
         service_notify(NETD_EVENT_WIFI_SCAN, ifindex);
-    if(events & NETCTL_EV_WIFI_CONNECT)
+    if(events & (NETCTL_EV_WIFI_CONNECT | NETCTL_EV_OVERFLOW))
         service_notify(NETD_EVENT_WIFI_CONNECT | NETD_EVENT_INTERFACES, ifindex);
-    if(events & (NETCTL_EV_WIFI_SCAN | NETCTL_EV_WIFI_CONNECT))
-        check_progress();
+    update();
 }
 
-mx_time_t wifi_deadline(void) {
-    static mx_time_t next;
-    if(autojoin == AUTOJOIN_OFF && !pending_active)
-        return NETD_NEVER;
-    mx_time_t now = netd_now();
-    if(next <= now)
-        next = now + MX_SEC(2);
-    return next;
+void wifi_wait_add(mx_time_t *deadline) {
+    netd_deadline(deadline, next_update);
 }
 
 void wifi_timers(mx_time_t now) {
-    if((autojoin != AUTOJOIN_OFF || pending_active) && wifi_deadline() <= now)
-        check_progress();
+    if(next_update <= now)
+        update();
 }
 
 void wifi_init(void) {
     load_saved();
-    if(saved_count == 0 || wireless_ifindex() == 0)
-        return;
-    wifi_connect_status_t status;
-    if(connect_status(&status) < 0 || status.state != WIFI_CONNECT_IDLE)
-        return;
-    /* Passive scan of every allowed channel, as "wifi scan" does. */
-    wifi_scan_request_t request;
-    memset(&request, 0, sizeof(request));
-    request.passive = 1;
-    int error = wifi_scan(&request);
-    if(error == 0 || error == -EBUSY) {
-        autojoin = AUTOJOIN_SCANNING;
+    if(saved_count && wireless_ifindex())
         printf("netd: looking for %u saved Wi-Fi network(s)\n", saved_count);
-    }
+    update();
 }

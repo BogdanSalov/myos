@@ -52,6 +52,8 @@ static void show(netd_client_t *client, const netd_interface_t *info, int verbos
             printf(" (%s)", netd_dhcp_state_text(info->dhcp_state));
         if(info->gateway.family)
             printf("  gateway %s", netd_addr_format(&info->gateway, 0, text, sizeof(text)));
+        if(info->connectivity != NETD_NET_UNKNOWN)
+            printf("  internet %s", info->connectivity == NETD_NET_ONLINE ? "yes" : "no");
         if(info->driver[0])
             printf("  driver %s", info->driver);
         printf("\n");

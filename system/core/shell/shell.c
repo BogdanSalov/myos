@@ -730,8 +730,9 @@ int main(void) {
         pid_t pid;
         while((pid = waitpid(-1, &status, WNOHANG)) > 0)
             shell_screenshot_ended(pid, status);
+        shell_applets_wait(100);
         gui_event_t ev;
-        int r = gui_event(&ev, 100);
+        int r = gui_event(&ev, 0);
         if(r < 0)
             break;          // the compositor is gone
         if(r == 0)

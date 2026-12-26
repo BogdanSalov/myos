@@ -59,6 +59,7 @@ struct netdev {
     uint16_t type;                  // ARPHRD_ETHER, ARPHRD_LOOPBACK
     uint32_t flags;                 // IFF_UP (by ifconfig), IFF_BROADCAST, IFF_LOOPBACK, IFF_NOARP
     int carrier;                    // link (the driver: netdev_carrier)
+    int dormant;                    // the driver's link does not count yet (wifisim: not joined)
     uint32_t mtu;
     uint8_t addr_len;
     uint8_t dev_addr[ETH_ALEN];

@@ -317,15 +317,22 @@ static int mcu_is_legacy_scan_done(const void *packet, const mt7921e_mcu_event_t
     return event->event_id == 0x0dU && !(header->option & (1U << 2));
 }
 
+#define MCU_EVENT_BSS_BEACON_LOSS 0x13U
+
 static int mcu_event_enqueue(const void *packet, size_t length) {
     if(packet == NULL || length < MT7921E_MCU_RXD_SIZE ||
        length > MCU_EVENT_PACKET_MAX)
         return 0;
 
     mt7921e_mcu_event_t decoded;
-    int is_scan_done =
-        mt7921e_mcu_decode_event(packet, length, &decoded) == 0 &&
-        mcu_is_legacy_scan_done(packet, &decoded) && decoded.payload_length >= 1U;
+    int has_payload = mt7921e_mcu_decode_event(packet, length, &decoded) == 0 &&
+                      decoded.payload_length >= 1U;
+    int is_scan_done = has_payload && mcu_is_legacy_scan_done(packet, &decoded);
+    if(has_payload && decoded.event_id == MCU_EVENT_BSS_BEACON_LOSS &&
+       !(((const mt7921e_mcu_rxd_t *) packet)->option & (1U << 2))) {
+        mt7921e_beacon_loss(decoded.payload[0]);
+        return 1;
+    }
 
     uint64_t irq_flags = spin_lock_irqsave(&mcu_event_lock);
     if(is_scan_done)

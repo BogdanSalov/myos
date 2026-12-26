@@ -89,7 +89,8 @@ typedef struct {
     uint32_t state;
     int32_t error;
     uint8_t bssid[6];
-    uint16_t failed_stage;   /* WIFI_CONNECT_* state at failure, or zero */
+    uint16_t failed_stage;   /* WIFI_CONNECT_* state at failure, or zero;
+                                CONNECTED: an established link was lost */
 } wifi_connect_status_t;
 
 #endif

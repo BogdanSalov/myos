@@ -23,9 +23,9 @@ static int update_clock(void) {
 }
 
 static void draw_clock(gui_canvas_t *canvas, gui_rect_t area) {
-    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 10,
+    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 13,
                              clock_text, SHELL_PANEL_TEXT);
-    shell_applet_center_text(canvas, area, area.y + area.h / 2 + 2,
+    shell_applet_center_text(canvas, area, area.y + area.h / 2 - 1,
                              date_text, SHELL_PANEL_MUTED);
 }
 

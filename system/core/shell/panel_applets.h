@@ -3,6 +3,7 @@
 
 #include <gui_redraw.h>
 #include <gui_text.h>
+#include <libsys.h>
 
 #define SHELL_PANEL_BG     0x202838
 #define SHELL_PANEL_HOVER  0x34425A
@@ -14,6 +15,9 @@ typedef struct {
     int width;
     unsigned interval_ms;
     unsigned (*interval)(void); /* Optional: overrides interval_ms while busy. */
+    /* Optional: a handle that is READABLE (or PEER_CLOSED) when update has
+     * something to read: it runs then, not only after the interval. */
+    mx_handle_t (*event_handle)(void);
     int (*update)(void); /* Return nonzero when the displayed state changes. */
     void (*draw)(gui_canvas_t *canvas, gui_rect_t area);
     int details_width, details_height;
@@ -42,6 +46,8 @@ void shell_volume_key_event(const gui_event_t *ev);
 void shell_applets_layout(const gui_window_t *panel, int left_limit);
 int shell_applets_left(void);
 void shell_applets_update(gui_window_t *panel, gui_redraw_t *dirty);
+/* Sleeps until the compositor or an applet's handle has something, or timeout_ms */
+void shell_applets_wait(int timeout_ms);
 void shell_applets_draw(gui_canvas_t *canvas);
 void shell_applets_motion(gui_window_t *panel, gui_redraw_t *dirty, int x, int y);
 int shell_applets_click(gui_window_t *panel, gui_redraw_t *dirty, int x, int y);

@@ -140,6 +140,8 @@ typedef struct netctl_wifi_results {
 #define NETCTL_EV_ROUTE         0x04u
 #define NETCTL_EV_WIFI_SCAN     0x08u   // scan state or results
 #define NETCTL_EV_WIFI_CONNECT  0x10u   // join state
+#define NETCTL_EV_UNANSWERED    0x20u   // packets got no answer: ARP gave up on a neighbour,
+                                        // or TCP keeps retransmitting (the path may be dead)
 #define NETCTL_EV_OVERFLOW      0x80000000u
 
 typedef struct netctl_event {

@@ -23,6 +23,7 @@
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <shared/errno.h>
+#include <shared/net/netctl.h>
 #include <kmsg.h>
 
 #define ARPOP_REQUEST   1
@@ -282,6 +283,7 @@ static void arp_rcv(netbuf_t *nb) {
 static void arp_timer(uint64_t now) {
     struct { netdev_t *dev; be32 ip; int unicast; uint8_t mac[ETH_ALEN]; } ask[NEIGH_MAX];
     int nask = 0;
+    netdev_t *unanswered = NULL;
     netbuf_queue_t drop = NETBUF_QUEUE_INIT;
     uint64_t f = spin_lock_irqsave(&neigh_lock);
     for(int i = 0; i < NEIGH_MAX; i++) {
@@ -293,6 +295,7 @@ static void arp_timer(uint64_t now) {
                 while(e->queue.count)
                     nbq_push(&drop, nbq_pop(&e->queue));
                 set_state(e, NUD_FAILED, now);
+                unanswered = e->dev;
             } else {
                 e->probed = now;
                 e->probes++;
@@ -317,6 +320,8 @@ static void arp_timer(uint64_t now) {
     }
     spin_unlock_irqrestore(&neigh_lock, f);
     nbq_purge(&drop);
+    if(unanswered)
+        netdev_event_post(unanswered, NETCTL_EV_UNANSWERED);
     for(int i = 0; i < nask; i++)
         arp_solicit(ask[i].dev, ask[i].ip, ask[i].unicast ? ask[i].mac : NULL);
 }
