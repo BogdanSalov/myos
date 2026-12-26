@@ -4,6 +4,10 @@
 #include <libsys/types.h>
 #include <libsys/status.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * The service registry of init (system/core/init/init.c serves it). Every program
  * init starts with mx_process_spawn (the entries of init.cfg without a
@@ -64,5 +68,9 @@ mx_status_t mx_svc_clone(mx_handle_t root, mx_handle_t *out);
 // Another channel that speaks for subject (MX_RIGHTS_SUBJECT: who can start
 // programs in it may speak for it). The handle stays the caller's
 mx_status_t mx_svc_clone_as(mx_handle_t root, mx_handle_t subject, mx_handle_t *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -47,6 +47,7 @@ typedef struct tnode {
     struct tnode *parent;
     struct tnode *children;     // directories
     struct tnode *next;         // next entry of the parent
+    uint64_t place;             // position for readdir, grows along the list
     uint64_t size;
     uint8_t **pages;            // files: page i holds bytes [i * 4KB, (i + 1) * 4KB)
     uint32_t npages;            // allocated entries of pages
@@ -57,6 +58,7 @@ typedef struct tnode {
 typedef struct {
     tnode_t *root;
     uint64_t used_pages;
+    uint64_t last_place;
     uint64_t max_pages;
 } tmpfs_t;
 
@@ -66,6 +68,16 @@ static const file_ops_t tmp_file_ops;
 static void stamp(tnode_t *t) {
     t->date = rtc_fat_date();
     t->time = rtc_fat_time();
+}
+
+// At the end of the list: ls shows the files in creation order
+static void append_child(mount_t *m, tnode_t *d, tnode_t *t) {
+    tnode_t **link = &d->children;
+    while(*link)
+        link = &(*link)->next;
+    *link = t;
+    t->next = NULL;
+    t->place = ++((tmpfs_t *) m->priv)->last_place;
 }
 
 static int get_vnode(mount_t *m, tnode_t *t, vnode_t **out) {
@@ -157,13 +169,14 @@ static int tmp_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return get_vnode(dir->mnt, c, out);
 }
 
-static int tmp_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int tmp_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     memset(out, 0, sizeof(*out));
     tnode_t *c = ((tnode_t *) dir->priv)->children;
-    while(c && index-- > 0)
+    while(c && c->place < pos)
         c = c->next;
     if(c == NULL)
         return 0;
+    out->next = c->place + 1;
     strcpy(out->name, c->name);
     out->is_dir = (c->type == FS_DIR);
     out->size = (c->type == FS_FILE) ? (uint32_t) c->size : 0;
@@ -188,11 +201,7 @@ static int tmp_create(vnode_t *dir, const char *name, int type, uint32_t mode, v
     t->type = type;
     t->parent = d;
     stamp(t);
-    // At the end of the list: ls shows the files in creation order
-    tnode_t **link = &d->children;
-    while(*link)
-        link = &(*link)->next;
-    *link = t;
+    append_child(dir->mnt, d, t);
     stamp(d);
     return get_vnode(dir->mnt, t, out);
 }
@@ -254,11 +263,7 @@ static int tmp_rename(vnode_t *dir, const char *name, vnode_t *vn, vnode_t *ndir
     }
     strcpy(t->name, nname);
     t->parent = nd;
-    t->next = NULL;
-    tnode_t **link = &nd->children;
-    while(*link)
-        link = &(*link)->next;
-    *link = t;
+    append_child(dir->mnt, nd, t);
     stamp(d);
     stamp(nd);
     return VFS_OK;

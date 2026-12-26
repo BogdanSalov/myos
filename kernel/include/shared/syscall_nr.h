@@ -51,6 +51,7 @@
 #define SYS_ALARM           37      // alarm(seconds) -> seconds left of the previous one
 #define SYS_SETITIMER       38      // setitimer(which, new, old)
 #define SYS_GETPID          39
+#define SYS_SENDFILE        40      // sendfile(out_fd, in_fd, off_t *offset, count)
 #define SYS_SOCKET          41      // socket(domain, type, protocol)
 #define SYS_CONNECT         42      // connect(fd, addr, len)
 #define SYS_ACCEPT          43      // accept(fd, addr, len *)

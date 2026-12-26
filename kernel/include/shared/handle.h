@@ -3,6 +3,10 @@
 
 #include <types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Handles: capabilities to kernel objects (events, timers, channels, memory
  * objects, processes, threads), a system beside the POSIX file descriptors.
@@ -362,6 +366,10 @@ int h_process_info(int h, h_process_info_t *info);
 int h_thread_info(int h, h_thread_info_t *info);
 // The handles h_process_spawn gave this program: how many (copies at most max)
 int h_startup_handles(int32_t *out, uint32_t max);
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif

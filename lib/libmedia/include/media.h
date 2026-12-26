@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * libmedia: reading music files, whatever their format.
  *
@@ -67,5 +71,9 @@ const char *media_format_name(int index);
 const char *media_format_patterns(int index);
 /* Whether the name has an extension of one of them. */
 int media_is_playable_name(const char *path);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -8,6 +8,10 @@
 #include <types.h>
 #include "sysinfo.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // A whole text file into buf (at most max - 1 bytes): its length, -1 if it can't be read
 int read_text(char *path, char *buf, int max);
 // Value of the line "key: value" (after the spaces), NULL if there is none
@@ -28,5 +32,9 @@ int proc_sysinfo(sysinfo_t *s);
 int proc_list(procinfo_t *list, int max);
 // The firmware's memory map (/proc/memmap): the number of regions, -1 on error
 int proc_memmap(memregion_t *list, int max);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

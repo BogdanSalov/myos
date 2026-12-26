@@ -4,6 +4,10 @@
 #include <libsys.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Giving orders to the running music player (apps/music): the shell for the media
  * keys, a second start of the player for its files. The player registers the service
@@ -23,5 +27,9 @@ typedef struct {
 
 /* MX_ERR_NOT_FOUND: no player runs. */
 mx_status_t music_remote(uint32_t operation, const char *path);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

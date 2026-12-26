@@ -4,6 +4,10 @@
 /* Public client API and wire protocol for appd. */
 #include <libsys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define APP_SERVICE_NAME       "app"
 #define APP_MAX_APPS           64u
 #define APP_MAX_INSTANCES       64u
@@ -110,5 +114,9 @@ mx_status_t app_open(app_client_t *client, const char *target);
 /* Subscribe once; app_event_read is non-blocking (SHOULD_WAIT when empty). */
 mx_status_t app_subscribe(app_client_t *client);
 mx_status_t app_event_read(app_client_t *client, app_event_t *event);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

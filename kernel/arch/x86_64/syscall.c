@@ -2103,6 +2103,7 @@ static const syscall_t syscalls[] = {
     // What the C libraries (musl) need besides the above
     [SYS_PREAD64] = CALL(sys_pread64),
     [SYS_PWRITE64] = CALL(sys_pwrite64),
+    [SYS_SENDFILE] = CALL(sys_sendfile),
     [SYS_READV] = CALL(sys_readv),
     [SYS_WRITEV] = CALL(sys_writev),
     [SYS_PREADV] = CALL(sys_preadv),
@@ -2236,7 +2237,7 @@ static int restartable(uint64_t nr) {
     switch(nr) {
         case SYS_READ: case SYS_WRITE: case SYS_READV: case SYS_WRITEV:
         case SYS_PREAD64: case SYS_PWRITE64: case SYS_PREADV: case SYS_PWRITEV:
-        case SYS_PREADV2: case SYS_PWRITEV2:
+        case SYS_PREADV2: case SYS_PWRITEV2: case SYS_SENDFILE:
         case SYS_IOCTL: case SYS_WAIT4: case SYS_OPEN: case SYS_OPENAT:
         case SYS_ACCEPT: case SYS_RECVFROM: case SYS_RECVMSG: case SYS_SENDTO: case SYS_SENDMSG:
             return 1;

@@ -16,6 +16,7 @@ weight_of() {
         musl)          echo 450 ;;
         "Boot loader") echo 60 ;;
         "Disk image")  echo 20 ;;
+        "C++ library") echo 4 ;;
         Kernel)        echo 1 ;;
         *)             echo 2 ;;
     esac

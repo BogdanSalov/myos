@@ -3,6 +3,10 @@
 
 #include <gui_canvas.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct gui_renderer gui_renderer_t;
 
 typedef enum {
@@ -77,5 +81,9 @@ void gui_render_image(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,
  * size they are only copied. */
 void gui_render_pixels(gui_renderer_t *, gui_rect_t dst, const uint32_t *pixels,
                        uint32_t stride, gui_rect_t source);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

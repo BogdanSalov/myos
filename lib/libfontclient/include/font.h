@@ -4,6 +4,10 @@
 /* Public client API and wire protocol for fontd. All text fields are UTF-8. */
 #include <libsys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define FONT_SERVICE_NAME       "font"
 #define FONT_PROTOCOL_VERSION   1u
 #define FONT_PAGE_SIZE          16u
@@ -70,5 +74,9 @@ mx_status_t font_open(font_client_t *client, uint64_t id,
 
 /* Rescan /assets/fonts. Existing open VMOs remain valid and immutable. */
 mx_status_t font_refresh(font_client_t *client);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

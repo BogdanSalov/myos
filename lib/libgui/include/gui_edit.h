@@ -5,6 +5,10 @@
 #include <gui_widget.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Copy and paste as every widget with text has it, over the clipboard shared
  * by all programs (clipd, lib/libclipboard). The widgets do it by themselves:
  *
@@ -55,5 +59,9 @@ int gui_clipboard_has_text(void);
 size_t gui_edit_next(const char *text, size_t length, size_t pos);
 size_t gui_edit_prev(const char *text, size_t pos);
 void gui_edit_word(const char *text, size_t length, size_t pos, size_t *lo, size_t *hi);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

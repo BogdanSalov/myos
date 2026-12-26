@@ -6,13 +6,16 @@ Operating system
 ## Що потрібно (Fedora)
 
 ```bash
-sudo dnf install gcc make nasm binutils util-linux dosfstools mtools rsync \
+sudo dnf install gcc gcc-c++ make nasm binutils util-linux dosfstools mtools rsync \
     git curl xz qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+Debian/Ubuntu: `gcc g++ make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
 
-Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng і minimp3
+Програми на C++ потребують `g++` версії 15 або новішої. Зі старішим `g++` чи без нього `make`
+попередить і збере систему без них (див. «Програми на C++»).
+
+Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng, minimp3 і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -287,7 +290,7 @@ halt, reboot, clear
 | `/system/core` | що запускає сама система, але це не служби: `init`, `login`, `shell` |
 | `/system/services` | служби: `netd`, `authd`, `audiod`, `fontd`, `clipd`, `seatd`, `consoled`, `appd`, `compositor` |
 | `/system/bin` | команди: `sh`, `editor`, `ls`... |
-| `/system/tests` | тести, що працюють у MyOS: `systest`, `guitest`, `dyntest`, `musltest` |
+| `/system/tests` | тести, що працюють у MyOS: `systest`, `guitest`, `dyntest`, `cpptest`, `musltest` |
 | `/system/libs` | лінкер musl і спільні бібліотеки |
 | `/apps/<назва>` | програма з вікном і все її: `/apps/term/term`, `/apps/term/terminal.desktop` |
 | `/config/<назва>` | файли програми `<назва>`: `/config/init`, `/config/netd`, `/config/authd`, `/config/shell`; спільні — `/config/input` (розкладки), `/config/ssl`, `/config/firmware`, `/config/musl` |
@@ -565,6 +568,7 @@ gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L 
 | `libapp.so`, `libaudio.so`, `libproctext.so` | служба `app`, звук, розбір `/proc` |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
+| `libc++.so.1`, `libc++abi.so.1`, `libunwind.so.1` | C++ (див. «Програми на C++») |
 | `libz.so.1`, `libpng16.so.16` | оригінальні zlib 1.4 і libpng 1.6.59 (без змін) |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
@@ -588,6 +592,33 @@ make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # пот�
 Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`system/tests/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`, декодування PNG через `libimage`; її запускає `systest`.
 
 Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
+
+### Програми на C++
+
+Стандартна бібліотека C++ — libc++ 23 від LLVM, зібрана під musl: винятки, потоки, `<filesystem>`, `<format>`, `<regex>` та решта. На диску це `libc++.so.1`, `libc++abi.so.1` (винятки, RTTI, `new`) і `libunwind.so.1` (обхід стека) у `/system/libs`, разом 1,7 МБ на всі програми. Ядро, служби й наявні програми лишаються на C.
+
+Потрібен GCC 15 або новіший: старіші libc++ не підтримує. Якщо типовий `g++` старий, вкажіть інший: `make CXX=g++-15`.
+
+Програма з дерева — файли `.cpp` і правило в її `build.mk`:
+
+```make
+CXX_PROGRAMS += apps/prog/prog
+$(BIN)/apps/prog/prog: $(MUSL_OBJ)/apps/prog/prog.o $(ULIB)/libgui.so
+```
+
+Заголовки бібліотек MyOS (`gui.h`, `libsys.h`, `myos.h` та інші) можна підключати з C++ напряму: у них є `extern "C"`. Стандарт мови — `gnu++23`.
+
+Своя програма поза деревом:
+
+```bash
+S=build/musl/musl-g++.specs
+g++ -specs $S -nostdlib++ -fPIE -pie -O2 prog.cpp -o prog      # динамічна
+g++ -specs $S -nostdlib++ -static-pie -fPIE -O2 prog.cpp -o prog   # усе всередині, близько 1,5 МБ
+```
+
+`-nostdlib++` обов'язковий: без нього `g++` шукає власну libstdc++. Для чужих проєктів те саме йде в `CXX`: `CXX="g++ -specs $PWD/build/musl/musl-g++.specs -nostdlib++"`.
+
+Перевірка — `system/tests/cpptest`, її запускає `systest`.
 
 ### FFmpeg
 
@@ -617,10 +648,10 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, minimp3 і FFmpeg у репозиторії немає. Перші п'ять завантажує кожен `make`, якщо їх ще немає, FFmpeg — лише `make ffmpeg`. Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Коду musl, Mbed TLS, zlib, libpng, minimp3, LLVM (libc++) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (LLVM — лише коли є придатний `g++`). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
 - **архіви** (musl, libpng, FFmpeg) перевіряються за SHA-256;
-- **git** (Mbed TLS, zlib, minimp3) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+- **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
 

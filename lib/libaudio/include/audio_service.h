@@ -4,6 +4,10 @@
 #include <libsys.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * The protocol of audiod (system/services/audiod, service "audio") and the
  * calls for the system's volume. Programs that play sound use audio_stream.h.
@@ -78,9 +82,9 @@ typedef struct {
 #define AUDIO_SIGNAL_ROOM MX_SIGNAL_USER(0)     /* the event: read or played moved */
 
 typedef struct {
-    _Alignas(64) uint64_t written;      /* the client's */
+    __attribute__((aligned(64))) uint64_t written;  /* the client's */
     uint32_t waiting;                   /* set before it sleeps; audiod clears it and signals */
-    _Alignas(64) uint64_t read;         /* audiod's: taken out of the ring */
+    __attribute__((aligned(64))) uint64_t read;     /* audiod's: taken out of the ring */
     uint64_t played;                    /* heard */
     uint32_t underruns;                 /* times a started stream had too little */
 } audio_ring_t;
@@ -89,5 +93,9 @@ mx_status_t audio_connect(mx_handle_t *channel);
 mx_status_t audio_get_status(mx_handle_t channel, audio_reply_t *reply);
 /* The volume of everything played, for all programs. */
 mx_status_t audio_set_volume(mx_handle_t channel, int volume, int muted, audio_reply_t *reply);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

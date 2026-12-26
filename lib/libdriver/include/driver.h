@@ -3,6 +3,10 @@
 
 #include <driver_ring.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * libdriver: a driver in user space. A driver is a small static program in
  * /system/drivers/<name>/ with a manifest <name>.drv (system/services/devmgr);
@@ -100,5 +104,9 @@ static inline void drv_write64(volatile void *regs, uint32_t off, uint64_t v) {
     drv_barrier();
     *(volatile uint64_t *) ((volatile uint8_t *) regs + off) = v;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

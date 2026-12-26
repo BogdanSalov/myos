@@ -3,6 +3,10 @@
 
 #include <gui_widget.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* The symbols of players and tool bars, and a button that shows one. */
 
 typedef enum {
@@ -29,5 +33,9 @@ void gui_tool_button_init(gui_tool_button_t *, gui_symbol_t, int size, const cha
 void gui_tool_button_set(gui_tool_button_t *, gui_symbol_t, int on);
 /* The hint of the button under the pointer, or NULL. */
 const char *gui_tool_button_hint(const gui_widgets_t *);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

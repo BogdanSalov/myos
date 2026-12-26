@@ -3,6 +3,10 @@
 
 #include <libsys/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Every libsys call returns an mx_status_t: MX_OK (0) or one of MX_ERR_*,
  * which are negative Linux errno values, so -status is an errno where a
@@ -36,5 +40,9 @@
 // The name of a status ("MX_ERR_BAD_HANDLE"), "MX_ERR_UNKNOWN" for others
 const char *mx_status_str(mx_status_t st);
 int mx_status_to_errno(mx_status_t st); // positive errno, or 0 for MX_OK
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

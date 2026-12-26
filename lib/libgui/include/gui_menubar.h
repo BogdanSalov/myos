@@ -4,6 +4,10 @@
 #include <gui_widget.h>
 #include <gui_menu.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* A menu bar: a row of menu titles at the top of a window, each opening a
  * drop-down menu (gui_menu.h) below it.
  *
@@ -82,5 +86,9 @@ void gui_menubar_init(gui_menubar_t *, const gui_menubar_menu_t *menus, int coun
 int gui_menubar_event(gui_menubar_t *, const gui_event_t *);
 /* Open menu i, from the keyboard (first item highlighted) or not. */
 int gui_menubar_open(gui_menubar_t *, int menu, int keyboard);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
