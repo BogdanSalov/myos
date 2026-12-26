@@ -87,7 +87,7 @@ static void *raw_sbrk(long increment) {
 }
 
 static long futex(int *uaddr, int op, int val, const struct timespec *timeout, int *uaddr2, int val3) {
-    return syscall(SYS_FUTEX, uaddr, op, val, timeout, uaddr2, val3);
+    return syscall6(SYS_FUTEX, uaddr, op, val, timeout, uaddr2, val3);
 }
 
 static sigset_t sigmask(int sig) {
@@ -1674,7 +1674,7 @@ static void test_linux_calls() {
 
 /*
  * A program of another C library: system/tests/musltest built with musl (static, and
- * static-pie) when musl-gcc was there at build time. stdin and stdout on pipes:
+ * static-pie). stdin and stdout on pipes:
  * it reads "1 2\n3\nline two\nrest" with scanf/fgets/fread (read, readv) and
  * writes through writev; "musltest: 0 failed" and "bye" (flushed at exit)
  */
@@ -1722,7 +1722,7 @@ static void test_musl(char *self) {
     strcpy(slash ? slash + 1 : path, "musltest");
     snprintf(pie, sizeof(pie), "%s-pie", path);
     if(access(path, F_OK) != 0) {
-        printf("musl: %s not built (no musl-gcc): skipped\n", path);
+        printf("musl: %s not there: skipped\n", path);
         return;
     }
     static char out[8192];
@@ -2451,7 +2451,7 @@ static void test_sched() {
             devices++;
             long to = strtol(q, NULL, 10);
             if(to >= 0 && to < CPU_SETSIZE)
-                CPU_SET(to, &destinations);
+                CPU_SET((size_t) to, &destinations);
         }
     }
     int dests = CPU_COUNT(&destinations);
@@ -3704,7 +3704,7 @@ static void test_inet() {
 
     // UDP
     int a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
-    struct sockaddr_in la = sin_of("127.0.0.1", 0), got;
+    struct sockaddr_in la = sin_of("127.0.0.1", 0), got = {0};
     socklen_t len = sizeof(got);
     check("udp: bind port 0 picks a port", bind(a, (struct sockaddr *) &la, sizeof(la)) == 0 &&
           getsockname(a, (struct sockaddr *) &got, &len) == 0 && got.sin_port != 0 &&

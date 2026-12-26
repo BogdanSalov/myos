@@ -12,11 +12,11 @@ FFMPEG_CURRENT := $(FFMPEG_DIR)/current
 FFMPEG_STAMP := $(BUILD)/musl/ffmpeg-installed
 FFMPEG_ENV = env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES \
 	FFMPEG_SET="$(FFMPEG_SET)" FFMPEG_DIR="$(FFMPEG_DIR)" FFMPEG_WORK="$(BUILD)/ffmpeg" \
-	MUSL_SYSROOT="$(MUSL_SYSROOT)" MUSL_SPECS="$(MUSL_SPECS)" MUSL_LIBDIR="$(MUSL_LIBDIR)" \
-	CC="$(CC)" AR="$(AR)" NM="$(NM)" CROSS_COMPILE="$(CROSS_COMPILE)"
+	MUSL_SYSROOT="$(MUSL_SYSROOT)" MUSL_CC="$(MUSL_CC)" MUSL_LIBDIR="$(MUSL_LIBDIR)" \
+	CC="$(CC)" AR="$(AR)" NM="$(NM)" READELF="$(ARCH_READELF)" OPT_CFLAGS="$(OPT_CFLAGS)"
 
 .PHONY: ffmpeg ffmpeg-needs
-ffmpeg-needs: $(MUSL_SPECS) $(ZLIB_STAMP)
+ffmpeg-needs: $(MUSL_CC) $(ZLIB_STAMP)
 ffmpeg: ffmpeg-needs
 	@$(FFMPEG_ENV) sh tools/ffmpeg.sh build
 	@echo "== The next make, make run or make usb puts it on the disk"

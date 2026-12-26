@@ -8,6 +8,10 @@
 #include <unistd.h>
 #include <syscall_nr.h>
 
-#define syscall6(n, a1, a2, a3, a4, a5, a6) syscall(n, a1, a2, a3, a4, a5, a6)
+// syscall() reads each argument as a long, and an int among the "..." has anything in
+// its upper half: every argument is made a long here
+#define syscall6(n, a1, a2, a3, a4, a5, a6) \
+    syscall(n, (long) (a1), (long) (a2), (long) (a3), (long) (a4), (long) (a5), (long) (a6))
+#define syscall5(n, a1, a2, a3, a4, a5) syscall6(n, a1, a2, a3, a4, a5, 0)
 
 #endif

@@ -6,22 +6,23 @@ Operating system
 ## Що потрібно (Fedora)
 
 ```bash
-sudo dnf install gcc gcc-c++ make nasm binutils util-linux dosfstools mtools rsync \
+sudo dnf install clang lld llvm make nasm util-linux dosfstools mtools rsync \
     git curl xz qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `gcc g++ make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
 
-Програми на C++ потребують `g++` версії 15 або новішої. Зі старішим `g++` чи без нього `make`
-попередить і збере систему без них (див. «Програми на C++»).
+Усе збирає LLVM: ядро, програми, musl, libc++, FFmpeg і навіть EFI-завантажувач (Rust). GCC не потрібен
+і не підтримується. Досить Clang 18, але програми на C++ потребують версії 21 або новішої: зі старішою
+`make` попередить і збере систему без них (див. «Програми на C++»).
 
-Перша збірка потребує інтернету: вона завантажує musl, Mbed TLS, zlib, libpng, minimp3 і libc++
+Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, minimp3 і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
 Для EFI-завантажувача встановіть Rust 1.100.1 або новіший і ціль
 `rustup target add x86_64-unknown-uefi`. Rust і Cargo використовуються тільки
-в `kernel/arch/x86_64/boot/uefi/`. Ядро збирається GCC та NASM.
+в `kernel/arch/x86_64/boot/uefi/`. Файли `.asm` ядра збирає NASM.
 Запускайте `make` без `sudo`.
 
 ## Шрифти
@@ -65,10 +66,14 @@ make V=1                 # будь-яка збірка з повними ком
 ```bash
 sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128
 sh tools/configure.sh --image-fs ext4      # коренева файлова система образу й нових флешок — ext4 замість FAT32
+sh tools/configure.sh --llvm -21           # clang-21, ld.lld-21, llvm-ar-21... замість типових
+sh tools/configure.sh --llvm /opt/llvm/bin/   # LLVM з іншої теки
 make -j4
 ```
 
-Скрипт також приймає `--cross-compile PREFIX` і `--ldflags FLAGS`.
+Усе збирається з `-O2`. Щоб змінити рівень, передайте інший: `--cflags -O1`; ці прапорці стоять
+у командах після `-O2`. Скрипт також приймає `--ldflags FLAGS`, а `--refresh` лишає попередні
+параметри й міняє тільки вказані поруч.
 Нові платформи додаються в `platforms/<назва>/` із власними файлами
 `toolchain.sh`, `kernel.mk` та `image.mk`. Наразі реалізовано x86-64 UEFI.
 Правила компіляції лежать у `kernel/build.mk`, `apps/*/build.mk` і
@@ -480,18 +485,18 @@ make usb                       # копіює лише змінений вміс
 
 ### Програми з musl
 
-C-бібліотека всіх програм MyOS — musl 1.2.6 (ядро її не використовує: у нього своє в `kernel/lib/`). `make` сам завантажує її код (див. «Чужі бібліотеки») і збирає його: ні `musl-gcc`, ні готовий musl на хості не потрібні. Збірка йде поза деревом у `build/musl/` (`lib/musl/build.mk`: `configure --prefix=/usr --syslibdir=/system/libs`, `CFLAGS=-fPIE`, щоб `libc.a` годився й для `-static-pie`), заголовки й бібліотеки — у `build/musl/sysroot`, журнал — `build/musl/make.log`. Перша збірка musl триває близько хвилини, далі вона повторюється лише після зміни версії в `third_party/sources.cfg`, `lib/musl/build.mk` або `lib/musl/overlay`.
+C-бібліотека всіх програм MyOS — musl 1.2.6 (ядро її не використовує: у нього своє в `kernel/lib/`). `make` сам завантажує її код (див. «Чужі бібліотеки») і збирає його: готовий musl на хості не потрібен. Збірка йде поза деревом у `build/musl/` (`lib/musl/build.mk`: `configure --prefix=/usr --syslibdir=/system/libs`, `CFLAGS="-O2 -fPIE"`, щоб `libc.a` годився й для `-static-pie`), заголовки й бібліотеки — у `build/musl/sysroot`, журнал — `build/musl/make.log`. Перша збірка musl триває до хвилини, далі вона повторюється лише після зміни версії в `third_party/sources.cfg`, `lib/musl/build.mk` або `lib/musl/overlay`.
 
-Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож програми musl працюють без змін. Компілятор — звичайний `gcc` з файлом специфікацій `build/musl/musl-gcc.specs` (`tools/musl-specs.sh`, те саме, що робить `musl-gcc`):
+Ядро дає програмі той самий старт, що й Linux (стек `argc`/`argv`/`envp`/`auxv`, номери й аргументи системних викликів x86_64), тож програми musl працюють без змін. Компілятор — `build/musl/musl-clang`: той самий clang, якому `tools/musl-clang.sh` вказав заголовки, бібліотеки й лінкер MyOS замість хостових:
 
 ```bash
-S=build/musl/musl-gcc.specs
-gcc -specs $S -static -Wl,-Ttext-segment=0x800000 -O2 prog.c -o prog   # статична, образ з 8 МБ
-gcc -specs $S -static-pie -fPIE -O2 prog.c -o prog                     # static-pie: ядро саме кладе її з 8 МБ
-gcc -specs $S -fPIE -pie -O2 prog.c -o prog                            # динамічна (див. нижче)
+CC=build/musl/musl-clang
+$CC -static -O2 prog.c -o prog               # статична, образ з 8 МБ
+$CC -static-pie -fPIE -O2 prog.c -o prog     # static-pie: ядро саме кладе її з 8 МБ
+$CC -O2 prog.c -o prog                       # динамічна (див. нижче)
 ```
 
-Адреси нижче 8 МБ належать ядру, тому звичайна `-static` або `-no-pie` програма (типово з 0x400000) потребує `-Ttext-segment`. musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Перевірки: `system/tests/musltest/musltest.c` (статична й static-pie, їх запускає `systest`).
+Адреси нижче 8 МБ належать ядру, тому `-static` і `-no-pie` програми `musl-clang` починає з 8 МБ, а не з типових 0x200000. Арифметику, для якої процесор не має команди (ділення 128-бітних чисел тощо), дає compiler-rt, теж із коду LLVM (`lib/compiler-rt/build.mk`). musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Перевірки: `system/tests/musltest/musltest.c` (статична й static-pie, їх запускає `systest`).
 
 Усі програми динамічні, з бібліотеками з `/system/libs`, крім двох: `init` (`/system/core/init`) і `sh` статичні (static-pie). Вони не потребують ні лінкера, ні `/system/libs`, тож система стартує до оболонки й тоді, коли цей каталог пошкоджений. Якщо `init` запущено не з кореневого диска (`root=tmpfs`, програми в `/mnt/<диск>`), він задає `LD_LIBRARY_PATH=/mnt/<диск>/system/libs`, щоб решта програм знайшла свої бібліотеки. `getuid`, `setuid` та їхню рідню в копії джерел musl замінюють файли з `lib/musl/overlay/`: uid береться з мітки суб'єкта, а не з ядра.
 
@@ -502,9 +507,9 @@ gcc -specs $S -fPIE -pie -O2 prog.c -o prog                            # дин�
 ```bash
 # програми з дерева: заголовки додає MUSL_CFLAGS, бібліотеку — $(ULIB)/libsys.so у правилі програми
 # статична програма:
-gcc -specs build/musl/musl-gcc.specs -static -Wl,-Ttext-segment=0x800000 -I lib/libsys/include prog.c build/musl-user/archives/libsys.a -o prog
+build/musl/musl-clang -static -I lib/libsys/include prog.c build/musl-user/archives/libsys.a -o prog
 # або динамічно з /system/libs/libsys.so:
-gcc -specs build/musl/musl-gcc.specs -fPIE -pie -I lib/libsys/include prog.c -L build/rootfs/system/libs -lsys -o prog
+build/musl/musl-clang -I lib/libsys/include prog.c -L build/rootfs/system/libs -lsys -o prog
 ```
 
 Правила іменування:
@@ -594,17 +599,17 @@ while(mx_port_wait(port, MX_TIME_INFINITE, got, 16, &n) == MX_OK)
 Своя програма й бібліотека:
 
 ```bash
-S=build/musl/musl-gcc.specs
-gcc -specs $S -fPIE -pie -O2 prog.c -o prog                       # PIE: ядро кладе її з 8 МБ
-gcc -specs $S -shared -fPIC -O2 lib.c -o libmy.so                 # → /system/libs
-gcc -specs $S -fPIE -pie prog.c -L. -lmy -o prog
-gcc -specs $S -fPIE -pie -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # з прокладками MyOS
+CC=build/musl/musl-clang
+$CC -O2 prog.c -o prog                       # PIE: ядро кладе її з 8 МБ
+$CC -shared -fPIC -O2 lib.c -o libmy.so      # → /system/libs
+$CC prog.c -L. -lmy -o prog
+$CC -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # з прокладками MyOS
 ```
 
 Для програм з Linux заголовки, статичні архіви й `.pc` оригінальних zlib і libpng лежать у sysroot musl (`build/musl/sysroot`), тож досить звичайних `-lz` і `-lpng16`:
 
 ```bash
-make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # потім скопіювати pigz у /apps/pigz/
+make CC=$PWD/build/musl/musl-clang -C ../pigz pigz    # потім скопіювати pigz у /apps/pigz/
 ```
 
 Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`system/tests/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`, декодування PNG через `libimage`; її запускає `systest`.
@@ -615,7 +620,7 @@ make CC="gcc -specs $PWD/build/musl/musl-gcc.specs" -C ../pigz pigz    # пот�
 
 Стандартна бібліотека C++ — libc++ 23 від LLVM, зібрана під musl: винятки, потоки, `<filesystem>`, `<format>`, `<regex>` та решта. На диску це `libc++.so.1`, `libc++abi.so.1` (винятки, RTTI, `new`) і `libunwind.so.1` (обхід стека) у `/system/libs`, разом 1,7 МБ на всі програми. Ядро, служби й наявні програми лишаються на C.
 
-Потрібен GCC 15 або новіший: старіші libc++ не підтримує. Якщо типовий `g++` старий, вкажіть інший: `make CXX=g++-15`.
+Потрібен Clang 21 або новіший: старіші libc++ не підтримує. Якщо типовий старий, вкажіть інший: `sh tools/configure.sh --llvm -21`.
 
 Програма з дерева — файли `.cpp` і правило в її `build.mk`:
 
@@ -629,12 +634,12 @@ $(BIN)/apps/prog/prog: $(MUSL_OBJ)/apps/prog/prog.o $(ULIB)/libgui.so
 Своя програма поза деревом:
 
 ```bash
-S=build/musl/musl-g++.specs
-g++ -specs $S -nostdlib++ -fPIE -pie -O2 prog.cpp -o prog      # динамічна
-g++ -specs $S -nostdlib++ -static-pie -fPIE -O2 prog.cpp -o prog   # усе всередині, близько 1,5 МБ
+CXX=build/musl/musl-clang++
+$CXX -O2 prog.cpp -o prog                      # динамічна
+$CXX -static-pie -fPIE -O2 prog.cpp -o prog    # усе всередині, близько 1,5 МБ
 ```
 
-`-nostdlib++` обов'язковий: без нього `g++` шукає власну libstdc++. Для чужих проєктів те саме йде в `CXX`: `CXX="g++ -specs $PWD/build/musl/musl-g++.specs -nostdlib++"`.
+Для чужих проєктів те саме йде в `CXX`: `CXX=$PWD/build/musl/musl-clang++`.
 
 Перевірка — `system/tests/cpptest`, її запускає `systest`.
 
@@ -666,7 +671,7 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, minimp3, LLVM (libc++) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (LLVM — лише коли є придатний `g++`). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Коду musl, Mbed TLS, zlib, libpng, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
 - **архіви** (musl, libpng, FFmpeg) перевіряються за SHA-256;
 - **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.

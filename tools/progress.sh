@@ -13,12 +13,12 @@ set -u
 # time left
 weight_of() {
     case "$1" in
-        musl)          echo 450 ;;
-        "Boot loader") echo 60 ;;
-        "Disk image")  echo 20 ;;
-        "C++ library") echo 4 ;;
-        Kernel)        echo 1 ;;
-        *)             echo 2 ;;
+        musl)               echo 220 ;;
+        "Boot loader")      echo 120 ;;
+        "Disk image")       echo 10 ;;
+        "C++ library")      echo 8 ;;
+        "Compiler library") echo 1 ;;
+        *)                  echo 2 ;;
     esac
 }
 

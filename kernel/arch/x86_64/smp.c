@@ -306,9 +306,10 @@ static int sync_ap(cpu_t *c, uint64_t deadline) {
     }
     __atomic_store_n(&c->ap_stage, AP_ACCEPTED, __ATOMIC_RELEASE);
     return 1;
+    int prior;
 failed:
     /* A late AP can still read its trampoline record and use its stacks. */
-    int prior = __atomic_exchange_n(&c->ap_stage, AP_FAILED, __ATOMIC_ACQ_REL);
+    prior = __atomic_exchange_n(&c->ap_stage, AP_FAILED, __ATOMIC_ACQ_REL);
     if(prior == AP_ARRIVED || prior == AP_SYNC)
         lapic_send_ipi(c->apic_id, IRQ_IPI_RESCHED);
     return 0;

@@ -17,10 +17,10 @@ $(KERNEL_BIN): $(KERNEL_OBJ) $(KERNEL_LD) kernel/tools/gen-ksyms.sh
 	$(call begin_step,Kernel,Linking $@)
 	@mkdir -p $(BUILD)/kernel/ksyms
 	NM=$(NM) sh kernel/tools/gen-ksyms.sh /dev/null > $(BUILD)/kernel/ksyms/ksyms0.c
-	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/kernel/ksyms/ksyms0.c -o $(BUILD)/kernel/ksyms/ksyms0.o
+	$(CLANG) $(KERNEL_CFLAGS) -c $(BUILD)/kernel/ksyms/ksyms0.c -o $(BUILD)/kernel/ksyms/ksyms0.o
 	$(LD) $(LDFLAGS) -T $(KERNEL_LD) -o $(BUILD)/kernel/ksyms/kernel0.bin $(KERNEL_OBJ) $(BUILD)/kernel/ksyms/ksyms0.o
 	NM=$(NM) sh kernel/tools/gen-ksyms.sh $(BUILD)/kernel/ksyms/kernel0.bin > $(BUILD)/kernel/ksyms/ksyms.c
-	$(CC) $(KERNEL_CFLAGS) -c $(BUILD)/kernel/ksyms/ksyms.c -o $(BUILD)/kernel/ksyms/ksyms.o
+	$(CLANG) $(KERNEL_CFLAGS) -c $(BUILD)/kernel/ksyms/ksyms.c -o $(BUILD)/kernel/ksyms/ksyms.o
 	$(LD) $(LDFLAGS) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ) $(BUILD)/kernel/ksyms/ksyms.o
 	@$(NM) -n $(BUILD)/kernel/ksyms/kernel0.bin | grep -i ' t ' > $(BUILD)/kernel/ksyms/a.txt; \
 	 $(NM) -n $@ | grep -i ' t ' > $(BUILD)/kernel/ksyms/b.txt; \
@@ -30,5 +30,5 @@ $(KERNEL_BIN): $(KERNEL_OBJ) $(KERNEL_LD) kernel/tools/gen-ksyms.sh
 $(BUILD)/kernel/%.o: kernel/%.c
 	$(call begin_step,Kernel,Compiling $<)
 	@mkdir -p $(dir $@)
-	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 	$(end_step)

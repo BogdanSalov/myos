@@ -1,4 +1,4 @@
-/* Host regression test: gcc -std=gnu99 -Ikernel/include -Ikernel/include/shared
+/* Host regression test: clang -std=gnu99 -Ikernel/include -Ikernel/include/shared
  * test/mt7921e-tx-test.c kernel/drivers/net/mt7921e_tx.c -o /tmp/mt7921e-tx-test
  */
 #include <drivers/net/mt7921e_tx.h>

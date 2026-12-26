@@ -10,7 +10,7 @@ fi
 echo '    {0, 0}'
 echo '};'
 if [ "$1" != /dev/null ]; then
-    echo "const int ksyms_count = $(nm -n "$1" | awk '$2 == "T" || $2 == "t"' | wc -l);"
+    echo "const int ksyms_count = $("$NM" -n "$1" | awk '$2 == "T" || $2 == "t"' | wc -l);"
 else
     echo 'const int ksyms_count = 0;'
 fi

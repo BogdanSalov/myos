@@ -17,6 +17,7 @@ $(PNG_GEN)/pnglibconf.h: $(PNG_DIR)/scripts/pnglibconf.h.prebuilt $(THIRD_PARTY_
 	cp $< $@
 
 # Export the public functions only, with the version node configure gives them
+# (--undefined-version below: the list also has the functions that this configuration lacks)
 $(PNG_GEN)/libpng.map: $(PNG_DIR)/scripts/symbols.def $(THIRD_PARTY_STAMP) lib/libpng/build.mk
 	@mkdir -p $(dir $@)
 	{ echo 'PNG16_0 { global:'; sed -n 's/^ \(png_[A-Za-z0-9_]*\) @.*/\1;/p' $<; echo 'local: *; };'; } > $@
@@ -24,7 +25,7 @@ $(PNG_GEN)/libpng.map: $(PNG_DIR)/scripts/symbols.def $(THIRD_PARTY_STAMP) lib/l
 $(PNG_OBJ): $(PNG_GEN)/pnglibconf.h
 $(PNG_OBJ): MUSL_CFLAGS += -I$(PNG_GEN) -I$(PNG_DIR) -I$(ZLIB_DIR) $(if $(filter x86_64,$(ARCH)),-DPNG_INTEL_SSE)
 $(eval $(call musl_shlib,png16.so.16,$(PNG_C),z.so.1))
-$(PNG_SO): private MUSL_LDFLAGS := -Wl,--version-script,$(PNG_GEN)/libpng.map
+$(PNG_SO): private MUSL_LDFLAGS := -Wl,--version-script,$(PNG_GEN)/libpng.map,--undefined-version
 $(PNG_SO): $(PNG_GEN)/libpng.map
 
 $(PNG_STAMP): $(PNG_SO) $(ZLIB_STAMP) $(MUSL_STAMP) $(THIRD_PARTY_STAMP) lib/libpng/build.mk

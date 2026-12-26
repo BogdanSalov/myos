@@ -25,10 +25,10 @@ MUSL_SYSROOT := $(MUSL_BUILD)/sysroot
 MUSL_STAMP := $(MUSL_BUILD)/installed
 MUSL_LIBDIR := /system/libs
 MUSL_LDSO := $(MUSL_LIBDIR)/ld-musl-x86_64.so.1
-MUSL_SPECS := $(MUSL_BUILD)/musl-gcc.specs
-# gcc with the specs file works like musl-gcc: musl's headers and startup files,
-# PT_INTERP = MUSL_LDSO; -static, -static-pie, -shared work as usual
-MUSL_CC := $(CC) -specs $(MUSL_SPECS)
+# clang for the programs: musl's headers and startup files, compiler-rt, lld, PT_INTERP =
+# MUSL_LDSO; -static, -static-pie, -shared work as usual. musl-clang++ is the same for C++
+MUSL_CC := $(MUSL_BUILD)/musl-clang
+MUSL_CXX := $(MUSL_BUILD)/musl-clang++
 
 # system() and popen() run /system/bin/sh -c: there is no /bin/sh either.
 # sed script: musl's paths -> the ones of MyOS. The library path file loses the
@@ -52,10 +52,10 @@ ULIB := $(ROOTFS)$(MUSL_LIBDIR)
 ROOTFS_FILES := $(ROOTFS)$(MUSL_LDSO)
 export ROOTFS
 
-# -fPIE: libc.a of position independent code (static-pie programs); Fedora's gcc
-# doesn't make it by default. The sub-make gets no variables or flags of this make
+# -fPIE: libc.a of position independent code (static-pie programs). With an -O in CFLAGS
+# musl doesn't choose its own (-Os, -O3 for some files). The sub-make gets no variables or flags of this make
 MUSL_OVERLAY := $(shell find lib/musl/overlay -type f)
-$(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
+$(MUSL_STAMP): $(RT_STAMP) $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
 	$(call begin_step,musl,Building the C library musl)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
@@ -66,7 +66,8 @@ $(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
 		grep -q 'prefix_len = 0;$$' $(MUSL_BUILD)/src/ldso/dynlink.c && \
 		grep -q '"%.\*s/config/musl/ld\.path"' $(MUSL_BUILD)/src/ldso/dynlink.c || \
 		{ echo "musl: the library paths of ldso/dynlink.c were not found"; exit 1; }
-	cd $(MUSL_BUILD)/obj && CC="$(CC)" CROSS_COMPILE="$(CROSS_COMPILE)" CFLAGS="-fPIE" \
+	cd $(MUSL_BUILD)/obj && CC="$(CLANG) --target=$(ARCH_TRIPLE) --ld-path=$(LD_PATH)" \
+		AR="$(AR)" RANLIB="$(AR) s" LIBCC="$(abspath $(RT_LIB))" CFLAGS="$(OPT_CFLAGS) -fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1
 	$(call step_log,$$($(MUSL_MAKE) -n | wc -l),$(MUSL_BUILD)/make.log)
@@ -78,9 +79,11 @@ $(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
 MUSL_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 MUSL_MAKE = env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES $(MAKE) -C $(MUSL_BUILD)/obj --no-print-directory
 
-# Rewritten only when its text changes: the programs are rebuilt then
-$(MUSL_SPECS): tools/musl-specs.sh $(MUSL_STAMP) FORCE
-	@{ sh tools/musl-specs.sh "$(abspath $(MUSL_SYSROOT))/usr" $(MUSL_LDSO); } > $@.tmp
+# Rewritten only when its text changes (another clang, too): the programs are rebuilt then
+$(MUSL_CC): tools/musl-clang.sh $(MUSL_STAMP) FORCE
+	@sh tools/musl-clang.sh "$(CC)" "$(LD_PATH)" $(ARCH_TRIPLE) "$(abspath $(MUSL_SYSROOT))" "$(abspath $(RT_RESOURCES))" $(MUSL_LDSO) > $@.tmp
+	@chmod +x $@.tmp
+	@ln -sf musl-clang $(MUSL_CXX)
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 # musl's install made the linker a link to /usr/lib/libc.so (absolute, on this
@@ -96,12 +99,11 @@ $(ROOTFS)$(MUSL_LDSO): $(MUSL_STAMP)
 # then musl's; kernel/include/shared last (-idirafter), so a standard name (fcntl.h,
 # sys/socket.h...) is musl's and only the MyOS ones (handle.h, input.h, fb.h,
 # sysinfo.h...) come from there. -fPIC: the same objects go into programs (PIE),
-# shared libraries and archives. No -Wformat-truncation and -Wstringop-truncation:
-# MyOS cuts long messages on purpose
+# shared libraries and archives
 MUSL_OBJ := $(BUILD)/musl-user
 MUSL_ARLIB := $(MUSL_OBJ)/archives
 MUSL_INCLUDES := lib/libmyos/compat $(sort $(wildcard lib/*/include))
-MUSL_CFLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -Wno-format-truncation -Wno-stringop-truncation \
+MUSL_CFLAGS = -std=gnu99 $(OPT_CFLAGS) -g -Wall -Wextra -Werror \
 	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
 	$(addprefix -I,$(MUSL_INCLUDES)) -idirafter kernel/include/shared

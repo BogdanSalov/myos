@@ -7,22 +7,37 @@ EXTRA_CFLAGS=""
 EXTRA_LDFLAGS=""
 IMAGE_SIZE=128
 IMAGE_FS=32
-CROSS_COMPILE=""
+LLVM=""
 OUTPUT_DIR="build/config"
+
+# --refresh: the settings of the configuration that is there
+saved() { sed -n "s/^$1 := //p" "$OUTPUT_DIR/config.mk" 2>/dev/null; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --arch) ARCH="${2:?missing value for --arch}"; shift 2 ;;
-        --cross-compile) CROSS_COMPILE="${2-}"; shift 2 ;;
+        --llvm) LLVM="${2-}"; shift 2 ;;
+        --refresh)
+            if [ -f "$OUTPUT_DIR/config.mk" ]; then
+                ARCH=$(saved PLATFORM) LLVM=$(saved LLVM)
+                EXTRA_CFLAGS=$(saved EXTRA_CFLAGS) EXTRA_LDFLAGS=$(saved EXTRA_LDFLAGS)
+                IMAGE_SIZE=$(saved IMAGE_SIZE) IMAGE_FS=$(saved IMAGE_FS)
+                IMAGE_FS=${IMAGE_FS:-32}
+            fi
+            shift ;;
         --output-dir) OUTPUT_DIR="${2:?missing value for --output-dir}"; shift 2 ;;
         --cflags) EXTRA_CFLAGS="${2?missing value for --cflags}"; shift 2 ;;
         --ldflags) EXTRA_LDFLAGS="${2?missing value for --ldflags}"; shift 2 ;;
         --image-size) IMAGE_SIZE="${2:?missing size in MiB}"; shift 2 ;;
         --image-fs) IMAGE_FS="${2:?missing filesystem}"; shift 2 ;;
         -h|--help)
-            echo "Usage: $0 [--arch PLATFORM] [--cross-compile PREFIX] [--output-dir DIR]
-       [--cflags FLAGS] [--ldflags FLAGS] [--image-size MIB]
-       [--image-fs 32|ext4]     root filesystem of the image and of new USB drives: FAT32 or ext4"
+            echo "Usage: $0 [--output-dir DIR] [--refresh] [--arch PLATFORM] [--llvm -VERSION|DIR/]
+       [--cflags FLAGS] [--ldflags FLAGS] [--image-size MIB] [--image-fs 32|ext4]
+  --llvm       another LLVM than the default one: -21 = clang-21, ld.lld-21...,
+               /opt/llvm/bin/ = the tools of that directory
+  --cflags     added to the flags of every C and C++ file, after -O2
+  --image-fs   root filesystem of the image and of new USB drives: FAT32 or ext4
+  --refresh    start with the settings of the last time"
             exit 0 ;;
         *) echo "configure: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -36,8 +51,15 @@ if [ ! -f "$platforms/$ARCH/toolchain.sh" ] || [ ! -f "$platforms/$ARCH/image.mk
     echo "configure: unsupported platform $ARCH" >&2
     exit 2
 fi
-case "$OUTPUT_DIR:$CROSS_COMPILE" in
-    *[!a-zA-Z0-9_./:+-]*) echo "configure: invalid output directory or tool prefix" >&2; exit 2 ;;
+case "$OUTPUT_DIR:$LLVM" in
+    *[!a-zA-Z0-9_./:+-]*) echo "configure: invalid output directory or --llvm" >&2; exit 2 ;;
+esac
+LLVM_DIR="" LLVM_SUFFIX=""
+case "$LLVM" in
+    "") ;;
+    -*)  LLVM_SUFFIX=$LLVM ;;
+    /*/) LLVM_DIR=$LLVM ;;
+    *)   echo "configure: --llvm takes a suffix (-21) or a full path of a directory (/opt/llvm/bin/)" >&2; exit 2 ;;
 esac
 case "$EXTRA_CFLAGS$EXTRA_LDFLAGS" in
     *[!a-zA-Z0-9_./:=,+\ -]*) echo "configure: flags must be plain space-separated arguments" >&2; exit 2 ;;
@@ -57,7 +79,7 @@ esac
 
 for tool in "$CC" "$LD" "$AR" "$NM" "$READELF"; do
     if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "configure: required tool '$tool' not found (ARCH=$ARCH, CROSS_COMPILE=$CROSS_COMPILE)" >&2
+        echo "configure: required tool '$tool' not found. MyOS is built with LLVM: install clang, lld and llvm (Fedora: dnf install clang lld llvm) or choose another one with --llvm" >&2
         exit 1
     fi
 done
@@ -81,7 +103,7 @@ IMAGE_SIZE := $IMAGE_SIZE
 IMAGE_FS := $IMAGE_FS
 EXTRA_CFLAGS := $EXTRA_CFLAGS
 EXTRA_LDFLAGS := $EXTRA_LDFLAGS
-CROSS_COMPILE := $CROSS_COMPILE
+LLVM := $LLVM
 ARCH_TRIPLE := $TRIPLE
 ARCH_CC := $CC
 ARCH_LD := $LD
@@ -100,7 +122,6 @@ cat > "$tmp_h" <<EOF
 #ifndef MYOS_GENERATED_AUTOCONF_H
 #define MYOS_GENERATED_AUTOCONF_H
 #define $CONFIG_DEFINE 1
-#define CONFIG_CROSS_COMPILE "$CROSS_COMPILE"
 #define CONFIG_ARCH_TRIPLE "$TRIPLE"
 #endif
 EOF
@@ -108,4 +129,4 @@ EOF
 if ! cmp -s "$tmp_mk" "$CONFIG_MK" 2>/dev/null; then mv "$tmp_mk" "$CONFIG_MK"; else rm -f "$tmp_mk"; fi
 if ! cmp -s "$tmp_h" "$CONFIG_H" 2>/dev/null; then mv "$tmp_h" "$CONFIG_H"; else rm -f "$tmp_h"; fi
 trap - EXIT HUP INT TERM
-echo "configured MyOS: ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE CC=$CC" >&2
+echo "configured MyOS: ARCH=$ARCH CC=$CC" >&2

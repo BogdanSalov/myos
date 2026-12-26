@@ -72,7 +72,7 @@ typedef struct {
 } entry_t;
 
 static gui_window_t *win;
-static app_client_t app_client = { MX_HANDLE_INVALID };
+static app_client_t app_client = { MX_HANDLE_INVALID, MX_HANDLE_INVALID };
 static char current_path[PATH_MAX_LEN] = "/";
 static entry_t entries[MAX_ENTRIES];
 static int entry_count;

@@ -8,9 +8,9 @@ for k in "$tmp/kernel" kernel; do
     echo "$k"
     set -- -O2 -ffreestanding -fno-pie -no-pie -I"$k/include" -I"$k/include/shared" -I"$k/mm" test/pmm-bench.c
     if [ -f "$k/mm/frame_map.c" ]; then set -- "$@" "$k/mm/frame_map.c"; fi
-    ${CC:-cc} "$@" -o "$tmp/native"
+    ${CC:-clang} "$@" -o "$tmp/native"
     if [ -n "${CACHE_SIM:-}" ]; then
-        ${CC:-cc} "$@" -DCACHE_SIM -static -o "$tmp/sim"
+        ${CC:-clang} "$@" -DCACHE_SIM -static -o "$tmp/sim"
     fi
     for prefix in 8 256 2048; do
         for run in 0 1; do
