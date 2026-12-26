@@ -11,7 +11,7 @@
  * discipline of the kernel (kernel/fs/tty.c) does the echo, line editing and Ctrl+C.
  *
  * The screen (VT100 / ANSI sequences, UTF-8, scrollback) is lib/libvtscreen/vtscreen.c,
- * shared with consoled. Both use the installed TrueType fonts.
+ * shared with consoled. Both use the installed fonts.
  * Shift+PageUp / PageDown and the wheel scroll back. A resize of the window
  * changes the size of the pty (SIGWINCH).
  *

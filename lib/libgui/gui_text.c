@@ -9,57 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t utf8_next(const unsigned char **cursor) {
-    const unsigned char *s = *cursor;
-    uint32_t cp;
-    if(!*s) return 0;
-    if(s[0] < 0x80) {
-        *cursor = s + 1;
-        return s[0];
-    }
-    if(s[0] >= 0xc2 && s[0] <= 0xdf && (s[1] & 0xc0) == 0x80) {
-        cp = ((uint32_t)(s[0] & 0x1f) << 6) | (s[1] & 0x3f);
-        *cursor = s + 2;
-        return cp;
-    }
-    if(s[0] >= 0xe0 && s[0] <= 0xef &&
-       s[1] && (s[1] & 0xc0) == 0x80 && s[2] &&
-       (s[2] & 0xc0) == 0x80 &&
-       !(s[0] == 0xe0 && s[1] < 0xa0) &&
-       !(s[0] == 0xed && s[1] >= 0xa0)) {
-        cp = ((uint32_t)(s[0] & 0x0f) << 12) |
-             ((uint32_t)(s[1] & 0x3f) << 6) | (s[2] & 0x3f);
-        *cursor = s + 3;
-        return cp;
-    }
-    if(s[0] >= 0xf0 && s[0] <= 0xf4 &&
-       s[1] && (s[1] & 0xc0) == 0x80 && s[2] &&
-       (s[2] & 0xc0) == 0x80 && s[3] &&
-       (s[3] & 0xc0) == 0x80 &&
-       !(s[0] == 0xf0 && s[1] < 0x90) &&
-       !(s[0] == 0xf4 && s[1] >= 0x90)) {
-        cp = ((uint32_t)(s[0] & 7) << 18) |
-             ((uint32_t)(s[1] & 0x3f) << 12) |
-             ((uint32_t)(s[2] & 0x3f) << 6) | (s[3] & 0x3f);
-        *cursor = s + 4;
-        return cp;
-    }
-    *cursor = s + 1;
-    return 0xfffd;
-}
-
-static int scaled_advance(const font_ot_face_t *face, uint16_t glyph,
-                          uint32_t pixel_size) {
-    font_ot_metrics_t metrics;
-    uint64_t advance;
-    if(font_ot_get_metrics(face, glyph, &metrics) != FONT_OT_OK ||
-       !face->units_per_em)
-        return 0;
-    advance = ((uint64_t)metrics.advance_width * pixel_size +
-               face->units_per_em / 2) / face->units_per_em;
-    return advance > INT_MAX ? INT_MAX : (int)advance;
-}
-
 /* Only the client channel and per-face VMOs are owned by this lookup. */
 static gui_font_t *find_font(mx_handle_t registry, int terminal, int tries) {
     font_client_t client = { MX_HANDLE_INVALID };
@@ -79,7 +28,6 @@ static gui_font_t *find_font(mx_handle_t registry, int terminal, int tries) {
         for(uint32_t i = 0; i < count && !gone; i++) {
             mx_handle_t vmo;
             gui_font_t *candidate;
-            if(page[i].format != FONT_FORMAT_TTF) continue;
             mx_status_t status = font_open(&client, page[i].id, &vmo, NULL);
             /* An answer that comes too late would be taken for the next one */
             gone = status == MX_ERR_TIMED_OUT || status == MX_ERR_PEER_CLOSED;
@@ -127,7 +75,7 @@ static gui_font_t *shared_font(shared_font_t *f) {
     if(mx_svc_root(&root) == MX_OK)
         f->font = find_font(root, f->terminal, f->retry ? 1 : FIRST_TRIES);
     if(!f->font && !f->retry)
-        fprintf(stderr, "No usable TrueType font in /config/fontd or /assets/fonts\n");
+        fprintf(stderr, "No usable font in /config/fontd or /assets/fonts\n");
     f->pause = !f->retry ? RETRY_MIN : f->pause < RETRY_MAX / 2 ? f->pause * 2 : RETRY_MAX;
     f->retry = mx_clock_get_monotonic() + f->pause;
     return f->font;
@@ -226,66 +174,6 @@ int gui_canvas_text_clipped(gui_canvas_t *canvas, int x, int y, int max_width,
     if(!text_intersects_clip(canvas, x, y, max_width, height)) return x;
     if(gui_canvas_clip_push(canvas, x, y, max_width, height) < 0) return x;
     int result = gui_canvas_text(canvas, x, y, text, color, scale);
-    gui_canvas_clip_pop(canvas);
-    return result;
-}
-
-int gui_text_width_ot(const font_ot_face_t *face, uint32_t pixel_size,
-                      const char *utf8) {
-    const unsigned char *p = (const unsigned char *)utf8;
-    int64_t width = 0;
-    if(!face || !face->data || !pixel_size || !utf8) return 0;
-    while(*p) {
-        uint32_t cp = utf8_next(&p);
-        uint16_t glyph = font_ot_glyph_index(face, cp);
-        width += scaled_advance(face, glyph, pixel_size);
-        if(width > INT_MAX) return INT_MAX;
-    }
-    return (int)width;
-}
-
-int gui_canvas_text_ot(gui_canvas_t *canvas, int x, int baseline,
-                       const char *utf8, uint32_t color, uint32_t pixel_size,
-                       const font_ot_face_t *face,
-                       font_render_bitmap_t *bitmap,
-                       font_render_workspace_t *workspace) {
-    const unsigned char *p = (const unsigned char *)utf8;
-    int64_t pen = x;
-    if(!canvas || !utf8 || !face || !bitmap || !workspace || !pixel_size ||
-       !face->data || !canvas->pixels || canvas->clip_depth < 1)
-        return x;
-
-    while(*p) {
-        uint32_t cp = utf8_next(&p);
-        uint16_t glyph = font_ot_glyph_index(face, cp);
-        int rc = font_render_glyph(face, glyph, pixel_size, bitmap, workspace);
-        if(rc != FONT_RENDER_OK) return pen > INT_MAX ? INT_MAX : (int)pen;
-
-        gui_blend_glyph(canvas, bitmap, pen + bitmap->left, (int64_t)baseline - bitmap->top, color);
-        pen += bitmap->advance;
-        if(pen > INT_MAX) return INT_MAX;
-        if(pen < INT_MIN) return INT_MIN;
-    }
-    return (int)pen;
-}
-
-int gui_canvas_text_ot_clipped(gui_canvas_t *canvas, int x, int baseline,
-                               int max_width, const char *utf8, uint32_t color,
-                               uint32_t pixel_size, const font_ot_face_t *face,
-                               font_render_bitmap_t *bitmap,
-                               font_render_workspace_t *workspace) {
-    if(!canvas || !utf8 || max_width <= 0) return x;
-    if(!pixel_size || !face || !face->units_per_em) return x;
-    int64_t height = (int64_t)pixel_size * 2 + 2;
-    int64_t clip_y = (int64_t)baseline - height / 2;
-    if(height > INT_MAX) height = INT_MAX;
-    if(clip_y < INT_MIN) clip_y = INT_MIN;
-    if(clip_y > INT_MAX) clip_y = INT_MAX;
-    if(gui_canvas_clip_push(canvas, x, (int)clip_y,
-                            max_width, (int)height) < 0)
-        return x;
-    int result = gui_canvas_text_ot(canvas, x, baseline, utf8, color,
-                                    pixel_size, face, bitmap, workspace);
     gui_canvas_clip_pop(canvas);
     return result;
 }

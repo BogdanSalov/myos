@@ -282,6 +282,16 @@ static int font_test(void) {
         int at = y*200+x;
         CHECK(clipped[at] == (x>=6 && x<83 && y>=10 && y<19 ? full[at] : 0));
     }
+    /* Kerning, and the dots of a letter made of two glyphs */
+    CHECK(gui_font_width(font, "AV") < gui_font_width(font, "A") + gui_font_width(font, "V"));
+    CHECK(!gui_font_set_size(font, 24));
+    for(int i=0; i<2; i++) {
+        uint32_t *pixels = i ? clipped : full;
+        memset(pixels, 0, sizeof(full));
+        CHECK(!gui_canvas_init(&c, pixels, 190, 32, 200));
+        CHECK(gui_font_draw(font, &c, 2, 26, i ? "Ї" : "І", 0xffffff) > 0);
+    }
+    CHECK(memcmp(full, clipped, sizeof(full)));
     gui_font_profile_t profile;
     gui_font_profile_read(&profile);
     CHECK(profile.glyphs && !profile.blend_ns && !profile.rasterize_ns);
