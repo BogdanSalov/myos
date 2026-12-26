@@ -10,6 +10,7 @@
 #include <libsys/types.h>
 #include <libsys/status.h>
 #include <libsys/calls.h>
+#include <libsys/device.h>
 #include <libsys/svc.h>
 
 #endif

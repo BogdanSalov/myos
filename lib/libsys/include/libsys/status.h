@@ -21,7 +21,9 @@
 #define MX_ERR_NO_MEMORY        (-12)   // ENOMEM
 #define MX_ERR_ACCESS_DENIED    (-13)   // EACCES: the handle lacks a right
 #define MX_ERR_BAD_ADDRESS      (-14)   // EFAULT: a pointer outside the program's memory
+#define MX_ERR_BUSY             (-16)   // EBUSY: the device has a driver, the interrupt is taken
 #define MX_ERR_ALREADY_EXISTS   (-17)   // EEXIST
+#define MX_ERR_NO_DEVICE        (-19)   // ENODEV: the device was closed
 #define MX_ERR_INVALID_ARGS     (-22)   // EINVAL: also a handle of the wrong type
 #define MX_ERR_NO_RESOURCES     (-24)   // EMFILE: the handle table (or a wait set) is full
 #define MX_ERR_OUT_OF_RANGE     (-27)   // EFBIG: past the end of a VMO, size over the limit

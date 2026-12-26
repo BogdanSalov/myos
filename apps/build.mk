@@ -2,12 +2,13 @@
 # disk. build/bin has the same ones (tools/stage-root.sh copies it to the root disk):
 #   system/core      what the system itself starts, not services: init, login, shell
 #   system/services  services and other programs in the background
+#   system/drivers   drivers in user space, one directory each (system/services/devmgr)
 #   system/bin       commands
 #   system/tests     tests that run in MyOS
 #   apps/<name>      a program with windows, with its .desktop file
 BIN := $(BUILD)/bin
 # PROGRAMS: dynamic programs; STATIC_PROGRAMS: static ones, which must also run when
-# /system/libs can't be used (init, sh). Names are
+# /system/libs can't be used (init, sh), and drivers. Names are
 # paths in $(BIN). A program's build.mk lists its objects under
 # $(MUSL_OBJ) and the libraries it uses as prerequisites: $(ULIB)/lib*.so, for a
 # static one $(MUSL_ARLIB)/lib*.a (lib/musl/build.mk)

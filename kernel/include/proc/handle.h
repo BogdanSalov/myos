@@ -41,7 +41,8 @@ int handle_take(struct proc *p, int h, kobject_t **obj, uint32_t *rights);
 int handle_install(struct proc *p, kobject_t *obj, uint32_t rights);
 void handle_drop(kobject_t *obj);
 
-// Makes p's table now if it has none (then installs can only fail when full)
+// Makes p's table now if it has none (installs grow it: they fail when it is
+// full, or without memory)
 int handle_table_prepare(struct proc *p);
 
 /*
@@ -70,6 +71,8 @@ uint64_t sys_h_replace(uint64_t h, uint64_t rights);
 uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t observed);
 uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout);
 uint64_t sys_h_signal(uint64_t h, uint64_t clear, uint64_t set);
+uint64_t sys_h_signal_wait(uint64_t h, uint64_t clear, uint64_t set, uint64_t items, uint64_t count,
+                           uint64_t timeout);
 uint64_t sys_h_info(uint64_t h, uint64_t info);
 uint64_t sys_event_create(uint64_t flags);
 

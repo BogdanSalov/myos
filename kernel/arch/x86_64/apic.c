@@ -40,7 +40,7 @@
 static volatile uint32_t *lapic = NULL;
 static int enabled = 0;
 static uint32_t bsp_id = 0;
-static uint8_t next_msi = IRQ_MSI_FIRST;
+static uint8_t msi_used[IRQ_MSI_LAST - IRQ_MSI_FIRST + 1];     // vectors given out (ioapic_lock)
 
 typedef struct {
     volatile uint32_t *regs;
@@ -467,10 +467,22 @@ void irq_enable_isa(int irq) {
 uint8_t irq_alloc_vector() {
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     uint8_t v = 0;
-    if(enabled && next_msi <= IRQ_MSI_LAST)
-        v = next_msi++;
+    for(int i = 0; enabled && v == 0 && i < (int) sizeof(msi_used); i++)
+        if(!msi_used[i]) {
+            msi_used[i] = 1;
+            v = IRQ_MSI_FIRST + i;
+        }
     spin_unlock_irqrestore(&ioapic_lock, flags);
     return v;
+}
+
+void irq_free_vector(uint8_t vector) {
+    if(vector < IRQ_MSI_FIRST || vector > IRQ_MSI_LAST)
+        return;
+    uint64_t flags = spin_lock_irqsave(&ioapic_lock);
+    vec_kind[vector] = VEC_NONE;
+    msi_used[vector - IRQ_MSI_FIRST] = 0;
+    spin_unlock_irqrestore(&ioapic_lock, flags);
 }
 
 static int has_x2apic_cpu() {

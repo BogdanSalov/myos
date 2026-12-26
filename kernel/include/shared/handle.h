@@ -63,6 +63,9 @@
 #define H_TYPE_THREAD       7
 #define H_TYPE_SURFACE      8
 #define H_TYPE_SUBJECT      9  // on whose behalf processes run
+#define H_TYPE_DEVICE       10  // a hardware device for its driver (shared/device.h)
+#define H_TYPE_INTERRUPT    11
+#define H_TYPE_DMA          12  // memory pinned for a device
 
 // Default rights of a new event
 #define H_RIGHTS_EVENT      (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT | H_RIGHT_SIGNAL)
@@ -75,10 +78,21 @@ typedef struct h_wait_item {
     int32_t handle;
     uint32_t waitfor;           // satisfied when (signals & waitfor) != 0
     uint32_t pending;           // out
-    uint32_t reserved;
+    uint32_t flags;             // H_WAIT_* (h_signal_wait; h_wait_many ignores it)
 } h_wait_item_t;
 
 #define H_WAIT_MANY_MAX     64
+
+/*
+ * h_signal_wait(h, clear, set, items, count, timeout): h_signal (h H_INVALID:
+ * none) and h_wait_many in one call, for a server that answers one client and
+ * waits for the next one, or a client that asks and waits. A thread woken by
+ * the signal runs on this CPU when the caller goes to sleep: a switch, no
+ * interrupt to another CPU. With H_WAIT_CLEAR the signals of waitfor that
+ * ended the wait are cleared (needs H_RIGHT_SIGNAL, and only those h_signal may
+ * change): an interrupt or a doorbell event costs no second call
+ */
+#define H_WAIT_CLEAR        1u
 
 // h_info
 typedef struct h_info {
@@ -222,7 +236,8 @@ typedef struct h_surface_info {
 #define H_SUBJECT_PRIV_NET      (1u << 3)   // network configuration
 #define H_SUBJECT_PRIV_CONSOLE  (1u << 4)   // TIOCCONS
 #define H_SUBJECT_PRIV_IDENTITY (1u << 5)   // derive subjects with another name and badge
-#define H_SUBJECT_PRIV_ALL      0x3Fu
+#define H_SUBJECT_PRIV_DEVICE   (1u << 6)   // open devices to drive them (shared/device.h)
+#define H_SUBJECT_PRIV_ALL      0x7Fu
 #define H_SUBJECT_PATH_READ     1u          // open to read, list, run
 #define H_SUBJECT_PATH_WRITE    2u          // open to write; make, remove, rename (its directory too)
 #define H_SUBJECT_PATH_LIST     4u          // list directories, stat; files stay closed (READ includes it)

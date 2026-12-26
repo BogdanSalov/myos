@@ -526,6 +526,10 @@ static cpu_t *least_loaded_cpu(thread_t *t, int limit) {
  * home (its cache), else one clearly less busy. Only CPUs it may run on
  */
 static cpu_t *select_cpu(thread_t *t, cpu_t *home) {
+    // h_signal_wait: this CPU is free in a moment, and has what the two share in its cache
+    cpu_t *here = this_cpu_raw();
+    if(here->current && here->current->wake_here && here->rq_len == 0 && allowed(t, here))
+        return here;
     int i = pick_idle_cpu_but(t, NULL);
     if(i >= 0)
         return get_cpu(i);

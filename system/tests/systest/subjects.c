@@ -138,6 +138,7 @@ static int child_main(char *self) {
     mx_handle_t h = MX_HANDLE_INVALID;
     expect("no mount", mount("tmpfs", DIR_T "/open", "tmpfs", 0, NULL) == -1 && errno == EPERM);
     expect("no input devices", mx_input_connect(MX_INPUT_KEYBOARD, 0, &h) == MX_ERR_NOT_PERMITTED);
+    expect("no hardware", mx_device_open(0, 0, &h) == MX_ERR_NOT_PERMITTED);
     expect("the network with its privilege", mx_net_connect(MX_NET_CONTROL, 0, &h) == MX_OK);
     mx_handle_close(h);
 

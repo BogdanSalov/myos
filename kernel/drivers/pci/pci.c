@@ -36,6 +36,8 @@
 #include <drivers/acpi.h>
 #include <arch/x86_64/apic.h>
 #include <proc/mutex.h>
+#include <proc/waitq.h>
+#include <boot_info.h>
 #include <fs/textbuf.h>
 
 static pci_dev_t devices[PCI_MAX_DEVICES];
@@ -239,17 +241,33 @@ static struct {
     volatile uint32_t *table;   // MSI-X table
 } msi_routes[MSI_ROUTES];
 static int n_msi_routes = 0;
+// The routes; taken under apic.c's ioapic_lock (retarget), so never the other way round
+static spinlock_t msi_lock = SPINLOCK_INIT("msi routes");
 
 static void msi_remember(uint8_t vector, pci_dev_t *d, uint16_t cap, int entry, volatile uint32_t *t) {
-    if(n_msi_routes >= MSI_ROUTES)
+    uint64_t f = spin_lock_irqsave(&msi_lock);
+    if(n_msi_routes >= MSI_ROUTES) {
+        spin_unlock_irqrestore(&msi_lock, f);
         return;
+    }
     msi_routes[n_msi_routes].vector = vector;
     msi_routes[n_msi_routes].dev = d;
     msi_routes[n_msi_routes].cap = cap;
     msi_routes[n_msi_routes].entry = entry;
     msi_routes[n_msi_routes].table = t;
     n_msi_routes++;
+    spin_unlock_irqrestore(&msi_lock, f);
     irq_msi_register(vector);
+}
+
+// How many vectors of d are routed
+static int msi_count(pci_dev_t *d) {
+    uint64_t f = spin_lock_irqsave(&msi_lock);
+    int n = 0;
+    for(int i = 0; i < n_msi_routes; i++)
+        n += msi_routes[i].dev == d;
+    spin_unlock_irqrestore(&msi_lock, f);
+    return n;
 }
 
 /**
@@ -257,6 +275,7 @@ static void msi_remember(uint8_t vector, pci_dev_t *d, uint16_t cap, int entry, 
  * MSI, the entry of MSI-X, masked while it changes). 0, -1 if not an MSI vector
  */
 int pci_msi_retarget(uint8_t vector, uint8_t apic) {
+    uint64_t f = spin_lock_irqsave(&msi_lock);
     for(int i = 0; i < n_msi_routes; i++) {
         if(msi_routes[i].vector != vector)
             continue;
@@ -270,8 +289,10 @@ int pci_msi_retarget(uint8_t vector, uint8_t apic) {
             e[0] = msi_address(apic);
             e[3] = ctl;
         }
+        spin_unlock_irqrestore(&msi_lock, f);
         return 0;
     }
+    spin_unlock_irqrestore(&msi_lock, f);
     return -1;
 }
 
@@ -312,13 +333,17 @@ int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector) {
     int bir = table & 7;
     if(entry >= size || bir > 5 || d->bar[bir].type == PCI_BAR_NONE || d->bar[bir].type == PCI_BAR_IO)
         return -1;
-    volatile uint32_t *t = (volatile uint32_t *) vmm_map_mmio(d->bar[bir].addr + (table & ~7U), size * 16, 0);
+    // Mapped once per device (kernel mappings of registers are never removed)
+    if(d->msix_table == NULL)
+        d->msix_table = (volatile uint32_t *) vmm_map_mmio(d->bar[bir].addr + (table & ~7U), size * 16, 0);
+    volatile uint32_t *t = d->msix_table;
     if(t == NULL)
         return -1;
     // Enabled with the whole function masked while the entries change
     W16(d, cap + 2, ctl | (1 << 15) | (1 << 14));
-    for(int i = 0; i < size; i++)
-        t[i * 4 + 3] = 1;           // every entry masked
+    if(msi_count(d) == 0)
+        for(int i = 0; i < size; i++)
+            t[i * 4 + 3] = 1;       // the first vector: every entry masked
     t[entry * 4 + 0] = msi_address(irq_vector_apic(vector));
     t[entry * 4 + 1] = 0;
     t[entry * 4 + 2] = vector;
@@ -326,6 +351,102 @@ int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector) {
     W16(d, cap + 2, (ctl | (1 << 15)) & ~(1 << 14));
     W16(d, 0x04, R16(d, 0x04) | (1 << 10));
     msi_remember(vector, d, cap, entry, t);
+    return 0;
+}
+
+int pci_irq_count(pci_dev_t *d) {
+    if(!apic_enabled())
+        return 0;
+    uint16_t cap = pci_find_cap(d, 0x11);
+    if(cap)
+        return (R16(d, cap + 2) & 0x7FF) + 1;
+    return pci_find_cap(d, 0x05) ? 1 : 0;
+}
+
+int pci_irq_attach(pci_dev_t *d, int index, uint8_t vector) {
+    if(index < 0 || index >= pci_irq_count(d))
+        return -1;
+    return pci_find_cap(d, 0x11) ? pci_enable_msix(d, index, vector) : pci_enable_msi(d, vector);
+}
+
+void pci_irq_detach(pci_dev_t *d, uint8_t vector) {
+    uint64_t f = spin_lock_irqsave(&msi_lock);
+    int left = 0, entry = -1;
+    uint16_t cap = 0;
+    for(int i = 0; i < n_msi_routes; i++) {
+        if(msi_routes[i].dev != d)
+            continue;
+        if(msi_routes[i].vector != vector) {
+            left++;
+            continue;
+        }
+        cap = msi_routes[i].cap;
+        entry = msi_routes[i].entry;
+        if(entry >= 0)
+            msi_routes[i].table[entry * 4 + 3] = 1;     // masked
+        msi_routes[i--] = msi_routes[--n_msi_routes];
+    }
+    spin_unlock_irqrestore(&msi_lock, f);
+    if(cap == 0 || left)
+        return;
+    // The last one: MSI (bit 0) or MSI-X (bit 15) off
+    uint16_t ctl = R16(d, cap + 2);
+    W16(d, cap + 2, entry >= 0 ? ctl & ~(1 << 15) : ctl & ~1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Taking a device away from its driver                                      */
+/* ------------------------------------------------------------------------- */
+
+#define PCIE_CAP        0x10
+#define PCIE_DEVCAP     4
+#define PCIE_DEVCTL     8
+#define PCIE_DEVSTA     10
+#define PCIE_DEVCTL2    0x28
+
+/**
+ * No more DMA by d: bus mastering off, then the requests it already sent end.
+ * May sleep (up to 100 ms, for a device that is stuck)
+ */
+void pci_stop_dma(pci_dev_t *d) {
+    pci_disable_busmaster(d);
+    uint16_t cap = pci_find_cap(d, PCIE_CAP);
+    for(int i = 0; cap && i < 100 && (R16(d, cap + PCIE_DEVSTA) & (1 << 5)); i++)
+        sleep_ms(1);        // transactions pending
+}
+
+int pci_can_reset(pci_dev_t *d) {
+    uint16_t cap = pci_find_cap(d, PCIE_CAP);
+    return cap && (R32(d, cap + PCIE_DEVCAP) & (1 << 28));
+}
+
+/**
+ * Function level reset: the device as after power on, with the configuration
+ * the firmware gave it (BARs, decoding). No interrupts may be attached. 0, -1:
+ * the device can't, or it didn't come back
+ */
+int pci_reset_function(pci_dev_t *d) {
+    if(!pci_can_reset(d) || msi_count(d))
+        return -1;
+    uint16_t cap = pci_find_cap(d, PCIE_CAP);
+    uint32_t saved[16];
+    pci_stop_dma(d);
+    for(int i = 1; i < 16; i++)
+        saved[i] = R32(d, i * 4);
+    uint16_t ctl = R16(d, cap + PCIE_DEVCTL), ctl2 = R16(d, cap + PCIE_DEVCTL2);
+    int v2 = (R16(d, cap + 2) & 0xF) >= 2;
+    W16(d, cap + PCIE_DEVCTL, ctl | (1 << 15));
+    sleep_ms(100);
+    for(int i = 0; R32(d, 0) == 0xFFFFFFFF; i++) {
+        if(i == 100)
+            return -1;
+        sleep_ms(10);
+    }
+    W16(d, cap + PCIE_DEVCTL, ctl);
+    if(v2)
+        W16(d, cap + PCIE_DEVCTL2, ctl2);
+    for(int i = 15; i >= 1; i--)        // the command register after the BARs
+        W32(d, i * 4, i == 1 ? saved[i] & 0xFFFF : saved[i]);
     return 0;
 }
 
@@ -626,6 +747,24 @@ static const pci_id_t *pci_match(pci_driver_t *drv, pci_dev_t *d) {
     return NULL;
 }
 
+/**
+ * "userdrv=vvvv:dddd[,vvvv:dddd...]" on the kernel command line: these devices
+ * are left to the drivers in user space (devmgr), no kernel driver takes them
+ */
+static int left_to_user(pci_dev_t *d) {
+    char list[128], id[12];
+    if(!cmdline_get("userdrv", list, sizeof(list)))
+        return 0;
+    snprintf(id, sizeof(id), "%04x:%04x", d->vendor, d->device);
+    for(char *p = list; *p; p++) {
+        if(strncmp(p, id, 9) == 0 && (p[9] == 0 || p[9] == ','))
+            return 1;
+        while(p[1] && *p != ',')
+            p++;
+    }
+    return 0;
+}
+
 int pci_register_driver(pci_driver_t *drv) {
     drv->next = drivers;
     drivers = drv;
@@ -635,7 +774,7 @@ int pci_register_driver(pci_driver_t *drv) {
         if(d->driver)
             continue;
         const pci_id_t *id = pci_match(drv, d);
-        if(id && drv->probe(d, id) == 0) {
+        if(id && !left_to_user(d) && drv->probe(d, id) == 0) {
             d->driver = drv->name;
             taken++;
         }

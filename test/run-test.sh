@@ -27,11 +27,12 @@ if [ "$FW" = uefi ]; then
     set -- "$@" -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
         -drive "if=pflash,format=raw,file=build/test-vars-$CPUS.fd"
 fi
+# edu: the device of the driver in user space (system/drivers/edu)
 RUN=build/test-run-$FW-$CPUS.img
 cp "$IMG" $RUN
 timeout ${TEST_TIMEOUT:-180} $QEMU -machine "${QEMU_MACHINE:-pc}" -m "${TEST_MEMORY:-256}" \
     -smp "${QEMU_SMP:-$CPUS}" -display none -no-reboot "$@" \
-    -drive file=$RUN,format=raw -serial file:$LOG
+    -device edu -drive file=$RUN,format=raw -serial file:$LOG
 STATUS=$?
 if [ $STATUS = 124 ]; then
     echo "test ($FW): QEMU did not stop in time (see $LOG)"

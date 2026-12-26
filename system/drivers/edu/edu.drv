@@ -1,0 +1,4 @@
+# QEMU's educational device (-device edu): the example driver and its test
+class = edu
+match = pci 1234:11e8
+open = any

@@ -57,6 +57,7 @@ static page_dir_t *kern_dir;
  */
 #define MMIO_BASE   0xFFFF900000000000ULL
 static vmm_addr_t mmio_next = MMIO_BASE;
+static spinlock_t mmio_lock = SPINLOCK_INIT("mmio space");
 static int pat_wc = 0;      // PAT entry 1 is write combining
 static int nx_enabled = 0;  // EFER.NXE was enabled after checking CPUID
 static int smap_enabled = 0; // kept off until all syscall user pointers use uaccess
@@ -102,13 +103,15 @@ void *vmm_map_mmio(mm_addr_t phys, uint64_t size, int write_combining) {
     uint64_t start = phys & ~(uint64_t) (PAGE_SIZE - 1);
     uint64_t end = (phys + size + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
     uint64_t flags = PAGE_PRESENT | PAGE_RW | vmm_cache_flags(write_combining);
+    // The addresses first (drivers map registers on any CPU), the next ones after a 2MB gap
+    uint64_t f = spin_lock_irqsave(&mmio_lock);
     vmm_addr_t virt = mmio_next;
+    mmio_next = (virt + (end - start) + 0x400000) & ~(uint64_t) 0x1FFFFF;
+    spin_unlock_irqrestore(&mmio_lock, f);
     for(uint64_t p = start; p < end; p += PAGE_SIZE) {
         if(!vmm_map_phys(kern_dir, virt + (p - start), p, flags))
             return NULL;
     }
-    // Next mapping after a 2MB gap
-    mmio_next = (virt + (end - start) + 0x400000) & ~(uint64_t) 0x1FFFFF;
     return (void *) (virt + (phys - start));
 }
 

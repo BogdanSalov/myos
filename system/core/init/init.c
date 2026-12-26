@@ -102,6 +102,7 @@ static const char builtin_config[] =
     "      : graphical,console,default  : respawn  : authd\n"
     "      : *                          : respawn  : audiod\n"
     "      : *                          : respawn  : clipd\n"
+    "      : *                          : respawn  : devmgr\n"
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
     "      : graphical,console,default,/apps : respawn : appd\n"
