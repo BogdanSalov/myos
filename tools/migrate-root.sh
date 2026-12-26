@@ -12,6 +12,19 @@ for f in wavplayer wavplayer.desktop; do
     rm -f -- "$root/apps/wavplayer/$f"
 done
 [ ! -d "$root/apps/wavplayer" ] || rmdir -- "$root/apps/wavplayer" 2>/dev/null || true
+# Git now follows the native name/name program layout. Only migrate if
+# this disk contains the old port and the new build is being installed.
+if [ -f build/bin/system/bin/git/git ]; then
+    if [ -f "$root/system/bin/git" ]; then
+        rm -f -- "$root/system/bin/git"
+    fi
+    if [ -f "$root/system/git/git-remote-https" ]; then
+        for name in scalar git-shell git-upload-pack git-upload-archive git-receive-pack git-cvsserver; do
+            rm -f -- "$root/system/bin/$name"
+        done
+        rm -rf -- "$root/system/git"
+    fi
+fi
 # Removed last: an interrupted run starts again
 [ -f "$root/apps/core/init" ] || exit 0
 echo "== Moving programs and configuration to the new directories"

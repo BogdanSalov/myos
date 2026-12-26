@@ -44,9 +44,9 @@ git_make() {
         LDFLAGS="-pie -s -L$sdk/lib -Wl,-rpath-link,$sdk/lib -Wl,-z,defs" \
         CURL_CONFIG="$sdk/bin/curl-config" CURL_CFLAGS="-I$sdk/include" \
         CURL_LDFLAGS="-L$sdk/lib -lcurl" \
-        prefix=/system bindir=/system/bin gitexecdir=/system/git \
-        template_dir=/system/git/templates sysconfdir=/config/git \
-        sharedir=/system/share mandir=/system/share/man \
+        prefix=/system/bin/git bindir=/system/bin/git gitexecdir=/system/bin/git \
+        template_dir=/system/bin/git/templates sysconfdir=/config/git \
+        sharedir=/system/bin/git/share mandir=/system/bin/git/share/man \
         PERL_PATH=/system/bin/perl PYTHON_PATH=/system/bin/python3 \
         DEFAULT_PAGER=cat DEFAULT_EDITOR=vi \
         HAVE_ALLOCA_H=YesPlease HAVE_PATHS_H=YesPlease \
@@ -61,26 +61,22 @@ git_make() {
 logged "$GIT_WORK/make.log" git_make all
 logged "$GIT_WORK/install.log" git_make DESTDIR="$stage" install
 
-bin=$stage/system/bin
-helpers=$stage/system/git
-[ -x "$bin/git" ] && [ -x "$helpers/git-remote-http" ] &&
-    [ -x "$helpers/git-remote-https" ] && [ -f "$helpers/templates/description" ] ||
+bin=$stage/system/bin/git
+# With bindir and gitexecdir equal, upstream's SKIP_DASHED_BUILT_INS
+# cleanup can remove the three public server-side builtin aliases.
+# Restore exactly these files, never all the dashed builtin commands.
+for name in git-upload-pack git-upload-archive git-receive-pack; do
+    [ -x "$bin/$name" ] || cp -L "$src/$name" "$bin/$name"
+done
+[ -x "$bin/git" ] && [ -x "$bin/git-remote-http" ] &&
+    [ -x "$bin/git-remote-https" ] && [ -f "$bin/templates/description" ] ||
     die "Git install did not produce the expected commands and templates"
 
-# FAT cannot represent links; upstream install uses hardlinks and symlinks
-# for command aliases. Materialize them when staging, never copy host paths.
-# The public git binary lives in /system/bin; duplicate copies in the helper
-# directory are unnecessary because Git prepends its exec directory to PATH.
-for f in "$bin/"*; do
-    name=$(basename "$f")
-    if [ -f "$helpers/$name" ] && cmp -s "$f" "$helpers/$name"; then
-        rm "$helpers/$name"
-    fi
-done
+# FAT cannot represent links. All aliases will be materialized at staging.
 
 # Verify every installed ELF program, not just the main executable.
 # A successful link against the host's libc or curl is an error.
-for f in "$bin/"* "$helpers/"*; do
+for f in "$bin/"*; do
     [ -f "$f" ] || continue
     "$READELF" -h "$f" > /dev/null 2>&1 || continue
     "$READELF" -l "$f" > "$GIT_WORK/program-headers"
@@ -98,20 +94,32 @@ for f in "$bin/"* "$helpers/"*; do
     done
 done
 "$READELF" -d "$bin/git" > "$GIT_WORK/git.elf"
-"$READELF" -d "$helpers/git-remote-https" > "$GIT_WORK/git-remote-https.elf"
+"$READELF" -d "$bin/git-remote-https" > "$GIT_WORK/git-remote-https.elf"
 grep -q '(NEEDED).*\[libz.so.1\]' "$GIT_WORK/git.elf" || die "Git is not linked to zlib"
 grep -q '(NEEDED).*\[libcurl.so.4\]' "$GIT_WORK/git-remote-https.elf" ||
     die "Git HTTPS helper is not linked to libcurl"
 
+# Migrate build outputs of the original flat port. No other programs or
+# user configuration are touched. stage-root merges build/bin with rootfs.
+oldbin=$(dirname "$(dirname "$GIT_BIN")")/git
+if [ -f "$oldbin" ]; then
+    rm -f "$oldbin"
+fi
+if [ -f "$ROOTFS/system/git/git-remote-https" ]; then
+    rm -rf "$ROOTFS/system/git"
+    for name in scalar git-shell git-upload-pack git-upload-archive git-receive-pack git-cvsserver; do
+        rm -f "$ROOTFS/system/bin/$name"
+    done
+fi
 mkdir -p "$(dirname "$GIT_BIN")" "$ROOTFS/system/bin" "$ROOTFS/system/licenses"
-rm -rf "$ROOTFS/system/git"
-cp -RL "$helpers" "$ROOTFS/system/git"
+rm -rf "$ROOTFS/system/bin/git"
+mkdir -p "$ROOTFS/system/bin/git"
 for f in "$bin/"*; do
     name=$(basename "$f")
     if [ "$name" = git ]; then
         cp -L "$f" "$GIT_BIN"
     else
-        cp -L "$f" "$ROOTFS/system/bin/$name"
+        cp -RL "$f" "$ROOTFS/system/bin/git/$name"
     fi
 done
 cp COPYING "$ROOTFS/system/licenses/git.txt"

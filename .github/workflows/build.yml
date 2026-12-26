@@ -57,8 +57,11 @@ jobs:
           make -f tools/build.mk -n -o FORCE build/git/installed ARCH=x86_64 > /tmp/myos-git-dry-run.log
           test ! -e build/git/src
           make -f tools/build.mk build/git/installed ARCH=x86_64 -j"$(nproc)"
-          test -f build/bin/system/bin/git
-          test -f build/rootfs/system/git/git-remote-https
+          test -f build/bin/system/bin/git/git
+          test -f build/rootfs/system/bin/git/git-remote-https
+          test -f build/rootfs/system/bin/git/git-upload-pack
+          test ! -e build/rootfs/system/git
+          test ! -e build/rootfs/system/bin/git-shell
 
       - name: Compile x86_64 kernel and programs
         run: make image ARCH=x86_64 -j"$(nproc)"

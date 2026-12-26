@@ -3,15 +3,15 @@ GIT_SRC := $(call third_party,git)
 GIT_VERSION := $(call third_party_version,git)
 GIT_WORK := $(BUILD)/git
 GIT_STAMP := $(GIT_WORK)/installed
-GIT_BIN := $(BIN)/system/bin/git
-GIT_HELPERS := $(ROOTFS)/system/git
+GIT_BIN := $(BIN)/system/bin/git/git
+GIT_HELPERS := $(ROOTFS)/system/bin/git
 GIT_LICENSE := $(ROOTFS)/system/licenses/git.txt
 GIT_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 # Do not run the build script during progress.sh's make -n.
 GIT_MAKE := $(MAKE)
 GIT_FILES := $(GIT_BIN) $(GIT_HELPERS)/git-remote-http $(GIT_HELPERS)/git-remote-https \
 	$(GIT_HELPERS)/git-sh-setup $(GIT_HELPERS)/templates/description $(GIT_LICENSE)
-GIT_EXTRA_BINS := $(addprefix $(ROOTFS)/system/bin/,scalar git-shell git-upload-pack git-upload-archive git-receive-pack)
+GIT_EXTRA_BINS := $(addprefix $(GIT_HELPERS)/,scalar git-shell git-upload-pack git-upload-archive git-receive-pack)
 OPTIONAL_APPS += $(GIT_BIN)
 ROOTFS_FILES += $(GIT_STAMP) $(filter-out $(GIT_BIN),$(GIT_FILES)) $(GIT_EXTRA_BINS)
 
