@@ -22,18 +22,24 @@ include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
 .SECONDEXPANSION:
 # Objects of programs and libraries (lib/musl/build.mk)
 $(MUSL_OBJ)/%.o: %.c $(MUSL_SPECS) $$(BUILD_RULES)
+	$(call begin_step,$(if $(filter lib/% third_party/% external/%,$<),Libraries,Programs),Compiling $<)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
+	$(end_step)
 
 # Shared libraries for /system/libs: the libraries they need are prerequisites (.so),
 # so they become DT_NEEDED by their SONAME
 ROOTFS_FILES += $(MUSL_SHLIBS)
 $(MUSL_SHLIBS): $(MUSL_SPECS)
+	$(call begin_step,Libraries,Linking $@)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -shared -s -Wl,-soname,$(notdir $@) -Wl,-z,defs -Wl,-rpath-link,$(ULIB) $(MUSL_LDFLAGS) -o $@ $(filter %.o,$^) $(call so_files,$^)
+	$(end_step)
 
 # The same objects for static programs; an archive is made only when one needs it
 $(MUSL_ARCHIVES):
+	$(call begin_step,Libraries,Archiving $@)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcs $@ $(filter %.o,$^)
+	$(end_step)

@@ -5,12 +5,28 @@ BUILD := build
 CONFIG_DIR := $(BUILD)/config
 CONFIG_MK := $(CONFIG_DIR)/config.mk
 
+# Recipes don't print their commands (make V=1 does), they say what they do: the first
+# line $(call begin_step,part of the build,text), the last one $(end_step).
+# tools/progress.sh makes the bar of these; it must know a new slow part (weight_of)
+ifneq ($(V),1)
+.SILENT:
+endif
+ifneq ($(BUILD_PROGRESS),)
+# The @@ at the end: make writes the end of the line separately, after others maybe
+begin_step = @$(info @@step $@|$(1)|$(2)@@)
+end_step = @echo '@@done $@'
+# A step with many of its own: a line in the log $(2) for each of $(1)
+step_log = @echo "@@log $@|$(1)|$(2)"
+else ifeq ($(findstring s,$(filter-out -%,$(firstword $(MAKEFLAGS)))),)
+begin_step = @$(info $(2))
+endif
+
 $(CONFIG_MK):
 	sh tools/configure.sh --arch "$(or $(ARCH),x86_64)"
 
 include $(CONFIG_MK)
 ifneq ($(shell test "$(IMAGE_SIZE)" -ge 112 2>/dev/null && echo valid),valid)
-$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 128 MiB. Run 'sh tools/configure.sh --image-size 128' to save this setting.)
+$(if $(IMAGE_SIZE),$(if $(filter 1,$(BUILD_PROGRESS)),,$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 128 MiB. Run 'sh tools/configure.sh --image-size 128' to save this setting.)))
 IMAGE_SIZE := 128
 endif
 ifneq ($(PLATFORM),)
@@ -23,6 +39,11 @@ CC := $(ARCH_CC)
 LD := $(ARCH_LD)
 AR := $(ARCH_AR)
 NM := $(ARCH_NM)
+
+# The compiler writes to tools/progress.sh, not to the terminal
+ifeq ($(BUILD_COLOR),1)
+EXTRA_CFLAGS += -fdiagnostics-color=always
+endif
 
 # C flags of the kernel (programs: MUSL_CFLAGS in lib/musl/build.mk)
 BASE_CFLAGS := -Wall -Wextra -g -std=gnu99 -ffreestanding -fno-builtin -nostdlib \

@@ -24,10 +24,14 @@ APPS := $(DYNAMIC_APPS) $(STATIC_APPS) $(OPTIONAL_APPS)
 # linker after it); each .so prerequisite becomes a DT_NEEDED. -s: no debug
 # information in the programs (smaller files on the disks)
 $(DYNAMIC_APPS): $(MUSL_SPECS)
+	$(call begin_step,Programs,Linking $@)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(call so_files,$^)
+	$(end_step)
 
 # Everything inside, no PT_INTERP: only the kernel is needed to start it
 $(STATIC_APPS): $(MUSL_SPECS)
+	$(call begin_step,Programs,Linking $@)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static-pie -s -o $@ $(filter %.o,$^) -Wl,--start-group $(filter %.a,$^) -Wl,--end-group
+	$(end_step)

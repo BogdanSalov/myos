@@ -108,7 +108,7 @@ build() {
         sh tools/fetch.sh unpack ffmpeg "$root/$FFMPEG_WORK/src-$version"
         cc="$CC -specs $root/$MUSL_SPECS"
 
-        echo "== Building FFmpeg $version ($FFMPEG_SET): a few minutes, log $FFMPEG_WORK/$name/make.log"
+        echo "== Configuring FFmpeg $version ($FFMPEG_SET)"
         cd "$work/obj"
         # -pie like the other programs of MyOS
         [ -f configured ] || logged "$work/configure.log" "../../src-$version/configure" $options \
@@ -116,7 +116,12 @@ build() {
             --host-cc=gcc --pkg-config=false \
             --extra-ldflags="-Wl,-z,noexecstack" --extra-ldexeflags=-pie
         touch configured
-        logged "$work/make.log" make -j"$(nproc 2>/dev/null || echo 2)"
+        # Its make prints a line for each file: the dry run says how many there will be
+        steps=$(make -n 2>/dev/null | grep -c '^printf ') || true
+        echo "== Building FFmpeg $version ($FFMPEG_SET), log $FFMPEG_WORK/$name/make.log"
+        log=$work/make.log
+        bash "$root/tools/progress.sh" --lines "${steps:-1}" "$log" \
+            make -j"$(nproc 2>/dev/null || echo 2)" || { tail -n 30 "$log" >&2; die "failed, see $log"; }
         logged "$work/install.log" make install DESTDIR="$work/install"
         cd "$root"
         make_disk "$work/install"

@@ -42,6 +42,12 @@ image=$(mktemp -- "${IMG}.XXXXXX")
 trap 'rm -rf "$TMP"; rm -f "$image"' EXIT
 export MTOOLS_SKIP_CHECK=1
 
+# Without the warning that the file is longer than the partition
+format_fat() {
+    mkfs.fat "$@" 2>&1 >/dev/null | { grep -v 'block count mismatch' >&2 || true; }
+    return "${PIPESTATUS[0]}"
+}
+
 echo "== Creating $IMG ($SIZE_MB MiB) with EFI and root partitions"
 truncate -s "${SIZE_MB}M" "$image"
 if [ "$FAT" = ext4 ]; then
@@ -51,8 +57,8 @@ myos_partition_table | sfdisk -q "$image"
 # Use the actual partition size because sfdisk aligns the final boundary.
 root_sectors=$(sfdisk -l -o Start,Sectors "$image" | awk -v start="$ROOT_START" '$1 == start && NF == 2 {print $2}')
 [ -n "$root_sectors" ] || { echo "Cannot determine the size of the MyOS root partition" >&2; exit 1; }
-mkfs.fat -F 32 -s 1 -n "$ESP_LABEL" -h "$ESP_START" --offset="$ESP_START" \
-    "$image" "$((ESP_SECTORS / 2))" >/dev/null
+format_fat -F 32 -s 1 -n "$ESP_LABEL" -h "$ESP_START" --offset="$ESP_START" \
+    "$image" "$((ESP_SECTORS / 2))"
 root=$TMP/rootfs
 esp_offset=$((ESP_START * 512))
 root_offset=$((ROOT_START * 512))
@@ -71,8 +77,8 @@ if [ "$FAT" = ext4 ]; then
     mkfs.ext4 -q -F -L "$ROOT_LABEL" -E "offset=$root_offset,root_owner=0:0" -d "$root" \
         "$image" "$((root_sectors / 2))k"
 else
-    mkfs.fat -F "$FAT" "${cluster_args[@]}" -n "$ROOT_LABEL" -h "$ROOT_START" \
-        --offset="$ROOT_START" "$image" "$((root_sectors / 2))" >/dev/null
+    format_fat -F "$FAT" "${cluster_args[@]}" -n "$ROOT_LABEL" -h "$ROOT_START" \
+        --offset="$ROOT_START" "$image" "$((root_sectors / 2))"
     mcopy -s -i "$image@@$root_offset" "$root"/* ::/
 fi
 

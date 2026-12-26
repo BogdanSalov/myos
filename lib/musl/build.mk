@@ -56,6 +56,7 @@ export ROOTFS
 # doesn't make it by default. The sub-make gets no variables or flags of this make
 MUSL_OVERLAY := $(shell find lib/musl/overlay -type f)
 $(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
+	$(call begin_step,musl,Building the C library musl)
 	rm -rf $(MUSL_BUILD)/src $(MUSL_BUILD)/obj $(MUSL_SYSROOT)
 	mkdir -p $(MUSL_BUILD)/obj
 	cp -R $(MUSL_SRC) $(MUSL_BUILD)/src
@@ -68,11 +69,12 @@ $(MUSL_STAMP): $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY)
 	cd $(MUSL_BUILD)/obj && CC="$(CC)" CROSS_COMPILE="$(CROSS_COMPILE)" CFLAGS="-fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1
+	$(call step_log,$$($(MUSL_MAKE) -n | wc -l),$(MUSL_BUILD)/make.log)
 	$(MUSL_MAKE) -j$(MUSL_JOBS) > $(MUSL_BUILD)/make.log 2>&1 || { tail -20 $(MUSL_BUILD)/make.log; exit 1; }
 	$(MUSL_MAKE) install DESTDIR="$(abspath $(MUSL_SYSROOT))" > $(MUSL_BUILD)/install.log 2>&1
 	@! LC_ALL=C grep -aqE '/etc/|[^m]/bin/sh' $(MUSL_SYSROOT)/usr/lib/libc.so || { echo "musl: libc.so still has a path in /etc or /bin/sh"; exit 1; }
-	@echo "musl $$(cat $(MUSL_SRC)/VERSION): $(MUSL_SYSROOT)"
 	touch $@
+	$(end_step)
 MUSL_JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 MUSL_MAKE = env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES $(MAKE) -C $(MUSL_BUILD)/obj --no-print-directory
 

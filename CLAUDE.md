@@ -6,6 +6,7 @@ User speaks Ukrainian; code comments are English.
 
 ## Build / run / test
 - `make -j4` builds `build/myos.img`. `make build` builds the kernel and apps. Build rules live in `kernel/build.mk`, `system/*/*/build.mk`, `apps/*/build.mk` and `lib/*/build.mk`.
+- Build output: recipes print no commands (`.SILENT`; `make V=1` shows them). A recipe that takes time starts with `$(call begin_step,Part,Verb file)` and ends with `$(end_step)` (tools/build.mk); `step_log` = a step with its own log (musl). The top Makefile runs make through tools/progress.sh: counts the steps with `make -n -o FORCE`, then draws parts, bar and time left (a terminal) or `[n/total] text` lines. A new slow part: `weight_of` there. Whatever needs the terminal (QEMU, usb.sh) runs in a second make without it.
 - `sh tools/configure.sh --help` lists platform and build options. Profiles live under `platforms/`; the active settings live in `build/config/`.
 - `make run` and `make qemu` boot the image using OVMF and QEMU user networking. Use `QEMU_NET=tap` for the tap network and `QEMU_ACCEL=kvm` for KVM. `QEMU_CPU` defaults to `max` (TCG: RDRAND/RDSEED for the entropy pool) or `host` with KVM; test/run-test.sh and test/net-test.py use `-cpu max` too (`QEMU_CPU=qemu64` = no RDRAND, CPU jitter path). Image and USB boot use the second FAT partition UUID for the root filesystem. The first partition is the ESP.
 - Tests in `test/` can be invoked separately.

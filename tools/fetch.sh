@@ -61,7 +61,8 @@ from_git() (
     command -v git >/dev/null || die "git is needed to download $repository"
     echo "== Downloading $repository, version $version" >&2
     export GIT_DIR="external/$name/git" GIT_WORK_TREE="$2"
-    exec >&2
+    # Shown only when it fails: git counts and compresses objects in many lines
+    exec 3>&2 >"external/$name/git.log" 2>&1
     git init -q &&
         git config gc.auto 0 &&
         git config core.sparseCheckout true &&
@@ -72,7 +73,7 @@ from_git() (
         echo "$paths" > "$GIT_DIR/info/sparse-checkout" &&
         git fetch -q --depth 1 --filter=blob:none origin "$checksum" &&
         git read-tree --empty &&
-        git read-tree -m -u "$checksum"
+        git read-tree -m -u "$checksum" || { cat "external/$name/git.log" >&3; exit 1; }
 )
 
 unpack() {
