@@ -8,6 +8,8 @@ ZLIB_C := $(wildcard $(ZLIB_DIR)/*.c)
 ZLIB_OBJ := $(patsubst %.c,$(MUSL_OBJ)/%.o,$(ZLIB_C))
 ZLIB_SO := $(ULIB)/libz.so.1
 ZLIB_STAMP := $(BUILD)/musl/zlib-installed
+ZLIB_SDK_FILES := $(addprefix $(MUSL_SYSROOT)/usr/,include/zlib.h include/zconf.h lib/libz.so lib/libz.so.1 lib/libz.a lib/pkgconfig/zlib.pc)
+ZLIB_SDK_MISSING := $(filter-out $(wildcard $(ZLIB_SDK_FILES)),$(ZLIB_SDK_FILES))
 
 $(ZLIB_OBJ): MUSL_CFLAGS += -DHAVE_UNISTD_H=1 -DHAVE_STDARG_H=1 -DHAVE_HIDDEN -D_LARGEFILE64_SOURCE=1
 $(eval $(call musl_shlib,z.so.1,$(ZLIB_C)))
@@ -16,7 +18,7 @@ $(ZLIB_SO): $(ZLIB_DIR)/zlib.map
 
 # After MUSL_STAMP: a rebuild of musl makes the sysroot anew. The two sed edits of
 # zconf.h are the ones zlib's configure makes
-$(ZLIB_STAMP): $(ZLIB_SO) $(MUSL_STAMP) $(THIRD_PARTY_STAMP) lib/libz/build.mk
+$(ZLIB_STAMP): $(ZLIB_SO) $(MUSL_STAMP) $(THIRD_PARTY_STAMP) lib/libz/build.mk $(if $(ZLIB_SDK_MISSING),FORCE)
 	@mkdir -p $(MUSL_SYSROOT)/usr/include $(MUSL_SYSROOT)/usr/lib/pkgconfig
 	cp $(ZLIB_DIR)/zlib.h $(MUSL_SYSROOT)/usr/include/
 	sed -e 's/^#if HAVE_UNISTD_H-0/#if 1/' -e 's/^#if HAVE_STDARG_H-0/#if 1/' \

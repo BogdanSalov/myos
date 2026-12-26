@@ -13,8 +13,10 @@ $(eval $(call musl_shlib,tls,lib/libtls/tls.c,mbedtls))
 $(call musl_ar,tls): $(MBEDTLS_OBJ)
 
 MBEDTLS_STAMP := $(BUILD)/musl/mbedtls-installed
+MBEDTLS_SDK_FILES := $(addprefix $(MUSL_SYSROOT)/usr/,include/mbedtls/ssl.h include/mbedtls/mbedtls_myos_config.h include/psa/crypto.h lib/libmbedtls.so lib/libmbedx509.so lib/libmbedcrypto.so lib/libmbedtls.a lib/libmbedx509.a lib/libmbedcrypto.a)
+MBEDTLS_SDK_MISSING := $(filter-out $(wildcard $(MBEDTLS_SDK_FILES)),$(MBEDTLS_SDK_FILES))
 $(MBEDTLS_STAMP): $(call musl_so,mbedtls) $(call musl_ar,mbedtls) $(MUSL_STAMP) $(THIRD_PARTY_STAMP) \
-		lib/libtls/build.mk lib/libtls/mbedtls_myos_config.h
+		lib/libtls/build.mk lib/libtls/mbedtls_myos_config.h $(if $(MBEDTLS_SDK_MISSING),FORCE)
 	$(call begin_step,Libraries,Installing Mbed TLS development files)
 	@mkdir -p $(MUSL_SYSROOT)/usr/include $(MUSL_SYSROOT)/usr/lib
 	cp -R $(MBEDTLS_DIR)/include/. $(MUSL_SYSROOT)/usr/include/

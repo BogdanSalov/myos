@@ -41,7 +41,14 @@ jobs:
         if: github.ref_name == 'port/libcurl'
         run: |
           sh -n tools/libcurl.sh
+          # The progress counter performs this dry run on a fresh checkout.
+          make -f tools/build.mk -n -o FORCE build/musl/curl-installed ARCH=x86_64 > /tmp/myos-curl-dry-run.log
+          test ! -e build/libcurl/obj
           make -f tools/build.mk build/musl/curl-installed ARCH=x86_64 -j"$(nproc)"
+          # A stale install stamp must not hide a missing SDK library.
+          rm build/musl/sysroot/usr/lib/libmbedtls.so
+          make -f tools/build.mk build/musl/curl-installed ARCH=x86_64 -j"$(nproc)"
+          test -f build/musl/sysroot/usr/lib/libmbedtls.so
 
       - name: Compile x86_64 kernel and programs
         run: make image ARCH=x86_64 -j"$(nproc)"
