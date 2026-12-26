@@ -2,11 +2,16 @@
 # A MyOS root partition (mounted at $1) from before /system had every program in
 # /apps and most files directly in /config. Moves the user's files to their new
 # directories and removes the old copies of the system's programs; tools/usb.sh
-# then copies the new ones. Nothing to do on a new drive or after the first time.
+# then copies the new ones. Nothing more to do on a new drive or after the first time.
 # Programs the user added to /apps stay there.
 set -e
 shopt -s nullglob
 root=${1:?usage: migrate-root.sh root-directory}
+# The WAV Player became the music player (apps/music)
+for f in wavplayer wavplayer.desktop; do
+    rm -f -- "$root/apps/wavplayer/$f"
+done
+[ ! -d "$root/apps/wavplayer" ] || rmdir -- "$root/apps/wavplayer" 2>/dev/null || true
 # Removed last: an interrupted run starts again
 [ -f "$root/apps/core/init" ] || exit 0
 echo "== Moving programs and configuration to the new directories"

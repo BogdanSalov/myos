@@ -108,7 +108,7 @@ typedef struct {
 #define GUI_WELCOME     36      /* code = the version, w, h = the screen */
 
 /* To watchers: a key that is theirs whichever window has the keyboard (the
- * volume keys, Print Screen); code = KC_*, value = 1 down, 2 repeat, mods. No
+ * volume and media keys, Print Screen); code = KC_*, value = 1 down, 2 repeat, mods. No
  * window gets it */
 #define GUI_HOTKEY      37
 #define GUI_CAPTURED    38      /* the picture GUI_CAPTURE asked for is ready */

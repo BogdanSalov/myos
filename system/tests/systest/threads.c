@@ -319,6 +319,9 @@ static void test_lifetimes() {
 
 /* ------------------------------------------------------------------------- */
 
+// Aligned: QEMU without KVM runs a loop that crosses a page several times slower.
+// Not inlined: the calibration must time the code the threads run
+__attribute__((noinline, aligned(256)))
 static void *spin_work(void *arg) {
     long loops = (long) arg;
     volatile unsigned long x = 1;

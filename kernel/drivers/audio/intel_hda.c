@@ -7,12 +7,14 @@
 #include <drivers/pci.h>
 #include <kmsg.h>
 #include <fs/devfs.h>
+#include <fs/poll.h>
 #include <mm/uaccess.h>
 #include <mm/kheap.h>
 #include <proc/mutex.h>
 #include <proc/proc.h>
 #include <shared/errno.h>
 #include <shared/pcm.h>
+#include <shared/poll.h>
 #include <shared/string.h>
 
 #define HDA_GCAP        0x00
@@ -649,7 +651,9 @@ typedef struct {
     uint64_t played, written, cleared;
     uint64_t last_poll, last_progress;
     unsigned position;
+    unsigned limit, underruns;  /* bytes that may be queued; PCM_GET_STATUS */
     int running, error;
+    volatile int ready;         /* for poll, which cannot take pcm_lock */
     uint8_t staging[HDA_PCM_PERIOD];
 } hda_pcm_stream_t;
 
@@ -658,7 +662,24 @@ static pcm_volume_t pcm_volume = { PCM_VOLUME_MAX, 0 };     /* pcm_lock */
 static mutex_t pcm_io_lock = MUTEX_INIT;
 static waitq_t pcm_wake = WAITQ_INIT;
 #define HDA_RING_ENTRIES (HDA_PCM_RING / HDA_PCM_PERIOD)
+#define HDA_QUEUE_MAX (HDA_PCM_RING - HDA_PCM_PERIOD)
+#define HDA_QUEUE_MIN (3 * HDA_PCM_PERIOD)     /* a late write starts one period ahead */
 #define HDA_RING_BDL_SIZE (HDA_RING_ENTRIES * sizeof(hda_buffer_descriptor_t))
+
+/* Requires pcm_lock. */
+static unsigned hda_queued(const hda_pcm_stream_t *s) {
+    return s->written > s->played ? (unsigned)(s->written - s->played) : 0;
+}
+
+/* Requires pcm_lock. After anything that changes what hda_pcm_poll says. */
+static void hda_update_ready(hda_pcm_stream_t *s) {
+    int ready = !s->running || hda_queued(s) + HDA_PCM_PERIOD <= s->limit;
+    if(ready == s->ready)
+        return;
+    s->ready = ready;
+    if(ready)
+        poll_notify();
+}
 
 /* Requires pcm_lock. The worker never takes pcm_io_lock. */
 static void hda_ring_stop(hda_pcm_stream_t *s, int error) {
@@ -673,6 +694,9 @@ static void hda_ring_stop(hda_pcm_stream_t *s, int error) {
     s->ring = NULL;
     s->running = 0;
     s->error = error;
+    hda_update_ready(s);
+    if(error)
+        poll_notify();
     waitq_wake(&pcm_wake);
 }
 
@@ -711,6 +735,7 @@ static int hda_ring_start(hda_pcm_stream_t *s) {
         return -EIO;
     }
     s->last_poll = s->last_progress = clock_ns();
+    hda_update_ready(s);
     waitq_wake(&pcm_wake);
     return 0;
 }
@@ -740,6 +765,7 @@ static void hda_ring_update(hda_pcm_stream_t *s) {
             s->cleared += HDA_PCM_PERIOD;
         }
         dma_wmb();
+        hda_update_ready(s);
         waitq_wake(&pcm_wake);
     } else if(now - s->last_progress >= NSEC_PER_SEC) {
         hda_ring_stop(s, -EIO);
@@ -822,6 +848,8 @@ static int hda_pcm_open(vfile_t *file) {
                 if(s) {
                     memset(s, 0, sizeof(*s));
                     s->format = (pcm_format_t){48000, 2};
+                    s->limit = HDA_QUEUE_MAX;
+                    s->ready = 1;
                     file->priv = pcm_owner = s;
                     rc = 0;
                 }
@@ -862,6 +890,37 @@ static int hda_pcm_drain(vfile_t *file) {
     return rc;
 }
 
+static int hda_buffer_ioctl(hda_pcm_stream_t *s, uint64_t request, void *arg) {
+    unsigned frame = 2U * s->format.channels;
+    if(request == PCM_GET_STATUS) {
+        mutex_lock(&pcm_lock);
+        pcm_status_t status = { hda_queued(s) / frame, s->underruns };
+        int rc = s->error;
+        mutex_unlock(&pcm_lock);
+        if(rc < 0)
+            return rc;
+        return copy_to_user(arg, &status, sizeof(status)) < 0 ? -EFAULT : 0;
+    }
+    uint32_t frames;
+    if(copy_from_user(&frames, arg, sizeof(frames)) < 0)
+        return -EFAULT;
+    if(frames > HDA_QUEUE_MAX / frame)
+        frames = HDA_QUEUE_MAX / frame;
+    mutex_lock(&pcm_lock);
+    s->limit = frames * frame < HDA_QUEUE_MIN ? HDA_QUEUE_MIN : frames * frame;
+    hda_update_ready(s);
+    mutex_unlock(&pcm_lock);
+    waitq_wake(&pcm_wake);
+    return 0;
+}
+
+static int hda_pcm_poll(vfile_t *file) {
+    const hda_pcm_stream_t *s = file->priv;
+    if(!s)
+        return 0;
+    return (s->ready ? POLLOUT : 0) | (s->error ? POLLERR : 0);
+}
+
 static int hda_pcm_ioctl(vfile_t *file, uint64_t request, void *arg) {
     hda_pcm_stream_t *s = file->priv;
     if(request == PCM_GET_VOLUME || request == PCM_SET_VOLUME)
@@ -874,6 +933,8 @@ static int hda_pcm_ioctl(vfile_t *file, uint64_t request, void *arg) {
         mutex_unlock(&pcm_io_lock);
         return rc;
     }
+    if(request == PCM_SET_BUFFER || request == PCM_GET_STATUS)
+        return hda_buffer_ioctl(s, request, arg);
     if(request != PCM_SET_FORMAT)
         return -ENOTTY;
     pcm_format_t format;
@@ -936,7 +997,16 @@ static int64_t hda_pcm_write(vfile_t *file, const void *buf, uint64_t off, uint6
         if(s->running && cursor < s->played + HDA_PCM_PERIOD)
             cursor = (s->played + HDA_PCM_PERIOD + frame - 1) & ~(uint64_t)(frame - 1);
         uint64_t limit = s->cleared + HDA_PCM_RING - HDA_PCM_PERIOD;
-        if(cursor + chunk > limit) {
+        int full = cursor + chunk > limit || cursor + chunk > s->played + s->limit;
+        /* A small limit that is full before the start threshold */
+        if(full && !s->running && s->written) {
+            rc = hda_ring_start(s);
+            mutex_unlock(&pcm_lock);
+            if(rc < 0)
+                break;
+            continue;
+        }
+        if(full) {
             uint32_t seq = waitq_seq(&pcm_wake);
             mutex_unlock(&pcm_lock);
             if(file->mode & VFS_NONBLOCK) {
@@ -958,7 +1028,10 @@ static int64_t hda_pcm_write(vfile_t *file, const void *buf, uint64_t off, uint6
         if(first < chunk)
             memcpy(s->ring, s->staging + first, chunk - first);
         dma_wmb();
+        if(cursor != s->written)
+            s->underruns++;
         s->written = cursor + chunk;
+        hda_update_ready(s);
         if(!s->running && s->written >= 4 * HDA_PCM_PERIOD)
             rc = hda_ring_start(s);
         mutex_unlock(&pcm_lock);
@@ -974,7 +1047,7 @@ done:
 
 static const file_ops_t hda_pcm_ops = {
     .open = hda_pcm_open, .close = hda_pcm_close, .ioctl = hda_pcm_ioctl,
-    .write = hda_pcm_write, .stream = 1,
+    .write = hda_pcm_write, .poll = hda_pcm_poll, .stream = 1,
 };
 
 static int hda_route_conflicts(const hda_route_t *route, const hda_output_t *outs, unsigned count) {

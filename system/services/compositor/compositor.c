@@ -31,7 +31,7 @@
  *    pointer (or the one a button was pressed in, until it is released). A
  *    program can't take the keyboard from another one the user works with:
  *    its window opens behind and is marked in the window list (policy.c)
- *    The volume keys and Print Screen go to the watchers (GUI_HOTKEY) instead, if there are any
+ *    The volume and media keys and Print Screen go to the watchers (GUI_HOTKEY) instead, if there are any
  *  - full screen (GUI_FULLSCREEN, F11 in the programs that offer it): the
  *    window goes to 0,0 without a frame and gets the size of the screen; while
  *    it is the top window only its buffer is copied to the screen (and the

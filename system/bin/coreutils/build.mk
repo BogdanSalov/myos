@@ -20,3 +20,4 @@ $(SYSBIN)/wifi: $(ULIB)/libvtscreen.so
 $(SYSBIN)/su $(SYSBIN)/passwd $(SYSBIN)/useradd $(SYSBIN)/userdel: $(ULIB)/libauth.so $(ULIB)/libsys.so
 $(SYSBIN)/open: $(ULIB)/libapp.so $(ULIB)/libsys.so
 $(SYSBIN)/env $(SYSBIN)/su $(SYSBIN)/time: $(ULIB)/libmyos.so
+$(SYSBIN)/pcmplay: $(ULIB)/libmedia.so $(ULIB)/libaudio.so $(ULIB)/libsys.so
