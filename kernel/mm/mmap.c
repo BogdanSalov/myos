@@ -134,8 +134,6 @@ static int write_back(vm_area_t *a, page_dir_t *pdir, uint64_t from, uint64_t to
             __atomic_fetch_and(pte, ~(uint64_t)PAGE_DIRTY, __ATOMIC_ACQ_REL);
             address[n] = v;
             dirty[n++] = pte;
-            if(pdir == get_page_directory())
-                flush_tlb(v);
         }
         if(n)
             tlb_flush_user(pdir, base, end);
