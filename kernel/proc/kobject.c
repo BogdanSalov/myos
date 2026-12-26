@@ -24,7 +24,7 @@ static int live[KOBJ_TYPES];
 
 static const char *type_names[KOBJ_TYPES] = {
     "none", "event", "timer", "channel", "vmo", "fd", "process", "thread", "surface",
-    "subject", "device", "irq", "dma", "port", "counter",
+    "subject", "device", "irq", "dma", "port", "counter", "aspace",
 };
 
 const char *kobj_type_name(uint32_t type) {

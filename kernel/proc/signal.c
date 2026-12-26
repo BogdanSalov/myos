@@ -243,7 +243,7 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     sp = ((sp - sizeof(sigframe_t)) & ~15ULL) - 8;     // rsp % 16 == 8 at the entry, like after a call
     uint64_t top = alt ? t->alt_sp + t->alt_size : r->rsp;
     uint64_t size = top - sp;
-    if(sp >= top || (alt && sp < t->alt_sp) || !vmm_user_ok(p->pdir, sp, size, 1))
+    if(sp >= top || (alt && sp < t->alt_sp) || !vmm_user_ok(proc_pdir(p), sp, size, 1))
         return 0;
     
     // The FPU/SSE/AVX registers of the running process are in the CPU
@@ -450,11 +450,11 @@ int proc_sigaltstack(uint64_t ss, uint64_t old, uint64_t user_rsp) {
     thread_t *t = get_cur_thread();
     stack_t n;
     if(ss) {
-        if(!vmm_user_ok(p->pdir, ss, sizeof(stack_t), 0))
+        if(!vmm_user_ok(proc_pdir(p), ss, sizeof(stack_t), 0))
             return -EFAULT;
         memcpy(&n, (void *) ss, sizeof(n));
     }
-    if(old && !vmm_user_ok(p->pdir, old, sizeof(stack_t), 1))
+    if(old && !vmm_user_ok(proc_pdir(p), old, sizeof(stack_t), 1))
         return -EFAULT;
     int on = on_alt_stack(t, user_rsp);
     stack_t o;
@@ -491,7 +491,7 @@ void proc_sigreturn(struct regs *r) {
     // (Linux: the ucontext is at rsp + 0, after ret)
     uint64_t sp = r->rsp - 8;
     sigframe_t f;
-    if(!vmm_user_ok(p->pdir, sp, sizeof(sigframe_t), 0)) {
+    if(!vmm_user_ok(proc_pdir(p), sp, sizeof(sigframe_t), 0)) {
         terminate(p, SIGSEGV);
         return;
     }
@@ -499,7 +499,7 @@ void proc_sigreturn(struct regs *r) {
     struct sigcontext *m = &f.uc.uc_mcontext;
     uint64_t fpu = (uint64_t) m->fpstate;
     if(m->rip >= USER_SPACE_END || m->rsp >= USER_SPACE_END ||
-       (fpu && !fpu_frame_restore(p->pdir, fpu))) {
+       (fpu && !fpu_frame_restore(proc_pdir(p), fpu))) {
         terminate(p, SIGSEGV);
         return;
     }

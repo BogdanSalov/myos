@@ -11,6 +11,7 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <pthread.h>
@@ -1348,6 +1349,149 @@ static void test_netctl() {
     mx_handle_close(ev);
 }
 
+/*
+ * A process made step by step: its code, in memory of its own and without a C
+ * library. step_code (rdi: the shared page, rsi: a value) writes the value and
+ * its startup handles there and 4 bytes to descriptor 0, then ends with 7 once
+ * step_thread, another thread of it, has set the word at 40
+ */
+extern const char step_code[], step_thread[], step_end[];
+__asm__(".pushsection .rodata\n"
+        "step_code:\n"
+        "    mov %rdi, %rbx\n"
+        "    mov %rsi, 8(%rbx)\n"
+        "    lea 16(%rbx), %rdi\n"
+        "    mov $4, %esi\n"
+        "    mov $1046, %eax\n"        // startup_handles
+        "    syscall\n"
+        "    mov %rax, 32(%rbx)\n"
+        "    xor %edi, %edi\n"
+        "    lea 8(%rbx), %rsi\n"
+        "    mov $4, %edx\n"
+        "    mov $1, %eax\n"           // write
+        "    syscall\n"
+        "1:  mov $24, %eax\n"          // sched_yield
+        "    syscall\n"
+        "    cmpq $0, 40(%rbx)\n"
+        "    je 1b\n"
+        "    mov $7, %edi\n"
+        "    mov $231, %eax\n"         // exit_group
+        "    syscall\n"
+        "step_thread:\n"
+        "    mov %rsi, 40(%rdi)\n"
+        "    xor %edi, %edi\n"
+        "    mov $60, %eax\n"          // exit
+        "    syscall\n"
+        "step_end:\n"
+        ".popsection\n");
+
+static void test_process_steps() {
+    const uint64_t code = MX_ASPACE_MIN, page = MX_ASPACE_MIN + 0x10000;
+    const uint32_t RX = MX_VM_PERM_READ | MX_VM_PERM_EXECUTE;
+    mx_handle_t p = 0, as = 0, t = 0, ev = new_event();
+    mx_handle_t cv = new_vmo(4096, 0), dv = new_vmo(4096, 0);
+    vmo_wr(cv, step_code, 0, step_end - step_code);
+    volatile uint64_t *shared = (volatile uint64_t *) map(dv, 4096, RW, 0);
+    int fds[2];
+    if(shared == NULL || pipe(fds) < 0 || mx_process_create("steps", 0, MX_HANDLE_INVALID, &p, &as) != MX_OK) {
+        check("process steps: create", 0);
+        return;
+    }
+    mx_process_info_t pi;
+    char path[32];
+    mx_process_get_info(p, &pi);
+    snprintf(path, sizeof(path), "/proc/%d", pi.pid);
+    check("process steps: a new process has a pid, but nobody sees it",
+          pi.pid > 0 && pi.flags == MX_TASK_NEW && access(path, F_OK) < 0 && waitpid(pi.pid, NULL, WNOHANG) < 0);
+
+    uint64_t at = 0, extra = 0;
+    check("process steps: VMOs mapped in its address space",
+          mx_aspace_map(as, cv, code, 0, 4096, RX | MX_VM_SPECIFIC, &at) == MX_OK && at == code &&
+          mx_aspace_map(as, dv, page, 0, 4096, RW | MX_VM_SPECIFIC, &at) == MX_OK && at == page &&
+          mx_aspace_map(as, dv, 0, 0, 4096, RW, &extra) == MX_OK && extra > page &&
+          mx_aspace_protect(as, extra, 4096, MX_VM_PERM_READ) == MX_OK && mx_aspace_unmap(as, extra, 4096) == MX_OK &&
+          mx_aspace_protect(as, extra, 4096, RW) == MX_ERR_NO_MEMORY &&
+          mx_aspace_map(as, dv, 0x1000, 0, 4096, RW | MX_VM_SPECIFIC, &at) == MX_ERR_INVALID_ARGS);
+
+    mx_process_start_args_t a = {
+        .handles = &ev, .num_handles = 1, .fds = &fds[1], .num_fds = 1,
+        .regs = { .rip = 1ULL << 47, .rsp = page + 4096, .rdi = page, .rsi = 0x64636261 }
+    };
+    mx_thread_regs_t tr = { .rip = code + (step_thread - step_code), .rsp = page + 4096, .rdi = page, .rsi = 1 };
+    int bad = -1, none = 999;
+    mx_status_t s1 = mx_process_start(p, &a);
+    a.regs.rip = code;
+    a.fds = &none;
+    mx_status_t s2 = mx_process_start(p, &a);
+    a.fds = &fds[1];
+    check("process steps: bad registers and descriptors refused, the handles stay",
+          s1 == MX_ERR_INVALID_ARGS && s2 == MX_ERR_BAD_HANDLE && mx_object_signal(ev, 0, 0) == MX_OK);
+    check("process steps: no thread starts before the process",
+          mx_thread_create(p, &t) == MX_OK && mx_thread_start(t, &tr) == MX_ERR_BAD_STATE);
+    char got[5] = "";
+    s1 = mx_process_start(p, &a);
+    check("process steps: it runs with its registers, handles and descriptors",
+          s1 == MX_OK && read(fds[0], got, 4) == 4 && strcmp(got, "abcd") == 0 && shared[1] == 0x64636261 &&
+          shared[4] == 1 && mx_object_signal(ev, 0, 0) == MX_ERR_BAD_HANDLE);
+    check("process steps: listed now, started once", access(path, F_OK) == 0 &&
+          mx_process_start(p, &a) == MX_ERR_BAD_STATE);
+    s1 = mx_thread_start(t, &tr);
+    s2 = mx_process_wait(p, MX_SEC(10), &bad);
+    check("process steps: a thread started from outside, the end",
+          s1 == MX_OK && s2 == MX_OK && MX_WAIT_EXITED(bad) && MX_WAIT_EXIT_CODE(bad) == 7);
+    mx_handle_t late = 0;
+    mx_status_t s3 = mx_thread_create(p, &late);
+    check("process steps: nothing more after that",
+          mx_thread_start(t, &tr) == MX_ERR_BAD_STATE && (s3 != MX_OK || mx_thread_start(late, &tr) == MX_ERR_BAD_STATE) &&
+          mx_aspace_map(as, dv, 0, 0, 4096, RW, &at) == MX_ERR_BAD_STATE);
+    mx_handle_close(late);
+    mx_handle_close(t);
+    mx_handle_close(as);
+    mx_handle_close(p);
+
+    // Never started: killed, or its last handle closed
+    mx_process_create("killed", 0, MX_HANDLE_INVALID, &p, &as);
+    s1 = mx_process_kill(p);
+    s2 = mx_process_wait(p, 0, &bad);
+    check("process steps: killed before it ran", s1 == MX_OK && s2 == MX_OK && bad == SIGKILL &&
+          mx_process_start(p, &a) == MX_ERR_BAD_STATE &&
+          mx_aspace_map(as, dv, 0, 0, 4096, RW, &at) == MX_ERR_BAD_STATE);
+    mx_handle_close(p);
+    mx_handle_close(as);
+    mx_process_create("dropped", 0, MX_HANDLE_INVALID, &p, &as);
+    mx_aspace_map(as, dv, 0, 0, 4096, RW, &at);
+    mx_object_info_t io;
+    mx_object_record_t rec;
+    mx_object_get_info(as, &io);
+    int before = object_listed(io.koid, &rec);
+    mx_handle_close(as);
+    int between = object_listed(io.koid, &rec);
+    mx_handle_close(p);
+    check("process steps: gone with its last handle, and its memory", before && between && !object_listed(io.koid, &rec));
+
+    // A thread of this process, and only with the right to make one
+    char *mine = map(cv, 4096, RX, 0);
+    mx_handle_t self = 0;
+    mx_process_self(&self);
+    shared[5] = 0;
+    tr.rip = (uint64_t) mine + (step_thread - step_code);
+    tr.rsp = (uint64_t) shared + 4096;
+    tr.rdi = (uint64_t) shared;
+    s1 = mx_thread_create(self, &t);
+    s2 = mx_thread_create(MX_HANDLE_INVALID, &t);
+    s3 = mx_thread_start(t, &tr);
+    check("process steps: a thread of the caller", s1 == MX_ERR_ACCESS_DENIED && s2 == MX_OK && s3 == MX_OK &&
+          mx_object_wait_one(t, MX_SIGNAL_TERMINATED, MX_SEC(10), NULL) == MX_OK && shared[5] == 1);
+    mx_handle_close(self);
+    mx_handle_close(t);
+    mx_handle_close(cv);
+    mx_handle_close(dv);
+    munmap(mine, 4096);
+    munmap((void *) shared, 4096);
+    close(fds[0]);
+    close(fds[1]);
+}
+
 void test_kobjects(char *self, check_fn chk) {
     check = chk;
     test_inspect(self);
@@ -1358,6 +1502,7 @@ void test_kobjects(char *self, check_fn chk) {
     test_wait_cancel();
     test_vmo();
     test_vmo_snapshot();
+    test_process_steps();
     test_surface();
     test_libsys_helpers();
     test_registry();

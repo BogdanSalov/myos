@@ -71,10 +71,8 @@ typedef struct program_header {
 int elf_validate(elf_header_t *eh, uint64_t file_size);
 uint8_t *load_elf_file(char *name, uint64_t *size, pc_key_t *key);
 void free_elf_file(uint8_t *buf, uint64_t size);
-struct proc_image;
-struct vm_area;
 // The memory of a new program, not in a process yet (kernel/proc/elf.c). May sleep
-int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, page_dir_t *pdir,
-             struct vm_area **maps, struct proc_image *img, uintptr_t *start);
+int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, aspace_t *as,
+             uintptr_t *start);
 
 #endif

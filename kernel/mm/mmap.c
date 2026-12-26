@@ -1,7 +1,7 @@
 /*
  * The memory of programs: mmap, munmap, mprotect, msync, brk, page faults, fork
  *
- * Every process has a list of areas sorted by address: the program's image, its
+ * An address space (mm/aspace.h) is a list of areas sorted by address: the program's image, its
  * stack and its heap (below MMAP_BASE), and what mmap made (MMAP_BASE..MMAP_END).
  * Every area but device memory gets its pages from an object (mm/memobj.h):
  *
@@ -36,7 +36,7 @@
  * So the page tables own no page, they only map the objects' ones: an object
  * knows its areas and takes a page out of them before it frees it.
  *
- * The lists change under the mm_lock of the process, so the work that may wait
+ * The lists change under the lock of the address space, so the work that may wait
  * (reading or writing a file) runs without a spinlock; mmap_lock protects them
  * against the readers without it: the page fault handler, /proc/<pid>/maps and
  * the objects. Order: sched_lock, then mmap_lock.
@@ -62,13 +62,6 @@
 OBJECT_CACHE(vma_cache, vm_area_t);
 
 #define PAGE_MASK_LOW   ((uint64_t) PAGE_SIZE - 1)
-
-static process_t *user_proc() {
-    process_t *p = get_cur_proc();
-    if(p == NULL || proc_is_kernel(p))
-        return NULL;
-    return p;
-}
 
 /**
  * Page table bits of an area's pages
@@ -168,18 +161,18 @@ static vm_area_t *new_area(page_dir_t *pdir, uint64_t start, uint64_t end, int p
  * Splits the areas of the range at its ends, so that areas are either inside
  * the range or outside it. spare: two free nodes (used ones become NULL)
  */
-static void split_at(process_t *p, uint64_t start, uint64_t end, vm_area_t **spare) {
-    for(vm_area_t *a = p->mmaps; a; a = a->next) {
+static void split_at(aspace_t *as, uint64_t start, uint64_t end, vm_area_t **spare) {
+    for(vm_area_t *a = as->areas; a; a = a->next) {
         if(a->start < start && start < a->end) {
-            vma_invalidate(p);
-            p->vma_count++;
+            vma_invalidate(as);
+            as->count++;
             split_area(a, start, spare[0]);
             spare[0] = NULL;
             continue;   // the upper part comes next
         }
         if(a->start < end && end < a->end) {
-            vma_invalidate(p);
-            p->vma_count++;
+            vma_invalidate(as);
+            as->count++;
             split_area(a, end, spare[1]);
             spare[1] = NULL;
             break;
@@ -397,10 +390,10 @@ static int populate(vm_area_t *a) {
 }
 
 /**
- * Takes [start, end) out of the list of p (splitting areas at the ends) and
+ * Takes [start, end) out of the list of as (splitting areas at the ends) and
  * returns the removed areas. -ENOMEM in *err if the split needs memory
  */
-static vm_area_t *take_range(process_t *p, uint64_t start, uint64_t end, int *err) {
+static vm_area_t *take_range(aspace_t *as, uint64_t start, uint64_t end, int *err) {
     vm_area_t *spare[2] = { object_alloc(&vma_cache), object_alloc(&vma_cache) };
     *err = 0;
     if(spare[0] == NULL || spare[1] == NULL) {
@@ -411,13 +404,13 @@ static vm_area_t *take_range(process_t *p, uint64_t start, uint64_t end, int *er
     }
     vm_area_t *removed = NULL, **tail = &removed;
     uint64_t flags = spin_lock_irqsave(&mmap_lock);
-    split_at(p, start, end, spare);
-    vm_area_t **pp = &p->mmaps;
+    split_at(as, start, end, spare);
+    vm_area_t **pp = &as->areas;
     while(*pp) {
         vm_area_t *a = *pp;
         if(a->start >= start && a->end <= end) {
-            vma_invalidate(p);
-            p->vma_count--;
+            vma_invalidate(as);
+            as->count--;
             *pp = a->next;
             a->next = NULL;
             *tail = a;
@@ -446,23 +439,21 @@ static int check_range(uint64_t addr, uint64_t len, uint64_t *end) {
     return 0;
 }
 
-static int do_mmap_unmap(uint64_t addr, uint64_t len);
+static int do_mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len);
 
 // file or obj (or none of them: anonymous)
-static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file, memobj_t *obj,
-                           uint64_t off) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
+static int64_t do_mmap_map(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file,
+                           memobj_t *obj, uint64_t off) {
     int type = flags & (MAP_SHARED | MAP_PRIVATE);
     if(len == 0 || len > MMAP_MAX_LEN || (off & PAGE_MASK_LOW) || (prot & ~7) ||
-       (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | VMA_READONLY)) ||
+       (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | VMA_READONLY | VMA_LOW)) ||
        (type != MAP_SHARED && type != MAP_PRIVATE))
         return -EINVAL;
     len = (len + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
     if(flags & MAP_FIXED) {
-        // Only in the mapping area: the program's image, stack and heap stay
-        if((addr & PAGE_MASK_LOW) || addr < MMAP_BASE || addr + len > MMAP_END || addr + len < addr)
+        // mmap: only in the mapping area, the program's image, stack and heap stay
+        uint64_t lowest = (flags & VMA_LOW) ? USER_SPACE_START : MMAP_BASE;
+        if((addr & PAGE_MASK_LOW) || addr < lowest || addr + len > MMAP_END || addr + len < addr)
             return -EINVAL;
     }
 
@@ -504,22 +495,22 @@ static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfi
             }
         }
     }
-    if(p->vma_count >= MMAP_MAX_AREAS)
+    if(as->count >= MMAP_MAX_AREAS)
         return -ENOMEM;
 
-    vm_area_t *a = new_area(p->pdir, 0, 0, prot, area_flags);
+    vm_area_t *a = new_area(as->pdir, 0, 0, prot, area_flags);
     if(a == NULL)
         return -ENOMEM;
     if(flags & MAP_FIXED) {
         // What was there goes away
-        int r = do_mmap_unmap(addr, len);
+        int r = do_mmap_unmap(as, addr, len);
         if(r < 0) {
             object_free(&vma_cache, a);
             return r;
         }
     } else {
         uint64_t f = spin_lock_irqsave(&mmap_lock);
-        addr = vma_gap(p, addr, len);
+        addr = vma_gap(as, addr, len);
         spin_unlock_irqrestore(&mmap_lock, f);
         if(addr == 0) {
             object_free(&vma_cache, a);
@@ -542,7 +533,7 @@ static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfi
     }
     vfs_dup(file);
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    vma_insert(p, a);
+    vma_insert(as, a);
     spin_unlock_irqrestore(&mmap_lock, f);
     return (int64_t) addr;
 }
@@ -566,22 +557,19 @@ static void free_empty_tables(page_dir_t *pdir, uint64_t start, uint64_t end) {
     } while(n == 48);
 }
 
-static int do_mmap_unmap(uint64_t addr, uint64_t len) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
+static int do_mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len) {
     uint64_t end;
     int r = check_range(addr, len, &end);
     if(r < 0)
         return r;
-    vm_area_t *list = take_range(p, addr, end, &r);
+    vm_area_t *list = take_range(as, addr, end, &r);
     if(r < 0)
         return r;
     while(list) {
         vm_area_t *next = list->next;
-        write_back(list, p->pdir, list->start, list->end);
-        vmm_unmap_range(p->pdir, list->start, list->end);
-        free_empty_tables(p->pdir, list->start, list->end);
+        write_back(list, as->pdir, list->start, list->end);
+        vmm_unmap_range(as->pdir, list->start, list->end);
+        free_empty_tables(as->pdir, list->start, list->end);
         put_area(list);
         list = next;
     }
@@ -591,9 +579,9 @@ static int do_mmap_unmap(uint64_t addr, uint64_t len) {
 /**
  * The whole range must be mapped: 0, or -ENOMEM if there is a hole
  */
-static int covered(process_t *p, uint64_t start, uint64_t end) {
+static int covered(aspace_t *as, uint64_t start, uint64_t end) {
     uint64_t at = start;
-    for(vm_area_t *a = p->mmaps; a && at < end; a = a->next) {
+    for(vm_area_t *a = as->areas; a && at < end; a = a->next) {
         if(a->end <= at)
             continue;
         if(a->start > at)
@@ -603,20 +591,17 @@ static int covered(process_t *p, uint64_t start, uint64_t end) {
     return at >= end ? 0 : -ENOMEM;
 }
 
-static int do_mmap_protect(uint64_t addr, uint64_t len, int prot) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
+static int do_mmap_protect(aspace_t *as, uint64_t addr, uint64_t len, int prot) {
     uint64_t end;
     int r = check_range(addr, len, &end);
     if(r < 0)
         return r;
     if(prot & ~7)
         return -EINVAL;
-    if((r = covered(p, addr, end)) < 0)
+    if((r = covered(as, addr, end)) < 0)
         return r;
     // A shared file or a device opened read only can't become writable
-    for(vm_area_t *a = p->mmaps; a && a->start < end; a = a->next) {
+    for(vm_area_t *a = as->areas; a && a->start < end; a = a->next) {
         if(a->end <= addr)
             continue;
         if((prot & PROT_WRITE) && (a->flags & VMA_READONLY))
@@ -632,40 +617,37 @@ static int do_mmap_protect(uint64_t addr, uint64_t len, int prot) {
         return -ENOMEM;
     }
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    if(p->vma_count + 2 > MMAP_MAX_AREAS) {
+    if(as->count + 2 > MMAP_MAX_AREAS) {
         spin_unlock_irqrestore(&mmap_lock, f);
         object_free(&vma_cache, spare[0]);
         object_free(&vma_cache, spare[1]);
         return -ENOMEM;
     }
-    split_at(p, addr, end, spare);
-    for(vm_area_t *a = p->mmaps; a && a->start < end; a = a->next)
+    split_at(as, addr, end, spare);
+    for(vm_area_t *a = as->areas; a && a->start < end; a = a->next)
         if(a->start >= addr)
             a->prot = prot;
     spin_unlock_irqrestore(&mmap_lock, f);
     object_free(&vma_cache, spare[0]);
     object_free(&vma_cache, spare[1]);
-    vmm_protect_range(p->pdir, addr, end, prot);
+    vmm_protect_range(as->pdir, addr, end, prot);
     return 0;
 }
 
-static int do_mmap_sync(uint64_t addr, uint64_t len) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
+static int do_mmap_sync(aspace_t *as, uint64_t addr, uint64_t len) {
     uint64_t end;
     int r = check_range(addr, len, &end);
     if(r < 0)
         return r;
-    if((r = covered(p, addr, end)) < 0)
+    if((r = covered(as, addr, end)) < 0)
         return r;
     int err = 0;
-    for(vm_area_t *a = p->mmaps; a && a->start < end; a = a->next) {
+    for(vm_area_t *a = as->areas; a && a->start < end; a = a->next) {
         if(a->end <= addr)
             continue;
         uint64_t from = a->start > addr ? a->start : addr;
         uint64_t to = a->end < end ? a->end : end;
-        int e = write_back(a, p->pdir, from, to);
+        int e = write_back(a, as->pdir, from, to);
         if(e == 0 && a->file && (a->flags & MAP_SHARED))
             e = vfs_fsync(a->file);
         if(e < 0)
@@ -678,12 +660,12 @@ static int do_mmap_sync(uint64_t addr, uint64_t len) {
  * The area of an access to page the program may make, with mmap_lock held (*flags),
  * and its object if it is private; NULL (not held): none
  */
-static vm_area_t *fault_area(process_t *p, uint64_t page, int write, uint64_t *flags) {
+static vm_area_t *fault_area(aspace_t *as, uint64_t page, int write, uint64_t *flags) {
     memobj_t *spare = NULL;
     vm_area_t *a;
     for(;;) {
         *flags = spin_lock_irqsave(&mmap_lock);
-        a = vma_find(p, page);
+        a = vma_find(as, page);
         if(a == NULL || !(a->prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) || (write && !(a->prot & PROT_WRITE)))
             a = NULL;
         if(a == NULL || a->obj || !is_private(a))
@@ -705,7 +687,7 @@ static vm_area_t *fault_area(process_t *p, uint64_t page, int write, uint64_t *f
         return a;
     spin_unlock_irqrestore(&mmap_lock, *flags);
     memobj_put(spare);          // another thread was faster
-    return a ? fault_area(p, page, write, flags) : NULL;
+    return a ? fault_area(as, page, write, flags) : NULL;
 }
 
 /**
@@ -725,11 +707,12 @@ static int map_page(page_dir_t *pdir, uint64_t v, uint64_t phys, uint64_t flags)
 #define FAULT_AROUND    16
 
 int mmap_fault(page_dir_t *pdir, uint64_t addr, int write) {
-    process_t *p = user_proc();
-    if(p == NULL || p->pdir != pdir)
+    process_t *p = get_cur_proc();
+    aspace_t *as = p ? p->as : NULL;
+    if(as == NULL || as->pdir != pdir)
         return 0;
     uint64_t page = addr & ~PAGE_MASK_LOW, f, phys;
-    vm_area_t *a = fault_area(p, page, write, &f);
+    vm_area_t *a = fault_area(as, page, write, &f);
     if(a == NULL)
         return 0;
     int ok = 0;
@@ -763,14 +746,14 @@ static uint64_t page_up(uint64_t addr) {
 }
 
 // Where the last heap area ends, if brk moved it only
-static uint64_t heap_end(process_t *p) {
-    return page_up(p->mem.heap_limit);
+static uint64_t heap_end(aspace_t *as) {
+    return page_up(as->mem.heap_limit);
 }
 
 /**
- * The memory of area a of parent for its copy n in the child. 0 or -errno
+ * The memory of area a of parent for its copy n. 0 or -errno
  */
-static int fork_memory(process_t *parent, vm_area_t *a, vm_area_t *n) {
+static int fork_memory(aspace_t *parent, vm_area_t *a, vm_area_t *n) {
     if(a->flags & VMA_DEVICE) {
         // The same pages with the same rights
         for(uint64_t v = a->start; v < a->end; v += PAGE_SIZE) {
@@ -799,38 +782,45 @@ static int fork_memory(process_t *parent, vm_area_t *a, vm_area_t *n) {
     return r;
 }
 
-int mmap_fork(process_t *parent, process_t *child) {
-    vm_area_t *list = NULL, **tail = &list;
-    for(vm_area_t *a = parent->mmaps; a; a = a->next) {
-        vm_area_t *n = new_area(child->pdir, a->start, a->end, a->prot, a->flags);
+aspace_t *aspace_clone(aspace_t *parent) {
+    aspace_t *as = aspace_new();
+    if(as == NULL)
+        return NULL;
+    // The threads of the parent may touch their memory meanwhile, but not change
+    // what is mapped
+    mutex_lock(&parent->lock);
+    as->mem = parent->mem;
+    vm_area_t **tail = &as->areas;
+    int r = 0;
+    for(vm_area_t *a = parent->areas; a && r == 0; a = a->next) {
+        vm_area_t *n = new_area(as->pdir, a->start, a->end, a->prot, a->flags);
+        r = -ENOMEM;
         if(n) {
             n->off = a->off;
             n->file = a->file;
             vfs_dup(n->file);
             *tail = n;
             tail = &n->next;
-        }
-        int r = n ? fork_memory(parent, a, n) : -ENOMEM;
-        if(r < 0) {
-            mmap_release(list, NULL);
-            return r;
+            as->count++;
+            r = fork_memory(parent, a, n);
         }
     }
-    child->mmaps = list;
-    child->vma_count = parent->vma_count;
-    vma_invalidate(child);
-    return 0;
+    mutex_unlock(&parent->lock);
+    if(r < 0) {
+        aspace_put(as);
+        return NULL;
+    }
+    return as;
 }
 
-int mmap_add(vm_area_t **list, page_dir_t *pdir, uint64_t start, uint64_t end, int prot, int flags,
-             memobj_t *obj, uint64_t obj_off) {
-    vm_area_t *a = new_area(pdir, start, end, prot, flags | MAP_PRIVATE | MAP_ANONYMOUS);
+int mmap_add(aspace_t *as, uint64_t start, uint64_t end, int prot, int flags, memobj_t *obj, uint64_t obj_off) {
+    vm_area_t *a = new_area(as->pdir, start, end, prot, flags | MAP_PRIVATE | MAP_ANONYMOUS);
     if(a == NULL)
         return -ENOMEM;
     set_object(a, memobj_get(obj), obj_off);
-    while(*list)
-        list = &(*list)->next;
-    *list = a;
+    uint64_t f = spin_lock_irqsave(&mmap_lock);
+    vma_insert(as, a);
+    spin_unlock_irqrestore(&mmap_lock, f);
     return map_object(a);
 }
 
@@ -838,71 +828,68 @@ int mmap_add(vm_area_t **list, page_dir_t *pdir, uint64_t start, uint64_t end, i
 // the heap has already: a heap that grows in small steps stays a few areas
 #define HEAP_ROOM   (MEMOBJ_SMALL * PAGE_SIZE)
 
-int mmap_move_brk(process_t *p, uint64_t end) {
-    uint64_t old = heap_end(p);
+int mmap_move_brk(aspace_t *as, uint64_t end) {
+    uint64_t old = heap_end(as);
     end = page_up(end);
     if(end < old)
-        return do_mmap_unmap(end, old - end);
+        return do_mmap_unmap(as, end, old - end);
     if(end == old)
         return 0;
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    vm_area_t *a = vma_find(p, old - 1);
+    vm_area_t *a = vma_find(as, old - 1);
     int fits = a && (a->flags & VMA_HEAP) && a->prot == (PROT_READ | PROT_WRITE) &&
                a->obj_off + (end - a->start) <= a->obj->size;
     if(fits)
         a->end = end;
-    int full = p->vma_count >= MMAP_MAX_AREAS;
+    int full = as->count >= MMAP_MAX_AREAS;
     spin_unlock_irqrestore(&mmap_lock, f);
     if(fits)
         return 0;
     uint64_t room = end - old;
-    if(room < old - p->mem.heap)
-        room = old - p->mem.heap;
+    if(room < old - as->mem.heap)
+        room = old - as->mem.heap;
     if(room < HEAP_ROOM)
         room = HEAP_ROOM;
     memobj_t *obj = full ? NULL : memobj_new(room, 0);
-    a = obj ? new_area(p->pdir, old, end, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | VMA_HEAP) : NULL;
+    a = obj ? new_area(as->pdir, old, end, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | VMA_HEAP) : NULL;
     if(a == NULL) {
         memobj_put(obj);
         return -ENOMEM;
     }
     set_object(a, obj, 0);
     f = spin_lock_irqsave(&mmap_lock);
-    vma_insert(p, a);
+    vma_insert(as, a);
     spin_unlock_irqrestore(&mmap_lock, f);
     return 0;
 }
 
-vm_area_t *mmap_replace(process_t *p, vm_area_t *list, page_dir_t *pdir) {
+void aspace_clear(aspace_t *as) {
+    mutex_lock(&as->lock);
+    as->dead = 1;
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    vm_area_t *old = p->mmaps;
-    p->pdir = pdir;
-    p->mmaps = list;
-    p->vma_count = 0;
-    for(vm_area_t *a = list; a; a = a->next)
-        p->vma_count++;
-    vma_invalidate(p);
+    vm_area_t *list = as->areas;
+    as->areas = NULL;
+    as->count = 0;
+    vma_invalidate(as);
     spin_unlock_irqrestore(&mmap_lock, f);
-    return old;
-}
-
-void mmap_release(vm_area_t *list, page_dir_t *pdir) {
-    // Page tables no CPU uses go as they are, with addresses of freed pages
-    int active = pdir && pdir == get_page_directory();
+    // Page tables no CPU uses stay as they are, with addresses of freed pages:
+    // nothing runs on them again
+    int active = as->pdir == get_page_directory();
     while(list) {
         vm_area_t *next = list->next;
-        write_back(list, pdir, list->start, list->end);
+        write_back(list, as->pdir, list->start, list->end);
         if(active)
-            vmm_unmap_range(pdir, list->start, list->end);
+            vmm_unmap_range(as->pdir, list->start, list->end);
         put_area(list);
         list = next;
     }
+    mutex_unlock(&as->lock);
 }
 
-int mmap_info(process_t *p, vm_area_info_t *out, int max) {
+int mmap_info(aspace_t *as, vm_area_info_t *out, int max) {
     int n = 0;
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    for(vm_area_t *a = p->mmaps; a && n < max; a = a->next, n++) {
+    for(vm_area_t *a = as->areas; a && n < max; a = a->next, n++) {
         out[n].start = a->start;
         out[n].end = a->end;
         out[n].off = a->off;
@@ -925,9 +912,9 @@ int mmap_info(process_t *p, vm_area_info_t *out, int max) {
     return n;
 }
 
-int mmap_shared_at(process_t *p, uint64_t addr, memobj_t **obj, uint64_t *off) {
+int mmap_shared_at(aspace_t *as, uint64_t addr, memobj_t **obj, uint64_t *off) {
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    vm_area_t *a = vma_find(p, addr);
+    vm_area_t *a = vma_find(as, addr);
     int found = a && a->obj && !is_private(a) && !(a->flags & VMA_DEVICE);
     if(found) {
         *obj = a->file ? NULL : a->obj;
@@ -942,15 +929,15 @@ int mmap_shared_at(process_t *p, uint64_t addr, memobj_t **obj, uint64_t *off) {
  * are not memory of the process. Page tables can't go away meanwhile: they are
  * taken from the address space under mmap_lock
  */
-void mmap_usage(process_t *p, mmap_usage_t *out) {
+void mmap_usage(aspace_t *as, mmap_usage_t *out) {
     memset(out, 0, sizeof(*out));
     uint64_t f = spin_lock_irqsave(&mmap_lock);
-    for(vm_area_t *a = p->mmaps; a; a = a->next) {
+    for(vm_area_t *a = as->areas; a; a = a->next) {
         if(a->flags & VMA_DEVICE)
             continue;
         uint64_t addr = a->start, pages = 0;
         while(addr < a->end) {
-            uint64_t *pte = vmm_pte(p->pdir, addr);
+            uint64_t *pte = vmm_pte(as->pdir, addr);
             if(pte == NULL) {   // no page table: skip its 2 MB
                 addr = (addr + 0x200000) & ~(uint64_t) 0x1FFFFF;
                 continue;
@@ -967,59 +954,65 @@ void mmap_usage(process_t *p, mmap_usage_t *out) {
 }
 
 /*
- * The threads of a process share its mappings: one mmap, munmap, mprotect or
- * msync at a time per process (they may sleep: file reads and writes), so an
- * address being unmapped is not handed out again before its pages are gone.
- * Page faults only take mmap_lock (the list)
+ * The threads of a process share its mappings, and other processes may change
+ * them too: one mmap, munmap, mprotect or msync at a time per address space
+ * (they may sleep: file reads and writes), so an address being unmapped is not
+ * handed out again before its pages are gone. Page faults only take mmap_lock
+ * (the list)
  */
-int64_t mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file, uint64_t off) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
-    if(flags & VMA_READONLY)
+static int begin_change(aspace_t *as) {
+    if(as == NULL)
+        return -EPERM;          // a kernel process
+    mutex_lock(&as->lock);
+    if(!as->dead)
+        return 0;
+    mutex_unlock(&as->lock);
+    return -EBADFD;
+}
+
+int64_t mmap_map(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file, uint64_t off) {
+    if(flags & (VMA_READONLY | VMA_LOW))
         return -EINVAL;
-    mutex_lock(&p->mm_lock);
-    int64_t r = do_mmap_map(addr, len, prot, flags, file, NULL, off);
-    mutex_unlock(&p->mm_lock);
+    int64_t r = begin_change(as);
+    if(r < 0)
+        return r;
+    r = do_mmap_map(as, addr, len, prot, flags, file, NULL, off);
+    mutex_unlock(&as->lock);
     return r;
 }
 
-int64_t mmap_map_object(uint64_t addr, uint64_t len, int prot, int flags, memobj_t *obj, uint64_t off) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
-    mutex_lock(&p->mm_lock);
-    int64_t r = do_mmap_map(addr, len, prot, MAP_SHARED | flags, NULL, obj, off);
-    mutex_unlock(&p->mm_lock);
+int64_t mmap_map_object(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, memobj_t *obj, uint64_t off) {
+    int64_t r = begin_change(as);
+    if(r < 0)
+        return r;
+    r = do_mmap_map(as, addr, len, prot, MAP_SHARED | flags, NULL, obj, off);
+    mutex_unlock(&as->lock);
     return r;
 }
 
-int mmap_unmap(uint64_t addr, uint64_t len) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
-    mutex_lock(&p->mm_lock);
-    int r = do_mmap_unmap(addr, len);
-    mutex_unlock(&p->mm_lock);
+int mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len) {
+    int r = begin_change(as);
+    if(r < 0)
+        return r;
+    r = do_mmap_unmap(as, addr, len);
+    mutex_unlock(&as->lock);
     return r;
 }
 
-int mmap_protect(uint64_t addr, uint64_t len, int prot) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
-    mutex_lock(&p->mm_lock);
-    int r = do_mmap_protect(addr, len, prot);
-    mutex_unlock(&p->mm_lock);
+int mmap_protect(aspace_t *as, uint64_t addr, uint64_t len, int prot) {
+    int r = begin_change(as);
+    if(r < 0)
+        return r;
+    r = do_mmap_protect(as, addr, len, prot);
+    mutex_unlock(&as->lock);
     return r;
 }
 
-int mmap_sync(uint64_t addr, uint64_t len) {
-    process_t *p = user_proc();
-    if(p == NULL)
-        return -EPERM;
-    mutex_lock(&p->mm_lock);
-    int r = do_mmap_sync(addr, len);
-    mutex_unlock(&p->mm_lock);
+int mmap_sync(aspace_t *as, uint64_t addr, uint64_t len) {
+    int r = begin_change(as);
+    if(r < 0)
+        return r;
+    r = do_mmap_sync(as, addr, len);
+    mutex_unlock(&as->lock);
     return r;
 }

@@ -58,6 +58,7 @@
 #define ENOSYS          38  // not implemented
 #define ENOTEMPTY       39  // directory not empty
 #define ELOOP           40  // too many symbolic links
+#define EBADFD          77  // the object is not in the state for this (ended, not started)
 #define ELIBBAD         80  // the program interpreter (dynamic linker) is broken
 #define ENOTSOCK        88  // not a socket
 #define EDESTADDRREQ    89  // a datagram without a destination (not connected)

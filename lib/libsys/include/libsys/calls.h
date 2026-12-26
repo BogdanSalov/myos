@@ -196,6 +196,36 @@ mx_status_t mx_process_get_startup_handles(mx_handle_t *out, uint32_t max, uint3
 // Startup handle number i, MX_HANDLE_INVALID if there is none
 mx_handle_t mx_startup_handle(uint32_t i);
 
+/*
+ * --- Processes made step by step --------------------------------------------
+ * What spawn does in one call, for programs that build the memory of another
+ * one themselves (loaders, fork-like copies, sandboxes).
+ * process_create: an empty process that doesn't run and that nobody sees yet, for subject
+ * (MX_HANDLE_INVALID: the caller's; else MX_RIGHT_WRITE). name: for lists of processes.
+ * Two handles: the process (MX_RIGHTS_PROCESS | MX_RIGHT_WRITE) and its address space.
+ * aspace_map: maps a VMO there, like mx_vmo_map; with MX_VM_SPECIFIC from
+ * MX_ASPACE_MIN up. A private copy: mx_vmo_create_child first. unmap, protect
+ * (options MX_VM_PERM_*): whole pages. They work while the process runs too, and
+ * give MX_ERR_BAD_STATE once it ended or ran exec.
+ * process_start: its first thread runs with args->regs. From then on it is like a
+ * spawned process: a child of the caller in its directory and process group, reaped
+ * when it ended and no handle is left. Closing the last handle before that, or
+ * mx_process_kill, ends it.
+ * thread_create: a thread that doesn't run yet in process (MX_RIGHT_WRITE;
+ * MX_HANDLE_INVALID: the caller's), thread_start runs it. No C library knows
+ * about it: it has the registers given and ends with the exit system call.
+ * MX_ERR_BAD_STATE: started already, or its process hasn't or has ended
+ */
+mx_status_t mx_process_create(const char *name, uint32_t options, mx_handle_t subject,
+                              mx_handle_t *process, mx_handle_t *aspace);
+mx_status_t mx_process_start(mx_handle_t process, const mx_process_start_args_t *args);
+mx_status_t mx_aspace_map(mx_handle_t aspace, mx_handle_t vmo, uint64_t addr, uint64_t offset, uint64_t len,
+                          uint32_t options, uint64_t *out);
+mx_status_t mx_aspace_unmap(mx_handle_t aspace, uint64_t addr, uint64_t len);
+mx_status_t mx_aspace_protect(mx_handle_t aspace, uint64_t addr, uint64_t len, uint32_t options);
+mx_status_t mx_thread_create(mx_handle_t process, mx_handle_t *out);
+mx_status_t mx_thread_start(mx_handle_t thread, const mx_thread_regs_t *regs);
+
 // mx_spawn: starts a process with an optional initial working directory.
 // cwd is resolved by the kernel relative to the caller's cwd (or as absolute);
 // NULL inherits the caller's cwd. This is launch-time state, not a process-wide

@@ -107,7 +107,7 @@ uint64_t sys_counter_take(uint64_t h, uint64_t flags, uint64_t value) {
     if(flags & ~(uint64_t) H_COUNTER_ONE)
         return (uint64_t) -EINVAL;
     // Checked before anything is taken
-    if(!vmm_user_ok(get_cur_proc()->pdir, value, sizeof(uint64_t), 1))
+    if(!vmm_user_ok(proc_pdir(get_cur_proc()), value, sizeof(uint64_t), 1))
         return (uint64_t) -EFAULT;
     kobject_t *c;
     int r = handle_get(get_cur_proc(), (int) h, H_TYPE_COUNTER, H_RIGHT_READ, &c, NULL);

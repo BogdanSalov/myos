@@ -303,7 +303,9 @@ static void test_spawn_handles(char *self) {
     h_close(nt);
     bad = h_process_spawn(self, argv, envp, hv, 2, 0x80);
     keep = keep && bad == -1 && errno == EINVAL;
-    check("task: a failed spawn keeps the handles (ENOENT, twice, no TRANSFER, flags)", keep);
+    bad = h_process_spawn("/config/init/init.cfg", argv, envp, hv, 2, 0);
+    keep = keep && bad == -1 && errno == ENOEXEC && !closed(ch[1]) && !closed(ev);
+    check("task: a failed spawn keeps the handles (ENOENT, twice, no TRANSFER, flags, no program)", keep);
 
     int ev_wait = h_duplicate(ev, H_RIGHT_WAIT);
     int h = h_process_spawn(self, argv, envp, hv, 2, 0);

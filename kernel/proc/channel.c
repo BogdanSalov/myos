@@ -74,7 +74,7 @@ static mutex_t graph_lock = MUTEX_INIT;
 static uint64_t walk_gen;
 
 static int user_ok(const void *addr, uint64_t len, int write) {
-    return vmm_user_ok(get_cur_proc()->pdir, (uint64_t) addr, len, write);
+    return vmm_user_ok(proc_pdir(get_cur_proc()), (uint64_t) addr, len, write);
 }
 
 static chan_msg_t *msg_alloc(uint32_t nbytes, uint32_t nhandles) {

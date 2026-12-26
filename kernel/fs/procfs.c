@@ -411,8 +411,8 @@ static int gen_maps(text_t *t, int pid) {
     int n = 0;
     uint64_t flags = sched_lock_irqsave();
     process_t *p = get_proc_by_id(pid);
-    if(p)
-        n = mmap_info(p, list, MAPS_SHOWN);
+    if(p && p->as)
+        n = mmap_info(p->as, list, MAPS_SHOWN);
     sched_unlock_irqrestore(flags);
     if(p == NULL)
         return VFS_ENOENT;

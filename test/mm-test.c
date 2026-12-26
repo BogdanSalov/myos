@@ -133,21 +133,21 @@ static void test_index(void) {
 
 OBJECT_CACHE(pool, vm_area_t);
 static void test_vma(void) {
-    static process_t p;
+    static aspace_t as;
     vm_area_t *a[12];
     for(int i = 0; i < 12; i++) {
         a[i] = object_alloc(&pool);
-        uint64_t start = vma_gap(&p, 0, PAGE_SIZE);
+        uint64_t start = vma_gap(&as, 0, PAGE_SIZE);
         CHECK(start == MMAP_BASE + (uint64_t)i * PAGE_SIZE);
         *a[i] = (vm_area_t){.start=start, .end=start+PAGE_SIZE};
-        vma_insert(&p, a[i]);
-        CHECK(vma_find(&p, start) == a[i] && vma_find(&p, start + 1) == a[i]);
+        vma_insert(&as, a[i]);
+        CHECK(vma_find(&as, start) == a[i] && vma_find(&as, start + 1) == a[i]);
     }
-    CHECK(p.vma_count == 12 && heap_live == 8);
-    vma_invalidate(&p);
+    CHECK(as.count == 12 && heap_live == 8);
+    vma_invalidate(&as);
     a[3]->next = a[5];
-    CHECK(vma_gap(&p, 0, PAGE_SIZE) == a[4]->start);
-    CHECK(!vma_find(&p, a[4]->start));
+    CHECK(vma_gap(&as, 0, PAGE_SIZE) == a[4]->start);
+    CHECK(!vma_find(&as, a[4]->start));
     host_cpu++;
     for(int i = 0; i < 12; i++)
         object_free(&pool, a[i]);

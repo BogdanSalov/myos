@@ -37,14 +37,14 @@ static process_t *cur() {
 }
 
 static int buf_ok(uint64_t p, uint64_t len, int write) {
-    return vmm_user_ok(cur()->pdir, p, len, write);
+    return vmm_user_ok(proc_pdir(cur()), p, len, write);
 }
 
 /**
  * Copies a path of the program into buf (VFS_PATH_LEN bytes). 0 or -errno
  */
 static int copy_path(uint64_t upath, char *buf) {
-    size_t len = vmm_user_str_ok(cur()->pdir, (char *) upath, VFS_PATH_LEN);
+    size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) upath, VFS_PATH_LEN);
     if(len == 0)
         return buf_ok(upath, 1, 0) ? -ENAMETOOLONG : -EFAULT;
     memcpy(buf, (char *) upath, len);
@@ -138,7 +138,7 @@ uint64_t sys_memfd_create(uint64_t uname, uint64_t flags) {
     static uint32_t counter;
     if(flags & ~(uint64_t) (MFD_CLOEXEC | MFD_ALLOW_SEALING))
         return E(EINVAL);
-    size_t len = vmm_user_str_ok(cur()->pdir, (char *) uname, 250);
+    size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) uname, 250);
     if(len == 0)
         return buf_ok(uname, 1, 0) ? E(EINVAL) : E(EFAULT);
     char path[64];

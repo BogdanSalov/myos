@@ -117,3 +117,64 @@ mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *o
     };
     return mx_out_handle(mx_syscall1(MX_SYS_PROCESS_SPAWN_CWD, (long) &args), out);
 }
+
+/* ---- Processes and threads made step by step ---- */
+
+mx_status_t mx_process_create(const char *name, uint32_t options, mx_handle_t subject,
+                              mx_handle_t *process, mx_handle_t *aspace) {
+    if(process == 0 || aspace == 0 || name == 0 || options)
+        return MX_ERR_INVALID_ARGS;
+    *process = *aspace = MX_HANDLE_INVALID;
+    mx_sys_process_create_args_t a = { .size = sizeof(a), .subject = subject };
+    for(uint32_t i = 0; i < sizeof(a.name) - 1 && name[i]; i++)
+        a.name[i] = name[i];
+    mx_handle_t h[2];
+    mx_status_t st = mx_st(mx_syscall2(MX_SYS_PROCESS_CREATE, &a, h));
+    if(st == MX_OK) {
+        *process = h[0];
+        *aspace = h[1];
+    }
+    return st;
+}
+
+mx_status_t mx_process_start(mx_handle_t process, const mx_process_start_args_t *args) {
+    if(args == 0)
+        return MX_ERR_INVALID_ARGS;
+    mx_sys_process_start_args_t a = {
+        sizeof(a), 0, (uint64_t) args->handles, (uint64_t) args->fds, args->num_handles, args->num_fds, args->regs
+    };
+    return mx_st(mx_syscall2(MX_SYS_PROCESS_START, process, &a));
+}
+
+mx_status_t mx_aspace_map(mx_handle_t aspace, mx_handle_t vmo, uint64_t addr, uint64_t offset, uint64_t len,
+                          uint32_t options, uint64_t *out) {
+    if(out)
+        *out = 0;
+    // The kernel takes the same bits (MAP_FIXED = MX_VM_SPECIFIC)
+    long r = mx_syscall6(MX_SYS_ASPACE_MAP, aspace, vmo, (long) addr, (long) len, options, (long) offset);
+    if(r < 0)
+        return (mx_status_t) r;
+    if(out)
+        *out = (uint64_t) r;
+    return MX_OK;
+}
+
+mx_status_t mx_aspace_unmap(mx_handle_t aspace, uint64_t addr, uint64_t len) {
+    return mx_st(mx_syscall3(MX_SYS_ASPACE_UNMAP, aspace, addr, len));
+}
+
+mx_status_t mx_aspace_protect(mx_handle_t aspace, uint64_t addr, uint64_t len, uint32_t options) {
+    return mx_st(mx_syscall4(MX_SYS_ASPACE_PROTECT, aspace, addr, len, options));
+}
+
+mx_status_t mx_thread_create(mx_handle_t process, mx_handle_t *out) {
+    if(out == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_out_handle(mx_syscall1(MX_SYS_THREAD_CREATE, process), out);
+}
+
+mx_status_t mx_thread_start(mx_handle_t thread, const mx_thread_regs_t *regs) {
+    if(regs == 0)
+        return MX_ERR_INVALID_ARGS;
+    return mx_st(mx_syscall2(MX_SYS_THREAD_START, thread, regs));
+}

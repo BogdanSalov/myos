@@ -73,7 +73,7 @@ int64_t epoll_wait_ns(uint64_t epfd, uint64_t events, uint64_t max, int64_t time
         return -EINVAL;
     int n = (int) max < H_PORT_WAIT_MAX ? (int) max : H_PORT_WAIT_MAX;
     // Checked before anything leaves the queue
-    if(!vmm_user_ok(get_cur_proc()->pdir, events, (uint64_t) n * sizeof(struct epoll_event), 1))
+    if(!vmm_user_ok(proc_pdir(get_cur_proc()), events, (uint64_t) n * sizeof(struct epoll_event), 1))
         return -EFAULT;
     vfile_t *ef = fd_borrow((int) epfd);
     port_t *p = (port_t *) objfile_get(ef, &epoll_ops);

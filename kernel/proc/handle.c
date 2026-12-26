@@ -380,7 +380,7 @@ int handle_text(int pid, textbuf_t *t) {
 /* ---- System calls ---- */
 
 static int user_ok(uint64_t addr, size_t len, int write) {
-    return vmm_user_ok(get_cur_proc()->pdir, addr, len, write);
+    return vmm_user_ok(proc_pdir(get_cur_proc()), addr, len, write);
 }
 
 // The rights of a duplicate: a subset of old, or the same

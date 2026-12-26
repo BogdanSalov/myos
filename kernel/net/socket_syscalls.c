@@ -25,7 +25,7 @@ static process_t *cur() {
 }
 
 static int buf_ok(uint64_t p, uint64_t len, int write) {
-    return vmm_user_ok(cur()->pdir, p, len, write);
+    return vmm_user_ok(proc_pdir(cur()), p, len, write);
 }
 
 // The socket of a descriptor, borrowed for this call (kernel/proc/fd.c)

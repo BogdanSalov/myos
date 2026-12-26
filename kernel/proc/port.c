@@ -609,7 +609,7 @@ uint64_t sys_port_wait(uint64_t port, uint64_t packets, uint64_t max, uint64_t t
     if(max > H_PORT_WAIT_MAX)
         max = H_PORT_WAIT_MAX;
     // Checked before anything leaves the queue
-    if(!vmm_user_ok(get_cur_proc()->pdir, packets, max * sizeof(h_port_packet_t), 1))
+    if(!vmm_user_ok(proc_pdir(get_cur_proc()), packets, max * sizeof(h_port_packet_t), 1))
         return (uint64_t) -EFAULT;
     port_t *p;
     int r = get_port(port, H_RIGHT_READ, &p);

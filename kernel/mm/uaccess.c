@@ -11,7 +11,7 @@ static int uaccess_copy(void *kernel, void *user, size_t len, int to_user) {
     if(kernel == NULL || user == NULL)
         return -EFAULT;
 
-    page_dir_t *pdir = get_cur_proc() ? get_cur_proc()->pdir : NULL;
+    page_dir_t *pdir = get_cur_proc() ? proc_pdir(get_cur_proc()) : NULL;
     if(!vmm_user_ok(pdir, (uint64_t) user, len, to_user))
         return -EFAULT;
 

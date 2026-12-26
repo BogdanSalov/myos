@@ -99,7 +99,8 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_OBJ_TYPE_DMA         12u // memory pinned for a device
 #define MX_OBJ_TYPE_PORT        13u // many objects in one wait (mx_port_*)
 #define MX_OBJ_TYPE_COUNTER     14u
-#define MX_OBJ_TYPE_COUNT       15u // one past the last public kernel object type
+#define MX_OBJ_TYPE_ASPACE      15u // the memory of a process (mx_aspace_*)
+#define MX_OBJ_TYPE_COUNT       16u // one past the last public kernel object type
 
 // mx_object_get_info
 typedef struct mx_object_info {
@@ -219,10 +220,11 @@ typedef struct mx_surface_info {
 #define MX_SUBJECT_NAME_MAX 32u
 #define MX_SUBJECT_SET_IDENTITY 1u
 #define MX_TASK_EXITED      1u          // info flags: it has ended
+#define MX_TASK_NEW         2u          // it hasn't started (mx_process_create, mx_thread_create)
 
 typedef struct mx_process_info {
     int32_t pid;
-    uint32_t flags;      // MX_TASK_EXITED
+    uint32_t flags;      // MX_TASK_*
     int32_t status;      // once exited: MX_WAIT_* below decode it
     uint32_t reserved;
 } mx_process_info_t;
@@ -230,9 +232,32 @@ typedef struct mx_process_info {
 typedef struct mx_thread_info {
     int32_t tid;
     int32_t pid;         // its process
-    uint32_t flags;      // MX_TASK_EXITED
+    uint32_t flags;      // MX_TASK_*
     uint32_t reserved;
 } mx_thread_info_t;
+
+// Processes made step by step (mx_process_create)
+#define MX_RIGHTS_ASPACE    (MX_RIGHT_WRITE | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER)
+#define MX_ASPACE_MIN       0x800000ULL // the lowest address of a program
+#define MX_PROCESS_NAME_MAX 16u
+#define MX_START_MAX_FDS    64u
+
+// The registers a thread starts with. ip, sp and fs_base: addresses of its program;
+// flags: the arithmetic ones and DF, the others are ignored
+typedef struct mx_thread_regs {
+    uint64_t rip, rsp, rflags, fs_base;
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+} mx_thread_regs_t;
+
+// mx_process_start
+typedef struct mx_process_start_args {
+    const mx_handle_t *handles;     // they move to the process, like with mx_process_spawn
+    uint32_t num_handles;           // <= MX_SPAWN_MAX_HANDLES
+    uint32_t num_fds;               // <= MX_START_MAX_FDS
+    const int32_t *fds;             // descriptors of the caller that become its 0, 1, 2... (-1: closed)
+    mx_thread_regs_t regs;          // of its first thread
+} mx_process_start_args_t;
 
 /*
  * Inspection (mx_process_list_handles, mx_object_*): what the kernel shows

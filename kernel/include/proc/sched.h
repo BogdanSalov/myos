@@ -60,11 +60,11 @@ void sched_alarm_set(process_t *p);     // p->alarm_at changed (sched_lock held)
 int sched_need_resched();
 void sched_add_proc(process_t *proc);
 void sched_remove_proc(int id);
-// Threads of a live process (clone): sched_add_thread links t after the main
-// thread and queues it; sched_remove_thread (t ended, on_cpu < 0, not the main
-// one) takes it out of the scheduler and of the process (the caller frees it).
-// Both take sched_lock themselves.
-void sched_add_thread(thread_t *t);
+// Threads of a live process: sched_add_thread links t after the main thread and
+// queues it (0: the process takes no threads now); sched_remove_thread (t ended,
+// on_cpu < 0, not the main one) takes it out of the scheduler and of the process
+// (the caller frees it). Both take sched_lock, which may be held already
+int sched_add_thread(thread_t *t);
 void sched_remove_thread(thread_t *t);
 void sched_take_main(thread_t *t);          // sched_lock held (exec by another thread)
 thread_t *sched_find_thread(int tid);       // sched_lock held

@@ -197,13 +197,12 @@ static int fill_segment(memobj_t *o, uint64_t off, program_header_t *ph, uint8_t
 }
 
 /**
- * Loads the segments of image into one object and adds their areas to the list
- * maps. ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest
+ * Loads the segments of image into one object and adds their areas to as. ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest
  * segment starts at base (page aligned). The segments must be in
  * [USER_SPACE_START, MMAP_BASE), in the order of their addresses. 0 or -errno
  */
-static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint64_t base, page_dir_t *pdir,
-                         vm_area_t **maps, elf_map_t *out) {
+static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint64_t base, aspace_t *as,
+                         elf_map_t *out) {
     elf_header_t *eh = (elf_header_t *) image;
     program_header_t *ph = (program_header_t *) (image + eh->program_header);
     uint64_t phsize = (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t);
@@ -277,7 +276,7 @@ static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint
         if(at < area_end)
             area_end = at;
         if(area < area_end)
-            r = mmap_add(maps, pdir, area, area_end, prot, VMA_IMAGE, o, area - out->start);
+            r = mmap_add(as, area, area_end, prot, VMA_IMAGE, o, area - out->start);
         if(i == n)
             break;
         area = at;
@@ -423,8 +422,8 @@ fail:
 
 /**
  * Loads a program (image: its file, checked by elf_validate; key: from
- * load_elf_file; path: its name) for the page tables pdir: adds its areas to the
- * list maps, whatever happens, and fills img: image range, entry point
+ * load_elf_file; path: its name) into the address space as, that no process
+ * has yet, and fills its mem: image range, entry point
  * (AT_ENTRY), the program headers inside the image (AT_PHDR), load bias,
  * interpreter base (AT_BASE). ET_EXEC is loaded at its own addresses; an ET_DYN
  * (PIE, static-pie) is moved so that its lowest segment starts at USER_SPACE_START.
@@ -433,14 +432,15 @@ fail:
  * linker maps the libraries with mmap, relocates and jumps to AT_ENTRY.
  * *start: where the thread starts. 0, or -errno (ENOENT, ELIBBAD: the interpreter)
  */
-int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, page_dir_t *pdir,
-             vm_area_t **maps, struct proc_image *img, uintptr_t *start) {
+int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path, aspace_t *as,
+             uintptr_t *start) {
+    proc_image_t *img = &as->mem;
     elf_interp_t *interp;
     int r = elf_interp_get(image, path, &interp);
     if(r < 0)
         return r;
     elf_map_t prog, ld;
-    r = load_segments(image, file_size, key, USER_SPACE_START, pdir, maps, &prog);
+    r = load_segments(image, file_size, key, USER_SPACE_START, as, &prog);
     if(r < 0)
         goto out;
     img->entry = prog.entry;
@@ -462,7 +462,7 @@ int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path
            !(ph[i].align & (ph[i].align - 1)))
             align = ph[i].align;
     uint64_t base = (prog.end + PAGE_SIZE + align - 1) & ~(align - 1);
-    r = load_segments(interp->buf, interp->size, &interp->key, base, pdir, maps, &ld);
+    r = load_segments(interp->buf, interp->size, &interp->key, base, as, &ld);
     if(r == -ENOEXEC)
         r = -ELIBBAD;
     if(r == 0) {

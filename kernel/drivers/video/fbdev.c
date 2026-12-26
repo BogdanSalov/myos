@@ -109,7 +109,7 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
     process_t *p = get_cur_proc();
     switch(req) {
         case FBIOGET_INFO: {
-            if(p == NULL || !vmm_user_ok(p->pdir, (vmm_addr_t) arg, sizeof(fb_info_t), 1))
+            if(p == NULL || !vmm_user_ok(proc_pdir(p), (vmm_addr_t) arg, sizeof(fb_info_t), 1))
                 return -EFAULT;
             fb_info_t info;
             memset(&info, 0, sizeof(info));
@@ -132,7 +132,7 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
         case FBIO_SET_CONSOLE_FONT: {
             if(f != fb_master)
                 return -EPERM;
-            if(!p || !vmm_user_ok(p->pdir, (vmm_addr_t)arg, sizeof(fb_console_font_t), 0))
+            if(!p || !vmm_user_ok(proc_pdir(p), (vmm_addr_t)arg, sizeof(fb_console_font_t), 0))
                 return -EFAULT;
             earlycon_set_font(arg);
             return 0;

@@ -84,6 +84,13 @@
 #define MX_SYS_COUNTER_CREATE   1105
 #define MX_SYS_COUNTER_ADD      1106
 #define MX_SYS_COUNTER_TAKE     1107
+#define MX_SYS_PROCESS_CREATE         1110
+#define MX_SYS_ASPACE_MAP             1111
+#define MX_SYS_ASPACE_UNMAP           1112
+#define MX_SYS_ASPACE_PROTECT         1113
+#define MX_SYS_THREAD_CREATE          1114
+#define MX_SYS_THREAD_START           1115
+#define MX_SYS_PROCESS_START          1116
 
 // The kernel's h_channel_read argument block (h_channel_read_args_t)
 typedef struct mx_sys_channel_read_args {
@@ -92,6 +99,22 @@ typedef struct mx_sys_channel_read_args {
     uint32_t nbytes, nhandles;
     uint32_t actual_bytes, actual_handles;
 } mx_sys_channel_read_args_t;
+
+// h_process_create_args_t
+typedef struct mx_sys_process_create_args {
+    uint32_t size, flags;
+    mx_handle_t subject;
+    uint32_t reserved;
+    char name[MX_PROCESS_NAME_MAX];
+} mx_sys_process_create_args_t;
+
+// h_process_start_args_t
+typedef struct mx_sys_process_start_args {
+    uint32_t size, flags;
+    uint64_t handles, fds;
+    uint32_t num_handles, num_fds;
+    mx_thread_regs_t regs;
+} mx_sys_process_start_args_t;
 
 // h_dma_pin_args_t
 typedef struct mx_sys_dma_pin_args {

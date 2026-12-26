@@ -175,7 +175,7 @@
 // waiting, 1010-1029 object types, 1030-1039 the fd <-> handle bridge,
 // 1040-1059 processes and threads (kernel/proc/task.c), 1060-1069 kernel services,
 // 1070-1079 subjects, 1080-1099 devices for drivers in user space,
-// 1100-1109 ports and counters
+// 1100-1109 ports and counters, 1110-1119 processes made step by step
 #define SYS_H_CLOSE         1001    // h_close(h)
 #define SYS_H_DUPLICATE     1002    // h_duplicate(h, rights) -> h
 #define SYS_H_REPLACE       1003    // h_replace(h, rights) -> h (the old one closed)
@@ -245,6 +245,14 @@
 #define SYS_COUNTER_CREATE  1105    // counter_create(value, flags) -> h
 #define SYS_COUNTER_ADD     1106    // counter_add(h, n)
 #define SYS_COUNTER_TAKE    1107    // counter_take(h, flags, uint64_t *value)
+// Processes made step by step (handle.h; kernel/proc/task.c, kernel/mm/aspace.c)
+#define SYS_PROCESS_CREATE          1110    // process_create(h_process_create_args_t *, int32_t out[2])
+#define SYS_ASPACE_MAP              1111    // aspace_map(as, vmo, addr, len, options, off) -> addr
+#define SYS_ASPACE_UNMAP            1112    // aspace_unmap(as, addr, len)
+#define SYS_ASPACE_PROTECT          1113    // aspace_protect(as, addr, len, prot)
+#define SYS_THREAD_CREATE           1114    // thread_create(process) -> h
+#define SYS_THREAD_START            1115    // thread_start(h, h_thread_regs_t *)
+#define SYS_PROCESS_START           1116    // process_start(h, h_process_start_args_t *)
 
 // reboot()
 #define LINUX_REBOOT_MAGIC1         0xfee1dead

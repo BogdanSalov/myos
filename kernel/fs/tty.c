@@ -584,7 +584,7 @@ int tty_poll(tty_t *t) {
 
 static int user_buf(void *arg, uint64_t len, int write) {
     process_t *me = get_cur_proc();
-    return me && vmm_user_ok(me->pdir, (vmm_addr_t) arg, len, write);
+    return me && vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, len, write);
 }
 
 int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {

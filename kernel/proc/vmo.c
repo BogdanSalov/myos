@@ -279,7 +279,7 @@ static uint64_t vmo_rw(uint64_t h, uint64_t buf, uint64_t off, uint64_t len, int
         done = -EINVAL;         // registers: only mapped
     else if(n == 0)
         done = (write && len && off >= v->m->size) ? -EFBIG : 0;
-    else if(!vmm_user_ok(get_cur_proc()->pdir, buf, n, !write))
+    else if(!vmm_user_ok(proc_pdir(get_cur_proc()), buf, n, !write))
         done = -EFAULT;
     else {
         done = (int64_t) (write ? memobj_write(v->m, (void *) buf, off, n) : memobj_read(v->m, (void *) buf, off, n));
@@ -305,7 +305,7 @@ uint64_t sys_vmo_get_size(uint64_t h, uint64_t usize) {
         return (uint64_t) (int64_t) r;
     uint64_t size = v->m->size;
     kobj_put(&v->obj);
-    if(!vmm_user_ok(get_cur_proc()->pdir, usize, sizeof(size), 1))
+    if(!vmm_user_ok(proc_pdir(get_cur_proc()), usize, sizeof(size), 1))
         return (uint64_t) -EFAULT;
     memcpy((void *) usize, &size, sizeof(size));
     return 0;
@@ -330,9 +330,11 @@ uint64_t sys_vmo_create_child(uint64_t h, uint64_t options, uint64_t off, uint64
     return (uint64_t) (r < 0 ? r : new_vmo(copy, H_RIGHTS_VMO));
 }
 
-uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off) {
-    if((flags & ~(uint64_t) MAP_FIXED) || (prot & ~(uint64_t) (PROT_READ | PROT_WRITE | PROT_EXEC)))
-        return (uint64_t) -EINVAL;
+int64_t vmo_map_into(aspace_t *as, uint64_t h, uint64_t addr, uint64_t len, uint64_t options, uint64_t off,
+                     int vma_flags) {
+    uint64_t prot = options & (PROT_READ | PROT_WRITE | PROT_EXEC), flags = options & ~prot;
+    if(flags & ~(uint64_t) MAP_FIXED)
+        return -EINVAL;
     uint32_t need = H_RIGHT_MAP;
     if(prot & (PROT_READ | PROT_EXEC))
         need |= H_RIGHT_READ;
@@ -342,16 +344,22 @@ uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uin
     uint32_t rights;
     int r = get_vmo(h, need, &v, &rights);
     if(r < 0)
-        return (uint64_t) (int64_t) r;
+        return r;
     uint64_t span = v->m->npages * PAGE_SIZE;
     int64_t res;
     if(len == 0 || (off & (PAGE_SIZE - 1)) || off > span || len > span - off)
         res = -EINVAL;
     else
-        res = mmap_map_object(addr, len, (int) prot, (int) (flags & MAP_FIXED) |
+        res = mmap_map_object(as, addr, len, (int) prot, (int) flags | vma_flags |
                               ((rights & H_RIGHT_WRITE) ? 0 : VMA_READONLY), v->m, off);
     kobj_put(&v->obj);
-    return (uint64_t) res;
+    return res;
+}
+
+uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off) {
+    if((flags & ~(uint64_t) MAP_FIXED) || (prot & ~(uint64_t) (PROT_READ | PROT_WRITE | PROT_EXEC)))
+        return (uint64_t) -EINVAL;
+    return (uint64_t) vmo_map_into(get_cur_proc()->as, h, addr, len, prot | flags, off, 0);
 }
 
 

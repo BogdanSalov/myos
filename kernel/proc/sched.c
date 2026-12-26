@@ -396,7 +396,7 @@ void sched_enter_cpu() {
     set_cpu_bit(&idle_cpus, c->id, 1);
     rq_unlock(c, f);
     set_rsp0(t->stack_kernel_limit);
-    change_page_directory(thread_proc(t)->pdir);
+    change_page_directory(proc_pdir(thread_proc(t)));
     timer_set_next(0);
     isr_enter_frame(t->esp_kernel);
 }
@@ -1032,7 +1032,7 @@ uint64_t schedule(uint64_t rsp, int force) {
     if(next->fs_base != cur->fs_base)
         msr_write(MSR_FS_BASE, next->fs_base);
     set_rsp0(next->stack_kernel_limit);
-    page_dir_t *pd = thread_proc(next)->pdir;
+    page_dir_t *pd = proc_pdir(thread_proc(next));
     if(pd != get_page_directory())
         change_page_directory(pd);
     program_timer(c);
@@ -1087,7 +1087,8 @@ static void enqueue_new(thread_t *t) {
 
 void sched_add_proc(process_t *proc) {
     uint64_t f = spin_lock_irqsave(&sched_lock);
-    proc->refs = 1;         // the list's reference: dropped by remove_proc
+    // (the maker's reference is the list's now: dropped by remove_proc)
+    proc->state = PROC_ACTIVE;
     n_proc++;
     proc->prec = proc_list;
     proc->next = proc_list->next;
@@ -1095,6 +1096,7 @@ void sched_add_proc(process_t *proc) {
     proc_list->next = proc;
     thread_t *t = proc->thread_list;
     for(int i = 0; t && i < proc->threads; i++, t = t->next) {
+        t->state = PROC_ACTIVE;
         pid_hash_add_thread(t);
         __atomic_add_fetch(&n_threads, 1, __ATOMIC_RELAXED);
         if(proc->idle)
@@ -1106,12 +1108,19 @@ void sched_add_proc(process_t *proc) {
 }
 
 /**
- * A new thread of a live process (clone): into its thread list after the main
- * thread, the id table and a run queue
+ * A new thread of a running process: into its thread list after the main thread,
+ * the id table and a run queue. 0 (not added): the process hasn't started, ends
+ * or runs exec, which waits for its threads
  */
-void sched_add_thread(thread_t *t) {
+int sched_add_thread(thread_t *t) {
     uint64_t f = spin_lock_irqsave(&sched_lock);
     process_t *p = thread_proc(t);
+    if(p->state != PROC_ACTIVE || p->killed || p->ending || p->exec_thread) {
+        spin_unlock_irqrestore(&sched_lock, f);
+        return 0;
+    }
+    p->live_threads++;
+    t->state = PROC_ACTIVE;
     thread_t *m = p->thread_list;
     t->prec = m;
     t->next = m->next;
@@ -1122,6 +1131,7 @@ void sched_add_thread(thread_t *t) {
     __atomic_add_fetch(&n_threads, 1, __ATOMIC_RELAXED);
     enqueue_new(t);
     spin_unlock_irqrestore(&sched_lock, f);
+    return 1;
 }
 
 /**
@@ -1312,7 +1322,6 @@ void sched_init() {
     main_thread->eip = (uintptr_t) &main_proc;
     main_thread->esp = main_thread->stack_kernel_limit - 8;
     main_thread->esp_kernel = build_thread_frame(main_thread, main_thread->eip, main_thread->esp, 0, 0, 0);
-    proc->pdir = get_kern_directory();
     
     proc->next = proc;
     proc->prec = proc;
@@ -1322,7 +1331,6 @@ void sched_init() {
     main_thread->last_cpu = c->id;
     main_thread->cpu = c->id;
     proc_list = proc;
-    proc->refs = 1;
     pid_hash_add_thread(main_thread);
     n_threads = 1;
     c->current = main_thread;
@@ -1331,7 +1339,7 @@ void sched_init() {
     c->slice_start = clock_ns();
     c->last_account = c->slice_start;
     sched_state(1);
-    change_page_directory(proc->pdir);
+    change_page_directory(proc_pdir(proc));
     set_rsp0(main_thread->stack_kernel_limit);
     
     // Jump into the console thread

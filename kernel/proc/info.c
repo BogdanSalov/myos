@@ -101,7 +101,7 @@ static void fill(process_t *p, procinfo_t *o) {
     }
     if(!o->kernel) {
         mmap_usage_t u;
-        mmap_usage(p, &u);      // order sched_lock -> mmap_lock
+        mmap_usage(p->as, &u);      // order sched_lock -> mmap_lock
         o->image_kb = u.image_kb;
         o->stack_kb = u.stack_kb;
         o->heap_kb = u.heap_kb;
@@ -178,7 +178,7 @@ int proc_thread_info(int pid, thread_info_t *out, int max) {
         o->start_ms = t->start_ticks;
         if(!proc_is_kernel(p) && t->main) {     // the others' are mmap memory
             mmap_usage_t u;
-            mmap_usage(p, &u);
+            mmap_usage(p->as, &u);
             o->stack_kb = u.stack_kb;
         }
         o->sig_pending = t->sig_pending;

@@ -51,6 +51,7 @@
 #include <myos_paths.h>
 
 static int exec_single_thread(process_t *p);
+static void exec_done(process_t *p);
 
 #define MAX_ARGS            64                  // like EXEC_MAX_ARGS of execve
 #define MAX_START_DATA      (32 * 1024)         // arguments, environment... on the first stack
@@ -110,14 +111,14 @@ void free_thread(thread_t *thread) {
 }
 
 /**
- * A new process_t: zeroed, with its locks (the main thread is its live thread)
+ * A new process_t: zeroed, with its locks and the maker's reference (the main
+ * thread is its live thread)
  */
 void proc_init_struct(process_t *p) {
     memset(p, 0, sizeof(process_t));
     spinlock_init(&p->fd_lock, "fd table");
     spinlock_init(&p->h_lock, "handles");
-    static const mutex_t mm_init = MUTEX_INIT;
-    p->mm_lock = mm_init;
+    p->refs = 1;
     p->live_threads = 1;
     p->umask = 022;
 }
@@ -175,19 +176,17 @@ static void proc_autoreap() {
  */
 static void exit_release(process_t *p) {
     close_files(p);
-    mutex_lock(&p->mm_lock);
-    vm_area_t *list = mmap_replace(p, NULL, p->pdir);
-    mutex_unlock(&p->mm_lock);
-    mmap_release(list, p->pdir);
+    aspace_clear(p->as);        // its page tables stay: this thread runs on them
 }
 
-// Files, mappings, address space: may sleep (filesystem locks)
+// Files, memory: may sleep (filesystem locks)
 static void release_resources(process_t *proc) {
     close_files(proc);
-    mmap_release(mmap_replace(proc, NULL, proc->pdir), proc->pdir);
-    if(proc->pdir && proc->pdir != get_kern_directory())
-        delete_address_space(proc->pdir);
-    proc->pdir = NULL;
+    aspace_t *as = proc->as;
+    proc->as = NULL;
+    if(as)
+        aspace_clear(as);       // whoever holds a handle to it
+    aspace_put(as);
 }
 
 // The threads and the process_t: only spinlocks (proc_put may run anywhere)
@@ -205,23 +204,68 @@ static void free_struct(process_t *proc) {
     kfree(proc);
 }
 
-static void free_proc(process_t *proc) {
-    release_resources(proc);
-    free_struct(proc);
-}
-
 void proc_put(process_t *p) {
     if(p && __atomic_sub_fetch(&p->refs, 1, __ATOMIC_ACQ_REL) == 0)
         free_struct(p);
+}
+
+/* ---- Making a process (kernel/include/proc/proc.h) ---- */
+
+thread_t *thread_new(process_t *p) {
+    thread_t *t = create_thread();
+    if(t)
+        t->parent = (void *) p;
+    return t;
+}
+
+process_t *process_new(const char *name, aspace_t *as, subject_t *subject) {
+    process_t *p = kmalloc(sizeof(process_t));
+    thread_t *t = p ? thread_new(p) : NULL;
+    if(t == NULL) {
+        kfree(p);
+        aspace_put(as);
+        return NULL;
+    }
+    proc_init_struct(p);
+    strncpy(p->name, (char *) name, sizeof(p->name) - 1);
+    p->state = PROC_NEW;
+    p->as = as;
+    p->subject = subject_get(subject);
+    p->thread_list = t;
+    p->threads = 1;
+    t->main = 1;
+    return p;
+}
+
+int process_launch(process_t *p) {
+    int pid = p->thread_list->pid;
+    p->start_ticks = p->thread_list->start_ticks = get_total_ticks();
+    sched_add_proc(p);
+    return pid;
+}
+
+void process_discard(process_t *p) {
+    uint64_t f = sched_lock_irqsave();
+    p->state = PROC_STOPPED;        // no thread can start in it (sched_add_thread)
+    sched_unlock_irqrestore(f);
+    release_resources(p);
+    proc_put(p);
+}
+
+void proc_inherit_session(process_t *p, process_t *from) {
+    memcpy(p->cwd, from->cwd, sizeof(p->cwd));
+    p->parent_pid = from->thread_list->pid;
+    p->pgid = from->pgid;
+    p->sid = from->sid;
+    p->ctty = from->ctty;
+    p->ctty_gen = from->ctty_gen;
 }
 
 /*
  * A program loaded from its file, ready to start: its memory, not in a process yet
  */
 typedef struct {
-    page_dir_t *pdir;
-    vm_area_t *maps;
-    proc_image_t mem;
+    aspace_t *as;
     uintptr_t rip, rsp;     // where it starts
 } program_t;
 
@@ -300,7 +344,7 @@ static uintptr_t stack_put(start_stack_t *s, const void *data, uint64_t len, uin
  */
 static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const char *execfn, char **args,
                        int *lens, int n, char *env) {
-    proc_image_t *img = &pr->mem;
+    proc_image_t *img = &pr->as->mem;
     elf_header_t *eh = (elf_header_t *) image;
     uint64_t phnum = eh->entry_number_prog_header;
     uint64_t phsize = phnum * sizeof(program_header_t);
@@ -372,20 +416,15 @@ static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const 
     memobj_t *obj = memobj_new(USER_STACK_MAX, 0);
     uint64_t len = img->stack_top - s.sp;
     if(obj && memobj_write(obj, s.buf + (s.sp - s.base), USER_STACK_MAX - len, len) == len)
-        r = mmap_add(&pr->maps, pr->pdir, img->stack_top - USER_STACK_MAX, img->stack_top,
-                     PROT_READ | PROT_WRITE, VMA_STACK, obj, 0);
+        r = mmap_add(pr->as, img->stack_top - USER_STACK_MAX, img->stack_top, PROT_READ | PROT_WRITE,
+                     VMA_STACK, obj, 0);
     memobj_put(obj);
     kfree(s.buf);
     return r;
 }
 
-static void program_free(program_t *pr) {
-    mmap_release(pr->maps, NULL);
-    delete_address_space(pr->pdir);
-}
-
 /**
- * Loads the program path into memory of its own: image, stack with the arguments
+ * Loads the program path into a new address space: image, stack with the arguments
  * and the environment (see build_stack), an empty heap. May sleep. 0, or
  * -errno (nothing left to free)
  */
@@ -398,11 +437,11 @@ static int program_load(program_t *pr, char *path, char **args, int *lens, int n
         return -ENOENT;
     int r = -ENOEXEC;
     if(elf_validate((elf_header_t *) image, file_size)) {
-        pr->pdir = create_address_space();
-        r = pr->pdir ? elf_load(image, file_size, &key, path, pr->pdir, &pr->maps, &pr->mem, &pr->rip) : -ENOMEM;
+        pr->as = aspace_new();
+        r = pr->as ? elf_load(image, file_size, &key, path, pr->as, &pr->rip) : -ENOMEM;
     }
     if(r == 0) {
-        proc_image_t *m = &pr->mem;
+        proc_image_t *m = &pr->as->mem;
         m->stack_top = m->image_base + m->image_size + PAGE_SIZE + USER_STACK_MAX;
         m->heap = m->heap_limit = m->stack_top + PAGE_SIZE;
         r = m->heap + USER_HEAP_MAX > MMAP_BASE ? -ENOEXEC :
@@ -410,7 +449,7 @@ static int program_load(program_t *pr, char *path, char **args, int *lens, int n
     }
     free_elf_file(image, file_size);
     if(r < 0)
-        program_free(pr);
+        aspace_put(pr->as);
     return r;
 }
 
@@ -461,25 +500,27 @@ static void set_name(process_t *p, const char *path) {
  */
 int proc_stack_overflow(uint64_t addr) {
     process_t *cur = get_cur_proc();
-    if(cur == NULL || proc_is_kernel(cur))
+    if(cur == NULL || proc_is_kernel(cur) || cur->as->mem.stack_top == 0)
         return 0;
-    uintptr_t bottom = cur->mem.stack_top - USER_STACK_MAX;
+    uintptr_t bottom = cur->as->mem.stack_top - USER_STACK_MAX;
     return addr >= bottom - PAGE_SIZE && addr < bottom;
 }
 
-// With mm_lock held (the threads share the heap; fork copies it)
-static int64_t sbrk_locked(process_t *cur, int64_t increment) {
-    proc_image_t *t = &cur->mem;
+// With the lock of as held (the threads share the heap; fork copies it)
+static int64_t sbrk_locked(aspace_t *as, int64_t increment) {
+    proc_image_t *t = &as->mem;
     uintptr_t old = t->heap_limit;
     if(increment == 0)
         return old;
+    if(t->heap == 0 || as->dead)
+        return -1;              // a program built through its handles has no heap
     if(increment > 0) {
         if((uint64_t)increment > USER_HEAP_MAX - (old - t->heap))
             return -1;
     } else if(0 - (uint64_t)increment > old - t->heap) {
         return -1;
     }
-    if(mmap_move_brk(cur, old + increment) < 0)
+    if(mmap_move_brk(as, old + increment) < 0)
         return -1;
     t->heap_limit = old + increment;
     return old;
@@ -493,9 +534,9 @@ int64_t proc_sbrk(int64_t increment) {
     process_t *cur = get_cur_proc();
     if(cur == NULL || proc_is_kernel(cur))
         return -1;
-    mutex_lock(&cur->mm_lock);
-    int64_t r = sbrk_locked(cur, increment);
-    mutex_unlock(&cur->mm_lock);
+    mutex_lock(&cur->as->lock);
+    int64_t r = sbrk_locked(cur->as, increment);
+    mutex_unlock(&cur->as->lock);
     return r;
 }
 
@@ -507,11 +548,11 @@ int64_t proc_brk(uint64_t addr) {
     process_t *cur = get_cur_proc();
     if(cur == NULL || proc_is_kernel(cur))
         return -1;
-    mutex_lock(&cur->mm_lock);
-    int64_t now = (int64_t) cur->mem.heap_limit;
-    if(addr != 0 && addr < USER_SPACE_END && sbrk_locked(cur, (int64_t) (addr - (uint64_t) now)) >= 0)
+    mutex_lock(&cur->as->lock);
+    int64_t now = (int64_t) cur->as->mem.heap_limit;
+    if(addr != 0 && addr < USER_SPACE_END && sbrk_locked(cur->as, (int64_t) (addr - (uint64_t) now)) >= 0)
         now = (int64_t) addr;
-    mutex_unlock(&cur->mm_lock);
+    mutex_unlock(&cur->as->lock);
     return now;
 }
 
@@ -563,35 +604,23 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
         printk(KERN_INFO "%s: can't start (error %d)\n", name, *err);
         return PROC_STOPPED;
     }
-    *err = -ENOMEM;
-    process_t *proc = (process_t *) kmalloc(sizeof(process_t));
+    process_t *proc = process_new("", pr.as, o && o->set_subject ? o->subject : subject_current());
     if(proc == NULL) {
         printk(KERN_INFO "Out of kernel memory\n");
-        program_free(&pr);
+        *err = -ENOMEM;
         return PROC_STOPPED;
     }
-    proc_init_struct(proc);
-    proc->subject = subject_get(o && o->set_subject ? o->subject : subject_current());
     set_name(proc, name);
-    proc->state = PROC_NEW;
     proc->background = background;
-    proc->start_ticks = get_total_ticks();
+    // The session and terminal of the program that starts it
+    process_t *starter = get_cur_proc();
+    if(starter && !proc_is_kernel(starter))
+        proc_inherit_session(proc, starter);
     // The program starts in the directory of the one that started it
+    memset(proc->cwd, 0, sizeof(proc->cwd));
     strncpy(proc->cwd, cwd ? cwd : "", sizeof(proc->cwd) - 1);
     proc->parent_pid = parent_pid;
-    
-    proc->mem = pr.mem;
-    mmap_replace(proc, pr.maps, pr.pdir);
-    
-    proc->thread_list = create_thread();
-    if(proc->thread_list == NULL) {
-        printk(KERN_INFO "Out of kernel memory\n");
-        free_proc(proc);
-        return PROC_STOPPED;
-    }
     thread_t *thread = proc->thread_list;
-    thread->main = 1;
-    thread->parent = (void *) proc;
     
     // stdin, stdout, stderr: the caller's, or the system console
     if(stdio) {
@@ -606,38 +635,27 @@ int start_proc_opts(char *name, char *arguments, int background, int parent_pid,
     // _start finds argc, argv, envp and auxv on the stack; the registers are 0
     thread->esp_kernel = build_thread_frame(thread, pr.rip, pr.rsp, 1, 0, 0);
     
-    proc->threads = 1;
-    thread->state = PROC_ACTIVE;
-    proc->state = PROC_ACTIVE;
-    
     proc->pgid = (pgid > 0) ? pgid : thread->pid;
-    // The session and terminal of the program that starts it
-    process_t *starter = get_cur_proc();
     if(ctty) {
         proc->pgid = proc->sid = thread->pid;
         tty_make_ctty(proc, (tty_t *) ctty);
-    } else if(starter && !proc_is_kernel(starter)) {
-        proc->sid = starter->sid;
-        proc->ctty = starter->ctty;
-        proc->ctty_gen = starter->ctty_gen;
     }
     if(o && o->setup) {
         int serr = o->setup(proc, o->ctx);
         if(serr < 0) {
             *err = serr;
-            free_proc(proc);
+            process_discard(proc);
             return PROC_STOPPED;
         }
     }
-    sched_add_proc(proc);
     *err = 0;
-    return thread->pid;
+    return process_launch(proc);
 }
 
 /**
  * fork(): a copy of the current program. r is the frame of its system call: the
  * child returns from the same call with 0 in rax. The memory is shared copy-on-write
- * (mmap_fork), the open files are shared (like dup), the signal handlers and the
+ * (aspace_clone), the open files are shared (like dup), the signal handlers and the
  * blocked signals are kept; pending signals and the alarm are not.
  * Returns the child's pid, or -errno
  */
@@ -645,21 +663,12 @@ static int fork_common(struct regs *r, int vfork) {
     process_t *me = get_cur_proc();
     if(me == NULL || proc_is_kernel(me))
         return -EPERM;
-    process_t *proc = (process_t *) kmalloc(sizeof(process_t));
+    aspace_t *as = aspace_clone(me->as);
+    process_t *proc = as ? process_new(me->name, as, me->subject) : NULL;
     if(proc == NULL)
         return -ENOMEM;
-    proc_init_struct(proc);
-    proc->subject = subject_get(me->subject);
-    memcpy(proc->name, me->name, sizeof(proc->name));
-    proc->state = PROC_NEW;
+    proc_inherit_session(proc, me);
     proc->background = me->background;
-    proc->start_ticks = get_total_ticks();
-    memcpy(proc->cwd, me->cwd, sizeof(proc->cwd));
-    proc->parent_pid = me->thread_list->pid;
-    proc->pgid = me->pgid;
-    proc->sid = me->sid;
-    proc->ctty = me->ctty;
-    proc->ctty_gen = me->ctty_gen;
     proc->umask = me->umask;
     proc->vfork_pending = vfork;
     thread_t *parent_thread = get_cur_thread();
@@ -668,38 +677,16 @@ static int fork_common(struct regs *r, int vfork) {
     memcpy(proc->sig_flags, me->sig_flags, sizeof(proc->sig_flags));
     memcpy(proc->sig_act_mask, me->sig_act_mask, sizeof(proc->sig_act_mask));
     
-    thread_t *parent = me->thread_list;
-    thread_t *thread = create_thread();
-    if(thread == NULL) {
-        subject_put(proc->subject);
-        kfree(proc);
-        return -ENOMEM;
-    }
-    proc->thread_list = thread;
-    thread->main = 1;
-    thread->parent = (void *) proc;
-    thread->time = parent->time;
+    // Only the calling thread goes to the child (POSIX)
+    thread_t *thread = proc->thread_list;
+    thread->time = parent_thread->time;
     thread->sig_mask = parent_thread->sig_mask;     // the forking thread's mask
     thread->alt_sp = parent_thread->alt_sp;         // and its sigaltstack
     thread->alt_size = parent_thread->alt_size;
     thread->fs_base = parent_thread->fs_base;       // its TLS (the memory is copied)
     sched_copy_affinity(thread, parent_thread);
-    thread->eip = parent->eip;
-    thread->esp = parent->esp;
     // The program's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
     fpu_save(thread->fpu);
-    
-    // Only the calling thread goes to the child (POSIX). The other threads may
-    // touch their memory meanwhile, but not change what is mapped
-    mutex_lock(&me->mm_lock);
-    proc->mem = me->mem;
-    proc->pdir = create_address_space();
-    int copied = proc->pdir && mmap_fork(me, proc) == 0;
-    mutex_unlock(&me->mm_lock);
-    if(!copied) {
-        free_proc(proc);
-        return -ENOMEM;
-    }
     
     uint64_t fl = spin_lock_irqsave(&me->fd_lock);
     for(int i = 0; i < PROC_MAX_FILES; i++) {
@@ -715,13 +702,7 @@ static int fork_common(struct regs *r, int vfork) {
     *cr = *r;
     cr->rax = 0;
     thread->esp_kernel = (uint64_t) cr;
-    
-    proc->threads = 1;
-    thread->state = PROC_ACTIVE;
-    proc->state = PROC_ACTIVE;
-    int pid = thread->pid;
-    sched_add_proc(proc);
-    return pid;
+    return process_launch(proc);
 }
 
 int proc_fork(struct regs *r) {
@@ -779,15 +760,17 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     thread_t *t = me->thread_list;
     
     program_t pr;
-    if((err = program_load(&pr, path, args, lens, n, env)) < 0)
+    if((err = program_load(&pr, path, args, lens, n, env)) < 0) {
+        exec_done(me);
         return err;
+    }
     
     // Point of no return: the process runs the new program from here
     uint64_t flags = sched_lock_irqsave();
-    page_dir_t *old = me->pdir;
-    vm_area_t *maps = mmap_replace(me, pr.maps, pr.pdir);
-    change_page_directory(pr.pdir);
-    me->mem = pr.mem;
+    aspace_t *old = me->as;
+    me->as = pr.as;
+    change_page_directory(pr.as->pdir);
+    me->exec_thread = NULL;
     t->clear_tid = 0;
     if(me->vfork_pending) {
         // The parent of a vfork goes on now (it sleeps on its child_wq)
@@ -819,8 +802,8 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     
     // The old memory: shared files get their written pages back, files close.
     // Nothing uses the old address space any more (one thread per program)
-    mmap_release(maps, old);
-    delete_address_space(old);
+    aspace_clear(old);
+    aspace_put(old);
     // Handles never reach the new program (passed only explicitly)
     handle_table_release(me, 0);
     task_exec(me);
@@ -874,9 +857,8 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
 
     // Point of no return: pid 1 is a program from now on
     uint64_t flags = sched_lock_irqsave();
-    mmap_replace(me, pr.maps, pr.pdir);
-    change_page_directory(pr.pdir);
-    me->mem = pr.mem;
+    me->as = pr.as;
+    change_page_directory(pr.as->pdir);
     set_name(me, path);
     strcpy(me->cwd, "/");
     me->pgid = me->sid = INIT_PID;
@@ -943,19 +925,18 @@ static int exit_status(process_t *p, int code) {
 
 /**
  * Thread t has stopped (state PROC_STOPPED set by the caller). If it was the
- * last one, the process stops: 1 (the caller notifies). sched_lock held
+ * last one, the process stops (the caller sends SIGCHLD). sched_lock held
  */
-static int thread_gone_locked(process_t *p, thread_t *t, int code) {
+static void thread_gone_locked(process_t *p, thread_t *t, int code) {
     p->live_threads--;
     if(p->live_threads > 0) {
         task_exited_locked(p, t);       // its handles see TERMINATED
-        return 0;
+        return;
     }
     p->exit_code = exit_status(p, code);
     p->state = PROC_STOPPED;
     task_exited_locked(p, t);
     proc_exit_notify(p);
-    return 1;
 }
 
 int proc_wait_status(int code) {
@@ -968,7 +949,7 @@ int proc_wait_status(int code) {
 static void clear_child_tid(process_t *p, thread_t *t) {
     uint64_t a = t->clear_tid;
     t->clear_tid = 0;
-    if(a == 0 || (a & 3) || !vmm_user_ok(p->pdir, a, sizeof(uint32_t), 1))
+    if(a == 0 || (a & 3) || !vmm_user_ok(proc_pdir(p), a, sizeof(uint32_t), 1))
         return;
     __atomic_store_n((uint32_t *) a, 0, __ATOMIC_SEQ_CST);
     futex_op(a, FUTEX_WAKE, 1, 0, 0, 0);
@@ -987,10 +968,15 @@ void proc_thread_exit(int code) {
         while(1)
             halt();
     }
+    // The end of a system call and exceptions come here with the interrupts off,
+    // and a killed thread waits for a mutex by yielding: its CPU must go on
+    // answering (a TLB flush, asked perhaps by the owner of that mutex)
+    enable_int();
     if(!cur->killed)
         clear_child_tid(cur, t);
     uint64_t f = sched_lock_irqsave();
     int last = cur->live_threads == 1;
+    cur->ending = last;         // no thread can join it any more
     if(last && cur->thread_list->pid == INIT_PID) {
         sched_unlock_irqrestore(f);
         // Like Linux: the system can't go on without init (it adopts the orphans)
@@ -1013,13 +999,9 @@ void proc_thread_exit(int code) {
     exit_release(cur);
     f = sched_lock_irqsave();
     t->state = PROC_STOPPED;
-    if(cur->live_threads == 1 && thread_gone_locked(cur, t, code)) {
-        // The parent (a program) may want to know (SIGCHLD is ignored if not caught)
-        proc_signal(get_proc_by_id(cur->parent_pid), SIGCHLD);
-    } else if(cur->live_threads > 1) {
-        // A thread was created meanwhile: only this one ends
-        thread_gone_locked(cur, t, code);
-    }
+    thread_gone_locked(cur, t, code);
+    // The parent (a program) may want to know (SIGCHLD is ignored if not caught)
+    proc_signal(get_proc_by_id(cur->parent_pid), SIGCHLD);
     sched_unlock_irqrestore(f);
     while(1)
         sched_yield();
@@ -1092,21 +1074,22 @@ void proc_reap_threads(process_t *p) {
 /**
  * exec in a process with several threads: the others exit first (they get to a
  * safe point like with a kill); the caller becomes the main thread (the pid
- * stays). 0, or -errno if the process is being killed or another exec runs
+ * stays), and until exec_done no thread can be added (sched_add_thread), by
+ * another process either. 0, or -errno if the process is being killed or another
+ * exec runs
  */
 static int exec_single_thread(process_t *p) {
     thread_t *t = get_cur_thread();
     uint64_t f = sched_lock_irqsave();
-    if(p->live_threads == 1 && p->threads == 1) {
-        sched_unlock_irqrestore(f);
-        return 0;
-    }
     if(p->killed || (p->exec_thread && p->exec_thread != t)) {
         sched_unlock_irqrestore(f);
         return -EINTR;      // this thread ends at the end of the call
     }
     p->exec_thread = t;
+    int single = p->live_threads == 1 && p->threads == 1;
     sched_unlock_irqrestore(f);
+    if(single)
+        return 0;
     proc_wake_threads(p);
     while(1) {
         f = sched_lock_irqsave();
@@ -1128,7 +1111,6 @@ static int exec_single_thread(process_t *p) {
             m->state = PROC_STOPPED;
             others = 0;
         }
-        p->exec_thread = others ? t : NULL;
         int killed = p->killed;
         sched_unlock_irqrestore(f);
         if(others == 0) {
@@ -1136,13 +1118,18 @@ static int exec_single_thread(process_t *p) {
             return 0;
         }
         if(killed) {
-            f = sched_lock_irqsave();
-            p->exec_thread = NULL;
-            sched_unlock_irqrestore(f);
+            exec_done(p);
             return -EINTR;
         }
         sleep_ms(1);
     }
+}
+
+// The exec failed: the old program goes on
+static void exec_done(process_t *p) {
+    uint64_t f = sched_lock_irqsave();
+    p->exec_thread = NULL;
+    sched_unlock_irqrestore(f);
 }
 
 /*
@@ -1246,31 +1233,15 @@ int start_kernel_proc(char *name, void *addr) {
  * sees it (no other CPU may ever run it)
  */
 int start_kernel_proc_ex(char *name, void *addr, int idle_cpu) {
-    process_t *proc = (process_t *) kmalloc(sizeof(process_t));
+    process_t *proc = process_new(name, NULL, NULL);
     if(proc == NULL)
         return PROC_STOPPED;
-    proc_init_struct(proc);
-    strncpy(proc->name, name, sizeof(proc->name) - 1);
-    proc->state = PROC_NEW;
-    proc->pdir = NULL;      // kernel processes use the kernel address space
-    proc->start_ticks = get_total_ticks();
-    proc->thread_list = create_thread();
-    if(proc->thread_list == NULL) {
-        kfree(proc);
-        return PROC_STOPPED;
-    }
     thread_t *thread = proc->thread_list;
-    thread->main = 1;
-    thread->parent = (void *) proc;
     thread->eip = (uintptr_t) addr;
     // Kernel threads run on their kernel stack (8 bytes below the top, like after a call)
     thread->esp = thread->stack_kernel_limit - 8;
     thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 0, 0, 0);
     
-    proc->pdir = get_kern_directory();
-    proc->threads = 1;
-    thread->state = PROC_ACTIVE;
-    proc->state = PROC_ACTIVE;
     proc->pgid = thread->pid;
     if(idle_cpu >= 0) {
         proc->idle = 1;
@@ -1278,8 +1249,7 @@ int start_kernel_proc_ex(char *name, void *addr, int idle_cpu) {
         thread->last_cpu = idle_cpu;
     }
     
-    sched_add_proc(proc);
-    return thread->pid;
+    return process_launch(proc);
 }
 
 /**
@@ -1298,7 +1268,7 @@ int proc_state(int id) {
  * Console and kernel threads: they can't be killed
  */
 int proc_is_kernel(process_t *proc) {
-    return proc->pdir == get_kern_directory() || proc->pdir == NULL;
+    return proc->as == NULL;
 }
 
 /**
