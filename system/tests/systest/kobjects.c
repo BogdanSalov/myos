@@ -14,6 +14,8 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <pthread.h>
+#include <sys/syscall.h>
+#include <futex.h>
 #include <libsys.h>
 #include <handle.h>
 #include <net/if.h>
@@ -761,6 +763,111 @@ static void test_vmo() {
     check("vmo: 64 MB object mapped whole, last byte shared", ok);
 }
 
+// A mapping written all the time while the main thread takes snapshots of it
+typedef struct {
+    volatile uint32_t *words;       // one per page, counted up together
+    volatile int stop, lost;
+} snap_writer_t;
+#define SNAP_PAGES 16
+
+static void *snap_writer(void *arg) {
+    snap_writer_t *w = arg;
+    for(uint32_t n = 1; !w->stop; n++) {
+        for(int i = 0; i < SNAP_PAGES; i++) {
+            if(w->words[i * 1024] != n - 1)
+                w->lost++;
+            w->words[i * 1024] = n;
+        }
+    }
+    return NULL;
+}
+
+static mx_handle_t snapshot(mx_handle_t h, uint64_t off, uint64_t len) {
+    mx_handle_t c = 0;
+    mx_status_t st = mx_vmo_create_child(h, MX_VMO_CHILD_SNAPSHOT, off, len, &c);
+    return st == MX_OK ? c : st;
+}
+
+static void test_vmo_snapshot() {
+    char buf[16];
+    uint64_t size = 0;
+    int v = new_vmo(10000, 0);
+    char *m = map(v, 3 * 4096, RW, 0), *m2 = map(v, 3 * 4096, MX_VM_PERM_READ, 0);
+    if(m == NULL || m2 == NULL) {
+        check("vmo snapshot: map", 0);
+        return;
+    }
+    strcpy(m, "one");
+    strcpy(m + 4096, "two");
+    int c = snapshot(v, 0, 10000);
+    char *cm = map(c, 3 * 4096, RW, 0);
+    check("vmo snapshot: has the contents and the size", cm != NULL && strcmp(cm, "one") == 0 &&
+          strcmp(cm + 4096, "two") == 0 && cm[8192] == 0 && mx_vmo_get_size(c, &size) == 0 && size == 10000);
+    if(cm == NULL)
+        return;
+    m[0] = 'O';                     // through a mapping made before
+    m[8192] = 'x';                  // a page that wasn't there yet
+    check("vmo snapshot: writes to the original stay there, all its mappings see them",
+          strcmp(cm, "one") == 0 && cm[8192] == 0 && strcmp(m2, "One") == 0 && m2[8192] == 'x');
+    cm[4096] = 'T';
+    check("vmo snapshot: writes to the copy too", strcmp(m + 4096, "two") == 0 && strcmp(cm + 4096, "Two") == 0);
+    int cc = snapshot(c, 4096, 4096);
+    vmo_wr(c, "2", 4096, 1);
+    check("vmo snapshot: of a snapshot, from an offset, against mx_vmo_write",
+          vmo_rd(cc, buf, 0, 16) == 16 && strcmp(buf, "Two") == 0 && strcmp(cm + 4096, "2wo") == 0);
+    mx_handle_close(cc);
+
+    int nodup = dup_h(v, MX_RIGHT_READ | MX_RIGHT_MAP);
+    check("vmo snapshot: options, range and rights checked",
+          mx_vmo_create_child(v, 0, 0, 4096, &cc) == MX_ERR_INVALID_ARGS &&
+          snapshot(v, 100, 4096) == MX_ERR_INVALID_ARGS && snapshot(v, 0, 100) == MX_ERR_INVALID_ARGS &&
+          snapshot(v, 4096, 10000) == MX_ERR_INVALID_ARGS && snapshot(nodup, 0, 4096) == MX_ERR_ACCESS_DENIED);
+    mx_handle_close(nodup);
+
+    // A futex word whose page is replaced while another process waits on it
+    int *word = (int *) (m + 64);
+    int pid = fork();
+    if(pid == 0) {
+        struct timespec ts = { 5, 0 };
+        exit(syscall(SYS_futex, word, FUTEX_WAIT, 0, &ts, NULL, 0) == 0 ? 0 : 1);
+    }
+    sleep_ms(100);
+    cc = snapshot(v, 0, 4096);
+    *word = 1;
+    int woke = (int) syscall(SYS_futex, word, FUTEX_WAKE, 1, NULL, NULL, 0);
+    check("vmo snapshot: a shared futex still wakes its waiter", woke == 1 && wait_status(pid) == 0);
+    mx_handle_close(cc);
+    munmap(m, 3 * 4096);
+    munmap(m2, 3 * 4096);
+    munmap(cm, 3 * 4096);
+    mx_handle_close(c);
+    mx_handle_close(v);
+
+    // Taken while another thread writes: never changes later, no write is lost
+    v = new_vmo(SNAP_PAGES * 4096, 0);
+    snap_writer_t w = { .words = (volatile uint32_t *) map(v, SNAP_PAGES * 4096, RW, 0) };
+    pthread_t t;
+    pthread_create(&t, NULL, snap_writer, &w);
+    int same = 1;
+    for(int i = 0; i < 200; i++) {
+        uint32_t first[SNAP_PAGES], again;
+        c = snapshot(v, 0, SNAP_PAGES * 4096);
+        for(int j = 0; j < SNAP_PAGES; j++)
+            same &= vmo_rd(c, &first[j], j * 4096, 4) == 4;
+        if(i % 20 == 0)
+            sleep_ms(2);
+        for(int j = 0; j < SNAP_PAGES; j++)
+            same &= vmo_rd(c, &again, j * 4096, 4) == 4 && again == first[j];
+        mx_handle_close(c);
+    }
+    w.stop = 1;
+    pthread_join(t, NULL);
+    check("vmo snapshot: 200 taken under a writing thread stay as they were", same);
+    check("vmo snapshot: ... and it loses no write", w.lost == 0);
+    munmap((void *) w.words, SNAP_PAGES * 4096);
+    mx_handle_close(v);
+}
+
 
 /* ------------------------------------------------------------------------- */
 /* Surfaces and the VMO <-> fd bridge                                        */
@@ -1250,6 +1357,7 @@ void test_kobjects(char *self, check_fn chk) {
     test_channel_cycle_race();
     test_wait_cancel();
     test_vmo();
+    test_vmo_snapshot();
     test_surface();
     test_libsys_helpers();
     test_registry();

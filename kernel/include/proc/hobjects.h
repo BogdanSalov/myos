@@ -4,6 +4,7 @@
 #include <types.h>
 #include <proc/kobject.h>
 #include <fs/vfs.h>
+#include <mm/memobj.h>
 
 /*
  * Object types behind handles besides the event (kernel/include/shared/handle.h):
@@ -24,6 +25,7 @@ uint64_t sys_vmo_create(uint64_t size, uint64_t flags);
 uint64_t sys_vmo_read(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
 uint64_t sys_vmo_write(uint64_t h, uint64_t buf, uint64_t off, uint64_t len);
 uint64_t sys_vmo_get_size(uint64_t h, uint64_t size);
+uint64_t sys_vmo_create_child(uint64_t h, uint64_t options, uint64_t off, uint64_t len);
 uint64_t sys_vmo_map(uint64_t h, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t off);
 
 /* Surface and Window are lightweight resource objects; rendering remains in
@@ -38,11 +40,12 @@ uint64_t vmo_object_size(kobject_t *o);
  */
 int64_t vmo_new_device(uint64_t phys, uint64_t size, int wc, kobject_t *owner, uint32_t rights);
 int64_t vmo_new_contiguous(uint64_t size, uint64_t max_addr);
-// The pages of VMO o stay until vfs_close of the result (NULL: device memory);
-// vmo_page: the address of one, allocated now if it wasn't used yet (0: no
-// memory, or past the end)
-vfile_t *vmo_hold_pages(kobject_t *o);
-uint64_t vmo_page(vfile_t *f, uint64_t index);
+// The memory of VMO o with its pages pinned until vmo_unpin (memobj_pinned_page
+// gives them). NULL: device memory
+memobj_t *vmo_pin(kobject_t *o);
+void vmo_unpin(memobj_t *m);
+// Allocates the pages of the first size bytes of VMO o now. 0 or -ENOMEM
+int vmo_commit(kobject_t *o, uint64_t size);
 uint64_t sys_surface_create(uint64_t vmo, uint64_t width, uint64_t height, uint64_t stride, uint64_t format);
 uint64_t sys_surface_get_vmo(uint64_t surface, uint64_t rights);
 uint64_t sys_surface_info(uint64_t surface, uint64_t info);

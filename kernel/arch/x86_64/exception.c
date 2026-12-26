@@ -62,8 +62,10 @@ void exception_handler(struct regs *r) {
     if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
        proc_stack_fault(get_page_directory(), get_cr2()))
         return;
-    // First touch of an anonymous mmap page: a zeroed page now, try again
-    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
+    // First touch of an mmap page, or a write to a page of an object that is
+    // still read only: mapped now, try again
+    if(r->int_no == 14 && get_cr2() < USER_SPACE_END &&
+       (!(r->error & 1) || ((r->error & 2) && get_cr2() >= MMAP_BASE)) &&
        mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
         return;
     /*

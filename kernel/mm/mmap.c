@@ -25,14 +25,20 @@
  *                      the others' writes at once and nothing is written back.
  *                      Only the pages inside the file when it is mapped (an
  *                      access after its end faults): ftruncate first
+ *  object              a memory object (mm/memobj.h: a VMO), PAGE_OBJECT: the
+ *                      pages it has are mapped at once, the others on the first
+ *                      touch. fork maps the same object. Its pages are only
+ *                      borrowed: the object knows its areas and takes a page out
+ *                      of them before it frees it
  *
- * Only the process itself changes its list (one thread per program), so the
- * work that may wait (reading or writing a file) runs without a lock; mmap_lock
- * protects the list against the readers that are not the process: the page
- * fault handler and /proc/<pid>/maps. Order: sched_lock, then mmap_lock.
+ * The lists change under the mm_lock of the process, so the work that may wait
+ * (reading or writing a file) runs without a spinlock; mmap_lock protects them
+ * against the readers without it: the page fault handler, /proc/<pid>/maps and
+ * the objects. Order: sched_lock, then mmap_lock.
  */
 
 #include <mm/mmap.h>
+#include <mm/memobj.h>
 #include <proc/mutex.h>
 #include <mm/arch_memory.h>
 #include "vma_index.h"
@@ -49,7 +55,6 @@
 #include <shared/sys/mman.h>
 
 OBJECT_CACHE(vma_cache, vm_area_t);
-static spinlock_t mmap_lock = SPINLOCK_INIT("mmap");
 
 #define PAGE_MASK_LOW   ((uint64_t) PAGE_SIZE - 1)
 
@@ -74,15 +79,50 @@ static uint64_t page_flags(int prot) {
     return f;
 }
 
+// The area a joins, leaves the list of its object (mmap_lock held)
+static void link_area(vm_area_t *a) {
+    a->obj_next = a->obj->areas;
+    a->obj_link = &a->obj->areas;
+    if(a->obj_next)
+        a->obj_next->obj_link = &a->obj_next;
+    a->obj->areas = a;
+}
+
+static void unlink_area(vm_area_t *a) {
+    *a->obj_link = a->obj_next;
+    if(a->obj_next)
+        a->obj_next->obj_link = a->obj_link;
+}
+
+/**
+ * Lets go of what an area has: its file or its object (whose pages are not
+ * mapped there any more), and the area
+ */
+static void put_area(vm_area_t *a) {
+    if(a->file)
+        vfs_close(a->file);
+    if(a->obj) {
+        uint64_t f = spin_lock_irqsave(&mmap_lock);
+        unlink_area(a);
+        spin_unlock_irqrestore(&mmap_lock, f);
+        memobj_put(a->obj);
+    }
+    object_free(&vma_cache, a);
+}
+
 /**
  * Splits a at addr (inside it) using the free node n: a keeps the lower part
  */
 static void split_area(vm_area_t *a, uint64_t addr, vm_area_t *n) {
     *n = *a;
     n->start = addr;
-    if(a->file)
+    if(a->file || a->obj)
         n->off += addr - a->start;
     vfs_dup(a->file);
+    if(a->obj) {
+        memobj_get(a->obj);
+        link_area(n);
+    }
     a->end = addr;
     a->next = n;
 }
@@ -157,9 +197,57 @@ static int write_back(vm_area_t *a, page_dir_t *pdir, uint64_t from, uint64_t to
 
 static void free_area(vm_area_t *a, page_dir_t *pdir) {
     write_back(a, pdir, a->start, a->end);
-    if(a->file)
-        vfs_close(a->file);
-    object_free(&vma_cache, a);
+    if(a->obj && pdir)
+        vmm_unmap_range(pdir, a->start, a->end);
+    put_area(a);
+}
+
+/**
+ * Maps the pages the object of a has already (the others come on the first
+ * touch). 0 or -ENOMEM (nothing left mapped)
+ */
+static int map_object(vm_area_t *a) {
+    uint64_t flags = page_flags(a->prot) | PAGE_OBJECT;
+    int ok = 1;
+    for(uint64_t v = a->start; v < a->end && ok; ) {
+        uint64_t f = spin_lock_irqsave(&mmap_lock);
+        for(int i = 0; i < MEMOBJ_CHUNK && v < a->end && ok; i++, v += PAGE_SIZE) {
+            uint64_t phys;
+            int r = memobj_lookup(a->obj, (a->off + (v - a->start)) / PAGE_SIZE, &phys);
+            if(r >= 0)
+                ok = vmm_map_phys(a->pdir, v, phys, r ? flags : flags & ~(uint64_t) PAGE_RW);
+        }
+        spin_unlock_irqrestore(&mmap_lock, f);
+    }
+    if(!ok)
+        vmm_unmap_range(a->pdir, a->start, a->end);
+    return ok ? 0 : -ENOMEM;
+}
+
+// The part of [first, first + n) (pages of the object) that a maps: its addresses
+static int area_part(vm_area_t *a, uint64_t first, uint64_t n, uint64_t *start, uint64_t *end) {
+    uint64_t at = a->off / PAGE_SIZE, pages = (a->end - a->start) / PAGE_SIZE;
+    uint64_t lo = first > at ? first : at;
+    uint64_t hi = first + n < at + pages ? first + n : at + pages;
+    if(lo >= hi)
+        return 0;
+    *start = a->start + (lo - at) * PAGE_SIZE;
+    *end = a->start + (hi - at) * PAGE_SIZE;
+    return 1;
+}
+
+void memobj_unmap_page(memobj_t *o, uint64_t index) {
+    uint64_t start, end;
+    for(vm_area_t *a = o->areas; a; a = a->obj_next)
+        if(area_part(a, index, 1, &start, &end))
+            vmm_unmap_object_page(a->pdir, start);
+}
+
+void memobj_write_protect(memobj_t *o, uint64_t first, uint64_t n) {
+    uint64_t start, end;
+    for(vm_area_t *a = o->areas; a; a = a->obj_next)
+        if(area_part(a, first, n, &start, &end))
+            vmm_protect_object_range(a->pdir, start, end);
 }
 
 /**
@@ -172,9 +260,14 @@ static int populate(vm_area_t *a, page_dir_t *pdir) {
     if(a->flags & VMA_DEVICE) {
         uint64_t phys;
         int wc = 0;
-        int r = a->file->vn->fops->mmap(a->file, a->off, len, &phys, &wc);
-        if(r < 0)
-            return r;
+        if(a->obj) {
+            phys = a->obj->phys + a->off;
+            wc = a->obj->wc;
+        } else {
+            int r = a->file->vn->fops->mmap(a->file, a->off, len, &phys, &wc);
+            if(r < 0)
+                return r;
+        }
         flags |= PAGE_DEVICE | vmm_cache_flags(wc);
         for(uint64_t i = 0; i < len; i += PAGE_SIZE) {
             if(!vmm_map_phys(pdir, a->start + i, (phys & ~PAGE_MASK_LOW) + i, flags)) {
@@ -184,6 +277,8 @@ static int populate(vm_area_t *a, page_dir_t *pdir) {
         }
         return 0;
     }
+    if(a->obj)
+        return map_object(a);
     if(a->flags & VMA_PAGES) {
         flags |= PAGE_SHARED;
         for(uint64_t i = 0; i < len; i += PAGE_SIZE) {
@@ -307,13 +402,15 @@ static int check_range(uint64_t addr, uint64_t len, uint64_t *end) {
 
 static int do_mmap_unmap(uint64_t addr, uint64_t len);
 
-static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file, uint64_t off) {
+// file or obj (or none of them: anonymous)
+static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file, memobj_t *obj,
+                           uint64_t off) {
     process_t *p = user_proc();
     if(p == NULL)
         return -EPERM;
     int type = flags & (MAP_SHARED | MAP_PRIVATE);
     if(len == 0 || len > MMAP_MAX_LEN || (off & PAGE_MASK_LOW) || (prot & ~7) ||
-       (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS)) ||
+       (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | VMA_READONLY)) ||
        (type != MAP_SHARED && type != MAP_PRIVATE))
         return -EINVAL;
     len = (len + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
@@ -324,7 +421,11 @@ static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfi
     }
 
     int area_flags = flags & (MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS);
-    if(flags & MAP_ANONYMOUS) {
+    if(obj) {
+        area_flags |= flags & VMA_READONLY;
+        if(obj->phys)
+            area_flags |= VMA_DEVICE;
+    } else if(flags & MAP_ANONYMOUS) {
         file = NULL;
         off = 0;
     } else {
@@ -348,6 +449,13 @@ static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfi
                 return -EACCES;
             if(type == MAP_SHARED && (prot & PROT_WRITE) && !(file->mode & VFS_WRITE))
                 return -EACCES;
+            if(type == MAP_SHARED && file->vn->fops->memobj) {
+                // The descriptor of a VMO: the object, like mx_vmo_map
+                obj = file->vn->fops->memobj(file);
+                if(!(file->mode & VFS_WRITE))
+                    area_flags |= VMA_READONLY;
+                file = NULL;
+            }
         }
     }
     if(p->vma_count >= MMAP_MAX_AREAS)
@@ -379,10 +487,19 @@ static int64_t do_mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfi
     a->flags = area_flags;
     a->file = file;
     a->off = off;
+    a->pdir = p->pdir;
+    if(obj) {
+        // Before its pages are mapped: the object has to find them
+        a->obj = memobj_get(obj);
+        uint64_t f = spin_lock_irqsave(&mmap_lock);
+        link_area(a);
+        spin_unlock_irqrestore(&mmap_lock, f);
+    }
     // The pages (the list doesn't have the area yet: a fault there is not ours)
     int r = populate(a, p->pdir);
     if(r < 0) {
-        object_free(&vma_cache, a);
+        a->file = NULL;         // no reference yet
+        put_area(a);
         return r;
     }
     vfs_dup(file);
@@ -429,9 +546,7 @@ static int do_mmap_unmap(uint64_t addr, uint64_t len) {
         write_back(list, p->pdir, list->start, list->end);
         vmm_unmap_range(p->pdir, list->start, list->end);
         free_empty_tables(p->pdir, list->start, list->end);
-        if(list->file)
-            vfs_close(list->file);
-        object_free(&vma_cache, list);
+        put_area(list);
         list = next;
     }
     return 0;
@@ -473,9 +588,11 @@ static int do_mmap_protect(uint64_t addr, uint64_t len, int prot) {
         return r;
     // A shared file or a device opened read only can't become writable
     for(vm_area_t *a = p->mmaps; a && a->start < end; a = a->next) {
-        if(a->end <= addr || a->file == NULL)
+        if(a->end <= addr)
             continue;
-        if((prot & PROT_WRITE) && ((a->flags & MAP_SHARED) || (a->flags & VMA_DEVICE)) &&
+        if((prot & PROT_WRITE) && (a->flags & VMA_READONLY))
+            return -EACCES;
+        if(a->file && (prot & PROT_WRITE) && ((a->flags & MAP_SHARED) || (a->flags & VMA_DEVICE)) &&
            !(a->file->mode & VFS_WRITE))
             return -EACCES;
     }
@@ -540,8 +657,14 @@ int mmap_fault(page_dir_t *pdir, uint64_t addr, int write) {
     int ok = 0;
     uint64_t f = spin_lock_irqsave(&mmap_lock);
     vm_area_t *a = vma_find(p, page);
-    if(a && a->file == NULL && !(a->flags & MAP_SHARED) &&
-       (a->prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) && (!write || (a->prot & PROT_WRITE))) {
+    int allowed = a && (a->prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) && (!write || (a->prot & PROT_WRITE));
+    if(allowed && a->obj && !(a->flags & VMA_DEVICE)) {
+        uint64_t phys;
+        int r = memobj_page(a->obj, (a->off + (page - a->start)) / PAGE_SIZE, write, &phys);
+        uint64_t flags = page_flags(a->prot) | PAGE_OBJECT;
+        if(r >= 0)
+            ok = vmm_map_phys(pdir, page, phys, r ? flags : flags & ~(uint64_t) PAGE_RW);
+    } else if(allowed && a->file == NULL && !(a->flags & MAP_SHARED)) {
         uint64_t *pte = vmm_pte(pdir, page);
         // There already: another thread touched it first on another CPU (try again),
         // or the fault has another reason (rights)
@@ -564,7 +687,14 @@ int mmap_fork(process_t *parent, process_t *child) {
         }
         *n = *a;
         n->next = NULL;
+        n->pdir = child->pdir;
         vfs_dup(n->file);
+        if(n->obj) {
+            memobj_get(n->obj);
+            uint64_t f = spin_lock_irqsave(&mmap_lock);
+            link_area(n);
+            spin_unlock_irqrestore(&mmap_lock, f);
+        }
         *tail = n;
         tail = &n->next;
     }
@@ -607,10 +737,25 @@ int mmap_info(process_t *p, vm_area_info_t *out, int max) {
             strncpy(out[n].fs, a->file->vn->mnt->fsname, sizeof(out[n].fs) - 1);
             out[n].fs[sizeof(out[n].fs) - 1] = 0;
             out[n].ino = a->file->vn->ino;
+        } else if(a->obj) {
+            strcpy(out[n].fs, "vmo");
+            out[n].ino = a->obj->id;
         }
     }
     spin_unlock_irqrestore(&mmap_lock, f);
     return n;
+}
+
+int mmap_object_at(process_t *p, uint64_t addr, memobj_t **obj, uint64_t *off) {
+    uint64_t f = spin_lock_irqsave(&mmap_lock);
+    vm_area_t *a = vma_find(p, addr);
+    int found = a && a->obj;
+    if(found) {
+        *obj = a->obj;
+        *off = a->off + (addr - a->start);
+    }
+    spin_unlock_irqrestore(&mmap_lock, f);
+    return found;
 }
 
 /*
@@ -651,8 +796,20 @@ int64_t mmap_map(uint64_t addr, uint64_t len, int prot, int flags, vfile_t *file
     process_t *p = user_proc();
     if(p == NULL)
         return -EPERM;
+    if(flags & VMA_READONLY)
+        return -EINVAL;
     mutex_lock(&p->mm_lock);
-    int64_t r = do_mmap_map(addr, len, prot, flags, file, off);
+    int64_t r = do_mmap_map(addr, len, prot, flags, file, NULL, off);
+    mutex_unlock(&p->mm_lock);
+    return r;
+}
+
+int64_t mmap_map_object(uint64_t addr, uint64_t len, int prot, int flags, memobj_t *obj, uint64_t off) {
+    process_t *p = user_proc();
+    if(p == NULL)
+        return -EPERM;
+    mutex_lock(&p->mm_lock);
+    int64_t r = do_mmap_map(addr, len, prot, MAP_SHARED | flags, NULL, obj, off);
     mutex_unlock(&p->mm_lock);
     return r;
 }
