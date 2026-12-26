@@ -181,8 +181,8 @@ int preemptible();              // the scheduler may switch now
 // TLB of the kernel half: flushed on every CPU (IPI to the others). A CPU that
 // waits with the interrupts off (spinlocks) answers through tlb_poll
 void tlb_flush_kernel(uint64_t addr);
-// User pages [start, end) of address space pdir: flushed on the other CPUs that
-// have it in CR3 (threads of one process); more than a page: their whole user TLB
+// User pages [start, end) of address space pdir: flushed on every CPU that has it
+// in CR3 (threads of one process), this one too; many pages: the whole user TLB
 void tlb_flush_user(void *pdir, uint64_t start, uint64_t end);
 #define TLB_ALL_USER    1       // tlb_addr: reload CR3 instead of one invlpg
 void tlb_poll();

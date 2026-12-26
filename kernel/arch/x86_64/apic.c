@@ -89,6 +89,10 @@ void lapic_write(uint32_t reg, uint32_t v) {
 // Sends an IPI: low = the ICR low word (vector, delivery, shorthand), dest = APIC id
 static void lapic_icr(uint32_t dest, uint32_t low) {
     if(x2apic) {
+        // Unlike the memory mapped ICR, this wrmsr doesn't wait for earlier
+        // stores: without the fences the other CPU may take the interrupt
+        // before it can see what the IPI is about (tlb_pending)
+        asm volatile("mfence; lfence" : : : "memory");
         msr_write(X2APIC_MSR(LAPIC_ICR_LOW), ((uint64_t) dest << 32) | low);
         return;
     }

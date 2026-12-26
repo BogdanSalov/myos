@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
+#include <setjmp.h>
+#include <sys/random.h>
 #include <time.h>
 #include <errno.h>
 #include <sys/mman.h>
@@ -452,6 +454,199 @@ static void *page_writer(void *arg) {
     return NULL;
 }
 
+/*
+ * Address space changes while the other threads of the program run on other
+ * CPUs. Each part runs in a child of its own and returns 0 if all went well
+ */
+#define MM_PAGES 16
+static volatile int *mm_page;
+static volatile int mm_stop, mm_phase, mm_acks, mm_failed;
+static __thread sigjmp_buf mm_env;
+
+static void mm_fault(int sig) {
+    (void) sig;
+    siglongjmp(mm_env, 1);
+}
+
+// Reads or writes a word of page p: 0 if that faults
+static int mm_touch(int p, int write) {
+    if(sigsetjmp(mm_env, 1))
+        return 0;
+    if(write)
+        mm_page[p * 1024] = 7;
+    else
+        (void) mm_page[p * 1024];
+    return 1;
+}
+
+static void mm_pin(int tid, int cpu) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    sched_setaffinity(tid, sizeof(set), &set);
+}
+
+// Owns one word of every page: only this thread changes it. Also through a
+// system call: a page shared by fork meanwhile is no reason for EFAULT
+static void *mm_owner(void *arg) {
+    int id = (int) (long) arg, mine = 0;
+    while(!mm_stop) {
+        mine++;
+        for(int p = 0; p < MM_PAGES; p++) {
+            volatile int *w = &mm_page[p * 1024 + id * 16];
+            if(*w != mine - 1)
+                mm_failed = 1;
+            *w = mine;
+            if(getrandom((void *) (w + 1), 4, 0) != 4)
+                mm_failed = 1;
+        }
+    }
+    return NULL;
+}
+
+static int mm_fork() {
+    pthread_t t[3];
+    size_t size = 8 << 20;      // the longer fork walks, the more can go wrong
+    mm_page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for(size_t i = 0; i < size / 4; i += 1024)
+        mm_page[i] = 0;
+    for(int i = 0; i < 3; i++)
+        pthread_create(&t[i], NULL, mm_owner, (void *) (long) i);
+    for(long end = now_ms() + 1500; now_ms() < end; ) {
+        int pid = fork();
+        if(pid == 0)
+            _exit(0);
+        wait_status(pid);
+    }
+    mm_stop = 1;
+    for(int i = 0; i < 3; i++)
+        pthread_join(t[i], NULL);
+    return mm_failed;
+}
+
+// Odd phases: loads the pages into the TLB. Even: they are unmapped, must fault
+static void *mm_reader(void *arg) {
+    mm_pin(0, (int) (long) arg);
+    for(int seen = 0; ; ) {
+        while(mm_phase == seen)
+            if(mm_stop)
+                return NULL;
+            else
+                sched_yield();
+        seen = mm_phase;
+        for(int p = 0; p < MM_PAGES; p++)
+            if(mm_touch(p, 0) != (seen & 1))
+                mm_failed = 1;
+        __atomic_add_fetch(&mm_acks, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+// Moves the unmapping thread between the CPUs of the readers
+static void *mm_mover(void *arg) {
+    (void) arg;
+    mm_pin(0, 2);
+    for(int i = 0; !mm_stop; i++) {
+        mm_pin(getpid(), i & 1);
+        for(volatile int n = 0; n < 20000; n++)
+            ;
+    }
+    return NULL;
+}
+
+static void mm_next_phase() {
+    mm_acks = 0;
+    mm_phase++;
+    while(mm_acks < 2)
+        sched_yield();
+}
+
+static int mm_unmap() {
+    pthread_t t[3];
+    size_t size = 30 << 20;     // mostly holes: a long walk between two flushes
+    for(long i = 0; i < 3; i++)
+        pthread_create(&t[i], NULL, i < 2 ? mm_reader : mm_mover, (void *) i);
+    for(long end = now_ms() + 1500; now_ms() < end; ) {
+        mm_page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for(int p = 0; p < MM_PAGES; p++)
+            mm_page[p * 1024] = 1;
+        for(size_t i = 2 << 20; i < size; i += 2 << 20)
+            mm_page[i / 4] = 1;
+        mm_next_phase();
+        munmap((void *) mm_page, size);
+        mm_next_phase();
+    }
+    mm_stop = 1;
+    for(int i = 0; i < 3; i++)
+        pthread_join(t[i], NULL);
+    return mm_failed;
+}
+
+#define COW_PAGES 256
+static void *mm_cow_writer(void *arg) {
+    (void) arg;
+    for(int seen = 0; ; ) {
+        while(mm_phase == seen)
+            if(mm_stop)
+                return NULL;
+        seen = mm_phase;
+        for(int p = 0; p < 2 * COW_PAGES; p++)
+            mm_touch(p % COW_PAGES, 1);
+        mm_acks = seen;
+    }
+}
+
+static int mm_cow() {
+    pthread_t t;
+    pthread_create(&t, NULL, mm_cow_writer, NULL);
+    for(long end = now_ms() + 1500, n = 0; now_ms() < end; n++) {
+        mm_page = mmap(NULL, COW_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for(int p = 0; p < COW_PAGES; p++)
+            mm_page[p * 1024] = 1;
+        int fds[2];
+        char c;
+        pipe(fds);
+        int pid = fork();       // the child keeps the pages shared
+        if(pid == 0) {
+            close(fds[1]);
+            read(fds[0], &c, 1);
+            _exit(0);
+        }
+        mm_phase++;
+        for(volatile int i = 0; i < n % 40 * 500; i++)
+            ;
+        munmap((void *) mm_page, COW_PAGES * 4096);
+        while(mm_acks != mm_phase)
+            sched_yield();
+        for(int p = 0; p < COW_PAGES; p++)
+            mm_failed |= mm_touch(p, 0);
+        close(fds[0]);
+        close(fds[1]);
+        wait_status(pid);
+    }
+    mm_stop = 1;
+    pthread_join(t, NULL);
+    return mm_failed;
+}
+
+static int mm_child(int (*part)()) {
+    int pid = fork();
+    if(pid == 0) {
+        signal(SIGSEGV, mm_fault);
+        exit(part());
+    }
+    return wait_status(pid);
+}
+
+static void test_mm_races() {
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if(cpus < 2)
+        return;
+    check("fork while other threads write: no write is lost, no EFAULT", mm_child(mm_fork) == 0);
+    check("munmap during copy-on-write faults: no page comes back", mm_child(mm_cow) == 0);
+    if(cpus > 2)
+        check("munmap by a thread that changes CPUs: no stale TLB entry", mm_child(mm_unmap) == 0);
+}
+
 static void test_processes(char *self) {
     // exit() in one thread ends every thread
     int pid = fork();
@@ -688,4 +883,5 @@ void test_threads(char *self, check_fn chk) {
     test_files_threads();
     test_clone_heap();
     test_processes(self);
+    test_mm_races();
 }

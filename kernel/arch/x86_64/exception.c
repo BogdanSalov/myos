@@ -52,10 +52,25 @@ void exception_handler(struct regs *r) {
     if(!user && !sched_on)
         goto report;
 
+    // Write to a copy-on-write page (after fork): the page is copied, try again
+    // (also when the kernel writes into it for the program in a system call)
+    if(r->int_no == 14 && (r->error & 3) == 3 && get_cr2() < USER_SPACE_END &&
+       vmm_cow_fault(get_page_directory(), get_cr2()))
+        return;
+    // Page not present in the room of the user stack: the stack grows, try again
+    // (also when the kernel touches it for the program in a system call)
+    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
+       proc_stack_fault(get_page_directory(), get_cr2()))
+        return;
+    // First touch of an anonymous mmap page: a zeroed page now, try again
+    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
+       mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
+        return;
     /*
      * A fault in the actual copy_{to,from}_user instruction range is an
-     * invalid user buffer, not a fatal kernel bug. Restrict the fixup to that
-     * range so an unrelated interrupt-handler fault cannot consume it.
+     * invalid user buffer, not a fatal kernel bug. After the cases above: the
+     * buffer was checked, but a fork in another thread may have made its page
+     * copy-on-write since. Restrict the fixup to that range so an unrelated interrupt-handler fault cannot consume it.
      */
     if(!user && r->int_no == 14) {
         uintptr_t rip = (uintptr_t) r->rip;
@@ -75,20 +90,6 @@ void exception_handler(struct regs *r) {
         }
     }
     
-    // Write to a copy-on-write page (after fork): the page is copied, try again
-    // (also when the kernel writes into it for the program in a system call)
-    if(r->int_no == 14 && (r->error & 3) == 3 && get_cr2() < USER_SPACE_END &&
-       vmm_cow_fault(get_page_directory(), get_cr2()))
-        return;
-    // Page not present in the room of the user stack: the stack grows, try again
-    // (also when the kernel touches it for the program in a system call)
-    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
-       proc_stack_fault(get_page_directory(), get_cr2()))
-        return;
-    // First touch of an anonymous mmap page: a zeroed page now, try again
-    if(r->int_no == 14 && !(r->error & 1) && get_cr2() < USER_SPACE_END &&
-       mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
-        return;
     // A program error is a signal: the program may catch it
     int sig = 0;
     if(user) {

@@ -219,6 +219,10 @@ static void tlb_ipi(struct regs *r) {
 
 static int tlb_ipi_installed = 0;
 
+// No answer for this long: the CPU is stuck. Like a spinlock (spinlock.c): a
+// virtual CPU may get no time from a busy host for more than a second
+#define TLB_ACK_SECONDS 5
+
 /*
  * Asks the other CPUs to flush addr (TLB_ALL_USER: their whole user TLB) and
  * waits until they did. pdir NULL: every CPU (the kernel half is in every
@@ -255,6 +259,7 @@ static void tlb_shootdown(uint64_t addr, void *pdir, unsigned pages) {
     uint64_t start = rdtsc(), cycles = tsc_hz();
     if(!cycles)
         cycles = 4000000000ULL;
+    cycles *= TLB_ACK_SECONDS;
     for(int word = 0; word < (ncpus + 63) / 64; word++) {
         unsigned long bits = targets.bits[word];
         while(bits) {
@@ -277,18 +282,33 @@ void tlb_flush_kernel(uint64_t addr) {
     tlb_shootdown(addr, NULL, 1);
 }
 
+// More pages than this: reloading CR3 is cheaper than one invlpg each
+#define TLB_FLUSH_PAGES 16
+
 /**
  * User pages [start, end) of the address space pdir changed (unmapped, made
- * read only, another frame): the other CPUs that run it (other threads of the
- * same process) flush them too. This CPU flushes its own entries itself.
+ * read only, another frame) or page tables of the range were taken out: every
+ * CPU that runs pdir flushes them, this one too. The caller must not count on
+ * an invlpg of its own: it may have moved here from another CPU since, and a
+ * switch between threads of one process keeps CR3 and the old entries.
  * Called after the page table change and before the old frames are freed
  */
 void tlb_flush_user(void *pdir, uint64_t start, uint64_t end) {
-    if(cpu_online_count() < 2 || end <= start)
+    if(end <= start)
         return;
     // The page table change must be visible before we look at the CR3s
     smp_mb();
     uint64_t f = irq_save();
+    start &= ~(uint64_t) (PAGE_SIZE - 1);
+    uint64_t pages = (end - start + PAGE_SIZE - 1) / PAGE_SIZE;
+    if(this_cpu_read(pdir) == pdir) {
+        if(pages <= TLB_FLUSH_PAGES) {
+            for(uint64_t i = 0; i < pages; i++)
+                flush_tlb(start + i * PAGE_SIZE);
+        } else {
+            load_pdbr(get_pdbr());
+        }
+    }
     cpu_t *me = this_cpu();
     int others = 0;
     for(int i = 0; i < ncpus && !others; i++)
@@ -298,9 +318,8 @@ void tlb_flush_user(void *pdir, uint64_t start, uint64_t end) {
         return;
     }
     // One IPI per CPU. Keep unrelated translations for short ranges.
-    uint64_t pages = (end - 1) / PAGE_SIZE - start / PAGE_SIZE + 1;
-    if(pages <= 16) {
-        tlb_shootdown(start & ~(uint64_t)(PAGE_SIZE - 1), pdir, pages);
+    if(pages <= TLB_FLUSH_PAGES) {
+        tlb_shootdown(start, pdir, pages);
     } else {
         tlb_shootdown(TLB_ALL_USER, pdir, 0);
     }

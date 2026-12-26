@@ -121,13 +121,10 @@ void *vmm_map_mmio(mm_addr_t phys, uint64_t size, int write_combining) {
  * its threads (those with its page directory in CR3)
  */
 static void flush_unmapped(page_dir_t *pdir, vmm_addr_t virt) {
-    if(virt >= HHDM_BASE) {
+    if(virt >= HHDM_BASE)
         tlb_flush_kernel(virt);
-    } else {
-        if(pdir == current_dir)
-            flush_tlb(virt);
+    else
         tlb_flush_user(pdir, virt, virt + PAGE_SIZE);
-    }
 }
 
 /** Returns the NX bit only when the processor has NX and EFER.NXE is active. */
@@ -371,11 +368,22 @@ void delete_address_space(page_dir_t *pml4) {
     page_table_free(pml4);
 }
 
+/*
+ * The rights and the frame of a mapped private page change under this lock
+ * (fork, copy-on-write, mprotect), and a page that became read only is flushed
+ * from the TLBs before the lock is let go. So whoever copies a page under it
+ * knows that no CPU still writes to the page through an old TLB entry.
+ * munmap doesn't take it: the entries change with cmpxchg, so an entry munmap
+ * cleared meanwhile stays empty. Lock order: cow_lock, then the pmm's
+ */
+static spinlock_t cow_lock = SPINLOCK_INIT("cow");
+
 /**
  * fork: a copy of the user part of an address space. The pages are not copied:
  * both address spaces map them read only (PAGE_COW) and the first write copies
  * the page (vmm_cow_fault). A page with too many owners is copied now.
- * The parent's TLB is flushed if it is the current address space.
+ * The parent's other threads go on running: each page table is done in one step
+ * for them (cow_lock).
  * Returns the new address space, NULL if there is no memory
  */
 page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
@@ -396,12 +404,14 @@ page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
                 if(!(pd[k] & PAGE_PRESENT) || (pd[k] & PAGE_HUGE))
                     continue;
                 uint64_t *pt = (uint64_t *) PHYS_TO_VIRT(pd[k] & PAGE_FRAME_MASK);
+                vmm_addr_t base = ((uint64_t) i << 39) | ((uint64_t) j << 30) | ((uint64_t) k << 21);
+                int protected = 0;
+                uint64_t irq = spin_lock_irqsave(&cow_lock);
                 for(int l = 0; l < 512; l++) {
                     uint64_t e = pt[l];
                     if(!(e & PAGE_PRESENT))
                         continue;
-                    vmm_addr_t virt = ((uint64_t) i << 39) | ((uint64_t) j << 30) |
-                                      ((uint64_t) k << 21) | ((uint64_t) l << 12);
+                    vmm_addr_t virt = base | ((uint64_t) l << 12);
                     uint64_t frame = e & PAGE_FRAME_MASK;
                     uint64_t flags = e & ~PAGE_FRAME_MASK & ~PAGE_ACCESSED & ~PAGE_DIRTY;
                     if(flags & PAGE_DEVICE) {
@@ -424,6 +434,7 @@ page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
                     } else if(pmm_ref((void *) frame)) {
                         // Shared: read only in both until one writes
                         if(flags & (PAGE_RW | PAGE_COW)) {
+                            protected |= (flags & PAGE_RW) != 0;
                             flags = (flags & ~PAGE_RW) | PAGE_COW;
                             pt[l] = frame | flags;
                         }
@@ -449,13 +460,13 @@ page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
                         }
                     }
                 }
+                // The parent's pages that became read only
+                if(protected)
+                    tlb_flush_user(parent, base, base + 0x200000);
+                spin_unlock_irqrestore(&cow_lock, irq);
             }
         }
     }
-    // The parent's pages that became read only (also for its other threads)
-    if(parent == current_dir)
-        load_pdbr(virt_to_phys(parent));
-    tlb_flush_user(parent, 0, USER_SPACE_END);
     if(!ok) {
         // The pages shared so far stay copy-on-write in the parent (it copies them,
         // or takes them back once the child's references are gone)
@@ -464,8 +475,6 @@ page_dir_t *vmm_fork_address_space(page_dir_t *parent) {
     }
     return child;
 }
-
-static spinlock_t cow_lock = SPINLOCK_INIT("cow");
 
 /**
  * A write to a copy-on-write page (by the program, or by the kernel for it):
@@ -478,38 +487,46 @@ int vmm_cow_fault(page_dir_t *pdir, vmm_addr_t virt) {
     virt &= ~(vmm_addr_t) (PAGE_SIZE - 1);
     uint64_t flags = spin_lock_irqsave(&cow_lock);
     uint64_t *pte = get_pte(pdir, virt, 0, 0);
-    if(pte == NULL || (*pte & (PAGE_PRESENT | PAGE_USER | PAGE_COW)) != (PAGE_PRESENT | PAGE_USER | PAGE_COW)) {
-        // Made writable already (an old TLB entry): try again
-        int ok = pte != NULL && (*pte & (PAGE_PRESENT | PAGE_RW | PAGE_USER)) == (PAGE_PRESENT | PAGE_RW | PAGE_USER);
-        if(ok && pdir == current_dir)
-            flush_tlb(virt);
-        spin_unlock_irqrestore(&cow_lock, flags);
-        return ok;
-    }
-    uint64_t frame = *pte & PAGE_FRAME_MASK;
-    uint64_t e = (*pte & ~PAGE_COW) | PAGE_RW;
-    if(pmm_shared((void *) frame)) {
-        void *copy = pmm_malloc();
-        if(copy == NULL) {
-            spin_unlock_irqrestore(&cow_lock, flags);
-            printk(KERN_ERR "VMM: out of memory for a copy-on-write page\n");
-            return 0;
+    int ok = 0;
+    while(pte != NULL) {
+        uint64_t old = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
+        if((old & (PAGE_PRESENT | PAGE_USER | PAGE_COW)) != (PAGE_PRESENT | PAGE_USER | PAGE_COW)) {
+            // Made writable already (an old TLB entry): try again. Or unmapped
+            ok = (old & (PAGE_PRESENT | PAGE_RW | PAGE_USER)) == (PAGE_PRESENT | PAGE_RW | PAGE_USER);
+            break;
         }
-        arch_copy_page(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(frame));
-        e = (uint64_t) copy | (e & ~PAGE_FRAME_MASK);
-        *pte = e;
-        // Other threads may still read the old frame: not after this
-        if(pdir == current_dir)
-            flush_tlb(virt);
-        tlb_flush_user(pdir, virt, virt + PAGE_SIZE);
-        pmm_free((void *) frame);   // one owner less
-    } else {
-        *pte = e;       // the last owner: it keeps the page
+        uint64_t frame = old & PAGE_FRAME_MASK;
+        uint64_t e = (old & ~PAGE_COW) | PAGE_RW;
+        void *copy = NULL;
+        if(pmm_shared((void *) frame)) {
+            copy = pmm_malloc();
+            if(copy == NULL) {
+                spin_unlock_irqrestore(&cow_lock, flags);
+                printk(KERN_ERR "VMM: out of memory for a copy-on-write page\n");
+                return 0;
+            }
+            arch_copy_page(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(frame));
+            e = (uint64_t) copy | (e & ~PAGE_FRAME_MASK);
+        }
+        // else the last owner: it keeps the page
+        if(!__atomic_compare_exchange_n(pte, &old, e, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            // munmap took the page away, or a CPU set the accessed bit: look again
+            if(copy)
+                pmm_free(copy);
+            continue;
+        }
+        if(copy) {
+            // Other threads may still read the old frame: not after this
+            tlb_flush_user(pdir, virt, virt + PAGE_SIZE);
+            pmm_free((void *) frame);   // one owner less
+        }
+        ok = 1;
+        break;
     }
-    if(pdir == current_dir)
+    if(ok && pdir == current_dir)
         flush_tlb(virt);
     spin_unlock_irqrestore(&cow_lock, flags);
-    return 1;
+    return ok;
 }
 
 /**
@@ -533,6 +550,7 @@ void vmm_unmap_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end) {
     // (other threads of the process): in batches, one shootdown each
     void *batch[UNMAP_BATCH];
     int nb = 0;
+    int stale = 0;      // pages unmapped since the last flush
     vmm_addr_t batch_start = start;
     for(vmm_addr_t v = start; v < end; ) {
         uint64_t *pdpt = next_table(pdir, PML4_INDEX(v), 0, 0);
@@ -548,23 +566,24 @@ void vmm_unmap_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end) {
             uint64_t *pte = &pt[PT_INDEX(v)];
             if(!(*pte & PAGE_PRESENT))
                 continue;
-            uint64_t old = *pte;
-            *pte = 0;
-            if(pdir == current_dir)
-                flush_tlb(v);
-            if(!(old & PAGE_DEVICE)) {
-                if(nb == UNMAP_BATCH) {
-                    tlb_flush_user(pdir, batch_start, v);
-                    pmm_free_batch(batch, nb);
-                    nb = 0;
-                    batch_start = v;
-                }
-                batch[nb++] = (void *) (old & PAGE_FRAME_MASK);
+            // Flushed first: this page must be in the range of the next flush
+            if(nb == UNMAP_BATCH) {
+                tlb_flush_user(pdir, batch_start, v);
+                pmm_free_batch(batch, nb);
+                nb = 0;
+                batch_start = v;
             }
+            // In one step: a copy-on-write fault of another thread may be
+            // replacing the frame (vmm_cow_fault)
+            uint64_t old = __atomic_exchange_n(pte, 0, __ATOMIC_ACQ_REL);
+            stale = 1;
+            if(!(old & PAGE_DEVICE))
+                batch[nb++] = (void *) (old & PAGE_FRAME_MASK);
         }
     }
     // The device pages too: one flush for the range
-    tlb_flush_user(pdir, batch_start, end);
+    if(stale)
+        tlb_flush_user(pdir, batch_start, end);
     pmm_free_batch(batch, nb);
 }
 
@@ -628,22 +647,24 @@ void vmm_protect_range(page_dir_t *pdir, vmm_addr_t start, vmm_addr_t end, int p
             }
         }
         uint64_t *pte = &pt[PT_INDEX(v)];
-        if(!(*pte & PAGE_PRESENT))
+        uint64_t old = __atomic_load_n(pte, __ATOMIC_ACQUIRE), e;
+        if(!(old & PAGE_PRESENT))
             continue;
-        uint64_t e = *pte & ~(PAGE_RW | PAGE_COW | PAGE_USER | PAGE_NX);
-        if(!(prot & PROT_EXEC))
-            e |= vmm_nx_flag();
-        if(prot & 7)
-            e |= PAGE_USER;
-        if(prot & 2) {
-            if((e & (PAGE_DEVICE | PAGE_SHARED)) || !pmm_shared((void *) (e & PAGE_FRAME_MASK)))
-                e |= PAGE_RW;
-            else
-                e |= PAGE_COW;
-        }
-        *pte = e;
-        if(pdir == current_dir)
-            flush_tlb(v);
+        // cmpxchg: another CPU may set the dirty bit now, and msync and munmap
+        // write only dirty pages of a shared file back
+        do {
+            e = old & ~(PAGE_RW | PAGE_COW | PAGE_USER | PAGE_NX);
+            if(!(prot & PROT_EXEC))
+                e |= vmm_nx_flag();
+            if(prot & 7)
+                e |= PAGE_USER;
+            if(prot & 2) {
+                if((e & (PAGE_DEVICE | PAGE_SHARED)) || !pmm_shared((void *) (e & PAGE_FRAME_MASK)))
+                    e |= PAGE_RW;
+                else
+                    e |= PAGE_COW;
+            }
+        } while(!__atomic_compare_exchange_n(pte, &old, e, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     }
     tlb_flush_user(pdir, start, end);
     spin_unlock_irqrestore(&cow_lock, flags);
@@ -676,7 +697,7 @@ void vmm_unmap_phys(page_dir_t *pdir, vmm_addr_t virt) {
 /**
  * Checks that a page is mapped for user mode (and writable if write is set)
  */
-int arch_user_page_ok(page_dir_t *pml4, vmm_addr_t virt, int write) {
+static int user_page_ok(page_dir_t *pml4, vmm_addr_t virt, int write) {
     uint64_t need = PAGE_PRESENT | PAGE_USER | (write ? PAGE_RW : 0);
     uint64_t entry = pml4[PML4_INDEX(virt)];
     if((entry & need) != need)
@@ -692,4 +713,15 @@ int arch_user_page_ok(page_dir_t *pml4, vmm_addr_t virt, int write) {
     uint64_t *pt = (uint64_t *) PHYS_TO_VIRT(entry & PAGE_FRAME_MASK);
     entry = pt[PT_INDEX(virt)];
     return (entry & need) == need;
+}
+
+/**
+ * With the interrupts off for the walk: a page table that munmap takes out in
+ * another thread is freed only after this CPU answered the TLB shootdown
+ */
+int arch_user_page_ok(page_dir_t *pml4, vmm_addr_t virt, int write) {
+    uint64_t f = irq_save();
+    int ok = user_page_ok(pml4, virt, write);
+    irq_restore(f);
+    return ok;
 }
