@@ -164,9 +164,13 @@ static void draw_window(int i, const scene_node_t *node) {
              w->w, s[k].x0, s[k].y0);
 }
 
-static void compose_region(gui_rect_t r, int partial) {
-    size_t row = partial ? (size_t) r.w * screen.fb.bytes_per_pixel : screen.fb.pitch;
-    size_t start = (size_t) r.y * screen.fb.pitch + (size_t) r.x * screen.fb.bytes_per_pixel;
+static size_t back_offset(gui_rect_t r) {
+    return (size_t) r.y * screen.fb.pitch + (size_t) r.x * screen.fb.bytes_per_pixel;
+}
+
+// The windows in that part of the back picture. The clip stays for what comes on top
+static void draw_windows(gui_rect_t r, size_t row, int partial) {
+    size_t start = back_offset(r);
     clip.on = partial;
     clip.x0 = r.x;
     clip.y0 = r.y;
@@ -186,6 +190,12 @@ static void compose_region(gui_rect_t r, int partial) {
                 if(window_layer(w->role) == layer && window_drawn(w))
                     draw_window(desk.order[k], NULL);
             }
+}
+
+static void compose_region(gui_rect_t r, int partial) {
+    size_t row = partial ? (size_t) r.w * screen.fb.bytes_per_pixel : screen.fb.pitch;
+    size_t start = back_offset(r);
+    draw_windows(r, row, partial);
     if(input.sizing >= 0) {
         const window_t *w = &desk.win[input.sizing];
         outline(w->x - BORDER, w->y - TITLE_H - BORDER, input.size_w + 2 * BORDER,
@@ -230,6 +240,21 @@ void render_compose(void) {
             compose_region(regions[n], 1);
     }
     damage_done();
+}
+
+// Every composition draws its part of the back picture anew, so it is free in between
+void render_capture(gui_rect_t r, uint32_t *pixels) {
+    size_t row = (size_t) r.w * screen.fb.bytes_per_pixel;
+    draw_windows(r, row, 1);
+    clip.on = 0;
+    const uint8_t *line = screen.back + back_offset(r);
+    for(int y = 0; y < r.h; y++, line += screen.fb.pitch, pixels += r.w) {
+        if(screen.fast32)
+            memcpy(pixels, line, row);
+        else
+            for(int x = 0; x < r.w; x++)
+                pixels[x] = gui_fb_read(&screen.fb, line + (size_t) x * screen.fb.bytes_per_pixel);
+    }
 }
 
 static int supported(const fb_info_t *fb) {

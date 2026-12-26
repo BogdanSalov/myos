@@ -101,7 +101,7 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
                                     desk.count >= MAX_WINDOWS - SHELL_WINDOWS)))
         return ENOMEM;
     buffer_t buf;
-    err = buffer_map(surface, m->w, m->h, &buf);
+    err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     window_t *w = &desk.win[slot];
@@ -158,7 +158,7 @@ static int attach(window_t *w, const gui_msg_t *m, mx_handle_t surface) {
     if(m->value == w->front)
         return EBUSY;
     buffer_t buf;
-    int err = buffer_map(surface, m->w, m->h, &buf);
+    int err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     buffer_unmap(&w->buf[m->value]);
@@ -275,6 +275,23 @@ static int session_request(client_t *c, const gui_msg_t *m) {
     return 0;
 }
 
+// GUI_CAPTURE: that part of the screen into the client's Surface
+static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
+    if(!valid_size(m->w, m->h) || m->x < 0 || m->y < 0 || m->x > SCREEN_W - m->w || m->y > SCREEN_H - m->h)
+        return EINVAL;
+    buffer_t buf;
+    int err = buffer_map(surface, m->w, m->h, 1, &buf);
+    if(err)
+        return err;
+    render_capture((gui_rect_t){m->x, m->y, m->w, m->h}, buf.pixels);
+    buffer_unmap(&buf);
+    gui_msg_t a;
+    memset(&a, 0, sizeof(a));
+    a.type = GUI_CAPTURED;
+    client_send(c, &a);
+    return 0;
+}
+
 static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     window_t *w = &desk.win[i];
     switch(m->type) {
@@ -333,6 +350,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
         case GUI_KEYBOARD:
             err = session_request(c, m);
             break;
+        case GUI_CAPTURE:
+            err = capture(c, m, surface);
+            break;
         default:
             i = window_find_of(c, m->win);
             err = i < 0 ? ENOENT : window_request(i, m, surface);
@@ -352,7 +372,7 @@ void client_requests(client_t *c) {
         if(st == MX_ERR_SHOULD_WAIT)
             return;
         // Something that isn't our protocol ends the connection
-        int surfaces = m.type == GUI_CREATE || m.type == GUI_BUFFER;
+        int surfaces = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_CAPTURE;
         if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) surfaces ||
            (!c->hello && m.type != GUI_HELLO))
             c->dead = 1;

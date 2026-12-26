@@ -113,7 +113,7 @@ int gui_connect(void) {
 /* Buffers                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static void free_buffer(gui_buffer_t *b) {
+void gui_buffer_free(gui_buffer_t *b) {
     if(b->pixels) munmap(b->pixels, (size_t)b->w * b->h * 4);
     mx_handle_close(b->surface);
     *b = (gui_buffer_t){.surface = MX_HANDLE_INVALID};
@@ -131,14 +131,14 @@ static int new_buffer(gui_buffer_t *b, int w, int h) {
     if(st == MX_OK) st = mx_vmo_map(vmo, NULL, 0, size, MX_VM_PERM_READ | MX_VM_PERM_WRITE, &pixels);
     mx_handle_close(vmo);           /* the mapping and the surface keep it */
     if(st != MX_OK) {
-        free_buffer(b);
+        gui_buffer_free(b);
         return fail(st);
     }
     b->pixels = pixels;
     return 0;
 }
 
-/* m (GUI_CREATE or GUI_BUFFER) with b's surface */
+/* m (GUI_CREATE, GUI_BUFFER or GUI_CAPTURE) with b's surface */
 static int send_buffer(gui_msg_t *m, gui_buffer_t *b) {
     mx_handle_t surface;
     m->w = b->w;
@@ -187,7 +187,7 @@ static void flip(gui_window_t *win) {
     if(!b->pixels || b->w != front->w || b->h != front->h) {
         gui_buffer_t fresh;
         if(new_buffer(&fresh, front->w, front->h) < 0) return;
-        free_buffer(b);
+        gui_buffer_free(b);
         *b = fresh;
         if(send_slot(win, back) < 0) return;
         copy_rect(b, front, (gui_rect_t){0, 0, front->w, front->h});
@@ -248,7 +248,7 @@ static void enqueue(gui_msg_t *m) {
 /* ------------------------------------------------------------------------- */
 
 static void free_window(gui_window_t *w) {
-    for(int i = 0; i < GUI_BUFFERS; i++) free_buffer(&w->buf[i]);
+    for(int i = 0; i < GUI_BUFFERS; i++) gui_buffer_free(&w->buf[i]);
     free(w);
 }
 
@@ -259,6 +259,24 @@ void gui_disconnect(void) {
     free(queue); queue = NULL; q_head = q_count = q_capacity = 0;
 }
 
+/* The answer to a request just sent: into m, or -1. Events that come before it
+ * wait in the queue */
+static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
+    while(1) {
+        if(reserve_event() < 0) {
+            int e = errno; gui_disconnect(); errno = e; return -1;
+        }
+        int r = read_msg(m, -1);
+        if(r < 0) { errno = ECONNRESET; return -1; }
+        if(r == 0) continue;
+        if(m->type == answer) return 0;
+        if(m->type == GUI_ERROR && m->value == (int32_t)request) {
+            errno = m->code ? (int)m->code : EINVAL; return -1;
+        }
+        handle(m); enqueue(m);
+    }
+}
+
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
     if(gui_connect() < 0) return NULL;
@@ -266,26 +284,12 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(win == NULL) { errno = ENOMEM; return NULL; }
     win->front = -1;
     m->type = GUI_CREATE;
-    if(new_buffer(&win->buf[0], w, h) < 0 || send_buffer(m, &win->buf[0]) < 0) {
+    if(new_buffer(&win->buf[0], w, h) < 0 || send_buffer(m, &win->buf[0]) < 0 ||
+       wait_answer(m, GUI_CREATE, GUI_CREATED) < 0) {
         int e = errno; free_window(win); errno = e; return NULL;
     }
     draw_in(win, 0);
-    while(1) {
-        if(reserve_event() < 0) {
-            int e = errno; free_window(win); gui_disconnect(); errno = e; return NULL;
-        }
-        int r = read_msg(m, -1);
-        if(r < 0) { free_window(win); errno = ECONNRESET; return NULL; }
-        if(r == 0) continue;
-        if(m->type == GUI_CREATED) {
-            win->id = m->win; win->x = m->x; win->y = m->y;
-            break;
-        }
-        if(m->type == GUI_ERROR && m->value == GUI_CREATE) {
-            free_window(win); errno = m->code ? (int)m->code : EINVAL; return NULL;
-        }
-        handle(m); enqueue(m);
-    }
+    win->id = m->win; win->x = m->x; win->y = m->y;
     win->next = windows; windows = win; return win;
 }
 gui_window_t *gui_create(const char *title, int w, int h, int flags) {
@@ -318,6 +322,15 @@ gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, 
     return create_surface(&m, w, h);
 }
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
+int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
+    if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
+    if(gui_connect() < 0 || new_buffer(out, w, h) < 0) return -1;
+    gui_msg_t m = {.type = GUI_CAPTURE, .x = x, .y = y};
+    if(send_buffer(&m, out) < 0 || wait_answer(&m, GUI_CAPTURE, GUI_CAPTURED) < 0) {
+        int e = errno; gui_buffer_free(out); errno = e; return -1;
+    }
+    return 0;
+}
 void gui_destroy(gui_window_t *win) {
     if(win == NULL) return;
     gui_msg_t m; memset(&m, 0, sizeof(m));
@@ -374,7 +387,7 @@ int gui_resize(gui_window_t *win, int w, int h) {
     gui_buffer_t fresh;
     if(new_buffer(&fresh, w, h) < 0) return -1;
     copy_rect(&fresh, &win->buf[win->draw], (gui_rect_t){0, 0, w, h});
-    free_buffer(&win->buf[slot]);
+    gui_buffer_free(&win->buf[slot]);
     win->buf[slot] = fresh;
     draw_in(win, slot);
     gui_clip_reset(win);

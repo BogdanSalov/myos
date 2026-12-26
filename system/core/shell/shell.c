@@ -1,5 +1,6 @@
 #include "desktop.h"
 #include "panel_applets.h"
+#include "screenshot.h"
 #include <gui_controls.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
@@ -14,6 +15,7 @@
  * programs of the .desktop files in /apps/<name> (Type=Application,
  * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
  * open menu), power off and restart. A press outside the menu closes it.
+ * Print Screen (GUI_HOTKEY) starts /apps/screenshot (screenshot.c).
  * Buttons, the search line, the program list and the labels are libgui
  * widgets (gui_controls.h); only the backgrounds are drawn here.
  *
@@ -722,10 +724,12 @@ int main(void) {
              * only useful profile when the menu appears to freeze. */
             report_font_profile("menu-redraw");
         }
-        // Programs started from the menu that ended
+        shell_screenshot_update();
+        // Programs it started that ended
         int status;
-        while(waitpid(-1, &status, WNOHANG) > 0)
-            ;
+        pid_t pid;
+        while((pid = waitpid(-1, &status, WNOHANG)) > 0)
+            shell_screenshot_ended(pid, status);
         gui_event_t ev;
         int r = gui_event(&ev, 100);
         if(r < 0)
@@ -742,8 +746,11 @@ int main(void) {
         }
         if(ev.type == GUI_HOTKEY) {
             shell_volume_key_event(&ev);
+            shell_screenshot_key(&ev);
             continue;
         }
+        if(shell_screenshot_event(&ev, open_desktop_path))
+            continue;
         if(desktop && ev.win == desktop->id) {
             shell_desktop_event(desktop, &ev);
             continue;

@@ -4227,6 +4227,15 @@ static void test_compositor() {
     check("compositor: full screen: the buffer is on the screen", shown &&
           (fi.bpp != 32 || (px & 0xFFFFFF) == 0xABCDEF));
     close(fbr);
+    // A picture of the screen: this window everywhere, without the pointer over it
+    gui_buffer_t pic;
+    int same = gui_capture(0, 0, w->canvas.width, w->canvas.height, &pic) == 0;
+    for(int i = 0; same && i < pic.w * pic.h; i++)
+        same = fi.bpp != 32 || (pic.pixels[i] & 0xFFFFFF) == 0xABCDEF;
+    check("compositor: a picture of the screen, without the pointer", same);
+    gui_buffer_free(&pic);
+    check("compositor: no picture of what is outside", gui_capture((int) fi.width - 9, 0, 10, 10, &pic) < 0 &&
+          errno == EINVAL);
     check("compositor: back to a window", gui_set_fullscreen(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100);
     gui_resize(w, 200, 100);
@@ -4368,10 +4377,12 @@ static int gui_shell_child() {
     }
     check("compositor shell: minimize and activate another program's window, see it go", stage == 4);
     check("compositor shell: a volume key comes as GUI_HOTKEY, pressed and repeated", hotkeys == 12);
-    f = fopen(GUISHELL_RESULT, "w");
+    // Renamed when complete: the reader waits for the name
+    f = fopen(GUISHELL_RESULT ".new", "w");
     if(f) {
         fprintf(f, "%d\n", failed - failed0);
         fclose(f);
+        rename(GUISHELL_RESULT ".new", GUISHELL_RESULT);
     }
     while(gui_event(&ev, 1000) >= 0)      // until the compositor ends
         ;
