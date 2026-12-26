@@ -30,14 +30,20 @@ typedef struct {
     volatile int locked;
     volatile int owner;     // pid of the owner thread
     int depth;              // times the owner has taken it
+    int waiting;            // threads asleep until it is free
+    uint32_t taken;         // times it was taken by another owner than before
     waitq_t wq;             // threads waiting for it
 } mutex_t;
 
-#define MUTEX_INIT {SPINLOCK_INIT("mutex"), 0, 0, 0, WAITQ_INIT}
+#define MUTEX_INIT {SPINLOCK_INIT("mutex"), 0, 0, 0, 0, 0, WAITQ_INIT}
 
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
 int mutex_trylock(mutex_t *m);      // 1: taken
+/* The owner has long work: a thread that waits gets the mutex first, then the owner
+ * has it again. What it protects may have changed. Nothing if nobody waits, or if the
+ * owner has taken it more than once (its caller relies on it) */
+void mutex_let_others(mutex_t *m);
 
 /*
  * Short critical sections that interrupt handlers may also touch (heaps, frame

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
+#include <pthread.h>
 #include <myos.h>
 #include <image.h>
 #include <stdio.h>
@@ -44,7 +45,11 @@ typedef struct {
 
 static image_t wallpaper;
 static char directory[APP_TARGET_MAX], layout_file[APP_TARGET_MAX];
-static desktop_listing_t listing, scan;
+static desktop_listing_t listing;
+/* The directory is read in a thread: a busy disk would stop the whole shell. scan
+ * and scan_error belong to that thread, and to the shell while scan_ready is set. */
+static desktop_listing_t scan;
+static int scan_error, scan_ready;
 static gui_redraw_t redraw = {.full = 1};
 static gui_widgets_t widgets;
 static gui_renderer_t renderer;
@@ -54,7 +59,6 @@ static gui_widget_t status_bar;
 static gui_icon_t *icons;           /* One per listing item. */
 static layout_entry_t *layout;
 static size_t layout_count, shown;
-static unsigned long last_scan;
 static char notice[128], status[128];
 static int directory_error, need_layout, scanned;
 static int work_height;
@@ -334,7 +338,7 @@ static void show_scan(gui_window_t *desktop) {
     free(previous);
 }
 
-static void scan_directory(gui_window_t *desktop) {
+static void read_directory(void) {
     DIR *dir = opendir(directory);
     scan.count = 0;
     int error = !dir;
@@ -352,6 +356,31 @@ static void scan_directory(gui_window_t *desktop) {
         error = errno != 0;
         closedir(dir);
     }
+    scan_error = error;
+    __atomic_store_n(&scan_ready, 1, __ATOMIC_RELEASE);
+}
+
+static void *scan_thread(void *arg) {
+    (void)arg;
+    for(;;) {
+        msleep(SCAN_INTERVAL_MS);
+        if(!__atomic_load_n(&scan_ready, __ATOMIC_ACQUIRE))
+            read_directory();
+    }
+    return NULL;
+}
+
+static void start_scan_thread(void) {
+    pthread_t thread;
+    int error = pthread_create(&thread, NULL, scan_thread, NULL);
+    if(error)
+        fprintf(stderr, "shell: the desktop is not updated: %s\n", strerror(error));
+    else
+        pthread_detach(thread);
+}
+
+static void take_scan(gui_window_t *desktop) {
+    int error = scan_error;
     if(error != directory_error) {
         directory_error = error;
         update_status();
@@ -448,8 +477,10 @@ gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
 
     work_height = height;
     layout_desktop(desktop);
-    scan_directory(desktop);
-    last_scan = ticks();
+    read_directory();
+    take_scan(desktop);
+    scan_ready = 0;
+    start_scan_thread();
     return desktop;
 }
 
@@ -461,10 +492,9 @@ void shell_desktop_update(gui_window_t *desktop, int panel_height) {
         work_height = height;
         layout_desktop(desktop);
     }
-    unsigned long now = ticks();
-    if(now - last_scan >= SCAN_INTERVAL_MS) {
-        last_scan = now;
-        scan_directory(desktop);
+    if(__atomic_load_n(&scan_ready, __ATOMIC_ACQUIRE)) {
+        take_scan(desktop);
+        __atomic_store_n(&scan_ready, 0, __ATOMIC_RELEASE);
     }
     gui_redraw_render(&redraw, desktop, &renderer, paint_desktop);
 }
@@ -487,6 +517,5 @@ void shell_desktop_close(void) {
     image_free(&wallpaper);
     free(icons);
     free(layout);
-    free(listing.items);
-    free(scan.items);
+    free(listing.items);    /* scan may be in use by its thread until the process ends */
 }
