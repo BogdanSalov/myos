@@ -7,16 +7,16 @@ Operating system
 
 ```bash
 sudo dnf install clang lld llvm make nasm util-linux dosfstools mtools rsync \
-    git curl xz qemu-system-x86 edk2-ovmf
+    git curl xz cmake qemu-system-x86 edk2-ovmf
 ```
 
-Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl xz-utils qemu-system-x86 ovmf`.
+Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl xz-utils cmake qemu-system-x86 ovmf`.
 
 Усе збирає LLVM: ядро, програми, musl, libc++, FFmpeg і навіть EFI-завантажувач (Rust). GCC не потрібен
 і не підтримується. Досить Clang 18, але програми на C++ потребують версії 21 або новішої: зі старішою
 `make` попередить і збере систему без них (див. «Програми на C++»).
 
-Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, minimp3 і libc++
+Перша збірка потребує інтернету: вона завантажує musl, compiler-rt, Mbed TLS, zlib, libpng, FreeType, minimp3, curl, Git, libarchive з бібліотеками стиснення і libc++
 (див. «Чужі бібліотеки»). Далі `make` працює без нього.
 
 
@@ -64,7 +64,7 @@ make V=1                 # будь-яка збірка з повними ком
 Для власних параметрів запустіть, наприклад:
 
 ```bash
-sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 128
+sh tools/configure.sh --arch x86_64 --cflags '-g3' --image-size 512
 sh tools/configure.sh --image-fs ext4      # коренева файлова система образу й нових флешок — ext4 замість FAT32
 sh tools/configure.sh --llvm -21           # clang-21, ld.lld-21, llvm-ar-21... замість типових
 sh tools/configure.sh --llvm /opt/llvm/bin/   # LLVM з іншої теки
@@ -409,7 +409,7 @@ Exec=/apps/term/term
 Вона займає 64 МіБ і містить `BOOTX64.EFI`, ядро та `BOOT.CFG`.
 Друга має мітку `MYOSROOT` і містить `/system`, `/apps`, `/config` і `/assets`
 (див. «Де що лежить»). У стандартному образі
-обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 128 МіБ.
+обидва розділи відформатовано у FAT32 (другий може бути ext4: `tools/configure.sh --image-fs ext4`); розмір стандартного образу — 512 МіБ. Інший розмір: `make IMAGE_SIZE=1024` на один раз або `sh tools/configure.sh --refresh --image-size 1024` назавжди.
 
 ```bash
 sfdisk --dump build/myos.img
@@ -611,13 +611,14 @@ mx_object_query(p, MX_INFO_PROCESS_THREADS, threads, sizeof(threads), &n, NULL);
 | `libmyos.so` | те, чого немає в musl: `spawn`/`spawn_group`/`spawn_handles`, `spawnvp` (з пошуком у `PATH` і копією каналу реєстру служб), `tty_raw`, `tty_readkey`, `tty_size`, `ticks`, `msleep`, `fsize`, обгортки `h_*` (`<myos.h>`) |
 | `libsys.so` | API над об'єктами ядра (`<libsys.h>`) |
 | `libgui.so`, `libfontclient.so`, `libvtscreen.so`, `libinput.so`, `libseat.so` | графіка, шрифти, термінальний екран, введення й розкладки, сесії `seatd` |
-| `libnetd.so`, `libtls.so` | клієнт `netd`, TLS (Mbed TLS усередині) |
+| `libnetd.so`, `libtls.so` | клієнт `netd`, TLS для програм MyOS (поверх `libmbedtls.so`) |
 | `libclipboard.so` | клієнт спільного буфера обміну (`clipd`) |
 | `libapp.so`, `libaudio.so` | служба `app`, звук |
 | `libmedia.so` | файли музики: WAV, MP3, FLAC, теги |
 | `libimage.so` | PNG → пікселі RGBA8 одним викликом і пікселі XRGB8888 → PNG у пам'яті (`<image.h>`), поверх libpng |
 | `libc++.so.1`, `libc++abi.so.1`, `libunwind.so.1` | C++ (див. «Програми на C++») |
-| `libz.so.1`, `libpng16.so.16`, `libfreetype.so.6` | оригінальні zlib 1.4, libpng 1.6.59 і FreeType 2.14.3 (без змін) |
+| `libz.so.1`, `libpng16.so.16`, `libfreetype.so.6`, `libmbedtls.so` | оригінальні zlib 1.4, libpng 1.6.59, FreeType 2.14.3 і Mbed TLS 3.6.8 (без змін) |
+| `libcurl.so.4`, `libarchive.so.13`, `libzstd.so.1`, `liblzma.so.5`, `libbz2.so.1.0` | порти (див. «Чужі бібліотеки») |
 
 Правило в `build.mk` бібліотеки — `$(eval $(call musl_shlib,назва,джерела,залежності))`, динамічної програми — `PROGRAMS += шлях` і `$(BIN)/шлях: об'єкти $(ULIB)/libX.so ...` (об'єкти з `$(MUSL_OBJ)/...`), статичної — `STATIC_PROGRAMS += шлях` і архіви `$(MUSL_ARLIB)/libX.a` замість `.so` (макрос робить їх з тих самих об'єктів). Заголовки бібліотек MyOS лежать у `lib/*/include`, а компілятор бачить їх раніше за заголовки musl; заголовки ядра (`kernel/include/shared`) — останніми (`-idirafter`), щоб типи musl мали перевагу.
 
@@ -696,14 +697,52 @@ ffmpeg -benchmark -i film.mp4 -f null -   # декодувати й показа
 
 ### Чужі бібліотеки
 
-Коду musl, Mbed TLS, zlib, libpng, FreeType, minimp3, LLVM (libc++, compiler-rt) і FFmpeg у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
+Чужого коду (musl, Mbed TLS, curl, Git, LLVM та іншого) у репозиторії немає. FFmpeg завантажує лише `make ffmpeg`, бібліотеки для браузера — `make browser-deps`, решту — кожен `make`, якщо їх ще немає (libc++ — лише коли є придатний clang). Їхні версії, адреси й контрольні суми записані в `third_party/sources.cfg`, завантажує їх `tools/fetch.sh`:
 
-- **архіви** (musl, libpng, FreeType, FFmpeg) перевіряються за SHA-256;
-- **git** (Mbed TLS, zlib, minimp3, LLVM) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
+- **архіви** (musl, libpng, FreeType, curl, Zstandard, FFmpeg) перевіряються за SHA-256;
+- **git** (решта) — за повним номером коміту; береться лише один коміт і лише потрібні теки.
 
 MyOS частково спирається на роботу FreeType Team (© The FreeType Project, <https://freetype.org>, ліцензія FTL).
 
 Код лежить у `external/<назва>/<версія>-<сума>/` (у `.gitignore`), `make clean` його не чіпає. Якщо потрібна версія вже є, мережа не потрібна. Щоб оновити бібліотеку, досить змінити її рядок: наступний `make` завантажить нову версію й перезбере систему. Якщо перша адреса не відповідає, береться наступна з того самого рядка.
+
+### Порти: curl, Git, libarchive
+
+Те, що має власну систему збирання (configure, CMake, make), збирає спільний скрипт `tools/port.sh`. Він сам перевіряє, що в готових файлах немає нічого від Linux, на якому йде збирання: лінкер програми — musl з `/system/libs`, усі потрібні бібліотеки є в MyOS.
+
+Зібране лежить в `external/<назва>/built-<версія>-<сума>/`, і `make clean` його не чіпає. Порт збирається знову, лише коли змінилися його версія, рецепт, бібліотеки під ним, musl або параметри компілятора; інакше файли просто копіюються. Непотрібні теки `built-*` можна видалити. Журнали — у `build/ports/<назва>/`.
+
+Щоб додати порт, потрібні рядок у `third_party/sources.cfg`, назва в `THIRD_PARTY_NAMES` (`lib/build.mk`) і два короткі файли:
+
+```make
+# lib/xz/build.mk: назва, файли на диску, що має бути в sysroot раніше
+$(eval $(call port,xz,system/libs/liblzma.so.5))
+```
+
+```sh
+# lib/xz/port.sh: ліцензії та функція, яка ставить порт у $stage/usr
+licenses="COPYING COPYING.0BSD"
+port_build() { cmake_port shared "$src" -DXZ_TOOL_XZ=OFF; }
+```
+
+Чужі програми збираються з цими бібліотеками через `musl-clang`, як із zlib: `-lcurl`, `-larchive`, `-lmbedtls`. Для `pkg-config` задайте `PKG_CONFIG_LIBDIR=$PWD/build/musl/sysroot/usr/lib/pkgconfig` і `PKG_CONFIG_SYSROOT_DIR=$PWD/build/musl/sysroot`.
+
+**curl** 8.24.0 (`/system/bin/curl`, `libcurl.so.4`): HTTP/1.1, HTTPS, FTP(S), SMTP, IMAP, POP3, MQTT, WebSockets та інші протоколи curl. Сертифікати — `/config/ssl/ca-certificates.pem`. Немає IPv6, HTTP/2, HTTP/3, SSH, LDAP.
+
+```sh
+curl https://example.com/
+curl -L -o main.zip https://github.com/BogdanSalov/myos/archive/main.zip
+```
+
+**Git** 2.55.0 (`/system/bin/git/git`; команду `git` оболонка знаходить сама): локальні репозиторії, `clone`, `fetch` і `push` через `http://` та `https://`. Загальні налаштування — `/config/git/gitconfig`. Немає `git submodule`, `filter-branch`, `mergetool` і хуків, бо це скрипти, яких оболонка MyOS не виконує, а також SSH. Локальний репозиторій клонуйте через `file://`: `git clone file:///Documents/demo`.
+
+**Бібліотеки для браузерного рушія** — SQLite, Brotli, Zstandard, libjpeg-turbo, libwebp, а з Clang 21 і новішим ще fast_float, zmij і simdutf — збирає `make browser-deps`. Жодна програма MyOS ними ще не користується, тому звичайний `make` їх не збирає; після цієї команди вони потрапляють у кожен образ.
+
+### Архіви у файловому менеджері
+
+У контекстному меню файлу чи каталогу є **Compress...** (ZIP, 7z, TAR, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2; для окремого файлу ще GZ, ZST, XZ, BZ2), а в меню архіву — **Extract here** та **Extract to...**. Розпаковуються ті самі формати й RAR.
+
+Архів розпаковується в новий каталог зі своєю назвою. Наявні файли не замінюються, Esc скасовує роботу й прибирає недороблене. Архів із посиланнями, спеціальними файлами або шляхами за межі каталогу (`../`) відхиляється. Зашифровані архіви не підтримуються. Перевірка на хості — `sh test/files-archive-test.sh` (потрібен `libarchive-dev`).
 
 ### Драйвери в просторі користувача
 

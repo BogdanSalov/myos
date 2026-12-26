@@ -1,0 +1,8 @@
+licenses="LICENSE.md README.ijg"
+
+port_build() {
+    # RIGHT_SHIFT_IS_UNSIGNED: what a program of its CMakeLists.txt would find out
+    cmake_port shared "$src" -DENABLE_SHARED=ON -DENABLE_STATIC=ON -DWITH_TOOLS=OFF -DWITH_TESTS=OFF \
+        -DWITH_SYSTEM_ZLIB=ON -DWITH_SYSTEM_SPNG=OFF -DREQUIRE_SIMD=ON \
+        -DRIGHT_SHIFT_IS_UNSIGNED=0 -DRIGHT_SHIFT_IS_UNSIGNED_COMPILES=TRUE
+}

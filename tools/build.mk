@@ -35,8 +35,8 @@ endif
 
 include $(CONFIG_MK)
 ifneq ($(shell test "$(IMAGE_SIZE)" -ge 112 2>/dev/null && echo valid),valid)
-$(if $(IMAGE_SIZE),$(if $(filter 1,$(BUILD_PROGRESS)),,$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 128 MiB. Run 'sh tools/configure.sh --image-size 128' to save this setting.)))
-IMAGE_SIZE := 128
+$(if $(IMAGE_SIZE),$(if $(filter 1,$(BUILD_PROGRESS)),,$(warning IMAGE_SIZE=$(IMAGE_SIZE) in $(CONFIG_MK) is too small for the FAT32 root partition; using 512 MiB. Run 'sh tools/configure.sh --refresh --image-size 512' to save this setting.)))
+IMAGE_SIZE := 512
 endif
 ifneq ($(PLATFORM),)
 ifneq ($(ARCH),$(PLATFORM))

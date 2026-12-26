@@ -1,16 +1,20 @@
 /*
  * Mbed TLS 3.6 settings for MyOS (third_party/sources.cfg; read after the default
- * include/mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE).
- * A TLS 1.2 + 1.3 client: no server, DTLS, files, sockets or timing of the
- * library (lib/libtls does the I/O); randomness from the kernel CRNG
+ * include/mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE; in the sysroot at
+ * the end of that file). A TLS 1.2 + 1.3 client: no server, DTLS, sockets or timing of
+ * the library (its users do the I/O); randomness from the kernel CRNG. libtls needs less
+ * than this: files, CRLs, encrypted keys (DES, PKCS5), renegotiation, resumed sessions
+ * and threads are for libcurl.
  */
 
-// Entropy: getrandom() (kernel/drivers/random), lib/libtls/tls.c mbedtls_hardware_poll
+// Entropy: getrandom() (kernel/drivers/random), mbedtls_platform.c
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
 
-// No <stdio.h> files, BSD sockets, signals or PSA key storage in the library
-#undef MBEDTLS_FS_IO
+#define MBEDTLS_THREADING_C
+#define MBEDTLS_THREADING_PTHREAD
+
+// No BSD sockets, signals or PSA key storage in the library
 #undef MBEDTLS_NET_C
 #undef MBEDTLS_TIMING_C
 #undef MBEDTLS_PSA_ITS_FILE_C
@@ -33,28 +37,21 @@
 #undef MBEDTLS_SELF_TEST
 #undef MBEDTLS_DEBUG_C
 #undef MBEDTLS_VERSION_FEATURES
-#undef MBEDTLS_SSL_RENEGOTIATION
 #undef MBEDTLS_SSL_CONTEXT_SERIALIZATION
 #undef MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
 #undef MBEDTLS_KEY_EXCHANGE_DHE_PSK_ENABLED
 #undef MBEDTLS_KEY_EXCHANGE_ECDHE_PSK_ENABLED
 #undef MBEDTLS_KEY_EXCHANGE_RSA_PSK_ENABLED
-#undef MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED
-#undef MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
-#undef MBEDTLS_SSL_SESSION_TICKETS
 #undef MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED
 #undef MBEDTLS_ECJPAKE_C
 #undef MBEDTLS_LMS_C
 #undef MBEDTLS_PKCS7_C
 #undef MBEDTLS_PKCS12_C
-#undef MBEDTLS_PKCS5_C
-#undef MBEDTLS_X509_CRL_PARSE_C
 #undef MBEDTLS_X509_CSR_PARSE_C
 #undef MBEDTLS_X509_CREATE_C
 #undef MBEDTLS_X509_CRT_WRITE_C
 #undef MBEDTLS_X509_CSR_WRITE_C
 #undef MBEDTLS_PEM_WRITE_C
-#undef MBEDTLS_DES_C
 #undef MBEDTLS_ARIA_C
 #undef MBEDTLS_CAMELLIA_C
 #undef MBEDTLS_CMAC_C
@@ -75,7 +72,7 @@
 #define MBEDTLS_SSL_IN_CONTENT_LEN      16384
 #define MBEDTLS_SSL_OUT_CONTENT_LEN     16384
 
-// mbedtls_ms_time() comes from lib/libtls/tls.c (CLOCK_MONOTONIC)
+// mbedtls_ms_time() comes from mbedtls_platform.c (CLOCK_MONOTONIC)
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
 
 // No 128-bit division helper (__udivti3): the programs don't link libgcc

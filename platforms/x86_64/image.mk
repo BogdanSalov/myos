@@ -62,8 +62,15 @@ $(BUILD)/boot.cfg: FORCE
 	@printf '%s' "$$MYOS_IMAGE_BOOT_ARGS" > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
+# Image settings are independent of the compiler configuration. Command-line
+# overrides must rebuild the image even when all binaries are up to date.
+$(BUILD)/image-settings: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(IMAGE_SIZE) $(IMAGE_FS)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
 IMAGE_INPUTS := $(KERNEL_BIN) $(EFI_LOADER) $(APPS) $(ROOTFS_FILES) $(RESOURCE_FILES) $(CONFIG_MK)
-$(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg tools/make-disk.sh tools/disk-layout.sh platforms/x86_64/image.mk
+$(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg $(BUILD)/image-settings tools/make-disk.sh tools/disk-layout.sh platforms/x86_64/image.mk
 	$(call begin_step,Disk image,Making $@)
 	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash tools/make-disk.sh $@ $(IMAGE_SIZE) $(IMAGE_FS)
 	$(end_step)

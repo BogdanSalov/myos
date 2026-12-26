@@ -108,8 +108,9 @@ $(CXX_ARCHIVES):
 	$(end_step)
 ROOTFS_FILES += $(CXX_SHLIBS)
 
-$(CXX_STAMP): $(CXX_SHLIBS) $(CXX_ARCHIVES)
-	cp $^ $(CXX_SYSROOT)/lib/
+# After MUSL_STAMP: a rebuild of musl makes the sysroot anew
+$(CXX_STAMP): $(CXX_SHLIBS) $(CXX_ARCHIVES) $(MUSL_STAMP)
+	cp $(CXX_SHLIBS) $(CXX_ARCHIVES) $(CXX_SYSROOT)/lib/
 	for name in unwind c++abi; do ln -sf lib$$name.so.1 $(CXX_SYSROOT)/lib/lib$$name.so; done
 	echo 'INPUT(libc++.so.1 AS_NEEDED(-lc++abi))' > $(CXX_SYSROOT)/lib/libc++.so
 	touch $@

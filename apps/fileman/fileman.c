@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <locale.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -524,6 +525,44 @@ static void start_work(fileop_kind_t kind, const char *paths, const char *dest, 
         show_status(error_text(errno, NULL));
 }
 
+static void archive_selected(fileop_kind_t kind) {
+    if(!has_selection() || (entries[selected].type != DT_REG &&
+       !is_directory(&entries[selected]))) return;
+    if((kind == FILEOP_EXTRACT || kind == FILEOP_GZIP || kind == FILEOP_ZSTD ||
+        kind == FILEOP_XZ || kind == FILEOP_BZIP2) &&
+       entries[selected].type != DT_REG) return;
+    if(kind == FILEOP_EXTRACT && !fileop_is_archive(entries[selected].name)) return;
+    char paths[PATH_MAX_LEN + 1] = "";
+    if(selected_path(paths, PATH_MAX_LEN) < 0) return;
+    paths[strlen(paths) + 1] = 0;
+    start_work(kind, paths, current_path, 0);
+}
+
+/* Snapshot the source path before the destination prompt is opened. */
+static const char *extract_destination(int button, const char *text, void *data) {
+    (void)data;
+    if(button != GUI_PROMPT_ACCEPT) return NULL;
+    if(!text || text[0] != '/' || strlen(text) >= FILEOP_PATH)
+        return "Enter an absolute folder path";
+    struct stat st;
+    if(stat(text, &st) < 0) return error_text(errno, text);
+    if(!S_ISDIR(st.st_mode)) return "The destination must be a folder";
+    char paths[PATH_MAX_LEN + 1] = "";
+    strcpy(paths, prompt_path);
+    paths[strlen(paths) + 1] = 0;
+    if(fileop_start(&work, FILEOP_EXTRACT, paths, text, 0) < 0)
+        return error_text(errno, text);
+    return NULL;
+}
+
+static void extract_to(void) {
+    if(!has_selection() || entries[selected].type != DT_REG ||
+       !fileop_is_archive(entries[selected].name) || fileop_active(&work)) return;
+    if(selected_path(prompt_path, sizeof(prompt_path)) < 0) return;
+    ask(&(gui_prompt_t){.title = "Extract to", .message = "Destination folder (absolute path):",
+                        .text = current_path, .accept = "Extract"}, extract_destination);
+}
+
 static const char *delete_answer(int button, const char *text, void *data) {
     (void)text;
     (void)data;
@@ -765,9 +804,21 @@ static void clear_pasted_clip(void) {
 static void check_work(void) {
     if(!fileop_active(&work))
         return;
-    static const char *const doing[] = {"Copying", "Moving", "Deleting"};
-    static const char *const did[] = {"Copied", "Moved", "Deleted"};
-    static const char *const failed[] = {"copy", "move", "delete"};
+    static const char *const doing[] = {
+        "Copying", "Moving", "Deleting", "Measuring", "Compressing", "Archiving",
+        "Compressing", "Compressing", "Compressing", "Compressing",
+        "Compressing", "Compressing", "Compressing", "Compressing", "Compressing", "Extracting"
+    };
+    static const char *const did[] = {
+        "Copied", "Moved", "Deleted", "Measured", "Created", "Created",
+        "Created", "Created", "Created", "Created",
+        "Created", "Created", "Created", "Created", "Created", "Extracted"
+    };
+    static const char *const failed[] = {
+        "copy", "move", "delete", "measure", "compress", "archive",
+        "compress", "compress", "compress", "compress",
+        "compress", "compress", "compress", "compress", "compress", "extract"
+    };
     int kind = work.kind;
     if(!fileop_end(&work)) {
         char size[32], text[96];
@@ -791,10 +842,12 @@ static void check_work(void) {
         snprintf(status, sizeof(status), "Stopped");
     else
         snprintf(status, sizeof(status), "Cannot %s %s: %s", failed[kind], work.error_name,
+                 work.detail[0] ? work.detail : work.error == EBADMSG ? "Invalid or damaged archive" :
+                 (kind >= FILEOP_ZIP && work.error == ENOTSUP) ? "Unsupported archive entry or file type" :
                  error_text(work.error, work.error_name));
     if(kind == FILEOP_MOVE && !work.error && pasting.clip)
         clear_pasted_clip();
-    if(kind != FILEOP_DELETE)
+    if(kind == FILEOP_COPY || kind == FILEOP_MOVE)
         forget_paste();
     gui_redraw_all(&redraw);
 }
@@ -865,7 +918,10 @@ enum {
     MENU_OPEN = 1, MENU_NEW_WINDOW, MENU_EDIT, MENU_NEW_FOLDER, MENU_NEW_FILE,
     MENU_CUT, MENU_COPY, MENU_PASTE, MENU_PASTE_INTO, MENU_COPY_PATH,
     MENU_RENAME, MENU_DELETE, MENU_PROPERTIES, MENU_FOLDER_PROPERTIES,
-    MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT
+    MENU_UP, MENU_REFRESH, MENU_ROOT, MENU_QUIT,
+    MENU_ZIP, MENU_TAR, MENU_TARGZ, MENU_TARZST, MENU_GZIP, MENU_ZSTD,
+    MENU_TARXZ, MENU_TARBZ2, MENU_7Z, MENU_XZ, MENU_BZIP2, MENU_EXTRACT, MENU_EXTRACT_TO,
+    MENU_COMPRESS
 };
 
 static const gui_menu_item_t file_menu[] = {
@@ -911,6 +967,9 @@ static void close_window(void) {
         done = 1;
 }
 
+static int archive_menu_x, archive_menu_y;
+static void open_compression_menu(void);
+
 static void menu_activate(int id, void *data) {
     (void)data;
     char path[PATH_MAX_LEN];
@@ -933,6 +992,20 @@ static void menu_activate(int id, void *data) {
     case MENU_COPY_PATH: copy_path(); break;
     case MENU_RENAME: rename_selected(); break;
     case MENU_DELETE: delete_selected(); break;
+    case MENU_COMPRESS: open_compression_menu(); break;
+    case MENU_ZIP: archive_selected(FILEOP_ZIP); break;
+    case MENU_TAR: archive_selected(FILEOP_TAR); break;
+    case MENU_TARGZ: archive_selected(FILEOP_TARGZ); break;
+    case MENU_TARZST: archive_selected(FILEOP_TARZST); break;
+    case MENU_GZIP: archive_selected(FILEOP_GZIP); break;
+    case MENU_ZSTD: archive_selected(FILEOP_ZSTD); break;
+    case MENU_TARXZ: archive_selected(FILEOP_TARXZ); break;
+    case MENU_TARBZ2: archive_selected(FILEOP_TARBZ2); break;
+    case MENU_7Z: archive_selected(FILEOP_7Z); break;
+    case MENU_XZ: archive_selected(FILEOP_XZ); break;
+    case MENU_BZIP2: archive_selected(FILEOP_BZIP2); break;
+    case MENU_EXTRACT: archive_selected(FILEOP_EXTRACT); break;
+    case MENU_EXTRACT_TO: extract_to(); break;
     case MENU_PROPERTIES: selected_properties(); break;
     case MENU_FOLDER_PROPERTIES: show_properties(current_path); break;
     case MENU_UP: go_parent(); break;
@@ -953,6 +1026,25 @@ static unsigned menu_state(int id, void *data) {
     case MENU_RENAME:
     case MENU_DELETE:
     case MENU_PROPERTIES: enabled = has_selection(); break;
+    case MENU_COMPRESS:
+    case MENU_ZIP:
+    case MENU_TAR:
+    case MENU_TARGZ:
+    case MENU_TARZST:
+    case MENU_TARXZ:
+    case MENU_TARBZ2:
+    case MENU_7Z:
+        enabled = !fileop_active(&work) && has_selection() &&
+                  (entries[selected].type == DT_REG || is_directory(&entries[selected])); break;
+    case MENU_GZIP:
+    case MENU_ZSTD:
+    case MENU_XZ:
+    case MENU_BZIP2:
+        enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG; break;
+    case MENU_EXTRACT:
+    case MENU_EXTRACT_TO:
+        enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG &&
+                  fileop_is_archive(entries[selected].name); break;
     case MENU_EDIT: enabled = has_selection() && entries[selected].type == DT_REG; break;
     case MENU_PASTE:
     case MENU_PASTE_INTO: enabled = can_paste(); break;
@@ -962,10 +1054,45 @@ static unsigned menu_state(int id, void *data) {
     return enabled ? 0 : GUI_MENU_DISABLED;
 }
 
+/* A second popup is intentional: the compact context menu stays usable on
+ * small framebuffers, while all supported compression formats remain visible. */
+static void open_compression_menu(void) {
+    if(menu_state(MENU_COMPRESS, NULL)) return;
+    static const gui_menu_item_t formats[] = {
+        {"ZIP (.zip)", NULL, MENU_ZIP, 0},
+        {"7z (.7z)", NULL, MENU_7Z, 0},
+        {"TAR (.tar)", NULL, MENU_TAR, 0},
+        {"TAR + gzip (.tar.gz)", NULL, MENU_TARGZ, 0},
+        {"TAR + Zstandard (.tar.zst)", NULL, MENU_TARZST, 0},
+        {"TAR + XZ (.tar.xz)", NULL, MENU_TARXZ, 0},
+        {"TAR + bzip2 (.tar.bz2)", NULL, MENU_TARBZ2, 0},
+        GUI_MENU_SEP,
+        {"gzip (.gz)", NULL, MENU_GZIP, 0},
+        {"Zstandard (.zst)", NULL, MENU_ZSTD, 0},
+        {"XZ (.xz)", NULL, MENU_XZ, 0},
+        {"bzip2 (.bz2)", NULL, MENU_BZIP2, 0},
+    };
+    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
+    int n = 0;
+    for(unsigned i = 0; i < sizeof(formats)/sizeof(formats[0]); i++) {
+        if(is_directory(&entries[selected]) && i >= 7) break;
+        items[n] = formats[i];
+        if(!(items[n].flags & GUI_MENU_SEPARATOR))
+            items[n].flags |= menu_state(items[n].id, NULL);
+        n++;
+    }
+    if(gui_menu_open(win, archive_menu_x, archive_menu_y, items, n, menu_activate, NULL) < 0)
+        show_status("Cannot open archive format menu");
+}
+
 static int open_menu(int x, int y, int on_entry) {
+    archive_menu_x = x;
+    archive_menu_y = y;
     static const gui_menu_item_t folder_items[] = {
         {"&Open", "Enter", MENU_OPEN, 0},
         {"Open in new &window", NULL, MENU_NEW_WINDOW, 0},
+        GUI_MENU_SEP,
+        {"Compress...", NULL, MENU_COMPRESS, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
@@ -980,6 +1107,10 @@ static int open_menu(int x, int y, int on_entry) {
     static const gui_menu_item_t file_items[] = {
         {"&Open", "Enter", MENU_OPEN, 0},
         {"Open in text &editor", NULL, MENU_EDIT, 0},
+        GUI_MENU_SEP,
+        {"E&xtract here", NULL, MENU_EXTRACT, 0},
+        {"Extract to...", NULL, MENU_EXTRACT_TO, 0},
+        {"Compress...", NULL, MENU_COMPRESS, 0},
         GUI_MENU_SEP,
         {"Cu&t", "Ctrl+X", MENU_CUT, 0},
         {"&Copy", "Ctrl+C", MENU_COPY, 0},
@@ -1011,12 +1142,16 @@ static int open_menu(int x, int y, int on_entry) {
         n = sizeof(file_items) / sizeof(file_items[0]);
     }
     gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
+    int count = 0;
     for(int i = 0; i < n; i++) {
-        items[i] = from[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR))
-            items[i].flags |= menu_state(items[i].id, NULL);
+        if(from[i].id == MENU_EXTRACT && (!has_selection() ||
+           !fileop_is_archive(entries[selected].name))) continue;
+        items[count] = from[i];
+        if(!(items[count].flags & GUI_MENU_SEPARATOR))
+            items[count].flags |= menu_state(items[count].id, NULL);
+        count++;
     }
-    return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
+    return gui_menu_open(win, x, y, items, count, menu_activate, NULL) == 0;
 }
 
 /* A right click on an entry selects it first. */
@@ -1093,6 +1228,8 @@ static void key_event(gui_event_t *ev) {
 }
 
 int main(int argc, char **argv) {
+    /* libarchive converts the names in archives to the encoding of the locale. */
+    setlocale(LC_CTYPE, "C.UTF-8");
     const char *home = getenv("HOME");
     const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {

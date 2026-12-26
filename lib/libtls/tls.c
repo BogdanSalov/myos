@@ -9,9 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <time.h>
 #include <fcntl.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 
 #include <mbedtls/ssl.h>
@@ -20,7 +18,6 @@
 #include <mbedtls/x509_crt.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
-#include <mbedtls/platform_time.h>
 #include <psa/crypto.h>
 
 struct tls {
@@ -37,30 +34,6 @@ static mbedtls_ctr_drbg_context drbg;
 static mbedtls_x509_crt ca_chain;
 static char ca_loaded[256];
 
-// Mbed TLS' entropy source: the kernel CRNG (MBEDTLS_ENTROPY_HARDWARE_ALT)
-int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *olen) {
-    (void) data;
-    size_t done = 0;
-    while(done < len) {
-        long n = getrandom(out + done, len - done, 0);
-        if(n < 0) {
-            if(errno == EINTR)
-                continue;
-            return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
-        }
-        done += (size_t) n;
-    }
-    *olen = done;
-    return 0;
-}
-
-// MBEDTLS_PLATFORM_MS_TIME_ALT
-mbedtls_ms_time_t mbedtls_ms_time(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (mbedtls_ms_time_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 static void set_err(char *err, size_t len, const char *what, int ret) {
     if(err == NULL || len == 0)
         return;
@@ -70,13 +43,14 @@ static void set_err(char *err, size_t len, const char *what, int ret) {
 }
 
 static int init_once(char *err, size_t errlen) {
-    if(inited)
-        return 0;
+    // Every time: libcurl shares the library and takes this back in curl_global_cleanup
     psa_status_t ps = psa_crypto_init();
     if(ps != PSA_SUCCESS) {
         snprintf(err, errlen, "psa_crypto_init: %d", (int) ps);
         return -1;
     }
+    if(inited)
+        return 0;
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&drbg);
     mbedtls_x509_crt_init(&ca_chain);

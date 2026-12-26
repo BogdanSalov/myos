@@ -1,7 +1,12 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm)
+# Libraries for a browser engine (with zstd). No program of MyOS uses them yet, so like
+# FFmpeg they are built only by `make browser-deps`; after that every image has them
+BROWSER_LIBS := sqlite brotli libjpeg-turbo libwebp $(if $(CXX_FOUND),fast_float zmij simdutf)
+BROWSER_ON := $(if $(filter browser-deps,$(MAKECMDGOALS))$(wildcard external/sqlite/built-*),$(BROWSER_LIBS))
+THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
+	curl git bzip2 xz zstd libarchive $(BROWSER_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -18,9 +23,12 @@ $(THIRD_PARTY_STAMP): FORCE
 # These first and in this order: later ones use the variables of the earlier ones
 # (RT_STAMP, musl_shlib, ZLIB_STAMP, PNG_STAMP, FREETYPE_STAMP)
 LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk \
-	lib/libfreetype/build.mk lib/libcxx/build.mk
-include $(LIB_RULES_FIRST)
-include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
+	lib/libfreetype/build.mk lib/libcxx/build.mk lib/libtls/build.mk
+include $(LIB_RULES_FIRST) lib/ports.mk
+BROWSER_OFF := $(filter-out $(BROWSER_ON),sqlite brotli libjpeg-turbo libwebp fast_float zmij simdutf)
+include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk),$(sort $(wildcard lib/*/build.mk)))
+.PHONY: browser-deps
+browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
 
 .SECONDEXPANSION:
 # Objects of programs and libraries (lib/musl/build.mk)
