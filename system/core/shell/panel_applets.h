@@ -31,9 +31,13 @@ typedef struct {
 extern const shell_applet_t shell_clock_applet;
 extern const shell_applet_t shell_network_applet;
 extern const shell_applet_t shell_keyboard_applet;
+extern const shell_applet_t shell_volume_applet;
 
 /* GUI_LAYOUT from the compositor: the keyboard layouts */
 void shell_keyboard_layout_event(const gui_event_t *ev);
+
+/* GUI_HOTKEY from the compositor: a volume key */
+void shell_volume_key_event(const gui_event_t *ev);
 
 void shell_applets_layout(const gui_window_t *panel, int left_limit);
 int shell_applets_left(void);

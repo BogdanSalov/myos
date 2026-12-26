@@ -69,7 +69,8 @@ typedef struct {
 #define GUI_DESTROY     5
 #define GUI_FULLSCREEN  6       /* value: on. GUI_STATE and GUI_RESIZE follow */
 #define GUI_MAXIMIZE    7       /* value: on. The same */
-#define GUI_WATCH       8       /* trusted; value: on. Sends GUI_WINDOW..., GUI_LAYOUT */
+#define GUI_WATCH       8       /* trusted; value: on. Sends GUI_WINDOW..., GUI_LAYOUT,
+                                 * GUI_HOTKEY */
 #define GUI_MANAGE      9       /* code = window id (any for the shell), value = GUI_MANAGE_* */
 #define GUI_MOVE        10      /* x, y; kept in reach. Answered by a GUI_FRAME */
 #define GUI_KEYBOARD    11      /* trusted: code = keyboard layout to make active */
@@ -100,6 +101,10 @@ typedef struct {
  * text = their short names joined by ',' ("EN,UA") */
 #define GUI_LAYOUT      35
 #define GUI_WELCOME     36      /* code = the version, w, h = the screen */
+
+/* To watchers: a key that is theirs whichever window has the keyboard (the
+ * volume keys); code = KC_*, value = 1 down, 2 repeat. No window gets it */
+#define GUI_HOTKEY      37
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2

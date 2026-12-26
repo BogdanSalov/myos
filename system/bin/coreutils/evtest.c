@@ -20,11 +20,24 @@ static char *type_name(int t) {
     return "?";
 }
 
+// The keys without a character that laptops have on Fn+F1..F12
+static const struct { int code; char *name; } keys[] = {
+    { KC_MUTE, "MUTE" }, { KC_VOLUMEDOWN, "VOLUMEDOWN" }, { KC_VOLUMEUP, "VOLUMEUP" },
+    { KC_BRIGHTNESSDOWN, "BRIGHTNESSDOWN" }, { KC_BRIGHTNESSUP, "BRIGHTNESSUP" },
+    { KC_WLAN, "WLAN" }, { KC_BLUETOOTH, "BLUETOOTH" }, { KC_MICMUTE, "MICMUTE" },
+    { KC_SWITCHVIDEOMODE, "SWITCHVIDEOMODE" }, { KC_F22, "TOUCHPAD_ON" }, { KC_F23, "TOUCHPAD_OFF" },
+    { KC_SLEEP, "SLEEP" }, { KC_BATTERY, "BATTERY" }, { KC_HELP, "HELP" }, { KC_SETUP, "SETUP" },
+    { KC_PROG1, "PROG1" }, { KC_PROG2, "PROG2" },
+};
+
 static char *code_name(int type, int code) {
     if(type == EV_REL)
         return code == REL_X ? "X" : code == REL_Y ? "Y" : code == REL_WHEEL ? "WHEEL" : code == REL_HWHEEL ? "HWHEEL" : "?";
     if(type == EV_SYN)
         return code == SYN_REPORT ? "REPORT" : code == SYN_DROPPED ? "DROPPED" : "?";
+    for(unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if(keys[i].code == code)
+            return keys[i].name;
     if(code == BTN_LEFT) return "BTN_LEFT";
     if(code == BTN_RIGHT) return "BTN_RIGHT";
     if(code == BTN_MIDDLE) return "BTN_MIDDLE";

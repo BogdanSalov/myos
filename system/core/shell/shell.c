@@ -740,6 +740,10 @@ int main(void) {
             shell_keyboard_layout_event(&ev);
             continue;
         }
+        if(ev.type == GUI_HOTKEY) {
+            shell_volume_key_event(&ev);
+            continue;
+        }
         if(desktop && ev.win == desktop->id) {
             shell_desktop_event(desktop, &ev);
             continue;
