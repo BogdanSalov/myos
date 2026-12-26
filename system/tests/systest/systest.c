@@ -123,6 +123,19 @@ static int nothing_lost(const sysinfo_t *before, const sysinfo_t *after) {
     return after->mem_free_kb >= before->mem_free_kb && after->kernel_heap_used_kb <= before->kernel_heap_used_kb + 1;
 }
 
+/*
+ * The memory of the test itself comes on the first touch too: its zeroed data and
+ * some of the stack now, so that they don't count as a loss later
+ */
+static void __attribute__((noinline)) touch_own_memory() {
+    extern char __bss_start[], _end[];
+    volatile char stack[64 * 1024];
+    for(volatile char *p = __bss_start; p < _end; p += 4096)
+        (void) *p;
+    for(unsigned i = 0; i < sizeof(stack); i += 4096)
+        stack[i] = 0;
+}
+
 // The kernel frees the last program that ended a moment later: waits for that
 static void mem_settled(const sysinfo_t *before, sysinfo_t *after) {
     for(int i = 0; i < 20; i++) {
@@ -2608,11 +2621,18 @@ static void test_lazy_brk(void) {
              read(fd[0], base + MB, 1) == 1 && base[MB] == 'a';
         close(fd[0]);
         close(fd[1]);
+        // A child has a heap of its own to grow and to write
+        int child = fork();
+        if(child == 0) {
+            char *more = raw_sbrk(MB);
+            exit(more == base + 8 * MB && more[MB - 1] == 0 && *last == 42 && (*last = 1) == 1 ? 0 : 1);
+        }
+        ok = ok && fork_wait(child) == 0 && *last == 42 && raw_sbrk(0) == base + 8 * MB;
         ok = ok && raw_sbrk(-8 * MB) != (void *)-1 &&
              raw_sbrk(8 * MB) == base && *last == 0 && base[MB] == 0;
         exit(ok ? 0 : 3);
     }
-    check("brk: lazy pages, kernel first touch and zero after shrink", pid > 0 && fork_wait(pid) == 0);
+    check("brk: lazy pages, kernel first touch, fork and zero after shrink", pid > 0 && fork_wait(pid) == 0);
 }
 
 static void test_mmap(char *self) {
@@ -2701,7 +2721,6 @@ static void test_mmap(char *self) {
     check("MAP_FIXED replaces a mapping", q == want && q[0] == 0 && count_maps(want, 4096) == 1);
     munmap(want, 4096);
     
-    // Errors
     // Many areas: malloc makes one of every big block
     void *many[1000];
     int got = 0;
@@ -2710,6 +2729,16 @@ static void test_mmap(char *self) {
     check("mmap 1000 areas", got == 1000);
     while(got > 0)
         munmap(many[--got], 4096);
+    // The program's own memory: areas like the others
+    static char own[2 * 4096];
+    char *page = (char *) (((unsigned long) own + 4095) & ~4095UL);
+    page[0] = 'o';
+    check("the program's data and stack in /proc/self/maps, mprotect there",
+          count_maps(page, 1) == 1 && count_maps(&got, 1) == 1 && mprotect(page, 4096, PROT_READ) == 0 &&
+          count_maps(page, 1) == 1 && page[0] == 'o' && mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0 &&
+          (page[0] = 'k') == 'k');
+
+    // Errors
     check("mmap length 0: EINVAL", mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
           errno == EINVAL);
     check("mmap neither shared nor private: EINVAL", mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
@@ -5573,6 +5602,7 @@ int main(int argc, char **argv, char **envp) {
 
     check("100KB of stack", deep(100) == 5050);
 
+    touch_own_memory();
     test_files();
     test_spawn(argv[0]);
     test_fork();

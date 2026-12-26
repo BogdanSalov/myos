@@ -42,8 +42,6 @@ typedef struct thread {
     void *parent;                   // pointer to proc
     uintptr_t eip;                  // start instruction pointer
     uintptr_t esp;                  // start stack pointer (user stack for programs)
-    uintptr_t stack_limit;          // top of the stack
-    uintptr_t stack_low;            // lowest mapped page of the user stack (it grows down)
     uintptr_t esp_kernel;           // saved kernel stack pointer (struct regs frame)
     uintptr_t stack_kernel_limit;   // top of the kernel stack
     void *kernel_stack;             // kernel stack (with a guard page below it)
