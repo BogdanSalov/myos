@@ -12,13 +12,17 @@ BIN := $(BUILD)/bin
 # paths in $(BIN). A program's build.mk lists its objects under
 # $(MUSL_OBJ) and the libraries it uses as prerequisites: $(ULIB)/lib*.so, for a
 # static one $(MUSL_ARLIB)/lib*.a (lib/musl/build.mk)
+# CXX_PROGRAMS: dynamic ones in C++ (.cpp files, lib/libcxx/build.mk); without a C++
+# compiler they are left out
 PROGRAMS :=
+CXX_PROGRAMS :=
 STATIC_PROGRAMS :=
 include $(sort $(wildcard system/*/*/build.mk apps/*/build.mk))
 
 DYNAMIC_APPS := $(addprefix $(BIN)/,$(PROGRAMS))
+CXX_APPS := $(if $(CXX_FOUND),$(addprefix $(BIN)/,$(CXX_PROGRAMS)))
 STATIC_APPS := $(addprefix $(BIN)/,$(STATIC_PROGRAMS))
-APPS := $(DYNAMIC_APPS) $(STATIC_APPS) $(OPTIONAL_APPS)
+APPS := $(DYNAMIC_APPS) $(CXX_APPS) $(STATIC_APPS) $(OPTIONAL_APPS)
 
 # PIE with PT_INTERP /system/libs/ld-musl-x86_64.so.1 (the kernel puts it at 8 MB, the
 # linker after it); each .so prerequisite becomes a DT_NEEDED. -s: no debug
@@ -27,6 +31,13 @@ $(DYNAMIC_APPS): $(MUSL_SPECS)
 	$(call begin_step,Programs,Linking $@)
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(call so_files,$^)
+	$(end_step)
+
+# The specs add libc++, libc++abi and libunwind
+$(CXX_APPS): $(CXX_SPECS) $(CXX_STAMP)
+	$(call begin_step,Programs,Linking $@)
+	@mkdir -p $(dir $@)
+	$(MUSL_CXX) -pie -s -Wl,--as-needed -Wl,-rpath-link,$(ULIB) -o $@ $(filter %.o,$^) $(call so_files,$^)
 	$(end_step)
 
 # Everything inside, no PT_INTERP: only the kernel is needed to start it

@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/sendfile.h>
 #include <fb.h>
 #include <input.h>
 #include <fcntl.h>
@@ -978,9 +979,12 @@ static void test_posix_fs_on(char *base) {
     snprintf(moved, sizeof(moved), "%s/b-long name.text", sub2);
     check("posix: rename across filesystems: EXDEV", rename(moved, "/proc/x") == -1 && errno == EXDEV);
     check("posix: unlink, rmdir", unlink(moved) == 0 && rmdir(sub2) == 0 && unlinkat(dfd, "a.txt", 0) == 0 &&
-          unlinkat(AT_FDCWD, d, AT_REMOVEDIR) == -1 && errno == EBUSY);
+          unlinkat(AT_FDCWD, d, AT_REMOVEDIR) == 0 && stat(d, &st) == -1);
+    // d was still open: a new directory with its name is another one
+    mkdir(d, 0755);
+    check("posix: a deleted open directory has no entries", syscall(SYS_GETDENTS64, dfd, buf, sizeof(buf)) == -1 &&
+          errno == ENOENT && fstat(dfd, &st) == 0 && rmdir(d) == 0);
     close(dfd);
-    check("posix: rmdir when closed", rmdir(d) == 0 && stat(d, &st) == -1);
 }
 
 // One long write to a disk: the filesystem answers others before it ends, so they
@@ -1571,6 +1575,20 @@ static void test_linux_calls() {
     long r3 = preadv(fd, pv, 2, 0);
     check("pread/pwrite/preadv keep the position", r1 == 3 && memcmp(c3, "456", 3) == 0 && r2 == 2 && pos == 10 &&
           r3 == 5 && memcmp(a, "xy", 2) == 0 && memcmp(b, "234", 3) == 0);
+
+    // From an offset, then from the position to the end, into a pipe; a pipe can't be the source
+    pipe(p);
+    off_t from = 2;
+    lseek(fd, 7, SEEK_SET);
+    long sent1 = sendfile(p[1], fd, &from, 3);
+    long sent2 = sendfile(p[1], fd, NULL, 100);
+    char sent[8] = "";
+    long got = read(p[0], sent, sizeof(sent));
+    check("sendfile: from an offset and from the position", sent1 == 3 && from == 5 && sent2 == 3 && got == 6 &&
+          memcmp(sent, "234789", 6) == 0 && lseek(fd, 0, SEEK_CUR) == 10);
+    check("sendfile from a pipe is EINVAL", sendfile(fd, p[0], NULL, 1) == -1 && errno == EINVAL);
+    close(p[0]);
+    close(p[1]);
     close(fd);
     unlink("/tmp/pread.txt");
 
@@ -1773,6 +1791,30 @@ static int run_output(char **argv, char *out, int size) {
     out[got] = 0;
     close(o[0]);
     return fork_wait(pid);
+}
+
+/*
+ * C++: system/tests/cpptest with libc++.so.1, libc++abi.so.1 and libunwind.so.1. The
+ * build leaves all of it out when the machine has no C++ compiler (lib/libcxx)
+ */
+static void test_cpp(char *self) {
+    char path[128];
+    strcpy(path, self);
+    char *slash = strrchr(path, '/');
+    strcpy(slash ? slash + 1 : path, "cpptest");
+    if(access(path, F_OK) != 0) {
+        printf("C++ is not in this build: not tested\n");
+        return;
+    }
+    static char out[4096];
+    char *argv[] = { path, NULL };
+    int code = run_output(argv, out, sizeof(out));
+    int len = (int) strlen(out);
+    // "bye" comes from the destructor of a global object
+    int ok = code == 0 && strstr_simple(out, "cpptest: 0 failed") && len >= 4 && strcmp(out + len - 4, "bye\n") == 0;
+    if(!ok)
+        printf("  cpptest exit %d: %s\n", code, out);
+    check("C++ program: exceptions, threads, files, libraries of MyOS", ok);
 }
 
 static void test_dynamic(char *self) {
@@ -5580,6 +5622,7 @@ int main(int argc, char **argv, char **envp) {
     test_linux_calls();
     test_musl(argv[0]);
     test_dynamic(argv[0]);
+    test_cpp(argv[0]);
     test_env(argv[0]);
     test_time(argv[0]);
     test_cpus();

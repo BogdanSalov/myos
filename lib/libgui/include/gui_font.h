@@ -6,6 +6,10 @@
 #include <gui_draw.h>
 #include <libsys.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define GUI_FONT_OK             0
 #define GUI_FONT_E_ARGUMENT    -1
 #define GUI_FONT_E_MEMORY      -2
@@ -62,5 +66,9 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
 int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
                           int x, int baseline, int max_width,
                           const char *utf8, uint32_t color);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

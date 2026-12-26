@@ -3,6 +3,10 @@
 
 #include <audio_service.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Playing samples through audiod:
  *
@@ -52,5 +56,9 @@ mx_status_t audio_stream_wait(audio_stream_t *, mx_duration_t timeout);
 mx_status_t audio_stream_write_all(audio_stream_t *, const void *samples, uint32_t frames);
 /* Until everything written was heard (the stream is started). */
 mx_status_t audio_stream_drain(audio_stream_t *);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

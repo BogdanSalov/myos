@@ -4,6 +4,10 @@
 #include <types.h>
 #include <libsys/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * The seat: the screen and the input devices, given to one session at a time
  * by seatd (system/services/seatd). Client side: lib/libseat/seat.c, over libsys handles.
@@ -115,5 +119,9 @@ int seat_switch(seat_t *s, int vt);             // 0, -1
 void seat_close(seat_t *s);
 // An input channel ended (input_read gave -1): closes it, *h = MX_HANDLE_INVALID
 void seat_input_gone(mx_handle_t *h);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

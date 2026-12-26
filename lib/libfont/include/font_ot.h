@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Minimal SFNT reader: TrueType glyf/loca outlines, Unicode cmap 4/12,
  * legacy kern v0 format 0, and GPOS PairPos formats 1 and 2.
  * The face borrows its input buffer; keep it alive while using the face.
@@ -66,4 +70,9 @@ int font_ot_get_glyph(const font_ot_face_t *face, uint16_t glyph,
                       font_ot_glyph_t *info, font_ot_point_t *points,
                       size_t point_capacity, uint16_t *contour_ends,
                       size_t contour_capacity);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

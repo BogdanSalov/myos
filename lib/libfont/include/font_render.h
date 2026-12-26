@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include <font_ot.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define FONT_RENDER_OK             0
 #define FONT_RENDER_E_ARGUMENT    -1
 #define FONT_RENDER_E_CAPACITY    -2
@@ -54,5 +58,9 @@ int font_render_codepoint(const font_ot_face_t *face, uint32_t codepoint,
                           uint32_t pixel_size, font_render_bitmap_t *bitmap,
                           font_render_workspace_t *workspace,
                           uint16_t *glyph_out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -5,6 +5,10 @@
 #include <font_render.h>
 #include <gui_font.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Default GUI text API: installed TrueType font via fontd. */
 /* Explicit pixel-size API. pixel_size is the requested em size in pixels;
  * drawing coordinates use a top-left origin. */
@@ -54,5 +58,9 @@ int gui_canvas_text_ot_clipped(gui_canvas_t *canvas, int x, int baseline,
                                uint32_t pixel_size, const font_ot_face_t *face,
                                font_render_bitmap_t *bitmap,
                                font_render_workspace_t *workspace);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -242,9 +242,12 @@ static int ptsdir_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     return VFS_OK;
 }
 
-static int ptsdir_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int ptsdir_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     (void) dir;
     memset(out, 0, sizeof(*out));
+    if(pos > 0x7FFFFFFF)
+        return 0;
+    int index = (int) pos;
     for(int i = 0; i < PTY_MAX; i++) {
         if(!alive(i))
             continue;

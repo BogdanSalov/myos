@@ -4,6 +4,10 @@
 #include <gui.h>
 #include <gui_renderer.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     int full;
     int count;
@@ -30,5 +34,9 @@ int gui_list_scroll(int64_t offset, int count, int visible);
 int gui_list_reveal(int offset, int selected, int count, int visible);
 void gui_list_damage_row(gui_redraw_t *state, const gui_window_t *win,
                          int index, int offset, int visible, int top, int height);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

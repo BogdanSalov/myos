@@ -728,6 +728,7 @@ struct dir_entry {
     dir_pos_t pos;                          // where the 8.3 entry is
     dir_pos_t lfn_pos[LFN_MAX_ENTRIES];     // where the long name entries are
     int n_lfn;
+    uint32_t number;                        // its place in the directory, deleted ones count
     char name[FAT_NAME_MAX];                // long name, or the 8.3 name in lowercase
 };
 
@@ -795,12 +796,13 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
     int lfn_expected = 0;   // next expected sequence number (0: no long name)
     uint8_t lfn_sum = 0;
     char lfn[FAT_NAME_MAX];
+    uint32_t number = 0;
 
     do {
         if(!sec_read(fs, it.sector, fs->dir_buf))
             return -1;
         directory_t *d = (directory_t *) fs->dir_buf;
-        for(uint32_t i = 0; i < DIR_ENTRIES_PER_SECTOR; i++, d++) {
+        for(uint32_t i = 0; i < DIR_ENTRIES_PER_SECTOR; i++, d++, number++) {
             uint8_t first = d->filename[0];
             if(first == DIR_ENTRY_END)
                 return 0;
@@ -848,6 +850,7 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
             memcpy(&e->entry, d, sizeof(directory_t));
             e->pos.sector = it.sector;
             e->pos.index = i;
+            e->number = number;
             if(has_lfn && lfn[0]) {
                 strcpy(e->name, lfn);
                 e->n_lfn = lfn_count;
@@ -1175,7 +1178,7 @@ static int fat_lookup(vnode_t *dir, const char *name, vnode_t **out) {
 
 /* readdir */
 typedef struct {
-    int index;
+    uint64_t pos;
     vfs_dirent_t *out;
 } readdir_arg_t;
 
@@ -1183,8 +1186,9 @@ static int readdir_cb(dir_entry_t *e, void *arg) {
     readdir_arg_t *a = (readdir_arg_t *) arg;
     if(e->entry.filename[0] == '.' || (e->entry.attrs & DIR_HIDDEN))
         return 0;
-    if(a->index-- > 0)
+    if(e->number < a->pos)
         return 0;
+    a->out->next = (uint64_t) e->number + 1;
     strncpy(a->out->name, e->name, sizeof(a->out->name) - 1);
     a->out->name[sizeof(a->out->name) - 1] = 0;
     a->out->is_dir = (e->entry.attrs & DIR_SUBDIR) ? 1 : 0;
@@ -1196,12 +1200,13 @@ static int readdir_cb(dir_entry_t *e, void *arg) {
 }
 
 /**
- * Entry number index of a directory ("." and ".." are skipped)
+ * The first entry at or after place pos of a directory ("." and ".." are skipped).
+ * Deleted entries leave their places empty, so the others keep theirs
  */
-static int fat_readdir(vnode_t *dir, int index, vfs_dirent_t *out) {
+static int fat_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     fat_node_t *d = (fat_node_t *) dir->priv;
     memset(out, 0, sizeof(*out));
-    readdir_arg_t a = {index, out};
+    readdir_arg_t a = {pos, out};
     int r = dir_walk(d->fs, d->cluster, &readdir_cb, &a);
     return (r < 0) ? VFS_EIO : (r == 1);
 }

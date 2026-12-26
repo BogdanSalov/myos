@@ -4,6 +4,10 @@
 #include <gui_redraw.h>
 #include <gui_renderer.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct gui_widget gui_widget_t;
 typedef struct gui_widgets gui_widgets_t;
 
@@ -125,5 +129,9 @@ typedef struct {
 void gui_button_init(gui_button_t *, gui_rect_t, const char *,
                      uint32_t background, uint32_t foreground, uint32_t highlight,
                      void (*activate)(void *), void *data);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

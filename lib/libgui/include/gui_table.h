@@ -4,6 +4,10 @@
 #include <gui_widget.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* A table: a header row of column titles over a scrolled list of rows.
  *
  * The program owns the data: it tells the table how many rows there are and
@@ -71,5 +75,9 @@ void gui_table_reveal(gui_table_t *, int row);
 int gui_table_row_at(const gui_table_t *, int x, int y);
 /* Rows that fit now. */
 int gui_table_visible_rows(const gui_table_t *);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

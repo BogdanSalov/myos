@@ -7,6 +7,10 @@
 #include <libsys/types.h>
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * The protocol between the compositor (system/services/compositor) and its clients.
  *
@@ -219,4 +223,9 @@ void gui_pixel(gui_window_t *win, int x, int y, uint32_t rgb);
 void gui_fill(gui_window_t *win, int x, int y, int w, int h, uint32_t rgb);
 int gui_text(gui_window_t *win, int x, int y, const char *s, uint32_t rgb, int scale);
 #endif
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif
