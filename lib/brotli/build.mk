@@ -1,0 +1,1 @@
+$(eval $(call browser_dependency,brotli,libbrotlicommon.so.1 libbrotlidec.so.1 libbrotlienc.so.1,brotli/decode.h brotli/encode.h,libbrotlicommon.a libbrotlidec.a libbrotlienc.a libbrotlidec.so lib/pkgconfig/libbrotlidec.pc,))

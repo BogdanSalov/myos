@@ -30,7 +30,9 @@ jobs:
             mtools \
             dosfstools \
             fdisk \
-            python3
+            python3 \
+            cmake \
+            tcl
 
       - name: Install Rust UEFI target
         run: |
@@ -62,6 +64,15 @@ jobs:
           test -f build/rootfs/system/bin/git/git-upload-pack
           test ! -e build/rootfs/system/git
           test ! -e build/rootfs/system/bin/git-shell
+
+      - name: Build browser dependency SDK
+        if: github.ref_name == 'port/libcurl'
+        run: |
+          sh -n tools/browser-dependency.sh
+          make -f tools/build.mk -n -o FORCE browser-deps ARCH=x86_64 > /tmp/myos-browser-deps-dry-run.log
+          test ! -e build/browser-deps/sqlite/src
+          make -f tools/build.mk browser-deps ARCH=x86_64 -j"$(nproc)" BROWSER_DEPS_JOBS=2
+          sh tools/test-browser-deps.sh
 
       - name: Compile x86_64 kernel and programs
         run: make image ARCH=x86_64 -j"$(nproc)"

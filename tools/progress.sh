@@ -16,6 +16,7 @@ weight_of() {
         musl)               echo 220 ;;
         libcurl)            echo 100 ;;
         git)                echo 180 ;;
+        Browser\ libraries) echo 45 ;;
         "Boot loader")      echo 120 ;;
         "Disk image")       echo 10 ;;
         "C++ library")      echo 8 ;;

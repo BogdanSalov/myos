@@ -1,7 +1,7 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls curl git minimp3 $(if $(CXX_FOUND),llvm)
+THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls curl git sqlite brotli zstd libjpeg-turbo libwebp minimp3 $(if $(CXX_FOUND),llvm fast_float zmij simdutf)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -20,7 +20,10 @@ $(THIRD_PARTY_STAMP): FORCE
 LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk \
 	lib/libfreetype/build.mk lib/libcxx/build.mk lib/libtls/build.mk
 include $(LIB_RULES_FIRST)
+include lib/browser-deps/common.mk
 include $(filter-out $(LIB_RULES_FIRST),$(sort $(wildcard lib/*/build.mk)))
+.PHONY: browser-deps
+browser-deps: $(BROWSER_DEPS_STAMPS)
 
 .SECONDEXPANSION:
 # Objects of programs and libraries (lib/musl/build.mk)

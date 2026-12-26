@@ -1,0 +1,1 @@
+$(eval $(call browser_dependency,libwebp,libwebp.so.7 libwebpdecoder.so.3 libwebpdemux.so.2 libwebpmux.so.3 libsharpyuv.so.0,webp/decode.h webp/encode.h webp/demux.h webp/mux.h,libwebp.a libwebpdecoder.a libwebpdemux.a libwebpmux.a libsharpyuv.a libwebp.so lib/pkgconfig/libwebp.pc,))
