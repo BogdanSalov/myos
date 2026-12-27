@@ -13,10 +13,11 @@
  *  - namespaces are nvme0, nvme1... (/nvme0 in the filesystem)
  */
 
+#include <kmsg.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/timer.h>
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <drivers/device.h>
 #include <shared/string.h>
 #include <shared/errno.h>
@@ -394,7 +395,7 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     dev->id = DEV_ID_NVME + nns;
     dev->type = DEV_NVME;
     snprintf(dev->mount, sizeof(dev->mount), "nvme%d", nns);
-    strncpy(dev->model, c->model, sizeof(dev->model) - 1);
+    strlcpy(dev->model, c->model, sizeof(dev->model));
     dev->read = nvme_read;
     dev->write = nvme_write;
     dev->flush = nvme_flush;

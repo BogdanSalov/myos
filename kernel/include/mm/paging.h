@@ -1,7 +1,5 @@
 /*
  * Virtual memory: page tables and mappings (kernel/arch/x86_64/vmm.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef PAGING_H
@@ -11,17 +9,18 @@
 #include <types.h>
 
 void vmm_init();
-void change_page_directory(page_dir_t *p);
-page_dir_t *get_page_directory();
-page_dir_t *get_kern_directory();
+void vmm_switch(page_dir_t *pml4);  // this CPU goes over to these page tables
+page_dir_t *vmm_current();          // those this CPU uses
+page_dir_t *vmm_kernel();           // those of the kernel processes
+// 0: no memory
 int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags);
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags);
 uint64_t vmm_nx_flag();             // PAGE_NX when the CPU supports NX, otherwise 0
 int vmm_smap_active();              // true only after CR4.SMAP is enabled
 int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write);
 void *vmm_map_mmio(mm_addr_t phys, uint64_t size, int write_combining);
-page_dir_t *create_address_space();
-void delete_address_space(page_dir_t *pdir);
+page_dir_t *vmm_tables_new();       // of a program
+void vmm_tables_free(page_dir_t *pml4);
 void vmm_unmap(page_dir_t *pdir, vmm_addr_t virt);
 void vmm_unmap_phys(page_dir_t *pdir, vmm_addr_t virt);
 // Mappings (kernel/mm/mmap.c)

@@ -16,7 +16,7 @@
 static void aspace_destroy(kobject_t *o) {
     aspace_t *as = (aspace_t *) o;
     aspace_clear(as);
-    delete_address_space(as->pdir);
+    vmm_tables_free(as->pdir);
     kfree(as);
 }
 
@@ -34,7 +34,7 @@ static const kobject_ops_t aspace_ops = {
 
 aspace_t *aspace_new(void) {
     aspace_t *as = kmalloc(sizeof(aspace_t));
-    page_dir_t *pdir = as ? create_address_space() : NULL;
+    page_dir_t *pdir = as ? vmm_tables_new() : NULL;
     if(pdir == NULL) {
         kfree(as);
         return NULL;

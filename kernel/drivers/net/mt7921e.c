@@ -22,7 +22,6 @@
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_ccmp.h>
 #include <drivers/net/mt7921e_net.h>
-#include <drivers/cpu.h>
 #include <arch/x86_64/clock.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_mcu_sta.h>

@@ -15,7 +15,9 @@
 #include <proc/sched.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/apic.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/gdt.h>
+#include <arch/x86_64/idt.h>
+#include <mm/memory.h>
 #include <arch/x86_64/timer.h>
 #include <mm/kheap.h>
 #include <shared/string.h>

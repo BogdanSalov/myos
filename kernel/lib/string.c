@@ -1,188 +1,187 @@
 /*
  * Strings, memory and number formatting of the kernel
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #include <shared/string.h>
 
-void strcpy(char *str, const char *format) {
-    while((*str++ = *format++))
-        ;
-}
+/*
+ * Up to 64 bytes are copied with overlapping loads and stores, all the loads first (so
+ * the areas may overlap); more with rep movsb, which every CPU with "enhanced
+ * rep movsb" runs a cache line at a time but starts slowly
+ */
+#define COPY_SMALL  64
 
-void strncpy(char *str, const char *format, size_t len) {
-    while(len--) {
-        if(*format)
-            *str++ = *format++;
-        else
-            break;
+typedef uint64_t __attribute__((aligned(1), may_alias)) word_t;
+typedef uint32_t __attribute__((aligned(1), may_alias)) half_t;
+typedef uint16_t __attribute__((aligned(1), may_alias)) quarter_t;
+
+static inline void copy_small(uint8_t *d, const uint8_t *s, size_t n) {
+#define W(p, i)     (((word_t *) (p))[i])
+    if(n > 32) {
+        const uint8_t *se = s + n - 32;
+        uint8_t *de = d + n - 32;
+        uint64_t a = W(s, 0), b = W(s, 1), c = W(s, 2), e = W(s, 3);
+        uint64_t f = W(se, 0), g = W(se, 1), h = W(se, 2), i = W(se, 3);
+        W(d, 0) = a; W(d, 1) = b; W(d, 2) = c; W(d, 3) = e;
+        W(de, 0) = f; W(de, 1) = g; W(de, 2) = h; W(de, 3) = i;
+    } else if(n > 16) {
+        uint64_t a = W(s, 0), b = W(s, 1), c = W(s + n - 16, 0), e = W(s + n - 16, 1);
+        W(d, 0) = a; W(d, 1) = b;
+        W(d + n - 16, 0) = c; W(d + n - 16, 1) = e;
+    } else if(n >= 8) {
+        uint64_t a = W(s, 0), b = W(s + n - 8, 0);
+        W(d, 0) = a;
+        W(d + n - 8, 0) = b;
+    } else if(n >= 4) {
+        uint32_t a = *(half_t *) s, b = *(half_t *) (s + n - 4);
+        *(half_t *) d = a;
+        *(half_t *) (d + n - 4) = b;
+    } else if(n >= 2) {
+        uint16_t a = *(quarter_t *) s, b = *(quarter_t *) (s + n - 2);
+        *(quarter_t *) d = a;
+        *(quarter_t *) (d + n - 2) = b;
+    } else if(n) {
+        *d = *s;
     }
-    *str = 0;
 }
 
-int strcmp(const char *str1, const char *str2) {
-    while(*str1 != '\0') {
-        if((*str2 == '\0') || (*str1 > *str2))
-            return 1;
-        else if(*str2 > *str1)
-            return -1;
-        str1++;
-        str2++;
-    }
-    if(*str2 != '\0')
-        return -1;
-    return 0;
+static inline void copy_forward(uint8_t *d, const uint8_t *s, size_t n) {
+    asm volatile("rep movsb" : "+D" (d), "+S" (s), "+c" (n) : : "memory");
 }
 
-int strncmp(const char *str1, const char *str2, size_t len) {
-    while(len--) {
-        if(*str1 != *str2)
-            return *(const uint8_t *) str1 - *(const uint8_t *) str2;
-        if(*str1 == 0)
-            return 0;
-        str1++;
-        str2++;
-    }
-    return 0;
-}
-
-void *memset(void *start, uint32_t val, size_t len) {
-    // rdi and rcx are changed by rep stosb: declare them as outputs
-    void *d = start;
-    size_t n = len;
-    asm volatile("rep stosb"
-                 : "+D" (d), "+c" (n)
-                 : "a" (val)
-                 : "flags", "memory");
-    return start;
-}
-
-void *memcpy(void *dest, const void *src, int size) {
-    void *d = dest;
-    const void *s = src;
-    size_t n = (size > 0) ? (size_t) size : 0;
-    asm volatile("rep movsb"
-                 : "+D" (d), "+S" (s), "+c" (n)
-                 :
-                 : "flags", "memory");
+void *memcpy(void *dest, const void *src, size_t n) {
+    if(n <= COPY_SMALL)
+        copy_small(dest, src, n);
+    else
+        copy_forward(dest, src, n);
     return dest;
 }
 
-// Like memcpy, but the areas may overlap (copies backwards when dest is above src)
 void *memmove(void *dest, const void *src, size_t n) {
-    unsigned char *d = dest;
-    const unsigned char *s = src;
-    if(d == s || n == 0)
-        return dest;
-    if(d < s || d >= s + n) {
-        asm volatile("rep movsb" : "+D" (d), "+S" (s), "+c" (n) : : "flags", "memory");
+    uint8_t *d = dest;
+    const uint8_t *s = src;
+    if(n <= COPY_SMALL) {
+        copy_small(d, s, n);
+    } else if((uintptr_t) d - (uintptr_t) s >= n) {     // below the source, or past its end
+        copy_forward(d, s, n);
     } else {
-        d += n - 1;
-        s += n - 1;
-        asm volatile("std; rep movsb; cld" : "+D" (d), "+S" (s), "+c" (n) : : "flags", "memory");
+        // From the end down, the first bytes last (they are overwritten on the way)
+        uint64_t first = W(s, 0);
+        for(; n > 8; n -= 8)
+            W(d + n - 8, 0) = W(s + n - 8, 0);
+        W(d, 0) = first;
     }
+    return dest;
+#undef W
+}
+
+void *memset(void *dest, int c, size_t n) {
+    void *d = dest;
+    asm volatile("rep stosb" : "+D" (d), "+c" (n) : "a" (c) : "memory");
     return dest;
 }
 
-void itoa(int val, char *str, int base) {
-    static const char *tokens = "0123456789ABCDEF";
-    int flag = 0;
-    // Only base 10 is signed: addresses printed in hex are unsigned
-    unsigned int uval = (unsigned int) val;
-    
-    if(base == 10 && val < 0) {
-        uval = -(unsigned int) val;
-        flag = 1;
+int memcmp(const void *a, const void *b, size_t n) {
+    const uint8_t *x = a, *y = b;
+    while(n >= 8 && *(const word_t *) x == *(const word_t *) y) {
+        x += 8;
+        y += 8;
+        n -= 8;
     }
-    
-    int i = 0, n;
-    do {
-        str[i++] = tokens[uval % base];
-        uval /= base;
-    } while(uval);
-    
-    if(flag)
-        str[i++] = '-';
-    str[i--] = '\0';
-    
-    char c;
-    for(n = 0; n < i; n++, i--) {
-        c = str[n];
-        str[n] = str[i];
-        str[i] = c;
-    }
+    for(; n; n--, x++, y++)
+        if(*x != *y)
+            return *x - *y;
+    return 0;
 }
 
-/**
- * Unsigned 64 bit number to string
- */
-void ultoa(unsigned long val, char *str, int base) {
-    static const char *tokens = "0123456789ABCDEF";
-    int i = 0;
-    do {
-        str[i++] = tokens[val % base];
-        val /= base;
-    } while(val);
-    str[i] = '\0';
-    for(int n = 0, m = i - 1; n < m; n++, m--) {
-        char c = str[n];
-        str[n] = str[m];
-        str[m] = c;
-    }
-}
-
-/**
- * Decimal number with an optional sign; stops at the first other character
- */
-int atoi(char *str) {
-    int n = 0, neg = 0;
-    while(*str == ' ')
-        str++;
-    if(*str == '-' || *str == '+')
-        neg = (*str++ == '-');
-    while(*str >= '0' && *str <= '9') {
-        n = n * 10 + (*str - '0');
-        str++;
-    }
-    return neg ? -n : n;
-}
-
-size_t strlen(const char *str) {
-    int i = 0;
-    while(str[i] != '\0')
-        i++;
-    return i;
-}
-
-char char_at(char *str, size_t pos) {
-    if(pos < strlen(str)) {
-        return str[pos];
-    }
+void *memchr(const void *s, int c, size_t n) {
+    for(const uint8_t *p = s; n; n--, p++)
+        if(*p == (uint8_t) c)
+            return (void *) p;
     return NULL;
 }
 
-void to_uppercase(char *str, char *format) {
-    int i;
-    for(i = 0; format[i]; i++)
-        str[i] = toupper(format[i]);
-    str[i] = '\0';
+size_t strlen(const char *s) {
+    const char *end = s;
+    while(*end)
+        end++;
+    return end - s;
 }
 
-void to_lowercase(char *str, char *format) {
-    int i;
-    for(i = 0; format[i]; i++)
-        str[i] = tolower(format[i]);
-    str[i] = '\0';
+int strcmp(const char *a, const char *b) {
+    while(*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (uint8_t) *a - (uint8_t) *b;
 }
 
-// Only letters change (they used to change any character)
+int strncmp(const char *a, const char *b, size_t n) {
+    while(n && *a && *a == *b) {
+        a++;
+        b++;
+        n--;
+    }
+    return n ? (uint8_t) *a - (uint8_t) *b : 0;
+}
+
+char *strchr(const char *s, int c) {
+    for(; *s; s++)
+        if(*s == (char) c)
+            return (char *) s;
+    return NULL;
+}
+
+char *strcpy(char *dest, const char *src) {
+    return memcpy(dest, src, strlen(src) + 1);
+}
+
+char *strcat(char *dest, const char *src) {
+    strcpy(dest + strlen(dest), src);
+    return dest;
+}
+
+size_t strlcpy(char *dest, const char *src, size_t size) {
+    size_t len = strlen(src);
+    if(size) {
+        size_t n = len < size ? len : size - 1;
+        memcpy(dest, src, n);
+        dest[n] = 0;
+    }
+    return len;
+}
+
 char toupper(char c) {
-    return (c >= 'a' && c <= 'z') ? c - 32 : c;
+    return (c >= 'a' && c <= 'z') ? c - ('a' - 'A') : c;
 }
 
 char tolower(char c) {
-    return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+int atoi(const char *s) {
+    while(*s == ' ')
+        s++;
+    int neg = *s == '-';
+    if(*s == '-' || *s == '+')
+        s++;
+    unsigned int n = 0;
+    for(; *s >= '0' && *s <= '9'; s++)
+        n = n * 10 + (unsigned int) (*s - '0');
+    return (int) (neg ? 0 - n : n);
+}
+
+// val in base (2 to 16) with a 0 at the end: up to 65 bytes
+static void put_number(unsigned long val, char *out, unsigned int base) {
+    char digits[64];
+    int n = 0;
+    do {
+        digits[n++] = "0123456789ABCDEF"[val % base];
+        val /= base;
+    } while(val);
+    while(n)
+        *out++ = digits[--n];
+    *out = 0;
 }
 
 /**
@@ -190,7 +189,7 @@ char tolower(char c) {
  * Conversions: %c %d %i %u %x %X %p %b %s %%, with "l" for 64 bit values,
  * a width (%8d), left alignment (%-8s) and zero padding (%08x)
  */
-int vsnprintf(char *str, size_t size, char *format, va_list args) {
+int vsnprintf(char *str, size_t size, const char *format, va_list args) {
     size_t j = 0;
     char buf[72];
     
@@ -262,18 +261,18 @@ int vsnprintf(char *str, size_t size, char *format, va_list args) {
                 long v = is_long ? va_arg(args, long) : va_arg(args, int);
                 if(v < 0) {
                     neg = 1;
-                    ultoa(-(unsigned long) v, buf, 10);
+                    put_number(-(unsigned long) v, buf, 10);
                 } else {
-                    ultoa(v, buf, 10);
+                    put_number(v, buf, 10);
                 }
                 break;
             }
             case 'u':
-                ultoa(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 10);
+                put_number(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 10);
                 break;
             case 'x':
             case 'X':
-                ultoa(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 16);
+                put_number(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 16);
                 if(format[i] == 'x')
                     for(int k = 0; buf[k]; k++)
                         buf[k] = tolower(buf[k]);
@@ -281,17 +280,18 @@ int vsnprintf(char *str, size_t size, char *format, va_list args) {
             case 'p':
                 PUT('0');
                 PUT('x');
-                ultoa((unsigned long) va_arg(args, void *), buf, 16);
+                put_number((unsigned long) va_arg(args, void *), buf, 16);
                 break;
             case 'b':
-                ultoa(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 2);
+                put_number(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned int), buf, 2);
                 break;
             case 's':
                 out = (char *) va_arg(args, char *);
                 if(out == NULL)
-                    out = "(null)";
+                    out = (char *) "(null)";
                 zero = 0;
-                if(prec >= 0 && (int) strlen(out) > prec) {
+                // (without a precision the string ends with 0; with one it need not)
+                if(prec >= 0 && memchr(out, 0, prec) == NULL) {
                     int k = (prec < (int) sizeof(buf) - 1) ? prec : (int) sizeof(buf) - 1;
                     memcpy(buf, out, k);
                     buf[k] = 0;
@@ -326,69 +326,10 @@ int vsnprintf(char *str, size_t size, char *format, va_list args) {
     return j;
 }
 
-int snprintf(char *str, size_t size, char *format, ...) {
+int snprintf(char *str, size_t size, const char *format, ...) {
     va_list args;
     va_start(args, format);
     int r = vsnprintf(str, size, format, args);
     va_end(args);
     return r;
-}
-
-/**
- * Unbounded version, kept for compatibility: prefer vsnprintf
- */
-int vsprintf(char *str, char *format, va_list args) {
-    return vsnprintf(str, 0x7FFFFFFF, format, args);
-}
-
-char *strchr(const char *str, int c) {
-    while(*str) {
-        if(*str == c)
-            return (char *) str;
-        str++;
-    }
-    return NULL;
-}
-
-char *strcat(char *dest, const char *src) {
-    char *ret = dest;
-    
-    while(*dest)
-        dest++;
-    while((*dest++ = *src++))
-        ;
-    return ret;
-}
-
-
-char *strrchr(const char *str, int c) {
-    const char *last = NULL;
-    for(; *str; str++)
-        if(*str == c)
-            last = str;
-    return (char *) last;
-}
-
-int memcmp(const void *a, const void *b, size_t n) {
-    const uint8_t *x = a, *y = b;
-    for(size_t i = 0; i < n; i++)
-        if(x[i] != y[i])
-            return x[i] - y[i];
-    return 0;
-}
-
-char *strstr(const char *haystack, const char *needle) {
-    size_t n = strlen(needle);
-    for(; *haystack; haystack++)
-        if(strncmp(haystack, needle, n) == 0)
-            return (char *) haystack;
-    return n == 0 ? (char *) haystack : NULL;
-}
-
-void *memchr(const void *s, int c, size_t n) {
-    const unsigned char *p = s;
-    for(size_t i = 0; i < n; i++)
-        if(p[i] == (unsigned char) c)
-            return (void *) (p + i);
-    return NULL;
 }

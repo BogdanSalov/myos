@@ -47,7 +47,7 @@
 #include <proc/signal.h>
 #include <proc/waitq.h>
 #include <mm/kheap.h>
-#include <drivers/cpu.h>
+#include <mm/memory.h>
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <shared/errno.h>

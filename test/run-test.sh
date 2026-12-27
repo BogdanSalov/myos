@@ -6,7 +6,6 @@
 # must report all of them started ("SMP: N of N CPUs running").
 # Usage: test/run-test.sh image [cpus]
 # TEST_NAME: for the names of its files, when several run at once (test/run.py).
-# TEST_DISK: nvme (the fastest in QEMU without KVM) or ide.
 IMG=$1
 CPUS=${2:-1}
 NAME=${TEST_NAME:-systest}-smp$CPUS
@@ -30,11 +29,7 @@ set -- "$@" -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
 # edu: the device of the driver in user space (system/drivers/edu)
 RUN=build/test-run-$NAME.img
 cp "$IMG" $RUN
-if [ "${TEST_DISK:-nvme}" = nvme ]; then
-    set -- "$@" -drive file=$RUN,format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST
-else
-    set -- "$@" -drive file=$RUN,format=raw
-fi
+set -- "$@" -drive file=$RUN,format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST
 timeout ${TEST_TIMEOUT:-180} $QEMU -machine "${QEMU_MACHINE:-pc}" -m "${TEST_MEMORY:-256}" \
     -smp "${QEMU_SMP:-$CPUS}" -display none -no-reboot "$@" \
     -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd \

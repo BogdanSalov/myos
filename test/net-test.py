@@ -265,7 +265,7 @@ def main():
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-cpu", os.environ.get("QEMU_CPU", "max"),
            "-display", "none", "-no-reboot"] + fw + [
-        "-drive", "file=%s,format=raw" % run_img,
+        "-drive", "file=%s,format=raw,if=none,id=disk" % run_img, "-device", "nvme,drive=disk,serial=TEST",
         "-netdev", "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (p_peer, p_qemu),
         "-device", "%s,netdev=n0,mac=52:54:00:12:34:56" % a.device,
         "-serial", "tcp:127.0.0.1:%d" % p_ser]

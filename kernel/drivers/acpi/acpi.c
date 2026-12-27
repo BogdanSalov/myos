@@ -1,10 +1,9 @@
 /*
  * ACPI tables
  *
- *  - the RSDP comes from the UBS loader or is
- *    looked for in the BIOS areas (EBDA, 0xE0000-0xFFFFF)
- *  - the XSDT (or the RSDT on ACPI 1.0) lists the tables; the DSDT and the FACS
- *    are added from the FADT. Every checksum is verified
+ *  - the loader hands over the RSDP (ACPI 2.0+, checked in boot/ubs.c); its XSDT
+ *    lists the tables; the DSDT and the FACS are added from the FADT. Every
+ *    checksum is verified
  *  - MADT: processors, I/O APICs, interrupt overrides; FADT: power management
  *    registers, reset register; MCFG: PCI Express configuration space; HPET
  *  - switching off: \_S5 package of the DSDT (SLP_TYP) written to PM1a/PM1b
@@ -13,7 +12,7 @@
  * Tables below 4GB are read through the direct map, the others are mapped.
  */
 
-#include <arch/x86_64/hal.h>
+#include <kmsg.h>
 #include <shared/string.h>
 #include <mm/mm.h>
 #include <mm/kheap.h>
@@ -27,8 +26,6 @@
 static acpi_info_t info;
 static acpi_table_t tables[ACPI_MAX_TABLES];
 static int ntables = 0;
-static uint8_t rsdp_copy[36];
-static uint32_t rsdp_len = 0;
 
 acpi_info_t *acpi_get_info() {
     return &info;
@@ -50,8 +47,9 @@ acpi_table_t *acpi_find(const char *name) {
 }
 
 uint8_t *acpi_rsdp_data(uint32_t *len) {
-    *len = rsdp_len;
-    return rsdp_len ? rsdp_copy : NULL;
+    boot_info_t *bi = get_boot_info();
+    *len = bi->has_rsdp ? sizeof(bi->rsdp) : 0;
+    return bi->has_rsdp ? bi->rsdp : NULL;
 }
 
 /**
@@ -111,51 +109,6 @@ static acpi_table_t *add_table(uint64_t phys) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Finding the RSDP                                                          */
-/* ------------------------------------------------------------------------- */
-
-static int rsdp_valid(uint8_t *p) {
-    if(memcmp(p, "RSD PTR ", 8) != 0 || sum(p, 20) != 0)
-        return 0;
-    acpi_rsdp_t *r = (acpi_rsdp_t *) p;
-    if(r->revision >= 2 && (r->length < 36 || r->length > 36 + 64 || sum(p, 36) != 0))
-        return 0;
-    return 1;
-}
-
-static uint64_t rsdp_scan(uint64_t start, uint64_t len) {
-    uint8_t *p = (uint8_t *) PHYS_TO_VIRT(start);
-    for(uint64_t off = 0; off + 20 <= len; off += 16)
-        if(rsdp_valid(p + off))
-            return start + off;
-    return 0;
-}
-
-static int find_rsdp() {
-    boot_info_t *bi = get_boot_info();
-    if(bi->rsdp_len >= 20 && rsdp_valid(bi->rsdp)) {
-        memcpy(rsdp_copy, bi->rsdp, bi->rsdp_len);
-        rsdp_len = bi->rsdp_len;
-        info.rsdp_phys = 0;
-        return 1;
-    }
-    // BIOS: the first KB of the EBDA, then the BIOS ROM area
-    uint64_t ebda = (uint64_t) (*(uint16_t *) PHYS_TO_VIRT(0x40E)) << 4;
-    uint64_t found = 0;
-    if(ebda >= 0x80000 && ebda < 0xA0000)
-        found = rsdp_scan(ebda, 1024);
-    if(!found)
-        found = rsdp_scan(0xE0000, 0x20000);
-    if(!found)
-        return 0;
-    acpi_rsdp_t *r = (acpi_rsdp_t *) PHYS_TO_VIRT(found);
-    rsdp_len = (r->revision >= 2) ? 36 : 20;
-    memcpy(rsdp_copy, r, rsdp_len);
-    info.rsdp_phys = found;
-    return 1;
-}
-
-/* ------------------------------------------------------------------------- */
 /* Table parsing                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -183,7 +136,6 @@ static void parse_madt(acpi_table_t *t) {
         capacity = 0;
     }
     info.lapic_addr = *(uint32_t *) (p + 36);
-    info.legacy_pic = *(uint32_t *) (p + 40) & 1;
     for(int i = 0; i < 16; i++) {
         info.isa_gsi[i] = i;
         info.isa_flags[i] = 0;
@@ -333,38 +285,27 @@ static int find_s5(acpi_table_t *t) {
 
 void acpi_init() {
     memset(&info, 0, sizeof(info));
-    if(!find_rsdp()) {
-        printk(KERN_WARNING "ACPI: no RSDP found\n");
+    if(!get_boot_info()->has_rsdp) {
+        printk(KERN_WARNING "ACPI: the loader gave no RSDP\n");
         return;
     }
-    acpi_rsdp_t *r = (acpi_rsdp_t *) rsdp_copy;
+    acpi_rsdp_t *r = (acpi_rsdp_t *) get_boot_info()->rsdp;
     info.present = 1;
     info.revision = r->revision;
     memcpy(info.oem_id, r->oem_id, 6);
     info.oem_id[6] = 0;
 
-    // The root table: XSDT (64 bit addresses) if there is one
-    uint64_t root;
-    int entry;
-    if(r->revision >= 2 && rsdp_len >= 36 && r->xsdt_address) {
-        root = r->xsdt_address;
-        entry = 8;
-        info.xsdt = 1;
-    } else {
-        root = r->rsdt_address;
-        entry = 4;
-    }
-    info.root_phys = root;
-    acpi_table_t *rt = add_table(root);
+    acpi_table_t *rt = add_table(r->xsdt_address);
     if(rt == NULL) {
-        printk(KERN_ERR "ACPI: the root table can't be read\n");
+        printk(KERN_ERR "ACPI: the XSDT can't be read\n");
         info.present = 0;
         return;
     }
-    int n = (rt->length - sizeof(acpi_header_t)) / entry;
-    uint8_t *list = rt->data + sizeof(acpi_header_t);
+    int n = (rt->length - sizeof(acpi_header_t)) / 8;
+    const uint8_t *list = rt->data + sizeof(acpi_header_t);
     for(int i = 0; i < n; i++) {
-        uint64_t addr = (entry == 8) ? *(uint64_t *) (list + i * 8) : *(uint32_t *) (list + i * 4);
+        uint64_t addr;
+        memcpy(&addr, list + i * 8, 8);     // not aligned
         add_table(addr);
     }
 
@@ -388,8 +329,7 @@ void acpi_init() {
         if(strncmp(tables[i].name, "DSDT", 4) == 0 || strncmp(tables[i].name, "SSDT", 4) == 0)
             find_s5(&tables[i]);
 
-    printk("ACPI %s (%s): %d tables, %d CPU%s, %d I/O APIC%s%s\n", r->revision >= 2 ? "2.0+" : "1.0",
-           info.oem_id, ntables, info.ncpus, info.ncpus == 1 ? "" : "s", info.nioapic,
+    printk("ACPI (%s): %d tables, %d CPU%s, %d I/O APIC%s%s\n", info.oem_id, ntables, info.ncpus, info.ncpus == 1 ? "" : "s", info.nioapic,
            info.nioapic == 1 ? "" : "s", info.necam ? ", PCI Express" : "");
 }
 
@@ -440,13 +380,14 @@ int acpi_reset() {
     return 0;
 }
 
-// The RSDP (at 0: the loader gave a copy), then the tables: the files of /dev/acpi
+// The RSDP (at 0: a copy from the loader), then the tables: the files of /dev/acpi
 void acpi_tables_list(info_buf_t *b) {
-    if(rsdp_len) {
+    uint32_t rsdp_len;
+    if(acpi_rsdp_data(&rsdp_len)) {
         mx_firmware_table_record_t *r = info_next(b);
         if(r) {
             strcpy(r->name, "RSDP");
-            r->address = info.rsdp_phys;
+            r->address = 0;
             r->length = rsdp_len;
             r->checksum_ok = 1;             // else it would not have been taken
         }
@@ -455,7 +396,7 @@ void acpi_tables_list(info_buf_t *b) {
         mx_firmware_table_record_t *r = info_next(b);
         if(r == NULL)
             continue;
-        strncpy(r->name, tables[i].name, sizeof(r->name) - 1);
+        strlcpy(r->name, tables[i].name, sizeof(r->name));
         r->address = tables[i].phys;
         r->length = tables[i].length;
         r->checksum_ok = (uint32_t) tables[i].checksum_ok;

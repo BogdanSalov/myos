@@ -87,7 +87,7 @@ static entry_t entries[MAX_ENTRIES];
 static int nentries;
 static const char *mode = "default";
 static char boot_profile[128];
-static char self_disk[PATH_LEN];        // the disk of init: "" (root) or "/mnt/hda"
+static char self_disk[PATH_LEN];        // the disk of init: "" (root) or "/mnt/sda"
 static int is_pid1;
 static volatile int shutdown_req;       // A_POWEROFF or A_REBOOT, from a signal
 static int stopping;                    // power off or reboot under way: nothing starts again
@@ -230,7 +230,7 @@ static int load_file(const char *path) {
 }
 
 /**
- * The disk of a program: "/mnt/hda/apps/x" -> "/mnt/hda", "/apps/x" -> ""
+ * The disk of a program: "/mnt/sda/apps/x" -> "/mnt/sda", "/apps/x" -> ""
  */
 static void disk_of(const char *path, char *out, int size) {
     copy(out, path, size);
@@ -696,7 +696,7 @@ static int start(entry_t *e) {
         return 0;
     }
     argv[0] = path;     // the full path, like the kernel gives (programs start themselves again)
-    // It starts in the directory of its disk ("/", "/mnt/hda")
+    // It starts in the directory of its disk ("/", "/mnt/sda")
     char disk[PATH_LEN];
     disk_of(path, disk, sizeof(disk));
     e->started = ticks();

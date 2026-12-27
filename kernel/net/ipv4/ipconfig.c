@@ -21,7 +21,7 @@
 #include <net/devinet.h>
 #include <net/route.h>
 #include <net/netdev.h>
-#include <drivers/cpu.h>
+#include <arch/x86_64/msr.h>
 #include <boot_info.h>
 #include <shared/string.h>
 #include <kmsg.h>

@@ -83,7 +83,7 @@ def main():
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
     cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-display", "none", "-no-reboot",
            "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + vars_run,
-           "-drive", "file=%s,format=raw" % img,
+           "-drive", "file=%s,format=raw,if=none,id=disk" % img, "-device", "nvme,drive=disk,serial=TEST",
            "-device", "qemu-xhci,id=xhci",
            "-drive", "if=none,id=stick1,format=raw,file=" + stick1,
            "-device", "usb-storage,bus=xhci.0,drive=stick1,id=s1",

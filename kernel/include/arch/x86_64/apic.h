@@ -5,9 +5,9 @@
 
 /*
  * Interrupt controllers: the local APIC of the CPU and the I/O APIC
- * (kernel/arch/x86_64/apic.c) instead of the two 8259 PICs, when the ACPI MADT describes them.
+ * (kernel/arch/x86_64/apic.c), described by the ACPI MADT: without them the kernel stops.
  * The ISA interrupts keep their vectors (32 + IRQ); PCI devices use MSI or
- * MSI-X with vectors from IRQ_MSI_FIRST. Kernel command line "noapic": the 8259s
+ * MSI-X with vectors from IRQ_MSI_FIRST
  */
 #define IRQ_VECTOR_BASE     0x20
 #define IRQ_MSI_FIRST       0x50
@@ -28,9 +28,9 @@
 #define LAPIC_TIMER_DIV     0x3E0
 
 void apic_init();
-int apic_enabled();
+int apic_enabled();             // 0 before apic_init
 uint32_t apic_id();
-// End of interrupt for a hardware vector (APIC or 8259)
+// End of interrupt for a hardware vector
 void irq_eoi(uint64_t vector);
 // An ISA interrupt got a handler: routes it through the I/O APIC
 void irq_enable_isa(int irq);
@@ -56,7 +56,6 @@ void lapic_write(uint32_t reg, uint32_t v);
 int ioapic_has_gsi(uint32_t gsi);
 int ioapic_gsi_free(uint32_t gsi);
 void ioapic_route_nmi(uint32_t gsi);
-void irq_disable_isa(int irq);
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
 void lapic_send_self_ipi(uint8_t vector);
 void lapic_send_nmi_others();

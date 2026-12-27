@@ -14,7 +14,11 @@
  */
 
 #include <arch/x86_64/timer.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/power.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/cpu.h>
+#include <arch/x86_64/percpu.h>
+#include <arch/x86_64/msr.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/syscall.h>
 #include <proc/proc.h>
@@ -52,7 +56,6 @@
 #include <net/netctl.h>
 #include <fs/pty.h>
 #include <fs/tty.h>
-#include <drivers/cpu.h>
 #include <drivers/input.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
@@ -320,29 +323,30 @@ static uint64_t sys_spawn(uint64_t path, uint64_t args, uint64_t flags, uint64_t
         mutex_unlock(&spawn_lock);
         return R(r);
     }
-    int err;
+    start_proc_t o = {
+        .path = abs, .arguments = arguments, .env = envp ? env : NULL, .cwd = me->cwd,
+        .background = (flags & SPAWN_BACKGROUND) != 0, .pgid = group,
+    };
     int pid;
     if(flags & SPAWN_HANDLES) {
         task_spawn_t *s = kmalloc(sizeof(task_spawn_t));
-        err = s ? task_spawn_begin(s, hv, nh, TASK_SPAWN_NO_HANDLE) : -ENOMEM;
-        pid = PROC_STOPPED;
-        if(err == 0) {
-            proc_start_opts_t o = { .setup = task_spawn_setup, .ctx = s };
-            pid = start_proc_opts(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
-                                  me->cwd, me->files, group, envp ? env : NULL, NULL, &o, &err);
-            if(pid == PROC_STOPPED)
+        pid = s ? task_spawn_begin(s, hv, nh, TASK_SPAWN_NO_HANDLE) : -ENOMEM;
+        if(pid == 0) {
+            o.setup = task_spawn_setup;
+            o.ctx = s;
+            pid = start_proc(&o);
+            if(pid < 0)
                 task_spawn_abort(s);
             else
                 task_spawn_done(s);
         }
         kfree(s);
     } else {
-        pid = start_proc_env(abs, arguments, (flags & SPAWN_BACKGROUND) ? 1 : 0, me->thread_list->pid,
-                             me->cwd, me->files, group, envp ? env : NULL, &err);
+        pid = start_proc(&o);
     }
     mutex_unlock(&spawn_lock);
-    if(pid == PROC_STOPPED)
-        return R(err);
+    if(pid < 0)
+        return R(pid);
     // The terminal's foreground group follows if the caller has it
     if(flags & SPAWN_FOREGROUND)
         tty_set_fg(me, group ? group : pid, 1);
@@ -493,8 +497,7 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
             return R(cr < 0 ? cr : -ENOTDIR);
         }
     } else {
-        strncpy(child_cwd, me->cwd, sizeof(child_cwd) - 1);
-        child_cwd[sizeof(child_cwd) - 1] = 0;
+        strlcpy(child_cwd, me->cwd, sizeof(child_cwd));
     }
     subject_t *as = NULL;
     int n = user_path(path, a->path);
@@ -514,19 +517,24 @@ static uint64_t sys_process_spawn_impl(uint64_t path, uint64_t uargv, uint64_t u
     if(err == 0)
         err = task_spawn_begin(s, hv, (uint32_t) nhandles, 0);
     if(err == 0) {
-        proc_start_opts_t o = { .args = a->args, .lens = a->lens, .nargs = n, .setup = task_spawn_setup, .ctx = s,
-                                .set_subject = subject != H_INVALID, .subject = as };
+        start_proc_t o = {
+            .path = a->path, .args = a->args, .lens = a->lens, .nargs = n, .env = uenvp ? a->env : NULL,
+            .cwd = child_cwd,
+            // 0: a new group led by the child (set before it runs)
+            .pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid,
+            .ctty = ctty,           // a new session: the child leads it and its own group
+            .set_subject = subject != H_INVALID, .subject = as,
+            .setup = task_spawn_setup, .ctx = s,
+        };
         mutex_lock(&spawn_lock);
-        // pgid 0: a new group led by the child (set before it runs)
-        int pgid = (flags & H_SPAWN_NEW_PGROUP) ? 0 : me->pgid;
-        // A new session (ctty): the child leads it and its own group
-        int pid = start_proc_opts(a->path, NULL, 0, me->thread_list->pid, child_cwd, me->files, pgid,
-                                  uenvp ? a->env : NULL, ctty, &o, &err);
+        int pid = start_proc(&o);
         mutex_unlock(&spawn_lock);
-        if(pid == PROC_STOPPED)
+        if(pid < 0) {
+            err = pid;
             task_spawn_abort(s);
-        else
+        } else {
             task_spawn_done(s);
+        }
     }
     subject_put(as);
     int h = s->handle;
@@ -2246,7 +2254,6 @@ static void syscall_disp(struct regs *r) {
 
 extern void syscall_entry();
 
-#define MSR_EFER    0xC0000080
 #define MSR_STAR    0xC0000081
 #define MSR_LSTAR   0xC0000082
 #define MSR_FMASK   0xC0000084

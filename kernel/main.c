@@ -1,41 +1,39 @@
 /*
  * kmain: the start of the kernel, step by step, after the entry code (boot/init.asm)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
-#include <fs/fat.h>
-#include <arch/x86_64/hal.h>
-#include <drivers/keyboard.h>
-#include <mm/kstack.h>
 #include <arch/x86_64/apic.h>
-#include <arch/x86_64/percpu.h>
 #include <arch/x86_64/clock.h>
-#include <arch/x86_64/timer.h>
-#include <mm/memory.h>
-#include <boot_info.h>
-#include <fs/vfs.h>
-#include <drivers/block.h>
-#include <drivers/acpi.h>
-#include <drivers/pci.h>
-#include <drivers/intel_hda.h>
-#include <drivers/ahci.h>
-#include <drivers/nvme.h>
-#include <drivers/usb.h>
-#include <drivers/net/mt7921e.h>
-#include <fs/procfs.h>
-#include <fs/devfs.h>
-#include <fs/tmpfs.h>
-#include <drivers/mouse.h>
-#include <drivers/video.h>
-#include <proc/sched.h>
-#include <drivers/serial.h>
-#include <net/net.h>
-#include <fs/initrd.h>
+#include <arch/x86_64/cpu.h>
+#include <arch/x86_64/fpu.h>
+#include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
-#include <shared/string.h>
+#include <arch/x86_64/msr.h>
+#include <arch/x86_64/percpu.h>
+#include <arch/x86_64/syscall.h>
+#include <arch/x86_64/timer.h>
+#include <arch/x86_64/tss.h>
+#include <boot_info.h>
+#include <drivers/acpi.h>
+#include <drivers/ahci.h>
+#include <drivers/block.h>
+#include <drivers/i8042.h>
+#include <drivers/intel_hda.h>
+#include <drivers/net/mt7921e.h>
+#include <drivers/nvme.h>
+#include <drivers/pci.h>
 #include <drivers/random.h>
+#include <drivers/serial.h>
+#include <drivers/usb.h>
+#include <drivers/video.h>
+#include <fs/vfs.h>
+#include <kmsg.h>
+#include <mm/kstack.h>
+#include <mm/memory.h>
+#include <net/net.h>
+#include <proc/sched.h>
 #include <proc/subject.h>
+#include <shared/string.h>
 
 // Decoded boot information (in the kernel bss, safe from the heap)
 static boot_info_t boot_info;
@@ -102,47 +100,27 @@ static void boot_info_print() {
     char cpu[49];
     memcpy(cpu, r, 48);
     cpu[48] = 0;
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x1B));
-    printk(KERN_DEBUG "CPU: %s, APIC base 0x%x%08x (%s)\n", cpu, hi, lo & ~0xFFFU,
-           (lo & (1 << 10)) ? "x2APIC on" : (lo & (1 << 11)) ? "xAPIC" : "off");
-
-    uint64_t below = 0, above = 0;
-    for(uint32_t i = 0; i < b->mmap_count; i++) {
-        boot_mmap_entry_t *e = &b->mmap[i];
-        uint64_t addr = ((uint64_t) e->addr_high << 32) | e->addr_low;
-        uint64_t len = ((uint64_t) e->len_high << 32) | e->len_low;
-        if(e->type != 1)
-            continue;
-        if(addr < 0x100000000ULL) {
-            uint64_t l = (addr + len > 0x100000000ULL) ? 0x100000000ULL - addr : len;
-            below += l;
-            above += len - l;
-        } else {
-            above += len;
-        }
-    }
-    printk(KERN_DEBUG "Memory: %u map entries%s, usable %lu MB below 4GB, %lu MB above\n",
-           b->mmap_count, b->mmap_count == BOOT_MMAP_MAX ? " (map cut)" : "", below >> 20, above >> 20);
+    uint64_t apic = msr_read(MSR_APIC_BASE);
+    printk(KERN_DEBUG "CPU: %s, APIC base 0x%lx (%s)\n", cpu, apic & ~0xFFFUL,
+           (apic & (1 << 10)) ? "x2APIC on" : (apic & (1 << 11)) ? "xAPIC" : "off");
+    printk(KERN_DEBUG "Memory: %u ranges%s, %lu MB\n", b->ram_count,
+           b->ram_count == BOOT_RAM_MAX ? " (list cut)" : "", b->ram_kb >> 10);
     if(b->has_framebuffer)
-        printk(KERN_DEBUG "Framebuffer: 0x%lx %ux%u %u bpp, pitch %u, type %u\n", b->fb_addr,
-               b->fb_width, b->fb_height, b->fb_bpp, b->fb_pitch, b->fb_type);
+        printk(KERN_DEBUG "Framebuffer: 0x%lx %ux%u, pitch %u\n", b->fb_addr, b->fb_width,
+               b->fb_height, b->fb_pitch);
     else
         printk(KERN_DEBUG "Framebuffer: none\n");
-    printk(KERN_DEBUG "ACPI RSDP from UBS: %s; module: 0x%lx-0x%lx (%u)\n",
-           b->rsdp_len ? (b->rsdp_len > 20 ? "2.0+" : "1.0") : "none", b->mod_start, b->mod_end, b->mod_count);
+    printk(KERN_DEBUG "ACPI RSDP: %s\n", b->has_rsdp ? "yes" : "none");
 }
 
+// ok: the entry code could decode what the loader handed over
 int kmain(int ok) {
-    
     // This CPU's data (GS base): spinlocks and the scheduler use it
     percpu_early_init();
-    
-    
     // Exceptions from now on are a panic on the screen, not a triple fault (an
     // instant reset of the PC: the firmware's IDT is still loaded until here)
-    idt_init(0x8);
-    
+    idt_init(GDT_KERNEL_CODE);
+
     serial_init();
     kmsg_init();
     if(!ok) {
@@ -150,7 +128,6 @@ int kmain(int ok) {
         while(1)
             halt();
     }
-    video_init(25, 80);
     // The console on the firmware's framebuffer from the start (boot page tables)
     earlycon_early(&boot_info);
     boot_debug_init();
@@ -167,30 +144,23 @@ int kmain(int ok) {
     boot_info_print();
     
     boot_step("pmm_init (physical memory)");
-    pmm_init(boot_info.mem_upper + boot_info.mem_lower, (void *) boot_info.mmap,
-             boot_info.mmap_count * sizeof(boot_mmap_entry_t));
+    pmm_init(boot_info.ram, boot_info.ram_count);
     boot_step("vmm_init (paging)");
     vmm_init();
-    // The optional boot archive out of the kernel heap's way
-    boot_step("initrd_early (program archive)");
-    initrd_early();
     boot_step("kheap_init");
     kheap_init();
     boot_step("kstack_init");
     kstack_init();
-    
-    boot_step("vbe_init (framebuffer)");
-    vbe_init(&boot_info);
-    
-    boot_step("hal_init (GDT, IDT, PIC, PIT)");
-    hal_init();
+    boot_step("video_init (framebuffer)");
+    video_init(&boot_info);
 
+    boot_step("fpu_init, gdt_init");
+    fpu_init();
+    gdt_init();
     // Firmware tables, then the PCI buses (PCI Express needs the ACPI MCFG table)
     boot_step("acpi_init");
     acpi_init();
-    // The APICs instead of the 8259s (if the MADT describes them)
     boot_step("apic_init");
-    disable_int();
     apic_init();
     enable_int();
     // Clock source (TSC, HPET...) and the event timer (local APIC timer)
@@ -205,12 +175,9 @@ int kmain(int ok) {
     pci_init();
     boot_step("intel_hda_init");
     intel_hda_init();
-    
-    boot_step("keyboard_init (PS/2)");
-    keyboard_init();
-    boot_step("mouse_init (PS/2)");
-    mouse_init();
-    
+    boot_step("i8042_init (PS/2 keyboard and mouse)");
+    i8042_init();
+
     boot_step("syscall_init");
     syscall_init();
     boot_step("install_tss");
@@ -218,36 +185,27 @@ int kmain(int ok) {
     // The other CPUs (they wait outside the scheduler for now)
     boot_step("smp_boot (other CPUs)");
     smp_boot();
-    
+
     boot_step("vfs_init");
     vfs_init();
     boot_step("block_init");
     block_init();
-    boot_step("floppy_init");
-    floppy_init();
-    boot_step("ata_init (IDE)");
-    ata_init();
     boot_step("ahci_init (SATA)");
     ahci_init();
     boot_step("nvme_init");
     nvme_init();
     boot_step("usb_init (xHCI, USB drives)");
     usb_init();
-    // Network card (e1000) and the addresses from the command line
+    // Network cards and the addresses from the command line
     boot_step("net_init");
     net_init();
     boot_step("vfs_mount_boot (root filesystem)");
     vfs_mount_boot();
     boot_step("mt7921e_firmware_init");
     mt7921e_firmware_init();
-    
+
     subject_init();
     boot_step("sched_init (init process)");
-    sched_init();
-    
-    while(1)
-        halt();
-    
+    sched_init();       // doesn't return
     return 0;
 }
-

@@ -1,7 +1,7 @@
 /*
  * FAT12 / FAT16 / FAT32 driver
  *
- *  - disks without partition table (floppies) and MBR partitions
+ *  - the whole disk (USB sticks without a partition table), MBR and GPT partitions
  *  - subdirectories at any depth, "." and ".." in paths
  *  - long file names (VFAT): read, and created for names that do not fit in 8.3
  *  - files of any size: reading cluster chains, writing allocates and frees clusters
@@ -10,14 +10,12 @@
  * The VFS walks the paths: this driver gets a directory vnode and one name.
  * The driver is not reentrant: it uses static buffers, so all FAT mounts share one
  * lock (fat_fs_type.lock), held by the VFS during every call.
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
-#include <arch/x86_64/hal.h>
 #include <fs/fat.h>
-#include <fs/fat_mount.h>
-#include <fs/mbr.h>
+#include <fs/vfs.h>
+#include <shared/string.h>
+#include "fat_disk.h"
 #include <drivers/video.h>
 #include <drivers/rtc.h>
 #include <mm/kheap.h>
@@ -27,18 +25,21 @@
 #define SECTOR_SIZE 512
 
 typedef struct fat_fs fat_fs_t;
-#define DIR_ENTRIES_PER_SECTOR (SECTOR_SIZE / sizeof(directory_t))
+#define DIR_ENTRIES_PER_SECTOR (SECTOR_SIZE / sizeof(fat_dirent_t))
+
+enum { FAT12, FAT16, FAT32 };
+
+#define FAT_NAME_MAX        264     // long file names: up to 255 characters
 
 // First byte of a directory entry
 #define DIR_ENTRY_END       0x00    // no more entries after this one
 #define DIR_ENTRY_DELETED   0xE5    // free entry
-#define DIR_ATTR_LFN        0x0F    // long file name entry
 #define LFN_LAST            0x40    // sequence number flag of the last LFN entry
 #define LFN_CHARS           13      // characters in one LFN entry
 #define LFN_MAX_ENTRIES     20      // 20 * 13 = 260 >= 255 characters
 
 // Buffer size for 8.3 names: 8 + '.' + 3 + '\0'
-#define NORMAL_NAME_LEN     13
+#define SHORT_TEXT_LEN     13
 
 // Date and time of new and changed entries: from the real time clock
 #define FAT_DATE            rtc_fat_date()
@@ -54,9 +55,30 @@ typedef struct fat_fs fat_fs_t;
  * serializes the requests to one device.
  */
 typedef struct dir_entry dir_entry_t;
+
+// Where things are, in sectors from the start of the volume
+typedef struct fat_geometry {
+    int type;                   // FAT12, FAT16, FAT32
+    uint32_t part_offset;       // of the volume on the disk (0: no partition table)
+    uint32_t volume_id;         // its serial number
+    uint32_t fat_offset;        // the first FAT
+    uint32_t fat_size;          // sectors of one FAT
+    uint32_t n_fats;
+    uint32_t root_offset;       // FAT12/16: the root directory
+    uint32_t root_size;
+    uint32_t root_cluster;      // FAT32: its first cluster
+    uint32_t first_data_sector;
+    uint32_t cluster_sectors;   // 0: not mounted
+    uint32_t total_clusters;    // the valid ones are 2 .. total_clusters + 1
+    uint32_t next_free;         // where to start looking for a free cluster
+    uint32_t fsinfo_sector;     // FAT32 (0: none)
+    uint32_t free_count;        // free clusters, from the FSInfo (0xFFFFFFFF: unknown)
+    uint32_t fsinfo_dirty;      // the FSInfo must be written
+} fat_geometry_t;
+
 struct fat_fs {
     device_t *dev;
-    fat_mount_info_t minfo;
+    fat_geometry_t geo;
     uint8_t sector_buf[SECTOR_SIZE];        // general purpose
     uint8_t dir_buf[SECTOR_SIZE];           // directory walking
     // One sector of the first FAT is cached. Changes are written to every copy of
@@ -74,7 +96,7 @@ struct fat_fs {
  * Reads sectors (relative to the start of the FAT partition) into buf
  */
 static int sec_read_n(fat_fs_t *fs, uint32_t lba, uint32_t count, void *buf) {
-    return block_read(fs->dev, (uint64_t) fs->minfo.part_offset + lba, count, buf) == 0;
+    return block_read(fs->dev, (uint64_t) fs->geo.part_offset + lba, count, buf) == 0;
 }
 
 static int sec_read(fat_fs_t *fs, uint32_t lba, void *buf) {
@@ -85,7 +107,7 @@ static int sec_read(fat_fs_t *fs, uint32_t lba, void *buf) {
  * Writes buf to sectors (relative to the start of the FAT partition)
  */
 static int sec_write_n(fat_fs_t *fs, uint32_t lba, uint32_t count, const void *buf) {
-    return block_write(fs->dev, (uint64_t) fs->minfo.part_offset + lba, count, buf) == 0;
+    return block_write(fs->dev, (uint64_t) fs->geo.part_offset + lba, count, buf) == 0;
 }
 
 static int sec_write(fat_fs_t *fs, uint32_t lba, void *buf) {
@@ -97,7 +119,7 @@ static int fat_writable(fat_fs_t *fs) {
 }
 
 static uint32_t cluster_to_sector(fat_fs_t *fs, uint32_t cluster) {
-    return fs->minfo.first_data_sector + (cluster - 2) * fs->minfo.cluster_sectors;
+    return fs->geo.first_data_sector + (cluster - 2) * fs->geo.cluster_sectors;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -108,8 +130,8 @@ static int fat_flush(fat_fs_t *fs) {
     if(!fs->fat_cache_dirty || fs->fat_cache_sector == 0xFFFFFFFF)
         return 1;
     int ok = 1;
-    for(uint32_t i = 0; i < fs->minfo.n_fats; i++) {
-        uint32_t lba = fs->minfo.fat_offset + i * fs->minfo.fat_size + fs->fat_cache_sector;
+    for(uint32_t i = 0; i < fs->geo.n_fats; i++) {
+        uint32_t lba = fs->geo.fat_offset + i * fs->geo.fat_size + fs->fat_cache_sector;
         if(!sec_write(fs, lba, fs->fat_cache))
             ok = 0;
     }
@@ -123,7 +145,7 @@ static uint8_t *fat_load(fat_fs_t *fs, uint32_t sector) {
     if(fs->fat_cache_sector == sector)
         return fs->fat_cache;
     fat_flush(fs);
-    if(!sec_read(fs, fs->minfo.fat_offset + sector, fs->fat_cache)) {
+    if(!sec_read(fs, fs->geo.fat_offset + sector, fs->fat_cache)) {
         fs->fat_cache_sector = 0xFFFFFFFF;
         fs->fat_io_error = 1;
         return NULL;
@@ -158,7 +180,7 @@ static int fat_byte_set(fat_fs_t *fs, uint32_t offset, uint8_t val) {
 }
 
 static uint32_t fat_eoc(fat_fs_t *fs) {
-    switch(fs->minfo.type) {
+    switch(fs->geo.type) {
         case FAT12: return 0xFFF;
         case FAT16: return 0xFFFF;
         default:    return 0x0FFFFFFF;
@@ -166,7 +188,7 @@ static uint32_t fat_eoc(fat_fs_t *fs) {
 }
 
 static uint32_t fat_max_cluster(fat_fs_t *fs) {
-    return fs->minfo.total_clusters + 1;
+    return fs->geo.total_clusters + 1;
 }
 
 /**
@@ -184,7 +206,7 @@ static int fat_is_end(fat_fs_t *fs, uint32_t value) {
  */
 static uint32_t fat_get(fat_fs_t *fs, uint32_t cluster) {
     uint8_t b[4];
-    switch(fs->minfo.type) {
+    switch(fs->geo.type) {
         case FAT12: {
             uint32_t off = cluster + cluster / 2;
             if(!fat_byte_get(fs, off, &b[0]) || !fat_byte_get(fs, off + 1, &b[1]))
@@ -212,7 +234,7 @@ static uint32_t fat_get(fat_fs_t *fs, uint32_t cluster) {
  * Writes the FAT entry of a cluster
  */
 static int fat_set(fat_fs_t *fs, uint32_t cluster, uint32_t value) {
-    switch(fs->minfo.type) {
+    switch(fs->geo.type) {
         case FAT12: {
             uint32_t off = cluster + cluster / 2;
             uint8_t b0, b1;
@@ -249,11 +271,11 @@ static int fat_set(fat_fs_t *fs, uint32_t cluster, uint32_t value) {
  * the FSInfo sector: they are updated in memory and written by fat_sync()
  */
 static void fat_count_free(fat_fs_t *fs, int delta) {
-    if(fs->minfo.type != FAT32 || fs->minfo.fsinfo_sector == 0)
+    if(fs->geo.type != FAT32 || fs->geo.fsinfo_sector == 0)
         return;
-    if(fs->minfo.free_count != 0xFFFFFFFF)
-        fs->minfo.free_count += delta;
-    fs->minfo.fsinfo_dirty = 1;
+    if(fs->geo.free_count != 0xFFFFFFFF)
+        fs->geo.free_count += delta;
+    fs->geo.fsinfo_dirty = 1;
 }
 
 /**
@@ -262,14 +284,14 @@ static void fat_count_free(fat_fs_t *fs, int delta) {
  */
 static int fat_sync(fat_fs_t *fs) {
     int ok = fat_flush(fs);
-    if(fs->minfo.fsinfo_dirty) {
-        fs->minfo.fsinfo_dirty = 0;
+    if(fs->geo.fsinfo_dirty) {
+        fs->geo.fsinfo_dirty = 0;
         // Signatures "RRaA", "rrAa" and 0xAA550000
-        if(sec_read(fs, fs->minfo.fsinfo_sector, fs->sector_buf) &&
+        if(sec_read(fs, fs->geo.fsinfo_sector, fs->sector_buf) &&
            *(uint32_t *) &fs->sector_buf[0] == 0x41615252 && *(uint32_t *) &fs->sector_buf[484] == 0x61417272) {
-            *(uint32_t *) &fs->sector_buf[488] = fs->minfo.free_count;
-            *(uint32_t *) &fs->sector_buf[492] = fs->minfo.next_free;
-            if(!sec_write(fs, fs->minfo.fsinfo_sector, fs->sector_buf))
+            *(uint32_t *) &fs->sector_buf[488] = fs->geo.free_count;
+            *(uint32_t *) &fs->sector_buf[492] = fs->geo.next_free;
+            if(!sec_write(fs, fs->geo.fsinfo_sector, fs->sector_buf))
                 ok = 0;
         }
     }
@@ -284,7 +306,7 @@ static int fat_sync(fat_fs_t *fs) {
 static int fat_zero_cluster(fat_fs_t *fs, uint32_t cluster) {
     memset(fs->sector_buf, 0, SECTOR_SIZE);
     uint32_t first = cluster_to_sector(fs, cluster);
-    for(uint32_t i = 0; i < fs->minfo.cluster_sectors; i++) {
+    for(uint32_t i = 0; i < fs->geo.cluster_sectors; i++) {
         if(!sec_write(fs, first + i, fs->sector_buf))
             return 0;
     }
@@ -297,7 +319,7 @@ static int fat_zero_cluster(fat_fs_t *fs, uint32_t cluster) {
  */
 static uint32_t fat_alloc(fat_fs_t *fs, uint32_t prev, int zero) {
     uint32_t max = fat_max_cluster(fs);
-    uint32_t start = fs->minfo.next_free;
+    uint32_t start = fs->geo.next_free;
     if(start < 2 || start > max)
         start = 2;
 
@@ -312,7 +334,7 @@ static uint32_t fat_alloc(fat_fs_t *fs, uint32_t prev, int zero) {
             fat_count_free(fs, -1);
             if(prev != 0 && !fat_set(fs, prev, c))
                 return 0;
-            fs->minfo.next_free = c + 1;
+            fs->geo.next_free = c + 1;
             if(zero && !fat_zero_cluster(fs, c))
                 return 0;
             return c;
@@ -337,8 +359,8 @@ static void fat_free_chain(fat_fs_t *fs, uint32_t cluster) {
             return;
         if(fat_set(fs, cluster, 0))
             fat_count_free(fs, 1);
-        if(cluster < fs->minfo.next_free)
-            fs->minfo.next_free = cluster;
+        if(cluster < fs->geo.next_free)
+            fs->geo.next_free = cluster;
         if(fat_is_end(fs, next))
             break;
         cluster = next;
@@ -352,13 +374,14 @@ static void fat_free_chain(fat_fs_t *fs, uint32_t cluster) {
 /**
  * Checks that a sector looks like a FAT boot sector we can use
  */
-static int fat_bs_valid(bootsector_t *bs) {
-    if(!((bs->ignore[0] == 0xEB && bs->ignore[2] == 0x90) || bs->ignore[0] == 0xE9))
+static int fat_bs_valid(fat_boot_t *bs) {
+    if(!((bs->jump[0] == 0xEB && bs->jump[2] == 0x90) || bs->jump[0] == 0xE9))
         return 0;
-    // Avoid divisions by zero with garbage boot sectors (an MBR also starts with a jump)
-    if(bs->bpb.sector_bytes != SECTOR_SIZE || bs->bpb.cluster_sectors == 0 || bs->bpb.n_fats == 0)
+    // An MBR also starts with a jump: the numbers must make sense
+    uint8_t spc = bs->sectors_per_cluster;
+    if(bs->bytes_per_sector != SECTOR_SIZE || spc == 0 || (spc & (spc - 1)) || bs->fats == 0)
         return 0;
-    if(bs->bpb.reserved_sectors == 0)
+    if(bs->reserved_sectors == 0)
         return 0;
     return 1;
 }
@@ -383,9 +406,9 @@ static const uint8_t gpt_basic_data[16] = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0
 static const uint8_t gpt_esp[16] = {0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
                                     0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
 
-static uint32_t fat_volume_id(const bootsector_t *bs) {
+static uint32_t fat_volume_id(const fat_boot_t *bs) {
     const uint8_t *raw = (const uint8_t *)bs;
-    unsigned offset = bs->bpb.fat_sectors == 0 ? 67 : 39;
+    unsigned offset = bs->fat_sectors16 == 0 ? 67 : 39;
     return raw[offset] | (uint32_t)raw[offset + 1] << 8 |
            (uint32_t)raw[offset + 2] << 16 | (uint32_t)raw[offset + 3] << 24;
 }
@@ -393,13 +416,13 @@ static uint32_t fat_volume_id(const bootsector_t *bs) {
 /**
  * Tries a partition: leaves its boot sector in bs and sets part_offset if it holds FAT
  */
-static int try_partition(fat_fs_t *fs, uint64_t start, bootsector_t *bs, const uint32_t *uuid) {
+static int try_partition(fat_fs_t *fs, uint64_t start, fat_boot_t *bs, const uint32_t *uuid) {
     if(start == 0 || start > 0xFFFFFFFFULL)
         return 0;
-    fs->minfo.part_offset = (uint32_t) start;
+    fs->geo.part_offset = (uint32_t) start;
     if(sec_read(fs, 0, bs) && fat_bs_valid(bs) && (!uuid || fat_volume_id(bs) == *uuid))
         return 1;
-    fs->minfo.part_offset = 0;
+    fs->geo.part_offset = 0;
     return 0;
 }
 
@@ -407,11 +430,11 @@ static int try_partition(fat_fs_t *fs, uint64_t start, bootsector_t *bs, const u
  * GUID partition table (behind a protective MBR): basic data and EFI system
  * partitions are tried in order
  */
-static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uuid) {
+static int find_gpt_partition(fat_fs_t *fs, fat_boot_t *bs, const uint32_t *uuid) {
     uint8_t header[SECTOR_SIZE];
     // Partition tables count in blocks of the disk (4KB on "4Kn" disks)
     uint32_t scale = (fs->dev->block_size > SECTOR_SIZE) ? fs->dev->block_size / SECTOR_SIZE : 1;
-    fs->minfo.part_offset = 0;
+    fs->geo.part_offset = 0;
     if(!sec_read(fs, scale, header) || memcmp(header, "EFI PART", 8) != 0)
         return 0;
     uint64_t entries = *(uint64_t *) (header + 72) * scale;
@@ -421,7 +444,7 @@ static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uu
         return 0;
     for(uint32_t i = 0; i < count; i++) {
         uint32_t byte = i * size;
-        fs->minfo.part_offset = 0;
+        fs->geo.part_offset = 0;
         if(!sec_read(fs, (uint32_t) entries + byte / SECTOR_SIZE, header))
             return 0;
         uint8_t *e = header + byte % SECTOR_SIZE;
@@ -430,7 +453,7 @@ static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uu
         if(try_partition(fs, *(uint64_t *) (e + 32) * scale, bs, uuid))
             return 1;
     }
-    fs->minfo.part_offset = 0;
+    fs->geo.part_offset = 0;
     return 0;
 }
 
@@ -438,7 +461,7 @@ static int find_gpt_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uu
  * MBR partition table: the FAT partitions are tried in order; a protective MBR
  * (type 0xEE) means the disk uses GPT
  */
-static int find_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uuid) {
+static int find_partition(fat_fs_t *fs, fat_boot_t *bs, const uint32_t *uuid) {
     uint8_t mbr[SECTOR_SIZE];
     memcpy(mbr, bs, SECTOR_SIZE);
     if(mbr[510] != 0x55 || mbr[511] != 0xAA)
@@ -458,41 +481,39 @@ static int find_partition(fat_fs_t *fs, bootsector_t *bs, const uint32_t *uuid) 
 
 static void fat_read_bpb(fat_fs_t *fs, const uint32_t *uuid) {
     fat_invalidate(fs);
-    memset(&fs->minfo, 0, sizeof(fs->minfo));     // cluster_sectors 0: not mounted
+    memset(&fs->geo, 0, sizeof(fs->geo));     // cluster_sectors 0: not mounted
 
-    // Disk without partition table (floppy, "superfloppy" disk): FAT starts at sector 0
-    bootsector_t *bs = (bootsector_t *) fs->sector_buf;
+    // Without a partition table the volume starts at sector 0
+    fat_boot_t *bs = (fat_boot_t *) fs->sector_buf;
     if(!sec_read(fs, 0, bs))
         return;
-
     if(!fat_bs_valid(bs)) {
-        // Hard disk with a partition table: the first partition with a FAT filesystem
         if(!find_partition(fs, bs, uuid))
             return;
     } else if(uuid && fat_volume_id(bs) != *uuid) {
         return;
     }
 
-    fat_mount_info_t *m = &fs->minfo;
+    fat_geometry_t *m = &fs->geo;
     m->volume_id = fat_volume_id(bs);
-    m->n_sectors = (bs->bpb.n_sectors == 0) ? bs->bpb.long_sectors : bs->bpb.n_sectors;
-    m->fat_offset = bs->bpb.reserved_sectors;
-    m->fat_size = (bs->bpb.fat_sectors == 0) ? bs->bpb_ext.fat_sectors : bs->bpb.fat_sectors;
-    m->n_fats = bs->bpb.n_fats;
-    m->fat_entry_size = 8;
-    m->n_root_entries = bs->bpb.n_dir_entries;
-    // The root directory comes after the reserved sectors and the FATs (FAT12/16 only)
-    m->root_offset = bs->bpb.reserved_sectors + (m->n_fats * m->fat_size);
-    m->root_size = ((bs->bpb.n_dir_entries * 32) + (SECTOR_SIZE - 1)) / SECTOR_SIZE;
-    m->first_data_sector = m->root_offset + m->root_size;
-    if(m->fat_size == 0 || m->n_sectors <= m->first_data_sector)
+    m->n_fats = bs->fats;
+    m->fat_offset = bs->reserved_sectors;
+    m->fat_size = bs->fat_sectors16 ? bs->fat_sectors16 : bs->fat_sectors32;
+    // Reserved sectors, the FATs, the root directory (FAT12/16), the data. The sizes
+    // come from the disk: their sum may not fit in 32 bits
+    uint32_t sectors = bs->sectors16 ? bs->sectors16 : bs->sectors32;
+    uint32_t root_size = (bs->root_entries * sizeof(fat_dirent_t) + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    uint64_t root = m->fat_offset + (uint64_t) m->n_fats * m->fat_size;
+    if(m->fat_size == 0 || root + root_size >= sectors)
         return;
-    m->data_sectors = m->n_sectors - m->first_data_sector;
-    m->total_clusters = m->data_sectors / bs->bpb.cluster_sectors;
+    m->root_offset = (uint32_t) root;
+    m->root_size = root_size;
+    m->first_data_sector = m->root_offset + root_size;
+    m->total_clusters = (sectors - m->first_data_sector) / bs->sectors_per_cluster;
 
     // FAT32 has no 16 bit FAT size (like Linux, this also accepts small FAT32
     // volumes made by mkfs.fat); otherwise the number of clusters decides
-    if(bs->bpb.fat_sectors == 0)
+    if(bs->fat_sectors16 == 0)
         m->type = FAT32;
     else if(m->total_clusters < 4085)
         m->type = FAT12;
@@ -508,19 +529,19 @@ static void fat_read_bpb(fat_fs_t *fs, const uint32_t *uuid) {
         m->total_clusters = fat_entries - 2;
 
     if(m->type == FAT32) {
-        if(bs->bpb_ext.version != 0) {
+        if(bs->version != 0) {
             printk(KERN_WARNING "%s: unsupported FAT32 version\n", fs->dev->mount);
             return;
         }
-        m->root_cluster = bs->bpb_ext.root_cluster;
-        m->fsinfo_sector = bs->bpb_ext.info_cluster;
-        if(m->fsinfo_sector == 0xFFFF || m->fsinfo_sector >= bs->bpb.reserved_sectors)
+        m->root_cluster = bs->root_cluster;
+        m->fsinfo_sector = bs->fsinfo_sector;
+        if(m->fsinfo_sector == 0xFFFF || m->fsinfo_sector >= bs->reserved_sectors)
             m->fsinfo_sector = 0;
         if(m->root_cluster < 2 || m->root_cluster > m->total_clusters + 1)
             return;
         m->free_count = 0xFFFFFFFF;
         m->next_free = 2;
-        uint32_t spc = bs->bpb.cluster_sectors;    // bs is overwritten by the next read
+        uint32_t spc = bs->sectors_per_cluster;    // bs is overwritten by the next read
         if(m->fsinfo_sector && sec_read(fs, m->fsinfo_sector, fs->sector_buf) &&
            *(uint32_t *) &fs->sector_buf[0] == 0x41615252 && *(uint32_t *) &fs->sector_buf[484] == 0x61417272) {
             m->free_count = *(uint32_t *) &fs->sector_buf[488];
@@ -539,7 +560,7 @@ static void fat_read_bpb(fat_fs_t *fs, const uint32_t *uuid) {
     }
 
     m->next_free = 2;
-    m->cluster_sectors = bs->bpb.cluster_sectors;  // mounted
+    m->cluster_sectors = bs->sectors_per_cluster;  // mounted
 }
 
 /* ------------------------------------------------------------------------- */
@@ -565,59 +586,33 @@ static int name_equal(char *a, char *b) {
 }
 
 /**
- * Converts "name.ext" to the 11 characters "NAME    EXT" (str must hold NAME_LEN + 1 bytes)
+ * "name.ext" as it is in a directory entry: "NAME    EXT". What doesn't fit is cut
  */
-void to_dos_file_name(char *name, char *str) {
-    if((!name) || (!str))
-        return;
-
-    memset(str, ' ', NAME_LEN);
-    int i;
-    int len = strlen(name);
-    for(i = 0; i < len && i < 8; i++) {
-        if(name[i] == '.')
-            break;
-        str[i] = upper(name[i]);
-    }
-
-    // Skip the rest of a name longer than 8 characters
-    while(i < len && name[i] != '.')
-        i++;
-
-    if(i < len && name[i] == '.') {
-        i++;
-        for(int j = 0; j < 3 && i < len; j++, i++)
-            str[8 + j] = upper(name[i]);
-    }
-    str[NAME_LEN] = 0;
+static void short_name_pack(const char *name, uint8_t *out) {
+    memset(out, ' ', FAT_SHORT_LEN);
+    const char *dot = strchr(name, '.');
+    int base = dot ? (int) (dot - name) : (int) strlen(name);
+    for(int i = 0; i < base && i < 8; i++)
+        out[i] = upper(name[i]);
+    for(int i = 0; dot && i < 3 && dot[1 + i]; i++)
+        out[8 + i] = upper(dot[1 + i]);
 }
 
 /**
- * Converts the 11 characters "NAME    EXT" to "name.ext" (str must hold NORMAL_NAME_LEN bytes)
- * name is not null terminated
+ * The name of a directory entry as "name.ext" (at most SHORT_TEXT_LEN bytes)
  */
-void to_normal_file_name(char *name, char *str) {
-    int j = 0;
-
-    if((!name) || (!str))
-        return;
-
-    for(int i = 0; i < 8; i++) {
-        if(name[i] != ' ')
-            str[j++] = lower((uint8_t) name[i]);
+static void short_name_text(const uint8_t *raw, char *out) {
+    for(int i = 0; i < FAT_SHORT_LEN; i++) {
+        if(raw[i] == ' ')
+            continue;
+        if(i >= 8 && raw[8] == ' ')
+            break;          // no extension
+        if(i == 8)
+            *out++ = '.';
+        // 0x05 in the first byte stands for 0xE5, which marks deleted entries there
+        *out++ = i == 0 && raw[0] == 0x05 ? (char) 0xE5 : lower(raw[i]);
     }
-    // 0x05 in the first byte stands for 0xE5 (a valid character in some code pages)
-    if(j > 0 && (uint8_t) str[0] == 0x05)
-        str[0] = (char) 0xE5;
-    // name[8] is the first character of the extension
-    if(name[8] != ' ') {
-        str[j++] = '.';
-        for(int i = 8; i < NAME_LEN; i++) {
-            if(name[i] != ' ')
-                str[j++] = lower((uint8_t) name[i]);
-        }
-    }
-    str[j] = 0;
+    *out = 0;
 }
 
 /**
@@ -679,7 +674,7 @@ static int name_valid(char *name) {
 
 static uint8_t lfn_checksum(const uint8_t *short_name) {
     uint8_t sum = 0;
-    for(int i = 0; i < NAME_LEN; i++)
+    for(int i = 0; i < FAT_SHORT_LEN; i++)
         sum = ((sum & 1) << 7) + (sum >> 1) + short_name[i];
     return sum;
 }
@@ -710,7 +705,7 @@ typedef struct {
 } dir_pos_t;
 
 struct dir_entry {
-    directory_t entry;                      // copy of the 8.3 entry
+    fat_dirent_t entry;                      // copy of the 8.3 entry
     dir_pos_t pos;                          // where the 8.3 entry is
     dir_pos_t lfn_pos[LFN_MAX_ENTRIES];     // where the long name entries are
     int n_lfn;
@@ -719,8 +714,8 @@ struct dir_entry {
 };
 
 static uint32_t dir_start_cluster(fat_fs_t *fs, uint32_t dir) {
-    if(dir == 0 && fs->minfo.type == FAT32)
-        return fs->minfo.root_cluster;
+    if(dir == 0 && fs->geo.type == FAT32)
+        return fs->geo.root_cluster;
     return dir;
 }
 
@@ -730,8 +725,8 @@ static int dir_iter_start(dir_iter_t *it, fat_fs_t *fs, uint32_t dir) {
     it->cluster = dir_start_cluster(fs, dir);
     it->fixed = (it->cluster == 0);
     if(it->fixed) {
-        it->sector = fs->minfo.root_offset;
-        return fs->minfo.root_size > 0;
+        it->sector = fs->geo.root_offset;
+        return fs->geo.root_size > 0;
     }
     if(it->cluster < 2 || it->cluster > fat_max_cluster(fs))
         return 0;
@@ -746,12 +741,12 @@ static int dir_iter_next(dir_iter_t *it) {
     fat_fs_t *fs = it->fs;
     it->index++;
     if(it->fixed) {
-        if(it->index >= fs->minfo.root_size)
+        if(it->index >= fs->geo.root_size)
             return 0;
-        it->sector = fs->minfo.root_offset + it->index;
+        it->sector = fs->geo.root_offset + it->index;
         return 1;
     }
-    if(it->index < fs->minfo.cluster_sectors) {
+    if(it->index < fs->geo.cluster_sectors) {
         it->sector++;
         return 1;
     }
@@ -787,16 +782,16 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
     do {
         if(!sec_read(fs, it.sector, fs->dir_buf))
             return -1;
-        directory_t *d = (directory_t *) fs->dir_buf;
+        fat_dirent_t *d = (fat_dirent_t *) fs->dir_buf;
         for(uint32_t i = 0; i < DIR_ENTRIES_PER_SECTOR; i++, d++, number++) {
-            uint8_t first = d->filename[0];
+            uint8_t first = d->name[0];
             if(first == DIR_ENTRY_END)
                 return 0;
             if(first == DIR_ENTRY_DELETED) {
                 lfn_count = lfn_expected = 0;
                 continue;
             }
-            if(d->attrs == DIR_ATTR_LFN) {
+            if(d->attr == FAT_ATTR_LONG_NAME) {
                 uint8_t *raw = (uint8_t *) d;
                 int seq = raw[0] & 0x1F;
                 if(raw[0] & LFN_LAST) {
@@ -825,15 +820,15 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
                 lfn_expected = seq - 1;
                 continue;
             }
-            if(d->attrs & DIR_VOL_LABEL) {
+            if(d->attr & FAT_ATTR_VOLUME) {
                 lfn_count = lfn_expected = 0;
                 continue;
             }
 
             // A 8.3 entry: the long name belongs to it if all the parts were found
             // (all the parts found, in order, with the checksum of this entry)
-            int has_lfn = (lfn_count > 0 && lfn_expected == 0 && lfn_sum == lfn_checksum(d->filename));
-            memcpy(&e->entry, d, sizeof(directory_t));
+            int has_lfn = (lfn_count > 0 && lfn_expected == 0 && lfn_sum == lfn_checksum(d->name));
+            memcpy(&e->entry, d, sizeof(fat_dirent_t));
             e->pos.sector = it.sector;
             e->pos.index = i;
             e->number = number;
@@ -841,7 +836,7 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
                 strcpy(e->name, lfn);
                 e->n_lfn = lfn_count;
             } else {
-                to_normal_file_name((char *) d->filename, e->name);
+                short_name_text(d->name, e->name);
                 e->n_lfn = 0;
             }
             lfn_count = 0;
@@ -856,16 +851,16 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
     return 0;
 }
 
-static uint32_t entry_cluster(fat_fs_t *fs, directory_t *d) {
-    uint32_t c = d->first_cluster;
-    if(fs->minfo.type == FAT32)
-        c |= (uint32_t) d->first_cluster_high_bytes << 16;
+static uint32_t entry_cluster(fat_fs_t *fs, fat_dirent_t *d) {
+    uint32_t c = d->cluster_low;
+    if(fs->geo.type == FAT32)
+        c |= (uint32_t) d->cluster_high << 16;
     return c;
 }
 
-static void entry_set_cluster(fat_fs_t *fs, directory_t *d, uint32_t c) {
-    d->first_cluster = c & 0xFFFF;
-    d->first_cluster_high_bytes = (fs->minfo.type == FAT32) ? (c >> 16) : 0;
+static void entry_set_cluster(fat_fs_t *fs, fat_dirent_t *d, uint32_t c) {
+    d->cluster_low = c & 0xFFFF;
+    d->cluster_high = (fs->geo.type == FAT32) ? (c >> 16) : 0;
 }
 
 /* Lookup by name */
@@ -876,8 +871,8 @@ typedef struct {
 
 static int find_cb(dir_entry_t *e, void *arg) {
     find_arg_t *a = (find_arg_t *) arg;
-    char short_name[NORMAL_NAME_LEN];
-    to_normal_file_name((char *) e->entry.filename, short_name);
+    char short_name[SHORT_TEXT_LEN];
+    short_name_text(e->entry.name, short_name);
     // Match the long name or the 8.3 alias, ignoring case
     if(name_equal(e->name, a->name) || name_equal(short_name, a->name)) {
         memcpy(a->out, e, sizeof(dir_entry_t));
@@ -893,7 +888,7 @@ static int dir_find(fat_fs_t *fs, uint32_t dir, char *name, dir_entry_t *out) {
 
 /* Lookup by 8.3 name (to generate unique aliases) */
 static int short_find_cb(dir_entry_t *e, void *arg) {
-    return strncmp((char *) e->entry.filename, (char *) arg, NAME_LEN) == 0;
+    return strncmp((char *) e->entry.name, (char *) arg, FAT_SHORT_LEN) == 0;
 }
 
 static int short_name_exists(fat_fs_t *fs, uint32_t dir, uint8_t *short_name) {
@@ -903,7 +898,7 @@ static int short_name_exists(fat_fs_t *fs, uint32_t dir, uint8_t *short_name) {
 /* Empty directory check */
 static int not_dot_cb(dir_entry_t *e, void *arg) {
     (void) arg;
-    if(e->entry.filename[0] == '.' && (e->entry.filename[1] == ' ' || e->entry.filename[1] == '.'))
+    if(e->entry.name[0] == '.' && (e->entry.name[1] == ' ' || e->entry.name[1] == '.'))
         return 0;
     return 1;
 }
@@ -924,9 +919,9 @@ static int dir_alloc_entries(fat_fs_t *fs, uint32_t dir, int count, dir_pos_t *p
     while(1) {
         if(!sec_read(fs, it.sector, fs->dir_buf))
             return 0;
-        directory_t *d = (directory_t *) fs->dir_buf;
+        fat_dirent_t *d = (fat_dirent_t *) fs->dir_buf;
         for(uint32_t i = 0; i < DIR_ENTRIES_PER_SECTOR; i++, d++) {
-            if(d->filename[0] == DIR_ENTRY_END || d->filename[0] == DIR_ENTRY_DELETED) {
+            if(d->name[0] == DIR_ENTRY_END || d->name[0] == DIR_ENTRY_DELETED) {
                 pos[run].sector = it.sector;
                 pos[run].index = i;
                 if(++run == count)
@@ -954,14 +949,14 @@ static int dir_alloc_entries(fat_fs_t *fs, uint32_t dir, int count, dir_pos_t *p
 static int dir_entry_update(fat_fs_t *fs, dir_pos_t pos, void *entry) {
     if(!sec_read(fs, pos.sector, fs->sector_buf))
         return 0;
-    memcpy(fs->sector_buf + pos.index * sizeof(directory_t), entry, sizeof(directory_t));
+    memcpy(fs->sector_buf + pos.index * sizeof(fat_dirent_t), entry, sizeof(fat_dirent_t));
     return sec_write(fs, pos.sector, fs->sector_buf);
 }
 
 static int dir_entry_mark_deleted(fat_fs_t *fs, dir_pos_t pos) {
     if(!sec_read(fs, pos.sector, fs->sector_buf))
         return 0;
-    fs->sector_buf[pos.index * sizeof(directory_t)] = DIR_ENTRY_DELETED;
+    fs->sector_buf[pos.index * sizeof(fat_dirent_t)] = DIR_ENTRY_DELETED;
     return sec_write(fs, pos.sector, fs->sector_buf);
 }
 
@@ -1004,7 +999,7 @@ static int make_alias(fat_fs_t *fs, uint32_t dir, char *name, uint8_t *out) {
         int keep = 8 - 1 - nl;
         if(keep > nb)
             keep = nb;
-        memset(out, ' ', NAME_LEN);
+        memset(out, ' ', FAT_SHORT_LEN);
         memcpy(out, base, keep);
         out[keep] = '~';
         for(int i = 0; i < nl; i++)
@@ -1020,9 +1015,9 @@ static int make_alias(fat_fs_t *fs, uint32_t dir, char *name, uint8_t *out) {
  * Creates a directory entry (with long name entries if needed)
  * Returns the position of the 8.3 entry in pos_out
  */
-static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attrs,
+static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attr,
                          uint32_t cluster, dir_pos_t *pos_out) {
-    directory_t d;
+    fat_dirent_t d;
     memset(&d, 0, sizeof(d));
     int n_lfn = 0;
 
@@ -1030,37 +1025,37 @@ static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attrs,
         // The 8.3 entry has no case and reads as lower case: a name with capital
         // letters gets a long one too. No "~1" then: the two are the same name for
         // the path rules of a subject (kernel/proc/subject.c), which ignore the case
-        to_dos_file_name((char *) name, (char *) d.filename);
+        short_name_pack(name, d.name);
         for(char *c = name; *c; c++)
             if(lower((uint8_t) *c) != (uint8_t) *c)
                 n_lfn = (strlen(name) + LFN_CHARS - 1) / LFN_CHARS;
     } else {
-        if(!make_alias(fs, dir, name, d.filename))
+        if(!make_alias(fs, dir, name, d.name))
             return 0;
         n_lfn = (strlen(name) + LFN_CHARS - 1) / LFN_CHARS;
     }
-    d.attrs = attrs;
-    d.time_created = FAT_TIME;
-    d.date_created = FAT_DATE;
-    d.date_last_accessed = FAT_DATE;
-    d.last_mod_time = FAT_TIME;
-    d.last_mod_date = FAT_DATE;
+    d.attr = attr;
+    d.created_time = FAT_TIME;
+    d.created_date = FAT_DATE;
+    d.accessed_date = FAT_DATE;
+    d.modified_time = FAT_TIME;
+    d.modified_date = FAT_DATE;
     entry_set_cluster(fs, &d, cluster);
-    d.file_size = 0;
+    d.size = 0;
 
     dir_pos_t pos[LFN_MAX_ENTRIES + 1];
     if(!dir_alloc_entries(fs, dir, n_lfn + 1, pos))
         return 0;
 
     // Long name entries are stored in reverse order before the 8.3 entry
-    uint8_t sum = lfn_checksum(d.filename);
+    uint8_t sum = lfn_checksum(d.name);
     int len = strlen(name);
     for(int k = 0; k < n_lfn; k++) {
         int seq = n_lfn - k;
         uint8_t raw[32];
         memset(raw, 0, sizeof(raw));
         raw[0] = seq | ((k == 0) ? LFN_LAST : 0);
-        raw[11] = DIR_ATTR_LFN;
+        raw[11] = FAT_ATTR_LONG_NAME;
         raw[13] = sum;
         for(int c = 0; c < LFN_CHARS; c++) {
             int p = (seq - 1) * LFN_CHARS + c;
@@ -1127,17 +1122,17 @@ static int node_from_entry(mount_t *m, fat_fs_t *fs, dir_entry_t *e, vnode_t **o
     n->fs = fs;
     n->cluster = entry_cluster(fs, &e->entry);
     n->pos = e->pos;
-    int type = (e->entry.attrs & DIR_SUBDIR) ? FS_DIR : FS_FILE;
-    if(type == FS_DIR && fs->minfo.type == FAT32 && n->cluster == fs->minfo.root_cluster)
+    int type = (e->entry.attr & FAT_ATTR_DIR) ? FS_DIR : FS_FILE;
+    if(type == FS_DIR && fs->geo.type == FAT32 && n->cluster == fs->geo.root_cluster)
         n->cluster = 0;
     vn = vnode_new(m, ino, type, &fat_vnode_ops, &fat_file_ops, n);
     if(vn == NULL) {
         kfree(n);
         return VFS_ENOMEM;
     }
-    vn->size = (type == FS_FILE) ? e->entry.file_size : 0;
-    vn->date = e->entry.last_mod_date;
-    vn->time = e->entry.last_mod_time;
+    vn->size = (type == FS_FILE) ? e->entry.size : 0;
+    vn->date = e->entry.modified_date;
+    vn->time = e->entry.modified_time;
     *out = vn;
     return VFS_OK;
 }
@@ -1157,7 +1152,7 @@ static int fat_lookup(vnode_t *dir, const char *name, vnode_t **out) {
     if(!dir_find(d->fs, d->cluster, comp, fs->lookup_entry))
         return VFS_ENOENT;
     // "." and ".." never come from the VFS (paths are normalized)
-    if(fs->lookup_entry->entry.filename[0] == '.')
+    if(fs->lookup_entry->entry.name[0] == '.')
         return VFS_ENOENT;
     return node_from_entry(dir->mnt, d->fs, fs->lookup_entry, out);
 }
@@ -1170,17 +1165,17 @@ typedef struct {
 
 static int readdir_cb(dir_entry_t *e, void *arg) {
     readdir_arg_t *a = (readdir_arg_t *) arg;
-    if(e->entry.filename[0] == '.' || (e->entry.attrs & DIR_HIDDEN))
+    if(e->entry.name[0] == '.' || (e->entry.attr & FAT_ATTR_HIDDEN))
         return 0;
     if(e->number < a->pos)
         return 0;
     a->out->next = (uint64_t) e->number + 1;
-    strncpy(a->out->name, e->name, sizeof(a->out->name) - 1);
+    strlcpy(a->out->name, e->name, sizeof(a->out->name));
     a->out->name[sizeof(a->out->name) - 1] = 0;
-    a->out->is_dir = (e->entry.attrs & DIR_SUBDIR) ? 1 : 0;
-    a->out->size = a->out->is_dir ? 0 : e->entry.file_size;
-    a->out->date = e->entry.last_mod_date;
-    a->out->time = e->entry.last_mod_time;
+    a->out->is_dir = (e->entry.attr & FAT_ATTR_DIR) ? 1 : 0;
+    a->out->size = a->out->is_dir ? 0 : e->entry.size;
+    a->out->date = e->entry.modified_date;
+    a->out->time = e->entry.modified_time;
     a->out->ino = entry_ino(e->pos);
     return 1;
 }
@@ -1229,7 +1224,7 @@ static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, 
     }
 
     dir_pos_t pos;
-    if(!dir_add_entry(fs, parent, name, directory ? DIR_SUBDIR : DIR_ARCHIVE, cluster, &pos)) {
+    if(!dir_add_entry(fs, parent, name, directory ? FAT_ATTR_DIR : FAT_ATTR_ARCHIVE, cluster, &pos)) {
         if(cluster)
             fat_free_chain(fs, cluster);
         fat_sync(fs);
@@ -1238,20 +1233,20 @@ static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, 
 
     if(directory) {
         // "." and ".." entries
-        directory_t dd[2];
+        fat_dirent_t dd[2];
         memset(dd, 0, sizeof(dd));
-        memset(dd[0].filename, ' ', NAME_LEN);
-        memset(dd[1].filename, ' ', NAME_LEN);
-        dd[0].filename[0] = '.';
-        dd[1].filename[0] = '.';
-        dd[1].filename[1] = '.';
+        memset(dd[0].name, ' ', FAT_SHORT_LEN);
+        memset(dd[1].name, ' ', FAT_SHORT_LEN);
+        dd[0].name[0] = '.';
+        dd[1].name[0] = '.';
+        dd[1].name[1] = '.';
         for(int i = 0; i < 2; i++) {
-            dd[i].attrs = DIR_SUBDIR;
-            dd[i].time_created = FAT_TIME;
-            dd[i].date_created = FAT_DATE;
-            dd[i].date_last_accessed = FAT_DATE;
-            dd[i].last_mod_time = FAT_TIME;
-            dd[i].last_mod_date = FAT_DATE;
+            dd[i].attr = FAT_ATTR_DIR;
+            dd[i].created_time = FAT_TIME;
+            dd[i].created_date = FAT_DATE;
+            dd[i].accessed_date = FAT_DATE;
+            dd[i].modified_time = FAT_TIME;
+            dd[i].modified_date = FAT_DATE;
         }
         entry_set_cluster(fs, &dd[0], cluster);
         entry_set_cluster(fs, &dd[1], parent);     // 0 for the root, also on FAT32
@@ -1281,13 +1276,13 @@ static int fat_unlink(vnode_t *dir, const char *cname, vnode_t *vn) {
     strcpy(name, cname);
     if(!dir_find(fs, d->cluster, name, e))
         return VFS_ENOENT;
-    if(e->entry.filename[0] == '.')
+    if(e->entry.name[0] == '.')
         return VFS_EINVAL;     // "." or ".."
     if(!fat_writable(fs))
         return VFS_EROFS;
 
     uint32_t cluster = entry_cluster(fs, &e->entry);
-    if((e->entry.attrs & DIR_SUBDIR) && !dir_is_empty(fs, cluster))
+    if((e->entry.attr & FAT_ATTR_DIR) && !dir_is_empty(fs, cluster))
         return VFS_ENOTEMPTY;
 
     fs->fat_io_error = 0;
@@ -1330,7 +1325,7 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
     int r = VFS_OK;
     if(!dir_find(fs, d->cluster, name, old))
         r = VFS_ENOENT;
-    else if(old->entry.filename[0] == '.')
+    else if(old->entry.name[0] == '.')
         r = VFS_EINVAL;
     if(r == VFS_OK && target)
         r = fat_unlink(ndir, nname, target);
@@ -1342,7 +1337,7 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
     fs->fat_io_error = 0;
     uint32_t cluster = entry_cluster(fs, &old->entry);
     dir_pos_t pos;
-    if(!dir_add_entry(fs, nd->cluster, nname, old->entry.attrs, cluster, &pos)) {
+    if(!dir_add_entry(fs, nd->cluster, nname, old->entry.attr, cluster, &pos)) {
         fat_sync(fs);
         kfree(old);
         return fs->fat_io_error ? VFS_EIO : VFS_ENOSPC;
@@ -1351,10 +1346,9 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
     // the rest comes from the old one: size, dates, attributes
     int ok = sec_read(fs, pos.sector, fs->sector_buf);
     if(ok) {
-        directory_t e = old->entry;
-        directory_t *cur = (directory_t *) fs->sector_buf + pos.index;
-        memcpy(e.filename, cur->filename, sizeof(e.filename));
-        memcpy(e.extension, cur->extension, sizeof(e.extension));
+        fat_dirent_t e = old->entry;
+        fat_dirent_t *cur = (fat_dirent_t *) fs->sector_buf + pos.index;
+        memcpy(e.name, cur->name, sizeof(e.name));
         ok = dir_entry_update(fs, pos, &e);
     }
     if(ok) {
@@ -1363,11 +1357,11 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
             ok &= dir_entry_mark_deleted(fs, old->lfn_pos[i]);
     }
     // A directory that moved: its ".." points to the new parent (0 for the root)
-    if(ok && (old->entry.attrs & DIR_SUBDIR) && cluster >= 2 && nd->cluster != d->cluster) {
+    if(ok && (old->entry.attr & FAT_ATTR_DIR) && cluster >= 2 && nd->cluster != d->cluster) {
         uint32_t sector = cluster_to_sector(fs, cluster);
         ok = sec_read(fs, sector, fs->sector_buf);
-        directory_t *dd = (directory_t *) fs->sector_buf;
-        if(ok && dd[1].filename[0] == '.' && dd[1].filename[1] == '.') {
+        fat_dirent_t *dd = (fat_dirent_t *) fs->sector_buf;
+        if(ok && dd[1].name[0] == '.' && dd[1].name[1] == '.') {
             entry_set_cluster(fs, &dd[1], nd->cluster);
             ok = sec_write(fs, sector, fs->sector_buf);
         }
@@ -1419,7 +1413,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
     if(len > vn->size - off)
         len = vn->size - off;
 
-    uint32_t cluster_bytes = fs->minfo.cluster_sectors * SECTOR_SIZE;
+    uint32_t cluster_bytes = fs->geo.cluster_sectors * SECTOR_SIZE;
     uint64_t done = 0;
     while(done < len) {
         uint64_t pos = off + done;
@@ -1436,7 +1430,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
             // Whole sectors: one request for the rest of the cluster and the next
             // clusters that follow it on the disk
             uint32_t want = (uint32_t) ((len - done) / SECTOR_SIZE);
-            uint32_t run = fs->minfo.cluster_sectors - in_cluster / SECTOR_SIZE;
+            uint32_t run = fs->geo.cluster_sectors - in_cluster / SECTOR_SIZE;
             if(run > want)
                 run = want;
             uint32_t index = pos / cluster_bytes, prev = c;
@@ -1446,7 +1440,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
                     break;
                 index++;
                 prev = next;
-                run += (want - run < fs->minfo.cluster_sectors) ? want - run : fs->minfo.cluster_sectors;
+                run += (want - run < fs->geo.cluster_sectors) ? want - run : fs->geo.cluster_sectors;
             }
             if(!sec_read_n(fs, lba, run, (uint8_t *) buf + done))
                 return done ? (int64_t) done : VFS_EIO;
@@ -1481,7 +1475,7 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
     uint32_t end = pos + n;
     if(end < pos)
         return 0;          // overflow
-    uint32_t cluster_bytes = fs->minfo.cluster_sectors * SECTOR_SIZE;
+    uint32_t cluster_bytes = fs->geo.cluster_sectors * SECTOR_SIZE;
     uint32_t max = fat_max_cluster(fs);
 
     // Clusters needed for the end of the data
@@ -1518,7 +1512,7 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
         uint32_t cl_end = cl_start + cluster_bytes;
         if(cl_end > pos && cl_start < end) {
             uint32_t first_sector = cluster_to_sector(fs, cluster);
-            for(uint32_t s = 0; s < fs->minfo.cluster_sectors; s++) {
+            for(uint32_t s = 0; s < fs->geo.cluster_sectors; s++) {
                 uint32_t s_start = cl_start + s * SECTOR_SIZE;
                 uint32_t s_end = s_start + SECTOR_SIZE;
                 if(s_end <= pos || s_start >= end)
@@ -1602,15 +1596,15 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
     // Update the directory entry
     vn->size = new_len;
     if(sec_read(fs, f->pos.sector, fs->sector_buf)) {
-        directory_t *d = (directory_t *) (fs->sector_buf + f->pos.index * sizeof(directory_t));
-        d->file_size = new_len;
+        fat_dirent_t *d = (fat_dirent_t *) (fs->sector_buf + f->pos.index * sizeof(fat_dirent_t));
+        d->size = new_len;
         entry_set_cluster(fs, d, f->cluster);
-        d->last_mod_date = FAT_DATE;
-        d->last_mod_time = FAT_TIME;
-        d->date_last_accessed = d->last_mod_date;
-        d->attrs |= DIR_ARCHIVE;
-        vn->date = d->last_mod_date;
-        vn->time = d->last_mod_time;
+        d->modified_date = FAT_DATE;
+        d->modified_time = FAT_TIME;
+        d->accessed_date = d->modified_date;
+        d->attr |= FAT_ATTR_ARCHIVE;
+        vn->date = d->modified_date;
+        vn->time = d->modified_time;
         if(!sec_write(fs, f->pos.sector, fs->sector_buf))
             fs->fat_io_error = 1;
     } else {
@@ -1665,10 +1659,10 @@ static int fat_utime(vnode_t *vn, int64_t sec, uint32_t nsec) {
         return VFS_OK;          // has no entry that could keep it
     if(!sec_read(fs, f->pos.sector, fs->sector_buf))
         return VFS_EIO;
-    directory_t *d = (directory_t *) (fs->sector_buf + f->pos.index * sizeof(directory_t));
+    fat_dirent_t *d = (fat_dirent_t *) (fs->sector_buf + f->pos.index * sizeof(fat_dirent_t));
     unix_to_fat(sec, &vn->date, &vn->time);
-    d->last_mod_date = vn->date;
-    d->last_mod_time = vn->time;
+    d->modified_date = vn->date;
+    d->modified_time = vn->time;
     return sec_write(fs, f->pos.sector, fs->sector_buf) ? VFS_OK : VFS_EIO;
 }
 
@@ -1716,7 +1710,7 @@ static int fat_fs_mount(mount_t *m, void *source) {
     if(fs->walk_entry == NULL || fs->lookup_entry == NULL || n == NULL)
         goto nomem;
     fat_read_bpb(fs, selection->uuid);
-    if(fs->minfo.cluster_sectors == 0) {
+    if(fs->geo.cluster_sectors == 0) {
         kfree(n);
         kfree(fs->walk_entry);
         kfree(fs->lookup_entry);
@@ -1732,9 +1726,9 @@ static int fat_fs_mount(mount_t *m, void *source) {
     m->priv = fs;
     m->readonly = m->readonly || !fat_writable(fs);
     static const char *names[] = {"fat12", "fat16", "fat32"};
-    strcpy(m->fsname, names[fs->minfo.type]);
-    snprintf(dev->fsname, sizeof(dev->fsname), "%s%s", names[fs->minfo.type], fs->minfo.part_offset ? "*" : "");
-    dev->fs_id = fs->minfo.volume_id;
+    strcpy(m->fsname, names[fs->geo.type]);
+    snprintf(dev->fsname, sizeof(dev->fsname), "%s%s", names[fs->geo.type], fs->geo.part_offset ? "*" : "");
+    dev->fs_id = fs->geo.volume_id;
     dev->mounted = 1;
     return VFS_OK;
 nomem:

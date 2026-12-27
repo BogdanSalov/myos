@@ -2,6 +2,8 @@
  * Per-CPU data, preemption, TLB shootdown (kernel/include/arch/x86_64/percpu.h)
  */
 
+#include <arch/x86_64/msr.h>
+#include <arch/x86_64/cr.h>
 #include <arch/x86_64/percpu.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/clock.h>
@@ -19,7 +21,6 @@
 #include <proc/mutex.h>
 #include <panic.h>
 
-#define MSR_GS_BASE         0xC0000101
 #define MSR_KERNEL_GS_BASE  0xC0000102
 
 static cpu_t boot_cpu;
@@ -29,13 +30,9 @@ static int ncpus = 1;
 static int online_cpus = 1;
 static int page_ok = 0;
 
-static void wrmsr(uint32_t msr, uint64_t v) {
-    asm volatile("wrmsr" : : "c" (msr), "a" ((uint32_t) v), "d" ((uint32_t) (v >> 32)));
-}
-
 void percpu_set_gs(cpu_t *c) {
-    wrmsr(MSR_GS_BASE, (uint64_t) c);
-    wrmsr(MSR_KERNEL_GS_BASE, 0);       // the programs start with GS base 0
+    msr_write(MSR_GS_BASE, (uint64_t) c);
+    msr_write(MSR_KERNEL_GS_BASE, 0);       // the programs start with GS base 0
 }
 
 void percpu_early_init() {
@@ -119,11 +116,9 @@ void smp_detect_cpus() {
     // RAM below 1MB, inside the kernel area (never given away by the memory manager)
     boot_info_t *bi = get_boot_info();
     int ok = 0;
-    for(uint32_t i = 0; i < bi->mmap_count; i++) {
-        boot_mmap_entry_t *e = &bi->mmap[i];
-        uint64_t base = ((uint64_t) e->addr_high << 32) | e->addr_low;
-        uint64_t len = ((uint64_t) e->len_high << 32) | e->len_low;
-        if(e->type == 1 && base <= AP_TRAMPOLINE && base + len >= AP_TRAMPOLINE + 4096)
+    for(uint32_t i = 0; i < bi->ram_count; i++) {
+        const ram_range_t *ram = &bi->ram[i];
+        if(ram->base <= AP_TRAMPOLINE && ram->base + ram->size >= AP_TRAMPOLINE + 4096)
             ok = 1;
     }
     page_ok = ok;
@@ -203,7 +198,7 @@ void tlb_poll() {
     } else {
         unsigned pages = this_cpu_read(tlb_pages);
         for(unsigned i = 0; i < pages; i++)
-            flush_tlb(addr + (uint64_t)i * PAGE_SIZE);
+            tlb_flush_page(addr + (uint64_t)i * PAGE_SIZE);
     }
     this_cpu_add(ipis, 1);
     smp_mb();
@@ -252,7 +247,7 @@ static void tlb_shootdown(uint64_t addr, void *pdir, unsigned pages) {
         c->tlb_pending = 1;
         lapic_send_ipi(c->apic_id, IRQ_IPI_TLB);
     }
-    /* Waiting can run with interrupts off even in PIT mode. A local TSC
+    /* Waiting can run with interrupts off. A local TSC
      * timeout works without timer interrupts or cross-CPU TSC agreement. */
     uint64_t start = rdtsc(), cycles = tsc_hz();
     if(!cycles)
@@ -302,9 +297,9 @@ void tlb_flush_user(void *pdir, uint64_t start, uint64_t end) {
     if(this_cpu_read(pdir) == pdir) {
         if(pages <= TLB_FLUSH_PAGES) {
             for(uint64_t i = 0; i < pages; i++)
-                flush_tlb(start + i * PAGE_SIZE);
+                tlb_flush_page(start + i * PAGE_SIZE);
         } else {
-            load_pdbr(get_pdbr());
+            write_cr3(read_cr3());
         }
     }
     cpu_t *me = this_cpu();

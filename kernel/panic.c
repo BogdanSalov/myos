@@ -2,7 +2,6 @@
  * Kernel panic: the message, a backtrace with symbol names, and the CPU stops
  */
 
-#include <drivers/audio.h>
 #include <drivers/io.h>
 #include <drivers/video.h>
 #include <panic.h>
@@ -86,7 +85,6 @@ static void __attribute__((noreturn)) panic_stop(uint64_t rip, uint64_t rbp, con
     printk(KERN_EMERG "System halted\n");
     // Over the program that had the screen
     earlycon_panic();
-    beep();
     while(1)
         asm volatile("cli; hlt");
 }

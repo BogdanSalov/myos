@@ -1,13 +1,11 @@
 /*
  * Integer types and variable arguments
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
-#ifndef IO_H
-#define IO_H
+#ifndef TYPES_H
+#define TYPES_H
 
-#define NULL 0
+#define NULL ((void *) 0)
 
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;

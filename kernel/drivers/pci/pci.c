@@ -10,8 +10,9 @@
  *    from /dev/pci
  */
 
+#include <kmsg.h>
 #include <proc/spinlock.h>
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <shared/string.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
@@ -286,12 +287,12 @@ int pci_msi_retarget(uint8_t vector, uint8_t apic) {
 }
 
 /**
- * MSI: the device sends the vector itself (no pin, no sharing). Needs the APIC.
- * Returns 0 on success, -1 if the device has no MSI or the APIC is off
+ * MSI: the device sends the vector itself (no pin, no sharing).
+ * Returns 0 on success, -1 if the device has no MSI
  */
 int pci_enable_msi(pci_dev_t *d, uint8_t vector) {
     uint16_t cap = pci_find_cap(d, 0x05);
-    if(cap == 0 || !apic_enabled() || vector == 0)
+    if(cap == 0 || vector == 0)
         return -1;
     uint16_t ctl = R16(d, cap + 2);
     W32(d, cap + 4, msi_address(irq_vector_apic(vector)));
@@ -310,11 +311,11 @@ int pci_enable_msi(pci_dev_t *d, uint8_t vector) {
 
 /**
  * MSI-X: entry of the device's table gets the vector (the table is in a BAR).
- * Returns 0 on success, -1 if the device has no MSI-X or the APIC is off
+ * Returns 0 on success, -1 if the device has no MSI-X
  */
 int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector) {
     uint16_t cap = pci_find_cap(d, 0x11);
-    if(cap == 0 || !apic_enabled() || vector == 0)
+    if(cap == 0 || vector == 0)
         return -1;
     uint16_t ctl = R16(d, cap + 2);
     int size = (ctl & 0x7FF) + 1;
@@ -344,8 +345,6 @@ int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector) {
 }
 
 int pci_irq_count(pci_dev_t *d) {
-    if(!apic_enabled())
-        return 0;
     uint16_t cap = pci_find_cap(d, 0x11);
     if(cap)
         return (R16(d, cap + 2) & 0x7FF) + 1;

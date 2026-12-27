@@ -1,23 +1,23 @@
 /*
  * Physical memory: a bitmap of 4 KB blocks, their extra references (copy-on-write) and
  * small per-CPU stocks of free blocks
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #include <proc/spinlock.h>
 #include <mm/arch_memory.h>
+#include <mm/mm.h>
 #include "frame_map.h"
 #include <shared/string.h>
 #include <boot_info.h>
 
-mem_info_t pmm;
-static frame_index_t index_map;
-static pmm_stats_t stats;
-static void init_magazines(void);
-
-// 2MB bitmap: one bit for each 4KB block of the first 64GB
+// One bit for each block of the direct map (64 GB: 2 MB of bits), set: not free.
+// A block that waits in a stock (magazine) is set too
 static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
+static frame_index_t index_map;
+static uint32_t max_blocks;         // the bitmap ends at the highest block of RAM
+static uint32_t used_blocks;        // bits set below max_blocks
+static pmm_stats_t stats;
+static spinlock_t pmm_lock = SPINLOCK_INIT("pmm");
 
 /*
  * Copy-on-write sharing (fork): extra references of each block, one byte per
@@ -27,157 +27,86 @@ static uint32_t bitmap[BITMAP_LEN] __attribute__((aligned(BLOCKS_LEN)));
 static _Atomic uint8_t *refs;
 #define REFS_MAX 255
 
-static int pmm_test_bit(uint32_t bit) {
-    return pmm.map[bit / 32] & (1U << (bit % 32));
+static void init_magazines(void);
+
+/*
+ * The bitmap (pmm_lock held, or still at boot). The index over it only wants to
+ * know when a word becomes full or stops being full
+ */
+static void store_word(uint32_t word, uint32_t bits) {
+    int was_full = bitmap[word] == BYTE_SET;
+    bitmap[word] = bits;
+    if(was_full != (bits == BYTE_SET))
+        frame_update(&index_map, word, bits);
+}
+
+static int is_used(uint32_t block) {
+    return (bitmap[block / 32] >> (block % 32)) & 1;
+}
+
+// Marks the blocks first .. end - 1, a word at a time, and counts the changes
+static void mark_blocks(uint64_t first, uint64_t end, int used) {
+    while(first < end) {
+        uint32_t word = first / 32, from = first % 32;
+        uint32_t count = end - first < 32 - from ? end - first : 32 - from;
+        uint32_t mask = (count == 32 ? BYTE_SET : (1U << count) - 1) << from;
+        uint32_t old = bitmap[word];
+        uint32_t bits = used ? old | mask : old & ~mask;
+        if(bits != old) {
+            int changed = __builtin_popcount(bits ^ old);
+            used_blocks += used ? changed : -changed;
+            store_word(word, bits);
+        }
+        first += count;
+    }
+}
+
+// Memory that must not be given out: every block it touches
+static void reserve(uint64_t base, uint64_t size) {
+    uint64_t end = (base + size + BLOCKS_LEN - 1) / BLOCKS_LEN;
+    mark_blocks(base / BLOCKS_LEN, end < max_blocks ? end : max_blocks, 1);
+}
+
+// The part of a range of RAM the direct map reaches; 0 if there is none
+static int reachable(const ram_range_t *ram, uint64_t *end) {
+    if(ram->base >= HHDM_SIZE || ram->size == 0)
+        return 0;
+    *end = ram->size > HHDM_SIZE - ram->base ? HHDM_SIZE : ram->base + ram->size;
+    return 1;
 }
 
 /**
- * Initializes the physical memory manager
- * Every bit in the pmm.map indicates if a 4096 byte block is free or not
- * mem_size is in KB
+ * Everything is used but the whole blocks of the ranges of RAM; then the kernel's
+ * own memory is taken out again
  */
-void pmm_init(uint32_t mem_size, void *mmap_addr, uint32_t mmap_len) {
-    /*
-     * Size the bitmap to the highest usable physical address supported by the
-     * boot HHDM (64GB). mem_upper is a legacy value and cannot describe memory
-     * above the first firmware memory-map hole.
-     *
-     * Keep mem_size in the function signature for the existing kernel ABI.
-     */
-    (void) mem_size;
+void pmm_init(const ram_range_t *ram, uint32_t count) {
     init_magazines();
-    pmm.map = bitmap;
-    mem_region_t *mm_reg = (mem_region_t *) mmap_addr;
-    mem_region_t *mm_end = (mem_region_t *) ((uintptr_t) mmap_addr + mmap_len);
+    memset(bitmap, 0xFF, sizeof(bitmap));
+    uint64_t end, highest = BLOCKS_LEN;
+    for(uint32_t i = 0; i < count; i++)
+        if(reachable(&ram[i], &end) && end > highest)
+            highest = end;
+    max_blocks = highest / BLOCKS_LEN;
+    used_blocks = max_blocks;
+    for(uint32_t i = 0; i < count; i++)
+        if(reachable(&ram[i], &end))
+            mark_blocks((ram[i].base + BLOCKS_LEN - 1) / BLOCKS_LEN, end / BLOCKS_LEN, 0);
 
-    uint64_t highest = 0;
-    for(mem_region_t *reg = mm_reg; reg < mm_end;
-        reg = (mem_region_t *) ((uintptr_t) reg + reg->size + sizeof(reg->size))) {
-        if(reg->type != 1)
-            continue;
-        uint64_t addr = ((uint64_t) reg->addr_high << 32) | reg->addr_low;
-        uint64_t len = ((uint64_t) reg->len_high << 32) | reg->len_low;
-        if(addr >= HHDM_SIZE)
-            continue;
-        if(len > HHDM_SIZE - addr)
-            len = HHDM_SIZE - addr;
-        if(addr + len > highest)
-            highest = addr + len;
-    }
-
-    pmm.max_blocks = (uint32_t) (highest / BLOCKS_LEN);
-    if(pmm.max_blocks == 0)
-        pmm.max_blocks = 1;
-    if(pmm.max_blocks > BITMAP_LEN * 32)
-        pmm.max_blocks = BITMAP_LEN * 32;
-    pmm.used_blocks = pmm.max_blocks;
-
-    // Set all represented blocks as used; only usable map entries are released.
-    memset(pmm.map, 0xFF, sizeof(bitmap));
-
-    // Parse the memory map again
-    while(mm_reg < mm_end) {
-        // Available memory: only the part covered by the 64GB direct map is used
-        if(mm_reg->type == 1) {
-            uint64_t addr = ((uint64_t) mm_reg->addr_high << 32) | mm_reg->addr_low;
-            uint64_t len = ((uint64_t) mm_reg->len_high << 32) | mm_reg->len_low;
-            if(addr < HHDM_SIZE) {
-                if(addr + len > HHDM_SIZE)
-                    len = HHDM_SIZE - addr;
-                pmm_init_reg(addr, len);
-            }
-        }
-        
-        // Increment the pointer to the next map entry
-        mm_reg = (mem_region_t *) ((uintptr_t) mm_reg + mm_reg->size + sizeof(mm_reg->size));
-    }
-    // The kernel area (identity mapped first 8MB) is never given out
-    pmm_deinit_reg(0x0, KERNEL_SPACE_END);
-    // Nor an optional boot module (the archive of the programs) until kernel/fs/initrd.c has unpacked it
-    boot_info_t *bi = get_boot_info();
-    if(bi->mod_end > bi->mod_start)
-        pmm_deinit_reg(bi->mod_start, bi->mod_end - bi->mod_start);
+    // The identity mapped first 8 MB: the kernel and its heap (and block 0, NULL)
+    reserve(0, KERNEL_SPACE_END);
     // Some firmwares put the framebuffer in RAM: the early console draws on it already
+    boot_info_t *bi = get_boot_info();
     if(bi->has_framebuffer && bi->fb_addr < HHDM_SIZE)
-        pmm_deinit_reg(bi->fb_addr, (uint64_t) bi->fb_pitch * bi->fb_height);
-    pmm.size = (pmm.max_blocks - pmm.used_blocks) * 4;
-    
-    // Reference counts (without them fork copies every page)
-    uint32_t ref_blocks = (pmm.max_blocks + BLOCKS_LEN - 1) / BLOCKS_LEN;
+        reserve(bi->fb_addr, (uint64_t) bi->fb_pitch * bi->fb_height);
+
+    // Without the reference counts fork copies every page
+    uint32_t ref_blocks = (max_blocks + BLOCKS_LEN - 1) / BLOCKS_LEN;
     void *r = pmm_malloc_contiguous(ref_blocks);
     if(r != NULL) {
         refs = PHYS_TO_VIRT(r);
         memset(refs, 0, (uint64_t) ref_blocks * BLOCKS_LEN);
     }
 }
-
-/**
- * Sets the block as used
- */
-void pmm_set_bit(uint32_t bit) {
-    uint32_t *word = &pmm.map[bit / 32];
-    *word |= 1U << (bit % 32);
-    if(*word == BYTE_SET)
-        frame_update(&index_map, bit / 32, *word);
-}
-
-/**
- * Sets the block as free
- */
-void pmm_unset_bit(uint32_t bit) {
-    uint32_t *word = &pmm.map[bit / 32];
-    int full = *word == BYTE_SET;
-    *word &= ~(1U << (bit % 32));
-    if(full)
-        frame_update(&index_map, bit / 32, *word);
-}
-
-/**
- * Gets the first free block
- */
-int pmm_first_free() {
-    return frame_find(&index_map, pmm.map);
-}
-
-/**
- * Initializes a usable memory region
- */
-void pmm_init_reg(uint64_t addr, uint64_t size) {
-    // Only whole blocks inside the region can be used
-    uint64_t start = (addr + BLOCKS_LEN - 1) / BLOCKS_LEN;
-    uint64_t end = (addr + size) / BLOCKS_LEN;
-    if(end > pmm.max_blocks)
-        end = pmm.max_blocks;
-    for(uint64_t i = start; i < end; i++) {
-        if(pmm_test_bit(i)) {
-            pmm_unset_bit(i);
-            pmm.used_blocks--;
-        }
-    }
-    // Block 0 is never handed out (NULL)
-    if(!pmm_test_bit(0)) {
-        pmm_set_bit(0);
-        pmm.used_blocks++;
-    }
-}
-
-/**
- * Deinitializes a reserved memory region
- */
-void pmm_deinit_reg(uint64_t addr, uint64_t size) {
-    uint64_t start = addr / BLOCKS_LEN;
-    uint64_t end = (addr + size + BLOCKS_LEN - 1) / BLOCKS_LEN;
-    if(end > pmm.max_blocks)
-        end = pmm.max_blocks;
-    for(uint64_t i = start; i < end; i++) {
-        if(!pmm_test_bit(i)) {
-            pmm_set_bit(i);
-            pmm.used_blocks++;
-        }
-    }
-}
-
-static spinlock_t pmm_lock = SPINLOCK_INIT("pmm");
 
 // Sample contention without a second atomic exchange on the lock line.
 static uint64_t lock_pmm(void) {
@@ -211,8 +140,8 @@ static void drain_locked(void) {
         magazine_t *m = &magazines[i];
         uint64_t f = spin_lock_irqsave(&m->lock);
         while(m->count) {
-            pmm_unset_bit(m->frame[--m->count]);
-            pmm.used_blocks--;
+            uint32_t block = m->frame[--m->count];
+            mark_blocks(block, block + 1, 0);
         }
         spin_unlock_irqrestore(&m->lock, f);
     }
@@ -220,12 +149,11 @@ static void drain_locked(void) {
 
 static int take_locked(void) {
     stats.searches++;
-    int p = pmm_first_free();
-    if(p <= 0)
+    int block = frame_find(&index_map, bitmap);
+    if(block <= 0)
         return -1;
-    pmm_set_bit(p);
-    pmm.used_blocks++;
-    return p;
+    mark_blocks(block, block + 1, 1);
+    return block;
 }
 
 // Partial success is allowed. Keep each critical section bounded.
@@ -269,7 +197,7 @@ void *pmm_malloc(void) {
         p = take_locked();
     } else {
         f = spin_lock_irqsave(&m->lock);
-        if(!m->count && pmm.max_blocks - pmm.used_blocks >= REFILL * 2) {
+        if(!m->count && max_blocks - used_blocks >= REFILL * 2) {
             stats.refills++;
             for(unsigned i = 1; i < REFILL; i++) {
                 int extra = take_locked();
@@ -286,31 +214,20 @@ void *pmm_malloc(void) {
 
 // Includes only whole frames below the inclusive DMA ceiling.
 void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
-    uint64_t end = max_addr >= HHDM_SIZE - 1 ? pmm.max_blocks : (max_addr + 1) / BLOCKS_LEN;
-    if(end > pmm.max_blocks)
-        end = pmm.max_blocks;
+    uint64_t end = max_addr >= HHDM_SIZE - 1 ? max_blocks : (max_addr + 1) / BLOCKS_LEN;
+    if(end > max_blocks)
+        end = max_blocks;
     if(!blocks || blocks >= end)
         return NULL;
     uint64_t flags = lock_pmm();
     stats.searches++;
-    int first = frame_run(&index_map, pmm.map, blocks, end);
+    int first = frame_run(&index_map, bitmap, blocks, end);
     if(first < 0) {
         drain_locked();
-        first = frame_run(&index_map, pmm.map, blocks, end);
+        first = frame_run(&index_map, bitmap, blocks, end);
     }
-    if(first > 0) {
-        uint32_t i = first, stop = i + blocks;
-        while(i < stop && i % 32)
-            pmm_set_bit(i++);
-        while(stop - i >= 32) {
-            pmm.map[i / 32] = BYTE_SET;
-            frame_update(&index_map, i / 32, BYTE_SET);
-            i += 32;
-        }
-        while(i < stop)
-            pmm_set_bit(i++);
-        pmm.used_blocks += blocks;
-    }
+    if(first > 0)
+        mark_blocks(first, (uint64_t) first + blocks, 1);
     spin_unlock_irqrestore(&pmm_lock, flags);
     return first < 0 ? NULL : (void *)((uintptr_t)first * BLOCKS_LEN);
 }
@@ -327,14 +244,12 @@ void pmm_free(void *frame) {
 }
 
 static void release_locked(uint64_t bit) {
-    if(bit < KERNEL_SPACE_END / BLOCKS_LEN || bit >= pmm.max_blocks)
+    if(bit < KERNEL_SPACE_END / BLOCKS_LEN || bit >= max_blocks)
         return;
     if(refs && refs[bit])
         refs[bit] = refs[bit] - 1;
-    else if(pmm_test_bit(bit)) {
-        pmm_unset_bit(bit);
-        pmm.used_blocks--;
-    }
+    else if(is_used(bit))
+        mark_blocks(bit, bit + 1, 0);
 }
 
 static void release_pages(void **pages, uint64_t first, size_t n) {
@@ -355,7 +270,7 @@ void pmm_free_batch(void **pages, size_t count) {
 
 void pmm_free_range(void *frame, uint32_t pages) {
     uint64_t bit = (uintptr_t)frame / BLOCKS_LEN;
-    if((uintptr_t)frame >= KERNEL_SPACE_END && bit < pmm.max_blocks && pages <= pmm.max_blocks - bit)
+    if((uintptr_t)frame >= KERNEL_SPACE_END && bit < max_blocks && pages <= max_blocks - bit)
         release_pages(NULL, bit, pages);
 }
 
@@ -365,7 +280,7 @@ void pmm_free_range(void *frame, uint32_t pages) {
  */
 int pmm_ref(void *frame) {
     uint64_t bit = (uint64_t) frame / BLOCKS_LEN;
-    if(refs == NULL || (uint64_t) frame < KERNEL_SPACE_END || bit >= pmm.max_blocks)
+    if(refs == NULL || (uint64_t) frame < KERNEL_SPACE_END || bit >= max_blocks)
         return 0;
     uint64_t flags = lock_pmm();
     int ok = refs[bit] < REFS_MAX;
@@ -380,18 +295,14 @@ int pmm_ref(void *frame) {
  */
 int pmm_shared(void *frame) {
     uint64_t bit = (uint64_t) frame / BLOCKS_LEN;
-    if(refs == NULL || bit >= pmm.max_blocks)
+    if(refs == NULL || bit >= max_blocks)
         return 0;
     return refs[bit] != 0;
 }
 
-uint32_t get_mem_size() {
-    return pmm.size;
-}
-
 uint32_t get_used_blocks() {
     uint64_t f = lock_pmm();
-    uint32_t used = pmm.used_blocks;
+    uint32_t used = used_blocks;
     for(unsigned i = 0; i < MAGAZINES; i++)
         used -= magazines[i].count;
     spin_unlock_irqrestore(&pmm_lock, f);
@@ -399,7 +310,7 @@ uint32_t get_used_blocks() {
 }
 
 uint32_t get_max_blocks() {
-    return pmm.max_blocks;
+    return max_blocks;
 }
 
 void pmm_stats(pmm_stats_t *out) {

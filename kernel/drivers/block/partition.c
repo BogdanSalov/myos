@@ -94,7 +94,7 @@ int volume_get(device_t *dev, int part, volume_t *v) {
     memset(v, 0, sizeof(*v));
     v->dev = dev;
     v->part = part;
-    if(part < 0 || dev->type == DEV_FLOPPY)
+    if(part < 0)
         return -1;
     if(part == 0) {
         v->sectors = dev->sectors;

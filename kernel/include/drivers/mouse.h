@@ -1,40 +1,23 @@
-/*
- * PS/2 mouse and the reports of pointing devices (kernel/drivers/mouse/mouse.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
- */
-
 #ifndef MOUSE_H
 #define MOUSE_H
 
 #include <types.h>
 
-#define MOUSE_PORT   0x60
-#define MOUSE_STATUS 0x64
-#define MOUSE_ABIT   0x02
-#define MOUSE_BBIT   0x01
-#define MOUSE_WRITE  0xD4
-#define MOUSE_F_BIT  0x20
-#define MOUSE_V_BIT  0x08
+/*
+ * The kernel's pointer and the reports of every pointing device, and the PS/2
+ * mouse (kernel/drivers/mouse/mouse.c), driven by the controller (drivers/i8042.h)
+ */
+int mouse_setup();                  // at boot: starts the PS/2 mouse, -1 if there is none
+void mouse_receive(uint8_t byte);   // a byte of its packets, one caller at a time
 
-#define LEFT_CLICK      0x1
-#define RIGHT_CLICK     0x2
-#define MIDDLE_CLICK    0x4
+typedef struct pointer_state {
+    int x, y;                       // on the screen
+    uint32_t buttons;               // held on any device, bits as in mouse_report
+} pointer_state_t;
 
-typedef struct mouse_info {
-    int x;
-    int y;
-    uint32_t button;        // held buttons: LEFT_CLICK | RIGHT_CLICK | MIDDLE_CLICK
-} mouse_info_t;
-
-void mouse_wait(uint8_t type);
-void mouse_write(uint8_t write);
-uint8_t mouse_read();
-mouse_info_t *get_mouse_info();
-void mouse_handler();
-void mouse_check_bounds();
-void mouse_init();
-int mouse_has_wheel();      // IntelliMouse found (4 byte packets) or a USB mouse with a wheel
+pointer_state_t mouse_pointer();
+int mouse_has_wheel();              // any mouse with a wheel
+void mouse_wheel_count(int delta);  // one was plugged in (1) or out (-1)
 
 // Buttons of mouse_report: bit 0 left, 1 right, 2 middle, 3 side, 4 extra
 #define MOUSE_BUTTONS   5
@@ -45,7 +28,5 @@ void mouse_report(uint32_t *held, int dx, int dy, int wheel, int hwheel, uint32_
 // The same with an absolute position: x in 0..xmax, y in 0..ymax = the screen
 void mouse_report_abs(uint32_t *held, uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, int wheel, int hwheel,
                       uint32_t buttons);
-// A mouse with a wheel was plugged in (1) or out (-1)
-void mouse_wheel_count(int delta);
 
 #endif

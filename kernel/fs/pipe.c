@@ -11,7 +11,7 @@
  *    (data or no writers), POLLOUT (room), POLLHUP (the other end is closed)
  */
 
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <shared/string.h>
 #include <fs/vfs.h>
 #include <fs/pipe.h>

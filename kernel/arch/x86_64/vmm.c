@@ -5,16 +5,15 @@
  *   PML4[0]   identity map of the first 4GB with 2MB pages
  *   PML4[256] the first 64GB at HHDM_BASE (direct map)
  *
- * Process address space (create_address_space):
+ * Process address space (vmm_tables_new):
  *   PML4[0]       private: first 8MB identity mapped for the kernel (2MB pages,
  *                 supervisor only), user program from 0x800000
  *   PML4[256-511] shared with the kernel
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
+#include <arch/x86_64/cr.h>
 #include <mm/arch_memory.h>
-#include <drivers/io.h>
+#include <arch/x86_64/msr.h>
 #include <mm/memory.h>
 #include <shared/string.h>
 #include <proc/proc.h>
@@ -61,13 +60,8 @@ static void pat_init() {
     cpuid(1, &a, &b, &c, &d);
     if(!(d & (1 << 16)))
         return;     // no PAT
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x277));
-    lo = (lo & ~0x0000FF00) | (0x01 << 8);      // PA1 = WC
-    asm volatile("wrmsr" : : "a" (lo), "d" (hi), "c" (0x277));
-    // Flush the TLB (reload CR3)
-    uint64_t cr3;
-    asm volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r" (cr3) : : "memory");
+    msr_write(MSR_PAT, (msr_read(MSR_PAT) & ~0xFF00UL) | (0x01 << 8));     // PA1 = WC
+    write_cr3(read_cr3());
     pat_wc = 1;
 }
 
@@ -122,7 +116,7 @@ int vmm_smap_active() {
 }
 
 /**
- * Initializes the Virtual Memory Manager: the boot page tables are the kernel's ones
+ * The boot page tables become the kernel's; the protections the CPU has are turned on
  */
 void vmm_init() {
     kern_dir = (page_dir_t *) boot_pml4;
@@ -136,10 +130,7 @@ void vmm_init() {
     if(a >= 0x80000001) {
         cpuid(0x80000001, &a, &b, &c, &d);
         if(d & (1U << 20)) {
-            uint32_t lo, hi;
-            asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0xC0000080));
-            lo |= 1U << 11;             // EFER.NXE
-            asm volatile("wrmsr" : : "a" (lo), "d" (hi), "c" (0xC0000080));
+            msr_write(MSR_EFER, msr_read(MSR_EFER) | (1U << 11));      // NXE
             nx_enabled = 1;
         }
     }
@@ -172,19 +163,16 @@ void vmm_init() {
     asm volatile("mov %0, %%cr0" : : "r" (cr0 | (1UL << 16)));
 }
 
-/**
- * Switches address space
- */
-void change_page_directory(page_dir_t *p) {
-    this_cpu_write(pdir, (void *) p);
-    load_pdbr(virt_to_phys(p));
+void vmm_switch(page_dir_t *pml4) {
+    this_cpu_write(pdir, (void *) pml4);
+    write_cr3(virt_to_phys(pml4));
 }
 
-page_dir_t *get_page_directory() {
+page_dir_t *vmm_current() {
     return current_dir;
 }
 
-page_dir_t *get_kern_directory() {
+page_dir_t *vmm_kernel() {
     return kern_dir;
 }
 
@@ -237,12 +225,12 @@ static uint64_t *get_pte(page_dir_t *pml4, vmm_addr_t virt, int create, uint64_t
 }
 
 /**
- * Allocates a zeroed block of memory and maps it to the virtual address
+ * A new page of zeros at virt. 0: no memory
  */
 int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags) {
     void *phys = pmm_malloc();
     if(phys == NULL) {
-        printk(KERN_ERR "VMM: Failed allocating memory\n");
+        printk(KERN_ERR "vmm: no memory for a page\n");
         return 0;
     }
     arch_clear_page(PHYS_TO_VIRT(phys));
@@ -254,7 +242,8 @@ int vmm_map(page_dir_t *pdir, vmm_addr_t virt, uint64_t flags) {
 }
 
 /**
- * Maps the physical address to the virtual one
+ * The page at phys appears at virt; what was there leaves the TLB of this CPU. 0: no
+ * memory for the page tables
  */
 int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t flags) {
     uint64_t *pte = get_pte(pdir, virt, 1, flags);
@@ -262,14 +251,14 @@ int vmm_map_phys(page_dir_t *pdir, vmm_addr_t virt, mm_addr_t phys, uint64_t fla
         return 0;
     *pte = (phys & PAGE_FRAME_MASK) | flags | PAGE_PRESENT;
     if(pdir == current_dir)
-        flush_tlb(virt);
+        tlb_flush_page(virt);
     return 1;
 }
 
 /**
- * Creates the address space of a process
+ * The page tables of a new program: only the kernel is mapped. NULL without memory
  */
-page_dir_t *create_address_space() {
+page_dir_t *vmm_tables_new() {
     page_dir_t *pml4 = (page_dir_t *) page_table_malloc();
     if(pml4 == NULL)
         return NULL;
@@ -296,10 +285,10 @@ page_dir_t *create_address_space() {
 }
 
 /**
- * Deletes an address space: its page tables. The pages belong to the memory objects
+ * Frees the page tables of a program. The pages belong to the memory objects
  * the areas of the process map (mm/memobj.h), or are device memory
  */
-void delete_address_space(page_dir_t *pml4) {
+void vmm_tables_free(page_dir_t *pml4) {
     if(pml4 == NULL || pml4 == kern_dir)
         return;
 

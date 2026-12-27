@@ -130,7 +130,7 @@ static int load_file(const char *path, mt7921e_fw_image_t *image) {
     if(path == NULL || image == NULL)
         return -1;
     memset(image, 0, sizeof(*image));
-    strncpy(filename, path, sizeof(filename) - 1);
+    strlcpy(filename, path, sizeof(filename));
     filename[sizeof(filename) - 1] = 0;
     file = vfs_open(filename, "r", &err);
     if(file == NULL) {

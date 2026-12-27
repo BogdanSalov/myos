@@ -59,9 +59,6 @@ typedef struct {
     int present;
     uint8_t revision;           // of the RSDP
     char oem_id[7];
-    uint64_t rsdp_phys;         // 0: the copy provided by the loader
-    uint64_t root_phys;         // XSDT or RSDT
-    int xsdt;
 
     // MADT
     uint32_t lapic_addr;
@@ -71,7 +68,6 @@ typedef struct {
     uint8_t ioapic_id[ACPI_MAX_IOAPIC];
     uint32_t ioapic_addr[ACPI_MAX_IOAPIC];
     uint32_t ioapic_gsi[ACPI_MAX_IOAPIC];
-    int legacy_pic;             // the 8259 PICs are there too (PC-AT compatible)
     uint32_t isa_gsi[16];       // ISA IRQ -> global system interrupt (overrides)
     uint16_t isa_flags[16];     // MPS INTI flags: polarity (bits 0-1), trigger (bits 2-3)
 

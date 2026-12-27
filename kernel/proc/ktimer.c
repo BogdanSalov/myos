@@ -20,7 +20,7 @@
 #include <proc/waitq.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <mm/kheap.h>
 #include <shared/string.h>
 #include <shared/errno.h>

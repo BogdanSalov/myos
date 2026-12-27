@@ -12,21 +12,19 @@
  * for the next event only (the end of the time slice of the running process, a
  * sleep or timeout that ends, an alarm), so an idle CPU is not woken 1000
  * times a second ("tickless"). With TSC-deadline the time is written as a TSC
- * value (one register, no conversion). Without a local APIC (noapic) the PIT
- * interrupts every millisecond.
- * Kernel command line timer=deadline|oneshot|periodic|pit chooses the mode.
+ * value (one register, no conversion).
+ * Kernel command line timer=deadline|oneshot chooses the mode.
  *
  * The NMI watchdog (HPET comparator, an NMI every second) stops the kernel
  * with a backtrace when a CPU stays with the interrupts off for 5 seconds
  * (nowatchdog: off).
  */
 
-#define TICK_NS         1000000ULL      // periodic modes: 1000 Hz
+#define TICK_NS         1000000ULL      // the boot CPU until the scheduler runs: an interrupt every ms
 
-#define TIMER_PIT       0
-#define TIMER_PERIODIC  1
-#define TIMER_ONESHOT   2
-#define TIMER_DEADLINE  3
+#define TIMER_NONE      0       // before timer_init
+#define TIMER_ONESHOT   1
+#define TIMER_DEADLINE  2
 
 void timer_init();              // after clock_init: chooses and starts the event timer
 void timer_init_ap();           // the local APIC timer of an AP (kernel/arch/x86_64/smp.c)
@@ -36,8 +34,7 @@ uint64_t timer_lapic_hz();
 // Next interrupt at deadline (clock_ns time). 0: none (an idle CPU sleeps, at most 1 s)
 void timer_set_next(uint64_t deadline);
 // Called by isr_dispatch for the timer interrupt
-void timer_tick(struct regs *r);
-int timer_is_tick(uint64_t vector);
+void timer_tick();
 
 void watchdog_start();
 void nmi_handler(struct regs *r);

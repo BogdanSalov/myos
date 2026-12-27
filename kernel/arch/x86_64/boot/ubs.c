@@ -31,7 +31,7 @@ static int checksum(const uint8_t *bytes, unsigned count) {
     return sum == 0;
 }
 
-static int add_ram(boot_info_t *info, const uint8_t *record, uint64_t *total_kb) {
+static int add_ram(boot_info_t *info, const uint8_t *record) {
     // Only exclusively transferred, kernel-owned physical RAM with ALLOCATE.
     if(le16(record + 32) != 1 || le16(record + 34) != 1 ||
        le16(record + 36) != 1 || le16(record + 38) != 1 ||
@@ -43,21 +43,15 @@ static int add_ram(boot_info_t *info, const uint8_t *record, uint64_t *total_kb)
     uint64_t base = le64(record + 40);
     uint64_t length = le64(record + 48);
     if(!length || ((base | length) & 4095) || base + length < base ||
-       info->mmap_count == BOOT_MMAP_MAX)
+       info->ram_count == BOOT_RAM_MAX)
         return 0;
-    for(unsigned i = 0; i < info->mmap_count; ++i) {
-        const boot_mmap_entry_t *other = &info->mmap[i];
-        uint64_t start = (uint64_t)other->addr_high << 32 | other->addr_low;
-        uint64_t size = (uint64_t)other->len_high << 32 | other->len_low;
-        if(base < start + size && start < base + length)
+    for(unsigned i = 0; i < info->ram_count; ++i) {
+        const ram_range_t *other = &info->ram[i];
+        if(base < other->base + other->size && other->base < base + length)
             return 0;
     }
-    info->mmap[info->mmap_count++] = (boot_mmap_entry_t){
-        .size = sizeof(boot_mmap_entry_t) - sizeof(uint32_t),
-        .addr_low = (uint32_t)base, .addr_high = base >> 32,
-        .len_low = (uint32_t)length, .len_high = length >> 32, .type = 1
-    };
-    *total_kb += length >> 10;
+    info->ram[info->ram_count++] = (ram_range_t){ .base = base, .size = length };
+    info->ram_kb += length >> 10;
     return 1;
 }
 
@@ -90,8 +84,6 @@ static int decode_framebuffer(boot_info_t *info, const uint8_t *fb, const uint8_
         used |= masks[i];
     }
     info->has_framebuffer = 1;
-    info->fb_type = BOOT_FRAMEBUFFER_RGB;
-    info->fb_bpp = 32;
     info->fb_addr = base + offset;
     info->fb_width = width;
     info->fb_height = height;
@@ -123,7 +115,6 @@ int ubs_parse(const void *root, boot_info_t *info) {
         return 0;
 
     const uint8_t *fb = NULL;
-    uint64_t total_kb = 0;
     uint32_t required = 0;
     int have_args = 0;
     uint64_t offset = ROOT_SIZE;
@@ -142,19 +133,19 @@ int ubs_parse(const void *root, boot_info_t *info) {
                 return 0;
             required |= 1U << type;
         } else if(type == RDR) {
-            if(size < 136 || !add_ram(info, record, &total_kb))
+            if(size < 136 || !add_ram(info, record))
                 return 0;
         } else if(type == FRAMEBUFFER) {
             if(fb || size != 80)
                 return 0;
             fb = record;
         } else if(type == VELDAN_RSDP) {
-            if(info->rsdp_len || size != 60 || memcmp(record + 24, "RSD PTR ", 8) ||
+            if(info->has_rsdp || size != 60 || memcmp(record + 24, "RSD PTR ", 8) ||
                record[39] < 2 || le32(record + 44) != 36 ||
                !checksum(record + 24, 20) || !checksum(record + 24, 36))
                 return 0;
             memcpy(info->rsdp, record + 24, 36);
-            info->rsdp_len = 36;
+            info->has_rsdp = 1;
         } else if(type == MYOS_ARGUMENTS) {
             if(have_args || size - RECORD_SIZE >= sizeof(info->cmdline))
                 return 0;
@@ -176,9 +167,8 @@ int ubs_parse(const void *root, boot_info_t *info) {
                     return 0;
         }
     }
-    if(offset != total || required != 0x5e || !info->mmap_count)
+    if(offset != total || required != 0x5e || !info->ram_count)
         return 0;
-    info->mem_upper = total_kb > 0xffffffffU ? 0xffffffffU : total_kb;
     if(fb) {
         for(offset = ROOT_SIZE; offset < total;) {
             const uint8_t *record = bytes + offset;

@@ -798,7 +798,7 @@ static int proc_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     if(d->kind == P_NETDIR) {
         if(pos >= (uint64_t) net_proc_count())
             return 0;
-        strncpy(out->name, net_proc_name((int) pos), sizeof(out->name) - 1);
+        strlcpy(out->name, net_proc_name((int) pos), sizeof(out->name));
         return 1;
     }
     if(d->kind == P_PIDDIR) {

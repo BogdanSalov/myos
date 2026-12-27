@@ -533,8 +533,8 @@ static int regs_from_user(uint64_t uregs, h_thread_regs_t *r) {
 }
 
 static void set_regs(thread_t *t, const h_thread_regs_t *u) {
-    t->esp_kernel = build_thread_frame(t, u->rip, u->rsp, 1, u->rdi, u->rsi);
-    struct regs *r = (struct regs *) t->esp_kernel;
+    t->kernel_rsp = build_thread_frame(t, u->rip, u->rsp, 1, u->rdi, u->rsi);
+    struct regs *r = (struct regs *) t->kernel_rsp;
     r->rflags |= u->rflags & 0xCD5;         // CF PF AF ZF SF DF OF
     r->rax = u->rax; r->rbx = u->rbx; r->rcx = u->rcx; r->rdx = u->rdx; r->rbp = u->rbp;
     r->r8 = u->r8; r->r9 = u->r9; r->r10 = u->r10; r->r11 = u->r11;

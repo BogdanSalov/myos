@@ -1,7 +1,5 @@
 /*
  * Block devices (kernel/drivers/block/device.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef DEVICE_H
@@ -11,17 +9,17 @@
 #include <proc/mutex.h>
 
 // Kinds of block devices
-#define DEV_FLOPPY  0
-#define DEV_ATA     1       // IDE (PIO)
-#define DEV_AHCI    2       // SATA
-#define DEV_NVME    3
-#define DEV_USB     4       // USB mass storage
+enum {
+    DEV_AHCI,                   // SATA
+    DEV_NVME,
+    DEV_USB,                    // USB mass storage
+};
 
-// Device ids (index in the device table): ATA 0-3, floppies 4-5, AHCI 8-19, NVMe 20-31, USB 32-39
-#define DEV_ID_AHCI     8
-#define DEV_ID_NVME     20
-#define DEV_ID_USB      32
-#define MAX_DEVICES     40
+// Device ids: the index in the device table, a range for each kind
+#define DEV_ID_AHCI     0
+#define DEV_ID_NVME     12
+#define DEV_ID_USB      24
+#define MAX_DEVICES     32
 
 /*
  * A disk, addressed in 512 byte sectors. Use the block layer (kernel/include/drivers/block.h), not
@@ -34,7 +32,7 @@
 typedef struct device {
     int id;
     int type;                   // DEV_*
-    char mount[16];             // name: "hda", "fda", "sda", "nvme0", "usb0" (/dev/<name>, /mnt/<name>)
+    char mount[16];             // name: "sda", "nvme0", "usb0" (/dev/<name>, /mnt/<name>)
     char *(*read) (struct device *dev, uint32_t lba);
     int (*write) (struct device *dev, uint32_t lba);
     int (*read_multi) (struct device *dev, uint64_t lba, uint32_t count, void *buf);
@@ -63,9 +61,9 @@ typedef struct device {
 // Adds the device to the table, /dev/<name> (read only) and the disks mounted at boot
 void device_register(device_t *dev);
 int device_count();     // MAX_DEVICES (ids may be empty)
-device_t *get_dev_by_name(char *name);
+device_t *get_dev_by_name(const char *name);
 device_t *get_dev_by_id(int id);
-int get_dev_id_by_name(char *name);
+int get_dev_id_by_name(const char *name);
 struct info_buf;
 void disks_list(struct info_buf *b);        // MX_INFO_DISKS
 

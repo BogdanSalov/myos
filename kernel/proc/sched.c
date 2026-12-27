@@ -37,18 +37,18 @@
  * it (cpu_t.tm_first, sorted) and the alarms set on it (process_t.alarm_cpu);
  * its timer covers them, the end of its time slice and nothing else (an idle
  * CPU with nothing to wait for gets no interrupt).
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
+#include <fs/vfs.h>
 #include <proc/sched.h>
 #include <proc/task.h>
 #include <mm/memory.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/cpu.h>
+#include <arch/x86_64/msr.h>
 #include <shared/string.h>
 #include <drivers/io.h>
 #include <panic.h>
-#include <drivers/pit.h>
 #include <arch/x86_64/fpu.h>
 #include <proc/signal.h>
 #include <arch/x86_64/timer.h>
@@ -58,7 +58,6 @@
 #include <proc/atomic.h>
 #include <proc/init.h>
 #include <drivers/serial.h>
-#include <drivers/cpu.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/tss.h>
 #include <kmsg.h>
@@ -76,6 +75,8 @@ static volatile int n_threads = 0;
 
 #define BALANCE_NS  (20 * NSEC_PER_MSEC)    // periodic balancing of a busy CPU
 
+volatile uint32_t sched_on = 0;         // the scheduler runs (sched_init)
+
 thread_t *get_cur_thread() {
     return this_cpu_read(current);      // one instruction: right on any CPU
 }
@@ -87,6 +88,11 @@ process_t *get_cur_proc() {
 
 process_t *sched_first() {
     return proc_list;
+}
+
+void sched_yield() {
+    assert_no_spinlocks("sched_yield");
+    asm volatile("int %0" : : "i" (IRQ_YIELD) : "memory");
 }
 
 uint64_t sched_lock_irqsave() {
@@ -156,7 +162,7 @@ thread_t *sched_find_thread(int tid) {
 
 static process_t *pid_lookup(int id) {
     thread_t *t = tid_lookup(id);
-    return t ? (process_t *) t->parent : NULL;
+    return t ? t->proc : NULL;
 }
 
 process_t *get_proc_by_id(int id) {
@@ -313,7 +319,7 @@ static thread_t *start_idle(cpu_t *c) {
         snprintf(name, sizeof(name), "idle%d", c->id);
     else
         strcpy(name, "idle");
-    int idle = start_kernel_proc_ex(name, &idle_main, c->id);
+    int idle = start_idle_proc(name, &idle_main, c->id);
     process_t *p = proc_get(idle);
     if(p == NULL)
         panic("no memory for the idle process of CPU %d", c->id);
@@ -380,10 +386,10 @@ void sched_enter_cpu() {
     __atomic_store_n(&c->sched_ready, 1, __ATOMIC_RELEASE);
     set_cpu_bit(&idle_cpus, c->id, 1);
     rq_unlock(c, f);
-    set_rsp0(t->stack_kernel_limit);
-    change_page_directory(proc_pdir(thread_proc(t)));
+    set_rsp0(t->kernel_stack_top);
+    vmm_switch(proc_pdir(thread_proc(t)));
     timer_set_next(0);
-    isr_enter_frame(t->esp_kernel);
+    isr_enter_frame(t->kernel_rsp);
 }
 
 /**
@@ -676,7 +682,7 @@ static void program_timer(cpu_t *c) {
     if(alarm && (next == 0 || alarm < next))
         next = alarm;
     if(c->current != c->idle) {
-        uint64_t end = c->slice_start + (uint64_t) c->current->time * NSEC_PER_MSEC;
+        uint64_t end = c->slice_start + (uint64_t) c->current->slice_ms * NSEC_PER_MSEC;
         if(next == 0 || end < next)
             next = end;
     }
@@ -875,7 +881,7 @@ static void after_schedule(cpu_t *c, int clean) {
         return;
     // Something became ready here while this CPU goes idle: schedule again
     // as soon as the interrupts are on
-    if(c->current == c->idle && c->rq_len > 0 && apic_enabled())
+    if(c->current == c->idle && c->rq_len > 0)
         lapic_send_self_ipi(IRQ_IPI_RESCHED);
 }
 
@@ -909,7 +915,7 @@ static thread_t *pick_next(cpu_t *c) {
         }
         // Killed (or another thread runs exec) while in its program: it runs
         // its exit in the kernel instead, in its own context
-        if(!proc_is_kernel(p) && thread_must_exit(t) && (((struct regs *) t->esp_kernel)->cs & 3) == 3)
+        if(!proc_is_kernel(p) && thread_must_exit(t) && (((struct regs *) t->kernel_rsp)->cs & 3) == 3)
             proc_exit_redirect(t);
         return t;
     }
@@ -943,7 +949,7 @@ uint64_t schedule(uint64_t rsp, int force) {
         force = 1;
     // Check if the time slice ended (the idle thread and a sleeping one give the CPU away
     // as soon as someone else can run). No switch while preemption is off
-    int expired = c->sched_now - c->slice_start >= (uint64_t) cur->time * NSEC_PER_MSEC;
+    int expired = c->sched_now - c->slice_start >= (uint64_t) cur->slice_ms * NSEC_PER_MSEC;
     int alive = !cur->blocked && cp->state != PROC_STOPPED && cur->state != PROC_STOPPED;
     int here = allowed(cur, c);
     int stay = 0;
@@ -985,7 +991,7 @@ uint64_t schedule(uint64_t rsp, int force) {
     c->slice_start = c->sched_now;
     
     // Save the stack pointer and the FPU/SSE/AVX registers
-    cur->esp_kernel = rsp;
+    cur->kernel_rsp = rsp;
     if(cur->fpu)
         fpu_save_switch(cur->fpu);
     // Still ready: back in the queue (behind the others)
@@ -1016,16 +1022,16 @@ uint64_t schedule(uint64_t rsp, int force) {
     // The MSR holds the base of the thread that ran (arch_prctl writes both)
     if(next->fs_base != cur->fs_base)
         msr_write(MSR_FS_BASE, next->fs_base);
-    set_rsp0(next->stack_kernel_limit);
+    set_rsp0(next->kernel_stack_top);
     page_dir_t *pd = proc_pdir(thread_proc(next));
-    if(pd != get_page_directory())
-        change_page_directory(pd);
+    if(pd != vmm_current())
+        vmm_switch(pd);
     program_timer(c);
     refresh_idle(c);
     rq_unlock(c, lock);
     after_schedule(c, clean);
     
-    return next->esp_kernel;
+    return next->kernel_rsp;
 }
 
 /**
@@ -1070,25 +1076,25 @@ static void enqueue_new(thread_t *t) {
     rq_unlock(d, f);
 }
 
-void sched_add_proc(process_t *proc) {
+/**
+ * A new process (it has its main thread only) is listed and runs. The maker's
+ * reference becomes the list's, dropped by proc_remove
+ */
+void sched_add_proc(process_t *p) {
+    thread_t *t = p->thread_list;
     uint64_t f = spin_lock_irqsave(&sched_lock);
-    // (the maker's reference is the list's now: dropped by remove_proc)
-    proc->state = PROC_ACTIVE;
+    p->state = t->state = PROC_ACTIVE;
+    // At the end of the circle that starts with proc_list
+    p->next = proc_list;
+    p->prev = proc_list->prev;
+    p->prev->next = p->next->prev = p;
     n_proc++;
-    proc->prec = proc_list;
-    proc->next = proc_list->next;
-    proc->next->prec = proc;
-    proc_list->next = proc;
-    thread_t *t = proc->thread_list;
-    for(int i = 0; t && i < proc->threads; i++, t = t->next) {
-        t->state = PROC_ACTIVE;
-        pid_hash_add_thread(t);
-        __atomic_add_fetch(&n_threads, 1, __ATOMIC_RELAXED);
-        if(proc->idle)
-            t->cpu = t->on_cpu;     // its CPU's idle thread: never queued
-        else
-            enqueue_new(t);         // a new thread: an idle CPU starts it
-    }
+    pid_hash_add_thread(t);
+    __atomic_add_fetch(&n_threads, 1, __ATOMIC_RELAXED);
+    if(p->idle)
+        t->cpu = t->on_cpu;         // its CPU's idle thread: never queued
+    else
+        enqueue_new(t);             // an idle CPU starts it
     spin_unlock_irqrestore(&sched_lock, f);
 }
 
@@ -1107,9 +1113,9 @@ int sched_add_thread(thread_t *t) {
     p->live_threads++;
     t->state = PROC_ACTIVE;
     thread_t *m = p->thread_list;
-    t->prec = m;
+    t->prev = m;
     t->next = m->next;
-    m->next->prec = t;
+    m->next->prev = t;
     m->next = t;
     p->threads++;
     pid_hash_add_thread(t);
@@ -1154,9 +1160,9 @@ void sched_remove_thread(thread_t *t) {
     uint64_t f = spin_lock_irqsave(&sched_lock);
     process_t *p = thread_proc(t);
     detach_thread(t);
-    t->prec->next = t->next;
-    t->next->prec = t->prec;
-    t->next = t->prec = t;
+    t->prev->next = t->next;
+    t->next->prev = t->prev;
+    t->next = t->prev = t;
     p->threads--;
     spin_unlock_irqrestore(&sched_lock, f);
 }
@@ -1186,22 +1192,21 @@ void sched_take_main(thread_t *t) {
 }
 
 /**
- * Takes a process out of the list (it ended: no CPU runs it)
+ * p ended and no CPU runs it: out of the list, its threads out of the scheduler.
+ * sched_lock held. (pid 1 never ends, so the list isn't empty)
  */
-void sched_remove_proc(int id) {
-    uint64_t f = spin_lock_irqsave(&sched_lock);
-    process_t *app = get_proc_by_id(id);
-    if(app != NULL) {
-        thread_t *t = app->thread_list;
-        for(int i = 0; t && i < app->threads; i++, t = t->next)
-            detach_thread(t);
-        app->prec->next = app->next;
-        app->next->prec = app->prec;
-        n_proc--;
-        if(proc_list == app)
-            proc_list = app->next;
-    }
-    spin_unlock_irqrestore(&sched_lock, f);
+void sched_remove_proc(process_t *p) {
+    ASSERT(spin_held(&sched_lock) && p->next != p);
+    thread_t *t = p->thread_list;
+    do {
+        detach_thread(t);
+        t = t->next;
+    } while(t != p->thread_list);
+    p->prev->next = p->next;
+    p->next->prev = p->prev;
+    if(proc_list == p)
+        proc_list = p->next;
+    n_proc--;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1285,50 +1290,35 @@ int sched_getaffinity(int tid, cpu_set_t *mask) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Creates the console process and starts multitasking (never returns)
+ * Makes pid 1 (a kernel process that runs main_proc and becomes the program init)
+ * and enters it: from here on this CPU runs the scheduler
  */
 void sched_init() {
     set_cpu_bit(&sched_cpus, 0, 1);
     for(int i = 0; i < cpu_count(); i++)
         spinlock_init(&get_cpu(i)->rq_lock, "run queue");
-    process_t *proc = (process_t *) kmalloc(sizeof(process_t));
-    thread_t *main_thread = create_thread();
-    if(proc == NULL || main_thread == NULL) {
+    process_t *init = process_new("init", NULL, NULL);
+    if(init == NULL)
         panic("sched_init: out of memory");
-    }
-    proc_init_struct(proc);
-    strcpy(proc->name, "init");
-    proc->thread_list = main_thread;
-    proc->threads = 1;
-    main_thread->pid = 1;
-    main_thread->main = 1;
-    main_thread->state = PROC_ACTIVE;
-    main_thread->parent = (void *) proc;
-    main_thread->eip = (uintptr_t) &main_proc;
-    main_thread->esp = main_thread->stack_kernel_limit - 8;
-    main_thread->esp_kernel = build_thread_frame(main_thread, main_thread->eip, main_thread->esp, 0, 0, 0);
-    
-    proc->next = proc;
-    proc->prec = proc;
-    proc->state = PROC_ACTIVE;
-    cpu_t *c = this_cpu();
-    main_thread->on_cpu = c->id;
-    main_thread->last_cpu = c->id;
-    main_thread->cpu = c->id;
-    proc_list = proc;
-    pid_hash_add_thread(main_thread);
-    n_threads = 1;
-    c->current = main_thread;
-    
+    thread_t *t = init->thread_list;
+    t->pid = INIT_PID;
+    thread_enter_kernel(t, &main_proc);
+
     disable_int();
-    c->slice_start = clock_ns();
-    c->last_account = c->slice_start;
-    sched_state(1);
-    change_page_directory(proc_pdir(proc));
-    set_rsp0(main_thread->stack_kernel_limit);
-    
-    // Jump into the console thread
-    isr_enter_frame(main_thread->esp_kernel);
+    // It runs here from the start, so it is in no run queue
+    cpu_t *c = this_cpu();
+    t->cpu = t->on_cpu = t->last_cpu = c->id;
+    init->state = t->state = PROC_ACTIVE;
+    init->next = init->prev = init;
+    proc_list = init;
+    n_proc = n_threads = 1;
+    pid_hash_add_thread(t);
+    c->current = t;
+    c->slice_start = c->last_account = clock_ns();
+    sched_on = 1;
+    vmm_switch(proc_pdir(init));
+    set_rsp0(t->kernel_stack_top);
+    isr_enter_frame(t->kernel_rsp);
 }
 
 int get_nproc() {
@@ -1358,7 +1348,7 @@ void sched_cpus_list(info_buf_t *b) {
         r->smt_threads = c->smt_threads ? (uint32_t) c->smt_threads : 1;
         thread_t *cur = c->current;
         if(cur && cur != c->idle)
-            strncpy(r->running, thread_proc(cur)->name, sizeof(r->running) - 1);
+            strlcpy(r->running, thread_proc(cur)->name, sizeof(r->running));
         r->queued = (uint32_t) c->rq_len;
         r->load = (uint32_t) cpu_load(c);
         r->switches = c->nr_switches;

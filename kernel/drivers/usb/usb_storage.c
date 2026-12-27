@@ -15,13 +15,14 @@
  *  - data goes through a 64 KB bounce buffer (contiguous, for the controller)
  */
 
+#include <arch/x86_64/percpu.h>
 #include <drivers/usb.h>
 #include <drivers/device.h>
 #include <drivers/block.h>
 #include <arch/x86_64/clock.h>
 #include <proc/waitq.h>
 #include <proc/sched.h>
-#include <drivers/pit.h>
+#include <mm/memory.h>
 #include <fs/vfs.h>
 #include <fs/ext4_vfs.h>
 #include <mm/mm.h>
@@ -90,7 +91,7 @@ static uint32_t get32be(const uint8_t *p) {
 }
 
 static void wait_ms(uint32_t ms) {
-    if(get_cur_thread() && get_sched_state())
+    if(get_cur_thread() && preemptible())
         sleep_ms(ms);
     else
         mdelay(ms);
@@ -377,7 +378,7 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     k->out = out;
     k->iface = iface[2];
     k->registered = devs[i].id == DEV_ID_USB + i;
-    strncpy(k->usbname, d->name, sizeof(k->usbname) - 1);
+    strlcpy(k->usbname, d->name, sizeof(k->usbname));
 
     char name[16];
     snprintf(name, sizeof(name), "usb%d", i);

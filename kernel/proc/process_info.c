@@ -43,8 +43,8 @@ static void fill_status(process_t *p, mx_process_record_t *o) {
         if(p->files[f])
             o->files++;
     o->handles = (uint32_t) handle_count(p);
-    strncpy(o->name, p->name, sizeof(o->name) - 1);
-    strncpy(o->cwd, p->cwd[0] ? p->cwd : "/", sizeof(o->cwd) - 1);
+    strlcpy(o->name, p->name, sizeof(o->name));
+    strlcpy(o->cwd, p->cwd[0] ? p->cwd : "/", sizeof(o->cwd));
     o->start_ms = p->start_ticks;
     o->cpu_ms = p->cpu_ns / NSEC_PER_MSEC;
     o->user_ms = p->user_ns / NSEC_PER_MSEC;
@@ -71,10 +71,9 @@ static void fill_status(process_t *p, mx_process_record_t *o) {
 
 void processes_list(info_buf_t *b) {
     uint64_t f = sched_lock_irqsave();
-    // A new one goes in after the first: backwards is the oldest first
     process_t *p = sched_first();
     int n = get_nproc();
-    for(int i = 0; i < n; i++, p = p->prec) {
+    for(int i = 0; i < n; i++, p = p->next) {       // the oldest first
         mx_process_record_t *o = info_next(b);
         if(o)
             fill_status(p, o);
@@ -138,7 +137,7 @@ static void fill_thread(process_t *p, thread_t *t, uint64_t now, mx_thread_recor
     } else {
         o->state = MX_THREAD_READY;
     }
-    strncpy(o->wait, wait, sizeof(o->wait) - 1);
+    strlcpy(o->wait, wait, sizeof(o->wait));
     o->cpu_ms = t->cpu_ns / NSEC_PER_MSEC;
     o->user_ms = t->user_ns / NSEC_PER_MSEC;
     o->sys_ms = t->sys_ns / NSEC_PER_MSEC;
@@ -189,7 +188,7 @@ int process_files(process_t *p, info_buf_t *b) {
             o->fd = i;
             o->mode = ((v->mode & VFS_READ) ? MX_FILE_READ : 0) | ((v->mode & VFS_WRITE) ? MX_FILE_WRITE : 0);
             o->ino = v->vn->ino;
-            strncpy(o->fs, v->vn->mnt->fsname, sizeof(o->fs) - 1);
+            strlcpy(o->fs, v->vn->mnt->fsname, sizeof(o->fs));
         }
         fd_put(v);
     }

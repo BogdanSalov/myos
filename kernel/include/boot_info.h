@@ -1,58 +1,34 @@
-/*
- * What the boot loader handed over: memory map, framebuffer, command line
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
- */
-
 #ifndef BOOT_INFO_H
 #define BOOT_INFO_H
 
 #include <types.h>
 
-#define BOOT_FRAMEBUFFER_RGB 1
-#define BOOT_FRAMEBUFFER_EGA_TEXT 2
+/*
+ * What the UEFI loader handed over (kernel/arch/x86_64/boot/ubs.c decodes it)
+ */
+#define BOOT_RAM_MAX 1024
 
-#define BOOT_MMAP_MAX 1024
-
-// Same layout as mem_region_t in mm/mm.h (the memory map format pmm_init reads)
-typedef struct boot_mmap_entry {
-    uint32_t size;          // size of the rest of the entry (20)
-    uint32_t addr_low;
-    uint32_t addr_high;
-    uint32_t len_low;
-    uint32_t len_high;
-    uint32_t type;
-} __attribute__((__packed__)) boot_mmap_entry_t;
+typedef struct ram_range {
+    uint64_t base, size;            // physical, whole pages
+} ram_range_t;
 
 typedef struct boot_info {
-    uint32_t mem_lower;     // KB
-    uint32_t mem_upper;     // KB
-    uint32_t mmap_count;
-    boot_mmap_entry_t mmap[BOOT_MMAP_MAX];
+    ram_range_t ram[BOOT_RAM_MAX];  // the RAM the kernel may use; the ranges don't overlap
+    uint32_t ram_count;
+    uint64_t ram_kb;                // all of it
 
-    int has_framebuffer;
-    uint64_t fb_addr;       // physical, can be above 4GB (UEFI GOP on real PCs)
-    uint32_t fb_pitch;
-    uint32_t fb_width;
-    uint32_t fb_height;
-    uint8_t fb_bpp;
-    uint8_t fb_type;
+    int has_framebuffer;            // UEFI GOP, 32 bits per pixel
+    uint64_t fb_addr;               // physical, can be above 4GB
+    uint32_t fb_pitch;              // bytes per line
+    uint32_t fb_width, fb_height;
     uint8_t fb_red_pos, fb_red_size;
     uint8_t fb_green_pos, fb_green_size;
     uint8_t fb_blue_pos, fb_blue_size;
 
-    // ACPI: copy of the RSDP provided by the loader
-    uint32_t rsdp_len;      // 0: none
-    uint8_t rsdp[36];
+    int has_rsdp;
+    uint8_t rsdp[36];               // copy of the ACPI root pointer (2.0+)
 
-    // Kernel command line (loader-provided arguments), "" if none
-    char cmdline[256];
-
-    // Optional initial filesystem module (see kernel/fs/initrd.c);
-    // physical addresses, mod_end = mod_start: none. mod_count counts them all
-    uint64_t mod_start;
-    uint64_t mod_end;
-    uint32_t mod_count;
+    char cmdline[256];              // kernel command line, "" if none
 } boot_info_t;
 
 int ubs_parse(const void *root, boot_info_t *info);

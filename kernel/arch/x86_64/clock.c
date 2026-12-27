@@ -2,25 +2,24 @@
  * Clock sources (kernel/include/arch/x86_64/clock.h)
  */
 
+#include <arch/x86_64/msr.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/hpet.h>
 #include <drivers/acpi.h>
 #include <drivers/io.h>
-#include <drivers/pit.h>
 #include <drivers/rtc.h>
 #include <proc/mutex.h>
 #include <boot_info.h>
 #include <shared/string.h>
 #include <kmsg.h>
+#include <panic.h>
 #include <arch/x86_64/percpu.h>
 #include <proc/atomic.h>
 
 #define PMTIMER_HZ  3579545ULL
 
-extern volatile uint32_t pit_total_ticks;
-
-static int source = CLOCK_SRC_PIT;
+static int source = CLOCK_SRC_NONE;
 static uint64_t mult;               // ns = counts * mult >> 32
 static uint64_t base_ns;            // clock_ns() when the source was chosen
 static uint64_t start_raw;          // counter value at that moment
@@ -75,8 +74,6 @@ static uint64_t counts() {
 }
 
 uint64_t clock_ns() {
-    if(source == CLOCK_SRC_PIT)
-        return (uint64_t) pit_total_ticks * NSEC_PER_MSEC;
     return base_ns + mul_shift(counts(), mult, 32);
 }
 
@@ -85,10 +82,12 @@ uint64_t clock_realtime_ns() {
 }
 
 uint64_t clock_resolution_ns() {
-    if(source == CLOCK_SRC_PIT)
-        return NSEC_PER_MSEC;
     uint64_t r = NSEC_PER_SEC / source_hz;
     return r ? r : 1;
+}
+
+uint32_t get_total_ticks() {
+    return (uint32_t) (clock_ns() / NSEC_PER_MSEC);
 }
 
 int clock_source() {
@@ -96,7 +95,7 @@ int clock_source() {
 }
 
 const char *clock_source_name() {
-    static const char *names[] = {"pit", "pmtimer", "hpet", "tsc"};
+    static const char *names[] = {"none", "pmtimer", "hpet", "tsc"};
     return names[source];
 }
 
@@ -147,16 +146,31 @@ static uint64_t calibrate_tsc(uint64_t (*ref)(), uint64_t ref_hz, uint64_t ref_m
     return (t1 - t0) * ref_hz / elapsed;     // 20 ms of TSC * at most 1 GHz: fits in 64 bits
 }
 
-// The PIT ticks as a reference (interrupts on, 50 ms, not very precise)
-static uint64_t calibrate_tsc_pit() {
-    uint32_t start = pit_total_ticks;
-    while(pit_total_ticks == start)
-        asm volatile("sti; hlt");
-    uint64_t t0 = rdtsc();
-    start = pit_total_ticks;
-    while(pit_total_ticks - start < 50)
-        asm volatile("sti; hlt");
-    return (rdtsc() - t0) * 20;
+/**
+ * The frequency without another counter to compare with: what the hypervisor
+ * says (leaf 0x40000010: kHz), or the base frequency of the CPU (leaf 0x16: MHz)
+ */
+static uint64_t tsc_hz_from_cpuid(uint32_t max) {
+    uint32_t a, b, c, d;
+    cpuid(1, 0, &a, &b, &c, &d);
+    if(c & (1u << 31)) {
+        cpuid(0x40000000, 0, &a, &b, &c, &d);
+        if(a >= 0x40000010 && a < 0x40010000) {
+            cpuid(0x40000010, 0, &a, &b, &c, &d);
+            if(a) {
+                strcpy(tsc_freq_from, "hypervisor");
+                return (uint64_t) a * 1000;
+            }
+        }
+    }
+    if(max >= 0x16) {
+        cpuid(0x16, 0, &a, &b, &c, &d);
+        if(a & 0xFFFF) {
+            strcpy(tsc_freq_from, "CPUID 0x16");
+            return (uint64_t) (a & 0xFFFF) * 1000000;
+        }
+    }
+    return 0;
 }
 
 static uint64_t hpet_read_ref() {
@@ -194,10 +208,8 @@ static void tsc_init() {
         tsc_freq = calibrate_tsc(pmtimer_read, PMTIMER_HZ, m);
         strcpy(tsc_freq_from, "measured with PM timer");
     }
-    if(!tsc_freq) {
-        tsc_freq = calibrate_tsc_pit();
-        strcpy(tsc_freq_from, "measured with PIT");
-    }
+    if(!tsc_freq)
+        tsc_freq = tsc_hz_from_cpuid(max);
     if(tsc_freq)
         tsc_to_tsc_mult = (tsc_freq << 24) / NSEC_PER_SEC;
 }
@@ -236,10 +248,8 @@ void clock_init() {
     char want[12] = "";
     cmdline_get("clocksource", want, sizeof(want));
 
-    int s = CLOCK_SRC_PIT;
-    if(strcmp(want, "pit") == 0)
-        s = CLOCK_SRC_PIT;
-    else if(strcmp(want, "tsc") == 0 && tsc_freq)
+    int s = CLOCK_SRC_NONE;
+    if(strcmp(want, "tsc") == 0 && tsc_freq)
         s = CLOCK_SRC_TSC;
     else if(strcmp(want, "hpet") == 0 && hpet_present())
         s = CLOCK_SRC_HPET;
@@ -260,6 +270,8 @@ void clock_init() {
         use_source(s, 1000000000000000ULL / hpet_period_fs(), hpet_mask());
     else if(s == CLOCK_SRC_PMTIMER)
         use_source(s, PMTIMER_HZ, (a->fadt_flags & (1 << 8)) ? 0xFFFFFFFFULL : 0xFFFFFFULL);
+    else
+        panic("Clock: no invariant TSC, HPET or ACPI PM timer");
 
     // The date: the RTC at boot, then the monotonic clock
     rtc_time_t t;
@@ -267,7 +279,7 @@ void clock_init() {
     int64_t secs = days_from_civil(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
     realtime_base = (uint64_t) secs * NSEC_PER_SEC - clock_ns();
 
-    printk("Clock: %s (%lu Hz), TSC %lu MHz%s%s\n", clock_source_name(), (unsigned long) (s == CLOCK_SRC_PIT ? 1000 : source_hz),
+    printk("Clock: %s (%lu Hz), TSC %lu MHz%s%s\n", clock_source_name(), (unsigned long) source_hz,
            (unsigned long) (tsc_freq / 1000000), tsc_inv ? ", invariant" : "", tsc_dl ? ", deadline" : "");
 }
 
@@ -308,21 +320,11 @@ static inline uint64_t rdtsc_ordered() {
     return ((uint64_t) hi << 32) | lo;
 }
 
-static uint64_t rdmsr64(uint32_t msr) {
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (msr));
-    return ((uint64_t) hi << 32) | lo;
-}
-
-static void wrmsr64(uint32_t msr, uint64_t v) {
-    asm volatile("wrmsr" : : "c" (msr), "a" ((uint32_t) v), "d" ((uint32_t) (v >> 32)));
-}
-
 /**
  * Boot CPU, before starting an AP
  */
 void tsc_sync_prepare() {
-    sync_bsp_adjust = tsc_adjust_supported ? (int64_t) rdmsr64(MSR_TSC_ADJUST) : 0;
+    sync_bsp_adjust = tsc_adjust_supported ? (int64_t) msr_read(MSR_TSC_ADJUST) : 0;
 }
 
 /**
@@ -399,9 +401,9 @@ void tsc_sync_ap(cpu_t *c) {
     int simulated = simulated_skew != 0;
     int can_adjust = simulated ? sim_can_adjust : tsc_adjust_supported;
     if(tsc_adjust_supported && !simulated) {
-        int64_t mine = (int64_t) rdmsr64(MSR_TSC_ADJUST);
+        int64_t mine = (int64_t) msr_read(MSR_TSC_ADJUST);
         if(mine != sync_bsp_adjust) {
-            wrmsr64(MSR_TSC_ADJUST, (uint64_t) sync_bsp_adjust);
+            msr_write(MSR_TSC_ADJUST, (uint64_t) sync_bsp_adjust);
             total = sync_bsp_adjust - mine;
         }
     }
@@ -412,7 +414,7 @@ void tsc_sync_ap(cpu_t *c) {
         if(simulated)
             simulated_skew += offset;
         else
-            wrmsr64(MSR_TSC_ADJUST, rdmsr64(MSR_TSC_ADJUST) + (uint64_t) offset);
+            msr_write(MSR_TSC_ADJUST, msr_read(MSR_TSC_ADJUST) + (uint64_t) offset);
         total += offset;
     }
     c->tsc_adjusted = total;
@@ -448,20 +450,18 @@ int tsc_synchronized() {
 }
 
 void clock_info(mx_timer_info_t *i) {
-    strncpy(i->clock_source, clock_source_name(), sizeof(i->clock_source) - 1);
-    i->clock_hz = source == CLOCK_SRC_PIT ? 1000 : source_hz;
+    strlcpy(i->clock_source, clock_source_name(), sizeof(i->clock_source));
+    i->clock_hz = source_hz;
     i->resolution_ns = (uint32_t) clock_resolution_ns();
     i->monotonic_ns = clock_ns();
     i->realtime_ns = clock_realtime_ns();
     i->tsc_hz = tsc_freq;
-    strncpy(i->tsc_from, tsc_freq_from[0] ? tsc_freq_from : "unknown", sizeof(i->tsc_from) - 1);
+    strlcpy(i->tsc_from, tsc_freq_from[0] ? tsc_freq_from : "unknown", sizeof(i->tsc_from));
     i->flags |= (tsc_inv ? MX_TIMER_TSC_INVARIANT : 0) | (tsc_dl ? MX_TIMER_TSC_DEADLINE : 0) |
                 (tsc_unsynced ? 0 : MX_TIMER_TSC_IN_STEP);
     if(tsc_adjust_supported) {
-        uint32_t lo, hi;
-        asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x3B));
         i->flags |= MX_TIMER_TSC_ADJUST;
-        i->tsc_adjust = (int64_t) (((uint64_t) hi << 32) | lo);
+        i->tsc_adjust = (int64_t) msr_read(MSR_TSC_ADJUST);
     }
     acpi_info_t *a = acpi_get_info();
     i->pm_timer_port = a->pm_timer;

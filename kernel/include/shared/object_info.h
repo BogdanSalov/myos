@@ -280,8 +280,8 @@ typedef struct mx_memory_region_record {
 } mx_memory_region_record_t;
 
 typedef struct mx_display_info {
-    uint32_t width, height;     // pixels; characters in text mode
-    uint32_t bpp;               // 0: text mode
+    uint32_t width, height;     // pixels, 0: no screen
+    uint32_t bpp;
     uint32_t pitch;             // bytes per row
     uint32_t scale;             // of the kernel's console
     uint32_t reserved;

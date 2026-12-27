@@ -12,10 +12,11 @@
  *  - the disks are sda, sdb... (/sda in the filesystem)
  */
 
+#include <kmsg.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/timer.h>
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <drivers/device.h>
 #include <shared/string.h>
 #include <shared/errno.h>

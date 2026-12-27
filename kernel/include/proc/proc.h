@@ -1,7 +1,5 @@
 /*
  * Processes (kernel/proc/proc.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef PROC_H
@@ -17,8 +15,6 @@
 #include <proc/spinlock.h>
 #include <proc/mutex.h>
 #include <mm/aspace.h>
-
-#define PROC_NULL       -1
 
 #define PROC_STOPPED    0
 #define PROC_ACTIVE     1
@@ -41,7 +37,7 @@ typedef struct proc {
     thread_t *thread_list;          // the main thread first (its id is the pid); kept until
                                     // the process is removed, even if it exited before the others
     struct proc *next;
-    struct proc *prec;
+    struct proc *prev;
     volatile int refs;              // proc_get/proc_put; the process list holds one, before
                                     // that whoever makes the process
     volatile int reaped;            // remove_proc has started (only one does the work)
@@ -52,7 +48,7 @@ typedef struct proc {
     int ending;                     // its last thread is on its way out: no new ones (sched_lock)
     int background;                 // started with &: no keyboard input
     int exit_code;
-    char cwd[PROC_PATH_LEN];        // current directory ("/hda/dir"), relative paths start here
+    char cwd[PROC_PATH_LEN];        // current directory ("/mnt/sda/dir"), relative paths start here
     void *files[PROC_MAX_FILES];    // open files (vfile_t *), the program sees their index
     uint8_t fd_flags[PROC_MAX_FILES];   // FD_CLOEXEC: closed by exec (kernel/include/shared/fcntl.h)
     spinlock_t fd_lock;             // files[] and fd_flags[] (taken last: under sched_lock is fine)
@@ -100,36 +96,36 @@ typedef struct proc {
 
 // The page tables p runs on
 static inline page_dir_t *proc_pdir(process_t *p) {
-    return p->as ? p->as->pdir : get_kern_directory();
+    return p->as ? p->as->pdir : vmm_kernel();
 }
 
-// Standard files of a new process: stdin, stdout, stderr (vfile_t *, NULL: /dev/tty)
+// Standard files of a new process: stdin, stdout, stderr
 #define PROC_STDIO 3
 
-int start_proc(char *name, char *arguments, int background, int parent_pid, char *cwd);
-int start_proc_ex(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                  void **stdio, int pgid, int *err);
-// env: the strings one after the other, an empty one at the end (NULL: the default one)
-int start_proc_env(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                   void **stdio, int pgid, char *env, int *err);
-int start_proc_full(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                    void **stdio, int pgid, char *env, void *ctty, int *err);
 /*
- * start_proc_full with more: argv given as strings (args NULL: arguments is
- * split), and setup(p, ctx), the last step before the new process can run
- * (0, or -errno: it doesn't start)
+ * spawn: a new process from an executable file, a child of the calling program with
+ * its stdin, stdout and stderr, in its session. start_proc: the pid, or -errno
  */
-typedef struct proc_start_opts {
-    char **args;
-    int *lens;                      // without the 0
+struct tty;
+typedef struct start_proc {
+    char *path;
+    char *arguments;                // one string, split at the spaces, or
+    char **args;                    // argv as strings, with
+    int *lens;                      // their lengths without the 0
     int nargs;
-    int (*setup)(process_t *p, void *ctx);
-    void *ctx;
+    char *env;                      // the strings one after the other, an empty one at the
+                                    // end (NULL: the default one)
+    const char *cwd;
+    int background;
+    int pgid;                       // the process group to join, 0: a new one
+    struct tty *ctty;               // it leads a new session on this terminal
     int set_subject;                // run it as subject (NULL: the system) instead of the
     struct subject *subject;        // caller's (the caller keeps its reference)
-} proc_start_opts_t;
-int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                    void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err);
+    // The last step before it can run (0, or -errno: it doesn't start)
+    int (*setup)(process_t *p, void *ctx);
+    void *ctx;
+} start_proc_t;
+int start_proc(const start_proc_t *o);
 // fork: the child's pid, or -errno. The child on stack (0: the caller's address)
 int proc_fork(const struct regs *r, uint64_t stack, int vfork);
 void proc_vfork_wait(int pid);                          // vfork, the parent: until exec or exit
@@ -164,8 +160,6 @@ struct subject;
 process_t *process_new(const char *name, aspace_t *as, struct subject *subject);
 int process_launch(process_t *p);
 void process_discard(process_t *p);
-// A new thread of p, not in its list yet: NULL without memory
-thread_t *thread_new(process_t *p);
 // The new process p belongs to the session of from, and starts in its directory
 void proc_inherit_session(process_t *p, process_t *from);
 // p stopped (state PROC_STOPPED, sched_lock held): wakes waitpid of its parent, and
@@ -179,13 +173,13 @@ void remove_proc(int pid);
 void proc_remove(process_t *p);
 // An exit code of process_t (exit_code) as wait4 gives it (Linux encoding)
 int proc_wait_status(int code);
-int start_kernel_proc(char *name, void *addr);
-int start_kernel_proc_ex(char *name, void *addr, int idle_cpu);    // idle_cpu >= 0: its idle process
-int proc_state(int id);
-int kill_proc(int pid);
-int proc_is_kernel(process_t *proc);
+// A kernel process that runs fn (it doesn't return): its pid, or -ENOMEM
+int start_kernel_proc(const char *name, void (*fn)(void));
+int start_idle_proc(const char *name, void (*fn)(void), int cpu);   // the idle process of cpu
+// t starts with fn in the kernel
+void thread_enter_kernel(thread_t *t, void (*fn)(void));
+int proc_is_kernel(const process_t *p);
 void proc_check_killed();
-int64_t proc_sbrk(int64_t increment);
 int64_t proc_brk(uint64_t addr);     // brk(): the end after the call
 int proc_stack_overflow(uint64_t addr);
 uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2);

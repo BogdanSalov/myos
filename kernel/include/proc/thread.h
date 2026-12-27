@@ -1,7 +1,5 @@
 /*
  * Threads (kernel/proc/thread.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef THREAD_H
@@ -21,24 +19,22 @@ struct regs;
  * A thread is what the scheduler runs (kernel/proc/sched.c): its own kernel stack,
  * registers, FPU state, sleep state, CPU and signal mask. What the threads of a
  * program share (address space, files, signal handlers, process-directed
- * signals, heap) is in its process_t (parent). clone(CLONE_THREAD) adds threads
+ * signals, heap) is in its process_t (proc). clone(CLONE_THREAD) adds threads
  * (kernel/proc/thread.c); exit ends one, exit_group all of them.
  */
 typedef struct thread {
     pid_t pid;                      // thread id (the main thread's is the process id)
-    int time;                       // thread's time slice in ms
-    int main;                       // if it's the main thread
-    int state;                      // thread's state
-    void *parent;                   // pointer to proc
-    uintptr_t eip;                  // start instruction pointer
-    uintptr_t esp;                  // start stack pointer (user stack for programs)
-    uintptr_t esp_kernel;           // saved kernel stack pointer (struct regs frame)
-    uintptr_t stack_kernel_limit;   // top of the kernel stack
-    void *kernel_stack;             // kernel stack (with a guard page below it)
+    int slice_ms;                   // time slice
+    int main;                       // the main thread of its process
+    int state;                      // PROC_*
+    struct proc *proc;              // its process
+    void *kernel_stack;             // the lowest address (a guard page is below it)
+    uintptr_t kernel_stack_top;
+    uintptr_t kernel_rsp;           // while it doesn't run: its registers (struct regs) on that stack
     int wake_here;                  // about to sleep: a thread it wakes should run on its CPU
     void *fpu;                      // FPU/SSE/AVX registers while it doesn't run (kernel/include/arch/x86_64/fpu.h)
     struct thread *next;            // the threads of the same process (circular)
-    struct thread *prec;
+    struct thread *prev;
     struct thread *hash_next;       // in the id table (kernel/proc/sched.c, pid_lock)
     // Scheduling (kernel/proc/sched.c): the run queue of CPU `cpu`, under its rq_lock
     struct thread *run_next;        // in that run queue (on_rq)
@@ -93,10 +89,11 @@ typedef struct thread {
     const char *wait_what;          // what its current sleep is for (waitq_reason), NULL: unnamed
 } thread_t;
 
-#define thread_proc(t)  ((struct proc *) (t)->parent)
+#define thread_proc(t)  ((t)->proc)
 
-thread_t *create_thread();
-void free_thread(thread_t *thread);
+// A new thread of p with a kernel stack and an id, in no list yet: NULL without memory
+thread_t *thread_new(struct proc *p);
+void free_thread(thread_t *t);
 // The new thread t goes on where the calling one is (fork, clone): it returns from the
 // system call with frame r with 0, on stack (0: the address the caller has)
 void thread_copy_context(thread_t *t, const struct regs *r, uint64_t stack);

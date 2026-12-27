@@ -1,7 +1,5 @@
 /*
  * Interrupt vectors and their handlers (kernel/arch/x86_64/idt.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef IDT_H

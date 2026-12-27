@@ -9,9 +9,9 @@
  * vector directly to the local APIC
  */
 
+#include <arch/x86_64/msr.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/apic.h>
-#include <arch/x86_64/hal.h>
 #include <arch/x86_64/idt.h>
 #include <drivers/acpi.h>
 #include <drivers/io.h>
@@ -60,7 +60,6 @@ static int nioapic = 0;
  * id. lapic_read/lapic_write hide it: the callers keep the xAPIC layout (the ID in
  * bits 24-31, 8 bit ids). The mode is the firmware's: kept as it was handed over
  */
-#define MSR_APIC_BASE   0x1B
 #define APIC_BASE_EN    (1 << 11)
 #define APIC_BASE_EXTD  (1 << 10)
 #define X2APIC_MSR(reg) (0x800 + ((reg) >> 4))
@@ -301,43 +300,22 @@ int ioapic_has_gsi(uint32_t gsi) {
     return enabled && ioapic_for(gsi) != NULL;
 }
 
-// GSIs of the ISA interrupts no longer used (the PIT after timer_init)
-static uint32_t isa_released = 0;
-
 /**
- * A pin no ISA interrupt uses (one with a handler, or the timer)
+ * A pin no ISA interrupt with a handler uses
  */
 int ioapic_gsi_free(uint32_t gsi) {
     if(!ioapic_has_gsi(gsi))
         return 0;
     acpi_info_t *a = acpi_get_info();
-    for(int irq = 0; irq < 16; irq++) {
-        if(a->isa_gsi[irq] != gsi || (isa_released & (1u << irq)))
-            continue;
-        if(irq == 2)
-            continue;   // the cascade of the 8259s: no interrupt
-        if(irq == 0 || idt_has_handler(IRQ_VECTOR_BASE + irq))
+    for(int irq = 0; irq < 16; irq++)
+        if(a->isa_gsi[irq] == gsi && idt_has_handler(IRQ_VECTOR_BASE + irq))
             return 0;
-    }
     return 1;
 }
 
 void ioapic_route_nmi(uint32_t gsi) {
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     route_mode(gsi, 2, 4, 0, 0, 0);
-    spin_unlock_irqrestore(&ioapic_lock, flags);
-}
-
-/**
- * An ISA interrupt not wanted any more (the PIT when the local APIC timer takes over)
- */
-void irq_disable_isa(int irq) {
-    if(!enabled || irq < 0 || irq >= 16)
-        return;
-    acpi_info_t *a = acpi_get_info();
-    uint64_t flags = spin_lock_irqsave(&ioapic_lock);
-    route(a->isa_gsi[irq], IRQ_VECTOR_BASE + irq, 0, 0, 1);
-    isa_released |= 1u << irq;
     spin_unlock_irqrestore(&ioapic_lock, flags);
 }
 
@@ -443,16 +421,8 @@ int irq_is_hardware(uint64_t vector) {
 }
 
 void irq_eoi(uint64_t vector) {
-    if(enabled) {
-        if(irq_is_hardware(vector))
-            lapic_write(LAPIC_EOI, 0);
-        return;
-    }
-    if(vector >= IRQ_VECTOR_BASE && vector < IRQ_VECTOR_BASE + 16) {
-        if(vector >= IRQ_VECTOR_BASE + 8)
-            outportb(0xA0, 0x20);
-        outportb(0x20, 0x20);
-    }
+    if(irq_is_hardware(vector))
+        lapic_write(LAPIC_EOI, 0);
 }
 
 void irq_enable_isa(int irq) {
@@ -495,28 +465,28 @@ static int has_x2apic_cpu() {
     return (c >> 21) & 1;
 }
 
-static int has_lapic_cpu() {
-    uint32_t a, b, c, d;
-    asm volatile("cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (1), "c" (0));
-    return (d >> 9) & 1;
+/**
+ * The interrupt controllers and the timer of the first PCs, which the firmware may
+ * have left running. The 8259s: every line masked. The 8254: channel 0 in one-shot
+ * mode and never loaded, so its output stays still and its I/O APIC pin can serve
+ * the HPET (the watchdog's NMI). Machines without them ignore the writes
+ */
+static void quiet_legacy_devices() {
+    outportb(0x21, 0xFF);
+    outportb(0xA1, 0xFF);
+    outportb(0x43, 0x30);
 }
 
 /**
- * Switches from the 8259s to the APICs (interrupts must be off). The ISA
- * interrupts that already have a handler (and the timer) are routed
+ * Turns the APICs on (interrupts must be off). The ISA interrupts that already
+ * have a handler are routed
  */
 void apic_init() {
     char flag[4];
     acpi_info_t *a = acpi_get_info();
-    if(cmdline_get("noapic", flag, sizeof(flag))) {
-        printk("APIC: off (noapic), using the 8259 PICs\n");
-        return;
-    }
-    if(!a->present || a->lapic_addr == 0 || a->nioapic == 0 || !has_lapic_cpu()) {
-        printk("APIC: not described by ACPI, using the 8259 PICs\n");
-        return;
-    }
-    
+    if(!a->present || a->lapic_addr == 0 || a->nioapic == 0)
+        panic("APIC: the ACPI tables describe no local APIC or I/O APIC");
+
     // Local APIC: enabled in the MSR, then by the spurious vector register.
     // x2APIC mode when the firmware left it on (see lapic_read)
     uint64_t apic_base = msr_read(MSR_APIC_BASE);
@@ -546,24 +516,18 @@ void apic_init() {
         io->count = ((ioapic_read(io, IOAPIC_VER) >> 16) & 0xFF) + 1;
         nioapic++;
     }
-    if(lapic == NULL || nioapic == 0) {
-        printk(KERN_WARNING "APIC: can't map the registers, using the 8259 PICs\n");
-        lapic = NULL;
-        nioapic = 0;
-        return;
-    }
+    if(lapic == NULL || nioapic == 0)
+        panic("APIC: can't map the registers");
     bsp_id = lapic_id();
     if(bsp_id >= 255)
         panic("APIC: boot CPU ID %u needs interrupt remapping for device IRQs", bsp_id);
     
-    // Every pin masked, then the 8259s masked too (their pending interrupts are lost:
-    // the drivers that need them are routed below)
+    // Every pin masked: the drivers that need theirs are routed below
     for(int i = 0; i < nioapic; i++)
         for(uint32_t p = 0; p < ioapics[i].count; p++)
             ioapic_write(&ioapics[i], IOAPIC_REDIR + p * 2, 1 << 16);
-    outportb(0xA1, 0xFF);
-    outportb(0x21, 0xFF);
-    
+    quiet_legacy_devices();
+
     lapic_write(LAPIC_TPR, 0);
     lapic_write(LAPIC_LVT_TIMER, (1 << 16) | IRQ_LOCAL_TIMER);
     lapic_write(LAPIC_LVT_LINT0, 1 << 16);
@@ -574,8 +538,7 @@ void apic_init() {
     enabled = 1;
     
     for(int irq = 0; irq < 16; irq++)
-        if(irq == 0 || idt_has_handler(IRQ_VECTOR_BASE + irq))
+        if(idt_has_handler(IRQ_VECTOR_BASE + irq))
             irq_enable_isa(irq);
-    printk("APIC: local APIC id %u, %d I/O APIC%s, timer on GSI %u\n", bsp_id, nioapic,
-           nioapic == 1 ? "" : "s", a->isa_gsi[0]);
+    printk("APIC: local APIC id %u, %d I/O APIC%s\n", bsp_id, nioapic, nioapic == 1 ? "" : "s");
 }

@@ -4,7 +4,7 @@
  * one table; the functions that fill the records are where the data is.
  */
 
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/clock.h>
 #include <arch/x86_64/percpu.h>
 #include <arch/x86_64/timer.h>
 #include <boot_info.h>
@@ -42,9 +42,9 @@ static void system_info(info_buf_t *b) {
     mx_system_info_t *i = info_next(b);
     if(i == NULL)
         return;
-    strncpy(i->version, kernel_version, sizeof(i->version) - 1);
+    strlcpy(i->version, kernel_version, sizeof(i->version));
     i->uptime_ms = get_total_ticks();
-    i->idle_ms = get_idle_ticks();
+    i->idle_ms = this_cpu_read(idle_ns) / NSEC_PER_MSEC;
     i->cpus = (uint32_t) cpu_online_count();
     i->page_size = PAGE_SIZE;
     i->processes = (uint32_t) get_nproc();
@@ -56,7 +56,7 @@ void memory_info(info_buf_t *b) {
     if(i == NULL)
         return;
     boot_info_t *bi = get_boot_info();
-    i->installed_kb = (uint64_t) bi->mem_lower + bi->mem_upper;
+    i->installed_kb = bi->ram_kb;
     i->total_kb = (uint64_t) get_max_blocks() * 4;
     i->free_kb = (uint64_t) (get_max_blocks() - get_used_blocks()) * 4;
     i->kernel_area_kb = KERNEL_SPACE_END / 1024;
@@ -65,23 +65,19 @@ void memory_info(info_buf_t *b) {
     kheap_stats(&heap);
     i->kernel_heap_kb = heap.total / 1024;
     i->kernel_heap_used_kb = heap.used / 1024;
-    uint32_t w, h, bpp;
-    uint64_t fb;
-    video_get_info(&w, &h, &bpp, &fb);
-    i->framebuffer_kb = fb / 1024;
+    i->framebuffer_kb = screen.buffer_size / 1024;
     i->page_cache_kb = pagecache_pages() * (PAGE_SIZE / 1024);
 }
 
 static void memory_map(info_buf_t *b) {
     boot_info_t *bi = get_boot_info();
-    for(uint32_t n = 0; n < bi->mmap_count; n++) {
-        boot_mmap_entry_t *e = &bi->mmap[n];
+    for(uint32_t n = 0; n < bi->ram_count; n++) {
         mx_memory_region_record_t *r = info_next(b);
         if(r == NULL)
             continue;
-        r->base = ((uint64_t) e->addr_high << 32) | e->addr_low;
-        r->length = ((uint64_t) e->len_high << 32) | e->len_low;
-        r->type = e->type;
+        r->base = bi->ram[n].base;
+        r->length = bi->ram[n].size;
+        r->type = 1;
     }
 }
 
@@ -89,11 +85,14 @@ static void display_info(info_buf_t *b) {
     mx_display_info_t *i = info_next(b);
     if(i == NULL)
         return;
-    video_get_info(&i->width, &i->height, &i->bpp, &i->size);
-    if(i->bpp) {
-        i->pitch = get_boot_info()->fb_pitch;
-        i->address = get_boot_info()->fb_addr;
-        i->scale = (uint32_t) video_scale();
+    i->width = (uint32_t) video_width();
+    i->height = (uint32_t) video_height();
+    if(screen.mem) {
+        i->bpp = 32;
+        i->size = screen.buffer_size;
+        i->pitch = screen.pitch;
+        i->address = screen.phys;
+        i->scale = (uint32_t) screen.scale;
     }
 }
 

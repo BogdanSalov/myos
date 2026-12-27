@@ -875,7 +875,7 @@ void aspace_clear(aspace_t *as) {
     spin_unlock_irqrestore(&mmap_lock, f);
     // Page tables no CPU uses stay as they are, with addresses of freed pages:
     // nothing runs on them again
-    int active = as->pdir == get_page_directory();
+    int active = as->pdir == vmm_current();
     while(list) {
         vm_area_t *next = list->next;
         write_back(list, as->pdir, list->start, list->end);
@@ -908,7 +908,7 @@ void mmap_list(aspace_t *as, info_buf_t *b) {
             kind = "vmo";
             r->ino = a->obj->id;
         }
-        strncpy(r->fs, kind, sizeof(r->fs) - 1);
+        strlcpy(r->fs, kind, sizeof(r->fs));
     }
     spin_unlock_irqrestore(&mmap_lock, f);
 }
