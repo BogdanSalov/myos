@@ -111,7 +111,10 @@ static void test_index(void) {
     CHECK(pc_store(f, (1U << 28) - 1, (uintptr_t)q));
     CHECK(pc_get(f, 0) == (uintptr_t)p && !pc_get(f, 512));
     CHECK(pc_get(f, (1U << 28) - 1) == (uintptr_t)q);
-    CHECK(!pc_store(f, 1U << 28, (uintptr_t)p));
+    // What is taken goes with a reference, up to the first gap
+    void *taken[4];
+    CHECK(pc_take(f, 0, taken, 4) == 1 && taken[0] == p);
+    pmm_free(taken[0]);
     pmm_free(p);
     pc_shrink(2);
     CHECK(pagecache_pages() == 1 && f->resident == 1 && pmm_shared(q));
@@ -126,7 +129,11 @@ static void test_index(void) {
         CHECK(page && pc_store(f, 1, (uintptr_t)page));
         pmm_free(page);
     }
-    pc_drop_mount(key.mnt);
+    while((f = pc_drop_start_mount(key.mnt)) != NULL) {
+        key.ino = f->ino;
+        CHECK(!pc_lookup(&key));
+        while(pc_drop_some(f)) {}
+    }
     CHECK(!pagecache_pages() && !heap_live && get_used_blocks() == initial);
 }
 

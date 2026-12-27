@@ -20,6 +20,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 
 - While working run only what the change touches: `make test T=memtest`, `T="objtest:ports,vmo fstest"` (~5 s). `make test` = all of systest (~17 s). Once at the end, if the change can affect them: `T=all` or names of `all_tests()` in test/run.py (desktop gui gui-base net tls wifi usb usb-hid usb-root host-gui host-mm host-heap host-wifi host-files host-ext4). host-ext4 takes a minute: only for ext4.
 - Results: `build/test/<name>.txt`, serial logs `build/test-*.log`. Scripts in `test/` can be run separately.
+- Speed of files and disks: `python3 test/fsbench.py` (not a test; `--fs`, `--disk`, `--compare`; `KERNEL_BIN=` measures another kernel).
 - `systest` runs `system/tests/{fstest,proctest,threadtest,schedtest,memtest,ttytest,socktest,objtest,devtest,libtest}`; each has groups in `test_groups[]`, shared code is `system/tests/common/test.{h,c}`.
 - Keep tests lean: only for new kernel/protocol behavior or a fixed bug, as a check in an existing group if possible. A new group must pass alone. A new program also goes into `programs[]` of systest.c, a new script into `all_tests()`.
 

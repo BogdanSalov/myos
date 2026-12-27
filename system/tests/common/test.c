@@ -118,7 +118,8 @@ void alarm_ms(long ms) {
 /*
  * Free memory and the used kernel heap, for the checks that nothing is lost.
  * Without malloc or stdio: the C library's heap is made of mappings, and one more
- * of them would count as a loss
+ * of them would count as a loss. The page cache grows with every file that is read and
+ * gives its pages back: they count as free
  */
 void mem_info(mx_memory_info_t *s) {
     mx_handle_t system = MX_HANDLE_INVALID;
@@ -126,6 +127,7 @@ void mem_info(mx_memory_info_t *s) {
     mx_system_open(&system);
     mx_object_query(system, MX_INFO_MEMORY, s, sizeof(*s), NULL, NULL);
     mx_handle_close(system);
+    s->free_kb += s->page_cache_kb;
 }
 
 // The heap is given in whole KB: a few bytes of another program can turn the last one

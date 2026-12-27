@@ -156,8 +156,15 @@ static int take_locked(void) {
     return block;
 }
 
+// Whoever keeps pages only to save time (the page cache) gives some of them back
+static unsigned (*reclaim)(void);
+
+void pmm_set_reclaim(unsigned (*fn)(void)) {
+    reclaim = fn;
+}
+
 // Partial success is allowed. Keep each critical section bounded.
-size_t pmm_alloc_batch(void **pages, size_t count) {
+static size_t alloc_batch(void **pages, size_t count) {
     size_t n = 0;
     while(n < count) {
         uint64_t flags = lock_pmm();
@@ -179,7 +186,14 @@ size_t pmm_alloc_batch(void **pages, size_t count) {
     return n;
 }
 
-void *pmm_malloc(void) {
+size_t pmm_alloc_batch(void **pages, size_t count) {
+    size_t n = alloc_batch(pages, count);
+    while(n < count && reclaim && reclaim())
+        n += alloc_batch(pages + n, count - n);
+    return n;
+}
+
+static void *alloc_one(void) {
     magazine_t *m = &magazines[arch_memory_cpu() % MAGAZINES];
     uint64_t f = spin_lock_irqsave(&m->lock);
     if(m->count) {
@@ -212,6 +226,13 @@ void *pmm_malloc(void) {
     return p < 0 ? NULL : (void *)((uintptr_t)p * BLOCKS_LEN);
 }
 
+void *pmm_malloc(void) {
+    void *p = alloc_one();
+    while(p == NULL && reclaim && reclaim())
+        p = alloc_one();
+    return p;
+}
+
 // Includes only whole frames below the inclusive DMA ceiling.
 void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
     uint64_t end = max_addr >= HHDM_SIZE - 1 ? max_blocks : (max_addr + 1) / BLOCKS_LEN;
@@ -233,7 +254,10 @@ void *pmm_malloc_contiguous_below(uint32_t blocks, uint64_t max_addr) {
 }
 
 void *pmm_malloc_contiguous(uint32_t blocks) {
-    return pmm_malloc_contiguous_below(blocks, HHDM_SIZE - 1);
+    void *p = pmm_malloc_contiguous_below(blocks, HHDM_SIZE - 1);
+    while(p == NULL && blocks && blocks < max_blocks && reclaim && reclaim())
+        p = pmm_malloc_contiguous_below(blocks, HHDM_SIZE - 1);
+    return p;
 }
 
 /**

@@ -24,6 +24,7 @@
 #include <shared/fcntl.h>
 #include <shared/sys/stat.h>
 #include <fs/devfs.h>
+#include "namecache.h"
 
 static mount_t *mounts = NULL;
 static mutex_t mounts_lock = MUTEX_INIT;    // the list of mounts and their busy counters
@@ -51,6 +52,7 @@ static fs_type_t vdir_type = { .name = "vdir", .mount = vdir_mount };
 static mount_t *vdir_mnt = NULL;
 
 void vfs_init() {
+    pagecache_init();
     mounts = NULL;
     memset(mount_busy, 0, sizeof(mount_busy));
     memset(mount_slot, 0, sizeof(mount_slot));
@@ -310,9 +312,10 @@ int vfs_unmount(const char *path) {
         return VFS_ENOENT;
     }
     mutex_lock(m->lock);
+    names_forget_mount(m);
     mutex_lock(&mounts_lock);
     // Only this call may use it, and only the root may be live (held by the mount)
-    if(mount_busy[slot_of(m)] != 1 || m->open_files || m->vnodes != m->root || m->root->next || m->root->refs != 1) {
+    if(mount_busy[slot_of(m)] != 1 || m->open_files || m->live != 1 || m->root->refs != 1) {
         mount_busy[slot_of(m)]--;
         mutex_unlock(&mounts_lock);
         mutex_unlock(m->lock);
@@ -450,7 +453,7 @@ static uint64_t path_ino(const char *p) {
 /* ------------------------------------------------------------------------- */
 
 vnode_t *vnode_find(mount_t *m, uint64_t ino) {
-    for(vnode_t *vn = m->vnodes; vn; vn = vn->next) {
+    for(vnode_t *vn = m->vnodes[ino % VNODE_BUCKETS]; vn; vn = vn->next) {
         if(vn->ino == ino && !vn->removed) {
             vn->refs++;
             return vn;
@@ -472,8 +475,9 @@ vnode_t *vnode_new(mount_t *m, uint64_t ino, int type, const vnode_ops_t *ops,
     vn->ops = ops;
     vn->fops = fops;
     vn->priv = priv;
-    vn->next = m->vnodes;
-    m->vnodes = vn;
+    vn->next = m->vnodes[ino % VNODE_BUCKETS];
+    m->vnodes[ino % VNODE_BUCKETS] = vn;
+    m->live++;
     return vn;
 }
 
@@ -486,7 +490,8 @@ void vnode_put(vnode_t *vn) {
     if(vn == NULL || --vn->refs > 0)
         return;
     mount_t *m = vn->mnt;
-    for(vnode_t **link = &m->vnodes; *link; link = &(*link)->next) {
+    m->live--;
+    for(vnode_t **link = &m->vnodes[vn->ino % VNODE_BUCKETS]; *link; link = &(*link)->next) {
         if(*link == vn) {
             *link = vn->next;
             break;
@@ -542,7 +547,7 @@ static int walk(mount_t *m, const char *rest, vnode_t **out) {
             return VFS_ENOTDIR;
         }
         vnode_t *child = NULL;
-        r = vn->ops->lookup(vn, name, &child);
+        r = names_lookup(vn, name, &child);
         vnode_put(vn);
         if(r < 0)
             return r;
@@ -575,7 +580,7 @@ static int walk_parent(mount_t *m, const char *rest, vnode_t **dir, char *last) 
             return VFS_OK;
         }
         vnode_t *child = NULL;
-        r = vn->ops->lookup(vn, name, &child);
+        r = names_lookup(vn, name, &child);
         vnode_put(vn);
         if(r < 0)
             return r;
@@ -617,7 +622,7 @@ static int find_link(mount_t *m, const char *rest, int follow_last, vnode_t **ou
         if(vn->type != FS_DIR || vn->ops->lookup == NULL || next_component(&p, name) <= 0)
             break;
         vnode_t *child = NULL;
-        int r = vn->ops->lookup(vn, name, &child);
+        int r = names_lookup(vn, name, &child);
         vnode_put(vn);
         if(r < 0)
             return 0;
@@ -802,6 +807,8 @@ int vfs_readdir(char *path, uint64_t pos, vfs_dirent_t *out) {
 
 // p is normalized, the path rules were checked (an open directory: when it was opened)
 static int readdir_path(const char *p, uint64_t pos, vfs_dirent_t *out) {
+    // The way there again for each entry, and all directories one after the other: only a
+    // directory with mount points in it comes here (vfs_readdir_file)
     static char kids[MAX_CHILDREN][VFS_NAME_MAX + 1];
     static mutex_t kids_lock = MUTEX_INIT;
     mutex_lock(&kids_lock);
@@ -897,9 +904,13 @@ static int create(char *path, int type, uint32_t mode, const char *target) {
         else {
             vnode_t *vn = NULL;
             r = dir->ops->create(dir, last, type, mode, &vn);
-            if(r == VFS_OK)
+            if(r == VFS_OK) {
+                names_added(dir, last, vn);
                 vnode_put(vn);
+            }
         }
+        if(r == VFS_OK && type == FS_LINK)
+            names_added(dir, last, NULL);
         vnode_put(dir);
     } else if(r == VFS_EBUSY) {
         r = VFS_EEXIST;
@@ -958,8 +969,8 @@ int vfs_link(char *oldpath, char *newpath) {
             r = VFS_EROFS;
         else if(dir->ops->link == NULL || vn->type == FS_DIR)
             r = -EPERM;
-        else
-            r = dir->ops->link(dir, last, vn);
+        else if((r = dir->ops->link(dir, last, vn)) == VFS_OK)
+            names_added(dir, last, vn);
     }
     vnode_put(dir);
     vnode_put(vn);
@@ -1137,8 +1148,9 @@ int vfs_remove(char *path, int how) {
     int r = walk_parent(m, rest, &dir, last);
     if(r == VFS_OK) {
         vnode_t *vn = NULL;
-        r = dir->ops->lookup(dir, last, &vn);
+        r = names_lookup(dir, last, &vn);
         if(r == VFS_OK) {
+            names_forget(vn);
             if(how == VFS_RM_FILE && vn->type == FS_DIR)
                 r = VFS_EISDIR;
             else if(how == VFS_RM_DIR && vn->type != FS_DIR)
@@ -1202,13 +1214,15 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
     if(r == VFS_OK)
         r = walk_parent(m, rn, &ndir, nname);
     if(r == VFS_OK)
-        r = odir->ops->lookup(odir, oname, &vn);
+        r = names_lookup(odir, oname, &vn);
     if(r == VFS_OK) {
-        r = ndir->ops->lookup ? ndir->ops->lookup(ndir, nname, &target) : VFS_ENOENT;
+        r = ndir->ops->lookup ? names_lookup(ndir, nname, &target) : VFS_ENOENT;
         if(r == VFS_ENOENT) {
             target = NULL;
             r = VFS_OK;
         }
+        names_forget(vn);
+        names_forget(target);
     }
     if(r == VFS_OK) {
         if(target == vn)
@@ -1230,6 +1244,7 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
             pagecache_invalidate(vn);
             pagecache_invalidate(target);
             r = odir->ops->rename(odir, oname, vn, ndir, nname, target);
+            names_added(ndir, nname, NULL);
             dir_removed(target, r);
         }
     }
@@ -1318,6 +1333,7 @@ static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
     f->vn = vn;
     f->mode = VFS_READ | VFS_DIR | ((flags & O_NONBLOCK) ? VFS_NONBLOCK : 0);
     f->dpath = dp;
+    f->pos_lock = (mutex_t) MUTEX_INIT;
     kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
     *err = VFS_OK;
     return f;
@@ -1410,6 +1426,8 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
                     r = VFS_EACCES;
                 else
                     r = dir->ops->create(dir, last, FS_FILE, mode, &vn);
+                if(r == VFS_OK)
+                    names_added(dir, last, vn);
                 vnode_put(dir);
             } else if(r == VFS_EBUSY) {
                 r = VFS_EISDIR;     // the root of the mount
@@ -1444,6 +1462,7 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
                     kfree(f);
                     f = NULL;
                 } else {
+                    f->pos_lock = (mutex_t) MUTEX_INIT;
                     kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
                     m->open_files++;
                 }
@@ -1521,6 +1540,7 @@ vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err) {
         kfree(f);
         f = NULL;
     } else {
+        f->pos_lock = (mutex_t) MUTEX_INIT;
         kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
         vnode_ref(vn);
         m->open_files++;
@@ -1562,22 +1582,52 @@ static int io_locked(mount_t *m) {
     return !(m->type->flags & FS_IO_UNLOCKED);
 }
 
-int64_t vfs_read(vfile_t *f, void *buf, uint64_t n) {
+static int may_read(vfile_t *f) {
     if(f == NULL)
         return -EBADF;
     if(f->mode & VFS_DIR)
         return VFS_EISDIR;
-    if(!(f->mode & VFS_READ) || f->vn->fops->read == NULL)
-        return -EBADF;
+    return (f->mode & VFS_READ) && f->vn->fops->read ? 0 : -EBADF;
+}
+
+// Reads at off, whichever way the file goes
+static int64_t read_at(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
+    if(pagecache_has(f))
+        return pagecache_read(f, buf, NULL, off, n);
     mount_t *m = f->vn->mnt;
     int lock = io_locked(m);
     if(lock)
         mutex_lock(m->lock);
-    int64_t r = f->vn->fops->read(f, buf, f->pos, n);
+    int64_t r = f->vn->fops->read(f, buf, off, n);
+    if(lock)
+        mutex_unlock(m->lock);
+    return r;
+}
+
+int64_t vfs_read(vfile_t *f, void *buf, uint64_t n) {
+    int64_t r = may_read(f);
+    if(r < 0)
+        return r;
+    int lock = io_locked(f->vn->mnt);
+    if(lock)
+        mutex_lock(&f->pos_lock);
+    r = read_at(f, buf, f->pos, n);
     if(r > 0)
         f->pos += r;
     if(lock)
-        mutex_unlock(m->lock);
+        mutex_unlock(&f->pos_lock);
+    return r;
+}
+
+int64_t vfs_read_user(vfile_t *f, struct uiov *to, int64_t off, uint64_t n) {
+    int64_t r = may_read(f);
+    if(r < 0 || off >= 0)
+        return r < 0 ? r : pagecache_read(f, NULL, to, (uint64_t) off, n);
+    mutex_lock(&f->pos_lock);
+    r = pagecache_read(f, NULL, to, f->pos, n);
+    if(r > 0)
+        f->pos += r;
+    mutex_unlock(&f->pos_lock);
     return r;
 }
 
@@ -1585,7 +1635,7 @@ int64_t vfs_read(vfile_t *f, void *buf, uint64_t n) {
  * Zeros from the end of the file to off (a write after the end, FS_NO_HOLES)
  */
 static int64_t fill_gap(vfile_t *f, uint64_t off) {
-    static const uint8_t zeros[512];
+    static const uint8_t zeros[4096];
     uint64_t size = vfs_fsize(f);
     while(size < off) {
         uint64_t k = off - size < sizeof(zeros) ? off - size : sizeof(zeros);
@@ -1633,7 +1683,9 @@ static int64_t write_pieces(vfile_t *f, const uint8_t *buf, uint64_t *pos, uint6
             r = fill_gap(f, *pos);
         if(r == 0)
             r = f->vn->fops->write(f, buf + done, *pos, k);
-        if(n > 0 && !stream)
+        if(r > 0 && !stream)
+            pagecache_write(f->vn, *pos, buf + done, r);
+        else if(n > 0 && !stream)
             pagecache_invalidate(f->vn);
         if(r > 0) {
             *pos += r;
@@ -1666,11 +1718,15 @@ int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
         return -EBADF;
     mount_t *m = f->vn->mnt;
     int lock = io_locked(m);
-    if(lock)
+    if(lock) {
+        mutex_lock(&f->pos_lock);
         mutex_lock(m->lock);
+    }
     int64_t r = write_pieces(f, buf, &f->pos, n, f->mode & VFS_APPEND);
-    if(lock)
+    if(lock) {
         mutex_unlock(m->lock);
+        mutex_unlock(&f->pos_lock);
+    }
     return r;
 }
 
@@ -1678,22 +1734,10 @@ int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
  * Reads at an offset without moving the position (the file of a mapping)
  */
 int64_t vfs_pread(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
-    if(f == NULL)
-        return -EBADF;
-    if(f->mode & VFS_DIR)
-        return VFS_EISDIR;
-    if(!(f->mode & VFS_READ) || f->vn->fops->read == NULL)
-        return -EBADF;
-    if(f->vn->fops->stream)
-        return VFS_ESPIPE;
-    mount_t *m = f->vn->mnt;
-    int lock = io_locked(m);
-    if(lock)
-        mutex_lock(m->lock);
-    int64_t r = f->vn->fops->read(f, buf, off, n);
-    if(lock)
-        mutex_unlock(m->lock);
-    return r;
+    int r = may_read(f);
+    if(r < 0)
+        return r;
+    return f->vn->fops->stream ? VFS_ESPIPE : read_at(f, buf, off, n);
 }
 
 /**
@@ -1712,11 +1756,7 @@ int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     int lock = io_locked(m);
     if(lock)
         mutex_lock(m->lock);
-    int64_t r = f->vn->fops->write(f, buf, off, n);
-    if(n > 0)
-        pagecache_invalidate(f->vn);
-    if(r > 0)
-        r = write_through(f, r);
+    int64_t r = write_pieces(f, buf, &off, n, 0);
     if(lock)
         mutex_unlock(m->lock);
     return r;
@@ -1809,16 +1849,22 @@ int64_t vfs_seek(vfile_t *f, int64_t off, int whence) {
         return VFS_ESPIPE;
     if(whence < 0 || whence > 2 || ((f->mode & VFS_DIR) && whence == 2))
         return VFS_EINVAL;
-    mount_t *m = f->vn->mnt;
-    mutex_lock(m->lock);
+    // Not the mount lock, which is held while the disk works: it protects the position only
+    // where reads and writes take it, and the size only where a driver counts it
+    mutex_t *size_lock = whence == 2 && f->vn->fops->size ? f->vn->mnt->lock : NULL;
+    mutex_lock(&f->pos_lock);
+    if(size_lock)
+        mutex_lock(size_lock);
     int64_t base = (whence == 0) ? 0 : (whence == 1) ? (int64_t) f->pos : (int64_t) vfs_fsize(f);
+    if(size_lock)
+        mutex_unlock(size_lock);
     int64_t pos;
     int64_t r = VFS_EINVAL;
     if(!__builtin_add_overflow(base, off, &pos) && pos >= 0) {
         f->pos = pos;
         r = pos;
     }
-    mutex_unlock(m->lock);
+    mutex_unlock(&f->pos_lock);
     return r;
 }
 
@@ -1915,7 +1961,17 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
     if(f->vn->removed)
         return VFS_ENOENT;      // there may be a new directory with its name
     if(pos >= 2) {
-        int r = readdir_path(f->dpath, pos - 2, out);
+        mount_t *m = f->vn->mnt;
+        int r;
+        if(m == vdir_mnt || has_mounts_inside(f->dpath)) {
+            r = readdir_path(f->dpath, pos - 2, out);
+        } else if(f->vn->ops->readdir == NULL) {
+            r = VFS_ENOTDIR;
+        } else {
+            mutex_lock(m->lock);
+            r = drv_readdir(f->vn, pos - 2, out);
+            mutex_unlock(m->lock);
+        }
         out->next += 2;
         return r;
     }

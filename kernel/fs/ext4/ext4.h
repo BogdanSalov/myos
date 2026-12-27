@@ -95,8 +95,18 @@ int ext4_utime(ext4_inode_t *in, int64_t sec, uint32_t nsec);     // the time of
 
 /* ---- Files ---- */
 
+// Bytes read, less at the end of the file. What is after them in buf (up to n) may change
 int64_t ext4_read(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n);
+/*
+ * For a caller that reads the volume itself: *sector gets the place of the byte at off (at
+ * the start of a block). How many bytes, at most n, are there in a row; 0: a gap, or not
+ * in the way they are in the file (use ext4_read); or -errno. True until the file changes
+ */
+int64_t ext4_map(ext4_inode_t *in, uint64_t off, uint64_t n, uint64_t *sector);
 int64_t ext4_write(ext4_inode_t *in, const void *buf, uint64_t off, uint64_t n);
+// Nobody has the file open any more (the inode may stay in memory): its delayed writes go
+// to the disk and their memory is free
+void ext4_closed(ext4_inode_t *in);
 int ext4_truncate(ext4_inode_t *in, uint64_t size);
 // The target of a symbolic link, 0-terminated in buf. Its length or -errno
 int ext4_readlink(ext4_inode_t *in, char *buf, size_t size);

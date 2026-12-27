@@ -6,8 +6,8 @@
 
 /*
  * Up to 64 bytes are copied with overlapping loads and stores, all the loads first (so
- * the areas may overlap); more with rep movsb, which every CPU with "enhanced
- * rep movsb" runs a cache line at a time but starts slowly
+ * the areas may overlap); more with rep movsq, which CPUs run a cache line at a time but
+ * start slowly. Not rep movsb: under QEMU's TCG that is 8 times slower
  */
 #define COPY_SMALL  64
 
@@ -46,7 +46,12 @@ static inline void copy_small(uint8_t *d, const uint8_t *s, size_t n) {
 }
 
 static inline void copy_forward(uint8_t *d, const uint8_t *s, size_t n) {
-    asm volatile("rep movsb" : "+D" (d), "+S" (s), "+c" (n) : : "memory");
+    // The last word may overlap the one before it: read first, written last
+    uint64_t last = W(s + n - 8, 0);
+    uint8_t *end = d + n - 8;
+    size_t words = n / 8;
+    asm volatile("rep movsq" : "+D" (d), "+S" (s), "+c" (words) : : "memory");
+    W(end, 0) = last;
 }
 
 void *memcpy(void *dest, const void *src, size_t n) {
@@ -76,8 +81,10 @@ void *memmove(void *dest, const void *src, size_t n) {
 }
 
 void *memset(void *dest, int c, size_t n) {
-    void *d = dest;
-    asm volatile("rep stosb" : "+D" (d), "+c" (n) : "a" (c) : "memory");
+    uint8_t *d = dest;
+    size_t words = n / 8, rest = n % 8;
+    asm volatile("rep stosq; mov %[rest], %%rcx; rep stosb" : "+&D" (d), "+&c" (words)
+                 : "a" ((uint8_t) c * 0x0101010101010101ULL), [rest] "r" (rest) : "memory");
     return dest;
 }
 

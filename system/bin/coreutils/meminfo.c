@@ -40,6 +40,8 @@ int main() {
     printf("  used              %10s  %d%% %s\n", a, pct, bar);
     fmt_size(a, sizeof(a), m.free_kb * 1024);
     printf("  free              %10s\n", a);
+    fmt_size(a, sizeof(a), m.page_cache_kb * 1024);
+    printf("  files in memory   %10s  (part of used, given back when needed)\n", a);
     printf("  page size         %7u B\n", s.page_size);
 
     printf("Kernel\n");

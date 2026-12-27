@@ -8,7 +8,7 @@
  * them is reserved, so a full volume is told to the program that writes and not
  * found out later. The size on the disk grows only with the data.
  *
- * Reads in order take RA_BYTES at once.
+ * Reading takes what it is asked for: the caller caches and reads ahead.
  */
 
 #include "ext4_int.h"
@@ -16,9 +16,7 @@
 #define IO_BYTES        (1024 * 1024)       // one request to the device at most
 #define WB_MAX          (256 * 1024)
 #define WB_DIRECT       (64 * 1024)         // larger writes aren't gathered
-#define RA_BYTES        (128 * 1024)
-#define RA_DIRECT       (64 * 1024)
-#define BUFFERED_MAX    (8 * 1024 * 1024)   // memory for both, all files together
+#define BUFFERED_MAX    (8 * 1024 * 1024)   // memory for delayed writes, all files together
 
 int e4_data_ok(ext4_inode_t *in) {
     if(!(in->d->flags & E4_EXTENTS_FL) || (in->d->flags & (E4_INLINE_DATA_FL | E4_ENCRYPT_FL)))
@@ -45,6 +43,7 @@ static int64_t read_blocks(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n
     int r = 0;
     if(off >= size || n == 0)
         return 0;
+    uint64_t room = n;          // the last block goes there whole, if it fits
     if(n > size - off)
         n = size - off;
     uint64_t done = 0;
@@ -60,6 +59,10 @@ static int64_t read_blocks(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n
         uint64_t k = ((uint64_t) m.len << fs->bs_bits) - in_block;
         if(k > n - done)
             k = n - done;
+        // Up to a whole block, but only what the extent has
+        uint64_t whole = (k + fs->bs - 1) & ~(uint64_t) (fs->bs - 1);
+        if(!in_block && whole > k && done + k == n && whole <= room - done)
+            k = whole;
         if(m.state != E4_MAPPED) {
             memset(to, 0, k);
         } else if(in_block || k < fs->bs) {
@@ -77,25 +80,9 @@ static int64_t read_blocks(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n
         }
         done += k;
     }
+    if(done > n)
+        done = n;
     return done ? (int64_t) done : r;
-}
-
-// A program reads in order: takes more than it asks for (1)
-static int read_ahead(ext4_inode_t *in, uint64_t off, uint64_t n) {
-    ext4_fs_t *fs = in->fs;
-    if(n >= RA_DIRECT || off != in->ra_next || off + n >= e4_isize(in))
-        return 0;
-    if(in->ra == NULL) {
-        if(fs->buffered + RA_BYTES > BUFFERED_MAX || (in->ra = fs->env.alloc(RA_BYTES)) == NULL)
-            return 0;
-        fs->buffered += RA_BYTES;
-    }
-    in->ra_len = 0;
-    in->ra_off = off & ~(uint64_t) (fs->bs - 1);
-    int64_t r = read_blocks(in, in->ra, in->ra_off, RA_BYTES);
-    if(r > 0)
-        in->ra_len = (uint32_t) r;
-    return in->ra_len > 0;
 }
 
 int64_t ext4_read(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n) {
@@ -104,29 +91,28 @@ int64_t ext4_read(ext4_inode_t *in, void *buf, uint64_t off, uint64_t n) {
         return e4_isize(in) ? r : 0;
     if(in->wb_len && (off + n > in->wb_off || off + n < off) && (r = e4_wb_flush(in)) < 0)
         return r;
-    uint64_t done = 0;
-    while(done < n) {
-        uint64_t pos = off + done;
-        if(pos >= in->ra_off && pos - in->ra_off < in->ra_len) {
-            uint64_t k = in->ra_len - (pos - in->ra_off);
-            if(k > n - done)
-                k = n - done;
-            memcpy((uint8_t *) buf + done, in->ra + (pos - in->ra_off), k);
-            done += k;
-            in->ra_next = pos + k;
-            continue;
-        }
-        if(read_ahead(in, pos, n - done))
-            continue;
-        int64_t k = read_blocks(in, (uint8_t *) buf + done, pos, n - done);
-        if(k < 0 && done == 0)
-            return k;
-        if(k > 0)
-            done += k;
-        in->ra_next = off + done;
-        break;
-    }
-    return done;
+    return read_blocks(in, buf, off, n);
+}
+
+int64_t ext4_map(ext4_inode_t *in, uint64_t off, uint64_t n, uint64_t *sector) {
+    ext4_fs_t *fs = in->fs;
+    e4_map_t m;
+    int r = e4_data_ok(in);
+    if(r < 0 || fs->jmap || (off & (fs->bs - 1)) || off >> fs->bs_bits > 0xFFFFFFFEULL)
+        return 0;
+    if(in->wb_len && off + n > in->wb_off && (r = e4_wb_flush(in)) < 0)
+        return r;
+    if((r = e4_ext_map(in, (uint32_t) (off >> fs->bs_bits), &m)) < 0)
+        return r;
+    if(m.state != E4_MAPPED || m.start >= fs->blocks || m.len > fs->blocks - m.start)
+        return 0;
+    // Blocks that wait to be written together
+    if(fs->batch_n && m.start < fs->batch_blk + fs->batch_n && fs->batch_blk < m.start + m.len &&
+       (r = e4_data_submit(fs)) < 0)
+        return r;
+    *sector = m.start * fs->spb;
+    uint64_t bytes = (uint64_t) m.len << fs->bs_bits;
+    return bytes < n ? bytes : n;
 }
 
 /**
@@ -228,7 +214,6 @@ static int64_t write_piece(ext4_inode_t *in, const uint8_t *data, uint64_t off, 
 // Writes into the blocks of the file, new ones where it has none
 static int64_t write_now(ext4_inode_t *in, const uint8_t *data, uint64_t off, uint64_t n) {
     ext4_fs_t *fs = in->fs;
-    in->ra_len = 0;
     int r = e4_op_begin(fs, (n >> fs->bs_bits) + 2);
     if(r < 0)
         return r;
@@ -288,13 +273,21 @@ int e4_wb_flush(ext4_inode_t *in) {
 void e4_wb_drop(ext4_inode_t *in) {
     ext4_fs_t *fs = in->fs;
     fs->reserved -= in->wb_blocks;
-    fs->buffered -= in->wb_cap + (in->ra ? RA_BYTES : 0);
+    fs->buffered -= in->wb_cap;
     if(in->wb)
         fs->env.free(in->wb);
-    if(in->ra)
-        fs->env.free(in->ra);
-    in->wb = in->ra = NULL;
-    in->wb_cap = in->wb_len = in->wb_blocks = in->ra_len = 0;
+    in->wb = NULL;
+    in->wb_cap = in->wb_len = in->wb_blocks = 0;
+}
+
+void ext4_closed(ext4_inode_t *in) {
+    // Without a name there is nobody to write it for
+    if(in->d->links) {
+        int r = e4_wb_flush(in);
+        if(r < 0)
+            in->wb_error = r;       // for the next one who asks
+    }
+    e4_wb_drop(in);
 }
 
 // The buffer can have size bytes

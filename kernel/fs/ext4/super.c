@@ -227,9 +227,11 @@ int ext4_sync(ext4_fs_t *fs, int idle) {
     if(fs->rdonly)
         return 0;
     int r = 0;
-    for(ext4_inode_t *in = fs->inodes; in; in = in->next) {
-        int w = e4_wb_flush(in);
-        r = r < 0 ? r : w;
+    for(int i = 0; i < E4_INODE_BUCKETS; i++) {
+        for(ext4_inode_t *in = fs->inodes[i]; in; in = in->next) {
+            int w = e4_wb_flush(in);
+            r = r < 0 ? r : w;
+        }
     }
     if(!fs->active)
         return r;

@@ -1580,6 +1580,25 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
     return done < len ? done : len;
 }
 
+static int64_t fat_map(vfile_t *f, uint64_t off, uint64_t n, struct device **dev, uint64_t *sector) {
+    fat_node_t *node = (fat_node_t *) f->vn->priv;
+    fat_fs_t *fs = node->fs;
+    uint32_t cluster_bytes = fs->geo.cluster_sectors * SECTOR_SIZE, index = off / cluster_bytes;
+    if(off % SECTOR_SIZE || off >= f->vn->size)
+        return 0;
+    uint32_t first = node_cluster(node, index), c = first;
+    if(first == 0)
+        return 0;
+    uint64_t bytes = cluster_bytes - off % cluster_bytes;
+    while(bytes < n && off + bytes < f->vn->size && node_cluster(node, ++index) == c + 1) {
+        bytes += cluster_bytes;
+        c++;
+    }
+    *dev = fs->dev;
+    *sector = (uint64_t) fs->geo.part_offset + cluster_to_sector(fs, first) + off % cluster_bytes / SECTOR_SIZE;
+    return bytes < n ? bytes : n;
+}
+
 /**
  * Writes n bytes of data at offset pos (pos <= size of the file).
  * truncate: the file ends after the data (its other clusters are released),
@@ -1794,6 +1813,7 @@ static const vnode_ops_t fat_vnode_ops = {
 
 static const file_ops_t fat_file_ops = {
     .read = fat_read,
+    .map = fat_map,
     .write = fat_write,
     .close = fat_close,
 };
@@ -1887,7 +1907,7 @@ static fs_type_t fat_fs_type = {
     .mount = fat_fs_mount,
     .unmount = fat_fs_unmount,
     .sync = fat_fs_sync,
-    .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_LONG_WRITES,
+    .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_NAME_CACHE | FS_LONG_WRITES,
 };
 
 int fat_mount_device(const char *path, device_t *dev, const uint32_t *uuid) {
