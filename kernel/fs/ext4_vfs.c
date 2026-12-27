@@ -53,14 +53,14 @@ static const file_ops_t ext4_file_ops, ext4_special_ops;
 
 static int env_read(void *ctx, uint64_t sector, uint32_t count, void *buf) {
     const volume_t *v = &((ext4_mnt_t *) ctx)->vol;
-    return block_read(v->dev, v->first + sector, count, buf);
+    return block_read_direct(v->dev, v->first + sector, count, buf);
 }
 
 static int env_write(void *ctx, uint64_t sector, uint32_t count, const void *buf) {
     const volume_t *v = &((ext4_mnt_t *) ctx)->vol;
     if(v->sectors && (sector >= v->sectors || count > v->sectors - sector))
         return -EIO;            // never into the next partition
-    return block_write_cached(v->dev, v->first + sector, count, buf);
+    return block_write(v->dev, v->first + sector, count, buf);
 }
 
 static int env_flush(void *ctx) {

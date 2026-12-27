@@ -6,7 +6,9 @@
  *    controller interrupts with MSI and the process waits (wait queue) without
  *    using the CPU; without MSI the commands are polled
  *  - every port with a SATA disk (signature 0x101) gets a command list, a FIS
- *    receive area and a command table in one 4KB page, and a 4KB data buffer
+ *    receive area and a command table in one 4KB page
+ *  - the controller reads and writes the caller's memory directly. Only what it can't
+ *    reach (above 4GB for some, or outside the direct map) goes through a 64KB buffer
  *  - IDENTIFY DEVICE gives the model and the size; sectors are read and written
  *    with READ/WRITE DMA EXT (LBA48), and FLUSH CACHE EXT when the block layer asks
  *  - the disks are sda, sdb... (/sda in the filesystem)
@@ -55,6 +57,7 @@
 #define PX_TFD      0x20
 #define PX_SIG      0x24
 #define PX_SSTS     0x28
+#define PX_SCTL     0x2C
 #define PX_SERR     0x30
 #define PX_CI       0x38
 
@@ -113,8 +116,8 @@ typedef struct {
     cmd_header_t *cl;       // command list (32 headers)
     cmd_table_t *ct;        // command table of slot 0
     uint64_t ct_phys;
-    uint8_t *buf;           // data (MULTI_SECTORS * 512 bytes, contiguous)
-    uint64_t buf_phys;
+    uint8_t *buf;           // BUF_SECTORS, for memory that the controller can't reach
+    uint64_t dma_end;       // the end of what it can
     int lba48;
     char serial[21];
     char firmware[9];
@@ -163,24 +166,12 @@ static int wait_reg(volatile uint8_t *base, uint32_t off, uint32_t mask, uint32_
     return 1;
 }
 
-/**
- * A page of physical memory (below 4GB: the HBA may not do 64 bit DMA), zeroed
- */
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, 4096);
-    return v;
-}
+// Sectors of one command, and of the buffer
+#define MULTI_SECTORS   2048
+#define BUF_SECTORS     128
 
-// Sectors of one multi-sector request (the data buffer is 64KB)
-#define MULTI_SECTORS   128
-
-static void *dma_pages(uint32_t n, uint64_t *phys) {
-    void *p = pmm_malloc_contiguous(n);
+static void *dma_pages(uint32_t n, uint64_t end, uint64_t *phys) {
+    void *p = pmm_malloc_contiguous_below(n, end - 1);
     if(p == NULL)
         return NULL;
     *phys = (uint64_t) p;
@@ -239,10 +230,34 @@ static void port_start(volatile uint8_t *port) {
 }
 
 /**
- * Runs an ATA command in slot 0 with one data block of len bytes (0: none).
+ * After an error or a timeout: the controller lets go of the command, so that it can't
+ * write into memory that the caller frees, and takes new ones
+ */
+static void port_recover(ahci_disk_t *d) {
+    volatile uint8_t *port = d->port;
+    port_stop(port);
+    if((rd(port, PX_CMD) & CMD_CR) || (rd(port, PX_TFD) & (TFD_BSY | TFD_DRQ))) {
+        // The disk hangs: the link is reset (COMRESET, at least 1 ms)
+        wr(port, PX_CMD, rd(port, PX_CMD) | CMD_FRE);
+        uint32_t sctl = rd(port, PX_SCTL) & ~0xFu, start = get_total_ticks();
+        wr(port, PX_SCTL, sctl | 1);
+        while(get_total_ticks() - start < 3)
+            asm volatile("pause");
+        wr(port, PX_SCTL, sctl);
+        wait_reg(port, PX_SSTS, 0xF, 3, 100);
+        wr(port, PX_SERR, 0xFFFFFFFF);
+        wait_reg(port, PX_TFD, TFD_BSY | TFD_DRQ, 0, 1000);
+    }
+    wr(port, PX_SERR, 0xFFFFFFFF);
+    port_start(port);
+}
+
+/**
+ * Runs an ATA command in slot 0 with len bytes of data at a physical address (0: none).
  * Returns 1 on success
  */
-static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t count, uint32_t len, int write) {
+static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t count, uint64_t phys,
+                        uint32_t len, int write) {
     volatile uint8_t *port = d->port;
     // The device must not be busy
     if(!wait_reg(port, PX_TFD, TFD_BSY | TFD_DRQ, 0, 1000))
@@ -258,8 +273,8 @@ static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t 
     cmd_table_t *t = d->ct;
     memset(t, 0, sizeof(cmd_table_t));
     if(len) {
-        t->prdt[0].dba = (uint32_t) d->buf_phys;
-        t->prdt[0].dbau = (uint32_t) (d->buf_phys >> 32);
+        t->prdt[0].dba = (uint32_t) phys;
+        t->prdt[0].dbau = (uint32_t) (phys >> 32);
         t->prdt[0].dbc = len - 1;
     }
     uint8_t *f = t->cfis;
@@ -299,54 +314,47 @@ static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t 
         // (a lost interrupt costs at most 100 ms: the status is read again)
     }
     spin_unlock_irqrestore(&ahci_lock, flags);
-    if(!ok || ((d->irq_status | rd(port, PX_IS)) & IS_TFES) || (rd(port, PX_TFD) & TFD_ERR))
+    if(!ok || ((d->irq_status | rd(port, PX_IS)) & IS_TFES) || (rd(port, PX_TFD) & TFD_ERR)) {
+        port_recover(d);
         return 0;
-    return 1;
-}
-
-static char *ahci_read(device_t *dev, uint32_t lba) {
-    ahci_disk_t *d = (ahci_disk_t *) dev->priv;
-    if(lba >= dev->sectors)
-        return NULL;
-    if(!ahci_command(d, ATA_READ_DMA_EXT, lba, 1, 512, 0))
-        return NULL;
-    return (char *) d->buf;
-}
-
-static int ahci_read_multi(device_t *dev, uint64_t lba, uint32_t count, void *buf) {
-    ahci_disk_t *d = (ahci_disk_t *) dev->priv;
-    if(count == 0 || count > MULTI_SECTORS || lba + count > dev->sectors)
-        return -1;
-    if(!ahci_command(d, ATA_READ_DMA_EXT, lba, count, count * 512, 0))
-        return -1;
-    memcpy(buf, d->buf, count * 512);
-    return 1;
-}
-
-static int ahci_write_multi(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
-    ahci_disk_t *d = (ahci_disk_t *) dev->priv;
-    if(count == 0 || count > MULTI_SECTORS || lba + count > dev->sectors)
-        return -1;
-    memcpy(d->buf, buf, count * 512);
-    if(!ahci_command(d, ATA_WRITE_DMA_EXT, lba, count, count * 512, 1))
-        return -1;
+    }
     return 1;
 }
 
 /**
- * Writes iobuf (the data buffer) to sector lba
+ * Reads into in or writes from out (the other one is NULL)
  */
-static int ahci_write(device_t *dev, uint32_t lba) {
+static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, const uint8_t *out) {
     ahci_disk_t *d = (ahci_disk_t *) dev->priv;
-    if(lba >= dev->sectors)
+    if(count == 0 || count > MULTI_SECTORS || lba + count > dev->sectors)
         return -1;
-    if(!ahci_command(d, ATA_WRITE_DMA_EXT, lba, 1, 512, 1))
-        return -1;
+    uint8_t command = out ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT;
+    uint64_t at = out ? (uint64_t) out : (uint64_t) in, phys = at - HHDM_BASE;
+    // (addresses of the data are even)
+    if(at >= HHDM_BASE && phys + count * 512 <= d->dma_end && !(at & 1))
+        return ahci_command(d, command, lba, count, phys, count * 512, out != NULL) ? 1 : -1;
+    for(uint32_t done = 0, n; done < count; done += n) {
+        n = count - done < BUF_SECTORS ? count - done : BUF_SECTORS;
+        if(out)
+            memcpy(d->buf, out + done * 512, n * 512);
+        if(!ahci_command(d, command, lba + done, n, virt_to_phys(d->buf), n * 512, out != NULL))
+            return -1;
+        if(in)
+            memcpy(in + done * 512, d->buf, n * 512);
+    }
     return 1;
 }
 
+static int ahci_read_multi(device_t *dev, uint64_t lba, uint32_t count, void *buf) {
+    return transfer(dev, lba, count, buf, NULL);
+}
+
+static int ahci_write_multi(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
+    return transfer(dev, lba, count, NULL, buf);
+}
+
 static int ahci_flush(device_t *dev) {
-    return ahci_command((ahci_disk_t *) dev->priv, ATA_FLUSH_EXT, 0, 0, 0, 0) ? 0 : -EIO;
+    return ahci_command((ahci_disk_t *) dev->priv, ATA_FLUSH_EXT, 0, 0, 0, 0, 0) ? 0 : -EIO;
 }
 
 static void ata_string(char *out, uint16_t *id, int first, int words) {
@@ -388,9 +396,10 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     d->link_speed = (ssts >> 4) & 0xF;
 
     port_stop(port);
-    uint64_t mem_phys;
-    uint8_t *mem = dma_page(&mem_phys);
-    d->buf = dma_pages(MULTI_SECTORS * 512 / 4096, &d->buf_phys);
+    d->dma_end = (cap & (1u << 31)) ? HHDM_SIZE : 1ULL << 32;
+    uint64_t mem_phys, buf_phys;
+    uint8_t *mem = dma_pages(1, d->dma_end, &mem_phys);
+    d->buf = dma_pages(BUF_SECTORS * 512 / 4096, d->dma_end, &buf_phys);
     if(mem == NULL || d->buf == NULL)
         return 0;
     // One page: command list (1KB) at 0, received FIS (256B) at 1KB, command table at 2KB
@@ -412,7 +421,7 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
         wr(port, PX_CMD, rd(port, PX_CMD) | CMD_SUD | CMD_POD);
     port_start(port);
 
-    if(!ahci_command(d, ATA_IDENTIFY, 0, 0, 512, 0)) {
+    if(!ahci_command(d, ATA_IDENTIFY, 0, 0, buf_phys, 512, 0)) {
         printk(KERN_ERR "AHCI: port %d: IDENTIFY failed\n", p);
         return 0;
     }
@@ -437,13 +446,10 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     dev->id = DEV_ID_AHCI + ndisks;
     dev->type = DEV_AHCI;
     snprintf(dev->mount, sizeof(dev->mount), "sd%c", 'a' + ndisks);
-    dev->read = ahci_read;
-    dev->write = ahci_write;
     dev->flush = ahci_flush;
     dev->read_multi = ahci_read_multi;
     dev->write_multi = ahci_write_multi;
     dev->max_multi = MULTI_SECTORS;
-    dev->iobuf = (char *) d->buf;
     dev->priv = d;
     dev->sectors = sectors;
     dev->block_size = 512;

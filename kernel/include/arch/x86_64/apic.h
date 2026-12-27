@@ -47,6 +47,9 @@ int irq_is_hardware(uint64_t vector);
  */
 void irq_balance();
 int irq_set_cpu(uint8_t vector, int cpu);   // 0, -1 if not a device vector or no such CPU
+// irq_balance gives the vector to this CPU, not to the next one (a queue of this CPU). Set
+// it before the vector is given to the device
+void irq_set_home(uint8_t vector, int cpu);
 int irq_get_cpu(uint8_t vector);            // -1: not a routed device vector
 uint8_t irq_vector_apic(uint8_t vector);    // local APIC id a new MSI vector is sent to
 void irq_msi_register(uint8_t vector);      // kernel/drivers/pci/pci.c: an MSI/MSI-X vector is in use

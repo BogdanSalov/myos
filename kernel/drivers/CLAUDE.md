@@ -3,7 +3,7 @@
 Drivers in user space: `system/drivers/`, `lib/libdriver`, `include/shared/device.h`.
 
 - **PCI** (`pci/pci.c`): `pci_register_driver` with `{name, ids, probe}`; MSI/MSI-X via `pci_irq_attach`. `userdrv=vvvv:dddd` leaves a device alone.
-- **Disks** (`block/`): `device_t`, `block_read/write` (flushes) or `block_write_cached` + `block_flush`; volumes in `partition.c` ("sda2", "nvme0p2"). `ahci/`, `nvme/`: one command at a time.
+- **Disks** (`block/`): `device_t`; `block_read` (cached, for metadata), `block_read_direct` (contents of files), `block_write`, `block_flush` (only this one puts it on the medium); volumes in `partition.c` ("sda2", "nvme0p2"). One request at a time, unless the driver sets `parallel`. `nvme/` does: a queue for each CPU with its own vector (`irq_set_home`), DMA into the caller's buffer; a command that hangs resets the controller.
 - **Input** (`input/input.c`): devices are channels (`mx_input_connect`, protocol `include/shared/input.h`), only seatd connects. IRQ handlers call `input_report` + `input_sync`; a thread sends whole groups. The kernel gives key codes, never characters. Every pointing device goes through `mouse_report`. `i8042.c` has one locked handler for both PS/2 ports; `keyboard/` translates scan codes (also Fn codes of Acer).
 - **USB** (`usb/`): `xhci.c` (controller), `usb.c` (core, `usb_class_driver_t`), `usb_storage.c`, `usb_hid.c` (mice only). Root ports only, no hubs. The "usb" thread attaches and detaches, "usb-io" completes asynchronous transfers; after `port_detach` no `complete()` runs any more.
 - **Video** (`video/`): `video.c` = early console and panic screen; `fbdev.c` = `/dev/fb` with one master at a time, held by seatd's sessions.

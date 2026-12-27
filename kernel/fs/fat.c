@@ -7,6 +7,12 @@
  *  - files of any size: reading cluster chains, writing allocates and frees clusters
  *  - mkdir, delete (files and empty directories, the clusters are released)
  *
+ * What a write to an open file changes besides its data (the FAT sector in memory, the
+ * size in the directory entry) goes to the disk when the file is closed, at a sync and at
+ * the latest with the next tick of the "sync" thread: with every write it cost four more
+ * requests. Everything else (new names, deleting) is written at once. The disk is asked to
+ * empty its own cache only by a sync.
+ *
  * The VFS walks the paths: this driver gets a directory vnode and one name.
  * The driver is not reentrant: it uses static buffers, so all FAT mounts share one
  * lock (fat_fs_type.lock), held by the VFS during every call.
@@ -88,6 +94,8 @@ struct fat_fs {
     uint32_t fat_cache_sector;              // index inside the FAT, 0xFFFFFFFF: none
     int fat_cache_dirty;
     int fat_io_error;
+    int needs_flush;                        // written since the last block_flush
+    struct fat_node *dirty;                 // files whose directory entry is old (next_dirty)
     dir_entry_t *walk_entry;                // dir_walk
     dir_entry_t *lookup_entry;              // fat_lookup
 };
@@ -99,6 +107,11 @@ static int sec_read_n(fat_fs_t *fs, uint32_t lba, uint32_t count, void *buf) {
     return block_read(fs->dev, (uint64_t) fs->geo.part_offset + lba, count, buf) == 0;
 }
 
+// The contents of files: the page cache keeps them
+static int data_read(fat_fs_t *fs, uint32_t lba, uint32_t count, void *buf) {
+    return block_read_direct(fs->dev, (uint64_t) fs->geo.part_offset + lba, count, buf) == 0;
+}
+
 static int sec_read(fat_fs_t *fs, uint32_t lba, void *buf) {
     return sec_read_n(fs, lba, 1, buf);
 }
@@ -107,6 +120,7 @@ static int sec_read(fat_fs_t *fs, uint32_t lba, void *buf) {
  * Writes buf to sectors (relative to the start of the FAT partition)
  */
 static int sec_write_n(fat_fs_t *fs, uint32_t lba, uint32_t count, const void *buf) {
+    fs->needs_flush = 1;
     return block_write(fs->dev, (uint64_t) fs->geo.part_offset + lba, count, buf) == 0;
 }
 
@@ -205,7 +219,7 @@ static int fat_is_end(fat_fs_t *fs, uint32_t value) {
  * Reads the FAT entry of a cluster. Returns 0xFFFFFFFF on error
  */
 static uint32_t fat_get(fat_fs_t *fs, uint32_t cluster) {
-    uint8_t b[4];
+    uint8_t b[2];
     switch(fs->geo.type) {
         case FAT12: {
             uint32_t off = cluster + cluster / 2;
@@ -214,18 +228,14 @@ static uint32_t fat_get(fat_fs_t *fs, uint32_t cluster) {
             uint16_t v = b[0] | (b[1] << 8);
             return (cluster & 1) ? (v >> 4) : (v & 0x0FFF);
         }
+        // (these never cross the end of a sector)
         case FAT16: {
-            uint32_t off = cluster * 2;
-            if(!fat_byte_get(fs, off, &b[0]) || !fat_byte_get(fs, off + 1, &b[1]))
-                return 0xFFFFFFFF;
-            return b[0] | (b[1] << 8);
+            uint8_t *s = fat_load(fs, cluster / (SECTOR_SIZE / 2));
+            return s ? ((uint16_t *) s)[cluster % (SECTOR_SIZE / 2)] : 0xFFFFFFFF;
         }
         default: {
-            uint32_t off = cluster * 4;
-            for(int i = 0; i < 4; i++)
-                if(!fat_byte_get(fs, off + i, &b[i]))
-                    return 0xFFFFFFFF;
-            return (b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t) b[3] << 24)) & 0x0FFFFFFF;
+            uint8_t *s = fat_load(fs, cluster / (SECTOR_SIZE / 4));
+            return s ? ((uint32_t *) s)[cluster % (SECTOR_SIZE / 4)] & 0x0FFFFFFF : 0xFFFFFFFF;
         }
     }
 }
@@ -268,7 +278,8 @@ static int fat_set(fat_fs_t *fs, uint32_t cluster, uint32_t value) {
 
 /*
  * FAT32 keeps the number of free clusters and a hint for the next free cluster in
- * the FSInfo sector: they are updated in memory and written by fat_sync()
+ * the FSInfo sector: they are updated in memory and written by a sync of the mount
+ * (after a crash they are a little wrong, which the format allows)
  */
 static void fat_count_free(fat_fs_t *fs, int delta) {
     if(fs->geo.type != FAT32 || fs->geo.fsinfo_sector == 0)
@@ -278,12 +289,8 @@ static void fat_count_free(fat_fs_t *fs, int delta) {
     fs->geo.fsinfo_dirty = 1;
 }
 
-/**
- * Writes the cached FAT sector and the FSInfo sector: called at the end of every
- * operation that changes the disk
- */
-static int fat_sync(fat_fs_t *fs) {
-    int ok = fat_flush(fs);
+static int fsinfo_write(fat_fs_t *fs) {
+    int ok = 1;
     if(fs->geo.fsinfo_dirty) {
         fs->geo.fsinfo_dirty = 0;
         // Signatures "RRaA", "rrAa" and 0xAA550000
@@ -304,10 +311,10 @@ static int fat_sync(fat_fs_t *fs) {
  * Fills a cluster with zeros
  */
 static int fat_zero_cluster(fat_fs_t *fs, uint32_t cluster) {
-    memset(fs->sector_buf, 0, SECTOR_SIZE);
-    uint32_t first = cluster_to_sector(fs, cluster);
-    for(uint32_t i = 0; i < fs->geo.cluster_sectors; i++) {
-        if(!sec_write(fs, first + i, fs->sector_buf))
+    static const uint8_t zeros[8 * SECTOR_SIZE];
+    uint32_t first = cluster_to_sector(fs, cluster), count = fs->geo.cluster_sectors;
+    for(uint32_t i = 0; i < count; i += 8) {
+        if(!sec_write_n(fs, first + i, count - i < 8 ? count - i : 8, zeros))
             return 0;
     }
     return 1;
@@ -767,17 +774,14 @@ static int dir_iter_next(dir_iter_t *it) {
 typedef int (*dir_cb_t)(dir_entry_t *e, void *arg);
 
 
-static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
-    dir_iter_t it;
-    if(!dir_iter_start(&it, fs, dir))
-        return -1;
-
+// From a sector of the directory on, whose first entry has that number
+static int dir_walk_from(dir_iter_t it, uint32_t number, dir_cb_t cb, void *arg) {
+    fat_fs_t *fs = it.fs;
     dir_entry_t *e = fs->walk_entry;
     int lfn_count = 0;      // long name entries collected
     int lfn_expected = 0;   // next expected sequence number (0: no long name)
     uint8_t lfn_sum = 0;
     char lfn[FAT_NAME_MAX];
-    uint32_t number = 0;
 
     do {
         if(!sec_read(fs, it.sector, fs->dir_buf))
@@ -849,6 +853,11 @@ static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
         }
     } while(dir_iter_next(&it));
     return 0;
+}
+
+static int dir_walk(fat_fs_t *fs, uint32_t dir, dir_cb_t cb, void *arg) {
+    dir_iter_t it;
+    return dir_iter_start(&it, fs, dir) ? dir_walk_from(it, 0, cb, arg) : -1;
 }
 
 static uint32_t entry_cluster(fat_fs_t *fs, fat_dirent_t *d) {
@@ -944,20 +953,32 @@ static int dir_alloc_entries(fat_fs_t *fs, uint32_t dir, int count, dir_pos_t *p
 }
 
 /**
- * Reads a sector, changes one directory entry and writes it back
+ * Writes n directory entries at pos (raw NULL: marks them deleted). Those that follow each
+ * other in one sector, like a name and its long name, go with one request
  */
-static int dir_entry_update(fat_fs_t *fs, dir_pos_t pos, void *entry) {
-    if(!sec_read(fs, pos.sector, fs->sector_buf))
-        return 0;
-    memcpy(fs->sector_buf + pos.index * sizeof(fat_dirent_t), entry, sizeof(fat_dirent_t));
-    return sec_write(fs, pos.sector, fs->sector_buf);
+static int dir_entries_update(fat_fs_t *fs, const dir_pos_t *pos, int n, uint8_t (*raw)[32]) {
+    for(int i = 0; i < n; i++) {
+        if((i == 0 || pos[i].sector != pos[i - 1].sector) && !sec_read(fs, pos[i].sector, fs->sector_buf))
+            return 0;
+        uint8_t *e = fs->sector_buf + pos[i].index * sizeof(fat_dirent_t);
+        if(raw)
+            memcpy(e, raw[i], sizeof(fat_dirent_t));
+        else
+            e[0] = DIR_ENTRY_DELETED;
+        if((i == n - 1 || pos[i].sector != pos[i + 1].sector) && !sec_write(fs, pos[i].sector, fs->sector_buf))
+            return 0;
+    }
+    return 1;
 }
 
-static int dir_entry_mark_deleted(fat_fs_t *fs, dir_pos_t pos) {
-    if(!sec_read(fs, pos.sector, fs->sector_buf))
-        return 0;
-    fs->sector_buf[pos.index * sizeof(fat_dirent_t)] = DIR_ENTRY_DELETED;
-    return sec_write(fs, pos.sector, fs->sector_buf);
+/**
+ * Deletes a name: the entry first, so the rest is at most a long name without an owner
+ */
+static int dir_entry_delete(fat_fs_t *fs, dir_entry_t *e) {
+    dir_pos_t pos[LFN_MAX_ENTRIES + 1];
+    pos[0] = e->pos;
+    memcpy(pos + 1, e->lfn_pos, e->n_lfn * sizeof(dir_pos_t));
+    return dir_entries_update(fs, pos, e->n_lfn + 1, NULL);
 }
 
 /**
@@ -1050,10 +1071,11 @@ static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attr,
     // Long name entries are stored in reverse order before the 8.3 entry
     uint8_t sum = lfn_checksum(d.name);
     int len = strlen(name);
+    uint8_t entries[LFN_MAX_ENTRIES + 1][32];
+    memset(entries, 0, sizeof(entries));
     for(int k = 0; k < n_lfn; k++) {
         int seq = n_lfn - k;
-        uint8_t raw[32];
-        memset(raw, 0, sizeof(raw));
+        uint8_t *raw = entries[k];
         raw[0] = seq | ((k == 0) ? LFN_LAST : 0);
         raw[11] = FAT_ATTR_LONG_NAME;
         raw[13] = sum;
@@ -1069,10 +1091,9 @@ static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attr,
             raw[lfn_offsets[c]] = ch & 0xFF;
             raw[lfn_offsets[c] + 1] = ch >> 8;
         }
-        if(!dir_entry_update(fs, pos[k], raw))
-            return 0;
     }
-    if(!dir_entry_update(fs, pos[n_lfn], &d))
+    memcpy(entries[n_lfn], &d, sizeof(d));
+    if(!dir_entries_update(fs, pos, n_lfn + 1, entries))
         return 0;
     *pos_out = pos[n_lfn];
     return 1;
@@ -1087,15 +1108,24 @@ static int dir_add_entry(fat_fs_t *fs, uint32_t dir, char *name, uint8_t attr,
  * Inode numbers: 1 for the root, otherwise 2 + the position of the 8.3 entry
  * (unique while the file exists).
  */
-typedef struct {
+typedef struct fat_node {
     fat_fs_t *fs;
+    vnode_t *vn;
     uint32_t cluster;       // first cluster (0: empty file; for directories 0 = root)
     dir_pos_t pos;          // 8.3 entry (not for the root)
     int is_root;
     // Reads: cluster number rd_cluster is the rd_index-th cluster of the chain
     uint32_t rd_index;
     uint32_t rd_cluster;
+    // Every MARK_STEP-th cluster of the chain (marks[0]: the MARK_STEP-th), as far as it was
+    // followed: a read in the middle doesn't start at the first one
+    uint32_t *marks;
+    uint32_t nmarks, marks_max;
+    int dirty;              // on the list fs->dirty: the entry on the disk is old
+    struct fat_node *next_dirty;
 } fat_node_t;
+
+#define MARK_STEP   64
 
 static const vnode_ops_t fat_vnode_ops;
 static const file_ops_t fat_file_ops;
@@ -1130,6 +1160,7 @@ static int node_from_entry(mount_t *m, fat_fs_t *fs, dir_entry_t *e, vnode_t **o
         kfree(n);
         return VFS_ENOMEM;
     }
+    n->vn = vn;
     vn->size = (type == FS_FILE) ? e->entry.size : 0;
     vn->date = e->entry.modified_date;
     vn->time = e->entry.modified_time;
@@ -1137,8 +1168,108 @@ static int node_from_entry(mount_t *m, fat_fs_t *fs, dir_entry_t *e, vnode_t **o
     return VFS_OK;
 }
 
+static void add_mark(fat_node_t *n, uint32_t k, uint32_t cluster) {
+    if(k != n->nmarks + 1)
+        return;
+    if(n->nmarks == n->marks_max) {
+        uint32_t max = n->marks_max ? n->marks_max * 2 : 16;
+        uint32_t *p = kmalloc(max * sizeof(uint32_t));
+        if(p == NULL)
+            return;             // only slower
+        if(n->marks)
+            memcpy(p, n->marks, n->nmarks * sizeof(uint32_t));
+        kfree(n->marks);
+        n->marks = p;
+        n->marks_max = max;
+    }
+    n->marks[n->nmarks++] = cluster;
+}
+
+/**
+ * Cluster number index of the chain of n (0 if the chain is shorter).
+ * Remembers the last one: reading a file from the start to the end follows
+ * the chain once
+ */
+static uint32_t node_cluster(fat_node_t *n, uint32_t index) {
+    fat_fs_t *fs = n->fs;
+    uint32_t c = n->is_root ? dir_start_cluster(fs, n->cluster) : n->cluster;
+    uint32_t i = 0;
+    if(n->rd_cluster >= 2 && n->rd_index <= index) {
+        c = n->rd_cluster;
+        i = n->rd_index;
+    }
+    uint32_t k = index / MARK_STEP < n->nmarks ? index / MARK_STEP : n->nmarks;
+    if(k * MARK_STEP > i) {
+        c = n->marks[k - 1];
+        i = k * MARK_STEP;
+    }
+    while(i < index) {
+        if(c < 2 || c > fat_max_cluster(fs))
+            return 0;
+        uint32_t next = fat_get(fs, c);
+        if(next == 0xFFFFFFFF || fat_is_end(fs, next))
+            return 0;
+        c = next;
+        i++;
+        if(i % MARK_STEP == 0)
+            add_mark(n, i / MARK_STEP, c);
+    }
+    if(c < 2 || c > fat_max_cluster(fs))
+        return 0;
+    n->rd_index = index;
+    n->rd_cluster = c;
+    return c;
+}
+
+/**
+ * The directory entry of a file gets what its writes changed. 0 or VFS_EIO
+ */
+static int node_commit(fat_node_t *n) {
+    fat_fs_t *fs = n->fs;
+    vnode_t *vn = n->vn;
+    if(!n->dirty)
+        return VFS_OK;
+    fat_node_t **link = &fs->dirty;
+    while(*link != n)
+        link = &(*link)->next_dirty;
+    *link = n->next_dirty;
+    n->dirty = 0;
+    // The chain first: an entry never leads to clusters that the FAT calls free
+    int ok = fat_flush(fs) && sec_read(fs, n->pos.sector, fs->sector_buf);
+    if(ok) {
+        fat_dirent_t *d = (fat_dirent_t *) (fs->sector_buf + n->pos.index * sizeof(fat_dirent_t));
+        d->size = vn->size;
+        entry_set_cluster(fs, d, n->cluster);
+        d->modified_date = vn->date;
+        d->modified_time = vn->time;
+        d->accessed_date = vn->date;
+        d->attr |= FAT_ATTR_ARCHIVE;
+        ok = sec_write(fs, n->pos.sector, fs->sector_buf);
+    }
+    if(!ok) {
+        fs->fat_io_error = 1;
+        printk(KERN_WARNING "write: disk I/O error\n");
+    }
+    return ok ? VFS_OK : VFS_EIO;
+}
+
+static void node_changed(fat_node_t *n) {
+    if(n->dirty)
+        return;
+    n->dirty = 1;
+    n->next_dirty = n->fs->dirty;
+    n->fs->dirty = n;
+}
+
 static void fat_release(vnode_t *vn) {
-    kfree(vn->priv);
+    fat_node_t *n = (fat_node_t *) vn->priv;
+    node_commit(n);
+    kfree(n->marks);
+    kfree(n);
+}
+
+static void fat_close(vfile_t *f) {
+    node_commit((fat_node_t *) f->vn->priv);
 }
 
 
@@ -1186,9 +1317,31 @@ static int readdir_cb(dir_entry_t *e, void *arg) {
  */
 static int fat_readdir(vnode_t *dir, uint64_t pos, vfs_dirent_t *out) {
     fat_node_t *d = (fat_node_t *) dir->priv;
+    fat_fs_t *fs = d->fs;
     memset(out, 0, sizeof(*out));
     readdir_arg_t a = {pos, out};
-    int r = dir_walk(d->fs, d->cluster, &readdir_cb, &a);
+    // The sector with that place. A long name can begin before it, but not one that is
+    // still wanted: pos is where an entry with its long name ended
+    dir_iter_t it;
+    if(!dir_iter_start(&it, fs, d->cluster))
+        return VFS_EIO;
+    uint64_t sector = pos / DIR_ENTRIES_PER_SECTOR;
+    if(it.fixed) {
+        if(sector >= fs->geo.root_size)
+            return 0;
+        it.index = sector;
+        it.sector += sector;
+    } else if(sector > 0) {
+        if(sector / fs->geo.cluster_sectors > fat_max_cluster(fs))
+            return 0;
+        fs->fat_io_error = 0;
+        it.cluster = node_cluster(d, sector / fs->geo.cluster_sectors);
+        if(it.cluster == 0)
+            return fs->fat_io_error ? VFS_EIO : 0;
+        it.index = sector % fs->geo.cluster_sectors;
+        it.sector = cluster_to_sector(fs, it.cluster) + it.index;
+    }
+    int r = dir_walk_from(it, sector * DIR_ENTRIES_PER_SECTOR, &readdir_cb, &a);
     return (r < 0) ? VFS_EIO : (r == 1);
 }
 
@@ -1218,7 +1371,7 @@ static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, 
     if(directory) {
         cluster = fat_alloc(fs, 0, 1);
         if(cluster == 0) {
-            fat_sync(fs);
+            fat_flush(fs);
             return fs->fat_io_error ? VFS_EIO : VFS_ENOSPC;
         }
     }
@@ -1227,7 +1380,7 @@ static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, 
     if(!dir_add_entry(fs, parent, name, directory ? FAT_ATTR_DIR : FAT_ATTR_ARCHIVE, cluster, &pos)) {
         if(cluster)
             fat_free_chain(fs, cluster);
-        fat_sync(fs);
+        fat_flush(fs);
         return fs->fat_io_error ? VFS_EIO : VFS_ENOSPC;
     }
 
@@ -1255,7 +1408,7 @@ static int fat_create(vnode_t *dir, const char *cname, int type, uint32_t mode, 
         if(!sec_write(fs, cluster_to_sector(fs, cluster), fs->sector_buf))
             fs->fat_io_error = 1;
     }
-    fat_sync(fs);
+    fat_flush(fs);
     if(fs->fat_io_error)
         return VFS_EIO;
     return fat_lookup(dir, name, out);
@@ -1269,11 +1422,11 @@ static int fat_unlink(vnode_t *dir, const char *cname, vnode_t *vn) {
     fat_fs_t *fs = d->fs;
     char name[FAT_NAME_MAX];
     dir_entry_t *e = fs->lookup_entry;
-    (void) vn;
 
     if(strlen(cname) >= FAT_NAME_MAX)
         return VFS_ENOENT;
     strcpy(name, cname);
+    node_commit((fat_node_t *) vn->priv);
     if(!dir_find(fs, d->cluster, name, e))
         return VFS_ENOENT;
     if(e->entry.name[0] == '.')
@@ -1286,12 +1439,10 @@ static int fat_unlink(vnode_t *dir, const char *cname, vnode_t *vn) {
         return VFS_ENOTEMPTY;
 
     fs->fat_io_error = 0;
-    int ok = dir_entry_mark_deleted(fs, e->pos);
-    for(int i = 0; i < e->n_lfn; i++)
-        ok &= dir_entry_mark_deleted(fs, e->lfn_pos[i]);
+    int ok = dir_entry_delete(fs, e);
     if(ok && cluster >= 2)
         fat_free_chain(fs, cluster);
-    fat_sync(fs);
+    fat_flush(fs);
     return (ok && !fs->fat_io_error) ? VFS_OK : VFS_EIO;
 }
 
@@ -1319,6 +1470,7 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
         return VFS_EINVAL;
     if(vn->refs > 1)
         return VFS_EBUSY;
+    node_commit((fat_node_t *) vn->priv);
     dir_entry_t *old = kmalloc(sizeof(dir_entry_t));
     if(old == NULL)
         return VFS_ENOMEM;
@@ -1338,7 +1490,7 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
     uint32_t cluster = entry_cluster(fs, &old->entry);
     dir_pos_t pos;
     if(!dir_add_entry(fs, nd->cluster, nname, old->entry.attr, cluster, &pos)) {
-        fat_sync(fs);
+        fat_flush(fs);
         kfree(old);
         return fs->fat_io_error ? VFS_EIO : VFS_ENOSPC;
     }
@@ -1346,16 +1498,13 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
     // the rest comes from the old one: size, dates, attributes
     int ok = sec_read(fs, pos.sector, fs->sector_buf);
     if(ok) {
-        fat_dirent_t e = old->entry;
-        fat_dirent_t *cur = (fat_dirent_t *) fs->sector_buf + pos.index;
-        memcpy(e.name, cur->name, sizeof(e.name));
-        ok = dir_entry_update(fs, pos, &e);
+        uint8_t e[1][32];
+        memcpy(e[0], &old->entry, sizeof(e[0]));
+        memcpy(e[0], ((fat_dirent_t *) fs->sector_buf + pos.index)->name, sizeof(old->entry.name));
+        ok = dir_entries_update(fs, &pos, 1, e);
     }
-    if(ok) {
-        ok = dir_entry_mark_deleted(fs, old->pos);
-        for(int i = 0; i < old->n_lfn; i++)
-            ok &= dir_entry_mark_deleted(fs, old->lfn_pos[i]);
-    }
+    if(ok)
+        ok = dir_entry_delete(fs, old);
     // A directory that moved: its ".." points to the new parent (0 for the root)
     if(ok && (old->entry.attr & FAT_ATTR_DIR) && cluster >= 2 && nd->cluster != d->cluster) {
         uint32_t sector = cluster_to_sector(fs, cluster);
@@ -1367,7 +1516,7 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
         }
     }
     kfree(old);
-    fat_sync(fs);
+    fat_flush(fs);
     return (ok && !fs->fat_io_error) ? VFS_OK : VFS_EIO;
 }
 
@@ -1375,41 +1524,13 @@ static int fat_rename(vnode_t *dir, const char *cname, vnode_t *vn, vnode_t *ndi
 /* File data                                                                 */
 /* ------------------------------------------------------------------------- */
 
-/**
- * Cluster number index of the chain of n (0 if the chain is shorter).
- * Remembers the last one: reading a file from the start to the end follows
- * the chain once
- */
-static uint32_t node_cluster(fat_node_t *n, uint32_t index) {
-    fat_fs_t *fs = n->fs;
-    uint32_t c = n->cluster;
-    uint32_t i = 0;
-    if(n->rd_cluster >= 2 && n->rd_index <= index) {
-        c = n->rd_cluster;
-        i = n->rd_index;
-    }
-    while(i < index) {
-        if(c < 2 || c > fat_max_cluster(fs))
-            return 0;
-        uint32_t next = fat_get(fs, c);
-        if(next == 0xFFFFFFFF || fat_is_end(fs, next))
-            return 0;
-        c = next;
-        i++;
-    }
-    if(c < 2 || c > fat_max_cluster(fs))
-        return 0;
-    n->rd_index = index;
-    n->rd_cluster = c;
-    return c;
-}
-
 static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
     vnode_t *vn = f->vn;
     fat_node_t *n = (fat_node_t *) vn->priv;
     fat_fs_t *fs = n->fs;
     if(off >= vn->size)
         return 0;
+    uint64_t room = len;        // the last sector goes there whole, if it fits
     if(len > vn->size - off)
         len = vn->size - off;
 
@@ -1426,15 +1547,19 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
         uint32_t count = SECTOR_SIZE - in_sector;
         if(count > len - done)
             count = len - done;
-        if(in_sector == 0 && count == SECTOR_SIZE) {
+        // (rounded up to whole sectors where buf has the room)
+        uint64_t left = len - done, whole = (left + SECTOR_SIZE - 1) & ~(uint64_t) (SECTOR_SIZE - 1);
+        if(whole <= room - done)
+            left = whole;
+        if(in_sector == 0 && left >= SECTOR_SIZE) {
             // Whole sectors: one request for the rest of the cluster and the next
             // clusters that follow it on the disk
-            uint32_t want = (uint32_t) ((len - done) / SECTOR_SIZE);
+            uint32_t want = (uint32_t) (left / SECTOR_SIZE);
             uint32_t run = fs->geo.cluster_sectors - in_cluster / SECTOR_SIZE;
             if(run > want)
                 run = want;
             uint32_t index = pos / cluster_bytes, prev = c;
-            while(run < want && run < 256) {
+            while(run < want && run < 1024) {
                 uint32_t next = node_cluster(n, index + 1);
                 if(next != prev + 1)
                     break;
@@ -1442,7 +1567,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
                 prev = next;
                 run += (want - run < fs->geo.cluster_sectors) ? want - run : fs->geo.cluster_sectors;
             }
-            if(!sec_read_n(fs, lba, run, (uint8_t *) buf + done))
+            if(!data_read(fs, lba, run, (uint8_t *) buf + done))
                 return done ? (int64_t) done : VFS_EIO;
             count = run * SECTOR_SIZE;
         } else {
@@ -1452,7 +1577,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
         }
         done += count;
     }
-    return done;
+    return done < len ? done : len;
 }
 
 /**
@@ -1463,7 +1588,7 @@ static int64_t fat_read(vfile_t *f, void *buf, uint64_t off, uint64_t len) {
  */
 static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos, int truncate) {
     // Whole sectors that follow each other on the disk, not written yet: one request
-    // for all of them, since each one also waits for the disk's own cache
+    // for all of them
     struct { uint32_t lba, count, end; const char *data; } run = {0, 0, 0, NULL};
     fat_node_t *f = (fat_node_t *) vn->priv;
     fat_fs_t *fs = f->fs;
@@ -1591,32 +1716,20 @@ static uint32_t write_at(vnode_t *vn, const char *data, uint32_t n, uint32_t pos
             }
         }
     }
-    fat_sync(fs);
-
-    // Update the directory entry
     vn->size = new_len;
-    if(sec_read(fs, f->pos.sector, fs->sector_buf)) {
-        fat_dirent_t *d = (fat_dirent_t *) (fs->sector_buf + f->pos.index * sizeof(fat_dirent_t));
-        d->size = new_len;
-        entry_set_cluster(fs, d, f->cluster);
-        d->modified_date = FAT_DATE;
-        d->modified_time = FAT_TIME;
-        d->accessed_date = d->modified_date;
-        d->attr |= FAT_ATTR_ARCHIVE;
-        vn->date = d->modified_date;
-        vn->time = d->modified_time;
-        if(!sec_write(fs, f->pos.sector, fs->sector_buf))
-            fs->fat_io_error = 1;
-    } else {
-        fs->fat_io_error = 1;
-    }
-
+    vn->date = FAT_DATE;
+    vn->time = FAT_TIME;
+    node_changed(f);
+    if(truncate)
+        node_commit(f);
     if(fs->fat_io_error)
         printk(KERN_WARNING "write: disk I/O error\n");
 
     // The next write or read most likely goes on here. A chain that was cut is walked anew
     f->rd_index = truncate ? 0 : last;
     f->rd_cluster = truncate ? 0 : prev;
+    if(truncate)
+        f->nmarks = 0;
     return written;
 }
 
@@ -1657,6 +1770,8 @@ static int fat_utime(vnode_t *vn, int64_t sec, uint32_t nsec) {
         return VFS_EROFS;
     if(f->is_root)
         return VFS_OK;          // has no entry that could keep it
+    if(node_commit(f) < 0)
+        return VFS_EIO;
     if(!sec_read(fs, f->pos.sector, fs->sector_buf))
         return VFS_EIO;
     fat_dirent_t *d = (fat_dirent_t *) (fs->sector_buf + f->pos.index * sizeof(fat_dirent_t));
@@ -1680,6 +1795,7 @@ static const vnode_ops_t fat_vnode_ops = {
 static const file_ops_t fat_file_ops = {
     .read = fat_read,
     .write = fat_write,
+    .close = fat_close,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -1723,6 +1839,7 @@ static int fat_fs_mount(mount_t *m, void *source) {
     m->root = vnode_new(m, 1, FS_DIR, &fat_vnode_ops, &fat_file_ops, n);
     if(m->root == NULL)
         goto nomem;
+    n->vn = m->root;
     m->priv = fs;
     m->readonly = m->readonly || !fat_writable(fs);
     static const char *names[] = {"fat12", "fat16", "fat32"};
@@ -1739,10 +1856,24 @@ nomem:
     return VFS_ENOMEM;
 }
 
+static int fat_fs_sync(mount_t *m, int how) {
+    (void) how;
+    fat_fs_t *fs = (fat_fs_t *) m->priv;
+    int ok = 1;
+    while(fs->dirty)
+        ok &= node_commit(fs->dirty) == VFS_OK;
+    ok &= fat_flush(fs);
+    ok &= fsinfo_write(fs);
+    if(fs->needs_flush) {
+        fs->needs_flush = 0;
+        ok &= block_flush(fs->dev) == 0;
+    }
+    return ok ? VFS_OK : VFS_EIO;
+}
+
 static void fat_fs_unmount(mount_t *m) {
     fat_fs_t *fs = (fat_fs_t *) m->priv;
-    fat_invalidate(fs);
-    fat_sync(fs);
+    fat_fs_sync(m, VFS_SYNC_CLEAN);
     fs->dev->fsname[0] = 0;
     fs->dev->mounted = 0;
     block_invalidate(fs->dev);
@@ -1755,6 +1886,7 @@ static fs_type_t fat_fs_type = {
     .name = "fat",
     .mount = fat_fs_mount,
     .unmount = fat_fs_unmount,
+    .sync = fat_fs_sync,
     .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_LONG_WRITES,
 };
 
