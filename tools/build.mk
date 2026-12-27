@@ -25,9 +25,12 @@ $(CONFIG_MK):
 	sh tools/configure.sh --arch "$(or $(ARCH),x86_64)"
 
 # Made again with the same settings when the toolchain in it may be another one. Not by the
-# rule: make would read the rest of the build files with the old settings first
-ifneq ($(if $(wildcard $(CONFIG_MK)),$(shell find tools/configure.sh platforms/*/toolchain.sh -newer $(CONFIG_MK))),)
-CONFIG_MADE := $(shell sh tools/configure.sh --refresh && touch $(CONFIG_MK))
+# rule: make would read the rest of the build files with the old settings first. When that
+# was last done: the date of $(CONFIG_CHECKED). $(CONFIG_MK) gets a new one only with other
+# settings, because everything is compiled again then
+CONFIG_CHECKED := $(CONFIG_DIR)/checked
+ifneq ($(if $(wildcard $(CONFIG_MK)),$(if $(wildcard $(CONFIG_CHECKED)),$(shell find tools/configure.sh platforms/*/toolchain.sh -newer $(CONFIG_CHECKED)),never)),)
+CONFIG_MADE := $(shell sh tools/configure.sh --refresh)
 ifneq ($(.SHELLSTATUS),0)
 $(error The settings in $(CONFIG_MK) could not be made again)
 endif
@@ -49,10 +52,10 @@ LD := $(ARCH_LD)
 AR := $(ARCH_AR)
 NM := $(ARCH_NM)
 
-# The compiler writes to tools/progress.sh, not to the terminal
-ifeq ($(BUILD_COLOR),1)
-EXTRA_CFLAGS += -fdiagnostics-color=always
-endif
+# The compiler writes to tools/progress.sh, not to the terminal. Only for the recipes, not
+# for the saved commands (command_changed): make usb and make run call make a second time
+# without tools/progress.sh, and that must not compile everything again
+COLOR_CFLAGS := $(if $(filter 1,$(BUILD_COLOR)),-fdiagnostics-color=always)
 
 # For every file of the kernel, the programs and the libraries; another level:
 # tools/configure.sh --cflags -O1 (EXTRA_CFLAGS come later on the command line)

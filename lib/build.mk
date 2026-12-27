@@ -15,10 +15,14 @@ endif
 third_party = $(filter external/$(1)/%,$(THIRD_PARTY))
 third_party_version = $(shell sh tools/fetch.sh version $(1))
 # Changes with the versions, and then all programs are built again: the files
-# of a release keep their old dates, so make can't see a new version by them
+# of a release keep their old dates, so make can't see a new version by them. The browser
+# libraries have their own stamp: `make browser-deps` is no reason to build the rest again
 THIRD_PARTY_STAMP := $(BUILD)/third-party
-$(THIRD_PARTY_STAMP): FORCE
-	@[ "$$(cat $@ 2>/dev/null)" = "$(THIRD_PARTY)" ] || echo "$(THIRD_PARTY)" > $@
+BROWSER_STAMP := $(BUILD)/third-party-browser
+$(THIRD_PARTY_STAMP): VERSIONS = $(filter-out $(BROWSER_LIBS:%=external/%/%),$(THIRD_PARTY))
+$(BROWSER_STAMP): VERSIONS = $(filter $(BROWSER_LIBS:%=external/%/%),$(THIRD_PARTY))
+$(THIRD_PARTY_STAMP) $(BROWSER_STAMP): FORCE
+	@[ "$$(cat $@ 2>/dev/null)" = "$(VERSIONS)" ] || echo "$(VERSIONS)" > $@
 
 # These first and in this order: later ones use the variables of the earlier ones
 # (RT_STAMP, musl_shlib, ZLIB_STAMP, PNG_STAMP, FREETYPE_STAMP)
@@ -36,13 +40,13 @@ MUSL_OBJ_NEEDS := $(MUSL_CC) $(CONFIG_MK) $(THIRD_PARTY_STAMP) lib/musl/build.mk
 $(MUSL_OBJ)/%.o: %.c $(MUSL_OBJ_NEEDS) $$(call command_changed,$$(MUSL_CC) $$(MUSL_CFLAGS))
 	$(call begin_step,$(if $(filter lib/% third_party/% external/%,$<),Libraries,Programs),Compiling $<)
 	$(call save_command,$(MUSL_CC) $(MUSL_CFLAGS))
-	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
+	$(MUSL_CC) $(MUSL_CFLAGS) $(COLOR_CFLAGS) -c $< -o $@
 	$(end_step)
 
 $(MUSL_OBJ)/%.o: %.cpp $(MUSL_OBJ_NEEDS) $(CXX_HEADERS) $$(call command_changed,$$(MUSL_CXX) $$(MUSL_CXXFLAGS))
 	$(call begin_step,$(if $(filter lib/%,$<),Libraries,Programs),Compiling $<)
 	$(call save_command,$(MUSL_CXX) $(MUSL_CXXFLAGS))
-	$(MUSL_CXX) $(MUSL_CXXFLAGS) -c $< -o $@
+	$(MUSL_CXX) $(MUSL_CXXFLAGS) $(COLOR_CFLAGS) -c $< -o $@
 	$(end_step)
 
 # Shared libraries for /system/libs: the libraries they need are prerequisites (.so),

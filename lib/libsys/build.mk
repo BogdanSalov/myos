@@ -14,7 +14,7 @@ LIBSYS_CC = $(CLANG) $(LIBSYS_CFLAGS)
 $(BUILD)/libsys/%.o: lib/libsys/src/%.c $$(call command_changed,$$(LIBSYS_CC))
 	$(call begin_step,Libraries,Compiling $<)
 	$(call save_command,$(LIBSYS_CC))
-	$(CCACHE) $(LIBSYS_CC) -c $< -o $@
+	$(CCACHE) $(LIBSYS_CC) $(COLOR_CFLAGS) -c $< -o $@
 	$(end_step)
 
 $(LIBSYS): $(LIBSYS_OBJ) | $(LIBSYS_CHECK)
