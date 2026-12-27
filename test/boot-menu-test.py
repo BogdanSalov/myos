@@ -4,7 +4,8 @@ make test T=boot-menu: the menu of the EFI loader, driven through the serial con
 
 A second drive carries another system (boot-menu-app.c, it reports how it was started). First
 MENU.CFG starts it after the countdown as a kernel with options and two initrd files. It
-registers itself as Fedora and Windows and restarts; the menu must now show both. Fedora starts
+registers itself as Fedora and Windows and restarts; the menu must now show both, and the two
+kernels of loader/entries, the newer one first and without the one that lacks its file. Fedora starts
 from the menu and fails, which must lead back to it. The drive has a partition with BitLocker,
 so Windows must be started by the firmware. Then MyOS starts with an edited command line.
 
@@ -47,9 +48,14 @@ def make_other_drive():
         with open("%s/boot-menu-%s.img" % (DIR, name), "w") as f:
             f.write(name)
         run("mcopy", *where, f.name, "::/%s.img" % name)
-    run("mmd", *where, "::/EFI", "::/EFI/fedora", "::/EFI/Microsoft", "::/EFI/Microsoft/Boot")
+    run("mmd", *where, "::/loader", "::/loader/entries", "::/EFI", "::/EFI/fedora", "::/EFI/Microsoft", "::/EFI/Microsoft/Boot")
     for path in "kernel.efi", "EFI/fedora/shimx64.efi", "EFI/Microsoft/Boot/bootmgfw.efi":
         run("mcopy", *where, app, "::/" + path)
+    for version, kernel in ("6.9.1", "/kernel.efi"), ("6.10.0", "/kernel.efi"), ("6.11.0", "/removed.efi"):
+        entry = "%s/boot-menu-%s.conf" % (DIR, version)
+        with open(entry, "w") as f:
+            f.write("title Distribution\nversion %s\nsort-key other\nlinux %s\ninitrd /one.img\n" % (version, kernel))
+        run("mcopy", *where, entry, "::/loader/entries/")
     with open(OTHER, "r+b") as f:
         f.seek(71680 * 512 + 3)
         f.write(b"-FVE-FS-")
@@ -105,8 +111,8 @@ def main():
         machine.expect("a file that is not there is reported", "Missing: there is no file .missing.efi")
         machine.expect("the default starts after the countdown, with options and initrd",
                        r"OTHER \\kernel.efi options=root=/dev/sda2 ro initrd=one.two. ")
-        machine.expect("installed systems are in the menu", "Other kernel.*Fedora.*Windows Boot Manager.*starts in 3 s")
-        machine.press(DOWN, ENTER)
+        machine.expect("installed systems are in the menu", r"Other kernel +\S+ Distribution \(6.10.0\) +\S+ Distribution \(6.9.1\) +\S+ Fedora.*Windows Boot Manager.*starts in 3 s")
+        machine.press(DOWN, DOWN, DOWN, ENTER)
         machine.expect("Fedora starts from the menu", r"OTHER \\EFI\\fedora\\shimx64.efi options= initrd= by menu")
         machine.expect("a system that failed leads back to the menu", "Fedora did not start: ABORTED")
         machine.press(DOWN, ENTER)

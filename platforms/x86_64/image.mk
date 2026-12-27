@@ -46,7 +46,7 @@ else
 $(error QEMU_NET must be user or tap)
 endif
 
-.PHONY: image disk-files run qemu-debug usb usb-init tap-nat
+.PHONY: image disk-files loader run qemu-debug usb usb-init boot-install boot-remove tap-nat
 image: $(IMAGE)
 
 $(EFI_LOADER): $(LOADER_FILES)
@@ -54,6 +54,8 @@ $(EFI_LOADER): $(LOADER_FILES)
 	$(CARGO_ENV) $(CARGO) build --quiet --manifest-path $(LOADER_DIR)/Cargo.toml --locked --release \
 		--target x86_64-unknown-uefi --features qemu-framebuffer --target-dir $(BUILD)/uefi
 	$(end_step)
+
+loader: $(EFI_LOADER)
 
 export MYOS_IMAGE_BOOT_ARGS := $(strip $(BOOT_ARGS) $(NETWORK_BOOT_ARGS))
 
@@ -102,6 +104,12 @@ usb-init:
 	USB_FS=$(USB_FS) bash tools/usb.sh init $(DEV)
 usb:
 	bash tools/usb.sh update
+
+# The boot menu on the disk of this PC (ESP=/boot/efi: which EFI partition)
+boot-install: $(EFI_LOADER)
+	bash tools/boot-install.sh install
+boot-remove:
+	bash tools/boot-install.sh remove
 
 TAP_PREFIX = $(if $(findstring /,$(NET_IP)),$(lastword $(subst /, ,$(NET_IP))),24)
 tap-nat:

@@ -3,8 +3,8 @@
 //! ```text
 //! # Seconds; 0: start at once, -1: wait for a key
 //! timeout=5
-//! # The title of an entry; without it MyOS
-//! default=Fedora
+//! # The title of an entry, or how it begins with *; without it the first one
+//! default=Fedora*
 //!
 //! # MyOS with more words on its command line
 //! [MyOS, one CPU]
@@ -53,6 +53,14 @@ impl Default for MenuConfig {
 }
 
 impl MenuConfig {
+    /// The place of the default among these titles.
+    pub fn find_default<'a>(&self, mut titles: impl Iterator<Item = &'a str>) -> Option<usize> {
+        titles.position(|title| match self.default.strip_suffix('*') {
+            Some(begin) => title.get(..begin.len()).is_some_and(|part| part.eq_ignore_ascii_case(begin)),
+            None => title.eq_ignore_ascii_case(&self.default),
+        })
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut config = Self::default();
         for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -96,7 +104,7 @@ impl MenuConfig {
 }
 
 /// As the firmware wants it: from the root of the volume, with backslashes.
-fn file_path(value: &str) -> String {
+pub(crate) fn file_path(value: &str) -> String {
     format!("\\{}", value.replace('/', "\\").trim_start_matches('\\'))
 }
 
@@ -118,6 +126,15 @@ mod tests {
         assert_eq!(linux.initrd, ["\\a.img", "\\EFI\\b.img"]);
         assert_eq!(linux.options, "root=UUID=1 ro");
         assert_eq!(shell.program.as_deref(), Some("\\shell.efi"));
+    }
+
+    #[test]
+    fn default_by_the_begin_of_its_title() {
+        let find = |default: &str| {
+            let config = MenuConfig { default: default.into(), ..Default::default() };
+            config.find_default(["MyOS", "Fedora Linux (6.10)", "Fedora Linux (6.9)", "Fedora"].into_iter())
+        };
+        assert_eq!((find("fedora*"), find("Fedora"), find("Fed")), (Some(1), Some(3), None));
     }
 
     #[test]

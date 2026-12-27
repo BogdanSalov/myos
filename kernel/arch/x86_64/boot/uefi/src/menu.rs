@@ -24,10 +24,17 @@ const MAX_OPTIONS: usize = 2000;
 const ENTER: char = '\r';
 const BACKSPACE: char = '\u{8}';
 
-pub fn run() -> ! {
+/// Returns if there is nothing to start: the firmware goes on with its next boot entry.
+pub fn run() -> Status {
     // The firmware would restart the PC after 5 minutes in the menu
     let _ = boot::set_watchdog_timer(0, 0x10000, None);
-    let systems = systems::find();
+    let Some(systems) = systems::find() else {
+        with_stdout(|out| {
+            let _ = out.write_str("MyOS boot menu: no system was found\n");
+        });
+        boot::stall(3_000_000);
+        return Status::NOT_FOUND;
+    };
     let mut countdown = if systems.choice { systems.timeout } else { Some(0) };
     // A key pressed before opens a menu that would not be shown
     while countdown == Some(0)
@@ -152,7 +159,7 @@ impl Menu<'_> {
         with_stdout(|out| {
             let screen = Screen::of(out);
             let text = match seconds {
-                Some(seconds) => format!("{} starts in {seconds} s, any key stops this", self.entries[self.selected].title),
+                Some(seconds) => format!("The selected system starts in {seconds} s, any key stops this"),
                 None => String::new(),
             };
             out.put(screen.left, TOP + self.visible(&screen) + 2, Color::LightGray, &fit(&text, screen.width));
