@@ -113,7 +113,10 @@ unpack() {
     to=$1
     mkdir -p "external/$name" "$(dirname "$to")"
     for url in $urls; do
-        url=$(echo "$url" | sed -e "s/VERSION/$version/g" -e "s/V_V_V/$(echo "$version" | tr . _)/g")
+        # Not in the paths after the #: SQLite has a file VERSION
+        files=
+        case "$url" in *"#"*) files="#${url#*#}" ;; esac
+        url=$(echo "${url%%#*}" | sed -e "s/VERSION/$version/g" -e "s/V_V_V/$(echo "$version" | tr . _)/g")$files
         part=$(mktemp -d "$to.XXXXXX")
         case "$url" in
             *.git|*.git#*) from_git "$url" "$part" ;;

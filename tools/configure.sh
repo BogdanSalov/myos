@@ -131,5 +131,7 @@ EOF
 
 if ! cmp -s "$tmp_mk" "$CONFIG_MK" 2>/dev/null; then mv "$tmp_mk" "$CONFIG_MK"; else rm -f "$tmp_mk"; fi
 if ! cmp -s "$tmp_h" "$CONFIG_H" 2>/dev/null; then mv "$tmp_h" "$CONFIG_H"; else rm -f "$tmp_h"; fi
+# When the settings were last made: tools/build.mk
+touch "$OUTPUT_DIR/checked"
 trap - EXIT HUP INT TERM
 echo "configured MyOS: ARCH=$ARCH CC=$CC" >&2

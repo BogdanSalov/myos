@@ -11,8 +11,7 @@
 # disks into $(ROOTFS). What was built is kept in external/<name>: `make clean`, new files
 # in lib/musl/overlay or another size of the image only copy it again.
 port_stamp = $(BUILD)/musl/$(1)-installed
-# Without the option that depends on the terminal (tools/build.mk): it is no other build
-PORT_CFLAGS = $(strip $(OPT_CFLAGS) $(ARCH_CFLAGS) $(filter-out -fdiagnostics-color=%,$(EXTRA_CFLAGS)))
+PORT_CFLAGS = $(strip $(OPT_CFLAGS) $(ARCH_CFLAGS) $(EXTRA_CFLAGS))
 
 # The + gives the port the job server of this make: all of them together start as many
 # compilers as -j says. make -n runs such a line, too; tools/port.sh does nothing then
@@ -20,7 +19,7 @@ port = $(call port_rule,$(1),$(addprefix $(ROOTFS)/,$(2)),$(3),$(4),$(dir $(last
 define port_rule
 ROOTFS_FILES += $(2) $(call port_stamp,$(1))
 $(2) $(call port_stamp,$(1)) &: $(foreach n,$(3),$(call port_stamp,$(n))) $(MUSL_CC) $(MUSL_STAMP) \
-		$(THIRD_PARTY_STAMP) $(CONFIG_MK) lib/ports.mk tools/port.sh $(5) $(4)
+		$(if $(filter $(1),$(BROWSER_LIBS)),$(BROWSER_STAMP),$(THIRD_PARTY_STAMP)) $(CONFIG_MK) lib/ports.mk tools/port.sh $(5) $(4)
 	$$(call begin_step,Ports,Building $(1))
 	+PORT_FILES="$(6)" PORT_NEEDS="$(3)" PORT_KEY_FILES="$(4)" PORT_CFLAGS="$$(PORT_CFLAGS)" \
 		BUILD="$(BUILD)" ROOTFS="$(ROOTFS)" STAMP="$(call port_stamp,$(1))" \

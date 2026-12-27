@@ -31,5 +31,5 @@ KERNEL_CC = $(CLANG) $(KERNEL_CFLAGS)
 $(BUILD)/kernel/%.o: kernel/%.c $$(call command_changed,$$(KERNEL_CC))
 	$(call begin_step,Kernel,Compiling $<)
 	$(call save_command,$(KERNEL_CC))
-	$(CCACHE) $(KERNEL_CC) -c $< -o $@
+	$(CCACHE) $(KERNEL_CC) $(COLOR_CFLAGS) -c $< -o $@
 	$(end_step)
