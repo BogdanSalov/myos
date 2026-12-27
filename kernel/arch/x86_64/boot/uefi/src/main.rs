@@ -1,10 +1,19 @@
 #![no_main]
 #![no_std]
 
+extern crate alloc;
+
 mod enter;
 mod handoff;
+mod menu;
+mod systems;
 
 use uefi::{Status, prelude::*};
+
+/// For the menu. Nothing may be allocated or freed after ExitBootServices.
+#[global_allocator]
+static ALLOCATOR: uefi::allocator::Allocator = uefi::allocator::Allocator;
+
 // Keep the panic implementation in the UEFI executable rather than the
 // reusable library dependency. This lets the library's host unit-test harness
 // link std without a duplicate panic_impl lang item.
@@ -36,15 +45,19 @@ use veldan_uefi_x86_64::{
 
 #[entry]
 fn main() -> Status {
-    let status = prepare();
-    uefi::system::with_stdout(|console| {
-        use core::fmt::Write;
-        let _ = writeln!(console, "VeldanOS preflight: {status:?}");
-    });
-    status
+    menu::run()
 }
 
-fn prepare() -> Status {
+/// Starts the MyOS kernel through UBS. Returns only if that failed; then everything it
+/// allocated is free again.
+fn start_myos(arguments: &str) -> Status {
+    // The limits of the UBS record of the command line
+    if arguments.len() > 255 {
+        return Status::BAD_BUFFER_SIZE;
+    }
+    if !arguments.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return Status::INVALID_PARAMETER;
+    }
     let rsdp = uefi::system::with_config_table(|tables| {
         let table = tables
             .iter()
@@ -56,10 +69,6 @@ fn prepare() -> Status {
         let bytes = unsafe { core::slice::from_raw_parts(table.address.cast::<u8>(), 36) };
         veldan_uefi_x86_64::ubs::initial::checked_rsdp(bytes)
     });
-    let (args, args_len) = match veldan_uefi_x86_64::kernel_file::load_arguments() {
-        Ok(args) => args,
-        Err(status) => return status,
-    };
     let graphics = veldan_uefi_x86_64::graphics_discovery::observe();
     let kernel = match load_kernel(KERNEL_PATH) {
         Ok(kernel) => kernel,
@@ -629,7 +638,7 @@ fn prepare() -> Status {
         pat: state.pat,
         apic_id,
         rsdp,
-        arguments: &args[..args_len],
+        arguments: arguments.as_bytes(),
         graphics_present: graphics.is_some(),
         framebuffer,
     };

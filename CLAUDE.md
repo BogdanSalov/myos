@@ -1,6 +1,6 @@
 # MyOS — map for quick edits
 
-x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loader hands over to the kernel (UBS record); disk image (GPT: ESP + root) in QEMU, USB stick on real hardware.
+x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loader (boot menu; other systems start through the firmware) hands over to the kernel (UBS record); disk image (GPT: ESP + root) in QEMU, USB stick on real hardware.
 
 - **Main idea:** kernel objects behind handles (Zircon-like: channels, events, VMOs, ports, a service registry) are the system's own API, `libsys`. POSIX (fds, musl, the Linux syscall ABI) is a layer over them. Build new services and APIs on handles.
 - **Maps of the parts** are read when you work there: `kernel/CLAUDE.md` and `kernel/{mm,proc,fs,net,drivers}/CLAUDE.md`, `lib/CLAUDE.md`, `lib/libgui/CLAUDE.md`, `system/CLAUDE.md`, `apps/CLAUDE.md`. Module maps and protocols are also in the headers themselves (`gui.h`, `netd.h`, `compositor.h`, `audiod.h`, `handle.h`, `device.h`).
@@ -18,7 +18,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 
 ## Tests
 
-- While working run only what the change touches: `make test T=memtest`, `T="objtest:ports,vmo fstest"` (~5 s). `make test` = all of systest (~17 s). Once at the end, if the change can affect them: `T=all` or names of `all_tests()` in test/run.py (desktop gui gui-base net tls wifi usb usb-hid usb-root host-gui host-mm host-heap host-wifi host-files host-ext4). host-ext4 takes a minute: only for ext4.
+- While working run only what the change touches: `make test T=memtest`, `T="objtest:ports,vmo fstest"` (~5 s). `make test` = all of systest (~17 s). Once at the end, if the change can affect them: `T=all` or names of `all_tests()` in test/run.py (desktop gui gui-base boot-menu net tls wifi usb usb-hid usb-root host-gui host-mm host-heap host-wifi host-files host-ext4). host-ext4 takes a minute: only for ext4.
 - Results: `build/test/<name>.txt`, serial logs `build/test-*.log`. Scripts in `test/` can be run separately.
 - `systest` runs `system/tests/{fstest,proctest,threadtest,schedtest,memtest,ttytest,socktest,objtest,devtest,libtest}`; each has groups in `test_groups[]`, shared code is `system/tests/common/test.{h,c}`.
 - Keep tests lean: only for new kernel/protocol behavior or a fixed bug, as a check in an existing group if possible. A new group must pass alone. A new program also goes into `programs[]` of systest.c, a new script into `all_tests()`.

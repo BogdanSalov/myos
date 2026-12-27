@@ -12,7 +12,8 @@ test = false
 bench = false
 
 [dependencies]
-uefi = { version = "0.34", default-features = false }
+uefi = { version = "0.34", default-features = false, features = ["alloc"] }
+uefi-raw = { version = "0.10", default-features = false }
 
 [features]
 qemu-framebuffer = []
