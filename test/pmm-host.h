@@ -3,9 +3,6 @@
 #include <mm/mm.h>
 #include <boot_info.h>
 #include <proc/spinlock.h>
-#ifdef CACHE_SIM
-#include <valgrind/cachegrind.h>
-#endif
 
 static unsigned char refmem[2 * 1024 * 1024];
 #undef PHYS_TO_VIRT
@@ -14,8 +11,6 @@ static unsigned char refmem[2 * 1024 * 1024];
 
 extern int printf(const char *, ...);
 extern void abort(void);
-struct timestamp { long sec, ns; };
-extern int clock_gettime(int, struct timestamp *);
 
 static boot_info_t boot;
 boot_info_t *get_boot_info(void) { return &boot; }

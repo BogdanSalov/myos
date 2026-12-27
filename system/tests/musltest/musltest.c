@@ -3,7 +3,7 @@
  * what a C library made for Linux needs from the kernel
  * (initial stack and auxv, TLS, stdio over readv/writev, signals, vfork,
  * threads...), and libsys (<libsys.h>) linked into a musl program. Run by
- * systest (test_musl) with stdin/stdout on pipes:
+ * libtest with stdin/stdout on pipes:
  *     musltest arg1            the whole test; reads "1 2\n3\nline two\nrest"
  *     musltest quick           argv, environment, auxv, stdout and libsys only
  *     musltest child           exits with 42 (posix_spawn)
@@ -54,7 +54,7 @@ static void check(const char *what, int ok) {
         failed++;
 }
 
-// systest runs it with MUSLTEST=yes, argv[0] "musltest" and input on stdin;
+// libtest runs it with MUSLTEST=yes, argv[0] "musltest" and input on stdin;
 // started by hand (no MUSLTEST) those checks are skipped
 static int scripted;
 
@@ -480,7 +480,7 @@ int main(int argc, char **argv) {
     if(scripted)
         test_stdin();
     else
-        printf("-- stdin checks skipped (systest gives them their input; `musltest tty` reads three numbers)\n");
+        printf("-- stdin checks skipped (libtest gives them their input; `musltest tty` reads three numbers)\n");
     test_files();
     test_system();
     test_signals();

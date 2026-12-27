@@ -9,8 +9,8 @@ LOG=build/test-usb-root.log
 CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
 VARS=$(ls /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd 2>/dev/null | head -n 1)
 [ -n "$CODE" ] && [ -n "$VARS" ] || { echo "UEFI firmware (OVMF) not found"; exit 1; }
-# Only the groups of systest that use the disk: the rest is the same from any root
-BOOT_ARGS="autotest systest=files,spawn,exec,vfs,posix,io,tree,dynamic,mmap" bash tools/make-disk.sh "$IMG" >/dev/null
+# Only the tests that use the disk: the rest is the same from any root
+BOOT_ARGS="autotest systest=fstest;proctest:spawn,exec;memtest:mmap;libtest:dynamic" bash tools/make-disk.sh "$IMG" >/dev/null
 . tools/disk-layout.sh
 UUID=$(blkid -p -O "$((ROOT_START * 512))" -o value -s UUID "$IMG")
 bash tools/make-disk.sh build/test-usb-root-hda.img >/dev/null
@@ -21,7 +21,7 @@ timeout ${TEST_TIMEOUT:-180} ${QEMU:-qemu-system-x86_64} -m 256 -smp 2 -display 
     -device qemu-xhci,id=xhci -drive if=none,id=root,file=$IMG,format=raw \
     -device usb-storage,bus=xhci.0,drive=root,bootindex=0 -serial file:$LOG || true
 grep -aE "Root filesystem|failed|BUG:|PANIC" $LOG | head -n 5
-if grep -aq "^Root filesystem: usb0" $LOG && grep -aq "^0 tests failed" $LOG && grep -aq "init: power off" $LOG &&
+if grep -aq "^Root filesystem: usb0" $LOG && grep -aq "^systest: 0 failed" $LOG && grep -aq "init: power off" $LOG &&
    ! grep -aq "BUG:" $LOG; then
     echo "usb root test: passed (root=UUID=$UUID)"
     exit 0

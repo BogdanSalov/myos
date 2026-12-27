@@ -1,5 +1,4 @@
-/* Host regression test. Link with mt7921e_assoc.c, mt7921e_dma.c, mt7921e_scan.c and
- * mt7921e_mcu_sta.c and mt7921e_regdom.c using -ffunction-sections -fdata-sections -Wl,--gc-sections.
+/* Scanning of the MT7921 driver, run by test/wifi-host-test.sh.
  * Only the scan state and wire parsers run. The MCU transport is mocked.
  */
 #include "../kernel/drivers/net/mt7921e.c"
@@ -16,6 +15,8 @@ uint64_t clock_ns(void) { return now; }
 int sleep_ms(uint32_t ms) { now += ms * NSEC_PER_MSEC; return 0; }
 void printk(char *fmt, ...) { (void)fmt; }
 uint8_t mt7921e_mcu_scan_done_sequence(void) { return 0; }
+void netdev_event_post(netdev_t *dev, uint32_t events) { (void)dev; (void)events; }
+void mt7921e_link_heard(mt7921e_link_t *link, uint64_t at, int beacon) { (void)link; (void)at; (void)beacon; }
 
 int mt7921e_mcu_send_no_response(uint8_t command, uint8_t ext, uint8_t flags,
                                 const void *data, size_t length, uint32_t timeout) {

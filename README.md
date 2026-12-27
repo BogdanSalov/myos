@@ -29,16 +29,34 @@ Debian/Ubuntu: `clang lld llvm make nasm mtools dosfstools fdisk rsync git curl 
 
 ```bash
 make test                         # systest на 2 CPU, поділений між трьома QEMU
-make test T=systest:ports,input   # лише ці групи systest (test_groups у systest.c)
+make test T=memtest               # одна програма із systest: лише пам'ять
+make test T="objtest:ports fstest" # від першої лише названі групи (test_groups у objtest.c)
 make test T="net tls"             # окремі тести
-make test T=all                   # усі: systest, робочий стіл, мережа, Wi-Fi, USB, ext4...
+make test T=all                   # усі: systest, робочий стіл, мережа, Wi-Fi, USB, перевірки без QEMU...
 make test CPUS=4 JOBS=2           # CPU у systest; скільки CPU цього комп'ютера займати
 ```
 
 Тести йдуть по кілька одночасно, кожен у своєму QEMU з копією `build/myos.img` (`test/run.py`, там і весь список).
 Тест, що не пройшов серед інших, повторюється сам, і підсумок про це каже. Повний вивід лежить у
-`build/test/<назва>.txt`, час кожної групи — у журналах `build/test-systest-*.log`. У самій MyOS групу
-запускає `systest ports,input`, усі, крім названих, — `systest -ports,input`.
+`build/test/<назва>.txt`, час кожної групи — у журналах `build/test-systest-*.log`.
+
+`systest` запускає по черзі програми з `/system/tests`, по одній на підсистему:
+
+| Програма | Що перевіряє |
+|---|---|
+| `fstest` | файли на диску й tmpfs, посилання, монтування, канали (pipe), `poll` |
+| `proctest` | `spawn`, `fork`, `exec`, сигнали, ABI системних викликів, регістри, init |
+| `threadtest` | потоки, TLS, futex |
+| `schedtest` | годинники, таймери, планувальник і прив'язка до CPU |
+| `memtest` | `brk`, `mmap`, спільна пам'ять; `memtest bench` вимірює швидкість |
+| `ttytest` | псевдотермінали, консоль, розкладки, екран термінала |
+| `socktest` | AF_UNIX, TCP, UDP і ping на loopback, канали керування мережею |
+| `objtest` | дескриптори ядра (handles), канали, VMO, порти, процеси, суб'єкти, реєстр служб |
+| `devtest` | PCI, екран, пристрої введення, seatd, драйвери у просторі користувача, звук |
+| `libtest` | програми на musl: статичні, динамічні, C++ |
+
+У самій MyOS: `memtest` — уся програма, `memtest mmap,shm` — лише ці групи, `systest fstest memtest:mmap` — кілька
+програм, `systest -devtest` — усі, крім названих.
 
 ## Шрифти
 
@@ -280,9 +298,9 @@ mount sda2 /mnt/linux           розділ з ext4 (так само nvme0p2, u
 umount /mnt/f                   відключити (не вийде, поки там відкриті файли чи чийсь поточний каталог)
 dmesg, dmesg -l 4               журнал ядра (усі повідомлення або лише помилки й попередження)
 hexdump -n 512 /dev/sda         сирі сектори диска (/dev/<диск>, лише читання)
-systest                         перевірка системних викликів
-systest loop &                  запуск у фоні; kill <pid> — зупинити
-time systest busy 300           скільки працювала програма: real, user, sys
+systest                         усі перевірки системи (memtest, fstest... — окремі)
+sleep 100 &                     запуск у фоні; kill <pid> — зупинити
+time memtest                    скільки працювала програма: real, user, sys
 sleep 0.5                       пауза (дроби секунди, 2m, 1h)
 Ctrl+C                          зупинити програму (або весь конвеєр) на передньому плані
 Стрілки, Home/End, Delete       редагування рядка; вгору/вниз — історія, history — список
@@ -317,7 +335,7 @@ halt, reboot, clear
 | `/system/core` | що запускає сама система, але це не служби: `init`, `login`, `shell` |
 | `/system/services` | служби: `netd`, `authd`, `audiod`, `fontd`, `clipd`, `seatd`, `consoled`, `appd`, `compositor` |
 | `/system/bin` | команди: `sh`, `editor`, `ls`... |
-| `/system/tests` | тести, що працюють у MyOS: `systest`, `guitest`, `dyntest`, `cpptest`, `musltest` |
+| `/system/tests` | тести, що працюють у MyOS: `systest` і його програми (розділ «Тести»), `guitest`, `desktoptest` |
 | `/system/libs` | лінкер musl і спільні бібліотеки |
 | `/apps/<назва>` | програма з вікном і все її: `/apps/term/term`, `/apps/term/terminal.desktop` |
 | `/config/<назва>` | файли програми `<назва>`: `/config/init`, `/config/netd`, `/config/authd`, `/config/shell`; спільні — `/config/input` (розкладки), `/config/ssl`, `/config/firmware`, `/config/musl` |
@@ -503,7 +521,7 @@ make usb                       # копіює лише змінений вміс
 
 Оболонка: змінні `export NAME=value` (або `NAME=value`), `unset NAME`, `$NAME`, `$?`; `env` показує їх. Програми шукаються в каталогах `PATH`, потім у теках програм кожного диска.
 
-Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` і копіюються звідти в корінь образів дисків (`make run QEMU_NET=tap`, `make qemu-debug`) і флешки (`make usb`). Приклади: `system/bin/coreutils/*.c` (команди), `system/bin/editor/editor.c`, `system/tests/systest/systest.c`. Нова команда: файл `system/bin/coreutils/<назва>.c` і назва в `COREUTILS` у `system/bin/coreutils/build.mk`.
+Стек програми росте сам до 8 МБ, розмір виконуваного файлу до 64 МБ. Програми збираються в `build/bin/` і копіюються звідти в корінь образів дисків (`make run QEMU_NET=tap`, `make qemu-debug`) і флешки (`make usb`). Приклади: `system/bin/coreutils/*.c` (команди), `system/bin/editor/editor.c`, `system/tests/memtest/memtest.c`. Нова команда: файл `system/bin/coreutils/<назва>.c` і назва в `COREUTILS` у `system/bin/coreutils/build.mk`.
 
 ### Програми з musl
 
@@ -518,7 +536,7 @@ $CC -static-pie -fPIE -O2 prog.c -o prog     # static-pie: ядро саме к�
 $CC -O2 prog.c -o prog                       # динамічна (див. нижче)
 ```
 
-Адреси нижче 8 МБ належать ядру, тому `-static` і `-no-pie` програми `musl-clang` починає з 8 МБ, а не з типових 0x200000. Арифметику, для якої процесор не має команди (ділення 128-бітних чисел тощо), дає compiler-rt, теж із коду LLVM (`lib/compiler-rt/build.mk`). musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Перевірки: `system/tests/musltest/musltest.c` (статична й static-pie, їх запускає `systest`).
+Адреси нижче 8 МБ належать ядру, тому `-static` і `-no-pie` програми `musl-clang` починає з 8 МБ, а не з типових 0x200000. Арифметику, для якої процесор не має команди (ділення 128-бітних чисел тощо), дає compiler-rt, теж із коду LLVM (`lib/compiler-rt/build.mk`). musl не скидає буфер `stdout` перед читанням `stdin`: якщо запрошення без `\n`, перед `scanf` треба `fflush(stdout)` (так само й на Linux). Невідомий системний виклик видно в `dmesg` (`system call N not implemented`). Перевірки: `system/tests/musltest/musltest.c` (статична й static-pie, їх запускає `libtest`).
 
 Усі програми динамічні, з бібліотеками з `/system/libs`, крім двох: `init` (`/system/core/init`) і `sh` статичні (static-pie). Вони не потребують ні лінкера, ні `/system/libs`, тож система стартує до оболонки й тоді, коли цей каталог пошкоджений. Якщо `init` запущено не з кореневого диска (`root=tmpfs`, програми в `/mnt/<диск>`), він задає `LD_LIBRARY_PATH=/mnt/<диск>/system/libs`, щоб решта програм знайшла свої бібліотеки. `getuid`, `setuid` та їхню рідню в копії джерел musl замінюють файли з `lib/musl/overlay/`: uid береться з мітки суб'єкта, а не з ядра.
 
@@ -659,7 +677,7 @@ $CC -I lib/libmyos/include prog.c -L build/rootfs/system/libs -lmyos -o prog  # 
 make CC=$PWD/build/musl/musl-clang -C ../pigz pigz    # потім скопіювати pigz у /apps/pigz/
 ```
 
-Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`system/tests/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`, декодування PNG через `libimage`; її запускає `systest`.
+Лінкер можна запустити й як команду: `/system/libs/ld-musl-x86_64.so.1 /apps/prog/prog аргументи` (або `ldd`-режим: `/system/libs/ld-musl-x86_64.so.1 --list /apps/prog/prog`). Якщо програма лежить не на кореневому диску (`/mnt/sdb/apps/prog/prog`), а на корені немає `/system/libs/ld-musl-x86_64.so.1`, ядро бере лінкер з того ж диска (`/mnt/sdb/system/libs/ld-musl-x86_64.so.1`); бібліотеки ж лінкер шукає в `/system/libs` кореня (або в `LD_LIBRARY_PATH`). Тестова програма `dyntest` з бібліотеками `libdyntest.so`, `libdynplug.so` (`system/tests/dyntest/`) перевіряє бібліотеки, TLS, `dlopen`, `fork` + `exec`, декодування PNG через `libimage`; її запускає `libtest`.
 
 Де ядро робить інакше, ніж Linux, прокладка стоїть у `libmyos` або в самому ядрі: `memfd_create` (319) — виклик ядра (неназваний файл у `/dev/shm`); `TIOCSPTLCK`/`TIOCGPTLCK` для `openpty`/`unlockpt` (підлеглий термінал тут ніколи не замкнений); код `ioctl` ядро бере як 32-бітний, як Linux (musl передає `int`, і коди з бітом 31, як `TIOCGPTN`, приходили розширеними знаком). Канал реєстру служб `init` дитина отримує лише через `spawn` (`fork` + `exec` його втрачає), тому програми, що запускають інші (`env`, `time`), користуються `spawnvp` з `libmyos`.
 
@@ -688,7 +706,7 @@ $CXX -static-pie -fPIE -O2 prog.cpp -o prog    # усе всередині, бл
 
 Для чужих проєктів те саме йде в `CXX`: `CXX=$PWD/build/musl/musl-clang++`.
 
-Перевірка — `system/tests/cpptest`, її запускає `systest`.
+Перевірка — `system/tests/cpptest`, її запускає `libtest`.
 
 ### FFmpeg
 
@@ -795,7 +813,7 @@ open = any                   # хто може користуватися: syste
 
 Без IOMMU пристрій може писати в будь-яку пам'ять, тож драйверу, який керує DMA, доводиться довіряти так само, як ядру. Окремий процес захищає від збоїв його коду, а не від зловмисного драйвера.
 
-Виміряти на своїй машині: `systest drvbench` (потрібен `-device edu`).
+Виміряти на своїй машині: `devtest bench` (потрібен `-device edu`).
 
 ## Будова
 

@@ -1,6 +1,6 @@
 /*
  * Supervision of an established link (see the header). Kept apart from the
- * driver so systest runs it without the hardware.
+ * driver so test/mt7921e-wpa2-test.c runs it without the hardware.
  */
 #include <drivers/net/mt7921e_link.h>
 

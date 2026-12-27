@@ -3,7 +3,7 @@
  * what needs the system under it: exceptions (libunwind finds the tables of every
  * library with dl_iterate_phdr), threads, waiting on atomics (futex), thread_local
  * destructors, files, clocks, random numbers, and MyOS's C libraries called from C++.
- * Prints "cpptest: N failed" (systest looks for "cpptest: 0 failed")
+ * Prints "cpptest: N failed" (libtest looks for "cpptest: 0 failed")
  */
 #include <atomic>
 #include <chrono>

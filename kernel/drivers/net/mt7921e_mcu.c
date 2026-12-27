@@ -96,7 +96,7 @@ static uint16_t load_le16(const void *ptr) {
 
 /*
  * Submit a validated Connac2 CHANNEL_SWITCH request. The pure payload builder
- * lives in mt7921e_mcu_sta.c so it can be exercised by the userspace systest.
+ * lives in mt7921e_mcu_sta.c, where test/mt7921e-wpa2-test.c runs it.
  */
 int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms) {

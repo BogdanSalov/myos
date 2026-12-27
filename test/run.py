@@ -5,8 +5,9 @@ build/myos.img.
 
   make test                        systest on 2 CPUs, shared by three machines
   make test T=net                  one test; T="net tls": two
-  make test T=systest:ports,input  only these groups of systest (test_groups in
-                                   system/tests/systest/systest.c)
+  make test T=memtest              one program of systest (system/tests/<name>), or some
+  make test T="objtest:ports fstest"
+                                   of its groups (test_groups in <name>.c)
   make test T=all                  everything below
   make test CPUS=4                 another number of CPUs for systest
   make test JOBS=1                 one machine at a time (JOBS: how many CPUs of the
@@ -21,13 +22,13 @@ import argparse, os, re, shutil, subprocess, sys, threading, time
 DIR = "build/test"
 ESP = 2048 * 512            # the first partition of tools/make-disk.sh
 
-# systest in parts that take about the same time; the third has every other group, new
-# ones too. `systest: group ... took` in the logs shows the times
+# systest in parts that take about the same time; the third has every other program, new ones
+# too. `objtest: group ... took` in the logs shows the times
 SYSTEST_PARTS = {
-    "systest-1": "files,spawn,fork,ids,tls,threads,exec,vfs,posix,io,proc,tree,float,stack,signals",
-    "systest-2": "handles,kobjects,ports,handle-fd,tasks,subjects,sockets,inet,init,wpa2",
+    "systest-1": "proctest;threadtest",
+    "systest-2": "objtest;fstest",
 }
-SYSTEST_PARTS["systest-3"] = "-" + ",".join(SYSTEST_PARTS.values())
+SYSTEST_PARTS["systest-3"] = "-" + ";".join(SYSTEST_PARTS.values())
 
 class Test:
     """command: {img} = a copy of the image that boots with the words of boot added.
@@ -36,12 +37,12 @@ class Test:
     def __init__(self, command, seconds, cpus, boot=None, env=None):
         self.command, self.seconds, self.cpus, self.boot, self.env = command, seconds, cpus, boot, env or {}
 
-def systest(groups, cpus, name):
-    return Test("sh test/run-test.sh {img} uefi %d" % cpus, 17, min(cpus, 2), "autotest systest=" + groups,
+def systest(programs, cpus, name):
+    return Test("sh test/run-test.sh {img} %d" % cpus, 17, min(cpus, 2), "autotest systest=" + programs,
                 {"TEST_NAME": name})
 
 def all_tests(cpus):
-    tests = {name: systest(groups, cpus, name) for name, groups in SYSTEST_PARTS.items()}
+    tests = {name: systest(programs, cpus, name) for name, programs in SYSTEST_PARTS.items()}
     tests.update({
         "desktop":   Test("sh test/desktop-e2e-test.sh {img}", 7, 2, "desktop-test"),
         "gui":       Test("sh test/gui-e2e-test.sh {img} optimized", 10, 2, "guitest-optimized"),
@@ -56,6 +57,8 @@ def all_tests(cpus):
         "host-gui":  Test("bash test/gui-incremental-test.sh", 30, 1),
         "host-mm":   Test("sh test/mm-test.sh", 2, 1),
         "host-heap": Test("sh test/heap-test.sh", 2, 1),
+        "host-wifi": Test("sh test/wifi-host-test.sh", 3, 1),
+        "host-files": Test("sh test/files-archive-test.sh", 2, 1),
         "host-ext4": Test("bash test/ext4-test.sh", 55, os.cpu_count()),
     })
     return tests
@@ -63,17 +66,21 @@ def all_tests(cpus):
 def choose(words, cpus):
     tests = all_tests(cpus)
     chosen = {}
+    programs = []
     for word in words:
         if word == "all":
             chosen.update(tests)
         elif word == "systest":
             chosen.update((name, tests[name]) for name in SYSTEST_PARTS)
-        elif word.startswith("systest:"):
-            chosen["systest"] = systest(word[len("systest:"):], cpus, "systest")
         elif word in tests:
             chosen[word] = tests[word]
+        elif os.path.isdir("system/tests/" + word.split(":")[0]):
+            programs.append(word)
         else:
-            sys.exit("test: there is no test %s. The tests: all systest systest:GROUP,GROUP %s" % (word, " ".join(tests)))
+            sys.exit("test: there is no test %s. The tests: all systest %s, and the programs of systest: "
+                     "memtest, memtest:mmap,shm..." % (word, " ".join(tests)))
+    if programs:
+        chosen["systest"] = systest(";".join(programs), cpus, "systest")
     return chosen
 
 def make_image(name, boot):

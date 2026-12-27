@@ -1,4 +1,4 @@
-# C++ test (systest test_cpp): the C++ library in /system/libs (lib/libcxx/build.mk) and
+# C++ test (run by libtest): the C++ library in /system/libs (lib/libcxx/build.mk) and
 # MyOS's own libraries called from C++
 CXX_PROGRAMS += system/tests/cpptest
 

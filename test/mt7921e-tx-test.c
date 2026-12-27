@@ -1,6 +1,4 @@
-/* Host regression test: clang -std=gnu99 -Ikernel/include -Ikernel/include/shared
- * test/mt7921e-tx-test.c kernel/drivers/net/mt7921e_tx.c -o /tmp/mt7921e-tx-test
- */
+/* The transmit descriptors of the MT7921 driver, run by test/wifi-host-test.sh */
 #include <drivers/net/mt7921e_tx.h>
 
 #define CHECK(expr) do { if(!(expr)) return __LINE__; } while(0)

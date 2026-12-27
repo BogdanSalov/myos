@@ -1,5 +1,4 @@
-/* Host test: compile with -fno-builtin -ffunction-sections -fdata-sections
- * -Wl,--gc-sections -Ikernel/include -Ikernel/include/shared */
+/* The DMA rings of the MT7921 driver, run by test/wifi-host-test.sh */
 #include "../kernel/drivers/net/mt7921e_dma.c"
 
 #define CHECK(expr) do { if(!(expr)) return __LINE__; } while(0)
