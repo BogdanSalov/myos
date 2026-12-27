@@ -25,6 +25,7 @@
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/timer.h>
+#include <proc/props.h>
 #include <proc/spinlock.h>
 #include <shared/string.h>
 #include <kmsg.h>
@@ -295,20 +296,9 @@ static void e1000_irq(struct regs *r) {
     }
 }
 
-static void e1000_text(netdev_t *dev, textbuf_t *t) {
-    e1000_dev_t *d = (e1000_dev_t *) dev->priv;
-    tb_printf(t, "  PCI %02x:%02x.%x [%04x:%04x], ", d->pci->bus, d->pci->dev, d->pci->func,
-              d->pci->vendor, d->pci->device);
-    if(d->vector)
-        tb_printf(t, "MSI vector 0x%x, %lu interrupts\n", d->vector, (unsigned long) d->irqs);
-    else
-        tb_printf(t, "no MSI: polled\n");
-}
-
 static const netdev_ops_t e1000_ops = {
     .xmit = e1000_xmit,
     .poll = e1000_poll,
-    .text = e1000_text,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -455,6 +445,25 @@ static int e1000_probe(pci_dev_t *dev, const pci_id_t *id) {
     return 0;
 }
 
+static void e1000_inspect(pci_dev_t *pci, props_t *p) {
+    for(int i = 0; i < ncards; i++) {
+        e1000_dev_t *d = cards[i];
+        if(d->pci != pci)
+            continue;
+        prop_text(p, "interface", "%s", d->dev.name);
+        prop_flag(p, "link", d->dev.carrier);
+        prop_interrupts(p, "MSI", d->vector, d->irqs);
+        prop_hex(p, "CTRL", rd32(d, E1000_CTRL));
+        prop_hex(p, "STATUS", rd32(d, E1000_STATUS));
+        prop_hex(p, "RCTL", rd32(d, E1000_RCTL));
+        prop_hex(p, "TCTL", rd32(d, E1000_TCTL));
+        prop_number(p, "receive head", rd32(d, E1000_RDH));
+        prop_number(p, "receive tail", rd32(d, E1000_RDT));
+        prop_number(p, "transmit head", rd32(d, E1000_TDH));
+        prop_number(p, "transmit tail", rd32(d, E1000_TDT));
+    }
+}
+
 static const pci_id_t e1000_ids[] = {
     PCI_DEVICE_ID(0x8086, 0x100E),      // 82540EM (QEMU e1000, VirtualBox)
     PCI_DEVICE_ID(0x8086, 0x100C),      // 82544GC (QEMU e1000-82544gc)
@@ -467,6 +476,7 @@ static pci_driver_t e1000_driver = {
     .name = "e1000",
     .ids = e1000_ids,
     .probe = e1000_probe,
+    .inspect = e1000_inspect,
 };
 
 void e1000_init() {

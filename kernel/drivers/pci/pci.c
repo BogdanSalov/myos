@@ -663,3 +663,11 @@ int pci_register_driver(pci_driver_t *drv) {
     }
     return taken;
 }
+
+const pci_driver_t *pci_driver_of(const pci_dev_t *d) {
+    const char *name = d->driver;
+    for(pci_driver_t *drv = drivers; drv && name; drv = drv->next)
+        if(drv->name == name)
+            return drv;
+    return NULL;
+}

@@ -23,11 +23,14 @@
 #include <proc/hobjects.h>
 #include <proc/hwdev.h>
 #include <proc/info.h>
+#include <proc/latency.h>
 #include <proc/mutex.h>
 #include <proc/proc.h>
+#include <proc/props.h>
 #include <proc/sched.h>
 #include <proc/subject.h>
 #include <proc/task.h>
+#include <proc/waits.h>
 #include <shared/errno.h>
 #include <shared/handle.h>
 
@@ -49,6 +52,9 @@ static void system_info(info_buf_t *b) {
     i->page_size = PAGE_SIZE;
     i->processes = (uint32_t) get_nproc();
     i->threads = (uint32_t) get_nthreads();
+    sched_load(i->load);
+    i->last_pid = thread_last_id();
+    i->boot_time = (clock_realtime_ns() - clock_ns()) / NSEC_PER_SEC;
 }
 
 void memory_info(info_buf_t *b) {
@@ -131,6 +137,9 @@ static const topic_t topics[] = {
     {MX_INFO_PROCESS, H_TYPE_PROCESS, .object = task_process_info},
     {MX_INFO_PROCESS_STATUS, H_TYPE_PROCESS, .process = process_status},
     {MX_INFO_PROCESS_THREADS, H_TYPE_PROCESS, .list = 1, .process = process_threads},
+    {MX_INFO_PROCESS_TIMES, H_TYPE_PROCESS, .list = 1, .process = process_times},
+    {MX_INFO_PROCESS_PATH, H_TYPE_PROCESS, .list = 1, .process = process_path},
+    {MX_INFO_PROCESS_ARGS, H_TYPE_PROCESS, .list = 1, .process = process_args},
     {MX_INFO_PROCESS_HANDLES, H_TYPE_PROCESS, .list = 1, .process = process_handles},
     {MX_INFO_PROCESS_MAPS, H_TYPE_PROCESS, .list = 1, .process = process_maps},
     {MX_INFO_PROCESS_FILES, H_TYPE_PROCESS, .list = 1, .process = process_files},
@@ -157,6 +166,10 @@ static const topic_t topics[] = {
     {MX_INFO_USB_DEVICES, H_TYPE_SYSTEM, .list = 1, .system = usb_devices_list},
     {MX_INFO_FIRMWARE_TABLES, H_TYPE_SYSTEM, .list = 1, .system = acpi_tables_list},
     {MX_INFO_LOG, H_TYPE_SYSTEM, .list = 1, .system = log_text},
+    {MX_INFO_WAITS, H_TYPE_SYSTEM, .list = 1, .system = waits_list},
+    {MX_INFO_WAIT_OBJECTS, H_TYPE_SYSTEM, .list = 1, .system = wait_objects_list},
+    {MX_INFO_LATENCY, H_TYPE_SYSTEM, .list = 1, .system = latency_list},
+    {MX_INFO_DRIVER_STATE, H_TYPE_SYSTEM, .list = 1, .system = driver_state_list},
 };
 
 static const topic_t *find_topic(uint32_t topic) {

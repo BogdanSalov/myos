@@ -5,7 +5,7 @@
 
 /*
  * Clocks and timers of the Linux calls (kernel/arch/x86_64/syscall.c). They have nanosecond resolution when the kernel has a TSC
- * or an HPET clock source (/proc/timer tells)
+ * or an HPET clock source (MX_INFO_TIMER tells)
  */
 #define CLOCK_REALTIME              0   // since 1970 (the date of the RTC at boot)
 #define CLOCK_MONOTONIC             1   // since boot, never goes back

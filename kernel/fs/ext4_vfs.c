@@ -319,7 +319,7 @@ static int claim(ext4_mnt_t *e) {
         e->next = mounted;
         mounted = e;
         v->dev->volumes++;
-        if(v->dev->fsname[0] == 0)      // for /proc/disks; FAT puts its own there
+        if(v->dev->fsname[0] == 0)      // for MX_INFO_DISKS; FAT puts its own there
             strcpy(v->dev->fsname, v->part ? "ext4*" : "ext4");
     }
     mutex_unlock(&mounted_lock);

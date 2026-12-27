@@ -10,7 +10,7 @@
 #include <types.h>
 #include <proc/waitq.h>
 
-typedef struct {
+typedef struct mutex {
     spinlock_t lock;        // the fields below
     volatile int locked;
     volatile int owner;     // pid of the owner thread

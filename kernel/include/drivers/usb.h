@@ -9,7 +9,6 @@
  */
 
 #include <types.h>
-#include <fs/textbuf.h>
 #include <proc/mutex.h>
 
 // Speeds (the xHCI default Protocol Speed IDs)
@@ -102,7 +101,7 @@ typedef struct usb_device {
     void *priv;             // data of the class driver
     char name[16];          // "1-3": controller-port
     char product_str[48], maker_str[48];
-    // The first interfaces (for /proc/usb)
+    // The first interfaces (for MX_INFO_USB_DEVICES)
     uint8_t n_ifaces;
     uint8_t if_class[USB_MAX_INTERFACES], if_subclass[USB_MAX_INTERFACES], if_protocol[USB_MAX_INTERFACES];
 } usb_device_t;
@@ -187,7 +186,6 @@ int usb_parse_endpoint(const uint8_t *iface, int len, int *pos, usb_endpoint_t *
 usb_endpoint_t *usb_get_endpoint(usb_device_t *d, uint8_t addr);
 
 const char *usb_speed_name(int speed);
-void usb_device_text(textbuf_t *t, usb_device_t *d);
 struct info_buf;
 void usb_device_info(struct info_buf *b, usb_device_t *d);  // its record of MX_INFO_USB_DEVICES
 
@@ -198,15 +196,12 @@ void usb_init();
 void usb_start();
 // 1 once the "usb" thread runs (after the root filesystem is mounted)
 int usb_running();
-// /proc/usb
-void usb_text(textbuf_t *t);
 // Class drivers
 void usb_storage_init();
-void usb_storage_text(textbuf_t *t);    // for /proc/disks
+void usb_storage_inspect(struct info_buf *b);   // the drives, for MX_INFO_DRIVER_STATE
 void usb_hid_init();
 // The host controller driver
 void xhci_init();
-void xhci_text(textbuf_t *t);
 void usb_devices_list(struct info_buf *b);  // MX_INFO_USB_DEVICES
 void xhci_hotplug_main();
 void xhci_io_main();

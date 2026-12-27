@@ -23,6 +23,10 @@
 // time get different ids). Ids are never reused
 static int next_pid = 2;
 
+int thread_last_id() {
+    return __atomic_load_n(&next_pid, __ATOMIC_RELAXED) - 1;
+}
+
 // A time slice: what a thread runs before others of its CPU get their turn
 #define SLICE_MS    10
 

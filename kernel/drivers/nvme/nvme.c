@@ -16,6 +16,7 @@
  */
 
 #include <kmsg.h>
+#include <proc/props.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/percpu.h>
@@ -862,6 +863,40 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     return 0;
 }
 
+static void inspect(pci_dev_t *pci, props_t *p) {
+    static const char *states[] = {"live", "resetting", "doesn't work any more"};
+    nvme_ctrl_t *c = ctrls;
+    while(c < ctrls + nctrls && c->pci != pci)
+        c++;
+    if(c == ctrls + nctrls)
+        return;
+    prop_text(p, "model", "%s", c->model);
+    prop_text(p, "serial", "%s", c->serial);
+    prop_text(p, "firmware", "%s", c->firmware);
+    prop_text(p, "version", "%u.%u", c->version >> 16, (c->version >> 8) & 0xFF);
+    prop_text(p, "state", "%s", states[c->state]);
+    prop_number(p, "resets", c->resets);
+    prop_number(p, "namespaces", c->nn);
+    prop_number(p, "command size, KB", c->max_transfer / 1024);
+    prop_flag(p, "write cache", c->write_cache);
+    prop_hex(p, "CSTS", rd32(c, REG_CSTS));
+    for(int i = 0; i < c->nio; i++) {
+        queue_t *q = &c->io[i];
+        prop_part(p, "queue %d", i);
+        prop_number(p, "size", SLOTS);
+        prop_number(p, "in flight", (uint64_t) (SLOTS - __builtin_popcount(__atomic_load_n(&q->free, __ATOMIC_RELAXED))));
+        prop_interrupts(p, c->msix ? "MSI-X" : "MSI", q->vector, q->irqs);
+    }
+    for(int i = 0; i < nns; i++) {
+        if(nss[i].ctrl != c)
+            continue;
+        prop_part(p, "%s", devs[i].mount);
+        prop_number(p, "namespace", nss[i].nsid);
+        prop_number(p, "blocks", nss[i].blocks);
+        prop_number(p, "block size", nss[i].block_size);
+    }
+}
+
 static const pci_id_t nvme_ids[] = {
     PCI_CLASS_ID(0x01, 0x08, 0x02),
     PCI_ID_END
@@ -871,33 +906,10 @@ static pci_driver_t nvme_driver = {
     .name = "nvme",
     .ids = nvme_ids,
     .probe = setup_controller,
+    .inspect = inspect,
 };
 
 void nvme_init() {
     pci_register_driver(&nvme_driver);
 }
 
-/**
- * Text of /proc/disks for the NVMe disks
- */
-void nvme_text(textbuf_t *t) {
-    for(int i = 0; i < nctrls; i++) {
-        nvme_ctrl_t *c = &ctrls[i];
-        tb_printf(t, "NVMe controller %02x:%02x.%x: %s, serial %s, firmware %s, version %u.%u, %u namespace%s\n",
-                  c->pci->bus, c->pci->dev, c->pci->func, c->model, c->serial, c->firmware, c->version >> 16,
-                  (c->version >> 8) & 0xFF, c->nn, c->nn == 1 ? "" : "s");
-        uint64_t irqs = 0;
-        for(int k = 0; k < c->nio; k++)
-            irqs += c->io[k].irqs;
-        tb_printf(t, "  %d queue%s of %d commands, up to %u KB each, %s, %u resets%s\n", c->nio, c->nio == 1 ? "" : "s",
-                  SLOTS, c->max_transfer / 1024, c->write_cache ? "write cache" : "no write cache", c->resets,
-                  c->state == CTRL_DEAD ? ", doesn't work any more" : "");
-        if(c->io[0].vector)
-            tb_printf(t, "  interrupts: %s, %lu received\n", c->msix ? "MSI-X" : "MSI", (unsigned long) irqs);
-        else
-            tb_printf(t, "  interrupts: none (polled)\n");
-    }
-    for(int i = 0; i < nns; i++)
-        tb_printf(t, "  %s: namespace %u, %lu blocks of %u bytes\n", devs[i].mount, nss[i].nsid,
-                  (unsigned long) nss[i].blocks, nss[i].block_size);
-}

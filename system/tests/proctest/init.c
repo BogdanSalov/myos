@@ -19,12 +19,12 @@ void test_init(void) {
     char path[64];
     read_text("/proc/1/status", buf, sizeof(buf));
     check("init: pid 1 is the program init, leads session 1",
-          strstr(buf, "init") && strstr(buf, "Type:           program") && number_after(buf, "Pgid:") == 1);
+          strstr(buf, "Name:\tinit\n") && strstr(buf, "VmSize:") && getpgid(1) == 1 && getsid(1) == 1);
     int alive = kill(1, SIGKILL) == 0 && kill(1, SIGHUP) == 0 && kill(1, SIGINT) == 0;
     msleep(100);
     read_text("/proc/1/status", buf, sizeof(buf));
     check("init: SIGKILL and the signals it doesn't catch don't end it",
-          alive && strstr(buf, "Type:           program") && !strstr(buf, "State:          stopped"));
+          alive && strstr(buf, "VmSize:") && !strstr(buf, "State:\tZ"));
 
     // A child whose parent ended belongs to init, which removes it when it ends
     int p[2], g = 0;

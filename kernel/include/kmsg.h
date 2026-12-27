@@ -4,7 +4,7 @@
 #include <types.h>
 
 /*
- * Kernel log: every printk message goes to a ring buffer (read with /proc/kmsg,
+ * Kernel log: every printk message goes to a ring buffer (read with MX_INFO_LOG,
  * the dmesg program) and to the serial port COM1. Only the important ones
  * (level <= console_loglevel) are also printed on the screen.
  *

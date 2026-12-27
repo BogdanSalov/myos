@@ -69,7 +69,7 @@ static sigsrc_t ready_src = SIGSRC_INIT("random source");  // /dev/random
 // CPU random number instructions (CPUID 1 ECX 30, 7 EBX 18)
 static int has_rdrand, has_rdseed, trust_cpu = 1;
 
-// /proc/random
+// MX_INFO_RANDOM
 static struct {
     uint64_t reseeds, extracts;
     uint64_t cpu_words;             // RDSEED/RDRAND words mixed

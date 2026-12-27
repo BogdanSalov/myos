@@ -8,7 +8,7 @@ LIBSYS_OBJ := $(patsubst lib/libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
 LIBSYS_CHECK := $(MUSL_OBJ)/lib/libsys/abi-check.o
 LIBSYS_CFLAGS := --target=$(ARCH_TRIPLE) -std=gnu99 $(OPT_CFLAGS) -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin -nostdlibinc \
 	-fPIC -fno-stack-protector -fno-common \
-	-fno-asynchronous-unwind-tables -MMD -MP -I lib/libsys/include -idirafter kernel/include/shared
+	-fno-asynchronous-unwind-tables -MD -MP -I lib/libsys/include -idirafter kernel/include/shared
 
 LIBSYS_CC = $(CLANG) $(LIBSYS_CFLAGS)
 $(BUILD)/libsys/%.o: lib/libsys/src/%.c $$(call command_changed,$$(LIBSYS_CC))

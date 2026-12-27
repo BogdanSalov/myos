@@ -12,6 +12,7 @@
  * APIC id): they may arrive between the entry and the swapgs.
  */
 #include <arch/x86_64/tss.h>
+#include <proc/latency.h>
 #include <shared/sched.h>
 
 struct thread;
@@ -39,6 +40,7 @@ typedef struct cpu {
     uint64_t ipis;
     uint64_t next_event;        // when the timer fires (ns, 0: not set)
     uint64_t idle_ns;           // time in the idle process
+    uint64_t user_ns, sys_ns;   // in programs, in the kernel
     uint64_t last_account;      // ns of the last CPU time accounting
     uint64_t wd_last_irqs;
     int wd_stuck;
@@ -88,12 +90,14 @@ typedef struct cpu {
     volatile int need_resched;  // switch at the next chance (sched_setaffinity)
     volatile uint64_t alarm_next;   // first alarm of the processes whose alarm_cpu is this one
     uint64_t last_balance;      // ns of the last periodic balancing
-    uint64_t nr_switches;       // statistics for /proc/sched
+    uint64_t nr_switches;       // statistics (MX_INFO_CPUS)
     uint64_t nr_pulled;         // threads this CPU took from another queue
     uint64_t nr_pushed;         // threads sent to another CPU (hyper-threading, affinity)
     uint64_t nr_wakeups;
     // Interrupts handled per vector (kernel/arch/x86_64/timer.c, /proc/interrupts)
     uint64_t vec_irqs[256];
+    // Written by this CPU with the interrupts off (kernel/proc/latency.c)
+    latency_t wakeups, interrupts;
     // Interrupt timings on their way to the entropy pool (kernel/drivers/random/random.c)
     uint64_t rnd_fast[4];
     uint32_t rnd_count;

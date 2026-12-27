@@ -203,7 +203,9 @@ typedef struct vfile {
     // read from the disk, and how many at once
     uint64_t ra_next, ra_pages;
     void *priv;                 // per open data of the driver (procfs: the text)
-    char *dpath;                // VFS_DIR: the normalized path (getdents, *at calls)
+    // The normalized path it was opened by, NULL: it has none (pipe, socket). A directory
+    // always has one (getdents, *at calls)
+    char *path;
 } vfile_t;
 
 typedef struct fs_type {

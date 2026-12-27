@@ -72,11 +72,11 @@ static int at_path(int dirfd, uint64_t upath, char *out, int allow_empty) {
         vfile_t *f = fd_get(cur(), dirfd);
         if(f == NULL)
             return -EBADF;
-        if(!(f->mode & VFS_DIR) || f->dpath == NULL) {
+        if(!(f->mode & VFS_DIR)) {
             fd_put(f);
             return -ENOTDIR;
         }
-        strcpy(base, f->dpath);
+        strcpy(base, f->path);
         fd_put(f);
     }
     if(!vfs_make_path(base, buf, out))
@@ -466,12 +466,12 @@ uint64_t sys_fchdir(uint64_t fd) {
     if(f == NULL)
         return E(EBADF);
     int r = 0;
-    if(!(f->mode & VFS_DIR) || f->dpath == NULL)
+    if(!(f->mode & VFS_DIR))
         r = -ENOTDIR;
-    else if(strlen(f->dpath) >= PROC_PATH_LEN)
+    else if(strlen(f->path) >= PROC_PATH_LEN)
         r = -ENAMETOOLONG;
     else
-        strcpy(cur()->cwd, f->dpath[0] ? f->dpath : "/");
+        strcpy(cur()->cwd, f->path[0] ? f->path : "/");
     fd_put(f);
     return R(r);
 }

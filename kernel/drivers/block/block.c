@@ -8,10 +8,12 @@
  * keeps its metadata itself, they go past it.
  */
 
+#include <arch/x86_64/clock.h>
 #include <proc/spinlock.h>
 #include <drivers/block.h>
 #include <mm/kheap.h>
 #include <proc/info.h>
+#include <proc/sched.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <kmsg.h>
@@ -187,6 +189,14 @@ static int single(device_t *dev, uint64_t lba, uint8_t *in, const uint8_t *out) 
     return 0;
 }
 
+static void count_time(device_t *dev, int write, uint64_t start, uint64_t lba) {
+    uint64_t now = clock_ns();
+    thread_t *t = get_cur_thread();
+    uint64_t f = spin_lock_irqsave(&dev->latency_lock);
+    latency_add(&dev->latency[write], now - start, now, t ? t->pid : 0, lba);
+    spin_unlock_irqrestore(&dev->latency_lock, f);
+}
+
 /**
  * Reads into in or writes from out (the other one is NULL)
  */
@@ -196,6 +206,7 @@ static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, co
         mutex_lock(dev->io_lock);
     while(count > 0 && r == 0) {
         uint32_t n = 1;
+        uint64_t start = clock_ns();
         count_request(out ? &stats.writes : &stats.reads);
         if(multi) {
             n = dev->max_multi && count > dev->max_multi ? dev->max_multi : count;
@@ -204,6 +215,7 @@ static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, co
         } else {
             r = single(dev, lba, in, out);
         }
+        count_time(dev, out != NULL, start, lba);
         lba += n;
         count -= n;
         if(out)

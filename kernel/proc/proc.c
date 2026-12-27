@@ -397,6 +397,24 @@ static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const 
     return r;
 }
 
+static proc_start_t *remember_start(const char *path, char **args, int *lens, int n) {
+    uint32_t path_len = (uint32_t) strlen(path), args_len = 0;
+    for(int i = 0; i < n; i++)
+        args_len += (uint32_t) lens[i] + 1;
+    proc_start_t *s = kmalloc(sizeof(*s) + path_len + args_len);
+    if(s == NULL)
+        return NULL;
+    *s = (proc_start_t) {.refs = 1, .path_len = path_len, .args_len = args_len};
+    memcpy(s->text, path, path_len);
+    char *to = s->text + path_len;
+    for(int i = 0; i < n; i++) {
+        memcpy(to, args[i], (size_t) lens[i]);
+        to[lens[i]] = 0;
+        to += lens[i] + 1;
+    }
+    return s;
+}
+
 /**
  * Loads the program path into a new address space: image, stack with the arguments
  * and the environment (see build_stack), an empty heap. May sleep. 0, or
@@ -420,6 +438,7 @@ static int program_load(program_t *pr, char *path, char **args, int *lens, int n
         m->heap = m->heap_limit = m->stack_top + PAGE_SIZE;
         r = m->heap + USER_HEAP_MAX > MMAP_BASE ? -ENOEXEC :
             build_stack(pr, image, file_size, path, args, lens, n, env);
+        pr->as->start = remember_start(path, args, lens, n);
     }
     free_elf_file(image, file_size);
     if(r < 0)

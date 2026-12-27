@@ -96,8 +96,8 @@ static void test_mmap(void) {
     check("mmap: write and read 8MB", same && s0.free_kb - s2.free_kb >= 8 * 1024);
     static char st[1024];
     read_text("/proc/self/status", st, sizeof(st));
-    check("/proc/self/maps, status Mapped: the touched pages",
-          count_maps(p, 8 * MB) == 1 && number_after(st, "Mapped:") >= 8 * 1024);
+    check("/proc/self/maps, VmRSS in status: the touched pages",
+          count_maps(p, 8 * MB) == 1 && number_after(st, "VmRSS:") >= 8 * 1024);
     check("munmap", munmap(p, 8 * MB) == 0);
     mem_settled(&s0, &s2);
     check("munmap gives the memory back", nothing_lost(&s0, &s2));
@@ -219,9 +219,9 @@ static void test_mmap(void) {
         check("munmap writes to the file", file_is("/tmp/mmap.txt", "Hello Mmap"));
     }
     remove("/tmp/mmap.txt");
-    static char mi[2048];
-    read_text("/proc/meminfo", mi, sizeof(mi));
-    long cached = number_after(mi, "PageCache:");
+    mx_memory_info_t mi;
+    mem_info(&mi);
+    uint64_t cached = mi.page_cache_kb;
     // The same on the disk (FAT): a page written back in the middle of a cluster chain
     char *big = malloc(10000);
     memset(big, '.', 9999);
@@ -242,11 +242,11 @@ static void test_mmap(void) {
     char *pa = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
     char *pb = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 4096);
     close(fd);
-    read_text("/proc/meminfo", mi, sizeof(mi));
+    mem_info(&mi);
     if(pa != MAP_FAILED)
         pa[5000 - 4096] = 'P';
     check("private mappings of a FAT file: from the page cache, a write copies the page",
-          pa != MAP_FAILED && pb != MAP_FAILED && number_after(mi, "PageCache:") >= cached + 4 &&
+          pa != MAP_FAILED && pb != MAP_FAILED && mi.page_cache_kb >= cached + 4 &&
           pa[5000 - 4096] == 'P' && pb[5000 - 4096] == 'F' && file_is("/mmapfat.txt", big));
     write_file("/mmapfat.txt", "changed");
     fd = open("/mmapfat.txt", O_RDONLY);

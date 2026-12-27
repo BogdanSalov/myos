@@ -43,7 +43,6 @@ static const struct {
     void (*gen)(textbuf_t *t);
 } files[] = {
     {"dev", netdev_text_dev},
-    {"nic", netdev_text_nic},
     {"arp", arp_text},
     {"route", ip_route_text},
     {"udp", udp_text},

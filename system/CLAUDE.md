@@ -27,6 +27,6 @@ pid 1, reads `/config/init/init.cfg` (format explained in it; `init -n [mode]` =
 
 ## Commands
 
-`bin/sh/sh.c` (pipes, redirections, jobs, no `;` `&&` `||`; passes the registry on through `spawn_handles`), `bin/coreutils/*.c` (util.h), `bin/editor`, `bin/git` (port; `alias.c` instead of links, FAT has none).
+`bin/sh/sh.c` (pipes, redirections, jobs, no `;` `&&` `||`; passes the registry on through `spawn_handles`), `bin/coreutils/*.c` (util.h), `bin/diag` (all analysis of the kernel's state: `waits.c` deadlocks, `usage.c` time, leaks, latencies, `machine.c` hardware), `bin/editor`, `bin/git` (port; `alias.c` instead of links, FAT has none).
 
 A name of a program is looked up with `find_program` (libmyos): a directory stands for the program in it (`term` → `/apps/term/term`); execvp doesn't do that.

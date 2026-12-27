@@ -16,6 +16,7 @@
 #include <mm/pagecache.h>
 #include <proc/info.h>
 #include <proc/mutex.h>
+#include <proc/sched.h>
 #include <proc/subject.h>
 #include <proc/waitq.h>
 #include <proc/proc.h>
@@ -1070,7 +1071,7 @@ static int change_file(vfile_t *f, const change_t *c) {
     if(!keeps(vn, c))
         return VFS_OK;      // (a pipe or a socket: not through the lock of its mount)
     int allowed = !subject_current() || (f->mode & VFS_WRITE) ||
-                  (f->dpath && subject_path_check(f->dpath, H_SUBJECT_PATH_WRITE) == 0);
+                  ((f->mode & VFS_DIR) && subject_path_check(f->path, H_SUBJECT_PATH_WRITE) == 0);
     mutex_lock(vn->mnt->lock);
     int r = change_vnode(vn, c, allowed);
     mutex_unlock(vn->mnt->lock);
@@ -1316,23 +1317,29 @@ static const kobject_ops_t file_obj_ops = {
     .describe = file_describe,
 };
 
+// A zeroed vfile_t with its path (or NULL) in the same block
+static vfile_t *file_new(const char *path) {
+    size_t len = path ? strlen(path) + 1 : 0;
+    vfile_t *f = kmalloc(sizeof(vfile_t) + len);
+    if(f == NULL)
+        return NULL;
+    memset(f, 0, sizeof(vfile_t));
+    if(path)
+        f->path = memcpy(f + 1, path, len);
+    return f;
+}
+
 /**
  * A new open directory on vn (referenced, the caller's reference goes to it)
  */
 static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
-    vfile_t *f = kmalloc(sizeof(vfile_t));
-    char *dp = kmalloc(strlen(p) + 1);
-    if(f == NULL || dp == NULL) {
-        kfree(f);
-        kfree(dp);
+    vfile_t *f = file_new(p);
+    if(f == NULL) {
         *err = VFS_ENOMEM;
         return NULL;
     }
-    memset(f, 0, sizeof(vfile_t));
-    strcpy(dp, p);
     f->vn = vn;
     f->mode = VFS_READ | VFS_DIR | ((flags & O_NONBLOCK) ? VFS_NONBLOCK : 0);
-    f->dpath = dp;
     f->pos_lock = (mutex_t) MUTEX_INIT;
     kobj_init(&f->obj, H_TYPE_FD, &file_obj_ops, 0);
     *err = VFS_OK;
@@ -1450,10 +1457,9 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
                 r = vn->ops->truncate ? vn->ops->truncate(vn, 0) : VFS_EACCES;
                 pagecache_invalidate(vn);
             }
-            if(r == VFS_OK && (f = kmalloc(sizeof(vfile_t))) == NULL)
+            if(r == VFS_OK && (f = file_new(p)) == NULL)
                 r = VFS_ENOMEM;
             if(r == VFS_OK) {
-                memset(f, 0, sizeof(vfile_t));
                 f->vn = vn;
                 f->mode = m_flags;
                 if(vn->fops->open)
@@ -1526,12 +1532,11 @@ vfile_t *vfs_open(const char *path, const char *mode, int *err) {
  */
 vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err) {
     mount_t *m = vn->mnt;
-    vfile_t *f = kmalloc(sizeof(vfile_t));
+    vfile_t *f = file_new(NULL);
     if(f == NULL) {
         *err = VFS_ENOMEM;
         return NULL;
     }
-    memset(f, 0, sizeof(vfile_t));
     f->vn = vn;
     f->mode = mode;
     mutex_lock(m->lock);
@@ -1574,7 +1579,6 @@ static void file_destroy(kobject_t *o) {
     mutex_unlock(m->lock);
     if(released && !(f->mode & VFS_DIR))
         released(f);
-    kfree(f->dpath);
     kfree(f);
 }
 
@@ -1879,7 +1883,7 @@ int vfs_fstat(vfile_t *f, vfs_stat_t *st) {
     if(vn->mnt == vdir_mnt) {
         st->type = FS_DIR;
         st->mode = S_IFDIR | 0755;
-        st->ino = path_ino(f->dpath ? f->dpath : "");
+        st->ino = path_ino(f->path);
         return VFS_OK;
     }
     int lock = vn->ops && vn->ops->stat;
@@ -1942,6 +1946,7 @@ void vfs_sync_all(int how) {
 static void sync_main() {
     while(1) {
         sleep_ms(VFS_TICK_MS);
+        sched_load_sample();        // (wants a thread that wakes every 5 s)
         sync_mounts(VFS_SYNC_TICK, 0);
     }
 }
@@ -1956,15 +1961,15 @@ void vfs_sync_start() {
 int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
     if(f == NULL)
         return -EBADF;
-    if(!(f->mode & VFS_DIR) || f->dpath == NULL)
+    if(!(f->mode & VFS_DIR))
         return VFS_ENOTDIR;
     if(f->vn->removed)
         return VFS_ENOENT;      // there may be a new directory with its name
     if(pos >= 2) {
         mount_t *m = f->vn->mnt;
         int r;
-        if(m == vdir_mnt || has_mounts_inside(f->dpath)) {
-            r = readdir_path(f->dpath, pos - 2, out);
+        if(m == vdir_mnt || has_mounts_inside(f->path)) {
+            r = readdir_path(f->path, pos - 2, out);
         } else if(f->vn->ops->readdir == NULL) {
             r = VFS_ENOTDIR;
         } else {
@@ -1981,7 +1986,7 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
     out->is_dir = 1;
     out->mode = S_IFDIR | 0755;
     char p[VFS_PATH_LEN];
-    strcpy(p, f->dpath);
+    strcpy(p, f->path);
     if(pos == 1 && strlen(p) + 3 < VFS_PATH_LEN) {
         strcat(p, "/..");
         vfs_normalize_path(p);

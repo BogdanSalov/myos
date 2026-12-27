@@ -1194,6 +1194,62 @@ static void test_inspect_threads(void) {
     check("inspect: a second thread blocked on a mutex waits on a futex", futex);
 }
 
+static void *inspect_waits_for(void *event) {
+    mx_object_wait_one(*(mx_handle_t *) event, MX_SIGNAL_SIGNALED, MX_TIME_INFINITE, NULL);
+    return NULL;
+}
+
+// What a thread waits for and where its time goes; the event it waits for is in the list
+static void test_inspect_waits(void) {
+    mx_handle_t ev = new_event();
+    mx_object_info_t info;
+    mx_object_get_info(ev, &info);
+    pthread_t t;
+    pthread_create(&t, NULL, inspect_waits_for, &ev);
+    sleep_ms(50);
+    uint32_t n, no, nt = 0;
+    mx_wait_record_t *w = system_records(MX_INFO_WAITS, &n);
+    mx_wait_object_record_t *o = system_records(MX_INFO_WAIT_OBJECTS, &no);
+    int tid = 0, object = 0;
+    for(uint32_t i = 0; i < n; i++)
+        if(w[i].pid == getpid() && strcmp(w[i].what, "handles") == 0 && w[i].objects == 1 && w[i].timeout_ms == -1 &&
+           w[i].stack[0][0])
+            tid = w[i].tid;
+    for(uint32_t i = 0; i < no; i++)
+        object |= o[i].tid == tid && o[i].koid == info.koid && o[i].signals == MX_SIGNAL_SIGNALED;
+    check("inspect: what a thread waits for, with its stack", tid && object);
+    free(w);
+    free(o);
+    static mx_thread_times_record_t times[16];
+    int slept = 0;
+    query_process(0, MX_INFO_PROCESS_TIMES, times, sizeof(times), &nt);
+    for(uint32_t i = 0; i < nt; i++)
+        slept |= times[i].tid == tid && times[i].sleep_ns[MX_WAIT_MESSAGE] >= 20000000;
+    check("inspect: the time it waited", slept);
+    mx_object_signal(ev, 0, MX_SIGNAL_SIGNALED);
+    pthread_join(t, NULL);
+    mx_handle_close(ev);
+
+    // Two processes that each wait for a message of the other: diag finds them
+    mx_handle_t a[2], b[2], p1 = 0, p2 = 0;
+    new_channel(0, a);
+    new_channel(0, b);
+    mx_handle_t first[2] = {a[0], b[1]}, second[2] = {b[0], a[1]};
+    char *listen[] = {test_self, "htask", "listen", NULL};
+    mx_process_spawn(test_self, listen, NULL, first, 2, 0, &p1);
+    mx_process_spawn(test_self, listen, NULL, second, 2, 0, &p2);
+    sleep_ms(50);
+    static char out[8192];
+    char *diag[] = {"/system/bin/diag", "waits", "1", NULL};
+    int stuck = run_output(diag, NULL, out, sizeof(out));
+    char *found = strstr(out, "nothing can wake them");
+    check("inspect: diag finds processes that block each other", stuck == 1 && found && strstr(found, "channel"));
+    mx_process_kill(p1);
+    mx_process_kill(p2);
+    mx_handle_close(p1);
+    mx_handle_close(p2);
+}
+
 void test_inspect(void) {
     test_query();
     test_inspect_threads();
@@ -1318,6 +1374,7 @@ void test_inspect(void) {
             all = 0;
     }
     check("inspect: the handles command", all);
+    test_inspect_waits();
 }
 
 /*

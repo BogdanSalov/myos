@@ -133,6 +133,8 @@ int mode_htask(int argc, char **argv) {
         while(1)
             sleep_ms(1000);
     }
+    if(strcmp(mode, "listen") == 0)
+        return h_wait_one(mx_startup_handle(0), H_SIGNAL_READABLE, H_TIMEOUT_INFINITE, NULL) == 0 ? 0 : 5;
     if(strcmp(mode, "boot") == 0)
         return child_boot();
     if(strcmp(mode, "fds") == 0)

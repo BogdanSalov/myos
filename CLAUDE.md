@@ -34,7 +34,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 | `system/core` | started by the system: init, login, shell (desktop) |
 | `system/services` | netd authd audiod fontd clipd seatd consoled appd compositor devmgr |
 | `system/drivers/<name>` | drivers in user space with their `.drv` manifest |
-| `system/bin` | commands: coreutils, sh, editor, git (port) |
+| `system/bin` | commands: coreutils, sh, editor, diag, git (port) |
 | `system/tests`, `test/` | tests inside MyOS; tests started on the build machine |
 | `apps/<name>/<name>` | programs with windows, their `.desktop` beside them |
 

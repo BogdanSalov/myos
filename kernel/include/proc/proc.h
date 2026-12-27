@@ -54,6 +54,7 @@ typedef struct proc {
     spinlock_t fd_lock;             // files[] and fd_flags[] (taken last: under sched_lock is fine)
     uint64_t cpu_ns;                // CPU time (ns), measured at every switch
     uint64_t user_ns, sys_ns;       // of it in the program, in the kernel (sampled)
+    mx_thread_times_record_t ended_times;   // of its threads that were removed (sched_lock)
     uint64_t child_user_ns, child_sys_ns;   // of the children it waited for
     uint64_t start_ticks;           // uptime when it started
     int parent_pid;                 // who waits for it: a shell, 1 (init), 0 (the kernel)
@@ -191,6 +192,10 @@ void processes_list(struct info_buf *b);
 int process_next_pid(int from);     // the smallest pid >= from of a process there is, -1
 int process_status(process_t *p, struct info_buf *b);
 int process_threads(process_t *p, struct info_buf *b);
+int process_times(process_t *p, struct info_buf *b);
+const char *thread_wait_name(thread_t *t);      // of the sleeping t: what it waits for
+int process_path(process_t *p, struct info_buf *b);
+int process_args(process_t *p, struct info_buf *b);
 int process_maps(process_t *p, struct info_buf *b);
 int process_files(process_t *p, struct info_buf *b);
 

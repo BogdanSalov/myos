@@ -32,12 +32,20 @@ typedef struct proc_image {
     uintptr_t interp_base;          // the dynamic linker (AT_BASE), 0: static program
 } proc_image_t;
 
+// How the kernel started the program: for people, never changes
+typedef struct proc_start {
+    volatile int refs;              // the address spaces of it and its forks
+    uint32_t path_len, args_len;    // in text: the path, then the arguments, a 0 after each
+    char text[];
+} proc_start_t;
+
 typedef struct aspace {
     kobject_t obj;                  // first: the handle code sees a kobject_t
     page_dir_t *pdir;
     mutex_t lock;                   // one change of the mappings at a time: mmap, brk, fork...
     int dead;                       // ended: nothing can be mapped any more
     proc_image_t mem;
+    proc_start_t *start;            // may be NULL
     // Changed with lock and mmap_lock held (the page fault handler and /proc only take
     // mmap_lock)
     struct vm_area *areas;          // sorted by address

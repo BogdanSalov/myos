@@ -1906,7 +1906,6 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
 static const netdev_ops_t mt7921e_netdev_ops = {
     .xmit=mt7921e_netdev_xmit,
     .poll=mt7921e_netdev_poll,
-    .text=NULL,
 };
 
 static void mt7921e_event_timer(uint64_t now_ns) {

@@ -52,6 +52,9 @@ typedef struct mx_object_info {
 #define MX_INFO_PROCESS_HANDLES MX_INFO_TOPIC(0x13, mx_handle_record_t)
 #define MX_INFO_PROCESS_MAPS    MX_INFO_TOPIC(0x14, mx_map_record_t)        // by address
 #define MX_INFO_PROCESS_FILES   MX_INFO_TOPIC(0x15, mx_file_record_t)       // descriptors
+#define MX_INFO_PROCESS_TIMES   MX_INFO_TOPIC(0x16, mx_thread_times_record_t)   // the main thread first
+#define MX_INFO_PROCESS_PATH    MX_INFO_TOPIC(0x17, char)   // of its program, no 0 at the end
+#define MX_INFO_PROCESS_ARGS    MX_INFO_TOPIC(0x18, char)   // its arguments, a 0 after each
 
 typedef struct mx_process_info {
     int32_t pid;
@@ -143,6 +146,7 @@ typedef struct mx_map_record {
     uint64_t offset;            // in the file
     uint64_t ino;               // of the file, or the memory object
     char fs[16];                // the file's filesystem; "image", "heap", "stack", "vmo"; "": anonymous
+    char path[256];             // of the file, "" if unknown
 } mx_map_record_t;
 
 #define MX_FILE_READ            0x01u
@@ -153,7 +157,29 @@ typedef struct mx_file_record {
     uint32_t mode;              // MX_FILE_*
     uint64_t ino;
     char fs[16];
+    char path[256];             // it was opened by, "" for pipes, sockets...
 } mx_file_record_t;
+
+// What threads sleep for, in classes (the exact reason: wait of mx_thread_record_t)
+#define MX_WAIT_OTHER           0u
+#define MX_WAIT_LOCK            1u      // a futex of the program, a mutex of the kernel
+#define MX_WAIT_DISK            2u
+#define MX_WAIT_MESSAGE         3u      // handles and ports: other programs, events
+#define MX_WAIT_NETWORK         4u
+#define MX_WAIT_INPUT           5u      // terminals, pipes, poll
+#define MX_WAIT_TIME            6u      // it wanted to sleep
+#define MX_WAIT_CHILD           7u      // the end of a child
+#define MX_WAIT_CLASSES         8
+
+// Where the time of a thread went: running + ready + the sleeps = since its start
+typedef struct mx_thread_times_record {
+    int32_t tid;                // 0: all the threads that have ended
+    uint32_t reserved;
+    uint64_t user_ns, sys_ns;   // it ran: in the program, in the kernel
+    uint64_t ready_ns;          // it could run and waited for a CPU
+    uint64_t longest_ready_ns;  // at once
+    uint64_t sleep_ns[MX_WAIT_CLASSES];
+} mx_thread_times_record_t;
 
 /* ---- Thread, subject, surface, device ---- */
 
@@ -250,6 +276,10 @@ typedef struct mx_device_info {
 #define MX_INFO_USB_DEVICES     MX_INFO_TOPIC(0x50, mx_usb_device_record_t)
 #define MX_INFO_FIRMWARE_TABLES MX_INFO_TOPIC(0x51, mx_firmware_table_record_t) // ACPI; contents: /dev/acpi
 #define MX_INFO_LOG             MX_INFO_TOPIC(0x52, char)   // the kernel log: "<level>[seconds] message" lines
+#define MX_INFO_DRIVER_STATE    MX_INFO_TOPIC(0x53, mx_property_record_t)       // what the drivers tell
+#define MX_INFO_WAITS           MX_INFO_TOPIC(0x54, mx_wait_record_t)           // every sleeping thread
+#define MX_INFO_WAIT_OBJECTS    MX_INFO_TOPIC(0x55, mx_wait_object_record_t)    // the objects they wait for
+#define MX_INFO_LATENCY         MX_INFO_TOPIC(0x56, mx_latency_record_t)
 
 typedef struct mx_system_info {
     char version[64];
@@ -258,6 +288,9 @@ typedef struct mx_system_info {
     uint32_t cpus;              // that run
     uint32_t page_size;
     uint32_t processes, threads;
+    uint32_t load[3];           // threads that run or want to, in 1/1000: the mean of 1, 5, 15 minutes
+    int32_t last_pid;           // the newest process or thread
+    uint64_t boot_time;         // seconds since 1970
 } mx_system_info_t;
 
 typedef struct mx_memory_info {
@@ -309,7 +342,7 @@ typedef struct mx_cpu_record {
     uint32_t load;
     uint64_t switches, wakeups;
     uint64_t pulled, pushed;    // threads taken from another CPU's queue, sent to another CPU
-    uint64_t idle_ms;
+    uint64_t idle_ms, user_ms, sys_ms;
     uint64_t interrupts, timer_interrupts;
     uint64_t next_event_us;     // the timer fires in, 0: not set
     int32_t preempt_count, locks_held;
@@ -442,6 +475,63 @@ typedef struct mx_usb_device_record {
         uint8_t class_code, subclass, protocol, reserved;
     } interface[MX_USB_INTERFACES];
 } mx_usb_device_record_t;
+
+// mx_property_record_t.kind
+#define MX_PROPERTY_NUMBER      0u
+#define MX_PROPERTY_HEX         1u      // a register, a vector
+#define MX_PROPERTY_FLAG        2u      // value: 0 no, 1 yes
+#define MX_PROPERTY_TEXT        3u
+
+// One thing a driver tells about its device. New ones come without a change here: a
+// program shows them all, or looks for the names it knows
+typedef struct mx_property_record {
+    char device[24];            // "pci/00:04.0" (name of mx_device_info_t), "usb/1-3"
+    char part[16];              // of the device: "port 1", "queue 0", "sda"; "": all of it
+    char name[24];              // "interrupts", "link"
+    uint32_t kind;              // MX_PROPERTY_*
+    uint32_t reserved;
+    uint64_t value;
+    char text[48];              // MX_PROPERTY_TEXT
+} mx_property_record_t;
+
+#define MX_WAIT_FRAMES          14
+
+typedef struct mx_wait_record {
+    int32_t pid, tid;
+    char name[16];              // of the process
+    char what[16];              // as wait of mx_thread_record_t
+    int32_t owner_tid;          // a mutex of the kernel: the thread that has it now, else 0
+    uint32_t objects;           // how many it waits for (MX_INFO_WAIT_OBJECTS)
+    int64_t timeout_ms;         // what is left, -1: none
+    uint64_t asleep_ms;
+    uint64_t address;           // futex of the process alone: its address; shared memory: 0
+    char stack[MX_WAIT_FRAMES][32]; // the functions of the kernel it sleeps in, the innermost first
+} mx_wait_record_t;
+
+typedef struct mx_wait_object_record {
+    int32_t tid;                // waits for
+    uint32_t signals;           // one of these signals of
+    uint64_t koid;
+    uint32_t type;              // MX_OBJ_TYPE_*
+    uint32_t reserved;
+} mx_wait_object_record_t;
+
+// mx_latency_record_t.kind
+#define MX_LATENCY_WAKEUP       0u      // from the end of a sleep until the thread runs
+#define MX_LATENCY_INTERRUPT    1u      // in the handler of a device's interrupt
+#define MX_LATENCY_DISK_READ    2u      // a request to a disk
+#define MX_LATENCY_DISK_WRITE   3u
+#define MX_LATENCY_BUCKETS      32
+
+typedef struct mx_latency_record {
+    uint32_t kind;              // MX_LATENCY_*
+    int32_t worst_tid;          // the thread that ran then (WAKEUP: that waited)
+    char name[16];              // the disk
+    uint64_t count, total_ns;
+    uint64_t worst_ns, worst_at_ms;     // uptime when it happened
+    uint64_t worst_what;        // the vector, the sector
+    uint64_t bucket[MX_LATENCY_BUCKETS];    // i: 2^i ns and more, less than 2^(i+1) (the last: all above)
+} mx_latency_record_t;
 
 typedef struct mx_firmware_table_record {
     char name[8];               // signature, numbered if repeated: SSDT, SSDT2; /dev/acpi/<name>

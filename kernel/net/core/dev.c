@@ -344,19 +344,3 @@ void netdev_text_dev(textbuf_t *t) {
                   (unsigned long) s->tx_errors, (unsigned long) s->tx_dropped);
     }
 }
-
-void netdev_text_nic(textbuf_t *t) {
-    int n = netdev_count();
-    for(int i = 0; i < n; i++) {
-        netdev_t *d = devs[i];
-        tb_printf(t, "%s: %s, %s%s, mtu %u, %s", d->name, d->driver ? d->driver : "?",
-                  d->flags & IFF_UP ? "up" : "down", d->carrier ? "" : " (no carrier)", d->mtu,
-                  d->irq_driven ? "interrupts" : "polled");
-        if(d->addr_len)
-            tb_printf(t, ", %02x:%02x:%02x:%02x:%02x:%02x", d->dev_addr[0], d->dev_addr[1],
-                      d->dev_addr[2], d->dev_addr[3], d->dev_addr[4], d->dev_addr[5]);
-        tb_printf(t, "\n");
-        if(d->ops->text)
-            d->ops->text(d, t);
-    }
-}

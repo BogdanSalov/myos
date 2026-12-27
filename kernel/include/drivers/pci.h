@@ -54,15 +54,21 @@ typedef struct pci_id {
 #define PCI_CLASS_ID(c, s, p)   {PCI_ANY_ID, PCI_ANY_ID, (c), (s), (p), 1}
 #define PCI_ID_END              {0, 0, 0, 0, 0, 0}
 
+struct props;
+
 typedef struct pci_driver {
     const char *name;
     const pci_id_t *ids;
     int (*probe)(pci_dev_t *dev, const pci_id_t *id);  // 0: the device is taken
+    // The state of a device it took, for people (kernel/include/proc/props.h). May be NULL
+    void (*inspect)(pci_dev_t *dev, struct props *p);
     struct pci_driver *next;
 } pci_driver_t;
 
 // Returns how many devices the driver took
 int pci_register_driver(pci_driver_t *drv);
+// The driver in the kernel that took the device, or NULL
+const pci_driver_t *pci_driver_of(const pci_dev_t *d);
 
 void pci_init();
 int pci_count();

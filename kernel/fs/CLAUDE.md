@@ -10,7 +10,7 @@ Tests: `fstest`, `ttytest`; ext4 also `make test T=host-ext4` (a minute; needs e
 - `fat.c`: FAT12/16/32 with long names, ASCII only. No links, one name can have several spellings: subject rules compare without case. The size and the FAT sector that writes change wait for the close, a sync or 5 s (`node_commit`).
 - `ext4/`: the filesystem without the kernel around it (`ext4_env_t` gives sectors, memory, time, log). **Keep it free of kernel headers**: the host test builds it too. Mounting writes nothing; the first change sets RECOVER. Automounts don't replay the journal of a volume another system left dirty: it is read only until umount + mount. `ext4_vfs.c` is the glue; the "sync" thread flushes every 5 s. No ext2/ext3.
 - `tmpfs.c` (/tmp, /dev/shm, memfd): mappings use the file's own pages.
-- `procfs.c`: only formats the records of `object_query` for Linux programs (`root_files[]`, `pid_files[]`); a file is a snapshot made at open.
+- `procfs.c`: only formats the records of `object_query` as Linux does, and only files that Linux has (`root_files[]`, `pid_files[]`); a file is a snapshot made at open.
 - `devfs.c`: `devfs_register("dir/x")`.
 - `tty.c`: the terminal core of ptys and ttyS0 (Linux termios, sessions, 4 KB queues, `tty_t` never freed); `pty.c` the ptys. `/dev/console` = ttyS0 or the TIOCCONS target. `proc_signal_pid` can't run in an IRQ, so serial input goes through a thread.
 - `objfile.c`: a kernel object as an fd (epoll, eventfd, timerfd).
