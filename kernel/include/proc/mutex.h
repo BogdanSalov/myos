@@ -1,17 +1,7 @@
 /*
- *  Copyright 2016 Davide Pianca
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
+ * Sleeping lock for kernel threads. The owner can take it again (recursive).
+ * A thread that waits gives its time slice to the others (the CPU sleeps if
+ * nobody else has work). Never take a mutex in an interrupt handler.
  */
 
 #ifndef MUTEX_H
@@ -20,11 +10,6 @@
 #include <types.h>
 #include <proc/waitq.h>
 
-/*
- * Sleeping lock for kernel threads. The owner can take it again (recursive).
- * A thread that waits gives its time slice to the others (the CPU sleeps if
- * nobody else has work). Never take a mutex in an interrupt handler.
- */
 typedef struct {
     spinlock_t lock;        // the fields below
     volatile int locked;

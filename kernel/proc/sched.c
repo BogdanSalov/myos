@@ -1,49 +1,4 @@
 /*
- *  Copyright 2016 Davide Pianca
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- */
-
-
-#include <proc/sched.h>
-#include <proc/task.h>
-#include <mm/memory.h>
-#include <arch/x86_64/hal.h>
-#include <shared/string.h>
-#include <drivers/io.h>
-#include <panic.h>
-#include <drivers/pit.h>
-#include <arch/x86_64/fpu.h>
-#include <proc/signal.h>
-#include <arch/x86_64/timer.h>
-#include <arch/x86_64/clock.h>
-#include <arch/x86_64/percpu.h>
-#include <proc/spinlock.h>
-#include <proc/atomic.h>
-#include <proc/init.h>
-#include <drivers/serial.h>
-#include <drivers/cpu.h>
-#include <arch/x86_64/apic.h>
-#include <arch/x86_64/tss.h>
-#include <kmsg.h>
-#include <net/net.h>
-#include <drivers/usb.h>
-
-#include <shared/errno.h>
-#include <fs/textbuf.h>
-#include <proc/subject.h>
-
-/*
  * The scheduler runs threads. Each CPU has its own run queue (cpu_t.rq_first,
  * a FIFO of ready threads under cpu_t.rq_lock) and runs its current thread
  * (cpu_t.current) or its idle thread. A thread belongs to the queue of one CPU
@@ -82,7 +37,38 @@
  * it (cpu_t.tm_first, sorted) and the alarms set on it (process_t.alarm_cpu);
  * its timer covers them, the end of its time slice and nothing else (an idle
  * CPU with nothing to wait for gets no interrupt).
+ *
+ * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
+
+#include <proc/sched.h>
+#include <proc/task.h>
+#include <mm/memory.h>
+#include <arch/x86_64/hal.h>
+#include <shared/string.h>
+#include <drivers/io.h>
+#include <panic.h>
+#include <drivers/pit.h>
+#include <arch/x86_64/fpu.h>
+#include <proc/signal.h>
+#include <arch/x86_64/timer.h>
+#include <arch/x86_64/clock.h>
+#include <arch/x86_64/percpu.h>
+#include <proc/spinlock.h>
+#include <proc/atomic.h>
+#include <proc/init.h>
+#include <drivers/serial.h>
+#include <drivers/cpu.h>
+#include <arch/x86_64/apic.h>
+#include <arch/x86_64/tss.h>
+#include <kmsg.h>
+#include <net/net.h>
+#include <drivers/usb.h>
+
+#include <shared/errno.h>
+#include <fs/textbuf.h>
+#include <proc/subject.h>
+
 spinlock_t sched_lock = RSPINLOCK_INIT("scheduler");
 static process_t *proc_list = NULL;     // a process of the list (where the walks start)
 static int n_proc = 1;

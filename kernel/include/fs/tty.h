@@ -1,15 +1,11 @@
 /*
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
+ * The terminal core (kernel/fs/tty.c): one line discipline, termios, sessions and the
+ * foreground group for every terminal. A driver says where the output goes and
+ * feeds what was typed with tty_input:
+ *   - pty (kernel/fs/pty.c): the master reads the output, its writes are the input
+ *   - ttyS0 (kernel/drivers/x86/serial.c): COM1, also the kernel's console
+ * /dev/console is ttyS0, its writes go to the terminal named with TIOCCONS.
+ * /dev/tty is the controlling terminal of the process that opens it.
  */
 
 #ifndef TTY_H
@@ -19,16 +15,6 @@
 #include <fs/vfs.h>
 #include <proc/proc.h>
 #include <shared/termios.h>
-
-/*
- * The terminal core (kernel/fs/tty.c): one line discipline, termios, sessions and the
- * foreground group for every terminal. A driver says where the output goes and
- * feeds what was typed with tty_input:
- *   - pty (kernel/fs/pty.c): the master reads the output, its writes are the input
- *   - ttyS0 (kernel/drivers/x86/serial.c): COM1, also the kernel's console
- * /dev/console is ttyS0, its writes go to the terminal named with TIOCCONS.
- * /dev/tty is the controlling terminal of the process that opens it.
- */
 
 #define TTY_BUF         4096
 #define TTY_LINE        1024

@@ -1,6 +1,9 @@
 /*
  * x86 port I/O. CPU halt and interrupt control live in arch/<architecture>.
+ *
+ * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
+
 #include <drivers/io.h>
 
 uint8_t inportb(uint16_t port) {

@@ -1,17 +1,16 @@
 /*
- *  Copyright 2016 Davide Pianca
+ * System calls: the x86_64 Linux ABI (kernel/include/shared/syscall_nr.h). The syscall
+ * instruction enters at syscall_entry (kernel/arch/x86_64/isr.asm), which builds the same frame
+ * as an interrupt (vector 0x72) and calls syscall_disp through isr_dispatch.
+ * rax = number (Linux numbers; MyOS own calls from 1000), arguments in rdi,
+ * rsi, rdx, r10, r8, r9, result in rax; the instruction changes rcx and r11.
+ * Errors are returned as -errno (kernel/include/shared/errno.h): the C library puts the
+ * number in errno and returns -1.
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
+ * Every pointer from the program is checked (user part of the address space,
+ * mapped for user mode) before the kernel uses it. The calls run with interrupts
+ * enabled: other threads keep running, and a call that waits (keyboard, disk,
+ * pipe, sleep) doesn't stop the system.
  */
 
 #include <arch/x86_64/timer.h>
@@ -74,21 +73,6 @@
 
 extern uint8_t kernel_start[];
 extern uint8_t kernel_end[];
-
-/*
- * System calls: the x86_64 Linux ABI (kernel/include/shared/syscall_nr.h). The syscall
- * instruction enters at syscall_entry (kernel/arch/x86_64/isr.asm), which builds the same frame
- * as an interrupt (vector 0x72) and calls syscall_disp through isr_dispatch.
- * rax = number (Linux numbers; MyOS own calls from 1000), arguments in rdi,
- * rsi, rdx, r10, r8, r9, result in rax; the instruction changes rcx and r11.
- * Errors are returned as -errno (kernel/include/shared/errno.h): the C library puts the
- * number in errno and returns -1.
- *
- * Every pointer from the program is checked (user part of the address space,
- * mapped for user mode) before the kernel uses it. The calls run with interrupts
- * enabled: other threads keep running, and a call that waits (keyboard, disk,
- * pipe, sleep) doesn't stop the system.
- */
 
 #define E(code) ((uint64_t) (int64_t) -(code))     // error result
 #define R(v)    ((uint64_t) (int64_t) (v))          // a result that may be a negative error
