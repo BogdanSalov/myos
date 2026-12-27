@@ -1,21 +1,24 @@
 /*
- * NVMe: PCI Express SSDs (PCI class 01.08.02)
+ * NVMe: PCI Express SSDs (PCI class 01.08.02). Interface: kernel/include/drivers/nvme.h
  *
- *  - the controller is reset and enabled with an admin queue pair, then one I/O
- *    queue pair is created; one command at a time. With the APIC the
- *    completions interrupt (MSI-X or MSI) and the process sleeps meanwhile;
- *    otherwise they are polled (phase bit)
- *  - Identify Controller gives the model, Identify Namespace the size and the
- *    block size of every namespace (512 or 4096 bytes)
- *  - the rest of the kernel reads 512 byte sectors: with 4KB blocks a sector is
- *    a part of a block (writes read the block, change it and write it back)
- *  - every write is followed by a Flush (the disk may have a volatile cache)
+ *  - an admin queue pair for the setup (polled) and an I/O queue pair for each CPU, each
+ *    with its own MSI-X vector on that CPU. With MSI, or polled, there is one I/O queue
+ *  - many commands at a time: a request takes a slot of its CPU's queue for each command
+ *    and sleeps until the interrupt handler has finished all of them
+ *  - the disk reads and writes the caller's buffer itself. Memory it can't reach (kernel
+ *    stacks, odd addresses) goes through the page of the slot, 4 KB for each command
+ *  - the rest of the kernel counts in 512 byte sectors: with bigger blocks, a write of a
+ *    part of a block reads it, changes it and writes it back
+ *  - Flush is sent only if the disk has a volatile cache and something was written
+ *  - a command that doesn't end: the controller is reset, which also stops its DMA, and
+ *    the commands it had are sent once more
  *  - namespaces are nvme0, nvme1... (/nvme0 in the filesystem)
  */
 
 #include <kmsg.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
+#include <arch/x86_64/percpu.h>
 #include <arch/x86_64/timer.h>
 #include <mm/memory.h>
 #include <drivers/device.h>
@@ -23,22 +26,30 @@
 #include <shared/errno.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
+#include <drivers/mmio.h>
 #include <drivers/pci.h>
 #include <drivers/nvme.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
+#include <proc/mutex.h>
+#include <proc/sched.h>
 #include <proc/waitq.h>
 
 #define MAX_CTRL    4
 #define MAX_NS      12
-#define QSIZE       16          // entries of every queue
+#define QSIZE       32          // entries of every queue
+#define SLOTS       (QSIZE - 1) // commands at a time: a full queue has one entry free
+#define MAX_IOQ     8           // I/O queues of a controller
+#define MAX_VECTORS 16          // no more queues after so many: other devices need vectors too
+#define MAX_COMMAND (512 * 1024)    // bytes of one command
+#define MAX_REQUEST (2 * 1024 * 1024)
+#define ADMIN_TIMEOUT   (5 * NSEC_PER_SEC)
+#define IO_TIMEOUT      (30 * NSEC_PER_SEC)
 
 // Controller registers
 #define REG_CAP     0x00        // 64 bit
 #define REG_VS      0x08
-#define REG_INTMS   0x0C
-#define REG_INTMC   0x10
 #define REG_CC      0x14
 #define REG_CSTS    0x1C
 #define REG_AQA     0x24
@@ -50,9 +61,12 @@
 #define CSTS_CFS    2           // fatal status
 
 // Admin commands
+#define ADM_DELETE_SQ   0x00
 #define ADM_CREATE_SQ   0x01
 #define ADM_CREATE_CQ   0x05
 #define ADM_IDENTIFY    0x06
+#define ADM_SET_FEATURES    0x09
+#define FEATURE_QUEUES  7
 // I/O commands
 #define IO_FLUSH        0x00
 #define IO_WRITE        0x01
@@ -77,35 +91,66 @@ typedef struct {
     uint16_t status;        // bit 0: phase
 } __attribute__((packed)) cqe_t;
 
+struct nvme_ctrl;
+
+// What a caller waits for: one or more commands of one queue. On its stack
 typedef struct {
+    int pending;            // commands not finished
+    int status;             // of the first one that failed: from the disk, or STATUS_*
+    waitq_t wq;
+} request_t;
+
+#define STATUS_RESET    (-1)    // the controller was reset meanwhile: nothing is known
+#define STATUS_DEAD     (-2)    // the controller doesn't work any more
+
+// A command in a queue; its index is the command id
+typedef struct {
+    request_t *req;         // NULL: the slot is free
+    uint8_t *page;          // the PRP list, or the data the disk can't reach in place
+    uint64_t page_phys;
+    void *copy_to;          // read into page: goes here at the end
+    uint32_t copy_from, copy_len;   // from this offset in page
+} slot_t;
+
+typedef struct {
+    struct nvme_ctrl *ctrl;
+    spinlock_t lock;        // everything below; the interrupt handler takes it
     sqe_t *sq;
     cqe_t *cq;
     uint64_t sq_phys, cq_phys;
     uint16_t sq_tail, cq_head;
+    uint16_t sq_rung;       // the tail the controller knows
     uint8_t phase;
-    volatile uint32_t *sq_db, *cq_db;
+    uint32_t sq_db, cq_db;  // offsets of the doorbells
+    uint32_t free;          // bit = free slot
+    slot_t slots[SLOTS];
+    waitq_t slot_wq;        // waiting for a free slot
+    uint64_t progress;      // when a command last finished
+    uint8_t vector;         // 0: polled
+    uint64_t irqs;
 } queue_t;
 
-typedef struct {
+enum { CTRL_LIVE, CTRL_RESETTING, CTRL_DEAD };
+
+typedef struct nvme_ctrl {
     pci_dev_t *pci;
     volatile uint8_t *regs;
-    uint32_t dstrd;         // doorbell stride (bytes)
     uint32_t timeout_ms;
-    queue_t admin, io;
-    uint16_t cid;
-    uint8_t *buf;           // data: BUF_PAGES pages, contiguous
-    uint64_t buf_phys;
-    uint64_t *prp_list;     // the pages of buf after the first one (requests > 8KB)
-    uint64_t prp_list_phys;
-    mutex_t lock;           // the namespaces share the queue and the buffer
-    uint8_t vector;         // interrupt vector 0 of the controller (0: polled)
+    queue_t admin;          // no slots: one command at a time
+    queue_t io[MAX_IOQ];
+    int nio;
+    uint8_t *id;            // a page for the answers of Identify
+    uint64_t id_phys;
+    // Changes only with recover_lock held; a queue is used only while it is CTRL_LIVE
+    volatile int state;
+    uint32_t resets;        // recoveries so far
+    mutex_t recover_lock;
     int msix;               // with MSI-X (else MSI)
-    waitq_t wq;             // woken by the interrupt
-    uint64_t irqs;
     char model[41], serial[21], firmware[9];
     uint32_t version;
     uint32_t nn;            // namespaces
-    uint32_t max_transfer;  // bytes (0: no limit)
+    uint32_t max_transfer;  // bytes of one command
+    int write_cache;        // volatile: needs Flush
 } nvme_ctrl_t;
 
 typedef struct {
@@ -113,7 +158,11 @@ typedef struct {
     uint32_t nsid;
     uint32_t block_size;
     uint64_t blocks;
-    char sector[512];       // iobuf: the 512 byte sector of the block layer
+    device_t *dev;
+    // Writes that ended, and how many of them the last Flush covered
+    uint64_t written, flushed;
+    mutex_t part_lock;      // read, change and write back a block, in part
+    uint8_t *part;
 } nvme_ns_t;
 
 static nvme_ctrl_t ctrls[MAX_CTRL];
@@ -121,9 +170,11 @@ static int nctrls = 0;
 static nvme_ns_t nss[MAX_NS];
 static device_t devs[MAX_NS];
 static int nns = 0;
+static queue_t *vector_queue[256];
+static int nvectors = 0;
 
 static uint32_t rd32(nvme_ctrl_t *c, uint32_t off) {
-    return *(volatile uint32_t *) (c->regs + off);
+    return mmio_read32(c->regs, off);
 }
 
 static uint64_t rd64(nvme_ctrl_t *c, uint32_t off) {
@@ -131,25 +182,12 @@ static uint64_t rd64(nvme_ctrl_t *c, uint32_t off) {
 }
 
 static void wr32(nvme_ctrl_t *c, uint32_t off, uint32_t v) {
-    *(volatile uint32_t *) (c->regs + off) = v;
+    mmio_write32(c->regs, off, v);
 }
 
 static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
     wr32(c, off, (uint32_t) v);
     wr32(c, off + 4, (uint32_t) (v >> 32));
-}
-
-#define BUF_PAGES   32      // 128KB
-#define MULTI_MAX   128     // sectors of one multi-sector request
-
-static void *dma_pages(uint32_t n, uint64_t *phys) {
-    void *p = pmm_malloc_contiguous(n);
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, n * 4096);
-    return v;
 }
 
 static void *dma_page(uint64_t *phys) {
@@ -158,208 +196,479 @@ static void *dma_page(uint64_t *phys) {
         return NULL;
     *phys = (uint64_t) p;
     void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, 4096);
+    memset(v, 0, PAGE_SIZE);
     return v;
 }
 
-static int wait_ready(nvme_ctrl_t *c, int ready) {
-    uint32_t start = get_total_ticks();
-    while((rd32(c, REG_CSTS) & CSTS_RDY) != (uint32_t) ready) {
-        if(rd32(c, REG_CSTS) & CSTS_CFS)
-            return 0;
-        if(get_total_ticks() - start > c->timeout_ms)
+/* ------------------------------------------------------------------------- */
+/* Queues                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static int queue_alloc(nvme_ctrl_t *c, queue_t *q, int qid) {
+    uint32_t stride = 4u << ((rd64(c, REG_CAP) >> 32) & 0xF);
+    q->ctrl = c;
+    spinlock_init(&q->lock, "nvme queue");
+    q->sq = dma_page(&q->sq_phys);
+    q->cq = dma_page(&q->cq_phys);
+    q->sq_db = 0x1000 + 2 * qid * stride;
+    q->cq_db = q->sq_db + stride;
+    return q->sq != NULL && q->cq != NULL;
+}
+
+// Empty, as the controller expects a new queue
+static void queue_clear(queue_t *q) {
+    q->sq_tail = q->sq_rung = q->cq_head = 0;
+    q->phase = 1;
+    memset(q->cq, 0, PAGE_SIZE);
+}
+
+// Puts a command in the queue; the controller sees it after ring()
+static void push(queue_t *q, const sqe_t *cmd) {
+    q->sq[q->sq_tail] = *cmd;
+    q->sq_tail = (q->sq_tail + 1) % QSIZE;
+}
+
+static void ring(queue_t *q) {
+    if(q->sq_rung != q->sq_tail) {
+        q->sq_rung = q->sq_tail;
+        wr32(q->ctrl, q->sq_db, q->sq_tail);
+    }
+}
+
+// The next completion, or 0. Its doorbell is written by the caller
+static int pop(queue_t *q, cqe_t *out) {
+    volatile cqe_t *e = &q->cq[q->cq_head];
+    if((e->status & 1) != q->phase)
+        return 0;
+    asm volatile("" ::: "memory");      // the rest of the entry is valid only now
+    *out = *(cqe_t *) e;
+    q->cq_head = (q->cq_head + 1) % QSIZE;
+    if(q->cq_head == 0)
+        q->phase ^= 1;
+    return 1;
+}
+
+// The command of a slot ended (q->lock held)
+static void finish(queue_t *q, int i, int status) {
+    slot_t *s = &q->slots[i];
+    request_t *r = s->req;
+    if(status == 0 && s->copy_to)
+        memcpy(s->copy_to, s->page + s->copy_from, s->copy_len);
+    if(status != 0 && r->status == 0)
+        r->status = status;
+    s->req = NULL;
+    q->free |= 1u << i;
+    // The caller's stack: it can't return before we release q->lock
+    if(--r->pending == 0)
+        waitq_wake(&r->wq);
+}
+
+// Finishes the commands the controller has completed: how many (q->lock held)
+static int reap(queue_t *q) {
+    cqe_t e;
+    int n = 0;
+    if(q->ctrl->state != CTRL_LIVE)
+        return 0;
+    while(pop(q, &e)) {
+        n++;
+        if(e.cid < SLOTS && q->slots[e.cid].req)
+            finish(q, e.cid, e.status >> 1);
+        else
+            printk(KERN_ERR "NVMe: completion of an unknown command %u\n", e.cid);
+    }
+    if(n) {
+        wr32(q->ctrl, q->cq_db, q->cq_head);
+        q->progress = clock_ns();
+        waitq_wake_n(&q->slot_wq, n);
+    }
+    return n;
+}
+
+static void nvme_irq(struct regs *r) {
+    queue_t *q = vector_queue[r->int_no & 0xFF];
+    if(q == NULL)
+        return;
+    uint64_t f = spin_lock_irqsave(&q->lock);
+    q->irqs++;
+    reap(q);
+    spin_unlock_irqrestore(&q->lock, f);
+}
+
+/* ------------------------------------------------------------------------- */
+/* The controller: start, stop, recovery                                     */
+/* ------------------------------------------------------------------------- */
+
+static int wait_ready(nvme_ctrl_t *c, uint32_t ready) {
+    uint64_t start = clock_ns();
+    while(1) {
+        uint32_t csts = rd32(c, REG_CSTS);
+        if((csts & CSTS_RDY) == ready)
+            return 1;
+        if((ready && (csts & CSTS_CFS)) || clock_ns() - start > c->timeout_ms * NSEC_PER_MSEC)
             return 0;
         asm volatile("pause");
     }
-    return 1;
 }
 
-static int queue_alloc(nvme_ctrl_t *c, queue_t *q, int qid) {
-    q->sq = dma_page(&q->sq_phys);
-    q->cq = dma_page(&q->cq_phys);
-    if(q->sq == NULL || q->cq == NULL)
-        return 0;
-    q->sq_tail = q->cq_head = 0;
-    q->phase = 1;
-    q->sq_db = (volatile uint32_t *) (c->regs + 0x1000 + (2 * qid) * c->dstrd);
-    q->cq_db = (volatile uint32_t *) (c->regs + 0x1000 + (2 * qid + 1) * c->dstrd);
-    return 1;
-}
-
-// The interrupt handler (any CPU) and the waiting process: no wakeup is lost
-static spinlock_t nvme_lock = SPINLOCK_INIT("nvme");
-
-/**
- * Interrupt (MSI-X entry 0 or MSI): a completion queue has new entries
- */
-static void nvme_irq(struct regs *r) {
-    for(int i = 0; i < nctrls; i++) {
-        if(ctrls[i].vector == r->int_no) {
-            ctrls[i].irqs++;
-            uint64_t lf = spin_lock_irqsave(&nvme_lock);
-            waitq_wake(&ctrls[i].wq);
-            spin_unlock_irqrestore(&nvme_lock, lf);
-        }
-    }
+// After it the controller has no commands and doesn't touch memory
+static int stop_controller(nvme_ctrl_t *c) {
+    if(rd32(c, REG_CC) & CC_EN)
+        wr32(c, REG_CC, rd32(c, REG_CC) & ~CC_EN);
+    return wait_ready(c, 0);
 }
 
 /**
- * Submits a command and waits for its completion. Returns the status (0: success),
- * -1 on timeout. With interrupts the process sleeps until the completion
+ * An admin command, polled: the status (0: success), -1 on timeout. Only the setup and
+ * the recovery send them, one at a time
  */
-static int submit(nvme_ctrl_t *c, queue_t *q, sqe_t *cmd, uint32_t *result) {
-    cmd->cdw0 = (cmd->cdw0 & 0xFFFF) | ((uint32_t) (++c->cid) << 16);
-    q->sq[q->sq_tail] = *cmd;
-    q->sq_tail = (q->sq_tail + 1) % QSIZE;
-    asm volatile("" ::: "memory");
-    uint64_t flags = spin_lock_irqsave(&nvme_lock);
-    *q->sq_db = q->sq_tail;
-
-    uint32_t start = get_total_ticks();
-    int polled = !c->vector;
-    while(1) {
-        volatile cqe_t *e = &q->cq[q->cq_head];
-        if((e->status & 1) == q->phase) {
-            uint16_t status = e->status >> 1;
-            if(result)
-                *result = e->result;
-            q->cq_head = (q->cq_head + 1) % QSIZE;
-            if(q->cq_head == 0)
-                q->phase ^= 1;
-            *q->cq_db = q->cq_head;
-            spin_unlock_irqrestore(&nvme_lock, flags);
-            return status;
-        }
-        if(get_total_ticks() - start > 5000) {
-            spin_unlock_irqrestore(&nvme_lock, flags);
+static int admin(nvme_ctrl_t *c, sqe_t *cmd, uint32_t *result) {
+    queue_t *q = &c->admin;
+    cqe_t e;
+    push(q, cmd);
+    ring(q);
+    uint64_t start = clock_ns();
+    while(!pop(q, &e)) {
+        if(clock_ns() - start > ADMIN_TIMEOUT)
             return -1;
-        }
-        if(polled) {
-            spin_unlock_irqrestore(&nvme_lock, flags);
-            asm volatile("pause");
-            flags = spin_lock_irqsave(&nvme_lock);
-        } else if(waitq_sleep_lock(&c->wq, 100 * NSEC_PER_MSEC, &nvme_lock) < 0) {
-            // Killed: the command still runs in the controller, wait for it anyway
-            polled = 1;
-        }
+        asm volatile("pause");
+    }
+    wr32(c, q->cq_db, q->cq_head);
+    if(result)
+        *result = e.result;
+    return e.status >> 1;
+}
+
+static int identify(nvme_ctrl_t *c, uint32_t nsid, uint32_t what) {
+    sqe_t cmd = {.cdw0 = ADM_IDENTIFY, .nsid = nsid, .prp1 = c->id_phys, .cdw10 = what};
+    return admin(c, &cmd, NULL);
+}
+
+// Enables a stopped controller, with an empty admin queue
+static int start_controller(nvme_ctrl_t *c) {
+    queue_clear(&c->admin);
+    wr32(c, REG_AQA, ((QSIZE - 1) << 16) | (QSIZE - 1));
+    wr64(c, REG_ASQ, c->admin.sq_phys);
+    wr64(c, REG_ACQ, c->admin.cq_phys);
+    // NVM command set, 4KB pages, round robin, 64 byte SQ entries, 16 byte CQ entries
+    wr32(c, REG_CC, CC_EN | (6 << 16) | (4 << 20));
+    return wait_ready(c, CSTS_RDY);
+}
+
+// How many I/O queues the controller gives us, at most want
+static int ask_queues(nvme_ctrl_t *c, int want) {
+    uint32_t n = want - 1, got;
+    sqe_t cmd = {.cdw0 = ADM_SET_FEATURES, .cdw10 = FEATURE_QUEUES, .cdw11 = n << 16 | n};
+    if(admin(c, &cmd, &got) != 0)
+        return 1;
+    if((got & 0xFFFF) < n)
+        n = got & 0xFFFF;
+    if(got >> 16 < n)
+        n = got >> 16;
+    return n + 1;
+}
+
+static int create_queues(nvme_ctrl_t *c) {
+    for(int i = 0; i < c->nio; i++) {
+        queue_t *q = &c->io[i];
+        uint32_t id = i + 1, size = (QSIZE - 1) << 16;
+        queue_clear(q);
+        // Physically contiguous (1), with interrupts (2). Vector i is entry i of MSI-X
+        sqe_t cq = {.cdw0 = ADM_CREATE_CQ, .prp1 = q->cq_phys, .cdw10 = size | id,
+                    .cdw11 = q->vector ? (uint32_t) i << 16 | 3 : 1};
+        sqe_t sq = {.cdw0 = ADM_CREATE_SQ, .prp1 = q->sq_phys, .cdw10 = size | id, .cdw11 = id << 16 | 1};
+        if(admin(c, &cq, NULL) != 0 || admin(c, &sq, NULL) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+// Ends the commands of the I/O queues in good order, if the controller still listens
+static void delete_queues(nvme_ctrl_t *c) {
+    for(int i = 0; i < c->nio; i++) {
+        sqe_t cmd = {.cdw0 = ADM_DELETE_SQ, .cdw10 = i + 1};
+        if(admin(c, &cmd, NULL) != 0)
+            break;
     }
 }
 
-static int admin(nvme_ctrl_t *c, uint8_t opcode, uint32_t nsid, uint64_t prp1, uint32_t cdw10, uint32_t cdw11) {
-    sqe_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.cdw0 = opcode;
-    cmd.nsid = nsid;
-    cmd.prp1 = prp1;
-    cmd.cdw10 = cdw10;
-    cmd.cdw11 = cdw11;
-    return submit(c, &c->admin, &cmd, NULL);
-}
-
 /**
- * Reads (or writes) block lba of a namespace into (from) the data page
+ * A command didn't end in time. The controller must not write into the caller's buffer
+ * once the caller gives up, so everything it has is cancelled. resets: c->resets when
+ * the caller saw that (another one may have done the work since)
  */
-static int io_block(nvme_ns_t *ns, uint8_t opcode, uint64_t lba) {
-    nvme_ctrl_t *c = ns->ctrl;
-    sqe_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.cdw0 = opcode;
-    cmd.nsid = ns->nsid;
-    if(opcode != IO_FLUSH) {
-        cmd.prp1 = c->buf_phys;
-        cmd.cdw10 = (uint32_t) lba;
-        cmd.cdw11 = (uint32_t) (lba >> 32);
-        cmd.cdw12 = 0;          // one block (0 based)
+static void recover(nvme_ctrl_t *c, uint32_t resets) {
+    mutex_lock(&c->recover_lock);
+    if(c->state == CTRL_LIVE && c->resets == resets) {
+        printk(KERN_ERR "NVMe: %s doesn't answer (status 0x%x): reset\n", c->model, rd32(c, REG_CSTS));
+        c->state = CTRL_RESETTING;
+        // Whoever holds a queue saw CTRL_LIVE: wait until they are done with it
+        for(int i = 0; i < c->nio; i++) {
+            uint64_t f = spin_lock_irqsave(&c->io[i].lock);
+            spin_unlock_irqrestore(&c->io[i].lock, f);
+        }
+        // Resetting with commands on their way crashes the NVMe disk of QEMU 8.2
+        delete_queues(c);
+        int ok = stop_controller(c);
+        if(!ok)
+            pci_disable_busmaster(c->pci);
+        for(int i = 0; i < c->nio; i++) {
+            queue_t *q = &c->io[i];
+            uint64_t f = spin_lock_irqsave(&q->lock);
+            for(int k = 0; k < SLOTS; k++)
+                if(q->slots[k].req)
+                    finish(q, k, STATUS_RESET);
+            queue_clear(q);
+            waitq_wake(&q->slot_wq);
+            spin_unlock_irqrestore(&q->lock, f);
+        }
+        ok = ok && start_controller(c) && ask_queues(c, c->nio) >= c->nio && create_queues(c);
+        c->resets++;
+        __atomic_store_n(&c->state, ok ? CTRL_LIVE : CTRL_DEAD, __ATOMIC_RELEASE);
+        printk(KERN_ERR "NVMe: %s %s\n", c->model,
+               ok ? "works again" : "doesn't start again: its disks give errors now");
     }
-    return submit(c, &c->io, &cmd, NULL) == 0;
+    mutex_unlock(&c->recover_lock);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Requests                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Waits for something to finish: sleeps on wq if nothing has (q->lock held, released
+ * meanwhile). since: when the wait for the controller began
+ */
+static void wait_queue(queue_t *q, waitq_t *wq, uint64_t since, uint64_t *f) {
+    nvme_ctrl_t *c = q->ctrl;
+    if(reap(q))
+        return;
+    if(clock_ns() - since > IO_TIMEOUT) {
+        uint32_t resets = c->resets;
+        spin_unlock_irqrestore(&q->lock, *f);
+        recover(c, resets);
+        *f = spin_lock_irqsave(&q->lock);
+        return;
+    }
+    // Before the scheduler runs nothing would end a sleep if the interrupt got lost
+    if(q->vector && get_cur_thread()) {
+        waitq_reason("disk");
+        if(waitq_sleep_lock(wq, 100 * NSEC_PER_MSEC, &q->lock) >= 0)
+            return;
+        // Killed: it can't sleep, but the controller still uses the buffer
+    }
+    spin_unlock_irqrestore(&q->lock, *f);
+    asm volatile("pause");
+    *f = spin_lock_irqsave(&q->lock);
+}
+
+// A free slot for the request, -1 if it has failed already (q->lock held)
+static int take_slot(queue_t *q, request_t *r, uint64_t *f) {
+    nvme_ctrl_t *c = q->ctrl;
+    uint64_t start = clock_ns();
+    while(r->status == 0) {
+        if(c->state == CTRL_DEAD) {
+            r->status = STATUS_DEAD;
+        } else if(c->state == CTRL_RESETTING) {
+            spin_unlock_irqrestore(&q->lock, *f);
+            mutex_lock(&c->recover_lock);
+            mutex_unlock(&c->recover_lock);
+            *f = spin_lock_irqsave(&q->lock);
+        } else if(q->free) {
+            int i = __builtin_ctz(q->free);
+            q->free &= ~(1u << i);
+            return i;
+        } else {
+            ring(q);
+            wait_queue(q, &q->slot_wq, q->progress > start ? q->progress : start, f);
+        }
+    }
+    return -1;
+}
+
+// The physical address of memory the disk can use in place
+static int dma_address(const void *p, uint64_t len, uint64_t *phys) {
+    uint64_t a = (uint64_t) p;
+    if(a & 3)
+        return 0;
+    if((a >= HHDM_BASE && a - HHDM_BASE + len <= HHDM_SIZE) || a + len <= KERNEL_SPACE_END) {
+        *phys = virt_to_phys((void *) p);
+        return 1;
+    }
+    return 0;
+}
+
+// The pages of [phys, phys + len): two in the command, more in the list of the slot
+static void set_pages(sqe_t *cmd, slot_t *s, uint64_t phys, uint32_t len) {
+    uint32_t first = PAGE_SIZE - phys % PAGE_SIZE;
+    cmd->prp1 = phys;
+    if(len <= first)
+        return;
+    phys += first;
+    len -= first;
+    if(len <= PAGE_SIZE) {
+        cmd->prp2 = phys;
+        return;
+    }
+    uint64_t *list = (uint64_t *) s->page;
+    for(uint32_t i = 0; i * PAGE_SIZE < len; i++)
+        list[i] = phys + (uint64_t) i * PAGE_SIZE;
+    cmd->prp2 = s->page_phys;
 }
 
 /**
- * Reads (writes) blocks [block, block + n) into (from) the data buffer
+ * The command of a slot for the first of count sectors: how many it covers. Writes begin
+ * and end at a block; the blocks around a read go to the page of the slot
  */
-static int io_blocks(nvme_ns_t *ns, uint8_t opcode, uint64_t block, uint32_t n) {
-    nvme_ctrl_t *c = ns->ctrl;
-    uint32_t bytes = n * ns->block_size;
-    sqe_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.cdw0 = opcode;
-    cmd.nsid = ns->nsid;
-    cmd.prp1 = c->buf_phys;
-    if(bytes > 8192)
-        cmd.prp2 = c->prp_list_phys;
-    else if(bytes > 4096)
-        cmd.prp2 = c->buf_phys + 4096;
-    cmd.cdw10 = (uint32_t) block;
-    cmd.cdw11 = (uint32_t) (block >> 32);
-    cmd.cdw12 = n - 1;
-    return submit(c, &c->io, &cmd, NULL) == 0;
+static uint32_t fill(nvme_ns_t *ns, slot_t *s, sqe_t *cmd, uint64_t lba, uint32_t count, uint8_t *buf) {
+    uint32_t per_block = ns->block_size / 512, skip = lba % per_block;
+    uint32_t n = count - count % per_block, blocks;
+    uint64_t phys;
+    if(n > ns->ctrl->max_transfer / 512)
+        n = ns->ctrl->max_transfer / 512;
+    s->copy_to = NULL;
+    if(skip == 0 && n > 0 && dma_address(buf, (uint64_t) n * 512, &phys)) {
+        blocks = n / per_block;
+        set_pages(cmd, s, phys, n * 512);
+    } else {
+        n = PAGE_SIZE / 512 - skip;
+        if(n > count)
+            n = count;
+        blocks = (skip + n + per_block - 1) / per_block;
+        cmd->prp1 = s->page_phys;
+        if((cmd->cdw0 & 0xFF) == IO_WRITE) {
+            memcpy(s->page, buf, n * 512);
+        } else {
+            s->copy_to = buf;
+            s->copy_from = skip * 512;
+            s->copy_len = n * 512;
+        }
+    }
+    uint64_t block = lba / per_block;
+    cmd->cdw10 = (uint32_t) block;
+    cmd->cdw11 = (uint32_t) (block >> 32);
+    cmd->cdw12 = blocks - 1;
+    return n;
 }
 
-// Blocks that hold the sectors [lba, lba + count)
-static void block_range(nvme_ns_t *ns, uint64_t lba, uint32_t count, uint64_t *first, uint32_t *n) {
-    uint32_t spb = ns->block_size / 512;
-    *first = lba / spb;
-    *n = (uint32_t) ((lba + count - 1) / spb - *first + 1);
+// Sends the commands of a request together and waits for all of them: the status
+static int send(nvme_ns_t *ns, uint8_t opcode, uint64_t lba, uint32_t count, uint8_t *buf) {
+    nvme_ctrl_t *c = ns->ctrl;
+    // The thread may move to another CPU now: any queue works, its own is only faster
+    queue_t *q = &c->io[this_cpu_read(id) % c->nio];
+    request_t r = {0, 0, WAITQ_INIT};
+    uint64_t f = spin_lock_irqsave(&q->lock);
+    do {
+        int i = take_slot(q, &r, &f);
+        if(i < 0)
+            break;
+        slot_t *s = &q->slots[i];
+        sqe_t cmd = {.cdw0 = opcode | (uint32_t) i << 16, .nsid = ns->nsid};
+        s->copy_to = NULL;
+        if(opcode != IO_FLUSH) {
+            uint32_t n = fill(ns, s, &cmd, lba, count, buf);
+            lba += n;
+            buf += n * 512;
+            count -= n;
+        }
+        s->req = &r;
+        r.pending++;
+        push(q, &cmd);
+    } while(count > 0);
+    ring(q);
+    uint64_t start = clock_ns();
+    while(r.pending > 0)
+        wait_queue(q, &r.wq, start, &f);
+    spin_unlock_irqrestore(&q->lock, f);
+    return r.status;
+}
+
+static int request(nvme_ns_t *ns, uint8_t opcode, uint64_t lba, uint32_t count, void *buf) {
+    int status = send(ns, opcode, lba, count, buf);
+    if(status == STATUS_RESET)
+        status = send(ns, opcode, lba, count, buf);
+    if(status == 0)
+        return 0;
+    if(status != STATUS_DEAD)       // recover() has said that
+        printk(KERN_ERR "NVMe: %s: %s failed, sector %lu, %u sectors, status 0x%x\n", ns->dev->mount,
+               opcode == IO_READ ? "read" : opcode == IO_WRITE ? "write" : "flush", (unsigned long) lba, count, status);
+    return -EIO;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The functions of the block device                                         */
+/* ------------------------------------------------------------------------- */
+
+static int in_range(device_t *dev, uint64_t lba, uint32_t count) {
+    return count > 0 && lba < dev->sectors && count <= dev->sectors - lba;
 }
 
 static int nvme_read_multi(device_t *dev, uint64_t lba, uint32_t count, void *buf) {
-    nvme_ns_t *ns = (nvme_ns_t *) dev->priv;
-    uint64_t first;
-    uint32_t n;
-    if(count == 0 || count > dev->max_multi || lba + count > dev->sectors)
+    if(!in_range(dev, lba, count))
         return -1;
-    block_range(ns, lba, count, &first, &n);
-    if(!io_blocks(ns, IO_READ, first, n))
+    return request(dev->priv, IO_READ, lba, count, buf) < 0 ? -1 : 1;
+}
+
+// Writes sectors of one block that has others too
+static int write_part(nvme_ns_t *ns, uint64_t lba, uint32_t count, const uint8_t *buf) {
+    uint32_t per_block = ns->block_size / 512, skip = lba % per_block;
+    mutex_lock(&ns->part_lock);
+    int r = request(ns, IO_READ, lba - skip, per_block, ns->part);
+    if(r == 0) {
+        memcpy(ns->part + skip * 512, buf, count * 512);
+        r = request(ns, IO_WRITE, lba - skip, per_block, ns->part);
+    }
+    mutex_unlock(&ns->part_lock);
+    return r;
+}
+
+static int write_sectors(nvme_ns_t *ns, uint64_t lba, uint32_t count, const uint8_t *buf) {
+    uint32_t per_block = ns->block_size / 512, skip = lba % per_block;
+    if(skip) {
+        uint32_t n = per_block - skip < count ? per_block - skip : count;
+        if(write_part(ns, lba, n, buf) < 0)
+            return -1;
+        lba += n;
+        buf += n * 512;
+        count -= n;
+    }
+    uint32_t tail = count % per_block;
+    count -= tail;
+    if(tail && write_part(ns, lba + count, tail, buf + count * 512) < 0)
         return -1;
-    memcpy(buf, ns->ctrl->buf + (lba * 512 - first * ns->block_size), count * 512);
-    return 1;
+    return count ? request(ns, IO_WRITE, lba, count, (void *) buf) : 0;
 }
 
 static int nvme_write_multi(device_t *dev, uint64_t lba, uint32_t count, const void *buf) {
     nvme_ns_t *ns = (nvme_ns_t *) dev->priv;
-    uint64_t first;
-    uint32_t n;
-    if(count == 0 || count > dev->max_multi || lba + count > dev->sectors)
+    if(!in_range(dev, lba, count))
         return -1;
-    block_range(ns, lba, count, &first, &n);
-    uint32_t spb = ns->block_size / 512;
-    // Blocks only partly written: read them first (whole range, simpler)
-    if((lba % spb || (lba + count) % spb) && !io_blocks(ns, IO_READ, first, n))
-        return -1;
-    memcpy(ns->ctrl->buf + (lba * 512 - first * ns->block_size), buf, count * 512);
-    if(!io_blocks(ns, IO_WRITE, first, n))
-        return -1;
-    return 1;
-}
-
-static char *nvme_read(device_t *dev, uint32_t lba) {
-    nvme_ns_t *ns = (nvme_ns_t *) dev->priv;
-    uint64_t byte = (uint64_t) lba * 512;
-    uint64_t block = byte / ns->block_size;
-    if(block >= ns->blocks || !io_block(ns, IO_READ, block))
-        return NULL;
-    memcpy(ns->sector, ns->ctrl->buf + byte % ns->block_size, 512);
-    return ns->sector;
-}
-
-static int nvme_write(device_t *dev, uint32_t lba) {
-    nvme_ns_t *ns = (nvme_ns_t *) dev->priv;
-    uint64_t byte = (uint64_t) lba * 512;
-    uint64_t block = byte / ns->block_size;
-    if(block >= ns->blocks)
-        return -1;
-    // Blocks bigger than a sector: keep the rest of the block
-    if(ns->block_size > 512 && !io_block(ns, IO_READ, block))
-        return -1;
-    memcpy(ns->ctrl->buf + byte % ns->block_size, ns->sector, 512);
-    if(!io_block(ns, IO_WRITE, block))
-        return -1;
-    return 1;
+    int r = write_sectors(ns, lba, count, buf);
+    // Also after an error: a part may have been written
+    __atomic_add_fetch(&ns->written, 1, __ATOMIC_SEQ_CST);
+    return r < 0 ? -1 : 1;
 }
 
 static int nvme_flush(device_t *dev) {
-    return io_block((nvme_ns_t *) dev->priv, IO_FLUSH, 0) ? 0 : -EIO;
+    nvme_ns_t *ns = (nvme_ns_t *) dev->priv;
+    if(!ns->ctrl->write_cache)
+        return 0;
+    // A Flush covers the writes that ended before it was sent; one still running
+    // doesn't count until it ends
+    uint64_t written = __atomic_load_n(&ns->written, __ATOMIC_SEQ_CST);
+    uint64_t flushed = __atomic_load_n(&ns->flushed, __ATOMIC_SEQ_CST);
+    if(flushed >= written)
+        return 0;
+    if(request(ns, IO_FLUSH, 0, 0, NULL) < 0)
+        return -EIO;
+    while(flushed < written &&
+          !__atomic_compare_exchange_n(&ns->flushed, &flushed, written, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        ;
+    return 0;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Setup                                                                     */
+/* ------------------------------------------------------------------------- */
 
 static void copy_string(char *out, uint8_t *in, int len) {
     memcpy(out, in, len);
@@ -371,9 +680,9 @@ static void copy_string(char *out, uint8_t *in, int len) {
 static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     if(nns >= MAX_NS)
         return;
-    if(admin(c, ADM_IDENTIFY, nsid, c->buf_phys, 0, 0) != 0)    // CNS 0: namespace
+    if(identify(c, nsid, 0) != 0)       // CNS 0: namespace
         return;
-    uint8_t *id = c->buf;
+    uint8_t *id = c->id;
     uint64_t nsze = *(uint64_t *) id;
     if(nsze == 0)
         return;     // inactive namespace
@@ -385,32 +694,27 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
         return;
     }
     nvme_ns_t *ns = &nss[nns];
+    device_t *dev = &devs[nns];
+    uint64_t phys;
     ns->ctrl = c;
     ns->nsid = nsid;
     ns->block_size = 1u << lbads;
     ns->blocks = nsze;
+    ns->dev = dev;
+    ns->part_lock = (mutex_t) MUTEX_INIT;
+    if(ns->block_size > 512 && (ns->part = dma_page(&phys)) == NULL)
+        return;
 
-    device_t *dev = &devs[nns];
     memset(dev, 0, sizeof(*dev));
     dev->id = DEV_ID_NVME + nns;
     dev->type = DEV_NVME;
     snprintf(dev->mount, sizeof(dev->mount), "nvme%d", nns);
     strlcpy(dev->model, c->model, sizeof(dev->model));
-    dev->read = nvme_read;
-    dev->write = nvme_write;
     dev->flush = nvme_flush;
-    dev->iobuf = ns->sector;
     dev->read_multi = nvme_read_multi;
     dev->write_multi = nvme_write_multi;
-    dev->io_lock = &c->lock;
-    // One request: MULTI_MAX sectors, and the blocks around them within the buffer
-    // and the limit of the controller
-    uint32_t limit = BUF_PAGES * 4096 - ns->block_size;
-    if(c->max_transfer && c->max_transfer < limit + ns->block_size)
-        limit = c->max_transfer - ns->block_size;
-    dev->max_multi = (limit / 512 < MULTI_MAX) ? limit / 512 : MULTI_MAX;
-    if(dev->max_multi < 2)
-        dev->read_multi = NULL, dev->write_multi = NULL;
+    dev->max_multi = MAX_REQUEST / 512;
+    dev->parallel = 1;
     dev->priv = ns;
     dev->sectors = nsze * (ns->block_size / 512);
     dev->block_size = ns->block_size;
@@ -418,6 +722,87 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     printk("NVMe: %s: %s, namespace %u, %lu MB, %u byte blocks\n", dev->mount, c->model, nsid,
            (unsigned long) (dev->sectors / 2048), ns->block_size);
     device_register(dev);
+}
+
+/**
+ * An interrupt for I/O queue i, on CPU i: MSI-X, or MSI for the first queue. Without
+ * one (no APIC) the queue is polled
+ */
+static void attach_irq(nvme_ctrl_t *c, int i) {
+    queue_t *q = &c->io[i];
+    // The first queue of a controller always gets one, if there is any
+    uint8_t v = i == 0 || nvectors < MAX_VECTORS ? irq_alloc_vector() : 0;
+    if(v == 0)
+        return;
+    nvectors++;
+    vector_queue[v] = q;
+    install_ir(v, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &nvme_irq);
+    irq_set_home(v, i);
+    if(pci_enable_msix(c->pci, i, v) == 0) {
+        c->msix = 1;
+    } else if(i > 0 || pci_enable_msi(c->pci, v) < 0) {
+        vector_queue[v] = NULL;
+        irq_free_vector(v);
+        nvectors--;
+        return;
+    }
+    irq_set_name(v, "NVMe");
+    q->vector = v;
+}
+
+// The I/O queues, one for each CPU if the controller and the free vectors allow it
+static int setup_queues(nvme_ctrl_t *c) {
+    int want = pci_find_cap(c->pci, 0x11) ? cpu_online_count() : 1;
+    if(want > MAX_IOQ)
+        want = MAX_IOQ;
+    want = ask_queues(c, want);
+    for(int i = 0; i < want; i++) {
+        queue_t *q = &c->io[i];
+        attach_irq(c, i);
+        if(q->vector == 0 && i > 0)
+            break;
+        if(!queue_alloc(c, q, i + 1))
+            return 0;
+        for(int k = 0; k < SLOTS; k++) {
+            slot_t *s = &q->slots[k];
+            if((s->page = dma_page(&s->page_phys)) == NULL)
+                return 0;
+        }
+        q->free = (1u << SLOTS) - 1;
+        c->nio++;
+        if(!c->msix)
+            break;
+    }
+    return create_queues(c);
+}
+
+static int start_disk(nvme_ctrl_t *c) {
+    if(!stop_controller(c)) {
+        printk(KERN_ERR "NVMe: the controller doesn't stop\n");
+        return -1;
+    }
+    if((c->id = dma_page(&c->id_phys)) == NULL || !queue_alloc(c, &c->admin, 0))
+        return -1;
+    if(!start_controller(c)) {
+        printk(KERN_ERR "NVMe: the controller doesn't start (status 0x%x)\n", rd32(c, REG_CSTS));
+        return -1;
+    }
+    if(identify(c, 0, 1) != 0) {        // CNS 1: controller
+        printk(KERN_ERR "NVMe: Identify failed\n");
+        return -1;
+    }
+    copy_string(c->serial, c->id + 4, 20);
+    copy_string(c->model, c->id + 24, 40);
+    copy_string(c->firmware, c->id + 64, 8);
+    uint8_t mdts = c->id[77];           // a power of two, in pages; 0: no limit
+    c->max_transfer = mdts > 0 && mdts < 7 ? PAGE_SIZE << mdts : MAX_COMMAND;
+    c->write_cache = c->id[525] & 1;
+    c->nn = *(uint32_t *) (c->id + 516);
+    if(!setup_queues(c)) {
+        printk(KERN_ERR "NVMe: the I/O queues can't be created\n");
+        return -1;
+    }
+    return 0;
 }
 
 static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
@@ -428,12 +813,14 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     if((bar->type != PCI_BAR_MEM32 && bar->type != PCI_BAR_MEM64) || bar->addr == 0)
         return -1;
     uint16_t cmd = pci_config_read16(pci->segment, pci->bus, pci->dev, pci->func, 0x04);
+    // Memory and bus mastering on, INTx off
     pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, cmd | 0x02 | 0x04 | (1 << 10));
 
     nvme_ctrl_t *c = &ctrls[nctrls];
     memset(c, 0, sizeof(*c));
     c->pci = pci;
-    // Registers and the doorbells of the 2 queue pairs
+    c->recover_lock = (mutex_t) MUTEX_INIT;
+    // Registers and the doorbells of the queue pairs
     uint64_t size = bar->size ? bar->size : 0x4000;
     if(size > 0x10000)
         size = 0x10000;
@@ -441,7 +828,6 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     if(c->regs == NULL)
         return -1;
     uint64_t cap = rd64(c, REG_CAP);
-    c->dstrd = 4u << ((cap >> 32) & 0xF);
     c->timeout_ms = ((cap >> 24) & 0xFF) * 500;
     if(c->timeout_ms < 500)
         c->timeout_ms = 500;
@@ -458,72 +844,18 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         printk(KERN_ERR "NVMe: queues too small\n");
         return -1;
     }
-
-    // Reset: disable, set the admin queues, enable
-    if(rd32(c, REG_CC) & CC_EN) {
-        wr32(c, REG_CC, rd32(c, REG_CC) & ~CC_EN);
-        if(!wait_ready(c, 0)) {
-            printk(KERN_ERR "NVMe: the controller doesn't stop\n");
-            return -1;
-        }
-    }
-    c->buf = dma_pages(BUF_PAGES, &c->buf_phys);
-    c->prp_list = dma_page(&c->prp_list_phys);
-    if(c->buf == NULL || c->prp_list == NULL || !queue_alloc(c, &c->admin, 0) || !queue_alloc(c, &c->io, 1))
-        return -1;
-    for(int i = 1; i < BUF_PAGES; i++)
-        c->prp_list[i - 1] = c->buf_phys + (uint64_t) i * 4096;
-    c->lock = (mutex_t) MUTEX_INIT;
-    c->wq = (waitq_t) WAITQ_INIT;
-    // Interrupts: MSI-X entry 0 (or MSI) with the APIC, otherwise polling
-    uint8_t vector = irq_alloc_vector();
-    if(vector && pci_enable_msix(pci, 0, vector) == 0) {
-        c->msix = 1;
-        c->vector = vector;
-    } else if(vector && pci_enable_msi(pci, vector) == 0) {
-        c->vector = vector;
-    }
-    if(c->vector) {
-        install_ir(c->vector, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &nvme_irq);
-        irq_set_name(c->vector, "NVMe");
-    }
-    // The mask registers are only for pins and MSI (not MSI-X)
-    if(!c->msix)
-        wr32(c, REG_INTMS, 0xFFFFFFFF);
-    wr32(c, REG_AQA, ((QSIZE - 1) << 16) | (QSIZE - 1));
-    wr64(c, REG_ASQ, c->admin.sq_phys);
-    wr64(c, REG_ACQ, c->admin.cq_phys);
-    // NVM command set, 4KB pages, round robin, 64 byte SQ entries, 16 byte CQ entries
-    wr32(c, REG_CC, CC_EN | (6 << 16) | (4 << 20));
-    if(!wait_ready(c, 1)) {
-        printk(KERN_ERR "NVMe: the controller doesn't start (status 0x%x)\n", rd32(c, REG_CSTS));
+    if(0x1000 + (2 * MAX_IOQ + 2) * (4ULL << ((cap >> 32) & 0xF)) > size) {
+        printk(KERN_ERR "NVMe: the doorbells are too far apart\n");
         return -1;
     }
-    if(c->vector && !c->msix)
-        wr32(c, REG_INTMC, 1);              // MSI: vector 0 unmasked
-
-    // Identify Controller (CNS 1)
-    if(admin(c, ADM_IDENTIFY, 0, c->buf_phys, 1, 0) != 0) {
-        printk(KERN_ERR "NVMe: Identify failed\n");
-        return -1;
-    }
-    copy_string(c->serial, c->buf + 4, 20);
-    copy_string(c->model, c->buf + 24, 40);
-    copy_string(c->firmware, c->buf + 64, 8);
-    uint8_t mdts = c->buf[77];
-    c->max_transfer = mdts ? (4096u << mdts) : 0;
-    c->nn = *(uint32_t *) (c->buf + 516);
-
-    // I/O queue pair 1: completion queue first
-    // (physically contiguous, interrupts on vector 0 if the controller has one)
-    if(admin(c, ADM_CREATE_CQ, 0, c->io.cq_phys, ((QSIZE - 1) << 16) | 1, c->vector ? 3 : 1) != 0 ||
-       admin(c, ADM_CREATE_SQ, 0, c->io.sq_phys, ((QSIZE - 1) << 16) | 1, (1 << 16) | 1) != 0) {
-        printk(KERN_ERR "NVMe: the I/O queues can't be created\n");
+    if(start_disk(c) < 0) {
+        // Its memory and vectors stay taken: it may still use them
+        pci_disable_busmaster(pci);
         return -1;
     }
     nctrls++;
-    printk("NVMe: %02x:%02x.%x: %s\n", pci->bus, pci->dev, pci->func,
-           c->msix ? "interrupts with MSI-X" : c->vector ? "interrupts with MSI" : "polled (no MSI)");
+    printk("NVMe: %02x:%02x.%x: %d queue%s, %s\n", pci->bus, pci->dev, pci->func, c->nio, c->nio == 1 ? "" : "s",
+           c->msix ? "interrupts with MSI-X" : c->io[0].vector ? "interrupts with MSI" : "polled (no MSI)");
     uint32_t n = (c->nn > 16) ? 16 : c->nn;
     for(uint32_t nsid = 1; nsid <= n; nsid++)
         add_namespace(c, nsid);
@@ -551,15 +883,17 @@ void nvme_init() {
 void nvme_text(textbuf_t *t) {
     for(int i = 0; i < nctrls; i++) {
         nvme_ctrl_t *c = &ctrls[i];
-        tb_printf(t, "NVMe controller %02x:%02x.%x: %s, serial %s, firmware %s, version %u.%u, %u namespace%s",
+        tb_printf(t, "NVMe controller %02x:%02x.%x: %s, serial %s, firmware %s, version %u.%u, %u namespace%s\n",
                   c->pci->bus, c->pci->dev, c->pci->func, c->model, c->serial, c->firmware, c->version >> 16,
                   (c->version >> 8) & 0xFF, c->nn, c->nn == 1 ? "" : "s");
-        if(c->max_transfer)
-            tb_printf(t, ", max transfer %u KB", c->max_transfer / 1024);
-        tb_printf(t, "\n");
-        if(c->vector)
-            tb_printf(t, "  interrupts: %s vector 0x%x, %lu received\n", c->msix ? "MSI-X" : "MSI", c->vector,
-                      (unsigned long) c->irqs);
+        uint64_t irqs = 0;
+        for(int k = 0; k < c->nio; k++)
+            irqs += c->io[k].irqs;
+        tb_printf(t, "  %d queue%s of %d commands, up to %u KB each, %s, %u resets%s\n", c->nio, c->nio == 1 ? "" : "s",
+                  SLOTS, c->max_transfer / 1024, c->write_cache ? "write cache" : "no write cache", c->resets,
+                  c->state == CTRL_DEAD ? ", doesn't work any more" : "");
+        if(c->io[0].vector)
+            tb_printf(t, "  interrupts: %s, %lu received\n", c->msix ? "MSI-X" : "MSI", (unsigned long) irqs);
         else
             tb_printf(t, "  interrupts: none (polled)\n");
     }
