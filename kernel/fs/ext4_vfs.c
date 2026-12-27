@@ -89,27 +89,6 @@ static void env_log(void *ctx, int level, const char *text) {
 /* Vnodes                                                                    */
 /* ------------------------------------------------------------------------- */
 
-/**
- * Seconds since 1970 as a FAT date and time (1980 if before)
- */
-static void unix_to_fat(int64_t t, uint32_t *date, uint32_t *time) {
-    if(t < 315532800)
-        t = 315532800;
-    int64_t days = t / 86400, s = t % 86400;
-    // The civil calendar, years from March (the inverse is in vfs_syscalls.c)
-    int64_t z = days + 719468;
-    int64_t era = z / 146097, doe = z % 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
-    int64_t y = yoe + era * 400 + (m <= 2);
-    if(y > 2107)
-        y = 2107;
-    *date = (uint32_t) ((y - 1980) << 9 | m << 5 | d);
-    *time = (uint32_t) ((s / 3600) << 11 | (s / 60 % 60) << 5 | (s % 60) / 2);
-}
-
 // The size and the time of vn after a change of the file
 static void refresh(vnode_t *vn, const ext4_stat_t *st) {
     node_t *n = NODE(vn);
@@ -232,6 +211,10 @@ static int op_chmod(vnode_t *vn, uint32_t mode) {
     return (int) changed(vn, vn, ext4_chmod(INODE(vn), mode));
 }
 
+static int op_utime(vnode_t *vn, int64_t sec, uint32_t nsec) {
+    return (int) changed(vn, vn, ext4_utime(INODE(vn), sec, nsec));
+}
+
 static int op_readlink(vnode_t *vn, char *buf, int size) {
     int r = ext4_readlink(INODE(vn), buf, size);
     return r < 0 ? r : 0;
@@ -275,6 +258,7 @@ static const vnode_ops_t ext4_vnode_ops = {
     .truncate = op_truncate,
     .stat = op_stat,
     .chmod = op_chmod,
+    .utime = op_utime,
     .readlink = op_readlink,
     .symlink = op_symlink,
     .link = op_link,

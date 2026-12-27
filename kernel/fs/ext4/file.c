@@ -251,7 +251,8 @@ static int64_t write_now(ext4_inode_t *in, const uint8_t *data, uint64_t off, ui
         }
     }
     if(done || fs->op_dirtied) {
-        if(done)
+        // (a gathered write has the time of its ext4_write, or a later ext4_utime)
+        if(done && !fs->promised)
             e4_touch(in, 1);
         int s = e4_store(in);
         if(r == 0 || s < 0)

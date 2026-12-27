@@ -292,6 +292,15 @@ static int tmp_truncate(vnode_t *vn, uint64_t size) {
     return VFS_OK;
 }
 
+static int tmp_utime(vnode_t *vn, int64_t sec, uint32_t nsec) {
+    (void) nsec;
+    tnode_t *t = (tnode_t *) vn->priv;
+    unix_to_fat(sec, &t->date, &t->time);
+    vn->date = t->date;
+    vn->time = t->time;
+    return VFS_OK;
+}
+
 static int64_t tmp_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
     tnode_t *t = (tnode_t *) f->vn->priv;
     if(off >= t->size)
@@ -365,6 +374,7 @@ static const vnode_ops_t tmp_vnode_ops = {
     .unlink = tmp_unlink,
     .rename = tmp_rename,
     .truncate = tmp_truncate,
+    .utime = tmp_utime,
     .release = tmp_release,
 };
 

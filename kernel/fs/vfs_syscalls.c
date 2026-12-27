@@ -197,7 +197,7 @@ static void fill_stat(vfs_stat_t *vs, struct stat *st) {
     // (a file in an ext4 inode uses none: nlink tells that the driver counted)
     st->st_blocks = vs->nlink ? vs->blocks : ((uint64_t) st->st_size + 511) / 512;
     struct timespec t;
-    if(vs->mtime) {
+    if(vs->mtime || vs->nlink) {    // (nlink: from the driver, also 1970-01-01)
         t.tv_sec = vs->mtime;
         t.tv_nsec = 0;
     } else if(vs->date) {
@@ -845,6 +845,63 @@ uint64_t sys_fchmod(uint64_t fd, uint64_t mode) {
     int r = vfs_fchmod(f, (uint32_t) mode & 07777);
     fd_put(f);
     return R(r);
+}
+
+#define UTIME_NOW   0x3FFFFFFF      // for tv_nsec
+#define UTIME_OMIT  0x3FFFFFFE
+
+/**
+ * 280: utimensat(dirfd, path, times, flags); path NULL: futimens(dirfd, times).
+ * Only the time of the last change is kept, st_atime follows it: times[0] is only checked
+ */
+uint64_t sys_utimensat(uint64_t dirfd, uint64_t path, uint64_t times, uint64_t flags) {
+    struct timespec t[2] = {{0, UTIME_NOW}, {0, UTIME_NOW}};
+    if(times && copy_from_user(t, (const void *) times, sizeof(t)) < 0)
+        return E(EFAULT);
+    for(int i = 0; i < 2; i++)
+        if(t[i].tv_nsec != UTIME_NOW && t[i].tv_nsec != UTIME_OMIT &&
+           (t[i].tv_nsec < 0 || t[i].tv_nsec >= 1000000000))
+            return E(EINVAL);
+    int by_fd = path == 0 && (int) dirfd != AT_FDCWD;
+    if((flags & ~(uint64_t) (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) || (by_fd && flags))
+        return E(EINVAL);
+    int omit = t[1].tv_nsec == UTIME_OMIT;
+    if(omit && t[0].tv_nsec == UTIME_OMIT)
+        return 0;
+    if(t[1].tv_nsec == UTIME_NOW) {
+        uint64_t ns = clock_realtime_ns();
+        t[1].tv_sec = ns / 1000000000ULL;
+        t[1].tv_nsec = ns % 1000000000ULL;
+    }
+    char abs[VFS_PATH_LEN];
+    int r = 0;
+    if(!by_fd) {
+        r = at_path((int) dirfd, path, abs, (flags & AT_EMPTY_PATH) != 0);
+        if(r < 0)
+            return R(r);
+        if((r & AT_EMPTY) && (int) dirfd == AT_FDCWD)
+            strcpy(abs, cur()->cwd);
+        else if(r & AT_EMPTY)
+            by_fd = 1;
+    }
+    if(by_fd) {
+        vfile_t *f = fd_get(cur(), (int) dirfd);
+        if(f == NULL)
+            return E(EBADF);
+        r = omit ? 0 : vfs_futime(f, t[1].tv_sec, (uint32_t) t[1].tv_nsec);
+        fd_put(f);
+        return R(r);
+    }
+    int follow = !(flags & AT_SYMLINK_NOFOLLOW) || (r & AT_SLASH);
+    if(omit || (r & AT_SLASH)) {
+        vfs_stat_t vs;
+        int s = follow ? vfs_stat(abs, &vs) : vfs_lstat(abs, &vs);
+        if(s < 0 || omit)
+            return R(s);
+        if(vs.type != FS_DIR)
+            return E(ENOTDIR);
+    }
+    return R(vfs_utime(abs, t[1].tv_sec, (uint32_t) t[1].tv_nsec, follow));
 }
 
 // Everything belongs to user 0, group 0: only those (or -1, "unchanged") are accepted
