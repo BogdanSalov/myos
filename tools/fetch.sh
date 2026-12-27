@@ -7,6 +7,7 @@
 #   tools/fetch.sh unpack NAME DIR   DIR = the sources, if it doesn't exist yet
 #   tools/fetch.sh sources NAME...   the same in external/<name>/<version>-<checksum>;
 #                                    prints these directories
+# Downloads run in the background, all at once; tools/downloads.sh shows how far each is.
 set -eu
 
 die() { echo "fetch: $*" >&2; exit 1; }
@@ -28,13 +29,18 @@ END
 
 archive_ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$checksum" ]; }
 
-# How curl shows a download: bars of several at once would mix
-progress=-#
+# What this download does now, for tools/downloads.sh (the words are described there)
+now() { echo "$*" > "$state/$name"; }
+
+# The headers say how long the file is
 get() {
+    rm -f "$2"
+    : > "$state/$name.headers"
+    now archive "$2"
     if command -v curl >/dev/null; then
-        curl -fL "$progress" --retry 3 --connect-timeout 20 -o "$2" "$1"
+        curl -fsSL -D "$state/$name.headers" --retry 3 --connect-timeout 20 -o "$2" "$1"
     elif command -v wget >/dev/null; then
-        wget -nv -O "$2" "$1"
+        wget -nv -S -O "$2" "$1" 2>"$state/$name.headers" || { cat "$state/$name.headers" >&2; return 1; }
     else
         die "curl or wget is needed to download $1"
     fi
@@ -43,14 +49,15 @@ get() {
 # address, directory for the sources
 from_archive() {
     if ! archive_ok "$archive"; then
-        echo "== Downloading $1" >&2
         get "$1" "$archive.part" || return 1
         if ! archive_ok "$archive.part"; then
             echo "fetch: $1 does not have the SHA-256 of third_party/sources.cfg: not used" >&2
             return 1
         fi
         mv "$archive.part" "$archive"
+        bytes=$(wc -c < "$archive")
     fi
+    now unpacking
     tar -xf "$archive" --strip-components=1 -C "$2"
 }
 
@@ -58,31 +65,52 @@ from_archive() {
 # sparse checkout: only the files asked for are downloaded, all of them at once
 from_git() (
     repository=${1%%#*}
-    paths="/*"
-    case "$1" in *"#"*) paths=$(echo "/${1#*#}" | sed 's|,|\n/|g') ;; esac
+    paths=
+    case "$1" in *"#"*) paths=$(echo "${1#*#}" | tr , ' ') ;; esac
     command -v git >/dev/null || die "git is needed to download $repository"
-    echo "== Downloading $repository, version $version" >&2
-    export GIT_DIR="external/$name/git" GIT_WORK_TREE="$2"
-    # Shown only when it fails: git counts and compresses objects in many lines
-    exec 3>&2 >"external/$name/git.log" 2>&1
-    git init -q &&
-        git config gc.auto 0 &&
-        git config core.sparseCheckout true &&
-        git config remote.origin.url "$repository" &&
-        git config remote.origin.promisor true &&
-        git config remote.origin.partialclonefilter blob:none &&
-        mkdir -p "$GIT_DIR/info" &&
-        echo "$paths" > "$GIT_DIR/info/sparse-checkout" &&
-        git fetch -q --depth 1 --filter=blob:none origin "$checksum" &&
-        git read-tree --empty &&
-        git read-tree -m -u "$checksum" || { cat "external/$name/git.log" >&3; exit 1; }
+    # The messages of git are read by a program: not in the language of the user
+    export GIT_DIR="external/$name/git" GIT_WORK_TREE="$2" LC_ALL=C
+    log=$state/$name
+    {
+        git init -q &&
+            git config gc.auto 0 &&
+            git config core.sparseCheckout true &&
+            git config remote.origin.url "$repository" &&
+            git config remote.origin.promisor true &&
+            git config remote.origin.partialclonefilter blob:none &&
+            mkdir -p "$GIT_DIR/info" &&
+            printf '/%s\n' ${paths:-"*"} > "$GIT_DIR/info/sparse-checkout"
+    } > "$log.setup" 2>&1 &&
+        now list "$log.list" &&
+        git fetch --progress --depth 1 --filter=blob:none origin "$checksum" > "$log.list" 2>&1 &&
+        now files "$log.files" &&
+        get_files > "$log.files" 2>&1 &&
+        now unpacking &&
+        git read-tree --empty > "$log.checkout" 2>&1 &&
+        git read-tree -m -u "$checksum" >> "$log.checkout" 2>&1 || {
+        # Without the counters
+        cat "$log.setup" "$log.list" "$log.files" "$log.checkout" 2>/dev/null |
+            tr '\r' '\n' | grep -v '%' >&2
+        exit 1
+    }
 )
+
+# The files of $paths that git doesn't have yet. read-tree would download them itself, but
+# without a word about how far it is; it still does that when something is missing here
+get_files() {
+    {
+        git rev-list --objects --missing=print "$checksum" | sed -n 's/^?/missing /p'
+        git ls-tree -r "$checksum" -- $paths
+    } | awk '$1 == "missing" { missing[$2] = 1; next }
+             $2 == "blob" && ($3 in missing) { delete missing[$3]; print $3 }' > "$state/$name.blobs"
+    # With an empty list git would fetch the branches
+    [ ! -s "$state/$name.blobs" ] ||
+        git -c fetch.negotiationAlgorithm=noop fetch --progress --no-tags --no-write-fetch-head \
+            --recurse-submodules=no --filter=blob:none --stdin origin < "$state/$name.blobs" || true
+}
 
 unpack() {
     to=$1
-    if [ -d "$to" ]; then
-        return
-    fi
     mkdir -p "external/$name" "$(dirname "$to")"
     for url in $urls; do
         url=$(echo "$url" | sed -e "s/VERSION/$version/g" -e "s/V_V_V/$(echo "$version" | tr . _)/g")
@@ -103,26 +131,73 @@ unpack() {
     die "no sources of $name $version"
 }
 
+state= downloads= shown= display=
+
+stop() {
+    # Whole sessions: the shell of a download and its curl or git
+    for download in $downloads; do
+        kill -s TERM -- "-$download" 2>/dev/null || true
+    done
+    [ -z "$display" ] || kill "$display" 2>/dev/null || true
+    rm -rf "$state"
+}
+
+# Starts the download of the entry into a directory, if that doesn't exist yet. In a session
+# of its own: what a script runs in the background ignores Ctrl+C, so stop has to end it
+start() {
+    [ ! -d "$1" ] || return 0
+    if [ -z "$state" ]; then
+        state=$(mktemp -d)
+        trap stop EXIT
+        trap 'exit 130' INT TERM HUP
+        : > "$state/messages"
+    fi
+    now waiting
+    setsid sh "$0" download "$name" "$1" "$state" >> "$state/messages" 2>&1 &
+    downloads="$downloads $!" shown="$shown $name|$version"
+}
+
+# Waits for what was started; fails when one of them did
+finish() {
+    [ -n "$downloads" ] || return 0
+    bash tools/downloads.sh "$state" $shown &
+    display=$!
+    failed=
+    for download in $downloads; do
+        wait "$download" || failed=1
+    done
+    downloads=
+    touch "$state/end"
+    wait "$display" || true
+    display=
+    [ -z "$failed" ]
+}
+
 command=${1-}
 [ $# -ge 2 ] || die "$usage"
 shift
 case "$command" in
     version) find_entry "$1"; echo "$version" ;;
     key)     find_entry "$1"; echo "$name $version $checksum" ;;
-    unpack)  [ $# = 2 ] || die "$usage"; find_entry "$1"; unpack "$2" ;;
+    unpack)  [ $# = 2 ] || die "$usage"; find_entry "$1"; start "$2"; finish || exit 1 ;;
     sources)
-        directories= downloads= failed=
+        directories=
         for library in "$@"; do
             find_entry "$library"
             dir=external/$name/$version-$(echo "$checksum" | cut -c1-8)
             directories="$directories $dir"
             # All at once: most of the time goes on waiting for servers
-            [ -d "$dir" ] || { progress=-sS; unpack "$dir" & downloads="$downloads $!"; }
+            start "$dir"
         done
-        for download in $downloads; do
-            wait "$download" || failed=1
-        done
-        [ -z "$failed" ] || exit 1
+        finish || exit 1
         printf '%s\n' $directories ;;
+    # Only for start: NAME DIR STATE
+    download)
+        [ $# = 3 ] || die "$usage"
+        find_entry "$1"
+        state=$3 bytes=
+        trap '[ $? = 0 ] || now failed' EXIT
+        unpack "$2"
+        now "done" $bytes ;;
     *) die "$usage" ;;
 esac

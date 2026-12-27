@@ -13,7 +13,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 - Rules: `kernel/build.mk`, `{apps,system/*,lib}/*/build.mk`, `platforms/x86_64/*.mk`, macros in `tools/build.mk`. Recipes print nothing (`make V=1` shows commands): a slow one starts with `$(call begin_step,Part,Verb file)` and ends with `$(end_step)`; `tools/progress.sh` draws the bar (weights: `weight_of`). Anything that needs the terminal (QEMU, usb.sh) runs in a second make.
 - An object is compiled again when its command changes (`<object>.cmd`), not when a .mk file is newer. ccache is used when installed.
 - The kernel is linked twice: `kernel/tools/gen-ksyms.sh` embeds the symbol table for panic backtraces.
-- Libraries of others are downloaded, never committed: `third_party/sources.cfg` + `tools/fetch.sh` → `external/` (kept by `make clean`). FFmpeg only after `make ffmpeg`, browser libraries only after `make browser-deps`.
+- Libraries of others are downloaded, never committed: `third_party/sources.cfg` + `tools/fetch.sh` (progress: `tools/downloads.sh`) → `external/` (kept by `make clean`). FFmpeg only after `make ffmpeg`, browser libraries only after `make browser-deps`.
 - `tools/stage-root.sh` stages the whole root partition for image and USB; `tools/make-disk.sh` makes the image (512 MiB, `IMAGE_SIZE=`), `tools/usb.sh` the USB stick (`make usb-init`, `make usb`).
 
 ## Tests
