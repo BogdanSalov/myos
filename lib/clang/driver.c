@@ -1,5 +1,5 @@
 /* Native Clang driver: MyOS has no /usr/include or /usr/lib.
- * Keep the SDK headers in /system/sdk and the link files elsewhere.
+ * Keep SDK headers in /system/sdk and all libraries in /system/libs.
  * The actual compiler is shared by clang and clang++ even on FAT.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -13,7 +13,7 @@
 #define REAL_CLANG "/system/libexec/clang"
 #endif
 #define SDK "/system/sdk"
-#define DEVLIB "/system/libdev"
+#define LIBS "/system/libs"
 #define RTDIR "/system/libs/clang"
 
 int main(int argc, char **argv)
@@ -57,10 +57,9 @@ int main(int argc, char **argv)
     ADD("--target=x86_64-linux-musl");
     if (cxx) ADD("--driver-mode=g++");
     ADD("--sysroot=/system");
-    ADD("--gcc-toolchain=" DEVLIB);
-    ADD("-B" DEVLIB);
-    ADD("-L" DEVLIB);
-    ADD("-L/system/libs");
+    ADD("--gcc-toolchain=" LIBS);
+    ADD("-B" LIBS);
+    ADD("-L" LIBS);
     ADD("-resource-dir=" RTDIR);
     ADD("--rtlib=compiler-rt");
     ADD("--unwindlib=libunwind");

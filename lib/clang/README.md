@@ -24,8 +24,11 @@ Layout inside MyOS:
 * /system/libexec/clang — shared compiler executable
 * /system/sdk/ — musl, C++, installed port and MyOS public headers
 * /system/sdk/clang/ — Clang builtin headers
-* /system/libdev/ — CRT, static archives and link names
-* /system/libs/clang/ — compiler-rt resources; /system/libs/ retains runtime libraries
+* /system/libs/ — all runtime shared libraries, CRT, static archives and link names
+* /system/libs/clang/ — compiler-rt resources (under the same library directory)
+
+On FAT, unversioned linker aliases are text linker scripts referring to the
+versioned shared libraries, not duplicate ELF binaries. Headers stay in the SDK.
 
 Smoke test on the target (create the source files with the editor or copy them
 from this directory):

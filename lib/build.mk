@@ -52,7 +52,7 @@ CLANG_SDK_HEADERS := $(shell find lib/libmyos/compat lib/*/include kernel/includ
 CLANG_SDK_STAMP := $(BUILD)/musl/native-sdk
 $(CLANG_SDK_STAMP): $(sort $(CLANG_SDK_DEPS)) $(CLANG_SDK_HEADERS) lib/clang/sdk.sh
 	$(call begin_step,Ports,Installing the native development SDK)
-	sh lib/clang/sdk.sh "$(MUSL_SYSROOT)" "$(RT_RESOURCES)" "$(ROOTFS)"
+	sh lib/clang/sdk.sh "$(MUSL_SYSROOT)" "$(RT_RESOURCES)" "$(ROOTFS)" "$(CLANG_SDK_STAMP).files"
 	touch $@
 	$(end_step)
 ROOTFS_FILES += $(CLANG_SDK_STAMP)
