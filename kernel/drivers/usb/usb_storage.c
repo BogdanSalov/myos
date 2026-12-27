@@ -416,7 +416,6 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     dev->read_multi = usbd_read_multi;
     dev->write_multi = usbd_write_multi;
     dev->flush = usbd_flush;
-    dev->flush_asked = 1;       // one more command after each sector FAT writes otherwise
     dev->max_multi = MULTI_MAX;
     dev->iobuf = k->sector;
     dev->priv = k;

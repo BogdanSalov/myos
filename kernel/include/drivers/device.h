@@ -26,8 +26,10 @@ enum {
  * these functions: it caches sectors and takes the I/O lock of the device.
  *   read:  reads sector lba into iobuf and returns iobuf (NULL on error)
  *   write: writes iobuf to sector lba, returns > 0 on success
- *   read_multi / write_multi (optional): count sectors from / to buf, > 0 on success,
- *          at most max_multi sectors per call
+ *   read_multi / write_multi: count sectors from / to buf, > 0 on success, at most
+ *          max_multi sectors per call. A driver that has them needs no read, write and iobuf
+ *   parallel: the driver takes several requests at the same time, it gets them without
+ *          io_lock
  */
 typedef struct device {
     int id;
@@ -38,10 +40,10 @@ typedef struct device {
     int (*read_multi) (struct device *dev, uint64_t lba, uint32_t count, void *buf);
     int (*write_multi) (struct device *dev, uint64_t lba, uint32_t count, const void *buf);
     uint32_t max_multi;
+    int parallel;
     // Written sectors may be in the disk's own cache until this returns. 0 or -errno.
     // Optional: a write is on the medium when it returns
     int (*flush) (struct device *dev);
-    int flush_asked;            // only block_flush does it, not every block_write
     char *iobuf;
     void *priv;                 // data of the driver
     uint64_t sectors;           // size in 512 byte sectors (0: unknown)
