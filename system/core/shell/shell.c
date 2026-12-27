@@ -609,6 +609,24 @@ static void task_click(void *data) {
     gui_manage(t->id, task_focused(t) ? GUI_MANAGE_MINIMIZE : GUI_MANAGE_ACTIVATE);
 }
 
+// Something is dragged and rests on a button: its window comes up, to be dropped into
+#define DRAG_REST_MS 600
+static uint32_t rested_on;              // id of the window, 0: none
+static unsigned long rested_since;
+
+static void drag_rest(uint32_t id) {
+    if(id != rested_on)
+        rested_since = ticks();
+    rested_on = id;
+}
+
+static void drag_rest_update(void) {
+    if(!rested_on || ticks() - rested_since < DRAG_REST_MS)
+        return;
+    gui_manage(rested_on, GUI_MANAGE_ACTIVATE);
+    rested_since = ticks() + 3600 * 1000;       // once
+}
+
 static int task_at(int x) {
     int bw = task_w();
     if(bw <= 0 || x < TASK_X0)
@@ -657,6 +675,12 @@ static void panel_event(gui_event_t *ev) {
         shell_applets_motion(panel, &panel_dirty, ev->x, ev->y);
     } else if(ev->type == GUI_ENTER && ev->value == 0) {
         shell_applets_motion(panel, &panel_dirty, -1, -1);
+    }
+    if(ev->type == GUI_DRAG_OVER) {
+        int i = task_at(ev->x);
+        drag_rest(i >= 0 ? tasks[i].id : 0);
+    } else if(ev->type == GUI_DRAG_LEAVE) {
+        drag_rest(0);
     }
     gui_widgets_event(&panel_widgets, ev);
     // The panel never has the keyboard: no button keeps a focus frame
@@ -722,6 +746,7 @@ int main(void) {
     while(1) {
         handle_app_events();
         shell_desktop_update(desktop, panel->canvas.height);
+        drag_rest_update();
         shell_applets_update(panel, &panel_dirty);
         gui_redraw_run(&panel_dirty, panel, draw_panel);
         menu_sync();

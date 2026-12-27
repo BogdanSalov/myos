@@ -1,6 +1,7 @@
 #ifndef GUI_CONTROLS_H
 #define GUI_CONTROLS_H
 
+#include <gui_drag.h>
 #include <gui_widget.h>
 
 #ifdef __cplusplus
@@ -27,6 +28,9 @@ typedef struct {
     uint32_t selection, stripe, track, thumb;
     void (*paint_row)(gui_renderer_t *, gui_rect_t bounds, int index, int selected);
     void (*select_row)(int index);
+    void (*drag_row)(int index);     /* Optional: the user pulls a row: gui_widget_drag. */
+    gui_drag_press_t press;
+    int pressed;                     /* The row of the press. */
 } gui_list_view_t;
 
 /* The application owns the data and selection. Supply their current values
@@ -42,8 +46,8 @@ int gui_list_view_row_at(const gui_list_view_t *, int x, int y);
  * it holds at most GUI_TEXT_FIELD_MAX bytes of text. Keys: characters,
  * Left/Right/Home/End (Shift selects), Backspace (Ctrl: to the start), Delete,
  * Enter calls activate. Escape and Tab are left to the window. The mouse
- * selects, a double click a word; copy and paste: gui_edit.h. A hidden
- * password can't be copied; pasted line breaks become spaces. */
+ * selects, a double click a word; copy and paste: gui_edit.h; the selection can be
+ * dragged, text dropped. A hidden password can't be copied or dragged; pasted line breaks become spaces. */
 #define GUI_TEXT_FIELD_MAX 255
 #define GUI_TEXT_FIELD_PASSWORD 1 /* Shown as '*' unless revealed. */
 #define GUI_TEXT_FIELD_ASCII    2 /* Accept only printable ASCII. */
@@ -55,6 +59,9 @@ typedef struct {
     size_t anchor;                   /* The selection lies between it and cursor. */
     unsigned long last_click;
     size_t last_click_pos;
+    gui_drag_press_t press;          /* On the selection: a click or a drag. */
+    int dragged;                     /* The selection is what is dragged now. */
+    size_t drop_pos;                 /* Where a drop would go, (size_t)-1: none. */
     int scroll;                      /* Pixels hidden at the left edge. */
     unsigned flags;
     int reveal;

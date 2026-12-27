@@ -125,6 +125,8 @@ static void detach_children(gui_widget_t *widget) {
     if(tree->focus == widget) tree->focus = NULL;
     if(tree->capture == widget) tree->capture = NULL;
     if(tree->selection == widget) tree->selection = NULL;
+    if(tree->drag_over == widget) tree->drag_over = NULL;
+    if(tree->drag_source == widget) tree->drag_source = NULL;
     widget->parent = widget->next = NULL;
     widget->tree = NULL;
 }
@@ -245,8 +247,50 @@ static int menu_key(const gui_event_t *event) {
            (event->code == KC_F10 && (event->mods & INPUT_MOD_SHIFT)));
 }
 
+static gui_widget_t *widget_at(gui_widgets_t *tree, int x, int y) {
+    gui_widget_t *target = hit(&tree->root, window_space(tree), x, y, 0);
+    return target ? target : hit(&tree->root, window_space(tree), x, y, 1);
+}
+
+static void leave_drag(gui_widgets_t *tree, const gui_event_t *event) {
+    gui_widget_t *old = tree->drag_over;
+    gui_event_t left = {.type = GUI_DRAG_LEAVE, .win = event->win};
+    tree->drag_over = NULL;
+    if(old) old->drag(old, &left);
+}
+
+static int drag_event(gui_widgets_t *tree, const gui_event_t *event) {
+    gui_widget_t *w;
+    if(event->type == GUI_DRAG_LEAVE) {
+        leave_drag(tree, event);
+        return 0;
+    }
+    if(event->type == GUI_DRAG_END) {
+        w = tree->drag_source;
+        tree->drag_source = NULL;
+        return w && w->drag && w->drag(w, event);
+    }
+    w = widget_at(tree, event->x, event->y);
+    for(w = w ? w : &tree->root; w; w = w->parent) {
+        if(!w->drag) continue;
+        if(event->type == GUI_DRAG_OVER) {
+            if(!w->drag(w, event)) continue;
+            if(w != tree->drag_over) leave_drag(tree, event);
+            tree->drag_over = w;
+            return 1;
+        }
+        /* A drop goes to the widget that answered. */
+        if(w != tree->drag_over) continue;
+        tree->drag_over = NULL;
+        return w->drag(w, event);
+    }
+    leave_drag(tree, event);
+    return 0;
+}
+
 int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     if(event->win != tree->window->id) return 0;
+    if(event->type >= GUI_DRAG_OVER && event->type <= GUI_DRAG_END) return drag_event(tree, event);
     if(event->type == GUI_ENTER && !event->value) {
         set_target(&tree->hover, NULL);
         return 0;
@@ -280,8 +324,7 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
         }
         target = tree->active ? tree->focus : NULL;
     } else if(event->type == GUI_MOTION || event->type == GUI_BUTTON || event->type == GUI_WHEEL) {
-        target = hit(&tree->root, window_space(tree), event->x, event->y, 0);
-        if(!target) target = hit(&tree->root, window_space(tree), event->x, event->y, 1);
+        target = widget_at(tree, event->x, event->y);
         set_target(&tree->hover, target);
         if(event->type == GUI_BUTTON && event->code == BTN_RIGHT && event->value &&
            context_menu(tree, target, event->x, event->y)) {
@@ -343,6 +386,7 @@ void gui_widget_set_hidden(gui_widget_t *widget, int hidden) {
         if(inside(tree->focus, widget)) set_target(&tree->focus, NULL);
         if(inside(tree->capture, widget)) set_target(&tree->capture, NULL);
         if(inside(tree->selection, widget)) tree->selection = NULL;
+        if(inside(tree->drag_over, widget)) tree->drag_over = NULL;
     } else {
         gui_widget_invalidate(widget);
     }

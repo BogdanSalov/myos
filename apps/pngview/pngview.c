@@ -18,6 +18,7 @@
 #include <image.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
 #include <gui_file_dialog.h>
@@ -141,6 +142,15 @@ static void open_chosen(const char *path, void *data) {
         load(path);
 }
 
+static void open_dropped(const char *path) {
+    load(path);
+}
+
+static int window_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    (void)widget;
+    return gui_drag_open(ev, open_dropped);
+}
+
 static void open_action(void) {
     gui_file_dialog_t d = {.mode = GUI_FILE_OPEN, .path = image_path, .filters = filters,
                            .filter_count = sizeof(filters) / sizeof(filters[0])};
@@ -176,7 +186,7 @@ static void paint_view(gui_canvas_t *canvas, gui_rect_t view, gui_rect_t damage)
     if(!image.rgba) {
         gui_canvas_fill(canvas, view.x, view.y, view.w, view.h, C_BG);
         gui_canvas_text(canvas, view.x + 16, view.y + 16,
-                        "No image. Open one with File > Open... (Ctrl+O) or from Files.", C_MUTED, 1);
+                        "No image. Open one with File > Open... (Ctrl+O) or drop it here.", C_MUTED, 1);
         gui_canvas_clip_pop(canvas);
         return;
     }
@@ -303,6 +313,7 @@ int main(int argc, char **argv) {
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
     gui_widget_attach(&widgets.root, &status_label.widget);
     widgets.root.context_menu = window_menu;
+    widgets.root.drag = window_drag;
     place_widgets();
 
     if(argc > 1)

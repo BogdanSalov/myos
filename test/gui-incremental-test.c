@@ -1,6 +1,7 @@
 /* Host tests. Supply a TrueType font on stdin (e.g. DejaVuSans.ttf). */
 #include <gui_regions.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_edit.h>
 #include <clipboard.h>
 #include <stdlib.h>
@@ -104,6 +105,12 @@ int gui_text_width(const char *text, int scale) {
     return n * 7 * scale;
 }
 
+int gui_canvas_text_ellipsized(gui_canvas_t *canvas, int x, int y, int max_width,
+                               const char *text, uint32_t color, int scale) {
+    (void)canvas; (void)x; (void)y; (void)max_width; (void)text; (void)color; (void)scale;
+    return 0;
+}
+
 /* clipd, without the service. */
 static char board[64];
 static size_t board_size;
@@ -134,6 +141,26 @@ unsigned long ticks(void) {
     static unsigned long now;
     return now += 1000;
 }
+
+/* The compositor's part of a drag: what was dragged, answered and finished. */
+static char dragged[64];
+static size_t dragged_size;
+static unsigned answered, finished;
+int gui_drag_start(gui_window_t *win, const gui_drag_data_t *data, int count, unsigned actions,
+                   gui_buffer_t *picture, int x, int y) {
+    (void)win; (void)count; (void)actions; (void)picture; (void)x; (void)y;
+    memcpy(dragged, data->data, dragged_size = data->size);
+    return 0;
+}
+int gui_drag_answer(const char *kind, unsigned action) { (void)kind; answered = action; return 0; }
+void gui_drop_finish(unsigned action) { finished = action; }
+char *gui_drop_read(size_t *size) {
+    char *data = calloc(1, dragged_size + 1);
+    memcpy(data, dragged, *size = dragged_size);
+    return data;
+}
+int gui_buffer_create(gui_buffer_t *b, int w, int h) { (void)b; (void)w; (void)h; return -1; }
+void gui_buffer_free(gui_buffer_t *b) { (void)b; }
 
 static int key(gui_widgets_t *tree, uint32_t code, uint32_t ch) {
     gui_event_t event = {.type = GUI_KEY, .code = code, .ch = ch, .value = 1};
@@ -199,6 +226,43 @@ static int copy_paste(void) {
     CHECK(ctrl(&tree, KC_A) && ctrl(&tree, KC_C) && board_size == 4);
     drag(&tree, 35, 0, 6 * 7);
     CHECK(ctrl(&tree, KC_C) && board_size == 6 && !memcmp(board, "status", 6));
+    return 0;
+}
+
+/* Selected text dragged in one field, then into another one. */
+static unsigned drop_at(gui_widgets_t *tree, int x, int y, unsigned action) {
+    gui_event_t event = {.type = GUI_DRAG_OVER, .x = x, .y = y, .code = action, .text = GUI_KIND_TEXT " "};
+    answered = finished = 0;
+    if(gui_widgets_event(tree, &event) && answered) {
+        event = (gui_event_t){.type = GUI_DROP, .x = x, .y = y, .code = answered, .text = GUI_KIND_TEXT};
+        gui_widgets_event(tree, &event);
+    }
+    event = (gui_event_t){.type = GUI_DRAG_END, .code = finished};
+    gui_widgets_event(tree, &event);
+    return finished;
+}
+
+static int drag_text(void) {
+    gui_window_t win = {.canvas = {.width = 200, .height = 60}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    char from[16] = "one two", to[16] = "->";
+    gui_text_field_t source, target;
+    gui_text_field_init(&source, (gui_rect_t){0, 0, 200, 20}, from, sizeof(from), 0);
+    gui_text_field_init(&target, (gui_rect_t){0, 30, 200, 20}, to, sizeof(to), 0);
+    CHECK(!gui_widget_attach(&tree.root, &source.widget) && !gui_widget_attach(&tree.root, &target.widget));
+    drag(&tree, 10, 6 + 4 * 7, 6 + 7 * 7);
+    gui_event_t press = {.type = GUI_BUTTON, .code = BTN_LEFT, .value = 1, .x = 6 + 5 * 7, .y = 10};
+    gui_event_t pull = {.type = GUI_MOTION, .code = 1, .x = 6 + 6 * 7, .y = 10};
+    CHECK(gui_widgets_event(&tree, &press) && gui_widgets_event(&tree, &pull));
+    CHECK(dragged_size == 3 && !memcmp(dragged, "two", 3));
+    CHECK(drop_at(&tree, 6, 10, GUI_DRAG_COPY | GUI_DRAG_MOVE) == GUI_DRAG_MOVE && !strcmp(from, "twoone "));
+    press.x = pull.x = 6 + 7;
+    pull.x += 20;
+    CHECK(gui_widgets_event(&tree, &press) && gui_widgets_event(&tree, &pull));
+    CHECK(drop_at(&tree, 6 + 2 * 7, 40, GUI_DRAG_MOVE) == GUI_DRAG_MOVE);
+    CHECK(!strcmp(to, "->two") && !strcmp(from, "one "));
     return 0;
 }
 
@@ -307,6 +371,7 @@ int main(void) {
     if(!rc) rc = list_input();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
+    if(!rc) rc = drag_text();
     if(!rc) rc = font_test();
     return rc;
 }

@@ -70,7 +70,8 @@ static void title(int x, int bar_y, const char *s, uint32_t rgb, uint32_t backgr
                     title_canvas.pixels + (size_t) (y - bar_y) * title_canvas.stride + x0, x1 - x0);
 }
 
-static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y) {
+// faint: what is below shows through (only where pixels are 0xRRGGBB)
+static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y, int faint) {
     int x0 = x < 0 ? -x : 0, y0 = y < 0 ? -y : 0;
     int x1 = sw, y1 = sh;
     if(x + x1 > (int) screen.fb.width) x1 = screen.fb.width - x;
@@ -88,14 +89,39 @@ static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y) 
     for(int j = y0; j < y1; j++) {
         uint8_t *dst = screen.back + (uint64_t) (y + j) * screen.fb.pitch + (uint64_t) (x + x0) * screen.fb.bytes_per_pixel;
         const uint32_t *s = src + (size_t)j * stride + x0;
-        gui_fb_copy(&screen.fb, screen.fast32, dst, s, x1 - x0);
+        if(faint && screen.fast32) {
+            uint32_t *d = (uint32_t *) dst;
+            for(int i = 0; i < x1 - x0; i++)
+                d[i] = (s[i] & 0xFFFFFF) - (s[i] >> 2 & 0x3F3F3F) + (d[i] >> 2 & 0x3F3F3F);
+        } else {
+            gui_fb_copy(&screen.fb, screen.fast32, dst, s, x1 - x0);
+        }
     }
+}
+
+// What a drop here would do
+static void draw_badge(void) {
+    gui_rect_t r;
+    uint32_t color;
+    const uint16_t *rows;
+    if(!drag_badge(&r, &color, &rows))
+        return;
+    rect(r.x, r.y, r.w, r.h, color);
+    for(int y = 0; y < r.h; y++)
+        for(int x = 0; x < r.w; x++)
+            if(rows[y] >> (r.w - 1 - x) & 1)
+                rect(r.x + x, r.y + y, 1, 1, 0xFFFFFF);
 }
 
 static void draw_pointer(void) {
     int part, under = window_at(input.x, input.y, &part);
-    if(under >= 0 && part == AT_CONTENT && desk.win[under].no_pointer)
+    if(under >= 0 && part == AT_CONTENT && desk.win[under].no_pointer && !drag_active())
         return;
+    int x, y;
+    const buffer_t *picture = drag_picture(&x, &y);
+    if(picture)
+        blit(picture->pixels, picture->w, picture->h, picture->w, x, y, 1);
+    draw_badge();
     // An arrow with an outline
     for(int r = 0; r < 16; r++) {
         int len = r < 11 ? r + 1 : 16 - r;
@@ -158,13 +184,13 @@ static void draw_window(int i, const scene_node_t *node) {
     if(window_decorated(w))
         draw_frame(i);
     if(!node) {
-        blit(pixel_at(w, 0, 0), w->w, w->h, w->w, w->x, w->y);
+        blit(pixel_at(w, 0, 0), w->w, w->h, w->w, w->x, w->y, 0);
         return;
     }
     const span_t *s = scene_spans(node);
     for(uint32_t k = 0; k < node->count; k++)
         blit(pixel_at(w, s[k].x0 - w->x, s[k].y0 - w->y), s[k].x1 - s[k].x0, s[k].y1 - s[k].y0,
-             w->w, s[k].x0, s[k].y0);
+             w->w, s[k].x0, s[k].y0, 0);
 }
 
 static size_t back_offset(gui_rect_t r) {
@@ -226,7 +252,7 @@ static int compose_fullscreen(void) {
     }
     uint8_t *back = screen.back;
     screen.back = screen.front;
-    blit(pixel_at(w, 0, 0), w->w, w->h, w->w, 0, 0);
+    blit(pixel_at(w, 0, 0), w->w, w->h, w->w, 0, 0, 0);
     draw_pointer();
     screen.back = back;
     return 1;

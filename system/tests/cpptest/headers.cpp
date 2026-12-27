@@ -9,10 +9,12 @@
 #include <driver.h>
 #include <driver_client.h>
 #include <driver_ring.h>
+#include <fileops.h>
 #include <font.h>
 #include <gui.h>
 #include <gui_canvas.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_draw.h>
 #include <gui_edit.h>
 #include <gui_file_dialog.h>

@@ -244,8 +244,9 @@ static void paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, 
                 free(s);
             }
         }
-        if(focused && line_of(e, e->cursor) == line) {
-            int cx = span_width(e, start, e->cursor - start);
+        size_t caret = e->drop_pos <= e->length ? e->drop_pos : e->cursor;
+        if((focused || caret == e->drop_pos) && line_of(e, caret) == line) {
+            int cx = span_width(e, start, caret - start);
             gui_render_fill(renderer, (gui_rect_t){base_x + cx, y + 1, 2, e->line_height - 2},
                             e->caret);
         }
@@ -278,6 +279,7 @@ static void notify(gui_text_area_t *e, int changed) {
 /* Replace [lo, hi) with text; the cursor ends after it. */
 static int replace(gui_text_area_t *e, size_t lo, size_t hi, const char *text, size_t n) {
     size_t len = e->length - (hi - lo) + n;
+    e->dragged = 0;     /* The selection isn't what it was. */
     if(reserve_text(e, len) < 0) return -1;
     memmove(e->text + lo + n, e->text + hi, e->length - hi + 1);
     memcpy(e->text + lo, text, n);
@@ -408,6 +410,92 @@ static size_t pos_at_point(gui_text_area_t *e, int wx, int wy) {
     if(line < 0) line = 0;
     if(line >= e->line_count) line = e->line_count - 1;
     return pos_at_x(e, line, wx - origin.x - l.text_x + e->scroll_x);
+}
+
+/* A click inside the selection, which stayed for a drag. */
+static void place_cursor(gui_text_area_t *e, size_t pos) {
+    e->cursor = e->anchor = pos;
+    e->goal_x = -1;
+    reveal(e);
+    gui_widget_invalidate(&e->widget);
+    notify(e, 0);
+}
+
+static void drag_selection(gui_text_area_t *e) {
+    size_t lo, hi;
+    gui_buffer_t label = {.surface = MX_HANDLE_INVALID};
+    selection(e, &lo, &hi);
+    gui_drag_data_t data = {GUI_KIND_TEXT, e->text + lo, hi - lo};
+    gui_drag_label(&label, e->text + lo, hi - lo);
+    e->dragged = gui_widget_drag(&e->widget, &data, 1, GUI_DRAG_COPY | GUI_DRAG_MOVE, &label,
+                                 GUI_DRAG_LABEL_X, GUI_DRAG_LABEL_Y) == 0;
+    gui_buffer_free(&label);
+}
+
+static void show_drop(gui_text_area_t *e, size_t pos) {
+    if(e->drop_pos == pos) return;
+    e->drop_pos = pos;
+    gui_widget_invalidate(&e->widget);
+}
+
+static void drop_text(gui_text_area_t *e, size_t pos, unsigned action) {
+    size_t n, lo, hi;
+    char *text = gui_drop_read(&n);
+    if(!text) return;
+    n = gui_edit_clean(text, n);
+    selection(e, &lo, &hi);
+    /* Its own text to another place: there and away in one step. */
+    int inside = e->dragged && action == GUI_DRAG_MOVE;
+    if(inside && pos >= lo && pos <= hi) {
+        free(text);
+        return;
+    }
+    if(replace(e, pos, pos, text, n) == 0) {
+        if(inside) {
+            replace(e, pos <= lo ? lo + n : lo, pos <= lo ? hi + n : hi, "", 0);
+            if(pos > hi) pos -= hi - lo;
+        }
+        e->anchor = pos;
+        e->cursor = pos + n;
+        gui_drop_finish(action);
+        if(e->widget.tree) gui_widget_focus(e->widget.tree, &e->widget);
+        reveal(e);
+        gui_widget_invalidate(&e->widget);
+        notify(e, 1);
+    }
+    free(text);
+}
+
+int gui_text_area_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    gui_text_area_t *e = (gui_text_area_t *)widget;
+    size_t pos, lo, hi;
+    switch(ev->type) {
+    case GUI_DRAG_OVER: {
+        unsigned action = gui_drag_take(ev, GUI_KIND_TEXT, e->dragged ? GUI_DRAG_MOVE : GUI_DRAG_COPY);
+        pos = pos_at_point(e, ev->x, ev->y);
+        selection(e, &lo, &hi);
+        if(e->dragged && action == GUI_DRAG_MOVE && pos >= lo && pos <= hi) pos = (size_t)-1;
+        show_drop(e, action ? pos : (size_t)-1);
+        return action != 0;
+    }
+    case GUI_DRAG_LEAVE:
+        show_drop(e, (size_t)-1);
+        return 1;
+    case GUI_DROP:
+        show_drop(e, (size_t)-1);
+        drop_text(e, pos_at_point(e, ev->x, ev->y), ev->code);
+        return 1;
+    case GUI_DRAG_END:
+        /* Another window has the text now. */
+        if(e->dragged && ev->code == GUI_DRAG_MOVE && delete_selection(e) > 0) {
+            reveal(e);
+            gui_widget_invalidate(widget);
+            notify(e, 1);
+        }
+        e->dragged = 0;
+        return 1;
+    }
+    return 0;
 }
 
 /* Vertical move by delta lines, keeping the pixel column. */
@@ -551,15 +639,27 @@ done:
 
 static int edit_event(gui_widget_t *widget, const gui_event_t *ev) {
     gui_text_area_t *e = (gui_text_area_t *)widget;
+    int clicked = e->press.armed && ev->type == GUI_BUTTON;
+    if(gui_drag_began(&e->press, ev)) {
+        drag_selection(e);
+        return 1;
+    }
     switch(ev->type) {
     case GUI_BUTTON:
         if(ev->code != BTN_LEFT) return 0;
+        if(!ev->value && clicked) place_cursor(e, e->last_click_pos);
         if(ev->value) {
-            size_t pos = pos_at_point(e, ev->x, ev->y);
+            size_t pos = pos_at_point(e, ev->x, ev->y), lo, hi;
             unsigned long now = ticks();
+            selection(e, &lo, &hi);
             if(pos == e->last_click_pos && now - e->last_click <= DOUBLE_CLICK_MS) {
                 gui_edit_word(e->text, e->length, pos, &e->anchor, &e->cursor);
                 e->last_click = 0;
+            } else if(pos >= lo && pos < hi && !(ev->mods & INPUT_MOD_SHIFT)) {
+                e->press.armed = 1;
+                e->last_click = now;
+                e->last_click_pos = pos;
+                return 1;
             } else {
                 e->cursor = pos;
                 if(!(ev->mods & INPUT_MOD_SHIFT)) e->anchor = pos;
@@ -574,6 +674,7 @@ static int edit_event(gui_widget_t *widget, const gui_event_t *ev) {
         return 1;
     case GUI_MOTION:
         if(!widget->tree || widget->tree->capture != widget) return 0;
+        if(e->press.armed) return 1;
         {
             size_t pos = pos_at_point(e, ev->x, ev->y);
             if(pos == e->cursor) return 1;
@@ -608,13 +709,14 @@ static const gui_widget_ops_t area_ops = {.paint = paint, .event = edit_event, .
 int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
     *e = (gui_text_area_t){
         .flags = flags, .goal_x = -1, .line_height = 18, .padding = 6,
-        .last_click_pos = (size_t)-1,
+        .last_click_pos = (size_t)-1, .drop_pos = (size_t)-1,
         .background = 0x141922, .foreground = 0xE8EDF5, .muted = 0x6F7D90,
         .gutter = 0x1B222D, .selection = 0x2F4F7A, .caret = 0x8CB8FF,
         .focus_border = 0x5794E8,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
     e->widget.context_menu = gui_text_area_context_menu;
+    e->widget.drag = gui_text_area_drag;
     if(reserve_text(e, 0) < 0 || rebuild_lines(e) < 0) {
         gui_text_area_destroy(e);
         return -1;

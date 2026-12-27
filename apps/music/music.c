@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_file_dialog.h>
 #include <gui_menubar.h>
 #include <gui_table.h>
@@ -387,6 +388,16 @@ static void files_chosen(const char *path, void *play) {
         playlist_add(path, play != NULL);
 }
 
+/* The first one is played when there was nothing to play. */
+static void open_dropped(const char *path) {
+    playlist_add(path, playlist_count() == 0);
+}
+
+static int window_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    (void)widget;
+    return gui_drag_open(ev, open_dropped);
+}
+
 static void show_dialog(const gui_file_dialog_t *d, gui_file_dialog_done_t chosen) {
     static int play = 1;
     if(gui_file_dialog_open(win, d, chosen, &play) < 0)
@@ -616,6 +627,7 @@ static void create_widgets(void) {
     int below_head = GUI_MENUBAR_HEIGHT + HEAD_H, bar = -STATUS_H - BAR_H;
     gui_widgets_init(&widgets, win, &redraw);
     widgets.root.context_menu = window_menu;
+    widgets.root.drag = window_drag;
 
     int presets = 0;
     for(; equalizer_name(presets) && presets < GUI_MENU_MAX_ITEMS; presets++)

@@ -299,6 +299,12 @@ static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
 static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     window_t *w = &desk.win[i];
     switch(m->type) {
+        case GUI_DRAG_START:
+            return drag_start(w->owner, i, m, surface);
+        case GUI_DRAG_ANSWER:
+            return drag_answer(i, m);
+        case GUI_DRAG_FINISH:
+            return drag_finish(i, m);
         case GUI_BUFFER:
             return attach(w, m, surface);
         case GUI_DAMAGE:
@@ -344,14 +350,15 @@ static void hello(client_t *c, const gui_msg_t *m) {
     client_send(c, &a);
 }
 
-static void request(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
+// handle: what came with it, a Surface or a VMO
+static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
     int err, i = 0;
     switch(m->type) {
         case GUI_HELLO:
             hello(c, m);
             return;
         case GUI_CREATE:
-            err = create(c, m, surface);
+            err = create(c, m, handle);
             break;
         case GUI_WATCH:
         case GUI_MANAGE:
@@ -359,11 +366,14 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
             err = session_request(c, m);
             break;
         case GUI_CAPTURE:
-            err = capture(c, m, surface);
+            err = capture(c, m, handle);
+            break;
+        case GUI_DRAG_DATA:
+            err = drag_add_data(c, m, handle);
             break;
         default:
             i = window_find_of(c, m->win);
-            err = i < 0 ? ENOENT : window_request(i, m, surface);
+            err = i < 0 ? ENOENT : window_request(i, m, handle);
     }
     if(err)
         client_send_error(c, err, m->type, m->win, m->value);
@@ -380,8 +390,9 @@ void client_requests(client_t *c) {
         if(st == MX_ERR_SHOULD_WAIT)
             return;
         // Something that isn't our protocol ends the connection
-        int surfaces = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_CAPTURE;
-        if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) surfaces ||
+        int expected = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_CAPTURE ||
+                       m.type == GUI_DRAG_DATA || (m.type == GUI_DRAG_START && bytes == sizeof(m) && m.w > 0);
+        if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) expected ||
            (!c->hello && m.type != GUI_HELLO))
             c->dead = 1;
         else

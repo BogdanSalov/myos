@@ -1,14 +1,14 @@
 #include <gui_icons.h>
 #include <gui_text.h>
 #include <input.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <myos.h>
 
 #define PICTURE 32
-#define DRAG_START 4         /* Pixels the pointer moves before a press drags. */
 #define DOUBLE_CLICK_MS 400
-#define LEFT_HELD 1          /* GUI_MOTION code = held buttons, bit 0 = left. */
 
 static void icon_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                        gui_rect_t r, unsigned state) {
@@ -101,8 +101,8 @@ static void place(gui_icon_grid_t *grid, gui_icon_t *icon, int column, int row) 
 size_t gui_icon_grid_set(gui_icon_grid_t *grid, gui_icon_t *icons, size_t count) {
     gui_widget_t *self = &grid->widget;
     while(self->children) gui_widget_detach(self->children);
-    grid->selected = grid->drag = grid->last_click = NULL;
-    grid->dragging = 0;
+    grid->selected = grid->pressed = grid->drag = grid->last_click = grid->drop_icon = NULL;
+    grid->press.armed = grid->dropping = 0;
     gui_widget_invalidate(self);
 
     int columns = gui_icon_grid_columns(grid), rows = gui_icon_grid_rows(grid);
@@ -155,22 +155,19 @@ static int clamp(int value, int limit) {
     return value < 0 ? 0 : value >= limit ? limit - 1 : value;
 }
 
-/* The cell under the dragged icon's center, or the free cell nearest to it. */
-static void drop_target(gui_icon_grid_t *grid, gui_icon_t *icon, int *column, int *row) {
+/* The cell under this point of the window, or the free cell nearest to it.
+ * icon: the one that is moved, may be NULL. 0: every cell is taken. */
+static int free_cell(gui_icon_grid_t *grid, gui_icon_t *icon, int x, int y, int *column, int *row) {
     int columns = gui_icon_grid_columns(grid), rows = gui_icon_grid_rows(grid);
-    *column = icon->column;
-    *row = icon->row;
-    if(!columns || !rows) return;
-    gui_rect_t b = icon->widget.bounds;
-    int64_t cx = (int64_t)b.x + b.w / 2 - grid->margin;
-    int64_t cy = (int64_t)b.y + b.h / 2 - grid->margin;
+    if(!columns || !rows) return 0;
+    gui_rect_t origin = gui_widget_window_bounds(&grid->widget);
+    int64_t cx = (int64_t)x - origin.x - grid->margin;
+    int64_t cy = (int64_t)y - origin.y - grid->margin;
     int c = clamp(cx < 0 ? -1 : (int)(cx / grid->cell_width), columns);
     int r = clamp(cy < 0 ? -1 : (int)(cy / grid->cell_height), rows);
-    if(!cell_taken(grid, icon, c, r)) {
-        *column = c;
-        *row = r;
-        return;
-    }
+    *column = c;
+    *row = r;
+    if(!cell_taken(grid, icon, c, r)) return 1;
     int64_t best = INT64_MAX;
     for(int i = 0; i < columns; i++) {
         for(int j = 0; j < rows; j++) {
@@ -184,6 +181,7 @@ static void drop_target(gui_icon_grid_t *grid, gui_icon_t *icon, int *column, in
             }
         }
     }
+    return best != INT64_MAX;
 }
 
 static void press(gui_icon_grid_t *grid, int x, int y) {
@@ -192,70 +190,117 @@ static void press(gui_icon_grid_t *grid, int x, int y) {
     if(grid->select) grid->select(icon, grid->data);
     unsigned long now = ticks();
     if(icon && icon == grid->last_click && now - grid->click_time <= DOUBLE_CLICK_MS) {
-        grid->last_click = grid->drag = NULL;
+        grid->last_click = NULL;
         if(grid->activate) grid->activate(icon, grid->data);
         return;
     }
-    grid->last_click = icon;
+    grid->last_click = grid->pressed = icon;
     grid->click_time = now;
-    grid->drag = icon;
-    grid->dragging = 0;
     if(icon) {
         gui_rect_t b = gui_widget_window_bounds(&icon->widget);
-        grid->press_x = x;
-        grid->press_y = y;
+        grid->press.armed = grid->drag_out != NULL;
         grid->grab_x = x - b.x;
         grid->grab_y = y - b.y;
     }
 }
 
-static void drag_to(gui_icon_grid_t *grid, int x, int y) {
-    gui_icon_t *icon = grid->drag;
-    if(!grid->dragging) {
-        int64_t dx = (int64_t)x - grid->press_x, dy = (int64_t)y - grid->press_y;
-        if(dx * dx + dy * dy < DRAG_START * DRAG_START) return;
-        grid->dragging = 1;
-        grid->last_click = NULL;
-        grid->drop_column = icon->column;
-        grid->drop_row = icon->row;
-        /* Reattach as the last child so the icon paints above the others. */
-        gui_widget_detach(&icon->widget);
-        gui_widget_attach(&grid->widget, &icon->widget);
-        damage_cell(grid, grid->drop_column, grid->drop_row);
+static void drag_out(gui_icon_grid_t *grid) {
+    gui_icon_t *icon = grid->pressed;
+    gui_buffer_t picture = {.surface = MX_HANDLE_INVALID};
+    int w = grid->cell_width, h = grid->cell_height;
+    grid->last_click = NULL;
+    if(!icon) return;
+    if(w <= GUI_DRAG_MAX_W && h <= GUI_DRAG_MAX_H && gui_buffer_create(&picture, w, h) == 0) {
+        gui_canvas_t canvas;
+        gui_renderer_t renderer;
+        gui_rect_t all = {0, 0, w, h};
+        gui_canvas_init(&canvas, picture.pixels, w, h, w);
+        gui_renderer_init_software(&renderer, &canvas);
+        if(gui_renderer_begin(&renderer, all) == 0) {
+            gui_render_fill(&renderer, all, icon->selection);
+            icon_paint(&icon->widget, &renderer, all, 0);
+            gui_renderer_end(&renderer);
+        }
+        gui_renderer_destroy(&renderer);
     }
-    gui_rect_t origin = gui_widget_window_bounds(&grid->widget);
-    gui_rect_t b = icon->widget.bounds;
-    b.x = x - grid->grab_x - origin.x;
-    b.y = y - grid->grab_y - origin.y;
-    gui_widget_set_bounds(&icon->widget, b);
-    int column, row;
-    drop_target(grid, icon, &column, &row);
-    if(column != grid->drop_column || row != grid->drop_row) {
-        damage_cell(grid, grid->drop_column, grid->drop_row);
-        grid->drop_column = column;
-        grid->drop_row = row;
-        damage_cell(grid, column, row);
-    }
+    if(grid->drag_out(icon, picture.pixels ? &picture : NULL, grid->grab_x, grid->grab_y, grid->data) == 0)
+        grid->drag = icon;
+    gui_buffer_free(&picture);
 }
 
-static void release(gui_icon_grid_t *grid) {
-    gui_icon_t *icon = grid->drag;
-    grid->drag = NULL;
-    if(!icon || !grid->dragging) return;
-    grid->dragging = 0;
-    damage_cell(grid, grid->drop_column, grid->drop_row);
-    int moved = icon->column != grid->drop_column || icon->row != grid->drop_row;
-    icon->column = grid->drop_column;
-    icon->row = grid->drop_row;
-    gui_widget_set_bounds(&icon->widget, gui_icon_grid_cell(grid, icon->column, icon->row));
-    if(moved && grid->moved) grid->moved(icon, grid->data);
+/* dropping: whether the outline is shown, around an icon or an empty cell. */
+static void show_drop(gui_icon_grid_t *grid, int dropping, gui_icon_t *icon, int column, int row) {
+    grid->drop_icon = icon;
+    if(dropping == grid->dropping && (!dropping || (column == grid->drop_column && row == grid->drop_row))) return;
+    if(grid->dropping) damage_cell(grid, grid->drop_column, grid->drop_row);
+    grid->dropping = dropping;
+    grid->drop_column = column;
+    grid->drop_row = row;
+    if(dropping) damage_cell(grid, column, row);
+}
+
+static int drag_over(gui_icon_grid_t *grid, const gui_event_t *event) {
+    gui_icon_t *icon = icon_at(grid, event->x, event->y);
+    int x = event->x, y = event->y, column, row;
+    if(icon && icon != grid->drag && grid->drag_over && grid->drag_over(icon, event, grid->data)) {
+        show_drop(grid, 1, icon, icon->column, icon->row);
+        return 1;
+    }
+    if(grid->drag && (event->code & GUI_DRAG_MOVE)) {
+        /* To another cell: that concerns nobody else, any kind will do. */
+        char kind[sizeof(event->text)];
+        snprintf(kind, sizeof(kind), "%s", event->text);
+        kind[strcspn(kind, " ")] = 0;
+        x += grid->cell_width / 2 - grid->grab_x;
+        y += grid->cell_height / 2 - grid->grab_y;
+        if(free_cell(grid, grid->drag, x, y, &column, &row) && gui_drag_answer(kind, GUI_DRAG_MOVE) == 0) {
+            show_drop(grid, 1, NULL, column, row);
+            return 1;
+        }
+    } else if(grid->drag_over && grid->drag_over(NULL, event, grid->data)) {
+        /* -1: no free cell, it is the program's to find a place. */
+        if(!free_cell(grid, NULL, x, y, &column, &row)) column = row = -1;
+        show_drop(grid, column >= 0, NULL, column, row);
+        return 1;
+    }
+    return 0;
+}
+
+static int grid_drag(gui_widget_t *widget, const gui_event_t *event) {
+    gui_icon_grid_t *grid = (gui_icon_grid_t *)widget;
+    switch(event->type) {
+    case GUI_DRAG_OVER: return drag_over(grid, event);
+    case GUI_DRAG_LEAVE:
+        show_drop(grid, 0, NULL, 0, 0);
+        return 1;
+    case GUI_DROP: {
+        gui_icon_t *target = grid->drop_icon, *icon = grid->drag;
+        int column = grid->drop_column, row = grid->drop_row, dropping = grid->dropping;
+        show_drop(grid, 0, NULL, 0, 0);
+        if(target || !icon || event->code != GUI_DRAG_MOVE) {
+            if(!dropping) column = row = -1;
+            if(grid->dropped) grid->dropped(target, column, row, event, grid->data);
+            return 1;
+        }
+        if(icon->column == column && icon->row == row) return 1;
+        icon->column = column;
+        icon->row = row;
+        gui_widget_set_bounds(&icon->widget, gui_icon_grid_cell(grid, column, row));
+        if(grid->moved) grid->moved(icon, grid->data);
+        return 1;
+    }
+    case GUI_DRAG_END:
+        grid->drag = NULL;
+        return 1;
+    }
+    return 0;
 }
 
 static void grid_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                        gui_rect_t r, unsigned state) {
     (void)state;
     gui_icon_grid_t *grid = (gui_icon_grid_t *)widget;
-    if(!grid->dragging) return;
+    if(!grid->dropping) return;
     gui_rect_t cell = gui_icon_grid_cell(grid, grid->drop_column, grid->drop_row);
     cell.x += r.x;
     cell.y += r.y;
@@ -267,15 +312,12 @@ static void grid_paint(gui_widget_t *widget, gui_renderer_t *renderer,
 
 static int grid_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_icon_grid_t *grid = (gui_icon_grid_t *)widget;
-    if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
-        if(event->value) press(grid, event->x, event->y);
-        else release(grid);
+    if(gui_drag_began(&grid->press, event)) {
+        drag_out(grid);
         return 1;
     }
-    if(event->type == GUI_MOTION && grid->drag) {
-        /* The release went elsewhere (focus lost): drop where it is. */
-        if(!(event->code & LEFT_HELD)) release(grid);
-        else drag_to(grid, event->x, event->y);
+    if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
+        if(event->value) press(grid, event->x, event->y);
         return 1;
     }
     return 0;
@@ -288,4 +330,5 @@ void gui_icon_grid_init(gui_icon_grid_t *grid, int cell_width, int cell_height, 
                              .cell_height = cell_height > 0 ? cell_height : 1,
                              .margin = margin, .drop_color = 0x9CC3FF};
     gui_widget_init(&grid->widget, &ops, (gui_rect_t){0});
+    grid->widget.drag = grid_drag;
 }

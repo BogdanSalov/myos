@@ -13,8 +13,10 @@
  * New folders and files, cut, copy, paste, rename, delete and properties are in
  * the menu bar, on keys and in the menu of a right click (on an entry: for it,
  * elsewhere: for the folder). Files are cut and copied through the clipboard
- * (CLIPBOARD_FILES), so also from one window of Files to another. Long work is
- * done by a thread (fileops.c); Esc stops it.
+ * (CLIPBOARD_FILES), so also from one window of Files to another. An entry can be
+ * dragged into a folder, a place on the left, another window or program: it is
+ * moved, with Ctrl copied. Long work is done by a thread (libfileops, archives.c);
+ * Esc stops it.
  */
 
 #include <stdio.h>
@@ -41,7 +43,7 @@
 #include <app.h>
 #include <libsys.h>
 #include <signal.h>
-#include "fileops.h"
+#include "archives.h"
 
 #define PATH_MAX_LEN 512
 #define MAX_ENTRIES  256
@@ -56,6 +58,8 @@
 #define SIZE_COL_W   110
 
 #define WORK_POLL_MS   100     /* Looks after the thread that copies. */
+#define DRAG_SCROLL_MS 60      /* A row in this time while something is held at the edge of the list. */
+#define DRAG_EDGE_H    10      /* The edge. */
 #define RELOAD_PAUSE_MS 200    /* Between two looks at a folder where a lot happens. */
 
 #define C_BG         0x171C25
@@ -104,6 +108,14 @@ static fileop_t work, measure;
 static int done, close_warning;
 static int last_click_row = -1;
 static unsigned long last_click_time;
+static struct {
+    char path[PATH_MAX_LEN];            /* What is dragged out of this window, "": nothing. */
+    int over;                           /* DROP_*: where a drop would go now. */
+    int row;
+    int scroll;                         /* The list goes up (-1) or down (1) meanwhile. */
+    unsigned long scrolled;
+} drag;
+enum { DROP_NOWHERE, DROP_FOLDER_SHOWN, DROP_ROW, DROP_PLACE };
 
 static int is_directory(const entry_t *e) {
     return e->type == DT_DIR;
@@ -268,6 +280,8 @@ static void selection_damage(int old, int old_scroll) {
 static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, int chosen) {
     (void)chosen;
     int x = row.x, y = row.y, name_w = row.w - SIZE_COL_W;
+    if(drag.over == DROP_ROW && drag.row == index)
+        gui_render_outline(renderer, row, C_ACCENT);
     entry_t *e = &entries[index];
     uint32_t icon = is_directory(e) ? C_FOLDER : C_FILE;
     gui_render_fill(renderer, (gui_rect_t){x + 16, y + 8, 16, 12}, icon);
@@ -317,6 +331,8 @@ static void draw(gui_window_t *win, gui_renderer_t *renderer) {
     gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, FOOTER_H}, C_PANEL);
     gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, 1}, C_LINE);
     gui_widgets_paint(&widgets, renderer);
+    if(drag.over == DROP_FOLDER_SHOWN)
+        gui_render_outline(renderer, gui_widget_window_bounds(&files.widget), C_ACCENT);
 }
 
 /* appd may start after Files or be restarted: connect when needed, and
@@ -536,27 +552,31 @@ static void rename_selected(void) {
         renamed);
 }
 
-/* paths: absolute, each with its 0, an empty one at the end. */
-static void start_work(fileop_kind_t kind, const char *paths, const char *dest, int replace) {
-    if(fileop_start(&work, kind, paths, dest, replace) == 0)
-        return;
+static void start_failed(void) {
     if(errno == EBUSY)
         show_status("Wait until the work before has ended, or stop it with Esc");
     else
         show_status(error_text(errno, NULL));
 }
 
-static void archive_selected(fileop_kind_t kind) {
+/* paths: absolute, each with its 0, an empty one at the end. */
+static void start_work(fileop_kind_t kind, const char *paths, const char *dest, int replace) {
+    if(fileop_start(&work, kind, paths, dest, replace) < 0)
+        start_failed();
+}
+
+static void archive_selected(archive_kind_t kind) {
     if(!has_selection() || (entries[selected].type != DT_REG &&
        !is_directory(&entries[selected]))) return;
-    if((kind == FILEOP_EXTRACT || kind == FILEOP_GZIP || kind == FILEOP_ZSTD ||
-        kind == FILEOP_XZ || kind == FILEOP_BZIP2) &&
+    if((kind == ARCHIVE_EXTRACT || kind == ARCHIVE_GZIP || kind == ARCHIVE_ZSTD ||
+        kind == ARCHIVE_XZ || kind == ARCHIVE_BZIP2) &&
        entries[selected].type != DT_REG) return;
-    if(kind == FILEOP_EXTRACT && !fileop_is_archive(entries[selected].name)) return;
+    if(kind == ARCHIVE_EXTRACT && !archives_match(entries[selected].name)) return;
     char paths[PATH_MAX_LEN + 1] = "";
     if(selected_path(paths, PATH_MAX_LEN) < 0) return;
     paths[strlen(paths) + 1] = 0;
-    start_work(kind, paths, current_path, 0);
+    if(archives_start(&work, kind, paths, current_path) < 0)
+        start_failed();
 }
 
 /* Snapshot the source path before the destination prompt is opened. */
@@ -571,14 +591,14 @@ static const char *extract_destination(int button, const char *text, void *data)
     char paths[PATH_MAX_LEN + 1] = "";
     strcpy(paths, prompt_path);
     paths[strlen(paths) + 1] = 0;
-    if(fileop_start(&work, FILEOP_EXTRACT, paths, text, 0) < 0)
+    if(archives_start(&work, ARCHIVE_EXTRACT, paths, text) < 0)
         return error_text(errno, text);
     return NULL;
 }
 
 static void extract_to(void) {
     if(!has_selection() || entries[selected].type != DT_REG ||
-       !fileop_is_archive(entries[selected].name) || fileop_active(&work)) return;
+       !archives_match(entries[selected].name) || fileop_active(&work)) return;
     if(selected_path(prompt_path, sizeof(prompt_path)) < 0) return;
     ask(&(gui_prompt_t){.title = "Extract to", .message = "Destination folder (absolute path):",
                         .text = current_path, .accept = "Extract"}, extract_destination);
@@ -627,8 +647,8 @@ static int can_paste(void) {
     return clipboard_info(MX_HANDLE_INVALID, CLIPBOARD_FILES, &size) == MX_OK && size;
 }
 
-/* A paste that waits for an answer or for its end. clip: the whole contents of
- * the clipboard, first the word that tells cut from copy. */
+/* A paste or a drop that waits for an answer or for its end. clip: the whole contents
+ * of the clipboard, first the word that tells cut from copy. */
 static struct {
     char *clip;
     size_t size;
@@ -658,19 +678,11 @@ static const char *paste_answer(int button, const char *text, void *data) {
     return NULL;
 }
 
-static void paste_into(const char *dest) {
-    char *clip;
-    size_t size;
-    if(fileop_active(&work)) {
-        show_status("Wait until the work before has ended, or stop it with Esc");
-        return;
-    }
-    if(clipboard_get(MX_HANDLE_INVALID, CLIPBOARD_FILES, &clip, &size) != MX_OK) {
-        show_status("There are no files to paste");
-        return;
-    }
+/* clip: size bytes and a 0 after them, the end of the list; from malloc, freed here.
+ * title: of the question when names are taken. */
+static void bring_into(const char *dest, char *clip, size_t size, const char *title) {
     forget_paste();
-    pasting.clip = clip;            /* clipboard_get put a 0 after it: the end of the list. */
+    pasting.clip = clip;
     pasting.size = size;
     pasting.cut = strcmp(clip, CLIPBOARD_FILES_CUT) == 0;
     snprintf(pasting.dest, sizeof(pasting.dest), "%s", dest);
@@ -705,10 +717,145 @@ static void paste_into(const char *dest) {
         snprintf(message, sizeof(message), "\"%s\" is already in this folder.", taken);
     else
         snprintf(message, sizeof(message), "%d of the names are already in this folder.", count);
-    ask(&(gui_prompt_t){.title = "Paste", .message = message, .accept = "Keep both",
+    ask(&(gui_prompt_t){.title = title, .message = message, .accept = "Keep both",
                         .other = only_files ? "Replace" : NULL}, paste_answer);
     if(!gui_prompt_is_open())
         forget_paste();
+}
+
+static void paste_into(const char *dest) {
+    char *clip;
+    size_t size;
+    if(fileop_active(&work))
+        show_status("Wait until the work before has ended, or stop it with Esc");
+    else if(clipboard_get(MX_HANDLE_INVALID, CLIPBOARD_FILES, &clip, &size) != MX_OK)
+        show_status("There are no files to paste");
+    else
+        bring_into(dest, clip, size, "Paste");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Drag and drop                                                             */
+/* ------------------------------------------------------------------------- */
+
+static void drag_file(int index) {
+    gui_buffer_t label = {.surface = MX_HANDLE_INVALID};
+    /* Not after a double click: another folder may be shown already. */
+    if(index != last_click_row || index >= entry_count ||
+       make_entry_path(drag.path, sizeof(drag.path), entries[index].name) < 0)
+        return;
+    last_click_row = -1;
+    gui_drag_label(&label, entries[index].name, strlen(entries[index].name));
+    if(gui_widget_drag_files(&files.widget, drag.path, strlen(drag.path) + 1, &label,
+                             GUI_DRAG_LABEL_X, GUI_DRAG_LABEL_Y) < 0)
+        drag.path[0] = 0;
+    gui_buffer_free(&label);
+}
+
+static void show_drop(int over, int row) {
+    if(drag.over == over && drag.row == row)
+        return;
+    drag.over = over;
+    drag.row = row;
+    gui_redraw_all(&redraw);
+}
+
+/* Whether what this window drags lies in that folder already. */
+static int dragged_from(const char *dir) {
+    const char *slash = strrchr(drag.path, '/');
+    size_t n = slash ? (size_t)(slash - drag.path) : 0;
+    return slash && strlen(dir) == (n ? n : 1) && strncmp(dir, drag.path, n ? n : 1) == 0;
+}
+
+static void drop_files(const char *dest, unsigned action) {
+    const char *word = action == GUI_DRAG_MOVE ? CLIPBOARD_FILES_CUT : CLIPBOARD_FILES_COPY;
+    char *paths = gui_drop_files();
+    size_t head = strlen(word) + 1, size = 0;
+    if(!paths) {
+        show_status("These are not files");
+        return;
+    }
+    while(paths[size])
+        size += strlen(paths + size) + 1;
+    char *clip = malloc(head + size + 1);
+    if(clip) {
+        memcpy(clip, word, head);
+        memcpy(clip + head, paths, size + 1);
+        /* They are moved from here: nothing is left to do for the source. */
+        gui_drop_finish(GUI_DRAG_COPY);
+        bring_into(dest, clip, head + size, action == GUI_DRAG_MOVE ? "Move" : "Copy");
+    }
+    free(paths);
+}
+
+/* Whether a drop into dir makes sense, and the answer for the compositor then. */
+static int take_into(const gui_event_t *ev, const char *dir) {
+    if(fileop_active(&work) || strcmp(dir, drag.path) == 0 ||
+       (dragged_from(dir) && (ev->code & GUI_DRAG_MOVE)))
+        return 0;
+    return gui_drag_take(ev, GUI_KIND_FILES, GUI_DRAG_MOVE) != 0;
+}
+
+static int drag_event(gui_list_view_t *list, const gui_event_t *ev) {
+    char path[PATH_MAX_LEN];
+    gui_rect_t r = gui_widget_window_bounds(&list->widget);
+    int in_places = list == &places_view, row;
+    switch(ev->type) {
+    case GUI_DRAG_OVER:
+        if(!in_places)
+            drag.scroll = ev->y < r.y + DRAG_EDGE_H ? -1 : ev->y >= r.y + r.h - DRAG_EDGE_H ? 1 : 0;
+        row = gui_list_view_row_at(list, ev->x, ev->y);
+        if(in_places) {
+            int taken = row >= 0 && take_into(ev, places[row].path);
+            show_drop(taken ? DROP_PLACE : DROP_NOWHERE, row);
+            return taken;
+        }
+        if(row >= 0 && is_directory(&entries[row]) &&
+           make_entry_path(path, sizeof(path), entries[row].name) == 0 && take_into(ev, path)) {
+            show_drop(DROP_ROW, row);
+            return 1;
+        }
+        row = take_into(ev, current_path);
+        show_drop(row ? DROP_FOLDER_SHOWN : DROP_NOWHERE, 0);
+        return row;
+    case GUI_DROP:
+        if(drag.over == DROP_ROW)
+            row = make_entry_path(path, sizeof(path), entries[drag.row].name);
+        else
+            row = snprintf(path, sizeof(path), "%s", drag.over == DROP_PLACE ? places[drag.row].path : current_path) < 0;
+        if(drag.over != DROP_NOWHERE && row == 0)
+            drop_files(path, ev->code);
+        /* fall through */
+    case GUI_DRAG_LEAVE:
+        show_drop(DROP_NOWHERE, 0);
+        drag.scroll = 0;
+        return 1;
+    case GUI_DRAG_END:
+        drag.path[0] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int list_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    return drag_event((gui_list_view_t *)widget, ev);
+}
+
+/* Something is held at the edge of the list: the rest of the folder comes. A row
+ * that would be the target is one again when the pointer moves. */
+static void scroll_while_dragging(void) {
+    if(!drag.scroll || ticks() - drag.scrolled < DRAG_SCROLL_MS)
+        return;
+    drag.scrolled = ticks();
+    int offset = gui_list_scroll((int64_t)scroll_offset + drag.scroll, entry_count, visible_rows());
+    if(offset == scroll_offset)
+        return;
+    if(drag.over == DROP_ROW)
+        drag.row += offset - scroll_offset;
+    scroll_offset = offset;
+    if(drag.over == DROP_ROW && (drag.row < 0 || drag.row >= entry_count || !is_directory(&entries[drag.row])))
+        drag.over = DROP_NOWHERE;
+    gui_redraw_all(&redraw);
 }
 
 static void copy_path(void) {
@@ -864,7 +1011,7 @@ static void check_work(void) {
     else
         snprintf(status, sizeof(status), "Cannot %s %s: %s", failed[kind], work.error_name,
                  work.detail[0] ? work.detail : work.error == EBADMSG ? "Invalid or damaged archive" :
-                 (kind >= FILEOP_ZIP && work.error == ENOTSUP) ? "Unsupported archive entry or file type" :
+                 (kind >= ARCHIVE_ZIP && work.error == ENOTSUP) ? "Unsupported archive entry or file type" :
                  error_text(work.error, work.error_name));
     if(kind == FILEOP_MOVE && !work.error && pasting.clip)
         clear_pasted_clip();
@@ -884,6 +1031,8 @@ static void read_places(void) {
 
 static void draw_place_row(gui_renderer_t *renderer, gui_rect_t row, int index, int chosen) {
     (void)chosen;
+    if(drag.over == DROP_PLACE && drag.row == index)
+        gui_render_outline(renderer, row, C_ACCENT);
     gui_files_paint_place(renderer, row, &places[index]);
 }
 
@@ -934,9 +1083,9 @@ static void check_mounts(void) {
 }
 
 /* Whether the list may be read again now: not under an open menu or question about one
- * of its files, nor while the thread that copies is at work (check_work does it then). */
+ * of its files or something held over it, nor while the thread that copies is at work (check_work does it then). */
 static int may_reload(void) {
-    return !fileop_active(&work) && !gui_menu_is_open() && !gui_prompt_is_open();
+    return !fileop_active(&work) && drag.over == DROP_NOWHERE && !gui_menu_is_open() && !gui_prompt_is_open();
 }
 
 /* Another program made, renamed or deleted something in the folder shown. */
@@ -1061,18 +1210,18 @@ static void menu_activate(int id, void *data) {
     case MENU_RENAME: rename_selected(); break;
     case MENU_DELETE: delete_selected(); break;
     case MENU_COMPRESS: open_compression_menu(); break;
-    case MENU_ZIP: archive_selected(FILEOP_ZIP); break;
-    case MENU_TAR: archive_selected(FILEOP_TAR); break;
-    case MENU_TARGZ: archive_selected(FILEOP_TARGZ); break;
-    case MENU_TARZST: archive_selected(FILEOP_TARZST); break;
-    case MENU_GZIP: archive_selected(FILEOP_GZIP); break;
-    case MENU_ZSTD: archive_selected(FILEOP_ZSTD); break;
-    case MENU_TARXZ: archive_selected(FILEOP_TARXZ); break;
-    case MENU_TARBZ2: archive_selected(FILEOP_TARBZ2); break;
-    case MENU_7Z: archive_selected(FILEOP_7Z); break;
-    case MENU_XZ: archive_selected(FILEOP_XZ); break;
-    case MENU_BZIP2: archive_selected(FILEOP_BZIP2); break;
-    case MENU_EXTRACT: archive_selected(FILEOP_EXTRACT); break;
+    case MENU_ZIP: archive_selected(ARCHIVE_ZIP); break;
+    case MENU_TAR: archive_selected(ARCHIVE_TAR); break;
+    case MENU_TARGZ: archive_selected(ARCHIVE_TARGZ); break;
+    case MENU_TARZST: archive_selected(ARCHIVE_TARZST); break;
+    case MENU_GZIP: archive_selected(ARCHIVE_GZIP); break;
+    case MENU_ZSTD: archive_selected(ARCHIVE_ZSTD); break;
+    case MENU_TARXZ: archive_selected(ARCHIVE_TARXZ); break;
+    case MENU_TARBZ2: archive_selected(ARCHIVE_TARBZ2); break;
+    case MENU_7Z: archive_selected(ARCHIVE_7Z); break;
+    case MENU_XZ: archive_selected(ARCHIVE_XZ); break;
+    case MENU_BZIP2: archive_selected(ARCHIVE_BZIP2); break;
+    case MENU_EXTRACT: archive_selected(ARCHIVE_EXTRACT); break;
     case MENU_EXTRACT_TO: extract_to(); break;
     case MENU_PROPERTIES: selected_properties(); break;
     case MENU_FOLDER_PROPERTIES: show_properties(current_path); break;
@@ -1112,7 +1261,7 @@ static unsigned menu_state(int id, void *data) {
     case MENU_EXTRACT:
     case MENU_EXTRACT_TO:
         enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG &&
-                  fileop_is_archive(entries[selected].name); break;
+                  archives_match(entries[selected].name); break;
     case MENU_EDIT: enabled = has_selection() && entries[selected].type == DT_REG; break;
     case MENU_PASTE:
     case MENU_PASTE_INTO: enabled = can_paste(); break;
@@ -1213,7 +1362,7 @@ static int open_menu(int x, int y, int on_entry) {
     int count = 0;
     for(int i = 0; i < n; i++) {
         if(from[i].id == MENU_EXTRACT && (!has_selection() ||
-           !fileop_is_archive(entries[selected].name))) continue;
+           !archives_match(entries[selected].name))) continue;
         items[count] = from[i];
         if(!(items[count].flags & GUI_MENU_SEPARATOR))
             items[count].flags |= menu_state(items[count].id, NULL);
@@ -1364,12 +1513,15 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &status_label.widget);
     gui_widget_attach(&widgets.root, &files.widget);
     files.widget.context_menu = files_menu;
+    files.drag_row = drag_file;
+    files.widget.drag = places_view.widget.drag = list_drag;
     widgets.root.context_menu = window_menu;
     place_widgets();
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
     while(!done) {
+        scroll_while_dragging();
         check_work();
         check_measure();
         check_mounts();
@@ -1383,6 +1535,7 @@ int main(int argc, char **argv) {
         gui_event_t ev;
         int busy = fileop_active(&work) || fileop_active(&measure);
         int r = next_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 :
+                                drag.scroll ? DRAG_SCROLL_MS :
                                 busy ? WORK_POLL_MS : -1);
         if(r < 0)
             break;
