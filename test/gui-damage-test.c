@@ -16,6 +16,13 @@ int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_
 void client_send(client_t *c, const gui_msg_t *m) { (void)c; (void)m; }
 void client_forget_window(client_t *c, uint32_t id) { (void)c; (void)id; }
 void input_forget_window(int i) { (void)i; }
+void drag_forget_window(uint32_t id) { (void)id; }
+int drag_active(void) { return 0; }
+const buffer_t *drag_picture(int *x, int *y) { *x = *y = 0; return NULL; }
+int drag_badge(gui_rect_t *place, uint32_t *color, const uint16_t **rows) {
+    (void)place; (void)color; (void)rows;
+    return 0;
+}
 void buffer_unmap(buffer_t *b) { (void)b; }
 unsigned long ticks(void) { return 0; }
 void input_damage_outline(void) {

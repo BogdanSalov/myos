@@ -8,7 +8,7 @@
  * save, Ctrl+Shift+S save as, Ctrl+Q quit. Right click: the edit menu plus
  * file actions on the text, the file actions elsewhere. Closing, opening or
  * starting a new text with unsaved changes asks for the same action again
- * first.
+ * first. A file dropped into the window is opened, text goes into the text.
  */
 
 #include <stdio.h>
@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_text_area.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
@@ -39,7 +40,7 @@
 #define C_MUTED     0x9AA9BC
 #define C_LINE      0x3A4658
 
-enum { ACT_NONE, ACT_CLOSE, ACT_OPEN, ACT_NEW };
+enum { ACT_NONE, ACT_CLOSE, ACT_OPEN, ACT_NEW, ACT_DROP };
 /* Menu ids after the text area's edit commands. */
 enum { MENU_NEW = 100, MENU_OPEN, MENU_SAVE, MENU_SAVE_AS, MENU_QUIT, MENU_LINE_NUMBERS };
 
@@ -284,6 +285,14 @@ static void open_action(void) {
     if(may_discard(ACT_OPEN)) show_dialog(GUI_FILE_OPEN);
 }
 
+static void open_dropped(const char *path) {
+    if(may_discard(ACT_DROP)) load(path, 0);
+}
+
+static int text_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    return gui_drag_open(ev, open_dropped) || gui_text_area_drag(widget, ev);
+}
+
 static void new_action(void) {
     if(!may_discard(ACT_NEW)) return;
     gui_text_area_set_text(&text, "", 0);
@@ -401,6 +410,7 @@ int main(int argc, char **argv) {
     text.changed = text_changed;
     text.moved = text_moved;
     text.widget.context_menu = text_menu;
+    text.widget.drag = text_drag;
     widgets.root.context_menu = window_menu;
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
     gui_label_init(&pos_label, (gui_rect_t){0}, pos_text, C_MUTED);

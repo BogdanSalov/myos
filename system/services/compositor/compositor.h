@@ -12,6 +12,7 @@
  *   window.c      the window table, stacking order, geometry (desk)
  *   policy.c      focus, popups, dialogs, work area, window states
  *   input.c       keyboard and mouse (input)
+ *   drag.c        drag and drop between windows
  *   launch.c      the shell and the programs of the command line
  *   title.c       the font of the title bars
  *   damage.c      what has to be drawn again
@@ -50,6 +51,23 @@ extern options_t options;
 
 /* --- client.c ----------------------------------------------------------- */
 
+// One kind of what is dragged: a snapshot of the source's VMO
+typedef struct {
+    char name[GUI_TITLE_LEN];
+    mx_handle_t vmo;
+    uint32_t size;
+} drag_kind_t;
+
+typedef struct {
+    drag_kind_t item[GUI_DRAG_KINDS];
+    int count;
+} drag_offer_t;
+
+typedef struct {
+    gui_msg_t m;
+    mx_handle_t handle;         // goes with it, or MX_HANDLE_INVALID
+} out_msg_t;
+
 typedef struct client {
     int active;
     int dead;                   // to be dropped: gone, or it doesn't read its events
@@ -60,8 +78,9 @@ typedef struct client {
     int windows;                // it has now
     int had_window;             // it has shown one already
     unsigned long connected;    // ticks()
-    gui_msg_t *out;             // events its channel had no room for
+    out_msg_t *out;             // events its channel had no room for
     uint32_t out_count, out_size;
+    drag_offer_t offer;         // GUI_DRAG_DATA for its next GUI_DRAG_START
 } client_t;
 extern client_t clients[MAX_CLIENTS];
 
@@ -70,6 +89,7 @@ void client_drop(client_t *c);
 void clients_drop_dead(void);
 // Never waits and never loses a state: what the channel can't take is kept
 void client_send(client_t *c, const gui_msg_t *m);
+void client_send_handle(client_t *c, const gui_msg_t *m, mx_handle_t handle);   // takes the handle
 void client_flush(client_t *c);
 void client_forget_window(client_t *c, uint32_t id);        // its queued events
 void client_send_error(client_t *c, uint32_t err, uint32_t request, uint32_t win, int slot);
@@ -214,6 +234,28 @@ void input_release_all(void);           // the devices went to another session
 void input_forget_window(int i);        // no pointer state for it any more
 void input_damage_outline(void);        // of the window being resized
 void input_announce_layout(client_t *c);    // GUI_LAYOUT; NULL: to all watchers
+
+void input_release_pointer(void);       // a drag has it now: no window
+void input_refresh(void);               // as if the pointer had just come where it is
+
+/* --- drag.c ------------------------------------------------------------- */
+
+void drag_offer_clear(drag_offer_t *o);
+// Requests: 0 or an errno
+int drag_add_data(client_t *c, const gui_msg_t *m, mx_handle_t vmo);
+int drag_start(client_t *c, int i, const gui_msg_t *m, mx_handle_t surface);
+int drag_answer(int i, const gui_msg_t *m);
+int drag_finish(int i, const gui_msg_t *m);
+// While something is dragged the pointer belongs to it
+int drag_active(void);
+void drag_motion(void);
+void drag_mods(void);                       // Ctrl or Shift may have changed
+void drag_release(void);
+void drag_cancel(void);
+void drag_forget_window(uint32_t id);       // it is about to go
+int drag_poll(unsigned long now);           // ms until it wants to be called, -1
+const buffer_t *drag_picture(int *x, int *y);   // on the screen; NULL: none
+int drag_badge(gui_rect_t *place, uint32_t *color, const uint16_t **rows);     // 0: none
 
 /* --- launch.c ----------------------------------------------------------- */
 

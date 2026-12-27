@@ -45,6 +45,70 @@ static int screen_becomes(int fd, const fb_info_t *fi, int x, int y, uint32_t co
     return 0;
 }
 
+static int drag_text_and(gui_window_t *w, const char *own) {
+    gui_drag_data_t data[] = {{"application/x-test", own, 4}, {GUI_KIND_TEXT, "some text", 9}};
+    return gui_drag_start(w, data, 2, GUI_DRAG_COPY | GUI_DRAG_MOVE, NULL, 0, 0);
+}
+
+// Drag and drop from w to a second window. The pointer is at 10, 7 in w
+static void test_drag(gui_window_t *w, mx_handle_t kb, mx_handle_t ms) {
+    gui_event_t ev;
+    check("compositor: no drag without a pressed button", drag_text_and(w, "own") == 0 &&
+          gui_wait(&ev, GUI_DRAG_END, 1000) && ev.win == w->id && ev.code == 0);
+    gui_window_t *t = gui_create("target", 90, 60, 0);
+    if(!t || gui_damage(t, 0, 0, 0, 0) < 0 || !gui_wait(&ev, GUI_FRAME, 1000)) {
+        check("compositor: a window to drop into", 0);
+        return;
+    }
+    // The corner of it that w doesn't cover: the press will raise w
+    int dx = t->x + 80 - (w->x + 10), dy = t->y + 50 - (w->y + 7);
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    int pressed = gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == w->id;
+    check("compositor: the source is under the pointer first", pressed && drag_text_and(w, "own") == 0 &&
+          gui_wait(&ev, GUI_DRAG_OVER, 1000) && ev.win == w->id);
+    INJECT(ms, EV(EV_REL, REL_X, dx), EV(EV_REL, REL_Y, dy), EV(EV_SYN, SYN_REPORT, 0));
+    int over = gui_wait(&ev, GUI_DRAG_LEAVE, 1000) && ev.win == w->id &&
+               gui_wait(&ev, GUI_DRAG_OVER, 1000) && ev.win == t->id && ev.x == 80 && ev.y == 50;
+    check("compositor: then the other window, which gets names only", over && ev.code == (GUI_DRAG_COPY | GUI_DRAG_MOVE) &&
+          strcmp(ev.text, "application/x-test " GUI_KIND_TEXT " ") == 0);
+    gui_drag_answer(GUI_KIND_TEXT, GUI_DRAG_COPY);
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    int dropped = gui_wait(&ev, GUI_DROP, 1000) && ev.win == t->id && ev.code == GUI_DRAG_COPY &&
+                  strcmp(ev.text, GUI_KIND_TEXT) == 0;
+    size_t size = 0;
+    char *text = dropped ? gui_drop_read(&size) : NULL;
+    check("compositor: a drop brings the kind it asked for", text && size == 9 && strcmp(text, "some text") == 0);
+    free(text);
+    gui_drop_finish(GUI_DRAG_COPY);
+    check("compositor: the source learns what was done", gui_wait(&ev, GUI_DRAG_END, 1000) && ev.win == w->id &&
+          ev.code == GUI_DRAG_COPY);
+
+    // Back, and once more: Ctrl allows only a copy, a window that says nothing gets nothing
+    INJECT(ms, EV(EV_REL, REL_X, -dx), EV(EV_REL, REL_Y, -dy), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    pressed = gui_wait(&ev, GUI_BUTTON, 1000) && ev.win == w->id && drag_text_and(w, "own") == 0 &&
+              gui_wait(&ev, GUI_DRAG_OVER, 1000);
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 1), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor: Ctrl means copy", pressed && gui_wait(&ev, GUI_DRAG_OVER, 1000) && ev.code == GUI_DRAG_COPY);
+    INJECT(kb, EV(EV_KEY, KC_LEFTCTRL, 0), EV(EV_SYN, SYN_REPORT, 0));
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    int ended = 0, got = 0;
+    while(!ended && gui_event(&ev, 1000) == 1) {
+        got |= ev.type == GUI_DROP;
+        ended = ev.type == GUI_DRAG_END;
+    }
+    check("compositor: no drop where nobody wants it", ended && !got && ev.code == 0);
+
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 1), EV(EV_SYN, SYN_REPORT, 0));
+    pressed = gui_wait(&ev, GUI_BUTTON, 1000) && drag_text_and(w, "own") == 0 && gui_wait(&ev, GUI_DRAG_OVER, 1000);
+    if(pressed)
+        gui_drag_answer(GUI_KIND_TEXT, GUI_DRAG_MOVE);
+    INJECT(kb, EV(EV_KEY, KC_ESC, 1), EV(EV_KEY, KC_ESC, 0), EV(EV_SYN, SYN_REPORT, 0));
+    check("compositor: Esc ends a drag", pressed && gui_wait(&ev, GUI_DRAG_END, 1000) && ev.code == 0);
+    INJECT(ms, EV(EV_KEY, BTN_LEFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    gui_destroy(t);
+}
+
 static void test_compositor(void) {
     int up = 0;
     for(int i = 0; i < 100 && !up; i++) {
@@ -90,6 +154,7 @@ static void test_compositor(void) {
     check("compositor: a click, with the modifier keys", down && ev.mods == INPUT_MOD_SHIFT &&
           gui_wait(&ev, GUI_BUTTON, 1000) && ev.value == 0);
     INJECT(kb, EV(EV_KEY, KC_LEFTSHIFT, 0), EV(EV_SYN, SYN_REPORT, 0));
+    test_drag(w, kb, ms);
     // Alt+F4 asks the window to close
     INJECT(kb, EV(EV_KEY, KC_LEFTALT, 1), EV(EV_KEY, KC_F4, 1), EV(EV_KEY, KC_F4, 0), EV(EV_KEY, KC_LEFTALT, 0),
            EV(EV_SYN, SYN_REPORT, 0));

@@ -61,15 +61,20 @@ int gui_clipboard_set(const char *text, size_t length) {
     return clipboard_set(MX_HANDLE_INVALID, CLIPBOARD_TEXT, text, length) == MX_OK ? 0 : -1;
 }
 
+size_t gui_edit_clean(char *text, size_t length) {
+    size_t out = 0;
+    for(size_t i = 0; i < length; i++)
+        if(text[i] && !(text[i] == '\r' && text[i + 1] == '\n')) text[out++] = text[i];
+    text[out] = 0;
+    return out;
+}
+
 char *gui_clipboard_get(size_t *length) {
     char *text;
     size_t n;
     *length = 0;
     if(clipboard_get(MX_HANDLE_INVALID, CLIPBOARD_TEXT, &text, &n) != MX_OK) return NULL;
-    size_t out = 0;
-    for(size_t i = 0; i < n; i++)
-        if(text[i] && !(text[i] == '\r' && text[i + 1] == '\n')) text[out++] = text[i];
-    text[out] = 0;
+    size_t out = gui_edit_clean(text, n);
     if(!out) {
         free(text);
         return NULL;

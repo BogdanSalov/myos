@@ -53,6 +53,9 @@ int gui_edit_open_menu(gui_widget_t *, int x, int y, int read_only,
 int gui_clipboard_set(const char *text, size_t length);
 char *gui_clipboard_get(size_t *length);
 int gui_clipboard_has_text(void);
+/* Takes NUL and the CR of CR LF out of text from another program, in place (text[length]
+ * must be 0). Returns the new length. */
+size_t gui_edit_clean(char *text, size_t length);
 
 /* UTF-8 text: the character boundary after and before pos, and the word
  * around it (lo == hi when there is none). */

@@ -25,6 +25,10 @@ static int has_extension(const char *name, const char *patterns) {
     return 0;
 }
 
+int folder_is_subtitles(const char *name) {
+    return has_extension(name, folder_subtitles);
+}
+
 typedef struct {
     char **name;
     int count;

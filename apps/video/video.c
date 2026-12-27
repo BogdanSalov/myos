@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_drag.h>
 #include <gui_file_dialog.h>
 #include <gui_menubar.h>
 #include <gui_symbols.h>
@@ -322,6 +323,18 @@ static void subtitles_chosen(const char *file, void *data) {
         show_notice("There are no subtitles in this file");
 }
 
+static void open_dropped(const char *file) {
+    if(path && folder_is_subtitles(file))
+        subtitles_chosen(file, NULL);
+    else
+        video_chosen(file, NULL);
+}
+
+static int window_drag(gui_widget_t *widget, const gui_event_t *ev) {
+    (void)widget;
+    return gui_drag_open(ev, open_dropped);
+}
+
 static void open_dialog(void) {
     static const gui_file_filter_t filters[] = { { "Videos", folder_videos }, { "All files", "*" } };
     gui_file_dialog_t d = { .mode = GUI_FILE_OPEN, .title = "Open Video", .path = path,
@@ -577,6 +590,7 @@ static void add_button(gui_tool_button_t *b, gui_symbol_t symbol, int size, void
 static void create_widgets(void) {
     gui_widgets_init(&widgets, win, &redraw);
     widgets.root.context_menu = window_menu;
+    widgets.root.drag = window_drag;
     screen_init(&screen, screen_pressed);
     screen.subtitles = &subtitles;
     gui_widget_attach(&widgets.root, &screen.widget);

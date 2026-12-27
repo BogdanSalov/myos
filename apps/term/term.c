@@ -19,7 +19,8 @@
  * Shift+click extends; past the edge the view scrolls. Ctrl+Shift+C copies,
  * Ctrl+Shift+V (Shift+Insert) pastes, a right click opens the menu. The clipboard
  * is the one of all programs (lib/libgui/include/gui_edit.h). Programs with
- * full screens work the same: there is no mouse reporting to them.
+ * full screens work the same: there is no mouse reporting to them. Selected text
+ * can be dragged out; text dropped here is pasted, files as their paths.
  */
 
 #include <stdio.h>
@@ -36,6 +37,7 @@
 #include <sys/wait.h>
 #include <myos.h>
 #include <gui.h>
+#include <gui_drag.h>
 #include <gui_edit.h>
 #include <gui_menu.h>
 #include <input.h>
@@ -152,11 +154,8 @@ static void copy(void) {
     free(text);
 }
 
-static void paste(void) {
-    size_t n, out = 0;
-    char *text = gui_clipboard_get(&n);
-    if(text == NULL)
-        return;
+static void type_text(char *text, size_t n) {
+    size_t out = 0;
     // As if typed: Enter is CR. No control characters, which could be commands
     // to the program (Ctrl+C, escape sequences)
     for(size_t i = 0; i < n; i++) {
@@ -168,6 +167,80 @@ static void paste(void) {
     }
     vt_set_view(&vt, 0);
     send_input(text, out);
+}
+
+static void paste(void) {
+    size_t n;
+    char *text = gui_clipboard_get(&n);
+    if(text)
+        type_text(text, n);
+    free(text);
+}
+
+// The paths of dropped files, as words of a command: each in quotes when it needs them
+static void type_paths(const char *paths) {
+    for(const char *p = paths; *p; p += strlen(p) + 1) {
+        char *word = malloc(strlen(p) * 5 + 3);     // (a ' takes five)
+        size_t n = 0;
+        if(word == NULL)
+            return;
+        int plain = p[strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+,:@%")] == 0;
+        if(!plain)
+            word[n++] = '\'';
+        for(const char *s = p; *s; s++) {
+            if(*s == '\'') {
+                memcpy(word + n, "'\"'\"'", 5);
+                n += 5;
+            } else {
+                // A line feed in a name would be Enter
+                word[n++] = (unsigned char) *s < 32 || *s == 127 ? '?' : *s;
+            }
+        }
+        if(!plain)
+            word[n++] = '\'';
+        word[n++] = ' ';
+        type_text(word, n);
+        free(word);
+    }
+}
+
+static gui_drag_press_t press;          // on the selection: a click or a drag
+
+static void drag_selection(void) {
+    size_t n;
+    char *text = vt_selection_text(&vt, &n);
+    gui_buffer_t label = {.surface = MX_HANDLE_INVALID};
+    if(text) {
+        gui_drag_data_t data = {GUI_KIND_TEXT, text, n};
+        gui_drag_label(&label, text, n);
+        gui_drag_start(win, &data, 1, GUI_DRAG_COPY, &label, GUI_DRAG_LABEL_X, GUI_DRAG_LABEL_Y);
+        gui_buffer_free(&label);
+    }
+    free(text);
+}
+
+static void drag_over(const gui_event_t *ev) {
+    if(!gui_drag_take(ev, GUI_KIND_FILES, GUI_DRAG_COPY))
+        gui_drag_take(ev, GUI_KIND_TEXT, GUI_DRAG_COPY);
+}
+
+static void dropped(const gui_event_t *ev) {
+    size_t n;
+    if(strcmp(ev->text, GUI_KIND_FILES) == 0) {
+        char *paths = gui_drop_files();
+        if(paths) {
+            type_paths(paths);
+            gui_drop_finish(GUI_DRAG_COPY);
+        }
+        free(paths);
+        return;
+    }
+    char *text = gui_drop_read(&n);
+    if(text) {
+        type_text(text, n);
+        // Typed is not kept: the source stays as it is
+        gui_drop_finish(GUI_DRAG_COPY);
+    }
     free(text);
 }
 
@@ -210,13 +283,18 @@ static void mouse_button(gui_event_t *ev) {
     static int clicks, last_x, last_y;
     if(ev->code == BTN_RIGHT && ev->value)
         edit_menu(ev->x, ev->y);
+    int clicked = press.armed;
+    gui_drag_began(&press, ev);
     if(ev->code != BTN_LEFT)
         return;
     mouse_x = ev->x;
     mouse_y = ev->y;
     selecting = ev->value;
-    if(!ev->value)
+    if(!ev->value) {
+        if(clicked)
+            vt_select_clear(&vt);       // a click in it, not a drag
         return;
+    }
     int x, y, right;
     mouse_cell(&x, &y, &right);
     if((ev->mods & INPUT_MOD_SHIFT) && vt_has_selection(&vt)) {
@@ -228,6 +306,11 @@ static void mouse_button(gui_event_t *ev) {
     last_click = now;
     last_x = x;
     last_y = y;
+    if(clicks == 1 && x >= 0 && x < cols && y >= 0 && y < rows && vt_is_selected(&vt, x, y)) {
+        press.armed = 1;
+        selecting = 0;
+        return;
+    }
     vt_select_start(&vt, x, y, right, clicks == 3 ? VT_SELECT_LINES :
                     clicks == 2 ? VT_SELECT_WORDS : VT_SELECT_CHARS);
 }
@@ -427,11 +510,19 @@ int main(int argc, char **argv) {
                     mouse_button(&ev);
                     break;
                 case GUI_MOTION:
+                    if(gui_drag_began(&press, &ev))
+                        drag_selection();
                     if(selecting) {
                         mouse_x = ev.x;
                         mouse_y = ev.y;
                         extend_selection();
                     }
+                    break;
+                case GUI_DRAG_OVER:
+                    drag_over(&ev);
+                    break;
+                case GUI_DROP:
+                    dropped(&ev);
                     break;
                 case GUI_FOCUS:
                     focused = ev.value;

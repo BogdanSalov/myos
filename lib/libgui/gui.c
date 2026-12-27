@@ -13,7 +13,11 @@
 
 static mx_handle_t sock = MX_HANDLE_INVALID;
 static gui_window_t *windows = NULL;
-static gui_msg_t *queue;
+typedef struct {
+    gui_msg_t m;
+    mx_handle_t handle;         /* what came with it (GUI_DROP), else MX_HANDLE_INVALID */
+} received_t;
+static received_t *queue;
 static size_t q_head, q_count, q_capacity;
 static int screen_w = 0, screen_h = 0;
 
@@ -39,17 +43,20 @@ static int send_msg(const gui_msg_t *m, mx_handle_t handle) {
     return fail(st);
 }
 
-static int read_msg(gui_msg_t *m, int timeout_ms) {
+/* handle: gets what came with the message; it is the caller's then */
+static int read_msg(gui_msg_t *m, mx_handle_t *handle, int timeout_ms) {
     mx_signals_t observed = 0;
     if(sock == MX_HANDLE_INVALID) return fail(MX_ERR_PEER_CLOSED);
     mx_status_t st = mx_object_wait_one(sock, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED,
                                         timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms), &observed);
     if(st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED) return 0;
     if(st != MX_OK) return fail(st);
-    uint32_t bytes = 0;
-    st = mx_channel_read(sock, m, sizeof(*m), NULL, 0, &bytes, NULL);
+    uint32_t bytes = 0, handles = 0;
+    mx_handle_t h;
+    st = mx_channel_read(sock, m, sizeof(*m), &h, 1, &bytes, &handles);
     if(st != MX_OK) return fail(st);
-    if(bytes != sizeof(*m)) { errno = EPROTO; return -1; }
+    *handle = handles ? h : MX_HANDLE_INVALID;
+    if(bytes != sizeof(*m)) { mx_handle_close(*handle); errno = EPROTO; return -1; }
     return 1;
 }
 
@@ -85,8 +92,10 @@ static mx_handle_t startup_channel(void) {
 /* The first messages on a new connection */
 static int greet(void) {
     gui_msg_t m = {.type = GUI_HELLO, .code = GUI_PROTOCOL_VERSION};
+    mx_handle_t none = MX_HANDLE_INVALID;
     int r = send_msg(&m, MX_HANDLE_INVALID);
-    while(r == 0) r = read_msg(&m, -1);
+    while(r == 0) r = read_msg(&m, &none, -1);
+    mx_handle_close(none);
     if(r == 1 && m.type == GUI_WELCOME) {
         screen_w = m.w;
         screen_h = m.h;
@@ -119,7 +128,6 @@ int gui_connect(void) {
     }
     return greet();
 }
-
 /* ------------------------------------------------------------------------- */
 /* Buffers                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -130,7 +138,7 @@ void gui_buffer_free(gui_buffer_t *b) {
     *b = (gui_buffer_t){.surface = MX_HANDLE_INVALID};
 }
 
-static int new_buffer(gui_buffer_t *b, int w, int h) {
+int gui_buffer_create(gui_buffer_t *b, int w, int h) {
     size_t size = (size_t)w * h * 4;
     mx_handle_t vmo;
     void *pixels;
@@ -197,7 +205,7 @@ static void flip(gui_window_t *win) {
     if(win->draw != win->front) return;
     if(!b->pixels || b->w != front->w || b->h != front->h) {
         gui_buffer_t fresh;
-        if(new_buffer(&fresh, front->w, front->h) < 0) return;
+        if(gui_buffer_create(&fresh, front->w, front->h) < 0) return;
         gui_buffer_free(b);
         *b = fresh;
         if(send_slot(win, back) < 0) return;
@@ -242,7 +250,7 @@ static int reserve_event(void) {
         errno = ENOMEM;
         return -1;
     }
-    gui_msg_t *next = malloc(capacity * sizeof(*next));
+    received_t *next = malloc(capacity * sizeof(*next));
     if(!next) { errno = ENOMEM; return -1; }
     for(size_t i = 0; i < q_count; i++)
         next[i] = queue[(q_head + i) % q_capacity];
@@ -250,10 +258,112 @@ static int reserve_event(void) {
     queue = next; q_head = 0; q_capacity = capacity;
     return 0;
 }
-static void enqueue(gui_msg_t *m) {
-    queue[(q_head + q_count) % q_capacity] = *m;
+static void enqueue(const gui_msg_t *m, mx_handle_t handle) {
+    queue[(q_head + q_count) % q_capacity] = (received_t){*m, handle};
     q_count++;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Drag and drop                                                             */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t drag_source;    /* window of a drag that started here */
+static struct {
+    uint32_t over, over_number; /* window of a GUI_DRAG_OVER without its answer */
+    uint32_t drop;              /* window of a GUI_DROP that isn't finished */
+    mx_handle_t vmo;            /* its contents */
+    size_t size;
+} dnd = {.vmo = MX_HANDLE_INVALID};
+
+int gui_drag_answer(const char *kind, unsigned action) {
+    if(!dnd.over) { errno = EINVAL; return -1; }
+    gui_msg_t m = {.type = GUI_DRAG_ANSWER, .win = dnd.over, .ch = dnd.over_number, .code = action};
+    copy_text(m.text, kind, GUI_TITLE_LEN);
+    dnd.over = 0;
+    return send_msg(&m, MX_HANDLE_INVALID);
+}
+
+void gui_drop_finish(unsigned action) {
+    if(!dnd.drop) return;
+    gui_msg_t m = {.type = GUI_DRAG_FINISH, .win = dnd.drop, .code = action};
+    dnd.drop = 0;
+    send_msg(&m, MX_HANDLE_INVALID);
+}
+
+char *gui_drop_read(size_t *size) {
+    uint64_t done = 0;
+    *size = 0;
+    char *data = dnd.vmo != MX_HANDLE_INVALID ? malloc(dnd.size + 1) : NULL;
+    if(!data) return NULL;
+    if(mx_vmo_read(dnd.vmo, data, 0, dnd.size, &done) != MX_OK || done != dnd.size) {
+        free(data);
+        return NULL;
+    }
+    data[dnd.size] = 0;
+    *size = dnd.size;
+    return data;
+}
+
+/* What the program didn't say about the event before: no */
+static void settle_drag(void) {
+    if(dnd.over) gui_drag_answer(NULL, 0);
+    gui_drop_finish(0);
+    mx_handle_close(dnd.vmo);
+    dnd.vmo = MX_HANDLE_INVALID;
+}
+
+/* The program gets m now; h came with it */
+static void note_drag(gui_msg_t *m, mx_handle_t h) {
+    if(m->type == GUI_DRAG_OVER) {
+        dnd.over = m->win;
+        dnd.over_number = m->ch;
+    } else if(m->type == GUI_DROP) {
+        dnd.drop = m->win;
+        dnd.vmo = h;
+        dnd.size = (size_t)m->value;
+        return;
+    } else if(m->type == GUI_ERROR && m->value == GUI_DRAG_START) {
+        /* Too late, the button is up: over before it began */
+        *m = (gui_msg_t){.type = GUI_DRAG_END, .win = m->win};
+    }
+    if(m->type == GUI_DRAG_END && drag_source == m->win) drag_source = 0;
+    mx_handle_close(h);
+}
+
+uint32_t gui_drag_source(void) { return drag_source; }
+
+static int send_drag_data(const gui_drag_data_t *d) {
+    mx_handle_t vmo;
+    uint64_t done = 0;
+    if(!d->size || d->size > GUI_DRAG_MAX_SIZE || strlen(d->kind) >= GUI_TITLE_LEN) return fail(MX_ERR_INVALID_ARGS);
+    mx_status_t st = mx_vmo_create(d->size, 0, &vmo);
+    if(st != MX_OK) return fail(st);
+    st = mx_vmo_write(vmo, d->data, 0, d->size, &done);
+    if(st == MX_OK && done != d->size) st = MX_ERR_NO_MEMORY;
+    if(st != MX_OK) {
+        mx_handle_close(vmo);
+        return fail(st);
+    }
+    gui_msg_t m = {.type = GUI_DRAG_DATA, .value = (int32_t)d->size};
+    copy_text(m.text, d->kind, GUI_TITLE_LEN);
+    return send_msg(&m, vmo);
+}
+
+int gui_drag_start(gui_window_t *win, const gui_drag_data_t *data, int count, unsigned actions,
+                   gui_buffer_t *picture, int x, int y) {
+    if(drag_source || count < 1 || count > GUI_DRAG_KINDS) { errno = EINVAL; return -1; }
+    int sent = 0;
+    while(sent < count && send_drag_data(&data[sent]) == 0) sent++;
+    if(!sent) return -1;            /* (else the kinds that could be sent) */
+    gui_msg_t m = {.type = GUI_DRAG_START, .win = win->id, .code = actions, .x = x, .y = y};
+    if(!picture || !picture->pixels || send_buffer(&m, picture) < 0) {
+        m.w = m.h = 0;
+        if(send_msg(&m, MX_HANDLE_INVALID) < 0) return -1;
+    }
+    drag_source = win->id;
+    return 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Windows                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -267,6 +377,11 @@ void gui_disconnect(void) {
     while(windows) { gui_window_t *n = windows->next; free_window(windows); windows = n; }
     mx_handle_close(sock);
     sock = MX_HANDLE_INVALID;
+    for(size_t i = 0; i < q_count; i++) mx_handle_close(queue[(q_head + i) % q_capacity].handle);
+    mx_handle_close(dnd.vmo);
+    memset(&dnd, 0, sizeof(dnd));
+    dnd.vmo = MX_HANDLE_INVALID;
+    drag_source = 0;
     free(queue); queue = NULL; q_head = q_count = q_capacity = 0;
 }
 
@@ -274,17 +389,18 @@ void gui_disconnect(void) {
  * wait in the queue */
 static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
     while(1) {
+        mx_handle_t h = MX_HANDLE_INVALID;
         if(reserve_event() < 0) {
             int e = errno; gui_disconnect(); errno = e; return -1;
         }
-        int r = read_msg(m, -1);
+        int r = read_msg(m, &h, -1);
         if(r < 0) { errno = ECONNRESET; return -1; }
         if(r == 0) continue;
         if(m->type == answer) return 0;
         if(m->type == GUI_ERROR && m->value == (int32_t)request) {
             errno = m->code ? (int)m->code : EINVAL; return -1;
         }
-        handle(m); enqueue(m);
+        handle(m); enqueue(m, h);
     }
 }
 
@@ -295,7 +411,7 @@ static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(win == NULL) { errno = ENOMEM; return NULL; }
     win->front = -1;
     m->type = GUI_CREATE;
-    if(new_buffer(&win->buf[0], w, h) < 0 || send_buffer(m, &win->buf[0]) < 0 ||
+    if(gui_buffer_create(&win->buf[0], w, h) < 0 || send_buffer(m, &win->buf[0]) < 0 ||
        wait_answer(m, GUI_CREATE, GUI_CREATED) < 0) {
         int e = errno; free_window(win); errno = e; return NULL;
     }
@@ -335,7 +451,7 @@ gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, 
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
-    if(gui_connect() < 0 || new_buffer(out, w, h) < 0) return -1;
+    if(gui_connect() < 0 || gui_buffer_create(out, w, h) < 0) return -1;
     gui_msg_t m = {.type = GUI_CAPTURE, .x = x, .y = y};
     if(send_buffer(&m, out) < 0 || wait_answer(&m, GUI_CAPTURE, GUI_CAPTURED) < 0) {
         int e = errno; gui_buffer_free(out); errno = e; return -1;
@@ -346,6 +462,9 @@ void gui_destroy(gui_window_t *win) {
     if(win == NULL) return;
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_DESTROY; m.win = win->id; send_msg(&m, MX_HANDLE_INVALID);
+    if(drag_source == win->id) drag_source = 0;
+    if(dnd.over == win->id) dnd.over = 0;
+    if(dnd.drop == win->id) dnd.drop = 0;
     for(gui_window_t **pp = &windows; *pp; pp = &(*pp)->next)
         if(*pp == win) { *pp = win->next; break; }
     free_window(win);
@@ -396,7 +515,7 @@ int gui_resize(gui_window_t *win, int w, int h) {
     /* Into the place that isn't on the screen */
     int slot = win->front < 0 ? win->draw : 1 - win->front;
     gui_buffer_t fresh;
-    if(new_buffer(&fresh, w, h) < 0) return -1;
+    if(gui_buffer_create(&fresh, w, h) < 0) return -1;
     copy_rect(&fresh, &win->buf[win->draw], (gui_rect_t){0, 0, w, h});
     gui_buffer_free(&win->buf[slot]);
     win->buf[slot] = fresh;
@@ -434,9 +553,19 @@ int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (ui
 int gui_pending(void) { return q_count; }
 mx_handle_t gui_handle(void) { return sock; }
 static int next_event(gui_event_t *ev, int timeout_ms) {
-    if(q_count) { *ev = queue[q_head]; q_head = (q_head + 1) % q_capacity; q_count--; return 1; }
-    int r = read_msg(ev, timeout_ms);
-    if(r == 1) handle(ev);
+    mx_handle_t h = MX_HANDLE_INVALID;
+    int r = 1;
+    settle_drag();
+    if(q_count) {
+        *ev = queue[q_head].m;
+        h = queue[q_head].handle;
+        q_head = (q_head + 1) % q_capacity;
+        q_count--;
+    } else {
+        r = read_msg(ev, &h, timeout_ms);
+        if(r == 1) handle(ev);
+    }
+    if(r == 1) note_drag(ev, h);
     return r;
 }
 static int (*event_filter)(const gui_event_t *);

@@ -18,6 +18,11 @@
 
 client_t clients[MAX_CLIENTS];
 
+static void out_remove(client_t *c, uint32_t i) {
+    mx_handle_close(c->out[i].handle);
+    memmove(&c->out[i], &c->out[i + 1], (--c->out_count - i) * sizeof(*c->out));
+}
+
 client_t *client_add(mx_handle_t channel, int trusted) {
     client_t *c = NULL;
     if(trusted)
@@ -41,7 +46,10 @@ void client_drop(client_t *c) {
         if(desk.win[i].used && desk.win[i].owner == c)
             policy_remove(i);
     mx_handle_close(c->h);
+    while(c->out_count)
+        out_remove(c, c->out_count - 1);
     free(c->out);
+    drag_offer_clear(&c->offer);
     *c = (client_t){ .h = MX_HANDLE_INVALID };
 }
 
@@ -51,10 +59,6 @@ void clients_drop_dead(void) {
             client_drop(&clients[i]);
             i = -1;             // telling the others may have ended one of them
         }
-}
-
-static void out_remove(client_t *c, uint32_t i) {
-    memmove(&c->out[i], &c->out[i + 1], (--c->out_count - i) * sizeof(*c->out));
 }
 
 // m says all that the older message old did
@@ -69,6 +73,7 @@ static int replaces(const gui_msg_t *m, const gui_msg_t *old) {
         case GUI_FOCUS:
         case GUI_FRAME:
         case GUI_ENTER:
+        case GUI_DRAG_OVER:
             return m->win == old->win;
         case GUI_WINDOW:
             return m->code == old->code;
@@ -89,15 +94,15 @@ static int droppable(const client_t *c, const gui_msg_t *m) {
         return 1;
     // A release: unless its press was dropped too
     for(uint32_t i = c->out_count; i > 0; i--) {
-        const gui_msg_t *old = &c->out[i - 1];
+        const gui_msg_t *old = &c->out[i - 1].m;
         if(old->type == m->type && old->win == m->win && old->code == m->code)
             return old->value == 0;
     }
     return 0;
 }
 
-static void enqueue(client_t *c, const gui_msg_t *m) {
-    gui_msg_t *tail = &c->out[c->out_count - 1];
+static void enqueue(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
+    gui_msg_t *tail = &c->out[c->out_count - 1].m;
     if(tail->type == m->type && tail->win == m->win && tail->mods == m->mods) {
         if(m->type == GUI_MOTION && tail->code == m->code) {
             *tail = *m;
@@ -109,7 +114,7 @@ static void enqueue(client_t *c, const gui_msg_t *m) {
         }
     }
     for(uint32_t i = 0; i < c->out_count; )
-        if(replaces(m, &c->out[i]))
+        if(replaces(m, &c->out[i].m))
             out_remove(c, i);
         else
             i++;
@@ -117,23 +122,26 @@ static void enqueue(client_t *c, const gui_msg_t *m) {
         return;
     if(c->out_count == c->out_size) {
         uint32_t size = c->out_size * 2;
-        gui_msg_t *out = size <= OUT_MAX ? realloc(c->out, size * sizeof(*out)) : NULL;
+        out_msg_t *out = size <= OUT_MAX ? realloc(c->out, size * sizeof(*out)) : NULL;
         if(!out) {
             printf("compositor: a client doesn't read its events, dropped\n");
             c->dead = 1;
+            mx_handle_close(handle);
             return;
         }
         c->out = out;
         c->out_size = size;
     }
-    c->out[c->out_count++] = *m;
+    c->out[c->out_count++] = (out_msg_t){ *m, handle };
 }
 
-void client_send(client_t *c, const gui_msg_t *m) {
-    if(!c || !c->active || c->dead)
+void client_send_handle(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
+    if(!c || !c->active || c->dead) {
+        mx_handle_close(handle);
         return;
+    }
     if(c->out_count == 0) {
-        mx_status_t st = mx_channel_write(c->h, m, sizeof(*m), NULL, 0);
+        mx_status_t st = mx_channel_write(c->h, m, sizeof(*m), &handle, handle != MX_HANDLE_INVALID);
         if(st == MX_OK)
             return;
         if(st == MX_ERR_SHOULD_WAIT && !c->out) {
@@ -142,18 +150,25 @@ void client_send(client_t *c, const gui_msg_t *m) {
         }
         if(st != MX_ERR_SHOULD_WAIT || !c->out) {
             c->dead = 1;
+            mx_handle_close(handle);
             return;
         }
-        c->out[c->out_count++] = *m;
+        c->out[c->out_count++] = (out_msg_t){ *m, handle };
         return;
     }
-    enqueue(c, m);
+    enqueue(c, m, handle);
+}
+
+void client_send(client_t *c, const gui_msg_t *m) {
+    client_send_handle(c, m, MX_HANDLE_INVALID);
 }
 
 void client_flush(client_t *c) {
     uint32_t sent = 0;
     while(!c->dead && sent < c->out_count) {
-        mx_status_t st = mx_channel_write(c->h, &c->out[sent], sizeof(*c->out), NULL, 0);
+        out_msg_t *o = &c->out[sent];
+        mx_status_t st = mx_channel_write(c->h, &o->m, sizeof(o->m), &o->handle,
+                                          o->handle != MX_HANDLE_INVALID);
         if(st == MX_ERR_SHOULD_WAIT)
             break;
         if(st != MX_OK)
@@ -168,7 +183,7 @@ void client_flush(client_t *c) {
 
 void client_forget_window(client_t *c, uint32_t id) {
     for(uint32_t i = 0; i < c->out_count; )
-        if(c->out[i].win == id && c->out[i].type != GUI_CREATED)
+        if(c->out[i].m.win == id && c->out[i].m.type != GUI_CREATED)
             out_remove(c, i);
         else
             i++;

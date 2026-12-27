@@ -167,9 +167,15 @@ int gui_list_view_row_at(const gui_list_view_t *list, int x, int y) {
 
 static int list_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_list_view_t *list = (gui_list_view_t *)widget;
+    if(gui_drag_began(&list->press, event)) {
+        list->drag_row(list->pressed);
+        return 1;
+    }
     if(event->type != GUI_BUTTON || event->code != BTN_LEFT) return 0;
     if(!event->value || !list->select_row) return 1;
     int index = gui_list_view_row_at(list, event->x, event->y);
+    list->press.armed = index >= 0 && list->drag_row;
+    list->pressed = index;
     if(index >= 0) list->select_row(index);
     return 1;
 }

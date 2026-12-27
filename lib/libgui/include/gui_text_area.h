@@ -2,6 +2,7 @@
 #define GUI_TEXT_AREA_H
 
 #include <gui_widget.h>
+#include <gui_drag.h>
 #include <gui_edit.h>
 #include <gui_menu.h>
 #include <stddef.h>
@@ -16,7 +17,8 @@ extern "C" {
  * PgUp/PgDn, Backspace/Delete, Shift extends the selection, Ctrl+A/C/X/V
  * select all / copy / cut / paste (the clipboard of all programs, gui_edit.h).
  * Mouse: click places the cursor, drag selects, double click selects a word,
- * the wheel scrolls. Enter inserts a line break keeping the indentation,
+ * the wheel scrolls. Selected text can be dragged to another place or window, and
+ * text from anywhere dropped here (widget.drag = gui_text_area_drag). Enter inserts a line break keeping the indentation,
  * Tab a tab character (Ctrl+Tab moves the focus). Keys the widget does not use
  * (other Ctrl combinations, Esc, F-keys) return to the application.
  * A right click opens the edit menu below (widget.context_menu =
@@ -41,6 +43,9 @@ struct gui_text_area {
     int modified;               /* Set by edits, cleared by set_text; the app may clear it. */
     unsigned long last_click;
     size_t last_click_pos;
+    gui_drag_press_t press;     /* On the selection: a click or a drag. */
+    int dragged;                /* The selection is what is dragged now. */
+    size_t drop_pos;            /* Where a drop would go, (size_t)-1: none. */
     uint32_t background, foreground, muted, gutter, selection, caret, focus_border;
     void (*changed)(gui_text_area_t *, void *data);   /* After the text changed. */
     void (*moved)(gui_text_area_t *, void *data);     /* After cursor or selection moved. */
@@ -74,6 +79,8 @@ int gui_text_area_menu_items(const gui_text_area_t *, gui_menu_item_t *out, int 
 /* For the state hook of a menu bar with gui_edit_menu: GUI_MENU_DISABLED when
  * the command cannot run now, 0 for ids that are not edit commands. */
 unsigned gui_text_area_item_state(const gui_text_area_t *, int id);
+/* The drag hook: takes GUI_KIND_TEXT. For a hook of the program that takes something else. */
+int gui_text_area_drag(gui_widget_t *, const gui_event_t *);
 /* The default context_menu hook: the edit items alone. */
 int gui_text_area_context_menu(gui_widget_t *, int x, int y);
 

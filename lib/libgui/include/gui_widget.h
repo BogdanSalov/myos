@@ -65,6 +65,12 @@ struct gui_widget {
      * point x, y and return nonzero, or return 0 to let the parent's hook
      * try. tree.root's hook is the menu of the whole window. */
     int (*context_menu)(gui_widget_t *, int x, int y);
+    /* Optional: drag and drop on the widget and its children (gui_drag.h). Gets
+     * GUI_DRAG_OVER (answer it and return nonzero, or return 0 to let the
+     * parent's hook try), then GUI_DRAG_LEAVE or GUI_DROP; and GUI_DRAG_END of
+     * a drag that gui_widget_drag started here. Widgets with text have one;
+     * a program may put its own in front of it. */
+    int (*drag)(gui_widget_t *, const gui_event_t *);
 };
 
 struct gui_widgets {
@@ -75,6 +81,7 @@ struct gui_widgets {
     /* A widget without the keyboard whose text was selected with the mouse
      * (a label): gets the keys nobody else used, until the next left press. */
     gui_widget_t *selection;
+    gui_widget_t *drag_over, *drag_source; /* Its drag hook is in use. */
     int active;
     int width, height; /* Canvas size the placed widgets were laid out for. */
 };

@@ -30,8 +30,24 @@ extern "C" {
  * GUI_FRAME with the same serial came the first one is free again. A window is
  * shown from its first GUI_DAMAGE on; a new size comes with the first
  * GUI_DAMAGE of a buffer of that size.
+ *
+ * Drag and drop: whatever a program can put into a VMO goes from one window to
+ * another (or to a place in the same one). The kinds of the contents have names,
+ * MIME types where there is one; the same thing may be offered as several kinds,
+ * the best first.
+ *
+ *   source                      compositor                   window under the pointer
+ *   GUI_DRAG_DATA (each kind)
+ *   GUI_DRAG_START         ->   GUI_DRAG_OVER (names)   ->
+ *                                                       <-   GUI_DRAG_ANSWER
+ *                               the button is released:
+ *                               GUI_DROP (contents)     ->
+ *                          <-   GUI_DRAG_END            <-   GUI_DRAG_FINISH
+ *
+ * Only the window the user lets go over gets the contents, only the kind it asked for,
+ * and what they were when the drag started. Ctrl means copy, Shift move, Esc ends it.
  */
-#define GUI_PROTOCOL_VERSION 2
+#define GUI_PROTOCOL_VERSION 3
 #define GUI_SERVICE_NAME "gui"
 #define GUI_HANDLE_ENV  "GUI_HANDLE"
 
@@ -91,6 +107,34 @@ typedef struct {
 /* trusted: the desktop ends (the user logs out). Every client sees its channel close */
 #define GUI_QUIT        19
 
+/* What is about to be dragged as one kind: text = its name, value = bytes, + a VMO with
+ * them (READ and DUPLICATE). Once for every kind, then GUI_DRAG_START takes them */
+#define GUI_DRAG_DATA   15
+/* The user drags that out of window win: only while the left button pressed there
+ * is held (EAGAIN: it isn't any more). code = GUI_DRAG_COPY | GUI_DRAG_MOVE, what may be
+ * done with it. w, h > 0: a picture that follows the pointer, + its Surface; x, y = the
+ * pointer in it (it may be beside it). The window gets no release of the button but GUI_DRAG_END */
+#define GUI_DRAG_START  16
+/* To every GUI_DRAG_OVER: ch = its ch, code = what a drop there would do (one of
+ * GUI_DRAG_*, 0: nothing), text = the kind it wants */
+#define GUI_DRAG_ANSWER 17
+/* To GUI_DROP: code = what was done (0: nothing). GUI_DRAG_MOVE: the window has the
+ * contents, so the source removes them on its side */
+#define GUI_DRAG_FINISH 18
+
+#define GUI_DRAG_COPY   1
+#define GUI_DRAG_MOVE   2
+#define GUI_DRAG_KINDS  4               /* at most, their names fit in text with a space after each */
+#define GUI_DRAG_MAX_SIZE (32u << 20)   /* bytes of one kind */
+#define GUI_DRAG_MAX_W  256             /* of the picture */
+#define GUI_DRAG_MAX_H  256
+
+/* Kinds every program should know. UTF-8, lines end with \n */
+#define GUI_KIND_TEXT   "text/plain"
+/* Files and folders: absolute paths, each with its terminating 0. They are names, not
+ * contents: who takes them moves them itself and answers GUI_DRAG_COPY */
+#define GUI_KIND_FILES  "application/x-myos-files"
+
 /* --- Events ------------------------------------------------------------- */
 
 #define GUI_CREATED     20      /* x, y = position; w, h = the size it should have */
@@ -122,6 +166,17 @@ typedef struct {
  * window gets it */
 #define GUI_HOTKEY      37
 #define GUI_CAPTURED    38      /* the picture GUI_CAPTURE asked for is ready */
+
+/* Something is dragged over the contents of the window: x, y, mods, code = what the user
+ * lets be done with it (GUI_DRAG_*), text = the names of its kinds, each with a space
+ * after it, ch = for GUI_DRAG_ANSWER. No other pointer events come during a drag */
+#define GUI_DRAG_OVER   39
+#define GUI_DRAG_LEAVE  40      /* not any more, and it wasn't dropped here */
+/* Dropped here: x, y, mods, code = what the window answered it would do, text = the kind,
+ * value = bytes, + a VMO with them (READ, MAP) */
+#define GUI_DROP        41
+/* To the source: code = what was done with it, GUI_DRAG_*, 0: nothing */
+#define GUI_DRAG_END    42
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2
@@ -214,6 +269,8 @@ void gui_screen_size(int *w, int *h);
 /* A picture of this part of the screen, all of it inside; waits for it. The
  * caller frees it with gui_buffer_free */
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out);
+/* w x h zeroed pixels: the picture of a drag (0, or -1 with errno) */
+int gui_buffer_create(gui_buffer_t *b, int w, int h);
 void gui_buffer_free(gui_buffer_t *b);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
@@ -221,6 +278,31 @@ int gui_pending(void);
 /* The connection, for programs that wait for other handles too (READABLE,
  * PEER_CLOSED; then gui_event). Events may be queued already: gui_pending() */
 mx_handle_t gui_handle(void);
+
+/* Drag and drop, as the protocol above has it. Programs start with gui_drag.h; the
+ * widgets with text need no code for it. */
+typedef struct {
+    const char *kind;           /* GUI_KIND_* or another name */
+    const void *data;
+    size_t size;
+} gui_drag_data_t;
+
+/* From a GUI_MOTION of win with the left button held. 0: GUI_DRAG_END will come (also
+ * when the button was released meanwhile). picture: may be NULL, else x, y = the pointer in
+ * it; it can be freed at once */
+int gui_drag_start(gui_window_t *win, const gui_drag_data_t *data, int count, unsigned actions,
+                   gui_buffer_t *picture, int x, int y);
+/* The window of this program that is the source of the drag now, else 0 */
+uint32_t gui_drag_source(void);
+/* The answer to the last GUI_DRAG_OVER, before the next gui_event (which says no in its
+ * place): a drop here takes this kind and does action. */
+int gui_drag_answer(const char *kind, unsigned action);
+/* The contents that came with the last GUI_DROP, until the next gui_event: malloc'd, with
+ * a 0 after them (not counted in size), NULL: no memory */
+char *gui_drop_read(size_t *size);
+/* What was done with them: before the next gui_event, else it was nothing */
+void gui_drop_finish(unsigned action);
+
 /* For libgui itself (gui_menu.c): sees every event before gui_event returns it;
  * one it uses (nonzero) reaches the program as GUI_NONE. */
 void gui_set_event_filter(int (*filter)(const gui_event_t *));

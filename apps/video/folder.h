@@ -7,6 +7,7 @@
 
 /* Patterns for file dialogs: "*.mkv;*.mp4..." */
 extern const char folder_videos[], folder_subtitles[];
+int folder_is_subtitles(const char *name);
 
 /* The next video in the folder by name (direction 1) or the one before it (-1);
  * malloc'd, NULL: there is none. */

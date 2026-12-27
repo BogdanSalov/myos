@@ -438,6 +438,7 @@ void policy_activate(int i) {
 
 void policy_remove(int i) {
     window_t *w = &desk.win[i];
+    drag_forget_window(w->id);
     policy_dismiss_children(i);
     int role = w->role, parent = w->parent, focused = desk.focus == i;
     uint32_t id = w->id, ret = w->ret_focus;

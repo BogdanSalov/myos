@@ -102,6 +102,10 @@ static int shortcut(seat_t *seat, uint16_t code) {
             return 1;
         }
     }
+    if(code == KC_ESC && drag_active()) {
+        drag_cancel();
+        return 1;
+    }
     if((input.mods & INPUT_MOD_ALT) && code == KC_TAB) {
         next_window();
         return 1;
@@ -145,6 +149,7 @@ static void key_event(seat_t *seat, const input_event_t *e) {
         input.keymap.changed = 0;
         input_announce_layout(NULL);
     }
+    drag_mods();
     uint32_t *owner = &key_owner[e->code];
     int focus = desk.focus >= 0 && window_shown(&desk.win[desk.focus]) ? desk.focus : -1;
     if((e->value == 1 || (e->value == 2 && *owner == KEY_OURS)) && hotkey(e)) {
@@ -203,6 +208,10 @@ void input_damage_outline(void) {
 }
 
 static void motion(void) {
+    if(drag_active()) {
+        drag_motion();
+        return;
+    }
     if(input.drag >= 0) {
         window_t *w = &desk.win[input.drag];
         damage_window(w);
@@ -235,6 +244,17 @@ static void motion(void) {
         send_pointer(i, GUI_MOTION, input.buttons, 0);
 }
 
+void input_release_pointer(void) {
+    if(input.hover >= 0)
+        send_pointer(input.hover, GUI_ENTER, 0, 0);
+    input.hover = -1;
+    input.grab = -1;
+}
+
+void input_refresh(void) {
+    motion();
+}
+
 static void move_pointer(int x, int y) {
     damage_pointer(input.x, input.y);
     input.x = clamp_int(x, 0, SCREEN_W - 1);
@@ -244,6 +264,11 @@ static void move_pointer(int x, int y) {
 }
 
 static void release(int b) {
+    if(drag_active()) {
+        if(b == 0)
+            drag_release();
+        return;
+    }
     if(b == 0 && input.drag >= 0) {
         policy_announce(input.drag);        // the window list has positions too
         input.drag = -1;
@@ -280,6 +305,8 @@ static void press_title(int i) {
 
 static void press(int b) {
     input.pressed = ticks();
+    if(drag_active())
+        return;
     if(input.grab >= 0) {
         send_pointer(input.grab, GUI_BUTTON, button_codes[b], 1);
         return;
@@ -352,6 +379,7 @@ static void set_button(int b, int down) {
 }
 
 static void release_buttons(void) {
+    drag_cancel();              // nobody let it go on purpose
     for(int b = 0; b < 3; b++)
         set_button(b, 0);
     input.drag = -1;

@@ -1,11 +1,11 @@
 #!/bin/sh
-# The archive work of the file manager (apps/fileman/fileops.c) on this machine, with its
+# The archive work of the file manager (apps/fileman/archives.c) on this machine, with its
 # libarchive: every format there and back, names that are taken, archives that must be refused
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 cat > "$tmp/runner.c" <<'EOF'
-#include "fileops.h"
+#include "archives.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -16,13 +16,13 @@ int main(int argc, char **argv) {
     static const char *const names[] = {"zip", "tar", "tgz", "tzst", "gz", "zst", "txz", "tbz2", "7z", "xz", "bz2", "extract"};
     int kind = -1;
     for(unsigned i = 0; i < sizeof(names)/sizeof(names[0]); i++)
-        if(!strcmp(names[i], argv[1])) kind = (int)i + FILEOP_ZIP;
+        if(!strcmp(names[i], argv[1])) kind = (int)i + ARCHIVE_ZIP;
     if(kind < 0 || strlen(argv[2]) >= FILEOP_PATH) return 2;
     char paths[FILEOP_PATH + 1] = "";
     strcpy(paths, argv[2]);
     fileop_t op = {0};
-    if(fileop_start(&op, (fileop_kind_t)kind, paths, argv[3], 0) < 0) {
-        perror("fileop_start"); return 2;
+    if(archives_start(&op, (archive_kind_t)kind, paths, argv[3]) < 0) {
+        perror("archives_start"); return 2;
     }
     while(!fileop_end(&op)) usleep(1000);
     if(op.error) fprintf(stderr, "archive: %s: %s %s\n", op.error_name,
@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
 EOF
 cc_bin=$(command -v clang || command -v cc)
 "$cc_bin" -D_GNU_SOURCE -std=gnu99 -Wall -Wextra -Werror -O2 -pthread \
-    -Iapps/fileman "$tmp/runner.c" apps/fileman/fileops.c -larchive -o "$tmp/runner"
+    -Iapps/fileman -Ilib/libfileops/include "$tmp/runner.c" apps/fileman/archives.c lib/libfileops/fileops.c -larchive -o "$tmp/runner"
 mkdir -p "$tmp/src/tree/sub" "$tmp/src/tree/empty" "$tmp/out" "$tmp/extracted"
 python3 - "$tmp" <<'PY'
 import pathlib, sys, tarfile, zipfile

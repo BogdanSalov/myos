@@ -2,6 +2,7 @@
 #include "wallpaper.h"
 #include <app.h>
 #include <dirent.h>
+#include <fileops.h>
 #include <gui_controls.h>
 #include <gui_icons.h>
 #include <gui_redraw.h>
@@ -62,6 +63,10 @@ static size_t layout_count, shown;
 static char notice[128], status[128];
 static int directory_error, need_layout, scanned;
 static int work_height;
+static fileop_t work;               /* Files that were dropped here. */
+static int new_column = -1, new_row; /* The cell for the first of them, -1: any. */
+static unsigned long work_ended;    /* The scan that shows them comes a little later. */
+#define NEW_CELL_MS 2000
 
 /*
  * The desktop belongs to the user: $HOME/Desktop and the places of its icons
@@ -243,6 +248,7 @@ static void show_scan(gui_window_t *desktop) {
     desktop_listing_t old = listing;
     listing = scan;
     scan = old;
+    int put = 0;
     for(size_t i = 0; i < listing.count; i++) {
         const desktop_item_t *item = &listing.items[i];
         int kind = item->type == DT_DIR ? GUI_ICON_FOLDER :
@@ -252,12 +258,19 @@ static void show_scan(gui_window_t *desktop) {
         if(entry) {
             fresh[i].column = entry->column;
             fresh[i].row = entry->row;
+        } else if(new_column >= 0 && (fileop_active(&work) || ticks() - work_ended < NEW_CELL_MS)) {
+            fresh[i].column = new_column;
+            fresh[i].row = new_row;
+            new_column = -1;
+            put = 1;
         }
     }
     gui_icon_t *previous = icons;
     icons = fresh;
     notice[0] = 0;
     layout_desktop(desktop);    /* Detaches the previous icons. */
+    if(put)
+        save_layout();
     free(previous);
 }
 
@@ -347,16 +360,18 @@ static void take_scan(gui_window_t *desktop) {
     show_scan(desktop);
 }
 
+/* -1 and a notice when it is too long. */
+static int item_path(size_t index, char *path, size_t size) {
+    if(fileop_join(directory, listing.items[index].name, path, size) == 0)
+        return 0;
+    strcpy(notice, "Path is too long");
+    return -1;
+}
+
 static void open_item(size_t index, mx_status_t (*open_path)(const char *)) {
-    const desktop_item_t *item = &listing.items[index];
     char path[APP_TARGET_MAX];
-    size_t length = strlen(directory);
-    int result = snprintf(path, sizeof(path), "%s%s%s", directory,
-                          directory[length - 1] == '/' ? "" : "/", item->name);
-    if(result < 0 || (size_t)result >= sizeof(path)) {
-        strcpy(notice, "Path is too long");
+    if(item_path(index, path, sizeof(path)) < 0)
         return;
-    }
     struct stat st;
     if(stat(path, &st) < 0) {
         strcpy(notice, "Item is no longer available");
@@ -392,6 +407,74 @@ static void icon_moved(gui_icon_t *icon, void *data) {
     save_layout();
 }
 
+/* ------------------------------------------------------------------------- */
+/* Drag and drop: icons out, files in                                        */
+/* ------------------------------------------------------------------------- */
+
+static int drag_out(gui_icon_t *icon, gui_buffer_t *picture, int x, int y, void *data) {
+    char path[APP_TARGET_MAX];
+    (void)data;
+    if(item_path((uintptr_t)icon->data, path, sizeof(path)) < 0) {
+        update_status();
+        return -1;
+    }
+    return gui_widget_drag_files(&grid.widget, path, strlen(path) + 1, picture, x, y);
+}
+
+static unsigned drag_over(gui_icon_t *icon, const gui_event_t *event, void *data) {
+    (void)data;
+    if(fileop_active(&work) || (icon && listing.items[(uintptr_t)icon->data].type != DT_DIR))
+        return 0;
+    return gui_drag_take(event, GUI_KIND_FILES, GUI_DRAG_MOVE);
+}
+
+static void show_error(const char *name, int error) {
+    snprintf(notice, sizeof(notice), "Cannot %s %.60s: %s", work.kind == FILEOP_MOVE ? "move" : "copy", name,
+             error == ELOOP ? "a folder cannot go into itself" : strerror(error));
+    update_status();
+}
+
+/* Names that are taken: both stay, there is nobody to ask. */
+static void dropped(gui_icon_t *icon, int column, int row, const gui_event_t *event, void *data) {
+    char folder[APP_TARGET_MAX];
+    (void)data;
+    char *paths = gui_drop_files();
+    if(icon)
+        fileop_join(directory, listing.items[(uintptr_t)icon->data].name, folder, sizeof(folder));
+    else
+        strcpy(folder, directory);
+    if(paths && fileop_start(&work, event->code == GUI_DRAG_MOVE ? FILEOP_MOVE : FILEOP_COPY, paths, folder, 0) == 0) {
+        /* Moved from here: nothing is left to do for the source. */
+        gui_drop_finish(GUI_DRAG_COPY);
+        new_column = icon ? -1 : column;
+        new_row = row;
+    } else {
+        show_error("these files", paths ? errno : EINVAL);
+    }
+    free(paths);
+}
+
+static void check_work(void) {
+    static int progress;
+    if(!fileop_active(&work))
+        return;
+    if(fileop_end(&work)) {
+        progress = 0;
+        work_ended = ticks();
+        notice[0] = 0;
+        update_status();
+        if(work.error)
+            show_error(work.error_name, work.error);
+        return;
+    }
+    uint64_t bytes = __atomic_load_n(&work.bytes, __ATOMIC_RELAXED);
+    if(bytes && (int)(bytes >> 20) != progress) {
+        progress = (int)(bytes >> 20);
+        snprintf(notice, sizeof(notice), "%s: %d MiB done", work.kind == FILEOP_MOVE ? "Moving" : "Copying", progress);
+        update_status();
+    }
+}
+
 static void paint_desktop(gui_window_t *desktop, gui_renderer_t *r) {
     (void)desktop;
     gui_widgets_paint(&widgets, r);
@@ -424,6 +507,9 @@ gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
     grid.select = icon_selected;
     grid.activate = icon_activated;
     grid.moved = icon_moved;
+    grid.drag_out = drag_out;
+    grid.drag_over = drag_over;
+    grid.dropped = dropped;
     grid.data = (void *)open_path;
     static const gui_widget_ops_t status_ops = {.paint = status_paint, .ignores_state = 1};
     gui_widget_init(&status_bar, &status_ops, (gui_rect_t){0});
@@ -453,6 +539,7 @@ void shell_desktop_update(gui_window_t *desktop, int panel_height) {
         __atomic_store_n(&scan_ready, 0, __ATOMIC_RELEASE);
         mx_object_signal(scan_event, 0, SCAN_TAKEN);
     }
+    check_work();
     gui_redraw_render(&redraw, desktop, &renderer, paint_desktop);
 }
 

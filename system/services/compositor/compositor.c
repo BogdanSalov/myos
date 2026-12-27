@@ -42,6 +42,10 @@
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
  *    -t seconds, and when the shell says so: Log out)
+ *  - drag and drop: a client gives what the user drags out of its window as VMOs
+ *    (GUI_DRAG_START); the window it is dropped on gets them, no other one sees
+ *    more than the names of the kinds. Ctrl: copy, Shift: move, Esc: stop; a
+ *    covered window comes up when the pointer rests over it (drag.c)
  *  - a client gets a picture of the screen with GUI_CAPTURE (/apps/screenshot,
  *    which the shell starts for Print Screen)
  *  - the characters of the keys (gui_event_t.ch) come from lib/libinput/keymap.c: the
@@ -212,6 +216,9 @@ static int loop_once(mx_handle_t service, int limit) {
     int restart = launch_poll(now);
     if(restart >= 0 && restart < limit)
         limit = restart;
+    int carried = drag_poll(now);
+    if(carried >= 0 && carried < limit)
+        limit = carried;
     int timeout = seat.pending ? 0 : frame_timeout(now, limit);
     mx_wait_result_t res[W_COUNT];
     uint32_t count = 0;
