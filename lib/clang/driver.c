@@ -9,7 +9,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifndef REAL_CLANG
 #define REAL_CLANG "/system/libexec/clang"
+#endif
 #define SDK "/system/sdk"
 #define DEVLIB "/system/libdev"
 #define RTDIR "/system/libs/clang"

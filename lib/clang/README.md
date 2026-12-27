@@ -1,8 +1,14 @@
 # Native LLVM / Clang for MyOS (initial port)
 
 The optional port uses the same pinned LLVM revision as libc++ and compiler-rt.
-The first build requires host CMake, Clang (at least the libc++ minimum),
+The first build requires host CMake, Python 3, Clang (at least the libc++ minimum),
 a native host C++ toolchain for TableGen, and sufficient disk space and RAM.
+Failed/interrupted builds of this port retain the object directory for a retry
+with the same build inputs. Logs: build/ports/clang/configure.log and make.log.
+
+Host-only tests (no LLVM checkout or QEMU required):
+
+    sh test/native-clang-host.sh
 
     make clang -j4
     make image IMAGE_SIZE=4096

@@ -17,7 +17,7 @@ rm -rf "$dev" "$rt"
 mkdir -p "$dev" "$rt"
 cp -RL "$sysroot/include/." "$sdk/"
 # The native headers complement musl. Never replace standard libc headers.
-for dir in lib/*/include kernel/include/shared; do
+for dir in lib/libmyos/compat lib/*/include kernel/include/shared; do
     [ -d "$dir" ] || continue
     cp -Rn "$dir/." "$sdk/"
 done

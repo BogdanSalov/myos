@@ -46,9 +46,11 @@ browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
 
 # Wait for every enabled port's headers and link files before exporting the native SDK.
 ifneq ($(CLANG_ON),)
-CLANG_SDK_DEPS := $(filter %-installed,$(ROOTFS_FILES)) $(ZLIB_STAMP) $(RT_STAMP) $(CXX_STAMP)
+CLANG_SDK_DEPS := $(filter %-installed,$(ROOTFS_FILES)) $(MUSL_STAMP) $(ZLIB_STAMP) $(PNG_STAMP) \
+	$(FREETYPE_STAMP) $(MBEDTLS_STAMP) $(RT_STAMP) $(CXX_STAMP)
+CLANG_SDK_HEADERS := $(shell find lib/libmyos/compat lib/*/include kernel/include/shared -type f -o -type d)
 CLANG_SDK_STAMP := $(BUILD)/musl/native-sdk
-$(CLANG_SDK_STAMP): $(sort $(CLANG_SDK_DEPS)) lib/clang/sdk.sh
+$(CLANG_SDK_STAMP): $(sort $(CLANG_SDK_DEPS)) $(CLANG_SDK_HEADERS) lib/clang/sdk.sh
 	$(call begin_step,Ports,Installing the native development SDK)
 	sh lib/clang/sdk.sh "$(MUSL_SYSROOT)" "$(RT_RESOURCES)" "$(ROOTFS)"
 	touch $@

@@ -168,9 +168,18 @@ licenses=
 built=built-$version-$(build_key | sha256sum | cut -c1-8)
 result=external/$name/$built
 if [ ! -d "$result" ]; then
-    rm -rf "${work:?}/"
+    # LLVM is large: keep its source and object tree on a failed/interrupted
+    # build with identical inputs. Never reuse a partial install stage.
+    if [ "$name" = clang ] && [ -d "$src" ] &&
+        [ -f "$work/.build-key" ] && [ "$(cat "$work/.build-key")" = "$built" ]; then
+        rm -rf "$stage"
+    else
+        rm -rf "${work:?}/"
+        mkdir -p "$work"
+        cp -R "$(sh tools/fetch.sh sources "$name")" "$src"
+        echo "$built" > "$work/.build-key"
+    fi
     mkdir -p "$stage/usr" "$stage/disk"
-    cp -R "$(sh tools/fetch.sh sources "$name")" "$src"
     cd "$work"
     port_build
     cd "$root"
