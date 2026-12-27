@@ -9,7 +9,8 @@ LOG=build/test-usb-root.log
 CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
 VARS=$(ls /usr/share/edk2/ovmf/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd 2>/dev/null | head -n 1)
 [ -n "$CODE" ] && [ -n "$VARS" ] || { echo "UEFI firmware (OVMF) not found"; exit 1; }
-BOOT_ARGS=autotest bash tools/make-disk.sh "$IMG" >/dev/null
+# Only the groups of systest that use the disk: the rest is the same from any root
+BOOT_ARGS="autotest systest=files,spawn,exec,vfs,posix,io,tree,dynamic,mmap" bash tools/make-disk.sh "$IMG" >/dev/null
 . tools/disk-layout.sh
 UUID=$(blkid -p -O "$((ROOT_START * 512))" -o value -s UUID "$IMG")
 bash tools/make-disk.sh build/test-usb-root-hda.img >/dev/null

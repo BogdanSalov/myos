@@ -117,6 +117,14 @@ int launch_poll(unsigned long now) {
     return shell.process != MX_HANDLE_INVALID ? -1 : 0;
 }
 
+// Has every program of the command line ended?
+int launch_programs_ended(void) {
+    for(int i = 0; i < nprograms; i++)
+        if(mx_process_wait(programs[i], 0, NULL) != MX_OK)
+            return 0;
+    return nprograms > 0;
+}
+
 void launch_wait_programs(int ms) {
     unsigned long end = ticks() + ms;
     if(shell.process != MX_HANDLE_INVALID && nprograms < MAX_START)

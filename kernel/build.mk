@@ -27,8 +27,9 @@ $(KERNEL_BIN): $(KERNEL_OBJ) $(KERNEL_LD) kernel/tools/gen-ksyms.sh
 	 cmp -s $(BUILD)/kernel/ksyms/a.txt $(BUILD)/kernel/ksyms/b.txt || { echo "kernel symbols moved between the two links"; rm -f $@; exit 1; }
 	$(end_step)
 
-$(BUILD)/kernel/%.o: kernel/%.c
+KERNEL_CC = $(CLANG) $(KERNEL_CFLAGS)
+$(BUILD)/kernel/%.o: kernel/%.c $$(call command_changed,$$(KERNEL_CC))
 	$(call begin_step,Kernel,Compiling $<)
-	@mkdir -p $(dir $@)
-	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+	$(call save_command,$(KERNEL_CC))
+	$(CCACHE) $(KERNEL_CC) -c $< -o $@
 	$(end_step)

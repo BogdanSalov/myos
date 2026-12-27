@@ -47,6 +47,8 @@
 /*
  * Tests and demos of the system calls
  *   start systest            all the tests
+ *   start systest NAME,NAME  only these groups (test_groups below), -NAME,NAME: all the
+ *                            others; the kernel parameter systest= does the same for init
  *   start systest loop       counts forever (Ctrl+C, kill, background: start systest loop &)
  *   start systest ls [dir]   lists a directory
  *   start systest crash      writes to a kernel address (the program is stopped)
@@ -150,9 +152,11 @@ static void mem_settled(const mx_memory_info_t *before, mx_memory_info_t *after)
     for(int i = 0; i < 20; i++) {
         mem_info(after);
         if(nothing_lost(before, after))
-            break;
+            return;
         msleep(10);
     }
+    printf("memory: %ld KB free, before %ld; kernel heap %ld KB, before %ld\n", (long) after->free_kb,
+           (long) before->free_kb, (long) after->kernel_heap_used_kb, (long) before->kernel_heap_used_kb);
 }
 
 static int poll1(int fd, int events, int timeout);
@@ -5491,26 +5495,138 @@ static int memory_bench(void) {
     return 0;
 }
 
+/*
+ * The groups of tests, in this order. None needs what another one leaves behind, so each
+ * can run alone and several machines can share them (test/run.py)
+ */
+typedef void check_t(char *what, int ok);
+static const struct test_group {
+    const char *name;
+    union {
+        void (*plain)(void);
+        void (*self)(char *self);
+        void (*check)(check_t *check);
+        void (*both)(char *self, check_t *check);
+    } run;
+    enum { PLAIN, SELF, CHECK, BOTH } takes;
+} test_groups[] = {
+    { "files", { .plain = test_files }, PLAIN },
+    { "spawn", { .self = test_spawn }, SELF },
+    { "fork", { .plain = test_fork }, PLAIN },
+    { "ids", { .plain = test_smp_prep }, PLAIN },
+    { "tls", { .self = test_threads_prep }, SELF },
+    { "threads", { .both = test_threads }, BOTH },
+    { "exec", { .self = test_exec }, SELF },
+    { "vfs", { .plain = test_vfs }, PLAIN },
+    { "posix", { .plain = test_posix_files }, PLAIN },
+    { "io", { .self = test_io }, SELF },
+    { "proc", { .plain = test_hw }, PLAIN },
+    { "tree", { .plain = test_tree }, PLAIN },
+    { "float", { .self = test_float }, SELF },
+    { "stack", { .self = test_stack }, SELF },
+    { "signals", { .self = test_signals }, SELF },
+    { "abi", { .self = test_abi }, SELF },
+    { "linux", { .plain = test_linux_calls }, PLAIN },
+    { "musl", { .self = test_musl }, SELF },
+    { "dynamic", { .self = test_dynamic }, SELF },
+    { "cpp", { .self = test_cpp }, SELF },
+    { "env", { .self = test_env }, SELF },
+    { "time", { .self = test_time }, SELF },
+    { "cpus", { .plain = test_cpus }, PLAIN },
+    { "parallel", { .plain = test_cpus_parallel }, PLAIN },
+    { "affinity", { .plain = test_smp_affinity_width }, PLAIN },
+    { "sched", { .plain = test_sched }, PLAIN },
+    { "pointers", { .plain = test_bad_pointers }, PLAIN },
+    { "mmap", { .self = test_mmap }, SELF },
+    { "fb", { .plain = test_fb }, PLAIN },
+    { "input", { .plain = test_input }, PLAIN },
+    { "poll", { .self = test_poll }, SELF },
+    { "shm", { .self = test_shm }, SELF },
+    { "sockets", { .plain = test_sockets }, PLAIN },
+    { "inet", { .plain = test_inet }, PLAIN },
+    { "pty", { .plain = test_pty }, PLAIN },
+    { "pty-apps", { .plain = test_pty_apps }, PLAIN },
+    { "console", { .plain = test_console }, PLAIN },
+    { "screen", { .plain = test_keys_screen }, PLAIN },
+    { "seat", { .plain = test_seat }, PLAIN },
+    { "handles", { .self = test_handles }, SELF },
+    { "kobjects", { .both = test_kobjects }, BOTH },
+    { "ports", { .check = test_ports }, CHECK },
+    { "handle-fd", { .plain = test_handle_fd }, PLAIN },
+    { "tasks", { .both = test_tasks }, BOTH },
+    { "subjects", { .both = test_subjects }, BOTH },
+    { "drivers", { .check = test_drivers }, CHECK },
+    { "audio", { .check = test_audio }, CHECK },
+    { "init", { .self = test_init }, SELF },
+    { "wpa2", { .check = test_wpa2 }, CHECK },
+};
+
+// Is name one of the words of list, which has commas between them?
+static int in_list(const char *name, const char *list) {
+    unsigned n = strlen(name);
+    for(; list; list = strchr(list, ',') ? strchr(list, ',') + 1 : NULL)
+        if(strncmp(list, name, n) == 0 && (list[n] == ',' || list[n] == 0))
+            return 1;
+    return 0;
+}
+
+static int group_wanted(const char *name, const char *only) {
+    return only[0] == '-' ? !in_list(name, only + 1) : in_list(name, only);
+}
+
+// A wrong name must not pass as a test that found nothing
+static int groups_known(const char *only) {
+    int words = 1, known = 0;
+    for(const char *p = only; *p; p++)
+        words += *p == ',';
+    for(unsigned i = 0; i < sizeof(test_groups) / sizeof(test_groups[0]); i++)
+        known += in_list(test_groups[i].name, only + (only[0] == '-'));
+    if(known == words)
+        return 1;
+    printf("systest: not all of these are groups of tests: %s\nThe groups:", only);
+    for(unsigned i = 0; i < sizeof(test_groups) / sizeof(test_groups[0]); i++)
+        printf(" %s", test_groups[i].name);
+    printf("\n");
+    return 0;
+}
+
+static void call_group(const struct test_group *g, char *self) {
+    switch(g->takes) {
+        case PLAIN: g->run.plain(); break;
+        case SELF:  g->run.self(self); break;
+        case CHECK: g->run.check(check); break;
+        case BOTH:  g->run.both(self, check); break;
+    }
+}
+
+/*
+ * These count free memory, and the first use of some things takes a page or two that stay
+ * taken. After the groups before them that has happened; chosen alone they would count it as
+ * lost, so they run once without a word first (what is really lost is lost every time)
+ */
+#define REHEARSED "io,shm,sockets,pty"
+
+static void rehearse(const struct test_group *g, char *self) {
+    int out = dup(1), before = failed, null = open("/dev/null", O_WRONLY);
+    dup2(null, 1);
+    close(null);
+    call_group(g, self);
+    dup2(out, 1);
+    close(out);
+    failed = before;
+}
+
+static void run_group(const struct test_group *g, char *self) {
+    unsigned long start = ticks();
+    call_group(g, self);
+    printf("systest: group %s took %lu ms\n", g->name, ticks() - start);
+}
+
 int main(int argc, char **argv, char **envp) {
     // Tests fork, change descriptor 1 and are killed: nothing may wait in a buffer
     setvbuf(stdout, NULL, _IONBF, 0);
     if(argc == 2 && strcmp(argv[1], "mmbench") == 0)
         return memory_bench();
-    if(argc > 1 && strcmp(argv[1], "drivers") == 0) {
-        test_drivers(check);
-        printf("%d tests failed\n", failed);
-        return failed;
-    }
-    if(argc > 1 && strcmp(argv[1], "audio") == 0) {
-        test_audio(check);
-        printf("%d tests failed\n", failed);
-        return failed;
-    }
-    if(argc > 1 && strcmp(argv[1], "ports") == 0) {
-        test_ports(check);
-        printf("%d tests failed\n", failed);
-        return failed;
-    }
     if(argc > 1 && strcmp(argv[1], "drvbench") == 0)
         return driver_bench(argv[0], argv[2]);
     if(argc == 2 && strcmp(argv[1], "smp-check") == 0) {
@@ -5648,55 +5764,15 @@ int main(int argc, char **argv, char **envp) {
     check("100KB of stack", deep(100) == 5050);
 
     touch_own_memory();
-    test_files();
-    test_spawn(argv[0]);
-    test_fork();
-    test_smp_prep();
-    test_threads_prep(argv[0]);
-    test_threads(argv[0], check);
-    test_exec(argv[0]);
-    test_vfs();
-    test_posix_files();
-    test_io(argv[0]);
-    test_hw();
-    test_tree();
-    test_float(argv[0]);
-    test_stack(argv[0]);
-    test_signals(argv[0]);
-    test_abi(argv[0]);
-    test_linux_calls();
-    test_musl(argv[0]);
-    test_dynamic(argv[0]);
-    test_cpp(argv[0]);
-    test_env(argv[0]);
-    test_time(argv[0]);
-    test_cpus();
-    test_cpus_parallel();
-    test_smp_affinity_width();
-    test_sched();
-    test_bad_pointers();
-    test_mmap(argv[0]);
-    test_fb();
-    test_input();
-    test_poll(argv[0]);
-    test_shm(argv[0]);
-    test_sockets();
-    test_inet();
-    test_pty();
-    test_pty_apps();
-    test_console();
-    test_keys_screen();
-    test_seat();
-    test_handles(argv[0]);
-    test_kobjects(argv[0], check);
-    test_ports(check);
-    test_handle_fd();
-    test_tasks(argv[0], check);
-    test_subjects(argv[0], check);
-    test_drivers(check);
-    test_audio(check);
-    test_init(argv[0]);
-    test_wpa2(check);
+    const char *only = argc > 1 ? argv[1] : getenv("systest");
+    if(only && !groups_known(only))
+        return 1;
+    for(unsigned i = 0; i < sizeof(test_groups) / sizeof(test_groups[0]); i++)
+        if(!only || group_wanted(test_groups[i].name, only)) {
+            if(only && in_list(test_groups[i].name, REHEARSED))
+                rehearse(&test_groups[i], argv[0]);
+            run_group(&test_groups[i], argv[0]);
+        }
 
     printf("%d tests failed\n", failed);
     return failed;

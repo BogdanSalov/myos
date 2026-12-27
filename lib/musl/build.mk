@@ -66,7 +66,7 @@ $(MUSL_STAMP): $(RT_STAMP) $(THIRD_PARTY_STAMP) lib/musl/build.mk $(MUSL_OVERLAY
 		grep -q 'prefix_len = 0;$$' $(MUSL_BUILD)/src/ldso/dynlink.c && \
 		grep -q '"%.\*s/config/musl/ld\.path"' $(MUSL_BUILD)/src/ldso/dynlink.c || \
 		{ echo "musl: the library paths of ldso/dynlink.c were not found"; exit 1; }
-	cd $(MUSL_BUILD)/obj && CC="$(CLANG) --target=$(ARCH_TRIPLE) --ld-path=$(LD_PATH)" \
+	cd $(MUSL_BUILD)/obj && CC="$(strip $(CCACHE) $(CLANG)) --target=$(ARCH_TRIPLE) --ld-path=$(LD_PATH)" \
 		AR="$(AR)" RANLIB="$(AR) s" LIBCC="$(abspath $(RT_LIB))" CFLAGS="$(OPT_CFLAGS) -fPIE" \
 		"$(abspath $(MUSL_BUILD))/src/configure" --prefix=/usr --syslibdir=$(MUSL_LIBDIR) \
 		--enable-shared --enable-static > configure.log 2>&1
@@ -81,7 +81,7 @@ MUSL_MAKE = env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES $(MAKE) -C 
 
 # Rewritten only when its text changes (another clang, too): the programs are rebuilt then
 $(MUSL_CC): tools/musl-clang.sh $(MUSL_STAMP) FORCE
-	@sh tools/musl-clang.sh "$(CC)" "$(LD_PATH)" $(ARCH_TRIPLE) "$(abspath $(MUSL_SYSROOT))" "$(abspath $(RT_RESOURCES))" $(MUSL_LDSO) > $@.tmp
+	@CCACHE="$(CCACHE)" sh tools/musl-clang.sh "$(CC)" "$(LD_PATH)" $(ARCH_TRIPLE) "$(abspath $(MUSL_SYSROOT))" "$(abspath $(RT_RESOURCES))" $(MUSL_LDSO) > $@.tmp
 	@chmod +x $@.tmp
 	@ln -sf musl-clang $(MUSL_CXX)
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
@@ -99,11 +99,11 @@ $(ROOTFS)$(MUSL_LDSO): $(MUSL_STAMP)
 # then musl's; kernel/include/shared last (-idirafter), so a standard name (fcntl.h,
 # sys/socket.h...) is musl's and only the MyOS ones (handle.h, input.h, fb.h,
 # sysinfo.h...) come from there. -fPIC: the same objects go into programs (PIE),
-# shared libraries and archives
+# shared libraries and archives. Without -g: the linker leaves debug information out (-s)
 MUSL_OBJ := $(BUILD)/musl-user
 MUSL_ARLIB := $(MUSL_OBJ)/archives
 MUSL_INCLUDES := lib/libmyos/compat $(sort $(wildcard lib/*/include))
-MUSL_CFLAGS = -std=gnu99 $(OPT_CFLAGS) -g -Wall -Wextra -Werror \
+MUSL_CFLAGS = -std=gnu99 $(OPT_CFLAGS) -Wall -Wextra -Werror \
 	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
 	$(addprefix -I,$(MUSL_INCLUDES)) -idirafter kernel/include/shared

@@ -60,6 +60,21 @@ OPT_CFLAGS := -O2
 # Without the options that a Linux distribution gives its clang in /etc/clang
 CLANG := $(CC) --no-default-config
 
+# With ccache installed a file compiled before (then came make clean or another branch)
+# is taken from its cache. make CCACHE= does without it
+CCACHE ?= $(shell command -v ccache 2>/dev/null)
+CCACHE := $(CCACHE)
+
+# An object is compiled again when its command changes, not with every change of a
+# build.mk. Its rule has $$(call command_changed,$$(COMMAND)) as a prerequisite and
+# $(call save_command,$(COMMAND)) in the recipe, which keeps the command in <object>.cmd
+command_changed = $(call different,$(strip $(1)),$(strip $(file <$@.cmd)))
+different = $(if $(subst x$(1),,x$(2))$(subst x$(2),,x$(1)),command-changed)
+save_command = @mkdir -p $(dir $@) && printf '%s\n' '$(subst ','\'',$(strip $(1)))' > $@.cmd
+.PHONY: command-changed
+command-changed:
+.SECONDEXPANSION:
+
 # C flags of the kernel (programs: MUSL_CFLAGS in lib/musl/build.mk). -nostdlibinc: no
 # headers of the host, only the ones of the compiler
 BASE_CFLAGS := -Wall -Wextra -g $(OPT_CFLAGS) -std=gnu99 -ffreestanding -fno-builtin -nostdlibinc \
@@ -80,12 +95,12 @@ LDFLAGS := $(ARCH_LDFLAGS) $(EXTRA_LDFLAGS)
 include kernel/build.mk lib/build.mk apps/build.mk
 include platforms/$(PLATFORM)/image.mk
 
-# Any change to generated configuration or build recipes invalidates outputs
-# compiled with the previous toolchain/settings.
+# Any change to generated configuration or build recipes links everything again: they
+# say what a program or library consists of. The objects look at their own commands
+# (command_changed) and at the settings, which can mean another compiler
 BUILD_RULES := $(filter-out %.d,$(MAKEFILE_LIST)) $(THIRD_PARTY_STAMP)
-$(KERNEL_OBJ) $(LIBSYS_OBJ): $(BUILD_RULES)
-$(IMAGE): $(BUILD_RULES)
-$(STATIC_APPS): $(BUILD_RULES)
+$(KERNEL_OBJ) $(LIBSYS_OBJ): $(CONFIG_MK)
+$(KERNEL_BIN) $(IMAGE) $(DYNAMIC_APPS) $(CXX_APPS) $(STATIC_APPS) $(MUSL_SHLIBS) $(MUSL_ARCHIVES): $(BUILD_RULES)
 $(APPS) $(ROOTFS_FILES): $(CONFIG_MK)
 
 .PHONY: build kernel apps config-check FORCE

@@ -1,6 +1,6 @@
 # Project entry points. Component build rules live beside their sources.
 .DEFAULT_GOAL := all
-.PHONY: all build image run qemu qemu-debug kernel apps config-check configure clean usb usb-init tap-nat ffmpeg browser-deps
+.PHONY: all build image run qemu qemu-debug kernel apps config-check configure clean usb usb-init tap-nat ffmpeg browser-deps test
 
 all: image
 
@@ -20,6 +20,13 @@ ffmpeg: BUILD_FIRST := ffmpeg-needs
 run qemu-debug usb usb-init ffmpeg:
 	+@$(PROGRESS) $(BUILD_MAKE) $(BUILD_FIRST)
 	+@$(BUILD_MAKE) $@
+
+# Which tests: make test T="systest net", T=all (test/run.py says more)
+T ?= systest
+CPUS ?= 2
+test:
+	+@$(PROGRESS) $(BUILD_MAKE) image
+	@python3 test/run.py --cpus $(CPUS) $(if $(JOBS),--jobs $(JOBS)) $(T)
 
 config-check tap-nat:
 	+@$(BUILD_MAKE) $@
