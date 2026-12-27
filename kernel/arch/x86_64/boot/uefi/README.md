@@ -14,7 +14,8 @@ and get nothing from UBS. The loader has no filesystem or disk driver of its own
 the firmware does is left to the firmware.
 
 `tools/boot-install.sh` puts the loader alone onto the EFI partition of a PC, as
-`/EFI/MyOS/MYOSX64.EFI`. Without a kernel beside it, it takes MyOS from another volume.
+`/EFI/MyOS/MYOSX64.EFI`. Without a kernel beside it, it takes MyOS from another volume; `tools/disk-install.sh` puts one
+there, with the `BOOT.CFG` that names its root partition.
 
 The bundled profile uses the VeldanOS QEMU/OVMF framebuffer contract.
 The first handoff supports disk roots and supplies no boot modules.

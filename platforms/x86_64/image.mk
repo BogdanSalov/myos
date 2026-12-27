@@ -46,7 +46,7 @@ else
 $(error QEMU_NET must be user or tap)
 endif
 
-.PHONY: image disk-files loader run qemu-debug usb usb-init boot-install boot-remove tap-nat
+.PHONY: image disk-files loader run qemu-debug usb usb-init disk disk-init disk-space disk-remove boot-install boot-remove tap-nat
 image: $(IMAGE)
 
 $(EFI_LOADER): $(LOADER_FILES)
@@ -77,7 +77,7 @@ $(IMAGE): $(IMAGE_INPUTS) $(BUILD)/boot.cfg $(BUILD)/image-settings tools/make-d
 	BOOT_ARGS="$$(cat $(BUILD)/boot.cfg)" bash tools/make-disk.sh $@ $(IMAGE_SIZE) $(IMAGE_FS)
 	$(end_step)
 
-# Everything that goes onto a disk, for make usb
+# Everything that goes onto a disk, for make usb and make disk
 disk-files: $(IMAGE_INPUTS)
 
 $(QEMU_VARS): $(OVMF_VARS)
@@ -99,11 +99,22 @@ qemu-debug: image $(QEMU_VARS)
 
 # The root filesystem usb-init makes, 32 or ext4; usb keeps the one of the drive
 USB_FS ?= $(IMAGE_FS)
-usb-init usb: $(IMAGE_INPUTS) tools/usb.sh tools/migrate-root.sh tools/disk-layout.sh
+usb-init usb disk-init disk: $(IMAGE_INPUTS) tools/migrate-root.sh tools/disk-layout.sh tools/disk-common.sh
 usb-init:
 	USB_FS=$(USB_FS) bash tools/usb.sh init $(DEV)
 usb:
 	bash tools/usb.sh update
+
+# MyOS on its own partition of the disk of this PC: disk-space frees SIZE GiB of the Linux root
+SIZE ?= 20
+disk-space:
+	bash tools/disk-install.sh space $(SIZE)
+disk-init:
+	bash tools/disk-install.sh init
+disk:
+	bash tools/disk-install.sh update
+disk-remove:
+	bash tools/disk-install.sh remove
 
 # The boot menu on the disk of this PC (ESP=/boot/efi: which EFI partition)
 boot-install: $(EFI_LOADER)

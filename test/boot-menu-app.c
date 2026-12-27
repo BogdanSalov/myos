@@ -158,6 +158,12 @@ status_t EFIAPI efi_main(void *image, system_t *system) {
             add(initrd, length, 0);
         }
     }
+    /* The loader wants to be started next time again */
+    size = 2;
+    if(!sys->runtime->get_variable(u"BootNext", &global_guid, 0, &size, &number)) {
+        add(number == 0x44 ? " next=menu" : " next=other", 11, 0);
+    }
+    size = 2;
     /* What the firmware started itself: the menu or, after BootNext, this program */
     sys->runtime->get_variable(u"BootCurrent", &global_guid, 0, &size, &number);
     add(number == 0x42 ? " by firmware" : " by menu", 12, 0);
@@ -170,13 +176,17 @@ status_t EFIAPI efi_main(void *image, system_t *system) {
     sys->boot->handle_protocol(loaded->device, &device_path_guid, (void **)&device);
     register_system(u"Boot0042", u"Windows Boot Manager", device, u"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "WINDOWS");
     register_system(u"Boot0043", u"Fedora", device, u"\\EFI\\fedora\\shimx64.efi", "");
-    size = sizeof(order) - 4;
+    register_system(u"Boot0044", u"MyOS boot menu", device, u"\\EFI\\MyOS\\MYOSX64.EFI", "");
+    size = sizeof(order) - 6;
     if(sys->runtime->get_variable(u"BootOrder", &global_guid, 0, &size, order)) {
         size = 0;
     }
     order[size / 2] = 0x43;
     order[size / 2 + 1] = 0x42;
-    sys->runtime->set_variable(u"BootOrder", &global_guid, 7, size + 4, order);
+    order[size / 2 + 2] = 0x44;
+    sys->runtime->set_variable(u"BootOrder", &global_guid, 7, size + 6, order);
+    number = 0x44;
+    sys->runtime->set_variable(u"BootNext", &global_guid, 7, 2, &number);
     sys->runtime->reset(0, 0, 0, 0);
     return 0;
 }

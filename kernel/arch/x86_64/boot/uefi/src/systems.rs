@@ -318,8 +318,7 @@ fn boot_options() -> Vec<(u16, BootOption)> {
     let mut options: Vec<(u16, BootOption)> = Vec::new();
     for number in variable(cstr16!("BootOrder")).unwrap_or_default().chunks_exact(2) {
         let number = u16::from_le_bytes([number[0], number[1]]);
-        let Ok(name) = CString16::try_from(format!("Boot{number:04X}").as_str()) else { continue };
-        let Some(option) = variable(&name).and_then(|bytes| BootOption::parse(&bytes)) else { continue };
+        let Some(option) = boot_option(number) else { continue };
         let is_own = own.as_ref().is_some_and(|(partition, path)| {
             *partition == option.partition && path.eq_ignore_ascii_case(&option.path)
         });
@@ -329,6 +328,27 @@ fn boot_options() -> Vec<(u16, BootOption)> {
         }
     }
     options
+}
+
+/// Some firmware moves the boot entries of others down at every start. An installed loader that
+/// is not the first one asks to be started next time too. Called when a system starts, so a
+/// loader that fails before that leaves the way to the next boot entry open.
+pub fn stay_first() {
+    let Some(own) = variable(cstr16!("BootCurrent")) else { return };
+    let first = variable(cstr16!("BootOrder")).is_some_and(|order| order.starts_with(&own));
+    if own.len() != 2 || first || variable(cstr16!("BootNext")).is_some() {
+        return;
+    }
+    let number = u16::from_le_bytes([own[0], own[1]]);
+    // Not when it runs from a USB drive: that is the choice of one start
+    if boot_option(number).is_some_and(|option| option.path.eq_ignore_ascii_case(INSTALLED_LOADER)) {
+        let _ = set_variable(cstr16!("BootNext"), &own);
+    }
+}
+
+fn boot_option(number: u16) -> Option<BootOption> {
+    let name = CString16::try_from(format!("Boot{number:04X}").as_str()).ok()?;
+    BootOption::parse(&variable(&name)?)
 }
 
 fn variable(name: &CStr16) -> Option<Vec<u8>> {
