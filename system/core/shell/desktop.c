@@ -23,7 +23,7 @@
 #define CELL_HEIGHT 76
 #define MARGIN 8
 #define STATUS_HEIGHT 24
-#define SCAN_INTERVAL_MS 1000
+#define SCAN_RETRY MX_SEC(1)    /* When the directory can't be read, or doesn't tell of changes. */
 
 #define NAME_SIZE sizeof(((struct dirent *)0)->d_name)
 
@@ -49,7 +49,10 @@ static desktop_listing_t listing;
 /* The directory is read in a thread: a busy disk would stop the whole shell. scan
  * and scan_error belong to that thread, and to the shell while scan_ready is set. */
 static desktop_listing_t scan;
-static int scan_error, scan_ready, scan_reopen;
+static int scan_error, scan_ready, scan_reopen, scan_followed;
+static mx_handle_t scan_event;      /* Wakes the thread. */
+#define SCAN_CHANGED MX_SIGNAL_USER(0)  /* Something in the directory. */
+#define SCAN_TAKEN   MX_SIGNAL_USER(1)  /* The shell is done with scan. */
 static gui_redraw_t redraw = {.full = 1};
 static gui_widgets_t widgets;
 static gui_renderer_t renderer;
@@ -316,7 +319,7 @@ static int append_item(desktop_listing_t *list, DIR *dir, const struct dirent *e
 static void show_scan(gui_window_t *desktop) {
     gui_icon_t *fresh = NULL;
     if(scan.count && !(fresh = calloc(scan.count, sizeof(*fresh))))
-        return;     /* Keep the old icons; the next scan tries again. */
+        return;     /* Keep the old icons until something changes. */
     desktop_listing_t old = listing;
     listing = scan;
     scan = old;
@@ -338,10 +341,11 @@ static void show_scan(gui_window_t *desktop) {
     free(previous);
 }
 
-/* The directory stays open between the scans: opening it every second would make a
- * new kernel object each time. Opened again when its path leads to another one. */
+/* The directory stays open: scan_event is subscribed to its changes. Opened again when
+ * its path leads to another one. */
 static DIR *open_directory(void) {
     static DIR *dir;
+    static mx_handle_t watched;
     struct stat now, ours;
     if(dir && !scan_reopen && stat(directory, &now) == 0 && fstat(dirfd(dir), &ours) == 0 &&
        now.st_dev == ours.st_dev && now.st_ino == ours.st_ino) {
@@ -350,11 +354,17 @@ static DIR *open_directory(void) {
     }
     if(dir)
         closedir(dir);
+    mx_handle_close(watched);
+    watched = MX_HANDLE_INVALID;
     scan_reopen = 0;
-    return dir = opendir(directory);
+    dir = opendir(directory);
+    if(dir && mx_handle_from_fd(dirfd(dir), MX_RIGHT_SAME_RIGHTS, &watched) == MX_OK)
+        scan_followed = mx_event_subscribe(scan_event, watched, MX_SIGNAL_CHANGED, SCAN_CHANGED) == MX_OK;
+    return dir;
 }
 
 static void read_directory(void) {
+    mx_object_signal(scan_event, SCAN_CHANGED, 0);  /* What changes from now on is for the next time. */
     DIR *dir = open_directory();
     scan.count = 0;
     int error = !dir;
@@ -383,9 +393,13 @@ static void read_directory(void) {
 static void *scan_thread(void *arg) {
     (void)arg;
     for(;;) {
-        msleep(SCAN_INTERVAL_MS);
-        if(!__atomic_load_n(&scan_ready, __ATOMIC_ACQUIRE))
-            read_directory();
+        mx_object_wait_one(scan_event, SCAN_CHANGED,
+                           scan_error || !scan_followed ? SCAN_RETRY : MX_TIME_INFINITE, NULL);
+        read_directory();
+        while(__atomic_load_n(&scan_ready, __ATOMIC_ACQUIRE)) {
+            mx_object_wait_one(scan_event, SCAN_TAKEN, MX_TIME_INFINITE, NULL);
+            mx_object_signal(scan_event, SCAN_TAKEN, 0);
+        }
     }
     return NULL;
 }
@@ -497,6 +511,7 @@ gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
 
     work_height = height;
     layout_desktop(desktop);
+    mx_event_create(0, &scan_event);
     read_directory();
     take_scan(desktop);
     scan_ready = 0;
@@ -515,6 +530,7 @@ void shell_desktop_update(gui_window_t *desktop, int panel_height) {
     if(__atomic_load_n(&scan_ready, __ATOMIC_ACQUIRE)) {
         take_scan(desktop);
         __atomic_store_n(&scan_ready, 0, __ATOMIC_RELEASE);
+        mx_object_signal(scan_event, 0, SCAN_TAKEN);
     }
     gui_redraw_render(&redraw, desktop, &renderer, paint_desktop);
 }

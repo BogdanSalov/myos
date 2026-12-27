@@ -33,6 +33,8 @@ int port_bind(port_t *p, kobject_t *o, const port_watch_t *w, int how);
 int port_unbind(port_t *p, kobject_t *o, const void *owner, int id);    // -ENOENT
 // Up to max packets: how many, -ETIMEDOUT, -EINTR, -ECANCELED (the port was closed)
 int port_wait(port_t *p, h_port_packet_t *out, int max, int64_t timeout_ns);
+// The port that o is, or that is behind the file o; NULL: none
+port_t *port_behind(kobject_t *o);
 int port_queue(port_t *p, uint64_t key, const uint64_t data[2]);        // -EAGAIN: full
 
 uint64_t sys_port_create(uint64_t flags);

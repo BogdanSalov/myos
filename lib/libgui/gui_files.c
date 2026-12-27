@@ -18,22 +18,21 @@ static int is_dir(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/* The mounted filesystems; free the list. The system handle stays open: programs
- * ask every second. */
-static mx_mount_record_t *read_mounts(uint32_t *count) {
+/* Stays open: a subscription lasts as long as the handle. */
+static mx_handle_t system_handle(void) {
     static mx_handle_t system;
-    *count = 0;
-    if(system == MX_HANDLE_INVALID && mx_system_open(&system) != MX_OK) return NULL;
-    return h_query_list(system, MX_INFO_MOUNTS, count);
+    if(system == MX_HANDLE_INVALID) mx_system_open(&system);
+    return system;
 }
 
-uint32_t gui_files_mounts(void) {
-    uint32_t count, hash = 2166136261u;    /* FNV-1a */
-    mx_mount_record_t *mounts = read_mounts(&count);
-    const unsigned char *bytes = (const unsigned char *)mounts;
-    for(size_t i = 0; i < count * sizeof(*mounts); i++) hash = (hash ^ bytes[i]) * 16777619u;
-    free(mounts);
-    return hash;
+/* The mounted filesystems; free the list. */
+static mx_mount_record_t *read_mounts(uint32_t *count) {
+    *count = 0;
+    return h_query_list(system_handle(), MX_INFO_MOUNTS, count);
+}
+
+mx_status_t gui_files_watch_mounts(mx_handle_t event, mx_signals_t set) {
+    return mx_event_subscribe(event, system_handle(), MX_SIGNAL_MOUNTS, set);
 }
 
 typedef struct {

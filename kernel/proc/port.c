@@ -201,8 +201,7 @@ static binding_t *find(port_t *p, kobject_t *o, const void *owner, int id) {
 
 /* ---- Ports bound to ports ---- */
 
-// The port that o is, or that is behind the file o
-static port_t *port_behind(kobject_t *o) {
+port_t *port_behind(kobject_t *o) {
     if(o->type == H_TYPE_FD)
         o = objfile_object((vfile_t *) o);
     return o && o->type == H_TYPE_PORT ? (port_t *) o : NULL;
@@ -568,7 +567,8 @@ uint64_t sys_port_create(uint64_t flags) {
 }
 
 uint64_t sys_port_bind(uint64_t port, uint64_t h, uint64_t key, uint64_t signals, uint64_t options) {
-    if((options & ~(uint64_t) (H_PORT_ONCE | H_PORT_EDGE)) || (uint32_t) signals == 0)
+    if((options & ~(uint64_t) (H_PORT_ONCE | H_PORT_EDGE)) || (uint32_t) signals == 0 ||
+       (signals & H_SIGNAL_NEWS))
         return (uint64_t) -EINVAL;
     process_t *me = get_cur_proc();
     port_t *p;

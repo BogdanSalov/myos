@@ -29,7 +29,7 @@
  * Locks: the lock of kobject_t.src guards signals and the observer list only. It is
  * taken with interrupts off, so kobj_signal works in any context (interrupt
  * handlers too). Under it only the observers' own locks are taken: a waiting thread's
- * waitq, a port's queue (kernel/proc/port.c). ops callbacks never run under it.
+ * waitq, a port's queue (kernel/proc/port.c), an event that subscribed (kernel/proc/event.c). ops callbacks never run under it.
  */
 
 struct kobject;
@@ -49,12 +49,21 @@ typedef struct sigsrc {
 
 #define SIGSRC_INIT(name)   {SPINLOCK_INIT(name), NULL}
 
-#define SIG_ANY     0xFFFFFFFFu
+/*
+ * News (H_SIGNAL_NEWS): what happens to a thing and leaves no state to look at. For
+ * programs to subscribe to it (kernel/proc/event.c), whoever changes the thing calls
+ *     sigsrc_notify(&its_source, H_SIGNAL_CHANGED);
+ * after the change, and ops->news of its objects says that this type has it. Without
+ * a subscriber it costs one load. That is all of it: no call, no list, no memory
+ * of its own. What is new about it is asked with object_query or by reading.
+ */
+
+#define SIG_ANY     (~H_SIGNAL_NEWS)
 
 /*
  * Tells the observers of src that signals of may_set may have become set, or
  * came again (more data): those that wait for one of them look at the object
- * (kobj_signals). SIG_ANY when it can be anything. Any context, also under the
+ * (kobj_signals). SIG_ANY when it can be any state. Any context, also under the
  * locks of the thing itself: nothing here takes them. The files' ops->poll
  * must see the change already
  */
@@ -79,6 +88,8 @@ typedef struct kobject_ops {
     // Optional: where its observers go instead of its own list (the same one
     // as long as the object lives)
     sigsrc_t *(*source)(struct kobject *o);
+    // Optional: the news it can have (H_SIGNAL_NEWS); others can't be subscribed to
+    uint32_t (*news)(struct kobject *o);
     // Bits besides H_SIGNAL_USER_ALL that h_signal may change (event: SIGNALED)
     uint32_t user_signals;
     // Optional: details for /proc (d is zeroed). Called with a reference held
@@ -121,7 +132,8 @@ uint32_t kobj_signals(kobject_t *o);
  *   - a binding of a port (kernel/proc/port.c): it stays while nobody waits and
  *     holds no reference, so watching a file or an object never keeps it alive.
  *     When the handle it was made through is closed, or the object dies, it is
- *     detached: ops->detached and then, without locks, ops->release.
+ *     detached: ops->detached and then, without locks, ops->release;
+ *   - a subscription of an event (kernel/proc/event.c): the same.
  */
 typedef struct kobj_observer_ops {
     // Signals of may_set may be set (matched against the mask already).

@@ -51,6 +51,9 @@ int info_collect(uint32_t topic, kobject_t *o, uint32_t max, info_buf_t *b);
 int info_gather(info_fill_t fill, uint32_t size, uint32_t max, info_buf_t *b);
 
 // The kernel's name and when it was built
+// News of the machine (H_SIGNAL_MOUNTS...) for who subscribed to the system object. Any context
+void system_news(uint32_t news);
+
 extern const char kernel_version[];
 void memory_info(info_buf_t *b);
 

@@ -16,6 +16,7 @@ void test_process_steps(void);
 void test_libsys_helpers(void);
 void test_registry(void);
 void test_ports(void);
+void test_events(void);
 void test_tasks(void);
 void test_subjects(void);
 int mode_hexec(int argc, char **argv);

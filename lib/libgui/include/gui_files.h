@@ -2,6 +2,7 @@
 #define GUI_FILES_H
 
 #include <gui_renderer.h>
+#include <libsys.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -23,9 +24,9 @@ typedef struct {
 /* The root, the home directory with its Desktop and Documents, /tmp, then
  * every mounted disk. Returns how many. */
 int gui_files_places(gui_files_place_t *out, int max);
-/* A number that changes when a disk is mounted or unmounted (it asks only
- * the kernel for its list: cheap, never waits for a disk). */
-uint32_t gui_files_mounts(void);
+/* From now on event gets set (MX_SIGNAL_SIGNALED, MX_SIGNAL_USER*) whenever a disk is
+ * mounted or unmounted, and the places are to be asked for again. */
+mx_status_t gui_files_watch_mounts(mx_handle_t event, mx_signals_t set);
 /* A row of a list of places: picture and label. */
 void gui_files_paint_place(gui_renderer_t *, gui_rect_t row, const gui_files_place_t *);
 

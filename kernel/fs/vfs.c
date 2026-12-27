@@ -49,7 +49,7 @@ static int vdir_mount(mount_t *m, void *source) {
     return m->root ? VFS_OK : VFS_ENOMEM;
 }
 
-static fs_type_t vdir_type = { .name = "vdir", .mount = vdir_mount };
+static fs_type_t vdir_type = { .name = "vdir", .mount = vdir_mount, .flags = FS_NEWS };
 static mount_t *vdir_mnt = NULL;
 
 void vfs_init() {
@@ -214,6 +214,39 @@ static int is_mount_point(const char *path) {
     return r;
 }
 
+// Something about vn is different: its contents, the names in it, its own name
+static void changed(vnode_t *vn) {
+    if(vn)
+        sigsrc_notify(&vn->src, H_SIGNAL_CHANGED);
+}
+
+static int walk(mount_t *m, const char *rest, vnode_t **out);
+
+// A filesystem came to p or left it: the directory around shows another list
+static void tell_around(const char *p) {
+    changed(vdir_mnt->root);
+    char dir[VFS_PATH_LEN];
+    strcpy(dir, p);
+    int n = strlen(dir);
+    if(n == 0)
+        return;                     // the root itself
+    while(dir[n] != '/')
+        n--;
+    dir[n] = 0;
+    const char *rest;
+    mount_t *m = mount_get(dir, &rest);
+    if(m == NULL)
+        return;
+    vnode_t *vn;
+    mutex_lock(m->lock);
+    if(walk(m, rest, &vn) == VFS_OK) {
+        changed(vn);
+        vnode_put(vn);
+    }
+    mutex_unlock(m->lock);
+    mount_put(m);
+}
+
 /**
  * Creates a mount and runs the driver's mount function. NULL on error (*err)
  */
@@ -289,12 +322,44 @@ int vfs_mount(const char *path, fs_type_t *type, const char *source, void *data)
         tail = &(*tail)->next;
     *tail = m;
     mutex_unlock(&mounts_lock);
+    system_news(H_SIGNAL_MOUNTS);
+    tell_around(p);
     return VFS_OK;
+}
+
+// Whether only open directories use the vnodes of m, besides the mount its root (mount lock held)
+static int only_dirs_open(mount_t *m) {
+    int refs = 0;
+    for(int i = 0; i < VNODE_BUCKETS; i++)
+        for(vnode_t *vn = m->vnodes[i]; vn; vn = vn->next) {
+            if(vn->type != FS_DIR)
+                return 0;
+            refs += vn->refs;
+        }
+    return m->open_files == m->open_dirs && refs == m->open_dirs + 1;
+}
+
+/**
+ * The filesystem of m goes away while directories are open on it: they become like
+ * deleted ones, and m stays, without its driver, until the last is closed. Who watches
+ * a directory must not keep the disk (mount lock held)
+ */
+static void abandon_dirs(mount_t *m) {
+    for(int i = 0; i < VNODE_BUCKETS; i++)
+        for(vnode_t *vn = m->vnodes[i]; vn; vn = vn->next) {
+            if(vn->ops && vn->ops->release)
+                vn->ops->release(vn);
+            vn->ops = &vdir_ops;
+            vn->fops = &vdir_fops;
+            vn->priv = NULL;
+            vn->removed = 1;
+            changed(vn);
+        }
 }
 
 /**
  * Detaches a filesystem: refused while files are open on it or an operation
- * is running (EBUSY)
+ * is running (EBUSY). Open directories don't count
  */
 int vfs_unmount(const char *path) {
     char p[VFS_PATH_LEN];
@@ -315,8 +380,8 @@ int vfs_unmount(const char *path) {
     mutex_lock(m->lock);
     names_forget_mount(m);
     mutex_lock(&mounts_lock);
-    // Only this call may use it, and only the root may be live (held by the mount)
-    if(mount_busy[slot_of(m)] != 1 || m->open_files || m->live != 1 || m->root->refs != 1) {
+    // Only this call may use it
+    if(mount_busy[slot_of(m)] != 1 || !only_dirs_open(m)) {
         mount_busy[slot_of(m)]--;
         mutex_unlock(&mounts_lock);
         mutex_unlock(m->lock);
@@ -329,12 +394,19 @@ int vfs_unmount(const char *path) {
     mount_busy[slot_of(m)] = 0;
     mount_slot[slot_of(m)] = NULL;
     mutex_unlock(&mounts_lock);
+    // First why, then what: who follows both knows that a disk went, not only a directory
+    system_news(H_SIGNAL_MOUNTS);
+    abandon_dirs(m);
     vnode_put(m->root);
     if(m->type->unmount)
         m->type->unmount(m);
     pagecache_invalidate_mount(m);
+    m->type = &vdir_type;
+    int in_use = m->gone = m->open_files > 0;
     mutex_unlock(m->lock);
-    kfree(m);
+    if(!in_use)
+        kfree(m);
+    tell_around(p);
     return VFS_OK;
 }
 
@@ -912,6 +984,8 @@ static int create(char *path, int type, uint32_t mode, const char *target) {
         }
         if(r == VFS_OK && type == FS_LINK)
             names_added(dir, last, NULL);
+        if(r == VFS_OK)
+            changed(dir);
         vnode_put(dir);
     } else if(r == VFS_EBUSY) {
         r = VFS_EEXIST;
@@ -970,8 +1044,10 @@ int vfs_link(char *oldpath, char *newpath) {
             r = VFS_EROFS;
         else if(dir->ops->link == NULL || vn->type == FS_DIR)
             r = -EPERM;
-        else if((r = dir->ops->link(dir, last, vn)) == VFS_OK)
+        else if((r = dir->ops->link(dir, last, vn)) == VFS_OK) {
             names_added(dir, last, vn);
+            changed(dir);
+        }
     }
     vnode_put(dir);
     vnode_put(vn);
@@ -1033,7 +1109,10 @@ static int change_vnode(vnode_t *vn, const change_t *c, int allowed) {
         return VFS_EACCES;
     if(vn->mnt->readonly)
         return VFS_EROFS;
-    return c->is_time ? ops->utime(vn, c->sec, c->nsec) : ops->chmod(vn, c->mode);
+    int r = c->is_time ? ops->utime(vn, c->sec, c->nsec) : ops->chmod(vn, c->mode);
+    if(r == VFS_OK)
+        changed(vn);
+    return r;
 }
 
 static int change_path(char *path, const change_t *c, int follow) {
@@ -1166,6 +1245,10 @@ int vfs_remove(char *path, int how) {
                 pagecache_invalidate(vn);
                 r = dir->ops->unlink(dir, last, vn);
                 dir_removed(vn, r);
+                if(r == VFS_OK) {
+                    changed(dir);
+                    changed(vn);
+                }
             }
             vnode_put(vn);
         }
@@ -1247,6 +1330,13 @@ int vfs_rename(char *oldpath, char *newpath, int flags) {
             r = odir->ops->rename(odir, oname, vn, ndir, nname, target);
             names_added(ndir, nname, NULL);
             dir_removed(target, r);
+            if(r == VFS_OK) {
+                changed(odir);
+                if(ndir != odir)
+                    changed(ndir);
+                changed(vn);
+                changed(target);
+            }
         }
     }
     if(r == 1)
@@ -1294,10 +1384,16 @@ static uint32_t file_signals(kobject_t *o) {
     return poll_to_signals(vfs_poll((vfile_t *) o));
 }
 
-// Its own list for a file that is always ready: nothing is ever told there
+// Of a pipe, a terminal, a socket: what the driver has behind it. Of others the vnode's,
+// where changed() tells every open file and directory
 static sigsrc_t *file_source(kobject_t *o) {
     vfile_t *f = (vfile_t *) o;
-    return f->vn->fops->source && !(f->mode & VFS_DIR) ? f->vn->fops->source(f) : &o->src;
+    return f->vn->fops->source && !(f->mode & VFS_DIR) ? f->vn->fops->source(f) : &f->vn->src;
+}
+
+static uint32_t file_news(kobject_t *o) {
+    vnode_t *vn = ((vfile_t *) o)->vn;
+    return (vn->mnt->type->flags & FS_NEWS) ? H_SIGNAL_CHANGED : 0;
 }
 
 // The file like /proc/<pid>/fd shows it: filesystem, inode, access
@@ -1314,6 +1410,7 @@ static const kobject_ops_t file_obj_ops = {
     .destroy = file_destroy,
     .get_signals = file_signals,
     .source = file_source,
+    .news = file_news,
     .describe = file_describe,
 };
 
@@ -1433,8 +1530,10 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
                     r = VFS_EACCES;
                 else
                     r = dir->ops->create(dir, last, FS_FILE, mode, &vn);
-                if(r == VFS_OK)
+                if(r == VFS_OK) {
                     names_added(dir, last, vn);
+                    changed(dir);
+                }
                 vnode_put(dir);
             } else if(r == VFS_EBUSY) {
                 r = VFS_EISDIR;     // the root of the mount
@@ -1445,8 +1544,10 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
         } else if(r == VFS_OK && vn->type == FS_DIR) {
             if(acc != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))
                 r = VFS_EISDIR;
-            else if((f = open_dir(vn, p, flags, &r)) != NULL)
+            else if((f = open_dir(vn, p, flags, &r)) != NULL) {
                 m->open_files++;
+                m->open_dirs++;
+            }
         } else if(r == VFS_OK && (flags & O_DIRECTORY)) {
             r = VFS_ENOTDIR;
         }
@@ -1456,12 +1557,15 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
             if(r == VFS_OK && (flags & O_TRUNC) && (m_flags & VFS_WRITE) && vn->size > 0 && !vn->fops->stream) {
                 r = vn->ops->truncate ? vn->ops->truncate(vn, 0) : VFS_EACCES;
                 pagecache_invalidate(vn);
+                if(r == VFS_OK)
+                    changed(vn);
             }
             if(r == VFS_OK && (f = file_new(p)) == NULL)
                 r = VFS_ENOMEM;
             if(r == VFS_OK) {
                 f->vn = vn;
                 f->mode = m_flags;
+                f->wrote = (flags & O_TRUNC) != 0;
                 if(vn->fops->open)
                     r = vn->fops->open(f);
                 if(r < 0) {
@@ -1491,10 +1595,12 @@ static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checke
                 mutex_lock(vdir_mnt->lock);
                 vnode_ref(vdir_mnt->root);
                 f = open_dir(vdir_mnt->root, p, flags, &r);
-                if(f)
+                if(f) {
                     vdir_mnt->open_files++;
-                else
+                    vdir_mnt->open_dirs++;
+                } else {
                     vnode_put(vdir_mnt->root);
+                }
                 mutex_unlock(vdir_mnt->lock);
             }
         }
@@ -1566,6 +1672,19 @@ void vfs_close(vfile_t *f) {
         kobj_put(&f->obj);
 }
 
+// f was written and is being closed: its directory shows another size and time. Not at
+// each write, that would be too often (mount lock held)
+static void tell_directory(vfile_t *f) {
+    mount_t *m = f->vn->mnt;
+    char last[VFS_NAME_MAX + 1];
+    vnode_t *dir;
+    if(f->path == NULL || !(m->type->flags & FS_NEWS) || strncmp(f->path, m->path, m->path_len) != 0 ||
+       walk_parent(m, f->path + m->path_len, &dir, last) != VFS_OK)
+        return;
+    changed(dir);
+    vnode_put(dir);
+}
+
 // The last reference is gone
 static void file_destroy(kobject_t *o) {
     vfile_t *f = (vfile_t *) o;
@@ -1574,9 +1693,16 @@ static void file_destroy(kobject_t *o) {
     mutex_lock(m->lock);
     if(f->vn->fops->close && !(f->mode & VFS_DIR))
         f->vn->fops->close(f);
+    if(f->wrote)
+        tell_directory(f);
     vnode_put(f->vn);
     m->open_files--;
+    if(f->mode & VFS_DIR)
+        m->open_dirs--;
+    int last = m->gone && m->open_files == 0;
     mutex_unlock(m->lock);
+    if(last)
+        kfree(m);
     if(released && !(f->mode & VFS_DIR))
         released(f);
     kfree(f);
@@ -1700,6 +1826,10 @@ static int64_t write_pieces(vfile_t *f, const uint8_t *buf, uint64_t *pos, uint6
         if(done < n)
             mutex_let_others(m->lock);
     } while(done < n);
+    if(done > 0 && !stream) {
+        f->wrote = 1;
+        changed(f->vn);
+    }
     return done > 0 ? write_through(f, (int64_t) done) : r;
 }
 
@@ -1828,6 +1958,10 @@ int vfs_ftruncate(vfile_t *f, uint64_t size) {
     mutex_lock(m->lock);
     int r = f->vn->ops->truncate(f->vn, size);
     pagecache_invalidate(f->vn);
+    if(r == VFS_OK) {
+        f->wrote = 1;
+        changed(f->vn);
+    }
     mutex_unlock(m->lock);
     return r;
 }
@@ -1908,7 +2042,7 @@ int vfs_fsync(vfile_t *f) {
     if(m->type->sync == NULL)
         return VFS_OK;
     mutex_lock(m->lock);
-    int r = m->type->sync(m, VFS_SYNC_DATA);
+    int r = m->gone ? VFS_OK : m->type->sync(m, VFS_SYNC_DATA);
     mutex_unlock(m->lock);
     return r;
 }
@@ -1974,7 +2108,7 @@ int vfs_readdir_file(vfile_t *f, uint64_t pos, vfs_dirent_t *out) {
             r = VFS_ENOTDIR;
         } else {
             mutex_lock(m->lock);
-            r = drv_readdir(f->vn, pos - 2, out);
+            r = f->vn->removed ? VFS_ENOENT : drv_readdir(f->vn, pos - 2, out);
             mutex_unlock(m->lock);
         }
         out->next += 2;

@@ -40,9 +40,13 @@ extern "C" {
 #define H_RIGHT_SAME_RIGHTS (1u << 31)  // h_duplicate / h_replace: keep the rights
 
 /*
- * Signals: a 32-bit state word of every object, waited on with h_wait_*.
- * Bits 0-4 have the same meaning for every type that has them, 5-23 are per
- * type, 24-31 are free for programs (h_signal on any object with SIGNAL)
+ * Signals: what every object tells about itself, 32 bits. Two kinds:
+ *   states  bits 0-7 and 24-31: true or not at the moment, waited on with h_wait_*
+ *           and ports. 0-4 have the same meaning for every type that has them, 24-31
+ *           are free for programs (h_signal on any object with SIGNAL)
+ *   news    bits 8-15 (H_SIGNAL_NEWS): something happened, and nothing of it is left to
+ *           look at. Only an event that subscribed gets them (below); a wait or a
+ *           port refuses them (EINVAL), because it could miss them
  */
 #define H_SIGNAL_READABLE       (1u << 0)
 #define H_SIGNAL_WRITABLE       (1u << 1)
@@ -51,6 +55,14 @@ extern "C" {
 #define H_SIGNAL_SIGNALED       (1u << 4)   // event set, timer fired, process ended
 #define H_SIGNAL_TERMINATED     H_SIGNAL_SIGNALED   // process / thread: it has ended
 #define H_SIGNAL_READ_ENDED     (1u << 5)   // file (fd): the other side sends no more (POLLRDHUP)
+// News: CHANGED means the same for every type, 9-15 are per type
+#define H_SIGNAL_NEWS           0x0000FF00u
+#define H_SIGNAL_CHANGED        (1u << 8)   // what is in it is different. A directory: its names, a
+                                            // file in it was written and closed, or itself was
+                                            // renamed, removed, unmounted; a file: contents, size,
+                                            // time, permissions, not what is written through mmap.
+                                            // Not in /proc and /dev
+#define H_SIGNAL_MOUNTS         (1u << 9)   // system: MX_INFO_MOUNTS, a disk came or went
 // Not a state: set in the pending signals of a wait that ended with ECANCELED
 // because another thread closed (or moved, or replaced) that handle
 #define H_SIGNAL_HANDLE_CLOSED  (1u << 23)
@@ -82,6 +94,29 @@ extern "C" {
 // Rights of h_from_fd(fd, H_RIGHT_SAME_RIGHTS): these, plus READ / WRITE as
 // the file was opened
 #define H_RIGHTS_FD         (H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
+
+/*
+ * Event (kernel/proc/event.c): an object that is only its signals. A program sets
+ * and clears them (h_signal), or subscribes the event to other objects:
+ *
+ *   event_subscribe(event, h, signals, set)
+ *
+ * From then on, each time the object of h announces one of signals (states and
+ * news alike; a state that is there already counts), the event gets set (SIGNALED,
+ * USER bits), and keeps it until somebody clears it. So nothing is missed between two
+ * waits, and what one subscriber clears the others still have. The way to
+ * follow something:
+ *
+ *   subscribe; then in a loop: clear the event, look at the object, wait for the event
+ *
+ * One event can follow many objects, with different USER bits to know them by.
+ * Several changes are one signal: it says "look", not how often or what. SIGNAL on
+ * the event, WAIT on h. The subscription belongs to the handle h: subscribing it again
+ * replaces the old one (another handle to the same object is another subscription),
+ * event_unsubscribe, closing or moving h ends it; it keeps no object alive.
+ * ENOSYS: this object doesn't have such news. ELOOP: h is a port, or an event with
+ * subscriptions of its own (or the event is subscribed to): wait for it instead
+ */
 
 // h_wait_many: one entry per handle. pending gets the object's signals on return
 typedef struct h_wait_item {
@@ -148,7 +183,7 @@ typedef struct h_wait_item {
  * Binding h again changes its key, signals and options. The binding belongs to
  * the handle: h_port_unbind, closing or moving h ends it, and a port keeps no
  * object alive. The signals are those of the moment of the wait: what came and
- * went before nobody hears of. h_port_queue (WRITE) sends a packet of
+ * went before nobody hears of (bind an event that subscribed to it). h_port_queue (WRITE) sends a packet of
  * the program's own (key and data).
  *
  * h_port_wait: how many packets (at most H_PORT_WAIT_MAX), ETIMEDOUT, EINTR,
@@ -384,10 +419,10 @@ typedef struct h_subject_args {
  * The system object (kernel/proc/info.c): what a program looks at the whole machine
  * through. system_open needs H_SUBJECT_PRIV_INSPECT, after it the handle is enough
  * (a program can be given one): object_query with the topics of the system
- * (object_info.h), and process_open(system, pid): a handle to a process that runs, of
+ * (object_info.h), subscriptions to its news, and process_open(system, pid): a handle to a process that runs, of
  * those the caller's subject controls (EACCES).
  */
-#define H_RIGHTS_SYSTEM     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER)
+#define H_RIGHTS_SYSTEM     (H_RIGHT_READ | H_RIGHT_DUPLICATE | H_RIGHT_TRANSFER | H_RIGHT_WAIT)
 
 #define H_SPAWN_MAX_HANDLES 64
 #define H_SPAWN_NEW_PGROUP  1u      // h_process_spawn flags

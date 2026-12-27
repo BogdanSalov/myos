@@ -400,7 +400,7 @@ static int tmpfs_mount(mount_t *m, void *data) {
 fs_type_t tmpfs_type = {
     .name = "tmpfs",
     .mount = tmpfs_mount,
-    .flags = FS_UNLINK_OPEN,
+    .flags = FS_UNLINK_OPEN | FS_NEWS,
 };
 
 void tmpfs_init() {

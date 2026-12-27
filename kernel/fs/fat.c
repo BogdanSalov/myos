@@ -1907,7 +1907,7 @@ static fs_type_t fat_fs_type = {
     .mount = fat_fs_mount,
     .unmount = fat_fs_unmount,
     .sync = fat_fs_sync,
-    .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_NAME_CACHE | FS_LONG_WRITES,
+    .flags = FS_NO_HOLES | FS_PAGE_CACHE | FS_NAME_CACHE | FS_LONG_WRITES | FS_NEWS,
 };
 
 int fat_mount_device(const char *path, device_t *dev, const uint32_t *uuid) {

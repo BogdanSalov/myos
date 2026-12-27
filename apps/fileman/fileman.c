@@ -5,7 +5,8 @@
  * Browse directories, select entries with the mouse or keyboard, and open
  * them with Enter or a double click: directories here, files through appd
  * (the application registered for the extension). Backspace goes to the parent.
- * F5 refreshes the current directory; the mouse wheel scrolls the list.
+ * The list follows the directory by itself (F5: where the kernel can't tell of
+ * changes); the mouse wheel scrolls it.
  * On the left: the usual places and the mounted disks (the list follows disks
  * that come and go).
  *
@@ -38,6 +39,8 @@
 #include <clipboard.h>
 #include <input.h>
 #include <app.h>
+#include <libsys.h>
+#include <signal.h>
 #include "fileops.h"
 
 #define PATH_MAX_LEN 512
@@ -53,7 +56,7 @@
 #define SIZE_COL_W   110
 
 #define WORK_POLL_MS   100     /* Looks after the thread that copies. */
-#define MOUNTS_POLL_MS 1000    /* Looks for disks that came or went. */
+#define RELOAD_PAUSE_MS 200    /* Between two looks at a folder where a lot happens. */
 
 #define C_BG         0x171C25
 #define C_PANEL      0x222B39
@@ -65,6 +68,11 @@
 #define C_LINE       0x3A4658
 #define C_FOLDER     0xE4B65B
 #define C_FILE       0x8FA4BF
+
+/* Signals of news */
+#define NEWS_FOLDER  MX_SIGNAL_USER(0)  /* Something in the folder shown. */
+#define NEWS_MOUNTS  MX_SIGNAL_USER(1)  /* A disk came or went. */
+#define NEWS_CHILD   MX_SIGNAL_USER(2)  /* A program started here ended. */
 
 typedef struct {
     char name[NAME_LEN];
@@ -89,8 +97,9 @@ static gui_label_t path_label, status_label;
 static gui_list_view_t files, places_view;
 static gui_files_place_t places[GUI_FILES_PLACES];
 static int place_count;
-static uint32_t mounts;                 /* gui_files_mounts() of places. */
-static unsigned long mounts_time;
+static mx_handle_t news;                /* Event: what happened since the last look (NEWS_*). */
+static mx_handle_t folder;              /* The folder shown, for its changes. */
+static unsigned long folder_time;       /* When it was read. */
 static fileop_t work, measure;
 static int done, close_warning;
 static int last_click_row = -1;
@@ -127,6 +136,17 @@ static int make_entry_path(char *out, size_t cap, const char *name) {
     return n > 0 && (size_t)n < cap ? 0 : -1;
 }
 
+/* Tells news about changes in dir from now on, instead of the folder shown before.
+ * Where the kernel doesn't know of them (/proc, /dev) F5 is left. */
+static void follow_folder(DIR *dir) {
+    mx_handle_close(folder);
+    folder = MX_HANDLE_INVALID;
+    mx_object_signal(news, NEWS_FOLDER, 0);
+    if(mx_handle_from_fd(dirfd(dir), MX_RIGHT_SAME_RIGHTS, &folder) == MX_OK)
+        mx_event_subscribe(news, folder, MX_SIGNAL_CHANGED, NEWS_FOLDER);
+    folder_time = ticks();
+}
+
 /* Shows the directory path (absolute). One that can't be opened (closed to
  * this user, removed) changes nothing: the entries on the screen always belong
  * to current_path, which is what they are opened by. */
@@ -139,6 +159,7 @@ static int load_directory(const char *path) {
     }
     if(path != current_path)
         strcpy(current_path, path);
+    follow_folder(dir);
 
     entry_count = 0;
     truncated = 0;
@@ -857,8 +878,6 @@ static void check_work(void) {
 /* ------------------------------------------------------------------------- */
 
 static void read_places(void) {
-    mounts = gui_files_mounts();
-    mounts_time = ticks();
     place_count = gui_files_places(places, GUI_FILES_PLACES);
     gui_redraw_all(&redraw);
 }
@@ -890,13 +909,19 @@ static int current_place(void) {
     return best;
 }
 
+/* Which news of these there is; it is forgotten then. */
+static mx_signals_t take_news(mx_signals_t which) {
+    mx_signals_t now = 0;
+    mx_object_wait_one(news, which, 0, &now);
+    if(now & which)
+        mx_object_signal(news, now & which, 0);
+    return now & which;
+}
+
 /* A disk came or went: the list on the left follows, and the folder shown is
  * left when its disk is gone. */
 static void check_mounts(void) {
-    if(ticks() - mounts_time < MOUNTS_POLL_MS)
-        return;
-    mounts_time = ticks();
-    if(gui_files_mounts() == mounts)
+    if(!take_news(NEWS_MOUNTS))
         return;
     read_places();
     struct stat st;
@@ -905,9 +930,52 @@ static void check_mounts(void) {
         if(!home || !*home || load_directory(home) < 0)
             load_directory("/");
         show_status("The disk was removed");
-    } else if(strcmp(current_path, "/mnt") == 0) {
-        reload(NULL);
     }
+}
+
+/* Whether the list may be read again now: not under an open menu or question about one
+ * of its files, nor while the thread that copies is at work (check_work does it then). */
+static int may_reload(void) {
+    return !fileop_active(&work) && !gui_menu_is_open() && !gui_prompt_is_open();
+}
+
+/* Another program made, renamed or deleted something in the folder shown. */
+static void check_folder(void) {
+    if(!may_reload() || ticks() - folder_time < RELOAD_PAUSE_MS || !take_news(NEWS_FOLDER))
+        return;
+    struct stat st;
+    if(stat(current_path, &st) == 0) {
+        reload(NULL);
+    } else {
+        go_parent();
+        show_status("The folder was removed");
+    }
+}
+
+static void child_ended(int sig) {
+    (void)sig;
+    mx_object_signal(news, 0, NEWS_CHILD);
+}
+
+/* gui_event that also returns (0) when there is news. timeout_ms < 0: no limit */
+static int next_event(gui_event_t *ev, int timeout_ms) {
+    if(!gui_pending()) {
+        mx_wait_item_t items[] = {
+            {gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0, 0},
+            {news, NEWS_MOUNTS | NEWS_CHILD, 0, 0},
+        };
+        if(may_reload()) {
+            unsigned long age = ticks() - folder_time;
+            mx_signals_t now = 0;
+            mx_object_wait_one(news, NEWS_FOLDER, 0, &now);
+            if(age >= RELOAD_PAUSE_MS || !(now & NEWS_FOLDER))
+                items[1].waitfor |= NEWS_FOLDER;
+            else if(timeout_ms < 0 || timeout_ms > (int)(RELOAD_PAUSE_MS - age))
+                timeout_ms = (int)(RELOAD_PAUSE_MS - age);
+        }
+        mx_object_wait_many(items, 2, timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms));
+    }
+    return gui_event(ev, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1230,6 +1298,9 @@ static void key_event(gui_event_t *ev) {
 int main(int argc, char **argv) {
     /* libarchive converts the names in archives to the encoding of the locale. */
     setlocale(LC_CTYPE, "C.UTF-8");
+    mx_event_create(0, &news);
+    struct sigaction ended = {.sa_handler = child_ended, .sa_flags = SA_RESTART};
+    sigaction(SIGCHLD, &ended, NULL);
     const char *home = getenv("HOME");
     const char *start = argc > 1 ? argv[1] : home && *home ? home : "/";
     if(set_path(start) < 0) {
@@ -1287,6 +1358,7 @@ int main(int argc, char **argv) {
     places_view.track = C_PANEL2;
     places_view.thumb = C_ACCENT;
     gui_widget_attach(&widgets.root, &places_view.widget);
+    gui_files_watch_mounts(news, NEWS_MOUNTS);
     read_places();
     gui_widget_attach(&widgets.root, &path_label.widget);
     gui_widget_attach(&widgets.root, &status_label.widget);
@@ -1301,15 +1373,17 @@ int main(int argc, char **argv) {
         check_work();
         check_measure();
         check_mounts();
-        while(waitpid(-1, NULL, WNOHANG) > 0)
-            ;       /* The text editors started here. */
+        check_folder();
+        if(take_news(NEWS_CHILD))
+            while(waitpid(-1, NULL, WNOHANG) > 0)
+                ;   /* The text editors started here. */
         gui_list_view_update(&files, entry_count, scroll_offset, selected);
         gui_list_view_update(&places_view, place_count, places_view.offset, current_place());
         gui_redraw_render(&redraw, win, &renderer, draw);
         gui_event_t ev;
         int busy = fileop_active(&work) || fileop_active(&measure);
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 :
-                               busy ? WORK_POLL_MS : MOUNTS_POLL_MS);
+        int r = next_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 :
+                                busy ? WORK_POLL_MS : -1);
         if(r < 0)
             break;
         if(r == 0)

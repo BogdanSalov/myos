@@ -31,7 +31,7 @@ Below 8 MB the kernel (`KERNEL_SPACE_END`), programs from 8 MB to 0x000080000000
 
 ## System calls
 
-- `syscall` instruction, x86_64 Linux ABI: a Linux number means Linux's arguments, structures and errors. Own calls from `SYS_MYOS_BASE` 1000: handles 1001–1047, random numbers 1050, input and net channels 1060–1061, subjects 1070, devices 1080, ports and counters 1100, address spaces and processes in steps 1110, `object_query` 1120.
+- `syscall` instruction, x86_64 Linux ABI: a Linux number means Linux's arguments, structures and errors. Own calls from `SYS_MYOS_BASE` 1000: handles 1001–1047, random numbers 1050, input and net channels 1060–1061, subjects 1070, devices 1080, ports, counters and subscriptions 1100, address spaces and processes in steps 1110, `object_query` 1120.
 - New call: number in `include/shared/syscall_nr.h`, `sys_*` in `arch/x86_64/syscall.c` (files: `fs/vfs_syscalls.c`, sockets: `net/socket_syscalls.c`), a `CALL()` line in the table (`FRAME()` if it changes the registers), wrapper in `lib/libsys` + `lib/libsys/abi-check.c`. A call that acts on the whole machine checks a privilege (`subject_privileged`).
 - Unknown calls are logged once per process (`dmesg`).
 - ABI headers in `include/shared/` are also read by programs; where musl has a header of the same name, programs get musl's.
