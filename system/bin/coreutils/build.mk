@@ -1,7 +1,7 @@
 # The commands are dynamic musl programs (apps/build.mk PROGRAMS)
 COREUTILS := ls cat write touch mkdir rm ln kill env sleep time date uptime proc meminfo cpuinfo echo grep wc head lspci acpi hexdump dmesg mount evtest ping ifconfig route nc host handles netstat wget wifi pcmplay open su passwd useradd id lsdev
 # Same program under another name (it can check argv[0])
-ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount userdel:useradd whoami:id
+ALIASES := read:cat delete:rm append:write cpuid:cpuinfo umount:mount userdel:useradd userrename:useradd whoami:id
 PROGRAMS += $(addprefix system/bin/,$(COREUTILS) $(foreach a,$(ALIASES),$(firstword $(subst :, ,$(a)))))
 
 SYSBIN := $(BIN)/system/bin
@@ -17,7 +17,7 @@ $(SYSBIN)/wget: $(ULIB)/libtls.so $(ULIB)/libnetd.so $(ULIB)/libsys.so
 $(SYSBIN)/lsdev: $(ULIB)/libdrvclient.so
 $(SYSBIN)/evtest: $(ULIB)/libinput.so
 $(SYSBIN)/wifi: $(ULIB)/libvtscreen.so
-$(SYSBIN)/su $(SYSBIN)/passwd $(SYSBIN)/useradd $(SYSBIN)/userdel: $(ULIB)/libauth.so $(ULIB)/libsys.so
+$(SYSBIN)/su $(SYSBIN)/passwd $(SYSBIN)/useradd $(SYSBIN)/userdel $(SYSBIN)/userrename: $(ULIB)/libauth.so $(ULIB)/libsys.so
 $(SYSBIN)/open: $(ULIB)/libapp.so $(ULIB)/libsys.so
 $(SYSBIN)/env $(SYSBIN)/su $(SYSBIN)/time: $(ULIB)/libmyos.so
 $(SYSBIN)/pcmplay: $(ULIB)/libmedia.so $(ULIB)/libaudio.so $(ULIB)/libsys.so

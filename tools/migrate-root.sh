@@ -7,6 +7,20 @@
 set -e
 shopt -s nullglob
 root=${1:?usage: migrate-root.sh root-directory}
+# The user of the desktop was a word in init.cfg, which every update replaces. Now authd
+# keeps it: the last field of the account (system/services/authd/authd.c). Without
+# a chosen one it takes the first user, so only an account that is there counts
+accounts=$root/config/authd/accounts
+if [ -f "$root/config/init/init.cfg" ] && [ -f "$accounts" ] && ! grep -Eq ':(desktop|automatic)$' "$accounts"; then
+    desktop=$(sed -n 's/^[^#]*[: ]login -a \([a-z0-9_-]*\) compositor.*/\1/p' "$root/config/init/init.cfg" | head -1)
+    if [ -n "$desktop" ] && [ "$desktop" != user ] && grep -q "^$desktop:" "$accounts"; then
+        echo "== The desktop stays the one of $desktop (from now on: Settings in MyOS)"
+        # Nobody else reads it on ext4 either: it has the hashes of the passwords
+        (umask 077; awk -F: -v OFS=: -v name="$desktop" '$1 == name { $9 = "desktop" } { print }' "$accounts" > "$accounts.new")
+        sync
+        mv -- "$accounts.new" "$accounts"
+    fi
+fi
 # The WAV Player became the music player (apps/music)
 for f in wavplayer wavplayer.desktop; do
     rm -f -- "$root/apps/wavplayer/$f"
