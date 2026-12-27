@@ -303,14 +303,15 @@ void interrupts_list(info_buf_t *b) {
         uint64_t total = 0;
         for(int i = 0; i < cpu_count(); i++)
             total += get_cpu(i)->vec_irqs[v];
-        // (the timer is there even before it ticks)
-        if(total == 0 && !(vector_name[v] && (v == IRQ_LOCAL_TIMER || v == IRQ_VECTOR_BASE)))
+        // (the timer is there even before it ticks, a device before it does something)
+        int target = irq_get_cpu((uint8_t) v);
+        if(total == 0 && target < 0 && !(vector_name[v] && (v == IRQ_LOCAL_TIMER || v == IRQ_VECTOR_BASE)))
             continue;
         mx_interrupt_record_t *r = info_next(b);
         if(r == NULL)
             continue;
         r->vector = (uint32_t) v;
-        r->target_cpu = irq_get_cpu((uint8_t) v);
+        r->target_cpu = target;
         if(vector_name[v])
             strncpy(r->name, vector_name[v], sizeof(r->name) - 1);
         r->count = total;

@@ -200,17 +200,18 @@ def main():
         out = sh("evtest -n 2 mouse", 20, lambda: qmp.send(rel("x", -7), rel("y", -3)))
         check("negative motion", "X value -7" in out and "Y value -3" in out, out.strip()[-300:])
 
-        # Tablet: absolute positions (0..32767) are points of the 1024x768 screen
+        # Tablet: absolute positions (0..32767) are points of the screen
+        width, height = (int(n) for n in re.findall(r"(?:Width|Height): +(\d+)", sh("cat /proc/video"))[:2])
         qmp.send(absolute("x", 16384), absolute("y", 16384))
         time.sleep(0.5)
         p = pointer()
-        check("tablet moves the pointer to the middle", p is not None and abs(p[0] - 511) <= 1 and abs(p[1] - 383) <= 1,
+        check("tablet moves the pointer to the middle", p is not None and abs(p[0] - width // 2) <= 1 and abs(p[1] - height // 2) <= 1,
               p)
         qmp.send(absolute("x", 32767), absolute("y", 0))
         time.sleep(0.5)
         p = pointer()
-        check("tablet: top right corner", p is not None and p[0] == 1023 and p[1] == 0, p)
-        out = sh("evtest -n 1 mouse", 20, lambda: qmp.send(absolute("x", 32767 - 32), absolute("y", 0)))
+        check("tablet: top right corner", p is not None and p[0] == width - 1 and p[1] == 0, p)
+        out = sh("evtest -n 1 mouse", 20, lambda: qmp.send(absolute("x", 32767 - 32768 // width), absolute("y", 0)))
         check("tablet: motion events", re.search(r"REL 0 X value -1\b", out) is not None, out.strip()[-300:])
 
         # Hotplug: the mouse pulled out with the left button held, then plugged in again

@@ -28,11 +28,13 @@ END
 
 archive_ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$checksum" ]; }
 
+# How curl shows a download: bars of several at once would mix
+progress=-#
 get() {
     if command -v curl >/dev/null; then
-        curl -fL -# --retry 3 --connect-timeout 20 -o "$2" "$1"
+        curl -fL "$progress" --retry 3 --connect-timeout 20 -o "$2" "$1"
     elif command -v wget >/dev/null; then
-        wget -O "$2" "$1"
+        wget -nv -O "$2" "$1"
     else
         die "curl or wget is needed to download $1"
     fi
@@ -88,7 +90,11 @@ unpack() {
         case "$url" in
             *.git|*.git#*) from_git "$url" "$part" ;;
             *)             from_archive "$url" "$part" ;;
-        esac || { echo "fetch: nothing from $url" >&2; continue; }
+        esac || {
+            echo "fetch: nothing from $url" >&2
+            rmdir "$part" 2>/dev/null || true
+            continue
+        }
         chmod 755 "$part"
         # Under its name only when it is complete
         mv "$part" "$to"
@@ -105,11 +111,18 @@ case "$command" in
     key)     find_entry "$1"; echo "$name $version $checksum" ;;
     unpack)  [ $# = 2 ] || die "$usage"; find_entry "$1"; unpack "$2" ;;
     sources)
+        directories= downloads= failed=
         for library in "$@"; do
             find_entry "$library"
             dir=external/$name/$version-$(echo "$checksum" | cut -c1-8)
-            unpack "$dir"
-            echo "$dir"
-        done ;;
+            directories="$directories $dir"
+            # All at once: most of the time goes on waiting for servers
+            [ -d "$dir" ] || { progress=-sS; unpack "$dir" & downloads="$downloads $!"; }
+        done
+        for download in $downloads; do
+            wait "$download" || failed=1
+        done
+        [ -z "$failed" ] || exit 1
+        printf '%s\n' $directories ;;
     *) die "$usage" ;;
 esac

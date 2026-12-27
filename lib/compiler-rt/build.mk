@@ -35,7 +35,7 @@ RT_CFLAGS := --target=$(ARCH_TRIPLE) $(ARCH_CFLAGS) $(OPT_CFLAGS) -std=c11 -ffre
 $(RT_OBJ): $(RT_BUILD)/%.o: $(RT_DIR)/% $(THIRD_PARTY_STAMP) lib/compiler-rt/build.mk
 	$(call begin_step,Compiler library,Compiling $*)
 	@mkdir -p $(dir $@)
-	$(CLANG) $(RT_CFLAGS) -c $< -o $@
+	$(CCACHE) $(CLANG) $(RT_CFLAGS) -c $< -o $@
 	$(end_step)
 
 # musl runs the constructors of .init_array itself

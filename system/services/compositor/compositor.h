@@ -221,6 +221,7 @@ void launch_shell(const char *command);
 void launch_program(const char *command);
 mx_handle_t launch_shell_process(void);     // to wait on for its end, or MX_HANDLE_INVALID
 int launch_poll(unsigned long now);         // restarts the shell; ms until it wants to be called, -1
+int launch_programs_ended(void);
 void launch_wait_programs(int ms);          // when the compositor ends
 
 /* --- title.c ------------------------------------------------------------ */

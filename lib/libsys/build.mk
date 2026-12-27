@@ -6,14 +6,15 @@ LIBSYS := $(MUSL_ARLIB)/libsys.a
 LIBSYS_C := $(wildcard lib/libsys/src/*.c)
 LIBSYS_OBJ := $(patsubst lib/libsys/src/%.c,$(BUILD)/libsys/%.o,$(LIBSYS_C))
 LIBSYS_CHECK := $(MUSL_OBJ)/lib/libsys/abi-check.o
-LIBSYS_CFLAGS := --target=$(ARCH_TRIPLE) -std=gnu99 $(OPT_CFLAGS) -g -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin -nostdlibinc \
+LIBSYS_CFLAGS := --target=$(ARCH_TRIPLE) -std=gnu99 $(OPT_CFLAGS) -Wall -Wextra -Werror $(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) -ffreestanding -fno-builtin -nostdlibinc \
 	-fPIC -fno-stack-protector -fno-common \
 	-fno-asynchronous-unwind-tables -MMD -MP -I lib/libsys/include -idirafter kernel/include/shared
 
-$(BUILD)/libsys/%.o: lib/libsys/src/%.c
+LIBSYS_CC = $(CLANG) $(LIBSYS_CFLAGS)
+$(BUILD)/libsys/%.o: lib/libsys/src/%.c $$(call command_changed,$$(LIBSYS_CC))
 	$(call begin_step,Libraries,Compiling $<)
-	@mkdir -p $(dir $@)
-	$(CLANG) $(LIBSYS_CFLAGS) -c $< -o $@
+	$(call save_command,$(LIBSYS_CC))
+	$(CCACHE) $(LIBSYS_CC) -c $< -o $@
 	$(end_step)
 
 $(LIBSYS): $(LIBSYS_OBJ) | $(LIBSYS_CHECK)

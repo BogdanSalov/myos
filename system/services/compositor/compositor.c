@@ -307,7 +307,8 @@ int main(int argc, char **argv) {
     unsigned long end = seconds > 0 ? ticks() + seconds * 1000UL : 0;
     while(!input.quit) {
         unsigned long now = ticks();
-        if(end && now >= end)
+        // A test (-t) without a shell is over with its programs
+        if(end && (now >= end || (strcmp(shell, "none") == 0 && launch_programs_ended())))
             break;
         if(loop_once(service, end && end - now < IDLE_MS ? (int) (end - now) : IDLE_MS) < 0)
             break;

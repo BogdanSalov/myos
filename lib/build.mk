@@ -14,7 +14,7 @@ endif
 # external/<name>/<version>-<checksum>
 third_party = $(filter external/$(1)/%,$(THIRD_PARTY))
 third_party_version = $(shell sh tools/fetch.sh version $(1))
-# Changes with the versions, and then everything is built again (BUILD_RULES): the files
+# Changes with the versions, and then all programs are built again: the files
 # of a release keep their old dates, so make can't see a new version by them
 THIRD_PARTY_STAMP := $(BUILD)/third-party
 $(THIRD_PARTY_STAMP): FORCE
@@ -30,17 +30,18 @@ include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk),$(sort $
 .PHONY: browser-deps
 browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
 
-.SECONDEXPANSION:
 # Objects of programs and libraries (lib/musl/build.mk)
-$(MUSL_OBJ)/%.o: %.c $(MUSL_CC) $$(BUILD_RULES)
+# The headers of musl are not in the .d files (-MMD): what changes them is named here
+MUSL_OBJ_NEEDS := $(MUSL_CC) $(CONFIG_MK) $(THIRD_PARTY_STAMP) lib/musl/build.mk
+$(MUSL_OBJ)/%.o: %.c $(MUSL_OBJ_NEEDS) $$(call command_changed,$$(MUSL_CC) $$(MUSL_CFLAGS))
 	$(call begin_step,$(if $(filter lib/% third_party/% external/%,$<),Libraries,Programs),Compiling $<)
-	@mkdir -p $(dir $@)
+	$(call save_command,$(MUSL_CC) $(MUSL_CFLAGS))
 	$(MUSL_CC) $(MUSL_CFLAGS) -c $< -o $@
 	$(end_step)
 
-$(MUSL_OBJ)/%.o: %.cpp $(MUSL_CC) $(CXX_HEADERS) $$(BUILD_RULES)
+$(MUSL_OBJ)/%.o: %.cpp $(MUSL_OBJ_NEEDS) $(CXX_HEADERS) $$(call command_changed,$$(MUSL_CXX) $$(MUSL_CXXFLAGS))
 	$(call begin_step,$(if $(filter lib/%,$<),Libraries,Programs),Compiling $<)
-	@mkdir -p $(dir $@)
+	$(call save_command,$(MUSL_CXX) $(MUSL_CXXFLAGS))
 	$(MUSL_CXX) $(MUSL_CXXFLAGS) -c $< -o $@
 	$(end_step)
 

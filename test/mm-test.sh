@@ -8,7 +8,7 @@ build() {
     shift
     ${CC:-clang} -O2 -g -ffreestanding -Wall -Wextra -Werror -no-pie \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
-        -Ikernel/include -Ikernel/include/shared -Ikernel/mm "$@" -o "$tmp/$out"
+        -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared -Ikernel/mm "$@" -o "$tmp/$out"
 }
 build mm test/mm-test.c kernel/mm/frame_map.c kernel/mm/page_index.c \
     kernel/mm/vma_index.c kernel/mm/object_cache.c
