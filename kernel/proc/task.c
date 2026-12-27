@@ -352,21 +352,28 @@ process_t *task_process(kobject_t *o) {
 }
 
 int task_process_object(int pid, kobject_t **out) {
-    proc_obj_t *spare = proc_obj_new(pid, 0);
-    if(spare == NULL)
-        return -ENOMEM;
+    proc_obj_t *spare = NULL;
     kobject_t *o = NULL;
-    uint64_t f = sched_lock_irqsave();
-    process_t *p = get_proc_by_id(pid);
-    if(p && p->thread_list && p->thread_list->pid == pid) {     // (else pid is another thread's)
-        if(p->hobj == NULL) {
-            spare->p = p;
-            p->hobj = &spare->obj;      // the process's reference
-            spare = NULL;
+    while(1) {
+        uint64_t f = sched_lock_irqsave();
+        process_t *p = get_proc_by_id(pid);
+        int found = p && p->thread_list && p->thread_list->pid == pid;      // (else pid is another thread's)
+        if(found) {
+            if(p->hobj == NULL && spare) {
+                spare->p = p;
+                p->hobj = &spare->obj;      // the process's reference
+                spare = NULL;
+            }
+            o = kobj_get(p->hobj);
         }
-        o = kobj_get(p->hobj);
+        sched_unlock_irqrestore(f);
+        if(o || !found)
+            break;
+        // Nobody asked for it before: made without the lock, only when it is missing
+        spare = proc_obj_new(pid, 0);
+        if(spare == NULL)
+            return -ENOMEM;
     }
-    sched_unlock_irqrestore(f);
     if(spare)
         kobj_put(&spare->obj);
     *out = o;
