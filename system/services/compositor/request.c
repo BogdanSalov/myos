@@ -270,6 +270,10 @@ static int session_request(client_t *c, const gui_msg_t *m) {
         input_announce_layout(c);
         return 0;
     }
+    if(m->type == GUI_QUIT) {
+        input.quit = 1;
+        return 0;
+    }
     if(keymap_set_group(&input.keymap, (int) m->code) < 0)
         return EINVAL;
     if(input.keymap.changed) {
@@ -356,6 +360,7 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
         case GUI_WATCH:
         case GUI_MANAGE:
         case GUI_KEYBOARD:
+        case GUI_QUIT:
             err = session_request(c, m);
             break;
         case GUI_CAPTURE:

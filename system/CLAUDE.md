@@ -13,13 +13,14 @@ pid 1, reads `/config/init/init.cfg` (format explained in it; `init -n [mode]` =
 - `services/seatd`: owns `/dev/fb` and the input devices, gives them to one session at a time; Ctrl+Alt+Fn. Protocol: `lib/libseat/include/seat.h`.
 - `services/consoled`: VT 1–6 (pty + shell each); asks for name and password itself.
 - `services/compositor`: VT 7; module map in compositor.h, protocol in `lib/libgui/include/gui.h`. Only the shell it starts is trusted (panel, desktop, list of windows, hotkeys). A window is shown from its first `GUI_DAMAGE`; a full screen window is copied straight to the screen. Focus is given to a new window only if the user did nothing since its program connected (`policy.c`).
-- `core/shell`: the desktop. `shell.c` panel and Start menu, `desktop.c` icons, `applet_*.c` + `panel_applets.c` applets, `screenshot.c`. Never read the disk in its loop: `~/Desktop` is read by a thread, when its event says that it changed.
+- `core/greeter`: whose desktop comes: the user authd names, or the login screen (`screen.c`), then `compositor` as that user, again after each Log out (`GUI_QUIT`). The login screen has a compositor of its own that runs as the system, with greeter as its shell (`-s caller`: the channel is startup handle 1). seatd keeps the last picture for a second between the two.
+- `core/shell`: the desktop. `shell.c` panel and Start menu, `desktop.c` icons, `applet_*.c` + `panel_applets.c` applets, `screenshot.c`, `wallpaper.c` (greeter uses it too). Never read the disk in its loop: `~/Desktop` is read by a thread, when its event says that it changed.
 - `services/fontd`: finds fonts, gives them out as VMOs.
 
 ## Other services
 
 - `services/netd`: the only place that configures the network; module map in netd.h, files in `/config/netd`. ping, ifconfig, route, host, netstat, wifi and the applet ask it (`net/netd_client.h`).
-- `services/authd`: accounts (`/config/authd`), roles system/admin/user → path rules in `subject_of()`; gives out subject handles. `core/login` = ttyS0 and the start of the desktop (`login -a user compositor`).
+- `services/authd`: accounts (`/config/authd`), roles system/admin/user → path rules in `subject_of()`; gives out subject handles. Also keeps whose desktop comes first. A rename waits (`settle()`) until no program of the user runs: their subject has the path of the home directory. `core/login` = ttyS0.
 - `services/appd`: catalog of `/apps/*/*.desktop`; `APP_OP_OPEN` is the only way to "open" a path (Files, desktop, Start menu, `open`).
 - `services/audiod`: mixer; streams = ring in a VMO + event + channel; never opens files.
 - `services/clipd`: clipboard, one per user, contents as VMOs.

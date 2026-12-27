@@ -8,6 +8,8 @@
 #include <termios.h>
 #include <unistd.h>
 
+extern char **environ;
+
 static const char *role_names[] = { "system", "admin", "user" };
 
 const char *auth_role_name(uint32_t role) {
@@ -169,6 +171,47 @@ mx_status_t auth_remove_user(mx_handle_t auth, const char *name) {
     return call(auth, &req, 0, 0);
 }
 
+mx_status_t auth_list(mx_handle_t auth, uint32_t n, auth_user_t *user) {
+    auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = AUTH_OP_LIST;
+    req.uid = n;
+    return call(auth, &req, user, 0);
+}
+
+mx_status_t auth_desktop(mx_handle_t auth, auth_user_t *user) {
+    auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = AUTH_OP_DESKTOP;
+    return call(auth, &req, user, 0);
+}
+
+mx_status_t auth_set_desktop(mx_handle_t auth, const char *name, int automatic, const char *password) {
+    auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = AUTH_OP_SET_DESKTOP;
+    req.flags = automatic ? AUTH_USER_AUTOMATIC : 0;
+    if(!put(req.name, sizeof(req.name), name))
+        return MX_ERR_NOT_FOUND;
+    if(!put(req.password, sizeof(req.password), password))
+        return MX_ERR_ACCESS_DENIED;
+    return call(auth, &req, 0, 0);
+}
+
+mx_status_t auth_rename_user(mx_handle_t auth, const char *name, const char *new_name,
+                             const char *password, auth_user_t *user) {
+    auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.op = AUTH_OP_RENAME;
+    if(!put(req.name, sizeof(req.name), name))
+        return MX_ERR_NOT_FOUND;
+    if(!put(req.new_name, sizeof(req.new_name), new_name))
+        return MX_ERR_INVALID_ARGS;
+    if(!put(req.password, sizeof(req.password), password))
+        return MX_ERR_ACCESS_DENIED;
+    return call(auth, &req, user, 0);
+}
+
 void auth_environment(const auth_user_t *user, char *const base[], auth_env_t *env) {
     snprintf(env->home, sizeof(env->home), "HOME=%s", user->home);
     snprintf(env->user, sizeof(env->user), "USER=%s", user->name);
@@ -226,14 +269,28 @@ mx_status_t auth_spawn_session(mx_handle_t registry, mx_handle_t subject, const 
     return st;
 }
 
+int auth_run_session(mx_handle_t subject, const auth_user_t *user, const char *path, char *const argv[]) {
+    mx_handle_t proc;
+    mx_status_t st = auth_spawn_session(MX_HANDLE_INVALID, subject, user, path, argv, environ, 0, &proc);
+    mx_handle_close(subject);
+    if(st != MX_OK) {
+        fprintf(stderr, "%s: %s\n", path ? path : user->shell, strerror(-st));
+        return 1;
+    }
+    int32_t status = 0;
+    while((st = mx_process_wait(proc, MX_TIME_INFINITE, &status)) == MX_ERR_INTERRUPTED)
+        ;
+    mx_handle_close(proc);
+    return st == MX_OK && MX_WAIT_EXITED(status) ? MX_WAIT_EXIT_CODE(status) : 1;
+}
+
 void auth_open_accounts(mx_handle_t auth, char *out, size_t size) {
-    static const char *const names[] = { "root", "user" };
     auth_user_t u;
     out[0] = 0;
-    for(int i = 0; i < 2; i++) {
+    for(uint32_t i = 0; auth_list(auth, i, &u) == MX_OK; i++) {
         size_t n = strlen(out);
-        if(auth_lookup(auth, names[i], 0, &u) == MX_OK && (u.flags & AUTH_USER_NO_PASSWORD))
-            snprintf(out + n, size - n, "%s%s", n ? ", " : "Accounts without a password: ", names[i]);
+        if(u.flags & AUTH_USER_NO_PASSWORD)
+            snprintf(out + n, size - n, "%s%s", n ? ", " : "Accounts without a password: ", u.name);
     }
 }
 

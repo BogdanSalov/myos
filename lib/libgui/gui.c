@@ -82,6 +82,28 @@ static mx_handle_t startup_channel(void) {
     return h;
 }
 
+/* The first messages on a new connection */
+static int greet(void) {
+    gui_msg_t m = {.type = GUI_HELLO, .code = GUI_PROTOCOL_VERSION};
+    int r = send_msg(&m, MX_HANDLE_INVALID);
+    while(r == 0) r = read_msg(&m, -1);
+    if(r == 1 && m.type == GUI_WELCOME) {
+        screen_w = m.w;
+        screen_h = m.h;
+        return 0;
+    }
+    int e = r < 0 ? errno : m.type == GUI_ERROR ? (int)m.code : EPROTO;
+    gui_disconnect();
+    errno = e;
+    return -1;
+}
+
+int gui_connect_over(mx_handle_t channel) {
+    gui_disconnect();
+    sock = channel;
+    return greet();
+}
+
 int gui_connect(void) {
     if(sock != MX_HANDLE_INVALID) return 0;
     sock = startup_channel();
@@ -95,18 +117,7 @@ int gui_connect(void) {
             return fail(st);
         }
     }
-    gui_msg_t m = {.type = GUI_HELLO, .code = GUI_PROTOCOL_VERSION};
-    int r = send_msg(&m, MX_HANDLE_INVALID);
-    while(r == 0) r = read_msg(&m, -1);
-    if(r == 1 && m.type == GUI_WELCOME) {
-        screen_w = m.w;
-        screen_h = m.h;
-        return 0;
-    }
-    int e = r < 0 ? errno : m.type == GUI_ERROR ? (int)m.code : EPROTO;
-    gui_disconnect();
-    errno = e;
-    return -1;
+    return greet();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -417,6 +428,7 @@ int gui_set_maximized(gui_window_t *win, int on) { return send_simple(GUI_MAXIMI
 int gui_show_pointer(gui_window_t *win, int on) { return send_simple(GUI_POINTER, win->id, 0, on ? 1 : 0); }
 int gui_minimize(gui_window_t *win) { return send_simple(GUI_MANAGE, 0, win->id, GUI_MANAGE_MINIMIZE); }
 int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0); }
+int gui_quit(void) { return send_simple(GUI_QUIT, 0, 0, 0); }
 int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
 int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (uint32_t)group, 0); }
 int gui_pending(void) { return q_count; }

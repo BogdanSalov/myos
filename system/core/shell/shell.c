@@ -14,7 +14,7 @@
  * START opens the start menu, a popup of the panel (GUI_ROLE_POPUP): the
  * programs of the .desktop files in /apps/<name> (Type=Application,
  * X-MyOS-Windowed=true, Exec=/apps/...), a search line (typing goes to the
- * open menu), power off and restart. A press outside the menu closes it.
+ * open menu), log out, power off and restart. A press outside the menu closes it.
  * Print Screen (GUI_HOTKEY) starts /apps/screenshot (screenshot.c), the media
  * keys go to the music player that runs (music_remote.h), if there is one.
  * Buttons, the search line, the program list and the labels are libgui
@@ -82,13 +82,13 @@ static gui_button_t start_button, task_buttons[MAX_TASKS];
 static gui_text_field_t search_field;
 static gui_label_t apps_label, empty_label, confirm_label;
 static gui_list_view_t apps_view;
-static gui_button_t power_button, restart_button, yes_button, no_button;
+static gui_button_t logout_button, power_button, restart_button, yes_button, no_button;
 
 static char search[256];                // a path (starts with '/') opens via appd
 static int search_len;
 static int selected;                    // row of the visible list (keyboard)
 static int scroll_offset;
-static int confirm_action;              // 0 none, 1 power off, 2 restart
+static int confirm_action;              // 0 none, 1 power off, 2 restart, 3 log out
 
 /* ------------------------------------------------------------------------- */
 /* Applications (.desktop files)                                             */
@@ -338,13 +338,14 @@ static void search_changed(void *unused) {
     gui_widget_invalidate(&apps_view.widget);
 }
 
-/* The power row: two buttons, or the question with Yes / No. */
+/* The power row: the buttons, or the question with Yes / No. */
 static void layout_power(void) {
     int w = MENU_W, py = MENU_H - POWER_H;
     gui_widget_t *root = &menu_widgets.root;
+    place(root, &logout_button.widget, !confirm_action, (gui_rect_t){12, py + 11, 100, 30});
     place(root, &power_button.widget, !confirm_action, (gui_rect_t){w - 220, py + 11, 100, 30});
     place(root, &restart_button.widget, !confirm_action, (gui_rect_t){w - 112, py + 11, 100, 30});
-    confirm_label.text = confirm_action == 1 ? "Power off?" : "Restart?";
+    confirm_label.text = confirm_action == 1 ? "Power off?" : confirm_action == 2 ? "Restart?" : "Log out?";
     place(root, &confirm_label.widget, confirm_action, (gui_rect_t){16, py + 20, 140, 16});
     place(root, &yes_button.widget, confirm_action, (gui_rect_t){w - 172, py + 11, 76, 30});
     place(root, &no_button.widget, confirm_action, (gui_rect_t){w - 88, py + 11, 76, 30});
@@ -359,7 +360,8 @@ static void ask_power(void *action) {
 static void answer_power(void *yes) {
     if(yes) {
         if(confirm_action == 1) reboot(RB_POWER_OFF);
-        else reboot(RB_AUTOBOOT);
+        else if(confirm_action == 2) reboot(RB_AUTOBOOT);
+        else gui_quit();    // the login screen follows (core/greeter)
     }
     confirm_action = 0;
     layout_power();
@@ -458,6 +460,7 @@ static void open_menu(void) {
     gui_widget_attach(root, &empty_label.widget);
 
     gui_label_init(&confirm_label, (gui_rect_t){0}, "", SHELL_PANEL_TEXT);
+    init_menu_button(&logout_button, "Log out", C_PANEL2, ask_power, 3);
     init_menu_button(&power_button, "Power off", C_PANEL2, ask_power, 1);
     init_menu_button(&restart_button, "Restart", C_PANEL2, ask_power, 2);
     init_menu_button(&yes_button, "Yes", C_RED, answer_power, 1);

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Exec=/apps/settings/settings
+Terminal=false
+X-MyOS-Windowed=true
+Categories=System;Settings;

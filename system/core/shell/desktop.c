@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "wallpaper.h"
 #include <app.h>
 #include <dirent.h>
 #include <gui_controls.h>
@@ -13,10 +14,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define SHELL_CONFIG "/config/shell/shell.cfg"
-#define DEFAULT_WALLPAPER "/assets/wallpaper.png"
-#define WALLPAPER_LIMIT (32u * 1024u * 1024u)
 
 /* Cells of the icons, by item name: "column row name" per line. */
 #define CELL_WIDTH 108
@@ -75,92 +72,15 @@ static void set_paths(void) {
     if(!home || strcmp(home, "/") == 0 || strlen(home) >= sizeof(layout_file) - 32)
         home = "";
     snprintf(directory, sizeof(directory), "%s/Desktop", home);
+    /* A directory that is gone (the /Desktop of before there were users): the user's own */
+    char other[sizeof(directory)];
+    if(shell_setting("desktop_dir", other, sizeof(other))) {
+        if(other[0] != '/')
+            fprintf(stderr, "shell: desktop_dir must be an absolute path\n");
+        else if(access(other, R_OK) == 0)
+            strcpy(directory, other);
+    }
     snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/shell/desktop-layout.cfg", home);
-}
-
-static char *trim(char *value) {
-    while(*value && strchr(" \t\r\n", *value))
-        value++;
-    char *end = value + strlen(value);
-    while(end > value && strchr(" \t\r\n", end[-1]))
-        *--end = 0;
-    return value;
-}
-
-static void load_settings(char *path, size_t capacity) {
-    strcpy(path, DEFAULT_WALLPAPER);
-    set_paths();
-    FILE *file = fopen(SHELL_CONFIG, "r");
-    if(!file) {
-        if(errno != ENOENT)
-            fprintf(stderr, "shell: %s: %s\n", SHELL_CONFIG, strerror(errno));
-        return;
-    }
-
-    char line[512];
-    while(fgets(line, sizeof(line), file)) {
-        if(!strchr(line, '\n') && strlen(line) == sizeof(line) - 1) {
-            int ch;
-            while((ch = fgetc(file)) != '\n' && ch != EOF)
-                ;
-            continue;
-        }
-        char *key = trim(line);
-        if(!*key || *key == '#')
-            continue;
-        char *value = strchr(key, '=');
-        if(!value)
-            continue;
-        *value++ = 0;
-        key = trim(key);
-        value = trim(value);
-        if(strcmp(key, "wallpaper") == 0) {
-            if((value[0] == '/' || strcmp(value, "none") == 0) && strlen(value) < capacity)
-                strcpy(path, value);
-            else
-                fprintf(stderr, "shell: %s: wallpaper must be an absolute path or none\n", SHELL_CONFIG);
-        } else if(strcmp(key, "desktop_dir") == 0) {
-            // A directory that is gone (the /Desktop of before there were users): the user's own
-            if(value[0] != '/' || strlen(value) >= sizeof(directory))
-                fprintf(stderr, "shell: %s: desktop_dir must be an absolute path\n", SHELL_CONFIG);
-            else if(access(value, R_OK) == 0)
-                strcpy(directory, value);
-        }
-    }
-    if(ferror(file))
-        fprintf(stderr, "shell: cannot read %s\n", SHELL_CONFIG);
-    fclose(file);
-}
-
-static void load_wallpaper(void) {
-    char path[512];
-    load_settings(path, sizeof(path));
-    if(strcmp(path, "none") == 0)
-        return;
-
-    FILE *file = fopen(path, "rb");
-    if(!file) {
-        fprintf(stderr, "shell: %s: %s\n", path, strerror(errno));
-        return;
-    }
-    long size = fsize(file);
-    if(size <= 0 || size > WALLPAPER_LIMIT) {
-        fprintf(stderr, "shell: %s: invalid wallpaper file size\n", path);
-        fclose(file);
-        return;
-    }
-    uint8_t *data = malloc((size_t)size);
-    if(!data || fread(data, 1, (size_t)size, file) != (size_t)size) {
-        fprintf(stderr, "shell: cannot load wallpaper %s\n", path);
-    } else {
-        int result = image_decode_png(data, (size_t)size, &wallpaper);
-        if(result != IMAGE_OK) {
-            fprintf(stderr, "shell: %s: %s\n", path, image_strerror(result));
-            image_free(&wallpaper);
-        }
-    }
-    free(data);
-    fclose(file);
 }
 
 static int is_shortcut(const char *name) {
@@ -484,7 +404,8 @@ static void paint_desktop(gui_window_t *desktop, gui_renderer_t *r) {
 gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
     int width, height;
     gui_screen_size(&width, &height);
-    load_wallpaper();
+    set_paths();
+    wallpaper_load(&wallpaper);
     gui_window_t *desktop = gui_create_desktop(width, height);
     if(!desktop) {
         fprintf(stderr, "shell: cannot create desktop: %s\n", strerror(errno));

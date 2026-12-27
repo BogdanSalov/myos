@@ -2,14 +2,14 @@
  * login: starts a session of a user.
  *
  *   login                          asks who it is, on a terminal (init.cfg: ttyS0)
- *   login -a name command [args]   runs command as name (init.cfg: the desktop)
+ *   login -a name command [args]   runs command as name
  *
  * authd checks the password and gives a handle to the subject of the user;
  * the shell starts in it, with its own channel to the service registry. login
  * itself stays the system's: it waits until the session ends, then ends too, and
  * init starts it again for the next user. Because it asks authd as the system,
- * accounts without a password can log in here. The consoles on the screen don't
- * use it: consoled asks for the name and the password itself.
+ * accounts without a password can log in here. The screen doesn't use it: consoled
+ * asks for the name and the password itself, and core/greeter for the desktop.
  */
 
 #include <stdio.h>
@@ -21,28 +21,9 @@
 #include <auth.h>
 #include <myos.h>
 
-extern char **environ;
-
 static void wipe(char *p, size_t n) {
     for(volatile char *c = p; n; n--)
         *c++ = 0;
-}
-
-/**
- * Runs the program (NULL: the shell) as the user and waits: its exit code
- */
-static int session(const auth_user_t *u, mx_handle_t subject, const char *path, char **argv) {
-    mx_handle_t proc;
-    mx_status_t st = auth_spawn_session(MX_HANDLE_INVALID, subject, u, path, argv, environ, 0, &proc);
-    mx_handle_close(subject);
-    if(st != MX_OK) {
-        fprintf(stderr, "login: %s: %s\n", path ? path : u->shell, strerror(-st));
-        return 1;
-    }
-    int32_t status = 0;
-    while((st = mx_process_wait(proc, MX_TIME_INFINITE, &status)) == MX_ERR_INTERRUPTED)
-        ;
-    return st == MX_OK && MX_WAIT_EXITED(status) ? MX_WAIT_EXIT_CODE(status) : 1;
 }
 
 int main(int argc, char **argv) {
@@ -72,7 +53,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         argv[3] = path;
-        return session(&u, subject, path, argv + 3);
+        return auth_run_session(subject, &u, path, argv + 3);
     }
 
     char open_accounts[96];
@@ -97,5 +78,5 @@ int main(int argc, char **argv) {
     if(u.flags & AUTH_USER_NO_PASSWORD)
         printf("This account has no password. Set one with passwd.\n");
     fflush(stdout);
-    return session(&u, subject, NULL, NULL);
+    return auth_run_session(subject, &u, NULL, NULL);
 }

@@ -11,14 +11,17 @@
  * services a user's program registers).
  *
  * Accounts: /config/authd/accounts, closed to everybody but the system. A line
- * per account, "name:uid:gid:role:home:shell:password", the password hashed
- * with crypt ($6$: SHA-512, salted), empty: none. An account without a password
- * can only be used at the consoles (login runs as the system). Every change
+ * per account, "name:uid:gid:role:home:shell:password:new name:desktop". The
+ * password is hashed with crypt ($6$: SHA-512, salted), empty: none. An account
+ * without a password can only be used at the consoles and the login screen (they
+ * run as the system). New name: one that waits (settle). Desktop: "desktop" for
+ * the account whose desktop comes first at the start, "automatic" if it also opens
+ * without its password. The last two may be missing. Every change
  * writes a new file and renames it. For the C library (getpwnam, getpwuid)
  * authd writes the open part to /config/authd/passwd and /config/authd/group.
  *
  * With no accounts file (a new disk) there are two accounts without passwords:
- * root (system) and user (admin), whose desktop starts by itself.
+ * root (system) and user (admin), whose desktop starts by itself (core/greeter).
  *
  * -d: everything under dir instead of / (tests).
  *
@@ -104,6 +107,32 @@ static int valid_name(const char *s) {
     return s[n] == 0 && n < AUTH_NAME_MAX;
 }
 
+// Another account than but has the name, or gets it soon
+static int name_taken(const char *name, const account_t *but) {
+    for(int i = 0; i < MAX_ACCOUNTS; i++) {
+        const account_t *a = &accounts[i];
+        if(a != but && a->u.name[0] && (strcmp(a->u.name, name) == 0 || strcmp(a->u.new_name, name) == 0))
+            return 1;
+    }
+    return 0;
+}
+
+// The account whose desktop comes first: the chosen one, else the oldest that isn't
+// of the system (those have no desktop). NULL: there is none
+static account_t *desktop_account(void) {
+    account_t *first = NULL;
+    for(int i = 0; i < MAX_ACCOUNTS; i++) {
+        account_t *a = &accounts[i];
+        if(!a->u.name[0] || a->u.role == AUTH_ROLE_SYSTEM)
+            continue;
+        if(a->u.flags & AUTH_USER_DESKTOP)
+            return a;
+        if(first == NULL || a->u.uid < first->u.uid)
+            first = a;
+    }
+    return first;
+}
+
 static account_t *add_account(const char *name, uint32_t uid, uint32_t gid, uint32_t role, const char *home) {
     if(!valid_name(name) || by_name(name) || by_uid(uid))
         return NULL;
@@ -160,8 +189,10 @@ static int save(void) {
         auth_user_t *u = &a->u;
         if(!u->name[0])
             continue;
-        d += snprintf(db + d, sizeof(db) - d, "%s:%u:%u:%s:%s:%s:%s\n", u->name, u->uid, u->gid,
-                      auth_role_name(u->role), u->home, u->shell, a->hash);
+        d += snprintf(db + d, sizeof(db) - d, "%s:%u:%u:%s:%s:%s:%s:%s:%s\n", u->name, u->uid, u->gid,
+                      auth_role_name(u->role), u->home, u->shell, a->hash, u->new_name,
+                      !(u->flags & AUTH_USER_DESKTOP) ? "" :
+                      u->flags & AUTH_USER_AUTOMATIC ? "automatic" : "desktop");
         p += snprintf(passwd + p, sizeof(passwd) - p, "%s:x:%u:%u::%s:%s\n", u->name, u->uid, u->gid,
                       u->home, u->shell);
         g += snprintf(group + g, sizeof(group) - g, "%s:x:%u:\n", u->name, u->gid);
@@ -175,10 +206,10 @@ static int save(void) {
     return ok;
 }
 
-// "name:uid:gid:role:home:shell:hash"
+// "name:uid:gid:role:home:shell:hash:new name:desktop"
 static void load_line(char *line) {
-    char *f[7];
-    for(int i = 0; i < 7; i++)
+    char *f[9];
+    for(int i = 0; i < 9; i++)
         f[i] = strsep(&line, ":");
     uint32_t role;
     if(f[6] == NULL || !auth_role_parse(f[3], &role) || f[4][0] != '/' || f[5][0] != '/' ||
@@ -192,6 +223,12 @@ static void load_line(char *line) {
     snprintf(a->u.shell, sizeof(a->u.shell), "%s", f[5]);
     strcpy(a->hash, f[6]);
     a->u.flags = a->hash[0] ? 0 : AUTH_USER_NO_PASSWORD;
+    if(f[7] && valid_name(f[7]))
+        strcpy(a->u.new_name, f[7]);
+    if(f[8] && strcmp(f[8], "automatic") == 0)
+        a->u.flags |= AUTH_USER_DESKTOP | AUTH_USER_AUTOMATIC;
+    else if(f[8] && strcmp(f[8], "desktop") == 0)
+        a->u.flags |= AUTH_USER_DESKTOP;
 }
 
 /**
@@ -362,8 +399,110 @@ static int set_password(account_t *a, const char *password) {
         strcpy(a->hash, old);
         return 0;
     }
-    a->u.flags = a->hash[0] ? 0 : AUTH_USER_NO_PASSWORD;
+    a->u.flags = (a->u.flags & ~AUTH_USER_NO_PASSWORD) | (a->hash[0] ? 0 : AUTH_USER_NO_PASSWORD);
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Another name                                                              */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Programs of the user run (or we can't tell): they live in the home directory,
+ * and the rules of their subject have its path
+ */
+static int busy(const account_t *a) {
+    if(a->u.role == AUTH_ROLE_SYSTEM)
+        return 0;               // in the subject of the system: no rules
+    mx_handle_t sys;
+    if(mx_system_open(&sys) != MX_OK)
+        return 1;
+    uint32_t count = 0, room = 0, available = 0;
+    mx_process_record_t *p = NULL;
+    mx_status_t st;
+    // Programs may start between the two calls
+    while((st = mx_object_query(sys, MX_INFO_PROCESSES, p, (uint64_t) room * sizeof(*p), &count, &available)) == MX_OK &&
+          available > room) {
+        room = available + 8;
+        mx_process_record_t *more = realloc(p, room * sizeof(*p));
+        if(more == NULL) {
+            st = MX_ERR_NO_MEMORY;
+            break;
+        }
+        p = more;
+    }
+    mx_handle_close(sys);
+    int found = st != MX_OK;
+    for(uint32_t i = 0; i < count && !found; i++)
+        found = p[i].state != MX_PROCESS_STOPPED && auth_badge_uid(p[i].subject_badge) == a->u.uid;
+    free(p);
+    return found;
+}
+
+/**
+ * Gives an account the new name it waits for, and /home/<name> too. The power may
+ * go off between the two: then the directory has its new name already
+ */
+static int rename_now(account_t *a) {
+    auth_user_t old = a->u;
+    char home[AUTH_PATH_MAX], from[256], to[256];
+    struct stat st;
+    int moved = 0;
+    snprintf(home, sizeof(home), "/home/%s", old.name);
+    if(strcmp(home, old.home) == 0) {
+        snprintf(home, sizeof(home), "/home/%s", old.new_name);
+        under(from, sizeof(from), old.home);
+        under(to, sizeof(to), home);
+        int there = stat(to, &st) == 0;
+        if(stat(from, &st) < 0)
+            strcpy(a->u.home, home);
+        else if(!there && rename(from, to) == 0) {
+            strcpy(a->u.home, home);
+            moved = 1;
+        } else
+            fprintf(stderr, "authd: %s stays the home directory of %s: %s\n", from, old.new_name,
+                    there ? "the other one exists" : strerror(errno));
+    }
+    strcpy(a->u.name, old.new_name);
+    a->u.new_name[0] = 0;
+    if(!save()) {
+        a->u = old;
+        if(moved)
+            rename(to, from);
+        return 0;
+    }
+    // The next session needs one with the new name and path
+    if(a->subject != MX_HANDLE_INVALID)
+        mx_handle_close(a->subject);
+    a->subject = MX_HANDLE_INVALID;
+    return 1;
+}
+
+// Renames the accounts that wait for it and whose programs have ended
+static void settle(void) {
+    for(int i = 0; i < MAX_ACCOUNTS; i++)
+        if(accounts[i].u.name[0] && accounts[i].u.new_name[0] && !busy(&accounts[i]))
+            rename_now(&accounts[i]);
+}
+
+static mx_status_t do_rename(account_t *a, const char *name) {
+    char old[AUTH_NAME_MAX];
+    if(a == NULL)
+        return MX_ERR_NOT_FOUND;
+    if(a->u.uid == 0)
+        return MX_ERR_NOT_PERMITTED;    // su and the consoles look for root by its name
+    if(!valid_name(name))
+        return MX_ERR_INVALID_ARGS;
+    if(name_taken(name, a))
+        return MX_ERR_ALREADY_EXISTS;
+    strcpy(old, a->u.new_name);
+    strcpy(a->u.new_name, strcmp(name, a->u.name) == 0 ? "" : name);
+    if(!save()) {
+        strcpy(a->u.new_name, old);
+        return MX_ERR_IO;
+    }
+    settle();
+    return MX_OK;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -375,12 +514,18 @@ static mx_status_t do_add(const char *name, uint32_t role, auth_user_t *out) {
     uint32_t uid = FIRST_UID;
     if(role > AUTH_ROLE_USER || !valid_name(name))
         return MX_ERR_INVALID_ARGS;
-    if(by_name(name))
+    if(name_taken(name, NULL))
         return MX_ERR_ALREADY_EXISTS;
-    for(int i = 0; i < MAX_ACCOUNTS; i++)
-        if(accounts[i].u.name[0] && accounts[i].u.uid >= uid)
-            uid = accounts[i].u.uid + 1;
     snprintf(home, sizeof(home), "/home/%s", name);
+    for(int i = 0; i < MAX_ACCOUNTS; i++) {
+        const auth_user_t *u = &accounts[i].u;
+        if(!u->name[0])
+            continue;
+        if(u->uid >= uid)
+            uid = u->uid + 1;
+        if(strcmp(u->home, home) == 0)  // of one that was renamed and kept it
+            return MX_ERR_ALREADY_EXISTS;
+    }
     account_t *a = add_account(name, uid, uid, role, home);
     if(a == NULL)
         return MX_ERR_NO_RESOURCES;
@@ -411,12 +556,53 @@ static mx_status_t do_remove(const char *name) {
     return MX_OK;
 }
 
+static mx_status_t do_set_desktop(account_t *a, uint32_t flags) {
+    uint32_t old[MAX_ACCOUNTS];
+    if(a == NULL)
+        return MX_ERR_NOT_FOUND;
+    if(a->u.role == AUTH_ROLE_SYSTEM)
+        return MX_ERR_NOT_PERMITTED;
+    for(int i = 0; i < MAX_ACCOUNTS; i++) {
+        old[i] = accounts[i].u.flags;
+        accounts[i].u.flags &= ~(AUTH_USER_DESKTOP | AUTH_USER_AUTOMATIC);
+    }
+    a->u.flags |= AUTH_USER_DESKTOP | (flags & AUTH_USER_AUTOMATIC);
+    if(save())
+        return MX_OK;
+    for(int i = 0; i < MAX_ACCOUNTS; i++)
+        accounts[i].u.flags = old[i];
+    return MX_ERR_IO;
+}
+
+// What a client may know about an account: which ones are open is nobody else's business
+static mx_status_t tell(const client_t *c, const account_t *a, auth_user_t *out) {
+    if(a == NULL)
+        return MX_ERR_NOT_FOUND;
+    *out = a->u;
+    if(a == desktop_account())
+        out->flags |= AUTH_USER_DESKTOP;
+    if(!c->system && a->u.uid != c->uid)
+        out->flags = 0;
+    return MX_OK;
+}
+
+static int is_admin(const client_t *c) {
+    const account_t *a = c->system ? NULL : by_uid(c->uid);
+    return a && a->u.role == AUTH_ROLE_ADMIN;
+}
+
+// The account is the client's own, and the password (if it has one) is right
+static int proves(const client_t *c, const account_t *a, const char *password) {
+    return a && !c->system && a->u.uid == c->uid && (!a->hash[0] || password_ok(a, password));
+}
+
 /**
  * One request. *h: a handle that goes with the answer. 1: a wrong password,
  * the answer waits
  */
 static int serve(client_t *c, auth_request_t *req, auth_reply_t *rep, mx_handle_t *h) {
-    account_t *a = by_name(req->name);
+    account_t *a = by_name(req->name);     // before settle: it may be renamed now
+    settle();
     rep->status = MX_ERR_ACCESS_DENIED;
     switch(req->op) {
         case AUTH_OP_LOGIN:
@@ -436,20 +622,45 @@ static int serve(client_t *c, auth_request_t *req, auth_reply_t *rep, mx_handle_
         case AUTH_OP_LOOKUP:
             if(!req->name[0])
                 a = by_uid(req->uid);
-            rep->status = a ? MX_OK : MX_ERR_NOT_FOUND;
-            if(a)
-                rep->user = a->u;
-            // Which accounts are open is nobody else's business
-            if(!c->system)
-                rep->user.flags = 0;
+            rep->status = tell(c, a, &rep->user);
             return 0;
-        case AUTH_OP_SET_PASSWORD:
+        case AUTH_OP_LIST: {
+            uint32_t n = req->uid;
+            a = NULL;
+            for(int i = 0; i < MAX_ACCOUNTS && a == NULL; i++)
+                if(accounts[i].u.name[0] && n-- == 0)
+                    a = &accounts[i];
+            rep->status = tell(c, a, &rep->user);
+            return 0;
+        }
+        case AUTH_OP_DESKTOP:
+            rep->status = tell(c, desktop_account(), &rep->user);
+            return 0;
+        case AUTH_OP_SET_DESKTOP:
             if(!c->system) {
-                if(a == NULL || a->u.uid != c->uid)
-                    return 1;
-                if(a->hash[0] && !password_ok(a, req->password))
+                if(!is_admin(c))
+                    return 0;
+                // Or its programs could open the desktop of somebody else to
+                // whoever starts the computer
+                if((req->flags & AUTH_USER_AUTOMATIC) && !proves(c, a, req->password))
                     return 1;
             }
+            rep->status = do_set_desktop(a, req->flags);
+            return 0;
+        case AUTH_OP_RENAME:
+            if(!c->system) {
+                if(!is_admin(c))
+                    return 0;
+                if(!proves(c, a, req->password))
+                    return 1;
+            }
+            rep->status = do_rename(a, req->new_name);
+            if(rep->status == MX_OK)
+                tell(c, a, &rep->user);
+            return 0;
+        case AUTH_OP_SET_PASSWORD:
+            if(!c->system && !proves(c, a, req->password))
+                return 1;
             rep->status = a == NULL ? MX_ERR_NOT_FOUND : set_password(a, req->new_password) ? MX_OK : MX_ERR_IO;
             return 0;
         case AUTH_OP_ADD:
@@ -492,6 +703,7 @@ static void client_read(client_t *c) {
     req.name[sizeof(req.name) - 1] = 0;
     req.password[sizeof(req.password) - 1] = 0;
     req.new_password[sizeof(req.new_password) - 1] = 0;
+    req.new_name[sizeof(req.new_name) - 1] = 0;
     memset(&c->reply, 0, sizeof(c->reply));
     c->reply.op = req.op;
     int wrong = serve(c, &req, &c->reply, &h);

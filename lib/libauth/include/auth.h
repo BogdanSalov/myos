@@ -29,7 +29,10 @@ extern "C" {
 #define AUTH_ROLE_ADMIN     1u      // own files, other disks, network settings, power
 #define AUTH_ROLE_USER      2u      // own files
 
+// flags of auth_user_t. The system sees them all, a user those of the own account
 #define AUTH_USER_NO_PASSWORD (1u << 0)     // only the system can start a session (the consoles)
+#define AUTH_USER_DESKTOP     (1u << 1)     // the desktop of this account comes first at the start
+#define AUTH_USER_AUTOMATIC   (1u << 2)     // and opens without asking for the password
 
 typedef struct auth_user {
     uint32_t uid, gid;
@@ -38,6 +41,7 @@ typedef struct auth_user {
     char name[AUTH_NAME_MAX];
     char home[AUTH_PATH_MAX];
     char shell[AUTH_PATH_MAX];
+    char new_name[AUTH_NAME_MAX];   // it gets this one once no program of the user runs; "": none
 } auth_user_t;
 
 typedef enum auth_opcode {
@@ -46,15 +50,21 @@ typedef enum auth_opcode {
     AUTH_OP_LOOKUP,         // name, or uid if it is empty -> user
     AUTH_OP_SET_PASSWORD,   // name, password (the old one; the system needs none), new_password
     AUTH_OP_ADD,            // name, role -> user (without a password); only the system
-    AUTH_OP_REMOVE          // name; only the system. Its home directory stays
+    AUTH_OP_REMOVE,         // name; only the system. Its home directory stays
+    AUTH_OP_LIST,           // uid: a number from 0 on -> the user with that place in the list
+    AUTH_OP_DESKTOP,        // -> the user with AUTH_USER_DESKTOP
+    AUTH_OP_SET_DESKTOP,    // name, flags (AUTH_USER_AUTOMATIC), password -> user. The system or an
+                            // admin, who can set AUTOMATIC only for the own account and proves it
+    AUTH_OP_RENAME          // name, new_name, password -> user. The system, or an admin the own account
 } auth_opcode_t;
 
 typedef struct auth_request {
     uint32_t op;
     uint32_t uid;
     uint32_t role;
-    uint32_t reserved;
+    uint32_t flags;
     char name[AUTH_NAME_MAX];
+    char new_name[AUTH_NAME_MAX];
     char password[AUTH_PASSWORD_MAX];
     char new_password[AUTH_PASSWORD_MAX];
 } auth_request_t;
@@ -93,6 +103,24 @@ mx_status_t auth_set_password(mx_handle_t auth, const char *name, const char *ol
                               const char *new_password);
 mx_status_t auth_add_user(mx_handle_t auth, const char *name, uint32_t role, auth_user_t *user);
 mx_status_t auth_remove_user(mx_handle_t auth, const char *name);
+// The accounts one after the other: n from 0 on, until MX_ERR_NOT_FOUND
+mx_status_t auth_list(mx_handle_t auth, uint32_t n, auth_user_t *user);
+
+// Whose desktop comes first at the start (system/core/greeter). There is always one, unless
+// all accounts are of the system: MX_ERR_NOT_FOUND, they get no desktop. An
+// account without a password opens without a question, automatic or not
+mx_status_t auth_desktop(mx_handle_t auth, auth_user_t *user);
+mx_status_t auth_set_desktop(mx_handle_t auth, const char *name, int automatic, const char *password);
+
+/*
+ * Another name for an account; password, groups and files stay. /home/<name>
+ * is renamed too, unless there is such a directory. While programs of the user
+ * run, they need the old one: then user->new_name says that it waits until they
+ * have ended (the user logged out) or the next start. The old name as new_name:
+ * it doesn't wait any more
+ */
+mx_status_t auth_rename_user(mx_handle_t auth, const char *name, const char *new_name,
+                             const char *password, auth_user_t *user);
 
 const char *auth_role_name(uint32_t role);      // "system", "admin", "user"
 int auth_role_parse(const char *name, uint32_t *role);  // 1 if it is one
@@ -122,8 +150,12 @@ mx_status_t auth_spawn_session(mx_handle_t registry, mx_handle_t subject, const 
                                const char *path, char *const argv[], char *const envp[],
                                uint32_t options, mx_handle_t *proc);
 
-// A new system says who can log in: "Accounts without a password: root, user", of
-// the default accounts. out is "" when they all have one
+// auth_spawn_session with the caller's registry and environment, then waits: the exit
+// code of the program, 1 if it was killed or didn't start (said why). Closes subject
+int auth_run_session(mx_handle_t subject, const auth_user_t *user, const char *path, char *const argv[]);
+
+// A new system says who can log in: "Accounts without a password: root, user".
+// out is "" when they all have one
 void auth_open_accounts(mx_handle_t auth, char *out, size_t size);
 
 // Asks on the terminal: a line from descriptor 0, without the echo if hidden

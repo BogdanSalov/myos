@@ -245,6 +245,37 @@ static void test_authd(mx_handle_t root, mx_handle_t user) {
          strcmp(u.name, "bob") == 0 && auth_lookup(sys, "user", 0, &u) == MX_OK && !(u.flags & AUTH_USER_NO_PASSWORD) &&
          auth_remove_user(sys, "bob") == MX_OK && auth_lookup(sys, "bob", 0, &u) == MX_ERR_NOT_FOUND;
     check("authd: accounts are added, kept and removed", ok);
+    // The running program keeps its home directory, the name waits for its end
+    mx_handle_t p = MX_HANDLE_INVALID;
+    struct stat st;
+    ok = auth_session(sys, "user", &u, &s) == MX_OK && run("wait", s, &p) == MX_OK &&
+         auth_rename_user(sys, "user", "root", NULL, &u) == MX_ERR_ALREADY_EXISTS &&
+         auth_rename_user(sys, "user", "ann", NULL, &u) == MX_OK && strcmp(u.name, "user") == 0 &&
+         strcmp(u.new_name, "ann") == 0 && auth_add_user(sys, "ann", AUTH_ROLE_USER, &u) == MX_ERR_ALREADY_EXISTS &&
+         stat(DIR_T "/auth/home/user/Documents", &st) == 0;
+    mx_process_kill(p);
+    exit_code(p);
+    mx_handle_close(s);
+    ok = ok && auth_login(sys, "user", "secret", &u, &s) == MX_OK && strcmp(u.name, "ann") == 0 &&
+         strcmp(u.home, "/home/ann") == 0 && u.uid == 1000 && stat(DIR_T "/auth/home/ann/Documents", &st) == 0 &&
+         stat(DIR_T "/auth/home/user", &st) < 0 && mx_subject_get_info(s, &info) == MX_OK && strcmp(info.name, "ann") == 0;
+    check("authd: a new name and home directory wait for the programs of the user", ok);
+    mx_handle_close(s);
+    ok = auth_desktop(sys, &u) == MX_OK && strcmp(u.name, "ann") == 0 &&
+         auth_add_user(sys, "bob", AUTH_ROLE_ADMIN, &u) == MX_OK && auth_set_desktop(sys, "bob", 1, NULL) == MX_OK &&
+         auth_set_desktop(sys, "root", 0, NULL) == MX_ERR_NOT_PERMITTED && auth_desktop(sys, &u) == MX_OK &&
+         strcmp(u.name, "bob") == 0 && (u.flags & AUTH_USER_AUTOMATIC);
+    mx_handle_t as_ann = MX_HANDLE_INVALID;
+    ok = ok && auth_session(sys, "ann", &u, &s) == MX_OK && mx_svc_clone_as(root, s, &as_ann) == MX_OK &&
+         auth_connect(as_ann, 0, &usr) == MX_OK && auth_set_desktop(usr, "bob", 1, NULL) == MX_ERR_ACCESS_DENIED &&
+         auth_set_desktop(usr, "ann", 1, "wrong") == MX_ERR_ACCESS_DENIED &&
+         auth_rename_user(usr, "bob", "eve", NULL, &u) == MX_ERR_ACCESS_DENIED &&
+         auth_set_desktop(usr, "ann", 1, "secret") == MX_OK && auth_desktop(usr, &u) == MX_OK &&
+         strcmp(u.name, "ann") == 0 && (u.flags & AUTH_USER_AUTOMATIC);
+    check("authd: the desktop of the start, without a question only for the own account", ok);
+    mx_handle_close(as_ann);
+    mx_handle_close(usr);
+    mx_handle_close(s);
     mx_handle_close(sys);
     mx_process_kill(proc);
     exit_code(proc);
