@@ -104,31 +104,3 @@ pub fn load_kernel(path: &uefi::CStr16) -> Result<LoadedKernel, Status> {
 
     Ok(loaded)
 }
-
-/// Read the optional bounded MyOS command line beside the kernel.
-pub fn load_arguments() -> Result<([u8; 256], usize), Status> {
-    let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| Status::NOT_FOUND)?;
-    let mut root = fs.open_volume().map_err(|_| Status::DEVICE_ERROR)?;
-    use uefi::proto::media::file::{FileAttribute, FileMode};
-    let mut bytes = [0; 256];
-    let handle = match root.open(cstr16!("\\EFI\\MyOS\\BOOT.CFG"), FileMode::Read, FileAttribute::empty()) {
-        Ok(handle) => handle,
-        Err(error) if error.status() == Status::NOT_FOUND => return Ok((bytes, 0)),
-        Err(error) => return Err(error.status()),
-    };
-    let FileType::Regular(mut file) = handle.into_type().map_err(|_| Status::LOAD_ERROR)? else {
-        return Err(Status::LOAD_ERROR);
-    };
-    let mut len = 0;
-    while len < bytes.len() {
-        let count = file.read(&mut bytes[len..]).map_err(|_| Status::DEVICE_ERROR)?;
-        if count == 0 { break; }
-        len += count;
-    }
-    if len == bytes.len() { return Err(Status::BAD_BUFFER_SIZE); }
-    while len > 0 && matches!(bytes[len - 1], b'\r' | b'\n') { len -= 1; }
-    if !bytes[..len].iter().all(|b| (b' '..=b'~').contains(b)) {
-        return Err(Status::LOAD_ERROR);
-    }
-    Ok((bytes, len))
-}

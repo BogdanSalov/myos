@@ -47,6 +47,7 @@ def all_tests(cpus):
         "desktop":   Test("sh test/desktop-e2e-test.sh {img}", 7, 2, "desktop-test"),
         "gui":       Test("sh test/gui-e2e-test.sh {img} optimized", 10, 2, "guitest-optimized"),
         "gui-base":  Test("sh test/gui-e2e-test.sh {img} baseline", 11, 2, "guitest-baseline"),
+        "boot-menu": Test("python3 test/boot-menu-test.py {img}", 20, 1, "single"),
         "net":       Test("python3 test/net-test.py {img}", 35, 0.5, "single"),
         "tls":       Test("python3 test/tls-test.py {img}", 10, 0.5, "single ip=qemu"),
         "wifi":      Test("python3 test/wifi-test.py {img}", 32, 0.5, ""),

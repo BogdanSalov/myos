@@ -63,7 +63,15 @@ impl GraphicsObservation {
 /// does not guarantee that the framebuffer survives ExitBootServices.
 pub fn observe() -> Option<GraphicsObservation> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>().ok()?;
-    let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
+    // Not exclusive: that would take the screen from the text console, and an error of
+    // the loader could no longer be shown.
+    let mut gop = unsafe {
+        boot::open_protocol::<GraphicsOutput>(
+            boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None },
+            boot::OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()?;
     let mode = gop.current_mode_info();
     let masks = match mode.pixel_format() {
         PixelFormat::Rgb => [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000],
