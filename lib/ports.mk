@@ -19,7 +19,7 @@ port = $(call port_rule,$(1),$(addprefix $(ROOTFS)/,$(2)),$(3),$(4),$(dir $(last
 define port_rule
 ROOTFS_FILES += $(2) $(call port_stamp,$(1))
 $(2) $(call port_stamp,$(1)) &: $(foreach n,$(3),$(call port_stamp,$(n))) $(MUSL_CC) $(MUSL_STAMP) \
-		$(if $(filter $(1),$(BROWSER_LIBS)),$(BROWSER_STAMP),$(THIRD_PARTY_STAMP)) $(CONFIG_MK) lib/ports.mk tools/port.sh $(5) $(4)
+		$(if $(filter clang,$(1)),$(CLANG_SOURCE_STAMP),$(if $(filter $(1),$(BROWSER_LIBS)),$(BROWSER_STAMP),$(THIRD_PARTY_STAMP))) $(CONFIG_MK) lib/ports.mk tools/port.sh $(5) $(4)
 	$$(call begin_step,Ports,Building $(1))
 	+PORT_FILES="$(6)" PORT_NEEDS="$(3)" PORT_KEY_FILES="$(4)" PORT_CFLAGS="$$(PORT_CFLAGS)" \
 		BUILD="$(BUILD)" ROOTFS="$(ROOTFS)" STAMP="$(call port_stamp,$(1))" \
