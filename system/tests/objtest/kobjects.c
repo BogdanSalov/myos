@@ -1278,7 +1278,19 @@ void test_inspect(void) {
           s1.live[MX_OBJ_TYPE_CHANNEL] >= s0.live[MX_OBJ_TYPE_CHANNEL] + 2 &&
           s1.created[MX_OBJ_TYPE_EVENT] > s0.created[MX_OBJ_TYPE_EVENT] && s1.live[MX_OBJ_TYPE_VMO] >= 1);
 
+    // Looking at a process whose object exists makes no other (procmon does it all the
+    // time). Others may start a program meanwhile: fewer than the calls
     uint32_t n = 0;
+    static mx_thread_times_record_t times[16];
+    query_process(getpid(), MX_INFO_PROCESS_TIMES, times, sizeof(times), &n);
+    query_system(MX_INFO_OBJECT_STATS, &s0, sizeof(s0), NULL);
+    for(int i = 0; i < 16; i++)
+        query_process(i % 2 ? getpid() : 0, MX_INFO_PROCESS_TIMES, times, sizeof(times), &n);
+    check("inspect: asking about a process makes no objects",
+          query_system(MX_INFO_OBJECT_STATS, &s1, sizeof(s1), NULL) == MX_OK &&
+          s1.created[MX_OBJ_TYPE_PROCESS] < s0.created[MX_OBJ_TYPE_PROCESS] + 8);
+
+    n = 0;
     mx_handle_record_t *r = find_handle(0, ev, &n);
     check("inspect: an event in the caller's list", r && n >= 5 && r->type == MX_OBJ_TYPE_EVENT &&
           r->koid == iev.koid && r->rights == MX_RIGHTS_EVENT && r->handle_count == 1 &&

@@ -49,7 +49,7 @@ static desktop_listing_t listing;
 /* The directory is read in a thread: a busy disk would stop the whole shell. scan
  * and scan_error belong to that thread, and to the shell while scan_ready is set. */
 static desktop_listing_t scan;
-static int scan_error, scan_ready;
+static int scan_error, scan_ready, scan_reopen;
 static gui_redraw_t redraw = {.full = 1};
 static gui_widgets_t widgets;
 static gui_renderer_t renderer;
@@ -338,23 +338,43 @@ static void show_scan(gui_window_t *desktop) {
     free(previous);
 }
 
+/* The directory stays open between the scans: opening it every second would make a
+ * new kernel object each time. Opened again when its path leads to another one. */
+static DIR *open_directory(void) {
+    static DIR *dir;
+    struct stat now, ours;
+    if(dir && !scan_reopen && stat(directory, &now) == 0 && fstat(dirfd(dir), &ours) == 0 &&
+       now.st_dev == ours.st_dev && now.st_ino == ours.st_ino) {
+        rewinddir(dir);
+        return dir;
+    }
+    if(dir)
+        closedir(dir);
+    scan_reopen = 0;
+    return dir = opendir(directory);
+}
+
 static void read_directory(void) {
-    DIR *dir = opendir(directory);
+    DIR *dir = open_directory();
     scan.count = 0;
     int error = !dir;
     if(dir) {
         struct dirent *entry;
+        int exists = 0;
         errno = 0;
         while((entry = readdir(dir))) {
-            if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+                exists = 1;
                 continue;
+            }
             if(append_item(&scan, dir, entry) < 0) {
                 errno = ENOMEM;
                 break;
             }
+            errno = 0;      /* A link that leads nowhere is an item too. */
         }
-        error = errno != 0;
-        closedir(dir);
+        /* A deleted directory has no "." either; a new one can have its inode number. */
+        error = scan_reopen = errno != 0 || !exists;
     }
     scan_error = error;
     __atomic_store_n(&scan_ready, 1, __ATOMIC_RELEASE);
