@@ -1,7 +1,7 @@
 /*
  * compositor: the window server (protocol: lib/libgui/include/gui.h)
  *
- *   compositor [-r baseline|optimized] [-g on|off] [-t <sec>] [-s <shell>|none] [program ...]
+ *   compositor [-r baseline|optimized] [-g on|off] [-t <sec>] [-s <shell>|caller|none] [program ...]
  *
  * Gets /dev/fb and the input devices from seatd as VT 7 (lib/libseat/include/seat.h:
  * the service "seat" of init's registry; without seatd it opens the devices
@@ -19,7 +19,9 @@
  *    started with a privileged channel: it may draw the desktop and make panels
  *    (anchored to screen edges, no frame, above the windows, an exclusive
  *    zone), watch the window list and activate / minimize / close any window.
- *    When it ends it is started again.
+ *    When it ends it is started again. "caller": the shell is the program that
+ *    started the compositor and has the other end of startup handle 1; the
+ *    compositor ends with that channel (the login screen, core/greeter)
  *    Popups (menus) of any client sit above everything, have the keyboard
  *    while open and go away on a press elsewhere or when another window is
  *    activated (GUI_POPUP_DONE)
@@ -39,7 +41,7 @@
  *  - Alt+Tab: next window (minimized ones too), Alt+F4: close the focused one,
  *    Ctrl+Alt+F1..F12: another VT (the consoles: F1..F6; the compositor stops
  *    drawing until it is shown again), Ctrl+Alt+Backspace: quit (also after
- *    -t seconds)
+ *    -t seconds, and when the shell says so: Log out)
  *  - drag and drop: a client gives what the user drags out of its window as VMOs
  *    (GUI_DRAG_START); the window it is dropped on gets them, no other one sees
  *    more than the names of the kinds. Ctrl: copy, Shift: move, Esc: stop; a
@@ -272,7 +274,7 @@ int main(int argc, char **argv) {
         else if(strcmp(argv[i], "-s") == 0 && *value)
             shell = argv[++i];
         else if(argv[i][0] == '-') {
-            printf("usage: compositor [-r baseline|optimized] [-g on|off] [-t sec] [-s shell|none] "
+            printf("usage: compositor [-r baseline|optimized] [-g on|off] [-t sec] [-s shell|caller|none] "
                    "[program ...]\n");
             return 2;
         } else if(nprog < MAX_START)
@@ -306,13 +308,20 @@ int main(int argc, char **argv) {
         return 1;
     }
     title_load();
-    if(strcmp(shell, "none") != 0)
+    int caller = strcmp(shell, "caller") == 0;
+    if(caller) {
+        mx_handle_t channel = mx_startup_handle(1);
+        if(channel == MX_HANDLE_INVALID || !client_add(channel, 1)) {
+            printf("compositor: -s caller: no channel from the program that started it\n");
+            return 1;
+        }
+    } else if(strcmp(shell, "none") != 0)
         launch_shell(shell);
     for(int i = 0; i < nprog; i++)
         launch_program(programs[i]);
 
     unsigned long end = seconds > 0 ? ticks() + seconds * 1000UL : 0;
-    while(!input.quit) {
+    while(!input.quit && (!caller || clients[0].active)) {
         unsigned long now = ticks();
         // A test (-t) without a shell is over with its programs
         if(end && (now >= end || (strcmp(shell, "none") == 0 && launch_programs_ended())))

@@ -16,7 +16,9 @@ extern "C" {
  *
  * A client connects to the service GUI_SERVICE_NAME of init's registry; the
  * desktop shell gets its privileged channel from the compositor as a startup
- * handle, whose index is in the environment variable GUI_HANDLE_ENV. Every
+ * handle, whose index is in the environment variable GUI_HANDLE_ENV. A program
+ * can be the shell of a compositor it starts itself (compositor -s caller, the
+ * login screen): it keeps the other end of that channel. Every
  * message in both directions is one gui_msg_t; fields not named below are 0.
  * The first request must be GUI_HELLO. A message of another size, with other
  * handles than described or before GUI_HELLO ends the connection.
@@ -102,6 +104,8 @@ typedef struct {
 #define GUI_CAPTURE     13
 /* value: the pointer is drawn over the contents of the window (at first it is) */
 #define GUI_POINTER     14
+/* trusted: the desktop ends (the user logs out). Every client sees its channel close */
+#define GUI_QUIT        19
 
 /* What is about to be dragged as one kind: text = its name, value = bytes, + a VMO with
  * them (READ and DUPLICATE). Once for every kind, then GUI_DRAG_START takes them */
@@ -232,6 +236,9 @@ gui_canvas_t *gui_canvas_from_window(gui_window_t *win);
 
 /* Waits for the compositor's answer. ENOENT: it isn't there (yet) */
 int gui_connect(void);
+/* The same over a channel to a compositor that this program started (compositor
+ * -s caller). It becomes the library's, or is closed */
+int gui_connect_over(mx_handle_t channel);
 void gui_disconnect(void);
 gui_window_t *gui_create(const char *title, int w, int h, int flags);
 /* Privileged surface sized to the screen reported by gui_screen_size(). */
@@ -254,6 +261,7 @@ int gui_minimize(gui_window_t *win);
 /* Whether the mouse pointer is seen over the contents (0: a film on the full screen) */
 int gui_show_pointer(gui_window_t *win, int on);
 int gui_watch_windows(int on);
+int gui_quit(void);             /* GUI_QUIT */
 int gui_manage(uint32_t id, int action);
 /* Trusted: makes keyboard layout `group` active (GUI_LAYOUT tells the watchers) */
 int gui_set_keyboard_layout(int group);

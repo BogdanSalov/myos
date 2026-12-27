@@ -105,7 +105,7 @@ static const char builtin_config[] =
     "      : graphical,console,default,/dev/fb : respawn : seatd\n"
     "      : graphical,console,default,/dev/fb : respawn : consoled\n"
     "      : graphical,console,default,/apps : respawn : appd\n"
-    "      : graphical,/dev/fb          : respawn  : login -a user compositor\n"
+    "      : graphical,/dev/fb          : respawn  : greeter compositor\n"
     "ttyS0 : graphical,console,default,!/dev/fb : respawn : login\n"
     "ttyS0 : graphical,console,default  : fallback : login\n"
     "console : single                   : respawn  : sh\n"

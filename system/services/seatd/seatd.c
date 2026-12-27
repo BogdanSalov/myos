@@ -24,7 +24,8 @@
  * Ctrl+Alt+F1..F12 switches: seatd sees every key before the session and
  * keeps those. When the session shown goes away (its channel closes), VT 1
  * (or the lowest one left) comes back; with no session at all the kernel's
- * console shows.
+ * console shows. After the desktop its last picture stays for a moment: the
+ * next one (login screen, desktop) takes its place without the consoles between.
  */
 
 #include <stdio.h>
@@ -43,6 +44,7 @@
 
 #define MAX_CLIENTS 8
 #define ACK_WAIT    500     // ms a session gets to stop drawing
+#define DESKTOP_GAP 1000    // ms the next desktop gets to come
 
 // Rights of the device handles a session gets
 #define RIGHTS_FB    (MX_RIGHT_READ | MX_RIGHT_WRITE | MX_RIGHTS_FD)
@@ -63,6 +65,8 @@ typedef struct client {
 static client_t clients[MAX_CLIENTS];
 static int active = -1;     // the client shown
 static int active_vt = 0;
+static int held_fb = -1;    // the open of a desktop that ended: still the master, nobody draws
+static unsigned long held_until;
 static mx_handle_t devs[NDEVS];     // our connections to the kernel's devices
 static keymap_t km;                 // Ctrl and Alt held
 
@@ -200,6 +204,7 @@ static void switch_to(int vt) {
     int bits = 0;
     if(c->fb >= 0 && ioctl(c->fb, FBIO_SET_MASTER, 0) == 0)
         add_device(c->fb, RIGHTS_FB, SEAT_DEV_FB, hv, &n, &bits);
+    close_fd(&held_fb);
     add_input(c, DEV_KBD, SEAT_DEV_KBD, hv, &n, &bits);
     add_input(c, DEV_MOUSE, SEAT_DEV_MOUSE, hv, &n, &bits);
     active = o;
@@ -210,7 +215,7 @@ static void switch_to(int vt) {
 
 // The VT to show when nothing is shown: 1 if someone has it, else the lowest one
 static void show_something() {
-    if(active >= 0)
+    if(active >= 0 || (held_fb >= 0 && ticks() < held_until))
         return;
     for(int vt = 1; vt <= SEAT_MAX_VT; vt++) {
         if(owner(vt) >= 0) {
@@ -218,6 +223,7 @@ static void show_something() {
             return;
         }
     }
+    close_fd(&held_fb);
 }
 
 static void drop_client(int i) {
@@ -225,6 +231,12 @@ static void drop_client(int i) {
     if(c->ch == MX_HANDLE_INVALID)
         return;
     revoke(c);
+    if(active == i && c->first == SEAT_DESKTOP_VT) {
+        close_fd(&held_fb);
+        held_fb = c->fb;
+        held_until = ticks() + DESKTOP_GAP;
+        c->fb = -1;
+    }
     close_fd(&c->fb);
     mx_handle_close(c->ch);
     c->ch = MX_HANDLE_INVALID;
@@ -434,7 +446,8 @@ int main() {
                 mx_waitset_add(&ws, clients[i].ch, MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
         mx_wait_result_t res[1 + NDEVS + MAX_CLIENTS];
         uint32_t n = 0;
-        mx_waitset_wait(&ws, MX_TIME_INFINITE, res, 1 + NDEVS + MAX_CLIENTS, &n);
+        unsigned long now = ticks();
+        mx_waitset_wait(&ws, held_fb < 0 ? MX_TIME_INFINITE : MX_MSEC(held_until > now ? held_until - now : 0), res, 1 + NDEVS + MAX_CLIENTS, &n);
         if(mx_object_wait_one(svc, MX_SIGNAL_PEER_CLOSED, 0, NULL) == MX_OK &&
            mx_object_wait_one(svc, MX_SIGNAL_READABLE, 0, NULL) != MX_OK) {
             fprintf(stderr, "seatd: init closed the registry\n");

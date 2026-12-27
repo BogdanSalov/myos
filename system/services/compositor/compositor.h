@@ -223,7 +223,7 @@ typedef struct {
     int grab;                   // a button was pressed in this window, -1
     int hover;                  // the pointer is over its contents, -1
     unsigned long pressed;      // ticks() of the last key or button press
-    int quit;                   // Ctrl+Alt+Backspace
+    int quit;                   // Ctrl+Alt+Backspace, GUI_QUIT
 } input_state_t;
 extern input_state_t input;
 
