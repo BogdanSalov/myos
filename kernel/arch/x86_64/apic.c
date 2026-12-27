@@ -151,6 +151,7 @@ static uint8_t vec_kind[256];
 static uint8_t vec_masked[256];
 static uint32_t vec_gsi[256];
 static int vec_cpu[256];        // cpu_t id (0: the boot CPU)
+static int vec_home[256];       // irq_set_home: cpu_t id + 1 (0: any CPU)
 static int balancing = 0;           // irq_balance ran: new vectors take the next CPU
 static int balance_next = 0;        // index in balance_order of the next one
 static int balance_order[255]; // CPU ids: one per physical core first, then their siblings
@@ -166,10 +167,12 @@ static uint8_t irq_cpu_apic(int cpu) {
     return irq_cpu_reachable(c) ? (uint8_t) c->apic_id : (uint8_t) bsp_id;
 }
 
-// The next CPU for a new device vector (ioapic_lock held)
-static int next_balance_cpu() {
+// The CPU for a device vector: its home, else the next one (ioapic_lock held)
+static int next_balance_cpu(uint8_t vector) {
     if(!balancing || balance_n == 0)
         return 0;
+    if(vec_home[vector] && irq_cpu_reachable(get_cpu(vec_home[vector] - 1)))
+        return vec_home[vector] - 1;
     int cpu = balance_order[balance_next % balance_n];
     balance_next++;
     return cpu;
@@ -190,7 +193,7 @@ static void route_mode(uint32_t gsi, uint8_t vector, int delivery, int active_lo
         if(vec_kind[vector] != VEC_PIN || vec_gsi[vector] != gsi) {
             vec_kind[vector] = VEC_PIN;
             vec_gsi[vector] = gsi;
-            vec_cpu[vector] = next_balance_cpu();
+            vec_cpu[vector] = next_balance_cpu(vector);
         }
         vec_masked[vector] = masked;
         dest = irq_cpu_apic(vec_cpu[vector]);
@@ -232,6 +235,12 @@ int irq_set_cpu(uint8_t vector, int cpu) {
     return r;
 }
 
+void irq_set_home(uint8_t vector, int cpu) {
+    uint64_t flags = spin_lock_irqsave(&ioapic_lock);
+    vec_home[vector] = cpu + 1;
+    spin_unlock_irqrestore(&ioapic_lock, flags);
+}
+
 int irq_get_cpu(uint8_t vector) {
     if(!enabled || vec_kind[vector] == VEC_NONE || vec_masked[vector])
         return -1;
@@ -241,7 +250,7 @@ int irq_get_cpu(uint8_t vector) {
 uint8_t irq_vector_apic(uint8_t vector) {
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     if(vec_kind[vector] != VEC_MSI)
-        vec_cpu[vector] = next_balance_cpu();
+        vec_cpu[vector] = next_balance_cpu(vector);
     uint8_t apic = irq_cpu_apic(vec_cpu[vector]);
     spin_unlock_irqrestore(&ioapic_lock, flags);
     return apic;
@@ -285,7 +294,7 @@ void irq_balance() {
     for(int v = 0; v < 256; v++) {
         if(vec_kind[v] == VEC_NONE || vec_masked[v])
             continue;
-        if(retarget(v, next_balance_cpu()) == 0)
+        if(retarget(v, next_balance_cpu(v)) == 0)
             moved++;
     }
     spin_unlock_irqrestore(&ioapic_lock, flags);
@@ -455,6 +464,7 @@ void irq_free_vector(uint8_t vector) {
         return;
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     vec_kind[vector] = VEC_NONE;
+    vec_home[vector] = 0;
     msi_used[vector - IRQ_MSI_FIRST] = 0;
     spin_unlock_irqrestore(&ioapic_lock, flags);
 }
