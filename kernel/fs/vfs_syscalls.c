@@ -17,7 +17,6 @@
 #include <proc/fd.h>
 #include <proc/subject.h>
 #include <proc/signal.h>
-#include <mm/paging.h>
 #include <mm/kheap.h>
 #include <mm/uaccess.h>
 #include <arch/x86_64/clock.h>
@@ -36,19 +35,12 @@ static process_t *cur() {
     return get_cur_proc();
 }
 
-static int buf_ok(uint64_t p, uint64_t len, int write) {
-    return vmm_user_ok(proc_pdir(cur()), p, len, write);
-}
-
 /**
  * Copies a path of the program into buf (VFS_PATH_LEN bytes). 0 or -errno
  */
 static int copy_path(uint64_t upath, char *buf) {
-    size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) upath, VFS_PATH_LEN);
-    if(len == 0)
-        return buf_ok(upath, 1, 0) ? -ENAMETOOLONG : -EFAULT;
-    memcpy(buf, (char *) upath, len);
-    return 0;
+    int64_t len = copy_from_user_string(buf, (const char *) upath, VFS_PATH_LEN);
+    return len < 0 ? (int) len : 0;
 }
 
 // at_path results
@@ -138,9 +130,10 @@ uint64_t sys_memfd_create(uint64_t uname, uint64_t flags) {
     static uint32_t counter;
     if(flags & ~(uint64_t) (MFD_CLOEXEC | MFD_ALLOW_SEALING))
         return E(EINVAL);
-    size_t len = vmm_user_str_ok(proc_pdir(cur()), (char *) uname, 250);
-    if(len == 0)
-        return buf_ok(uname, 1, 0) ? E(EINVAL) : E(EFAULT);
+    char name[250];
+    int64_t len = copy_from_user_string(name, (const char *) uname, sizeof(name));
+    if(len < 0)
+        return len == -EFAULT ? E(EFAULT) : E(EINVAL);
     char path[64];
     for(int tries = 0; tries < 16; tries++) {
         uint32_t n = __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED);
@@ -220,12 +213,9 @@ static void fill_stat(vfs_stat_t *vs, struct stat *st) {
 }
 
 static uint64_t put_stat(vfs_stat_t *vs, uint64_t ust) {
-    if(!buf_ok(ust, sizeof(struct stat), 1))
-        return E(EFAULT);
     struct stat st;
     fill_stat(vs, &st);
-    memcpy((void *) ust, &st, sizeof(st));
-    return 0;
+    return R(copy_to_user((void *) ust, &st, sizeof(st)));
 }
 
 /* 5: fstat(fd, struct stat *) */
@@ -335,7 +325,7 @@ uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count) {
     }
     if(count > 0x7FFFFFFF)
         count = 0x7FFFFFFF;
-    if(!buf_ok(ubuf, count, 1)) {
+    if(!user_ok((void *) ubuf, count, 1)) {
         fd_put(f);
         return E(EFAULT);
     }
@@ -344,6 +334,10 @@ uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count) {
     uint64_t done = 0;
     int64_t res = 0;
     vfs_dirent_t e;
+    union {                     // one record
+        struct linux_dirent64 d;
+        char bytes[sizeof(struct linux_dirent64) + sizeof(e.name) + 8];
+    } rec;
     while(1) {
         int r = vfs_readdir_file(f, pos, &e);
         if(r < 0) {
@@ -359,13 +353,17 @@ uint64_t sys_getdents64(uint64_t fd, uint64_t ubuf, uint64_t count) {
                 res = -EINVAL;      // the buffer can't hold one record
             break;
         }
-        struct linux_dirent64 *d = (struct linux_dirent64 *) (ubuf + done);
+        struct linux_dirent64 *d = &rec.d;
         d->d_ino = e.ino;
         d->d_off = e.next;
         d->d_reclen = reclen;
         d->d_type = (e.mode >> 12) & 15;        // IFTODT: S_IFDIR -> DT_DIR...
-        memcpy(d->d_name, e.name, nlen + 1);
-        memset(d->d_name + nlen + 1, 0, reclen - head - nlen - 1);
+        memcpy(rec.bytes + head, e.name, nlen + 1);
+        memset(rec.bytes + head + nlen + 1, 0, reclen - head - nlen - 1);
+        if(copy_to_user((void *) (ubuf + done), &rec, reclen) < 0) {
+            res = -EFAULT;
+            break;
+        }
         done += reclen;
         pos = e.next;
     }
@@ -510,62 +508,73 @@ uint64_t sys_sync(void) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Scatter/gather and positioned I/O                                         */
+/* Reading and writing                                                       */
 /* ------------------------------------------------------------------------- */
 
 #define IO_MAX  0x7FFFF000ULL       // Linux MAX_RW_COUNT: longer requests are cut
 
 /*
- * The iovec array of the program: checked (readable, every buffer mapped with
- * the access the call needs) and the total length cut to IO_MAX. 0 or -errno
- */
-static int iov_check(uint64_t uiov, uint64_t cnt, int write_to_user) {
-    if(cnt > UIO_MAXIOV)
-        return -EINVAL;
-    if(cnt && !buf_ok(uiov, cnt * sizeof(struct iovec), 0))
-        return -EFAULT;
-    const struct iovec *iov = (const struct iovec *) uiov;
-    uint64_t total = 0;
-    for(uint64_t i = 0; i < cnt; i++) {
-        uint64_t len = iov[i].iov_len;
-        if((int64_t) len < 0 || total + len < total)
-            return -EINVAL;
-        total += len;
-        if(len && !buf_ok((uint64_t) iov[i].iov_base, len, write_to_user))
-            return -EFAULT;
-    }
-    return 0;
-}
-
-/*
- * One pass over the buffers: stops at the first short transfer (a terminal line,
- * what a pipe holds) like Linux, so a read never waits for more once it has data.
- * pos < 0: at the file position, else at pos (pread/pwrite). Bytes, or -errno if
+ * read, write and their relatives: the data goes through a kernel buffer, the files
+ * never see the program's memory. Stops at the first short transfer (a terminal line,
+ * what a pipe holds) like Linux; a stream (pipe, terminal, socket) is read once, as
+ * the next read could wait although there is data already.
+ * pos < 0: at the file position, else at pos (pread, pwrite). Bytes, or -errno if
  * nothing was transferred
  */
-static int64_t iov_io(vfile_t *f, uint64_t uiov, uint64_t cnt, int64_t pos, int writing) {
-    const struct iovec *iov = (const struct iovec *) uiov;
-    uint64_t done = 0;
-    for(uint64_t i = 0; i < cnt && done < IO_MAX; i++) {
-        uint64_t len = iov[i].iov_len;
-        if(len == 0)
-            continue;
-        if(len > IO_MAX - done)
-            len = IO_MAX - done;
-        void *buf = iov[i].iov_base;
-        int64_t r;
-        if(pos < 0)
-            r = writing ? vfs_write(f, buf, len) : vfs_read(f, buf, len);
-        else
-            r = writing ? vfs_pwrite(f, buf, (uint64_t) pos + done, len)
-                        : vfs_pread(f, buf, (uint64_t) pos + done, len);
-        if(r < 0)
-            return done ? (int64_t) done : r;
-        done += r;
-        if((uint64_t) r < len)
+static int64_t user_io(vfile_t *f, uiov_t *data, int64_t pos, int writing) {
+    uint64_t total = data->total < IO_MAX ? data->total : IO_MAX;
+    uint64_t done = 0, n;
+    int64_t r;
+    ubuf_t b;
+    if(ubuf_get(&b, total) < 0)
+        return -ENOMEM;
+    do {
+        n = total - done < b.size ? total - done : b.size;
+        if(writing && (r = uiov_copy(data, b.data, n, 0)) < 0)
             break;
-    }
-    return (int64_t) done;
+        if(pos < 0)
+            r = writing ? vfs_write(f, b.data, n) : vfs_read(f, b.data, n);
+        else
+            r = writing ? vfs_pwrite(f, b.data, (uint64_t) pos + done, n)
+                        : vfs_pread(f, b.data, (uint64_t) pos + done, n);
+        if(r <= 0)
+            break;
+        // (unmapped by another thread since the check: the position has moved all the same)
+        int64_t e = writing ? 0 : uiov_copy(data, b.data, (uint64_t) r, 1);
+        if(e < 0) {
+            r = e;
+            break;
+        }
+        done += r;
+        if((uint64_t) r < n || (!writing && f->vn->fops->stream))
+            break;
+        if(writing && done < total)
+            vfs_let_others(f);
+    } while(done < total);
+    ubuf_put(&b);
+    return done ? (int64_t) done : r;
+}
+
+static uint64_t buffer_io(uint64_t fd, uint64_t buf, uint64_t n, int64_t pos, int writing) {
+    vfile_t *f = fd_get(cur(), (int) fd);
+    if(f == NULL)
+        return E(EBADF);
+    uiov_t data;
+    int64_t r = uiov_init_one(&data, buf, n, !writing);
+    if(r == 0)
+        r = user_io(f, &data, pos, writing);
+    fd_put(f);
+    return R(r);
+}
+
+/* 0: read(fd, buf, count) */
+uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t n) {
+    return n > 0x7FFFFFFF ? E(EINVAL) : buffer_io(fd, buf, n, -1, 0);
+}
+
+/* 1: write(fd, buf, count) */
+uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t n) {
+    return n > 0x7FFFFFFF ? E(EINVAL) : buffer_io(fd, buf, n, -1, 1);
 }
 
 static uint64_t vector_io(uint64_t fd, uint64_t uiov, uint64_t cnt, int64_t pos, int writing) {
@@ -574,10 +583,14 @@ static uint64_t vector_io(uint64_t fd, uint64_t uiov, uint64_t cnt, int64_t pos,
     vfile_t *f = fd_get(cur(), (int) fd);
     if(f == NULL)
         return E(EBADF);
-    int r = iov_check(uiov, cnt, !writing);
-    int64_t res = r < 0 ? r : iov_io(f, uiov, cnt, pos, writing);
+    uiov_t data;
+    int64_t r = uiov_init(&data, uiov, cnt, !writing);
+    if(r == 0) {
+        r = user_io(f, &data, pos, writing);
+        uiov_free(&data);
+    }
     fd_put(f);
-    return R(res);
+    return R(r);
 }
 
 /* 19: readv(fd, iov, iovcnt) */
@@ -635,18 +648,7 @@ uint64_t sys_pwritev2(uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t off, uin
 static uint64_t positioned_io(uint64_t fd, uint64_t buf, uint64_t n, uint64_t off, int writing) {
     if((int64_t) off < 0)
         return E(EINVAL);
-    vfile_t *f = fd_get(cur(), (int) fd);
-    if(f == NULL)
-        return E(EBADF);
-    if(n > IO_MAX)
-        n = IO_MAX;
-    int64_t r;
-    if(n && !buf_ok(buf, n, !writing))
-        r = -EFAULT;
-    else
-        r = writing ? vfs_pwrite(f, (void *) buf, off, n) : vfs_pread(f, (void *) buf, off, n);
-    fd_put(f);
-    return R(r);
+    return buffer_io(fd, buf, n < IO_MAX ? n : IO_MAX, (int64_t) off, writing);
 }
 
 /* 17: pread64(fd, buf, count, offset) */
@@ -759,7 +761,7 @@ static int at_exists(uint64_t dirfd, uint64_t path, uint64_t flags) {
 uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t size) {
     if((int64_t) size <= 0)
         return E(EINVAL);
-    if(!buf_ok(buf, size, 1))
+    if(!user_ok((void *) buf, size, 1))
         return E(EFAULT);
     char abs[VFS_PATH_LEN], target[VFS_PATH_LEN];
     int r = at_path((int) dirfd, path, abs, 0);
@@ -770,8 +772,7 @@ uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t si
     uint64_t len = strlen(target);
     if(len > size)
         len = size;
-    memcpy((void *) buf, target, len);
-    return len;
+    return copy_to_user((void *) buf, target, len) < 0 ? E(EFAULT) : len;
 }
 
 /* 266: symlinkat(target, dirfd, path) */

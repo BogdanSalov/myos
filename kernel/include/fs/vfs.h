@@ -157,7 +157,8 @@ typedef struct file_ops {
     // After close, without the lock of the mount: for what may close other files
     // (f->vn is no longer there). Optional
     void (*released) (struct vfile *f);
-    // Device control: arg is a pointer of the program (check it with vmm_user_ok)
+    // Device control: arg is a pointer of the program (copy_from_user, copy_to_user);
+    // everything else gets kernel memory
     int (*ioctl) (struct vfile *f, uint64_t req, void *arg);           // optional: ENOTTY
     // Device memory for mmap: *phys gets the physical address of the bytes
     // [off, off + len) (contiguous), *wc 1 for write combining (else uncached)
@@ -321,6 +322,7 @@ vfile_t *vfs_dup(vfile_t *f);
 vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err);   // mode: VFS_READ / VFS_WRITE
 int64_t vfs_read(vfile_t *f, void *buf, uint64_t n);
 int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n);
+void vfs_let_others(vfile_t *f);        // between two writes of a long one
 int64_t vfs_seek(vfile_t *f, int64_t off, int whence);
 uint64_t vfs_fsize(vfile_t *f);
 // At an offset, the position doesn't change (mmap of files)

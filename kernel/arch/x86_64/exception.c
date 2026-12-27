@@ -52,34 +52,30 @@ void exception_handler(struct regs *r) {
     if(!user && !sched_on)
         goto report;
 
+    // The kernel touches a program's memory only in the copy of arch_uaccess_copy.
+    // Anywhere else it is a bug: reported, although the page may be there
+    uintptr_t fixup = this_cpu_read(uaccess_fixup);
+    int in_copy = !user && fixup && r->rip >= this_cpu_read(uaccess_start) && r->rip < this_cpu_read(uaccess_end);
+
     // The program (or the kernel for it, in a system call) touched memory it has
     // that is not mapped yet, or writes to a page still read only, such as a
     // copy-on-write one (after fork): mapped now, try again
-    if(r->int_no == 14 && get_cr2() < USER_SPACE_END && (!(r->error & 1) || (r->error & 2)) &&
+    if(r->int_no == 14 && (user || in_copy) && get_cr2() < USER_SPACE_END && (!(r->error & 1) || (r->error & 2)) &&
        mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
         return;
     /*
      * A fault in the actual copy_{to,from}_user instruction range is an
-     * invalid user buffer, not a fatal kernel bug. After the cases above: the
+     * invalid user buffer, not a fatal kernel bug. After the case above: the
      * buffer was checked, but a fork in another thread may have made its page
-     * copy-on-write since. Restrict the fixup to that range so an unrelated interrupt-handler fault cannot consume it.
+     * copy-on-write since, or another thread unmapped it.
      */
-    if(!user && r->int_no == 14) {
-        uintptr_t rip = (uintptr_t) r->rip;
-        uintptr_t start = this_cpu_read(uaccess_start);
-        uintptr_t end = this_cpu_read(uaccess_end);
-        uintptr_t fixup = this_cpu_read(uaccess_fixup);
-        if(fixup && start && end > start && rip >= start && rip < end &&
-           get_cr2() >= USER_SPACE_START && get_cr2() < USER_SPACE_END) {
-            this_cpu_write(uaccess_fixup, 0);
-            this_cpu_write(uaccess_start, 0);
-            this_cpu_write(uaccess_end, 0);
-            if(vmm_smap_active())
-                asm volatile("clac" ::: "memory");
-            r->rflags &= ~(1ULL << 18);  // do not restore AC from the fault frame
-            r->rip = fixup;
-            return;
-        }
+    if(in_copy && r->int_no == 14 && get_cr2() >= USER_SPACE_START && get_cr2() < USER_SPACE_END) {
+        this_cpu_write(uaccess_fixup, 0);
+        this_cpu_write(uaccess_start, 0);
+        this_cpu_write(uaccess_end, 0);
+        r->rflags &= ~(1ULL << 18);     // do not restore AC from the fault frame
+        r->rip = fixup;
+        return;
     }
     
     // A program error is a signal: the program may catch it

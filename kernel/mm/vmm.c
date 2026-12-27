@@ -37,25 +37,3 @@ int vmm_user_ok(page_dir_t *pdir, vmm_addr_t addr, size_t len, int write) {
     }
     return 1;
 }
-
-/**
- * Checks a string passed by a program: returns its length + 1, or 0 if it is not
- * readable or longer than max - 1 characters
- */
-size_t vmm_user_str_ok(page_dir_t *pdir, char *str, size_t max) {
-    vmm_addr_t a = (vmm_addr_t) str;
-    if(pdir == NULL || a < USER_SPACE_START || a >= USER_SPACE_END)
-        return 0;
-    for(size_t i = 0; i < max; i++) {
-        vmm_addr_t cur = a + i;
-        if(cur >= USER_SPACE_END)
-            return 0;
-        if(i == 0 || (cur & (PAGE_SIZE - 1)) == 0) {
-            if(!vmm_user_ok(pdir, cur, 1, 0))
-                return 0;
-        }
-        if(str[i] == 0)
-            return i + 1;
-    }
-    return 0;
-}

@@ -195,7 +195,6 @@ static int64_t inet_recvmsg(socket_t *s, sock_msg_t *m, int flags) {
             return -EAGAIN;         // SO_RCVTIMEO ran out
         }
     }
-    // Copied under the lock: the buffers were checked by the system call
     netbuf_t *nb = sk->rxq.head;
     uint64_t room = iov_total(m->iov, m->niov);
     uint64_t n = iov_to(m->iov, m->niov, nb->data, nb->len);

@@ -25,6 +25,7 @@
 #include <mm/mmap.h>
 #include <mm/paging.h>
 #include <mm/kheap.h>
+#include <mm/uaccess.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <shared/sys/mman.h>
@@ -268,6 +269,30 @@ static int get_vmo(uint64_t h, uint32_t need, vmo_t **v, uint32_t *rights) {
     return r;
 }
 
+// [off, off + n) of the object from or to the program: how many bytes, or -errno
+static int64_t copy_pages(memobj_t *m, uint64_t buf, uint64_t off, uint64_t n, int write) {
+    ubuf_t b;
+    if(ubuf_get(&b, n) < 0)
+        return -ENOMEM;
+    uint64_t done = 0;
+    int64_t r = 0;
+    while(done < n) {
+        uint64_t k = n - done < b.size ? n - done : b.size;
+        if(write && (r = copy_from_user(b.data, (void *) (buf + done), k)) < 0)
+            break;
+        uint64_t got = write ? memobj_write(m, b.data, off + done, k) : memobj_read(m, b.data, off + done, k);
+        if(!write && (r = copy_to_user((void *) (buf + done), b.data, got)) < 0)
+            break;
+        done += got;
+        if(got < k) {
+            r = -ENOMEM;
+            break;
+        }
+    }
+    ubuf_put(&b);
+    return done ? (int64_t) done : r;
+}
+
 static uint64_t vmo_rw(uint64_t h, uint64_t buf, uint64_t off, uint64_t len, int write) {
     vmo_t *v;
     int r = get_vmo(h, write ? H_RIGHT_WRITE : H_RIGHT_READ, &v, NULL);
@@ -279,13 +304,10 @@ static uint64_t vmo_rw(uint64_t h, uint64_t buf, uint64_t off, uint64_t len, int
         done = -EINVAL;         // registers: only mapped
     else if(n == 0)
         done = (write && len && off >= v->m->size) ? -EFBIG : 0;
-    else if(!vmm_user_ok(proc_pdir(get_cur_proc()), buf, n, !write))
+    else if(!user_ok((void *) buf, n, !write))
         done = -EFAULT;
-    else {
-        done = (int64_t) (write ? memobj_write(v->m, (void *) buf, off, n) : memobj_read(v->m, (void *) buf, off, n));
-        if(done == 0)
-            done = -ENOMEM;
-    }
+    else
+        done = copy_pages(v->m, buf, off, n, write);
     kobj_put(&v->obj);
     return (uint64_t) done;
 }
@@ -305,10 +327,7 @@ uint64_t sys_vmo_get_size(uint64_t h, uint64_t usize) {
         return (uint64_t) (int64_t) r;
     uint64_t size = v->m->size;
     kobj_put(&v->obj);
-    if(!vmm_user_ok(proc_pdir(get_cur_proc()), usize, sizeof(size), 1))
-        return (uint64_t) -EFAULT;
-    memcpy((void *) usize, &size, sizeof(size));
-    return 0;
+    return (uint64_t) (int64_t) copy_to_user_u64((uint64_t *) usize, size);
 }
 
 uint64_t sys_vmo_create_child(uint64_t h, uint64_t options, uint64_t off, uint64_t len) {

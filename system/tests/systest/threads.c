@@ -13,7 +13,10 @@
 #include <sys/random.h>
 #include <time.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/wait.h>
@@ -631,6 +634,43 @@ static int mm_cow() {
     return mm_failed;
 }
 
+// Unmaps and maps again the buffer that the system calls of the other thread use
+static void *mm_remapper(void *arg) {
+    for(int round = 0; !mm_stop; round++) {
+        munmap(arg, 8 * 4096);
+        if(mmap(arg, 8 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+            mm_failed = 1;
+        for(volatile int i = 0; i < round % 40 * 2000; i++)
+            ;
+    }
+    return NULL;
+}
+
+static int mm_syscalls() {
+    size_t n = 8 * 4096;
+    char *buf = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int zero = open("/dev/zero", O_RDONLY), p[2], s[2];
+    int file = open("/tmp/mm-syscalls", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    pipe2(p, O_NONBLOCK);
+    socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, s);
+    pthread_t t;
+    pthread_create(&t, NULL, mm_remapper, buf);
+    for(long end = now_ms() + 1500, i = 0; now_ms() < end; i++) {
+        long r[] = {
+            read(zero, buf, n), pwrite(file, buf, n, 0), pread(file, buf, n, 0),
+            write(p[1], buf, n), read(p[0], buf, n), send(s[0], buf, n, 0), recv(s[1], buf, n, 0),
+            poll((struct pollfd *) (buf + i % 8 * 4096), 4, 0),
+        };
+        // The data, or an error: any but a hang or a panic of the kernel
+        for(unsigned k = 0; k < sizeof(r) / sizeof(r[0]); k++)
+            mm_failed |= r[k] < -1 || r[k] > (long) n;
+    }
+    mm_stop = 1;
+    pthread_join(t, NULL);
+    unlink("/tmp/mm-syscalls");
+    return mm_failed;
+}
+
 static int mm_child(int (*part)()) {
     int pid = fork();
     if(pid == 0) {
@@ -646,6 +686,7 @@ static void test_mm_races() {
         return;
     check("fork while other threads write: no write is lost, no EFAULT", mm_child(mm_fork) == 0);
     check("munmap during copy-on-write faults: no page comes back", mm_child(mm_cow) == 0);
+    check("munmap of the buffer of a system call that runs: at most EFAULT", mm_child(mm_syscalls) == 0);
     if(cpus > 2)
         check("munmap by a thread that changes CPUs: no stale TLB entry", mm_child(mm_unmap) == 0);
 }

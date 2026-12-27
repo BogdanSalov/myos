@@ -26,6 +26,7 @@
 #include <proc/signal.h>
 #include <mm/paging.h>
 #include <mm/memory.h>
+#include <mm/uaccess.h>
 #include <shared/errno.h>
 #include <shared/sched.h>
 #include <drivers/pit.h>
@@ -102,7 +103,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
                      CLONE_CHILD_CLEARTID | CLONE_DETACHED | CLONE_CHILD_SETTID | CLONE_VFORK;
     if(flags & ~known)
         return -EINVAL;
-    if((flags & CLONE_PARENT_SETTID) && ((ptid & 3) || !vmm_user_ok(proc_pdir(p), ptid, sizeof(int), 1)))
+    if((flags & CLONE_PARENT_SETTID) && ((ptid & 3) || !user_ok((void *) ptid, sizeof(int), 1)))
         return -EFAULT;
     if(stack >= USER_SPACE_END)
         return -EINVAL;
@@ -118,7 +119,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
             return -EINVAL;
         int pid = proc_fork(r, stack, 1);
         if(pid > 0 && (flags & CLONE_PARENT_SETTID))
-            *(int *) ptid = pid;
+            copy_to_user_int((int *) ptid, pid);
         if(pid > 0)
             proc_vfork_wait(pid);
         return pid;
@@ -131,7 +132,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
             return -EINVAL;
         int pid = proc_fork(r, stack, 0);
         if(pid > 0 && (flags & CLONE_PARENT_SETTID))
-            *(int *) ptid = pid;
+            copy_to_user_int((int *) ptid, pid);
         return pid;
     }
     
@@ -143,7 +144,7 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
         return -EINVAL;
     if((flags & CLONE_SETTLS) && tls >= USER_SPACE_END)
         return -EPERM;
-    if((flags & CLONE_CHILD_SETTID) && ((ctid & 3) || !vmm_user_ok(proc_pdir(p), ctid, sizeof(int), 1)))
+    if((flags & CLONE_CHILD_SETTID) && ((ctid & 3) || !user_ok((void *) ctid, sizeof(int), 1)))
         return -EFAULT;
     
     // Exited threads of this process go now (their kernel stacks)
@@ -156,9 +157,9 @@ int proc_clone(struct regs *r, uint64_t flags, uint64_t stack, uint64_t ptid, ui
         t->fs_base = tls;
     t->clear_tid = (flags & CLONE_CHILD_CLEARTID) ? ctid : 0;
     if(flags & CLONE_PARENT_SETTID)
-        *(int *) ptid = t->pid;
+        copy_to_user_int((int *) ptid, t->pid);
     if(flags & CLONE_CHILD_SETTID)
-        *(int *) ctid = t->pid;
+        copy_to_user_int((int *) ctid, t->pid);
     
     int tid = t->pid;
     if(!sched_add_thread(t)) {

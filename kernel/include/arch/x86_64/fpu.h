@@ -36,9 +36,9 @@ void fpu_copy_initial(void *state);
 
 // The state in a signal frame (Linux layout, uc_mcontext.fpstate)
 uint64_t fpu_frame_size();
-void fpu_frame_save(void *to);  // the registers of this thread, to checked user memory
+int fpu_frame_save(void *to);   // the registers of this thread, to user memory; 0: can't be written
 // Loads them from the program's frame; 0 if it isn't readable
-int fpu_frame_restore(page_dir_t *dir, uint64_t from);
+int fpu_frame_restore(uint64_t from);
 
 // state: a whole state made before (XSAVE leaves a part of the header as it is)
 static inline void fpu_save(void *state) {

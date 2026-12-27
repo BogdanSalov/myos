@@ -342,10 +342,6 @@ void task_spawn_done(task_spawn_t *s) {
 
 /* ---- System calls ---- */
 
-static int user_ok(uint64_t addr, size_t len, int write) {
-    return vmm_user_ok(proc_pdir(get_cur_proc()), addr, len, write);
-}
-
 process_t *task_process(kobject_t *o) {
     uint64_t f = sched_lock_irqsave();
     process_t *p = PO(o)->p;
@@ -472,10 +468,8 @@ uint64_t sys_startup_handles(uint64_t out, uint64_t max) {
     process_t *me = get_cur_proc();
     int n = me->h_startup_n;
     uint64_t copy = (uint64_t) n < max ? (uint64_t) n : max;
-    if(copy && !user_ok(out, copy * sizeof(int32_t), 1))
+    if(copy_to_user((void *) out, me->h_startup, copy * sizeof(int32_t)) < 0)
         return (uint64_t) -EFAULT;
-    if(copy)
-        memcpy((void *) out, me->h_startup, copy * sizeof(int32_t));
     return (uint64_t) n;
 }
 
@@ -484,7 +478,7 @@ uint64_t sys_startup_handles(uint64_t out, uint64_t max) {
 uint64_t sys_process_create(uint64_t uargs, uint64_t uout) {
     process_t *me = get_cur_proc();
     h_process_create_args_t a;
-    if(copy_from_user(&a, (void *) uargs, sizeof(a)) < 0 || !user_ok(uout, 2 * sizeof(int32_t), 1))
+    if(copy_from_user(&a, (void *) uargs, sizeof(a)) < 0 || !user_ok((void *) uout, 2 * sizeof(int32_t), 1))
         return (uint64_t) -EFAULT;
     if(a.size != sizeof(a) || a.flags || a.reserved)
         return (uint64_t) -EINVAL;

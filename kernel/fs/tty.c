@@ -43,6 +43,7 @@
 #include <fs/pty.h>
 #include <mm/kheap.h>
 #include <mm/memory.h>
+#include <mm/uaccess.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/signal.h>
@@ -582,12 +583,14 @@ int tty_poll(tty_t *t) {
     return ev;
 }
 
-static int user_buf(void *arg, uint64_t len, int write) {
-    process_t *me = get_cur_proc();
-    return me && vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, len, write);
-}
-
 int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
+    // What arg points to: copied in before the lock, or out after it
+    union {
+        struct termios tio;
+        struct winsize ws;
+        int n;
+    } u;
+    uint64_t in = 0, out = 0;
     process_t *me = get_cur_proc();
     int r = 0, sig = 0, sig_pgid = 0;
     if(req == TIOCCONS && !subject_privileged(H_SUBJECT_PRIV_CONSOLE))
@@ -599,25 +602,19 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
         case TIOCGSID:
         case FIONREAD:
         case TIOCOUTQ:
-        case TIOCGPTN: {
-            uint64_t len = req == TCGETS ? sizeof(struct termios) : req == TIOCGWINSZ ? sizeof(struct winsize) : sizeof(int);
-            if(!user_buf(arg, len, 1))
-                return -EFAULT;
+        case TIOCGPTN:
+            out = req == TCGETS ? sizeof(u.tio) : req == TIOCGWINSZ ? sizeof(u.ws) : sizeof(u.n);
             break;
-        }
         case TCSETS:
         case TCSETSW:
         case TCSETSF:
-            if(!user_buf(arg, sizeof(struct termios), 0))
-                return -EFAULT;
+            in = sizeof(u.tio);
             break;
         case TIOCSWINSZ:
-            if(!user_buf(arg, sizeof(struct winsize), 0))
-                return -EFAULT;
+            in = sizeof(u.ws);
             break;
         case TIOCSPGRP:
-            if(!user_buf(arg, sizeof(int), 0))
-                return -EFAULT;
+            in = sizeof(u.n);
             break;
         case TCSBRK:
             // tcdrain: until the device took the output (a pty master read it)
@@ -634,22 +631,24 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             }
             return 0;
     }
+    if(copy_from_user(&u, arg, in) < 0 || !user_ok(arg, out, 1))
+        return -EFAULT;
     // The group must be checked without the tty lock (it takes the scheduler's)
-    int new_pgid = (req == TIOCSPGRP) ? *(int *) arg : 0;
+    int new_pgid = (req == TIOCSPGRP) ? u.n : 0;
     int new_ok = (req == TIOCSPGRP && me) ? (new_pgid > 0 && group_in_session(new_pgid, me->sid)) : 0;
 
     uint64_t flags = spin_lock_irqsave(&tty_lock);
     int mine = me && ctty_of(me) == t;
     switch(req) {
         case TCGETS:
-            memcpy(arg, &t->tio, sizeof(struct termios));
+            u.tio = t->tio;
             break;
         case TCSETS:
         case TCSETSW:
         case TCSETSF: {
             int was_canon = t->tio.c_lflag & ICANON;
             uint8_t veof = t->tio.c_cc[VEOF];
-            memcpy(&t->tio, arg, sizeof(struct termios));
+            t->tio = u.tio;
             if(req == TCSETSF) {
                 t->in.count = 0;
                 t->line_len = 0;
@@ -665,11 +664,11 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             break;
         }
         case TIOCGWINSZ:
-            memcpy(arg, &t->ws, sizeof(struct winsize));
+            u.ws = t->ws;
             break;
         case TIOCSWINSZ:
-            if(memcmp(&t->ws, arg, sizeof(struct winsize)) != 0) {
-                memcpy(&t->ws, arg, sizeof(struct winsize));
+            if(memcmp(&t->ws, &u.ws, sizeof(u.ws)) != 0) {
+                t->ws = u.ws;
                 sig = SIGWINCH;
                 sig_pgid = t->fg_pgid;
             }
@@ -678,7 +677,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             if(!master && !mine)
                 r = -ENOTTY;
             else
-                *(int *) arg = t->fg_pgid;
+                u.n = t->fg_pgid;
             break;
         case TIOCSPGRP:
             if(!master && !mine)
@@ -692,7 +691,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             if(t->sid == 0)
                 r = -ENOTTY;
             else
-                *(int *) arg = t->sid;
+                u.n = t->sid;
             break;
         case TIOCSCTTY:
             if(master || me == NULL)
@@ -716,10 +715,10 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
             }
             break;
         case FIONREAD:
-            *(int *) arg = master ? (int) t->out.count : (int) t->in.count;
+            u.n = master ? (int) t->out.count : (int) t->in.count;
             break;
         case TIOCOUTQ:
-            *(int *) arg = (int) t->out.count;
+            u.n = (int) t->out.count;
             break;
         case TCXONC:
             switch((uint64_t) arg) {
@@ -764,7 +763,7 @@ int tty_ioctl(tty_t *t, int master, uint64_t req, void *arg) {
     tty_changed(t);
     if(sig && sig_pgid > 0)
         proc_signal_pid(-sig_pgid, sig);
-    return r;
+    return r == 0 && out ? copy_to_user(arg, &u, out) : r;
 }
 
 /* ------------------------------------------------------------------------- */

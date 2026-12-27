@@ -33,6 +33,7 @@
 #include <proc/mutex.h>
 #include <mm/paging.h>
 #include <mm/kheap.h>
+#include <mm/uaccess.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 
@@ -72,10 +73,6 @@ typedef struct chan_pair {
 // Adding channel ends to queues (and checking for cycles): see the top
 static mutex_t graph_lock = MUTEX_INIT;
 static uint64_t walk_gen;
-
-static int user_ok(const void *addr, uint64_t len, int write) {
-    return vmm_user_ok(proc_pdir(get_cur_proc()), (uint64_t) addr, len, write);
-}
 
 static chan_msg_t *msg_alloc(uint32_t nbytes, uint32_t nhandles) {
     uint64_t hsize = (uint64_t) nhandles * sizeof(msg_handle_t);
@@ -220,10 +217,7 @@ uint64_t sys_channel_create(uint64_t flags, uint64_t out) {
     h[1] = h[0] < 0 ? h[0] : handle_create(p, &e1->obj, H_RIGHTS_CHANNEL);
     err = h[1] < 0 ? h[1] : 0;
     if(!err) {
-        if(user_ok((void *) out, sizeof(h), 1))
-            memcpy((void *) out, h, sizeof(h));
-        else
-            err = -EFAULT;
+        err = copy_to_user((void *) out, h, sizeof(h));
     }
     if(err) {
         if(h[0] > 0)
@@ -286,7 +280,8 @@ static void handles_restore(process_t *p, msg_handle_t *hs, uint32_t n) {
 uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_t uhandles, uint64_t nhandles) {
     if(nbytes > H_CHANNEL_MAX_BYTES || nhandles > H_CHANNEL_MAX_HANDLES)
         return (uint64_t) -EMSGSIZE;
-    if(!user_ok((void *) ubytes, nbytes, 0) || !user_ok((void *) uhandles, nhandles * sizeof(int32_t), 0))
+    int32_t hv[H_CHANNEL_MAX_HANDLES];
+    if(copy_from_user(hv, (void *) uhandles, nhandles * sizeof(int32_t)) < 0)
         return (uint64_t) -EFAULT;
     process_t *p = get_cur_proc();
     kobject_t *o;
@@ -301,9 +296,11 @@ uint64_t sys_channel_write(uint64_t h, uint64_t ubytes, uint64_t nbytes, uint64_
         kobj_put(o);
         return (uint64_t) -ENOMEM;
     }
-    int32_t hv[H_CHANNEL_MAX_HANDLES];
-    memcpy(hv, (void *) uhandles, nhandles * sizeof(int32_t));
-    memcpy(m->bytes, (void *) ubytes, nbytes);
+    if(copy_from_user(m->bytes, (void *) ubytes, nbytes) < 0) {
+        kfree(m);
+        kobj_put(o);
+        return (uint64_t) -EFAULT;
+    }
 
     // To a kernel end: its recv gets the bytes now, nothing is queued
     uint64_t f = spin_lock_irqsave(&pair->lock);
@@ -422,9 +419,8 @@ static void requeue(chan_end_t *e, chan_msg_t *m) {
 uint64_t sys_channel_read(uint64_t h, uint64_t uargs) {
     h_channel_read_args_t a;
     h_channel_read_args_t *ua = (h_channel_read_args_t *) uargs;
-    if(!user_ok(ua, sizeof(a), 1))
+    if(copy_from_user(&a, ua, sizeof(a)) < 0)
         return (uint64_t) -EFAULT;
-    memcpy(&a, ua, sizeof(a));
     process_t *p = get_cur_proc();
     kobject_t *o;
     int r = handle_get(p, (int) h, H_TYPE_CHANNEL, H_RIGHT_READ, &o, NULL);
@@ -482,11 +478,10 @@ again:
             }
             hv[done] = v;
         }
-        if(r == 0 && (!user_ok(a.bytes, nb, 1) || !user_ok(a.handles, nh * sizeof(int32_t), 1)))
+        if(r == 0 && (copy_to_user(a.bytes, m->bytes, nb) < 0 ||
+                      copy_to_user(a.handles, hv, nh * sizeof(int32_t)) < 0))
             r = -EFAULT;
         if(r == 0) {
-            memcpy(a.bytes, m->bytes, nb);
-            memcpy(a.handles, hv, nh * sizeof(int32_t));
             kfree(m);       // its handle references are in the table now
         } else {
             // Back into the message, which goes back into the queue
@@ -510,9 +505,8 @@ again:
     if(r == 0 || r == -EMSGSIZE) {
         a.actual_bytes = nb;
         a.actual_handles = nh;
-        if(!user_ok(ua, sizeof(a), 1))
+        if(copy_to_user(&ua->actual_bytes, &a.actual_bytes, 2 * sizeof(uint32_t)) < 0)
             return (uint64_t) -EFAULT;
-        memcpy(&ua->actual_bytes, &a.actual_bytes, 2 * sizeof(uint32_t));
     }
     return (uint64_t) (int64_t) r;
 }

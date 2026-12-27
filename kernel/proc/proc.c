@@ -36,6 +36,7 @@
 #include <arch/x86_64/percpu.h>
 #include <mm/mmap.h>
 #include <mm/memobj.h>
+#include <mm/uaccess.h>
 #include <shared/sys/mman.h>
 #include <shared/fcntl.h>
 #include <fs/tty.h>
@@ -917,12 +918,12 @@ int proc_wait_status(int code) {
 }
 
 // CLONE_CHILD_CLEARTID: *clear_tid = 0 and one futex waiter wakes (pthread_join)
-static void clear_child_tid(process_t *p, thread_t *t) {
+static void clear_child_tid(thread_t *t) {
     uint64_t a = t->clear_tid;
     t->clear_tid = 0;
-    if(a == 0 || (a & 3) || !vmm_user_ok(proc_pdir(p), a, sizeof(uint32_t), 1))
+    if(a == 0 || (a & 3) || copy_to_user_int((int *) a, 0) < 0)
         return;
-    __atomic_store_n((uint32_t *) a, 0, __ATOMIC_SEQ_CST);
+    smp_mb();
     futex_op(a, FUTEX_WAKE, 1, 0, 0, 0);
 }
 
@@ -944,7 +945,7 @@ void proc_thread_exit(int code) {
     // answering (a TLB flush, asked perhaps by the owner of that mutex)
     enable_int();
     if(!cur->killed)
-        clear_child_tid(cur, t);
+        clear_child_tid(t);
     uint64_t f = sched_lock_irqsave();
     int last = cur->live_threads == 1;
     cur->ending = last;         // no thread can join it any more

@@ -705,8 +705,7 @@ static int64_t unix_sendmsg(socket_t *so, sock_msg_t *m, int flags) {
 }
 
 /*
- * recvmsg: one buffer of the program as is, else through a kernel one (at
- * most 64 KB). Peers have no address: namelen 0
+ * recvmsg: one buffer as is, several through one of ours (at most 64 KB). Peers have no address: namelen 0
  */
 static int64_t unix_recvmsg(socket_t *so, sock_msg_t *m, int flags) {
     const struct iovec *iov = m->iov;

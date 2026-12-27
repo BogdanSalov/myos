@@ -10,6 +10,7 @@
 #include <proc/mutex.h>
 #include <mm/kheap.h>
 #include <mm/paging.h>
+#include <mm/uaccess.h>
 #include <arch/x86_64/clock.h>
 #include <drivers/pit.h>
 #include <arch/x86_64/percpu.h>
@@ -360,10 +361,6 @@ int process_handles(process_t *p, info_buf_t *b) {
 
 /* ---- System calls ---- */
 
-static int user_ok(uint64_t addr, size_t len, int write) {
-    return vmm_user_ok(proc_pdir(get_cur_proc()), addr, len, write);
-}
-
 // The rights of a duplicate: a subset of old, or the same
 static int new_rights(uint32_t old, uint32_t want, uint32_t *out) {
     if(want == H_RIGHT_SAME_RIGHTS) {
@@ -421,7 +418,7 @@ uint64_t sys_h_replace(uint64_t h, uint64_t rights) {
 
 uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t observed) {
     process_t *p = get_cur_proc();
-    if(observed && !user_ok(observed, sizeof(uint32_t), 1))
+    if(observed && !user_ok((void *) observed, sizeof(uint32_t), 1))
         return (uint64_t) -EFAULT;
     kobject_t *o;
     int err = handle_get(p, (int) h, 0, H_RIGHT_WAIT, &o, NULL);
@@ -430,8 +427,9 @@ uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t
     kobj_wait_item_t it = { .obj = o, .mask = (uint32_t) signals, .owner = p, .handle = (int) h };
     int r = kobj_wait(&it, 1, (int64_t) timeout, "handles");
     kobj_put(o);
-    if(observed && user_ok(observed, sizeof(uint32_t), 1))
-        *(uint32_t *) observed = it.pending;
+    // Unmapped by another thread meanwhile: its loss, the wait is over
+    if(observed)
+        copy_to_user((void *) observed, &it.pending, sizeof(it.pending));
     return (uint64_t) (int64_t) (r > 0 ? 0 : r);
 }
 
@@ -447,13 +445,13 @@ static uint64_t wait_many(uint64_t items, uint64_t count, uint64_t timeout, kobj
     int n = (int) count;
     if(count == 0 || count > H_WAIT_MANY_MAX)
         return (uint64_t) -EINVAL;
-    if(!user_ok(items, n * sizeof(h_wait_item_t), 1))
+    h_wait_item_t *uit = (h_wait_item_t *) items, it[H_WAIT_MANY_MAX];
+    if(!user_ok(uit, n * sizeof(*it), 1) || copy_from_user(it, uit, n * sizeof(*it)) < 0)
         return (uint64_t) -EFAULT;
     kobj_wait_item_t small[WAIT_ON_STACK];
     kobj_wait_item_t *w = n <= WAIT_ON_STACK ? small : kmalloc(n * sizeof(kobj_wait_item_t));
     if(w == NULL)
         return (uint64_t) -ENOMEM;
-    h_wait_item_t *it = (h_wait_item_t *) items;
     uint32_t take[H_WAIT_MANY_MAX];     // the signals to clear (H_WAIT_CLEAR)
     int r = 0, got = 0;
     for(; got < n; got++) {
@@ -487,10 +485,11 @@ static uint64_t wait_many(uint64_t items, uint64_t count, uint64_t timeout, kobj
             kobj_take_signals(w[i].obj, w[i].pending & take[i]);
         kobj_put(w[i].obj);
     }
-    // The caller's memory may have changed meanwhile (another thread): check again
-    if(got == n && user_ok(items, n * sizeof(h_wait_item_t), 1))
+    if(got == n) {
         for(int i = 0; i < n; i++)
             it[i].pending = w[i].pending;
+        copy_to_user(uit, it, n * sizeof(*it));
+    }
     if(w != small)
         kfree(w);
     // It didn't have to sleep after all: the thread it woke waits on this CPU
