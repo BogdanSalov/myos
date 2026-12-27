@@ -6,7 +6,7 @@
  * program and of a library (also in a new thread), dlopen/dlsym/dladdr, the
  * auxiliary vector, fork + exec of a dynamic program and PNG decoding (libimage →
  * libpng16.so.16 → libz.so.1).
- * Prints "dyntest: N failed" (systest looks for "dyntest: 0 failed")
+ * Prints "dyntest: N failed" (libtest looks for "dyntest: 0 failed")
  */
 #include <stdio.h>
 #include <stdlib.h>

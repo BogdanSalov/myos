@@ -135,13 +135,9 @@ GCC -O2, один потік на CPU 0, медіана 11 проходів пі
 make kernel
 sh test/mm-test.sh
 sh test/heap-test.sh
-sh test/pmm-bench.sh
-CACHE_SIM=1 sh test/pmm-bench.sh
 ```
 
-Для останньої команди потрібні Valgrind з підтримкою CACHEGRIND_START_INSTRUMENTATION,
-його заголовки та статична libc. Базу можна змінити змінною BASE. У MyOS
-запустіть `systest` для перевірки і `systest mmbench` для вимірювання.
+У MyOS запустіть `systest` для перевірки і `memtest bench` для вимірювання.
 Для порівняння потрібен той самий оновлений виконуваний файл на обох ядрах.
 Тести на хості використовують ASan і UBSan, типово без LeakSanitizer.
 Системні перевірки на 1 і 4 vCPU доповнюють ці тести, але не доводять

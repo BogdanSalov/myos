@@ -3,8 +3,6 @@
 set -u
 IMG=${1:-build/test-gui.img}
 MODE=${2:-optimized}
-RENDERER=$MODE
-case "$MODE" in scene-on|scene-off) RENDERER=optimized ;; esac
 LOG=build/test-gui-${MODE}.log
 QEMU=${QEMU:-qemu-system-x86_64}
 CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
@@ -27,11 +25,11 @@ fi
 grep -E "GUI-E2E:|compositor:|seatd:|PANIC|BUG:|init: power off" "$LOG" | tail -n 30 || true
 if grep -q "GUI-E2E: PASS:" "$LOG" &&
    grep -q "GUI-E2E: BENCH windows=12 rounds=12 updates=144 moves=144 resizes=3" "$LOG" &&
-   grep -q "compositor: renderer=${RENDERER} " "$LOG" &&
+   grep -q "compositor: renderer=${MODE} " "$LOG" &&
    grep -q "init: power off" "$LOG" &&
    ! grep -q "GUI-E2E: FAIL:" "$LOG" &&
    ! grep -q "PANIC\|BUG:" "$LOG"; then
-    if [ "$RENDERER" = optimized ]; then
+    if [ "$MODE" = optimized ]; then
         grep -q "compositor: framebuffer warmup renderer=optimized" "$LOG" || exit 1
     else
         grep -q "compositor: framebuffer warmup skipped renderer=baseline" "$LOG" || exit 1

@@ -1,4 +1,4 @@
-# Dynamic linking test (systest test_dynamic): dyntest (PIE) needs libdyntest.so and
+# Dynamic linking test (run by libtest): dyntest (PIE) needs libdyntest.so and
 # dlopens libdynplug.so (which needs libdyntest.so), both in /system/libs. Also decodes a
 # PNG with libimage.so, which brings in libpng16.so.16 and libz.so.1
 ROOTFS_FILES += $(ULIB)/libdyntest.so $(ULIB)/libdynplug.so

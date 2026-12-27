@@ -19,11 +19,6 @@
 #define MT7921E_WTBL_PEER_END          14U
 #define MT7921E_WTBL_INTERFACE_FIRST   16U
 
-#ifdef MT7921E_RESOURCES_TEST
-/* The user-space systest build is single-threaded and has no kernel lock ABI. */
-static uint64_t resource_lock_acquire(void) { return 0U; }
-static void resource_lock_release(uint64_t flags) { (void)flags; }
-#else
 static spinlock_t resource_lock = SPINLOCK_INIT("mt7921e resources");
 static uint64_t resource_lock_acquire(void) {
     return spin_lock_irqsave(&resource_lock);
@@ -31,7 +26,6 @@ static uint64_t resource_lock_acquire(void) {
 static void resource_lock_release(uint64_t flags) {
     spin_unlock_irqrestore(&resource_lock, flags);
 }
-#endif
 
 typedef struct {
     uint32_t generation;
