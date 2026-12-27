@@ -23,6 +23,7 @@
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/fpu.h>
 #include <mm/paging.h>
+#include <mm/uaccess.h>
 #include <shared/string.h>
 #include <drivers/pit.h>
 #include <arch/x86_64/percpu.h>
@@ -243,13 +244,14 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     sp = ((sp - sizeof(sigframe_t)) & ~15ULL) - 8;     // rsp % 16 == 8 at the entry, like after a call
     uint64_t top = alt ? t->alt_sp + t->alt_size : r->rsp;
     uint64_t size = top - sp;
-    if(sp >= top || (alt && sp < t->alt_sp) || !vmm_user_ok(proc_pdir(p), sp, size, 1))
+    if(sp >= top || (alt && sp < t->alt_sp) || !user_ok((void *) sp, size, 1))
         return 0;
     
     // The FPU/SSE/AVX registers of the running process are in the CPU
-    fpu_frame_save((void *) fpu);
+    if(!fpu_frame_save((void *) fpu))
+        return 0;
     
-    sigframe_t *f = (sigframe_t *) sp;
+    sigframe_t frame, *f = &frame, *uf = (sigframe_t *) sp;     // built here, then copied
     memset(f, 0, sizeof(*f));
     f->uc.uc_flags = fpu_avx ? UC_FP_XSTATE : 0;
     f->ret = p->sig_restorer[sig];
@@ -262,7 +264,6 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     }
     // After rt_sigsuspend the handler returns to the mask from before the call
     uint64_t old_mask = t->sig_restore_mask ? t->sig_saved_mask : t->sig_mask;
-    t->sig_restore_mask = 0;
     struct sigcontext *m = &f->uc.uc_mcontext;
     m->r8 = r->r8;   m->r9 = r->r9;   m->r10 = r->r10; m->r11 = r->r11;
     m->r12 = r->r12; m->r13 = r->r13; m->r14 = r->r14; m->r15 = r->r15;
@@ -278,7 +279,10 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     f->uc.uc_sigmask = old_mask;
     f->info.si_signo = sig;
     f->info.si_code = code;
+    if(copy_to_user(uf, f, sizeof(*f)) < 0)
+        return 0;
     
+    t->sig_restore_mask = 0;
     uint32_t flags = p->sig_flags[sig];
     t->sig_mask |= p->sig_act_mask[sig] | ((flags & SA_NODEFER) ? 0 : ksig(sig));
     t->sig_mask &= ~UNCATCHABLE;
@@ -289,8 +293,8 @@ static int enter_handler(process_t *p, thread_t *t, struct regs *r, int sig, int
     }
     r->rsp = sp;
     r->rdi = sig;
-    r->rsi = (uint64_t) &f->info;
-    r->rdx = (uint64_t) &f->uc;
+    r->rsi = (uint64_t) &uf->info;
+    r->rdx = (uint64_t) &uf->uc;
     r->rax = 0;
     r->rflags &= ~((1 << 10) | (1 << 8));      // DF and TF off, like after a call
     return 1;
@@ -446,15 +450,11 @@ uint64_t proc_sigpending() {
 }
 
 int proc_sigaltstack(uint64_t ss, uint64_t old, uint64_t user_rsp) {
-    process_t *p = get_cur_proc();
     thread_t *t = get_cur_thread();
     stack_t n;
-    if(ss) {
-        if(!vmm_user_ok(proc_pdir(p), ss, sizeof(stack_t), 0))
-            return -EFAULT;
-        memcpy(&n, (void *) ss, sizeof(n));
-    }
-    if(old && !vmm_user_ok(proc_pdir(p), old, sizeof(stack_t), 1))
+    if(ss && copy_from_user(&n, (void *) ss, sizeof(n)) < 0)
+        return -EFAULT;
+    if(old && !user_ok((void *) old, sizeof(stack_t), 1))
         return -EFAULT;
     int on = on_alt_stack(t, user_rsp);
     stack_t o;
@@ -478,9 +478,7 @@ int proc_sigaltstack(uint64_t ss, uint64_t old, uint64_t user_rsp) {
             t->alt_size = n.ss_size;
         }
     }
-    if(old)
-        memcpy((void *) old, &o, sizeof(o));
-    return 0;
+    return old ? copy_to_user((void *) old, &o, sizeof(o)) : 0;
 }
 
 void proc_sigreturn(struct regs *r) {
@@ -491,15 +489,14 @@ void proc_sigreturn(struct regs *r) {
     // (Linux: the ucontext is at rsp + 0, after ret)
     uint64_t sp = r->rsp - 8;
     sigframe_t f;
-    if(!vmm_user_ok(proc_pdir(p), sp, sizeof(sigframe_t), 0)) {
+    if(copy_from_user(&f, (void *) sp, sizeof(f)) < 0) {
         terminate(p, SIGSEGV);
         return;
     }
-    memcpy(&f, (void *) sp, sizeof(f));
     struct sigcontext *m = &f.uc.uc_mcontext;
     uint64_t fpu = (uint64_t) m->fpstate;
     if(m->rip >= USER_SPACE_END || m->rsp >= USER_SPACE_END ||
-       (fpu && !fpu_frame_restore(proc_pdir(p), fpu))) {
+       (fpu && !fpu_frame_restore(fpu))) {
         terminate(p, SIGSEGV);
         return;
     }

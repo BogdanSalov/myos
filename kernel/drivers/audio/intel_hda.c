@@ -977,10 +977,8 @@ static int64_t hda_pcm_write(vfile_t *file, const void *buf, uint64_t off, uint6
     int staged = 0;
     while(total < size) {
         unsigned chunk = size - total > HDA_PCM_PERIOD ? HDA_PCM_PERIOD : (unsigned)(size - total);
-        if(!staged && copy_from_user(s->staging, (const uint8_t *)buf + total, chunk) < 0) {
-            rc = -EFAULT;
-            break;
-        }
+        if(!staged)
+            memcpy(s->staging, (const uint8_t *)buf + total, chunk);
         staged = 1;
 
         mutex_lock(&pcm_lock);

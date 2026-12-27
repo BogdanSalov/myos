@@ -5,6 +5,7 @@
 #include <arch/x86_64/fpu.h>
 #include <kmsg.h>
 #include <mm/kheap.h>
+#include <mm/uaccess.h>
 #include <shared/string.h>
 
 #define CR4_OSFXSR      (1UL << 9)
@@ -124,15 +125,13 @@ uint64_t fpu_frame_size() {
     return fpu_avx ? FPU_STATE_SIZE + sizeof(uint32_t) : FXSAVE_SIZE;
 }
 
-void fpu_frame_save(void *to) {
+int fpu_frame_save(void *to) {
     // On the stack (one per CPU at a time; the compiler aligns it whatever the rsp)
     uint8_t state[FPU_STATE_SIZE] __attribute__((aligned(FPU_STATE_ALIGN)));
     memset(state, 0, sizeof(state));
     fpu_save(state);
-    if(!fpu_avx) {
-        memcpy(to, state, FXSAVE_SIZE);
-        return;
-    }
+    if(!fpu_avx)
+        return copy_to_user(to, state, FXSAVE_SIZE) == 0;
     // A handler may change the x87/SSE part without knowing the header
     xsave_header(state)[0] |= XFEATURE_X87 | XFEATURE_SSE;
     frame_sw_t *sw = (frame_sw_t *) (state + FRAME_SW_OFFSET);
@@ -142,16 +141,17 @@ void fpu_frame_save(void *to) {
     sw->xfeatures = XFEATURES;
     sw->xstate_size = FPU_STATE_SIZE;
     uint32_t magic2 = FRAME_MAGIC2;
-    memcpy(to, state, FPU_STATE_SIZE);
-    memcpy((uint8_t *) to + FPU_STATE_SIZE, &magic2, sizeof(magic2));
+    return copy_to_user(to, state, FPU_STATE_SIZE) == 0 &&
+           copy_to_user((uint8_t *) to + FPU_STATE_SIZE, &magic2, sizeof(magic2)) == 0;
 }
 
-int fpu_frame_restore(page_dir_t *dir, uint64_t from) {
-    if((from & 15) || !vmm_user_ok(dir, from, FXSAVE_SIZE, 0))
+int fpu_frame_restore(uint64_t from) {
+    if(from & 15)
         return 0;
     uint8_t state[FPU_STATE_SIZE] __attribute__((aligned(FPU_STATE_ALIGN)));
     memset(state, 0, sizeof(state));
-    memcpy(state, (void *) from, FXSAVE_SIZE);
+    if(copy_from_user(state, (void *) from, FXSAVE_SIZE) < 0)
+        return 0;
 
     // The program can write anything there: what the CPU would refuse (a fault in
     // the kernel) is dropped
@@ -161,10 +161,12 @@ int fpu_frame_restore(page_dir_t *dir, uint64_t from) {
         uint64_t have = XFEATURE_X87 | XFEATURE_SSE;    // a frame of the FXSAVE part only
         uint32_t magic2 = 0;
         if(sw->magic1 == FRAME_MAGIC1 && sw->xstate_size == FPU_STATE_SIZE &&
-           sw->extended_size == fpu_frame_size() && vmm_user_ok(dir, from, fpu_frame_size(), 0))
-            memcpy(&magic2, (uint8_t *) from + FPU_STATE_SIZE, sizeof(magic2));
+           sw->extended_size == fpu_frame_size() &&
+           copy_from_user(&magic2, (uint8_t *) from + FPU_STATE_SIZE, sizeof(magic2)) < 0)
+            magic2 = 0;
         if(magic2 == FRAME_MAGIC2) {
-            memcpy(state + FXSAVE_SIZE, (uint8_t *) from + FXSAVE_SIZE, FPU_STATE_SIZE - FXSAVE_SIZE);
+            if(copy_from_user(state + FXSAVE_SIZE, (uint8_t *) from + FXSAVE_SIZE, FPU_STATE_SIZE - FXSAVE_SIZE) < 0)
+                return 0;
             have = header[0] & sw->xfeatures & XFEATURES;
         }
         memset(header, 0, 64);

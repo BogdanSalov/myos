@@ -397,7 +397,7 @@ static void ring_get(const uint8_t *ring, uint32_t size, uint32_t pos, uint8_t *
     memcpy(dst + first, ring, n - first);
 }
 
-// Copies n bytes between the program's iovecs (from byte off) and buf
+// Copies n bytes between the iovecs of a message (from byte off) and buf
 static void iov_copy(const struct iovec *iov, uint64_t niov, uint64_t off, uint8_t *buf,
                      uint64_t n, int to_iov) {
     for(uint64_t i = 0; i < niov && n; i++) {
@@ -1576,7 +1576,6 @@ static int64_t tcp_sendmsg(socket_t *s, sock_msg_t *m, int flags) {
             continue;
         }
         uint32_t n = len - sent < room ? (uint32_t) (len - sent) : room;
-        // The program's buffers were checked by the system call
         iov_to_ring(c->sbuf, TCP_SNDBUF, c->sbuf_head + c->sbuf_len, n, m->iov, m->niov, sent);
         c->sbuf_len += n;
         sent += n;
@@ -1626,7 +1625,6 @@ static int64_t tcp_recvmsg(socket_t *s, sock_msg_t *m, int flags) {
     while(done < room) {
         if(c->rbuf_len) {
             uint32_t n = c->rbuf_len < room - done ? c->rbuf_len : (uint32_t) (room - done);
-            // The program's buffers were checked by the system call
             ring_to_iov(c->rbuf, TCP_RCVBUF, c->rbuf_head, n, m->iov, m->niov, done);
             done += n;
             if(flags & MSG_PEEK)

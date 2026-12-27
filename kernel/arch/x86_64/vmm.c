@@ -60,7 +60,7 @@ static vmm_addr_t mmio_next = MMIO_BASE;
 static spinlock_t mmio_lock = SPINLOCK_INIT("mmio space");
 static int pat_wc = 0;      // PAT entry 1 is write combining
 static int nx_enabled = 0;  // EFER.NXE was enabled after checking CPUID
-static int smap_enabled = 0; // kept off until all syscall user pointers use uaccess
+static int smap_enabled = 0;
 
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     asm volatile("cpuid" : "=a" (*a), "=b" (*b), "=c" (*c), "=d" (*d) : "a" (leaf), "c" (0));
@@ -169,6 +169,14 @@ void vmm_init() {
             asm volatile("mov %%cr4, %0" : "=r" (cr4));
             cr4 |= 1ULL << 20;          // CR4.SMEP
             asm volatile("mov %0, %%cr4" : : "r" (cr4) : "memory");
+        }
+        // SMAP: nor touch them, except in arch_uaccess_copy (between STAC and CLAC)
+        if(b & (1U << 20)) {
+            uint64_t cr4;
+            asm volatile("mov %%cr4, %0" : "=r" (cr4));
+            cr4 |= 1ULL << 21;          // CR4.SMAP
+            asm volatile("clac; mov %0, %%cr4" : : "r" (cr4) : "memory");
+            smap_enabled = 1;
         }
     }
 

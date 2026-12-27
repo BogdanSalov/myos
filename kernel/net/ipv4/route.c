@@ -185,9 +185,9 @@ int ip_route_ioctl(uint64_t req, void *uarg) {
     netdev_t *dev = NULL;
     if(rte.rt_dev) {
         char name[IFNAMSIZ];
-        size_t n = copy_from_user_string(name, rte.rt_dev, IFNAMSIZ);
-        if(n == 0)
-            return -EFAULT;
+        int64_t n = copy_from_user_string(name, rte.rt_dev, IFNAMSIZ);
+        if(n < 0)
+            return n == -EFAULT ? -EFAULT : -ENODEV;
         if((dev = netdev_by_name(name)) == NULL)
             return -ENODEV;
     }

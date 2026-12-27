@@ -26,6 +26,7 @@
 #include <drivers/pit.h>
 #include <proc/sched.h>
 #include <shared/string.h>
+#include <mm/uaccess.h>
 
 // Entry stubs from kernel/arch/x86_64/isr.asm
 extern uint64_t isr_stub_table[];
@@ -121,6 +122,10 @@ uint64_t isr_dispatch(struct regs *r) {
     uint64_t rsp = (uint64_t) r;
     uint64_t vector = r->int_no;
     
+    // A program may set AC (popf), and an interrupt gate keeps it: that would turn
+    // SMAP off in here (iretq gives the flag back)
+    if(vmm_smap_active())
+        asm volatile("clac" ::: "memory");
     irq_count(vector);
     // Spurious interrupt of the local APIC: no end of interrupt
     if(vector == IRQ_SPURIOUS)

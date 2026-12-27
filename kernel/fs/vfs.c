@@ -1583,6 +1583,18 @@ static int64_t write_pieces(vfile_t *f, const uint8_t *buf, uint64_t *pos, uint6
     return done > 0 ? write_through(f, (int64_t) done) : r;
 }
 
+/**
+ * Between the pieces of a long write done with several calls: the same turn for others
+ */
+void vfs_let_others(vfile_t *f) {
+    mount_t *m = f->vn->mnt;
+    if(f->vn->fops->stream || !(m->type->flags & FS_LONG_WRITES))
+        return;
+    mutex_lock(m->lock);
+    mutex_let_others(m->lock);
+    mutex_unlock(m->lock);
+}
+
 int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n) {
     if(f == NULL)
         return -EBADF;

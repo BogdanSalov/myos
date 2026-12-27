@@ -25,6 +25,7 @@
 #include <fs/devfs.h>
 #include <drivers/video.h>
 #include <mm/memory.h>
+#include <mm/uaccess.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <proc/spinlock.h>
@@ -109,8 +110,6 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
     process_t *p = get_cur_proc();
     switch(req) {
         case FBIOGET_INFO: {
-            if(p == NULL || !vmm_user_ok(proc_pdir(p), (vmm_addr_t) arg, sizeof(fb_info_t), 1))
-                return -EFAULT;
             fb_info_t info;
             memset(&info, 0, sizeof(info));
             info.width = vbemem.xres;
@@ -126,16 +125,19 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
             info.blue_size = vbemem.blue_size;
             info.size = fb_map_size();
             info.phys = vbemem.phys;
-            memcpy(arg, &info, sizeof(info));
-            return 0;
+            return copy_to_user(arg, &info, sizeof(info));
         }
         case FBIO_SET_CONSOLE_FONT: {
             if(f != fb_master)
                 return -EPERM;
-            if(!p || !vmm_user_ok(proc_pdir(p), (vmm_addr_t)arg, sizeof(fb_console_font_t), 0))
-                return -EFAULT;
-            earlycon_set_font(arg);
-            return 0;
+            fb_console_font_t *font = kmalloc(sizeof(*font));
+            if(font == NULL)
+                return -ENOMEM;
+            int r = copy_from_user(font, arg, sizeof(*font));
+            if(r == 0)
+                earlycon_set_font(font);
+            kfree(font);
+            return r;
         }
         case FBIO_SET_MASTER: {
             if(!(f->mode & VFS_WRITE))

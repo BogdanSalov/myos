@@ -27,6 +27,7 @@
 #include <shared/errno.h>
 #include <shared/termios.h>
 #include <proc/subject.h>
+#include <mm/uaccess.h>
 
 static int master_open[PTY_MAX];    // tty lock held
 // Whose terminal it is: who opened the master (NULL: the system). Changed with
@@ -108,23 +109,15 @@ static sigsrc_t *ptmx_source(vfile_t *f) {
 
 static int ptmx_ioctl(vfile_t *f, uint64_t req, void *arg) {
     tty_t *t = f->priv;
-    if(req == TIOCGPTN) {
-        process_t *me = get_cur_proc();
-        if(me == NULL || !vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, sizeof(int), 1))
-            return -EFAULT;
-        *(int *) arg = t->index - TTY_PTY_FIRST;
-        return 0;
-    }
+    if(req == TIOCGPTN)
+        return copy_to_user_int(arg, t->index - TTY_PTY_FIRST);
     // Linux locks a new slave until unlockpt(); here a slave can be opened as
     // soon as the master exists, so the lock is accepted and always reads 0.
-    if(req == TIOCSPTLCK || req == TIOCGPTLCK) {
-        process_t *me = get_cur_proc();
-        if(me == NULL || !vmm_user_ok(proc_pdir(me), (vmm_addr_t) arg, sizeof(int), req == TIOCGPTLCK))
-            return -EFAULT;
-        if(req == TIOCGPTLCK)
-            *(int *) arg = 0;
-        return 0;
-    }
+    int lock;
+    if(req == TIOCSPTLCK)
+        return copy_from_user_int(&lock, arg);
+    if(req == TIOCGPTLCK)
+        return copy_to_user_int(arg, 0);
     return tty_ioctl(t, 1, req, arg);
 }
 

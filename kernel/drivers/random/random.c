@@ -457,7 +457,7 @@ int random_wait_ready(void) {
 /* Programs: getrandom, cprng_draw, /dev/random, /dev/urandom                */
 /* ------------------------------------------------------------------------- */
 
-// len random bytes to user memory: the CRNG output goes through a kernel buffer
+// len random bytes to the program: the CRNG output goes through a buffer here
 static int64_t random_to_user(void *ubuf, size_t len) {
     uint8_t key[CHACHA_KEY_SIZE], blk[CHACHA_BLOCK_SIZE * 4];
     uint8_t *out = (uint8_t *) ubuf;
@@ -535,7 +535,8 @@ uint64_t sys_cprng_add_entropy(uint64_t buf, uint64_t len) {
 
 static int64_t urandom_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
     (void) f; (void) off;
-    return random_to_user(buf, n > 0x1FFFFFF ? 0x1FFFFFF : n);
+    get_random_bytes(buf, n);
+    return (int64_t) n;
 }
 
 static int64_t random_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
@@ -550,7 +551,11 @@ static int64_t random_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
 
 static int64_t random_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     (void) f; (void) off;
-    return mix_from_user(buf, n);
+    // In pieces: the pool's lock keeps the interrupts off
+    for(uint64_t done = 0; done < n; done += 256)
+        mix_pool_bytes((const uint8_t *) buf + done, n - done < 256 ? n - done : 256);
+    __atomic_add_fetch(&st.user_bytes, n, __ATOMIC_RELAXED);
+    return (int64_t) n;
 }
 
 static int random_poll(vfile_t *f) {

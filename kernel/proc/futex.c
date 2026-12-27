@@ -22,6 +22,7 @@
 #include <proc/mutex.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
+#include <mm/uaccess.h>
 #include <mm/mmap.h>
 #include <mm/memobj.h>
 #include <arch/x86_64/clock.h>
@@ -98,12 +99,12 @@ static int wait_check(void *arg) {
 static int64_t futex_wait(page_dir_t *pdir, uint64_t uaddr, int private, uint32_t val, uint64_t timeout) {
     uint64_t ns = 0;
     if(timeout) {
-        if(!vmm_user_ok(pdir, timeout, sizeof(struct timespec), 0))
+        struct timespec ts;
+        if(copy_from_user(&ts, (const void *) timeout, sizeof(ts)) < 0)
             return -EFAULT;
-        struct timespec *ts = (struct timespec *) timeout;
-        if(ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L)
+        if(ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
             return -EINVAL;
-        ns = (uint64_t) ts->tv_sec * NSEC_PER_SEC + (uint64_t) ts->tv_nsec;
+        ns = (uint64_t) ts.tv_sec * NSEC_PER_SEC + (uint64_t) ts.tv_nsec;
         if(ns == 0)
             ns = 1;     // 0 means "no timeout" to waitq: the shortest one instead
     }
@@ -134,7 +135,7 @@ int64_t futex_op(uint64_t uaddr, int op, uint32_t val, uint64_t timeout, uint64_
     if(uaddr & 3)
         return -EINVAL;
     // Readable (a lazily mapped page is mapped now: the reads under the lock don't fault)
-    if(!vmm_user_ok(proc_pdir(p), uaddr, sizeof(uint32_t), 0))
+    if(!user_ok((void *) uaddr, sizeof(uint32_t), 0))
         return -EFAULT;
     if(cmd == FUTEX_WAIT)
         return futex_wait(proc_pdir(p), uaddr, private, val, timeout);
@@ -147,7 +148,7 @@ int64_t futex_op(uint64_t uaddr, int op, uint32_t val, uint64_t timeout, uint64_
         return n;
     }
     if(cmd == FUTEX_REQUEUE || cmd == FUTEX_CMP_REQUEUE) {
-        if((uaddr2 & 3) || !vmm_user_ok(proc_pdir(p), uaddr2, sizeof(uint32_t), 0))
+        if((uaddr2 & 3) || !user_ok((void *) uaddr2, sizeof(uint32_t), 0))
             return uaddr2 & 3 ? -EINVAL : -EFAULT;
         int nreq = (int) (timeout > 0x7FFFFFFF ? 0x7FFFFFFF : timeout);
         int nwake = (int) (val > 0x7FFFFFFF ? 0x7FFFFFFF : val);

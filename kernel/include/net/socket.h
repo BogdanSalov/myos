@@ -13,13 +13,13 @@
  * the program's arguments, then call these.
  *
  * Addresses reach the families as kernel copies (struct sockaddr, at most
- * sizeof(struct sockaddr_storage)); data buffers stay the program's, already
- * checked by the system call (iovecs in sock_msg_t).
+ * sizeof(struct sockaddr_storage)), and so does the data (iovecs in sock_msg_t):
+ * the families copy it under their locks.
  */
 typedef struct socket socket_t;
 
 typedef struct sock_msg {
-    const struct iovec *iov;    // checked buffers of the program
+    const struct iovec *iov;    // kernel memory
     uint64_t niov;
     struct sockaddr *name;      // send: destination (NULL: connected); recv: room for the source
     socklen_t namelen;          // send: its length; recv: room in, length out (0: none)
@@ -67,7 +67,7 @@ int sock_create(int family, int type, int protocol, socket_t **out);    // with 
 socket_t *sock_from_file(vfile_t *f);           // NULL: not a socket
 // Blocking? (O_NONBLOCK on the file or MSG_DONTWAIT)
 int sock_nonblock(socket_t *s, int flags);
-// Copies between iovecs (program buffers, already checked) and the kernel
+// Copies between the iovecs of a message (kernel memory) and a buffer
 uint64_t iov_total(const struct iovec *iov, uint64_t niov);
 void iov_from(const struct iovec *iov, uint64_t niov, void *dst, uint64_t len);     // first len bytes
 uint64_t iov_to(const struct iovec *iov, uint64_t niov, const void *src, uint64_t len); // copied

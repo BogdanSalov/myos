@@ -265,17 +265,13 @@ static int copy_rules(subject_t *s, uint64_t urules, uint32_t n) {
     s->rules = kmalloc(n * sizeof(rule_t));
     if(s->rules == NULL)
         return -ENOMEM;
-    process_t *me = get_cur_proc();
     char path[VFS_PATH_LEN];
     for(uint32_t i = 0; i < n; i++) {
         h_subject_rule_t u;
         if(copy_from_user(&u, (const void *) (urules + i * sizeof(u)), sizeof(u)) < 0)
             return -EFAULT;
-        size_t len = vmm_user_str_ok(proc_pdir(me), (char *) u.path, VFS_PATH_LEN);
-        if(len == 0)
+        if(copy_from_user_string(path, (const char *) u.path, sizeof(path)) < 0)
             return -EFAULT;
-        memcpy(path, (const char *) u.path, len);
-        path[VFS_PATH_LEN - 1] = 0;
         if(path[0] != '/' || (u.rights & ~H_SUBJECT_PATH_ALL) || u.reserved)
             return -EINVAL;
         vfs_normalize_path(path);

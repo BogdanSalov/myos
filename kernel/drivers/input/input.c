@@ -39,6 +39,7 @@
 #include <shared/input.h>
 #include <proc/handle.h>
 #include <mm/paging.h>
+#include <mm/uaccess.h>
 #include <proc/subject.h>
 
 #define RING_LEN    512
@@ -313,7 +314,7 @@ uint64_t sys_input_connect(uint64_t dev, uint64_t flags, uint64_t out) {
     if(!subject_privileged(H_SUBJECT_PRIV_INPUT))
         return (uint64_t) -EPERM;
     process_t *p = get_cur_proc();
-    if(!vmm_user_ok(proc_pdir(p), out, sizeof(int32_t), 1))
+    if(!user_ok((void *) out, sizeof(int32_t), 1))
         return (uint64_t) -EFAULT;
     if(!__atomic_exchange_n(&thread_started, 1, __ATOMIC_ACQ_REL))
         start_kernel_proc("input", &input_main);
@@ -342,10 +343,9 @@ uint64_t sys_input_connect(uint64_t dev, uint64_t flags, uint64_t out) {
     conns = c;
     mutex_unlock(&conn_lock);
     int32_t hv = h;
-    if(!vmm_user_ok(proc_pdir(p), out, sizeof(hv), 1)) {
+    if(copy_to_user((void *) out, &hv, sizeof(hv)) < 0) {
         handle_close(p, h);         // the thread drops the connection
         return (uint64_t) -EFAULT;
     }
-    memcpy((void *) out, &hv, sizeof(hv));
     return 0;
 }
