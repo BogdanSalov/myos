@@ -69,6 +69,14 @@ mx_status_t mx_event_create(uint32_t options, mx_handle_t *out) {
     return mx_out_handle(mx_syscall1(MX_SYS_EVENT_CREATE, options), out);
 }
 
+mx_status_t mx_event_subscribe(mx_handle_t event, mx_handle_t h, mx_signals_t signals, mx_signals_t set) {
+    return mx_st(mx_syscall4(MX_SYS_EVENT_SUBSCRIBE, event, h, signals, set));
+}
+
+mx_status_t mx_event_unsubscribe(mx_handle_t event, mx_handle_t h) {
+    return mx_st(mx_syscall2(MX_SYS_EVENT_UNSUBSCRIBE, event, h));
+}
+
 mx_status_t mx_handle_from_fd(int fd, mx_rights_t rights, mx_handle_t *out) {
     if(out == 0)
         return MX_ERR_INVALID_ARGS;

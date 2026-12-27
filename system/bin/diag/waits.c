@@ -118,7 +118,8 @@ static void object_wakers(const graph_t *g, const mx_wait_object_record_t *o, wa
         case MX_OBJ_TYPE_EVENT:
         case MX_OBJ_TYPE_COUNTER:
             find_holders(g, o->koid, w, NULL);
-            w->outside |= found < h->handle_count;
+            // With subscriptions: whatever happens to another object
+            w->outside |= found < h->handle_count || strncmp(h->info, "subscriptions=", 14) == 0;
             break;
         case MX_OBJ_TYPE_PROCESS:
             if((o->signals & MX_SIGNAL_TERMINATED) && sscanf(h->info, "pid=%d", &pid) == 1)

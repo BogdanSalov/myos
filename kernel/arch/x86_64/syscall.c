@@ -60,6 +60,7 @@
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/hobjects.h>
+#include <proc/event.h>
 #include <proc/port.h>
 #include <fs/epoll.h>
 #include <proc/hwdev.h>
@@ -2130,6 +2131,9 @@ static const syscall_t myos_syscalls[] = {
     [SYS_COUNTER_CREATE - SYS_MYOS_BASE] = CALL(sys_counter_create),
     [SYS_COUNTER_ADD - SYS_MYOS_BASE] = CALL(sys_counter_add),
     [SYS_COUNTER_TAKE - SYS_MYOS_BASE] = CALL(sys_counter_take),
+    // Subscriptions (kernel/proc/event.c)
+    [SYS_EVENT_SUBSCRIBE - SYS_MYOS_BASE] = CALL(sys_event_subscribe),
+    [SYS_EVENT_UNSUBSCRIBE - SYS_MYOS_BASE] = CALL(sys_event_unsubscribe),
     [SYS_CHANNEL_CREATE - SYS_MYOS_BASE] = CALL(sys_channel_create),
     [SYS_CHANNEL_WRITE - SYS_MYOS_BASE] = CALL(sys_channel_write),
     [SYS_CHANNEL_READ - SYS_MYOS_BASE] = CALL(sys_channel_read),

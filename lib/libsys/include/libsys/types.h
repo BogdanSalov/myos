@@ -67,9 +67,11 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_RIGHTS_FD        (MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER | MX_RIGHT_WAIT)
 
 /*
- * Signals: every object's 32-bit state, waited on with mx_object_wait_*.
- * Bits 0-4 mean the same for every type that has them, 24-31 are free for
- * programs (mx_object_signal on any object with MX_RIGHT_SIGNAL)
+ * Signals: what every object tells about itself, 32 bits. States (bits 0-7, 24-31)
+ * are true or not at the moment, waited on with mx_object_wait_* and ports: 0-4
+ * mean the same for every type that has them, 24-31 are free for programs
+ * (mx_object_signal on any object with MX_RIGHT_SIGNAL). News (bits 8-15) tell that
+ * something happened: subscribe an event to them (mx_event_subscribe)
  */
 #define MX_SIGNAL_NONE          0u
 #define MX_SIGNAL_READABLE      (1u << 0)   // channel: a message waits; fd: POLLIN
@@ -79,6 +81,12 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_SIGNAL_SIGNALED      (1u << 4)   // event set, timer fired
 #define MX_SIGNAL_READ_ENDED    (1u << 5)   // fd: POLLRDHUP, the peer sends nothing more
 #define MX_SIGNAL_TERMINATED    MX_SIGNAL_SIGNALED  // process / thread ended
+// News: CHANGED means the same for every type, 9-15 are per type
+#define MX_SIGNAL_NEWS          0x0000FF00u
+#define MX_SIGNAL_CHANGED       (1u << 8)   // fd: names in the directory, a file in it was written and
+                                            // closed, or it went away; contents, size, time,
+                                            // permissions of the file (not what mmap writes)
+#define MX_SIGNAL_MOUNTS        (1u << 9)   // system: a disk came or went (MX_INFO_MOUNTS)
 // Not a state: in the pending signals of a wait that ended with
 // MX_ERR_CANCELED because another thread closed, moved or replaced the handle
 #define MX_SIGNAL_HANDLE_CLOSED (1u << 23)
@@ -233,7 +241,7 @@ typedef struct mx_process_start_args {
 } mx_process_start_args_t;
 
 // The system (mx_system_open)
-#define MX_RIGHTS_SYSTEM    (MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER)
+#define MX_RIGHTS_SYSTEM    (MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER | MX_RIGHT_WAIT)
 
 // An exit status (waitpid form): exited with a code, or ended by a signal
 #define MX_WAIT_EXITED(s)       (((s) & 0x7f) == 0)

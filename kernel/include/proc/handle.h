@@ -72,6 +72,5 @@ uint64_t sys_h_wait_many(uint64_t items, uint64_t count, uint64_t timeout);
 uint64_t sys_h_signal(uint64_t h, uint64_t clear, uint64_t set);
 uint64_t sys_h_signal_wait(uint64_t h, uint64_t clear, uint64_t set, uint64_t items, uint64_t count,
                            uint64_t timeout);
-uint64_t sys_event_create(uint64_t flags);
 
 #endif

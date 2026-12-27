@@ -1,6 +1,6 @@
 /*
  * Handle tables and the handle system calls (include/proc/handle.h,
- * kernel/include/shared/handle.h); the event object
+ * kernel/include/shared/handle.h)
  */
 
 #include <proc/handle.h>
@@ -420,6 +420,8 @@ uint64_t sys_h_wait_one(uint64_t h, uint64_t signals, uint64_t timeout, uint64_t
     process_t *p = get_cur_proc();
     if(observed && !user_ok((void *) observed, sizeof(uint32_t), 1))
         return (uint64_t) -EFAULT;
+    if(signals & H_SIGNAL_NEWS)
+        return (uint64_t) -EINVAL;
     kobject_t *o;
     int err = handle_get(p, (int) h, 0, H_RIGHT_WAIT, &o, NULL);
     if(err < 0)
@@ -460,7 +462,7 @@ static uint64_t wait_many(uint64_t items, uint64_t count, uint64_t timeout, kobj
         w[got].owner = p;
         w[got].handle = it[got].handle;
         w[got].pending = 0;
-        if(flags & ~H_WAIT_CLEAR) {
+        if((flags & ~H_WAIT_CLEAR) || (w[got].mask & H_SIGNAL_NEWS)) {
             r = -EINVAL;
             break;
         }
@@ -539,32 +541,4 @@ uint64_t sys_h_signal(uint64_t h, uint64_t clear, uint64_t set) {
     kobj_signal(o, (uint32_t) clear, (uint32_t) set);
     kobj_put(o);
     return 0;
-}
-
-/* ---- Event: only signals (SIGNALED and the user bits) ---- */
-
-typedef struct event {
-    kobject_t obj;
-} event_t;
-
-static void event_destroy(kobject_t *o) {
-    kfree(o);
-}
-
-static const kobject_ops_t event_ops = {
-    .name = "event",
-    .destroy = event_destroy,
-    .user_signals = H_SIGNAL_SIGNALED,
-};
-
-uint64_t sys_event_create(uint64_t flags) {
-    if(flags)
-        return (uint64_t) -EINVAL;
-    event_t *e = kmalloc(sizeof(event_t));
-    if(e == NULL)
-        return (uint64_t) -ENOMEM;
-    kobj_init(&e->obj, H_TYPE_EVENT, &event_ops, 0);
-    int h = handle_create(get_cur_proc(), &e->obj, H_RIGHTS_EVENT);
-    kobj_put(&e->obj);
-    return (uint64_t) (int64_t) h;
 }

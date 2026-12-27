@@ -232,8 +232,26 @@ int info_gather(info_fill_t fill_list, uint32_t size, uint32_t max, info_buf_t *
 
 /* ---- The system object ---- */
 
+static sigsrc_t system_source = SIGSRC_INIT("system");
+
+void system_news(uint32_t news) {
+    sigsrc_notify(&system_source, news);
+}
+
+static sigsrc_t *source_of_system(kobject_t *o) {
+    (void) o;
+    return &system_source;
+}
+
+static uint32_t news_of_system(kobject_t *o) {
+    (void) o;
+    return H_SIGNAL_MOUNTS;
+}
+
 static const kobject_ops_t system_ops = {
     .name = "system",
+    .source = source_of_system,
+    .news = news_of_system,
 };
 
 static kobject_t *system_object(void) {

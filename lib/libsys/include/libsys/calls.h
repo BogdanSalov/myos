@@ -45,8 +45,34 @@ mx_status_t mx_object_get_info(mx_handle_t h, mx_object_info_t *out);
 // Rights granted to this handle, not the object's maximum rights.
 mx_status_t mx_handle_get_rights(mx_handle_t h, mx_rights_t *out);
 
-// --- Event: only signals -------------------------------------------------
+/*
+ * --- Event ----------------------------------------------------------------
+ * Only signals: a program sets and clears them (mx_object_signal), or the kernel
+ * sets them when something happens to an object the event is subscribed to.
+ *
+ * subscribe: each time h announces one of signals (news like MX_SIGNAL_CHANGED, or
+ * a state; one that is there already counts), the event gets set (MX_SIGNAL_SIGNALED,
+ * MX_SIGNAL_USER*) and keeps it until it is cleared. Nothing is missed while the
+ * program is busy, and every subscriber has an event of its own:
+ *
+ *     mx_event_create(0, &event);
+ *     mx_event_subscribe(event, directory, MX_SIGNAL_CHANGED, MX_SIGNAL_SIGNALED);
+ *     for(;;) {
+ *         mx_object_signal(event, MX_SIGNAL_SIGNALED, 0);     // clear first, then look
+ *         read_it(directory);
+ *         mx_object_wait_one(event, MX_SIGNAL_SIGNALED, MX_TIME_INFINITE, NULL);
+ *     }
+ *
+ * One event can follow many objects, each with a USER bit of its own; a wait
+ * set or a port takes it like any other handle. MX_RIGHT_SIGNAL on the event,
+ * MX_RIGHT_WAIT on h. The subscription belongs to the handle h: subscribing it again
+ * replaces the old one, unsubscribe (MX_ERR_NOT_FOUND: none), closing or moving h
+ * ends it. MX_ERR_NOT_SUPPORTED: h has no such news; MX_ERR_LOOP: h is a port or has
+ * subscriptions itself, wait for it instead
+ */
 mx_status_t mx_event_create(uint32_t options, mx_handle_t *out);    // options 0
+mx_status_t mx_event_subscribe(mx_handle_t event, mx_handle_t h, mx_signals_t signals, mx_signals_t set);
+mx_status_t mx_event_unsubscribe(mx_handle_t event, mx_handle_t h);
 
 /*
  * --- Timer ----------------------------------------------------------------

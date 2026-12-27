@@ -186,6 +186,7 @@ typedef struct vnode {
     struct name_entry *names, *entries;
     uint32_t names_gen;
     uint32_t changes;           // of the contents, counted by the page cache
+    sigsrc_t src;               // who watches it (H_SIGNAL_CHANGED, FS_NEWS)
 } vnode_t;
 
 /*
@@ -197,6 +198,7 @@ typedef struct vfile {
     kobject_t obj;              // first. vfs_dup, vfs_close: its references
     vnode_t *vn;
     int mode;
+    int wrote;                  // something was written through it: news for the directory at the close
     uint64_t pos;
     mutex_t pos_lock;           // pos, where reads and writes don't run unlocked. Before the mount lock
     // Reading ahead (kernel/mm/pagecache.c, mount lock): the page after the last ones
@@ -230,6 +232,7 @@ typedef struct fs_type {
                                 // (mm/pagecache.c); its read may use all of the buffer
 #define FS_LINKS        16      // has symbolic links (readlink)
 #define FS_NAME_CACHE   64      // names change only through the VFS: it keeps them (kernel/fs/namecache.c)
+#define FS_NEWS         128     // changes only through the VFS, which tells who subscribed
 #define FS_LONG_WRITES  32      // on a disk: a long write lets others use the filesystem
                                 // between its pieces
 
@@ -255,7 +258,8 @@ typedef struct mount {
     vnode_t *vnodes[VNODE_BUCKETS];     // live vnodes, by inode number
     int live;                   // how many
     struct name_cache *names;   // FS_NAME_CACHE
-    int open_files;
+    int open_files, open_dirs;  // open_dirs: how many of them are directories
+    int gone;                   // unmounted, kept for the directories still open (abandon_dirs)
     struct mount *next;
 } mount_t;
 

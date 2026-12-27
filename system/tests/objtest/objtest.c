@@ -17,6 +17,7 @@ const test_group_t test_groups[] = {
     { "libsys", test_libsys_helpers, 0 },
     { "registry", test_registry, 0 },
     { "ports", test_ports, 0 },
+    { "events", test_events, 0 },
     { "tasks", test_tasks, 0 },
     { "subjects", test_subjects, 0 },
     { 0 }

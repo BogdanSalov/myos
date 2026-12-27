@@ -1,6 +1,6 @@
 # System programs
 
-Programs talk over channels found in init's service registry (`libsys/svc.h`). Every service is one `mx_waitset` loop: no polling, and nothing in it that blocks for long (a slow disk, a password check in another service). Protocols have a version: raise it when a message changes.
+Programs talk over channels found in init's service registry (`libsys/svc.h`). Every service is one `mx_waitset` loop: no polling (what changes elsewhere: `mx_event_subscribe`), and nothing in it that blocks for long (a slow disk, a password check in another service). Protocols have a version: raise it when a message changes.
 
 ## init (`core/init`)
 
@@ -13,7 +13,7 @@ pid 1, reads `/config/init/init.cfg` (format explained in it; `init -n [mode]` =
 - `services/seatd`: owns `/dev/fb` and the input devices, gives them to one session at a time; Ctrl+Alt+Fn. Protocol: `lib/libseat/include/seat.h`.
 - `services/consoled`: VT 1–6 (pty + shell each); asks for name and password itself.
 - `services/compositor`: VT 7; module map in compositor.h, protocol in `lib/libgui/include/gui.h`. Only the shell it starts is trusted (panel, desktop, list of windows, hotkeys). A window is shown from its first `GUI_DAMAGE`; a full screen window is copied straight to the screen. Focus is given to a new window only if the user did nothing since its program connected (`policy.c`).
-- `core/shell`: the desktop. `shell.c` panel and Start menu, `desktop.c` icons, `applet_*.c` + `panel_applets.c` applets, `screenshot.c`. Never read the disk in its loop: `~/Desktop` is read by a thread.
+- `core/shell`: the desktop. `shell.c` panel and Start menu, `desktop.c` icons, `applet_*.c` + `panel_applets.c` applets, `screenshot.c`. Never read the disk in its loop: `~/Desktop` is read by a thread, when its event says that it changed.
 - `services/fontd`: finds fonts, gives them out as VMOs.
 
 ## Other services
