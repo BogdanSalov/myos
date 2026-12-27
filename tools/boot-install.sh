@@ -1,51 +1,19 @@
 #!/bin/bash
 # Make the MyOS loader the first boot entry of this PC, or take it away again. Only the loader
-# goes onto the EFI partition of the running Linux: MyOS itself stays on its USB drive.
+# goes onto the EFI partition of the running Linux: MyOS itself is on its USB drive or its own
+# partition (disk-install.sh).
 # Other loaders (GRUB, Windows) and their boot entries are neither changed nor removed.
 # Usage: tools/boot-install.sh install | remove     ESP=/boot/efi: another EFI partition
 
 set -e
+. tools/disk-common.sh
 
-EFI_LOADER=${EFI_LOADER:-build/uefi/x86_64-unknown-uefi/release/BOOTX64.efi}
+ME=boot
 LABEL="MyOS boot menu"
 # systems.rs knows this path too
 FILE=EFI/MyOS/MYOSX64.EFI
 MENU=EFI/MyOS/MENU.CFG
 EFI_PATH="\\${FILE//\//\\}"
-ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
-SECURE_BOOT=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-
-die() { echo "boot: $*" >&2; exit 1; }
-
-# A command as root: directly when we are root, else through sudo
-as_root() {
-    if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
-}
-
-field() { lsblk -dno "$1" "$2" 2>/dev/null | head -1 | tr -d ' '; }
-
-check_firmware() {
-    [ -d /sys/firmware/efi ] || die "this Linux was not started through UEFI"
-    command -v efibootmgr >/dev/null || die "efibootmgr not found"
-}
-
-# Sets ESP (where it is mounted), PART and DISK
-find_esp() {
-    local dir
-    for dir in ${ESP:-/boot/efi /efi /boot}; do
-        # Looking into it mounts it when systemd does that on demand
-        as_root ls "$dir" >/dev/null 2>&1 || continue
-        PART=$(findmnt -nro SOURCE -t vfat --mountpoint "$dir" | tail -1)
-        if [ -n "$PART" ] && [ "$(field PARTTYPE "$PART" | tr A-F a-f)" = "$ESP_GUID" ]; then
-            ESP=$dir
-            DISK=$(field PKNAME "$PART")
-            [ -n "$DISK" ] || die "$PART is not a partition of a plain disk"
-            DISK=/dev/$DISK
-            return
-        fi
-    done
-    die "no mounted EFI partition found (name it with ESP=/boot/efi)"
-}
 
 # The numbers of our boot entries on this partition
 own_entries() {
@@ -81,20 +49,12 @@ show_order() {
     done
 }
 
-confirm() {
-    local answer
-    read -r -p "Type yes to continue: " answer
-    [ "$answer" = yes ] || die "cancelled, nothing was changed"
-}
-
 cmd_install() {
     local own order rest default= stage new
     check_firmware
     [ -f "$EFI_LOADER" ] || die "$EFI_LOADER not found: run make first"
-    if [ -r "$SECURE_BOOT" ] && [ "$(od -An -tu1 -j4 -N1 "$SECURE_BOOT" | tr -d ' ')" = 1 ]; then
-        die "Secure Boot is on and the loader is not signed: turn it off in the firmware settings first"
-    fi
-    find_esp
+    ! secure_boot || die "Secure Boot is on and the loader is not signed: turn it off in the firmware settings first"
+    find_system_esp
     own=$(own_entries | head -1)
     order=$(boot_order)
     rest=$(echo "$order" | tr , '\n' | grep -vix "${own:-none}" | paste -sd, -)
@@ -117,11 +77,7 @@ cmd_install() {
 
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    as_root mkdir -p "$ESP/EFI/MyOS"
-    # Whole or not at all, also when the partition is full
-    as_root cp "$EFI_LOADER" "$ESP/$FILE.new" && as_root cmp "$EFI_LOADER" "$ESP/$FILE.new" ||
-        { as_root rm -f "$ESP/$FILE.new"; die "cannot copy the loader, the boot entries were not changed"; }
-    as_root mv -f "$ESP/$FILE.new" "$ESP/$FILE"
+    copy_to_esp "$EFI_LOADER" "$FILE" || die "cannot copy the loader, the boot entries were not changed"
     if [ -n "$default" ]; then
         printf 'timeout=5\ndefault=%s*\n' "$default" > "$stage/menu.cfg"
         as_root cp "$stage/menu.cfg" "$ESP/$MENU"
@@ -144,7 +100,7 @@ cmd_install() {
 cmd_remove() {
     local own number file
     check_firmware
-    find_esp
+    find_system_esp
     own=$(own_entries)
     echo "The MyOS boot menu is removed from this PC:"
     for number in $own; do
