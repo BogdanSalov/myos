@@ -70,6 +70,14 @@ mdir -i build/myos.img@@65M ::             # корінь у FAT32
 sudo losetup --find --show --partscan build/myos.img    # змонтувати в Linux; QEMU має бути зупинено
 ```
 
+### Нативний компілятор (експериментально)
+
+`make clang -j4` збирає LLVM, Clang, LLD та утиліти для запуску в MyOS.
+Після цього `make image IMAGE_SIZE=4096` додає їх на диск, разом із заголовками
+в `/system/sdk` (включно з `/system/sdk/clang`), CRT і бібліотеками для компонування.
+Звичайна збірка без порту не завантажує повний LLVM.
+Див. [порядок перевірки](lib/clang/README.md).
+
 ## QEMU і мережа
 
 `make run` приймає змінні: `QEMU_ACCEL=kvm` (типово емуляція `tcg`), `QEMU_DISPLAY=none`, `MEM=2G`, `SMP_CORES=4`, `SMP_THREADS=2`, `BOOT_ARGS="..."` ([параметри ядра](#параметри-ядра)). Журнал ядра йде в термінал через COM1.

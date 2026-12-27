@@ -5,8 +5,16 @@ include lib/libcxx/compiler.mk
 # FFmpeg they are built only by `make browser-deps`; after that every image has them
 BROWSER_LIBS := sqlite brotli libjpeg-turbo libwebp $(if $(CXX_FOUND),fast_float zmij simdutf)
 BROWSER_ON := $(if $(filter browser-deps,$(MAKECMDGOALS))$(wildcard external/sqlite/built-*),$(BROWSER_LIBS))
+# The native compiler is optional, like the browser ports. Once built, it is staged
+# again on subsequent image/USB builds, including after make clean.
+CLANG_ON := $(if $(CXX_FOUND),$(if $(filter clang,$(MAKECMDGOALS))$(wildcard external/clang/built-*),clang))
+ifneq ($(filter clang,$(MAKECMDGOALS)),)
+ifeq ($(CXX_FOUND),)
+$(error Native Clang needs a host Clang >= $(CXX_MIN_CLANG) and libc++)
+endif
+endif
 THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
-	curl git bzip2 xz zstd libarchive $(BROWSER_ON)
+	curl git bzip2 xz zstd libarchive $(BROWSER_ON) $(CLANG_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -19,9 +27,11 @@ third_party_version = $(shell sh tools/fetch.sh version $(1))
 # libraries have their own stamp: `make browser-deps` is no reason to build the rest again
 THIRD_PARTY_STAMP := $(BUILD)/third-party
 BROWSER_STAMP := $(BUILD)/third-party-browser
-$(THIRD_PARTY_STAMP): VERSIONS = $(filter-out $(BROWSER_LIBS:%=external/%/%),$(THIRD_PARTY))
-$(BROWSER_STAMP): VERSIONS = $(filter $(BROWSER_LIBS:%=external/%/%),$(THIRD_PARTY))
-$(THIRD_PARTY_STAMP) $(BROWSER_STAMP): FORCE
+CLANG_SOURCE_STAMP := $(BUILD)/third-party-clang
+$(THIRD_PARTY_STAMP): VERSIONS = $(filter-out $(foreach n,$(BROWSER_LIBS) clang,$(call third_party,$(n))),$(THIRD_PARTY))
+$(CLANG_SOURCE_STAMP): VERSIONS = $(call third_party,clang)
+$(BROWSER_STAMP): VERSIONS = $(foreach n,$(BROWSER_LIBS),$(call third_party,$(n)))
+$(THIRD_PARTY_STAMP) $(BROWSER_STAMP) $(CLANG_SOURCE_STAMP): FORCE
 	@[ "$$(cat $@ 2>/dev/null)" = "$(VERSIONS)" ] || echo "$(VERSIONS)" > $@
 
 # These first and in this order: later ones use the variables of the earlier ones
@@ -30,9 +40,23 @@ LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk 
 	lib/libfreetype/build.mk lib/libcxx/build.mk lib/libtls/build.mk
 include $(LIB_RULES_FIRST) lib/ports.mk
 BROWSER_OFF := $(filter-out $(BROWSER_ON),sqlite brotli libjpeg-turbo libwebp fast_float zmij simdutf)
-include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk),$(sort $(wildcard lib/*/build.mk)))
+include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk) $(if $(CLANG_ON),,lib/clang/build.mk),$(sort $(wildcard lib/*/build.mk)))
 .PHONY: browser-deps
 browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
+
+# Wait for every enabled port's headers and link files before exporting the native SDK.
+ifneq ($(CLANG_ON),)
+CLANG_SDK_DEPS := $(filter %-installed,$(ROOTFS_FILES)) $(ZLIB_STAMP) $(RT_STAMP) $(CXX_STAMP)
+CLANG_SDK_STAMP := $(BUILD)/musl/native-sdk
+$(CLANG_SDK_STAMP): $(sort $(CLANG_SDK_DEPS)) lib/clang/sdk.sh
+	$(call begin_step,Ports,Installing the native development SDK)
+	sh lib/clang/sdk.sh "$(MUSL_SYSROOT)" "$(RT_RESOURCES)" "$(ROOTFS)"
+	touch $@
+	$(end_step)
+ROOTFS_FILES += $(CLANG_SDK_STAMP)
+.PHONY: clang
+clang: $(CLANG_SDK_STAMP)
+endif
 
 # Objects of programs and libraries (lib/musl/build.mk)
 # What makes the headers of musl (they are not there before the first build)
