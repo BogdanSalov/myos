@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/wait.h>
 #include <myos.h>
 #include "fstest.h"
 
@@ -115,8 +116,85 @@ static void test_mounts(void) {
     check("/proc/kmsg", n > 0 && text[0] == '<' && strstr(text, "MyOS"));
 }
 
+static char pattern(int i) {
+    return 'a' + i % 23;
+}
+
+/*
+ * What stays in memory of a file on a disk never differs from the file: its names (also
+ * those that don't exist), and its contents, which a read takes without waiting for the
+ * writer
+ */
+static void test_cache(void) {
+    enum { PIECE = 1000, PIECES = 100 };
+    static char text[PIECE * PIECES + 1];
+    // FAT: one file has several spellings
+    remove("/cache.tmp");
+    int fat = path_type("/CACHE.tmp") == STAT_NONE && write_file("/cache.tmp", "1") &&
+              path_type("/CACHE.tmp") == STAT_FILE;
+    check("a new name is found, also one that was missing before", path_type("/cache.tmp") == STAT_FILE);
+    check("a deleted name is gone in every spelling", remove(fat ? "/CACHE.tmp" : "/cache.tmp") == 0 &&
+          path_type("/cache.tmp") == STAT_NONE && path_type("/CACHE.tmp") == STAT_NONE);
+
+    int fd = open("/cache.tmp", O_RDWR | O_CREAT | O_TRUNC, 0644), pid = fork();
+    if(pid == 0) {
+        for(int i = 0; i < PIECES; i++) {
+            for(int k = 0; k < PIECE; k++)
+                text[k] = pattern(i * PIECE + k);
+            if(write(fd, text, PIECE) != PIECE)
+                exit(1);
+        }
+        exit(0);
+    }
+    int n = 0, wrong = 0;
+    for(int tries = 0; n < PIECE * PIECES && tries < 5000; tries++) {
+        int r = pread(fd, text, sizeof(text), 0);
+        wrong += r < n || r % PIECE;
+        for(n = r, r = 0; r < n; r++)
+            wrong += text[r] != pattern(r);
+        usleep(100);
+    }
+    check("a reader beside a writer sees whole writes", fork_wait(pid) == 0 && n == PIECE * PIECES && wrong == 0);
+    // Shorter and longer again: the old bytes don't come back
+    check("bytes after a cut are zeros", ftruncate(fd, 5000) == 0 && pwrite(fd, "end", 3, 9000) == 3 &&
+          pread(fd, text, sizeof(text), 0) == 9003 && text[4999] == pattern(4999) && text[5000] == 0 &&
+          text[8999] == 0 && memcmp(text + 9000, "end", 3) == 0);
+    close(fd);
+
+    // Blocks that go from one file to another while somebody reads them from the disk
+    pid = fork();
+    if(pid == 0) {
+        for(int i = 0; i < 200; i++) {
+            const char *name = i % 2 ? "/cache.tmp" : "/cache2.tmp";
+            memset(text, i % 2 ? 'A' : 'B', sizeof(text));
+            fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            // (a new size, though it is the same one, forgets the pages in memory)
+            if(write(fd, text, 60000) != 60000 || fsync(fd) != 0 || ftruncate(fd, 60000) != 0)
+                exit(1);
+            close(fd);
+            usleep(i % 5 * 100);
+            truncate(name, 0);
+        }
+        exit(0);
+    }
+    fd = open("/cache.tmp", O_RDONLY);
+    int status = 0, some = 0;
+    wrong = 0;
+    while(waitpid(pid, &status, WNOHANG) == 0) {
+        n = pread(fd, text, sizeof(text), 0);
+        some += n > 0;
+        for(int i = 0; i < n && n != 9003; i++)     // (not the file of the check before)
+            wrong += text[i] != 'A';
+    }
+    close(fd);
+    check("a reader never sees the blocks of another file", status == 0 && some > 0 && wrong == 0);
+    remove("/cache.tmp");
+    remove("/cache2.tmp");
+}
+
 const test_group_t test_groups[] = {
     { "vfs", test_vfs, 0 },
+    { "cache", test_cache, 0 },
     { "mounts", test_mounts, 0 },
     { "posix", test_posix_files, 0 },
     { "links", test_links, 0 },

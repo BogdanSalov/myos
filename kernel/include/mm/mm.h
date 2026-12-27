@@ -26,6 +26,12 @@ void pmm_free_range(void *frame, uint32_t pages);
 size_t pmm_alloc_batch(void **pages, size_t count);
 void pmm_free_batch(void **pages, size_t count);
 
+/*
+ * Called without the locks of the pmm when no page is free: gives some back and tells
+ * how many (0: there are none). Any spinlock may be held then
+ */
+void pmm_set_reclaim(unsigned (*fn)(void));
+
 int pmm_ref(void *frame);                               // copy-on-write: one more owner (0: can't share)
 int pmm_shared(void *frame);
 

@@ -34,6 +34,7 @@ typedef struct ext4_mnt {
 typedef struct {
     ext4_inode_t *in;
     int64_t mtime;              // that vn->date and time were made from
+    int opens;
 } node_t;
 
 // All mounted volumes: a second mount of one would not see the changes of the first
@@ -239,8 +240,27 @@ static int64_t op_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
     return ext4_read(INODE(f->vn), buf, off, n);
 }
 
+static int64_t op_map(vfile_t *f, uint64_t off, uint64_t n, struct device **dev, uint64_t *sector) {
+    const volume_t *v = &MNT(f->vn)->vol;
+    int64_t r = ext4_map(INODE(f->vn), off, n, sector);
+    *dev = v->dev;
+    *sector += v->first;
+    return r;
+}
+
 static int64_t op_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     return changed(f->vn, f->vn, ext4_write(INODE(f->vn), buf, off, n));
+}
+
+static int op_open(vfile_t *f) {
+    NODE(f->vn)->opens++;
+    return 0;
+}
+
+// The name cache may keep the inode for long: after the last close nothing waits in it
+static void op_close(vfile_t *f) {
+    if(--NODE(f->vn)->opens == 0)
+        ext4_closed(INODE(f->vn));
 }
 
 // Device nodes, pipes and sockets of the system that wrote the disk
@@ -266,8 +286,11 @@ static const vnode_ops_t ext4_vnode_ops = {
 };
 
 static const file_ops_t ext4_file_ops = {
+    .open = op_open,
     .read = op_read,
+    .map = op_map,
     .write = op_write,
+    .close = op_close,
 };
 
 static const file_ops_t ext4_special_ops = {
@@ -370,7 +393,7 @@ static fs_type_t ext4_fs_type = {
     .mount = fs_mount,
     .unmount = fs_unmount,
     .sync = fs_sync,
-    .flags = FS_UNLINK_OPEN | FS_PAGE_CACHE | FS_LINKS | FS_LONG_WRITES,
+    .flags = FS_UNLINK_OPEN | FS_PAGE_CACHE | FS_NAME_CACHE | FS_LINKS | FS_LONG_WRITES,
 };
 
 int ext4_volume_probe(const volume_t *v, uint8_t *uuid) {

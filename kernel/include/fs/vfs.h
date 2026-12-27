@@ -134,9 +134,15 @@ typedef struct vnode_ops {
     void (*release) (struct vnode *vn);
 } vnode_ops_t;
 
+struct device;
 typedef struct file_ops {
     int (*open) (struct vfile *f);                                     // optional
     int64_t (*read) (struct vfile *f, void *buf, uint64_t off, uint64_t n);
+    // Where the contents are on a disk, so that the page cache can read them without the lock
+    // of the mount: *dev and *sector of the byte at off (at the start of a page), the result
+    // is how many bytes, at most n, follow there in a row (0: only read knows). It is true
+    // until the next change of the file. Optional, for filesystems with FS_PAGE_CACHE
+    int64_t (*map) (struct vfile *f, uint64_t off, uint64_t n, struct device **dev, uint64_t *sector);
     int64_t (*write) (struct vfile *f, const void *buf, uint64_t off, uint64_t n);
     uint64_t (*size) (struct vfile *f);                                // optional: vn->size
     void (*close) (struct vfile *f);                                   // optional
@@ -175,6 +181,11 @@ typedef struct vnode {
     const file_ops_t *fops;
     void *priv;                 // data of the driver
     struct vnode *next;         // table of live vnodes of the mount
+    // Name cache (kernel/fs/namecache.c): the names that lead here; of a directory the
+    // names in it, and how often it got a new one
+    struct name_entry *names, *entries;
+    uint32_t names_gen;
+    uint32_t changes;           // of the contents, counted by the page cache
 } vnode_t;
 
 /*
@@ -187,6 +198,10 @@ typedef struct vfile {
     vnode_t *vn;
     int mode;
     uint64_t pos;
+    mutex_t pos_lock;           // pos, where reads and writes don't run unlocked. Before the mount lock
+    // Reading ahead (kernel/mm/pagecache.c, mount lock): the page after the last ones
+    // read from the disk, and how many at once
+    uint64_t ra_next, ra_pages;
     void *priv;                 // per open data of the driver (procfs: the text)
     char *dpath;                // VFS_DIR: the normalized path (getdents, *at calls)
 } vfile_t;
@@ -209,9 +224,10 @@ typedef struct fs_type {
                                 // until the last open and mapping go away)
 #define FS_NO_HOLES     4       // writes after the end need the gap written (FAT):
                                 // vfs_write fills it with zeros
-#define FS_PAGE_CACHE   8       // file pages are kept in the page cache and shared
-                                // by the processes that map them (mm/pagecache.c)
+#define FS_PAGE_CACHE   8       // reads and private mappings go through the page cache
+                                // (mm/pagecache.c); its read may use all of the buffer
 #define FS_LINKS        16      // has symbolic links (readlink)
+#define FS_NAME_CACHE   64      // names change only through the VFS: it keeps them (kernel/fs/namecache.c)
 #define FS_LONG_WRITES  32      // on a disk: a long write lets others use the filesystem
                                 // between its pieces
 
@@ -220,6 +236,8 @@ typedef struct fs_type {
 #define VFS_SYNC_TICK   1       // every VFS_TICK_MS
 #define VFS_SYNC_CLEAN  2       // before power off: also mark the volume clean
 #define VFS_TICK_MS     5000
+
+#define VNODE_BUCKETS   128
 
 typedef struct mount {
     char path[VFS_PATH_LEN];    // normalized: "/mnt/sda", "/proc"
@@ -232,7 +250,9 @@ typedef struct mount {
     void *priv;
     mutex_t own_lock;
     mutex_t *lock;
-    vnode_t *vnodes;            // live vnodes
+    vnode_t *vnodes[VNODE_BUCKETS];     // live vnodes, by inode number
+    int live;                   // how many
+    struct name_cache *names;   // FS_NAME_CACHE
     int open_files;
     struct mount *next;
 } mount_t;
@@ -243,7 +263,6 @@ void vfs_init();
 // The tree at boot (kernel/fs/mount_boot.c): the root filesystem, /proc, /dev, /tmp, /mnt/<disk>
 void vfs_mount_boot();
 const char *vfs_root_device();      // "sda", "nvme0p2", "tmpfs"
-struct device;
 // Mounts what a disk holds and isn't mounted yet: FAT on /mnt/<disk>, each ext4
 // volume on /mnt/<disk or partition>
 void vfs_mount_disk(struct device *dev);
@@ -309,10 +328,14 @@ vfile_t *vfs_dup(vfile_t *f);
 vfile_t *vfs_open_vnode(vnode_t *vn, int mode, int *err);   // mode: VFS_READ / VFS_WRITE
 int64_t vfs_read(vfile_t *f, void *buf, uint64_t n);
 int64_t vfs_write(vfile_t *f, const void *buf, uint64_t n);
+// Files in the page cache (pagecache_has): n bytes straight to the program's buffers,
+// at off or if that is < 0 at the position, which moves
+struct uiov;
+int64_t vfs_read_user(vfile_t *f, struct uiov *to, int64_t off, uint64_t n);
 void vfs_let_others(vfile_t *f);        // between two writes of a long one
 int64_t vfs_seek(vfile_t *f, int64_t off, int whence);
 uint64_t vfs_fsize(vfile_t *f);
-// At an offset, the position doesn't change (mmap of files)
+// At an offset, the position doesn't change
 int64_t vfs_pread(vfile_t *f, void *buf, uint64_t off, uint64_t n);
 int64_t vfs_pwrite(vfile_t *f, const void *buf, uint64_t off, uint64_t n);
 int vfs_ioctl(vfile_t *f, uint64_t req, void *arg);

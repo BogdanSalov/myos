@@ -17,6 +17,7 @@
 #include <proc/fd.h>
 #include <proc/subject.h>
 #include <proc/signal.h>
+#include <mm/pagecache.h>
 #include <mm/kheap.h>
 #include <mm/uaccess.h>
 #include <arch/x86_64/clock.h>
@@ -514,8 +515,8 @@ uint64_t sys_sync(void) {
 #define IO_MAX  0x7FFFF000ULL       // Linux MAX_RW_COUNT: longer requests are cut
 
 /*
- * read, write and their relatives: the data goes through a kernel buffer, the files
- * never see the program's memory. Stops at the first short transfer (a terminal line,
+ * read, write and their relatives: the data goes through a kernel buffer or the page
+ * cache, the files never see the program's memory. Stops at the first short transfer (a terminal line,
  * what a pipe holds) like Linux; a stream (pipe, terminal, socket) is read once, as
  * the next read could wait although there is data already.
  * pos < 0: at the file position, else at pos (pread, pwrite). Bytes, or -errno if
@@ -526,6 +527,9 @@ static int64_t user_io(vfile_t *f, uiov_t *data, int64_t pos, int writing) {
     uint64_t done = 0, n;
     int64_t r;
     ubuf_t b;
+    // What is in the page cache goes to the program without a buffer between
+    if(!writing && pagecache_has(f))
+        return vfs_read_user(f, data, pos, total);
     if(ubuf_get(&b, total) < 0)
         return -ENOMEM;
     do {

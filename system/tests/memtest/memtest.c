@@ -219,6 +219,9 @@ static void test_mmap(void) {
         check("munmap writes to the file", file_is("/tmp/mmap.txt", "Hello Mmap"));
     }
     remove("/tmp/mmap.txt");
+    static char mi[2048];
+    read_text("/proc/meminfo", mi, sizeof(mi));
+    long cached = number_after(mi, "PageCache:");
     // The same on the disk (FAT): a page written back in the middle of a cluster chain
     char *big = malloc(10000);
     memset(big, '.', 9999);
@@ -233,11 +236,8 @@ static void test_mmap(void) {
     }
     big[5000] = 'F';
     check("shared mapping of a file on FAT", p != MAP_FAILED && file_is("/mmapfat.txt", big));
-    // Private mappings of a FAT file map the page cache's pages: a write copies
-    // the page, a change of the file is seen by the next mapping
-    static char mi[2048];
-    read_text("/proc/meminfo", mi, sizeof(mi));
-    long cached = number_after(mi, "PageCache:");
+    // Private mappings of a FAT file map the page cache's pages (there since the file was
+    // written): a write copies the page, a change of the file is seen by the next mapping
     fd = open("/mmapfat.txt", O_RDONLY);
     char *pa = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
     char *pb = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 4096);

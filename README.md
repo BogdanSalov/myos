@@ -133,6 +133,8 @@ make test T=all                      # усе разом з робочим ст�
 make test CPUS=4 JOBS=2              # процесорів у systest; скільки займати на цьому ПК
 ```
 
+Швидкість файлів і дисків: `python3 test/fsbench.py --fs ext4 --disk nvme` (це не тест; `--json` зберігає результат, `--compare` порівнює з ним).
+
 Список сценаріїв — у `test/run.py`, повний вивід — у `build/test/<назва>.txt`. Ті самі програми є в MyOS (`/system/tests`): `systest`, `systest -devtest`, `memtest mmap,shm`.
 
 | Програма | Що перевіряє |

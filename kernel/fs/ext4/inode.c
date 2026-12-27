@@ -152,13 +152,13 @@ static ext4_inode_t *inode_new(ext4_fs_t *fs, uint32_t ino) {
     in->fs = fs;
     in->ino = ino;
     in->refs = 1;
-    in->next = fs->inodes;
-    fs->inodes = in;
+    in->next = fs->inodes[ino % E4_INODE_BUCKETS];
+    fs->inodes[ino % E4_INODE_BUCKETS] = in;
     return in;
 }
 
 static void inode_drop(ext4_inode_t *in) {
-    ext4_inode_t **link = &in->fs->inodes;
+    ext4_inode_t **link = &in->fs->inodes[in->ino % E4_INODE_BUCKETS];
     while(*link != in)
         link = &(*link)->next;
     *link = in->next;
@@ -182,7 +182,7 @@ static int inode_check(ext4_inode_t *in) {
 
 // unlinked: one without names is welcome too (an orphan of the last mount)
 static int get_inode(ext4_fs_t *fs, uint32_t ino, int unlinked, ext4_inode_t **out) {
-    for(ext4_inode_t *in = fs->inodes; in; in = in->next) {
+    for(ext4_inode_t *in = fs->inodes[ino % E4_INODE_BUCKETS]; in; in = in->next) {
         if(in->ino == ino) {
             in->refs++;
             *out = in;

@@ -316,6 +316,7 @@ typedef struct e4_buf {
 } e4_buf_t;
 
 #define E4_HASH_SIZE        1024
+#define E4_INODE_BUCKETS    256
 
 typedef struct {
     uint64_t start;
@@ -371,10 +372,6 @@ struct ext4_inode {
     uint32_t wb_cap, wb_len, wb_blocks;     // wb_blocks: reserved for it
     uint64_t wb_off;
     int wb_error;                           // it couldn't be written: told once
-    // Read ahead of a program that reads in order
-    uint8_t *ra;
-    uint32_t ra_len;
-    uint64_t ra_off, ra_next;               // ra_next: the end of the last read
     e4_dinode_t *d;                 // inode_size bytes, ext4_inode_store writes them
 };
 
@@ -412,7 +409,7 @@ struct ext4_fs {
     e4_journal_t j;
     e4_jmap_t **jmap;               // no_replay: hash table of blocks in the journal
 
-    ext4_inode_t *inodes;
+    ext4_inode_t *inodes[E4_INODE_BUCKETS];     // in memory, by number
     ext4_inode_t *orphans;          // the first one of the list on the disk
 
     // File data on its way to the volume (batch_n blocks for batch_blk), and during
@@ -422,7 +419,7 @@ struct ext4_fs {
     uint64_t batch_blk;
     uint64_t reserved;              // blocks for the delayed writes of all inodes
     int promised;                   // one of them is being written: it can have what was reserved
-    uint64_t buffered;              // memory they and the read ahead take
+    uint64_t buffered;              // memory they take
 
     uint8_t *bounce;                // one block
     uint8_t *scratch;               // one block (bitmap with the freed blocks in it)
@@ -539,7 +536,7 @@ int e4_link_inc(ext4_inode_t *in);
 int e4_data_ok(ext4_inode_t *in);       // the contents are in the way this driver knows
 int e4_may_change(ext4_inode_t *in);
 int e4_wb_flush(ext4_inode_t *in);      // delayed writes get their blocks
-void e4_wb_drop(ext4_inode_t *in);      // forgets them and what was read ahead
+void e4_wb_drop(ext4_inode_t *in);      // forgets them
 
 /* dir.c */
 int e4_dir_find(ext4_inode_t *dir, const char *name, int len, e4_buf_t **b, uint32_t *off, uint32_t *lblk);
