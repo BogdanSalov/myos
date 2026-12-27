@@ -1,19 +1,17 @@
 /*
- *  Copyright 2016 Davide Pianca
+ * Virtual memory, 4 level paging (PML4 -> PDPT -> PD -> PT)
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Kernel address space (boot_pml4, built by kernel/arch/x86_64/boot/init.asm):
+ *   PML4[0]   identity map of the first 4GB with 2MB pages
+ *   PML4[256] the first 64GB at HHDM_BASE (direct map)
  *
- *      http://www.apache.org/licenses/LICENSE-2.0
+ * Process address space (create_address_space):
+ *   PML4[0]       private: first 8MB identity mapped for the kernel (2MB pages,
+ *                 supervisor only), user program from 0x800000
+ *   PML4[256-511] shared with the kernel
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
+ * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
-
 
 #include <mm/arch_memory.h>
 #include <drivers/io.h>
@@ -25,19 +23,6 @@
 #include <mm/mmap.h>
 #include <arch/x86_64/percpu.h>
 #include <shared/sys/mman.h>
-
-/*
- * Virtual memory, 4 level paging (PML4 -> PDPT -> PD -> PT)
- *
- * Kernel address space (boot_pml4, built by kernel/arch/x86_64/boot/init.asm):
- *   PML4[0]   identity map of the first 4GB with 2MB pages
- *   PML4[256] the first 64GB at HHDM_BASE (direct map)
- *
- * Process address space (create_address_space):
- *   PML4[0]       private: first 8MB identity mapped for the kernel (2MB pages,
- *                 supervisor only), user program from 0x800000
- *   PML4[256-511] shared with the kernel
- */
 
 extern uint64_t boot_pml4[];
 
