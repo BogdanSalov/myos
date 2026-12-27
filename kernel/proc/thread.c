@@ -1,13 +1,12 @@
 /*
  * Threads: making and freeing them, clone
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
+#include <proc/task.h>
 #include <proc/proc.h>
 #include <proc/thread.h>
 #include <proc/sched.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/clock.h>
 #include <shared/string.h>
 #include <arch/x86_64/fpu.h>
 #include <mm/kstack.h>
@@ -18,59 +17,65 @@
 #include <mm/uaccess.h>
 #include <shared/errno.h>
 #include <shared/sched.h>
-#include <drivers/pit.h>
 #include <arch/x86_64/idt.h>
 
 // The next thread id: taken with one atomic add (two CPUs that fork at the same
 // time get different ids). Ids are never reused
 static int next_pid = 2;
 
+// A time slice: what a thread runs before others of its CPU get their turn
+#define SLICE_MS    10
+
 /**
- * Allocates a new thread with its kernel stack
+ * A thread of p with its kernel stack and FPU area, not in any list yet
  */
-thread_t *create_thread() {
-    thread_t *thread = (thread_t *) kmalloc(sizeof(thread_t));
-    if(thread == NULL)
+thread_t *thread_new(process_t *p) {
+    thread_t *t = kmalloc(sizeof(thread_t));
+    if(t == NULL)
         return NULL;
-    memset(thread, 0, sizeof(thread_t));
-    
-    thread->kernel_stack = kstack_alloc();
-    thread->fpu = fpu_alloc();
-    if(thread->kernel_stack == NULL || thread->fpu == NULL) {
-        kstack_free(thread->kernel_stack);
-        fpu_free(thread->fpu);
-        kfree(thread);
+    memset(t, 0, sizeof(*t));
+    t->kernel_stack = kstack_alloc();
+    t->fpu = fpu_alloc();
+    if(t->kernel_stack == NULL || t->fpu == NULL) {
+        free_thread(t);
         return NULL;
     }
-    thread->stack_kernel_limit = ((uintptr_t) thread->kernel_stack + KERNEL_STACK_SIZE) & ~0xFUL;
-    
-    thread->pid = __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
-    ASSERT(thread->pid > 0);        // 2^31 threads: the counter wrapped
-    thread->main = 0;
-    thread->time = 10;
-    thread->state = PROC_NEW;
-    thread->on_cpu = -1;
-    thread->start_ticks = get_total_ticks();
-    memset(&thread->affinity, 0xff, sizeof(thread->affinity)); // any CPU
-    thread->next = thread;
-    thread->prec = thread;
-    return thread;
+    t->kernel_stack_top = ((uintptr_t) t->kernel_stack + KERNEL_STACK_SIZE) & ~0xFUL;
+    t->pid = __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
+    ASSERT(t->pid > 0);             // 2^31 threads: the counter wrapped
+    t->proc = p;
+    t->state = PROC_NEW;
+    t->slice_ms = SLICE_MS;
+    t->on_cpu = -1;
+    t->start_ticks = get_total_ticks();
+    memset(&t->affinity, 0xff, sizeof(t->affinity));    // any CPU
+    t->next = t->prev = t;
+    return t;
+}
+
+void free_thread(thread_t *t) {
+    if(t == NULL)
+        return;
+    task_thread_free(t);
+    kstack_free(t->kernel_stack);
+    fpu_free(t->fpu);
+    kfree(t);
 }
 
 void thread_copy_context(thread_t *t, const struct regs *r, uint64_t stack) {
     thread_t *me = get_cur_thread();
-    t->time = me->time;
+    t->slice_ms = me->slice_ms;
     t->sig_mask = me->sig_mask;
     t->fs_base = me->fs_base;
     sched_copy_affinity(t, me);
     // The caller's FPU/SSE/AVX registers are in the CPU (the kernel doesn't use them)
     fpu_save(t->fpu);
-    struct regs *cr = (struct regs *) (t->stack_kernel_limit - sizeof(struct regs));
+    struct regs *cr = (struct regs *) (t->kernel_stack_top - sizeof(struct regs));
     *cr = *r;
     cr->rax = 0;
     if(stack)
         cr->rsp = stack;
-    t->esp_kernel = (uint64_t) cr;
+    t->kernel_rsp = (uint64_t) cr;
 }
 
 /**

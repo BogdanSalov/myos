@@ -2,6 +2,7 @@
  * Kernel stacks with guard pages (kernel/include/mm/kstack.h)
  */
 
+#include <arch/x86_64/cr.h>
 #include <proc/spinlock.h>
 #include <mm/kstack.h>
 #include <mm/paging.h>
@@ -17,10 +18,10 @@ static uint8_t used[KSTACK_MAX / 8];
  * mapped later below that table are seen by all of them
  */
 void kstack_init() {
-    page_dir_t *k = get_kern_directory();
+    page_dir_t *k = vmm_kernel();
     if(vmm_map(k, KSTACK_BASE, PAGE_PRESENT | PAGE_RW))
         vmm_unmap(k, KSTACK_BASE);
-    flush_tlb(KSTACK_BASE);
+    tlb_flush_page(KSTACK_BASE);
 }
 
 static spinlock_t kstack_lock = SPINLOCK_INIT("kstack");
@@ -47,10 +48,10 @@ void *kstack_alloc() {
     
     uint64_t stack = KSTACK_BASE + slot * KSTACK_SLOT + KSTACK_GUARD_PAGES * PAGE_SIZE;
     for(int p = 0; p < KSTACK_PAGES; p++) {
-        if(!vmm_map(get_kern_directory(), stack + p * PAGE_SIZE, PAGE_PRESENT | PAGE_RW)) {
+        if(!vmm_map(vmm_kernel(), stack + p * PAGE_SIZE, PAGE_PRESENT | PAGE_RW)) {
             for(int q = 0; q < p; q++) {
-                vmm_unmap(get_kern_directory(), stack + q * PAGE_SIZE);
-                flush_tlb(stack + q * PAGE_SIZE);
+                vmm_unmap(vmm_kernel(), stack + q * PAGE_SIZE);
+                tlb_flush_page(stack + q * PAGE_SIZE);
             }
             flags = spin_lock_irqsave(&kstack_lock);
             used[slot / 8] &= ~(1 << (slot % 8));
@@ -67,9 +68,9 @@ void kstack_free(void *stack) {
     uint64_t s = (uint64_t) stack;
     int slot = (s - KSTACK_BASE) / KSTACK_SLOT;
     for(int p = 0; p < KSTACK_PAGES; p++) {
-        vmm_unmap(get_kern_directory(), s + p * PAGE_SIZE);
+        vmm_unmap(vmm_kernel(), s + p * PAGE_SIZE);
         // The region is shared by every address space: flush in any case
-        flush_tlb(s + p * PAGE_SIZE);
+        tlb_flush_page(s + p * PAGE_SIZE);
     }
     uint64_t flags = spin_lock_irqsave(&kstack_lock);
     used[slot / 8] &= ~(1 << (slot % 8));

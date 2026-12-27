@@ -1,7 +1,5 @@
 /*
  * Scheduler (kernel/proc/sched.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #ifndef SCHED_H
@@ -22,6 +20,8 @@ int proc_on_cpu(process_t *p);  // a thread of p runs on a CPU (or its stack is 
 process_t *get_proc_by_id(int id);
 process_t *proc_get(int id);
 void proc_put(process_t *p);
+// Another thread of this CPU's queue gets its turn (also with the interrupts off)
+void sched_yield();
 // force: the running thread gives the CPU away (sched_yield)
 uint64_t schedule(uint64_t rsp, int force);
 int sched_cpu_idle();           // the idle process runs on this CPU
@@ -46,8 +46,8 @@ void sched_signal_wake(process_t *p);   // signals for p (sched_lock held): slee
 void sched_thread_signal_wake(thread_t *t);     // the same for a signal sent to t alone
 void sched_alarm_set(process_t *p);     // p->alarm_at changed (sched_lock held): this CPU fires it
 int sched_need_resched();
-void sched_add_proc(process_t *proc);
-void sched_remove_proc(int id);
+void sched_add_proc(process_t *p);
+void sched_remove_proc(process_t *p);       // sched_lock held
 // Threads of a live process: sched_add_thread links t after the main thread and
 // queues it (0: the process takes no threads now); sched_remove_thread (t ended,
 // on_cpu < 0, not the main one) takes it out of the scheduler and of the process

@@ -12,7 +12,7 @@
 #include <mm/paging.h>
 #include <mm/uaccess.h>
 #include <arch/x86_64/clock.h>
-#include <drivers/pit.h>
+#include <mm/memory.h>
 #include <arch/x86_64/percpu.h>
 #include <shared/string.h>
 #include <shared/errno.h>

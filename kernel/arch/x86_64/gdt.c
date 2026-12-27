@@ -2,6 +2,7 @@
  * Global descriptor table of each CPU
  */
 
+#include <arch/x86_64/msr.h>
 #include <arch/x86_64/gdt.h>
 #include <shared/string.h>
 #include <arch/x86_64/percpu.h>
@@ -24,9 +25,7 @@ void gdt_init() {
     memcpy(cpu->gdt, segments, sizeof(segments));
     struct gdt_ptr gdtr = { sizeof(cpu->gdt) - 1, (uint64_t) cpu->gdt };
     // Loading GS below clears its base: keep the per-CPU pointer
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0xC0000101));
-    
+    uint64_t gs = msr_read(MSR_GS_BASE);
     asm volatile("lgdt %0" : : "m" (gdtr));
     
     // Reload the data segments and CS (far return to the next instruction)
@@ -41,7 +40,7 @@ void gdt_init() {
                  "lretq\n"
                  "1:\n"
                  : : "r" ((uint64_t) GDT_KERNEL_DATA), "i" (GDT_KERNEL_CODE) : "rax", "memory");
-    asm volatile("wrmsr" : : "c" (0xC0000101), "a" (lo), "d" (hi));
+    msr_write(MSR_GS_BASE, gs);
 }
 
 /**

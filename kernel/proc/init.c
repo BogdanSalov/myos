@@ -16,7 +16,7 @@
 #include <proc/spinlock.h>
 #include <boot_info.h>
 #include <arch/x86_64/timer.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/cpu.h>
 #include <fs/vfs.h>
 #include <mm/arch_memory.h>
 #include <mm/paging.h>
@@ -33,7 +33,7 @@
 
 // The parameters of the kernel itself: they don't go to init
 static const char *kernel_params[] = {
-    "root", "loglevel", "debug", "quiet", "noapic", "clocksource", "timer",
+    "root", "loglevel", "debug", "quiet", "clocksource", "timer",
     "nowatchdog", "crashtest", "init", "nosmp", "maxcpus", "noirqbalance", "ip", "gw", "bootdebug", "x2apic", "nox2apic", "nousb", "usbhid", "wifi_country", "wifisim", "hda_route", "hda_test_tone", "random.trust_cpu", "userdrv", NULL
 };
 
@@ -41,11 +41,10 @@ static const char *kernel_params[] = {
 static const char *default_inits[] = { "init", "sh" };
 
 /**
- * Hard disks (IDE, SATA, NVMe) are searched before the floppies
+ * Built-in disks (SATA, NVMe) are searched before USB drives
  */
 static int is_hard_disk(const char *name) {
-    return (name[0] == 'h' && name[1] == 'd') || (name[0] == 's' && name[1] == 'd') ||
-           strncmp(name, "nvme", 4) == 0;
+    return strncmp(name, "sd", 2) == 0 || strncmp(name, "nvme", 4) == 0;
 }
 
 // name in the directories of MYOS_PATH on one disk (root: "" or "/mnt/<disk>")
@@ -111,7 +110,7 @@ static void init_cmdline() {
     static const char base_env[] = "PATH=" MYOS_PATH "\0HOME=/\0SHELL=" MYOS_SH "\0TERM=myos\0";
     int env_len = sizeof(base_env) - 1;
     memcpy(init_env, base_env, env_len);
-    strncpy(cmd_copy, get_boot_info()->cmdline, sizeof(cmd_copy) - 1);
+    strlcpy(cmd_copy, get_boot_info()->cmdline, sizeof(cmd_copy));
     init_argc = 1;
     int after_dashes = 0;
     char *s = cmd_copy;

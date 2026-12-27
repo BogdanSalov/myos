@@ -18,7 +18,7 @@
  * write() needs the master (EBUSY). mmap is allowed to any open for writing: a
  * session that is not active must stop drawing when its seat manager says so
  * (the mapping is not taken away). Read only opens are free.
- * Registered only in graphics mode (no /dev/fb in the VGA text mode).
+ * Registered only when the loader found a screen (UEFI GOP).
  */
 
 #include <fs/vfs.h>
@@ -34,13 +34,12 @@
 #include <shared/fb.h>
 #include <kmsg.h>
 
-extern struct vbe_mem vbemem;
 
 static spinlock_t fb_lock = SPINLOCK_INIT("fb");
 static vfile_t *fb_master = NULL;       // the open that may draw (NULL: the early console)
 
 static uint64_t fb_map_size() {
-    return (vbemem.buffer_size + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
+    return (screen.buffer_size + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
 }
 
 // p has the master open among its descriptors (call with fb_lock held)
@@ -87,22 +86,22 @@ static void fb_close(vfile_t *f) {
 
 static int64_t fb_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
     (void) f;
-    if(off >= vbemem.buffer_size)
+    if(off >= screen.buffer_size)
         return 0;
-    if(n > vbemem.buffer_size - off)
-        n = vbemem.buffer_size - off;
-    memcpy(buf, vbemem.mem + off, n);
+    if(n > screen.buffer_size - off)
+        n = screen.buffer_size - off;
+    memcpy(buf, screen.mem + off, n);
     return n;
 }
 
 static int64_t fb_write(vfile_t *f, const void *buf, uint64_t off, uint64_t n) {
     if(f != fb_master)
         return VFS_EBUSY;
-    if(off >= vbemem.buffer_size)
+    if(off >= screen.buffer_size)
         return VFS_ENOSPC;
-    if(n > vbemem.buffer_size - off)
-        n = vbemem.buffer_size - off;
-    memcpy(vbemem.mem + off, buf, n);
+    if(n > screen.buffer_size - off)
+        n = screen.buffer_size - off;
+    memcpy(screen.mem + off, buf, n);
     return n;
 }
 
@@ -112,19 +111,19 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
         case FBIOGET_INFO: {
             fb_info_t info;
             memset(&info, 0, sizeof(info));
-            info.width = vbemem.xres;
-            info.height = vbemem.yres;
-            info.pitch = vbemem.pitch;
-            info.bpp = vbemem.bpp;
-            info.bytes_per_pixel = vbemem.bytes;
-            info.red_pos = vbemem.red_pos;
-            info.red_size = vbemem.red_size;
-            info.green_pos = vbemem.green_pos;
-            info.green_size = vbemem.green_size;
-            info.blue_pos = vbemem.blue_pos;
-            info.blue_size = vbemem.blue_size;
+            info.width = screen.xres;
+            info.height = screen.yres;
+            info.pitch = screen.pitch;
+            info.bpp = 32;
+            info.bytes_per_pixel = 4;
+            info.red_pos = screen.red_pos;
+            info.red_size = screen.red_size;
+            info.green_pos = screen.green_pos;
+            info.green_size = screen.green_size;
+            info.blue_pos = screen.blue_pos;
+            info.blue_size = screen.blue_size;
             info.size = fb_map_size();
-            info.phys = vbemem.phys;
+            info.phys = screen.phys;
             return copy_to_user(arg, &info, sizeof(info));
         }
         case FBIO_SET_CONSOLE_FONT: {
@@ -176,14 +175,14 @@ static int fb_mmap(vfile_t *f, uint64_t off, uint64_t len, uint64_t *phys, int *
     uint64_t size = fb_map_size();
     if(off >= size || len > size - off)
         return -EINVAL;
-    *phys = vbemem.phys + off;
+    *phys = screen.phys + off;
     *wc = 1;
     return 0;
 }
 
 static uint64_t fb_size(vfile_t *f) {
     (void) f;
-    return vbemem.buffer_size;
+    return screen.buffer_size;
 }
 
 static const file_ops_t fb_ops = {
@@ -197,15 +196,15 @@ static const file_ops_t fb_ops = {
 };
 
 /**
- * Adds /dev/fb if the screen is in graphics mode (devfs_init)
+ * Adds /dev/fb if there is a framebuffer (devfs_init)
  */
 void fbdev_register() {
-    if(is_text_mode() || vbemem.mem == NULL)
+    if(screen.mem == NULL)
         return;
     // The framebuffer must be page aligned to be mapped as it is
-    if(vbemem.phys & (PAGE_SIZE - 1)) {
-        printk(KERN_WARNING "fb: framebuffer at 0x%lx is not page aligned: no /dev/fb\n", vbemem.phys);
+    if(screen.phys & (PAGE_SIZE - 1)) {
+        printk(KERN_WARNING "fb: framebuffer at 0x%lx is not page aligned: no /dev/fb\n", screen.phys);
         return;
     }
-    devfs_register("fb", &fb_ops, vbemem.buffer_size, NULL);
+    devfs_register("fb", &fb_ops, screen.buffer_size, NULL);
 }

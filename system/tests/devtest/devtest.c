@@ -71,7 +71,7 @@ static void fb_hold(void *arg) {
 
 static void test_fb(void) {
     if(path_type("/dev/fb") != STAT_FILE) {
-        printf("/dev/fb: none (text mode), skipped\n");
+        printf("/dev/fb: no screen, skipped\n");
         return;
     }
     fb_info_t info;

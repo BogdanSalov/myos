@@ -1,39 +1,35 @@
-/*
- * Strings, memory and number formatting (kernel/lib/string.c)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
- */
-
 #ifndef STRING_H
 #define STRING_H
 
+/*
+ * Strings, memory and number formatting (kernel/lib/string.c). Where a name is
+ * the C library's, so is the meaning
+ */
+
 #include <types.h>
 
-void strcpy(char *str, const char *format);
-void strncpy(char *str, const char *format, size_t len);
-int strcmp(const char *str1, const char *str2);
-int strncmp(const char *str1, const char *str2, size_t len);
-// The compiler calls these too (struct copies) and uses the returned pointer
-void *memset(void *start, uint32_t val, size_t len);
-void *memcpy(void *dest, const void *src, int size);
+// The compiler calls these too (struct copies)
+void *memset(void *dest, int c, size_t n);
+void *memcpy(void *dest, const void *src, size_t n);
 void *memmove(void *dest, const void *src, size_t n);
-void itoa(int val, char *str, int base);
-void ultoa(unsigned long val, char *str, int base);
-int atoi(char *str);
-size_t strlen(const char *str);
-char char_at(char *str, size_t pos);
-void to_uppercase(char *str, char *format);
-void to_lowercase(char *str, char *format);
-char toupper(char c);
-char tolower(char c);
-int vsprintf(char *str, char *format, va_list args);
-int vsnprintf(char *str, size_t size, char *format, va_list args);
-char *strchr(const char *str, int c);
-char *strcat(char *dest, const char *src);
-char *strrchr(const char *str, int c);
 int memcmp(const void *a, const void *b, size_t n);
-char *strstr(const char *haystack, const char *needle);
 void *memchr(const void *s, int c, size_t n);
-int snprintf(char *str, size_t size, char *format, ...);
+
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, size_t n);
+char *strchr(const char *s, int c);     // NULL also for c = 0
+char *strcpy(char *dest, const char *src);
+char *strcat(char *dest, const char *src);
+// Copies as much as fits in size bytes, always with a 0 at the end (size 0: nothing).
+// The length of src: >= size if it was cut
+size_t strlcpy(char *dest, const char *src, size_t size);
+char toupper(char c);                   // ASCII letters
+char tolower(char c);
+
+// A decimal number with an optional sign, up to the first other character
+int atoi(const char *s);
+int vsnprintf(char *str, size_t size, const char *format, va_list args);
+int snprintf(char *str, size_t size, const char *format, ...);
 
 #endif

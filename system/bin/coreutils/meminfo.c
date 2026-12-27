@@ -55,7 +55,7 @@ int main() {
         fmt_size(a, sizeof(a), m.framebuffer_kb * 1024);
         printf("  screen buffer     %10s  (%ux%u, %u bits per pixel)\n", a, screen.width, screen.height, screen.bpp);
     } else {
-        printf("  screen            text mode %ux%u\n", screen.width, screen.height);
+        printf("  screen            none\n");
     }
 
     printf("Programs\n");

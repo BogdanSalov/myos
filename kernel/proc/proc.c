@@ -1,7 +1,5 @@
 /*
  * Processes: making them (spawn, fork, exec), their first stack, their end
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #include <drivers/random.h>
@@ -14,7 +12,10 @@
 #include <elf.h>
 #include <drivers/video.h>
 #include <proc/sched.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/cpu.h>
+#include <mm/memory.h>
+#include <arch/x86_64/msr.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <arch/x86_64/fpu.h>
@@ -32,7 +33,6 @@
 #include <proc/init.h>
 #include <proc/waitq.h>
 #include <panic.h>
-#include <drivers/cpu.h>
 #include <proc/futex.h>
 #include <proc/handle.h>
 #include <proc/task.h>
@@ -74,7 +74,7 @@ static void exec_done(process_t *p);
  * the first task switch to the thread "returns" to rip with these registers
  */
 uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int user, uint64_t arg1, uint64_t arg2) {
-    struct regs *r = (struct regs *) (thread->stack_kernel_limit - sizeof(struct regs));
+    struct regs *r = (struct regs *) (thread->kernel_stack_top - sizeof(struct regs));
     memset(r, 0, sizeof(struct regs));
     r->rip = rip;
     r->rsp = rsp;
@@ -89,15 +89,6 @@ uint64_t build_thread_frame(thread_t *thread, uint64_t rip, uint64_t rsp, int us
         r->ss = GDT_KERNEL_DATA;
     }
     return (uint64_t) r;
-}
-
-void free_thread(thread_t *thread) {
-    if(thread == NULL)
-        return;
-    task_thread_free(thread);
-    kstack_free(thread->kernel_stack);
-    fpu_free(thread->fpu);
-    kfree(thread);
 }
 
 /**
@@ -201,13 +192,6 @@ void proc_put(process_t *p) {
 
 /* ---- Making a process (kernel/include/proc/proc.h) ---- */
 
-thread_t *thread_new(process_t *p) {
-    thread_t *t = create_thread();
-    if(t)
-        t->parent = (void *) p;
-    return t;
-}
-
 process_t *process_new(const char *name, aspace_t *as, subject_t *subject) {
     process_t *p = kmalloc(sizeof(process_t));
     thread_t *t = p ? thread_new(p) : NULL;
@@ -217,7 +201,7 @@ process_t *process_new(const char *name, aspace_t *as, subject_t *subject) {
         return NULL;
     }
     proc_init_struct(p);
-    strncpy(p->name, (char *) name, sizeof(p->name) - 1);
+    strlcpy(p->name, name, sizeof(p->name));
     p->state = PROC_NEW;
     p->as = as;
     p->subject = subject_get(subject);
@@ -336,9 +320,9 @@ static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const 
                        int *lens, int n, char *env) {
     proc_image_t *img = &pr->as->mem;
     elf_header_t *eh = (elf_header_t *) image;
-    uint64_t phnum = eh->entry_number_prog_header;
+    uint64_t phnum = eh->phnum;
     uint64_t phsize = phnum * sizeof(program_header_t);
-    if(phnum > 64 || eh->program_header + phsize > file_size)
+    if(phnum > 64 || eh->phoff + phsize > file_size)
         return -E2BIG;
     if(env == NULL)
         env = default_env;
@@ -364,7 +348,7 @@ static int build_stack(program_t *pr, uint8_t *image, uint64_t file_size, const 
     // The data the vectors point to, from the top
     uintptr_t phdr = img->phdr;
     if(phdr == 0)       // the headers are not in a loaded segment: a copy
-        phdr = stack_put(&s, image + eh->program_header, phsize, 8);
+        phdr = stack_put(&s, image + eh->phoff, phsize, 8);
     uint8_t rnd[16];
     aux_random(rnd);
     uintptr_t random = stack_put(&s, rnd, 16, 16);
@@ -426,7 +410,7 @@ static int program_load(program_t *pr, char *path, char **args, int *lens, int n
     if(image == NULL)
         return -ENOENT;
     int r = -ENOEXEC;
-    if(elf_validate((elf_header_t *) image, file_size)) {
+    if(elf_validate(image, file_size)) {
         pr->as = aspace_new();
         r = pr->as ? elf_load(image, file_size, &key, path, pr->as, &pr->rip) : -ENOMEM;
     }
@@ -482,7 +466,7 @@ static void set_name(process_t *p, const char *path) {
         if(*c == '/')
             base = c + 1;
     memset(p->name, 0, sizeof(p->name));
-    strncpy(p->name, (char *) base, sizeof(p->name) - 1);
+    strlcpy(p->name, base, sizeof(p->name));
 }
 
 /**
@@ -517,20 +501,6 @@ static int64_t sbrk_locked(aspace_t *as, int64_t increment) {
 }
 
 /**
- * Moves the end of the heap of the current program (sbrk). Returns the old end,
- * -1 on error. The heap can be at most USER_HEAP_MAX bytes
- */
-int64_t proc_sbrk(int64_t increment) {
-    process_t *cur = get_cur_proc();
-    if(cur == NULL || proc_is_kernel(cur))
-        return -1;
-    mutex_lock(&cur->as->lock);
-    int64_t r = sbrk_locked(cur->as, increment);
-    mutex_unlock(&cur->as->lock);
-    return r;
-}
-
-/**
  * brk(addr): moves the end of the heap to addr in one step (the threads share
  * it). Returns the end after the call: addr, or the old end if it can't move
  */
@@ -546,100 +516,44 @@ int64_t proc_brk(uint64_t addr) {
     return now;
 }
 
-/**
- * Starts a new process from an executable file
- * Returns the process id, PROC_STOPPED on error
- */
-int start_proc(char *name, char *arguments, int background, int parent_pid, char *cwd) {
-    int err;
-    return start_proc_ex(name, arguments, background, parent_pid, cwd, NULL, 0, &err);
-}
-
-/**
- * stdio: stdin, stdout, stderr of the new process (shared with the caller), NULL
- * to open /dev/console. pgid: process group to join, 0 for a new one (its own pid).
- * *err: why it failed (negative errno)
- */
-int start_proc_ex(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                  void **stdio, int pgid, int *err) {
-    return start_proc_env(name, arguments, background, parent_pid, cwd, stdio, pgid, NULL, err);
-}
-
-int start_proc_env(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                   void **stdio, int pgid, char *env, int *err) {
-    return start_proc_full(name, arguments, background, parent_pid, cwd, stdio, pgid, env, NULL, err);
-}
-
-/**
- * start_proc_env, and with ctty (a tty_t *) not NULL the program leads a new
- * session whose controlling terminal is ctty (init: a shell on the serial line)
- */
-int start_proc_full(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                    void **stdio, int pgid, char *env, void *ctty, int *err) {
-    return start_proc_opts(name, arguments, background, parent_pid, cwd, stdio, pgid, env, ctty, NULL, err);
-}
-
-int start_proc_opts(char *name, char *arguments, int background, int parent_pid, char *cwd,
-                    void **stdio, int pgid, char *env, void *ctty, const proc_start_opts_t *o, int *err) {
+int start_proc(const start_proc_t *o) {
     program_t pr;
-    if(o && o->args) {
-        *err = program_load(&pr, name, o->args, o->lens, o->nargs, env);
+    int r;
+    if(o->args) {
+        r = program_load(&pr, o->path, o->args, o->lens, o->nargs, o->env);
     } else {
         char *args[MAX_ARGS];
         int lens[MAX_ARGS];
-        int n = split_args(name, arguments, args, lens);
-        *err = program_load(&pr, name, args, lens, n, env);
+        int n = split_args(o->path, o->arguments, args, lens);
+        r = program_load(&pr, o->path, args, lens, n, o->env);
     }
-    if(*err < 0) {
-        printk(KERN_INFO "%s: can't start (error %d)\n", name, *err);
-        return PROC_STOPPED;
+    process_t *me = get_cur_proc();
+    process_t *p = r < 0 ? NULL : process_new("", pr.as, o->set_subject ? o->subject : me->subject);
+    if(p == NULL) {
+        r = r < 0 ? r : -ENOMEM;
+        printk(KERN_INFO "%s: can't start (error %d)\n", o->path, r);
+        return r;
     }
-    process_t *proc = process_new("", pr.as, o && o->set_subject ? o->subject : subject_current());
-    if(proc == NULL) {
-        printk(KERN_INFO "Out of kernel memory\n");
-        *err = -ENOMEM;
-        return PROC_STOPPED;
-    }
-    set_name(proc, name);
-    proc->background = background;
-    // The session and terminal of the program that starts it
-    process_t *starter = get_cur_proc();
-    if(starter && !proc_is_kernel(starter))
-        proc_inherit_session(proc, starter);
-    // The program starts in the directory of the one that started it
-    memset(proc->cwd, 0, sizeof(proc->cwd));
-    strncpy(proc->cwd, cwd ? cwd : "", sizeof(proc->cwd) - 1);
-    proc->parent_pid = parent_pid;
-    thread_t *thread = proc->thread_list;
-    
-    // stdin, stdout, stderr: the caller's, or the system console
-    if(stdio) {
-        for(int i = 0; i < PROC_STDIO; i++)
-            proc->files[i] = stdio[i] ? vfs_dup((vfile_t *) stdio[i]) : NULL;
-    } else {
-        vfile_t *tty = vfs_open("/dev/console", "r+", NULL);
-        for(int i = 0; i < PROC_STDIO && tty; i++)
-            proc->files[i] = (i == 0) ? tty : vfs_dup(tty);
-    }
-    
+    set_name(p, o->path);
+    proc_inherit_session(p, me);
+    strlcpy(p->cwd, o->cwd, sizeof(p->cwd));
+    p->background = o->background;
+    for(int i = 0; i < PROC_STDIO; i++)
+        p->files[i] = me->files[i] ? vfs_dup((vfile_t *) me->files[i]) : NULL;
     // _start finds argc, argv, envp and auxv on the stack; the registers are 0
-    thread->esp_kernel = build_thread_frame(thread, pr.rip, pr.rsp, 1, 0, 0);
-    
-    proc->pgid = (pgid > 0) ? pgid : thread->pid;
-    if(ctty) {
-        proc->pgid = proc->sid = thread->pid;
-        tty_make_ctty(proc, (tty_t *) ctty);
+    thread_t *t = p->thread_list;
+    t->kernel_rsp = build_thread_frame(t, pr.rip, pr.rsp, 1, 0, 0);
+    p->pgid = o->pgid > 0 ? o->pgid : t->pid;
+    if(o->ctty) {
+        p->pgid = p->sid = t->pid;
+        tty_make_ctty(p, o->ctty);
     }
-    if(o && o->setup) {
-        int serr = o->setup(proc, o->ctx);
-        if(serr < 0) {
-            *err = serr;
-            process_discard(proc);
-            return PROC_STOPPED;
-        }
+    r = o->setup ? o->setup(p, o->ctx) : 0;
+    if(r < 0) {
+        process_discard(p);
+        return r;
     }
-    *err = 0;
-    return process_launch(proc);
+    return process_launch(p);
 }
 
 // What fork gives the child p of me besides memory, descriptors and a thread. Its
@@ -730,7 +644,7 @@ int proc_exec(struct regs *r, char *path, char **args, int *lens, int n, char *e
     uint64_t flags = sched_lock_irqsave();
     aspace_t *old = me->as;
     me->as = pr.as;
-    change_page_directory(pr.as->pdir);
+    vmm_switch(pr.as->pdir);
     me->exec_thread = NULL;
     t->clear_tid = 0;
     if(me->vfork_pending) {
@@ -819,7 +733,7 @@ int proc_exec_init(char *path, char **args, int *lens, int n, char *env) {
     // Point of no return: pid 1 is a program from now on
     uint64_t flags = sched_lock_irqsave();
     me->as = pr.as;
-    change_page_directory(pr.as->pdir);
+    vmm_switch(pr.as->pdir);
     set_name(me, path);
     strcpy(me->cwd, "/");
     me->pgid = me->sid = INIT_PID;
@@ -995,7 +909,7 @@ static void exit_killed() {
 }
 
 void proc_exit_redirect(thread_t *t) {
-    struct regs *r = (struct regs *) t->esp_kernel;
+    struct regs *r = (struct regs *) t->kernel_rsp;
     // Its stack starts below the interrupt frame, rsp = 8 mod 16 as after a
     // call. Nothing is written there now: t may be the thread this CPU runs
     // schedule() for, on that very stack (the return address of isr_dispatch
@@ -1153,7 +1067,7 @@ void proc_remove(process_t *cur) {
     while(proc_on_cpu(cur))
         cpu_relax();
     uint64_t f = sched_lock_irqsave();
-    sched_remove_proc(pid);
+    sched_remove_proc(cur);
     // Its handle object no longer reaches it
     kobject_t *hobj = task_proc_detach(cur);
     // Its children (background programs of a shell) now belong to init
@@ -1183,63 +1097,42 @@ void proc_remove(process_t *cur) {
 }
 
 /**
- * Creates a kernel process from a function
+ * A process that runs fn in the kernel. idle_cpu >= 0: the idle process of that
+ * CPU, marked before the scheduler sees it (no other CPU may ever run it).
+ * Its pid, or -ENOMEM
  */
-int start_kernel_proc(char *name, void *addr) {
-    return start_kernel_proc_ex(name, addr, -1);
-}
-
-/**
- * idle_cpu >= 0: the idle process of that CPU, marked before the scheduler
- * sees it (no other CPU may ever run it)
- */
-int start_kernel_proc_ex(char *name, void *addr, int idle_cpu) {
-    process_t *proc = process_new(name, NULL, NULL);
-    if(proc == NULL)
-        return PROC_STOPPED;
-    thread_t *thread = proc->thread_list;
-    thread->eip = (uintptr_t) addr;
-    // Kernel threads run on their kernel stack (8 bytes below the top, like after a call)
-    thread->esp = thread->stack_kernel_limit - 8;
-    thread->esp_kernel = build_thread_frame(thread, thread->eip, thread->esp, 0, 0, 0);
-    
-    proc->pgid = thread->pid;
+static int kernel_proc_new(const char *name, void (*fn)(void), int idle_cpu) {
+    process_t *p = process_new(name, NULL, NULL);
+    if(p == NULL)
+        return -ENOMEM;
+    thread_t *t = p->thread_list;
+    thread_enter_kernel(t, fn);
+    p->pgid = t->pid;
     if(idle_cpu >= 0) {
-        proc->idle = 1;
-        thread->on_cpu = idle_cpu;
-        thread->last_cpu = idle_cpu;
+        p->idle = 1;
+        t->on_cpu = t->last_cpu = idle_cpu;
     }
-    
-    return process_launch(proc);
+    return process_launch(p);
+}
+
+int start_kernel_proc(const char *name, void (*fn)(void)) {
+    return kernel_proc_new(name, fn, -1);
+}
+
+int start_idle_proc(const char *name, void (*fn)(void), int cpu) {
+    return kernel_proc_new(name, fn, cpu);
+}
+
+void thread_enter_kernel(thread_t *t, void (*fn)(void)) {
+    // On its kernel stack, 8 bytes below the top like after a call
+    t->kernel_rsp = build_thread_frame(t, (uintptr_t) fn, t->kernel_stack_top - 8, 0, 0, 0);
 }
 
 /**
- * Returns given id process state
+ * Kernel processes: they can't be killed
  */
-int proc_state(int id) {
-    process_t *cur = proc_get(id);
-    if(cur == NULL)
-        return PROC_STOPPED;
-    int state = cur->state;
-    proc_put(cur);
-    return state;
-}
-
-/**
- * Console and kernel threads: they can't be killed
- */
-int proc_is_kernel(process_t *proc) {
-    return proc->as == NULL;
-}
-
-/**
- * Asks a program to stop (Ctrl+C, kill). It stops the next time it runs in user
- * mode (see schedule) or at the end of the system call it is executing, so that
- * it never stops while holding a kernel lock.
- * Returns 1 if the process exists and can be killed
- */
-int kill_proc(int pid) {
-    return proc_signal_pid(pid, SIGKILL);
+int proc_is_kernel(const process_t *p) {
+    return p->as == NULL;
 }
 
 /**

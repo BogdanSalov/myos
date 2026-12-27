@@ -587,7 +587,7 @@ void random_info(info_buf_t *b) {
     i->pool_bits = pool_bits;
     i->pool_size_bits = POOL_READY_BITS;
     if(random_ready()) {
-        strncpy(i->ready_by, st.ready_by, sizeof(i->ready_by) - 1);
+        strlcpy(i->ready_by, st.ready_by, sizeof(i->ready_by));
         i->ready_ms = st.ready_ns / NSEC_PER_MSEC;
     }
     i->cpu_words = st.cpu_words;

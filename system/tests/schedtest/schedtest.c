@@ -25,14 +25,10 @@ static void on_alarm(int sig) {
 static void test_time(void) {
     static char info[4096];
     read_text("/proc/timer", info, sizeof(info));
-    int precise = !strstr(info, "Clock source:    pit");
-    int tickless = strstr(info, "one-shot") || strstr(info, "TSC-deadline");
-    printf("clock: %s", strstr(info, "Clock source:    tsc") ? "tsc" : precise ? "hpet/pmtimer" : "pit");
-    printf(", timer: %s\n", tickless ? "tickless" : "periodic");
+    printf("clock: %s\n", strstr(info, "Clock source:    tsc") ? "tsc" : "hpet/pmtimer");
 
     struct timespec res;
-    check("clock_getres", clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 &&
-          (!precise || res.tv_nsec <= 1000));
+    check("clock_getres", clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 && res.tv_nsec <= 1000);
     long a = now_ns(CLOCK_MONOTONIC), b = now_ns(CLOCK_MONOTONIC);
     check("CLOCK_MONOTONIC goes forward", b >= a && a > 0);
     check("CLOCK_REALTIME and time()", time(NULL) > 1700000000L && now_ns(CLOCK_REALTIME) / 1000000000L >= time(NULL) - 1);
@@ -54,7 +50,7 @@ static void test_time(void) {
             best = b - a;
     }
     printf("usleep(300): %ld us\n", best / 1000);
-    check("usleep 300 us", best >= 300000 && (!tickless || best < 900000));
+    check("usleep 300 us", best >= 300000 && best < 900000);
     req.tv_nsec = 1000000000L;
     check("nanosleep with a bad time refused", nanosleep(&req, NULL) == -1 && errno == EINVAL);
 
@@ -115,7 +111,7 @@ static void test_time(void) {
     long irq1 = number_after(info, "APIC id 0, ");
     long nmi1 = number_after(info, "Watchdog:        on, ");
     printf("timer interrupts in an idle second: %ld\n", irq1 - irq0);
-    check("tickless when idle", !tickless || (irq1 - irq0 > 0 && irq1 - irq0 < 400));
+    check("tickless when idle", irq1 - irq0 > 0 && irq1 - irq0 < 400);
     if(nmi0 >= 0)
         check("watchdog NMIs", nmi1 > nmi0);
     // Per-CPU data: the CPU that runs this program knows it is running it

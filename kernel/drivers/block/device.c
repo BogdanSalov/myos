@@ -1,7 +1,5 @@
 /*
  * Table of the block devices (kernel/include/drivers/device.h)
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #include <drivers/device.h>
@@ -9,7 +7,6 @@
 #include <shared/string.h>
 #include <fs/vfs.h>
 #include <fs/devfs.h>
-#include <drivers/video.h>
 
 static device_t *devices[MAX_DEVICES];
 
@@ -31,16 +28,16 @@ int device_count() {
 }
 
 /**
- * name: "hda" or a path "/hda/dir/file" (the first component counts)
+ * name: "sda" or a path "/sda/dir/file" (the first component counts)
  */
-static int name_matches(device_t *d, char *name) {
+static int name_matches(const device_t *d, const char *name) {
     if(name[0] == '/')
         name++;
     int n = strlen(d->mount);
     return strncmp(d->mount, name, n) == 0 && (name[n] == 0 || name[n] == '/');
 }
 
-device_t *get_dev_by_name(char *name) {
+device_t *get_dev_by_name(const char *name) {
     if(name == NULL)
         return NULL;
     for(int i = 0; i < MAX_DEVICES; i++)
@@ -53,22 +50,22 @@ device_t *get_dev_by_id(int id) {
     return (id >= 0 && id < MAX_DEVICES) ? devices[id] : NULL;
 }
 
-int get_dev_id_by_name(char *name) {
+int get_dev_id_by_name(const char *name) {
     device_t *d = get_dev_by_name(name);
     return d ? d->id : -1;
 }
 
 void disks_list(info_buf_t *b) {
-    static const char *drivers[] = {"floppy", "ide", "ahci", "nvme", "usb"};    // DEV_*
+    static const char *const drivers[] = {[DEV_AHCI] = "ahci", [DEV_NVME] = "nvme", [DEV_USB] = "usb"};
     for(int i = 0; i < MAX_DEVICES; i++) {
         device_t *d = devices[i];
         mx_disk_record_t *r = d ? info_next(b) : NULL;
         if(r == NULL)
             continue;
-        strncpy(r->name, d->mount, sizeof(r->name) - 1);
-        strncpy(r->driver, d->type >= 0 && d->type < 5 ? drivers[d->type] : "?", sizeof(r->driver) - 1);
-        strncpy(r->filesystem, d->fsname, sizeof(r->filesystem) - 1);
-        strncpy(r->model, d->model, sizeof(r->model) - 1);
+        strlcpy(r->name, d->mount, sizeof(r->name));
+        strlcpy(r->driver, drivers[d->type], sizeof(r->driver));
+        strlcpy(r->filesystem, d->fsname, sizeof(r->filesystem));
+        strlcpy(r->model, d->model, sizeof(r->model));
         r->size = d->sectors * 512;
         r->sector_size = d->block_size;
     }

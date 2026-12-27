@@ -96,7 +96,7 @@ def main():
     speed = ",usb_version=1" if a.usb1 else ""
     cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-display", "none", "-no-reboot",
            "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + vars_run,
-           "-drive", "file=%s,format=raw" % img,
+           "-drive", "file=%s,format=raw,if=none,id=disk" % img, "-device", "nvme,drive=disk,serial=TEST",
            "-device", "qemu-xhci,id=xhci",
            "-device", "usb-mouse,bus=xhci.0,id=m1" + speed,
            "-device", "usb-tablet,bus=xhci.0,id=t1" + speed,

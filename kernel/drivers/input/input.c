@@ -246,14 +246,14 @@ static void fill_info(int dev, input_msg_t *m) {
     memset(m, 0, INPUT_INFO_SIZE);
     m->type = INPUT_MSG_INFO;
     input_info_t *info = &m->info;
-    strncpy(info->name, devs[dev].name, sizeof(info->name) - 1);
+    strlcpy(info->name, devs[dev].name, sizeof(info->name));
     info->type = devs[dev].type;
     info->readers = devs[dev].readers;
     if(dev == INPUT_DEV_MOUSE) {
-        mouse_info_t *mi = get_mouse_info();
-        info->x = mi->x;
-        info->y = mi->y;
-        info->buttons = mi->button;
+        pointer_state_t at = mouse_pointer();
+        info->x = at.x;
+        info->y = at.y;
+        info->buttons = at.buttons;
         info->has_wheel = mouse_has_wheel();
     } else {
         info->mods = keyboard_mods();

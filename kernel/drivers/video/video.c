@@ -8,26 +8,29 @@
  * The consoles people use live in userspace: consoled (text) and the
  * compositor (windows), see system/services/consoled and system/services/seatd.
  *
- * Graphics mode: the framebuffer supplied by the bootloader, any
- * resolution and pixel format; otherwise the 80x25 VGA text mode.
+ * It draws on the framebuffer the loader hands over (UEFI GOP): any resolution,
+ * 32 bits per pixel, any order of the colors. Without one the text only goes to
+ * the serial port.
  */
 
 #include <drivers/video.h>
 #include <drivers/serial.h>
-#include <drivers/io.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/percpu.h>
 #include <shared/string.h>
 #include <mm/memory.h>
 #include <shared/fb.h>
 
-struct vbe_mem vbemem;
+screen_t screen;
 
-static uint16_t *vga = (uint16_t *) 0xB8000;
-static int cols = 80, rows = 25;    // characters
+// The characters shown (cols * rows of them): a static array, so the console works
+// from the first line of kmain, before the kernel heap
+#define GRID_MAX_COLS   256
+#define GRID_MAX_ROWS   256
+static uint8_t grid[GRID_MAX_COLS * GRID_MAX_ROWS];
+static int cols = 80, rows = 25;
 static int cx, cy;                  // where the next one goes
-static uint8_t *grid;                  // graphics mode: the characters shown (cols * rows)
-static int cell_w = 8, cell_h = 14; // pixels of a character (graphics mode)
+static int cell_w = 8, cell_h = 14; // pixels of a character
 static volatile int hidden;         // a program has the screen
 static int redraw_all;              // scrolled: redraw at the end of the write
 static int esc;                     // skipping an escape sequence (1: ESC seen, 2: CSI)
@@ -42,62 +45,45 @@ extern volatile int panic_cpu;
 #define FG  0xC8C8C8
 #define BG  0x101214
 
-void video_init(int h, int w) {
-    rows = h;
-    cols = w;
-    cx = cy = 0;
-}
-
 /* ------------------------------------------------------------------------- */
 /* Pixels                                                                    */
 /* ------------------------------------------------------------------------- */
 
 static uint32_t pack_color(uint32_t color) {
     uint32_t r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
-    return ((r >> (8 - vbemem.red_size)) << vbemem.red_pos) |
-           ((g >> (8 - vbemem.green_size)) << vbemem.green_pos) |
-           ((b >> (8 - vbemem.blue_size)) << vbemem.blue_pos);
+    return ((r >> (8 - screen.red_size)) << screen.red_pos) |
+           ((g >> (8 - screen.green_size)) << screen.green_pos) |
+           ((b >> (8 - screen.blue_size)) << screen.blue_pos);
 }
 
-static inline void put_pixel(uint8_t *where, uint32_t value) {
-    switch(vbemem.bytes) {
-        case 4:
-            *(uint32_t *) where = value;
-            break;
-        case 3:
-            where[0] = value & 0xFF;
-            where[1] = (value >> 8) & 0xFF;
-            where[2] = (value >> 16) & 0xFF;
-            break;
-        default:
-            *(uint16_t *) where = (uint16_t) value;
-            break;
-    }
+static inline uint32_t *pixels(uint32_t x, uint32_t y) {
+    return (uint32_t *) (screen.mem + (uint64_t) y * screen.pitch) + x;
 }
 
 // Character c at cell (x, y), with its background
 static void draw_cell(int x, int y, uint8_t slot) {
-    if(!font_ready) return;
-    int s = vbemem.scale;
+    if(!font_ready || screen.mem == NULL)
+        return;
+    int s = screen.scale;
     int px = x * cell_w, py = y * cell_h;
     for(int r = 0; r < cell_h; r++) {
-        uint8_t *line = vbemem.mem + (uint64_t) (py + r) * vbemem.pitch + (uint64_t) px * vbemem.bytes;
+        uint32_t *line = pixels(px, py + r);
         const uint8_t *alpha = console_font.alpha[slot][r / s];
         for(int k = 0; k < cell_w; k++)
-            put_pixel(line + k * vbemem.bytes, shades[alpha[k / s]]);
+            line[k] = shades[alpha[k / s]];
     }
 }
 
 static void draw_all() {
-    if(vbemem.mem == NULL)
+    if(screen.mem == NULL)
         return;
     // The part of the screen the cells don't cover
     uint32_t bg = pack_color(BG);
-    for(uint32_t y = 0; y < vbemem.yres; y++) {
-        uint8_t *line = vbemem.mem + (uint64_t) y * vbemem.pitch;
+    for(uint32_t y = 0; y < screen.yres; y++) {
+        uint32_t *line = pixels(0, y);
         uint32_t x0 = (y < (uint32_t) (rows * cell_h)) ? (uint32_t) (cols * cell_w) : 0;
-        for(uint32_t x = x0; x < vbemem.xres; x++)
-            put_pixel(line + x * vbemem.bytes, bg);
+        for(uint32_t x = x0; x < screen.xres; x++)
+            line[x] = bg;
     }
     for(int y = 0; y < rows; y++)
         for(int x = 0; x < cols; x++)
@@ -108,34 +94,16 @@ static void draw_all() {
 /* Text                                                                      */
 /* ------------------------------------------------------------------------- */
 
-static void vga_cursor() {
-    uint16_t pos = cy * cols + cx;
-    outportb(0x3D4, 0x0F);
-    outportb(0x3D5, pos & 0xFF);
-    outportb(0x3D4, 0x0E);
-    outportb(0x3D5, pos >> 8);
-}
-
-static void put_at(int x, int y, uint8_t c) {
-    if(grid) {
-        grid[y * cols + x] = c;
-        if(!hidden && !redraw_all)
-            draw_cell(x, y, c);
-    } else {
-        vga[y * cols + x] = (uint16_t) (0x0F00 | (uint8_t) c);
-    }
+static void put_at(int x, int y, uint8_t slot) {
+    grid[y * cols + x] = slot;
+    if(!hidden && !redraw_all)
+        draw_cell(x, y, slot);
 }
 
 static void scroll() {
-    if(grid) {
-        memmove(grid, grid + cols, cols * (rows - 1));
-        memset(grid + cols * (rows - 1), ' ', cols);
-        redraw_all = 1;
-    } else {
-        memmove(vga, vga + cols, cols * (rows - 1) * 2);
-        for(int i = 0; i < cols; i++)
-            vga[cols * (rows - 1) + i] = 0x0F20;
-    }
+    memmove(grid, grid + cols, cols * (rows - 1));
+    memset(grid + cols * (rows - 1), ' ', cols);
+    redraw_all = 1;
 }
 
 static void new_line() {
@@ -148,7 +116,7 @@ static void new_line() {
 
 static void put_codepoint(uint32_t cp) {
     if(cx >= cols) new_line();
-    put_at(cx++, cy, grid ? fb_font_slot(cp) : (cp < 128 ? cp : '?'));
+    put_at(cx++, cy, fb_font_slot(cp));
 }
 
 static void put_char(char c) {
@@ -217,12 +185,10 @@ void earlycon_write(const char *s, uint64_t n) {
     uint64_t flags = nolock ? 0 : spin_lock_irqsave(&con_lock);
     for(uint64_t i = 0; i < n; i++)
         put_char(s[i]);
-    if(redraw_all && !hidden && grid) {
+    if(redraw_all && !hidden) {
         redraw_all = 0;
         draw_all();
     }
-    if(!grid)
-        vga_cursor();
     if(!nolock)
         spin_unlock_irqrestore(&con_lock, flags);
 }
@@ -233,7 +199,7 @@ void earlycon_write(const char *s, uint64_t n) {
 void earlycon_hide(int hide) {
     uint64_t flags = spin_lock_irqsave(&con_lock);
     hidden = hide;
-    if(!hide && grid) {
+    if(!hide) {
         redraw_all = 0;
         draw_all();
     }
@@ -246,68 +212,56 @@ void earlycon_hide(int hide) {
 void earlycon_panic() {
     hidden = 0;
     redraw_all = 0;
-    if(grid)
-        draw_all();
+    draw_all();
 }
 
 /* ------------------------------------------------------------------------- */
 /* Setup                                                                     */
 /* ------------------------------------------------------------------------- */
 
-// The text grid of the graphics console: a static array, so the console works from
-// the first line of kmain, before the kernel heap (earlycon_early)
-#define GRID_MAX_COLS   256
-#define GRID_MAX_ROWS   256
-static uint8_t grid_buf[GRID_MAX_COLS * GRID_MAX_ROWS];
-
 static int fb_usable(boot_info_t *info) {
-    return info->has_framebuffer && info->fb_type == BOOT_FRAMEBUFFER_RGB &&
-           (info->fb_bpp == 32 || info->fb_bpp == 24 || info->fb_bpp == 16 || info->fb_bpp == 15) &&
-           info->fb_addr != 0 && info->fb_width >= 320 && info->fb_height >= 200 &&
+    return info->has_framebuffer && info->fb_addr != 0 && info->fb_width >= 320 && info->fb_height >= 200 &&
            info->fb_width <= 8192 && info->fb_height <= 8192 &&
-           info->fb_pitch >= info->fb_width * ((info->fb_bpp + 7) / 8);
+           info->fb_pitch >= info->fb_width * 4 && info->fb_pitch % 4 == 0;
 }
 
-// Mode, colors and font size from boot information (vbemem.mem not touched)
+// Mode, colors and font size from boot information (screen.mem not touched)
 static void fb_params(boot_info_t *info) {
-    vbemem.xres = info->fb_width;
-    vbemem.yres = info->fb_height;
-    vbemem.bpp = info->fb_bpp;
-    vbemem.bytes = (info->fb_bpp + 7) / 8;
-    vbemem.pitch = info->fb_pitch;
-    vbemem.red_pos = info->fb_red_pos;
-    vbemem.red_size = info->fb_red_size;
-    vbemem.green_pos = info->fb_green_pos;
-    vbemem.green_size = info->fb_green_size;
-    vbemem.blue_pos = info->fb_blue_pos;
-    vbemem.blue_size = info->fb_blue_size;
-    vbemem.buffer_size = (uint64_t) info->fb_pitch * info->fb_height;
+    screen.xres = info->fb_width;
+    screen.yres = info->fb_height;
+    screen.pitch = info->fb_pitch;
+    screen.red_pos = info->fb_red_pos;
+    screen.red_size = info->fb_red_size;
+    screen.green_pos = info->fb_green_pos;
+    screen.green_size = info->fb_green_size;
+    screen.blue_pos = info->fb_blue_pos;
+    screen.blue_size = info->fb_blue_size;
+    screen.buffer_size = (uint64_t) info->fb_pitch * info->fb_height;
 
     // Text size: 1 up to about 1280x720, 2 for Full HD, 4 for 4K
-    int sx = vbemem.xres / 960, sy = vbemem.yres / 540;
-    vbemem.scale = (sx < sy) ? sx : sy;
-    if(vbemem.scale < 1)
-        vbemem.scale = 1;
-    if(vbemem.scale > 4)
-        vbemem.scale = 4;
+    int sx = screen.xres / 960, sy = screen.yres / 540;
+    screen.scale = (sx < sy) ? sx : sy;
+    if(screen.scale < 1)
+        screen.scale = 1;
+    if(screen.scale > 4)
+        screen.scale = 4;
 }
 
 // Shows the grid on framebuffer fb (mapped at virtual address fb), from an empty screen
 static void console_start(uint8_t *fb, uint64_t phys) {
-    int c = vbemem.xres / (FB_FONT_WIDTH * vbemem.scale), r = vbemem.yres / (FB_FONT_HEIGHT * vbemem.scale);
+    int c = screen.xres / (FB_FONT_WIDTH * screen.scale), r = screen.yres / (FB_FONT_HEIGHT * screen.scale);
     if(c > GRID_MAX_COLS)
         c = GRID_MAX_COLS;
     if(r > GRID_MAX_ROWS)
         r = GRID_MAX_ROWS;
-    memset(grid_buf, ' ', sizeof(grid_buf));
-    vbemem.mem = fb;
-    vbemem.phys = phys;
-    cell_w = FB_FONT_WIDTH * vbemem.scale;
-    cell_h = FB_FONT_HEIGHT * vbemem.scale;
+    memset(grid, ' ', sizeof(grid));
+    screen.mem = fb;
+    screen.phys = phys;
+    cell_w = FB_FONT_WIDTH * screen.scale;
+    cell_h = FB_FONT_HEIGHT * screen.scale;
     cols = c;
     rows = r;
     cx = cy = 0;
-    grid = grid_buf;
     draw_all();
 }
 
@@ -349,73 +303,40 @@ void earlycon_early(boot_info_t *info) {
     if(!fb_usable(info))
         return;
     fb_params(info);
-    uint8_t *fb = early_map(info->fb_addr, vbemem.buffer_size);
+    uint8_t *fb = early_map(info->fb_addr, screen.buffer_size);
     if(fb == NULL)
         return;
     console_start(fb, info->fb_addr);
 }
 
 /**
- * Sets up graphics from boot information.
- * Any resolution, 15/16/24/32 bits per pixel, any order of the colors (the tag says
- * where red, green and blue are), any pitch. The framebuffer can be anywhere in the
- * physical address space: it is mapped in the kernel half, write combining.
- * Without a usable framebuffer the kernel uses the 80x25 text mode.
- * If earlycon_early already shows the console, only the mapping changes (the text stays)
+ * The final mapping of the framebuffer, which can be anywhere in the physical
+ * address space: in the kernel half, write combining. If earlycon_early already
+ * shows the console, only the mapping changes (the text stays)
  */
-void vbe_init(boot_info_t *info) {
+void video_init(boot_info_t *info) {
     if(!fb_usable(info)) {
-        vbemem.mem = NULL;      // is_text_mode() checks this
-        // Text mode (BIOS only: UEFI always gives a graphics framebuffer).
-        // BIOS calls are not possible in 64 bit mode, so a graphics mode the kernel
-        // can't draw on can't be switched back to text mode
-        if(info->has_framebuffer && info->fb_type != BOOT_FRAMEBUFFER_EGA_TEXT)
-            printk("Unsupported video mode: %dx%dx%d type %d\n", info->fb_width, info->fb_height, info->fb_bpp, info->fb_type);
+        printk(KERN_WARNING "Video: no usable framebuffer, the console is on the serial port only\n");
         return;
     }
     fb_params(info);
-    uint8_t *fb = (uint8_t *) vmm_map_mmio(info->fb_addr, vbemem.buffer_size, 1);
+    uint8_t *fb = (uint8_t *) vmm_map_mmio(info->fb_addr, screen.buffer_size, 1);
     if(fb == NULL) {
         printk("Cannot map the framebuffer\n");
         return;     // the early mapping (if any) stays
     }
     uint64_t flags = spin_lock_irqsave(&con_lock);
-    if(vbemem.mem != NULL && vbemem.phys == info->fb_addr)
-        vbemem.mem = fb;
+    if(screen.mem != NULL && screen.phys == info->fb_addr)
+        screen.mem = fb;
     else
         console_start(fb, info->fb_addr);
     spin_unlock_irqrestore(&con_lock, flags);
 }
 
 int video_width() {
-    return vbemem.mem ? (int) vbemem.xres : cols;
+    return screen.mem ? (int) screen.xres : cols;
 }
 
 int video_height() {
-    return vbemem.mem ? (int) vbemem.yres : rows;
-}
-
-int video_scale() {
-    return vbemem.mem ? vbemem.scale : 1;
-}
-
-int is_text_mode() {
-    return vbemem.mem == NULL;
-}
-
-/**
- * Screen size; bpp 0 in text mode
- */
-void video_get_info(uint32_t *w, uint32_t *h, uint32_t *bpp, uint64_t *buffer_size) {
-    if(vbemem.mem == NULL) {
-        *w = cols;
-        *h = rows;
-        *bpp = 0;
-        *buffer_size = 0;
-        return;
-    }
-    *w = vbemem.xres;
-    *h = vbemem.yres;
-    *bpp = vbemem.bpp;
-    *buffer_size = vbemem.buffer_size;
+    return screen.mem ? (int) screen.yres : rows;
 }

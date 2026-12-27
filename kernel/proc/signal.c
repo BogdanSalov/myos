@@ -25,7 +25,7 @@
 #include <mm/paging.h>
 #include <mm/uaccess.h>
 #include <shared/string.h>
-#include <drivers/pit.h>
+#include <arch/x86_64/idt.h>
 #include <arch/x86_64/percpu.h>
 #include <shared/errno.h>
 #include <proc/waitq.h>

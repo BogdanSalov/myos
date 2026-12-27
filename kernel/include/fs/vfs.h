@@ -1,7 +1,7 @@
 /*
  * Virtual file system
  *
- *  mount_t   a filesystem attached to a path ("/hda", "/proc"). The mount used for
+ *  mount_t   a filesystem attached to a path ("/mnt/sda", "/proc"). The mount used for
  *            a path is the one with the longest matching path, so a filesystem can
  *            also be mounted on a directory of another one.
  *  vnode_t   a file, directory or symbolic link of a mounted filesystem, with a reference count.
@@ -222,9 +222,9 @@ typedef struct fs_type {
 #define VFS_TICK_MS     5000
 
 typedef struct mount {
-    char path[VFS_PATH_LEN];    // normalized: "/hda", "/proc"
+    char path[VFS_PATH_LEN];    // normalized: "/mnt/sda", "/proc"
     int path_len;
-    char source[16];            // "hda", "proc"
+    char source[16];            // "sda", "proc"
     char fsname[16];            // "fat16", "procfs"
     int readonly;
     fs_type_t *type;
@@ -293,13 +293,13 @@ int vfs_remove(char *path, int how);
 int vfs_rename(char *oldpath, char *newpath, int flags);
 
 /* Open files. Modes: "r", "r+", "w", "w+", "a", "a+" */
-vfile_t *vfs_open(char *path, char *mode, int *err);
+vfile_t *vfs_open(const char *path, const char *mode, int *err);
 // open(2) flags (O_RDONLY... of lib/fcntl.h; O_CLOEXEC is for the caller)
-vfile_t *vfs_open_flags(char *path, int flags, int *err);
-vfile_t *vfs_open_mode(char *path, int flags, uint32_t mode, int *err);     // permissions of a new file
+vfile_t *vfs_open_flags(const char *path, int flags, int *err);
+vfile_t *vfs_open_mode(const char *path, int flags, uint32_t mode, int *err);     // permissions of a new file
 // The same for a file the kernel uses itself: the path rules of the running
 // program's subject (kernel/proc/subject.c) don't apply
-vfile_t *vfs_open_kernel(char *path, int flags, int *err);
+vfile_t *vfs_open_kernel(const char *path, int flags, int *err);
 int vfs_fstat(vfile_t *f, vfs_stat_t *st);
 // The entry of an open directory at pos (0, then out->next; "." and ".." first):
 // 1 / 0 at the end / < 0. Doesn't move f->pos

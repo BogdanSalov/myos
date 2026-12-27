@@ -66,9 +66,8 @@ static void test_summary(void) {
 }
 
 static void test_frames(void) {
-    mem_region_t region = {.size = 20, .addr_low = KERNEL_SPACE_END,
-                           .len_low = 517 * BLOCKS_LEN, .type = 1};
-    pmm_init(0, &region, sizeof(region));
+    ram_range_t region = {.base = KERNEL_SPACE_END, .size = 517 * BLOCKS_LEN};
+    pmm_init(&region, 1);
     unsigned initial = get_used_blocks();
     void *frames[520];
     unsigned n = 0;
@@ -79,7 +78,7 @@ static void test_frames(void) {
     n += pmm_alloc_batch(frames + n, 520 - n);
     CHECK(n == get_max_blocks() - initial && !pmm_malloc());
     for(unsigned i = 0; i < n; i++) {
-        CHECK((uintptr_t)frames[i] < KERNEL_SPACE_END + region.len_low);
+        CHECK((uintptr_t)frames[i] < KERNEL_SPACE_END + region.size);
         for(unsigned j = 0; j < i; j++)
             CHECK(frames[j] != frames[i]);
     }

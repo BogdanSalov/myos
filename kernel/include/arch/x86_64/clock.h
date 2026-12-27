@@ -11,22 +11,22 @@
  *   - TSC (time stamp counter of the CPU): the fastest, if it is invariant (it
  *     doesn't change with the CPU frequency) and its frequency is known
  *   - HPET, otherwise the ACPI PM timer (3.58 MHz)
- *   - the PIT ticks (1 ms) if there is nothing else
- * Kernel command line clocksource=tsc|hpet|pmtimer|pit chooses one.
- * clock_ns() is monotonic (since boot), clock_realtime_ns() adds the date read
+ * Kernel command line clocksource=tsc|hpet|pmtimer chooses one.
+ * clock_ns() is monotonic (since clock_init: 0 before it), clock_realtime_ns() adds the date read
  * from the RTC at boot (seconds since 1970, UTC as the RTC keeps it)
  */
 #define NSEC_PER_SEC    1000000000ULL
 #define NSEC_PER_MSEC   1000000ULL
 #define NSEC_PER_USEC   1000ULL
 
-#define CLOCK_SRC_PIT       0
+#define CLOCK_SRC_NONE      0       // before clock_init
 #define CLOCK_SRC_PMTIMER   1
 #define CLOCK_SRC_HPET      2
 #define CLOCK_SRC_TSC       3
 
 void clock_init();                  // after acpi_init and apic_init
 uint64_t clock_ns();
+uint32_t get_total_ticks();         // the same in ms (wraps after 49 days: compare differences)
 uint64_t clock_realtime_ns();
 uint64_t clock_resolution_ns();
 int clock_source();

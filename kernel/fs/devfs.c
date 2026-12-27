@@ -20,7 +20,7 @@
 
 #include <drivers/random.h>
 #include <proc/spinlock.h>
-#include <arch/x86_64/hal.h>
+#include <drivers/device.h>
 #include <shared/string.h>
 #include <fs/vfs.h>
 #include <fs/devfs.h>

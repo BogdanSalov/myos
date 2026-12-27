@@ -2,13 +2,13 @@
  * Event timers, per-CPU data, NMI watchdog (kernel/include/arch/x86_64/timer.h)
  */
 
+#include <arch/x86_64/msr.h>
 #include <arch/x86_64/timer.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/hpet.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
-#include <drivers/pit.h>
 #include <proc/info.h>
 #include <proc/mutex.h>
 #include <proc/sched.h>
@@ -18,13 +18,12 @@
 #include <kmsg.h>
 
 #define LVT_MASKED      (1 << 16)
-#define LVT_PERIODIC    (1 << 17)
 #define LVT_DEADLINE    (2 << 17)
 #define MSR_TSC_DEADLINE 0x6E0
 #define MAX_SLEEP_NS    NSEC_PER_SEC     // narrow clock counters are read at least every second
 #define WATCHDOG_SECONDS 5
 
-static int mode = TIMER_PIT;
+static int mode = TIMER_NONE;
 static uint64_t lapic_hz = 0;       // local APIC timer counts per second (divide by 1)
 static int ipi_test_ok = 0;
 extern volatile int panic_cpu;
@@ -39,17 +38,12 @@ int timer_mode() {
 }
 
 const char *timer_mode_name() {
-    static const char *names[] = {"PIT (1000 Hz)", "local APIC, periodic (1000 Hz)", "local APIC, one-shot",
-                                  "local APIC, TSC-deadline"};
+    static const char *names[] = {"none", "local APIC, one-shot", "local APIC, TSC-deadline"};
     return names[mode];
 }
 
 uint64_t timer_lapic_hz() {
     return lapic_hz;
-}
-
-int timer_is_tick(uint64_t vector) {
-    return (mode == TIMER_PIT) ? vector == IRQ_VECTOR_BASE : vector == IRQ_LOCAL_TIMER;
 }
 
 void irq_count(uint64_t vector) {
@@ -68,7 +62,7 @@ void irq_set_name(uint64_t vector, const char *name) {
 
 void timer_set_next(uint64_t deadline) {
     cpu_t *c = this_cpu();
-    if(mode == TIMER_PIT || mode == TIMER_PERIODIC)
+    if(mode == TIMER_NONE)
         return;
     uint64_t now = clock_ns();
     if(deadline == 0 || deadline > now + MAX_SLEEP_NS)
@@ -78,8 +72,7 @@ void timer_set_next(uint64_t deadline) {
     if(delta < 2000)
         delta = 2000;      // already due: 2 us from now
     if(mode == TIMER_DEADLINE) {
-        uint64_t tsc = tsc_after_ns(delta);
-        asm volatile("wrmsr" : : "c" (MSR_TSC_DEADLINE), "a" ((uint32_t) tsc), "d" ((uint32_t) (tsc >> 32)));
+        msr_write(MSR_TSC_DEADLINE, tsc_after_ns(delta));
     } else {
         // delta <= 1 s: delta * lapic_hz fits in 64 bits up to 18 GHz
         uint64_t count = delta * lapic_hz / NSEC_PER_SEC;
@@ -91,13 +84,10 @@ void timer_set_next(uint64_t deadline) {
     }
 }
 
-void timer_tick(struct regs *r) {
-    (void) r;
+void timer_tick() {
     cpu_t *c = this_cpu();
     c->timer_irqs++;
     c->next_event = 0;
-    if(mode == TIMER_PIT)
-        pit_tick();
 }
 
 /**
@@ -133,12 +123,25 @@ static void timer_dummy(struct regs *r) {
     (void) r;
 }
 
+/**
+ * This CPU's timer in the chosen mode, first event at first (0: in a second).
+ * Interrupts off
+ */
+static void start_local_timer(uint64_t first) {
+    if(mode == TIMER_DEADLINE) {
+        lapic_write(LAPIC_LVT_TIMER, LVT_DEADLINE | IRQ_LOCAL_TIMER);
+        asm volatile("mfence" : : : "memory");      // the mode before the first deadline
+    } else {
+        lapic_write(LAPIC_TIMER_DIV, 0xB);
+        lapic_write(LAPIC_LVT_TIMER, IRQ_LOCAL_TIMER);
+    }
+    timer_set_next(first);
+}
+
 void timer_init() {
     cpu_t *c = this_cpu();
-    if(apic_enabled())
-        smp_detect_cpus();
+    smp_detect_cpus();
     c->last_account = clock_ns();
-    irq_set_name(IRQ_VECTOR_BASE, "timer (PIT)");
     irq_set_name(IRQ_LOCAL_TIMER, "timer (local APIC)");
     irq_set_name(IRQ_YIELD, "scheduler (yield)");
     irq_set_name(IRQ_IPI_RESCHED, "IPI: reschedule");
@@ -152,52 +155,23 @@ void timer_init() {
     install_ir(IRQ_IPI_TEST, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &ipi_test_irq);
     install_ir(2, IDT_GATE_KERNEL, GDT_KERNEL_CODE, &nmi_handler);
 
-    char want[12] = "";
-    cmdline_get("timer", want, sizeof(want));
-    if(!apic_enabled() || clock_source() == CLOCK_SRC_PIT || strcmp(want, "pit") == 0) {
-        mode = TIMER_PIT;
-        printk("Timer: PIT, 1000 Hz%s\n", apic_enabled() ? "" : " (no local APIC)");
-        return;
-    }
-
     // IPI to itself: the local APIC sends and receives
     lapic_send_self_ipi(IRQ_IPI_TEST);
     for(int i = 0; i < 1000 && !ipi_test_ok; i++)
         udelay(10);
 
     lapic_hz = calibrate_lapic();
-    if(lapic_hz < 1000000) {
-        printk(KERN_WARNING "Timer: local APIC timer not usable (%lu Hz), PIT kept\n", (unsigned long) lapic_hz);
-        mode = TIMER_PIT;
-        return;
-    }
-    if(strcmp(want, "periodic") == 0)
-        mode = TIMER_PERIODIC;
-    else if(strcmp(want, "oneshot") == 0 || !tsc_deadline_supported())
+    if(lapic_hz < 1000000)
+        panic("Timer: the local APIC timer does not count (%lu Hz)", (unsigned long) lapic_hz);
+    char want[12] = "";
+    cmdline_get("timer", want, sizeof(want));
+    if(strcmp(want, "oneshot") == 0 || !tsc_deadline_supported())
         mode = TIMER_ONESHOT;
     else
         mode = TIMER_DEADLINE;
 
-    // The PIT stops interrupting (one-shot mode, never reloaded: its output stays
-    // still, so its pin can serve the HPET), the local APIC timer takes over
     uint64_t flags = irq_save();
-    irq_disable_isa(0);
-    pit_send_command(0x30);         // channel 0, low and high byte, mode 0
-    pit_send_data(0xFF, PIT_COUNTER_0);
-    pit_send_data(0xFF, PIT_COUNTER_0);
-    if(mode == TIMER_PERIODIC) {
-        lapic_write(LAPIC_TIMER_DIV, 0xB);
-        lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | IRQ_LOCAL_TIMER);
-        lapic_write(LAPIC_TIMER_INIT, (uint32_t) (lapic_hz / 1000));
-    } else if(mode == TIMER_DEADLINE) {
-        lapic_write(LAPIC_LVT_TIMER, LVT_DEADLINE | IRQ_LOCAL_TIMER);
-        asm volatile("mfence" : : : "memory");
-        timer_set_next(clock_ns() + TICK_NS);
-    } else {
-        lapic_write(LAPIC_TIMER_DIV, 0xB);
-        lapic_write(LAPIC_LVT_TIMER, IRQ_LOCAL_TIMER);
-        timer_set_next(clock_ns() + TICK_NS);
-    }
+    start_local_timer(clock_ns() + TICK_NS);
     irq_restore(flags);
     printk("Timer: %s, local APIC timer %lu MHz, IPI self test %s\n", timer_mode_name(),
            (unsigned long) (lapic_hz / 1000000), ipi_test_ok ? "ok" : "FAILED");
@@ -206,27 +180,11 @@ void timer_init() {
 /**
  * The local APIC timer of an AP (on the AP, interrupts off): the mode of the
  * boot CPU (one frequency for all: the APIC bus/crystal clock), first event in
- * a second. With the PIT as the timer the APs get none
+ * a second
  */
 void timer_init_ap() {
     this_cpu()->last_account = clock_ns();
-    if(!apic_enabled() || mode == TIMER_PIT) {
-        lapic_write(LAPIC_LVT_TIMER, LVT_MASKED | IRQ_LOCAL_TIMER);
-        return;
-    }
-    if(mode == TIMER_PERIODIC) {
-        lapic_write(LAPIC_TIMER_DIV, 0xB);
-        lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | IRQ_LOCAL_TIMER);
-        lapic_write(LAPIC_TIMER_INIT, (uint32_t) (lapic_hz / 1000));
-    } else if(mode == TIMER_DEADLINE) {
-        lapic_write(LAPIC_LVT_TIMER, LVT_DEADLINE | IRQ_LOCAL_TIMER);
-        asm volatile("mfence" : : : "memory");
-        timer_set_next(0);
-    } else {
-        lapic_write(LAPIC_TIMER_DIV, 0xB);
-        lapic_write(LAPIC_LVT_TIMER, IRQ_LOCAL_TIMER);
-        timer_set_next(0);
-    }
+    start_local_timer(0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -291,9 +249,9 @@ void timer_info(info_buf_t *b) {
         return;
     clock_info(i);
     hpet_info(i);
-    strncpy(i->event_timer, timer_mode_name(), sizeof(i->event_timer) - 1);
+    strlcpy(i->event_timer, timer_mode_name(), sizeof(i->event_timer));
     i->lapic_hz = lapic_hz;
-    i->flags |= (apic_enabled() ? MX_TIMER_LOCAL_APIC : 0) | (ipi_test_ok ? MX_TIMER_IPI_OK : 0) |
+    i->flags |= MX_TIMER_LOCAL_APIC | (ipi_test_ok ? MX_TIMER_IPI_OK : 0) |
                 (watchdog_on ? MX_TIMER_WATCHDOG : 0);
     i->nmis = nmis;
 }
@@ -305,7 +263,7 @@ void interrupts_list(info_buf_t *b) {
             total += get_cpu(i)->vec_irqs[v];
         // (the timer is there even before it ticks, a device before it does something)
         int target = irq_get_cpu((uint8_t) v);
-        if(total == 0 && target < 0 && !(vector_name[v] && (v == IRQ_LOCAL_TIMER || v == IRQ_VECTOR_BASE)))
+        if(total == 0 && target < 0 && v != IRQ_LOCAL_TIMER)
             continue;
         mx_interrupt_record_t *r = info_next(b);
         if(r == NULL)
@@ -313,7 +271,7 @@ void interrupts_list(info_buf_t *b) {
         r->vector = (uint32_t) v;
         r->target_cpu = target;
         if(vector_name[v])
-            strncpy(r->name, vector_name[v], sizeof(r->name) - 1);
+            strlcpy(r->name, vector_name[v], sizeof(r->name));
         r->count = total;
     }
 }

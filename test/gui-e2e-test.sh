@@ -17,7 +17,7 @@ cp "$IMG" "$RUN"
 timeout ${TEST_TIMEOUT:-45} "$QEMU" -m 512 -smp 2 -display none -vga std -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file="build/test-gui-${MODE}-vars.fd" \
-    -drive file="$RUN",format=raw -serial "file:$LOG"
+    -drive file="$RUN",format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST -serial "file:$LOG"
 STATUS=$?
 if [ "$STATUS" -eq 124 ]; then
     echo "GUI test: QEMU timed out (see $LOG)"

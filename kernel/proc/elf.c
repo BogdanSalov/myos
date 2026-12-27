@@ -1,7 +1,5 @@
 /*
  * ELF loader: a program and its interpreter into a new address space
- *
- * Based on code Copyright 2016 Davide Pianca (Apache 2.0)
  */
 
 #include <proc/proc.h>
@@ -21,59 +19,45 @@
 // Biggest alignment of the interpreter's segments honored (2 MB: large pages)
 #define INTERP_MAX_ALIGN        (2 * 1024 * 1024)
 
-// Executables are read here (kernel area, identity mapped) before being copied
 // Biggest executable file (it is read into contiguous physical memory)
 #define MAX_PROGRAM_SIZE        (64 * 1024 * 1024)
 
-// User programs live in the lower half, above the kernel area
-
 /**
- * Checks if the file can be executed in this OS
+ * A program interpreter (the dynamic linker) is one absolute path that ends with its 0
+ * inside the file
  */
-int elf_validate(elf_header_t *eh, uint64_t file_size) {
-    if(eh == NULL || file_size < sizeof(elf_header_t))
+static int interp_valid(const uint8_t *image, uint64_t file_size, const program_header_t *ph) {
+    if(ph->filesz < 2 || ph->filesz > VFS_PATH_LEN || ph->offset > file_size || ph->filesz > file_size - ph->offset)
         return 0;
-    
-    if(!((eh->magic[0] == 0x7F) && (eh->magic[1] == 'E') && (eh->magic[2] == 'L') && (eh->magic[3] == 'F'))) {
-        printk(KERN_INFO "Not an ELF file\n");
-        return 0;
+    const char *path = (const char *) image + ph->offset;
+    return path[0] == '/' && memchr(path, 0, ph->filesz) == path + ph->filesz - 1;
+}
+
+int elf_validate(const uint8_t *image, uint64_t file_size) {
+    const elf_header_t *eh = (const elf_header_t *) image;
+    const char *wrong = NULL;
+    if(file_size < sizeof(*eh) || memcmp(eh->ident, "\x7f" "ELF", 4) != 0)
+        wrong = "not an ELF file";
+    else if(eh->ident[4] != ELF_CLASS_64 || eh->ident[5] != ELF_DATA_LSB || eh->machine != ELF_EM_X86_64)
+        wrong = "not built for x86_64";
+    else if(eh->type != ELF_ET_EXEC && eh->type != ELF_ET_DYN)
+        wrong = "not an executable";
+    else if(eh->ident[6] != 1 || eh->version != 1)
+        wrong = "unknown ELF version";
+    // (the offset is any number of the file: no sum with it may wrap)
+    else if(eh->phentsize != sizeof(program_header_t) || eh->phoff > file_size ||
+            eh->phnum > (file_size - eh->phoff) / sizeof(program_header_t))
+        wrong = "bad program headers";
+    if(wrong == NULL) {
+        // Static-pie (ET_DYN without PT_INTERP) relocates itself
+        const program_header_t *ph = (const program_header_t *) (image + eh->phoff);
+        for(int i = 0; i < eh->phnum; i++)
+            if(ph[i].type == ELF_PT_INTERP && !interp_valid(image, file_size, &ph[i]))
+                wrong = "bad program interpreter";
     }
-    if(eh->arch != ELF_64BIT || eh->instruction_set != ELF_X86_64) {
-        printk(KERN_INFO "Not an x86_64 executable (rebuild the program for 64 bit)\n");
-        return 0;
-    }
-    if(eh->machine != ELF_LITTLE_ENDIAN) {
-        printk(KERN_INFO "Not a little endian executable\n");
-        return 0;
-    }
-    if(eh->type != ELF_TYPE_EXEC && eh->type != ELF_TYPE_DYN) {
-        printk(KERN_INFO "Not an executable\n");
-        return 0;
-    }
-    if(eh->elf_version2 != 1) {
-        printk(KERN_INFO "Wrong ELF version\n");
-        return 0;
-    }
-    if(eh->entry_size_prog_header != sizeof(program_header_t) ||
-       eh->program_header + (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t) > file_size) {
-        printk(KERN_INFO "Invalid program headers\n");
-        return 0;
-    }
-    // A program interpreter (the dynamic linker): one absolute path ending with
-    // its 0 inside the file. Static-pie (ET_DYN without PT_INTERP) relocates itself
-    program_header_t *ph = (program_header_t *) ((uint8_t *) eh + eh->program_header);
-    for(uint32_t i = 0; i < eh->entry_number_prog_header; i++) {
-        if(ph[i].p_type != ELF_PT_INTERP)
-            continue;
-        uint64_t off = ph[i].p_offset, len = ph[i].p_file_size;
-        const char *s = (const char *) eh + off;
-        if(off >= file_size || len < 2 || len > VFS_PATH_LEN || len > file_size - off ||
-           s[0] != '/' || s[len - 1] != 0 || (uint64_t) strlen((char *) s) != len - 1) {
-            printk(KERN_INFO "Invalid program interpreter\n");
-            return 0;
-        }
-    }
-    return 1;
+    if(wrong)
+        printk(KERN_INFO "elf: %s\n", wrong);
+    return wrong == NULL;
 }
 
 /**
@@ -82,7 +66,7 @@ int elf_validate(elf_header_t *eh, uint64_t file_size) {
  * not NULL) gets the file's page cache entry, taken before the read (no
  * mnt: not cached). Free the buffer with free_elf_file.
  */
-uint8_t *load_elf_file(char *name, uint64_t *size, pc_key_t *key) {
+uint8_t *load_elf_file(const char *name, uint64_t *size, pc_key_t *key) {
     int err;
     vfile_t *f = vfs_open(name, "r", &err);
     if(f == NULL) {
@@ -143,9 +127,6 @@ typedef struct {
     uint64_t entry, phdr, bias;
 } elf_map_t;
 
-#define PF_X    1
-#define PF_W    2
-
 #define PAGE_MASK_LOW   ((uint64_t) PAGE_SIZE - 1)
 
 static int put_bytes(memobj_t *o, const void *from, uint64_t off, uint64_t n) {
@@ -161,16 +142,16 @@ static int put_bytes(memobj_t *o, const void *from, uint64_t off, uint64_t n) {
  */
 static int fill_segment(memobj_t *o, uint64_t off, program_header_t *ph, uint8_t *image, uint64_t file_size,
                         pc_key_t *key, uint64_t used) {
-    uint64_t end = off + ph->p_mem_size, file_end = off + ph->p_file_size;
+    uint64_t end = off + ph->memsz, file_end = off + ph->filesz;
     // Its bss in a page with an earlier segment: a cached page has other bytes there
     for(uint64_t at = file_end > off ? file_end : off; at < used && at < end; at++)
         if(put_bytes(o, "", at, 1) < 0)
             return -ENOMEM;
-    if(key == NULL || key->mnt == NULL || (ph->p_flags & PF_W) || ((off ^ ph->p_offset) & PAGE_MASK_LOW))
-        return put_bytes(o, image + ph->p_offset, off, ph->p_file_size);
+    if(key == NULL || key->mnt == NULL || (ph->flags & ELF_PF_W) || ((off ^ ph->offset) & PAGE_MASK_LOW))
+        return put_bytes(o, image + ph->offset, off, ph->filesz);
     for(uint64_t at = off; at < file_end; ) {
         uint64_t page = at & ~PAGE_MASK_LOW, next = page + PAGE_SIZE;
-        uint64_t foff = ph->p_offset + (at - off), phys;
+        uint64_t foff = ph->offset + (at - off), phys;
         if(page >= used && file_end >= (next < end ? next : end) &&
            pagecache_get_buf(key, foff / PAGE_SIZE, image, file_size, &phys) == 0) {
             if(memobj_set_page(o, page / PAGE_SIZE, phys, 1) < 0) {
@@ -186,44 +167,45 @@ static int fill_segment(memobj_t *o, uint64_t off, program_header_t *ph, uint8_t
 }
 
 /**
- * Loads the segments of image into one object and adds their areas to as. ET_EXEC goes to its own addresses; ET_DYN is moved so that its lowest
- * segment starts at base (page aligned). The segments must be in
+ * Loads the segments of image into one object and adds their areas to as. ET_EXEC
+ * goes to its own addresses; ET_DYN is moved so that its lowest segment starts at
+ * base (page aligned). The segments must be in
  * [USER_SPACE_START, MMAP_BASE), in the order of their addresses. 0 or -errno
  */
 static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint64_t base, aspace_t *as,
                          elf_map_t *out) {
     elf_header_t *eh = (elf_header_t *) image;
-    program_header_t *ph = (program_header_t *) (image + eh->program_header);
-    uint64_t phsize = (uint64_t) eh->entry_number_prog_header * sizeof(program_header_t);
-    int n = eh->entry_number_prog_header;
+    program_header_t *ph = (program_header_t *) (image + eh->phoff);
+    uint64_t phsize = (uint64_t) eh->phnum * sizeof(program_header_t);
+    int n = eh->phnum;
 
     // Where they go
     uint64_t bias = 0, first = 0, start = 0, end = 0, phdr = 0;
     int found = 0;
     for(int i = 0; i < n; i++) {
         // The headers themselves: PT_PHDR, or the part of a loaded segment that holds them
-        if(ph[i].p_type == ELF_PT_PHDR)
-            phdr = ph[i].p_vaddr;
-        if(ph[i].p_type != ELF_PT_LOAD || ph[i].p_mem_size == 0)
+        if(ph[i].type == ELF_PT_PHDR)
+            phdr = ph[i].vaddr;
+        if(ph[i].type != ELF_PT_LOAD || ph[i].memsz == 0)
             continue;
         if(!found) {
-            first = ph[i].p_vaddr;
-            if(eh->type == ELF_TYPE_DYN)
+            first = ph[i].vaddr;
+            if(eh->type == ELF_ET_DYN)
                 bias = base - (first & ~PAGE_MASK_LOW);
             start = end = first + bias;
         }
         found = 1;
-        uint64_t vaddr = ph[i].p_vaddr + bias;
-        if(vaddr < end || vaddr < USER_SPACE_START || vaddr >= MMAP_BASE || ph[i].p_mem_size > MMAP_BASE - vaddr ||
-           vaddr + ph[i].p_mem_size - start > MMAP_MAX_LEN || ph[i].p_file_size > ph[i].p_mem_size ||
-           ph[i].p_offset > file_size || ph[i].p_file_size > file_size - ph[i].p_offset) {
+        uint64_t vaddr = ph[i].vaddr + bias;
+        if(vaddr < end || vaddr < USER_SPACE_START || vaddr >= MMAP_BASE || ph[i].memsz > MMAP_BASE - vaddr ||
+           vaddr + ph[i].memsz - start > MMAP_MAX_LEN || ph[i].filesz > ph[i].memsz ||
+           ph[i].offset > file_size || ph[i].filesz > file_size - ph[i].offset) {
             printk(KERN_INFO "Invalid program segment (link programs at 8 MB or above)\n");
             return -ENOEXEC;
         }
-        end = vaddr + ph[i].p_mem_size;
-        if(phdr == 0 && eh->program_header >= ph[i].p_offset &&
-           eh->program_header + phsize <= ph[i].p_offset + ph[i].p_file_size)
-            phdr = ph[i].p_vaddr + (eh->program_header - ph[i].p_offset);
+        end = vaddr + ph[i].memsz;
+        if(phdr == 0 && eh->phoff >= ph[i].offset &&
+           eh->phoff + phsize <= ph[i].offset + ph[i].filesz)
+            phdr = ph[i].vaddr + (eh->phoff - ph[i].offset);
     }
     if(!found) {
         printk(KERN_INFO "No loadable segments\n");
@@ -239,7 +221,7 @@ static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint
     }
     // PT_PHDR must point into the image, else the copy on the stack is used
     out->phdr = phdr ? phdr + bias : 0;
-    if(out->phdr < out->start || out->phdr + phsize > out->end)
+    if(out->phdr < out->start || out->phdr > out->end || phsize > out->end - out->phdr)
         out->phdr = 0;
 
     memobj_t *o = memobj_new(out->end - out->start, 0);
@@ -248,20 +230,20 @@ static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint
     int r = 0;
     uint64_t used = 0;
     for(int i = 0; i < n && r == 0; i++) {
-        if(ph[i].p_type != ELF_PT_LOAD || ph[i].p_mem_size == 0)
+        if(ph[i].type != ELF_PT_LOAD || ph[i].memsz == 0)
             continue;
-        uint64_t off = ph[i].p_vaddr + bias - out->start;
+        uint64_t off = ph[i].vaddr + bias - out->start;
         r = fill_segment(o, off, &ph[i], image, file_size, key, used);
-        used = (off + ph[i].p_mem_size + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
+        used = (off + ph[i].memsz + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
     }
     // An area for the pages of each; the rights of a page two segments share are
     // those of the later one
     uint64_t area = 0, area_end = 0;
     int prot = 0;
     for(int i = 0; i <= n && r == 0; i++) {
-        if(i < n && (ph[i].p_type != ELF_PT_LOAD || ph[i].p_mem_size == 0))
+        if(i < n && (ph[i].type != ELF_PT_LOAD || ph[i].memsz == 0))
             continue;
-        uint64_t at = i < n ? (ph[i].p_vaddr + bias) & ~PAGE_MASK_LOW : area_end;
+        uint64_t at = i < n ? (ph[i].vaddr + bias) & ~PAGE_MASK_LOW : area_end;
         if(at < area_end)
             area_end = at;
         if(area < area_end)
@@ -269,8 +251,8 @@ static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint
         if(i == n)
             break;
         area = at;
-        area_end = (ph[i].p_vaddr + bias + ph[i].p_mem_size + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
-        prot = PROT_READ | ((ph[i].p_flags & PF_W) ? PROT_WRITE : 0) | ((ph[i].p_flags & PF_X) ? PROT_EXEC : 0);
+        area_end = (ph[i].vaddr + bias + ph[i].memsz + PAGE_MASK_LOW) & ~PAGE_MASK_LOW;
+        prot = PROT_READ | ((ph[i].flags & ELF_PF_W) ? PROT_WRITE : 0) | ((ph[i].flags & ELF_PF_X) ? PROT_EXEC : 0);
     }
     memobj_put(o);
     return r;
@@ -282,17 +264,17 @@ static int load_segments(uint8_t *image, uint64_t file_size, pc_key_t *key, uint
  */
 static const char *elf_interp(uint8_t *image) {
     elf_header_t *eh = (elf_header_t *) image;
-    program_header_t *ph = (program_header_t *) (image + eh->program_header);
-    for(uint32_t i = 0; i < eh->entry_number_prog_header; i++)
-        if(ph[i].p_type == ELF_PT_INTERP)
-            return (const char *) (image + ph[i].p_offset);
+    program_header_t *ph = (program_header_t *) (image + eh->phoff);
+    for(uint32_t i = 0; i < eh->phnum; i++)
+        if(ph[i].type == ELF_PT_INTERP)
+            return (const char *) (image + ph[i].offset);
     return NULL;
 }
 
 /*
  * The interpreter's file, read once and kept: every dynamic program starts it
  * (musl's libc.so, ~750 KB) and reading it again for each exec costs most of the
- * start (0.6 s on an IDE disk in QEMU). The copy is used while the file's path,
+ * start. The copy is used while the file's path,
  * mount, inode, size and FAT date/time stay the same (FAT keeps the time in 2 s
  * steps: a file of the same size replaced within 2 s is not seen).
  * One entry; an exec still loading an old copy holds a reference to it
@@ -336,16 +318,16 @@ static int same_file(vfs_stat_t *a, vfs_stat_t *b) {
  * 0 and the path in out, or -ENOENT
  */
 static int find_interp(const char *interp, const char *path, char *out, vfs_stat_t *st) {
-    strcpy(out, (char *) interp);
+    strcpy(out, interp);
     if(vfs_stat(out, st) == 0 && st->type == FS_FILE)
         return 0;
-    if(path && strncmp((char *) path, "/mnt/", 5) == 0) {
+    if(path && strncmp(path, "/mnt/", 5) == 0) {
         uint64_t n = 5;
         while(path[n] && path[n] != '/')
             n++;
-        if(n + strlen((char *) interp) < VFS_PATH_LEN) {
+        if(n + strlen(interp) < VFS_PATH_LEN) {
             memcpy(out, path, n);
-            strcpy(out + n, (char *) interp);
+            strcpy(out + n, interp);
             if(vfs_stat(out, st) == 0 && st->type == FS_FILE)
                 return 0;
         }
@@ -389,7 +371,7 @@ static int elf_interp_get(uint8_t *image, const char *path, elf_interp_t **out) 
         goto fail;
     }
     elf_header_t *ieh = (elf_header_t *) e->buf;
-    if(!elf_validate(ieh, e->size) || ieh->type != ELF_TYPE_DYN || elf_interp(e->buf)) {
+    if(!elf_validate(e->buf, e->size) || ieh->type != ELF_ET_DYN || elf_interp(e->buf)) {
         printk(KERN_INFO "%s: bad interpreter %s\n", path ? path : "", real);
         free_elf_file(e->buf, e->size);
         kfree(e);
@@ -445,9 +427,9 @@ int elf_load(uint8_t *image, uint64_t file_size, pc_key_t *key, const char *path
     // After the program, one unmapped page between them, aligned like its segments
     elf_header_t *ieh = (elf_header_t *) interp->buf;
     uint64_t align = PAGE_SIZE;
-    program_header_t *ph = (program_header_t *) (interp->buf + ieh->program_header);
-    for(uint32_t i = 0; i < ieh->entry_number_prog_header; i++)
-        if(ph[i].p_type == ELF_PT_LOAD && ph[i].align > align && ph[i].align <= INTERP_MAX_ALIGN &&
+    program_header_t *ph = (program_header_t *) (interp->buf + ieh->phoff);
+    for(uint32_t i = 0; i < ieh->phnum; i++)
+        if(ph[i].type == ELF_PT_LOAD && ph[i].align > align && ph[i].align <= INTERP_MAX_ALIGN &&
            !(ph[i].align & (ph[i].align - 1)))
             align = ph[i].align;
     uint64_t base = (prog.end + PAGE_SIZE + align - 1) & ~(align - 1);

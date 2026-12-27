@@ -24,7 +24,7 @@
  *   2. in the directories of PATH (separated by ':'), then in those of MYOS_PATH
  *      (myos_paths.h) on the current disk (/mnt/<disk>), the root disk, the
  *      hard disks and the others. "term" also finds /apps/term/term
- *   3. in the current directory, or at the given path ("dir/prog", "/mnt/fda/x/prog")
+ *   3. in the current directory, or at the given path ("dir/prog", "/mnt/sda/x/prog")
  *
  * Variables (the environment, given to the programs): export NAME=value,
  * NAME=value, unset NAME; $NAME or ${NAME} in a command is its value, $? the
@@ -550,11 +550,10 @@ static int join_args(stage_t *st, int first, char *out, int max) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Hard disks (IDE, SATA, NVMe) are searched before the floppies
+ * Built-in disks (SATA, NVMe) are searched before USB drives
  */
 static int is_hard_disk(char *name) {
-    return (name[0] == 'h' && name[1] == 'd') || (name[0] == 's' && name[1] == 'd') ||
-           strncmp(name, "nvme", 4) == 0;
+    return strncmp(name, "sd", 2) == 0 || strncmp(name, "nvme", 4) == 0;
 }
 
 /**
@@ -660,7 +659,7 @@ static void list_programs() {
 
 static void help() {
     printf("Built-in commands of the shell:\n");
-    printf("  cd [dir], pwd   change / show the directory (.. goes up, /mnt/fda/x is absolute)\n");
+    printf("  cd [dir], pwd   change / show the directory (.. goes up, /mnt/sda/x is absolute)\n");
     printf("  start <prog>    start a program (the name alone is enough)\n");
     printf("  jobs, history   programs in the background, last commands\n");
     printf("  help, clear, exit (a new shell starts), halt, reboot\n");

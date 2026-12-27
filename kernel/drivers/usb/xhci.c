@@ -22,6 +22,7 @@
  * aligned more than any xHCI structure needs).
  */
 
+#include <arch/x86_64/percpu.h>
 #include <proc/spinlock.h>
 #include <proc/info.h>
 #include <proc/mutex.h>
@@ -39,7 +40,7 @@
 #include <mm/paging.h>
 #include <mm/kheap.h>
 #include <drivers/pci.h>
-#include <drivers/pit.h>
+#include <mm/memory.h>
 #include <drivers/usb.h>
 #include <boot_info.h>
 #include <kmsg.h>
@@ -181,7 +182,7 @@ static void *dma_page(uint64_t *phys) {
 }
 
 static int can_sleep() {
-    return get_cur_thread() != NULL && get_sched_state();
+    return get_cur_thread() != NULL && preemptible();
 }
 
 // Sleeps if the scheduler runs, else waits

@@ -967,8 +967,8 @@ static int r8168_probe(pci_dev_t *dev, const pci_id_t *id) {
     d->dev.ops = &r8168_ops;
     d->dev.priv = d;
 
-    // MSI with the APIC; else the net thread polls (no INTx routing in APIC mode)
-    uint8_t vec = apic_enabled() ? irq_alloc_vector() : 0;
+    // MSI; else the net thread polls (no INTx routing)
+    uint8_t vec = irq_alloc_vector();
     if(vec && pci_enable_msi(dev, vec) == 0) {
         d->vector = vec;
         d->dev.irq_driven = 1;

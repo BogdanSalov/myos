@@ -87,8 +87,8 @@ int hpet_init() {
     counter64 = (cap >> 13) & 1;
     ntimers = ((cap >> 8) & 0x1F) + 1;
     vendor = (cap >> 16) & 0xFFFF;
-    // Comparators off, counter running, no legacy replacement (the PIT and RTC keep
-    // their interrupts)
+    // Comparators off, counter running, no legacy replacement (it would take the
+    // interrupt of the RTC)
     for(int i = 0; i < ntimers; i++)
         wr(HPET_TN_CONFIG(i), rd(HPET_TN_CONFIG(i)) & ~(uint64_t) (TN_INT_ENABLE | TN_PERIODIC));
     wr(HPET_CONFIG, (rd(HPET_CONFIG) & ~(uint64_t) CFG_LEGACY) | CFG_ENABLE);
@@ -99,10 +99,10 @@ int hpet_init() {
 }
 
 int hpet_nmi_start(uint32_t period_ms) {
-    if(!regs || !apic_enabled())
+    if(!regs)
         return 0;
     // A comparator that can be routed to a free I/O APIC pin (QEMU allows only GSI 2,
-    // the pin of the PIT: free when the local APIC timer replaced it)
+    // the pin of the old 8254, which apic_init silenced)
     for(int i = ntimers - 1; i >= 0 && nmi_timer < 0; i--) {
         uint64_t cfg = rd(HPET_TN_CONFIG(i));
         uint32_t routes = cfg >> 32;

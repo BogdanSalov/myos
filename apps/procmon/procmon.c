@@ -765,7 +765,7 @@ static void load_kernel(void) {
     if(query(system_object, MX_INFO_DISPLAY, &screen, sizeof(screen)) > 0 && screen.bpp)
         kv_add(kv, "Screen", "%u x %u, %u bpp", screen.width, screen.height, screen.bpp);
     else
-        kv_add(kv, "Screen", "text mode");
+        kv_add(kv, "Screen", "none");
     add_timers(kv);
     add_random(kv);
     gui_table_set_count(&kernel_table, kv->n);

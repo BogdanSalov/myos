@@ -6,7 +6,7 @@
 #include <kmsg.h>
 #include <drivers/video.h>
 #include <drivers/serial.h>
-#include <drivers/pit.h>
+#include <arch/x86_64/clock.h>
 #include <proc/mutex.h>
 #include <boot_info.h>
 #include <shared/string.h>

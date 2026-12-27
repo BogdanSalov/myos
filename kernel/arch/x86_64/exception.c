@@ -3,7 +3,8 @@
  * signal for the program or a panic of the kernel
  */
 
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/cr.h>
+#include <arch/x86_64/idt.h>
 #include <arch/x86_64/exception.h>
 #include <panic.h>
 #include <drivers/video.h>
@@ -48,8 +49,8 @@ void exception_handler(struct regs *r) {
     // The program (or the kernel for it, in a system call) touched memory it has
     // that is not mapped yet, or writes to a page still read only, such as a
     // copy-on-write one (after fork): mapped now, try again
-    if(r->int_no == 14 && (user || in_copy) && get_cr2() < USER_SPACE_END && (!(r->error & 1) || (r->error & 2)) &&
-       mmap_fault(get_page_directory(), get_cr2(), (r->error & 2) != 0))
+    if(r->int_no == 14 && (user || in_copy) && read_cr2() < USER_SPACE_END && (!(r->error & 1) || (r->error & 2)) &&
+       mmap_fault(vmm_current(), read_cr2(), (r->error & 2) != 0))
         return;
     /*
      * A fault in the actual copy_{to,from}_user instruction range is an
@@ -57,7 +58,7 @@ void exception_handler(struct regs *r) {
      * buffer was checked, but a fork in another thread may have made its page
      * copy-on-write since, or another thread unmapped it.
      */
-    if(in_copy && r->int_no == 14 && get_cr2() >= USER_SPACE_START && get_cr2() < USER_SPACE_END) {
+    if(in_copy && r->int_no == 14 && read_cr2() >= USER_SPACE_START && read_cr2() < USER_SPACE_END) {
         this_cpu_write(uaccess_fixup, 0);
         this_cpu_write(uaccess_start, 0);
         this_cpu_write(uaccess_end, 0);
@@ -78,7 +79,7 @@ void exception_handler(struct regs *r) {
         if(proc_fault_signal(r, sig))
             return;     // continues in the handler
     }
-    if(user && r->int_no == 14 && proc_stack_overflow(get_cr2())) {
+    if(user && r->int_no == 14 && proc_stack_overflow(read_cr2())) {
         printk(KERN_INFO "\n%s: stack overflow (more than 8MB of stack)\n", get_cur_proc()->name);
         end_proc(1);
     }
@@ -86,10 +87,10 @@ void exception_handler(struct regs *r) {
     // Kernel stack overflow: a page fault in the guard pages below a kernel stack
     // (a double fault when the CPU couldn't even save the page fault frame)
     if(!user && (r->int_no == 8 || r->int_no == 14) &&
-       (kstack_is_guard(get_cr2()) || kstack_is_guard(r->rsp))) {
+       (kstack_is_guard(read_cr2()) || kstack_is_guard(r->rsp))) {
         process_t *p = get_cur_proc();
         panic_at(r->rip, r->rbp, "kernel stack overflow in %s (address 0x%lx)",
-                 p ? p->name : "?", get_cr2());
+                 p ? p->name : "?", read_cr2());
     }
     
 report:
@@ -99,7 +100,7 @@ report:
     printk(KERN_INFO "\n%s (exception %d, error code 0x%lx) in %s mode\n",
                   exception_names[r->int_no & 31], (int) r->int_no, r->error, user ? "user" : "kernel");
     if(r->int_no == 14)
-        printk(KERN_INFO "Address: 0x%lx\n", get_cr2());
+        printk(KERN_INFO "Address: 0x%lx\n", read_cr2());
     printk(KERN_INFO "rip: 0x%lx rsp: 0x%lx rflags: 0x%lx\n", r->rip, r->rsp, r->rflags);
     printk(KERN_INFO "rax: 0x%lx rbx: 0x%lx rcx: 0x%lx rdx: 0x%lx\n", r->rax, r->rbx, r->rcx, r->rdx);
     printk(KERN_INFO "rsi: 0x%lx rdi: 0x%lx rbp: 0x%lx\n", r->rsi, r->rdi, r->rbp);

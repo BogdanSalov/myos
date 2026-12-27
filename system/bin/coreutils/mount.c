@@ -3,8 +3,8 @@
 
 /*
  * mount                         the mounted filesystems
- * mount [-t type] <disk> <dir>  attaches a disk ("sdb", "/dev/fda") or tmpfs to a
- *                               directory: mount fda /mnt/fda, mount -t tmpfs x /mnt/ram.
+ * mount [-t type] <disk> <dir>  attaches a disk ("sdb", "/dev/usb0") or tmpfs to a
+ *                               directory: mount usb0 /mnt/usb, mount -t tmpfs x /mnt/ram.
  *                               ext4 also by partition: mount sdb2 /mnt/linux
  * umount <dir>                  detaches it (refused while files are open there)
  * The disks are listed in /dev

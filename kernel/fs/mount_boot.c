@@ -3,17 +3,15 @@
  *
  *   /           the root disk (see below), or tmpfs if there is no disk
  *   /proc /dev /tmp
- *   /mnt/<name> the other disks with a FAT filesystem ("/mnt/fda", "/mnt/sdb") and
+ *   /mnt/<name> the other disks with a FAT filesystem ("/mnt/sdb", "/mnt/usb0") and
  *               every ext4 partition ("/mnt/sda2", "/mnt/nvme0p1") or disk
  *
  * The root disk: root=<name> on the kernel command line (a disk, or an ext4
  * partition; root=tmpfs: no disk), or root=UUID=: XXXX-XXXX is the FAT filesystem
  * with that volume serial number (blkid's UUID; tools/usb.sh puts the flash drive's
  * there, whatever usbN it gets), 32 digits the ext4 volume,
- * otherwise the first hard disk with the shell (/system/bin/sh), then any disk with
- * the shell, then the first hard disk with a filesystem, then any disk.
- * With an archive of the programs from the loader (see kernel/fs/initrd.c) and no
- * root=<disk>: a tmpfs filled from the archive (USB flash drives).
+ * otherwise the first disk with the shell (/system/bin/sh), then the first one
+ * with a filesystem.
  */
 
 #include <fs/vfs.h>
@@ -23,7 +21,6 @@
 #include <fs/devfs.h>
 #include <fs/tmpfs.h>
 #include <fs/pty.h>
-#include <fs/initrd.h>
 #include <drivers/device.h>
 #include <boot_info.h>
 #include <shared/string.h>
@@ -34,10 +31,6 @@ static char root_name[24] = "tmpfs";
 
 const char *vfs_root_device() {
     return root_name;
-}
-
-static int is_disk(device_t *d) {
-    return d->type != DEV_FLOPPY;
 }
 
 // Mounts an ext4 volume on "/"; with need_shell only if it has the shell
@@ -170,23 +163,13 @@ void vfs_mount_boot() {
         if(!found)
             printk(KERN_ERR "root=%s: no such disk or no filesystem on it\n", want);
     }
-    // The archive of the programs: the system runs from memory
-    if(!found && initrd_present()) {
-        if(vfs_mount("/", &tmpfs_type, "tmpfs", NULL) == 0) {
-            if(initrd_unpack("/") < 0)
-                printk(KERN_ERR "initrd: nothing unpacked\n");
-            strcpy(root_name, "tmpfs");
-            found = 1;
-        }
-    }
     if(!found && !(asked && strcmp(want, "tmpfs") == 0)) {
-        // 0: hard disks with the shell, 1: any disk with the shell, 2: hard disks, 3: any disk
-        for(int pass = 0; pass < 4 && !found; pass++) {
+        for(int need_shell = 1; need_shell >= 0 && !found; need_shell--) {
             for(int i = 0; i < device_count() && !found; i++) {
                 device_t *d = get_dev_by_id(i);
-                if(d == NULL || d->mounted || ((pass == 0 || pass == 2) && !is_disk(d)))
+                if(d == NULL || d->mounted)
                     continue;
-                found = try_root(d, pass < 2, NULL) || (pass < 2 && try_root_volumes(d));
+                found = try_root(d, need_shell, NULL) || (need_shell && try_root_volumes(d));
             }
         }
     }
@@ -195,12 +178,6 @@ void vfs_mount_boot() {
         strcpy(root_name, "tmpfs");
     }
     printk(KERN_NOTICE "Root filesystem: %s\n", root_name);
-    // root=<disk> was given: the archive isn't used, its memory is freed
-    if(initrd_present()) {
-        printk(KERN_NOTICE "initrd: root=%s given, the archive of the programs is not used\n", want);
-        initrd_unpack(NULL);
-    }
-
     procfs_init();
     devfs_init();
     tmpfs_init();

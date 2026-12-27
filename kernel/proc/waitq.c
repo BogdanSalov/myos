@@ -2,10 +2,10 @@
  * Wait queues: sleeping threads are not in any run queue (kernel/proc/sched.c)
  */
 
+#include <arch/x86_64/percpu.h>
 #include <proc/waitq.h>
 #include <proc/sched.h>
 #include <proc/mutex.h>
-#include <drivers/pit.h>
 #include <fs/vfs.h>
 #include <proc/signal.h>
 #include <arch/x86_64/clock.h>
@@ -88,7 +88,7 @@ static int sleep_inner(waitq_t *wq, uint64_t timeout_ns, spinlock_t *lock, int c
                        int (*check)(void *), void *arg) {
     thread_t *t = get_cur_thread();
     uint64_t start = clock_ns();
-    if(t == NULL || !get_sched_state()) {
+    if(t == NULL || !preemptible()) {
         // No scheduler (boot, or preemption off): wait for an interrupt
         if(check_seq && waitq_seq(wq) != seq)
             return 0;

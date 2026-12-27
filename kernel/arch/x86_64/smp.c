@@ -10,6 +10,7 @@
  * sync must find and fix (tsc), or give up on and leave the TSC (tscfail)
  */
 
+#include <arch/x86_64/msr.h>
 #include <arch/x86_64/percpu.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/clock.h>
@@ -18,7 +19,7 @@
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/tss.h>
 #include <arch/x86_64/fpu.h>
-#include <arch/x86_64/hal.h>
+#include <mm/memory.h>
 #include <mm/kstack.h>
 #include <mm/kheap.h>
 #include <arch/x86_64/syscall.h>
@@ -64,16 +65,6 @@ static int has_pat, release_aps;
 
 static void cpuid(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     asm volatile("cpuid" : "=a" (*a), "=b" (*b), "=c" (*c), "=d" (*d) : "a" (leaf), "c" (sub));
-}
-
-static uint64_t rdmsr(uint32_t msr) {
-    uint32_t lo, hi;
-    asm volatile("rdmsr" : "=a" (lo), "=d" (hi) : "c" (msr));
-    return ((uint64_t) hi << 32) | lo;
-}
-
-static void wrmsr(uint32_t msr, uint64_t v) {
-    asm volatile("wrmsr" : : "c" (msr), "a" ((uint32_t) v), "d" ((uint32_t) (v >> 32)));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -195,13 +186,13 @@ static int build_smt_groups(void) {
 void ap_entry(cpu_t *c) {
     percpu_set_gs(c);
     gdt_init();
-    c->pdir = get_kern_directory();     // the trampoline loaded the boot CPU's CR3 (kmain: the kernel's)
+    c->pdir = vmm_kernel();     // the trampoline loaded the boot CPU's CR3 (kmain: the kernel's)
     idt_load();
     // Control registers as on the boot CPU (WP, FPU/SSE bits), then the FPU
     asm volatile("mov %0, %%cr0" : : "r" (bsp_cr0));
     asm volatile("mov %0, %%cr4" : : "r" (bsp_cr4));
     if(has_pat)
-        wrmsr(0x277, bsp_pat);      // write combining for the framebuffer, as on CPU 0
+        msr_write(MSR_PAT, bsp_pat);      // write combining for the framebuffer, as on CPU 0
     fpu_cpu_init();
     install_tss_cpu((void *) STACK_TOP(c->df_stack));
     syscall_init_cpu();
@@ -329,7 +320,7 @@ void smp_boot() {
     if(cmdline_get("crashtest", crash, sizeof(crash)) &&
        (!strcmp(crash, "tsc") || !strcmp(crash, "tscfail")))
         tsc_sync_simulate(-(int64_t) (tsc_hz() ? tsc_hz() : NSEC_PER_SEC), !strcmp(crash, "tsc"));
-    if(!apic_enabled() || cpu_count() < 2 || max < 2)
+    if(cpu_count() < 2 || max < 2)
         return;
     if(!smp_page_ok()) {
         printk(KERN_WARNING "SMP: page 0x%x is not free RAM, the other CPUs stay off\n", AP_TRAMPOLINE);
@@ -349,12 +340,12 @@ void smp_boot() {
     uint64_t efer;
     asm volatile("mov %%cr0, %0" : "=r" (bsp_cr0));
     asm volatile("mov %%cr4, %0" : "=r" (bsp_cr4));
-    efer = rdmsr(0xC0000080);
+    efer = msr_read(MSR_EFER);
     uint32_t a, b, cx, d;
     cpuid(1, 0, &a, &b, &cx, &d);
     has_pat = (d >> 16) & 1;
     if(has_pat)
-        bsp_pat = rdmsr(0x277);
+        bsp_pat = msr_read(MSR_PAT);
 
     // The start code in low memory (identity mapped), its data after it
     uint64_t len = ap_trampoline_end - ap_trampoline_start;

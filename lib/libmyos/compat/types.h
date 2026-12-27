@@ -5,8 +5,8 @@
  * itself (uint64_t = unsigned long long), which conflicts with musl's (unsigned
  * long). Here they come from the C library, under the same header guard
  */
-#ifndef IO_H
-#define IO_H
+#ifndef TYPES_H
+#define TYPES_H
 
 #include <stddef.h>
 #include <stdint.h>

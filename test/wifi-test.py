@@ -51,7 +51,7 @@ class Guest:
              "-display", "none", "-no-reboot",
              "-drive", "if=pflash,format=raw,readonly=on,file=" + firmware("CODE"),
              "-drive", "if=pflash,format=raw,file=%s/vars.fd" % tmp,
-             "-drive", "file=%s,format=raw" % img,
+             "-drive", "file=%s,format=raw,if=none,id=disk" % img, "-device", "nvme,drive=disk,serial=TEST",
              "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
              "-serial", "tcp:127.0.0.1:%d" % serial_port])
         listener.settimeout(30)

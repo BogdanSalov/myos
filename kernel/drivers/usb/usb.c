@@ -300,12 +300,12 @@ void usb_device_info(info_buf_t *b, usb_device_t *d) {
     mx_usb_device_record_t *r = info_next(b);
     if(r == NULL)
         return;
-    strncpy(r->name, d->name, sizeof(r->name) - 1);
-    strncpy(r->manufacturer, d->maker_str, sizeof(r->manufacturer) - 1);
-    strncpy(r->product, d->product_str, sizeof(r->product) - 1);
-    strncpy(r->speed, usb_speed_name(d->speed), sizeof(r->speed) - 1);
+    strlcpy(r->name, d->name, sizeof(r->name));
+    strlcpy(r->manufacturer, d->maker_str, sizeof(r->manufacturer));
+    strlcpy(r->product, d->product_str, sizeof(r->product));
+    strlcpy(r->speed, usb_speed_name(d->speed), sizeof(r->speed));
     if(d->driver)
-        strncpy(r->driver, d->driver->name, sizeof(r->driver) - 1);
+        strlcpy(r->driver, d->driver->name, sizeof(r->driver));
     r->vendor_id = d->vendor;
     r->product_id = d->product;
     r->usb_version = d->bcd_usb;

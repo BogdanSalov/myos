@@ -62,7 +62,7 @@ void vfs_init() {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Removes "." and ".." components: "/fda/a/./b/../c" -> "/fda/a/c"
+ * Removes "." and ".." components: "/sda/a/./b/../c" -> "/sda/a/c"
  * ".." above the device gives "" (the root, the list of mounts)
  */
 void vfs_normalize_path(char *path) {
@@ -223,8 +223,8 @@ static mount_t *mount_create(const char *path, fs_type_t *type, const char *sour
     memset(m, 0, sizeof(mount_t));
     strcpy(m->path, path);
     m->path_len = strlen(path);
-    strncpy(m->source, source ? source : type->name, sizeof(m->source) - 1);
-    strncpy(m->fsname, type->name, sizeof(m->fsname) - 1);
+    strlcpy(m->source, source ? source : type->name, sizeof(m->source));
+    strlcpy(m->fsname, type->name, sizeof(m->fsname));
     m->type = type;
     m->own_lock = (mutex_t) MUTEX_INIT;
     m->lock = type->lock ? type->lock : &m->own_lock;
@@ -340,9 +340,9 @@ void vfs_mounts_list(info_buf_t *b) {
         mx_mount_record_t *r = info_next(b);
         if(r == NULL)
             continue;
-        strncpy(r->source, m->source, sizeof(r->source) - 1);
-        strncpy(r->type, m->fsname, sizeof(r->type) - 1);
-        strncpy(r->path, m->path[0] ? m->path : "/", sizeof(r->path) - 1);
+        strlcpy(r->source, m->source, sizeof(r->source));
+        strlcpy(r->type, m->fsname, sizeof(r->type));
+        strlcpy(r->path, m->path[0] ? m->path : "/", sizeof(r->path));
         r->flags = m->readonly ? MX_MOUNT_READ_ONLY : 0;
     }
     mutex_unlock(&mounts_lock);
@@ -588,7 +588,7 @@ static int walk_parent(mount_t *m, const char *rest, vnode_t **dir, char *last) 
 /**
  * Copy of a path, normalized. Returns 0 if it is too long
  */
-static int prepare(char *path, char *out) {
+static int prepare(const char *path, char *out) {
     if(path == NULL || strlen(path) >= VFS_PATH_LEN)
         return 0;
     strcpy(out, path);
@@ -1328,21 +1328,21 @@ static vfile_t *open_dir(vnode_t *vn, const char *p, int flags, int *err) {
  * O_APPEND, O_NONBLOCK, O_DIRECTORY, O_NOCTTY (O_CLOEXEC is the caller's).
  * Directories open read only (VFS_DIR)
  */
-static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int *err);
+static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checked, int *err);
 
-vfile_t *vfs_open_flags(char *path, int flags, int *err) {
+vfile_t *vfs_open_flags(const char *path, int flags, int *err) {
     return open_path(path, flags, 0644, 1, err);
 }
 
-vfile_t *vfs_open_mode(char *path, int flags, uint32_t mode, int *err) {
+vfile_t *vfs_open_mode(const char *path, int flags, uint32_t mode, int *err) {
     return open_path(path, flags, mode, 1, err);
 }
 
-vfile_t *vfs_open_kernel(char *path, int flags, int *err) {
+vfile_t *vfs_open_kernel(const char *path, int flags, int *err) {
     return open_path(path, flags, 0644, 0, err);
 }
 
-static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int *err) {
+static vfile_t *open_path(const char *path, int flags, uint32_t mode, int checked, int *err) {
     char p[VFS_PATH_LEN];
     char last[VFS_NAME_MAX + 1];
     int dummy;
@@ -1482,7 +1482,7 @@ static vfile_t *open_path(char *path, int flags, uint32_t mode, int checked, int
  * Kernel opens with a mode like fopen: "r", "r+", "w", "w+", "a", "a+".
  * Directories are refused (EISDIR)
  */
-vfile_t *vfs_open(char *path, char *mode, int *err) {
+vfile_t *vfs_open(const char *path, const char *mode, int *err) {
     int dummy;
     if(err == NULL)
         err = &dummy;

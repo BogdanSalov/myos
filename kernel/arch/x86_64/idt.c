@@ -3,14 +3,14 @@
  */
 
 #include <drivers/random.h>
-#include <arch/x86_64/hal.h>
+#include <arch/x86_64/idt.h>
+#include <arch/x86_64/percpu.h>
 #include <arch/x86_64/exception.h>
 #include <arch/x86_64/apic.h>
 #include <proc/signal.h>
 #include <arch/x86_64/timer.h>
 #include <arch/x86_64/clock.h>
 #include <drivers/io.h>
-#include <drivers/pit.h>
 #include <proc/sched.h>
 #include <shared/string.h>
 #include <mm/uaccess.h>
@@ -122,9 +122,9 @@ uint64_t isr_dispatch(struct regs *r) {
     if(vector >= 32 && vector != IRQ_YIELD && vector != 0x72)
         add_interrupt_randomness(vector, r->rip);
     
-    // Timer (local APIC or PIT): time slices, sleeps that end, the next event
-    if(timer_is_tick(vector)) {
-        timer_tick(r);
+    // Timer of the local APIC: time slices, sleeps that end, the next event
+    if(vector == IRQ_LOCAL_TIMER) {
+        timer_tick();
         irq_eoi(vector);
         if(cpu_schedules()) {
             rsp = schedule(rsp, 0);
@@ -149,7 +149,7 @@ uint64_t isr_dispatch(struct regs *r) {
     if(handlers[vector])
         handlers[vector](r);
     
-    // Hardware interrupts: end of interrupt to the APIC or the 8259s
+    // Hardware interrupts: end of interrupt to the local APIC
     if(irq_is_hardware(vector)) {
         irq_eoi(vector);
         // It may have woken a process while the CPU was idle: run it now

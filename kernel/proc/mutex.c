@@ -5,7 +5,6 @@
 #include <proc/mutex.h>
 #include <proc/sched.h>
 #include <drivers/io.h>
-#include <arch/x86_64/hal.h>
 #include <proc/spinlock.h>
 
 uint64_t irq_save() {
