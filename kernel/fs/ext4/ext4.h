@@ -91,6 +91,7 @@ int ext4_iget(ext4_fs_t *fs, uint32_t ino, ext4_inode_t **out);
 void ext4_iput(ext4_inode_t *in);
 void ext4_stat(ext4_inode_t *in, ext4_stat_t *st);
 int ext4_chmod(ext4_inode_t *in, uint32_t mode);
+int ext4_utime(ext4_inode_t *in, int64_t sec, uint32_t nsec);     // the time of the last change
 
 /* ---- Files ---- */
 

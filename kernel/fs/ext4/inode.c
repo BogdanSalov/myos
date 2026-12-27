@@ -53,13 +53,10 @@ static uint64_t file_acl(ext4_inode_t *in) {
 }
 
 // Seconds after 2038: two more bits, beside the nanoseconds
-static void set_time(uint32_t *sec, uint32_t *extra, uint64_t ns) {
-    uint64_t s = ns / 1000000000ULL;
+static void set_time(uint32_t *sec, uint32_t *extra, int64_t s, uint32_t ns) {
     *sec = (uint32_t) s;
-    if(extra) {
-        int64_t epoch = ((int64_t) s - (int32_t) s) >> 32;
-        *extra = (uint32_t) (ns % 1000000000ULL) << 2 | ((uint32_t) epoch & 3);
-    }
+    int64_t epoch = (s - (int32_t) s) >> 32;
+    *extra = ns << 2 | ((uint32_t) epoch & 3);
 }
 
 void e4_touch(ext4_inode_t *in, int mtime) {
@@ -67,7 +64,7 @@ void e4_touch(ext4_inode_t *in, int mtime) {
     e4_dinode_t *d = in->d;
     uint32_t t, x;
     int extra = HAS_FIELD(in, ctime_extra);
-    set_time(&t, &x, now);
+    set_time(&t, &x, (int64_t) (now / 1000000000ULL), (uint32_t) (now % 1000000000ULL));
     d->ctime = t;
     if(extra)
         d->ctime_extra = x;
@@ -315,6 +312,26 @@ int ext4_chmod(ext4_inode_t *in, uint32_t mode) {
     if(r < 0)
         return r;
     in->d->mode = (uint16_t) ((in->d->mode & E4_MODE_FMT) | (mode & 07777));
+    e4_touch(in, 0);
+    return e4_op_end(in->fs, e4_store(in));
+}
+
+int ext4_utime(ext4_inode_t *in, int64_t sec, uint32_t nsec) {
+    int extra = HAS_FIELD(in, mtime_extra);
+    // 1901 to 2446, or to 2038 in small inodes
+    int64_t min = -(1LL << 31), max = (extra ? 3LL << 32 : 0) + (1LL << 31) - 1;
+    if(sec < min || sec > max) {
+        sec = sec < min ? min : max;
+        nsec = 0;
+    }
+    int r = e4_op_begin(in->fs, 0);
+    if(r < 0)
+        return r;
+    uint32_t t, x;
+    set_time(&t, &x, sec, nsec);
+    in->d->mtime = t;
+    if(extra)
+        in->d->mtime_extra = x;
     e4_touch(in, 0);
     return e4_op_end(in->fs, e4_store(in));
 }

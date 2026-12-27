@@ -147,6 +147,7 @@
 #define SYS_PSELECT6        270     // pselect6(nfds, rd, wr, ex, timespec *, {sigmask *, 8} *)
 #define SYS_PPOLL           271     // ppoll(fds, nfds, timespec *, sigmask *, 8)
 #define SYS_SET_ROBUST_LIST 273     // set_robust_list(head, 24): accepted, not walked at exit
+#define SYS_UTIMENSAT       280     // utimensat(dirfd, path or NULL, times[2] or NULL, flags): st_mtime only
 #define SYS_EPOLL_PWAIT     281     // epoll_pwait(epfd, events, max, timeout_ms, sigmask *, 8)
 #define SYS_TIMERFD_CREATE  283     // timerfd_create(clock, flags) (kernel/fs/eventfd.c)
 #define SYS_EVENTFD         284     // eventfd(value)

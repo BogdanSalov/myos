@@ -1669,6 +1669,23 @@ static int fat_truncate(vnode_t *vn, uint64_t size) {
     return f->fs->fat_io_error ? VFS_EIO : VFS_OK;
 }
 
+static int fat_utime(vnode_t *vn, int64_t sec, uint32_t nsec) {
+    (void) nsec;
+    fat_node_t *f = (fat_node_t *) vn->priv;
+    fat_fs_t *fs = f->fs;
+    if(!fat_writable(fs))
+        return VFS_EROFS;
+    if(f->is_root)
+        return VFS_OK;          // has no entry that could keep it
+    if(!sec_read(fs, f->pos.sector, fs->sector_buf))
+        return VFS_EIO;
+    directory_t *d = (directory_t *) (fs->sector_buf + f->pos.index * sizeof(directory_t));
+    unix_to_fat(sec, &vn->date, &vn->time);
+    d->last_mod_date = vn->date;
+    d->last_mod_time = vn->time;
+    return sec_write(fs, f->pos.sector, fs->sector_buf) ? VFS_OK : VFS_EIO;
+}
+
 static const vnode_ops_t fat_vnode_ops = {
     .lookup = fat_lookup,
     .readdir = fat_readdir,
@@ -1676,6 +1693,7 @@ static const vnode_ops_t fat_vnode_ops = {
     .unlink = fat_unlink,
     .rename = fat_rename,
     .truncate = fat_truncate,
+    .utime = fat_utime,
     .release = fat_release,
 };
 

@@ -140,6 +140,8 @@ typedef struct vnode_ops {
     // st has the rest already. Optional
     void (*stat) (struct vnode *vn, vfs_stat_t *st);
     int (*chmod) (struct vnode *vn, uint32_t mode);         // optional: nothing is kept
+    // Sets the time of the last change (seconds since 1970). Optional: nothing is kept
+    int (*utime) (struct vnode *vn, int64_t sec, uint32_t nsec);
     // FS_LINKS: the target of vn into buf (0-terminated), 0 or < 0
     int (*readlink) (struct vnode *vn, char *buf, int size);
     int (*symlink) (struct vnode *dir, const char *name, const char *target);
@@ -294,6 +296,7 @@ int vfs_readlink(char *path, char *buf, int size);          // 0-terminated
 int vfs_symlink(char *path, const char *target);
 int vfs_link(char *oldpath, char *newpath);
 int vfs_chmod(char *path, uint32_t mode);
+int vfs_utime(char *path, int64_t sec, uint32_t nsec, int follow);
 int vfs_delete(char *path);
 // how: 0 a file or an empty directory, VFS_RM_FILE (unlink: EISDIR for a
 // directory), VFS_RM_DIR (rmdir: ENOTDIR for a file)
@@ -336,6 +339,10 @@ int signals_to_poll(uint32_t signals);
 int vfs_mmap_page(vfile_t *f, uint64_t off, uint64_t *phys);
 int vfs_ftruncate(vfile_t *f, uint64_t size);
 int vfs_fchmod(vfile_t *f, uint32_t mode);
+int vfs_futime(vfile_t *f, int64_t sec, uint32_t nsec);
+
+// Seconds since 1970 as a FAT date and time, the nearest one FAT can tell (1980..2107)
+void unix_to_fat(int64_t t, uint32_t *date, uint32_t *time);
 // The file is on the disk when it returns
 int vfs_fsync(vfile_t *f);
 // All mounts: how is VFS_SYNC_DATA or VFS_SYNC_CLEAN

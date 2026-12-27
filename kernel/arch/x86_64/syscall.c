@@ -2087,6 +2087,7 @@ static const syscall_t syscalls[] = {
     [SYS_CHMOD] = CALL(sys_chmod),
     [SYS_FCHMOD] = CALL(sys_fchmod),
     [SYS_FCHMODAT] = CALL(sys_fchmodat),
+    [SYS_UTIMENSAT] = CALL(sys_utimensat),
     [SYS_CHOWN] = CALL(sys_chown),
     [SYS_FCHOWN] = CALL(sys_fchown),
     [SYS_LCHOWN] = CALL(sys_chown),

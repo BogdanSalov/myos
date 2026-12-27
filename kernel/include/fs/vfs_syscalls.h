@@ -52,6 +52,7 @@ uint64_t sys_readlinkat(uint64_t dirfd, uint64_t path, uint64_t buf, uint64_t si
 uint64_t sys_chmod(uint64_t path, uint64_t mode);                                   // 90
 uint64_t sys_fchmod(uint64_t fd, uint64_t mode);                                    // 91
 uint64_t sys_fchmodat(uint64_t dirfd, uint64_t path, uint64_t mode);                // 268
+uint64_t sys_utimensat(uint64_t dirfd, uint64_t path, uint64_t times, uint64_t flags);  // 280
 uint64_t sys_chown(uint64_t path, uint64_t uid, uint64_t gid);                      // 92, 94
 uint64_t sys_fchown(uint64_t fd, uint64_t uid, uint64_t gid);                       // 93
 uint64_t sys_fchownat(uint64_t dirfd, uint64_t path, uint64_t uid, uint64_t gid, uint64_t flags);  // 260
