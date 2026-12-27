@@ -1,9 +1,13 @@
 //! What the boot menu can start, and starting it. The list of the other systems is the one of
 //! the firmware: every installed Linux or Windows registers itself in a Boot#### variable.
 //! They start as the firmware would start them, with LoadImage and StartImage, and get
-//! nothing from UBS. `MENU.CFG` (menu_config.rs) adds entries of the user.
+//! nothing from UBS. Linux kernels on volumes the firmware reads come from the standard
+//! `loader/entries` (loader_entry.rs), and `MENU.CFG` (menu_config.rs) adds entries of the user.
+//!
+//! MyOS is what lies in `\EFI\MyOS` beside the loader. A loader that was installed alone on the
+//! disk of a PC (tools/boot-install.sh) takes MyOS from another volume, such as a USB drive.
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::ffi::c_void;
 
 use uefi::{
@@ -22,15 +26,19 @@ use uefi::{
 use uefi_raw::protocol::{device_path::DevicePathProtocol, media::LoadFile2Protocol};
 use veldan_uefi_x86_64::{
     boot_option::{BootOption, END_NODE, file_of, partition_of, path_to_file},
+    loader_entry::{LoaderEntry, make_titles_different},
     menu_config::{ConfigEntry, MenuConfig},
 };
 
+const MYOS_KERNEL: &str = "\\EFI\\MyOS\\KERNEL.ELF";
+/// This loader where tools/boot-install.sh puts it
+const INSTALLED_LOADER: &str = "\\EFI\\MyOS\\MYOSX64.EFI";
 const WINDOWS: &str = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
 /// Bit of OsIndications: show the setup of the firmware at the next start
 const BOOT_TO_FIRMWARE_UI: u64 = 1;
 
 pub enum Program {
-    MyOs,
+    MyOs(Volume),
     File(File),
     FirmwareSetup,
 }
@@ -53,7 +61,7 @@ pub struct Entry {
 impl Entry {
     pub fn has_text_options(&self) -> bool {
         match &self.program {
-            Program::MyOs => true,
+            Program::MyOs(_) => true,
             Program::File(file) => file.firmware.is_none(),
             Program::FirmwareSetup => false,
         }
@@ -62,7 +70,7 @@ impl Entry {
     /// Returns when the program ended or did not start.
     pub fn start(&self, options: &str) -> Status {
         let result = match &self.program {
-            Program::MyOs => return crate::start_myos(options),
+            Program::MyOs(volume) => return crate::start_myos(volume.handle, options),
             Program::File(file) => file.start(options),
             Program::FirmwareSetup => restart_into_setup(),
         };
@@ -74,22 +82,16 @@ pub struct Systems {
     pub entries: Vec<Entry>,
     pub default: usize,
     pub timeout: Option<u32>,
-    /// False: there is only MyOS, and no settings that ask for a menu
+    /// False: there is only one system, and no settings that ask for a menu
     pub choice: bool,
     pub notice: String,
 }
 
-/// Everything the menu offers. MyOS is always there, whatever else fails.
-pub fn find() -> Systems {
+/// Everything the menu offers. None: there is no system at all.
+pub fn find() -> Option<Systems> {
     let mut notice = String::new();
-    let arguments = match read_own_file(cstr16!("\\EFI\\MyOS\\BOOT.CFG")) {
-        Ok(text) => text.unwrap_or_default().trim_end_matches(['\r', '\n']).into(),
-        Err(status) => {
-            notice = format!("BOOT.CFG cannot be read: {status:?}");
-            String::new()
-        }
-    };
-    let (settings, config) = match read_own_file(cstr16!("\\EFI\\MyOS\\MENU.CFG")) {
+    let own = own_device();
+    let (settings, config) = match own.ok_or(Status::NOT_FOUND).and_then(|own| read_file(own, "\\EFI\\MyOS\\MENU.CFG")) {
         Ok(Some(text)) => (true, MenuConfig::parse(&text)),
         Ok(None) => (false, MenuConfig::default()),
         Err(status) => {
@@ -97,28 +99,43 @@ pub fn find() -> Systems {
             (false, MenuConfig::default())
         }
     };
-    if let Some(error) = config.error {
-        notice = error;
+    if let Some(error) = &config.error {
+        notice = error.clone();
     }
 
     let registered = boot_options();
-    let mut volumes = volumes();
-    let missing = registered.iter().any(|(_, option)| find_option(&volumes, option).is_none())
-        || config.entries.iter().filter_map(|entry| entry.program.as_ref()).any(|path| find_file(&volumes, path).is_none());
-    if missing {
-        // With a fast start the firmware prepares only the drive it starts from
-        connect_storage();
-        volumes = self::volumes();
+    let mut volumes = volumes(own);
+    if registered.iter().any(|(_, option)| find_option(&volumes, option).is_none())
+        || config.entries.iter().filter_map(|entry| entry.program.as_ref()).any(|path| find_file(&volumes, path).is_none())
+    {
+        // SATA, NVMe, RAID: with a fast start the firmware prepares only the drive it starts from
+        connect_controllers(|class| class >> 24 == 0x01);
+        volumes = self::volumes(own);
+    }
+    if find_file(&volumes, MYOS_KERNEL).is_none() {
+        // The USB drive with MyOS
+        connect_controllers(|class| class >> 16 == 0x0c03);
+        volumes = self::volumes(own);
     }
 
-    let mut entries = vec![Entry { title: "MyOS".into(), options: arguments.clone(), program: Program::MyOs }];
-    for entry in config.entries {
-        let title = entry.title.clone();
-        match configured(&volumes, entry, &arguments) {
-            Ok(entry) => entries.push(entry),
-            Err(path) => notice = format!("{title}: there is no file {path}"),
+    let mut entries = Vec::new();
+    let myos = find_file(&volumes, MYOS_KERNEL).map(|volume| {
+        let arguments = read_file(volume.handle, "\\EFI\\MyOS\\BOOT.CFG").unwrap_or_else(|status| {
+            notice = format!("BOOT.CFG cannot be read: {status:?}");
+            None
+        });
+        (volume.clone(), String::from(arguments.unwrap_or_default().trim_end_matches(['\r', '\n'])))
+    });
+    if let Some((volume, arguments)) = &myos {
+        entries.push(Entry { title: "MyOS".into(), options: arguments.clone(), program: Program::MyOs(volume.clone()) });
+    }
+    for entry in config.entries.iter() {
+        match configured(&volumes, entry, myos.as_ref()) {
+            Ok(entry) => entries.extend(entry),
+            Err(path) => notice = format!("{}: there is no file {path}", entry.title),
         }
     }
+    entries.extend(loader_entries(&volumes));
     for (number, option) in registered {
         if let Some(volume) = find_option(&volumes, &option) {
             let file = File {
@@ -130,6 +147,9 @@ pub fn find() -> Systems {
             entries.push(Entry { title: option.title, options: String::new(), program: Program::File(file) });
         }
     }
+    if entries.is_empty() {
+        return None;
+    }
     let choice = settings || entries.len() > 1;
     if setup_supported() {
         entries.push(Entry {
@@ -140,37 +160,67 @@ pub fn find() -> Systems {
     }
     let mut default = 0;
     if !config.default.is_empty() {
-        match entries.iter().position(|entry| entry.title.eq_ignore_ascii_case(&config.default)) {
+        match config.find_default(entries.iter().map(|entry| entry.title.as_str())) {
             Some(position) => default = position,
             None => notice = format!("MENU.CFG: there is no entry {}", config.default),
         }
     }
-    Systems { entries, default, timeout: config.timeout, choice, notice }
+    Some(Systems { entries, default, timeout: config.timeout, choice, notice })
 }
 
-/// The entry of MENU.CFG, or the file it lacks.
-fn configured(volumes: &[Volume], entry: ConfigEntry, arguments: &str) -> Result<Entry, String> {
-    let Some(path) = entry.program else {
-        let options = format!("{arguments} {}", entry.options).trim().into();
-        return Ok(Entry { title: entry.title, options, program: Program::MyOs });
+/// An entry of MENU.CFG, or the file it lacks. None: it is for MyOS, which is not there.
+fn configured(volumes: &[Volume], entry: &ConfigEntry, myos: Option<&(Volume, String)>) -> Result<Option<Entry>, String> {
+    let title = entry.title.clone();
+    let Some(path) = &entry.program else {
+        return Ok(myos.map(|(volume, arguments)| {
+            let options = format!("{arguments} {}", entry.options).trim().into();
+            Entry { title, options, program: Program::MyOs(volume.clone()) }
+        }));
     };
-    let Some(volume) = find_file(volumes, &path).cloned() else { return Err(path) };
+    let volume = find_file(volumes, path).ok_or(path)?;
     let mut initrd = Vec::new();
-    for path in entry.initrd {
+    for path in &entry.initrd {
         // Beside the kernel first
-        let beside = volume.has(&path).then_some(&volume);
-        let Some(volume) = beside.or_else(|| find_file(volumes, &path)).cloned() else { return Err(path) };
-        initrd.push((volume, path));
+        let beside = volume.has(path).then_some(volume);
+        initrd.push((beside.or_else(|| find_file(volumes, path)).ok_or(path)?.clone(), path.clone()));
     }
-    let file = File { volume, path, initrd, firmware: None };
-    Ok(Entry { title: entry.title, options: entry.options, program: Program::File(file) })
+    let file = File { volume: volume.clone(), path: path.clone(), initrd, firmware: None };
+    Ok(Some(Entry { title, options: entry.options.clone(), program: Program::File(file) }))
+}
+
+/// The kernels that installed systems announce in `loader/entries`. Their files are on the
+/// volume of the entry; entries that lack one are left out.
+fn loader_entries(volumes: &[Volume]) -> Vec<Entry> {
+    let mut result = Vec::new();
+    for volume in volumes {
+        let directory = cstr16!("\\loader\\entries");
+        let Some(files) = volume.files().and_then(|mut files| files.read_dir(directory).ok()) else { continue };
+        let mut entries: Vec<LoaderEntry> = files
+            .flatten()
+            .filter(|info| info.is_regular_file())
+            .filter_map(|info| {
+                let name = format!("{}", info.file_name());
+                let text = read_file(volume.handle, &format!("{directory}\\{name}")).ok()??;
+                LoaderEntry::parse(&name, &text)
+            })
+            .filter(|entry| volume.has(&entry.program) && entry.initrd.iter().all(|path| volume.has(path)))
+            .collect();
+        entries.sort_by(LoaderEntry::compare);
+        make_titles_different(&mut entries);
+        result.extend(entries.into_iter().map(|entry| {
+            let initrd = entry.initrd.into_iter().map(|path| (volume.clone(), path)).collect();
+            let file = File { volume: volume.clone(), path: entry.program, initrd, firmware: None };
+            Entry { title: entry.title, options: entry.options, program: Program::File(file) }
+        }));
+    }
+    result
 }
 
 // --- Files --------------------------------------------------------------------
 
 /// A filesystem the firmware can read.
 #[derive(Clone)]
-struct Volume {
+pub struct Volume {
     handle: Handle,
     device_path: Vec<u8>,
 }
@@ -187,8 +237,7 @@ impl Volume {
 }
 
 /// All of them, the one the loader comes from first.
-fn volumes() -> Vec<Volume> {
-    let own = own_device();
+fn volumes(own: Option<Handle>) -> Vec<Volume> {
     let mut volumes: Vec<Volume> = boot::find_handles::<SimpleFileSystem>()
         .unwrap_or_default()
         .into_iter()
@@ -210,11 +259,11 @@ fn own_device() -> Option<Handle> {
     open::<LoadedImage>(boot::image_handle()).ok()?.device()
 }
 
-/// A text file beside the loader; None if there is none.
-fn read_own_file(path: &CStr16) -> Result<Option<String>, Status> {
-    let handle = own_device().ok_or(Status::NOT_FOUND)?;
-    let mut files = FileSystem::new(open::<SimpleFileSystem>(handle).map_err(|error| error.status())?);
-    match files.read(path) {
+/// A text file; None if there is none.
+fn read_file(volume: Handle, path: &str) -> Result<Option<String>, Status> {
+    let path = CString16::try_from(path).map_err(|_| Status::INVALID_PARAMETER)?;
+    let mut files = FileSystem::new(open::<SimpleFileSystem>(volume).map_err(|error| error.status())?);
+    match files.read(&*path) {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(uefi::fs::Error::Io(error)) if error.uefi_error.status() == Status::NOT_FOUND => Ok(None),
         Err(uefi::fs::Error::Io(error)) => Err(error.uefi_error.status()),
@@ -241,19 +290,18 @@ struct PciIo {
     read_config: unsafe extern "efiapi" fn(*const PciIo, u32, u32, usize, *mut c_void) -> Status,
 }
 
-/// Lets the firmware find the partitions of all SATA, NVMe and RAID controllers. Only these:
-/// connecting everything takes long and may switch on another screen.
-fn connect_storage() {
+/// Lets the firmware find the drives of PCI controllers with a fitting class code. Never all
+/// devices: that takes long and may switch on another screen.
+fn connect_controllers(wanted: fn(u32) -> bool) {
     const WIDTH_32: u32 = 2;
     const CLASS: u32 = 8;
-    const MASS_STORAGE: u32 = 1;
     for handle in boot::find_handles::<PciIo>().unwrap_or_default() {
         let Ok(device) = open::<PciIo>(handle) else { continue };
         let mut class = 0u32;
         // SAFETY: reads one register into a variable of its size.
         let status = unsafe { (device.read_config)(&*device, WIDTH_32, CLASS, 1, (&raw mut class).cast()) };
         drop(device);
-        if status == Status::SUCCESS && class >> 24 == MASS_STORAGE {
+        if status == Status::SUCCESS && wanted(class) {
             let _ = boot::connect_controller(handle, None, None, true);
         }
     }
@@ -261,7 +309,7 @@ fn connect_storage() {
 
 // --- Entries of the firmware --------------------------------------------------
 
-/// The installed systems in the order of the firmware, without this loader.
+/// The installed systems in the order of the firmware, without this loader, wherever it is.
 fn boot_options() -> Vec<(u16, BootOption)> {
     let own = open::<LoadedImage>(boot::image_handle()).ok().and_then(|image| {
         let device = open::<DevicePath>(image.device()?).ok()?;
@@ -275,7 +323,8 @@ fn boot_options() -> Vec<(u16, BootOption)> {
         let is_own = own.as_ref().is_some_and(|(partition, path)| {
             *partition == option.partition && path.eq_ignore_ascii_case(&option.path)
         });
-        if !is_own && !options.iter().any(|(_, other)| *other == option) {
+        let is_loader = is_own || option.path.eq_ignore_ascii_case(INSTALLED_LOADER);
+        if !is_loader && !options.iter().any(|(_, other)| *other == option) {
             options.push((number, option));
         }
     }

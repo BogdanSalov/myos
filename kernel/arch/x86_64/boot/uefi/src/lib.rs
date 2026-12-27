@@ -12,6 +12,7 @@ pub mod elf_loader;
 pub mod exception_handlers;
 pub mod graphics_discovery;
 pub mod kernel_file;
+pub mod loader_entry;
 pub mod loader_image;
 pub mod machine_state;
 pub mod memory_inventory;

@@ -14,7 +14,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 - An object is compiled again when its command changes (`<object>.cmd`), not when a .mk file is newer. ccache is used when installed.
 - The kernel is linked twice: `kernel/tools/gen-ksyms.sh` embeds the symbol table for panic backtraces.
 - Libraries of others are downloaded, never committed: `third_party/sources.cfg` + `tools/fetch.sh` (progress: `tools/downloads.sh`) → `external/` (kept by `make clean`). FFmpeg only after `make ffmpeg`, browser libraries only after `make browser-deps`.
-- `tools/stage-root.sh` stages the whole root partition for image and USB; `tools/make-disk.sh` makes the image (512 MiB, `IMAGE_SIZE=`), `tools/usb.sh` the USB stick (`make usb-init`, `make usb`).
+- `tools/stage-root.sh` stages the whole root partition for image and USB; `tools/make-disk.sh` makes the image (512 MiB, `IMAGE_SIZE=`), `tools/usb.sh` the USB stick (`make usb-init`, `make usb`), `tools/boot-install.sh` puts only the loader on the disk of the PC (`make boot-install`, `make boot-remove`).
 
 ## Tests
 

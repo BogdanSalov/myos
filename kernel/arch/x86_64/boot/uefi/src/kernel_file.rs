@@ -1,4 +1,4 @@
-//! Bounded kernel-file loading from the filesystem hosting this UEFI image.
+//! Bounded loading of the kernel file.
 //!
 //! This stage keeps file bytes in UEFI LoaderData memory. The caller must
 //! finish parsing/copying required data before ExitBootServices.
@@ -6,10 +6,13 @@
 use core::ptr::NonNull;
 
 use uefi::{
-    Status,
+    Handle, Status,
     boot::{self, MemoryType},
     cstr16,
-    proto::media::file::{File, FileInfo, FileType},
+    proto::media::{
+        file::{File, FileInfo, FileType},
+        fs::SimpleFileSystem,
+    },
 };
 
 pub const KERNEL_PATH: &uefi::CStr16 = cstr16!("\\EFI\\MyOS\\KERNEL.ELF");
@@ -45,10 +48,10 @@ impl Drop for LoadedKernel {
     }
 }
 
-/// Loads a regular file from the filesystem associated with BOOTX64.EFI.
-pub fn load_kernel(path: &uefi::CStr16) -> Result<LoadedKernel, Status> {
+/// Loads a regular file from the filesystem on this handle.
+pub fn load_kernel(volume: Handle, path: &uefi::CStr16) -> Result<LoadedKernel, Status> {
     let mut filesystem =
-        boot::get_image_file_system(boot::image_handle()).map_err(|_| Status::NOT_FOUND)?;
+        boot::open_protocol_exclusive::<SimpleFileSystem>(volume).map_err(|_| Status::NOT_FOUND)?;
     let mut root = filesystem.open_volume().map_err(|_| Status::DEVICE_ERROR)?;
     let handle = root
         .open(

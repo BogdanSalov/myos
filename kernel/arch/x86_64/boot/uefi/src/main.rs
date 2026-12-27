@@ -8,7 +8,7 @@ mod handoff;
 mod menu;
 mod systems;
 
-use uefi::{Status, prelude::*};
+use uefi::{Handle, Status, prelude::*};
 
 /// For the menu. Nothing may be allocated or freed after ExitBootServices.
 #[global_allocator]
@@ -48,9 +48,9 @@ fn main() -> Status {
     menu::run()
 }
 
-/// Starts the MyOS kernel through UBS. Returns only if that failed; then everything it
+/// Starts the MyOS kernel of this volume through UBS. Returns only if that failed; then everything it
 /// allocated is free again.
-fn start_myos(arguments: &str) -> Status {
+fn start_myos(volume: Handle, arguments: &str) -> Status {
     // The limits of the UBS record of the command line
     if arguments.len() > 255 {
         return Status::BAD_BUFFER_SIZE;
@@ -70,7 +70,7 @@ fn start_myos(arguments: &str) -> Status {
         veldan_uefi_x86_64::ubs::initial::checked_rsdp(bytes)
     });
     let graphics = veldan_uefi_x86_64::graphics_discovery::observe();
-    let kernel = match load_kernel(KERNEL_PATH) {
+    let kernel = match load_kernel(volume, KERNEL_PATH) {
         Ok(kernel) => kernel,
         Err(status) => return status,
     };
