@@ -41,7 +41,9 @@
 
 #include <fs/vfs.h>
 #include <proc/sched.h>
+#include <proc/latency.h>
 #include <proc/task.h>
+#include <proc/waits.h>
 #include <mm/memory.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/cpu.h>
@@ -608,6 +610,46 @@ static void activate(cpu_t *c, thread_t *t, uint64_t f) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Where the time of a thread goes (the rq_lock of its CPU held)             */
+/* ------------------------------------------------------------------------- */
+
+static uint64_t since(uint64_t now, uint64_t start) {
+    return now > start ? now - start : 0;       // (another CPU's clock may be a bit behind)
+}
+
+static void add_times(mx_thread_times_record_t *sum, const mx_thread_times_record_t *t) {
+    sum->user_ns += t->user_ns;
+    sum->sys_ns += t->sys_ns;
+    sum->ready_ns += t->ready_ns;
+    if(t->longest_ready_ns > sum->longest_ready_ns)
+        sum->longest_ready_ns = t->longest_ready_ns;
+    for(int i = 0; i < MX_WAIT_CLASSES; i++)
+        sum->sleep_ns[i] += t->sleep_ns[i];
+}
+
+// t, off the CPU, was woken: what it slept, and from now on it waits for a CPU
+static void sleep_over(thread_t *t, uint64_t now) {
+    if(t->class_of != t->wait_what) {
+        t->class_of = t->wait_what;
+        t->wait_class = wait_class(t->wait_what);
+    }
+    t->times.sleep_ns[t->wait_class] += since(now, t->off_since);
+    t->off_since = now;
+    t->woken = 1;
+}
+
+// t gets c
+static void ready_over(cpu_t *c, thread_t *t) {
+    uint64_t d = since(c->sched_now, t->off_since);
+    t->times.ready_ns += d;
+    if(d > t->times.longest_ready_ns)
+        t->times.longest_ready_ns = d;
+    if(t->woken)
+        latency_add(&c->wakeups, d, c->sched_now, t->pid, 0);
+    t->woken = 0;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Sleeping and waking (kernel/proc/waitq.c)                                        */
 /* ------------------------------------------------------------------------- */
 
@@ -622,6 +664,8 @@ int sched_unblock(thread_t *t) {
     if(t->on_timed)
         tm_del(c, t);
     c->nr_wakeups++;
+    if(c->current != t)
+        sleep_over(t, clock_ns());
     activate(c, t, f);
     return 1;
 }
@@ -728,6 +772,8 @@ static void expire_sleeps(cpu_t *c, thread_t *cur) {
             continue;
         t->timed_out = 1;
         c->nr_wakeups++;
+        if(t != cur)            // (from when it was to wake: the timer may be late too)
+            sleep_over(t, t->wake_at > t->off_since ? t->wake_at : t->off_since);
         process_t *p = thread_proc(t);
         if(t != cur && !t->on_rq && t->state != PROC_STOPPED && p->state != PROC_STOPPED)
             rq_push(c, t);
@@ -824,13 +870,14 @@ static void account(cpu_t *c, thread_t *t, int user) {
     }
     process_t *p = thread_proc(t);
     p->cpu_ns += d;
-    t->cpu_ns += d;
     if(user) {
         p->user_ns += d;
-        t->user_ns += d;
+        t->times.user_ns += d;
+        c->user_ns += d;
     } else {
         p->sys_ns += d;
-        t->sys_ns += d;
+        t->times.sys_ns += d;
+        c->sys_ns += d;
     }
 }
 
@@ -1007,7 +1054,10 @@ uint64_t schedule(uint64_t rsp, int force) {
         c->prev = cur;      // free once this CPU leaves its stack (isr_after_switch)
         c->push_prev = push;
         c->nr_switches++;
+        if(next != c->idle)
+            ready_over(c, next);
         if(cur != c->idle) {
+            cur->off_since = c->sched_now;
             if(alive)
                 cur->nivcsw++;
             else
@@ -1071,6 +1121,7 @@ static void enqueue_new(thread_t *t) {
     cpu_t *d = select_cpu(t, home);
     uint64_t f = rq_lock(d);
     t->cpu = d->id;
+    t->off_since = clock_ns();
     rq_push(d, t);
     queued(d, t);
     rq_unlock(d, f);
@@ -1160,6 +1211,7 @@ void sched_remove_thread(thread_t *t) {
     uint64_t f = spin_lock_irqsave(&sched_lock);
     process_t *p = thread_proc(t);
     detach_thread(t);
+    add_times(&p->ended_times, &t->times);
     t->prev->next = t->next;
     t->next->prev = t->prev;
     t->next = t->prev = t;
@@ -1321,6 +1373,52 @@ void sched_init() {
     isr_enter_frame(t->kernel_rsp);
 }
 
+void sched_thread_times(thread_t *t, mx_thread_times_record_t *r) {
+    uint64_t f;
+    cpu_t *c = task_rq_lock(t, &f);
+    uint64_t now = clock_ns();
+    *r = t->times;
+    r->tid = t->pid;
+    if(t->state != PROC_STOPPED && c->current != t) {
+        if(t->blocked)
+            r->sleep_ns[wait_class(t->wait_what)] += since(now, t->off_since);
+        else
+            r->ready_ns += since(now, t->off_since);
+    } else if(c->current == t) {
+        r->sys_ns += since(now, c->last_account);       // (or in the program: known at its next interrupt)
+    }
+    rq_unlock(c, f);
+}
+
+void sched_with_sleeper(thread_t *t, void (*fn)(thread_t *t, void *arg), void *arg) {
+    uint64_t f;
+    cpu_t *c = task_rq_lock(t, &f);
+    if(t->blocked && c->current != t && t->on_cpu < 0 && t->state != PROC_STOPPED)
+        fn(t, arg);
+    rq_unlock(c, f);
+}
+
+/*
+ * The load: threads that run or wait for a CPU, as a mean that forgets with e^(-t/period).
+ * FACTOR: e^(-5 s / period) in 1/2048, for one sample every 5 s
+ */
+static uint32_t load_mean[3];
+static const uint32_t load_factor[3] = {1884, 2014, 2037};
+
+void sched_load_sample() {
+    uint32_t n = 0;
+    for(int i = 0; i < cpu_count(); i++)
+        if(get_cpu(i)->sched_ready)
+            n += (uint32_t) cpu_load(get_cpu(i));
+    n -= n > 0;                 // the thread that asks
+    for(int i = 0; i < 3; i++)
+        load_mean[i] = (load_mean[i] * load_factor[i] + n * 1000 * (2048 - load_factor[i])) / 2048;
+}
+
+void sched_load(uint32_t load[3]) {
+    memcpy(load, load_mean, sizeof(load_mean));
+}
+
 int get_nproc() {
     return n_proc;
 }
@@ -1356,6 +1454,8 @@ void sched_cpus_list(info_buf_t *b) {
         r->pulled = c->nr_pulled;
         r->pushed = c->nr_pushed;
         r->idle_ms = c->idle_ns / NSEC_PER_MSEC;
+        r->user_ms = c->user_ns / NSEC_PER_MSEC;
+        r->sys_ms = c->sys_ns / NSEC_PER_MSEC;
         r->interrupts = c->irqs;
         r->timer_interrupts = c->timer_irqs;
         uint64_t next = c->next_event;

@@ -6,6 +6,7 @@
 #define DEVICE_H
 
 #include <fs/vfs.h>
+#include <proc/latency.h>
 #include <proc/mutex.h>
 
 // Kinds of block devices
@@ -56,6 +57,9 @@ typedef struct device {
     // Its FAT filesystem is mounted (at most one, at most once)
     int mounted;
     int volumes;                // ext4 volumes of it that are mounted (kernel/fs/ext4_vfs.c)
+    // How long its requests took (kernel/drivers/block/block.c)
+    latency_t latency[2];       // reads, writes
+    spinlock_t latency_lock;
     char fsname[16];            // "fat32", "fat16*" (* in a partition)
     uint32_t fs_id;             // volume serial number (root=UUID=XXXX-XXXX)
 } device_t;

@@ -48,7 +48,12 @@ void mutex_lock(mutex_t *m) {
         // Sleep until the owner unlocks it (a killed thread can't sleep: it waits its turn)
         waitq_reason("mutex");
         m->waiting++;
+        thread_t *t = get_cur_thread();
+        if(t)
+            t->wait_mutex = m;
         int r = waitq_sleep_lock(&m->wq, 0, &m->lock);
+        if(t)
+            t->wait_mutex = NULL;
         m->waiting--;
         spin_unlock_irqrestore(&m->lock, flags);
         if(r < 0)

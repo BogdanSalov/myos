@@ -15,6 +15,7 @@
  */
 
 #include <kmsg.h>
+#include <proc/props.h>
 #include <proc/spinlock.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/timer.h>
@@ -307,9 +308,11 @@ static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t 
             spin_unlock_irqrestore(&ahci_lock, flags);
             asm volatile("pause");
             flags = spin_lock_irqsave(&ahci_lock);
-        } else if(waitq_sleep_lock(&d->wq, 100 * NSEC_PER_MSEC, &ahci_lock) < 0) {
+        } else {
+            waitq_reason("disk");
             // Killed: the command is still running in the disk, wait for it anyway
-            polled = 1;
+            if(waitq_sleep_lock(&d->wq, 100 * NSEC_PER_MSEC, &ahci_lock) < 0)
+                polled = 1;
         }
         // (a lost interrupt costs at most 100 ms: the status is read again)
     }
@@ -519,6 +522,40 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     return 0;
 }
 
+static void inspect(pci_dev_t *pci, props_t *p) {
+    static const char *speeds[] = {"?", "1.5 Gb/s", "3 Gb/s", "6 Gb/s"};
+    ahci_ctrl_t *c = ctrls;
+    while(c < ctrls + nctrls && c->pci != pci)
+        c++;
+    if(c == ctrls + nctrls)
+        return;
+    uint32_t v = c->version;
+    prop_text(p, "version", "%x.%x", v >> 16, ((v >> 8) & 0xFF) ? ((v >> 8) & 0xFF) : (v & 0xFF));
+    prop_number(p, "ports", (uint64_t) c->nports);
+    prop_number(p, "command slots", ((c->cap >> 8) & 0x1F) + 1);
+    prop_flag(p, "64 bit DMA", (c->cap & (1u << 31)) != 0);
+    prop_flag(p, "NCQ", (c->cap & (1u << 30)) != 0);
+    prop_flag(p, "staggered spin-up", (c->cap & (1u << 27)) != 0);
+    prop_interrupts(p, "MSI", c->vector, c->irqs);
+    for(int i = 0; i < ndisks; i++) {
+        ahci_disk_t *d = &disks[i];
+        if(d->hba != c->hba)
+            continue;
+        volatile uint8_t *regs = d->port;
+        prop_part(p, "%s", devs[i].mount);
+        prop_number(p, "port", (uint64_t) d->port_no);
+        prop_text(p, "link", "%s", d->link_speed <= 3 ? speeds[d->link_speed] : "?");
+        prop_text(p, "serial", "%s", d->serial);
+        prop_text(p, "firmware", "%s", d->firmware);
+        prop_flag(p, "LBA48", d->lba48);
+        prop_flag(p, "NCQ", d->ncq_depth != 0);
+        prop_hex(p, "PxCMD", rd(regs, PX_CMD));
+        prop_hex(p, "PxTFD", rd(regs, PX_TFD));
+        prop_hex(p, "PxSSTS", rd(regs, PX_SSTS));
+        prop_hex(p, "PxSERR", rd(regs, PX_SERR));
+    }
+}
+
 static const pci_id_t ahci_ids[] = {
     PCI_CLASS_ID(0x01, 0x06, 0x01),
     PCI_ID_END
@@ -528,33 +565,10 @@ static pci_driver_t ahci_driver = {
     .name = "ahci",
     .ids = ahci_ids,
     .probe = setup_controller,
+    .inspect = inspect,
 };
 
 void ahci_init() {
     pci_register_driver(&ahci_driver);
 }
 
-/**
- * Text of /proc/disks for the SATA disks
- */
-void ahci_text(textbuf_t *t) {
-    static char *speeds[] = {"?", "1.5 Gb/s", "3 Gb/s", "6 Gb/s"};
-    for(int i = 0; i < nctrls; i++) {
-        ahci_ctrl_t *c = &ctrls[i];
-        uint32_t v = c->version;
-        tb_printf(t, "AHCI controller %02x:%02x.%x: version %x.%x, %d ports, %d command slots%s%s%s\n", c->pci->bus,
-                  c->pci->dev, c->pci->func, v >> 16, ((v >> 8) & 0xFF) ? ((v >> 8) & 0xFF) : (v & 0xFF), c->nports,
-                  ((c->cap >> 8) & 0x1F) + 1, (c->cap & (1u << 31)) ? ", 64 bit DMA" : "",
-                  (c->cap & (1u << 30)) ? ", NCQ" : "", (c->cap & (1u << 27)) ? ", staggered spin-up" : "");
-        if(c->vector)
-            tb_printf(t, "  interrupts: MSI vector 0x%x, %lu received\n", c->vector, (unsigned long) c->irqs);
-        else
-            tb_printf(t, "  interrupts: none (polled)\n");
-    }
-    for(int i = 0; i < ndisks; i++) {
-        ahci_disk_t *d = &disks[i];
-        tb_printf(t, "  %s: port %d, link %s, serial %s, firmware %s, %s%s\n", devs[i].mount, d->port_no,
-                  d->link_speed <= 3 ? speeds[d->link_speed] : "?", d->serial, d->firmware,
-                  d->lba48 ? "LBA48" : "LBA28", d->ncq_depth ? ", NCQ" : "");
-    }
-}

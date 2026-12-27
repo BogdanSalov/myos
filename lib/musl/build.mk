@@ -99,12 +99,13 @@ $(ROOTFS)$(MUSL_LDSO): $(MUSL_STAMP)
 # then musl's; kernel/include/shared last (-idirafter), so a standard name (fcntl.h,
 # sys/socket.h...) is musl's and only the MyOS ones (handle.h, input.h, fb.h,
 # sysinfo.h...) come from there. -fPIC: the same objects go into programs (PIE),
-# shared libraries and archives. Without -g: the linker leaves debug information out (-s)
+# shared libraries and archives. -MD, not -MMD: for clang the headers behind -idirafter
+# are the system's, and the ABI of the kernel is there. Without -g: the linker leaves debug information out (-s)
 MUSL_OBJ := $(BUILD)/musl-user
 MUSL_ARLIB := $(MUSL_OBJ)/archives
 MUSL_INCLUDES := lib/libmyos/compat $(sort $(wildcard lib/*/include))
 MUSL_CFLAGS = -std=gnu99 $(OPT_CFLAGS) -Wall -Wextra -Werror \
-	-fPIC -fno-common -MMD -MP -D_GNU_SOURCE \
+	-fPIC -fno-common -MD -MP -D_GNU_SOURCE \
 	$(ARCH_CFLAGS) $(ARCH_CONFIG_CPPFLAGS) $(EXTRA_CFLAGS) \
 	$(addprefix -I,$(MUSL_INCLUDES)) -idirafter kernel/include/shared
 

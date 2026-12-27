@@ -15,6 +15,7 @@ void device_register(device_t *dev) {
         return;
     if(dev->block_size == 0)
         dev->block_size = 512;
+    spinlock_init(&dev->latency_lock, "disk latency");
     if(dev->io_lock == NULL) {
         dev->own_lock = (mutex_t) MUTEX_INIT;
         dev->io_lock = &dev->own_lock;

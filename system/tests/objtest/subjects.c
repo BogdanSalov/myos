@@ -126,8 +126,8 @@ static int child_main(void) {
     // Other processes
     expect("no signal to the system's processes", kill(up, 0) == -1 && errno == EPERM &&
            kill(-getpgid(up), 0) == 0);     // the group has this process too
-    snprintf(path, sizeof(path), "/proc/%d/handles", up);
-    expect("their handles are closed", denied(can_open(path, O_RDONLY)));
+    snprintf(path, sizeof(path), "/proc/%d/maps", up);
+    expect("their memory is closed", denied(can_open(path, O_RDONLY)));
     snprintf(path, sizeof(path), "/proc/%d/status", up);
     expect("so is their status, as part of the whole system", denied(can_open(path, O_RDONLY)));
 

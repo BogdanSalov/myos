@@ -31,7 +31,7 @@ include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk),$(sort $
 browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
 
 # Objects of programs and libraries (lib/musl/build.mk)
-# The headers of musl are not in the .d files (-MMD): what changes them is named here
+# What makes the headers of musl (they are not there before the first build)
 MUSL_OBJ_NEEDS := $(MUSL_CC) $(CONFIG_MK) $(THIRD_PARTY_STAMP) lib/musl/build.mk
 $(MUSL_OBJ)/%.o: %.c $(MUSL_OBJ_NEEDS) $$(call command_changed,$$(MUSL_CC) $$(MUSL_CFLAGS))
 	$(call begin_step,$(if $(filter lib/% third_party/% external/%,$<),Libraries,Programs),Compiling $<)

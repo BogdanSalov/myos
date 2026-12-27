@@ -22,10 +22,24 @@ static void on_alarm(int sig) {
     alarms++;
 }
 
+static mx_timer_info_t timer_info(void) {
+    uint32_t n;
+    mx_timer_info_t *list = system_records(MX_INFO_TIMER, &n), t = list[0];
+    free(list);
+    return t;
+}
+
+static long timer_interrupts(void) {
+    uint32_t n;
+    mx_cpu_record_t *cpus = system_records(MX_INFO_CPUS, &n);
+    long count = (long) cpus[0].timer_interrupts;
+    free(cpus);
+    return count;
+}
+
 static void test_time(void) {
-    static char info[4096];
-    read_text("/proc/timer", info, sizeof(info));
-    printf("clock: %s\n", strstr(info, "Clock source:    tsc") ? "tsc" : "hpet/pmtimer");
+    mx_timer_info_t timer = timer_info();
+    printf("clock: %s\n", timer.clock_source);
 
     struct timespec res;
     check("clock_getres", clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 && res.tv_nsec <= 1000);
@@ -103,54 +117,43 @@ static void test_time(void) {
     check("getrusage RUSAGE_CHILDREN", u >= 40000);
 
     // Tickless: an idle second costs few timer interrupts
-    read_text("/proc/timer", info, sizeof(info));
-    long irq0 = number_after(info, "APIC id 0, ");
-    long nmi0 = number_after(info, "Watchdog:        on, ");
+    long irq0 = timer_interrupts();
+    uint64_t nmi0 = timer_info().nmis;
     msleep(1000);
-    read_text("/proc/timer", info, sizeof(info));
-    long irq1 = number_after(info, "APIC id 0, ");
-    long nmi1 = number_after(info, "Watchdog:        on, ");
-    printf("timer interrupts in an idle second: %ld\n", irq1 - irq0);
-    check("tickless when idle", irq1 - irq0 > 0 && irq1 - irq0 < 400);
-    if(nmi0 >= 0)
-        check("watchdog NMIs", nmi1 > nmi0);
-    // Per-CPU data: the CPU that runs this program knows it is running it
-    read_text("/proc/timer", info, sizeof(info));
-    char running[64];
-    snprintf(running, sizeof(running), "running %s", test_name);
-    check("/proc/timer: CPUs, per-CPU current process", strstr(info, "CPUs:") &&
-          strstr(info, running));
-    read_text("/proc/interrupts", info, sizeof(info));
-    check("/proc/interrupts", strstr(info, "timer") && strstr(info, "system calls"));
+    long idle = timer_interrupts() - irq0;
+    timer = timer_info();
+    printf("timer interrupts in an idle second: %ld\n", idle);
+    check("tickless when idle", idle > 0 && idle < 400);
+    if(timer.flags & MX_TIMER_WATCHDOG)
+        check("watchdog NMIs", timer.nmis > nmi0);
 }
 
 /*
- * The CPUs: every CPU the firmware lists was started,
- * /proc/cpuinfo has an entry for each, their TSCs are in step
+ * The CPUs: every CPU the firmware lists was started, the kernel tells about each and
+ * knows what it runs, their TSCs are in step
  */
 static void test_cpus(void) {
-    static char info[16384];
     long conf = sysconf(_SC_NPROCESSORS_CONF), onln = sysconf(_SC_NPROCESSORS_ONLN);
     printf("CPUs: %ld listed, %ld running\n", conf, onln);
     check("sysconf: CPU counts", conf >= 1 && onln >= 1 && onln <= conf);
     check("every CPU started", onln == conf);
     check("sysconf(_SC_PAGESIZE)", sysconf(_SC_PAGESIZE) == 4096);
-    read_text("/proc/cpuinfo", info, sizeof(info));
-    long entries = 0;
-    for(char *p = info; *p; p++)
-        if((p == info || p[-1] == '\n') && strncmp(p, "processor:", 10) == 0)
-            entries++;
-    check("/proc/cpuinfo: one entry per CPU", entries == onln && strstr(info, "core id:"));
-    read_text("/proc/timer", info, sizeof(info));
-    check("TSCs of the CPUs in step", strstr(info, "CPUs in step") && !strstr(info, "NOT in step"));
+    uint32_t n, started = 0, here = 0;
+    mx_cpu_record_t *cpus = system_records(MX_INFO_CPUS, &n);
+    for(uint32_t i = 0; i < n; i++) {
+        started += (cpus[i].flags & MX_CPU_SCHEDULING) != 0;
+        here += strcmp(cpus[i].running, test_name) == 0;
+    }
+    check("a record for each CPU, this program runs on one of them", started == onln && here == 1);
+    free(cpus);
+    check("TSCs of the CPUs in step", timer_info().flags & MX_TIMER_TSC_IN_STEP);
 }
 
-static long core_of(char *cpuinfo, int cpu) {
-    char key[32];
-    snprintf(key, sizeof(key), "processor:      %d\n", cpu);
-    for(char *p = cpuinfo; *p; p++)
-        if(strncmp(p, key, strlen(key)) == 0)
-            return number_after(p, "physical id:") * 1000 + number_after(p, "core id:");
+// The physical core of a CPU, -1: not started
+static long core_of(const mx_cpu_record_t *cpus, uint32_t n, int cpu) {
+    for(uint32_t i = 0; i < n; i++)
+        if((int) cpus[i].id == cpu && (cpus[i].flags & MX_CPU_ONLINE))
+            return cpus[i].package_id * 1000L + cpus[i].core_id;
     return -1;
 }
 
@@ -197,14 +200,16 @@ static void test_cpus_parallel(void) {
     printf("\n");
     check("busy programs run on several CPUs at once", ok && wall < n * 300 * 8 / 10);
     // Hyper-threading: as many physical cores as programs -> one program per core
-    static char info[16384];
-    read_text("/proc/cpuinfo", info, sizeof(info));
-    if(!strstr(info, "core threads:   2"))
+    uint32_t nc;
+    mx_cpu_record_t *info = system_records(MX_INFO_CPUS, &nc);
+    if(info[0].smt_threads != 2) {
+        free(info);
         return;
+    }
     int cores = 0;
     long seen[64];
     for(int c = 0; c < 64; c++) {
-        long k = core_of(info, c);
+        long k = core_of(info, nc, c);
         if(k < 0)
             continue;
         int dup = 0;
@@ -213,13 +218,13 @@ static void test_cpus_parallel(void) {
         if(!dup && cores < 64)
             seen[cores++] = k;
     }
-    if(cores < n)
-        return;
     int distinct = 1;
     for(int i = 0; i < n; i++)
         for(int j = i + 1; j < n; j++)
-            distinct &= core_of(info, cpus[i]) != core_of(info, cpus[j]);
-    check("hyper-threading: one busy program per physical core", distinct);
+            distinct &= core_of(info, nc, cpus[i]) != core_of(info, nc, cpus[j]);
+    free(info);
+    if(cores >= n)
+        check("hyper-threading: one busy program per physical core", distinct);
 }
 
 // Spins (no system calls but the clock) until this process used ms of CPU
@@ -230,23 +235,14 @@ static void spin_cpu_ms(long ms) {
             x = x * 6364136223846793005UL + 1442695040888963407UL;
 }
 
-// Sum of a column of /proc/sched ("Pulled": 6, "Switches": 4...)
-static long sched_column_sum(int col) {
-    static char text[160 * CPU_SETSIZE];
-    read_text("/proc/sched", text, sizeof(text));
+// Threads that CPUs took from the queues of others
+static long all_pulled(void) {
+    uint32_t n;
+    mx_cpu_record_t *cpus = system_records(MX_INFO_CPUS, &n);
     long sum = 0;
-    char *p = strchr(text, '\n');
-    while(p && p[1] >= '0' && p[1] <= '9') {
-        char *q = p + 1;
-        for(int c = 0; c < col; c++) {
-            while(*q && *q != ' ' && *q != '\n')
-                q++;
-            while(*q == ' ')
-                q++;
-        }
-        sum += strtol(q, NULL, 10);
-        p = strchr(p + 1, '\n');
-    }
+    for(uint32_t i = 0; i < n; i++)
+        sum += (long) cpus[i].pulled;
+    free(cpus);
     return sum;
 }
 
@@ -287,9 +283,6 @@ static void test_sched(void) {
     errno = 0;
     check("sched_getaffinity: a short set is EINVAL", sched_getaffinity(0, 4, &set) < 0 && errno == EINVAL &&
           (last < 64 || (sched_getaffinity(0, 8, &set) < 0 && errno == EINVAL)));
-    static char text[160 * CPU_SETSIZE];
-    read_text("/proc/sched", text, sizeof(text));
-    check("/proc/sched: a run queue per CPU", strstr(text, "Queued") && strstr(text, "Threads:"));
     if(n < 2) {
         printf("one CPU: no affinity or balancing tests\n");
         return;
@@ -356,7 +349,7 @@ static void test_sched(void) {
     // Balancing: 2n busy programs all start in the queue of CPU 0 (the mask they
     // inherit), then allow every CPU without moving. The other CPUs must take
     // them from that queue: about 2 * 200 ms instead of 2n * 200 ms
-    long pulled0 = sched_column_sum(6);
+    long pulled0 = all_pulled();
     int m = (int) (2 * (n > 4 ? 4 : n));
     int pids[8];
     CPU_ZERO(&set);
@@ -376,34 +369,22 @@ static void test_sched(void) {
     for(int i = 0; i < m; i++)
         ok &= fork_wait(pids[i]) == 0;
     long wall = (now_ns(CLOCK_MONOTONIC) - t0) / 1000000;
-    long pulled = sched_column_sum(6) - pulled0;
+    long pulled = all_pulled() - pulled0;
     printf("%d busy programs queued on CPU 0, 200 ms each: %ld ms, %ld taken by other CPUs\n", m, wall, pulled);
     check("idle CPUs take work from a busy queue", ok && pulled >= m / 2 && wall < m * 200 * 3 / 4);
 
-    // Device interrupts: not all on CPU 0 any more ("To" column of /proc/interrupts)
-    read_text("/proc/interrupts", text, sizeof(text));
-    check("/proc/interrupts: a column per CPU", strstr(text, "CPU1") != NULL);
+    // Device interrupts: not all on CPU 0 any more
+    uint32_t nv;
+    mx_interrupt_record_t *vectors = system_records(MX_INFO_INTERRUPTS, &nv);
     cpu_set_t destinations;
     CPU_ZERO(&destinations);
     int devices = 0;
-    for(char *p = text; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
-        if(strncmp(p, "0x", 2) != 0)
-            continue;
-        // vector, total, one count per CPU, then "To"
-        char *q = p;
-        for(int col = 0; col < 2 + n; col++) {
-            while(*q && *q != ' ' && *q != '\n')
-                q++;
-            while(*q == ' ')
-                q++;
-        }
-        if(*q >= '0' && *q <= '9') {
+    for(uint32_t i = 0; i < nv; i++)
+        if(vectors[i].target_cpu >= 0) {
             devices++;
-            long to = strtol(q, NULL, 10);
-            if(to >= 0 && to < CPU_SETSIZE)
-                CPU_SET((size_t) to, &destinations);
+            CPU_SET((size_t) vectors[i].target_cpu, &destinations);
         }
-    }
+    free(vectors);
     int dests = CPU_COUNT(&destinations);
     printf("device interrupts: %d, sent to %d CPUs\n", devices, dests);
     check("device interrupts spread over the CPUs", devices < 2 || dests >= 2);

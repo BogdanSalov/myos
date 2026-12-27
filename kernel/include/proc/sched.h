@@ -62,6 +62,13 @@ int sched_getaffinity(int tid, cpu_set_t *mask);
 size_t sched_affinity_size(void);
 void sched_copy_affinity(thread_t *dst, thread_t *src);
 void sched_init();
+// Where the time of t went until now (sched_lock held)
+void sched_thread_times(thread_t *t, mx_thread_times_record_t *r);
+// If t sleeps and is off the CPU: fn(t, arg), while it can't wake up. What it waits
+// for and its kernel stack are safe to read then. sched_lock held; fn takes no locks
+void sched_with_sleeper(thread_t *t, void (*fn)(thread_t *t, void *arg), void *arg);
+void sched_load_sample();                   // every 5 s, from a thread
+void sched_load(uint32_t load[3]);          // as load of mx_system_info_t
 int get_nproc();
 int get_nthreads();
 struct info_buf;

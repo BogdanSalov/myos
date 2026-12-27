@@ -23,6 +23,7 @@
  */
 
 #include <arch/x86_64/percpu.h>
+#include <proc/props.h>
 #include <proc/spinlock.h>
 #include <proc/info.h>
 #include <proc/mutex.h>
@@ -439,9 +440,11 @@ static int wait_for(xhci_t *xc, wait_t *w, uint32_t timeout_ms, uint64_t *flags)
             spin_unlock_irqrestore(&xc->lock, *flags);
             sleep_ms(1);
             *flags = spin_lock_irqsave(&xc->lock);
-        } else if(waitq_sleep_lock(&xc->wq, 20 * NSEC_PER_MSEC, &xc->lock) < 0) {
+        } else {
+            waitq_reason("usb");
             // Killed: the TD still runs in the controller, wait for it anyway
-            polled = 1;
+            if(waitq_sleep_lock(&xc->wq, 20 * NSEC_PER_MSEC, &xc->lock) < 0)
+                polled = 1;
         }
     }
     wait_remove(xc, w);
@@ -1305,6 +1308,45 @@ static void scan_ports(xhci_t *xc) {
     }
 }
 
+static const char *pls_name(int pls) {
+    static const char *names[16] = {"U0", "U1", "U2", "U3", "Disabled", "RxDetect", "Inactive", "Polling",
+                                    "Recovery", "HotReset", "Compliance", "Test", "?", "?", "?", "Resume"};
+    return names[pls & 15];
+}
+
+// The devices at the ports are records of their own (usb_devices_list)
+static void inspect(pci_dev_t *pci, props_t *p) {
+    xhci_t *xc = ctrls;
+    while(xc < ctrls + nctrls && xc->pci != pci)
+        xc++;
+    if(xc == ctrls + nctrls)
+        return;
+    prop_number(p, "controller", (uint64_t) xc->hcd.index);
+    prop_flag(p, "works", !xc->dead);
+    prop_text(p, "version", "%x.%02x", xc->version >> 8, xc->version & 0xFF);
+    prop_number(p, "ports", xc->max_ports);
+    prop_number(p, "slots", xc->max_slots);
+    prop_number(p, "context size", xc->ctx_size);
+    prop_number(p, "scratchpad pages", xc->n_scratch);
+    prop_text(p, "firmware", "%s", xc->handoff);
+    prop_interrupts(p, xc->msix ? "MSI-X" : "MSI", xc->vector, xc->irqs);
+    prop_number(p, "events", xc->events);
+    prop_hex(p, "USBSTS", rd32(xc->op, OP_USBSTS));
+    for(uint32_t port = 1; port <= xc->max_ports; port++) {
+        uint32_t v = portsc(xc, port);
+        prop_part(p, "port %u", port);
+        prop_text(p, "protocol", "USB%c", xc->port_proto[port] == 3 ? '3' : '2');
+        prop_flag(p, "connected", (v & PORT_CCS) != 0);
+        prop_flag(p, "enabled", (v & PORT_PED) != 0);
+        prop_text(p, "link", "%s", pls_name(PORT_PLS(v)));
+        if(v & PORT_CCS)
+            prop_text(p, "speed", "%s", usb_speed_name(PORT_SPEED(v)));
+        prop_flag(p, "power", (v & PORT_PP) != 0);
+        prop_flag(p, "over-current", (v & PORT_OCA) != 0);
+        prop_hex(p, "PORTSC", v);
+    }
+}
+
 static const pci_id_t xhci_ids[] = {
     PCI_CLASS_ID(0x0C, 0x03, 0x30),
     PCI_ID_END
@@ -1314,6 +1356,7 @@ static pci_driver_t xhci_driver = {
     .name = "xhci",
     .ids = xhci_ids,
     .probe = setup_controller,
+    .inspect = inspect,
 };
 
 void xhci_init() {
@@ -1434,53 +1477,6 @@ void xhci_io_main() {
 
 int xhci_count() {
     return nctrls;
-}
-
-/* ------------------------------------------------------------------------- */
-/* /proc/usb                                                                 */
-/* ------------------------------------------------------------------------- */
-
-static const char *pls_name(int pls) {
-    static const char *names[16] = {"U0", "U1", "U2", "U3", "Disabled", "RxDetect", "Inactive", "Polling",
-                                    "Recovery", "HotReset", "Compliance", "Test", "?", "?", "?", "Resume"};
-    return names[pls & 15];
-}
-
-void xhci_text(textbuf_t *t) {
-    for(int i = 0; i < nctrls; i++) {
-        xhci_t *xc = &ctrls[i];
-        pci_dev_t *p = xc->pci;
-        tb_printf(t, "Controller %d: xHCI %02x:%02x.%x (%04x:%04x), version %x.%02x, %u ports, %u slots, "
-                  "%u byte contexts, %u scratchpad pages\n", xc->hcd.index, p->bus, p->dev, p->func, p->vendor,
-                  p->device, xc->version >> 8, xc->version & 0xFF, xc->max_ports, xc->max_slots, xc->ctx_size,
-                  xc->n_scratch);
-        tb_printf(t, "  firmware: %s; interrupts: ", xc->handoff);
-        if(xc->vector)
-            tb_printf(t, "%s vector 0x%x, %lu received", xc->msix ? "MSI-X" : "MSI", xc->vector,
-                      (unsigned long) xc->irqs);
-        else
-            tb_printf(t, "none (polled)");
-        tb_printf(t, "; %lu events%s\n", (unsigned long) xc->events, xc->dead ? "; NOT WORKING" : "");
-        for(uint32_t port = 1; port <= xc->max_ports; port++) {
-            uint32_t v = portsc(xc, port);
-            tb_printf(t, "  port %2u  USB%c  %-9s %-8s %-10s", port, xc->port_proto[port] == 3 ? '3' : '2',
-                      (v & PORT_CCS) ? "connected" : "-", (v & PORT_PED) ? "enabled" : "", pls_name(PORT_PLS(v)));
-            if(v & PORT_CCS)
-                tb_printf(t, " %s", usb_speed_name(PORT_SPEED(v)));
-            if(!(v & PORT_PP))
-                tb_printf(t, " no power");
-            if(v & PORT_OCA)
-                tb_printf(t, " over-current");
-            tb_printf(t, "\n");
-        }
-        mutex_lock(&ports_mutex);
-        for(uint32_t port = 1; port <= xc->max_ports; port++) {
-            slot_t *s = xc->port_slot[port];
-            if(s)
-                usb_device_text(t, &s->udev);
-        }
-        mutex_unlock(&ports_mutex);
-    }
 }
 
 void usb_devices_list(info_buf_t *b) {

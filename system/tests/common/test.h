@@ -40,6 +40,9 @@ extern const char *test_name;       // the name in it
 extern int test_failed;
 void check(const char *what, int ok);
 
+// The records of a topic of the system object (malloc'ed; never NULL, n: 0 if it failed)
+void *system_records(uint32_t topic, uint32_t *n);
+
 /* ---- Memory: that nothing is lost ---- */
 
 void mem_info(mx_memory_info_t *s);

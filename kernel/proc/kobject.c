@@ -7,6 +7,7 @@
 #include <proc/handle.h>
 #include <proc/info.h>
 #include <proc/mutex.h>
+#include <proc/sched.h>
 #include <mm/kheap.h>
 #include <arch/x86_64/clock.h>
 #include <shared/string.h>
@@ -316,7 +317,14 @@ int kobj_wait(kobj_wait_item_t *items, int n, int64_t timeout_ns, const char *wh
         }
         uint64_t f = irq_save();
         waitq_reason(what);
+        thread_t *t = get_cur_thread();
+        if(t) {
+            t->wait_items = items;      // for who asks (kernel/proc/waits.c)
+            t->wait_n = n;
+        }
         int r = waitq_sleep_seq(&w.wq, seq, left);
+        if(t)
+            t->wait_n = 0;
         irq_restore(f);
         if(r < 0) {
             ret = -EINTR;

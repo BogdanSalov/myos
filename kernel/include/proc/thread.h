@@ -7,6 +7,7 @@
 
 #include <types.h>
 #include <proc/ksig.h>
+#include <shared/object_info.h>
 #include <shared/sched.h>
 
 #define KERNEL_STACK_SIZE   (16 * 1024)     // KSTACK_PAGES in mm/kstack.h
@@ -81,12 +82,25 @@ typedef struct thread {
     // Its handle object (kernel/proc/task.c h_thread_self): made on first use, one
     // reference dropped by free_thread
     struct kobject *hobj;
-    // Accounting for /proc/<pid>/threads (kernel/proc/sched.c account, schedule)
-    uint64_t cpu_ns, user_ns, sys_ns;   // like process_t's, for this thread only
+    /*
+     * Where its time goes (kernel/proc/sched.c, under the rq_lock of its CPU; for people
+     * sched_thread_times). While it is off the CPU, off_since is when it left it or,
+     * once it was woken, when that happened
+     */
+    mx_thread_times_record_t times;
+    uint64_t off_since;
+    const char *class_of;           // the wait_what that wait_class is of: most sleeps are like the last
+    uint32_t wait_class;
+    int woken;                      // it waits for a CPU after a sleep (else it was preempted)
     uint64_t nvcsw;                 // switched out because it went to sleep
     uint64_t nivcsw;                // switched out while still ready (preempted)
     uint64_t start_ticks;           // uptime when it was made
     const char *wait_what;          // what its current sleep is for (waitq_reason), NULL: unnamed
+    // What it sleeps for, on its own stack: the owner of a mutex and the objects of
+    // kobj_wait stay as long as it sleeps (kernel/proc/waits.c)
+    const struct mutex *wait_mutex;
+    const struct kobj_wait_item *wait_items;
+    int wait_n;
 } thread_t;
 
 #define thread_proc(t)  ((t)->proc)
@@ -94,6 +108,7 @@ typedef struct thread {
 // A new thread of p with a kernel stack and an id, in no list yet: NULL without memory
 thread_t *thread_new(struct proc *p);
 void free_thread(thread_t *t);
+int thread_last_id();           // the newest id given
 // The new thread t goes on where the calling one is (fork, clone): it returns from the
 // system call with frame r with 0, on stack (0: the address the caller has)
 void thread_copy_context(thread_t *t, const struct regs *r, uint64_t stack);

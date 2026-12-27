@@ -39,20 +39,20 @@ static void test_vfs(void) {
     FILE *f = fopen("/proc/meminfo", "r");
     int n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
     text[n] = 0;
-    check("/proc/meminfo", n > 0 && strncmp(text, "MemInstalled:", 13) == 0 && fsize(f) == n);
+    check("/proc/meminfo", n > 0 && strncmp(text, "MemTotal: ", 10) == 0 && fsize(f) == n);
     if(f)
         fclose(f);
     snprintf(path, sizeof(path), "/proc/%d/status", getpid());
     f = fopen(path, "r");
     n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
     text[n] = 0;
-    snprintf(path, sizeof(path), "Name:           %s\n", test_name);
+    snprintf(path, sizeof(path), "Name:\t%s\n", test_name);
     check("/proc/<pid>/status", n > 0 && strstr(text, path));
     if(f)
         fclose(f);
     f = fopen("/proc/self/status", "r");
     char line[64];
-    snprintf(path, sizeof(path), "Pid:            %d\n", getpid());
+    snprintf(path, sizeof(path), "Pid:\t%d\n", getpid());
     int found = 0;
     while(f && fgets(line, sizeof(line), f))
         if(strcmp(line, path) == 0)
@@ -60,13 +60,25 @@ static void test_vfs(void) {
     check("/proc/self", found);
     if(f)
         fclose(f);
+    // The files of a process are links, as programs for Linux expect them
+    char target[64];
+    int fd = open("/system/tests/fstest", O_RDONLY);
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    n = (int) readlink(path, target, sizeof(target) - 1);
+    target[n > 0 ? n : 0] = 0;
+    close(fd);
+    check("/proc/self/fd/N leads to the file", fd >= 0 && strcmp(target, "/system/tests/fstest") == 0 &&
+          readlink(path, target, sizeof(target)) < 0);
+    n = (int) readlink("/proc/self/exe", target, sizeof(target) - 1);
+    target[n > 0 ? n : 0] = 0;
+    check("/proc/self/exe leads to the program", strcmp(target, test_self) == 0);
     check("/proc is read only", fopen("/proc/version", "w") == NULL && fopen("/proc/new", "w") == NULL &&
           mkdir("/proc/d", 0755) != 0 && remove("/proc/version") != 0);
     check("missing process", fopen("/proc/99999/status", "r") == NULL && path_type("/proc/99999") == STAT_NONE);
     check("/proc is a directory", path_type("/proc") == STAT_DIR && path_type("/proc/self") == STAT_DIR);
 }
 
-// One tree: the root, the mount points, mount and umount, the kernel log
+// One tree: the root, the mount points, mount and umount
 static void test_mounts(void) {
     check("/ is a directory", path_type("/") == STAT_DIR);
     check("/mnt is a directory", path_type("/mnt") == STAT_DIR);
@@ -106,14 +118,6 @@ static void test_mounts(void) {
     check("gone after umount", path_type("/mnt/fstest/x.txt") <= STAT_NONE && path_type("/mnt/fstest") <= STAT_NONE);
     check("umount / refused", umount("/") == -1);
     check("mount of a missing disk refused", mount("nodisk", "/mnt/x", "fat", 0, NULL) == -1 && errno == ENODEV);
-
-    // Kernel log
-    f = fopen("/proc/kmsg", "r");
-    n = f ? (int) fread(text, 1, sizeof(text) - 1, f) : 0;
-    text[n] = 0;
-    if(f)
-        fclose(f);
-    check("/proc/kmsg", n > 0 && text[0] == '<' && strstr(text, "MyOS"));
 }
 
 static char pattern(int i) {

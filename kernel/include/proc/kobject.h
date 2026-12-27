@@ -94,7 +94,7 @@ typedef struct kobject {
     volatile int handles;
     sigsrc_t src;                   // its lock guards signals too
     volatile uint32_t signals;
-    struct kobject *all_next, *all_prev;    // every live object (/proc/kobjects)
+    struct kobject *all_next, *all_prev;    // every live object (MX_INFO_OBJECTS)
 } kobject_t;
 
 // H_TYPE_* values are below this (the per-type counters)
@@ -164,7 +164,7 @@ void kobj_cancel_waits(kobject_t *o, const void *owner, int handle);
  * Waits until one of n objects has a signal of its mask. The caller holds a
  * reference to each object; owner and handle: the handle it came from (owner NULL:
  * none). pending gets the signals of each. timeout_ns < 0: forever, 0: only a
- * check. what names the wait in /proc/<pid>/threads. Returns how many are
+ * check. what names the wait in MX_INFO_WAITS. Returns how many are
  * satisfied, -ETIMEDOUT, -EINTR (a signal, or killed), -ECANCELED (another thread
  * closed one of the handles: its pending has H_SIGNAL_HANDLE_CLOSED). n 0: sleeps
  */

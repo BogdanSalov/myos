@@ -43,7 +43,7 @@ typedef struct waitq {
  * wq can be NULL: only the timeout (or a kill) wakes it.
  */
 int waitq_sleep(waitq_t *wq, uint32_t timeout_ms);
-// Names what the caller's next sleep waits for ("pipe", "futex"...: /proc/<pid>/threads)
+// Names what the caller's next sleep waits for ("pipe", "futex"...: MX_INFO_WAITS)
 void waitq_reason(const char *what);
 int waitq_sleep_ns(waitq_t *wq, uint64_t timeout_ns);
 /*

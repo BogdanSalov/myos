@@ -3,7 +3,7 @@
 
 /*
  * lsdev: the devices and who drives them: a driver of the kernel, one in user
- * space (with its state and pid, from devmgr), or nobody
+ * space (with its state and pid, from devmgr), or nobody. Then what is plugged into USB
  */
 
 #define MAX_RECORDS 32
@@ -23,6 +23,41 @@ static uint32_t user_drivers(devmgr_record_t *r, uint32_t max) {
     }
     mx_handle_close(devmgr);
     return n;
+}
+
+static const char *usb_class(uint8_t class_code) {
+    switch(class_code) {
+        case 0x01: return "audio";
+        case 0x02: return "communications";
+        case 0x03: return "HID";
+        case 0x06: return "imaging";
+        case 0x07: return "printer";
+        case 0x08: return "mass storage";
+        case 0x09: return "hub";
+        case 0x0A: return "CDC data";
+        case 0x0B: return "smart card";
+        case 0x0E: return "video";
+        case 0xE0: return "wireless";
+        case 0xEF: return "miscellaneous";
+        case 0xFF: return "vendor specific";
+        default: return "?";
+    }
+}
+
+static void print_usb(void) {
+    uint32_t count;
+    mx_usb_device_record_t *list = system_list(MX_INFO_USB_DEVICES, &count);
+    if(list && count)
+        printf("\nUSB    ID         USB    SPEED            DRIVER        CLASS (OF EACH INTERFACE), NAME\n");
+    for(uint32_t i = 0; list && i < count; i++) {
+        const mx_usb_device_record_t *d = &list[i];
+        printf("%-6s %04x:%04x  %x.%02x  %-16s %-12s ", d->name, d->vendor_id, d->product_id, d->usb_version >> 8,
+               d->usb_version & 0xFF, d->speed, d->driver[0] ? d->driver : "-");
+        for(int k = 0; k < d->interfaces; k++)
+            printf("%s%s", k ? ", " : " ", usb_class(d->interface[k].class_code));
+        printf("; %s%s%s\n", d->manufacturer, d->manufacturer[0] ? " " : "", d->product);
+    }
+    free(list);
 }
 
 int main(void) {
@@ -49,5 +84,6 @@ int main(void) {
         else
             printf("%s\n", d->driver[0] ? d->driver : "-");
     }
+    print_usb();
     return 0;
 }

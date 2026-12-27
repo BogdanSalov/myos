@@ -130,6 +130,19 @@ void mem_info(mx_memory_info_t *s) {
     s->free_kb += s->page_cache_kb;
 }
 
+void *system_records(uint32_t topic, uint32_t *n) {
+    mx_handle_t system = MX_HANDLE_INVALID;
+    uint32_t avail = 0, size = topic >> 16;
+    *n = 0;
+    mx_system_open(&system);
+    mx_object_query(system, topic, NULL, 0, NULL, &avail);
+    uint64_t bytes = ((uint64_t) avail + 16) * size;        // (it may grow meanwhile)
+    void *list = calloc(1, bytes);
+    mx_object_query(system, topic, list, bytes, n, NULL);
+    mx_handle_close(system);
+    return list;
+}
+
 // The heap is given in whole KB: a few bytes of another program can turn the last one
 int nothing_lost(const mx_memory_info_t *before, const mx_memory_info_t *after) {
     return after->free_kb >= before->free_kb && after->kernel_heap_used_kb <= before->kernel_heap_used_kb + 1;

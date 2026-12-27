@@ -1013,6 +1013,7 @@ static void map_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uint
         case 5:
             if(m->flags & MX_MAP_DEVICE) snprintf(buf, n, "device memory");
             else if(!m->fs[0]) snprintf(buf, n, "anonymous memory");
+            else if(m->path[0]) snprintf(buf, n, "%s", m->path);
             else snprintf(buf, n, "%s, inode %lu", m->fs, (unsigned long)m->ino);
             break;
     }
@@ -1039,7 +1040,7 @@ static void file_cell(gui_table_t *t, int row, int col, char *buf, size_t n, uin
         case 2: snprintf(buf, n, "%s", f->fs); *color = C_ACCENT; break;
         case 3: snprintf(buf, n, "%lu", (unsigned long)f->ino); break;
         case 4:
-            snprintf(buf, n, "%s%s", file_kind(f->fs),
+            snprintf(buf, n, "%s%s", f->path[0] ? f->path : file_kind(f->fs),
                      f->fd <= 2 ? (f->fd == 0 ? " (stdin)" : f->fd == 1 ? " (stdout)" : " (stderr)") : "");
             *color = C_MUTED;
             break;

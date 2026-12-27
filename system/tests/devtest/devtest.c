@@ -50,10 +50,16 @@ static void test_hw(void) {
         check("/dev/acpi/FACP", got == 4 && memcmp(sig, "FACP", 4) == 0);
     }
     // Disks with interrupts (MSI/MSI-X): the interrupts must arrive
-    static char disks[4096];
-    read_text("/proc/disks", disks, sizeof(disks));
-    if(strstr(disks, "interrupts: MSI"))
-        check("disk interrupts (MSI) arrive", !strstr(disks, " 0 received"));
+    uint32_t n;
+    int msi = 0, silent = 0;
+    mx_property_record_t *p = system_records(MX_INFO_DRIVER_STATE, &n);
+    for(uint32_t i = 0; i < n; i++) {
+        if(strcmp(p[i].name, "interrupt kind") == 0)
+            msi = strncmp(p[i].text, "MSI", 3) == 0;
+        silent += msi && strcmp(p[i].name, "interrupts") == 0 && p[i].value == 0;
+    }
+    free(p);
+    check("the drivers tell about their devices, interrupts (MSI) arrive", n > 0 && !silent);
 }
 
 static void fb_hold(void *arg) {

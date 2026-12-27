@@ -110,11 +110,11 @@ int process_status(process_t *p, info_buf_t *b) {
 }
 
 // What a sleeping thread waits for: the reason its sleep was given (waitq_reason)
-static const char *wait_name(thread_t *t, process_t *p) {
+const char *thread_wait_name(thread_t *t) {
     const char *what = t->wait_what;
     if(what)
         return what;
-    if(t->wait_on == &p->child_wq)
+    if(t->wait_on == &thread_proc(t)->child_wq)
         return "waitpid";
     return (t->wait_on == NULL && t->wait_timeout) ? "sleep" : "wait";
 }
@@ -129,7 +129,7 @@ static void fill_thread(process_t *p, thread_t *t, uint64_t now, mx_thread_recor
         o->state = MX_THREAD_EXITED;
     } else if(t->blocked) {
         o->state = MX_THREAD_SLEEPING;
-        wait = wait_name(t, p);
+        wait = thread_wait_name(t);
         if(t->wait_timeout)
             o->timeout_ms = t->wake_at > now ? (int64_t) ((t->wake_at - now) / NSEC_PER_MSEC) : 0;
     } else if(on_cpu >= 0 && !t->on_rq) {
@@ -138,9 +138,9 @@ static void fill_thread(process_t *p, thread_t *t, uint64_t now, mx_thread_recor
         o->state = MX_THREAD_READY;
     }
     strlcpy(o->wait, wait, sizeof(o->wait));
-    o->cpu_ms = t->cpu_ns / NSEC_PER_MSEC;
-    o->user_ms = t->user_ns / NSEC_PER_MSEC;
-    o->sys_ms = t->sys_ns / NSEC_PER_MSEC;
+    o->cpu_ms = (t->times.user_ns + t->times.sys_ns) / NSEC_PER_MSEC;
+    o->user_ms = t->times.user_ns / NSEC_PER_MSEC;
+    o->sys_ms = t->times.sys_ns / NSEC_PER_MSEC;
     o->voluntary_switches = t->nvcsw;
     o->involuntary_switches = t->nivcsw;
     o->start_ms = t->start_ticks;
@@ -169,6 +169,22 @@ int process_threads(process_t *p, info_buf_t *b) {
     return ok ? 0 : -EBADFD;
 }
 
+int process_times(process_t *p, info_buf_t *b) {
+    uint64_t f = sched_lock_irqsave();
+    int ok = listed(p);
+    thread_t *t = p->thread_list;
+    for(int i = 0; ok && i < p->threads; i++, t = t->next) {
+        mx_thread_times_record_t *o = info_next(b);
+        if(o)
+            sched_thread_times(t, o);
+    }
+    mx_thread_times_record_t *o = ok ? info_next(b) : NULL;
+    if(o)
+        *o = p->ended_times;
+    sched_unlock_irqrestore(f);
+    return ok ? 0 : -EBADFD;
+}
+
 int process_maps(process_t *p, info_buf_t *b) {
     uint64_t f = sched_lock_irqsave();
     int ok = listed(p);
@@ -176,6 +192,27 @@ int process_maps(process_t *p, info_buf_t *b) {
         mmap_list(p->as, b);
     sched_unlock_irqrestore(f);
     return ok ? 0 : -EBADFD;
+}
+
+// Text of how the program was started: the path or the arguments
+static int start_text(process_t *p, info_buf_t *b, int args) {
+    uint64_t f = sched_lock_irqsave();
+    int ok = listed(p);
+    const proc_start_t *s = ok && p->as ? p->as->start : NULL;
+    if(s) {
+        b->count = args ? s->args_len : s->path_len;
+        memcpy(b->rec, s->text + (args ? s->path_len : 0), info_stored(b));
+    }
+    sched_unlock_irqrestore(f);
+    return ok ? 0 : -EBADFD;
+}
+
+int process_path(process_t *p, info_buf_t *b) {
+    return start_text(p, b, 0);
+}
+
+int process_args(process_t *p, info_buf_t *b) {
+    return start_text(p, b, 1);
 }
 
 int process_files(process_t *p, info_buf_t *b) {
@@ -189,6 +226,7 @@ int process_files(process_t *p, info_buf_t *b) {
             o->mode = ((v->mode & VFS_READ) ? MX_FILE_READ : 0) | ((v->mode & VFS_WRITE) ? MX_FILE_WRITE : 0);
             o->ino = v->vn->ino;
             strlcpy(o->fs, v->vn->mnt->fsname, sizeof(o->fs));
+            strlcpy(o->path, v->path ? v->path : "", sizeof(o->path));
         }
         fd_put(v);
     }

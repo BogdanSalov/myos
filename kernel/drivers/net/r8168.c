@@ -35,6 +35,7 @@
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/clock.h>
 #include <arch/x86_64/timer.h>
+#include <proc/props.h>
 #include <proc/spinlock.h>
 #include <shared/string.h>
 #include <kmsg.h>
@@ -623,26 +624,9 @@ static void r8168_watchdog(uint64_t now) {
     }
 }
 
-static void r8168_text(netdev_t *dev, textbuf_t *t) {
-    r8168_dev_t *d = (r8168_dev_t *) dev->priv;
-    uint8_t st = rd8(d, R_PHY_STATUS);
-    tb_printf(t, "  PCI %02x:%02x.%x [%04x:%04x] rev %02x, %s (XID %03x, version %d), ", d->pci->bus,
-              d->pci->dev, d->pci->func, d->pci->vendor, d->pci->device, d->pci->revision, d->chip,
-              (unsigned) d->xid, d->ver);
-    if(d->vector)
-        tb_printf(t, "MSI vector 0x%x, %lu interrupts, ", d->vector, (unsigned long) d->irqs);
-    else
-        tb_printf(t, "no MSI: polled, ");
-    if(st & PHYS_LINK)
-        tb_printf(t, "link %s Mbps %s duplex\n", speed_text(st), (st & PHYS_FULL_DUP) ? "full" : "half");
-    else
-        tb_printf(t, "no link\n");
-}
-
 static const netdev_ops_t r8168_ops = {
     .xmit = r8168_xmit,
     .poll = r8168_poll,
-    .text = r8168_text,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -996,6 +980,26 @@ static int r8168_probe(pci_dev_t *dev, const pci_id_t *id) {
     return 0;
 }
 
+static void r8168_inspect(pci_dev_t *pci, props_t *p) {
+    for(int i = 0; i < ncards; i++) {
+        r8168_dev_t *d = cards[i];
+        if(d->pci != pci)
+            continue;
+        uint8_t st = rd8(d, R_PHY_STATUS);
+        prop_text(p, "interface", "%s", d->dev.name);
+        prop_text(p, "chip", "%s", d->chip);
+        prop_hex(p, "XID", d->xid);
+        prop_number(p, "version", (uint64_t) d->ver);
+        prop_flag(p, "link", (st & PHYS_LINK) != 0);
+        if(st & PHYS_LINK)
+            prop_text(p, "speed", "%s Mbps %s duplex", speed_text(st), (st & PHYS_FULL_DUP) ? "full" : "half");
+        prop_interrupts(p, "MSI", d->vector, d->irqs);
+        prop_hex(p, "PHYstatus", st);
+        prop_hex(p, "IntrMask", rd16(d, R_INTR_MASK));
+        prop_hex(p, "IntrStatus", rd16(d, R_INTR_STATUS));
+    }
+}
+
 static const pci_id_t r8168_ids[] = {
     PCI_DEVICE_ID(0x10EC, 0x8168),      // RTL8111/8168 B..H, EP, FP
     PCI_DEVICE_ID(0x10EC, 0x8161),      // RTL8111/8168 sold under another device id
@@ -1007,6 +1011,7 @@ static pci_driver_t r8168_driver = {
     .name = "r8168",
     .ids = r8168_ids,
     .probe = r8168_probe,
+    .inspect = r8168_inspect,
 };
 
 void r8168_init() {

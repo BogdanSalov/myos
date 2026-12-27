@@ -162,8 +162,8 @@ def main():
         check("devices at the expected speed", ("full speed" if a.usb1 else "high speed") in text)
         check("usb-tablet found at boot", re.search(r"usb-hid: \S+: absolute pointer \(report protocol", text)
               is not None)
-        out = sh("cat /proc/usb")
-        check("/proc/usb: driver usb-hid", out.count("driver: usb-hid") == 2, out.count("driver: usb-hid"))
+        out = sh("lsdev")
+        check("lsdev: driver usb-hid", len(re.findall(r"1-\d+ .* usb-hid ", out)) == 2, out)
         out = sh("evtest -i mouse")
         check("the mouse has a wheel", ", wheel" in out)
 
@@ -201,7 +201,7 @@ def main():
         check("negative motion", "X value -7" in out and "Y value -3" in out, out.strip()[-300:])
 
         # Tablet: absolute positions (0..32767) are points of the screen
-        width, height = (int(n) for n in re.findall(r"(?:Width|Height): +(\d+)", sh("cat /proc/video"))[:2])
+        width, height = (int(n) for n in re.search(r"\((\d+)x(\d+), \d+ bits", sh("meminfo")).groups())
         qmp.send(absolute("x", 16384), absolute("y", 16384))
         time.sleep(0.5)
         p = pointer()

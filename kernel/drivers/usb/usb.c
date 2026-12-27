@@ -3,7 +3,7 @@
  * drivers (usb_storage.c, usb_hid.c)
  *
  *  - a new device (addressed by the host controller driver): device and
- *    configuration descriptors, the strings for the log and /proc/usb
+ *    configuration descriptors, the strings for the log and MX_INFO_USB_DEVICES
  *  - the interfaces (alternate setting 0) of the first configuration are
  *    matched against the class drivers; only a device some driver wants is
  *    configured (its endpoints, then SET_CONFIGURATION), the others just listed
@@ -211,7 +211,7 @@ int usb_new_device(usb_device_t *d) {
     d->config_len = n;
     d->config_value = d->config_desc[5];
 
-    // Strings (first language), only for the log and /proc/usb
+    // Strings (first language), only for the log and MX_INFO_USB_DEVICES
     uint8_t langs[4];
     uint16_t lang = 0;
     if((dd[14] || dd[15]) && usb_get_descriptor(d, USB_DT_STRING, 0, langs, 4) >= 4)
@@ -284,17 +284,6 @@ void usb_disconnect(usb_device_t *d) {
         d->driver->disconnect(d);
 }
 
-void usb_device_text(textbuf_t *t, usb_device_t *d) {
-    tb_printf(t, "  device %s: %04x:%04x USB %x.%02x, %s", d->name, d->vendor, d->product, d->bcd_usb >> 8,
-              d->bcd_usb & 0xFF, usb_speed_name(d->speed));
-    if(d->maker_str[0] || d->product_str[0])
-        tb_printf(t, ", \"%s%s%s\"", d->maker_str, d->maker_str[0] && d->product_str[0] ? " " : "", d->product_str);
-    tb_printf(t, "\n    interfaces:");
-    for(int i = 0; i < d->n_ifaces; i++)
-        tb_printf(t, " %02x/%02x/%02x (%s)", d->if_class[i], d->if_subclass[i], d->if_protocol[i],
-                  class_name(d->if_class[i]));
-    tb_printf(t, "; driver: %s\n", d->driver ? d->driver->name : "none");
-}
 
 void usb_device_info(info_buf_t *b, usb_device_t *d) {
     mx_usb_device_record_t *r = info_next(b);
@@ -341,16 +330,4 @@ void usb_start() {
     running = 1;
     start_kernel_proc("usb", &xhci_hotplug_main);
     start_kernel_proc("usb-io", &xhci_io_main);
-}
-
-void usb_text(textbuf_t *t) {
-    if(usb_off) {
-        tb_printf(t, "USB is off (nousb)\n");
-        return;
-    }
-    if(xhci_count() == 0) {
-        tb_printf(t, "No USB controllers (xHCI)\n");
-        return;
-    }
-    xhci_text(t);
 }

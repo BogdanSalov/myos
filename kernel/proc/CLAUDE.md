@@ -26,7 +26,8 @@ Tests: `proctest`, `threadtest`, `schedtest`, `objtest`.
 - Closing a handle ends the waits on it (`-ECANCELED`). Channel ends can't form cycles (EINVAL on write). An observer or a port binding holds no reference.
 - `kchannel.h`: a channel whose other end is in the kernel (input devices, netctl). The kernel's end needs no handle.
 - epoll, eventfd, timerfd (`fs/`) are thin shims over port, counter, timer.
-- `info.c`: `object_query(handle, topic)` is the only way the kernel tells about itself; records in `include/shared/object_info.h` (the topic code contains the record size). A new fact = a field or topic there, written by the part that owns the data, + a line in `fs/procfs.c` if Linux programs want it.
+- `info.c`: `object_query(handle, topic)` is the only way the kernel tells about itself; records in `include/shared/object_info.h` (the topic code contains the record size). A new fact = a field or topic there, written by the part that owns the data, + a line in `fs/procfs.c` if Linux has such a file. Only facts and no text: what follows from them is for `system/bin/diag`.
+- `props.c`: `MX_INFO_DRIVER_STATE`, properties by name from `pci_driver_t.inspect`. `waits.c`: what sleeping threads wait for, read from their own stacks (`wait_mutex`, `wait_items`), and their kernel stacks; a new `waitq_reason` belongs into `wait_class`. `latency.c`: always counted, so `latency_add` only where it costs next to nothing.
 
 ## Subjects (`subject.c`)
 

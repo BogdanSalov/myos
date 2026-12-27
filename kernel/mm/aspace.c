@@ -17,6 +17,8 @@ static void aspace_destroy(kobject_t *o) {
     aspace_t *as = (aspace_t *) o;
     aspace_clear(as);
     vmm_tables_free(as->pdir);
+    if(as->start && __atomic_sub_fetch(&as->start->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(as->start);
     kfree(as);
 }
 

@@ -264,7 +264,7 @@ mx_status_t mx_spawn_as(const mx_spawn_t *s, mx_handle_t subject, mx_handle_t *o
  * parent's. A rule that closes what the rule around it opens needs plain 8.3
  * names in its path (MX_ERR_INVALID_ARGS): FAT knows long ones by a second name.
  *
- * Signals, process_open, /proc/<pid>/{fd,maps,handles,cwd,threads} and terminals
+ * Signals, process_open, /proc/<pid> and terminals
  * (/dev/pts) of another subject are open only to the subjects it was derived from
  */
 typedef struct mx_subject_rule {

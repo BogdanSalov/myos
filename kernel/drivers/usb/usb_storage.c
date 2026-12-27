@@ -20,6 +20,7 @@
 #include <drivers/device.h>
 #include <drivers/block.h>
 #include <arch/x86_64/clock.h>
+#include <proc/props.h>
 #include <proc/waitq.h>
 #include <proc/sched.h>
 #include <mm/memory.h>
@@ -466,13 +467,19 @@ void usb_storage_init() {
     usb_register_driver(&storage_driver);
 }
 
-void usb_storage_text(textbuf_t *t) {
+void usb_storage_inspect(info_buf_t *b) {
     for(int i = 0; i < MAX_DISKS; i++) {
         disk_t *k = &disks[i];
         if(!k->registered || k->blocks == 0)
             continue;
-        tb_printf(t, "USB drive %s (device %s): %s %s, %lu blocks of %u bytes, %lu errors, %lu resets%s\n",
-                  devs[i].mount, k->usbname, k->vendor, k->product, (unsigned long) k->blocks, k->block_size,
-                  (unsigned long) k->errors, (unsigned long) k->resets, k->gone ? ", pulled out" : "");
+        props_t p = {.b = b};
+        snprintf(p.device, sizeof(p.device), "usb/%s", k->usbname);
+        prop_part(&p, "%s", devs[i].mount);
+        prop_text(&p, "model", "%s %s", k->vendor, k->product);
+        prop_number(&p, "blocks", k->blocks);
+        prop_number(&p, "block size", k->block_size);
+        prop_number(&p, "errors", k->errors);
+        prop_number(&p, "resets", k->resets);
+        prop_flag(&p, "pulled out", k->gone);
     }
 }

@@ -3,7 +3,7 @@
 make test-usb: USB flash drives on QEMU's xHCI (qemu-xhci + usb-storage).
 
 The guest boots in mode "single" (sh on the serial console) with one drive
-plugged in (GPT, FAT32, HELLO.TXT). Through the shell: /proc/usb, /proc/disks,
+plugged in (GPT, FAT32, HELLO.TXT). Through the shell: lsdev, diag disks,
 reading the drive, writing a small and a big file. Through the QEMU monitor:
 a second drive (MBR, FAT16) plugged in, read, pulled out (unmounted), plugged
 in again. After power off the host reads the files the guest wrote.
@@ -144,10 +144,10 @@ def main():
         time.sleep(2)
         check("drive found at boot", b"usb-storage: usb0:" in log)
         check("drive mounted at boot", b"Mounted usb0 on /mnt/usb0" in log)
-        out = sh("cat /proc/usb")
-        check("/proc/usb lists the drive", "driver: usb-storage" in out and "connected" in out)
-        out = sh("cat /proc/disks")
-        check("/proc/disks lists usb0", re.search(r"usb0\s+usb\s+", out) is not None)
+        out = sh("lsdev")
+        check("lsdev lists the drive", re.search(r"1-\d+ .* usb-storage .*mass storage", out) is not None, out)
+        out = sh("diag disks")
+        check("diag disks lists usb0", re.search(r"usb0\s+usb\s+", out) is not None)
         out = sh("cat /mnt/usb0/HELLO.TXT")
         check("read a file", "hello from usb" in out)
         out = sh("echo written by myos > /mnt/usb0/NEW.TXT")

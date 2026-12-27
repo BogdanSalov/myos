@@ -791,6 +791,9 @@ aspace_t *aspace_clone(aspace_t *parent) {
     // what is mapped
     mutex_lock(&parent->lock);
     as->mem = parent->mem;
+    as->start = parent->start;
+    if(as->start)
+        __atomic_add_fetch(&as->start->refs, 1, __ATOMIC_RELAXED);
     vm_area_t **tail = &as->areas;
     int r = 0;
     for(vm_area_t *a = parent->areas; a && r == 0; a = a->next) {
@@ -902,8 +905,11 @@ void mmap_list(aspace_t *as, info_buf_t *b) {
         if(a->file) {
             kind = a->file->vn->mnt->fsname;
             r->ino = a->file->vn->ino;
+            if(a->file->path)
+                strlcpy(r->path, a->file->path, sizeof(r->path));
         } else if(a->flags & (VMA_IMAGE | VMA_HEAP | VMA_STACK)) {
-            kind = (a->flags & VMA_IMAGE) ? "image" : (a->flags & VMA_HEAP) ? "heap" : "stack";
+            int linker = as->mem.interp_base && a->start >= as->mem.interp_base;
+            kind = (a->flags & VMA_IMAGE) ? (linker ? "linker" : "image") : (a->flags & VMA_HEAP) ? "heap" : "stack";
         } else if(a->obj && !(a->flags & MAP_ANONYMOUS)) {
             kind = "vmo";
             r->ino = a->obj->id;

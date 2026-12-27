@@ -487,7 +487,7 @@ def main():
         # /proc/net
         check("/proc/net/dev", sh("cat /proc/net/dev", "eth0:"))
         check("/proc/net/snmp", sh("cat /proc/net/snmp", "Udp: InDatagrams"))
-        check("/proc/net/nic", sh("cat /proc/net/nic", "eth0: e1000"))
+        check("diag drivers: the card", sh("diag drivers e1000", "eth0"))
         check("/proc/net/udp header", sh("cat /proc/net/udp", "local_address"))
         pump()
         bad = [l for l in log.decode(errors="replace").splitlines() if "BUG:" in l or "PANIC" in l or "panic" in l.lower()]

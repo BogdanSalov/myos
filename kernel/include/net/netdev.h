@@ -41,8 +41,6 @@ typedef struct netdev_ops {
     int (*xmit)(netdev_t *dev, netbuf_t *nb);
     // Net thread: up to budget received frames go to netdev_rx; returns how many
     int (*poll)(netdev_t *dev, int budget);
-    // /proc/net/nic: a line about the hardware (may be NULL)
-    void (*text)(netdev_t *dev, textbuf_t *t);
 } netdev_ops_t;
 
 // The link layer (kernel/net/ethernet/eth.c for both eth* and lo)
@@ -130,8 +128,7 @@ int netdev_ioctl(uint64_t req, void *uarg);
 
 // The "net" thread (main_proc, once the scheduler runs)
 void net_start();
-// /proc/net/dev, /proc/net/nic
+// /proc/net/dev
 void netdev_text_dev(textbuf_t *t);
-void netdev_text_nic(textbuf_t *t);
 
 #endif

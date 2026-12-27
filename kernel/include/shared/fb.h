@@ -14,7 +14,7 @@
  *
  * The master is the one open that may draw (like DRM master). Opening for writing
  * makes the open the master if there is none: the kernel's early console stops
- * drawing (the log still goes to COM1 and /proc/kmsg) until the master is gone
+ * drawing (the log still goes to COM1 and MX_INFO_LOG) until the master is gone
  * (FBIO_DROP_MASTER, or its last descriptor and mapping closed). While there is a
  * master, only a process that holds it may open for writing again (EBUSY): a seat
  * manager (seatd) keeps the master and opens one /dev/fb per session, then moves

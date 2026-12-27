@@ -7,6 +7,7 @@
 #include <arch/x86_64/percpu.h>
 #include <arch/x86_64/exception.h>
 #include <arch/x86_64/apic.h>
+#include <proc/latency.h>
 #include <proc/signal.h>
 #include <arch/x86_64/timer.h>
 #include <arch/x86_64/clock.h>
@@ -146,11 +147,19 @@ uint64_t isr_dispatch(struct regs *r) {
         return rsp;
     }
     
+    int hardware = irq_is_hardware(vector);
+    int device = hardware && vector < IRQ_IPI_FIRST;
+    uint64_t start = device ? clock_ns() : 0;
     if(handlers[vector])
         handlers[vector](r);
     
     // Hardware interrupts: end of interrupt to the local APIC
-    if(irq_is_hardware(vector)) {
+    if(hardware) {
+        if(device) {
+            uint64_t now = clock_ns();
+            thread_t *t = get_cur_thread();
+            latency_add(&this_cpu_raw()->interrupts, now - start, now, t ? t->pid : 0, vector);
+        }
         irq_eoi(vector);
         // It may have woken a process while the CPU was idle: run it now
         // (no need to wait for a timer: an idle CPU may have none for a while)
