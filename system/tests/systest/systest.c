@@ -982,6 +982,24 @@ static void test_posix_fs_on(char *base) {
         closedir(dir);
     }
 
+    // Times: of a file by path and by fd, of a directory; what isn't there to change
+    struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = 1000000000}};
+    int kept = utimensat(dfd, "a.txt", times, 0) == 0 && stat(a, &st2) == 0 && st2.st_mtime == 1000000000;
+    fd = open(a, O_WRONLY);
+    times[1].tv_sec = 951782400;    // 2000-02-29
+    // (after a write that may still wait for its way to the disk)
+    kept = kept && write(fd, "x", 1) == 1 && futimens(fd, times) == 0 && fsync(fd) == 0 && close(fd) == 0 && stat(a, &st2) == 0 && st2.st_mtime == 951782400;
+    kept = kept && utimensat(dfd, "sub", times, 0) == 0 && stat(sub, &st2) == 0 && st2.st_mtime == 951782400;
+    times[1].tv_nsec = UTIME_OMIT;
+    times[0].tv_nsec = 0;
+    kept = kept && utimensat(dfd, "a.txt", times, 0) == 0 && stat(a, &st2) == 0 && st2.st_mtime == 951782400;
+    check("posix: utimensat, futimens", kept && utimensat(dfd, "a.txt", NULL, 0) == 0 && stat(a, &st2) == 0 &&
+          st2.st_mtime >= time(NULL) - 10);
+    times[1].tv_nsec = 1000000000;
+    check("posix: utimensat: EINVAL, ENOENT, ENOTDIR", utimensat(dfd, "a.txt", times, 0) == -1 && errno == EINVAL &&
+          utimensat(dfd, "none", NULL, 0) == -1 && errno == ENOENT &&
+          utimensat(dfd, "a.txt/", NULL, 0) == -1 && errno == ENOTDIR);
+
     // unlink, rmdir, rename
     check("posix: unlink of a directory: EISDIR", unlinkat(dfd, "sub", 0) == -1 && errno == EISDIR);
     check("posix: rmdir of a file: ENOTDIR", rmdir(a) == -1 && errno == ENOTDIR);

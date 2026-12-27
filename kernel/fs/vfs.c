@@ -414,6 +414,27 @@ static uint32_t node_mode(vnode_t *vn) {
 }
 
 /**
+ * The inverse is fat_to_unix in vfs_syscalls.c
+ */
+void unix_to_fat(int64_t t, uint32_t *date, uint32_t *time) {
+    if(t < 315532800)
+        t = 315532800;      // 1980-01-01
+    if(t > 4354819199)
+        t = 4354819199;     // 2107-12-31 23:59:59
+    int64_t days = t / 86400, s = t % 86400;
+    // The civil calendar, years from March
+    int64_t z = days + 719468;
+    int64_t era = z / 146097, doe = z % 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    int64_t y = yoe + era * 400 + (m <= 2);
+    *date = (uint32_t) ((y - 1980) << 9 | m << 5 | d);
+    *time = (uint32_t) ((s / 3600) << 11 | (s / 60 % 60) << 5 | (s % 60) / 2);
+}
+
+/**
  * What a stat of vn tells (mount lock held); not st->dev
  */
 static void fill_stat(vnode_t *vn, vfs_stat_t *st) {
@@ -992,13 +1013,37 @@ int vfs_readlink(char *path, char *buf, int size) {
     return r;
 }
 
+// What chmod or utimensat changes
+typedef struct {
+    int is_time;
+    uint32_t mode;
+    int64_t sec;
+    uint32_t nsec;
+} change_t;
+
+static int keeps(vnode_t *vn, const change_t *c) {
+    return vn->ops && (c->is_time ? vn->ops->utime != NULL : vn->ops->chmod != NULL);
+}
+
 /**
- * chmod(2). Where no permissions are kept (FAT, tmpfs) it only has to exist
+ * Changes vn (mount lock held). allowed: the caller may write it. Where nothing of
+ * it is kept (permissions on FAT and tmpfs, both in /proc and /dev) it is a success
  */
-int vfs_chmod(char *path, uint32_t mode) {
+static int change_vnode(vnode_t *vn, const change_t *c, int allowed) {
+    const vnode_ops_t *ops = vn->ops;
+    if(!keeps(vn, c))
+        return VFS_OK;
+    if(!allowed)
+        return VFS_EACCES;
+    if(vn->mnt->readonly)
+        return VFS_EROFS;
+    return c->is_time ? ops->utime(vn, c->sec, c->nsec) : ops->chmod(vn, c->mode);
+}
+
+static int change_path(char *path, const change_t *c, int follow) {
     char p[VFS_PATH_LEN];
     vfs_stat_t st;
-    int r = prepare_links(path, p, 1);
+    int r = prepare_links(path, p, follow);
     if(r < 0)
         return r;
     if(!subject_path_visible(p))
@@ -1012,17 +1057,52 @@ int vfs_chmod(char *path, uint32_t mode) {
     mutex_lock(m->lock);
     vnode_t *vn;
     if(walk(m, rest, &vn) == VFS_OK) {
-        if(vn->ops->chmod) {
-            if(subject_path_check(p, H_SUBJECT_PATH_WRITE) < 0)
-                r = VFS_EACCES;
-            else
-                r = m->readonly ? VFS_EROFS : vn->ops->chmod(vn, mode);
-        }
+        r = change_vnode(vn, c, subject_path_check(p, H_SUBJECT_PATH_WRITE) == 0);
         vnode_put(vn);
     }
     mutex_unlock(m->lock);
     mount_put(m);
     return r;
+}
+
+/**
+ * Of a file open for writing, or a directory the caller may write
+ */
+static int change_file(vfile_t *f, const change_t *c) {
+    if(f == NULL)
+        return -EBADF;
+    vnode_t *vn = f->vn;
+    if(!keeps(vn, c))
+        return VFS_OK;      // (a pipe or a socket: not through the lock of its mount)
+    int allowed = !subject_current() || (f->mode & VFS_WRITE) ||
+                  (f->dpath && subject_path_check(f->dpath, H_SUBJECT_PATH_WRITE) == 0);
+    mutex_lock(vn->mnt->lock);
+    int r = change_vnode(vn, c, allowed);
+    mutex_unlock(vn->mnt->lock);
+    return r;
+}
+
+int vfs_chmod(char *path, uint32_t mode) {
+    change_t c = {.mode = mode};
+    return change_path(path, &c, 1);
+}
+
+int vfs_fchmod(vfile_t *f, uint32_t mode) {
+    change_t c = {.mode = mode};
+    return change_file(f, &c);
+}
+
+/**
+ * Sets the time of the last change of a file; follow: not of a symbolic link itself
+ */
+int vfs_utime(char *path, int64_t sec, uint32_t nsec, int follow) {
+    change_t c = {.is_time = 1, .sec = sec, .nsec = nsec};
+    return change_path(path, &c, follow);
+}
+
+int vfs_futime(vfile_t *f, int64_t sec, uint32_t nsec) {
+    change_t c = {.is_time = 1, .sec = sec, .nsec = nsec};
+    return change_file(f, &c);
 }
 
 /**
@@ -1781,24 +1861,6 @@ int vfs_fstat(vfile_t *f, vfs_stat_t *st) {
         mutex_unlock(vn->mnt->lock);
     st->dev = vfs_mount_dev(vn->mnt);
     return VFS_OK;
-}
-
-/**
- * fchmod: of a file open for writing, or a directory the caller may write
- */
-int vfs_fchmod(vfile_t *f, uint32_t mode) {
-    if(f == NULL)
-        return -EBADF;
-    vnode_t *vn = f->vn;
-    if(vn->ops == NULL || vn->ops->chmod == NULL)
-        return VFS_OK;
-    if(subject_current() && !(f->mode & VFS_WRITE) &&
-       !(f->dpath && subject_path_check(f->dpath, H_SUBJECT_PATH_WRITE) == 0))
-        return VFS_EACCES;
-    mutex_lock(vn->mnt->lock);
-    int r = vn->mnt->readonly ? VFS_EROFS : vn->ops->chmod(vn, mode);
-    mutex_unlock(vn->mnt->lock);
-    return r;
 }
 
 /* ------------------------------------------------------------------------- */

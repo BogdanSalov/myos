@@ -1,7 +1,8 @@
 #include "util.h"
+#include <sys/stat.h>
 
 /*
- * touch <file>...   creates empty files (existing files are not changed)
+ * touch <file>...   creates empty files; the time of existing ones becomes now
  */
 int main(int argc, char **argv) {
     if(argc < 2) {
@@ -15,6 +16,10 @@ int main(int argc, char **argv) {
             fail(argv[0], argv[i]);
             err = 1;
         } else {
+            if(futimens(fileno(f), NULL) < 0) {
+                fail(argv[0], argv[i]);
+                err = 1;
+            }
             fclose(f);
         }
     }
