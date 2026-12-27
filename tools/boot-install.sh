@@ -133,6 +133,9 @@ cmd_install() {
         [ -n "$own" ] || die "the firmware did not keep the new boot entry; the boot order was not changed"
     fi
     as_root efibootmgr -q -o "$own${rest:+,$rest}"
+    # Some firmware changes the order at every start. The loader then keeps itself first in
+    # the same way (stay_first in systems.rs), but it has to run once
+    as_root efibootmgr -q -n "$own"
     new=$(boot_order)
     [ "${new%%,*}" = "$own" ] || die "the firmware did not take the new boot order: choose $LABEL in its settings"
     echo "== Done: $LABEL is boot entry $own and starts first"
@@ -155,6 +158,7 @@ cmd_remove() {
     confirm
     # The firmware takes it out of the boot order as well
     for number in $own; do
+        [ "$(efibootmgr | sed -n 's/^BootNext: *//p')" != "$number" ] || as_root efibootmgr -q -N
         as_root efibootmgr -q -b "$number" -B
     done
     as_root rm -f "$ESP/$FILE" "$ESP/$MENU"

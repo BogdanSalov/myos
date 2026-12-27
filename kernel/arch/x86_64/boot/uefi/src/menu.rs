@@ -51,6 +51,7 @@ pub fn run() -> Status {
         countdown = None;
         let entry = &systems.entries[menu.selected];
         with_stdout(clear);
+        systems::stay_first();
         menu.notice = match entry.start(&options) {
             Status::SUCCESS => format!("{} has ended", entry.title),
             status => format!("{} did not start: {status:?}", entry.title),
