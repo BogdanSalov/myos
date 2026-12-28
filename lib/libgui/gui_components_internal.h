@@ -1,7 +1,11 @@
 #ifndef GUI_COMPONENTS_INTERNAL_H
 #define GUI_COMPONENTS_INTERNAL_H
 #include <gui_widget.h>
-void gui_combo_cancel_subtree(gui_widget_t *);
+void gui_widget_cancel_menus(gui_widget_t *);
+void gui_edit_cancel_menu(gui_widget_t *);
+mx_handle_t gui_file_dialog_watch_handle(void);
+void gui_file_dialog_stop_watch(void);
+int gui_file_dialog_service_watch(void);
 void gui_container_layout(gui_widget_t *);
 int gui_container_wheel(gui_widget_t *, const gui_event_t *);
 void gui_flex_grid_layout(gui_widget_t *);

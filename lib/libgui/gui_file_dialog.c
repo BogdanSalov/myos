@@ -7,6 +7,7 @@
 #include <gui_renderer.h>
 #include <gui_text.h>
 #include <gui_widget.h>
+#include "gui_components_internal.h"
 #include <input.h>
 #include <keymap.h>
 #include <dirent.h>
@@ -66,6 +67,7 @@ enum { FINISH_NONE, FINISH_ACCEPT, FINISH_CANCEL };
 
 static struct {
     gui_window_t *win;
+    mx_handle_t mount_watch;
     gui_redraw_t redraw;
     gui_renderer_t renderer;
     gui_widgets_t widgets;
@@ -345,12 +347,41 @@ static int find_entry(const char *name) {
     return -1;
 }
 
+mx_handle_t gui_file_dialog_watch_handle(void) {
+    return dlg.mount_watch;
+}
+
+void gui_file_dialog_stop_watch(void) {
+    mx_handle_close(dlg.mount_watch);
+    dlg.mount_watch = MX_HANDLE_INVALID;
+}
+
+static void start_mount_watch(void) {
+    if(mx_event_create(0, &dlg.mount_watch) != MX_OK ||
+       gui_files_watch_mounts(dlg.mount_watch, MX_SIGNAL_SIGNALED) != MX_OK)
+        gui_file_dialog_stop_watch();
+}
+
 static void update_places(void) {
     int current = -1;
     for(int i = 0; i < dlg.place_count; i++)
         if(!strcmp(dlg.place[i].path, dlg.folder)) current = i;
     gui_list_view_update(&dlg.places, dlg.place_count, dlg.places.offset, current);
     gui_widget_invalidate(&dlg.places.widget);
+}
+
+/* Clear before querying so a mount change during the query is not lost. */
+int gui_file_dialog_service_watch(void) {
+    if(!dlg.win || dlg.mount_watch == MX_HANDLE_INVALID) return 0;
+    mx_status_t st = mx_object_wait_one(dlg.mount_watch, MX_SIGNAL_SIGNALED, 0, NULL);
+    if(st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED) return 0;
+    if(st != MX_OK || mx_object_signal(dlg.mount_watch, MX_SIGNAL_SIGNALED, 0) != MX_OK) {
+        gui_file_dialog_stop_watch();
+        return 0;
+    }
+    dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
+    update_places();
+    return 1;
 }
 
 /* Show folder path (absolute, normalized): 0, or -1 with a message. */
@@ -967,6 +998,7 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     }
     gui_renderer_init_software(&dlg.renderer, &dlg.win->canvas);
     build();
+    start_mount_watch();
     dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
 
     char folder[PATH_LEN], name[GUI_TEXT_FIELD_MAX + 1];
@@ -990,6 +1022,7 @@ int gui_file_dialog_is_open(void) {
 
 void gui_file_dialog_close(void) {
     if(!dlg.win) return;
+    gui_file_dialog_stop_watch();
     /* While the dialog is up only its own menu can be open. */
     if(gui_menu_is_open()) gui_menu_close();
     while(dlg.widgets.root.children) gui_widget_detach(dlg.widgets.root.children);

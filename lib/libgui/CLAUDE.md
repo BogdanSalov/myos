@@ -2,7 +2,7 @@
 
 Client of the compositor and the widgets. The headers in `include/` describe every module; the protocol is at the top of `gui.h`. Tests: `make test T="gui host-gui desktop"`.
 
-- `gui.c`: connection, windows, events. Two buffers per window: draw, `gui_damage`, and after `GUI_FRAME` libgui swaps them itself, so `canvas.pixels` may change after `gui_event`.
+- `gui.c`: connection, windows, events. `gui_wait_sources` waits for native handles, queued GUI events and internal service notifications together. Window/drag surfaces are transferred read-only; screen capture is writable. Two buffers per window: draw, `gui_damage`, and after `GUI_FRAME` libgui swaps them itself, so `canvas.pixels` may change after `gui_event`.
 - `gui_widget.c`: the tree. `gui_widget_place` ties each edge to the parent (`GUI_START/CENTER/END`): no layout code on resize, only `gui_widgets_layout` after `gui_resize`. Focus, Tab, capture and context menus (`context_menu` hook, looked for up to `tree.root`) are here.
 - Widgets: `gui_controls.c` (button, label, list, check box, panel, meter, slider, tabs, image), `gui_choice.c` (switch, segmented choice), `gui_stepper.c` (integer stepper), `gui_combo.c`, `gui_tree_view.c`, `gui_table.c`, `gui_text_field.c`, `gui_text_area.c`, `gui_icons.c` (icons on a grid), `gui_symbols.c` (drawn icons, tool button).
 - `gui_edit.c`: selection, clipboard and the Cut/Copy/Paste menu of everything with text. Programs need no code for it.
@@ -13,4 +13,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 
 - Opt-in themes and per-widget overrides: `gui_theme.h`. Capture/target/bubble input hooks: `gui_event_route.h`; detach removes bindings and listeners.
 - Extra widgets: `gui_rich_text.h` (styled spans), `gui_tooltip.h` (delayed overlay), `gui_color_picker.h` (RGB selection).
+- `gui_timing.h`: native monotonic time and one-shot timer deadlines for animations/tooltips; no polling thread. File dialogs subscribe to kernel mount events while open.
 - Containers: `gui_layout.h` (automatic boxes, weighted flex, grid, accordion, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.

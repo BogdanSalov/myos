@@ -24,3 +24,12 @@ int gui_animation_sample(gui_animation_t *a, uint64_t now) {
     }
     return old != a->value;
 }
+
+uint64_t gui_animation_deadline(const gui_animation_t *a, uint64_t now, uint32_t interval) {
+    if(!a->running) return GUI_DEADLINE_NONE;
+    if(!interval) interval = 1;
+    uint64_t end = a->start_ms > UINT64_MAX - 1 - a->duration_ms ?
+        UINT64_MAX - 1 : a->start_ms + a->duration_ms;
+    uint64_t next = now > UINT64_MAX - 1 - interval ? UINT64_MAX - 1 : now + interval;
+    return next < end ? next : end;
+}

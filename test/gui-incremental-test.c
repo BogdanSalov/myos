@@ -557,8 +557,11 @@ static int advanced_controls(void) {
     gui_animation_t anim;
     gui_animation_start(&anim, INT_MIN, INT_MAX, 100, 100, GUI_ANIMATION_LINEAR);
     CHECK(!gui_animation_sample(&anim, 100) && anim.running);
+    CHECK(gui_animation_deadline(&anim, 100, 16) == 116);
+    CHECK(gui_animation_deadline(&anim, 195, 16) == 200);
     CHECK(gui_animation_sample(&anim, 150) && anim.value == -1);
     CHECK(gui_animation_sample(&anim, 200) && anim.value == INT_MAX && !anim.running);
+    CHECK(gui_animation_deadline(&anim, 200, 16) == GUI_DEADLINE_NONE);
     gui_animation_start(&anim, 0, 100, 0, 100, GUI_ANIMATION_EASE_IN_OUT);
     CHECK(gui_animation_sample(&anim, 25) && anim.value == 15);
     gui_animation_start(&anim, 10, 20, 0, 0, GUI_ANIMATION_LINEAR);
@@ -684,8 +687,10 @@ static int presentation_controls(void) {
     gui_widgets_event(&tree, &motion);
     gui_tooltip_update(&tip, 10);
     CHECK(!tip.visible && gui_tooltip_timeout(&tip, 50) == 60);
+    CHECK(gui_tooltip_deadline(&tip) == 110);
     gui_tooltip_update(&tip, 110);
     CHECK(tip.visible && tip.bounds.y == 104 && gui_tooltip_timeout(&tip, 110) == -1);
+    CHECK(gui_tooltip_deadline(&tip) == GUI_DEADLINE_NONE);
     static const gui_renderer_ops_t ops = {.submit = controls_submit};
     gui_renderer_t renderer;
     gui_renderer_init(&renderer, &ops, NULL);

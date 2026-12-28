@@ -1,6 +1,7 @@
 #ifndef GUI_ANIMATION_H
 #define GUI_ANIMATION_H
 #include <types.h>
+#include <gui_timing.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,6 +16,8 @@ typedef struct {
 void gui_animation_start(gui_animation_t *, int from, int to, uint64_t now_ms,
                          uint32_t duration_ms, int easing);
 int gui_animation_sample(gui_animation_t *, uint64_t now_ms);
+/* Next sample deadline (interval_ms >= 1), or GUI_DEADLINE_NONE. */
+uint64_t gui_animation_deadline(const gui_animation_t *, uint64_t now_ms, uint32_t interval_ms);
 #ifdef __cplusplus
 }
 #endif

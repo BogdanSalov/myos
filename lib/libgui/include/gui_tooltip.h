@@ -1,6 +1,7 @@
 #ifndef GUI_TOOLTIP_H
 #define GUI_TOOLTIP_H
 #include <gui_widget.h>
+#include <gui_timing.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,6 +22,8 @@ void gui_tooltip_init(gui_tooltip_t *, gui_widgets_t *, uint32_t delay_ms);
 void gui_tooltip_set(gui_tooltip_t *, gui_widget_t *, const char *text);
 void gui_tooltip_update(gui_tooltip_t *, uint64_t now_ms);
 int gui_tooltip_timeout(const gui_tooltip_t *, uint64_t now_ms);
+/* Absolute native timer deadline, or GUI_DEADLINE_NONE when idle. */
+uint64_t gui_tooltip_deadline(const gui_tooltip_t *);
 void gui_tooltip_paint(const gui_tooltip_t *, gui_renderer_t *);
 #ifdef __cplusplus
 }

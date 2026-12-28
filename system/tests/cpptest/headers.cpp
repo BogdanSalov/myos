@@ -21,6 +21,7 @@
 #include <gui_tooltip.h>
 #include <gui_color_picker.h>
 #include <gui_animation.h>
+#include <gui_timing.h>
 #include <gui_drag.h>
 #include <gui_draw.h>
 #include <gui_edit.h>

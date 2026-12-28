@@ -10,6 +10,7 @@
 #include <gui_draw.h>
 #include <gui_regions.h>
 #include <gui_text.h>
+#include "gui_components_internal.h"
 
 static mx_handle_t sock = MX_HANDLE_INVALID;
 static gui_window_t *windows = NULL;
@@ -34,10 +35,18 @@ static int fail(mx_status_t st) {
  * is the channel's, or closed */
 static int send_msg(const gui_msg_t *m, mx_handle_t handle) {
     mx_status_t st = MX_ERR_PEER_CLOSED;
-    if(sock != MX_HANDLE_INVALID)
-        while((st = mx_channel_write(sock, m, sizeof(*m), &handle, handle != MX_HANDLE_INVALID)) ==
-              MX_ERR_SHOULD_WAIT)
-            mx_object_wait_one(sock, MX_SIGNAL_WRITABLE | MX_SIGNAL_PEER_CLOSED, MX_TIME_INFINITE, NULL);
+    if(sock != MX_HANDLE_INVALID) {
+        for(;;) {
+            st = mx_channel_write(sock, m, sizeof(*m), &handle, handle != MX_HANDLE_INVALID);
+            if(st != MX_ERR_SHOULD_WAIT) break;
+            mx_signals_t observed = 0;
+            st = mx_object_wait_one(sock, MX_SIGNAL_WRITABLE | MX_SIGNAL_PEER_CLOSED,
+                                    MX_TIME_INFINITE, &observed);
+            if(st == MX_ERR_INTERRUPTED) continue;
+            if(st != MX_OK) break;
+            if(observed & MX_SIGNAL_PEER_CLOSED) { st = MX_ERR_PEER_CLOSED; break; }
+        }
+    }
     if(st == MX_OK) return 0;
     mx_handle_close(handle);
     return fail(st);
@@ -52,11 +61,26 @@ static int read_msg(gui_msg_t *m, mx_handle_t *handle, int timeout_ms) {
     if(st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED) return 0;
     if(st != MX_OK) return fail(st);
     uint32_t bytes = 0, handles = 0;
-    mx_handle_t h;
-    st = mx_channel_read(sock, m, sizeof(*m), &h, 1, &bytes, &handles);
+    mx_handle_t received[MX_CHANNEL_MAX_HANDLES];
+    *handle = MX_HANDLE_INVALID;
+    st = mx_channel_read(sock, m, sizeof(*m), received, MX_CHANNEL_MAX_HANDLES, &bytes, &handles);
+    if(st == MX_ERR_SHOULD_WAIT) return 0;
     if(st != MX_OK) return fail(st);
-    *handle = handles ? h : MX_HANDLE_INVALID;
-    if(bytes != sizeof(*m)) { mx_handle_close(*handle); errno = EPROTO; return -1; }
+    int valid = bytes == sizeof(*m) && handles == (uint32_t)(m->type == GUI_DROP);
+    if(valid && m->type == GUI_DROP) {
+        uint64_t size;
+        valid = m->value >= 0 && (uint32_t)m->value <= GUI_DRAG_MAX_SIZE &&
+                mx_vmo_get_size(received[0], &size) == MX_OK && size >= (uint32_t)m->value;
+    }
+    if(!valid) {
+        for(uint32_t i = 0; i < handles; i++) mx_handle_close(received[i]);
+        errno = EPROTO;
+        return -1;
+    }
+    *handle = handles ? received[0] : MX_HANDLE_INVALID;
+    if(m->type == GUI_DROP || m->type == GUI_DRAG_OVER ||
+       m->type == GUI_WINDOW || m->type == GUI_LAYOUT)
+        m->text[GUI_TITLE_LEN - 1] = 0;
     return 1;
 }
 
@@ -81,8 +105,17 @@ static void copy_text(char *text, const char *s, size_t size) {
 static mx_handle_t startup_channel(void) {
     const char *index = getenv(GUI_HANDLE_ENV);
     if(!index) return MX_HANDLE_INVALID;
-    mx_handle_t h = mx_startup_handle((uint32_t)atoi(index));
+    /* Handle zero is the service registry, never the compositor. */
+    uint32_t slot = 0;
+    int valid = *index != 0;
+    for(const char *p = index; *p && valid; p++) {
+        if(*p < '0' || *p > '9' || slot > (UINT32_MAX - (uint32_t)(*p - '0')) / 10)
+            valid = 0;
+        else slot = slot * 10 + (uint32_t)(*p - '0');
+    }
     unsetenv(GUI_HANDLE_ENV);       /* not for the programs it starts */
+    if(!valid || !slot) return MX_HANDLE_INVALID;
+    mx_handle_t h = mx_startup_handle(slot);
     mx_object_info_t info;
     if(h == MX_HANDLE_INVALID || mx_object_get_info(h, &info) != MX_OK || info.type != MX_OBJ_TYPE_CHANNEL)
         return MX_HANDLE_INVALID;
@@ -96,7 +129,8 @@ static int greet(void) {
     int r = send_msg(&m, MX_HANDLE_INVALID);
     while(r == 0) r = read_msg(&m, &none, -1);
     mx_handle_close(none);
-    if(r == 1 && m.type == GUI_WELCOME) {
+    if(r == 1 && m.type == GUI_WELCOME && m.code == GUI_PROTOCOL_VERSION &&
+       m.w > 0 && m.h > 0) {
         screen_w = m.w;
         screen_h = m.h;
         return 0;
@@ -139,6 +173,10 @@ void gui_buffer_free(gui_buffer_t *b) {
 }
 
 int gui_buffer_create(gui_buffer_t *b, int w, int h) {
+    if(!b) return fail(MX_ERR_INVALID_ARGS);
+    *b = (gui_buffer_t){.surface = MX_HANDLE_INVALID};
+    if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H)
+        return fail(MX_ERR_INVALID_ARGS);
     size_t size = (size_t)w * h * 4;
     mx_handle_t vmo;
     void *pixels;
@@ -162,7 +200,11 @@ static int send_buffer(gui_msg_t *m, gui_buffer_t *b) {
     mx_handle_t surface;
     m->w = b->w;
     m->h = b->h;
-    mx_status_t st = mx_handle_duplicate(b->surface, MX_RIGHTS_SURFACE, &surface);
+    /* The compositor only maps window/drag buffers for reading. Screenshot
+     * capture is the sole request that grants it write access. */
+    mx_rights_t rights = MX_RIGHT_READ | MX_RIGHT_MAP | MX_RIGHT_TRANSFER;
+    if(m->type == GUI_CAPTURE) rights |= MX_RIGHT_WRITE;
+    mx_status_t st = mx_handle_duplicate(b->surface, rights, &surface);
     if(st != MX_OK) return fail(st);
     if(send_msg(m, surface) < 0) return -1;
     b->sent = 1;
@@ -208,8 +250,9 @@ static void flip(gui_window_t *win) {
         if(gui_buffer_create(&fresh, front->w, front->h) < 0) return;
         gui_buffer_free(b);
         *b = fresh;
-        if(send_slot(win, back) < 0) return;
         copy_rect(b, front, (gui_rect_t){0, 0, front->w, front->h});
+        /* A failed attach leaves an intact local back buffer; damage retries it. */
+        send_slot(win, back);
     } else
         for(int i = 0; i < win->stale_count; i++)
             copy_rect(b, front, win->stale[i]);
@@ -292,6 +335,7 @@ void gui_drop_finish(unsigned action) {
 
 char *gui_drop_read(size_t *size) {
     uint64_t done = 0;
+    if(!size) { errno = EINVAL; return NULL; }
     *size = 0;
     char *data = dnd.vmo != MX_HANDLE_INVALID ? malloc(dnd.size + 1) : NULL;
     if(!data) return NULL;
@@ -335,7 +379,8 @@ uint32_t gui_drag_source(void) { return drag_source; }
 static int send_drag_data(const gui_drag_data_t *d) {
     mx_handle_t vmo;
     uint64_t done = 0;
-    if(!d->size || d->size > GUI_DRAG_MAX_SIZE || strlen(d->kind) >= GUI_TITLE_LEN) return fail(MX_ERR_INVALID_ARGS);
+    if(!d->kind || !d->data || !d->size || d->size > GUI_DRAG_MAX_SIZE ||
+       strlen(d->kind) >= GUI_TITLE_LEN) return fail(MX_ERR_INVALID_ARGS);
     mx_status_t st = mx_vmo_create(d->size, 0, &vmo);
     if(st != MX_OK) return fail(st);
     st = mx_vmo_write(vmo, d->data, 0, d->size, &done);
@@ -344,14 +389,20 @@ static int send_drag_data(const gui_drag_data_t *d) {
         mx_handle_close(vmo);
         return fail(st);
     }
+    /* Snapshot creation in the compositor requires READ and DUPLICATE;
+     * TRANSFER moves the handle. No write or map right is needed there. */
+    mx_handle_t readonly;
+    st = mx_handle_duplicate(vmo, MX_RIGHT_READ | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER, &readonly);
+    mx_handle_close(vmo);
+    if(st != MX_OK) return fail(st);
     gui_msg_t m = {.type = GUI_DRAG_DATA, .value = (int32_t)d->size};
     copy_text(m.text, d->kind, GUI_TITLE_LEN);
-    return send_msg(&m, vmo);
+    return send_msg(&m, readonly);
 }
 
 int gui_drag_start(gui_window_t *win, const gui_drag_data_t *data, int count, unsigned actions,
                    gui_buffer_t *picture, int x, int y) {
-    if(drag_source || count < 1 || count > GUI_DRAG_KINDS) { errno = EINVAL; return -1; }
+    if(!win || !data || drag_source || count < 1 || count > GUI_DRAG_KINDS) { errno = EINVAL; return -1; }
     int sent = 0;
     while(sent < count && send_drag_data(&data[sent]) == 0) sent++;
     if(!sent) return -1;            /* (else the kinds that could be sent) */
@@ -374,6 +425,7 @@ static void free_window(gui_window_t *w) {
 }
 
 void gui_disconnect(void) {
+    gui_file_dialog_stop_watch();
     while(windows) { gui_window_t *n = windows->next; free_window(windows); windows = n; }
     mx_handle_close(sock);
     sock = MX_HANDLE_INVALID;
@@ -396,8 +448,9 @@ static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
         int r = read_msg(m, &h, -1);
         if(r < 0) { errno = ECONNRESET; return -1; }
         if(r == 0) continue;
-        if(m->type == answer) return 0;
+        if(m->type == answer) { mx_handle_close(h); return 0; }
         if(m->type == GUI_ERROR && m->value == (int32_t)request) {
+            mx_handle_close(h);
             errno = m->code ? (int)m->code : EINVAL; return -1;
         }
         handle(m); enqueue(m, h);
@@ -552,6 +605,45 @@ int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, 
 int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (uint32_t)group, 0); }
 int gui_pending(void) { return q_count; }
 mx_handle_t gui_handle(void) { return sock; }
+
+/* Wait on the GUI channel, internal service notifications and application
+ * handles together. Queued events must not be hidden by a blocking wait. */
+int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, int *gui_ready) {
+    if(!gui_ready || count > MX_WAIT_MANY_MAX - 2 || (count && !sources))
+        return fail(MX_ERR_INVALID_ARGS);
+    *gui_ready = 0;
+    if(sock == MX_HANDLE_INVALID) return fail(MX_ERR_PEER_CLOSED);
+    mx_wait_item_t items[MX_WAIT_MANY_MAX] = {
+        {.handle = sock, .waitfor = MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED}
+    };
+    mx_handle_t watch = gui_file_dialog_watch_handle();
+    uint32_t first = 1;
+    if(watch != MX_HANDLE_INVALID)
+        items[first++] = (mx_wait_item_t){.handle = watch, .waitfor = MX_SIGNAL_SIGNALED};
+    for(uint32_t i = 0; i < count; i++) {
+        sources[i].pending = 0;
+        if(sources[i].flags || !sources[i].waitfor || sources[i].handle == sock ||
+           (watch != MX_HANDLE_INVALID && sources[i].handle == watch))
+            return fail(MX_ERR_INVALID_ARGS);
+        items[first + i] = sources[i];
+    }
+    mx_status_t st = mx_object_wait_many(items, first + count,
+        q_count ? 0 : timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms));
+    if(st != MX_OK && st != MX_ERR_TIMED_OUT && st != MX_ERR_INTERRUPTED)
+        return fail(st);
+    *gui_ready = q_count != 0;
+    int ready = *gui_ready;
+    if(st == MX_OK) {
+        for(uint32_t i = 0; i < first; i++)
+            if(items[i].pending & items[i].waitfor) *gui_ready = ready = 1;
+        for(uint32_t i = 0; i < count; i++) {
+            sources[i].pending = items[first + i].pending;
+            if(sources[i].pending & sources[i].waitfor) ready = 1;
+        }
+    }
+    return ready;
+}
+
 static int next_event(gui_event_t *ev, int timeout_ms) {
     mx_handle_t h = MX_HANDLE_INVALID;
     int r = 1;
@@ -562,6 +654,16 @@ static int next_event(gui_event_t *ev, int timeout_ms) {
         q_head = (q_head + 1) % q_capacity;
         q_count--;
     } else {
+        if(gui_file_dialog_watch_handle() != MX_HANDLE_INVALID) {
+            int ready;
+            r = gui_wait_sources(NULL, 0, timeout_ms, &ready);
+            if(r <= 0) return r;
+            if(gui_file_dialog_service_watch()) {
+                *ev = (gui_event_t){.type = GUI_NONE};
+                return 1;
+            }
+            timeout_ms = 0;
+        }
         r = read_msg(ev, &h, timeout_ms);
         if(r == 1) handle(ev);
     }

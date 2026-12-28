@@ -140,7 +140,7 @@ static void detach_children(gui_widget_t *widget) {
 
 void gui_widget_detach(gui_widget_t *widget) {
     if(!widget || !widget->parent) return;
-    gui_combo_cancel_subtree(widget);
+    gui_widget_cancel_menus(widget);
     gui_widget_invalidate(widget);
     gui_widget_t *parent = widget->parent;
     gui_widget_t **link = &parent->children;
@@ -392,7 +392,7 @@ void gui_widget_set_hidden(gui_widget_t *widget, int hidden) {
     hidden = !!hidden;
     if(widget->hidden == hidden) return;
     if(hidden) {
-        gui_combo_cancel_subtree(widget);
+        gui_widget_cancel_menus(widget);
         gui_widget_invalidate(widget);
     }
     widget->hidden = hidden;

@@ -1,5 +1,6 @@
 /* Copy and paste for the widgets, and the client of the shared clipboard */
 #include <gui_edit.h>
+#include "gui_components_internal.h"
 #include <clipboard.h>
 #include <input.h>
 #include <stdlib.h>
@@ -36,7 +37,11 @@ static int (*menu_run)(gui_widget_t *, int);
 
 static void menu_activate(int id, void *data) {
     gui_widget_t *widget = data;
-    if(widget->tree) menu_run(widget, id);
+    if(gui_widget_shown(widget)) menu_run(widget, id);
+}
+
+void gui_edit_cancel_menu(gui_widget_t *widget) {
+    gui_menu_cancel(menu_activate, widget);
 }
 
 int gui_edit_open_menu(gui_widget_t *widget, int x, int y, int read_only,

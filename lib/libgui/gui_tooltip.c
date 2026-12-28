@@ -68,3 +68,9 @@ void gui_tooltip_paint(const gui_tooltip_t *t, gui_renderer_t *r) {
         gui_render_text(r, b.x + 6, b.y + (b.h - 16) / 2, b.w - 12, t->text, t->foreground, 1);
     r->clip = old;
 }
+
+uint64_t gui_tooltip_deadline(const gui_tooltip_t *t) {
+    if(!t->tracking || t->visible) return GUI_DEADLINE_NONE;
+    return t->since > UINT64_MAX - 1 - t->delay_ms ?
+        UINT64_MAX - 1 : t->since + t->delay_ms;
+}

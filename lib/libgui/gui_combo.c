@@ -80,10 +80,10 @@ void gui_combo_init(gui_combo_t *s, gui_rect_t b, const char *const *labels, int
     gui_widget_init(&s->widget, &combo_ops, b);
 }
 
-/* A menu never retains a widget after that widget or its ancestor is hidden
- * or detached. Only a popup belonging to this exact combo is closed. */
-void gui_combo_cancel_subtree(gui_widget_t *widget) {
+/* Close only library menus owned by a hidden/detached widget. */
+void gui_widget_cancel_menus(gui_widget_t *widget) {
     if(widget->ops == &combo_ops) gui_menu_cancel(choose, widget);
+    gui_edit_cancel_menu(widget);
     for(gui_widget_t *child = widget->children; child; child = child->next)
-        gui_combo_cancel_subtree(child);
+        gui_widget_cancel_menus(child);
 }
