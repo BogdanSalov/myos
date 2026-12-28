@@ -92,7 +92,7 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
                 const web_line_t *f=&v->tab->layout.lines[i];
                 if(x>=f->x && x<f->x+f->w && y>=f->y && y<f->y+f->h) {
                     const char *url=v->tab->page.blocks[f->block].href;
-                    if(url && v->navigate) v->navigate(url);
+                    if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);
                     break;
                 }
             }

@@ -10,6 +10,7 @@ typedef struct {
     uint32_t color,background;
     int scale,display;
     const char *href;
+    void *event_node;
 } web_style_t;
 
 #define WEB_SHEET_MAX 8

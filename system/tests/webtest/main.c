@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"webtest: line %d: %s\n",__LINE__,#x); return 1; } } while(0)
 
@@ -131,6 +132,28 @@ static int dynamic_dom(void) {
     return 0;
 }
 
+static int event_loop(void) {
+    char html[]="<p id='target'>Initial</p><script>"
+       "const p=document.getElementById('target');"
+       "document.addEventListener('DOMContentLoaded',()=>p.textContent='Ready');"
+       "p.addEventListener('click',e=>{e.preventDefault();p.textContent='Clicked';});"
+       "setTimeout(()=>p.textContent='Timer',16);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.count && strstr(p.blocks[0].text,"Ready"));
+    CHECK(web_page_click(&p,0)==1);
+    CHECK(web_page_tick(&p,NULL)>0);
+    CHECK(strstr(p.blocks[0].text,"Clicked") || strstr(p.blocks[0].text,"Timer"));
+    for(unsigned i=0;i<20 && !strstr(p.blocks[0].text,"Timer");i++) {
+        struct timespec delay={0,20000000}; nanosleep(&delay,NULL);
+        CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(strstr(p.blocks[0].text,"Timer"));
+    web_page_free(&p);
+    return 0;
+}
+
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -175,6 +198,7 @@ int main(void) {
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
     CHECK(!rendering());
     CHECK(!dynamic_dom());
+    CHECK(!event_loop());
     web_shutdown();
     puts("webtest: OK");
     return 0;

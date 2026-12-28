@@ -144,12 +144,13 @@ void web_session_prefetch(web_session_t *s,const web_resource_request_t *req,siz
     worker(&b);
     for(unsigned i=0;i<n;i++) pthread_join(threads[i],NULL);
 }
-int web_session_resource(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,const int *cancel,web_response_t *out) {
+static int get_resource(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,const int *cancel,int cache_only,web_response_t *out) {
     if(!out) return -1;
     memset(out,0,sizeof(*out));
     if(!s || !web_same_origin(base,s->base) || !web_resource_allowed(base,url,kind,s->passive) ||
        (cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) return -1;
     cache_entry_t *e=find(s,url,kind);
+    if(!e && cache_only) return -1;
     if(!e) { e=add(s,url,kind); if(!e) return -1; transfer(s,e,cancel); }
     if(!e->ok) return -1;
     const web_response_t *r=&e->response;
@@ -157,4 +158,11 @@ int web_session_resource(web_session_t *s,const char *base,const char *url,web_r
     if(!out->body || !out->url || !out->mime) { web_response_free(out); return -1; }
     memcpy(out->body,r->body,r->size+1); out->size=r->size; out->status=r->status; out->has_csp=r->has_csp;
     return 0;
+}
+
+int web_session_resource(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,const int *cancel,web_response_t *out) {
+    return get_resource(s,base,url,kind,cancel,0,out);
+}
+int web_session_cached(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,web_response_t *out) {
+    return get_resource(s,base,url,kind,NULL,1,out);
 }

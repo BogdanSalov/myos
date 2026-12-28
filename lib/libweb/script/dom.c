@@ -17,7 +17,7 @@ static web_script_t *state(JSContext *ctx) { return JS_GetContextOpaque(ctx); }
 static lxb_dom_node_t *node(JSContext *ctx,JSValueConst self) {
     return JS_GetOpaque2(ctx,self,node_class);
 }
-static JSValue wrap(JSContext *ctx,lxb_dom_node_t *n) {
+JSValue web_dom_wrap(JSContext *ctx,lxb_dom_node_t *n) {
     if(!n) return JS_NULL;
     web_script_t *s=state(ctx);
     for(size_t i=0;i<s->count;i++) if(s->wrappers[i].node==n) return JS_DupValue(ctx,s->wrappers[i].value);
@@ -41,20 +41,20 @@ static int structural(lxb_dom_node_t *n) {
 }
 static JSValue body(JSContext *ctx,JSValueConst self) {
     if(!node(ctx,self)) return JS_EXCEPTION;
-    return wrap(ctx,lxb_dom_interface_node(lxb_html_document_body_element(state(ctx)->dom)));
+    return web_dom_wrap(ctx,lxb_dom_interface_node(lxb_html_document_body_element(state(ctx)->dom)));
 }
 static JSValue root(JSContext *ctx,JSValueConst self) {
     if(!node(ctx,self)) return JS_EXCEPTION;
-    return wrap(ctx,lxb_dom_interface_node(state(ctx)->dom->dom_document.element));
+    return web_dom_wrap(ctx,lxb_dom_interface_node(state(ctx)->dom->dom_document.element));
 }
 static JSValue parent(JSContext *ctx,JSValueConst self) {
-    lxb_dom_node_t *n=node(ctx,self); return n?wrap(ctx,n->parent):JS_EXCEPTION;
+    lxb_dom_node_t *n=node(ctx,self); return n?web_dom_wrap(ctx,n->parent):JS_EXCEPTION;
 }
 static JSValue first_child(JSContext *ctx,JSValueConst self) {
-    lxb_dom_node_t *n=node(ctx,self); return n?wrap(ctx,n->first_child):JS_EXCEPTION;
+    lxb_dom_node_t *n=node(ctx,self); return n?web_dom_wrap(ctx,n->first_child):JS_EXCEPTION;
 }
 static JSValue next_sibling(JSContext *ctx,JSValueConst self) {
-    lxb_dom_node_t *n=node(ctx,self); return n?wrap(ctx,n->next):JS_EXCEPTION;
+    lxb_dom_node_t *n=node(ctx,self); return n?web_dom_wrap(ctx,n->next):JS_EXCEPTION;
 }
 static JSValue node_type(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?JS_NewInt32(ctx,n->type):JS_EXCEPTION;
@@ -113,7 +113,7 @@ static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
     lxb_dom_node_t *n=text?lxb_dom_interface_node(lxb_dom_document_create_text_node(doc,(const lxb_char_t *)v,len)):
         lxb_dom_interface_node(lxb_dom_document_create_element(doc,(const lxb_char_t *)v,len,NULL));
     JS_FreeCString(ctx,v);
-    return n?wrap(ctx,n):JS_ThrowInternalError(ctx,"node creation failed");
+    return n?web_dom_wrap(ctx,n):JS_ThrowInternalError(ctx,"node creation failed");
 }
 static JSValue create_element(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,0);
@@ -180,7 +180,7 @@ static JSValue by_id(JSContext *ctx,JSValueConst self,int argc,JSValueConst *arg
         while(n!=root && !n->next) n=n->parent;
         n=n==root?NULL:n->next;
     }
-    JS_FreeCString(ctx,id); return wrap(ctx,found);
+    JS_FreeCString(ctx,id); return web_dom_wrap(ctx,found);
 }
 typedef struct { lxb_dom_node_t *nodes[512]; unsigned count; } found_t;
 static lxb_status_t found(lxb_dom_node_t *n,lxb_css_selector_specificity_t spec,void *ctx) {
@@ -223,11 +223,11 @@ done:
     if(m) lxb_css_memory_destroy(m,true);
     JS_FreeCString(ctx,v);
     if(!ok) return JS_ThrowTypeError(ctx,"invalid or unsupported selector");
-    if(!all) return wrap(ctx,f.count?f.nodes[0]:NULL);
+    if(!all) return web_dom_wrap(ctx,f.count?f.nodes[0]:NULL);
     out=JS_NewArray(ctx);
     if(JS_IsException(out)) return out;
     for(unsigned i=0;i<f.count;i++) {
-        JSValue val=wrap(ctx,f.nodes[i]);
+        JSValue val=web_dom_wrap(ctx,f.nodes[i]);
         if(JS_IsException(val) || JS_SetPropertyUint32(ctx,out,i,val)<0) { JS_FreeValue(ctx,out); return JS_EXCEPTION; }
     }
     return out;
@@ -257,7 +257,7 @@ int web_dom_install(web_script_t *s) {
     if(JS_SetPropertyFunctionList(ctx,proto,methods,sizeof(methods)/sizeof(methods[0]))<0) { JS_FreeValue(ctx,proto); return -1; }
     JS_SetClassProto(ctx,node_class,proto);
     JSValue global=JS_GetGlobalObject(ctx);
-    JSValue document=wrap(ctx,lxb_dom_interface_node(s->dom));
+    JSValue document=web_dom_wrap(ctx,lxb_dom_interface_node(s->dom));
     int rc=-1;
     if(JS_IsException(document)) goto done;
     if(JS_SetPropertyStr(ctx,global,"document",document)<0 ||

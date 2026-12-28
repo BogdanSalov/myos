@@ -59,6 +59,7 @@ typedef struct {
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;
+    void *event_node; /* borrowed DOM node, valid for page lifetime */
 } web_block_t;
 
 typedef struct web_document web_document_t;
@@ -86,6 +87,13 @@ int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,w
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
+/* Poll on the owning thread, only after the document loader has joined.
+ * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
+int web_page_tick(web_page_t *,web_session_t *);
+int web_page_has_script(const web_page_t *);
+/* Dispatch a click, returning 1 when the default action was prevented. */
+int web_page_click(web_page_t *,size_t block);
+int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);
 void web_page_free(web_page_t *);
 
 typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;
