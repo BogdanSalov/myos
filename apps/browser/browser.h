@@ -1,0 +1,38 @@
+#ifndef MYOS_BROWSER_INTERNAL_H
+#define MYOS_BROWSER_INTERNAL_H
+#include <web.h>
+#include <pthread.h>
+
+#define HISTORY_MAX 32
+#define TAB_MAX 8
+
+typedef struct { char *location; int local; } history_entry_t;
+typedef struct {
+    web_page_t page;
+    web_layout_t layout;
+    history_entry_t history[HISTORY_MAX];
+    int count, current, offset, zoom, selected;
+    char label[64], status[256];
+} browser_tab_t;
+
+browser_tab_t *tab_create(void);
+void tab_destroy(browser_tab_t *);
+int tab_commit(browser_tab_t *, const char *location, int local, int history_index);
+const history_entry_t *tab_location(const browser_tab_t *);
+
+typedef struct {
+    pthread_t thread;
+    browser_tab_t *tab;
+    char *location, *effective;
+    int local, index, cancel, finished, active, success;
+    web_page_t page;
+    char error[256];
+    long status;
+} browser_job_t;
+
+int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index);
+int job_finished(const browser_job_t *);
+void job_cancel(browser_job_t *);
+void job_join(browser_job_t *);
+void job_clear(browser_job_t *);
+#endif
