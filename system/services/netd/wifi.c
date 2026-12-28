@@ -89,8 +89,8 @@ static int joining(uint32_t state) {
 }
 
 static int supported(uint8_t security) {
-    return (security & WIFI_SECURITY_WPA2) &&
-           !(security & (WIFI_SECURITY_WEP | WIFI_SECURITY_UNKNOWN));
+    return security == 0U || ((security & WIFI_SECURITY_WPA2) &&
+           !(security & (WIFI_SECURITY_WEP | WIFI_SECURITY_UNKNOWN)));
 }
 
 static int valid_passphrase(const uint8_t *text, size_t length) {
@@ -306,9 +306,10 @@ int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
         }
         n->bss_count++;
         /* The join picks the strongest supported BSS: show that one. */
-        int better = supported(r.security) > supported(n->security) ||
-                     (supported(r.security) == supported(n->security) &&
-                      r.rssi_dbm > n->rssi_dbm);
+        /* Prefer protected supported BSSes over open namesakes. */
+        int rank = supported(r.security) ? (r.security ? 2 : 1) : 0;
+        int old_rank = supported(n->security) ? (n->security ? 2 : 1) : 0;
+        int better = rank > old_rank || (rank == old_rank && r.rssi_dbm > n->rssi_dbm);
         if(n->bss_count == 1 || better) {
             n->security = r.security;
             n->rssi_dbm = r.rssi_dbm;
@@ -349,13 +350,13 @@ int wifi_state(uint32_t flags, netd_wifi_state_t *out) {
 }
 
 /* Strongest supported BSS with this SSID in the list: its index, or -errno */
-static int find_bss(const uint8_t *ssid, size_t length) {
+static int find_bss(const uint8_t *ssid, size_t length, int want_open) {
     int found = -1, unsupported = 0;
     for(uint32_t i = 0; i < result_count; i++) {
         const wifi_scan_result_t *r = &results[i];
         if(!r->valid || !same_ssid(r->ssid, r->ssid_length, ssid, length))
             continue;
-        if(!supported(r->security))
+        if(!supported(r->security) || (r->security == 0U) != want_open)
             unsupported = 1;
         else if(found < 0 || r->rssi_dbm > results[found].rssi_dbm)
             found = (int) i;
@@ -386,7 +387,7 @@ static int start_scan(void) {
 
 /* The network of pending, from the driver's list as it is now */
 static int join_pending(void) {
-    int bss = find_bss(pending.ssid, pending.ssid_length);
+    int bss = find_bss(pending.ssid, pending.ssid_length, pending.passphrase_length == 0);
     if(bss < 0)
         return bss;
     leave_current();
@@ -431,10 +432,10 @@ int wifi_join(const netd_wifi_join_t *request) {
     size_t pass_length = request->passphrase_length;
     if(pass_length == 0) {
         saved_network_t *known = find_saved(request->ssid, request->ssid_length);
-        if(known == NULL)
-            return -EINVAL;
-        passphrase = known->passphrase;
-        pass_length = known->passphrase_length;
+        if(known != NULL) {
+            passphrase = known->passphrase;
+            pass_length = known->passphrase_length;
+        }
     } else if(!valid_passphrase(request->passphrase, pass_length)) {
         return -EINVAL;
     }
@@ -447,7 +448,7 @@ int wifi_join(const netd_wifi_join_t *request) {
      * made anew (or there is none) the join waits for it. */
     int wait = st.scan.state != WIFI_SCAN_COMPLETE;
     if(list_time) {
-        int bss = find_bss(request->ssid, request->ssid_length);
+        int bss = find_bss(request->ssid, request->ssid_length, pass_length == 0);
         if(bss < 0)
             return bss;
     }
@@ -455,7 +456,7 @@ int wifi_join(const netd_wifi_join_t *request) {
         return error;
 
     set_pending(request->ssid, request->ssid_length, passphrase, pass_length,
-                (request->flags & NETD_WIFI_JOIN_SAVE) != 0);
+                pass_length != 0 && (request->flags & NETD_WIFI_JOIN_SAVE) != 0);
     if(wait) {
         notify_connect();
     } else if((error = join_pending()) < 0) {
@@ -621,7 +622,7 @@ static saved_network_t *best_saved(mx_time_t now) {
     for(uint32_t i = 0; i < saved_count; i++) {
         if(saved[i].retry_at > now)
             continue;
-        int bss = find_bss(saved[i].ssid, saved[i].ssid_length);
+        int bss = find_bss(saved[i].ssid, saved[i].ssid_length, 0);
         if(bss >= 0 && (best == NULL || results[bss].rssi_dbm > best_rssi)) {
             best = &saved[i];
             best_rssi = results[bss].rssi_dbm;

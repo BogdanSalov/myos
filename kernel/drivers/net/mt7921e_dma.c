@@ -869,6 +869,9 @@ enum mt7921e_rx_packet_type mt7921e_rx_packet_type(const void *packet, size_t le
 int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
                       size_t *frame_length, int8_t *rssi_dbm, uint8_t *channel,
                       mt7921e_dma_rx_security_t *security) {
+    if(!mpdu || !frame_length || !rssi_dbm || !channel)
+        return -1;
+    *mpdu = NULL;
     *frame_length = 0;
     *rssi_dbm = -127;
     *channel = 0;
@@ -954,10 +957,12 @@ int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
         return -1;
     }
 
+    if(received - offset < 24U)
+        return -1;
     *channel = (uint8_t)((rxd3 >> 8) & 0xffU);
     *mpdu = raw + offset;
     *frame_length = received - offset;
-    return *frame_length >= 24U ? 1 : -1;
+    return 1;
 }
 
 int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,

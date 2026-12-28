@@ -532,7 +532,10 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                      */
                     const mt7921e_mcu_rxd_t *rxd =
                         (const mt7921e_mcu_rxd_t *) rx_packet;
-                    if(rxd->sequence != sequence) {
+                    if(rxd->sequence != sequence ||
+                       (!(rxd->option & (1U << 2)) &&
+                        (rxd->event_id == 0x0dU ||
+                         rxd->event_id == MCU_EVENT_BSS_BEACON_LOSS))) {
                         mcu_event_enqueue(rx_packet, received);
                     } else if(command == 0x10U || command == 0x07U) {
                         if(response_capacity < 1U) {
@@ -553,7 +556,12 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
                 } else {
                     mt7921e_mcu_event_t event;
                     if(mt7921e_mcu_decode_event(rx_packet, received, &event) == 0) {
-                        if(mcu_is_legacy_scan_done(rx_packet, &event) || event.sequence != sequence) {
+                        const mt7921e_mcu_rxd_t *rxd =
+                            (const mt7921e_mcu_rxd_t *)rx_packet;
+                        if(mcu_is_legacy_scan_done(rx_packet, &event) ||
+                           (!(rxd->option & (1U << 2)) &&
+                            event.event_id == MCU_EVENT_BSS_BEACON_LOSS) ||
+                           event.sequence != sequence) {
                             mcu_event_enqueue(rx_packet, received);
                         } else if(unified) {
                             if(event.event_id != 0x01U || event.payload_length < 8U ||
@@ -593,6 +601,7 @@ static int mcu_send_internal(uint8_t command, uint8_t ext_command,
     }
 
     failure = "timed out";
+    result = -1;
 out:
     if(!tx_completed && mt7921e_dma_tx_reclaim(0) != 0)
         tx_completed = 1;

@@ -26,8 +26,8 @@
 
 static spinlock_t bss_lock = SPINLOCK_INIT("mt7921e bss");
 static mt7921e_scan_result_t bss_table[MT7921E_BSS_TABLE_SIZE];
-static uint32_t bss_age[MT7921E_BSS_TABLE_SIZE];
-static uint32_t bss_clock;
+static uint64_t bss_age[MT7921E_BSS_TABLE_SIZE];
+static uint64_t bss_clock;
 static uint32_t bss_entries;
 
 static uint16_t get_le16(const uint8_t *p) {
@@ -43,12 +43,12 @@ static int suite_is(const uint8_t *suite, uint8_t oui0, uint8_t oui1,
 /* Parse the AKM list in an RSN or WPA information element. */
 static void parse_security_suites(const uint8_t *data, size_t length,
                                   int wpa2, uint8_t *security) {
-    if(length < 2U + 4U + 2U)
+    if(length < 2U + 4U + 2U || get_le16(data) != 1U)
         return;
     size_t pos = 2U + 4U; /* version and group cipher */
     uint16_t pairwise_count = get_le16(data + pos);
     pos += 2U;
-    if(pairwise_count > (length - pos) / 4U)
+    if(pairwise_count == 0U || pairwise_count > (length - pos) / 4U)
         return;
     pos += (size_t) pairwise_count * 4U;
     if(length - pos < 2U)
@@ -197,7 +197,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
     uint64_t flags = spin_lock_irqsave(&bss_lock);
     int slot = -1;
     int free_slot = -1;
-    uint32_t oldest_age = 0xffffffffU;
+    uint64_t oldest_age = ~(uint64_t)0;
     int oldest_slot = 0;
     for(unsigned i = 0; i < MT7921E_BSS_TABLE_SIZE; i++) {
         if(bss_table[i].valid &&
@@ -212,21 +212,22 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             oldest_slot = (int) i;
         }
     }
-    if(slot < 0)
+    /* Only merge metadata from the same BSSID. An evicted slot is a
+     * completely new network, regardless of its old SSID or RSSI. */
+    int same_bss = slot >= 0;
+    if(!same_bss)
         slot = free_slot >= 0 ? free_slot : oldest_slot;
-    if(!bss_table[slot].valid && bss_entries < MT7921E_BSS_TABLE_SIZE)
+    if(!bss_table[slot].valid)
         bss_entries++;
 
-    /* A frame without legacy rates may follow one that supplied them. */
-    if(bss_table[slot].valid && memcmp(bss_table[slot].bssid, result.bssid, 6) == 0 &&
-       !result.supported_rates_length) {
+    if(same_bss && !result.supported_rates_length) {
         result.supported_rates_length = bss_table[slot].supported_rates_length;
         memcpy(result.supported_rates, bss_table[slot].supported_rates,
                sizeof(result.supported_rates));
     }
 
     /* Keep the freshest metadata, but do not replace a stronger RSSI sample. */
-    if(!bss_table[slot].valid) {
+    if(!same_bss) {
         bss_table[slot] = result;
     } else {
         if(result.rssi_dbm >= bss_table[slot].rssi_dbm) {

@@ -12,7 +12,7 @@ static void usage(void) {
         "  wifi list                    list the latest scan results\n"
         "  wifi status                  show connection status\n"
         "  wifi connect <SSID> [[--password] <passphrase>] [--channel N]\n"
-        "                               (no passphrase: the saved one; a new one is saved)\n"
+        "                               (open network or saved passphrase; new passwords are saved)\n"
         "  wifi saved                   list the networks with a saved passphrase\n"
         "  wifi forget <SSID>           drop the saved passphrase\n"
         "  wifi disconnect              disconnect from the current network\n");
@@ -228,12 +228,14 @@ typedef struct {
     size_t ssid_len;
     int channel;
     int selected;
+    int want_open;
 } pick_t;
 
 static int pick_channel(const wifi_scan_result_t *result, void *data) {
     pick_t *p = data;
     if(result->channel == p->channel && result->ssid_length == p->ssid_len &&
-       memcmp(result->ssid, p->ssid, p->ssid_len) == 0) {
+       memcmp(result->ssid, p->ssid, p->ssid_len) == 0 &&
+       (result->security == 0U) == p->want_open) {
         p->selected = (int) result->index;
         return 1;
     }
@@ -271,10 +273,10 @@ static int connect_network(netd_client_t *client, const char *ssid,
 
     if(channel) {
         /* Join one channel's BSS by scan index (the network is not saved). */
-        pick_t pick = {ssid, ssid_len, channel, -1};
+        pick_t pick = {ssid, ssid_len, channel, -1, pass_len == 0};
         if(each_result(client, pick_channel, &pick) < 0)
             return 1;
-        if(pick.selected < 0 || pass_len < NETD_WIFI_PASSPHRASE_MIN) {
+        if(pick.selected < 0 || (pass_len && pass_len < NETD_WIFI_PASSPHRASE_MIN)) {
             fprintf(stderr, pick.selected < 0 ?
                     "wifi: network not found on that channel; run 'wifi scan'\n" :
                     "wifi: WPA2 passphrase must contain at least 8 bytes\n");
@@ -284,7 +286,8 @@ static int connect_network(netd_client_t *client, const char *ssid,
         memset(&request, 0, sizeof(request));
         request.index = (uint32_t) pick.selected;
         request.passphrase_length = (uint8_t) pass_len;
-        memcpy(request.passphrase, password, pass_len);
+        if(pass_len)
+            memcpy(request.passphrase, password, pass_len);
         mx_status_t st = netd_client_wifi_connect_bss(client, &request);
         memset(&request, 0, sizeof(request));
         if(report_status("start connection", st))
@@ -300,7 +303,7 @@ static int connect_network(netd_client_t *client, const char *ssid,
         case MX_OK: break;
         case -EBUSY: fprintf(stderr, "wifi: the adapter is busy\n"); return 1;
         case -ENOENT: fprintf(stderr, "wifi: network not found in the latest scan; run 'wifi scan'\n"); return 1;
-        case -EOPNOTSUPP: fprintf(stderr, "wifi: connecting currently requires WPA2-PSK\n"); return 1;
+        case -EOPNOTSUPP: fprintf(stderr, "wifi: no matching open or WPA2-PSK network for these credentials\n"); return 1;
         case -EACCES: fprintf(stderr, "wifi: the channel does not allow joining in the current regulatory profile\n"); return 1;
         case -EINVAL:
             if(!pass_len) {
