@@ -20,7 +20,7 @@ static int overlaps(const amd_gart_plan_t *p, uint32_t low, uint32_t high, unsig
 }
 
 int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *p, const amd_hub_state_t *s) {
-    if(!p || !p->valid || !s || !s->apertures_valid)
+    if(!p || !p->valid || p->start > p->end || !s || !s->apertures_valid)
         return 0;
     return !overlaps(p, s->agp_bot & 0xffffffU, s->agp_top & 0xffffffU, 24) &&
            !overlaps(p, s->sys_low & 0x3fffffffU, s->sys_high & 0x3fffffffU, 18);

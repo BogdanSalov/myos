@@ -21,7 +21,8 @@ int amd_gmc_decode(uint32_t base, uint32_t top, uint32_t offset, amd_gmc_layout_
 }
 
 void amd_gmc_v9_discover(amd_gpu_t *gpu) {
-    if(gpu->asic->device != 0x164c)
+    gpu->gmc = (amd_gmc_layout_t) {0};
+    if(gpu->asic->device != AMD_DEVICE_LUCIENNE)
         return;
     uint32_t base, top, offset;
     amd_gmc_layout_t layout;

@@ -6,7 +6,7 @@
  * or VMID0. Restore all six original values even after a failed write/read. */
 enum amd_hw_status amd_hub_root_test(amd_gpu_t *gpu, const amd_hub_regs_t *h) {
     const amd_gart_plan_t *p = &gpu->gart_plan;
-    if(!p->valid)
+    if(!p->valid || gpu->hw_unsafe)
         return AMD_HW_UNAVAILABLE;
     uint32_t ctrl;
     if(amd_soc15_read(gpu, h->base, h->context0 + AMD_TEST_VMID, &ctrl) < 0 ||
@@ -21,8 +21,14 @@ enum amd_hw_status amd_hub_root_test(amd_gpu_t *gpu, const amd_hub_regs_t *h) {
         (uint32_t)(p->start >> 12), (uint32_t)(p->start >> 44),
         (uint32_t)(p->end >> 12), (uint32_t)(p->end >> 44) };
     for(unsigned i = 0; i < 6; i++)
-        if(amd_soc15_read(gpu, h->base, reg[i], &saved[i]) < 0)
+        if(amd_soc15_read(gpu, h->base, reg[i], &saved[i]) < 0 ||
+           ((i & 1U) && saved[i] == 0xffffffffU))
             return AMD_HW_UNAVAILABLE;
+    if(amd_soc15_read(gpu, h->base, h->context0 + AMD_TEST_VMID, &ctrl) < 0 ||
+       ctrl == 0xffffffffU)
+        return AMD_HW_UNAVAILABLE;
+    if(ctrl & AMD_VM_CONTEXT_ENABLE)
+        return AMD_HW_BUSY;
     unsigned attempted = 0;
     enum amd_hw_status result = AMD_HW_READY;
     dma_wmb();

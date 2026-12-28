@@ -13,11 +13,13 @@ void amd_hub_snapshot(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t
             s->enabled_mask |= 1U << i;
     }
     unsigned n = AMD_TEST_VMID * 2U;
-    if(read_reg(gpu, hub, hub->pt_base0 + n, &s->base_lo) < 0 ||
+    /* Low halves may legitimately equal all ones. High halves and context
+     * control are checked separately to distinguish an absent MMIO block. */
+    if(amd_soc15_read(gpu, hub->base, hub->pt_base0 + n, &s->base_lo) < 0 ||
        read_reg(gpu, hub, hub->pt_base0 + n + 1, &s->base_hi) < 0 ||
-       read_reg(gpu, hub, hub->pt_start0 + n, &s->start_lo) < 0 ||
+       amd_soc15_read(gpu, hub->base, hub->pt_start0 + n, &s->start_lo) < 0 ||
        read_reg(gpu, hub, hub->pt_start0 + n + 1, &s->start_hi) < 0 ||
-       read_reg(gpu, hub, hub->pt_end0 + n, &s->end_lo) < 0 ||
+       amd_soc15_read(gpu, hub->base, hub->pt_end0 + n, &s->end_lo) < 0 ||
        read_reg(gpu, hub, hub->pt_end0 + n + 1, &s->end_hi) < 0)
         return;
     s->state = s->enabled_mask & (1U << AMD_TEST_VMID) ? AMD_HW_BUSY : AMD_HW_READY;

@@ -22,6 +22,8 @@ static int write32(amd_gpu_t *g, const amd_hub_regs_t *h, uint32_t reg, uint32_t
  * during the single-threaded boot diagnostic. Never touch its range registers. */
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h) {
     uint32_t lo, hi, v, req;
+    if(g->hw_unsafe)
+        return AMD_HW_UNAVAILABLE;
     if(amd_tlb_request(AMD_TEST_VMID, &req) < 0 ||
        read32(g, h, h->range17, &lo) < 0 ||
        read32(g, h, h->range17 + 1, &hi) < 0 ||
