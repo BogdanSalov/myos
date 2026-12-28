@@ -144,3 +144,5 @@ hang hardware; use amdgpu=off if required.
 Register references: Linux v6.12 gfxhub_v1_0.c, mmhub_v1_0.c,
 gmc_v9_0.c (engine 17 and semaphore), gc_9_0_offset.h,
 mmhub_1_0_offset.h, osssys_4_0_offset.h, mp_10_0_offset.h, psp_v10_0.c.
+
+The host test script includes mock MMIO tests for engine 17 request encoding, ACK timeout, MMHUB semaphore acquisition/release, and refusing active contexts or unavailable registers. They are not a physical hardware test.

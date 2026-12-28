@@ -22,3 +22,12 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/ih_v4.c" "$amd/gmc_v9.c" "$amd/vram.c" -o "$tmp/amd-memory"
 "$tmp/amd-memory" || { echo "AMD GPU resource test failed at line $?"; exit 1; }
 echo "AMD GPU resource tests passed"
+
+# MMIO is mocked: verify request/ACK, semaphore release and refusal paths.
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-hw-test.c "$amd/tlb.c" "$amd/gfxhub_v1.c" "$amd/mmhub_v1.c" \
+    -o "$tmp/amd-hw"
+"$tmp/amd-hw" || { echo "AMD GPU MMIO test failed at line $?"; exit 1; }
+echo "AMD GPU mock MMIO tests passed"
