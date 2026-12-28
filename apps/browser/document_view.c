@@ -1,0 +1,108 @@
+/* Document viewport: paint the engine's fragments, not HTML. */
+#include "browser.h"
+#include <gui_text.h>
+#include <input.h>
+#include <string.h>
+
+#define PAD 12
+#define TRACK 6
+
+static int limit(browser_view_t *v) {
+    if(!v->tab) return 0;
+    int h=v->widget.bounds.h-2*PAD;
+    if(h<1) h=1;
+    int max=v->tab->layout.height-h;
+    return max>0?max:0;
+}
+void browser_view_scroll(browser_view_t *v,int64_t delta) {
+    if(!v->tab) return;
+    int max=limit(v);
+    int64_t next=(int64_t)v->tab->offset+delta;
+    int offset=next<0?0:next>max?max:(int)next;
+    if(offset!=v->tab->offset) {
+        v->tab->offset=offset; gui_widget_invalidate(&v->widget);
+    }
+}
+void browser_view_set(browser_view_t *v,browser_tab_t *tab) {
+    v->tab=tab; browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
+}
+static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned state) {
+    (void)state;
+    browser_view_t *v=(browser_view_t *)widget;
+    browser_tab_t *t=v->tab;
+    if(!t || b.w<=0 || b.h<=0) return;
+    gui_render_fill(r,b,t->page.background);
+    gui_rect_t saved=r->clip;
+    gui_rect_t content={b.x+PAD,b.y+PAD,b.w-2*PAD-TRACK,b.h-2*PAD};
+    if(content.w<=0 || content.h<=0) return;
+    r->clip=gui_render_intersect(saved,content);
+    for(size_t i=0;i<t->layout.count;i++) {
+        const web_line_t *f=&t->layout.lines[i];
+        int y=content.y+f->y-t->offset;
+        if(y+f->h<=r->clip.y || y>=r->clip.y+r->clip.h) continue;
+        const web_block_t *block=&t->page.blocks[f->block];
+        gui_rect_t box={content.x+f->x,y,f->w,f->h};
+        if(block->background!=WEB_TRANSPARENT) gui_render_fill(r,box,block->background);
+        if(block->pixels.rgba) {
+            gui_render_image(r,box,block->pixels.rgba,block->pixels.width,
+                             (gui_rect_t){0,0,block->pixels.width,block->pixels.height});
+            continue;
+        }
+        char text[256];
+        if(!f->length || f->length>=sizeof(text)) continue;
+        memcpy(text,block->text+f->start,f->length); text[f->length]=0;
+        int scale=block->scale*t->zoom;
+        gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
+        if(block->href) gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-2,box.w,1},block->color);
+    }
+    r->clip=saved;
+    int max=limit(v);
+    if(max && b.h>2*PAD) {
+        int track=b.h-2*PAD;
+        int thumb=(int)((int64_t)track*track/(track+max));
+        if(thumb<12) thumb=track<12?track:12;
+        int top=(int)((int64_t)(track-thumb)*t->offset/max);
+        gui_render_fill(r,(gui_rect_t){b.x+b.w-TRACK,b.y+PAD,TRACK-2,track},0xdce2e9);
+        gui_render_fill(r,(gui_rect_t){b.x+b.w-TRACK,b.y+PAD+top,TRACK-2,thumb},0x8796a8);
+    }
+}
+static int event(gui_widget_t *widget,const gui_event_t *e) {
+    browser_view_t *v=(browser_view_t *)widget;
+    if(!v->tab) return 0;
+    if(e->type==GUI_WHEEL) { browser_view_scroll(v,-(int64_t)e->value*48); return 1; }
+    if(e->type==GUI_KEY && e->value && !(e->mods&(INPUT_MOD_CTRL|INPUT_MOD_ALT))) {
+        int step=widget->bounds.h-2*PAD;
+        if(step<1) step=1;
+        switch(e->code) {
+        case KC_PAGEDOWN: browser_view_scroll(v,step); return 1;
+        case KC_PAGEUP: browser_view_scroll(v,-step); return 1;
+        case KC_DOWN: browser_view_scroll(v,48); return 1;
+        case KC_UP: browser_view_scroll(v,-48); return 1;
+        case KC_HOME: browser_view_scroll(v,-(int64_t)v->tab->offset); return 1;
+        case KC_END: browser_view_scroll(v,limit(v)); return 1;
+        }
+    }
+    if(e->type==GUI_BUTTON && e->code==BTN_LEFT) {
+        if(e->value) return 1;
+        gui_rect_t b=gui_widget_window_bounds(widget);
+        int x=e->x-b.x-PAD,y=e->y-b.y-PAD;
+        if(x>=0 && x<b.w-2*PAD-TRACK && y>=0 && y<b.h-2*PAD) {
+            y+=v->tab->offset;
+            for(size_t i=0;i<v->tab->layout.count;i++) {
+                const web_line_t *f=&v->tab->layout.lines[i];
+                if(x>=f->x && x<f->x+f->w && y>=f->y && y<f->y+f->h) {
+                    const char *url=v->tab->page.blocks[f->block].href;
+                    if(url && v->navigate) v->navigate(url);
+                    break;
+                }
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+void browser_view_init(browser_view_t *v,void (*navigate)(const char *)) {
+    static const gui_widget_ops_t ops={.paint=paint,.event=event,.focusable=1,.ignores_state=1};
+    *v=(browser_view_t){.navigate=navigate};
+    gui_widget_init(&v->widget,&ops,(gui_rect_t){0});
+}

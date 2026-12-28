@@ -29,6 +29,10 @@ static int local_read(browser_job_t *j, web_response_t *r) {
     /* No file:// base: local documents cannot request arbitrary local resources. */
     return 0;
 }
+static int load_resource(const char *base,const char *url,void *ctx,web_response_t *r) {
+    browser_job_t *j=ctx;
+    return web_fetch_resource(base,url,&j->cancel,r);
+}
 static void *load(void *arg) {
     browser_job_t *j = arg;
     web_response_t r = {0};
@@ -36,7 +40,7 @@ static void *load(void *arg) {
     if(rc) {
         if(!j->error[0]) snprintf(j->error, sizeof(j->error), "%s", r.error[0] ? r.error : "Read failed");
     } else if(!__atomic_load_n(&j->cancel, __ATOMIC_ACQUIRE)) {
-        if(web_parse(&r, &j->page)) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
+        if(web_parse_resources(&r,j->local?NULL:load_resource,j,&j->page)) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
         else {
             j->effective = strdup(j->local ? j->location : r.url);
             j->status = r.status;

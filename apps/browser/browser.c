@@ -26,7 +26,7 @@ static gui_menubar_t menu;
 static gui_tabs_t tabs;
 static gui_text_field_t address;
 static gui_button_t back_button, forward_button, reload_button, stop_button, go_button, new_button;
-static gui_list_view_t view;
+static browser_view_t view;
 static gui_image_t picture;
 static gui_label_t status_label;
 static char address_text[WEB_URL_MAX+1];
@@ -65,28 +65,18 @@ static int measure(const char *s, int scale, void *ctx) {
     browser_tab_t *t = ctx;
     return gui_text_width_shaped(s, scale*t->zoom);
 }
-static void update_list(void) {
-    browser_tab_t *t = tab();
-    int row_height = 34*t->zoom;
-    int old_count=view.count, old_offset=view.offset, old_selected=view.selected, old_height=view.row_height;
-    view.row_height = row_height;
-    gui_list_view_update(&view, (int)t->layout.count, t->offset, t->selected);
-    t->offset = view.offset;
-    if(old_count!=view.count || old_offset!=view.offset || old_selected!=view.selected || old_height!=row_height)
-        gui_widget_invalidate(&view.widget);
-}
 static void reflow(void) {
     browser_tab_t *t = tab();
-    int width = win->canvas.width-32;
+    int width = win->canvas.width-30;
     if(width < 1) width = 1;
     web_layout_free(&t->layout);
-    if(web_layout(&t->page, width, measure, t, &t->layout)) status("Cannot lay out document");
+    if(web_layout_zoom(&t->page, width, t->zoom, measure, t, &t->layout)) status("Cannot lay out document");
     t->selected = -1;
     last_width = win->canvas.width;
     picture.rgba=t->page.image.rgba; picture.width=t->page.image.width; picture.height=t->page.image.height;
     gui_widget_set_hidden(&picture.widget,!picture.rgba); gui_widget_set_hidden(&view.widget,!!picture.rgba);
     gui_widget_invalidate(&picture.widget); gui_widget_invalidate(&view.widget);
-    update_list();
+    browser_view_set(&view,t);
 }
 static void sync_buttons(void) {
     browser_tab_t *t = tab();
@@ -173,35 +163,12 @@ static void finish(void) {
         t->offset=0; t->selected=-1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
-        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s",job.status,t->page.truncated?" (truncated)":"");
+        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed);
     }
     job_clear(&job);
     gui_widget_invalidate(&tabs.widget); show_tab();
 }
-static void paint_row(gui_renderer_t *r, gui_rect_t b, int index, int selected) {
-    browser_tab_t *t=tab();
-    if(index<0 || (size_t)index>=t->layout.count) return;
-    web_line_t line=t->layout.lines[index];
-    web_block_t *block=&t->page.blocks[line.block];
-    char s[256]; size_t n=line.length;
-    if(n>=sizeof(s)) n=sizeof(s)-1;
-    memcpy(s,block->text+line.start,n); s[n]=0;
-    int scale=block->scale*t->zoom, y=b.y+(b.h-scale*16)/2;
-    if(selected) gui_render_fill(r,b,0xe3eefc);
-    if(b.w>30) gui_render_text_shaped(r,b.x+14,y,b.w-28,s,block->color,scale);
-    if(block->href && b.w>30) {
-        int w=gui_text_width_shaped(s,scale);
-        if(w>b.w-28) w=b.w-28;
-        if(w>0) gui_render_fill(r,(gui_rect_t){b.x+14,y+scale*15,w,1},block->color);
-    }
-}
-static void select_row(int index) {
-    browser_tab_t *t=tab();
-    if(index<0 || (size_t)index>=t->layout.count) return;
-    web_block_t *block=&t->page.blocks[t->layout.lines[index].block];
-    if(block->href) start(block->href,0,-1);
-    else { t->selected=index; update_list(); }
-}
+static void navigate_link(const char *url) { start(url,0,-1); }
 static void copy_document(void) {
     browser_tab_t *t=tab();
     size_t size=t->page.text_size+t->page.count;
@@ -211,7 +178,8 @@ static void copy_document(void) {
     size_t n=0;
     for(size_t i=0;i<t->page.count;i++) {
         size_t k=strlen(t->page.blocks[i].text);
-        memcpy(s+n,t->page.blocks[i].text,k); n+=k; s[n++]='\n';
+        if(i && t->page.blocks[i].break_before) s[n++]='\n';
+        memcpy(s+n,t->page.blocks[i].text,k); n+=k;
     }
     s[n]=0;
     if(gui_clipboard_set(s,n)) status("Cannot copy text"); else status("Document text copied");
@@ -259,18 +227,7 @@ static void draw(gui_window_t *w,gui_renderer_t *r) {
 static void event(const gui_event_t *e,void *unused) {
     (void)unused;
     if(e->type==GUI_CLOSE) done=1;
-    else if(e->type==GUI_WHEEL && e->y>=CONTENT) {
-        int64_t v=(int64_t)tab()->offset-(int64_t)e->value*3;
-        tab()->offset=v<0?0:v>WEB_LINE_MAX?(int)WEB_LINE_MAX:(int)v;
-        update_list();
-    } else if(e->type==GUI_KEY && e->value) {
-        if(e->code==KC_PAGEDOWN || e->code==KC_PAGEUP) {
-            int step=win->canvas.height/view.row_height;
-            tab()->offset+=e->code==KC_PAGEDOWN?step:-step;
-            if(tab()->offset<0) tab()->offset=0;
-            update_list();
-        }
-    }
+
 }
 static void place(gui_widget_t *w,gui_edge_t l,gui_edge_t t,gui_edge_t r,gui_edge_t b) {
     gui_widget_place(w,(gui_place_t){l,t,r,b}); gui_widget_attach(&widgets.root,w);
@@ -298,8 +255,7 @@ int main(int argc,char **argv) {
     place(&address.widget,GUI_START(192),GUI_START(TOOL+4),GUI_END(-52),GUI_START(CONTENT-4));
     gui_button_init(&go_button,(gui_rect_t){0},"Go",0x33465b,FG,0x536c87,go,NULL);
     place(&go_button.widget,GUI_END(-48),GUI_START(TOOL+4),GUI_END(-4),GUI_START(CONTENT-4));
-    gui_list_view_init(&view,34,paint_row,select_row);
-    view.stripe=BG; view.selection=0xe3eefc; view.scrollbar=1; view.track=0xe8edf3; view.thumb=0x8796a8;
+    browser_view_init(&view,navigate_link);
     place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
     gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
     place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
@@ -317,7 +273,7 @@ int main(int argc,char **argv) {
     if(!result) result=gui_app_add_window(&app,&window,&widgets,&renderer,draw,event,NULL,GUI_APP_AUTO_RESIZE);
     while(!result && !done) {
         finish();
-        if(last_width!=win->canvas.width) reflow(); else update_list();
+        if(last_width!=win->canvas.width) reflow(); else browser_view_scroll(&view,0);
         if(gui_app_step(&app,NULL,0,job.active?50:-1)<0) result=-1;
     }
     job_clear(&job); gui_app_remove_window(&window);

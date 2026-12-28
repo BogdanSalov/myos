@@ -2,6 +2,7 @@
 #define MYOS_BROWSER_INTERNAL_H
 #include <web.h>
 #include <pthread.h>
+#include <gui_widget.h>
 
 #define HISTORY_MAX 32
 #define TAB_MAX 8
@@ -14,6 +15,15 @@ typedef struct {
     int count, current, offset, zoom, selected;
     char label[64], status[256];
 } browser_tab_t;
+
+typedef struct {
+    gui_widget_t widget;
+    browser_tab_t *tab;
+    void (*navigate)(const char *);
+} browser_view_t;
+void browser_view_init(browser_view_t *,void (*navigate)(const char *));
+void browser_view_set(browser_view_t *,browser_tab_t *);
+void browser_view_scroll(browser_view_t *,int64_t delta);
 
 browser_tab_t *tab_create(void);
 void tab_destroy(browser_tab_t *);
