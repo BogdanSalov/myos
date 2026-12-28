@@ -116,6 +116,13 @@ void amd_gpu_firmware_init(void) {
                 printk(KERN_INFO "amdgpu: %s SDMA staging: %s\n",
                        gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
                 amd_hardware_inspect(gpu, test);
+                if(staged == 0 && gpu->gart_plan.valid &&
+                   gpu->hubs[0].root_test != AMD_HW_RESTORE_FAILED &&
+                   gpu->hubs[1].root_test != AMD_HW_RESTORE_FAILED) {
+                    int queued = amd_psp_queue_prepare(gpu);
+                    printk(KERN_INFO "amdgpu: PSP offline SDMA frame: %s\n",
+                           queued == 0 ? "prepared" : "unavailable");
+                }
                 continue;
             }
         }

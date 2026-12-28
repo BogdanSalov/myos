@@ -169,3 +169,13 @@ IH coherent ring allocation includes separate 32-bit read/write-pointer
 shadows; they remain CPU-owned until the hardware ring and MSI are enabled.
 References: Linux v6.12 amdgpu_gmc.c (pd_addr), amdgpu_ttm.c (PDE flags),
 gmc_v9_0.c (PDE conversion), amdgpu_gart.c (RAM table), amdgpu_ih.c.
+
+The offline PSP GPCOM queue uses a coherent 12 KiB allocation (ring, command,
+fence pages) and software GART mappings for those pages and the SDMA staging
+buffer. It serializes the SDMA0 LOAD_IP_FW command and a 64-byte ring frame
+using planned GPU VAs. These are not yet usable hardware addresses; no
+mailbox is written and the fence remains untouched. The payload is still
+only structurally validated, not authenticated. PSP ring creation, TMR
+setup and hardware submission remain unimplemented.
+Host tests cover root encoding, aperture collision, partial-write rollback,
+and PSP wire format. Reference: Linux v6.12 psp_gfx_if.h, amdgpu_psp.c.

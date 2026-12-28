@@ -60,6 +60,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "ih_writeback_prepared", gpu->ih.wptr_cpu != NULL);
     prop_flag(p, "gart_active", 0);
     prop_flag(p, "ih_active", 0);
+    prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_authenticated", 0);
     static const char *const hub_names[] = { "GFXHUB", "MMHUB" };
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {

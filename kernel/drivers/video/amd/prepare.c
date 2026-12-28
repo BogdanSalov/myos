@@ -36,6 +36,7 @@ fail:
 }
 
 void amd_release_resources(amd_gpu_t *gpu) {
+    amd_psp_queue_release(gpu);
     amd_psp_fini(&gpu->psp);
     amd_ih_fini(&gpu->ih);
     amd_gart_fini(&gpu->gart);

@@ -4,6 +4,7 @@
 #include <types.h>
 #include "amd_memory.h"
 #include "amd_hw.h"
+#include "amd_psp_queue.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DISPLAY_CLASS 0x03
@@ -60,6 +61,7 @@ typedef struct {
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
+    amd_psp_queue_t psp_queue;
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;
@@ -103,6 +105,8 @@ int amd_prepare_resources(amd_gpu_t *gpu);
 void amd_release_resources(amd_gpu_t *gpu);
 int amd_psp_stage_sdma(amd_gpu_t *gpu);
 void amd_psp_fini(amd_psp_staging_t *psp);
+int amd_psp_queue_prepare(amd_gpu_t *gpu);
+void amd_psp_queue_release(amd_gpu_t *gpu);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 
 /* Little-endian wire values: no alignment assumptions. Call only after bounds checks. */

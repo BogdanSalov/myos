@@ -31,3 +31,11 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -o "$tmp/amd-hw"
 "$tmp/amd-hw" || { echo "AMD GPU MMIO test failed at line $?"; exit 1; }
 echo "AMD GPU mock MMIO tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-root-test.c "$amd/gart_plan.c" "$amd/aperture.c" \
+    "$amd/vmhub_root.c" "$amd/gfxhub_v1.c" "$amd/psp_protocol.c" -o "$tmp/amd-root"
+"$tmp/amd-root" || { echo "AMD GPU root/PSP test failed at line $?"; exit 1; }
+echo "AMD GPU root/PSP tests passed"
