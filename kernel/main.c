@@ -16,6 +16,7 @@
 #include <boot_info.h>
 #include <drivers/acpi.h>
 #include <drivers/ahci.h>
+#include <drivers/amd_gpu.h>
 #include <drivers/block.h>
 #include <drivers/i8042.h>
 #include <drivers/intel_hda.h>
@@ -173,6 +174,8 @@ int kmain(int ok) {
     random_init();
     boot_step("pci_init");
     pci_init();
+    boot_step("amd_gpu_init");
+    amd_gpu_init();
     boot_step("intel_hda_init");
     intel_hda_init();
     boot_step("i8042_init (PS/2 keyboard and mouse)");
