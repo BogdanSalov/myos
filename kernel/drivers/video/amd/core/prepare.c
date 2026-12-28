@@ -45,6 +45,8 @@ void amd_release_resources(amd_gpu_t *gpu) {
         return; /* hardware state unknown; do not release referenced buffers */
     amd_sdma_release(gpu);
     if(gpu->hw_unsafe) return;
+    amd_tmr_release(gpu);
+    if(gpu->hw_unsafe) return;
     amd_psp_queue_release(gpu);
     amd_psp_fini(&gpu->psp);
     amd_ih_fini(&gpu->ih);

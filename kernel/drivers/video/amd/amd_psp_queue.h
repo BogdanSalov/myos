@@ -13,7 +13,9 @@ typedef struct {
     uint64_t dma, offset, fw_offset, fw_span;
     int ready;
     uint32_t sequence, next_wptr;
-    int submitted; /* only set after hardware publication */
+    int submitted; /* publication attempted, even if MMIO fails */
+    int inflight, completed;
+    uint32_t last_command, last_status;
 } amd_psp_queue_t;
 int amd_psp_encode_load(uint8_t *cmd, uint32_t size, uint64_t fw_va,
                          uint32_t fw_size, unsigned engine);
@@ -23,8 +25,18 @@ typedef struct {
     uint32_t status;
     uint64_t fw_addr;
     uint32_t tmr_size;
+    uint64_t attestation_va;
 } amd_psp_response_t;
 int amd_psp_encode_tmr(uint8_t *cmd,uint32_t size,uint64_t va,uint64_t pa,uint32_t bytes);
 int amd_psp_decode_response(const uint8_t *cmd,uint32_t size,amd_psp_response_t *out);
+typedef struct {
+    uint64_t offset, va, pa;
+    uint32_t bytes;
+    int reserved, setup_attempted, active;
+} amd_tmr_t;
+#define AMD_PSP_CMD_SETUP_TMR 5U
+#define AMD_PSP_CMD_LOAD_IP_FW 6U
+#define AMD_PSP_CMD_QUERY_ATTESTATION 15U
+int amd_psp_encode_query(uint8_t *cmd,uint32_t size);
 int amd_psp_frame_slot(uint32_t wptr,uint32_t *offset,uint32_t *next);
 #endif

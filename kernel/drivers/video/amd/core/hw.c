@@ -9,6 +9,7 @@ const char *amd_hw_status_name(enum amd_hw_status state) {
         case AMD_HW_TIMEOUT: return "timeout";
         case AMD_HW_RESTORE_FAILED: return "restore/release failed";
         case AMD_HW_SKIPPED: return "skipped";
+        case AMD_HW_REJECTED: return "firmware rejected";
         default: return "not checked";
     }
 }

@@ -80,7 +80,15 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "ih_fault", __atomic_load_n(&gpu->ih_hw.fault, __ATOMIC_ACQUIRE));
     prop_flag(p, "ih_stop_register_verified", __atomic_load_n(&gpu->ih_hw.stop_confirmed, __ATOMIC_ACQUIRE));
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
-    prop_flag(p, "psp_authenticated", 0);
+    prop_flag(p, "psp_command_completed", gpu->psp_queue.completed);
+    prop_hex(p, "psp_last_command", gpu->psp_queue.last_command);
+    prop_hex(p, "psp_last_status", gpu->psp_queue.last_status);
+    prop_text(p, "psp_command_result", "%s", amd_hw_status_name(gpu->psp_command_result));
+    prop_flag(p, "tmr_reserved", gpu->tmr.reserved);
+    prop_flag(p, "tmr_active", gpu->tmr.active);
+    prop_text(p, "tmr_result", "%s", amd_hw_status_name(gpu->tmr_result));
+    prop_text(p, "sdma_load_result", "%s", amd_hw_status_name(gpu->sdma_load_result));
+    prop_flag(p, "psp_authenticated", gpu->sdma_fw_loaded);
     prop_flag(p, "psp_ring_active", gpu->psp_hw.ring_active);
     prop_text(p, "psp_ring_result", "%s", amd_hw_status_name(gpu->psp_hw.ring_result));
     prop_flag(p, "sdma_hw_snapshot", gpu->sdma_hw.valid);

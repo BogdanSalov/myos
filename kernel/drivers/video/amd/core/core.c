@@ -118,6 +118,7 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0;
+    int psp_query = 0, psp_load = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
@@ -127,6 +128,8 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "sdma") == 0) sdma_prepare = 1;
         if(strcmp(arg, "gart") == 0) { sdma_prepare = 1; gart_start = 1; }
         if(strcmp(arg, "psp-ring") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; }
+        if(strcmp(arg, "psp-query") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_query = 1; }
+        if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -156,7 +159,8 @@ void amd_gpu_firmware_init(void) {
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
-                    if(gart_start && r == 0 && (!psp_start ||
+                    if(psp_load) gpu->tmr_result = amd_tmr_reserve(gpu)==0 ? AMD_HW_READY : AMD_HW_UNAVAILABLE;
+                    if(gart_start && r == 0 && (!psp_load || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
                         gpu->gart_activation = amd_gart_activate(gpu);
@@ -166,6 +170,14 @@ void amd_gpu_firmware_init(void) {
                             gpu->psp_hw.ring_result = amd_psp_ring_start(gpu);
                             printk(KERN_INFO "amdgpu: PSP GPCOM ring initialization: %s (no command submitted)\n",
                                    amd_hw_status_name(gpu->psp_hw.ring_result));
+                            if(gpu->psp_hw.ring_result == AMD_HW_READY && (psp_query || psp_load)) {
+                                gpu->psp_command_result=amd_psp_query(gpu);
+                                if(psp_load && gpu->psp_command_result==AMD_HW_READY) {
+                                    gpu->tmr_result=amd_tmr_setup(gpu);
+                                    if(gpu->tmr_result==AMD_HW_READY)
+                                        gpu->sdma_load_result=amd_psp_load_sdma(gpu);
+                                }
+                            }
                         }
                     }
                 }
