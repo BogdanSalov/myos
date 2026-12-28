@@ -22,9 +22,11 @@ void browser_view_scroll(browser_view_t *v,int64_t delta) {
     if(offset!=v->tab->offset) {
         v->tab->offset=offset; gui_widget_invalidate(&v->widget);
     }
+    browser_forms_position(v);
 }
 void browser_view_set(browser_view_t *v,browser_tab_t *tab) {
-    v->tab=tab; browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
+    if(v->tab!=tab) browser_forms_clear(v);
+    v->tab=tab; browser_forms_sync(v); browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
 }
 static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned state) {
     (void)state;
@@ -54,6 +56,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         int y=content.y+f->y-t->offset;
         if(y+f->h<=r->clip.y || y>=r->clip.y+r->clip.h) continue;
         const web_block_t *block=&t->page.blocks[f->block];
+        if(block->control) continue; /* Native child widget paints this fragment. */
         gui_rect_t box={content.x+f->x,y,f->w,f->h};
         if(block->background!=WEB_TRANSPARENT) gui_render_fill(r,box,block->background);
         if(block->pixels.rgba) {

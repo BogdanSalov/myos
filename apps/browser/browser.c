@@ -118,6 +118,7 @@ static void open_tab(void *unused) {
 static void close_tab(void) {
     if(job.active) { status("Stop the active request before closing a tab"); return; }
     if(count == 1) { done = 1; return; }
+    browser_forms_clear(&view);
     tab_destroy(tab());
     for(int i=active; i+1<count; i++) { pages[i]=pages[i+1]; tabs.labels[i]=pages[i]->label; }
     count--; tabs.count=count; tabs.labels[count]=NULL; pages[count]=NULL;
@@ -159,6 +160,7 @@ static void finish(void) {
     else if(tab_commit(t,job.effective,job.local,job.index))
         snprintf(t->status,sizeof(t->status),"Out of memory");
     else {
+        if(view.tab==t) browser_forms_clear(&view);
         web_page_free(&t->page); web_layout_free(&t->layout);
         t->page=job.page; job.page=(web_page_t){0};
         t->offset=0; t->selected=-1;
@@ -260,7 +262,7 @@ int main(int argc,char **argv) {
     place(&address.widget,GUI_START(192),GUI_START(TOOL+4),GUI_END(-52),GUI_START(CONTENT-4));
     gui_button_init(&go_button,(gui_rect_t){0},"Go",0x33465b,FG,0x536c87,go,NULL);
     place(&go_button.widget,GUI_END(-48),GUI_START(TOOL+4),GUI_END(-4),GUI_START(CONTENT-4));
-    browser_view_init(&view,navigate_link);
+    browser_view_init(&view,navigate_link); view.report=status;
     place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
     gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
     place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
@@ -287,7 +289,7 @@ int main(int argc,char **argv) {
         if(last_width!=win->canvas.width) reflow(); else browser_view_scroll(&view,0);
         if(gui_app_step(&app,NULL,0,(job.active || web_page_has_script(&tab()->page))?50:-1)<0) result=-1;
     }
-    job_clear(&job); gui_app_remove_window(&window);
+    job_clear(&job); browser_forms_destroy(&view); gui_app_remove_window(&window);
     gui_file_dialog_close(); gui_menu_close();
     while(widgets.root.children) gui_widget_detach(widgets.root.children);
     for(int i=0;i<count;i++) tab_destroy(pages[i]);

@@ -1,6 +1,6 @@
 #include <web.h>
 #include "../style/cascade.h"
-#include "../script/script.h"
+#include "document.h"
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
@@ -22,14 +22,9 @@ typedef struct {
     unsigned requests,visited,css_visited;
 } parser_t;
 
-struct web_document {
-    lxb_html_document_t *dom;
-    web_script_t *script;
-    char *base;
-    unsigned rendered_mutations;
-};
 static void document_free(web_document_t *d) {
     if(!d) return;
+    web_forms_free(d);
     web_script_destroy(d->script);
     if(d->dom) lxb_html_document_destroy(d->dom);
     free(d->base); free(d);
@@ -198,7 +193,7 @@ static int block(uintptr_t t) {
     case LXB_TAG_DIV: case LXB_TAG_SECTION: case LXB_TAG_ARTICLE: case LXB_TAG_LI:
     case LXB_TAG_UL: case LXB_TAG_OL: case LXB_TAG_BR: case LXB_TAG_HR:
     case LXB_TAG_TR: case LXB_TAG_HEADER: case LXB_TAG_FOOTER: case LXB_TAG_NAV:
-    case LXB_TAG_MAIN: case LXB_TAG_TABLE: return 1;
+    case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM: return 1;
     default: return 0;
     }
 }
@@ -254,6 +249,21 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         int gap=block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
         if(inner.display==WEB_DISPLAY_INLINE && tag!=LXB_TAG_BR) gap=0;
+        if(tag==LXB_TAG_INPUT || tag==LXB_TAG_TEXTAREA || tag==LXB_TAG_BUTTON || tag==LXB_TAG_SELECT) {
+            unsigned id=web_form_register(p->page->document,n);
+            web_form_info_t info;
+            if(id && !web_form_info(p->page,id,&info)) {
+                flush(p);
+                if(gap) linebreak(p,gap);
+                else if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);
+                p->space=0;
+                web_block_t *b=append(p,"",0,inner);
+                if(b) { b->control=id; b->box=inner.box; free(b->href); b->href=NULL; }
+                if(gap) linebreak(p,gap);
+            }
+            free(href);
+            continue;
+        }
         int boxed=inner.box.mode || inner.box.width || inner.box.height || inner.box.border ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||

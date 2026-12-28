@@ -1,0 +1,23 @@
+#ifndef WEB_DOCUMENT_INTERNAL_H
+#define WEB_DOCUMENT_INTERNAL_H
+#include <web.h>
+#include "../script/script.h"
+
+typedef struct {
+    lxb_dom_node_t *node;
+    char *value,*label,*placeholder;
+    unsigned kind;
+    int disabled,readonly,checked;
+    size_t capacity;
+} web_control_t;
+struct web_document {
+    lxb_html_document_t *dom;
+    web_script_t *script;
+    char *base;
+    unsigned rendered_mutations;
+    web_control_t controls[WEB_FORM_MAX];
+    unsigned control_count;
+};
+unsigned web_form_register(web_document_t *,lxb_dom_node_t *);
+void web_forms_free(web_document_t *);
+#endif
