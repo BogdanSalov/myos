@@ -19,12 +19,20 @@ typedef struct {
     int valid;
 } amd_sdma_hw_t;
 typedef struct {
+    uint32_t rb_control, base_lo, base_hi, rptr_addr_lo, rptr_addr_hi;
+    uint32_t wptr_lo, wptr_hi;
+    int valid;
+} amd_sdma_ring_config_t;
+int amd_sdma_ring_config(uint64_t va,uint64_t wb,uint32_t bytes,uint64_t write_dw,
+                         amd_sdma_ring_config_t *out);
+typedef struct {
     void *cpu;
     uint64_t dma, offset;
     amd_sdma_ring_t ring;
     uint64_t src_va, dst_va, fence_va;
     uint32_t sequence;
     int prepared;
+    amd_sdma_ring_config_t config;
 } amd_sdma_test_t;
 int amd_sdma_ring_init(amd_sdma_ring_t *r,uint32_t *words,uint32_t capacity);
 int amd_sdma_ring_push(amd_sdma_ring_t *r,const uint32_t *words,uint32_t count);

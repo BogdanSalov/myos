@@ -10,7 +10,7 @@ int amd_tmr_reserve(amd_gpu_t *g) {
     uint64_t off;
     if(amd_range_alloc(&g->vram.pool,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)
         return -1;
-    if(off>=g->vram.capacity || AMD_PSP_TMR_BYTES>g->vram.capacity-off ||
+    if(off>AMD_GFX9_MC_MASK || off>=g->vram.capacity || AMD_PSP_TMR_BYTES>g->vram.capacity-off ||
        off>=g->gmc.fb_size || AMD_PSP_TMR_BYTES>g->gmc.fb_size-off ||
        g->gmc.fb_base>AMD_GFX9_MC_MASK-off || g->gmc.fb_offset>AMD_GFX9_MC_MASK-off)
         goto fail;
@@ -35,7 +35,7 @@ void amd_tmr_release(amd_gpu_t *g) {
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || !g->tmr.reserved || g->tmr.setup_attempted ||
        !g->psp_hw.ring_active || !g->psp_queue.cpu || g->psp_queue.inflight ||
-       g->psp_command_result!=AMD_HW_READY)return AMD_HW_UNAVAILABLE;
+       g->psp_command_result!=AMD_HW_READY || !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
     amd_tmr_t *t=&g->tmr;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;

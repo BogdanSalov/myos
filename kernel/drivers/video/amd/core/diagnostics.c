@@ -84,6 +84,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_hex(p, "psp_last_command", gpu->psp_queue.last_command);
     prop_hex(p, "psp_last_status", gpu->psp_queue.last_status);
     prop_text(p, "psp_command_result", "%s", amd_hw_status_name(gpu->psp_command_result));
+    prop_flag(p, "tmr_owner_verified", gpu->tmr_owner_verified);
     prop_flag(p, "tmr_reserved", gpu->tmr.reserved);
     prop_flag(p, "tmr_active", gpu->tmr.active);
     prop_text(p, "tmr_result", "%s", amd_hw_status_name(gpu->tmr_result));
@@ -102,6 +103,11 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_flag(p, "sdma_test_prepared", gpu->sdma_test.prepared);
     prop_number(p, "sdma_test_command_bytes", gpu->sdma_test.ring.write*4);
+    prop_flag(p, "sdma_register_plan_valid", gpu->sdma_test.config.valid);
+    if(gpu->sdma_test.config.valid) {
+        prop_hex(p, "sdma_planned_rb_control", gpu->sdma_test.config.rb_control);
+        prop_hex(p, "sdma_planned_wptr", gpu->sdma_test.config.wptr_lo);
+    }
     prop_flag(p, "sdma_submitted", 0);
     prop_flag(p, "hw_state_unsafe", gpu->hw_unsafe);
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {

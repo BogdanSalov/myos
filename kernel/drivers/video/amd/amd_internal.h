@@ -77,6 +77,7 @@ typedef struct {
     amd_psp_response_t psp_response;
     enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
     int sdma_fw_loaded;
+    int tmr_owner_verified; /* set only by a future explicit ownership handoff */
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;

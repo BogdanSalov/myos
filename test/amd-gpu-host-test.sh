@@ -68,7 +68,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-sdma-test.c "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
-    "$amd/sdma/test_job.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
+    "$amd/sdma/test_job.c" "$amd/sdma/ring_config.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
     "$amd/memory/gart.c" "$amd/core/lifecycle.c" "$amd/firmware/fw_format.c" \
     "$amd/firmware/sdma_format.c" -o "$tmp/amd-sdma"
 "$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }

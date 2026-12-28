@@ -18,7 +18,8 @@ int amd_sdma_prepare(amd_gpu_t *g) {
        amd_sdma_write32(&t.ring,t.src_va,AMD_SDMA_TEST_WORD)<0 ||
        amd_sdma_copy(&t.ring,t.src_va,t.dst_va,4)<0 ||
        amd_sdma_fence(&t.ring,t.fence_va,t.sequence)<0 ||
-       amd_sdma_ring_pad(&t.ring,64)<0)goto unbind;
+       amd_sdma_ring_pad(&t.ring,64)<0 ||
+       amd_sdma_ring_config(va,t.fence_va+8,AMD_SDMA_RING_BYTES,t.ring.write,&t.config)<0)goto unbind;
     t.prepared=1;g->sdma_test=t;return 0;
 unbind:
     amd_gart_unbind(&g->gart,t.offset,4);

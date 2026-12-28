@@ -159,7 +159,7 @@ void amd_gpu_firmware_init(void) {
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
-                    if(psp_load) gpu->tmr_result = amd_tmr_reserve(gpu)==0 ? AMD_HW_READY : AMD_HW_UNAVAILABLE;
+                    if(psp_load) gpu->tmr_result = gpu->tmr_owner_verified && amd_tmr_reserve(gpu)==0 ? AMD_HW_READY : AMD_HW_UNAVAILABLE;
                     if(gart_start && r == 0 && (!psp_load || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
