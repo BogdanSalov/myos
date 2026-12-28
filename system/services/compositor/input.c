@@ -110,7 +110,7 @@ static int placement_key(uint16_t code) {
     if(i < 0 || desk.win[i].role != GUI_ROLE_WINDOW || window_modal(i) >= 0) return 0;
     window_t *w = &desk.win[i];
     if(w->fullscreen) return 0;
-    if(!window_resizable(w) && code != KC_DOWN) return 0;
+    if(!window_resizable(w) && (code != KC_DOWN || (input.mods & INPUT_MOD_SHIFT))) return 0;
     if(input.mods & INPUT_MOD_SHIFT) {
         int right = w->tiled == GUI_MANAGE_TILE_RIGHT || w->tiled == GUI_MANAGE_TILE_TOP_RIGHT ||
                     w->tiled == GUI_MANAGE_TILE_BOTTOM_RIGHT;
@@ -272,7 +272,12 @@ static void motion(void) {
         damage_window(w);
         w->x = input.x - input.drag_dx;
         w->y = input.y - input.drag_dy;
-        policy_keep_reachable(w);
+        if(w->placement_pending) {
+            window_t geometry = *w;
+            geometry.w = w->want_w; geometry.h = w->want_h;
+            policy_keep_reachable(&geometry);
+            w->x = geometry.x; w->y = geometry.y;
+        } else policy_keep_reachable(w);
         damage_window(w);
         int target = w->role == GUI_ROLE_WINDOW && window_resizable(w) ?
                      snap_target(desk.work, input.x, input.y) : 0;

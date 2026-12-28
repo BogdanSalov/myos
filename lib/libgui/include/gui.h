@@ -238,7 +238,7 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_MANAGE_TILE_BOTTOM_LEFT 8
 #define GUI_MANAGE_TILE_BOTTOM_RIGHT 9
 #define GUI_MANAGE_MAXIMIZE 10
-#define GUI_MANAGE_RESTORE 11
+#define GUI_MANAGE_RESTORE 11  /* leave maximize/tile; activation unminimizes */
 
 #ifndef __MYOS_KERNEL__
 typedef gui_msg_t gui_event_t;

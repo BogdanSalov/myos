@@ -183,24 +183,27 @@ static int commit(int i, const gui_msg_t *m) {
         return EINVAL;
     const buffer_t *b = &w->buf[m->value];
     int whole = w->front < 0 || b->w != w->w || b->h != w->h;
+    int own_size = b->w != w->want_w || b->h != w->want_h;
+    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending;
+    if(!own_size) w->placement_pending = 0;
     if(whole) {
         if(input.sizing == i)
             input_damage_outline();
         damage_window(w);
         if(b->w != w->w || b->h != w->h) {
-            int own_size = b->w != w->want_w || b->h != w->want_h;  // not the user's
             w->w = b->w;
             w->h = b->h;
-            /* A late buffer from before tiling must not erase the target. */
-            if(!w->tiled) { w->want_w = b->w; w->want_h = b->h; }
+            /* Display late buffers, but retain the most recent managed target. */
+            if(!managed) { w->want_w = b->w; w->want_h = b->h; }
             if(w->role == GUI_ROLE_PANEL)
                 policy_panel_place(w, w->w, w->h);
             else if(w->role == GUI_ROLE_POPUP)
                 policy_clamp_popup(w);
             else if(window_framed(w) && !w->fullscreen && !w->maximized && !w->tiled) {
-                if(own_size)
-                    policy_keep_inside(w);
-                policy_keep_reachable(w);
+                if(!managed) {
+                    if(own_size) policy_keep_inside(w);
+                    policy_keep_reachable(w);
+                }
             }
             policy_announce(i);
         }

@@ -292,6 +292,11 @@ static gui_rect_t tile_box(const window_t *w, int action) {
     return snap_contents(desk.work, action, !(w->flags & GUI_FLAG_NODECOR));
 }
 
+static void placement_resize(window_t *w, int width, int height) {
+    w->placement_pending = 1;
+    window_send_resize(w, width, height);
+}
+
 /**
  * The work area after a panel came, went or changed: maximized windows follow
  * it, the others stay in reach
@@ -311,6 +316,8 @@ void policy_workarea(void) {
         a = (gui_rect_t){0, 0, SCREEN_W, SCREEN_H};
     if(memcmp(&a, &desk.work, sizeof(a)) == 0)
         return;
+    /* A pending snap preview used the old work area. Cancel that drag. */
+    if(input.drag >= 0) input_forget_window(input.drag);
     desk.work = a;
     for(int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &desk.win[i];
@@ -332,7 +339,7 @@ void policy_workarea(void) {
         }
         w->x = r.x;
         w->y = r.y;
-        window_send_resize(w, r.w, r.h);
+        placement_resize(w, r.w, r.h);
         policy_announce(i);
     }
     damage_all();
@@ -376,7 +383,7 @@ void policy_fullscreen(int i, int on) {
     w->fullscreen = on;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, width, height);
+    placement_resize(w, width, height);
     damage_all();
 }
 
@@ -406,7 +413,7 @@ void policy_maximize(int i, int on) {
     w->maximized = on;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, r.w, r.h);
+    placement_resize(w, r.w, r.h);
     damage_all();
 }
 
@@ -429,7 +436,7 @@ int policy_tile(int i, int action) {
     w->x = r.x; w->y = r.y;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, r.w, r.h);
+    placement_resize(w, r.w, r.h);
     damage_all();
     return 0;
 }
@@ -453,7 +460,7 @@ void policy_restore(int i) {
     w->x = geometry.x; w->y = geometry.y;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, w->max_w, w->max_h);
+    placement_resize(w, w->max_w, w->max_h);
     damage_all();
 }
 

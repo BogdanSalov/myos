@@ -127,6 +127,7 @@ typedef struct {
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
     int maximized;              // GUI_MAXIMIZE: the work area
     int tiled;                  // GUI_MANAGE_TILE_* or zero; shares max_* restore box
+    int placement_pending;      // requested geometry, waiting for matching client buffer
     int max_x, max_y, max_w, max_h;             // the window before it
     int minimized;              // not shown, still in the window list
     int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free

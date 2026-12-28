@@ -217,6 +217,27 @@ static int tiling(void) {
     policy_restore(0);
     if(w->tiled || w->maximized || w->x != original.x || w->y != original.y ||
        w->want_w != original.w || w->want_h != original.h) return __LINE__;
+    /* A client may still be committing its earlier size. Use the same
+     * commit path as atomic transactions, then acknowledge the requested size. */
+    if(policy_tile(0, GUI_MANAGE_TILE_LEFT)) return __LINE__;
+    int desired_w = w->want_w, desired_h = w->want_h;
+    w->buf[1] = (buffer_t){pixels[0], 90, 70};
+    gui_msg_t tx = {.type = GUI_SCENE_APPLY, .code = 1};
+    tx.scene_changes[0] = (gui_scene_change_t){.win = w->id, .flags = GUI_SCENE_BUFFER,
+                                               .slot = 1, .serial = 1};
+    if(request_scene_apply(&clients[0], &tx) || w->w != 90 ||
+       w->want_w != desired_w || w->want_h != desired_h || !w->placement_pending) return __LINE__;
+    w->frame_wanted = 0;
+    w->buf[0] = (buffer_t){pixels[0], desired_w, desired_h};
+    tx.scene_changes[0].slot = 0;
+    if(request_scene_apply(&clients[0], &tx) || w->placement_pending ||
+       w->w != desired_w || w->h != desired_h) return __LINE__;
+    policy_restore(0);
+    if(!w->placement_pending || w->want_w != original.w || w->want_h != original.h) return __LINE__;
+    w->frame_wanted = 0;
+    tx.scene_changes[0].slot = 1;
+    if(request_scene_apply(&clients[0], &tx) || w->want_w != original.w ||
+       w->want_h != original.h || w->x != original.x || w->y != original.y) return __LINE__;
     w->flags |= GUI_FLAG_NORESIZE;
     if(policy_tile(0, GUI_MANAGE_TILE_LEFT) != EPERM) return __LINE__;
     *w = original;
