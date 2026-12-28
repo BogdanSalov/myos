@@ -208,6 +208,7 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_TRANSFORM_180 2
 #define GUI_TRANSFORM_270 3
 #define GUI_FEATURE_SCENE 1   /* GUI_WELCOME.mods */
+#define GUI_FEATURE_WINDOW_TILE 2
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -225,9 +226,19 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_STATE_MINIMIZED 4
 #define GUI_WIN_FOCUSED 8
 #define GUI_WIN_URGENT 16       /* wanted the keyboard while the user worked elsewhere */
+#define GUI_STATE_TILED 32
 #define GUI_MANAGE_ACTIVATE 1
 #define GUI_MANAGE_MINIMIZE 2
 #define GUI_MANAGE_CLOSE 3
+/* Requires GUI_FEATURE_WINDOW_TILE; same ownership rules as GUI_MANAGE. */
+#define GUI_MANAGE_TILE_LEFT 4
+#define GUI_MANAGE_TILE_RIGHT 5
+#define GUI_MANAGE_TILE_TOP_LEFT 6
+#define GUI_MANAGE_TILE_TOP_RIGHT 7
+#define GUI_MANAGE_TILE_BOTTOM_LEFT 8
+#define GUI_MANAGE_TILE_BOTTOM_RIGHT 9
+#define GUI_MANAGE_MAXIMIZE 10
+#define GUI_MANAGE_RESTORE 11
 
 #ifndef __MYOS_KERNEL__
 typedef gui_msg_t gui_event_t;

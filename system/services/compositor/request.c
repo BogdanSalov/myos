@@ -189,13 +189,15 @@ static int commit(int i, const gui_msg_t *m) {
         damage_window(w);
         if(b->w != w->w || b->h != w->h) {
             int own_size = b->w != w->want_w || b->h != w->want_h;  // not the user's
-            w->w = w->want_w = b->w;
-            w->h = w->want_h = b->h;
+            w->w = b->w;
+            w->h = b->h;
+            /* A late buffer from before tiling must not erase the target. */
+            if(!w->tiled) { w->want_w = b->w; w->want_h = b->h; }
             if(w->role == GUI_ROLE_PANEL)
                 policy_panel_place(w, w->w, w->h);
             else if(w->role == GUI_ROLE_POPUP)
                 policy_clamp_popup(w);
-            else if(window_framed(w) && !w->fullscreen && !w->maximized) {
+            else if(window_framed(w) && !w->fullscreen && !w->maximized && !w->tiled) {
                 if(own_size)
                     policy_keep_inside(w);
                 policy_keep_reachable(w);
@@ -223,7 +225,7 @@ static int commit(int i, const gui_msg_t *m) {
 
 static int move(int i, const gui_msg_t *m) {
     window_t *w = &desk.win[i];
-    if(!window_framed(w) || w->fullscreen || w->maximized)
+    if(!window_framed(w) || w->fullscreen || w->maximized || w->tiled)
         return EPERM;
     if(input.sizing == i)
         input_damage_outline();
@@ -256,6 +258,21 @@ static int manage(client_t *c, const gui_msg_t *m) {
             return 0;
         case GUI_MANAGE_MINIMIZE:
             policy_minimize(i, 1);
+            return 0;
+        case GUI_MANAGE_TILE_LEFT:
+        case GUI_MANAGE_TILE_RIGHT:
+        case GUI_MANAGE_TILE_TOP_LEFT:
+        case GUI_MANAGE_TILE_TOP_RIGHT:
+        case GUI_MANAGE_TILE_BOTTOM_LEFT:
+        case GUI_MANAGE_TILE_BOTTOM_RIGHT:
+            return policy_tile(i, m->value);
+        case GUI_MANAGE_MAXIMIZE:
+            if(!window_resizable(&desk.win[i]) || desk.win[i].fullscreen || window_modal(i) >= 0) return EPERM;
+            policy_maximize(i, 1);
+            return 0;
+        case GUI_MANAGE_RESTORE:
+            if(desk.win[i].fullscreen || window_modal(i) >= 0) return EPERM;
+            policy_restore(i);
             return 0;
         case GUI_MANAGE_CLOSE:
             if(window_modal(i) >= 0)
@@ -430,7 +447,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);

@@ -24,8 +24,19 @@ void input_init(void) {
     input.y = SCREEN_H / 2;
 }
 
+static void clear_snap(void) {
+    if(input.snap) {
+        gui_rect_t b = input.snap_preview;
+        damage_rect(b.x, b.y, b.w, b.h);
+        input.snap = 0;
+    }
+}
+
 void input_forget_window(int i) {
-    if(input.drag == i) input.drag = -1;
+    if(input.drag == i) {
+        clear_snap();
+        input.drag = -1;
+    }
     if(input.sizing == i) {
         input_damage_outline();
         input.sizing = -1;
@@ -88,6 +99,36 @@ static int function_key(uint16_t code) {
            code == KC_F11 ? 11 : code == KC_F12 ? 12 : 0;
 }
 
+/* Meta+arrows place the active ordinary window. A modal stays in charge
+ * of its parent and global placement does not interrupt a drag. */
+static int placement_key(uint16_t code) {
+    if(!(input.mods & INPUT_MOD_META) || (input.mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) ||
+       drag_active() || input.drag >= 0 || input.sizing >= 0)
+        return 0;
+    if(code != KC_LEFT && code != KC_RIGHT && code != KC_UP && code != KC_DOWN) return 0;
+    int i = desk.focus;
+    if(i < 0 || desk.win[i].role != GUI_ROLE_WINDOW || window_modal(i) >= 0) return 0;
+    window_t *w = &desk.win[i];
+    if(w->fullscreen) return 0;
+    if(!window_resizable(w) && code != KC_DOWN) return 0;
+    if(input.mods & INPUT_MOD_SHIFT) {
+        int right = w->tiled == GUI_MANAGE_TILE_RIGHT || w->tiled == GUI_MANAGE_TILE_TOP_RIGHT ||
+                    w->tiled == GUI_MANAGE_TILE_BOTTOM_RIGHT;
+        int bottom = w->tiled == GUI_MANAGE_TILE_BOTTOM_LEFT || w->tiled == GUI_MANAGE_TILE_BOTTOM_RIGHT;
+        if(code == KC_LEFT) right = 0;
+        if(code == KC_RIGHT) right = 1;
+        if(code == KC_UP) bottom = 0;
+        if(code == KC_DOWN) bottom = 1;
+        policy_tile(i, bottom ? (right ? GUI_MANAGE_TILE_BOTTOM_RIGHT : GUI_MANAGE_TILE_BOTTOM_LEFT) :
+                               (right ? GUI_MANAGE_TILE_TOP_RIGHT : GUI_MANAGE_TILE_TOP_LEFT));
+    } else if(code == KC_LEFT || code == KC_RIGHT)
+        policy_tile(i, code == KC_LEFT ? GUI_MANAGE_TILE_LEFT : GUI_MANAGE_TILE_RIGHT);
+    else if(code == KC_UP) policy_maximize(i, 1);
+    else if(w->maximized || w->tiled) policy_restore(i);
+    else policy_minimize(i, 1);
+    return 1;
+}
+
 // A press that is a shortcut of ours: 1
 static int shortcut(seat_t *seat, uint16_t code) {
     const uint32_t both = INPUT_MOD_CTRL | INPUT_MOD_ALT;
@@ -106,6 +147,7 @@ static int shortcut(seat_t *seat, uint16_t code) {
         drag_cancel();
         return 1;
     }
+    if(placement_key(code)) return 1;
     if((input.mods & INPUT_MOD_ALT) && code == KC_TAB) {
         next_window();
         return 1;
@@ -213,12 +255,40 @@ static void motion(void) {
         return;
     }
     if(input.drag >= 0) {
-        window_t *w = &desk.win[input.drag];
+        int i = input.drag;
+        window_t *w = &desk.win[i];
+        if(w->maximized || w->tiled) {
+            int dx = input.x - input.drag_start_x, dy = input.y - input.drag_start_y;
+            if(dx > -4 && dx < 4 && dy > -4 && dy < 4) return;
+            int old_width = w->w > 0 ? w->w : 1;
+            int offset = clamp_int(input.drag_dx, 0, old_width);
+            int restored = w->max_w;
+            int title_offset = input.drag_dy;
+            policy_restore(i);
+            input.drag = i;
+            input.drag_dx = (int)((int64_t)offset * restored / old_width);
+            input.drag_dy = title_offset;
+        }
         damage_window(w);
         w->x = input.x - input.drag_dx;
         w->y = input.y - input.drag_dy;
         policy_keep_reachable(w);
         damage_window(w);
+        int target = w->role == GUI_ROLE_WINDOW && window_resizable(w) ?
+                     snap_target(desk.work, input.x, input.y) : 0;
+        if(target) {
+            gui_rect_t b = snap_contents(desk.work, target, !(w->flags & GUI_FLAG_NODECOR));
+            if(b.w < 64 || b.h < 32) target = 0;
+        }
+        gui_rect_t preview = snap_frame(desk.work, target);
+        if(target != input.snap || (target && memcmp(&preview, &input.snap_preview, sizeof(preview)))) {
+            clear_snap();
+            if(target) {
+                input.snap = target;
+                input.snap_preview = preview;
+                damage_rect(preview.x, preview.y, preview.w, preview.h);
+            }
+        }
         return;
     }
     if(input.sizing >= 0) {
@@ -270,8 +340,12 @@ static void release(int b) {
         return;
     }
     if(b == 0 && input.drag >= 0) {
-        policy_announce(input.drag);        // the window list has positions too
+        int i = input.drag, target = input.snap;
+        clear_snap();
         input.drag = -1;
+        if(target == GUI_MANAGE_MAXIMIZE) policy_maximize(i, 1);
+        else if(target) policy_tile(i, target);
+        policy_announce(i);        // the window list has positions too
     } else if(b == 0 && input.sizing >= 0) {
         window_t *w = &desk.win[input.sizing];
         if(input.size_w != w->w || input.size_h != w->h)
@@ -295,11 +369,13 @@ static void press_title(int i) {
     last_ms = now;
     if(twice && window_resizable(w))
         policy_maximize(i, !w->maximized);
-    else if(!w->maximized) {
+    else {
         policy_dismiss_children(i);
         input.drag = i;
         input.drag_dx = input.x - w->x;
         input.drag_dy = input.y - w->y;
+        input.drag_start_x = input.x;
+        input.drag_start_y = input.y;
     }
 }
 
@@ -380,6 +456,7 @@ static void set_button(int b, int down) {
 
 static void release_buttons(void) {
     drag_cancel();              // nobody let it go on purpose
+    clear_snap();               // no snap on a synthetic release
     for(int b = 0; b < 3; b++)
         set_button(b, 0);
     input.drag = -1;
