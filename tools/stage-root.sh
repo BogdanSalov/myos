@@ -56,6 +56,11 @@ stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
 stage lib/libtls/ca-certificates.pem config/ssl/ca-certificates.pem
 mkdir -p "$dest/config/firmware"
 cp -r kernel/drivers/net/firmware/. "$dest/config/firmware/"
+# Optional AMD microcode, supplied separately from the driver source.
+for fw in kernel/drivers/video/amd/firmware/blobs/amdgpu/*.bin; do
+    [ -f "$fw" ] || continue
+    stage "$fw" "config/firmware/amdgpu/${fw##*/}"
+done
 
 if [ -n "$assets_dir" ] && [ -d "$assets_dir" ]; then
     mkdir -p "$dest/assets"

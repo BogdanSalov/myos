@@ -1,0 +1,371 @@
+# AMD GPU bootstrap
+
+This first kernel driver is a non-destructive probe, not a replacement for the
+firmware framebuffer. It runs after PCI enumeration, before userspace, and uses
+the existing PCI matching, MMIO and driver diagnostics infrastructure.
+
+- All AMD display-class functions (vendor 1002, class 03) are reported in the
+  kernel log. The matched PCI IDs are 1002:67df (Polaris10), 1002:67ef
+  (Polaris11), and 1002:164c (Lucienne, including Ryzen 5 5500U).
+  Other AMD GPUs remain unclaimed.
+- BAR0 is the CPU-visible VRAM aperture and BAR5 contains MMIO registers. Both
+  must be assigned and valid. BAR5 is mapped uncached, not BAR0.
+- By default only the GPU containing the current boot framebuffer is probed.
+  The device must already have PCI memory decoding enabled and be in D0 when
+  it exposes a power-management capability. An ASIC-specific profile selects
+  the register: Polaris uses BIF CONFIG_MEMSIZE (byte offset 0x5428);
+  Lucienne uses SOC15 NBIO RCC_CONFIG_MEMSIZE (byte offset 0x378c).
+  Both report MiB. Zero and implausible sizes are rejected. The BAR0 size is
+  not assumed to equal total VRAM. On Lucienne the reported VRAM is
+  firmware-reserved system RAM (UMA), not dedicated memory or the total
+  amount of system RAM that the GPU could eventually access.
+  If the firmware framebuffer is outside BAR0, the default probe skips the
+  device; use amdgpu=probe only if the GPU is known to be firmware-initialized.
+- Successful probes claim the PCI function and appear in `diag drivers`.
+  Failed probes leave the device unclaimed. The driver uses the existing
+  lifetime MMIO mapping API (no unmap); it performs no retry loop.
+- The boot parameter `amdgpu=off` disables this driver. `amdgpu=probe` also
+  permits probing a supported, accessible GPU without the boot framebuffer;
+  use only on a device known to have been initialized by firmware.
+  The existing `userdrv=1002:67df`/equivalent override is respected by PCI.
+
+No GPU register writes, power transitions, resets, bus-master changes, firmware
+uploads, interrupts, VRAM allocations, display modesetting or acceleration.
+Existing /dev/fb, console, seatd and compositor paths are unchanged.
+
+## Validation on hardware
+
+1. Boot an existing QEMU configuration without AMD hardware: display and boot
+   should be unchanged and no AMD device should be claimed.
+2. Boot on a supported Polaris or Lucienne GPU with UEFI GOP enabled. Check the kernel log
+   for the PCI ID and "bootstrap ready", and inspect `diag drivers` for the
+   reported family, VRAM and BAR sizes. Compare VRAM to known hardware.
+   On Ryzen 5 5500U verify family Lucienne, architecture GFX9, integrated=1,
+   memory_model UMA, memsize_register 0x378c and uma_reported_vram_bytes.
+   Compare the reserved amount with the firmware UMA setting, not total RAM.
+3. Boot the same machine with `amdgpu=off`: the firmware framebuffer must still
+   function, and the AMD driver must not claim the device.
+4. An unsupported AMD GPU should only produce an identification log, not MMIO
+   access or a claim. A powered-down device should be skipped.
+
+Register and ASIC references (Linux AMDGPU, for register definitions only):
+- drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_d.h (CONFIG_MEMSIZE)
+- drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c (VRAM size units)
+- drivers/gpu/drm/amd/amdgpu/amdgpu_device.c (BAR5 register aperture)
+- drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c (Polaris and Lucienne PCI IDs)
+- drivers/gpu/drm/amd/amdgpu/soc15.c (Renoir register base initialization)
+- drivers/gpu/drm/amd/include/vega10_ip_offset.h (NBIO segment 2 base)
+- drivers/gpu/drm/amd/include/asic_reg/nbio/nbio_7_0_offset.h (RCC_CONFIG_MEMSIZE)
+- drivers/gpu/drm/amd/amdgpu/nbio_v7_0.c and gmc_v9_0.c (register read and MiB units)
+
+Next steps: determine the target ASIC, obtain/validate VBIOS, then implement
+generation-specific initialization and firmware handling before enabling DMA
+or command submission. Keep the firmware display as a fallback.
+
+## Discovery stage and source layout
+
+The driver lives in `kernel/drivers/video/amd/`. Its core owns devices;
+asic.c defines expected ASIC profiles; pci.c and regs.c handle safe resource
+and register access; memory.c records VRAM and BAR2 doorbell aperture;
+atom.c and vfct.c parse firmware tables; ip.c executes ordered discovery;
+firmware.c and fw_format.c check microcode; diagnostics.c reports results.
+No register write or DMA was added. IP states distinguish discovery from
+initialization. A missing/invalid VFCT is nonfatal, and no ATOM command runs.
+Only segment-zero, exact PCI BDF/vendor/device VFCT matches are accepted.
+The ATOM master data-table accessor validates each requested table's bounds.
+Expected IP families are static profile metadata, not measured hardware IP
+versions or CU masks. GPU MC address ranges and GART remain unconfigured.
+
+After root mount, Lucienne checks `/config/firmware/amdgpu/renoir_sdma.bin`
+(the Renoir firmware family for PCI ID 164c). Install the uncompressed file
+from a trusted linux-firmware package in the system image at that path.
+Missing firmware is nonfatal. Only common-header/payload bounds are checked;
+no CRC/authentication, block-specific validation, persistence or upload.
+Polaris firmware selection remains unimplemented. The firmware file is not
+bundled. Verify the new fields using `diag drivers`; report firmware status,
+VFCT state, expected IP families, and discovered/remaining blocks.
+
+Reference layouts: Linux v6.12 atombios.h (VFCT and ATOM ROM header),
+amdgpu_bios.c, amdgpu_ucode.h (common firmware header),
+amdgpu_ucode.c (Renoir firmware selection), sdma_v4_0.c.
+
+Run the host-side parser tests with `sh test/amd-gpu-host-test.sh` (Clang, ASan/UBSan). Tests cover valid and truncated ATOM/VFCT data, PCI matching, firmware bounds and ASIC profiles; they do not exercise real hardware.
+
+## Offline GPU resource preparation (Lucienne)
+
+GMC v9 now reads the posted framebuffer location from MMHUB and the framebuffer
+offset from GFXHUB. These are GPU controller addresses, not CPU physical
+addresses. An invalid or inaccessible layout is nonfatal. All reported VRAM
+remains reserved until firmware, scanout, and PSP reservations can be proven;
+no VRAM is allocated or mapped. The generic range allocator backs a software
+GPU virtual offset allocator (not multi-level GPUVM yet).
+
+Pass the optional boot flag `amdgpu_prepare` to allocate an **offline** 64 MiB
+GART aperture (128 KiB of CPU-owned PTEs), a 16 KiB IH ring, and a scratch page.
+The scratch page is mapped and unmapped in software, then freed. No register
+programming, bus master changes, GPU TLB invalidation, or interrupts occur.
+Failure releases partial allocations. The SDMA firmware, when present and
+structurally valid, is copied to a CPU-owned coherent staging buffer for
+future PSP work; no authentication or upload is attempted. Missing firmware
+does not fail GART/IH preparation. No addresses are handed to the GPU.
+This is preparation, not active GART, GPUVM, IH or PSP support.
+
+`diag drivers` reports the MC layout, reserved VRAM, preparation status,
+GART table size, IH ring size, and staged bytes. Normal boot leaves all
+offline preparation buffers unallocated. The old firmware display stays
+untouched. References: Linux v6.12 gmc_v9_0.c, mmhub_v1_0.c,
+gfxhub_v1_0.c, mmhub_1_0_offset.h, gc_9_0_offset.h, vega10_ip_offset.h,
+amdgpu_vm.h, vega10_enum.h, amdgpu_ih.c and vega10_ih.c.
+
+The host test script also checks range allocation, GART PTE permissions and atomic span rejection, GFX9 DMA bounds, IH vector decoding, GMC range arithmetic, and the conservative VRAM reservation policy. It uses fake coherent memory, not a live GPU.
+
+## First hardware VM hub diagnostic
+
+With `amdgpu_prepare`, read the GFXHUB/MMHUB context control registers,
+VMID 15 table registers, IH ring 0 state and PSP v10 mailbox. No register
+writes occur by default. An additional explicit `amdgpu_hw=tlb` requests
+a bounded invalidation test for disabled VMID 15 using engine 17. This is
+experimental: use only on Lucienne and keep a boot entry without the flag.
+The test refuses active client VMIDs, invalid GMC, unavailable registers,
+and unconfigured full-range invalidation registers. MMHUB acquires/releases
+its semaphore; GFXHUB reads back the request before polling ACK. All polling
+is bounded by iterations, not calibrated time. No context is enabled, no
+page-table base is written, no GPU memory is accessed and VMID 0 is untouched.
+An ACK indicates a register handshake, not working address translation.
+If either hub fails, stop the test; no automatic retry or reset.
+
+IH and PSP snapshots do not claim rings, attach interrupts or send PSP
+commands. Actual GART activation needs verified GPU-visible table placement
+(the CPU DMA address alone does not establish the GMC page-table address),
+system aperture/cache setup, and hardware ownership/power sequencing.
+Firmware scanout stays unchanged by design, but experimental MMIO may still
+hang hardware; use amdgpu=off if required.
+
+Register references: Linux v6.12 gfxhub_v1_0.c, mmhub_v1_0.c,
+gmc_v9_0.c (engine 17 and semaphore), gc_9_0_offset.h,
+mmhub_1_0_offset.h, osssys_4_0_offset.h, mp_10_0_offset.h, psp_v10_0.c.
+
+The host test script includes mock MMIO tests for engine 17 request encoding, ACK timeout, MMHUB semaphore acquisition/release, and refusing active contexts or unavailable registers. They are not a physical hardware test.
+
+## GART root and aperture planning
+
+GFX9 page-directory encoding now distinguishes the coherent system DMA address
+from GPU VA: root = DMA address | VALID | SYSTEM | SNOOPED, as for a cached
+TT page-directory BO. The planner uses a 4 GiB-aligned range in the low
+canonical GPU VA half, outside the discovered framebuffer range, and checks
+the full table DMA extent. It reads each hub's AGP and system aperture and
+L1/L2 control. It does not change those global registers.
+
+`amdgpu_prepare amdgpu_hw=root` is an experimental disabled-VMID15 register
+round trip followed by the existing TLB test. It refuses if the planned VA
+overlaps either hub's posted apertures. The original six page-table registers
+are restored and checked, even on partial write failure. It does not enable
+the VMID, run an engine, or prove actual page walks. A restore failure stops
+further tests; keep a fallback boot entry. VMID0, global cache/aperture
+settings and display are not changed. The driver still requires verified
+GPU ownership, coherency and a real mapping test before activating GART.
+
+IH coherent ring allocation includes separate 32-bit read/write-pointer
+shadows; they remain CPU-owned until the hardware ring and MSI are enabled.
+References: Linux v6.12 amdgpu_gmc.c (pd_addr), amdgpu_ttm.c (PDE flags),
+gmc_v9_0.c (PDE conversion), amdgpu_gart.c (RAM table), amdgpu_ih.c.
+
+The offline PSP GPCOM queue uses a coherent 12 KiB allocation (ring, command,
+fence pages) and software GART mappings for those pages and the SDMA staging
+buffer. It serializes the SDMA0 LOAD_IP_FW command and a 64-byte ring frame
+using planned GPU VAs. These are not yet usable hardware addresses; no
+mailbox is written and the fence remains untouched. The payload is still
+only structurally validated, not authenticated. PSP ring creation, TMR
+setup and hardware submission remain unimplemented.
+Host tests cover root encoding, aperture collision, partial-write rollback,
+and PSP wire format. Reference: Linux v6.12 psp_gfx_if.h, amdgpu_psp.c.
+
+## Subsystem directories
+
+AMD source files now live under `core/`, `bios/`, `firmware/`, `memory/`, `vmhub/`, `irq/`, and `psp/` inside `kernel/drivers/video/amd/`. Private shared headers remain at the AMD root. Build and host-test paths are updated; no hardware behavior changes in this move.
+
+## Review fixes
+
+The review removed the duplicate Lucienne memory-size register lookup, uses
+one named Lucienne PCI ID, and allocates GPU state only for devices probed.
+Late init runs once; `amdgpu_prepare=0` no longer enables preparation.
+Kernel VFS opens firmware without requiring a userspace subject. ATOM/MOTA,
+VFCT and firmware parsers clear stale output; invalid/truncated structures
+and inconsistent GART page counts are rejected. VM hub tests report skipped
+separately, and any failed register restoration/semaphore release latches
+an unsafe state: do not continue hardware writes or free potentially
+referenced buffers. The UMA size is a reported amount, not verified
+firmware reservation. MMIO mappings retain the existing kernel lifetime.
+The root-test remains experimental and does not activate GART or PSP.
+
+Optional uncompressed firmware files may be placed in
+`kernel/drivers/video/amd/firmware/blobs/amdgpu/`. The image staging script
+copies .bin files to /config/firmware/amdgpu/ and tracks them as image
+dependencies. Binaries are not redistributed by this change.
+
+`sh test/amd-gpu-host-test.sh` now syntax-checks every driver C file, then
+runs the four host tests. An AMD-specific CI workflow runs these checks
+on the development branch. Neither host syntax nor mock MMIO tests
+establish hardware behavior.
+
+## NBIO and bounded context-enable experiment
+
+NBIO 7.0 discovery reads the revision strap, framebuffer read/write access,
+doorbell aperture, IH control and doorbell range. Extended NBIO discovery
+is optional for basic PCI probing. All of these shared registers remain
+unchanged. The boot-only lifecycle transitions NEW -> DISCOVERED ->
+PREPARING -> PREPARED (or FAILED), with a terminal QUARANTINED state after
+a failed hardware restore. There is still no runtime detach/suspend/resume
+or multi-client locking. TLB waits now use the monotonic clock plus an
+iteration limit, without requiring the scheduler.
+
+For physical Lucienne testing, a separate experimental boot parameter
+`amdgpu_prepare amdgpu_hw=context` attempts a transient VMID15 enable with an
+empty system-memory root. Both hubs must have no active VMIDs (including
+VMID0), valid NBIO/GMC/aperture snapshots, no overlapping planned range,
+and posted L1/L2 cache enables. Each hub is tested sequentially: check TLB,
+program and read back root/start/end, enable depth-zero context, read back
+control, disable and verify, restore the original registers and invalidate
+again. No GPU command or memory access is submitted. This tests control
+registers, not actual address translation. It leaves GART inactive; global
+cache settings, PSP, DMA engines and the display are unchanged. On failure
+to restore, keep buffers pinned and stop hardware tests for this boot.
+Experimental MMIO can still hang a real GPU; keep a boot entry with
+`amdgpu=off`.
+
+IH now has a bounded vector consumer with wraparound, pointer alignment and
+range checks, and a DMA read barrier. It is not yet attached to an ISR:
+NBIO routing, IH ring ownership, MSI setup, DMA enable/disable and interrupt
+quiescing must be implemented together. No MSI or DMA is enabled here.
+
+Host checks include lifecycle transitions, timeout bounds, context
+enable/disable/restore failure and IH vector consumption. The complete
+MyOS image workflow also runs on the development branch.
+
+## Experimental IH ring and native MSI
+
+`amdgpu_prepare amdgpu_hw=ih` requests an opt-in IH v4 ring-0 startup on
+Lucienne. It uses the kernel's native MSI vector allocation and ISR
+dispatch. Requires posted PCI bus mastering, accessible NBIO, all three
+IH rings disabled/idle, and an unused MSI capability (MSI-X not supported
+in this experiment). It does not enable bus mastering globally or take
+over an active ring. MyOS coherent DMA assumes direct bus addressing
+(no remapping by an active IOMMU); this must be verified on real hardware.
+
+The ring uses coherent system memory in GPA space, a dedicated writeback
+address, an NBIO dummy-read buffer and direct MMIO RPTR (no doorbell).
+The driver installs the handler before enabling the source, counts MSI
+deliveries and decoded vectors separately, and rejects overflow or invalid
+producer offsets. The handler does not submit work or dispatch other IP
+clients yet. Faults mask/disable the ring and report whether the disable
+register readback succeeded; they do not prove DMA quiescence. All involved
+buffers and MSI vectors remain pinned until reboot, even after partial
+activation failure. Prior to enabling the ring, failed configuration
+writes trigger register rollback. A rollback failure quarantines the GPU.
+There is no runtime teardown or safe DMA reclaim yet. The default boot
+does not activate IH. Use a fallback boot entry without this parameter
+(or amdgpu=off). Experimental MMIO can still hang real hardware.
+
+`diag drivers`: ih_active, ih_msi_vector, ih_interrupts, ih_vectors,
+ih_last_source, ih_fault, ih_stop_register_verified. A nonzero vector
+or an active register is not proof that a GPU interrupt was received.
+No actual GPU memory access or SDMA command is generated by this mode.
+Reference registers: Linux v6.12 vega10_ih.c, osssys_4_0_offset.h,
+osssys_4_0_sh_mask.h and nbio_v7_0.c. Implementation uses native MyOS APIs.
+
+The mock IH test covers register encoding, busy/refusal, partial rollback,
+MSI attach failure, activation, ISR consumption and overflow shutdown.
+
+## SDMA v4 software ring and test job
+
+`amdgpu_prepare amdgpu_hw=sdma` snapshots SDMA0 status, halt, RB/IB control
+and 64-bit pointers and constructs a CPU-owned SDMA job. It does not write
+SDMA registers. Four coherent pages contain commands, source, destination
+and fence. The offline GART maps these buffers. The job encodes a linear
+WRITE, a linear COPY, a FENCE, then NOPs to 256-byte alignment. Ring cursors
+use monotonic DWORD counts, hardware pointer units are bytes. Commands
+are bounded, checked for address overflow, and never overwrite unretired
+entries. The result verifier checks the fence then both data words.
+No doorbell/WPTR is published and no actual GPU write is performed.
+
+SDMA firmware now requires a v1.0/v1.1 SDMA header, IP major 4 and
+bounded jump-table range, in addition to the common structural checks.
+No cryptographic validation or upload is implemented. Diagnostic fields
+separate preparation from actual submission. Native activation still needs
+confirmed hardware ownership, PSP firmware loading, an active verified GPU
+address space and safe engine teardown. The mock tests simulate the fence
+and data values; they do not demonstrate hardware execution.
+Packet references: Linux v6.12 vega10_sdma_pkt_open.h, sdma_v4_0.c,
+sdma0_4_2_offset.h, amdgpu_ucode.h.
+
+## Experimental VMID0 GART and PSP 12 GPCOM ring
+
+Corrected Lucienne's expected PSP IP family to 12 (Renoir), replacing the
+v10-only diagnostic. Older references to PSP 10 above are superseded.
+The MP0 snapshot now includes bootloader response, secure OS sign-of-life,
+and the posted GPCOM ring address/size/WPTR.
+
+`amdgpu_prepare amdgpu_hw=gart` is an explicit boot-only experiment:
+prepare the SDMA job, require accessible posted NBIO, PCI bus mastering,
+disabled IH rings, idle SDMA0, both VM hubs' cache enable bits and no active
+VMID (including VMID0). It programs the flat system root and address range
+in both VMID0 contexts, invalidates, enables and invalidates again. The
+table remains frozen and pinned. If either hub fails, restore both roots
+and controls; if restoration fails quarantine and retain all buffers.
+This does not program global cache/aperture registers or prove page walks.
+Do not use on a GPU whose firmware still owns active contexts. A missing
+ownership or coherency prerequisite is a blocker, not permission to reset.
+
+`amdgpu_prepare amdgpu_hw=psp-ring` additionally requires the staged SDMA
+firmware/PSP buffers, a posted secure OS and empty ring descriptor
+registers. After GART activation it clears the ring, writes the GPCOM
+address and size, issues INIT_GPCOM, and waits with a bounded timeout.
+No firmware load frame or TMR command is submitted. It does not destroy
+an existing ring or reset PSP. Uncertain results pin resources and
+quarantine. The register handshake alone does not verify memory access.
+TMR placement/protection and successful firmware loading remain required
+before SDMA can execute; SETUP_TMR and response formats are implemented
+but not submitted. Runtime teardown remains unsupported.
+Both modes require the platform's direct DMA-address assumption and
+are disabled by default. They are unverified on hardware and may hang;
+keep a fallback boot entry with amdgpu=off.
+
+Diagnostics: gart_active, gart_table_frozen, gart_activation,
+psp_ring_active, psp_ring_result, psp_sign_of_life,
+psp_ring_registers_empty. Test suite mocks success, busy contexts,
+second-hub failure, rollback failure, PSP refusal and timeout.
+References: Linux v6.12 psp_v12_0.c, mp_12_0_0_offset.h,
+psp_gfx_if.h, amdgpu_psp.c, gfxhub_v1_0.c, mmhub_v1_0.c.
+
+## PSP command submission and TMR ownership
+
+The new opt-in `amdgpu_prepare amdgpu_hw=psp-query` follows the GART/PSP
+ring creation path and submits the read-only GET_FW_ATTESTATION command.
+The driver verifies the DWORD WPTR, encodes one frame, clears the fence,
+sets a fresh sequence and sentinel response status, publishes WPTR after
+a DMA barrier, waits with a bounded timeout and checks both the fence and
+response. The returned attestation database GPU address is not dereferenced.
+Unsupported/rejected commands and uncertain transport failures are distinct.
+On timeout, unexpected fence or malformed response the driver quarantines
+and retains buffers. This is a hardware experiment, not attestation of
+firmware integrity; the query may be unsupported by a given PSP version.
+A staged SDMA firmware file is currently required for this queue path.
+
+A TMR reservation uses a 4 MiB-aligned, 4 MiB range from a verified VRAM
+free pool, converting framebuffer offset to GMC virtual and physical
+addresses. SETUP_TMR and LOAD_IP_FW for SDMA0 use the same submission
+path; a successful firmware response must report placement within TMR.
+However the current VRAM allocator deliberately has no available region,
+and a separate trusted ownership handoff must verify that an existing
+PSP TMR may be replaced. Therefore `amdgpu_hw=psp-load` refuses on the
+current bootstrap, before GART/ring activation. Do not enable the ownership
+flag by hand, infer free VRAM from total size, or use arbitrary CPU RAM
+as a substitute. No TMR destroy/reset command is issued.
+
+SDMA ring configuration is encoded separately: GPU VA base, read-pointer
+writeback address, ring size, privileged VMID0 and byte WPTR. RB_ENABLE
+remains clear; no SDMA register write or execution is added. Host tests
+exercise the synthetic TMR ownership path, fresh fences, timeout, rejection,
+and the SDMA register plan. Hardware execution and HDP/coherency validation
+remain outstanding. Reference: Linux v6.12 amdgpu_psp.c, psp_gfx_if.h,
+sdma_v4_0.c and sdma0_4_0_sh_mask.h.

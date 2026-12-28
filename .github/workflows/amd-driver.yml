@@ -1,0 +1,21 @@
+name: AMD GPU host checks
+
+on:
+  push:
+    branches:
+      - drivers/amd-gpu-bootstrap
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  amd-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Check driver and run sanitizer tests
+        run: sh test/amd-gpu-host-test.sh
