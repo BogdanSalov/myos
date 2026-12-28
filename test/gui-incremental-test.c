@@ -642,6 +642,11 @@ static int layout_style_events(void) {
     CHECK(a.bounds.w == 20 && b.bounds.w == 70 && c.bounds.w == 10);
     gui_widget_set_bounds(&flex.widget, (gui_rect_t){0, 0, 15, 40});
     CHECK(a.bounds.w == 5 && b.bounds.w == 5 && c.bounds.w == 5);
+    /* A minimum larger than the viewport must still retain its proportion. */
+    gui_flex_spec_t narrow[] = {{100,100,0},{50,50,0},{0,0,0}};
+    gui_flex_set_specs(&flex, narrow, 3);
+    gui_widget_set_bounds(&flex.widget, (gui_rect_t){0,0,50,40});
+    CHECK(a.bounds.w == 33 && b.bounds.w == 17 && c.bounds.w == 0);
     gui_widget_detach(&flex.widget);
 
     gui_switch_t sw;

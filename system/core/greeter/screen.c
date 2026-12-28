@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_layout.h>
 #include <input.h>
 #include <libsys.h>
 #include "../shell/wallpaper.h"
@@ -54,6 +55,7 @@ static gui_label_t title, message, hint;
 static gui_list_view_t list;
 static gui_text_field_t field;
 static gui_button_t layout_button, login_button, restart_button, power_button;
+static gui_box_t power_actions;
 static char password[AUTH_PASSWORD_MAX];
 static char layouts[GUI_TITLE_LEN + 1], layout_name[16];
 static int layout, nlayouts;
@@ -247,11 +249,12 @@ static void make_widgets(void) {
                     end_system, (void *) (intptr_t) RB_AUTOBOOT);
     gui_button_init(&power_button, (gui_rect_t){0}, "Power off", C_CARD, C_TEXT, C_ACCENT,
                     end_system, (void *) (intptr_t) RB_POWER_OFF);
-    gui_widget_attach(root, &restart_button.widget);
-    gui_widget_attach(root, &power_button.widget);
-    gui_widget_place(&power_button.widget, (gui_place_t){ GUI_END(-PAD - BUTTON_W), GUI_END(-PAD - FIELD_H), GUI_END(-PAD), GUI_END(-PAD) });
-    gui_widget_place(&restart_button.widget, (gui_place_t){ GUI_END(-PAD - GAP - 2 * BUTTON_W), GUI_END(-PAD - FIELD_H),
-                                                            GUI_END(-PAD - GAP - BUTTON_W), GUI_END(-PAD) });
+    gui_box_init(&power_actions, (gui_rect_t){0}, GUI_HORIZONTAL, 0, GAP);
+    gui_widget_attach(root, &power_actions.widget);
+    gui_widget_place(&power_actions.widget, (gui_place_t){GUI_END(-PAD - GAP - 2 * BUTTON_W),
+                           GUI_END(-PAD - FIELD_H), GUI_END(-PAD), GUI_END(-PAD)});
+    gui_widget_attach(&power_actions.widget, &restart_button.widget);
+    gui_widget_attach(&power_actions.widget, &power_button.widget);
 }
 
 static void event(gui_event_t *ev) {

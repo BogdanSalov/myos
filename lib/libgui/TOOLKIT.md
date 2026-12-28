@@ -62,3 +62,7 @@ registrations. The library does not own the process lifetime.
 Future work: live action bindings for toolbars and command icons, model
 adapters for lists/trees/icon grids, indexed selection lookup, and generic
 popup and task progress components.
+
+## Existing clients
+
+Settings uses Switch and the application event loop. File Manager uses Flex for its toolbar; the shared chooser uses Combo for file types. Process Monitor uses draggable Split Views and the application event loop. Music Player uses Tooltip for transport hints, and both media clients use automatic menus/choosers and native-duration waits. Shell and Greeter use Box for groups of power buttons. Terminal and Screenshot retain their specialized canvas paths until the reusable terminal and rectangle-selection widgets exist.

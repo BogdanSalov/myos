@@ -2,6 +2,7 @@
 #include "panel_applets.h"
 #include "screenshot.h"
 #include <gui_controls.h>
+#include <gui_layout.h>
 #include <gui_redraw.h>
 #include <gui_text.h>
 /*
@@ -83,6 +84,7 @@ static gui_text_field_t search_field;
 static gui_label_t apps_label, empty_label, confirm_label;
 static gui_list_view_t apps_view;
 static gui_button_t logout_button, power_button, restart_button, yes_button, no_button;
+static gui_box_t power_actions, confirm_actions;
 
 static char search[256];                // a path (starts with '/') opens via appd
 static int search_len;
@@ -343,12 +345,10 @@ static void layout_power(void) {
     int w = MENU_W, py = MENU_H - POWER_H;
     gui_widget_t *root = &menu_widgets.root;
     place(root, &logout_button.widget, !confirm_action, (gui_rect_t){12, py + 11, 100, 30});
-    place(root, &power_button.widget, !confirm_action, (gui_rect_t){w - 220, py + 11, 100, 30});
-    place(root, &restart_button.widget, !confirm_action, (gui_rect_t){w - 112, py + 11, 100, 30});
+    gui_widget_set_hidden(&power_actions.widget, !!confirm_action);
     confirm_label.text = confirm_action == 1 ? "Power off?" : confirm_action == 2 ? "Restart?" : "Log out?";
     place(root, &confirm_label.widget, confirm_action, (gui_rect_t){16, py + 20, 140, 16});
-    place(root, &yes_button.widget, confirm_action, (gui_rect_t){w - 172, py + 11, 76, 30});
-    place(root, &no_button.widget, confirm_action, (gui_rect_t){w - 88, py + 11, 76, 30});
+    gui_widget_set_hidden(&confirm_actions.widget, !confirm_action);
     gui_redraw_add(&menu_dirty, menu, (gui_rect_t){0, py, w, POWER_H});
 }
 
@@ -465,6 +465,18 @@ static void open_menu(void) {
     init_menu_button(&restart_button, "Restart", C_PANEL2, ask_power, 2);
     init_menu_button(&yes_button, "Yes", C_RED, answer_power, 1);
     init_menu_button(&no_button, "No", SHELL_PANEL_LINE, answer_power, 0);
+    gui_widget_attach(root, &logout_button.widget);
+    /* Retain the previous bounds; hide each group as a unit. */
+    gui_box_init(&power_actions, (gui_rect_t){MENU_W - 220, MENU_H - POWER_H + 11, 208, 30},
+                 GUI_HORIZONTAL, 0, 8);
+    gui_widget_attach(root, &power_actions.widget);
+    gui_widget_attach(&power_actions.widget, &power_button.widget);
+    gui_widget_attach(&power_actions.widget, &restart_button.widget);
+    gui_box_init(&confirm_actions, (gui_rect_t){MENU_W - 172, MENU_H - POWER_H + 11, 160, 30},
+                 GUI_HORIZONTAL, 0, 8);
+    gui_widget_attach(root, &confirm_actions.widget);
+    gui_widget_attach(&confirm_actions.widget, &yes_button.widget);
+    gui_widget_attach(&confirm_actions.widget, &no_button.widget);
     layout_power();
 
     gui_widget_focus(&menu_widgets, &search_field.widget);
