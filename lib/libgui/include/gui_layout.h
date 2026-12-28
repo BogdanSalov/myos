@@ -45,6 +45,30 @@ int gui_scroll_view_attach(gui_widget_t *parent, gui_scroll_view_t *);
 void gui_scroll_view_size(gui_scroll_view_t *, int content_w, int content_h);
 void gui_scroll_view_set(gui_scroll_view_t *, int x, int y);
 
+/* Row-major equal-cell grid. Rows are derived from the child count.
+ * Hidden children retain their slots. Columns must be positive (else 1). */
+typedef struct {
+    gui_widget_t widget;
+    int columns, padding, column_gap, row_gap;
+} gui_grid_t;
+void gui_grid_init(gui_grid_t *, gui_rect_t, int columns, int padding, int column_gap, int row_gap);
+void gui_grid_set_columns(gui_grid_t *, int columns);
+
+/* One-dimensional weighted layout. Specs correspond to child order and are
+ * borrowed until replaced; missing specs default to {0,-1,1}. Negative max
+ * means unbounded. Weight 0 keeps the minimum. If minima cannot fit, they
+ * shrink proportionally; otherwise extra room is shared by weights until caps.
+ * Hidden children keep their slots. Cross axis fills the padded area. */
+typedef struct { int min, max, weight; } gui_flex_spec_t;
+typedef struct {
+    gui_widget_t widget;
+    int axis, padding, gap;
+    const gui_flex_spec_t *specs;
+    int count;
+} gui_flex_t;
+void gui_flex_init(gui_flex_t *, gui_rect_t, int axis, int padding, int gap);
+void gui_flex_set_specs(gui_flex_t *, const gui_flex_spec_t *, int count);
+
 #ifdef __cplusplus
 }
 #endif

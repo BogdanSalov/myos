@@ -11,4 +11,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - Text: only `gui_font.c` knows FreeType; everything else draws through `gui_font.h` / `gui_text.h`. A text box is 16 px per scale unit tall (12 px em + descenders): lower ones cut letters.
 - Drawing: `gui_renderer*.c`, `gui_draw.c`, `gui_pixels.c`; what to redraw: `gui_redraw.c`, `gui_regions.c`.
 
-- Containers: `gui_layout.h` (automatic boxes, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.
+- Opt-in themes and per-widget overrides: `gui_theme.h`. Capture/target/bubble input hooks: `gui_event_route.h`; detach removes bindings and listeners.
+- Containers: `gui_layout.h` (automatic boxes, weighted flex, grid, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.

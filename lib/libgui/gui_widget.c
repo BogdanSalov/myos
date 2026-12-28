@@ -121,6 +121,8 @@ int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child) {
 
 static void detach_children(gui_widget_t *widget) {
     gui_widgets_t *tree = widget->tree;
+    gui_theme_forget(widget);
+    gui_event_forget(widget);
     while(widget->children) {
         gui_widget_t *child = widget->children;
         widget->children = child->next;
@@ -361,7 +363,7 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     } else {
         return 0;
     }
-    if(target && target->ops->event && target->ops->event(target, event)) return 1;
+    if(gui_event_route(tree, target, event)) return 1;
     if(event->type == GUI_WHEEL) return gui_container_wheel(widget_at(tree, event->x, event->y), event);
     gui_widget_t *selection = event->type == GUI_KEY && tree->active ? tree->selection : NULL;
     return selection && selection != target && selection->ops->event(selection, event);

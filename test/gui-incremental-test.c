@@ -2,6 +2,8 @@
 #include <gui_regions.h>
 #include <gui_controls.h>
 #include <gui_layout.h>
+#include <gui_theme.h>
+#include <gui_event_route.h>
 #include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_edit.h>
@@ -561,6 +563,77 @@ static int advanced_controls(void) {
     return 0;
 }
 
+static int phases_seen;
+static int route_log(gui_widget_t *w, const gui_event_t *ev, unsigned phase, void *data) {
+    (void)w; (void)ev;
+    phases_seen = phases_seen * 10 + (int)phase;
+    return data != NULL;
+}
+
+static int layout_style_events(void) {
+    gui_window_t win = {.canvas = {.width = 200, .height = 100}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    gui_grid_t grid;
+    gui_grid_init(&grid, (gui_rect_t){0, 0, 100, 80}, 2, 2, 4, 6);
+    CHECK(!gui_widget_attach(&tree.root, &grid.widget));
+    gui_widget_t a, b, c;
+    gui_widget_init(&a, NULL, (gui_rect_t){0});
+    gui_widget_init(&b, NULL, (gui_rect_t){0});
+    gui_widget_init(&c, NULL, (gui_rect_t){0});
+    CHECK(!gui_widget_attach(&grid.widget, &a));
+    CHECK(!gui_widget_attach(&grid.widget, &b));
+    CHECK(!gui_widget_attach(&grid.widget, &c));
+    CHECK(a.bounds.w == 46 && b.bounds.x == 52 && c.bounds.y == 43 && c.bounds.h == 35);
+    gui_grid_set_columns(&grid, 1);
+    CHECK(a.bounds.w == 96 && b.bounds.y == 29);
+    gui_widget_detach(&grid.widget);
+
+    gui_flex_t flex;
+    gui_flex_init(&flex, (gui_rect_t){0, 0, 100, 40}, GUI_HORIZONTAL, 0, 0);
+    gui_flex_spec_t specs[] = {{10, 20, 1}, {10, -1, 3}, {10, -1, 0}};
+    gui_flex_set_specs(&flex, specs, 3);
+    CHECK(!gui_widget_attach(&tree.root, &flex.widget));
+    CHECK(!gui_widget_attach(&flex.widget, &a));
+    CHECK(!gui_widget_attach(&flex.widget, &b));
+    CHECK(!gui_widget_attach(&flex.widget, &c));
+    CHECK(a.bounds.w == 20 && b.bounds.w == 70 && c.bounds.w == 10);
+    gui_widget_set_bounds(&flex.widget, (gui_rect_t){0, 0, 15, 40});
+    CHECK(a.bounds.w == 5 && b.bounds.w == 5 && c.bounds.w == 5);
+    gui_widget_detach(&flex.widget);
+
+    gui_switch_t sw;
+    gui_switch_init(&sw, (gui_rect_t){0, 0, 100, 24}, "Test", 0, NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &sw.widget));
+    gui_theme_t dark, light;
+    gui_theme_init(&dark, 0); gui_theme_init(&light, 1);
+    gui_style_binding_t binding;
+    gui_style_t style = {.mask = 1u << GUI_COLOR_ACCENT};
+    style.palette.colors[GUI_COLOR_ACCENT] = 0x123456;
+    CHECK(!gui_theme_bind(&dark, &binding, &sw.widget, gui_style_switch, &style));
+    CHECK(sw.on == 0x123456 && sw.foreground == dark.palette.colors[GUI_COLOR_TEXT]);
+    gui_theme_set(&dark, &light.palette);
+    CHECK(sw.on == 0x123456 && sw.foreground == light.palette.colors[GUI_COLOR_TEXT]);
+    gui_style_set(&binding, NULL);
+    CHECK(sw.on == light.palette.colors[GUI_COLOR_ACCENT]);
+
+    gui_event_listener_t root, target;
+    CHECK(!gui_event_listen(&root, &tree.root, GUI_EVENT_CAPTURE | GUI_EVENT_BUBBLE, route_log, NULL));
+    CHECK(!gui_event_listen(&target, &sw.widget, GUI_EVENT_TARGET, route_log, NULL));
+    gui_widget_focus(&tree, &sw.widget);
+    phases_seen = 0;
+    CHECK(!key(&tree, KC_F1, 0) && phases_seen == 124);
+    phases_seen = 0;
+    CHECK(key(&tree, KC_SPACE, ' ') && phases_seen == 12 && sw.checked);
+    CHECK(!gui_event_listen(&target, &sw.widget, GUI_EVENT_TARGET, route_log, &sw));
+    CHECK(key(&tree, KC_SPACE, ' ') && sw.checked);
+    gui_widget_detach(&sw.widget);
+    CHECK(!binding.widget && !target.widget);
+    gui_event_unlisten(&root);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -568,6 +641,7 @@ int main(void) {
     if(!rc) rc = list_input();
     if(!rc) rc = extra_controls();
     if(!rc) rc = advanced_controls();
+    if(!rc) rc = layout_style_events();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();
