@@ -1,5 +1,6 @@
 #include <web.h>
 #include <lexbor/html/html.h>
+#include <lexbor/css/css.h>
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
@@ -14,7 +15,7 @@ void web_page_free(web_page_t *p) {
 }
 
 typedef struct { uint32_t color; int scale; const char *href; } style_t;
-typedef struct { web_page_t *p; const char *base; char text[4096]; size_t n; style_t style; int failed; } parser_t;
+typedef struct { web_page_t *p; const char *base; char text[4096]; size_t n; style_t style; int failed; unsigned css_count; } parser_t;
 static int equal(style_t a, style_t b) {
     return a.color == b.color && a.scale == b.scale &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href, b.href)));
@@ -75,6 +76,51 @@ static const char *attribute(lxb_dom_node_t *n, const char *name, size_t *len) {
     return (const char *)lxb_dom_element_get_attribute(lxb_dom_interface_element(n),
                     (const lxb_char_t *)name, strlen(name), len);
 }
+/* Interpret a deliberately small subset of inline CSS through Lexbor.
+ * Limit work on untrusted documents; external stylesheets are not loaded. */
+static int inline_style(parser_t *p, lxb_dom_node_t *node, style_t *style) {
+    size_t len=0;
+    const char *raw=attribute(node,"style",&len);
+    if(!raw || !len || len>2048 || p->css_count>=512) return 0;
+    p->css_count++;
+    lxb_css_parser_t *parser=lxb_css_parser_create();
+    lxb_css_memory_t *memory=lxb_css_memory_create();
+    int hidden=0, display_important=0, color_important=0;
+    if(!parser || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
+       lxb_css_parser_init(parser,NULL)!=LXB_STATUS_OK) goto done;
+    parser->memory=memory;
+    lxb_css_rule_declaration_list_t *list=lxb_css_declaration_list_parse(parser,(const lxb_char_t *)raw,len);
+    if(!list) goto done;
+    for(lxb_css_rule_t *r=list->first;r;r=r->next) {
+        if(r->type!=LXB_CSS_RULE_DECLARATION) continue;
+        lxb_css_rule_declaration_t *d=lxb_css_rule_declaration(r);
+        if(d->type==LXB_CSS_PROPERTY_DISPLAY && d->u.display && (!display_important || d->important)) {
+            hidden=d->u.display->a==LXB_CSS_DISPLAY_NONE;
+            display_important=d->important;
+        } else if(d->type==LXB_CSS_PROPERTY_COLOR && d->u.color && (!color_important || d->important)) {
+            lxb_css_value_color_t *c=d->u.color;
+            uint32_t rgb;
+            switch(c->type) {
+            case LXB_CSS_COLOR_HEX:
+                if(c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_3 &&
+                   c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_6) continue;
+                rgb=((uint32_t)c->u.hex.rgba.r<<16)|((uint32_t)c->u.hex.rgba.g<<8)|c->u.hex.rgba.b;
+                break;
+            case LXB_CSS_COLOR_BLACK: rgb=0x000000; break;
+            case LXB_CSS_COLOR_WHITE: rgb=0xffffff; break;
+            case LXB_CSS_COLOR_RED: rgb=0xff0000; break;
+            case LXB_CSS_COLOR_BLUE: rgb=0x0000ff; break;
+            case LXB_CSS_COLOR_GREEN: rgb=0x008000; break;
+            default: continue;
+            }
+            style->color=rgb; color_important=d->important;
+        }
+    }
+done:
+    if(parser) lxb_css_parser_destroy(parser,true);
+    if(memory) lxb_css_memory_destroy(memory,true);
+    return hidden;
+}
 /* Initial reader-style subset: inherit foreground and heading scale. A full
  * selector/cascade/layout implementation is deliberately not emulated here. */
 static void walk(parser_t *p, lxb_dom_node_t *n, style_t style, unsigned depth) {
@@ -90,8 +136,9 @@ static void walk(parser_t *p, lxb_dom_node_t *n, style_t style, unsigned depth) 
         if(tag == LXB_TAG_SCRIPT || tag == LXB_TAG_STYLE || tag == LXB_TAG_TEMPLATE ||
            tag == LXB_TAG_IFRAME || tag == LXB_TAG_OBJECT || tag == LXB_TAG_HEAD) continue;
         size_t len = 0;
-        if(attribute(n, "hidden", &len)) continue;
+        if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
         style_t inner = style;
+        if(inline_style(p,n,&inner)) continue;
         char *href = NULL;
         int boundary = block(tag) || tag == LXB_TAG_A || tag == LXB_TAG_IMG;
         if(boundary) flush(p);
