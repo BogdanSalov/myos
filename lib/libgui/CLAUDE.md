@@ -4,9 +4,11 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 
 - `gui.c`: connection, windows, events. Two buffers per window: draw, `gui_damage`, and after `GUI_FRAME` libgui swaps them itself, so `canvas.pixels` may change after `gui_event`.
 - `gui_widget.c`: the tree. `gui_widget_place` ties each edge to the parent (`GUI_START/CENTER/END`): no layout code on resize, only `gui_widgets_layout` after `gui_resize`. Focus, Tab, capture and context menus (`context_menu` hook, looked for up to `tree.root`) are here.
-- Widgets: `gui_controls.c` (button, label, list, check box, panel, meter, slider, tabs, image), `gui_choice.c` (switch, segmented choice), `gui_stepper.c` (integer stepper), `gui_table.c`, `gui_text_field.c`, `gui_text_area.c`, `gui_icons.c` (icons on a grid), `gui_symbols.c` (drawn icons, tool button).
+- Widgets: `gui_controls.c` (button, label, list, check box, panel, meter, slider, tabs, image), `gui_choice.c` (switch, segmented choice), `gui_stepper.c` (integer stepper), `gui_combo.c`, `gui_tree_view.c`, `gui_table.c`, `gui_text_field.c`, `gui_text_area.c`, `gui_icons.c` (icons on a grid), `gui_symbols.c` (drawn icons, tool button).
 - `gui_edit.c`: selection, clipboard and the Cut/Copy/Paste menu of everything with text. Programs need no code for it.
 - `gui_drag.c`: drag and drop over the protocol (the part in `gui.c`). Widgets with text need no code; a program sets the `drag` hook of a widget, `gui_drag_open` for a window that opens files. A new kind of data is only a new name.
 - `gui_menu.c`, `gui_menubar.c`, `gui_file_dialog.c`, `gui_prompt.c`: one of each open per process. Order in a program's loop: `gui_file_dialog_event` / `gui_prompt_event` first, then `gui_menubar_event`, then the widgets. A menu bar runs the shortcuts written in its items.
 - Text: only `gui_font.c` knows FreeType; everything else draws through `gui_font.h` / `gui_text.h`. A text box is 16 px per scale unit tall (12 px em + descenders): lower ones cut letters.
 - Drawing: `gui_renderer*.c`, `gui_draw.c`, `gui_pixels.c`; what to redraw: `gui_redraw.c`, `gui_regions.c`.
+
+- Containers: `gui_layout.h` (automatic boxes, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.

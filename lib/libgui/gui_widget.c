@@ -1,5 +1,6 @@
 #include <gui_widget.h>
 #include <input.h>
+#include "gui_components_internal.h"
 
 typedef struct {
     int64_t x, y;
@@ -39,7 +40,10 @@ static void move_widget(gui_widget_t *widget, gui_rect_t r, int damage) {
     if(damage) gui_widget_invalidate(widget);
     widget->bounds = r;
     if(damage) gui_widget_invalidate(widget);
-    if(old.w != r.w || old.h != r.h) layout_children(widget, r.w, r.h, damage);
+    if(old.w != r.w || old.h != r.h) {
+        gui_container_layout(widget);
+        layout_children(widget, r.w, r.h, damage);
+    }
 }
 
 static void layout_children(gui_widget_t *parent, int w, int h, int damage) {
@@ -110,6 +114,7 @@ int gui_widget_attach(gui_widget_t *parent, gui_widget_t *child) {
     child->parent = parent;
     child->tree = parent->tree;
     if(child->placed) place_attached(child, 0);
+    gui_container_layout(parent);
     gui_widget_invalidate(child);
     return 0;
 }
@@ -133,21 +138,27 @@ static void detach_children(gui_widget_t *widget) {
 
 void gui_widget_detach(gui_widget_t *widget) {
     if(!widget || !widget->parent) return;
+    gui_combo_cancel_subtree(widget);
     gui_widget_invalidate(widget);
-    gui_widget_t **link = &widget->parent->children;
+    gui_widget_t *parent = widget->parent;
+    gui_widget_t **link = &parent->children;
     while(*link != widget) link = &(*link)->next;
     *link = widget->next;
     detach_children(widget);
+    gui_container_layout(parent);
 }
 
 void gui_widget_set_bounds(gui_widget_t *widget, gui_rect_t bounds) {
     gui_rect_t old = widget->bounds;
     widget->placed = 0;
+    if(old.x == bounds.x && old.y == bounds.y && old.w == bounds.w && old.h == bounds.h) return;
     gui_widget_invalidate(widget);
     widget->bounds = bounds;
     gui_widget_invalidate(widget);
-    if(old.w != bounds.w || old.h != bounds.h)
+    if(old.w != bounds.w || old.h != bounds.h) {
+        gui_container_layout(widget);
         layout_children(widget, bounds.w, bounds.h, 1);
+    }
 }
 
 void gui_widget_place(gui_widget_t *widget, gui_place_t place) {
@@ -351,6 +362,7 @@ int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
         return 0;
     }
     if(target && target->ops->event && target->ops->event(target, event)) return 1;
+    if(event->type == GUI_WHEEL) return gui_container_wheel(widget_at(tree, event->x, event->y), event);
     gui_widget_t *selection = event->type == GUI_KEY && tree->active ? tree->selection : NULL;
     return selection && selection != target && selection->ops->event(selection, event);
 }
@@ -377,7 +389,10 @@ static int inside(const gui_widget_t *node, const gui_widget_t *ancestor) {
 void gui_widget_set_hidden(gui_widget_t *widget, int hidden) {
     hidden = !!hidden;
     if(widget->hidden == hidden) return;
-    if(hidden) gui_widget_invalidate(widget);
+    if(hidden) {
+        gui_combo_cancel_subtree(widget);
+        gui_widget_invalidate(widget);
+    }
     widget->hidden = hidden;
     gui_widgets_t *tree = widget->tree;
     if(!tree) return;

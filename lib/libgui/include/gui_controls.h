@@ -237,6 +237,47 @@ void gui_stepper_init(gui_stepper_t *, gui_rect_t, int min, int max, int step, i
                       void (*changed)(gui_stepper_t *), void *data);
 void gui_stepper_set(gui_stepper_t *, int value);
 
+/* Noneditable drop-down. Labels and the array are borrowed. Up/Down
+ * select directly; Space/Enter or click opens the popup. At most
+ * GUI_MENU_MAX_ITEMS entries. The setter is silent; invalid indices ignored. */
+typedef struct gui_combo gui_combo_t;
+struct gui_combo {
+    gui_widget_t widget;
+    const char *const *labels;
+    int count, selected, disabled;
+    uint32_t background, foreground, border, focus;
+    void (*changed)(gui_combo_t *);
+    void *data;
+};
+void gui_combo_init(gui_combo_t *, gui_rect_t, const char *const *labels,
+                    int count, int selected, void (*changed)(gui_combo_t *), void *data);
+void gui_combo_set(gui_combo_t *, int index);
+
+/* Tree items in preorder. Depth starts at zero, increases by at most one.
+ * The caller owns the mutable array and borrowed labels. The tree changes
+ * expanded flags in place; call update after replacing/editing the model.
+ * Selection is a model index, not a visible row (-1 means none).
+ * changed runs on user selection/expansion; setters are silent. */
+typedef struct {
+    const char *label;
+    int depth, expanded;
+} gui_tree_item_t;
+typedef struct gui_tree_view gui_tree_view_t;
+struct gui_tree_view {
+    gui_widget_t widget;
+    gui_tree_item_t *items;
+    int count, selected, offset, row_height;
+    uint32_t background, foreground, selection, accent;
+    void (*changed)(gui_tree_view_t *);
+    void *data;
+};
+void gui_tree_view_init(gui_tree_view_t *, gui_rect_t, int row_height,
+                        void (*changed)(gui_tree_view_t *), void *data);
+/* Invalid preorder is rejected without changing the view. */
+int gui_tree_view_update(gui_tree_view_t *, gui_tree_item_t *, int count);
+void gui_tree_view_select(gui_tree_view_t *, int index);
+void gui_tree_view_expand(gui_tree_view_t *, int index, int expanded);
+
 #ifdef __cplusplus
 }
 #endif

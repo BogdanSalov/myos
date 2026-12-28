@@ -14,6 +14,8 @@
 #include <gui.h>
 #include <gui_canvas.h>
 #include <gui_controls.h>
+#include <gui_layout.h>
+#include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_draw.h>
 #include <gui_edit.h>

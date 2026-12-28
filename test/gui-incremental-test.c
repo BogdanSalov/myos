@@ -1,6 +1,8 @@
 /* Host tests. Supply a TrueType font on stdin (e.g. DejaVuSans.ttf). */
 #include <gui_regions.h>
 #include <gui_controls.h>
+#include <gui_layout.h>
+#include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_edit.h>
 #include <clipboard.h>
@@ -133,10 +135,18 @@ mx_status_t clipboard_info(mx_handle_t registry, uint32_t format, size_t *size) 
     *size = board_size;
     return MX_OK;
 }
+static gui_menu_activate_t mock_menu;
+static void *mock_data;
+static unsigned mock_flags;
 int gui_menu_open(gui_window_t *parent, int x, int y, const gui_menu_item_t *items, int count,
                   gui_menu_activate_t activate, void *data) {
-    (void)parent; (void)x; (void)y; (void)items; (void)count; (void)activate; (void)data;
-    return -1;
+    (void)parent; (void)x; (void)y;
+    mock_menu = activate; mock_data = data;
+    mock_flags = count ? items[0].flags : 0;
+    return 0;
+}
+void gui_menu_cancel(gui_menu_activate_t activate, void *data) {
+    if(mock_menu == activate && mock_data == data) { mock_menu = NULL; mock_data = NULL; }
 }
 unsigned long ticks(void) {
     static unsigned long now;
@@ -464,12 +474,100 @@ static int extra_controls(void) {
     return 0;
 }
 
+static int advanced_controls(void) {
+    gui_window_t win = {.canvas = {.width = 240, .height = 160}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    const char *labels[] = {"A&B", "Other"};
+    gui_combo_t combo;
+    gui_combo_init(&combo, (gui_rect_t){0, 0, 100, 24}, labels, 2, 0, NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &combo.widget));
+    control_click(&tree, 5, 5);
+    CHECK(mock_menu && (mock_flags & GUI_MENU_LITERAL));
+    mock_menu(1, mock_data);
+    CHECK(combo.selected == 1);
+    gui_widget_set_hidden(&combo.widget, 1);
+    CHECK(!mock_menu);
+    gui_widget_set_hidden(&combo.widget, 0);
+    control_click(&tree, 5, 5);
+    CHECK(mock_menu);
+    gui_widget_detach(&combo.widget);
+    CHECK(!mock_menu);
+
+    gui_tree_item_t items[] = {{"root", 0, 0}, {"branch", 1, 1}, {"leaf", 2, 0}, {"next", 0, 0}};
+    gui_tree_view_t view;
+    gui_tree_view_init(&view, (gui_rect_t){0, 0, 100, 80}, 20, NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &view.widget));
+    CHECK(!gui_tree_view_update(&view, items, 4));
+    gui_tree_view_select(&view, 2);
+    CHECK(view.selected == -1);
+    control_click(&tree, 8, 5);
+    CHECK(items[0].expanded && view.selected == 0);
+    CHECK(key(&tree, KC_RIGHT, 0) && view.selected == 1);
+    CHECK(key(&tree, KC_RIGHT, 0) && view.selected == 2);
+    gui_tree_view_expand(&view, 0, 0);
+    CHECK(view.selected == 0 && !items[0].expanded);
+    gui_tree_item_t bad = {"bad", 2, 0};
+    CHECK(gui_tree_view_update(&view, &bad, 1) < 0 && view.count == 4);
+    gui_widget_detach(&view.widget);
+
+    gui_box_t box;
+    gui_box_init(&box, (gui_rect_t){0, 0, 100, 30}, GUI_HORIZONTAL, 2, 4);
+    gui_widget_t a, b;
+    gui_widget_init(&a, NULL, (gui_rect_t){0});
+    gui_widget_init(&b, NULL, (gui_rect_t){0});
+    CHECK(!gui_widget_attach(&tree.root, &box.widget));
+    CHECK(!gui_widget_attach(&box.widget, &a) && !gui_widget_attach(&box.widget, &b));
+    CHECK(a.bounds.x == 2 && a.bounds.w == 46 && b.bounds.x == 52 && b.bounds.w == 46);
+    gui_widget_set_bounds(&box.widget, (gui_rect_t){0, 0, 120, 30});
+    CHECK(a.bounds.w == 56 && b.bounds.x == 62);
+    gui_widget_detach(&a);
+    CHECK(b.bounds.x == 2 && b.bounds.w == 116);
+    gui_widget_detach(&box.widget);
+
+    gui_split_view_t split;
+    gui_split_view_init(&split, (gui_rect_t){0, 0, 206, 100}, GUI_HORIZONTAL, 500, 20, 30, NULL, NULL);
+    CHECK(!gui_split_view_attach(&tree.root, &split));
+    CHECK(split.first.bounds.w == 100 && split.second.bounds.x == 106);
+    gui_split_view_set(&split, 1000);
+    CHECK(split.first.bounds.w == 170 && split.second.bounds.w == 30);
+    gui_widget_set_bounds(&split.widget, (gui_rect_t){0, 0, 26, 100});
+    CHECK(split.first.bounds.w + split.second.bounds.w == 20);
+    gui_widget_detach(&split.widget);
+
+    gui_scroll_view_t scroll;
+    gui_scroll_view_init(&scroll, (gui_rect_t){0, 0, 100, 80}, 300, 200);
+    CHECK(!gui_scroll_view_attach(&tree.root, &scroll));
+    gui_event_t wheel = {.type = GUI_WHEEL, .x = 10, .y = 10, .value = -1};
+    CHECK(gui_widgets_event(&tree, &wheel) && scroll.y == 32 && scroll.content.bounds.y == -32);
+    wheel.mods = INPUT_MOD_SHIFT;
+    CHECK(gui_widgets_event(&tree, &wheel) && scroll.x == 32);
+    gui_scroll_view_set(&scroll, INT_MAX, INT_MAX);
+    CHECK(scroll.x == 200 && scroll.y == 120);
+    gui_widget_set_bounds(&scroll.widget, (gui_rect_t){0, 0, 300, 200});
+    CHECK(!scroll.x && !scroll.y);
+    gui_widget_detach(&scroll.widget);
+
+    gui_animation_t anim;
+    gui_animation_start(&anim, INT_MIN, INT_MAX, 100, 100, GUI_ANIMATION_LINEAR);
+    CHECK(!gui_animation_sample(&anim, 100) && anim.running);
+    CHECK(gui_animation_sample(&anim, 150) && anim.value == -1);
+    CHECK(gui_animation_sample(&anim, 200) && anim.value == INT_MAX && !anim.running);
+    gui_animation_start(&anim, 0, 100, 0, 100, GUI_ANIMATION_EASE_IN_OUT);
+    CHECK(gui_animation_sample(&anim, 25) && anim.value == 15);
+    gui_animation_start(&anim, 10, 20, 0, 0, GUI_ANIMATION_LINEAR);
+    CHECK(anim.value == 20 && !anim.running);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
     if(!rc) rc = regions();
     if(!rc) rc = list_input();
     if(!rc) rc = extra_controls();
+    if(!rc) rc = advanced_controls();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

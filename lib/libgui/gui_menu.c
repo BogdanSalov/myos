@@ -190,6 +190,10 @@ void gui_menu_close(void) {
     if(owner.closed) owner.closed(owner.data);
 }
 
+void gui_menu_cancel(gui_menu_activate_t activate, void *data) {
+    if(menu.popup && menu.activate == activate && menu.data == data) gui_menu_close();
+}
+
 void gui_menu_set_owner(const gui_menu_owner_t *owner, int select_first) {
     if(!menu.popup) return;
     menu.owner = owner ? *owner : (gui_menu_owner_t){0};
@@ -241,7 +245,12 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
                                 items[i].shortcut ? items[i].shortcut : ""};
             /* The label loses its '&' marks: never longer than given. */
             it->label = p;
-            it->key_pos = gui_menu_mnemonic(s[0], p, strlen(s[0]) + 1);
+            if(it->flags & GUI_MENU_LITERAL) {
+                memcpy(p, s[0], strlen(s[0]) + 1);
+                it->key_pos = -1;
+            } else {
+                it->key_pos = gui_menu_mnemonic(s[0], p, strlen(s[0]) + 1);
+            }
             it->key = key_char(p, it->key_pos);
             p += strlen(p) + 1;
             it->shortcut = p;
