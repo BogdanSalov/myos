@@ -447,6 +447,10 @@ void policy_remove(int i) {
         window_t *child = &desk.win[k];
         if(!child->used || child->parent != i)
             continue;
+        if(child->role == GUI_ROLE_SUBSURFACE) {
+            policy_remove(k);
+            continue;
+        }
         child->parent = -1;
         if(child->role == GUI_ROLE_DIALOG) {    // left alone: a window of its own
             child->role = GUI_ROLE_WINDOW;

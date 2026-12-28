@@ -448,6 +448,20 @@ gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, 
     copy_text(m.text, title, GUI_TITLE_LEN);
     return create_surface(&m, w, h);
 }
+gui_window_t *gui_create_subsurface(gui_window_t *parent, int x, int y, int w, int h, int flags) {
+    if(!parent) { errno = EINVAL; return NULL; }
+    gui_msg_t m = {.value=GUI_ROLE_SUBSURFACE, .ch=parent->id, .x=x, .y=y, .code=flags};
+    return create_surface(&m, w, h);
+}
+
+int gui_scene_apply(const gui_scene_change_t *changes, int count) {
+    if(!changes || count < 1 || count > GUI_SCENE_MAX) { errno = EINVAL; return -1; }
+    gui_msg_t m = {.type=GUI_SCENE_APPLY, .code=count};
+    memcpy(m.scene_changes, changes, (size_t)count*sizeof(*changes));
+    if(send_msg(&m, MX_HANDLE_INVALID) < 0) return -1;
+    return wait_answer(&m, GUI_SCENE_APPLY, GUI_SCENE_APPLIED);
+}
+
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }

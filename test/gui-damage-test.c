@@ -89,6 +89,34 @@ static int fixed_scene(void) {
     return 0;
 }
 
+static int visual_scene(void) {
+    // No decorations: inspect exact alpha and transformed pixels.
+    add(6, GUI_ROLE_WINDOW, 20, 20, 8, 8, pixels[3]);
+    desk.win[6].flags = GUI_FLAG_NODECOR | GUI_FLAG_ARGB;
+    for(int k=0; k<64; k++) pixels[3][k] = 0x80ff0000;
+    add(7, GUI_ROLE_SUBSURFACE, 1, 1, 2, 2, pixels[4]);
+    desk.win[7].parent = 6;
+    desk.win[7].dst_w = desk.win[7].dst_h = 4;
+    desk.win[7].transform = GUI_TRANSFORM_90;
+    pixels[4][0]=0xff0000; pixels[4][1]=0x00ff00;
+    pixels[4][2]=0x0000ff; pixels[4][3]=0xffffff;
+    damage_all();
+    render_compose();
+    if((front[21*W+21]&0xffffff)!=0x0000ff ||
+       (front[21*W+24]&0xffffff)!=0xff0000) return __LINE__;
+    unsigned under=bg[20*W+20], expected=0;
+    for(unsigned shift=0; shift<=16; shift+=8)
+        expected |= (((((0xff0000u>>shift)&255)*128+((under>>shift)&255)*127+127)/255)<<shift);
+    if((front[20*W+20]&0xffffff)!=expected) return __LINE__;
+    damage_contents(7, (gui_rect_t){0,0,2,2});
+    if(!matches_full()) return __LINE__;
+    int part;
+    if(window_at(21,21,&part)!=6 || part!=AT_CONTENT) return __LINE__;
+    policy_remove(6);
+    if(desk.win[7].used) return __LINE__;
+    return 0;
+}
+
 static int some(int n) { return rand() % n; }
 
 /* Windows moving, resized, raised and drawing at random */
@@ -160,6 +188,8 @@ int main(void) {
         if(line) return line;
     }
     options.scene = 1;
+    int visual = visual_scene();
+    if(visual) return visual;
     /* A title bar can't be put where nobody could reach it */
     desk.win[0].y = H;
     desk.win[0].x = W + 50;

@@ -42,6 +42,12 @@ void damage_frame_of(int x, int y, int w, int h) {
 void damage_window(const window_t *w) {
     if(!window_drawn(w))
         return;
+    if(w->role == GUI_ROLE_SUBSURFACE) {
+        while(w->role == GUI_ROLE_SUBSURFACE && w->parent >= 0)
+            w = &desk.win[w->parent];
+        damage_rect(w->x, w->y, w->w, w->h);
+        return;
+    }
     if(window_decorated(w))
         damage_frame_of(w->x, w->y, w->w, w->h);
     else
@@ -52,6 +58,10 @@ void damage_contents(int i, gui_rect_t r) {
     const window_t *w = &desk.win[i];
     if(full || !window_drawn(w))
         return;
+    if(w->role == GUI_ROLE_SUBSURFACE) {
+        damage_window(w);
+        return;
+    }
     r.x += w->x;
     r.y += w->y;
     if(options.optimized && options.scene) {

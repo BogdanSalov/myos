@@ -134,13 +134,75 @@ static void draw_pointer(void) {
     }
 }
 
+/* Blend straight alpha into the native framebuffer. XRGB ignores the high byte. */
+static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) {
+    int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
+    if(x0 < 0) x0 = 0;
+    if(y0 < 0) y0 = 0;
+    if(x1 > SCREEN_W) x1 = SCREEN_W;
+    if(y1 > SCREEN_H) y1 = SCREEN_H;
+    if(clip.on) {
+        if(x0 < clip.x0) x0 = clip.x0;
+        if(y0 < clip.y0) y0 = clip.y0;
+        if(x1 > clip.x1) x1 = clip.x1;
+        if(y1 > clip.y1) y1 = clip.y1;
+    }
+    if(x0 >= x1 || y0 >= y1) return;
+    const uint32_t *src = w->buf[w->front].pixels;
+    if(n->opaque && !w->transform && n->dst_w == w->w && n->dst_h == w->h) {
+        blit(src + (size_t)(y0-n->origin_y)*w->w + x0-n->origin_x,
+             x1-x0, y1-y0, w->w, x0, y0, 0);
+        return;
+    }
+    unsigned opacity = w->opacity_set ? (unsigned)w->opacity : 255;
+    for(int y = y0; y < y1; y++) {
+        uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
+        for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
+            int u = x-n->origin_x, v = y-n->origin_y, sx, sy;
+            switch(w->transform) {
+                case GUI_TRANSFORM_90:
+                    sx = v*w->w/n->dst_h; sy = w->h-1-u*w->h/n->dst_w; break;
+                case GUI_TRANSFORM_180:
+                    sx = w->w-1-u*w->w/n->dst_w; sy = w->h-1-v*w->h/n->dst_h; break;
+                case GUI_TRANSFORM_270:
+                    sx = w->w-1-v*w->w/n->dst_h; sy = u*w->h/n->dst_w; break;
+                default:
+                    sx = u*w->w/n->dst_w; sy = v*w->h/n->dst_h; break;
+            }
+            uint32_t a = src[(size_t)sy*w->w+sx];
+            unsigned alpha = (w->flags & GUI_FLAG_ARGB) ? ((a>>24)*opacity+127)/255 : opacity;
+            if(!alpha) continue;
+            uint32_t rgb = a & 0xffffff;
+            if(alpha != 255) {
+                uint32_t b = gui_fb_read(&screen.fb, dst);
+                unsigned inv = 255-alpha;
+                rgb = 0;
+                for(unsigned shift = 0; shift <= 16; shift += 8)
+                    rgb |= ((((a>>shift)&255)*alpha+((b>>shift)&255)*inv+127)/255)<<shift;
+            }
+            gui_fb_fill(&screen.fb, dst, 1, gui_fb_pack(&screen.fb, rgb));
+        }
+    }
+}
+
 static void draw_frame(int i) {
     const window_t *w = &desk.win[i];
     gui_rect_t f = window_frame(w);
     int active = window_popup_root(desk.focus) == i;
     uint32_t bar = active ? 0x3060A0 : 0x484848;
-    rect(f.x + SHADOW_OFFSET, f.y + SHADOW_OFFSET, f.w, f.h, 0x101418);     // shadow
-    rect(f.x, f.y, f.w, f.h, active ? 0xE8E8E8 : 0x707070);
+    if(window_opaque(w)) {
+        rect(f.x + SHADOW_OFFSET, f.y + SHADOW_OFFSET, f.w, f.h, 0x101418);
+        rect(f.x, f.y, f.w, f.h, active ? 0xE8E8E8 : 0x707070);
+    } else {
+        // Do not paint an opaque backing behind translucent client contents.
+        uint32_t border = active ? 0xE8E8E8 : 0x707070;
+        rect(f.x+SHADOW_OFFSET, f.y+f.h, f.w, SHADOW_OFFSET, 0x101418);
+        rect(f.x+f.w, f.y+SHADOW_OFFSET, SHADOW_OFFSET, f.h, 0x101418);
+        rect(f.x, f.y, f.w, TITLE_H+BORDER, border);
+        rect(f.x, w->y, BORDER, w->h, border);
+        rect(w->x+w->w, w->y, BORDER, w->h, border);
+        rect(f.x, w->y+w->h, f.w, BORDER, border);
+    }
     rect(w->x, w->y - TITLE_H, w->w, TITLE_H, bar);
     int boxes = window_boxes(w);
     title(w->x + 6, w->y - TITLE_H, w->title, active ? 0xFFFFFF : 0xB0B0B0, bar,
@@ -172,25 +234,23 @@ static const uint32_t *pixel_at(const window_t *w, int x, int y) {
     return w->buf[w->front].pixels + (size_t) y * w->w + x;
 }
 
-// node: its visible parts, NULL: the whole window
-static void draw_window(int i, const scene_node_t *node) {
+static void draw_window(const scene_node_t *node, int culled) {
+    int i = node->index;
     const window_t *w = &desk.win[i];
-    if(clip.on) {
+    if(window_decorated(w)) {
         gui_rect_t f = window_frame(w);
-        int shadow = window_decorated(w) ? SHADOW_OFFSET : 0;
-        if(f.x >= clip.x1 || f.y >= clip.y1 || f.x + f.w + shadow <= clip.x0 || f.y + f.h + shadow <= clip.y0)
-            return;
+        if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
+           f.x+f.w+SHADOW_OFFSET > clip.x0 && f.y+f.h+SHADOW_OFFSET > clip.y0))
+            draw_frame(i);
     }
-    if(window_decorated(w))
-        draw_frame(i);
-    if(!node) {
-        blit(pixel_at(w, 0, 0), w->w, w->h, w->w, w->x, w->y, 0);
+    if(!culled) {
+        draw_surface(w, node, (span_t){node->x,node->y,node->x+node->w,node->y+node->h});
         return;
     }
+    if(!node->count) return;
     const span_t *s = scene_spans(node);
     for(uint32_t k = 0; k < node->count; k++)
-        blit(pixel_at(w, s[k].x0 - w->x, s[k].y0 - w->y), s[k].x1 - s[k].x0, s[k].y1 - s[k].y0,
-             w->w, s[k].x0, s[k].y0, 0);
+        draw_surface(w, node, s[k]);
 }
 
 static size_t back_offset(gui_rect_t r) {
@@ -210,15 +270,13 @@ static void draw_windows(gui_rect_t r, size_t row, int partial) {
         memset(screen.back + start + (size_t) y * screen.fb.pitch, 0, row);
     const scene_node_t *nodes;
     int count = options.optimized && options.scene ? scene_update(&nodes) : -1;
-    for(int n = 0; n < count; n++)
-        draw_window(nodes[n].index, &nodes[n]);
-    if(count < 0)
-        for(int layer = 0; layer < LAYER_COUNT; layer++)
-            for(int k = 0; k < desk.count; k++) {
-                const window_t *w = &desk.win[desk.order[k]];
-                if(window_layer(w->role) == layer && window_drawn(w))
-                    draw_window(desk.order[k], NULL);
-            }
+    if(count >= 0) {
+        for(int n = 0; n < count; n++) draw_window(&nodes[n], 1);
+    } else {
+        scene_node_t fallback[MAX_WINDOWS];
+        count = scene_collect(fallback);
+        for(int n = 0; n < count; n++) draw_window(&fallback[n], 0);
+    }
 }
 
 static void compose_region(gui_rect_t r, int partial) {
@@ -240,10 +298,10 @@ static void compose_region(gui_rect_t r, int partial) {
 // A full screen window with nothing above it goes straight to the screen
 static int compose_fullscreen(void) {
     int top = window_top();
-    if(top < 0 || input.sizing >= 0)
+    if(top < 0 || input.sizing >= 0 || scene_has_children())
         return 0;
     const window_t *w = &desk.win[top];
-    if(!w->fullscreen || w->front < 0 || w->w != SCREEN_W || w->h != SCREEN_H)
+    if(!w->fullscreen || !window_opaque(w) || w->front < 0 || w->w != SCREEN_W || w->h != SCREEN_H)
         return 0;
     for(int k = 0; k < desk.count; k++) {
         const window_t *over = &desk.win[desk.order[k]];
@@ -258,7 +316,7 @@ static int compose_fullscreen(void) {
     return 1;
 }
 
-void render_compose(void) {
+static void software_compose(void) {
     if(damage_is_full()) {
         if(!compose_fullscreen())
             compose_region((gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 0);
@@ -272,7 +330,7 @@ void render_compose(void) {
 }
 
 // Every composition draws its part of the back picture anew, so it is free in between
-void render_capture(gui_rect_t r, uint32_t *pixels) {
+static void software_capture(gui_rect_t r, uint32_t *pixels) {
     size_t row = (size_t) r.w * screen.fb.bytes_per_pixel;
     draw_windows(r, row, 1);
     clip.on = 0;
@@ -303,7 +361,7 @@ void render_title_canvas(uint32_t *pixels) {
         gui_canvas_init(&title_canvas, pixels, SCREEN_W, TITLE_H, SCREEN_W);
 }
 
-int render_init(int fd) {
+static int software_init(int fd) {
     if(fd < 0 || ioctl(fd, FBIOGET_INFO, &screen.fb) < 0) {
         printf("compositor: /dev/fb: %s\n", strerror(errno));
         return -1;
@@ -332,8 +390,19 @@ int render_init(int fd) {
     return 0;
 }
 
-void render_close(void) {
+static void software_close(void) {
     free(title_canvas.pixels);
     munmap(screen.back, screen.fb.size);
     munmap(screen.front, screen.fb.size);
 }
+
+/* Backend dispatch boundary. Existing software renderer remains the default. */
+const compositor_renderer_t compositor_software_renderer = {
+    .init=software_init, .close=software_close,
+    .compose=software_compose, .capture=software_capture
+};
+static const compositor_renderer_t *renderer = &compositor_software_renderer;
+int render_init(int fd) { return renderer->init(fd); }
+void render_close(void) { renderer->close(); }
+void render_compose(void) { renderer->compose(); }
+void render_capture(gui_rect_t r, uint32_t *pixels) { renderer->capture(r, pixels); }
