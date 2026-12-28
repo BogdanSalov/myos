@@ -12,6 +12,9 @@ extern "C" {
 #define WEB_TEXT_MAX (256u * 1024u)
 #define WEB_BLOCK_MAX 4096u
 #define WEB_LINE_MAX 8192u
+#define WEB_TRANSPARENT UINT32_MAX
+#define WEB_RESOURCE_MAX 16u
+#define WEB_IMAGE_PIXELS (2u*1024u*1024u)
 
 typedef struct {
     char *body, *url, *mime;
@@ -29,11 +32,18 @@ char *web_url(const char *base, const char *reference);
  * Cancel flag is accessed atomically by the caller and callee. */
 int web_fetch(const char *url, const int *cancel, web_response_t *out);
 void web_response_free(web_response_t *);
+int web_same_origin(const char *a,const char *b);
+/* Same-origin HTTP(S) request without redirects, with a short timeout. */
+int web_fetch_resource(const char *base,const char *url,const int *cancel,web_response_t *out);
 
 typedef struct {
     char *text, *href;
     uint32_t color;
     int scale;
+    uint32_t background;
+    int break_before; /* 0 inline, 1 line, 2 paragraph */
+    char *src;
+    gd_rgba_t pixels;
 } web_block_t;
 
 typedef struct {
@@ -42,17 +52,24 @@ typedef struct {
     web_block_t *blocks;
     size_t count, capacity, text_size;
     int truncated;
+    uint32_t background;
+    unsigned resources_failed;
 } web_page_t;
 
 /* Lexbor HTML5 parser; builds a bounded reader document, not a full CSS layout.
  * Plain text is also supported. Unsupported content types are rejected. */
 int web_parse(const web_response_t *, web_page_t *);
+/* Optional loader for automatic same-origin CSS/images. Callback owns no
+ * returned allocations; the engine frees the response. NULL is offline. */
+typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,web_response_t *);
+int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 void web_page_free(web_page_t *);
 
-typedef struct { size_t block, start, length; } web_line_t;
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated; } web_layout_t;
+typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
+int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
 
 #ifdef __cplusplus

@@ -60,7 +60,7 @@ static int progress(void *ctx, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl
     return t->cancel && __atomic_load_n(t->cancel, __ATOMIC_ACQUIRE);
 }
 
-int web_fetch(const char *url, const int *cancel, web_response_t *out) {
+static int fetch(const char *url, const int *cancel, web_response_t *out, int resource) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
@@ -74,14 +74,14 @@ int web_fetch(const char *url, const int *cancel, web_response_t *out) {
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
-    SET(CURLOPT_FOLLOWLOCATION, 1L);
+    SET(CURLOPT_FOLLOWLOCATION, resource ? 0L : 1L);
     SET(CURLOPT_MAXREDIRS, 8L);
     SET(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
     SET(CURLOPT_NOSIGNAL, 1L);
-    SET(CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-    SET(CURLOPT_TIMEOUT_MS, 30000L);
+    SET(CURLOPT_CONNECTTIMEOUT_MS, resource ? 2000L : 10000L);
+    SET(CURLOPT_TIMEOUT_MS, resource ? 2500L : 30000L);
     SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)WEB_BODY_MAX);
     SET(CURLOPT_ACCEPT_ENCODING, "");
     SET(CURLOPT_USERAGENT, "MyOS-Browser/0.1");
@@ -109,6 +109,41 @@ finish:
         web_response_free(out);
         snprintf(out->error, sizeof(out->error), "%s", curl_easy_strerror(code));
         return -1;
+    }
+    return 0;
+}
+
+int web_fetch(const char *url,const int *cancel,web_response_t *out) {
+    return fetch(url,cancel,out,0);
+}
+int web_same_origin(const char *a,const char *b) {
+    if(!a || !b) return 0;
+    CURLU *x=curl_url(), *y=curl_url();
+    int same=0;
+    if(!x || !y || curl_url_set(x,CURLUPART_URL,a,CURLU_DISALLOW_USER) ||
+       curl_url_set(y,CURLUPART_URL,b,CURLU_DISALLOW_USER)) goto done;
+    const CURLUPart parts[]={CURLUPART_SCHEME,CURLUPART_HOST,CURLUPART_PORT};
+    for(size_t i=0;i<sizeof(parts)/sizeof(parts[0]);i++) {
+        char *u=NULL,*v=NULL;
+        int ok=!curl_url_get(x,parts[i],&u,CURLU_DEFAULT_PORT) &&
+               !curl_url_get(y,parts[i],&v,CURLU_DEFAULT_PORT) && !strcasecmp(u,v);
+        if(i==0 && ok) ok=!strcasecmp(u,"https") || !strcasecmp(u,"http");
+        curl_free(u); curl_free(v);
+        if(!ok) goto done;
+    }
+    same=1;
+done:
+    if(x) curl_url_cleanup(x);
+    if(y) curl_url_cleanup(y);
+    return same;
+}
+int web_fetch_resource(const char *base,const char *url,const int *cancel,web_response_t *out) {
+    if(!out) return -1;
+    memset(out,0,sizeof(*out));
+    if(!web_same_origin(base,url) || (cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) return -1;
+    if(fetch(url,cancel,out,1)) return -1;
+    if(out->status<200 || out->status>=300 || !web_same_origin(base,out->url)) {
+        web_response_free(out); return -1;
     }
     return 0;
 }
