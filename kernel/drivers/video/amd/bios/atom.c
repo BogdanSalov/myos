@@ -13,13 +13,18 @@ static int table_at(const uint8_t *image, uint32_t size, uint16_t off,
 }
 
 int amd_atom_parse(const uint8_t *image, uint32_t size, amd_atom_t *out) {
-    if(!image || !out || size < 0x4a || image[0] != 0x55 || image[1] != 0xaa)
+    if(!out)
+        return -1;
+    *out = (amd_atom_t) {0};
+    if(!image || size < 0x4a || image[0] != 0x55 || image[1] != 0xaa)
         return -1;
     uint16_t rom = amd_le16(image + 0x48), len;
     if(table_at(image, size, rom, 34, &len) < 0)
         return -1;
     const uint8_t *h = image + rom;
-    if(h[4] != 'A' || h[5] != 'T' || h[6] != 'O' || h[7] != 'M')
+    int atom = h[4] == 'A' && h[5] == 'T' && h[6] == 'O' && h[7] == 'M';
+    int mota = h[4] == 'M' && h[5] == 'O' && h[6] == 'T' && h[7] == 'A';
+    if(!atom && !mota)
         return -1;
     uint16_t commands = amd_le16(h + 30), data = amd_le16(h + 32);
     if(table_at(image, size, data, 4, &len) < 0 || ((len - 4) & 1))
@@ -37,7 +42,7 @@ int amd_atom_data_table(const amd_atom_t *atom, unsigned index,
     uint16_t master;
     if(!atom || !atom->image || !table || !size ||
        table_at(atom->image, atom->size, atom->data, 4, &master) < 0 ||
-       index >= (unsigned) ((master - 4) / 2))
+       ((master - 4) & 1) || index >= (unsigned) ((master - 4) / 2))
         return -1;
     uint16_t off = amd_le16(atom->image + atom->data + 4 + index * 2);
     if(table_at(atom->image, atom->size, off, 4, size) < 0)

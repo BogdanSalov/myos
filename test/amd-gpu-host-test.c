@@ -42,7 +42,8 @@ int main(void) {
     CHECK(amd_atom_data_table(&atom, 0, &table, &size) == 0);
     CHECK(table == rom + 0xa0 && size == 4);
     CHECK(amd_atom_data_table(&atom, 1, &table, &size) < 0);
-    CHECK(amd_atom_parse(rom, 0x49, &atom) < 0);
+    CHECK(amd_atom_parse(rom, 0x49, &atom) < 0 && !atom.image);
+    CHECK(amd_atom_parse(rom, sizeof(rom), &atom) == 0);
     put16(rom + 0x94, 0xffff);
     CHECK(amd_atom_data_table(&atom, 0, &table, &size) < 0);
     put16(rom + 0x94, 0xa0);
@@ -63,7 +64,7 @@ int main(void) {
     CHECK(amd_vfct_find(vfct, sizeof(vfct), &dev, &atom) == 1);
     CHECK(atom.image == vfct + 104);
     dev.bus = 4;
-    CHECK(amd_vfct_find(vfct, sizeof(vfct), &dev, &atom) == 0);
+    CHECK(amd_vfct_find(vfct, sizeof(vfct), &dev, &atom) == 0 && !atom.image);
     dev.bus = 3; dev.segment = 1;
     CHECK(amd_vfct_find(vfct, sizeof(vfct), &dev, &atom) == 0);
     dev.segment = 0;
@@ -80,7 +81,7 @@ int main(void) {
     put32(fw + 16, 42); put32(fw + 20, 32); put32(fw + 24, 32);
     CHECK(amd_fw_parse(fw, sizeof(fw), &info) == 0);
     CHECK(info.version == 42 && info.payload_size == 32);
-    CHECK(amd_fw_parse(fw, 31, &info) < 0);
+    CHECK(amd_fw_parse(fw, 31, &info) < 0 && !info.payload_size);
     put32(fw + 24, 28);
     CHECK(amd_fw_parse(fw, sizeof(fw), &info) < 0);
     put32(fw + 24, 32); put32(fw + 20, 0xffffffffU);

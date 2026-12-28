@@ -1,5 +1,6 @@
 #include "amd_internal.h"
 #include <fs/vfs.h>
+#include <shared/fcntl.h>
 #include <mm/kheap.h>
 #include <kmsg.h>
 
@@ -12,12 +13,13 @@ enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
         return AMD_FW_INVALID;
     *out = NULL;
     *length = 0;
+    *info = (amd_fw_info_t) {0};
     int err = 0;
-    vfile_t *f = vfs_open(path, "r", &err);
+    vfile_t *f = vfs_open_kernel(path, O_RDONLY, &err);
     if(!f)
         return err == -ENOENT ? AMD_FW_MISSING : AMD_FW_IO_ERROR;
-    uint64_t size = f->vn->size;
-    if(f->vn->type != FS_FILE || size < 32 || size > AMD_FW_MAX) {
+    uint64_t size = f->vn ? f->vn->size : 0;
+    if(!f->vn || f->vn->type != FS_FILE || size < 32 || size > AMD_FW_MAX) {
         vfs_close(f);
         return AMD_FW_INVALID;
     }

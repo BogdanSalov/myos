@@ -42,13 +42,14 @@ void amd_gart_fini(amd_gart_t *gart) {
 }
 
 static int span(const amd_gart_t *gart, uint64_t offset, uint32_t pages) {
-    return gart && gart->entries && pages && !(offset & (AMD_GPU_PAGE - 1)) &&
-           offset < gart->aperture && pages <= (gart->aperture - offset) / AMD_GPU_PAGE;
+    return gart && gart->entries && gart->bound <= gart->pages && pages && !(offset & (AMD_GPU_PAGE - 1)) &&
+           offset < gart->aperture && pages <= (gart->aperture - offset) / AMD_GPU_PAGE &&
+           offset / AMD_GPU_PAGE < gart->pages && pages <= gart->pages - offset / AMD_GPU_PAGE;
 }
 
 int amd_gart_bind(amd_gart_t *gart, uint64_t offset, uint64_t dma, uint32_t pages, int writable) {
     uint64_t pte;
-    if(!span(gart, offset, pages) || amd_gfx9_pte(dma, writable, &pte) < 0 ||
+    if(!span(gart, offset, pages) || pages > gart->pages - gart->bound || amd_gfx9_pte(dma, writable, &pte) < 0 ||
        (uint64_t) pages * AMD_GPU_PAGE - 1 > AMD_GFX9_DMA_MASK - dma)
         return -1;
     uint32_t first = (uint32_t) (offset / AMD_GPU_PAGE);
@@ -64,7 +65,7 @@ int amd_gart_bind(amd_gart_t *gart, uint64_t offset, uint64_t dma, uint32_t page
 }
 
 int amd_gart_unbind(amd_gart_t *gart, uint64_t offset, uint32_t pages) {
-    if(!span(gart, offset, pages))
+    if(!span(gart, offset, pages) || pages > gart->bound)
         return -1;
     uint32_t first = (uint32_t) (offset / AMD_GPU_PAGE);
     for(uint32_t i = 0; i < pages; i++)

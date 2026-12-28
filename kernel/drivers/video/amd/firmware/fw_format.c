@@ -3,7 +3,10 @@
 /* Common AMD firmware header, 32 bytes. Structural validation only:
  * block-specific headers, CRC/authentication and upload are future stages. */
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out) {
-    if(!data || !out || size < 32 || amd_le32(data) != size)
+    if(!out)
+        return -1;
+    *out = (amd_fw_info_t) {0};
+    if(!data || size < 32 || amd_le32(data) != size)
         return -1;
     uint32_t header = amd_le32(data + 4), len = amd_le32(data + 20),
              off = amd_le32(data + 24);
