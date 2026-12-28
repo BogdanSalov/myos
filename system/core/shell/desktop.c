@@ -367,7 +367,7 @@ static void take_scan(gui_window_t *desktop) {
 
 /* -1 and a notice when it is too long. */
 static int item_path(size_t index, char *path, size_t size) {
-    if(fileop_join(directory, listing.items[index].name, path, size) == 0)
+    if(index < listing.count && fileop_join(directory, listing.items[index].name, path, size) == 0)
         return 0;
     strcpy(notice, "Path is too long");
     return -1;

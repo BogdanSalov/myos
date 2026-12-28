@@ -421,9 +421,7 @@ static void app_context_action(int id, void *data) {
 }
 
 static int app_context(gui_widget_t *w, int x, int y) {
-    gui_rect_t b = gui_widget_window_bounds(w);
-    if(y < b.y || y >= b.y + b.h || x < b.x || x >= b.x + b.w) return 0;
-    int row = scroll_offset + (y - b.y) / ROW_H;
+    int row = gui_list_view_row_at((gui_list_view_t *)w, x, y);
     int index = visible_app(row);
     if(index < 0) return 0;
     selected = row;
