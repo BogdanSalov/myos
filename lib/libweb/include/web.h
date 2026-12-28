@@ -51,6 +51,12 @@ int web_resource_allowed(const char *base,const char *url,web_resource_kind_t,in
 void web_session_prefetch(web_session_t *,const web_resource_request_t *,size_t,const int *cancel);
 int web_session_resource(web_session_t *,const char *base,const char *url,web_resource_kind_t,const int *cancel,web_response_t *);
 
+enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID };
+typedef struct {
+    int width,height,width_percent,margin[4],padding[4],border,border_box;
+    int mode,columns,gap;
+    uint32_t border_color;
+} web_box_style_t;
 typedef struct {
     char *text, *href;
     uint32_t color;
@@ -59,6 +65,10 @@ typedef struct {
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;
+    unsigned box_kind; /* 0 content, 1 opening box, 2 closing box */
+    size_t box_end;
+    web_box_style_t box;
+    void *event_node; /* borrowed DOM node, valid for page lifetime */
 } web_block_t;
 
 typedef struct web_document web_document_t;
@@ -81,15 +91,23 @@ int web_parse(const web_response_t *, web_page_t *);
 typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,web_response_t *);
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
-/* Experimental opt-in classic scripts. No OS bindings, modules, timers or
- * JS networking. CSP-bearing documents do not execute scripts yet.
+/* Experimental opt-in classic scripts and bounded event loop. No OS bindings
+ * or module loader. CSP-bearing documents do not execute scripts yet.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
+/* Poll on the owning thread, only after the document loader has joined.
+ * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
+int web_page_tick(web_page_t *,web_session_t *);
+int web_page_has_script(const web_page_t *);
+/* Dispatch a click, returning 1 when the default action was prevented. */
+int web_page_click(web_page_t *,size_t block);
+int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);
 void web_page_free(web_page_t *);
 
 typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height; } web_layout_t;
+typedef struct { int x,y,w,h,border; uint32_t background,border_color; } web_box_rect_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);

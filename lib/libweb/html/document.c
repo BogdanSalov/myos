@@ -18,7 +18,7 @@ typedef struct {
     char text[4096];
     size_t n,pixels;
     web_style_t style;
-    int failed,pending_break,space;
+    int failed,pending_break,space,cache_only;
     unsigned requests,visited,css_visited;
 } parser_t;
 
@@ -26,6 +26,7 @@ struct web_document {
     lxb_html_document_t *dom;
     web_script_t *script;
     char *base;
+    unsigned rendered_mutations;
 };
 static void document_free(web_document_t *d) {
     if(!d) return;
@@ -61,7 +62,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
        (!p->session && !web_same_origin(p->base,url))) return -1;
     p->requests++;
-    int rc=p->session?web_session_resource(p->session,p->base,url,kind,p->cancel,r):p->load(p->base,url,p->ctx,r);
+    int rc=p->session?(p->cache_only?web_session_cached(p->session,p->base,url,kind,r):web_session_resource(p->session,p->base,url,kind,p->cancel,r)):p->load(p->base,url,p->ctx,r);
     if(rc || !r->body || !r->url ||
        r->status<200 || r->status>=300 || r->size>WEB_RESOURCE_BODY_MAX ||
        !web_same_origin(url,r->url)) {
@@ -139,7 +140,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -155,7 +156,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
         page->blocks=b; page->capacity=cap;
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
-        .color=style.color,.scale=style.scale,.background=style.background,.break_before=p->pending_break};
+        .color=style.color,.scale=style.scale,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node};
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -239,20 +240,45 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_SCRIPT || tag==LXB_TAG_STYLE || tag==LXB_TAG_TEMPLATE ||
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
-        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT;
+        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
+        if(p->page->document && p->page->document->script) inner.event_node=n;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
         char *href=NULL;
         if(tag==LXB_TAG_A && (href=url_attr(p,n,"href"))) { inner.href=href; inner.color=0x1559a1; }
         web_cascade_apply(&p->cascade,n,&inner);
         if(inner.display==WEB_DISPLAY_NONE) { free(href); continue; }
+        if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
+        else if(inner.display==WEB_DISPLAY_FLEX) {
+            if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
+        } else inner.box.mode=WEB_BOX_FLOW;
         int gap=block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
         if(inner.display==WEB_DISPLAY_INLINE && tag!=LXB_TAG_BR) gap=0;
-        if(gap) linebreak(p,gap);
+        int boxed=inner.box.mode || inner.box.width || inner.box.height || inner.box.border ||
+            inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
+            inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
+            (gap && inner.background!=style.background) || style.box.mode;
+        size_t opening=SIZE_MAX;
+        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR) {
+            linebreak(p,gap?gap:1);
+            web_block_t *b=append(p,"",0,inner);
+            if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
+        } else if(gap) linebreak(p,gap);
         if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
         else if(n->first_child) walk(p,n->first_child,inner,depth+1);
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) text(p," ",1,inner);
+        if(opening!=SIZE_MAX) {
+            flush(p); p->space=0;
+            web_block_t *end=append(p,"",0,inner);
+            if(end) {
+                end->box_kind=2; p->page->blocks[opening].box_end=p->page->count-1;
+            } else {
+                /* An unclosed marker falls back to plain flow. */
+                p->page->blocks[opening].box_kind=0;
+            }
+            p->pending_break=0;
+        }
         if(gap) linebreak(p,gap);
         if(href) { flush(p); p->style=style; free(href); }
     }
@@ -310,8 +336,13 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         }
         for(size_t i=0;i<count;i++) free((void *)req[i].url);
         if(scripted && !csp && visited<8192 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
-            d->script=web_script_create(doc);
-            if(d->script) out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
+            d->script=web_script_create(doc,d->base);
+            if(d->script) {
+                out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
+                web_script_dispatch(d->script,lxb_dom_interface_node(doc),"DOMContentLoaded");
+                web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
+                d->rendered_mutations=d->script->mutations;
+            }
             else out->script_errors=1;
         }
         render_html(&p,doc,normal);
@@ -334,17 +365,33 @@ int web_parse(const web_response_t *r,web_page_t *out) {
 int web_parse_scripted(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
     return parse(r,NULL,NULL,s,cancel,1,out);
 }
-int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
-    if(!page || !page->document || !page->document->script) return -1;
+static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
-    int rc=web_script_eval(d->script,source,length,cancel);
-    web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors+(rc!=0)};
+    web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
-    parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal};
+    parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached};
     render_html(&p,d->dom,normal);
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
-    if(p.failed || !replacement.title) { web_page_free(&replacement); return -1; }
+    if(p.failed || !replacement.title) { replacement.document=NULL; web_page_free(&replacement); return -1; }
     page->document=NULL; web_page_free(page);
-    replacement.document=d; *page=replacement;
-    return rc;
+    *page=replacement; d->rendered_mutations=d->script->mutations;
+    return 0;
+}
+int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
+    if(!web_page_has_script(page)) return -1;
+    int rc=web_script_eval(page->document->script,source,length,cancel);
+    page->script_errors+=rc!=0;
+    return redraw(page,session,cancel,0)?-1:rc;
+}
+int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script; }
+int web_page_tick(web_page_t *page,web_session_t *session) {
+    if(!web_page_has_script(page)) return 0;
+    web_document_t *d=page->document;
+    if(web_script_pump(d->script)) page->script_errors++;
+    if(d->rendered_mutations==d->script->mutations) return 0;
+    return redraw(page,session,NULL,1)?-1:1;
+}
+int web_page_click(web_page_t *page,size_t block) {
+    if(!web_page_has_script(page) || block>=page->count || !page->blocks[block].event_node) return 0;
+    return web_script_dispatch(page->document->script,page->blocks[block].event_node,"click");
 }

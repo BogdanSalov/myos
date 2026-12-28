@@ -36,6 +36,19 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     gui_rect_t content={b.x+PAD,b.y+PAD,b.w-2*PAD-TRACK,b.h-2*PAD};
     if(content.w<=0 || content.h<=0) return;
     r->clip=gui_render_intersect(saved,content);
+    for(size_t i=0;i<t->layout.box_count;i++) {
+        const web_box_rect_t *v=&t->layout.boxes[i];
+        gui_rect_t box={content.x+v->x,content.y+v->y-t->offset,v->w,v->h};
+        if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
+        int border=v->border;
+        if(v->background!=WEB_TRANSPARENT)gui_render_fill(r,box,v->background);
+        if(border>0 && v->border_color!=WEB_TRANSPARENT) {
+            gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,border},v->border_color);
+            gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-border,box.w,border},v->border_color);
+            gui_render_fill(r,(gui_rect_t){box.x,box.y,border,box.h},v->border_color);
+            gui_render_fill(r,(gui_rect_t){box.x+box.w-border,box.y,border,box.h},v->border_color);
+        }
+    }
     for(size_t i=0;i<t->layout.count;i++) {
         const web_line_t *f=&t->layout.lines[i];
         int y=content.y+f->y-t->offset;
@@ -92,7 +105,7 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
                 const web_line_t *f=&v->tab->layout.lines[i];
                 if(x>=f->x && x<f->x+f->w && y>=f->y && y<f->y+f->h) {
                     const char *url=v->tab->page.blocks[f->block].href;
-                    if(url && v->navigate) v->navigate(url);
+                    if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);
                     break;
                 }
             }

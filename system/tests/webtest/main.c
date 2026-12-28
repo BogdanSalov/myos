@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"webtest: line %d: %s\n",__LINE__,#x); return 1; } } while(0)
 
@@ -131,6 +132,48 @@ static int dynamic_dom(void) {
     return 0;
 }
 
+static int event_loop(void) {
+    char html[]="<p id='target'>Initial</p><script>"
+       "const p=document.getElementById('target');"
+       "document.addEventListener('DOMContentLoaded',()=>p.textContent='Ready');"
+       "p.addEventListener('click',e=>{e.preventDefault();p.textContent='Clicked';});"
+       "setTimeout(()=>p.textContent='Timer',16);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.count && strstr(p.blocks[0].text,"Ready"));
+    CHECK(web_page_click(&p,0)==1);
+    CHECK(web_page_tick(&p,NULL)>0);
+    CHECK(strstr(p.blocks[0].text,"Clicked") || strstr(p.blocks[0].text,"Timer"));
+    for(unsigned i=0;i<20 && !strstr(p.blocks[0].text,"Timer");i++) {
+        struct timespec delay={0,20000000}; nanosleep(&delay,NULL);
+        CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(strstr(p.blocks[0].text,"Timer"));
+    web_page_free(&p);
+    return 0;
+}
+
+static int boxes(void) {
+    char html[]="<div style='width:100px;padding:10px;border:2px solid red;margin:5px;background-color:#eeeeee'>A</div>"
+        "<div style='display:flex'><div>B</div><div>C</div></div>"
+        "<div style='display:grid;grid-template-columns:repeat(2,1fr)'><div>D</div><div>E</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count>=7 && l.boxes[0].w==124 && l.boxes[0].x==5 && l.boxes[0].border==2);
+    int bx=-1,by=-1,cx=-1,cy=-1,dx=-1,dy=-1,ex=-1,ey=-1;
+    for(size_t i=0;i<l.count;i++){
+        web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"B")){bx=f->x;by=f->y;}
+        if(!strcmp(s,"C")){cx=f->x;cy=f->y;}
+        if(!strcmp(s,"D")){dx=f->x;dy=f->y;}
+        if(!strcmp(s,"E")){ex=f->x;ey=f->y;}
+    }
+    CHECK(bx>=0 && cx>bx && by==cy);
+    CHECK(dx>=0 && ex>dx && dy==ey);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -175,6 +218,8 @@ int main(void) {
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
     CHECK(!rendering());
     CHECK(!dynamic_dom());
+    CHECK(!event_loop());
+    CHECK(!boxes());
     web_shutdown();
     puts("webtest: OK");
     return 0;

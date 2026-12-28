@@ -1,0 +1,119 @@
+/* Native async GET transport. A worker owns only C data; JS values are
+ * created and consumed exclusively on the owning thread. */
+#include "script.h"
+#include "../network/session.h"
+#include <stdlib.h>
+#include <string.h>
+
+static JSValue now(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;(void)argc;(void)argv;
+    return JS_NewFloat64(ctx,(double)web_script_now());
+}
+static void *download(void *opaque) {
+    web_js_request_t *r=opaque;
+    r->ok=!web_fetch_internal(r->url,&r->cancel,&r->response,1,0,NULL,WEB_RESOURCE_BODY_MAX) &&
+        r->response.url && web_same_origin(r->url,r->response.url) &&
+        r->response.status>=200 && r->response.status<600 &&
+        !(r->response.status>=300 && r->response.status<400);
+    __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    web_script_t *s=JS_GetContextOpaque(ctx);
+    if(argc!=2 || !JS_IsFunction(ctx,argv[1]) || !s->base || s->requests>=32)
+        return JS_ThrowTypeError(ctx,"request unavailable");
+    size_t n=0; const char *raw=JS_ToCStringLen(ctx,&n,argv[0]);
+    if(!raw) return JS_EXCEPTION;
+    char *url=n<=WEB_URL_MAX && !memchr(raw,0,n)?web_url(s->base,raw):NULL;
+    JS_FreeCString(ctx,raw);
+    if(!url || !web_same_origin(s->base,url)) {free(url);return JS_ThrowTypeError(ctx,"same-origin requests only");}
+    web_js_request_t *r=NULL;
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++) if(!s->network[i].active){r=&s->network[i];break;}
+    if(!r){free(url);return JS_ThrowRangeError(ctx,"concurrent request limit");}
+    *r=(web_js_request_t){.url=url,.callback=JS_DupValue(ctx,argv[1]),.active=1};
+    if(pthread_create(&r->thread,NULL,download,r)){
+        JS_FreeValue(ctx,r->callback);free(url);*r=(web_js_request_t){0};
+        return JS_ThrowInternalError(ctx,"network worker failed");
+    }
+    s->requests++;
+    return JS_UNDEFINED;
+}
+void web_api_network_poll(web_script_t *s) {
+    JSContext *ctx=s->ctx;
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
+        web_js_request_t *r=&s->network[i];
+        if(!r->active || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
+        pthread_join(r->thread,NULL);
+        JSValue cb=r->callback;
+        JSValue args[4]={JS_NewBool(ctx,r->ok),JS_NewStringLen(ctx,r->ok?r->response.body:"",r->ok?r->response.size:0),
+            JS_NewInt32(ctx,(int)r->response.status),JS_NewString(ctx,r->response.url?r->response.url:"")};
+        free(r->url);web_response_free(&r->response);*r=(web_js_request_t){0};
+        int valid=1;for(unsigned j=0;j<4;j++)if(JS_IsException(args[j]))valid=0;
+        JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,4,args):JS_EXCEPTION;
+        if(JS_IsException(v)){JSValue e=JS_GetException(ctx);JS_FreeValue(ctx,e);}
+        JS_FreeValue(ctx,v);JS_FreeValue(ctx,cb);
+        for(unsigned j=0;j<4;j++)JS_FreeValue(ctx,args[j]);
+    }
+}
+void web_api_destroy(web_script_t *s) {
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++)if(s->network[i].active)
+        __atomic_store_n(&s->network[i].cancel,1,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
+        web_js_request_t *r=&s->network[i];if(!r->active)continue;
+        pthread_join(r->thread,NULL);JS_FreeValue(s->ctx,r->callback);free(r->url);web_response_free(&r->response);
+    }
+    JS_FreeValue(s->ctx,s->pump);JS_FreeValue(s->ctx,s->dispatch);
+}
+static const char bootstrap[] =
+"(function(now,request,base){\n"
+"\"use strict\";\n"
+"const listeners=new WeakMap(), timers=new Map(); let next=1, ready=\"loading\";\n"
+"class Event {\n"
+" constructor(type,options={}){ this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this._stop=false; }\n"
+" preventDefault(){if(this.cancelable)this.defaultPrevented=true;}\n"
+" stopPropagation(){this._stop=true;}\n"
+"}\n"
+"function add(type,fn,opt){if(typeof fn!==\"function\")return; type=String(type); let m=listeners.get(this); if(!m){m=new Map();listeners.set(this,m);} let a=m.get(type);if(!a){if(m.size>=32)return;a=[];m.set(type,a);} if(a.length<32&&!a.some(x=>x.fn===fn))a.push({fn,once:!!(opt&&opt.once)});}\n"
+"function remove(type,fn){const a=listeners.get(this)?.get(String(type));if(a){const i=a.findIndex(x=>x.fn===fn);if(i>=0)a.splice(i,1);}}\n"
+"function dispatch(e){if(!(e instanceof Event))throw TypeError(\"Event required\");e.target=this;let cur=this;for(let i=0;cur&&i<64;i++){e.currentTarget=cur;const a=listeners.get(cur)?.get(e.type);if(a)for(const x of a.slice()){if(!a.includes(x))continue;if(x.once)remove.call(cur,e.type,x.fn);try{x.fn.call(cur,e);}catch(_){}}\n"
+" const handler=cur[\"on\"+e.type];if(typeof handler===\"function\")try{if(handler.call(cur,e)===false)e.preventDefault();}catch(_){}\n"
+" if(e._stop||!e.bubbles)break;cur=cur===document?globalThis:cur.parentNode;}\n"
+" e.currentTarget=null;return !e.defaultPrevented;}\n"
+"const proto=Object.getPrototypeOf(document);\n"
+"Object.assign(proto,{addEventListener:add,removeEventListener:remove,dispatchEvent:dispatch});\n"
+"Object.defineProperty(proto,\"readyState\",{get(){return ready;}});\n"
+"Object.assign(globalThis,{Event,addEventListener:add,removeEventListener:remove,dispatchEvent:dispatch});\n"
+"function schedule(fn,delay,repeat,args,raf){if(typeof fn!==\"function\")throw TypeError(\"callback required\");if(timers.size>=128)throw RangeError(\"timer budget\");let ms=Number(delay)||0;ms=Math.max(16,Math.min(2147483647,ms));const id=next++;timers.set(id,{fn,args,ms,repeat,raf,due:now()+ms});return id;}\n"
+"globalThis.setTimeout=(fn,ms,...args)=>schedule(fn,ms,false,args,false);\n"
+"globalThis.setInterval=(fn,ms,...args)=>schedule(fn,ms,true,args,false);\n"
+"globalThis.clearTimeout=globalThis.clearInterval=id=>timers.delete(Number(id));\n"
+"globalThis.requestAnimationFrame=fn=>schedule(fn,16,false,[],true);\n"
+"globalThis.cancelAnimationFrame=globalThis.clearTimeout;\n"
+"const epoch=now();globalThis.performance={now:()=>now()-epoch};\n"
+"globalThis.navigator=Object.freeze({userAgent:\"MyOS-Browser/0.2\",language:\"en\",onLine:!!base});\n"
+"globalThis.location=Object.freeze({href:base||\"\",toString(){return this.href;}});\n"
+"class Response {constructor(body,status,url){this._body=body;this.status=status;this.url=url;this.ok=status>=200&&status<300;this.bodyUsed=false;} text(){if(this.bodyUsed)return Promise.reject(TypeError(\"body used\"));this.bodyUsed=true;return Promise.resolve(this._body);}json(){return this.text().then(JSON.parse);}}\n"
+"globalThis.Response=Response;\n"
+"globalThis.fetch=(url,options={})=>new Promise((resolve,reject)=>{if(String(options.method||\"GET\").toUpperCase()!==\"GET\"||options.body!=null||options.headers!=null||(options.credentials&&options.credentials!==\"omit\")){reject(TypeError(\"only credential-free GET supported\"));return;}request(String(url),(ok,body,status,finalUrl)=>ok?resolve(new Response(body,status,finalUrl)):reject(TypeError(\"network request failed\")));});\n"
+"class XMLHttpRequest {constructor(){this.readyState=0;this.status=0;this.responseText=\"\";this.response=null;this._seq=0;}addEventListener(...args){add.apply(this,args);}removeEventListener(...args){remove.apply(this,args);}dispatchEvent(e){return dispatch.call(this,e);} _event(t){this.dispatchEvent(new Event(t));}\n"
+" open(method,url,async=true){if(String(method).toUpperCase()!==\"GET\"||async===false)throw TypeError(\"only async GET\");this._seq++;this._url=String(url);this.readyState=1;this._event(\"readystatechange\");}\n"
+" send(body=null){if(this.readyState!==1||body!==null)throw TypeError(\"invalid send\");const seq=++this._seq;this.readyState=2;this._event(\"readystatechange\");fetch(this._url).then(async r=>{const t=await r.text();if(seq!==this._seq)return;this.status=r.status;this.response=this.responseText=t;this.readyState=4;this._event(\"readystatechange\");this._event(\"load\");this._event(\"loadend\");},()=>{if(seq!==this._seq)return;this.readyState=4;this._event(\"readystatechange\");this._event(\"error\");this._event(\"loadend\");});}\n"
+" abort(){this._seq++;this.readyState=0;this.status=0;this._event(\"abort\");this._event(\"loadend\");}}\n"
+" globalThis.XMLHttpRequest=XMLHttpRequest;\n"
+" return {pump(){const t=now();let n=0;for(const [id,v] of Array.from(timers)){if(n>=8)break;if(!timers.has(id)||v.due>t)continue;n++;if(v.repeat)v.due=t+v.ms;else timers.delete(id);try{v.fn.apply(globalThis,v.raf?[t-epoch]:v.args);}catch(_){}}},\n"
+" dispatch(target,type){if(type===\"DOMContentLoaded\"){ready=\"interactive\";return dispatch.call(document,new Event(type,{bubbles:true}));}if(type===\"load\"){ready=\"complete\";return dispatch.call(globalThis,new Event(type));}return dispatch.call(target,new Event(type,{bubbles:true,cancelable:true}));}};\n"
+"})\n";
+int web_api_install(web_script_t *s) {
+    JSContext *ctx=s->ctx;
+    JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
+    if(JS_IsException(f))return -1;
+    JSValue args[3]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:"")};
+    int valid=1;
+    for(unsigned i=0;i<3;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,3,args):JS_EXCEPTION;
+    JS_FreeValue(ctx,f);for(unsigned i=0;i<3;i++)JS_FreeValue(ctx,args[i]);
+    if(JS_IsException(result))return -1;
+    s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
+    return JS_IsFunction(ctx,s->pump)&&JS_IsFunction(ctx,s->dispatch)?0:-1;
+}

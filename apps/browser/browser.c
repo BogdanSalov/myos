@@ -280,8 +280,12 @@ int main(int argc,char **argv) {
     if(!result) result=gui_app_add_window(&app,&window,&widgets,&renderer,draw,event,NULL,GUI_APP_AUTO_RESIZE);
     while(!result && !done) {
         finish();
+        if(!job.active && web_page_tick(&tab()->page,tab()->session)>0) {
+            snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
+            gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
+        }
         if(last_width!=win->canvas.width) reflow(); else browser_view_scroll(&view,0);
-        if(gui_app_step(&app,NULL,0,job.active?50:-1)<0) result=-1;
+        if(gui_app_step(&app,NULL,0,(job.active || web_page_has_script(&tab()->page))?50:-1)<0) result=-1;
     }
     job_clear(&job); gui_app_remove_window(&window);
     gui_file_dialog_close(); gui_menu_close();
