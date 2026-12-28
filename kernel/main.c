@@ -206,6 +206,8 @@ int kmain(int ok) {
     vfs_mount_boot();
     boot_step("mt7921e_firmware_init");
     mt7921e_firmware_init();
+    boot_step("amd_gpu_firmware_init");
+    amd_gpu_firmware_init();
 
     subject_init();
     boot_step("sched_init (init process)");

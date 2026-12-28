@@ -1,0 +1,86 @@
+#ifndef AMD_INTERNAL_H
+#define AMD_INTERNAL_H
+#include <drivers/pci.h>
+#include <types.h>
+
+#define AMD_VENDOR 0x1002
+#define AMD_DISPLAY_CLASS 0x03
+#define AMD_VRAM_BAR 0
+#define AMD_REG_BAR 5
+#define AMD_MAX_VRAM_MIB 65536U
+
+enum amd_ip { AMD_IP_NBIO, AMD_IP_GMC, AMD_IP_BIOS, AMD_IP_PSP,
+              AMD_IP_IH, AMD_IP_SDMA, AMD_IP_GFX, AMD_IP_DISPLAY,
+              AMD_IP_SMU, AMD_IP_VCN, AMD_IP_COUNT };
+enum amd_ip_state { AMD_IP_PLANNED, AMD_IP_DISCOVERED, AMD_IP_FAILED };
+enum amd_bios_state { AMD_BIOS_ABSENT, AMD_BIOS_INVALID, AMD_BIOS_VALID };
+enum amd_fw_state { AMD_FW_NOT_CHECKED, AMD_FW_MISSING, AMD_FW_INVALID,
+                    AMD_FW_IO_ERROR, AMD_FW_VALID };
+
+typedef struct {
+    uint16_t device;
+    const char *family;
+    const char *gfx;
+    uint32_t memsize_reg;
+    int integrated;
+    const char *ip_versions[AMD_IP_COUNT];
+    const char *sdma_firmware;
+} amd_asic_t;
+
+typedef struct {
+    const uint8_t *image; /* ACPI-owned, lifetime of kernel */
+    uint32_t size;
+    uint16_t rom, commands, data;
+    uint8_t format, content;
+} amd_atom_t;
+
+typedef struct {
+    uint32_t version, payload_size, payload_offset;
+    uint16_t header_major, header_minor, ip_major, ip_minor;
+} amd_fw_info_t;
+
+typedef struct {
+    pci_dev_t *dev;
+    const amd_asic_t *asic;
+    volatile void *regs;
+    uint64_t vram_size;
+    uint64_t visible_vram_size;
+    uint64_t doorbell_base, doorbell_size;
+    enum amd_ip_state ip[AMD_IP_COUNT];
+    enum amd_bios_state bios_state;
+    amd_atom_t atom;
+    enum amd_fw_state sdma_fw_state;
+    amd_fw_info_t sdma_fw;
+} amd_gpu_t;
+
+extern const pci_id_t amd_ids[];
+const amd_asic_t *amd_find_asic(const pci_dev_t *dev);
+int amd_memory_bar(const pci_bar_t *bar, uint64_t minimum);
+int amd_pci_accessible(pci_dev_t *dev);
+int amd_contains_boot_fb(const pci_bar_t *bar);
+int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out);
+int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *out);
+int amd_memory_discover(amd_gpu_t *gpu);
+int amd_ip_discover(amd_gpu_t *gpu);
+void amd_ip_inspect(const amd_gpu_t *gpu, struct props *p);
+int amd_atom_parse(const uint8_t *image, uint32_t size, amd_atom_t *out);
+int amd_atom_data_table(const amd_atom_t *atom, unsigned index,
+                        const uint8_t **table, uint16_t *size);
+int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
+                  amd_atom_t *out);
+void amd_bios_discover(amd_gpu_t *gpu);
+int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
+void amd_firmware_check(amd_gpu_t *gpu);
+void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
+
+/* Little-endian wire values: no alignment assumptions. Call only after bounds checks. */
+static inline uint16_t amd_le16(const uint8_t *p) {
+    return (uint16_t) (p[0] | ((uint16_t) p[1] << 8));
+}
+static inline uint32_t amd_le32(const uint8_t *p) {
+    return (uint32_t) amd_le16(p) | ((uint32_t) amd_le16(p + 2) << 16);
+}
+static inline int amd_range(uint32_t size, uint32_t off, uint32_t len) {
+    return off <= size && len <= size - off;
+}
+#endif

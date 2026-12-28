@@ -1,0 +1,40 @@
+#include "amd_internal.h"
+#include <proc/props.h>
+
+void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
+    prop_text(p, "family", "%s", gpu->asic->family);
+    prop_text(p, "architecture", "%s", gpu->asic->gfx);
+    prop_flag(p, "integrated", gpu->asic->integrated);
+    prop_text(p, "memory_model", "%s", gpu->asic->integrated ? "UMA" : "discrete");
+    prop_hex(p, "memsize_register", gpu->asic->memsize_reg);
+    prop_text(p, "stage", "discovery");
+    prop_hex(p, "mmio_base", gpu->dev->bar[AMD_REG_BAR].addr);
+    prop_number(p, "mmio_bytes", gpu->dev->bar[AMD_REG_BAR].size);
+    prop_hex(p, "vram_aperture_base", gpu->dev->bar[AMD_VRAM_BAR].addr);
+    prop_number(p, "vram_aperture_bytes", gpu->dev->bar[AMD_VRAM_BAR].size);
+    prop_number(p, "vram_bytes", gpu->vram_size);
+    if(gpu->asic->integrated)
+        prop_number(p, "uma_reserved_bytes", gpu->vram_size);
+    prop_flag(p, "firmware_framebuffer", amd_contains_boot_fb(&gpu->dev->bar[AMD_VRAM_BAR]));
+    prop_flag(p, "acceleration", 0);
+
+    prop_number(p, "visible_vram_bytes", gpu->visible_vram_size);
+    prop_hex(p, "doorbell_base", gpu->doorbell_base);
+    prop_number(p, "doorbell_bytes", gpu->doorbell_size);
+    prop_text(p, "vbios", "%s", gpu->bios_state == AMD_BIOS_VALID ? "VFCT" :
+              gpu->bios_state == AMD_BIOS_INVALID ? "invalid" : "absent");
+    if(gpu->bios_state == AMD_BIOS_VALID) {
+        prop_number(p, "vbios_bytes", gpu->atom.size);
+        prop_text(p, "atom_revision", "%u.%u", gpu->atom.format, gpu->atom.content);
+        prop_hex(p, "atom_data_table", gpu->atom.data);
+    }
+    static const char *const fw_states[] = {
+        "not checked", "missing", "invalid", "I/O error", "structure valid"
+    };
+    prop_text(p, "sdma_firmware", "%s", fw_states[gpu->sdma_fw_state]);
+    if(gpu->sdma_fw_state == AMD_FW_VALID) {
+        prop_number(p, "sdma_ucode_version", gpu->sdma_fw.version);
+        prop_number(p, "sdma_ucode_bytes", gpu->sdma_fw.payload_size);
+    }
+    amd_ip_inspect(gpu, p);
+}

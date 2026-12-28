@@ -61,3 +61,30 @@ Register and ASIC references (Linux AMDGPU, for register definitions only):
 Next steps: determine the target ASIC, obtain/validate VBIOS, then implement
 generation-specific initialization and firmware handling before enabling DMA
 or command submission. Keep the firmware display as a fallback.
+
+## Discovery stage and source layout
+
+The driver lives in `kernel/drivers/video/amd/`. Its core owns devices;
+asic.c defines expected ASIC profiles; pci.c and regs.c handle safe resource
+and register access; memory.c records VRAM and BAR2 doorbell aperture;
+atom.c and vfct.c parse firmware tables; ip.c executes ordered discovery;
+firmware.c and fw_format.c check microcode; diagnostics.c reports results.
+No register write or DMA was added. IP states distinguish discovery from
+initialization. A missing/invalid VFCT is nonfatal, and no ATOM command runs.
+Only segment-zero, exact PCI BDF/vendor/device VFCT matches are accepted.
+The ATOM master data-table accessor validates each requested table's bounds.
+Expected IP families are static profile metadata, not measured hardware IP
+versions or CU masks. GPU MC address ranges and GART remain unconfigured.
+
+After root mount, Lucienne checks `/config/firmware/amdgpu/renoir_sdma.bin`
+(the Renoir firmware family for PCI ID 164c). Install the uncompressed file
+from a trusted linux-firmware package in the system image at that path.
+Missing firmware is nonfatal. Only common-header/payload bounds are checked;
+no CRC/authentication, block-specific validation, persistence or upload.
+Polaris firmware selection remains unimplemented. The firmware file is not
+bundled. Verify the new fields using `diag drivers`; report firmware status,
+VFCT state, expected IP families, and discovered/remaining blocks.
+
+Reference layouts: Linux v6.12 atombios.h (VFCT and ATOM ROM header),
+amdgpu_bios.c, amdgpu_ucode.h (common firmware header),
+amdgpu_ucode.c (Renoir firmware selection), sdma_v4_0.c.
