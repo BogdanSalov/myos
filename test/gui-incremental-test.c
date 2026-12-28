@@ -12,6 +12,7 @@
 #include <gui_edit.h>
 #include <gui_menubar.h>
 #include <gui_action.h>
+#include <gui_table.h>
 #include <clipboard.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -803,6 +804,47 @@ static int actions_test(void) {
     return 0;
 }
 
+static uint64_t row_id(void *data, int row) { return ((uint64_t *)data)[row]; }
+static int model_selection_test(void) {
+    uint64_t ids[] = {10, 20, 30, 40};
+    gui_model_t model;
+    gui_model_init(&model, 4, row_id, NULL, ids);
+    gui_selection_t selection;
+    gui_selection_init(&selection, 1);
+    gui_window_t win = {.canvas = {.width = 200, .height = 160}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    static const gui_table_column_t columns[] = {{"Name", 0, GUI_ALIGN_LEFT}};
+    gui_table_t table;
+    gui_table_init(&table, columns, 1, NULL);
+    gui_widget_set_bounds(&table.widget, (gui_rect_t){0, 0, 200, 160});
+    CHECK(!gui_widget_attach(&tree.root, &table.widget));
+    CHECK(!gui_table_bind_model(&table, &model, &selection));
+    gui_table_set_selected(&table, 1);
+    CHECK(selection.current == 20 && table.selected == 1);
+    CHECK(!gui_selection_choose(&selection, &model, 3, GUI_SELECT_RANGE));
+    gui_table_sync_selection(&table);
+    CHECK(selection.count == 3 && table.selected == 3);
+    CHECK(!gui_selection_choose(&selection, &model, 2, GUI_SELECT_TOGGLE));
+    CHECK(selection.count == 2 && !gui_selection_contains(&selection, 30));
+    ids[0] = 40; ids[1] = 10; ids[2] = 20;
+    CHECK(!gui_model_reset(&model, 3));
+    CHECK(table.count == 3 && table.selected == 0 && selection.count == 2);
+    CHECK(gui_selection_contains(&selection, 20) && gui_selection_contains(&selection, 40));
+    ids[0] = 10; ids[1] = 20;
+    CHECK(!gui_model_reset(&model, 2));
+    CHECK(table.selected == 1 && selection.count == 1 && selection.current == 20);
+    CHECK(!gui_selection_all(&selection, &model));
+    CHECK(selection.count == 2);
+    CHECK(!gui_model_rows_changed(&model, 1, 1));
+    CHECK(gui_model_rows_changed(&model, 2, 1) < 0);
+    gui_widget_detach(&table.widget);
+    CHECK(!model.observers && !table.model);
+    gui_selection_destroy(&selection);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -814,6 +856,7 @@ int main(void) {
     if(!rc) rc = presentation_controls();
     if(!rc) rc = menubar_input();
     if(!rc) rc = actions_test();
+    if(!rc) rc = model_selection_test();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

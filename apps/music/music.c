@@ -64,6 +64,8 @@ static gui_menubar_t menubar;
 static now_playing_t now;
 static spectrum_t spectrum;
 static gui_table_t table;
+static gui_model_t track_model;
+static gui_selection_t track_selection;
 static gui_slider_t position, loudness;
 static gui_label_t elapsed_label, length_label, status_label;
 static gui_tool_button_t shuffle_button, previous_button, play_button, next_button, stop_button,
@@ -289,7 +291,7 @@ static void cycle_repeat(void) {
 /* --- The list ------------------------------------------------------------- */
 
 static void list_changed(void) {
-    gui_table_set_count(&table, playlist_count());
+    gui_model_reset(&track_model, playlist_count());
     update_next();
     changed();
 }
@@ -311,15 +313,11 @@ static void move_row(int by) {
         return;
     playlist_move(table.selected, to);
     table.sort_column = -1;
-    gui_table_set_selected(&table, to);
     list_changed();
 }
 
 static void sort_list(int column, int descending) {
-    const track_t *t = playlist_at(table.selected);
-    int id = t ? t->id : 0;
     playlist_sort(column, descending);
-    gui_table_set_selected(&table, playlist_find(id));
     list_changed();
 }
 
@@ -350,8 +348,14 @@ static void format_time(char *out, size_t size, int64_t ms) {
         snprintf(out, size, "%d:%02d", s / 60, s % 60);
 }
 
-static void table_cell(gui_table_t *table_, int row, int column, char *buf, size_t size, uint32_t *color) {
-    (void)table_;
+static uint64_t track_id(void *data, int row) {
+    (void)data;
+    const track_t *t = playlist_at(row);
+    return t ? (uint64_t)(unsigned)t->id : 0;
+}
+
+static void table_cell(void *data, int row, int column, char *buf, size_t size, uint32_t *color) {
+    (void)data;
     const track_t *t = playlist_at(row);
     if(!t)
         return;
@@ -642,7 +646,9 @@ static void create_widgets(void) {
     gui_table_init(&table, columns, (int)(sizeof(columns) / sizeof(columns[0])), NULL);
     table.row_height = 24;
     table.sortable = 1;
-    table.cell = table_cell;
+    gui_model_init(&track_model, playlist_count(), track_id, table_cell, NULL);
+    gui_selection_init(&track_selection, 0);
+    gui_table_bind_model(&table, &track_model, &track_selection);
     table.sort = header_clicked;
     table.activate = row_activated;
     table.empty_text = "The list is empty. Open files (Ctrl+O) or a whole folder (Ctrl+Shift+O).";
@@ -1069,6 +1075,8 @@ int main(int argc, char **argv) {
     engine_shutdown();
     gui_file_dialog_close();
     gui_menu_close();
+    gui_table_unbind_model(&table);
+    gui_selection_destroy(&track_selection);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();

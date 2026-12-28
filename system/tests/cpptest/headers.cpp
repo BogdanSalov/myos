@@ -39,6 +39,8 @@
 #include <gui_renderer.h>
 #include <gui_symbols.h>
 #include <gui_table.h>
+#include <gui_model.h>
+#include <gui_selection.h>
 #include <gui_terminal.h>
 #include <gui_text.h>
 #include <gui_text_area.h>

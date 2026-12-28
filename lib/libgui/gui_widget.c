@@ -123,6 +123,7 @@ static void detach_children(gui_widget_t *widget) {
     gui_widgets_t *tree = widget->tree;
     gui_theme_forget(widget);
     gui_event_forget(widget);
+    gui_table_forget(widget);
     while(widget->children) {
         gui_widget_t *child = widget->children;
         widget->children = child->next;
