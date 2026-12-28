@@ -109,7 +109,9 @@ int web_api_install(web_script_t *s) {
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
     JSValue args[3]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:"")};
-    JSValue result=JS_Call(ctx,f,JS_UNDEFINED,3,args);
+    int valid=1;
+    for(unsigned i=0;i<3;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,3,args):JS_EXCEPTION;
     JS_FreeValue(ctx,f);for(unsigned i=0;i<3;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);

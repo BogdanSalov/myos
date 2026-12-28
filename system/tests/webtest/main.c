@@ -154,6 +154,26 @@ static int event_loop(void) {
     return 0;
 }
 
+static int boxes(void) {
+    char html[]="<div style='width:100px;padding:10px;border:2px solid red;margin:5px;background-color:#eeeeee'>A</div>"
+        "<div style='display:flex'><div>B</div><div>C</div></div>"
+        "<div style='display:grid;grid-template-columns:repeat(2,1fr)'><div>D</div><div>E</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count>=7 && l.boxes[0].w==124 && l.boxes[0].x==5 && l.boxes[0].border==2);
+    int bx=-1,by=-1,cx=-1,cy=-1,dx=-1,dy=-1,ex=-1,ey=-1;
+    for(size_t i=0;i<l.count;i++){
+        web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"B")){bx=f->x;by=f->y;}
+        if(!strcmp(s,"C")){cx=f->x;cy=f->y;}
+        if(!strcmp(s,"D")){dx=f->x;dy=f->y;}
+        if(!strcmp(s,"E")){ex=f->x;ey=f->y;}
+    }
+    CHECK(bx>=0 && cx>bx && by==cy);
+    CHECK(dx>=0 && ex>dx && dy==ey);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -199,6 +219,7 @@ int main(void) {
     CHECK(!rendering());
     CHECK(!dynamic_dom());
     CHECK(!event_loop());
+    CHECK(!boxes());
     web_shutdown();
     puts("webtest: OK");
     return 0;

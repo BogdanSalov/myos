@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>Web API fixture</title>
+<p id="timer">Waiting for timer</p><p id="fetch">Waiting for Fetch</p><p id="xhr">Waiting for XHR</p>
+<p><a id="click" href="next.html">Click to prevent navigation</a></p>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => document.getElementById('timer').textContent = 'Timer OK', 250);
+  fetch('fixture.json').then(r => r.json()).then(v => document.getElementById('fetch').textContent = v.message).catch(() => document.getElementById('fetch').textContent = 'Fetch unavailable');
+  const xhr = new XMLHttpRequest();
+  xhr.addEventListener('load', () => document.getElementById('xhr').textContent = 'XHR status ' + xhr.status);
+  xhr.addEventListener('error', () => document.getElementById('xhr').textContent = 'XHR unavailable');
+  xhr.open('GET', 'fixture.json'); xhr.send();
+  document.getElementById('click').addEventListener('click', e => {e.preventDefault(); e.target.textContent = 'Click OK';});
+});
+</script>

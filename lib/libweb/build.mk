@@ -3,3 +3,5 @@ $(eval $(call musl_shlib,web,$(LIBWEB_C),curl.so.4 lexbor.so.3 gd_rgba quickjs.s
 $(MUSL_OBJ)/lib/libweb/network/fetch.o $(MUSL_OBJ)/lib/libweb/network/session.o: $(call port_stamp,curl)
 $(MUSL_OBJ)/lib/libweb/html/document.o $(MUSL_OBJ)/lib/libweb/style/cascade.o: $(call port_stamp,lexbor)
 $(MUSL_OBJ)/lib/libweb/html/document.o $(addprefix $(MUSL_OBJ)/lib/libweb/script/,runtime.o dom.o scripts.o web_api.o): $(call port_stamp,quickjs) $(call port_stamp,lexbor)
+
+$(MUSL_OBJ)/lib/libweb/script/web_api.o: $(call port_stamp,curl)

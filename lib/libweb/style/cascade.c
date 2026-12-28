@@ -2,8 +2,10 @@
 #include "cascade.h"
 #include <lexbor/css/unit/const.h>
 #include <string.h>
+#include <strings.h>
+#include <stdio.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, PROPERTIES };
 typedef struct {
     web_style_t *style;
     uint64_t rank[PROPERTIES];
@@ -28,6 +30,104 @@ static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
     default: return 0;
     }
 }
+static int px(const lxb_css_value_length_percentage_t *v,int *out) {
+    if(!v || v->type!=LXB_CSS_VALUE__LENGTH ||
+       v->u.length.unit!=(lxb_css_unit_t)LXB_CSS_UNIT_PX) return 0;
+    double n=v->u.length.num;
+    if(!(n>=0 && n<=4096)) return 0;
+    *out=(int)n; return 1;
+}
+static int rank_set(match_t *m,unsigned k,uint64_t rank) {
+    if(rank<m->rank[k]) return 0;
+    m->rank[k]=rank; return 1;
+}
+static void edge(match_t *m,unsigned first,int *edges,unsigned i,
+                 const lxb_css_value_length_percentage_t *v,uint64_t rank) {
+    int n;
+    if(px(v,&n) && rank_set(m,first+i,rank)) edges[i]=n;
+}
+/* Lexbor preserves unknown property declarations as custom values. */
+static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
+    if(!d->u.custom) return;
+    const lexbor_str_t *name=&d->u.custom->name,*value=&d->u.custom->value;
+    if(!name->data || !value->data || value->length>128) return;
+    char s[129]; memcpy(s,value->data,value->length);s[value->length]=0;
+    char *p=s; while(*p==' '||*p=='\t')p++;
+    int n=0,used=0;
+    if(name->length==21 && !strncasecmp((const char *)name->data,"grid-template-columns",21)) {
+        if(sscanf(p,"repeat( %2d , 1fr ) %n",&n,&used)==1 && used && !p[used] && n>=1 && n<=12) {
+            if(rank_set(m,COLUMNS,rank))m->style->box.columns=n;
+            return;
+        }
+        n=0;
+        while(!strncmp(p,"1fr",3)) {
+            n++;p+=3;
+            if(*p && *p!=' ' && *p!='\t')return;
+            while(*p==' '||*p=='\t')p++;
+        }
+        if(!*p && n>=1 && n<=12 && rank_set(m,COLUMNS,rank))m->style->box.columns=n;
+    } else if(name->length==3 && !strncasecmp((const char *)name->data,"gap",3)) {
+        if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 &&
+           rank_set(m,GAP,rank))m->style->box.gap=n;
+    }
+}
+static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
+    web_box_style_t *b=&m->style->box;
+    int n=0;
+    switch(d->type) {
+    case LXB_CSS_PROPERTY_WIDTH:
+        if(px(d->u.width,&n) && rank_set(m,WIDTH,rank)) { b->width=n;b->width_percent=0; }
+        else if(d->u.width && d->u.width->type==LXB_CSS_VALUE__PERCENTAGE &&
+                d->u.width->u.percentage.num>=0 && d->u.width->u.percentage.num<=100 &&
+                rank_set(m,WIDTH,rank)) { b->width=(int)d->u.width->u.percentage.num;b->width_percent=1; }
+        else if(d->u.width && d->u.width->type==LXB_CSS_VALUE_AUTO && rank_set(m,WIDTH,rank)) {b->width=0;b->width_percent=0;}
+        return 1;
+    case LXB_CSS_PROPERTY_HEIGHT:
+        if(px(d->u.height,&n) && rank_set(m,HEIGHT,rank))b->height=n;
+        return 1;
+    case LXB_CSS_PROPERTY_MARGIN:
+        if(d->u.margin) {
+            edge(m,MARGIN,b->margin,0,&d->u.margin->top,rank);
+            edge(m,MARGIN,b->margin,1,&d->u.margin->right,rank);
+            edge(m,MARGIN,b->margin,2,&d->u.margin->bottom,rank);
+            edge(m,MARGIN,b->margin,3,&d->u.margin->left,rank);
+        } return 1;
+    case LXB_CSS_PROPERTY_PADDING:
+        if(d->u.padding) {
+            edge(m,PADDING,b->padding,0,&d->u.padding->top,rank);
+            edge(m,PADDING,b->padding,1,&d->u.padding->right,rank);
+            edge(m,PADDING,b->padding,2,&d->u.padding->bottom,rank);
+            edge(m,PADDING,b->padding,3,&d->u.padding->left,rank);
+        } return 1;
+    case LXB_CSS_PROPERTY_MARGIN_TOP: edge(m,MARGIN,b->margin,0,d->u.margin_top,rank);return 1;
+    case LXB_CSS_PROPERTY_MARGIN_RIGHT: edge(m,MARGIN,b->margin,1,d->u.margin_right,rank);return 1;
+    case LXB_CSS_PROPERTY_MARGIN_BOTTOM: edge(m,MARGIN,b->margin,2,d->u.margin_bottom,rank);return 1;
+    case LXB_CSS_PROPERTY_MARGIN_LEFT: edge(m,MARGIN,b->margin,3,d->u.margin_left,rank);return 1;
+    case LXB_CSS_PROPERTY_PADDING_TOP: edge(m,PADDING,b->padding,0,d->u.padding_top,rank);return 1;
+    case LXB_CSS_PROPERTY_PADDING_RIGHT: edge(m,PADDING,b->padding,1,d->u.padding_right,rank);return 1;
+    case LXB_CSS_PROPERTY_PADDING_BOTTOM: edge(m,PADDING,b->padding,2,d->u.padding_bottom,rank);return 1;
+    case LXB_CSS_PROPERTY_PADDING_LEFT: edge(m,PADDING,b->padding,3,d->u.padding_left,rank);return 1;
+    case LXB_CSS_PROPERTY_BORDER:
+        if(d->u.border && d->u.border->style==LXB_CSS_VALUE_SOLID &&
+           d->u.border->width.type==LXB_CSS_VALUE__LENGTH &&
+           d->u.border->width.length.unit==(lxb_css_unit_t)LXB_CSS_UNIT_PX &&
+           d->u.border->width.length.num>=0 && d->u.border->width.length.num<=64 &&
+           rank_set(m,BORDER,rank)) {
+            b->border=(int)d->u.border->width.length.num;
+            b->border_color=m->style->color; rgb(&d->u.border->color,&b->border_color);
+        } else if(d->u.border && d->u.border->style==LXB_CSS_VALUE_NONE && rank_set(m,BORDER,rank))b->border=0;
+        return 1;
+    case LXB_CSS_PROPERTY_BOX_SIZING:
+        if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
+        return 1;
+    case LXB_CSS_PROPERTY_FLEX_DIRECTION:
+        if(d->u.flex_direction && rank_set(m,DIRECTION,rank))
+            b->mode=d->u.flex_direction->type==LXB_CSS_FLEX_DIRECTION_COLUMN?WEB_BOX_FLEX_COLUMN:WEB_BOX_FLEX_ROW;
+        return 1;
+    case LXB_CSS_PROPERTY__CUSTOM: extra(m,d,rank);return 1;
+    default:return 0;
+    }
+}
 /* Source order is preserved by traversal. Equal rank is last declaration wins.
  * Inline style beats any selector of the same importance. */
 static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_t spec,int inl) {
@@ -36,6 +136,7 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         if(r->type!=LXB_CSS_RULE_DECLARATION) continue;
         const lxb_css_rule_declaration_t *d=(const lxb_css_rule_declaration_t *)r;
         uint64_t rank=1+((uint64_t)d->important<<33)+((uint64_t)inl<<32)+(spec&0x07ffffffu);
+        if(box_property(m,d,rank)) continue;
         unsigned k;
         uint32_t v=0;
         switch(d->type) {
@@ -50,6 +151,8 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             case LXB_CSS_DISPLAY_NONE: v=WEB_DISPLAY_NONE; break;
             case LXB_CSS_DISPLAY_BLOCK: v=WEB_DISPLAY_BLOCK; break;
             case LXB_CSS_DISPLAY_INLINE: v=WEB_DISPLAY_INLINE; break;
+            case LXB_CSS_DISPLAY_FLEX: v=WEB_DISPLAY_FLEX; break;
+            case LXB_CSS_DISPLAY_GRID: v=WEB_DISPLAY_GRID; break;
             default: continue;
             }
             break;

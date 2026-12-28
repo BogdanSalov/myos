@@ -5,12 +5,13 @@
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 
-enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE };
+enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID };
 typedef struct {
     uint32_t color,background;
     int scale,display;
     const char *href;
     void *event_node;
+    web_box_style_t box;
 } web_style_t;
 
 #define WEB_SHEET_MAX 8

@@ -240,21 +240,45 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_SCRIPT || tag==LXB_TAG_STYLE || tag==LXB_TAG_TEMPLATE ||
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
-        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT;
+        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
         if(p->page->document && p->page->document->script) inner.event_node=n;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
         char *href=NULL;
         if(tag==LXB_TAG_A && (href=url_attr(p,n,"href"))) { inner.href=href; inner.color=0x1559a1; }
         web_cascade_apply(&p->cascade,n,&inner);
         if(inner.display==WEB_DISPLAY_NONE) { free(href); continue; }
+        if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
+        else if(inner.display==WEB_DISPLAY_FLEX) {
+            if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
+        } else inner.box.mode=WEB_BOX_FLOW;
         int gap=block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
         if(inner.display==WEB_DISPLAY_INLINE && tag!=LXB_TAG_BR) gap=0;
-        if(gap) linebreak(p,gap);
+        int boxed=inner.box.mode || inner.box.width || inner.box.height || inner.box.border ||
+            inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
+            inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
+            (gap && inner.background!=style.background) || style.box.mode;
+        size_t opening=SIZE_MAX;
+        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR) {
+            linebreak(p,gap?gap:1);
+            web_block_t *b=append(p,"",0,inner);
+            if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
+        } else if(gap) linebreak(p,gap);
         if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
         else if(n->first_child) walk(p,n->first_child,inner,depth+1);
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) text(p," ",1,inner);
+        if(opening!=SIZE_MAX) {
+            flush(p); p->space=0;
+            web_block_t *end=append(p,"",0,inner);
+            if(end) {
+                end->box_kind=2; p->page->blocks[opening].box_end=p->page->count-1;
+            } else {
+                /* An unclosed marker falls back to plain flow. */
+                p->page->blocks[opening].box_kind=0;
+            }
+            p->pending_break=0;
+        }
         if(gap) linebreak(p,gap);
         if(href) { flush(p); p->style=style; free(href); }
     }
