@@ -17,19 +17,19 @@ typedef struct {
 } cache_entry_t;
 struct web_session {
     CURLSH *cookies;
-    pthread_mutex_t cookie_lock;
+    pthread_mutex_t locks[CURL_LOCK_DATA_LAST];
     char *origin,*base;
     int passive;
     cache_entry_t cache[CACHE_MAX];
     size_t count;
 };
 static void lock(CURL *c,curl_lock_data d,curl_lock_access a,void *ctx) {
-    (void)c; (void)d; (void)a;
-    pthread_mutex_lock(&((web_session_t *)ctx)->cookie_lock);
+    (void)c; (void)a;
+    if((unsigned)d<(unsigned)CURL_LOCK_DATA_LAST) pthread_mutex_lock(&((web_session_t *)ctx)->locks[d]);
 }
 static void unlock(CURL *c,curl_lock_data d,void *ctx) {
-    (void)c; (void)d;
-    pthread_mutex_unlock(&((web_session_t *)ctx)->cookie_lock);
+    (void)c;
+    if((unsigned)d<(unsigned)CURL_LOCK_DATA_LAST) pthread_mutex_unlock(&((web_session_t *)ctx)->locks[d]);
 }
 static void clear_cache(web_session_t *s) {
     for(size_t i=0;i<s->count;i++) {
@@ -54,13 +54,19 @@ static void reset_origin(web_session_t *s,const char *url) {
 }
 web_session_t *web_session_create(void) {
     web_session_t *s=calloc(1,sizeof(*s));
-    if(s && pthread_mutex_init(&s->cookie_lock,NULL)) { free(s); return NULL; }
+    if(!s) return NULL;
+    unsigned i=0;
+    for(;i<(unsigned)CURL_LOCK_DATA_LAST;i++) if(pthread_mutex_init(&s->locks[i],NULL)) {
+        while(i) pthread_mutex_destroy(&s->locks[--i]);
+        free(s); return NULL;
+    }
     return s;
 }
 void web_session_destroy(web_session_t *s) {
     if(!s) return;
     clear_cache(s); reset_origin(s,NULL); free(s->base);
-    pthread_mutex_destroy(&s->cookie_lock); free(s);
+    for(unsigned i=0;i<(unsigned)CURL_LOCK_DATA_LAST;i++) pthread_mutex_destroy(&s->locks[i]);
+    free(s);
 }
 int web_session_fetch(web_session_t *s,const char *url,const int *cancel,web_response_t *out) {
     if(!s) return web_fetch(url,cancel,out);

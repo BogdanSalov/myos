@@ -35,13 +35,13 @@ typedef struct {
     pthread_t thread;
     browser_tab_t *tab;
     char *location, *effective;
-    int local, index, cancel, finished, active, success;
+    int local, index, cancel, finished, active, success, scripting;
     web_page_t page;
     char error[256];
     long status;
 } browser_job_t;
 
-int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index);
+int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting);
 int job_finished(const browser_job_t *);
 void job_cancel(browser_job_t *);
 void job_join(browser_job_t *);

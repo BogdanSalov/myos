@@ -36,7 +36,9 @@ static void *load(void *arg) {
     if(rc) {
         if(!j->error[0]) snprintf(j->error, sizeof(j->error), "%s", r.error[0] ? r.error : "Read failed");
     } else if(!__atomic_load_n(&j->cancel, __ATOMIC_ACQUIRE)) {
-        if(web_parse_session(&r,j->local?NULL:j->tab->session,&j->cancel,&j->page)) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
+        int parsed=j->scripting?web_parse_scripted(&r,j->local?NULL:j->tab->session,&j->cancel,&j->page):
+            web_parse_session(&r,j->local?NULL:j->tab->session,&j->cancel,&j->page);
+        if(parsed) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
         else {
             j->effective = strdup(j->local ? j->location : r.url);
             j->status = r.status;
@@ -48,12 +50,17 @@ static void *load(void *arg) {
     __atomic_store_n(&j->finished, 1, __ATOMIC_RELEASE);
     return NULL;
 }
-int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index) {
+int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting) {
     if(j->active) return -1;
-    *j = (browser_job_t){.tab=tab, .local=local, .index=index};
+    *j = (browser_job_t){.tab=tab, .local=local, .index=index,.scripting=scripting};
     j->location = strdup(location);
     if(!j->location) return -1;
-    if(pthread_create(&j->thread, NULL, load, j)) { free(j->location); j->location=NULL; return -1; }
+    pthread_attr_t attr;
+    if(pthread_attr_init(&attr)) { free(j->location); j->location=NULL; return -1; }
+    int rc=pthread_attr_setstacksize(&attr,1024u*1024u);
+    if(!rc) rc=pthread_create(&j->thread,&attr,load,j);
+    pthread_attr_destroy(&attr);
+    if(rc) { free(j->location); j->location=NULL; return -1; }
     j->active = 1; return 0;
 }
 int job_finished(const browser_job_t *j) {

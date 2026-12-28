@@ -61,6 +61,7 @@ typedef struct {
     gd_rgba_t pixels;
 } web_block_t;
 
+typedef struct web_document web_document_t;
 typedef struct {
     char *title;
     gd_rgba_t image;
@@ -68,7 +69,8 @@ typedef struct {
     size_t count, capacity, text_size;
     int truncated;
     uint32_t background;
-    unsigned resources_failed;
+    unsigned resources_failed,script_errors;
+    web_document_t *document; /* owned; opaque live HTML document */
 } web_page_t;
 
 /* Lexbor HTML5 parser; builds a bounded reader document, not a full CSS layout.
@@ -79,6 +81,11 @@ int web_parse(const web_response_t *, web_page_t *);
 typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,web_response_t *);
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
+/* Experimental opt-in classic scripts. No OS bindings, modules, timers or
+ * JS networking. CSP-bearing documents do not execute scripts yet.
+ * All calls must be serialized; a page may move between threads after join. */
+int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
+int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
 void web_page_free(web_page_t *);
 
 typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;

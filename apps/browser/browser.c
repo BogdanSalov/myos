@@ -33,11 +33,11 @@ static char address_text[WEB_URL_MAX+1];
 static char status_text[256];
 static browser_tab_t *pages[TAB_MAX];
 static browser_job_t job;
-static int active, count, done, last_width;
+static int active, count, done, last_width, scripting;
 static browser_tab_t *tab(void) { return pages[active]; }
 
 enum { CMD_NEW=100, CMD_CLOSE, CMD_OPEN, CMD_QUIT, CMD_BACK, CMD_FORWARD,
-       CMD_RELOAD, CMD_STOP, CMD_ADDRESS, CMD_COPY, CMD_ZOOM_IN, CMD_ZOOM_OUT };
+       CMD_RELOAD, CMD_STOP, CMD_ADDRESS, CMD_COPY, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_SCRIPT_ON, CMD_SCRIPT_OFF };
 static const gui_menu_item_t file_menu[] = {
     {"&New tab","Ctrl+T",CMD_NEW,0},{"&Close tab","Ctrl+W",CMD_CLOSE,0},
     {"&Open HTML file","Ctrl+O",CMD_OPEN,0},GUI_MENU_SEP,{"&Quit","Ctrl+Q",CMD_QUIT,0}
@@ -48,7 +48,8 @@ static const gui_menu_item_t nav_menu[] = {
 };
 static const gui_menu_item_t view_menu[] = {
     {"&Copy document text","Ctrl+Shift+C",CMD_COPY,0},
-    {"Zoom &in",NULL,CMD_ZOOM_IN,0},{"Zoom &out",NULL,CMD_ZOOM_OUT,0}
+    {"Zoom &in",NULL,CMD_ZOOM_IN,0},{"Zoom &out",NULL,CMD_ZOOM_OUT,0},
+    GUI_MENU_SEP,{"Enable experimental JS",NULL,CMD_SCRIPT_ON,0},{"Disable JavaScript",NULL,CMD_SCRIPT_OFF,0}
 };
 static const gui_menubar_menu_t menus[] = {
     GUI_MENUBAR_MENU("&File",file_menu), GUI_MENUBAR_MENU("&Navigate",nav_menu),
@@ -126,7 +127,7 @@ static void close_tab(void) {
 
 static void start(const char *location, int local, int index) {
     if(job.active) { status("A request is already running"); return; }
-    if(job_start(&job,tab(),location,local,index)) { status("Cannot start loader"); return; }
+    if(job_start(&job,tab(),location,local,index,scripting)) { status("Cannot start loader"); return; }
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
 }
@@ -163,7 +164,7 @@ static void finish(void) {
         t->offset=0; t->selected=-1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
-        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed);
+        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
     }
     job_clear(&job);
     gui_widget_invalidate(&tabs.widget); show_tab();
@@ -205,12 +206,16 @@ static void command(int id, void *data) {
     case CMD_COPY: copy_document(); break;
     case CMD_ZOOM_IN: if(tab()->zoom<2){tab()->zoom++; reflow();} break;
     case CMD_ZOOM_OUT: if(tab()->zoom>1){tab()->zoom--; reflow();} break;
+    case CMD_SCRIPT_ON: scripting=1; status("Experimental JS enabled for next navigation; no sandbox"); break;
+    case CMD_SCRIPT_OFF: scripting=0; status("JS disabled for next navigation"); break;
     }
 }
 static unsigned command_state(int id,void *data) {
     (void)data;
     switch(id) {
     case CMD_CLOSE: case CMD_OPEN: return job.active?GUI_MENU_DISABLED:0;
+    case CMD_SCRIPT_ON: return scripting?GUI_MENU_DISABLED:0;
+    case CMD_SCRIPT_OFF: return scripting?0:GUI_MENU_DISABLED;
     case CMD_BACK: return back_button.disabled?GUI_MENU_DISABLED:0;
     case CMD_FORWARD: return forward_button.disabled?GUI_MENU_DISABLED:0;
     case CMD_RELOAD: return reload_button.disabled?GUI_MENU_DISABLED:0;
@@ -264,9 +269,11 @@ int main(int argc,char **argv) {
     place(&status_label.widget,GUI_START(8),GUI_END(-STATUS+4),GUI_END(-8),GUI_END(-2));
     open_tab(NULL);
     int result=count?0:-1;
-    if(count && argc>1) {
-        if(argv[1][0]=='/') start(argv[1],1,-1);
-        else { gui_text_field_set_text(&address,argv[1]); go(NULL); }
+    int arg=1;
+    if(argc>1 && !strcmp(argv[1],"--javascript")) { scripting=1; arg++; }
+    if(count && argc>arg) {
+        if(argv[arg][0]=='/') start(argv[arg],1,-1);
+        else { gui_text_field_set_text(&address,argv[arg]); go(NULL); }
     }
     gui_renderer_t renderer; gui_renderer_init_software(&renderer,&win->canvas);
     gui_app_t app; gui_app_init(&app); gui_app_window_t window={0};

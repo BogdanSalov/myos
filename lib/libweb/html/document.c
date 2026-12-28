@@ -1,5 +1,6 @@
 #include <web.h>
 #include "../style/cascade.h"
+#include "../script/script.h"
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
@@ -21,13 +22,24 @@ typedef struct {
     unsigned requests,visited,css_visited;
 } parser_t;
 
+struct web_document {
+    lxb_html_document_t *dom;
+    web_script_t *script;
+    char *base;
+};
+static void document_free(web_document_t *d) {
+    if(!d) return;
+    web_script_destroy(d->script);
+    if(d->dom) lxb_html_document_destroy(d->dom);
+    free(d->base); free(d);
+}
 void web_page_free(web_page_t *p) {
     if(!p) return;
     for(size_t i=0;i<p->count;i++) {
         free(p->blocks[i].text); free(p->blocks[i].href); free(p->blocks[i].src);
         gd_rgba_free(&p->blocks[i].pixels);
     }
-    free(p->blocks); free(p->title); gd_rgba_free(&p->image); memset(p,0,sizeof(*p));
+    free(p->blocks); free(p->title); gd_rgba_free(&p->image); document_free(p->document); memset(p,0,sizeof(*p));
 }
 static int mime(const char *s,const char *name) {
     size_t n=strlen(name);
@@ -62,7 +74,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
 static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,
                      web_resource_request_t *req,size_t *count,unsigned *visited,
                      unsigned *styles,int *csp) {
-    if(depth>64) return;
+    if(depth>64) { *csp=1; return; }
     for(;n && *visited<8192;n=n->next) {
         (*visited)++;
         if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT) continue;
@@ -245,7 +257,24 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(href) { flush(p); p->style=style; free(href); }
     }
 }
-static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,web_page_t *out) {
+static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal) {
+    size_t len=0;
+    const lxb_char_t *title=lxb_html_document_title(doc,&len);
+    if(title && len) p->page->title=strndup((const char *)title,len>255?255:len);
+    if(!web_cascade_init(&p->cascade)) sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+    lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
+    if(body) {
+        lxb_dom_node_t *node=lxb_dom_interface_node(body);
+        if(node->parent && node->parent->type==LXB_DOM_NODE_TYPE_ELEMENT)
+            web_cascade_apply(&p->cascade,node->parent,&normal);
+        normal.display=WEB_DISPLAY_DEFAULT;
+        web_cascade_apply(&p->cascade,node,&normal);
+        if(normal.background!=WEB_TRANSPARENT) p->page->background=normal.background;
+        if(normal.display!=WEB_DISPLAY_NONE) walk(p,node->first_child,normal,0);
+    }
+    flush(p); web_cascade_free(&p->cascade);
+}
+static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,web_page_t *out) {
     if(!out) return -1;
     memset(out,0,sizeof(*out)); out->background=0xffffff;
     if(!r || !r->body || r->size>WEB_BODY_MAX) return -1;
@@ -267,31 +296,25 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         if(lxb_html_document_parse(doc,(const lxb_char_t *)r->body,r->size)!=LXB_STATUS_OK) {
             lxb_html_document_destroy(doc); return -1;
         }
+        web_document_t *d=calloc(1,sizeof(*d));
+        if(!d) { lxb_html_document_destroy(doc); return -1; }
+        d->dom=doc; d->base=r->url?strdup(r->url):NULL;
+        if(r->url && !d->base) { document_free(d); return -1; }
+        out->document=d;
+        web_resource_request_t req[24]; size_t count=0; unsigned visited=0,styles=0;
+        int csp=r->has_csp;
+        discover(&p,lxb_dom_interface_node(doc)->first_child,0,req,&count,&visited,&styles,&csp);
         if(session) {
-            web_resource_request_t req[24]; size_t count=0; unsigned visited=0,styles=0;
-            int csp=r->has_csp;
-            discover(&p,lxb_dom_interface_node(doc)->first_child,0,req,&count,&visited,&styles,&csp);
-            /* Full CSP is not implemented. Never relax cross-origin policy
-             * for a document that advertises CSP, or has an incomplete scan. */
             web_session_begin_document(session,r->url,!csp && visited<8192);
             web_session_prefetch(session,req,count,cancel);
-            for(size_t i=0;i<count;i++) free((void *)req[i].url);
         }
-        size_t len=0;
-        const lxb_char_t *title=lxb_html_document_title(doc,&len);
-        if(title && len) out->title=strndup((const char *)title,len>255?255:len);
-        if(!web_cascade_init(&p.cascade)) sheets(&p,lxb_dom_interface_node(doc)->first_child,0);
-        lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
-        if(body) {
-            lxb_dom_node_t *node=lxb_dom_interface_node(body);
-            if(node->parent && node->parent->type==LXB_DOM_NODE_TYPE_ELEMENT)
-                web_cascade_apply(&p.cascade,node->parent,&normal);
-            normal.display=WEB_DISPLAY_DEFAULT;
-            web_cascade_apply(&p.cascade,node,&normal);
-            if(normal.background!=WEB_TRANSPARENT) out->background=normal.background;
-            if(normal.display!=WEB_DISPLAY_NONE) walk(&p,node->first_child,normal,0);
+        for(size_t i=0;i<count;i++) free((void *)req[i].url);
+        if(scripted && !csp && visited<8192 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
+            d->script=web_script_create(doc);
+            if(d->script) out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
+            else out->script_errors=1;
         }
-        flush(&p); web_cascade_free(&p.cascade); lxb_html_document_destroy(doc);
+        render_html(&p,doc,normal);
     } else return -1;
     flush(&p);
     if(!out->title) out->title=strdup(r->url?r->url:"Document");
@@ -299,11 +322,29 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     return 0;
 }
 int web_parse_resources(const web_response_t *r,web_resource_loader_t load,void *ctx,web_page_t *out) {
-    return parse(r,load,ctx,NULL,NULL,out);
+    return parse(r,load,ctx,NULL,NULL,0,out);
 }
 int web_parse_session(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,out);
+    return parse(r,NULL,NULL,s,cancel,0,out);
 }
 int web_parse(const web_response_t *r,web_page_t *out) {
-    return parse(r,NULL,NULL,NULL,NULL,out);
+    return parse(r,NULL,NULL,NULL,NULL,0,out);
+}
+
+int web_parse_scripted(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
+    return parse(r,NULL,NULL,s,cancel,1,out);
+}
+int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
+    if(!page || !page->document || !page->document->script) return -1;
+    web_document_t *d=page->document;
+    int rc=web_script_eval(d->script,source,length,cancel);
+    web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors+(rc!=0)};
+    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal};
+    render_html(&p,d->dom,normal);
+    if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
+    if(p.failed || !replacement.title) { web_page_free(&replacement); return -1; }
+    page->document=NULL; web_page_free(page);
+    replacement.document=d; *page=replacement;
+    return rc;
 }
