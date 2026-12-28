@@ -54,5 +54,22 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "gart_active", 0);
     prop_flag(p, "ih_active", 0);
     prop_flag(p, "psp_authenticated", 0);
+    static const char *const hub_names[] = { "GFXHUB", "MMHUB" };
+    for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
+        const amd_hub_state_t *s = &gpu->hubs[i];
+        if(s->state == AMD_HW_UNCHECKED)
+            continue;
+        prop_part(p, "%s", hub_names[i]);
+        prop_text(p, "snapshot", "%s", amd_hw_status_name(s->state));
+        prop_hex(p, "enabled_vmids", s->enabled_mask);
+        prop_hex(p, "vmid15_control", s->control[AMD_TEST_VMID]);
+        prop_text(p, "tlb_test", "%s", amd_hw_status_name(s->test));
+    }
+    prop_part(p, "%s", "");
+    prop_text(p, "ih_hw", "%s", amd_hw_status_name(gpu->ih_hw.state));
+    prop_hex(p, "ih_control", gpu->ih_hw.control);
+    prop_number(p, "pci_irq_vectors", gpu->ih_hw.irq_count);
+    prop_text(p, "psp_mailbox_state", "%s", amd_hw_status_name(gpu->psp_hw.state));
+    prop_hex(p, "psp_mailbox", gpu->psp_hw.mailbox);
     amd_ip_inspect(gpu, p);
 }

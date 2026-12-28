@@ -1,0 +1,42 @@
+#ifndef AMD_HW_INTERNAL_H
+#define AMD_HW_INTERNAL_H
+#include <types.h>
+
+#define AMD_TEST_VMID 15U
+#define AMD_VM_CONTEXT_ENABLE 1U
+#define AMD_TLB_INVALIDATE_ALL 0x007c0000U
+#define AMD_HUB_COUNT 2
+
+enum amd_hw_status { AMD_HW_UNCHECKED, AMD_HW_READY, AMD_HW_BUSY,
+                     AMD_HW_UNAVAILABLE, AMD_HW_TIMEOUT, AMD_HW_RESTORE_FAILED };
+
+typedef struct {
+    const char *name;
+    uint32_t base, context0, pt_base0, pt_start0, pt_end0;
+    uint32_t sem17, req17, ack17, range17;
+    int semaphore;
+} amd_hub_regs_t;
+
+typedef struct {
+    uint32_t control[16];
+    uint32_t base_lo, base_hi, start_lo, start_hi, end_lo, end_hi;
+    uint32_t enabled_mask;
+    enum amd_hw_status state, test;
+} amd_hub_state_t;
+
+typedef struct {
+    uint32_t control, rptr, wptr;
+    unsigned irq_count;
+    enum amd_hw_status state;
+} amd_ih_hw_t;
+
+typedef struct {
+    uint32_t mailbox;
+    enum amd_hw_status state;
+} amd_psp_hw_t;
+
+extern const amd_hub_regs_t amd_gfxhub_v1;
+extern const amd_hub_regs_t amd_mmhub_v1;
+const char *amd_hw_status_name(enum amd_hw_status state);
+int amd_tlb_request(unsigned vmid, uint32_t *out);
+#endif

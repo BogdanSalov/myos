@@ -3,6 +3,7 @@
 #include <drivers/pci.h>
 #include <types.h>
 #include "amd_memory.h"
+#include "amd_hw.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DISPLAY_CLASS 0x03
@@ -58,6 +59,9 @@ typedef struct {
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
+    amd_hub_state_t hubs[AMD_HUB_COUNT];
+    amd_ih_hw_t ih_hw;
+    amd_psp_hw_t psp_hw;
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
 } amd_gpu_t;
 
@@ -68,7 +72,15 @@ int amd_pci_accessible(pci_dev_t *dev);
 int amd_contains_boot_fb(const pci_bar_t *bar);
 int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out);
 int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *out);
+int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
+void amd_hardware_inspect(amd_gpu_t *gpu, int test);
+void amd_hub_snapshot(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t *state);
+enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
+                                const amd_hub_state_t *state);
+enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+void amd_ih_hw_inspect(amd_gpu_t *gpu);
+void amd_psp_hw_inspect(amd_gpu_t *gpu);
 int amd_ip_discover(amd_gpu_t *gpu);
 void amd_ip_inspect(const amd_gpu_t *gpu, struct props *p);
 int amd_atom_parse(const uint8_t *image, uint32_t size, amd_atom_t *out);

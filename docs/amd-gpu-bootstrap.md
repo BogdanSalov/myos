@@ -118,3 +118,29 @@ gfxhub_v1_0.c, mmhub_1_0_offset.h, gc_9_0_offset.h, vega10_ip_offset.h,
 amdgpu_vm.h, vega10_enum.h, amdgpu_ih.c and vega10_ih.c.
 
 The host test script also checks range allocation, GART PTE permissions and atomic span rejection, GFX9 DMA bounds, IH vector decoding, GMC range arithmetic, and the conservative VRAM reservation policy. It uses fake coherent memory, not a live GPU.
+
+## First hardware VM hub diagnostic
+
+With `amdgpu_prepare`, read the GFXHUB/MMHUB context control registers,
+VMID 15 table registers, IH ring 0 state and PSP v10 mailbox. No register
+writes occur by default. An additional explicit `amdgpu_hw=tlb` requests
+a bounded invalidation test for disabled VMID 15 using engine 17. This is
+experimental: use only on Lucienne and keep a boot entry without the flag.
+The test refuses active client VMIDs, invalid GMC, unavailable registers,
+and unconfigured full-range invalidation registers. MMHUB acquires/releases
+its semaphore; GFXHUB reads back the request before polling ACK. All polling
+is bounded by iterations, not calibrated time. No context is enabled, no
+page-table base is written, no GPU memory is accessed and VMID 0 is untouched.
+An ACK indicates a register handshake, not working address translation.
+If either hub fails, stop the test; no automatic retry or reset.
+
+IH and PSP snapshots do not claim rings, attach interrupts or send PSP
+commands. Actual GART activation needs verified GPU-visible table placement
+(the CPU DMA address alone does not establish the GMC page-table address),
+system aperture/cache setup, and hardware ownership/power sequencing.
+Firmware scanout stays unchanged by design, but experimental MMIO may still
+hang hardware; use amdgpu=off if required.
+
+Register references: Linux v6.12 gfxhub_v1_0.c, mmhub_v1_0.c,
+gmc_v9_0.c (engine 17 and semaphore), gc_9_0_offset.h,
+mmhub_1_0_offset.h, osssys_4_0_offset.h, mp_10_0_offset.h, psp_v10_0.c.

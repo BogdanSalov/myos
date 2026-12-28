@@ -100,6 +100,7 @@ void amd_gpu_init(void) {
 void amd_gpu_firmware_init(void) {
     char arg[8];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg));
+    int test = cmdline_get("amdgpu_hw", arg, sizeof(arg)) && strcmp(arg, "tlb") == 0;
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = &gpus[i];
         if(prepare && gpu->asic->device == 0x164c) {
@@ -110,9 +111,12 @@ void amd_gpu_firmware_init(void) {
                 int staged = amd_psp_stage_sdma(gpu);
                 printk(KERN_INFO "amdgpu: %s SDMA staging: %s\n",
                        gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
+                amd_hardware_inspect(gpu, test);
                 continue;
             }
         }
         amd_firmware_check(gpu);
+        if(test)
+            amd_hardware_inspect(gpu, 0);
     }
 }

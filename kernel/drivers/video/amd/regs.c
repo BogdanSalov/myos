@@ -16,3 +16,15 @@ int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *
         return -1;
     return amd_reg_read(gpu, (base + reg) * 4U, out);
 }
+
+/* Only the explicitly enabled hardware diagnostic uses this bounded accessor. */
+int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value) {
+    if(base > 0x3fffffffU || reg > 0x3fffffffU - base)
+        return -1;
+    uint32_t offset = (base + reg) * 4U;
+    uint64_t size = gpu->dev->bar[AMD_REG_BAR].size;
+    if(!gpu->regs || offset > size || size - offset < sizeof(uint32_t))
+        return -1;
+    mmio_write32(gpu->regs, offset, value);
+    return 0;
+}
