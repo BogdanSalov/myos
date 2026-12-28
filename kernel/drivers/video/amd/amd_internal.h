@@ -47,6 +47,7 @@ typedef struct {
 typedef struct {
     uint32_t version, payload_size, payload_offset;
     uint16_t header_major, header_minor, ip_major, ip_minor;
+    uint32_t feature_version, change_version, jt_offset, jt_size;
 } amd_fw_info_t;
 
 typedef struct {
@@ -117,6 +118,7 @@ int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
                   amd_atom_t *out);
 void amd_bios_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
+int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);
 enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
                                     uint32_t *size, amd_fw_info_t *info);

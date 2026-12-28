@@ -14,6 +14,12 @@ int amd_psp_stage_sdma(amd_gpu_t *gpu) {
     gpu->sdma_fw_state = amd_firmware_read(gpu->asic->sdma_firmware, &image, &size, &info);
     if(gpu->sdma_fw_state != AMD_FW_VALID)
         return -1;
+    if(amd_sdma_fw_parse(image,size,&info)<0) {
+        gpu->sdma_fw_state=AMD_FW_INVALID;
+        gpu->sdma_fw=(amd_fw_info_t){0};
+        kfree(image);
+        return -1;
+    }
     gpu->sdma_fw = info;
     uint64_t dma;
     void *cpu = dma_alloc_coherent(info.payload_size, AMD_GFX9_DMA_MASK, &dma);

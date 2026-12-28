@@ -63,3 +63,13 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/irq/ih_drain.c" "$amd/irq/ih_v4.c" "$amd/core/lifecycle.c" -o "$tmp/amd-ih"
 "$tmp/amd-ih" || { echo "AMD GPU IH test failed at line $?"; exit 1; }
 echo "AMD GPU IH activation and fault tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-sdma-test.c "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
+    "$amd/sdma/test_job.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
+    "$amd/memory/gart.c" "$amd/core/lifecycle.c" "$amd/firmware/fw_format.c" \
+    "$amd/firmware/sdma_format.c" -o "$tmp/amd-sdma"
+"$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }
+echo "AMD GPU SDMA ring, job and firmware tests passed"

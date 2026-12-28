@@ -54,8 +54,11 @@ void amd_firmware_check(amd_gpu_t *gpu) {
     uint8_t *buf;
     uint32_t size;
     gpu->sdma_fw_state = amd_firmware_read(path, &buf, &size, &gpu->sdma_fw);
-    if(gpu->sdma_fw_state == AMD_FW_VALID)
+    if(gpu->sdma_fw_state == AMD_FW_VALID) {
+        if(amd_sdma_fw_parse(buf,size,&gpu->sdma_fw)<0)
+            gpu->sdma_fw_state=AMD_FW_INVALID;
         kfree(buf);
+    }
     printk(KERN_INFO "amdgpu: %s SDMA firmware check: %s (%d)\n",
            gpu->asic->family, path, (int) gpu->sdma_fw_state);
 }

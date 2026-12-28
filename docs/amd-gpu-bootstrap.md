@@ -275,3 +275,25 @@ osssys_4_0_sh_mask.h and nbio_v7_0.c. Implementation uses native MyOS APIs.
 
 The mock IH test covers register encoding, busy/refusal, partial rollback,
 MSI attach failure, activation, ISR consumption and overflow shutdown.
+
+## SDMA v4 software ring and test job
+
+`amdgpu_prepare amdgpu_hw=sdma` snapshots SDMA0 status, halt, RB/IB control
+and 64-bit pointers and constructs a CPU-owned SDMA job. It does not write
+SDMA registers. Four coherent pages contain commands, source, destination
+and fence. The offline GART maps these buffers. The job encodes a linear
+WRITE, a linear COPY, a FENCE, then NOPs to 256-byte alignment. Ring cursors
+use monotonic DWORD counts, hardware pointer units are bytes. Commands
+are bounded, checked for address overflow, and never overwrite unretired
+entries. The result verifier checks the fence then both data words.
+No doorbell/WPTR is published and no actual GPU write is performed.
+
+SDMA firmware now requires a v1.0/v1.1 SDMA header, IP major 4 and
+bounded jump-table range, in addition to the common structural checks.
+No cryptographic validation or upload is implemented. Diagnostic fields
+separate preparation from actual submission. Native activation still needs
+confirmed hardware ownership, PSP firmware loading, an active verified GPU
+address space and safe engine teardown. The mock tests simulate the fence
+and data values; they do not demonstrate hardware execution.
+Packet references: Linux v6.12 vega10_sdma_pkt_open.h, sdma_v4_0.c,
+sdma0_4_2_offset.h, amdgpu_ucode.h.

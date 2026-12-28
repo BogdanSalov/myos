@@ -44,6 +44,8 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     if(gpu->sdma_fw_state == AMD_FW_VALID) {
         prop_number(p, "sdma_ucode_version", gpu->sdma_fw.version);
         prop_number(p, "sdma_ucode_bytes", gpu->sdma_fw.payload_size);
+        prop_number(p, "sdma_feature_version", gpu->sdma_fw.feature_version);
+        prop_number(p, "sdma_jump_table_words", gpu->sdma_fw.jt_size);
     }
     prop_flag(p, "gmc_layout_valid", gpu->gmc.valid);
     if(gpu->gmc.valid) {
