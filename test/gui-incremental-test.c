@@ -4,6 +4,9 @@
 #include <gui_layout.h>
 #include <gui_theme.h>
 #include <gui_event_route.h>
+#include <gui_rich_text.h>
+#include <gui_tooltip.h>
+#include <gui_color_picker.h>
 #include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_edit.h>
@@ -634,6 +637,73 @@ static int layout_style_events(void) {
     return 0;
 }
 
+static int presentation_controls(void) {
+    gui_window_t win = {.canvas = {.width = 240, .height = 160}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    gui_accordion_t a;
+    gui_accordion_section_t first, second;
+    gui_accordion_init(&a, (gui_rect_t){0, 0, 100, 160}, 24, 1);
+    gui_accordion_section_init(&first, "First", 40, 1, NULL, NULL);
+    gui_accordion_section_init(&second, "Second", 50, 0, NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &a.widget));
+    CHECK(!gui_accordion_add(&a, &first) && !gui_accordion_add(&a, &second));
+    CHECK(first.body.bounds.h == 40 && second.widget.bounds.y == 64 && second.body.hidden);
+    control_click(&tree, 10, 70);
+    CHECK(!first.expanded && second.expanded && first.body.hidden && !second.body.hidden);
+    CHECK(second.widget.bounds.y == 24 && second.body.bounds.h == 50);
+    gui_accordion_set_height(&second, 60);
+    CHECK(second.body.bounds.h == 60);
+    gui_widget_detach(&a.widget);
+
+    gui_rich_span_t spans[] = {
+        {.text = "ab cd", .foreground = 0xFFFFFF, .scale = 1},
+        {.text = "\nя", .foreground = 0x123456, .scale = 1, .flags = GUI_RICH_UNDERLINE}
+    };
+    gui_rich_text_t rich;
+    gui_rich_text_init(&rich, (gui_rect_t){0, 0, 30, 80}, spans, 2);
+    CHECK(gui_rich_text_height(&rich, 30) == 48);
+    CHECK(!gui_widget_attach(&tree.root, &rich.widget));
+
+    gui_color_picker_t picker;
+    gui_color_picker_init(&picker, (gui_rect_t){40, 0, 160, 100}, 0x123456, NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &picker.widget));
+    control_click(&tree, 159, 10);
+    CHECK(picker.rgb == 0xFF3456);
+    CHECK(key(&tree, KC_DOWN, 0) && picker.channel == 1);
+    CHECK(key(&tree, KC_HOME, 0) && picker.rgb == 0xFF0056);
+    CHECK(key(&tree, KC_RIGHT, 0) && picker.rgb == 0xFF0156);
+    gui_color_picker_set(&picker, 0xAB010203);
+    CHECK(picker.rgb == 0x010203);
+
+    gui_tooltip_t tip;
+    gui_tooltip_init(&tip, &tree, 100);
+    gui_tooltip_set(&tip, &picker.widget, "Color");
+    gui_event_t motion = {.type = GUI_MOTION, .x = 60, .y = 10};
+    gui_widgets_event(&tree, &motion);
+    gui_tooltip_update(&tip, 10);
+    CHECK(!tip.visible && gui_tooltip_timeout(&tip, 50) == 60);
+    gui_tooltip_update(&tip, 110);
+    CHECK(tip.visible && tip.bounds.y == 104 && gui_tooltip_timeout(&tip, 110) == -1);
+    static const gui_renderer_ops_t ops = {.submit = controls_submit};
+    gui_renderer_t renderer;
+    gui_renderer_init(&renderer, &ops, NULL);
+    CHECK(!gui_renderer_begin(&renderer, (gui_rect_t){0, 0, 240, 160}));
+    gui_widgets_paint(&tree, &renderer);
+    gui_tooltip_paint(&tip, &renderer);
+    CHECK(!gui_renderer_end(&renderer));
+    gui_renderer_destroy(&renderer);
+    motion.x = 230; motion.y = 150;
+    gui_widgets_event(&tree, &motion);
+    gui_tooltip_update(&tip, 120);
+    CHECK(!tip.visible && gui_tooltip_timeout(&tip, 120) == -1);
+    gui_tooltip_set(&tip, NULL, NULL);
+    gui_widget_detach(&picker.widget);
+    gui_widget_detach(&rich.widget);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -642,6 +712,7 @@ int main(void) {
     if(!rc) rc = extra_controls();
     if(!rc) rc = advanced_controls();
     if(!rc) rc = layout_style_events();
+    if(!rc) rc = presentation_controls();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

@@ -12,4 +12,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - Drawing: `gui_renderer*.c`, `gui_draw.c`, `gui_pixels.c`; what to redraw: `gui_redraw.c`, `gui_regions.c`.
 
 - Opt-in themes and per-widget overrides: `gui_theme.h`. Capture/target/bubble input hooks: `gui_event_route.h`; detach removes bindings and listeners.
-- Containers: `gui_layout.h` (automatic boxes, weighted flex, grid, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.
+- Extra widgets: `gui_rich_text.h` (styled spans), `gui_tooltip.h` (delayed overlay), `gui_color_picker.h` (RGB selection).
+- Containers: `gui_layout.h` (automatic boxes, weighted flex, grid, accordion, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.

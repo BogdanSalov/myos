@@ -69,6 +69,31 @@ typedef struct {
 void gui_flex_init(gui_flex_t *, gui_rect_t, int axis, int padding, int gap);
 void gui_flex_set_specs(gui_flex_t *, const gui_flex_spec_t *, int count);
 
+/* Accordion with fixed-height headers and application-sized bodies.
+ * Attach a section using gui_accordion_add, then attach widgets to its body.
+ * A short viewport clips excess content; use inside a scroll view if needed.
+ * The caller owns all storage and borrowed labels. */
+typedef struct gui_accordion gui_accordion_t;
+typedef struct gui_accordion_section gui_accordion_section_t;
+struct gui_accordion {
+    gui_widget_t widget;
+    int header_height, exclusive;
+    uint32_t background, foreground, highlight, border;
+};
+struct gui_accordion_section {
+    gui_widget_t widget, header, body;
+    const char *label;
+    int expanded, body_height;
+    void (*changed)(gui_accordion_section_t *);
+    void *data;
+};
+void gui_accordion_init(gui_accordion_t *, gui_rect_t, int header_height, int exclusive);
+void gui_accordion_section_init(gui_accordion_section_t *, const char *, int body_height,
+                                int expanded, void (*changed)(gui_accordion_section_t *), void *data);
+int gui_accordion_add(gui_accordion_t *, gui_accordion_section_t *);
+void gui_accordion_set(gui_accordion_section_t *, int expanded);
+void gui_accordion_set_height(gui_accordion_section_t *, int height);
+
 #ifdef __cplusplus
 }
 #endif

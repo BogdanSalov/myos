@@ -8,4 +8,5 @@ void gui_flex_grid_layout(gui_widget_t *);
 void gui_theme_forget(gui_widget_t *);
 void gui_event_forget(gui_widget_t *);
 int gui_event_route(gui_widgets_t *, gui_widget_t *, const gui_event_t *);
+void gui_accordion_layout(gui_widget_t *);
 #endif

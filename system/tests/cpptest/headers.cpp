@@ -17,6 +17,9 @@
 #include <gui_layout.h>
 #include <gui_theme.h>
 #include <gui_event_route.h>
+#include <gui_rich_text.h>
+#include <gui_tooltip.h>
+#include <gui_color_picker.h>
 #include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_draw.h>

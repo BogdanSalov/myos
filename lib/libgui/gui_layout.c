@@ -174,7 +174,10 @@ void gui_container_layout(gui_widget_t *w) {
     if(w->ops == &box_ops) box_layout((gui_box_t *)w);
     else if(w->ops == &split_ops) split_layout((gui_split_view_t *)w);
     else if(w->ops == &scroll_ops) scroll_layout((gui_scroll_view_t *)w);
-    else gui_flex_grid_layout(w);
+    else {
+        gui_flex_grid_layout(w);
+        gui_accordion_layout(w);
+    }
 }
 
 int gui_container_wheel(gui_widget_t *w, const gui_event_t *ev) {
