@@ -34,17 +34,26 @@ int web_layout(const web_page_t *page, int width, web_measure_t measure, void *c
             while(at < n && s[at] == ' ') at++;
             if(at == n) break;
             char buf[256];
-            size_t end = at, last_space = at;
-            while(end < n) {
-                size_t k = next(s, end, n);
-                if(k-at >= sizeof(buf)) break;
-                memcpy(buf, s+at, k-at); buf[k-at] = 0;
-                if(end > at && measure(buf, block->scale, ctx) > width) break;
-                if(s[end] == ' ') last_space = end;
-                end = k;
+            size_t bounds[256], count=0, cursor=at;
+            while(cursor<n && count<255) {
+                size_t k=next(s,cursor,n);
+                if(k-at>=sizeof(buf)) break;
+                bounds[count++]=k; cursor=k;
             }
-            if(end == at) end = next(s, at, n);
-            if(end < n && last_space > at) end = last_space;
+            if(!count) { web_layout_free(out); return -1; }
+            size_t lo=0,hi=count;
+            while(lo<hi) {
+                size_t mid=lo+(hi-lo)/2,k=bounds[mid];
+                memcpy(buf,s+at,k-at); buf[k-at]=0;
+                if(measure(buf,block->scale,ctx)<=width) lo=mid+1;
+                else hi=mid;
+            }
+            size_t end=bounds[lo?lo-1:0];
+            if(end<n) {
+                size_t last_space=at;
+                for(size_t k=at;k<end;k++) if(s[k]==' ') last_space=k;
+                if(last_space>at) end=last_space;
+            }
             int rc = push(out, (web_line_t){b, at, end-at});
             if(rc < 0) { web_layout_free(out); return -1; }
             if(rc > 0) return 0;

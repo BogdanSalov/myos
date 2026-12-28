@@ -15,7 +15,8 @@ typedef enum {
     GUI_DRAW_TEXT,
     GUI_DRAW_TEXT_ELLIPSIZED,
     GUI_DRAW_IMAGE,
-    GUI_DRAW_PIXELS
+    GUI_DRAW_PIXELS,
+    GUI_DRAW_TEXT_SHAPED
 } gui_draw_kind_t;
 
 typedef struct {
@@ -73,6 +74,9 @@ void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
                              const char *, uint32_t color, int scale);
 void gui_render_text(gui_renderer_t *, int x, int y, int width,
                      const char *, uint32_t color, int scale);
+/* Opt-in shaping for document text; does not change existing widget metrics. */
+void gui_render_text_shaped(gui_renderer_t *,int x,int y,int width,
+                            const char *,uint32_t color,int scale);
 /* Scale the source rectangle of RGBA8888 pixels (stride in pixels) into dst,
  * blending by alpha. The pixels are borrowed until gui_renderer_end(). */
 void gui_render_image(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,

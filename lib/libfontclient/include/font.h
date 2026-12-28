@@ -3,6 +3,7 @@
 
 /* Public client API and wire protocol for fontd. All text fields are UTF-8. */
 #include <libsys.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,6 +72,14 @@ mx_status_t font_list(font_client_t *client, uint32_t start,
  * mx_handle_close(); map it with MX_VM_PERM_READ when parsing/rasterizing. */
 mx_status_t font_open(font_client_t *client, uint64_t id,
                       mx_handle_t *out_vmo, font_info_t *out_info);
+
+/* Match installed fonts using their actual OpenType family, style and cmap.
+ * family may be NULL; weight 100..900 (0 = 400). Required codepoints must all
+ * be present, even when a different family is selected as a fallback.
+ * The returned VMO is read-only and owned by the caller. No wire ABI change. */
+mx_status_t font_match(font_client_t *, const char *family, unsigned weight, int italic,
+                       const uint32_t *required, size_t required_count,
+                       mx_handle_t *out_vmo, font_info_t *out_info);
 
 /* Rescan /assets/fonts. Existing open VMOs remain valid and immutable. */
 mx_status_t font_refresh(font_client_t *client);

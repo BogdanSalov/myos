@@ -63,7 +63,7 @@ static void status(const char *s) {
 }
 static int measure(const char *s, int scale, void *ctx) {
     browser_tab_t *t = ctx;
-    return gui_text_width(s, scale*t->zoom);
+    return gui_text_width_shaped(s, scale*t->zoom);
 }
 static void update_list(void) {
     browser_tab_t *t = tab();
@@ -188,9 +188,9 @@ static void paint_row(gui_renderer_t *r, gui_rect_t b, int index, int selected) 
     memcpy(s,block->text+line.start,n); s[n]=0;
     int scale=block->scale*t->zoom, y=b.y+(b.h-scale*16)/2;
     if(selected) gui_render_fill(r,b,0xe3eefc);
-    if(b.w>30) gui_render_text_clipped(r,b.x+14,y,b.w-28,s,block->color,scale);
+    if(b.w>30) gui_render_text_shaped(r,b.x+14,y,b.w-28,s,block->color,scale);
     if(block->href && b.w>30) {
-        int w=gui_text_width(s,scale);
+        int w=gui_text_width_shaped(s,scale);
         if(w>b.w-28) w=b.w-28;
         if(w>0) gui_render_fill(r,(gui_rect_t){b.x+14,y+scale*15,w,1},block->color);
     }

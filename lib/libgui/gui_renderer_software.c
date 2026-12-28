@@ -48,6 +48,9 @@ static int software_submit(void *target, const gui_draw_frame_t *frame) {
             gui_canvas_text_clipped(canvas, r.x, r.y, r.w, frame->strings + cmd->text_offset,
                                     cmd->color, cmd->scale);
             break;
+        case GUI_DRAW_TEXT_SHAPED:
+            gui_canvas_text_shaped(canvas,r.x,r.y,r.w,frame->strings+cmd->text_offset,cmd->color,cmd->scale);
+            break;
         case GUI_DRAW_IMAGE:
             gui_rgba_scale(canvas, NULL, NULL, r, cmd->image, cmd->image_stride, cmd->source);
             break;
