@@ -12,3 +12,13 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/asic.c" -o "$tmp/amd-test"
 "$tmp/amd-test" || { echo "AMD GPU parser test failed at line $?"; exit 1; }
 echo "AMD GPU parser tests passed"
+
+# Section GC discards hardware-only GMC discovery; DMA is replaced by the test.
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-memory-test.c "$amd/range.c" "$amd/gpu_vm.c" "$amd/gart.c" \
+    "$amd/ih_v4.c" "$amd/gmc_v9.c" "$amd/vram.c" -o "$tmp/amd-memory"
+"$tmp/amd-memory" || { echo "AMD GPU resource test failed at line $?"; exit 1; }
+echo "AMD GPU resource tests passed"

@@ -116,3 +116,5 @@ offline preparation buffers unallocated. The old firmware display stays
 untouched. References: Linux v6.12 gmc_v9_0.c, mmhub_v1_0.c,
 gfxhub_v1_0.c, mmhub_1_0_offset.h, gc_9_0_offset.h, vega10_ip_offset.h,
 amdgpu_vm.h, vega10_enum.h, amdgpu_ih.c and vega10_ih.c.
+
+The host test script also checks range allocation, GART PTE permissions and atomic span rejection, GFX9 DMA bounds, IH vector decoding, GMC range arithmetic, and the conservative VRAM reservation policy. It uses fake coherent memory, not a live GPU.
