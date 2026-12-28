@@ -12,5 +12,7 @@ gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *));
 void shell_desktop_update(gui_window_t *desktop, int panel_height);
 void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event);
 void shell_desktop_close(void);
+/* Borrowed absolute desktop directory for the Start menu. */
+const char *shell_desktop_directory(void);
 
 #endif

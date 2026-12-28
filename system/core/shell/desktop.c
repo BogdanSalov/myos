@@ -88,6 +88,8 @@ static void set_paths(void) {
     snprintf(layout_file, sizeof(layout_file), home[0] ? "%s/.desktop-layout.cfg" : "/config/shell/desktop-layout.cfg", home);
 }
 
+const char *shell_desktop_directory(void) { return directory; }
+
 static int is_shortcut(const char *name) {
     size_t len = strlen(name);
     return len > 8 && strcmp(name + len - 8, ".desktop") == 0;
