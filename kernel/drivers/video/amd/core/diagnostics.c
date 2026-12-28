@@ -7,7 +7,16 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "integrated", gpu->asic->integrated);
     prop_text(p, "memory_model", "%s", gpu->asic->integrated ? "UMA" : "discrete");
     prop_hex(p, "memsize_register", gpu->asic->memsize_reg);
-    prop_text(p, "stage", "discovery");
+    prop_text(p, "stage", "%s", amd_lifecycle_name(gpu->lifecycle));
+    prop_flag(p, "nbio_valid", gpu->nbio.valid);
+    if(gpu->nbio.valid) {
+        prop_number(p, "nbio_revision", gpu->nbio.revision);
+        prop_flag(p, "nbio_fb_read", gpu->nbio.fb_read);
+        prop_flag(p, "nbio_fb_write", gpu->nbio.fb_write);
+        prop_flag(p, "nbio_doorbell_enabled", gpu->nbio.doorbell_enabled);
+        prop_hex(p, "nbio_ih_control", gpu->nbio.ih_control);
+        prop_hex(p, "nbio_ih_range", gpu->nbio.ih_range);
+    }
     prop_hex(p, "mmio_base", gpu->dev->bar[AMD_REG_BAR].addr);
     prop_number(p, "mmio_bytes", gpu->dev->bar[AMD_REG_BAR].size);
     prop_hex(p, "vram_aperture_base", gpu->dev->bar[AMD_VRAM_BAR].addr);
@@ -73,6 +82,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_hex(p, "vmid15_control", s->control[AMD_TEST_VMID]);
         prop_text(p, "tlb_test", "%s", amd_hw_status_name(s->test));
         prop_text(p, "root_test", "%s", amd_hw_status_name(s->root_test));
+        prop_text(p, "context_test", "%s", amd_hw_status_name(s->context_test));
         prop_flag(p, "apertures_valid", s->apertures_valid);
         if(s->apertures_valid) {
             prop_hex(p, "agp_top", s->agp_top);

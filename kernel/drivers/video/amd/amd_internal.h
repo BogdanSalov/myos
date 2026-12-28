@@ -5,6 +5,7 @@
 #include "amd_memory.h"
 #include "amd_hw.h"
 #include "amd_psp_queue.h"
+#include "nbio/nbio.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -12,6 +13,9 @@
 #define AMD_VRAM_BAR 0
 #define AMD_REG_BAR 5
 #define AMD_MAX_VRAM_MIB 65536U
+
+enum amd_lifecycle { AMD_LIFE_NEW, AMD_LIFE_DISCOVERED, AMD_LIFE_PREPARING,
+    AMD_LIFE_PREPARED, AMD_LIFE_FAILED, AMD_LIFE_QUARANTINED };
 
 enum amd_ip { AMD_IP_NBIO, AMD_IP_GMC, AMD_IP_BIOS, AMD_IP_PSP,
               AMD_IP_IH, AMD_IP_SDMA, AMD_IP_GFX, AMD_IP_DISPLAY,
@@ -66,6 +70,8 @@ typedef struct {
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;
+    amd_nbio_t nbio;
+    enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
 } amd_gpu_t;
@@ -79,6 +85,11 @@ int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out);
 int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *out);
 int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
+int amd_nbio_discover(amd_gpu_t *gpu);
+int amd_lifecycle_move(amd_gpu_t *gpu, enum amd_lifecycle next);
+void amd_quarantine(amd_gpu_t *gpu);
+const char *amd_lifecycle_name(enum amd_lifecycle state);
+enum amd_hw_status amd_hub_context_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode);
 void amd_hub_snapshot(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t *state);
 enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,

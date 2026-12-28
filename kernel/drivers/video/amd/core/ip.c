@@ -9,14 +9,16 @@ typedef struct {
     int (*discover)(amd_gpu_t *);
 } amd_discovery_step_t;
 
-static int nbio(amd_gpu_t *gpu) { return gpu->regs ? 0 : -1; }
+/* NBIO snapshot is optional; a failed extended snapshot must not prevent
+ * the existing conservative framebuffer probe. */
+static int nbio(amd_gpu_t *gpu) { return amd_nbio_discover(gpu); }
 static int bios(amd_gpu_t *gpu) {
     amd_bios_discover(gpu);
     return gpu->bios_state == AMD_BIOS_VALID ? 0 : -1;
 }
 
 static const amd_discovery_step_t steps[] = {
-    { AMD_IP_NBIO, 1, nbio },
+    { AMD_IP_NBIO, 0, nbio },
     { AMD_IP_GMC, 1, amd_memory_discover },
     { AMD_IP_BIOS, 0, bios },
 };

@@ -6,6 +6,8 @@
 int amd_prepare_resources(amd_gpu_t *gpu) {
     if(gpu->asic->device != AMD_DEVICE_LUCIENNE || gpu->prepare_state)
         return -1;
+    if(amd_lifecycle_move(gpu, AMD_LIFE_PREPARING) < 0)
+        return -1;
     if(amd_vm_init(&gpu->vm, AMD_GART_BYTES) < 0 ||
        amd_gart_init(&gpu->gart, AMD_GART_BYTES) < 0 ||
        amd_ih_init(&gpu->ih) < 0)
@@ -27,10 +29,13 @@ int amd_prepare_resources(amd_gpu_t *gpu) {
     dma_free_coherent(scratch, AMD_GPU_PAGE);
     if(r < 0)
         goto fail;
+    if(amd_lifecycle_move(gpu, AMD_LIFE_PREPARED) < 0)
+        goto fail;
     gpu->prepare_state = 1;
     return 0;
 fail:
     amd_release_resources(gpu);
+    amd_lifecycle_move(gpu, AMD_LIFE_FAILED);
     gpu->prepare_state = -1;
     return -1;
 }
@@ -45,4 +50,6 @@ void amd_release_resources(amd_gpu_t *gpu) {
     gpu->vm = (amd_vm_t) {0};
     gpu->gart_plan = (amd_gart_plan_t) {0};
     gpu->prepare_state = 0;
+    if(gpu->lifecycle == AMD_LIFE_PREPARED)
+        amd_lifecycle_move(gpu, AMD_LIFE_DISCOVERED);
 }

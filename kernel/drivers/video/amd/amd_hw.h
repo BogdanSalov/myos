@@ -7,7 +7,7 @@
 #define AMD_TLB_INVALIDATE_ALL 0x007c0000U
 #define AMD_HUB_COUNT 2
 
-enum amd_hw_mode { AMD_HW_SNAPSHOT, AMD_HW_TEST_TLB, AMD_HW_TEST_ROOT };
+enum amd_hw_mode { AMD_HW_SNAPSHOT, AMD_HW_TEST_TLB, AMD_HW_TEST_ROOT, AMD_HW_TEST_CONTEXT };
 
 enum amd_hw_status { AMD_HW_UNCHECKED, AMD_HW_READY, AMD_HW_BUSY,
                      AMD_HW_UNAVAILABLE, AMD_HW_TIMEOUT, AMD_HW_RESTORE_FAILED, AMD_HW_SKIPPED };
@@ -24,7 +24,7 @@ typedef struct {
     uint32_t control[16];
     uint32_t base_lo, base_hi, start_lo, start_hi, end_lo, end_hi;
     uint32_t enabled_mask;
-    enum amd_hw_status state, test, root_test;
+    enum amd_hw_status state, test, root_test, context_test;
     uint32_t agp_top, agp_bot, sys_low, sys_high, l1, l2;
     int apertures_valid;
 } amd_hub_state_t;

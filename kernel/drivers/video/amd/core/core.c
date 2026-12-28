@@ -57,6 +57,10 @@ static int amd_probe(pci_dev_t *dev, const pci_id_t *id) {
         kfree(gpu); /* MMIO mappings have kernel lifetime. */
         goto fail;
     }
+    if(amd_lifecycle_move(gpu, AMD_LIFE_DISCOVERED) < 0) {
+        kfree(gpu);
+        goto fail;
+    }
     gpus[gpu_count++] = gpu;
     unsigned mib = (unsigned) (gpu->vram_size >> 20);
     printk(KERN_INFO "amdgpu: %04x:%02x:%02x.%x %s bootstrap ready, "
@@ -117,6 +121,7 @@ void amd_gpu_firmware_init(void) {
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
+        if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];

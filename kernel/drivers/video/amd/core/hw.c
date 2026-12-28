@@ -18,12 +18,14 @@ const amd_hub_regs_t *const amd_hubs[AMD_HUB_COUNT] = { &amd_gfxhub_v1, &amd_mmh
 void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
     if(gpu->hw_unsafe || gpu->asic->device != AMD_DEVICE_LUCIENNE || !amd_pci_accessible(gpu->dev))
         return;
+    amd_nbio_discover(gpu);
     gpu->gart_plan = (amd_gart_plan_t) {0};
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
         amd_hub_snapshot(gpu, amd_hubs[i], &gpu->hubs[i]);
         amd_hub_apertures(gpu, amd_hubs[i], &gpu->hubs[i]);
         if(mode != AMD_HW_SNAPSHOT) gpu->hubs[i].test = AMD_HW_SKIPPED;
         if(mode == AMD_HW_TEST_ROOT) gpu->hubs[i].root_test = AMD_HW_SKIPPED;
+        if(mode == AMD_HW_TEST_CONTEXT) gpu->hubs[i].context_test = AMD_HW_SKIPPED;
     }
     if(gpu->prepare_state == 1 && gpu->gmc.valid)
         amd_gart_plan(gpu->gart.dma, gpu->gart.aperture, gpu->gmc.fb_base,
@@ -37,6 +39,25 @@ void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
        !((gpu->hubs[0].enabled_mask | gpu->hubs[1].enabled_mask) & 0xfffeU) &&
        gpu->hubs[0].state == AMD_HW_READY && gpu->hubs[1].state == AMD_HW_READY) {
         for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
+            if(mode == AMD_HW_TEST_CONTEXT) {
+                /* Stronger gate than the read/write test: no enabled context,
+                 * no existing GART mappings, posted caches and valid NBIO. */
+                if(!gpu->nbio.valid || !gpu->nbio.fb_read ||
+                   gpu->hubs[0].enabled_mask || gpu->hubs[1].enabled_mask ||
+                   gpu->gart.bound || !amd_gart_plan_avoids_apertures(&gpu->gart_plan, &gpu->hubs[0]) ||
+                   !amd_gart_plan_avoids_apertures(&gpu->gart_plan, &gpu->hubs[1]) ||
+                   !(gpu->hubs[0].l1 & gpu->hubs[0].l2 & 1U) ||
+                   !(gpu->hubs[1].l1 & gpu->hubs[1].l2 & 1U)) {
+                    gpu->hubs[i].context_test = AMD_HW_BUSY;
+                    break;
+                }
+                gpu->hubs[i].context_test = amd_hub_context_test(gpu, amd_hubs[i]);
+                if(gpu->hubs[i].context_test == AMD_HW_RESTORE_FAILED)
+                    amd_quarantine(gpu);
+                if(gpu->hubs[i].context_test != AMD_HW_READY)
+                    break;
+                continue;
+            }
             if(mode == AMD_HW_TEST_ROOT) {
                 if(!amd_gart_plan_avoids_apertures(&gpu->gart_plan, &gpu->hubs[0]) ||
                    !amd_gart_plan_avoids_apertures(&gpu->gart_plan, &gpu->hubs[1])) {
@@ -45,13 +66,13 @@ void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
                 }
                 gpu->hubs[i].root_test = amd_hub_root_test(gpu, amd_hubs[i]);
                 if(gpu->hubs[i].root_test == AMD_HW_RESTORE_FAILED)
-                    gpu->hw_unsafe = 1;
+                    amd_quarantine(gpu);
                 if(gpu->hubs[i].root_test != AMD_HW_READY)
                     break;
             }
             gpu->hubs[i].test = amd_hub_test(gpu, amd_hubs[i], &gpu->hubs[i]);
             if(gpu->hubs[i].test == AMD_HW_RESTORE_FAILED)
-                gpu->hw_unsafe = 1;
+                amd_quarantine(gpu);
             if(gpu->hubs[i].test != AMD_HW_READY)
                 break;
         }
