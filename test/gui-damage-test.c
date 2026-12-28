@@ -2,6 +2,7 @@
  * is drawn for the damage alone must be what drawing everything gives. */
 #include <stdlib.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
 #include "../system/services/compositor/scheduler.h"
@@ -92,7 +93,9 @@ static int fixed_scene(void) {
 }
 
 static int visual_scene(void) {
-    // No decorations: inspect exact alpha and transformed pixels.
+    // No decorations or cursor overlap: inspect exact alpha and transformed pixels.
+    input.x = W-20;
+    input.y = H-20;
     add(6, GUI_ROLE_WINDOW, 20, 20, 8, 8, pixels[3]);
     desk.win[6].flags = GUI_FLAG_NODECOR | GUI_FLAG_ARGB;
     for(int k=0; k<64; k++) pixels[3][k] = 0x80ff0000;
@@ -202,7 +205,7 @@ static int pacing(void) {
 
 int main(void) {
     int pace = pacing();
-    if(pace) return pace;
+    if(pace) { fprintf(stderr,"pacing failed at line %d\n",pace); return 1; }
     screen.fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,
                             .red_pos=16, .green_pos=8, .red_size=8, .green_size=8, .blue_size=8};
     screen.fast32 = 1;
@@ -220,11 +223,11 @@ int main(void) {
     input.x = input.y = 10;
     for(options.scene = 0; options.scene <= 1; options.scene++) {
         int line = fixed_scene();
-        if(line) return line;
+        if(line) { fprintf(stderr,"fixed_scene failed at line %d\n",line); return 1; }
     }
     options.scene = 1;
     int visual = visual_scene();
-    if(visual) return visual;
+    if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */
     desk.win[0].y = H;
     desk.win[0].x = W + 50;
@@ -235,5 +238,7 @@ int main(void) {
     desk.win[3].parent = 0;
     damage_all();
     render_compose();
-    return random_steps(3000) ? __LINE__ : 0;
+    int step = random_steps(3000);
+    if(step) fprintf(stderr,"random_steps failed at step %d\n",step);
+    return step != 0;
 }

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/copilot-write-access
+      - feature/compositor-scene-v2
   workflow_dispatch:
 
 permissions:

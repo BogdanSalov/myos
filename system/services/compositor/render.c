@@ -139,7 +139,7 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
     const uint32_t *src = w->buf[w->front].pixels;
     if(n->opaque && !w->transform && n->dst_w == w->w && n->dst_h == w->h) {
-        blit(src + (size_t)(y0-n->origin_y)*w->w + x0-n->origin_x,
+        blit(src + (size_t)(y0-n->origin_y)*w->w + (x0-n->origin_x),
              x1-x0, y1-y0, w->w, x0, y0, 0);
         return;
     }
