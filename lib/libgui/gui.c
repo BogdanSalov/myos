@@ -513,6 +513,7 @@ int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
 }
 void gui_destroy(gui_window_t *win) {
     if(win == NULL) return;
+    gui_file_dialog_parent_destroyed(win);
     gui_msg_t m; memset(&m, 0, sizeof(m));
     m.type = GUI_DESTROY; m.win = win->id; send_msg(&m, MX_HANDLE_INVALID);
     if(drag_source == win->id) drag_source = 0;
@@ -676,6 +677,7 @@ int gui_event(gui_event_t *ev, int timeout_ms) {
     int r = next_event(ev, timeout_ms);
     /* Not skipped but emptied: the program's loop has to draw what changed. */
     if(r == 1 && event_filter && event_filter(ev)) memset(ev, 0, sizeof(*ev));
+    if(r == 1 && gui_file_dialog_auto_event(ev)) memset(ev, 0, sizeof(*ev));
     return r;
 }
 

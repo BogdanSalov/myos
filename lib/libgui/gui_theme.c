@@ -1,6 +1,7 @@
 /* Opt-in theme bindings and per-widget palette overrides. */
 #include <gui_theme.h>
 #include <gui_controls.h>
+#include <gui_menubar.h>
 #include "gui_components_internal.h"
 
 static gui_style_binding_t *bindings;
@@ -118,5 +119,10 @@ void gui_style_combo(gui_widget_t *w, const gui_palette_t *p) {
 void gui_style_tree_view(gui_widget_t *w, const gui_palette_t *p) {
     gui_tree_view_t *s = (gui_tree_view_t *)w;
     s->background = C(BACKGROUND); s->foreground = C(TEXT); s->selection = C(SELECTION); s->accent = C(ACCENT);
+}
+void gui_style_menubar(gui_widget_t *w, const gui_palette_t *p) {
+    gui_menubar_t *s = (gui_menubar_t *)w;
+    s->background = C(SURFACE); s->foreground = C(TEXT); s->hover = C(SELECTION);
+    s->highlight = C(SELECTION); s->line = C(BORDER);
 }
 #undef C

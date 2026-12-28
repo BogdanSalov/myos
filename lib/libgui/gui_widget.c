@@ -303,6 +303,7 @@ static int drag_event(gui_widgets_t *tree, const gui_event_t *event) {
 
 int gui_widgets_event(gui_widgets_t *tree, const gui_event_t *event) {
     if(event->win != tree->window->id) return 0;
+    if(gui_menubar_route(tree, event)) return 1;
     if(event->type >= GUI_DRAG_OVER && event->type <= GUI_DRAG_END) return drag_event(tree, event);
     if(event->type == GUI_ENTER && !event->value) {
         set_target(&tree->hover, NULL);

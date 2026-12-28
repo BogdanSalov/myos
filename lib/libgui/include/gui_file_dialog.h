@@ -38,6 +38,7 @@ extern "C" {
  * buttons. Mouse: a click selects, a double click opens a folder or chooses
  * a file, the wheel scrolls. Keys: arrows, PgUp/PgDn, Home/End and the first
  * letter of a name move in the list (Up/Down also from the name field),
+ * Alt+Left/Right navigate the folder history,
  * Enter opens or chooses, Backspace or Alt+Up goes up, F5 reads the folder
  * again, Esc cancels.
  *
@@ -80,6 +81,16 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
 /* Returns 1 when the event belonged to the dialog (the program skips it). */
 int gui_file_dialog_event(const gui_event_t *);
 int gui_file_dialog_is_open(void);
+/* Same dialog with automatic dispatch in gui_event(); consumed events
+ * become GUI_NONE. No gui_file_dialog_event call is needed. */
+int gui_file_dialog_open_auto(gui_window_t *, const gui_file_dialog_t *,
+                              gui_file_dialog_done_t, void *data);
+/* Convenience constructors using automatic dispatch. */
+int gui_open_file(gui_window_t *, const char *path, const gui_file_filter_t *, int count,
+                  gui_file_dialog_done_t, void *data);
+int gui_save_file(gui_window_t *, const char *path, const char *name,
+                  const gui_file_filter_t *, int count, gui_file_dialog_done_t, void *data);
+int gui_select_folder(gui_window_t *, const char *path, gui_file_dialog_done_t, void *data);
 /* Closes the dialog without calling its callback (e.g. before the program
  * destroys the parent window). */
 void gui_file_dialog_close(void);

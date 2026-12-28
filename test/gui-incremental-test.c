@@ -10,6 +10,7 @@
 #include <gui_animation.h>
 #include <gui_drag.h>
 #include <gui_edit.h>
+#include <gui_menubar.h>
 #include <clipboard.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -143,15 +144,46 @@ mx_status_t clipboard_info(mx_handle_t registry, uint32_t format, size_t *size) 
 static gui_menu_activate_t mock_menu;
 static void *mock_data;
 static unsigned mock_flags;
+static gui_menu_owner_t mock_owner;
 int gui_menu_open(gui_window_t *parent, int x, int y, const gui_menu_item_t *items, int count,
                   gui_menu_activate_t activate, void *data) {
     (void)parent; (void)x; (void)y;
+    gui_menu_close();
     mock_menu = activate; mock_data = data;
     mock_flags = count ? items[0].flags : 0;
     return 0;
 }
+void gui_menu_close(void) {
+    gui_menu_owner_t owner = mock_owner;
+    mock_owner = (gui_menu_owner_t){0};
+    mock_menu = NULL; mock_data = NULL;
+    if(owner.closed) owner.closed(owner.data);
+}
 void gui_menu_cancel(gui_menu_activate_t activate, void *data) {
-    if(mock_menu == activate && mock_data == data) { mock_menu = NULL; mock_data = NULL; }
+    if(mock_menu == activate && mock_data == data) gui_menu_close();
+}
+void gui_menu_cancel_owner(void *data) {
+    if(mock_owner.closed && mock_owner.data == data) gui_menu_close();
+}
+void gui_menu_set_owner(const gui_menu_owner_t *owner, int first) {
+    (void)first; mock_owner = owner ? *owner : (gui_menu_owner_t){0};
+}
+int gui_menu_event(const gui_event_t *ev) { (void)ev; return 0; }
+int gui_menu_mnemonic(const char *label, char *out, size_t size) {
+    int key = -1; size_t n = 0;
+    for(; label && *label && n + 1 < size; label++) {
+        if(*label == '&' && label[1]) { label++; if(*label != '&' && key < 0) key = (int)n; }
+        out[n++] = *label;
+    }
+    if(size) out[n] = 0;
+    return key;
+}
+int gui_menu_mnemonic_key(const char *label, unsigned code) {
+    char text[64]; int i = gui_menu_mnemonic(label, text, sizeof(text));
+    return i >= 0 && (code == KC_F && text[i] == 'F');
+}
+void gui_menu_draw_label(gui_renderer_t *r, int x, int y, int width, const char *label, uint32_t color) {
+    gui_render_text(r, x, y, width, label, color, 1);
 }
 unsigned long ticks(void) {
     static unsigned long now;
@@ -709,6 +741,46 @@ static int presentation_controls(void) {
     return 0;
 }
 
+static int menu_command;
+static void menu_command_run(int id, void *data) { (void)data; menu_command = id; }
+static unsigned menu_command_state(int id, void *data) {
+    (void)data; return id == 2 ? GUI_MENU_DISABLED : 0;
+}
+static int menubar_input(void) {
+    gui_window_t win = {.canvas = {.width = 200, .height = 100}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    static const gui_menu_item_t items[] = {
+        {"&Open", "Ctrl+O", 1, 0}, {"&Save", "Ctrl+S", 2, 0}
+    };
+    static const gui_menubar_menu_t menus[] = {GUI_MENUBAR_MENU("&File", items)};
+    gui_menubar_t bar;
+    gui_menubar_init(&bar, menus, 1, menu_command_run, NULL);
+    bar.state = menu_command_state;
+    CHECK(!gui_menubar_attach(&tree, &bar));
+    CHECK(bar.widget.bounds.w == 200 && bar.widget.bounds.h == GUI_MENUBAR_HEIGHT);
+    gui_event_t ev = {.type = GUI_KEY, .code = KC_O, .mods = INPUT_MOD_CTRL, .value = 1};
+    menu_command = 0;
+    CHECK(gui_widgets_event(&tree, &ev) && menu_command == 1);
+    ev.code = KC_S;
+    CHECK(!gui_widgets_event(&tree, &ev) && menu_command == 1);
+    ev.code = KC_F10; ev.mods = 0;
+    CHECK(gui_widgets_event(&tree, &ev) && bar.open == 0 && mock_owner.data == &bar);
+    gui_widget_set_hidden(&bar.widget, 1);
+    CHECK(bar.open == -1 && !mock_owner.closed && !mock_menu);
+    gui_widget_set_hidden(&bar.widget, 0);
+    CHECK(gui_widgets_event(&tree, &ev) && bar.open == 0);
+    gui_widget_detach(&bar.widget);
+    CHECK(bar.open == -1 && !mock_owner.closed);
+    CHECK(!gui_menubar_attach(&tree, &bar));
+    win.canvas.width = 240;
+    gui_widgets_layout(&tree);
+    CHECK(bar.widget.bounds.w == 240);
+    gui_widget_detach(&bar.widget);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -718,6 +790,7 @@ int main(void) {
     if(!rc) rc = advanced_controls();
     if(!rc) rc = layout_style_events();
     if(!rc) rc = presentation_controls();
+    if(!rc) rc = menubar_input();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

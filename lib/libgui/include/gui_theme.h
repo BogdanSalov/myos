@@ -46,6 +46,7 @@ void gui_style_segmented(gui_widget_t *, const gui_palette_t *);
 void gui_style_stepper(gui_widget_t *, const gui_palette_t *);
 void gui_style_combo(gui_widget_t *, const gui_palette_t *);
 void gui_style_tree_view(gui_widget_t *, const gui_palette_t *);
+void gui_style_menubar(gui_widget_t *, const gui_palette_t *);
 #ifdef __cplusplus
 }
 #endif

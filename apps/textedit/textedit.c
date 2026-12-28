@@ -264,7 +264,7 @@ static void show_dialog(int mode) {
     gui_file_dialog_t d = {.mode = mode, .path = file_path, .filters = filters,
                            .filter_count = sizeof(filters) / sizeof(filters[0])};
     if(mode == GUI_FILE_SAVE && !file_path[0]) d.name = "Untitled.txt";
-    if(gui_file_dialog_open(win, &d, mode == GUI_FILE_OPEN ? open_chosen : save_chosen, NULL) < 0) {
+    if(gui_file_dialog_open_auto(win, &d, mode == GUI_FILE_OPEN ? open_chosen : save_chosen, NULL) < 0) {
         char msg[sizeof(status)];
         snprintf(msg, sizeof(msg), "Cannot show the file dialog: %s", strerror(errno));
         set_status(msg);
@@ -305,8 +305,6 @@ static void new_action(void) {
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    gui_widget_place(&menubar.widget, (gui_place_t){
-        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(MENU_H)});
     gui_widget_place(&text.widget, (gui_place_t){
         GUI_START(0), GUI_START(TOOLBAR_H), GUI_END(0), GUI_END(-STATUS_H)});
     gui_widget_place(&status_label.widget, (gui_place_t){
@@ -406,7 +404,12 @@ int main(int argc, char **argv) {
     }
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
     menubar.state = menu_state;
-    gui_widget_attach(&widgets.root, &menubar.widget);
+    if(gui_menubar_attach(&widgets, &menubar) < 0) {
+        gui_text_area_destroy(&text);
+        gui_destroy(win);
+        gui_disconnect();
+        return 1;
+    }
     text.changed = text_changed;
     text.moved = text_moved;
     text.widget.context_menu = text_menu;
@@ -433,8 +436,7 @@ int main(int argc, char **argv) {
         gui_event_t ev;
         int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
         if(r < 0) break;
-        if(r == 0 || gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) ||
-           ev.win != win->id)
+        if(r == 0 || ev.win != win->id)
             continue;
         if(gui_widgets_event(&widgets, &ev)) continue;
         switch(ev.type) {

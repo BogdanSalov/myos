@@ -22,6 +22,7 @@
 #define PATH_LEN     512
 #define MAX_ENTRIES  4096
 #define MAX_FILTERS  16
+#define HISTORY_MAX  16
 
 #define DIALOG_W     640
 #define DIALOG_H     440
@@ -66,7 +67,8 @@ typedef struct {
 enum { FINISH_NONE, FINISH_ACCEPT, FINISH_CANCEL };
 
 static struct {
-    gui_window_t *win;
+    gui_window_t *win, *parent;
+    int automatic;
     mx_handle_t mount_watch, folder_watch;
     gui_redraw_t redraw;
     gui_renderer_t renderer;
@@ -75,7 +77,7 @@ static struct {
     gui_file_dialog_done_t done;
     void *data;
 
-    gui_button_t up_button, accept_button, cancel_button, type_button;
+    gui_button_t back_button, forward_button, up_button, accept_button, cancel_button, type_button;
     gui_text_field_t location, name_field;
     char location_buf[GUI_TEXT_FIELD_MAX + 1], name_buf[GUI_TEXT_FIELD_MAX + 1];
     gui_label_t name_label, type_label, folder_label, message_label;
@@ -86,6 +88,8 @@ static struct {
     gui_widget_t files;
 
     char folder[PATH_LEN];
+    char history[HISTORY_MAX][PATH_LEN];
+    int history_count, history_index, history_replaying;
     entry_t *entries;
     int count, selected, offset, truncated;
     int last_click;
@@ -420,6 +424,26 @@ int gui_file_dialog_service_watch(void) {
     return pending != 0;
 }
 
+static void history_buttons(void) {
+    dlg.back_button.disabled = dlg.history_index <= 0;
+    dlg.forward_button.disabled = dlg.history_index + 1 >= dlg.history_count;
+    gui_widget_invalidate(&dlg.back_button.widget);
+    gui_widget_invalidate(&dlg.forward_button.widget);
+}
+
+static void history_record(const char *path) {
+    if(dlg.history_replaying ||
+       (dlg.history_count && !strcmp(dlg.history[dlg.history_index], path))) return;
+    dlg.history_count = dlg.history_index + 1;
+    if(dlg.history_count >= HISTORY_MAX) {
+        memmove(dlg.history, dlg.history + 1, sizeof(dlg.history[0]) * (HISTORY_MAX - 1));
+        dlg.history_count = HISTORY_MAX - 1;
+    }
+    dlg.history_index = dlg.history_count++;
+    snprintf(dlg.history[dlg.history_index], PATH_LEN, "%s", path);
+    history_buttons();
+}
+
 /* Show folder path (absolute, normalized): 0, or -1 with a message. */
 static int navigate(const char *path) {
     entry_t *entries = NULL;
@@ -453,6 +477,7 @@ static int navigate(const char *path) {
     }
     update_folder_text();
     update_places();
+    history_record(dlg.folder);
     gui_widget_invalidate(&dlg.files);
     return 0;
 }
@@ -558,6 +583,7 @@ static void filter_extension(char *out, size_t size) {
 static void accept(void) {
     if(dlg.mode == GUI_FILE_FOLDER) {
         update_folder_text();
+        if(!is_dir(dlg.folder_text)) { set_message("The folder no longer exists."); return; }
         finish(dlg.folder_text);
         return;
     }
@@ -805,6 +831,18 @@ static void place_select(int index) {
 /* Buttons, fields and keys                                                  */
 /* ------------------------------------------------------------------------- */
 
+static void history_move(int delta) {
+    int next = dlg.history_index + delta;
+    if(next < 0 || next >= dlg.history_count) return;
+    dlg.history_replaying = 1;
+    if(navigate(dlg.history[next]) == 0) dlg.history_index = next;
+    dlg.history_replaying = 0;
+    history_buttons();
+}
+
+static void back_action(void *data) { (void)data; history_move(-1); }
+static void forward_action(void *data) { (void)data; history_move(1); }
+
 static void up_action(void *data) {
     (void)data;
     go_up();
@@ -879,6 +917,10 @@ static void dialog_key(const gui_event_t *ev) {
         dlg.finish = FINISH_CANCEL;
     } else if((ev->code == KC_ENTER || ev->code == KC_KPENTER) && ev->value == 1) {
         accept();
+    } else if(alt && !ctrl && ev->value == 1 && ev->code == KC_LEFT) {
+        history_move(-1);
+    } else if(alt && !ctrl && ev->value == 1 && ev->code == KC_RIGHT) {
+        history_move(1);
     } else if(alt && ev->code == KC_UP) {
         go_up();
     } else if(ev->code == KC_F5 && ev->value == 1) {
@@ -924,13 +966,20 @@ static void build(void) {
     int folder = dlg.mode == GUI_FILE_FOLDER;
     gui_widgets_init(&dlg.widgets, dlg.win, &dlg.redraw);
 
+    gui_button_init(&dlg.back_button, (gui_rect_t){0}, "<", C_BUTTON, C_TEXT, C_ACCENT, back_action, NULL);
+    gui_button_init(&dlg.forward_button, (gui_rect_t){0}, ">", C_BUTTON, C_TEXT, C_ACCENT, forward_action, NULL);
     gui_button_init(&dlg.up_button, (gui_rect_t){0}, "Up", C_BUTTON, C_TEXT, C_ACCENT, up_action, NULL);
-    attach(&dlg.up_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
-                                                GUI_START(PAD + 48), GUI_START(PAD + BAR_H)});
+    attach(&dlg.back_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
+                                                 GUI_START(PAD + 28), GUI_START(PAD + BAR_H)});
+    attach(&dlg.forward_button.widget, (gui_place_t){GUI_START(PAD + 32), GUI_START(PAD),
+                                                    GUI_START(PAD + 60), GUI_START(PAD + BAR_H)});
+    attach(&dlg.up_button.widget, (gui_place_t){GUI_START(PAD + 64), GUI_START(PAD),
+                                                GUI_START(PAD + 108), GUI_START(PAD + BAR_H)});
+    history_buttons();
     gui_text_field_init(&dlg.location, (gui_rect_t){0}, dlg.location_buf, sizeof(dlg.location_buf), 0);
     dlg.location.activate = location_enter;
     dlg.location.placeholder = "Folder";
-    attach(&dlg.location.widget, (gui_place_t){GUI_START(PAD + 56), GUI_START(PAD),
+    attach(&dlg.location.widget, (gui_place_t){GUI_START(PAD + 116), GUI_START(PAD),
                                                GUI_END(-PAD), GUI_START(PAD + BAR_H)});
 
     gui_list_view_init(&dlg.places, ROW_H, place_paint, place_select);
@@ -1052,6 +1101,8 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     }
     memset(&dlg, 0, sizeof(dlg));
     dlg.mode = d->mode;
+    dlg.parent = parent;
+    dlg.history_index = -1;
     dlg.done = done;
     dlg.data = data;
     dlg.selected = dlg.last_click = -1;
@@ -1093,6 +1144,39 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     gui_redraw_all(&dlg.redraw);
     repaint();
     return 0;
+}
+
+int gui_file_dialog_open_auto(gui_window_t *parent, const gui_file_dialog_t *d,
+                              gui_file_dialog_done_t done, void *data) {
+    int result = gui_file_dialog_open(parent, d, done, data);
+    if(result == 0) dlg.automatic = 1;
+    return result;
+}
+
+int gui_open_file(gui_window_t *parent, const char *path, const gui_file_filter_t *filters,
+                  int count, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_OPEN, .path = path, .filters = filters, .filter_count = count};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_save_file(gui_window_t *parent, const char *path, const char *name,
+                  const gui_file_filter_t *filters, int count, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_SAVE, .path = path, .name = name,
+                          .filters = filters, .filter_count = count};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_select_folder(gui_window_t *parent, const char *path, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_FOLDER, .path = path};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_file_dialog_auto_event(const gui_event_t *ev) {
+    return dlg.automatic && gui_file_dialog_event(ev);
+}
+
+void gui_file_dialog_parent_destroyed(gui_window_t *parent) {
+    if(dlg.win && dlg.parent == parent) gui_file_dialog_close();
 }
 
 int gui_file_dialog_is_open(void) {

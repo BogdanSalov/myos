@@ -8,6 +8,7 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - `gui_edit.c`: selection, clipboard and the Cut/Copy/Paste menu of everything with text. Programs need no code for it.
 - `gui_drag.c`: drag and drop over the protocol (the part in `gui.c`). Widgets with text need no code; a program sets the `drag` hook of a widget, `gui_drag_open` for a window that opens files. A new kind of data is only a new name.
 - `gui_menu.c`, `gui_menubar.c`, `gui_file_dialog.c`, `gui_prompt.c`: one of each open per process. Order in a program's loop: `gui_file_dialog_event` / `gui_prompt_event` first, then `gui_menubar_event`, then the widgets. A menu bar runs the shortcuts written in its items.
+- For new programs, `gui_menubar_attach` places a menu bar under the window title and routes its input through the widget tree; `gui_file_dialog_open_auto` and `gui_open_file/gui_save_file/gui_select_folder` dispatch via gui_event. Manual APIs remain supported.
 - Text: only `gui_font.c` knows FreeType; everything else draws through `gui_font.h` / `gui_text.h`. A text box is 16 px per scale unit tall (12 px em + descenders): lower ones cut letters.
 - Drawing: `gui_renderer*.c`, `gui_draw.c`, `gui_pixels.c`; what to redraw: `gui_redraw.c`, `gui_regions.c`.
 

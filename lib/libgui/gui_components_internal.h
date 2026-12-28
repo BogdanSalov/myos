@@ -3,6 +3,10 @@
 #include <gui_widget.h>
 void gui_widget_cancel_menus(gui_widget_t *);
 void gui_edit_cancel_menu(gui_widget_t *);
+void gui_menubar_cancel_widget(gui_widget_t *);
+int gui_menubar_route(gui_widgets_t *, const gui_event_t *);
+int gui_file_dialog_auto_event(const gui_event_t *);
+void gui_file_dialog_parent_destroyed(gui_window_t *);
 #define GUI_FILE_WATCH_SIGNALS (MX_SIGNAL_SIGNALED | MX_SIGNAL_USER0)
 mx_handle_t gui_file_dialog_watch_handle(void);
 void gui_file_dialog_stop_watch(void);

@@ -194,6 +194,10 @@ void gui_menu_cancel(gui_menu_activate_t activate, void *data) {
     if(menu.popup && menu.activate == activate && menu.data == data) gui_menu_close();
 }
 
+void gui_menu_cancel_owner(void *owner_data) {
+    if(menu.popup && menu.owner.closed && menu.owner.data == owner_data) gui_menu_close();
+}
+
 void gui_menu_set_owner(const gui_menu_owner_t *owner, int select_first) {
     if(!menu.popup) return;
     menu.owner = owner ? *owner : (gui_menu_owner_t){0};

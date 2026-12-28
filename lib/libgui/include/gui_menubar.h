@@ -32,7 +32,9 @@ extern "C" {
  *     gui_widget_place(&bar.widget, (gui_place_t){GUI_START(0), GUI_START(0),
  *                                                 GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
  *
- * and passes every event to gui_menubar_event() first (instead of
+ * Alternatively use gui_menubar_attach(&widgets, &bar) instead of the
+ * manual attach/place above, then only gui_widgets_event().
+ * With manual attachment, pass every event to gui_menubar_event() first (instead of
  * gui_menu_event, which it calls itself; context menus keep working).
  * Every choice ends in one callback, command(id, data), however it was made:
  * a click, the keyboard in a menu, or the item's shortcut.
@@ -81,6 +83,14 @@ struct gui_menubar {
 /* Colors get the default dark palette; change the fields before painting. */
 void gui_menubar_init(gui_menubar_t *, const gui_menubar_menu_t *menus, int count,
                       gui_menu_activate_t activate, void *data);
+/* Attach an initialized bar at the top of the window's content area,
+ * automatically stretching across its width. gui_widgets_event handles its
+ * input and shortcuts; no separate gui_menubar_event call is necessary.
+ * Attach at most one automatic bar per tree. Place application content
+ * below GUI_MENUBAR_HEIGHT. Detach before releasing the bar. */
+int gui_menubar_attach(gui_widgets_t *, gui_menubar_t *);
+/* Close this bar's popup only. */
+void gui_menubar_close(gui_menubar_t *);
 /* Handle the bar's mouse and keys, then gui_menu_event(). Returns 1 when the
  * event was used (the program skips it). */
 int gui_menubar_event(gui_menubar_t *, const gui_event_t *);

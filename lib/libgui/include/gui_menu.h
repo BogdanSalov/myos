@@ -55,6 +55,8 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
 void gui_menu_close(void);
 /* Close only a menu with this exact callback and data. */
 void gui_menu_cancel(gui_menu_activate_t activate, void *data);
+/* Close only the popup owned by this owner data (e.g. a menu bar). */
+void gui_menu_cancel_owner(void *owner_data);
 int gui_menu_is_open(void);
 /* Returns 1 when the event belonged to the menu (the program skips it). */
 int gui_menu_event(const gui_event_t *);

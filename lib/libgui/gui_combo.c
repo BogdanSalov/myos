@@ -84,6 +84,7 @@ void gui_combo_init(gui_combo_t *s, gui_rect_t b, const char *const *labels, int
 void gui_widget_cancel_menus(gui_widget_t *widget) {
     if(widget->ops == &combo_ops) gui_menu_cancel(choose, widget);
     gui_edit_cancel_menu(widget);
+    gui_menubar_cancel_widget(widget);
     for(gui_widget_t *child = widget->children; child; child = child->next)
         gui_widget_cancel_menus(child);
 }
