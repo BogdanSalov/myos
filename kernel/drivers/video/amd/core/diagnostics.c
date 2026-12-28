@@ -77,6 +77,18 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "ih_stop_register_verified", __atomic_load_n(&gpu->ih_hw.stop_confirmed, __ATOMIC_ACQUIRE));
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_authenticated", 0);
+    prop_flag(p, "sdma_hw_snapshot", gpu->sdma_hw.valid);
+    if(gpu->sdma_hw.valid) {
+        prop_hex(p, "sdma_status", gpu->sdma_hw.status);
+        prop_flag(p, "sdma_idle", gpu->sdma_hw.status & 1U);
+        prop_flag(p, "sdma_halted", gpu->sdma_hw.f32 & 1U);
+        prop_flag(p, "sdma_posted_ring_enabled", gpu->sdma_hw.rb_control & 1U);
+        prop_hex(p, "sdma_rptr", gpu->sdma_hw.rptr);
+        prop_hex(p, "sdma_wptr", gpu->sdma_hw.wptr);
+    }
+    prop_flag(p, "sdma_test_prepared", gpu->sdma_test.prepared);
+    prop_number(p, "sdma_test_command_bytes", gpu->sdma_test.ring.write*4);
+    prop_flag(p, "sdma_submitted", 0);
     prop_flag(p, "hw_state_unsafe", gpu->hw_unsafe);
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
         const amd_hub_state_t *s = &gpu->hubs[i];

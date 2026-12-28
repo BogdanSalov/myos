@@ -117,13 +117,14 @@ void amd_gpu_firmware_init(void) {
     char arg[256];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
-    int ih_start = 0;
+    int ih_start = 0, sdma_prepare = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
         if(strcmp(arg, "ih") == 0) ih_start = 1;
+        if(strcmp(arg, "sdma") == 0) sdma_prepare = 1;
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -144,6 +145,12 @@ void amd_gpu_firmware_init(void) {
                     int queued = amd_psp_queue_prepare(gpu);
                     printk(KERN_INFO "amdgpu: PSP offline SDMA frame: %s\n",
                            queued == 0 ? "prepared" : "unavailable");
+                }
+                if(sdma_prepare) {
+                    amd_sdma_inspect(gpu);
+                    int r = amd_sdma_prepare(gpu);
+                    printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
+                           r == 0 ? "prepared" : "unavailable");
                 }
                 continue;
             }

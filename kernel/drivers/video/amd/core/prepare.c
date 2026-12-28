@@ -43,6 +43,8 @@ fail:
 void amd_release_resources(amd_gpu_t *gpu) {
     if(gpu->hw_unsafe || gpu->ih_hw.vector || gpu->ih_hw.start_attempted)
         return; /* hardware state unknown; do not release referenced buffers */
+    amd_sdma_release(gpu);
+    if(gpu->hw_unsafe) return;
     amd_psp_queue_release(gpu);
     amd_psp_fini(&gpu->psp);
     amd_ih_fini(&gpu->ih);

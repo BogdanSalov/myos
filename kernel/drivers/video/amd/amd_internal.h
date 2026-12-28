@@ -7,6 +7,7 @@
 #include "amd_psp_queue.h"
 #include "nbio/nbio.h"
 #include "irq/ih_regs.h"
+#include "sdma/sdma.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -72,6 +73,8 @@ typedef struct {
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;
     amd_nbio_t nbio;
+    amd_sdma_hw_t sdma_hw;
+    amd_sdma_test_t sdma_test;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -125,6 +128,9 @@ void amd_psp_fini(amd_psp_staging_t *psp);
 int amd_psp_queue_prepare(amd_gpu_t *gpu);
 void amd_psp_queue_release(amd_gpu_t *gpu);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
+void amd_sdma_inspect(amd_gpu_t *gpu);
+int amd_sdma_prepare(amd_gpu_t *gpu);
+void amd_sdma_release(amd_gpu_t *gpu);
 
 /* Little-endian wire values: no alignment assumptions. Call only after bounds checks. */
 static inline uint16_t amd_le16(const uint8_t *p) {

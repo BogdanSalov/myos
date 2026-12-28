@@ -1,0 +1,38 @@
+#ifndef AMD_SDMA_H
+#define AMD_SDMA_H
+#include <types.h>
+#define AMD_SDMA_RING_BYTES 4096U
+#define AMD_SDMA_TEST_BYTES (4U*4096U)
+#define AMD_SDMA_COPY_MAX (4U*1024U*1024U)
+#define AMD_SDMA_TEST_WORD 0x5a17c0deU
+
+/* Monotonic software cursors in DWORDs; hardware pointers are in bytes.
+ * Leave one DWORD unused to distinguish full and empty. Offline only. */
+typedef struct {
+    uint32_t *words;
+    uint32_t capacity;
+    uint64_t read, write;
+} amd_sdma_ring_t;
+typedef struct {
+    uint32_t status, f32, rb_control, ib_control;
+    uint64_t rptr, wptr;
+    int valid;
+} amd_sdma_hw_t;
+typedef struct {
+    void *cpu;
+    uint64_t dma, offset;
+    amd_sdma_ring_t ring;
+    uint64_t src_va, dst_va, fence_va;
+    uint32_t sequence;
+    int prepared;
+} amd_sdma_test_t;
+int amd_sdma_ring_init(amd_sdma_ring_t *r,uint32_t *words,uint32_t capacity);
+int amd_sdma_ring_push(amd_sdma_ring_t *r,const uint32_t *words,uint32_t count);
+int amd_sdma_ring_retire(amd_sdma_ring_t *r,uint64_t read_bytes);
+int amd_sdma_ring_pad(amd_sdma_ring_t *r,uint32_t alignment);
+int amd_sdma_write32(amd_sdma_ring_t *r,uint64_t dst,uint32_t value);
+int amd_sdma_copy(amd_sdma_ring_t *r,uint64_t src,uint64_t dst,uint32_t bytes);
+int amd_sdma_fence(amd_sdma_ring_t *r,uint64_t dst,uint32_t seq);
+int amd_sdma_trap(amd_sdma_ring_t *r);
+int amd_sdma_test_result(const amd_sdma_test_t *t);
+#endif
