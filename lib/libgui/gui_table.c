@@ -65,9 +65,10 @@ void gui_table_set_count(gui_table_t *t, int count) {
 
 void gui_table_sync_selection(gui_table_t *t) {
     if(!t->selection_model) return;
+    int old = t->selected;
     t->selected = gui_selection_current(t->selection_model, t->model);
     gui_widget_invalidate(&t->widget);
-    if(t->selected >= 0) gui_table_reveal(t, t->selected);
+    if(t->selected >= 0 && t->selected != old) gui_table_reveal(t, t->selected);
 }
 
 static void model_changed(gui_model_observer_t *o, int kind, int first, int count) {
@@ -245,7 +246,7 @@ int gui_table_row_at(const gui_table_t *t, int x, int y) {
     return t->offset + row < t->count ? t->offset + row : -1;
 }
 
-static void user_select(gui_table_t *t, int row, unsigned mods) {
+static void user_select(gui_table_t *t, int64_t row, unsigned mods) {
     if(t->count == 0) return;
     if(row < 0) row = 0;
     if(row >= t->count) row = t->count - 1;
@@ -365,8 +366,8 @@ static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
     switch(ev->code) {
         case KC_UP: user_select(t, cur < 0 ? 0 : cur - 1, ev->mods & INPUT_MOD_SHIFT); return 1;
         case KC_DOWN: user_select(t, cur + 1, ev->mods & INPUT_MOD_SHIFT); return 1;
-        case KC_PAGEUP: user_select(t, cur - page, ev->mods & INPUT_MOD_SHIFT); return 1;
-        case KC_PAGEDOWN: user_select(t, cur < 0 ? page - 1 : cur + page, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_PAGEUP: user_select(t, (int64_t)cur - page, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_PAGEDOWN: user_select(t, cur < 0 ? page - 1 : (int64_t)cur + page, ev->mods & INPUT_MOD_SHIFT); return 1;
         case KC_HOME: user_select(t, 0, ev->mods & INPUT_MOD_SHIFT); return 1;
         case KC_END: user_select(t, t->count - 1, ev->mods & INPUT_MOD_SHIFT); return 1;
         case KC_ENTER:

@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <gui.h>
+#include <gui_app.h>
 #include <gui_controls.h>
 #include <gui_drag.h>
 #include <gui_text_area.h>
@@ -384,6 +385,18 @@ static int window_menu(gui_widget_t *widget, int x, int y) {
     return gui_menu_open(win, x, y, items, file_items(items), menu_activate, NULL) == 0;
 }
 
+static void app_event(const gui_event_t *ev, void *data) {
+    (void)data;
+    switch(ev->type) {
+    case GUI_CLOSE:
+        if(may_discard(ACT_CLOSE)) done = 1;
+        break;
+    case GUI_KEY:
+        key_event(ev);
+        break;
+    }
+}
+
 int main(int argc, char **argv) {
     if(gui_connect() < 0) {
         printf("textedit: cannot connect to GUI compositor\n");
@@ -431,28 +444,14 @@ int main(int argc, char **argv) {
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
-    while(!done) {
-        gui_redraw_render(&redraw, win, &renderer, draw);
-        gui_event_t ev;
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
-        if(r < 0) break;
-        if(r == 0 || ev.win != win->id)
-            continue;
-        if(gui_widgets_event(&widgets, &ev)) continue;
-        switch(ev.type) {
-        case GUI_CLOSE:
-            if(may_discard(ACT_CLOSE)) done = 1;
-            break;
-        case GUI_RESIZE:
-            if(gui_resize(win, ev.w, ev.h) == 0) {
-                gui_widgets_layout(&widgets);
-            }
-            break;
-        case GUI_KEY:
-            key_event(&ev);
-            break;
-        }
-    }
+    gui_app_t app;
+    gui_app_init(&app);
+    gui_app_window_t window = {0};
+    int result = gui_app_add_window(&app, &window, &widgets, &renderer, draw,
+                                    app_event, NULL, GUI_APP_AUTO_RESIZE);
+    while(result == 0 && !done)
+        if(gui_app_step(&app, NULL, 0, -1) < 0) result = -1;
+    gui_app_remove_window(&window);
 
     gui_file_dialog_close();
     gui_menu_close();
@@ -464,5 +463,5 @@ int main(int argc, char **argv) {
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
-    return 0;
+    return result < 0 ? 1 : 0;
 }

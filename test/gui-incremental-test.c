@@ -12,6 +12,7 @@
 #include <gui_edit.h>
 #include <gui_menubar.h>
 #include <gui_action.h>
+#include <gui_app.h>
 #include <gui_table.h>
 #include <clipboard.h>
 #include <stdlib.h>
@@ -845,6 +846,36 @@ static int model_selection_test(void) {
     return 0;
 }
 
+/* Native resize is exercised by guitest; the host mock only replaces dimensions. */
+int gui_resize(gui_window_t *w, int width, int height) {
+    w->canvas.width = width; w->canvas.height = height;
+    return 0;
+}
+static void app_paint(gui_window_t *win, gui_renderer_t *r) { (void)win; (void)r; }
+static void app_event(const gui_event_t *ev, void *data) {
+    if(ev->type == GUI_CLOSE) gui_app_remove_window(data);
+}
+static int application_test(void) {
+    gui_window_t win = {.id = 42, .canvas = {.width = 100, .height = 100}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    gui_renderer_t renderer = {0};
+    gui_app_t app;
+    gui_app_init(&app);
+    gui_app_window_t entry = {0}, other = {0};
+    CHECK(!gui_app_add_window(&app, &entry, &tree, &renderer, app_paint,
+                              app_event, &entry, GUI_APP_AUTO_RESIZE));
+    CHECK(gui_app_add_window(&app, &other, &tree, &renderer, app_paint, NULL, NULL, 0) < 0);
+    gui_event_t ev = {.type = GUI_RESIZE, .win = 42, .w = 200, .h = 160};
+    CHECK(gui_app_dispatch(&app, &ev) == 1 && tree.width == 200 && tree.height == 160);
+    ev.win = 99;
+    CHECK(!gui_app_dispatch(&app, &ev));
+    ev.win = 42; ev.type = GUI_CLOSE;
+    CHECK(gui_app_dispatch(&app, &ev) == 1 && !app.windows && !entry.app);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -857,6 +888,7 @@ int main(void) {
     if(!rc) rc = menubar_input();
     if(!rc) rc = actions_test();
     if(!rc) rc = model_selection_test();
+    if(!rc) rc = application_test();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <image.h>
 #include <gui.h>
+#include <gui_app.h>
 #include <gui_controls.h>
 #include <gui_drag.h>
 #include <gui_menu.h>
@@ -154,7 +155,7 @@ static int window_drag(gui_widget_t *widget, const gui_event_t *ev) {
 static void open_action(void) {
     gui_file_dialog_t d = {.mode = GUI_FILE_OPEN, .path = image_path, .filters = filters,
                            .filter_count = sizeof(filters) / sizeof(filters[0])};
-    if(gui_file_dialog_open(win, &d, open_chosen, NULL) < 0) {
+    if(gui_file_dialog_open_auto(win, &d, open_chosen, NULL) < 0) {
         char msg[sizeof(status)];
         snprintf(msg, sizeof(msg), "Cannot show the file dialog: %s", strerror(errno));
         set_status(msg);
@@ -171,8 +172,6 @@ static void set_fit(int fit) {
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    gui_widget_place(&menubar.widget, (gui_place_t){
-        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
     gui_widget_place(&status_label.widget, (gui_place_t){
         GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
@@ -287,11 +286,22 @@ static void key_event(const gui_event_t *ev) {
         done = 1;
     } else if(ev->code == KC_O) {
         open_action();
-        done = 1;
     } else if(ev->code == KC_F) {
         set_fit(1);
     } else if(ev->code == KC_1 || ev->code == KC_KP1) {
         set_fit(0);
+    }
+}
+
+static void app_event(const gui_event_t *ev, void *data) {
+    (void)data;
+    switch(ev->type) {
+    case GUI_CLOSE:
+        done = 1;
+        break;
+    case GUI_KEY:
+        key_event(ev);
+        break;
     }
 }
 
@@ -309,7 +319,11 @@ int main(int argc, char **argv) {
     gui_widgets_init(&widgets, win, &redraw);
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
     menubar.state = menu_state;
-    gui_widget_attach(&widgets.root, &menubar.widget);
+    if(gui_menubar_attach(&widgets, &menubar) < 0) {
+        gui_destroy(win);
+        gui_disconnect();
+        return 1;
+    }
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
     gui_widget_attach(&widgets.root, &status_label.widget);
     widgets.root.context_menu = window_menu;
@@ -321,31 +335,14 @@ int main(int argc, char **argv) {
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
-    while(!done) {
-        gui_redraw_render(&redraw, win, &renderer, draw);
-        gui_event_t ev;
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
-        if(r < 0)
-            break;
-        if(r == 0 || gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) ||
-           ev.win != win->id)
-            continue;
-        if(gui_widgets_event(&widgets, &ev))
-            continue;
-        switch(ev.type) {
-        case GUI_CLOSE:
-            done = 1;
-            break;
-        case GUI_RESIZE:
-            if(gui_resize(win, ev.w, ev.h) == 0) {
-                gui_widgets_layout(&widgets);
-            }
-            break;
-        case GUI_KEY:
-            key_event(&ev);
-            break;
-        }
-    }
+    gui_app_t app;
+    gui_app_init(&app);
+    gui_app_window_t window = {0};
+    int result = gui_app_add_window(&app, &window, &widgets, &renderer, draw,
+                                    app_event, NULL, GUI_APP_AUTO_RESIZE);
+    while(result == 0 && !done)
+        if(gui_app_step(&app, NULL, 0, -1) < 0) result = -1;
+    gui_app_remove_window(&window);
 
     gui_file_dialog_close();
     gui_menu_close();
@@ -355,5 +352,5 @@ int main(int argc, char **argv) {
     gui_destroy(win);
     gui_disconnect();
     image_free(&image);
-    return 0;
+    return result < 0 ? 1 : 0;
 }

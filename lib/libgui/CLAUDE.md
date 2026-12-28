@@ -20,3 +20,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - `gui_action.h`: borrowed command catalogue, shared shortcut parser and dynamic command flags. `gui_menu_open_state` replaces duplicated context-menu state preparation in applications.
 
 - `gui_model.h`, `gui_selection.h`: non-owning row model with reset/range notifications, stable-ID single/multiple selection, optional binding to `gui_table_t`. Music Player uses this binding for its playlist.
+
+- `gui_app.h`: non-owning application loop for registered widget windows, frame-driven repaint, optional resize/layout dispatch and native wait items. Text Editor and PNG Viewer use it.
