@@ -211,6 +211,7 @@ void policy_announce_all(client_t *c);
 
 // Reads and carries out waiting requests; the client may be marked dead
 void client_requests(client_t *c);
+int request_scene_apply(client_t *c, const gui_msg_t *m);
 
 /* --- input.c ------------------------------------------------------------ */
 
@@ -324,6 +325,7 @@ typedef struct {
     void (*capture)(gui_rect_t r, uint32_t *pixels);
 } compositor_renderer_t;
 extern const compositor_renderer_t compositor_software_renderer;
+int render_select(const compositor_renderer_t *backend); // before init only
 int render_init(int fd);        // 0, or -1 (said why)
 void render_title_canvas(uint32_t *pixels);
 void render_close(void);

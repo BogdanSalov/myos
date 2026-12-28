@@ -30,7 +30,7 @@ compile test/gui-incremental-test.c lib/libvtscreen/vtscreen.c lib/libinput/keym
     "$freetype"/src/{autofit/autofit,gzip/ftgzip,lzw/ftlzw,psnames/psnames,sfnt/sfnt,smooth/smooth,truetype/truetype}.c \
     -o "$tmp/incremental"
 "$tmp/incremental" < "$font"
-compile test/gui-damage-test.c system/services/compositor/{damage,policy,render,scene,window}.c \
+compile test/gui-damage-test.c system/services/compositor/{damage,policy,render,request,scene,window}.c \
     lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/damage"
 "$tmp/damage"
 echo "Incremental GUI tests passed"

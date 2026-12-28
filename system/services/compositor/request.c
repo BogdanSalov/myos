@@ -312,7 +312,7 @@ static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
 
 /* Validate the whole transaction before changing any state. No allocation or
  * fallible operations in the apply phase; all changes share one composition. */
-static int scene_apply(client_t *c, const gui_msg_t *m) {
+int request_scene_apply(client_t *c, const gui_msg_t *m) {
     int indices[GUI_SCENE_MAX];
     if(!m->code || m->code > GUI_SCENE_MAX)
         return EINVAL;
@@ -323,23 +323,45 @@ static int scene_apply(client_t *c, const gui_msg_t *m) {
         for(unsigned k = 0; k < n; k++)
             if(indices[k] == i) return EINVAL;
         indices[n] = i;
-        if(v->opacity > 255 || v->transform > GUI_TRANSFORM_270 ||
-           v->x < -GUI_MAX_W || v->x > GUI_MAX_W || v->y < -GUI_MAX_H || v->y > GUI_MAX_H ||
-           v->w > GUI_MAX_W || v->h > GUI_MAX_H || (!!v->w != !!v->h))
+        const window_t *w = &desk.win[i];
+        if(!v->flags || (v->flags & ~(GUI_SCENE_VISUAL | GUI_SCENE_BUFFER)))
             return EINVAL;
-        if(desk.win[i].role != GUI_ROLE_SUBSURFACE &&
-           (v->x || v->y || v->w || v->h || v->transform))
-            return EINVAL;
+        if(v->flags & GUI_SCENE_VISUAL) {
+            if(v->transform > GUI_TRANSFORM_270 ||
+               v->x < -GUI_MAX_W || v->x > GUI_MAX_W || v->y < -GUI_MAX_H || v->y > GUI_MAX_H ||
+               v->w > GUI_MAX_W || v->h > GUI_MAX_H || (!!v->w != !!v->h))
+                return EINVAL;
+            if(w->role != GUI_ROLE_SUBSURFACE &&
+               (v->x || v->y || v->w || v->h || v->transform))
+                return EINVAL;
+        }
+        if(v->flags & GUI_SCENE_BUFFER) {
+            if(v->slot >= GUI_BUFFERS || !w->buf[v->slot].pixels)
+                return EINVAL;
+            if(v->slot == w->front || w->frame_wanted)
+                return EBUSY;
+        }
     }
+    // All validation is complete. No rendering or client dispatch can run
+    // between these updates: the event loop is single-threaded.
     for(unsigned n = 0; n < m->code; n++) {
         window_t *w = &desk.win[indices[n]];
         const gui_scene_change_t *v = &m->scene_changes[n];
-        w->opacity_set = 1;
-        w->opacity = v->opacity;
-        if(w->role == GUI_ROLE_SUBSURFACE) {
-            w->x = v->x; w->y = v->y;
-            w->dst_w = v->w; w->dst_h = v->h;
-            w->transform = v->transform;
+        if(v->flags & GUI_SCENE_VISUAL) {
+            w->opacity_set = 1;
+            w->opacity = v->opacity;
+            if(w->role == GUI_ROLE_SUBSURFACE) {
+                w->x = v->x; w->y = v->y;
+                w->dst_w = v->w; w->dst_h = v->h;
+                w->transform = v->transform;
+            }
+        }
+        if(v->flags & GUI_SCENE_BUFFER) {
+            const buffer_t *buf = &w->buf[v->slot];
+            gui_msg_t update = {.type=GUI_DAMAGE,.value=v->slot,.ch=v->serial,.code=1};
+            update.regions[0] = (gui_damage_rect_t){0,0,buf->w,buf->h};
+            // commit() can only reject an invalid or unmapped slot, checked above.
+            (void)commit(indices[n], &update);
         }
     }
     damage_all();
@@ -414,7 +436,7 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             hello(c, m);
             return;
         case GUI_SCENE_APPLY:
-            err = scene_apply(c, m);
+            err = request_scene_apply(c, m);
             break;
         case GUI_CREATE:
             err = create(c, m, handle);

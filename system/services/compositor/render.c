@@ -374,6 +374,10 @@ static int software_init(int fd) {
     void *front = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     void *back = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if(front == MAP_FAILED || back == MAP_FAILED) {
+        int e = errno;
+        if(front != MAP_FAILED) munmap(front, screen.fb.size);
+        if(back != MAP_FAILED) munmap(back, screen.fb.size);
+        errno = e;
         printf("compositor: mmap: %s\n", strerror(errno));
         return -1;
     }
@@ -402,7 +406,21 @@ const compositor_renderer_t compositor_software_renderer = {
     .compose=software_compose, .capture=software_capture
 };
 static const compositor_renderer_t *renderer = &compositor_software_renderer;
-int render_init(int fd) { return renderer->init(fd); }
-void render_close(void) { renderer->close(); }
+static int renderer_open;
+int render_select(const compositor_renderer_t *backend) {
+    if(renderer_open || !backend || !backend->init || !backend->close ||
+       !backend->compose || !backend->capture) { errno = EINVAL; return -1; }
+    renderer = backend;
+    return 0;
+}
+int render_init(int fd) {
+    if(renderer_open) { errno = EBUSY; return -1; }
+    int result = renderer->init(fd);
+    renderer_open = result == 0;
+    return result;
+}
+void render_close(void) {
+    if(renderer_open) { renderer->close(); renderer_open = 0; }
+}
 void render_compose(void) { renderer->compose(); }
 void render_capture(gui_rect_t r, uint32_t *pixels) { renderer->capture(r, pixels); }

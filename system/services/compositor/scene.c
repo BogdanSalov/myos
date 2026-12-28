@@ -112,7 +112,7 @@ int scene_has_children(void) {
  * its parent and below the next root. Children use destination-space offsets;
  * clip to every ancestor, even when the parent is scaled. */
 static void collect_node(scene_node_t *out, int *count, int i, int layer,
-                         const scene_node_t *parent) {
+                         const scene_node_t *parent, int children) {
     const window_t *w = &desk.win[i];
     if(!window_drawn(w) || *count >= MAX_WINDOWS) return;
     int ox = w->x, oy = w->y, dw = w->w, dh = w->h;
@@ -133,20 +133,20 @@ static void collect_node(scene_node_t *out, int *count, int i, int layer,
     *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
         .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
         .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w)};
-    for(int k = 0; k < desk.count; k++) {
+    for(int k = 0; children && k < desk.count; k++) {
         int j = desk.order[k];
         if(desk.win[j].role == GUI_ROLE_SUBSURFACE && desk.win[j].parent == i)
-            collect_node(out, count, j, layer, n);
+            collect_node(out, count, j, layer, n, children);
     }
 }
 
 int scene_collect(scene_node_t out[MAX_WINDOWS]) {
-    int count = 0;
+    int count = 0, children = scene_has_children();
     for(int layer = 0; layer < LAYER_COUNT; layer++)
         for(int k = 0; k < desk.count; k++) {
             int i = desk.order[k];
             if(window_layer(desk.win[i].role) == layer)
-                collect_node(out, &count, i, layer, NULL);
+                collect_node(out, &count, i, layer, NULL, children);
         }
     return count;
 }

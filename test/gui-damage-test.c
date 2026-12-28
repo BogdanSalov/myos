@@ -1,6 +1,7 @@
 /* Exercise the compositor's drawing against an in-memory XRGB framebuffer: what
  * is drawn for the damage alone must be what drawing everything gives. */
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
 
@@ -112,6 +113,24 @@ static int visual_scene(void) {
     if(!matches_full()) return __LINE__;
     int part;
     if(window_at(21,21,&part)!=6 || part!=AT_CONTENT) return __LINE__;
+    // Both property and buffer updates must pass ownership/slot checks before
+    // any visible state changes; one bad entry must leave both untouched.
+    desk.win[6].owner = desk.win[7].owner = &clients[0];
+    clients[0].windows = 2;
+    desk.win[6].buf[1] = (buffer_t){pixels[5],8,8};
+    desk.win[7].buf[1] = (buffer_t){pixels[5],2,2};
+    gui_msg_t tx = {.type=GUI_SCENE_APPLY,.code=2};
+    tx.scene_changes[0] = (gui_scene_change_t){.win=7,.opacity=128,
+        .flags=GUI_SCENE_VISUAL|GUI_SCENE_BUFFER,.slot=1,.serial=10};
+    tx.scene_changes[1] = (gui_scene_change_t){.win=8,.x=2,.y=2,.opacity=255,
+        .flags=GUI_SCENE_VISUAL|GUI_SCENE_BUFFER,.slot=3,.serial=11};
+    if(request_scene_apply(&clients[0],&tx)!=EINVAL || desk.win[6].front!=0 ||
+       desk.win[6].opacity_set || desk.win[7].x!=1) return __LINE__;
+    tx.scene_changes[1].slot=1;
+    if(request_scene_apply(&clients[1],&tx)!=ENOENT || desk.win[6].front!=0) return __LINE__;
+    if(request_scene_apply(&clients[0],&tx) || desk.win[6].front!=1 ||
+       desk.win[7].front!=1 || desk.win[6].opacity!=128 || desk.win[7].x!=2 ||
+       desk.win[6].serial!=10 || desk.win[7].serial!=11) return __LINE__;
     policy_remove(6);
     if(desk.win[7].used) return __LINE__;
     return 0;

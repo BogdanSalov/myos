@@ -165,7 +165,6 @@ static void draw_frame(unsigned long now) {
         window_send(w, &m);
         w->frame_wanted = 0;
         w->framed = ticks();
-
     }
 }
 

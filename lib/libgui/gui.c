@@ -20,6 +20,7 @@ typedef struct {
 static received_t *queue;
 static size_t q_head, q_count, q_capacity;
 static int screen_w = 0, screen_h = 0;
+static uint32_t features;
 
 static int fail(mx_status_t st) {
     errno = -st;
@@ -99,6 +100,7 @@ static int greet(void) {
     if(r == 1 && m.type == GUI_WELCOME) {
         screen_w = m.w;
         screen_h = m.h;
+        features = m.mods;
         return 0;
     }
     int e = r < 0 ? errno : m.type == GUI_ERROR ? (int)m.code : EPROTO;
@@ -377,6 +379,7 @@ void gui_disconnect(void) {
     while(windows) { gui_window_t *n = windows->next; free_window(windows); windows = n; }
     mx_handle_close(sock);
     sock = MX_HANDLE_INVALID;
+    features = 0;
     for(size_t i = 0; i < q_count; i++) mx_handle_close(queue[(q_head + i) % q_capacity].handle);
     mx_handle_close(dnd.vmo);
     memset(&dnd, 0, sizeof(dnd));
@@ -407,6 +410,8 @@ static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
     if(gui_connect() < 0) return NULL;
+    if((m->value == GUI_ROLE_SUBSURFACE || (m->code & GUI_FLAG_ARGB)) &&
+       !(features & GUI_FEATURE_SCENE)) { errno = ENOTSUP; return NULL; }
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
     if(win == NULL) { errno = ENOMEM; return NULL; }
     win->front = -1;
@@ -454,12 +459,56 @@ gui_window_t *gui_create_subsurface(gui_window_t *parent, int x, int y, int w, i
     return create_surface(&m, w, h);
 }
 
-int gui_scene_apply(const gui_scene_change_t *changes, int count) {
+uint32_t gui_features(void) { return features; }
+
+int gui_scene_commit(const gui_scene_change_t *changes, int count) {
     if(!changes || count < 1 || count > GUI_SCENE_MAX) { errno = EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_SCENE)) { errno = ENOTSUP; return -1; }
     gui_msg_t m = {.type=GUI_SCENE_APPLY, .code=count};
+    gui_window_t *win[GUI_SCENE_MAX];
     memcpy(m.scene_changes, changes, (size_t)count*sizeof(*changes));
-    if(send_msg(&m, MX_HANDLE_INVALID) < 0) return -1;
-    return wait_answer(&m, GUI_SCENE_APPLY, GUI_SCENE_APPLIED);
+    for(int n = 0; n < count; n++) {
+        gui_scene_change_t *v = &m.scene_changes[n];
+        win[n] = gui_window(v->win);
+        if(!win[n] || !v->flags || (v->flags & ~(GUI_SCENE_VISUAL | GUI_SCENE_BUFFER))) {
+            errno = EINVAL; return -1;
+        }
+        for(int k=0; k<n; k++) if(win[k]==win[n]) { errno=EINVAL; return -1; }
+        v->slot = 0; v->serial = 0;
+        if(v->flags & GUI_SCENE_BUFFER) {
+            gui_window_t *w = win[n];
+            if(w->frame_pending || w->draw == w->front) { errno=EBUSY; return -1; }
+            v->slot = w->draw;
+            v->serial = w->serial + 1;
+        }
+    }
+    // Attach buffers first, but do not change any visible front until acceptance.
+    for(int n = 0; n < count; n++)
+        if((m.scene_changes[n].flags & GUI_SCENE_BUFFER) &&
+           !win[n]->buf[win[n]->draw].sent && send_slot(win[n], win[n]->draw) < 0)
+            return -1;
+    gui_msg_t answer;
+    if(send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+       wait_answer(&answer, GUI_SCENE_APPLY, GUI_SCENE_APPLIED) < 0)
+        return -1;
+    for(int n = 0; n < count; n++)
+        if(m.scene_changes[n].flags & GUI_SCENE_BUFFER) {
+            gui_window_t *w = win[n];
+            w->serial = m.scene_changes[n].serial;
+            w->front = w->draw = m.scene_changes[n].slot;
+            w->frame_pending = 1;
+            w->stale_count = 1;
+            w->stale[0] = (gui_rect_t){0,0,w->buf[w->draw].w,w->buf[w->draw].h};
+        }
+    return 0;
+}
+
+int gui_scene_apply(const gui_scene_change_t *changes, int count) {
+    if(!changes || count < 1 || count > GUI_SCENE_MAX) { errno=EINVAL; return -1; }
+    gui_scene_change_t visual[GUI_SCENE_MAX];
+    memcpy(visual, changes, (size_t)count*sizeof(*changes));
+    for(int n=0; n<count; n++) visual[n].flags=GUI_SCENE_VISUAL;
+    return gui_scene_commit(visual, count);
 }
 
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
