@@ -29,6 +29,7 @@ extern "C" {
 enum {
     GUI_MENU_SEPARATOR = 1, /* A line; label, id and other flags unused. */
     GUI_MENU_DISABLED  = 2, /* Shown muted, cannot be chosen. */
+    GUI_MENU_LITERAL   = 8, /* Label has no mnemonic markup. */
     GUI_MENU_CHECKED   = 4, /* Check mark before the label. */
 };
 
@@ -51,7 +52,16 @@ typedef void (*gui_menu_activate_t)(int id, void *data);
 int gui_menu_open(gui_window_t *parent, int x, int y,
                   const gui_menu_item_t *items, int count,
                   gui_menu_activate_t activate, void *data);
+/* Same popup, but resolves dynamic command state at open and rechecks
+ * disabled state just before activation. */
+int gui_menu_open_state(gui_window_t *parent, int x, int y,
+                        const gui_menu_item_t *items, int count,
+                        gui_menu_activate_t activate, unsigned (*state)(int, void *), void *data);
 void gui_menu_close(void);
+/* Close only a menu with this exact callback and data. */
+void gui_menu_cancel(gui_menu_activate_t activate, void *data);
+/* Close only the popup owned by this owner data (e.g. a menu bar). */
+void gui_menu_cancel_owner(void *owner_data);
 int gui_menu_is_open(void);
 /* Returns 1 when the event belonged to the menu (the program skips it). */
 int gui_menu_event(const gui_event_t *);

@@ -25,6 +25,8 @@
 #include <libsys.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_layout.h>
+#include <gui_app.h>
 #include <gui_table.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
@@ -148,6 +150,7 @@ static gui_meter_t cpu_meter, mem_meter;
 static gui_label_t summary_label, status_label, mode_label;
 static gui_tabs_t main_tabs, detail_tabs, sys_tabs;
 static gui_panel_t proc_page, obj_page, sys_page, detail_area, sys_area;
+static gui_split_view_t process_split, object_split, holders_split;
 static gui_table_t proc_table, general_table, thread_table, handle_table, map_table, file_table;
 static gui_table_t type_table, object_table, holder_table;
 static gui_table_t cpu_table, memory_table, irq_table, kernel_table;
@@ -1414,13 +1417,8 @@ static unsigned command_state(int id, void *data) {
 }
 
 static int open_menu(int x, int y, const gui_menu_item_t *table, int count) {
-    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
     if(count > GUI_MENU_MAX_ITEMS) count = GUI_MENU_MAX_ITEMS;
-    for(int i = 0; i < count; i++) {
-        items[i] = table[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR)) items[i].flags |= command_state(items[i].id, NULL);
-    }
-    return gui_menu_open(win, x, y, items, count, command, NULL) == 0;
+    return gui_menu_open_state(win, x, y, table, count, command, command_state, NULL) == 0;
 }
 
 static int proc_context(gui_widget_t *w, int x, int y) {
@@ -1518,9 +1516,7 @@ static void build(void) {
 
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), command, NULL);
     menubar.state = command_state;
-    gui_widget_attach(&background.widget, &menubar.widget);
-    gui_widget_place(&menubar.widget, (gui_place_t){GUI_START(0), GUI_START(0), GUI_END(0),
-                                                    GUI_START(GUI_MENUBAR_HEIGHT)});
+    gui_menubar_attach(&widgets, &menubar);
 
     /* Summary: CPU and memory bars, counts */
     gui_panel_init(&summary, C_PANEL, C_LINE, GUI_PANEL_BOTTOM);
@@ -1569,15 +1565,18 @@ static void build(void) {
     proc_table.sort = proc_sorted;
     proc_table.empty_text = "The kernel does not tell about processes";
     proc_table.widget.context_menu = proc_context;
-    gui_widget_attach(&proc_page.widget, &proc_table.widget);
-    gui_widget_place(&proc_table.widget, (gui_place_t){GUI_START(0), GUI_START(0), GUI_END(0), GUI_EDGE(480, 0)});
+    gui_split_view_init(&process_split, (gui_rect_t){0}, GUI_VERTICAL, 480, 88, 112, NULL, NULL);
+    gui_split_view_attach(&proc_page.widget, &process_split);
+    fill(&process_split.widget);
+    gui_widget_attach(&process_split.first, &proc_table.widget);
+    fill(&proc_table.widget);
     gui_tabs_init(&detail_tabs, sub_tab_changed, NULL);
-    gui_widget_attach(&proc_page.widget, &detail_tabs.widget);
-    gui_widget_place(&detail_tabs.widget, (gui_place_t){GUI_START(0), GUI_EDGE(480, 0), GUI_END(0),
-                                                        GUI_EDGE(480, GUI_TABS_HEIGHT)});
+    gui_widget_attach(&process_split.second, &detail_tabs.widget);
+    gui_widget_place(&detail_tabs.widget, (gui_place_t){GUI_START(0), GUI_START(0), GUI_END(0),
+                                                        GUI_START(GUI_TABS_HEIGHT)});
     gui_panel_init(&detail_area, C_BG, 0, 0);
-    gui_widget_attach(&proc_page.widget, &detail_area.widget);
-    gui_widget_place(&detail_area.widget, (gui_place_t){GUI_START(0), GUI_EDGE(480, GUI_TABS_HEIGHT),
+    gui_widget_attach(&process_split.second, &detail_area.widget);
+    gui_widget_place(&detail_area.widget, (gui_place_t){GUI_START(0), GUI_START(GUI_TABS_HEIGHT),
                                                         GUI_END(0), GUI_END(0)});
     table(&general_table, COLUMNS(kv_columns), kv_cell, &general_kv);
     general_table.empty_text = "No process selected";
@@ -1608,8 +1607,14 @@ static void build(void) {
     type_table.select = type_selected;
     gui_table_set_count(&type_table, MX_OBJ_TYPE_COUNT);
     gui_table_set_selected(&type_table, 0);
-    gui_widget_attach(&obj_page.widget, &type_table.widget);
-    gui_widget_place(&type_table.widget, (gui_place_t){GUI_START(0), GUI_START(0), GUI_START(240), GUI_END(0)});
+    gui_split_view_init(&object_split, (gui_rect_t){0}, GUI_HORIZONTAL, 240, 120, 220, NULL, NULL);
+    gui_split_view_attach(&obj_page.widget, &object_split);
+    fill(&object_split.widget);
+    gui_widget_attach(&object_split.first, &type_table.widget);
+    fill(&type_table.widget);
+    gui_split_view_init(&holders_split, (gui_rect_t){0}, GUI_VERTICAL, 620, 88, 72, NULL, NULL);
+    gui_split_view_attach(&object_split.second, &holders_split);
+    fill(&holders_split.widget);
     table(&object_table, COLUMNS(object_columns), object_cell, NULL);
     object_table.sortable = 1;
     object_table.sort_column = 0;
@@ -1617,13 +1622,13 @@ static void build(void) {
     object_table.sort = object_sorted;
     object_table.empty_text = "No objects";
     object_table.widget.context_menu = object_context;
-    gui_widget_attach(&obj_page.widget, &object_table.widget);
-    gui_widget_place(&object_table.widget, (gui_place_t){GUI_START(244), GUI_START(0), GUI_END(0), GUI_EDGE(620, 0)});
+    gui_widget_attach(&holders_split.first, &object_table.widget);
+    fill(&object_table.widget);
     table(&holder_table, COLUMNS(holder_columns), holder_cell, NULL);
     holder_table.activate = holder_activated;
     holder_table.empty_text = "Select an object to see the handles to it";
-    gui_widget_attach(&obj_page.widget, &holder_table.widget);
-    gui_widget_place(&holder_table.widget, (gui_place_t){GUI_START(244), GUI_EDGE(620, 4), GUI_END(0), GUI_END(0)});
+    gui_widget_attach(&holders_split.second, &holder_table.widget);
+    fill(&holder_table.widget);
 
     /* System */
     gui_panel_init(&sys_page, C_BG, 0, 0);
@@ -1671,6 +1676,12 @@ static void key(const gui_event_t *ev) {
         done = 1;
 }
 
+static void app_event(const gui_event_t *ev, void *data) {
+    (void)data;
+    if(ev->type == GUI_CLOSE) done = 1;
+    else if(ev->type == GUI_KEY) key(ev);
+}
+
 int main(void) {
     mx_status_t st = mx_system_open(&system_object);
     if(st != MX_OK) {
@@ -1694,28 +1705,23 @@ int main(void) {
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
-    while(!done) {
+    gui_app_t app;
+    gui_app_window_t entry = {0};
+    gui_app_init(&app);
+    int result = gui_app_add_window(&app, &entry, &widgets, &renderer, draw,
+                                    app_event, NULL, GUI_APP_AUTO_RESIZE);
+    while(result == 0 && !done) {
         if(!paused && ticks() - last_refresh >= interval) refresh();
-        gui_redraw_render(&redraw, win, &renderer, draw);
         unsigned long wait = paused ? 1000 : interval - (ticks() - last_refresh);
         if(wait > interval) wait = 0;
-        gui_event_t ev;
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : (int)wait + 1);
-        if(r < 0) break;
-        if(r == 0 || gui_menubar_event(&menubar, &ev) || ev.win != win->id) continue;
-        if(gui_widgets_event(&widgets, &ev)) continue;
-        switch(ev.type) {
-            case GUI_CLOSE: done = 1; break;
-            case GUI_RESIZE:
-                if(gui_resize(win, ev.w, ev.h) == 0) gui_widgets_layout(&widgets);
-                break;
-            case GUI_KEY: key(&ev); break;
-        }
+        if(gui_app_step(&app, NULL, 0, (int)wait + 1) < 0) result = -1;
     }
+    gui_app_remove_window(&entry);
     gui_menu_close();
+    gui_widget_detach(&menubar.widget);
     gui_widget_detach(&background.widget);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
-    return 0;
+    return result < 0 ? 1 : 0;
 }

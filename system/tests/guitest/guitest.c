@@ -1,6 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <gui.h>
+#include <gui_timing.h>
+#include <gui_file_dialog.h>
+#include <libsys.h>
 #include <errno.h>
 
 static int wait_frame(gui_window_t *win) {
@@ -39,6 +42,44 @@ int main(void) {
     if(!a)
         return fail("create primary window");
 
+    /* A single native wait can wake on GUI, a timer or another object. */
+    mx_handle_t timer = MX_HANDLE_INVALID, event = MX_HANDLE_INVALID;
+    if(mx_timer_create(0, &timer) != MX_OK || mx_event_create(0, &event) != MX_OK)
+        return fail("create native wait objects");
+    mx_wait_item_t sources[] = {
+        {.handle = timer, .waitfor = MX_SIGNAL_SIGNALED},
+        {.handle = event, .waitfor = MX_SIGNAL_SIGNALED}
+    };
+    if(mx_object_signal(event, 0, MX_SIGNAL_SIGNALED) != MX_OK ||
+       gui_timer_schedule(timer, gui_monotonic_ms() + 25) != MX_OK)
+        return fail("arm native wait objects");
+    int got_timer = 0, got_event = 0;
+    for(int i = 0; i < 50 && (!got_timer || !got_event); i++) {
+        int gui_ready;
+        if(gui_wait_sources(sources, 2, 100, &gui_ready) < 0)
+            return fail("wait for GUI and native objects");
+        if(sources[0].pending & MX_SIGNAL_SIGNALED) {
+            got_timer = 1;
+            if(mx_timer_ack(timer, NULL) != MX_OK) return fail("ack timer");
+        }
+        if(sources[1].pending & MX_SIGNAL_SIGNALED) {
+            got_event = 1;
+            if(mx_object_signal(event, MX_SIGNAL_SIGNALED, 0) != MX_OK) return fail("clear event");
+        }
+        if(gui_ready) {
+            gui_event_t ev;
+            int n;
+            while((n = gui_event(&ev, 0)) == 1) {}
+            if(n < 0) return fail("drain GUI events");
+        }
+    }
+    if(!got_timer || !got_event || gui_timer_schedule(timer, GUI_DEADLINE_NONE) != MX_OK)
+        return fail("native wait did not signal");
+    mx_handle_close(timer); mx_handle_close(event);
+    gui_buffer_t invalid;
+    if(gui_buffer_create(&invalid, -1, 32) != -1 || errno != EINVAL ||
+       invalid.surface != MX_HANDLE_INVALID || invalid.pixels)
+        return fail("reject invalid surface dimensions");
     uint32_t first_id = a->id;
     const uint32_t *first_pixels = a->canvas.pixels;
     gui_fill(a, 0, 0, a->canvas.width, a->canvas.height, 0x203060);
@@ -63,6 +104,28 @@ int main(void) {
     gui_fill(b, 0, 0, 180, 120, 0x503070);
     if(gui_damage(b, 0, 0, 0, 0) < 0 || wait_frame(b) < 0)
         return fail("second window composition");
+
+    /* File dialog constructors use the compositor's real modal surfaces.
+     * The parent owns the dialog lifetime; closing it must also clear watches. */
+    gui_window_t *owner = gui_create("File dialog owner", 320, 200, 0);
+    if(!owner) return fail("create file dialog owner");
+    gui_fill(owner, 0, 0, 320, 200, 0x202830);
+    if(gui_damage(owner, 0, 0, 0, 0) < 0 || wait_frame(owner) < 0)
+        return fail("show file dialog owner");
+    static const gui_file_filter_t filters[] = {{"Text", "*.txt"}};
+    if(gui_open_file(owner, "/", filters, 1, NULL, NULL) < 0 || !gui_file_dialog_is_open())
+        return fail("open modal file chooser");
+    if(gui_select_folder(owner, "/", NULL, NULL) != -1 || errno != EBUSY)
+        return fail("reject concurrent file chooser");
+    gui_file_dialog_close();
+    if(gui_file_dialog_is_open()) return fail("close file chooser");
+    if(gui_save_file(owner, "/", "Test.txt", filters, 1, NULL, NULL) < 0)
+        return fail("open save dialog");
+    gui_file_dialog_close();
+    if(gui_select_folder(owner, "/", NULL, NULL) < 0)
+        return fail("open folder chooser");
+    gui_destroy(owner);
+    if(gui_file_dialog_is_open()) return fail("destroy parent's file chooser");
 
     /* Stress workload: many overlapping windows, repeated movement and resize. */
     enum { BENCH_WINDOWS = 12, BENCH_ROUNDS = 12 };

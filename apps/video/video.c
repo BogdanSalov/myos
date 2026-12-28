@@ -339,7 +339,7 @@ static void open_dialog(void) {
     static const gui_file_filter_t filters[] = { { "Videos", folder_videos }, { "All files", "*" } };
     gui_file_dialog_t d = { .mode = GUI_FILE_OPEN, .title = "Open Video", .path = path,
                             .filters = filters, .filter_count = 2 };
-    if(gui_file_dialog_open(win, &d, video_chosen, NULL) < 0)
+    if(gui_file_dialog_open_auto(win, &d, video_chosen, NULL) < 0)
         show_notice(strerror(errno));
 }
 
@@ -347,7 +347,7 @@ static void open_subtitles(void) {
     static const gui_file_filter_t filters[] = { { "Subtitles", folder_subtitles }, { "All files", "*" } };
     gui_file_dialog_t d = { .mode = GUI_FILE_OPEN, .title = "Open Subtitles", .path = path,
                             .filters = filters, .filter_count = 2 };
-    if(gui_file_dialog_open(win, &d, subtitles_chosen, NULL) < 0)
+    if(gui_file_dialog_open_auto(win, &d, subtitles_chosen, NULL) < 0)
         show_notice(strerror(errno));
 }
 
@@ -514,13 +514,7 @@ static unsigned command_state(int id, void *data) {
 }
 
 static void open_menu(const gui_menubar_menu_t *menu, int x, int y) {
-    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
-    for(int i = 0; i < menu->count; i++) {
-        items[i] = menu->items[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR))
-            items[i].flags |= command_state(items[i].id, NULL);
-    }
-    gui_menu_open(win, x, y, items, menu->count, command, NULL);
+    gui_menu_open_state(win, x, y, menu->items, menu->count, command, command_state, NULL);
 }
 
 static void subtitle_button_pressed(void) {
@@ -596,8 +590,7 @@ static void create_widgets(void) {
     gui_widget_attach(&widgets.root, &screen.widget);
     gui_menubar_init(&menubar, menus, MENU_COUNT, command, NULL);
     menubar.state = command_state;
-    gui_widget_attach(&widgets.root, &menubar.widget);
-    place(&menubar.widget, GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT));
+    gui_menubar_attach(&widgets, &menubar);
 
     bar_init(&bar);
     gui_widget_attach(&widgets.root, &bar.widget);
@@ -777,8 +770,7 @@ static void gui_events(void) {
         }
         if(ev.type == GUI_MOTION || ev.type == GUI_BUTTON)
             moved = ticks();
-        if(gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) || ev.win != win->id ||
-           gui_widgets_event(&widgets, &ev)) {
+        if(ev.win != win->id || gui_widgets_event(&widgets, &ev)) {
             /* The arrow keys belong to the film, not to the slider used last */
             if(widgets.focus)
                 gui_widget_focus(&widgets, NULL);
@@ -812,14 +804,14 @@ static void wait_for_events(void) {
     for(int i = 0; i < 3; i++)
         if(until[i])
             sooner(&timeout, until[i] > now ? MX_MSEC(until[i] - now) : MX_MSEC(50));
-    if(gui_pending())
+    mx_wait_item_t item = {.handle = wake, .waitfor = MX_SIGNAL_SIGNALED};
+    int gui_ready;
+    if(gui_wait_sources_for(&item, 1, timeout, &gui_ready) < 0) {
+        done = 1;
         return;
-    mx_wait_item_t items[2] = {
-        { gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0, 0 },
-        { wake, MX_SIGNAL_SIGNALED, 0, 0 },
-    };
-    mx_object_wait_many(items, 2, timeout);
-    mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
+    }
+    if(item.pending & MX_SIGNAL_SIGNALED)
+        mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
 }
 
 int main(int argc, char **argv) {

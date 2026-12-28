@@ -7,6 +7,7 @@
 #include <gui_renderer.h>
 #include <gui_text.h>
 #include <gui_widget.h>
+#include "gui_components_internal.h"
 #include <input.h>
 #include <keymap.h>
 #include <dirent.h>
@@ -21,6 +22,7 @@
 #define PATH_LEN     512
 #define MAX_ENTRIES  4096
 #define MAX_FILTERS  16
+#define HISTORY_MAX  16
 
 #define DIALOG_W     640
 #define DIALOG_H     440
@@ -65,7 +67,9 @@ typedef struct {
 enum { FINISH_NONE, FINISH_ACCEPT, FINISH_CANCEL };
 
 static struct {
-    gui_window_t *win;
+    gui_window_t *win, *parent;
+    int automatic;
+    mx_handle_t mount_watch, folder_watch;
     gui_redraw_t redraw;
     gui_renderer_t renderer;
     gui_widgets_t widgets;
@@ -73,7 +77,9 @@ static struct {
     gui_file_dialog_done_t done;
     void *data;
 
-    gui_button_t up_button, accept_button, cancel_button, type_button;
+    gui_button_t back_button, forward_button, up_button, accept_button, cancel_button;
+    gui_combo_t type_combo;
+    const char *type_labels[MAX_FILTERS];
     gui_text_field_t location, name_field;
     char location_buf[GUI_TEXT_FIELD_MAX + 1], name_buf[GUI_TEXT_FIELD_MAX + 1];
     gui_label_t name_label, type_label, folder_label, message_label;
@@ -84,6 +90,8 @@ static struct {
     gui_widget_t files;
 
     char folder[PATH_LEN];
+    char history[HISTORY_MAX][PATH_LEN];
+    int history_count, history_index, history_replaying;
     entry_t *entries;
     int count, selected, offset, truncated;
     int last_click;
@@ -248,14 +256,34 @@ static int wanted(const char *name, int dir) {
 }
 
 /* Reads path into a new list: -errno on failure (the old list stays). */
-static int read_folder(const char *path, entry_t **out, int *count, int *truncated) {
+/* Subscribe before enumerating so a concurrent directory change is not
+ * lost. Keep the previous subscription until the new listing succeeds. */
+static mx_handle_t follow_folder(DIR *dir) {
+    mx_handle_t folder = MX_HANDLE_INVALID;
+    if(dlg.mount_watch != MX_HANDLE_INVALID &&
+       mx_handle_from_fd(dirfd(dir), MX_RIGHT_WAIT, &folder) == MX_OK &&
+       mx_event_subscribe(dlg.mount_watch, folder, MX_SIGNAL_CHANGED, MX_SIGNAL_USER0) != MX_OK) {
+        mx_handle_close(folder);
+        folder = MX_HANDLE_INVALID;
+    }
+    return folder;
+}
+
+static int read_folder(const char *path, entry_t **out, int *count, int *truncated,
+                       mx_handle_t *watch) {
+    *watch = MX_HANDLE_INVALID;
     DIR *dir = opendir(path);
     if(!dir) return errno ? -errno : -ENOENT;
+    mx_handle_t folder = follow_folder(dir);
+    int error = 0;
     entry_t *e = NULL;
     int n = 0, cap = 0;
     *truncated = 0;
     struct dirent *de;
-    while((de = readdir(dir)) != NULL) {
+    for(;;) {
+        errno = 0;
+        de = readdir(dir);
+        if(!de) { error = errno; break; }
         if(!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         char full[PATH_LEN];
         struct stat st;
@@ -269,24 +297,31 @@ static int read_folder(const char *path, entry_t **out, int *count, int *truncat
         if(n == cap) {
             int next = cap ? cap * 2 : 64;
             entry_t *bigger = realloc(e, (size_t)next * sizeof(*e));
-            if(!bigger) break;
+            if(!bigger) { error = ENOMEM; break; }
             e = bigger;
             cap = next;
         }
         size_t len = strlen(de->d_name);
         char *name = malloc(len + 1);
-        if(!name) break;
+        if(!name) { error = ENOMEM; break; }
         memcpy(name, de->d_name, (int)len + 1);
         e[n++] = (entry_t){name, d || !have ? 0 : (unsigned long)st.st_size, d};
     }
     closedir(dir);
-    if(n > 1) {
+    if(!error && n > 1) {
         entry_t *tmp = malloc((size_t)n * sizeof(*tmp));
-        if(tmp) {
+        if(!tmp) error = ENOMEM;
+        else {
             sort(e, tmp, n);
             free(tmp);
         }
     }
+    if(error) {
+        mx_handle_close(folder);
+        free_entries(e, n);
+        return -error;
+    }
+    *watch = folder;
     *out = e;
     *count = n;
     return 0;
@@ -345,6 +380,22 @@ static int find_entry(const char *name) {
     return -1;
 }
 
+mx_handle_t gui_file_dialog_watch_handle(void) {
+    return dlg.mount_watch;
+}
+
+void gui_file_dialog_stop_watch(void) {
+    mx_handle_close(dlg.folder_watch);
+    mx_handle_close(dlg.mount_watch);
+    dlg.folder_watch = dlg.mount_watch = MX_HANDLE_INVALID;
+}
+
+static void start_mount_watch(void) {
+    if(mx_event_create(0, &dlg.mount_watch) == MX_OK)
+        gui_files_watch_mounts(dlg.mount_watch, MX_SIGNAL_SIGNALED);
+    /* A missing mount subscription must not disable directory notifications. */
+}
+
 static void update_places(void) {
     int current = -1;
     for(int i = 0; i < dlg.place_count; i++)
@@ -353,17 +404,62 @@ static void update_places(void) {
     gui_widget_invalidate(&dlg.places.widget);
 }
 
+static void refresh_watched_folder(void);
+
+/* Clear only the observed bits before querying. Changes during the query
+ * remain signaled for the next iteration. */
+int gui_file_dialog_service_watch(void) {
+    if(!dlg.win || dlg.mount_watch == MX_HANDLE_INVALID) return 0;
+    mx_signals_t observed = 0;
+    mx_status_t st = mx_object_wait_one(dlg.mount_watch, GUI_FILE_WATCH_SIGNALS, 0, &observed);
+    if(st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED) return 0;
+    mx_signals_t pending = observed & GUI_FILE_WATCH_SIGNALS;
+    if(st != MX_OK || mx_object_signal(dlg.mount_watch, pending, 0) != MX_OK) {
+        gui_file_dialog_stop_watch();
+        return 0;
+    }
+    if(pending & MX_SIGNAL_SIGNALED) {
+        dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
+        update_places();
+    }
+    if(pending && dlg.folder[0]) refresh_watched_folder();
+    return pending != 0;
+}
+
+static void history_buttons(void) {
+    dlg.back_button.disabled = dlg.history_index <= 0;
+    dlg.forward_button.disabled = dlg.history_index + 1 >= dlg.history_count;
+    gui_widget_invalidate(&dlg.back_button.widget);
+    gui_widget_invalidate(&dlg.forward_button.widget);
+}
+
+static void history_record(const char *path) {
+    if(dlg.history_replaying ||
+       (dlg.history_count && !strcmp(dlg.history[dlg.history_index], path))) return;
+    dlg.history_count = dlg.history_index + 1;
+    if(dlg.history_count >= HISTORY_MAX) {
+        memmove(dlg.history, dlg.history + 1, sizeof(dlg.history[0]) * (HISTORY_MAX - 1));
+        dlg.history_count = HISTORY_MAX - 1;
+    }
+    dlg.history_index = dlg.history_count++;
+    snprintf(dlg.history[dlg.history_index], PATH_LEN, "%s", path);
+    history_buttons();
+}
+
 /* Show folder path (absolute, normalized): 0, or -1 with a message. */
 static int navigate(const char *path) {
     entry_t *entries = NULL;
     int count = 0, truncated = 0;
-    int r = read_folder(path, &entries, &count, &truncated);
+    mx_handle_t watch;
+    int r = read_folder(path, &entries, &count, &truncated, &watch);
     if(r < 0) {
         char msg[sizeof(dlg.message)];
         snprintf(msg, sizeof(msg), "Cannot open %s: %s", path, strerror(-r));
         set_message(msg);
         return -1;
     }
+    mx_handle_close(dlg.folder_watch);
+    dlg.folder_watch = watch;
     free_entries(dlg.entries, dlg.count);
     dlg.entries = entries;
     dlg.count = count;
@@ -383,15 +479,57 @@ static int navigate(const char *path) {
     }
     update_folder_text();
     update_places();
+    history_record(dlg.folder);
     gui_widget_invalidate(&dlg.files);
     return 0;
 }
 
-static void reload(void) {
+/* A notification must not overwrite the path or filename the user is typing.
+ * Preserve selection by name and scroll position, but cancel overwrite
+ * confirmation since the directory contents may have changed. */
+static void refresh_watched_folder(void) {
+    entry_t *entries = NULL;
+    int count = 0, truncated = 0;
+    mx_handle_t watch;
+    int result = read_folder(dlg.folder, &entries, &count, &truncated, &watch);
+    if(result < 0) {
+        char msg[sizeof(dlg.message)];
+        snprintf(msg, sizeof(msg), "Cannot refresh folder: %s", strerror(-result));
+        set_message(msg);
+        dlg.confirm[0] = 0;
+        return;
+    }
+    char *selected = dlg.selected >= 0 && dlg.selected < dlg.count ?
+                     dlg.entries[dlg.selected].name : NULL;
+    int next = -1;
+    if(selected)
+        for(int i = 0; i < count; i++)
+            if(!strcmp(entries[i].name, selected)) { next = i; break; }
+    mx_handle_close(dlg.folder_watch);
+    dlg.folder_watch = watch;
+    free_entries(dlg.entries, dlg.count);
+    dlg.entries = entries;
+    dlg.count = count;
+    dlg.truncated = truncated;
+    dlg.selected = next;
+    dlg.offset = gui_list_scroll(dlg.offset, count, visible_rows());
+    dlg.last_click = -1;
+    dlg.confirm[0] = 0;
+    if(truncated) {
+        char msg[sizeof(dlg.message)];
+        snprintf(msg, sizeof(msg), "Only the first %d entries are shown.", MAX_ENTRIES);
+        set_message(msg);
+    } else set_message(NULL);
+    update_folder_text();
+    gui_widget_invalidate(&dlg.files);
+}
+
+static int reload(void) {
     char keep[256] = "";
     if(dlg.selected >= 0 && dlg.selected < dlg.count)
         snprintf(keep, sizeof(keep), "%s", dlg.entries[dlg.selected].name);
-    if(navigate(dlg.folder) == 0 && keep[0]) {
+    if(navigate(dlg.folder) < 0) return -1;
+    if(keep[0]) {
         int i = find_entry(keep);
         if(i >= 0) {
             dlg.selected = i;
@@ -399,6 +537,7 @@ static void reload(void) {
             update_folder_text();
         }
     }
+    return 0;
 }
 
 static void go_up(void) {
@@ -448,6 +587,7 @@ static void filter_extension(char *out, size_t size) {
 static void accept(void) {
     if(dlg.mode == GUI_FILE_FOLDER) {
         update_folder_text();
+        if(!is_dir(dlg.folder_text)) { set_message("The folder no longer exists."); return; }
         finish(dlg.folder_text);
         return;
     }
@@ -695,6 +835,18 @@ static void place_select(int index) {
 /* Buttons, fields and keys                                                  */
 /* ------------------------------------------------------------------------- */
 
+static void history_move(int delta) {
+    int next = dlg.history_index + delta;
+    if(next < 0 || next >= dlg.history_count) return;
+    dlg.history_replaying = 1;
+    if(navigate(dlg.history[next]) == 0) dlg.history_index = next;
+    dlg.history_replaying = 0;
+    history_buttons();
+}
+
+static void back_action(void *data) { (void)data; history_move(-1); }
+static void forward_action(void *data) { (void)data; history_move(1); }
+
 static void up_action(void *data) {
     (void)data;
     go_up();
@@ -735,31 +887,15 @@ static void location_enter(void *data) {
     }
 }
 
-static void type_chosen(int id, void *data) {
-    (void)data;
-    if(id < 0 || id >= dlg.filter_count || id == dlg.filter) return;
-    dlg.filter = id;
-    dlg.type_button.label = dlg.filters[id].label;
-    gui_widget_invalidate(&dlg.type_button.widget);
-    reload();
-}
-
-/* The types in a menu under the button ('&' doubled: no key marks). */
-static void type_action(void *data) {
-    (void)data;
-    gui_menu_item_t items[MAX_FILTERS];
-    static char labels[MAX_FILTERS][2 * sizeof(dlg.filters[0].label)];
-    for(int i = 0; i < dlg.filter_count; i++) {
-        size_t n = 0;
-        for(const char *s = dlg.filters[i].label; *s && n + 2 < sizeof(labels[i]); s++) {
-            if(*s == '&') labels[i][n++] = '&';
-            labels[i][n++] = *s;
-        }
-        labels[i][n] = 0;
-        items[i] = (gui_menu_item_t){labels[i], NULL, i, i == dlg.filter ? GUI_MENU_CHECKED : 0};
+/* The shared combo handles literal labels, keyboard selection and its popup. */
+static void type_changed(gui_combo_t *combo) {
+    int old = dlg.filter;
+    if(combo->selected == old) return;
+    dlg.filter = combo->selected;
+    if(reload() < 0) {
+        dlg.filter = old;
+        gui_combo_set(combo, old);
     }
-    gui_rect_t b = gui_widget_window_bounds(&dlg.type_button.widget);
-    gui_menu_open(dlg.win, b.x, b.y + b.h, items, dlg.filter_count, type_chosen, NULL);
 }
 
 static void dialog_key(const gui_event_t *ev) {
@@ -769,6 +905,10 @@ static void dialog_key(const gui_event_t *ev) {
         dlg.finish = FINISH_CANCEL;
     } else if((ev->code == KC_ENTER || ev->code == KC_KPENTER) && ev->value == 1) {
         accept();
+    } else if(alt && !ctrl && ev->value == 1 && ev->code == KC_LEFT) {
+        history_move(-1);
+    } else if(alt && !ctrl && ev->value == 1 && ev->code == KC_RIGHT) {
+        history_move(1);
     } else if(alt && ev->code == KC_UP) {
         go_up();
     } else if(ev->code == KC_F5 && ev->value == 1) {
@@ -814,13 +954,20 @@ static void build(void) {
     int folder = dlg.mode == GUI_FILE_FOLDER;
     gui_widgets_init(&dlg.widgets, dlg.win, &dlg.redraw);
 
+    gui_button_init(&dlg.back_button, (gui_rect_t){0}, "<", C_BUTTON, C_TEXT, C_ACCENT, back_action, NULL);
+    gui_button_init(&dlg.forward_button, (gui_rect_t){0}, ">", C_BUTTON, C_TEXT, C_ACCENT, forward_action, NULL);
     gui_button_init(&dlg.up_button, (gui_rect_t){0}, "Up", C_BUTTON, C_TEXT, C_ACCENT, up_action, NULL);
-    attach(&dlg.up_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
-                                                GUI_START(PAD + 48), GUI_START(PAD + BAR_H)});
+    attach(&dlg.back_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
+                                                 GUI_START(PAD + 28), GUI_START(PAD + BAR_H)});
+    attach(&dlg.forward_button.widget, (gui_place_t){GUI_START(PAD + 32), GUI_START(PAD),
+                                                    GUI_START(PAD + 60), GUI_START(PAD + BAR_H)});
+    attach(&dlg.up_button.widget, (gui_place_t){GUI_START(PAD + 64), GUI_START(PAD),
+                                                GUI_START(PAD + 108), GUI_START(PAD + BAR_H)});
+    history_buttons();
     gui_text_field_init(&dlg.location, (gui_rect_t){0}, dlg.location_buf, sizeof(dlg.location_buf), 0);
     dlg.location.activate = location_enter;
     dlg.location.placeholder = "Folder";
-    attach(&dlg.location.widget, (gui_place_t){GUI_START(PAD + 56), GUI_START(PAD),
+    attach(&dlg.location.widget, (gui_place_t){GUI_START(PAD + 116), GUI_START(PAD),
                                                GUI_END(-PAD), GUI_START(PAD + BAR_H)});
 
     gui_list_view_init(&dlg.places, ROW_H, place_paint, place_select);
@@ -863,9 +1010,14 @@ static void build(void) {
         gui_label_init(&dlg.type_label, (gui_rect_t){0}, "Type:", C_MUTED);
         attach(&dlg.type_label.widget, (gui_place_t){GUI_START(PAD), GUI_END(row2 + 8),
                                                      GUI_START(PAD + LABEL_W), GUI_END(row2 + 24)});
-        gui_button_init(&dlg.type_button, (gui_rect_t){0}, dlg.filters[dlg.filter].label,
-                        C_BUTTON, C_TEXT, C_ACCENT, type_action, NULL);
-        attach(&dlg.type_button.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
+        for(int i = 0; i < dlg.filter_count; i++) dlg.type_labels[i] = dlg.filters[i].label;
+        gui_combo_init(&dlg.type_combo, (gui_rect_t){0}, dlg.type_labels, dlg.filter_count,
+                        dlg.filter, type_changed, NULL);
+        dlg.type_combo.background = C_BUTTON;
+        dlg.type_combo.foreground = C_TEXT;
+        dlg.type_combo.border = C_LINE;
+        dlg.type_combo.focus = C_ACCENT;
+        attach(&dlg.type_combo.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
                                                       GUI_END(-PAD - BUTTON_W - 10), GUI_END(row2 + BAR_H)});
     }
     gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, 0xFFFFFF,
@@ -942,6 +1094,8 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     }
     memset(&dlg, 0, sizeof(dlg));
     dlg.mode = d->mode;
+    dlg.parent = parent;
+    dlg.history_index = -1;
     dlg.done = done;
     dlg.data = data;
     dlg.selected = dlg.last_click = -1;
@@ -967,6 +1121,7 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     }
     gui_renderer_init_software(&dlg.renderer, &dlg.win->canvas);
     build();
+    start_mount_watch();
     dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
 
     char folder[PATH_LEN], name[GUI_TEXT_FIELD_MAX + 1];
@@ -984,12 +1139,46 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
     return 0;
 }
 
+int gui_file_dialog_open_auto(gui_window_t *parent, const gui_file_dialog_t *d,
+                              gui_file_dialog_done_t done, void *data) {
+    int result = gui_file_dialog_open(parent, d, done, data);
+    if(result == 0) dlg.automatic = 1;
+    return result;
+}
+
+int gui_open_file(gui_window_t *parent, const char *path, const gui_file_filter_t *filters,
+                  int count, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_OPEN, .path = path, .filters = filters, .filter_count = count};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_save_file(gui_window_t *parent, const char *path, const char *name,
+                  const gui_file_filter_t *filters, int count, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_SAVE, .path = path, .name = name,
+                          .filters = filters, .filter_count = count};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_select_folder(gui_window_t *parent, const char *path, gui_file_dialog_done_t done, void *data) {
+    gui_file_dialog_t d = {.mode = GUI_FILE_FOLDER, .path = path};
+    return gui_file_dialog_open_auto(parent, &d, done, data);
+}
+
+int gui_file_dialog_auto_event(const gui_event_t *ev) {
+    return dlg.automatic && gui_file_dialog_event(ev);
+}
+
+void gui_file_dialog_parent_destroyed(gui_window_t *parent) {
+    if(dlg.win && dlg.parent == parent) gui_file_dialog_close();
+}
+
 int gui_file_dialog_is_open(void) {
     return dlg.win != NULL;
 }
 
 void gui_file_dialog_close(void) {
     if(!dlg.win) return;
+    gui_file_dialog_stop_watch();
     /* While the dialog is up only its own menu can be open. */
     if(gui_menu_is_open()) gui_menu_close();
     while(dlg.widgets.root.children) gui_widget_detach(dlg.widgets.root.children);
@@ -1040,7 +1229,12 @@ int gui_file_dialog_event(const gui_event_t *ev) {
         }
         break;
     default:
-        if(!gui_widgets_event(&dlg.widgets, ev) && ev->type == GUI_KEY) dialog_key(ev);
+        /* Window navigation shortcuts are independent of the focused field. */
+        if(ev->type == GUI_KEY && (ev->mods & INPUT_MOD_ALT) &&
+           !(ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_META)) &&
+           (ev->code == KC_LEFT || ev->code == KC_RIGHT || ev->code == KC_UP))
+            dialog_key(ev);
+        else if(!gui_widgets_event(&dlg.widgets, ev) && ev->type == GUI_KEY) dialog_key(ev);
         break;
     }
     settle();

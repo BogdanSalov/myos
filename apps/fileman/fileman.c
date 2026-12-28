@@ -1,4 +1,5 @@
 #include <gui_controls.h>
+#include <gui_layout.h>
 /*
  * fileman: a small graphical file manager.
  *
@@ -97,6 +98,8 @@ static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
 static gui_button_t parent_button, refresh_button, new_folder_button, new_file_button;
+static gui_flex_t toolbar;
+static const gui_flex_spec_t toolbar_specs[] = {{76,76,0},{92,92,0},{112,112,0},{92,92,0}};
 static gui_label_t path_label, status_label;
 static gui_list_view_t files, places_view;
 static gui_files_place_t places[GUI_FILES_PLACES];
@@ -301,8 +304,8 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    gui_widget_place(&menubar.widget, (gui_place_t){
-        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT)});
+    gui_widget_place(&toolbar.widget, (gui_place_t){
+        GUI_START(8), GUI_START(TOP_H + 5), GUI_END(-8), GUI_START(TOP_H + 33)});
     gui_widget_place(&path_label.widget, (gui_place_t){
         GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 30)});
     gui_widget_place(&status_label.widget, (gui_place_t){
@@ -1109,20 +1112,19 @@ static void child_ended(int sig) {
 /* gui_event that also returns (0) when there is news. timeout_ms < 0: no limit */
 static int next_event(gui_event_t *ev, int timeout_ms) {
     if(!gui_pending()) {
-        mx_wait_item_t items[] = {
-            {gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0, 0},
-            {news, NEWS_MOUNTS | NEWS_CHILD, 0, 0},
-        };
+        mx_wait_item_t item = {news, NEWS_MOUNTS | NEWS_CHILD, 0, 0};
         if(may_reload()) {
             unsigned long age = ticks() - folder_time;
             mx_signals_t now = 0;
             mx_object_wait_one(news, NEWS_FOLDER, 0, &now);
             if(age >= RELOAD_PAUSE_MS || !(now & NEWS_FOLDER))
-                items[1].waitfor |= NEWS_FOLDER;
+                item.waitfor |= NEWS_FOLDER;
             else if(timeout_ms < 0 || timeout_ms > (int)(RELOAD_PAUSE_MS - age))
                 timeout_ms = (int)(RELOAD_PAUSE_MS - age);
         }
-        mx_object_wait_many(items, 2, timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms));
+        int gui_ready;
+        if(gui_wait_sources(&item, 1, timeout_ms, &gui_ready) < 0) return -1;
+        if(!gui_ready) return 0;
     }
     return gui_event(ev, 0);
 }
@@ -1474,21 +1476,24 @@ int main(int argc, char **argv) {
     }
 
     gui_widgets_init(&widgets, win, &redraw);
-    gui_button_init(&parent_button, (gui_rect_t){8, TOP_H + 5, 76, 28}, "< UP",
+    gui_button_init(&parent_button, (gui_rect_t){0}, "< UP",
                     C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_UP);
-    gui_button_init(&refresh_button, (gui_rect_t){92, TOP_H + 5, 92, 28}, "REFRESH",
+    gui_button_init(&refresh_button, (gui_rect_t){0}, "REFRESH",
                     C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_REFRESH);
-    gui_button_init(&new_folder_button, (gui_rect_t){192, TOP_H + 5, 112, 28}, "NEW FOLDER",
+    gui_button_init(&new_folder_button, (gui_rect_t){0}, "NEW FOLDER",
                     C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FOLDER);
-    gui_button_init(&new_file_button, (gui_rect_t){312, TOP_H + 5, 92, 28}, "NEW FILE",
+    gui_button_init(&new_file_button, (gui_rect_t){0}, "NEW FILE",
                     C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FILE);
-    gui_widget_attach(&widgets.root, &parent_button.widget);
-    gui_widget_attach(&widgets.root, &refresh_button.widget);
-    gui_widget_attach(&widgets.root, &new_folder_button.widget);
-    gui_widget_attach(&widgets.root, &new_file_button.widget);
+    gui_flex_init(&toolbar, (gui_rect_t){0}, GUI_HORIZONTAL, 0, 8);
+    gui_flex_set_specs(&toolbar, toolbar_specs, 4);
+    gui_widget_attach(&widgets.root, &toolbar.widget);
+    gui_widget_attach(&toolbar.widget, &parent_button.widget);
+    gui_widget_attach(&toolbar.widget, &refresh_button.widget);
+    gui_widget_attach(&toolbar.widget, &new_folder_button.widget);
+    gui_widget_attach(&toolbar.widget, &new_file_button.widget);
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
     menubar.state = menu_state;
-    gui_widget_attach(&widgets.root, &menubar.widget);
+    gui_menubar_attach(&widgets, &menubar);
 
     gui_label_init(&path_label, (gui_rect_t){0}, current_path, C_TEXT);
     gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
@@ -1551,7 +1556,7 @@ int main(int argc, char **argv) {
             if(menu_key(&ev))
                 continue;
         }
-        if(gui_menubar_event(&menubar, &ev) || ev.win != win->id || gui_widgets_event(&widgets, &ev))
+        if(ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         switch(ev.type) {
             case GUI_CLOSE:
@@ -1591,10 +1596,7 @@ int main(int argc, char **argv) {
     gui_prompt_close();
     gui_menu_close();
     gui_widget_detach(&menubar.widget);
-    gui_widget_detach(&parent_button.widget);
-    gui_widget_detach(&refresh_button.widget);
-    gui_widget_detach(&new_folder_button.widget);
-    gui_widget_detach(&new_file_button.widget);
+    gui_widget_detach(&toolbar.widget);
     gui_widget_detach(&places_view.widget);
     gui_widget_detach(&files.widget);
     gui_widget_detach(&path_label.widget);

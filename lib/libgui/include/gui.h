@@ -317,9 +317,19 @@ void gui_buffer_free(gui_buffer_t *b);
 gui_window_t *gui_window(uint32_t id);
 int gui_event(gui_event_t *ev, int timeout_ms);
 int gui_pending(void);
-/* The connection, for programs that wait for other handles too (READABLE,
- * PEER_CLOSED; then gui_event). Events may be queued already: gui_pending() */
+/* The connection, for programs using their own port (READABLE, PEER_CLOSED;
+ * then gui_event). Events may be queued already: gui_pending().
+ * Prefer gui_wait_sources for library-owned service notifications as well. */
 mx_handle_t gui_handle(void);
+/* One native wait for GUI, internal notifications and up to
+ * MX_WAIT_MANY_MAX-2 borrowed application handles (flags must be zero).
+ * Queued GUI events make the wait nonblocking. On 1, drain gui_event(ev, 0)
+ * when *gui_ready is nonzero; inspect each source.pending and acknowledge its
+ * signal using the native object API. 0: timeout/interruption; -1: errno.
+ * Single-threaded event-loop API; never transfers or closes caller handles. */
+int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, int *gui_ready);
+/* Same wait with a native nanosecond duration, e.g. a video frame deadline. */
+int gui_wait_sources_for(mx_wait_item_t *sources, uint32_t count, mx_duration_t timeout, int *gui_ready);
 
 /* Drag and drop, as the protocol above has it. Programs start with gui_drag.h; the
  * widgets with text need no code for it. */

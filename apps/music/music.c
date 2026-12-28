@@ -23,6 +23,7 @@
 #include <gui_file_dialog.h>
 #include <gui_menubar.h>
 #include <gui_table.h>
+#include <gui_tooltip.h>
 #include <gui_text.h>
 #include <input.h>
 #include <libsys.h>
@@ -64,6 +65,9 @@ static gui_menubar_t menubar;
 static now_playing_t now;
 static spectrum_t spectrum;
 static gui_table_t table;
+static gui_tooltip_t tooltip;
+static gui_model_t track_model;
+static gui_selection_t track_selection;
 static gui_slider_t position, loudness;
 static gui_label_t elapsed_label, length_label, status_label;
 static gui_tool_button_t shuffle_button, previous_button, play_button, next_button, stop_button,
@@ -289,7 +293,7 @@ static void cycle_repeat(void) {
 /* --- The list ------------------------------------------------------------- */
 
 static void list_changed(void) {
-    gui_table_set_count(&table, playlist_count());
+    gui_model_reset(&track_model, playlist_count());
     update_next();
     changed();
 }
@@ -311,15 +315,11 @@ static void move_row(int by) {
         return;
     playlist_move(table.selected, to);
     table.sort_column = -1;
-    gui_table_set_selected(&table, to);
     list_changed();
 }
 
 static void sort_list(int column, int descending) {
-    const track_t *t = playlist_at(table.selected);
-    int id = t ? t->id : 0;
     playlist_sort(column, descending);
-    gui_table_set_selected(&table, playlist_find(id));
     list_changed();
 }
 
@@ -350,8 +350,14 @@ static void format_time(char *out, size_t size, int64_t ms) {
         snprintf(out, size, "%d:%02d", s / 60, s % 60);
 }
 
-static void table_cell(gui_table_t *table_, int row, int column, char *buf, size_t size, uint32_t *color) {
-    (void)table_;
+static uint64_t track_id(void *data, int row) {
+    (void)data;
+    const track_t *t = playlist_at(row);
+    return t ? (uint64_t)(unsigned)t->id : 0;
+}
+
+static void table_cell(void *data, int row, int column, char *buf, size_t size, uint32_t *color) {
+    (void)data;
     const track_t *t = playlist_at(row);
     if(!t)
         return;
@@ -400,7 +406,7 @@ static int window_drag(gui_widget_t *widget, const gui_event_t *ev) {
 
 static void show_dialog(const gui_file_dialog_t *d, gui_file_dialog_done_t chosen) {
     static int play = 1;
-    if(gui_file_dialog_open(win, d, chosen, &play) < 0)
+    if(gui_file_dialog_open_auto(win, d, chosen, &play) < 0)
         show_message(1, strerror(errno));
 }
 
@@ -577,13 +583,7 @@ static unsigned command_state(int id, void *data) {
 }
 
 static int open_context_menu(const gui_menu_item_t *from, int count, int x, int y) {
-    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
-    for(int i = 0; i < count; i++) {
-        items[i] = from[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR))
-            items[i].flags |= command_state(items[i].id, NULL);
-    }
-    return gui_menu_open(win, x, y, items, count, command, NULL) == 0;
+    return gui_menu_open_state(win, x, y, from, count, command, command_state, NULL) == 0;
 }
 
 static int table_menu(gui_widget_t *widget, int x, int y) {
@@ -635,7 +635,8 @@ static void create_widgets(void) {
     menus[3].count = presets;
     gui_menubar_init(&menubar, menus, MENU_COUNT, command, NULL);
     menubar.state = command_state;
-    put(&menubar.widget, GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(GUI_MENUBAR_HEIGHT));
+    gui_menubar_attach(&widgets, &menubar);
+    gui_tooltip_init(&tooltip, &widgets, 600);
 
     now_playing_init(&now);
     put(&now.widget, GUI_START(MARGIN), GUI_START(GUI_MENUBAR_HEIGHT + MARGIN), GUI_EDGE(640, 0),
@@ -648,7 +649,9 @@ static void create_widgets(void) {
     gui_table_init(&table, columns, (int)(sizeof(columns) / sizeof(columns[0])), NULL);
     table.row_height = 24;
     table.sortable = 1;
-    table.cell = table_cell;
+    gui_model_init(&track_model, playlist_count(), track_id, table_cell, NULL);
+    gui_selection_init(&track_selection, 0);
+    gui_table_bind_model(&table, &track_model, &track_selection);
     table.sort = header_clicked;
     table.activate = row_activated;
     table.empty_text = "The list is empty. Open files (Ctrl+O) or a whole folder (Ctrl+Shift+O).";
@@ -688,6 +691,7 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
     gui_render_fill(renderer, (gui_rect_t){0, bar, width, 1}, C_LINE);
     gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, 1}, C_LINE);
     gui_widgets_paint(&widgets, renderer);
+    gui_tooltip_paint(&tooltip, renderer);
 }
 
 static void set_label(gui_label_t *label, char *text, size_t size, const char *to, uint32_t color) {
@@ -818,12 +822,15 @@ static void update_window(void) {
     play_button.hint = playing ? "Pause (Space)" : "Play (Space)";
     gui_tool_button_set(&play_button, playing ? GUI_SYMBOL_PAUSE : GUI_SYMBOL_PLAY, 0);
 
-    const char *hint = gui_tool_button_hint(&widgets);
+    const char *hint = minimized || gui_menu_is_open() || gui_file_dialog_is_open() ?
+                       NULL : gui_tool_button_hint(&widgets);
+    gui_widget_t *target = hint ? widgets.hover : NULL;
+    if(tooltip.target != target || tooltip.text != hint)
+        gui_tooltip_set(&tooltip, target, hint);
+    gui_tooltip_update(&tooltip, gui_monotonic_ms());
     if(message[0] && ticks() >= message_until)
         message[0] = 0;
-    if(hint) {
-        set_label(&status_label, status_text, sizeof(status_text), hint, C_TEXT);
-    } else if(message[0]) {
+    if(message[0]) {
         set_label(&status_label, status_text, sizeof(status_text), message, message_bad ? C_RED : C_TEXT);
     } else {
         char total[16];
@@ -881,8 +888,7 @@ static void gui_events(void) {
             done = 1;
             return;
         }
-        if(gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) || ev.win != win->id ||
-           gui_widgets_event(&widgets, &ev))
+        if(ev.win != win->id || gui_widgets_event(&widgets, &ev))
             continue;
         if(ev.type == GUI_CLOSE)
             done = 1;
@@ -967,26 +973,31 @@ static void terminated(int sig) {
 
 /* Until something happens or timeout ms are over, -1: no limit */
 static void wait_for_events(int64_t timeout) {
-    mx_waitset_t ws;
-    mx_wait_result_t ready[CLIENTS + 3];
-    uint32_t count = 0;
-    mx_waitset_init(&ws);
-    mx_waitset_add(&ws, gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0);
-    mx_waitset_add(&ws, wake, MX_SIGNAL_SIGNALED, 1);
-    if(service != MX_HANDLE_INVALID)
-        mx_waitset_add(&ws, service, MX_SIGNAL_READABLE, 2);
-    for(int i = 0; i < CLIENTS; i++)
-        if(clients[i] != MX_HANDLE_INVALID)
-            mx_waitset_add(&ws, clients[i], MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 3 + (uint64_t)i);
-    if(mx_waitset_wait(&ws, timeout < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout), ready, CLIENTS + 3, &count) != MX_OK)
+    mx_wait_item_t items[CLIENTS + 2];
+    int client_index[CLIENTS + 2];
+    uint32_t n = 0;
+    items[n] = (mx_wait_item_t){.handle = wake, .waitfor = MX_SIGNAL_SIGNALED};
+    client_index[n++] = -1;
+    if(service != MX_HANDLE_INVALID) {
+        items[n] = (mx_wait_item_t){.handle = service, .waitfor = MX_SIGNAL_READABLE};
+        client_index[n++] = -2;
+    }
+    for(int i = 0; i < CLIENTS; i++) {
+        if(clients[i] == MX_HANDLE_INVALID) continue;
+        items[n] = (mx_wait_item_t){.handle = clients[i], .waitfor = MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED};
+        client_index[n++] = i;
+    }
+    int gui_ready;
+    if(gui_wait_sources_for(items, n, timeout < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout), &gui_ready) < 0) {
+        done = 1;
         return;
-    for(uint32_t i = 0; i < count; i++) {
-        if(ready[i].cookie == 1)
-            mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
-        else if(ready[i].cookie == 2)
-            accept_client();
-        else if(ready[i].cookie > 2)
-            serve((int)ready[i].cookie - 3);
+    }
+    for(uint32_t i = 0; i < n; i++) {
+        if(!(items[i].pending & items[i].waitfor)) continue;
+        int index = client_index[i];
+        if(index == -1) mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);
+        else if(index == -2) accept_client();
+        else if(clients[index] == items[i].handle) serve(index);
     }
 }
 
@@ -1005,6 +1016,8 @@ static int64_t next_timeout(int moves) {
             if(timeout < 0 || left < timeout)
                 timeout = left;
         }
+    int tip_wait = gui_tooltip_timeout(&tooltip, gui_monotonic_ms());
+    if(tip_wait >= 0 && (timeout < 0 || tip_wait < timeout)) timeout = tip_wait;
     return timeout;
 }
 
@@ -1075,6 +1088,9 @@ int main(int argc, char **argv) {
     engine_shutdown();
     gui_file_dialog_close();
     gui_menu_close();
+    gui_tooltip_set(&tooltip, NULL, NULL);
+    gui_table_unbind_model(&table);
+    gui_selection_destroy(&track_selection);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();

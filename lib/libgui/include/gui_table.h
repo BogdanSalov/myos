@@ -2,6 +2,7 @@
 #define GUI_TABLE_H
 
 #include <gui_widget.h>
+#include <gui_selection.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -58,6 +59,10 @@ struct gui_table {
     /* Internal. */
     int last_click, dragging;
     unsigned long last_click_time;
+    /* Optional model/selection binding. Legacy callback API remains valid. */
+    gui_model_t *model;
+    gui_selection_t *selection_model;
+    gui_model_observer_t model_observer;
 };
 
 /* Colors get the default dark palette; change the fields before painting. */
@@ -66,6 +71,14 @@ void gui_table_init(gui_table_t *, const gui_table_column_t *columns, int column
 /* The number of rows changed: keeps the scroll position and the selection
  * inside (no callback) and redraws. */
 void gui_table_set_count(gui_table_t *, int count);
+/* Optional borrowed model and selection; binding is removed on widget detach.
+ * Model reset controls count/reordering; cell callback falls back to table.cell.
+ * Multiple selection: Ctrl+click toggles, Shift extends, Ctrl+A selects all.
+ * selected remains the current row, and Ctrl+C copies the current row only.
+ * Call sync after editing the shared selection directly. */
+int gui_table_bind_model(gui_table_t *, gui_model_t *, gui_selection_t *);
+void gui_table_unbind_model(gui_table_t *);
+void gui_table_sync_selection(gui_table_t *);
 /* Select a row (-1: none) without calling select; a new selection is
  * scrolled into view (the same one is left where the user scrolled). */
 void gui_table_set_selected(gui_table_t *, int row);

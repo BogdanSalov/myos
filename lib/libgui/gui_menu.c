@@ -1,5 +1,6 @@
 /* Context menus on popup surfaces (lib/libgui/include/gui_menu.h) */
 #include <gui_menu.h>
+#include <gui_action.h>
 #include <gui_redraw.h>
 #include <gui_renderer.h>
 #include <gui_text.h>
@@ -45,6 +46,7 @@ static struct {
     gui_renderer_t renderer;
     gui_menu_activate_t activate;
     void *data;
+    gui_action_state_t state;
     gui_menu_owner_t owner;
 } menu;
 
@@ -190,6 +192,14 @@ void gui_menu_close(void) {
     if(owner.closed) owner.closed(owner.data);
 }
 
+void gui_menu_cancel(gui_menu_activate_t activate, void *data) {
+    if(menu.popup && menu.activate == activate && menu.data == data) gui_menu_close();
+}
+
+void gui_menu_cancel_owner(void *owner_data) {
+    if(menu.popup && menu.owner.closed && menu.owner.data == owner_data) gui_menu_close();
+}
+
 void gui_menu_set_owner(const gui_menu_owner_t *owner, int select_first) {
     if(!menu.popup) return;
     menu.owner = owner ? *owner : (gui_menu_owner_t){0};
@@ -241,7 +251,12 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
                                 items[i].shortcut ? items[i].shortcut : ""};
             /* The label loses its '&' marks: never longer than given. */
             it->label = p;
-            it->key_pos = gui_menu_mnemonic(s[0], p, strlen(s[0]) + 1);
+            if(it->flags & GUI_MENU_LITERAL) {
+                memcpy(p, s[0], strlen(s[0]) + 1);
+                it->key_pos = -1;
+            } else {
+                it->key_pos = gui_menu_mnemonic(s[0], p, strlen(s[0]) + 1);
+            }
             it->key = key_char(p, it->key_pos);
             p += strlen(p) + 1;
             it->shortcut = p;
@@ -282,8 +297,20 @@ int gui_menu_open(gui_window_t *parent, int x, int y,
     return 0;
 }
 
+int gui_menu_open_state(gui_window_t *parent, int x, int y,
+                        const gui_menu_item_t *items, int count,
+                        gui_menu_activate_t activate, unsigned (*state)(int, void *), void *data) {
+    gui_menu_item_t prepared[GUI_MENU_MAX_ITEMS];
+    if(gui_action_prepare(items, count, prepared, GUI_MENU_MAX_ITEMS, state, data) < 0)
+        return -1;
+    int r = gui_menu_open(parent, x, y, prepared, count, activate, data);
+    if(!r) menu.state = state;
+    return r;
+}
+
 static void choose(int i) {
     if(!selectable(i)) return;
+    if(menu.state && (menu.state(menu.items[i].id, menu.data) & GUI_MENU_DISABLED)) return;
     gui_menu_activate_t activate = menu.activate;
     void *data = menu.data;
     int id = menu.items[i].id;

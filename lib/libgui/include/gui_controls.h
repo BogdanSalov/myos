@@ -185,6 +185,99 @@ void gui_tabs_select(gui_tabs_t *, int index);
 /* The tab under window point x, y, or -1. */
 int gui_tabs_at(const gui_tabs_t *, int x, int y);
 
+/* On/off switch. The optional label is borrowed. The setter is silent;
+ * mouse and keyboard changes call changed after invalidating the widget.
+ * Set disabled to suppress user input, then invalidate the widget. */
+typedef struct gui_switch gui_switch_t;
+struct gui_switch {
+    gui_widget_t widget;
+    const char *label;
+    int checked, disabled;
+    uint32_t off, on, knob, foreground, focus;
+    void (*changed)(gui_switch_t *);
+    void *data;
+};
+
+void gui_switch_init(gui_switch_t *, gui_rect_t, const char *label, int checked,
+                     void (*changed)(gui_switch_t *), void *data);
+void gui_switch_set(gui_switch_t *, int checked);
+
+/* Exclusive selection from a row of equally sized segments. Labels and
+ * their array are borrowed; count <= 0 or NULL labels means an empty row.
+ * A nonempty row always has one selected item. The setter is silent;
+ * invalid indices are ignored. Arrow keys, Home/End and clicks select. */
+typedef struct gui_segmented gui_segmented_t;
+struct gui_segmented {
+    gui_widget_t widget;
+    const char *const *labels;
+    int count, selected, disabled;
+    uint32_t background, active, foreground, active_foreground, border, focus;
+    void (*changed)(gui_segmented_t *);
+    void *data;
+};
+
+void gui_segmented_init(gui_segmented_t *, gui_rect_t, const char *const *labels,
+                        int count, int selected, void (*changed)(gui_segmented_t *), void *data);
+void gui_segmented_set(gui_segmented_t *, int selected);
+
+/* Integer stepper: minus/plus buttons, arrow keys, Home/End and wheel.
+ * Values saturate at min/max; max < min becomes min, step <= 0 becomes 1.
+ * This control displays a number but is not an editable text field.
+ * The setter is silent. User changes call changed only on a new value. */
+typedef struct gui_stepper gui_stepper_t;
+struct gui_stepper {
+    gui_widget_t widget;
+    int min, max, step, value, disabled;
+    uint32_t background, button, foreground, border, focus;
+    void (*changed)(gui_stepper_t *);
+    void *data;
+};
+
+void gui_stepper_init(gui_stepper_t *, gui_rect_t, int min, int max, int step, int value,
+                      void (*changed)(gui_stepper_t *), void *data);
+void gui_stepper_set(gui_stepper_t *, int value);
+
+/* Noneditable drop-down. Labels and the array are borrowed. Up/Down
+ * select directly; Space/Enter or click opens the popup. At most
+ * GUI_MENU_MAX_ITEMS entries. The setter is silent; invalid indices ignored. */
+typedef struct gui_combo gui_combo_t;
+struct gui_combo {
+    gui_widget_t widget;
+    const char *const *labels;
+    int count, selected, disabled;
+    uint32_t background, foreground, border, focus;
+    void (*changed)(gui_combo_t *);
+    void *data;
+};
+void gui_combo_init(gui_combo_t *, gui_rect_t, const char *const *labels,
+                    int count, int selected, void (*changed)(gui_combo_t *), void *data);
+void gui_combo_set(gui_combo_t *, int index);
+
+/* Tree items in preorder. Depth starts at zero, increases by at most one.
+ * The caller owns the mutable array and borrowed labels. The tree changes
+ * expanded flags in place; call update after replacing/editing the model.
+ * Selection is a model index, not a visible row (-1 means none).
+ * changed runs on user selection/expansion; setters are silent. */
+typedef struct {
+    const char *label;
+    int depth, expanded;
+} gui_tree_item_t;
+typedef struct gui_tree_view gui_tree_view_t;
+struct gui_tree_view {
+    gui_widget_t widget;
+    gui_tree_item_t *items;
+    int count, selected, offset, row_height;
+    uint32_t background, foreground, selection, accent;
+    void (*changed)(gui_tree_view_t *);
+    void *data;
+};
+void gui_tree_view_init(gui_tree_view_t *, gui_rect_t, int row_height,
+                        void (*changed)(gui_tree_view_t *), void *data);
+/* Invalid preorder is rejected without changing the view. */
+int gui_tree_view_update(gui_tree_view_t *, gui_tree_item_t *, int count);
+void gui_tree_view_select(gui_tree_view_t *, int index);
+void gui_tree_view_expand(gui_tree_view_t *, int index, int expanded);
+
 #ifdef __cplusplus
 }
 #endif

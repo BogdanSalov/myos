@@ -5,6 +5,10 @@
 #include <input.h>
 #include <myos.h>
 #include <string.h>
+#include <errno.h>
+#include "gui_components_internal.h"
+
+static const gui_widget_ops_t table_ops;
 
 #define PAD          6
 #define SCROLLBAR_W  8
@@ -36,18 +40,83 @@ void gui_table_reveal(gui_table_t *t, int row) {
 
 void gui_table_set_selected(gui_table_t *t, int row) {
     if(row < -1 || row >= t->count) row = -1;
+    if(t->selection_model) {
+        if(gui_selection_choose(t->selection_model, t->model, row, GUI_SELECT_REPLACE) < 0) return;
+        gui_table_sync_selection(t);
+        return;
+    }
     if(row == t->selected) return;
     t->selected = row;
     gui_widget_invalidate(&t->widget);
     if(row >= 0) gui_table_reveal(t, row);
 }
 
-void gui_table_set_count(gui_table_t *t, int count) {
+static void set_count(gui_table_t *t, int count) {
     t->count = count > 0 ? count : 0;
     if(t->selected >= t->count) t->selected = t->count - 1;
     t->offset = gui_list_scroll(t->offset, t->count, gui_table_visible_rows(t));
     t->last_click = -1;
     gui_widget_invalidate(&t->widget);
+}
+
+void gui_table_set_count(gui_table_t *t, int count) {
+    if(!t->model) set_count(t, count);
+}
+
+void gui_table_sync_selection(gui_table_t *t) {
+    if(!t->selection_model) return;
+    int old = t->selected;
+    t->selected = gui_selection_current(t->selection_model, t->model);
+    gui_widget_invalidate(&t->widget);
+    if(t->selected >= 0 && t->selected != old) gui_table_reveal(t, t->selected);
+}
+
+static void model_changed(gui_model_observer_t *o, int kind, int first, int count) {
+    gui_table_t *t = o->data;
+    if(kind == GUI_MODEL_RESET) {
+        int old = t->selected;
+        set_count(t, t->model->count);
+        if(t->selection_model) {
+            t->selected = old;
+            gui_selection_sync(t->selection_model, t->model);
+            gui_table_sync_selection(t);
+        }
+    } else if(t->widget.tree) {
+        /* Only damage the visible changed rows, not the header or other widgets. */
+        gui_rect_t b = gui_widget_window_bounds(&t->widget);
+        int lo = first > t->offset ? first : t->offset;
+        int end = first + count, visible = gui_table_visible_rows(t);
+        int hi = end - t->offset < visible ? end - t->offset : visible;
+        if(hi > lo - t->offset)
+            gui_redraw_add(t->widget.tree->redraw, t->widget.tree->window,
+                (gui_rect_t){b.x, b.y + body_top(t) + (lo - t->offset) * t->row_height,
+                             b.w, (hi - (lo - t->offset)) * t->row_height});
+    }
+}
+
+int gui_table_bind_model(gui_table_t *t, gui_model_t *m, gui_selection_t *s) {
+    if(!t || !m || t->model) { errno = EINVAL; return -1; }
+    if(gui_model_observe(m, &t->model_observer, model_changed, t) < 0) return -1;
+    t->model = m;
+    t->selection_model = s;
+    model_changed(&t->model_observer, GUI_MODEL_RESET, 0, m->count);
+    return 0;
+}
+
+void gui_table_unbind_model(gui_table_t *t) {
+    if(!t || !t->model || gui_model_unobserve(&t->model_observer) < 0) return;
+    t->model = NULL;
+    t->selection_model = NULL;
+    gui_widget_invalidate(&t->widget);
+}
+
+void gui_table_forget(gui_widget_t *w) {
+    if(w->ops == &table_ops) gui_table_unbind_model((gui_table_t *)w);
+}
+
+static void get_cell(gui_table_t *t, int row, int col, char *out, size_t size, uint32_t *color) {
+    if(t->model && t->model->cell) t->model->cell(t->model->data, row, col, out, size, color);
+    else if(t->cell) t->cell(t, row, col, out, size, color);
 }
 
 /* Column c's left edge and width inside a table of width w. */
@@ -139,7 +208,8 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         gui_rect_t rclip = gui_render_intersect(saved, line);
         if(rclip.w <= 0) continue;
         renderer->clip = rclip;
-        if(index == t->selected) gui_render_fill(renderer, line, selection);
+        if(t->selection_model ? gui_selection_contains(t->selection_model, gui_model_id(t->model, index)) :
+                                index == t->selected) gui_render_fill(renderer, line, selection);
         else if(row & 1) gui_render_fill(renderer, line, t->stripe);
         int ty = line.y + (h - 15) / 2;
         for(int c = 0; c < t->column_count; c++) {
@@ -150,7 +220,7 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
             if(renderer->clip.w <= 0) continue;
             uint32_t color = t->foreground;
             text[0] = 0;
-            if(t->cell) t->cell(t, index, c, text, sizeof(text), &color);
+            get_cell(t, index, c, text, sizeof(text), &color);
             text[sizeof(text) - 1] = 0;
             cell_text(renderer, cell.x, ty, w, t->columns[c].align, text, color);
         }
@@ -178,13 +248,21 @@ int gui_table_row_at(const gui_table_t *t, int x, int y) {
     return t->offset + row < t->count ? t->offset + row : -1;
 }
 
-static void user_select(gui_table_t *t, int row) {
+static void user_select(gui_table_t *t, int64_t row, unsigned mods) {
     if(t->count == 0) return;
     if(row < 0) row = 0;
     if(row >= t->count) row = t->count - 1;
-    int changed = row != t->selected;
-    gui_table_set_selected(t, row);
-    if(changed && t->select) t->select(t, row);
+    int old = t->selected;
+    if(t->selection_model) {
+        int mode = mods & INPUT_MOD_SHIFT ? GUI_SELECT_RANGE :
+                   mods & INPUT_MOD_CTRL ? GUI_SELECT_TOGGLE : GUI_SELECT_REPLACE;
+        if(gui_selection_choose(t->selection_model, t->model, row, mode) < 0) return;
+        gui_table_sync_selection(t);
+        if(t->select && (old != t->selected || t->selection_model->multiple)) t->select(t, t->selected);
+    } else {
+        gui_table_set_selected(t, row);
+        if(old != t->selected && t->select) t->select(t, t->selected);
+    }
 }
 
 /* Scroll bar drag: the thumb's middle follows the pointer. */
@@ -223,7 +301,7 @@ static void copy_row(gui_table_t *t) {
         uint32_t color = t->foreground;
         if(c) text[n++] = '\t';
         text[n] = 0;
-        if(t->cell) t->cell(t, t->selected, c, text + n, 255, &color);
+        get_cell(t, t->selected, c, text + n, 255, &color);
         text[n + 254] = 0;
         n += strlen(text + n);
     }
@@ -261,14 +339,14 @@ static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
         int row = gui_table_row_at(t, ev->x, ev->y);
         if(row < 0) return 1;
         unsigned long now = ticks();
-        if(row == t->last_click && now - t->last_click_time <= DOUBLE_MS) {
+        if(!(ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_SHIFT)) && row == t->last_click && now - t->last_click_time <= DOUBLE_MS) {
             t->last_click = -1;
-            user_select(t, row);
+            user_select(t, row, 0);
             if(t->activate) t->activate(t, row);
         } else {
-            t->last_click = row;
+            t->last_click = ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_SHIFT) ? -1 : row;
             t->last_click_time = now;
-            user_select(t, row);
+            user_select(t, row, ev->mods);
         }
         return 1;
     }
@@ -277,16 +355,23 @@ static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
         copy_row(t);
         return 1;
     }
+    if(t->selection_model && t->selection_model->multiple && gui_edit_key(ev) == GUI_EDIT_SELECT_ALL) {
+        if(gui_selection_all(t->selection_model, t->model) == 0) {
+            gui_table_sync_selection(t);
+            if(t->select) t->select(t, t->selected);
+        }
+        return 1;
+    }
     int page = gui_table_visible_rows(t);
     if(page < 1) page = 1;
     int cur = t->selected;
     switch(ev->code) {
-        case KC_UP: user_select(t, cur < 0 ? 0 : cur - 1); return 1;
-        case KC_DOWN: user_select(t, cur + 1); return 1;
-        case KC_PAGEUP: user_select(t, cur - page); return 1;
-        case KC_PAGEDOWN: user_select(t, cur < 0 ? page - 1 : cur + page); return 1;
-        case KC_HOME: user_select(t, 0); return 1;
-        case KC_END: user_select(t, t->count - 1); return 1;
+        case KC_UP: user_select(t, cur < 0 ? 0 : cur - 1, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_DOWN: user_select(t, cur + 1, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_PAGEUP: user_select(t, (int64_t)cur - page, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_PAGEDOWN: user_select(t, cur < 0 ? page - 1 : (int64_t)cur + page, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_HOME: user_select(t, 0, ev->mods & INPUT_MOD_SHIFT); return 1;
+        case KC_END: user_select(t, t->count - 1, ev->mods & INPUT_MOD_SHIFT); return 1;
         case KC_ENTER:
             if(cur >= 0 && t->activate && ev->value == 1) t->activate(t, cur);
             return 1;
@@ -294,10 +379,11 @@ static int table_event(gui_widget_t *widget, const gui_event_t *ev) {
     return 0;
 }
 
+static const gui_widget_ops_t table_ops = {.paint = table_paint, .event = table_event,
+                                           .focusable = 1, .drags = 1};
+
 void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int column_count,
                     void *data) {
-    static const gui_widget_ops_t ops = {.paint = table_paint, .event = table_event,
-                                         .focusable = 1, .drags = 1};
     if(column_count > GUI_TABLE_MAX_COLUMNS) column_count = GUI_TABLE_MAX_COLUMNS;
     *t = (gui_table_t){
         .columns = columns, .column_count = column_count > 0 ? column_count : 0,
@@ -309,5 +395,5 @@ void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int colum
         .stripe = 0x18202C, .line = 0x3A4658, .track = 0x1B2330,
         .thumb = 0x4A5A72, .muted = 0x7D8AA0,
     };
-    gui_widget_init(&t->widget, &ops, (gui_rect_t){0});
+    gui_widget_init(&t->widget, &table_ops, (gui_rect_t){0});
 }

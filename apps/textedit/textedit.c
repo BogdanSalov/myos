@@ -19,6 +19,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <gui.h>
+#include <gui_app.h>
+#include <gui_action.h>
 #include <gui_controls.h>
 #include <gui_drag.h>
 #include <gui_text_area.h>
@@ -70,6 +72,9 @@ static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
+static gui_actions_t actions;
+static gui_menu_item_t commands[sizeof(file_menu) / sizeof(file_menu[0]) +
+                                GUI_EDIT_ITEMS + sizeof(view_menu) / sizeof(view_menu[0])];
 static gui_text_area_t text;
 static gui_label_t status_label, pos_label;
 static char status[160] = "Ready";
@@ -264,7 +269,7 @@ static void show_dialog(int mode) {
     gui_file_dialog_t d = {.mode = mode, .path = file_path, .filters = filters,
                            .filter_count = sizeof(filters) / sizeof(filters[0])};
     if(mode == GUI_FILE_SAVE && !file_path[0]) d.name = "Untitled.txt";
-    if(gui_file_dialog_open(win, &d, mode == GUI_FILE_OPEN ? open_chosen : save_chosen, NULL) < 0) {
+    if(gui_file_dialog_open_auto(win, &d, mode == GUI_FILE_OPEN ? open_chosen : save_chosen, NULL) < 0) {
         char msg[sizeof(status)];
         snprintf(msg, sizeof(msg), "Cannot show the file dialog: %s", strerror(errno));
         set_status(msg);
@@ -305,8 +310,6 @@ static void new_action(void) {
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
-    gui_widget_place(&menubar.widget, (gui_place_t){
-        GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(MENU_H)});
     gui_widget_place(&text.widget, (gui_place_t){
         GUI_START(0), GUI_START(TOOLBAR_H), GUI_END(0), GUI_END(-STATUS_H)});
     gui_widget_place(&status_label.widget, (gui_place_t){
@@ -360,30 +363,35 @@ static unsigned menu_state(int id, void *data) {
     return gui_text_area_item_state(&text, id);
 }
 
-#define FILE_ITEMS 4    /* New, Open..., Save, Save As... */
+/* Context menus reference the same commands as the main menu bar. */
+static const int file_ids[] = {MENU_NEW, MENU_OPEN, MENU_SAVE, MENU_SAVE_AS};
+static const int text_ids[] = {
+    GUI_EDIT_CUT, GUI_EDIT_COPY, GUI_EDIT_PASTE, GUI_EDIT_DELETE, 0,
+    GUI_EDIT_SELECT_ALL, 0, MENU_NEW, MENU_OPEN, MENU_SAVE, MENU_SAVE_AS
+};
 
-static int file_items(gui_menu_item_t *items) {
-    for(int i = 0; i < FILE_ITEMS; i++) {
-        items[i] = file_menu[i];
-        items[i].flags |= menu_state(items[i].id, NULL);
-    }
-    return FILE_ITEMS;
-}
-
-/* On the text: its edit commands, then the file actions. */
 static int text_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
-    gui_menu_item_t items[18];
-    int n = gui_text_area_menu_items(&text, items, 12);
-    items[n++] = (gui_menu_item_t){.flags = GUI_MENU_SEPARATOR};
-    n += file_items(items + n);
-    return gui_menu_open(win, x, y, items, n, menu_activate, NULL) == 0;
+    return gui_actions_popup(&actions, win, x, y, text_ids,
+                             sizeof(text_ids) / sizeof(text_ids[0])) == 0;
 }
 
 static int window_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
-    gui_menu_item_t items[FILE_ITEMS];
-    return gui_menu_open(win, x, y, items, file_items(items), menu_activate, NULL) == 0;
+    return gui_actions_popup(&actions, win, x, y, file_ids,
+                             sizeof(file_ids) / sizeof(file_ids[0])) == 0;
+}
+
+static void app_event(const gui_event_t *ev, void *data) {
+    (void)data;
+    switch(ev->type) {
+    case GUI_CLOSE:
+        if(may_discard(ACT_CLOSE)) done = 1;
+        break;
+    case GUI_KEY:
+        key_event(ev);
+        break;
+    }
 }
 
 int main(int argc, char **argv) {
@@ -404,9 +412,20 @@ int main(int argc, char **argv) {
         gui_disconnect();
         return 1;
     }
-    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
-    menubar.state = menu_state;
-    gui_widget_attach(&widgets.root, &menubar.widget);
+    if(gui_actions_from_menus(&actions, commands, sizeof(commands) / sizeof(commands[0]),
+                              menus, sizeof(menus) / sizeof(menus[0]), menu_activate, menu_state, NULL) < 0) {
+        gui_text_area_destroy(&text);
+        gui_destroy(win);
+        gui_disconnect();
+        return 1;
+    }
+    gui_actions_menubar_init(&actions, &menubar, menus, sizeof(menus) / sizeof(menus[0]));
+    if(gui_menubar_attach(&widgets, &menubar) < 0) {
+        gui_text_area_destroy(&text);
+        gui_destroy(win);
+        gui_disconnect();
+        return 1;
+    }
     text.changed = text_changed;
     text.moved = text_moved;
     text.widget.context_menu = text_menu;
@@ -428,29 +447,14 @@ int main(int argc, char **argv) {
 
     gui_renderer_t renderer;
     gui_renderer_init_software(&renderer, &win->canvas);
-    while(!done) {
-        gui_redraw_render(&redraw, win, &renderer, draw);
-        gui_event_t ev;
-        int r = gui_event(&ev, gui_redraw_pending(&redraw) && !win->frame_pending ? 16 : -1);
-        if(r < 0) break;
-        if(r == 0 || gui_file_dialog_event(&ev) || gui_menubar_event(&menubar, &ev) ||
-           ev.win != win->id)
-            continue;
-        if(gui_widgets_event(&widgets, &ev)) continue;
-        switch(ev.type) {
-        case GUI_CLOSE:
-            if(may_discard(ACT_CLOSE)) done = 1;
-            break;
-        case GUI_RESIZE:
-            if(gui_resize(win, ev.w, ev.h) == 0) {
-                gui_widgets_layout(&widgets);
-            }
-            break;
-        case GUI_KEY:
-            key_event(&ev);
-            break;
-        }
-    }
+    gui_app_t app;
+    gui_app_init(&app);
+    gui_app_window_t window = {0};
+    int result = gui_app_add_window(&app, &window, &widgets, &renderer, draw,
+                                    app_event, NULL, GUI_APP_AUTO_RESIZE);
+    while(result == 0 && !done)
+        if(gui_app_step(&app, NULL, 0, -1) < 0) result = -1;
+    gui_app_remove_window(&window);
 
     gui_file_dialog_close();
     gui_menu_close();
@@ -462,5 +466,5 @@ int main(int argc, char **argv) {
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
-    return 0;
+    return result < 0 ? 1 : 0;
 }

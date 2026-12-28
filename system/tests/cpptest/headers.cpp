@@ -14,6 +14,14 @@
 #include <gui.h>
 #include <gui_canvas.h>
 #include <gui_controls.h>
+#include <gui_layout.h>
+#include <gui_theme.h>
+#include <gui_event_route.h>
+#include <gui_rich_text.h>
+#include <gui_tooltip.h>
+#include <gui_color_picker.h>
+#include <gui_animation.h>
+#include <gui_timing.h>
 #include <gui_drag.h>
 #include <gui_draw.h>
 #include <gui_edit.h>
@@ -23,6 +31,8 @@
 #include <gui_icons.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
+#include <gui_action.h>
+#include <gui_app.h>
 #include <gui_pixels.h>
 #include <gui_prompt.h>
 #include <gui_redraw.h>
@@ -30,6 +40,8 @@
 #include <gui_renderer.h>
 #include <gui_symbols.h>
 #include <gui_table.h>
+#include <gui_model.h>
+#include <gui_selection.h>
 #include <gui_terminal.h>
 #include <gui_text.h>
 #include <gui_text_area.h>

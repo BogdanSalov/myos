@@ -16,7 +16,7 @@ static gui_font_t *find_font(mx_handle_t registry, int terminal, int tries) {
         mx_status_t status = font_connect(registry, &client);
         if(status == MX_OK) break;
         if(status != MX_ERR_NOT_FOUND || i >= tries) return NULL;
-        usleep(10000);
+        if(mx_nanosleep(MX_MSEC(10)) != MX_OK) return NULL;
     }
     font_info_t page[FONT_PAGE_SIZE];
     uint32_t start = 0, count, total, next;
@@ -60,8 +60,8 @@ gui_font_t *gui_font_load(mx_handle_t registry, int terminal) {
     return find_font(registry, terminal, FIRST_TRIES);
 }
 
-/* A font this process looks for when it first needs it. If there is none it
- * asks again later, less and less often, without waiting for fontd to start */
+/* A font this process looks for when it first needs it. Rendering never
+ * sleeps to retry service discovery; explicit gui_font_load can wait at boot. */
 typedef struct {
     gui_font_t *font;
     int terminal;
@@ -73,11 +73,11 @@ static gui_font_t *shared_font(shared_font_t *f) {
     mx_handle_t root;
     if(f->font || (f->retry && mx_clock_get_monotonic() < f->retry)) return f->font;
     if(mx_svc_root(&root) == MX_OK)
-        f->font = find_font(root, f->terminal, f->retry ? 1 : FIRST_TRIES);
+        f->font = find_font(root, f->terminal, 1);
     if(!f->font && !f->retry)
         fprintf(stderr, "No usable font in /config/fontd or /assets/fonts\n");
     f->pause = !f->retry ? RETRY_MIN : f->pause < RETRY_MAX / 2 ? f->pause * 2 : RETRY_MAX;
-    f->retry = mx_clock_get_monotonic() + f->pause;
+    f->retry = mx_deadline_after(f->pause);
     return f->font;
 }
 
