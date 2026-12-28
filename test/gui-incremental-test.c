@@ -788,7 +788,18 @@ static int actions_test(void) {
     static const gui_menu_item_t commands[] = {
         {"&Open", "Ctrl+O", 1, 0}, {"&Save", "Ctrl+S", 2, 0}
     };
-    gui_actions_t actions = {commands, 2, menu_command_run, menu_command_state, NULL};
+    static const gui_menubar_menu_t menus[] = {GUI_MENUBAR_MENU("&File", commands)};
+    gui_menu_item_t catalogue[2];
+    gui_actions_t actions = {0};
+    CHECK(!gui_actions_from_menus(&actions, catalogue, 2, menus, 1,
+                                  menu_command_run, menu_command_state, NULL));
+    CHECK(actions.count == 2);
+    gui_menubar_t bar;
+    gui_actions_menubar_init(&actions, &bar, menus, 1);
+    CHECK(bar.state(2, bar.data) & GUI_MENU_DISABLED);
+    CHECK(gui_actions_from_menus(&actions, catalogue, 1, menus, 1,
+                                 menu_command_run, menu_command_state, NULL) < 0);
+    CHECK(actions.count == 2);
     int ids[] = {2, 0, 1};
     gui_menu_item_t items[3];
     CHECK(gui_actions_items(&actions, ids, 3, items, 3) == 3);

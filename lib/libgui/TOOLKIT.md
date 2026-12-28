@@ -14,7 +14,9 @@ control. `gui_action_flags` combines the base and dynamic flags, so a future
 toolbar can obtain the same state. State is queried on demand, not broadcast.
 `gui_menu_open_state` is an incremental migration path for existing menus and
 rechecks disabled commands at activation. The menu bar and catalogue share
-the shortcut parser. The legacy command/menu API remains supported.
+the shortcut parser. Text Editor flattens its existing menu descriptors with
+`gui_actions_from_menus`, initializes the bar with `gui_actions_menubar_init`
+and builds context menus from command IDs instead of duplicating descriptors. The legacy command/menu API remains supported.
 
 ## Models and selection
 

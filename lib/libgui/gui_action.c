@@ -69,6 +69,30 @@ int gui_shortcut_matches(const char *s, const gui_event_t *ev) {
 }
 
 
+int gui_actions_from_menus(gui_actions_t *actions, gui_menu_item_t *storage, int capacity,
+                           const gui_menubar_menu_t *menus, int count,
+                           gui_menu_activate_t activate, gui_action_state_t state, void *data) {
+    if(!actions || capacity < 0 || count < 0 || (capacity && !storage) || (count && !menus)) {
+        errno = EINVAL; return -1;
+    }
+    int n = 0;
+    for(int i = 0; i < count; i++) {
+        const gui_menubar_menu_t *m = &menus[i];
+        if(m->count < 0 || (m->count && !m->items)) { errno = EINVAL; return -1; }
+        for(int j = 0; j < m->count; j++) {
+            const gui_menu_item_t *item = &m->items[j];
+            if(item->flags & GUI_MENU_SEPARATOR) continue;
+            if(!item->id) { errno = EINVAL; return -1; }
+            for(int k = 0; k < n; k++)
+                if(storage[k].id == item->id) { errno = EEXIST; return -1; }
+            if(n == capacity) { errno = ENOSPC; return -1; }
+            storage[n++] = *item;
+        }
+    }
+    *actions = (gui_actions_t){storage, n, activate, state, data};
+    return 0;
+}
+
 const gui_menu_item_t *gui_action_find(const gui_actions_t *a, int id) {
     if(!a || !a->items || !id) return NULL;
     for(int i = 0; i < a->count; i++)
@@ -116,6 +140,16 @@ int gui_actions_items(const gui_actions_t *a, const int *ids, int n,
 
 static void activate(int id, void *data) {
     gui_action_invoke((const gui_actions_t *)data, id);
+}
+
+static unsigned menu_flags(int id, void *data) {
+    return gui_action_flags((const gui_actions_t *)data, id) & (GUI_MENU_CHECKED | GUI_MENU_DISABLED);
+}
+
+void gui_actions_menubar_init(const gui_actions_t *a, gui_menubar_t *bar,
+                              const gui_menubar_menu_t *menus, int count) {
+    gui_menubar_init(bar, menus, count, activate, (void *)a);
+    bar->state = menu_flags;
 }
 
 int gui_actions_popup(const gui_actions_t *a, gui_window_t *win, int x, int y,

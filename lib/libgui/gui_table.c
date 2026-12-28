@@ -74,8 +74,10 @@ void gui_table_sync_selection(gui_table_t *t) {
 static void model_changed(gui_model_observer_t *o, int kind, int first, int count) {
     gui_table_t *t = o->data;
     if(kind == GUI_MODEL_RESET) {
+        int old = t->selected;
         set_count(t, t->model->count);
         if(t->selection_model) {
+            t->selected = old;
             gui_selection_sync(t->selection_model, t->model);
             gui_table_sync_selection(t);
         }

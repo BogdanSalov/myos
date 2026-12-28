@@ -1,6 +1,6 @@
 #ifndef GUI_ACTION_H
 #define GUI_ACTION_H
-#include <gui_menu.h>
+#include <gui_menubar.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,6 +17,17 @@ typedef struct {
     gui_action_state_t state;
     void *data;
 } gui_actions_t;
+
+/* Migration helper: flatten existing menu layouts into caller-owned storage.
+ * Separators are omitted and duplicate IDs rejected. State is not sampled
+ * until a control needs it. On failure, actions is unchanged. */
+int gui_actions_from_menus(gui_actions_t *actions, gui_menu_item_t *storage, int capacity,
+                           const gui_menubar_menu_t *menus, int count,
+                           gui_menu_activate_t activate, gui_action_state_t state, void *data);
+/* Use an action catalogue for the bar's activation and state queries. Menu
+ * layouts must contain the base descriptors, not previously sampled flags. */
+void gui_actions_menubar_init(const gui_actions_t *, gui_menubar_t *,
+                              const gui_menubar_menu_t *, int count);
 
 const gui_menu_item_t *gui_action_find(const gui_actions_t *, int id);
 unsigned gui_action_flags(const gui_actions_t *, int id);
