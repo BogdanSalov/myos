@@ -190,6 +190,70 @@ static int random_steps(int steps) {
     return 0;
 }
 
+static int tiling(void) {
+    gui_rect_t work = {11, 7, 399, 201};
+    gui_rect_t a = snap_frame(work, GUI_MANAGE_TILE_TOP_LEFT);
+    gui_rect_t b = snap_frame(work, GUI_MANAGE_TILE_BOTTOM_RIGHT);
+    if(a.x != 11 || a.y != 7 || a.w != 199 || a.h != 100 ||
+       b.x != 210 || b.y != 107 || b.w != 200 || b.h != 101) return __LINE__;
+    if(snap_target(work, 11, 8) != GUI_MANAGE_TILE_TOP_LEFT ||
+       snap_target(work, 410, 220) != GUI_MANAGE_TILE_BOTTOM_RIGHT ||
+       snap_target(work, 210, 7) != GUI_MANAGE_MAXIMIZE ||
+       snap_target(work, 210, 207) != 0 ||
+       snap_target(work, 210, 90) != 0) return __LINE__;
+    window_t original = desk.win[0];
+    window_t *w = &desk.win[0];
+    w->want_w = w->w; w->want_h = w->h;
+    w->owner = &clients[0];
+    if(policy_tile(0, GUI_MANAGE_TILE_LEFT) ||
+       w->tiled != GUI_MANAGE_TILE_LEFT || w->maximized ||
+       w->x != BORDER || w->want_w != W/2-2*BORDER) return __LINE__;
+    if(policy_tile(0, GUI_MANAGE_TILE_BOTTOM_RIGHT) ||
+       w->max_x != original.x || w->max_y != original.y ||
+       w->max_w != original.w || w->max_h != original.h) return __LINE__;
+    policy_maximize(0, 1);
+    if(w->tiled || !w->maximized || w->max_x != original.x) return __LINE__;
+    if(policy_tile(0, GUI_MANAGE_TILE_RIGHT) || w->maximized) return __LINE__;
+    policy_restore(0);
+    if(w->tiled || w->maximized || w->x != original.x || w->y != original.y ||
+       w->want_w != original.w || w->want_h != original.h) return __LINE__;
+    /* A client may still be committing its earlier size. Use the same
+     * commit path as atomic transactions, then acknowledge the requested size. */
+    if(policy_tile(0, GUI_MANAGE_TILE_LEFT)) return __LINE__;
+    int desired_w = w->want_w, desired_h = w->want_h;
+    w->buf[1] = (buffer_t){pixels[0], 90, 70};
+    gui_msg_t tx = {.type = GUI_SCENE_APPLY, .code = 1};
+    tx.scene_changes[0] = (gui_scene_change_t){.win = w->id, .flags = GUI_SCENE_BUFFER,
+                                               .slot = 1, .serial = 1};
+    if(request_scene_apply(&clients[0], &tx) || w->w != 90 ||
+       w->want_w != desired_w || w->want_h != desired_h || !w->placement_pending) return __LINE__;
+    w->frame_wanted = 0;
+    w->buf[0] = (buffer_t){pixels[0], desired_w, desired_h};
+    tx.scene_changes[0].slot = 0;
+    if(request_scene_apply(&clients[0], &tx) || w->placement_pending ||
+       w->w != desired_w || w->h != desired_h) return __LINE__;
+    policy_restore(0);
+    if(!w->placement_pending || w->want_w != original.w || w->want_h != original.h) return __LINE__;
+    w->frame_wanted = 0;
+    tx.scene_changes[0].slot = 1;
+    if(request_scene_apply(&clients[0], &tx) || w->want_w != original.w ||
+       w->want_h != original.h || w->x != original.x || w->y != original.y) return __LINE__;
+    w->flags |= GUI_FLAG_NORESIZE;
+    if(policy_tile(0, GUI_MANAGE_TILE_LEFT) != EPERM) return __LINE__;
+    *w = original;
+    damage_all();
+    render_compose();
+    input.snap = GUI_MANAGE_TILE_RIGHT;
+    input.snap_preview = snap_frame(desk.work, input.snap);
+    a = input.snap_preview;
+    damage_rect(a.x, a.y, a.w, a.h);
+    if(!matches_full()) return __LINE__;
+    input.snap = 0;
+    damage_rect(a.x, a.y, a.w, a.h);
+    if(!matches_full()) return __LINE__;
+    return 0;
+}
+
 static int pacing(void) {
     unsigned long cost=0;
     if(scheduler_interval(&cost,1)!=16) return __LINE__;
@@ -226,6 +290,8 @@ int main(void) {
         if(line) { fprintf(stderr,"fixed_scene failed at line %d\n",line); return 1; }
     }
     options.scene = 1;
+    int tile = tiling();
+    if(tile) { fprintf(stderr,"tiling failed at line %d\n",tile); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

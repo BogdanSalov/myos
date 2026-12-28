@@ -11,6 +11,7 @@
  *   buffer.c      clients' Surfaces (window buffers) mapped here
  *   window.c      the window table, stacking order, geometry (desk)
  *   policy.c      focus, popups, dialogs, work area, window states
+ *   snap.c        work-area tiling geometry and pointer snap zones
  *   input.c       keyboard and mouse (input)
  *   drag.c        drag and drop between windows
  *   launch.c      the shell and the programs of the command line
@@ -125,6 +126,8 @@ typedef struct {
     int fullscreen;             // GUI_FULLSCREEN: at 0,0, the size of the screen, no frame
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
     int maximized;              // GUI_MAXIMIZE: the work area
+    int tiled;                  // GUI_MANAGE_TILE_* or zero; shares max_* restore box
+    int placement_pending;      // requested geometry, waiting for matching client buffer
     int max_x, max_y, max_w, max_h;             // the window before it
     int minimized;              // not shown, still in the window list
     int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
@@ -195,6 +198,12 @@ void policy_dismiss_children(int i);
 void policy_dismiss_unrelated(int i);       // popups that don't belong to surface i's window
 void policy_fullscreen(int i, int on);
 void policy_maximize(int i, int on);
+int policy_tile(int i, int action);         // 0 or errno, preserves normal geometry
+void policy_restore(int i);                 // leave maximize or tile, not fullscreen
+/* Pure geometry helpers: box includes decorations for preview, contents for resize. */
+gui_rect_t snap_frame(gui_rect_t work, int action);
+gui_rect_t snap_contents(gui_rect_t work, int action, int decorated);
+int snap_target(gui_rect_t work, int x, int y);
 void policy_minimize(int i, int on);
 void policy_remove(int i);                  // the window is destroyed
 void policy_workarea(void);                 // after a panel came, went or changed
@@ -221,6 +230,9 @@ typedef struct {
     int x, y;                   // the pointer
     int buttons;                // held: bit 0 left, 1 right, 2 middle
     int drag, drag_dx, drag_dy; // the window being moved, -1
+    int snap;                   // pending GUI_MANAGE_TILE_* / MAXIMIZE or zero
+    gui_rect_t snap_preview;    // outer frame of the pending placement
+    int drag_start_x, drag_start_y;
     int sizing, size_w, size_h; // the one being resized and its new size so far, -1
     int grab;                   // a button was pressed in this window, -1
     int hover;                  // the pointer is over its contents, -1

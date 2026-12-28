@@ -676,7 +676,11 @@ int gui_show_pointer(gui_window_t *win, int on) { return send_simple(GUI_POINTER
 int gui_minimize(gui_window_t *win) { return send_simple(GUI_MANAGE, 0, win->id, GUI_MANAGE_MINIMIZE); }
 int gui_watch_windows(int on) { return send_simple(GUI_WATCH, 0, 0, on ? 1 : 0); }
 int gui_quit(void) { return send_simple(GUI_QUIT, 0, 0, 0); }
-int gui_manage(uint32_t id, int action) { return send_simple(GUI_MANAGE, 0, id, action); }
+int gui_manage(uint32_t id, int action) {
+    if(action >= GUI_MANAGE_TILE_LEFT && action <= GUI_MANAGE_RESTORE &&
+       !(features & GUI_FEATURE_WINDOW_TILE)) { errno = ENOTSUP; return -1; }
+    return send_simple(GUI_MANAGE, 0, id, action);
+}
 int gui_set_keyboard_layout(int group) { return send_simple(GUI_KEYBOARD, 0, (uint32_t)group, 0); }
 int gui_pending(void) { return q_count; }
 mx_handle_t gui_handle(void) { return sock; }

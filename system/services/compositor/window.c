@@ -141,7 +141,7 @@ int window_drawn(const window_t *w) {
 
 // The resize corner: the frame there and a bit around it, not the contents
 static int at_grip(const window_t *w, int x, int y) {
-    if(!window_resizable(w) || !window_decorated(w) || w->maximized)
+    if(!window_resizable(w) || !window_decorated(w) || w->maximized || w->tiled)
         return 0;
     int right = w->x + w->w + BORDER, bottom = w->y + w->h + BORDER;
     return x >= right - GRIP && x < right + GRIP_OUT && y >= bottom - GRIP && y < bottom + GRIP_OUT &&

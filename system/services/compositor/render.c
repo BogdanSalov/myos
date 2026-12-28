@@ -223,7 +223,7 @@ static void draw_frame(int i) {
         } else
             rect(bx + 4, by + CLOSE_W - 6, CLOSE_W - 8, 2, 0xFFFFFF);       // a line
     }
-    if(window_resizable(w) && !w->maximized)            // marks of the resize corner
+    if(window_resizable(w) && !w->maximized && !w->tiled)            // marks of the resize corner
         for(int d = 0; d < 3; d++) {
             rect(f.x + f.w - BORDER - d * 4, f.y + f.h - BORDER, BORDER, BORDER, RESIZE_MARK);
             rect(f.x + f.w - BORDER, f.y + f.h - BORDER - d * 4, BORDER, BORDER, RESIZE_MARK);
@@ -288,6 +288,10 @@ static void compose_region(gui_rect_t r, int partial) {
         outline(w->x - BORDER, w->y - TITLE_H - BORDER, input.size_w + 2 * BORDER,
                 input.size_h + TITLE_H + 2 * BORDER, 0xFFD040);
     }
+    if(input.snap) {
+        gui_rect_t b = input.snap_preview;
+        outline(b.x, b.y, b.w, b.h, 0x4D8DFF);
+    }
     draw_pointer();
     for(int y = 0; y < r.h; y++)
         memcpy(screen.front + start + (size_t) y * screen.fb.pitch,
@@ -298,7 +302,7 @@ static void compose_region(gui_rect_t r, int partial) {
 // A full screen window with nothing above it goes straight to the screen
 static int compose_fullscreen(void) {
     int top = window_top();
-    if(top < 0 || input.sizing >= 0 || scene_has_children())
+    if(top < 0 || input.sizing >= 0 || input.snap || scene_has_children())
         return 0;
     const window_t *w = &desk.win[top];
     if(!w->fullscreen || !window_opaque(w) || w->front < 0 || w->w != SCREEN_W || w->h != SCREEN_H)

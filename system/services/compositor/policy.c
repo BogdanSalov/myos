@@ -1,6 +1,7 @@
 /* Window management: focus, popups, dialogs, the work area, window states */
 
 #include <string.h>
+#include <errno.h>
 #include <myos.h>
 #include "compositor.h"
 
@@ -13,7 +14,7 @@
 
 static int state_of(const window_t *w) {
     return (w->fullscreen ? GUI_STATE_FULLSCREEN : 0) | (w->maximized ? GUI_STATE_MAXIMIZED : 0) |
-           (w->minimized ? GUI_STATE_MINIMIZED : 0);
+           (w->minimized ? GUI_STATE_MINIMIZED : 0) | (w->tiled ? GUI_STATE_TILED : 0);
 }
 
 static void announce_to(client_t *c, int i) {
@@ -284,16 +285,16 @@ void policy_keep_inside(window_t *w) {
 
 // Where a maximized window goes: its contents inside the work area
 static gui_rect_t max_box(const window_t *w) {
-    gui_rect_t r = desk.work;
-    if(!(w->flags & GUI_FLAG_NODECOR)) {
-        r.x += BORDER;
-        r.y += TITLE_H + BORDER;
-        r.w -= 2 * BORDER;
-        r.h -= TITLE_H + 2 * BORDER;
-    }
-    r.w = clamp_int(r.w, 1, GUI_MAX_W);
-    r.h = clamp_int(r.h, 1, GUI_MAX_H);
-    return r;
+    return snap_contents(desk.work, GUI_MANAGE_MAXIMIZE, !(w->flags & GUI_FLAG_NODECOR));
+}
+
+static gui_rect_t tile_box(const window_t *w, int action) {
+    return snap_contents(desk.work, action, !(w->flags & GUI_FLAG_NODECOR));
+}
+
+static void placement_resize(window_t *w, int width, int height) {
+    w->placement_pending = 1;
+    window_send_resize(w, width, height);
 }
 
 /**
@@ -315,18 +316,20 @@ void policy_workarea(void) {
         a = (gui_rect_t){0, 0, SCREEN_W, SCREEN_H};
     if(memcmp(&a, &desk.work, sizeof(a)) == 0)
         return;
+    /* A pending snap preview used the old work area. Cancel that drag. */
+    if(input.drag >= 0) input_forget_window(input.drag);
     desk.work = a;
     for(int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !window_framed(w))
             continue;
-        if(!w->maximized) {
+        if(!w->maximized && !w->tiled) {
             if(!w->fullscreen)
                 policy_keep_reachable(w);
             policy_announce(i);
             continue;
         }
-        gui_rect_t r = max_box(w);
+        gui_rect_t r = w->tiled ? tile_box(w, w->tiled) : max_box(w);
         if(w->fullscreen) {     // back to this when it leaves the full screen
             w->saved_x = r.x;
             w->saved_y = r.y;
@@ -336,7 +339,7 @@ void policy_workarea(void) {
         }
         w->x = r.x;
         w->y = r.y;
-        window_send_resize(w, r.w, r.h);
+        placement_resize(w, r.w, r.h);
         policy_announce(i);
     }
     damage_all();
@@ -380,7 +383,7 @@ void policy_fullscreen(int i, int on) {
     w->fullscreen = on;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, width, height);
+    placement_resize(w, width, height);
     damage_all();
 }
 
@@ -395,10 +398,13 @@ void policy_maximize(int i, int on) {
     gui_rect_t r;
     policy_dismiss_children(i);
     if(on) {
-        w->max_x = w->x;
-        w->max_y = w->y;
-        w->max_w = w->want_w;
-        w->max_h = w->want_h;
+        if(!w->tiled) {
+            w->max_x = w->x;
+            w->max_y = w->y;
+            w->max_w = w->want_w;
+            w->max_h = w->want_h;
+        }
+        w->tiled = 0;
         r = max_box(w);
     } else
         r = (gui_rect_t){w->max_x, w->max_y, w->max_w, w->max_h};
@@ -407,7 +413,54 @@ void policy_maximize(int i, int on) {
     w->maximized = on;
     input_forget_window(i);
     send_state(i);
-    window_send_resize(w, r.w, r.h);
+    placement_resize(w, r.w, r.h);
+    damage_all();
+}
+
+int policy_tile(int i, int action) {
+    if(action < GUI_MANAGE_TILE_LEFT || action > GUI_MANAGE_TILE_BOTTOM_RIGHT) return EINVAL;
+    if(i < 0 || i >= MAX_WINDOWS) return EINVAL;
+    window_t *w = &desk.win[i];
+    if(!w->used || w->role != GUI_ROLE_WINDOW || !window_resizable(w) ||
+       w->fullscreen || window_modal(i) >= 0) return EPERM;
+    gui_rect_t r = tile_box(w, action);
+    if(r.w < 64 || r.h < 32) return EINVAL;
+    if(w->tiled == action) return 0;
+    policy_dismiss_children(i);
+    if(!w->tiled && !w->maximized) {
+        w->max_x = w->x; w->max_y = w->y;
+        w->max_w = w->want_w; w->max_h = w->want_h;
+    }
+    w->maximized = 0;
+    w->tiled = action;
+    w->x = r.x; w->y = r.y;
+    input_forget_window(i);
+    send_state(i);
+    placement_resize(w, r.w, r.h);
+    damage_all();
+    return 0;
+}
+
+void policy_restore(int i) {
+    window_t *w = &desk.win[i];
+    if(w->fullscreen) return;
+    if(w->maximized) {
+        policy_maximize(i, 0);
+        return;
+    }
+    if(!w->tiled) return;
+    policy_dismiss_children(i);
+    w->x = w->max_x; w->y = w->max_y;
+    w->tiled = 0;
+    /* Reachability must be computed using the restored dimensions rather
+     * than the old front buffer (which remains valid until the next commit). */
+    window_t geometry = *w;
+    geometry.w = w->max_w; geometry.h = w->max_h;
+    policy_keep_reachable(&geometry);
+    w->x = geometry.x; w->y = geometry.y;
+    input_forget_window(i);
+    send_state(i);
+    placement_resize(w, w->max_w, w->max_h);
     damage_all();
 }
 
