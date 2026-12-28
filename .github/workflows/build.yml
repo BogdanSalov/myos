@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/copilot-write-access
+      - drivers/amd-gpu-bootstrap
   workflow_dispatch:
 
 permissions:
