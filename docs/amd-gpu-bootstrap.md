@@ -5,15 +5,22 @@ firmware framebuffer. It runs after PCI enumeration, before userspace, and uses
 the existing PCI matching, MMIO and driver diagnostics infrastructure.
 
 - All AMD display-class functions (vendor 1002, class 03) are reported in the
-  kernel log. The only PCI IDs currently matched are 1002:67df (Polaris10) and
-  1002:67ef (Polaris11). Other AMD GPUs remain unclaimed.
+  kernel log. The matched PCI IDs are 1002:67df (Polaris10), 1002:67ef
+  (Polaris11), and 1002:164c (Lucienne, including Ryzen 5 5500U).
+  Other AMD GPUs remain unclaimed.
 - BAR0 is the CPU-visible VRAM aperture and BAR5 contains MMIO registers. Both
   must be assigned and valid. BAR5 is mapped uncached, not BAR0.
 - By default only the GPU containing the current boot framebuffer is probed.
   The device must already have PCI memory decoding enabled and be in D0 when
-  it exposes a power-management capability. The driver reads CONFIG_MEMSIZE
-  once; on GMC v8 the value is in MiB. Zero and implausible sizes are rejected.
-  The BAR0 size is not assumed to equal total VRAM.
+  it exposes a power-management capability. An ASIC-specific profile selects
+  the register: Polaris uses BIF CONFIG_MEMSIZE (byte offset 0x5428);
+  Lucienne uses SOC15 NBIO RCC_CONFIG_MEMSIZE (byte offset 0x378c).
+  Both report MiB. Zero and implausible sizes are rejected. The BAR0 size is
+  not assumed to equal total VRAM. On Lucienne the reported VRAM is
+  firmware-reserved system RAM (UMA), not dedicated memory or the total
+  amount of system RAM that the GPU could eventually access.
+  If the firmware framebuffer is outside BAR0, the default probe skips the
+  device; use amdgpu=probe only if the GPU is known to be firmware-initialized.
 - Successful probes claim the PCI function and appear in `diag drivers`.
   Failed probes leave the device unclaimed. The driver uses the existing
   lifetime MMIO mapping API (no unmap); it performs no retry loop.
@@ -30,9 +37,12 @@ Existing /dev/fb, console, seatd and compositor paths are unchanged.
 
 1. Boot an existing QEMU configuration without AMD hardware: display and boot
    should be unchanged and no AMD device should be claimed.
-2. Boot on a supported Polaris GPU with UEFI GOP enabled. Check the kernel log
+2. Boot on a supported Polaris or Lucienne GPU with UEFI GOP enabled. Check the kernel log
    for the PCI ID and "bootstrap ready", and inspect `diag drivers` for the
    reported family, VRAM and BAR sizes. Compare VRAM to known hardware.
+   On Ryzen 5 5500U verify family Lucienne, architecture GFX9, integrated=1,
+   memory_model UMA, memsize_register 0x378c and uma_reserved_bytes.
+   Compare the reserved amount with the firmware UMA setting, not total RAM.
 3. Boot the same machine with `amdgpu=off`: the firmware framebuffer must still
    function, and the AMD driver must not claim the device.
 4. An unsupported AMD GPU should only produce an identification log, not MMIO
@@ -42,7 +52,11 @@ Register and ASIC references (Linux AMDGPU, for register definitions only):
 - drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_d.h (CONFIG_MEMSIZE)
 - drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c (VRAM size units)
 - drivers/gpu/drm/amd/amdgpu/amdgpu_device.c (BAR5 register aperture)
-- drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c (Polaris PCI IDs)
+- drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c (Polaris and Lucienne PCI IDs)
+- drivers/gpu/drm/amd/amdgpu/soc15.c (Renoir register base initialization)
+- drivers/gpu/drm/amd/include/vega10_ip_offset.h (NBIO segment 2 base)
+- drivers/gpu/drm/amd/include/asic_reg/nbio/nbio_7_0_offset.h (RCC_CONFIG_MEMSIZE)
+- drivers/gpu/drm/amd/amdgpu/nbio_v7_0.c and gmc_v9_0.c (register read and MiB units)
 
 Next steps: determine the target ASIC, obtain/validate VBIOS, then implement
 generation-specific initialization and firmware handling before enabling DMA
