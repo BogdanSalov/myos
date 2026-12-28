@@ -68,7 +68,12 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_flag(p, "ih_writeback_prepared", gpu->ih.wptr_cpu != NULL);
     prop_flag(p, "gart_active", 0);
-    prop_flag(p, "ih_active", 0);
+    prop_flag(p, "ih_active", __atomic_load_n(&gpu->ih_hw.running, __ATOMIC_ACQUIRE));
+    prop_number(p, "ih_msi_vector", gpu->ih_hw.vector);
+    prop_number(p, "ih_interrupts", __atomic_load_n(&gpu->ih_hw.interrupts, __ATOMIC_RELAXED));
+    prop_number(p, "ih_vectors", __atomic_load_n(&gpu->ih_hw.vectors, __ATOMIC_RELAXED));
+    prop_hex(p, "ih_last_source", __atomic_load_n(&gpu->ih_hw.last_source, __ATOMIC_RELAXED));
+    prop_flag(p, "ih_fault", __atomic_load_n(&gpu->ih_hw.fault, __ATOMIC_ACQUIRE));
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_authenticated", 0);
     prop_flag(p, "hw_state_unsafe", gpu->hw_unsafe);

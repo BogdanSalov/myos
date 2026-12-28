@@ -6,10 +6,10 @@ void amd_ih_hw_inspect(amd_gpu_t *gpu) {
     s->state = AMD_HW_UNAVAILABLE;
     int count = pci_irq_count(gpu->dev);
     s->irq_count = count > 0 ? (unsigned) count : 0;
-    if(amd_soc15_read(gpu, 0x10a0, 0x80, &s->control) < 0 ||
-       amd_soc15_read(gpu, 0x10a0, 0x83, &s->rptr) < 0 ||
-       amd_soc15_read(gpu, 0x10a0, 0x84, &s->wptr) < 0 ||
+    if(amd_soc15_read(gpu, AMD_IH_SEG, AMD_IH_CONTROL, &s->control) < 0 ||
+       amd_soc15_read(gpu, AMD_IH_SEG, AMD_IH_RPTR, &s->rptr) < 0 ||
+       amd_soc15_read(gpu, AMD_IH_SEG, AMD_IH_WPTR, &s->wptr) < 0 ||
        s->control == 0xffffffffU || s->rptr == 0xffffffffU || s->wptr == 0xffffffffU)
         return;
-    s->state = s->control & 0x20001U ? AMD_HW_BUSY : AMD_HW_READY;
+    s->state = s->control & (AMD_IH_INTR | AMD_IH_ENABLE) ? AMD_HW_BUSY : AMD_HW_READY;
 }

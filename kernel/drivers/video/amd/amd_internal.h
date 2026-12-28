@@ -6,6 +6,7 @@
 #include "amd_hw.h"
 #include "amd_psp_queue.h"
 #include "nbio/nbio.h"
+#include "irq/ih_regs.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -96,6 +97,9 @@ enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
                                 const amd_hub_state_t *state);
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 void amd_ih_hw_inspect(amd_gpu_t *gpu);
+int amd_ih_start(amd_gpu_t *gpu);
+void amd_ih_handle(amd_gpu_t *gpu);
+int amd_ih_msi_attach(amd_gpu_t *gpu);
 void amd_hub_apertures(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t *state);
 enum amd_hw_status amd_hub_root_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *plan,

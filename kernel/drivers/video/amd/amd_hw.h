@@ -33,6 +33,12 @@ typedef struct {
     uint32_t control, rptr, wptr;
     unsigned irq_count;
     enum amd_hw_status state;
+    uint8_t vector;
+    uint32_t running, fault, interrupts, vectors, last_source;
+    uint32_t programmed_control;
+    void *dummy_cpu;
+    uint64_t dummy_dma;
+    int start_attempted;
 } amd_ih_hw_t;
 
 typedef struct {
