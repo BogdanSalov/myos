@@ -2,8 +2,9 @@
 
 int amd_memory_discover(amd_gpu_t *gpu) {
     uint32_t mib;
-    if(amd_reg_read(gpu, gpu->asic->memsize_reg, &mib) < 0 ||
-       !mib || mib > AMD_MAX_VRAM_MIB)
+    int r = gpu->asic->integrated ? amd_soc15_read(gpu, 0x0d20U, 0x00c3U, &mib) :
+        amd_reg_read(gpu, gpu->asic->memsize_reg, &mib);
+    if(r < 0 || !mib || mib > AMD_MAX_VRAM_MIB)
         return -1;
     gpu->vram_size = (uint64_t) mib << 20;
     uint64_t aperture = gpu->dev->bar[AMD_VRAM_BAR].size;

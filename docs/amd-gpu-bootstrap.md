@@ -88,3 +88,5 @@ VFCT state, expected IP families, and discovered/remaining blocks.
 Reference layouts: Linux v6.12 atombios.h (VFCT and ATOM ROM header),
 amdgpu_bios.c, amdgpu_ucode.h (common firmware header),
 amdgpu_ucode.c (Renoir firmware selection), sdma_v4_0.c.
+
+Run the host-side parser tests with `sh test/amd-gpu-host-test.sh` (Clang, ASan/UBSan). Tests cover valid and truncated ATOM/VFCT data, PCI matching, firmware bounds and ASIC profiles; they do not exercise real hardware.
