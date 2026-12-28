@@ -5,6 +5,7 @@
 #include <gui_edit.h>
 #include <clipboard.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <input.h>
 #include <gui.h>
 #include <vtscreen.h>
@@ -364,11 +365,111 @@ static int font_test(void) {
     return 0;
 }
 
+static void switch_changed(gui_switch_t *s) { (*(int *)s->data)++; }
+static void segmented_changed(gui_segmented_t *s) { (*(int *)s->data)++; }
+static void stepper_changed(gui_stepper_t *s) { (*(int *)s->data)++; }
+
+static void control_click(gui_widgets_t *tree, int x, int y) {
+    gui_event_t ev = {.type = GUI_BUTTON, .code = BTN_LEFT, .value = 1, .x = x, .y = y};
+    gui_widgets_event(tree, &ev);
+    ev.value = 0;
+    gui_widgets_event(tree, &ev);
+}
+
+static int controls_submit(void *target, const gui_draw_frame_t *frame) {
+    (void)target;
+    return frame->count > 0 ? 0 : -1;
+}
+
+static int extra_controls(void) {
+    gui_window_t win = {.canvas = {.width = 200, .height = 100}};
+    gui_redraw_t damage = {0};
+    gui_widgets_t tree;
+    gui_widgets_init(&tree, &win, &damage);
+    int changes = 0;
+    gui_switch_t s;
+    gui_switch_init(&s, (gui_rect_t){0, 0, 100, 24}, "Wi-Fi", 0, switch_changed, &changes);
+    CHECK(!gui_widget_attach(&tree.root, &s.widget));
+    control_click(&tree, 5, 5);
+    CHECK(s.checked && changes == 1);
+    gui_event_t ev = {.type = GUI_KEY, .code = KC_SPACE, .value = 1};
+    CHECK(gui_widgets_event(&tree, &ev));
+    CHECK(!s.checked && changes == 2);
+    ev.value = 2;
+    CHECK(gui_widgets_event(&tree, &ev) && !s.checked && changes == 2);
+    gui_switch_set(&s, 7);
+    CHECK(s.checked && changes == 2);
+    s.disabled = 1;
+    control_click(&tree, 5, 5);
+    CHECK(s.checked && changes == 2);
+
+    const char *labels[] = {"One", "Two", "Three"};
+    gui_segmented_t segments;
+    gui_segmented_init(&segments, (gui_rect_t){0, 25, 100, 24}, labels, 3, 99,
+                       segmented_changed, &changes);
+    CHECK(segments.selected == 0 && !gui_widget_attach(&tree.root, &segments.widget));
+    control_click(&tree, 33, 30);
+    CHECK(segments.selected == 0 && changes == 2);
+    control_click(&tree, 34, 30);
+    CHECK(segments.selected == 1 && changes == 3);
+    control_click(&tree, 67, 30);
+    CHECK(segments.selected == 2 && changes == 4);
+    ev = (gui_event_t){.type = GUI_KEY, .code = KC_HOME, .value = 1};
+    CHECK(gui_widgets_event(&tree, &ev) && segments.selected == 0 && changes == 5);
+    gui_segmented_set(&segments, 2);
+    gui_segmented_set(&segments, -1);
+    CHECK(segments.selected == 2 && changes == 5);
+    gui_segmented_t empty;
+    gui_segmented_init(&empty, (gui_rect_t){0}, NULL, 4, 0, NULL, NULL);
+    CHECK(empty.count == 0 && empty.selected == -1);
+
+    gui_stepper_t stepper;
+    gui_stepper_init(&stepper, (gui_rect_t){0, 50, 100, 24}, -5, 10, 3, 0,
+                     stepper_changed, &changes);
+    CHECK(!gui_widget_attach(&tree.root, &stepper.widget));
+    control_click(&tree, 99, 55);
+    CHECK(stepper.value == 3 && changes == 6);
+    control_click(&tree, 0, 55);
+    CHECK(stepper.value == 0 && changes == 7);
+    ev = (gui_event_t){.type = GUI_WHEEL, .x = 40, .y = 55, .value = 100};
+    CHECK(gui_widgets_event(&tree, &ev) && stepper.value == 10 && changes == 8);
+    CHECK(gui_widgets_event(&tree, &ev) && changes == 8);
+    ev = (gui_event_t){.type = GUI_KEY, .code = KC_HOME, .value = 1};
+    CHECK(gui_widgets_event(&tree, &ev) && stepper.value == -5 && changes == 9);
+    gui_stepper_set(&stepper, 100);
+    CHECK(stepper.value == 10 && changes == 9);
+    stepper.disabled = 1;
+    control_click(&tree, 0, 55);
+    CHECK(stepper.value == 10 && changes == 9);
+
+    gui_stepper_t wide;
+    gui_stepper_init(&wide, (gui_rect_t){100, 50, 100, 24}, INT_MIN, INT_MAX, INT_MAX, 0,
+                     NULL, NULL);
+    CHECK(!gui_widget_attach(&tree.root, &wide.widget));
+    ev = (gui_event_t){.type = GUI_WHEEL, .x = 150, .y = 55, .value = INT_MIN};
+    CHECK(gui_widgets_event(&tree, &ev) && wide.value == INT_MIN);
+    ev.value = INT_MAX;
+    CHECK(gui_widgets_event(&tree, &ev) && wide.value == INT_MAX);
+    gui_stepper_t fixed;
+    gui_stepper_init(&fixed, (gui_rect_t){0}, 5, 1, 0, -9, NULL, NULL);
+    CHECK(fixed.min == 5 && fixed.max == 5 && fixed.step == 1 && fixed.value == 5);
+
+    static const gui_renderer_ops_t ops = {.submit = controls_submit};
+    gui_renderer_t renderer;
+    gui_renderer_init(&renderer, &ops, NULL);
+    CHECK(!gui_renderer_begin(&renderer, (gui_rect_t){0, 0, 200, 100}));
+    gui_widgets_paint(&tree, &renderer);
+    CHECK(!gui_renderer_end(&renderer));
+    gui_renderer_destroy(&renderer);
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
     if(!rc) rc = regions();
     if(!rc) rc = list_input();
+    if(!rc) rc = extra_controls();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();

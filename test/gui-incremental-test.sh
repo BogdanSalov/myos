@@ -23,7 +23,7 @@ compile() {
         "${includes[@]}" "$@"
 }
 compile test/gui-incremental-test.c lib/libvtscreen/vtscreen.c lib/libinput/keymap.c \
-    lib/libgui/gui_{draw,regions,font,terminal,widget,controls,edit,drag,text_field,redraw,renderer}.c \
+    lib/libgui/gui_{draw,regions,font,terminal,widget,controls,choice,stepper,edit,drag,text_field,redraw,renderer}.c \
     -I"$freetype/include" -DFT2_BUILD_LIBRARY -DFT_CONFIG_MODULES_H="<$tmp/modules.h>" \
     -DTT_CONFIG_OPTION_GPOS_KERNING \
     "$freetype"/src/base/ft{base,bitmap,debug,init,mm,system}.c \
