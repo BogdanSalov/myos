@@ -2,6 +2,7 @@
 #include <string.h>
 #include <gui.h>
 #include <gui_timing.h>
+#include <gui_file_dialog.h>
 #include <libsys.h>
 #include <errno.h>
 
@@ -103,6 +104,28 @@ int main(void) {
     gui_fill(b, 0, 0, 180, 120, 0x503070);
     if(gui_damage(b, 0, 0, 0, 0) < 0 || wait_frame(b) < 0)
         return fail("second window composition");
+
+    /* File dialog constructors use the compositor's real modal surfaces.
+     * The parent owns the dialog lifetime; closing it must also clear watches. */
+    gui_window_t *owner = gui_create("File dialog owner", 320, 200, 0);
+    if(!owner) return fail("create file dialog owner");
+    gui_fill(owner, 0, 0, 320, 200, 0x202830);
+    if(gui_damage(owner, 0, 0, 0, 0) < 0 || wait_frame(owner) < 0)
+        return fail("show file dialog owner");
+    static const gui_file_filter_t filters[] = {{"Text", "*.txt"}};
+    if(gui_open_file(owner, "/", filters, 1, NULL, NULL) < 0 || !gui_file_dialog_is_open())
+        return fail("open modal file chooser");
+    if(gui_select_folder(owner, "/", NULL, NULL) != -1 || errno != EBUSY)
+        return fail("reject concurrent file chooser");
+    gui_file_dialog_close();
+    if(gui_file_dialog_is_open()) return fail("close file chooser");
+    if(gui_save_file(owner, "/", "Test.txt", filters, 1, NULL, NULL) < 0)
+        return fail("open save dialog");
+    gui_file_dialog_close();
+    if(gui_select_folder(owner, "/", NULL, NULL) < 0)
+        return fail("open folder chooser");
+    gui_destroy(owner);
+    if(gui_file_dialog_is_open()) return fail("destroy parent's file chooser");
 
     /* Stress workload: many overlapping windows, repeated movement and resize. */
     enum { BENCH_WINDOWS = 12, BENCH_ROUNDS = 12 };

@@ -91,8 +91,8 @@ int gui_open_file(gui_window_t *, const char *path, const gui_file_filter_t *, i
 int gui_save_file(gui_window_t *, const char *path, const char *name,
                   const gui_file_filter_t *, int count, gui_file_dialog_done_t, void *data);
 int gui_select_folder(gui_window_t *, const char *path, gui_file_dialog_done_t, void *data);
-/* Closes the dialog without calling its callback (e.g. before the program
- * destroys the parent window). */
+/* Closes the dialog without calling its callback. Destroying the parent
+ * through gui_destroy also closes the dialog. */
 void gui_file_dialog_close(void);
 
 #ifdef __cplusplus

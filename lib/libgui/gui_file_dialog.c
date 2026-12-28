@@ -1236,7 +1236,12 @@ int gui_file_dialog_event(const gui_event_t *ev) {
         }
         break;
     default:
-        if(!gui_widgets_event(&dlg.widgets, ev) && ev->type == GUI_KEY) dialog_key(ev);
+        /* Window navigation shortcuts are independent of the focused field. */
+        if(ev->type == GUI_KEY && (ev->mods & INPUT_MOD_ALT) &&
+           !(ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_META)) &&
+           (ev->code == KC_LEFT || ev->code == KC_RIGHT || ev->code == KC_UP))
+            dialog_key(ev);
+        else if(!gui_widgets_event(&dlg.widgets, ev) && ev->type == GUI_KEY) dialog_key(ev);
         break;
     }
     settle();

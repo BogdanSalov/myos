@@ -77,6 +77,14 @@ static void menu_sideways(int dir, void *data) {
     gui_menubar_open(bar, (bar->open + dir + bar->count) % bar->count, 1);
 }
 
+static void menu_activate(int id, void *data) {
+    gui_menubar_t *bar = data;
+    if(!gui_widget_shown(&bar->widget) || !bar->activate) return;
+    /* The command may have become disabled since the popup was opened. */
+    if(bar->state && (bar->state(id, bar->data) & GUI_MENU_DISABLED)) return;
+    bar->activate(id, bar->data);
+}
+
 int gui_menubar_open(gui_menubar_t *bar, int i, int keyboard) {
     gui_widgets_t *tree = bar->widget.tree;
     if(!tree || !gui_widget_shown(&bar->widget) || i < 0 || i >= bar->count) return -1;
@@ -91,7 +99,7 @@ int gui_menubar_open(gui_menubar_t *bar, int i, int keyboard) {
     }
     gui_rect_t t = title_rect(bar, i);
     /* Closes the menu open before, which resets bar->open through menu_closed. */
-    if(gui_menu_open(tree->window, t.x, t.y + t.h, items, n, bar->activate, bar->data) < 0)
+    if(gui_menu_open(tree->window, t.x, t.y + t.h, items, n, menu_activate, bar) < 0)
         return -1;
     bar->open = i;
     damage_title(bar, i);
