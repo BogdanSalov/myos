@@ -2,6 +2,7 @@
 #define MYOS_WEB_H
 #include <stddef.h>
 #include <stdint.h>
+#include <gd_rgba.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +38,7 @@ typedef struct {
 
 typedef struct {
     char *title;
+    gd_rgba_t image;
     web_block_t *blocks;
     size_t count, capacity, text_size;
     int truncated;

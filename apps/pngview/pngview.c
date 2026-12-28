@@ -1,5 +1,5 @@
 /*
- * pngview: a small PNG image viewer (libgui widgets).
+ * pngview: a small image viewer (libgui widgets).
  *
  * pngview [file.png]. appd starts it with the path when a .png is opened in
  * Files, on the desktop or with `open`; from the Start menu it starts empty.
@@ -15,7 +15,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
-#include <image.h>
+#include <gd_rgba.h>
 #include <gui.h>
 #include <gui_app.h>
 #include <gui_controls.h>
@@ -44,8 +44,8 @@ static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
 static gui_label_t status_label;
-static char status[192] = "Open a PNG image with File > Open... (Ctrl+O)";
-static image_t image;
+static char status[192] = "Open a image with File > Open... (Ctrl+O)";
+static gd_rgba_t image;
 static char image_path[PATH_LEN];
 static int fit_mode = 1;
 static int done;
@@ -67,7 +67,7 @@ static void image_status(void) {
     set_status(msg);
 }
 
-static int read_png(const char *path, image_t *out, char *err, size_t errlen) {
+static int read_image(const char *path, gd_rgba_t *out, char *err, size_t errlen) {
     FILE *f = fopen((char *)path, "rb");
     if(!f) {
         snprintf(err, errlen, "Cannot open %s: %s", path, strerror(errno));
@@ -93,10 +93,10 @@ static int read_png(const char *path, image_t *out, char *err, size_t errlen) {
         snprintf(err, errlen, "Cannot read %s", path);
         return -1;
     }
-    int rc = image_decode_png(data, got, out);
+    int rc = gd_rgba_decode(data, got, out);
     free(data);
-    if(rc != IMAGE_OK) {
-        snprintf(err, errlen, "%s: %s", path, image_strerror(rc));
+    if(rc != 0) {
+        snprintf(err, errlen, "%s: %s", path, "unsupported, corrupt or oversized image");
         return -1;
     }
     return 0;
@@ -115,17 +115,17 @@ static int load(const char *path) {
     } else {
         snprintf(full, sizeof(full), "%s", path);
     }
-    image_t next = {0};
-    if(read_png(full, &next, err, sizeof(err)) < 0) {
+    gd_rgba_t next = {0};
+    if(read_image(full, &next, err, sizeof(err)) < 0) {
         set_status(err);
         return -1;
     }
-    image_free(&image);
+    gd_rgba_free(&image);
     image = next;
     snprintf(image_path, sizeof(image_path), "%s", full);
 
     char title[GUI_TITLE_LEN];
-    snprintf(title, sizeof(title), "%s - PNG Viewer", base_name(image_path));
+    snprintf(title, sizeof(title), "%s - Image Viewer", base_name(image_path));
     gui_set_title(win, title);
     image_status();
     gui_redraw_all(&redraw);
@@ -133,7 +133,7 @@ static int load(const char *path) {
 }
 
 static const gui_file_filter_t filters[] = {
-    {"PNG images", "*.png"},
+    {"Images", "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"},
     {"All files", "*"},
 };
 
@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
         printf("pngview: cannot connect to GUI compositor\n");
         return 1;
     }
-    win = gui_create("PNG Viewer", 800, 600, 0);
+    win = gui_create("Image Viewer", 800, 600, 0);
     if(!win) {
         printf("pngview: cannot create window: %s\n", strerror(errno));
         gui_disconnect();
@@ -351,6 +351,6 @@ int main(int argc, char **argv) {
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
-    image_free(&image);
+    gd_rgba_free(&image);
     return result < 0 ? 1 : 0;
 }

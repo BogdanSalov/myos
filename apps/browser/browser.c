@@ -27,6 +27,7 @@ static gui_tabs_t tabs;
 static gui_text_field_t address;
 static gui_button_t back_button, forward_button, reload_button, stop_button, go_button, new_button;
 static gui_list_view_t view;
+static gui_image_t picture;
 static gui_label_t status_label;
 static char address_text[WEB_URL_MAX+1];
 static char status_text[256];
@@ -55,6 +56,7 @@ static const gui_menubar_menu_t menus[] = {
 };
 
 static void status(const char *s) {
+    if(!count) return;
     snprintf(tab()->status, sizeof(tab()->status), "%s", s);
     snprintf(status_text, sizeof(status_text), "%s", tab()->status);
     gui_widget_invalidate(&status_label.widget);
@@ -65,10 +67,13 @@ static int measure(const char *s, int scale, void *ctx) {
 }
 static void update_list(void) {
     browser_tab_t *t = tab();
-    view.row_height = 34*t->zoom;
+    int row_height = 34*t->zoom;
+    int old_count=view.count, old_offset=view.offset, old_selected=view.selected, old_height=view.row_height;
+    view.row_height = row_height;
     gui_list_view_update(&view, (int)t->layout.count, t->offset, t->selected);
     t->offset = view.offset;
-    gui_widget_invalidate(&view.widget);
+    if(old_count!=view.count || old_offset!=view.offset || old_selected!=view.selected || old_height!=row_height)
+        gui_widget_invalidate(&view.widget);
 }
 static void reflow(void) {
     browser_tab_t *t = tab();
@@ -78,6 +83,9 @@ static void reflow(void) {
     if(web_layout(&t->page, width, measure, t, &t->layout)) status("Cannot lay out document");
     t->selected = -1;
     last_width = win->canvas.width;
+    picture.rgba=t->page.image.rgba; picture.width=t->page.image.width; picture.height=t->page.image.height;
+    gui_widget_set_hidden(&picture.widget,!picture.rgba); gui_widget_set_hidden(&view.widget,!!picture.rgba);
+    gui_widget_invalidate(&picture.widget); gui_widget_invalidate(&view.widget);
     update_list();
 }
 static void sync_buttons(void) {
@@ -293,6 +301,9 @@ int main(int argc,char **argv) {
     gui_list_view_init(&view,34,paint_row,select_row);
     view.stripe=BG; view.selection=0xe3eefc; view.scrollbar=1; view.track=0xe8edf3; view.thumb=0x8796a8;
     place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
+    gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
+    place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
+    gui_widget_set_hidden(&picture.widget,1);
     gui_label_init(&status_label,(gui_rect_t){0},status_text,FG);
     place(&status_label.widget,GUI_START(8),GUI_END(-STATUS+4),GUI_END(-8),GUI_END(-2));
     open_tab(NULL);

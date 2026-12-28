@@ -10,7 +10,7 @@
 void web_page_free(web_page_t *p) {
     if(!p) return;
     for(size_t i = 0; i < p->count; i++) { free(p->blocks[i].text); free(p->blocks[i].href); }
-    free(p->blocks); free(p->title); memset(p, 0, sizeof(*p));
+    free(p->blocks); free(p->title); gd_rgba_free(&p->image); memset(p, 0, sizeof(*p));
 }
 
 typedef struct { uint32_t color; int scale; const char *href; } style_t;
@@ -93,7 +93,7 @@ static void walk(parser_t *p, lxb_dom_node_t *n, style_t style, unsigned depth) 
         if(attribute(n, "hidden", &len)) continue;
         style_t inner = style;
         char *href = NULL;
-        int boundary = block(tag) || tag == LXB_TAG_A;
+        int boundary = block(tag) || tag == LXB_TAG_A || tag == LXB_TAG_IMG;
         if(boundary) flush(p);
         if(tag == LXB_TAG_H1 || tag == LXB_TAG_H2) inner.scale = 2;
         if(tag == LXB_TAG_A) {
@@ -107,7 +107,15 @@ static void walk(parser_t *p, lxb_dom_node_t *n, style_t style, unsigned depth) 
         if(tag == LXB_TAG_LI) text(p, "- ", 2, inner);
         if(tag == LXB_TAG_IMG) {
             const char *alt = attribute(n, "alt", &len);
+            size_t src_len=0;
+            const char *src=attribute(n,"src",&src_len);
+            if(src && src_len && src_len<=WEB_URL_MAX && !memchr(src,0,src_len)) {
+                char *raw=strndup(src,src_len);
+                if(raw) { href=web_url(p->base,raw); free(raw); }
+                if(href) { inner.href=href; inner.color=0x1559a1; }
+            }
             if(alt && len) text(p, alt, len, inner);
+            else text(p,"[Image]",7,inner);
         } else if(n->first_child) walk(p, n->first_child, inner, depth+1);
         if(boundary) flush(p);
         /* Never retain a borrowed link past its allocation. */
@@ -126,7 +134,9 @@ int web_parse(const web_response_t *r, web_page_t *out) {
     if(!r || !r->body || r->size > WEB_BODY_MAX) return -1;
     style_t normal = {0x20242b, 1, NULL};
     parser_t p = {.p=out, .base=r->url, .style=normal};
-    if(is_mime(r->mime, "text/plain")) {
+    if(r->mime && !strncasecmp(r->mime,"image/",6)) {
+        if(gd_rgba_decode(r->body,r->size,&out->image)) return -1;
+    } else if(is_mime(r->mime, "text/plain")) {
         const char *s = r->body; size_t pos = 0;
         while(pos < r->size && !p.failed && !out->truncated) {
             size_t end = pos;
