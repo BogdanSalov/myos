@@ -1,0 +1,82 @@
+#include "amd_internal.h"
+#include "core/timeout.h"
+#include <drivers/dma_mem.h>
+
+#define MP0_SEG 0x16000U
+#define MSG_CMD 0x80U
+#define MSG_WPTR 0x83U
+#define MSG_BASE_LO 0x85U
+#define MSG_BASE_HI 0x86U
+#define MSG_SIZE 0x87U
+#define CMD_INIT_GPCOM 0x00020000U
+
+static int read(amd_gpu_t *g,uint32_t reg,uint32_t *out) {
+    return amd_soc15_read(g,MP0_SEG,reg,out)<0 || *out==0xffffffffU ? -1:0;
+}
+static int write_checked(amd_gpu_t *g,uint32_t reg,uint32_t value) {
+    uint32_t actual;
+    return amd_soc15_write(g,MP0_SEG,reg,value)<0 ||
+        read(g,reg,&actual)<0 || actual!=value ? -1:0;
+}
+/* Boot-only explicit experiment. Require a posted secure OS and an empty
+ * ring descriptor. Never issue DESTROY_RINGS, reset, or TMR commands.
+ * GART register readback is not proof of a successful PSP memory access.
+ * Pin every involved buffer on any uncertain post-command outcome. */
+enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
+    if(!g || g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
+       !g->psp_queue.ready || !g->psp_queue.cpu || g->psp_hw.ring_attempted ||
+       g->asic->device!=AMD_DEVICE_LUCIENNE || !amd_pci_accessible(g->dev))
+        return AMD_HW_UNAVAILABLE;
+    amd_psp_hw_inspect(g);
+    amd_psp_hw_t *s=&g->psp_hw;
+    if(s->state!=AMD_HW_READY || !s->ring_empty)return AMD_HW_BUSY;
+    uint64_t off=g->psp_queue.offset;
+    if(!off || (off&(AMD_GPU_PAGE-1)) || off>=g->gart.aperture ||
+       AMD_PSP_QUEUE_BYTES>g->gart.aperture-off)return AMD_HW_UNAVAILABLE;
+    uint64_t va=g->gart_plan.start+off;
+    uint32_t regs[]={MSG_BASE_LO,MSG_BASE_HI,MSG_SIZE};
+    uint32_t vals[]={(uint32_t)va,(uint32_t)(va>>32),AMD_PSP_RING_BYTES};
+    uint32_t actual;
+    /* Do not initialize the PSP with a previously prepared command in the
+     * ring. Only the separate command page remains prepared. */
+    uint8_t *ring=g->psp_queue.cpu;
+    for(unsigned i=0;i<AMD_PSP_RING_BYTES;i++)ring[i]=0;
+    dma_wmb();
+    s->ring_attempted=1;
+    unsigned attempted=0;
+    for(unsigned i=0;i<3;i++){
+        attempted=i+1;
+        if(write_checked(g,regs[i],vals[i])<0)goto rollback;
+    }
+    if(read(g,MSG_WPTR,&actual)<0 || actual ||
+       read(g,MSG_CMD,&actual)<0 || (actual&0x8000ffffU)!=0x80000000U)
+        goto uncertain;
+    if(amd_soc15_write(g,MP0_SEG,MSG_CMD,CMD_INIT_GPCOM)<0)goto uncertain;
+    /* Firmware requires a 20 ms settling interval. Bound by both time
+     * and polling count, with no scheduler dependency. */
+    amd_timeout_t delay=amd_timeout_start(20000000ULL,20000000U);
+    while(amd_timeout_next(&delay))asm volatile("pause");
+    if(amd_now_ns()-delay.start<delay.ns)goto uncertain;
+    amd_timeout_t wait=amd_timeout_start(1000000000ULL,1000000U);
+    while(amd_timeout_next(&wait)){
+        if(read(g,MSG_CMD,&actual)<0)goto uncertain;
+        s->mailbox=actual;
+        if(actual&0x80000000U){
+            if(actual&0xffffU)goto uncertain;
+            if(read(g,MSG_WPTR,&actual)<0 || actual)goto uncertain;
+            s->ring_active=1;s->ring_empty=0;
+            s->ring_lo=vals[0];s->ring_hi=vals[1];s->ring_size=vals[2];
+            return AMD_HW_READY;
+        }
+        asm volatile("pause");
+    }
+    amd_quarantine(g);return AMD_HW_TIMEOUT;
+rollback:
+    while(attempted){
+        if(write_checked(g,regs[--attempted],0)<0)goto uncertain;
+    }
+    return AMD_HW_UNAVAILABLE;
+uncertain:
+    amd_quarantine(g);
+    return AMD_HW_RESTORE_FAILED;
+}

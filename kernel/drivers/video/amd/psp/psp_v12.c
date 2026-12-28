@@ -8,6 +8,7 @@ static int rd(amd_gpu_t *g,uint32_t reg,uint32_t *out) {
 }
 void amd_psp_hw_inspect(amd_gpu_t *g) {
     amd_psp_hw_t *s=&g->psp_hw;
+    if(s->ring_attempted)return; /* keep ownership/activation result intact */
     *s=(amd_psp_hw_t){.state=AMD_HW_UNAVAILABLE};
     if(g->asic->device!=AMD_DEVICE_LUCIENNE || g->hw_unsafe)return;
     if(rd(g,0x63,&s->bootloader)<0 || rd(g,0x80,&s->mailbox)<0 ||

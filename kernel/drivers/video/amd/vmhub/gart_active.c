@@ -63,7 +63,7 @@ failed:
 }
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *g) {
     /* Only callable before any engine can consume our mappings. */
-    if(!g || g->hw_unsafe || !g->gart_active || g->ih_hw.start_attempted)
+    if(!g || g->hw_unsafe || !g->gart_active || g->ih_hw.start_attempted || g->psp_hw.ring_attempted)
         return AMD_HW_UNAVAILABLE;
     return restore(g);
 }
@@ -106,6 +106,7 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
     enum amd_hw_status status=AMD_HW_UNAVAILABLE;
     dma_wmb();
     for(unsigned i=0;i<AMD_HUB_COUNT;i++){
+        status=AMD_HW_UNAVAILABLE;
         const amd_hub_regs_t *h=amd_hubs[i];
         amd_gart_hub_t *s=&g->gart_hubs[i];
         uint32_t r[7],actual;registers(h,r);

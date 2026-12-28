@@ -116,6 +116,7 @@ enum amd_hw_status amd_hub_root_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *plan,
                                   const amd_hub_state_t *state);
 void amd_psp_hw_inspect(amd_gpu_t *gpu);
+enum amd_hw_status amd_psp_ring_start(amd_gpu_t *gpu);
 int amd_ip_discover(amd_gpu_t *gpu);
 void amd_ip_inspect(const amd_gpu_t *gpu, struct props *p);
 int amd_atom_parse(const uint8_t *image, uint32_t size, amd_atom_t *out);
