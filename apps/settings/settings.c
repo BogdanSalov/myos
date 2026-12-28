@@ -11,6 +11,7 @@
 #include <auth.h>
 #include <gui.h>
 #include <gui_controls.h>
+#include <gui_app.h>
 #include <input.h>
 
 #define WIN_W       460
@@ -50,7 +51,8 @@ static gui_label_t current_label, name_label, new_label, again_label;
 static gui_text_field_t current_field, name_field, new_field, again_field;
 static gui_button_t rename_button, password_button;
 static gui_list_view_t list;
-static gui_check_box_t automatic;
+static gui_switch_t automatic;
+static int done;
 static gui_panel_t status_bar;
 static char current[AUTH_PASSWORD_MAX], name[AUTH_NAME_MAX], new_password[AUTH_PASSWORD_MAX], again[AUTH_PASSWORD_MAX];
 static char account_text[AUTH_PATH_MAX + 2 * AUTH_NAME_MAX + 32], status_text[160];
@@ -102,7 +104,7 @@ static void refresh(void) {
     int own = desktop.uid == me.uid;
     int open = desktop.flags & AUTH_USER_NO_PASSWORD;
     gui_widget_set_hidden(&automatic.widget, open || !may_choose() || !(own || me.role == AUTH_ROLE_SYSTEM));
-    automatic.checked = (desktop.flags & AUTH_USER_AUTOMATIC) != 0;
+    gui_switch_set(&automatic, (desktop.flags & AUTH_USER_AUTOMATIC) != 0);
     note.text = !may_choose() ? "Only an admin or root can change this" :
                 open ? "No password: this desktop opens at once" :
                 own || me.role == AUTH_ROLE_SYSTEM ? "" : "The login screen asks for the password, if there is one";
@@ -160,16 +162,15 @@ static void set_desktop(const auth_user_t *u, int without_password) {
 }
 
 static void choose_desktop(int i) {
-    if(may_choose() && i < nusers && users[i].uid != desktop.uid) {
+    if(may_choose() && i >= 0 && i < nusers && users[i].uid != desktop.uid) {
         auth_user_t u = users[i];       // refresh reads them again
         set_desktop(&u, 0);
     }
 }
 
-static void toggle_automatic(void *unused) {
-    (void) unused;
+static void toggle_automatic(gui_switch_t *control) {
     auth_user_t u = desktop;
-    set_desktop(&u, automatic.checked);
+    set_desktop(&u, control->checked);
 }
 
 static void paint_user(gui_renderer_t *r, gui_rect_t row, int i, int selected) {
@@ -234,11 +235,12 @@ static void make_widgets(void) {
     gui_widget_attach(&widgets.root, &list.widget);
     gui_widget_set_bounds(&list.widget, (gui_rect_t){PAD, LIST_Y, WIN_W - 2 * PAD, ROWS * ROW_H});
     y = LIST_Y + ROWS * ROW_H + 8;
-    gui_check_box_init(&automatic, (gui_rect_t){PAD, y, WIN_W - 2 * PAD, 20}, "Open it without asking for the password", 0,
-                       toggle_automatic, NULL);
-    automatic.box = C_PANEL;
+    gui_switch_init(&automatic, (gui_rect_t){PAD, y, WIN_W - 2 * PAD, 20},
+                    "Open it without asking for the password", 0, toggle_automatic, NULL);
+    automatic.off = C_LINE;
+    automatic.on = C_ACCENT;
     automatic.foreground = C_TEXT;
-    automatic.mark = automatic.highlight = C_ACCENT;
+    automatic.focus = C_MUTED;
     gui_widget_attach(&widgets.root, &automatic.widget);
     add_label(&note, PAD, y + 2, WIN_W - 2 * PAD, "", C_MUTED);
 
@@ -247,6 +249,17 @@ static void make_widgets(void) {
     gui_widget_set_bounds(&status_bar.widget, (gui_rect_t){0, WIN_H - STATUS_H, WIN_W, STATUS_H});
     gui_label_init(&status, (gui_rect_t){PAD, 6, WIN_W - 2 * PAD, 16}, status_text, C_MUTED);
     gui_widget_attach(&status_bar.widget, &status.widget);
+}
+
+static void app_event(const gui_event_t *ev, void *data) {
+    (void)data;
+    if(ev->type == GUI_CLOSE) done = 1;
+    else if(ev->type == GUI_FOCUS && ev->value) refresh();
+    else if(ev->type == GUI_WHEEL) {
+        offset = gui_list_scroll((int64_t)offset - ev->value, nusers, ROWS);
+        gui_list_view_update(&list, nusers, offset, list.selected);
+        gui_widget_invalidate(&list.widget);
+    }
 }
 
 int main(void) {
@@ -264,23 +277,19 @@ int main(void) {
     refresh();
     gui_text_field_set_text(&name_field, me.new_name[0] ? me.new_name : me.name);
     gui_widget_focus(&widgets, &name_field.widget);
-    while(1) {
-        gui_redraw_render(&redraw, win, &renderer, paint);
-        gui_event_t ev;
-        int r = gui_event(&ev, -1);
-        if(r < 0 || ev.type == GUI_CLOSE)
-            break;
-        if(r == 0 || gui_widgets_event(&widgets, &ev))
-            continue;
-        if(ev.type == GUI_FOCUS && ev.value)
-            refresh();              // passwd or another window may have changed something
-        else if(ev.type == GUI_WHEEL) {
-            offset = gui_list_scroll((int64_t) offset - ev.value, nusers, ROWS);
-            gui_list_view_update(&list, nusers, offset, list.selected);
-            gui_widget_invalidate(&list.widget);
-        }
-    }
+    gui_app_t app;
+    gui_app_window_t entry = {0};
+    gui_app_init(&app);
+    int result = gui_app_add_window(&app, &entry, &widgets, &renderer, paint,
+                                    app_event, NULL, 0);
+    while(result == 0 && !done)
+        if(gui_app_step(&app, NULL, 0, -1) < 0) result = -1;
+    gui_app_remove_window(&entry);
     clear_passwords();
+    while(widgets.root.children) gui_widget_detach(widgets.root.children);
+    gui_renderer_destroy(&renderer);
+    gui_destroy(win);
     gui_disconnect();
-    return 0;
+    mx_handle_close(auth);
+    return result < 0 ? 1 : 0;
 }

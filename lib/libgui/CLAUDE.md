@@ -22,3 +22,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - `gui_model.h`, `gui_selection.h`: non-owning row model with reset/range notifications, stable-ID single/multiple selection, optional binding to `gui_table_t`. Music Player uses this binding for its playlist.
 
 - `gui_app.h`: non-owning application loop for registered widget windows, frame-driven repaint, optional resize/layout dispatch and native wait items. Text Editor and PNG Viewer use it.
+
+- Applications use the shared switch (Settings), combo (file chooser), flex layout (File Manager toolbar) and split views (Process Monitor), rather than hand-built equivalents.

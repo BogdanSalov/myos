@@ -77,7 +77,9 @@ static struct {
     gui_file_dialog_done_t done;
     void *data;
 
-    gui_button_t back_button, forward_button, up_button, accept_button, cancel_button, type_button;
+    gui_button_t back_button, forward_button, up_button, accept_button, cancel_button;
+    gui_combo_t type_combo;
+    const char *type_labels[MAX_FILTERS];
     gui_text_field_t location, name_field;
     char location_buf[GUI_TEXT_FIELD_MAX + 1], name_buf[GUI_TEXT_FIELD_MAX + 1];
     gui_label_t name_label, type_label, folder_label, message_label;
@@ -883,31 +885,15 @@ static void location_enter(void *data) {
     }
 }
 
-static void type_chosen(int id, void *data) {
-    (void)data;
-    if(id < 0 || id >= dlg.filter_count || id == dlg.filter) return;
-    dlg.filter = id;
-    dlg.type_button.label = dlg.filters[id].label;
-    gui_widget_invalidate(&dlg.type_button.widget);
-    reload();
-}
-
-/* The types in a menu under the button ('&' doubled: no key marks). */
-static void type_action(void *data) {
-    (void)data;
-    gui_menu_item_t items[MAX_FILTERS];
-    static char labels[MAX_FILTERS][2 * sizeof(dlg.filters[0].label)];
-    for(int i = 0; i < dlg.filter_count; i++) {
-        size_t n = 0;
-        for(const char *s = dlg.filters[i].label; *s && n + 2 < sizeof(labels[i]); s++) {
-            if(*s == '&') labels[i][n++] = '&';
-            labels[i][n++] = *s;
-        }
-        labels[i][n] = 0;
-        items[i] = (gui_menu_item_t){labels[i], NULL, i, i == dlg.filter ? GUI_MENU_CHECKED : 0};
+/* The shared combo handles literal labels, keyboard selection and its popup. */
+static void type_changed(gui_combo_t *combo) {
+    int old = dlg.filter;
+    if(combo->selected == old) return;
+    dlg.filter = combo->selected;
+    if(navigate(dlg.folder) < 0) {
+        dlg.filter = old;
+        gui_combo_set(combo, old);
     }
-    gui_rect_t b = gui_widget_window_bounds(&dlg.type_button.widget);
-    gui_menu_open(dlg.win, b.x, b.y + b.h, items, dlg.filter_count, type_chosen, NULL);
 }
 
 static void dialog_key(const gui_event_t *ev) {
@@ -1022,9 +1008,14 @@ static void build(void) {
         gui_label_init(&dlg.type_label, (gui_rect_t){0}, "Type:", C_MUTED);
         attach(&dlg.type_label.widget, (gui_place_t){GUI_START(PAD), GUI_END(row2 + 8),
                                                      GUI_START(PAD + LABEL_W), GUI_END(row2 + 24)});
-        gui_button_init(&dlg.type_button, (gui_rect_t){0}, dlg.filters[dlg.filter].label,
-                        C_BUTTON, C_TEXT, C_ACCENT, type_action, NULL);
-        attach(&dlg.type_button.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
+        for(int i = 0; i < dlg.filter_count; i++) dlg.type_labels[i] = dlg.filters[i].label;
+        gui_combo_init(&dlg.type_combo, (gui_rect_t){0}, dlg.type_labels, dlg.filter_count,
+                        dlg.filter, type_changed, NULL);
+        dlg.type_combo.background = C_BUTTON;
+        dlg.type_combo.foreground = C_TEXT;
+        dlg.type_combo.border = C_LINE;
+        dlg.type_combo.focus = C_ACCENT;
+        attach(&dlg.type_combo.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
                                                       GUI_END(-PAD - BUTTON_W - 10), GUI_END(row2 + BAR_H)});
     }
     gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, 0xFFFFFF,

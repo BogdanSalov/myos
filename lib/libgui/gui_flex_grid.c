@@ -68,7 +68,7 @@ static void flex_layout(gui_flex_t *f) {
     int64_t minima = 0;
     for(int i = 0; i < n; i++) {
         gui_flex_spec_t s = i < f->count ? f->specs[i] : (gui_flex_spec_t){0, -1, 1};
-        int low = min_int(positive(s.min), available);
+        int low = positive(s.min);
         int high = s.max < 0 ? available : min_int(positive(s.max), available);
         if(high < low) high = low;
         slots[i] = (slot_t){low, high, positive(s.weight)};
