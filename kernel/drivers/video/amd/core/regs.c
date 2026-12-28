@@ -2,6 +2,8 @@
 #include <drivers/mmio.h>
 
 int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out) {
+    if(!gpu || !gpu->dev)
+        return -1;
     uint64_t size = gpu->dev->bar[AMD_REG_BAR].size;
     if(!gpu->regs || !out || (offset & 3U) || offset > size ||
        size - offset < sizeof(uint32_t))
@@ -22,6 +24,8 @@ int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t 
     if(base > 0x3fffffffU || reg > 0x3fffffffU - base)
         return -1;
     uint32_t offset = (base + reg) * 4U;
+    if(!gpu || !gpu->dev)
+        return -1;
     uint64_t size = gpu->dev->bar[AMD_REG_BAR].size;
     if(!gpu->regs || offset > size || size - offset < sizeof(uint32_t))
         return -1;

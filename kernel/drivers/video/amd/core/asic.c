@@ -9,7 +9,7 @@ static const amd_asic_t asics[] = {
       .memsize_reg = POLARIS_MEMSIZE },
     { .device = 0x67ef, .family = "Polaris11", .gfx = "GFX8",
       .memsize_reg = POLARIS_MEMSIZE },
-    { .device = 0x164c, .family = "Lucienne", .gfx = "GFX9",
+    { .device = AMD_DEVICE_LUCIENNE, .family = "Lucienne", .gfx = "GFX9",
       .memsize_reg = LUCIENNE_MEMSIZE, .integrated = 1,
       /* Expected IP families from Renoir/Lucienne, not a live IP discovery ROM. */
       .ip_versions = { [AMD_IP_NBIO] = "SOC15", [AMD_IP_GMC] = "9",
@@ -22,12 +22,12 @@ static const amd_asic_t asics[] = {
 const pci_id_t amd_ids[] = {
     {AMD_VENDOR, 0x67df, AMD_DISPLAY_CLASS, PCI_ANY_CLASS, PCI_ANY_CLASS, 1},
     {AMD_VENDOR, 0x67ef, AMD_DISPLAY_CLASS, PCI_ANY_CLASS, PCI_ANY_CLASS, 1},
-    {AMD_VENDOR, 0x164c, AMD_DISPLAY_CLASS, PCI_ANY_CLASS, PCI_ANY_CLASS, 1},
+    {AMD_VENDOR, AMD_DEVICE_LUCIENNE, AMD_DISPLAY_CLASS, PCI_ANY_CLASS, PCI_ANY_CLASS, 1},
     PCI_ID_END,
 };
 
 const amd_asic_t *amd_find_asic(const pci_dev_t *dev) {
-    if(dev->vendor != AMD_VENDOR || dev->class_code != AMD_DISPLAY_CLASS)
+    if(!dev || dev->vendor != AMD_VENDOR || dev->class_code != AMD_DISPLAY_CLASS)
         return NULL;
     for(unsigned i = 0; i < sizeof(asics) / sizeof(asics[0]); i++)
         if(asics[i].device == dev->device)

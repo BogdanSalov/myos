@@ -7,6 +7,7 @@
 #include "amd_psp_queue.h"
 
 #define AMD_VENDOR 0x1002
+#define AMD_DEVICE_LUCIENNE 0x164cU
 #define AMD_DISPLAY_CLASS 0x03
 #define AMD_VRAM_BAR 0
 #define AMD_REG_BAR 5

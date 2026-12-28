@@ -4,7 +4,7 @@
 #define PCI_CAP_PM 0x01U
 
 int amd_memory_bar(const pci_bar_t *bar, uint64_t min_size) {
-    return (bar->type == PCI_BAR_MEM32 || bar->type == PCI_BAR_MEM64) &&
+    return bar && bar->size && (bar->type == PCI_BAR_MEM32 || bar->type == PCI_BAR_MEM64) &&
            bar->addr != 0 && bar->size >= min_size &&
            bar->size - 1 <= ~(uint64_t) 0 - bar->addr;
 }
@@ -15,6 +15,8 @@ static uint16_t config16(pci_dev_t *dev, uint16_t offset) {
 
 /* Do not wake a secondary GPU or enable decoding as a side effect of probing. */
 int amd_pci_accessible(pci_dev_t *dev) {
+    if(!dev)
+        return 0;
     uint16_t command = config16(dev, 0x04);
     if(command == 0xffffU || !(command & PCI_COMMAND_MEMORY))
         return 0;
@@ -26,7 +28,7 @@ int amd_pci_accessible(pci_dev_t *dev) {
 
 /* Test the firmware framebuffer's full physical range without adding addresses. */
 int amd_contains_boot_fb(const pci_bar_t *bar) {
-    if(!screen.mem || !screen.buffer_size || screen.phys < bar->addr)
+    if(!bar || !screen.mem || !screen.buffer_size || screen.phys < bar->addr)
         return 0;
     uint64_t offset = screen.phys - bar->addr;
     return offset < bar->size && screen.buffer_size <= bar->size - offset;

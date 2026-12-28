@@ -1,15 +1,17 @@
 /*
  * AMD GPU core: read-only discovery of firmware-initialized hardware.
- * No GPU writes, PCI power changes, resets, or DMA.
+ * Default probe is read-only; explicit late hardware tests are separate.
  */
 #include "amd_internal.h"
 #include <drivers/amd_gpu.h>
 #include <boot_info.h>
 #include <mm/paging.h>
+#include <mm/kheap.h>
 #include <shared/string.h>
 #include <kmsg.h>
 
-static amd_gpu_t gpus[PCI_MAX_DEVICES];
+static amd_gpu_t *gpus[PCI_MAX_DEVICES];
+static int late_init_done;
 static unsigned gpu_count;
 
 static int amd_probe(pci_dev_t *dev, const pci_id_t *id) {
@@ -39,16 +41,23 @@ static int amd_probe(pci_dev_t *dev, const pci_id_t *id) {
     if(!explicit_probe && !amd_contains_boot_fb(vram))
         goto fail;
 
+    failure = "cannot allocate GPU state";
+    amd_gpu_t *gpu = kmalloc(sizeof(*gpu));
+    if(!gpu)
+        goto fail;
     failure = "cannot map register BAR";
     volatile void *mmio = vmm_map_mmio(regs->addr, regs->size, 0);
-    if(!mmio)
+    if(!mmio) {
+        kfree(gpu);
         goto fail;
-    amd_gpu_t *gpu = &gpus[gpu_count];
+    }
     *gpu = (amd_gpu_t) { .dev = dev, .asic = asic, .regs = mmio };
     failure = "required IP discovery failed (GPU may not be posted)";
-    if(amd_ip_discover(gpu) < 0)
+    if(amd_ip_discover(gpu) < 0) {
+        kfree(gpu); /* MMIO mappings have kernel lifetime. */
         goto fail;
-    gpu_count++;
+    }
+    gpus[gpu_count++] = gpu;
     unsigned mib = (unsigned) (gpu->vram_size >> 20);
     printk(KERN_INFO "amdgpu: %04x:%02x:%02x.%x %s bootstrap ready, "
            "%s %u MiB, BAR0 0x%lx (%lu bytes), BAR5 0x%lx (%lu bytes)\n",
@@ -66,8 +75,8 @@ fail:
 
 static void amd_inspect(pci_dev_t *dev, struct props *p) {
     for(unsigned i = 0; i < gpu_count; i++)
-        if(gpus[i].dev == dev) {
-            amd_inspect_gpu(&gpus[i], p);
+        if(gpus[i]->dev == dev) {
+            amd_inspect_gpu(gpus[i], p);
             return;
         }
 }
@@ -98,16 +107,20 @@ void amd_gpu_init(void) {
 }
 
 void amd_gpu_firmware_init(void) {
-    char arg[8];
-    int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg));
+    if(late_init_done)
+        return;
+    late_init_done = 1;
+    char arg[256];
+    int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
+                  (!arg[0] || strcmp(arg, "1") == 0);
     int test = 0;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) test = 1;
         if(strcmp(arg, "root") == 0) test = 2;
     }
     for(unsigned i = 0; i < gpu_count; i++) {
-        amd_gpu_t *gpu = &gpus[i];
-        if(prepare && gpu->asic->device == 0x164c) {
+        amd_gpu_t *gpu = gpus[i];
+        if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);
             printk(KERN_INFO "amdgpu: %s offline resource preparation: %s\n",
                    gpu->asic->family, ready == 0 ? "ready" : "failed");
