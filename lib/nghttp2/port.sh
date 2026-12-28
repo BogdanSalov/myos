@@ -8,6 +8,12 @@ port_build() {
         die "pkg-config not found: install pkgconf-pkg-config on Fedora (pkg-config on Debian)"
     "$pc" --atleast-pkgconfig-version=0.20 ||
         die "pkg-config 0.20 or newer is required"
+    # The release ships generated Autotools files. Refresh their timestamps
+    # in dependency order in our private source copy, even if an older cache
+    # was unpacked/copied with inconsistent mtimes. No autoreconf is needed.
+    touch "$src/aclocal.m4"
+    touch "$src/configure" "$src/config.h.in"
+    find "$src" -name Makefile.in -type f -exec touch {} +
     mkdir "$work/obj"
     cd "$work/obj"
     logged configure "$src/configure" --build="$(uname -m)-build-linux-gnu" --host="$TRIPLE" \

@@ -177,7 +177,9 @@ if [ ! -d "$result" ]; then
     else
         rm -rf "${work:?}/"
         mkdir -p "$work"
-        cp -R "$(sh tools/fetch.sh sources "$name")" "$src"
+        # Release archives contain generated build files. Preserve their mtimes
+        # so make does not regenerate Autotools files with host-specific versions.
+        cp -pR "$(sh tools/fetch.sh sources "$name")" "$src"
         echo "$built" > "$work/.build-key"
     fi
     mkdir -p "$stage/usr" "$stage/disk"
