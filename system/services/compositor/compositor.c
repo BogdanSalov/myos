@@ -64,6 +64,7 @@
 #include <seat.h>
 #include <myos.h>
 #include "compositor.h"
+#include "scheduler.h"
 
 #define IDLE_MS         500
 #define ERRORS_MAX      100     // failed waits in a row before giving up
@@ -118,9 +119,7 @@ static int accept_clients(mx_handle_t service) {
 // When this window's GUI_FRAME is due: with a composition, or slowly while it
 // is not shown (its program shouldn't draw at full speed for nobody)
 static unsigned long frame_due(const window_t *w, unsigned long last) {
-    if(!window_shown(w)) return w->framed + HIDDEN_FRAME_MS;
-    unsigned long a = last + frame_interval, b = w->framed + frame_interval;
-    return a > b ? a : b;
+    return scheduler_deadline(last, w->framed, frame_interval, window_shown(w));
 }
 
 // ms until draw_frame has something to do, at most limit
@@ -145,11 +144,7 @@ static void draw_frame(unsigned long now) {
         unsigned long start = ticks();
         render_compose();
         unsigned long cost = ticks() - start;
-        if(cost > 33) cost = 33;
-        render_cost = (render_cost * 3 + cost + 3) / 4;
-        frame_interval = render_cost + 2;
-        if(frame_interval < FRAME_MS) frame_interval = FRAME_MS;
-        if(frame_interval > 33) frame_interval = 33;
+        frame_interval = options.optimized ? scheduler_interval(&render_cost, cost) : FRAME_MS;
         composed = start;
     }
     for(int i = 0; i < MAX_WINDOWS; i++) {

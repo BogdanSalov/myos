@@ -137,6 +137,12 @@ static void draw_pointer(void) {
 /* Blend straight alpha into the native framebuffer. XRGB ignores the high byte. */
 static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) {
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
+    const uint32_t *src = w->buf[w->front].pixels;
+    if(n->opaque && !w->transform && n->dst_w == w->w && n->dst_h == w->h) {
+        blit(src + (size_t)(y0-n->origin_y)*w->w + x0-n->origin_x,
+             x1-x0, y1-y0, w->w, x0, y0, 0);
+        return;
+    }
     if(x0 < 0) x0 = 0;
     if(y0 < 0) y0 = 0;
     if(x1 > SCREEN_W) x1 = SCREEN_W;
@@ -148,12 +154,6 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
         if(y1 > clip.y1) y1 = clip.y1;
     }
     if(x0 >= x1 || y0 >= y1) return;
-    const uint32_t *src = w->buf[w->front].pixels;
-    if(n->opaque && !w->transform && n->dst_w == w->w && n->dst_h == w->h) {
-        blit(src + (size_t)(y0-n->origin_y)*w->w + x0-n->origin_x,
-             x1-x0, y1-y0, w->w, x0, y0, 0);
-        return;
-    }
     unsigned opacity = w->opacity_set ? (unsigned)w->opacity : 255;
     for(int y = y0; y < y1; y++) {
         uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;

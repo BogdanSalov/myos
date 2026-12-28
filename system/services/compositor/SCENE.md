@@ -14,8 +14,8 @@ GUI_SCENE_APPLY validates all entries before applying visual state and/or
 buffer commits in a single server dispatch. GUI_SCENE_VISUAL supports opacity
 and, for children, position, destination size and quarter-turn rotation.
 GUI_SCENE_BUFFER switches an attached non-front slot, with a serial for
-GUI_FRAME. The library prepares slots and updates bookkeeping only after
-acceptance. A transaction is limited to four owned surfaces, no duplicates.
+GUI_FRAME. The library uses checked buffer attachment (GUI_BUFFER_CHECKED/READY) and
+updates bookkeeping only after acceptance. A transaction is limited to four owned surfaces, no duplicates.
 No physical vblank guarantee: the reply is acceptance, not presentation.
 New buffer commits require no pending frame on the affected surfaces.
 Renderer dispatch exposes a pre-init backend selector; the software renderer
@@ -24,4 +24,6 @@ of software render cost (16–33 ms) and separate callback pacing, not VSync.
 For child damage and transactions the compositor conservatively invalidates
 the root or full screen. Legacy opaque windows retain clipped damage, scene
 spans and the fullscreen copy shortcut when no child exists.
-Regression tests: test/gui-incremental-test.sh (host ASan/UBSan).
+Regression tests: bash test/compositor-scene-test.sh (host ASan/UBSan),
+also included in test/gui-incremental-test.sh. Baseline renderer preserves
+fixed 16 ms pacing for comparison; optimized renderer adapts to render cost.

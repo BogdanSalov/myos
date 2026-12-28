@@ -373,7 +373,7 @@ int request_scene_apply(client_t *c, const gui_msg_t *m) {
 static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     window_t *w = &desk.win[i];
     if(w->role == GUI_ROLE_SUBSURFACE && m->type != GUI_BUFFER &&
-       m->type != GUI_DAMAGE && m->type != GUI_DESTROY)
+       m->type != GUI_DAMAGE && m->type != GUI_DESTROY && m->type != GUI_BUFFER_CHECKED)
         return EPERM;
     switch(m->type) {
         case GUI_DRAG_START:
@@ -384,6 +384,14 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
             return drag_finish(i, m);
         case GUI_BUFFER:
             return attach(w, m, surface);
+        case GUI_BUFFER_CHECKED: {
+            int err = attach(w, m, surface);
+            if(!err) {
+                gui_msg_t a = {.type=GUI_BUFFER_READY,.value=m->value};
+                window_send(w, &a);
+            }
+            return err;
+        }
         case GUI_DAMAGE:
             return commit(i, m);
         case GUI_MOVE:
@@ -472,7 +480,7 @@ void client_requests(client_t *c) {
         if(st == MX_ERR_SHOULD_WAIT)
             return;
         // Something that isn't our protocol ends the connection
-        int expected = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_CAPTURE ||
+        int expected = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_BUFFER_CHECKED || m.type == GUI_CAPTURE ||
                        m.type == GUI_DRAG_DATA || (m.type == GUI_DRAG_START && bytes == sizeof(m) && m.w > 0);
         if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) expected ||
            (!c->hello && m.type != GUI_HELLO))

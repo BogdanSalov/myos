@@ -482,11 +482,22 @@ int gui_scene_commit(const gui_scene_change_t *changes, int count) {
             v->serial = w->serial + 1;
         }
     }
-    // Attach buffers first, but do not change any visible front until acceptance.
-    for(int n = 0; n < count; n++)
-        if((m.scene_changes[n].flags & GUI_SCENE_BUFFER) &&
-           !win[n]->buf[win[n]->draw].sent && send_slot(win[n], win[n]->draw) < 0)
+    // Attach every participating buffer with an acknowledgement. Legacy
+    // GUI_BUFFER is asynchronous and an earlier failed attachment may have
+    // left a different buffer in that slot. Never commit that stale mapping.
+    for(int n = 0; n < count; n++) {
+        if(!(m.scene_changes[n].flags & GUI_SCENE_BUFFER)) continue;
+        int slot = m.scene_changes[n].slot;
+        uint32_t id = m.scene_changes[n].win;
+        gui_msg_t attach = {.type=GUI_BUFFER_CHECKED,.win=id,.value=slot};
+        if(send_buffer(&attach, &win[n]->buf[slot]) < 0 ||
+           wait_answer(&attach, GUI_BUFFER_CHECKED, GUI_BUFFER_READY) < 0) {
+            gui_window_t *live = gui_window(id);
+            if(live) live->buf[slot].sent = 0;
             return -1;
+        }
+        win[n]->buf[slot].sent = 1;
+    }
     gui_msg_t answer;
     if(send_msg(&m, MX_HANDLE_INVALID) < 0 ||
        wait_answer(&answer, GUI_SCENE_APPLY, GUI_SCENE_APPLIED) < 0)

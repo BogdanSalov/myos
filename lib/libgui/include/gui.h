@@ -197,6 +197,8 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_FLAG_ARGB    4       /* straight alpha: 0xAARRGGBB; default XRGB */
 #define GUI_ROLE_SUBSURFACE 5  /* visual-only child; coordinates in parent destination */
 #define GUI_SCENE_APPLY 43     /* code = count; scene_changes; no handles */
+#define GUI_BUFFER_CHECKED 45 /* GUI_BUFFER with synchronous GUI_BUFFER_READY */
+#define GUI_BUFFER_READY 46
 #define GUI_SCENE_APPLIED 44  /* transaction accepted; not presentation feedback */
 #define GUI_SCENE_MAX 4
 #define GUI_SCENE_VISUAL 1

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
+#include "../system/services/compositor/scheduler.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
 client_t clients[MAX_CLIENTS];
@@ -186,7 +187,22 @@ static int random_steps(int steps) {
     return 0;
 }
 
+static int pacing(void) {
+    unsigned long cost=0;
+    if(scheduler_interval(&cost,1)!=16) return __LINE__;
+    for(int n=0;n<30;n++) scheduler_interval(&cost,1000);
+    if(scheduler_interval(&cost,1000)!=33) return __LINE__;
+    for(int n=0;n<30;n++) scheduler_interval(&cost,1);
+    if(scheduler_interval(&cost,1)!=16) return __LINE__;
+    if(scheduler_deadline(100,110,16,1)!=126 ||
+       scheduler_deadline(110,100,16,1)!=126 ||
+       scheduler_deadline(100,110,16,0)!=360) return __LINE__;
+    return 0;
+}
+
 int main(void) {
+    int pace = pacing();
+    if(pace) return pace;
     screen.fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,
                             .red_pos=16, .green_pos=8, .red_size=8, .green_size=8, .blue_size=8};
     screen.fast32 = 1;
