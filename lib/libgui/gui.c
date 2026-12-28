@@ -609,7 +609,7 @@ mx_handle_t gui_handle(void) { return sock; }
 
 /* Wait on the GUI channel, internal service notifications and application
  * handles together. Queued events must not be hidden by a blocking wait. */
-int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, int *gui_ready) {
+int gui_wait_sources_for(mx_wait_item_t *sources, uint32_t count, mx_duration_t timeout, int *gui_ready) {
     if(!gui_ready || count > MX_WAIT_MANY_MAX - 2 || (count && !sources))
         return fail(MX_ERR_INVALID_ARGS);
     *gui_ready = 0;
@@ -629,7 +629,7 @@ int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, in
         items[first + i] = sources[i];
     }
     mx_status_t st = mx_object_wait_many(items, first + count,
-        q_count ? 0 : timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms));
+        q_count ? 0 : timeout < 0 ? MX_TIME_INFINITE : timeout);
     if(st != MX_OK && st != MX_ERR_TIMED_OUT && st != MX_ERR_INTERRUPTED)
         return fail(st);
     *gui_ready = q_count != 0;
@@ -643,6 +643,10 @@ int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, in
         }
     }
     return ready;
+}
+
+int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, int *gui_ready) {
+    return gui_wait_sources_for(sources, count, timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms), gui_ready);
 }
 
 static int next_event(gui_event_t *ev, int timeout_ms) {

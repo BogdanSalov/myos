@@ -524,11 +524,12 @@ static void refresh_watched_folder(void) {
     gui_widget_invalidate(&dlg.files);
 }
 
-static void reload(void) {
+static int reload(void) {
     char keep[256] = "";
     if(dlg.selected >= 0 && dlg.selected < dlg.count)
         snprintf(keep, sizeof(keep), "%s", dlg.entries[dlg.selected].name);
-    if(navigate(dlg.folder) == 0 && keep[0]) {
+    if(navigate(dlg.folder) < 0) return -1;
+    if(keep[0]) {
         int i = find_entry(keep);
         if(i >= 0) {
             dlg.selected = i;
@@ -536,6 +537,7 @@ static void reload(void) {
             update_folder_text();
         }
     }
+    return 0;
 }
 
 static void go_up(void) {
@@ -890,7 +892,7 @@ static void type_changed(gui_combo_t *combo) {
     int old = dlg.filter;
     if(combo->selected == old) return;
     dlg.filter = combo->selected;
-    if(navigate(dlg.folder) < 0) {
+    if(reload() < 0) {
         dlg.filter = old;
         gui_combo_set(combo, old);
     }

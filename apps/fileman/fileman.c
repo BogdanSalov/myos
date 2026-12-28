@@ -1112,20 +1112,19 @@ static void child_ended(int sig) {
 /* gui_event that also returns (0) when there is news. timeout_ms < 0: no limit */
 static int next_event(gui_event_t *ev, int timeout_ms) {
     if(!gui_pending()) {
-        mx_wait_item_t items[] = {
-            {gui_handle(), MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED, 0, 0},
-            {news, NEWS_MOUNTS | NEWS_CHILD, 0, 0},
-        };
+        mx_wait_item_t item = {news, NEWS_MOUNTS | NEWS_CHILD, 0, 0};
         if(may_reload()) {
             unsigned long age = ticks() - folder_time;
             mx_signals_t now = 0;
             mx_object_wait_one(news, NEWS_FOLDER, 0, &now);
             if(age >= RELOAD_PAUSE_MS || !(now & NEWS_FOLDER))
-                items[1].waitfor |= NEWS_FOLDER;
+                item.waitfor |= NEWS_FOLDER;
             else if(timeout_ms < 0 || timeout_ms > (int)(RELOAD_PAUSE_MS - age))
                 timeout_ms = (int)(RELOAD_PAUSE_MS - age);
         }
-        mx_object_wait_many(items, 2, timeout_ms < 0 ? MX_TIME_INFINITE : MX_MSEC(timeout_ms));
+        int gui_ready;
+        if(gui_wait_sources(&item, 1, timeout_ms, &gui_ready) < 0) return -1;
+        if(!gui_ready) return 0;
     }
     return gui_event(ev, 0);
 }

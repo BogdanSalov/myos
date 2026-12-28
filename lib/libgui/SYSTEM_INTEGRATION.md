@@ -57,3 +57,5 @@ presentation feedback with timestamps and explicit compositor transactions
 need separate service/protocol support. Do not emulate their guarantees
 inside the widget library. The current timing helpers are opt-in and do not
 migrate existing application event loops automatically.
+
+The native-duration variant `gui_wait_sources_for` preserves sub-millisecond video deadlines while including internal file chooser notifications. Music Player and Video Player now use it for their worker/service waits. File Manager uses the millisecond wrapper while retaining folder-change coalescing.

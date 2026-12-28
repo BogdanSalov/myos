@@ -286,6 +286,8 @@ mx_handle_t gui_handle(void);
  * signal using the native object API. 0: timeout/interruption; -1: errno.
  * Single-threaded event-loop API; never transfers or closes caller handles. */
 int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, int *gui_ready);
+/* Same wait with a native nanosecond duration, e.g. a video frame deadline. */
+int gui_wait_sources_for(mx_wait_item_t *sources, uint32_t count, mx_duration_t timeout, int *gui_ready);
 
 /* Drag and drop, as the protocol above has it. Programs start with gui_drag.h; the
  * widgets with text need no code for it. */
