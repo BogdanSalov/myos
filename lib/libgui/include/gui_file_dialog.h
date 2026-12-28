@@ -25,7 +25,9 @@ extern "C" {
  *
  * The program passes every event to gui_file_dialog_event() first (before
  * gui_menubar_event or gui_menu_event) and skips the ones it used. The
- * dialog draws itself; the program's loop goes on as usual (redraws, resizes
+ * dialog draws itself; mount and directory changes wake gui_event/
+ * gui_wait_sources when the underlying object supports notifications. The
+ * program's loop goes on as usual (redraws, resizes
  * of its own window). One dialog per process. The callback runs after the
  * dialog has closed, so it may open another one.
  *

@@ -12,8 +12,8 @@ compositor, not a hardware driver or a privileged graphics service.
 | Drag and drop | VMO transfer with READ/DUPLICATE rights for the compositor's snapshot; destination receives read/map rights. The protocol retains ownership until finish. |
 | Fonts | fontd via libfontclient, read-only mapped VMO font data and local FreeType rasterization/cache. No application-specific font directory scanner. |
 | Clipboard | clipd via libclipboard; editing widgets share the same service. |
-| File places | Native mount query and event subscription; the modal dialog refreshes its places list when notified. Directory contents still use VFS/POSIX and explicit refresh. |
-| Timers and other native objects | gui_wait_sources multiplexes the channel, library mount notification and borrowed application wait items. gui_timing schedules one-shot native timers from animation/tooltip deadlines. |
+| File places | Native mount query and event subscription; file dialogs subscribe to MX_SIGNAL_CHANGED on an open directory handle before enumerating it. Filesystems without notifications retain explicit F5 refresh. The listing itself uses VFS/POSIX. |
+| Timers and other native objects | gui_wait_sources multiplexes the channel, library mount/directory notification and borrowed application wait items. gui_timing schedules one-shot native timers from animation/tooltip deadlines. |
 | Theme and style | Client-side palette/overrides; no global theme service exists in this baseline. |
 
 ## Event loop example

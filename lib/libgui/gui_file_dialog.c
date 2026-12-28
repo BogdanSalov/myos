@@ -67,7 +67,7 @@ enum { FINISH_NONE, FINISH_ACCEPT, FINISH_CANCEL };
 
 static struct {
     gui_window_t *win;
-    mx_handle_t mount_watch;
+    mx_handle_t mount_watch, folder_watch;
     gui_redraw_t redraw;
     gui_renderer_t renderer;
     gui_widgets_t widgets;
@@ -250,14 +250,34 @@ static int wanted(const char *name, int dir) {
 }
 
 /* Reads path into a new list: -errno on failure (the old list stays). */
-static int read_folder(const char *path, entry_t **out, int *count, int *truncated) {
+/* Subscribe before enumerating so a concurrent directory change is not
+ * lost. Keep the previous subscription until the new listing succeeds. */
+static mx_handle_t follow_folder(DIR *dir) {
+    mx_handle_t folder = MX_HANDLE_INVALID;
+    if(dlg.mount_watch != MX_HANDLE_INVALID &&
+       mx_handle_from_fd(dirfd(dir), MX_RIGHT_WAIT, &folder) == MX_OK &&
+       mx_event_subscribe(dlg.mount_watch, folder, MX_SIGNAL_CHANGED, MX_SIGNAL_USER0) != MX_OK) {
+        mx_handle_close(folder);
+        folder = MX_HANDLE_INVALID;
+    }
+    return folder;
+}
+
+static int read_folder(const char *path, entry_t **out, int *count, int *truncated,
+                       mx_handle_t *watch) {
+    *watch = MX_HANDLE_INVALID;
     DIR *dir = opendir(path);
     if(!dir) return errno ? -errno : -ENOENT;
+    mx_handle_t folder = follow_folder(dir);
+    int error = 0;
     entry_t *e = NULL;
     int n = 0, cap = 0;
     *truncated = 0;
     struct dirent *de;
-    while((de = readdir(dir)) != NULL) {
+    for(;;) {
+        errno = 0;
+        de = readdir(dir);
+        if(!de) { error = errno; break; }
         if(!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         char full[PATH_LEN];
         struct stat st;
@@ -271,24 +291,31 @@ static int read_folder(const char *path, entry_t **out, int *count, int *truncat
         if(n == cap) {
             int next = cap ? cap * 2 : 64;
             entry_t *bigger = realloc(e, (size_t)next * sizeof(*e));
-            if(!bigger) break;
+            if(!bigger) { error = ENOMEM; break; }
             e = bigger;
             cap = next;
         }
         size_t len = strlen(de->d_name);
         char *name = malloc(len + 1);
-        if(!name) break;
+        if(!name) { error = ENOMEM; break; }
         memcpy(name, de->d_name, (int)len + 1);
         e[n++] = (entry_t){name, d || !have ? 0 : (unsigned long)st.st_size, d};
     }
     closedir(dir);
-    if(n > 1) {
+    if(!error && n > 1) {
         entry_t *tmp = malloc((size_t)n * sizeof(*tmp));
-        if(tmp) {
+        if(!tmp) error = ENOMEM;
+        else {
             sort(e, tmp, n);
             free(tmp);
         }
     }
+    if(error) {
+        mx_handle_close(folder);
+        free_entries(e, n);
+        return -error;
+    }
+    *watch = folder;
     *out = e;
     *count = n;
     return 0;
@@ -352,14 +379,15 @@ mx_handle_t gui_file_dialog_watch_handle(void) {
 }
 
 void gui_file_dialog_stop_watch(void) {
+    mx_handle_close(dlg.folder_watch);
     mx_handle_close(dlg.mount_watch);
-    dlg.mount_watch = MX_HANDLE_INVALID;
+    dlg.folder_watch = dlg.mount_watch = MX_HANDLE_INVALID;
 }
 
 static void start_mount_watch(void) {
-    if(mx_event_create(0, &dlg.mount_watch) != MX_OK ||
-       gui_files_watch_mounts(dlg.mount_watch, MX_SIGNAL_SIGNALED) != MX_OK)
-        gui_file_dialog_stop_watch();
+    if(mx_event_create(0, &dlg.mount_watch) == MX_OK)
+        gui_files_watch_mounts(dlg.mount_watch, MX_SIGNAL_SIGNALED);
+    /* A missing mount subscription must not disable directory notifications. */
 }
 
 static void update_places(void) {
@@ -370,31 +398,42 @@ static void update_places(void) {
     gui_widget_invalidate(&dlg.places.widget);
 }
 
-/* Clear before querying so a mount change during the query is not lost. */
+static void refresh_watched_folder(void);
+
+/* Clear only the observed bits before querying. Changes during the query
+ * remain signaled for the next iteration. */
 int gui_file_dialog_service_watch(void) {
     if(!dlg.win || dlg.mount_watch == MX_HANDLE_INVALID) return 0;
-    mx_status_t st = mx_object_wait_one(dlg.mount_watch, MX_SIGNAL_SIGNALED, 0, NULL);
+    mx_signals_t observed = 0;
+    mx_status_t st = mx_object_wait_one(dlg.mount_watch, GUI_FILE_WATCH_SIGNALS, 0, &observed);
     if(st == MX_ERR_TIMED_OUT || st == MX_ERR_INTERRUPTED) return 0;
-    if(st != MX_OK || mx_object_signal(dlg.mount_watch, MX_SIGNAL_SIGNALED, 0) != MX_OK) {
+    mx_signals_t pending = observed & GUI_FILE_WATCH_SIGNALS;
+    if(st != MX_OK || mx_object_signal(dlg.mount_watch, pending, 0) != MX_OK) {
         gui_file_dialog_stop_watch();
         return 0;
     }
-    dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
-    update_places();
-    return 1;
+    if(pending & MX_SIGNAL_SIGNALED) {
+        dlg.place_count = gui_files_places(dlg.place, GUI_FILES_PLACES);
+        update_places();
+    }
+    if(pending && dlg.folder[0]) refresh_watched_folder();
+    return pending != 0;
 }
 
 /* Show folder path (absolute, normalized): 0, or -1 with a message. */
 static int navigate(const char *path) {
     entry_t *entries = NULL;
     int count = 0, truncated = 0;
-    int r = read_folder(path, &entries, &count, &truncated);
+    mx_handle_t watch;
+    int r = read_folder(path, &entries, &count, &truncated, &watch);
     if(r < 0) {
         char msg[sizeof(dlg.message)];
         snprintf(msg, sizeof(msg), "Cannot open %s: %s", path, strerror(-r));
         set_message(msg);
         return -1;
     }
+    mx_handle_close(dlg.folder_watch);
+    dlg.folder_watch = watch;
     free_entries(dlg.entries, dlg.count);
     dlg.entries = entries;
     dlg.count = count;
@@ -416,6 +455,46 @@ static int navigate(const char *path) {
     update_places();
     gui_widget_invalidate(&dlg.files);
     return 0;
+}
+
+/* A notification must not overwrite the path or filename the user is typing.
+ * Preserve selection by name and scroll position, but cancel overwrite
+ * confirmation since the directory contents may have changed. */
+static void refresh_watched_folder(void) {
+    entry_t *entries = NULL;
+    int count = 0, truncated = 0;
+    mx_handle_t watch;
+    int result = read_folder(dlg.folder, &entries, &count, &truncated, &watch);
+    if(result < 0) {
+        char msg[sizeof(dlg.message)];
+        snprintf(msg, sizeof(msg), "Cannot refresh folder: %s", strerror(-result));
+        set_message(msg);
+        dlg.confirm[0] = 0;
+        return;
+    }
+    char *selected = dlg.selected >= 0 && dlg.selected < dlg.count ?
+                     dlg.entries[dlg.selected].name : NULL;
+    int next = -1;
+    if(selected)
+        for(int i = 0; i < count; i++)
+            if(!strcmp(entries[i].name, selected)) { next = i; break; }
+    mx_handle_close(dlg.folder_watch);
+    dlg.folder_watch = watch;
+    free_entries(dlg.entries, dlg.count);
+    dlg.entries = entries;
+    dlg.count = count;
+    dlg.truncated = truncated;
+    dlg.selected = next;
+    dlg.offset = gui_list_scroll(dlg.offset, count, visible_rows());
+    dlg.last_click = -1;
+    dlg.confirm[0] = 0;
+    if(truncated) {
+        char msg[sizeof(dlg.message)];
+        snprintf(msg, sizeof(msg), "Only the first %d entries are shown.", MAX_ENTRIES);
+        set_message(msg);
+    } else set_message(NULL);
+    update_folder_text();
+    gui_widget_invalidate(&dlg.files);
 }
 
 static void reload(void) {

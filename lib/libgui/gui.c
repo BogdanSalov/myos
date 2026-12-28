@@ -619,7 +619,7 @@ int gui_wait_sources(mx_wait_item_t *sources, uint32_t count, int timeout_ms, in
     mx_handle_t watch = gui_file_dialog_watch_handle();
     uint32_t first = 1;
     if(watch != MX_HANDLE_INVALID)
-        items[first++] = (mx_wait_item_t){.handle = watch, .waitfor = MX_SIGNAL_SIGNALED};
+        items[first++] = (mx_wait_item_t){.handle = watch, .waitfor = GUI_FILE_WATCH_SIGNALS};
     for(uint32_t i = 0; i < count; i++) {
         sources[i].pending = 0;
         if(sources[i].flags || !sources[i].waitfor || sources[i].handle == sock ||
