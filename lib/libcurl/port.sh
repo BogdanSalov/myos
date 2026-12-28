@@ -3,6 +3,8 @@
 licenses=COPYING
 
 port_build() {
+    # A host environment must not supply an implicit runtime library path.
+    unset LD_RUN_PATH
     mkdir "$work/obj"
     cd "$work/obj"
     # --build: configure must not take MyOS for this machine and start what it compiles
@@ -15,6 +17,13 @@ port_build() {
         --without-libgsasl --without-libssh2 --without-libssh --with-nghttp2="$sdk" --without-ngtcp2 \
         --without-nghttp3 --without-quiche --disable-ldap --disable-ldaps --disable-ipv6 \
         --enable-threaded-resolver --enable-websockets
+    # Libtool hardcodes dependency library directories into linked programs
+    # (including SDK paths from installed .la files). MyOS resolves SONAMEs
+    # through its own loader; neither build paths nor /usr/lib belong in ELF
+    # RPATH/RUNPATH. Change only the generated private libtool script.
+    sed -i -e 's/^hardcode_libdir_flag_spec=.*/hardcode_libdir_flag_spec=""/' \
+        -e 's/^hardcode_libdir_flag_spec_ld=.*/hardcode_libdir_flag_spec_ld=""/' \
+        -e 's/^runpath_var=.*/runpath_var=""/' libtool
     logged make submake CURL_LDFLAGS_BIN=-pie
     logged install submake install DESTDIR="$stage"
     check_needed "$stage/usr/lib/libcurl.so.4" libmbedtls.so libz.so.1 libnghttp2.so.14 libbrotlidec.so.1 libzstd.so.1
