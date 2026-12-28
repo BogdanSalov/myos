@@ -122,6 +122,11 @@ void gui_render_text(gui_renderer_t *renderer, int x, int y, int width,
     record_text(renderer, GUI_DRAW_TEXT_ELLIPSIZED, x, y, width, text, color, scale);
 }
 
+void gui_render_text_shaped(gui_renderer_t *r,int x,int y,int width,
+                            const char *text,uint32_t color,int scale) {
+    record_text(r,GUI_DRAW_TEXT_SHAPED,x,y,width,text,color,scale);
+}
+
 static void record_image(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t dst,
                          const uint8_t *rgba, const uint32_t *pixels, uint32_t stride,
                          gui_rect_t source) {

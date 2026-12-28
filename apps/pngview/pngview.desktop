@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=PNG Viewer
+Name=Image Viewer
 Exec=/apps/pngview/pngview
 Icon=image-x-generic
 Categories=Graphics;Viewer;
 X-MyOS-Windowed=true
-X-MyOS-Extensions=png;
+X-MyOS-Extensions=png;jpg;jpeg;webp;gif;bmp;

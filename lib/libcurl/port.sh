@@ -1,5 +1,5 @@
 # tools/port.sh: curl and libcurl. Left out is what MyOS has no library for (HTTP/3,
-# SSH, LDAP, public suffixes, Brotli and Zstandard) or no network (IPv6)
+# SSH, LDAP, public suffixes) or no network (IPv6)
 licenses=COPYING
 
 port_build() {
@@ -11,13 +11,13 @@ port_build() {
         CFLAGS="$CFLAGS" CPPFLAGS="$CPPFLAGS" LDFLAGS="$LDFLAGS" LIBS= \
         --prefix=/usr --disable-docs --disable-manual \
         --with-mbedtls --with-zlib --with-ca-bundle=/config/ssl/ca-certificates.pem --without-ca-path \
-        --without-brotli --without-zstd --without-libpsl --without-libidn2 --without-gssapi \
+        --with-brotli="$sdk" --with-zstd="$sdk" --without-libpsl --without-libidn2 --without-gssapi \
         --without-libgsasl --without-libssh2 --without-libssh --with-nghttp2="$sdk" --without-ngtcp2 \
         --without-nghttp3 --without-quiche --disable-ldap --disable-ldaps --disable-ipv6 \
         --enable-threaded-resolver --enable-websockets
     logged make submake CURL_LDFLAGS_BIN=-pie
     logged install submake install DESTDIR="$stage"
-    check_needed "$stage/usr/lib/libcurl.so.4" libmbedtls.so libz.so.1 libnghttp2.so.14
+    check_needed "$stage/usr/lib/libcurl.so.4" libmbedtls.so libz.so.1 libnghttp2.so.14 libbrotlidec.so.1 libzstd.so.1
     check_needed "$stage/usr/bin/curl" libcurl.so.4
     mkdir -p "$stage/disk/system/bin"
     mv "$stage/usr/bin/curl" "$stage/disk/system/bin/"

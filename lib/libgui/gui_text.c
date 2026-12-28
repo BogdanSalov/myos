@@ -202,3 +202,31 @@ int gui_canvas_text_ellipsized(gui_canvas_t *canvas, int x, int y, int max_width
     if(line != local) free(line);
     return pen;
 }
+
+gui_font_t *gui_font_load_match(mx_handle_t registry,const char *family,unsigned weight,
+                               int italic,const uint32_t *required,size_t count,uint32_t pixel_size) {
+    font_client_t client={MX_HANDLE_INVALID}; mx_handle_t vmo=MX_HANDLE_INVALID;
+    if(!pixel_size || font_connect(registry,&client)!=MX_OK) return NULL;
+    mx_status_t st=font_match(&client,family,weight,italic,required,count,&vmo,NULL);
+    font_disconnect(&client);
+    if(st!=MX_OK) return NULL;
+    gui_font_t *font=NULL;
+    int result=gui_font_create_from_vmo(&font,vmo,pixel_size);
+    mx_handle_close(vmo);
+    return result==GUI_FONT_OK?font:NULL;
+}
+int gui_text_width_shaped(const char *text,int scale) {
+    if(!text || !load_system_font() || gui_font_set_size(system_font,text_pixel_size(scale))!=GUI_FONT_OK)
+        return 0;
+    int width=gui_font_width_shaped(system_font,text);
+    return width<0?gui_font_width(system_font,text):width;
+}
+int gui_canvas_text_shaped(gui_canvas_t *canvas,int x,int y,int width,const char *text,uint32_t color,int scale) {
+    int size=text_pixel_size(scale);
+    if(!canvas || !text || width<=0 || !load_system_font() ||
+       y>INT_MAX-size || gui_font_set_size(system_font,size)!=GUI_FONT_OK ||
+       gui_canvas_clip_push(canvas,x,y,width,text_box_height(size))<0) return x;
+    int result=gui_font_draw_shaped(system_font,canvas,x,y+size,text,color);
+    gui_canvas_clip_pop(canvas);
+    return result<0?x:result;
+}

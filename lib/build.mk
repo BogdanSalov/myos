@@ -1,9 +1,8 @@
 # The sources of other people's libraries: downloaded before the rules below look for
 # their files, when external/ doesn't have the versions of third_party/sources.cfg
 include lib/libcxx/compiler.mk
-# Libraries for a browser engine (with zstd). No program of MyOS uses them yet, so like
-# FFmpeg they are built only by `make browser-deps`; after that every image has them
-BROWSER_LIBS := sqlite brotli libjpeg-turbo libwebp $(if $(CXX_FOUND),fast_float zmij simdutf)
+# Optional browser-engine dependencies; the native browser and curl use the always-built ports below.
+BROWSER_LIBS := sqlite $(if $(CXX_FOUND),fast_float zmij simdutf)
 BROWSER_ON := $(if $(filter browser-deps,$(MAKECMDGOALS))$(wildcard external/sqlite/built-*),$(BROWSER_LIBS))
 # The native compiler is optional, like the browser ports. Once built, it is staged
 # again on subsequent image/USB builds, including after make clean.
@@ -14,7 +13,7 @@ $(error Native Clang needs a host Clang >= $(CXX_MIN_CLANG) and libc++)
 endif
 endif
 THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
-	nghttp2 curl git bzip2 xz zstd libarchive $(BROWSER_ON) $(CLANG_ON)
+	nghttp2 curl git bzip2 xz zstd libarchive brotli libjpeg-turbo libwebp libgd lexbor $(if $(CXX_FOUND),harfbuzz) $(BROWSER_ON) $(CLANG_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -39,10 +38,10 @@ $(THIRD_PARTY_STAMP) $(BROWSER_STAMP) $(CLANG_SOURCE_STAMP): FORCE
 LIB_RULES_FIRST := lib/compiler-rt/build.mk lib/musl/build.mk lib/libz/build.mk lib/libpng/build.mk \
 	lib/libfreetype/build.mk lib/libcxx/build.mk lib/libtls/build.mk
 include $(LIB_RULES_FIRST) lib/ports.mk
-BROWSER_OFF := $(filter-out $(BROWSER_ON),sqlite brotli libjpeg-turbo libwebp fast_float zmij simdutf)
-include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk) $(if $(CLANG_ON),,lib/clang/build.mk),$(sort $(wildcard lib/*/build.mk)))
+BROWSER_OFF := $(filter-out $(BROWSER_ON),sqlite fast_float zmij simdutf)
+include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk) $(if $(CXX_FOUND),,lib/harfbuzz/build.mk) $(if $(CLANG_ON),,lib/clang/build.mk),$(sort $(wildcard lib/*/build.mk)))
 .PHONY: browser-deps
-browser-deps: $(foreach n,$(BROWSER_ON) zstd,$(call port_stamp,$(n)))
+browser-deps: $(foreach n,$(BROWSER_ON) zstd brotli libjpeg-turbo libwebp libgd lexbor $(if $(CXX_FOUND),harfbuzz),$(call port_stamp,$(n)))
 
 # Wait for every enabled port's headers and link files before exporting the native SDK.
 ifneq ($(CLANG_ON),)

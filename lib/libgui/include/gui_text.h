@@ -29,6 +29,11 @@ int gui_system_font_available(void);
  * It may take a while; registry is used by nobody else meanwhile. The caller
  * owns the font. */
 gui_font_t *gui_font_load(mx_handle_t registry, int terminal);
+/* Opt-in shaping and font selection through the installed font registry. */
+gui_font_t *gui_font_load_match(mx_handle_t registry,const char *family,unsigned weight,
+                               int italic,const uint32_t *required,size_t count,uint32_t pixel_size);
+int gui_text_width_shaped(const char *text,int scale);
+int gui_canvas_text_shaped(gui_canvas_t *,int x,int y,int width,const char *,uint32_t color,int scale);
 int gui_system_font_draw(gui_canvas_t *canvas, int x, int baseline,
                          const char *utf8, uint32_t color, uint32_t pixel_size);
 int gui_canvas_text(gui_canvas_t *canvas, int x, int y, const char *text, uint32_t color, int scale);

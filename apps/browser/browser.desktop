@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+Exec=/apps/browser/browser
+Icon=web-browser
+Categories=Network;WebBrowser;
+X-MyOS-Windowed=true
+X-MyOS-Extensions=html;htm;

@@ -4,6 +4,10 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
+#ifdef MYOS_HAVE_HARFBUZZ
+#include <harfbuzz/hb.h>
+#include <harfbuzz/hb-ft.h>
+#endif
 #include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
@@ -388,4 +392,69 @@ int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
     result = gui_font_draw(font, canvas, x, baseline, utf8, color);
     gui_canvas_clip_pop(canvas);
     return result;
+}
+
+#ifdef MYOS_HAVE_HARFBUZZ
+/* The same glyph cache and clipping as the old path. Shaping is explicitly
+ * requested, so text-field cursor positions and terminal cells do not change. */
+static int shaped(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
+                  const char *utf8, uint32_t color) {
+    if(!font || !utf8 || strlen(utf8)>65536 ||
+       (canvas && (!canvas->pixels || canvas->clip_depth<1)))
+        return GUI_FONT_E_ARGUMENT;
+    if(font->face_size!=font->pixel_size) {
+        if(FT_Set_Pixel_Sizes(font->face,0,font->pixel_size)) return GUI_FONT_E_FONT;
+        font->face_size=font->pixel_size;
+    }
+    hb_font_t *hbfont=hb_ft_font_create_referenced(font->face);
+    hb_buffer_t *buffer=hb_buffer_create();
+    hb_ft_font_set_load_flags(hbfont,FT_LOAD_NO_BITMAP|FT_LOAD_TARGET_LIGHT);
+    hb_buffer_add_utf8(buffer,utf8,-1,0,-1);
+    hb_buffer_guess_segment_properties(buffer);
+    hb_shape(hbfont,buffer,NULL,0);
+    unsigned count=0;
+    hb_glyph_info_t *info=hb_buffer_get_glyph_infos(buffer,&count);
+    hb_glyph_position_t *pos=hb_buffer_get_glyph_positions(buffer,NULL);
+    int result=GUI_FONT_E_MEMORY;
+    int64_t pen=(int64_t)x*64, vertical=0;
+    if(!hb_buffer_allocation_successful(buffer) || count>262144 || (count && (!info || !pos)))
+        goto done;
+    for(unsigned i=0;i<count;i++) {
+        if(info[i].codepoint>UINT16_MAX) { result=GUI_FONT_E_FONT; goto done; }
+        if(canvas) {
+            uint16_t glyph=(uint16_t)info[i].codepoint;
+            gui_cached_glyph_t *slot=cache_slot(font,glyph);
+            glyph_bitmap_t big;
+            const glyph_bitmap_t *bitmap=&slot->bitmap;
+            if(slot->last_use && slot->glyph==glyph && slot->size==font->pixel_size)
+                slot->last_use=++font->clock;
+            else bitmap=rasterize(font,glyph,slot,&big);
+            if(!bitmap) { result=GUI_FONT_E_FONT; goto done; }
+            blend_glyph(canvas,bitmap,(pen+pos[i].x_offset)/64+bitmap->left,
+                        (int64_t)baseline-(vertical+pos[i].y_offset)/64-bitmap->top,color);
+        }
+        pen+=pos[i].x_advance; vertical+=pos[i].y_advance;
+        if(pen/64>INT_MAX || pen/64<INT_MIN) { result=GUI_FONT_E_OVERFLOW; goto done; }
+    }
+    result=(int)(pen/64);
+done:
+    hb_buffer_destroy(buffer); hb_font_destroy(hbfont); return result;
+}
+#endif
+
+int gui_font_width_shaped(gui_font_t *font,const char *utf8) {
+#ifdef MYOS_HAVE_HARFBUZZ
+    return shaped(font,NULL,0,0,utf8,0);
+#else
+    return gui_font_width(font,utf8);
+#endif
+}
+int gui_font_draw_shaped(gui_font_t *font,gui_canvas_t *canvas,int x,int baseline,
+                         const char *utf8,uint32_t color) {
+#ifdef MYOS_HAVE_HARFBUZZ
+    if(!canvas) return GUI_FONT_E_ARGUMENT;
+    return shaped(font,canvas,x,baseline,utf8,color);
+#else
+    return gui_font_draw(font,canvas,x,baseline,utf8,color);
+#endif
 }
