@@ -5,7 +5,7 @@
  * values are hypothetical until the GART is enabled. Never send a mailbox
  * command, advance a hardware pointer or authenticate firmware here. */
 int amd_psp_queue_prepare(amd_gpu_t *g) {
-    if(g->hw_unsafe || !g->gart_plan.valid || !g->psp.cpu || !g->psp.size || g->psp_queue.cpu)
+    if(g->hw_unsafe || g->gart.frozen || !g->gart_plan.valid || !g->psp.cpu || !g->psp.size || g->psp_queue.cpu)
         return -1;
     amd_psp_queue_t q = {0};
     q.fw_span = ((uint64_t)g->psp.size + AMD_GPU_PAGE - 1) & ~(AMD_GPU_PAGE - 1);
@@ -28,6 +28,8 @@ int amd_psp_queue_prepare(amd_gpu_t *g) {
        amd_psp_encode_frame(ring, AMD_PSP_FRAME_BYTES,
                             va + 4096, va + 8192, 1) < 0)
         goto unbind_queue;
+    q.sequence=1;
+    q.next_wptr=AMD_PSP_FRAME_BYTES/4;
     q.ready = 1;
     g->psp_queue = q;
     return 0;
@@ -45,7 +47,7 @@ free_fw:
 }
 void amd_psp_queue_release(amd_gpu_t *g) {
     amd_psp_queue_t *q = &g->psp_queue;
-    if(!q->ready || g->hw_unsafe)
+    if(!q->ready || g->hw_unsafe || g->gart.frozen || q->submitted)
         return;
     amd_gart_unbind(&g->gart, q->offset, 3);
     amd_gart_unbind(&g->gart, q->fw_offset, (uint32_t)(q->fw_span / AMD_GPU_PAGE));

@@ -4,7 +4,7 @@
 /* Four pages: commands, source, destination and fence/read-pointer area.
  * The GART entries are offline; never publish the ring or its wptr here. */
 int amd_sdma_prepare(amd_gpu_t *g) {
-    if(g->hw_unsafe || g->prepare_state!=1 || !g->gart_plan.valid ||
+    if(g->hw_unsafe || g->gart.frozen || g->prepare_state!=1 || !g->gart_plan.valid ||
        g->sdma_test.cpu || g->ih_hw.start_attempted)return -1;
     amd_sdma_test_t t={0};
     if(amd_vm_alloc(&g->vm,AMD_SDMA_TEST_BYTES,AMD_GPU_PAGE,&t.offset)<0)return -1;
@@ -30,7 +30,7 @@ free_range:
 }
 void amd_sdma_release(amd_gpu_t *g) {
     amd_sdma_test_t *t=&g->sdma_test;
-    if(g->hw_unsafe || !t->cpu)return;
+    if(g->hw_unsafe || g->gart.frozen || !t->cpu)return;
     if(amd_gart_unbind(&g->gart,t->offset,4)<0){
         amd_quarantine(g);return;
     }

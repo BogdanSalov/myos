@@ -48,8 +48,9 @@ typedef struct {
 } amd_ih_hw_t;
 
 typedef struct {
-    uint32_t mailbox;
+    uint32_t mailbox, bootloader, sign_of_life, wptr, ring_lo, ring_hi, ring_size;
     enum amd_hw_status state;
+    int snapshot_valid, ring_empty;
 } amd_psp_hw_t;
 
 extern const amd_hub_regs_t amd_gfxhub_v1;

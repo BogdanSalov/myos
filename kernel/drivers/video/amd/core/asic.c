@@ -13,7 +13,7 @@ static const amd_asic_t asics[] = {
       .memsize_reg = LUCIENNE_MEMSIZE, .integrated = 1,
       /* Expected IP families from Renoir/Lucienne, not a live IP discovery ROM. */
       .ip_versions = { [AMD_IP_NBIO] = "SOC15", [AMD_IP_GMC] = "9",
-          [AMD_IP_PSP] = "10", [AMD_IP_IH] = "4", [AMD_IP_SDMA] = "4",
+          [AMD_IP_PSP] = "12", [AMD_IP_IH] = "4", [AMD_IP_SDMA] = "4",
           [AMD_IP_GFX] = "9.3", [AMD_IP_DISPLAY] = "DCN2",
           [AMD_IP_SMU] = "12", [AMD_IP_VCN] = "2" },
       .sdma_firmware = "/config/firmware/amdgpu/renoir_sdma.bin" },
