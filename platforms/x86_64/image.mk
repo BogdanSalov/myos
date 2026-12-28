@@ -12,7 +12,7 @@ CARGO_ENV = env -u MAKEFLAGS -u MFLAGS $(if $(filter 1,$(BUILD_COLOR)),CARGO_TER
 IMAGE := $(BUILD)/myos.img
 ASSETS_DIR ?= system/core/shell/assets
 RESOURCE_FILES := system/core/shell/shell.cfg system/core/init/init.cfg lib/libinput/keyboard.cfg system/services/netd/dns.cfg system/services/netd/online.cfg lib/libtls/ca-certificates.pem $(wildcard apps/*/*.desktop system/drivers/*/*.drv) \
-	$(shell find kernel/drivers/net/firmware -type f) \
+	$(shell find kernel/drivers/net/firmware -type f) $(wildcard kernel/drivers/video/amd/firmware/blobs/amdgpu/*.bin) \
 	$(if $(ASSETS_DIR),$(shell find "$(ASSETS_DIR)" -type f 2>/dev/null)) \
 	tools/stage-root.sh tools/stage-fonts.sh
 

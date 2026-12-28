@@ -38,6 +38,12 @@ int main(void) {
     CHECK(mt7921e_txwi_build_80211(txd, eapol, sizeof(eapol),
                                    1U, 0U, 0U, 0) == 0);
     CHECK(((read_word(txd) >> 25) & 0x7fU) == 0U);
+    uint8_t open_data[33] = {0x08, 0x01, [24]=0xaa, [25]=0xaa, [26]=3, [30]=8};
+    CHECK(mt7921e_txwi_build_open_80211(txd,open_data,sizeof(open_data),1U,0U)==0);
+    CHECK(!(read_word(txd+12)&2U));
+    CHECK(mt7921e_txwi_build_80211(txd,open_data,sizeof(open_data),1U,0U,0U,0)<0);
+    open_data[1]|=0x40U;
+    CHECK(mt7921e_txwi_build_open_80211(txd,open_data,sizeof(open_data),1U,0U)<0);
     uint8_t qos[27] = {0x88, 0x41};
     qos[24] = 5U;
     CHECK(mt7921e_txwi_build_protected_80211(txd, qos, sizeof(qos), 3U, 2U) == 0);

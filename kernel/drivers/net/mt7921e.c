@@ -1156,7 +1156,7 @@ uint32_t mt7921e_assoc_rx_dropped(void) {
 
 /*
  * Minimal asynchronous infrastructure-station join state machine.
- * Only WPA2-Personal/CCMP BSSes are accepted. The password is converted to
+ * Open and WPA2-Personal/CCMP BSSes are accepted. A WPA2 password is converted to
  * PMK before any asynchronous work; only PMK is retained in kernel state.
  */
 #define MT7921E_JOIN_TIMEOUT_NS 3000000000ULL
@@ -1172,6 +1172,7 @@ typedef struct {
     uint16_t tx_sequence;
     uint8_t station_created;
     uint8_t wpa2_armed;
+    uint8_t open_network;
     mt7921e_scan_result_t bss;
     mt7921e_resource_handle_t resources;
     mt7921e_mcu_bss_config_t bss_config;
@@ -1274,9 +1275,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
         return -EBUSY;
     if(scan_status != MT7921E_SCAN_COMPLETE)
         return -EAGAIN;
-    if(request == NULL || request->passphrase_length <
-       MT7921E_WPA2_PASSPHRASE_MIN ||
-       request->passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX)
+    if(request == NULL || request->passphrase_length > MT7921E_WPA2_PASSPHRASE_MAX)
         return -EINVAL;
 
     uint64_t flags = spin_lock_irqsave(&mt7921e_join_lock);
@@ -1297,11 +1296,20 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
        bss.supported_rates_length == 0U ||
        bss.supported_rates_length > sizeof(bss.supported_rates) ||
        bss.beacon_interval == 0U ||
-       (bss.band != 1U && bss.band != 2U) ||
-       !bss.wpa2_psk_ccmp || (bss.security & MT7921E_SECURITY_WPA2) == 0U ||
-       (bss.security & (MT7921E_SECURITY_WEP |
-                        MT7921E_SECURITY_UNKNOWN)) != 0U)
+       (bss.band != 1U && bss.band != 2U))
         return -EOPNOTSUPP;
+
+    int open_network = bss.security == 0U && !(bss.capability & 0x0010U);
+    if(open_network) {
+        if(request->passphrase_length != 0U)
+            return -EINVAL;
+    } else {
+        if(!bss.wpa2_psk_ccmp || !(bss.security & MT7921E_SECURITY_WPA2) ||
+           (bss.security & (MT7921E_SECURITY_WEP | MT7921E_SECURITY_UNKNOWN)))
+            return -EOPNOTSUPP;
+        if(request->passphrase_length < MT7921E_WPA2_PASSPHRASE_MIN)
+            return -EINVAL;
+    }
 
     if(!mt7921e_reg_can_connect(mt7921e_country, mt7921e_capabilities.band_5ghz,
                                   (mt7921e_scan_channel_t){bss.band, bss.channel}))
@@ -1309,7 +1317,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
 
     uint8_t pmk[MT7921E_WPA2_PMK_SIZE];
     memset(pmk, 0, sizeof(pmk));
-    if(mt7921e_wpa2_derive_pmk(request->passphrase,
+    if(!open_network && mt7921e_wpa2_derive_pmk(request->passphrase,
                                request->passphrase_length,
                                bss.ssid, bss.ssid_length, pmk) < 0) {
         mt7921e_crypto_wipe(pmk, sizeof(pmk));
@@ -1394,6 +1402,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     mt7921e_join.generation = next_generation;
     mt7921e_join.deadline_ns = 0U;
     mt7921e_join.tx_sequence = 1U;
+    mt7921e_join.open_network = (uint8_t)open_network;
     memcpy(&mt7921e_join.bss, &bss, sizeof(bss));
     memcpy(&mt7921e_join.resources, &resources, sizeof(resources));
     memcpy(&mt7921e_join.bss_config, &bss_config, sizeof(bss_config));
@@ -1575,7 +1584,7 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         }
 
         uint8_t assoc_frame[256];
-        uint16_t capability = 0x0001U | 0x0010U; /* ESS + privacy */
+        uint16_t capability = snapshot.open_network ? 0x0001U : 0x0011U;
         int assoc_length = mt7921e_assoc_build_request(
             assoc_frame, sizeof(assoc_frame), snapshot.bss.bssid,
             mt7921e_capabilities.mac_address, snapshot.bss.bssid,
@@ -1613,6 +1622,9 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         int parsed = mt7921e_assoc_parse_response(
             frame, frame_length, mt7921e_capabilities.mac_address,
             snapshot.bss.bssid, &response);
+        if(parsed == 0 && response.status_code == 0U && snapshot.open_network &&
+           (response.has_rsn || (response.capability & 0x0010U)))
+            parsed = MT7921E_ASSOC_BAD_RSN;
         if(parsed < 0 || response.status_code != 0U) {
             if(parsed < 0) {
                 const char *reason = "invalid header";
@@ -1662,6 +1674,33 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             mt7921e_join.station_created = 1U;
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+
+        if(snapshot.open_network) {
+            /* Authorize the firmware data port without installing keys. */
+            station.connection_state = MT7921E_MCU_CONN_STATE_PORT_SECURE;
+            station.newly_created = 0U;
+            if(mt7921e_mcu_update_station(&station, MT7921E_JOIN_MCU_TIMEOUT_MS) < 0) {
+                mt7921e_crypto_wipe(&station, sizeof(station));
+                mt7921e_crypto_wipe(frame, sizeof(frame));
+                mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+                mt7921e_join_fail(-EIO);
+                return;
+            }
+            flags = spin_lock_irqsave(&mt7921e_join_lock);
+            if(mt7921e_join.state == WIFI_CONNECT_ASSOCIATING &&
+               mt7921e_join.generation == snapshot.generation) {
+                mt7921e_join.station_config = station;
+                mt7921e_join.state = WIFI_CONNECT_CONNECTED;
+                mt7921e_join.deadline_ns = 0U;
+                mt7921e_link_start(&mt7921e_join.link, clock_ns());
+            }
+            spin_unlock_irqrestore(&mt7921e_join_lock, flags);
+            mt7921e_state_changed(NETCTL_EV_WIFI_CONNECT);
+            mt7921e_crypto_wipe(&station, sizeof(station));
+            mt7921e_crypto_wipe(frame, sizeof(frame));
+            mt7921e_crypto_wipe(&snapshot, sizeof(snapshot));
+            return;
+        }
 
         if(mt7921e_wpa2_station_configure(
                snapshot.pmk, snapshot.bss.bssid,
@@ -1760,7 +1799,19 @@ static int mt7921e_netdev_xmit(netdev_t *dev, netbuf_t *nb) {
     mt7921e_resource_handle_t resources;
     uint8_t bssid[6],station[6],qos;
     uint16_t sequence;
-    uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+    uint64_t flags=spin_lock_irqsave(&mt7921e_join_lock);
+    int open_network=mt7921e_join.state==WIFI_CONNECT_CONNECTED && mt7921e_join.open_network;
+    if(open_network) {
+        resources=mt7921e_join.resources;
+        memcpy(bssid,mt7921e_join.bss.bssid,sizeof(bssid));
+        memcpy(station,mt7921e_capabilities.mac_address,sizeof(station));
+        qos=mt7921e_join.bss.qos;
+        sequence=mt7921e_join.tx_sequence;
+        mt7921e_join.tx_sequence=(uint16_t)((sequence+1U)&0x0fffU);
+    }
+    spin_unlock_irqrestore(&mt7921e_join_lock,flags);
+    if(!open_network) {
+    flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
     if(mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_SECURED) {
         spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
         goto out;
@@ -1773,6 +1824,7 @@ static int mt7921e_netdev_xmit(netdev_t *dev, netbuf_t *nb) {
     mt7921e_wpa2_station.tx_sequence=
         (uint16_t)((sequence+1U)&0x0fffU);
     spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+    }
 
     if(!mt7921e_resources_valid(&resources) ||
        memcmp(eth+6U,station,6U)!=0) {
@@ -1794,9 +1846,20 @@ static int mt7921e_netdev_xmit(netdev_t *dev, netbuf_t *nb) {
     uint8_t *frame=netbuf_put(mpdu,mpdu_capacity);
     size_t frame_length=0U;
     if(frame!=NULL &&
-       mt7921e_net_ethernet_to_mpdu(eth,nb->len,bssid,station,qos,
-           sequence,frame,mpdu_capacity,&frame_length)==0)
-        result=mt7921e_tx_submit_protected_data(frame,frame_length);
+       mt7921e_net_ethernet_to_mpdu_mode(eth,nb->len,bssid,station,qos,
+           sequence,!open_network,frame,mpdu_capacity,&frame_length)==0) {
+        if(open_network) {
+            uint8_t txd[MT7921E_TXD_SIZE];
+            flags=spin_lock_irqsave(&mt7921e_join_lock);
+            if(mt7921e_join.state==WIFI_CONNECT_CONNECTED && mt7921e_join.open_network &&
+               mt7921e_join.resources.generation==resources.generation &&
+               mt7921e_txwi_build_open_80211(txd,frame,frame_length,
+                   resources.station_wlan_index,resources.omac_index)==0)
+                result=mt7921e_dma_data_tx_submit(txd,sizeof(txd),frame,frame_length);
+            spin_unlock_irqrestore(&mt7921e_join_lock,flags);
+        } else
+            result=mt7921e_tx_submit_protected_data(frame,frame_length);
+    }
 
     netbuf_free(mpdu);
     mt7921e_crypto_wipe(&resources,sizeof(resources));
@@ -1811,7 +1874,10 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
     if(dev!=&mt7921e_netdev || !mt7921e_ready || budget<=0)
         return 0;
 
-    netdev_carrier(dev,
+    uint64_t join_flags=spin_lock_irqsave(&mt7921e_join_lock);
+    int open_link=mt7921e_join.state==WIFI_CONNECT_CONNECTED && mt7921e_join.open_network;
+    spin_unlock_irqrestore(&mt7921e_join_lock,join_flags);
+    netdev_carrier(dev,open_link ||
         mt7921e_wpa2_station_state()==MT7921E_WPA2_STATION_SECURED);
     (void)mt7921e_dma_data_tx_reclaim();
 
@@ -1850,6 +1916,17 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         mt7921e_join_heard(mt7921e_rx_frame,0);
 
         int was_protected=(fc&0x4000U)!=0U;
+        uint8_t bssid[6],station[6];
+        uint64_t flags=spin_lock_irqsave(&mt7921e_join_lock);
+        int open_network=mt7921e_join.state==WIFI_CONNECT_CONNECTED && mt7921e_join.open_network;
+        uint32_t open_generation=mt7921e_join.generation;
+        if(open_network) {
+            memcpy(bssid,mt7921e_join.bss.bssid,sizeof(bssid));
+            memcpy(station,mt7921e_capabilities.mac_address,sizeof(station));
+        }
+        spin_unlock_irqrestore(&mt7921e_join_lock,flags);
+        if(open_network && (was_protected || security.cipher_mode!=0U))
+            continue;
         if(was_protected) {
             if(mt7921e_wpa2_rx_accept_protected(
                    mt7921e_rx_frame,frame_length,&security)<0)
@@ -1858,13 +1935,14 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
             continue;
         }
 
-        uint8_t bssid[6],station[6];
-        uint64_t flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
-        int station_configured=
-            mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_DISABLED;
-        memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
-        memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
-        spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+        int station_configured=open_network;
+        if(!open_network) {
+            flags=spin_lock_irqsave(&mt7921e_wpa2_station_lock);
+            station_configured=mt7921e_wpa2_station.state!=MT7921E_WPA2_STATION_DISABLED;
+            memcpy(bssid,mt7921e_wpa2_station.bssid,sizeof(bssid));
+            memcpy(station,mt7921e_wpa2_station.station,sizeof(station));
+            spin_unlock_irqrestore(&mt7921e_wpa2_station_lock,flags);
+        }
         if(!station_configured)
             continue;
 
@@ -1881,11 +1959,21 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         uint16_t ether_type=(uint16_t)((uint16_t)ethernet[12U]<<8)|
                             (uint16_t)ethernet[13U];
         if(ether_type==0x888eU) {
-            (void)mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame,frame_length);
+            if(!open_network)
+                (void)mt7921e_wpa2_rx_enqueue(mt7921e_rx_frame,frame_length);
             continue;
         }
-        /* Only hardware-authenticated protected data reaches IPv4/ARP. */
-        if(!was_protected || !(dev->flags&IFF_UP) || !dev->carrier)
+        /* Plain data is permitted only on the explicitly open association. */
+        if(open_network) {
+            flags=spin_lock_irqsave(&mt7921e_join_lock);
+            int still_open=mt7921e_join.state==WIFI_CONNECT_CONNECTED &&
+                mt7921e_join.open_network && mt7921e_join.generation==open_generation;
+            spin_unlock_irqrestore(&mt7921e_join_lock,flags);
+            if(!still_open)
+                continue;
+        } else if(!was_protected)
+            continue;
+        if(!(dev->flags&IFF_UP) || !dev->carrier)
             continue;
 
         netbuf_t *nb=netbuf_alloc(ethernet_length,NETBUF_HEADROOM);

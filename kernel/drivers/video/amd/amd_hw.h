@@ -1,0 +1,63 @@
+#ifndef AMD_HW_INTERNAL_H
+#define AMD_HW_INTERNAL_H
+#include <types.h>
+
+#define AMD_TEST_VMID 15U
+#define AMD_VM_CONTEXT_ENABLE 1U
+#define AMD_TLB_INVALIDATE_ALL 0x007c0000U
+#define AMD_HUB_COUNT 2
+
+enum amd_hw_mode { AMD_HW_SNAPSHOT, AMD_HW_TEST_TLB, AMD_HW_TEST_ROOT, AMD_HW_TEST_CONTEXT };
+
+enum amd_hw_status { AMD_HW_UNCHECKED, AMD_HW_READY, AMD_HW_BUSY,
+                     AMD_HW_UNAVAILABLE, AMD_HW_TIMEOUT, AMD_HW_RESTORE_FAILED, AMD_HW_SKIPPED, AMD_HW_REJECTED };
+
+typedef struct {
+    const char *name;
+    uint32_t base, context0, pt_base0, pt_start0, pt_end0;
+    uint32_t sem17, req17, ack17, range17;
+    uint32_t agp_top, agp_bot, sys_low, sys_high, l1, l2;
+    int semaphore;
+} amd_hub_regs_t;
+
+typedef struct {
+    uint32_t control[16];
+    uint32_t base_lo, base_hi, start_lo, start_hi, end_lo, end_hi;
+    uint32_t enabled_mask;
+    enum amd_hw_status state, test, root_test, context_test;
+    uint32_t agp_top, agp_bot, sys_low, sys_high, l1, l2;
+    int apertures_valid;
+} amd_hub_state_t;
+
+typedef struct {
+    uint32_t saved[7];
+    unsigned touched;
+    int enabled;
+} amd_gart_hub_t;
+
+typedef struct {
+    uint32_t control, rptr, wptr;
+    unsigned irq_count;
+    enum amd_hw_status state;
+    uint8_t vector;
+    uint32_t running, fault, interrupts, vectors, last_source;
+    uint32_t programmed_control, stop_confirmed, handling;
+    void *dummy_cpu;
+    uint64_t dummy_dma;
+    int start_attempted;
+} amd_ih_hw_t;
+
+typedef struct {
+    uint32_t mailbox, bootloader, sign_of_life, wptr, ring_lo, ring_hi, ring_size;
+    enum amd_hw_status state;
+    int snapshot_valid, ring_empty;
+    int ring_attempted, ring_active;
+    enum amd_hw_status ring_result;
+} amd_psp_hw_t;
+
+extern const amd_hub_regs_t amd_gfxhub_v1;
+extern const amd_hub_regs_t amd_mmhub_v1;
+extern const amd_hub_regs_t *const amd_hubs[AMD_HUB_COUNT];
+const char *amd_hw_status_name(enum amd_hw_status state);
+int amd_tlb_request(unsigned vmid, uint32_t *out);
+#endif

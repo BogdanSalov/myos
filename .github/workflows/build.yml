@@ -5,6 +5,7 @@ on:
     branches:
       - test/copilot-write-access
       - feature/compositor-scene-v2
+      - drivers/amd-gpu-bootstrap
   workflow_dispatch:
 
 permissions:

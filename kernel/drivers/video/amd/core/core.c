@@ -1,0 +1,191 @@
+/*
+ * AMD GPU core: read-only discovery of firmware-initialized hardware.
+ * Default probe is read-only; explicit late hardware tests are separate.
+ */
+#include "amd_internal.h"
+#include <drivers/amd_gpu.h>
+#include <boot_info.h>
+#include <mm/paging.h>
+#include <mm/kheap.h>
+#include <shared/string.h>
+#include <kmsg.h>
+
+static amd_gpu_t *gpus[PCI_MAX_DEVICES];
+static int late_init_done;
+static unsigned gpu_count;
+
+static int amd_probe(pci_dev_t *dev, const pci_id_t *id) {
+    (void) id;
+    const amd_asic_t *asic = amd_find_asic(dev);
+    const pci_bar_t *vram = &dev->bar[AMD_VRAM_BAR];
+    const pci_bar_t *regs = &dev->bar[AMD_REG_BAR];
+    const char *failure = "unsupported display function";
+    if(!asic || dev->header_type != 0 || dev->class_code != AMD_DISPLAY_CLASS ||
+       gpu_count >= PCI_MAX_DEVICES)
+        goto fail;
+    failure = "invalid BAR0 or BAR5";
+    if(!amd_memory_bar(vram, 1) ||
+       !amd_memory_bar(regs, asic->memsize_reg + sizeof(uint32_t)) ||
+       regs->prefetch || regs->size > 16ULL * 1024 * 1024)
+        goto fail;
+    failure = "GPU not in D0 or memory decoding disabled";
+    if(!amd_pci_accessible(dev))
+        goto fail;
+
+    /* A secondary device may be unposted even in D0. Only touch the boot GPU
+     * automatically. amdgpu=probe opts into reading other accessible devices. */
+    char arg[16];
+    int explicit_probe = cmdline_get("amdgpu", arg, sizeof(arg)) &&
+                         strcmp(arg, "probe") == 0;
+    failure = "not the firmware framebuffer GPU (use amdgpu=probe to opt in)";
+    if(!explicit_probe && !amd_contains_boot_fb(vram))
+        goto fail;
+
+    failure = "cannot allocate GPU state";
+    amd_gpu_t *gpu = kmalloc(sizeof(*gpu));
+    if(!gpu)
+        goto fail;
+    failure = "cannot map register BAR";
+    volatile void *mmio = vmm_map_mmio(regs->addr, regs->size, 0);
+    if(!mmio) {
+        kfree(gpu);
+        goto fail;
+    }
+    *gpu = (amd_gpu_t) { .dev = dev, .asic = asic, .regs = mmio };
+    failure = "required IP discovery failed (GPU may not be posted)";
+    if(amd_ip_discover(gpu) < 0) {
+        kfree(gpu); /* MMIO mappings have kernel lifetime. */
+        goto fail;
+    }
+    if(amd_lifecycle_move(gpu, AMD_LIFE_DISCOVERED) < 0) {
+        kfree(gpu);
+        goto fail;
+    }
+    gpus[gpu_count++] = gpu;
+    unsigned mib = (unsigned) (gpu->vram_size >> 20);
+    printk(KERN_INFO "amdgpu: %04x:%02x:%02x.%x %s bootstrap ready, "
+           "%s %u MiB, BAR0 0x%lx (%lu bytes), BAR5 0x%lx (%lu bytes)\n",
+           dev->segment, dev->bus, dev->dev, dev->func, asic->family,
+           asic->integrated ? "UMA VRAM" : "VRAM", mib,
+           vram->addr, vram->size, regs->addr, regs->size);
+    return 0;
+
+fail:
+    printk(KERN_WARNING "amdgpu: %04x:%02x:%02x.%x [%04x:%04x] probe skipped: %s\n",
+           dev->segment, dev->bus, dev->dev, dev->func, dev->vendor, dev->device, failure);
+    return -1;
+}
+
+
+static void amd_inspect(pci_dev_t *dev, struct props *p) {
+    for(unsigned i = 0; i < gpu_count; i++)
+        if(gpus[i]->dev == dev) {
+            amd_inspect_gpu(gpus[i], p);
+            return;
+        }
+}
+
+static pci_driver_t amd_driver = {
+    .name = "amdgpu",
+    .ids = amd_ids,
+    .probe = amd_probe,
+    .inspect = amd_inspect,
+};
+
+void amd_gpu_init(void) {
+    char arg[16];
+    if(cmdline_get("amdgpu", arg, sizeof(arg)) && strcmp(arg, "off") == 0)
+        return;
+
+    /* Discover other AMD graphics devices, but do not claim or map them. */
+    for(int i = 0; i < pci_count(); i++) {
+        pci_dev_t *dev = pci_get(i);
+        if(!dev || dev->vendor != AMD_VENDOR || dev->class_code != AMD_DISPLAY_CLASS)
+            continue;
+        const amd_asic_t *asic = amd_find_asic(dev);
+        printk(KERN_INFO "amdgpu: found %04x:%02x:%02x.%x [%04x:%04x] rev %02x (%s)\n",
+               dev->segment, dev->bus, dev->dev, dev->func, dev->vendor,
+               dev->device, dev->revision, asic ? asic->family : "unsupported ASIC");
+    }
+    pci_register_driver(&amd_driver);
+}
+
+void amd_gpu_firmware_init(void) {
+    if(late_init_done)
+        return;
+    late_init_done = 1;
+    char arg[256];
+    int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
+                  (!arg[0] || strcmp(arg, "1") == 0);
+    int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0;
+    int psp_query = 0, psp_load = 0;
+    enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
+    if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
+        if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
+        if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
+        if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
+        if(strcmp(arg, "ih") == 0) ih_start = 1;
+        if(strcmp(arg, "sdma") == 0) sdma_prepare = 1;
+        if(strcmp(arg, "gart") == 0) { sdma_prepare = 1; gart_start = 1; }
+        if(strcmp(arg, "psp-ring") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; }
+        if(strcmp(arg, "psp-query") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_query = 1; }
+        if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
+    }
+    for(unsigned i = 0; i < gpu_count; i++) {
+        amd_gpu_t *gpu = gpus[i];
+        if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
+            int ready = amd_prepare_resources(gpu);
+            printk(KERN_INFO "amdgpu: %s offline resource preparation: %s\n",
+                   gpu->asic->family, ready == 0 ? "ready" : "failed");
+            if(ready == 0) {
+                int staged = amd_psp_stage_sdma(gpu);
+                printk(KERN_INFO "amdgpu: %s SDMA staging: %s\n",
+                       gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
+                amd_hardware_inspect(gpu, mode);
+                if(ih_start) {
+                    int r = amd_ih_start(gpu);
+                    printk(KERN_INFO "amdgpu: IH/MSI activation: %d (0=enabled, no interrupt proof)\n", r);
+                }
+                if(!ih_start && staged == 0 && gpu->gart_plan.valid && !gpu->hw_unsafe) {
+                    int queued = amd_psp_queue_prepare(gpu);
+                    printk(KERN_INFO "amdgpu: PSP offline SDMA frame: %s\n",
+                           queued == 0 ? "prepared" : "unavailable");
+                }
+                if(sdma_prepare) {
+                    amd_sdma_inspect(gpu);
+                    int r = amd_sdma_prepare(gpu);
+                    printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
+                           r == 0 ? "prepared" : "unavailable");
+                    if(psp_start && (!gpu->psp_queue.ready ||
+                       gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
+                        gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
+                    if(psp_load) gpu->tmr_result = gpu->tmr_owner_verified && amd_tmr_reserve(gpu)==0 ? AMD_HW_READY : AMD_HW_UNAVAILABLE;
+                    if(gart_start && r == 0 && (!psp_load || gpu->tmr.reserved) && (!psp_start ||
+                       (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
+                        gpu->psp_hw.ring_empty))) {
+                        gpu->gart_activation = amd_gart_activate(gpu);
+                        printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
+                               amd_hw_status_name(gpu->gart_activation));
+                        if(psp_start && gpu->gart_active) {
+                            gpu->psp_hw.ring_result = amd_psp_ring_start(gpu);
+                            printk(KERN_INFO "amdgpu: PSP GPCOM ring initialization: %s (no command submitted)\n",
+                                   amd_hw_status_name(gpu->psp_hw.ring_result));
+                            if(gpu->psp_hw.ring_result == AMD_HW_READY && (psp_query || psp_load)) {
+                                gpu->psp_command_result=amd_psp_query(gpu);
+                                if(psp_load && gpu->psp_command_result==AMD_HW_READY) {
+                                    gpu->tmr_result=amd_tmr_setup(gpu);
+                                    if(gpu->tmr_result==AMD_HW_READY)
+                                        gpu->sdma_load_result=amd_psp_load_sdma(gpu);
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        amd_firmware_check(gpu);
+        if(mode != AMD_HW_SNAPSHOT)
+            amd_hardware_inspect(gpu, mode);
+    }
+}

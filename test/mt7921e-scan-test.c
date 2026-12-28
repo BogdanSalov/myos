@@ -107,12 +107,51 @@ static int scan_rsn_policy(void) {
     beacon[52] = 2; /* TKIP instead of pairwise CCMP */
     CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -30, 6) == 1);
     CHECK(mt7921e_scan_result_get(0, &bss) == 0 && !bss.wpa2_psk_ccmp);
+    beacon[52] = 4;
+    beacon[59] = 0x40; /* MFPR: protected management frames required. */
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -30, 6) == 1);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && !bss.wpa2_psk_ccmp);
+    beacon[59] = 0x80; /* MFPC only: PMF optional. */
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -30, 6) == 1);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && bss.wpa2_psk_ccmp);
+    mt7921e_scan_results_clear();
+    return 0;
+}
+
+static int scan_table_eviction(void) {
+    uint8_t beacon[39] = {[0] = 0x80, [16] = 2, [37] = 1, [38] = 'A'};
+    mt7921e_scan_result_t bss;
+    for(unsigned i = 0; i < 64U; i++) {
+        beacon[17] = (uint8_t)i;
+        CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -20, 6) == 1);
+    }
+    CHECK(mt7921e_scan_result_count() == 64U);
+    /* Replace the oldest entry with a weaker, hidden network. */
+    beacon[17] = 64U;
+    beacon[37] = 0;
+    CHECK(mt7921e_scan_rx_frame(beacon, 38U, -80, 11) == 1);
+    CHECK(mt7921e_scan_result_count() == 64U);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0);
+    CHECK(bss.bssid[1] == 64U && bss.ssid_length == 0U &&
+          bss.rssi_dbm == -80 && bss.channel == 11U);
+    /* A second update of the new BSS must not create a duplicate. */
+    beacon[37] = 1;
+    beacon[38] = 'B';
+    CHECK(mt7921e_scan_rx_frame(beacon, sizeof(beacon), -85, 11) == 1);
+    CHECK(mt7921e_scan_result_count() == 64U);
+    CHECK(mt7921e_scan_result_get(0, &bss) == 0 && bss.ssid_length == 1U &&
+          bss.ssid[0] == 'B' && bss.rssi_dbm == -80);
     mt7921e_scan_results_clear();
     return 0;
 }
 
 int main(void) {
     CHECK(scan_rsn_policy() == 0);
+    CHECK(scan_table_eviction() == 0);
+    uint8_t assoc[128], ap[6]={2}, local[6]={4}, rate=2;
+    int open_len=mt7921e_assoc_build_request(assoc,sizeof(assoc),ap,local,ap,1U,"A",1U,&rate,1U,1U,10U);
+    CHECK(open_len==34 && assoc[24]==1U && assoc[25]==0U);
+    CHECK(mt7921e_assoc_build_request(assoc,sizeof(assoc),ap,local,ap,1U,"A",1U,&rate,1U,0x11U,10U)==open_len+22);
     CHECK(receive_join_response(0xb0U) == 0);
     CHECK(receive_join_response(0x10U) == 0);
     CHECK(receive_protected_data() == 0);

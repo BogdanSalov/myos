@@ -1,0 +1,92 @@
+#!/bin/sh
+# Test pure AMD parsers and ASIC profiles on the host with sanitizers.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+amd=kernel/drivers/video/amd
+# Compile every driver translation unit using the real kernel headers.
+# This catches integration errors outside the subset linked by host tests.
+for source in "$amd"/*/*.c; do
+    ${CC:-clang} -std=gnu99 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+        -fsyntax-only -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+        -I"$amd" "$source"
+done
+echo "AMD GPU syntax checks passed"
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-host-test.c "$amd/bios/atom.c" "$amd/bios/vfct.c" "$amd/firmware/fw_format.c" \
+    "$amd/core/asic.c" -o "$tmp/amd-test"
+"$tmp/amd-test" || { echo "AMD GPU parser test failed at line $?"; exit 1; }
+echo "AMD GPU parser tests passed"
+
+# Section GC discards hardware-only GMC discovery; DMA is replaced by the test.
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-memory-test.c "$amd/memory/range.c" "$amd/memory/gpu_vm.c" "$amd/memory/gart.c" \
+    "$amd/irq/ih_v4.c" "$amd/irq/ih_drain.c" "$amd/memory/gmc_v9.c" "$amd/memory/vram.c" -o "$tmp/amd-memory"
+"$tmp/amd-memory" || { echo "AMD GPU resource test failed at line $?"; exit 1; }
+echo "AMD GPU resource tests passed"
+
+# MMIO is mocked: verify request/ACK, semaphore release and refusal paths.
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-hw-test.c "$amd/vmhub/tlb.c" "$amd/vmhub/gfxhub_v1.c" "$amd/vmhub/mmhub_v1.c" \
+    -o "$tmp/amd-hw"
+"$tmp/amd-hw" || { echo "AMD GPU MMIO test failed at line $?"; exit 1; }
+echo "AMD GPU mock MMIO tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-root-test.c "$amd/memory/gart_plan.c" "$amd/vmhub/aperture.c" \
+    "$amd/vmhub/vmhub_root.c" "$amd/vmhub/gfxhub_v1.c" "$amd/psp/psp_protocol.c" -o "$tmp/amd-root"
+"$tmp/amd-root" || { echo "AMD GPU root/PSP test failed at line $?"; exit 1; }
+echo "AMD GPU root/PSP tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-context-test.c "$amd/vmhub/context_test.c" "$amd/vmhub/gfxhub_v1.c" \
+    "$amd/core/lifecycle.c" -o "$tmp/amd-context"
+"$tmp/amd-context" || { echo "AMD GPU context test failed at line $?"; exit 1; }
+echo "AMD GPU context/lifecycle tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-ih-test.c "$amd/irq/ih_active.c" "$amd/irq/ih_config.c" \
+    "$amd/irq/ih_drain.c" "$amd/irq/ih_v4.c" "$amd/core/lifecycle.c" -o "$tmp/amd-ih"
+"$tmp/amd-ih" || { echo "AMD GPU IH test failed at line $?"; exit 1; }
+echo "AMD GPU IH activation and fault tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-sdma-test.c "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
+    "$amd/sdma/test_job.c" "$amd/sdma/ring_config.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
+    "$amd/memory/gart.c" "$amd/core/lifecycle.c" "$amd/firmware/fw_format.c" \
+    "$amd/firmware/sdma_format.c" -o "$tmp/amd-sdma"
+"$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }
+echo "AMD GPU SDMA ring, job and firmware tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-activation-test.c "$amd/vmhub/gart_active.c" "$amd/vmhub/gfxhub_v1.c" \
+    "$amd/vmhub/mmhub_v1.c" "$amd/core/lifecycle.c" "$amd/psp/psp_v12.c" \
+    "$amd/psp/ring_hw.c" "$amd/psp/psp_protocol.c" -o "$tmp/amd-activation"
+"$tmp/amd-activation" || { echo "AMD GPU activation test failed at line $?"; exit 1; }
+echo "AMD GPU GART/PSP activation tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-psp-submit-test.c "$amd/psp/submit.c" "$amd/psp/tmr.c" \
+    "$amd/psp/psp_protocol.c" "$amd/memory/range.c" "$amd/core/lifecycle.c" -o "$tmp/amd-psp-submit"
+"$tmp/amd-psp-submit" || { echo "AMD GPU PSP submit test failed at line $?"; exit 1; }
+echo "AMD GPU PSP command, fence and TMR tests passed"

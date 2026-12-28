@@ -7,6 +7,14 @@ uint64_t spin_lock_irqsave(spinlock_t *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, uint64_t flags) { (void)lock; (void)flags; }
 
 int main(void) {
+    uint8_t packet[47] = {[3] = 2U << 3};
+    const uint8_t *mpdu = packet;
+    size_t length = 99U;
+    int8_t rssi;
+    uint8_t channel;
+    CHECK(mt7921e_rx_decode(packet, sizeof(packet), NULL, &length, &rssi, &channel, NULL) < 0);
+    CHECK(mt7921e_rx_decode(packet, sizeof(packet), &mpdu, &length, &rssi, &channel, NULL) < 0);
+    CHECK(mpdu == NULL && length == 0U);
     mt7921e_tx_slot_t slots[2] = {0};
     mt7921e_dma_desc_t desc[2] = {0};
     data_tx_ring.slots = slots;

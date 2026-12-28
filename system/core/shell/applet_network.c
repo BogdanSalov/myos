@@ -274,7 +274,7 @@ static void refresh_lists(void) {
 static void update_connect_button(void) {
     int index = selected_network();
     int saved = index >= 0 && (wifi.networks[index].flags & NETD_WIFI_NETWORK_SAVED);
-    int disabled = password_field.widget.tree &&
+    int disabled = index >= 0 && wifi.networks[index].security != 0U && password_field.widget.tree &&
                    password_field.length < NETD_WIFI_PASSPHRASE_MIN &&
                    !(saved && password_field.length == 0);
     if(primary_button.activate == connect_selected && primary_button.disabled != disabled) {
@@ -301,7 +301,7 @@ static const char *join_error(mx_status_t status) {
     switch(status) {
     case -EBUSY:      return "The adapter is busy: try again";
     case -ENOENT:     return "The network is out of range: scan again";
-    case -EOPNOTSUPP: return "Only WPA2-PSK networks are supported";
+    case -EOPNOTSUPP: return "Only open and WPA2-PSK networks are supported";
     case -EACCES:     return "This channel is not allowed in the regulatory profile";
     case -EINVAL:     return "The password must have 8 to 63 characters";
     case -ENODEV:     return "The Wi-Fi adapter is not ready";
@@ -316,9 +316,9 @@ static void connect_selected(void *unused) {
         return;
     const netd_wifi_network_t *n = &wifi.networks[index];
     /* No password typed: netd takes the one it saved */
-    uint32_t flags = password_field.length && remember_check.checked ? NETD_WIFI_JOIN_SAVE : 0;
+    uint32_t flags = n->security && password_field.length && remember_check.checked ? NETD_WIFI_JOIN_SAVE : 0;
     mx_status_t status = netd_client_wifi_join(&netd, n->ssid, n->ssid_length,
-                                               password_field.length ? password : NULL,
+                                               n->security && password_field.length ? password : NULL,
                                                flags);
     gui_text_field_set_text(&password_field, "");
     if(status != MX_OK)
@@ -412,8 +412,13 @@ static void layout_details(void) {
         primary = 1;
         secondary = (n->flags & NETD_WIFI_NETWORK_SAVED) != 0;
     } else if(!(n->flags & NETD_WIFI_NETWORK_SUPPORTED)) {
-        snprintf(details_text, sizeof(details_text), "%s: %s is not supported (WPA2-PSK only)",
+        snprintf(details_text, sizeof(details_text), "%s: %s is not supported (open or WPA2-PSK only)",
                  name, netd_wifi_security_text(n->security));
+    } else if(n->security == 0U) {
+        snprintf(details_text, sizeof(details_text), "%s: open network (not encrypted)", name);
+        set_buttons(connect_selected, "Connect", forget_selected, "Forget");
+        primary = 1;
+        secondary = (n->flags & NETD_WIFI_NETWORK_SAVED) != 0;
     } else {
         int saved = (n->flags & NETD_WIFI_NETWORK_SAVED) != 0;
         int refused = (n->flags & NETD_WIFI_NETWORK_REFUSED) != 0;
