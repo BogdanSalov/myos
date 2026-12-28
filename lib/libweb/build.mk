@@ -1,0 +1,4 @@
+LIBWEB_C := lib/libweb/network/fetch.c lib/libweb/html/document.c lib/libweb/layout/lines.c
+$(eval $(call musl_shlib,web,$(LIBWEB_C),curl.so.4 lexbor.so.3))
+$(MUSL_OBJ)/lib/libweb/network/fetch.o: $(call port_stamp,curl)
+$(MUSL_OBJ)/lib/libweb/html/document.o: $(call port_stamp,lexbor)

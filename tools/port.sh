@@ -64,7 +64,7 @@ build_key() {
     for need in $PORT_NEEDS; do
         case "$need" in
             zlib|mbedtls|freetype) sh tools/fetch.sh key "$need" ;;
-            png)          sh tools/fetch.sh key libpng ;;
+            libpng)       sh tools/fetch.sh key libpng ;;
             libcxx)       sh tools/fetch.sh key llvm ;;
             *)            head -n 1 "$(dirname "$STAMP")/$need-installed" ;;
         esac
