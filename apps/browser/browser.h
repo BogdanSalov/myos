@@ -21,10 +21,16 @@ typedef struct {
     gui_widget_t widget;
     browser_tab_t *tab;
     void (*navigate)(const char *);
+    void (*report)(const char *);
+    struct browser_forms *forms;
 } browser_view_t;
 void browser_view_init(browser_view_t *,void (*navigate)(const char *));
 void browser_view_set(browser_view_t *,browser_tab_t *);
 void browser_view_scroll(browser_view_t *,int64_t delta);
+void browser_forms_sync(browser_view_t *);
+void browser_forms_clear(browser_view_t *);
+void browser_forms_position(browser_view_t *);
+void browser_forms_destroy(browser_view_t *);
 
 browser_tab_t *tab_create(void);
 void tab_destroy(browser_tab_t *);

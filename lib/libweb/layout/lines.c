@@ -96,7 +96,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         size_t items=0;
         for(size_t i=start+1;i<stop;i=item_end(p,i,stop)) {
             const web_block_t *v=&p->blocks[i];
-            if(v->box_kind==1 || v->pixels.rgba || (v->text && v->text[strspn(v->text," ")]))items++;
+            if(v->box_kind==1 || v->control || v->pixels.rgba || (v->text && v->text[strspn(v->text," ")]))items++;
         }
         int cols=b->mode==WEB_BOX_GRID?(b->columns?b->columns:1):(int)items;
         cols=maximum(1,minimum(cols,content));
@@ -105,7 +105,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         for(size_t i=start+1;i<stop;) {
             size_t next=item_end(p,i,stop);
             const web_block_t *v=&p->blocks[i];
-            if(v->box_kind==1 || v->pixels.rgba || (v->text && v->text[strspn(v->text," ")])) {
+            if(v->box_kind==1 || v->control || v->pixels.rgba || (v->text && v->text[strspn(v->text," ")])) {
                 int left=space*col/cols+gap*col,slot=space*(col+1)/cols-space*col/cols;
                 int child=0;
                 rc=layout_range(p,i,next,slot,zoom,measure,ctx,out,cx+left,cy+used,depth+1,&child);
@@ -144,6 +144,22 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             f.y+=height; b=block->box_end; continue;
         }
         if(block->box_kind) continue;
+        if(block->control) {
+            web_form_info_t info;
+            if(web_form_info(p,block->control,&info)) continue;
+            int w=info.kind==WEB_FORM_TEXT?260*zoom:info.kind==WEB_FORM_CHECKBOX?28*zoom:120*zoom;
+            int h=32*zoom;
+            if(block->box.width) w=block->box.width_percent?width*block->box.width/100:block->box.width*zoom;
+            if(block->box.height) h=maximum(h,block->box.height*zoom);
+            if(h>240*zoom) h=240*zoom;
+            if(info.kind==WEB_FORM_SUBMIT && !block->box.width && info.label) {
+                size_t n=strlen(info.label); if(n>255)n=255;
+                w=maximum(72*zoom,measured(measure,ctx,info.label,n,1)+24*zoom);
+            }
+            rc=fragment(&f,b,0,0,w,h);
+            if(rc) goto done;
+            continue;
+        }
         if(block->pixels.rgba && block->pixels.width && block->pixels.height) {
             uint64_t w=(uint64_t)block->pixels.width*zoom,h=(uint64_t)block->pixels.height*zoom;
             if(w>(unsigned)width) { h=h*(unsigned)width/w; w=(unsigned)width; }

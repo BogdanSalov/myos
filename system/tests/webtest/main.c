@@ -174,6 +174,64 @@ static int boxes(void) {
     CHECK(dx>=0 && ex>dx && dy==ey);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int forms(void) {
+    char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
+        "<input type=search name=q placeholder='Search' required maxlength=100>"
+        "<input type=checkbox name=exact value=yes checked>"
+        "<input disabled name=disabled value=skip><button name=go value=1>Search</button></form>"
+        "<form action='/other' method=post><textarea name=q>Old</textarea><button>Send</button></form>"
+        "<form action='https://other.example/'><input name=q><button>Send</button></form>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};char error[128];
+    CHECK(!web_parse(&r,&p));
+    unsigned search=0,check=0,submit=0,post=0,cross=0;
+    for(size_t i=0;i<p.count;i++){
+        web_form_info_t v;
+        if(!p.blocks[i].control || web_form_info(&p,p.blocks[i].control,&v))continue;
+        if(v.kind==WEB_FORM_TEXT && !strcmp(v.placeholder,"Search"))search=v.id;
+        if(v.kind==WEB_FORM_CHECKBOX)check=v.id;
+        if(v.kind==WEB_FORM_SUBMIT && !strcmp(v.label,"Search"))submit=v.id;
+        if(v.kind==WEB_FORM_TEXT && !strcmp(v.value,"Old"))post=v.id;
+        if(v.kind==WEB_FORM_TEXT && !v.disabled && !*v.placeholder && !*v.value)cross=v.id;
+    }
+    CHECK(search && check && submit && post && cross);
+    CHECK(!web_form_submit(&p,search,error,sizeof(error)));
+    CHECK(!web_form_set(&p,search,"MyOS & тест",0));
+    char *url=web_form_submit(&p,search,error,sizeof(error));
+    CHECK(url && !strcmp(url,"https://example.com/search?lang=uk&q=MyOS+%26+%D1%82%D0%B5%D1%81%D1%82&exact=yes&go=1#top"));
+    free(url);
+    CHECK(!web_form_set(&p,check,NULL,0));
+    url=web_form_submit(&p,submit,error,sizeof(error));
+    CHECK(url && !strstr(url,"exact="));free(url);
+    CHECK(!web_form_submit(&p,post,error,sizeof(error)));
+    CHECK(!web_form_submit(&p,cross,error,sizeof(error)));
+    CHECK(!web_layout(&p,400,measure,NULL,&l));
+    unsigned found=0;
+    for(size_t i=0;i<l.count;i++)if(p.blocks[l.lines[i].block].control==search)found|=l.lines[i].w>0 && l.lines[i].h>=32;
+    CHECK(found);
+    web_layout_free(&l);web_page_free(&p);
+    char search_html[]="<form action='/search'><textarea name=q rows=1></textarea>"
+        "<input type=submit name=first value=Search>"
+        "<input type=submit name=second value=Other>"
+        "<button type=button name=ignored>Ignored</button></form>";
+    r.body=search_html;r.size=sizeof(search_html)-1;
+    CHECK(!web_parse(&r,&p));
+    unsigned field=0,second=0;
+    for(size_t i=0;i<p.count;i++){
+        web_form_info_t info;
+        if(!p.blocks[i].control || web_form_info(&p,p.blocks[i].control,&info))continue;
+        if(info.kind==WEB_FORM_TEXT)field=info.id;
+        if(info.kind==WEB_FORM_SUBMIT && !strcmp(info.label,"Other"))second=info.id;
+    }
+    CHECK(field && second && !web_form_set(&p,field,"a+b",0));
+    url=web_form_submit(&p,second,error,sizeof(error));
+    CHECK(url && !strcmp(url,"https://example.com/search?q=a%2Bb&second=Other"));
+    free(url);
+    CHECK(!web_layout(&p,120,measure,NULL,&l));
+    web_form_info_t saved;
+    CHECK(!web_form_info(&p,field,&saved) && !strcmp(saved.value,"a+b"));
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -220,6 +278,7 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!event_loop());
     CHECK(!boxes());
+    CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");
     return 0;

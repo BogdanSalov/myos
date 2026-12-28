@@ -15,6 +15,8 @@ extern "C" {
 #define WEB_LINE_MAX 8192u
 #define WEB_TRANSPARENT UINT32_MAX
 #define WEB_RESOURCE_MAX 32u
+#define WEB_FORM_MAX 128u
+#define WEB_FORM_VALUE_MAX 4095u
 #define WEB_IMAGE_PIXELS (2u*1024u*1024u)
 
 typedef struct {
@@ -57,6 +59,13 @@ typedef struct {
     int mode,columns,gap;
     uint32_t border_color;
 } web_box_style_t;
+enum { WEB_FORM_NONE, WEB_FORM_TEXT, WEB_FORM_SUBMIT, WEB_FORM_CHECKBOX, WEB_FORM_UNSUPPORTED };
+typedef struct {
+    unsigned id,kind;
+    int disabled,readonly,checked;
+    size_t capacity;
+    const char *value,*label,*placeholder;
+} web_form_info_t;
 typedef struct {
     char *text, *href;
     uint32_t color;
@@ -68,6 +77,7 @@ typedef struct {
     unsigned box_kind; /* 0 content, 1 opening box, 2 closing box */
     size_t box_end;
     web_box_style_t box;
+    unsigned control; /* 1-based document-owned form control ID */
     void *event_node; /* borrowed DOM node, valid for page lifetime */
 } web_block_t;
 
@@ -104,6 +114,13 @@ int web_page_has_script(const web_page_t *);
 int web_page_click(web_page_t *,size_t block);
 int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);
 void web_page_free(web_page_t *);
+/* Form info strings are borrowed until next mutation or document destruction.
+ * Values are independent of rendered blocks and persist across reflow. */
+int web_form_info(const web_page_t *,unsigned id,web_form_info_t *);
+int web_form_set(web_page_t *,unsigned id,const char *value,int checked);
+/* Returns an owned HTTP(S) URL for an explicit same-origin GET submission.
+ * No request is sent by this function. Error describes unsupported forms. */
+char *web_form_submit(web_page_t *,unsigned id,char *error,size_t error_size);
 
 typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; } web_box_rect_t;
