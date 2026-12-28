@@ -577,13 +577,7 @@ static unsigned command_state(int id, void *data) {
 }
 
 static int open_context_menu(const gui_menu_item_t *from, int count, int x, int y) {
-    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
-    for(int i = 0; i < count; i++) {
-        items[i] = from[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR))
-            items[i].flags |= command_state(items[i].id, NULL);
-    }
-    return gui_menu_open(win, x, y, items, count, command, NULL) == 0;
+    return gui_menu_open_state(win, x, y, from, count, command, command_state, NULL) == 0;
 }
 
 static int table_menu(gui_widget_t *widget, int x, int y) {

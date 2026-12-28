@@ -16,3 +16,5 @@ Client of the compositor and the widgets. The headers in `include/` describe eve
 - Extra widgets: `gui_rich_text.h` (styled spans), `gui_tooltip.h` (delayed overlay), `gui_color_picker.h` (RGB selection).
 - `gui_timing.h`: native monotonic time and one-shot timer deadlines for animations/tooltips; no polling thread. File dialogs subscribe to kernel mount and directory changes while open.
 - Containers: `gui_layout.h` (automatic boxes, weighted flex, grid, accordion, split panes, scrolling content); `gui_animation.h` (caller-driven scalar animation). The base widget ABI stays unchanged.
+
+- `gui_action.h`: borrowed command catalogue, shared shortcut parser and dynamic command flags. `gui_menu_open_state` replaces duplicated context-menu state preparation in applications.

@@ -514,13 +514,7 @@ static unsigned command_state(int id, void *data) {
 }
 
 static void open_menu(const gui_menubar_menu_t *menu, int x, int y) {
-    gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
-    for(int i = 0; i < menu->count; i++) {
-        items[i] = menu->items[i];
-        if(!(items[i].flags & GUI_MENU_SEPARATOR))
-            items[i].flags |= command_state(items[i].id, NULL);
-    }
-    gui_menu_open(win, x, y, items, menu->count, command, NULL);
+    gui_menu_open_state(win, x, y, menu->items, menu->count, command, command_state, NULL);
 }
 
 static void subtitle_button_pressed(void) {

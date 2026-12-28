@@ -1,5 +1,6 @@
 /* Menu bar with drop-down menus (lib/libgui/include/gui_menubar.h) */
 #include <gui_menubar.h>
+#include <gui_action.h>
 #include <gui_text.h>
 #include <input.h>
 #include <keymap.h>
@@ -92,11 +93,8 @@ int gui_menubar_open(gui_menubar_t *bar, int i, int keyboard) {
     gui_menu_item_t items[GUI_MENU_MAX_ITEMS];
     int n = m->count < GUI_MENU_MAX_ITEMS ? m->count : GUI_MENU_MAX_ITEMS;
     if(!m->items || n <= 0) return -1;
-    for(int k = 0; k < n; k++) {
-        items[k] = m->items[k];
-        if(bar->state && !(items[k].flags & GUI_MENU_SEPARATOR))
-            items[k].flags |= bar->state(items[k].id, bar->data);
-    }
+    if(gui_action_prepare(m->items, n, items, GUI_MENU_MAX_ITEMS, bar->state, bar->data) < 0)
+        return -1;
     gui_rect_t t = title_rect(bar, i);
     /* Closes the menu open before, which resets bar->open through menu_closed. */
     if(gui_menu_open(tree->window, t.x, t.y + t.h, items, n, menu_activate, bar) < 0)
@@ -118,69 +116,6 @@ static int title_key(const char *title, unsigned code) {
     return c > ' ' && c < 0x7f && code < KC_MAX && keymap_char_mods((uint16_t)code, 0, 0) == c;
 }
 
-static const struct { const char *name; unsigned code; } key_names[] = {
-    {"Del", KC_DELETE}, {"Delete", KC_DELETE}, {"Ins", KC_INSERT}, {"Insert", KC_INSERT},
-    {"Home", KC_HOME}, {"End", KC_END}, {"PgUp", KC_PAGEUP}, {"PageUp", KC_PAGEUP},
-    {"PgDn", KC_PAGEDOWN}, {"PageDown", KC_PAGEDOWN}, {"Esc", KC_ESC}, {"Enter", KC_ENTER},
-    {"Tab", KC_TAB}, {"Space", KC_SPACE}, {"Backspace", KC_BACKSPACE}, {"Up", KC_UP},
-    {"Down", KC_DOWN}, {"Left", KC_LEFT}, {"Right", KC_RIGHT},
-};
-
-static int same_word(const char *a, size_t n, const char *b) {
-    if(strlen(b) != n) return 0;
-    for(size_t i = 0; i < n; i++) {
-        char x = a[i], y = b[i];
-        if(x >= 'A' && x <= 'Z') x += 'a' - 'A';
-        if(y >= 'A' && y <= 'Z') y += 'a' - 'A';
-        if(x != y) return 0;
-    }
-    return 1;
-}
-
-/* Whether the key event is the shortcut text s, for the shortcuts the bar
- * runs itself (Ctrl or Alt, or a function key). */
-static int shortcut_matches(const char *s, const gui_event_t *ev) {
-    if(!s || !*s) return 0;
-    unsigned mods = 0, code = 0;
-    uint32_t ch = 0;
-    int fkey = 0;
-    while(*s) {
-        const char *end = strchr(s, '+');
-        size_t n = end ? (size_t)(end - s) : strlen(s);
-        if(end && n == 0) return 0;
-        if(end) {
-            if(same_word(s, n, "Ctrl")) mods |= INPUT_MOD_CTRL;
-            else if(same_word(s, n, "Shift")) mods |= INPUT_MOD_SHIFT;
-            else if(same_word(s, n, "Alt")) mods |= INPUT_MOD_ALT;
-            else return 0;
-            s = end + 1;
-            continue;
-        }
-        if(n == 1) {
-            ch = (unsigned char)s[0];
-            if(ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        } else if((s[0] == 'F' || s[0] == 'f') && n <= 3) {
-            int f = 0;
-            for(size_t i = 1; i < n; i++) {
-                if(s[i] < '0' || s[i] > '9') return 0;
-                f = f * 10 + s[i] - '0';
-            }
-            if(f < 1 || f > 12) return 0;
-            code = f <= 10 ? KC_F1 + f - 1 : f == 11 ? KC_F11 : KC_F12;
-            fkey = 1;
-        } else {
-            for(size_t i = 0; i < sizeof(key_names) / sizeof(key_names[0]); i++)
-                if(same_word(s, n, key_names[i].name)) code = key_names[i].code;
-            if(!code) return 0;
-        }
-        break;
-    }
-    if(!fkey && !(mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT))) return 0;
-    if((ev->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT | INPUT_MOD_SHIFT | INPUT_MOD_META)) != mods) return 0;
-    if(ch) return ev->code < KC_MAX && keymap_char_mods((uint16_t)ev->code, 0, 0) == ch;
-    return code && ev->code == code;
-}
-
 static int shortcut(gui_menubar_t *bar, const gui_event_t *ev) {
     for(int i = 0; i < bar->count; i++) {
         const gui_menubar_menu_t *m = &bar->menus[i];
@@ -189,7 +124,7 @@ static int shortcut(gui_menubar_t *bar, const gui_event_t *ev) {
         for(int k = 0; k < n; k++) {
             const gui_menu_item_t *it = &m->items[k];
             if(it->flags & (GUI_MENU_SEPARATOR | GUI_MENU_DISABLED) ||
-               !shortcut_matches(it->shortcut, ev))
+               !gui_shortcut_matches(it->shortcut, ev))
                 continue;
             if(bar->state && (bar->state(it->id, bar->data) & GUI_MENU_DISABLED))
                 continue;

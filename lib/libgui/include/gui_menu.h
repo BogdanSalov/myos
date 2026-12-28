@@ -52,6 +52,11 @@ typedef void (*gui_menu_activate_t)(int id, void *data);
 int gui_menu_open(gui_window_t *parent, int x, int y,
                   const gui_menu_item_t *items, int count,
                   gui_menu_activate_t activate, void *data);
+/* Same popup, but resolves dynamic command state at open and rechecks
+ * disabled state just before activation. */
+int gui_menu_open_state(gui_window_t *parent, int x, int y,
+                        const gui_menu_item_t *items, int count,
+                        gui_menu_activate_t activate, unsigned (*state)(int, void *), void *data);
 void gui_menu_close(void);
 /* Close only a menu with this exact callback and data. */
 void gui_menu_cancel(gui_menu_activate_t activate, void *data);

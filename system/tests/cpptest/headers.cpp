@@ -31,6 +31,7 @@
 #include <gui_icons.h>
 #include <gui_menu.h>
 #include <gui_menubar.h>
+#include <gui_action.h>
 #include <gui_pixels.h>
 #include <gui_prompt.h>
 #include <gui_redraw.h>

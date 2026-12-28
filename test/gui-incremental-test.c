@@ -11,6 +11,7 @@
 #include <gui_drag.h>
 #include <gui_edit.h>
 #include <gui_menubar.h>
+#include <gui_action.h>
 #include <clipboard.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -781,6 +782,27 @@ static int menubar_input(void) {
     return 0;
 }
 
+static int actions_test(void) {
+    static const gui_menu_item_t commands[] = {
+        {"&Open", "Ctrl+O", 1, 0}, {"&Save", "Ctrl+S", 2, 0}
+    };
+    gui_actions_t actions = {commands, 2, menu_command_run, menu_command_state, NULL};
+    int ids[] = {2, 0, 1};
+    gui_menu_item_t items[3];
+    CHECK(gui_actions_items(&actions, ids, 3, items, 3) == 3);
+    CHECK(items[0].id == 2 && (items[0].flags & GUI_MENU_DISABLED));
+    CHECK(items[1].flags == GUI_MENU_SEPARATOR && items[2].id == 1);
+    CHECK(!gui_action_invoke(&actions, 2) && !gui_action_invoke(&actions, 99));
+    gui_event_t ev = {.type = GUI_KEY, .code = KC_O, .mods = INPUT_MOD_CTRL, .value = 1};
+    menu_command = 0;
+    CHECK(gui_actions_key(&actions, &ev) && menu_command == 1);
+    ev.value = 2;
+    CHECK(!gui_actions_key(&actions, &ev));
+    ev.value = 1; ev.mods |= INPUT_MOD_META;
+    CHECK(!gui_actions_key(&actions, &ev));
+    return 0;
+}
+
 int main(void) {
     int rc = terminal();
     if(!rc) rc = terminal_selection();
@@ -791,6 +813,7 @@ int main(void) {
     if(!rc) rc = layout_style_events();
     if(!rc) rc = presentation_controls();
     if(!rc) rc = menubar_input();
+    if(!rc) rc = actions_test();
     if(!rc) rc = text_field();
     if(!rc) rc = copy_paste();
     if(!rc) rc = drag_text();
