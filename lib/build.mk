@@ -13,7 +13,7 @@ $(error Native Clang needs a host Clang >= $(CXX_MIN_CLANG) and libc++)
 endif
 endif
 THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
-	nghttp2 curl git bzip2 xz zstd libarchive brotli libjpeg-turbo libwebp libgd lexbor $(if $(CXX_FOUND),harfbuzz) $(BROWSER_ON) $(CLANG_ON)
+	nghttp2 curl git bzip2 xz zstd libarchive brotli libjpeg-turbo libwebp libgd lexbor quickjs $(if $(CXX_FOUND),harfbuzz) $(BROWSER_ON) $(CLANG_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
@@ -41,7 +41,7 @@ include $(LIB_RULES_FIRST) lib/ports.mk
 BROWSER_OFF := $(filter-out $(BROWSER_ON),sqlite fast_float zmij simdutf)
 include $(filter-out $(LIB_RULES_FIRST) $(BROWSER_OFF:%=lib/%/build.mk) $(if $(CXX_FOUND),,lib/harfbuzz/build.mk) $(if $(CLANG_ON),,lib/clang/build.mk),$(sort $(wildcard lib/*/build.mk)))
 .PHONY: browser-deps
-browser-deps: $(foreach n,$(BROWSER_ON) zstd brotli libjpeg-turbo libwebp libgd lexbor $(if $(CXX_FOUND),harfbuzz),$(call port_stamp,$(n)))
+browser-deps: $(foreach n,$(BROWSER_ON) zstd brotli libjpeg-turbo libwebp libgd lexbor quickjs $(if $(CXX_FOUND),harfbuzz),$(call port_stamp,$(n)))
 
 # Wait for every enabled port's headers and link files before exporting the native SDK.
 ifneq ($(CLANG_ON),)

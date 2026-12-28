@@ -1,4 +1,5 @@
 #include <web.h>
+#include "session.h"
 #include <curl/curl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,17 +34,17 @@ void web_response_free(web_response_t *r) {
     memset(r, 0, sizeof(*r));
 }
 
-typedef struct { web_response_t *r; const int *cancel; size_t capacity; } transfer_t;
+typedef struct { web_response_t *r; const int *cancel; size_t capacity,limit; } transfer_t;
 static size_t append(char *data, size_t size, size_t count, void *ctx) {
     transfer_t *t = ctx;
-    if(size && count > WEB_BODY_MAX / size) return 0;
+    if(size && count > t->limit / size) return 0;
     size_t n = size * count;
-    if(n > WEB_BODY_MAX - t->r->size) return 0;
+    if(n > t->limit - t->r->size) return 0;
     size_t need = t->r->size + n + 1;
     if(need > t->capacity) {
         size_t cap = t->capacity ? t->capacity : 4096;
         while(cap < need) cap *= 2;
-        if(cap > WEB_BODY_MAX + 1) cap = WEB_BODY_MAX + 1;
+        if(cap > t->limit + 1) cap = t->limit + 1;
         char *p = realloc(t->r->body, cap);
         if(!p) return 0;
         t->r->body = p; t->capacity = cap;
@@ -60,33 +61,44 @@ static int progress(void *ctx, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl
     return t->cancel && __atomic_load_n(t->cancel, __ATOMIC_ACQUIRE);
 }
 
-static int fetch(const char *url, const int *cancel, web_response_t *out, int resource) {
+static size_t headers(char *data,size_t size,size_t count,void *ctx) {
+    transfer_t *t=ctx;
+    size_t n=size*count;
+    if(n>=5 && !strncasecmp(data,"HTTP/",5)) t->r->has_csp=0;
+    if(n>=24 && !strncasecmp(data,"Content-Security-Policy:",24)) t->r->has_csp=1;
+    return n;
+}
+int web_fetch_internal(const char *url,const int *cancel,web_response_t *out,
+                       int resource,int redirects,CURLSH *cookies,size_t limit) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
     if(!safe) { snprintf(out->error, sizeof(out->error), "Invalid HTTP(S) URL"); return -1; }
     CURL *c = curl_easy_init();
     if(!c) { free(safe); snprintf(out->error, sizeof(out->error), "No HTTP client"); return -1; }
-    transfer_t t = {out, cancel, 0};
+    transfer_t t = {out, cancel, 0, limit};
     CURLcode code;
 #define SET(k, v) do { code = curl_easy_setopt(c, k, v); if(code) goto finish; } while(0)
     SET(CURLOPT_URL, safe);
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
-    SET(CURLOPT_FOLLOWLOCATION, resource ? 0L : 1L);
+    SET(CURLOPT_FOLLOWLOCATION, redirects ? 1L : 0L);
+    if(cookies) { SET(CURLOPT_SHARE,cookies); SET(CURLOPT_COOKIEFILE,""); }
     SET(CURLOPT_MAXREDIRS, 8L);
     SET(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
     SET(CURLOPT_NOSIGNAL, 1L);
-    SET(CURLOPT_CONNECTTIMEOUT_MS, resource ? 2000L : 10000L);
-    SET(CURLOPT_TIMEOUT_MS, resource ? 2500L : 30000L);
-    SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)WEB_BODY_MAX);
+    SET(CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    SET(CURLOPT_TIMEOUT_MS, resource ? 15000L : 30000L);
+    SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)limit);
     SET(CURLOPT_ACCEPT_ENCODING, "");
     SET(CURLOPT_USERAGENT, "MyOS-Browser/0.1");
     SET(CURLOPT_WRITEFUNCTION, append);
     SET(CURLOPT_WRITEDATA, &t);
+    SET(CURLOPT_HEADERFUNCTION,headers);
+    SET(CURLOPT_HEADERDATA,&t);
     SET(CURLOPT_NOPROGRESS, 0L);
     SET(CURLOPT_XFERINFOFUNCTION, progress);
     SET(CURLOPT_XFERINFODATA, &t);
@@ -103,6 +115,15 @@ finish:
         if(!out->body) out->body = calloc(1, 1);
         if(!out->url || !out->mime || !out->body) code = CURLE_OUT_OF_MEMORY;
     }
+    if(cookies) {
+        struct curl_slist *list=NULL;
+        if(!curl_easy_getinfo(c,CURLINFO_COOKIELIST,&list)) {
+            unsigned count=0;
+            for(struct curl_slist *p=list;p;p=p->next) count++;
+            if(count>256) curl_easy_setopt(c,CURLOPT_COOKIELIST,"ALL");
+            curl_slist_free_all(list);
+        }
+    }
     curl_easy_cleanup(c);
     free(safe);
     if(code != CURLE_OK) {
@@ -114,7 +135,7 @@ finish:
 }
 
 int web_fetch(const char *url,const int *cancel,web_response_t *out) {
-    return fetch(url,cancel,out,0);
+    return web_fetch_internal(url,cancel,out,0,1,NULL,WEB_BODY_MAX);
 }
 int web_same_origin(const char *a,const char *b) {
     if(!a || !b) return 0;
@@ -141,7 +162,7 @@ int web_fetch_resource(const char *base,const char *url,const int *cancel,web_re
     if(!out) return -1;
     memset(out,0,sizeof(*out));
     if(!web_same_origin(base,url) || (cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) return -1;
-    if(fetch(url,cancel,out,1)) return -1;
+    if(web_fetch_internal(url,cancel,out,1,0,NULL,WEB_RESOURCE_BODY_MAX)) return -1;
     if(out->status<200 || out->status>=300 || !web_same_origin(base,out->url)) {
         web_response_free(out); return -1;
     }

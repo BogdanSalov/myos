@@ -94,6 +94,43 @@ static int rendering(void) {
     return 0;
 }
 
+static int dynamic_dom(void) {
+    char html[]="<title>Script test</title><p id='target'>Original</p>"
+        "<script>const p=document.getElementById('target');"
+        "if(p!==document.querySelector('#target')) throw Error('identity');"
+        "p.textContent='Changed'; const e=document.createElement('span');"
+        "e.setAttribute('class','new'); e.textContent='Added'; document.body.appendChild(e);"
+        "Promise.resolve().then(()=>{ e.textContent='Microtask'; });</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t page={0};
+    CHECK(!web_parse(&r,&page));
+    CHECK(page.document && page.count && strstr(page.blocks[0].text,"Original"));
+    web_page_free(&page);
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&page));
+    CHECK(page.document && !page.script_errors);
+    int changed=0,added=0;
+    for(size_t i=0;i<page.count;i++) {
+        changed|=strstr(page.blocks[i].text,"Changed")!=NULL;
+        added|=strstr(page.blocks[i].text,"Microtask")!=NULL;
+    }
+    CHECK(changed && added);
+    const char *js="document.querySelector('.new').innerHTML='<b>Updated</b>';";
+    CHECK(!web_page_eval(&page,js,strlen(js),NULL,NULL));
+    int updated=0;
+    for(size_t i=0;i<page.count;i++) updated|=strstr(page.blocks[i].text,"Updated")!=NULL;
+    CHECK(updated);
+    web_page_free(&page);
+    r.has_csp=1;
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&page));
+    CHECK(web_page_eval(&page,js,strlen(js),NULL,NULL)!=0);
+    web_page_free(&page);
+    CHECK(web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
+    CHECK(!web_resource_allowed("https://example.com","http://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
+    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,0));
+    return 0;
+}
+
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -137,6 +174,7 @@ int main(void) {
     gd_rgba_free(&pixels);
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
     CHECK(!rendering());
+    CHECK(!dynamic_dom());
     web_shutdown();
     puts("webtest: OK");
     return 0;

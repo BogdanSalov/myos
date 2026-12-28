@@ -1,0 +1,6 @@
+#ifndef WEB_SESSION_INTERNAL_H
+#define WEB_SESSION_INTERNAL_H
+#include <web.h>
+#include <curl/curl.h>
+int web_fetch_internal(const char *,const int *,web_response_t *,int resource,int redirects,CURLSH *,size_t limit);
+#endif

@@ -1,0 +1,24 @@
+#ifndef WEB_SCRIPT_INTERNAL_H
+#define WEB_SCRIPT_INTERNAL_H
+#include <web.h>
+#include <lexbor/html/html.h>
+#include <quickjs/quickjs.h>
+#include <time.h>
+#define WEB_JS_WRAPPERS 2048
+typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
+typedef struct web_script {
+    JSRuntime *rt;
+    JSContext *ctx;
+    lxb_html_document_t *dom;
+    uint64_t deadline;
+    const int *cancel;
+    unsigned mutations,queries;
+    size_t bytes,count;
+    web_js_wrapper_t wrappers[WEB_JS_WRAPPERS];
+} web_script_t;
+web_script_t *web_script_create(lxb_html_document_t *);
+void web_script_destroy(web_script_t *);
+int web_script_eval(web_script_t *,const char *,size_t,const int *);
+unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
+int web_dom_install(web_script_t *);
+#endif
