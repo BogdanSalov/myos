@@ -5,6 +5,8 @@
 #include <fileops.h>
 #include <gui_controls.h>
 #include <gui_icons.h>
+#include <gui_menu.h>
+#include <gui_edit.h>
 #include <gui_redraw.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -62,6 +64,7 @@ static layout_entry_t *layout;
 static size_t layout_count, shown;
 static char notice[128], status[128];
 static int directory_error, need_layout, scanned;
+static char context_name[NAME_SIZE];
 static int work_height;
 static fileop_t work;               /* Files that were dropped here. */
 static int new_column = -1, new_row; /* The cell for the first of them, -1: any. */
@@ -477,6 +480,139 @@ static void check_work(void) {
     }
 }
 
+/* Desktop commands use names rather than pointers into a replaceable scan. */
+enum {
+    DESKTOP_OPEN = 1, DESKTOP_COPY_PATH, DESKTOP_OPEN_FOLDER,
+    DESKTOP_NEW_FOLDER, DESKTOP_REFRESH, DESKTOP_ARRANGE, DESKTOP_SHOW_ICONS
+};
+
+static void request_scan(void) {
+    if(scan_event != MX_HANDLE_INVALID) mx_object_signal(scan_event, 0, SCAN_CHANGED);
+}
+
+static int context_index(void) {
+    if(!context_name[0]) return -1;
+    for(size_t i = 0; i < listing.count; i++)
+        if(!strcmp(listing.items[i].name, context_name)) return (int)i;
+    return -1;
+}
+
+static int compare_icons(const void *a, const void *b) {
+    const gui_icon_t *x = *(gui_icon_t *const *)a, *y = *(gui_icon_t *const *)b;
+    const desktop_item_t *first = &listing.items[(uintptr_t)x->data];
+    const desktop_item_t *second = &listing.items[(uintptr_t)y->data];
+    if((first->type == DT_DIR) != (second->type == DT_DIR))
+        return first->type == DT_DIR ? -1 : 1;
+    int r = strcmp(first->label, second->label);
+    return r ? r : strcmp(first->name, second->name);
+}
+
+static void arrange_icons(void) {
+    if(!listing.count || grid.drag || grid.press.armed) return;
+    int rows = gui_icon_grid_rows(&grid), columns = gui_icon_grid_columns(&grid);
+    if(rows <= 0 || columns <= 0) return;
+    if(listing.count > SIZE_MAX / sizeof(gui_icon_t *)) return;
+    gui_icon_t **order = malloc(listing.count * sizeof(*order));
+    if(!order) { strcpy(notice, "Cannot arrange icons: out of memory"); return; }
+    for(size_t i = 0; i < listing.count; i++) order[i] = &icons[i];
+    qsort(order, listing.count, sizeof(*order), compare_icons);
+    size_t cells = (size_t)rows * columns;
+    for(size_t i = 0; i < listing.count; i++) {
+        order[i]->column = i < cells ? (int)(i / (size_t)rows) : -1;
+        order[i]->row = i < cells ? (int)(i % (size_t)rows) : -1;
+    }
+    free(order);
+    layout_desktop(widgets.window);
+    save_layout();
+}
+
+/* Use mkdir's atomic EEXIST check: never replace an existing item. */
+static void new_folder(void) {
+    char name[32], path[APP_TARGET_MAX];
+    for(unsigned i = 1; i <= 999; i++) {
+        if(i == 1) strcpy(name, "New folder");
+        else snprintf(name, sizeof(name), "New folder %u", i);
+        if(fileop_join(directory, name, path, sizeof(path)) < 0) {
+            strcpy(notice, "Path is too long");
+            return;
+        }
+        if(mkdir(path, 0755) == 0) {
+            request_scan();
+            return;
+        }
+        if(errno != EEXIST) {
+            snprintf(notice, sizeof(notice), "Cannot create folder: %s", strerror(errno));
+            return;
+        }
+    }
+    strcpy(notice, "Too many folders with this name");
+}
+
+static void desktop_command(int id, void *data) {
+    (void)data;
+    mx_status_t (*open_path)(const char *) = (mx_status_t (*)(const char *))grid.data;
+    notice[0] = 0;
+    switch(id) {
+    case DESKTOP_OPEN:
+    case DESKTOP_COPY_PATH: {
+        int index = context_index();
+        if(index < 0) { strcpy(notice, "Item is no longer available"); break; }
+        if(id == DESKTOP_OPEN) open_item((size_t)index, open_path);
+        else {
+            char path[APP_TARGET_MAX];
+            if(item_path((size_t)index, path, sizeof(path)) == 0) {
+                if(gui_clipboard_set(path, strlen(path)) < 0) strcpy(notice, "Cannot copy path");
+                else strcpy(notice, "Path copied to clipboard");
+            }
+        }
+        break;
+    }
+    case DESKTOP_OPEN_FOLDER: {
+        mx_status_t st = open_path(directory);
+        if(st != MX_OK) snprintf(notice, sizeof(notice), "Cannot open desktop: %s", strerror(-st));
+        break;
+    }
+    case DESKTOP_NEW_FOLDER: new_folder(); break;
+    case DESKTOP_REFRESH: request_scan(); break;
+    case DESKTOP_ARRANGE: arrange_icons(); break;
+    case DESKTOP_SHOW_ICONS:
+        if(!grid.drag && !grid.press.armed) {
+            gui_widget_set_hidden(&grid.widget, !grid.widget.hidden);
+            if(grid.widget.hidden) strcpy(notice, "Desktop icons hidden; right-click to show them");
+        }
+        break;
+    }
+    update_status();
+}
+
+static int desktop_context(gui_widget_t *w, int x, int y) {
+    (void)w;
+    context_name[0] = 0;
+    if(!grid.widget.hidden) {
+        for(size_t i = 0; i < listing.count; i++) {
+            if(!icons[i].widget.tree) continue;
+            gui_rect_t b = gui_widget_window_bounds(&icons[i].widget);
+            if(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
+                snprintf(context_name, sizeof(context_name), "%s", listing.items[i].name);
+                break;
+            }
+        }
+    }
+    gui_menu_item_t items[] = {
+        {"&Open", NULL, DESKTOP_OPEN, 0},
+        {"Copy &path", NULL, DESKTOP_COPY_PATH, 0},
+        GUI_MENU_SEP,
+        {"Open desktop &folder", NULL, DESKTOP_OPEN_FOLDER, 0},
+        {"&New folder", NULL, DESKTOP_NEW_FOLDER, directory_error ? GUI_MENU_DISABLED : 0},
+        {"&Refresh", NULL, DESKTOP_REFRESH, 0},
+        {"&Arrange by name", NULL, DESKTOP_ARRANGE, !listing.count || grid.widget.hidden ? GUI_MENU_DISABLED : 0},
+        {"Show desktop &icons", NULL, DESKTOP_SHOW_ICONS, grid.widget.hidden ? 0 : GUI_MENU_CHECKED}
+    };
+    int first = context_name[0] ? 0 : 3;
+    return gui_menu_open(widgets.window, x, y, items + first,
+                         (int)(sizeof(items) / sizeof(items[0])) - first, desktop_command, NULL) == 0;
+}
+
 static void paint_desktop(gui_window_t *desktop, gui_renderer_t *r) {
     (void)desktop;
     gui_widgets_paint(&widgets, r);
@@ -513,6 +649,7 @@ gui_window_t *shell_desktop_create(mx_status_t (*open_path)(const char *)) {
     grid.drag_over = drag_over;
     grid.dropped = dropped;
     grid.data = (void *)open_path;
+    widgets.root.context_menu = desktop_context;
     static const gui_widget_ops_t status_ops = {.paint = status_paint, .ignores_state = 1};
     gui_widget_init(&status_bar, &status_ops, (gui_rect_t){0});
     gui_widget_attach(&widgets.root, &background.widget);
@@ -557,6 +694,7 @@ void shell_desktop_event(gui_window_t *desktop, const gui_event_t *event) {
 }
 
 void shell_desktop_close(void) {
+    gui_menu_cancel(desktop_command, NULL);
     while(widgets.root.children)
         gui_widget_detach(widgets.root.children);
     gui_renderer_destroy(&renderer);

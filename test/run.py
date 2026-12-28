@@ -56,6 +56,7 @@ def all_tests(cpus):
         "usb-root":  Test("sh test/usb-root-test.sh", 11, 2),
         # On this machine, without QEMU. The one of ext4 uses all CPUs by itself
         "host-gui":  Test("bash test/gui-incremental-test.sh", 30, 1),
+        "host-shell": Test("sh test/shell-start-state-test.sh", 10, 1),
         "host-mm":   Test("sh test/mm-test.sh", 2, 1),
         "host-heap": Test("sh test/heap-test.sh", 2, 1),
         "host-wifi": Test("sh test/wifi-host-test.sh", 3, 1),

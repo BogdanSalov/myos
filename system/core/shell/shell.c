@@ -44,7 +44,7 @@
 
 #define PANEL_H     32
 #define MENU_W      420
-#define MENU_H      480
+#define MENU_H      440
 #define MAX_APPS    APP_MAX_APPS
 #define MAX_TASKS   32
 #define NAME_LEN    64
@@ -415,6 +415,7 @@ static void app_context_action(int id, void *data) {
         } else menu_error[0] = 0;
         filter_dirty = 1;
         keep_selected_visible();
+        gui_widget_focus(&menu_widgets, &search_field.widget);
     }
     gui_redraw_all(&menu_dirty);
 }
@@ -809,7 +810,7 @@ static int task_context(int index, int x) {
         GUI_MENU_SEP,
         {"Show &desktop", NULL, TASK_SHOW_DESKTOP, 0}
     };
-    return gui_menu_open(panel, x, -120, index >= 0 ? items : items + 4,
+    return gui_menu_open(panel, x, index >= 0 ? -120 : -40, index >= 0 ? items : items + 4,
                          index >= 0 ? 5 : 1, task_context_action, NULL) == 0;
 }
 
