@@ -297,3 +297,42 @@ address space and safe engine teardown. The mock tests simulate the fence
 and data values; they do not demonstrate hardware execution.
 Packet references: Linux v6.12 vega10_sdma_pkt_open.h, sdma_v4_0.c,
 sdma0_4_2_offset.h, amdgpu_ucode.h.
+
+## Experimental VMID0 GART and PSP 12 GPCOM ring
+
+Corrected Lucienne's expected PSP IP family to 12 (Renoir), replacing the
+v10-only diagnostic. Older references to PSP 10 above are superseded.
+The MP0 snapshot now includes bootloader response, secure OS sign-of-life,
+and the posted GPCOM ring address/size/WPTR.
+
+`amdgpu_prepare amdgpu_hw=gart` is an explicit boot-only experiment:
+prepare the SDMA job, require accessible posted NBIO, PCI bus mastering,
+disabled IH rings, idle SDMA0, both VM hubs' cache enable bits and no active
+VMID (including VMID0). It programs the flat system root and address range
+in both VMID0 contexts, invalidates, enables and invalidates again. The
+table remains frozen and pinned. If either hub fails, restore both roots
+and controls; if restoration fails quarantine and retain all buffers.
+This does not program global cache/aperture registers or prove page walks.
+Do not use on a GPU whose firmware still owns active contexts. A missing
+ownership or coherency prerequisite is a blocker, not permission to reset.
+
+`amdgpu_prepare amdgpu_hw=psp-ring` additionally requires the staged SDMA
+firmware/PSP buffers, a posted secure OS and empty ring descriptor
+registers. After GART activation it clears the ring, writes the GPCOM
+address and size, issues INIT_GPCOM, and waits with a bounded timeout.
+No firmware load frame or TMR command is submitted. It does not destroy
+an existing ring or reset PSP. Uncertain results pin resources and
+quarantine. The register handshake alone does not verify memory access.
+TMR placement/protection and successful firmware loading remain required
+before SDMA can execute; SETUP_TMR and response formats are implemented
+but not submitted. Runtime teardown remains unsupported.
+Both modes require the platform's direct DMA-address assumption and
+are disabled by default. They are unverified on hardware and may hang;
+keep a fallback boot entry with amdgpu=off.
+
+Diagnostics: gart_active, gart_table_frozen, gart_activation,
+psp_ring_active, psp_ring_result, psp_sign_of_life,
+psp_ring_registers_empty. Test suite mocks success, busy contexts,
+second-hub failure, rollback failure, PSP refusal and timeout.
+References: Linux v6.12 psp_v12_0.c, mp_12_0_0_offset.h,
+psp_gfx_if.h, amdgpu_psp.c, gfxhub_v1_0.c, mmhub_v1_0.c.

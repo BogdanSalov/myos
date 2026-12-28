@@ -41,6 +41,7 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
      * ring. Only the separate command page remains prepared. */
     uint8_t *ring=g->psp_queue.cpu;
     for(unsigned i=0;i<AMD_PSP_RING_BYTES;i++)ring[i]=0;
+    g->psp_queue.next_wptr=0;
     dma_wmb();
     s->ring_attempted=1;
     unsigned attempted=0;

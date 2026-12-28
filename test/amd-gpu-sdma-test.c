@@ -50,6 +50,11 @@ int main(void){
     CHECK(amd_sdma_test_result(&g.sdma_test)<0);
     ram[1024]=ram[2048]=AMD_SDMA_TEST_WORD;
     CHECK(amd_sdma_test_result(&g.sdma_test)==1);
+    g.gart.frozen=1;
+    CHECK(amd_gart_unbind(&g.gart,g.sdma_test.offset,4)<0);
+    amd_sdma_release(&g);
+    CHECK(allocated && g.gart.bound==4);
+    g.gart.frozen=0;
     amd_sdma_release(&g);
     CHECK(!allocated && !g.gart.bound && !g.sdma_test.prepared);
     uint8_t fw[80]={0};

@@ -153,7 +153,12 @@ void amd_gpu_firmware_init(void) {
                     int r = amd_sdma_prepare(gpu);
                     printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
                            r == 0 ? "prepared" : "unavailable");
-                    if(gart_start && r == 0 && (!psp_start || gpu->psp_queue.ready)) {
+                    if(psp_start && (!gpu->psp_queue.ready ||
+                       gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
+                        gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
+                    if(gart_start && r == 0 && (!psp_start ||
+                       (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
+                        gpu->psp_hw.ring_empty))) {
                         gpu->gart_activation = amd_gart_activate(gpu);
                         printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
                                amd_hw_status_name(gpu->gart_activation));

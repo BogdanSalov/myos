@@ -68,7 +68,7 @@ enum amd_hw_status amd_gart_deactivate(amd_gpu_t *g) {
     return restore(g);
 }
 enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
-    if(!g || g->hw_unsafe || g->gart.frozen || g->gart_active ||
+    if(!g || !g->asic || !g->dev || g->hw_unsafe || g->gart.frozen || g->gart_active ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || g->prepare_state!=1 ||
        !g->gmc.valid || !g->nbio.valid || !g->nbio.fb_read ||
        !g->gart_plan.valid || !g->gart.entries || !g->gart.bound ||

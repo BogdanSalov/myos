@@ -73,3 +73,12 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/firmware/sdma_format.c" -o "$tmp/amd-sdma"
 "$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }
 echo "AMD GPU SDMA ring, job and firmware tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-activation-test.c "$amd/vmhub/gart_active.c" "$amd/vmhub/gfxhub_v1.c" \
+    "$amd/vmhub/mmhub_v1.c" "$amd/core/lifecycle.c" "$amd/psp/psp_v12.c" \
+    "$amd/psp/ring_hw.c" "$amd/psp/psp_protocol.c" -o "$tmp/amd-activation"
+"$tmp/amd-activation" || { echo "AMD GPU activation test failed at line $?"; exit 1; }
+echo "AMD GPU GART/PSP activation tests passed"
