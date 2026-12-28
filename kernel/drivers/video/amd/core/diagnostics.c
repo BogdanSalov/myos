@@ -14,7 +14,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p, "vram_aperture_bytes", gpu->dev->bar[AMD_VRAM_BAR].size);
     prop_number(p, "vram_bytes", gpu->vram_size);
     if(gpu->asic->integrated)
-        prop_number(p, "uma_reserved_bytes", gpu->vram_size);
+        prop_number(p, "uma_reported_vram_bytes", gpu->vram_size);
     prop_flag(p, "firmware_framebuffer", amd_contains_boot_fb(&gpu->dev->bar[AMD_VRAM_BAR]));
     prop_flag(p, "acceleration", 0);
 
@@ -62,12 +62,12 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "ih_active", 0);
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_authenticated", 0);
-    static const char *const hub_names[] = { "GFXHUB", "MMHUB" };
+    prop_flag(p, "hw_state_unsafe", gpu->hw_unsafe);
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
         const amd_hub_state_t *s = &gpu->hubs[i];
         if(s->state == AMD_HW_UNCHECKED)
             continue;
-        prop_part(p, "%s", hub_names[i]);
+        prop_part(p, "%s", amd_hubs[i]->name);
         prop_text(p, "snapshot", "%s", amd_hw_status_name(s->state));
         prop_hex(p, "enabled_vmids", s->enabled_mask);
         prop_hex(p, "vmid15_control", s->control[AMD_TEST_VMID]);

@@ -113,10 +113,10 @@ void amd_gpu_firmware_init(void) {
     char arg[256];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
-    int test = 0;
+    enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
-        if(strcmp(arg, "tlb") == 0) test = 1;
-        if(strcmp(arg, "root") == 0) test = 2;
+        if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
+        if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -128,10 +128,8 @@ void amd_gpu_firmware_init(void) {
                 int staged = amd_psp_stage_sdma(gpu);
                 printk(KERN_INFO "amdgpu: %s SDMA staging: %s\n",
                        gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
-                amd_hardware_inspect(gpu, test);
-                if(staged == 0 && gpu->gart_plan.valid &&
-                   gpu->hubs[0].root_test != AMD_HW_RESTORE_FAILED &&
-                   gpu->hubs[1].root_test != AMD_HW_RESTORE_FAILED) {
+                amd_hardware_inspect(gpu, mode);
+                if(staged == 0 && gpu->gart_plan.valid && !gpu->hw_unsafe) {
                     int queued = amd_psp_queue_prepare(gpu);
                     printk(KERN_INFO "amdgpu: PSP offline SDMA frame: %s\n",
                            queued == 0 ? "prepared" : "unavailable");
@@ -140,7 +138,7 @@ void amd_gpu_firmware_init(void) {
             }
         }
         amd_firmware_check(gpu);
-        if(test)
-            amd_hardware_inspect(gpu, 0);
+        if(mode != AMD_HW_SNAPSHOT)
+            amd_hardware_inspect(gpu, mode);
     }
 }

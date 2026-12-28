@@ -4,7 +4,7 @@
 /* All resources remain CPU-owned. The explicit opt-in only prepares buffers;
  * no DMA engine or interrupt is enabled. Unwind partial failures in reverse. */
 int amd_prepare_resources(amd_gpu_t *gpu) {
-    if(gpu->asic->device != 0x164c || gpu->prepare_state)
+    if(gpu->asic->device != AMD_DEVICE_LUCIENNE || gpu->prepare_state)
         return -1;
     if(amd_vm_init(&gpu->vm, AMD_GART_BYTES) < 0 ||
        amd_gart_init(&gpu->gart, AMD_GART_BYTES) < 0 ||
@@ -36,10 +36,13 @@ fail:
 }
 
 void amd_release_resources(amd_gpu_t *gpu) {
+    if(gpu->hw_unsafe)
+        return; /* hardware state unknown; do not release referenced buffers */
     amd_psp_queue_release(gpu);
     amd_psp_fini(&gpu->psp);
     amd_ih_fini(&gpu->ih);
     amd_gart_fini(&gpu->gart);
     gpu->vm = (amd_vm_t) {0};
+    gpu->gart_plan = (amd_gart_plan_t) {0};
     gpu->prepare_state = 0;
 }

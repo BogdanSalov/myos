@@ -7,8 +7,10 @@
 #define AMD_TLB_INVALIDATE_ALL 0x007c0000U
 #define AMD_HUB_COUNT 2
 
+enum amd_hw_mode { AMD_HW_SNAPSHOT, AMD_HW_TEST_TLB, AMD_HW_TEST_ROOT };
+
 enum amd_hw_status { AMD_HW_UNCHECKED, AMD_HW_READY, AMD_HW_BUSY,
-                     AMD_HW_UNAVAILABLE, AMD_HW_TIMEOUT, AMD_HW_RESTORE_FAILED };
+                     AMD_HW_UNAVAILABLE, AMD_HW_TIMEOUT, AMD_HW_RESTORE_FAILED, AMD_HW_SKIPPED };
 
 typedef struct {
     const char *name;
@@ -40,6 +42,7 @@ typedef struct {
 
 extern const amd_hub_regs_t amd_gfxhub_v1;
 extern const amd_hub_regs_t amd_mmhub_v1;
+extern const amd_hub_regs_t *const amd_hubs[AMD_HUB_COUNT];
 const char *amd_hw_status_name(enum amd_hw_status state);
 int amd_tlb_request(unsigned vmid, uint32_t *out);
 #endif
