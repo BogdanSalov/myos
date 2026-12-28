@@ -131,6 +131,7 @@ typedef struct {
     int parent;                 // popup, dialog: index of the surface it belongs to (-1: gone)
     uint32_t ret_focus;         // popup: id of the window that had the keyboard before
     int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
+    int opacity_set, opacity, transform, dst_w, dst_h; // visual state; default opaque
     int no_pointer;             // GUI_POINTER: the pointer isn't drawn over its contents
 } window_t;
 
@@ -210,6 +211,7 @@ void policy_announce_all(client_t *c);
 
 // Reads and carries out waiting requests; the client may be marked dead
 void client_requests(client_t *c);
+int request_scene_apply(client_t *c, const gui_msg_t *m);
 
 /* --- input.c ------------------------------------------------------------ */
 
@@ -293,12 +295,16 @@ typedef struct {
 } span_t;
 typedef struct {
     int index, layer, order_pos;
-    int x, y, w, h;
+    int x, y, w, h;             // clipped destination bounds
+    int origin_x, origin_y, dst_w, dst_h, opaque;
     uint32_t first, count;      // its visible rectangles
 } scene_node_t;
 
 // Follows the windows; the nodes come in painting order. -1: out of memory
 int scene_update(const scene_node_t **nodes);
+int scene_collect(scene_node_t nodes[MAX_WINDOWS]); // painting order even without culling
+int scene_has_children(void);
+int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
 
 /* --- render.c ----------------------------------------------------------- */
@@ -312,6 +318,14 @@ extern screen_t screen;
 #define SCREEN_W ((int) screen.fb.width)
 #define SCREEN_H ((int) screen.fb.height)
 
+typedef struct {
+    int (*init)(int fd);
+    void (*close)(void);
+    void (*compose)(void);
+    void (*capture)(gui_rect_t r, uint32_t *pixels);
+} compositor_renderer_t;
+extern const compositor_renderer_t compositor_software_renderer;
+int render_select(const compositor_renderer_t *backend); // before init only
 int render_init(int fd);        // 0, or -1 (said why)
 void render_title_canvas(uint32_t *pixels);
 void render_close(void);

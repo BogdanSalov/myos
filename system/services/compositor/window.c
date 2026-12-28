@@ -57,6 +57,10 @@ void window_send_resize(window_t *w, int width, int height) {
 /* Kinds and frames                                                          */
 /* ------------------------------------------------------------------------- */
 
+int window_opaque(const window_t *w) {
+    return !(w->flags & GUI_FLAG_ARGB) && (!w->opacity_set || w->opacity == 255);
+}
+
 int window_layer(int role) {
     switch(role) {
         case GUI_ROLE_DESKTOP: return LAYER_DESKTOP;
@@ -122,6 +126,8 @@ int window_fullscreen_on_top(void) {
 int window_shown(const window_t *w) {
     if(!w->used || w->minimized || w->dismissed)
         return 0;
+    if(w->role == GUI_ROLE_SUBSURFACE)
+        return w->parent >= 0 && window_drawn(&desk.win[w->parent]);
     if(w->role == GUI_ROLE_POPUP || w->role == GUI_ROLE_DIALOG)
         return w->parent >= 0 && window_shown(&desk.win[w->parent]);
     if(w->role == GUI_ROLE_PANEL || w->role == GUI_ROLE_DESKTOP)

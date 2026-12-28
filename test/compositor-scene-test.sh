@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# In-memory compositor regression, independent of QEMU and FreeType downloads.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+includes=(-Ilib/libmyos/compat)
+for dir in lib/*/include; do includes+=("-I$dir"); done
+includes+=(-idirafter kernel/include/shared)
+"${CC:-clang}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
+    -Wl,--gc-sections -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "${includes[@]}" test/gui-damage-test.c \
+    system/services/compositor/{damage,policy,render,request,scene,window}.c \
+    lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/scene"
+"$tmp/scene"
+echo "Compositor scene regression tests passed"

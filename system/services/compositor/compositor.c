@@ -64,6 +64,7 @@
 #include <seat.h>
 #include <myos.h>
 #include "compositor.h"
+#include "scheduler.h"
 
 #define IDLE_MS         500
 #define ERRORS_MAX      100     // failed waits in a row before giving up
@@ -73,7 +74,9 @@ options_t options = { .optimized = 1, .scene = 1 };
 
 static seat_t seat;
 static int enabled;             // we have the screen (seatd)
-static unsigned long composed;  // ticks() of the last composition
+static unsigned long composed;  // ticks() of the last composition start
+static unsigned long frame_interval = FRAME_MS;
+static unsigned long render_cost;
 
 // Wait set cookies besides the client numbers
 enum { W_SERVICE = MAX_CLIENTS, W_SEAT, W_KBD, W_MOUSE, W_SHELL, W_TITLE, W_COUNT };
@@ -116,7 +119,8 @@ static int accept_clients(mx_handle_t service) {
 // When this window's GUI_FRAME is due: with a composition, or slowly while it
 // is not shown (its program shouldn't draw at full speed for nobody)
 static unsigned long frame_due(const window_t *w, unsigned long last) {
-    return window_shown(w) ? last + FRAME_MS : w->framed + HIDDEN_FRAME_MS;
+    if(window_shown(w) && damage_pending()) return last + frame_interval;
+    return scheduler_deadline(last, w->framed, frame_interval, window_shown(w));
 }
 
 // ms until draw_frame has something to do, at most limit
@@ -124,8 +128,8 @@ static int frame_timeout(unsigned long now, int limit) {
     if(!enabled)
         return limit;
     unsigned long due = now + limit;
-    if(damage_pending() && composed + FRAME_MS < due)
-        due = composed + FRAME_MS;
+    if(damage_pending() && composed + frame_interval < due)
+        due = composed + frame_interval;
     for(int i = 0; i < MAX_WINDOWS; i++)
         if(desk.win[i].used && desk.win[i].frame_wanted && frame_due(&desk.win[i], composed) < due)
             due = frame_due(&desk.win[i], composed);
@@ -136,14 +140,21 @@ static void draw_frame(unsigned long now) {
     if(!enabled)
         return;
     unsigned long last = composed;
-    if(damage_pending() && now >= last + FRAME_MS) {
+    unsigned long interval = frame_interval;
+    int rendered = 0;
+    if(damage_pending() && now >= last + interval) {
+        unsigned long start = ticks();
         render_compose();
-        composed = ticks();
+        rendered = 1;
+        unsigned long cost = ticks() - start;
+        frame_interval = options.optimized ? scheduler_interval(&render_cost, cost) : FRAME_MS;
+        composed = start;
     }
     for(int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !w->frame_wanted ||
-           now < frame_due(w, last))
+           (window_shown(w) ? (!rendered && (damage_pending() || now < last + interval || now < w->framed + interval)) :
+            now < w->framed + HIDDEN_FRAME_MS))
             continue;
         gui_msg_t m;
         memset(&m, 0, sizeof(m));
@@ -152,8 +163,6 @@ static void draw_frame(unsigned long now) {
         window_send(w, &m);
         w->frame_wanted = 0;
         w->framed = ticks();
-        if(window_shown(w))
-            composed = w->framed;
     }
 }
 

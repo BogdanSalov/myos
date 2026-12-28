@@ -43,8 +43,7 @@ static void build_node(scene_node_t *node) {
     edges[edge_count++] = y0; edges[edge_count++] = y1;
     for(int n = 0; n < node_count; n++) {
         const scene_node_t *other = &nodes[n];
-        if(other == node || other->layer < node->layer ||
-           (other->layer == node->layer && other->order_pos <= node->order_pos))
+        if(!other->opaque || other->order_pos <= node->order_pos)
             continue;
         if(other->x >= x1 || other->x + other->w <= x0 ||
            other->y >= y1 || other->y + other->h <= y0) continue;
@@ -68,8 +67,7 @@ static void build_node(scene_node_t *node) {
         int starts[MAX_WINDOWS], ends[MAX_WINDOWS], count = 0;
         for(int n = 0; n < node_count; n++) {
             const scene_node_t *other = &nodes[n];
-            if(other == node || other->layer < node->layer ||
-               (other->layer == node->layer && other->order_pos <= node->order_pos))
+            if(!other->opaque || other->order_pos <= node->order_pos)
                 continue;
             if(other->y > band_y0 || other->y + other->h < band_y1) continue;
             int a = other->x > x0 ? other->x : x0;
@@ -98,20 +96,64 @@ static void build_node(scene_node_t *node) {
 
 static int same_place(const scene_node_t *a, const scene_node_t *b) {
     return a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
-           a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h;
+           a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
+           a->origin_x == b->origin_x && a->origin_y == b->origin_y &&
+           a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque;
+}
+
+int scene_has_children(void) {
+    for(int k = 0; k < desk.count; k++)
+        if(desk.win[desk.order[k]].role == GUI_ROLE_SUBSURFACE)
+            return 1;
+    return 0;
+}
+
+/* Flatten the scene in paint order, keeping each child subtree directly above
+ * its parent and below the next root. Children use destination-space offsets;
+ * clip to every ancestor, even when the parent is scaled. */
+static void collect_node(scene_node_t *out, int *count, int i, int layer,
+                         const scene_node_t *parent, int children) {
+    const window_t *w = &desk.win[i];
+    if(!window_drawn(w) || *count >= MAX_WINDOWS) return;
+    int ox = w->x, oy = w->y, dw = w->w, dh = w->h;
+    if(parent) {
+        ox += parent->origin_x; oy += parent->origin_y;
+        if(w->dst_w) { dw = w->dst_w; dh = w->dst_h; }
+    }
+    int x0 = ox, y0 = oy, x1 = ox + dw, y1 = oy + dh;
+    if(parent) {
+        if(x0 < parent->x) x0 = parent->x;
+        if(y0 < parent->y) y0 = parent->y;
+        if(x1 > parent->x + parent->w) x1 = parent->x + parent->w;
+        if(y1 > parent->y + parent->h) y1 = parent->y + parent->h;
+    }
+    if(parent && (x0 >= x1 || y0 >= y1)) return;
+    int pos = (*count)++;
+    scene_node_t *n = &out[pos];
+    *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
+        .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
+        .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w)};
+    for(int k = 0; children && k < desk.count; k++) {
+        int j = desk.order[k];
+        if(desk.win[j].role == GUI_ROLE_SUBSURFACE && desk.win[j].parent == i)
+            collect_node(out, count, j, layer, n, children);
+    }
+}
+
+int scene_collect(scene_node_t out[MAX_WINDOWS]) {
+    int count = 0, children = scene_has_children();
+    for(int layer = 0; layer < LAYER_COUNT; layer++)
+        for(int k = 0; k < desk.count; k++) {
+            int i = desk.order[k];
+            if(window_layer(desk.win[i].role) == layer)
+                collect_node(out, &count, i, layer, NULL, children);
+        }
+    return count;
 }
 
 int scene_update(const scene_node_t **out) {
     scene_node_t now[MAX_WINDOWS];
-    int count = 0;
-    for(int layer = 0; layer < LAYER_COUNT; layer++) {
-        for(int k = 0; k < desk.count; k++) {
-            const window_t *w = &desk.win[desk.order[k]];
-            if(window_layer(w->role) == layer && window_drawn(w))
-                now[count++] = (scene_node_t){ .index = desk.order[k], .layer = layer, .order_pos = k,
-                                               .x = w->x, .y = w->y, .w = w->w, .h = w->h };
-        }
-    }
+    int count = scene_collect(now);
     int same = count == node_count;
     for(int n = 0; same && n < count; n++)
         same = same_place(&now[n], &nodes[n]);

@@ -1,0 +1,29 @@
+# Scene extension (GUI protocol v3)
+The 136-byte message and old requests remain unchanged. GUI_WELCOME.mods
+advertises GUI_FEATURE_SCENE. Old clients keep opaque XRGB buffers and existing
+frame callbacks. New clients can check gui_features(); libgui refuses new
+features on old servers. GUI_FLAG_ARGB interprets the four bytes of the
+existing shared XRGB storage as straight (not premultiplied) AARRGGBB.
+Use explicit alpha when drawing; old RGB drawing functions do not set alpha.
+GUI_ROLE_SUBSURFACE is a visual-only child of a surface owned by the same
+connection. It is clipped to all ancestors and removed recursively on the
+server. It inherits visibility and stacking but not the parent's buffer
+rotation. Positions use parent destination coordinates. Destroy local child
+handles before the parent. Ordinary window input is unchanged.
+GUI_SCENE_APPLY validates all entries before applying visual state and/or
+buffer commits in a single server dispatch. GUI_SCENE_VISUAL supports opacity
+and, for children, position, destination size and quarter-turn rotation.
+GUI_SCENE_BUFFER switches an attached non-front slot, with a serial for
+GUI_FRAME. The library uses checked buffer attachment (GUI_BUFFER_CHECKED/READY) and
+updates bookkeeping only after acceptance. A transaction is limited to four owned surfaces, no duplicates.
+No physical vblank guarantee: the reply is acceptance, not presentation.
+New buffer commits require no pending frame on the affected surfaces.
+Renderer dispatch exposes a pre-init backend selector; the software renderer
+is the only implemented backend. Frame pacing uses a bounded moving estimate
+of software render cost (16–33 ms) and separate callback pacing, not VSync.
+For child damage and transactions the compositor conservatively invalidates
+the root or full screen. Legacy opaque windows retain clipped damage, scene
+spans and the fullscreen copy shortcut when no child exists.
+Regression tests: bash test/compositor-scene-test.sh (host ASan/UBSan),
+also included in test/gui-incremental-test.sh. Baseline renderer preserves
+fixed 16 ms pacing for comparison; optimized renderer adapts to render cost.

@@ -22,6 +22,12 @@ static int check_role(const client_t *c, const gui_msg_t *m, int *parent) {
     switch(m->value) {
         case GUI_ROLE_WINDOW:
             return 0;
+        case GUI_ROLE_SUBSURFACE:
+            *parent = window_find_of(c, m->ch);
+            if(*parent < 0 || m->x < -GUI_MAX_W || m->x > GUI_MAX_W ||
+               m->y < -GUI_MAX_H || m->y > GUI_MAX_H)
+                return EINVAL;
+            return 0;
         case GUI_ROLE_DESKTOP:
             if(!c->trusted)
                 return EPERM;
@@ -38,7 +44,7 @@ static int check_role(const client_t *c, const gui_msg_t *m, int *parent) {
         case GUI_ROLE_POPUP:        // of one of its own surfaces, shown
         case GUI_ROLE_DIALOG:       // of its own window or dialog
             *parent = window_find_of(c, m->ch);
-            if(*parent < 0 || !window_shown(&desk.win[*parent]))
+            if(*parent < 0 || desk.win[*parent].role == GUI_ROLE_SUBSURFACE || !window_shown(&desk.win[*parent]))
                 return EINVAL;
             if(m->value == GUI_ROLE_DIALOG)
                 return window_framed(&desk.win[*parent]) ? 0 : EINVAL;
@@ -62,6 +68,10 @@ static void place(window_t *w, const gui_msg_t *m) {
             policy_panel_place(w, w->want_w, w->want_h);
             break;
         }
+        case GUI_ROLE_SUBSURFACE:
+            w->x = m->x;
+            w->y = m->y;
+            break;
         case GUI_ROLE_POPUP:
             w->x = clamp_int((int64_t) p->x + m->x, 0, SCREEN_W);
             w->y = clamp_int((int64_t) p->y + m->y, 0, SCREEN_H);
@@ -129,7 +139,7 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
 
     if(w->role == GUI_ROLE_PANEL) {
         policy_workarea();
-    } else if(w->role != GUI_ROLE_DESKTOP) {
+    } else if(w->role != GUI_ROLE_DESKTOP && w->role != GUI_ROLE_SUBSURFACE) {
         if(w->role == GUI_ROLE_DIALOG)
             policy_dismiss_children(parent);
         if(focus) {
@@ -300,8 +310,71 @@ static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     return 0;
 }
 
+/* Validate the whole transaction before changing any state. No allocation or
+ * fallible operations in the apply phase; all changes share one composition. */
+int request_scene_apply(client_t *c, const gui_msg_t *m) {
+    int indices[GUI_SCENE_MAX];
+    if(!m->code || m->code > GUI_SCENE_MAX)
+        return EINVAL;
+    for(unsigned n = 0; n < m->code; n++) {
+        const gui_scene_change_t *v = &m->scene_changes[n];
+        int i = window_find_of(c, v->win);
+        if(i < 0) return ENOENT;
+        for(unsigned k = 0; k < n; k++)
+            if(indices[k] == i) return EINVAL;
+        indices[n] = i;
+        const window_t *w = &desk.win[i];
+        if(!v->flags || (v->flags & ~(GUI_SCENE_VISUAL | GUI_SCENE_BUFFER)))
+            return EINVAL;
+        if(v->flags & GUI_SCENE_VISUAL) {
+            if(v->transform > GUI_TRANSFORM_270 ||
+               v->x < -GUI_MAX_W || v->x > GUI_MAX_W || v->y < -GUI_MAX_H || v->y > GUI_MAX_H ||
+               v->w > GUI_MAX_W || v->h > GUI_MAX_H || (!!v->w != !!v->h))
+                return EINVAL;
+            if(w->role != GUI_ROLE_SUBSURFACE &&
+               (v->x || v->y || v->w || v->h || v->transform))
+                return EINVAL;
+        }
+        if(v->flags & GUI_SCENE_BUFFER) {
+            if(v->slot >= GUI_BUFFERS || !w->buf[v->slot].pixels)
+                return EINVAL;
+            if(v->slot == w->front || w->frame_wanted)
+                return EBUSY;
+        }
+    }
+    // All validation is complete. No rendering or client dispatch can run
+    // between these updates: the event loop is single-threaded.
+    for(unsigned n = 0; n < m->code; n++) {
+        window_t *w = &desk.win[indices[n]];
+        const gui_scene_change_t *v = &m->scene_changes[n];
+        if(v->flags & GUI_SCENE_VISUAL) {
+            w->opacity_set = 1;
+            w->opacity = v->opacity;
+            if(w->role == GUI_ROLE_SUBSURFACE) {
+                w->x = v->x; w->y = v->y;
+                w->dst_w = v->w; w->dst_h = v->h;
+                w->transform = v->transform;
+            }
+        }
+        if(v->flags & GUI_SCENE_BUFFER) {
+            const buffer_t *buf = &w->buf[v->slot];
+            gui_msg_t update = {.type=GUI_DAMAGE,.value=v->slot,.ch=v->serial,.code=1};
+            update.regions[0] = (gui_damage_rect_t){0,0,buf->w,buf->h};
+            // commit() can only reject an invalid or unmapped slot, checked above.
+            (void)commit(indices[n], &update);
+        }
+    }
+    damage_all();
+    gui_msg_t a = {.type = GUI_SCENE_APPLIED};
+    client_send(c, &a);
+    return 0;
+}
+
 static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     window_t *w = &desk.win[i];
+    if(w->role == GUI_ROLE_SUBSURFACE && m->type != GUI_BUFFER &&
+       m->type != GUI_DAMAGE && m->type != GUI_DESTROY && m->type != GUI_BUFFER_CHECKED)
+        return EPERM;
     switch(m->type) {
         case GUI_DRAG_START:
             return drag_start(w->owner, i, m, surface);
@@ -311,6 +384,14 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
             return drag_finish(i, m);
         case GUI_BUFFER:
             return attach(w, m, surface);
+        case GUI_BUFFER_CHECKED: {
+            int err = attach(w, m, surface);
+            if(!err) {
+                gui_msg_t a = {.type=GUI_BUFFER_READY,.value=m->value};
+                window_send(w, &a);
+            }
+            return err;
+        }
         case GUI_DAMAGE:
             return commit(i, m);
         case GUI_MOVE:
@@ -349,6 +430,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
+    a.mods = GUI_FEATURE_SCENE;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -361,6 +443,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
         case GUI_HELLO:
             hello(c, m);
             return;
+        case GUI_SCENE_APPLY:
+            err = request_scene_apply(c, m);
+            break;
         case GUI_CREATE:
             err = create(c, m, handle);
             break;
@@ -395,7 +480,7 @@ void client_requests(client_t *c) {
         if(st == MX_ERR_SHOULD_WAIT)
             return;
         // Something that isn't our protocol ends the connection
-        int expected = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_CAPTURE ||
+        int expected = m.type == GUI_CREATE || m.type == GUI_BUFFER || m.type == GUI_BUFFER_CHECKED || m.type == GUI_CAPTURE ||
                        m.type == GUI_DRAG_DATA || (m.type == GUI_DRAG_START && bytes == sizeof(m) && m.w > 0);
         if(st != MX_OK || bytes != sizeof(m) || count != (uint32_t) expected ||
            (!c->hello && m.type != GUI_HELLO))

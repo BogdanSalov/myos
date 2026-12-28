@@ -57,6 +57,16 @@ extern "C" {
 #define GUI_BUFFERS     2
 #define GUI_DAMAGE_MAX  5
 typedef struct { uint16_t x, y, w, h; } gui_damage_rect_t;
+/* Destination extent (0,0 = native buffer size), opacity 0..255.
+ * Positions apply only to subsurfaces. Rotation is clockwise.
+ * Each entry is 24 bytes; four fit the existing 96-byte payload. */
+typedef struct {
+    uint32_t win;
+    int32_t x, y;
+    uint16_t w, h;
+    uint8_t opacity, transform, flags, slot;
+    uint32_t serial;
+} gui_scene_change_t;
 
 typedef struct {
     uint32_t type;
@@ -69,8 +79,12 @@ typedef struct {
     union {
         char text[GUI_TITLE_LEN];
         gui_damage_rect_t regions[GUI_DAMAGE_MAX];
+        gui_scene_change_t scene_changes[4];
     };
-} gui_msg_t;
+ } gui_msg_t;
+/* Keep v3 wire compatibility even when built with another compiler. */
+typedef char gui_scene_change_size_check[sizeof(gui_scene_change_t)==24 ? 1 : -1];
+typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 
 #define GUI_NONE        0       /* from gui_event: an event libgui used itself (an open menu) */
 
@@ -180,6 +194,20 @@ typedef struct {
 
 #define GUI_FLAG_NORESIZE 1
 #define GUI_FLAG_NODECOR 2
+#define GUI_FLAG_ARGB    4       /* straight alpha: 0xAARRGGBB; default XRGB */
+#define GUI_ROLE_SUBSURFACE 5  /* visual-only child; coordinates in parent destination */
+#define GUI_SCENE_APPLY 43     /* code = count; scene_changes; no handles */
+#define GUI_BUFFER_CHECKED 45 /* GUI_BUFFER with synchronous GUI_BUFFER_READY */
+#define GUI_BUFFER_READY 46
+#define GUI_SCENE_APPLIED 44  /* transaction accepted; not presentation feedback */
+#define GUI_SCENE_MAX 4
+#define GUI_SCENE_VISUAL 1
+#define GUI_SCENE_BUFFER 2
+#define GUI_TRANSFORM_NORMAL 0
+#define GUI_TRANSFORM_90 1
+#define GUI_TRANSFORM_180 2
+#define GUI_TRANSFORM_270 3
+#define GUI_FEATURE_SCENE 1   /* GUI_WELCOME.mods */
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -247,6 +275,20 @@ gui_window_t *gui_create_panel(const char *title, int w, int h, int anchor, int 
 gui_window_t *gui_create_popup(gui_window_t *parent, int x, int y, int w, int h);
 /* A modal dialog window over parent (GUI_ROLE_DIALOG); flags as gui_create. */
 gui_window_t *gui_create_dialog(gui_window_t *parent, const char *title, int w, int h, int flags);
+/* A visual-only child, clipped to all ancestor contents, above its parent.
+ * Destroy children before their parent on the client; server removes the subtree.
+ * ARGB is straight alpha; old drawing routines produce XRGB, so fill alpha explicitly. */
+gui_window_t *gui_create_subsurface(gui_window_t *parent, int x, int y, int w, int h, int flags);
+/* Feature bits from GUI_WELCOME; zero on an old server. */
+uint32_t gui_features(void);
+/* Atomically apply up to GUI_SCENE_MAX states and/or new buffers.
+ * flags = GUI_SCENE_VISUAL and/or GUI_SCENE_BUFFER; libgui fills slot/serial.
+ * For buffer entries, draw into the canvas first and wait for prior GUI_FRAME.
+ * Waits for acceptance, not display. Scaling/rotation/position are child-only;
+ * non-child visual entries require x=y=w=h=transform=0. */
+int gui_scene_commit(const gui_scene_change_t *changes, int count);
+/* Convenience for visual-only updates; flags, slot and serial are ignored. */
+int gui_scene_apply(const gui_scene_change_t *changes, int count);
 void gui_destroy(gui_window_t *win);
 int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);

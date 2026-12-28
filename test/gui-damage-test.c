@@ -1,8 +1,11 @@
 /* Exercise the compositor's drawing against an in-memory XRGB framebuffer: what
  * is drawn for the damage alone must be what drawing everything gives. */
 #include <stdlib.h>
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
+#include "../system/services/compositor/scheduler.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
 client_t clients[MAX_CLIENTS];
@@ -89,6 +92,54 @@ static int fixed_scene(void) {
     return 0;
 }
 
+static int visual_scene(void) {
+    // No decorations or cursor overlap: inspect exact alpha and transformed pixels.
+    input.x = W-20;
+    input.y = H-20;
+    add(6, GUI_ROLE_WINDOW, 20, 20, 8, 8, pixels[3]);
+    desk.win[6].flags = GUI_FLAG_NODECOR | GUI_FLAG_ARGB;
+    for(int k=0; k<64; k++) pixels[3][k] = 0x80ff0000;
+    add(7, GUI_ROLE_SUBSURFACE, 1, 1, 2, 2, pixels[4]);
+    desk.win[7].parent = 6;
+    desk.win[7].dst_w = desk.win[7].dst_h = 4;
+    desk.win[7].transform = GUI_TRANSFORM_90;
+    pixels[4][0]=0xff0000; pixels[4][1]=0x00ff00;
+    pixels[4][2]=0x0000ff; pixels[4][3]=0xffffff;
+    damage_all();
+    render_compose();
+    if((front[21*W+21]&0xffffff)!=0x0000ff ||
+       (front[21*W+24]&0xffffff)!=0xff0000) return __LINE__;
+    unsigned under=bg[20*W+20], expected=0;
+    for(unsigned shift=0; shift<=16; shift+=8)
+        expected |= (((((0xff0000u>>shift)&255)*128+((under>>shift)&255)*127+127)/255)<<shift);
+    if((front[20*W+20]&0xffffff)!=expected) return __LINE__;
+    damage_contents(7, (gui_rect_t){0,0,2,2});
+    if(!matches_full()) return __LINE__;
+    int part;
+    if(window_at(21,21,&part)!=6 || part!=AT_CONTENT) return __LINE__;
+    // Both property and buffer updates must pass ownership/slot checks before
+    // any visible state changes; one bad entry must leave both untouched.
+    desk.win[6].owner = desk.win[7].owner = &clients[0];
+    clients[0].windows = 2;
+    desk.win[6].buf[1] = (buffer_t){pixels[5],8,8};
+    desk.win[7].buf[1] = (buffer_t){pixels[5],2,2};
+    gui_msg_t tx = {.type=GUI_SCENE_APPLY,.code=2};
+    tx.scene_changes[0] = (gui_scene_change_t){.win=7,.opacity=128,
+        .flags=GUI_SCENE_VISUAL|GUI_SCENE_BUFFER,.slot=1,.serial=10};
+    tx.scene_changes[1] = (gui_scene_change_t){.win=8,.x=2,.y=2,.opacity=255,
+        .flags=GUI_SCENE_VISUAL|GUI_SCENE_BUFFER,.slot=3,.serial=11};
+    if(request_scene_apply(&clients[0],&tx)!=EINVAL || desk.win[6].front!=0 ||
+       desk.win[6].opacity_set || desk.win[7].x!=1) return __LINE__;
+    tx.scene_changes[1].slot=1;
+    if(request_scene_apply(&clients[1],&tx)!=ENOENT || desk.win[6].front!=0) return __LINE__;
+    if(request_scene_apply(&clients[0],&tx) || desk.win[6].front!=1 ||
+       desk.win[7].front!=1 || desk.win[6].opacity!=128 || desk.win[7].x!=2 ||
+       desk.win[6].serial!=10 || desk.win[7].serial!=11) return __LINE__;
+    policy_remove(6);
+    if(desk.win[7].used) return __LINE__;
+    return 0;
+}
+
 static int some(int n) { return rand() % n; }
 
 /* Windows moving, resized, raised and drawing at random */
@@ -139,7 +190,22 @@ static int random_steps(int steps) {
     return 0;
 }
 
+static int pacing(void) {
+    unsigned long cost=0;
+    if(scheduler_interval(&cost,1)!=16) return __LINE__;
+    for(int n=0;n<30;n++) scheduler_interval(&cost,1000);
+    if(scheduler_interval(&cost,1000)!=33) return __LINE__;
+    for(int n=0;n<30;n++) scheduler_interval(&cost,1);
+    if(scheduler_interval(&cost,1)!=16) return __LINE__;
+    if(scheduler_deadline(100,110,16,1)!=126 ||
+       scheduler_deadline(110,100,16,1)!=126 ||
+       scheduler_deadline(100,110,16,0)!=360) return __LINE__;
+    return 0;
+}
+
 int main(void) {
+    int pace = pacing();
+    if(pace) { fprintf(stderr,"pacing failed at line %d\n",pace); return 1; }
     screen.fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,
                             .red_pos=16, .green_pos=8, .red_size=8, .green_size=8, .blue_size=8};
     screen.fast32 = 1;
@@ -157,9 +223,11 @@ int main(void) {
     input.x = input.y = 10;
     for(options.scene = 0; options.scene <= 1; options.scene++) {
         int line = fixed_scene();
-        if(line) return line;
+        if(line) { fprintf(stderr,"fixed_scene failed at line %d\n",line); return 1; }
     }
     options.scene = 1;
+    int visual = visual_scene();
+    if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */
     desk.win[0].y = H;
     desk.win[0].x = W + 50;
@@ -170,5 +238,7 @@ int main(void) {
     desk.win[3].parent = 0;
     damage_all();
     render_compose();
-    return random_steps(3000) ? __LINE__ : 0;
+    int step = random_steps(3000);
+    if(step) fprintf(stderr,"random_steps failed at step %d\n",step);
+    return step != 0;
 }
