@@ -9,11 +9,13 @@ servers on this host with a test CA made here (openssl):
     redirect to the TLS 1.2 server; the body goes back to this host with nc
     and must be the same bytes
   - TLS 1.2 only, RSA 2048 certificate
+  - optionally, HTTP/2 ALPN and HTTP/1.1 fallback using curl (host nghttpd)
   - without the test CA (the Mozilla bundle on the disk) the certificate is
     refused; --no-check-certificate accepts it
 
 The image must boot into mode "single" with networking:
   make BOOT_ARGS="single ip=qemu" && test/tls-test.py build/myos.img
+  test/tls-test.py build/myos.img --http2  # requires host nghttpd (nghttp2-server)
 """
 
 import argparse, glob, http.server, os, shutil, socket, ssl, subprocess, sys, threading, time
@@ -92,9 +94,12 @@ def main():
     ap.add_argument("image")
     ap.add_argument("--smp", type=int, default=1)
     ap.add_argument("--timeout", type=int, default=240)
+    ap.add_argument("--http2", action="store_true", help="also test curl against host nghttpd")
     a = ap.parse_args()
+    if a.http2 and not shutil.which("nghttpd"):
+        ap.error("--http2 requires host nghttpd (nghttp2-server)")
 
-    base = 24000 + (os.getpid() % 2000) * 5
+    base = 24000 + (os.getpid() % 2000) * 6
     p_http, p_tls13, p_tls12, p_back, p_ser = base, base + 1, base + 2, base + 3, base + 4
     d = "build/tls-test"
     make_certs(d)
@@ -142,6 +147,14 @@ def main():
            "-drive", "file=%s,format=raw,if=none,id=disk" % run_img, "-device", "nvme,drive=disk,serial=TEST",
            "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
            "-serial", "tcp:127.0.0.1:%d" % p_ser]
+    h2_server = None
+    h2_body = b"MyOS HTTP2 test payload"
+    if a.http2:
+        with open(d + "/h2.txt", "wb") as f:
+            f.write(h2_body)
+        h2_server = subprocess.Popen(["nghttpd", "--address=127.0.0.1", "--htdocs=" + d,
+                                      str(base + 5), d + "/ec.key", d + "/ec.pem"],
+                                     stdout=subprocess.DEVNULL)
     q = subprocess.Popen(cmd)
     ser_l.settimeout(30)
     ser, _ = ser_l.accept()
@@ -184,6 +197,13 @@ def main():
         check("HTTP: the test CA", sh("wget -O /tmp/ca.pem http://%s:%d/ca.pem" % (h, p_http), "saved %d bytes" % len(ca)))
         # No scheme = http:// (it used to print the usage)
         check("URL without http://", sh("wget -O /tmp/ca2.pem %s:%d/ca.pem" % (h, p_http), "saved %d bytes" % len(ca)))
+        if a.http2:
+            check("curl HTTP/2 ALPN and response body",
+                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -w 'HTTP_VERSION=%{http_version}' https://%s:%d/h2.txt" % (h, base + 5),
+                     h2_body.decode() + "HTTP_VERSION=2", 120))
+            check("curl HTTP/1.1 fallback",
+                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -o /tmp/curl-fallback -w 'HTTP_VERSION=%{http_version}' https://%s:%d/data" % (h, p_tls12),
+                     "HTTP_VERSION=1.1", 120))
         t0 = time.time()
         check("TLS 1.3 (ECDSA): 300 KB", sh("wget --ca-certificate /tmp/ca.pem -O /tmp/d13 https://%s:%d/data" % (h, p_tls13),
                                             "saved %d bytes" % len(BODY), 120) and b"TLSv1.3" in log[-4000:],
@@ -206,6 +226,9 @@ def main():
         check("no kernel BUG/panic", b"BUG:" not in log and b"PANIC" not in log)
     finally:
         q.kill()
+        if h2_server is not None:
+            h2_server.terminate()
+            h2_server.wait(timeout=5)
         with open("build/tls-test.log", "wb") as f:
             f.write(log)
     print("tls-test: %s (log build/tls-test.log)" % ("passed" if failed == 0 else "%d FAILED" % failed))

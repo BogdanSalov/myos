@@ -14,7 +14,7 @@ $(error Native Clang needs a host Clang >= $(CXX_MIN_CLANG) and libc++)
 endif
 endif
 THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
-	curl git bzip2 xz zstd libarchive $(BROWSER_ON) $(CLANG_ON)
+	nghttp2 curl git bzip2 xz zstd libarchive $(BROWSER_ON) $(CLANG_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
 $(error Libraries of third_party/sources.cfg are missing: the first build needs the network)
