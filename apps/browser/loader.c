@@ -12,7 +12,7 @@ static int local_read(browser_job_t *j, web_response_t *r) {
     if(fd < 0) { snprintf(j->error, sizeof(j->error), "%s", strerror(errno)); return -1; }
     struct stat st;
     if(fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > WEB_BODY_MAX) {
-        close(fd); snprintf(j->error, sizeof(j->error), "Not a regular file or larger than 2 MiB"); return -1;
+        close(fd); snprintf(j->error, sizeof(j->error), "Not a regular file or larger than 8 MiB"); return -1;
     }
     r->body = malloc((size_t)st.st_size+1);
     r->mime = strdup("text/html");
@@ -29,18 +29,14 @@ static int local_read(browser_job_t *j, web_response_t *r) {
     /* No file:// base: local documents cannot request arbitrary local resources. */
     return 0;
 }
-static int load_resource(const char *base,const char *url,void *ctx,web_response_t *r) {
-    browser_job_t *j=ctx;
-    return web_fetch_resource(base,url,&j->cancel,r);
-}
 static void *load(void *arg) {
     browser_job_t *j = arg;
     web_response_t r = {0};
-    int rc = j->local ? local_read(j, &r) : web_fetch(j->location, &j->cancel, &r);
+    int rc = j->local ? local_read(j, &r) : web_session_fetch(j->tab->session,j->location,&j->cancel,&r);
     if(rc) {
         if(!j->error[0]) snprintf(j->error, sizeof(j->error), "%s", r.error[0] ? r.error : "Read failed");
     } else if(!__atomic_load_n(&j->cancel, __ATOMIC_ACQUIRE)) {
-        if(web_parse_resources(&r,j->local?NULL:load_resource,j,&j->page)) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
+        if(web_parse_session(&r,j->local?NULL:j->tab->session,&j->cancel,&j->page)) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
         else {
             j->effective = strdup(j->local ? j->location : r.url);
             j->status = r.status;

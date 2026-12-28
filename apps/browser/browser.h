@@ -10,6 +10,7 @@
 typedef struct { char *location; int local; } history_entry_t;
 typedef struct {
     web_page_t page;
+    web_session_t *session;
     web_layout_t layout;
     history_entry_t history[HISTORY_MAX];
     int count, current, offset, zoom, selected;
