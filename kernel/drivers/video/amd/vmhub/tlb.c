@@ -1,7 +1,9 @@
 #include "amd_internal.h"
 #include <drivers/dma_mem.h>
+#include "core/timeout.h"
 
-/* Bounded MMIO polling, no timer/scheduler dependency at boot. */
+/* Monotonic timeout plus an iteration cap; no scheduler sleep at boot. */
+#define AMD_TLB_NS 10000000ULL
 #define AMD_TLB_POLLS 10000U
 
 int amd_tlb_request(unsigned vmid, uint32_t *out) {
@@ -39,7 +41,8 @@ enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h
     int held = 0;
     enum amd_hw_status result = AMD_HW_TIMEOUT;
     if(h->semaphore) {
-        for(unsigned i = 0; i < AMD_TLB_POLLS; i++) {
+        amd_timeout_t deadline = amd_timeout_start(AMD_TLB_NS, AMD_TLB_POLLS);
+        while(amd_timeout_next(&deadline)) {
             if(read32(g, h, h->sem17, &v) < 0 || v == 0xffffffffU)
                 return AMD_HW_UNAVAILABLE;
             if(v & 1U) { held = 1; break; }
@@ -55,7 +58,8 @@ enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h
         goto out;
     }
     /* The posted request read avoids a stale ACK on GFXHUB. */
-    for(unsigned i = 0; i < AMD_TLB_POLLS; i++) {
+    amd_timeout_t deadline = amd_timeout_start(AMD_TLB_NS, AMD_TLB_POLLS);
+    while(amd_timeout_next(&deadline)) {
         if(read32(g, h, h->ack17, &v) < 0 || v == 0xffffffffU) {
             result = AMD_HW_UNAVAILABLE;
             break;

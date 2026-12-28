@@ -6,6 +6,10 @@
 static uint64_t storage[AMD_GART_BYTES / AMD_GPU_PAGE] __attribute__((aligned(4096)));
 static int allocated;
 static unsigned frees;
+static void count_vector(const amd_ih_vector_t *v, void *arg) {
+    (void)v;
+    (*(unsigned*)arg)++;
+}
 
 /* One fake coherent allocation is sufficient for the GART and IH tests. */
 void *dma_alloc_coherent(size_t size, dma_addr_t mask, dma_addr_t *dma) {
@@ -97,6 +101,12 @@ int main(void) {
     CHECK(iv.vmid_src == 1 && iv.timestamp_src == 1);
     CHECK(iv.timestamp == 0xabcd12345678ULL && iv.pasid == 0x5678 && iv.node == 0x34);
     CHECK(iv.data[3] == 0xdeadbeefU);
+    unsigned consumed=0;
+    ih.read_offset=ih.bytes-32;
+    CHECK(amd_ih_drain(&ih,32,1,count_vector,&consumed)==1 && ih.read_offset==0);
+    CHECK(amd_ih_drain(&ih,32,1,count_vector,&consumed)==1 && consumed==2);
+    CHECK(amd_ih_drain(&ih,33,1,count_vector,&consumed)<0);
+    CHECK(amd_ih_drain(&ih,ih.bytes,1,count_vector,&consumed)<0);
     amd_ih_fini(&ih);
     CHECK(!allocated && frees == 2 && !ih.cpu);
 

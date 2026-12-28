@@ -1,6 +1,7 @@
 /* Mock MMIO tests for the hardware TLB handshake; no real GPU access. */
 #include "../kernel/drivers/video/amd/amd_internal.h"
 
+uint64_t amd_now_ns(void) { return 0; } /* deterministic iteration cap */
 #define CHECK(x) do { if(!(x)) return __LINE__; } while(0)
 static const amd_hub_regs_t *hub;
 static unsigned writes, releases, requests, ack_reads, sem_reads;

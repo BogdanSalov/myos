@@ -27,7 +27,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-memory-test.c "$amd/memory/range.c" "$amd/memory/gpu_vm.c" "$amd/memory/gart.c" \
-    "$amd/irq/ih_v4.c" "$amd/memory/gmc_v9.c" "$amd/memory/vram.c" -o "$tmp/amd-memory"
+    "$amd/irq/ih_v4.c" "$amd/irq/ih_drain.c" "$amd/memory/gmc_v9.c" "$amd/memory/vram.c" -o "$tmp/amd-memory"
 "$tmp/amd-memory" || { echo "AMD GPU resource test failed at line $?"; exit 1; }
 echo "AMD GPU resource tests passed"
 
@@ -47,3 +47,11 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/vmhub/vmhub_root.c" "$amd/vmhub/gfxhub_v1.c" "$amd/psp/psp_protocol.c" -o "$tmp/amd-root"
 "$tmp/amd-root" || { echo "AMD GPU root/PSP test failed at line $?"; exit 1; }
 echo "AMD GPU root/PSP tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-context-test.c "$amd/vmhub/context_test.c" "$amd/vmhub/gfxhub_v1.c" \
+    "$amd/core/lifecycle.c" -o "$tmp/amd-context"
+"$tmp/amd-context" || { echo "AMD GPU context test failed at line $?"; exit 1; }
+echo "AMD GPU context/lifecycle tests passed"

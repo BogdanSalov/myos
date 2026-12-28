@@ -50,7 +50,7 @@ typedef struct {
 typedef struct {
     void *cpu;
     uint64_t dma;
-    uint32_t bytes;
+    uint32_t bytes, read_offset;
     uint64_t wptr_dma, rptr_dma;
     volatile uint32_t *wptr_cpu, *rptr_cpu;
 } amd_ih_t;
@@ -83,6 +83,10 @@ int amd_gart_unbind(amd_gart_t *gart, uint64_t offset, uint32_t pages);
 int amd_ih_init(amd_ih_t *ih);
 void amd_ih_fini(amd_ih_t *ih);
 int amd_ih_decode(const uint8_t *bytes, uint32_t len, amd_ih_vector_t *out);
+/* Consume a snapshot of a producer offset. Caller serializes and publishes
+ * the new read pointer to hardware only after a successful drain. */
+int amd_ih_drain(amd_ih_t *ih, uint32_t producer, unsigned budget,
+                 void (*consume)(const amd_ih_vector_t *, void *), void *arg);
 int amd_gmc_decode(uint32_t base, uint32_t top, uint32_t offset, amd_gmc_layout_t *out);
 void amd_vram_init(amd_vram_t *vram, uint64_t capacity);
 #endif
