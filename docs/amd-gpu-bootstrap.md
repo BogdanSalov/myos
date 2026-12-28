@@ -146,3 +146,26 @@ gmc_v9_0.c (engine 17 and semaphore), gc_9_0_offset.h,
 mmhub_1_0_offset.h, osssys_4_0_offset.h, mp_10_0_offset.h, psp_v10_0.c.
 
 The host test script includes mock MMIO tests for engine 17 request encoding, ACK timeout, MMHUB semaphore acquisition/release, and refusing active contexts or unavailable registers. They are not a physical hardware test.
+
+## GART root and aperture planning
+
+GFX9 page-directory encoding now distinguishes the coherent system DMA address
+from GPU VA: root = DMA address | VALID | SYSTEM | SNOOPED, as for a cached
+TT page-directory BO. The planner uses a 4 GiB-aligned range in the low
+canonical GPU VA half, outside the discovered framebuffer range, and checks
+the full table DMA extent. It reads each hub's AGP and system aperture and
+L1/L2 control. It does not change those global registers.
+
+`amdgpu_prepare amdgpu_hw=root` is an experimental disabled-VMID15 register
+round trip followed by the existing TLB test. It refuses if the planned VA
+overlaps either hub's posted apertures. The original six page-table registers
+are restored and checked, even on partial write failure. It does not enable
+the VMID, run an engine, or prove actual page walks. A restore failure stops
+further tests; keep a fallback boot entry. VMID0, global cache/aperture
+settings and display are not changed. The driver still requires verified
+GPU ownership, coherency and a real mapping test before activating GART.
+
+IH coherent ring allocation includes separate 32-bit read/write-pointer
+shadows; they remain CPU-owned until the hardware ring and MSI are enabled.
+References: Linux v6.12 amdgpu_gmc.c (pd_addr), amdgpu_ttm.c (PDE flags),
+gmc_v9_0.c (PDE conversion), amdgpu_gart.c (RAM table), amdgpu_ih.c.

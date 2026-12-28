@@ -20,10 +20,13 @@ int amd_ih_init(amd_ih_t *ih) {
     if(!ih || ih->cpu)
         return -1;
     uint64_t dma;
-    void *cpu = dma_alloc_coherent(AMD_IH_BYTES, AMD_GFX9_DMA_MASK, &dma);
+    void *cpu = dma_alloc_coherent(AMD_IH_BYTES + 8U, AMD_GFX9_DMA_MASK, &dma);
     if(!cpu)
         return -1;
-    *ih = (amd_ih_t) { .cpu = cpu, .dma = dma, .bytes = AMD_IH_BYTES };
+    *ih = (amd_ih_t) { .cpu = cpu, .dma = dma, .bytes = AMD_IH_BYTES,
+        .wptr_dma = dma + AMD_IH_BYTES, .rptr_dma = dma + AMD_IH_BYTES + 4,
+        .wptr_cpu = (volatile uint32_t *) ((uint8_t *) cpu + AMD_IH_BYTES),
+        .rptr_cpu = (volatile uint32_t *) ((uint8_t *) cpu + AMD_IH_BYTES + 4) };
     return 0;
 }
 
@@ -31,6 +34,6 @@ void amd_ih_fini(amd_ih_t *ih) {
     if(!ih)
         return;
     if(ih->cpu)
-        dma_free_coherent(ih->cpu, ih->bytes);
+        dma_free_coherent(ih->cpu, ih->bytes + 8U);
     *ih = (amd_ih_t) {0};
 }

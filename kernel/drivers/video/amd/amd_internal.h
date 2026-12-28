@@ -56,6 +56,7 @@ typedef struct {
     amd_gmc_layout_t gmc;
     amd_vram_t vram;
     amd_gart_t gart;
+    amd_gart_plan_t gart_plan;
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
@@ -80,6 +81,10 @@ enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
                                 const amd_hub_state_t *state);
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 void amd_ih_hw_inspect(amd_gpu_t *gpu);
+void amd_hub_apertures(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t *state);
+enum amd_hw_status amd_hub_root_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *plan,
+                                  const amd_hub_state_t *state);
 void amd_psp_hw_inspect(amd_gpu_t *gpu);
 int amd_ip_discover(amd_gpu_t *gpu);
 void amd_ip_inspect(const amd_gpu_t *gpu, struct props *p);

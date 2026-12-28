@@ -100,7 +100,11 @@ void amd_gpu_init(void) {
 void amd_gpu_firmware_init(void) {
     char arg[8];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg));
-    int test = cmdline_get("amdgpu_hw", arg, sizeof(arg)) && strcmp(arg, "tlb") == 0;
+    int test = 0;
+    if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
+        if(strcmp(arg, "tlb") == 0) test = 1;
+        if(strcmp(arg, "root") == 0) test = 2;
+    }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = &gpus[i];
         if(prepare && gpu->asic->device == 0x164c) {

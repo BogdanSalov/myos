@@ -14,6 +14,7 @@ typedef struct {
     const char *name;
     uint32_t base, context0, pt_base0, pt_start0, pt_end0;
     uint32_t sem17, req17, ack17, range17;
+    uint32_t agp_top, agp_bot, sys_low, sys_high, l1, l2;
     int semaphore;
 } amd_hub_regs_t;
 
@@ -21,7 +22,9 @@ typedef struct {
     uint32_t control[16];
     uint32_t base_lo, base_hi, start_lo, start_hi, end_lo, end_hi;
     uint32_t enabled_mask;
-    enum amd_hw_status state, test;
+    enum amd_hw_status state, test, root_test;
+    uint32_t agp_top, agp_bot, sys_low, sys_high, l1, l2;
+    int apertures_valid;
 } amd_hub_state_t;
 
 typedef struct {

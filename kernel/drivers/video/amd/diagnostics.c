@@ -51,6 +51,13 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p, "gart_bound_pages", gpu->gart.bound);
     prop_number(p, "ih_ring_bytes", gpu->ih.bytes);
     prop_number(p, "psp_staged_bytes", gpu->psp.size);
+    prop_flag(p, "gart_plan_valid", gpu->gart_plan.valid);
+    if(gpu->gart_plan.valid) {
+        prop_hex(p, "gart_root_encoded", gpu->gart_plan.root);
+        prop_hex(p, "gart_gpu_start", gpu->gart_plan.start);
+        prop_hex(p, "gart_gpu_end", gpu->gart_plan.end);
+    }
+    prop_flag(p, "ih_writeback_prepared", gpu->ih.wptr_cpu != NULL);
     prop_flag(p, "gart_active", 0);
     prop_flag(p, "ih_active", 0);
     prop_flag(p, "psp_authenticated", 0);
@@ -64,6 +71,16 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_hex(p, "enabled_vmids", s->enabled_mask);
         prop_hex(p, "vmid15_control", s->control[AMD_TEST_VMID]);
         prop_text(p, "tlb_test", "%s", amd_hw_status_name(s->test));
+        prop_text(p, "root_test", "%s", amd_hw_status_name(s->root_test));
+        prop_flag(p, "apertures_valid", s->apertures_valid);
+        if(s->apertures_valid) {
+            prop_hex(p, "agp_top", s->agp_top);
+            prop_hex(p, "agp_bot", s->agp_bot);
+            prop_hex(p, "system_low", s->sys_low);
+            prop_hex(p, "system_high", s->sys_high);
+            prop_hex(p, "l1_control", s->l1);
+            prop_hex(p, "l2_control", s->l2);
+        }
     }
     prop_part(p, "%s", "");
     prop_text(p, "ih_hw", "%s", amd_hw_status_name(gpu->ih_hw.state));

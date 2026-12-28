@@ -30,6 +30,14 @@ typedef struct {
 } amd_vram_t;
 
 typedef struct {
+    uint64_t root, start, end; /* encoded root, inclusive GPU VA range */
+    int valid;
+} amd_gart_plan_t;
+
+int amd_gart_plan(uint64_t dma, uint64_t aperture, uint64_t fb_base,
+                  uint64_t fb_size, amd_gart_plan_t *out);
+
+typedef struct {
     uint64_t *entries;
     uint64_t dma, aperture;
     uint32_t pages, bound;
@@ -43,6 +51,8 @@ typedef struct {
     void *cpu;
     uint64_t dma;
     uint32_t bytes;
+    uint64_t wptr_dma, rptr_dma;
+    volatile uint32_t *wptr_cpu, *rptr_cpu;
 } amd_ih_t;
 
 typedef struct {
