@@ -82,3 +82,11 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/psp/ring_hw.c" "$amd/psp/psp_protocol.c" -o "$tmp/amd-activation"
 "$tmp/amd-activation" || { echo "AMD GPU activation test failed at line $?"; exit 1; }
 echo "AMD GPU GART/PSP activation tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-psp-submit-test.c "$amd/psp/submit.c" "$amd/psp/tmr.c" \
+    "$amd/psp/psp_protocol.c" "$amd/memory/range.c" "$amd/core/lifecycle.c" -o "$tmp/amd-psp-submit"
+"$tmp/amd-psp-submit" || { echo "AMD GPU PSP submit test failed at line $?"; exit 1; }
+echo "AMD GPU PSP command, fence and TMR tests passed"

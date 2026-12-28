@@ -336,3 +336,36 @@ psp_ring_registers_empty. Test suite mocks success, busy contexts,
 second-hub failure, rollback failure, PSP refusal and timeout.
 References: Linux v6.12 psp_v12_0.c, mp_12_0_0_offset.h,
 psp_gfx_if.h, amdgpu_psp.c, gfxhub_v1_0.c, mmhub_v1_0.c.
+
+## PSP command submission and TMR ownership
+
+The new opt-in `amdgpu_prepare amdgpu_hw=psp-query` follows the GART/PSP
+ring creation path and submits the read-only GET_FW_ATTESTATION command.
+The driver verifies the DWORD WPTR, encodes one frame, clears the fence,
+sets a fresh sequence and sentinel response status, publishes WPTR after
+a DMA barrier, waits with a bounded timeout and checks both the fence and
+response. The returned attestation database GPU address is not dereferenced.
+Unsupported/rejected commands and uncertain transport failures are distinct.
+On timeout, unexpected fence or malformed response the driver quarantines
+and retains buffers. This is a hardware experiment, not attestation of
+firmware integrity; the query may be unsupported by a given PSP version.
+A staged SDMA firmware file is currently required for this queue path.
+
+A TMR reservation uses a 4 MiB-aligned, 4 MiB range from a verified VRAM
+free pool, converting framebuffer offset to GMC virtual and physical
+addresses. SETUP_TMR and LOAD_IP_FW for SDMA0 use the same submission
+path; a successful firmware response must report placement within TMR.
+However the current VRAM allocator deliberately has no available region,
+and a separate trusted ownership handoff must verify that an existing
+PSP TMR may be replaced. Therefore `amdgpu_hw=psp-load` refuses on the
+current bootstrap, before GART/ring activation. Do not enable the ownership
+flag by hand, infer free VRAM from total size, or use arbitrary CPU RAM
+as a substitute. No TMR destroy/reset command is issued.
+
+SDMA ring configuration is encoded separately: GPU VA base, read-pointer
+writeback address, ring size, privileged VMID0 and byte WPTR. RB_ENABLE
+remains clear; no SDMA register write or execution is added. Host tests
+exercise the synthetic TMR ownership path, fresh fences, timeout, rejection,
+and the SDMA register plan. Hardware execution and HDP/coherency validation
+remain outstanding. Reference: Linux v6.12 amdgpu_psp.c, psp_gfx_if.h,
+sdma_v4_0.c and sdma0_4_0_sh_mask.h.

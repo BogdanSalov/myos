@@ -45,6 +45,14 @@ int main(void){
     fail_alloc=0;
     CHECK(amd_sdma_prepare(&g)==0 && allocated && g.gart.bound==4);
     CHECK(g.sdma_test.offset==4096 && g.sdma_test.ring.write==64);
+    CHECK(g.sdma_test.config.valid && g.sdma_test.config.wptr_lo==256 &&
+          !(g.sdma_test.config.rb_control&1U));
+    amd_sdma_ring_config_t cfg;
+    CHECK(amd_sdma_ring_config(0x100000000ULL,0x100002000ULL,4096,64,&cfg)==0);
+    CHECK(cfg.base_lo==0x1000000 && cfg.base_hi==0 && cfg.rptr_addr_hi==1);
+    CHECK(amd_sdma_ring_config(0x100000000ULL,0x100000008ULL,4096,64,&cfg)<0 && !cfg.valid);
+    CHECK(amd_sdma_ring_config(0x100000001ULL,0x100002000ULL,4096,64,&cfg)<0);
+    CHECK(amd_sdma_ring_config(0x100000000ULL,0x100002000ULL,4096,63,&cfg)<0);
     CHECK(amd_sdma_test_result(&g.sdma_test)==0);
     ram[3072]=1;
     CHECK(amd_sdma_test_result(&g.sdma_test)<0);
