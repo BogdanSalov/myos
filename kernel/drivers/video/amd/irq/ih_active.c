@@ -31,8 +31,10 @@ static void fault(amd_gpu_t *g) {
     __atomic_store_n(&g->ih_hw.fault,1,__ATOMIC_RELEASE);
     __atomic_store_n(&g->ih_hw.running,0,__ATOMIC_RELEASE);
     uint32_t c=g->ih_hw.programmed_control;
-    (void)wr(g,AMD_IH_CONTROL,c&~(AMD_IH_ENABLE|AMD_IH_INTR));
-    (void)rd(g,AMD_IH_CONTROL,&c);
+    if(wr(g,AMD_IH_CONTROL,c&~(AMD_IH_ENABLE|AMD_IH_INTR))==0 &&
+       rd(g,AMD_IH_CONTROL,&c)==0 && c!=0xffffffffU &&
+       !(c&(AMD_IH_ENABLE|AMD_IH_INTR)))
+        __atomic_store_n(&g->ih_hw.stop_confirmed,1,__ATOMIC_RELEASE);
 }
 static void consume(const amd_ih_vector_t *v,void *arg) {
     amd_gpu_t *g=arg;
@@ -42,14 +44,19 @@ static void consume(const amd_ih_vector_t *v,void *arg) {
 void amd_ih_handle(amd_gpu_t *g) {
     __atomic_add_fetch(&g->ih_hw.interrupts,1,__ATOMIC_RELAXED);
     if(!__atomic_load_n(&g->ih_hw.running,__ATOMIC_ACQUIRE)) return;
+    /* MSI may be retargeted between CPUs by MyOS. Serialize ring reads. */
+    if(__atomic_exchange_n(&g->ih_hw.handling,1,__ATOMIC_ACQUIRE)) return;
+    if(!__atomic_load_n(&g->ih_hw.running,__ATOMIC_ACQUIRE)) goto out;
     uint32_t raw=*g->ih.wptr_cpu, producer;
     dma_rmb();
     if(amd_ih_producer(raw,g->ih.bytes,&producer)<0 ||
        amd_ih_drain(&g->ih,producer,g->ih.bytes/32,consume,g)<0) {
-        fault(g); return;
+        fault(g); goto out;
     }
     dma_wmb();
     if(wr(g,AMD_IH_RPTR,g->ih.read_offset)<0) fault(g);
+out:
+    __atomic_store_n(&g->ih_hw.handling,0,__ATOMIC_RELEASE);
 }
 /* Explicit opt-in only. Do not turn on PCI bus mastering for all GPU engines.
  * Require existing BME, inactive posted IH rings and idle hardware. */
@@ -108,6 +115,7 @@ int amd_ih_start(amd_gpu_t *g) {
            AMD_IH_ENABLE|AMD_IH_INTR)<0 ||
        __atomic_load_n(&g->ih_hw.fault,__ATOMIC_ACQUIRE)) {
         fault(g);
+        /* Do not free DMA memory or undo shared registers after arming. */
         return -2;
     }
     return 0;

@@ -55,3 +55,11 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/core/lifecycle.c" -o "$tmp/amd-context"
 "$tmp/amd-context" || { echo "AMD GPU context test failed at line $?"; exit 1; }
 echo "AMD GPU context/lifecycle tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-ih-test.c "$amd/irq/ih_active.c" "$amd/irq/ih_config.c" \
+    "$amd/irq/ih_drain.c" "$amd/irq/ih_v4.c" "$amd/core/lifecycle.c" -o "$tmp/amd-ih"
+"$tmp/amd-ih" || { echo "AMD GPU IH test failed at line $?"; exit 1; }
+echo "AMD GPU IH activation and fault tests passed"

@@ -140,7 +140,7 @@ void amd_gpu_firmware_init(void) {
                     int r = amd_ih_start(gpu);
                     printk(KERN_INFO "amdgpu: IH/MSI activation: %d (0=enabled, no interrupt proof)\n", r);
                 }
-                if(staged == 0 && gpu->gart_plan.valid && !gpu->hw_unsafe) {
+                if(!ih_start && staged == 0 && gpu->gart_plan.valid && !gpu->hw_unsafe) {
                     int queued = amd_psp_queue_prepare(gpu);
                     printk(KERN_INFO "amdgpu: PSP offline SDMA frame: %s\n",
                            queued == 0 ? "prepared" : "unavailable");
