@@ -1,0 +1,28 @@
+#ifndef WEB_STYLE_INTERNAL_H
+#define WEB_STYLE_INTERNAL_H
+#include <web.h>
+#include <lexbor/html/html.h>
+#include <lexbor/css/css.h>
+#include <lexbor/selectors/selectors.h>
+
+enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE };
+typedef struct {
+    uint32_t color,background;
+    int scale,display;
+    const char *href;
+} web_style_t;
+
+#define WEB_SHEET_MAX 8
+#define WEB_RULE_MAX 128
+typedef struct {
+    lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
+    lxb_css_rule_style_t *rules[WEB_RULE_MAX];
+    lxb_selectors_t *selectors;
+    unsigned sheet_count,rule_count,checks,inline_count;
+} web_cascade_t;
+
+int web_cascade_init(web_cascade_t *);
+void web_cascade_free(web_cascade_t *);
+void web_cascade_add(web_cascade_t *,const char *,size_t);
+void web_cascade_apply(web_cascade_t *,lxb_dom_node_t *,web_style_t *);
+#endif
