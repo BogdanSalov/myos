@@ -2,6 +2,7 @@
 #define AMD_INTERNAL_H
 #include <drivers/pci.h>
 #include <types.h>
+#include "amd_memory.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DISPLAY_CLASS 0x03
@@ -51,6 +52,13 @@ typedef struct {
     amd_atom_t atom;
     enum amd_fw_state sdma_fw_state;
     amd_fw_info_t sdma_fw;
+    amd_gmc_layout_t gmc;
+    amd_vram_t vram;
+    amd_gart_t gart;
+    amd_vm_t vm;
+    amd_ih_t ih;
+    amd_psp_staging_t psp;
+    int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
 } amd_gpu_t;
 
 extern const pci_id_t amd_ids[];
@@ -71,6 +79,13 @@ int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
 void amd_bios_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);
+enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
+                                    uint32_t *size, amd_fw_info_t *info);
+void amd_gmc_v9_discover(amd_gpu_t *gpu);
+int amd_prepare_resources(amd_gpu_t *gpu);
+void amd_release_resources(amd_gpu_t *gpu);
+int amd_psp_stage_sdma(amd_gpu_t *gpu);
+void amd_psp_fini(amd_psp_staging_t *psp);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 
 /* Little-endian wire values: no alignment assumptions. Call only after bounds checks. */

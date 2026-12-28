@@ -36,5 +36,23 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_number(p, "sdma_ucode_version", gpu->sdma_fw.version);
         prop_number(p, "sdma_ucode_bytes", gpu->sdma_fw.payload_size);
     }
+    prop_flag(p, "gmc_layout_valid", gpu->gmc.valid);
+    if(gpu->gmc.valid) {
+        prop_hex(p, "mc_fb_base", gpu->gmc.fb_base);
+        prop_number(p, "mc_fb_bytes", gpu->gmc.fb_size);
+        prop_hex(p, "mc_fb_offset", gpu->gmc.fb_offset);
+    }
+    prop_number(p, "vram_reserved_bytes", gpu->vram.firmware_reserved);
+    prop_flag(p, "vram_allocator_enabled", gpu->vram.available);
+    prop_text(p, "resource_preparation", "%s", gpu->prepare_state > 0 ?
+              "offline ready" : gpu->prepare_state < 0 ? "failed" : "disabled");
+    prop_number(p, "gart_aperture_bytes", gpu->gart.aperture);
+    prop_number(p, "gart_table_bytes", (uint64_t) gpu->gart.pages * 8);
+    prop_number(p, "gart_bound_pages", gpu->gart.bound);
+    prop_number(p, "ih_ring_bytes", gpu->ih.bytes);
+    prop_number(p, "psp_staged_bytes", gpu->psp.size);
+    prop_flag(p, "gart_active", 0);
+    prop_flag(p, "ih_active", 0);
+    prop_flag(p, "psp_authenticated", 0);
     amd_ip_inspect(gpu, p);
 }

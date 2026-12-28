@@ -98,6 +98,21 @@ void amd_gpu_init(void) {
 }
 
 void amd_gpu_firmware_init(void) {
-    for(unsigned i = 0; i < gpu_count; i++)
-        amd_firmware_check(&gpus[i]);
+    char arg[8];
+    int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg));
+    for(unsigned i = 0; i < gpu_count; i++) {
+        amd_gpu_t *gpu = &gpus[i];
+        if(prepare && gpu->asic->device == 0x164c) {
+            int ready = amd_prepare_resources(gpu);
+            printk(KERN_INFO "amdgpu: %s offline resource preparation: %s\n",
+                   gpu->asic->family, ready == 0 ? "ready" : "failed");
+            if(ready == 0) {
+                int staged = amd_psp_stage_sdma(gpu);
+                printk(KERN_INFO "amdgpu: %s SDMA staging: %s\n",
+                       gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
+                continue;
+            }
+        }
+        amd_firmware_check(gpu);
+    }
 }

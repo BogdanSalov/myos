@@ -90,3 +90,29 @@ amdgpu_bios.c, amdgpu_ucode.h (common firmware header),
 amdgpu_ucode.c (Renoir firmware selection), sdma_v4_0.c.
 
 Run the host-side parser tests with `sh test/amd-gpu-host-test.sh` (Clang, ASan/UBSan). Tests cover valid and truncated ATOM/VFCT data, PCI matching, firmware bounds and ASIC profiles; they do not exercise real hardware.
+
+## Offline GPU resource preparation (Lucienne)
+
+GMC v9 now reads the posted framebuffer location from MMHUB and the framebuffer
+offset from GFXHUB. These are GPU controller addresses, not CPU physical
+addresses. An invalid or inaccessible layout is nonfatal. All reported VRAM
+remains reserved until firmware, scanout, and PSP reservations can be proven;
+no VRAM is allocated or mapped. The generic range allocator backs a software
+GPU virtual offset allocator (not multi-level GPUVM yet).
+
+Pass the optional boot flag `amdgpu_prepare` to allocate an **offline** 64 MiB
+GART aperture (128 KiB of CPU-owned PTEs), a 16 KiB IH ring, and a scratch page.
+The scratch page is mapped and unmapped in software, then freed. No register
+programming, bus master changes, GPU TLB invalidation, or interrupts occur.
+Failure releases partial allocations. The SDMA firmware, when present and
+structurally valid, is copied to a CPU-owned coherent staging buffer for
+future PSP work; no authentication or upload is attempted. Missing firmware
+does not fail GART/IH preparation. No addresses are handed to the GPU.
+This is preparation, not active GART, GPUVM, IH or PSP support.
+
+`diag drivers` reports the MC layout, reserved VRAM, preparation status,
+GART table size, IH ring size, and staged bytes. Normal boot leaves all
+offline preparation buffers unallocated. The old firmware display stays
+untouched. References: Linux v6.12 gmc_v9_0.c, mmhub_v1_0.c,
+gfxhub_v1_0.c, mmhub_1_0_offset.h, gc_9_0_offset.h, vega10_ip_offset.h,
+amdgpu_vm.h, vega10_enum.h, amdgpu_ih.c and vega10_ih.c.

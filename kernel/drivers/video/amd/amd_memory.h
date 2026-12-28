@@ -1,0 +1,78 @@
+#ifndef AMD_MEMORY_INTERNAL_H
+#define AMD_MEMORY_INTERNAL_H
+#include <types.h>
+#define AMD_GPU_PAGE 4096ULL
+#define AMD_GFX9_DMA_MASK ((1ULL << 44) - 1)
+#define AMD_GFX9_MC_MASK ((1ULL << 48) - 1)
+#define AMD_GART_BYTES (64ULL << 20)
+#define AMD_IH_BYTES (16U << 10)
+#define AMD_RANGE_SLOTS 32
+
+typedef struct {
+    uint64_t start, size;
+} amd_range_t;
+
+/* Caller serializes operations. Offsets and sizes are bytes, end exclusive. */
+typedef struct {
+    amd_range_t region;
+    amd_range_t used[AMD_RANGE_SLOTS];
+} amd_range_pool_t;
+
+typedef struct {
+    uint64_t fb_base, fb_size, fb_offset;
+    int valid;
+} amd_gmc_layout_t;
+
+typedef struct {
+    uint64_t capacity, firmware_reserved;
+    int available;
+    amd_range_pool_t pool;
+} amd_vram_t;
+
+typedef struct {
+    uint64_t *entries;
+    uint64_t dma, aperture;
+    uint32_t pages, bound;
+} amd_gart_t;
+
+typedef struct {
+    amd_range_pool_t pool;
+} amd_vm_t;
+
+typedef struct {
+    void *cpu;
+    uint64_t dma;
+    uint32_t bytes;
+} amd_ih_t;
+
+typedef struct {
+    uint8_t client, source, ring, vmid, vmid_src, timestamp_src, node;
+    uint16_t pasid;
+    uint64_t timestamp;
+    uint32_t data[4];
+} amd_ih_vector_t;
+
+typedef struct {
+    void *cpu;
+    uint64_t dma;
+    uint32_t size;
+} amd_psp_staging_t;
+
+int amd_range_init(amd_range_pool_t *pool, uint64_t start, uint64_t size);
+int amd_range_alloc(amd_range_pool_t *pool, uint64_t size, uint64_t align, uint64_t *out);
+int amd_range_free(amd_range_pool_t *pool, uint64_t start, uint64_t size);
+int amd_vm_init(amd_vm_t *vm, uint64_t aperture);
+int amd_vm_alloc(amd_vm_t *vm, uint64_t size, uint64_t align, uint64_t *offset);
+int amd_vm_free(amd_vm_t *vm, uint64_t offset, uint64_t size);
+int amd_gfx9_pte(uint64_t dma, int writable, uint64_t *out);
+int amd_gart_init(amd_gart_t *gart, uint64_t aperture);
+void amd_gart_fini(amd_gart_t *gart);
+/* Offline only. Caller owns the DMA range until it is unbound. No GPU TLB access. */
+int amd_gart_bind(amd_gart_t *gart, uint64_t offset, uint64_t dma, uint32_t pages, int writable);
+int amd_gart_unbind(amd_gart_t *gart, uint64_t offset, uint32_t pages);
+int amd_ih_init(amd_ih_t *ih);
+void amd_ih_fini(amd_ih_t *ih);
+int amd_ih_decode(const uint8_t *bytes, uint32_t len, amd_ih_vector_t *out);
+int amd_gmc_decode(uint32_t base, uint32_t top, uint32_t offset, amd_gmc_layout_t *out);
+void amd_vram_init(amd_vram_t *vram, uint64_t capacity);
+#endif

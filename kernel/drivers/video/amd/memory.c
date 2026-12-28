@@ -15,5 +15,7 @@ int amd_memory_discover(amd_gpu_t *gpu) {
         gpu->doorbell_base = doorbells->addr;
         gpu->doorbell_size = doorbells->size;
     }
+    amd_vram_init(&gpu->vram, gpu->vram_size);
+    amd_gmc_v9_discover(gpu);
     return 0;
 }
