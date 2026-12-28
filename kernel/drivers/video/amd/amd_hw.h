@@ -30,6 +30,12 @@ typedef struct {
 } amd_hub_state_t;
 
 typedef struct {
+    uint32_t saved[7];
+    unsigned touched;
+    int enabled;
+} amd_gart_hub_t;
+
+typedef struct {
     uint32_t control, rptr, wptr;
     unsigned irq_count;
     enum amd_hw_status state;

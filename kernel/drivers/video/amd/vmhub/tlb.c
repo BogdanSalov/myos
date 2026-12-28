@@ -22,18 +22,19 @@ static int write32(amd_gpu_t *g, const amd_hub_regs_t *h, uint32_t reg, uint32_t
 /* Engine 17 is the host invalidation engine on GFX9. MMHUB requires its
  * semaphore to keep the block awake. No other driver is using this engine
  * during the single-threaded boot diagnostic. Never touch its range registers. */
-enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h) {
+static enum amd_hw_status invalidate(amd_gpu_t *g, const amd_hub_regs_t *h,
+                                      unsigned vmid, int owned) {
     uint32_t lo, hi, v, req;
     if(g->hw_unsafe)
         return AMD_HW_UNAVAILABLE;
-    if(amd_tlb_request(AMD_TEST_VMID, &req) < 0 ||
+    if(amd_tlb_request(vmid, &req) < 0 ||
        read32(g, h, h->range17, &lo) < 0 ||
        read32(g, h, h->range17 + 1, &hi) < 0 ||
        lo != 0xffffffffU || hi != 0x1fU)
         return AMD_HW_UNAVAILABLE;
-    if(read32(g, h, h->context0 + AMD_TEST_VMID, &v) < 0 || v == 0xffffffffU)
+    if(read32(g, h, h->context0 + vmid, &v) < 0 || v == 0xffffffffU)
         return AMD_HW_UNAVAILABLE;
-    if(v & AMD_VM_CONTEXT_ENABLE)
+    if(!owned && (v & AMD_VM_CONTEXT_ENABLE))
         return AMD_HW_BUSY;
     /* Check ACK access before issuing an invalidation. */
     if(read32(g, h, h->ack17, &v) < 0 || v == 0xffffffffU)
@@ -64,7 +65,7 @@ enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h
             result = AMD_HW_UNAVAILABLE;
             break;
         }
-        if(v & (1U << AMD_TEST_VMID)) {
+        if(v & (1U << vmid)) {
             result = AMD_HW_READY;
             break;
         }
@@ -75,4 +76,12 @@ out:
                 read32(g, h, h->ack17, &v) < 0 || v == 0xffffffffU))
         result = AMD_HW_RESTORE_FAILED;
     return result;
+}
+
+enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *g, const amd_hub_regs_t *h) {
+    return invalidate(g,h,AMD_TEST_VMID,0);
+}
+enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *g, const amd_hub_regs_t *h) {
+    if(!g || !g->gart.frozen) return AMD_HW_UNAVAILABLE;
+    return invalidate(g,h,0,1);
 }

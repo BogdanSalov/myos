@@ -41,6 +41,7 @@ typedef struct {
     uint64_t *entries;
     uint64_t dma, aperture;
     uint32_t pages, bound;
+    int frozen; /* hardware may reference the table; no offline edits/free */
 } amd_gart_t;
 
 typedef struct {

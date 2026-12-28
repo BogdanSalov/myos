@@ -117,7 +117,7 @@ void amd_gpu_firmware_init(void) {
     char arg[256];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
-    int ih_start = 0, sdma_prepare = 0;
+    int ih_start = 0, sdma_prepare = 0, gart_start = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
@@ -125,6 +125,7 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
         if(strcmp(arg, "ih") == 0) ih_start = 1;
         if(strcmp(arg, "sdma") == 0) sdma_prepare = 1;
+        if(strcmp(arg, "gart") == 0) { sdma_prepare = 1; gart_start = 1; }
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -151,6 +152,11 @@ void amd_gpu_firmware_init(void) {
                     int r = amd_sdma_prepare(gpu);
                     printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
                            r == 0 ? "prepared" : "unavailable");
+                    if(gart_start && r == 0) {
+                        gpu->gart_activation = amd_gart_activate(gpu);
+                        printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
+                               amd_hw_status_name(gpu->gart_activation));
+                    }
                 }
                 continue;
             }

@@ -66,6 +66,9 @@ typedef struct {
     amd_vram_t vram;
     amd_gart_t gart;
     amd_gart_plan_t gart_plan;
+    amd_gart_hub_t gart_hubs[AMD_HUB_COUNT];
+    enum amd_hw_status gart_activation;
+    int gart_active;
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
@@ -100,6 +103,10 @@ void amd_hub_snapshot(amd_gpu_t *gpu, const amd_hub_regs_t *hub, amd_hub_state_t
 enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
                                 const amd_hub_state_t *state);
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+/* VMID0 invalidation is restricted to the boot-owned GART transaction. */
+enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+enum amd_hw_status amd_gart_activate(amd_gpu_t *gpu);
+enum amd_hw_status amd_gart_deactivate(amd_gpu_t *gpu);
 void amd_ih_hw_inspect(amd_gpu_t *gpu);
 int amd_ih_start(amd_gpu_t *gpu);
 void amd_ih_handle(amd_gpu_t *gpu);

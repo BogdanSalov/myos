@@ -34,7 +34,7 @@ int amd_gart_init(amd_gart_t *gart, uint64_t aperture) {
 }
 
 void amd_gart_fini(amd_gart_t *gart) {
-    if(!gart)
+    if(!gart || gart->frozen)
         return;
     if(gart->entries)
         dma_free_coherent(gart->entries, (size_t) gart->pages * sizeof(uint64_t));
@@ -42,7 +42,7 @@ void amd_gart_fini(amd_gart_t *gart) {
 }
 
 static int span(const amd_gart_t *gart, uint64_t offset, uint32_t pages) {
-    return gart && gart->entries && gart->bound <= gart->pages && pages && !(offset & (AMD_GPU_PAGE - 1)) &&
+    return gart && !gart->frozen && gart->entries && gart->bound <= gart->pages && pages && !(offset & (AMD_GPU_PAGE - 1)) &&
            offset < gart->aperture && pages <= (gart->aperture - offset) / AMD_GPU_PAGE &&
            offset / AMD_GPU_PAGE < gart->pages && pages <= gart->pages - offset / AMD_GPU_PAGE;
 }
