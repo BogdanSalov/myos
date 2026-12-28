@@ -209,6 +209,27 @@ static int forms(void) {
     unsigned found=0;
     for(size_t i=0;i<l.count;i++)if(p.blocks[l.lines[i].block].control==search)found|=l.lines[i].w>0 && l.lines[i].h>=32;
     CHECK(found);
+    web_layout_free(&l);web_page_free(&p);
+    char search_html[]="<form action='/search'><textarea name=q rows=1></textarea>"
+        "<input type=submit name=first value=Search>"
+        "<input type=submit name=second value=Other>"
+        "<button type=button name=ignored>Ignored</button></form>";
+    r.body=search_html;r.size=sizeof(search_html)-1;
+    CHECK(!web_parse(&r,&p));
+    unsigned field=0,second=0;
+    for(size_t i=0;i<p.count;i++){
+        web_form_info_t info;
+        if(!p.blocks[i].control || web_form_info(&p,p.blocks[i].control,&info))continue;
+        if(info.kind==WEB_FORM_TEXT)field=info.id;
+        if(info.kind==WEB_FORM_SUBMIT && !strcmp(info.label,"Other"))second=info.id;
+    }
+    CHECK(field && second && !web_form_set(&p,field,"a+b",0));
+    url=web_form_submit(&p,second,error,sizeof(error));
+    CHECK(url && !strcmp(url,"https://example.com/search?q=a%2Bb&second=Other"));
+    free(url);
+    CHECK(!web_layout(&p,120,measure,NULL,&l));
+    web_form_info_t saved;
+    CHECK(!web_form_info(&p,field,&saved) && !strcmp(saved.value,"a+b"));
     web_layout_free(&l);web_page_free(&p);return 0;
 }
 int main(void) {

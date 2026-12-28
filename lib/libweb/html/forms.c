@@ -191,6 +191,7 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
         unsigned k=kind(n);
         web_control_t *state=find(d,n);
         if(k==WEB_FORM_UNSUPPORTED){
+            if(eq(type,tl,"button") || eq(type,tl,"reset"))continue;
             /* Never silently submit a partial form containing sensitive or unsupported inputs. */
             if(nl || eq(type,tl,"password") || eq(type,tl,"file")){
                 free(url);return fail(error,size,"Form contains an unsupported control");

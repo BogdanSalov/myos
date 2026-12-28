@@ -12,7 +12,8 @@
 typedef struct {
     browser_view_t *view;
     unsigned id,kind;
-    int used;
+    int used,restoring;
+    gui_rect_t document_bounds;
     gui_widget_t *widget;
     union {gui_text_field_t field;gui_button_t button;gui_check_box_t check;} u;
     char text[WEB_FORM_VALUE_MAX+1],label[256],placeholder[256];
@@ -41,8 +42,14 @@ static void submit(void *data) {
 }
 static void changed(void *data) {
     slot_t *s=data;
-    if(!s->view->tab)return;
-    if(web_form_set(&s->view->tab->page,s->id,s->text,0))report(s,"Cannot update field");
+    if(!s->view->tab || s->restoring)return;
+    if(web_form_set(&s->view->tab->page,s->id,s->text,0)){
+        web_form_info_t i;
+        if(!web_form_info(&s->view->tab->page,s->id,&i)){
+            s->restoring=1;gui_text_field_set_text(&s->u.field,i.value);s->restoring=0;
+        }
+        report(s,"Cannot update field");
+    }
 }
 static void toggled(void *data) {
     slot_t *s=data;
@@ -95,6 +102,7 @@ static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block
         s->widget=&s->u.field.widget;
     }else if(s->kind==WEB_FORM_CHECKBOX){
         gui_check_box_init(&s->u.check,(gui_rect_t){0},"",i->checked,toggled,s);
+        s->u.check.box=0xffffff;s->u.check.foreground=0x525b69;s->u.check.mark=0x2563eb;
         s->widget=&s->u.check.widget;
     }else{
         if(i->kind==WEB_FORM_CHECKBOX)snprintf(s->label,sizeof(s->label),"%s",i->checked?"[x]":"[ ]");
@@ -115,14 +123,15 @@ void browser_forms_sync(browser_view_t *v) {
     struct browser_forms *f=v->forms;
     for(unsigned i=0;i<WEB_FORM_MAX;i++)if(f->slots[i])f->slots[i]->used=0;
     for(size_t n=0;n<v->tab->layout.count;n++){
-        const web_block_t *b=&v->tab->page.blocks[v->tab->layout.lines[n].block];
+        const web_line_t *l=&v->tab->layout.lines[n];
+        const web_block_t *b=&v->tab->page.blocks[l->block];
         if(!b->control || b->control>WEB_FORM_MAX)continue;
         web_form_info_t i;if(web_form_info(&v->tab->page,b->control,&i))continue;
         unsigned index=i.id-1;slot_t *s=f->slots[index];
         if(s && s->kind!=widget_kind(&i)){remove_slot(f,index);s=NULL;}
         if(!s){s=create(v,&i,b);f->slots[index]=s;}
         if(!s)continue;
-        s->used=1;
+        s->used=1;s->document_bounds=(gui_rect_t){l->x,l->y,l->w,l->h};
         if(s->kind==WEB_FORM_CHECKBOX)s->u.check.checked=i.checked;
     }
     for(unsigned i=0;i<WEB_FORM_MAX;i++)if(f->slots[i]&&!f->slots[i]->used)remove_slot(f,i);
@@ -132,12 +141,9 @@ void browser_forms_position(browser_view_t *v) {
     if(!v->forms || !v->tab)return;
     int w=v->widget.bounds.w-2*PAD-TRACK,h=v->widget.bounds.h-2*PAD;
     gui_widget_set_bounds(&v->forms->clip,(gui_rect_t){PAD,PAD,w>0?w:0,h>0?h:0});
-    for(size_t n=0;n<v->tab->layout.count;n++){
-        const web_line_t *l=&v->tab->layout.lines[n];
-        unsigned id=v->tab->page.blocks[l->block].control;
-        if(!id || id>WEB_FORM_MAX)continue;
-        slot_t *s=v->forms->slots[id-1];if(!s)continue;
-        gui_rect_t r={l->x,l->y-v->tab->offset,l->w,l->h};
+    for(unsigned n=0;n<WEB_FORM_MAX;n++){
+        slot_t *s=v->forms->slots[n];if(!s)continue;
+        gui_rect_t r=s->document_bounds;r.y-=v->tab->offset;
         gui_widget_set_bounds(s->widget,r);
         gui_widget_set_hidden(s->widget,r.y+r.h<=0 || r.y>=h || w<=0 || h<=0);
     }
