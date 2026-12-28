@@ -179,3 +179,7 @@ only structurally validated, not authenticated. PSP ring creation, TMR
 setup and hardware submission remain unimplemented.
 Host tests cover root encoding, aperture collision, partial-write rollback,
 and PSP wire format. Reference: Linux v6.12 psp_gfx_if.h, amdgpu_psp.c.
+
+## Subsystem directories
+
+AMD source files now live under `core/`, `bios/`, `firmware/`, `memory/`, `vmhub/`, `irq/`, and `psp/` inside `kernel/drivers/video/amd/`. Private shared headers remain at the AMD root. Build and host-test paths are updated; no hardware behavior changes in this move.

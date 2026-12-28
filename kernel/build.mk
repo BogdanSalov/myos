@@ -1,5 +1,5 @@
 KERNEL_C := $(wildcard kernel/*.c kernel/arch/$(ARCH)/*.c \
-	kernel/drivers/*.c kernel/drivers/*/*.c kernel/drivers/video/amd/*.c kernel/fs/*.c kernel/fs/*/*.c kernel/lib/*.c \
+	kernel/drivers/*.c kernel/drivers/*/*.c kernel/drivers/video/amd/*/*.c kernel/fs/*.c kernel/fs/*/*.c kernel/lib/*.c \
 	kernel/mm/*.c kernel/net/*.c kernel/net/*/*.c kernel/proc/*.c)
 # Select a single implementation of mm/kheap.h at link time. Keep alternate
 # implementations in subdirectories so the generic mm/*.c glob skips them.
@@ -8,6 +8,8 @@ KHEAP_SRC ?= $(DEFAULT_HEAP_SRC)
 KERNEL_C := $(filter-out $(DEFAULT_HEAP_SRC),$(KERNEL_C)) $(KHEAP_SRC)
 include platforms/$(PLATFORM)/kernel.mk
 KERNEL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(KERNEL_C)) $(PLATFORM_KERNEL_OBJ)
+# AMD private headers are shared only by its subsystem objects.
+$(filter $(BUILD)/kernel/drivers/video/amd/%,$(KERNEL_OBJ)): KERNEL_CFLAGS += -Ikernel/drivers/video/amd
 export KERNEL_BIN := $(BUILD)/kernel/kernel.bin
 KERNEL_LD := kernel/arch/$(ARCH)/linker.ld
 
