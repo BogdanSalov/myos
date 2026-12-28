@@ -6,7 +6,7 @@
 browser_tab_t *tab_create(void) {
     browser_tab_t *t = calloc(1, sizeof(*t));
     if(t) {
-        t->current = -1; t->selected = -1; t->zoom = 1;
+        t->current = -1; t->selected = -1; t->zoom = 1; t->page.background=0xffffff;
         snprintf(t->label, sizeof(t->label), "New tab");
         snprintf(t->status, sizeof(t->status), "Enter an HTTP(S) address or open an HTML file.");
     }

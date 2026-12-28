@@ -9,6 +9,91 @@ static int measure(const char *s,int scale,void *ctx) {
     (void)ctx; return (int)strlen(s)*scale;
 }
 
+static const unsigned char bmp[58]={0x42,0x4d,58,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,
+    1,0,0,0,1,0,0,0,1,0,24,0,0,0,0,0,4,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,0};
+
+typedef struct { int css,images,unexpected; } fixture_t;
+static int fixture(const char *base,const char *url,void *ctx,web_response_t *r) {
+    fixture_t *f=ctx;
+    if(!web_same_origin(base,url)) { f->unexpected++; return -1; }
+    const char *body=NULL,*mime=NULL;
+    size_t size=0;
+    if(!strcmp(url,"https://example.com/site.css")) {
+        body="p.note {color:red !important} #id {color:green} .hidden {display:none}"
+             "div > span {color:#123456;background-color:#fedcba;font-size:24px}";
+        size=strlen(body); mime="text/css"; f->css++;
+    } else if(!strcmp(url,"https://example.com/pixel.bmp")) {
+        body=(const char *)bmp; size=sizeof(bmp); mime="image/bmp"; f->images++;
+    } else { f->unexpected++; return -1; }
+    r->body=malloc(size+1); r->url=strdup(url); r->mime=strdup(mime);
+    if(!r->body || !r->url || !r->mime) { web_response_free(r); return -1; }
+    memcpy(r->body,body,size); r->body[size]=0;
+    r->size=size; r->status=200;
+    return 0;
+}
+static int rendering(void) {
+    char html[]="<html><head><style>body {background-color:#f0f0f0} #id {color:blue}</style>"
+        "<link rel='stylesheet' href='/site.css'></head><body>"
+        "<p class='note' id='id' style='color:blue'>Important</p>"
+        "<p class='hidden'>NOT_VISIBLE</p>"
+        "<div>Before <span>Colored</span> after <a href='/go'>Link</a>"
+        "<img src='/pixel.bmp' alt='Pixel'><img src='https://other.example/pixel.bmp' alt='Remote'></div>"
+        "<p>New paragraph</p></body></html>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    fixture_t f={0}; web_page_t page={0};
+    CHECK(!web_parse_resources(&r,fixture,&f,&page));
+    CHECK(f.css==1 && f.images==1 && !f.unexpected);
+    CHECK(page.background==0xf0f0f0);
+    size_t before=SIZE_MAX,colored=SIZE_MAX,linked=SIZE_MAX,image=SIZE_MAX,paragraph=SIZE_MAX;
+    int important=0,remote=0;
+    for(size_t i=0;i<page.count;i++) {
+        web_block_t *b=&page.blocks[i];
+        CHECK(!strstr(b->text,"NOT_VISIBLE"));
+        if(strstr(b->text,"Important")) important=b->color==0xff0000;
+        if(strstr(b->text,"Before")) before=i;
+        if(strstr(b->text,"Colored")) {
+            CHECK(b->color==0x123456 && b->background==0xfedcba && b->scale==2);
+            colored=i;
+        }
+        if(strstr(b->text,"Link")) { CHECK(b->href && !strcmp(b->href,"https://example.com/go")); linked=i; }
+        if(!strcmp(b->text,"Pixel")) { CHECK(b->pixels.rgba && b->pixels.width==1 && b->pixels.height==1); image=i; }
+        if(!strcmp(b->text,"Remote")) remote=!b->pixels.rgba;
+        if(strstr(b->text,"New paragraph")) paragraph=i;
+    }
+    CHECK(important && remote && before!=SIZE_MAX && colored!=SIZE_MAX &&
+          linked!=SIZE_MAX && image!=SIZE_MAX && paragraph!=SIZE_MAX);
+    CHECK(page.blocks[paragraph].break_before);
+    web_layout_t layout={0};
+    CHECK(!web_layout(&page,160,measure,NULL,&layout));
+    int before_y=-1,color_y=-1,link_y=-1,pixel_y=-1,para_y=-1;
+    int before_x=-1,color_x=-1;
+    for(size_t i=0;i<layout.count;i++) {
+        web_line_t *l=&layout.lines[i];
+        CHECK(l->x>=0 && l->w>0 && l->x+l->w<=160 && l->y>=0 &&
+              l->h>0 && l->y+l->h<=layout.height);
+        if(l->block==before) { before_y=l->y+l->h; before_x=l->x; }
+        if(l->block==colored) { color_y=l->y+l->h; color_x=l->x; }
+        if(l->block==linked) link_y=l->y+l->h;
+        if(l->block==image) { CHECK(l->length==0 && l->w==1 && l->h==1); pixel_y=l->y+l->h; }
+        if(l->block==paragraph) para_y=l->y;
+    }
+    CHECK(before_y>=0 && before_y==color_y && color_x>before_x &&
+          link_y==pixel_y && para_y>pixel_y);
+    int height=layout.height;
+    web_layout_free(&layout);
+    CHECK(!web_layout(&page,10,measure,NULL,&layout));
+    CHECK(layout.height>height);
+    web_layout_free(&layout); web_page_free(&page);
+    CHECK(web_same_origin("https://example.com","https://EXAMPLE.com:443/x"));
+    CHECK(!web_same_origin("https://example.com","http://example.com"));
+    CHECK(!web_same_origin("https://example.com","https://example.com:444"));
+    CHECK(!web_same_origin("https://example.com","https://other.example"));
+    gd_rgba_t pixels={0};
+    CHECK(gd_rgba_decode_limit(bmp,sizeof(bmp),0,&pixels)!=0);
+    return 0;
+}
+
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -45,16 +130,13 @@ int main(void) {
         CHECK(l->start+l->length<=strlen(page.blocks[l->block].text));
     }
     web_layout_free(&layout); web_page_free(&page);
-    /* One red pixel, 24-bit BMP with four-byte row alignment. */
-    unsigned char bmp[58]={0x42,0x4d,58,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,
-        1,0,0,0,1,0,0,0,1,0,24,0,0,0,0,0,4,0,0,0,
-        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,0};
     gd_rgba_t pixels={0};
     CHECK(!gd_rgba_decode(bmp,sizeof(bmp),&pixels));
     CHECK(pixels.width==1 && pixels.height==1 && pixels.rgba);
     CHECK(pixels.rgba[0]==255 && pixels.rgba[1]==0 && pixels.rgba[2]==0 && pixels.rgba[3]==255);
     gd_rgba_free(&pixels);
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
+    CHECK(!rendering());
     web_shutdown();
     puts("webtest: OK");
     return 0;

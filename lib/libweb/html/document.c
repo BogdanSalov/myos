@@ -156,6 +156,8 @@ static int block(uintptr_t t) {
 }
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     flush(p);
+    if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);
+    p->space=0;
     char *src=url_attr(p,n,"src");
     size_t len=0;
     const char *alt=attr(n,"alt",&len);

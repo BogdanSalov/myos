@@ -56,7 +56,7 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
-            if(!s || s->type!=LXB_CSS_VALUE__LENGTH ||
+            if(!s || s->type!=LXB_CSS_VALUE__LENGTH || s->length.type!=LXB_CSS_VALUE__LENGTH ||
                s->length.u.length.unit!=LXB_CSS_UNIT_PX) continue;
             double px=s->length.u.length.num;
             if(!(px>=1 && px<=96)) continue;
