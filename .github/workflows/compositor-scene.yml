@@ -1,0 +1,26 @@
+name: Compositor scene regression
+
+on:
+  push:
+    branches:
+      - feature/compositor-scene-v2
+  pull_request:
+    paths:
+      - 'system/services/compositor/**'
+      - 'lib/libgui/**'
+      - 'test/compositor-scene-test.sh'
+      - 'test/gui-damage-test.c'
+      - '.github/workflows/compositor-scene.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run compositor regression with ASan and UBSan
+        run: bash test/compositor-scene-test.sh
