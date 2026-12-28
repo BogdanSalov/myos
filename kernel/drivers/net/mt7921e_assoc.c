@@ -124,9 +124,10 @@ int mt7921e_rsn_supports_psk_ccmp(const uint8_t *p, size_t n) {
     for(uint16_t i=0;i<akms;i++,off+=4U)
         if(suite_is(p+off,2U)) psk=1;
     if(!psk) return 0;
-    /* Optional capabilities, PMKID list and group-management cipher. */
+    /* The station RSNE does not negotiate protected management frames.
+     * Do not select APs that require PMF (MFPR, RSN capabilities bit 6). */
     if(off==n) return 1;
-    if(n-off<2U) return 0;
+    if(n-off<2U || (rd16(p+off) & (1U << 6))) return 0;
     off+=2U;
     if(off==n) return 1;
     if(n-off<2U) return 0;
