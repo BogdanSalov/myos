@@ -77,7 +77,7 @@ typedef struct {
     uint8_t security;        /* WIFI_SECURITY_* bitmask */
 } wifi_scan_result_t;
 
-/* Connect to one WPA2-PSK BSS from the most recent scan snapshot. */
+/* Connect to an open (zero passphrase length) or WPA2-PSK BSS from the latest scan. */
 #define WIFI_CONNECT_PASSPHRASE_MAX 63U
 typedef struct {
     uint32_t index;

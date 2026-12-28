@@ -34,4 +34,8 @@ int mt7921e_txwi_build_protected_80211(
     uint8_t txd[MT7921E_TXD_SIZE], const void *mpdu, size_t mpdu_length,
     uint16_t wlan_index, uint8_t own_mac_index);
 
+/* Unencrypted data for an explicitly open station association. */
+int mt7921e_txwi_build_open_80211(uint8_t txd[MT7921E_TXD_SIZE],
+    const void *mpdu, size_t mpdu_length, uint16_t wlan_index, uint8_t own_mac_index);
+
 #endif

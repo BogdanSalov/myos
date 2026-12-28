@@ -18,6 +18,13 @@ int mt7921e_net_ethernet_to_mpdu(
     uint8_t qos, uint16_t sequence,
     void *mpdu, size_t mpdu_capacity, size_t *mpdu_length);
 
+/* Select Protected explicitly; zero is only for an open association. */
+int mt7921e_net_ethernet_to_mpdu_mode(
+    const void *ethernet, size_t ethernet_length,
+    const uint8_t bssid[6], const uint8_t station[6],
+    uint8_t qos, uint16_t sequence, int protected_frame,
+    void *mpdu, size_t mpdu_capacity, size_t *mpdu_length);
+
 /*
  * Convert a hardware-decrypted AP-to-station 802.11 data MPDU into Ethernet-II.
  * Protected must already be cleared after RXD confirms hardware decryption.

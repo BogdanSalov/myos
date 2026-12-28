@@ -42,7 +42,7 @@ int mt7921e_assoc_build_request(void *frame,size_t cap,
  size_t supported=rates_len>8U?8U:rates_len;
  size_t extended=rates_len-supported;
  size_t total=HDR_LEN+4U+2U+ssid_len+2U+supported+
-              (extended?2U+extended:0U)+sizeof(rsn);
+              (extended?2U+extended:0U)+((capability&0x0010U)?sizeof(rsn):0U);
  if(total>cap)return -1;
  uint8_t *p=frame;header(p,FC_ASSOC_REQ,dst,src,bssid,seq);
  wr16(p+24,capability);wr16(p+26,listen);size_t o=28;
@@ -50,7 +50,8 @@ int mt7921e_assoc_build_request(void *frame,size_t cap,
  p[o++]=1;p[o++]=(uint8_t)supported;memcpy(p+o,rates,supported);o+=supported;
  if(extended){p[o++]=50;p[o++]=(uint8_t)extended;
   memcpy(p+o,rates+supported,extended);o+=extended;}
- memcpy(p+o,rsn,sizeof(rsn));o+=sizeof(rsn);return (int)o;
+ if(capability&0x0010U){memcpy(p+o,rsn,sizeof(rsn));o+=sizeof(rsn);}
+ return (int)o;
 }
 /* Directed at the one access point: it answers with a unicast probe response. */
 int mt7921e_probe_build_request(void *frame, size_t cap,

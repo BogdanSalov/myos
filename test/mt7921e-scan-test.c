@@ -148,6 +148,10 @@ static int scan_table_eviction(void) {
 int main(void) {
     CHECK(scan_rsn_policy() == 0);
     CHECK(scan_table_eviction() == 0);
+    uint8_t assoc[128], ap[6]={2}, local[6]={4}, rate=2;
+    int open_len=mt7921e_assoc_build_request(assoc,sizeof(assoc),ap,local,ap,1U,"A",1U,&rate,1U,1U,10U);
+    CHECK(open_len==34 && assoc[24]==1U && assoc[25]==0U);
+    CHECK(mt7921e_assoc_build_request(assoc,sizeof(assoc),ap,local,ap,1U,"A",1U,&rate,1U,0x11U,10U)==open_len+22);
     CHECK(receive_join_response(0xb0U) == 0);
     CHECK(receive_join_response(0x10U) == 0);
     CHECK(receive_protected_data() == 0);

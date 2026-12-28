@@ -91,7 +91,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
                             const void *mpdu, size_t mpdu_length,
                             uint16_t wlan_index, uint8_t own_mac_index,
                             uint16_t fixed_rate, int no_ack,
-                            int hardware_protect) {
+                            int hardware_protect, int open_data) {
     if(txd == NULL || mpdu == NULL || mpdu_length < 24U ||
        mpdu_length > TXD0_TX_BYTES_MASK - MT7921E_TXD_SIZE ||
        wlan_index > TXD1_WLAN_IDX_MASK || own_mac_index > 63U ||
@@ -133,7 +133,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
             if((fc & 0x4000U) == 0U || is_eapol)
                 return -1;
         } else {
-            if((fc & 0x4000U) != 0U || !is_eapol)
+            if((fc & 0x4000U) != 0U || (!open_data && !is_eapol))
                 return -1;
         }
         if(tid == 0xffU) {
@@ -142,7 +142,7 @@ static int txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
                   (IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS)) ? 6U : 0U);
             tid = (uint8_t)(frame[qos_offset] & 0x0fU);
         }
-    } else if(hardware_protect || (fc & 0x4000U)) {
+    } else if(hardware_protect || open_data || (fc & 0x4000U)) {
         return -1;
     }
 
@@ -194,12 +194,18 @@ int mt7921e_txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
                              uint16_t wlan_index, uint8_t own_mac_index,
                              uint16_t fixed_rate, int no_ack) {
     return txwi_build_80211(txd,mpdu,mpdu_length,wlan_index,own_mac_index,
-                            fixed_rate,no_ack,0);
+                            fixed_rate,no_ack,0,0);
 }
 
 int mt7921e_txwi_build_protected_80211(
     uint8_t txd[MT7921E_TXD_SIZE], const void *mpdu, size_t mpdu_length,
     uint16_t wlan_index, uint8_t own_mac_index) {
     return txwi_build_80211(txd,mpdu,mpdu_length,wlan_index,own_mac_index,
-                            0U,0,1);
+                            0U,0,1,0);
+}
+
+/* Explicitly open station data; never used for a WPA2 association. */
+int mt7921e_txwi_build_open_80211(uint8_t txd[MT7921E_TXD_SIZE],
+    const void *mpdu, size_t mpdu_length, uint16_t wlan_index, uint8_t own_mac_index) {
+    return txwi_build_80211(txd,mpdu,mpdu_length,wlan_index,own_mac_index,0U,0,0,1);
 }
