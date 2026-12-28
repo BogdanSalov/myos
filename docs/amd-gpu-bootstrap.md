@@ -41,7 +41,7 @@ Existing /dev/fb, console, seatd and compositor paths are unchanged.
    for the PCI ID and "bootstrap ready", and inspect `diag drivers` for the
    reported family, VRAM and BAR sizes. Compare VRAM to known hardware.
    On Ryzen 5 5500U verify family Lucienne, architecture GFX9, integrated=1,
-   memory_model UMA, memsize_register 0x378c and uma_reserved_bytes.
+   memory_model UMA, memsize_register 0x378c and uma_reported_vram_bytes.
    Compare the reserved amount with the firmware UMA setting, not total RAM.
 3. Boot the same machine with `amdgpu=off`: the firmware framebuffer must still
    function, and the AMD driver must not claim the device.
@@ -183,3 +183,27 @@ and PSP wire format. Reference: Linux v6.12 psp_gfx_if.h, amdgpu_psp.c.
 ## Subsystem directories
 
 AMD source files now live under `core/`, `bios/`, `firmware/`, `memory/`, `vmhub/`, `irq/`, and `psp/` inside `kernel/drivers/video/amd/`. Private shared headers remain at the AMD root. Build and host-test paths are updated; no hardware behavior changes in this move.
+
+## Review fixes
+
+The review removed the duplicate Lucienne memory-size register lookup, uses
+one named Lucienne PCI ID, and allocates GPU state only for devices probed.
+Late init runs once; `amdgpu_prepare=0` no longer enables preparation.
+Kernel VFS opens firmware without requiring a userspace subject. ATOM/MOTA,
+VFCT and firmware parsers clear stale output; invalid/truncated structures
+and inconsistent GART page counts are rejected. VM hub tests report skipped
+separately, and any failed register restoration/semaphore release latches
+an unsafe state: do not continue hardware writes or free potentially
+referenced buffers. The UMA size is a reported amount, not verified
+firmware reservation. MMIO mappings retain the existing kernel lifetime.
+The root-test remains experimental and does not activate GART or PSP.
+
+Optional uncompressed firmware files may be placed in
+`kernel/drivers/video/amd/firmware/blobs/amdgpu/`. The image staging script
+copies .bin files to /config/firmware/amdgpu/ and tracks them as image
+dependencies. Binaries are not redistributed by this change.
+
+`sh test/amd-gpu-host-test.sh` now syntax-checks every driver C file, then
+runs the four host tests. An AMD-specific CI workflow runs these checks
+on the development branch. Neither host syntax nor mock MMIO tests
+establish hardware behavior.

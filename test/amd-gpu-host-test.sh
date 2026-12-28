@@ -5,6 +5,14 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 amd=kernel/drivers/video/amd
+# Compile every driver translation unit using the real kernel headers.
+# This catches integration errors outside the subset linked by host tests.
+for source in "$amd"/*/*.c; do
+    ${CC:-clang} -std=gnu99 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+        -fsyntax-only -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+        -I"$amd" "$source"
+done
+echo "AMD GPU syntax checks passed"
 ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \

@@ -44,6 +44,14 @@ int main(void) {
     writes = 0; fail_at = 3;
     CHECK(amd_hub_root_test(&gpu, hub) == AMD_HW_UNAVAILABLE && writes == 6);
     for(unsigned i = 0; i < 6; i++) CHECK(r[i] == saved[i]);
+    writes = 0; fail_at = 7;
+    CHECK(amd_hub_root_test(&gpu, hub) == AMD_HW_RESTORE_FAILED && writes == 12);
+    writes = 0; fail_at = 0; r[1] = 0xffffffffU;
+    CHECK(amd_hub_root_test(&gpu, hub) == AMD_HW_UNAVAILABLE && !writes);
+    r[1] = saved[1];
+    gpu.hw_unsafe = 1;
+    CHECK(amd_hub_root_test(&gpu, hub) == AMD_HW_UNAVAILABLE && !writes);
+    gpu.hw_unsafe = 0;
     control = 1; writes = 0;
     CHECK(amd_hub_root_test(&gpu, hub) == AMD_HW_BUSY && !writes);
     uint8_t cmd[AMD_PSP_CMD_BYTES], frame[AMD_PSP_FRAME_BYTES];

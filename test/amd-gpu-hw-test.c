@@ -75,5 +75,8 @@ int main(void) {
     reset(&amd_gfxhub_v1);
     bad_ack = 1;
     CHECK(amd_tlb_invalidate_test(&gpu, hub) == AMD_HW_UNAVAILABLE && !writes);
+    reset(&amd_gfxhub_v1);
+    gpu.hw_unsafe = 1;
+    CHECK(amd_tlb_invalidate_test(&gpu, hub) == AMD_HW_UNAVAILABLE && !writes);
     return 0;
 }

@@ -73,6 +73,9 @@ int main(void) {
     CHECK(amd_gart_unbind(&gart, 0, 2) < 0 && gart.bound == 2);
     CHECK(amd_gart_unbind(&gart, 0x1000, 2) == 0 && gart.bound == 0);
     CHECK(amd_gart_unbind(&gart, 0x1000, 2) < 0);
+    gart.bound = gart.pages + 1;
+    CHECK(amd_gart_bind(&gart, 0, 0x200000, 1, 1) < 0);
+    gart.bound = 0;
     amd_gart_fini(&gart);
     CHECK(!allocated && frees == 1 && !gart.entries);
     amd_gart_fini(&gart);
