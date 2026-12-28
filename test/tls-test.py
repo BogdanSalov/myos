@@ -150,9 +150,11 @@ def main():
     h2_server = None
     h2_body = b"MyOS HTTP2 test payload"
     if a.http2:
-        with open(d + "/h2.txt", "wb") as f:
+        h2_root = d + "/htdocs"
+        os.makedirs(h2_root, exist_ok=True)
+        with open(h2_root + "/h2.txt", "wb") as f:
             f.write(h2_body)
-        h2_server = subprocess.Popen(["nghttpd", "--address=127.0.0.1", "--htdocs=" + d,
+        h2_server = subprocess.Popen(["nghttpd", "--address=127.0.0.1", "--htdocs=" + h2_root,
                                       str(base + 5), d + "/ec.key", d + "/ec.pem"],
                                      stdout=subprocess.DEVNULL)
     q = subprocess.Popen(cmd)
@@ -199,10 +201,10 @@ def main():
         check("URL without http://", sh("wget -O /tmp/ca2.pem %s:%d/ca.pem" % (h, p_http), "saved %d bytes" % len(ca)))
         if a.http2:
             check("curl HTTP/2 ALPN and response body",
-                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -w 'HTTP_VERSION=%{http_version}' https://%s:%d/h2.txt" % (h, base + 5),
+                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -w 'HTTP_VERSION=%%{http_version}' https://%s:%d/h2.txt" % (h, base + 5),
                      h2_body.decode() + "HTTP_VERSION=2", 120))
             check("curl HTTP/1.1 fallback",
-                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -o /tmp/curl-fallback -w 'HTTP_VERSION=%{http_version}' https://%s:%d/data" % (h, p_tls12),
+                  sh("curl -fsS --http2 --cacert /tmp/ca.pem -o /tmp/curl-fallback -w 'HTTP_VERSION=%%{http_version}' https://%s:%d/data" % (h, p_tls12),
                      "HTTP_VERSION=1.1", 120))
         t0 = time.time()
         check("TLS 1.3 (ECDSA): 300 KB", sh("wget --ca-certificate /tmp/ca.pem -O /tmp/d13 https://%s:%d/data" % (h, p_tls13),
