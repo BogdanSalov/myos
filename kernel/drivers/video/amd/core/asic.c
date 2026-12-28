@@ -2,7 +2,7 @@
 
 /* SOC15 NBIO segment 2 (0xd20 DWORDs) + RCC_CONFIG_MEMSIZE (0xc3). */
 #define POLARIS_MEMSIZE (0x150aU * 4U)
-#define LUCIENNE_MEMSIZE ((0x0d20U + 0x00c3U) * 4U)
+#define LUCIENNE_MEMSIZE ((AMD_NBIO_SEG2 + AMD_NBIO_MEMSIZE) * 4U)
 
 static const amd_asic_t asics[] = {
     { .device = 0x67df, .family = "Polaris10", .gfx = "GFX8",

@@ -41,6 +41,10 @@ enum amd_hw_status amd_hub_context_test(amd_gpu_t *g, const amd_hub_regs_t *h) {
             goto restore;
         }
     }
+    if(amd_soc15_read(g,h->base,reg,&actual)<0 || actual!=ctrl) {
+        /* External change of ownership: do not overwrite a live root. */
+        return AMD_HW_RESTORE_FAILED;
+    }
     /* depth/block size/retry zero; preserve other posted fields. */
     if(amd_soc15_write(g,h->base,reg,(ctrl & ~0xffU)|1U)<0 ||
        amd_soc15_read(g,h->base,reg,&actual)<0 || (actual & 0xffU)!=1U)

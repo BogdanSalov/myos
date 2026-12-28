@@ -207,3 +207,37 @@ dependencies. Binaries are not redistributed by this change.
 runs the four host tests. An AMD-specific CI workflow runs these checks
 on the development branch. Neither host syntax nor mock MMIO tests
 establish hardware behavior.
+
+## NBIO and bounded context-enable experiment
+
+NBIO 7.0 discovery reads the revision strap, framebuffer read/write access,
+doorbell aperture, IH control and doorbell range. Extended NBIO discovery
+is optional for basic PCI probing. All of these shared registers remain
+unchanged. The boot-only lifecycle transitions NEW -> DISCOVERED ->
+PREPARING -> PREPARED (or FAILED), with a terminal QUARANTINED state after
+a failed hardware restore. There is still no runtime detach/suspend/resume
+or multi-client locking. TLB waits now use the monotonic clock plus an
+iteration limit, without requiring the scheduler.
+
+For physical Lucienne testing, a separate experimental boot parameter
+`amdgpu_prepare amdgpu_hw=context` attempts a transient VMID15 enable with an
+empty system-memory root. Both hubs must have no active VMIDs (including
+VMID0), valid NBIO/GMC/aperture snapshots, no overlapping planned range,
+and posted L1/L2 cache enables. Each hub is tested sequentially: check TLB,
+program and read back root/start/end, enable depth-zero context, read back
+control, disable and verify, restore the original registers and invalidate
+again. No GPU command or memory access is submitted. This tests control
+registers, not actual address translation. It leaves GART inactive; global
+cache settings, PSP, DMA engines and the display are unchanged. On failure
+to restore, keep buffers pinned and stop hardware tests for this boot.
+Experimental MMIO can still hang a real GPU; keep a boot entry with
+`amdgpu=off`.
+
+IH now has a bounded vector consumer with wraparound, pointer alignment and
+range checks, and a DMA read barrier. It is not yet attached to an ISR:
+NBIO routing, IH ring ownership, MSI setup, DMA enable/disable and interrupt
+quiescing must be implemented together. No MSI or DMA is enabled here.
+
+Host checks include lifecycle transitions, timeout bounds, context
+enable/disable/restore failure and IH vector consumption. The complete
+MyOS image workflow also runs on the development branch.

@@ -23,7 +23,8 @@ void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
         amd_hub_snapshot(gpu, amd_hubs[i], &gpu->hubs[i]);
         amd_hub_apertures(gpu, amd_hubs[i], &gpu->hubs[i]);
-        if(mode != AMD_HW_SNAPSHOT) gpu->hubs[i].test = AMD_HW_SKIPPED;
+        if(mode == AMD_HW_TEST_ROOT || mode == AMD_HW_TEST_TLB)
+            gpu->hubs[i].test = AMD_HW_SKIPPED;
         if(mode == AMD_HW_TEST_ROOT) gpu->hubs[i].root_test = AMD_HW_SKIPPED;
         if(mode == AMD_HW_TEST_CONTEXT) gpu->hubs[i].context_test = AMD_HW_SKIPPED;
     }
