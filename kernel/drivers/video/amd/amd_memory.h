@@ -24,7 +24,8 @@ typedef struct {
 } amd_gmc_layout_t;
 
 #define AMD_VRAM_OBSERVATIONS 8U
-enum amd_vram_kind { AMD_VRAM_SCANOUT=1, AMD_VRAM_FIRMWARE, AMD_VRAM_DRIVER_HINT };
+enum amd_vram_kind { AMD_VRAM_SCANOUT=1, AMD_VRAM_FIRMWARE, AMD_VRAM_DRIVER_HINT,
+    AMD_VRAM_STOLEN, AMD_VRAM_PSP_TOP };
 typedef struct {
     amd_range_t range;
     enum amd_vram_kind kind;
@@ -35,7 +36,8 @@ typedef struct {
     amd_range_pool_t pool;
     amd_vram_observation_t observed[AMD_VRAM_OBSERVATIONS];
     unsigned observation_count;
-    int scanout_known, atom_usage_valid;
+    int scanout_known, atom_usage_valid, platform_exclusions_valid;
+    uint64_t firmware_top_bytes;
     uint64_t observed_bytes;
 } amd_vram_t;
 int amd_vram_observe(amd_vram_t *v,uint64_t offset,uint64_t bytes,enum amd_vram_kind kind);

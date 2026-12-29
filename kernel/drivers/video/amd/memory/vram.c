@@ -28,7 +28,7 @@ static void recount(amd_vram_t *v) {
 }
 int amd_vram_observe(amd_vram_t *v,uint64_t off,uint64_t bytes,enum amd_vram_kind kind) {
     if(!v || v->available || !bytes || off>=v->capacity || bytes>v->capacity-off ||
-       kind<AMD_VRAM_SCANOUT || kind>AMD_VRAM_DRIVER_HINT ||
+       kind<AMD_VRAM_SCANOUT || kind>AMD_VRAM_PSP_TOP ||
        v->observation_count>=AMD_VRAM_OBSERVATIONS)return -1;
     uint64_t lo=off&~(AMD_GPU_PAGE-1),hi=off+bytes;
     if(hi>~(uint64_t)0-(AMD_GPU_PAGE-1))return -1;

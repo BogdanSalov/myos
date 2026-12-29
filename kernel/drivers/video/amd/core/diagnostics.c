@@ -70,12 +70,16 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "vram_scanout_known", gpu->vram.scanout_known);
     prop_flag(p, "vram_atom_usage_valid", gpu->vram.atom_usage_valid);
     prop_number(p, "vram_observed_bytes", gpu->vram.observed_bytes);
+    prop_flag(p,"vram_platform_exclusions_valid",gpu->vram.platform_exclusions_valid);
+    prop_number(p,"vram_firmware_top_bytes",gpu->vram.firmware_top_bytes);
     prop_number(p, "vram_observation_count", gpu->vram.observation_count);
     for(unsigned i=0;i<gpu->vram.observation_count;i++) {
         const amd_vram_observation_t *o=&gpu->vram.observed[i];
         prop_part(p, "vram_range_%u",i);
         prop_text(p, "kind", "%s", o->kind==AMD_VRAM_SCANOUT?"scanout":
-                  o->kind==AMD_VRAM_FIRMWARE?"firmware hint":"driver hint");
+                  o->kind==AMD_VRAM_FIRMWARE?"firmware hint":
+                  o->kind==AMD_VRAM_STOLEN?"legacy stolen":
+                  o->kind==AMD_VRAM_PSP_TOP?"PSP/top firmware":"driver hint");
         prop_hex(p, "offset",o->range.start);
         prop_number(p, "bytes",o->range.size);
     }

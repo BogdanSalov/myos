@@ -148,6 +148,8 @@ int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
                   amd_atom_t *out);
 void amd_bios_discover(amd_gpu_t *gpu);
 int amd_atom_vram_usage(const amd_atom_t *atom,amd_vram_t *v);
+int amd_atom_fw_top(const amd_atom_t *atom,uint64_t *bytes);
+int amd_vram_platform_exclusions(amd_vram_t *v,uint64_t top);
 void amd_vram_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);

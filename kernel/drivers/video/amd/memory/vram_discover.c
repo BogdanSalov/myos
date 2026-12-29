@@ -9,4 +9,11 @@ void amd_vram_discover(amd_gpu_t *g) {
         amd_vram_scanout(&g->vram,bar->addr,bar->size,screen.phys,screen.buffer_size);
     if(g->bios_state==AMD_BIOS_VALID)
         amd_atom_vram_usage(&g->atom,&g->vram);
+    if(g->asic->device==AMD_DEVICE_LUCIENNE) {
+        uint64_t top=0;
+        /* Unsupported/missing firmwareinfo falls back to conservative
+         * fixed exclusions; malformed known tables never grant ownership. */
+        if(g->bios_state!=AMD_BIOS_VALID || amd_atom_fw_top(&g->atom,&top)>=0)
+            amd_vram_platform_exclusions(&g->vram,top);
+    }
 }
