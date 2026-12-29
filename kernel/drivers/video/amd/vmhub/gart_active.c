@@ -63,7 +63,7 @@ failed:
 }
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *g) {
     /* Only callable before any engine can consume our mappings. */
-    if(!g || g->hw_unsafe || !g->gart_active || g->ih_hw.start_attempted || g->psp_hw.ring_attempted)
+    if(!g || g->hw_unsafe || !g->gart_active || g->ih_hw.start_attempted || g->psp_hw.ring_attempted || g->sdma_test.attempted)
         return AMD_HW_UNAVAILABLE;
     return restore(g);
 }

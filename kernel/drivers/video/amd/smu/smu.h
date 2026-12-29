@@ -1,0 +1,14 @@
+#ifndef AMD_SMU_H
+#define AMD_SMU_H
+#include <types.h>
+#include "amd_hw.h"
+#define AMD_SMU_SEG 0x16200U
+#define AMD_SMU_MSG 0x282U
+#define AMD_SMU_PARAM 0x292U
+#define AMD_SMU_RESP 0x29aU
+typedef struct {
+    uint32_t response, fw_version, if_version;
+    int valid, fw_valid, if_valid, attempted, blocked;
+    enum amd_hw_status result;
+} amd_smu_t;
+#endif

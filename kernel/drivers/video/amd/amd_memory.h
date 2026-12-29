@@ -23,11 +23,28 @@ typedef struct {
     int valid;
 } amd_gmc_layout_t;
 
+#define AMD_VRAM_OBSERVATIONS 8U
+enum amd_vram_kind { AMD_VRAM_SCANOUT=1, AMD_VRAM_FIRMWARE, AMD_VRAM_DRIVER_HINT,
+    AMD_VRAM_STOLEN, AMD_VRAM_PSP_TOP };
+typedef struct {
+    amd_range_t range;
+    enum amd_vram_kind kind;
+} amd_vram_observation_t;
 typedef struct {
     uint64_t capacity, firmware_reserved;
     int available;
     amd_range_pool_t pool;
+    amd_vram_observation_t observed[AMD_VRAM_OBSERVATIONS];
+    unsigned observation_count;
+    int scanout_known, atom_usage_valid, platform_exclusions_valid;
+    uint64_t firmware_top_bytes;
+    uint64_t observed_bytes;
 } amd_vram_t;
+int amd_vram_observe(amd_vram_t *v,uint64_t offset,uint64_t bytes,enum amd_vram_kind kind);
+int amd_vram_scanout(amd_vram_t *v,uint64_t bar,uint64_t bar_size,uint64_t fb,uint64_t bytes);
+int amd_vram_contains_observation(const amd_vram_t *v,uint64_t offset,uint64_t bytes);
+int amd_vram_alloc(amd_vram_t *v,uint64_t bytes,uint64_t align,uint64_t *offset);
+int amd_vram_free(amd_vram_t *v,uint64_t offset,uint64_t bytes);
 
 typedef struct {
     uint64_t root, start, end; /* encoded root, inclusive GPU VA range */
@@ -47,6 +64,14 @@ typedef struct {
 typedef struct {
     amd_range_pool_t pool;
 } amd_vm_t;
+
+/* Boot-owned system-memory object: a single allocation, reserved GPU VA
+ * offset and mapped pages. No userspace handle or runtime synchronization. */
+typedef struct {
+    void *cpu;
+    uint64_t dma, offset, size;
+    int writable;
+} amd_bo_t;
 
 typedef struct {
     void *cpu;

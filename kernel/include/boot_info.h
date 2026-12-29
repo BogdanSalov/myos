@@ -12,6 +12,16 @@ typedef struct ram_range {
     uint64_t base, size;            // physical, whole pages
 } ram_range_t;
 
+/* Optional trusted boot producer grant. Not derived from GOP, conventional
+ * RAM or a command-line address. Producer must exclusively transfer the
+ * range and establish that PSP has no conflicting live TMR. */
+typedef struct boot_gpu_tmr {
+    uint64_t offset, physical, size;
+    uint16_t segment;
+    uint8_t bus, devfn;
+    int valid;
+} boot_gpu_tmr_t;
+
 typedef struct boot_info {
     ram_range_t ram[BOOT_RAM_MAX];  // the RAM the kernel may use; the ranges don't overlap
     uint32_t ram_count;
@@ -28,6 +38,7 @@ typedef struct boot_info {
     int has_rsdp;
     uint8_t rsdp[36];               // copy of the ACPI root pointer (2.0+)
 
+    boot_gpu_tmr_t gpu_tmr;
     char cmdline[256];              // kernel command line, "" if none
 } boot_info_t;
 

@@ -8,6 +8,11 @@
 #include "nbio/nbio.h"
 #include "irq/ih_regs.h"
 #include "sdma/sdma.h"
+#include "hdp/hdp.h"
+#include "smu/smu.h"
+#include "gfx/gfx9.h"
+#include <boot_info.h>
+#include "tmr/ownership.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -77,13 +82,19 @@ typedef struct {
     amd_psp_response_t psp_response;
     enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
     int sdma_fw_loaded;
-    int tmr_owner_verified; /* set only by a future explicit ownership handoff */
+    enum amd_hw_status sdma_run_result;
+    int tmr_owner_verified; /* only set after validating a trusted handoff */
+    enum amd_tmr_owner_status tmr_owner_status;
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;
     amd_nbio_t nbio;
+    amd_hdp_t hdp;
+    amd_smu_t smu;
     amd_sdma_hw_t sdma_hw;
     amd_sdma_test_t sdma_test;
+    amd_gfx_hw_t gfx_hw;
+    amd_gfx_test_t gfx_test;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -99,6 +110,9 @@ int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *
 int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
 int amd_nbio_discover(amd_gpu_t *gpu);
+void amd_hdp_discover(amd_gpu_t *gpu);
+void amd_smu_discover(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_query_versions(amd_gpu_t *gpu);
 int amd_lifecycle_move(amd_gpu_t *gpu, enum amd_lifecycle next);
 void amd_quarantine(amd_gpu_t *gpu);
 const char *amd_lifecycle_name(enum amd_lifecycle state);
@@ -124,6 +138,7 @@ void amd_psp_hw_inspect(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_ring_start(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_submit(amd_gpu_t *gpu,uint32_t command);
 enum amd_hw_status amd_psp_query(amd_gpu_t *gpu);
+int amd_tmr_claim(amd_gpu_t *gpu,const boot_info_t *boot);
 int amd_tmr_reserve(amd_gpu_t *gpu);
 void amd_tmr_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *gpu);
@@ -136,12 +151,19 @@ int amd_atom_data_table(const amd_atom_t *atom, unsigned index,
 int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
                   amd_atom_t *out);
 void amd_bios_discover(amd_gpu_t *gpu);
+int amd_atom_vram_usage(const amd_atom_t *atom,amd_vram_t *v);
+int amd_atom_fw_top(const amd_atom_t *atom,uint64_t *bytes);
+int amd_vram_platform_exclusions(amd_vram_t *v,uint64_t top);
+void amd_vram_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);
 enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
                                     uint32_t *size, amd_fw_info_t *info);
 void amd_gmc_v9_discover(amd_gpu_t *gpu);
+int amd_bo_alloc(amd_gpu_t *gpu,amd_bo_t *bo,uint64_t bytes,uint64_t alignment,int writable);
+int amd_bo_release(amd_gpu_t *gpu,amd_bo_t *bo);
+int amd_bo_gpu_address(const amd_gpu_t *gpu,const amd_bo_t *bo,uint64_t offset,uint64_t bytes,uint64_t *va);
 int amd_prepare_resources(amd_gpu_t *gpu);
 void amd_release_resources(amd_gpu_t *gpu);
 int amd_psp_stage_sdma(amd_gpu_t *gpu);
@@ -150,6 +172,10 @@ int amd_psp_queue_prepare(amd_gpu_t *gpu);
 void amd_psp_queue_release(amd_gpu_t *gpu);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
+void amd_gfx_inspect(amd_gpu_t *gpu);
+int amd_gfx_prepare(amd_gpu_t *gpu);
+void amd_gfx_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
 int amd_sdma_prepare(amd_gpu_t *gpu);
 void amd_sdma_release(amd_gpu_t *gpu);
 

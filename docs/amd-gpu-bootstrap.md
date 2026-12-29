@@ -369,3 +369,110 @@ exercise the synthetic TMR ownership path, fresh fences, timeout, rejection,
 and the SDMA register plan. Hardware execution and HDP/coherency validation
 remain outstanding. Reference: Linux v6.12 amdgpu_psp.c, psp_gfx_if.h,
 sdma_v4_0.c and sdma0_4_0_sh_mask.h.
+
+## VRAM inventory and SDMA0 execution path
+
+The VRAM inventory records the firmware GOP scanout within BAR0 and the
+ATOM VRAM_UsageByFirmware v2.1/v2.2 table (master index 11). Sizes and
+addresses are validated, page-rounded, and overlapping observations are
+counted once. The v2.1 driver scratch size does not provide an independent
+address. Firmware hints are not a full ownership map. Boot RAM ranges
+describe CPU-usable memory, not an exclusive GPU VRAM grant; unobserved
+VRAM remains unavailable. A future verified free pool may use first-fit
+allocation excluding every observed range; the existing boot path never
+sets available or tmr_owner_verified. No raw address boot override is
+provided.
+
+`amdgpu_prepare amdgpu_hw=sdma-run` selects the complete experimental
+GART / PSP / TMR / firmware / SDMA0 path. The existing ownership gate
+refuses before GART activation on current hardware boot. If the gate is
+satisfied by a future verified handoff, SDMA0 must be halted and idle,
+all other SDMA0 queues disabled, and the ring pointers zero. The driver
+programs ring base, size and RPTR writeback, disables doorbell and WPTR
+polling, enables the ring, unhalts, and publishes byte WPTR. It validates
+the fence, both data words and idle/RPTR completion, then halts, disables,
+resets the owned pointers and restores the saved registers. Failures after
+arming quarantine the device and retain memory. No GPU reset, IB, or
+runtime reclaim is performed. The mocks cover refusal, register rollback,
+simulated successful execution and timeout/data failure. Neither mock
+fences nor register programming prove physical GPU execution.
+Reference: Linux v6.12 atomfirmware.h, atombios.h, amdgpu_atomfirmware.c,
+sdma_v4_0.c and sdma0_4_0 register definitions.
+
+## System-memory buffer objects, HDP and SMU12
+
+The internal boot-owned BO API owns a coherent allocation, a GPU virtual
+range reservation and the exact GART entries. Allocation rounds the
+requested size to pages, checks bounds and rolls back partial failure.
+Release validates the VM reservation and all expected PTEs before
+unbinding/freeing. Frozen tables cannot be edited; inconsistent ownership
+quarantines the GPU and retains the memory. GPU address queries check
+the object's full mapping and requested subrange. The GART scratch test
+and SDMA test job use this API. This is not yet a runtime BO handle
+manager, per-process GPUVM, VRAM BO or a user-facing mapping API.
+
+HDP v4 discovery reads the nonsurface base, host path and miscellaneous
+control. It reports whether the posted base agrees with GMC and whether
+flush invalidates the cache. It does not reprogram shared framebuffer
+mapping or enable a new cache policy. Coherent system-memory BOs do not
+establish correctness of CPU access to VRAM; HDP flush/invalidate and
+platform DMA/IOMMU ownership still need hardware validation.
+
+`amdgpu_hw=smu-query` is an independent explicit experiment, not
+requiring amdgpu_prepare. It uses the SMU12 MP1 mailbox to request firmware
+version and driver-interface version. A non-success initial response
+refuses the command. The response is cleared before publication and
+waited on using a bounded timer; errors and timeouts are distinguished,
+and repeated requests in the same boot are refused. The normal discovery
+only reads response state. No DPM, clock, voltage, fan or thermal
+configuration is changed. A successful response does not give ownership
+of firmware-managed VRAM or TMR. Experimental MMIO remains unverified
+on physical Lucienne; use a normal boot entry if needed.
+Reference: Linux v6.12 hdp_v4_0.c, hdp_4_0_offset.h, renoir_ppt.c,
+smu_v12_0_ppsmc.h and mp_12_0_0_offset.h.
+
+## Initial GFX9 GPUVM
+
+Separate offline four-level 4 KiB page tables (512 entries per level, depth 3, block size 9), restricted to the low canonical 47-bit half of the 48-bit format. System-memory PDEs use valid/system/snooped flags; leaf mappings use the existing GFX9 PTE encoding with explicit R/W/X and no W+X. Range mapping is transactional, duplicate mappings rejected, empty tables reclaimed, and frozen tables cannot be changed or freed. Backing memory ownership is external; no active VMID, TLB invalidation, PASID or runtime clients yet. Bounded to 64 directory/table pages per address space for initial bring-up. Reference: Linux v6.12 gmc_v9_0.c and amdgpu_vm.h.
+
+`amdgpu_prepare amdgpu_hw=gfx` builds an offline GFX9 test: a system BO with command and data pages, a separate four-level GPUVM with read-only commands and read/write output, and a kernel-generated PM4 WRITE_DATA packet followed by PACKET2 NOPs. Diagnostics show the posted CP/GRBM state, table and mapping counts, and command length; gfx_submitted remains false. No CP firmware, ring or VMID is programmed. The test validates CPU-side encoding, not GPU execution. No arbitrary userspace PM4 is accepted. Actual SDMA still requires verified TMR ownership and authenticated firmware, plus physical DMA/address translation validation. GFX firmware bring-up, command processor queues, active VMIDs and hardware fences are subsequent prerequisites for RADV. Reference: Linux v6.12 gfx_v9_0.c, soc15d.h and gc_9_0_offset.h.
+
+The PSP query/ring modes no longer require an SDMA firmware file. The informational queue uses a system-memory BO with an optional separate read-only firmware mapping; it starts empty and only the actual submit path builds a frame. Firmware load still requires a valid mapped payload and verified TMR ownership. This supersedes the earlier note that psp-query needs staged SDMA firmware. No new hardware ownership is granted.
+
+## TMR ownership and platform handoff
+
+PSP12 needs a driver-allocated 4 MiB TMR on this APU, rather than
+adopting an arbitrary firmware area. The initial conservative exclusions
+reserve the first 8 MiB (legacy/stolen), the last at least 1 MiB
+(PSP runtime database/discovery), and the larger top reservation declared
+by supported ATOM FirmwareInfo v3.4/v3.5. Existing GOP and ATOM usage
+exclusions are retained. These do not establish exclusive ownership.
+
+A trusted device-specific boot producer can transfer a single TMR extent
+using the optional MyOS UBS vendor record type 0x80004d54, version 1,
+header 24 bytes, flags 0, total size 64. Payload:
+- +24 u16 PCI segment, +26 u8 bus, +27 u8 devfn.
+- +28 u32 flags exactly 3: exclusive ownership transferred and no
+  conflicting live PSP TMR; producer is responsible for establishing both.
+- +32 u64 VRAM offset, +40 u64 physical address, +48 u64 size (4 MiB).
+- +56 u64 reserved zero.
+
+The consumer rejects duplicate/invalid records and CPU-allocatable RAM
+overlap. The TMR module checks PCI identity, GMC VA and physical address,
+alignment, full span, scanout, firmware exclusions and RAM overlap again.
+Only the exact granted extent becomes allocatable, not the rest of VRAM.
+No command line override. The ordinary bundled UEFI producer **does not**
+emit this record: generic GOP or a reserved memory descriptor cannot
+prove no live PSP TMR. A real producer requires platform-specific
+ownership/reset/handoff evidence. The normal boot therefore still refuses
+TMR setup. This is a consumer implementation, not an implemented producer.
+
+`amdgpu_prepare amdgpu_hw=tmr` attempts ownership validation, reservation,
+GART/PSP ring initialization, informational query and SETUP_TMR, but no
+firmware load. It refuses before activation without a valid grant.
+The separate psp-load and sdma-run modes use the same ownership checks.
+No TMR is freed after setup was attempted, and the reported attestation
+address must not fall inside the proposed TMR.
+Reference: Linux v6.12 amdgpu_psp.c, amdgpu_psp.h, amdgpu_ttm.c,
+amdgpu_gmc.c and atomfirmware.h. The conservative exclusions are MyOS
+policy, not claims of exact firmware allocation sizes.

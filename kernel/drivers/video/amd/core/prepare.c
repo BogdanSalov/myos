@@ -14,20 +14,9 @@ int amd_prepare_resources(amd_gpu_t *gpu) {
         goto fail;
 
     /* Exercise the mapping path using a page we actually own, then unbind it. */
-    uint64_t dma, offset;
-    void *scratch = dma_alloc_coherent(AMD_GPU_PAGE, AMD_GFX9_DMA_MASK, &dma);
-    if(!scratch)
-        goto fail;
-    int r = amd_vm_alloc(&gpu->vm, AMD_GPU_PAGE, AMD_GPU_PAGE, &offset);
-    if(r == 0) {
-        r = amd_gart_bind(&gpu->gart, offset, dma, 1, 1);
-        if(r == 0)
-            r = amd_gart_unbind(&gpu->gart, offset, 1);
-        if(amd_vm_free(&gpu->vm, offset, AMD_GPU_PAGE) < 0)
-            r = -1;
-    }
-    dma_free_coherent(scratch, AMD_GPU_PAGE);
-    if(r < 0)
+    amd_bo_t scratch={0};
+    if(amd_bo_alloc(gpu,&scratch,AMD_GPU_PAGE,AMD_GPU_PAGE,1)<0 ||
+       amd_bo_release(gpu,&scratch)<0)
         goto fail;
     if(amd_lifecycle_move(gpu, AMD_LIFE_PREPARED) < 0)
         goto fail;
@@ -41,13 +30,17 @@ fail:
 }
 
 void amd_release_resources(amd_gpu_t *gpu) {
-    if(gpu->hw_unsafe || gpu->gart.frozen || gpu->ih_hw.vector || gpu->ih_hw.start_attempted)
+    if(gpu->hw_unsafe || gpu->gart.frozen || gpu->sdma_test.attempted || gpu->ih_hw.vector || gpu->ih_hw.start_attempted)
         return; /* hardware state unknown; do not release referenced buffers */
+    if(gpu->gfx_test.vm.frozen)return;
+    amd_gfx_release(gpu);
+    if(gpu->hw_unsafe)return;
     amd_sdma_release(gpu);
     if(gpu->hw_unsafe) return;
     amd_tmr_release(gpu);
     if(gpu->hw_unsafe) return;
     amd_psp_queue_release(gpu);
+    if(gpu->hw_unsafe || gpu->psp_queue.cpu)return;
     amd_psp_fini(&gpu->psp);
     amd_ih_fini(&gpu->ih);
     amd_gart_fini(&gpu->gart);

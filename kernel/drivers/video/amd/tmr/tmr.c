@@ -5,10 +5,10 @@
  * grant ownership to any VRAM range; hence reserve refuses by default. */
 int amd_tmr_reserve(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || g->gart.frozen || g->tmr.reserved ||
-       !g->vram.available || !g->gmc.valid || !g->vram.capacity)
+       !g->tmr_owner_verified || !g->vram.available || !g->gmc.valid || !g->vram.capacity)
         return -1;
     uint64_t off;
-    if(amd_range_alloc(&g->vram.pool,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)
+    if(amd_vram_alloc(&g->vram,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)
         return -1;
     if(off>AMD_GFX9_MC_MASK || off>=g->vram.capacity || AMD_PSP_TMR_BYTES>g->vram.capacity-off ||
        off>=g->gmc.fb_size || AMD_PSP_TMR_BYTES>g->gmc.fb_size-off ||
@@ -21,13 +21,13 @@ int amd_tmr_reserve(amd_gpu_t *g) {
     g->tmr=(amd_tmr_t){.offset=off,.va=va,.pa=pa,.bytes=AMD_PSP_TMR_BYTES,.reserved=1};
     return 0;
 fail:
-    amd_range_free(&g->vram.pool,off,AMD_PSP_TMR_BYTES);
+    amd_vram_free(&g->vram,off,AMD_PSP_TMR_BYTES);
     return -1;
 }
 void amd_tmr_release(amd_gpu_t *g) {
     if(!g || !g->tmr.reserved || g->tmr.setup_attempted || g->hw_unsafe || g->gart.frozen)
         return;
-    if(amd_range_free(&g->vram.pool,g->tmr.offset,g->tmr.bytes)<0){
+    if(amd_vram_free(&g->vram,g->tmr.offset,g->tmr.bytes)<0){
         amd_quarantine(g);return;
     }
     g->tmr=(amd_tmr_t){0};
@@ -37,6 +37,10 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
        !g->psp_hw.ring_active || !g->psp_queue.cpu || g->psp_queue.inflight ||
        g->psp_command_result!=AMD_HW_READY || !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
     amd_tmr_t *t=&g->tmr;
+    /* A returned firmware attestation address is not ownership evidence.
+     * Never configure a TMR that would cover that database's first page. */
+    uint64_t db=g->psp_response.attestation_va;
+    if(db && db>=t->va && db-t->va<t->bytes)return AMD_HW_BUSY;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;
     t->setup_attempted=1;
@@ -46,7 +50,8 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
 }
 enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || !g->tmr.active || !g->psp.cpu || !g->psp_queue.cpu ||
-       g->psp_queue.inflight || g->sdma_fw_loaded || g->sdma_fw_state!=AMD_FW_VALID)
+       g->psp_queue.inflight || g->sdma_fw_loaded || g->sdma_fw_state!=AMD_FW_VALID ||
+       !g->psp_queue.fw_offset || g->psp_queue.fw_span<g->psp.size)
         return AMD_HW_UNAVAILABLE;
     uint64_t va=g->gart_plan.start+g->psp_queue.fw_offset;
     if(amd_psp_encode_load((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,

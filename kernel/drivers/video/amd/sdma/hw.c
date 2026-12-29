@@ -2,9 +2,9 @@
 
 /* SOC15 SDMA0 segment 0. Only read the common v4 registers.
  * A snapshot cannot establish engine ownership or firmware validity. */
-#define SDMA0_SEG 0x1260U
+#include "sdma_regs.h"
 static int read_reg(amd_gpu_t *g,uint32_t reg,uint32_t *v) {
-    return amd_soc15_read(g,SDMA0_SEG,reg,v)<0 || *v==0xffffffffU ? -1:0;
+    return amd_soc15_read(g,AMD_SDMA0_SEG,reg,v)<0 || *v==0xffffffffU ? -1:0;
 }
 static int read_ptr(amd_gpu_t *g,uint32_t lo,uint64_t *p) {
     uint32_t h,l,h2;

@@ -55,19 +55,19 @@ int main(void){
     CHECK(amd_psp_query(&g)==AMD_HW_RESTORE_FAILED && g.hw_unsafe);
     reset(&g);g.gart.frozen=0;
     CHECK(amd_tmr_reserve(&g)<0 && !g.tmr.reserved);
-    g.vram.available=1;
+    g.vram.available=1;g.tmr_owner_verified=1;
     CHECK(amd_range_init(&g.vram.pool,AMD_PSP_TMR_BYTES,2U*AMD_PSP_TMR_BYTES)==0);
     CHECK(amd_tmr_reserve(&g)==0 && g.tmr.offset==AMD_PSP_TMR_BYTES);
     CHECK(g.tmr.va==0x80400000ULL && g.tmr.pa==0x400400000ULL);
     amd_tmr_release(&g);CHECK(!g.tmr.reserved);
     CHECK(amd_tmr_reserve(&g)==0);
-    g.gart.frozen=1;g.psp_command_result=amd_psp_query(&g);
+    g.gart.frozen=1;g.tmr_owner_verified=0;g.psp_command_result=amd_psp_query(&g);
     CHECK(g.psp_command_result==AMD_HW_READY);
     CHECK(amd_tmr_setup(&g)==AMD_HW_UNAVAILABLE && writes==1 && !g.tmr.setup_attempted);
     /* Only the synthetic ownership fixture may take this branch. */
     g.tmr_owner_verified=1;
     CHECK(amd_tmr_setup(&g)==AMD_HW_READY && g.tmr.active && writes==2);
-    g.psp.cpu=buf;g.psp.size=4096;g.sdma_fw_state=AMD_FW_VALID;
+    g.psp.cpu=buf;g.psp.size=4096;g.psp_queue.fw_span=4096;g.sdma_fw_state=AMD_FW_VALID;
     CHECK(amd_psp_load_sdma(&g)==AMD_HW_READY && g.sdma_fw_loaded && writes==3);
     CHECK(amd_psp_load_sdma(&g)==AMD_HW_UNAVAILABLE && writes==3);
     return 0;

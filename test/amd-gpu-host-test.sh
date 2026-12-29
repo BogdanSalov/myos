@@ -68,7 +68,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-sdma-test.c "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
-    "$amd/sdma/test_job.c" "$amd/sdma/ring_config.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
+    "$amd/sdma/test_job.c" "$amd/memory/bo.c" "$amd/sdma/ring_config.c" "$amd/memory/gpu_vm.c" "$amd/memory/range.c" \
     "$amd/memory/gart.c" "$amd/core/lifecycle.c" "$amd/firmware/fw_format.c" \
     "$amd/firmware/sdma_format.c" -o "$tmp/amd-sdma"
 "$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }
@@ -86,7 +86,50 @@ echo "AMD GPU GART/PSP activation tests passed"
 ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
-    test/amd-gpu-psp-submit-test.c "$amd/psp/submit.c" "$amd/psp/tmr.c" \
+    test/amd-gpu-psp-submit-test.c "$amd/psp/submit.c" "$amd/tmr/tmr.c" "$amd/memory/vram.c" \
     "$amd/psp/psp_protocol.c" "$amd/memory/range.c" "$amd/core/lifecycle.c" -o "$tmp/amd-psp-submit"
 "$tmp/amd-psp-submit" || { echo "AMD GPU PSP submit test failed at line $?"; exit 1; }
 echo "AMD GPU PSP command, fence and TMR tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-vram-test.c "$amd/memory/vram.c" "$amd/memory/range.c" \
+    "$amd/bios/atom.c" "$amd/bios/vram_usage.c" -o "$tmp/amd-vram"
+"$tmp/amd-vram" || { echo "AMD GPU VRAM test failed at line $?"; exit 1; }
+echo "AMD GPU VRAM reservation tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-sdma-run-test.c "$amd/sdma/run.c" "$amd/sdma/test_job.c" \
+    "$amd/core/lifecycle.c" -o "$tmp/amd-sdma-run"
+"$tmp/amd-sdma-run" || { echo "AMD GPU SDMA execution test failed at line $?"; exit 1; }
+echo "AMD GPU mock SDMA execution tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-smu-test.c "$amd/hdp/hdp_v4.c" "$amd/smu/smu_v12.c" -o "$tmp/amd-smu"
+"$tmp/amd-smu" || { echo "AMD GPU HDP/SMU test failed at line $?"; exit 1; }
+echo "AMD GPU HDP/SMU tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-gfx-test.c "$amd/memory/gpuvm.c" "$amd/memory/gpu_vm.c" \
+    "$amd/memory/bo.c" "$amd/memory/range.c" "$amd/memory/gart.c" \
+    "$amd/gfx/pm4.c" "$amd/gfx/test_job.c" "$amd/psp/psp_queue.c" \
+    "$amd/psp/psp_protocol.c" "$amd/core/lifecycle.c" -o "$tmp/amd-gfx"
+"$tmp/amd-gfx" || { echo "AMD GPU GFX/GPUVM test failed at line $?"; exit 1; }
+echo "AMD GPU GFX/GPUVM tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-tmr-owner-test.c "$amd/tmr/ownership.c" "$amd/memory/vram.c" \
+    "$amd/memory/vram_exclusions.c" "$amd/memory/range.c" "$amd/bios/atom.c" \
+    "$amd/bios/firmware_info.c" kernel/arch/x86_64/boot/ubs.c -o "$tmp/amd-tmr-owner"
+"$tmp/amd-tmr-owner" || { echo "AMD GPU TMR ownership test failed at line $?"; exit 1; }
+echo "AMD GPU TMR ownership and boot grant tests passed"
