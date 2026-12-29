@@ -1,0 +1,320 @@
+#include "internal.h"
+
+enum flow { FLOW_NEXT, FLOW_RETURN, FLOW_BREAK, FLOW_CONTINUE };
+static int run(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
+               unsigned loops, enum flow *flow, struct aml_value *v);
+
+static int enter(struct aml_exec *e) {
+    if(e->depth >= AML_DEPTH || !e->budget)
+        return AML_LIMIT;
+    ++e->depth;
+    --e->budget;
+    return AML_OK;
+}
+
+static int target(struct aml_frame *f, struct aml_cursor *c,
+                  const struct aml_value *v) {
+    if(c->p == c->end)
+        return AML_BAD_CODE;
+    uint8_t op = *c->p++;
+    if(!op)
+        return AML_OK;
+    if(op >= 0x60 && op <= 0x67) {
+        f->locals[op-0x60] = *v;
+        return AML_OK;
+    }
+    if(op >= 0x68 && op <= 0x6e) {
+        f->args[op-0x68] = *v;
+        return AML_OK;
+    }
+    return AML_UNSUPPORTED; /* no global namespace or hardware writes */
+}
+
+static int integer_term(struct aml_exec *e, struct aml_frame *f,
+                        struct aml_cursor *c, uint64_t *x) {
+    struct aml_value v;
+    int rc = aml_term(e, f, c, &v);
+    if(rc)
+        return rc;
+    if(v.type != AML_INTEGER)
+        return AML_TYPE;
+    *x = v.integer;
+    return AML_OK;
+}
+
+static int resolve_alias(struct aml_node **node) {
+    for(unsigned i = 0; i < AML_DEPTH; ++i) {
+        if(!*node)
+            return AML_NOT_FOUND;
+        if((*node)->kind != AML_ALIAS)
+            return AML_OK;
+        *node = aml_find_node((*node)->alias);
+    }
+    return AML_LIMIT;
+}
+
+static int term_inner(struct aml_exec *e, struct aml_frame *f,
+                      struct aml_cursor *c, struct aml_value *v) {
+    if(c->p == c->end)
+        return AML_BAD_CODE;
+    int rc = aml_literal(c, v);
+    if(rc != AML_UNSUPPORTED) {
+        if(!rc)
+            v->scope = f->scope;
+        return rc;
+    }
+    uint8_t op = *c->p++;
+    if(op >= 0x60 && op <= 0x67) {
+        *v = f->locals[op-0x60];
+        return v->type == AML_UNINITIALIZED ? AML_TYPE : AML_OK;
+    }
+    if(op >= 0x68 && op <= 0x6e) {
+        *v = f->args[op-0x68];
+        return v->type == AML_UNINITIALIZED ? AML_TYPE : AML_OK;
+    }
+    if(aml_is_name(op)) {
+        char path[AML_PATH];
+        --c->p;
+        if((rc = aml_name(c, f->scope, path, 1)))
+            return rc;
+        struct aml_node *n = aml_find_node(path);
+        if((rc = resolve_alias(&n)))
+            return rc;
+        unsigned nargs = n->kind == AML_METHOD ? n->flags & 7 : 0;
+        struct aml_value args[7];
+        for(unsigned i = 0; i < nargs; ++i)
+            if((rc = aml_term(e, f, c, &args[i])))
+                return rc;
+        return aml_eval_node(e, n, args, nargs, v);
+    }
+    if(op == 0x70) { /* Store */
+        if((rc = aml_term(e, f, c, v)))
+            return rc;
+        return target(f, c, v);
+    }
+    uint64_t a, b, x;
+    int has_target = 0;
+    switch(op) {
+    case 0x80: case 0x92: /* Not, LNot */
+        if((rc = integer_term(e, f, c, &a)))
+            return rc;
+        *v = aml_int(op == 0x80 ? ~a : (a ? 0 : aml_mask));
+        return op == 0x80 ? target(f, c, v) : AML_OK;
+    case 0x72: case 0x74: case 0x77: case 0x79: case 0x7a:
+    case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f:
+    case 0x85:
+        has_target = 1;
+        break;
+    case 0x90: case 0x91: case 0x93: case 0x94: case 0x95:
+        break;
+    default:
+        return AML_UNSUPPORTED;
+    }
+    if((rc = integer_term(e, f, c, &a)) ||
+       (rc = integer_term(e, f, c, &b)))
+        return rc;
+    switch(op) {
+    case 0x72: x = a + b; break;
+    case 0x74: x = a - b; break;
+    case 0x77: x = a * b; break;
+    case 0x79: x = b >= 64 ? 0 : a << b; break;
+    case 0x7a: x = b >= 64 ? 0 : a >> b; break;
+    case 0x7b: x = a & b; break;
+    case 0x7c: x = ~(a & b); break;
+    case 0x7d: x = a | b; break;
+    case 0x7e: x = ~(a | b); break;
+    case 0x7f: x = a ^ b; break;
+    case 0x85: if(!b) return AML_BAD_CODE; x = a % b; break;
+    case 0x90: x = a && b ? aml_mask : 0; break;
+    case 0x91: x = a || b ? aml_mask : 0; break;
+    case 0x93: x = a == b ? aml_mask : 0; break;
+    case 0x94: x = a > b ? aml_mask : 0; break;
+    case 0x95: x = a < b ? aml_mask : 0; break;
+    default: return AML_UNSUPPORTED;
+    }
+    *v = aml_int(x);
+    return has_target ? target(f, c, v) : AML_OK;
+}
+
+int aml_term(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
+             struct aml_value *v) {
+    int rc = enter(e);
+    if(rc)
+        return rc;
+    rc = term_inner(e, f, c, v);
+    --e->depth;
+    return rc;
+}
+
+static int run_inner(struct aml_exec *e, struct aml_frame *f,
+                     struct aml_cursor *c, unsigned loops,
+                     enum flow *flow, struct aml_value *v) {
+    *flow = FLOW_NEXT;
+    while(c->p < c->end) {
+        if(!e->budget)
+            return AML_LIMIT;
+        --e->budget;
+        int rc;
+        uint8_t op = *c->p;
+        if(op == 0xa4) {
+            ++c->p;
+            *flow = FLOW_RETURN;
+            return aml_term(e, f, c, v);
+        }
+        if(op == 0xa5 || op == 0x9f) {
+            if(!loops)
+                return AML_BAD_CODE;
+            ++c->p;
+            *flow = op == 0xa5 ? FLOW_BREAK : FLOW_CONTINUE;
+            return AML_OK;
+        }
+        if(op == 0xa3) {
+            ++c->p;
+            continue;
+        }
+        if(op == 0xa0 || op == 0xa2) {
+            struct aml_cursor body;
+            ++c->p;
+            if((rc = aml_pkg(c, &body)))
+                return rc;
+            if(op == 0xa0) {
+                uint64_t predicate;
+                if((rc = integer_term(e, f, &body, &predicate)))
+                    return rc;
+                struct aml_cursor alternate = {c->p, c->p};
+                if(c->p < c->end && *c->p == 0xa1) {
+                    ++c->p;
+                    if((rc = aml_pkg(c, &alternate)))
+                        return rc;
+                }
+                rc = run(e, f, predicate ? &body : &alternate, loops, flow, v);
+                if(rc || *flow != FLOW_NEXT)
+                    return rc;
+            } else {
+                for(;;) {
+                    struct aml_cursor iteration = body;
+                    uint64_t predicate;
+                    if((rc = integer_term(e, f, &iteration, &predicate)))
+                        return rc;
+                    if(!predicate)
+                        break;
+                    rc = run(e, f, &iteration, loops + 1, flow, v);
+                    if(rc || *flow == FLOW_RETURN)
+                        return rc;
+                    if(*flow == FLOW_BREAK)
+                        break;
+                    *flow = FLOW_NEXT;
+                }
+                *flow = FLOW_NEXT;
+            }
+            continue;
+        }
+        struct aml_value discard;
+        if((rc = aml_term(e, f, c, &discard)))
+            return rc;
+    }
+    return AML_OK;
+}
+
+static int run(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
+               unsigned loops, enum flow *flow, struct aml_value *v) {
+    int rc = enter(e);
+    if(rc)
+        return rc;
+    rc = run_inner(e, f, c, loops, flow, v);
+    --e->depth;
+    return rc;
+}
+
+int aml_eval_node(struct aml_exec *e, struct aml_node *n,
+                  const struct aml_value *args, unsigned nargs,
+                  struct aml_value *v) {
+    int rc = resolve_alias(&n);
+    if(rc)
+        return rc;
+    if(n->kind == AML_DATA) {
+        if(nargs)
+            return AML_TYPE;
+        *v = n->value;
+        return AML_OK;
+    }
+    if(n->kind != AML_METHOD)
+        return AML_UNSUPPORTED;
+    if(nargs != (unsigned)(n->flags & 7))
+        return AML_TYPE;
+    if((rc = enter(e)))
+        return rc;
+    /* Frames live in heap memory rather than consuming the kernel stack. */
+    struct aml_frame *f = kmalloc(sizeof(*f));
+    if(!f) {
+        --e->depth;
+        return AML_NO_MEMORY;
+    }
+    memset(f, 0, sizeof(*f));
+    f->scope = n->scope;
+    for(unsigned i = 0; i < 8; ++i)
+        f->locals[i].type = AML_UNINITIALIZED;
+    for(unsigned i = 0; i < 7; ++i)
+        f->args[i].type = AML_UNINITIALIZED;
+    for(unsigned i = 0; i < nargs; ++i)
+        f->args[i] = args[i];
+    struct aml_cursor c = {n->code, n->code + n->length};
+    enum flow flow;
+    rc = run(e, f, &c, 0, &flow, v);
+    if(!rc && flow != FLOW_RETURN)
+        rc = AML_TYPE; /* no implicit return value */
+    kfree(f);
+    --e->depth;
+    return rc;
+}
+
+int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
+                 struct aml_value *result) {
+    if(!path || path[0] != '\\' || !result || nargs > 7 || (nargs && !args))
+        return AML_BAD_CODE;
+    struct aml_exec e = { AML_BUDGET, 0 };
+    struct aml_value av[7];
+    for(unsigned i = 0; i < nargs; ++i)
+        av[i] = aml_int(args[i]);
+    return aml_eval_node(&e, aml_find_node(path), av, nargs, result);
+}
+
+int aml_package_integer(const struct aml_value *package, unsigned index,
+                        uint64_t *result) {
+    if(!package || !result || package->type != AML_PACKAGE ||
+       !package->data || !package->length || !package->scope)
+        return AML_TYPE;
+    struct aml_cursor c = {package->data, package->data + package->length};
+    unsigned count = *c.p++;
+    if(index >= count)
+        return AML_NOT_FOUND;
+    struct aml_exec e = { AML_BUDGET, 0 };
+    struct aml_frame *f = kmalloc(sizeof(*f));
+    if(!f)
+        return AML_NO_MEMORY;
+    memset(f, 0, sizeof(*f));
+    f->scope = package->scope;
+    for(unsigned i = 0; i < 8; ++i)
+        f->locals[i].type = AML_UNINITIALIZED;
+    for(unsigned i = 0; i < 7; ++i)
+        f->args[i].type = AML_UNINITIALIZED;
+    int rc = AML_OK;
+    struct aml_value v;
+    for(unsigned i = 0; i <= index; ++i) {
+        if(c.p == c.end) {
+            rc = AML_NOT_FOUND; /* uninitialized package element */
+            break;
+        }
+        rc = aml_term(&e, f, &c, &v);
+        if(rc)
+            break;
+    }
+    if(!rc) {
+        if(v.type == AML_INTEGER)
+            *result = v.integer;
+        else
+            rc = AML_TYPE;
+    }
+    kfree(f);
+    return rc;
+}
