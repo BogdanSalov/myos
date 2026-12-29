@@ -2,12 +2,12 @@
 #define AML_H
 #include <types.h>
 
-/* Boot-time table loading, then read-only namespace evaluation in thread context.
- * No hardware access or global AML mutation is enabled by this implementation. */
+/* Load/reset during boot; evaluate in thread context. The default evaluation
+ * never accesses hardware. A caller may supply explicit region handlers. */
 enum aml_status {
     AML_OK = 0, AML_BAD_CODE = -1, AML_UNSUPPORTED = -2,
     AML_NOT_FOUND = -3, AML_TYPE = -4, AML_LIMIT = -5,
-    AML_NO_MEMORY = -6, AML_DUPLICATE = -7
+    AML_NO_MEMORY = -6, AML_DUPLICATE = -7, AML_IO = -8, AML_BOUNDS = -9
 };
 enum aml_type { AML_UNINITIALIZED = -1, AML_INTEGER, AML_STRING, AML_BUFFER, AML_PACKAGE };
 struct aml_value {
@@ -22,6 +22,18 @@ int aml_load(const uint8_t *code, size_t length);
 unsigned aml_node_count(void);
 int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
                  struct aml_value *result);
+/* Transfer one naturally aligned access unit (width in bytes).
+ * region is the absolute namespace path of the OperationRegion.
+ * The handler must validate the address against platform ownership and return
+ * an AML status; it must not re-enter the interpreter. Caller serializes all
+ * I/O-capable evaluations that can touch the same hardware. */
+struct aml_region_io {
+    void *context;
+    int (*access)(void *context, const char *region, unsigned space,
+                  uint64_t address, unsigned width, int write, uint64_t *value);
+};
+int aml_evaluate_io(const char *path, const uint64_t *args, unsigned nargs,
+                    const struct aml_region_io *io, struct aml_value *result);
 int aml_package_integer(const struct aml_value *package, unsigned index,
                         uint64_t *result);
 /* Constant BufferSize only; data remains owned by the definition block. */

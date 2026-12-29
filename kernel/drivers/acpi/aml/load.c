@@ -83,24 +83,29 @@ static int load_terms(struct aml_cursor *c, const char *scope, unsigned depth) {
                 return rc;
             continue;
         }
-        if(op == 0x5b && (ext == 0x81 || ext == 0x86 || ext == 0x87)) {
+        if(op == 0x5b && ext == 0x80) {
+            if((rc = aml_region_load(c, scope)))
+                return rc;
+            continue;
+        }
+        if(op == 0x5b && ext == 0x81) {
+            if((rc = aml_field_load(c, scope)))
+                return rc;
+            continue;
+        }
+        if(op == 0x5b && (ext == 0x86 || ext == 0x87)) {
             struct aml_cursor body;
             if((rc = aml_pkg(c, &body)))
                 return rc;
-            continue; /* Field, IndexField, BankField: no field access yet */
+            continue; /* IndexField and BankField not implemented yet */
         }
-        if(op == 0x5b && (ext == 0x01 || ext == 0x02 || ext == 0x80)) {
+        if(op == 0x5b && (ext == 0x01 || ext == 0x02)) {
             if((rc = aml_name(c, scope, path, 0)))
                 return rc;
             if(ext != 0x02) {
                 uint64_t ignored;
                 if((rc = aml_read(c, 1, &ignored)))
                     return rc;
-            }
-            if(ext == 0x80) {
-                struct aml_value v;
-                if((rc = aml_literal(c, &v)) || (rc = aml_literal(c, &v)))
-                    return rc; /* dynamic region expressions not yet supported */
             }
             if((rc = aml_add(path, AML_OPAQUE, &n)))
                 return rc;

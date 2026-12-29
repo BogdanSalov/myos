@@ -28,6 +28,65 @@ static const uint8_t ssdt2[] = {
     0x10,17,0x2e,'_','S','B','_','D','E','V','0',
     0x08,'Y','_','_','_',0x0a,42
 };
+static uint8_t registers[8];
+static unsigned reads, writes;
+static int mock_access(void *context, const char *region, unsigned space,
+                       uint64_t address, unsigned width, int write, uint64_t *v) {
+    (void)context;
+    (void)region;
+    assert(space == 1 && address >= 0x80 && address <= 0x87);
+    unsigned off = (unsigned)(address - 0x80);
+    assert(width <= sizeof(registers) - off && !(address & (width - 1)));
+    if(write) {
+        ++writes;
+        for(unsigned i=0;i<width;++i)
+            registers[off+i] = (uint8_t)(*v >> (8*i));
+    } else {
+        ++reads;
+        *v = 0;
+        for(unsigned i=0;i<width;++i)
+            *v |= (uint64_t)registers[off+i] << (8*i);
+    }
+    return AML_OK;
+}
+static const uint8_t fields[] = {
+    0x08,'B','A','S','E',0x0a,0x80,
+    0x5b,0x80,'R','E','G','0',1,'B','A','S','E',0x0a,8,
+    /* ByteAcc, preserve: skip 4 bits, then 12 bits across two bytes. */
+    0x5b,0x81,13,'R','E','G','0',1,0,4,'C','R','O','S',12,
+    /* WordAcc, write ones, 4 bits starting at bit 8. */
+    0x5b,0x81,13,'R','E','G','0',0x22,0,8,'O','N','E','F',4,
+    /* ByteAcc, write zeros, low nibble. */
+    0x5b,0x81,11,'R','E','G','0',0x41,'Z','E','R','F',4,
+    /* Out-of-range field: skip 64 bits (two-byte PkgLength). */
+    0x5b,0x81,14,'R','E','G','0',1,0,0x40,4,'B','A','D','F',8,
+    /* Method WRT0(Arg0): Store(Arg0,CROS); Return(CROS). */
+    0x14,17,'W','R','T','0',1,0x70,0x68,'C','R','O','S',0xa4,'C','R','O','S',
+    0x14,13,'W','O','N','E',1,0xa4,0x70,0x68,'O','N','E','F',
+    0x14,13,'W','Z','E','R',1,0xa4,0x70,0x68,'Z','E','R','F'
+};
+static void test_fields(void) {
+    struct aml_value v;
+    struct aml_region_io io = { .access = mock_access };
+    aml_reset(2);
+    assert(aml_load(fields,sizeof(fields)) == AML_OK);
+    registers[0] = 0xa5; registers[1] = 0xbc;
+    assert(aml_evaluate("\\CROS",NULL,0,&v) == AML_UNSUPPORTED);
+    assert(!reads && !writes);
+    assert(aml_evaluate_io("\\CROS",NULL,0,&io,&v) == AML_OK && v.integer == 0xbca);
+    uint64_t a = 0x123;
+    assert(aml_evaluate_io("\\WRT0",&a,1,&io,&v) == AML_OK && v.integer == a);
+    assert(registers[0] == 0x35 && registers[1] == 0x12);
+    a = 5;
+    assert(aml_evaluate_io("\\WONE",&a,1,&io,&v) == AML_OK);
+    assert(registers[0] == 0xff && registers[1] == 0xf5);
+    assert(aml_evaluate_io("\\WZER",&a,1,&io,&v) == AML_OK && registers[0] == 5);
+    unsigned old = reads + writes;
+    assert(aml_evaluate_io("\\BADF",NULL,0,&io,&v) == AML_BOUNDS);
+    assert(old == reads + writes);
+    aml_reset(2);
+    assert(!allocations);
+}
 int main(void) {
     struct aml_value v;
     uint64_t x, args[] = {20,22};
@@ -76,6 +135,7 @@ int main(void) {
         aml_reset(2);
         assert(!allocations);
     }
+    test_fields();
     puts("AML subset tests passed");
     return 0;
 }

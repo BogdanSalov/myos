@@ -6,15 +6,20 @@ malformed encoding, duplicate name or allocation failure rejects the block.
 Already loaded blocks remain available. The table mapping must remain valid
 for the lifetime of the namespace. Reset and load are boot-time operations only.
 
-The public interface is drivers/aml.h. Evaluation is currently read-only
-apart from Local/Arg writes. It supports integer literals, strings, raw
+The public interface is drivers/aml.h. Default evaluation is read-only apart from Local/Arg writes. Explicit
+aml_evaluate_io calls can access integer Field objects through a caller-owned
+region handler; the default ACPI boot path does not install one. It supports integer literals, strings, raw
 Buffer and Package encodings, scopes, named data, aliases to already defined
 objects, methods, integer arithmetic/logic, Store to Local/Arg, If/Else,
 While, Return, Break, Continue, and bounded execution. Buffer/resource
 helpers expose constant-size buffers and bounded small/large descriptors.
-The interpreter does not execute arbitrary firmware hardware accesses.
-Field declarations are skipped as bounded packages and constant OperationRegion,
-Mutex and Event definitions are opaque. A loaded block is not a declaration of
+OperationRegion operands support integer constants and previously declared
+integer names. Field supports AnyAcc (byte), Byte/Word/DWord/QWord access,
+reserved bits, access changes, and Preserve/WriteAsOnes/WriteAsZeros. LockRule,
+BufferAcc, connection protocols, and wider-than-integer fields fail explicitly.
+IndexField and BankField are still skipped; Mutex and Event are opaque.
+A platform handler must enforce region ownership and serialize accesses; no
+unrestricted physical-memory or port-I/O backend is registered. A loaded block is not a declaration of
 full ACPI compatibility. Package elements are evaluated only when requested.
 Nested calls, lexical nesting, object count and instruction budget are limited.
 
@@ -25,7 +30,7 @@ namespace semantics.
 
 Not implemented: full AML opcode coverage and reference/object conversion
 semantics, dynamic objects and table loading, global namespace mutation,
-OperationRegion handlers and fields, mutex/event semantics, predefined OS
+platform OperationRegion backends, IndexField/BankField, mutex/event semantics, predefined OS
 objects, _REG/_INI/_STA device initialization, EC, SCI/GPE, notifications,
 PCI interrupt routing and power transitions. Do not call _PTS/_WAK or enable
 hardware access until those facilities and platform tests are in place.

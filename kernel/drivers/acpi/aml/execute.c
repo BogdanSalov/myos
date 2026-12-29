@@ -12,7 +12,9 @@ static int enter(struct aml_exec *e) {
     return AML_OK;
 }
 
-static int target(struct aml_frame *f, struct aml_cursor *c,
+static int resolve_alias(struct aml_node **node);
+
+static int target(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
                   const struct aml_value *v) {
     if(c->p == c->end)
         return AML_BAD_CODE;
@@ -27,7 +29,21 @@ static int target(struct aml_frame *f, struct aml_cursor *c,
         f->args[op-0x68] = *v;
         return AML_OK;
     }
-    return AML_UNSUPPORTED; /* no global namespace or hardware writes */
+    if(aml_is_name(op)) {
+        char path[AML_PATH];
+        --c->p;
+        int rc = aml_name(c, f->scope, path, 1);
+        if(rc)
+            return rc;
+        struct aml_node *n = aml_find_node(path);
+        if((rc = resolve_alias(&n)))
+            return rc;
+        if(n->kind == AML_FIELD) {
+            struct aml_value copy = *v;
+            return aml_field_access(e, n, 1, &copy);
+        }
+    }
+    return AML_UNSUPPORTED; /* global data mutation not enabled */
 }
 
 static int integer_term(struct aml_exec *e, struct aml_frame *f,
@@ -90,16 +106,64 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
     if(op == 0x70) { /* Store */
         if((rc = aml_term(e, f, c, v)))
             return rc;
-        return target(f, c, v);
+        return target(e, f, c, v);
     }
     uint64_t a, b, x;
+    if(op == 0x78) { /* Divide: remainder target, then quotient target */
+        if((rc = integer_term(e, f, c, &a)) ||
+           (rc = integer_term(e, f, c, &b)))
+            return rc;
+        if(!b)
+            return AML_BAD_CODE;
+        struct aml_value rem = aml_int(a % b);
+        if((rc = target(e, f, c, &rem)))
+            return rc;
+        *v = aml_int(a / b);
+        return target(e, f, c, v);
+    }
+    if(op == 0x75 || op == 0x76) { /* Increment/Decrement, local/arg only */
+        if(c->p == c->end)
+            return AML_BAD_CODE;
+        uint8_t slot = *c->p++;
+        struct aml_value *dst;
+        if(slot >= 0x60 && slot <= 0x67)
+            dst = &f->locals[slot-0x60];
+        else if(slot >= 0x68 && slot <= 0x6e)
+            dst = &f->args[slot-0x68];
+        else
+            return AML_UNSUPPORTED;
+        if(dst->type != AML_INTEGER)
+            return AML_TYPE;
+        *dst = aml_int(dst->integer + (op == 0x75 ? 1ULL : ~0ULL));
+        *v = *dst;
+        return AML_OK;
+    }
+    if(op == 0x87) { /* SizeOf: constant Buffer, String or Package */
+        struct aml_value obj;
+        if((rc = aml_term(e, f, c, &obj)))
+            return rc;
+        size_t length;
+        if(obj.type == AML_STRING)
+            length = obj.length;
+        else if(obj.type == AML_PACKAGE && obj.length)
+            length = obj.data[0];
+        else if(obj.type == AML_BUFFER) {
+            const uint8_t *data;
+            size_t initialized;
+            if((rc = aml_buffer_view(&obj, &data, &initialized, &length)))
+                return rc;
+        } else
+            return AML_TYPE;
+        *v = aml_int(length);
+        return AML_OK;
+    }
     int has_target = 0;
     switch(op) {
     case 0x80: case 0x92: /* Not, LNot */
         if((rc = integer_term(e, f, c, &a)))
             return rc;
         *v = aml_int(op == 0x80 ? ~a : (a ? 0 : aml_mask));
-        return op == 0x80 ? target(f, c, v) : AML_OK;
+        return op == 0x80 ? target(e, f, c, v) : AML_OK;
     case 0x72: case 0x74: case 0x77: case 0x79: case 0x7a:
     case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f:
     case 0x85:
@@ -133,7 +197,7 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
     default: return AML_UNSUPPORTED;
     }
     *v = aml_int(x);
-    return has_target ? target(f, c, v) : AML_OK;
+    return has_target ? target(e, f, c, v) : AML_OK;
 }
 
 int aml_term(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
@@ -238,6 +302,8 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
         *v = n->value;
         return AML_OK;
     }
+    if(n->kind == AML_FIELD)
+        return nargs ? AML_TYPE : aml_field_access(e, n, 0, v);
     if(n->kind != AML_METHOD)
         return AML_UNSUPPORTED;
     if(nargs != (unsigned)(n->flags & 7))
@@ -268,15 +334,20 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
     return rc;
 }
 
-int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
-                 struct aml_value *result) {
+int aml_evaluate_io(const char *path, const uint64_t *args, unsigned nargs,
+                    const struct aml_region_io *io, struct aml_value *result) {
     if(!path || path[0] != '\\' || !result || nargs > 7 || (nargs && !args))
         return AML_BAD_CODE;
-    struct aml_exec e = { AML_BUDGET, 0 };
+    struct aml_exec e = { .budget = AML_BUDGET, .io = io };
     struct aml_value av[7];
     for(unsigned i = 0; i < nargs; ++i)
         av[i] = aml_int(args[i]);
     return aml_eval_node(&e, aml_find_node(path), av, nargs, result);
+}
+
+int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
+                 struct aml_value *result) {
+    return aml_evaluate_io(path, args, nargs, NULL, result);
 }
 
 int aml_package_integer(const struct aml_value *package, unsigned index,

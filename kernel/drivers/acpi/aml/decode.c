@@ -9,8 +9,7 @@ int aml_read(struct aml_cursor *c, unsigned bytes, uint64_t *v) {
     return AML_OK;
 }
 
-int aml_pkg(struct aml_cursor *c, struct aml_cursor *body) {
-    const uint8_t *start = c->p;
+int aml_pkg_length(struct aml_cursor *c, size_t *out) {
     uint64_t lead, byte;
     if(aml_read(c, 1, &lead))
         return AML_BAD_CODE;
@@ -23,6 +22,15 @@ int aml_pkg(struct aml_cursor *c, struct aml_cursor *body) {
             return AML_BAD_CODE;
         length |= (size_t)byte << (4 + 8 * i);
     }
+    *out = length;
+    return AML_OK;
+}
+int aml_pkg(struct aml_cursor *c, struct aml_cursor *body) {
+    const uint8_t *start = c->p;
+    size_t length;
+    int rc = aml_pkg_length(c, &length);
+    if(rc)
+        return rc;
     if(length < (size_t)(c->p - start) || length > (size_t)(c->end - start))
         return AML_BAD_CODE;
     body->p = c->p;
