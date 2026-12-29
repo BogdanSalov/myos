@@ -2,6 +2,7 @@
  * compositor ticks; the adaptive frame clock limits evaluation frequency.
  * No client requests or timer thread are needed for intermediate frames. */
 #include <errno.h>
+#include <myos.h>
 #include "compositor.h"
 
 #define Q 65536LL
