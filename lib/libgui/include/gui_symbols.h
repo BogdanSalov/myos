@@ -18,7 +18,7 @@ typedef enum {
     GUI_SYMBOL_SAVE, GUI_SYMBOL_CHECK, GUI_SYMBOL_CLOSE, GUI_SYMBOL_SETTINGS
 } gui_symbol_t;
 
-/* Smooth edges, unlike what the renderer draws; size x size at x, y. */
+/* Compatibility mapping to installed PNG theme resources. */
 void gui_symbol_draw(gui_renderer_t *, gui_symbol_t, int x, int y, int size, uint32_t color);
 
 typedef struct {
