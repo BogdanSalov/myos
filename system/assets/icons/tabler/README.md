@@ -10,9 +10,9 @@ MyOS uses its existing libimage/libpng decoder, not an SVG parser.
 Install librsvg2-bin or python3-cairosvg on Debian/Ubuntu hosts.
 
 Use gui_icon_draw_named(renderer, "folder", rect, color), 
-gui_button_set_icon(button, "save-name"), or gui_command_item_t.icon_name.
+gui_button_set_icon(button, "device-floppy"), or gui_command_item_t.icon_name.
 For arbitrary colored PNG resources use gui_icon_resource_load and
-gui_icon_resource_draw. The actual save icon is named device-floppy.
+gui_icon_resource_draw. 
 
 To add a new icon copy an upstream SVG and preserve its license.
 The PNG is regenerated automatically on staging. No C geometry is needed.
