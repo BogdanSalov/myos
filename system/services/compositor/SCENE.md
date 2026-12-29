@@ -21,8 +21,9 @@ New buffer commits require no pending frame on the affected surfaces.
 Renderer dispatch exposes a pre-init backend selector; the software renderer
 is the only implemented backend. Frame pacing uses a bounded moving estimate
 of software render cost (16–33 ms) and separate callback pacing, not VSync.
-For child damage and transactions the compositor conservatively invalidates
-the root or full screen. Legacy opaque windows retain clipped damage, scene
+Child buffer damage is mapped through the nearest-neighbor transform and
+clipped to the collected destination node. Child-only transactions invalidate
+old and new subtree bounds; transactions including roots still repaint fully. Legacy opaque windows retain clipped damage, scene
 spans and the fullscreen copy shortcut when no child exists.
 Regression tests: bash test/compositor-scene-test.sh (host ASan/UBSan),
 also included in test/gui-incremental-test.sh. Baseline renderer preserves

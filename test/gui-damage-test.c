@@ -113,8 +113,24 @@ static int visual_scene(void) {
     for(unsigned shift=0; shift<=16; shift+=8)
         expected |= (((((0xff0000u>>shift)&255)*128+((under>>shift)&255)*127+127)/255)<<shift);
     if((front[20*W+20]&0xffffff)!=expected) return __LINE__;
-    damage_contents(7, (gui_rect_t){0,0,2,2});
-    if(!matches_full()) return __LINE__;
+    /* Single source pixel maps to a 2x2 destination rectangle under
+     * each rotation, rather than invalidating the entire root. */
+    const int dx[] = {21,23,23,21}, dy[] = {21,21,23,23};
+    for(int t = 0; t < 4; t++) {
+        desk.win[7].transform = t;
+        damage_all();
+        render_compose();
+        pixels[4][0] ^= 0x0000ff;
+        damage_contents(7, (gui_rect_t){0,0,1,1});
+        const gui_rect_t *regions;
+        if(damage_regions(&regions) != 1 ||
+           regions[0].x != dx[t] || regions[0].y != dy[t] ||
+           regions[0].w != 2 || regions[0].h != 2 || !matches_full())
+            return __LINE__;
+    }
+    desk.win[7].transform = GUI_TRANSFORM_90;
+    damage_all();
+    render_compose();
     int part;
     if(window_at(21,21,&part)!=6 || part!=AT_CONTENT) return __LINE__;
     // Both property and buffer updates must pass ownership/slot checks before
@@ -135,6 +151,12 @@ static int visual_scene(void) {
     if(request_scene_apply(&clients[0],&tx) || desk.win[6].front!=1 ||
        desk.win[7].front!=1 || desk.win[6].opacity!=128 || desk.win[7].x!=2 ||
        desk.win[6].serial!=10 || desk.win[7].serial!=11) return __LINE__;
+    render_compose();
+    gui_msg_t child = {.type=GUI_SCENE_APPLY,.code=1};
+    child.scene_changes[0] = (gui_scene_change_t){.win=8,.x=1,.y=3,.w=4,.h=4,
+        .opacity=200,.flags=GUI_SCENE_VISUAL};
+    if(request_scene_apply(&clients[0], &child) || damage_is_full() ||
+       !damage_pending() || !matches_full()) return __LINE__;
     policy_remove(6);
     if(desk.win[7].used) return __LINE__;
     return 0;

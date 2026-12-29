@@ -364,6 +364,16 @@ int request_scene_apply(client_t *c, const gui_msg_t *m) {
     }
     // All validation is complete. No rendering or client dispatch can run
     // between these updates: the event loop is single-threaded.
+    // A child-only transaction affects only the old and new subtree bounds.
+    // Root changes can affect policy and visibility across the desktop; keep
+    // the conservative full repaint for those.
+    int children_only = 1;
+    for(unsigned n = 0; n < m->code; n++)
+        if(desk.win[indices[n]].role != GUI_ROLE_SUBSURFACE)
+            children_only = 0;
+    if(children_only)
+        for(unsigned n = 0; n < m->code; n++)
+            damage_window(&desk.win[indices[n]]);
     for(unsigned n = 0; n < m->code; n++) {
         window_t *w = &desk.win[indices[n]];
         const gui_scene_change_t *v = &m->scene_changes[n];
@@ -384,7 +394,10 @@ int request_scene_apply(client_t *c, const gui_msg_t *m) {
             (void)commit(indices[n], &update);
         }
     }
-    damage_all();
+    if(children_only) {
+        for(unsigned n = 0; n < m->code; n++)
+            damage_window(&desk.win[indices[n]]);
+    } else damage_all();
     gui_msg_t a = {.type = GUI_SCENE_APPLIED};
     client_send(c, &a);
     return 0;
