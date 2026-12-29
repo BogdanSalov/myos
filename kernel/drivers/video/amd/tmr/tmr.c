@@ -37,6 +37,10 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
        !g->psp_hw.ring_active || !g->psp_queue.cpu || g->psp_queue.inflight ||
        g->psp_command_result!=AMD_HW_READY || !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
     amd_tmr_t *t=&g->tmr;
+    /* A returned firmware attestation address is not ownership evidence.
+     * Never configure a TMR that would cover that database's first page. */
+    uint64_t db=g->psp_response.attestation_va;
+    if(db && db>=t->va && db-t->va<t->bytes)return AMD_HW_BUSY;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;
     t->setup_attempted=1;

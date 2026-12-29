@@ -438,3 +438,41 @@ Separate offline four-level 4 KiB page tables (512 entries per level, depth 3, b
 `amdgpu_prepare amdgpu_hw=gfx` builds an offline GFX9 test: a system BO with command and data pages, a separate four-level GPUVM with read-only commands and read/write output, and a kernel-generated PM4 WRITE_DATA packet followed by PACKET2 NOPs. Diagnostics show the posted CP/GRBM state, table and mapping counts, and command length; gfx_submitted remains false. No CP firmware, ring or VMID is programmed. The test validates CPU-side encoding, not GPU execution. No arbitrary userspace PM4 is accepted. Actual SDMA still requires verified TMR ownership and authenticated firmware, plus physical DMA/address translation validation. GFX firmware bring-up, command processor queues, active VMIDs and hardware fences are subsequent prerequisites for RADV. Reference: Linux v6.12 gfx_v9_0.c, soc15d.h and gc_9_0_offset.h.
 
 The PSP query/ring modes no longer require an SDMA firmware file. The informational queue uses a system-memory BO with an optional separate read-only firmware mapping; it starts empty and only the actual submit path builds a frame. Firmware load still requires a valid mapped payload and verified TMR ownership. This supersedes the earlier note that psp-query needs staged SDMA firmware. No new hardware ownership is granted.
+
+## TMR ownership and platform handoff
+
+PSP12 needs a driver-allocated 4 MiB TMR on this APU, rather than
+adopting an arbitrary firmware area. The initial conservative exclusions
+reserve the first 8 MiB (legacy/stolen), the last at least 1 MiB
+(PSP runtime database/discovery), and the larger top reservation declared
+by supported ATOM FirmwareInfo v3.4/v3.5. Existing GOP and ATOM usage
+exclusions are retained. These do not establish exclusive ownership.
+
+A trusted device-specific boot producer can transfer a single TMR extent
+using the optional MyOS UBS vendor record type 0x80004d54, version 1,
+header 24 bytes, flags 0, total size 64. Payload:
+- +24 u16 PCI segment, +26 u8 bus, +27 u8 devfn.
+- +28 u32 flags exactly 3: exclusive ownership transferred and no
+  conflicting live PSP TMR; producer is responsible for establishing both.
+- +32 u64 VRAM offset, +40 u64 physical address, +48 u64 size (4 MiB).
+- +56 u64 reserved zero.
+
+The consumer rejects duplicate/invalid records and CPU-allocatable RAM
+overlap. The TMR module checks PCI identity, GMC VA and physical address,
+alignment, full span, scanout, firmware exclusions and RAM overlap again.
+Only the exact granted extent becomes allocatable, not the rest of VRAM.
+No command line override. The ordinary bundled UEFI producer **does not**
+emit this record: generic GOP or a reserved memory descriptor cannot
+prove no live PSP TMR. A real producer requires platform-specific
+ownership/reset/handoff evidence. The normal boot therefore still refuses
+TMR setup. This is a consumer implementation, not an implemented producer.
+
+`amdgpu_prepare amdgpu_hw=tmr` attempts ownership validation, reservation,
+GART/PSP ring initialization, informational query and SETUP_TMR, but no
+firmware load. It refuses before activation without a valid grant.
+The separate psp-load and sdma-run modes use the same ownership checks.
+No TMR is freed after setup was attempted, and the reported attestation
+address must not fall inside the proposed TMR.
+Reference: Linux v6.12 amdgpu_psp.c, amdgpu_psp.h, amdgpu_ttm.c,
+amdgpu_gmc.c and atomfirmware.h. The conservative exclusions are MyOS
+policy, not claims of exact firmware allocation sizes.

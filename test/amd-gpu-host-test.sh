@@ -124,3 +124,12 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/psp/psp_protocol.c" "$amd/core/lifecycle.c" -o "$tmp/amd-gfx"
 "$tmp/amd-gfx" || { echo "AMD GPU GFX/GPUVM test failed at line $?"; exit 1; }
 echo "AMD GPU GFX/GPUVM tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-tmr-owner-test.c "$amd/tmr/ownership.c" "$amd/memory/vram.c" \
+    "$amd/memory/vram_exclusions.c" "$amd/memory/range.c" "$amd/bios/atom.c" \
+    "$amd/bios/firmware_info.c" kernel/arch/x86_64/boot/ubs.c -o "$tmp/amd-tmr-owner"
+"$tmp/amd-tmr-owner" || { echo "AMD GPU TMR ownership test failed at line $?"; exit 1; }
+echo "AMD GPU TMR ownership and boot grant tests passed"

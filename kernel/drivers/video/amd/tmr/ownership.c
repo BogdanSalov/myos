@@ -31,6 +31,7 @@ int amd_tmr_claim(amd_gpu_t *g,const boot_info_t *boot) {
     if(!g->gmc.valid || !g->vram.platform_exclusions_valid ||
        !g->vram.scanout_known || t->size!=AMD_PSP_TMR_BYTES ||
        ((t->offset|t->physical)&(AMD_PSP_TMR_BYTES-1)) ||
+       !t->physical || t->offset>AMD_GFX9_MC_MASK ||
        t->offset>=g->vram.capacity || t->size>g->vram.capacity-t->offset ||
        t->offset>=g->gmc.fb_size || t->size>g->gmc.fb_size-t->offset ||
        g->gmc.fb_base>AMD_GFX9_MC_MASK-t->offset ||
