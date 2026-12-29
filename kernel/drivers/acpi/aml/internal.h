@@ -25,10 +25,27 @@ struct aml_node {
     const uint8_t *region_length_code;
     size_t region_length_size;
 };
-struct aml_exec { unsigned budget, depth; const struct aml_region_io *io; };
+struct aml_package_object {
+    struct aml_package_object *next;
+    unsigned count;
+    struct aml_value items[];
+};
+struct aml_exec {
+    unsigned budget, depth;
+    const struct aml_region_io *io;
+    struct aml_package_object *packages;
+    unsigned package_cells;
+};
+#define AML_LOCAL_NAMES 16
+struct aml_local_name {
+    char name[5];
+    struct aml_value value;
+};
 struct aml_frame {
     struct aml_value locals[8], args[7];
     const char *scope;
+    unsigned named_count;
+    struct aml_local_name named[AML_LOCAL_NAMES];
 };
 extern uint64_t aml_mask;
 int aml_read(struct aml_cursor *c, unsigned bytes, uint64_t *v);
@@ -45,6 +62,14 @@ extern struct aml_node *aml_nodes;
 int aml_literal(struct aml_cursor *c, struct aml_value *v);
 int aml_term(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
              struct aml_value *v);
+void aml_exec_release(struct aml_exec *e);
+int aml_materialize_package(struct aml_exec *e, struct aml_frame *f,
+                            struct aml_value *v);
+int aml_package_new(struct aml_exec *e, unsigned count, struct aml_value *v);
+int aml_package_ref(const struct aml_value *v, uint64_t index, struct aml_value *ref);
+int aml_ref_read(const struct aml_value *ref, struct aml_value *v);
+int aml_ref_write(const struct aml_value *ref, const struct aml_value *v);
+struct aml_value *aml_local_find(struct aml_frame *f, struct aml_cursor *c);
 int aml_eval_node(struct aml_exec *e, struct aml_node *n,
                   const struct aml_value *args, unsigned nargs,
                   struct aml_value *v);

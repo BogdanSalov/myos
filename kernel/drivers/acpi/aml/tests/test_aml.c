@@ -184,7 +184,36 @@ static void test_deferred_firmware(void) {
     aml_reset(2);
     assert(!allocations);
 }
-/* Local firmware diagnostic. Keep tables in memory until namespace reset;
+static void test_runtime_packages(void) {
+    /* A battery-like method constructs a local package, updates it through
+     * Index, reads it back with DerefOf and returns it to a wrapper. */
+    static const uint8_t code[]={
+        0x14,49,'P','K','G','0',1,
+        0x08,'P','B','S','T',0x12,6,4,0,1,0,1,
+        0x70,0x68,0x88,'P','B','S','T',1,0,
+        0x70,0x83,0x88,'P','B','S','T',1,0,0x88,'P','B','S','T',0x0a,2,0,
+        0xa4,'P','B','S','T',
+        0x14,12,'W','R','A','P',1,0xa4,'P','K','G','0',0x68,
+        /* Variable package with two initializers. */
+        0x14,12,'V','A','R','0',0,0xa4,0x13,4,0x0a,2,1
+    };
+    struct aml_value v;
+    uint64_t arg=42,out[4];
+    aml_reset(2);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    unsigned before=allocations;
+    assert(aml_evaluate_integer_package("\\WRAP",&arg,1,NULL,4,out)==AML_OK);
+    assert(out[0]==0 && out[1]==42 && out[2]==42 && out[3]==1);
+    assert(allocations==before);
+    assert(aml_evaluate("\\PKG0",&arg,1,&v)==AML_UNSUPPORTED);
+    assert(allocations==before);
+    assert(aml_evaluate_integer_package("\\VAR0",NULL,0,NULL,1,out)==AML_OK && out[0]==1);
+    assert(aml_evaluate_integer_package("\\VAR0",NULL,0,NULL,2,out)==AML_TYPE);
+    assert(allocations==before);
+    aml_reset(2);
+    assert(!allocations);
+}
+ /* Local firmware diagnostic. Keep tables in memory until namespace reset;
  * never install an I/O handler, and never upload the user's firmware to CI. */
 static int probe_tables(int argc,char **argv) {
     uint8_t *tables[64]={0};
@@ -284,6 +313,7 @@ int main(int argc,char **argv) {
     test_device();
     test_firmware_loader();
     test_deferred_firmware();
+    test_runtime_packages();
     puts("AML subset tests passed");
     return 0;
 }

@@ -98,6 +98,7 @@ static int load_terms(struct load_context *ctx, struct aml_cursor *c,
             for(unsigned i=0;i<7;++i) frame->args[i].type=AML_UNINITIALIZED;
             rc=aml_term(&exec,frame,&body,&predicate);
             kfree(frame);
+            aml_exec_release(&exec);
             if(rc) return rc;
             if(predicate.type!=AML_INTEGER || body.p!=probe.p)
                 return AML_TYPE;

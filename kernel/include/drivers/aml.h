@@ -9,13 +9,14 @@ enum aml_status {
     AML_NOT_FOUND = -3, AML_TYPE = -4, AML_LIMIT = -5,
     AML_NO_MEMORY = -6, AML_DUPLICATE = -7, AML_IO = -8, AML_BOUNDS = -9
 };
-enum aml_type { AML_UNINITIALIZED = -1, AML_INTEGER, AML_STRING, AML_BUFFER, AML_PACKAGE, AML_VOID };
+enum aml_type { AML_UNINITIALIZED = -1, AML_INTEGER, AML_STRING, AML_BUFFER, AML_PACKAGE, AML_VOID, AML_RUNTIME_PACKAGE, AML_REFERENCE };
 struct aml_value {
     enum aml_type type;
     uint64_t integer;
     const uint8_t *data; /* borrowed AML encoding for Buffer/Package */
     size_t length;
     const char *scope; /* permanent namespace path for package evaluation */
+    void *object; /* internal evaluation-owned object; never returned publicly */
 };
 #define AML_NAME_MAX 96
 /* Immutable namespace enumeration after loading; callback may evaluate objects. */
@@ -54,6 +55,12 @@ struct aml_region_io {
 };
 int aml_evaluate_io(const char *path, const uint64_t *args, unsigned nargs,
                     const struct aml_region_io *io, struct aml_value *result);
+/* Evaluate a method and copy its integer package elements before releasing
+ * temporary AML objects. Non-integer elements are reported as AML_TYPE;
+ * only the requested prefix is exported. */
+int aml_evaluate_integer_package(const char *path, const uint64_t *args,
+                                 unsigned nargs, const struct aml_region_io *io,
+                                 unsigned count, uint64_t *out);
 /* Evaluate consecutive elements once; returns AML_OK on success.
  * Missing trailing initializers or unsupported expressions fail explicitly. */
 int aml_package_values(const struct aml_value *package, unsigned count,

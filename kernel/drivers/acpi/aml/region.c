@@ -39,6 +39,7 @@ static int get_operand(struct aml_cursor *c, const char *scope, uint64_t *out) {
     struct aml_value v;
     int rc = aml_term(&e,f,c,&v);
     kfree(f);
+    aml_exec_release(&e);
     if(rc)
         return rc;
     if(v.type != AML_INTEGER || c->p != c->end)
