@@ -102,3 +102,11 @@ On scene-capable servers gui_resize() prepares the new canvas locally; its
 attachment is checked at the next damage request. An attachment failure is
 therefore returned from damage instead of resize. Older servers retain the
 legacy asynchronous path.
+
+## Client storage
+Connections use non-moving blocks of 16, grown on demand. Slot zero remains
+reserved for the shell. Capacity is bounded by the native 64-entry waitset
+minus six system handles (58 total connections today). All live window owner
+pointers remain valid as blocks are added. A round accepts at most 32 new
+connections to avoid starvation. This is not an unlimited connection manager;
+a larger ceiling requires a scalable kernel event multiplexer.

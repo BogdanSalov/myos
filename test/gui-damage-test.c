@@ -8,7 +8,6 @@
 #include "../system/services/compositor/scheduler.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
-client_t clients[MAX_CLIENTS];
 options_t options = {.optimized = 1, .scene = 1};
 input_state_t input = {.drag = -1, .sizing = -1, .grab = -1, .hover = -1};
 
@@ -486,7 +485,34 @@ static int surface_storage(void) {
     return 0;
 }
 
+static int client_storage(void) {
+    client_t *shell = client_slot_acquire(1);
+    if(shell != &clients[0] || client_capacity()!=INITIAL_CLIENTS) return __LINE__;
+    shell->active = 1;
+    if(client_slot_acquire(1)) return __LINE__;
+    client_t *first = NULL;
+    for(int i=1; i<MAX_CLIENTS; i++) {
+        client_t *c = client_slot_acquire(0);
+        if(!c || c!=client_at(i)) return __LINE__;
+        c->active=1;
+        c->windows=i;
+        if(i==1) first=c;
+    }
+    if(client_capacity()!=MAX_CLIENTS || client_slot_acquire(0) ||
+       client_at(MAX_CLIENTS) || client_at(-1) ||
+       first!=client_at(1) || first->windows!=1 ||
+       client_at(MAX_CLIENTS-1)->windows!=MAX_CLIENTS-1) return __LINE__;
+    client_at(20)->active=0;
+    if(client_slot_acquire(0)!=client_at(20)) return __LINE__;
+    client_storage_close();
+    if(client_capacity()!=INITIAL_CLIENTS || clients[0].active || client_at(20))
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
+    int storage_clients=client_storage();
+    if(storage_clients) { fprintf(stderr,"client storage failed at line %d\n",storage_clients); return 1; }
     int storage = surface_storage();
     if(storage) { fprintf(stderr,"surface storage failed at line %d\n",storage); return 1; }
     int budget = buffer_budget();

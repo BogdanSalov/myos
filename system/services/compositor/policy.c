@@ -38,8 +38,8 @@ static void announce_to(client_t *c, int i) {
 }
 
 void policy_announce(int i) {
-    for(int c = 0; c < MAX_CLIENTS; c++)
-        announce_to(&clients[c], i);
+    for(int c = 0; c < client_capacity(); c++)
+        announce_to(client_at(c), i);
 }
 
 void policy_announce_all(client_t *c) {
@@ -52,9 +52,9 @@ static void announce_gone(uint32_t id) {
     memset(&m, 0, sizeof(m));
     m.type = GUI_WINDOW_GONE;
     m.code = id;
-    for(int c = 0; c < MAX_CLIENTS; c++)
-        if(clients[c].active && clients[c].watch)
-            client_send(&clients[c], &m);
+    for(int c = 0; c < client_capacity(); c++)
+        if(client_at(c)->active && client_at(c)->watch)
+            client_send(client_at(c), &m);
 }
 
 static void send_state(int i) {

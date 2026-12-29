@@ -62,9 +62,9 @@ void input_announce_layout(client_t *c) {
         memcpy(m.text + used, label, n);
         used += n;
     }
-    for(int k = 0; k < MAX_CLIENTS; k++)
-        if((!c || c == &clients[k]) && clients[k].active && clients[k].watch)
-            client_send(&clients[k], &m);
+    for(int k = 0; k < client_capacity(); k++)
+        if((!c || c == client_at(k)) && client_at(k)->active && client_at(k)->watch)
+            client_send(client_at(k), &m);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -175,9 +175,9 @@ static int hotkey(const input_event_t *e) {
     m.value = e->value;
     m.mods = input.mods;
     int sent = 0;
-    for(int k = 0; k < MAX_CLIENTS; k++)
-        if(clients[k].active && clients[k].watch) {
-            client_send(&clients[k], &m);
+    for(int k = 0; k < client_capacity(); k++)
+        if(client_at(k)->active && client_at(k)->watch) {
+            client_send(client_at(k), &m);
             sent = 1;
         }
     return sent;

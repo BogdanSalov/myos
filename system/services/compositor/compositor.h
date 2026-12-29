@@ -29,7 +29,9 @@
 #include <libsys.h>
 #include "output.h"
 
-#define MAX_CLIENTS     16      // client 0 is the shell's place
+#define INITIAL_CLIENTS 16
+#define SYSTEM_WAIT_SLOTS 6
+#define MAX_CLIENTS     ((int)MX_WAIT_MANY_MAX - SYSTEM_WAIT_SLOTS) // slot 0: shell
 #define INITIAL_WINDOWS 32
 #define MAX_WINDOWS     128     // bounded scene scratch space and resource policy
 #define CLIENT_WINDOWS  16      // windows of one ordinary client
@@ -85,7 +87,11 @@ typedef struct client {
     uint32_t out_count, out_size;
     drag_offer_t offer;         // GUI_DRAG_DATA for its next GUI_DRAG_START
 } client_t;
-extern client_t clients[MAX_CLIENTS];
+extern client_t clients[INITIAL_CLIENTS]; // stable first block, including shell
+int client_capacity(void);
+client_t *client_at(int index);
+client_t *client_slot_acquire(int trusted);
+void client_storage_close(void); // after dropping every connection
 
 client_t *client_add(mx_handle_t channel, int trusted);     // NULL: no place
 void client_drop(client_t *c);
