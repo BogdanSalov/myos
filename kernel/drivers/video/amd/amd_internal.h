@@ -136,6 +136,8 @@ int amd_atom_data_table(const amd_atom_t *atom, unsigned index,
 int amd_vfct_find(const uint8_t *data, uint32_t size, const pci_dev_t *dev,
                   amd_atom_t *out);
 void amd_bios_discover(amd_gpu_t *gpu);
+int amd_atom_vram_usage(const amd_atom_t *atom,amd_vram_t *v);
+void amd_vram_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);

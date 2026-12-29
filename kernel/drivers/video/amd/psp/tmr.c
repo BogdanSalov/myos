@@ -8,7 +8,7 @@ int amd_tmr_reserve(amd_gpu_t *g) {
        !g->vram.available || !g->gmc.valid || !g->vram.capacity)
         return -1;
     uint64_t off;
-    if(amd_range_alloc(&g->vram.pool,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)
+    if(amd_vram_alloc(&g->vram,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)
         return -1;
     if(off>AMD_GFX9_MC_MASK || off>=g->vram.capacity || AMD_PSP_TMR_BYTES>g->vram.capacity-off ||
        off>=g->gmc.fb_size || AMD_PSP_TMR_BYTES>g->gmc.fb_size-off ||
@@ -21,13 +21,13 @@ int amd_tmr_reserve(amd_gpu_t *g) {
     g->tmr=(amd_tmr_t){.offset=off,.va=va,.pa=pa,.bytes=AMD_PSP_TMR_BYTES,.reserved=1};
     return 0;
 fail:
-    amd_range_free(&g->vram.pool,off,AMD_PSP_TMR_BYTES);
+    amd_vram_free(&g->vram,off,AMD_PSP_TMR_BYTES);
     return -1;
 }
 void amd_tmr_release(amd_gpu_t *g) {
     if(!g || !g->tmr.reserved || g->tmr.setup_attempted || g->hw_unsafe || g->gart.frozen)
         return;
-    if(amd_range_free(&g->vram.pool,g->tmr.offset,g->tmr.bytes)<0){
+    if(amd_vram_free(&g->vram,g->tmr.offset,g->tmr.bytes)<0){
         amd_quarantine(g);return;
     }
     g->tmr=(amd_tmr_t){0};

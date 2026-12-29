@@ -31,6 +31,7 @@ int amd_ip_discover(amd_gpu_t *gpu) {
         if(r < 0 && s->required)
             return -1;
     }
+    amd_vram_discover(gpu);
     return 0;
 }
 

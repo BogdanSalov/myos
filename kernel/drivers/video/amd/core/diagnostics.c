@@ -55,6 +55,19 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_number(p, "vram_reserved_bytes", gpu->vram.firmware_reserved);
     prop_flag(p, "vram_allocator_enabled", gpu->vram.available);
+    prop_flag(p, "vram_scanout_known", gpu->vram.scanout_known);
+    prop_flag(p, "vram_atom_usage_valid", gpu->vram.atom_usage_valid);
+    prop_number(p, "vram_observed_bytes", gpu->vram.observed_bytes);
+    prop_number(p, "vram_observation_count", gpu->vram.observation_count);
+    for(unsigned i=0;i<gpu->vram.observation_count;i++) {
+        const amd_vram_observation_t *o=&gpu->vram.observed[i];
+        prop_part(p, "vram_range_%u",i);
+        prop_text(p, "kind", "%s", o->kind==AMD_VRAM_SCANOUT?"scanout":
+                  o->kind==AMD_VRAM_FIRMWARE?"firmware hint":"driver hint");
+        prop_hex(p, "offset",o->range.start);
+        prop_number(p, "bytes",o->range.size);
+    }
+    prop_part(p,"%s","");
     prop_text(p, "resource_preparation", "%s", gpu->prepare_state > 0 ?
               "offline ready" : gpu->prepare_state < 0 ? "failed" : "disabled");
     prop_number(p, "gart_aperture_bytes", gpu->gart.aperture);
