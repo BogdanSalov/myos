@@ -313,7 +313,8 @@ static void motion(void) {
             input_damage_outline();
         }
         unsigned long now=ticks();
-        if(now-input.size_sent>=33) {
+        if(now-input.size_sent>=33 &&
+           (next.w!=w->w || next.h!=w->h || next.x!=w->x || next.y!=w->y || w->placement_pending)) {
             window_request_resize(w,next,input.size_edges);
             input.size_sent=now;
         }

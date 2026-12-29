@@ -56,6 +56,6 @@ void window_resize_commit(window_t *w,int width,int height) {
     if(!w->resize_edges) return;
     w->x=w->resize_anchor_x-((w->resize_edges&RESIZE_LEFT)?width:0);
     w->y=w->resize_anchor_y-((w->resize_edges&RESIZE_TOP)?height:0);
-    /* Keep the anchor across matching and late commits until another
-     * placement/move supersedes it. This also covers legacy clients. */
+    /* The commit path retires this anchor once the requested buffer and
+     * (when negotiated) acknowledgement have both arrived. */
 }

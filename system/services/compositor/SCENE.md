@@ -290,3 +290,8 @@ tracks desired geometry independently of the committed buffer; late commits
 retain the fixed edge. Esc requests the starting geometry. Fullscreen, tiled,
 maximized and NORESIZE windows do not expose resize handles. Cursor shape and
 preview travel in the device-independent frame. No wire protocol changes.
+
+Resize hit-testing uses a two-pixel exterior halo to avoid stealing distant
+pointer hits from the desktop. Once the final requested size is committed
+(and acknowledged for serial-aware clients), the anchor is retired so normal
+application-initiated resizing can resume.

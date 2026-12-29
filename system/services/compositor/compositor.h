@@ -45,7 +45,7 @@
 #define SHADOW_OFFSET   6
 #define CLOSE_W         18      // a box on the right of the title (close, maximize, minimize)
 #define GRIP            20      // the resize corner: this far along the frame...
-#define GRIP_OUT        6       // ...and outside of it
+#define GRIP_OUT        2       // ...and outside of it
 #define FRAME_MS        16      // at most one composition in this time
 #define HIDDEN_FRAME_MS 250     // GUI_FRAME pace of windows that are not shown
 

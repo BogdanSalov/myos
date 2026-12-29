@@ -195,7 +195,8 @@ static int commit(int i, const gui_msg_t *m) {
     int pending = (w->flags & GUI_FLAG_CONFIGURE_SERIAL) &&
                   w->configure_serial != w->configure_applied;
     int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending || pending || w->resize_edges;
-    if(!own_size && (!pending || w->configure_acked == w->configure_serial)) {
+    int matched=!own_size && (!pending || w->configure_acked == w->configure_serial);
+    if(matched) {
         if(pending) w->configure_applied = w->configure_serial;
         w->placement_pending = 0;
     }
@@ -225,6 +226,7 @@ static int commit(int i, const gui_msg_t *m) {
             policy_announce(i);
         }
     }
+    if(matched) window_resize_cancel_anchor(w);
     int old_front = w->front;
     uint32_t old_serial = w->serial;
     w->front = m->value;
