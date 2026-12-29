@@ -295,3 +295,7 @@ Resize hit-testing uses a two-pixel exterior halo to avoid stealing distant
 pointer hits from the desktop. Once the final requested size is committed
 (and acknowledged for serial-aware clients), the anchor is retired so normal
 application-initiated resizing can resume.
+
+Composition also invalidates the current pointer footprint when any damage
+is pending: a geometry or stacking change can alter its resize shape without
+mouse motion.

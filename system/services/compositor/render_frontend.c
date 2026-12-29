@@ -94,6 +94,10 @@ void render_close(void) {
     }
 }
 int render_compose(void) {
+    if(!damage_pending()) return 0;
+    /* Restacking or moving a window can change the cursor shape while the
+     * pointer stands still. Include its entire old/new footprint. */
+    damage_pointer(input.x,input.y);
     memset(&frame,0,sizeof(frame));
     frame.full=damage_is_full();
     if(frame.full) {
