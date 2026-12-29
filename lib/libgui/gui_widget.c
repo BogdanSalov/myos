@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include <gui_text.h>
 #include <gui_widget.h>
 #include <input.h>
 #include "gui_components_internal.h"
@@ -422,11 +424,21 @@ static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rec
                   state & GUI_WIDGET_HOVERED ? blend(button->background, blend(button->background, button->highlight)) : button->background;
     uint32_t fg = button->disabled ? blend(button->foreground, button->background)
                                    : button->foreground;
-    gui_render_rounded_box(renderer, r, 6, bg,
-        state & GUI_WIDGET_FOCUSED ? button->highlight : blend(bg, fg));
-    if(r.w > 16 && r.h >= 12)
-        gui_render_text(renderer, r.x + 8, r.y + (r.h - 12) / 2,
-                                   r.w - 16, button->label, fg, 1);
+    if(button->variant == GUI_BUTTON_GHOST) {
+        if(state & (GUI_WIDGET_PRESSED | GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
+            gui_render_rounded_box(renderer, r, 6, bg,
+                state & GUI_WIDGET_FOCUSED ? button->highlight : bg);
+    } else {
+        uint32_t border = button->variant == GUI_BUTTON_LEGACY ? blend(bg, fg) : button->border;
+        gui_render_rounded_box(renderer, r, 6, bg,
+            state & GUI_WIDGET_FOCUSED ? button->highlight : border);
+    }
+    if(button->label && r.w > 16 && r.h >= 12) {
+        int width = gui_text_width(button->label, 1);
+        int pad = width >= 0 && width < r.w - 16 ? (r.w - width) / 2 : 8;
+        gui_render_text(renderer, r.x + pad, r.y + (r.h - 12) / 2,
+                        r.w - 2 * pad, button->label, fg, 1);
+    }
 }
 
 static int button_event(gui_widget_t *widget, const gui_event_t *event) {
@@ -451,4 +463,25 @@ void gui_button_init(gui_button_t *button, gui_rect_t bounds, const char *label,
                             .foreground = foreground, .highlight = highlight,
                             .activate = activate, .data = data};
     gui_widget_init(&button->widget, &ops, bounds);
+}
+
+void gui_button_init_variant(gui_button_t *b, gui_rect_t bounds, const char *label,
+                             int variant, void (*activate)(void *), void *data) {
+    if(variant < GUI_BUTTON_PRIMARY || variant > GUI_BUTTON_DANGER)
+        variant = GUI_BUTTON_SECONDARY;
+    gui_button_init(b, bounds, label, 0, 0, 0, activate, data);
+    b->variant = variant;
+    gui_style_button(&b->widget, gui_theme_default());
+}
+
+void gui_button_set_disabled(gui_button_t *b, int disabled) {
+    disabled = !!disabled;
+    if(b->disabled == disabled) return;
+    b->disabled = disabled;
+    if(disabled && b->widget.tree) {
+        gui_widgets_t *tree = b->widget.tree;
+        if(tree->capture == &b->widget) tree->capture = NULL;
+        if(tree->focus == &b->widget) gui_widget_focus(tree, NULL);
+    }
+    gui_widget_invalidate(&b->widget);
 }

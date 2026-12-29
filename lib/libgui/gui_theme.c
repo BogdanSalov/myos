@@ -126,6 +126,16 @@ void gui_theme_forget(gui_widget_t *w) {
 void gui_style_button(gui_widget_t *w, const gui_palette_t *p) {
     gui_button_t *s = (gui_button_t *)w;
     s->background = C(SURFACE); s->foreground = C(TEXT); s->highlight = C(ACCENT);
+    s->border = C(BORDER);
+    if(s->variant == GUI_BUTTON_PRIMARY) {
+        s->background = C(ACCENT); s->foreground = C(ACCENT_TEXT);
+        s->highlight = C(TEXT); s->border = C(ACCENT);
+    } else if(s->variant == GUI_BUTTON_DANGER) {
+        s->background = 0xA82E40u; s->foreground = 0xFFFFFFu;
+        s->highlight = 0xE88992u; s->border = 0xA82E40u;
+    } else if(s->variant == GUI_BUTTON_GHOST) {
+        s->background = C(BACKGROUND); s->border = C(BACKGROUND);
+    }
 }
 void gui_style_label(gui_widget_t *w, const gui_palette_t *p) { ((gui_label_t *)w)->color = C(TEXT); }
 void gui_style_panel(gui_widget_t *w, const gui_palette_t *p) {
