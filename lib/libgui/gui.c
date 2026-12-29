@@ -659,6 +659,12 @@ int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count) 
                 if(live) live->buf[slot].sent = 0;
                 return -1;
             }
+            /* Other queued events may have been handled while waiting.
+             * Never submit a slot other than the canvas we just attached. */
+            if(gui_window(id) != win || win->draw != slot) {
+                errno = EAGAIN;
+                return -1;
+            }
         } else if(send_slot(win, win->draw) < 0) return -1;
         m.code = 1;
         m.regions[0] = (gui_damage_rect_t){0, 0, b->w, b->h};
@@ -697,6 +703,9 @@ int gui_resize(gui_window_t *win, int w, int h) {
     draw_in(win, slot);
     gui_clip_reset(win);
     win->stale_count = 0;           /* flip() makes a new second buffer of this size */
+    /* Keep resize local until damage, just like a fresh back buffer in flip.
+     * A checked attach immediately before commit is the single authority. */
+    if(features & GUI_FEATURE_SCENE) return 0;
     return send_slot(win, slot);
 }
 int gui_move(gui_window_t *win, int x, int y) {

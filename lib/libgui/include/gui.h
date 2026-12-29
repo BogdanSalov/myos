@@ -325,8 +325,8 @@ int gui_scene_apply(const gui_scene_change_t *changes, int count);
  * and existing pointer grabs retain their normal behavior. */
 int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count);
 /* Optional alpha=255 promise in buffer coordinates, including subsurfaces.
- * count=0 clears hints. Update hints before committing affected contents;
- * clear them before changing previously opaque pixels to translucent.
+ * count=0 clears hints. Clear obsolete hints before committing translucent
+ * pixels; add new hints only when current and future buffers satisfy them.
  * Regions persist across resize, clipped to the current buffer. */
 int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count);
 /* Subscribe to explicit release events, delivered by gui_event().

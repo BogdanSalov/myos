@@ -77,7 +77,8 @@ frames and current grabs are unaffected; children remain visual-only.
 GUI_OPAQUE_REGION is an alpha=255 promise (including for transformed children),
 not a modification of pixels or an opaque blit flag. Hints are ignored under
 reduced surface opacity. The client must clear a hint before publishing pixels
-that no longer satisfy it. Both lists persist across resize, clipped to the
+that no longer satisfy it; new hints must also be true of the currently
+committed buffer. Both lists persist across resize, clipped to the
 current contents. Updates are immediate and acknowledged, not part of scene
 transactions. Scene coverage uses the same transform as damage and has a
 bounded occluder list (extra hints may be conservatively ignored).
@@ -96,3 +97,8 @@ its existing GUI_FRAME canvas pacing. Ordinary libgui damage now uses checked
 attachments on scene-capable servers, preventing a rejected mapping from being
 followed by a commit of a stale slot. Attachment is deferred out of flip() to
 avoid nested synchronous waits inside event dispatch.
+
+On scene-capable servers gui_resize() prepares the new canvas locally; its
+attachment is checked at the next damage request. An attachment failure is
+therefore returned from damage instead of resize. Older servers retain the
+legacy asynchronous path.
