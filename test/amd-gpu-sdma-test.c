@@ -65,6 +65,25 @@ int main(void){
     g.gart.frozen=0;
     amd_sdma_release(&g);
     CHECK(!allocated && !g.gart.bound && !g.sdma_test.prepared);
+    /* BOs round to pages and return only addresses in their own mapping. */
+    amd_bo_t bo={0};
+    uint64_t va=0;
+    CHECK(amd_bo_alloc(&g,&bo,AMD_SDMA_TEST_BYTES-1,8192,0)==0);
+    CHECK(bo.size==AMD_SDMA_TEST_BYTES && bo.offset==8192 && !bo.writable);
+    CHECK(amd_bo_gpu_address(&g,&bo,bo.size-4,4,&va)==0 &&
+          va==g.gart_plan.start+bo.offset+bo.size-4);
+    CHECK(amd_bo_gpu_address(&g,&bo,bo.size-4,5,&va)<0);
+    CHECK(amd_bo_gpu_address(&g,&bo,~(uint64_t)0,4,&va)<0);
+    CHECK(amd_bo_alloc(&g,&bo,AMD_SDMA_TEST_BYTES,4096,1)<0);
+    g.gart.frozen=1;
+    CHECK(amd_bo_release(&g,&bo)<0 && allocated && !g.hw_unsafe);
+    g.gart.frozen=0;
+    CHECK(amd_bo_release(&g,&bo)==0 && !allocated && !g.gart.bound);
+    CHECK(amd_bo_release(&g,&bo)==0);
+    CHECK(amd_bo_alloc(&g,&bo,AMD_SDMA_TEST_BYTES,4096,1)==0);
+    ptes[bo.offset/AMD_GPU_PAGE+1]=0;
+    CHECK(amd_bo_release(&g,&bo)<0 && g.hw_unsafe && allocated);
+    CHECK(bo.cpu && g.gart.bound==4);
     uint8_t fw[80]={0};
     put32(fw,sizeof(fw));put32(fw+4,48);put32(fw+8,1);
     put32(fw+12,4);put32(fw+16,123);put32(fw+20,32);put32(fw+24,48);

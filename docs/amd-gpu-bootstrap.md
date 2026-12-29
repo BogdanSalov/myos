@@ -398,3 +398,35 @@ simulated successful execution and timeout/data failure. Neither mock
 fences nor register programming prove physical GPU execution.
 Reference: Linux v6.12 atomfirmware.h, atombios.h, amdgpu_atomfirmware.c,
 sdma_v4_0.c and sdma0_4_0 register definitions.
+
+## System-memory buffer objects, HDP and SMU12
+
+The internal boot-owned BO API owns a coherent allocation, a GPU virtual
+range reservation and the exact GART entries. Allocation rounds the
+requested size to pages, checks bounds and rolls back partial failure.
+Release validates the VM reservation and all expected PTEs before
+unbinding/freeing. Frozen tables cannot be edited; inconsistent ownership
+quarantines the GPU and retains the memory. GPU address queries check
+the object's full mapping and requested subrange. The GART scratch test
+and SDMA test job use this API. This is not yet a runtime BO handle
+manager, per-process GPUVM, VRAM BO or a user-facing mapping API.
+
+HDP v4 discovery reads the nonsurface base, host path and miscellaneous
+control. It reports whether the posted base agrees with GMC and whether
+flush invalidates the cache. It does not reprogram shared framebuffer
+mapping or enable a new cache policy. Coherent system-memory BOs do not
+establish correctness of CPU access to VRAM; HDP flush/invalidate and
+platform DMA/IOMMU ownership still need hardware validation.
+
+`amdgpu_hw=smu-query` is an independent explicit experiment, not
+requiring amdgpu_prepare. It uses the SMU12 MP1 mailbox to request firmware
+version and driver-interface version. A non-success initial response
+refuses the command. The response is cleared before publication and
+waited on using a bounded timer; errors and timeouts are distinguished,
+and repeated requests in the same boot are refused. The normal discovery
+only reads response state. No DPM, clock, voltage, fan or thermal
+configuration is changed. A successful response does not give ownership
+of firmware-managed VRAM or TMR. Experimental MMIO remains unverified
+on physical Lucienne; use a normal boot entry if needed.
+Reference: Linux v6.12 hdp_v4_0.c, hdp_4_0_offset.h, renoir_ppt.c,
+smu_v12_0_ppsmc.h and mp_12_0_0_offset.h.
