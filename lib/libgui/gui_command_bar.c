@@ -1,3 +1,4 @@
+#include <gui_icon_resource.h>
 #include <gui_components.h>
 #include <input.h>
 #include <gui_text.h>
@@ -22,7 +23,7 @@ static int span(const gui_command_bar_t *s,int i) {
     int w=gui_text_width(label(s,i,buf,sizeof(buf)),1);
     if(w<0) w=0;
     if(w>240) w=240;
-    return w+(s->items[i].symbol>=0?38:22);
+    return w+((s->items[i].icon_name || s->items[i].symbol>=0)?46:22);
 }
 static gui_rect_t item_box(const gui_command_bar_t *s,gui_rect_t b,int offset,int n) {
     return s->vertical ? (gui_rect_t){b.x+4,b.y+offset,b.w-8,n-2} :
@@ -71,9 +72,11 @@ static void paint(gui_widget_t *w,gui_renderer_t *r,gui_rect_t b,unsigned state)
         if(selected && s->vertical)
             gui_render_rounded_fill(r,(gui_rect_t){q.x+2,q.y+5,3,q.h-10},1,s->accent);
         int x=q.x+10, size=q.h<20?q.h:20;
-        if(it->symbol>=0 && size>=8 && q.w>=size) {
+        if((it->icon_name || it->symbol>=0) && size>=8 && q.w>=size) {
             int ix=s->icon_only?q.x+(q.w-size)/2:x;
-            gui_symbol_draw(r,(gui_symbol_t)it->symbol,ix,q.y+(q.h-size)/2,size,fg);
+            if(it->icon_name)
+                gui_icon_draw_named(r,it->icon_name,(gui_rect_t){ix,q.y+(q.h-size)/2,size,size},fg);
+            else gui_symbol_draw(r,(gui_symbol_t)it->symbol,ix,q.y+(q.h-size)/2,size,fg);
             x+=size+8;
         }
         if(!s->icon_only && q.w-(x-q.x)>8) {

@@ -137,6 +137,7 @@ typedef struct {
     int disabled; /* Drawn muted, ignores input. Invalidate after changing it. */
     int variant;
     uint32_t border;
+    const char *icon_name; /* borrowed theme resource name; NULL = no icon */
 } gui_button_t;
 
 void gui_button_init(gui_button_t *, gui_rect_t, const char *,
@@ -147,6 +148,7 @@ void gui_button_init(gui_button_t *, gui_rect_t, const char *,
 void gui_button_init_variant(gui_button_t *, gui_rect_t, const char *, int variant,
                              void (*activate)(void *), void *data);
 void gui_button_set_disabled(gui_button_t *, int disabled);
+void gui_button_set_icon(gui_button_t *, const char *name);
 #ifdef __cplusplus
 }
 #endif

@@ -46,6 +46,7 @@ void gui_style_progress(gui_widget_t *, const gui_palette_t *);
 typedef struct {
     int id, symbol;
     const char *label;
+    const char *icon_name; /* borrowed resource name, takes precedence over symbol */
 } gui_command_item_t;
 typedef struct {
     gui_widget_t widget;

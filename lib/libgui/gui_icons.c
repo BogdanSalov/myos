@@ -1,3 +1,4 @@
+#include <gui_icon_resource.h>
 #include <gui_icons.h>
 #include <gui_text.h>
 #include <input.h>
@@ -22,17 +23,12 @@ static void icon_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         gui_render_image(renderer, (gui_rect_t){x, y, PICTURE, PICTURE}, icon->image,
                          icon->image_width,
                          (gui_rect_t){0, 0, icon->image_width, icon->image_height});
-    } else if(icon->kind == GUI_ICON_FOLDER) {
-        gui_render_fill(renderer, (gui_rect_t){x, y, 14, 9}, 0xEAC275);
-        gui_render_fill(renderer, (gui_rect_t){x, y + 6, 32, 24}, 0xDFA94F);
-    } else if(icon->kind == GUI_ICON_SHORTCUT) {
-        gui_render_fill(renderer, (gui_rect_t){x + 4, y, 24, 32}, 0x73A9F4);
-        gui_render_fill(renderer, (gui_rect_t){x, y + 20, 14, 12}, 0x20395C);
-        gui_render_text(renderer, x + 3, y + 20, 10, ">", 0xFFFFFF, 1);
     } else {
-        gui_render_fill(renderer, (gui_rect_t){x + 4, y, 24, 32}, 0xD4DFEF);
-        gui_render_fill(renderer, (gui_rect_t){x + 9, y + 10, 14, 2}, 0x7086A7);
-        gui_render_fill(renderer, (gui_rect_t){x + 9, y + 16, 14, 2}, 0x7086A7);
+        const char *name=icon->icon_name?icon->icon_name:
+            icon->kind==GUI_ICON_FOLDER?"folder":icon->kind==GUI_ICON_SHORTCUT?"external-link":"file";
+        gui_rect_t dst={x,y,PICTURE,PICTURE};
+        if(gui_icon_draw_named(renderer,name,dst,icon->foreground)<0 && strcmp(name,"file"))
+            gui_icon_draw_named(renderer,"file",dst,icon->foreground);
     }
     if(!icon->label || !*icon->label || r.w <= 16) return;
     /* A pill as wide as the label, centered; long labels end in "...". */
@@ -49,6 +45,11 @@ void gui_icon_init(gui_icon_t *icon, const char *label, int kind, void *data) {
                         .foreground = 0xF0F4FA, .label_background = 0x1A2433,
                         .selection = 0x315788, .data = data};
     gui_widget_init(&icon->widget, &ops, (gui_rect_t){0});
+}
+
+void gui_icon_set_name(gui_icon_t *icon,const char *name) {
+    icon->icon_name=name;
+    gui_widget_invalidate(&icon->widget);
 }
 
 int gui_icon_grid_columns(const gui_icon_grid_t *grid) {
