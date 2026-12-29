@@ -9,7 +9,7 @@ enum aml_status {
     AML_NOT_FOUND = -3, AML_TYPE = -4, AML_LIMIT = -5,
     AML_NO_MEMORY = -6, AML_DUPLICATE = -7, AML_IO = -8, AML_BOUNDS = -9
 };
-enum aml_type { AML_UNINITIALIZED = -1, AML_INTEGER, AML_STRING, AML_BUFFER, AML_PACKAGE };
+enum aml_type { AML_UNINITIALIZED = -1, AML_INTEGER, AML_STRING, AML_BUFFER, AML_PACKAGE, AML_VOID };
 struct aml_value {
     enum aml_type type;
     uint64_t integer;
@@ -17,6 +17,12 @@ struct aml_value {
     size_t length;
     const char *scope; /* permanent namespace path for package evaluation */
 };
+#define AML_NAME_MAX 96
+/* Immutable namespace enumeration after loading; callback may evaluate objects. */
+typedef int (*aml_device_fn)(const char *path, void *context);
+int aml_walk_devices(aml_device_fn fn, void *context);
+int aml_child_path(const char *device, const char *name, char *out);
+int aml_has_object(const char *path);
 void aml_reset(unsigned revision);
 int aml_load(const uint8_t *code, size_t length);
 unsigned aml_node_count(void);
@@ -29,11 +35,19 @@ int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
  * I/O-capable evaluations that can touch the same hardware. */
 struct aml_region_io {
     void *context;
+    unsigned allow_integer_store; /* caller serializes all mutable evaluations */
+    void (*notify)(void *context, const char *device, uint64_t value);
     int (*access)(void *context, const char *region, unsigned space,
                   uint64_t address, unsigned width, int write, uint64_t *value);
 };
 int aml_evaluate_io(const char *path, const uint64_t *args, unsigned nargs,
                     const struct aml_region_io *io, struct aml_value *result);
+/* Evaluate consecutive elements once; returns AML_OK on success.
+ * Missing trailing initializers or unsupported expressions fail explicitly. */
+int aml_package_values(const struct aml_value *package, unsigned count,
+                       const struct aml_region_io *io, struct aml_value *out);
+int aml_package_element(const struct aml_value *package, unsigned index,
+                        const struct aml_region_io *io, struct aml_value *result);
 int aml_package_integer(const struct aml_value *package, unsigned index,
                         uint64_t *result);
 /* Constant BufferSize only; data remains owned by the definition block. */

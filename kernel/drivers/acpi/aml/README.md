@@ -40,3 +40,23 @@ PCI interrupt routing and power transitions. Do not call _PTS/_WAK or enable
 hardware access until those facilities and platform tests are in place.
 
 Host test: CC=clang sh kernel/drivers/acpi/aml/tests/run.sh
+
+## Initial power supply integration
+
+Device enumeration distinguishes Device from Scope. The power driver uses
+_HID/_CID, _STA, _BIX/_BIF, _BST and _PSR; ECDT or simple _CRS binds one
+port-I/O EC (PNP0C09). EC access requires SCI_EN already set and rejects
+Global Lock sharing, unsupported region ownership, and timeouts.
+_REG and _Qxx execution may use explicitly enabled integer namespace stores.
+_OSI answers false rather than claiming Windows compatibility.
+Notify is deferred through the power cache. Experimental boot option
+acpi_ec_sci=1 allows a single legacy EC GPE with explicit level/low routing,
+only if all other fixed/GPE sources are disabled. No automatic SCI mode
+takeover, full GPE dispatcher, or broad _INI is performed.
+
+The system object reports cached MX_INFO_POWER_SUPPLIES. powerd polls and
+exposes a read-only service through libpower; shell shows battery percentage,
+AC state, estimated time and health. Profiles are recommendations only.
+Unknown data is represented explicitly. Dynamic packages, Index references,
+BankField/IndexField, full AML synchronization and broad firmware support
+remain unfinished. A rejected definition block is not partially executed.

@@ -103,13 +103,15 @@ int aml_field_access(struct aml_exec *e, struct aml_node *n, int write,
         return AML_NOT_FOUND;
     /* Only ordinary integer-addressed spaces; other protocols need distinct
      * transfer semantics, not a memory-like fallback. */
-    if(region->space > 2)
+    if(region->space > 3)
         return AML_UNSUPPORTED;
     uint64_t base, length;
     int rc = aml_region_bounds(region, &base, &length);
     if(rc)
         return rc;
     unsigned width = n->access <= 1 ? 1u : 1u << (n->access - 1);
+    if(region->space == 3 && width != 1)
+        return AML_UNSUPPORTED;
     unsigned unit_bits = width * 8;
     uint64_t end = n->bit_offset + n->bit_length;
     uint64_t first = n->bit_offset / unit_bits * width;

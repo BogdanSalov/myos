@@ -54,7 +54,9 @@ static int get_operand(struct aml_cursor *c, const char *scope, uint64_t *out) {
         struct aml_node *n = aml_find_node(path);
         if(!n || n->kind != AML_DATA)
             return AML_NOT_FOUND;
-        v = n->value;
+        if(n->value.type != AML_INTEGER)
+            return AML_TYPE;
+        v = aml_int(__atomic_load_n(&n->value.integer,__ATOMIC_ACQUIRE));
     } else if((rc = aml_literal(c, &v)))
         return rc;
     if(v.type != AML_INTEGER || c->p != c->end)

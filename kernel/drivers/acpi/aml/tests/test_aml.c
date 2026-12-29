@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <drivers/aml.h>
 
@@ -87,6 +88,41 @@ static void test_fields(void) {
     aml_reset(2);
     assert(!allocations);
 }
+static unsigned device_seen, notifications;
+static int see_device(const char *path, void *ctx) {
+    (void)ctx;
+    assert(!strcmp(path,"\\BAT0"));
+    ++device_seen;
+    return AML_OK;
+}
+static void test_notify(void *ctx, const char *path, uint64_t code) {
+    (void)ctx;
+    assert(!strcmp(path,"\\BAT0") && code==0x80);
+    ++notifications;
+}
+static void test_device(void) {
+    static const uint8_t code[] = {
+        0x5b,0x82,12,'B','A','T','0',0x08,'_','S','T','A',0x0a,0x1f,
+        0x08,'F','L','A','G',0,
+        0x14,12,'S','E','T','0',1,0x70,0x68,'F','L','A','G',
+        0x14,13,'N','O','T','0',0,0x86,'B','A','T','0',0x0a,0x80,
+        0x14,16,'O','S','I','0',0,0xa4,'_','O','S','I',0x0d,'X','Y','Z',0
+    };
+    struct aml_value v;
+    uint64_t arg=42;
+    struct aml_region_io io={.notify=test_notify,.allow_integer_store=1};
+    aml_reset(2);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    assert(aml_walk_devices(see_device,NULL)==AML_OK && device_seen==1);
+    assert(aml_evaluate("\\BAT0._STA",NULL,0,&v)==AML_OK && v.integer==0x1f);
+    assert(aml_evaluate("\\SET0",&arg,1,&v)==AML_UNSUPPORTED);
+    assert(aml_evaluate_io("\\SET0",&arg,1,&io,&v)==AML_OK && v.type==AML_VOID);
+    assert(aml_evaluate("\\FLAG",NULL,0,&v)==AML_OK && v.integer==42);
+    assert(aml_evaluate_io("\\NOT0",NULL,0,&io,&v)==AML_OK && notifications==1);
+    assert(aml_evaluate("\\OSI0",NULL,0,&v)==AML_OK && v.integer==0);
+    aml_reset(2);
+    assert(!allocations);
+}
 int main(void) {
     struct aml_value v;
     uint64_t x, args[] = {20,22};
@@ -136,6 +172,7 @@ int main(void) {
         assert(!allocations);
     }
     test_fields();
+    test_device();
     puts("AML subset tests passed");
     return 0;
 }

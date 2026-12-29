@@ -33,6 +33,7 @@ typedef struct {
 } shell_applet_t;
 
 extern const shell_applet_t shell_clock_applet;
+extern const shell_applet_t shell_battery_applet;
 extern const shell_applet_t shell_network_applet;
 extern const shell_applet_t shell_keyboard_applet;
 extern const shell_applet_t shell_volume_applet;

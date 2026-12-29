@@ -4,12 +4,12 @@
 #include <shared/string.h>
 #include <mm/kheap.h>
 
-#define AML_PATH 96
+#define AML_PATH AML_NAME_MAX
 #define AML_NODES 8192
 #define AML_DEPTH 8
 #define AML_BUDGET 10000
 struct aml_cursor { const uint8_t *p, *end; };
-enum aml_kind { AML_SCOPE, AML_DATA, AML_METHOD, AML_ALIAS, AML_OPAQUE, AML_REGION, AML_FIELD };
+enum aml_kind { AML_SCOPE, AML_DATA, AML_METHOD, AML_ALIAS, AML_OPAQUE, AML_REGION, AML_FIELD, AML_DEVICE };
 struct aml_node {
     struct aml_node *next;
     char path[AML_PATH];

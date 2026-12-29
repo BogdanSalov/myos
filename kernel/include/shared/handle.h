@@ -65,6 +65,7 @@ extern "C" {
 #define H_SIGNAL_MOUNTS         (1u << 9)   // system: MX_INFO_MOUNTS, a disk came or went
 // Not a state: set in the pending signals of a wait that ended with ECANCELED
 // because another thread closed (or moved, or replaced) that handle
+#define H_SIGNAL_POWER_CHANGED (1u << 10)   // cached power supplies changed
 #define H_SIGNAL_HANDLE_CLOSED  (1u << 23)
 #define H_SIGNAL_USER0          (1u << 24)
 #define H_SIGNAL_USER(n)        (H_SIGNAL_USER0 << (n))     // n 0-7

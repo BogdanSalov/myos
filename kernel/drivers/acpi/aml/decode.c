@@ -115,7 +115,8 @@ int aml_name(struct aml_cursor *c, const char *scope, char *path, int lookup) {
             int rc = append(candidate, first);
             if(rc)
                 return rc;
-            if(aml_find_node(candidate)) {
+            if(aml_find_node(candidate) || !strcmp(candidate, "\\_OSI") ||
+               !strcmp(candidate, "\\_REV") || !strcmp(candidate, "\\_OS_")) {
                 strcpy(path, candidate);
                 return AML_OK;
             }

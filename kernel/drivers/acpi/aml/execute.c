@@ -38,6 +38,13 @@ static int target(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
         struct aml_node *n = aml_find_node(path);
         if((rc = resolve_alias(&n)))
             return rc;
+        if(n->kind == AML_DATA && e->io && e->io->allow_integer_store) {
+            if(n->value.type != AML_INTEGER || v->type != AML_INTEGER)
+                return AML_TYPE;
+            /* Publish a whole aligned integer; type and lifetime are immutable. */
+            __atomic_store_n(&n->value.integer,v->integer & aml_mask,__ATOMIC_RELEASE);
+            return AML_OK;
+        }
         if(n->kind == AML_FIELD) {
             struct aml_value copy = *v;
             return aml_field_access(e, n, 1, &copy);
@@ -93,6 +100,25 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
         --c->p;
         if((rc = aml_name(c, f->scope, path, 1)))
             return rc;
+        if(!strcmp(path, "\\_OSI")) {
+            struct aml_value query;
+            if((rc = aml_term(e, f, c, &query)))
+                return rc;
+            if(query.type != AML_STRING)
+                return AML_TYPE;
+            /* Do not claim Windows or optional ACPI feature compatibility. */
+            *v = aml_int(0);
+            return AML_OK;
+        }
+        if(!strcmp(path, "\\_REV")) {
+            *v = aml_int(2);
+            return AML_OK;
+        }
+        if(!strcmp(path, "\\_OS_")) {
+            static const uint8_t os[] = "MyOS";
+            *v = (struct aml_value){ .type = AML_STRING, .data = os, .length = 4 };
+            return AML_OK;
+        }
         struct aml_node *n = aml_find_node(path);
         if((rc = resolve_alias(&n)))
             return rc;
@@ -102,6 +128,24 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
             if((rc = aml_term(e, f, c, &args[i])))
                 return rc;
         return aml_eval_node(e, n, args, nargs, v);
+    }
+    if(op == 0x86) { /* Notify */
+        char path[AML_PATH];
+        if((rc = aml_name(c, f->scope, path, 1)))
+            return rc;
+        struct aml_node *n = aml_find_node(path);
+        if((rc = resolve_alias(&n)))
+            return rc;
+        if(n->kind != AML_DEVICE)
+            return AML_TYPE;
+        uint64_t code;
+        if((rc = integer_term(e, f, c, &code)))
+            return rc;
+        if(!e->io || !e->io->notify)
+            return AML_UNSUPPORTED;
+        e->io->notify(e->io->context, n->path, code);
+        *v = (struct aml_value){ .type = AML_VOID };
+        return AML_OK;
     }
     if(op == 0x70) { /* Store */
         if((rc = aml_term(e, f, c, v)))
@@ -299,7 +343,10 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
     if(n->kind == AML_DATA) {
         if(nargs)
             return AML_TYPE;
-        *v = n->value;
+        if(n->value.type == AML_INTEGER)
+            *v = aml_int(__atomic_load_n(&n->value.integer,__ATOMIC_ACQUIRE));
+        else
+            *v = n->value;
         return AML_OK;
     }
     if(n->kind == AML_FIELD)
@@ -328,7 +375,7 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
     enum flow flow;
     rc = run(e, f, &c, 0, &flow, v);
     if(!rc && flow != FLOW_RETURN)
-        rc = AML_TYPE; /* no implicit return value */
+        *v = (struct aml_value){ .type = AML_VOID };
     kfree(f);
     --e->depth;
     return rc;
@@ -350,16 +397,17 @@ int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
     return aml_evaluate_io(path, args, nargs, NULL, result);
 }
 
-int aml_package_integer(const struct aml_value *package, unsigned index,
-                        uint64_t *result) {
+static int package_read(const struct aml_value *package, unsigned count,
+                        const struct aml_region_io *io, struct aml_value *result,
+                        int last_only) {
     if(!package || !result || package->type != AML_PACKAGE ||
        !package->data || !package->length || !package->scope)
         return AML_TYPE;
     struct aml_cursor c = {package->data, package->data + package->length};
-    unsigned count = *c.p++;
-    if(index >= count)
+    unsigned elements = *c.p++;
+    if(!count || count > elements)
         return AML_NOT_FOUND;
-    struct aml_exec e = { .budget = AML_BUDGET };
+    struct aml_exec e = { .budget = AML_BUDGET, .io = io };
     struct aml_frame *f = kmalloc(sizeof(*f));
     if(!f)
         return AML_NO_MEMORY;
@@ -370,22 +418,38 @@ int aml_package_integer(const struct aml_value *package, unsigned index,
     for(unsigned i = 0; i < 7; ++i)
         f->args[i].type = AML_UNINITIALIZED;
     int rc = AML_OK;
-    struct aml_value v;
-    for(unsigned i = 0; i <= index; ++i) {
+    for(unsigned i = 0; i < count; ++i) {
         if(c.p == c.end) {
-            rc = AML_NOT_FOUND; /* uninitialized package element */
+            rc = AML_NOT_FOUND;
             break;
         }
-        rc = aml_term(&e, f, &c, &v);
+        rc = aml_term(&e, f, &c, result + (last_only ? 0 : i));
         if(rc)
             break;
     }
-    if(!rc) {
-        if(v.type == AML_INTEGER)
-            *result = v.integer;
-        else
-            rc = AML_TYPE;
-    }
     kfree(f);
     return rc;
+}
+int aml_package_values(const struct aml_value *package, unsigned count,
+                       const struct aml_region_io *io, struct aml_value *out) {
+    return package_read(package,count,io,out,0);
+}
+int aml_package_element(const struct aml_value *package, unsigned index,
+                        const struct aml_region_io *io, struct aml_value *result) {
+    if(index >= 255)
+        return AML_NOT_FOUND;
+    return package_read(package,index+1,io,result,1);
+}
+int aml_package_integer(const struct aml_value *package, unsigned index,
+                        uint64_t *result) {
+    if(!result)
+        return AML_BAD_CODE;
+    struct aml_value v;
+    int rc = aml_package_element(package, index, NULL, &v);
+    if(rc)
+        return rc;
+    if(v.type != AML_INTEGER)
+        return AML_TYPE;
+    *result = v.integer;
+    return AML_OK;
 }

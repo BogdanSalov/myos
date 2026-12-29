@@ -46,9 +46,9 @@ static int load_terms(struct aml_cursor *c, const char *scope, unsigned depth) {
             }
             n = aml_find_node(path);
             if(n) {
-                if(op != 0x10 || n->kind != AML_SCOPE)
+                if(op != 0x10 || (n->kind != AML_SCOPE && n->kind != AML_DEVICE))
                     return AML_DUPLICATE;
-            } else if((rc = aml_add(path, AML_SCOPE, &n)))
+            } else if((rc = aml_add(path, op == 0x5b && ext == 0x82 ? AML_DEVICE : AML_SCOPE, &n)))
                 return rc;
             if((rc = load_terms(&body, n->path, depth + 1)))
                 return rc;

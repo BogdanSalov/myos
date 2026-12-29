@@ -6,6 +6,7 @@ on:
       - test/copilot-write-access
       - feature/compositor-scene-v2
       - drivers/amd-gpu-bootstrap
+      - acpi/aml-interpreter
   workflow_dispatch:
 
 permissions:

@@ -89,6 +89,7 @@ typedef int64_t  mx_duration_t;  // a time span, nanoseconds
 #define MX_SIGNAL_MOUNTS        (1u << 9)   // system: a disk came or went (MX_INFO_MOUNTS)
 // Not a state: in the pending signals of a wait that ended with
 // MX_ERR_CANCELED because another thread closed, moved or replaced the handle
+#define MX_SIGNAL_POWER_CHANGED (1u << 10)
 #define MX_SIGNAL_HANDLE_CLOSED (1u << 23)
 #define MX_SIGNAL_USER0         (1u << 24)
 #define MX_SIGNAL_USER(n)       (MX_SIGNAL_USER0 << (n))    // n 0-7

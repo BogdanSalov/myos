@@ -4,11 +4,17 @@ on:
     paths:
       - 'kernel/drivers/acpi/**'
       - 'kernel/include/drivers/aml.h'
+      - 'kernel/include/shared/object_info.h'
+      - 'system/services/powerd/**'
+      - 'lib/libpower/**'
       - '.github/workflows/acpi-aml.yml'
   pull_request:
     paths:
       - 'kernel/drivers/acpi/**'
       - 'kernel/include/drivers/aml.h'
+      - 'kernel/include/shared/object_info.h'
+      - 'system/services/powerd/**'
+      - 'lib/libpower/**'
       - '.github/workflows/acpi-aml.yml'
 jobs:
   aml-host:
@@ -16,3 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: CC=clang sh kernel/drivers/acpi/aml/tests/run.sh
+
+      - name: Test power policy
+        run: |
+          clang -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I lib/libpower/include -I lib/libsys/include -I kernel/include/shared \
+            system/services/powerd/policy.c system/services/powerd/tests/test_policy.c -o /tmp/power-policy
+          /tmp/power-policy
