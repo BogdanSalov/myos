@@ -130,7 +130,7 @@ gui_rect_t window_frame(const window_t *w) {
 }
 
 int window_box_x(const window_t *w, int n) {
-    return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
+    return w->x+w->w-CLOSE_W-BUTTON_MARGIN-n*(CLOSE_W+BUTTON_GAP);
 }
 
 int window_boxes(const window_t *w) {
@@ -204,7 +204,8 @@ int window_at(int x, int y, int *part) {
             else if(y < w->y && y >= w->y - TITLE_H) {
                 *part = AT_TITLE;
                 for(int n = 0; n < window_boxes(w); n++)
-                    if(x >= window_box_x(w, n) && x < window_box_x(w, n) + CLOSE_W)
+                    if(x >= window_box_x(w,n) && x < window_box_x(w,n)+CLOSE_W &&
+                       y >= w->y-TITLE_H+BUTTON_Y && y < w->y-TITLE_H+BUTTON_Y+CLOSE_W)
                         *part = n == 0 ? AT_CLOSE : n == 1 && window_resizable(w) ? AT_MAX : AT_MIN;
             } else
                 *part = AT_FRAME;

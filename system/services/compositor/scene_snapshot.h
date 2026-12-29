@@ -4,6 +4,7 @@
 #include <gui.h>
 #include "scene_graph.h"
 #include "render_image.h"
+#include "decoration.h"
 
 /* Renderer-facing frame data, no window_t or desktop policy dependency.
  * Images are frame-local IDs. Native or host storage is supplied separately
@@ -27,7 +28,8 @@ typedef struct {
         int enabled, active, resizable, maximized, tiled, boxes;
         gui_rect_t frame;
         char title[GUI_TITLE_LEN];
-        int title_right, box_x[3];
+        int title_right, box_x[3],hover_button;
+        decoration_style_t style;
     } decoration;
     int cover_count;
     span_t cover[GUI_SURFACE_REGIONS_MAX]; // extra opaque coverage, not a blit flag

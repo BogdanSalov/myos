@@ -157,7 +157,9 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
         n->decoration.boxes=window_boxes(w);
         n->decoration.frame=window_frame(w);
         memcpy(n->decoration.title,w->title,sizeof(n->decoration.title));
-        n->decoration.title_right=window_box_x(w,n->decoration.boxes-1)-3;
+        n->decoration.title_right=n->decoration.boxes?window_box_x(w,n->decoration.boxes-1)-5:w->x+w->w-5;
+        n->decoration.hover_button=-1;
+        n->decoration.style=decoration_style(n->decoration.active,w->maximized || w->tiled);
         for(int k=0;k<n->decoration.boxes;k++)
             n->decoration.box_x[k]=window_box_x(w,k);
     }
@@ -177,6 +179,15 @@ int scene_collect(scene_node_t out[MAX_SCENE_NODES]) {
     int count=0;
     for(int layer=0;layer<=LAYER_COUNT;layer++)
         collect_node(layers[layer],out,&count,layer,0);
+    if(input.grab<0 && input.drag<0 && input.sizing<0) {
+        int part,hover=window_at(input.x,input.y,&part);
+        if(hover>=0 && (part==AT_CLOSE || part==AT_MAX || part==AT_MIN))
+            for(int n=0;n<count;n++) if(out[n].index==hover && out[n].decoration.enabled) {
+                out[n].decoration.hover_button=part==AT_CLOSE?0:part==AT_MAX?1:
+                    (out[n].decoration.resizable?2:1);
+                break;
+            }
+    }
     return count;
 }
 

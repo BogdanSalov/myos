@@ -10,7 +10,7 @@ includes+=(-idirafter kernel/include/shared)
 "${CC:-clang}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
     "${includes[@]}" test/gui-damage-test.c \
-    system/services/compositor/{damage,policy,render,render_frontend,render_pipeline,render_graph,render_resource,request,resize,scene,scene_graph,scene_tree,scene_geometry,affine,animation,surface_sampling,surface_regions,viewport,window,snap,output,display_framebuffer,display_headless,buffer_budget,client_storage}.c \
+    system/services/compositor/{damage,decoration,policy,render,render_frontend,render_pipeline,render_graph,render_resource,request,resize,scene,scene_graph,scene_tree,scene_geometry,affine,animation,surface_sampling,surface_regions,viewport,window,snap,output,display_framebuffer,display_headless,buffer_budget,client_storage}.c \
     lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/scene"
 "$tmp/scene"
 "${CC:-clang}" -std=gnu99 -fno-builtin "${includes[@]}" -fsyntax-only lib/libgui/gui.c

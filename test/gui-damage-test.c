@@ -540,6 +540,33 @@ static int random_steps(int steps) {
     return 0;
 }
 
+static int decoration_visual(void) {
+    window_t *w=&desk.win[1];
+    int bx=window_box_x(w,0),by=w->y-TITLE_H+BUTTON_Y,part;
+    input.x=380; input.y=160;
+    policy_focus(1); damage_all(); render_compose();
+    decoration_style_t active=decoration_style(1,0);
+    if(front[(by+5)*W+bx+19]!=active.button ||
+       front[(w->y-1)*W+w->x+11]!=active.accent ||
+       front[w->y*W+w->x+w->w+BORDER+2]==bg[w->y*W+w->x+w->w+BORDER+2])
+        return __LINE__;
+    if(window_at(bx+5,by+5,&part)!=1 || part!=AT_CLOSE ||
+       window_at(bx+5,w->y-1,&part)!=1 || part!=AT_TITLE) return __LINE__;
+    damage_pointer(input.x,input.y); input.x=bx+5; input.y=by+5;
+    damage_pointer(input.x,input.y);
+    if(!matches_full() || front[(by+5)*W+bx+19]!=active.close_hover) return __LINE__;
+    damage_pointer(input.x,input.y); input.x=380; input.y=160;
+    damage_pointer(input.x,input.y);
+    if(!matches_full() || front[(by+5)*W+bx+19]!=active.button) return __LINE__;
+    policy_focus(-1);
+    if(!matches_full() || front[(by+5)*W+bx+19]!=decoration_style(0,0).button)
+        return __LINE__;
+    if(decoration_style(1,1).shadow_alpha || decoration_style(1,1).radius ||
+       decoration_shadow_alpha(0,0,104)<=decoration_shadow_alpha(8,0,104) ||
+       decoration_shadow_alpha(SHADOW_RADIUS,0,104)) return __LINE__;
+    return 0;
+}
+
 static int edge_resize(void) {
     window_t *w=&desk.win[1];
     window_t old=*w;
@@ -1109,6 +1136,8 @@ int main(void) {
         if(line) { fprintf(stderr,"fixed_scene failed at line %d\n",line); return 1; }
     }
     options.scene = 1;
+    int visual_decor=decoration_visual();
+    if(visual_decor) { fprintf(stderr,"decoration visual failed at line %d\n",visual_decor); return 1; }
     int resize=edge_resize();
     if(resize) { fprintf(stderr,"edge resize failed at line %d\n",resize); return 1; }
     int tile = tiling();

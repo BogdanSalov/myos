@@ -299,3 +299,13 @@ application-initiated resizing can resume.
 Composition also invalidates the current pointer footprint when any damage
 is pending: a geometry or stacking change can alter its resize shape without
 mouse motion.
+
+## Server decoration theme
+Shared decoration metrics and style values are in decoration.h/c. The title
+bar is 32 pixels high, borders are 3 pixels, and controls are 24-pixel rounded
+buttons with precise hit rectangles and hover feedback. Focus changes the
+palette and accent. A bounded translucent shadow falls off quadratically
+outside the frame; maximized/tiled windows omit it and use square corners.
+Top corners are rounded within decorations only, preserving rectangular
+client content and culling. Damage includes all shadow edges and the entire
+hover button footprint. Theme state travels in the renderer-facing snapshot.

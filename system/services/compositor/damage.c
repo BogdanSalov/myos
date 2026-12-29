@@ -35,7 +35,7 @@ void damage_rect(int x, int y, int w, int h) {
 }
 
 void damage_frame_of(int x, int y, int w, int h) {
-    add((int64_t) x - BORDER, (int64_t) y - TITLE_H - BORDER,
+    add((int64_t) x - BORDER - SHADOW_OFFSET, (int64_t) y - TITLE_H - BORDER - SHADOW_OFFSET,
         (int64_t) x + w + BORDER + SHADOW_OFFSET, (int64_t) y + h + BORDER + SHADOW_OFFSET);
 }
 
@@ -113,7 +113,8 @@ void damage_contents(int i, gui_rect_t r) {
 }
 
 void damage_pointer(int x, int y) {
-    damage_rect(x - 11, y - 11, 25, 29);
+    /* Also cover the whole hovered title button, not just the pointer. */
+    damage_rect(x - CLOSE_W - 2, y - CLOSE_W - 2, 2*CLOSE_W+5, 2*CLOSE_W+5);
 }
 
 int damage_is_full(void) {

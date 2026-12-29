@@ -10,7 +10,6 @@
 #include "render_device.h"
 #include "render_resource.h"
 
-#define RESIZE_MARK 0x404040
 
 // The part of the screen being drawn (on: not all of it)
 static struct {
@@ -85,7 +84,7 @@ static void title(int x, int bar_y, const char *s, uint32_t rgb, uint32_t backgr
     gui_canvas_clip_reset(&title_canvas);
     gui_canvas_clip_push(&title_canvas, x0, y0 - bar_y, x1 - x0, y1 - y0);
     gui_canvas_fill(&title_canvas, x0, y0 - bar_y, x1 - x0, y1 - y0, background);
-    if(!title_draw(&title_canvas, x, TITLE_H - 6, s, rgb))
+    if(!title_draw(&title_canvas, x, TITLE_H - 10, s, rgb))
         return;
     for(int y = y0; y < y1; y++)
         gui_fb_copy(&screen.fb, screen.fast32,
@@ -213,49 +212,92 @@ static void draw_surface(const scene_node_t *n,const uint32_t *src,span_t area) 
     }
 }
 
+/* Shadow pixels are outside the frame, including for translucent windows.
+ * A bounded quadratic falloff avoids temporary full-screen blur buffers. */
+static void shadow(gui_rect_t f,int strength) {
+    if(!strength) return;
+    int x0=clamp_int((int64_t)f.x-SHADOW_RADIUS,0,SCREEN_W);
+    int x1=clamp_int((int64_t)f.x+f.w+SHADOW_RADIUS,0,SCREEN_W);
+    int y0=clamp_int((int64_t)f.y+SHADOW_Y-SHADOW_RADIUS,0,SCREEN_H);
+    int y1=clamp_int((int64_t)f.y+f.h+SHADOW_Y+SHADOW_RADIUS,0,SCREEN_H);
+    if(clip.on) {
+        if(x0<clip.x0)x0=clip.x0;
+        if(x1>clip.x1)x1=clip.x1;
+        if(y0<clip.y0)y0=clip.y0;
+        if(y1>clip.y1)y1=clip.y1;
+    }
+    if(x0>=x1 || y0>=y1) return;
+    for(int y=y0;y<y1;y++) {
+        int dy=y<f.y+SHADOW_Y?f.y+SHADOW_Y-y:
+            y>=f.y+f.h+SHADOW_Y?y-(f.y+f.h+SHADOW_Y-1):0;
+        for(int x=x0;x<x1;x++) {
+            if(y>=f.y && y<f.y+f.h && x>=f.x && x<f.x+f.w) {
+                x=f.x+f.w-1;
+                continue;
+            }
+            int dx=x<f.x?f.x-x:x>=f.x+f.w?x-(f.x+f.w-1):0;
+            unsigned alpha=decoration_shadow_alpha(dx,dy,strength);
+            if(!alpha) continue;
+            uint8_t *dst=target_at(x,y);
+            uint32_t old=gui_fb_read(&screen.fb,dst),rgb=0;
+            for(unsigned shift=0;shift<=16;shift+=8)
+                rgb|=((((old>>shift)&255)*(255-alpha)+127)/255)<<shift;
+            gui_fb_fill(&screen.fb,dst,1,gui_fb_pack(&screen.fb,rgb));
+        }
+    }
+}
+static void rounded_button(int x,int y,int w,int h,uint32_t rgb) {
+    int radius=5;
+    for(int row=0;row<h;row++) {
+        int edge=row<h/2?row:h-1-row;
+        int inset=decoration_inset(radius,edge);
+        rect(x+inset,y+row,w-2*inset,1,rgb);
+    }
+}
 static void draw_frame(const scene_node_t *node) {
     gui_rect_t f=node->decoration.frame;
-    int active=node->decoration.active;
+    const decoration_style_t *s=&node->decoration.style;
     int x=node->origin_x,y=node->origin_y,w=node->dst_w,h=node->dst_h;
-    uint32_t bar = active ? 0x3060A0 : 0x484848;
-    if(node->opaque) {
-        rect(f.x + SHADOW_OFFSET, f.y + SHADOW_OFFSET, f.w, f.h, 0x101418);
-        rect(f.x, f.y, f.w, f.h, active ? 0xE8E8E8 : 0x707070);
-    } else {
-        // Do not paint an opaque backing behind translucent client contents.
-        uint32_t border = active ? 0xE8E8E8 : 0x707070;
-        rect(f.x+SHADOW_OFFSET, f.y+f.h, f.w, SHADOW_OFFSET, 0x101418);
-        rect(f.x+f.w, f.y+SHADOW_OFFSET, SHADOW_OFFSET, f.h, 0x101418);
-        rect(f.x, f.y, f.w, TITLE_H+BORDER, border);
-        rect(f.x, y, BORDER, h, border);
-        rect(x+w, y, BORDER, h, border);
-        rect(f.x, y+h, f.w, BORDER, border);
-    }
-    rect(x, y - TITLE_H, w, TITLE_H, bar);
-    int boxes = node->decoration.boxes;
-    title(x + 6, y - TITLE_H, node->decoration.title, active ? 0xFFFFFF : 0xB0B0B0, bar,
-          node->decoration.title_right);
-    int by = y - TITLE_H + 3;
-    for(int n = 0; n < boxes; n++) {
-        int bx = node->decoration.box_x[n];
-        rect(bx, by, CLOSE_W, CLOSE_W, !active ? 0x606060 : n == 0 ? 0xC04040 : 0x4878B8);
-        if(n == 0) {
-            for(int d = 4; d < CLOSE_W - 4; d++) {      // an X
-                rect(bx + d, by + d, 2, 2, 0xFFFFFF);
-                rect(bx + CLOSE_W - 2 - d, by + d, 2, 2, 0xFFFFFF);
-            }
-        } else if(n == 1 && node->decoration.resizable) {      // a square, two when maximized
-            outline(bx + 4, by + 4, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);
-            if(node->decoration.maximized)
-                outline(bx + 6, by + 2, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);
-        } else
-            rect(bx + 4, by + CLOSE_W - 6, CLOSE_W - 8, 2, 0xFFFFFF);       // a line
-    }
-    if(node->decoration.resizable && !node->decoration.maximized && !node->decoration.tiled)            // marks of the resize corner
-        for(int d = 0; d < 3; d++) {
-            rect(f.x + f.w - BORDER - d * 4, f.y + f.h - BORDER, BORDER, BORDER, RESIZE_MARK);
-            rect(f.x + f.w - BORDER, f.y + f.h - BORDER - d * 4, BORDER, BORDER, RESIZE_MARK);
+    int radius=clamp_int(s->radius,0,f.w/2);
+    shadow(f,s->shadow_alpha);
+    /* Rounded top corners are entirely within server decorations. Do not
+     * round or fill client content: opaque culling and ARGB remain valid. */
+    for(int row=0;row<TITLE_H+BORDER;row++) {
+        int inset=decoration_inset(radius,row);
+        rect(f.x+inset,f.y+row,f.w-2*inset,1,s->border);
+        if(row>=BORDER) {
+            int inner=decoration_inset(radius>BORDER?radius-BORDER:0,row-BORDER);
+            rect(x+inner,f.y+row,w-2*inner,1,s->bar);
         }
+    }
+    rect(f.x,y,BORDER,h,s->border);
+    rect(x+w,y,BORDER,h,s->border);
+    rect(f.x,y+h,f.w,BORDER,s->border);
+    title(x+10,y-TITLE_H,node->decoration.title,s->text,s->bar,node->decoration.title_right);
+    if(w>20) rect(x+10,y-1,w-20,1,s->accent);
+    int by=y-TITLE_H+BUTTON_Y;
+    for(int n=0;n<node->decoration.boxes;n++) {
+        int bx=node->decoration.box_x[n];
+        uint32_t color=n==node->decoration.hover_button?(n==0?s->close_hover:s->button_hover):s->button;
+        rounded_button(bx,by,CLOSE_W,CLOSE_W,color);
+        uint32_t fg=n==0 && n==node->decoration.hover_button?0xffffff:s->text;
+        int cx=bx+CLOSE_W/2,cy=by+CLOSE_W/2;
+        if(n==0) {
+            for(int k=-4;k<=4;k++) {
+                rect(cx+k,cy+k,2,2,fg);
+                rect(cx-k,cy+k,2,2,fg);
+            }
+        } else if(n==1 && node->decoration.resizable) {
+            if(node->decoration.maximized || node->decoration.tiled) {
+                rect(cx-2,cy-6,9,1,fg); rect(cx+6,cy-6,1,9,fg);
+                rect(cx-6,cy-2,10,1,fg); rect(cx-6,cy+7,10,1,fg);
+                rect(cx-6,cy-2,1,10,fg); rect(cx+3,cy-2,1,10,fg);
+            } else {
+                rect(cx-5,cy-5,11,1,fg); rect(cx-5,cy+5,11,1,fg);
+                rect(cx-5,cy-5,1,11,fg); rect(cx+5,cy-5,1,11,fg);
+            }
+        } else rect(cx-5,cy+4,11,2,fg);
+    }
 }
 
 static void draw_node(const render_frame_t *f,const scene_node_t *node) {
@@ -274,7 +316,7 @@ static void draw_node(const render_frame_t *f,const scene_node_t *node) {
     const uint32_t *pixels=image->host_data;
     if(node->decoration.enabled) {
         gui_rect_t f = node->decoration.frame;
-        if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
+        if(!clip.on || (f.x-SHADOW_OFFSET < clip.x1 && f.y-SHADOW_OFFSET < clip.y1 &&
            f.x+f.w+SHADOW_OFFSET > clip.x0 && f.y+f.h+SHADOW_OFFSET > clip.y0))
             draw_frame(node);
     }

@@ -40,10 +40,7 @@
 #define CLIENT_WINDOWS  16      // windows of one ordinary client
 #define SHELL_WINDOWS   4       // places in the table only the shell gets
 #define MAX_START       8
-#define TITLE_H         24
-#define BORDER          2
-#define SHADOW_OFFSET   6
-#define CLOSE_W         18      // a box on the right of the title (close, maximize, minimize)
+#include "decoration.h"
 #define GRIP            20      // the resize corner: this far along the frame...
 #define GRIP_OUT        2       // ...and outside of it
 #define FRAME_MS        16      // at most one composition in this time
