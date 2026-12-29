@@ -789,13 +789,16 @@ static int snapshot_payload(void) {
     add(0,GUI_ROLE_WINDOW,10,10,8,8,pixels[0]);
     window_t *w=&desk.win[0];
     const scene_node_t *nodes;
-    if(scene_update(&nodes)!=1 || nodes[0].pixels!=pixels[0] ||
+    render_image_t image;
+    if(scene_update(&nodes)!=1 || scene_image(&nodes[0],&image) ||
+       image.host_data!=pixels[0] || image.slot!=0 || !nodes[0].image ||
        !nodes[0].node_id || !nodes[0].decoration.enabled) return __LINE__;
     sg_id id=nodes[0].node_id;
     uint32_t spans=nodes[0].count;
     w->buf[1]=(buffer_t){pixels[1],8,8}; w->front=1;
     w->filter=GUI_FILTER_LINEAR;
-    if(scene_update(&nodes)!=1 || nodes[0].pixels!=pixels[1] ||
+    if(scene_update(&nodes)!=1 || scene_image(&nodes[0],&image) ||
+       image.host_data!=pixels[1] || image.slot!=1 ||
        nodes[0].node_id!=id || nodes[0].count!=spans ||
        nodes[0].filter!=GUI_FILTER_LINEAR) return __LINE__;
     window_storage_close();

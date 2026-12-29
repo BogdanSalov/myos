@@ -10,11 +10,11 @@ static int center(int pos, int src, int dst) {
     return clamp_int(p,0,(src-1)*SUBPIXEL);
 }
 
-static uint32_t sample_linear(const scene_node_t *n, int sx, int sy) {
+static uint32_t sample_linear(const scene_node_t *n,const uint32_t *pixels,int sx,int sy) {
     int sw=n->source.w, sh=n->source.h;
     int ix=sx/SUBPIXEL, iy=sy/SUBPIXEL, fx=sx%SUBPIXEL, fy=sy%SUBPIXEL;
     int nx=ix+1<sw ? ix+1 : ix, ny=iy+1<sh ? iy+1 : iy;
-    const uint32_t *src=n->pixels+(size_t)n->source.y*n->stride+n->source.x;
+    const uint32_t *src=pixels+(size_t)n->source.y*n->stride+n->source.x;
     uint32_t p[4]={src[(size_t)iy*n->stride+ix],src[(size_t)iy*n->stride+nx],
                    src[(size_t)ny*n->stride+ix],src[(size_t)ny*n->stride+nx]};
     unsigned weight[4]={(SUBPIXEL-fx)*(SUBPIXEL-fy),fx*(SUBPIXEL-fy),
@@ -34,7 +34,7 @@ static uint32_t sample_linear(const scene_node_t *n, int sx, int sy) {
     return result;
 }
 
-uint32_t scene_sample_linear(const scene_node_t *n, int x, int y) {
+uint32_t scene_sample_linear(const scene_node_t *n,const uint32_t *pixels,int x,int y) {
     int u=x-n->origin_x, v=y-n->origin_y;
     int sw=n->source.w, sh=n->source.h, sx, sy;
     switch(n->transform) {
@@ -48,11 +48,11 @@ uint32_t scene_sample_linear(const scene_node_t *n, int x, int y) {
         default:
             sx=center(u,sw,n->dst_w); sy=center(v,sh,n->dst_h); break;
     }
-    return sample_linear(n,sx,sy);
+    return sample_linear(n,pixels,sx,sy);
 }
 
 /* u/v are inverse-mapped destination pixel centers in 16.16. */
-uint32_t scene_sample_affine(const scene_node_t *n, int64_t u, int64_t v) {
+uint32_t scene_sample_affine(const scene_node_t *n,const uint32_t *pixels,int64_t u,int64_t v) {
     int sw=n->source.w, sh=n->source.h;
     int64_t x,y;
     switch(n->transform) {
@@ -67,9 +67,9 @@ uint32_t scene_sample_affine(const scene_node_t *n, int64_t u, int64_t v) {
             x=u*sw/n->dst_w; y=v*sh/n->dst_h; break;
     }
     if(n->filter == GUI_FILTER_LINEAR)
-        return sample_linear(n,clamp_int(x/256-128,0,(sw-1)*256),
+        return sample_linear(n,pixels,clamp_int(x/256-128,0,(sw-1)*256),
                                  clamp_int(y/256-128,0,(sh-1)*256));
     int sx=clamp_int(x/GUI_AFFINE_ONE,0,sw-1)+n->source.x;
     int sy=clamp_int(y/GUI_AFFINE_ONE,0,sh-1)+n->source.y;
-    return n->pixels[(size_t)sy*n->stride+sx];
+    return pixels[(size_t)sy*n->stride+sx];
 }

@@ -1,6 +1,7 @@
 /* Window-policy adapter and geometry projection of the retained Scene Graph.
  * The graph is mutated at lifecycle/stacking changes, never rebuilt during
  * rendering. Layer groups are real graph nodes, not window objects. */
+#include <string.h>
 #include "compositor.h"
 
 static scene_graph_t graph;
@@ -144,7 +145,7 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
     *n = (scene_node_t){.kind=SG_SURFACE,.node_id=id,.index=i,.layer=layer,.order_pos=pos,
         .x=x0,.y=y0,.w=x1-x0,.h=y1-y0,.origin_x=ox,.origin_y=oy,
         .dst_w=dw,.dst_h=dh,.opaque=!w->affine_set && window_opaque(w),.source=source,
-        .pixels=w->buf[w->front].pixels,.stride=w->w,.argb=!!(w->flags & GUI_FLAG_ARGB),
+        .image=(render_image_id)i+1,.stride=w->w,.argb=!!(w->flags & GUI_FLAG_ARGB),
         .opacity=w->opacity_set?w->opacity:255,.transform=w->transform,.filter=w->filter,
         .affine_set=w->affine_set,.affine=w->affine};
     if(window_decorated(w)) {
@@ -155,7 +156,7 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
         n->decoration.tiled=w->tiled;
         n->decoration.boxes=window_boxes(w);
         n->decoration.frame=window_frame(w);
-        n->decoration.title=w->title;
+        memcpy(n->decoration.title,w->title,sizeof(n->decoration.title));
         n->decoration.title_right=window_box_x(w,n->decoration.boxes-1)-3;
         for(int k=0;k<n->decoration.boxes;k++)
             n->decoration.box_x[k]=window_box_x(w,k);
@@ -177,4 +178,20 @@ int scene_collect(scene_node_t out[MAX_SCENE_NODES]) {
     for(int layer=0;layer<=LAYER_COUNT;layer++)
         collect_node(layers[layer],out,&count,layer,0);
     return count;
+}
+
+int scene_image(const scene_node_t *n,render_image_t *out) {
+    if(!n || !out || n->kind!=SG_SURFACE || n->index<0 ||
+       n->index>=desk.capacity || n->image!=(render_image_id)n->index+1 ||
+       bindings[n->index]!=n->node_id) return -1;
+    const window_t *w=&desk.win[n->index];
+    if(!w->used || w->front<0 || w->front>=GUI_BUFFERS) return -1;
+    const buffer_t *b=&w->buf[w->front];
+    if(!b->pixels) return -1;
+    *out=(render_image_t){.id=n->image,.identity=n->node_id,
+        .slot=(uint32_t)w->front,.revision=w->serial,
+        .width=(uint32_t)b->w,.height=(uint32_t)b->h,.pitch=(uint32_t)b->w*4,
+        .format=n->argb?RENDER_ARGB8888:RENDER_XRGB8888,
+        .host_data=b->pixels,.vmo=b->has_vmo?b->vmo:MX_HANDLE_INVALID};
+    return 0;
 }

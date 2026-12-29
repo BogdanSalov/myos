@@ -3,10 +3,11 @@
 #include <stdint.h>
 #include <gui.h>
 #include "scene_graph.h"
+#include "render_image.h"
 
 /* Renderer-facing frame data, no window_t or desktop policy dependency.
- * Pixel storage and title strings are borrowed under the synchronous
- * compositor dispatch contract. GPU backends will need retained resources. */
+ * Images are frame-local IDs. Native or host storage is supplied separately
+ * through a device import descriptor. Titles are copied into the snapshot. */
 typedef struct {
     int x0, y0, x1, y1;
 } span_t;
@@ -19,13 +20,13 @@ typedef struct {
     int x, y, w, h;             // clipped destination bounds
     int origin_x, origin_y, dst_w, dst_h, opaque;
     gui_rect_t source;         // crop in buffer coordinates
-    const uint32_t *pixels;    // borrowed until the synchronous frame ends
+    render_image_id image;    // frame-local resource reference
     int stride, argb, opacity, transform, filter, affine_set;
     gui_affine_t affine;
     struct {
         int enabled, active, resizable, maximized, tiled, boxes;
         gui_rect_t frame;
-        const char *title;      // borrowed for this frame
+        char title[GUI_TITLE_LEN];
         int title_right, box_x[3];
     } decoration;
     int cover_count;

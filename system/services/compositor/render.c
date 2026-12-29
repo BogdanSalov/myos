@@ -158,9 +158,8 @@ static void draw_pointer(void) {
 }
 
 /* Blend straight alpha into the native framebuffer. XRGB ignores the high byte. */
-static void draw_surface(const scene_node_t *n, span_t area) {
+static void draw_surface(const scene_node_t *n,const uint32_t *src,span_t area) {
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
-    const uint32_t *src = n->pixels;
     if(!n->affine_set && n->opaque && !n->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
         blit(src + (size_t)(y0-n->origin_y+n->source.y)*n->stride + (x0-n->origin_x+n->source.x),
              x1-x0, y1-y0, n->stride, x0, y0, 0);
@@ -185,9 +184,9 @@ static void draw_surface(const scene_node_t *n, span_t area) {
             if(n->affine_set) {
                 int64_t u,v;
                 if(!affine_inverse(n,x,y,&u,&v)) continue;
-                a=scene_sample_affine(n,u,v);
+                a=scene_sample_affine(n,src,u,v);
             } else if(n->filter == GUI_FILTER_LINEAR)
-                a = scene_sample_linear(n, x, y);
+                a = scene_sample_linear(n,src,x,y);
             else {
                 int sx, sy;
                 scene_sample_nearest(n, x, y, &sx, &sy);
@@ -267,6 +266,9 @@ static void draw_node(const scene_node_t *node, int culled) {
         }
         return;
     }
+    render_image_t image;
+    if(scene_image(node,&image)) return;
+    const uint32_t *pixels=image.host_data;
     if(node->decoration.enabled) {
         gui_rect_t f = node->decoration.frame;
         if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
@@ -274,13 +276,13 @@ static void draw_node(const scene_node_t *node, int culled) {
             draw_frame(node);
     }
     if(!culled) {
-        draw_surface(node, (span_t){node->x,node->y,node->x+node->w,node->y+node->h});
+        draw_surface(node,pixels,(span_t){node->x,node->y,node->x+node->w,node->y+node->h});
         return;
     }
     if(!node->count) return;
     const span_t *s = scene_spans(node);
     for(uint32_t k = 0; k < node->count; k++)
-        draw_surface(node, s[k]);
+        draw_surface(node,pixels,s[k]);
 }
 
 /* Logical resources of the initial software pipeline. The DAG is compiled

@@ -110,6 +110,8 @@ void client_send_error(client_t *c, uint32_t err, uint32_t request, uint32_t win
 typedef struct {
     uint32_t *pixels;           // NULL: none
     int w, h;
+    mx_handle_t vmo;           // retained import handle
+    int has_vmo;
 } buffer_t;
 
 int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out);     // 0 or an errno
@@ -345,7 +347,8 @@ void damage_done(void);
 
 // Follows the windows; the nodes come in painting order. -1: out of memory
 int scene_update(const scene_node_t **nodes);
-int scene_collect(scene_node_t nodes[MAX_SCENE_NODES]); // painting order even without culling
+int scene_collect(scene_node_t nodes[MAX_SCENE_NODES]);
+int scene_image(const scene_node_t *node,render_image_t *out); // painting order even without culling
 int scene_has_children(void);
 /* Desktop adapter: structural changes only. Geometry/buffers are still
  * supplied by the surface adapter during projection. */
@@ -369,8 +372,8 @@ void animation_tick(unsigned long now, unsigned long interval);
 int animation_timeout(unsigned long now, int limit);
 int affine_bounds(const gui_affine_t *m, int dw, int dh, span_t *out);
 int affine_inverse(const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
-uint32_t scene_sample_affine(const scene_node_t *n, int64_t u, int64_t v);
-uint32_t scene_sample_linear(const scene_node_t *n, int x, int y);
+uint32_t scene_sample_affine(const scene_node_t *n,const uint32_t *pixels,int64_t u,int64_t v);
+uint32_t scene_sample_linear(const scene_node_t *n,const uint32_t *pixels,int x,int y);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
 

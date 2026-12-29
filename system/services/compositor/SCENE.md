@@ -237,3 +237,13 @@ Capture errors propagate through the existing GUI_ERROR response. Normal
 composition and the fullscreen CPU shortcut retain their existing behavior.
 No client protocol or libgui API changes are required. Resources are still
 CPU allocations; GPU fences and device-local storage are not implemented.
+
+## Device-independent image references
+Snapshots now contain frame-local image IDs and copied decoration titles,
+not CPU pixel pointers. The surface adapter supplies an import descriptor
+with format, pitch, graph identity, slot and commit revision. A mapped
+client buffer retains its restricted VMO handle until destruction; devices
+can upload from the host mapping or import the VMO when their driver supports
+it. CPU sampling takes its resolved image separately. A frame must complete
+before changing or destroying the borrowed sources; persistent device caches
+must not retain unowned VMO handles or treat serials as globally unique.

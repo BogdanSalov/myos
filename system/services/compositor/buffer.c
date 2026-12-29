@@ -21,15 +21,17 @@ int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out) {
         return -st;
     void *p;
     st = mx_vmo_map(vmo, NULL, 0, info.size, MX_VM_PERM_READ | (writable ? MX_VM_PERM_WRITE : 0), &p);
-    mx_handle_close(vmo);
-    if(st != MX_OK)
+    if(st != MX_OK) {
+        mx_handle_close(vmo);
         return -st;
-    *out = (buffer_t){ p, w, h };
+    }
+    *out = (buffer_t){.pixels=p,.w=w,.h=h,.vmo=vmo,.has_vmo=1};
     return 0;
 }
 
 void buffer_unmap(buffer_t *b) {
     if(b->pixels)
         munmap(b->pixels, (size_t) b->w * b->h * 4);
+    if(b->has_vmo) mx_handle_close(b->vmo);
     *b = (buffer_t){0};
 }
