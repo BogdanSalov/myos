@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Delayed, clipped tooltip overlay with no popup focus changes. */
 #include <gui_tooltip.h>
 #include <gui_text.h>
@@ -10,7 +11,7 @@ static void hide(gui_tooltip_t *t) {
 
 void gui_tooltip_init(gui_tooltip_t *t, gui_widgets_t *tree, uint32_t delay) {
     *t = (gui_tooltip_t){.tree = tree, .delay_ms = delay,
-        .background = 0x222B39, .foreground = 0xEDF2FA, .border = 0x46556B};
+        .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER_STRONG};
 }
 
 void gui_tooltip_set(gui_tooltip_t *t, gui_widget_t *w, const char *text) {

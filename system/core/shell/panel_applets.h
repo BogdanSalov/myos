@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #ifndef SHELL_PANEL_APPLETS_H
 #define SHELL_PANEL_APPLETS_H
 
@@ -5,11 +6,11 @@
 #include <gui_text.h>
 #include <libsys.h>
 
-#define SHELL_PANEL_BG     0x202838
-#define SHELL_PANEL_HOVER  0x34425A
-#define SHELL_PANEL_TEXT   0xEDF2FA
-#define SHELL_PANEL_MUTED  0x9BAAC0
-#define SHELL_PANEL_LINE   0x354258
+#define SHELL_PANEL_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define SHELL_PANEL_HOVER (gui_theme_default()->colors[GUI_COLOR_SELECTION])
+#define SHELL_PANEL_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define SHELL_PANEL_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define SHELL_PANEL_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
 
 typedef struct {
     int width;

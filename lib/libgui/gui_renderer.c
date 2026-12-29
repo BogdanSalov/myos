@@ -4,11 +4,24 @@
 #include <errno.h>
 #include <stdint.h>
 
+struct gui_frame_image {
+    struct gui_frame_image *next;
+    uint8_t pixels[];
+};
+static void release_images(gui_renderer_t *r) {
+    while(r->frame_images) {
+        struct gui_frame_image *p=r->frame_images;
+        r->frame_images=p->next;
+        free(p);
+    }
+}
+
 void gui_renderer_init(gui_renderer_t *renderer, const gui_renderer_ops_t *ops, void *target) {
     *renderer = (gui_renderer_t){.ops = ops, .target = target};
 }
 
 void gui_renderer_destroy(gui_renderer_t *renderer) {
+    release_images(renderer);
     free(renderer->commands);
     free(renderer->strings);
     *renderer = (gui_renderer_t){0};
@@ -17,6 +30,7 @@ void gui_renderer_destroy(gui_renderer_t *renderer) {
 int gui_renderer_begin(gui_renderer_t *renderer, gui_rect_t damage) {
     if(!renderer->ops || !renderer->ops->submit || renderer->drawing ||
        damage.w <= 0 || damage.h <= 0) return -1;
+    release_images(renderer);
     renderer->clip = renderer->damage = damage;
     renderer->count = renderer->strings_size = 0;
     renderer->failed = 0;
@@ -28,6 +42,7 @@ int gui_renderer_end(gui_renderer_t *renderer) {
     if(!renderer->drawing) return -1;
     renderer->drawing = 0;
     if(renderer->failed) {
+        release_images(renderer);
         errno = ENOMEM;
         return -1;
     }
@@ -36,7 +51,9 @@ int gui_renderer_end(gui_renderer_t *renderer) {
         .count = renderer->count, .strings = renderer->strings,
         .strings_size = renderer->strings_size,
     };
-    return renderer->ops->submit(renderer->target, &frame);
+    int result=renderer->ops->submit(renderer->target, &frame);
+    release_images(renderer);
+    return result;
 }
 
 gui_rect_t gui_render_intersect(gui_rect_t a, gui_rect_t b) {
@@ -145,7 +162,54 @@ void gui_render_image(gui_renderer_t *renderer, gui_rect_t dst, const uint8_t *r
     record_image(renderer, GUI_DRAW_IMAGE, dst, rgba, NULL, stride, source);
 }
 
+void gui_render_image_mask(gui_renderer_t *r, gui_rect_t dst, const uint8_t *rgba,
+                           uint32_t width, uint32_t height, uint32_t color) {
+    if(!r->drawing || r->failed || !rgba || !width || !height ||
+       width>512 || height>512 || !gui_render_intersect(r->clip,dst).w ||
+       !gui_render_intersect(r->damage,dst).w) return;
+    size_t count=(size_t)width*height;
+    struct gui_frame_image *p=malloc(sizeof(*p)+count*4);
+    if(!p) { r->failed=1; return; }
+    p->next=r->frame_images; r->frame_images=p;
+    for(size_t i=0;i<count;i++) {
+        p->pixels[i*4]=(uint8_t)(color>>16);
+        p->pixels[i*4+1]=(uint8_t)(color>>8);
+        p->pixels[i*4+2]=(uint8_t)color;
+        p->pixels[i*4+3]=rgba[i*4+3];
+    }
+    gui_render_image(r,dst,p->pixels,width,(gui_rect_t){0,0,(int)width,(int)height});
+}
+
 void gui_render_pixels(gui_renderer_t *renderer, gui_rect_t dst, const uint32_t *pixels,
                        uint32_t stride, gui_rect_t source) {
     record_image(renderer, GUI_DRAW_PIXELS, dst, NULL, pixels, stride, source);
+}
+
+/* Match compositor decoration coverage at integer pixel centers. */
+void gui_render_rounded_fill(gui_renderer_t *r, gui_rect_t b, int radius, uint32_t color) {
+    if(b.w <= 0 || b.h <= 0) return;
+    if(radius > 16) radius = 16;
+    if(radius > b.w / 2) radius = b.w / 2;
+    if(radius > b.h / 2) radius = b.h / 2;
+    if(radius <= 0) { gui_render_fill(r, b, color); return; }
+    for(int row = 0; row < radius; row++) {
+        int y = 2 * (radius - row) - 1, inset = 0;
+        while(inset < radius) {
+            int x = 2 * (radius - inset) - 1;
+            if(x*x + y*y <= 4*radius*radius) break;
+            inset++;
+        }
+        gui_render_fill(r, (gui_rect_t){b.x+inset,b.y+row,b.w-2*inset,1}, color);
+        gui_render_fill(r, (gui_rect_t){b.x+inset,b.y+b.h-1-row,b.w-2*inset,1}, color);
+    }
+    if(b.h > 2*radius)
+        gui_render_fill(r, (gui_rect_t){b.x,b.y+radius,b.w,b.h-2*radius}, color);
+}
+
+void gui_render_rounded_box(gui_renderer_t *r, gui_rect_t b, int radius,
+                            uint32_t background, uint32_t border) {
+    gui_render_rounded_fill(r, b, radius, border);
+    if(b.w > 2 && b.h > 2)
+        gui_render_rounded_fill(r, (gui_rect_t){b.x+1,b.y+1,b.w-2,b.h-2},
+                                radius > 0 ? radius-1 : 0, background);
 }

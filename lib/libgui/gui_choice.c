@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 /* Switch and segmented choice widgets. Public API: gui_controls.h. */
 #include <gui_controls.h>
 #include <input.h>
@@ -13,12 +15,12 @@ static void switch_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     int y = r.y + (r.h - h) / 2;
     uint32_t track = s->checked ? s->on : s->off;
     if(s->disabled) track = muted(track, s->off);
-    gui_render_fill(renderer, (gui_rect_t){r.x, y, w, h}, track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y, w, h}, h / 2, track);
     int size = h - 4;
     if(size > w - 4) size = w - 4;
     if(size > 0) {
         int x = r.x + (s->checked ? w - size - 2 : 2);
-        gui_render_fill(renderer, (gui_rect_t){x, y + (h - size) / 2, size, size},
+        gui_render_rounded_fill(renderer, (gui_rect_t){x, y + (h - size) / 2, size, size}, size / 2,
                         s->disabled ? muted(s->knob, track) : s->knob);
     }
     if(s->label && r.w > w + 8)
@@ -56,9 +58,10 @@ void gui_switch_init(gui_switch_t *s, gui_rect_t bounds, const char *label, int 
     static const gui_widget_ops_t ops = {.paint = switch_paint, .event = switch_event,
                                          .focusable = 1};
     *s = (gui_switch_t){.label = label, .checked = !!checked, .changed = changed, .data = data,
-                        .off = 0x3A4658, .on = 0x5A8FE0, .knob = 0xEDF2FA,
-                        .foreground = 0xEDF2FA, .focus = 0x9AA9BC};
+                        .off = GUI_STYLE_BORDER, .on = GUI_STYLE_ACCENT, .knob = GUI_STYLE_TEXT,
+                        .foreground = GUI_STYLE_TEXT, .focus = GUI_STYLE_MUTED};
     gui_widget_init(&s->widget, &ops, bounds);
+    gui_theme_apply_default(&s->widget, gui_style_switch);
 }
 
 /* Ceiling edges agree with floor(x * count / width) in hit testing. */
@@ -137,9 +140,10 @@ void gui_segmented_init(gui_segmented_t *s, gui_rect_t bounds, const char *const
     if(!labels || count < 0) count = 0;
     if(selected < 0 || selected >= count) selected = count ? 0 : -1;
     *s = (gui_segmented_t){.labels = labels, .count = count, .selected = selected,
-                           .changed = changed, .data = data, .background = 0x1B2330,
-                           .active = 0x2D4B72, .foreground = 0x9AA9BC,
-                           .active_foreground = 0xEDF2FA, .border = 0x354258,
-                           .focus = 0x5A8FE0};
+                           .changed = changed, .data = data, .background = GUI_STYLE_PANEL,
+                           .active = GUI_STYLE_SELECTION, .foreground = GUI_STYLE_MUTED,
+                           .active_foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+                           .focus = GUI_STYLE_ACCENT};
     gui_widget_init(&s->widget, &ops, bounds);
+    gui_theme_apply_default(&s->widget, gui_style_segmented);
 }

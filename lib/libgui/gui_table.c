@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 #include <gui_table.h>
 #include <gui_edit.h>
 #include <gui_redraw.h>
@@ -209,7 +211,7 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         if(rclip.w <= 0) continue;
         renderer->clip = rclip;
         if(t->selection_model ? gui_selection_contains(t->selection_model, gui_model_id(t->model, index)) :
-                                index == t->selected) gui_render_fill(renderer, line, selection);
+                                index == t->selected) gui_render_rounded_fill(renderer, (gui_rect_t){line.x+2,line.y+1,line.w-4,line.h-2}, 4, selection);
         else if(row & 1) gui_render_fill(renderer, line, t->stripe);
         int ty = line.y + (h - 15) / 2;
         for(int c = 0; c < t->column_count; c++) {
@@ -233,8 +235,8 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         if(thumb_h < 16) thumb_h = track_h < 16 ? track_h : 16;
         int pos = (int)((int64_t)(track_h - thumb_h) * t->offset / max_offset(t));
         gui_render_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W, top, SCROLLBAR_W, track_h}, t->track);
-        gui_render_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W + 2, top + pos,
-                                               SCROLLBAR_W - 4, thumb_h}, t->thumb);
+        gui_render_rounded_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W + 2, top + pos,
+                                               SCROLLBAR_W - 4, thumb_h}, 3, t->thumb);
     }
 }
 
@@ -389,11 +391,12 @@ void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int colum
         .columns = columns, .column_count = column_count > 0 ? column_count : 0,
         .selected = -1, .row_height = 22, .header_height = 24,
         .sort_column = -1, .data = data, .last_click = -1,
-        .background = 0x141A24, .foreground = 0xE8EDF5,
-        .header_background = 0x222B39, .header_foreground = 0x9AA9BC,
-        .selection = 0x35507A, .selection_inactive = 0x2D3A4E,
-        .stripe = 0x18202C, .line = 0x3A4658, .track = 0x1B2330,
-        .thumb = 0x4A5A72, .muted = 0x7D8AA0,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT,
+        .header_background = GUI_STYLE_PANEL, .header_foreground = GUI_STYLE_MUTED,
+        .selection = GUI_STYLE_SELECTION, .selection_inactive = GUI_STYLE_SURFACE,
+        .stripe = GUI_STYLE_STRIPE, .line = GUI_STYLE_BORDER, .track = GUI_STYLE_PANEL,
+        .thumb = GUI_STYLE_BORDER_STRONG, .muted = GUI_STYLE_HINT,
     };
     gui_widget_init(&t->widget, &table_ops, (gui_rect_t){0});
+    gui_theme_apply_default(&t->widget, gui_style_table);
 }

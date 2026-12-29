@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 /* Menu bar with drop-down menus (lib/libgui/include/gui_menubar.h) */
 #include <gui_menubar.h>
 #include <gui_action.h>
@@ -58,9 +60,9 @@ static void paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigne
     for(int i = 0; i < bar->count; i++) {
         gui_rect_t t = title_rect(bar, i);
         if(i == bar->open)
-            gui_render_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, bar->highlight);
+            gui_render_rounded_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, 4, bar->highlight);
         else if(i == bar->hot)
-            gui_render_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, bar->hover);
+            gui_render_rounded_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, 4, bar->hover);
         gui_menu_draw_label(r, t.x + TITLE_PAD, t.y + (t.h - 12) / 2 - 1,
                             t.w - 2 * TITLE_PAD, bar->menus[i].title, bar->foreground);
     }
@@ -182,10 +184,11 @@ void gui_menubar_init(gui_menubar_t *bar, const gui_menubar_menu_t *menus, int c
     *bar = (gui_menubar_t){
         .menus = menus, .count = menus && count > 0 ? count : 0,
         .activate = activate, .data = data, .open = -1, .hot = -1,
-        .background = 0x222B39, .foreground = 0xE8EDF5, .hover = 0x2D394B,
-        .highlight = 0x35507A, .line = 0x3A4658,
+        .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_TEXT, .hover = GUI_STYLE_SURFACE,
+        .highlight = GUI_STYLE_SELECTION, .line = GUI_STYLE_BORDER,
     };
     gui_widget_init(&bar->widget, &manual_ops, (gui_rect_t){0});
+    gui_theme_apply_default(&bar->widget, gui_style_menubar);
 }
 
 static const gui_widget_ops_t manual_ops = {.paint = paint, .ignores_state = 1};

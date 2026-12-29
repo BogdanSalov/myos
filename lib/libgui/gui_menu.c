@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Context menus on popup surfaces (lib/libgui/include/gui_menu.h) */
 #include <gui_menu.h>
 #include <gui_action.h>
@@ -19,14 +20,14 @@
 #define MIN_W       150
 #define MAX_TEXT_W  420
 
-#define C_BG        0x222B39
-#define C_BORDER    0x46556B
-#define C_HOVER     0x35507A
-#define C_LINE      0x3A4658
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x6F7D90
-#define C_HINT      0x9AA9BC
-#define C_CHECK     0x5794E8
+#define C_BG        GUI_STYLE_PANEL
+#define C_BORDER    GUI_STYLE_BORDER_STRONG
+#define C_HOVER     GUI_STYLE_SELECTION
+#define C_LINE      GUI_STYLE_BORDER
+#define C_TEXT      GUI_STYLE_TEXT
+#define C_MUTED     GUI_STYLE_HINT
+#define C_HINT      GUI_STYLE_MUTED
+#define C_CHECK     GUI_STYLE_ACCENT
 
 typedef struct {
     const char *label, *shortcut; /* Inside menu.strings, label without '&'. */
@@ -131,7 +132,7 @@ static void paint(gui_window_t *win, gui_renderer_t *r) {
             continue;
         }
         if(i == menu.hover)
-            gui_render_fill(r, (gui_rect_t){3, it->y, w - 6, it->h}, C_HOVER);
+            gui_render_rounded_fill(r, (gui_rect_t){3, it->y, w - 6, it->h}, 4, C_HOVER);
         int disabled = it->flags & GUI_MENU_DISABLED;
         int ty = it->y + (it->h - 12) / 2;
         if(it->flags & GUI_MENU_CHECKED)

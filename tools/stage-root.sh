@@ -66,3 +66,6 @@ if [ -n "$assets_dir" ] && [ -d "$assets_dir" ]; then
     mkdir -p "$dest/assets"
     cp -r "$assets_dir/." "$dest/assets/"
 fi
+
+# Shared UI icon theme, independent of shell wallpaper assets.
+sh tools/stage-icons.sh "$dest/assets/icons/tabler"

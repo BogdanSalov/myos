@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 #include <gui_controls.h>
 #include <input.h>
 #include <gui_edit.h>
@@ -121,7 +123,6 @@ void gui_label_init(gui_label_t *label, gui_rect_t r, const char *text, uint32_t
 
 static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                        gui_rect_t r, unsigned state) {
-    (void)state;
     gui_list_view_t *list = (gui_list_view_t *)widget;
     int height = list->row_height;
     int visible = gui_list_rows(r.h, height);
@@ -135,11 +136,11 @@ static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         int index = list->offset + row;
         gui_rect_t rect = {r.x, r.y + row * height, r.w, height};
         renderer->clip = gui_render_intersect(saved, rect);
-        int selected = index == list->selected;
-        if(selected || (row & 1))
-            gui_render_fill(renderer, (gui_rect_t){rect.x + list->inset, rect.y,
-                            rect.w - 2 * list->inset, height},
-                            selected ? list->selection : list->stripe);
+        int selected = gui_list_view_is_selected(list,index);
+        int hot = (state & GUI_WIDGET_HOVERED) && index==list->hot_row;
+        if(selected || hot || (row & 1))
+            gui_render_rounded_fill(renderer,(gui_rect_t){rect.x+list->inset,rect.y+1,
+                rect.w-2*list->inset,height-2},4,selected?list->selection:hot?GUI_STYLE_HOVER:list->stripe);
         if(list->paint_row) list->paint_row(renderer, rect, index, selected);
     }
     renderer->clip = saved;
@@ -150,7 +151,7 @@ static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         int offset = (int)((int64_t)(track_h - thumb_h) * list->offset /
                            (list->count - visible));
         gui_render_fill(renderer, (gui_rect_t){r.x + r.w - 5, r.y, 2, track_h}, list->track);
-        gui_render_fill(renderer, (gui_rect_t){r.x + r.w - 6, r.y + offset, 4, thumb_h}, list->thumb);
+        gui_render_rounded_fill(renderer, (gui_rect_t){r.x + r.w - 6, r.y + offset, 4, thumb_h}, 2, list->thumb);
     }
 }
 
@@ -165,28 +166,39 @@ int gui_list_view_row_at(const gui_list_view_t *list, int x, int y) {
     return row < list->count - list->offset ? list->offset + row : -1;
 }
 
+int gui_list_view_is_selected(const gui_list_view_t *l,int row) {
+    return row>=0 && row<l->count && (l->is_selected?l->is_selected(l->selection_data,row):row==l->selected);
+}
+
 static int list_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_list_view_t *list = (gui_list_view_t *)widget;
-    if(gui_drag_began(&list->press, event)) {
+    if(gui_drag_began(&list->press, event) && list->drag_row) {
         list->drag_row(list->pressed);
         return 1;
     }
+    if(event->type==GUI_MOTION) {
+        int hot=gui_list_view_row_at(list,event->x,event->y);
+        if(hot!=list->hot_row) { list->hot_row=hot; gui_widget_invalidate(widget); }
+        return 0;
+    }
     if(event->type != GUI_BUTTON || event->code != BTN_LEFT) return 0;
-    if(!event->value || !list->select_row) return 1;
+    if(!event->value) return 1;
     int index = gui_list_view_row_at(list, event->x, event->y);
     list->press.armed = index >= 0 && list->drag_row;
     list->pressed = index;
-    if(index >= 0) list->select_row(index);
+    if(list->select_modified) list->select_modified(list->selection_data,index,event->mods);
+    else if(index>=0 && list->select_row) list->select_row(index);
     return 1;
 }
 
 void gui_list_view_init(gui_list_view_t *list, int row_height,
                         void (*paint_row)(gui_renderer_t *, gui_rect_t, int, int),
                         void (*select_row)(int)) {
-    static const gui_widget_ops_t ops = {.paint = list_paint, .event = list_event, .ignores_state = 1};
+    static const gui_widget_ops_t ops = {.paint = list_paint, .event = list_event};
     *list = (gui_list_view_t){.row_height = row_height > 0 ? row_height : 1,
-                             .selected = -1, .paint_row = paint_row, .select_row = select_row};
+                             .selected = -1, .hot_row=-1, .paint_row = paint_row, .select_row = select_row};
     gui_widget_init(&list->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&list->widget, gui_style_list_view);
 }
 
 void gui_list_view_update(gui_list_view_t *list, int count, int offset, int selected) {
@@ -201,11 +213,10 @@ static void check_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     gui_check_box_t *check = (gui_check_box_t *)widget;
     int size = r.h < 14 ? r.h : 14;
     gui_rect_t box = {r.x, r.y + (r.h - size) / 2, size, size};
-    gui_render_fill(renderer, box, check->box);
-    gui_render_outline(renderer, box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
+    gui_render_rounded_box(renderer, box, 4, check->box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
                                       ? check->highlight : check->foreground);
     if(check->checked && size > 6)
-        gui_render_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6},
+        gui_render_rounded_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6}, 2,
                         check->mark);
     if(check->label && r.w > size + 6)
         gui_render_text(renderer, r.x + size + 6, r.y + (r.h - 12) / 2,
@@ -236,10 +247,11 @@ void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label,
     static const gui_widget_ops_t ops = {.paint = check_paint, .event = check_event,
                                          .focusable = 1};
     *check = (gui_check_box_t){.label = label, .checked = !!checked,
-                               .box = 0x141A24, .mark = 0x5A8FE0,
-                               .foreground = 0xEDF2FA, .highlight = 0x5A8FE0,
+                               .box = GUI_STYLE_BACKGROUND, .mark = GUI_STYLE_ACCENT,
+                               .foreground = GUI_STYLE_TEXT, .highlight = GUI_STYLE_ACCENT,
                                .toggled = toggled, .data = data};
     gui_widget_init(&check->widget, &ops, r);
+    gui_theme_apply_default(&check->widget, gui_style_check_box);
 }
 
 static void image_paint(gui_widget_t *widget, gui_renderer_t *renderer,
@@ -317,9 +329,10 @@ static void meter_paint(gui_widget_t *widget, gui_renderer_t *renderer,
 
 void gui_meter_init(gui_meter_t *m, uint32_t fill) {
     static const gui_widget_ops_t ops = {.paint = meter_paint, .ignores_state = 1};
-    *m = (gui_meter_t){.fill = fill, .background = 0x141A24, .foreground = 0xEDF2FA,
-                       .border = 0x354258};
+    *m = (gui_meter_t){.fill = fill, .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT,
+                       .border = GUI_STYLE_BORDER};
     gui_widget_init(&m->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&m->widget, gui_style_meter);
 }
 
 void gui_meter_set(gui_meter_t *m, int permille, const char *text) {
@@ -361,10 +374,12 @@ static void tabs_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         gui_rect_t tab = {x, r.y + 3, w, r.h - 3};
         int active = i == tabs->selected;
         if(active) {
-            gui_render_fill(renderer, tab, tabs->active_background);
-            gui_render_fill(renderer, (gui_rect_t){tab.x, tab.y, tab.w, 2}, tabs->accent);
+            gui_render_rounded_fill(renderer, tab, 5, tabs->active_background);
+            gui_render_fill(renderer, (gui_rect_t){tab.x + 5, tab.y + tab.h - 3, tab.w - 10, 2}, tabs->accent);
             if(state & GUI_WIDGET_FOCUSED)
                 gui_render_outline(renderer, tab, tabs->accent);
+        } else if((state & GUI_WIDGET_HOVERED) && i==tabs->hot_tab) {
+            gui_render_rounded_fill(renderer,tab,5,tabs->hover);
         }
         gui_render_text(renderer, x + 14, tab.y + (tab.h - 15) / 2 + 1, w - 20, tabs->labels[i],
                         active ? tabs->active_foreground : tabs->foreground, 1);
@@ -384,6 +399,11 @@ void gui_tabs_select(gui_tabs_t *tabs, int index) {
 
 static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
     gui_tabs_t *tabs = (gui_tabs_t *)widget;
+    if(ev->type==GUI_MOTION) {
+        int hot=gui_tabs_at(tabs,ev->x,ev->y);
+        if(hot!=tabs->hot_tab) { tabs->hot_tab=hot; gui_widget_invalidate(widget); }
+        return 0;
+    }
     if(ev->type == GUI_BUTTON) {
         if(ev->code == BTN_LEFT && ev->value) {
             int i = gui_tabs_at(tabs, ev->x, ev->y);
@@ -391,7 +411,10 @@ static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
         }
         return 1;
     }
-    if(ev->type == GUI_KEY && ev->value) {
+    if(ev->type == GUI_KEY && ev->value && !(ev->mods & (INPUT_MOD_CTRL|INPUT_MOD_ALT))) {
+        if(ev->code==KC_HOME || ev->code==KC_END) {
+            gui_tabs_select(tabs,ev->code==KC_HOME?0:tabs->count-1); return 1;
+        }
         if(ev->code == KC_LEFT) {
             gui_tabs_select(tabs, tabs->selected > 0 ? tabs->selected - 1 : tabs->count - 1);
             return 1;
@@ -407,12 +430,13 @@ static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
 void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *data) {
     static const gui_widget_ops_t ops = {.paint = tabs_paint, .event = tabs_event,
                                          .focusable = 1};
-    *tabs = (gui_tabs_t){.selected = -1,
+    *tabs = (gui_tabs_t){.selected = -1,.hot_tab=-1,
                          .changed = changed, .data = data,
-                         .background = 0x1B2330, .foreground = 0x9AA9BC,
-                         .active_background = 0x2D394B, .active_foreground = 0xEDF2FA,
-                         .accent = 0x5A8FE0, .line = 0x3A4658, .hover = 0x252F3E};
+                         .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_MUTED,
+                         .active_background = GUI_STYLE_SURFACE, .active_foreground = GUI_STYLE_TEXT,
+                         .accent = GUI_STYLE_ACCENT, .line = GUI_STYLE_BORDER, .hover = GUI_STYLE_HOVER};
     gui_widget_init(&tabs->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&tabs->widget, gui_style_tabs);
 }
 
 int gui_tabs_add(gui_tabs_t *tabs, const char *label, gui_widget_t *page) {
@@ -437,14 +461,12 @@ static void slider_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     int x = slider_x(slider, r), y = r.y + r.h / 2;
     int active = !slider->disabled &&
                  ((state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)) || slider->dragging);
-    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, slider->track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, 2, slider->track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, 2, slider->disabled?GUI_STYLE_BORDER_STRONG:slider->fill);
     if(slider->disabled) return;
-    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, slider->fill);
     /* A round handle out of three boxes */
     int size = active ? SLIDER_KNOB + 2 : SLIDER_KNOB, left = r.x + x - (size - SLIDER_KNOB) / 2;
-    gui_render_fill(renderer, (gui_rect_t){left + 3, y - size / 2, size - 6, size}, slider->handle);
-    gui_render_fill(renderer, (gui_rect_t){left + 1, y - size / 2 + 1, size - 2, size - 2}, slider->handle);
-    gui_render_fill(renderer, (gui_rect_t){left, y - size / 2 + 3, size, size - 6}, slider->handle);
+    gui_render_rounded_fill(renderer, (gui_rect_t){left, y - size / 2, size, size}, size / 2, slider->handle);
 }
 
 static void slider_change(gui_slider_t *slider, int64_t value, int final) {
@@ -463,11 +485,22 @@ static int slider_event(gui_widget_t *widget, const gui_event_t *event) {
         return 1;
     }
     if(event->type == GUI_KEY) {
-        if(event->code != KC_LEFT && event->code != KC_RIGHT) return 0;
+        if(event->code != KC_LEFT && event->code != KC_RIGHT && event->code!=KC_HOME && event->code!=KC_END && event->code!=KC_PAGEUP && event->code!=KC_PAGEDOWN) return 0;
         if(event->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) return 0;
-        if(event->value)
-            slider_change(slider, (int64_t)slider->value +
-                                  (event->code == KC_LEFT ? -slider->step : slider->step), 1);
+        if(event->value) {
+            int64_t page=slider->max/10;
+            if(page<slider->step) page=slider->step;
+            int64_t value=slider->value;
+            switch(event->code) {
+            case KC_HOME: value=0; break;
+            case KC_END: value=slider->max; break;
+            case KC_PAGEUP: value+=page; break;
+            case KC_PAGEDOWN: value-=page; break;
+            case KC_LEFT: value-=slider->step; break;
+            default: value+=slider->step; break;
+            }
+            slider_change(slider,value,1);
+        }
         return 1;
     }
     if(event->type == GUI_BUTTON && event->code != BTN_LEFT) return 0;
@@ -487,9 +520,10 @@ void gui_slider_init(gui_slider_t *slider, int max, int step,
     static const gui_widget_ops_t ops = {.paint = slider_paint, .event = slider_event,
                                          .focusable = 1, .drags = 1};
     *slider = (gui_slider_t){.max = max > 0 ? max : 0, .step = step > 0 ? step : 1,
-                             .track = 0x3A4658, .fill = 0x5A8FE0, .handle = 0xEDF2FA,
+                             .track = GUI_STYLE_BORDER, .fill = GUI_STYLE_ACCENT, .handle = GUI_STYLE_TEXT,
                              .changed = changed, .data = data};
     gui_widget_init(&slider->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&slider->widget, gui_style_slider);
 }
 
 void gui_slider_set(gui_slider_t *slider, int value) {

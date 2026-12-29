@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 /* Noneditable combo box, using the existing popup-menu service. */
 #include <gui_controls.h>
 #include <gui_menu.h>
@@ -6,7 +8,8 @@
 
 static void combo_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
     gui_combo_t *s = (gui_combo_t *)widget;
-    gui_render_fill(r, b, s->background);
+    gui_render_rounded_box(r, b, 6, s->background,
+        !s->disabled && (state & (GUI_WIDGET_FOCUSED | GUI_WIDGET_HOVERED)) ? s->focus : s->border);
     uint32_t fg = s->disabled ? 0x78879A : s->foreground;
     if(s->selected >= 0 && b.w > 28)
         gui_render_text(r, b.x + 6, b.y + (b.h - 16) / 2, b.w - 28,
@@ -15,8 +18,6 @@ static void combo_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, u
         for(int i = 0; i < 4; i++)
             gui_render_fill(r, (gui_rect_t){b.x + b.w - 14 + i, b.y + b.h / 2 - 2 + i,
                                            7 - 2 * i, 1}, fg);
-    gui_render_outline(r, b, !s->disabled && (state & (GUI_WIDGET_FOCUSED | GUI_WIDGET_HOVERED))
-                       ? s->focus : s->border);
 }
 
 void gui_combo_set(gui_combo_t *s, int index) {
@@ -75,9 +76,10 @@ void gui_combo_init(gui_combo_t *s, gui_rect_t b, const char *const *labels, int
     if(count > GUI_MENU_MAX_ITEMS) count = GUI_MENU_MAX_ITEMS;
     if(selected < 0 || selected >= count) selected = count ? 0 : -1;
     *s = (gui_combo_t){.labels = labels, .count = count, .selected = selected,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .border = 0x354258,
-        .focus = 0x5A8FE0, .changed = changed, .data = data};
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+        .focus = GUI_STYLE_ACCENT, .changed = changed, .data = data};
     gui_widget_init(&s->widget, &combo_ops, b);
+    gui_theme_apply_default(&s->widget, gui_style_combo);
 }
 
 /* Close only library menus owned by a hidden/detached widget. */

@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 /* A preorder tree model with visible-row scrolling. */
 #include <gui_controls.h>
 #include <input.h>
@@ -83,7 +85,7 @@ static void tree_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, un
     for(int row = 0; i >= 0 && i < t->count && row < rows(t); row++, i = next_visible(t, i)) {
         gui_rect_t line = {b.x, b.y + row * t->row_height, b.w, t->row_height};
         if(gui_render_intersect(line, r->clip).w == 0) continue;
-        if(i == t->selected) gui_render_fill(r, line, t->selection);
+        if(i == t->selected) gui_render_rounded_fill(r, (gui_rect_t){line.x+2,line.y+1,line.w-4,line.h-2}, 4, t->selection);
         int indent = 6 + 16 * t->items[i].depth;
         int y = line.y + (line.h - 16) / 2;
         if(has_children(t, i) && b.w > indent + 10)
@@ -157,7 +159,8 @@ void gui_tree_view_init(gui_tree_view_t *t, gui_rect_t b, int row_height,
                         void (*changed)(gui_tree_view_t *), void *data) {
     static const gui_widget_ops_t ops = {.paint = tree_paint, .event = tree_event, .focusable = 1};
     *t = (gui_tree_view_t){.selected = -1, .row_height = row_height >= 16 ? row_height : 20,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .selection = 0x2D4B72,
-        .accent = 0x5A8FE0, .changed = changed, .data = data};
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .selection = GUI_STYLE_SELECTION,
+        .accent = GUI_STYLE_ACCENT, .changed = changed, .data = data};
     gui_widget_init(&t->widget, &ops, b);
+    gui_theme_apply_default(&t->widget, gui_style_tree_view);
 }

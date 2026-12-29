@@ -1,3 +1,5 @@
+#include <gui_status_bar.h>
+#include <gui_theme.h>
 /*
  * music: the music player (libgui widgets).
  *
@@ -62,6 +64,8 @@ static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
+static gui_panel_t header_panel, control_panel;
+static gui_status_bar_t status_bar;
 static now_playing_t now;
 static spectrum_t spectrum;
 static gui_table_t table;
@@ -69,7 +73,7 @@ static gui_tooltip_t tooltip;
 static gui_model_t track_model;
 static gui_selection_t track_selection;
 static gui_slider_t position, loudness;
-static gui_label_t elapsed_label, length_label, status_label;
+static gui_label_t elapsed_label, length_label;
 static gui_tool_button_t shuffle_button, previous_button, play_button, next_button, stop_button,
                          repeat_button, mute_button;
 static char elapsed_text[16], length_text[16], status_text[256];
@@ -626,6 +630,12 @@ static void put_button(gui_tool_button_t *b, gui_symbol_t icon, int size, const 
 static void create_widgets(void) {
     int below_head = GUI_MENUBAR_HEIGHT + HEAD_H, bar = -STATUS_H - BAR_H;
     gui_widgets_init(&widgets, win, &redraw);
+    gui_panel_init(&header_panel,C_PANEL,C_LINE,0);
+    gui_panel_init(&control_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,NULL,0);
+    put(&header_panel.widget,GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(below_head));
+    put(&control_panel.widget,GUI_START(0),GUI_END(bar),GUI_END(0),GUI_END(-STATUS_H));
+    put(&status_bar.widget,GUI_START(0),GUI_END(-STATUS_H),GUI_END(0),GUI_END(0));
     widgets.root.context_menu = window_menu;
     widgets.root.drag = window_drag;
 
@@ -679,17 +689,11 @@ static void create_widgets(void) {
     gui_slider_init(&loudness, 100, 5, loudness_changed, NULL);
     put(&loudness.widget, GUI_END(-138), GUI_END(-STATUS_H - 40), GUI_END(-MARGIN), GUI_END(-STATUS_H - 20));
 
-    gui_label_init(&status_label, (gui_rect_t){0}, status_text, C_MUTED);
-    put(&status_label.widget, GUI_START(MARGIN), GUI_END(-STATUS_H + 5), GUI_END(-MARGIN), GUI_END(-3));
     gui_widget_focus(&widgets, &table.widget);
 }
 
 static void draw(gui_window_t *w, gui_renderer_t *renderer) {
-    int width = w->canvas.width, height = w->canvas.height, bar = height - STATUS_H - BAR_H;
-    gui_render_fill(renderer, (gui_rect_t){0, 0, width, GUI_MENUBAR_HEIGHT + HEAD_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, bar, width, BAR_H + STATUS_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, bar, width, 1}, C_LINE);
-    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, 1}, C_LINE);
+    (void)w;
     gui_widgets_paint(&widgets, renderer);
     gui_tooltip_paint(&tooltip, renderer);
 }
@@ -700,6 +704,13 @@ static void set_label(gui_label_t *label, char *text, size_t size, const char *t
     snprintf(text, size, "%s", to);
     label->color = color;
     gui_widget_invalidate(&label->widget);
+}
+
+static void set_status_bar(const char *text,uint32_t color) {
+    if(!strcmp(status_text,text) && status_bar.custom_color && status_bar.text_color==color) return;
+    snprintf(status_text,sizeof(status_text),"%s",text);
+    gui_status_bar_set_text(&status_bar,status_text);
+    gui_status_bar_set_color(&status_bar,color);
 }
 
 static void show_track(void) {
@@ -831,14 +842,14 @@ static void update_window(void) {
     if(message[0] && ticks() >= message_until)
         message[0] = 0;
     if(message[0]) {
-        set_label(&status_label, status_text, sizeof(status_text), message, message_bad ? C_RED : C_TEXT);
+        set_status_bar(message,message_bad ? C_RED : C_TEXT);
     } else {
         char total[16];
         int n = playlist_count();
         format_time(total, sizeof(total), playlist_length());
         snprintf(text, sizeof(text), "%d track%s   %s%s", n, n == 1 ? "" : "s", n ? total : "",
                  playlist_busy() ? "   Reading files..." : "");
-        set_label(&status_label, status_text, sizeof(status_text), text, C_MUTED);
+        set_status_bar(text,C_MUTED);
     }
     show_track();
 }

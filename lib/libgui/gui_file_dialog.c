@@ -1,3 +1,6 @@
+#include <gui_file_view.h>
+#include <gui_icon_resource.h>
+#include "gui_appearance.h"
 /* File dialogs: Open, Save As, Select Folder (lib/libgui/include/gui_file_dialog.h) */
 #include <gui_file_dialog.h>
 #include <gui_files.h>
@@ -39,16 +42,16 @@
 #define SIZE_W       90
 #define DOUBLE_MS    400
 
-#define C_BG         0x171C25
-#define C_PANEL      0x222B39
-#define C_LIST       0x141A24
-#define C_BUTTON     0x2D394B
-#define C_ACCENT     0x5794E8
-#define C_SELECT     0x35507A
-#define C_SELECT_DIM 0x2D3A4E
-#define C_TEXT       0xE8EDF5
-#define C_MUTED      0x9AA9BC
-#define C_LINE       0x3A4658
+#define C_BG         GUI_STYLE_BACKGROUND
+#define C_PANEL      GUI_STYLE_PANEL
+#define C_LIST       GUI_STYLE_BACKGROUND
+#define C_BUTTON     GUI_STYLE_SURFACE
+#define C_ACCENT     GUI_STYLE_ACCENT
+#define C_SELECT     GUI_STYLE_SELECTION
+#define C_SELECT_DIM GUI_STYLE_SURFACE
+#define C_TEXT       GUI_STYLE_TEXT
+#define C_MUTED      GUI_STYLE_MUTED
+#define C_LINE       GUI_STYLE_BORDER
 #define C_WARN       0xF0B45A
 #define C_FOLDER     0xE4B65B
 #define C_FILE       0x8FA4BF
@@ -87,7 +90,7 @@ static struct {
     gui_list_view_t places;
     gui_files_place_t place[GUI_FILES_PLACES];
     int place_count;
-    gui_widget_t files;
+    gui_file_view_t file_view;
 
     char folder[PATH_LEN];
     char history[HISTORY_MAX][PATH_LEN];
@@ -344,7 +347,7 @@ static void set_field(gui_text_field_t *field, const char *text) {
 }
 
 static int visible_rows(void) {
-    return gui_list_rows(dlg.files.bounds.h, ROW_H);
+    return gui_list_rows(dlg.file_view.list.widget.bounds.h, ROW_H);
 }
 
 static void reveal_selected(void) {
@@ -371,7 +374,7 @@ static void select_entry(int index) {
     if(index >= 0 && !dlg.entries[index].dir && dlg.mode != GUI_FILE_FOLDER)
         set_field(&dlg.name_field, dlg.entries[index].name);
     update_folder_text();
-    gui_widget_invalidate(&dlg.files);
+    gui_widget_invalidate(&dlg.file_view.list.widget);
 }
 
 static int find_entry(const char *name) {
@@ -480,7 +483,7 @@ static int navigate(const char *path) {
     update_folder_text();
     update_places();
     history_record(dlg.folder);
-    gui_widget_invalidate(&dlg.files);
+    gui_widget_invalidate(&dlg.file_view.list.widget);
     return 0;
 }
 
@@ -521,7 +524,7 @@ static void refresh_watched_folder(void) {
         set_message(msg);
     } else set_message(NULL);
     update_folder_text();
-    gui_widget_invalidate(&dlg.files);
+    gui_widget_invalidate(&dlg.file_view.list.widget);
 }
 
 static int reload(void) {
@@ -604,7 +607,7 @@ static void accept(void) {
             return;
         }
         set_message(dlg.mode == GUI_FILE_SAVE ? "Type a name for the file." : "Choose a file.");
-        gui_widget_focus(&dlg.widgets, dlg.mode == GUI_FILE_SAVE ? &dlg.name_field.widget : &dlg.files);
+        gui_widget_focus(&dlg.widgets, dlg.mode == GUI_FILE_SAVE ? &dlg.name_field.widget : &dlg.file_view.list.widget);
         return;
     }
     char full[PATH_LEN], msg[sizeof(dlg.message)];
@@ -686,64 +689,16 @@ static void activate_entry(int index) {
 /* The list of entries                                                       */
 /* ------------------------------------------------------------------------- */
 
-static void files_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
-    (void)widget;
-    gui_render_fill(r, b, C_LIST);
-    gui_render_outline(r, b, C_LINE);
-    int rows = gui_list_rows(b.h, ROW_H);
-    if(!dlg.count) {
-        gui_render_text(r, b.x + 12, b.y + 8, b.w - 24,
-                        dlg.mode == GUI_FILE_FOLDER ? "No folders here" :
-                        dlg.filter_count ? "No matching files" : "Empty folder", C_MUTED, 1);
-        return;
-    }
-    gui_rect_t saved = r->clip;
-    int first = (saved.y - b.y) / ROW_H, end = (saved.y - b.y + saved.h + ROW_H - 1) / ROW_H;
-    if(first < 0) first = 0;
-    if(end > rows) end = rows;
-    int bar = rows < dlg.count ? 8 : 0;
-    for(int row = first; row < end && dlg.offset + row < dlg.count; row++) {
-        int i = dlg.offset + row;
-        entry_t *e = &dlg.entries[i];
-        gui_rect_t rect = {b.x + 1, b.y + row * ROW_H, b.w - 2 - bar, ROW_H};
-        r->clip = gui_render_intersect(saved, rect);
-        if(i == dlg.selected)
-            gui_render_fill(r, rect, state & GUI_WIDGET_FOCUSED ? C_SELECT : C_SELECT_DIM);
-        int y = rect.y + (ROW_H - 12) / 2;
-        if(e->dir) {
-            gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 5, 7, 3}, C_FOLDER);
-            gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 7, 15, 11}, C_FOLDER);
-        } else {
-            gui_render_fill(r, (gui_rect_t){rect.x + 12, rect.y + 4, 11, 15}, C_FILE);
-            gui_render_fill(r, (gui_rect_t){rect.x + 14, rect.y + 9, 7, 1}, C_LIST);
-            gui_render_fill(r, (gui_rect_t){rect.x + 14, rect.y + 12, 7, 1}, C_LIST);
-        }
-        int name_w = rect.w - 36 - (e->dir ? 8 : SIZE_W + 8);
-        gui_render_text(r, rect.x + 34, y, name_w, e->name, C_TEXT, 1);
-        if(!e->dir) {
-            char size[32];
-            gui_files_format_size(e->size, size, sizeof(size));
-            int w = gui_text_width(size, 1);
-            gui_render_text(r, rect.x + rect.w - 8 - w, y, w, size, C_MUTED, 1);
-        }
-    }
-    r->clip = saved;
-    if(bar) {
-        int track = rows * ROW_H - 4;
-        int thumb = (int)((int64_t)track * rows / dlg.count);
-        if(thumb < 12) thumb = track < 12 ? track : 12;
-        int pos = (int)((int64_t)(track - thumb) * dlg.offset / (dlg.count - rows));
-        gui_render_fill(r, (gui_rect_t){b.x + b.w - 6, b.y + 2, 2, track}, C_BUTTON);
-        gui_render_fill(r, (gui_rect_t){b.x + b.w - 7, b.y + 2 + pos, 4, thumb}, C_ACCENT);
-    }
+static void file_entry(void *data,int index,gui_file_view_entry_t *out) {
+    (void)data;
+    const entry_t *e=&dlg.entries[index];
+    *out=(gui_file_view_entry_t){.name=e->name,.size=e->size,
+        .kind=e->dir?GUI_FILE_VIEW_DIRECTORY:GUI_FILE_VIEW_FILE};
 }
 
-static int row_at(int x, int y) {
-    gui_rect_t b = gui_widget_window_bounds(&dlg.files);
-    if(x < b.x || x >= b.x + b.w || y < b.y) return -1;
-    int row = (y - b.y) / ROW_H;
-    if(row >= visible_rows()) return -1;
-    return dlg.offset + row < dlg.count ? dlg.offset + row : -1;
+static int row_at(int x,int y) {
+    gui_file_view_update(&dlg.file_view,dlg.count,dlg.offset,dlg.selected);
+    return gui_list_view_row_at(&dlg.file_view.list,x,y);
 }
 
 /* The first entry after the selected one starting with c (ASCII: any case). */
@@ -796,7 +751,7 @@ static int files_event(gui_widget_t *widget, const gui_event_t *ev) {
     if(ev->type == GUI_WHEEL) {
         dlg.offset = gui_list_scroll((int64_t)dlg.offset - (int64_t)ev->value * 3,
                                      dlg.count, visible_rows());
-        gui_widget_invalidate(&dlg.files);
+        gui_widget_invalidate(&dlg.file_view.list.widget);
         return 1;
     }
     if(ev->type != GUI_KEY || !ev->value) return 0;
@@ -878,7 +833,7 @@ static void location_enter(void *data) {
         return;
     }
     if(is_dir(path)) {
-        if(navigate(path) == 0) gui_widget_focus(&dlg.widgets, &dlg.files);
+        if(navigate(path) == 0) gui_widget_focus(&dlg.widgets, &dlg.file_view.list.widget);
     } else if(dlg.mode == GUI_FILE_OPEN && exists(path)) {
         finish(path);
     } else {
@@ -932,12 +887,9 @@ static void paint(gui_window_t *win, gui_renderer_t *r) {
     gui_render_fill(r, (gui_rect_t){0, LIST_TOP - 5, w, 1}, C_LINE);
     gui_render_fill(r, (gui_rect_t){0, h - BOTTOM_H + 4, w, BOTTOM_H - 4}, C_PANEL);
     gui_render_fill(r, (gui_rect_t){0, h - BOTTOM_H + 4, w, 1}, C_LINE);
-    /* Column titles above the list. */
-    int x = LIST_X, y = LIST_TOP, width = w - LIST_X - PAD;
-    gui_render_fill(r, (gui_rect_t){x, y, width, HEADER_H}, C_PANEL);
-    gui_render_text(r, x + 34, y + 5, width - SIZE_W - 50, "Name", C_MUTED, 1);
-    if(dlg.mode != GUI_FILE_FOLDER)
-        gui_render_text(r, x + width - SIZE_W, y + 5, SIZE_W - 10, "Size", C_MUTED, 1);
+    dlg.file_view.empty_text=dlg.mode==GUI_FILE_FOLDER?"No folders here":
+        dlg.filter_count?"No matching files":"Empty folder";
+    gui_file_view_update(&dlg.file_view,dlg.count,dlg.offset,dlg.selected);
     gui_widgets_paint(&dlg.widgets, r);
 }
 
@@ -954,9 +906,12 @@ static void build(void) {
     int folder = dlg.mode == GUI_FILE_FOLDER;
     gui_widgets_init(&dlg.widgets, dlg.win, &dlg.redraw);
 
-    gui_button_init(&dlg.back_button, (gui_rect_t){0}, "<", C_BUTTON, C_TEXT, C_ACCENT, back_action, NULL);
-    gui_button_init(&dlg.forward_button, (gui_rect_t){0}, ">", C_BUTTON, C_TEXT, C_ACCENT, forward_action, NULL);
-    gui_button_init(&dlg.up_button, (gui_rect_t){0}, "Up", C_BUTTON, C_TEXT, C_ACCENT, up_action, NULL);
+    gui_button_init_variant(&dlg.back_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,back_action,NULL);
+    gui_button_set_icon(&dlg.back_button,"arrow-left");
+    gui_button_init_variant(&dlg.forward_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,forward_action,NULL);
+    gui_button_set_icon(&dlg.forward_button,"arrow-right");
+    gui_button_init_variant(&dlg.up_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,up_action,NULL);
+    gui_button_set_icon(&dlg.up_button,"arrow-up");
     attach(&dlg.back_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
                                                  GUI_START(PAD + 28), GUI_START(PAD + BAR_H)});
     attach(&dlg.forward_button.widget, (gui_place_t){GUI_START(PAD + 32), GUI_START(PAD),
@@ -980,11 +935,13 @@ static void build(void) {
     attach(&dlg.places.widget, (gui_place_t){GUI_START(PAD), GUI_START(LIST_TOP),
                                              GUI_START(PAD + PLACES_W), GUI_END(-BOTTOM_H)});
 
-    static const gui_widget_ops_t files_ops = {.paint = files_paint, .event = files_event,
-                                               .focusable = 1};
-    gui_widget_init(&dlg.files, &files_ops, (gui_rect_t){0});
-    attach(&dlg.files, (gui_place_t){GUI_START(LIST_X), GUI_START(LIST_TOP + HEADER_H),
-                                     GUI_END(-PAD), GUI_END(-BOTTOM_H)});
+    gui_file_view_init(&dlg.file_view,ROW_H,folder?0:SIZE_W,file_entry,NULL,NULL);
+    dlg.file_view.event=files_event;
+    gui_file_view_update(&dlg.file_view,dlg.count,dlg.offset,dlg.selected);
+    attach(&dlg.file_view.header,(gui_place_t){GUI_START(LIST_X),GUI_START(LIST_TOP),
+                                                GUI_END(-PAD),GUI_START(LIST_TOP+HEADER_H)});
+    attach(&dlg.file_view.list.widget,(gui_place_t){GUI_START(LIST_X),GUI_START(LIST_TOP+HEADER_H),
+                                                   GUI_END(-PAD),GUI_END(-BOTTOM_H)});
 
     gui_label_init(&dlg.message_label, (gui_rect_t){0}, dlg.message, C_WARN);
     attach(&dlg.message_label.widget, (gui_place_t){GUI_START(PAD), GUI_END(-BOTTOM_H + 10),
@@ -1020,12 +977,10 @@ static void build(void) {
         attach(&dlg.type_combo.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
                                                       GUI_END(-PAD - BUTTON_W - 10), GUI_END(row2 + BAR_H)});
     }
-    gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, 0xFFFFFF,
-                    0x7AAEF0, accept_action, NULL);
+    gui_button_init_variant(&dlg.accept_button,(gui_rect_t){0},dlg.accept_text,GUI_BUTTON_PRIMARY,accept_action,NULL);
     attach(&dlg.accept_button.widget, (gui_place_t){GUI_END(-PAD - BUTTON_W), GUI_END(row1),
                                                     GUI_END(-PAD), GUI_END(row1 + BAR_H)});
-    gui_button_init(&dlg.cancel_button, (gui_rect_t){0}, "Cancel", C_BUTTON, C_TEXT, C_ACCENT,
-                    cancel_action, NULL);
+    gui_button_init_variant(&dlg.cancel_button,(gui_rect_t){0},"Cancel",GUI_BUTTON_SECONDARY,cancel_action,NULL);
     attach(&dlg.cancel_button.widget, (gui_place_t){GUI_END(-PAD - BUTTON_W), GUI_END(row2),
                                                     GUI_END(-PAD), GUI_END(row2 + BAR_H)});
 }
@@ -1133,7 +1088,7 @@ int gui_file_dialog_open(gui_window_t *parent, const gui_file_dialog_t *d,
         if(i >= 0) select_entry(i);
         set_field(&dlg.name_field, name);
     }
-    gui_widget_focus(&dlg.widgets, dlg.mode == GUI_FILE_SAVE ? &dlg.name_field.widget : &dlg.files);
+    gui_widget_focus(&dlg.widgets, dlg.mode == GUI_FILE_SAVE ? &dlg.name_field.widget : &dlg.file_view.list.widget);
     gui_redraw_all(&dlg.redraw);
     repaint();
     return 0;

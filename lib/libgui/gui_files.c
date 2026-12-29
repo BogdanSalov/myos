@@ -1,3 +1,5 @@
+#include <gui_icon_resource.h>
+#include <gui_theme.h>
 /* Places and sizes for programs that show files (lib/libgui/include/gui_files.h) */
 #include <gui_files.h>
 #include <handle.h>
@@ -85,15 +87,11 @@ int gui_files_places(gui_files_place_t *out, int max) {
 }
 
 void gui_files_paint_place(gui_renderer_t *r, gui_rect_t row, const gui_files_place_t *place) {
-    int y = row.y + (row.h - 14) / 2;
-    if(place->disk) {
-        gui_render_fill(r, (gui_rect_t){row.x + 10, y + 2, 16, 10}, C_DISK);
-        gui_render_fill(r, (gui_rect_t){row.x + 21, y + 8, 3, 2}, C_LED);
-    } else {
-        gui_render_fill(r, (gui_rect_t){row.x + 10, y, 7, 3}, C_FOLDER);
-        gui_render_fill(r, (gui_rect_t){row.x + 10, y + 2, 15, 11}, C_FOLDER);
-    }
-    gui_render_text(r, row.x + 32, row.y + (row.h - 12) / 2, row.w - 40, place->label, C_TEXT, 1);
+    const char *name=place->disk?"device-desktop":!strcmp(place->label,"Home")?"home":"folder";
+    gui_icon_draw_named(r,name,(gui_rect_t){row.x+8,row.y+(row.h-18)/2,18,18},
+                        place->disk?C_DISK:C_FOLDER);
+    gui_render_text(r,row.x+32,row.y+(row.h-12)/2,row.w-40,place->label,
+                    gui_theme_default()->colors[GUI_COLOR_TEXT],1);
 }
 
 void gui_files_format_size(uint64_t bytes, char *out, size_t size) {

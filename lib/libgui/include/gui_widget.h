@@ -124,6 +124,10 @@ int gui_widget_shown(const gui_widget_t *);
 /* Move keyboard focus to an attached focusable widget, or clear it with NULL. */
 void gui_widget_focus(gui_widgets_t *, gui_widget_t *);
 
+enum {
+    GUI_BUTTON_LEGACY, GUI_BUTTON_PRIMARY, GUI_BUTTON_SECONDARY,
+    GUI_BUTTON_GHOST, GUI_BUTTON_DANGER
+};
 typedef struct {
     gui_widget_t widget;
     const char *label; /* Borrowed while the button is in use. */
@@ -131,12 +135,20 @@ typedef struct {
     void (*activate)(void *);
     void *data;
     int disabled; /* Drawn muted, ignores input. Invalidate after changing it. */
+    int variant;
+    uint32_t border;
+    const char *icon_name; /* borrowed theme resource name; NULL = no icon */
 } gui_button_t;
 
 void gui_button_init(gui_button_t *, gui_rect_t, const char *,
                      uint32_t background, uint32_t foreground, uint32_t highlight,
                      void (*activate)(void *), void *data);
 
+/* Themed alternative to the explicit-color legacy initializer. */
+void gui_button_init_variant(gui_button_t *, gui_rect_t, const char *, int variant,
+                             void (*activate)(void *), void *data);
+void gui_button_set_disabled(gui_button_t *, int disabled);
+void gui_button_set_icon(gui_button_t *, const char *name);
 #ifdef __cplusplus
 }
 #endif

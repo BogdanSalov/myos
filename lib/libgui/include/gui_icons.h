@@ -23,11 +23,13 @@ typedef struct {
     int column, row;        /* Cell in its grid; -1 = let the grid choose. */
     uint32_t foreground, label_background, selection;
     void *data;
+    const char *icon_name; /* optional borrowed theme name; image overrides it */
 } gui_icon_t;
 
 /* The icon fills its bounds (one grid cell): picture at the top, label below.
  * It takes no input itself; the grid around it does. */
 void gui_icon_init(gui_icon_t *, const char *label, int kind, void *data);
+void gui_icon_set_name(gui_icon_t *, const char *name);
 
 /* A container that places icons in cells (column-major: down, then right) and
  * lets the user drag them (gui_drag.h). Dropped on the grid again an icon goes to

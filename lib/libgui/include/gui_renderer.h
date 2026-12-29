@@ -58,6 +58,7 @@ struct gui_renderer {
     size_t count, capacity;
     char *strings;
     size_t strings_size, strings_capacity;
+    struct gui_frame_image *frame_images;
 };
 
 /* The renderer owns reusable frame storage. Destroy it before reinitializing. */
@@ -69,6 +70,11 @@ int gui_renderer_end(gui_renderer_t *);
 gui_rect_t gui_render_intersect(gui_rect_t, gui_rect_t);
 void gui_render_fill(gui_renderer_t *, gui_rect_t, uint32_t color);
 void gui_render_outline(gui_renderer_t *, gui_rect_t, uint32_t color);
+/* Rounded controls are recorded as ordinary clipped fill commands, so every
+ * renderer backend can execute them without a new command ABI. */
+void gui_render_rounded_fill(gui_renderer_t *, gui_rect_t, int radius, uint32_t color);
+void gui_render_rounded_box(gui_renderer_t *, gui_rect_t, int radius,
+                            uint32_t background, uint32_t border);
 /* The renderer copies the string at record time. */
 void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
                              const char *, uint32_t color, int scale);
@@ -81,6 +87,10 @@ void gui_render_text_shaped(gui_renderer_t *,int x,int y,int width,
  * blending by alpha. The pixels are borrowed until gui_renderer_end(). */
 void gui_render_image(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,
                       uint32_t stride, gui_rect_t source);
+/* Record a recolored RGBA alpha mask; the renderer owns the temporary
+ * pixels through submission. No new backend command is necessary. */
+void gui_render_image_mask(gui_renderer_t *, gui_rect_t dst, const uint8_t *rgba,
+                           uint32_t width, uint32_t height, uint32_t color);
 /* The same for opaque XRGB8888 pixels, those of a canvas (video): in their own
  * size they are only copied. */
 void gui_render_pixels(gui_renderer_t *, gui_rect_t dst, const uint32_t *pixels,

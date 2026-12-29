@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 #include <gui_text_area.h>
 #include <gui_text.h>
 #include <input.h>
@@ -710,11 +712,12 @@ int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
     *e = (gui_text_area_t){
         .flags = flags, .goal_x = -1, .line_height = 18, .padding = 6,
         .last_click_pos = (size_t)-1, .drop_pos = (size_t)-1,
-        .background = 0x141922, .foreground = 0xE8EDF5, .muted = 0x6F7D90,
-        .gutter = 0x1B222D, .selection = 0x2F4F7A, .caret = 0x8CB8FF,
-        .focus_border = 0x5794E8,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .muted = GUI_STYLE_HINT,
+        .gutter = GUI_STYLE_PANEL, .selection = GUI_STYLE_SELECTION, .caret = 0x8CB8FF,
+        .focus_border = GUI_STYLE_ACCENT,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
+    gui_theme_apply_default(&e->widget, gui_style_text_area);
     e->widget.context_menu = gui_text_area_context_menu;
     e->widget.drag = gui_text_area_drag;
     if(reserve_text(e, 0) < 0 || rebuild_lines(e) < 0) {

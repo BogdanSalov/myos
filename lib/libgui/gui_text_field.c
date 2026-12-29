@@ -1,3 +1,5 @@
+#include <gui_theme.h>
+#include "gui_appearance.h"
 #include <gui_controls.h>
 #include <gui_edit.h>
 #include <gui_text.h>
@@ -159,8 +161,8 @@ static void field_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
     gui_text_field_t *field = (gui_text_field_t *)widget;
     int focused = state & GUI_WIDGET_FOCUSED;
-    gui_render_fill(renderer, r, field->background);
-    gui_render_outline(renderer, r, focused ? field->focus_border : field->border);
+    gui_render_rounded_box(renderer, r, 6, field->background,
+                           focused ? field->focus_border : field->border);
     gui_rect_t saved = renderer->clip;
     gui_rect_t inner = {r.x + FIELD_PAD, r.y + 1, r.w - 2 * FIELD_PAD, r.h - 2};
     if(inner.w <= 0 || inner.h <= 0) return;
@@ -393,8 +395,8 @@ void gui_text_field_init(gui_text_field_t *field, gui_rect_t bounds,
     if(capacity > GUI_TEXT_FIELD_MAX + 1) capacity = GUI_TEXT_FIELD_MAX + 1;
     *field = (gui_text_field_t){
         .text = buffer, .capacity = capacity, .flags = flags,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .border = 0x354258,
-        .focus_border = 0x5A8FE0, .placeholder_color = 0x7D8AA0,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+        .focus_border = GUI_STYLE_ACCENT, .placeholder_color = GUI_STYLE_HINT,
         .selection = GUI_EDIT_SELECTION, .last_click_pos = (size_t)-1,
         .drop_pos = (size_t)-1,
     };
@@ -404,6 +406,7 @@ void gui_text_field_init(gui_text_field_t *field, gui_rect_t bounds,
         field->cursor = field->anchor = field->length;
     }
     gui_widget_init(&field->widget, &ops, bounds);
+    gui_theme_apply_default(&field->widget, gui_style_text_field);
     field->widget.context_menu = field_menu;
     field->widget.drag = field_drag;
 }

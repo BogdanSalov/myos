@@ -1,3 +1,6 @@
+#include <gui_icon_resource.h>
+#include <gui_theme.h>
+#include <gui_text.h>
 #include <gui_widget.h>
 #include <input.h>
 #include "gui_components_internal.h"
@@ -418,15 +421,38 @@ static uint32_t blend(uint32_t a, uint32_t b) {
 static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, unsigned state) {
     gui_button_t *button = (gui_button_t *)widget;
     if(button->disabled) state = 0;
-    uint32_t bg = state & GUI_WIDGET_PRESSED ? button->highlight : button->background;
+    uint32_t bg = state & GUI_WIDGET_PRESSED ? blend(button->highlight, button->background) :
+                  state & GUI_WIDGET_HOVERED ? blend(button->background, blend(button->background, button->highlight)) : button->background;
     uint32_t fg = button->disabled ? blend(button->foreground, button->background)
                                    : button->foreground;
-    gui_render_fill(renderer, r, bg);
-    if(state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
-        gui_render_outline(renderer, r, button->highlight);
-    if(r.w > 16 && r.h >= 12)
-        gui_render_text(renderer, r.x + 8, r.y + (r.h - 12) / 2,
-                                   r.w - 16, button->label, fg, 1);
+    if(button->variant == GUI_BUTTON_GHOST) {
+        if(state & (GUI_WIDGET_PRESSED | GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
+            gui_render_rounded_box(renderer, r, 6, bg,
+                state & GUI_WIDGET_FOCUSED ? button->highlight : bg);
+    } else {
+        uint32_t border = button->variant == GUI_BUTTON_LEGACY ? blend(bg, fg) : button->border;
+        gui_render_rounded_box(renderer, r, 6, bg,
+            state & GUI_WIDGET_FOCUSED ? button->highlight : border);
+    }
+    int has_text=button->label && *button->label;
+    int size=r.h-8;
+    if(size>20) size=20;
+    if(size>r.w-8) size=r.w-8;
+    int has_icon=button->icon_name && size>=8;
+    int room=r.w-16;
+    if(room<=0 || r.h<12) return;
+    int icon_width=has_icon?size+(has_text?6:0):0;
+    int text_width=has_text?gui_text_width(button->label,1):0;
+    if(text_width<0) text_width=0;
+    if(text_width>room-icon_width) text_width=room-icon_width;
+    if(text_width<0) text_width=0;
+    int x=r.x+(r.w-icon_width-text_width)/2;
+    if(has_icon) {
+        gui_icon_draw_named(renderer,button->icon_name,(gui_rect_t){x,r.y+(r.h-size)/2,size,size},fg);
+        x+=icon_width;
+    }
+    if(text_width>0)
+        gui_render_text(renderer,x,r.y+(r.h-12)/2,text_width,button->label,fg,1);
 }
 
 static int button_event(gui_widget_t *widget, const gui_event_t *event) {
@@ -451,4 +477,30 @@ void gui_button_init(gui_button_t *button, gui_rect_t bounds, const char *label,
                             .foreground = foreground, .highlight = highlight,
                             .activate = activate, .data = data};
     gui_widget_init(&button->widget, &ops, bounds);
+}
+
+void gui_button_init_variant(gui_button_t *b, gui_rect_t bounds, const char *label,
+                             int variant, void (*activate)(void *), void *data) {
+    if(variant < GUI_BUTTON_PRIMARY || variant > GUI_BUTTON_DANGER)
+        variant = GUI_BUTTON_SECONDARY;
+    gui_button_init(b, bounds, label, 0, 0, 0, activate, data);
+    b->variant = variant;
+    gui_style_button(&b->widget, gui_theme_default());
+}
+
+void gui_button_set_disabled(gui_button_t *b, int disabled) {
+    disabled = !!disabled;
+    if(b->disabled == disabled) return;
+    b->disabled = disabled;
+    if(disabled && b->widget.tree) {
+        gui_widgets_t *tree = b->widget.tree;
+        if(tree->capture == &b->widget) tree->capture = NULL;
+        if(tree->focus == &b->widget) gui_widget_focus(tree, NULL);
+    }
+    gui_widget_invalidate(&b->widget);
+}
+
+void gui_button_set_icon(gui_button_t *b,const char *name) {
+    b->icon_name=name;
+    gui_widget_invalidate(&b->widget);
 }
