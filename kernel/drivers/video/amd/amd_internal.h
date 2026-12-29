@@ -10,6 +10,7 @@
 #include "sdma/sdma.h"
 #include "hdp/hdp.h"
 #include "smu/smu.h"
+#include "gfx/gfx9.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -89,6 +90,8 @@ typedef struct {
     amd_smu_t smu;
     amd_sdma_hw_t sdma_hw;
     amd_sdma_test_t sdma_test;
+    amd_gfx_hw_t gfx_hw;
+    amd_gfx_test_t gfx_test;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -163,6 +166,9 @@ int amd_psp_queue_prepare(amd_gpu_t *gpu);
 void amd_psp_queue_release(amd_gpu_t *gpu);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
+void amd_gfx_inspect(amd_gpu_t *gpu);
+int amd_gfx_prepare(amd_gpu_t *gpu);
+void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
 int amd_sdma_prepare(amd_gpu_t *gpu);
 void amd_sdma_release(amd_gpu_t *gpu);

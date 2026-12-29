@@ -34,6 +34,9 @@ int amd_ip_discover(amd_gpu_t *gpu) {
     amd_vram_discover(gpu);
     amd_hdp_discover(gpu);
     amd_smu_discover(gpu);
+    amd_gfx_inspect(gpu);
+    if(gpu->asic->device==AMD_DEVICE_LUCIENNE)
+        gpu->ip[AMD_IP_GFX]=gpu->gfx_hw.valid?AMD_IP_DISCOVERED:AMD_IP_FAILED;
     return 0;
 }
 

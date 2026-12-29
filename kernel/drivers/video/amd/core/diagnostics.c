@@ -117,6 +117,21 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "psp_authenticated", gpu->sdma_fw_loaded);
     prop_flag(p, "psp_ring_active", gpu->psp_hw.ring_active);
     prop_text(p, "psp_ring_result", "%s", amd_hw_status_name(gpu->psp_hw.ring_result));
+    prop_flag(p,"gfx_snapshot_valid",gpu->gfx_hw.valid);
+    if(gpu->gfx_hw.valid){
+        prop_hex(p,"gfx_grbm_status",gpu->gfx_hw.grbm);
+        prop_hex(p,"gfx_cp_status",gpu->gfx_hw.cp);
+        prop_hex(p,"gfx_me_control",gpu->gfx_hw.me);
+        prop_hex(p,"gfx_mec_control",gpu->gfx_hw.mec);
+        prop_hex(p,"gfx_rb_control",gpu->gfx_hw.rb_control);
+        prop_hex(p,"gfx_rb_rptr",gpu->gfx_hw.rptr);
+        prop_hex(p,"gfx_rb_wptr",gpu->gfx_hw.wptr);
+    }
+    prop_flag(p,"gfx_test_prepared",gpu->gfx_test.prepared);
+    prop_number(p,"gpuvm_tables",gpu->gfx_test.vm.tables);
+    prop_number(p,"gpuvm_mapped_pages",gpu->gfx_test.vm.mapped);
+    prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
+    prop_flag(p,"gfx_submitted",0);
     prop_flag(p, "sdma_hw_snapshot", gpu->sdma_hw.valid);
     if(gpu->sdma_hw.valid) {
         prop_hex(p, "sdma_status", gpu->sdma_hw.status);
