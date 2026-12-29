@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* RGB channel sliders and a hexadecimal preview. */
 #include <gui_color_picker.h>
 #include <input.h>
@@ -114,8 +115,8 @@ static int event(gui_widget_t *w, const gui_event_t *ev) {
 void gui_color_picker_init(gui_color_picker_t *s, gui_rect_t b, uint32_t rgb,
                            void (*changed)(gui_color_picker_t *), void *data) {
     static const gui_widget_ops_t ops = {.paint = paint, .event = event, .focusable = 1, .drags = 1};
-    *s = (gui_color_picker_t){.rgb = rgb & 0xFFFFFF, .background = 0x202B3A,
-        .foreground = 0xF0F5FC, .border = 0x505963, .focus = 0x8CBBF5,
+    *s = (gui_color_picker_t){.rgb = rgb & 0xFFFFFF, .background = GUI_STYLE_BACKGROUND,
+        .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER, .focus = GUI_STYLE_ACCENT,
         .changed = changed, .data = data};
     gui_widget_init(&s->widget, &ops, b);
 }

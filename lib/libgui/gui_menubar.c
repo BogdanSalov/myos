@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Menu bar with drop-down menus (lib/libgui/include/gui_menubar.h) */
 #include <gui_menubar.h>
 #include <gui_action.h>
@@ -182,8 +183,8 @@ void gui_menubar_init(gui_menubar_t *bar, const gui_menubar_menu_t *menus, int c
     *bar = (gui_menubar_t){
         .menus = menus, .count = menus && count > 0 ? count : 0,
         .activate = activate, .data = data, .open = -1, .hot = -1,
-        .background = 0x263448, .foreground = 0xF0F5FC, .hover = 0x34455B,
-        .highlight = 0x395578, .line = 0x505963,
+        .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_TEXT, .hover = GUI_STYLE_SURFACE,
+        .highlight = GUI_STYLE_SELECTION, .line = GUI_STYLE_BORDER,
     };
     gui_widget_init(&bar->widget, &manual_ops, (gui_rect_t){0});
 }

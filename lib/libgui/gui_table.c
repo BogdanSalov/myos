@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 #include <gui_table.h>
 #include <gui_edit.h>
 #include <gui_redraw.h>
@@ -389,11 +390,11 @@ void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int colum
         .columns = columns, .column_count = column_count > 0 ? column_count : 0,
         .selected = -1, .row_height = 22, .header_height = 24,
         .sort_column = -1, .data = data, .last_click = -1,
-        .background = 0x202B3A, .foreground = 0xF0F5FC,
-        .header_background = 0x263448, .header_foreground = 0xB9C1CC,
-        .selection = 0x395578, .selection_inactive = 0x34455B,
-        .stripe = 0x233041, .line = 0x505963, .track = 0x263448,
-        .thumb = 0x7897BC, .muted = 0xA3B0C2,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT,
+        .header_background = GUI_STYLE_PANEL, .header_foreground = GUI_STYLE_MUTED,
+        .selection = GUI_STYLE_SELECTION, .selection_inactive = GUI_STYLE_SURFACE,
+        .stripe = GUI_STYLE_STRIPE, .line = GUI_STYLE_BORDER, .track = GUI_STYLE_PANEL,
+        .thumb = GUI_STYLE_BORDER_STRONG, .muted = GUI_STYLE_HINT,
     };
     gui_widget_init(&t->widget, &table_ops, (gui_rect_t){0});
 }

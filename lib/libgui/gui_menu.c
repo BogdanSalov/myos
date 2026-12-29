@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Context menus on popup surfaces (lib/libgui/include/gui_menu.h) */
 #include <gui_menu.h>
 #include <gui_action.h>
@@ -19,14 +20,14 @@
 #define MIN_W       150
 #define MAX_TEXT_W  420
 
-#define C_BG        0x263448
-#define C_BORDER    0x7897BC
-#define C_HOVER     0x395578
-#define C_LINE      0x505963
-#define C_TEXT      0xF0F5FC
-#define C_MUTED     0xA3B0C2
-#define C_HINT      0xB9C1CC
-#define C_CHECK     0x8CBBF5
+#define C_BG        GUI_STYLE_PANEL
+#define C_BORDER    GUI_STYLE_BORDER_STRONG
+#define C_HOVER     GUI_STYLE_SELECTION
+#define C_LINE      GUI_STYLE_BORDER
+#define C_TEXT      GUI_STYLE_TEXT
+#define C_MUTED     GUI_STYLE_HINT
+#define C_HINT      GUI_STYLE_MUTED
+#define C_CHECK     GUI_STYLE_ACCENT
 
 typedef struct {
     const char *label, *shortcut; /* Inside menu.strings, label without '&'. */

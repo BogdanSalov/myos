@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 #include <gui_controls.h>
 #include <input.h>
 #include <gui_edit.h>
@@ -235,8 +236,8 @@ void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label,
     static const gui_widget_ops_t ops = {.paint = check_paint, .event = check_event,
                                          .focusable = 1};
     *check = (gui_check_box_t){.label = label, .checked = !!checked,
-                               .box = 0x202B3A, .mark = 0x8CBBF5,
-                               .foreground = 0xF0F5FC, .highlight = 0x8CBBF5,
+                               .box = GUI_STYLE_BACKGROUND, .mark = GUI_STYLE_ACCENT,
+                               .foreground = GUI_STYLE_TEXT, .highlight = GUI_STYLE_ACCENT,
                                .toggled = toggled, .data = data};
     gui_widget_init(&check->widget, &ops, r);
 }
@@ -316,8 +317,8 @@ static void meter_paint(gui_widget_t *widget, gui_renderer_t *renderer,
 
 void gui_meter_init(gui_meter_t *m, uint32_t fill) {
     static const gui_widget_ops_t ops = {.paint = meter_paint, .ignores_state = 1};
-    *m = (gui_meter_t){.fill = fill, .background = 0x202B3A, .foreground = 0xF0F5FC,
-                       .border = 0x505963};
+    *m = (gui_meter_t){.fill = fill, .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT,
+                       .border = GUI_STYLE_BORDER};
     gui_widget_init(&m->widget, &ops, (gui_rect_t){0});
 }
 
@@ -408,9 +409,9 @@ void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *d
                                          .focusable = 1};
     *tabs = (gui_tabs_t){.selected = -1,
                          .changed = changed, .data = data,
-                         .background = 0x263448, .foreground = 0xB9C1CC,
-                         .active_background = 0x34455B, .active_foreground = 0xF0F5FC,
-                         .accent = 0x8CBBF5, .line = 0x505963, .hover = 0x49617E};
+                         .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_MUTED,
+                         .active_background = GUI_STYLE_SURFACE, .active_foreground = GUI_STYLE_TEXT,
+                         .accent = GUI_STYLE_ACCENT, .line = GUI_STYLE_BORDER, .hover = GUI_STYLE_HOVER};
     gui_widget_init(&tabs->widget, &ops, (gui_rect_t){0});
 }
 
@@ -484,7 +485,7 @@ void gui_slider_init(gui_slider_t *slider, int max, int step,
     static const gui_widget_ops_t ops = {.paint = slider_paint, .event = slider_event,
                                          .focusable = 1, .drags = 1};
     *slider = (gui_slider_t){.max = max > 0 ? max : 0, .step = step > 0 ? step : 1,
-                             .track = 0x505963, .fill = 0x8CBBF5, .handle = 0xF0F5FC,
+                             .track = GUI_STYLE_BORDER, .fill = GUI_STYLE_ACCENT, .handle = GUI_STYLE_TEXT,
                              .changed = changed, .data = data};
     gui_widget_init(&slider->widget, &ops, (gui_rect_t){0});
 }

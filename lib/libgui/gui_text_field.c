@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 #include <gui_controls.h>
 #include <gui_edit.h>
 #include <gui_text.h>
@@ -393,8 +394,8 @@ void gui_text_field_init(gui_text_field_t *field, gui_rect_t bounds,
     if(capacity > GUI_TEXT_FIELD_MAX + 1) capacity = GUI_TEXT_FIELD_MAX + 1;
     *field = (gui_text_field_t){
         .text = buffer, .capacity = capacity, .flags = flags,
-        .background = 0x202B3A, .foreground = 0xF0F5FC, .border = 0x505963,
-        .focus_border = 0x8CBBF5, .placeholder_color = 0xA3B0C2,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+        .focus_border = GUI_STYLE_ACCENT, .placeholder_color = GUI_STYLE_HINT,
         .selection = GUI_EDIT_SELECTION, .last_click_pos = (size_t)-1,
         .drop_pos = (size_t)-1,
     };

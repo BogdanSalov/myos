@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 #include <gui_text_area.h>
 #include <gui_text.h>
 #include <input.h>
@@ -710,9 +711,9 @@ int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
     *e = (gui_text_area_t){
         .flags = flags, .goal_x = -1, .line_height = 18, .padding = 6,
         .last_click_pos = (size_t)-1, .drop_pos = (size_t)-1,
-        .background = 0x202B3A, .foreground = 0xF0F5FC, .muted = 0xA3B0C2,
-        .gutter = 0x263448, .selection = 0x395578, .caret = 0x8CB8FF,
-        .focus_border = 0x8CBBF5,
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .muted = GUI_STYLE_HINT,
+        .gutter = GUI_STYLE_PANEL, .selection = GUI_STYLE_SELECTION, .caret = 0x8CB8FF,
+        .focus_border = GUI_STYLE_ACCENT,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
     e->widget.context_menu = gui_text_area_context_menu;

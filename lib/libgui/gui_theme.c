@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Opt-in theme bindings and per-widget palette overrides. */
 #include <gui_theme.h>
 #include <gui_controls.h>
@@ -9,7 +10,7 @@ static gui_style_binding_t *bindings;
 void gui_theme_init(gui_theme_t *t, int light) {
     *t = (gui_theme_t){.palette = light ?
         (gui_palette_t){{0xFFFFFF,0xF1F4F8,0x182130,0x5A697C,0xB0BCCB,0x2865B8,0xC8DDF6,0xFFFFFF}} :
-        (gui_palette_t){{0x202B3A,0x34455B,0xF0F5FC,0xB9C1CC,0x505963,0x8CBBF5,0x395578,0x202B3A}}};
+        (gui_palette_t){{GUI_STYLE_BACKGROUND,GUI_STYLE_SURFACE,GUI_STYLE_TEXT,GUI_STYLE_MUTED,GUI_STYLE_BORDER,GUI_STYLE_ACCENT,GUI_STYLE_SELECTION,GUI_STYLE_BACKGROUND}}};
 }
 
 gui_palette_t gui_style_resolve(const gui_theme_t *t, const gui_style_t *s) {

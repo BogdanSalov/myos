@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* A preorder tree model with visible-row scrolling. */
 #include <gui_controls.h>
 #include <input.h>
@@ -157,7 +158,7 @@ void gui_tree_view_init(gui_tree_view_t *t, gui_rect_t b, int row_height,
                         void (*changed)(gui_tree_view_t *), void *data) {
     static const gui_widget_ops_t ops = {.paint = tree_paint, .event = tree_event, .focusable = 1};
     *t = (gui_tree_view_t){.selected = -1, .row_height = row_height >= 16 ? row_height : 20,
-        .background = 0x202B3A, .foreground = 0xF0F5FC, .selection = 0x395578,
-        .accent = 0x8CBBF5, .changed = changed, .data = data};
+        .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .selection = GUI_STYLE_SELECTION,
+        .accent = GUI_STYLE_ACCENT, .changed = changed, .data = data};
     gui_widget_init(&t->widget, &ops, b);
 }

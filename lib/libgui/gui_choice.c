@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Switch and segmented choice widgets. Public API: gui_controls.h. */
 #include <gui_controls.h>
 #include <input.h>
@@ -56,8 +57,8 @@ void gui_switch_init(gui_switch_t *s, gui_rect_t bounds, const char *label, int 
     static const gui_widget_ops_t ops = {.paint = switch_paint, .event = switch_event,
                                          .focusable = 1};
     *s = (gui_switch_t){.label = label, .checked = !!checked, .changed = changed, .data = data,
-                        .off = 0x505963, .on = 0x8CBBF5, .knob = 0xF0F5FC,
-                        .foreground = 0xF0F5FC, .focus = 0xB9C1CC};
+                        .off = GUI_STYLE_BORDER, .on = GUI_STYLE_ACCENT, .knob = GUI_STYLE_TEXT,
+                        .foreground = GUI_STYLE_TEXT, .focus = GUI_STYLE_MUTED};
     gui_widget_init(&s->widget, &ops, bounds);
 }
 
@@ -137,9 +138,9 @@ void gui_segmented_init(gui_segmented_t *s, gui_rect_t bounds, const char *const
     if(!labels || count < 0) count = 0;
     if(selected < 0 || selected >= count) selected = count ? 0 : -1;
     *s = (gui_segmented_t){.labels = labels, .count = count, .selected = selected,
-                           .changed = changed, .data = data, .background = 0x263448,
-                           .active = 0x395578, .foreground = 0xB9C1CC,
-                           .active_foreground = 0xF0F5FC, .border = 0x505963,
-                           .focus = 0x8CBBF5};
+                           .changed = changed, .data = data, .background = GUI_STYLE_PANEL,
+                           .active = GUI_STYLE_SELECTION, .foreground = GUI_STYLE_MUTED,
+                           .active_foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+                           .focus = GUI_STYLE_ACCENT};
     gui_widget_init(&s->widget, &ops, bounds);
 }

@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Integer stepper widget. Public API: gui_controls.h. */
 #include <gui_controls.h>
 #include <input.h>
@@ -86,9 +87,9 @@ void gui_stepper_init(gui_stepper_t *s, gui_rect_t bounds, int min, int max, int
     static const gui_widget_ops_t ops = {.paint = stepper_paint, .event = stepper_event,
                                          .focusable = 1};
     *s = (gui_stepper_t){.min = min, .max = max < min ? min : max, .step = step > 0 ? step : 1,
-                         .changed = changed, .data = data, .background = 0x202B3A,
-                         .button = 0x34455B, .foreground = 0xF0F5FC, .border = 0x505963,
-                         .focus = 0x8CBBF5};
+                         .changed = changed, .data = data, .background = GUI_STYLE_BACKGROUND,
+                         .button = GUI_STYLE_SURFACE, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
+                         .focus = GUI_STYLE_ACCENT};
     s->value = clamp_value(s, value);
     gui_widget_init(&s->widget, &ops, bounds);
 }

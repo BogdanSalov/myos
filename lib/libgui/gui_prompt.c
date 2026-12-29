@@ -1,3 +1,4 @@
+#include "gui_appearance.h"
 /* Small modal dialogs: a message, a line of text, buttons (lib/libgui/include/gui_prompt.h) */
 #include <gui_prompt.h>
 #include <gui_controls.h>
@@ -19,13 +20,13 @@
 #define BUTTON_MIN 92
 #define LABEL_LEN  32
 
-#define C_BG       0x202B3A
-#define C_PANEL    0x263448
-#define C_BUTTON   0x34455B
-#define C_ACCENT   0x8CBBF5
+#define C_BG       GUI_STYLE_BACKGROUND
+#define C_PANEL    GUI_STYLE_PANEL
+#define C_BUTTON   GUI_STYLE_SURFACE
+#define C_ACCENT   GUI_STYLE_ACCENT
 #define C_DANGER   0xC4504E
-#define C_TEXT     0xF0F5FC
-#define C_LINE     0x505963
+#define C_TEXT     GUI_STYLE_TEXT
+#define C_LINE     GUI_STYLE_BORDER
 #define C_WARN     0xF0B45A
 
 static struct {
