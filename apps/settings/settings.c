@@ -1,3 +1,5 @@
+#include <gui_icon_resource.h>
+#include <gui_theme.h>
 /*
  * settings: the user's own account (name, password) and whose desktop comes
  * first at the start. authd keeps all of it and decides what is allowed (auth.h);
@@ -27,13 +29,13 @@
 #define LIST_Y      282
 #define STATUS_H    28
 
-#define C_BG        0x171C25
-#define C_PANEL     0x222B39
-#define C_BUTTON    0x2D394B
-#define C_LINE      0x3A4658
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x9AA9BC
-#define C_ACCENT    0x5794E8
+#define C_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define C_PANEL (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_BUTTON (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define C_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
 #define C_GOOD      0x63D6A0
 #define C_BAD       0xF09090
 
@@ -174,10 +176,8 @@ static void toggle_automatic(gui_switch_t *control) {
 }
 
 static void paint_user(gui_renderer_t *r, gui_rect_t row, int i, int selected) {
-    gui_rect_t box = { row.x + 8, row.y + 8, 12, 12 };
-    gui_render_outline(r, box, may_choose() ? C_TEXT : C_MUTED);
-    if(selected)
-        gui_render_fill(r, (gui_rect_t){box.x + 3, box.y + 3, 6, 6}, C_ACCENT);
+    gui_icon_draw_named(r,selected?"check":"circle",(gui_rect_t){row.x+6,row.y+5,18,18},
+                        selected?C_ACCENT:may_choose()?C_TEXT:C_MUTED);
     gui_render_text(r, row.x + 30, row.y + 8, row.w - 38, users[i].name, may_choose() ? C_TEXT : C_MUTED, 1);
 }
 
@@ -201,8 +201,8 @@ static void add_field(gui_label_t *l, const char *text, gui_text_field_t *f, int
 }
 
 static void add_button(gui_button_t *b, int y, const char *label, void (*activate)(void *)) {
-    gui_button_init(b, (gui_rect_t){WIN_W - PAD - BUTTON_W, y, BUTTON_W, FIELD_H}, label, C_BUTTON, C_TEXT, C_ACCENT,
-                    activate, NULL);
+    gui_button_init_variant(b,(gui_rect_t){WIN_W-PAD-BUTTON_W,y,BUTTON_W,FIELD_H},label,
+                            GUI_BUTTON_SECONDARY,activate,NULL);
     gui_widget_attach(&widgets.root, &b->widget);
 }
 

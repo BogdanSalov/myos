@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 /*
  * pngview: a small image viewer (libgui widgets).
  *
@@ -34,15 +35,16 @@
 #define MAX_FILE    (128UL * 1024UL * 1024UL)
 
 #define C_BG        0x202020
-#define C_PANEL     0x222B39
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x9AA9BC
-#define C_LINE      0x3A4658
+#define C_PANEL (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
 
 static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
+static gui_panel_t top_panel, bottom_panel;
 static gui_label_t status_label;
 static char status[192] = "Open a image with File > Open... (Ctrl+O)";
 static gd_rgba_t image;
@@ -222,10 +224,7 @@ static void draw(gui_window_t *w, gui_renderer_t *renderer) {
     if(view.h < 1)
         view.h = 1;
     paint_view(&w->canvas, view, renderer->damage);
-    gui_render_fill(renderer, (gui_rect_t){0, 0, width, TOOLBAR_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, TOOLBAR_H - 1, width, 1}, C_LINE);
-    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, STATUS_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, 1}, C_LINE);
+
     gui_widgets_paint(&widgets, renderer);
 }
 
@@ -317,6 +316,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     gui_widgets_init(&widgets, win, &redraw);
+    gui_panel_init(&top_panel,C_PANEL,C_LINE,GUI_PANEL_BOTTOM);
+    gui_panel_init(&bottom_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    gui_widget_attach(&widgets.root,&top_panel.widget);
+    gui_widget_attach(&widgets.root,&bottom_panel.widget);
+    gui_widget_place(&top_panel.widget,(gui_place_t){GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(TOOLBAR_H)});
+    gui_widget_place(&bottom_panel.widget,(gui_place_t){GUI_START(0),GUI_END(-STATUS_H),GUI_END(0),GUI_END(0)});
     gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
     menubar.state = menu_state;
     if(gui_menubar_attach(&widgets, &menubar) < 0) {
@@ -348,6 +353,7 @@ int main(int argc, char **argv) {
     gui_menu_close();
     gui_widget_detach(&menubar.widget);
     gui_widget_detach(&status_label.widget);
+    while(widgets.root.children) gui_widget_detach(widgets.root.children);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();

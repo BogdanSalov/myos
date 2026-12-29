@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 /*
  * music: the music player (libgui widgets).
  *
@@ -62,6 +63,7 @@ static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
+static gui_panel_t header_panel, control_panel, footer_panel;
 static now_playing_t now;
 static spectrum_t spectrum;
 static gui_table_t table;
@@ -626,6 +628,12 @@ static void put_button(gui_tool_button_t *b, gui_symbol_t icon, int size, const 
 static void create_widgets(void) {
     int below_head = GUI_MENUBAR_HEIGHT + HEAD_H, bar = -STATUS_H - BAR_H;
     gui_widgets_init(&widgets, win, &redraw);
+    gui_panel_init(&header_panel,C_PANEL,C_LINE,0);
+    gui_panel_init(&control_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    gui_panel_init(&footer_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    put(&header_panel.widget,GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(below_head));
+    put(&control_panel.widget,GUI_START(0),GUI_END(bar),GUI_END(0),GUI_END(-STATUS_H));
+    put(&footer_panel.widget,GUI_START(0),GUI_END(-STATUS_H),GUI_END(0),GUI_END(0));
     widgets.root.context_menu = window_menu;
     widgets.root.drag = window_drag;
 
@@ -685,11 +693,7 @@ static void create_widgets(void) {
 }
 
 static void draw(gui_window_t *w, gui_renderer_t *renderer) {
-    int width = w->canvas.width, height = w->canvas.height, bar = height - STATUS_H - BAR_H;
-    gui_render_fill(renderer, (gui_rect_t){0, 0, width, GUI_MENUBAR_HEIGHT + HEAD_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, bar, width, BAR_H + STATUS_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, bar, width, 1}, C_LINE);
-    gui_render_fill(renderer, (gui_rect_t){0, height - STATUS_H, width, 1}, C_LINE);
+    (void)w;
     gui_widgets_paint(&widgets, renderer);
     gui_tooltip_paint(&tooltip, renderer);
 }

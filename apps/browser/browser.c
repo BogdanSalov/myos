@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 /* Native HTML reader browser: UI and network worker are deliberately separate. */
 #include "browser.h"
 #include <gui_app.h>
@@ -16,13 +17,14 @@
 #define CONTENT (TOOL+36)
 #define STATUS 24
 #define BG 0xffffff
-#define BAR 0x202c3c
-#define FG 0xe9eff8
+#define BAR (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define FG (gui_theme_default()->colors[GUI_COLOR_TEXT])
 
 static gui_window_t *win;
 static gui_widgets_t widgets;
 static gui_redraw_t redraw;
 static gui_menubar_t menu;
+static gui_panel_t top_panel, bottom_panel;
 static gui_tabs_t tabs;
 static gui_text_field_t address;
 static gui_button_t back_button, forward_button, reload_button, stop_button, go_button, new_button;
@@ -81,11 +83,11 @@ static void reflow(void) {
 }
 static void sync_buttons(void) {
     browser_tab_t *t = tab();
-    back_button.disabled = job.active || t->current <= 0;
-    forward_button.disabled = job.active || t->current+1 >= t->count;
-    reload_button.disabled = job.active || t->current < 0;
-    stop_button.disabled = !job.active;
-    go_button.disabled = job.active;
+    gui_button_set_disabled(&back_button,job.active || t->current <= 0);
+    gui_button_set_disabled(&forward_button,job.active || t->current+1 >= t->count);
+    gui_button_set_disabled(&reload_button,job.active || t->current < 0);
+    gui_button_set_disabled(&stop_button,!job.active);
+    gui_button_set_disabled(&go_button,job.active);
     gui_widget_invalidate(&back_button.widget); gui_widget_invalidate(&forward_button.widget);
     gui_widget_invalidate(&reload_button.widget); gui_widget_invalidate(&stop_button.widget);
     gui_widget_invalidate(&go_button.widget);
@@ -227,8 +229,6 @@ static unsigned command_state(int id,void *data) {
 }
 static void draw(gui_window_t *w,gui_renderer_t *r) {
     gui_render_fill(r,(gui_rect_t){0,0,w->canvas.width,w->canvas.height},BG);
-    gui_render_fill(r,(gui_rect_t){0,0,w->canvas.width,CONTENT},BAR);
-    gui_render_fill(r,(gui_rect_t){0,w->canvas.height-STATUS,w->canvas.width,STATUS},BAR);
     gui_widgets_paint(&widgets,r);
 }
 static void event(const gui_event_t *e,void *unused) {
@@ -239,8 +239,9 @@ static void event(const gui_event_t *e,void *unused) {
 static void place(gui_widget_t *w,gui_edge_t l,gui_edge_t t,gui_edge_t r,gui_edge_t b) {
     gui_widget_place(w,(gui_place_t){l,t,r,b}); gui_widget_attach(&widgets.root,w);
 }
-static void button(gui_button_t *b,const char *s,int x,int width,void (*fn)(void *)) {
-    gui_button_init(b,(gui_rect_t){0},s,0x33465b,FG,0x536c87,fn,NULL);
+static void button(gui_button_t *b,const char *icon,int x,int width,void (*fn)(void *)) {
+    gui_button_init_variant(b,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,fn,NULL);
+    gui_button_set_icon(b,icon);
     place(&b->widget,GUI_START(x),GUI_START(TOOL+4),GUI_START(x+width),GUI_START(CONTENT-4));
 }
 int main(int argc,char **argv) {
@@ -249,18 +250,23 @@ int main(int argc,char **argv) {
     win=gui_create("Web Browser",920,650,0);
     if(!win) { gui_disconnect(); web_shutdown(); return 1; }
     gui_widgets_init(&widgets,win,&redraw);
+    gui_panel_init(&top_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_BOTTOM);
+    gui_panel_init(&bottom_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_TOP);
+    place(&top_panel.widget,GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(CONTENT));
+    place(&bottom_panel.widget,GUI_START(0),GUI_END(-STATUS),GUI_END(0),GUI_END(0));
     gui_menubar_init(&menu,menus,3,command,NULL); menu.state=command_state;
     if(gui_menubar_attach(&widgets,&menu)<0) { gui_destroy(win); gui_disconnect(); web_shutdown(); return 1; }
     gui_tabs_init(&tabs,tab_changed,NULL);
     place(&tabs.widget,GUI_START(0),GUI_START(TOP),GUI_END(-38),GUI_START(TOOL));
-    gui_button_init(&new_button,(gui_rect_t){0},"+",0x33465b,FG,0x536c87,open_tab,NULL);
+    gui_button_init_variant(&new_button,(gui_rect_t){0},NULL,GUI_BUTTON_GHOST,open_tab,NULL);
+    gui_button_set_icon(&new_button,"plus");
     place(&new_button.widget,GUI_END(-36),GUI_START(TOP+2),GUI_END(-4),GUI_START(TOOL-2));
-    button(&back_button,"<",4,30,back); button(&forward_button,">",38,30,forward);
-    button(&reload_button,"Reload",72,62,reload); button(&stop_button,"Stop",138,50,stop);
+    button(&back_button,"arrow-left",4,30,back); button(&forward_button,"arrow-right",38,30,forward);
+    button(&reload_button,"refresh",72,62,reload); button(&stop_button,"x",138,50,stop);
     gui_text_field_init(&address,(gui_rect_t){0},address_text,sizeof(address_text),0);
     address.activate=go; address.placeholder="https://example.com";
     place(&address.widget,GUI_START(192),GUI_START(TOOL+4),GUI_END(-52),GUI_START(CONTENT-4));
-    gui_button_init(&go_button,(gui_rect_t){0},"Go",0x33465b,FG,0x536c87,go,NULL);
+    gui_button_init_variant(&go_button,(gui_rect_t){0},"Go",GUI_BUTTON_PRIMARY,go,NULL);
     place(&go_button.widget,GUI_END(-48),GUI_START(TOOL+4),GUI_END(-4),GUI_START(CONTENT-4));
     browser_view_init(&view,navigate_link); view.report=status;
     place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
