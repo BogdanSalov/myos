@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* Expandable section container, using ordinary widget clipping and focus. */
 #include <gui_layout.h>
@@ -103,6 +104,7 @@ void gui_accordion_init(gui_accordion_t *a, gui_rect_t b, int height, int exclus
     *a = (gui_accordion_t){.header_height = height >= 16 ? height : 24, .exclusive = !!exclusive,
         .background = GUI_STYLE_SURFACE, .foreground = GUI_STYLE_TEXT, .highlight = GUI_STYLE_ACCENT, .border = GUI_STYLE_BORDER};
     gui_widget_init(&a->widget, &accordion_ops, b);
+    gui_theme_apply_default(&a->widget, gui_style_accordion);
 }
 
 void gui_accordion_section_init(gui_accordion_section_t *s, const char *label, int height,

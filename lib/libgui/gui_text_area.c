@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 #include <gui_text_area.h>
 #include <gui_text.h>
@@ -716,6 +717,7 @@ int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
         .focus_border = GUI_STYLE_ACCENT,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
+    gui_theme_apply_default(&e->widget, gui_style_text_area);
     e->widget.context_menu = gui_text_area_context_menu;
     e->widget.drag = gui_text_area_drag;
     if(reserve_text(e, 0) < 0 || rebuild_lines(e) < 0) {

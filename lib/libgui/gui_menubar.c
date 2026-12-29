@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* Menu bar with drop-down menus (lib/libgui/include/gui_menubar.h) */
 #include <gui_menubar.h>
@@ -187,6 +188,7 @@ void gui_menubar_init(gui_menubar_t *bar, const gui_menubar_menu_t *menus, int c
         .highlight = GUI_STYLE_SELECTION, .line = GUI_STYLE_BORDER,
     };
     gui_widget_init(&bar->widget, &manual_ops, (gui_rect_t){0});
+    gui_theme_apply_default(&bar->widget, gui_style_menubar);
 }
 
 static const gui_widget_ops_t manual_ops = {.paint = paint, .ignores_state = 1};

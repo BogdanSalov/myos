@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* Noneditable combo box, using the existing popup-menu service. */
 #include <gui_controls.h>
@@ -78,6 +79,7 @@ void gui_combo_init(gui_combo_t *s, gui_rect_t b, const char *const *labels, int
         .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
         .focus = GUI_STYLE_ACCENT, .changed = changed, .data = data};
     gui_widget_init(&s->widget, &combo_ops, b);
+    gui_theme_apply_default(&s->widget, gui_style_combo);
 }
 
 /* Close only library menus owned by a hidden/detached widget. */

@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 #include <gui_table.h>
 #include <gui_edit.h>
@@ -397,4 +398,5 @@ void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int colum
         .thumb = GUI_STYLE_BORDER_STRONG, .muted = GUI_STYLE_HINT,
     };
     gui_widget_init(&t->widget, &table_ops, (gui_rect_t){0});
+    gui_theme_apply_default(&t->widget, gui_style_table);
 }
