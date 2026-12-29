@@ -345,8 +345,9 @@ static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int err = buffer_map(surface, m->w, m->h, 1, &buf);
     if(err)
         return err;
-    render_capture((gui_rect_t){m->x, m->y, m->w, m->h}, buf.pixels);
+    int result=render_capture((gui_rect_t){m->x, m->y, m->w, m->h}, buf.pixels);
     buffer_unmap(&buf);
+    if(result<0) return -result;
     gui_msg_t a;
     memset(&a, 0, sizeof(a));
     a.type = GUI_CAPTURED;

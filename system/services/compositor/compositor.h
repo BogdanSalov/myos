@@ -381,7 +381,7 @@ typedef struct {
     int (*init)(void);
     void (*close)(void);
     void (*compose)(void);
-    void (*capture)(gui_rect_t r, uint32_t *pixels);
+    int (*capture)(gui_rect_t r, uint32_t *pixels);
 } compositor_renderer_t;
 extern const compositor_renderer_t compositor_software_renderer;
 int render_select(const compositor_renderer_t *backend); // before init only
@@ -390,6 +390,6 @@ void render_title_canvas(uint32_t *pixels);
 void render_close(void);
 void render_compose(void);      // draws the damage
 // That part of the screen, w x h pixels, as it would be drawn now, without the pointer
-void render_capture(gui_rect_t r, uint32_t *pixels);
+int render_capture(gui_rect_t r, uint32_t *pixels); // 0 or negative errno
 
 #endif

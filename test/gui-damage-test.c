@@ -380,6 +380,27 @@ static int animation_scene(void) {
     return 0;
 }
 
+static int offscreen_capture(void) {
+    uint32_t captured[8*6+2];
+    input.x=W-20; input.y=H-20;
+    damage_all(); render_compose();
+    memcpy(saved,back,sizeof(back));
+    gui_rect_t r={100,80,8,6};
+    captured[0]=captured[8*6+1]=0xdeadbeef;
+    if(render_capture(r,captured+1) || memcmp(saved,back,sizeof(back)) ||
+       captured[0]!=0xdeadbeef || captured[8*6+1]!=0xdeadbeef)
+        return __LINE__;
+    for(int y=0;y<r.h;y++) for(int x=0;x<r.w;x++)
+        if(captured[1+y*r.w+x]!=front[(r.y+y)*W+r.x+x]) return __LINE__;
+    if(render_capture((gui_rect_t){W-1,H-1,2,2},captured)!=-EINVAL) return __LINE__;
+    /* A second capture reuses storage, but must initialize all pixels. */
+    r.x=101; r.y=81;
+    if(render_capture(r,captured+1) || memcmp(saved,back,sizeof(back))) return __LINE__;
+    for(int y=0;y<r.h;y++) for(int x=0;x<r.w;x++)
+        if(captured[1+y*r.w+x]!=front[(r.y+y)*W+r.x+x]) return __LINE__;
+    return 0;
+}
+
 static int independent_solid(void) {
     int part;
     /* Scene-only primitive appears above desktop and client surfaces without
@@ -702,6 +723,36 @@ static int render_resource_test(void) {
     return 0;
 }
 
+typedef struct { uint32_t live; int acquired,released,fail; } graph_lifetime_t;
+static int life_acquire(void *context,unsigned resource) {
+    graph_lifetime_t *s=context;
+    if((int)resource==s->fail) return -19;
+    s->live|=1u<<resource; s->acquired++;
+    return 0;
+}
+static void life_release(void *context,unsigned resource) {
+    graph_lifetime_t *s=context;
+    s->live&=~(1u<<resource); s->released++;
+}
+static int life_pass(void *context) {
+    graph_lifetime_t *s=context;
+    return s->live ? 0 : -20;
+}
+static int graph_lifetimes(void) {
+    render_graph_t g; rg_init(&g,0);
+    if(rg_add(&g,"a",0,1,life_pass)<0 || rg_add(&g,"b",1,2,life_pass)<0 ||
+       rg_add(&g,"c",2,4,life_pass)<0 || rg_compile(&g) ||
+       g.begin[0]!=1 || g.end[1]!=1 || g.begin[2]!=4 || g.end[2]!=6)
+        return __LINE__;
+    graph_lifetime_t s={.fail=-1};
+    if(rg_execute_resources(&g,&s,life_acquire,life_release) ||
+       s.live || s.acquired!=3 || s.released!=3) return __LINE__;
+    s=(graph_lifetime_t){.fail=2};
+    if(rg_execute_resources(&g,&s,life_acquire,life_release)!=-19 ||
+       s.live || s.acquired!=2 || s.released!=2) return __LINE__;
+    return 0;
+}
+
 static int render_graph_test(void) {
     render_graph_t g;
     rg_init(&g,0);
@@ -853,6 +904,8 @@ static int client_storage(void) {
 int main(void) {
     int resources=render_resource_test();
     if(resources) { fprintf(stderr,"render resources failed at line %d\n",resources); return 1; }
+    int lifetime=graph_lifetimes();
+    if(lifetime) { fprintf(stderr,"graph lifetime failed at line %d\n",lifetime); return 1; }
     int passes=render_graph_test();
     if(passes) { fprintf(stderr,"render graph failed at line %d\n",passes); return 1; }
     int payload=snapshot_payload();
@@ -907,6 +960,8 @@ int main(void) {
     if(affine) { fprintf(stderr,"affine failed at line %d\n",affine); return 1; }
     int animation=animation_scene();
     if(animation) { fprintf(stderr,"animation failed at line %d\n",animation); return 1; }
+    int offscreen=offscreen_capture();
+    if(offscreen) { fprintf(stderr,"offscreen capture failed at line %d\n",offscreen); return 1; }
     int solid=independent_solid();
     if(solid) { fprintf(stderr,"independent solid failed at line %d\n",solid); return 1; }
     int visual = visual_scene();

@@ -222,3 +222,18 @@ freed. Acquired contents are undefined until a producer initializes them.
 Release invalidates the handle immediately; cache reuse receives a new
 handle. Close rejects outstanding leases. Budget counts owned pixel bytes,
 not malloc overhead, client surface mappings, or hardware allocations.
+
+## Resource lifetimes and offscreen capture
+The Render Graph compiler records first/last scheduled use for every logical
+resource. Execution hooks acquire before first use, release after last use,
+and unwind all acquired resources if a later acquisition or pass fails.
+The software renderer owns its persistent backbuffer through the resource
+manager (192 MiB owned pixel budget). Capture uses an independent compact
+native-format transient target of exactly the requested region; a target view
+maps screen coordinates into its local pitch. The readback buffer is imported
+for the last pass and released before returning. This avoids changing the
+screen backbuffer or output and permits reuse of the scratch allocation.
+Capture errors propagate through the existing GUI_ERROR response. Normal
+composition and the fullscreen CPU shortcut retain their existing behavior.
+No client protocol or libgui API changes are required. Resources are still
+CPU allocations; GPU fences and device-local storage are not implemented.

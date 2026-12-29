@@ -8,6 +8,7 @@
 #include <gui_pixels.h>
 #include "compositor.h"
 #include "render_graph.h"
+#include "render_resource.h"
 
 #define RESIZE_MARK 0x404040
 
@@ -17,6 +18,30 @@ static struct {
 } clip;
 
 static gui_canvas_t title_canvas;       // one title bar, to blend the text in
+
+#define RENDER_BUDGET ((size_t)192*1024*1024)
+static rr_manager_t resources;
+static int resources_ready;
+static rr_id back_resource;
+
+/* Native-format target view in screen coordinates. Offscreen targets may
+ * start at a nonzero screen coordinate and have a different row pitch. */
+static struct {
+    uint8_t *data;
+    int x,y;
+    uint32_t pitch;
+} target;
+
+static void resources_init(void) {
+    if(!resources_ready) { rr_init(&resources,RENDER_BUDGET); resources_ready=1; }
+}
+static void target_output(uint8_t *data) {
+    target.data=data; target.x=target.y=0; target.pitch=screen.fb.pitch;
+}
+static uint8_t *target_at(int x,int y) {
+    return target.data+(size_t)(y-target.y)*target.pitch+
+           (size_t)(x-target.x)*screen.fb.bytes_per_pixel;
+}
 
 static void rect(int x, int y, int w, int h, uint32_t rgb) {
     if(x < 0) { w += x; x = 0; }
@@ -33,7 +58,7 @@ static void rect(int x, int y, int w, int h, uint32_t rgb) {
         return;
     uint32_t v = gui_fb_pack(&screen.fb, rgb);
     for(int j = 0; j < h; j++) {
-        uint8_t *line = screen.back + (uint64_t) (y + j) * screen.fb.pitch + (uint64_t) x * screen.fb.bytes_per_pixel;
+        uint8_t *line = target_at(x,y+j);
         gui_fb_fill(&screen.fb, line, w, v);
     }
 }
@@ -64,7 +89,7 @@ static void title(int x, int bar_y, const char *s, uint32_t rgb, uint32_t backgr
         return;
     for(int y = y0; y < y1; y++)
         gui_fb_copy(&screen.fb, screen.fast32,
-                    screen.back + (uint64_t) y * screen.fb.pitch + (uint64_t) x0 * screen.fb.bytes_per_pixel,
+                    target_at(x0,y),
                     title_canvas.pixels + (size_t) (y - bar_y) * title_canvas.stride + x0, x1 - x0);
 }
 
@@ -85,7 +110,7 @@ static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y, 
     if(x0 >= x1 || y0 >= y1)
         return;
     for(int j = y0; j < y1; j++) {
-        uint8_t *dst = screen.back + (uint64_t) (y + j) * screen.fb.pitch + (uint64_t) (x + x0) * screen.fb.bytes_per_pixel;
+        uint8_t *dst = target_at(x+x0,y+j);
         const uint32_t *s = src + (size_t)j * stride + x0;
         if(faint && screen.fast32) {
             uint32_t *d = (uint32_t *) dst;
@@ -154,7 +179,7 @@ static void draw_surface(const scene_node_t *n, span_t area) {
     if(x0 >= x1 || y0 >= y1) return;
     unsigned opacity = (unsigned)n->opacity;
     for(int y = y0; y < y1; y++) {
-        uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
+        uint8_t *dst = target_at(x0,y);
         for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
             uint32_t a;
             if(n->affine_set) {
@@ -258,17 +283,14 @@ static void draw_node(const scene_node_t *node, int culled) {
         draw_surface(node, s[k]);
 }
 
-static size_t back_offset(gui_rect_t r) {
-    return (size_t) r.y * screen.fb.pitch + (size_t) r.x * screen.fb.bytes_per_pixel;
-}
-
 /* Logical resources of the initial software pipeline. The DAG is compiled
  * once per variant and reused across damage regions, with per-run context. */
 enum { RES_SCENE=1u, RES_BACK=2u, RES_OUTPUT=4u, RES_CAPTURE=8u };
 typedef struct {
     gui_rect_t r;
     size_t row;
-    int partial,culled,count;
+    int partial,culled,count,capture;
+    rr_id scratch,readback;
     const scene_node_t *nodes;
     uint32_t *pixels;
 } software_frame_t;
@@ -289,11 +311,10 @@ static int pass_project(void *context) {
 static int pass_clear(void *context) {
     software_frame_t *f=context;
     gui_rect_t r=f->r;
-    size_t start=back_offset(r);
     clip.on=f->partial;
     clip.x0=r.x; clip.y0=r.y; clip.x1=r.x+r.w; clip.y1=r.y+r.h;
     for(int y=0;y<r.h;y++)
-        memset(screen.back+start+(size_t)y*screen.fb.pitch,0,f->row);
+        memset(target_at(r.x,r.y+y),0,f->row);
     return 0;
 }
 static int pass_scene(void *context) {
@@ -327,9 +348,11 @@ static int pass_present(void *context) {
 static int pass_readback(void *context) {
     software_frame_t *f=context;
     gui_rect_t r=f->r;
-    uint32_t *pixels=f->pixels;
-    const uint8_t *line=screen.back+back_offset(r);
-    for(int y=0;y<r.h;y++,line+=screen.fb.pitch,pixels+=r.w) {
+    const rr_image_t *out=rr_get(&resources,f->readback);
+    if(!out) return -EINVAL;
+    uint32_t *pixels=(uint32_t *)out->data;
+    const uint8_t *line=target_at(r.x,r.y);
+    for(int y=0;y<r.h;y++,line+=target.pitch,pixels+=r.w) {
         if(screen.fast32)
             memcpy(pixels,line,f->row);
         else
@@ -358,17 +381,54 @@ static int prepare_graphs(void) {
         graphs_ready=!build_graph(&compose_graph,0) && !build_graph(&capture_graph,1);
     return graphs_ready;
 }
-static void execute_frame(software_frame_t *f,int capture) {
-    if(prepare_graphs()) {
-        (void)rg_execute(capture ? &capture_graph : &compose_graph,f);
-    } else {
-        /* Fail safe for a malformed built-in graph; preserve correct pixels.
-         * These CPU passes cannot fail at execution time. */
+static int acquire_resource(void *context,unsigned resource) {
+    software_frame_t *f=context;
+    if(!f->capture) return 0;
+    uint32_t bit=UINT32_C(1)<<resource;
+    if(bit==RES_BACK) {
+        rr_desc_t d={(uint32_t)f->r.w,(uint32_t)f->r.h,
+                     (uint32_t)f->row,screen.fb.bytes_per_pixel};
+        f->scratch=rr_acquire(&resources,d,1);
+        const rr_image_t *image=rr_get(&resources,f->scratch);
+        if(!image) return -ENOMEM;
+        target.data=image->data; target.x=f->r.x; target.y=f->r.y;
+        target.pitch=image->desc.pitch;
+    } else if(bit==RES_CAPTURE) {
+        rr_desc_t d={(uint32_t)f->r.w,(uint32_t)f->r.h,(uint32_t)f->r.w*4,4};
+        f->readback=rr_import(&resources,d,f->pixels,(size_t)d.pitch*d.height);
+        if(!f->readback) return -ENOMEM;
+    }
+    return 0;
+}
+static void release_resource(void *context,unsigned resource) {
+    software_frame_t *f=context;
+    if(!f->capture) return;
+    uint32_t bit=UINT32_C(1)<<resource;
+    if(bit==RES_BACK) {
+        rr_release(&resources,f->scratch);
+        f->scratch=0;
+        target_output(screen.back);
+    } else if(bit==RES_CAPTURE) {
+        rr_release(&resources,f->readback); f->readback=0;
+    }
+}
+static int execute_frame(software_frame_t *f,int capture) {
+    f->capture=capture;
+    resources_init();
+    target_output(screen.back);
+    int result;
+    if(prepare_graphs())
+        result=rg_execute_resources(capture ? &capture_graph : &compose_graph,
+                                    f,acquire_resource,release_resource);
+    else if(capture) result=-EINVAL;
+    else {
+        /* The built-in display graph is fixed; keep the legacy fail-safe. */
         pass_project(f); pass_clear(f); pass_scene(f);
-        if(capture) pass_readback(f);
-        else { pass_overlay(f); pass_pointer(f); pass_present(f); }
+        pass_overlay(f); pass_pointer(f); pass_present(f); result=0;
     }
     clip.on=0;
+    target_output(screen.back);
+    return result;
 }
 static void compose_region(gui_rect_t r,int partial) {
     software_frame_t f={.r=r,.partial=partial,
@@ -391,11 +451,10 @@ static int compose_fullscreen(void) {
     }
     uint8_t *target = output_direct_target();
     if(!target) return 0;
-    uint8_t *back = screen.back;
-    screen.back = target;
+    target_output(target);
     blit(pixel_at(w, 0, 0), w->w, w->h, w->w, 0, 0, 0);
     draw_pointer();
-    screen.back = back;
+    target_output(screen.back);
     return 1;
 }
 
@@ -413,10 +472,13 @@ static void software_compose(void) {
 }
 
 // Every composition draws its part of the back picture anew, so it is free in between
-static void software_capture(gui_rect_t r,uint32_t *pixels) {
+static int software_capture(gui_rect_t r,uint32_t *pixels) {
+    if(!pixels || r.x<0 || r.y<0 || r.w<=0 || r.h<=0 ||
+       r.w>SCREEN_W || r.h>SCREEN_H || r.x>SCREEN_W-r.w || r.y>SCREEN_H-r.h)
+        return -EINVAL;
     software_frame_t f={.r=r,.partial=1,.row=(size_t)r.w*screen.fb.bytes_per_pixel,
                         .pixels=pixels};
-    execute_frame(&f,1);
+    return execute_frame(&f,1);
 }
 
 // pixels: SCREEN_W x TITLE_H, to draw a title bar in; NULL: titles have no text
@@ -427,16 +489,19 @@ void render_title_canvas(uint32_t *pixels) {
 
 static int software_init(void) {
     if(!prepare_graphs()) { errno=EINVAL; return -1; }
-    void *back = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE,
-                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if(back == MAP_FAILED) {
-        printf("compositor: render target mmap: %s\n", strerror(errno));
+    resources_init();
+    rr_desc_t d={screen.fb.width,screen.fb.height,screen.fb.pitch,screen.fb.bytes_per_pixel};
+    back_resource=rr_acquire(&resources,d,0);
+    const rr_image_t *back=rr_get(&resources,back_resource);
+    if(!back) {
+        rr_trim(&resources);
+        errno=ENOMEM;
         return -1;
     }
-    screen.back = back;
+    screen.back=back->data;
     render_title_canvas(malloc((size_t)SCREEN_W * TITLE_H * 4));
     if(options.optimized) {
-        memset(screen.back, 0, screen.fb.size);
+        memset(screen.back, 0, back->bytes);
         uint8_t *target = output_direct_target();
         if(target) memset(target, 0, screen.fb.size);
         else output_present(screen.back, (gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 1);
@@ -450,8 +515,11 @@ static int software_init(void) {
 static void software_close(void) {
     free(title_canvas.pixels);
     title_canvas = (gui_canvas_t){0};
-    munmap(screen.back, screen.fb.size);
-    screen.back = NULL;
+    rr_release(&resources,back_resource);
+    back_resource=0;
+    rr_close(&resources);
+    screen.back=NULL;
+    target_output(NULL);
 }
 
 /* Backend dispatch boundary. Existing software renderer remains the default. */
@@ -490,4 +558,4 @@ void render_close(void) {
     }
 }
 void render_compose(void) { renderer->compose(); }
-void render_capture(gui_rect_t r, uint32_t *pixels) { renderer->capture(r, pixels); }
+int render_capture(gui_rect_t r, uint32_t *pixels) { return renderer->capture(r, pixels); }

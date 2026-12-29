@@ -11,7 +11,7 @@
 typedef struct compositor_output {
     fb_info_t fb;
     uint8_t *front;             /* backend-owned CPU mapping, if available */
-    uint8_t *back;              /* software renderer-owned target */
+    uint8_t *back;              /* borrowed view of renderer-managed target */
     int fast32;
     frame_clock_t clock;
 } output_t;

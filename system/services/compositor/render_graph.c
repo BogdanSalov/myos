@@ -52,14 +52,51 @@ int rg_compile(render_graph_t *g) {
         g->order[n]=i;
         done|=UINT32_C(1)<<i;
     }
+    memset(g->begin,0,sizeof(g->begin));
+    memset(g->end,0,sizeof(g->end));
+    uint32_t seen=0;
+    for(unsigned n=0;n<g->count;n++) {
+        const rg_pass_t *p=&g->passes[g->order[n]];
+        uint32_t used=p->reads|p->writes;
+        g->begin[n]=used & ~seen;
+        seen|=used;
+    }
+    seen=0;
+    for(unsigned n=g->count;n>0;n--) {
+        const rg_pass_t *p=&g->passes[g->order[n-1]];
+        uint32_t used=p->reads|p->writes;
+        g->end[n-1]=used & ~seen;
+        seen|=used;
+    }
     g->compiled=1;
     return RG_OK;
 }
-int rg_execute(const render_graph_t *g,void *context) {
-    if(!g->compiled) return RG_INVALID;
+int rg_execute_resources(const render_graph_t *g,void *context,
+                         rg_acquire_fn acquire,rg_release_fn release) {
+    if(!g->compiled || (!!acquire!=!!release)) return RG_INVALID;
+    uint32_t live=0;
+    int result=0;
     for(unsigned n=0;n<g->count;n++) {
-        int r=g->passes[g->order[n]].run(context);
-        if(r) return r;
+        if(acquire) for(unsigned r=0;r<32;r++) {
+            uint32_t bit=UINT32_C(1)<<r;
+            if(!(g->begin[n]&bit)) continue;
+            result=acquire(context,r);
+            if(result) goto cleanup;
+            live|=bit;
+        }
+        result=g->passes[g->order[n]].run(context);
+        if(result) goto cleanup;
+        if(release) for(unsigned r=0;r<32;r++) {
+            uint32_t bit=UINT32_C(1)<<r;
+            if(!(g->end[n]&bit)) continue;
+            release(context,r); live&=~bit;
+        }
     }
-    return RG_OK;
+cleanup:
+    if(release) for(unsigned r=0;r<32;r++)
+        if(live&(UINT32_C(1)<<r)) release(context,r);
+    return result;
+}
+int rg_execute(const render_graph_t *g,void *context) {
+    return rg_execute_resources(g,context,0,0);
 }
