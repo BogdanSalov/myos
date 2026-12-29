@@ -96,6 +96,16 @@ static entry_t entries[MAX_ENTRIES];
 static int entry_count;
 static int truncated;
 static int selected = -1;
+static unsigned char marked[MAX_ENTRIES];
+static int mark_count, mark_anchor=-1;
+static void mark_one(int row) {
+    memset(marked,0,sizeof(marked));
+    mark_count=0; selected=mark_anchor=row;
+    if(row>=0 && row<entry_count) { marked[row]=1; mark_count=1; }
+}
+static int marked_row(void *data,int row) {
+    (void)data; return row>=0 && row<entry_count && marked[row];
+}
 static int scroll_offset;
 static char status[320] = "Ready";
 static gui_redraw_t redraw = { .full = 1 };
@@ -225,7 +235,7 @@ static int load_directory(const char *path) {
     closedir(dir);
 
     sort_entries();
-    selected = entry_count ? 0 : -1;
+    mark_one(entry_count ? 0 : -1);
     scroll_offset = 0;
     if(truncated)
         snprintf(status, sizeof(status), "Showing first %d entries", MAX_ENTRIES);
@@ -338,7 +348,7 @@ static mx_status_t open_with_appd(const char *path) {
 }
 
 static void activate_selected(void) {
-    if(selected < 0 || selected >= entry_count)
+    if(selected < 0 || selected >= entry_count || mark_count!=1)
         return;
     char path[PATH_MAX_LEN];
     if(make_entry_path(path, sizeof(path), entries[selected].name) < 0) {
@@ -367,11 +377,11 @@ static void select_file(int index) {
     int old = selected, old_scroll = scroll_offset;
     unsigned long now = ticks();
     if(last_click_row == index && now - last_click_time <= 450) {
-        selected = index;
+        mark_one(index);
         activate_selected();
         last_click_row = -1;
     } else {
-        selected = index;
+        mark_one(index);
         last_click_row = index;
         last_click_time = now;
         if(is_directory(&entries[index]))
@@ -384,6 +394,51 @@ static void select_file(int index) {
     }
     keep_selection_visible();
     selection_damage(old, old_scroll);
+}
+
+static void show_status(const char *text);
+static void selection_status(void) {
+    if(mark_count>1) snprintf(status,sizeof(status),"%d items selected",mark_count);
+    else if(mark_count==1 && selected>=0) snprintf(status,sizeof(status),"%s",entries[selected].name);
+    else snprintf(status,sizeof(status),"%d items",entry_count);
+    gui_redraw_all(&redraw);
+}
+static void choose_modified(void *data,int index,unsigned mods) {
+    (void)data;
+    if(index<0 || index>=entry_count) {
+        if(!(mods&(INPUT_MOD_CTRL|INPUT_MOD_SHIFT))) { mark_one(-1); last_click_row=-1; selection_status(); }
+        return;
+    }
+    if(mods&INPUT_MOD_SHIFT) {
+        int anchor=mark_anchor>=0?mark_anchor:index;
+        if(!(mods&INPUT_MOD_CTRL)) { memset(marked,0,sizeof(marked)); mark_count=0; }
+        int lo=anchor<index?anchor:index, hi=anchor>index?anchor:index;
+        for(int i=lo;i<=hi;i++) if(!marked[i]) { marked[i]=1; mark_count++; }
+        selected=index; mark_anchor=anchor;
+    } else if(mods&INPUT_MOD_CTRL) {
+        marked[index]=!marked[index]; mark_count+=marked[index]?1:-1; mark_anchor=index;
+        if(marked[index]) selected=index;
+        else if(selected==index) { selected=-1; for(int i=0;i<entry_count;i++) if(marked[i]) {selected=i; break;} }
+    } else {
+        select_file(index); gui_redraw_all(&redraw); return;
+    }
+    last_click_row=-1;
+    keep_selection_visible(); selection_status();
+}
+/* A snapshot of the selected paths; one NUL per path plus a final sentinel.
+ * size excludes the sentinel, as required by clipboard and drag protocols. */
+static char *selection_paths(size_t *size) {
+    *size=0;
+    if(!mark_count) return NULL;
+    char *paths=malloc((size_t)mark_count*PATH_MAX_LEN+1);
+    if(!paths) { show_status("Not enough memory"); return NULL; }
+    for(int i=0;i<entry_count;i++) if(marked[i]) {
+        if(make_entry_path(paths+*size,PATH_MAX_LEN,entries[i].name)<0) {
+            free(paths); show_status("Path is too long"); return NULL;
+        }
+        *size+=strlen(paths+*size)+1;
+    }
+    paths[*size]=0; return paths;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -412,7 +467,7 @@ static void reload(const char *name) {
     scroll_offset = gui_list_scroll(offset, entry_count, visible_rows());
     for(int i = 0; i < entry_count; i++)
         if(strcmp(entries[i].name, keep) == 0)
-            selected = i;
+            mark_one(i);
     last_click_row = -1;
     keep_selection_visible();
 }
@@ -456,8 +511,10 @@ static void ask(const gui_prompt_t *p, gui_prompt_done_t answer) {
 
 /* The path of the selected entry: -1 and a message when there is none. */
 static int selected_path(char *out, size_t cap) {
-    if(!has_selection())
+    if(!has_selection() || mark_count!=1) {
+        if(mark_count>1) show_status("Choose one item for this action");
         return -1;
+    }
     if(make_entry_path(out, cap, entries[selected].name) < 0) {
         show_status("Path is too long");
         return -1;
@@ -587,42 +644,42 @@ static void extract_to(void) {
                         .text = current_path, .accept = "Extract"}, extract_destination);
 }
 
-static const char *delete_answer(int button, const char *text, void *data) {
-    (void)text;
-    (void)data;
-    if(button == GUI_PROMPT_ACCEPT) {
-        char paths[PATH_MAX_LEN + 1] = "";
-        strcpy(paths, prompt_path);     /* The second 0 ends the list. */
-        paths[strlen(paths) + 1] = 0;
-        start_work(FILEOP_DELETE, paths, NULL, 0);
-    }
+static char *delete_paths;
+static const char *delete_answer(int button,const char *text,void *data) {
+    (void)text; (void)data;
+    if(button==GUI_PROMPT_ACCEPT && delete_paths) start_work(FILEOP_DELETE,delete_paths,NULL,0);
+    free(delete_paths); delete_paths=NULL;
     return NULL;
 }
-
 static void delete_selected(void) {
-    if(selected_path(prompt_path, sizeof(prompt_path)) < 0)
-        return;
-    char message[NAME_LEN + 128];
-    snprintf(message, sizeof(message), "Delete \"%s\"%s?\nThis cannot be undone.",
-             entries[selected].name, is_directory(&entries[selected]) ? " and everything in it" : "");
-    ask(&(gui_prompt_t){.title = "Delete", .message = message, .accept = "Delete", .danger = 1},
-        delete_answer);
+    if(!mark_count || fileop_active(&work) || gui_prompt_is_open()) return;
+    size_t size;
+    free(delete_paths); delete_paths=selection_paths(&size);
+    if(!delete_paths) return;
+    char message[NAME_LEN+128];
+    if(mark_count==1) snprintf(message,sizeof(message),"Delete \"%s\"%s?\nThis cannot be undone.",
+        entries[selected].name,is_directory(&entries[selected])?" and everything in it":"");
+    else snprintf(message,sizeof(message),"Delete %d selected items, including folder contents?\nThis cannot be undone.",mark_count);
+    ask(&(gui_prompt_t){.title="Delete",.message=message,.accept="Delete",.danger=1},delete_answer);
+    if(!gui_prompt_is_open()) { free(delete_paths); delete_paths=NULL; }
 }
-
-/* The selected entry goes to the clipboard, to be pasted by any Files window. */
 static void clip_selected(int cut) {
-    char path[PATH_MAX_LEN], data[PATH_MAX_LEN + 16];
-    if(selected_path(path, sizeof(path)) < 0)
-        return;
-    int n = snprintf(data, sizeof(data), "%s%c%s", cut ? CLIPBOARD_FILES_CUT : CLIPBOARD_FILES_COPY, 0, path);
-    if(clipboard_set(MX_HANDLE_INVALID, CLIPBOARD_FILES, data, (size_t)n + 1) != MX_OK)
+    size_t size;
+    char *paths=selection_paths(&size);
+    if(!paths) return;
+    const char *word=cut?CLIPBOARD_FILES_CUT:CLIPBOARD_FILES_COPY;
+    size_t head=strlen(word)+1;
+    char *data=malloc(head+size);
+    if(!data) { free(paths); show_status("Not enough memory"); return; }
+    memcpy(data,word,head); memcpy(data+head,paths,size);
+    if(clipboard_set(MX_HANDLE_INVALID,CLIPBOARD_FILES,data,head+size)!=MX_OK)
         show_status("The clipboard is unavailable");
     else {
-        snprintf(status, sizeof(status), cut ? "%s will be moved where you paste it"
-                                            : "%s will be copied where you paste it",
-                 entries[selected].name);
+        snprintf(status,sizeof(status),"%d item%s will be %s where you paste them",
+            mark_count,mark_count==1?"":"s",cut?"moved":"copied");
         gui_redraw_all(&redraw);
     }
+    free(data); free(paths);
 }
 
 static int can_paste(void) {
@@ -1228,13 +1285,13 @@ static unsigned menu_state(int id, void *data) {
     (void)data;
     int enabled = 1;
     switch(id) {
-    case MENU_OPEN:
     case MENU_CUT:
     case MENU_COPY:
+    case MENU_DELETE: enabled=mark_count>0; break;
+    case MENU_OPEN:
     case MENU_COPY_PATH:
     case MENU_RENAME:
-    case MENU_DELETE:
-    case MENU_PROPERTIES: enabled = has_selection(); break;
+    case MENU_PROPERTIES: enabled=mark_count==1; break;
     case MENU_COMPRESS:
     case MENU_ZIP:
     case MENU_TAR:
@@ -1243,18 +1300,18 @@ static unsigned menu_state(int id, void *data) {
     case MENU_TARXZ:
     case MENU_TARBZ2:
     case MENU_7Z:
-        enabled = !fileop_active(&work) && has_selection() &&
+        enabled = !fileop_active(&work) && mark_count==1 &&
                   (entries[selected].type == DT_REG || is_directory(&entries[selected])); break;
     case MENU_GZIP:
     case MENU_ZSTD:
     case MENU_XZ:
     case MENU_BZIP2:
-        enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG; break;
+        enabled = !fileop_active(&work) && mark_count==1 && entries[selected].type == DT_REG; break;
     case MENU_EXTRACT:
     case MENU_EXTRACT_TO:
-        enabled = !fileop_active(&work) && has_selection() && entries[selected].type == DT_REG &&
+        enabled = !fileop_active(&work) && mark_count==1 && entries[selected].type == DT_REG &&
                   archives_match(entries[selected].name); break;
-    case MENU_EDIT: enabled = has_selection() && entries[selected].type == DT_REG; break;
+    case MENU_EDIT: enabled = mark_count==1 && entries[selected].type == DT_REG; break;
     case MENU_PASTE:
     case MENU_PASTE_INTO: enabled = can_paste(); break;
     case MENU_UP:
@@ -1367,12 +1424,7 @@ static int open_menu(int x, int y, int on_entry) {
 static int files_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
     int index = gui_list_view_row_at(&files, x, y);
-    if(index >= 0 && index != selected) {
-        int old = selected;
-        selected = index;
-        last_click_row = -1;
-        selection_damage(old, scroll_offset);
-    }
+    if(index>=0 && !marked[index]) { mark_one(index); last_click_row=-1; selection_status(); }
     return open_menu(x, y, index >= 0);
 }
 
@@ -1400,6 +1452,11 @@ static void toolbar_action(int id, void *data) {
 static void key_event(gui_event_t *ev) {
     if(ev->value == 0)
         return;
+    if(gui_edit_key(ev)==GUI_EDIT_SELECT_ALL) {
+        memset(marked,1,(size_t)entry_count); mark_count=entry_count;
+        selected=entry_count?entry_count-1:-1; mark_anchor=entry_count?0:-1;
+        last_click_row=-1; selection_status(); return;
+    }
     if(ev->code == KC_DELETE) {
         delete_selected();
         return;
@@ -1415,6 +1472,9 @@ static void key_event(gui_event_t *ev) {
     }
     int rows = visible_rows();
     int old = selected, old_scroll = scroll_offset;
+    if(ev->code==KC_HOME || ev->code==KC_END) {
+        choose_modified(NULL,ev->code==KC_HOME?0:entry_count-1,ev->mods&INPUT_MOD_SHIFT); return;
+    }
     if(ev->ch == KEY_UP) {
         if(selected > 0) selected--;
     } else if(ev->ch == KEY_DOWN) {
@@ -1431,6 +1491,11 @@ static void key_event(gui_event_t *ev) {
         go_parent();
     } else if(ev->code == KC_F5 || ev->code == KC_R) {     /* by key: any layout */
         reload(NULL);
+    }
+    if(selected!=old) {
+        int next=selected; selected=old;
+        if(ev->mods&INPUT_MOD_SHIFT) choose_modified(NULL,next,INPUT_MOD_SHIFT);
+        else { mark_one(next); selection_status(); }
     }
     keep_selection_visible();
     selection_damage(old, old_scroll);
@@ -1508,6 +1573,8 @@ int main(int argc, char **argv) {
     gui_widget_attach(&widgets.root, &files.widget);
     files.widget.context_menu = files_menu;
     files.drag_row = drag_file;
+    files.is_selected=marked_row;
+    files.select_modified=choose_modified;
     files.widget.drag = places_view.widget.drag = list_drag;
     widgets.root.context_menu = window_menu;
     place_widgets();
@@ -1584,6 +1651,7 @@ int main(int argc, char **argv) {
     }
     forget_paste();
     gui_prompt_close();
+    free(delete_paths); delete_paths=NULL;
     gui_menu_close();
     gui_widget_detach(&menubar.widget);
     gui_widget_detach(&toolbar.widget);
