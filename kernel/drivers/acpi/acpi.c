@@ -6,7 +6,7 @@
  *    checksum is verified
  *  - MADT: processors, I/O APICs, interrupt overrides; FADT: power management
  *    registers, reset register; MCFG: PCI Express configuration space; HPET
- *  - switching off: \_S5 package of the DSDT (SLP_TYP) written to PM1a/PM1b
+ *  - switching off: AML namespace \_S5 package (SLP_TYP) written to PM1a/PM1b
  *    control with SLP_EN; reset: the FADT reset register
  *
  * Tables below 4GB are read through the direct map, the others are mapped.
@@ -19,6 +19,7 @@
 #include <mm/paging.h>
 #include <boot_info.h>
 #include <drivers/acpi.h>
+#include <drivers/aml.h>
 #include <drivers/io.h>
 #include <drivers/pci.h>
 #include <proc/info.h>
@@ -56,6 +57,8 @@ uint8_t *acpi_rsdp_data(uint32_t *len) {
  * Kernel address of physical memory (the direct map covers the first 4GB)
  */
 static uint8_t *phys_map(uint64_t phys, uint64_t len) {
+    if(len > ~0ULL - phys)
+        return NULL;
     if(phys + len <= 0x100000000ULL)
         return (uint8_t *) PHYS_TO_VIRT(phys);
     return (uint8_t *) vmm_map_mmio(phys, len, 0);
@@ -176,6 +179,8 @@ static uint32_t gas_io_port(acpi_gas_t *g) {
 static void parse_fadt(acpi_table_t *t) {
     uint8_t *p = t->data;
     uint32_t len = t->length;
+    if(len < 80)
+        return;
     info.has_fadt = 1;
     info.sci_irq = *(uint16_t *) (p + 46);
     info.smi_cmd = *(uint32_t *) (p + 48);
@@ -227,60 +232,114 @@ static void parse_mcfg(acpi_table_t *t) {
     }
 }
 
-/**
- * Value of an AML integer at p (ZeroOp, OneOp, BytePrefix). Moves p after it
- */
-static int aml_byte(uint8_t **p, uint8_t *end, uint8_t *out) {
-    if(*p >= end)
+/* Compatibility fallback for firmware using AML outside the current subset.
+ * Only read a bounded, literal S5 package from a checksum-valid table. This
+ * is still a heuristic, not a namespace evaluation. */
+static int legacy_s5_integer(const uint8_t **p, const uint8_t *end, uint8_t *out) {
+    if(*p == end)
         return 0;
-    uint8_t op = **p;
-    if(op == 0x00 || op == 0x01) {          // Zero, One
-        *out = op;
-        (*p)++;
-        return 1;
+    unsigned n;
+    uint64_t v = 0;
+    switch(*(*p)++) {
+    case 0: *out = 0; return 1;
+    case 1: *out = 1; return 1;
+    case 0x0a: n = 1; break;
+    case 0x0b: n = 2; break;
+    case 0x0c: n = 4; break;
+    case 0x0e: n = 8; break;
+    default: return 0;
     }
-    if(op == 0x0A && *p + 1 < end) {        // BytePrefix
-        *out = (*p)[1];
-        *p += 2;
-        return 1;
-    }
-    if(op == 0x0B && *p + 2 < end) {        // WordPrefix
-        *out = (*p)[1];
-        *p += 3;
-        return 1;
-    }
-    if(op == 0x0C && *p + 4 < end) {        // DWordPrefix
-        *out = (*p)[1];
-        *p += 5;
-        return 1;
-    }
-    return 0;
+    if((size_t)(end - *p) < n)
+        return 0;
+    for(unsigned i = 0; i < n; ++i)
+        v |= (uint64_t)*(*p)++ << (8 * i);
+    if(v > 7)
+        return 0;
+    *out = v;
+    return 1;
 }
 
-/**
- * Finds Name(_S5_, Package() {SLP_TYPa, SLP_TYPb, ...}) in an AML table
- */
 static int find_s5(acpi_table_t *t) {
-    uint8_t *p = t->data + sizeof(acpi_header_t);
-    uint8_t *end = t->data + t->length;
-    for(; p + 8 < end; p++) {
-        if(memcmp(p, "_S5_", 4) != 0)
+    const uint8_t *p = t->data + sizeof(acpi_header_t);
+    const uint8_t *end = t->data + t->length;
+    while(end - p >= 7) {
+        const uint8_t *q = p++;
+        if(*q++ != 0x08)
             continue;
-        // NameOp before the name (directly or "\_S5_")
-        if(!(p[-1] == 0x08 || (p[-1] == '\\' && p[-2] == 0x08)))
+        if(*q == '\\')
+            ++q;
+        if(end - q < 6 || memcmp(q, "_S5_", 4) || q[4] != 0x12)
             continue;
-        uint8_t *q = p + 4;
-        if(*q != 0x12)                      // PackageOp
+        q += 5;
+        const uint8_t *start = q;
+        unsigned lead = *q++, follow = lead >> 6;
+        if((follow && (lead & 0x30)) || (size_t)(end - q) < follow)
             continue;
-        q++;
-        q += ((*q >> 6) & 3) + 1;           // PkgLength: 1 to 4 bytes
-        q++;                                // NumElements
-        if(aml_byte(&q, end, &info.s5_a) && aml_byte(&q, end, &info.s5_b)) {
+        size_t length = lead & (follow ? 15 : 63);
+        for(unsigned i = 0; i < follow; ++i)
+            length |= (size_t)*q++ << (4 + 8 * i);
+        if(length <= (size_t)(q - start) || length > (size_t)(end - start))
+            continue;
+        const uint8_t *limit = start + length;
+        if(*q++ < 2)
+            continue;
+        uint8_t a, b;
+        if(legacy_s5_integer(&q, limit, &a) && legacy_s5_integer(&q, limit, &b)) {
+            info.s5_a = a;
+            info.s5_b = b;
             info.has_s5 = 1;
             return 1;
         }
     }
     return 0;
+}
+
+static void acpi_init_aml(void) {
+    acpi_table_t *dsdt = acpi_find("DSDT");
+    aml_reset(dsdt && dsdt->checksum_ok ? dsdt->data[8] : 2);
+    /* DSDT precedes SSDTs regardless of their position in the XSDT. */
+    for(unsigned pass = 0; pass < 2; ++pass) {
+        for(int i = 0; i < ntables; ++i) {
+            acpi_table_t *t = &tables[i];
+            if(strncmp(t->name, pass ? "SSDT" : "DSDT", 4))
+                continue;
+            if(!t->checksum_ok) {
+                ++info.aml_failed;
+                continue;
+            }
+            int rc = aml_load(t->data + sizeof(acpi_header_t),
+                              t->length - sizeof(acpi_header_t));
+            if(rc) {
+                ++info.aml_failed;
+                printk(KERN_WARNING "ACPI: AML %s rejected (%d)\n", t->name, rc);
+            } else {
+                ++info.aml_loaded;
+            }
+        }
+    }
+    info.aml_objects = aml_node_count();
+    struct aml_value value;
+    uint64_t a, b;
+    if(!aml_evaluate("\\_S5_", NULL, 0, &value) &&
+       !aml_package_integer(&value, 0, &a) &&
+       !aml_package_integer(&value, 1, &b) && a <= 7 && b <= 7) {
+        info.s5_a = a;
+        info.s5_b = b;
+        info.has_s5 = 1;
+    }
+    if(!info.has_s5 && info.aml_failed) {
+        /* Preserve shutdown on existing hardware while the interpreter is
+         * incomplete. Do not use the heuristic if structured loading worked. */
+        for(int i = 0; i < ntables && !info.has_s5; ++i)
+            if(tables[i].checksum_ok &&
+               (!strncmp(tables[i].name, "DSDT", 4) ||
+                !strncmp(tables[i].name, "SSDT", 4)))
+                find_s5(&tables[i]);
+        if(info.has_s5)
+            printk(KERN_WARNING "ACPI: using legacy S5 fallback\n");
+    }
+    printk("ACPI: AML subset: %u loaded, %u rejected, %u objects\n",
+           info.aml_loaded, info.aml_failed, info.aml_objects);
 }
 
 void acpi_init() {
@@ -296,7 +355,7 @@ void acpi_init() {
     info.oem_id[6] = 0;
 
     acpi_table_t *rt = add_table(r->xsdt_address);
-    if(rt == NULL) {
+    if(rt == NULL || !rt->checksum_ok || memcmp(rt->name, "XSDT", 4)) {
         printk(KERN_ERR "ACPI: the XSDT can't be read\n");
         info.present = 0;
         return;
@@ -312,8 +371,10 @@ void acpi_init() {
     // Parse what the kernel uses (the FADT adds the DSDT and the FACS)
     for(int i = 0; i < ntables; i++) {
         acpi_table_t *t = &tables[i];
-        if(!t->checksum_ok && strncmp(t->name, "FACS", 4) != 0)
+        if(!t->checksum_ok) {
             printk(KERN_WARNING "ACPI: %s has a wrong checksum\n", t->name);
+            continue;
+        }
         if(strcmp(t->name, "APIC") == 0)
             parse_madt(t);
         else if(strcmp(t->name, "FACP") == 0)
@@ -325,9 +386,7 @@ void acpi_init() {
             info.hpet_addr = *(uint64_t *) (t->data + 44);
         }
     }
-    for(int i = 0; i < ntables && !info.has_s5; i++)
-        if(strncmp(tables[i].name, "DSDT", 4) == 0 || strncmp(tables[i].name, "SSDT", 4) == 0)
-            find_s5(&tables[i]);
+    acpi_init_aml();
 
     printk("ACPI (%s): %d tables, %d CPU%s, %d I/O APIC%s%s\n", info.oem_id, ntables, info.ncpus, info.ncpus == 1 ? "" : "s", info.nioapic,
            info.nioapic == 1 ? "" : "s", info.necam ? ", PCI Express" : "");

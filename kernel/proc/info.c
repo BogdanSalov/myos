@@ -9,6 +9,7 @@
 #include <arch/x86_64/timer.h>
 #include <boot_info.h>
 #include <drivers/acpi.h>
+#include <drivers/acpi_power.h>
 #include <drivers/block.h>
 #include <drivers/random.h>
 #include <drivers/usb.h>
@@ -165,6 +166,7 @@ static const topic_t topics[] = {
     {MX_INFO_DEVICES, H_TYPE_SYSTEM, .list = 1, .system = devices_list},
     {MX_INFO_USB_DEVICES, H_TYPE_SYSTEM, .list = 1, .system = usb_devices_list},
     {MX_INFO_FIRMWARE_TABLES, H_TYPE_SYSTEM, .list = 1, .system = acpi_tables_list},
+    {MX_INFO_POWER_SUPPLIES, H_TYPE_SYSTEM, .list = 1, .system = acpi_power_supplies},
     {MX_INFO_LOG, H_TYPE_SYSTEM, .list = 1, .system = log_text},
     {MX_INFO_WAITS, H_TYPE_SYSTEM, .list = 1, .system = waits_list},
     {MX_INFO_WAIT_OBJECTS, H_TYPE_SYSTEM, .list = 1, .system = wait_objects_list},
@@ -245,7 +247,7 @@ static sigsrc_t *source_of_system(kobject_t *o) {
 
 static uint32_t news_of_system(kobject_t *o) {
     (void) o;
-    return H_SIGNAL_MOUNTS;
+    return H_SIGNAL_MOUNTS | H_SIGNAL_POWER_CHANGED;
 }
 
 static const kobject_ops_t system_ops = {

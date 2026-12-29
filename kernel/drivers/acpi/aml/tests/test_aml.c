@@ -1,0 +1,178 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <drivers/aml.h>
+
+static unsigned allocations;
+void *kmalloc(size_t n) {
+    void *p = malloc(n);
+    if(p) ++allocations;
+    return p;
+}
+void kfree(void *p) {
+    if(p) { assert(allocations); --allocations; free(p); }
+}
+static const uint8_t dsdt[] = {
+    0x08,'_','S','5','_',0x12,6,2,0x0a,5,0x0a,5,
+    0x14,11,'A','D','D','0',2,0xa4,0x72,0x68,0x69,0,
+    0x14,10,'L','O','O','P',0,0xa2,3,1,0xa3,
+    0x08,'O','N','E','S',0xff,
+    0x08,'R','E','S','0',0x11,8,0x0a,5,0x22,1,0,0x79,0
+};
+static const uint8_t ssdt[] = {
+    0x10,18,'_','S','B','_',
+    0x5b,0x82,11,'D','E','V','0',
+    0x08,'X','_','_','_',1
+};
+static const uint8_t ssdt2[] = {
+    0x10,17,0x2e,'_','S','B','_','D','E','V','0',
+    0x08,'Y','_','_','_',0x0a,42
+};
+static uint8_t registers[8];
+static unsigned reads, writes;
+static int mock_access(void *context, const char *region, unsigned space,
+                       uint64_t address, unsigned width, int write, uint64_t *v) {
+    (void)context;
+    (void)region;
+    assert(space == 1 && address >= 0x80 && address <= 0x87);
+    unsigned off = (unsigned)(address - 0x80);
+    assert(width <= sizeof(registers) - off && !(address & (width - 1)));
+    if(write) {
+        ++writes;
+        for(unsigned i=0;i<width;++i)
+            registers[off+i] = (uint8_t)(*v >> (8*i));
+    } else {
+        ++reads;
+        *v = 0;
+        for(unsigned i=0;i<width;++i)
+            *v |= (uint64_t)registers[off+i] << (8*i);
+    }
+    return AML_OK;
+}
+static const uint8_t fields[] = {
+    0x08,'B','A','S','E',0x0a,0x80,
+    0x5b,0x80,'R','E','G','0',1,'B','A','S','E',0x0a,8,
+    /* ByteAcc, preserve: skip 4 bits, then 12 bits across two bytes. */
+    0x5b,0x81,13,'R','E','G','0',1,0,4,'C','R','O','S',12,
+    /* WordAcc, write ones, 4 bits starting at bit 8. */
+    0x5b,0x81,13,'R','E','G','0',0x22,0,8,'O','N','E','F',4,
+    /* ByteAcc, write zeros, low nibble. */
+    0x5b,0x81,11,'R','E','G','0',0x41,'Z','E','R','F',4,
+    /* Out-of-range field: skip 64 bits (two-byte PkgLength). */
+    0x5b,0x81,14,'R','E','G','0',1,0,0x40,4,'B','A','D','F',8,
+    /* Method WRT0(Arg0): Store(Arg0,CROS); Return(CROS). */
+    0x14,17,'W','R','T','0',1,0x70,0x68,'C','R','O','S',0xa4,'C','R','O','S',
+    0x14,13,'W','O','N','E',1,0xa4,0x70,0x68,'O','N','E','F',
+    0x14,13,'W','Z','E','R',1,0xa4,0x70,0x68,'Z','E','R','F'
+};
+static void test_fields(void) {
+    struct aml_value v;
+    struct aml_region_io io = { .access = mock_access };
+    aml_reset(2);
+    assert(aml_load(fields,sizeof(fields)) == AML_OK);
+    registers[0] = 0xa5; registers[1] = 0xbc;
+    assert(aml_evaluate("\\CROS",NULL,0,&v) == AML_UNSUPPORTED);
+    assert(!reads && !writes);
+    assert(aml_evaluate_io("\\CROS",NULL,0,&io,&v) == AML_OK && v.integer == 0xbca);
+    uint64_t a = 0x123;
+    assert(aml_evaluate_io("\\WRT0",&a,1,&io,&v) == AML_OK && v.integer == a);
+    assert(registers[0] == 0x35 && registers[1] == 0x12);
+    a = 5;
+    assert(aml_evaluate_io("\\WONE",&a,1,&io,&v) == AML_OK);
+    assert(registers[0] == 0xff && registers[1] == 0xf5);
+    assert(aml_evaluate_io("\\WZER",&a,1,&io,&v) == AML_OK && registers[0] == 5);
+    unsigned old = reads + writes;
+    assert(aml_evaluate_io("\\BADF",NULL,0,&io,&v) == AML_BOUNDS);
+    assert(old == reads + writes);
+    aml_reset(2);
+    assert(!allocations);
+}
+static unsigned device_seen, notifications;
+static int see_device(const char *path, void *ctx) {
+    (void)ctx;
+    assert(!strcmp(path,"\\BAT0"));
+    ++device_seen;
+    return AML_OK;
+}
+static void test_notify(void *ctx, const char *path, uint64_t code) {
+    (void)ctx;
+    assert(!strcmp(path,"\\BAT0") && code==0x80);
+    ++notifications;
+}
+static void test_device(void) {
+    static const uint8_t code[] = {
+        0x5b,0x82,12,'B','A','T','0',0x08,'_','S','T','A',0x0a,0x1f,
+        0x08,'F','L','A','G',0,
+        0x14,12,'S','E','T','0',1,0x70,0x68,'F','L','A','G',
+        0x14,13,'N','O','T','0',0,0x86,'B','A','T','0',0x0a,0x80,
+        0x14,16,'O','S','I','0',0,0xa4,'_','O','S','I',0x0d,'X','Y','Z',0
+    };
+    struct aml_value v;
+    uint64_t arg=42;
+    struct aml_region_io io={.notify=test_notify,.allow_integer_store=1};
+    aml_reset(2);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    assert(aml_walk_devices(see_device,NULL)==AML_OK && device_seen==1);
+    assert(aml_evaluate("\\BAT0._STA",NULL,0,&v)==AML_OK && v.integer==0x1f);
+    assert(aml_evaluate("\\SET0",&arg,1,&v)==AML_UNSUPPORTED);
+    assert(aml_evaluate_io("\\SET0",&arg,1,&io,&v)==AML_OK && v.type==AML_VOID);
+    assert(aml_evaluate("\\FLAG",NULL,0,&v)==AML_OK && v.integer==42);
+    assert(aml_evaluate_io("\\NOT0",NULL,0,&io,&v)==AML_OK && notifications==1);
+    assert(aml_evaluate("\\OSI0",NULL,0,&v)==AML_OK && v.integer==0);
+    aml_reset(2);
+    assert(!allocations);
+}
+int main(void) {
+    struct aml_value v;
+    uint64_t x, args[] = {20,22};
+    aml_reset(2);
+    assert(aml_load(dsdt,sizeof(dsdt)) == AML_OK);
+    assert(aml_node_count() == 5);
+    assert(aml_evaluate("\\_S5_",NULL,0,&v) == AML_OK);
+    assert(aml_package_integer(&v,0,&x) == AML_OK && x == 5);
+    assert(aml_package_integer(&v,1,&x) == AML_OK && x == 5);
+    assert(aml_package_integer(&v,2,&x) == AML_NOT_FOUND);
+    assert(aml_evaluate("\\ADD0",args,2,&v) == AML_OK && v.integer == 42);
+    assert(aml_evaluate("\\ADD0",args,1,&v) == AML_TYPE);
+    assert(aml_evaluate("\\LOOP",NULL,0,&v) == AML_LIMIT);
+    assert(aml_evaluate("\\ONES",NULL,0,&v) == AML_OK && v.integer == UINT64_MAX);
+    assert(aml_evaluate("\\RES0",NULL,0,&v) == AML_OK);
+    const uint8_t *data;
+    size_t used, size, offset = 0;
+    struct aml_resource r;
+    assert(aml_buffer_view(&v,&data,&used,&size) == AML_OK && used == 5 && size == 5);
+    assert(aml_resource_next(data,used,&offset,&r) == AML_OK && !r.large && r.type == 4 && r.length == 2);
+    assert(aml_resource_next(data,used,&offset,&r) == AML_OK && r.end);
+    assert(aml_resource_next(data,used,&offset,&r) == AML_NOT_FOUND);
+    offset = 0;
+    assert(aml_resource_next(data,1,&offset,&r) == AML_BAD_CODE && !offset);
+    /* Hierarchical loading and reopening scopes across definition blocks. */
+    assert(aml_load(ssdt,sizeof(ssdt)) == AML_OK);
+    assert(aml_load(ssdt2,sizeof(ssdt2)) == AML_OK);
+    assert(aml_evaluate("\\_SB_.DEV0.Y___",NULL,0,&v) == AML_OK && v.integer == 42);
+    unsigned before = aml_node_count();
+    static const uint8_t malformed[] = {0x08,'T','E','M','P',1,0x14,63};
+    assert(aml_load(malformed,sizeof(malformed)) == AML_BAD_CODE);
+    assert(aml_node_count() == before);
+    assert(aml_evaluate("\\TEMP",NULL,0,&v) == AML_NOT_FOUND);
+    assert(aml_load(dsdt,sizeof(dsdt)) == AML_DUPLICATE);
+    assert(aml_node_count() == before);
+    aml_reset(1);
+    assert(!allocations);
+    assert(aml_load(dsdt,sizeof(dsdt)) == AML_OK);
+    assert(aml_evaluate("\\ONES",NULL,0,&v) == AML_OK && v.integer == UINT32_MAX);
+    aml_reset(2);
+    assert(!allocations);
+    /* Prefix truncation must never retain a failed definition block. */
+    for(size_t i=0;i<sizeof(dsdt);++i) {
+        int rc = aml_load(dsdt,i);
+        if(rc) assert(!aml_node_count() && !allocations);
+        aml_reset(2);
+        assert(!allocations);
+    }
+    test_fields();
+    test_device();
+    puts("AML subset tests passed");
+    return 0;
+}

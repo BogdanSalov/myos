@@ -7,6 +7,7 @@ on:
       - feature/compositor-scene-v2
       - drivers/amd-gpu-bootstrap
       - drivers/amd-vram-sdma
+      - acpi/aml-interpreter
   workflow_dispatch:
 
 permissions:

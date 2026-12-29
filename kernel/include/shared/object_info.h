@@ -279,6 +279,25 @@ typedef struct mx_device_info {
 #define MX_INFO_DRIVER_STATE    MX_INFO_TOPIC(0x53, mx_property_record_t)       // what the drivers tell
 #define MX_INFO_WAITS           MX_INFO_TOPIC(0x54, mx_wait_record_t)           // every sleeping thread
 #define MX_INFO_WAIT_OBJECTS    MX_INFO_TOPIC(0x55, mx_wait_object_record_t)    // the objects they wait for
+#define MX_INFO_POWER_SUPPLIES  MX_INFO_TOPIC(0x57, mx_power_supply_record_t)
+#define MX_POWER_UNKNOWN 0xffffffffu
+#define MX_POWER_BATTERY 1u
+#define MX_POWER_ADAPTER 2u
+#define MX_POWER_PRESENT 1u
+#define MX_POWER_VALID 2u
+#define MX_POWER_CHARGING 4u
+#define MX_POWER_DISCHARGING 8u
+#define MX_POWER_CRITICAL 16u
+#define MX_POWER_ONLINE 32u
+#define MX_POWER_STALE 64u
+/* Unit: 0 = mWh/mW, 1 = mAh/mA, UNKNOWN if firmware did not report it. */
+typedef struct mx_power_supply_record {
+    char path[96];
+    uint32_t kind, flags, unit, design_capacity, full_capacity;
+    uint32_t remaining, rate, voltage_mv, cycles;
+    uint32_t reserved;
+} mx_power_supply_record_t;
+
 #define MX_INFO_LATENCY         MX_INFO_TOPIC(0x56, mx_latency_record_t)
 
 typedef struct mx_system_info {
