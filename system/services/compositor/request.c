@@ -103,6 +103,8 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int parent;
     if(!valid_size(m->w, m->h))
         return EINVAL;
+    if((m->code & GUI_FLAG_CONFIGURE_SERIAL) && m->value == GUI_ROLE_SUBSURFACE)
+        return EINVAL;
     int err = check_role(c, m, &parent);
     if(err)
         return err;
@@ -189,8 +191,13 @@ static int commit(int i, const gui_msg_t *m) {
     const buffer_t *b = &w->buf[m->value];
     int whole = w->front < 0 || b->w != w->w || b->h != w->h;
     int own_size = b->w != w->want_w || b->h != w->want_h;
-    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending;
-    if(!own_size) w->placement_pending = 0;
+    int pending = (w->flags & GUI_FLAG_CONFIGURE_SERIAL) &&
+                  w->configure_serial != w->configure_applied;
+    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending || pending;
+    if(!own_size && (!pending || w->configure_acked == w->configure_serial)) {
+        if(pending) w->configure_applied = w->configure_serial;
+        w->placement_pending = 0;
+    }
     if(whole) {
         if(input.sizing == i)
             input_damage_outline();
@@ -474,6 +481,19 @@ int request_buffer_release(client_t *c, const gui_msg_t *m) {
     return 0;
 }
 
+int request_ack_configure(client_t *c, const gui_msg_t *m) {
+    int i = window_find_of(c, m->win);
+    if(i < 0) return ENOENT;
+    window_t *w = &desk.win[i];
+    if(!(w->flags & GUI_FLAG_CONFIGURE_SERIAL)) return ENOTSUP;
+    if(!m->ch) return EINVAL;
+    if(m->ch != w->configure_serial) return EAGAIN;
+    w->configure_acked = m->ch;
+    gui_msg_t answer = {.type=GUI_CONFIGURE_ACKED,.ch=m->ch};
+    window_send(w, &answer);
+    return 0;
+}
+
 static void hello(client_t *c, const gui_msg_t *m) {
     gui_msg_t a;
     if(m->code != GUI_PROTOCOL_VERSION) {
@@ -485,7 +505,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -500,6 +520,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             return;
         case GUI_SCENE_APPLY:
             err = request_scene_apply(c, m);
+            break;
+        case GUI_ACK_CONFIGURE:
+            err = request_ack_configure(c, m);
             break;
         case GUI_ENABLE_BUFFER_RELEASE:
             err = request_buffer_release(c, m);

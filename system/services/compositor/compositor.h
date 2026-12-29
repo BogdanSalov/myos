@@ -142,6 +142,7 @@ typedef struct {
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
     int maximized;              // GUI_MAXIMIZE: the work area
     int tiled;                  // GUI_MANAGE_TILE_* or zero; shares max_* restore box
+    uint32_t configure_serial, configure_acked, configure_applied;
     int placement_pending;      // requested geometry, waiting for matching client buffer
     int max_x, max_y, max_w, max_h;             // the window before it
     int minimized;              // not shown, still in the window list
@@ -244,6 +245,7 @@ void client_requests(client_t *c);
 int request_scene_apply(client_t *c, const gui_msg_t *m);
 int request_surface_region(client_t *c, const gui_msg_t *m);
 int request_buffer_release(client_t *c, const gui_msg_t *m);
+int request_ack_configure(client_t *c, const gui_msg_t *m);
 int window_accepts_pointer(const window_t *w, int x, int y);
 
 /* --- input.c ------------------------------------------------------------ */

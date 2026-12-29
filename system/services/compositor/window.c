@@ -78,6 +78,14 @@ void window_send_resize(window_t *w, int width, int height) {
     m.type = GUI_RESIZE;
     m.w = w->want_w = width;
     m.h = w->want_h = height;
+    if(w->flags & GUI_FLAG_CONFIGURE_SERIAL) {
+        /* Zero is reserved for legacy/no configuration. A new configure
+         * supersedes any uncommitted acknowledgement. */
+        if(++w->configure_serial == 0) ++w->configure_serial;
+        w->configure_acked = 0;
+        w->configure_applied = 0;
+        m.ch = w->configure_serial;
+    }
     window_send(w, &m);
 }
 

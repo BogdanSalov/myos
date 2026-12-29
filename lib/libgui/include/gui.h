@@ -229,6 +229,10 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_ENABLE_BUFFER_RELEASE 50
 #define GUI_BUFFER_RELEASE_READY 51
 #define GUI_BUFFER_RELEASE 52
+#define GUI_FEATURE_CONFIGURE_SERIAL 16
+#define GUI_FLAG_CONFIGURE_SERIAL 8 /* opt in at creation; GUI_RESIZE.ch is nonzero */
+#define GUI_ACK_CONFIGURE 53       /* ch = latest GUI_RESIZE.ch */
+#define GUI_CONFIGURE_ACKED 54     /* ch = accepted configuration serial */
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -338,6 +342,11 @@ int gui_damage(gui_window_t *win, int x, int y, int w, int h);
 /* A canvas of the new size with the old contents where they fit. The screen
  * shows it with the next gui_damage */
 int gui_resize(gui_window_t *win, int w, int h);
+/* For windows created with GUI_FLAG_CONFIGURE_SERIAL. Acknowledge the latest
+ * GUI_RESIZE.ch before committing a buffer of the requested dimensions.
+ * A superseded serial fails with EAGAIN. ACK alone does not apply geometry.
+ * Legacy windows do not need to acknowledge. */
+int gui_ack_configure(gui_window_t *win, uint32_t serial);
 int gui_set_title(gui_window_t *win, const char *title);
 int gui_move(gui_window_t *win, int x, int y);
 int gui_set_fullscreen(gui_window_t *win, int on);

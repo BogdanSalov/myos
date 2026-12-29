@@ -464,6 +464,8 @@ static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
     if(gui_connect() < 0) return NULL;
+    if((m->code & GUI_FLAG_CONFIGURE_SERIAL) &&
+       !(features & GUI_FEATURE_CONFIGURE_SERIAL)) { errno = ENOTSUP; return NULL; }
     if((m->value == GUI_ROLE_SUBSURFACE || (m->code & GUI_FLAG_ARGB)) &&
        !(features & GUI_FEATURE_SCENE)) { errno = ENOTSUP; return NULL; }
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
@@ -689,6 +691,14 @@ int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
     if(r.h > win->canvas.height - r.y) r.h = win->canvas.height - r.y;
     if(r.w <= 0 || r.h <= 0) return 0;      /* nothing of the window */
     return gui_damage_regions(win, &r, 1);
+}
+
+int gui_ack_configure(gui_window_t *win, uint32_t serial) {
+    if(!win || !serial) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_CONFIGURE_SERIAL)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_ACK_CONFIGURE,.win=win->id,.ch=serial};
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&m, GUI_ACK_CONFIGURE, GUI_CONFIGURE_ACKED) < 0 ? -1 : 0;
 }
 
 int gui_resize(gui_window_t *win, int w, int h) {

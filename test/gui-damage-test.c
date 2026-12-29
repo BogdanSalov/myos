@@ -97,6 +97,46 @@ static int fixed_scene(void) {
     return 0;
 }
 
+static int configure_serials(void) {
+    add(6, GUI_ROLE_WINDOW, 90, 50, 8, 8, pixels[3]);
+    window_t *w = &desk.win[6];
+    w->flags = GUI_FLAG_NODECOR | GUI_FLAG_CONFIGURE_SERIAL;
+    w->owner = &clients[0];
+    clients[0].windows = 1;
+    w->placement_pending = 1;
+    window_send_resize(w, 12, 12);
+    uint32_t first = w->configure_serial;
+    window_send_resize(w, 10, 10);
+    uint32_t latest = w->configure_serial;
+    if(!first || latest==first || w->configure_applied) return __LINE__;
+    gui_msg_t ack = {.type=GUI_ACK_CONFIGURE,.win=w->id,.ch=first};
+    if(request_ack_configure(&clients[0],&ack)!=EAGAIN ||
+       request_ack_configure(&clients[1],&ack)!=ENOENT) return __LINE__;
+    w->buf[1] = (buffer_t){pixels[4],10,10};
+    gui_msg_t tx = {.type=GUI_SCENE_APPLY,.code=1};
+    tx.scene_changes[0] = (gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_BUFFER,
+                                             .slot=1,.serial=1};
+    if(request_scene_apply(&clients[0],&tx) || !w->placement_pending ||
+       w->configure_applied || w->want_w!=10) return __LINE__;
+    ack.ch=latest;
+    if(request_ack_configure(&clients[0],&ack) || !w->placement_pending)
+        return __LINE__;
+    w->frame_wanted=0;
+    tx.scene_changes[0].slot=0; tx.scene_changes[0].serial=2;
+    if(request_scene_apply(&clients[0],&tx) || !w->placement_pending ||
+       w->configure_applied || w->want_w!=10) return __LINE__;
+    w->frame_wanted=0;
+    tx.scene_changes[0].slot=1; tx.scene_changes[0].serial=3;
+    if(request_scene_apply(&clients[0],&tx) || w->placement_pending ||
+       w->configure_applied!=latest) return __LINE__;
+    window_send_resize(w, 10, 10);
+    if(w->configure_acked || w->configure_applied ||
+       request_ack_configure(&clients[0],&ack)!=EAGAIN) return __LINE__;
+    policy_remove(6);
+    damage_all(); render_compose();
+    return 0;
+}
+
 static int buffer_release_events(void) {
     add(6, GUI_ROLE_WINDOW, 90, 50, 8, 8, pixels[3]);
     window_t *w = &desk.win[6];
@@ -545,6 +585,8 @@ int main(void) {
     options.scene = 1;
     int tile = tiling();
     if(tile) { fprintf(stderr,"tiling failed at line %d\n",tile); return 1; }
+    int configure = configure_serials();
+    if(configure) { fprintf(stderr,"configure serials failed at line %d\n",configure); return 1; }
     int release = buffer_release_events();
     if(release) { fprintf(stderr,"buffer release failed at line %d\n",release); return 1; }
     int region = surface_regions();

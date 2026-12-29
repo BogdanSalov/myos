@@ -110,3 +110,14 @@ minus six system handles (58 total connections today). All live window owner
 pointers remain valid as blocks are added. A round accepts at most 32 new
 connections to avoid starvation. This is not an unlimited connection manager;
 a larger ceiling requires a scalable kernel event multiplexer.
+
+## Configure serial extension
+GUI_FEATURE_CONFIGURE_SERIAL advertises opt-in GUI_FLAG_CONFIGURE_SERIAL on
+window creation (not visual-only subsurfaces). GUI_RESIZE.ch then carries a
+nonzero per-window serial. GUI_ACK_CONFIGURE accepts only the latest serial;
+old serials return EAGAIN. A subsequent commit of the requested dimensions
+applies the acknowledged configuration and clears placement_pending. Late or
+unacknowledged buffers may still be displayed but cannot satisfy pending
+placement or overwrite the requested size. Both ordinary and scene commits
+use the same rule. Existing windows remain size-based; applications must
+explicitly opt in and call gui_ack_configure after receiving GUI_RESIZE.
