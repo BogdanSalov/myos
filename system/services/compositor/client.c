@@ -16,23 +16,14 @@
 #define OUT_INPUT_MAX   256
 #define OUT_MAX         4096
 
-client_t clients[MAX_CLIENTS];
-
 static void out_remove(client_t *c, uint32_t i) {
     mx_handle_close(c->out[i].handle);
     memmove(&c->out[i], &c->out[i + 1], (--c->out_count - i) * sizeof(*c->out));
 }
 
 client_t *client_add(mx_handle_t channel, int trusted) {
-    client_t *c = NULL;
-    if(trusted)
-        c = &clients[0];
-    else
-        for(int i = 1; i < MAX_CLIENTS && !c; i++)
-            if(!clients[i].active)
-                c = &clients[i];
-    if(!c || c->active)
-        return NULL;
+    client_t *c = client_slot_acquire(trusted);
+    if(!c) return NULL;
     *c = (client_t){ .active = 1, .trusted = trusted, .h = channel, .connected = ticks() };
     return c;
 }
@@ -42,7 +33,7 @@ void client_drop(client_t *c) {
         return;
     c->watch = 0;
     c->dead = 1;                // nothing more is sent to it
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(desk.win[i].used && desk.win[i].owner == c)
             policy_remove(i);
     mx_handle_close(c->h);
@@ -54,9 +45,9 @@ void client_drop(client_t *c) {
 }
 
 void clients_drop_dead(void) {
-    for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i].active && clients[i].dead) {
-            client_drop(&clients[i]);
+    for(int i = 0; i < client_capacity(); i++)
+        if(client_at(i)->active && client_at(i)->dead) {
+            client_drop(client_at(i));
             i = -1;             // telling the others may have ended one of them
         }
 }

@@ -27,18 +27,22 @@
 #include <gui_draw.h>
 #include <keymap.h>
 #include <libsys.h>
+#include "output.h"
+#include "scene_graph.h"
+#include "scene_snapshot.h"
+#include "render_device.h"
 
-#define MAX_CLIENTS     16      // client 0 is the shell's place
-#define MAX_WINDOWS     32
+#define INITIAL_CLIENTS 16
+#define SYSTEM_WAIT_SLOTS 6
+#define MAX_CLIENTS     ((int)MX_WAIT_MANY_MAX - SYSTEM_WAIT_SLOTS) // slot 0: shell
+#define INITIAL_WINDOWS 32
+#define MAX_WINDOWS     128     // bounded scene scratch space and resource policy
 #define CLIENT_WINDOWS  16      // windows of one ordinary client
 #define SHELL_WINDOWS   4       // places in the table only the shell gets
 #define MAX_START       8
-#define TITLE_H         24
-#define BORDER          2
-#define SHADOW_OFFSET   6
-#define CLOSE_W         18      // a box on the right of the title (close, maximize, minimize)
+#include "decoration.h"
 #define GRIP            20      // the resize corner: this far along the frame...
-#define GRIP_OUT        6       // ...and outside of it
+#define GRIP_OUT        2       // ...and outside of it
 #define FRAME_MS        16      // at most one composition in this time
 #define HIDDEN_FRAME_MS 250     // GUI_FRAME pace of windows that are not shown
 
@@ -83,7 +87,11 @@ typedef struct client {
     uint32_t out_count, out_size;
     drag_offer_t offer;         // GUI_DRAG_DATA for its next GUI_DRAG_START
 } client_t;
-extern client_t clients[MAX_CLIENTS];
+extern client_t clients[INITIAL_CLIENTS]; // stable first block, including shell
+int client_capacity(void);
+client_t *client_at(int index);
+client_t *client_slot_acquire(int trusted);
+void client_storage_close(void); // after dropping every connection
 
 client_t *client_add(mx_handle_t channel, int trusted);     // NULL: no place
 void client_drop(client_t *c);
@@ -100,12 +108,29 @@ void client_send_error(client_t *c, uint32_t err, uint32_t request, uint32_t win
 typedef struct {
     uint32_t *pixels;           // NULL: none
     int w, h;
+    mx_handle_t vmo;           // retained import handle
+    int has_vmo;
+    uint64_t storage_id;
 } buffer_t;
 
 int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out);     // 0 or an errno
 void buffer_unmap(buffer_t *b);
+/* Admission control for persistent mapped window buffers, in bytes. */
+#define BUFFER_CLIENT_LIMIT (256ULL * 1024 * 1024)
+#define BUFFER_GLOBAL_LIMIT (768ULL * 1024 * 1024)
+#define BUFFER_SHELL_RESERVE (128ULL * 1024 * 1024)
+uint64_t buffer_mapped_bytes(const client_t *client); // NULL: all clients
+int buffer_budget_check(const client_t *client, const buffer_t *replaced, int w, int h);
 
 /* --- window.c ----------------------------------------------------------- */
+
+typedef struct {
+    unsigned flags;
+    int x0,y0,opacity0,x1,y1,opacity1;
+    int duration,easing;
+    unsigned long start;
+    uint32_t cookie;
+} surface_animation_t;
 
 typedef struct {
     int used;
@@ -118,6 +143,7 @@ typedef struct {
     buffer_t buf[GUI_BUFFERS];
     int front;                  // the one shown, -1: nothing committed yet
     uint32_t serial;            // of the last commit
+    int release_events;         // explicitly negotiated per surface
     int frame_wanted;           // GUI_FRAME is due after the next composition
     unsigned long framed;       // when the last one was sent
     int flags;
@@ -127,7 +153,9 @@ typedef struct {
     int saved_x, saved_y, saved_w, saved_h;     // the window before it
     int maximized;              // GUI_MAXIMIZE: the work area
     int tiled;                  // GUI_MANAGE_TILE_* or zero; shares max_* restore box
+    uint32_t configure_serial, configure_acked, configure_applied;
     int placement_pending;      // requested geometry, waiting for matching client buffer
+    int resize_edges, resize_anchor_x, resize_anchor_y;
     int max_x, max_y, max_w, max_h;             // the window before it
     int minimized;              // not shown, still in the window list
     int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
@@ -135,11 +163,20 @@ typedef struct {
     uint32_t ret_focus;         // popup: id of the window that had the keyboard before
     int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
     int opacity_set, opacity, transform, dst_w, dst_h; // visual state; default opaque
+    gui_rect_t viewport;       // zero extent: full source buffer
+    int filter;
+    int affine_set;
+    gui_affine_t affine;
+    surface_animation_t animation;
+    int input_region_set, input_region_count, opaque_region_count;
+    gui_rect_t input_regions[GUI_SURFACE_REGIONS_MAX];
+    gui_rect_t opaque_regions[GUI_SURFACE_REGIONS_MAX];
     int no_pointer;             // GUI_POINTER: the pointer isn't drawn over its contents
 } window_t;
 
 typedef struct {
-    window_t win[MAX_WINDOWS];
+    window_t *win;             // grows only during creation, indices remain stable
+    int capacity;
     int order[MAX_WINDOWS];     // stacking, bottom first (each role is a layer)
     int count;                  // of order
     int focus;                  // the window with the keyboard, -1: none
@@ -150,7 +187,15 @@ extern desk_t desk;
 
 enum { LAYER_DESKTOP, LAYER_WINDOW, LAYER_PANEL, LAYER_POPUP, LAYER_COUNT };
 enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
+enum { RESIZE_LEFT=1, RESIZE_RIGHT=2, RESIZE_TOP=4, RESIZE_BOTTOM=8 };
+int window_resize_edges(const window_t *w,int x,int y);
+gui_rect_t resize_geometry(gui_rect_t start,int edges,int dx,int dy);
+void window_request_resize(window_t *w,gui_rect_t box,int edges);
+void window_resize_commit(window_t *w,int width,int height);
+void window_resize_cancel_anchor(window_t *w);
 
+void window_storage_close(void);                    // after all windows are removed
+uint32_t window_next_id(void);                      // nonzero, not currently in use
 int window_alloc(void);                             // a free place, -1: none
 int window_find(uint32_t id);                       // index, -1: none
 int window_find_of(const client_t *c, uint32_t id);
@@ -221,6 +266,10 @@ void policy_announce_all(client_t *c);
 // Reads and carries out waiting requests; the client may be marked dead
 void client_requests(client_t *c);
 int request_scene_apply(client_t *c, const gui_msg_t *m);
+int request_surface_region(client_t *c, const gui_msg_t *m);
+int request_buffer_release(client_t *c, const gui_msg_t *m);
+int request_ack_configure(client_t *c, const gui_msg_t *m);
+int window_accepts_pointer(const window_t *w, int x, int y);
 
 /* --- input.c ------------------------------------------------------------ */
 
@@ -233,7 +282,10 @@ typedef struct {
     int snap;                   // pending GUI_MANAGE_TILE_* / MAXIMIZE or zero
     gui_rect_t snap_preview;    // outer frame of the pending placement
     int drag_start_x, drag_start_y;
-    int sizing, size_w, size_h; // the one being resized and its new size so far, -1
+    int sizing;                // the one being resized, -1
+    int size_edges,size_start_x,size_start_y;
+    gui_rect_t size_start,size_preview;
+    unsigned long size_sent;
     int grab;                   // a button was pressed in this window, -1
     int hover;                  // the pointer is over its contents, -1
     unsigned long pressed;      // ticks() of the last key or button press
@@ -302,47 +354,48 @@ void damage_done(void);
 
 /* --- scene.c ------------------------------------------------------------ */
 
-typedef struct {
-    int x0, y0, x1, y1;
-} span_t;
-typedef struct {
-    int index, layer, order_pos;
-    int x, y, w, h;             // clipped destination bounds
-    int origin_x, origin_y, dst_w, dst_h, opaque;
-    uint32_t first, count;      // its visible rectangles
-} scene_node_t;
-
 // Follows the windows; the nodes come in painting order. -1: out of memory
 int scene_update(const scene_node_t **nodes);
-int scene_collect(scene_node_t nodes[MAX_WINDOWS]); // painting order even without culling
+int scene_collect(scene_node_t nodes[MAX_SCENE_NODES]);
+int scene_image(const scene_node_t *node,render_image_t *out); // painting order even without culling
 int scene_has_children(void);
+/* Desktop adapter: structural changes only. Geometry/buffers are still
+ * supplied by the surface adapter during projection. */
+void scene_window_attach(int index);
+void scene_window_detach(int index);
+void scene_window_destroy(int index);
+void scene_graph_reset(void);
+/* Internal render-only overlay primitives, independent of client windows. */
+sg_id scene_solid_create(gui_rect_t r,uint32_t rgb);
+int scene_solid_update(sg_id id,gui_rect_t r,uint32_t rgb);
+int scene_solid_destroy(sg_id id);
+int scene_map_rect(const scene_node_t *n, gui_rect_t r, span_t *out);
+gui_rect_t scene_source(const window_t *w);
+void scene_sample_nearest(const scene_node_t *n, int x, int y, int *sx, int *sy);
+int request_viewport(client_t *c, const gui_msg_t *m);
+int request_surface_filter(client_t *c, const gui_msg_t *m);
+int request_surface_affine(client_t *c, const gui_msg_t *m);
+int request_surface_animation(client_t *c, const gui_msg_t *m);
+void animation_cancel(window_t *w);
+void animation_tick(unsigned long now, unsigned long interval);
+int animation_timeout(unsigned long now, int limit);
+int affine_bounds(const gui_affine_t *m, int dw, int dh, span_t *out);
+int affine_inverse(const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
+uint32_t scene_sample_affine(const scene_node_t *n,const uint32_t *pixels,int64_t u,int64_t v);
+uint32_t scene_sample_linear(const scene_node_t *n,const uint32_t *pixels,int x,int y);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
+const span_t *scene_span_storage(void);
 
 /* --- render.c ----------------------------------------------------------- */
 
-typedef struct {
-    fb_info_t fb;
-    uint8_t *front, *back;      // the framebuffer and the picture being drawn
-    int fast32;                 // XRGB8888 like the windows
-} screen_t;
-extern screen_t screen;
-#define SCREEN_W ((int) screen.fb.width)
-#define SCREEN_H ((int) screen.fb.height)
 
-typedef struct {
-    int (*init)(int fd);
-    void (*close)(void);
-    void (*compose)(void);
-    void (*capture)(gui_rect_t r, uint32_t *pixels);
-} compositor_renderer_t;
-extern const compositor_renderer_t compositor_software_renderer;
-int render_select(const compositor_renderer_t *backend); // before init only
+int render_select(const render_device_t *backend); // before init only
 int render_init(int fd);        // 0, or -1 (said why)
 void render_title_canvas(uint32_t *pixels);
 void render_close(void);
-void render_compose(void);      // draws the damage
+int render_compose(void);       // completes frame, 0 or negative errno
 // That part of the screen, w x h pixels, as it would be drawn now, without the pointer
-void render_capture(gui_rect_t r, uint32_t *pixels);
+int render_capture(gui_rect_t r, uint32_t *pixels); // 0 or negative errno
 
 #endif

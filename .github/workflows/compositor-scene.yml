@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/compositor-scene-v2
+      - 'compositor/**'
   pull_request:
     paths:
       - 'system/services/compositor/**'

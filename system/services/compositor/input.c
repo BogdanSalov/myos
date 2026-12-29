@@ -62,9 +62,9 @@ void input_announce_layout(client_t *c) {
         memcpy(m.text + used, label, n);
         used += n;
     }
-    for(int k = 0; k < MAX_CLIENTS; k++)
-        if((!c || c == &clients[k]) && clients[k].active && clients[k].watch)
-            client_send(&clients[k], &m);
+    for(int k = 0; k < client_capacity(); k++)
+        if((!c || c == client_at(k)) && client_at(k)->active && client_at(k)->watch)
+            client_send(client_at(k), &m);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -143,6 +143,13 @@ static int shortcut(seat_t *seat, uint16_t code) {
             return 1;
         }
     }
+    if(code==KC_ESC && input.sizing>=0) {
+        window_t *w=&desk.win[input.sizing];
+        input_damage_outline();
+        window_request_resize(w,input.size_start,input.size_edges);
+        input.sizing=-1;
+        return 1;
+    }
     if(code == KC_ESC && drag_active()) {
         drag_cancel();
         return 1;
@@ -175,9 +182,9 @@ static int hotkey(const input_event_t *e) {
     m.value = e->value;
     m.mods = input.mods;
     int sent = 0;
-    for(int k = 0; k < MAX_CLIENTS; k++)
-        if(clients[k].active && clients[k].watch) {
-            client_send(&clients[k], &m);
+    for(int k = 0; k < client_capacity(); k++)
+        if(client_at(k)->active && client_at(k)->watch) {
+            client_send(client_at(k), &m);
             sent = 1;
         }
     return sent;
@@ -245,8 +252,8 @@ static void send_pointer(int i, uint32_t type, uint32_t code, int value) {
 }
 
 void input_damage_outline(void) {
-    const window_t *w = &desk.win[input.sizing];
-    damage_frame_of(w->x, w->y, input.size_w, input.size_h);
+    gui_rect_t r=input.size_preview;
+    damage_frame_of(r.x,r.y,r.w,r.h);
 }
 
 static void motion(void) {
@@ -297,11 +304,20 @@ static void motion(void) {
         return;
     }
     if(input.sizing >= 0) {
-        const window_t *w = &desk.win[input.sizing];
-        input_damage_outline();
-        input.size_w = clamp_int(input.x - w->x, 64, GUI_MAX_W);
-        input.size_h = clamp_int(input.y - w->y, 32, GUI_MAX_H);
-        input_damage_outline();
+        window_t *w=&desk.win[input.sizing];
+        gui_rect_t next=resize_geometry(input.size_start,input.size_edges,
+            input.x-input.size_start_x,input.y-input.size_start_y);
+        if(memcmp(&next,&input.size_preview,sizeof(next))) {
+            input_damage_outline();
+            input.size_preview=next;
+            input_damage_outline();
+        }
+        unsigned long now=ticks();
+        if(now-input.size_sent>=33 &&
+           (next.w!=w->w || next.h!=w->h || next.x!=w->x || next.y!=w->y || w->placement_pending)) {
+            window_request_resize(w,next,input.size_edges);
+            input.size_sent=now;
+        }
         return;
     }
     int part = AT_CONTENT;
@@ -353,8 +369,10 @@ static void release(int b) {
         policy_announce(i);        // the window list has positions too
     } else if(b == 0 && input.sizing >= 0) {
         window_t *w = &desk.win[input.sizing];
-        if(input.size_w != w->w || input.size_h != w->h)
-            window_send_resize(w, input.size_w, input.size_h);
+        gui_rect_t r=input.size_preview;
+        if(r.w!=w->w || r.h!=w->h || r.x!=w->x || r.y!=w->y ||
+           w->placement_pending)
+            window_request_resize(w,r,input.size_edges);
         input_damage_outline();
         input.sizing = -1;
     } else if(input.grab >= 0) {
@@ -376,6 +394,7 @@ static void press_title(int i) {
         policy_maximize(i, !w->maximized);
     else {
         policy_dismiss_children(i);
+        window_resize_cancel_anchor(w);
         input.drag = i;
         input.drag_dx = input.x - w->x;
         input.drag_dy = input.y - w->y;
@@ -399,7 +418,7 @@ static void press(int b) {
     // A press outside the open popups closes them; on the contents of a
     // surface they belong to (the menu's button) they stay: its client decides.
     // A press on a popup's own popup (a menu opened from it) isn't outside either
-    for(int k = 0; k < MAX_WINDOWS; k++)
+    for(int k = 0; k < desk.capacity; k++)
         if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP &&
            !(i >= 0 && part == AT_CONTENT && (window_popup_of(i, k) || window_popup_of(k, i))))
             policy_dismiss(k);
@@ -431,9 +450,12 @@ static void press(int b) {
             press_title(i);
             break;
         case AT_GRIP:
-            input.sizing = i;
-            input.size_w = w->w;
-            input.size_h = w->h;
+            policy_dismiss_children(i);
+            input.sizing=i;
+            input.size_edges=window_resize_edges(w,input.x,input.y);
+            input.size_start_x=input.x; input.size_start_y=input.y;
+            input.size_start=input.size_preview=(gui_rect_t){w->x,w->y,w->w,w->h};
+            input.size_sent=ticks()-33;
             input_damage_outline();
             break;
         case AT_CLOSE:
@@ -462,6 +484,7 @@ static void set_button(int b, int down) {
 static void release_buttons(void) {
     drag_cancel();              // nobody let it go on purpose
     clear_snap();               // no snap on a synthetic release
+    if(input.sizing>=0) { input_damage_outline(); input.sizing=-1; }
     for(int b = 0; b < 3; b++)
         set_button(b, 0);
     input.drag = -1;

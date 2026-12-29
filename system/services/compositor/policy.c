@@ -38,8 +38,8 @@ static void announce_to(client_t *c, int i) {
 }
 
 void policy_announce(int i) {
-    for(int c = 0; c < MAX_CLIENTS; c++)
-        announce_to(&clients[c], i);
+    for(int c = 0; c < client_capacity(); c++)
+        announce_to(client_at(c), i);
 }
 
 void policy_announce_all(client_t *c) {
@@ -52,9 +52,9 @@ static void announce_gone(uint32_t id) {
     memset(&m, 0, sizeof(m));
     m.type = GUI_WINDOW_GONE;
     m.code = id;
-    for(int c = 0; c < MAX_CLIENTS; c++)
-        if(clients[c].active && clients[c].watch)
-            client_send(&clients[c], &m);
+    for(int c = 0; c < client_capacity(); c++)
+        if(client_at(c)->active && client_at(c)->watch)
+            client_send(client_at(c), &m);
 }
 
 static void send_state(int i) {
@@ -192,7 +192,7 @@ static void dismiss_tree(int i) {
     w->dismissed = 1;
     window_send_simple(w, GUI_POPUP_DONE, 0, 0, 0, 0);
     input_forget_window(i);
-    for(int k = 0; k < MAX_WINDOWS; k++)
+    for(int k = 0; k < desk.capacity; k++)
         if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP && desk.win[k].parent == i &&
            !desk.win[k].dismissed)
             dismiss_tree(k);
@@ -214,14 +214,14 @@ void policy_dismiss(int i) {
 }
 
 void policy_dismiss_children(int i) {
-    for(int k = 0; k < MAX_WINDOWS; k++)
+    for(int k = 0; k < desk.capacity; k++)
         if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP && desk.win[k].parent == i)
             policy_dismiss(k);
 }
 
 void policy_dismiss_unrelated(int i) {
     int owner = window_owner_of(i);
-    for(int k = 0; k < MAX_WINDOWS; k++)
+    for(int k = 0; k < desk.capacity; k++)
         if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP && window_owner_of(k) != owner)
             policy_dismiss(k);
 }
@@ -303,7 +303,7 @@ static void placement_resize(window_t *w, int width, int height) {
  */
 void policy_workarea(void) {
     int zone[GUI_EDGE_RIGHT + 1] = {0};
-    for(int i = 0; i < MAX_WINDOWS; i++) {
+    for(int i = 0; i < desk.capacity; i++) {
         const window_t *p = &desk.win[i];
         int e = p->used && p->role == GUI_ROLE_PANEL ? policy_panel_edge(p->anchor) : 0;
         if(e && p->exclusive > zone[e])
@@ -318,14 +318,17 @@ void policy_workarea(void) {
         return;
     /* A pending snap preview used the old work area. Cancel that drag. */
     if(input.drag >= 0) input_forget_window(input.drag);
+    if(input.sizing>=0) input_forget_window(input.sizing);
     desk.work = a;
-    for(int i = 0; i < MAX_WINDOWS; i++) {
+    for(int i = 0; i < desk.capacity; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !window_framed(w))
             continue;
         if(!w->maximized && !w->tiled) {
-            if(!w->fullscreen)
+            if(!w->fullscreen) {
+                window_resize_cancel_anchor(w);
                 policy_keep_reachable(w);
+            }
             policy_announce(i);
             continue;
         }
@@ -419,7 +422,7 @@ void policy_maximize(int i, int on) {
 
 int policy_tile(int i, int action) {
     if(action < GUI_MANAGE_TILE_LEFT || action > GUI_MANAGE_TILE_BOTTOM_RIGHT) return EINVAL;
-    if(i < 0 || i >= MAX_WINDOWS) return EINVAL;
+    if(i < 0 || i >= desk.capacity) return EINVAL;
     window_t *w = &desk.win[i];
     if(!w->used || w->role != GUI_ROLE_WINDOW || !window_resizable(w) ||
        w->fullscreen || window_modal(i) >= 0) return EPERM;
@@ -469,7 +472,7 @@ void policy_minimize(int i, int on) {
     if(on == w->minimized || w->role != GUI_ROLE_WINDOW)
         return;
     if(on) {
-        for(int k = 0; k < MAX_WINDOWS; k++)
+        for(int k = 0; k < desk.capacity; k++)
             if(desk.win[k].used && window_dialog_root(k) == i) {
                 policy_dismiss_children(k);
                 input_forget_window(k);
@@ -496,7 +499,7 @@ void policy_remove(int i) {
     int role = w->role, parent = w->parent, focused = desk.focus == i;
     uint32_t id = w->id, ret = w->ret_focus;
     int orphans[MAX_WINDOWS], norphans = 0;
-    for(int k = 0; k < MAX_WINDOWS; k++) {
+    for(int k = 0; k < desk.capacity; k++) {
         window_t *child = &desk.win[k];
         if(!child->used || child->parent != i)
             continue;
@@ -518,6 +521,7 @@ void policy_remove(int i) {
     for(int b = 0; b < GUI_BUFFERS; b++)
         buffer_unmap(&w->buf[b]);
     window_order_remove(i);
+    scene_window_destroy(i);
     memset(w, 0, sizeof(*w));
     if(focused) {
         desk.focus = -1;

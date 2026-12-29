@@ -20,4 +20,20 @@ static inline unsigned long scheduler_deadline(unsigned long last_compose,
     return a > b ? a : b;
 }
 
+/* Software fallback clock, per output. These are render deadlines, not
+ * physical display timestamps. Preserve the legacy 16–33 ms policy. */
+typedef struct {
+    unsigned long composed, interval, cost;
+} frame_clock_t;
+
+static inline void frame_clock_init(frame_clock_t *clock) {
+    *clock = (frame_clock_t){ .interval = 16 };
+}
+
+static inline void frame_clock_record(frame_clock_t *clock, unsigned long start,
+                                      unsigned long end, int adaptive) {
+    clock->composed = start;
+    clock->interval = adaptive ? scheduler_interval(&clock->cost, end - start) : 16;
+}
+
 #endif

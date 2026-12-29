@@ -74,12 +74,11 @@ options_t options = { .optimized = 1, .scene = 1 };
 
 static seat_t seat;
 static int enabled;             // we have the screen (seatd)
-static unsigned long composed;  // ticks() of the last composition start
-static unsigned long frame_interval = FRAME_MS;
-static unsigned long render_cost;
+
 
 // Wait set cookies besides the client numbers
 enum { W_SERVICE = MAX_CLIENTS, W_SEAT, W_KBD, W_MOUSE, W_SHELL, W_TITLE, W_COUNT };
+typedef char waitset_capacity_check[W_COUNT == MX_WAIT_MANY_MAX ? 1 : -1];
 #define READABLE    (MX_SIGNAL_READABLE | MX_SIGNAL_PEER_CLOSED)
 
 /* ------------------------------------------------------------------------- */
@@ -99,7 +98,8 @@ static int same_subject(mx_handle_t subject) {
 
 // New connections: 0, -1 if init is gone
 static int accept_clients(mx_handle_t service) {
-    for(;;) {
+    /* A connection flood must not starve rendering or established clients. */
+    for(int accepted=0; accepted<32; accepted++) {
         mx_handle_t channel = MX_HANDLE_INVALID, subject;
         mx_status_t st = mx_svc_accept_client(service, 0, &channel, &subject);
         if(st == MX_ERR_PEER_CLOSED)
@@ -110,6 +110,7 @@ static int accept_clients(mx_handle_t service) {
         if(!same_subject(subject) || !client_add(channel, 0))
             mx_handle_close(channel);
     }
+    return 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -119,38 +120,37 @@ static int accept_clients(mx_handle_t service) {
 // When this window's GUI_FRAME is due: with a composition, or slowly while it
 // is not shown (its program shouldn't draw at full speed for nobody)
 static unsigned long frame_due(const window_t *w, unsigned long last) {
-    if(window_shown(w) && damage_pending()) return last + frame_interval;
-    return scheduler_deadline(last, w->framed, frame_interval, window_shown(w));
+    if(window_shown(w) && damage_pending()) return last + screen.clock.interval;
+    return scheduler_deadline(last, w->framed, screen.clock.interval, window_shown(w));
 }
 
 // ms until draw_frame has something to do, at most limit
 static int frame_timeout(unsigned long now, int limit) {
     if(!enabled)
         return limit;
+    limit=animation_timeout(now,limit);
     unsigned long due = now + limit;
-    if(damage_pending() && composed + frame_interval < due)
-        due = composed + frame_interval;
-    for(int i = 0; i < MAX_WINDOWS; i++)
-        if(desk.win[i].used && desk.win[i].frame_wanted && frame_due(&desk.win[i], composed) < due)
-            due = frame_due(&desk.win[i], composed);
+    if(damage_pending() && screen.clock.composed + screen.clock.interval < due)
+        due = screen.clock.composed + screen.clock.interval;
+    for(int i = 0; i < desk.capacity; i++)
+        if(desk.win[i].used && desk.win[i].frame_wanted && frame_due(&desk.win[i], screen.clock.composed) < due)
+            due = frame_due(&desk.win[i], screen.clock.composed);
     return due > now ? (int) (due - now) : 0;
 }
 
 static void draw_frame(unsigned long now) {
     if(!enabled)
         return;
-    unsigned long last = composed;
-    unsigned long interval = frame_interval;
+    unsigned long last = screen.clock.composed;
+    unsigned long interval = screen.clock.interval;
+    animation_tick(now,interval);
     int rendered = 0;
     if(damage_pending() && now >= last + interval) {
         unsigned long start = ticks();
-        render_compose();
-        rendered = 1;
-        unsigned long cost = ticks() - start;
-        frame_interval = options.optimized ? scheduler_interval(&render_cost, cost) : FRAME_MS;
-        composed = start;
+        rendered = render_compose()==0;
+        frame_clock_record(&screen.clock, start, ticks(), options.optimized);
     }
-    for(int i = 0; i < MAX_WINDOWS; i++) {
+    for(int i = 0; i < desk.capacity; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !w->frame_wanted ||
            (window_shown(w) ? (!rendered && (damage_pending() || now < last + interval || now < w->framed + interval)) :
@@ -217,9 +217,9 @@ static int loop_once(mx_handle_t service, int limit) {
     }
     watch(&ws, launch_shell_process(), MX_SIGNAL_TERMINATED, W_SHELL);
     watch(&ws, title_event(), MX_SIGNAL_SIGNALED, W_TITLE);
-    for(int i = 0; i < MAX_CLIENTS; i++)
-        if(clients[i].active)
-            watch(&ws, clients[i].h, READABLE | (clients[i].out_count ? MX_SIGNAL_WRITABLE : 0), i);
+    for(int i = 0; i < client_capacity(); i++)
+        if(client_at(i)->active)
+            watch(&ws, client_at(i)->h, READABLE | (client_at(i)->out_count ? MX_SIGNAL_WRITABLE : 0), i);
 
     unsigned long now = ticks();
     int restart = launch_poll(now);
@@ -256,11 +256,11 @@ static int loop_once(mx_handle_t service, int limit) {
             input_read_seat(&seat, 0);
         else if(who == W_TITLE)
             title_loaded();
-        else if(who < MAX_CLIENTS) {
+        else if(who < client_capacity()) {
             if(res[k].pending & MX_SIGNAL_WRITABLE)
-                client_flush(&clients[who]);
+                client_flush(client_at(who));
             if(res[k].pending & READABLE)
-                client_requests(&clients[who]);
+                client_requests(client_at(who));
         }   // the seat and the shell: at the top of the next round
     }
     clients_drop_dead();
@@ -339,8 +339,10 @@ int main(int argc, char **argv) {
             break;
     }
 
-    for(int i = 0; i < MAX_CLIENTS; i++)
-        client_drop(&clients[i]);
+    for(int i = 0; i < client_capacity(); i++)
+        client_drop(client_at(i));
+    window_storage_close();
+    client_storage_close();
     launch_wait_programs(500);      // a moment to see the end
     render_close();
     seat_close(&seat);              // seatd shows the consoles again

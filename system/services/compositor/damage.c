@@ -35,17 +35,30 @@ void damage_rect(int x, int y, int w, int h) {
 }
 
 void damage_frame_of(int x, int y, int w, int h) {
-    add((int64_t) x - BORDER, (int64_t) y - TITLE_H - BORDER,
+    add((int64_t) x - BORDER - SHADOW_OFFSET, (int64_t) y - TITLE_H - BORDER - SHADOW_OFFSET,
         (int64_t) x + w + BORDER + SHADOW_OFFSET, (int64_t) y + h + BORDER + SHADOW_OFFSET);
+}
+
+/* Children are clipped to their ancestors, so a subtree cannot draw outside
+ * its collected node. Resolve the same geometry the renderer will use. */
+static int child_node(const window_t *w, scene_node_t *out) {
+    static scene_node_t nodes[MAX_SCENE_NODES];
+    int count = scene_collect(nodes);
+    for(int i = 0; i < count; i++)
+        if(nodes[i].index>=0 && &desk.win[nodes[i].index] == w) {
+            *out = nodes[i];
+            return 1;
+        }
+    return 0;
 }
 
 void damage_window(const window_t *w) {
     if(!window_drawn(w))
         return;
     if(w->role == GUI_ROLE_SUBSURFACE) {
-        while(w->role == GUI_ROLE_SUBSURFACE && w->parent >= 0)
-            w = &desk.win[w->parent];
-        damage_rect(w->x, w->y, w->w, w->h);
+        scene_node_t node;
+        if(child_node(w, &node))
+            damage_rect(node.x, node.y, node.w, node.h);
         return;
     }
     if(window_decorated(w))
@@ -54,12 +67,28 @@ void damage_window(const window_t *w) {
         damage_rect(w->x, w->y, w->w, w->h);
 }
 
+static void damage_child(const window_t *w, gui_rect_t r) {
+    scene_node_t n;
+    span_t s;
+    if(!child_node(w, &n)) return;
+    if(w->affine_set || w->filter == GUI_FILTER_LINEAR) {
+        /* A sample depends on neighboring source pixels. Until a filter-aware
+         * damage mapper exists, conservatively redraw the visible child.
+         * Pixels outside the source crop never contribute (edge clamping). */
+        gui_rect_t src=n.source;
+        if(r.w>0 && r.h>0 && r.x<src.x+src.w && r.y<src.y+src.h &&
+           (int64_t)r.x+r.w>src.x && (int64_t)r.y+r.h>src.y)
+            damage_rect(n.x,n.y,n.w,n.h);
+    } else if(scene_map_rect(&n, r, &s))
+        add(s.x0, s.y0, s.x1, s.y1);
+}
+
 void damage_contents(int i, gui_rect_t r) {
     const window_t *w = &desk.win[i];
     if(full || !window_drawn(w))
         return;
     if(w->role == GUI_ROLE_SUBSURFACE) {
-        damage_window(w);
+        damage_child(w, r);
         return;
     }
     r.x += w->x;
@@ -84,7 +113,8 @@ void damage_contents(int i, gui_rect_t r) {
 }
 
 void damage_pointer(int x, int y) {
-    damage_rect(x - 1, y - 1, 14, 18);
+    /* Also cover the whole hovered title button, not just the pointer. */
+    damage_rect(x - CLOSE_W - 2, y - CLOSE_W - 2, 2*CLOSE_W+5, 2*CLOSE_W+5);
 }
 
 int damage_is_full(void) {

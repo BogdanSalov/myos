@@ -33,7 +33,7 @@ static int check_role(const client_t *c, const gui_msg_t *m, int *parent) {
                 return EPERM;
             if(m->w != SCREEN_W || m->h != SCREEN_H)
                 return EINVAL;
-            for(int k = 0; k < MAX_WINDOWS; k++)
+            for(int k = 0; k < desk.capacity; k++)
                 if(desk.win[k].used && desk.win[k].role == GUI_ROLE_DESKTOP)
                     return EBUSY;
             return 0;
@@ -103,19 +103,25 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int parent;
     if(!valid_size(m->w, m->h))
         return EINVAL;
+    if((m->code & GUI_FLAG_CONFIGURE_SERIAL) && m->value == GUI_ROLE_SUBSURFACE)
+        return EINVAL;
     int err = check_role(c, m, &parent);
     if(err)
         return err;
-    int slot = window_alloc();
-    if(slot < 0 || (!c->trusted && (c->windows >= CLIENT_WINDOWS ||
-                                    desk.count >= MAX_WINDOWS - SHELL_WINDOWS)))
+    if(parent>=0 && desk.win[parent].affine_set) return EBUSY;
+    if(!c->trusted && (c->windows >= CLIENT_WINDOWS ||
+                       desk.count >= MAX_WINDOWS - SHELL_WINDOWS))
         return ENOMEM;
+    err = buffer_budget_check(c, NULL, m->w, m->h);
+    if(err) return err;
+    int slot = window_alloc();
+    if(slot < 0) return ENOMEM;
     buffer_t buf;
     err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     window_t *w = &desk.win[slot];
-    *w = (window_t){ .used = 1, .id = desk.next_id++, .owner = c, .role = m->value, .front = -1,
+    *w = (window_t){ .used = 1, .id = window_next_id(), .owner = c, .role = m->value, .front = -1,
                      .w = m->w, .h = m->h, .want_w = m->w, .want_h = m->h, .flags = m->code,
                      .parent = parent, .buf[0] = buf };
     c->windows++;
@@ -167,8 +173,10 @@ static int attach(window_t *w, const gui_msg_t *m, mx_handle_t surface) {
         return EINVAL;
     if(m->value == w->front)
         return EBUSY;
+    int err = buffer_budget_check(w->owner, &w->buf[m->value], m->w, m->h);
+    if(err) return err;
     buffer_t buf;
-    int err = buffer_map(surface, m->w, m->h, 0, &buf);
+    err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     buffer_unmap(&w->buf[m->value]);
@@ -184,15 +192,25 @@ static int commit(int i, const gui_msg_t *m) {
     const buffer_t *b = &w->buf[m->value];
     int whole = w->front < 0 || b->w != w->w || b->h != w->h;
     int own_size = b->w != w->want_w || b->h != w->want_h;
-    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending;
-    if(!own_size) w->placement_pending = 0;
+    int pending = (w->flags & GUI_FLAG_CONFIGURE_SERIAL) &&
+                  w->configure_serial != w->configure_applied;
+    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending || pending || w->resize_edges;
+    int matched=!own_size && (!pending || w->configure_acked == w->configure_serial);
+    if(matched) {
+        if(pending) w->configure_applied = w->configure_serial;
+        w->placement_pending = 0;
+    }
     if(whole) {
         if(input.sizing == i)
             input_damage_outline();
         damage_window(w);
         if(b->w != w->w || b->h != w->h) {
+            window_resize_commit(w,b->w,b->h);
             w->w = b->w;
             w->h = b->h;
+            if(w->viewport.w && ((int64_t)w->viewport.x+w->viewport.w > w->w ||
+                                 (int64_t)w->viewport.y+w->viewport.h > w->h))
+                w->viewport = (gui_rect_t){0};
             /* Display late buffers, but retain the most recent managed target. */
             if(!managed) { w->want_w = b->w; w->want_h = b->h; }
             if(w->role == GUI_ROLE_PANEL)
@@ -208,8 +226,17 @@ static int commit(int i, const gui_msg_t *m) {
             policy_announce(i);
         }
     }
+    if(matched) window_resize_cancel_anchor(w);
+    int old_front = w->front;
+    uint32_t old_serial = w->serial;
     w->front = m->value;
     w->serial = m->ch;
+    /* The device frontend retires each submission before dispatch resumes.
+     * Thus no CPU or GPU operation can still read the previous slot. */
+    if(w->release_events && old_front >= 0 && old_front != w->front) {
+        gui_msg_t release = {.type=GUI_BUFFER_RELEASE,.value=old_front,.ch=old_serial};
+        window_send(w, &release);
+    }
     w->frame_wanted = 1;
     if(whole) {
         damage_window(w);
@@ -234,6 +261,7 @@ static int move(int i, const gui_msg_t *m) {
         input_damage_outline();
     damage_window(w);
     policy_dismiss_children(i);
+    window_resize_cancel_anchor(w);
     w->x = m->x;
     w->y = m->y;
     policy_keep_reachable(w);
@@ -321,8 +349,9 @@ static int capture(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int err = buffer_map(surface, m->w, m->h, 1, &buf);
     if(err)
         return err;
-    render_capture((gui_rect_t){m->x, m->y, m->w, m->h}, buf.pixels);
+    int result=render_capture((gui_rect_t){m->x, m->y, m->w, m->h}, buf.pixels);
     buffer_unmap(&buf);
+    if(result<0) return -result;
     gui_msg_t a;
     memset(&a, 0, sizeof(a));
     a.type = GUI_CAPTURED;
@@ -364,10 +393,21 @@ int request_scene_apply(client_t *c, const gui_msg_t *m) {
     }
     // All validation is complete. No rendering or client dispatch can run
     // between these updates: the event loop is single-threaded.
+    // A child-only transaction affects only the old and new subtree bounds.
+    // Root changes can affect policy and visibility across the desktop; keep
+    // the conservative full repaint for those.
+    int children_only = 1;
+    for(unsigned n = 0; n < m->code; n++)
+        if(desk.win[indices[n]].role != GUI_ROLE_SUBSURFACE)
+            children_only = 0;
+    if(children_only)
+        for(unsigned n = 0; n < m->code; n++)
+            damage_window(&desk.win[indices[n]]);
     for(unsigned n = 0; n < m->code; n++) {
         window_t *w = &desk.win[indices[n]];
         const gui_scene_change_t *v = &m->scene_changes[n];
         if(v->flags & GUI_SCENE_VISUAL) {
+            animation_cancel(w);
             w->opacity_set = 1;
             w->opacity = v->opacity;
             if(w->role == GUI_ROLE_SUBSURFACE) {
@@ -384,7 +424,10 @@ int request_scene_apply(client_t *c, const gui_msg_t *m) {
             (void)commit(indices[n], &update);
         }
     }
-    damage_all();
+    if(children_only) {
+        for(unsigned n = 0; n < m->code; n++)
+            damage_window(&desk.win[indices[n]]);
+    } else damage_all();
     gui_msg_t a = {.type = GUI_SCENE_APPLIED};
     client_send(c, &a);
     return 0;
@@ -439,6 +482,28 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     }
 }
 
+int request_buffer_release(client_t *c, const gui_msg_t *m) {
+    int i = window_find_of(c, m->win);
+    if(i < 0) return ENOENT;
+    desk.win[i].release_events = 1;
+    gui_msg_t answer = {.type=GUI_BUFFER_RELEASE_READY};
+    window_send(&desk.win[i], &answer);
+    return 0;
+}
+
+int request_ack_configure(client_t *c, const gui_msg_t *m) {
+    int i = window_find_of(c, m->win);
+    if(i < 0) return ENOENT;
+    window_t *w = &desk.win[i];
+    if(!(w->flags & GUI_FLAG_CONFIGURE_SERIAL)) return ENOTSUP;
+    if(!m->ch) return EINVAL;
+    if(m->ch != w->configure_serial) return EAGAIN;
+    w->configure_acked = m->ch;
+    gui_msg_t answer = {.type=GUI_CONFIGURE_ACKED,.ch=m->ch};
+    window_send(w, &answer);
+    return 0;
+}
+
 static void hello(client_t *c, const gui_msg_t *m) {
     gui_msg_t a;
     if(m->code != GUI_PROTOCOL_VERSION) {
@@ -450,7 +515,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER | GUI_FEATURE_AFFINE | GUI_FEATURE_ANIMATION;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -465,6 +530,28 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             return;
         case GUI_SCENE_APPLY:
             err = request_scene_apply(c, m);
+            break;
+        case GUI_SURFACE_ANIMATE:
+            err = request_surface_animation(c, m);
+            break;
+        case GUI_SURFACE_AFFINE:
+            err = request_surface_affine(c, m);
+            break;
+        case GUI_VIEWPORT:
+            err = request_viewport(c, m);
+            break;
+        case GUI_SURFACE_FILTER:
+            err = request_surface_filter(c, m);
+            break;
+        case GUI_ACK_CONFIGURE:
+            err = request_ack_configure(c, m);
+            break;
+        case GUI_ENABLE_BUFFER_RELEASE:
+            err = request_buffer_release(c, m);
+            break;
+        case GUI_INPUT_REGION:
+        case GUI_OPAQUE_REGION:
+            err = request_surface_region(c, m);
             break;
         case GUI_CREATE:
             err = create(c, m, handle);

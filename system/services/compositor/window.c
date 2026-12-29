@@ -1,23 +1,52 @@
 /* The window table, the stacking order and the geometry of windows */
 
 #include <string.h>
+#include <stdlib.h>
 #include "compositor.h"
 
-desk_t desk = { .focus = -1, .next_id = 1 };
+static window_t initial_windows[INITIAL_WINDOWS];
+desk_t desk = { .win = initial_windows, .capacity = INITIAL_WINDOWS,
+                .focus = -1, .next_id = 1 };
 
 int clamp_int(int64_t value, int low, int high) {
     return value < low ? low : value > high ? high : (int) value;
 }
 
+/* Only request.c:create calls this in production, before taking any
+ * window pointer. Long-lived references are slot indices or protocol IDs. */
 int window_alloc(void) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(!desk.win[i].used)
             return i;
-    return -1;
+    if(desk.capacity >= MAX_WINDOWS) return -1;
+    int old = desk.capacity, capacity = old * 2;
+    if(capacity > MAX_WINDOWS) capacity = MAX_WINDOWS;
+    window_t *next = calloc((size_t)capacity, sizeof(*next));
+    if(!next) return -1;
+    memcpy(next, desk.win, (size_t)old * sizeof(*next));
+    if(desk.win != initial_windows) free(desk.win);
+    desk.win = next;
+    desk.capacity = capacity;
+    return old;
+}
+
+void window_storage_close(void) {
+    scene_graph_reset();
+    if(desk.win != initial_windows) free(desk.win);
+    memset(initial_windows, 0, sizeof(initial_windows));
+    desk = (desk_t){ .win = initial_windows, .capacity = INITIAL_WINDOWS,
+                     .focus = -1, .next_id = 1 };
+}
+
+uint32_t window_next_id(void) {
+    /* At most MAX_WINDOWS live IDs; wrap without aliasing a live surface. */
+    uint32_t id;
+    do { id = desk.next_id++; } while(!id || window_find(id) >= 0);
+    return id;
 }
 
 int window_find(uint32_t id) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(id && desk.win[i].used && desk.win[i].id == id)
             return i;
     return -1;
@@ -48,8 +77,17 @@ void window_send_resize(window_t *w, int width, int height) {
     gui_msg_t m;
     memset(&m, 0, sizeof(m));
     m.type = GUI_RESIZE;
+    window_resize_cancel_anchor(w);
     m.w = w->want_w = width;
     m.h = w->want_h = height;
+    if(w->flags & GUI_FLAG_CONFIGURE_SERIAL) {
+        /* Zero is reserved for legacy/no configuration. A new configure
+         * supersedes any uncommitted acknowledgement. */
+        if(++w->configure_serial == 0) ++w->configure_serial;
+        w->configure_acked = 0;
+        w->configure_applied = 0;
+        m.ch = w->configure_serial;
+    }
     window_send(w, &m);
 }
 
@@ -92,7 +130,7 @@ gui_rect_t window_frame(const window_t *w) {
 }
 
 int window_box_x(const window_t *w, int n) {
-    return w->x + w->w - CLOSE_W - 3 - n * (CLOSE_W + 4);
+    return w->x+w->w-CLOSE_W-BUTTON_MARGIN-n*(CLOSE_W+BUTTON_GAP);
 }
 
 int window_boxes(const window_t *w) {
@@ -139,13 +177,13 @@ int window_drawn(const window_t *w) {
     return w->front >= 0 && window_shown(w);
 }
 
-// The resize corner: the frame there and a bit around it, not the contents
-static int at_grip(const window_t *w, int x, int y) {
-    if(!window_resizable(w) || !window_decorated(w) || w->maximized || w->tiled)
-        return 0;
-    int right = w->x + w->w + BORDER, bottom = w->y + w->h + BORDER;
-    return x >= right - GRIP && x < right + GRIP_OUT && y >= bottom - GRIP && y < bottom + GRIP_OUT &&
-           (x >= w->x + w->w || y >= w->y + w->h);
+int window_accepts_pointer(const window_t *w, int x, int y) {
+    if(!w->input_region_set) return 1;
+    for(int i=0; i<w->input_region_count; i++) {
+        gui_rect_t r = w->input_regions[i];
+        if(x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h) return 1;
+    }
+    return 0;
 }
 
 int window_at(int x, int y, int *part) {
@@ -155,16 +193,19 @@ int window_at(int x, int y, int *part) {
             if(window_layer(w->role) != layer || !window_drawn(w))
                 continue;
             gui_rect_t f = window_frame(w);
-            if(at_grip(w, x, y))
+            if(window_resize_edges(w, x, y))
                 *part = AT_GRIP;
             else if(x < f.x || x >= f.x + f.w || y < f.y || y >= f.y + f.h)
                 continue;
-            else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h)
+            else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h) {
+                if(!window_accepts_pointer(w, x-w->x, y-w->y)) continue;
                 *part = AT_CONTENT;
+            }
             else if(y < w->y && y >= w->y - TITLE_H) {
                 *part = AT_TITLE;
                 for(int n = 0; n < window_boxes(w); n++)
-                    if(x >= window_box_x(w, n) && x < window_box_x(w, n) + CLOSE_W)
+                    if(x >= window_box_x(w,n) && x < window_box_x(w,n)+CLOSE_W &&
+                       y >= w->y-TITLE_H+BUTTON_Y && y < w->y-TITLE_H+BUTTON_Y+CLOSE_W)
                         *part = n == 0 ? AT_CLOSE : n == 1 && window_resizable(w) ? AT_MAX : AT_MIN;
             } else
                 *part = AT_FRAME;
@@ -233,6 +274,7 @@ int window_order_pos(int i) {
 
 void window_order_append(int i) {
     desk.order[desk.count++] = i;
+    scene_window_attach(i);
 }
 
 void window_order_remove(int i) {
@@ -241,6 +283,8 @@ void window_order_remove(int i) {
         return;
     memmove(&desk.order[k], &desk.order[k + 1], (desk.count - k - 1) * sizeof(desk.order[0]));
     desk.count--;
+    scene_window_detach(i);
+    if(!desk.win[i].used) scene_window_destroy(i);
 }
 
 void window_order_place(int i, int pos) {
@@ -248,4 +292,5 @@ void window_order_place(int i, int pos) {
     memmove(&desk.order[pos + 1], &desk.order[pos], (desk.count - pos) * sizeof(desk.order[0]));
     desk.order[pos] = i;
     desk.count++;
+    scene_window_attach(i);
 }

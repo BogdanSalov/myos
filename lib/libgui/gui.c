@@ -253,8 +253,9 @@ static void flip(gui_window_t *win) {
         gui_buffer_free(b);
         *b = fresh;
         copy_rect(b, front, (gui_rect_t){0, 0, front->w, front->h});
-        /* A failed attach leaves an intact local back buffer; damage retries it. */
-        send_slot(win, back);
+        /* On servers with checked attachments, defer IPC until damage:
+         * flip() also runs inside wait_answer(), so it must not wait itself. */
+        if(!(features & GUI_FEATURE_SCENE)) send_slot(win, back);
     } else
         for(int i = 0; i < win->stale_count; i++)
             copy_rect(b, front, win->stale[i]);
@@ -463,6 +464,8 @@ static int wait_answer(gui_msg_t *m, uint32_t request, uint32_t answer) {
 static gui_window_t *create_surface(gui_msg_t *m, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return NULL; }
     if(gui_connect() < 0) return NULL;
+    if((m->code & GUI_FLAG_CONFIGURE_SERIAL) &&
+       !(features & GUI_FEATURE_CONFIGURE_SERIAL)) { errno = ENOTSUP; return NULL; }
     if((m->value == GUI_ROLE_SUBSURFACE || (m->code & GUI_FLAG_ARGB)) &&
        !(features & GUI_FEATURE_SCENE)) { errno = ENOTSUP; return NULL; }
     gui_window_t *win = calloc(1, sizeof(gui_window_t));
@@ -575,6 +578,85 @@ int gui_scene_apply(const gui_scene_change_t *changes, int count) {
     return gui_scene_commit(visual, count);
 }
 
+static int set_surface_region(gui_window_t *win, uint32_t type,
+                              const gui_rect_t *rects, int count) {
+    if(!win || count < -1 || count > GUI_SURFACE_REGIONS_MAX ||
+       (count > 0 && !rects)) { errno = EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_REGIONS)) { errno = ENOTSUP; return -1; }
+    gui_msg_t m = {.type=type, .win=win->id, .code=count < 0 ? 0 : (uint32_t)count,
+                   .value=count < 0};
+    for(int i=0; i<count; i++) {
+        gui_rect_t r = rects[i];
+        if(r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
+           (int64_t)r.x+r.w > GUI_MAX_W || (int64_t)r.y+r.h > GUI_MAX_H) {
+            errno = EINVAL; return -1;
+        }
+        m.regions[i] = (gui_damage_rect_t){r.x,r.y,r.w,r.h};
+    }
+    gui_msg_t answer;
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&answer, type, GUI_REGION_READY) < 0 ? -1 : 0;
+}
+
+int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count) {
+    return set_surface_region(win, GUI_INPUT_REGION, rects, count);
+}
+
+int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count) {
+    return set_surface_region(win, GUI_OPAQUE_REGION, rects, count);
+}
+
+int gui_set_viewport(gui_window_t *win, const gui_rect_t *source) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_VIEWPORT)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_VIEWPORT,.win=win->id};
+    if(source) {
+        if(source->x<0 || source->y<0 || source->w<=0 || source->h<=0 ||
+           (int64_t)source->x+source->w>GUI_MAX_W ||
+           (int64_t)source->y+source->h>GUI_MAX_H) { errno=EINVAL; return -1; }
+        m.x=source->x; m.y=source->y; m.w=source->w; m.h=source->h;
+    }
+    return send_msg(&m, MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m, GUI_VIEWPORT, GUI_VIEWPORT_READY)<0 ? -1 : 0;
+}
+
+int gui_set_surface_filter(gui_window_t *win, int filter) {
+    if(!win || (filter!=GUI_FILTER_NEAREST && filter!=GUI_FILTER_LINEAR)) {
+        errno=EINVAL; return -1;
+    }
+    if(!(features & GUI_FEATURE_SURFACE_FILTER)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m={.type=GUI_SURFACE_FILTER,.win=win->id,.value=filter};
+    return send_msg(&m,MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m,GUI_SURFACE_FILTER,GUI_SURFACE_FILTER_READY)<0 ? -1 : 0;
+}
+
+int gui_set_surface_affine(gui_window_t *win, const gui_affine_t *matrix) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_AFFINE)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m={.type=GUI_SURFACE_AFFINE,.win=win->id,.value=matrix!=NULL};
+    if(matrix) memcpy(m.text,matrix,sizeof(*matrix));
+    return send_msg(&m,MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m,GUI_SURFACE_AFFINE,GUI_SURFACE_AFFINE_READY)<0 ? -1 : 0;
+}
+
+int gui_animate_surface(gui_window_t *win, unsigned flags, int x, int y,
+                        int opacity, int duration_ms, int easing, uint32_t cookie) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_ANIMATION)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m={.type=GUI_SURFACE_ANIMATE,.win=win->id,.code=flags,
+                 .x=x,.y=y,.value=opacity,.w=duration_ms,.h=easing,.ch=cookie};
+    return send_msg(&m,MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m,GUI_SURFACE_ANIMATE,GUI_ANIMATION_READY)<0 ? -1 : 0;
+}
+
+int gui_enable_buffer_release(gui_window_t *win) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_BUFFER_RELEASE)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_ENABLE_BUFFER_RELEASE,.win=win->id};
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&m, GUI_ENABLE_BUFFER_RELEASE, GUI_BUFFER_RELEASE_READY) < 0 ? -1 : 0;
+}
+
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
@@ -612,7 +694,23 @@ int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count) 
     }
     if(!b->sent) {
         /* A buffer the compositor didn't take: this time all of it is news */
-        if(send_slot(win, win->draw) < 0) return -1;
+        if(features & GUI_FEATURE_SCENE) {
+            uint32_t id = win->id;
+            int slot = win->draw;
+            gui_msg_t attach = {.type=GUI_BUFFER_CHECKED,.win=id,.value=slot};
+            if(send_buffer(&attach, b) < 0 ||
+               wait_answer(&attach, GUI_BUFFER_CHECKED, GUI_BUFFER_READY) < 0) {
+                gui_window_t *live = gui_window(id);
+                if(live) live->buf[slot].sent = 0;
+                return -1;
+            }
+            /* Other queued events may have been handled while waiting.
+             * Never submit a slot other than the canvas we just attached. */
+            if(gui_window(id) != win || win->draw != slot) {
+                errno = EAGAIN;
+                return -1;
+            }
+        } else if(send_slot(win, win->draw) < 0) return -1;
         m.code = 1;
         m.regions[0] = (gui_damage_rect_t){0, 0, b->w, b->h};
     }
@@ -638,6 +736,14 @@ int gui_damage(gui_window_t *win, int x, int y, int w, int h) {
     return gui_damage_regions(win, &r, 1);
 }
 
+int gui_ack_configure(gui_window_t *win, uint32_t serial) {
+    if(!win || !serial) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_CONFIGURE_SERIAL)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_ACK_CONFIGURE,.win=win->id,.ch=serial};
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&m, GUI_ACK_CONFIGURE, GUI_CONFIGURE_ACKED) < 0 ? -1 : 0;
+}
+
 int gui_resize(gui_window_t *win, int w, int h) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
     /* Into the place that isn't on the screen */
@@ -650,6 +756,9 @@ int gui_resize(gui_window_t *win, int w, int h) {
     draw_in(win, slot);
     gui_clip_reset(win);
     win->stale_count = 0;           /* flip() makes a new second buffer of this size */
+    /* Keep resize local until damage, just like a fresh back buffer in flip.
+     * A checked attach immediately before commit is the single authority. */
+    if(features & GUI_FEATURE_SCENE) return 0;
     return send_slot(win, slot);
 }
 int gui_move(gui_window_t *win, int x, int y) {
