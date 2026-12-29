@@ -23,6 +23,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: CC=clang sh kernel/drivers/acpi/aml/tests/run.sh
 
+      - name: Compile power client and service
+        run: |
+          clang -std=c99 -Wall -Wextra -Werror -fsyntax-only \
+            -I lib/libpower/include -I lib/libsys/include -idirafter kernel/include/shared \
+            lib/libpower/power.c system/services/powerd/powerd.c
       - name: Test power policy
         run: |
           clang -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined \

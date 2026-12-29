@@ -1,4 +1,5 @@
 #include <power.h>
+#include <stddef.h>
 
 mx_status_t power_get_status(power_status_t *out) {
     if(!out)
