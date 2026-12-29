@@ -267,7 +267,49 @@ static int pacing(void) {
     return 0;
 }
 
+static int output_lifecycle(void) {
+    if(output_select(NULL) != -1 || errno != EINVAL) return __LINE__;
+    if(output_select(&display_headless_backend) || output_open(-1)) return __LINE__;
+    if(SCREEN_W != 640 || SCREEN_H != 480 || !screen.fast32 ||
+       !screen.front || output_direct_target() || screen.clock.interval != 16)
+        return __LINE__;
+    if(output_select(&display_framebuffer_backend) != -1 || errno != EBUSY ||
+       output_open(-1) != -1 || errno != EBUSY) return __LINE__;
+    uint8_t *source = malloc((size_t)screen.fb.size);
+    if(!source) return __LINE__;
+    memset(source, 0x5a, (size_t)screen.fb.size);
+    output_present(source, (gui_rect_t){2, 3, 4, 2}, 0);
+    size_t pos = 3 * screen.fb.pitch + 2 * 4;
+    int bad = screen.front[pos] != 0x5a || screen.front[pos-1] != 0 ||
+              screen.front[pos+16] != 0 || screen.front[pos+screen.fb.pitch] != 0x5a ||
+              screen.front[pos+2*screen.fb.pitch] != 0;
+    output_present(source, (gui_rect_t){-1, 0, 2, 2}, 0);
+    if(screen.front[0] != 0) bad = 1;
+    output_present(source, (gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 1);
+    if(memcmp(source, screen.front, (size_t)screen.fb.size)) bad = 1;
+    free(source);
+    frame_clock_t other;
+    frame_clock_init(&other);
+    frame_clock_record(&screen.clock, 100, 133, 1);
+    if(screen.clock.composed != 100 || other.composed || other.interval != 16) bad = 1;
+    output_close();
+    output_close();
+    if(bad || screen.front || screen.fb.width) return __LINE__;
+    /* Exercise the actual renderer init/close and a backend without a direct
+     * target; the existing scene tests below exercise the framebuffer path. */
+    if(render_init(-1)) return __LINE__;
+    damage_all();
+    render_compose();
+    render_close();
+    if(screen.back || screen.front || output_select(&display_framebuffer_backend))
+        return __LINE__;
+    if(output_open(-1) != -1 || errno != EBADF || screen.front) return __LINE__;
+    return 0;
+}
+
 int main(void) {
+    int out = output_lifecycle();
+    if(out) { fprintf(stderr,"output lifecycle failed at line %d\n",out); return 1; }
     int pace = pacing();
     if(pace) { fprintf(stderr,"pacing failed at line %d\n",pace); return 1; }
     screen.fb = (fb_info_t){.width=W, .height=H, .pitch=W*4, .bytes_per_pixel=4,

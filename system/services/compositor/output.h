@@ -33,6 +33,9 @@ typedef struct {
 } display_backend_t;
 
 extern const display_backend_t display_framebuffer_backend;
+extern const display_backend_t display_headless_backend;
+/* Shared CPU copy implementation; callers validate bounds through output_present. */
+void output_copy_rows(output_t *output, const uint8_t *source, gui_rect_t r, int full_pitch);
 int output_validate_mode(const fb_info_t *mode);
 int output_select(const display_backend_t *backend);
 int output_open(int fd);

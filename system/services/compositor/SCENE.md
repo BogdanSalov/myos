@@ -38,3 +38,8 @@ renderer owns the back buffer. Its fullscreen CPU-copy shortcut asks the
 backend for an optional writable target; otherwise it falls back to composition.
 This preserves the old GUI protocol and timing policy. It does not implement
 multi-output desktop policy, GPU submissions, page flips or physical VBlank.
+
+The headless backend uses a 640x480 in-memory output and deliberately has no
+writable direct target. Host regression checks cover backend selection, mode
+initialization, bounded partial presentation, independent clock state, and
+renderer open/close. It is an internal backend for now, not a seatless CLI.

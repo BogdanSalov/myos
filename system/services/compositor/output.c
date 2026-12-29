@@ -1,6 +1,7 @@
 /* Display backend selection and primary output lifecycle. */
 #include <errno.h>
 #include <stddef.h>
+#include <string.h>
 #include <gui_pixels.h>
 #include "output.h"
 
@@ -33,7 +34,10 @@ int output_select(const display_backend_t *candidate) {
 int output_open(int fd) {
     if(opened) { errno = EBUSY; return -1; }
     screen = (output_t){0};
-    if(backend->open(&screen, fd) < 0) return -1;
+    if(backend->open(&screen, fd) < 0) {
+        screen = (output_t){0};
+        return -1;
+    }
     if(!output_validate_mode(&screen.fb)) {
         backend->close(&screen);
         screen = (output_t){0};
@@ -66,3 +70,14 @@ void output_present(const uint8_t *source, gui_rect_t r, int full_pitch) {
 uint8_t *output_direct_target(void) {
     return backend->direct_target ? backend->direct_target(&screen) : NULL;
 }
+
+void output_copy_rows(output_t *output, const uint8_t *source,
+                                gui_rect_t r, int full_pitch) {
+    if(!output->front) return;
+    size_t offset = (size_t)r.y * output->fb.pitch +
+                    (size_t)r.x * output->fb.bytes_per_pixel;
+    size_t row = full_pitch ? output->fb.pitch : (size_t)r.w * output->fb.bytes_per_pixel;
+    for(int y = 0; y < r.h; y++, offset += output->fb.pitch)
+        memcpy(output->front + offset, source + offset, row);
+}
+
