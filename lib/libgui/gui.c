@@ -575,6 +575,34 @@ int gui_scene_apply(const gui_scene_change_t *changes, int count) {
     return gui_scene_commit(visual, count);
 }
 
+static int set_surface_region(gui_window_t *win, uint32_t type,
+                              const gui_rect_t *rects, int count) {
+    if(!win || count < -1 || count > GUI_SURFACE_REGIONS_MAX ||
+       (count > 0 && !rects)) { errno = EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_REGIONS)) { errno = ENOTSUP; return -1; }
+    gui_msg_t m = {.type=type, .win=win->id, .code=count < 0 ? 0 : (uint32_t)count,
+                   .value=count < 0};
+    for(int i=0; i<count; i++) {
+        gui_rect_t r = rects[i];
+        if(r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
+           (int64_t)r.x+r.w > GUI_MAX_W || (int64_t)r.y+r.h > GUI_MAX_H) {
+            errno = EINVAL; return -1;
+        }
+        m.regions[i] = (gui_damage_rect_t){r.x,r.y,r.w,r.h};
+    }
+    gui_msg_t answer;
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&answer, type, GUI_REGION_READY) < 0 ? -1 : 0;
+}
+
+int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count) {
+    return set_surface_region(win, GUI_INPUT_REGION, rects, count);
+}
+
+int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count) {
+    return set_surface_region(win, GUI_OPAQUE_REGION, rects, count);
+}
+
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }

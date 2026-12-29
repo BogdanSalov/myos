@@ -19,6 +19,7 @@ int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_
 void client_send(client_t *c, const gui_msg_t *m) { (void)c; (void)m; }
 void client_forget_window(client_t *c, uint32_t id) { (void)c; (void)id; }
 void input_forget_window(int i) { (void)i; }
+void input_refresh(void) {}
 void drag_forget_window(uint32_t id) { (void)id; }
 int drag_active(void) { return 0; }
 const buffer_t *drag_picture(int *x, int *y) { *x = *y = 0; return NULL; }
@@ -89,6 +90,47 @@ static int fixed_scene(void) {
     desk.win[1].front = -1;
     if(window_at(170, 60, &part) != 2) return __LINE__;
     desk.win[1].front = 0;
+    return 0;
+}
+
+static int surface_regions(void) {
+    add(6, GUI_ROLE_WINDOW, 90, 50, 8, 8, pixels[3]);
+    window_t *w = &desk.win[6];
+    w->flags = GUI_FLAG_NODECOR | GUI_FLAG_ARGB;
+    w->owner = &clients[0];
+    clients[0].windows = 1;
+    for(int y=0; y<8; y++)
+        for(int x=0; x<8; x++)
+            pixels[3][y*8+x] = x<4 ? 0xff00ff00 : 0x8000ff00;
+    gui_msg_t m = {.type=GUI_INPUT_REGION,.win=w->id,.code=1};
+    m.regions[0] = (gui_damage_rect_t){0,0,4,8};
+    int part;
+    if(request_surface_region(&clients[1],&m)!=ENOENT ||
+       request_surface_region(&clients[0],&m) ||
+       window_at(92,52,&part)!=6 || part!=AT_CONTENT ||
+       window_at(96,52,&part)!=1 || part!=AT_CONTENT) return __LINE__;
+    m.code=0;
+    if(request_surface_region(&clients[0],&m) ||
+       window_at(92,52,&part)!=1) return __LINE__;
+    m.value=1;
+    if(request_surface_region(&clients[0],&m) ||
+       window_at(92,52,&part)!=6) return __LINE__;
+    m.type=GUI_OPAQUE_REGION; m.value=0; m.code=1;
+    if(request_surface_region(&clients[0],&m)) return __LINE__;
+    damage_all(); render_compose();
+    damage_contents(1,(gui_rect_t){0,0,4,8});
+    if(damage_pending()) return __LINE__;
+    damage_contents(1,(gui_rect_t){4,0,4,8});
+    if(!damage_pending() || !matches_full()) return __LINE__;
+    m.regions[0].w=0;
+    if(request_surface_region(&clients[0],&m)!=EINVAL ||
+       w->opaque_region_count!=1) return __LINE__;
+    m.code=0;
+    if(request_surface_region(&clients[0],&m) || !matches_full()) return __LINE__;
+    damage_contents(1,(gui_rect_t){0,0,4,8});
+    if(!damage_pending()) return __LINE__;
+    policy_remove(6);
+    damage_all(); render_compose();
     return 0;
 }
 
@@ -442,6 +484,8 @@ int main(void) {
     options.scene = 1;
     int tile = tiling();
     if(tile) { fprintf(stderr,"tiling failed at line %d\n",tile); return 1; }
+    int region = surface_regions();
+    if(region) { fprintf(stderr,"surface regions failed at line %d\n",region); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

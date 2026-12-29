@@ -176,6 +176,15 @@ static int at_grip(const window_t *w, int x, int y) {
            (x >= w->x + w->w || y >= w->y + w->h);
 }
 
+int window_accepts_pointer(const window_t *w, int x, int y) {
+    if(!w->input_region_set) return 1;
+    for(int i=0; i<w->input_region_count; i++) {
+        gui_rect_t r = w->input_regions[i];
+        if(x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h) return 1;
+    }
+    return 0;
+}
+
 int window_at(int x, int y, int *part) {
     for(int layer = LAYER_COUNT - 1; layer >= 0; layer--) {
         for(int k = desk.count - 1; k >= 0; k--) {
@@ -187,8 +196,10 @@ int window_at(int x, int y, int *part) {
                 *part = AT_GRIP;
             else if(x < f.x || x >= f.x + f.w || y < f.y || y >= f.y + f.h)
                 continue;
-            else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h)
+            else if(x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h) {
+                if(!window_accepts_pointer(w, x-w->x, y-w->y)) continue;
                 *part = AT_CONTENT;
+            }
             else if(y < w->y && y >= w->y - TITLE_H) {
                 *part = AT_TITLE;
                 for(int n = 0; n < window_boxes(w); n++)

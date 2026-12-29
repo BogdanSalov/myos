@@ -468,7 +468,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -483,6 +483,10 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             return;
         case GUI_SCENE_APPLY:
             err = request_scene_apply(c, m);
+            break;
+        case GUI_INPUT_REGION:
+        case GUI_OPAQUE_REGION:
+            err = request_surface_region(c, m);
             break;
         case GUI_CREATE:
             err = create(c, m, handle);

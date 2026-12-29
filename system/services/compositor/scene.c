@@ -32,6 +32,26 @@ static void add_span(scene_node_t *node, int x0, int y0, int x1, int y1) {
     node->count++;
 }
 
+/* Bound additional coverage work. Skipping excess hints is conservative;
+ * retain whole opaque surfaces first. */
+#define MAX_OCCLUDERS (2 * MAX_WINDOWS)
+typedef struct { span_t rect; int order; } occluder_t;
+static occluder_t occluders[MAX_OCCLUDERS];
+static int occluder_count;
+
+static void collect_occluders(void) {
+    occluder_count = 0;
+    for(int i=0; i<node_count; i++) {
+        const scene_node_t *n = &nodes[i];
+        if(n->opaque)
+            occluders[occluder_count++] = (occluder_t){
+                {n->x,n->y,n->x+n->w,n->y+n->h}, n->order_pos};
+    }
+    for(int i=node_count-1; i>=0 && occluder_count<MAX_OCCLUDERS; i--)
+        for(int j=0; j<nodes[i].cover_count && occluder_count<MAX_OCCLUDERS; j++)
+            occluders[occluder_count++] = (occluder_t){nodes[i].cover[j],nodes[i].order_pos};
+}
+
 static void build_node(scene_node_t *node) {
     int x0 = node->x, y0 = node->y, x1 = node->x + node->w, y1 = node->y + node->h;
     if(x0 < 0) x0 = 0;
@@ -42,16 +62,15 @@ static void build_node(scene_node_t *node) {
     node->count = 0;
     if(x0 >= x1 || y0 >= y1) return;
 
-    int edges[2 * MAX_WINDOWS + 2], edge_count = 0;
+    int edges[2 * MAX_OCCLUDERS + 2], edge_count = 0;
     edges[edge_count++] = y0; edges[edge_count++] = y1;
-    for(int n = 0; n < node_count; n++) {
-        const scene_node_t *other = &nodes[n];
-        if(!other->opaque || other->order_pos <= node->order_pos)
-            continue;
-        if(other->x >= x1 || other->x + other->w <= x0 ||
-           other->y >= y1 || other->y + other->h <= y0) continue;
-        int a = other->y > y0 ? other->y : y0;
-        int b = other->y + other->h < y1 ? other->y + other->h : y1;
+    for(int n = 0; n < occluder_count; n++) {
+        const span_t *other = &occluders[n].rect;
+        if(occluders[n].order <= node->order_pos) continue;
+        if(other->x0 >= x1 || other->x1 <= x0 ||
+           other->y0 >= y1 || other->y1 <= y0) continue;
+        int a = other->y0 > y0 ? other->y0 : y0;
+        int b = other->y1 < y1 ? other->y1 : y1;
         if(a > y0 && a < y1) edges[edge_count++] = a;
         if(b > y0 && b < y1) edges[edge_count++] = b;
     }
@@ -67,14 +86,13 @@ static void build_node(scene_node_t *node) {
     for(int e = 0; e + 1 < unique; e++) {
         int band_y0 = edges[e], band_y1 = edges[e+1];
         if(band_y0 >= band_y1) continue;
-        int starts[MAX_WINDOWS], ends[MAX_WINDOWS], count = 0;
-        for(int n = 0; n < node_count; n++) {
-            const scene_node_t *other = &nodes[n];
-            if(!other->opaque || other->order_pos <= node->order_pos)
-                continue;
-            if(other->y > band_y0 || other->y + other->h < band_y1) continue;
-            int a = other->x > x0 ? other->x : x0;
-            int b = other->x + other->w < x1 ? other->x + other->w : x1;
+        int starts[MAX_OCCLUDERS], ends[MAX_OCCLUDERS], count = 0;
+        for(int n = 0; n < occluder_count; n++) {
+            const span_t *other = &occluders[n].rect;
+            if(occluders[n].order <= node->order_pos) continue;
+            if(other->y0 > band_y0 || other->y1 < band_y1) continue;
+            int a = other->x0 > x0 ? other->x0 : x0;
+            int b = other->x1 < x1 ? other->x1 : x1;
             if(a >= b) continue;
             int pos = count;
             while(pos > 0 && starts[pos-1] > a) {
@@ -101,7 +119,9 @@ static int same_place(const scene_node_t *a, const scene_node_t *b) {
     return a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
            a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
            a->origin_x == b->origin_x && a->origin_y == b->origin_y &&
-           a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque;
+           a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque &&
+           a->cover_count == b->cover_count &&
+           !memcmp(a->cover,b->cover,(size_t)a->cover_count*sizeof(a->cover[0]));
 }
 
 int scene_update(const scene_node_t **out) {
@@ -117,6 +137,7 @@ int scene_update(const scene_node_t **out) {
     node_count = count;
     span_count = 0;
     out_of_memory = 0;
+    collect_occluders();
     for(int n = 0; n < count && !out_of_memory; n++)
         build_node(&nodes[n]);
     if(out_of_memory)

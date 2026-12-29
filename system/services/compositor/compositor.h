@@ -143,6 +143,9 @@ typedef struct {
     uint32_t ret_focus;         // popup: id of the window that had the keyboard before
     int dismissed;              // popup: GUI_POPUP_DONE sent, not shown any more
     int opacity_set, opacity, transform, dst_w, dst_h; // visual state; default opaque
+    int input_region_set, input_region_count, opaque_region_count;
+    gui_rect_t input_regions[GUI_SURFACE_REGIONS_MAX];
+    gui_rect_t opaque_regions[GUI_SURFACE_REGIONS_MAX];
     int no_pointer;             // GUI_POINTER: the pointer isn't drawn over its contents
 } window_t;
 
@@ -232,6 +235,8 @@ void policy_announce_all(client_t *c);
 // Reads and carries out waiting requests; the client may be marked dead
 void client_requests(client_t *c);
 int request_scene_apply(client_t *c, const gui_msg_t *m);
+int request_surface_region(client_t *c, const gui_msg_t *m);
+int window_accepts_pointer(const window_t *w, int x, int y);
 
 /* --- input.c ------------------------------------------------------------ */
 
@@ -320,6 +325,8 @@ typedef struct {
     int index, layer, order_pos;
     int x, y, w, h;             // clipped destination bounds
     int origin_x, origin_y, dst_w, dst_h, opaque;
+    int cover_count;
+    span_t cover[GUI_SURFACE_REGIONS_MAX]; // extra opaque coverage, not a blit flag
     uint32_t first, count;      // its visible rectangles
 } scene_node_t;
 
@@ -327,6 +334,7 @@ typedef struct {
 int scene_update(const scene_node_t **nodes);
 int scene_collect(scene_node_t nodes[MAX_WINDOWS]); // painting order even without culling
 int scene_has_children(void);
+int scene_map_rect(const window_t *w, const scene_node_t *n, gui_rect_t r, span_t *out);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
 

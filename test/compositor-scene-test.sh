@@ -10,7 +10,8 @@ includes+=(-idirafter kernel/include/shared)
 "${CC:-clang}" -std=gnu99 -O1 -g -fno-builtin -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all \
     "${includes[@]}" test/gui-damage-test.c \
-    system/services/compositor/{damage,policy,render,request,scene,scene_tree,window,snap,output,display_framebuffer,display_headless,buffer_budget}.c \
+    system/services/compositor/{damage,policy,render,request,scene,scene_tree,scene_geometry,surface_regions,window,snap,output,display_framebuffer,display_headless,buffer_budget}.c \
     lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/scene"
 "$tmp/scene"
+"${CC:-clang}" -std=gnu99 -fno-builtin "${includes[@]}" -fsyntax-only lib/libgui/gui.c
 echo "Compositor scene regression tests passed"

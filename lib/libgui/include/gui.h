@@ -209,6 +209,17 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_TRANSFORM_270 3
 #define GUI_FEATURE_SCENE 1   /* GUI_WELCOME.mods */
 #define GUI_FEATURE_WINDOW_TILE 2
+#define GUI_FEATURE_REGIONS 4
+/* Surface-local rectangles, independent of buffer damage. code = count,
+ * value = 1 resets the default (requires count=0); value=0 sets the list.
+ * Empty input list makes contents click-through; default input is full.
+ * Opaque hints promise alpha=255 for all pixels in the named regions.
+ * Empty/default opaque list supplies no extra hints. No handles.
+ * GUI_REGION_READY.value names the accepted request. */
+#define GUI_INPUT_REGION 47
+#define GUI_OPAQUE_REGION 48
+#define GUI_REGION_READY 49
+#define GUI_SURFACE_REGIONS_MAX GUI_DAMAGE_MAX
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -300,6 +311,15 @@ uint32_t gui_features(void);
 int gui_scene_commit(const gui_scene_change_t *changes, int count);
 /* Convenience for visual-only updates; flags, slot and serial are ignored. */
 int gui_scene_apply(const gui_scene_change_t *changes, int count);
+/* Set contents input rectangles in buffer coordinates (non-child surfaces).
+ * count=-1 resets to default; count=0 accepts no pointer input. Decorations
+ * and existing pointer grabs retain their normal behavior. */
+int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count);
+/* Optional alpha=255 promise in buffer coordinates, including subsurfaces.
+ * count=0 clears hints. Update hints before committing affected contents;
+ * clear them before changing previously opaque pixels to translucent.
+ * Regions persist across resize, clipped to the current buffer. */
+int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count);
 void gui_destroy(gui_window_t *win);
 int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);

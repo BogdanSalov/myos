@@ -69,3 +69,15 @@ mapping must still succeed; a rejected replacement leaves the old slot intact.
 This is a persistent window mapping budget, not a kernel physical-memory quota,
 and does not count transient screenshot/drag mappings or VMO allocations made
 before the request. No wire changes; rejected requests use existing ENOMEM.
+
+## Surface regions (optional GUI_FEATURE_REGIONS)
+GUI_INPUT_REGION accepts up to five buffer-local rectangles for root contents;
+empty means click-through, reset restores the default full input area. Server
+frames and current grabs are unaffected; children remain visual-only.
+GUI_OPAQUE_REGION is an alpha=255 promise (including for transformed children),
+not a modification of pixels or an opaque blit flag. Hints are ignored under
+reduced surface opacity. The client must clear a hint before publishing pixels
+that no longer satisfy it. Both lists persist across resize, clipped to the
+current contents. Updates are immediate and acknowledged, not part of scene
+transactions. Scene coverage uses the same transform as damage and has a
+bounded occluder list (extra hints may be conservatively ignored).
