@@ -6,6 +6,7 @@
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
 #include "../system/services/compositor/render_graph.h"
+#include "../system/services/compositor/render_resource.h"
 #include "../system/services/compositor/scheduler.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
@@ -676,6 +677,31 @@ static int graph_run(void *context) {
 }
 static int graph_fail(void *context) { (void)context; return -17; }
 
+static int render_resource_test(void) {
+    rr_manager_t m; rr_init(&m,1024);
+    rr_desc_t d={8,8,32,4};
+    if(rr_acquire(&m,(rr_desc_t){8,8,31,4},1) ||
+       rr_acquire(&m,(rr_desc_t){0,8,32,4},1)) return __LINE__;
+    rr_id a=rr_acquire(&m,d,1);
+    if(!a || m.allocated!=256 || rr_get(&m,a)->bytes!=256 ||
+       rr_retain(&m,a) || rr_release(&m,a) || rr_close(&m)!=-1) return __LINE__;
+    uint8_t *data=rr_get(&m,a)->data;
+    if(rr_release(&m,a) || rr_get(&m,a) || rr_release(&m,a)!=-1 ||
+       m.allocated!=256) return __LINE__;
+    rr_id b=rr_acquire(&m,d,1);
+    if(!b || b==a || rr_get(&m,b)->data!=data) return __LINE__;
+    uint32_t imported[64]={0};
+    rr_id c=rr_import(&m,d,imported,sizeof(imported));
+    if(!c || rr_get(&m,c)->owned || m.allocated!=256 ||
+       rr_import(&m,d,imported,255)) return __LINE__;
+    rr_id large=rr_acquire(&m,(rr_desc_t){16,16,64,4},0);
+    if(large || rr_release(&m,b) || rr_release(&m,c)) return __LINE__;
+    large=rr_acquire(&m,(rr_desc_t){16,16,64,4},0);
+    if(!large || m.allocated!=1024 || rr_release(&m,large) ||
+       m.allocated || rr_close(&m)) return __LINE__;
+    return 0;
+}
+
 static int render_graph_test(void) {
     render_graph_t g;
     rg_init(&g,0);
@@ -825,6 +851,8 @@ static int client_storage(void) {
 }
 
 int main(void) {
+    int resources=render_resource_test();
+    if(resources) { fprintf(stderr,"render resources failed at line %d\n",resources); return 1; }
     int passes=render_graph_test();
     if(passes) { fprintf(stderr,"render graph failed at line %d\n",passes); return 1; }
     int payload=snapshot_payload();

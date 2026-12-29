@@ -212,3 +212,13 @@ fullscreen shortcut. Primitive admission reserves 128 surface slots and five
 layer groups. Projection capacity follows the graph (256), independently of
 the window table. Snapshot scratch storage is static under the single-threaded
 contract. Future effects can add more graph-owned primitive/resource types.
+
+## Render resource manager
+A renderer-independent CPU image manager provides generation-tagged leases,
+reference counts, owned/imported storage, checked image layouts, byte budgets
+and reuse of idle owned allocations with matching dimensions/pitch/pixel
+size. Idle allocations are evicted under pressure; imported memory is never
+freed. Acquired contents are undefined until a producer initializes them.
+Release invalidates the handle immediately; cache reuse receives a new
+handle. Close rejects outstanding leases. Budget counts owned pixel bytes,
+not malloc overhead, client surface mappings, or hardware allocations.
