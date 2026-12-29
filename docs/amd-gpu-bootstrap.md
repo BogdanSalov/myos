@@ -430,3 +430,7 @@ of firmware-managed VRAM or TMR. Experimental MMIO remains unverified
 on physical Lucienne; use a normal boot entry if needed.
 Reference: Linux v6.12 hdp_v4_0.c, hdp_4_0_offset.h, renoir_ppt.c,
 smu_v12_0_ppsmc.h and mp_12_0_0_offset.h.
+
+## Initial GFX9 GPUVM
+
+Separate offline four-level 4 KiB page tables (512 entries per level, depth 3, block size 9), restricted to the low canonical 47-bit half of the 48-bit format. System-memory PDEs use valid/system/snooped flags; leaf mappings use the existing GFX9 PTE encoding with explicit R/W/X and no W+X. Range mapping is transactional, duplicate mappings rejected, empty tables reclaimed, and frozen tables cannot be changed or freed. Backing memory ownership is external; no active VMID, TLB invalidation, PASID or runtime clients yet. Bounded to 64 directory/table pages per address space for initial bring-up. Reference: Linux v6.12 gmc_v9_0.c and amdgpu_vm.h.
