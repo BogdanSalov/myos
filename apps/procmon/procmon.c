@@ -1,3 +1,4 @@
+#include <gui_status_bar.h>
 #include <gui_theme.h>
 /*
  * procmon: process monitor of MyOS, built from libgui widgets.
@@ -146,9 +147,10 @@ static gui_window_t *win;
 static gui_redraw_t redraw = {.full = 1};
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
-static gui_panel_t background, summary, content, status_bar;
+static gui_panel_t background, summary, content;
+static gui_status_bar_t status_bar;
 static gui_meter_t cpu_meter, mem_meter;
-static gui_label_t summary_label, status_label, mode_label;
+static gui_label_t summary_label;
 static gui_tabs_t main_tabs, detail_tabs, sys_tabs;
 static gui_panel_t proc_page, obj_page, sys_page, detail_area, sys_area;
 static gui_split_view_t process_split, object_split, holders_split;
@@ -282,7 +284,7 @@ static void set_status(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(status_text, sizeof(status_text), fmt, ap);
     va_end(ap);
-    gui_widget_invalidate(&status_label.widget);
+    gui_status_bar_set_text(&status_bar,status_text);
 }
 
 /* CPU since the last sample of id (permille of one CPU), and the new sample */
@@ -837,7 +839,7 @@ static void refresh(void) {
 static void update_mode(void) {
     if(paused) snprintf(mode_text, sizeof(mode_text), "Updates paused (F5: now)");
     else snprintf(mode_text, sizeof(mode_text), "Updated every %lu s", interval / 1000);
-    gui_widget_invalidate(&mode_label.widget);
+    gui_status_bar_set_detail(&status_bar,mode_text);
 }
 
 /* ---- Table cells ---- */
@@ -1535,15 +1537,9 @@ static void build(void) {
     gui_widget_place(&summary_label.widget, (gui_place_t){GUI_START(500), GUI_START(15), GUI_END(-12), GUI_START(31)});
 
     /* Status bar */
-    gui_panel_init(&status_bar, C_PANEL, C_LINE, GUI_PANEL_TOP);
+    gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,mode_text,200);
     gui_widget_attach(&background.widget, &status_bar.widget);
     gui_widget_place(&status_bar.widget, (gui_place_t){GUI_START(0), GUI_END(-STATUS_H), GUI_END(0), GUI_END(0)});
-    gui_label_init(&status_label, (gui_rect_t){0}, status_text, C_MUTED);
-    gui_label_init(&mode_label, (gui_rect_t){0}, mode_text, C_MUTED);
-    gui_widget_attach(&status_bar.widget, &status_label.widget);
-    gui_widget_attach(&status_bar.widget, &mode_label.widget);
-    gui_widget_place(&status_label.widget, (gui_place_t){GUI_START(12), GUI_START(4), GUI_END(-220), GUI_END(-2)});
-    gui_widget_place(&mode_label.widget, (gui_place_t){GUI_END(-210), GUI_START(4), GUI_END(-12), GUI_END(-2)});
 
     /* Pages */
     gui_panel_init(&content, C_BG, 0, 0);

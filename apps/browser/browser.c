@@ -1,3 +1,4 @@
+#include <gui_status_bar.h>
 #include <gui_theme.h>
 /* Native HTML reader browser: UI and network worker are deliberately separate. */
 #include "browser.h"
@@ -24,13 +25,13 @@ static gui_window_t *win;
 static gui_widgets_t widgets;
 static gui_redraw_t redraw;
 static gui_menubar_t menu;
-static gui_panel_t top_panel, bottom_panel;
+static gui_panel_t top_panel;
+static gui_status_bar_t status_bar;
 static gui_tabs_t tabs;
 static gui_text_field_t address;
 static gui_button_t back_button, forward_button, reload_button, stop_button, go_button, new_button;
 static browser_view_t view;
 static gui_image_t picture;
-static gui_label_t status_label;
 static char address_text[WEB_URL_MAX+1];
 static char status_text[256];
 static browser_tab_t *pages[TAB_MAX];
@@ -62,7 +63,7 @@ static void status(const char *s) {
     if(!count) return;
     snprintf(tab()->status, sizeof(tab()->status), "%s", s);
     snprintf(status_text, sizeof(status_text), "%s", tab()->status);
-    gui_widget_invalidate(&status_label.widget);
+    gui_status_bar_set_text(&status_bar,status_text);
 }
 static int measure(const char *s, int scale, void *ctx) {
     browser_tab_t *t = ctx;
@@ -97,7 +98,7 @@ static void show_tab(void) {
     const history_entry_t *e = tab_location(t);
     gui_text_field_set_text(&address, e ? e->location : "");
     snprintf(status_text, sizeof(status_text), "%s", t->status);
-    gui_widget_invalidate(&status_label.widget);
+    gui_status_bar_set_text(&status_bar,status_text);
     gui_set_title(win, t->label);
     reflow(); sync_buttons();
 }
@@ -251,9 +252,9 @@ int main(int argc,char **argv) {
     if(!win) { gui_disconnect(); web_shutdown(); return 1; }
     gui_widgets_init(&widgets,win,&redraw);
     gui_panel_init(&top_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_BOTTOM);
-    gui_panel_init(&bottom_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_TOP);
+    gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,NULL,0);
     place(&top_panel.widget,GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(CONTENT));
-    place(&bottom_panel.widget,GUI_START(0),GUI_END(-STATUS),GUI_END(0),GUI_END(0));
+    place(&status_bar.widget,GUI_START(0),GUI_END(-STATUS),GUI_END(0),GUI_END(0));
     gui_menubar_init(&menu,menus,3,command,NULL); menu.state=command_state;
     if(gui_menubar_attach(&widgets,&menu)<0) { gui_destroy(win); gui_disconnect(); web_shutdown(); return 1; }
     gui_tabs_init(&tabs,tab_changed,NULL);
@@ -273,8 +274,6 @@ int main(int argc,char **argv) {
     gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
     place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
     gui_widget_set_hidden(&picture.widget,1);
-    gui_label_init(&status_label,(gui_rect_t){0},status_text,FG);
-    place(&status_label.widget,GUI_START(8),GUI_END(-STATUS+4),GUI_END(-8),GUI_END(-2));
     open_tab(NULL);
     int result=count?0:-1;
     int arg=1;

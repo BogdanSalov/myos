@@ -1,3 +1,4 @@
+#include <gui_status_bar.h>
 #include <gui_icon_resource.h>
 #include <gui_theme.h>
 /*
@@ -48,21 +49,21 @@ static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_renderer_t renderer;
-static gui_label_t account_title, desktop_title, account, note, status;
+static gui_label_t account_title, desktop_title, account, note;
 static gui_label_t current_label, name_label, new_label, again_label;
 static gui_text_field_t current_field, name_field, new_field, again_field;
 static gui_button_t rename_button, password_button;
 static gui_list_view_t list;
 static gui_switch_t automatic;
 static int done;
-static gui_panel_t status_bar;
+static gui_status_bar_t status_bar;
 static char current[AUTH_PASSWORD_MAX], name[AUTH_NAME_MAX], new_password[AUTH_PASSWORD_MAX], again[AUTH_PASSWORD_MAX];
 static char account_text[AUTH_PATH_MAX + 2 * AUTH_NAME_MAX + 32], status_text[160];
 
 static void say(int good, const char *text) {
     snprintf(status_text, sizeof(status_text), "%s", text);
-    status.color = good ? C_GOOD : C_BAD;
-    gui_widget_invalidate(&status_bar.widget);
+    gui_status_bar_set_text(&status_bar,status_text);
+    gui_status_bar_set_color(&status_bar,good?C_GOOD:C_BAD);
 }
 
 static const char *reason(mx_status_t st) {
@@ -244,11 +245,9 @@ static void make_widgets(void) {
     gui_widget_attach(&widgets.root, &automatic.widget);
     add_label(&note, PAD, y + 2, WIN_W - 2 * PAD, "", C_MUTED);
 
-    gui_panel_init(&status_bar, C_PANEL, C_LINE, GUI_PANEL_TOP);
+    gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,NULL,0);
     gui_widget_attach(&widgets.root, &status_bar.widget);
     gui_widget_set_bounds(&status_bar.widget, (gui_rect_t){0, WIN_H - STATUS_H, WIN_W, STATUS_H});
-    gui_label_init(&status, (gui_rect_t){PAD, 6, WIN_W - 2 * PAD, 16}, status_text, C_MUTED);
-    gui_widget_attach(&status_bar.widget, &status.widget);
 }
 
 static void app_event(const gui_event_t *ev, void *data) {

@@ -1,3 +1,4 @@
+#include <gui_status_bar.h>
 #include <gui_theme.h>
 /*
  * textedit: a small graphical text editor (libgui widgets).
@@ -73,12 +74,12 @@ static gui_window_t *win;
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
-static gui_panel_t top_panel, bottom_panel;
+static gui_panel_t top_panel;
+static gui_status_bar_t status_bar;
 static gui_actions_t actions;
 static gui_menu_item_t commands[sizeof(file_menu) / sizeof(file_menu[0]) +
                                 GUI_EDIT_ITEMS + sizeof(view_menu) / sizeof(view_menu[0])];
 static gui_text_area_t text;
-static gui_label_t status_label, pos_label;
 static char status[160] = "Ready";
 static char pos_text[48];
 static char file_path[PATH_LEN];  /* The file the text came from or was saved to. */
@@ -88,7 +89,7 @@ static int done;
 
 static void set_status(const char *msg) {
     snprintf(status, sizeof(status), "%s", msg);
-    gui_widget_invalidate(&status_label.widget);
+    gui_status_bar_set_text(&status_bar,status);
 }
 
 static const char *base_name(const char *path) {
@@ -117,7 +118,7 @@ static void update_position(void) {
     gui_text_area_position(&text, &line, &col);
     gui_text_area_text(&text, &len);
     snprintf(pos_text, sizeof(pos_text), "Ln %d, Col %d  %lu B", line, col, (unsigned long)len);
-    gui_widget_invalidate(&pos_label.widget);
+    gui_status_bar_set_detail(&status_bar,pos_text);
 }
 
 static void text_moved(gui_text_area_t *e, void *data) {
@@ -314,10 +315,6 @@ static void new_action(void) {
 static void place_widgets(void) {
     gui_widget_place(&text.widget, (gui_place_t){
         GUI_START(0), GUI_START(TOOLBAR_H), GUI_END(0), GUI_END(-STATUS_H)});
-    gui_widget_place(&status_label.widget, (gui_place_t){
-        GUI_START(10), GUI_END(-STATUS_H + 6), GUI_END(-POS_W - 10), GUI_END(-STATUS_H + 22)});
-    gui_widget_place(&pos_label.widget, (gui_place_t){
-        GUI_END(-POS_W), GUI_END(-STATUS_H + 6), GUI_END(-10), GUI_END(-STATUS_H + 22)});
 }
 
 static void draw(gui_window_t *w, gui_renderer_t *renderer) {
@@ -406,11 +403,11 @@ int main(int argc, char **argv) {
     }
     gui_widgets_init(&widgets, win, &redraw);
     gui_panel_init(&top_panel,C_PANEL,C_LINE,GUI_PANEL_BOTTOM);
-    gui_panel_init(&bottom_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    gui_status_bar_init(&status_bar,(gui_rect_t){0},status,pos_text,POS_W);
     gui_widget_attach(&widgets.root,&top_panel.widget);
-    gui_widget_attach(&widgets.root,&bottom_panel.widget);
+    gui_widget_attach(&widgets.root,&status_bar.widget);
     gui_widget_place(&top_panel.widget,(gui_place_t){GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(TOOLBAR_H)});
-    gui_widget_place(&bottom_panel.widget,(gui_place_t){GUI_START(0),GUI_END(-STATUS_H),GUI_END(0),GUI_END(0)});
+    gui_widget_place(&status_bar.widget,(gui_place_t){GUI_START(0),GUI_END(-STATUS_H),GUI_END(0),GUI_END(0)});
     if(gui_text_area_init(&text, (gui_rect_t){0}, GUI_TEXT_AREA_LINE_NUMBERS) < 0) {
         printf("textedit: out of memory\n");
         gui_destroy(win);
@@ -436,11 +433,7 @@ int main(int argc, char **argv) {
     text.widget.context_menu = text_menu;
     text.widget.drag = text_drag;
     widgets.root.context_menu = window_menu;
-    gui_label_init(&status_label, (gui_rect_t){0}, status, C_MUTED);
-    gui_label_init(&pos_label, (gui_rect_t){0}, pos_text, C_MUTED);
     gui_widget_attach(&widgets.root, &text.widget);
-    gui_widget_attach(&widgets.root, &status_label.widget);
-    gui_widget_attach(&widgets.root, &pos_label.widget);
     place_widgets();
 
     if(argc > 1) load(argv[1], 1);
@@ -465,8 +458,6 @@ int main(int argc, char **argv) {
     gui_menu_close();
     gui_widget_detach(&menubar.widget);
     gui_widget_detach(&text.widget);
-    gui_widget_detach(&status_label.widget);
-    gui_widget_detach(&pos_label.widget);
     gui_text_area_destroy(&text);
     while(widgets.root.children) gui_widget_detach(widgets.root.children);
     gui_renderer_destroy(&renderer);
