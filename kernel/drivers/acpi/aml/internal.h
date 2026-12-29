@@ -48,9 +48,14 @@ int aml_term(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
 int aml_eval_node(struct aml_exec *e, struct aml_node *n,
                   const struct aml_value *args, unsigned nargs,
                   struct aml_value *v);
-int aml_region_load(struct aml_cursor *c, const char *scope);
+/* Parse a TermArg without evaluating it. dynamic is set for any term
+ * outside the side-effect-free integer subset. */
+int aml_scan_term(struct aml_cursor *c, const char *scope, unsigned depth,
+                  int *dynamic);
+int aml_region_load(struct aml_cursor *c, const char *scope, int *deferred);
 int aml_region_bounds(struct aml_node *n, uint64_t *base, uint64_t *length);
-int aml_field_load(struct aml_cursor *c, const char *scope);
+int aml_field_load(struct aml_cursor *c, const char *scope, unsigned ext,
+                   unsigned *opaque_count);
 int aml_field_access(struct aml_exec *e, struct aml_node *n, int write,
                      struct aml_value *v);
 static inline struct aml_value aml_int(uint64_t x) {

@@ -32,6 +32,7 @@ struct aml_load_error {
     unsigned opcode;
     char scope[AML_NAME_MAX];
     int status;
+    unsigned deferred_blocks, deferred_regions, opaque_fields;
 };
 int aml_load_diagnostic(const uint8_t *code, size_t length,
                         struct aml_load_error *error);

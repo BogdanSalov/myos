@@ -155,7 +155,84 @@ static void test_firmware_loader(void) {
     aml_reset(2);
     assert(!allocations);
 }
-int main(void) {
+static void test_deferred_firmware(void) {
+    static const uint8_t code[]={
+        0x5b,0x80,'R','E','G','0',1,0x0a,0x80,0x0a,8,
+        0x5b,0x81,11,'R','E','G','0',1,'A','D','D','R',8,
+        /* Field-dependent address, as in Acer P1E0. */
+        0x5b,0x80,'R','E','G','1',1,'A','D','D','R',0x0a,8,
+        0x5b,0x81,11,'R','E','G','1',1,'D','Y','N','0',8,
+        /* Conditional declaration: do not guess a register value. */
+        0xa0,13,0x93,'A','D','D','R',0,0x08,'H','I','D','0',1,
+        0x08,'B','U','F','0',0x11,7,0x0a,4,0,0,0,0,
+        0x8a,'B','U','F','0',0,'B','F','L','0',
+        0x5b,0x86,15,'A','D','D','R','D','Y','N','0',1,'I','D','X','0',8,
+        0x08,'L','A','S','T',1
+    };
+    struct aml_load_error err;
+    struct aml_value v;
+    struct aml_region_io io={.access=mock_access};
+    aml_reset(2);
+    unsigned old=reads+writes;
+    assert(aml_load_diagnostic(code,sizeof(code),&err)==AML_OK);
+    assert(err.deferred_blocks==1 && err.deferred_regions==1 && err.opaque_fields==2);
+    assert(aml_has_object("\\BFL0") && aml_has_object("\\IDX0"));
+    assert(!aml_has_object("\\HID0") && aml_has_object("\\LAST"));
+    assert(aml_evaluate_io("\\DYN0",NULL,0,&io,&v)==AML_UNSUPPORTED);
+    assert(aml_evaluate_io("\\IDX0",NULL,0,&io,&v)==AML_UNSUPPORTED);
+    assert(reads+writes==old);
+    aml_reset(2);
+    assert(!allocations);
+}
+/* Local firmware diagnostic. Keep tables in memory until namespace reset;
+ * never install an I/O handler, and never upload the user's firmware to CI. */
+static int probe_tables(int argc,char **argv) {
+    uint8_t *tables[64]={0};
+    int failed=0;
+    if(argc>65) return 1;
+    aml_reset(2);
+    for(int i=1;i<argc;++i) {
+        FILE *file=fopen(argv[i],"rb");
+        if(!file) { perror(argv[i]); failed=1; continue; }
+        if(fseek(file,0,SEEK_END)) { fclose(file); failed=1; continue; }
+        long size=ftell(file);
+        if(size<36 || size>16*1024*1024 || fseek(file,0,SEEK_SET)) {
+            fclose(file); failed=1; continue;
+        }
+        uint8_t *b=malloc((size_t)size);
+        if(!b || fread(b,1,(size_t)size,file)!=(size_t)size) {
+            free(b); fclose(file); failed=1; continue;
+        }
+        fclose(file);
+        unsigned checksum=0;
+        for(long j=0;j<size;++j) checksum=(checksum+b[j])&255;
+        uint32_t length=(uint32_t)b[4] | (uint32_t)b[5]<<8 |
+                        (uint32_t)b[6]<<16 | (uint32_t)b[7]<<24;
+        if(checksum || length!=(uint32_t)size ||
+           (memcmp(b,"DSDT",4) && memcmp(b,"SSDT",4))) {
+            fprintf(stderr,"%s: invalid ACPI header or checksum\n",argv[i]);
+            free(b); failed=1; continue;
+        }
+        if(i==1 && !memcmp(b,"DSDT",4)) aml_reset(b[8]);
+        tables[i-1]=b;
+        struct aml_load_error err;
+        int rc=aml_load_diagnostic(b+36,(size_t)size-36,&err);
+        if(rc) {
+            fprintf(stderr,"%s: %d at table offset 0x%zx opcode 0x%x scope %s\n",
+                    argv[i],rc,err.offset+36,err.opcode,err.scope);
+            failed=1;
+        } else {
+            printf("%s: accepted (%u nodes total, %u deferred blocks, %u deferred regions, %u opaque fields)\n",
+                   argv[i],aml_node_count(),err.deferred_blocks,err.deferred_regions,err.opaque_fields);
+        }
+    }
+    aml_reset(2);
+    for(int i=1;i<argc;++i) free(tables[i-1]);
+    assert(!allocations);
+    return failed;
+}
+int main(int argc,char **argv) {
+    if(argc>1) return probe_tables(argc,argv);
     struct aml_value v;
     uint64_t x, args[] = {20,22};
     aml_reset(2);
@@ -206,6 +283,7 @@ int main(void) {
     test_fields();
     test_device();
     test_firmware_loader();
+    test_deferred_firmware();
     puts("AML subset tests passed");
     return 0;
 }

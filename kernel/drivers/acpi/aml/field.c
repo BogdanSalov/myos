@@ -1,12 +1,24 @@
 #include "internal.h"
 
-int aml_field_load(struct aml_cursor *c, const char *scope) {
+int aml_field_load(struct aml_cursor *c, const char *scope, unsigned ext,
+                   unsigned *opaque_count) {
     struct aml_cursor body;
     char region[AML_PATH];
     uint64_t flags, x, y, z;
     int rc = aml_pkg(c, &body);
-    if(rc || (rc = aml_name(&body, scope, region, 1)) ||
-       (rc = aml_read(&body, 1, &flags)))
+    if(rc || (rc = aml_name(&body, scope, region, 1)))
+        return rc;
+    if(ext != 0x81) {
+        char other[AML_PATH];
+        if((rc=aml_name(&body,scope,other,1)))
+            return rc;
+        if(ext==0x87) {
+            int dynamic=0;
+            if((rc=aml_scan_term(&body,scope,0,&dynamic)))
+                return rc;
+        }
+    }
+    if((rc=aml_read(&body,1,&flags)))
         return rc;
     unsigned access = flags & 15, attribute = 0, access_length = 0;
     int connected = 0;
@@ -63,8 +75,9 @@ int aml_field_load(struct aml_cursor *c, const char *scope) {
             if(body.p - start < 5 || !bits)
                 return AML_BAD_CODE;
             struct aml_node *n;
-            if((rc = aml_add(path, AML_FIELD, &n)))
+            if((rc = aml_add(path, ext==0x81 ? AML_FIELD : AML_OPAQUE, &n)))
                 return rc;
+            if(ext != 0x81) ++*opaque_count;
             strcpy(n->alias, region);
             n->bit_offset = bit;
             n->bit_length = bits;

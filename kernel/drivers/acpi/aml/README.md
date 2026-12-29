@@ -62,3 +62,7 @@ BankField/IndexField, full AML synchronization and broad firmware support
 remain unfinished. A rejected definition block is not partially executed.
 
 Firmware diagnostics report the failing declaration's table-relative byte offset, opcode and enclosing namespace scope in dmesg. The loader accepts constant module-level If/Else and side-effect-free integer arithmetic in OperationRegion operands. Unsupported declarations still roll back their entire definition block; no arbitrary AML is executed during loading.
+
+The Acer firmware compatibility path recognizes Field-dependent region addresses, known method calls, DerefOf(Index(...)), Create*Field, IndexField and BankField declarations structurally. Dynamic regions remain inaccessible and indirect/buffer fields are opaque. Unknown hardware-dependent module If/Else blocks are left unexecuted, counted, and logged as partial initialization. A loaded table is not necessarily fully initialized.
+
+For local testing of real firmware, run `CC=clang sh kernel/drivers/acpi/aml/tests/run.sh /absolute/path/DSDT.dat /absolute/path/SSDT.dat ...` in definition-block order. The host harness validates each ACPI header/checksum and prints diagnostics without registering any hardware backend. Do not commit raw machine firmware tables.

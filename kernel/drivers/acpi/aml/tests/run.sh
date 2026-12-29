@@ -10,5 +10,5 @@ printf '#include <stddef.h>\nvoid *kmalloc(size_t);\nvoid kfree(void *);\n' > "$
 "${CC:-cc}" -std=c99 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
     -I "$tmp" -I kernel/include \
     kernel/drivers/acpi/aml/*.c kernel/drivers/acpi/aml/tests/test_aml.c \
-    -o "$tmp/test-aml"
+    -o "$tmp/test-aml" "$@"
 "$tmp/test-aml"
