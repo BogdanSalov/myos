@@ -253,8 +253,9 @@ static void flip(gui_window_t *win) {
         gui_buffer_free(b);
         *b = fresh;
         copy_rect(b, front, (gui_rect_t){0, 0, front->w, front->h});
-        /* A failed attach leaves an intact local back buffer; damage retries it. */
-        send_slot(win, back);
+        /* On servers with checked attachments, defer IPC until damage:
+         * flip() also runs inside wait_answer(), so it must not wait itself. */
+        if(!(features & GUI_FEATURE_SCENE)) send_slot(win, back);
     } else
         for(int i = 0; i < win->stale_count; i++)
             copy_rect(b, front, win->stale[i]);
@@ -603,6 +604,14 @@ int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count)
     return set_surface_region(win, GUI_OPAQUE_REGION, rects, count);
 }
 
+int gui_enable_buffer_release(gui_window_t *win) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_BUFFER_RELEASE)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_ENABLE_BUFFER_RELEASE,.win=win->id};
+    return send_msg(&m, MX_HANDLE_INVALID) < 0 ||
+           wait_answer(&m, GUI_ENABLE_BUFFER_RELEASE, GUI_BUFFER_RELEASE_READY) < 0 ? -1 : 0;
+}
+
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
@@ -640,7 +649,17 @@ int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count) 
     }
     if(!b->sent) {
         /* A buffer the compositor didn't take: this time all of it is news */
-        if(send_slot(win, win->draw) < 0) return -1;
+        if(features & GUI_FEATURE_SCENE) {
+            uint32_t id = win->id;
+            int slot = win->draw;
+            gui_msg_t attach = {.type=GUI_BUFFER_CHECKED,.win=id,.value=slot};
+            if(send_buffer(&attach, b) < 0 ||
+               wait_answer(&attach, GUI_BUFFER_CHECKED, GUI_BUFFER_READY) < 0) {
+                gui_window_t *live = gui_window(id);
+                if(live) live->buf[slot].sent = 0;
+                return -1;
+            }
+        } else if(send_slot(win, win->draw) < 0) return -1;
         m.code = 1;
         m.regions[0] = (gui_damage_rect_t){0, 0, b->w, b->h};
     }

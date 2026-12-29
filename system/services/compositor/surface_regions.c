@@ -30,6 +30,9 @@ int request_surface_region(client_t *c, const gui_msg_t *m) {
     }
     gui_msg_t answer = {.type=GUI_REGION_READY,.value=m->type};
     window_send(w, &answer);
-    if(m->type == GUI_INPUT_REGION) input_refresh();
+    if(m->type == GUI_INPUT_REGION) {
+        damage_pointer(input.x, input.y);
+        input_refresh();
+    }
     return 0;
 }

@@ -220,6 +220,15 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_OPAQUE_REGION 48
 #define GUI_REGION_READY 49
 #define GUI_SURFACE_REGIONS_MAX GUI_DAMAGE_MAX
+#define GUI_FEATURE_BUFFER_RELEASE 8
+/* Opt in per surface; request has no payload or handle. READY acknowledges.
+ * RELEASE.value is the old front slot, RELEASE.ch its last commit serial.
+ * It means the compositor no longer reads that slot, not that a frame was
+ * presented. Separate from GUI_FRAME. No release for an in-place commit.
+ * Clients must avoid aliasing a released slot with another active surface. */
+#define GUI_ENABLE_BUFFER_RELEASE 50
+#define GUI_BUFFER_RELEASE_READY 51
+#define GUI_BUFFER_RELEASE 52
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -320,6 +329,9 @@ int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count);
  * clear them before changing previously opaque pixels to translucent.
  * Regions persist across resize, clipped to the current buffer. */
 int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count);
+/* Subscribe to explicit release events, delivered by gui_event().
+ * The default libgui drawing/canvas API still paces drawing with GUI_FRAME. */
+int gui_enable_buffer_release(gui_window_t *win);
 void gui_destroy(gui_window_t *win);
 int gui_damage_regions(gui_window_t *win, const gui_rect_t *regions, int count);
 int gui_damage(gui_window_t *win, int x, int y, int w, int h);

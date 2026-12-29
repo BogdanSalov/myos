@@ -81,3 +81,18 @@ that no longer satisfy it. Both lists persist across resize, clipped to the
 current contents. Updates are immediate and acknowledged, not part of scene
 transactions. Scene coverage uses the same transform as damage and has a
 bounded occluder list (extra hints may be conservatively ignored).
+
+## Explicit buffer release (optional GUI_FEATURE_BUFFER_RELEASE)
+A client may subscribe per surface with GUI_ENABLE_BUFFER_RELEASE. After a
+successful front-slot switch the synchronous software renderer no longer reads
+the old slot. GUI_BUFFER_RELEASE carries that slot and its last commit serial,
+independently of GUI_FRAME. It is not a presentation timestamp; no event is
+sent for an in-place commit or a rejected transaction. Events are not coalesced.
+Clients must not alias backing storage still used by another surface. Future
+asynchronous render/display backends must defer releases until their fences
+complete; this implementation is specific to the current synchronous pipeline.
+Legacy clients receive no new events. libgui exposes subscription but retains
+its existing GUI_FRAME canvas pacing. Ordinary libgui damage now uses checked
+attachments on scene-capable servers, preventing a rejected mapping from being
+followed by a commit of a stale slot. Attachment is deferred out of flip() to
+avoid nested synchronous waits inside event dispatch.

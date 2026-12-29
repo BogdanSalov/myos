@@ -16,7 +16,12 @@ int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_
     gui_canvas_fill(canvas, x, baseline - 8, 8 * (int)strlen(s), 8, rgb);
     return 1;
 }
-void client_send(client_t *c, const gui_msg_t *m) { (void)c; (void)m; }
+static int releases;
+static gui_msg_t last_release;
+void client_send(client_t *c, const gui_msg_t *m) {
+    (void)c;
+    if(m->type == GUI_BUFFER_RELEASE) { releases++; last_release = *m; }
+}
 void client_forget_window(client_t *c, uint32_t id) { (void)c; (void)id; }
 void input_forget_window(int i) { (void)i; }
 void input_refresh(void) {}
@@ -90,6 +95,36 @@ static int fixed_scene(void) {
     desk.win[1].front = -1;
     if(window_at(170, 60, &part) != 2) return __LINE__;
     desk.win[1].front = 0;
+    return 0;
+}
+
+static int buffer_release_events(void) {
+    add(6, GUI_ROLE_WINDOW, 90, 50, 8, 8, pixels[3]);
+    window_t *w = &desk.win[6];
+    w->owner = &clients[0];
+    clients[0].windows = 1;
+    w->buf[1] = (buffer_t){pixels[4],8,8};
+    w->serial = 41;
+    gui_msg_t tx = {.type=GUI_SCENE_APPLY,.code=1};
+    tx.scene_changes[0] = (gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_BUFFER,
+                                             .slot=1,.serial=42};
+    releases = 0;
+    if(request_scene_apply(&clients[0], &tx) || releases) return __LINE__;
+    w->frame_wanted = 0;
+    gui_msg_t enable = {.type=GUI_ENABLE_BUFFER_RELEASE,.win=w->id};
+    if(request_buffer_release(&clients[1],&enable)!=ENOENT || w->release_events ||
+       request_buffer_release(&clients[0],&enable) || !w->release_events) return __LINE__;
+    if(request_scene_apply(&clients[0], &tx)!=EBUSY || releases) return __LINE__;
+    tx.scene_changes[0].slot=0; tx.scene_changes[0].serial=43;
+    if(request_scene_apply(&clients[0], &tx) || releases!=1 ||
+       last_release.win!=w->id || last_release.value!=1 || last_release.ch!=42 ||
+       !w->frame_wanted || w->front!=0) return __LINE__;
+    w->frame_wanted=0;
+    tx.scene_changes[0].slot=1; tx.scene_changes[0].serial=44;
+    if(request_scene_apply(&clients[0], &tx) || releases!=2 ||
+       last_release.value!=0 || last_release.ch!=43) return __LINE__;
+    policy_remove(6);
+    damage_all(); render_compose();
     return 0;
 }
 
@@ -484,6 +519,8 @@ int main(void) {
     options.scene = 1;
     int tile = tiling();
     if(tile) { fprintf(stderr,"tiling failed at line %d\n",tile); return 1; }
+    int release = buffer_release_events();
+    if(release) { fprintf(stderr,"buffer release failed at line %d\n",release); return 1; }
     int region = surface_regions();
     if(region) { fprintf(stderr,"surface regions failed at line %d\n",region); return 1; }
     int visual = visual_scene();

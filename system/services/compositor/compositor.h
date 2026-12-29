@@ -126,6 +126,7 @@ typedef struct {
     buffer_t buf[GUI_BUFFERS];
     int front;                  // the one shown, -1: nothing committed yet
     uint32_t serial;            // of the last commit
+    int release_events;         // explicitly negotiated per surface
     int frame_wanted;           // GUI_FRAME is due after the next composition
     unsigned long framed;       // when the last one was sent
     int flags;
@@ -236,6 +237,7 @@ void policy_announce_all(client_t *c);
 void client_requests(client_t *c);
 int request_scene_apply(client_t *c, const gui_msg_t *m);
 int request_surface_region(client_t *c, const gui_msg_t *m);
+int request_buffer_release(client_t *c, const gui_msg_t *m);
 int window_accepts_pointer(const window_t *w, int x, int y);
 
 /* --- input.c ------------------------------------------------------------ */

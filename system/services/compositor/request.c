@@ -213,8 +213,16 @@ static int commit(int i, const gui_msg_t *m) {
             policy_announce(i);
         }
     }
+    int old_front = w->front;
+    uint32_t old_serial = w->serial;
     w->front = m->value;
     w->serial = m->ch;
+    /* The CPU renderer is synchronous and only reads current front slots.
+     * No queued GPU/display operation retains the previous slot. */
+    if(w->release_events && old_front >= 0 && old_front != w->front) {
+        gui_msg_t release = {.type=GUI_BUFFER_RELEASE,.value=old_front,.ch=old_serial};
+        window_send(w, &release);
+    }
     w->frame_wanted = 1;
     if(whole) {
         damage_window(w);
@@ -457,6 +465,15 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
     }
 }
 
+int request_buffer_release(client_t *c, const gui_msg_t *m) {
+    int i = window_find_of(c, m->win);
+    if(i < 0) return ENOENT;
+    desk.win[i].release_events = 1;
+    gui_msg_t answer = {.type=GUI_BUFFER_RELEASE_READY};
+    window_send(&desk.win[i], &answer);
+    return 0;
+}
+
 static void hello(client_t *c, const gui_msg_t *m) {
     gui_msg_t a;
     if(m->code != GUI_PROTOCOL_VERSION) {
@@ -468,7 +485,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -483,6 +500,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             return;
         case GUI_SCENE_APPLY:
             err = request_scene_apply(c, m);
+            break;
+        case GUI_ENABLE_BUFFER_RELEASE:
+            err = request_buffer_release(c, m);
             break;
         case GUI_INPUT_REGION:
         case GUI_OPAQUE_REGION:
