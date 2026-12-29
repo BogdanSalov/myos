@@ -12,6 +12,7 @@ typedef struct {
 /* From right to left, in order of priority on small panels. */
 static applet_slot_t slots[] = {
     { .applet = &shell_clock_applet },
+    { .applet = &shell_battery_applet },
     { .applet = &shell_network_applet },
     { .applet = &shell_volume_applet },
     { .applet = &shell_keyboard_applet },

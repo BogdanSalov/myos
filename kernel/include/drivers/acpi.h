@@ -1,6 +1,5 @@
 /*
- * ACPI: the tables the firmware leaves in memory (no AML interpreter: only the
- * \_S5 package is read from the DSDT, to switch the computer off)
+ * ACPI firmware tables and AML subsystem (see drivers/aml.h).
  */
 
 #ifndef ACPI_H
@@ -85,7 +84,10 @@ typedef struct {
     int has_reset;
     uint8_t century;                // RTC register with the century (0: none)
 
-    // \_S5 in the DSDT: values for PM1a/PM1b SLP_TYP to switch off
+    // AML definition blocks accepted/rejected by the current subset
+    unsigned aml_loaded, aml_failed, aml_objects;
+
+    // \_S5 in the namespace: values for PM1a/PM1b SLP_TYP to switch off
     int has_s5;
     uint8_t s5_a, s5_b;
 
