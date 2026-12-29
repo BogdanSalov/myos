@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* Switch and segmented choice widgets. Public API: gui_controls.h. */
 #include <gui_controls.h>
@@ -60,6 +61,7 @@ void gui_switch_init(gui_switch_t *s, gui_rect_t bounds, const char *label, int 
                         .off = GUI_STYLE_BORDER, .on = GUI_STYLE_ACCENT, .knob = GUI_STYLE_TEXT,
                         .foreground = GUI_STYLE_TEXT, .focus = GUI_STYLE_MUTED};
     gui_widget_init(&s->widget, &ops, bounds);
+    gui_theme_apply_default(&s->widget, gui_style_switch);
 }
 
 /* Ceiling edges agree with floor(x * count / width) in hit testing. */
@@ -143,4 +145,5 @@ void gui_segmented_init(gui_segmented_t *s, gui_rect_t bounds, const char *const
                            .active_foreground = GUI_STYLE_TEXT, .border = GUI_STYLE_BORDER,
                            .focus = GUI_STYLE_ACCENT};
     gui_widget_init(&s->widget, &ops, bounds);
+    gui_theme_apply_default(&s->widget, gui_style_segmented);
 }

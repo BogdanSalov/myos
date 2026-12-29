@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 #include <gui_controls.h>
 #include <input.h>
@@ -188,6 +189,7 @@ void gui_list_view_init(gui_list_view_t *list, int row_height,
     *list = (gui_list_view_t){.row_height = row_height > 0 ? row_height : 1,
                              .selected = -1, .paint_row = paint_row, .select_row = select_row};
     gui_widget_init(&list->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&list->widget, gui_style_list_view);
 }
 
 void gui_list_view_update(gui_list_view_t *list, int count, int offset, int selected) {
@@ -240,6 +242,7 @@ void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label,
                                .foreground = GUI_STYLE_TEXT, .highlight = GUI_STYLE_ACCENT,
                                .toggled = toggled, .data = data};
     gui_widget_init(&check->widget, &ops, r);
+    gui_theme_apply_default(&check->widget, gui_style_check_box);
 }
 
 static void image_paint(gui_widget_t *widget, gui_renderer_t *renderer,
@@ -320,6 +323,7 @@ void gui_meter_init(gui_meter_t *m, uint32_t fill) {
     *m = (gui_meter_t){.fill = fill, .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT,
                        .border = GUI_STYLE_BORDER};
     gui_widget_init(&m->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&m->widget, gui_style_meter);
 }
 
 void gui_meter_set(gui_meter_t *m, int permille, const char *text) {
@@ -413,6 +417,7 @@ void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *d
                          .active_background = GUI_STYLE_SURFACE, .active_foreground = GUI_STYLE_TEXT,
                          .accent = GUI_STYLE_ACCENT, .line = GUI_STYLE_BORDER, .hover = GUI_STYLE_HOVER};
     gui_widget_init(&tabs->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&tabs->widget, gui_style_tabs);
 }
 
 int gui_tabs_add(gui_tabs_t *tabs, const char *label, gui_widget_t *page) {
@@ -488,6 +493,7 @@ void gui_slider_init(gui_slider_t *slider, int max, int step,
                              .track = GUI_STYLE_BORDER, .fill = GUI_STYLE_ACCENT, .handle = GUI_STYLE_TEXT,
                              .changed = changed, .data = data};
     gui_widget_init(&slider->widget, &ops, (gui_rect_t){0});
+    gui_theme_apply_default(&slider->widget, gui_style_slider);
 }
 
 void gui_slider_set(gui_slider_t *slider, int value) {

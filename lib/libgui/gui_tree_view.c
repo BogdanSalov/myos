@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* A preorder tree model with visible-row scrolling. */
 #include <gui_controls.h>
@@ -161,4 +162,5 @@ void gui_tree_view_init(gui_tree_view_t *t, gui_rect_t b, int row_height,
         .background = GUI_STYLE_BACKGROUND, .foreground = GUI_STYLE_TEXT, .selection = GUI_STYLE_SELECTION,
         .accent = GUI_STYLE_ACCENT, .changed = changed, .data = data};
     gui_widget_init(&t->widget, &ops, b);
+    gui_theme_apply_default(&t->widget, gui_style_tree_view);
 }

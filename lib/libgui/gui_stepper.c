@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 /* Integer stepper widget. Public API: gui_controls.h. */
 #include <gui_controls.h>
@@ -92,4 +93,5 @@ void gui_stepper_init(gui_stepper_t *s, gui_rect_t bounds, int min, int max, int
                          .focus = GUI_STYLE_ACCENT};
     s->value = clamp_value(s, value);
     gui_widget_init(&s->widget, &ops, bounds);
+    gui_theme_apply_default(&s->widget, gui_style_stepper);
 }

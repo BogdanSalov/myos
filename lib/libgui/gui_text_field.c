@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "gui_appearance.h"
 #include <gui_controls.h>
 #include <gui_edit.h>
@@ -405,6 +406,7 @@ void gui_text_field_init(gui_text_field_t *field, gui_rect_t bounds,
         field->cursor = field->anchor = field->length;
     }
     gui_widget_init(&field->widget, &ops, bounds);
+    gui_theme_apply_default(&field->widget, gui_style_text_field);
     field->widget.context_menu = field_menu;
     field->widget.drag = field_drag;
 }

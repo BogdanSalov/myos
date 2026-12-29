@@ -23,6 +23,15 @@ struct gui_style_binding {
     gui_style_apply_t apply;
 };
 void gui_theme_init(gui_theme_t *, int light);
+/* Process-local default for newly initialized controls. Existing widgets
+ * change only through explicit bindings or a typed style adapter.
+ * Call on the GUI thread; NULL restores the built-in dark palette. */
+const gui_palette_t *gui_theme_default(void);
+/* Apply the selected process default, if explicitly configured. */
+void gui_theme_apply_default(gui_widget_t *, gui_style_apply_t);
+void gui_theme_set_default(const gui_palette_t *);
+void gui_theme_set_mode(gui_theme_t *, int light);
+void gui_theme_set_accent(gui_theme_t *, uint32_t rgb);
 gui_palette_t gui_style_resolve(const gui_theme_t *, const gui_style_t *);
 /* Bind an attached widget using caller-owned storage. Apply callbacks must
  * only set appearance fields, not mutate the tree or bindings. A detach
@@ -47,6 +56,12 @@ void gui_style_stepper(gui_widget_t *, const gui_palette_t *);
 void gui_style_combo(gui_widget_t *, const gui_palette_t *);
 void gui_style_tree_view(gui_widget_t *, const gui_palette_t *);
 void gui_style_menubar(gui_widget_t *, const gui_palette_t *);
+void gui_style_tabs(gui_widget_t *, const gui_palette_t *);
+void gui_style_list_view(gui_widget_t *, const gui_palette_t *);
+void gui_style_meter(gui_widget_t *, const gui_palette_t *);
+void gui_style_table(gui_widget_t *, const gui_palette_t *);
+void gui_style_text_area(gui_widget_t *, const gui_palette_t *);
+void gui_style_accordion(gui_widget_t *, const gui_palette_t *);
 #ifdef __cplusplus
 }
 #endif
