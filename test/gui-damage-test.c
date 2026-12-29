@@ -39,8 +39,8 @@ int drag_badge(gui_rect_t *place, uint32_t *color, const uint16_t **rows) {
 void buffer_unmap(buffer_t *b) { (void)b; }
 unsigned long ticks(void) { return 0; }
 void input_damage_outline(void) {
-    const window_t *w = &desk.win[input.sizing];
-    damage_frame_of(w->x, w->y, input.size_w, input.size_h);
+    gui_rect_t r=input.size_preview;
+    damage_frame_of(r.x,r.y,r.w,r.h);
 }
 
 static uint32_t front[W*H], back[W*H], saved[W*H], bg[W*H], title[W*TITLE_H], pixels[WINDOWS][W*H];
@@ -526,8 +526,7 @@ static int random_steps(int steps) {
             case 5:
                 if(input.sizing >= 0) input_damage_outline();
                 input.sizing = input.sizing >= 0 ? -1 : i;
-                input.size_w = 64 + some(200);
-                input.size_h = 32 + some(100);
+                input.size_preview=(gui_rect_t){w->x,w->y,64+some(200),32+some(100)};
                 if(input.sizing >= 0) input_damage_outline();
                 break;
         }
@@ -538,6 +537,50 @@ static int random_steps(int steps) {
         }
         if(n % 3 == 0 && !matches_full()) return n + 1;
     }
+    return 0;
+}
+
+static int edge_resize(void) {
+    window_t *w=&desk.win[1];
+    window_t old=*w;
+    gui_rect_t f=window_frame(w);
+    int cx=w->x+w->w/2,cy=w->y+w->h/2;
+    int x[8]={f.x,f.x+f.w-1,cx,cx,f.x,f.x+f.w-1,f.x,f.x+f.w-1};
+    int y[8]={cy,cy,f.y,f.y+f.h-1,f.y,f.y,f.y+f.h-1,f.y+f.h-1};
+    int e[8]={1,2,4,8,5,6,9,10};
+    for(int n=0;n<8;n++) {
+        if(window_resize_edges(w,x[n],y[n])!=e[n]) return __LINE__;
+        gui_rect_t a={w->x,w->y,w->w,w->h},r=resize_geometry(a,e[n],12,9);
+        if((e[n]&1) && r.x+r.w!=a.x+a.w) return __LINE__;
+        if((e[n]&4) && r.y+r.h!=a.y+a.h) return __LINE__;
+        if(!(e[n]&1) && r.x!=a.x) return __LINE__;
+        if(!(e[n]&4) && r.y!=a.y) return __LINE__;
+        if(!(e[n]&3) && r.w!=a.w) return __LINE__;
+        if(!(e[n]&12) && r.h!=a.h) return __LINE__;
+    }
+    if(window_resize_edges(w,cx,cy) || window_resize_edges(w,cx,w->y-5)) return __LINE__;
+    gui_rect_t a={w->x,w->y,w->w,w->h},r=resize_geometry(a,5,10000,10000);
+    if(r.w!=64 || r.h!=32 || r.x+r.w!=a.x+a.w || r.y+r.h!=a.y+a.h) return __LINE__;
+    w->owner=&clients[0]; w->flags|=GUI_FLAG_CONFIGURE_SERIAL;
+    r=resize_geometry(a,5,-20,-15);
+    window_request_resize(w,r,5);
+    uint32_t serial=w->configure_serial;
+    window_request_resize(w,r,5);
+    if(w->configure_serial!=serial || !w->placement_pending) return __LINE__;
+    gui_msg_t tx={.type=GUI_SCENE_APPLY,.code=1};
+    tx.scene_changes[0]=(gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_BUFFER,.slot=1,.serial=7};
+    w->buf[1]=(buffer_t){pixels[1],a.w+8,a.h+6};
+    w->frame_wanted=0;
+    if(request_scene_apply(&clients[0],&tx) || w->x+w->w!=a.x+a.w ||
+       w->y+w->h!=a.y+a.h || !w->placement_pending || w->want_w!=r.w) return __LINE__;
+    gui_msg_t ack={.win=w->id,.ch=serial};
+    if(request_ack_configure(&clients[0],&ack)) return __LINE__;
+    w->buf[0]=(buffer_t){pixels[1],r.w,r.h}; w->frame_wanted=0;
+    tx.scene_changes[0].slot=0;
+    if(request_scene_apply(&clients[0],&tx) || w->x!=r.x || w->y!=r.y ||
+       w->placement_pending || w->configure_applied!=serial) return __LINE__;
+    *w=old;
+    damage_all(); render_compose();
     return 0;
 }
 
@@ -1066,6 +1109,8 @@ int main(void) {
         if(line) { fprintf(stderr,"fixed_scene failed at line %d\n",line); return 1; }
     }
     options.scene = 1;
+    int resize=edge_resize();
+    if(resize) { fprintf(stderr,"edge resize failed at line %d\n",resize); return 1; }
     int tile = tiling();
     if(tile) { fprintf(stderr,"tiling failed at line %d\n",tile); return 1; }
     int configure = configure_serials();

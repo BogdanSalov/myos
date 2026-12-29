@@ -318,14 +318,17 @@ void policy_workarea(void) {
         return;
     /* A pending snap preview used the old work area. Cancel that drag. */
     if(input.drag >= 0) input_forget_window(input.drag);
+    if(input.sizing>=0) input_forget_window(input.sizing);
     desk.work = a;
     for(int i = 0; i < desk.capacity; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !window_framed(w))
             continue;
         if(!w->maximized && !w->tiled) {
-            if(!w->fullscreen)
+            if(!w->fullscreen) {
+                window_resize_cancel_anchor(w);
                 policy_keep_reachable(w);
+            }
             policy_announce(i);
             continue;
         }

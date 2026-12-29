@@ -158,6 +158,7 @@ typedef struct {
     int tiled;                  // GUI_MANAGE_TILE_* or zero; shares max_* restore box
     uint32_t configure_serial, configure_acked, configure_applied;
     int placement_pending;      // requested geometry, waiting for matching client buffer
+    int resize_edges, resize_anchor_x, resize_anchor_y;
     int max_x, max_y, max_w, max_h;             // the window before it
     int minimized;              // not shown, still in the window list
     int anchor, exclusive;      // panel: GUI_EDGE_*, pixels along its edge kept free
@@ -189,6 +190,12 @@ extern desk_t desk;
 
 enum { LAYER_DESKTOP, LAYER_WINDOW, LAYER_PANEL, LAYER_POPUP, LAYER_COUNT };
 enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
+enum { RESIZE_LEFT=1, RESIZE_RIGHT=2, RESIZE_TOP=4, RESIZE_BOTTOM=8 };
+int window_resize_edges(const window_t *w,int x,int y);
+gui_rect_t resize_geometry(gui_rect_t start,int edges,int dx,int dy);
+void window_request_resize(window_t *w,gui_rect_t box,int edges);
+void window_resize_commit(window_t *w,int width,int height);
+void window_resize_cancel_anchor(window_t *w);
 
 void window_storage_close(void);                    // after all windows are removed
 uint32_t window_next_id(void);                      // nonzero, not currently in use
@@ -278,7 +285,10 @@ typedef struct {
     int snap;                   // pending GUI_MANAGE_TILE_* / MAXIMIZE or zero
     gui_rect_t snap_preview;    // outer frame of the pending placement
     int drag_start_x, drag_start_y;
-    int sizing, size_w, size_h; // the one being resized and its new size so far, -1
+    int sizing;                // the one being resized, -1
+    int size_edges,size_start_x,size_start_y;
+    gui_rect_t size_start,size_preview;
+    unsigned long size_sent;
     int grab;                   // a button was pressed in this window, -1
     int hover;                  // the pointer is over its contents, -1
     unsigned long pressed;      // ticks() of the last key or button press

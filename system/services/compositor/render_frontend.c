@@ -31,15 +31,18 @@ static int project(render_frame_t *f) {
 }
 static void overlays(render_frame_t *f) {
     if(input.sizing>=0) {
-        const window_t *w=&desk.win[input.sizing];
-        f->resize_outline=(gui_rect_t){w->x-BORDER,w->y-TITLE_H-BORDER,
-            input.size_w+2*BORDER,input.size_h+TITLE_H+2*BORDER};
+        gui_rect_t r=input.size_preview;
+        f->resize_outline=(gui_rect_t){r.x-BORDER,r.y-TITLE_H-BORDER,
+            r.w+2*BORDER,r.h+TITLE_H+2*BORDER};
     }
     if(input.snap) f->snap_outline=input.snap_preview;
     render_pointer_t *p=&f->pointer;
     p->x=input.x; p->y=input.y;
     int part,under=window_at(input.x,input.y,&part);
-    p->visible=!(under>=0 && part==AT_CONTENT && desk.win[under].no_pointer && !drag_active());
+    p->resize_edges=input.sizing>=0?input.size_edges:
+        (under>=0 && part==AT_GRIP && input.grab<0 && input.drag<0 && !drag_active() ?
+         window_resize_edges(&desk.win[under],input.x,input.y):0);
+    p->visible=p->resize_edges || !(under>=0 && part==AT_CONTENT && desk.win[under].no_pointer && !drag_active());
     if(!p->visible) return;
     const buffer_t *b=drag_picture(&p->drag_x,&p->drag_y);
     if(b) {

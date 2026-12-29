@@ -281,3 +281,12 @@ the rendering device; output_close also drains when used independently.
 The fullscreen fast path remains eligible with obscured windows below it.
 The host suite additionally syntax-checks the production event loop and
 client VMO/drag adapters instead of relying solely on pixel-test stubs.
+
+## Interactive resize
+All eight border/corner handles preserve the opposite edge using anchored
+content geometry, with 64x32 minimum and GUI_MAX bounds. Motion requests
+are paced to about 30 Hz and release sends the final target. The outline
+tracks desired geometry independently of the committed buffer; late commits
+retain the fixed edge. Esc requests the starting geometry. Fullscreen, tiled,
+maximized and NORESIZE windows do not expose resize handles. Cursor shape and
+preview travel in the device-independent frame. No wire protocol changes.

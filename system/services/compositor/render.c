@@ -135,6 +135,24 @@ static void draw_pointer(const render_frame_t *f) {
             if(p->badge_rows[y]>>(b.w-1-x)&1)
                 rect(b.x+x,b.y+y,1,1,0xffffff);
     }
+    if(p->resize_edges) {
+        int horizontal=p->resize_edges&(RESIZE_LEFT|RESIZE_RIGHT);
+        int vertical=p->resize_edges&(RESIZE_TOP|RESIZE_BOTTOM);
+        int dx=horizontal?1:0,dy=vertical?1:0;
+        if(horizontal && vertical && !!(p->resize_edges&RESIZE_LEFT)!=!!(p->resize_edges&RESIZE_TOP)) dy=-1;
+        /* Two-headed cursor: black outline then white stroke. */
+        for(int pass=0;pass<2;pass++) {
+            int size=pass?1:3,offset=pass?0:1;
+            uint32_t rgb=pass?0xffffff:0x101820;
+            for(int k=-7;k<=7;k++)
+                rect(p->x+k*dx-offset,p->y+k*dy-offset,size,size,rgb);
+            for(int sign=-1;sign<=1;sign+=2)
+                for(int k=0;k<=4;k++) for(int wing=-1;wing<=1;wing+=2)
+                    rect(p->x+sign*(7-k)*dx+wing*k*(-dy)-offset,
+                         p->y+sign*(7-k)*dy+wing*k*dx-offset,size,size,rgb);
+        }
+        return;
+    }
     for(int r=0;r<16;r++) {
         int len=r<11?r+1:16-r;
         rect(p->x-1,p->y+r-1,len+2,3,0);

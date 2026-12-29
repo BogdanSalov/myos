@@ -113,7 +113,7 @@ void damage_contents(int i, gui_rect_t r) {
 }
 
 void damage_pointer(int x, int y) {
-    damage_rect(x - 1, y - 1, 14, 18);
+    damage_rect(x - 11, y - 11, 25, 29);
 }
 
 int damage_is_full(void) {

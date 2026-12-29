@@ -194,7 +194,7 @@ static int commit(int i, const gui_msg_t *m) {
     int own_size = b->w != w->want_w || b->h != w->want_h;
     int pending = (w->flags & GUI_FLAG_CONFIGURE_SERIAL) &&
                   w->configure_serial != w->configure_applied;
-    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending || pending;
+    int managed = w->tiled || w->maximized || w->fullscreen || w->placement_pending || pending || w->resize_edges;
     if(!own_size && (!pending || w->configure_acked == w->configure_serial)) {
         if(pending) w->configure_applied = w->configure_serial;
         w->placement_pending = 0;
@@ -204,6 +204,7 @@ static int commit(int i, const gui_msg_t *m) {
             input_damage_outline();
         damage_window(w);
         if(b->w != w->w || b->h != w->h) {
+            window_resize_commit(w,b->w,b->h);
             w->w = b->w;
             w->h = b->h;
             if(w->viewport.w && ((int64_t)w->viewport.x+w->viewport.w > w->w ||
@@ -258,6 +259,7 @@ static int move(int i, const gui_msg_t *m) {
         input_damage_outline();
     damage_window(w);
     policy_dismiss_children(i);
+    window_resize_cancel_anchor(w);
     w->x = m->x;
     w->y = m->y;
     policy_keep_reachable(w);

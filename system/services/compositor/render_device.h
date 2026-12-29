@@ -13,6 +13,7 @@ typedef enum {
 } render_pass_t;
 typedef struct {
     int visible,x,y;
+    int resize_edges; // directional cursor, RESIZE_* bits
     render_image_id drag_image;
     int drag_x,drag_y;
     gui_rect_t badge;
