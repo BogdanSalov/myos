@@ -118,9 +118,10 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0;
-    int psp_query = 0, psp_load = 0, sdma_run = 0;
+    int psp_query = 0, psp_load = 0, sdma_run = 0, smu_query = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
+        if(strcmp(arg, "smu-query") == 0) smu_query = 1;
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
@@ -134,6 +135,10 @@ void amd_gpu_firmware_init(void) {
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
+        if(smu_query && gpu->asic->device==AMD_DEVICE_LUCIENNE) {
+            enum amd_hw_status r=amd_smu_query_versions(gpu);
+            printk(KERN_INFO "amdgpu: SMU version query: %s\n",amd_hw_status_name(r));
+        }
         if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);
             printk(KERN_INFO "amdgpu: %s offline resource preparation: %s\n",

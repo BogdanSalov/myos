@@ -8,6 +8,8 @@
 #include "nbio/nbio.h"
 #include "irq/ih_regs.h"
 #include "sdma/sdma.h"
+#include "hdp/hdp.h"
+#include "smu/smu.h"
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -83,6 +85,8 @@ typedef struct {
     amd_ih_hw_t ih_hw;
     amd_psp_hw_t psp_hw;
     amd_nbio_t nbio;
+    amd_hdp_t hdp;
+    amd_smu_t smu;
     amd_sdma_hw_t sdma_hw;
     amd_sdma_test_t sdma_test;
     enum amd_lifecycle lifecycle;
@@ -100,6 +104,9 @@ int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *
 int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
 int amd_nbio_discover(amd_gpu_t *gpu);
+void amd_hdp_discover(amd_gpu_t *gpu);
+void amd_smu_discover(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_query_versions(amd_gpu_t *gpu);
 int amd_lifecycle_move(amd_gpu_t *gpu, enum amd_lifecycle next);
 void amd_quarantine(amd_gpu_t *gpu);
 const char *amd_lifecycle_name(enum amd_lifecycle state);

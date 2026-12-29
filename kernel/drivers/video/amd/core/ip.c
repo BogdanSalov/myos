@@ -32,6 +32,8 @@ int amd_ip_discover(amd_gpu_t *gpu) {
             return -1;
     }
     amd_vram_discover(gpu);
+    amd_hdp_discover(gpu);
+    amd_smu_discover(gpu);
     return 0;
 }
 

@@ -47,6 +47,18 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_number(p, "sdma_feature_version", gpu->sdma_fw.feature_version);
         prop_number(p, "sdma_jump_table_words", gpu->sdma_fw.jt_size);
     }
+    prop_flag(p, "hdp_snapshot_valid",gpu->hdp.valid);
+    if(gpu->hdp.valid) {
+        prop_hex(p,"hdp_nonsurface_base",gpu->hdp.base);
+        prop_flag(p,"hdp_matches_gmc",gpu->hdp.matches_gmc);
+        prop_flag(p,"hdp_flush_invalidates_cache",gpu->hdp.flush_invalidates);
+    }
+    prop_flag(p,"smu_snapshot_valid",gpu->smu.valid);
+    prop_hex(p,"smu_mailbox_response",gpu->smu.response);
+    prop_text(p,"smu_query_result","%s",amd_hw_status_name(gpu->smu.result));
+    prop_flag(p,"smu_mailbox_blocked",gpu->smu.blocked);
+    if(gpu->smu.fw_valid)prop_hex(p,"smu_firmware_version",gpu->smu.fw_version);
+    if(gpu->smu.if_valid)prop_number(p,"smu_driver_interface_version",gpu->smu.if_version);
     prop_flag(p, "gmc_layout_valid", gpu->gmc.valid);
     if(gpu->gmc.valid) {
         prop_hex(p, "mc_fb_base", gpu->gmc.fb_base);
