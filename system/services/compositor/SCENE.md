@@ -153,3 +153,15 @@ conservative bounding-box damage and never occlude other nodes via that box.
 Nearest and bilinear filtering both work. A transformed leaf cannot gain
 children until its affine transform is reset; full inherited matrix trees
 and transformed input are deliberately not part of this extension.
+
+## Server-side surface animations
+GUI_FEATURE_ANIMATION provides timed interpolation of child position and
+surface contents opacity, using the compositor's monotonic ticks and adaptive
+frame interval. Linear, smoothstep and cubic ease-out are available, with a
+1..10000 ms duration. Requests acknowledge acceptance; GUI_ANIMATION_DONE
+reports completion or cancellation with the caller's cookie. Replacing or
+manually updating visual scene state cancels the previous animation, and
+destroying a surface discards its timeline. Input and decorations are not
+animated. Damage covers old and new bounds, and hidden sessions do not render
+intermediate frames; on re-enable the timeline catches up. This is a primitive
+for effects, not automatic open/close/minimize animations or GPU timing.

@@ -122,6 +122,14 @@ int buffer_budget_check(const client_t *client, const buffer_t *replaced, int w,
 /* --- window.c ----------------------------------------------------------- */
 
 typedef struct {
+    unsigned flags;
+    int x0,y0,opacity0,x1,y1,opacity1;
+    int duration,easing;
+    unsigned long start;
+    uint32_t cookie;
+} surface_animation_t;
+
+typedef struct {
     int used;
     uint32_t id;
     client_t *owner;
@@ -155,6 +163,7 @@ typedef struct {
     int filter;
     int affine_set;
     gui_affine_t affine;
+    surface_animation_t animation;
     int input_region_set, input_region_count, opaque_region_count;
     gui_rect_t input_regions[GUI_SURFACE_REGIONS_MAX];
     gui_rect_t opaque_regions[GUI_SURFACE_REGIONS_MAX];
@@ -355,6 +364,10 @@ void scene_sample_nearest(const window_t *w, const scene_node_t *n, int x, int y
 int request_viewport(client_t *c, const gui_msg_t *m);
 int request_surface_filter(client_t *c, const gui_msg_t *m);
 int request_surface_affine(client_t *c, const gui_msg_t *m);
+int request_surface_animation(client_t *c, const gui_msg_t *m);
+void animation_cancel(window_t *w);
+void animation_tick(unsigned long now, unsigned long interval);
+int animation_timeout(unsigned long now, int limit);
 int affine_bounds(const window_t *w, int dw, int dh, span_t *out);
 int affine_inverse(const window_t *w, const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
 uint32_t scene_sample_affine(const window_t *w, const scene_node_t *n, int64_t u, int64_t v);

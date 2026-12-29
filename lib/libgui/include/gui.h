@@ -244,6 +244,17 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_FEATURE_AFFINE 128
 #define GUI_SURFACE_AFFINE 59 /* child leaf only; value=0 reset, 1 matrix in payload */
 #define GUI_SURFACE_AFFINE_READY 60
+#define GUI_FEATURE_ANIMATION 256
+#define GUI_SURFACE_ANIMATE 61 /* code=properties (0 cancels), x,y,target opacity=value,
+                                * w=duration ms,h=easing,ch=client cookie */
+#define GUI_ANIMATION_READY 62
+#define GUI_ANIMATION_DONE 63 /* ch=cookie, value=1 completed, 0 canceled; not presentation */
+#define GUI_ANIMATE_POSITION 1
+#define GUI_ANIMATE_OPACITY 2
+#define GUI_EASE_LINEAR 0
+#define GUI_EASE_SMOOTH 1
+#define GUI_EASE_OUT_CUBIC 2
+#define GUI_ANIMATION_MAX_MS 10000
 #define GUI_AFFINE_ONE 65536
 /* Signed 16.16 coefficients: x'=a*x+b*y+tx, y'=c*x+d*y+ty.
  * Applied after crop, quarter-turn and destination scaling, around the
@@ -356,6 +367,12 @@ int gui_set_viewport(gui_window_t *win, const gui_rect_t *source);
 /* Opt-in bilinear sampling of a visual subsurface; nearest is default. */
 int gui_set_surface_filter(gui_window_t *win, int filter);
 int gui_set_surface_affine(gui_window_t *win, const gui_affine_t *matrix);
+/* Animate the selected visual properties from their current values. Position
+ * is child-only. Opacity is contents-only, not decorations or input. Replacing
+ * or manually changing visual state cancels the old animation. flags=0 cancels.
+ * Completion is an ordinary gui_event, not a frame presentation guarantee. */
+int gui_animate_surface(gui_window_t *win, unsigned flags, int x, int y,
+                        int opacity, int duration_ms, int easing, uint32_t cookie);
 /* Subscribe to explicit release events, delivered by gui_event().
  * The default libgui drawing/canvas API still paces drawing with GUI_FRAME. */
 int gui_enable_buffer_release(gui_window_t *win);

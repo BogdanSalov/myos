@@ -17,9 +17,12 @@ int title_draw(gui_canvas_t *canvas, int x, int baseline, const char *s, uint32_
 }
 static int releases;
 static gui_msg_t last_release;
+static int animation_events;
+static gui_msg_t last_animation;
 void client_send(client_t *c, const gui_msg_t *m) {
     (void)c;
     if(m->type == GUI_BUFFER_RELEASE) { releases++; last_release = *m; }
+    if(m->type == GUI_ANIMATION_DONE) { animation_events++; last_animation=*m; }
 }
 void client_forget_window(client_t *c, uint32_t id) { (void)c; (void)id; }
 void input_forget_window(int i) { (void)i; }
@@ -325,6 +328,52 @@ static int affine_scene(void) {
     m.value=0;
     if(request_surface_affine(&clients[0],&m) || !matches_full() || w->affine_set)
         return __LINE__;
+    policy_remove(6); damage_all(); render_compose();
+    return 0;
+}
+
+static int animation_scene(void) {
+    add(6,GUI_ROLE_WINDOW,20,20,24,24,pixels[3]);
+    desk.win[6].flags=GUI_FLAG_NODECOR;
+    for(int i=0;i<24*24;i++) pixels[3][i]=0;
+    add(7,GUI_ROLE_SUBSURFACE,2,2,2,2,pixels[4]);
+    window_t *w=&desk.win[7];
+    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    clients[0].windows=2;
+    for(int i=0;i<4;i++) pixels[4][i]=0xffffff;
+    input.x=W-20; input.y=H-20;
+    damage_all(); render_compose();
+    gui_msg_t m={.type=GUI_SURFACE_ANIMATE,.win=w->id,
+        .code=GUI_ANIMATE_POSITION|GUI_ANIMATE_OPACITY,.x=12,.y=8,.value=55,
+        .w=100,.h=GUI_EASE_SMOOTH,.ch=9};
+    animation_events=0;
+    if(request_surface_animation(&clients[1],&m)!=ENOENT ||
+       request_surface_animation(&clients[0],&m) ||
+       animation_timeout(0,100)!=0) return __LINE__;
+    animation_tick(50,16);
+    if(w->x!=7 || w->y!=5 || w->opacity!=155 || animation_events ||
+       animation_timeout(50,100)!=16 || !damage_pending() || !matches_full())
+        return __LINE__;
+    animation_tick(51,16);
+    if(w->x!=7) return __LINE__;
+    animation_tick(100,16);
+    if(w->x!=12 || w->y!=8 || w->opacity!=55 || w->animation.flags ||
+       animation_events!=1 || last_animation.ch!=9 || last_animation.value!=1 ||
+       animation_timeout(100,100)!=100 || !matches_full()) return __LINE__;
+    m.ch=10; m.x=5; m.value=255; m.h=GUI_EASE_OUT_CUBIC;
+    if(request_surface_animation(&clients[0],&m)) return __LINE__;
+    animation_tick(50,16);
+    if(w->x>=9 || w->opacity<=155) return __LINE__;
+    gui_msg_t tx={.type=GUI_SCENE_APPLY,.code=1};
+    tx.scene_changes[0]=(gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_VISUAL,
+                                           .x=3,.y=3,.opacity=255};
+    if(request_scene_apply(&clients[0],&tx) || animation_events!=2 ||
+       last_animation.ch!=10 || last_animation.value || w->animation.flags ||
+       w->x!=3 || !matches_full()) return __LINE__;
+    m.w=0;
+    if(request_surface_animation(&clients[0],&m)!=EINVAL) return __LINE__;
+    m.w=100; m.win=desk.win[6].id;
+    if(request_surface_animation(&clients[0],&m)!=EPERM) return __LINE__;
     policy_remove(6); damage_all(); render_compose();
     return 0;
 }
@@ -718,6 +767,8 @@ int main(void) {
     if(linear) { fprintf(stderr,"linear sampling failed at line %d\n",linear); return 1; }
     int affine=affine_scene();
     if(affine) { fprintf(stderr,"affine failed at line %d\n",affine); return 1; }
+    int animation=animation_scene();
+    if(animation) { fprintf(stderr,"animation failed at line %d\n",animation); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

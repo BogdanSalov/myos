@@ -128,6 +128,7 @@ static unsigned long frame_due(const window_t *w, unsigned long last) {
 static int frame_timeout(unsigned long now, int limit) {
     if(!enabled)
         return limit;
+    limit=animation_timeout(now,limit);
     unsigned long due = now + limit;
     if(damage_pending() && screen.clock.composed + screen.clock.interval < due)
         due = screen.clock.composed + screen.clock.interval;
@@ -142,6 +143,7 @@ static void draw_frame(unsigned long now) {
         return;
     unsigned long last = screen.clock.composed;
     unsigned long interval = screen.clock.interval;
+    animation_tick(now,interval);
     int rendered = 0;
     if(damage_pending() && now >= last + interval) {
         unsigned long start = ticks();

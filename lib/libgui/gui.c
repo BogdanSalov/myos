@@ -639,6 +639,16 @@ int gui_set_surface_affine(gui_window_t *win, const gui_affine_t *matrix) {
            wait_answer(&m,GUI_SURFACE_AFFINE,GUI_SURFACE_AFFINE_READY)<0 ? -1 : 0;
 }
 
+int gui_animate_surface(gui_window_t *win, unsigned flags, int x, int y,
+                        int opacity, int duration_ms, int easing, uint32_t cookie) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_ANIMATION)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m={.type=GUI_SURFACE_ANIMATE,.win=win->id,.code=flags,
+                 .x=x,.y=y,.value=opacity,.w=duration_ms,.h=easing,.ch=cookie};
+    return send_msg(&m,MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m,GUI_SURFACE_ANIMATE,GUI_ANIMATION_READY)<0 ? -1 : 0;
+}
+
 int gui_enable_buffer_release(gui_window_t *win) {
     if(!win) { errno=EINVAL; return -1; }
     if(!(features & GUI_FEATURE_BUFFER_RELEASE)) { errno=ENOTSUP; return -1; }
