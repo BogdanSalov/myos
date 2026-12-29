@@ -123,7 +123,210 @@ static void test_device(void) {
     aml_reset(2);
     assert(!allocations);
 }
-int main(void) {
+static void test_firmware_loader(void) {
+    /* Constant module-level branches and arithmetic region operands. */
+    static const uint8_t code[] = {
+        0xa0,8,1,0x08,'B','A','S','E',1,
+        0xa1,7,0x08,'B','A','S','E',0,
+        0x5b,0x80,'R','E','G','0',1,0x72,'B','A','S','E',0x0a,0x7f,0,0x0a,8,
+        0x5b,0x81,11,'R','E','G','0',1,'B','Y','T','0',8
+    };
+    struct aml_load_error err;
+    struct aml_value v;
+    struct aml_region_io io = {.access=mock_access};
+    aml_reset(2);
+    assert(aml_load_diagnostic(code,sizeof(code),&err)==AML_OK);
+    assert(!err.status);
+    registers[0]=0x35;
+    assert(aml_evaluate_io("\\BYT0",NULL,0,&io,&v)==AML_OK && v.integer==0x35);
+    unsigned before=aml_node_count();
+    static const uint8_t nested[] = {
+        0x5b,0x82,7,'D','E','V','0',0x5b,0xfe
+    };
+    assert(aml_load_diagnostic(nested,sizeof(nested),&err)==AML_UNSUPPORTED);
+    assert(err.status==AML_UNSUPPORTED && err.offset==7 && err.opcode==0x5bfe);
+    assert(!strcmp(err.scope,"\\DEV0") && aml_node_count()==before);
+    /* A non-null arithmetic target must not be silently executed or ignored. */
+    static const uint8_t write_region[] = {
+        0x5b,0x80,'R','E','G','1',1,0x72,1,1,'B','A','S','E',1
+    };
+    assert(aml_load_diagnostic(write_region,sizeof(write_region),&err)==AML_UNSUPPORTED);
+    assert(err.offset==0 && err.opcode==0x5b80 && aml_node_count()==before);
+    aml_reset(2);
+    assert(!allocations);
+}
+static void test_deferred_firmware(void) {
+    static const uint8_t code[]={
+        0x5b,0x80,'R','E','G','0',1,0x0a,0x80,0x0a,8,
+        0x5b,0x81,11,'R','E','G','0',1,'A','D','D','R',8,
+        /* Field-dependent address, as in Acer P1E0. */
+        0x5b,0x80,'R','E','G','1',1,'A','D','D','R',0x0a,8,
+        0x5b,0x81,11,'R','E','G','1',1,'D','Y','N','0',8,
+        /* Conditional declaration: do not guess a register value. */
+        0xa0,13,0x93,'A','D','D','R',0,0x08,'H','I','D','0',1,
+        0x08,'B','U','F','0',0x11,7,0x0a,4,0,0,0,0,
+        0x8a,'B','U','F','0',0,'B','F','L','0',
+        0x5b,0x86,15,'A','D','D','R','D','Y','N','0',1,'I','D','X','0',8,
+        0x08,'L','A','S','T',1
+    };
+    struct aml_load_error err;
+    struct aml_value v;
+    struct aml_region_io io={.access=mock_access};
+    aml_reset(2);
+    unsigned old=reads+writes;
+    assert(aml_load_diagnostic(code,sizeof(code),&err)==AML_OK);
+    assert(err.deferred_blocks==1 && err.deferred_regions==1 && err.opaque_fields==2);
+    assert(aml_has_object("\\BFL0") && aml_has_object("\\IDX0"));
+    assert(!aml_has_object("\\HID0") && aml_has_object("\\LAST"));
+    assert(aml_evaluate_io("\\DYN0",NULL,0,&io,&v)==AML_UNSUPPORTED);
+    assert(aml_evaluate_io("\\IDX0",NULL,0,&io,&v)==AML_UNSUPPORTED);
+    assert(reads+writes==old);
+    aml_reset(2);
+    assert(!allocations);
+}
+static void test_runtime_packages(void) {
+    /* A battery-like method constructs a local package, updates it through
+     * Index, reads it back with DerefOf and returns it to a wrapper. */
+    static const uint8_t code[]={
+        0x14,49,'P','K','G','0',1,
+        0x08,'P','B','S','T',0x12,6,4,0,1,0,1,
+        0x70,0x68,0x88,'P','B','S','T',1,0,
+        0x70,0x83,0x88,'P','B','S','T',1,0,0x88,'P','B','S','T',0x0a,2,0,
+        0xa4,'P','B','S','T',
+        0x14,12,'W','R','A','P',1,0xa4,'P','K','G','0',0x68,
+        /* Variable package with two initializers. */
+        0x14,12,'V','A','R','0',0,0xa4,0x13,4,0x0a,2,1
+    };
+    struct aml_value v;
+    uint64_t arg=42,out[4];
+    aml_reset(2);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    unsigned before=allocations;
+    int rc=aml_evaluate_integer_package("\\WRAP",&arg,1,NULL,4,out);
+    if(rc) fprintf(stderr,"nested package evaluation returned %d\n",rc);
+    assert(rc==AML_OK);
+    assert(out[0]==0 && out[1]==42 && out[2]==42 && out[3]==1);
+    assert(allocations==before);
+    assert(aml_evaluate("\\PKG0",&arg,1,&v)==AML_UNSUPPORTED);
+    assert(allocations==before);
+    assert(aml_evaluate_integer_package("\\VAR0",NULL,0,NULL,1,out)==AML_OK && out[0]==1);
+    assert(aml_evaluate_integer_package("\\VAR0",NULL,0,NULL,2,out)==AML_TYPE);
+    assert(allocations==before);
+    aml_reset(2);
+    assert(!allocations);
+}
+static void test_runtime_buffers(void) {
+    static const uint8_t code[]={
+        0x14,0x39,0x42,0x57,0x52,0x30,0x00,0x08,0x42,0x55,0x46,0x30,0x11,0x05,0x0a,0x04,
+        0xaa,0xbb,0x8b,0x42,0x55,0x46,0x30,0x01,0x57,0x52,0x44,0x30,0x70,0x0b,0x34,0x12,
+        0x57,0x52,0x44,0x30,0x8d,0x42,0x55,0x46,0x30,0x0a,0x03,0x42,0x49,0x54,0x30,0x70,
+        0x00,0x42,0x49,0x54,0x30,0xa4,0x42,0x55,0x46,0x30,0x14,0x2b,0x46,0x4c,0x44,0x30,
+        0x00,0x08,0x42,0x55,0x46,0x30,0x11,0x05,0x0a,0x02,0xff,0x00,0x5b,0x13,0x42,0x55,
+        0x46,0x30,0x0a,0x06,0x0a,0x05,0x42,0x46,0x30,0x30,0x70,0x0a,0x12,0x42,0x46,0x30,
+        0x30,0xa4,0x42,0x46,0x30,0x30,0x14,0x1b,0x49,0x58,0x42,0x30,0x00,0x70,0x11,0x05,
+        0x0a,0x02,0x10,0x20,0x60,0x70,0x0a,0x55,0x88,0x60,0x01,0x00,0xa4,0x83,0x88,0x60,
+        0x01,0x00,0x14,0x15,0x44,0x59,0x4e,0x30,0x01,0x08,0x42,0x55,0x46,0x30,0x11,0x03,
+        0x68,0xa5,0xa4,0x87,0x42,0x55,0x46,0x30,0x14,0x1b,0x42,0x41,0x44,0x30,0x00,0x08,
+        0x42,0x55,0x46,0x30,0x11,0x03,0x01,0xaa,0x8a,0x42,0x55,0x46,0x30,0x00,0x42,0x41,
+        0x44,0x46,0xa4,0x00,0x14,0x14,0x42,0x49,0x47,0x30,0x01,0x08,0x42,0x55,0x46,0x30,
+        0x11,0x02,0x68,0xa4,0x87,0x42,0x55,0x46,0x30,0x14,0x11,0x49,0x4e,0x54,0x30,0x00,
+        0xa4,0x99,0x0d,0x30,0x78,0x31,0x32,0x33,0x34,0x00,0x00,0x14,0x10,0x49,0x4e,0x54,
+        0x31,0x00,0xa4,0x99,0x11,0x06,0x0a,0x03,0x34,0x12,0x00,0x00,0x14,0x0c,0x48,0x45,
+        0x58,0x30,0x00,0xa4,0x98,0x0b,0x34,0x12,0x00,0x14,0x0c,0x44,0x45,0x43,0x30,0x00,
+        0xa4,0x97,0x0b,0xd2,0x04,0x00,0x14,0x13,0x53,0x54,0x52,0x30,0x00,0xa4,0x9c,0x11,
+        0x08,0x0a,0x05,0x41,0x42,0x00,0x43,0x44,0xff,0x00,0x14,0x0e,0x54,0x4f,0x42,0x30,
+        0x00,0xa4,0x96,0x0d,0x41,0x42,0x43,0x00,0x00,0x14,0x0c,0x54,0x4f,0x42,0x31,0x00,
+        0xa4,0x96,0x0b,0x34,0x12,0x00,0x14,0x1f,0x4f,0x56,0x46,0x30,0x00,0xa4,0x99,0x0d,
+        0x31,0x38,0x34,0x34,0x36,0x37,0x34,0x34,0x30,0x37,0x33,0x37,0x30,0x39,0x35,0x35,
+        0x31,0x36,0x31,0x36,0x00,0x00,
+    };
+    uint8_t bytes[16];
+    size_t actual;
+    struct aml_value v;
+    uint64_t size=9;
+    aml_reset(2);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    unsigned before=allocations;
+    assert(aml_evaluate_bytes("\\BWR0",NULL,0,NULL,AML_BUFFER,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==4 && bytes[0]==0xa2 && bytes[1]==0x34 && bytes[2]==0x12 && !bytes[3]);
+    assert(aml_evaluate("\\BWR0",NULL,0,&v)==AML_UNSUPPORTED);
+    assert(aml_evaluate("\\FLD0",NULL,0,&v)==AML_OK && v.integer==0x12);
+    assert(aml_evaluate("\\IXB0",NULL,0,&v)==AML_OK && v.integer==0x55);
+    assert(aml_evaluate("\\DYN0",&size,1,&v)==AML_OK && v.integer==9);
+    assert(aml_evaluate("\\BAD0",NULL,0,&v)==AML_BOUNDS);
+    size=65536;
+    assert(aml_evaluate("\\BIG0",&size,1,&v)==AML_LIMIT);
+    assert(aml_evaluate("\\INT0",NULL,0,&v)==AML_OK && v.integer==0x1234);
+    assert(aml_evaluate("\\INT1",NULL,0,&v)==AML_OK && v.integer==0x1234);
+    assert(aml_evaluate("\\OVF0",NULL,0,&v)==AML_BOUNDS);
+    assert(aml_evaluate_bytes("\\HEX0",NULL,0,NULL,AML_STRING,bytes,2,&actual)==AML_BOUNDS && actual==6);
+    assert(aml_evaluate_bytes("\\HEX0",NULL,0,NULL,AML_STRING,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==6 && !memcmp(bytes,"0x1234",6));
+    assert(aml_evaluate_bytes("\\DEC0",NULL,0,NULL,AML_STRING,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==4 && !memcmp(bytes,"1234",4));
+    assert(aml_evaluate_bytes("\\STR0",NULL,0,NULL,AML_STRING,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==2 && !memcmp(bytes,"AB",2));
+    assert(aml_evaluate_bytes("\\TOB0",NULL,0,NULL,AML_BUFFER,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==4 && !memcmp(bytes,"ABC",4));
+    assert(aml_evaluate_bytes("\\TOB1",NULL,0,NULL,AML_BUFFER,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==8 && bytes[0]==0x34 && bytes[1]==0x12 && !bytes[7]);
+    assert(allocations==before);
+    aml_reset(1);
+    assert(aml_load(code,sizeof(code))==AML_OK);
+    assert(aml_evaluate_bytes("\\TOB1",NULL,0,NULL,AML_BUFFER,bytes,sizeof(bytes),&actual)==AML_OK);
+    assert(actual==4 && bytes[0]==0x34 && bytes[1]==0x12 && !bytes[3]);
+    aml_reset(2);
+    assert(!allocations);
+}
+ /* Local firmware diagnostic. Keep tables in memory until namespace reset;
+ * never install an I/O handler, and never upload the user's firmware to CI. */
+static int probe_tables(int argc,char **argv) {
+    uint8_t *tables[64]={0};
+    int failed=0;
+    if(argc>65) return 1;
+    aml_reset(2);
+    for(int i=1;i<argc;++i) {
+        FILE *file=fopen(argv[i],"rb");
+        if(!file) { perror(argv[i]); failed=1; continue; }
+        if(fseek(file,0,SEEK_END)) { fclose(file); failed=1; continue; }
+        long size=ftell(file);
+        if(size<36 || size>16*1024*1024 || fseek(file,0,SEEK_SET)) {
+            fclose(file); failed=1; continue;
+        }
+        uint8_t *b=malloc((size_t)size);
+        if(!b || fread(b,1,(size_t)size,file)!=(size_t)size) {
+            free(b); fclose(file); failed=1; continue;
+        }
+        fclose(file);
+        unsigned checksum=0;
+        for(long j=0;j<size;++j) checksum=(checksum+b[j])&255;
+        uint32_t length=(uint32_t)b[4] | (uint32_t)b[5]<<8 |
+                        (uint32_t)b[6]<<16 | (uint32_t)b[7]<<24;
+        if(checksum || length!=(uint32_t)size ||
+           (memcmp(b,"DSDT",4) && memcmp(b,"SSDT",4))) {
+            fprintf(stderr,"%s: invalid ACPI header or checksum\n",argv[i]);
+            free(b); failed=1; continue;
+        }
+        if(i==1 && !memcmp(b,"DSDT",4)) aml_reset(b[8]);
+        tables[i-1]=b;
+        struct aml_load_error err;
+        int rc=aml_load_diagnostic(b+36,(size_t)size-36,&err);
+        if(rc) {
+            fprintf(stderr,"%s: %d at table offset 0x%zx opcode 0x%x scope %s\n",
+                    argv[i],rc,err.offset+36,err.opcode,err.scope);
+            failed=1;
+        } else {
+            printf("%s: accepted (%u nodes total, %u deferred blocks, %u deferred regions, %u opaque fields)\n",
+                   argv[i],aml_node_count(),err.deferred_blocks,err.deferred_regions,err.opaque_fields);
+        }
+    }
+    aml_reset(2);
+    for(int i=1;i<argc;++i) free(tables[i-1]);
+    assert(!allocations);
+    return failed;
+}
+int main(int argc,char **argv) {
+    if(argc>1) return probe_tables(argc,argv);
     struct aml_value v;
     uint64_t x, args[] = {20,22};
     aml_reset(2);
@@ -173,6 +376,10 @@ int main(void) {
     }
     test_fields();
     test_device();
+    test_firmware_loader();
+    test_deferred_firmware();
+    test_runtime_packages();
+    test_runtime_buffers();
     puts("AML subset tests passed");
     return 0;
 }

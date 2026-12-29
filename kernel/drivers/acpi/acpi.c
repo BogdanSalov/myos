@@ -307,13 +307,24 @@ static void acpi_init_aml(void) {
                 ++info.aml_failed;
                 continue;
             }
-            int rc = aml_load(t->data + sizeof(acpi_header_t),
-                              t->length - sizeof(acpi_header_t));
+            struct aml_load_error error;
+            if(t->length < sizeof(acpi_header_t)) {
+                ++info.aml_failed;
+                continue;
+            }
+            int rc = aml_load_diagnostic(t->data + sizeof(acpi_header_t),
+                              t->length - sizeof(acpi_header_t), &error);
             if(rc) {
                 ++info.aml_failed;
-                printk(KERN_WARNING "ACPI: AML %s rejected (%d)\n", t->name, rc);
+                printk(KERN_WARNING "ACPI: AML %s rejected (%d), table offset 0x%x, opcode 0x%x, scope %s\n",
+                       t->name, rc, (unsigned)(error.offset + sizeof(acpi_header_t)),
+                       error.opcode, error.scope);
             } else {
                 ++info.aml_loaded;
+                info.aml_deferred += error.deferred_blocks;
+                if(error.deferred_blocks || error.deferred_regions || error.opaque_fields)
+                    printk(KERN_WARNING "ACPI: AML %s partial: %u deferred blocks, %u deferred regions, %u opaque fields\n",
+                           t->name,error.deferred_blocks,error.deferred_regions,error.opaque_fields);
             }
         }
     }
@@ -327,7 +338,7 @@ static void acpi_init_aml(void) {
         info.s5_b = b;
         info.has_s5 = 1;
     }
-    if(!info.has_s5 && info.aml_failed) {
+    if(!info.has_s5 && (info.aml_failed || info.aml_deferred)) {
         /* Preserve shutdown on existing hardware while the interpreter is
          * incomplete. Do not use the heuristic if structured loading worked. */
         for(int i = 0; i < ntables && !info.has_s5; ++i)

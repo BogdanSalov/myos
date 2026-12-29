@@ -85,7 +85,7 @@ typedef struct {
     uint8_t century;                // RTC register with the century (0: none)
 
     // AML definition blocks accepted/rejected by the current subset
-    unsigned aml_loaded, aml_failed, aml_objects;
+    unsigned aml_loaded, aml_failed, aml_objects, aml_deferred;
 
     // \_S5 in the namespace: values for PM1a/PM1b SLP_TYP to switch off
     int has_s5;

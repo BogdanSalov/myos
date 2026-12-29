@@ -60,3 +60,28 @@ AC state, estimated time and health. Profiles are recommendations only.
 Unknown data is represented explicitly. Dynamic packages, Index references,
 BankField/IndexField, full AML synchronization and broad firmware support
 remain unfinished. A rejected definition block is not partially executed.
+
+Firmware diagnostics report the failing declaration's table-relative byte offset, opcode and enclosing namespace scope in dmesg. The loader accepts constant module-level If/Else and side-effect-free integer arithmetic in OperationRegion operands. Unsupported declarations still roll back their entire definition block; no arbitrary AML is executed during loading.
+
+The Acer firmware compatibility path recognizes Field-dependent region addresses, known method calls, DerefOf(Index(...)), Create*Field, IndexField and BankField declarations structurally. Dynamic regions remain inaccessible and indirect/buffer fields are opaque. Unknown hardware-dependent module If/Else blocks are left unexecuted, counted, and logged as partial initialization. A loaded table is not necessarily fully initialized.
+
+For local testing of real firmware, run `CC=clang sh kernel/drivers/acpi/aml/tests/run.sh /absolute/path/DSDT.dat /absolute/path/SSDT.dat ...` in definition-block order. The host harness validates each ACPI header/checksum and prints diagnostics without registering any hardware backend. Do not commit raw machine firmware tables.
+
+Method-local Name declarations (simple NameSeg), local materialized packages, VarPackage, Index references and DerefOf support the battery-like integer package pattern. All temporary objects are bounded and freed at the outer evaluation boundary. The integer-package copy-out API is used by the power supply driver, including nested method returns. Global package mutation, buffer fields, general references and arbitrary dynamic namespace objects remain unsupported. Method scope now starts at the method's full path, matching parent-prefix lookup in firmware.
+
+## Evaluation-local buffers and conversions
+
+Method-local Buffer objects, including dynamic sizes, use a bounded 64 KiB
+arena shared by nested evaluations. CreateBit/Byte/Word/DWord/QWordField
+and CreateField support evaluation-local buffers with integer-sized fields.
+Index can reference a byte in an owned buffer. Bounds and integer-width
+checks precede writes. Firmware-owned global buffers and module-level
+BufferField declarations remain read-only/opaque respectively.
+
+Explicit ToInteger, ToBuffer and ToString conversions support integers,
+strings and buffers as appropriate. ToDecimalString and ToHexString
+support integer/string sources; buffer-to-delimited-string conversions
+are still unsupported. No general implicit conversion is claimed.
+aml_evaluate_bytes copies strings/buffers out of the evaluation; the
+legacy evaluation API rejects owned objects instead of exporting dangling
+pointers. Allocation tests cover success and failure paths.

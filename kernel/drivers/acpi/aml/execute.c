@@ -5,7 +5,7 @@ static int run(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
                unsigned loops, enum flow *flow, struct aml_value *v);
 
 static int enter(struct aml_exec *e) {
-    if(e->depth >= AML_DEPTH || !e->budget)
+    if(e->depth >= AML_EXEC_DEPTH || !e->budget)
         return AML_LIMIT;
     ++e->depth;
     --e->budget;
@@ -22,16 +22,35 @@ static int target(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
     if(!op)
         return AML_OK;
     if(op >= 0x60 && op <= 0x67) {
-        f->locals[op-0x60] = *v;
-        return AML_OK;
+        struct aml_value copy=*v;
+        int rc=copy.type==AML_BUFFER ? aml_materialize_buffer(e,f,&copy) : AML_OK;
+        if(!rc) f->locals[op-0x60]=copy;
+        return rc;
     }
     if(op >= 0x68 && op <= 0x6e) {
-        f->args[op-0x68] = *v;
-        return AML_OK;
+        struct aml_value copy=*v;
+        int rc=copy.type==AML_BUFFER ? aml_materialize_buffer(e,f,&copy) : AML_OK;
+        if(!rc) f->args[op-0x68]=copy;
+        return rc;
+    }
+    if(op==0x88) {
+        --c->p;
+        struct aml_value ref;
+        int rc=aml_term(e,f,c,&ref);
+        if(rc) return rc;
+        return aml_ref_write(&ref,v);
     }
     if(aml_is_name(op)) {
         char path[AML_PATH];
         --c->p;
+        struct aml_value *local=aml_local_find(f,c);
+        if(local) {
+            if(local->type==AML_BUFFER_REFERENCE) return aml_ref_write(local,v);
+            struct aml_value copy=*v;
+            int rc=copy.type==AML_BUFFER ? aml_materialize_buffer(e,f,&copy) : AML_OK;
+            if(!rc) *local=copy;
+            return rc;
+        }
         int rc = aml_name(c, f->scope, path, 1);
         if(rc)
             return rc;
@@ -98,6 +117,12 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
     if(aml_is_name(op)) {
         char path[AML_PATH];
         --c->p;
+        struct aml_value *local=aml_local_find(f,c);
+        if(local) {
+            if(local->type==AML_BUFFER_REFERENCE) return aml_ref_read(local,v);
+            *v=*local;
+            return v->type==AML_UNINITIALIZED ? AML_TYPE : AML_OK;
+        }
         if((rc = aml_name(c, f->scope, path, 1)))
             return rc;
         if(!strcmp(path, "\\_OSI")) {
@@ -123,11 +148,133 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
         if((rc = resolve_alias(&n)))
             return rc;
         unsigned nargs = n->kind == AML_METHOD ? n->flags & 7 : 0;
-        struct aml_value args[7];
-        for(unsigned i = 0; i < nargs; ++i)
-            if((rc = aml_term(e, f, c, &args[i])))
+        struct aml_value *args=NULL;
+        if(nargs) {
+            args=kmalloc(nargs*sizeof(*args));
+            if(!args) return AML_NO_MEMORY;
+        }
+        for(unsigned i=0;i<nargs;++i) {
+            rc=aml_term(e,f,c,&args[i]);
+            if(rc) {
+                kfree(args);
                 return rc;
-        return aml_eval_node(e, n, args, nargs, v);
+            }
+        }
+        rc=aml_eval_node(e,n,args,nargs,v);
+        if(args) kfree(args);
+        return rc;
+    }
+    if(op==0x08) { /* Method-local Name; simple NameSeg only. */
+        if(c->end-c->p<4 || f->named_count>=AML_LOCAL_NAMES)
+            return AML_LIMIT;
+        const uint8_t *name=c->p;
+        char path[AML_PATH];
+        if(!aml_is_name(*name) || *name=='\\' || *name=='^' ||
+           *name==0x2e || *name==0x2f)
+            return AML_UNSUPPORTED;
+        struct aml_cursor probe=*c;
+        if((rc=aml_name(c,f->scope,path,0))) return rc;
+        if(c->p-name!=4) return AML_BAD_CODE;
+        if(aml_local_find(f,&probe)) return AML_DUPLICATE;
+        struct aml_value init;
+        if((rc=aml_term(e,f,c,&init))) return rc;
+        if(init.type==AML_PACKAGE && (rc=aml_materialize_package(e,f,&init)))
+            return rc;
+        if(init.type==AML_BUFFER && (rc=aml_materialize_buffer(e,f,&init)))
+            return rc;
+        if(init.type!=AML_RUNTIME_BUFFER && init.type!=AML_RUNTIME_PACKAGE && init.type!=AML_INTEGER &&
+           init.type!=AML_STRING) return AML_UNSUPPORTED;
+        struct aml_local_name *slot=&f->named[f->named_count++];
+        memcpy(slot->name,name,4);
+        slot->name[4]=0;
+        slot->value=init;
+        *v=(struct aml_value){.type=AML_VOID};
+        return AML_OK;
+    }
+    unsigned create=op;
+    if(op==0x5b && c->p<c->end && *c->p==0x13) {
+        ++c->p;
+        create=0x5b13;
+    }
+    if(create==0x8a || create==0x8b || create==0x8c || create==0x8d ||
+       create==0x8f || create==0x5b13) {
+        struct aml_value source,ref;
+        uint64_t offset,count;
+        if((rc=aml_term(e,f,c,&source)) || (rc=integer_term(e,f,c,&offset)))
+            return rc;
+        switch(create) {
+        case 0x8a: count=32; break;
+        case 0x8b: count=16; break;
+        case 0x8c: count=8; break;
+        case 0x8d: count=1; break;
+        case 0x8f: count=64; break;
+        default:
+            if((rc=integer_term(e,f,c,&count))) return rc;
+        }
+        if(create!=0x8d && create!=0x5b13) {
+            if(offset>~0ULL/8) return AML_BOUNDS;
+            offset*=8;
+        }
+        /* Borrowed firmware buffers are not writable. A buffer must already
+         * belong to this evaluation (e.g. a method-local Name or LocalX). */
+        if(source.type!=AML_RUNTIME_BUFFER) return AML_UNSUPPORTED;
+        if((rc=aml_buffer_ref(&source,offset,count,&ref))) return rc;
+        if(c->end-c->p<4) return AML_BAD_CODE;
+        if(f->named_count>=AML_LOCAL_NAMES) return AML_LIMIT;
+        const uint8_t *name=c->p;
+        if(!aml_is_name(*name) || *name=='\\' || *name=='^' ||
+           *name==0x2e || *name==0x2f) return AML_UNSUPPORTED;
+        struct aml_cursor probe=*c;
+        char path[AML_PATH];
+        if((rc=aml_name(c,f->scope,path,0))) return rc;
+        if(c->p-name!=4) return AML_BAD_CODE;
+        if(aml_local_find(f,&probe)) return AML_DUPLICATE;
+        struct aml_local_name *slot=&f->named[f->named_count++];
+        memcpy(slot->name,name,4);
+        slot->name[4]=0;
+        slot->value=ref;
+        *v=(struct aml_value){.type=AML_VOID};
+        return AML_OK;
+    }
+    if(op==0x96 || op==0x97 || op==0x98 || op==0x99 || op==0x9c) {
+        struct aml_value source;
+        uint64_t limit=0;
+        if((rc=aml_term(e,f,c,&source))) return rc;
+        if(op==0x9c && (rc=integer_term(e,f,c,&limit))) return rc;
+        if((rc=aml_convert(e,f,op,&source,limit,v))) return rc;
+        return target(e,f,c,v);
+    }
+    if(op==0x13) { /* VarPackage: runtime element count. */
+        struct aml_cursor body;
+        uint64_t count;
+        if((rc=aml_pkg(c,&body)) || (rc=integer_term(e,f,&body,&count)))
+            return rc;
+        if(count>255) return AML_LIMIT;
+        if((rc=aml_package_new(e,(unsigned)count,v))) return rc;
+        struct aml_package_object *p=v->object;
+        for(unsigned i=0;i<count && body.p<body.end;++i)
+            if((rc=aml_term(e,f,&body,&p->items[i]))) return rc;
+        return body.p==body.end ? AML_OK : AML_BAD_CODE;
+    }
+    if(op==0x88) { /* Index into a materialized evaluation-local package. */
+        struct aml_value source;
+        uint64_t index;
+        if((rc=aml_term(e,f,c,&source)) || (rc=integer_term(e,f,c,&index)))
+            return rc;
+        /* Do not pretend writes to a borrowed global package persist. */
+        if(source.type==AML_RUNTIME_BUFFER) {
+            if(index>~0ULL/8) return AML_BOUNDS;
+            rc=aml_buffer_ref(&source,index*8,8,v);
+        } else if(source.type==AML_RUNTIME_PACKAGE)
+            rc=aml_package_ref(&source,index,v);
+        else return AML_UNSUPPORTED;
+        if(rc) return rc;
+        return target(e,f,c,v);
+    }
+    if(op==0x83) { /* DerefOf */
+        struct aml_value ref;
+        if((rc=aml_term(e,f,c,&ref))) return rc;
+        return aml_ref_read(&ref,v);
     }
     if(op == 0x86) { /* Notify */
         char path[AML_PATH];
@@ -189,13 +336,13 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
         size_t length;
         if(obj.type == AML_STRING)
             length = obj.length;
+        else if(obj.type == AML_RUNTIME_BUFFER || obj.type == AML_RUNTIME_PACKAGE)
+            length = obj.length;
         else if(obj.type == AML_PACKAGE && obj.length)
             length = obj.data[0];
         else if(obj.type == AML_BUFFER) {
-            const uint8_t *data;
-            size_t initialized;
-            if((rc = aml_buffer_view(&obj, &data, &initialized, &length)))
-                return rc;
+            if((rc=aml_materialize_buffer(e,f,&obj))) return rc;
+            length=obj.length;
         } else
             return AML_TYPE;
         *v = aml_int(length);
@@ -364,7 +511,7 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
         return AML_NO_MEMORY;
     }
     memset(f, 0, sizeof(*f));
-    f->scope = n->scope;
+    f->scope = n->path;
     for(unsigned i = 0; i < 8; ++i)
         f->locals[i].type = AML_UNINITIALIZED;
     for(unsigned i = 0; i < 7; ++i)
@@ -376,6 +523,12 @@ int aml_eval_node(struct aml_exec *e, struct aml_node *n,
     rc = run(e, f, &c, 0, &flow, v);
     if(!rc && flow != FLOW_RETURN)
         *v = (struct aml_value){ .type = AML_VOID };
+    if(!rc && v->type==AML_BUFFER && v->scope==f->scope) {
+        const uint8_t *data;
+        size_t initialized,declared;
+        if(aml_buffer_view(v,&data,&initialized,&declared))
+            rc=aml_materialize_buffer(e,f,v);
+    }
     kfree(f);
     --e->depth;
     return rc;
@@ -389,7 +542,80 @@ int aml_evaluate_io(const char *path, const uint64_t *args, unsigned nargs,
     struct aml_value av[7];
     for(unsigned i = 0; i < nargs; ++i)
         av[i] = aml_int(args[i]);
-    return aml_eval_node(&e, aml_find_node(path), av, nargs, result);
+    int rc=aml_eval_node(&e,aml_find_node(path),av,nargs,result);
+    if(!rc && result->object)
+        rc=AML_UNSUPPORTED; /* use the copy-out API */
+    if(rc) *result=(struct aml_value){.type=AML_UNINITIALIZED};
+    aml_exec_release(&e);
+    return rc;
+}
+
+int aml_evaluate_bytes(const char *path,const uint64_t *args,unsigned nargs,
+                       const struct aml_region_io *io,enum aml_type type,
+                       uint8_t *out,size_t capacity,size_t *actual) {
+    if(!path || path[0]!='\\' || nargs>7 || (nargs && !args) ||
+       !actual || (capacity && !out) || (type!=AML_BUFFER && type!=AML_STRING))
+        return AML_BAD_CODE;
+    *actual=0;
+    struct aml_exec e={.budget=AML_BUDGET,.io=io};
+    struct aml_value av[7],v;
+    for(unsigned i=0;i<nargs;++i) av[i]=aml_int(args[i]);
+    int rc=aml_eval_node(&e,aml_find_node(path),av,nargs,&v);
+    if(!rc && type==AML_BUFFER && v.type==AML_BUFFER)
+        rc=aml_materialize_buffer(&e,NULL,&v);
+    if(!rc && v.type!=(type==AML_BUFFER ? AML_RUNTIME_BUFFER : AML_STRING))
+        rc=AML_TYPE;
+    if(!rc) {
+        *actual=v.length;
+        if(capacity<v.length) rc=AML_BOUNDS;
+        else if(v.length) memcpy(out,v.data,v.length);
+    }
+    aml_exec_release(&e);
+    return rc;
+}
+
+int aml_evaluate_integer_package(const char *path, const uint64_t *args,
+                                 unsigned nargs, const struct aml_region_io *io,
+                                 unsigned count, uint64_t *out) {
+    if(!path || path[0]!='\\' || nargs>7 || (nargs && !args) ||
+       !count || count>255 || !out) return AML_BAD_CODE;
+    struct aml_exec e={.budget=AML_BUDGET,.io=io};
+    struct aml_value av[7], v;
+    for(unsigned i=0;i<nargs;++i) av[i]=aml_int(args[i]);
+    int rc=aml_eval_node(&e,aml_find_node(path),av,nargs,&v);
+    if(!rc && v.type==AML_PACKAGE) {
+        /* Read only the requested prefix: package tails may be references
+         * to devices or other types irrelevant to the integer consumer. */
+        if(!v.data || !v.length || count>v.data[0] || !v.scope) rc=AML_TYPE;
+        else {
+            struct aml_frame *f=kmalloc(sizeof(*f));
+            if(!f) rc=AML_NO_MEMORY;
+            else {
+                memset(f,0,sizeof(*f));
+                f->scope=v.scope;
+                for(unsigned i=0;i<8;++i) f->locals[i].type=AML_UNINITIALIZED;
+                for(unsigned i=0;i<7;++i) f->args[i].type=AML_UNINITIALIZED;
+                struct aml_cursor c={v.data+1,v.data+v.length};
+                for(unsigned i=0;i<count && !rc;++i) {
+                    struct aml_value item;
+                    rc=aml_term(&e,f,&c,&item);
+                    if(!rc && item.type!=AML_INTEGER) rc=AML_TYPE;
+                    if(!rc) out[i]=item.integer;
+                }
+                kfree(f);
+            }
+        }
+    } else if(!rc && v.type==AML_RUNTIME_PACKAGE) {
+        struct aml_package_object *p=v.object;
+        if(count>p->count) rc=AML_NOT_FOUND;
+        for(unsigned i=0;i<count && !rc;++i) {
+            if(p->items[i].type!=AML_INTEGER) rc=AML_TYPE;
+            else out[i]=p->items[i].integer;
+        }
+    } else if(!rc) rc=AML_TYPE;
+    aml_exec_release(&e);
+    if(rc) memset(out,0,count*sizeof(*out));
+    return rc;
 }
 
 int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,
@@ -423,11 +649,17 @@ static int package_read(const struct aml_value *package, unsigned count,
             rc = AML_NOT_FOUND;
             break;
         }
-        rc = aml_term(&e, f, &c, result + (last_only ? 0 : i));
+        struct aml_value *item=result+(last_only ? 0 : i);
+        rc = aml_term(&e, f, &c, item);
+        if(!rc && item->object) {
+            *item=(struct aml_value){.type=AML_UNINITIALIZED};
+            rc=AML_UNSUPPORTED;
+        }
         if(rc)
             break;
     }
     kfree(f);
+    aml_exec_release(&e);
     return rc;
 }
 int aml_package_values(const struct aml_value *package, unsigned count,

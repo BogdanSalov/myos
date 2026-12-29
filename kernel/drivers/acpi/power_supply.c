@@ -62,9 +62,13 @@ static int find_supply(const char *path, void *ctx) {
     return AML_OK;
 }
 
-static uint32_t number(const struct aml_value *v) {
-    return v->type == AML_INTEGER && v->integer < MX_POWER_UNKNOWN ?
-           (uint32_t)v->integer : MX_POWER_UNKNOWN;
+static uint32_t number(uint64_t v) {
+    return v < MX_POWER_UNKNOWN ? (uint32_t)v : MX_POWER_UNKNOWN;
+}
+static int read_package(const char *device,const char *name,unsigned count,uint64_t *out) {
+    char path[AML_NAME_MAX];
+    int rc=aml_child_path(device,name,path);
+    return rc ? rc : aml_evaluate_integer_package(path,NULL,0,&io,count,out);
 }
 
 static void unknown(mx_power_supply_record_t *r) {
@@ -98,27 +102,24 @@ static void update_supply(mx_power_supply_record_t *r) {
             r->flags |= MX_POWER_STALE;
         return;
     }
-    struct aml_value values[9];
-    int extended = !acpi_device_eval(r->path,"_BIX",&io,&v) && v.type == AML_PACKAGE;
-    if(extended || (!acpi_device_eval(r->path,"_BIF",&io,&v) && v.type == AML_PACKAGE)) {
-        unsigned first = extended ? 1 : 0;
-        if(!aml_package_values(&v,extended ? 9 : 3,&io,values)) {
-            r->unit = number(&values[first]);
-            if(r->unit > 1) r->unit = MX_POWER_UNKNOWN;
-            r->design_capacity = number(&values[first+1]);
-            r->full_capacity = number(&values[first+2]);
-            if(extended) r->cycles = number(&values[8]);
-        }
+    uint64_t values[9];
+    int extended = !read_package(r->path,"_BIX",9,values);
+    if(extended || !read_package(r->path,"_BIF",3,values)) {
+        unsigned first=extended ? 1 : 0;
+        r->unit=number(values[first]);
+        if(r->unit>1) r->unit=MX_POWER_UNKNOWN;
+        r->design_capacity=number(values[first+1]);
+        r->full_capacity=number(values[first+2]);
+        if(extended) r->cycles=number(values[8]);
     }
-    if(acpi_device_eval(r->path,"_BST",&io,&v) || v.type != AML_PACKAGE ||
-       aml_package_values(&v,4,&io,values)) {
+    if(read_package(r->path,"_BST",4,values)) {
         r->flags |= MX_POWER_STALE;
         return;
     }
-    uint32_t state = number(&values[0]);
-    r->rate = number(&values[1]);
-    r->remaining = number(&values[2]);
-    r->voltage_mv = number(&values[3]);
+    uint32_t state=number(values[0]);
+    r->rate = number(values[1]);
+    r->remaining = number(values[2]);
+    r->voltage_mv = number(values[3]);
     if(state == MX_POWER_UNKNOWN) {
         r->flags |= MX_POWER_STALE;
         return;

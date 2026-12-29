@@ -8,6 +8,7 @@ on:
       - drivers/amd-gpu-bootstrap
       - drivers/amd-vram-sdma
       - acpi/aml-interpreter
+      - fix/aml-firmware-compat
   workflow_dispatch:
 
 permissions:
