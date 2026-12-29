@@ -202,7 +202,9 @@ static void test_runtime_packages(void) {
     aml_reset(2);
     assert(aml_load(code,sizeof(code))==AML_OK);
     unsigned before=allocations;
-    assert(aml_evaluate_integer_package("\\WRAP",&arg,1,NULL,4,out)==AML_OK);
+    int rc=aml_evaluate_integer_package("\\WRAP",&arg,1,NULL,4,out);
+    if(rc) fprintf(stderr,"nested package evaluation returned %d\n",rc);
+    assert(rc==AML_OK);
     assert(out[0]==0 && out[1]==42 && out[2]==42 && out[3]==1);
     assert(allocations==before);
     assert(aml_evaluate("\\PKG0",&arg,1,&v)==AML_UNSUPPORTED);

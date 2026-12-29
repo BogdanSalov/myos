@@ -5,7 +5,7 @@ static int run(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
                unsigned loops, enum flow *flow, struct aml_value *v);
 
 static int enter(struct aml_exec *e) {
-    if(e->depth >= AML_DEPTH || !e->budget)
+    if(e->depth >= AML_EXEC_DEPTH || !e->budget)
         return AML_LIMIT;
     ++e->depth;
     --e->budget;
@@ -140,11 +140,21 @@ static int term_inner(struct aml_exec *e, struct aml_frame *f,
         if((rc = resolve_alias(&n)))
             return rc;
         unsigned nargs = n->kind == AML_METHOD ? n->flags & 7 : 0;
-        struct aml_value args[7];
-        for(unsigned i = 0; i < nargs; ++i)
-            if((rc = aml_term(e, f, c, &args[i])))
+        struct aml_value *args=NULL;
+        if(nargs) {
+            args=kmalloc(nargs*sizeof(*args));
+            if(!args) return AML_NO_MEMORY;
+        }
+        for(unsigned i=0;i<nargs;++i) {
+            rc=aml_term(e,f,c,&args[i]);
+            if(rc) {
+                kfree(args);
                 return rc;
-        return aml_eval_node(e, n, args, nargs, v);
+            }
+        }
+        rc=aml_eval_node(e,n,args,nargs,v);
+        if(args) kfree(args);
+        return rc;
     }
     if(op==0x08) { /* Method-local Name; simple NameSeg only. */
         if(c->end-c->p<4 || f->named_count>=AML_LOCAL_NAMES)

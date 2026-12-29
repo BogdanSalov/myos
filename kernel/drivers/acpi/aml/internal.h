@@ -7,6 +7,9 @@
 #define AML_PATH AML_NAME_MAX
 #define AML_NODES 8192
 #define AML_DEPTH 8
+/* Independent execution nesting budget; frames and method argument arrays
+ * live in the heap. Definition parsing retains the smaller nesting bound. */
+#define AML_EXEC_DEPTH 24
 #define AML_BUDGET 10000
 struct aml_cursor { const uint8_t *p, *end; };
 enum aml_kind { AML_SCOPE, AML_DATA, AML_METHOD, AML_ALIAS, AML_OPAQUE, AML_REGION, AML_FIELD, AML_DEVICE };
