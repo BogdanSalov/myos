@@ -155,9 +155,14 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
     for(int y = y0; y < y1; y++) {
         uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
         for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
-            int sx, sy;
-            scene_sample_nearest(w, n, x, y, &sx, &sy);
-            uint32_t a = src[(size_t)sy*w->w+sx];
+            uint32_t a;
+            if(w->filter == GUI_FILTER_LINEAR)
+                a = scene_sample_linear(w, n, x, y);
+            else {
+                int sx, sy;
+                scene_sample_nearest(w, n, x, y, &sx, &sy);
+                a = src[(size_t)sy*w->w+sx];
+            }
             unsigned alpha = (w->flags & GUI_FLAG_ARGB) ? ((a>>24)*opacity+127)/255 : opacity;
             if(!alpha) continue;
             uint32_t rgb = a & 0xffffff;

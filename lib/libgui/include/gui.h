@@ -236,6 +236,11 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_FEATURE_VIEWPORT 32
 #define GUI_VIEWPORT 55       /* child only; x,y,w,h source crop; all zero resets */
 #define GUI_VIEWPORT_READY 56
+#define GUI_FEATURE_SURFACE_FILTER 64
+#define GUI_SURFACE_FILTER 57 /* child only; value = GUI_FILTER_* */
+#define GUI_SURFACE_FILTER_READY 58
+#define GUI_FILTER_NEAREST 0
+#define GUI_FILTER_LINEAR 1
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -340,6 +345,8 @@ int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count)
  * scene destination extent scales the crop; zero extent uses crop size.
  * A later buffer too small for the crop resets it. Immediate, acknowledged. */
 int gui_set_viewport(gui_window_t *win, const gui_rect_t *source);
+/* Opt-in bilinear sampling of a visual subsurface; nearest is default. */
+int gui_set_surface_filter(gui_window_t *win, int filter);
 /* Subscribe to explicit release events, delivered by gui_event().
  * The default libgui drawing/canvas API still paces drawing with GUI_FRAME. */
 int gui_enable_buffer_release(gui_window_t *win);

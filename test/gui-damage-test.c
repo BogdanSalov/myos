@@ -225,6 +225,13 @@ static int viewport_scene(void) {
        (front[23*W+23]&0xffffff)!=pixels[4][10]) return __LINE__;
     damage_contents(7,(gui_rect_t){0,0,1,1});
     if(damage_pending()) return __LINE__;
+    /* Same-sized source movement must invalidate cached sampling geometry. */
+    m.x=0;
+    if(request_viewport(&clients[0],&m)) return __LINE__;
+    render_compose();
+    if((front[22*W+22]&0xffffff)!=pixels[4][4]) return __LINE__;
+    m.x=1;
+    if(request_viewport(&clients[0],&m) || !matches_full()) return __LINE__;
     w->dst_w=w->dst_h=4; w->transform=GUI_TRANSFORM_90;
     damage_all(); render_compose();
     if((front[22*W+22]&0xffffff)!=pixels[4][9] ||
@@ -242,6 +249,45 @@ static int viewport_scene(void) {
     gui_msg_t tx={.type=GUI_SCENE_APPLY,.code=1};
     tx.scene_changes[0]=(gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_BUFFER,.slot=1,.serial=1};
     if(request_scene_apply(&clients[0],&tx) || w->viewport.w || !matches_full()) return __LINE__;
+    policy_remove(6); damage_all(); render_compose();
+    return 0;
+}
+
+static int linear_scene(void) {
+    add(6,GUI_ROLE_WINDOW,20,20,16,16,pixels[3]);
+    desk.win[6].flags=GUI_FLAG_NODECOR;
+    for(int i=0;i<256;i++) pixels[3][i]=0;
+    add(7,GUI_ROLE_SUBSURFACE,2,2,2,1,pixels[4]);
+    window_t *w=&desk.win[7];
+    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    clients[0].windows=2;
+    w->flags=GUI_FLAG_ARGB;
+    w->dst_w=3; w->dst_h=1;
+    pixels[4][0]=0xffff0000; pixels[4][1]=0x000000ff;
+    gui_msg_t m={.type=GUI_SURFACE_FILTER,.win=w->id,.value=GUI_FILTER_LINEAR};
+    if(request_surface_filter(&clients[1],&m)!=ENOENT ||
+       request_surface_filter(&clients[0],&m)) return __LINE__;
+    input.x=W-20; input.y=H-20;
+    damage_all(); render_compose();
+    if((front[22*W+22]&0xffffff)!=0xff0000 ||
+       (front[22*W+23]&0xffffff)!=0x800000 ||
+       (front[22*W+24]&0xffffff)!=0) return __LINE__;
+    w->opaque_region_count=1;
+    w->opaque_regions[0]=(gui_rect_t){0,0,1,1};
+    scene_node_t nodes[MAX_WINDOWS]; int count=scene_collect(nodes);
+    for(int i=0;i<count;i++) if(nodes[i].index==7 && nodes[i].cover_count) return __LINE__;
+    pixels[4][1]=0xff0000ff;
+    damage_contents(7,(gui_rect_t){1,0,1,1});
+    if(!damage_pending() || !matches_full() ||
+       (front[22*W+23]&0xffffff)!=0x800080) return __LINE__;
+    w->transform=GUI_TRANSFORM_90; w->dst_w=1; w->dst_h=3;
+    damage_all(); render_compose();
+    if((front[23*W+22]&0xffffff)!=0x800080) return __LINE__;
+    m.value=9;
+    if(request_surface_filter(&clients[0],&m)!=EINVAL || w->filter!=GUI_FILTER_LINEAR)
+        return __LINE__;
+    m.value=GUI_FILTER_NEAREST;
+    if(request_surface_filter(&clients[0],&m) || !matches_full()) return __LINE__;
     policy_remove(6); damage_all(); render_compose();
     return 0;
 }
@@ -631,6 +677,8 @@ int main(void) {
     if(region) { fprintf(stderr,"surface regions failed at line %d\n",region); return 1; }
     int viewport=viewport_scene();
     if(viewport) { fprintf(stderr,"viewport failed at line %d\n",viewport); return 1; }
+    int linear=linear_scene();
+    if(linear) { fprintf(stderr,"linear sampling failed at line %d\n",linear); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

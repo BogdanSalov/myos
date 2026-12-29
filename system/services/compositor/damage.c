@@ -70,7 +70,16 @@ void damage_window(const window_t *w) {
 static void damage_child(const window_t *w, gui_rect_t r) {
     scene_node_t n;
     span_t s;
-    if(child_node(w, &n) && scene_map_rect(w, &n, r, &s))
+    if(!child_node(w, &n)) return;
+    if(w->filter == GUI_FILTER_LINEAR) {
+        /* A sample depends on neighboring source pixels. Until a filter-aware
+         * damage mapper exists, conservatively redraw the visible child.
+         * Pixels outside the source crop never contribute (edge clamping). */
+        gui_rect_t src=n.source;
+        if(r.w>0 && r.h>0 && r.x<src.x+src.w && r.y<src.y+src.h &&
+           (int64_t)r.x+r.w>src.x && (int64_t)r.y+r.h>src.y)
+            damage_rect(n.x,n.y,n.w,n.h);
+    } else if(scene_map_rect(w, &n, r, &s))
         add(s.x0, s.y0, s.x1, s.y1);
 }
 

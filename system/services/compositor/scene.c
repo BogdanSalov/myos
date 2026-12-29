@@ -120,6 +120,8 @@ static int same_place(const scene_node_t *a, const scene_node_t *b) {
            a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
            a->origin_x == b->origin_x && a->origin_y == b->origin_y &&
            a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque &&
+           a->source.x == b->source.x && a->source.y == b->source.y &&
+           a->source.w == b->source.w && a->source.h == b->source.h &&
            a->cover_count == b->cover_count &&
            !memcmp(a->cover,b->cover,(size_t)a->cover_count*sizeof(a->cover[0]));
 }

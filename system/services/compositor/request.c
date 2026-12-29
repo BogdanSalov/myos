@@ -508,7 +508,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -526,6 +526,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             break;
         case GUI_VIEWPORT:
             err = request_viewport(c, m);
+            break;
+        case GUI_SURFACE_FILTER:
+            err = request_surface_filter(c, m);
             break;
         case GUI_ACK_CONFIGURE:
             err = request_ack_configure(c, m);

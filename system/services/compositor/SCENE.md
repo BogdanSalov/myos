@@ -130,3 +130,13 @@ and scale the cropped image. Reset restores the whole buffer. A later buffer
 that cannot contain the crop automatically resets it. Damage and opaque hints
 are intersected with the crop and mapped through the same geometry. Changes
 invalidate old and new subtree bounds. Root geometry and input are unchanged.
+
+## Surface sampling
+GUI_FEATURE_SURFACE_FILTER adds an opt-in nearest/linear choice for visual
+subsurfaces. Linear sampling uses fixed-point pixel centers, edge clamping
+inside the source crop and alpha-weighted interpolation, avoiding color bleed
+from fully transparent pixels. The existing opaque identity-copy fast path
+is preserved. For linear filtering, damage within the crop conservatively
+invalidates the visible child, and partial opaque hints are ignored (entire
+XRGB opaque surfaces remain eligible for culling). The default is nearest,
+so existing clients retain their rendering and damage behavior.

@@ -620,6 +620,16 @@ int gui_set_viewport(gui_window_t *win, const gui_rect_t *source) {
            wait_answer(&m, GUI_VIEWPORT, GUI_VIEWPORT_READY)<0 ? -1 : 0;
 }
 
+int gui_set_surface_filter(gui_window_t *win, int filter) {
+    if(!win || (filter!=GUI_FILTER_NEAREST && filter!=GUI_FILTER_LINEAR)) {
+        errno=EINVAL; return -1;
+    }
+    if(!(features & GUI_FEATURE_SURFACE_FILTER)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m={.type=GUI_SURFACE_FILTER,.win=win->id,.value=filter};
+    return send_msg(&m,MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m,GUI_SURFACE_FILTER,GUI_SURFACE_FILTER_READY)<0 ? -1 : 0;
+}
+
 int gui_enable_buffer_release(gui_window_t *win) {
     if(!win) { errno=EINVAL; return -1; }
     if(!(features & GUI_FEATURE_BUFFER_RELEASE)) { errno=ENOTSUP; return -1; }

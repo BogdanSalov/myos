@@ -70,7 +70,7 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
     *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
         .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
         .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w), .source=source};
-    if(!n->opaque && (!w->opacity_set || w->opacity == 255))
+    if(!n->opaque && w->filter != GUI_FILTER_LINEAR && (!w->opacity_set || w->opacity == 255))
         for(int k=0; k<w->opaque_region_count; k++) {
             span_t rect;
             if(scene_map_rect(w, n, w->opaque_regions[k], &rect))

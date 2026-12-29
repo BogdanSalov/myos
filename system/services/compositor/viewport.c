@@ -19,3 +19,18 @@ int request_viewport(client_t *c, const gui_msg_t *m) {
     window_send(w,&answer);
     return 0;
 }
+
+int request_surface_filter(client_t *c, const gui_msg_t *m) {
+    int i=window_find_of(c,m->win);
+    if(i<0) return ENOENT;
+    window_t *w=&desk.win[i];
+    if(w->role!=GUI_ROLE_SUBSURFACE) return EPERM;
+    if(m->value!=GUI_FILTER_NEAREST && m->value!=GUI_FILTER_LINEAR) return EINVAL;
+    if(w->filter!=m->value) {
+        w->filter=m->value;
+        damage_window(w);
+    }
+    gui_msg_t answer={.type=GUI_SURFACE_FILTER_READY};
+    window_send(w,&answer);
+    return 0;
+}
