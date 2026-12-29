@@ -5,7 +5,7 @@
  * grant ownership to any VRAM range; hence reserve refuses by default. */
 int amd_tmr_reserve(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || g->gart.frozen || g->tmr.reserved ||
-       !g->vram.available || !g->gmc.valid || !g->vram.capacity)
+       !g->tmr_owner_verified || !g->vram.available || !g->gmc.valid || !g->vram.capacity)
         return -1;
     uint64_t off;
     if(amd_vram_alloc(&g->vram,AMD_PSP_TMR_BYTES,AMD_PSP_TMR_BYTES,&off)<0)

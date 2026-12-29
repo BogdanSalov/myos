@@ -115,6 +115,13 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_hex(p, "psp_last_status", gpu->psp_queue.last_status);
     prop_text(p, "psp_command_result", "%s", amd_hw_status_name(gpu->psp_command_result));
     prop_flag(p, "tmr_owner_verified", gpu->tmr_owner_verified);
+    prop_text(p,"tmr_owner_status","%s",amd_tmr_owner_name(gpu->tmr_owner_status));
+    if(gpu->tmr.reserved){
+        prop_hex(p,"tmr_offset",gpu->tmr.offset);
+        prop_hex(p,"tmr_gpu_va",gpu->tmr.va);
+        prop_hex(p,"tmr_physical",gpu->tmr.pa);
+        prop_number(p,"tmr_bytes",gpu->tmr.bytes);
+    }
     prop_flag(p, "tmr_reserved", gpu->tmr.reserved);
     prop_flag(p, "tmr_active", gpu->tmr.active);
     prop_text(p, "tmr_result", "%s", amd_hw_status_name(gpu->tmr_result));

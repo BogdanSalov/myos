@@ -9,7 +9,8 @@ enum {
     RDR = 5,
     FRAMEBUFFER = 10,
     VELDAN_RSDP = 0x80005641,
-    MYOS_ARGUMENTS = 0x80004d59
+    MYOS_ARGUMENTS = 0x80004d59,
+    MYOS_GPU_TMR = 0x80004d54
 };
 
 static uint16_t le16(const uint8_t *p) {
@@ -146,6 +147,20 @@ int ubs_parse(const void *root, boot_info_t *info) {
                 return 0;
             memcpy(info->rsdp, record + 24, 36);
             info->has_rsdp = 1;
+        } else if(type == MYOS_GPU_TMR) {
+            /* Optional vendor record v1, exact 64-byte wire format.
+             * Only a producer with device-specific ownership knowledge
+             * may emit it; bundled UEFI producer intentionally does not. */
+            if(flags || info->gpu_tmr.valid || size != 64 ||
+               le32(record+28)!=3 || le64(record+56))
+                return 0;
+            uint64_t off=le64(record+32),pa=le64(record+40),n=le64(record+48);
+            if(n!=0x400000ULL || ((off|pa)&(n-1)) || !pa ||
+               off>~(uint64_t)0-n || pa>~(uint64_t)0-n)
+                return 0;
+            info->gpu_tmr=(boot_gpu_tmr_t){.segment=le16(record+24),
+                .bus=record[26],.devfn=record[27],.offset=off,
+                .physical=pa,.size=n,.valid=1};
         } else if(type == MYOS_ARGUMENTS) {
             if(have_args || size - RECORD_SIZE >= sizeof(info->cmdline))
                 return 0;
@@ -169,6 +184,13 @@ int ubs_parse(const void *root, boot_info_t *info) {
     }
     if(offset != total || required != 0x5e || !info->ram_count)
         return 0;
+    if(info->gpu_tmr.valid) {
+        const boot_gpu_tmr_t *t=&info->gpu_tmr;
+        for(unsigned i=0;i<info->ram_count;i++) {
+            const ram_range_t *r=&info->ram[i];
+            if(t->physical<r->base+r->size && r->base<t->physical+t->size)return 0;
+        }
+    }
     if(fb) {
         for(offset = ROOT_SIZE; offset < total;) {
             const uint8_t *record = bytes + offset;
