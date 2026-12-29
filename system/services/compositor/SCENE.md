@@ -51,3 +51,11 @@ the shell, 16 per ordinary connection). Slot indices remain stable; only
 creation may relocate the array, before taking window pointers. IDs skip zero
 and live IDs on wraparound. The paint-order and scene scratch arrays keep a
 bounded hard ceiling. The connection count and wire format are unchanged.
+
+## Scene topology
+Scene collection now builds ordered child lists and root layer lists once per
+snapshot rather than scanning the entire window order for every child. The
+snapshot is separate from the occlusion cache. Geometry and input semantics
+are unchanged; this is not yet a general-purpose persistent node graph.
+Occlusion spans have a 65,536-entry budget; on exhaustion rendering uses the
+existing uncullled fallback instead of allocating unbounded scratch memory.

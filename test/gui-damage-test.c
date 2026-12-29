@@ -329,6 +329,29 @@ static int output_lifecycle(void) {
     return 0;
 }
 
+static int tree_order(void) {
+    /* Insertion order interleaves roots and descendants. Paint order must
+     * keep the entire subtree between its root and the next root. */
+    add(0, GUI_ROLE_WINDOW, 10, 10, 20, 20, pixels[0]);
+    add(1, GUI_ROLE_WINDOW, 15, 15, 20, 20, pixels[1]);
+    add(2, GUI_ROLE_SUBSURFACE, 2, 2, 15, 15, pixels[2]);
+    desk.win[2].parent = 0;
+    add(3, GUI_ROLE_SUBSURFACE, 5, 5, 10, 10, pixels[3]);
+    desk.win[3].parent = 2;
+    add(4, GUI_ROLE_SUBSURFACE, 18, 18, 10, 10, pixels[4]);
+    desk.win[4].parent = 0;
+    scene_node_t nodes[MAX_WINDOWS];
+    int count = scene_collect(nodes);
+    if(count != 5 || nodes[0].index != 0 || nodes[1].index != 2 ||
+       nodes[2].index != 3 || nodes[3].index != 4 || nodes[4].index != 1 ||
+       nodes[3].w != 2 || nodes[3].h != 2 ||
+       nodes[2].origin_x != 17 || nodes[2].origin_y != 17) return __LINE__;
+    desk.win[2].minimized = 1;
+    if(scene_collect(nodes) != 3 || nodes[1].index != 4) return __LINE__;
+    window_storage_close();
+    return 0;
+}
+
 static int surface_storage(void) {
     if(desk.capacity != INITIAL_WINDOWS) return __LINE__;
     for(int i = 0; i < MAX_WINDOWS; i++) {
@@ -357,6 +380,8 @@ static int surface_storage(void) {
 int main(void) {
     int storage = surface_storage();
     if(storage) { fprintf(stderr,"surface storage failed at line %d\n",storage); return 1; }
+    int topology = tree_order();
+    if(topology) { fprintf(stderr,"scene tree failed at line %d\n",topology); return 1; }
     int out = output_lifecycle();
     if(out) { fprintf(stderr,"output lifecycle failed at line %d\n",out); return 1; }
     int pace = pacing();
