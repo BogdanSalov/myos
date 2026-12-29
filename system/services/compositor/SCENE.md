@@ -165,3 +165,16 @@ destroying a surface discards its timeline. Input and decorations are not
 animated. Damage covers old and new bounds, and hidden sessions do not render
 intermediate frames; on re-enable the timeline catches up. This is a primitive
 for effects, not automatic open/close/minimize animations or GPU timing.
+
+## Retained scene topology
+The independent scene_graph module owns generation-tagged nodes, ordered
+parent/child/sibling links, non-window group nodes, visibility and explicit
+lifetime. It has no dependency on the desktop, protocol or renderer. Layer
+roots are actual group nodes. The desktop adapter binds opaque surface tokens
+and updates graph links on creation, restacking and removal; collection now
+traverses retained links instead of rebuilding adjacency from desk.order.
+Surface geometry, buffer lifetime and input/window policy remain supplied by
+the window adapter for now; no IPC or libgui changes are needed. The graph has
+256 nodes, with current surface policy still limited to 128 windows. Generic
+nodes reject cycles and stale handles, and destruction is leaf-first. Renderer
+snapshots still carry projected geometry and are culled separately.

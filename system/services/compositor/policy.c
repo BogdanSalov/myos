@@ -518,6 +518,7 @@ void policy_remove(int i) {
     for(int b = 0; b < GUI_BUFFERS; b++)
         buffer_unmap(&w->buf[b]);
     window_order_remove(i);
+    scene_window_destroy(i);
     memset(w, 0, sizeof(*w));
     if(focused) {
         desk.focus = -1;

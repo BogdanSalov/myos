@@ -1,52 +1,77 @@
-/* Scene topology and geometry, independent of occlusion and rendering.
- * A snapshot is built in stacking order: each parent owns an ordered child
- * list, while roots belong to the existing compositor layers. */
+/* Window-policy adapter and geometry projection of the retained Scene Graph.
+ * The graph is mutated at lifecycle/stacking changes, never rebuilt during
+ * rendering. Layer groups are real graph nodes, not window objects. */
 #include "compositor.h"
 
-typedef struct {
-    int first[MAX_WINDOWS], last[MAX_WINDOWS], next[MAX_WINDOWS];
-    int root_first[LAYER_COUNT], root_last[LAYER_COUNT];
-} scene_tree_t;
+static scene_graph_t graph;
+static sg_id layers[LAYER_COUNT], bindings[MAX_WINDOWS];
+static int initialized;
+typedef char graph_capacity_check[SG_CAPACITY>=MAX_WINDOWS+LAYER_COUNT ? 1 : -1];
 
-static void append(int *first, int *last, int *next, int i) {
-    if(*last >= 0) next[*last] = i;
-    else *first = i;
-    *last = i;
+static void ensure_graph(void) {
+    if(initialized) return;
+    sg_init(&graph);
+    for(int i=0;i<LAYER_COUNT;i++) layers[i]=sg_create(&graph,SG_GROUP,(uint32_t)i);
+    initialized=1;
 }
-
-static void build_tree(scene_tree_t *tree) {
-    for(int i = 0; i < desk.capacity; i++)
-        tree->first[i] = tree->last[i] = tree->next[i] = -1;
-    for(int i = 0; i < LAYER_COUNT; i++)
-        tree->root_first[i] = tree->root_last[i] = -1;
-    for(int k = 0; k < desk.count; k++) {
-        int i = desk.order[k];
-        const window_t *w = &desk.win[i];
-        if(!w->used) continue;
-        if(w->role == GUI_ROLE_SUBSURFACE) {
-            int p = w->parent;
-            if(p >= 0 && p < desk.capacity && desk.win[p].used)
-                append(&tree->first[p], &tree->last[p], tree->next, i);
-        } else {
-            int layer = window_layer(w->role);
-            if(layer >= 0)
-                append(&tree->root_first[layer], &tree->root_last[layer], tree->next, i);
-        }
+void scene_graph_reset(void) {
+    sg_init(&graph);
+    for(int i=0;i<MAX_WINDOWS;i++) bindings[i]=0;
+    initialized=0;
+}
+static sg_id parent_of(int i) {
+    const window_t *w=&desk.win[i];
+    if(w->role==GUI_ROLE_SUBSURFACE)
+        return w->parent>=0 && w->parent<desk.capacity ? bindings[w->parent] : 0;
+    int layer=window_layer(w->role);
+    return layer>=0 ? layers[layer] : 0;
+}
+void scene_window_attach(int i) {
+    ensure_graph();
+    if(i<0 || i>=desk.capacity || !desk.win[i].used) return;
+    if(!bindings[i]) bindings[i]=sg_create(&graph,SG_SURFACE,(uint32_t)i);
+    sg_id id=bindings[i], parent=parent_of(i), before=0;
+    if(!id) return; /* capacity invariant: one node per live window */
+    if(!parent) { sg_unlink(&graph,id); return; }
+    int pos=window_order_pos(i);
+    if(pos<0) { sg_unlink(&graph,id); return; }
+    for(int k=pos+1;k<desk.count;k++) {
+        int other=desk.order[k];
+        const sg_node_t *n=sg_get(&graph,bindings[other]);
+        if(n && n->parent==parent) { before=n->id; break; }
     }
+    sg_link(&graph,id,parent,before);
 }
-
+void scene_window_detach(int i) {
+    if(i>=0 && i<MAX_WINDOWS && bindings[i]) sg_unlink(&graph,bindings[i]);
+}
+void scene_window_destroy(int i) {
+    if(i<0 || i>=MAX_WINDOWS || !bindings[i]) return;
+    if(!sg_destroy(&graph,bindings[i])) bindings[i]=0;
+}
 int scene_has_children(void) {
-    for(int k = 0; k < desk.count; k++)
-        if(desk.win[desk.order[k]].role == GUI_ROLE_SUBSURFACE)
-            return 1;
+    if(!initialized) return 0;
+    for(unsigned i=0;i<SG_CAPACITY;i++) {
+        const sg_node_t *n=&graph.nodes[i];
+        if(n->id && n->kind==SG_SURFACE && n->first) return 1;
+    }
     return 0;
 }
 
 /* Children use destination-space offsets and clip to all ancestors.
  * Only roots need the full policy visibility test: a child of a collected
  * parent is shown unless it is itself hidden or lacks a committed buffer. */
-static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count,
-                         int i, int layer, const scene_node_t *parent) {
+static void collect_node(sg_id id, scene_node_t *out, int *count,
+                         int layer, const scene_node_t *parent) {
+    const sg_node_t *entry=sg_get(&graph,id);
+    if(!entry || !entry->enabled) return;
+    if(entry->kind==SG_GROUP) {
+        for(sg_id child=entry->first;child;child=sg_get(&graph,child)->next)
+            collect_node(child,out,count,layer,parent);
+        return;
+    }
+    int i=(int)entry->payload;
+    if(i<0 || i>=desk.capacity) return;
     const window_t *w = &desk.win[i];
     if(*count >= MAX_WINDOWS ||
        (parent ? (!w->used || w->minimized || w->dismissed || w->front < 0)
@@ -81,16 +106,15 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
             if(scene_map_rect(w, n, w->opaque_regions[k], &rect))
                 n->cover[n->cover_count++] = rect;
         }
-    for(int child = tree->first[i]; child >= 0; child = tree->next[child])
-        collect_node(tree, out, count, child, layer, n);
+    for(sg_id child=entry->first;child;child=sg_get(&graph,child)->next)
+        collect_node(child,out,count,layer,n);
 }
 
+
 int scene_collect(scene_node_t out[MAX_WINDOWS]) {
-    scene_tree_t tree;
-    build_tree(&tree);
-    int count = 0;
-    for(int layer = 0; layer < LAYER_COUNT; layer++)
-        for(int i = tree.root_first[layer]; i >= 0; i = tree.next[i])
-            collect_node(&tree, out, &count, i, layer, NULL);
+    ensure_graph();
+    int count=0;
+    for(int layer=0;layer<LAYER_COUNT;layer++)
+        collect_node(layers[layer],out,&count,layer,0);
     return count;
 }

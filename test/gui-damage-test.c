@@ -216,7 +216,7 @@ static int viewport_scene(void) {
     desk.win[6].flags=GUI_FLAG_NODECOR;
     add(7,GUI_ROLE_SUBSURFACE,2,2,4,4,pixels[4]);
     window_t *w=&desk.win[7];
-    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    w->parent=6; scene_window_attach(7); w->owner=&clients[0]; desk.win[6].owner=&clients[0];
     clients[0].windows=2;
     for(int i=0;i<16;i++) pixels[4][i]=0x010000u+i;
     input.x=W-20; input.y=H-20;
@@ -262,7 +262,7 @@ static int linear_scene(void) {
     for(int i=0;i<256;i++) pixels[3][i]=0;
     add(7,GUI_ROLE_SUBSURFACE,2,2,2,1,pixels[4]);
     window_t *w=&desk.win[7];
-    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    w->parent=6; scene_window_attach(7); w->owner=&clients[0]; desk.win[6].owner=&clients[0];
     clients[0].windows=2;
     w->flags=GUI_FLAG_ARGB;
     w->dst_w=3; w->dst_h=1;
@@ -301,7 +301,7 @@ static int affine_scene(void) {
     for(int i=0;i<256;i++) pixels[3][i]=0;
     add(7,GUI_ROLE_SUBSURFACE,4,4,2,2,pixels[4]);
     window_t *w=&desk.win[7];
-    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    w->parent=6; scene_window_attach(7); w->owner=&clients[0]; desk.win[6].owner=&clients[0];
     clients[0].windows=2;
     pixels[4][0]=0xff0000; pixels[4][1]=0x00ff00;
     pixels[4][2]=0x0000ff; pixels[4][3]=0xffffff;
@@ -338,7 +338,7 @@ static int animation_scene(void) {
     for(int i=0;i<24*24;i++) pixels[3][i]=0;
     add(7,GUI_ROLE_SUBSURFACE,2,2,2,2,pixels[4]);
     window_t *w=&desk.win[7];
-    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    w->parent=6; scene_window_attach(7); w->owner=&clients[0]; desk.win[6].owner=&clients[0];
     clients[0].windows=2;
     for(int i=0;i<4;i++) pixels[4][i]=0xffffff;
     input.x=W-20; input.y=H-20;
@@ -386,7 +386,7 @@ static int visual_scene(void) {
     desk.win[6].flags = GUI_FLAG_NODECOR | GUI_FLAG_ARGB;
     for(int k=0; k<64; k++) pixels[3][k] = 0x80ff0000;
     add(7, GUI_ROLE_SUBSURFACE, 1, 1, 2, 2, pixels[4]);
-    desk.win[7].parent = 6;
+    desk.win[7].parent = 6; scene_window_attach(7);
     desk.win[7].dst_w = desk.win[7].dst_h = 4;
     desk.win[7].transform = GUI_TRANSFORM_90;
     pixels[4][0]=0xff0000; pixels[4][1]=0x00ff00;
@@ -647,23 +647,49 @@ static int buffer_budget(void) {
     return 0;
 }
 
+static int graph_topology(void) {
+    scene_graph_t g; sg_init(&g);
+    sg_id root=sg_create(&g,SG_GROUP,0), group=sg_create(&g,SG_GROUP,1);
+    sg_id a=sg_create(&g,SG_SURFACE,1000), b=sg_create(&g,SG_SURFACE,2000);
+    if(!root || !group || !a || !b || sg_link(&g,group,root,0) ||
+       sg_link(&g,a,group,0) || sg_link(&g,b,group,a) ||
+       sg_get(&g,group)->first!=b || sg_get(&g,b)->next!=a ||
+       sg_get(&g,a)->prev!=b || sg_link(&g,root,a,0)!=-1 ||
+       sg_destroy(&g,group)!=-1) return __LINE__;
+    if(sg_link(&g,a,root,0) || sg_get(&g,group)->last!=b ||
+       sg_enable(&g,group,0) || sg_get(&g,group)->enabled ||
+       sg_destroy(&g,b) || sg_get(&g,b)) return __LINE__;
+    sg_id replacement=sg_create(&g,SG_SURFACE,3000);
+    if(!replacement || replacement==b || sg_get(&g,b) ||
+       sg_link(&g,replacement,group,0) || sg_unlink(&g,group) ||
+       sg_get(&g,group)->parent || sg_get(&g,replacement)->parent!=group)
+        return __LINE__;
+    if(sg_destroy(&g,replacement) || sg_destroy(&g,group) ||
+       sg_destroy(&g,a) || sg_destroy(&g,root) || g.count) return __LINE__;
+    return 0;
+}
+
 static int tree_order(void) {
     /* Insertion order interleaves roots and descendants. Paint order must
      * keep the entire subtree between its root and the next root. */
     add(0, GUI_ROLE_WINDOW, 10, 10, 20, 20, pixels[0]);
     add(1, GUI_ROLE_WINDOW, 15, 15, 20, 20, pixels[1]);
     add(2, GUI_ROLE_SUBSURFACE, 2, 2, 15, 15, pixels[2]);
-    desk.win[2].parent = 0;
+    desk.win[2].parent = 0; scene_window_attach(2);
     add(3, GUI_ROLE_SUBSURFACE, 5, 5, 10, 10, pixels[3]);
-    desk.win[3].parent = 2;
+    desk.win[3].parent = 2; scene_window_attach(3);
     add(4, GUI_ROLE_SUBSURFACE, 18, 18, 10, 10, pixels[4]);
-    desk.win[4].parent = 0;
+    desk.win[4].parent = 0; scene_window_attach(4);
     scene_node_t nodes[MAX_WINDOWS];
     int count = scene_collect(nodes);
     if(count != 5 || nodes[0].index != 0 || nodes[1].index != 2 ||
        nodes[2].index != 3 || nodes[3].index != 4 || nodes[4].index != 1 ||
        nodes[3].w != 2 || nodes[3].h != 2 ||
        nodes[2].origin_x != 17 || nodes[2].origin_y != 17) return __LINE__;
+    window_order_remove(0); window_order_append(0);
+    if(scene_collect(nodes)!=5 || nodes[0].index!=1 || nodes[1].index!=0 ||
+       nodes[2].index!=2 || nodes[3].index!=3 || nodes[4].index!=4) return __LINE__;
+    window_order_place(0,0);
     desk.win[2].minimized = 1;
     if(scene_collect(nodes) != 3 || nodes[1].index != 4) return __LINE__;
     window_storage_close();
@@ -721,6 +747,8 @@ static int client_storage(void) {
 }
 
 int main(void) {
+    int graph=graph_topology();
+    if(graph) { fprintf(stderr,"graph topology failed at line %d\n",graph); return 1; }
     int storage_clients=client_storage();
     if(storage_clients) { fprintf(stderr,"client storage failed at line %d\n",storage_clients); return 1; }
     int storage = surface_storage();
@@ -778,7 +806,7 @@ int main(void) {
     if(desk.win[0].y > H - 20 || desk.win[0].x > W - 48) return __LINE__;
     for(int i = 3; i < WINDOWS; i++)
         add(i, i == 3 ? GUI_ROLE_POPUP : GUI_ROLE_WINDOW, 30 * i, 20 * i, 60 + 20 * i, 50, pixels[i]);
-    desk.win[3].parent = 0;
+    desk.win[3].parent = 0; scene_window_attach(3);
     damage_all();
     render_compose();
     int step = random_steps(3000);

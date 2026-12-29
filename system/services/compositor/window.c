@@ -31,6 +31,7 @@ int window_alloc(void) {
 }
 
 void window_storage_close(void) {
+    scene_graph_reset();
     if(desk.win != initial_windows) free(desk.win);
     memset(initial_windows, 0, sizeof(initial_windows));
     desk = (desk_t){ .win = initial_windows, .capacity = INITIAL_WINDOWS,
@@ -280,6 +281,7 @@ int window_order_pos(int i) {
 
 void window_order_append(int i) {
     desk.order[desk.count++] = i;
+    scene_window_attach(i);
 }
 
 void window_order_remove(int i) {
@@ -288,6 +290,8 @@ void window_order_remove(int i) {
         return;
     memmove(&desk.order[k], &desk.order[k + 1], (desk.count - k - 1) * sizeof(desk.order[0]));
     desk.count--;
+    scene_window_detach(i);
+    if(!desk.win[i].used) scene_window_destroy(i);
 }
 
 void window_order_place(int i, int pos) {
@@ -295,4 +299,5 @@ void window_order_place(int i, int pos) {
     memmove(&desk.order[pos + 1], &desk.order[pos], (desk.count - pos) * sizeof(desk.order[0]));
     desk.order[pos] = i;
     desk.count++;
+    scene_window_attach(i);
 }
