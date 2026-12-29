@@ -117,7 +117,6 @@ static gui_panel_t top_panel, tools_panel, sidebar_panel;
 static gui_status_bar_t status_bar;
 static gui_label_t path_label;
 static gui_file_view_t file_view;
-#define files (file_view.list)
 static gui_list_view_t places_view;
 static gui_files_place_t places[GUI_FILES_PLACES];
 static int place_count;
@@ -317,7 +316,7 @@ static void place_widgets(void) {
         GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 30)});
     gui_widget_place(&places_view.widget, (gui_place_t){
         GUI_START(0), GUI_START(TOP_H + TOOLBAR_H + 4), GUI_START(PLACES_W - 1), GUI_END(-FOOTER_H)});
-    gui_widget_place(&files.widget, (gui_place_t){
+    gui_widget_place(&file_view.list.widget, (gui_place_t){
         GUI_START(PLACES_W), GUI_START(LIST_TOP), GUI_END(0), GUI_END(-FOOTER_H)});
 }
 
@@ -786,7 +785,7 @@ static void drag_file(int index) {
         return;
     last_click_row = -1;
     gui_drag_label(&label, entries[index].name, strlen(entries[index].name));
-    if(gui_widget_drag_files(&files.widget, drag.path, strlen(drag.path) + 1, &label,
+    if(gui_widget_drag_files(&file_view.list.widget, drag.path, strlen(drag.path) + 1, &label,
                              GUI_DRAG_LABEL_X, GUI_DRAG_LABEL_Y) < 0)
         drag.path[0] = 0;
     gui_buffer_free(&label);
@@ -1423,7 +1422,7 @@ static int open_menu(int x, int y, int on_entry) {
 /* A right click on an entry selects it first. */
 static int files_menu(gui_widget_t *widget, int x, int y) {
     (void)widget;
-    int index = gui_list_view_row_at(&files, x, y);
+    int index = gui_list_view_row_at(&file_view.list, x, y);
     if(index>=0 && !marked[index]) { mark_one(index); last_click_row=-1; selection_status(); }
     return open_menu(x, y, index >= 0);
 }
@@ -1439,7 +1438,7 @@ static int menu_key(const gui_event_t *ev) {
        (ev->code != KC_COMPOSE && !(ev->code == KC_F10 && (ev->mods & INPUT_MOD_SHIFT))))
         return 0;
     keep_selection_visible();
-    gui_rect_t r = gui_widget_window_bounds(&files.widget);
+    gui_rect_t r = gui_widget_window_bounds(&file_view.list.widget);
     return open_menu(r.x + 42, r.y + (selected - scroll_offset + 1) * ROW_H, 1);
 }
 
@@ -1553,12 +1552,12 @@ int main(int argc, char **argv) {
     gui_file_view_init(&file_view,ROW_H,SIZE_COL_W,file_entry,select_file,NULL);
     file_view.show_directory_size=1;
     gui_widget_attach(&widgets.root,&file_view.header);
-    files.inset = 6;
-    files.selection = C_HOVER;
-    files.stripe = C_BG;
-    files.scrollbar = 1;
-    files.track = C_PANEL2;
-    files.thumb = C_ACCENT;
+    file_view.list.inset = 6;
+    file_view.list.selection = C_HOVER;
+    file_view.list.stripe = C_BG;
+    file_view.list.scrollbar = 1;
+    file_view.list.track = C_PANEL2;
+    file_view.list.thumb = C_ACCENT;
     gui_list_view_init(&places_view, ROW_H, draw_place_row, open_place);
     places_view.inset = 4;
     places_view.selection = C_HOVER;
@@ -1570,12 +1569,12 @@ int main(int argc, char **argv) {
     gui_files_watch_mounts(news, NEWS_MOUNTS);
     read_places();
     gui_widget_attach(&widgets.root, &path_label.widget);
-    gui_widget_attach(&widgets.root, &files.widget);
-    files.widget.context_menu = files_menu;
-    files.drag_row = drag_file;
-    files.is_selected=marked_row;
-    files.select_modified=choose_modified;
-    files.widget.drag = places_view.widget.drag = list_drag;
+    gui_widget_attach(&widgets.root, &file_view.list.widget);
+    file_view.list.widget.context_menu = files_menu;
+    file_view.list.drag_row = drag_file;
+    file_view.list.is_selected=marked_row;
+    file_view.list.select_modified=choose_modified;
+    file_view.list.widget.drag = places_view.widget.drag = list_drag;
     widgets.root.context_menu = window_menu;
     place_widgets();
 
@@ -1656,7 +1655,7 @@ int main(int argc, char **argv) {
     gui_widget_detach(&menubar.widget);
     gui_widget_detach(&toolbar.widget);
     gui_widget_detach(&places_view.widget);
-    gui_widget_detach(&files.widget);
+    gui_widget_detach(&file_view.list.widget);
     gui_widget_detach(&path_label.widget);
     gui_widget_detach(&status_bar.widget);
     gui_widget_detach(&file_view.header);
