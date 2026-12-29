@@ -131,7 +131,7 @@ static void paint(gui_window_t *win, gui_renderer_t *r) {
             continue;
         }
         if(i == menu.hover)
-            gui_render_fill(r, (gui_rect_t){3, it->y, w - 6, it->h}, C_HOVER);
+            gui_render_rounded_fill(r, (gui_rect_t){3, it->y, w - 6, it->h}, 4, C_HOVER);
         int disabled = it->flags & GUI_MENU_DISABLED;
         int ty = it->y + (it->h - 12) / 2;
         if(it->flags & GUI_MENU_CHECKED)

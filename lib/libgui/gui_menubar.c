@@ -58,9 +58,9 @@ static void paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigne
     for(int i = 0; i < bar->count; i++) {
         gui_rect_t t = title_rect(bar, i);
         if(i == bar->open)
-            gui_render_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, bar->highlight);
+            gui_render_rounded_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, 4, bar->highlight);
         else if(i == bar->hot)
-            gui_render_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, bar->hover);
+            gui_render_rounded_fill(r, (gui_rect_t){t.x, t.y + 2, t.w, t.h - 3}, 4, bar->hover);
         gui_menu_draw_label(r, t.x + TITLE_PAD, t.y + (t.h - 12) / 2 - 1,
                             t.w - 2 * TITLE_PAD, bar->menus[i].title, bar->foreground);
     }

@@ -6,7 +6,8 @@
 
 static void combo_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
     gui_combo_t *s = (gui_combo_t *)widget;
-    gui_render_fill(r, b, s->background);
+    gui_render_rounded_box(r, b, 6, s->background,
+        !s->disabled && (state & (GUI_WIDGET_FOCUSED | GUI_WIDGET_HOVERED)) ? s->focus : s->border);
     uint32_t fg = s->disabled ? 0x78879A : s->foreground;
     if(s->selected >= 0 && b.w > 28)
         gui_render_text(r, b.x + 6, b.y + (b.h - 16) / 2, b.w - 28,
@@ -15,8 +16,6 @@ static void combo_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, u
         for(int i = 0; i < 4; i++)
             gui_render_fill(r, (gui_rect_t){b.x + b.w - 14 + i, b.y + b.h / 2 - 2 + i,
                                            7 - 2 * i, 1}, fg);
-    gui_render_outline(r, b, !s->disabled && (state & (GUI_WIDGET_FOCUSED | GUI_WIDGET_HOVERED))
-                       ? s->focus : s->border);
 }
 
 void gui_combo_set(gui_combo_t *s, int index) {

@@ -53,8 +53,8 @@ static void header_paint(gui_widget_t *w, gui_renderer_t *r, gui_rect_t b, unsig
     gui_accordion_section_t *s = from_header(w);
     gui_accordion_t *a = owner(s);
     if(!a) return;
-    gui_render_fill(r, b, state & GUI_WIDGET_PRESSED ? a->highlight : a->background);
-    gui_render_outline(r, b, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED) ? a->highlight : a->border);
+    gui_render_rounded_box(r, b, 5, a->background,
+        state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED | GUI_WIDGET_PRESSED) ? a->highlight : a->border);
     if(b.w > 12)
         gui_render_text(r, b.x + 5, b.y + (b.h - 16) / 2, 10, s->expanded ? "-" : "+", a->foreground, 1);
     if(b.w > 26)

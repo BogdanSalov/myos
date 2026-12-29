@@ -209,7 +209,7 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         if(rclip.w <= 0) continue;
         renderer->clip = rclip;
         if(t->selection_model ? gui_selection_contains(t->selection_model, gui_model_id(t->model, index)) :
-                                index == t->selected) gui_render_fill(renderer, line, selection);
+                                index == t->selected) gui_render_rounded_fill(renderer, (gui_rect_t){line.x+2,line.y+1,line.w-4,line.h-2}, 4, selection);
         else if(row & 1) gui_render_fill(renderer, line, t->stripe);
         int ty = line.y + (h - 15) / 2;
         for(int c = 0; c < t->column_count; c++) {
@@ -233,8 +233,8 @@ static void table_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         if(thumb_h < 16) thumb_h = track_h < 16 ? track_h : 16;
         int pos = (int)((int64_t)(track_h - thumb_h) * t->offset / max_offset(t));
         gui_render_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W, top, SCROLLBAR_W, track_h}, t->track);
-        gui_render_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W + 2, top + pos,
-                                               SCROLLBAR_W - 4, thumb_h}, t->thumb);
+        gui_render_rounded_fill(renderer, (gui_rect_t){r.x + r.w - SCROLLBAR_W + 2, top + pos,
+                                               SCROLLBAR_W - 4, thumb_h}, 3, t->thumb);
     }
 }
 

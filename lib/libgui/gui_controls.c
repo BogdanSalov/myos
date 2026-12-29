@@ -150,7 +150,7 @@ static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         int offset = (int)((int64_t)(track_h - thumb_h) * list->offset /
                            (list->count - visible));
         gui_render_fill(renderer, (gui_rect_t){r.x + r.w - 5, r.y, 2, track_h}, list->track);
-        gui_render_fill(renderer, (gui_rect_t){r.x + r.w - 6, r.y + offset, 4, thumb_h}, list->thumb);
+        gui_render_rounded_fill(renderer, (gui_rect_t){r.x + r.w - 6, r.y + offset, 4, thumb_h}, 2, list->thumb);
     }
 }
 
@@ -201,11 +201,10 @@ static void check_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     gui_check_box_t *check = (gui_check_box_t *)widget;
     int size = r.h < 14 ? r.h : 14;
     gui_rect_t box = {r.x, r.y + (r.h - size) / 2, size, size};
-    gui_render_fill(renderer, box, check->box);
-    gui_render_outline(renderer, box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
+    gui_render_rounded_box(renderer, box, 4, check->box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
                                       ? check->highlight : check->foreground);
     if(check->checked && size > 6)
-        gui_render_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6},
+        gui_render_rounded_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6}, 2,
                         check->mark);
     if(check->label && r.w > size + 6)
         gui_render_text(renderer, r.x + size + 6, r.y + (r.h - 12) / 2,
@@ -361,8 +360,8 @@ static void tabs_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         gui_rect_t tab = {x, r.y + 3, w, r.h - 3};
         int active = i == tabs->selected;
         if(active) {
-            gui_render_fill(renderer, tab, tabs->active_background);
-            gui_render_fill(renderer, (gui_rect_t){tab.x, tab.y, tab.w, 2}, tabs->accent);
+            gui_render_rounded_fill(renderer, tab, 5, tabs->active_background);
+            gui_render_fill(renderer, (gui_rect_t){tab.x + 5, tab.y + tab.h - 3, tab.w - 10, 2}, tabs->accent);
             if(state & GUI_WIDGET_FOCUSED)
                 gui_render_outline(renderer, tab, tabs->accent);
         }
@@ -437,14 +436,12 @@ static void slider_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     int x = slider_x(slider, r), y = r.y + r.h / 2;
     int active = !slider->disabled &&
                  ((state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)) || slider->dragging);
-    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, slider->track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, 2, slider->track);
     if(slider->disabled) return;
-    gui_render_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, slider->fill);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, 2, slider->fill);
     /* A round handle out of three boxes */
     int size = active ? SLIDER_KNOB + 2 : SLIDER_KNOB, left = r.x + x - (size - SLIDER_KNOB) / 2;
-    gui_render_fill(renderer, (gui_rect_t){left + 3, y - size / 2, size - 6, size}, slider->handle);
-    gui_render_fill(renderer, (gui_rect_t){left + 1, y - size / 2 + 1, size - 2, size - 2}, slider->handle);
-    gui_render_fill(renderer, (gui_rect_t){left, y - size / 2 + 3, size, size - 6}, slider->handle);
+    gui_render_rounded_fill(renderer, (gui_rect_t){left, y - size / 2, size, size}, size / 2, slider->handle);
 }
 
 static void slider_change(gui_slider_t *slider, int64_t value, int final) {
