@@ -23,7 +23,7 @@ enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
        g->psp_queue.last_command!=AMD_PSP_CMD_LOAD_IP_FW || g->psp_queue.last_status ||
        !amd_pci_accessible(g->dev))return AMD_HW_UNAVAILABLE;
     amd_sdma_test_t *t=&g->sdma_test;
-    if(!t->prepared || !t->cpu || !t->config.valid || t->attempted)return AMD_HW_UNAVAILABLE;
+    if(!t->prepared || !t->bo.cpu || !t->config.valid || t->attempted)return AMD_HW_UNAVAILABLE;
     uint32_t r[]={AMD_SDMA_RB_CNTL,AMD_SDMA_RB_BASE,AMD_SDMA_RB_BASE_HI,
         AMD_SDMA_WB_HI,AMD_SDMA_WB_LO,AMD_SDMA_POLL_CNTL,AMD_SDMA_DOORBELL};
     uint32_t saved[7],f32,status;
@@ -47,7 +47,7 @@ enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
     uint32_t values[]={ (saved[0]&~(0x0f80327fU))|c->rb_control,
         c->base_lo,c->base_hi,c->rptr_addr_hi,c->rptr_addr_lo,
         saved[5]&~4U,saved[6]&~0x10000000U };
-    volatile uint32_t *p=t->cpu;
+    volatile uint32_t *p=t->bo.cpu;
     p[1024]=p[2048]=p[3072]=p[3074]=p[3075]=0;
     t->attempted=1;
     unsigned touched=0;

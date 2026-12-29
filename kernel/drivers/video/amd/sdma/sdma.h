@@ -1,6 +1,7 @@
 #ifndef AMD_SDMA_H
 #define AMD_SDMA_H
 #include <types.h>
+#include "amd_memory.h"
 #define AMD_SDMA_RING_BYTES 4096U
 #define AMD_SDMA_TEST_BYTES (4U*4096U)
 #define AMD_SDMA_COPY_MAX (4U*1024U*1024U)
@@ -26,8 +27,7 @@ typedef struct {
 int amd_sdma_ring_config(uint64_t va,uint64_t wb,uint32_t bytes,uint64_t write_dw,
                          amd_sdma_ring_config_t *out);
 typedef struct {
-    void *cpu;
-    uint64_t dma, offset;
+    amd_bo_t bo;
     amd_sdma_ring_t ring;
     uint64_t src_va, dst_va, fence_va;
     uint32_t sequence;

@@ -44,7 +44,7 @@ int main(void){
     CHECK(amd_sdma_prepare(&g)<0 && !g.gart.bound);
     fail_alloc=0;
     CHECK(amd_sdma_prepare(&g)==0 && allocated && g.gart.bound==4);
-    CHECK(g.sdma_test.offset==4096 && g.sdma_test.ring.write==64);
+    CHECK(g.sdma_test.bo.offset==4096 && g.sdma_test.ring.write==64);
     CHECK(g.sdma_test.config.valid && g.sdma_test.config.wptr_lo==256 &&
           !(g.sdma_test.config.rb_control&1U));
     amd_sdma_ring_config_t cfg;
@@ -59,7 +59,7 @@ int main(void){
     ram[1024]=ram[2048]=AMD_SDMA_TEST_WORD;
     CHECK(amd_sdma_test_result(&g.sdma_test)==1);
     g.gart.frozen=1;
-    CHECK(amd_gart_unbind(&g.gart,g.sdma_test.offset,4)<0);
+    CHECK(amd_gart_unbind(&g.gart,g.sdma_test.bo.offset,4)<0);
     amd_sdma_release(&g);
     CHECK(allocated && g.gart.bound==4);
     g.gart.frozen=0;

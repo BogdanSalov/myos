@@ -63,6 +63,14 @@ typedef struct {
     amd_range_pool_t pool;
 } amd_vm_t;
 
+/* Boot-owned system-memory object: a single allocation, reserved GPU VA
+ * offset and mapped pages. No userspace handle or runtime synchronization. */
+typedef struct {
+    void *cpu;
+    uint64_t dma, offset, size;
+    int writable;
+} amd_bo_t;
+
 typedef struct {
     void *cpu;
     uint64_t dma;

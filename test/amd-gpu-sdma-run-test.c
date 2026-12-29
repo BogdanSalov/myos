@@ -25,7 +25,7 @@ static void reset(amd_gpu_t *g){
     *g=(amd_gpu_t){.dev=&dev,.asic=&asic,.gart_active=1,.gart={.frozen=1},
        .tmr_owner_verified=1,.tmr={.active=1},.sdma_fw_loaded=1,
        .sdma_load_result=AMD_HW_READY,.psp_queue={.completed=1,.last_command=AMD_PSP_CMD_LOAD_IP_FW},
-       .sdma_test={.cpu=ram,.prepared=1,.sequence=1,.config={.valid=1,.rb_control=0x801014,
+       .sdma_test={.bo={.cpu=ram},.prepared=1,.sequence=1,.config={.valid=1,.rb_control=0x801014,
            .base_lo=0x1000000,.rptr_addr_lo=0x3008,.rptr_addr_hi=1,.wptr_lo=256}}};
     for(unsigned i=0;i<0x200;i++)regs[i]=0;
     for(unsigned i=0;i<sizeof(ram)/4;i++)ram[i]=0;

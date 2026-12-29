@@ -145,6 +145,9 @@ void amd_firmware_check(amd_gpu_t *gpu);
 enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
                                     uint32_t *size, amd_fw_info_t *info);
 void amd_gmc_v9_discover(amd_gpu_t *gpu);
+int amd_bo_alloc(amd_gpu_t *gpu,amd_bo_t *bo,uint64_t bytes,uint64_t alignment,int writable);
+int amd_bo_release(amd_gpu_t *gpu,amd_bo_t *bo);
+int amd_bo_gpu_address(const amd_gpu_t *gpu,const amd_bo_t *bo,uint64_t offset,uint64_t bytes,uint64_t *va);
 int amd_prepare_resources(amd_gpu_t *gpu);
 void amd_release_resources(amd_gpu_t *gpu);
 int amd_psp_stage_sdma(amd_gpu_t *gpu);
