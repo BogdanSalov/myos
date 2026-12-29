@@ -123,7 +123,6 @@ void gui_label_init(gui_label_t *label, gui_rect_t r, const char *text, uint32_t
 
 static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                        gui_rect_t r, unsigned state) {
-    (void)state;
     gui_list_view_t *list = (gui_list_view_t *)widget;
     int height = list->row_height;
     int visible = gui_list_rows(r.h, height);
@@ -137,11 +136,11 @@ static void list_paint(gui_widget_t *widget, gui_renderer_t *renderer,
         int index = list->offset + row;
         gui_rect_t rect = {r.x, r.y + row * height, r.w, height};
         renderer->clip = gui_render_intersect(saved, rect);
-        int selected = index == list->selected;
-        if(selected || (row & 1))
-            gui_render_fill(renderer, (gui_rect_t){rect.x + list->inset, rect.y,
-                            rect.w - 2 * list->inset, height},
-                            selected ? list->selection : list->stripe);
+        int selected = gui_list_view_is_selected(list,index);
+        int hot = (state & GUI_WIDGET_HOVERED) && index==list->hot_row;
+        if(selected || hot || (row & 1))
+            gui_render_rounded_fill(renderer,(gui_rect_t){rect.x+list->inset,rect.y+1,
+                rect.w-2*list->inset,height-2},4,selected?list->selection:hot?GUI_STYLE_HOVER:list->stripe);
         if(list->paint_row) list->paint_row(renderer, rect, index, selected);
     }
     renderer->clip = saved;
@@ -167,27 +166,37 @@ int gui_list_view_row_at(const gui_list_view_t *list, int x, int y) {
     return row < list->count - list->offset ? list->offset + row : -1;
 }
 
+int gui_list_view_is_selected(const gui_list_view_t *l,int row) {
+    return row>=0 && row<l->count && (l->is_selected?l->is_selected(l->selection_data,row):row==l->selected);
+}
+
 static int list_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_list_view_t *list = (gui_list_view_t *)widget;
-    if(gui_drag_began(&list->press, event)) {
+    if(gui_drag_began(&list->press, event) && list->drag_row) {
         list->drag_row(list->pressed);
         return 1;
     }
+    if(event->type==GUI_MOTION) {
+        int hot=gui_list_view_row_at(list,event->x,event->y);
+        if(hot!=list->hot_row) { list->hot_row=hot; gui_widget_invalidate(widget); }
+        return 0;
+    }
     if(event->type != GUI_BUTTON || event->code != BTN_LEFT) return 0;
-    if(!event->value || !list->select_row) return 1;
+    if(!event->value) return 1;
     int index = gui_list_view_row_at(list, event->x, event->y);
     list->press.armed = index >= 0 && list->drag_row;
     list->pressed = index;
-    if(index >= 0) list->select_row(index);
+    if(list->select_modified) list->select_modified(list->selection_data,index,event->mods);
+    else if(index>=0 && list->select_row) list->select_row(index);
     return 1;
 }
 
 void gui_list_view_init(gui_list_view_t *list, int row_height,
                         void (*paint_row)(gui_renderer_t *, gui_rect_t, int, int),
                         void (*select_row)(int)) {
-    static const gui_widget_ops_t ops = {.paint = list_paint, .event = list_event, .ignores_state = 1};
+    static const gui_widget_ops_t ops = {.paint = list_paint, .event = list_event};
     *list = (gui_list_view_t){.row_height = row_height > 0 ? row_height : 1,
-                             .selected = -1, .paint_row = paint_row, .select_row = select_row};
+                             .selected = -1, .hot_row=-1, .paint_row = paint_row, .select_row = select_row};
     gui_widget_init(&list->widget, &ops, (gui_rect_t){0});
     gui_theme_apply_default(&list->widget, gui_style_list_view);
 }
@@ -369,6 +378,8 @@ static void tabs_paint(gui_widget_t *widget, gui_renderer_t *renderer,
             gui_render_fill(renderer, (gui_rect_t){tab.x + 5, tab.y + tab.h - 3, tab.w - 10, 2}, tabs->accent);
             if(state & GUI_WIDGET_FOCUSED)
                 gui_render_outline(renderer, tab, tabs->accent);
+        } else if((state & GUI_WIDGET_HOVERED) && i==tabs->hot_tab) {
+            gui_render_rounded_fill(renderer,tab,5,tabs->hover);
         }
         gui_render_text(renderer, x + 14, tab.y + (tab.h - 15) / 2 + 1, w - 20, tabs->labels[i],
                         active ? tabs->active_foreground : tabs->foreground, 1);
@@ -388,6 +399,11 @@ void gui_tabs_select(gui_tabs_t *tabs, int index) {
 
 static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
     gui_tabs_t *tabs = (gui_tabs_t *)widget;
+    if(ev->type==GUI_MOTION) {
+        int hot=gui_tabs_at(tabs,ev->x,ev->y);
+        if(hot!=tabs->hot_tab) { tabs->hot_tab=hot; gui_widget_invalidate(widget); }
+        return 0;
+    }
     if(ev->type == GUI_BUTTON) {
         if(ev->code == BTN_LEFT && ev->value) {
             int i = gui_tabs_at(tabs, ev->x, ev->y);
@@ -395,7 +411,10 @@ static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
         }
         return 1;
     }
-    if(ev->type == GUI_KEY && ev->value) {
+    if(ev->type == GUI_KEY && ev->value && !(ev->mods & (INPUT_MOD_CTRL|INPUT_MOD_ALT))) {
+        if(ev->code==KC_HOME || ev->code==KC_END) {
+            gui_tabs_select(tabs,ev->code==KC_HOME?0:tabs->count-1); return 1;
+        }
         if(ev->code == KC_LEFT) {
             gui_tabs_select(tabs, tabs->selected > 0 ? tabs->selected - 1 : tabs->count - 1);
             return 1;
@@ -411,7 +430,7 @@ static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
 void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *data) {
     static const gui_widget_ops_t ops = {.paint = tabs_paint, .event = tabs_event,
                                          .focusable = 1};
-    *tabs = (gui_tabs_t){.selected = -1,
+    *tabs = (gui_tabs_t){.selected = -1,.hot_tab=-1,
                          .changed = changed, .data = data,
                          .background = GUI_STYLE_PANEL, .foreground = GUI_STYLE_MUTED,
                          .active_background = GUI_STYLE_SURFACE, .active_foreground = GUI_STYLE_TEXT,
@@ -443,8 +462,8 @@ static void slider_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     int active = !slider->disabled &&
                  ((state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)) || slider->dragging);
     gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, r.w, 4}, 2, slider->track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, 2, slider->disabled?GUI_STYLE_BORDER_STRONG:slider->fill);
     if(slider->disabled) return;
-    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y - 2, x + SLIDER_KNOB / 2, 4}, 2, slider->fill);
     /* A round handle out of three boxes */
     int size = active ? SLIDER_KNOB + 2 : SLIDER_KNOB, left = r.x + x - (size - SLIDER_KNOB) / 2;
     gui_render_rounded_fill(renderer, (gui_rect_t){left, y - size / 2, size, size}, size / 2, slider->handle);
@@ -466,11 +485,22 @@ static int slider_event(gui_widget_t *widget, const gui_event_t *event) {
         return 1;
     }
     if(event->type == GUI_KEY) {
-        if(event->code != KC_LEFT && event->code != KC_RIGHT) return 0;
+        if(event->code != KC_LEFT && event->code != KC_RIGHT && event->code!=KC_HOME && event->code!=KC_END && event->code!=KC_PAGEUP && event->code!=KC_PAGEDOWN) return 0;
         if(event->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) return 0;
-        if(event->value)
-            slider_change(slider, (int64_t)slider->value +
-                                  (event->code == KC_LEFT ? -slider->step : slider->step), 1);
+        if(event->value) {
+            int64_t page=slider->max/10;
+            if(page<slider->step) page=slider->step;
+            int64_t value=slider->value;
+            switch(event->code) {
+            case KC_HOME: value=0; break;
+            case KC_END: value=slider->max; break;
+            case KC_PAGEUP: value+=page; break;
+            case KC_PAGEDOWN: value-=page; break;
+            case KC_LEFT: value-=slider->step; break;
+            default: value+=slider->step; break;
+            }
+            slider_change(slider,value,1);
+        }
         return 1;
     }
     if(event->type == GUI_BUTTON && event->code != BTN_LEFT) return 0;

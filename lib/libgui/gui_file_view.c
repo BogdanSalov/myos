@@ -18,7 +18,6 @@ static void header_paint(gui_widget_t *w,gui_renderer_t *r,gui_rect_t b,unsigned
     if(size>0) gui_render_text(r,b.x+b.w-size,y,size-8,"Size",s->muted,1);
 }
 static void body_paint(gui_widget_t *w,gui_renderer_t *r,gui_rect_t b,unsigned state) {
-    (void)state;
     gui_file_view_t *s=(gui_file_view_t *)w;
     gui_list_view_t *l=&s->list;
     gui_render_fill(r,b,s->background);
@@ -39,8 +38,10 @@ static void body_paint(gui_widget_t *w,gui_renderer_t *r,gui_rect_t b,unsigned s
         int index=l->offset+i;
         gui_rect_t row={b.x,b.y+i*l->row_height,b.w-bar,l->row_height};
         r->clip=gui_render_intersect(saved,row);
-        if(index==l->selected)
+        if(gui_list_view_is_selected(l,index))
             gui_render_rounded_fill(r,(gui_rect_t){row.x+2,row.y+1,row.w-4,row.h-2},4,l->selection);
+        else if((state & GUI_WIDGET_HOVERED) && index==l->hot_row)
+            gui_render_rounded_fill(r,(gui_rect_t){row.x+2,row.y+1,row.w-4,row.h-2},4,s->surface);
         if(index==s->drop_row) gui_render_outline(r,row,s->accent);
         gui_file_view_entry_t e={0};
         if(s->read) s->read(s->data,index,&e);

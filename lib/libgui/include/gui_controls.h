@@ -31,6 +31,10 @@ typedef struct {
     void (*drag_row)(int index);     /* Optional: the user pulls a row: gui_widget_drag. */
     gui_drag_press_t press;
     int pressed;                     /* The row of the press. */
+    int hot_row;
+    int (*is_selected)(void *,int); /* optional borrowed selection predicate */
+    void (*select_modified)(void *,int,unsigned); /* optional modifier-aware selection */
+    void *selection_data;
 } gui_list_view_t;
 
 /* The application owns the data and selection. Supply their current values
@@ -41,6 +45,7 @@ void gui_list_view_init(gui_list_view_t *, int row_height,
 void gui_list_view_update(gui_list_view_t *, int count, int offset, int selected);
 /* Index of the row at window point x, y, or -1 (e.g. for a context menu). */
 int gui_list_view_row_at(const gui_list_view_t *, int x, int y);
+int gui_list_view_is_selected(const gui_list_view_t *,int row);
 
 /* Single-line text entry. The caller owns the NUL-terminated UTF-8 buffer;
  * it holds at most GUI_TEXT_FIELD_MAX bytes of text. Keys: characters,
@@ -170,7 +175,7 @@ struct gui_tabs {
     gui_widget_t widget;
     const char *labels[GUI_TABS_MAX];   /* Borrowed. */
     gui_widget_t *pages[GUI_TABS_MAX];  /* NULL: the tab has no page widget. */
-    int count, selected;
+    int count, selected, hot_tab;
     void (*changed)(gui_tabs_t *, int index);
     void *data;
     uint32_t background, foreground, active_background, active_foreground,
