@@ -4,14 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <gui_pixels.h>
 #include "compositor.h"
 
 #define RESIZE_MARK 0x404040
-
-screen_t screen;
 
 // The part of the screen being drawn (on: not all of it)
 static struct {
@@ -281,7 +278,6 @@ static void draw_windows(gui_rect_t r, size_t row, int partial) {
 
 static void compose_region(gui_rect_t r, int partial) {
     size_t row = partial ? (size_t) r.w * screen.fb.bytes_per_pixel : screen.fb.pitch;
-    size_t start = back_offset(r);
     draw_windows(r, row, partial);
     if(input.sizing >= 0) {
         const window_t *w = &desk.win[input.sizing];
@@ -293,9 +289,7 @@ static void compose_region(gui_rect_t r, int partial) {
         outline(b.x, b.y, b.w, b.h, 0x4D8DFF);
     }
     draw_pointer();
-    for(int y = 0; y < r.h; y++)
-        memcpy(screen.front + start + (size_t) y * screen.fb.pitch,
-               screen.back + start + (size_t) y * screen.fb.pitch, row);
+    output_present(screen.back, r, !partial);
     clip.on = 0;
 }
 
@@ -312,8 +306,10 @@ static int compose_fullscreen(void) {
         if((over->role == GUI_ROLE_POPUP || over->role == GUI_ROLE_DIALOG) && window_drawn(over))
             return 0;
     }
+    uint8_t *target = output_direct_target();
+    if(!target) return 0;
     uint8_t *back = screen.back;
-    screen.back = screen.front;
+    screen.back = target;
     blit(pixel_at(w, 0, 0), w->w, w->h, w->w, 0, 0, 0);
     draw_pointer();
     screen.back = back;
@@ -348,49 +344,26 @@ static void software_capture(gui_rect_t r, uint32_t *pixels) {
     }
 }
 
-static int supported(const fb_info_t *fb) {
-    unsigned bits = 8 * fb->bytes_per_pixel;
-    return fb->width && fb->height && fb->width <= GUI_MAX_W && fb->height <= GUI_MAX_H &&
-           fb->bytes_per_pixel >= 2 && fb->bytes_per_pixel <= 4 &&
-           (uint64_t) fb->width * fb->bytes_per_pixel <= fb->pitch &&
-           (uint64_t) fb->pitch * fb->height <= fb->size && fb->size <= SIZE_MAX &&
-           fb->red_size && fb->red_size <= 8 && fb->green_size && fb->green_size <= 8 &&
-           fb->blue_size && fb->blue_size <= 8 && fb->red_pos + fb->red_size <= bits &&
-           fb->green_pos + fb->green_size <= bits && fb->blue_pos + fb->blue_size <= bits;
-}
-
 // pixels: SCREEN_W x TITLE_H, to draw a title bar in; NULL: titles have no text
 void render_title_canvas(uint32_t *pixels) {
     if(pixels)
         gui_canvas_init(&title_canvas, pixels, SCREEN_W, TITLE_H, SCREEN_W);
 }
 
-static int software_init(int fd) {
-    if(fd < 0 || ioctl(fd, FBIOGET_INFO, &screen.fb) < 0) {
-        printf("compositor: /dev/fb: %s\n", strerror(errno));
+static int software_init(void) {
+    void *back = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if(back == MAP_FAILED) {
+        printf("compositor: render target mmap: %s\n", strerror(errno));
         return -1;
     }
-    if(!supported(&screen.fb)) {
-        printf("compositor: unsupported framebuffer layout\n");
-        return -1;
-    }
-    screen.fast32 = gui_fb_is_xrgb(&screen.fb);
-    void *front = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    void *back = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if(front == MAP_FAILED || back == MAP_FAILED) {
-        int e = errno;
-        if(front != MAP_FAILED) munmap(front, screen.fb.size);
-        if(back != MAP_FAILED) munmap(back, screen.fb.size);
-        errno = e;
-        printf("compositor: mmap: %s\n", strerror(errno));
-        return -1;
-    }
-    screen.front = front;
     screen.back = back;
-    render_title_canvas(malloc((size_t) SCREEN_W * TITLE_H * 4));
-    if(options.optimized) {     // the first frame finds the pages there
+    render_title_canvas(malloc((size_t)SCREEN_W * TITLE_H * 4));
+    if(options.optimized) {
         memset(screen.back, 0, screen.fb.size);
-        memset(screen.front, 0, screen.fb.size);
+        uint8_t *target = output_direct_target();
+        if(target) memset(target, 0, screen.fb.size);
+        else output_present(screen.back, (gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 1);
         printf("compositor: framebuffer warmup renderer=optimized\n");
     } else {
         printf("compositor: framebuffer warmup skipped renderer=baseline\n");
@@ -400,8 +373,9 @@ static int software_init(int fd) {
 
 static void software_close(void) {
     free(title_canvas.pixels);
+    title_canvas = (gui_canvas_t){0};
     munmap(screen.back, screen.fb.size);
-    munmap(screen.front, screen.fb.size);
+    screen.back = NULL;
 }
 
 /* Backend dispatch boundary. Existing software renderer remains the default. */
@@ -419,12 +393,25 @@ int render_select(const compositor_renderer_t *backend) {
 }
 int render_init(int fd) {
     if(renderer_open) { errno = EBUSY; return -1; }
-    int result = renderer->init(fd);
-    renderer_open = result == 0;
-    return result;
+    if(output_open(fd) < 0) {
+        printf("compositor: display backend: %s\n", strerror(errno));
+        return -1;
+    }
+    if(renderer->init() < 0) {
+        int saved = errno;
+        output_close();
+        errno = saved;
+        return -1;
+    }
+    renderer_open = 1;
+    return 0;
 }
 void render_close(void) {
-    if(renderer_open) { renderer->close(); renderer_open = 0; }
+    if(renderer_open) {
+        renderer->close();
+        output_close();
+        renderer_open = 0;
+    }
 }
 void render_compose(void) { renderer->compose(); }
 void render_capture(gui_rect_t r, uint32_t *pixels) { renderer->capture(r, pixels); }

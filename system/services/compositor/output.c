@@ -1,0 +1,68 @@
+/* Display backend selection and primary output lifecycle. */
+#include <errno.h>
+#include <stddef.h>
+#include <gui_pixels.h>
+#include "output.h"
+
+output_t screen;
+static const display_backend_t *backend = &display_framebuffer_backend;
+static int opened;
+
+int output_validate_mode(const fb_info_t *fb) {
+    if(!fb || fb->bytes_per_pixel < 2 || fb->bytes_per_pixel > 4)
+        return 0;
+    unsigned bits = 8 * fb->bytes_per_pixel;
+    return fb->width && fb->height && fb->width <= GUI_MAX_W && fb->height <= GUI_MAX_H &&
+           (uint64_t)fb->width * fb->bytes_per_pixel <= fb->pitch &&
+           (uint64_t)fb->pitch * fb->height <= fb->size && fb->size <= SIZE_MAX &&
+           fb->red_size && fb->red_size <= 8 && fb->green_size && fb->green_size <= 8 &&
+           fb->blue_size && fb->blue_size <= 8 && fb->red_pos + fb->red_size <= bits &&
+           fb->green_pos + fb->green_size <= bits && fb->blue_pos + fb->blue_size <= bits;
+}
+
+int output_select(const display_backend_t *candidate) {
+    if(opened) { errno = EBUSY; return -1; }
+    if(!candidate || !candidate->open || !candidate->close || !candidate->present) {
+        errno = EINVAL;
+        return -1;
+    }
+    backend = candidate;
+    return 0;
+}
+
+int output_open(int fd) {
+    if(opened) { errno = EBUSY; return -1; }
+    screen = (output_t){0};
+    if(backend->open(&screen, fd) < 0) return -1;
+    if(!output_validate_mode(&screen.fb)) {
+        backend->close(&screen);
+        screen = (output_t){0};
+        errno = EINVAL;
+        return -1;
+    }
+    screen.fast32 = gui_fb_is_xrgb(&screen.fb);
+    frame_clock_init(&screen.clock);
+    opened = 1;
+    return 0;
+}
+
+void output_close(void) {
+    if(!opened) return;
+    backend->close(&screen);
+    screen = (output_t){0};
+    opened = 0;
+}
+
+void output_present(const uint8_t *source, gui_rect_t r, int full_pitch) {
+    /* Also supports in-memory fixtures which supply their own mappings. */
+    if(!source || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
+       r.x > SCREEN_W || r.y > SCREEN_H ||
+       r.w > SCREEN_W - r.x || r.h > SCREEN_H - r.y ||
+       (full_pitch && (r.x != 0 || r.w != SCREEN_W)))
+        return;
+    backend->present(&screen, source, r, full_pitch);
+}
+
+uint8_t *output_direct_target(void) {
+    return backend->direct_target ? backend->direct_target(&screen) : NULL;
+}

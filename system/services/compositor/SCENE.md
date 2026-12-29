@@ -30,3 +30,11 @@ fixed 16 ms pacing for comparison; optimized renderer adapts to render cost.
 
 ## Window placement extension
 `GUI_FEATURE_WINDOW_TILE` is an optional capability in the v3 handshake. New `GUI_MANAGE` commands tile a resizable ordinary window into a half or quarter, maximize it or restore it. Ownership checks are unchanged; modal windows and fullscreen roots cannot be tiled. `GUI_STATE_TILED` is independent of maximized/minimized flags. Tile and maximize share the original normal geometry; panels changing the work area update the tile. Meta+Left/Right tile halves; Meta+Up maximizes; Meta+Down restores or minimizes; Meta+Shift+arrows select a quadrant (horizontal/vertical component). Drag the title to an edge or corner for an outline preview, then release. Dragging a tiled/maximized title away restores its size. Preview is compositor-only and does not alter capture or the surface buffers. As with maximize, clients respond to GUI_RESIZE; this is not a synchronous resize or physical vblank guarantee. While a managed size is pending, a late buffer is displayed at the requested location without replacing the requested dimensions. Until the requested buffer arrives it may not fill the tile. The protocol has no configure serial, so it cannot distinguish arbitrarily reordered resize acknowledgments.
+
+## Display backend boundary
+The primary output now owns the mode and software frame clock. The framebuffer
+backend owns the physical mapping and presents damaged rows; the software
+renderer owns the back buffer. Its fullscreen CPU-copy shortcut asks the
+backend for an optional writable target; otherwise it falls back to composition.
+This preserves the old GUI protocol and timing policy. It does not implement
+multi-output desktop policy, GPU submissions, page flips or physical VBlank.

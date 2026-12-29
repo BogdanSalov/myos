@@ -27,6 +27,7 @@
 #include <gui_draw.h>
 #include <keymap.h>
 #include <libsys.h>
+#include "output.h"
 
 #define MAX_CLIENTS     16      // client 0 is the shell's place
 #define MAX_WINDOWS     32
@@ -321,17 +322,9 @@ const span_t *scene_spans(const scene_node_t *node);
 
 /* --- render.c ----------------------------------------------------------- */
 
-typedef struct {
-    fb_info_t fb;
-    uint8_t *front, *back;      // the framebuffer and the picture being drawn
-    int fast32;                 // XRGB8888 like the windows
-} screen_t;
-extern screen_t screen;
-#define SCREEN_W ((int) screen.fb.width)
-#define SCREEN_H ((int) screen.fb.height)
 
 typedef struct {
-    int (*init)(int fd);
+    int (*init)(void);
     void (*close)(void);
     void (*compose)(void);
     void (*capture)(gui_rect_t r, uint32_t *pixels);
