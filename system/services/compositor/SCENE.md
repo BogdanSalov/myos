@@ -188,3 +188,16 @@ still read desktop state. The occlusion cache retains spans on unchanged
 coverage but refreshes every projected payload, so front-slot changes and
 visual properties cannot leave stale render references. Snapshots borrow
 mapped buffers and title strings for the current synchronous dispatch only.
+
+## Render Graph v1
+The backend-neutral render_graph module declares up to 32 logical-resource
+passes and compiles a deterministic DAG. Resource versions follow declaration
+order; RAW/WAW/WAR hazards generate dependencies, with optional explicit
+edges. Reads of uninitialized resources and cyclic dependencies fail before
+execution; execution stops on the first failing pass. The software renderer
+now runs compiled projection, clear, composition, overlay, cursor and present
+passes for each damage region. Capture has its own graph ending in readback
+and omits overlays/cursor/present. The existing direct fullscreen CPU-copy
+shortcut is preserved outside the graph. Graphs are compiled once and reused;
+resources are logical names for existing synchronous storage, not yet transient
+allocations, GPU barriers, queues, fences or cross-frame resource lifetimes.

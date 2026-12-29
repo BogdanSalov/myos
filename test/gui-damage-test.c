@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../system/services/compositor/compositor.h"
+#include "../system/services/compositor/render_graph.h"
 #include "../system/services/compositor/scheduler.h"
 
 enum { W = 400, H = 200, WINDOWS = 6 };
@@ -647,6 +648,46 @@ static int buffer_budget(void) {
     return 0;
 }
 
+static int graph_runs;
+static int graph_run(void *context) {
+    int *count=context;
+    (*count)++; graph_runs++;
+    return 0;
+}
+static int graph_fail(void *context) { (void)context; return -17; }
+
+static int render_graph_test(void) {
+    render_graph_t g;
+    rg_init(&g,0);
+    if(rg_add(&g,"producer",0,1,graph_run)!=0 ||
+       rg_add(&g,"read 1",1,0,graph_run)!=1 ||
+       rg_add(&g,"read 2",1,0,graph_run)!=2 ||
+       rg_add(&g,"overwrite",0,1,graph_run)!=3 ||
+       rg_add(&g,"consume",1,2,graph_run)!=4 ||
+       rg_compile(&g) || g.dependencies[1]!=1 ||
+       g.dependencies[3]!=(1u|2u|4u) || g.dependencies[4]!=8u) return __LINE__;
+    int count=0; graph_runs=0;
+    if(rg_execute(&g,&count) || count!=5 || graph_runs!=5) return __LINE__;
+    if(rg_depend(&g,0,4) || rg_compile(&g)!=RG_CYCLE || g.compiled ||
+       rg_execute(&g,&count)!=RG_INVALID) return __LINE__;
+    rg_init(&g,0);
+    if(rg_add(&g,"uninitialized",1,2,graph_run)<0 ||
+       rg_compile(&g)!=RG_UNINITIALIZED) return __LINE__;
+    rg_init(&g,1);
+    if(rg_add(&g,"imported",1,2,graph_run)<0 ||
+       rg_add(&g,"failure",2,4,graph_fail)<0 ||
+       rg_add(&g,"not executed",4,8,graph_run)<0 ||
+       rg_compile(&g)) return __LINE__;
+    count=0;
+    if(rg_execute(&g,&count)!=-17 || count!=1) return __LINE__;
+    rg_init(&g,0);
+    if(rg_add(&g,"first",0,1,graph_run)<0 ||
+       rg_add(&g,"second",0,2,graph_run)<0 ||
+       rg_depend(&g,0,1) || rg_compile(&g) || g.order[0]!=1 ||
+       g.order[1]!=0) return __LINE__;
+    return 0;
+}
+
 static int snapshot_payload(void) {
     add(0,GUI_ROLE_WINDOW,10,10,8,8,pixels[0]);
     window_t *w=&desk.win[0];
@@ -764,6 +805,8 @@ static int client_storage(void) {
 }
 
 int main(void) {
+    int passes=render_graph_test();
+    if(passes) { fprintf(stderr,"render graph failed at line %d\n",passes); return 1; }
     int payload=snapshot_payload();
     if(payload) { fprintf(stderr,"snapshot payload failed at line %d\n",payload); return 1; }
     int graph=graph_topology();

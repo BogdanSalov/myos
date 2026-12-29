@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <gui_pixels.h>
 #include "compositor.h"
+#include "render_graph.h"
 
 #define RESIZE_MARK 0x404040
 
@@ -252,43 +253,118 @@ static size_t back_offset(gui_rect_t r) {
     return (size_t) r.y * screen.fb.pitch + (size_t) r.x * screen.fb.bytes_per_pixel;
 }
 
-// The windows in that part of the back picture. The clip stays for what comes on top
-static void draw_windows(gui_rect_t r, size_t row, int partial) {
-    size_t start = back_offset(r);
-    clip.on = partial;
-    clip.x0 = r.x;
-    clip.y0 = r.y;
-    clip.x1 = r.x + r.w;
-    clip.y1 = r.y + r.h;
-
-    for(int y = 0; y < r.h; y++)
-        memset(screen.back + start + (size_t) y * screen.fb.pitch, 0, row);
+/* Logical resources of the initial software pipeline. The DAG is compiled
+ * once per variant and reused across damage regions, with per-run context. */
+enum { RES_SCENE=1u, RES_BACK=2u, RES_OUTPUT=4u, RES_CAPTURE=8u };
+typedef struct {
+    gui_rect_t r;
+    size_t row;
+    int partial,culled,count;
     const scene_node_t *nodes;
-    int count = options.optimized && options.scene ? scene_update(&nodes) : -1;
-    if(count >= 0) {
-        for(int n = 0; n < count; n++) draw_window(&nodes[n], 1);
-    } else {
-        scene_node_t fallback[MAX_WINDOWS];
-        count = scene_collect(fallback);
-        for(int n = 0; n < count; n++) draw_window(&fallback[n], 0);
-    }
-}
+    uint32_t *pixels;
+} software_frame_t;
+static scene_node_t fallback_nodes[MAX_WINDOWS];
+static render_graph_t compose_graph,capture_graph;
+static int graphs_ready;
 
-static void compose_region(gui_rect_t r, int partial) {
-    size_t row = partial ? (size_t) r.w * screen.fb.bytes_per_pixel : screen.fb.pitch;
-    draw_windows(r, row, partial);
-    if(input.sizing >= 0) {
-        const window_t *w = &desk.win[input.sizing];
-        outline(w->x - BORDER, w->y - TITLE_H - BORDER, input.size_w + 2 * BORDER,
-                input.size_h + TITLE_H + 2 * BORDER, 0xFFD040);
+static int pass_project(void *context) {
+    software_frame_t *f=context;
+    f->count=options.optimized && options.scene ? scene_update(&f->nodes) : -1;
+    f->culled=f->count>=0;
+    if(!f->culled) {
+        f->count=scene_collect(fallback_nodes);
+        f->nodes=fallback_nodes;
+    }
+    return 0;
+}
+static int pass_clear(void *context) {
+    software_frame_t *f=context;
+    gui_rect_t r=f->r;
+    size_t start=back_offset(r);
+    clip.on=f->partial;
+    clip.x0=r.x; clip.y0=r.y; clip.x1=r.x+r.w; clip.y1=r.y+r.h;
+    for(int y=0;y<r.h;y++)
+        memset(screen.back+start+(size_t)y*screen.fb.pitch,0,f->row);
+    return 0;
+}
+static int pass_scene(void *context) {
+    software_frame_t *f=context;
+    for(int n=0;n<f->count;n++) draw_window(&f->nodes[n],f->culled);
+    return 0;
+}
+static int pass_overlay(void *context) {
+    (void)context;
+    if(input.sizing>=0) {
+        const window_t *w=&desk.win[input.sizing];
+        outline(w->x-BORDER,w->y-TITLE_H-BORDER,input.size_w+2*BORDER,
+                input.size_h+TITLE_H+2*BORDER,0xFFD040);
     }
     if(input.snap) {
-        gui_rect_t b = input.snap_preview;
-        outline(b.x, b.y, b.w, b.h, 0x4D8DFF);
+        gui_rect_t b=input.snap_preview;
+        outline(b.x,b.y,b.w,b.h,0x4D8DFF);
     }
+    return 0;
+}
+static int pass_pointer(void *context) {
+    (void)context;
     draw_pointer();
-    output_present(screen.back, r, !partial);
-    clip.on = 0;
+    return 0;
+}
+static int pass_present(void *context) {
+    software_frame_t *f=context;
+    output_present(screen.back,f->r,!f->partial);
+    return 0;
+}
+static int pass_readback(void *context) {
+    software_frame_t *f=context;
+    gui_rect_t r=f->r;
+    uint32_t *pixels=f->pixels;
+    const uint8_t *line=screen.back+back_offset(r);
+    for(int y=0;y<r.h;y++,line+=screen.fb.pitch,pixels+=r.w) {
+        if(screen.fast32)
+            memcpy(pixels,line,f->row);
+        else
+            for(int x=0;x<r.w;x++)
+                pixels[x]=gui_fb_read(&screen.fb,line+(size_t)x*screen.fb.bytes_per_pixel);
+    }
+    return 0;
+}
+static int build_graph(render_graph_t *g,int capture) {
+    rg_init(g,0);
+    if(rg_add(g,"scene projection",0,RES_SCENE,pass_project)<0 ||
+       rg_add(g,"clear target",0,RES_BACK,pass_clear)<0 ||
+       rg_add(g,"surface composition",RES_SCENE|RES_BACK,RES_BACK,pass_scene)<0)
+        return -1;
+    if(capture) {
+        if(rg_add(g,"capture readback",RES_BACK,RES_CAPTURE,pass_readback)<0) return -1;
+    } else {
+        if(rg_add(g,"window overlays",RES_BACK,RES_BACK,pass_overlay)<0 ||
+           rg_add(g,"cursor and drag image",RES_BACK,RES_BACK,pass_pointer)<0 ||
+           rg_add(g,"output present",RES_BACK,RES_OUTPUT,pass_present)<0) return -1;
+    }
+    return rg_compile(g);
+}
+static int prepare_graphs(void) {
+    if(!graphs_ready)
+        graphs_ready=!build_graph(&compose_graph,0) && !build_graph(&capture_graph,1);
+    return graphs_ready;
+}
+static void execute_frame(software_frame_t *f,int capture) {
+    if(prepare_graphs()) {
+        (void)rg_execute(capture ? &capture_graph : &compose_graph,f);
+    } else {
+        /* Fail safe for a malformed built-in graph; preserve correct pixels.
+         * These CPU passes cannot fail at execution time. */
+        pass_project(f); pass_clear(f); pass_scene(f);
+        if(capture) pass_readback(f);
+        else { pass_overlay(f); pass_pointer(f); pass_present(f); }
+    }
+    clip.on=0;
+}
+static void compose_region(gui_rect_t r,int partial) {
+    software_frame_t f={.r=r,.partial=partial,
+        .row=partial?(size_t)r.w*screen.fb.bytes_per_pixel:screen.fb.pitch};
+    execute_frame(&f,0);
 }
 
 // A full screen window with nothing above it goes straight to the screen
@@ -328,18 +404,10 @@ static void software_compose(void) {
 }
 
 // Every composition draws its part of the back picture anew, so it is free in between
-static void software_capture(gui_rect_t r, uint32_t *pixels) {
-    size_t row = (size_t) r.w * screen.fb.bytes_per_pixel;
-    draw_windows(r, row, 1);
-    clip.on = 0;
-    const uint8_t *line = screen.back + back_offset(r);
-    for(int y = 0; y < r.h; y++, line += screen.fb.pitch, pixels += r.w) {
-        if(screen.fast32)
-            memcpy(pixels, line, row);
-        else
-            for(int x = 0; x < r.w; x++)
-                pixels[x] = gui_fb_read(&screen.fb, line + (size_t) x * screen.fb.bytes_per_pixel);
-    }
+static void software_capture(gui_rect_t r,uint32_t *pixels) {
+    software_frame_t f={.r=r,.partial=1,.row=(size_t)r.w*screen.fb.bytes_per_pixel,
+                        .pixels=pixels};
+    execute_frame(&f,1);
 }
 
 // pixels: SCREEN_W x TITLE_H, to draw a title bar in; NULL: titles have no text
@@ -349,6 +417,7 @@ void render_title_canvas(uint32_t *pixels) {
 }
 
 static int software_init(void) {
+    if(!prepare_graphs()) { errno=EINVAL; return -1; }
     void *back = mmap(NULL, screen.fb.size, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if(back == MAP_FAILED) {
