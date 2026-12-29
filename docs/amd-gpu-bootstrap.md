@@ -369,3 +369,32 @@ exercise the synthetic TMR ownership path, fresh fences, timeout, rejection,
 and the SDMA register plan. Hardware execution and HDP/coherency validation
 remain outstanding. Reference: Linux v6.12 amdgpu_psp.c, psp_gfx_if.h,
 sdma_v4_0.c and sdma0_4_0_sh_mask.h.
+
+## VRAM inventory and SDMA0 execution path
+
+The VRAM inventory records the firmware GOP scanout within BAR0 and the
+ATOM VRAM_UsageByFirmware v2.1/v2.2 table (master index 11). Sizes and
+addresses are validated, page-rounded, and overlapping observations are
+counted once. The v2.1 driver scratch size does not provide an independent
+address. Firmware hints are not a full ownership map. Boot RAM ranges
+describe CPU-usable memory, not an exclusive GPU VRAM grant; unobserved
+VRAM remains unavailable. A future verified free pool may use first-fit
+allocation excluding every observed range; the existing boot path never
+sets available or tmr_owner_verified. No raw address boot override is
+provided.
+
+`amdgpu_prepare amdgpu_hw=sdma-run` selects the complete experimental
+GART / PSP / TMR / firmware / SDMA0 path. The existing ownership gate
+refuses before GART activation on current hardware boot. If the gate is
+satisfied by a future verified handoff, SDMA0 must be halted and idle,
+all other SDMA0 queues disabled, and the ring pointers zero. The driver
+programs ring base, size and RPTR writeback, disables doorbell and WPTR
+polling, enables the ring, unhalts, and publishes byte WPTR. It validates
+the fence, both data words and idle/RPTR completion, then halts, disables,
+resets the owned pointers and restores the saved registers. Failures after
+arming quarantine the device and retain memory. No GPU reset, IB, or
+runtime reclaim is performed. The mocks cover refusal, register rollback,
+simulated successful execution and timeout/data failure. Neither mock
+fences nor register programming prove physical GPU execution.
+Reference: Linux v6.12 atomfirmware.h, atombios.h, amdgpu_atomfirmware.c,
+sdma_v4_0.c and sdma0_4_0 register definitions.

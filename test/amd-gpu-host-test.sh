@@ -90,3 +90,20 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/psp/psp_protocol.c" "$amd/memory/range.c" "$amd/core/lifecycle.c" -o "$tmp/amd-psp-submit"
 "$tmp/amd-psp-submit" || { echo "AMD GPU PSP submit test failed at line $?"; exit 1; }
 echo "AMD GPU PSP command, fence and TMR tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-vram-test.c "$amd/memory/vram.c" "$amd/memory/range.c" \
+    "$amd/bios/atom.c" "$amd/bios/vram_usage.c" -o "$tmp/amd-vram"
+"$tmp/amd-vram" || { echo "AMD GPU VRAM test failed at line $?"; exit 1; }
+echo "AMD GPU VRAM reservation tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-sdma-run-test.c "$amd/sdma/run.c" "$amd/sdma/test_job.c" \
+    "$amd/core/lifecycle.c" -o "$tmp/amd-sdma-run"
+"$tmp/amd-sdma-run" || { echo "AMD GPU SDMA execution test failed at line $?"; exit 1; }
+echo "AMD GPU mock SDMA execution tests passed"
