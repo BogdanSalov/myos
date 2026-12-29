@@ -10,6 +10,12 @@ void aml_exec_release(struct aml_exec *e) {
         kfree(p);
     }
     e->package_cells=0;
+    while(e->buffers) {
+        struct aml_buffer_object *b=e->buffers;
+        e->buffers=b->next;
+        kfree(b);
+    }
+    e->buffer_bytes=0;
 }
 int aml_package_new(struct aml_exec *e, unsigned count, struct aml_value *v) {
     if(count>255 || count+1>AML_PACKAGE_CELLS-e->package_cells)
@@ -63,6 +69,7 @@ int aml_package_ref(const struct aml_value *v, uint64_t index, struct aml_value 
     return AML_OK;
 }
 int aml_ref_read(const struct aml_value *ref, struct aml_value *v) {
+    if(ref->type==AML_BUFFER_REFERENCE) return aml_buffer_ref_read(ref,v);
     if(ref->type!=AML_REFERENCE || !ref->object) return AML_TYPE;
     struct aml_package_object *p=ref->object;
     if(ref->integer>=p->count) return AML_BOUNDS;
@@ -70,6 +77,7 @@ int aml_ref_read(const struct aml_value *ref, struct aml_value *v) {
     return v->type==AML_UNINITIALIZED ? AML_TYPE : AML_OK;
 }
 int aml_ref_write(const struct aml_value *ref, const struct aml_value *v) {
+    if(ref->type==AML_BUFFER_REFERENCE) return aml_buffer_ref_write(ref,v);
     if(ref->type!=AML_REFERENCE || !ref->object) return AML_TYPE;
     struct aml_package_object *p=ref->object;
     if(ref->integer>=p->count) return AML_BOUNDS;

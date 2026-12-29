@@ -33,11 +33,18 @@ struct aml_package_object {
     unsigned count;
     struct aml_value items[];
 };
+struct aml_buffer_object {
+    struct aml_buffer_object *next;
+    size_t size;
+    uint8_t bytes[];
+};
 struct aml_exec {
     unsigned budget, depth;
     const struct aml_region_io *io;
     struct aml_package_object *packages;
     unsigned package_cells;
+    struct aml_buffer_object *buffers;
+    size_t buffer_bytes;
 };
 #define AML_LOCAL_NAMES 16
 struct aml_local_name {
@@ -65,6 +72,14 @@ extern struct aml_node *aml_nodes;
 int aml_literal(struct aml_cursor *c, struct aml_value *v);
 int aml_term(struct aml_exec *e, struct aml_frame *f, struct aml_cursor *c,
              struct aml_value *v);
+int aml_buffer_new(struct aml_exec *e, size_t size, struct aml_value *v);
+int aml_materialize_buffer(struct aml_exec *e, struct aml_frame *f, struct aml_value *v);
+int aml_buffer_ref(const struct aml_value *v, uint64_t bit, uint64_t count,
+                   struct aml_value *ref);
+int aml_buffer_ref_read(const struct aml_value *ref, struct aml_value *v);
+int aml_buffer_ref_write(const struct aml_value *ref, const struct aml_value *v);
+int aml_convert(struct aml_exec *e, struct aml_frame *f, unsigned op,
+                struct aml_value *source, uint64_t limit, struct aml_value *v);
 void aml_exec_release(struct aml_exec *e);
 int aml_materialize_package(struct aml_exec *e, struct aml_frame *f,
                             struct aml_value *v);
