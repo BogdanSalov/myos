@@ -20,7 +20,16 @@ for svg in sorted(src.glob("*.svg")):
                     output_width=48, output_height=48)
 PYTHON
 else
-    echo "Icon staging requires rsvg-convert (librsvg2-bin) or Python CairoSVG." >&2
+    cat >&2 <<'HELP'
+Icon staging requires the host executable rsvg-convert or Python CairoSVG.
+Install the converter for your distribution:
+  Fedora:        sudo dnf install librsvg2-tools
+  Debian/Ubuntu: sudo apt install librsvg2-bin
+  Arch Linux:    sudo pacman -S librsvg
+The librsvg2 library alone is not enough on Fedora.
+Verify with: rsvg-convert --version
+Then retry make.
+HELP
     exit 1
 fi
 cp "$src/LICENSE" "$dest/LICENSE"
