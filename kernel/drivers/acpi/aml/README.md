@@ -19,7 +19,11 @@ reserved bits, access changes, and Preserve/WriteAsOnes/WriteAsZeros. LockRule,
 BufferAcc, connection protocols, and wider-than-integer fields fail explicitly.
 IndexField and BankField are still skipped; Mutex and Event are opaque.
 A platform handler must enforce region ownership and serialize accesses; no
-unrestricted physical-memory or port-I/O backend is registered. A loaded block is not a declaration of
+unrestricted physical-memory or port-I/O backend is registered. The kernel
+adapter drivers/acpi_region.h provides explicit grants for SystemMemory
+(existing MMIO mapping), SystemIO (port range), and PCI_Config (specific
+pci_dev_t and offset range). No grants are automatically created from firmware;
+PCI namespace-to-device binding and platform resource ownership are pending. A loaded block is not a declaration of
 full ACPI compatibility. Package elements are evaluated only when requested.
 Nested calls, lexical nesting, object count and instruction budget are limited.
 
@@ -30,7 +34,7 @@ namespace semantics.
 
 Not implemented: full AML opcode coverage and reference/object conversion
 semantics, dynamic objects and table loading, global namespace mutation,
-platform OperationRegion backends, IndexField/BankField, mutex/event semantics, predefined OS
+automatic platform OperationRegion binding, IndexField/BankField, mutex/event semantics, predefined OS
 objects, _REG/_INI/_STA device initialization, EC, SCI/GPE, notifications,
 PCI interrupt routing and power transitions. Do not call _PTS/_WAK or enable
 hardware access until those facilities and platform tests are in place.
