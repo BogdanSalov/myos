@@ -399,7 +399,7 @@ static void press(int b) {
     // A press outside the open popups closes them; on the contents of a
     // surface they belong to (the menu's button) they stay: its client decides.
     // A press on a popup's own popup (a menu opened from it) isn't outside either
-    for(int k = 0; k < MAX_WINDOWS; k++)
+    for(int k = 0; k < desk.capacity; k++)
         if(desk.win[k].used && desk.win[k].role == GUI_ROLE_POPUP &&
            !(i >= 0 && part == AT_CONTENT && (window_popup_of(i, k) || window_popup_of(k, i))))
             policy_dismiss(k);

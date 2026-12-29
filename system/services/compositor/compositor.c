@@ -128,7 +128,7 @@ static int frame_timeout(unsigned long now, int limit) {
     unsigned long due = now + limit;
     if(damage_pending() && screen.clock.composed + screen.clock.interval < due)
         due = screen.clock.composed + screen.clock.interval;
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(desk.win[i].used && desk.win[i].frame_wanted && frame_due(&desk.win[i], screen.clock.composed) < due)
             due = frame_due(&desk.win[i], screen.clock.composed);
     return due > now ? (int) (due - now) : 0;
@@ -146,7 +146,7 @@ static void draw_frame(unsigned long now) {
         rendered = 1;
         frame_clock_record(&screen.clock, start, ticks(), options.optimized);
     }
-    for(int i = 0; i < MAX_WINDOWS; i++) {
+    for(int i = 0; i < desk.capacity; i++) {
         window_t *w = &desk.win[i];
         if(!w->used || !w->frame_wanted ||
            (window_shown(w) ? (!rendered && (damage_pending() || now < last + interval || now < w->framed + interval)) :
@@ -337,6 +337,7 @@ int main(int argc, char **argv) {
 
     for(int i = 0; i < MAX_CLIENTS; i++)
         client_drop(&clients[i]);
+    window_storage_close();
     launch_wait_programs(500);      // a moment to see the end
     render_close();
     seat_close(&seat);              // seatd shows the consoles again

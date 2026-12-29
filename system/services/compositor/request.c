@@ -33,7 +33,7 @@ static int check_role(const client_t *c, const gui_msg_t *m, int *parent) {
                 return EPERM;
             if(m->w != SCREEN_W || m->h != SCREEN_H)
                 return EINVAL;
-            for(int k = 0; k < MAX_WINDOWS; k++)
+            for(int k = 0; k < desk.capacity; k++)
                 if(desk.win[k].used && desk.win[k].role == GUI_ROLE_DESKTOP)
                     return EBUSY;
             return 0;
@@ -106,16 +106,17 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int err = check_role(c, m, &parent);
     if(err)
         return err;
-    int slot = window_alloc();
-    if(slot < 0 || (!c->trusted && (c->windows >= CLIENT_WINDOWS ||
-                                    desk.count >= MAX_WINDOWS - SHELL_WINDOWS)))
+    if(!c->trusted && (c->windows >= CLIENT_WINDOWS ||
+                       desk.count >= MAX_WINDOWS - SHELL_WINDOWS))
         return ENOMEM;
+    int slot = window_alloc();
+    if(slot < 0) return ENOMEM;
     buffer_t buf;
     err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     window_t *w = &desk.win[slot];
-    *w = (window_t){ .used = 1, .id = desk.next_id++, .owner = c, .role = m->value, .front = -1,
+    *w = (window_t){ .used = 1, .id = window_next_id(), .owner = c, .role = m->value, .front = -1,
                      .w = m->w, .h = m->h, .want_w = m->w, .want_h = m->h, .flags = m->code,
                      .parent = parent, .buf[0] = buf };
     c->windows++;

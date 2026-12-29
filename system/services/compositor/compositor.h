@@ -30,7 +30,8 @@
 #include "output.h"
 
 #define MAX_CLIENTS     16      // client 0 is the shell's place
-#define MAX_WINDOWS     32
+#define INITIAL_WINDOWS 32
+#define MAX_WINDOWS     128     // bounded scene scratch space and resource policy
 #define CLIENT_WINDOWS  16      // windows of one ordinary client
 #define SHELL_WINDOWS   4       // places in the table only the shell gets
 #define MAX_START       8
@@ -140,7 +141,8 @@ typedef struct {
 } window_t;
 
 typedef struct {
-    window_t win[MAX_WINDOWS];
+    window_t *win;             // grows only during creation, indices remain stable
+    int capacity;
     int order[MAX_WINDOWS];     // stacking, bottom first (each role is a layer)
     int count;                  // of order
     int focus;                  // the window with the keyboard, -1: none
@@ -152,6 +154,8 @@ extern desk_t desk;
 enum { LAYER_DESKTOP, LAYER_WINDOW, LAYER_PANEL, LAYER_POPUP, LAYER_COUNT };
 enum { AT_NONE, AT_CONTENT, AT_TITLE, AT_CLOSE, AT_MAX, AT_MIN, AT_GRIP, AT_FRAME };
 
+void window_storage_close(void);                    // after all windows are removed
+uint32_t window_next_id(void);                      // nonzero, not currently in use
 int window_alloc(void);                             // a free place, -1: none
 int window_find(uint32_t id);                       // index, -1: none
 int window_find_of(const client_t *c, uint32_t id);

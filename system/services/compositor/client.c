@@ -42,7 +42,7 @@ void client_drop(client_t *c) {
         return;
     c->watch = 0;
     c->dead = 1;                // nothing more is sent to it
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(desk.win[i].used && desk.win[i].owner == c)
             policy_remove(i);
     mx_handle_close(c->h);

@@ -1,23 +1,51 @@
 /* The window table, the stacking order and the geometry of windows */
 
 #include <string.h>
+#include <stdlib.h>
 #include "compositor.h"
 
-desk_t desk = { .focus = -1, .next_id = 1 };
+static window_t initial_windows[INITIAL_WINDOWS];
+desk_t desk = { .win = initial_windows, .capacity = INITIAL_WINDOWS,
+                .focus = -1, .next_id = 1 };
 
 int clamp_int(int64_t value, int low, int high) {
     return value < low ? low : value > high ? high : (int) value;
 }
 
+/* Only request.c:create calls this in production, before taking any
+ * window pointer. Long-lived references are slot indices or protocol IDs. */
 int window_alloc(void) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(!desk.win[i].used)
             return i;
-    return -1;
+    if(desk.capacity >= MAX_WINDOWS) return -1;
+    int old = desk.capacity, capacity = old * 2;
+    if(capacity > MAX_WINDOWS) capacity = MAX_WINDOWS;
+    window_t *next = calloc((size_t)capacity, sizeof(*next));
+    if(!next) return -1;
+    memcpy(next, desk.win, (size_t)old * sizeof(*next));
+    if(desk.win != initial_windows) free(desk.win);
+    desk.win = next;
+    desk.capacity = capacity;
+    return old;
+}
+
+void window_storage_close(void) {
+    if(desk.win != initial_windows) free(desk.win);
+    memset(initial_windows, 0, sizeof(initial_windows));
+    desk = (desk_t){ .win = initial_windows, .capacity = INITIAL_WINDOWS,
+                     .focus = -1, .next_id = 1 };
+}
+
+uint32_t window_next_id(void) {
+    /* At most MAX_WINDOWS live IDs; wrap without aliasing a live surface. */
+    uint32_t id;
+    do { id = desk.next_id++; } while(!id || window_find(id) >= 0);
+    return id;
 }
 
 int window_find(uint32_t id) {
-    for(int i = 0; i < MAX_WINDOWS; i++)
+    for(int i = 0; i < desk.capacity; i++)
         if(id && desk.win[i].used && desk.win[i].id == id)
             return i;
     return -1;

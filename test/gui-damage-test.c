@@ -329,7 +329,34 @@ static int output_lifecycle(void) {
     return 0;
 }
 
+static int surface_storage(void) {
+    if(desk.capacity != INITIAL_WINDOWS) return __LINE__;
+    for(int i = 0; i < MAX_WINDOWS; i++) {
+        int slot = window_alloc();
+        if(slot != i) return __LINE__;
+        desk.win[i].used = 1;
+        desk.win[i].id = window_next_id();
+        desk.win[i].parent = i - 1;
+        window_order_append(i);
+    }
+    if(window_alloc() != -1 || desk.capacity != MAX_WINDOWS ||
+       window_find(1) != 0 || window_find(MAX_WINDOWS) != MAX_WINDOWS-1 ||
+       desk.win[MAX_WINDOWS-1].parent != MAX_WINDOWS-2 ||
+       desk.order[MAX_WINDOWS-1] != MAX_WINDOWS-1) return __LINE__;
+    desk.next_id = UINT32_MAX;
+    if(window_next_id() != UINT32_MAX || window_next_id() != MAX_WINDOWS+1) return __LINE__;
+    desk.win[17].used = 0;
+    window_order_remove(17);
+    if(window_alloc() != 17) return __LINE__;
+    window_storage_close();
+    if(desk.capacity != INITIAL_WINDOWS || desk.count || desk.win[0].used ||
+       desk.focus != -1 || desk.next_id != 1) return __LINE__;
+    return 0;
+}
+
 int main(void) {
+    int storage = surface_storage();
+    if(storage) { fprintf(stderr,"surface storage failed at line %d\n",storage); return 1; }
     int out = output_lifecycle();
     if(out) { fprintf(stderr,"output lifecycle failed at line %d\n",out); return 1; }
     int pace = pacing();

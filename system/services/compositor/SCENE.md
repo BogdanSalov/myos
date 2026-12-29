@@ -44,3 +44,10 @@ The headless backend uses a 640x480 in-memory output and deliberately has no
 writable direct target. Host regression checks cover backend selection, mode
 initialization, bounded partial presentation, independent clock state, and
 renderer open/close. It is an internal backend for now, not a seatless CLI.
+
+## Surface storage
+The desk starts with 32 slots and grows on demand to 128 (four reserved for
+the shell, 16 per ordinary connection). Slot indices remain stable; only
+creation may relocate the array, before taking window pointers. IDs skip zero
+and live IDs on wraparound. The paint-order and scene scratch arrays keep a
+bounded hard ceiling. The connection count and wire format are unchanged.
