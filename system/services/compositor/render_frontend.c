@@ -62,8 +62,9 @@ static render_image_id direct_candidate(const render_frame_t *f) {
     const window_t *w=&desk.win[top];
     if(!w->fullscreen || !window_opaque(w) || w->front<0 ||
        w->w!=SCREEN_W || w->h!=SCREEN_H || w->x || w->y) return 0;
-    for(unsigned n=0;n<f->count;n++)
-        if(f->nodes[n].index!=top && f->nodes[n].layer>=LAYER_WINDOW) return 0;
+    /* The top fullscreen surface covers everything below it. Only nodes
+     * painted after it can invalidate the direct-copy/scanout candidate. */
+    if(!f->count || f->nodes[f->count-1].index!=top) return 0;
     return render_frame_image(f,(render_image_id)top+1) ? (render_image_id)top+1 : 0;
 }
 int render_select(const render_device_t *candidate) {
@@ -84,7 +85,10 @@ int render_init(int fd) {
     opened=1; return 0;
 }
 void render_close(void) {
-    if(opened) { device->close(); output_close(); opened=0; }
+    if(opened) {
+        output_drain_native(); // device must still exist while scanout retires
+        device->close(); output_close(); opened=0;
+    }
 }
 int render_compose(void) {
     memset(&frame,0,sizeof(frame));

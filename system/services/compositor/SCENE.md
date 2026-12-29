@@ -274,3 +274,10 @@ damage and readback. It is a conformance fixture, not hardware acceleration.
 Client image descriptors now include an allocation identity independent of
 slot/commit serial; zero means no persistent cache identity. The VMO import
 rights and actual GPU/display synchronization depend on the future driver.
+
+Native display backends must provide a drain operation that retires all
+scanout references. The frontend drains native presentation before closing
+the rendering device; output_close also drains when used independently.
+The fullscreen fast path remains eligible with obscured windows below it.
+The host suite additionally syntax-checks the production event loop and
+client VMO/drag adapters instead of relying solely on pixel-test stubs.

@@ -14,4 +14,8 @@ includes+=(-idirafter kernel/include/shared)
     lib/libgui/gui_{draw,regions,pixels}.c -o "$tmp/scene"
 "$tmp/scene"
 "${CC:-clang}" -std=gnu99 -fno-builtin "${includes[@]}" -fsyntax-only lib/libgui/gui.c
+# Also compile the production event loop and VMO/drag adapters: the pixel
+# fixture stubs these paths and would otherwise miss interface regressions.
+"${CC:-clang}" -std=gnu99 -fno-builtin "${includes[@]}" -fsyntax-only \
+    system/services/compositor/{compositor,buffer,drag}.c
 echo "Compositor scene regression tests passed"

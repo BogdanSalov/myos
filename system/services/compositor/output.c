@@ -23,7 +23,8 @@ int output_validate_mode(const fb_info_t *fb) {
 
 int output_select(const display_backend_t *candidate) {
     if(opened) { errno = EBUSY; return -1; }
-    if(!candidate || !candidate->open || !candidate->close || (!candidate->present && !candidate->present_native)) {
+    if(!candidate || !candidate->open || !candidate->close || (!candidate->present && !candidate->present_native) ||
+       (candidate->present_native && !candidate->drain_native)) {
         errno = EINVAL;
         return -1;
     }
@@ -52,8 +53,16 @@ int output_open(int fd) {
     return 0;
 }
 
+static int native_pending;
+void output_drain_native(void) {
+    if(opened && native_pending) {
+        backend->drain_native(&screen);
+        native_pending=0;
+    }
+}
 void output_close(void) {
     if(!opened) return;
+    output_drain_native();
     backend->close(&screen);
     screen = (output_t){0};
     opened = 0;
@@ -80,7 +89,9 @@ int output_present_native(const output_native_image_t *image) {
     if(!image || !image->image || !image->device || !image->format ||
        image->width!=screen.fb.width || image->height!=screen.fb.height)
         return -EINVAL;
-    return backend->present_native(&screen,image);
+    int result=backend->present_native(&screen,image);
+    if(!result) native_pending=1;
+    return result;
 }
 
 uint8_t *output_direct_target(void) {

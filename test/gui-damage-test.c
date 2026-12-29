@@ -620,7 +620,7 @@ static int pacing(void) {
 
 /* A second device records operations and performs its simulated native
  * presentation only at wait(), without a framebuffer or CPU renderer. */
-static int native_presented;
+static int native_presented,native_retained,native_drained,native_close_bad;
 static int native_open(output_t *o,int fd) {
     (void)fd;
     o->fb.width=640; o->fb.height=480;
@@ -630,11 +630,15 @@ static void native_close(output_t *o) { (void)o; }
 static int native_present(output_t *o,const output_native_image_t *i) {
     if(i->width!=o->fb.width || i->height!=o->fb.height ||
        i->device!=10 || i->image!=20 || i->format!=RENDER_XRGB8888) return -EINVAL;
-    native_presented++;
+    native_presented++; native_retained=1;
     return 0;
 }
+static void native_drain(output_t *o) {
+    (void)o; native_retained=0; native_drained++;
+}
 static const display_backend_t native_display={
-    .open=native_open,.close=native_close,.present_native=native_present
+    .open=native_open,.close=native_close,.present_native=native_present,
+    .drain_native=native_drain
 };
 
 static struct {
@@ -647,7 +651,7 @@ static int deferred_init(const render_output_info_t *m) {
     return m->capabilities==OUTPUT_NATIVE_IMAGE && m->width==640 &&
            !m->cpu_layout.pitch && !screen.front && !screen.back ? 0 : -1;
 }
-static void deferred_close(void) {}
+static void deferred_close(void) { if(native_retained) native_close_bad=1; }
 static int deferred_begin(const render_frame_t *f) {
     deferred.frame=f; deferred.live=0; deferred.passes=deferred.regions=0;
     deferred.submitted=0;
@@ -725,7 +729,8 @@ static int device_boundary(void) {
        native_presented!=1 || deferred.waited!=3) return __LINE__;
     window_storage_close();
     render_close();
-    if(render_select(&render_software_device) || output_select(&display_framebuffer_backend))
+    if(native_retained || native_drained!=1 || native_close_bad ||
+       render_select(&render_software_device) || output_select(&display_framebuffer_backend))
         return __LINE__;
     return 0;
 }

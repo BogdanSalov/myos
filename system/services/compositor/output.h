@@ -45,6 +45,7 @@ typedef struct {
     void (*present)(output_t *output, const uint8_t *source, gui_rect_t r, int full_pitch);
     uint8_t *(*direct_target)(output_t *output);
     int (*present_native)(output_t *output,const output_native_image_t *image);
+    void (*drain_native)(output_t *output); // retire all scanout references, including on device loss
 } display_backend_t;
 
 extern const display_backend_t display_framebuffer_backend;
@@ -58,6 +59,7 @@ void output_close(void);
 int output_present(const uint8_t *source, gui_rect_t r, int full_pitch);
 int output_present_native(const output_native_image_t *image);
 unsigned output_capabilities(void);
+void output_drain_native(void);
 uint8_t *output_direct_target(void);
 
 #endif
