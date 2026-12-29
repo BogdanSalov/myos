@@ -359,7 +359,7 @@ int aml_package_integer(const struct aml_value *package, unsigned index,
     unsigned count = *c.p++;
     if(index >= count)
         return AML_NOT_FOUND;
-    struct aml_exec e = { AML_BUDGET, 0 };
+    struct aml_exec e = { .budget = AML_BUDGET };
     struct aml_frame *f = kmalloc(sizeof(*f));
     if(!f)
         return AML_NO_MEMORY;
