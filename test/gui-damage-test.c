@@ -618,6 +618,118 @@ static int pacing(void) {
     return 0;
 }
 
+/* A second device records operations and performs its simulated native
+ * presentation only at wait(), without a framebuffer or CPU renderer. */
+static int native_presented;
+static int native_open(output_t *o,int fd) {
+    (void)fd;
+    o->fb.width=640; o->fb.height=480;
+    return 0;
+}
+static void native_close(output_t *o) { (void)o; }
+static int native_present(output_t *o,const output_native_image_t *i) {
+    if(i->width!=o->fb.width || i->height!=o->fb.height ||
+       i->device!=10 || i->image!=20 || i->format!=RENDER_XRGB8888) return -EINVAL;
+    native_presented++;
+    return 0;
+}
+static const display_backend_t native_display={
+    .open=native_open,.close=native_close,.present_native=native_present
+};
+
+static struct {
+    const render_frame_t *frame;
+    uint32_t live;
+    unsigned passes,regions;
+    int submitted,waited,aborted,fail;
+} deferred;
+static int deferred_init(const render_output_info_t *m) {
+    return m->capabilities==OUTPUT_NATIVE_IMAGE && m->width==640 &&
+           !m->cpu_layout.pitch && !screen.front && !screen.back ? 0 : -1;
+}
+static void deferred_close(void) {}
+static int deferred_begin(const render_frame_t *f) {
+    deferred.frame=f; deferred.live=0; deferred.passes=deferred.regions=0;
+    deferred.submitted=0;
+    return 0;
+}
+static int deferred_region(const render_frame_t *f,gui_rect_t r) {
+    if(f!=deferred.frame || !r.w || deferred.live) return -EINVAL;
+    deferred.regions++;
+    return 0;
+}
+static int deferred_acquire(unsigned r) { deferred.live|=1u<<r; return 0; }
+static void deferred_release(unsigned r) { deferred.live&=~(1u<<r); }
+static int deferred_record(render_pass_t p) {
+    if(!deferred.live) return -EINVAL;
+    if(deferred.fail==1 && p==RENDER_PASS_SCENE) return -EIO;
+    deferred.passes|=1u<<p;
+    return 0;
+}
+static void deferred_end(void) {}
+static int deferred_submit(render_ticket_t *t) {
+    if(deferred.live || deferred.fail==2) return -EIO;
+    deferred.submitted=1; *t=42; return 0;
+}
+static int deferred_wait(render_ticket_t t) {
+    const render_frame_t *f=deferred.frame;
+    deferred.frame=NULL; deferred.waited++;
+    if(!f || t!=42 || !deferred.submitted || deferred.live) return -EINVAL;
+    if(deferred.fail==3) return -EIO;
+    const render_image_t *image=render_frame_image(f,1);
+    if(f->count!=1 || !image || image->host_data!=pixels[0] ||
+       image->width!=8 || image->format!=RENDER_XRGB8888 ||
+       strcmp(f->nodes[0].decoration.title,"Test")) return -EINVAL;
+    if(f->capture) {
+        if(deferred.passes!=(1u<<RENDER_PASS_CLEAR|1u<<RENDER_PASS_SCENE|1u<<RENDER_PASS_READBACK))
+            return -EINVAL;
+        f->readback[0]=0x123456;
+        return 0;
+    }
+    if(deferred.passes!=(1u<<RENDER_PASS_CLEAR|1u<<RENDER_PASS_SCENE|
+        1u<<RENDER_PASS_OVERLAY|1u<<RENDER_PASS_POINTER|1u<<RENDER_PASS_PRESENT)) return -EINVAL;
+    return output_present_native(&(output_native_image_t){
+        .device=10,.image=20,.width=640,.height=480,.format=RENDER_XRGB8888});
+}
+static void deferred_abort(void) {
+    deferred.frame=NULL; deferred.live=0; deferred.aborted++;
+}
+static const render_device_t deferred_device={
+    .name="deferred-test",.init=deferred_init,.close=deferred_close,
+    .begin=deferred_begin,.begin_region=deferred_region,.acquire=deferred_acquire,
+    .release=deferred_release,.record=deferred_record,.end_region=deferred_end,
+    .submit=deferred_submit,.wait=deferred_wait,.abort=deferred_abort
+};
+static int device_boundary(void) {
+    if(render_select(NULL)!=-1 || output_select(&native_display) ||
+       render_init(-1)!=-1 || errno!=ENOTSUP || screen.fb.width) return __LINE__;
+    if(render_select(&deferred_device) || render_init(-1) ||
+       output_capabilities()!=OUTPUT_NATIVE_IMAGE || screen.front || screen.back)
+        return __LINE__;
+    if(output_present_native(NULL)!=-EINVAL ||
+       output_present((uint8_t *)pixels[0],(gui_rect_t){0,0,1,1},0)!=-ENOTSUP)
+        return __LINE__;
+    add(0,GUI_ROLE_WINDOW,10,10,8,8,pixels[0]);
+    damage_all();
+    for(int fail=1;fail<=3;fail++) {
+        deferred.fail=fail;
+        if(render_compose()!=-EIO || !damage_is_full() || deferred.live ||
+           deferred.frame || native_presented) return __LINE__;
+    }
+    if(deferred.aborted!=2 || deferred.waited!=1) return __LINE__;
+    deferred.fail=0;
+    if(render_compose() || damage_pending() || native_presented!=1 ||
+       deferred.waited!=2 || deferred.frame) return __LINE__;
+    uint32_t pixel=0;
+    if(render_capture((gui_rect_t){10,10,1,1},&pixel) || pixel!=0x123456 ||
+       native_presented!=1 || deferred.waited!=3) return __LINE__;
+    window_storage_close();
+    render_close();
+    if(render_select(&render_software_device) || output_select(&display_framebuffer_backend))
+        return __LINE__;
+    return 0;
+}
+
 static int output_lifecycle(void) {
     if(output_select(NULL) != -1 || errno != EINVAL) return __LINE__;
     if(output_select(&display_headless_backend) || output_open(-1)) return __LINE__;
@@ -923,6 +1035,8 @@ int main(void) {
     if(budget) { fprintf(stderr,"buffer budget failed at line %d\n",budget); return 1; }
     int topology = tree_order();
     if(topology) { fprintf(stderr,"scene tree failed at line %d\n",topology); return 1; }
+    int device=device_boundary();
+    if(device) { fprintf(stderr,"device boundary failed at line %d\n",device); return 1; }
     int out = output_lifecycle();
     if(out) { fprintf(stderr,"output lifecycle failed at line %d\n",out); return 1; }
     int pace = pacing();

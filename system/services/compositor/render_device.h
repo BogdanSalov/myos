@@ -1,7 +1,7 @@
 #ifndef COMPOSITOR_RENDER_DEVICE_H
 #define COMPOSITOR_RENDER_DEVICE_H
 #include "scene_snapshot.h"
-#include <fb.h>
+#include "output.h"
 
 #define RENDER_MAX_IMAGES (MAX_SCENE_NODES+2)
 #define RENDER_MAX_REGIONS 32
@@ -43,7 +43,7 @@ typedef uint64_t render_ticket_t;
  * destruction until completion. One frame in flight in the current core. */
 typedef struct {
     const char *name;
-    int (*init)(const fb_info_t *mode);
+    int (*init)(const render_output_info_t *mode);
     void (*close)(void);
     int (*begin)(const render_frame_t *frame);
     int (*begin_region)(const render_frame_t *frame,gui_rect_t region);

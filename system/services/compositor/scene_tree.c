@@ -189,7 +189,7 @@ int scene_image(const scene_node_t *n,render_image_t *out) {
     const buffer_t *b=&w->buf[w->front];
     if(!b->pixels) return -1;
     *out=(render_image_t){.id=n->image,.identity=n->node_id,
-        .slot=(uint32_t)w->front,.revision=w->serial,
+        .slot=(uint32_t)w->front,.revision=w->serial,.storage_id=b->storage_id,
         .width=(uint32_t)b->w,.height=(uint32_t)b->h,.pitch=(uint32_t)b->w*4,
         .format=n->argb?RENDER_ARGB8888:RENDER_XRGB8888,
         .host_data=b->pixels,.vmo=b->has_vmo?b->vmo:MX_HANDLE_INVALID};

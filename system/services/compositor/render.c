@@ -338,7 +338,7 @@ static int software_record(render_pass_t pass) {
         }
         case RENDER_PASS_POINTER: draw_pointer(f); break;
         case RENDER_PASS_PRESENT:
-            output_present(screen.back,r,!job.partial); break;
+            return output_present(screen.back,r,!job.partial);
         case RENDER_PASS_READBACK: {
             const rr_image_t *out=rr_get(&resources,job.readback);
             if(!out) return -EINVAL;
@@ -383,8 +383,8 @@ void render_title_canvas(uint32_t *pixels) {
         gui_canvas_init(&title_canvas, pixels, SCREEN_W, TITLE_H, SCREEN_W);
 }
 
-static int software_init(const fb_info_t *mode) {
-    (void)mode;
+static int software_init(const render_output_info_t *mode) {
+    if(!(mode->capabilities & OUTPUT_CPU_COPY)) { errno=ENOTSUP; return -1; }
     resources_init();
     rr_desc_t d={screen.fb.width,screen.fb.height,screen.fb.pitch,screen.fb.bytes_per_pixel};
     back_resource=rr_acquire(&resources,d,0);
@@ -396,7 +396,7 @@ static int software_init(const fb_info_t *mode) {
     }
     screen.back=back->data;
     render_title_canvas(malloc((size_t)SCREEN_W * TITLE_H * 4));
-    if(options.optimized) {
+    if(mode->optimized) {
         memset(screen.back, 0, back->bytes);
         uint8_t *target = output_direct_target();
         if(target) memset(target, 0, screen.fb.size);

@@ -46,7 +46,7 @@ static void overlays(render_frame_t *f) {
         p->drag_image=RENDER_MAX_IMAGES-1;
         f->images[p->drag_image]=(render_image_t){.id=p->drag_image,
             .width=(uint32_t)b->w,.height=(uint32_t)b->h,.pitch=(uint32_t)b->w*4,
-            .format=RENDER_XRGB8888,.host_data=b->pixels,
+            .format=RENDER_XRGB8888,.host_data=b->pixels,.storage_id=b->storage_id,
             .vmo=b->has_vmo?b->vmo:MX_HANDLE_INVALID};
     }
     const uint16_t *rows;
@@ -75,7 +75,10 @@ int render_init(int fd) {
     if(output_open(fd)<0) {
         printf("compositor: display backend: %s\n",strerror(errno)); return -1;
     }
-    if(device->init(&screen.fb)<0) {
+    render_output_info_t mode={.width=screen.fb.width,.height=screen.fb.height,
+        .capabilities=output_capabilities(),.optimized=options.optimized};
+    if(mode.capabilities & OUTPUT_CPU_COPY) mode.cpu_layout=screen.fb;
+    if(device->init(&mode)<0) {
         int saved=errno; output_close(); errno=saved; return -1;
     }
     opened=1; return 0;

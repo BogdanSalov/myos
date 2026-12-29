@@ -20,16 +20,31 @@ extern output_t screen;
 #define SCREEN_W ((int) screen.fb.width)
 #define SCREEN_H ((int) screen.fb.height)
 
-/* Synchronous CPU presentation for the first backend. A future GPU backend
- * needs an explicit submission/completion interface, not fake VBlank events.
- * present() copies rows from a target with the output's pitch and format.
- * direct_target is optional: a writable scanout mapping, NOT direct scanout
- * of a client buffer. The caller must only use it while the output is enabled. */
+enum { OUTPUT_CPU_COPY=1u, OUTPUT_NATIVE_IMAGE=2u, OUTPUT_CPU_DIRECT=4u };
+/* Opaque device-scoped native image. The driver/display implementation
+ * defines the token namespace, format and modifier. No CPU mapping required.
+ * On success the display must independently retain the image for scanout
+ * until replaced/closed; a renderer completion ticket is not a scanout
+ * release fence. On failure the display must not retain the image. */
+typedef struct {
+    uint64_t device,image,modifier;
+    uint32_t width,height,format;
+} output_native_image_t;
+typedef struct {
+    uint32_t width,height,capabilities;
+    fb_info_t cpu_layout; // meaningful only with OUTPUT_CPU_COPY
+    int optimized;
+} render_output_info_t;
+
+/* CPU copy is optional for a native-only display. direct_target is a
+ * writable CPU mapping, not client direct scanout. Native present accepts
+ * a complete display-sized image and returns 0 or negative errno. */
 typedef struct {
     int (*open)(output_t *output, int fd);
     void (*close)(output_t *output);
     void (*present)(output_t *output, const uint8_t *source, gui_rect_t r, int full_pitch);
     uint8_t *(*direct_target)(output_t *output);
+    int (*present_native)(output_t *output,const output_native_image_t *image);
 } display_backend_t;
 
 extern const display_backend_t display_framebuffer_backend;
@@ -40,7 +55,9 @@ int output_validate_mode(const fb_info_t *mode);
 int output_select(const display_backend_t *backend);
 int output_open(int fd);
 void output_close(void);
-void output_present(const uint8_t *source, gui_rect_t r, int full_pitch);
+int output_present(const uint8_t *source, gui_rect_t r, int full_pitch);
+int output_present_native(const output_native_image_t *image);
+unsigned output_capabilities(void);
 uint8_t *output_direct_target(void);
 
 #endif

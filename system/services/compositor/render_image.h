@@ -13,6 +13,7 @@ enum { RENDER_XRGB8888=1, RENDER_ARGB8888=2 };
 typedef struct {
     render_image_id id;
     uint32_t identity,slot,revision;
+    uint64_t storage_id; // changes on replacement, 0 means no persistent identity
     uint32_t width,height,pitch,format;
     const void *host_data;
     mx_handle_t vmo;

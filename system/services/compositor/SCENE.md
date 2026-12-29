@@ -259,3 +259,18 @@ even on failure. The frontend waits before dispatching client requests, so
 legacy buffer reuse and release remain safe on an asynchronous GPU executing
 behind this synchronous frame boundary. Failed display submissions retain full
 damage. No actual GPU implementation or multi-frame overlap is claimed.
+
+## Native output and device conformance
+A native-only output may expose dimensions with no CPU framebuffer layout.
+Device initialization receives capability flags and optional CPU layout, not
+an assumed scanout pointer. Native presentation accepts an opaque device image
+and transfers a retained scanout reference to the display implementation;
+renderer completion is not equivalent to scanout release. CPU presentation
+remains available on existing backends. The software device rejects a
+native-only display, rather than silently pretending to render to it.
+A deferred test device exercises the real frontend and common graph without
+CPU framebuffer storage, including recording/submit/wait failures, retained
+damage and readback. It is a conformance fixture, not hardware acceleration.
+Client image descriptors now include an allocation identity independent of
+slot/commit serial; zero means no persistent cache identity. The VMO import
+rights and actual GPU/display synchronization depend on the future driver.

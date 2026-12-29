@@ -113,6 +113,7 @@ typedef struct {
     int w, h;
     mx_handle_t vmo;           // retained import handle
     int has_vmo;
+    uint64_t storage_id;
 } buffer_t;
 
 int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out);     // 0 or an errno

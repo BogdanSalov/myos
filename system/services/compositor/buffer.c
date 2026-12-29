@@ -4,6 +4,8 @@
 #include <sys/mman.h>
 #include "compositor.h"
 
+static uint64_t next_storage_id;
+
 int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out) {
     if(!out || w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H)
         return EINVAL;
@@ -25,7 +27,8 @@ int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out) {
         mx_handle_close(vmo);
         return -st;
     }
-    *out = (buffer_t){.pixels=p,.w=w,.h=h,.vmo=vmo,.has_vmo=1};
+    if(++next_storage_id==0) ++next_storage_id;
+    *out = (buffer_t){.pixels=p,.w=w,.h=h,.vmo=vmo,.has_vmo=1,.storage_id=next_storage_id};
     return 0;
 }
 

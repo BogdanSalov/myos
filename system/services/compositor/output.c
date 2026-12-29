@@ -23,7 +23,7 @@ int output_validate_mode(const fb_info_t *fb) {
 
 int output_select(const display_backend_t *candidate) {
     if(opened) { errno = EBUSY; return -1; }
-    if(!candidate || !candidate->open || !candidate->close || !candidate->present) {
+    if(!candidate || !candidate->open || !candidate->close || (!candidate->present && !candidate->present_native)) {
         errno = EINVAL;
         return -1;
     }
@@ -38,13 +38,15 @@ int output_open(int fd) {
         screen = (output_t){0};
         return -1;
     }
-    if(!output_validate_mode(&screen.fb)) {
+    int dimensions=screen.fb.width && screen.fb.height &&
+                   screen.fb.width<=GUI_MAX_W && screen.fb.height<=GUI_MAX_H;
+    if(!dimensions || (backend->present && !output_validate_mode(&screen.fb))) {
         backend->close(&screen);
         screen = (output_t){0};
         errno = EINVAL;
         return -1;
     }
-    screen.fast32 = gui_fb_is_xrgb(&screen.fb);
+    screen.fast32 = backend->present && gui_fb_is_xrgb(&screen.fb);
     frame_clock_init(&screen.clock);
     opened = 1;
     return 0;
@@ -57,14 +59,28 @@ void output_close(void) {
     opened = 0;
 }
 
-void output_present(const uint8_t *source, gui_rect_t r, int full_pitch) {
+int output_present(const uint8_t *source, gui_rect_t r, int full_pitch) {
+    if(!backend->present) return -ENOTSUP;
     /* Also supports in-memory fixtures which supply their own mappings. */
     if(!source || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
        r.x > SCREEN_W || r.y > SCREEN_H ||
        r.w > SCREEN_W - r.x || r.h > SCREEN_H - r.y ||
        (full_pitch && (r.x != 0 || r.w != SCREEN_W)))
-        return;
+        return -EINVAL;
     backend->present(&screen, source, r, full_pitch);
+    return 0;
+}
+unsigned output_capabilities(void) {
+    return (backend->present?OUTPUT_CPU_COPY:0) |
+           (backend->present_native?OUTPUT_NATIVE_IMAGE:0) |
+           (backend->direct_target?OUTPUT_CPU_DIRECT:0);
+}
+int output_present_native(const output_native_image_t *image) {
+    if(!opened || !backend->present_native) return -ENOTSUP;
+    if(!image || !image->image || !image->device || !image->format ||
+       image->width!=screen.fb.width || image->height!=screen.fb.height)
+        return -EINVAL;
+    return backend->present_native(&screen,image);
 }
 
 uint8_t *output_direct_target(void) {
