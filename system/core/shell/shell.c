@@ -1,3 +1,5 @@
+#include <gui_icon_resource.h>
+#include <gui_theme.h>
 #include "desktop.h"
 #include "start_state.h"
 #include <gui_menu.h>
@@ -57,9 +59,9 @@
 #define TASK_X0     (START_W + 12)
 #define TASK_MAX_W  180
 
-#define C_BG        0x151923
-#define C_PANEL2    0x293448
-#define C_ACCENT    0x4D8DFF
+#define C_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define C_PANEL2 (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
 #define C_RED       0xE06C75
 #define C_URGENT    0x8A5A1E    // a window that wants attention
 
@@ -317,11 +319,10 @@ static void place(gui_widget_t *parent, gui_widget_t *widget, int visible, gui_r
 
 static void paint_app_row(gui_renderer_t *r, gui_rect_t row, int n, int is_selected) {
     (void) is_selected;
-    static const uint32_t colors[] = { 0x5686D8, 0x4AAB88, 0xB47BCB, 0xC18A50 };
     int index = visible_app(n);
     if(index < 0)
         return;
-    gui_render_fill(r, (gui_rect_t){row.x + 8, row.y + 7, 16, 16}, colors[index % 4]);
+    gui_icon_draw_named(r,"device-desktop",(gui_rect_t){row.x+7,row.y+6,18,18},C_ACCENT);
     gui_render_text(r, row.x + 34, row.y + 9, row.w - 60, apps[index].name,
                     SHELL_PANEL_TEXT, 1);
     if(start_state_favorite(&start_state, apps[index].id))
@@ -494,8 +495,8 @@ static void paint_menu(gui_window_t *w, gui_renderer_t *r) {
 
 static void init_menu_button(gui_button_t *b, const char *label, uint32_t bg,
                              void (*activate)(void *), intptr_t data) {
-    gui_button_init(b, (gui_rect_t){0}, label, bg, SHELL_PANEL_TEXT, C_ACCENT,
-                    activate, (void *) data);
+    gui_button_init_variant(b,(gui_rect_t){0},label,bg==C_RED?GUI_BUTTON_DANGER:GUI_BUTTON_SECONDARY,
+                            activate,(void *)data);
 }
 
 static void close_menu(void) {
@@ -551,10 +552,13 @@ static void open_menu(void) {
     gui_widget_attach(root, &app_scope.widget);
     gui_button_init(&home_button, (gui_rect_t){12, 81, 124, 25}, "Home",
                     C_PANEL2, SHELL_PANEL_TEXT, C_ACCENT, quick_path, NULL);
+    gui_button_set_icon(&home_button,"home");
     gui_button_init(&desktop_button, (gui_rect_t){148, 81, 124, 25}, "Desktop",
                     C_PANEL2, SHELL_PANEL_TEXT, C_ACCENT, quick_path, (void *)1);
+    gui_button_set_icon(&desktop_button,"device-desktop");
     gui_button_init(&refresh_button, (gui_rect_t){284, 81, 124, 25}, "Refresh",
                     C_PANEL2, SHELL_PANEL_TEXT, C_ACCENT, refresh_catalog, NULL);
+    gui_button_set_icon(&refresh_button,"refresh");
     gui_widget_attach(root, &home_button.widget);
     gui_widget_attach(root, &desktop_button.widget);
     gui_widget_attach(root, &refresh_button.widget);

@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #ifndef MUSIC_VIEW_H
 #define MUSIC_VIEW_H
 
@@ -7,12 +8,12 @@
 
 /* The parts of the window that libgui doesn't have. */
 
-#define C_BG        0x171C25
-#define C_PANEL     0x222B39
-#define C_LINE      0x3A4658
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x9AA9BC
-#define C_ACCENT    0x69A7FF
+#define C_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define C_PANEL (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define C_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
 #define C_RED       0xEF7777
 
 #define COVER_SIZE 104

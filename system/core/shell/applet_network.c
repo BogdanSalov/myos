@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #include "panel_applets.h"
 
 #include <arpa/inet.h>
@@ -26,8 +27,8 @@
 #define COLOR_GOOD  0x75D6AA
 #define COLOR_ERROR 0xF08080
 #define COLOR_WARN  0xE8C070
-#define COLOR_FIELD 0x141A24
-#define COLOR_ACCENT 0x5A8FE0
+#define COLOR_FIELD (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define COLOR_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
 
 typedef enum {
     NET_UNAVAILABLE, NET_NO_INTERFACE, NET_DOWN, NET_NO_LINK, NET_JOINING,
@@ -691,8 +692,7 @@ static void init_list(gui_list_view_t *list, int row_height,
 
 static void init_button(gui_button_t *button, const char *label,
                         void (*activate)(void *)) {
-    gui_button_init(button, (gui_rect_t){0}, label, SHELL_PANEL_HOVER,
-                    SHELL_PANEL_TEXT, COLOR_ACCENT, activate, NULL);
+    gui_button_init_variant(button,(gui_rect_t){0},label,GUI_BUTTON_SECONDARY,activate,NULL);
 }
 
 static void init_check(gui_check_box_t *check, const char *label, int checked,

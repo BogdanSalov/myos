@@ -1,3 +1,4 @@
+#include <gui_icon_resource.h>
 #include "gui_appearance.h"
 /* File dialogs: Open, Save As, Select Folder (lib/libgui/include/gui_file_dialog.h) */
 #include <gui_file_dialog.h>
@@ -711,14 +712,9 @@ static void files_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, u
         if(i == dlg.selected)
             gui_render_fill(r, rect, state & GUI_WIDGET_FOCUSED ? C_SELECT : C_SELECT_DIM);
         int y = rect.y + (ROW_H - 12) / 2;
-        if(e->dir) {
-            gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 5, 7, 3}, C_FOLDER);
-            gui_render_fill(r, (gui_rect_t){rect.x + 10, rect.y + 7, 15, 11}, C_FOLDER);
-        } else {
-            gui_render_fill(r, (gui_rect_t){rect.x + 12, rect.y + 4, 11, 15}, C_FILE);
-            gui_render_fill(r, (gui_rect_t){rect.x + 14, rect.y + 9, 7, 1}, C_LIST);
-            gui_render_fill(r, (gui_rect_t){rect.x + 14, rect.y + 12, 7, 1}, C_LIST);
-        }
+        gui_icon_draw_named(r,e->dir?"folder":"file",
+                            (gui_rect_t){rect.x+8,rect.y+(ROW_H-18)/2,18,18},
+                            e->dir?C_FOLDER:C_FILE);
         int name_w = rect.w - 36 - (e->dir ? 8 : SIZE_W + 8);
         gui_render_text(r, rect.x + 34, y, name_w, e->name, C_TEXT, 1);
         if(!e->dir) {
@@ -955,9 +951,12 @@ static void build(void) {
     int folder = dlg.mode == GUI_FILE_FOLDER;
     gui_widgets_init(&dlg.widgets, dlg.win, &dlg.redraw);
 
-    gui_button_init(&dlg.back_button, (gui_rect_t){0}, "<", C_BUTTON, C_TEXT, C_ACCENT, back_action, NULL);
-    gui_button_init(&dlg.forward_button, (gui_rect_t){0}, ">", C_BUTTON, C_TEXT, C_ACCENT, forward_action, NULL);
-    gui_button_init(&dlg.up_button, (gui_rect_t){0}, "Up", C_BUTTON, C_TEXT, C_ACCENT, up_action, NULL);
+    gui_button_init_variant(&dlg.back_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,back_action,NULL);
+    gui_button_set_icon(&dlg.back_button,"arrow-left");
+    gui_button_init_variant(&dlg.forward_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,forward_action,NULL);
+    gui_button_set_icon(&dlg.forward_button,"arrow-right");
+    gui_button_init_variant(&dlg.up_button,(gui_rect_t){0},NULL,GUI_BUTTON_SECONDARY,up_action,NULL);
+    gui_button_set_icon(&dlg.up_button,"arrow-up");
     attach(&dlg.back_button.widget, (gui_place_t){GUI_START(PAD), GUI_START(PAD),
                                                  GUI_START(PAD + 28), GUI_START(PAD + BAR_H)});
     attach(&dlg.forward_button.widget, (gui_place_t){GUI_START(PAD + 32), GUI_START(PAD),
@@ -1021,12 +1020,10 @@ static void build(void) {
         attach(&dlg.type_combo.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
                                                       GUI_END(-PAD - BUTTON_W - 10), GUI_END(row2 + BAR_H)});
     }
-    gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, GUI_STYLE_BACKGROUND,
-                    0x7AAEF0, accept_action, NULL);
+    gui_button_init_variant(&dlg.accept_button,(gui_rect_t){0},dlg.accept_text,GUI_BUTTON_PRIMARY,accept_action,NULL);
     attach(&dlg.accept_button.widget, (gui_place_t){GUI_END(-PAD - BUTTON_W), GUI_END(row1),
                                                     GUI_END(-PAD), GUI_END(row1 + BAR_H)});
-    gui_button_init(&dlg.cancel_button, (gui_rect_t){0}, "Cancel", C_BUTTON, C_TEXT, C_ACCENT,
-                    cancel_action, NULL);
+    gui_button_init_variant(&dlg.cancel_button,(gui_rect_t){0},"Cancel",GUI_BUTTON_SECONDARY,cancel_action,NULL);
     attach(&dlg.cancel_button.widget, (gui_place_t){GUI_END(-PAD - BUTTON_W), GUI_END(row2),
                                                     GUI_END(-PAD), GUI_END(row2 + BAR_H)});
 }

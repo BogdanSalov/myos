@@ -1,3 +1,6 @@
+#include <gui_components.h>
+#include <gui_icon_resource.h>
+#include <gui_theme.h>
 /*
  * The login screen (greeter.h): the accounts that can have a desktop, a line for
  * the password, the keyboard layout, restart and power off. Up and Down choose the
@@ -32,13 +35,13 @@
 #define LIST_Y      56
 #define HINT_W      200
 
-#define C_BG        0x101622
-#define C_CARD      0x151923
-#define C_LINE      0x3A4658
-#define C_ROW       0x293448
-#define C_TEXT      0xEDF2FA
-#define C_MUTED     0x9AA9BC
-#define C_ACCENT    0x4D8DFF
+#define C_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define C_CARD (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
+#define C_ROW (gui_theme_default()->colors[GUI_COLOR_SELECTION])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define C_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
 #define C_ERROR     0xF09090
 
 static auth_user_t users[MAX_USERS];
@@ -50,7 +53,8 @@ static gui_widgets_t widgets;
 static gui_renderer_t renderer;
 static image_t wallpaper;
 static gui_image_t background;
-static gui_panel_t card, hint_box;
+static gui_card_t card;
+static gui_panel_t hint_box;
 static gui_label_t title, message, hint;
 static gui_list_view_t list;
 static gui_text_field_t field;
@@ -96,7 +100,7 @@ static void arrange(void) {
         (gui_rect_t){PAD, y + (FIELD_H - 16) / 2, inner, 16});
     gui_widget_set_bounds(&login_button.widget,
                           (gui_rect_t){PAD + inner - BUTTON_W, y + FIELD_H + GAP, BUTTON_W, FIELD_H});
-    login_button.disabled = nusers == 0 || checking;
+    gui_button_set_disabled(&login_button,nusers == 0 || checking);
     gui_widget_focus(&widgets, nusers == 0 ? NULL : asked ? &field.widget : &login_button.widget);
     offset = gui_list_reveal(offset, selected, nusers, rows);
     gui_list_view_update(&list, nusers, offset, selected);
@@ -154,7 +158,7 @@ static void log_in(void *unused) {
         return;
     }
     checking = 1;
-    login_button.disabled = 1;
+    gui_button_set_disabled(&login_button,1);
     gui_widget_invalidate(&login_button.widget);
     say("Checking...", C_MUTED);
 }
@@ -217,7 +221,7 @@ static void make_widgets(void) {
     gui_widget_attach(root, &background.widget);
     gui_widget_place(&background.widget, (gui_place_t){ GUI_START(0), GUI_START(0), GUI_END(0), GUI_END(0) });
 
-    gui_panel_init(&card, C_CARD, C_LINE, GUI_PANEL_TOP | GUI_PANEL_BOTTOM | GUI_PANEL_LEFT | GUI_PANEL_RIGHT);
+    gui_card_init(&card,(gui_rect_t){0});
     gui_widget_attach(root, &card.widget);
     gui_label_init(&title, (gui_rect_t){PAD, 22, CARD_W - 2 * PAD, 16}, "Log in to MyOS", C_TEXT);
     gui_widget_attach(&card.widget, &title.widget);
@@ -232,11 +236,11 @@ static void make_widgets(void) {
     field.placeholder = "Password";
     field.activate = log_in;
     gui_widget_attach(&card.widget, &field.widget);
-    gui_button_init(&layout_button, (gui_rect_t){0}, layout_name, C_ROW, C_TEXT, C_ACCENT, next_layout, NULL);
+    gui_button_init_variant(&layout_button,(gui_rect_t){0},layout_name,GUI_BUTTON_SECONDARY,next_layout,NULL);
     gui_widget_attach(&card.widget, &layout_button.widget);
     gui_label_init(&message, (gui_rect_t){0}, "", C_MUTED);
     gui_widget_attach(&card.widget, &message.widget);
-    gui_button_init(&login_button, (gui_rect_t){0}, "Log in", C_ACCENT, 0xFFFFFF, 0x8FB6FF, log_in, NULL);
+    gui_button_init_variant(&login_button,(gui_rect_t){0},"Log in",GUI_BUTTON_PRIMARY,log_in,NULL);
     gui_widget_attach(&card.widget, &login_button.widget);
 
     // On a panel of its own: the picture behind it can have any color
@@ -245,10 +249,10 @@ static void make_widgets(void) {
     gui_widget_place(&hint_box.widget, (gui_place_t){ GUI_START(PAD), GUI_END(-PAD - FIELD_H), GUI_START(PAD + HINT_W), GUI_END(-PAD) });
     gui_label_init(&hint, (gui_rect_t){8, (FIELD_H - 16) / 2, HINT_W - 16, 16}, "Text consoles: Ctrl+Alt+F1", C_MUTED);
     gui_widget_attach(&hint_box.widget, &hint.widget);
-    gui_button_init(&restart_button, (gui_rect_t){0}, "Restart", C_CARD, C_TEXT, C_ACCENT,
-                    end_system, (void *) (intptr_t) RB_AUTOBOOT);
-    gui_button_init(&power_button, (gui_rect_t){0}, "Power off", C_CARD, C_TEXT, C_ACCENT,
-                    end_system, (void *) (intptr_t) RB_POWER_OFF);
+    gui_button_init_variant(&restart_button,(gui_rect_t){0},"Restart",GUI_BUTTON_SECONDARY,end_system,(void *)(intptr_t)RB_AUTOBOOT);
+    gui_button_set_icon(&restart_button,"refresh");
+    gui_button_init_variant(&power_button,(gui_rect_t){0},"Power off",GUI_BUTTON_SECONDARY,end_system,(void *)(intptr_t)RB_POWER_OFF);
+    gui_button_set_icon(&power_button,"power");
     gui_box_init(&power_actions, (gui_rect_t){0}, GUI_HORIZONTAL, 0, GAP);
     gui_widget_attach(root, &power_actions.widget);
     gui_widget_place(&power_actions.widget, (gui_place_t){GUI_END(-PAD - GAP - 2 * BUTTON_W),

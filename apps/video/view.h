@@ -1,3 +1,4 @@
+#include <gui_theme.h>
 #ifndef VIDEO_VIEW_H
 #define VIDEO_VIEW_H
 
@@ -7,10 +8,10 @@
 
 /* The picture with what is written on it, and the bar with the controls. */
 
-#define C_PANEL     0x222B39
-#define C_LINE      0x3A4658
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x9AA9BC
+#define C_PANEL (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
 #define C_RED       0xEF7777
 
 typedef struct {
