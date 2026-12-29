@@ -108,6 +108,7 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     int err = check_role(c, m, &parent);
     if(err)
         return err;
+    if(parent>=0 && desk.win[parent].affine_set) return EBUSY;
     if(!c->trusted && (c->windows >= CLIENT_WINDOWS ||
                        desk.count >= MAX_WINDOWS - SHELL_WINDOWS))
         return ENOMEM;
@@ -508,7 +509,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER | GUI_FEATURE_AFFINE;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
@@ -523,6 +524,9 @@ static void request(client_t *c, const gui_msg_t *m, mx_handle_t handle) {
             return;
         case GUI_SCENE_APPLY:
             err = request_scene_apply(c, m);
+            break;
+        case GUI_SURFACE_AFFINE:
+            err = request_surface_affine(c, m);
             break;
         case GUI_VIEWPORT:
             err = request_viewport(c, m);

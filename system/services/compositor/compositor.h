@@ -153,6 +153,8 @@ typedef struct {
     int opacity_set, opacity, transform, dst_w, dst_h; // visual state; default opaque
     gui_rect_t viewport;       // zero extent: full source buffer
     int filter;
+    int affine_set;
+    gui_affine_t affine;
     int input_region_set, input_region_count, opaque_region_count;
     gui_rect_t input_regions[GUI_SURFACE_REGIONS_MAX];
     gui_rect_t opaque_regions[GUI_SURFACE_REGIONS_MAX];
@@ -352,6 +354,10 @@ gui_rect_t scene_source(const window_t *w);
 void scene_sample_nearest(const window_t *w, const scene_node_t *n, int x, int y, int *sx, int *sy);
 int request_viewport(client_t *c, const gui_msg_t *m);
 int request_surface_filter(client_t *c, const gui_msg_t *m);
+int request_surface_affine(client_t *c, const gui_msg_t *m);
+int affine_bounds(const window_t *w, int dw, int dh, span_t *out);
+int affine_inverse(const window_t *w, const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
+uint32_t scene_sample_affine(const window_t *w, const scene_node_t *n, int64_t u, int64_t v);
 uint32_t scene_sample_linear(const window_t *w, const scene_node_t *n, int x, int y);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);

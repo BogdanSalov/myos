@@ -58,6 +58,11 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
         if(w->dst_w) { dw = w->dst_w; dh = w->dst_h; }
     }
     int x0 = ox, y0 = oy, x1 = ox + dw, y1 = oy + dh;
+    if(w->affine_set) {
+        span_t b;
+        if(!affine_bounds(w,dw,dh,&b)) return;
+        x0=ox+b.x0; y0=oy+b.y0; x1=ox+b.x1; y1=oy+b.y1;
+    }
     if(parent) {
         if(x0 < parent->x) x0 = parent->x;
         if(y0 < parent->y) y0 = parent->y;
@@ -69,8 +74,8 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
     scene_node_t *n = &out[pos];
     *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
         .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
-        .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w), .source=source};
-    if(!n->opaque && w->filter != GUI_FILTER_LINEAR && (!w->opacity_set || w->opacity == 255))
+        .dst_w=dw, .dst_h=dh, .opaque=!w->affine_set && window_opaque(w), .source=source};
+    if(!w->affine_set && !n->opaque && w->filter != GUI_FILTER_LINEAR && (!w->opacity_set || w->opacity == 255))
         for(int k=0; k<w->opaque_region_count; k++) {
             span_t rect;
             if(scene_map_rect(w, n, w->opaque_regions[k], &rect))

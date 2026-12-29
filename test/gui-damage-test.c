@@ -292,6 +292,43 @@ static int linear_scene(void) {
     return 0;
 }
 
+static int affine_scene(void) {
+    add(6,GUI_ROLE_WINDOW,20,20,16,16,pixels[3]);
+    desk.win[6].flags=GUI_FLAG_NODECOR;
+    for(int i=0;i<256;i++) pixels[3][i]=0;
+    add(7,GUI_ROLE_SUBSURFACE,4,4,2,2,pixels[4]);
+    window_t *w=&desk.win[7];
+    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    clients[0].windows=2;
+    pixels[4][0]=0xff0000; pixels[4][1]=0x00ff00;
+    pixels[4][2]=0x0000ff; pixels[4][3]=0xffffff;
+    gui_affine_t a={GUI_AFFINE_ONE,GUI_AFFINE_ONE,0,GUI_AFFINE_ONE,0,0};
+    gui_msg_t m={.type=GUI_SURFACE_AFFINE,.win=w->id,.value=1};
+    memcpy(m.text,&a,sizeof(a));
+    if(request_surface_affine(&clients[1],&m)!=ENOENT ||
+       request_surface_affine(&clients[0],&m)) return __LINE__;
+    input.x=W-20; input.y=H-20;
+    damage_all(); render_compose();
+    if((front[24*W+24]&0xffffff)!=0xff0000 ||
+       (front[25*W+24]&0xffffff)!=0 ||
+       (front[25*W+26]&0xffffff)!=0xffffff) return __LINE__;
+    pixels[4][3]=0x123456;
+    damage_contents(7,(gui_rect_t){1,1,1,1});
+    if(!damage_pending() || !matches_full()) return __LINE__;
+    a=(gui_affine_t){0,-GUI_AFFINE_ONE,GUI_AFFINE_ONE,0,2*GUI_AFFINE_ONE,0};
+    memcpy(m.text,&a,sizeof(a));
+    if(request_surface_affine(&clients[0],&m) || !matches_full() ||
+       (front[24*W+24]&0xffffff)!=0x0000ff ||
+       (front[24*W+25]&0xffffff)!=0xff0000) return __LINE__;
+    memset(m.text,0,sizeof(a));
+    if(request_surface_affine(&clients[0],&m)!=EINVAL || !w->affine_set) return __LINE__;
+    m.value=0;
+    if(request_surface_affine(&clients[0],&m) || !matches_full() || w->affine_set)
+        return __LINE__;
+    policy_remove(6); damage_all(); render_compose();
+    return 0;
+}
+
 static int visual_scene(void) {
     // No decorations or cursor overlap: inspect exact alpha and transformed pixels.
     input.x = W-20;
@@ -679,6 +716,8 @@ int main(void) {
     if(viewport) { fprintf(stderr,"viewport failed at line %d\n",viewport); return 1; }
     int linear=linear_scene();
     if(linear) { fprintf(stderr,"linear sampling failed at line %d\n",linear); return 1; }
+    int affine=affine_scene();
+    if(affine) { fprintf(stderr,"affine failed at line %d\n",affine); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

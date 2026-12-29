@@ -135,7 +135,7 @@ static void draw_pointer(void) {
 static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) {
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
     const uint32_t *src = w->buf[w->front].pixels;
-    if(n->opaque && !w->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
+    if(!w->affine_set && n->opaque && !w->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
         blit(src + (size_t)(y0-n->origin_y+n->source.y)*w->w + (x0-n->origin_x+n->source.x),
              x1-x0, y1-y0, w->w, x0, y0, 0);
         return;
@@ -156,7 +156,11 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
         uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
         for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
             uint32_t a;
-            if(w->filter == GUI_FILTER_LINEAR)
+            if(w->affine_set) {
+                int64_t u,v;
+                if(!affine_inverse(w,n,x,y,&u,&v)) continue;
+                a=scene_sample_affine(w,n,u,v);
+            } else if(w->filter == GUI_FILTER_LINEAR)
                 a = scene_sample_linear(w, n, x, y);
             else {
                 int sx, sy;

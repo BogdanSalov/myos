@@ -140,3 +140,16 @@ is preserved. For linear filtering, damage within the crop conservatively
 invalidates the visible child, and partial opaque hints are ignored (entire
 XRGB opaque surfaces remain eligible for culling). The default is nearest,
 so existing clients retain their rendering and damage behavior.
+
+## Affine leaf surfaces
+GUI_FEATURE_AFFINE adds signed 16.16 2D matrices for visual subsurface
+leaves. The matrix acts after the crop, quarter turn and destination scale;
+its origin is the existing child origin. Negative determinant (reflection),
+shear, translation, rotation and fractional scale are supported. Linear
+coefficients are bounded to +/-4 and translation to +/-4096 pixels; near
+singular matrices are rejected. The inverse maps pixel centers and clips to
+the exact transformed rectangle and the parent bounds. Affine nodes use
+conservative bounding-box damage and never occlude other nodes via that box.
+Nearest and bilinear filtering both work. A transformed leaf cannot gain
+children until its affine transform is reset; full inherited matrix trees
+and transformed input are deliberately not part of this extension.

@@ -71,7 +71,7 @@ static void damage_child(const window_t *w, gui_rect_t r) {
     scene_node_t n;
     span_t s;
     if(!child_node(w, &n)) return;
-    if(w->filter == GUI_FILTER_LINEAR) {
+    if(w->affine_set || w->filter == GUI_FILTER_LINEAR) {
         /* A sample depends on neighboring source pixels. Until a filter-aware
          * damage mapper exists, conservatively redraw the visible child.
          * Pixels outside the source crop never contribute (edge clamping). */
