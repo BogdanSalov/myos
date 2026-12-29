@@ -60,3 +60,5 @@ AC state, estimated time and health. Profiles are recommendations only.
 Unknown data is represented explicitly. Dynamic packages, Index references,
 BankField/IndexField, full AML synchronization and broad firmware support
 remain unfinished. A rejected definition block is not partially executed.
+
+Firmware diagnostics report the failing declaration's table-relative byte offset, opcode and enclosing namespace scope in dmesg. The loader accepts constant module-level If/Else and side-effect-free integer arithmetic in OperationRegion operands. Unsupported declarations still roll back their entire definition block; no arbitrary AML is executed during loading.

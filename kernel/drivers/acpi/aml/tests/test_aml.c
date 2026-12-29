@@ -123,6 +123,38 @@ static void test_device(void) {
     aml_reset(2);
     assert(!allocations);
 }
+static void test_firmware_loader(void) {
+    /* Constant module-level branches and arithmetic region operands. */
+    static const uint8_t code[] = {
+        0xa0,8,1,0x08,'B','A','S','E',1,
+        0xa1,7,0x08,'B','A','S','E',0,
+        0x5b,0x80,'R','E','G','0',1,0x72,'B','A','S','E',0x0a,0x7f,0,0x0a,8,
+        0x5b,0x81,11,'R','E','G','0',1,'B','Y','T','0',8
+    };
+    struct aml_load_error err;
+    struct aml_value v;
+    struct aml_region_io io = {.access=mock_access};
+    aml_reset(2);
+    assert(aml_load_diagnostic(code,sizeof(code),&err)==AML_OK);
+    assert(!err.status);
+    registers[0]=0x35;
+    assert(aml_evaluate_io("\\BYT0",NULL,0,&io,&v)==AML_OK && v.integer==0x35);
+    unsigned before=aml_node_count();
+    static const uint8_t nested[] = {
+        0x5b,0x82,7,'D','E','V','0',0x5b,0xfe
+    };
+    assert(aml_load_diagnostic(nested,sizeof(nested),&err)==AML_UNSUPPORTED);
+    assert(err.status==AML_UNSUPPORTED && err.offset==7 && err.opcode==0x5bfe);
+    assert(!strcmp(err.scope,"\\DEV0") && aml_node_count()==before);
+    /* A non-null arithmetic target must not be silently executed or ignored. */
+    static const uint8_t write_region[] = {
+        0x5b,0x80,'R','E','G','1',1,0x72,1,1,'B','A','S','E',1
+    };
+    assert(aml_load_diagnostic(write_region,sizeof(write_region),&err)==AML_UNSUPPORTED);
+    assert(err.offset==0 && err.opcode==0x5b80 && aml_node_count()==before);
+    aml_reset(2);
+    assert(!allocations);
+}
 int main(void) {
     struct aml_value v;
     uint64_t x, args[] = {20,22};
@@ -173,6 +205,7 @@ int main(void) {
     }
     test_fields();
     test_device();
+    test_firmware_loader();
     puts("AML subset tests passed");
     return 0;
 }

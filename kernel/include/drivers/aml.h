@@ -24,6 +24,17 @@ int aml_walk_devices(aml_device_fn fn, void *context);
 int aml_child_path(const char *device, const char *name, char *out);
 int aml_has_object(const char *path);
 void aml_reset(unsigned revision);
+/* Offset is relative to the AML payload (not the 36-byte ACPI header).
+ * opcode is 0x5bXX for an extended opcode. On a nested error the diagnostic
+ * identifies the innermost declaration being processed before rollback. */
+struct aml_load_error {
+    size_t offset;
+    unsigned opcode;
+    char scope[AML_NAME_MAX];
+    int status;
+};
+int aml_load_diagnostic(const uint8_t *code, size_t length,
+                        struct aml_load_error *error);
 int aml_load(const uint8_t *code, size_t length);
 unsigned aml_node_count(void);
 int aml_evaluate(const char *path, const uint64_t *args, unsigned nargs,

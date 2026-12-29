@@ -3,10 +3,23 @@
 /* Definition blocks are parsed structurally, not scanned for opcode bytes.
  * Known but unavailable objects are opaque. Unframed unknown opcodes fail
  * the entire block so subsequent bytes cannot be misinterpreted. */
-static int load_terms(struct aml_cursor *c, const char *scope, unsigned depth) {
+struct load_context {
+    const uint8_t *start;
+    struct aml_load_error *error;
+};
+
+static int load_terms(struct load_context *ctx, struct aml_cursor *c,
+                      const char *scope, unsigned depth) {
     if(depth == AML_DEPTH)
         return AML_LIMIT;
     while(c->p < c->end) {
+        if(ctx->error) {
+            ctx->error->offset = c->p - ctx->start;
+            ctx->error->opcode = *c->p;
+            if(*c->p == 0x5b && c->end - c->p >= 2)
+                ctx->error->opcode = 0x5b00u | c->p[1];
+            strcpy(ctx->error->scope, scope);
+        }
         uint8_t op = *c->p++;
         uint8_t ext = 0;
         int rc;
@@ -50,8 +63,32 @@ static int load_terms(struct aml_cursor *c, const char *scope, unsigned depth) {
                     return AML_DUPLICATE;
             } else if((rc = aml_add(path, op == 0x5b && ext == 0x82 ? AML_DEVICE : AML_SCOPE, &n)))
                 return rc;
-            if((rc = load_terms(&body, n->path, depth + 1)))
+            if((rc = load_terms(ctx, &body, n->path, depth + 1)))
                 return rc;
+            continue;
+        }
+        /* Module-level If/Else with a constant predicate. Do not skip
+         * unknown branches or execute arbitrary firmware during discovery. */
+        if(op == 0xa0) {
+            struct aml_cursor body, alternate = {0};
+            struct aml_value predicate;
+            if((rc = aml_pkg(c, &body)) ||
+               (rc = aml_literal(&body, &predicate)))
+                return rc;
+            if(predicate.type != AML_INTEGER)
+                return AML_TYPE;
+            if(c->p < c->end && *c->p == 0xa1) {
+                ++c->p;
+                if((rc = aml_pkg(c, &alternate)))
+                    return rc;
+            }
+            if(predicate.integer) {
+                if((rc = load_terms(ctx, &body, scope, depth + 1)))
+                    return rc;
+            } else if(alternate.p) {
+                if((rc = load_terms(ctx, &alternate, scope, depth + 1)))
+                    return rc;
+            }
             continue;
         }
         if(op == 0x08) {
@@ -118,13 +155,30 @@ static int load_terms(struct aml_cursor *c, const char *scope, unsigned depth) {
     return AML_OK;
 }
 
-int aml_load(const uint8_t *code, size_t length) {
-    if(!code || length > 16u * 1024 * 1024)
+int aml_load_diagnostic(const uint8_t *code, size_t length,
+                        struct aml_load_error *error) {
+    if(error) {
+        memset(error, 0, sizeof(*error));
+        strcpy(error->scope, "\\");
+    }
+    if(!code || length > 16u * 1024 * 1024) {
+        if(error) error->status = AML_BAD_CODE;
         return AML_BAD_CODE;
+    }
     struct aml_node *mark = aml_nodes;
     struct aml_cursor c = {code, code + length};
-    int rc = load_terms(&c, "\\", 0);
+    struct load_context ctx = {code,error};
+    int rc = load_terms(&ctx, &c, "\\", 0);
     if(rc)
         aml_rollback(mark);
+    if(error) {
+        if(!rc)
+            memset(error, 0, sizeof(*error));
+        error->status = rc;
+    }
     return rc;
+}
+
+int aml_load(const uint8_t *code, size_t length) {
+    return aml_load_diagnostic(code,length,NULL);
 }

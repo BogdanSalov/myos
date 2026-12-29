@@ -307,11 +307,18 @@ static void acpi_init_aml(void) {
                 ++info.aml_failed;
                 continue;
             }
-            int rc = aml_load(t->data + sizeof(acpi_header_t),
-                              t->length - sizeof(acpi_header_t));
+            struct aml_load_error error;
+            if(t->length < sizeof(acpi_header_t)) {
+                ++info.aml_failed;
+                continue;
+            }
+            int rc = aml_load_diagnostic(t->data + sizeof(acpi_header_t),
+                              t->length - sizeof(acpi_header_t), &error);
             if(rc) {
                 ++info.aml_failed;
-                printk(KERN_WARNING "ACPI: AML %s rejected (%d)\n", t->name, rc);
+                printk(KERN_WARNING "ACPI: AML %s rejected (%d), table offset 0x%x, opcode 0x%x, scope %s\n",
+                       t->name, rc, (unsigned)(error.offset + sizeof(acpi_header_t)),
+                       error.opcode, error.scope);
             } else {
                 ++info.aml_loaded;
             }
