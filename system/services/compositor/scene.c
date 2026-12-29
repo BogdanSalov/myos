@@ -116,7 +116,7 @@ static void build_node(scene_node_t *node) {
 }
 
 static int same_place(const scene_node_t *a, const scene_node_t *b) {
-    return a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
+    return a->node_id == b->node_id && a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
            a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
            a->origin_x == b->origin_x && a->origin_y == b->origin_y &&
            a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque &&
@@ -133,8 +133,16 @@ int scene_update(const scene_node_t **out) {
     for(int n = 0; same && n < count; n++)
         same = same_place(&now[n], &nodes[n]);
     *out = nodes;
-    if(same)
+    if(same) {
+        /* Coverage can stay cached across a new front buffer, color/filter
+         * state or title change, but frame payload must never stay stale. */
+        for(int n=0;n<count;n++) {
+            now[n].first=nodes[n].first;
+            now[n].count=nodes[n].count;
+            nodes[n]=now[n];
+        }
         return count;
+    }
     memcpy(nodes, now, count * sizeof(now[0]));
     node_count = count;
     span_count = 0;

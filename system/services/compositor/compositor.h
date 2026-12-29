@@ -29,6 +29,7 @@
 #include <libsys.h>
 #include "output.h"
 #include "scene_graph.h"
+#include "scene_snapshot.h"
 
 #define INITIAL_CLIENTS 16
 #define SYSTEM_WAIT_SLOTS 6
@@ -342,19 +343,6 @@ void damage_done(void);
 
 /* --- scene.c ------------------------------------------------------------ */
 
-typedef struct {
-    int x0, y0, x1, y1;
-} span_t;
-typedef struct {
-    int index, layer, order_pos;
-    int x, y, w, h;             // clipped destination bounds
-    int origin_x, origin_y, dst_w, dst_h, opaque;
-    gui_rect_t source;         // crop in buffer coordinates
-    int cover_count;
-    span_t cover[GUI_SURFACE_REGIONS_MAX]; // extra opaque coverage, not a blit flag
-    uint32_t first, count;      // its visible rectangles
-} scene_node_t;
-
 // Follows the windows; the nodes come in painting order. -1: out of memory
 int scene_update(const scene_node_t **nodes);
 int scene_collect(scene_node_t nodes[MAX_WINDOWS]); // painting order even without culling
@@ -365,9 +353,9 @@ void scene_window_attach(int index);
 void scene_window_detach(int index);
 void scene_window_destroy(int index);
 void scene_graph_reset(void);
-int scene_map_rect(const window_t *w, const scene_node_t *n, gui_rect_t r, span_t *out);
+int scene_map_rect(const scene_node_t *n, gui_rect_t r, span_t *out);
 gui_rect_t scene_source(const window_t *w);
-void scene_sample_nearest(const window_t *w, const scene_node_t *n, int x, int y, int *sx, int *sy);
+void scene_sample_nearest(const scene_node_t *n, int x, int y, int *sx, int *sy);
 int request_viewport(client_t *c, const gui_msg_t *m);
 int request_surface_filter(client_t *c, const gui_msg_t *m);
 int request_surface_affine(client_t *c, const gui_msg_t *m);
@@ -375,10 +363,10 @@ int request_surface_animation(client_t *c, const gui_msg_t *m);
 void animation_cancel(window_t *w);
 void animation_tick(unsigned long now, unsigned long interval);
 int animation_timeout(unsigned long now, int limit);
-int affine_bounds(const window_t *w, int dw, int dh, span_t *out);
-int affine_inverse(const window_t *w, const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
-uint32_t scene_sample_affine(const window_t *w, const scene_node_t *n, int64_t u, int64_t v);
-uint32_t scene_sample_linear(const window_t *w, const scene_node_t *n, int x, int y);
+int affine_bounds(const gui_affine_t *m, int dw, int dh, span_t *out);
+int affine_inverse(const scene_node_t *n, int x, int y, int64_t *u, int64_t *v);
+uint32_t scene_sample_affine(const scene_node_t *n, int64_t u, int64_t v);
+uint32_t scene_sample_linear(const scene_node_t *n, int x, int y);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
 

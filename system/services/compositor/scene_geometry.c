@@ -16,7 +16,7 @@ static int scale_edge(int a, int dst, int src) {
     return (int)(((int64_t)a * dst + src - 1) / src);
 }
 
-int scene_map_rect(const window_t *w, const scene_node_t *n, gui_rect_t r, span_t *out) {
+int scene_map_rect(const scene_node_t *n, gui_rect_t r, span_t *out) {
     gui_rect_t src = n->source;
     if(src.w <= 0 || src.h <= 0 || n->dst_w <= 0 || n->dst_h <= 0) return 0;
     int x0 = clamp_int((int64_t)r.x-src.x, 0, src.w);
@@ -25,7 +25,7 @@ int scene_map_rect(const window_t *w, const scene_node_t *n, gui_rect_t r, span_
     int y1 = clamp_int((int64_t)r.y+r.h-src.y, 0, src.h);
     if(x0 >= x1 || y0 >= y1) return 0;
     int a, b, c, d;
-    switch(w->transform) {
+    switch(n->transform) {
         case GUI_TRANSFORM_90:
             a = scale_edge(src.h-y1, n->dst_w, src.h);
             b = scale_edge(src.h-y0, n->dst_w, src.h);
@@ -63,11 +63,11 @@ int scene_map_rect(const window_t *w, const scene_node_t *n, gui_rect_t r, span_
 }
 
 
-void scene_sample_nearest(const window_t *w, const scene_node_t *n,
+void scene_sample_nearest(const scene_node_t *n,
                           int x, int y, int *sx, int *sy) {
     int u=x-n->origin_x, v=y-n->origin_y;
     int sw=n->source.w, sh=n->source.h;
-    switch(w->transform) {
+    switch(n->transform) {
         case GUI_TRANSFORM_90:
             *sx=v*sw/n->dst_h; *sy=sh-1-u*sh/n->dst_w; break;
         case GUI_TRANSFORM_180:

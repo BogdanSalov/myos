@@ -23,9 +23,8 @@ static int valid(const gui_affine_t *m) {
 static int floor_q(int64_t x) { return (int)(x/Q-(x%Q<0)); }
 static int ceil_q(int64_t x) { return -floor_q(-x); }
 
-int affine_bounds(const window_t *w, int dw, int dh, span_t *out) {
+int affine_bounds(const gui_affine_t *m, int dw, int dh, span_t *out) {
     if(dw<=0 || dh<=0) return 0;
-    const gui_affine_t *m=&w->affine;
     int64_t minx=m->tx,maxx=m->tx,miny=m->ty,maxy=m->ty;
     for(int i=1;i<4;i++) {
         int u=(i&1)?dw:0,v=(i&2)?dh:0;
@@ -45,8 +44,8 @@ int affine_bounds(const window_t *w, int dw, int dh, span_t *out) {
 static int64_t ratio_q(int64_t n,int64_t d) {
     return (n/d)*Q+(n%d)*Q/d;
 }
-int affine_inverse(const window_t *w,const scene_node_t *n,int x,int y,int64_t *u,int64_t *v) {
-    const gui_affine_t *m=&w->affine;
+int affine_inverse(const scene_node_t *n,int x,int y,int64_t *u,int64_t *v) {
+    const gui_affine_t *m=&n->affine;
     int64_t det=determinant(m);
     if(!det) return 0;
     int64_t px=((int64_t)x-n->origin_x)*Q+Q/2-m->tx;

@@ -79,7 +79,7 @@ static void damage_child(const window_t *w, gui_rect_t r) {
         if(r.w>0 && r.h>0 && r.x<src.x+src.w && r.y<src.y+src.h &&
            (int64_t)r.x+r.w>src.x && (int64_t)r.y+r.h>src.y)
             damage_rect(n.x,n.y,n.w,n.h);
-    } else if(scene_map_rect(w, &n, r, &s))
+    } else if(scene_map_rect(&n, r, &s))
         add(s.x0, s.y0, s.x1, s.y1);
 }
 

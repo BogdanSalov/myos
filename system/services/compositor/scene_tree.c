@@ -85,7 +85,7 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
     int x0 = ox, y0 = oy, x1 = ox + dw, y1 = oy + dh;
     if(w->affine_set) {
         span_t b;
-        if(!affine_bounds(w,dw,dh,&b)) return;
+        if(!affine_bounds(&w->affine,dw,dh,&b)) return;
         x0=ox+b.x0; y0=oy+b.y0; x1=ox+b.x1; y1=oy+b.y1;
     }
     if(parent) {
@@ -97,13 +97,29 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
     }
     int pos = (*count)++;
     scene_node_t *n = &out[pos];
-    *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
-        .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
-        .dst_w=dw, .dst_h=dh, .opaque=!w->affine_set && window_opaque(w), .source=source};
+    *n = (scene_node_t){.node_id=id,.index=i,.layer=layer,.order_pos=pos,
+        .x=x0,.y=y0,.w=x1-x0,.h=y1-y0,.origin_x=ox,.origin_y=oy,
+        .dst_w=dw,.dst_h=dh,.opaque=!w->affine_set && window_opaque(w),.source=source,
+        .pixels=w->buf[w->front].pixels,.stride=w->w,.argb=!!(w->flags & GUI_FLAG_ARGB),
+        .opacity=w->opacity_set?w->opacity:255,.transform=w->transform,.filter=w->filter,
+        .affine_set=w->affine_set,.affine=w->affine};
+    if(window_decorated(w)) {
+        n->decoration.enabled=1;
+        n->decoration.active=window_popup_root(desk.focus)==i;
+        n->decoration.resizable=window_resizable(w);
+        n->decoration.maximized=w->maximized;
+        n->decoration.tiled=w->tiled;
+        n->decoration.boxes=window_boxes(w);
+        n->decoration.frame=window_frame(w);
+        n->decoration.title=w->title;
+        n->decoration.title_right=window_box_x(w,n->decoration.boxes-1)-3;
+        for(int k=0;k<n->decoration.boxes;k++)
+            n->decoration.box_x[k]=window_box_x(w,k);
+    }
     if(!w->affine_set && !n->opaque && w->filter != GUI_FILTER_LINEAR && (!w->opacity_set || w->opacity == 255))
         for(int k=0; k<w->opaque_region_count; k++) {
             span_t rect;
-            if(scene_map_rect(w, n, w->opaque_regions[k], &rect))
+            if(scene_map_rect(n, w->opaque_regions[k], &rect))
                 n->cover[n->cover_count++] = rect;
         }
     for(sg_id child=entry->first;child;child=sg_get(&graph,child)->next)

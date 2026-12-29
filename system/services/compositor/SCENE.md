@@ -178,3 +178,13 @@ the window adapter for now; no IPC or libgui changes are needed. The graph has
 256 nodes, with current surface policy still limited to 128 windows. Generic
 nodes reject cycles and stale handles, and destruction is leaf-first. Renderer
 snapshots still carry projected geometry and are culled separately.
+
+## Renderer-facing scene snapshot
+The window adapter projects render nodes with retained graph identity, pixel
+storage, stride, alpha, sampling/affine state, destination/crop and decoration
+metadata. Normal drawing and sampling no longer access window_t or desk.
+Only policy-derived overlays and the existing direct fullscreen shortcut
+still read desktop state. The occlusion cache retains spans on unchanged
+coverage but refreshes every projected payload, so front-slot changes and
+visual properties cannot leave stale render references. Snapshots borrow
+mapped buffers and title strings for the current synchronous dispatch only.

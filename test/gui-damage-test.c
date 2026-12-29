@@ -647,6 +647,23 @@ static int buffer_budget(void) {
     return 0;
 }
 
+static int snapshot_payload(void) {
+    add(0,GUI_ROLE_WINDOW,10,10,8,8,pixels[0]);
+    window_t *w=&desk.win[0];
+    const scene_node_t *nodes;
+    if(scene_update(&nodes)!=1 || nodes[0].pixels!=pixels[0] ||
+       !nodes[0].node_id || !nodes[0].decoration.enabled) return __LINE__;
+    sg_id id=nodes[0].node_id;
+    uint32_t spans=nodes[0].count;
+    w->buf[1]=(buffer_t){pixels[1],8,8}; w->front=1;
+    w->filter=GUI_FILTER_LINEAR;
+    if(scene_update(&nodes)!=1 || nodes[0].pixels!=pixels[1] ||
+       nodes[0].node_id!=id || nodes[0].count!=spans ||
+       nodes[0].filter!=GUI_FILTER_LINEAR) return __LINE__;
+    window_storage_close();
+    return 0;
+}
+
 static int graph_topology(void) {
     scene_graph_t g; sg_init(&g);
     sg_id root=sg_create(&g,SG_GROUP,0), group=sg_create(&g,SG_GROUP,1);
@@ -747,6 +764,8 @@ static int client_storage(void) {
 }
 
 int main(void) {
+    int payload=snapshot_payload();
+    if(payload) { fprintf(stderr,"snapshot payload failed at line %d\n",payload); return 1; }
     int graph=graph_topology();
     if(graph) { fprintf(stderr,"graph topology failed at line %d\n",graph); return 1; }
     int storage_clients=client_storage();

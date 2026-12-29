@@ -132,12 +132,12 @@ static void draw_pointer(void) {
 }
 
 /* Blend straight alpha into the native framebuffer. XRGB ignores the high byte. */
-static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) {
+static void draw_surface(const scene_node_t *n, span_t area) {
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
-    const uint32_t *src = w->buf[w->front].pixels;
-    if(!w->affine_set && n->opaque && !w->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
-        blit(src + (size_t)(y0-n->origin_y+n->source.y)*w->w + (x0-n->origin_x+n->source.x),
-             x1-x0, y1-y0, w->w, x0, y0, 0);
+    const uint32_t *src = n->pixels;
+    if(!n->affine_set && n->opaque && !n->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
+        blit(src + (size_t)(y0-n->origin_y+n->source.y)*n->stride + (x0-n->origin_x+n->source.x),
+             x1-x0, y1-y0, n->stride, x0, y0, 0);
         return;
     }
     if(x0 < 0) x0 = 0;
@@ -151,23 +151,23 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
         if(y1 > clip.y1) y1 = clip.y1;
     }
     if(x0 >= x1 || y0 >= y1) return;
-    unsigned opacity = w->opacity_set ? (unsigned)w->opacity : 255;
+    unsigned opacity = (unsigned)n->opacity;
     for(int y = y0; y < y1; y++) {
         uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
         for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
             uint32_t a;
-            if(w->affine_set) {
+            if(n->affine_set) {
                 int64_t u,v;
-                if(!affine_inverse(w,n,x,y,&u,&v)) continue;
-                a=scene_sample_affine(w,n,u,v);
-            } else if(w->filter == GUI_FILTER_LINEAR)
-                a = scene_sample_linear(w, n, x, y);
+                if(!affine_inverse(n,x,y,&u,&v)) continue;
+                a=scene_sample_affine(n,u,v);
+            } else if(n->filter == GUI_FILTER_LINEAR)
+                a = scene_sample_linear(n, x, y);
             else {
                 int sx, sy;
-                scene_sample_nearest(w, n, x, y, &sx, &sy);
-                a = src[(size_t)sy*w->w+sx];
+                scene_sample_nearest(n, x, y, &sx, &sy);
+                a = src[(size_t)sy*n->stride+sx];
             }
-            unsigned alpha = (w->flags & GUI_FLAG_ARGB) ? ((a>>24)*opacity+127)/255 : opacity;
+            unsigned alpha = n->argb ? ((a>>24)*opacity+127)/255 : opacity;
             if(!alpha) continue;
             uint32_t rgb = a & 0xffffff;
             if(alpha != 255) {
@@ -182,12 +182,12 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
     }
 }
 
-static void draw_frame(int i) {
-    const window_t *w = &desk.win[i];
-    gui_rect_t f = window_frame(w);
-    int active = window_popup_root(desk.focus) == i;
+static void draw_frame(const scene_node_t *node) {
+    gui_rect_t f=node->decoration.frame;
+    int active=node->decoration.active;
+    int x=node->origin_x,y=node->origin_y,w=node->dst_w,h=node->dst_h;
     uint32_t bar = active ? 0x3060A0 : 0x484848;
-    if(window_opaque(w)) {
+    if(node->opaque) {
         rect(f.x + SHADOW_OFFSET, f.y + SHADOW_OFFSET, f.w, f.h, 0x101418);
         rect(f.x, f.y, f.w, f.h, active ? 0xE8E8E8 : 0x707070);
     } else {
@@ -196,31 +196,31 @@ static void draw_frame(int i) {
         rect(f.x+SHADOW_OFFSET, f.y+f.h, f.w, SHADOW_OFFSET, 0x101418);
         rect(f.x+f.w, f.y+SHADOW_OFFSET, SHADOW_OFFSET, f.h, 0x101418);
         rect(f.x, f.y, f.w, TITLE_H+BORDER, border);
-        rect(f.x, w->y, BORDER, w->h, border);
-        rect(w->x+w->w, w->y, BORDER, w->h, border);
-        rect(f.x, w->y+w->h, f.w, BORDER, border);
+        rect(f.x, y, BORDER, h, border);
+        rect(x+w, y, BORDER, h, border);
+        rect(f.x, y+h, f.w, BORDER, border);
     }
-    rect(w->x, w->y - TITLE_H, w->w, TITLE_H, bar);
-    int boxes = window_boxes(w);
-    title(w->x + 6, w->y - TITLE_H, w->title, active ? 0xFFFFFF : 0xB0B0B0, bar,
-          window_box_x(w, boxes - 1) - 3);
-    int by = w->y - TITLE_H + 3;
+    rect(x, y - TITLE_H, w, TITLE_H, bar);
+    int boxes = node->decoration.boxes;
+    title(x + 6, y - TITLE_H, node->decoration.title, active ? 0xFFFFFF : 0xB0B0B0, bar,
+          node->decoration.title_right);
+    int by = y - TITLE_H + 3;
     for(int n = 0; n < boxes; n++) {
-        int bx = window_box_x(w, n);
+        int bx = node->decoration.box_x[n];
         rect(bx, by, CLOSE_W, CLOSE_W, !active ? 0x606060 : n == 0 ? 0xC04040 : 0x4878B8);
         if(n == 0) {
             for(int d = 4; d < CLOSE_W - 4; d++) {      // an X
                 rect(bx + d, by + d, 2, 2, 0xFFFFFF);
                 rect(bx + CLOSE_W - 2 - d, by + d, 2, 2, 0xFFFFFF);
             }
-        } else if(n == 1 && window_resizable(w)) {      // a square, two when maximized
+        } else if(n == 1 && node->decoration.resizable) {      // a square, two when maximized
             outline(bx + 4, by + 4, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);
-            if(w->maximized)
+            if(node->decoration.maximized)
                 outline(bx + 6, by + 2, CLOSE_W - 8, CLOSE_W - 8, 0xFFFFFF);
         } else
             rect(bx + 4, by + CLOSE_W - 6, CLOSE_W - 8, 2, 0xFFFFFF);       // a line
     }
-    if(window_resizable(w) && !w->maximized && !w->tiled)            // marks of the resize corner
+    if(node->decoration.resizable && !node->decoration.maximized && !node->decoration.tiled)            // marks of the resize corner
         for(int d = 0; d < 3; d++) {
             rect(f.x + f.w - BORDER - d * 4, f.y + f.h - BORDER, BORDER, BORDER, RESIZE_MARK);
             rect(f.x + f.w - BORDER, f.y + f.h - BORDER - d * 4, BORDER, BORDER, RESIZE_MARK);
@@ -232,22 +232,20 @@ static const uint32_t *pixel_at(const window_t *w, int x, int y) {
 }
 
 static void draw_window(const scene_node_t *node, int culled) {
-    int i = node->index;
-    const window_t *w = &desk.win[i];
-    if(window_decorated(w)) {
-        gui_rect_t f = window_frame(w);
+    if(node->decoration.enabled) {
+        gui_rect_t f = node->decoration.frame;
         if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
            f.x+f.w+SHADOW_OFFSET > clip.x0 && f.y+f.h+SHADOW_OFFSET > clip.y0))
-            draw_frame(i);
+            draw_frame(node);
     }
     if(!culled) {
-        draw_surface(w, node, (span_t){node->x,node->y,node->x+node->w,node->y+node->h});
+        draw_surface(node, (span_t){node->x,node->y,node->x+node->w,node->y+node->h});
         return;
     }
     if(!node->count) return;
     const span_t *s = scene_spans(node);
     for(uint32_t k = 0; k < node->count; k++)
-        draw_surface(w, node, s[k]);
+        draw_surface(node, s[k]);
 }
 
 static size_t back_offset(gui_rect_t r) {
