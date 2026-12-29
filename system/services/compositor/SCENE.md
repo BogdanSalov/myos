@@ -121,3 +121,12 @@ unacknowledged buffers may still be displayed but cannot satisfy pending
 placement or overwrite the requested size. Both ordinary and scene commits
 use the same rule. Existing windows remain size-based; applications must
 explicitly opt in and call gui_ack_configure after receiving GUI_RESIZE.
+
+## Surface viewport
+GUI_FEATURE_VIEWPORT adds an immediate acknowledged source crop for visual
+subsurfaces. The crop is in buffer pixels; a zero scene destination extent
+uses its native size, otherwise the existing extent and quarter-turn rotate
+and scale the cropped image. Reset restores the whole buffer. A later buffer
+that cannot contain the crop automatically resets it. Damage and opaque hints
+are intersected with the crop and mapped through the same geometry. Changes
+invalidate old and new subtree bounds. Root geometry and input are unchanged.

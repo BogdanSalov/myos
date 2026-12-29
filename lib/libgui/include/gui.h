@@ -233,6 +233,9 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_FLAG_CONFIGURE_SERIAL 8 /* opt in at creation; GUI_RESIZE.ch is nonzero */
 #define GUI_ACK_CONFIGURE 53       /* ch = latest GUI_RESIZE.ch */
 #define GUI_CONFIGURE_ACKED 54     /* ch = accepted configuration serial */
+#define GUI_FEATURE_VIEWPORT 32
+#define GUI_VIEWPORT 55       /* child only; x,y,w,h source crop; all zero resets */
+#define GUI_VIEWPORT_READY 56
 #define GUI_ROLE_WINDOW 0
 #define GUI_ROLE_PANEL 1
 #define GUI_ROLE_POPUP 2
@@ -333,6 +336,10 @@ int gui_set_input_region(gui_window_t *win, const gui_rect_t *rects, int count);
  * pixels; add new hints only when current and future buffers satisfy them.
  * Regions persist across resize, clipped to the current buffer. */
 int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count);
+/* Crop a visual subsurface in buffer coordinates; NULL resets. The existing
+ * scene destination extent scales the crop; zero extent uses crop size.
+ * A later buffer too small for the crop resets it. Immediate, acknowledged. */
+int gui_set_viewport(gui_window_t *win, const gui_rect_t *source);
 /* Subscribe to explicit release events, delivered by gui_event().
  * The default libgui drawing/canvas API still paces drawing with GUI_FRAME. */
 int gui_enable_buffer_release(gui_window_t *win);

@@ -135,8 +135,8 @@ static void draw_pointer(void) {
 static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) {
     int x0 = area.x0, y0 = area.y0, x1 = area.x1, y1 = area.y1;
     const uint32_t *src = w->buf[w->front].pixels;
-    if(n->opaque && !w->transform && n->dst_w == w->w && n->dst_h == w->h) {
-        blit(src + (size_t)(y0-n->origin_y)*w->w + (x0-n->origin_x),
+    if(n->opaque && !w->transform && n->dst_w == n->source.w && n->dst_h == n->source.h) {
+        blit(src + (size_t)(y0-n->origin_y+n->source.y)*w->w + (x0-n->origin_x+n->source.x),
              x1-x0, y1-y0, w->w, x0, y0, 0);
         return;
     }
@@ -155,17 +155,8 @@ static void draw_surface(const window_t *w, const scene_node_t *n, span_t area) 
     for(int y = y0; y < y1; y++) {
         uint8_t *dst = screen.back + (size_t)y*screen.fb.pitch + (size_t)x0*screen.fb.bytes_per_pixel;
         for(int x = x0; x < x1; x++, dst += screen.fb.bytes_per_pixel) {
-            int u = x-n->origin_x, v = y-n->origin_y, sx, sy;
-            switch(w->transform) {
-                case GUI_TRANSFORM_90:
-                    sx = v*w->w/n->dst_h; sy = w->h-1-u*w->h/n->dst_w; break;
-                case GUI_TRANSFORM_180:
-                    sx = w->w-1-u*w->w/n->dst_w; sy = w->h-1-v*w->h/n->dst_h; break;
-                case GUI_TRANSFORM_270:
-                    sx = w->w-1-v*w->w/n->dst_h; sy = u*w->h/n->dst_w; break;
-                default:
-                    sx = u*w->w/n->dst_w; sy = v*w->h/n->dst_h; break;
-            }
+            int sx, sy;
+            scene_sample_nearest(w, n, x, y, &sx, &sy);
             uint32_t a = src[(size_t)sy*w->w+sx];
             unsigned alpha = (w->flags & GUI_FLAG_ARGB) ? ((a>>24)*opacity+127)/255 : opacity;
             if(!alpha) continue;

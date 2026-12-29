@@ -606,6 +606,20 @@ int gui_set_opaque_region(gui_window_t *win, const gui_rect_t *rects, int count)
     return set_surface_region(win, GUI_OPAQUE_REGION, rects, count);
 }
 
+int gui_set_viewport(gui_window_t *win, const gui_rect_t *source) {
+    if(!win) { errno=EINVAL; return -1; }
+    if(!(features & GUI_FEATURE_VIEWPORT)) { errno=ENOTSUP; return -1; }
+    gui_msg_t m = {.type=GUI_VIEWPORT,.win=win->id};
+    if(source) {
+        if(source->x<0 || source->y<0 || source->w<=0 || source->h<=0 ||
+           (int64_t)source->x+source->w>GUI_MAX_W ||
+           (int64_t)source->y+source->h>GUI_MAX_H) { errno=EINVAL; return -1; }
+        m.x=source->x; m.y=source->y; m.w=source->w; m.h=source->h;
+    }
+    return send_msg(&m, MX_HANDLE_INVALID)<0 ||
+           wait_answer(&m, GUI_VIEWPORT, GUI_VIEWPORT_READY)<0 ? -1 : 0;
+}
+
 int gui_enable_buffer_release(gui_window_t *win) {
     if(!win) { errno=EINVAL; return -1; }
     if(!(features & GUI_FEATURE_BUFFER_RELEASE)) { errno=ENOTSUP; return -1; }

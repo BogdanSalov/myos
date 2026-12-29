@@ -208,6 +208,44 @@ static int surface_regions(void) {
     return 0;
 }
 
+static int viewport_scene(void) {
+    add(6,GUI_ROLE_WINDOW,20,20,16,16,pixels[3]);
+    desk.win[6].flags=GUI_FLAG_NODECOR;
+    add(7,GUI_ROLE_SUBSURFACE,2,2,4,4,pixels[4]);
+    window_t *w=&desk.win[7];
+    w->parent=6; w->owner=&clients[0]; desk.win[6].owner=&clients[0];
+    clients[0].windows=2;
+    for(int i=0;i<16;i++) pixels[4][i]=0x010000u+i;
+    input.x=W-20; input.y=H-20;
+    gui_msg_t m={.type=GUI_VIEWPORT,.win=w->id,.x=1,.y=1,.w=2,.h=2};
+    if(request_viewport(&clients[1],&m)!=ENOENT ||
+       request_viewport(&clients[0],&m)) return __LINE__;
+    damage_all(); render_compose();
+    if((front[22*W+22]&0xffffff)!=pixels[4][5] ||
+       (front[23*W+23]&0xffffff)!=pixels[4][10]) return __LINE__;
+    damage_contents(7,(gui_rect_t){0,0,1,1});
+    if(damage_pending()) return __LINE__;
+    w->dst_w=w->dst_h=4; w->transform=GUI_TRANSFORM_90;
+    damage_all(); render_compose();
+    if((front[22*W+22]&0xffffff)!=pixels[4][9] ||
+       (front[22*W+25]&0xffffff)!=pixels[4][5]) return __LINE__;
+    pixels[4][5]^=0xff;
+    damage_contents(7,(gui_rect_t){1,1,1,1});
+    if(!damage_pending() || !matches_full()) return __LINE__;
+    m.w=4;
+    if(request_viewport(&clients[0],&m)!=EINVAL || w->viewport.w!=2) return __LINE__;
+    m.x=m.y=m.w=m.h=0;
+    if(request_viewport(&clients[0],&m) || !matches_full()) return __LINE__;
+    m.x=m.y=1; m.w=m.h=2;
+    if(request_viewport(&clients[0],&m)) return __LINE__;
+    w->buf[1]=(buffer_t){pixels[5],1,1};
+    gui_msg_t tx={.type=GUI_SCENE_APPLY,.code=1};
+    tx.scene_changes[0]=(gui_scene_change_t){.win=w->id,.flags=GUI_SCENE_BUFFER,.slot=1,.serial=1};
+    if(request_scene_apply(&clients[0],&tx) || w->viewport.w || !matches_full()) return __LINE__;
+    policy_remove(6); damage_all(); render_compose();
+    return 0;
+}
+
 static int visual_scene(void) {
     // No decorations or cursor overlap: inspect exact alpha and transformed pixels.
     input.x = W-20;
@@ -591,6 +629,8 @@ int main(void) {
     if(release) { fprintf(stderr,"buffer release failed at line %d\n",release); return 1; }
     int region = surface_regions();
     if(region) { fprintf(stderr,"surface regions failed at line %d\n",region); return 1; }
+    int viewport=viewport_scene();
+    if(viewport) { fprintf(stderr,"viewport failed at line %d\n",viewport); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

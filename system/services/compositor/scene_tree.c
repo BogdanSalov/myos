@@ -51,7 +51,8 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
     if(*count >= MAX_WINDOWS ||
        (parent ? (!w->used || w->minimized || w->dismissed || w->front < 0)
                : !window_drawn(w))) return;
-    int ox = w->x, oy = w->y, dw = w->w, dh = w->h;
+    gui_rect_t source = scene_source(w);
+    int ox = w->x, oy = w->y, dw = source.w, dh = source.h;
     if(parent) {
         ox += parent->origin_x; oy += parent->origin_y;
         if(w->dst_w) { dw = w->dst_w; dh = w->dst_h; }
@@ -68,7 +69,7 @@ static void collect_node(const scene_tree_t *tree, scene_node_t *out, int *count
     scene_node_t *n = &out[pos];
     *n = (scene_node_t){.index=i, .layer=layer, .order_pos=pos,
         .x=x0, .y=y0, .w=x1-x0, .h=y1-y0, .origin_x=ox, .origin_y=oy,
-        .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w)};
+        .dst_w=dw, .dst_h=dh, .opaque=window_opaque(w), .source=source};
     if(!n->opaque && (!w->opacity_set || w->opacity == 255))
         for(int k=0; k<w->opaque_region_count; k++) {
             span_t rect;
