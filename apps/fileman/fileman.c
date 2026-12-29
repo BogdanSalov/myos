@@ -1,3 +1,5 @@
+#include <gui_components.h>
+#include <gui_icon_resource.h>
 #include <gui_controls.h>
 #include <gui_layout.h>
 /*
@@ -63,14 +65,14 @@
 #define DRAG_EDGE_H    10      /* The edge. */
 #define RELOAD_PAUSE_MS 200    /* Between two looks at a folder where a lot happens. */
 
-#define C_BG         0x171C25
-#define C_PANEL      0x222B39
-#define C_PANEL2     0x2D394B
-#define C_HOVER      0x35465D
-#define C_ACCENT     0x5794E8
-#define C_TEXT       0xE8EDF5
-#define C_MUTED      0x9AA9BC
-#define C_LINE       0x3A4658
+#define C_BG (gui_theme_default()->colors[GUI_COLOR_BACKGROUND])
+#define C_PANEL (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_PANEL2 (gui_theme_default()->colors[GUI_COLOR_SURFACE])
+#define C_HOVER (gui_theme_default()->colors[GUI_COLOR_SELECTION])
+#define C_ACCENT (gui_theme_default()->colors[GUI_COLOR_ACCENT])
+#define C_TEXT (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define C_MUTED (gui_theme_default()->colors[GUI_COLOR_MUTED])
+#define C_LINE (gui_theme_default()->colors[GUI_COLOR_BORDER])
 #define C_FOLDER     0xE4B65B
 #define C_FILE       0x8FA4BF
 
@@ -97,9 +99,10 @@ static char status[320] = "Ready";
 static gui_redraw_t redraw = { .full = 1 };
 static gui_widgets_t widgets;
 static gui_menubar_t menubar;
-static gui_button_t parent_button, refresh_button, new_folder_button, new_file_button;
-static gui_flex_t toolbar;
-static const gui_flex_spec_t toolbar_specs[] = {{76,76,0},{92,92,0},{112,112,0},{92,92,0}};
+static gui_command_bar_t toolbar;
+static gui_actions_t actions;
+static gui_panel_t top_panel, tools_panel, sidebar_panel, header_panel, footer_panel;
+static gui_label_t name_heading, size_heading;
 static gui_label_t path_label, status_label;
 static gui_list_view_t files, places_view;
 static gui_files_place_t places[GUI_FILES_PLACES];
@@ -287,9 +290,8 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
         gui_render_outline(renderer, row, C_ACCENT);
     entry_t *e = &entries[index];
     uint32_t icon = is_directory(e) ? C_FOLDER : C_FILE;
-    gui_render_fill(renderer, (gui_rect_t){x + 16, y + 8, 16, 12}, icon);
-    if(is_directory(e))
-        gui_render_fill(renderer, (gui_rect_t){x + 18, y + 5, 8, 4}, icon);
+    gui_icon_draw_named(renderer, is_directory(e) ? "folder" : "file",
+                        (gui_rect_t){x+12,y+(row.h-20)/2,20,20},icon);
     gui_render_text(renderer, x + 42, y + 10, name_w - 46, e->name, C_TEXT, 1);
 
     char size[32];
@@ -304,8 +306,15 @@ static void draw_file_row(gui_renderer_t *renderer, gui_rect_t row, int index, i
 
 /* Placed relative to the window: they follow a resize by themselves. */
 static void place_widgets(void) {
+    gui_widget_place(&top_panel.widget,(gui_place_t){GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(TOP_H)});
+    gui_widget_place(&tools_panel.widget,(gui_place_t){GUI_START(0),GUI_START(TOP_H),GUI_END(0),GUI_START(TOP_H+TOOLBAR_H)});
+    gui_widget_place(&sidebar_panel.widget,(gui_place_t){GUI_START(0),GUI_START(TOP_H+TOOLBAR_H),GUI_START(PLACES_W),GUI_END(-FOOTER_H)});
+    gui_widget_place(&header_panel.widget,(gui_place_t){GUI_START(PLACES_W),GUI_START(TOP_H+TOOLBAR_H),GUI_END(0),GUI_START(LIST_TOP)});
+    gui_widget_place(&footer_panel.widget,(gui_place_t){GUI_START(0),GUI_END(-FOOTER_H),GUI_END(0),GUI_END(0)});
+    gui_widget_place(&name_heading.widget,(gui_place_t){GUI_START(PLACES_W+16),GUI_START(TOP_H+TOOLBAR_H+5),GUI_END(-SIZE_COL_W-4),GUI_START(LIST_TOP)});
+    gui_widget_place(&size_heading.widget,(gui_place_t){GUI_END(-SIZE_COL_W),GUI_START(TOP_H+TOOLBAR_H+5),GUI_END(0),GUI_START(LIST_TOP)});
     gui_widget_place(&toolbar.widget, (gui_place_t){
-        GUI_START(8), GUI_START(TOP_H + 5), GUI_END(-8), GUI_START(TOP_H + 33)});
+        GUI_START(8), GUI_START(TOP_H + 1), GUI_END(-8), GUI_START(TOP_H + TOOLBAR_H - 1)});
     gui_widget_place(&path_label.widget, (gui_place_t){
         GUI_START(12), GUI_START(GUI_MENUBAR_HEIGHT + 14), GUI_END(-12), GUI_START(GUI_MENUBAR_HEIGHT + 30)});
     gui_widget_place(&status_label.widget, (gui_place_t){
@@ -320,19 +329,6 @@ static void draw(gui_window_t *win, gui_renderer_t *renderer) {
     int w = win->canvas.width, h = win->canvas.height;
     gui_render_fill(renderer, (gui_rect_t){0, 0, w, h}, C_BG);
 
-    gui_render_fill(renderer, (gui_rect_t){0, 0, w, TOP_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, TOP_H - 1, w, 1}, C_LINE);
-
-    gui_render_fill(renderer, (gui_rect_t){0, TOP_H + TOOLBAR_H - 1, w, 1}, C_LINE);
-
-    gui_render_fill(renderer, (gui_rect_t){PLACES_W - 1, TOP_H + TOOLBAR_H, 1, h - TOP_H - TOOLBAR_H}, C_LINE);
-    int size_x = w - SIZE_COL_W;
-    gui_render_fill(renderer, (gui_rect_t){PLACES_W, TOP_H + TOOLBAR_H, w - PLACES_W, 26}, C_PANEL);
-    gui_render_text_clipped(renderer, PLACES_W + 16, TOP_H + TOOLBAR_H + 9, size_x - PLACES_W - 20, "NAME", C_MUTED, 1);
-    gui_render_text_clipped(renderer, size_x, TOP_H + TOOLBAR_H + 9, SIZE_COL_W, "SIZE", C_MUTED, 1);
-
-    gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, FOOTER_H}, C_PANEL);
-    gui_render_fill(renderer, (gui_rect_t){0, h - FOOTER_H, w, 1}, C_LINE);
     gui_widgets_paint(&widgets, renderer);
     if(drag.over == DROP_FOLDER_SHOWN)
         gui_render_outline(renderer, gui_widget_window_bounds(&files.widget), C_ACCENT);
@@ -1178,6 +1174,16 @@ static const gui_menubar_menu_t menus[] = {
     GUI_MENUBAR_MENU("&View", view_menu),
 };
 
+static gui_menu_item_t commands[sizeof(file_menu)/sizeof(file_menu[0])+
+    sizeof(edit_menu)/sizeof(edit_menu[0])+sizeof(go_menu)/sizeof(go_menu[0])+
+    sizeof(view_menu)/sizeof(view_menu[0])];
+static const gui_command_item_t toolbar_items[]={
+    {.id=MENU_UP,.label="Up",.icon_name="arrow-up"},
+    {.id=MENU_REFRESH,.label="Refresh",.icon_name="refresh"},
+    {.id=MENU_NEW_FOLDER,.label="New folder",.icon_name="folder"},
+    {.id=MENU_NEW_FILE,.label="New file",.icon_name="file"}
+};
+
 /* Closing while files are copied stops that: it takes a second try. */
 static void close_window(void) {
     if(fileop_active(&work) && !close_warning)
@@ -1401,10 +1407,10 @@ static int menu_key(const gui_event_t *ev) {
     return open_menu(r.x + 42, r.y + (selected - scroll_offset + 1) * ROW_H, 1);
 }
 
-/* The buttons of the toolbar. They don't keep the keyboard: Enter is for the list. */
-static void toolbar_action(void *data) {
+/* Toolbar actions retain the file list keyboard behavior. */
+static void toolbar_action(int id, void *data) {
     gui_widget_focus(&widgets, NULL);
-    menu_activate((int)(intptr_t)data, NULL);
+    menu_activate(id, data);
 }
 
 static void key_event(gui_event_t *ev) {
@@ -1476,23 +1482,28 @@ int main(int argc, char **argv) {
     }
 
     gui_widgets_init(&widgets, win, &redraw);
-    gui_button_init(&parent_button, (gui_rect_t){0}, "< UP",
-                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_UP);
-    gui_button_init(&refresh_button, (gui_rect_t){0}, "REFRESH",
-                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_REFRESH);
-    gui_button_init(&new_folder_button, (gui_rect_t){0}, "NEW FOLDER",
-                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FOLDER);
-    gui_button_init(&new_file_button, (gui_rect_t){0}, "NEW FILE",
-                    C_PANEL2, C_TEXT, C_ACCENT, toolbar_action, (void *)MENU_NEW_FILE);
-    gui_flex_init(&toolbar, (gui_rect_t){0}, GUI_HORIZONTAL, 0, 8);
-    gui_flex_set_specs(&toolbar, toolbar_specs, 4);
-    gui_widget_attach(&widgets.root, &toolbar.widget);
-    gui_widget_attach(&toolbar.widget, &parent_button.widget);
-    gui_widget_attach(&toolbar.widget, &refresh_button.widget);
-    gui_widget_attach(&toolbar.widget, &new_folder_button.widget);
-    gui_widget_attach(&toolbar.widget, &new_file_button.widget);
-    gui_menubar_init(&menubar, menus, sizeof(menus) / sizeof(menus[0]), menu_activate, NULL);
-    menubar.state = menu_state;
+    gui_panel_init(&top_panel,C_PANEL,C_LINE,GUI_PANEL_BOTTOM);
+    gui_panel_init(&tools_panel,C_BG,C_LINE,GUI_PANEL_BOTTOM);
+    gui_panel_init(&sidebar_panel,C_BG,C_LINE,GUI_PANEL_RIGHT);
+    gui_panel_init(&header_panel,C_PANEL,C_LINE,GUI_PANEL_BOTTOM);
+    gui_panel_init(&footer_panel,C_PANEL,C_LINE,GUI_PANEL_TOP);
+    gui_widget_attach(&widgets.root,&top_panel.widget);
+    gui_widget_attach(&widgets.root,&tools_panel.widget);
+    gui_widget_attach(&widgets.root,&sidebar_panel.widget);
+    gui_widget_attach(&widgets.root,&header_panel.widget);
+    gui_widget_attach(&widgets.root,&footer_panel.widget);
+    gui_label_init(&name_heading,(gui_rect_t){0},"NAME",C_MUTED);
+    gui_label_init(&size_heading,(gui_rect_t){0},"SIZE",C_MUTED);
+    gui_widget_attach(&widgets.root,&name_heading.widget);
+    gui_widget_attach(&widgets.root,&size_heading.widget);
+    if(gui_actions_from_menus(&actions,commands,sizeof(commands)/sizeof(commands[0]),
+        menus,sizeof(menus)/sizeof(menus[0]),toolbar_action,menu_state,NULL)<0) {
+        gui_destroy(win); gui_disconnect(); return 1;
+    }
+    gui_toolbar_init(&toolbar,(gui_rect_t){0},&actions,toolbar_items,
+        sizeof(toolbar_items)/sizeof(toolbar_items[0]),0);
+    gui_widget_attach(&widgets.root,&toolbar.widget);
+    gui_actions_menubar_init(&actions,&menubar,menus,sizeof(menus)/sizeof(menus[0]));
     gui_menubar_attach(&widgets, &menubar);
 
     gui_label_init(&path_label, (gui_rect_t){0}, current_path, C_TEXT);
@@ -1500,7 +1511,7 @@ int main(int argc, char **argv) {
     gui_list_view_init(&files, ROW_H, draw_file_row, select_file);
     files.inset = 6;
     files.selection = C_HOVER;
-    files.stripe = 0x1B222D;
+    files.stripe = C_BG;
     files.scrollbar = 1;
     files.track = C_PANEL2;
     files.thumb = C_ACCENT;
@@ -1601,6 +1612,7 @@ int main(int argc, char **argv) {
     gui_widget_detach(&files.widget);
     gui_widget_detach(&path_label.widget);
     gui_widget_detach(&status_label.widget);
+    while(widgets.root.children) gui_widget_detach(widgets.root.children);
     gui_renderer_destroy(&renderer);
     gui_destroy(win);
     gui_disconnect();
