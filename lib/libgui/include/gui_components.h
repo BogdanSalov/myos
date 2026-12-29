@@ -2,6 +2,8 @@
 #define GUI_COMPONENTS_H
 #include <gui_theme.h>
 #include <gui_timing.h>
+#include <gui_symbols.h>
+#include <gui_action.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +39,28 @@ void gui_progress_set(gui_progress_t *, int value);
 void gui_progress_tick(gui_progress_t *, uint64_t now_ms);
 uint64_t gui_progress_deadline(const gui_progress_t *, uint64_t now_ms);
 void gui_style_progress(gui_widget_t *, const gui_palette_t *);
+/* Action strip and sidebar share the existing command catalogue with menus.
+ * Items and actions are borrowed. id=0 denotes a separator. symbol=-1
+ * means text only. Labels are literal; NULL takes the action label.
+ * Horizontal strips clip items that do not fit; use a scroll view if needed. */
+typedef struct {
+    int id, symbol;
+    const char *label;
+} gui_command_item_t;
+typedef struct {
+    gui_widget_t widget;
+    const gui_actions_t *actions;
+    const gui_command_item_t *items;
+    int count, vertical, icon_only, extent, current, hot, pressed, cursor;
+    uint32_t background, foreground, muted, border, accent, selection, hover;
+} gui_command_bar_t;
+void gui_toolbar_init(gui_command_bar_t *, gui_rect_t, const gui_actions_t *,
+                      const gui_command_item_t *, int count, int icon_only);
+void gui_navigation_init(gui_command_bar_t *, gui_rect_t, const gui_actions_t *,
+                         const gui_command_item_t *, int count);
+void gui_command_bar_set_current(gui_command_bar_t *, int id);
+void gui_command_bar_refresh(gui_command_bar_t *);
+void gui_style_command_bar(gui_widget_t *, const gui_palette_t *);
 #ifdef __cplusplus
 }
 #endif

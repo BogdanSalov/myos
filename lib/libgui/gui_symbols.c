@@ -93,6 +93,41 @@ static int symbol_covers(gui_symbol_t symbol, float x, float y) {
         return (box(x, y, 0.02f, 0.14f, 0.98f, 0.86f) && !box(x, y, 0.11f, 0.23f, 0.89f, 0.77f)) ||
                box(x, y, 0.20f, 0.44f, 0.42f, 0.53f) || box(x, y, 0.49f, 0.44f, 0.80f, 0.53f) ||
                box(x, y, 0.20f, 0.60f, 0.55f, 0.69f) || box(x, y, 0.62f, 0.60f, 0.80f, 0.69f);
+    case GUI_SYMBOL_BACK:
+    case GUI_SYMBOL_FORWARD:
+    case GUI_SYMBOL_UP:
+        if(symbol == GUI_SYMBOL_FORWARD) x = 1-x;
+        if(symbol == GUI_SYMBOL_UP) { float t = x; x = y; y = t; }
+        return line(x,y,.18f,.5f,.84f,.5f,.10f) ||
+               line(x,y,.18f,.5f,.47f,.20f,.10f) || line(x,y,.18f,.5f,.47f,.80f,.10f);
+    case GUI_SYMBOL_PLUS:
+        return line(x,y,.18f,.5f,.82f,.5f,.10f) || line(x,y,.5f,.18f,.5f,.82f,.10f);
+    case GUI_SYMBOL_SEARCH:
+        return (disc(x,y,.40f,.40f,.31f) && !disc(x,y,.40f,.40f,.21f)) ||
+               line(x,y,.62f,.62f,.86f,.86f,.12f);
+    case GUI_SYMBOL_FOLDER:
+        return (box(x,y,.08f,.30f,.92f,.82f) && !box(x,y,.18f,.40f,.82f,.72f)) ||
+               box(x,y,.08f,.18f,.44f,.34f);
+    case GUI_SYMBOL_FILE:
+        return (box(x,y,.22f,.08f,.78f,.92f) && !box(x,y,.32f,.18f,.68f,.82f)) ||
+               box(x,y,.38f,.43f,.62f,.50f) || box(x,y,.38f,.60f,.62f,.67f);
+    case GUI_SYMBOL_DELETE:
+        return box(x,y,.18f,.20f,.82f,.30f) || box(x,y,.38f,.08f,.62f,.20f) ||
+               (box(x,y,.25f,.34f,.75f,.88f) && !box(x,y,.35f,.34f,.65f,.78f));
+    case GUI_SYMBOL_SAVE:
+        return (box(x,y,.10f,.10f,.90f,.90f) && !box(x,y,.20f,.20f,.80f,.80f)) ||
+               box(x,y,.30f,.10f,.70f,.40f) || box(x,y,.32f,.62f,.68f,.80f);
+    case GUI_SYMBOL_CHECK:
+        return line(x,y,.17f,.50f,.40f,.73f,.12f) || line(x,y,.40f,.73f,.83f,.25f,.12f);
+    case GUI_SYMBOL_CLOSE:
+        return line(x,y,.20f,.20f,.80f,.80f,.12f) || line(x,y,.20f,.80f,.80f,.20f,.12f);
+    case GUI_SYMBOL_SETTINGS: {
+        int ring = disc(x,y,.5f,.5f,.34f) && !disc(x,y,.5f,.5f,.18f);
+        return ring || box(x,y,.43f,.06f,.57f,.22f) || box(x,y,.43f,.78f,.57f,.94f) ||
+               box(x,y,.06f,.43f,.22f,.57f) || box(x,y,.78f,.43f,.94f,.57f) ||
+               line(x,y,.19f,.19f,.30f,.30f,.12f) || line(x,y,.70f,.70f,.81f,.81f,.12f) ||
+               line(x,y,.19f,.81f,.30f,.70f,.12f) || line(x,y,.70f,.30f,.81f,.19f,.12f);
+    }
     default:
         return 0;
     }
@@ -100,12 +135,26 @@ static int symbol_covers(gui_symbol_t symbol, float x, float y) {
 
 /* Drawn once for each size and color, 4 x 4 samples in a pixel */
 void gui_symbol_draw(gui_renderer_t *renderer, gui_symbol_t symbol, int x, int y, int size, uint32_t color) {
+    if(size <= 0 || size > 512) return;
     static struct cached { gui_symbol_t symbol; int size; uint32_t color; uint8_t *rgba; } cache[64];
     struct cached *c = cache;
     while(c < cache + 64 && c->rgba && (c->symbol != symbol || c->size != size || c->color != color))
         c++;
-    if(c == cache + 64)
+    if(c == cache + 64) {
+        /* Bounded cache; recorded fills need no borrowed image storage. */
+        for(int row=0; row<size; row++) {
+            int start=-1;
+            for(int col=0; col<=size; col++) {
+                int on=col<size && symbol_covers(symbol,(col+.5f)/size,(row+.5f)/size);
+                if(on && start<0) start=col;
+                if(!on && start>=0) {
+                    gui_render_fill(renderer,(gui_rect_t){x+start,y+row,col-start,1},color);
+                    start=-1;
+                }
+            }
+        }
         return;
+    }
     if(!c->rgba) {
         if(!(c->rgba = malloc((size_t)size * (size_t)size * 4)))
             return;
@@ -145,7 +194,7 @@ static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rec
 static int button_event(gui_widget_t *widget, const gui_event_t *ev) {
     if(ev->type != GUI_BUTTON || ev->code != BTN_LEFT)
         return 0;
-    if(!ev->value)
+    if(!ev->value && ((gui_tool_button_t *)widget)->activate)
         ((gui_tool_button_t *)widget)->activate();
     return 1;
 }
