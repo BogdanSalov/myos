@@ -345,7 +345,7 @@ void damage_done(void);
 
 // Follows the windows; the nodes come in painting order. -1: out of memory
 int scene_update(const scene_node_t **nodes);
-int scene_collect(scene_node_t nodes[MAX_WINDOWS]); // painting order even without culling
+int scene_collect(scene_node_t nodes[MAX_SCENE_NODES]); // painting order even without culling
 int scene_has_children(void);
 /* Desktop adapter: structural changes only. Geometry/buffers are still
  * supplied by the surface adapter during projection. */
@@ -353,6 +353,10 @@ void scene_window_attach(int index);
 void scene_window_detach(int index);
 void scene_window_destroy(int index);
 void scene_graph_reset(void);
+/* Internal render-only overlay primitives, independent of client windows. */
+sg_id scene_solid_create(gui_rect_t r,uint32_t rgb);
+int scene_solid_update(sg_id id,gui_rect_t r,uint32_t rgb);
+int scene_solid_destroy(sg_id id);
 int scene_map_rect(const scene_node_t *n, gui_rect_t r, span_t *out);
 gui_rect_t scene_source(const window_t *w);
 void scene_sample_nearest(const scene_node_t *n, int x, int y, int *sx, int *sy);

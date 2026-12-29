@@ -15,7 +15,7 @@ static sg_node_t *get(scene_graph_t *g,sg_id id) {
 }
 
 sg_id sg_create(scene_graph_t *g,int kind,uint32_t payload) {
-    if(kind!=SG_GROUP && kind!=SG_SURFACE) return 0;
+    if(kind!=SG_GROUP && kind!=SG_SURFACE && kind!=SG_RECT) return 0;
     for(unsigned i=0;i<SG_CAPACITY;i++) if(!g->nodes[i].id) {
         uint32_t gen=(g->generation[i]+1u)&(UINT32_MAX>>SLOT_BITS);
         if(!gen) gen=1;
@@ -40,7 +40,7 @@ int sg_unlink(scene_graph_t *g,sg_id id) {
 }
 int sg_link(scene_graph_t *g,sg_id id,sg_id parent,sg_id before) {
     sg_node_t *n=get(g,id),*p=get(g,parent),*b=get(g,before);
-    if(!n || !p || (before && (!b || b->parent!=parent))) return -1;
+    if(!n || !p || p->kind==SG_RECT || (before && (!b || b->parent!=parent))) return -1;
     if(before==id) return n->parent==parent ? 0 : -1;
     for(const sg_node_t *a=p;a;a=sg_get(g,a->parent))
         if(a->id==id) return -1;
@@ -64,5 +64,13 @@ int sg_enable(scene_graph_t *g,sg_id id,int enabled) {
     sg_node_t *n=get(g,id);
     if(!n) return -1;
     n->enabled=!!enabled;
+    return 0;
+}
+
+int sg_set_rect(scene_graph_t *g,sg_id id,int32_t x,int32_t y,int32_t w,int32_t h,uint32_t rgb) {
+    sg_node_t *n=get(g,id);
+    if(!n || n->kind!=SG_RECT || w<=0 || h<=0 ||
+       (int64_t)x+w>INT32_MAX || (int64_t)y+h>INT32_MAX) return -1;
+    n->x=x; n->y=y; n->w=w; n->h=h; n->rgb=rgb&0xffffffu;
     return 0;
 }

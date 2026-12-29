@@ -8,7 +8,7 @@
 #include <string.h>
 #include "compositor.h"
 
-static scene_node_t nodes[MAX_WINDOWS];
+static scene_node_t nodes[MAX_SCENE_NODES], now[MAX_SCENE_NODES];
 static int node_count = -1;             // -1: nothing kept
 static span_t *spans;                   // of all nodes
 static uint32_t span_count, span_size;
@@ -34,7 +34,7 @@ static void add_span(scene_node_t *node, int x0, int y0, int x1, int y1) {
 
 /* Bound additional coverage work. Skipping excess hints is conservative;
  * retain whole opaque surfaces first. */
-#define MAX_OCCLUDERS (2 * MAX_WINDOWS)
+#define MAX_OCCLUDERS (2 * MAX_SCENE_NODES)
 typedef struct { span_t rect; int order; } occluder_t;
 static occluder_t occluders[MAX_OCCLUDERS];
 static int occluder_count;
@@ -116,7 +116,7 @@ static void build_node(scene_node_t *node) {
 }
 
 static int same_place(const scene_node_t *a, const scene_node_t *b) {
-    return a->node_id == b->node_id && a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
+    return a->kind==b->kind && a->node_id == b->node_id && a->index == b->index && a->layer == b->layer && a->order_pos == b->order_pos &&
            a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
            a->origin_x == b->origin_x && a->origin_y == b->origin_y &&
            a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->opaque == b->opaque &&
@@ -127,7 +127,6 @@ static int same_place(const scene_node_t *a, const scene_node_t *b) {
 }
 
 int scene_update(const scene_node_t **out) {
-    scene_node_t now[MAX_WINDOWS];
     int count = scene_collect(now);
     int same = count == node_count;
     for(int n = 0; same && n < count; n++)

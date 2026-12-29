@@ -10,7 +10,10 @@
 typedef struct {
     int x0, y0, x1, y1;
 } span_t;
+#define MAX_SCENE_NODES SG_CAPACITY
 typedef struct {
+    int kind;                  // SG_SURFACE or SG_RECT
+    uint32_t rgb;              // graph-owned solid primitive
     sg_id node_id;              // retained graph identity
     int index, layer, order_pos; // adapter token, not a graph handle
     int x, y, w, h;             // clipped destination bounds

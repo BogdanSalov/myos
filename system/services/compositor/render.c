@@ -232,7 +232,16 @@ static const uint32_t *pixel_at(const window_t *w, int x, int y) {
     return w->buf[w->front].pixels + (size_t) y * w->w + x;
 }
 
-static void draw_window(const scene_node_t *node, int culled) {
+static void draw_node(const scene_node_t *node, int culled) {
+    if(node->kind==SG_RECT) {
+        if(!culled) rect(node->x,node->y,node->w,node->h,node->rgb);
+        else {
+            const span_t *s=scene_spans(node);
+            for(uint32_t i=0;i<node->count;i++)
+                rect(s[i].x0,s[i].y0,s[i].x1-s[i].x0,s[i].y1-s[i].y0,node->rgb);
+        }
+        return;
+    }
     if(node->decoration.enabled) {
         gui_rect_t f = node->decoration.frame;
         if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
@@ -263,7 +272,7 @@ typedef struct {
     const scene_node_t *nodes;
     uint32_t *pixels;
 } software_frame_t;
-static scene_node_t fallback_nodes[MAX_WINDOWS];
+static scene_node_t fallback_nodes[MAX_SCENE_NODES];
 static render_graph_t compose_graph,capture_graph;
 static int graphs_ready;
 
@@ -289,7 +298,7 @@ static int pass_clear(void *context) {
 }
 static int pass_scene(void *context) {
     software_frame_t *f=context;
-    for(int n=0;n<f->count;n++) draw_window(&f->nodes[n],f->culled);
+    for(int n=0;n<f->count;n++) draw_node(&f->nodes[n],f->culled);
     return 0;
 }
 static int pass_overlay(void *context) {

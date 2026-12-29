@@ -278,7 +278,7 @@ static int linear_scene(void) {
        (front[22*W+24]&0xffffff)!=0) return __LINE__;
     w->opaque_region_count=1;
     w->opaque_regions[0]=(gui_rect_t){0,0,1,1};
-    scene_node_t nodes[MAX_WINDOWS]; int count=scene_collect(nodes);
+    scene_node_t nodes[MAX_SCENE_NODES]; int count=scene_collect(nodes);
     for(int i=0;i<count;i++) if(nodes[i].index==7 && nodes[i].cover_count) return __LINE__;
     pixels[4][1]=0xff0000ff;
     damage_contents(7,(gui_rect_t){1,0,1,1});
@@ -376,6 +376,26 @@ static int animation_scene(void) {
     m.w=100; m.win=desk.win[6].id;
     if(request_surface_animation(&clients[0],&m)!=EPERM) return __LINE__;
     policy_remove(6); damage_all(); render_compose();
+    return 0;
+}
+
+static int independent_solid(void) {
+    int part;
+    /* Scene-only primitive appears above desktop and client surfaces without
+     * entering the window table or intercepting input. */
+    int windows=desk.count;
+    damage_all(); render_compose();
+    sg_id id=scene_solid_create((gui_rect_t){100,80,8,6},0x123456);
+    if(!id || desk.count!=windows || !damage_pending() || !matches_full() ||
+       (front[80*W+100]&0xffffff)!=0x123456 ||
+       window_at(100,80,&part)!=1 || part!=AT_CONTENT) return __LINE__;
+    damage_contents(1,(gui_rect_t){10,30,8,6});
+    if(damage_pending()) return __LINE__;
+    if(scene_solid_update(id,(gui_rect_t){101,81,8,6},0xabcdef) ||
+       !matches_full() || (front[81*W+101]&0xffffff)!=0xabcdef ||
+       (front[80*W+100]&0xffffff)==0x123456) return __LINE__;
+    if(scene_solid_destroy(id) || !matches_full() || desk.count!=windows ||
+       scene_solid_update(id,(gui_rect_t){0,0,1,1},0)!=-1) return __LINE__;
     return 0;
 }
 
@@ -738,7 +758,7 @@ static int tree_order(void) {
     desk.win[3].parent = 2; scene_window_attach(3);
     add(4, GUI_ROLE_SUBSURFACE, 18, 18, 10, 10, pixels[4]);
     desk.win[4].parent = 0; scene_window_attach(4);
-    scene_node_t nodes[MAX_WINDOWS];
+    scene_node_t nodes[MAX_SCENE_NODES];
     int count = scene_collect(nodes);
     if(count != 5 || nodes[0].index != 0 || nodes[1].index != 2 ||
        nodes[2].index != 3 || nodes[3].index != 4 || nodes[4].index != 1 ||
@@ -859,6 +879,8 @@ int main(void) {
     if(affine) { fprintf(stderr,"affine failed at line %d\n",affine); return 1; }
     int animation=animation_scene();
     if(animation) { fprintf(stderr,"animation failed at line %d\n",animation); return 1; }
+    int solid=independent_solid();
+    if(solid) { fprintf(stderr,"independent solid failed at line %d\n",solid); return 1; }
     int visual = visual_scene();
     if(visual) { fprintf(stderr,"visual_scene failed at line %d\n",visual); return 1; }
     /* A title bar can't be put where nobody could reach it */

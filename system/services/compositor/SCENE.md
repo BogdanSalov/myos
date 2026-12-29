@@ -201,3 +201,14 @@ and omits overlays/cursor/present. The existing direct fullscreen CPU-copy
 shortcut is preserved outside the graph. Graphs are compiled once and reused;
 resources are logical names for existing synchronous storage, not yet transient
 allocations, GPU barriers, queues, fences or cross-frame resource lifetimes.
+
+## Independent scene primitives
+SG_RECT stores geometry and color directly in a retained graph node, with no
+window, client or backing buffer. The compositor's internal scene_solid_*
+API places such nodes in a separate overlay group above all window layers.
+They participate in snapshots, culling, damage and capture, but never input
+or window policy. A live rectangle conservatively disables the direct
+fullscreen shortcut. Primitive admission reserves 128 surface slots and five
+layer groups. Projection capacity follows the graph (256), independently of
+the window table. Snapshot scratch storage is static under the single-threaded
+contract. Future effects can add more graph-owned primitive/resource types.

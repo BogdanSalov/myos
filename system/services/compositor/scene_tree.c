@@ -4,14 +4,14 @@
 #include "compositor.h"
 
 static scene_graph_t graph;
-static sg_id layers[LAYER_COUNT], bindings[MAX_WINDOWS];
+static sg_id layers[LAYER_COUNT+1], bindings[MAX_WINDOWS];
 static int initialized;
-typedef char graph_capacity_check[SG_CAPACITY>=MAX_WINDOWS+LAYER_COUNT ? 1 : -1];
+typedef char graph_capacity_check[SG_CAPACITY>=MAX_WINDOWS+LAYER_COUNT+1 ? 1 : -1];
 
 static void ensure_graph(void) {
     if(initialized) return;
     sg_init(&graph);
-    for(int i=0;i<LAYER_COUNT;i++) layers[i]=sg_create(&graph,SG_GROUP,(uint32_t)i);
+    for(int i=0;i<=LAYER_COUNT;i++) layers[i]=sg_create(&graph,SG_GROUP,(uint32_t)i);
     initialized=1;
 }
 void scene_graph_reset(void) {
@@ -53,8 +53,44 @@ int scene_has_children(void) {
     if(!initialized) return 0;
     for(unsigned i=0;i<SG_CAPACITY;i++) {
         const sg_node_t *n=&graph.nodes[i];
-        if(n->id && n->kind==SG_SURFACE && n->first) return 1;
+        if(n->id && ((n->kind==SG_SURFACE && n->first) || n->kind==SG_RECT)) return 1;
     }
+    return 0;
+}
+
+/* Reserve one graph node for every possible client window. Internal
+ * primitives must never exhaust that reservation. */
+sg_id scene_solid_create(gui_rect_t r,uint32_t rgb) {
+    ensure_graph();
+    unsigned solids=0;
+    for(unsigned i=0;i<SG_CAPACITY;i++)
+        if(graph.nodes[i].id && graph.nodes[i].kind==SG_RECT) solids++;
+    if(solids>=SG_CAPACITY-MAX_WINDOWS-LAYER_COUNT-1) return 0;
+    sg_id id=sg_create(&graph,SG_RECT,0);
+    if(!id) return 0;
+    if(sg_set_rect(&graph,id,r.x,r.y,r.w,r.h,rgb) ||
+       sg_link(&graph,id,layers[LAYER_COUNT],0)) {
+        sg_destroy(&graph,id);
+        return 0;
+    }
+    damage_rect(r.x,r.y,r.w,r.h);
+    return id;
+}
+int scene_solid_update(sg_id id,gui_rect_t r,uint32_t rgb) {
+    const sg_node_t *n=sg_get(&graph,id);
+    if(!n || n->kind!=SG_RECT) return -1;
+    gui_rect_t old={n->x,n->y,n->w,n->h};
+    if(sg_set_rect(&graph,id,r.x,r.y,r.w,r.h,rgb)) return -1;
+    damage_rect(old.x,old.y,old.w,old.h);
+    damage_rect(r.x,r.y,r.w,r.h);
+    return 0;
+}
+int scene_solid_destroy(sg_id id) {
+    const sg_node_t *n=sg_get(&graph,id);
+    if(!n || n->kind!=SG_RECT) return -1;
+    gui_rect_t old={n->x,n->y,n->w,n->h};
+    if(sg_destroy(&graph,id)) return -1;
+    damage_rect(old.x,old.y,old.w,old.h);
     return 0;
 }
 
@@ -70,10 +106,18 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
             collect_node(child,out,count,layer,parent);
         return;
     }
+    if(entry->kind==SG_RECT) {
+        if(*count>=MAX_SCENE_NODES || entry->w<=0 || entry->h<=0) return;
+        int pos=(*count)++;
+        out[pos]=(scene_node_t){.kind=SG_RECT,.rgb=entry->rgb,.node_id=id,
+            .index=-1,.layer=layer,.order_pos=pos,.x=entry->x,.y=entry->y,
+            .w=entry->w,.h=entry->h,.opaque=1};
+        return;
+    }
     int i=(int)entry->payload;
     if(i<0 || i>=desk.capacity) return;
     const window_t *w = &desk.win[i];
-    if(*count >= MAX_WINDOWS ||
+    if(*count >= MAX_SCENE_NODES ||
        (parent ? (!w->used || w->minimized || w->dismissed || w->front < 0)
                : !window_drawn(w))) return;
     gui_rect_t source = scene_source(w);
@@ -97,7 +141,7 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
     }
     int pos = (*count)++;
     scene_node_t *n = &out[pos];
-    *n = (scene_node_t){.node_id=id,.index=i,.layer=layer,.order_pos=pos,
+    *n = (scene_node_t){.kind=SG_SURFACE,.node_id=id,.index=i,.layer=layer,.order_pos=pos,
         .x=x0,.y=y0,.w=x1-x0,.h=y1-y0,.origin_x=ox,.origin_y=oy,
         .dst_w=dw,.dst_h=dh,.opaque=!w->affine_set && window_opaque(w),.source=source,
         .pixels=w->buf[w->front].pixels,.stride=w->w,.argb=!!(w->flags & GUI_FLAG_ARGB),
@@ -127,10 +171,10 @@ static void collect_node(sg_id id, scene_node_t *out, int *count,
 }
 
 
-int scene_collect(scene_node_t out[MAX_WINDOWS]) {
+int scene_collect(scene_node_t out[MAX_SCENE_NODES]) {
     ensure_graph();
     int count=0;
-    for(int layer=0;layer<LAYER_COUNT;layer++)
+    for(int layer=0;layer<=LAYER_COUNT;layer++)
         collect_node(layers[layer],out,&count,layer,0);
     return count;
 }

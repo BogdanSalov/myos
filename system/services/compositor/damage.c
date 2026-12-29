@@ -42,10 +42,10 @@ void damage_frame_of(int x, int y, int w, int h) {
 /* Children are clipped to their ancestors, so a subtree cannot draw outside
  * its collected node. Resolve the same geometry the renderer will use. */
 static int child_node(const window_t *w, scene_node_t *out) {
-    scene_node_t nodes[MAX_WINDOWS];
+    static scene_node_t nodes[MAX_SCENE_NODES];
     int count = scene_collect(nodes);
     for(int i = 0; i < count; i++)
-        if(&desk.win[nodes[i].index] == w) {
+        if(nodes[i].index>=0 && &desk.win[nodes[i].index] == w) {
             *out = nodes[i];
             return 1;
         }
