@@ -75,8 +75,8 @@ void gui_combo_init(gui_combo_t *s, gui_rect_t b, const char *const *labels, int
     if(count > GUI_MENU_MAX_ITEMS) count = GUI_MENU_MAX_ITEMS;
     if(selected < 0 || selected >= count) selected = count ? 0 : -1;
     *s = (gui_combo_t){.labels = labels, .count = count, .selected = selected,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .border = 0x354258,
-        .focus = 0x5A8FE0, .changed = changed, .data = data};
+        .background = 0x202B3A, .foreground = 0xF0F5FC, .border = 0x505963,
+        .focus = 0x8CBBF5, .changed = changed, .data = data};
     gui_widget_init(&s->widget, &combo_ops, b);
 }
 

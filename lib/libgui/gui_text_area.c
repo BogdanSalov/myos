@@ -710,9 +710,9 @@ int gui_text_area_init(gui_text_area_t *e, gui_rect_t bounds, unsigned flags) {
     *e = (gui_text_area_t){
         .flags = flags, .goal_x = -1, .line_height = 18, .padding = 6,
         .last_click_pos = (size_t)-1, .drop_pos = (size_t)-1,
-        .background = 0x141922, .foreground = 0xE8EDF5, .muted = 0x6F7D90,
-        .gutter = 0x1B222D, .selection = 0x2F4F7A, .caret = 0x8CB8FF,
-        .focus_border = 0x5794E8,
+        .background = 0x202B3A, .foreground = 0xF0F5FC, .muted = 0xA3B0C2,
+        .gutter = 0x263448, .selection = 0x395578, .caret = 0x8CB8FF,
+        .focus_border = 0x8CBBF5,
     };
     gui_widget_init(&e->widget, &area_ops, bounds);
     e->widget.context_menu = gui_text_area_context_menu;

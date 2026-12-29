@@ -389,11 +389,11 @@ void gui_table_init(gui_table_t *t, const gui_table_column_t *columns, int colum
         .columns = columns, .column_count = column_count > 0 ? column_count : 0,
         .selected = -1, .row_height = 22, .header_height = 24,
         .sort_column = -1, .data = data, .last_click = -1,
-        .background = 0x141A24, .foreground = 0xE8EDF5,
-        .header_background = 0x222B39, .header_foreground = 0x9AA9BC,
-        .selection = 0x35507A, .selection_inactive = 0x2D3A4E,
-        .stripe = 0x18202C, .line = 0x3A4658, .track = 0x1B2330,
-        .thumb = 0x4A5A72, .muted = 0x7D8AA0,
+        .background = 0x202B3A, .foreground = 0xF0F5FC,
+        .header_background = 0x263448, .header_foreground = 0xB9C1CC,
+        .selection = 0x395578, .selection_inactive = 0x34455B,
+        .stripe = 0x233041, .line = 0x505963, .track = 0x263448,
+        .thumb = 0x7897BC, .muted = 0xA3B0C2,
     };
     gui_widget_init(&t->widget, &table_ops, (gui_rect_t){0});
 }

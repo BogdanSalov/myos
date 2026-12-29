@@ -10,7 +10,7 @@ static void hide(gui_tooltip_t *t) {
 
 void gui_tooltip_init(gui_tooltip_t *t, gui_widgets_t *tree, uint32_t delay) {
     *t = (gui_tooltip_t){.tree = tree, .delay_ms = delay,
-        .background = 0x222B39, .foreground = 0xEDF2FA, .border = 0x46556B};
+        .background = 0x263448, .foreground = 0xF0F5FC, .border = 0x7897BC};
 }
 
 void gui_tooltip_set(gui_tooltip_t *t, gui_widget_t *w, const char *text) {

@@ -19,13 +19,13 @@
 #define BUTTON_MIN 92
 #define LABEL_LEN  32
 
-#define C_BG       0x171C25
-#define C_PANEL    0x222B39
-#define C_BUTTON   0x2D394B
-#define C_ACCENT   0x5794E8
+#define C_BG       0x202B3A
+#define C_PANEL    0x263448
+#define C_BUTTON   0x34455B
+#define C_ACCENT   0x8CBBF5
 #define C_DANGER   0xC4504E
-#define C_TEXT     0xE8EDF5
-#define C_LINE     0x3A4658
+#define C_TEXT     0xF0F5FC
+#define C_LINE     0x505963
 #define C_WARN     0xF0B45A
 
 static struct {

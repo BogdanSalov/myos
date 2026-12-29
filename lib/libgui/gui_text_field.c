@@ -393,8 +393,8 @@ void gui_text_field_init(gui_text_field_t *field, gui_rect_t bounds,
     if(capacity > GUI_TEXT_FIELD_MAX + 1) capacity = GUI_TEXT_FIELD_MAX + 1;
     *field = (gui_text_field_t){
         .text = buffer, .capacity = capacity, .flags = flags,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .border = 0x354258,
-        .focus_border = 0x5A8FE0, .placeholder_color = 0x7D8AA0,
+        .background = 0x202B3A, .foreground = 0xF0F5FC, .border = 0x505963,
+        .focus_border = 0x8CBBF5, .placeholder_color = 0xA3B0C2,
         .selection = GUI_EDIT_SELECTION, .last_click_pos = (size_t)-1,
         .drop_pos = (size_t)-1,
     };

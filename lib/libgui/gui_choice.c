@@ -56,8 +56,8 @@ void gui_switch_init(gui_switch_t *s, gui_rect_t bounds, const char *label, int 
     static const gui_widget_ops_t ops = {.paint = switch_paint, .event = switch_event,
                                          .focusable = 1};
     *s = (gui_switch_t){.label = label, .checked = !!checked, .changed = changed, .data = data,
-                        .off = 0x3A4658, .on = 0x5A8FE0, .knob = 0xEDF2FA,
-                        .foreground = 0xEDF2FA, .focus = 0x9AA9BC};
+                        .off = 0x505963, .on = 0x8CBBF5, .knob = 0xF0F5FC,
+                        .foreground = 0xF0F5FC, .focus = 0xB9C1CC};
     gui_widget_init(&s->widget, &ops, bounds);
 }
 
@@ -137,9 +137,9 @@ void gui_segmented_init(gui_segmented_t *s, gui_rect_t bounds, const char *const
     if(!labels || count < 0) count = 0;
     if(selected < 0 || selected >= count) selected = count ? 0 : -1;
     *s = (gui_segmented_t){.labels = labels, .count = count, .selected = selected,
-                           .changed = changed, .data = data, .background = 0x1B2330,
-                           .active = 0x2D4B72, .foreground = 0x9AA9BC,
-                           .active_foreground = 0xEDF2FA, .border = 0x354258,
-                           .focus = 0x5A8FE0};
+                           .changed = changed, .data = data, .background = 0x263448,
+                           .active = 0x395578, .foreground = 0xB9C1CC,
+                           .active_foreground = 0xF0F5FC, .border = 0x505963,
+                           .focus = 0x8CBBF5};
     gui_widget_init(&s->widget, &ops, bounds);
 }

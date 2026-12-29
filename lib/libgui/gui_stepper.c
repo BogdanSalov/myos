@@ -86,9 +86,9 @@ void gui_stepper_init(gui_stepper_t *s, gui_rect_t bounds, int min, int max, int
     static const gui_widget_ops_t ops = {.paint = stepper_paint, .event = stepper_event,
                                          .focusable = 1};
     *s = (gui_stepper_t){.min = min, .max = max < min ? min : max, .step = step > 0 ? step : 1,
-                         .changed = changed, .data = data, .background = 0x141A24,
-                         .button = 0x2D394B, .foreground = 0xEDF2FA, .border = 0x354258,
-                         .focus = 0x5A8FE0};
+                         .changed = changed, .data = data, .background = 0x202B3A,
+                         .button = 0x34455B, .foreground = 0xF0F5FC, .border = 0x505963,
+                         .focus = 0x8CBBF5};
     s->value = clamp_value(s, value);
     gui_widget_init(&s->widget, &ops, bounds);
 }

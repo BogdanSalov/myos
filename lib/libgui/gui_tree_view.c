@@ -157,7 +157,7 @@ void gui_tree_view_init(gui_tree_view_t *t, gui_rect_t b, int row_height,
                         void (*changed)(gui_tree_view_t *), void *data) {
     static const gui_widget_ops_t ops = {.paint = tree_paint, .event = tree_event, .focusable = 1};
     *t = (gui_tree_view_t){.selected = -1, .row_height = row_height >= 16 ? row_height : 20,
-        .background = 0x141A24, .foreground = 0xEDF2FA, .selection = 0x2D4B72,
-        .accent = 0x5A8FE0, .changed = changed, .data = data};
+        .background = 0x202B3A, .foreground = 0xF0F5FC, .selection = 0x395578,
+        .accent = 0x8CBBF5, .changed = changed, .data = data};
     gui_widget_init(&t->widget, &ops, b);
 }

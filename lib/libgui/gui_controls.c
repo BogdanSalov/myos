@@ -236,8 +236,8 @@ void gui_check_box_init(gui_check_box_t *check, gui_rect_t r, const char *label,
     static const gui_widget_ops_t ops = {.paint = check_paint, .event = check_event,
                                          .focusable = 1};
     *check = (gui_check_box_t){.label = label, .checked = !!checked,
-                               .box = 0x141A24, .mark = 0x5A8FE0,
-                               .foreground = 0xEDF2FA, .highlight = 0x5A8FE0,
+                               .box = 0x202B3A, .mark = 0x8CBBF5,
+                               .foreground = 0xF0F5FC, .highlight = 0x8CBBF5,
                                .toggled = toggled, .data = data};
     gui_widget_init(&check->widget, &ops, r);
 }
@@ -317,8 +317,8 @@ static void meter_paint(gui_widget_t *widget, gui_renderer_t *renderer,
 
 void gui_meter_init(gui_meter_t *m, uint32_t fill) {
     static const gui_widget_ops_t ops = {.paint = meter_paint, .ignores_state = 1};
-    *m = (gui_meter_t){.fill = fill, .background = 0x141A24, .foreground = 0xEDF2FA,
-                       .border = 0x354258};
+    *m = (gui_meter_t){.fill = fill, .background = 0x202B3A, .foreground = 0xF0F5FC,
+                       .border = 0x505963};
     gui_widget_init(&m->widget, &ops, (gui_rect_t){0});
 }
 
@@ -409,9 +409,9 @@ void gui_tabs_init(gui_tabs_t *tabs, void (*changed)(gui_tabs_t *, int), void *d
                                          .focusable = 1};
     *tabs = (gui_tabs_t){.selected = -1,
                          .changed = changed, .data = data,
-                         .background = 0x1B2330, .foreground = 0x9AA9BC,
-                         .active_background = 0x2D394B, .active_foreground = 0xEDF2FA,
-                         .accent = 0x5A8FE0, .line = 0x3A4658, .hover = 0x252F3E};
+                         .background = 0x263448, .foreground = 0xB9C1CC,
+                         .active_background = 0x34455B, .active_foreground = 0xF0F5FC,
+                         .accent = 0x8CBBF5, .line = 0x505963, .hover = 0x49617E};
     gui_widget_init(&tabs->widget, &ops, (gui_rect_t){0});
 }
 
@@ -487,7 +487,7 @@ void gui_slider_init(gui_slider_t *slider, int max, int step,
     static const gui_widget_ops_t ops = {.paint = slider_paint, .event = slider_event,
                                          .focusable = 1, .drags = 1};
     *slider = (gui_slider_t){.max = max > 0 ? max : 0, .step = step > 0 ? step : 1,
-                             .track = 0x3A4658, .fill = 0x5A8FE0, .handle = 0xEDF2FA,
+                             .track = 0x505963, .fill = 0x8CBBF5, .handle = 0xF0F5FC,
                              .changed = changed, .data = data};
     gui_widget_init(&slider->widget, &ops, (gui_rect_t){0});
 }

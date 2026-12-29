@@ -100,7 +100,7 @@ static int header_event(gui_widget_t *w, const gui_event_t *ev) {
 
 void gui_accordion_init(gui_accordion_t *a, gui_rect_t b, int height, int exclusive) {
     *a = (gui_accordion_t){.header_height = height >= 16 ? height : 24, .exclusive = !!exclusive,
-        .background = 0x2D394B, .foreground = 0xEDF2FA, .highlight = 0x5A8FE0, .border = 0x354258};
+        .background = 0x34455B, .foreground = 0xF0F5FC, .highlight = 0x8CBBF5, .border = 0x505963};
     gui_widget_init(&a->widget, &accordion_ops, b);
 }
 

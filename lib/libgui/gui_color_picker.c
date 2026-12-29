@@ -114,8 +114,8 @@ static int event(gui_widget_t *w, const gui_event_t *ev) {
 void gui_color_picker_init(gui_color_picker_t *s, gui_rect_t b, uint32_t rgb,
                            void (*changed)(gui_color_picker_t *), void *data) {
     static const gui_widget_ops_t ops = {.paint = paint, .event = event, .focusable = 1, .drags = 1};
-    *s = (gui_color_picker_t){.rgb = rgb & 0xFFFFFF, .background = 0x141A24,
-        .foreground = 0xEDF2FA, .border = 0x354258, .focus = 0x5A8FE0,
+    *s = (gui_color_picker_t){.rgb = rgb & 0xFFFFFF, .background = 0x202B3A,
+        .foreground = 0xF0F5FC, .border = 0x505963, .focus = 0x8CBBF5,
         .changed = changed, .data = data};
     gui_widget_init(&s->widget, &ops, b);
 }

@@ -19,14 +19,14 @@
 #define MIN_W       150
 #define MAX_TEXT_W  420
 
-#define C_BG        0x222B39
-#define C_BORDER    0x46556B
-#define C_HOVER     0x35507A
-#define C_LINE      0x3A4658
-#define C_TEXT      0xE8EDF5
-#define C_MUTED     0x6F7D90
-#define C_HINT      0x9AA9BC
-#define C_CHECK     0x5794E8
+#define C_BG        0x263448
+#define C_BORDER    0x7897BC
+#define C_HOVER     0x395578
+#define C_LINE      0x505963
+#define C_TEXT      0xF0F5FC
+#define C_MUTED     0xA3B0C2
+#define C_HINT      0xB9C1CC
+#define C_CHECK     0x8CBBF5
 
 typedef struct {
     const char *label, *shortcut; /* Inside menu.strings, label without '&'. */

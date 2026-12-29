@@ -39,16 +39,16 @@
 #define SIZE_W       90
 #define DOUBLE_MS    400
 
-#define C_BG         0x171C25
-#define C_PANEL      0x222B39
-#define C_LIST       0x141A24
-#define C_BUTTON     0x2D394B
-#define C_ACCENT     0x5794E8
-#define C_SELECT     0x35507A
-#define C_SELECT_DIM 0x2D3A4E
-#define C_TEXT       0xE8EDF5
-#define C_MUTED      0x9AA9BC
-#define C_LINE       0x3A4658
+#define C_BG         0x202B3A
+#define C_PANEL      0x263448
+#define C_LIST       0x202B3A
+#define C_BUTTON     0x34455B
+#define C_ACCENT     0x8CBBF5
+#define C_SELECT     0x395578
+#define C_SELECT_DIM 0x34455B
+#define C_TEXT       0xF0F5FC
+#define C_MUTED      0xB9C1CC
+#define C_LINE       0x505963
 #define C_WARN       0xF0B45A
 #define C_FOLDER     0xE4B65B
 #define C_FILE       0x8FA4BF
@@ -1020,7 +1020,7 @@ static void build(void) {
         attach(&dlg.type_combo.widget, (gui_place_t){GUI_START(PAD + LABEL_W + 4), GUI_END(row2),
                                                       GUI_END(-PAD - BUTTON_W - 10), GUI_END(row2 + BAR_H)});
     }
-    gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, 0xFFFFFF,
+    gui_button_init(&dlg.accept_button, (gui_rect_t){0}, dlg.accept_text, C_ACCENT, 0x202B3A,
                     0x7AAEF0, accept_action, NULL);
     attach(&dlg.accept_button.widget, (gui_place_t){GUI_END(-PAD - BUTTON_W), GUI_END(row1),
                                                     GUI_END(-PAD), GUI_END(row1 + BAR_H)});
