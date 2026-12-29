@@ -58,4 +58,14 @@ snapshot rather than scanning the entire window order for every child. The
 snapshot is separate from the occlusion cache. Geometry and input semantics
 are unchanged; this is not yet a general-purpose persistent node graph.
 Occlusion spans have a 65,536-entry budget; on exhaustion rendering uses the
-existing uncullled fallback instead of allocating unbounded scratch memory.
+existing unculled fallback instead of allocating unbounded scratch memory.
+
+## Window buffer admission control
+CREATE and BUFFER/BUFFER_CHECKED check page-rounded mapped surface bytes before
+mapping. Ordinary and trusted clients have a 256 MiB per-connection limit;
+aggregate limit is 768 MiB, with 128 MiB reserved from ordinary connections for
+the shell. Replacing a non-front slot deducts its previous charge. Actual
+mapping must still succeed; a rejected replacement leaves the old slot intact.
+This is a persistent window mapping budget, not a kernel physical-memory quota,
+and does not count transient screenshot/drag mappings or VMO allocations made
+before the request. No wire changes; rejected requests use existing ENOMEM.

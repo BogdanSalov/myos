@@ -329,6 +329,38 @@ static int output_lifecycle(void) {
     return 0;
 }
 
+static int buffer_budget(void) {
+    /* Synthetic mappings: only dimensions and pointer presence are inspected. */
+    const int size = 4096;
+    const uint64_t bytes = 64ULL * 1024 * 1024;
+    if(buffer_budget_check(&clients[1], NULL, 0, 1) != EINVAL) return __LINE__;
+    for(int i = 0; i < 10; i++) {
+        int slot = window_alloc();
+        if(slot != i) return __LINE__;
+        desk.win[i].used = 1;
+        desk.win[i].owner = &clients[1+i/4];
+        desk.win[i].buf[0] = (buffer_t){pixels[0],size,size};
+    }
+    if(buffer_mapped_bytes(NULL) != 10*bytes ||
+       buffer_mapped_bytes(&clients[1]) != 4*bytes ||
+       buffer_budget_check(&clients[1], NULL, 1, 1) != ENOMEM ||
+       buffer_budget_check(&clients[2], &desk.win[0].buf[0], 1, 1) != ENOMEM)
+        return __LINE__;
+    if(buffer_budget_check(&clients[1], &desk.win[0].buf[0], size, size))
+        return __LINE__;
+    if(buffer_budget_check(&clients[3], NULL, 1, 1) != ENOMEM) return __LINE__;
+    clients[0].trusted = 1;
+    if(buffer_budget_check(&clients[0], NULL, size, size)) return __LINE__;
+    clients[0].trusted = 0;
+    desk.win[0].buf[0] = (buffer_t){0};
+    if(buffer_mapped_bytes(&clients[1]) != 3*bytes ||
+       buffer_budget_check(&clients[1], NULL, size, size)) return __LINE__;
+    desk.win[0].buf[0] = (buffer_t){pixels[0],1,1};
+    if(buffer_mapped_bytes(&clients[1]) != 3*bytes+4096) return __LINE__;
+    window_storage_close();
+    return 0;
+}
+
 static int tree_order(void) {
     /* Insertion order interleaves roots and descendants. Paint order must
      * keep the entire subtree between its root and the next root. */
@@ -380,6 +412,8 @@ static int surface_storage(void) {
 int main(void) {
     int storage = surface_storage();
     if(storage) { fprintf(stderr,"surface storage failed at line %d\n",storage); return 1; }
+    int budget = buffer_budget();
+    if(budget) { fprintf(stderr,"buffer budget failed at line %d\n",budget); return 1; }
     int topology = tree_order();
     if(topology) { fprintf(stderr,"scene tree failed at line %d\n",topology); return 1; }
     int out = output_lifecycle();

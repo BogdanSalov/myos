@@ -109,6 +109,8 @@ static int create(client_t *c, const gui_msg_t *m, mx_handle_t surface) {
     if(!c->trusted && (c->windows >= CLIENT_WINDOWS ||
                        desk.count >= MAX_WINDOWS - SHELL_WINDOWS))
         return ENOMEM;
+    err = buffer_budget_check(c, NULL, m->w, m->h);
+    if(err) return err;
     int slot = window_alloc();
     if(slot < 0) return ENOMEM;
     buffer_t buf;
@@ -168,8 +170,10 @@ static int attach(window_t *w, const gui_msg_t *m, mx_handle_t surface) {
         return EINVAL;
     if(m->value == w->front)
         return EBUSY;
+    int err = buffer_budget_check(w->owner, &w->buf[m->value], m->w, m->h);
+    if(err) return err;
     buffer_t buf;
-    int err = buffer_map(surface, m->w, m->h, 0, &buf);
+    err = buffer_map(surface, m->w, m->h, 0, &buf);
     if(err)
         return err;
     buffer_unmap(&w->buf[m->value]);

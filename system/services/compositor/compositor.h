@@ -106,6 +106,12 @@ typedef struct {
 
 int buffer_map(mx_handle_t surface, int w, int h, int writable, buffer_t *out);     // 0 or an errno
 void buffer_unmap(buffer_t *b);
+/* Admission control for persistent mapped window buffers, in bytes. */
+#define BUFFER_CLIENT_LIMIT (256ULL * 1024 * 1024)
+#define BUFFER_GLOBAL_LIMIT (768ULL * 1024 * 1024)
+#define BUFFER_SHELL_RESERVE (128ULL * 1024 * 1024)
+uint64_t buffer_mapped_bytes(const client_t *client); // NULL: all clients
+int buffer_budget_check(const client_t *client, const buffer_t *replaced, int w, int h);
 
 /* --- window.c ----------------------------------------------------------- */
 
