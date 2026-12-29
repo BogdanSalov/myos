@@ -13,12 +13,12 @@ static void switch_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     int y = r.y + (r.h - h) / 2;
     uint32_t track = s->checked ? s->on : s->off;
     if(s->disabled) track = muted(track, s->off);
-    gui_render_fill(renderer, (gui_rect_t){r.x, y, w, h}, track);
+    gui_render_rounded_fill(renderer, (gui_rect_t){r.x, y, w, h}, h / 2, track);
     int size = h - 4;
     if(size > w - 4) size = w - 4;
     if(size > 0) {
         int x = r.x + (s->checked ? w - size - 2 : 2);
-        gui_render_fill(renderer, (gui_rect_t){x, y + (h - size) / 2, size, size},
+        gui_render_rounded_fill(renderer, (gui_rect_t){x, y + (h - size) / 2, size, size}, size / 2,
                         s->disabled ? muted(s->knob, track) : s->knob);
     }
     if(s->label && r.w > w + 8)

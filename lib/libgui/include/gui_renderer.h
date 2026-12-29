@@ -69,6 +69,11 @@ int gui_renderer_end(gui_renderer_t *);
 gui_rect_t gui_render_intersect(gui_rect_t, gui_rect_t);
 void gui_render_fill(gui_renderer_t *, gui_rect_t, uint32_t color);
 void gui_render_outline(gui_renderer_t *, gui_rect_t, uint32_t color);
+/* Rounded controls are recorded as ordinary clipped fill commands, so every
+ * renderer backend can execute them without a new command ABI. */
+void gui_render_rounded_fill(gui_renderer_t *, gui_rect_t, int radius, uint32_t color);
+void gui_render_rounded_box(gui_renderer_t *, gui_rect_t, int radius,
+                            uint32_t background, uint32_t border);
 /* The renderer copies the string at record time. */
 void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
                              const char *, uint32_t color, int scale);

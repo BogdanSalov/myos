@@ -418,12 +418,12 @@ static uint32_t blend(uint32_t a, uint32_t b) {
 static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, unsigned state) {
     gui_button_t *button = (gui_button_t *)widget;
     if(button->disabled) state = 0;
-    uint32_t bg = state & GUI_WIDGET_PRESSED ? button->highlight : button->background;
+    uint32_t bg = state & GUI_WIDGET_PRESSED ? blend(button->highlight, button->background) :
+                  state & GUI_WIDGET_HOVERED ? blend(button->background, blend(button->background, button->highlight)) : button->background;
     uint32_t fg = button->disabled ? blend(button->foreground, button->background)
                                    : button->foreground;
-    gui_render_fill(renderer, r, bg);
-    if(state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
-        gui_render_outline(renderer, r, button->highlight);
+    gui_render_rounded_box(renderer, r, 6, bg,
+        state & GUI_WIDGET_FOCUSED ? button->highlight : blend(bg, fg));
     if(r.w > 16 && r.h >= 12)
         gui_render_text(renderer, r.x + 8, r.y + (r.h - 12) / 2,
                                    r.w - 16, button->label, fg, 1);

@@ -149,3 +149,32 @@ void gui_render_pixels(gui_renderer_t *renderer, gui_rect_t dst, const uint32_t 
                        uint32_t stride, gui_rect_t source) {
     record_image(renderer, GUI_DRAW_PIXELS, dst, NULL, pixels, stride, source);
 }
+
+/* Match compositor decoration coverage at integer pixel centers. */
+void gui_render_rounded_fill(gui_renderer_t *r, gui_rect_t b, int radius, uint32_t color) {
+    if(b.w <= 0 || b.h <= 0) return;
+    if(radius > 16) radius = 16;
+    if(radius > b.w / 2) radius = b.w / 2;
+    if(radius > b.h / 2) radius = b.h / 2;
+    if(radius <= 0) { gui_render_fill(r, b, color); return; }
+    for(int row = 0; row < radius; row++) {
+        int y = 2 * (radius - row) - 1, inset = 0;
+        while(inset < radius) {
+            int x = 2 * (radius - inset) - 1;
+            if(x*x + y*y <= 4*radius*radius) break;
+            inset++;
+        }
+        gui_render_fill(r, (gui_rect_t){b.x+inset,b.y+row,b.w-2*inset,1}, color);
+        gui_render_fill(r, (gui_rect_t){b.x+inset,b.y+b.h-1-row,b.w-2*inset,1}, color);
+    }
+    if(b.h > 2*radius)
+        gui_render_fill(r, (gui_rect_t){b.x,b.y+radius,b.w,b.h-2*radius}, color);
+}
+
+void gui_render_rounded_box(gui_renderer_t *r, gui_rect_t b, int radius,
+                            uint32_t background, uint32_t border) {
+    gui_render_rounded_fill(r, b, radius, border);
+    if(b.w > 2 && b.h > 2)
+        gui_render_rounded_fill(r, (gui_rect_t){b.x+1,b.y+1,b.w-2,b.h-2},
+                                radius > 0 ? radius-1 : 0, background);
+}

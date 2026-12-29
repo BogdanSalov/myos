@@ -159,8 +159,8 @@ static void field_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
     gui_text_field_t *field = (gui_text_field_t *)widget;
     int focused = state & GUI_WIDGET_FOCUSED;
-    gui_render_fill(renderer, r, field->background);
-    gui_render_outline(renderer, r, focused ? field->focus_border : field->border);
+    gui_render_rounded_box(renderer, r, 6, field->background,
+                           focused ? field->focus_border : field->border);
     gui_rect_t saved = renderer->clip;
     gui_rect_t inner = {r.x + FIELD_PAD, r.y + 1, r.w - 2 * FIELD_PAD, r.h - 2};
     if(inner.w <= 0 || inner.h <= 0) return;
