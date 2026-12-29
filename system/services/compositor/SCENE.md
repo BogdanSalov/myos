@@ -247,3 +247,15 @@ can upload from the host mapping or import the VMO when their driver supports
 it. CPU sampling takes its resolved image separately. A frame must complete
 before changing or destroying the borrowed sources; persistent device caches
 must not retain unowned VMO handles or treat serials as globally unique.
+
+## Render device contract
+The common frontend builds one immutable frame (scene snapshot, image imports,
+visibility spans, damage regions, resize/snap and pointer state). The common
+Render Graph records abstract pass operations through a render_device_t;
+software rendering is one implementation, not the owner of graph construction
+or desktop policy. The optional direct path is a device capability. A device
+submits a completion ticket and must retire all borrowed data at wait/abort,
+even on failure. The frontend waits before dispatching client requests, so
+legacy buffer reuse and release remain safe on an asynchronous GPU executing
+behind this synchronous frame boundary. Failed display submissions retain full
+damage. No actual GPU implementation or multi-frame overlap is claimed.

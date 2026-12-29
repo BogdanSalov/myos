@@ -30,6 +30,7 @@
 #include "output.h"
 #include "scene_graph.h"
 #include "scene_snapshot.h"
+#include "render_device.h"
 
 #define INITIAL_CLIENTS 16
 #define SYSTEM_WAIT_SLOTS 6
@@ -376,22 +377,16 @@ uint32_t scene_sample_affine(const scene_node_t *n,const uint32_t *pixels,int64_
 uint32_t scene_sample_linear(const scene_node_t *n,const uint32_t *pixels,int x,int y);
 int window_opaque(const window_t *w);
 const span_t *scene_spans(const scene_node_t *node);
+const span_t *scene_span_storage(void);
 
 /* --- render.c ----------------------------------------------------------- */
 
 
-typedef struct {
-    int (*init)(void);
-    void (*close)(void);
-    void (*compose)(void);
-    int (*capture)(gui_rect_t r, uint32_t *pixels);
-} compositor_renderer_t;
-extern const compositor_renderer_t compositor_software_renderer;
-int render_select(const compositor_renderer_t *backend); // before init only
+int render_select(const render_device_t *backend); // before init only
 int render_init(int fd);        // 0, or -1 (said why)
 void render_title_canvas(uint32_t *pixels);
 void render_close(void);
-void render_compose(void);      // draws the damage
+int render_compose(void);       // completes frame, 0 or negative errno
 // That part of the screen, w x h pixels, as it would be drawn now, without the pointer
 int render_capture(gui_rect_t r, uint32_t *pixels); // 0 or negative errno
 

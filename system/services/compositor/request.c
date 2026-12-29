@@ -228,8 +228,8 @@ static int commit(int i, const gui_msg_t *m) {
     uint32_t old_serial = w->serial;
     w->front = m->value;
     w->serial = m->ch;
-    /* The CPU renderer is synchronous and only reads current front slots.
-     * No queued GPU/display operation retains the previous slot. */
+    /* The device frontend retires each submission before dispatch resumes.
+     * Thus no CPU or GPU operation can still read the previous slot. */
     if(w->release_events && old_front >= 0 && old_front != w->front) {
         gui_msg_t release = {.type=GUI_BUFFER_RELEASE,.value=old_front,.ch=old_serial};
         window_send(w, &release);

@@ -157,3 +157,5 @@ int scene_update(const scene_node_t **out) {
 const span_t *scene_spans(const scene_node_t *node) {
     return node->count ? spans + node->first : NULL;
 }
+
+const span_t *scene_span_storage(void) { return spans; }

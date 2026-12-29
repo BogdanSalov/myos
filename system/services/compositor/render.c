@@ -7,7 +7,7 @@
 #include <sys/mman.h>
 #include <gui_pixels.h>
 #include "compositor.h"
-#include "render_graph.h"
+#include "render_device.h"
 #include "render_resource.h"
 
 #define RESIZE_MARK 0x404040
@@ -122,38 +122,26 @@ static void blit(const uint32_t *src, int sw, int sh, int stride, int x, int y, 
     }
 }
 
-// What a drop here would do
-static void draw_badge(void) {
-    gui_rect_t r;
-    uint32_t color;
-    const uint16_t *rows;
-    if(!drag_badge(&r, &color, &rows))
-        return;
-    rect(r.x, r.y, r.w, r.h, color);
-    for(int y = 0; y < r.h; y++)
-        for(int x = 0; x < r.w; x++)
-            if(rows[y] >> (r.w - 1 - x) & 1)
-                rect(r.x + x, r.y + y, 1, 1, 0xFFFFFF);
-}
-
-static void draw_pointer(void) {
-    int part, under = window_at(input.x, input.y, &part);
-    if(under >= 0 && part == AT_CONTENT && desk.win[under].no_pointer && !drag_active())
-        return;
-    int x, y;
-    const buffer_t *picture = drag_picture(&x, &y);
-    if(picture)
-        blit(picture->pixels, picture->w, picture->h, picture->w, x, y, 1);
-    draw_badge();
-    // An arrow with an outline
-    for(int r = 0; r < 16; r++) {
-        int len = r < 11 ? r + 1 : 16 - r;
-        rect(input.x - 1, input.y + r - 1, len + 2, 3, 0x000000);
+static void draw_pointer(const render_frame_t *f) {
+    const render_pointer_t *p=&f->pointer;
+    if(!p->visible) return;
+    const render_image_t *image=render_frame_image(f,p->drag_image);
+    if(image) blit(image->host_data,image->width,image->height,image->pitch/4,
+                   p->drag_x,p->drag_y,1);
+    gui_rect_t b=p->badge;
+    if(b.w && b.h) {
+        rect(b.x,b.y,b.w,b.h,p->badge_color);
+        for(int y=0;y<b.h;y++) for(int x=0;x<b.w;x++)
+            if(p->badge_rows[y]>>(b.w-1-x)&1)
+                rect(b.x+x,b.y+y,1,1,0xffffff);
     }
-    for(int r = 0; r < 15; r++) {
-        int len = r < 10 ? r : 15 - r - 1;
-        if(len > 0)
-            rect(input.x, input.y + r, len, 1, 0xFFFFFF);
+    for(int r=0;r<16;r++) {
+        int len=r<11?r+1:16-r;
+        rect(p->x-1,p->y+r-1,len+2,3,0);
+    }
+    for(int r=0;r<15;r++) {
+        int len=r<10?r:15-r-1;
+        if(len>0) rect(p->x,p->y+r,len,1,0xffffff);
     }
 }
 
@@ -252,23 +240,20 @@ static void draw_frame(const scene_node_t *node) {
         }
 }
 
-static const uint32_t *pixel_at(const window_t *w, int x, int y) {
-    return w->buf[w->front].pixels + (size_t) y * w->w + x;
-}
-
-static void draw_node(const scene_node_t *node, int culled) {
+static void draw_node(const render_frame_t *f,const scene_node_t *node) {
+    int culled=f->culled;
     if(node->kind==SG_RECT) {
         if(!culled) rect(node->x,node->y,node->w,node->h,node->rgb);
         else {
-            const span_t *s=scene_spans(node);
+            const span_t *s=node->count?f->spans+node->first:NULL;
             for(uint32_t i=0;i<node->count;i++)
                 rect(s[i].x0,s[i].y0,s[i].x1-s[i].x0,s[i].y1-s[i].y0,node->rgb);
         }
         return;
     }
-    render_image_t image;
-    if(scene_image(node,&image)) return;
-    const uint32_t *pixels=image.host_data;
+    const render_image_t *image=render_frame_image(f,node->image);
+    if(!image || !image->host_data) return;
+    const uint32_t *pixels=image->host_data;
     if(node->decoration.enabled) {
         gui_rect_t f = node->decoration.frame;
         if(!clip.on || (f.x < clip.x1 && f.y < clip.y1 &&
@@ -280,207 +265,116 @@ static void draw_node(const scene_node_t *node, int culled) {
         return;
     }
     if(!node->count) return;
-    const span_t *s = scene_spans(node);
+    const span_t *s = node->count?f->spans+node->first:NULL;
     for(uint32_t k = 0; k < node->count; k++)
         draw_surface(node,pixels,s[k]);
 }
 
-/* Logical resources of the initial software pipeline. The DAG is compiled
- * once per variant and reused across damage regions, with per-run context. */
-enum { RES_SCENE=1u, RES_BACK=2u, RES_OUTPUT=4u, RES_CAPTURE=8u };
-typedef struct {
+/* Reference CPU device. All policy and graph construction live elsewhere. */
+static struct {
+    const render_frame_t *frame;
     gui_rect_t r;
     size_t row;
-    int partial,culled,count,capture;
+    int partial;
     rr_id scratch,readback;
-    const scene_node_t *nodes;
-    uint32_t *pixels;
-} software_frame_t;
-static scene_node_t fallback_nodes[MAX_SCENE_NODES];
-static render_graph_t compose_graph,capture_graph;
-static int graphs_ready;
-
-static int pass_project(void *context) {
-    software_frame_t *f=context;
-    f->count=options.optimized && options.scene ? scene_update(&f->nodes) : -1;
-    f->culled=f->count>=0;
-    if(!f->culled) {
-        f->count=scene_collect(fallback_nodes);
-        f->nodes=fallback_nodes;
-    }
-    return 0;
-}
-static int pass_clear(void *context) {
-    software_frame_t *f=context;
-    gui_rect_t r=f->r;
-    clip.on=f->partial;
-    clip.x0=r.x; clip.y0=r.y; clip.x1=r.x+r.w; clip.y1=r.y+r.h;
-    for(int y=0;y<r.h;y++)
-        memset(target_at(r.x,r.y+y),0,f->row);
-    return 0;
-}
-static int pass_scene(void *context) {
-    software_frame_t *f=context;
-    for(int n=0;n<f->count;n++) draw_node(&f->nodes[n],f->culled);
-    return 0;
-}
-static int pass_overlay(void *context) {
-    (void)context;
-    if(input.sizing>=0) {
-        const window_t *w=&desk.win[input.sizing];
-        outline(w->x-BORDER,w->y-TITLE_H-BORDER,input.size_w+2*BORDER,
-                input.size_h+TITLE_H+2*BORDER,0xFFD040);
-    }
-    if(input.snap) {
-        gui_rect_t b=input.snap_preview;
-        outline(b.x,b.y,b.w,b.h,0x4D8DFF);
-    }
-    return 0;
-}
-static int pass_pointer(void *context) {
-    (void)context;
-    draw_pointer();
-    return 0;
-}
-static int pass_present(void *context) {
-    software_frame_t *f=context;
-    output_present(screen.back,f->r,!f->partial);
-    return 0;
-}
-static int pass_readback(void *context) {
-    software_frame_t *f=context;
-    gui_rect_t r=f->r;
-    const rr_image_t *out=rr_get(&resources,f->readback);
-    if(!out) return -EINVAL;
-    uint32_t *pixels=(uint32_t *)out->data;
-    const uint8_t *line=target_at(r.x,r.y);
-    for(int y=0;y<r.h;y++,line+=target.pitch,pixels+=r.w) {
-        if(screen.fast32)
-            memcpy(pixels,line,f->row);
-        else
-            for(int x=0;x<r.w;x++)
-                pixels[x]=gui_fb_read(&screen.fb,line+(size_t)x*screen.fb.bytes_per_pixel);
-    }
-    return 0;
-}
-static int build_graph(render_graph_t *g,int capture) {
-    rg_init(g,0);
-    if(rg_add(g,"scene projection",0,RES_SCENE,pass_project)<0 ||
-       rg_add(g,"clear target",0,RES_BACK,pass_clear)<0 ||
-       rg_add(g,"surface composition",RES_SCENE|RES_BACK,RES_BACK,pass_scene)<0)
-        return -1;
-    if(capture) {
-        if(rg_add(g,"capture readback",RES_BACK,RES_CAPTURE,pass_readback)<0) return -1;
-    } else {
-        if(rg_add(g,"window overlays",RES_BACK,RES_BACK,pass_overlay)<0 ||
-           rg_add(g,"cursor and drag image",RES_BACK,RES_BACK,pass_pointer)<0 ||
-           rg_add(g,"output present",RES_BACK,RES_OUTPUT,pass_present)<0) return -1;
-    }
-    return rg_compile(g);
-}
-static int prepare_graphs(void) {
-    if(!graphs_ready)
-        graphs_ready=!build_graph(&compose_graph,0) && !build_graph(&capture_graph,1);
-    return graphs_ready;
-}
-static int acquire_resource(void *context,unsigned resource) {
-    software_frame_t *f=context;
-    if(!f->capture) return 0;
-    uint32_t bit=UINT32_C(1)<<resource;
-    if(bit==RES_BACK) {
-        rr_desc_t d={(uint32_t)f->r.w,(uint32_t)f->r.h,
-                     (uint32_t)f->row,screen.fb.bytes_per_pixel};
-        f->scratch=rr_acquire(&resources,d,1);
-        const rr_image_t *image=rr_get(&resources,f->scratch);
-        if(!image) return -ENOMEM;
-        target.data=image->data; target.x=f->r.x; target.y=f->r.y;
-        target.pitch=image->desc.pitch;
-    } else if(bit==RES_CAPTURE) {
-        rr_desc_t d={(uint32_t)f->r.w,(uint32_t)f->r.h,(uint32_t)f->r.w*4,4};
-        f->readback=rr_import(&resources,d,f->pixels,(size_t)d.pitch*d.height);
-        if(!f->readback) return -ENOMEM;
-    }
-    return 0;
-}
-static void release_resource(void *context,unsigned resource) {
-    software_frame_t *f=context;
-    if(!f->capture) return;
-    uint32_t bit=UINT32_C(1)<<resource;
-    if(bit==RES_BACK) {
-        rr_release(&resources,f->scratch);
-        f->scratch=0;
-        target_output(screen.back);
-    } else if(bit==RES_CAPTURE) {
-        rr_release(&resources,f->readback); f->readback=0;
-    }
-}
-static int execute_frame(software_frame_t *f,int capture) {
-    f->capture=capture;
+} job;
+static int software_begin(const render_frame_t *f) {
     resources_init();
+    job.frame=f;
     target_output(screen.back);
-    int result;
-    if(prepare_graphs())
-        result=rg_execute_resources(capture ? &capture_graph : &compose_graph,
-                                    f,acquire_resource,release_resource);
-    else if(capture) result=-EINVAL;
-    else {
-        /* The built-in display graph is fixed; keep the legacy fail-safe. */
-        pass_project(f); pass_clear(f); pass_scene(f);
-        pass_overlay(f); pass_pointer(f); pass_present(f); result=0;
-    }
-    clip.on=0;
-    target_output(screen.back);
-    return result;
+    return 0;
 }
-static void compose_region(gui_rect_t r,int partial) {
-    software_frame_t f={.r=r,.partial=partial,
-        .row=partial?(size_t)r.w*screen.fb.bytes_per_pixel:screen.fb.pitch};
-    execute_frame(&f,0);
+static int software_region(const render_frame_t *f,gui_rect_t r) {
+    job.r=r; job.partial=f->capture || !f->full;
+    job.row=job.partial?(size_t)r.w*screen.fb.bytes_per_pixel:screen.fb.pitch;
+    return 0;
 }
-
-// A full screen window with nothing above it goes straight to the screen
-static int compose_fullscreen(void) {
-    int top = window_top();
-    if(top < 0 || input.sizing >= 0 || input.snap || scene_has_children())
-        return 0;
-    const window_t *w = &desk.win[top];
-    if(!w->fullscreen || !window_opaque(w) || w->front < 0 || w->w != SCREEN_W || w->h != SCREEN_H)
-        return 0;
-    for(int k = 0; k < desk.count; k++) {
-        const window_t *over = &desk.win[desk.order[k]];
-        if((over->role == GUI_ROLE_POPUP || over->role == GUI_ROLE_DIALOG) && window_drawn(over))
-            return 0;
+static int software_acquire(unsigned resource) {
+    if(!job.frame->capture) return 0;
+    uint32_t bit=UINT32_C(1)<<resource;
+    if(bit==RENDER_RES_TARGET) {
+        rr_desc_t d={(uint32_t)job.r.w,(uint32_t)job.r.h,
+                     (uint32_t)job.row,screen.fb.bytes_per_pixel};
+        job.scratch=rr_acquire(&resources,d,1);
+        const rr_image_t *image=rr_get(&resources,job.scratch);
+        if(!image) return -ENOMEM;
+        target.data=image->data; target.x=job.r.x; target.y=job.r.y;
+        target.pitch=image->desc.pitch;
+    } else if(bit==RENDER_RES_READBACK) {
+        rr_desc_t d={(uint32_t)job.r.w,(uint32_t)job.r.h,(uint32_t)job.r.w*4,4};
+        job.readback=rr_import(&resources,d,job.frame->readback,(size_t)d.pitch*d.height);
+        if(!job.readback) return -ENOMEM;
     }
-    uint8_t *target = output_direct_target();
-    if(!target) return 0;
-    target_output(target);
-    blit(pixel_at(w, 0, 0), w->w, w->h, w->w, 0, 0, 0);
-    draw_pointer();
+    return 0;
+}
+static void software_release(unsigned resource) {
+    if(!job.frame->capture) return;
+    uint32_t bit=UINT32_C(1)<<resource;
+    if(bit==RENDER_RES_TARGET) {
+        rr_release(&resources,job.scratch); job.scratch=0;
+        target_output(screen.back);
+    } else if(bit==RENDER_RES_READBACK) {
+        rr_release(&resources,job.readback); job.readback=0;
+    }
+}
+static int software_record(render_pass_t pass) {
+    const render_frame_t *f=job.frame;
+    gui_rect_t r=job.r;
+    switch(pass) {
+        case RENDER_PASS_CLEAR:
+            clip.on=job.partial;
+            clip.x0=r.x; clip.y0=r.y; clip.x1=r.x+r.w; clip.y1=r.y+r.h;
+            for(int y=0;y<r.h;y++) memset(target_at(r.x,r.y+y),0,job.row);
+            break;
+        case RENDER_PASS_SCENE:
+            for(unsigned n=0;n<f->count;n++) draw_node(f,&f->nodes[n]);
+            break;
+        case RENDER_PASS_OVERLAY: {
+            gui_rect_t b=f->resize_outline;
+            if(b.w && b.h) outline(b.x,b.y,b.w,b.h,0xffd040);
+            b=f->snap_outline;
+            if(b.w && b.h) outline(b.x,b.y,b.w,b.h,0x4d8dff);
+            break;
+        }
+        case RENDER_PASS_POINTER: draw_pointer(f); break;
+        case RENDER_PASS_PRESENT:
+            output_present(screen.back,r,!job.partial); break;
+        case RENDER_PASS_READBACK: {
+            const rr_image_t *out=rr_get(&resources,job.readback);
+            if(!out) return -EINVAL;
+            uint32_t *pixels=(uint32_t *)out->data;
+            const uint8_t *line=target_at(r.x,r.y);
+            for(int y=0;y<r.h;y++,line+=target.pitch,pixels+=r.w) {
+                if(screen.fast32) memcpy(pixels,line,job.row);
+                else for(int x=0;x<r.w;x++)
+                    pixels[x]=gui_fb_read(&screen.fb,line+(size_t)x*screen.fb.bytes_per_pixel);
+            }
+            break;
+        }
+        default: return -EINVAL;
+    }
+    return 0;
+}
+static void software_end_region(void) { clip.on=0; target_output(screen.back); }
+static int software_direct(const render_frame_t *f) {
+    uint8_t *out=output_direct_target();
+    const render_image_t *image=render_frame_image(f,f->direct_image);
+    if(!out || !image || !image->host_data) return 0;
+    target_output(out);
+    blit(image->host_data,image->width,image->height,image->pitch/4,0,0,0);
+    draw_pointer(f);
     target_output(screen.back);
     return 1;
 }
-
-static void software_compose(void) {
-    if(damage_is_full()) {
-        if(!compose_fullscreen())
-            compose_region((gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 0);
-    } else {
-        const gui_rect_t *regions;
-        int count = damage_regions(&regions);
-        for(int n = 0; n < count; n++)
-            compose_region(regions[n], 1);
-    }
-    damage_done();
+static int software_submit(render_ticket_t *ticket) { *ticket=0; return 0; }
+static int software_wait(render_ticket_t ticket) {
+    (void)ticket; job.frame=NULL; return 0;
 }
-
-// Every composition draws its part of the back picture anew, so it is free in between
-static int software_capture(gui_rect_t r,uint32_t *pixels) {
-    if(!pixels || r.x<0 || r.y<0 || r.w<=0 || r.h<=0 ||
-       r.w>SCREEN_W || r.h>SCREEN_H || r.x>SCREEN_W-r.w || r.y>SCREEN_H-r.h)
-        return -EINVAL;
-    software_frame_t f={.r=r,.partial=1,.row=(size_t)r.w*screen.fb.bytes_per_pixel,
-                        .pixels=pixels};
-    return execute_frame(&f,1);
+static void software_abort(void) {
+    if(job.scratch) rr_release(&resources,job.scratch);
+    if(job.readback) rr_release(&resources,job.readback);
+    job.scratch=job.readback=0; job.frame=NULL;
+    software_end_region();
 }
 
 // pixels: SCREEN_W x TITLE_H, to draw a title bar in; NULL: titles have no text
@@ -489,8 +383,8 @@ void render_title_canvas(uint32_t *pixels) {
         gui_canvas_init(&title_canvas, pixels, SCREEN_W, TITLE_H, SCREEN_W);
 }
 
-static int software_init(void) {
-    if(!prepare_graphs()) { errno=EINVAL; return -1; }
+static int software_init(const fb_info_t *mode) {
+    (void)mode;
     resources_init();
     rr_desc_t d={screen.fb.width,screen.fb.height,screen.fb.pitch,screen.fb.bytes_per_pixel};
     back_resource=rr_acquire(&resources,d,0);
@@ -524,40 +418,10 @@ static void software_close(void) {
     target_output(NULL);
 }
 
-/* Backend dispatch boundary. Existing software renderer remains the default. */
-const compositor_renderer_t compositor_software_renderer = {
-    .init=software_init, .close=software_close,
-    .compose=software_compose, .capture=software_capture
+const render_device_t render_software_device={
+    .name="software",.init=software_init,.close=software_close,
+    .begin=software_begin,.begin_region=software_region,.acquire=software_acquire,
+    .release=software_release,.record=software_record,.end_region=software_end_region,
+    .try_direct=software_direct,.submit=software_submit,.wait=software_wait,
+    .abort=software_abort
 };
-static const compositor_renderer_t *renderer = &compositor_software_renderer;
-static int renderer_open;
-int render_select(const compositor_renderer_t *backend) {
-    if(renderer_open || !backend || !backend->init || !backend->close ||
-       !backend->compose || !backend->capture) { errno = EINVAL; return -1; }
-    renderer = backend;
-    return 0;
-}
-int render_init(int fd) {
-    if(renderer_open) { errno = EBUSY; return -1; }
-    if(output_open(fd) < 0) {
-        printf("compositor: display backend: %s\n", strerror(errno));
-        return -1;
-    }
-    if(renderer->init() < 0) {
-        int saved = errno;
-        output_close();
-        errno = saved;
-        return -1;
-    }
-    renderer_open = 1;
-    return 0;
-}
-void render_close(void) {
-    if(renderer_open) {
-        renderer->close();
-        output_close();
-        renderer_open = 0;
-    }
-}
-void render_compose(void) { renderer->compose(); }
-int render_capture(gui_rect_t r, uint32_t *pixels) { return renderer->capture(r, pixels); }

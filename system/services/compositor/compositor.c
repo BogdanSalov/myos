@@ -147,8 +147,7 @@ static void draw_frame(unsigned long now) {
     int rendered = 0;
     if(damage_pending() && now >= last + interval) {
         unsigned long start = ticks();
-        render_compose();
-        rendered = 1;
+        rendered = render_compose()==0;
         frame_clock_record(&screen.clock, start, ticks(), options.optimized);
     }
     for(int i = 0; i < desk.capacity; i++) {
