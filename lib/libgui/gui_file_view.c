@@ -24,6 +24,7 @@ static void body_paint(gui_widget_t *w,gui_renderer_t *r,gui_rect_t b,unsigned s
     gui_render_fill(r,b,s->background);
     if(!l->count) {
         gui_render_text(r,b.x+12,b.y+8,b.w-24,s->empty_text,s->muted,1);
+        if(s->drop_background) gui_render_outline(r,b,s->accent);
         return;
     }
     int visible=b.h/l->row_height;
