@@ -120,6 +120,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-gfx-test.c "$amd/memory/gpuvm.c" "$amd/memory/gpu_vm.c" \
     "$amd/memory/bo.c" "$amd/memory/range.c" "$amd/memory/gart.c" \
-    "$amd/gfx/pm4.c" "$amd/gfx/test_job.c" "$amd/core/lifecycle.c" -o "$tmp/amd-gfx"
+    "$amd/gfx/pm4.c" "$amd/gfx/test_job.c" "$amd/psp/psp_queue.c" \
+    "$amd/psp/psp_protocol.c" "$amd/core/lifecycle.c" -o "$tmp/amd-gfx"
 "$tmp/amd-gfx" || { echo "AMD GPU GFX/GPUVM test failed at line $?"; exit 1; }
 echo "AMD GPU GFX/GPUVM tests passed"

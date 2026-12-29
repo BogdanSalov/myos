@@ -17,7 +17,8 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
             return AMD_HW_UNAVAILABLE;
     } else if(command==AMD_PSP_CMD_LOAD_IP_FW) {
         if(!g->tmr.active || g->sdma_fw_loaded || !g->psp.cpu ||
-           g->sdma_fw_state!=AMD_FW_VALID)return AMD_HW_UNAVAILABLE;
+           g->sdma_fw_state!=AMD_FW_VALID || !q->fw_offset ||
+           q->fw_span<g->psp.size || !g->psp.size)return AMD_HW_UNAVAILABLE;
     } else if(command!=AMD_PSP_CMD_QUERY_ATTESTATION) return AMD_HW_UNAVAILABLE;
     uint8_t *ring=q->cpu,*cmd=ring+4096;
     volatile uint32_t *fence=(volatile uint32_t *)(ring+8192);

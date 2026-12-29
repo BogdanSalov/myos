@@ -67,7 +67,7 @@ int main(void){
     /* Only the synthetic ownership fixture may take this branch. */
     g.tmr_owner_verified=1;
     CHECK(amd_tmr_setup(&g)==AMD_HW_READY && g.tmr.active && writes==2);
-    g.psp.cpu=buf;g.psp.size=4096;g.sdma_fw_state=AMD_FW_VALID;
+    g.psp.cpu=buf;g.psp.size=4096;g.psp_queue.fw_span=4096;g.sdma_fw_state=AMD_FW_VALID;
     CHECK(amd_psp_load_sdma(&g)==AMD_HW_READY && g.sdma_fw_loaded && writes==3);
     CHECK(amd_psp_load_sdma(&g)==AMD_HW_UNAVAILABLE && writes==3);
     return 0;

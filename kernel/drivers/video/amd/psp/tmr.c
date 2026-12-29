@@ -46,7 +46,8 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
 }
 enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || !g->tmr.active || !g->psp.cpu || !g->psp_queue.cpu ||
-       g->psp_queue.inflight || g->sdma_fw_loaded || g->sdma_fw_state!=AMD_FW_VALID)
+       g->psp_queue.inflight || g->sdma_fw_loaded || g->sdma_fw_state!=AMD_FW_VALID ||
+       !g->psp_queue.fw_offset || g->psp_queue.fw_span<g->psp.size)
         return AMD_HW_UNAVAILABLE;
     uint64_t va=g->gart_plan.start+g->psp_queue.fw_offset;
     if(amd_psp_encode_load((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,

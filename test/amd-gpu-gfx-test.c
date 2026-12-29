@@ -81,5 +81,21 @@ int main(void){
     CHECK(((uint32_t*)g.gfx_test.bo.cpu)[1024]==0); /* no execution */
     amd_gfx_release(&g);
     CHECK(!live && !g.gart.bound && !g.gfx_test.prepared);
+    g.gart_plan=(amd_gart_plan_t){.valid=1,.start=0x100000000ULL,.end=0x103ffffffULL};
+    CHECK(amd_psp_queue_prepare(&g)==0 && g.psp_queue.ready && !g.psp_queue.fw_span);
+    CHECK(g.gart.bound==3 && live==3);
+    CHECK(amd_le32((uint8_t*)g.psp_queue.cpu+4096+8)==AMD_PSP_CMD_QUERY_ATTESTATION);
+    CHECK(!((uint32_t*)g.psp_queue.cpu)[0] && !g.psp_queue.next_wptr);
+    amd_psp_queue_release(&g);
+    CHECK(!g.psp_queue.cpu && !live && !g.gart.bound);
+    g.psp.cpu=dma_alloc_coherent(4096,AMD_GFX9_DMA_MASK,&g.psp.dma);
+    CHECK(g.psp.cpu);
+    g.psp.size=4096;
+    CHECK(amd_psp_queue_prepare(&g)==0 && g.psp_queue.fw_span==4096 && g.gart.bound==4);
+    CHECK(amd_le32((uint8_t*)g.psp_queue.cpu+4096+8)==AMD_PSP_CMD_LOAD_IP_FW);
+    amd_psp_queue_release(&g);
+    CHECK(!g.gart.bound && live==1);
+    dma_free_coherent(g.psp.cpu,4096);
+    CHECK(!live);
     return 0;
 }
