@@ -118,7 +118,7 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0;
-    int psp_query = 0, psp_load = 0;
+    int psp_query = 0, psp_load = 0, sdma_run = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
@@ -130,6 +130,7 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "psp-ring") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; }
         if(strcmp(arg, "psp-query") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_query = 1; }
         if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
+        if(strcmp(arg, "sdma-run") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; sdma_run = 1; }
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -176,6 +177,8 @@ void amd_gpu_firmware_init(void) {
                                     gpu->tmr_result=amd_tmr_setup(gpu);
                                     if(gpu->tmr_result==AMD_HW_READY)
                                         gpu->sdma_load_result=amd_psp_load_sdma(gpu);
+                                    if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
+                                        gpu->sdma_run_result=amd_sdma_run_test(gpu);
                                 }
                             }
                         }

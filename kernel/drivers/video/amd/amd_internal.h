@@ -77,6 +77,7 @@ typedef struct {
     amd_psp_response_t psp_response;
     enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
     int sdma_fw_loaded;
+    enum amd_hw_status sdma_run_result;
     int tmr_owner_verified; /* set only by a future explicit ownership handoff */
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
@@ -152,6 +153,7 @@ int amd_psp_queue_prepare(amd_gpu_t *gpu);
 void amd_psp_queue_release(amd_gpu_t *gpu);
 void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
 int amd_sdma_prepare(amd_gpu_t *gpu);
 void amd_sdma_release(amd_gpu_t *gpu);
 

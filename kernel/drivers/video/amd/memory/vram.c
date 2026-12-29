@@ -58,12 +58,28 @@ int amd_vram_alloc(amd_vram_t *v,uint64_t bytes,uint64_t align,uint64_t *offset)
     if(!v || !v->available || !offset || !bytes || (bytes&(AMD_GPU_PAGE-1)) ||
        align<AMD_GPU_PAGE || v->pool.region.start>=v->capacity ||
        v->pool.region.size>v->capacity-v->pool.region.start)return -1;
-    uint64_t off;
-    if(amd_range_alloc(&v->pool,bytes,align,&off)<0)return -1;
-    if(amd_vram_contains_observation(v,off,bytes)){
-        amd_range_free(&v->pool,off,bytes);
-        return -1;
+    /* Temporary reservations allow first-fit to skip exclusions, without
+     * publishing or permitting the caller to free those exclusions. */
+    amd_range_pool_t trial=v->pool;
+    unsigned slot=AMD_RANGE_SLOTS;
+    for(unsigned i=0;i<AMD_RANGE_SLOTS;i++)
+        if(!v->pool.used[i].size){slot=i;break;}
+    if(slot==AMD_RANGE_SLOTS)return -1;
+    uint64_t start=trial.region.start,end=start+trial.region.size;
+    for(unsigned i=0;i<v->observation_count;i++){
+        amd_range_t r=v->observed[i].range;
+        uint64_t lo=r.start>start?r.start:start;
+        uint64_t hi=r.start+r.size<end?r.start+r.size:end;
+        if(lo>=hi)continue;
+        unsigned j=0;
+        while(j<AMD_RANGE_SLOTS && trial.used[j].size)j++;
+        if(j==AMD_RANGE_SLOTS)return -1;
+        trial.used[j]=(amd_range_t){lo,hi-lo};
     }
+    uint64_t off;
+    if(amd_range_alloc(&trial,bytes,align,&off)<0 ||
+       amd_vram_contains_observation(v,off,bytes))return -1;
+    v->pool.used[slot]=(amd_range_t){off,bytes};
     *offset=off;return 0;
 }
 int amd_vram_free(amd_vram_t *v,uint64_t offset,uint64_t bytes) {

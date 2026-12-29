@@ -31,7 +31,7 @@ typedef struct {
     amd_sdma_ring_t ring;
     uint64_t src_va, dst_va, fence_va;
     uint32_t sequence;
-    int prepared;
+    int prepared, attempted, submitted, completed, restored;
     amd_sdma_ring_config_t config;
 } amd_sdma_test_t;
 int amd_sdma_ring_init(amd_sdma_ring_t *r,uint32_t *words,uint32_t capacity);

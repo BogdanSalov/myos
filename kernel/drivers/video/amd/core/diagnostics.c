@@ -121,7 +121,10 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_hex(p, "sdma_planned_rb_control", gpu->sdma_test.config.rb_control);
         prop_hex(p, "sdma_planned_wptr", gpu->sdma_test.config.wptr_lo);
     }
-    prop_flag(p, "sdma_submitted", 0);
+    prop_flag(p, "sdma_submitted", gpu->sdma_test.submitted);
+    prop_flag(p, "sdma_test_completed", gpu->sdma_test.completed);
+    prop_flag(p, "sdma_test_restored", gpu->sdma_test.restored);
+    prop_text(p, "sdma_run_result", "%s", amd_hw_status_name(gpu->sdma_run_result));
     prop_flag(p, "hw_state_unsafe", gpu->hw_unsafe);
     for(unsigned i = 0; i < AMD_HUB_COUNT; i++) {
         const amd_hub_state_t *s = &gpu->hubs[i];
