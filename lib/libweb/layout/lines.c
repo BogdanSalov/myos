@@ -83,8 +83,12 @@ static int add_box(web_layout_t *out,web_box_rect_t rect,size_t *index) {
     }
     *index=out->box_count;out->boxes[out->box_count++]=rect;return 0;
 }
+static void shift_range(web_layout_t *out,size_t first,size_t boxes,int dx,int dy) {
+    for(size_t i=first;i<out->count;i++){out->lines[i].x+=dx;out->lines[i].y+=dy;}
+    for(size_t i=boxes;i<out->box_count;i++){out->boxes[i].x+=dx;out->boxes[i].y+=dy;}
+}
 static int layout_box(const web_page_t *p,size_t start,size_t stop,int available,int zoom,
-                      web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height) {
+                      web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height,int flex_item) {
     if(depth>64){out->truncated=1;return 1;}
     const web_block_t *node=&p->blocks[start];
     const web_box_style_t *b=&node->box;
@@ -96,7 +100,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     int pr=minimum(b->padding[1]*zoom,outer-1-2*border-pl);
     int pt=b->padding[0]*zoom,pb=b->padding[2]*zoom;
     int deco=pl+pr+2*border;
-    if(b->width) {
+    if(b->width && !flex_item) {
         int wanted=b->width_percent?available*b->width/100:b->width*zoom;
         if(!b->border_box)wanted+=deco;
         outer=maximum(deco+1,minimum(outer,wanted));
@@ -109,11 +113,75 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     int spare=maximum(0,available-ml-mr-outer);
     if(b->auto_margin & (1u<<3)) ml+=(b->auto_margin & (1u<<1))?spare/2:spare;
     int content=maximum(1,outer-deco),cx=x+ml+pl+border,cy=y+mt+pt+border;
-    size_t ri=0;
-    int rc=add_box(out,(web_box_rect_t){x+ml,y+mt,outer,0,border,node->background,b->border_color},&ri);
+    size_t ri=0,first=out->count;
+    int rc=add_box(out,(web_box_rect_t){x+ml,y+mt,outer,0,border,node->background,b->border_color,b->radius*zoom},&ri);
     if(rc)return rc;
     int used=0;
-    if(b->mode==WEB_BOX_FLEX_ROW || b->mode==WEB_BOX_GRID) {
+    if(b->mode==WEB_BOX_FLEX_ROW) {
+        /* Bounded single-line flex sizing. Explicit widths are the basis;
+         * unspecified items share the remaining space in the reader fallback. */
+        typedef struct {size_t start,end,lf,bf;int basis,w,h,grow,shrink;} item_t;
+        size_t count=0;
+        for(size_t i=start+1;i<stop;i=item_end(p,i,stop))
+            if(visible_item(&p->blocks[i]))count++;
+        if(count>0) {
+            if(count>256)count=256;
+            item_t *items=calloc(count,sizeof(*items));
+            if(!items)return -1;
+            size_t n=0;int gap=minimum(b->gap*zoom,count>1?maximum(0,content-(int)count)/((int)count-1):0);
+            int space=maximum(1,content-gap*((int)count-1)),sum=0,autos=0;
+            int64_t grows=0,shrinks=0;
+            for(size_t i=start+1;i<stop && n<count;i=item_end(p,i,stop)) {
+                if(!visible_item(&p->blocks[i]))continue;
+                const web_box_style_t *s=&p->blocks[i].box;
+                item_t *it=&items[n++];it->start=i;it->end=item_end(p,i,stop);
+                it->basis=s->width?(s->width_percent?content*s->width/100:s->width*zoom):0;
+                if(it->basis && !s->border_box && p->blocks[i].box_kind==1)
+                    it->basis+=(s->padding[1]+s->padding[3]+2*s->border)*zoom;
+                if(!it->basis)autos++;
+                sum+=it->basis;it->grow=s->grow;it->shrink=s->shrink_set?s->shrink:100;
+            }
+            int auto_basis=autos?maximum(1,(space-sum)/autos):0;
+            sum=0;
+            for(size_t i=0;i<n;i++){
+                item_t *it=&items[i];if(!it->basis)it->basis=auto_basis;
+                it->w=it->basis;sum+=it->w;grows+=it->grow;shrinks+=(int64_t)it->shrink*it->basis;
+            }
+            int free_space=space-sum;
+            int64_t previous=0,weight=0;
+            for(size_t i=0;i<n;i++){
+                item_t *it=&items[i];
+                if(free_space>0 && grows){weight+=it->grow;int64_t share=(int64_t)free_space*weight/grows;it->w+=(int)(share-previous);previous=share;}
+                else if(free_space<0 && shrinks){weight+=(int64_t)it->shrink*it->basis;int64_t share=(int64_t)free_space*weight/shrinks;it->w=maximum(1,it->w+(int)(share-previous));previous=share;}
+            }
+            sum=0;for(size_t i=0;i<n;i++)sum+=items[i].w;
+            int extra=maximum(0,space-sum),left=0;
+            if(b->justify==WEB_JUSTIFY_CENTER)left=extra/2;
+            else if(b->justify==WEB_JUSTIFY_END)left=extra;
+            for(size_t i=0;i<n;i++){
+                item_t *it=&items[i];int shift=0;
+                if(b->justify==WEB_JUSTIFY_BETWEEN && n>1)shift=(int)((int64_t)extra*i/(n-1));
+                if(b->justify==WEB_JUSTIFY_AROUND)shift=(int)((int64_t)extra*(2*i+1)/(2*n));
+                it->lf=out->count;it->bf=out->box_count;
+                if(p->blocks[it->start].box_kind==1)
+                    rc=layout_box(p,it->start,it->end-1,maximum(1,it->w),zoom,measure,ctx,out,cx+left+shift,cy,depth+1,&it->h,1);
+                else rc=layout_range(p,it->start,it->end,maximum(1,it->w),zoom,measure,ctx,out,cx+left+shift,cy,depth+1,&it->h);
+                if(rc){free(items);return rc;}
+                used=maximum(used,it->h);left+=it->w+gap;
+            }
+            int cross=maximum(used,b->height*zoom-pt-pb-2*border);
+            for(size_t i=0;i<n;i++){
+                item_t *it=&items[i];
+                int dy=b->cross==WEB_CROSS_CENTER?(cross-it->h)/2:b->cross==WEB_CROSS_END?cross-it->h:0;
+                size_t le=i+1<n?items[i+1].lf:out->count,be=i+1<n?items[i+1].bf:out->box_count;
+                for(size_t j=it->lf;j<le;j++)out->lines[j].y+=dy;
+                for(size_t j=it->bf;j<be;j++)out->boxes[j].y+=dy;
+                if(b->cross==WEB_CROSS_STRETCH && it->bf<be && !p->blocks[it->start].box.height)
+                    out->boxes[it->bf].h+=cross-it->h;
+            }
+            free(items);
+        }
+    } else if(b->mode==WEB_BOX_GRID) {
         size_t items=0;
         for(size_t i=start+1;i<stop;i=item_end(p,i,stop)) {
             const web_block_t *v=&p->blocks[i];
@@ -160,6 +228,11 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     if(b->height && b->border_box)specified=maximum(0,specified-vertical);
     int total=maximum(used,specified)+vertical;
     out->boxes[ri].h=total;
+    if(b->position==WEB_POSITION_RELATIVE) {
+        int dx=(b->offsets&8?b->offset[3]:-b->offset[1])*zoom;
+        int dy=(b->offsets&1?b->offset[0]:-b->offset[2])*zoom;
+        shift_range(out,first,ri,dx,dy);
+    }
     *height=mt+total+mb;return 0;
 }
 static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,int zoom,
@@ -174,10 +247,15 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         if(block->box_kind==1 && block->box_end>b && block->box_end<stop) {
             end_line(&f,0);
             int height=0;
-            rc=layout_box(p,b,block->box_end,width,zoom,measure,ctx,out,ox,oy+f.y,depth+1,&height);
+            const web_box_style_t *s=&block->box;
+            int abs=s->position==WEB_POSITION_ABSOLUTE;
+            int ax=abs && (s->offsets&8)?minimum(width-1,s->offset[3]*zoom):0;
+            int ay=abs && (s->offsets&1)?s->offset[0]*zoom:f.y;
+            rc=layout_box(p,b,block->box_end,width-ax,zoom,measure,ctx,out,ox+ax,oy+ay,depth+1,&height,0);
             f.first=out->count;
             if(rc) goto done;
-            f.y+=height; b=block->box_end; continue;
+            if(!abs)f.y+=height;
+            b=block->box_end; continue;
         }
         if(block->box_kind) continue;
         if(block->control) {
@@ -288,8 +366,8 @@ int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure
     if(!p || !measure || width<=0 || width>32768 || zoom<1 || zoom>2)return -1;
     int rc=layout_range(p,0,p->count,width,zoom,measure,ctx,out,0,0,0,&out->height);
     if(rc<0){web_layout_free(out);return -1;}
-    if(rc>0) {
-        out->truncated=1;
+    if(rc>0) out->truncated=1;
+    {
         for(size_t i=0;i<out->count;i++) out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
         for(size_t i=0;i<out->box_count;i++) out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
     }

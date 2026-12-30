@@ -5,7 +5,7 @@
 #include <strings.h>
 #include <stdio.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale;
@@ -77,6 +77,8 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
             while(*p==' '||*p=='\t')p++;
         }
         if(!*p && n>=1 && n<=12 && rank_set(m,COLUMNS,rank))m->style->box.columns=n;
+    } else if(name->length==13 && !strncasecmp((const char *)name->data,"border-radius",13)) {
+        if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 && rank_set(m,RADIUS,rank))m->style->box.radius=n;
     } else if(name->length==3 && !strncasecmp((const char *)name->data,"gap",3)) {
         if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 &&
            rank_set(m,GAP,rank))m->style->box.gap=n;
@@ -140,6 +142,49 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     case LXB_CSS_PROPERTY_BOX_SIZING:
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
+    case LXB_CSS_PROPERTY_FLEX_GROW:
+        if(d->u.flex_grow && d->u.flex_grow->number.num>=0 && d->u.flex_grow->number.num<=100 && rank_set(m,GROW,rank))
+            b->grow=(int)(d->u.flex_grow->number.num*100);
+        return 1;
+    case LXB_CSS_PROPERTY_FLEX_SHRINK:
+        if(d->u.flex_shrink && d->u.flex_shrink->number.num>=0 && d->u.flex_shrink->number.num<=100 && rank_set(m,SHRINK,rank)) {
+            b->shrink=(int)(d->u.flex_shrink->number.num*100); b->shrink_set=1;
+        }
+        return 1;
+    case LXB_CSS_PROPERTY_JUSTIFY_CONTENT:
+        if(d->u.justify_content && rank_set(m,JUSTIFY,rank)) {
+            switch(d->u.justify_content->type) {
+            case LXB_CSS_JUSTIFY_CONTENT_CENTER:b->justify=WEB_JUSTIFY_CENTER;break;
+            case LXB_CSS_JUSTIFY_CONTENT_FLEX_END:b->justify=WEB_JUSTIFY_END;break;
+            case LXB_CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:b->justify=WEB_JUSTIFY_BETWEEN;break;
+            case LXB_CSS_JUSTIFY_CONTENT_SPACE_AROUND:b->justify=WEB_JUSTIFY_AROUND;break;
+            default:b->justify=WEB_JUSTIFY_START;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_ALIGN_ITEMS:
+        if(d->u.align_items && rank_set(m,CROSS,rank)) {
+            switch(d->u.align_items->type) {
+            case LXB_CSS_ALIGN_ITEMS_CENTER:b->cross=WEB_CROSS_CENTER;break;
+            case LXB_CSS_ALIGN_ITEMS_FLEX_END:b->cross=WEB_CROSS_END;break;
+            case LXB_CSS_ALIGN_ITEMS_STRETCH:b->cross=WEB_CROSS_STRETCH;break;
+            default:b->cross=WEB_CROSS_START;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_POSITION:
+        if(d->u.position && rank_set(m,POSITION,rank)) {
+            switch(d->u.position->type) {
+            case LXB_CSS_POSITION_RELATIVE:b->position=WEB_POSITION_RELATIVE;break;
+            case LXB_CSS_POSITION_ABSOLUTE:b->position=WEB_POSITION_ABSOLUTE;break;
+            default:b->position=WEB_POSITION_STATIC;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_TOP: case LXB_CSS_PROPERTY_RIGHT: case LXB_CSS_PROPERTY_BOTTOM: case LXB_CSS_PROPERTY_LEFT: {
+        unsigned side=d->type==LXB_CSS_PROPERTY_TOP?0:d->type==LXB_CSS_PROPERTY_RIGHT?1:d->type==LXB_CSS_PROPERTY_BOTTOM?2:3;
+        const lxb_css_value_length_percentage_t *val=side==0?d->u.top:side==1?d->u.right:side==2?d->u.bottom:d->u.left;
+        if(px(val,&n) && rank_set(m,TOP+side,rank)){b->offset[side]=n;b->offsets|=1u<<side;}
+        else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
+        return 1;
+    }
     case LXB_CSS_PROPERTY_FLEX_DIRECTION:
         if(d->u.flex_direction && rank_set(m,DIRECTION,rank))
             b->mode=d->u.flex_direction->type==LXB_CSS_FLEX_DIRECTION_COLUMN?WEB_BOX_FLEX_COLUMN:WEB_BOX_FLEX_ROW;

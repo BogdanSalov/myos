@@ -43,7 +43,12 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         gui_rect_t box={content.x+v->x,content.y+v->y-t->offset,v->w,v->h};
         if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
         int border=v->border;
-        if(v->background!=WEB_TRANSPARENT)gui_render_fill(r,box,v->background);
+        if(v->radius>0 && v->background!=WEB_TRANSPARENT && border>0 && v->border_color!=WEB_TRANSPARENT) {
+            gui_render_rounded_fill(r,box,v->radius,v->border_color);
+            gui_render_rounded_fill(r,(gui_rect_t){box.x+border,box.y+border,box.w-2*border,box.h-2*border},v->radius>border?v->radius-border:0,v->background);
+            continue;
+        }
+        if(v->background!=WEB_TRANSPARENT)gui_render_rounded_fill(r,box,v->radius,v->background);
         if(border>0 && v->border_color!=WEB_TRANSPARENT) {
             gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,border},v->border_color);
             gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-border,box.w,border},v->border_color);
