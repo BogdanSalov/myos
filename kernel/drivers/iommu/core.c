@@ -1,0 +1,128 @@
+/* ACPI IOMMU inventory. Never infer DMA isolation from table presence. */
+#include <boot_info.h>
+#include <drivers/acpi.h>
+#include <drivers/iommu.h>
+#include <kmsg.h>
+#include <shared/string.h>
+
+static iommu_unit_t units[IOMMU_MAX_UNITS];
+static unsigned count;
+static unsigned reserved_blocks;
+
+void iommu_vtd_probe(iommu_unit_t *u, int enable);
+void iommu_amd_probe(iommu_unit_t *u);
+
+static uint16_t le16(const uint8_t *p) {
+    return (uint16_t)p[0] | (uint16_t)p[1] << 8;
+}
+static uint64_t le64(const uint8_t *p) {
+    uint64_t v = 0;
+    for(unsigned i = 0; i < 8; i++)
+        v |= (uint64_t)p[i] << (i * 8);
+    return v;
+}
+
+/* Coalesce alternative IVHD descriptions of the same IOMMU. */
+static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
+               uint16_t rid, uint8_t type, uint8_t flags) {
+    if(!base || (base & 4095) || base >= (1ULL << 52))
+        return -1;
+    for(unsigned i = 0; i < count; i++) {
+        iommu_unit_t *u = &units[i];
+        if(u->kind != kind)
+            continue;
+        if(u->base != base && (kind != IOMMU_AMD || u->segment != seg || u->requester != rid))
+            continue;
+        if(u->base != base || u->segment != seg || u->requester != rid || kind == IOMMU_INTEL)
+            return -1;
+        if(type > u->type) {
+            u->type = type;
+            u->flags = flags;
+        }
+        return 0;
+    }
+    if(count == IOMMU_MAX_UNITS)
+        return -1;
+    units[count++] = (iommu_unit_t){
+        .kind = kind, .base = base, .segment = seg, .requester = rid,
+        .type = type, .flags = flags
+    };
+    return 0;
+}
+
+/* Both tables have a 48-byte fixed header. Unknown blocks are skipped only
+ * after validating their length. Scope payloads are not yet used for routing. */
+static int parse(const acpi_table_t *t, enum iommu_kind kind) {
+    if(!t->checksum_ok || !t->data || t->length < 48)
+        return -1;
+    for(uint32_t off = 48; off < t->length;) {
+        const uint8_t *p = t->data + off;
+        if(t->length - off < 4)
+            return -1;
+        unsigned type = kind == IOMMU_INTEL ? le16(p) : p[0];
+        unsigned len = le16(p + 2);
+        if(len < 4 || len > t->length - off)
+            return -1;
+        if(kind == IOMMU_INTEL) {
+            if(type == 0) { /* DRHD */
+                if(len < 16 || add(kind, le64(p + 8), le16(p + 6), 0, 0, p[4]))
+                    return -1;
+            } else if(type == 1) { /* RMRR */
+                if(len < 24 || le64(p + 8) > le64(p + 16))
+                    return -1;
+                reserved_blocks++;
+            }
+        } else if(type == 0x10 || type == 0x11 || type == 0x40) {
+            if(len < (type == 0x10 ? 24u : 40u) ||
+               add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1]))
+                return -1;
+        } else if(type >= 0x20 && type <= 0x22) { /* IVMD */
+            if(len < 32)
+                return -1;
+            reserved_blocks++;
+        }
+        off += len;
+    }
+    return 0;
+}
+
+unsigned iommu_unit_count(void) { return count; }
+const iommu_unit_t *iommu_unit_get(unsigned i) { return i < count ? &units[i] : NULL; }
+
+void iommu_init(void) {
+    char mode[16] = {0};
+    cmdline_get("iommu", mode, sizeof(mode));
+    if(!strcmp(mode, "off"))
+        return; /* no ownership of firmware configuration */
+    int enable = !strcmp(mode, "pt");
+    if(mode[0] && strcmp(mode, "probe") && !enable)
+        printk(KERN_WARNING "iommu: unknown mode, probing only\n");
+
+    acpi_table_t *dmar = acpi_find("DMAR"), *ivrs = acpi_find("IVRS");
+    if((dmar && parse(dmar, IOMMU_INTEL)) || (ivrs && parse(ivrs, IOMMU_AMD))) {
+        count = reserved_blocks = 0;
+        printk(KERN_WARNING "iommu: invalid or oversized firmware inventory; no hardware changes\n");
+        return;
+    }
+    if(!count) {
+        printk(KERN_DEBUG "iommu: no remapping hardware described\n");
+        return;
+    }
+    /* Do not replace platform-requested DMA protection with pass-through. */
+    if(enable && (!dmar || ivrs || (dmar->data[37] & 4))) {
+        printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
+        enable = 0;
+    }
+    for(unsigned i = 0; i < count; i++) {
+        iommu_unit_t *u = &units[i];
+        if(u->kind == IOMMU_INTEL)
+            iommu_vtd_probe(u, enable);
+        else
+            iommu_amd_probe(u);
+        printk(KERN_INFO "iommu: %s seg=%u base=0x%lx rid=%04x state=%u cap=0x%lx ecap=0x%lx\n",
+               u->kind == IOMMU_INTEL ? "VT-d" : "AMD-Vi", (unsigned)u->segment,
+               u->base, (unsigned)u->requester, (unsigned)u->state, u->cap, u->ecap);
+    }
+    printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA isolation unavailable\n",
+           count, reserved_blocks);
+}

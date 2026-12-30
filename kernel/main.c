@@ -20,6 +20,7 @@
 #include <drivers/block.h>
 #include <drivers/i8042.h>
 #include <drivers/intel_hda.h>
+#include <drivers/iommu.h>
 #include <drivers/net/mt7921e.h>
 #include <drivers/nvme.h>
 #include <drivers/pci.h>
@@ -174,6 +175,8 @@ int kmain(int ok) {
     random_init();
     boot_step("pci_init");
     pci_init();
+    boot_step("iommu_init");
+    iommu_init();
     boot_step("amd_gpu_init");
     amd_gpu_init();
     boot_step("intel_hda_init");

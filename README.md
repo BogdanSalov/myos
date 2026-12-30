@@ -196,6 +196,7 @@ sudo kernel-install add-all
 | `ip=адреса[/довжина]`, `gw=адреса` | адреса першої картки; ще `ip=dhcp`, `off`, `qemu`. Типово: DHCP на справжньому ПК, `10.0.2.15` у віртуальній машині |
 | `nosmp`, `maxcpus=N`, `noirqbalance` | кількість процесорів; усі переривання пристроїв на першому |
 | `clocksource=tsc`, `hpet`, `pmtimer`; `timer=deadline`, `oneshot` | джерело часу й таймер подій |
+| `iommu=probe`, `off`, `pt` | виявлення IOMMU (типово), пропуск або експериментальний Intel VT-d pass-through без DMA-ізоляції |
 | `x2apic`, `nox2apic`, `nowatchdog` | режим локального APIC; без NMI watchdog |
 | `nousb`, `usbhid=boot` | без USB; простий протокол для мишей, що поводяться дивно |
 | `userdrv=8086:10d3[,…]` | лишити пристрої PCI драйверам у просторі користувача |
