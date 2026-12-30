@@ -27,6 +27,15 @@ void iommu_start(void);
 unsigned iommu_unit_count(void);
 const iommu_unit_t *iommu_unit_get(unsigned index);
 
+/* Firmware routing metadata only: never treat this as an isolation group. */
+typedef struct iommu_route {
+    unsigned unit;
+    uint16_t requester, alias;
+    int explicit_scope;
+} iommu_route_t;
+int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
+                    iommu_route_t *out);
+
 /* Detached domain API. Caller serializes all operations, owns source PMM
  * frames until map returns, and must not publish these tables to hardware. */
 #define IOMMU_READ  1u /* device reads memory */

@@ -4,7 +4,8 @@
 #include <drivers/iommu.h>
 #include <kmsg.h>
 #include <proc/proc.h>
-#include <arch/x86_64/timer.h>
+#include <proc/waitq.h>
+#include <drivers/pci.h>
 #include <shared/string.h>
 
 static iommu_unit_t units[IOMMU_MAX_UNITS];
@@ -127,6 +128,18 @@ void iommu_init(void) {
                u->kind == IOMMU_INTEL ? "VT-d" : "AMD-Vi", (unsigned)u->segment,
                u->base, (unsigned)u->requester, (unsigned)u->state, u->cap, u->ecap);
     }
+    unsigned routed = 0;
+    for(int i = 0; i < pci_count(); i++) {
+        pci_dev_t *d = pci_get(i);
+        iommu_route_t r;
+        if(!iommu_pci_route(d->segment, d->bus, d->dev, d->func, &r)) {
+            routed++;
+            printk(KERN_DEBUG "iommu: PCI %04x:%04x -> unit %u alias=%04x\n",
+                   (unsigned)d->segment, (unsigned)r.requester, r.unit, (unsigned)r.alias);
+        }
+    }
+    printk(KERN_INFO "iommu: %u/%u enumerated PCI functions routed by firmware scopes\n",
+           routed, (unsigned)pci_count());
     printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA isolation unavailable\n",
            count, reserved_blocks);
 }
