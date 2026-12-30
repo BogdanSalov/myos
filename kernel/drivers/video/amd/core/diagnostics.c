@@ -193,12 +193,15 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_text(p, "psp_mailbox_state", "%s", amd_hw_status_name(gpu->psp_hw.state));
     prop_hex(p, "psp_mailbox", gpu->psp_hw.mailbox);
     prop_flag(p, "psp_snapshot_valid", gpu->psp_hw.snapshot_valid);
-    if(gpu->psp_hw.snapshot_valid) {
-        prop_hex(p, "psp_bootloader", gpu->psp_hw.bootloader);
-        prop_hex(p, "psp_sign_of_life", gpu->psp_hw.sign_of_life);
-        prop_flag(p, "psp_ring_registers_empty", gpu->psp_hw.ring_empty);
-        prop_number(p, "psp_posted_ring_bytes", gpu->psp_hw.ring_size);
-        prop_hex(p, "psp_posted_ring_wptr", gpu->psp_hw.wptr);
-    }
+    prop_hex(p, "psp_read_mask",gpu->psp_hw.read_mask);
+    prop_hex(p, "psp_all_ones_mask",gpu->psp_hw.invalid_mask);
+    prop_flag(p, "psp_snapshot_stable",gpu->psp_hw.stable);
+    prop_hex(p, "psp_bootloader",gpu->psp_hw.bootloader);
+    prop_hex(p, "psp_sign_of_life",gpu->psp_hw.sign_of_life);
+    prop_flag(p, "psp_ring_registers_empty",gpu->psp_hw.ring_empty);
+    prop_hex(p, "psp_posted_ring_bytes",gpu->psp_hw.ring_size);
+    prop_hex(p, "psp_posted_ring_rptr",gpu->psp_hw.rptr);
+    prop_hex(p, "psp_posted_ring_wptr",gpu->psp_hw.wptr);
+    prop_hex(p, "psp_posted_ring_base",((uint64_t)gpu->psp_hw.ring_hi<<32)|gpu->psp_hw.ring_lo);
     amd_ip_inspect(gpu, p);
 }

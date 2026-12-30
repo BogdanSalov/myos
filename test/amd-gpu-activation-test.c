@@ -2,6 +2,7 @@
 #define CHECK(x) do {if(!(x))return __LINE__;}while(0)
 static uint32_t mmio[2][0x1000],mp[0x100],ih[0x100];
 static uint64_t now;
+static unsigned fail_read_reg,unstable_cmd,cmd_reads;
 static unsigned writes,fail_at,fail_restore,tlbs,no_ack,psp_commands;
 static uint32_t ring[AMD_PSP_QUEUE_BYTES/4];
 static uint64_t table[16];
@@ -18,7 +19,10 @@ static uint32_t *reg(uint32_t base,uint32_t r){
 }
 int amd_soc15_read(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t *out){
     (void)g;uint32_t *p=reg(base,r);if(!p)return -1;
-    *out=*p;return 0;
+    if(base==0x16000 && r==fail_read_reg)return -1;
+    *out=*p;
+    if(base==0x16000 && r==0x80 && unstable_cmd && ++cmd_reads>1)*out^=1U;
+    return 0;
 }
 int amd_soc15_write(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t v){
     (void)g;uint32_t *p=reg(base,r);if(!p)return -1;
@@ -57,6 +61,7 @@ static void reset(amd_gpu_t *g){
     for(unsigned i=0;i<0x100;i++)mp[i]=ih[i]=0;
     for(unsigned i=0;i<sizeof(ring)/4;i++)ring[i]=0;
     writes=fail_at=fail_restore=tlbs=no_ack=psp_commands=0;now=0;
+    fail_read_reg=unstable_cmd=cmd_reads=0;
     mp[0x80]=0x80000000U;mp[0x91]=1;
 }
 static uint32_t ctrl(unsigned i){return *reg(amd_hubs[i]->base,amd_hubs[i]->context0);}
@@ -73,6 +78,22 @@ int main(void){
     CHECK(!ctrl(0) && !ctrl(1));
     reset(&g);fail_at=9;fail_restore=1;
     CHECK(amd_gart_activate(&g)==AMD_HW_RESTORE_FAILED && g.hw_unsafe && g.gart.frozen);
+    reset(&g);mp[0x63]=0xffffffffU;
+    amd_psp_hw_inspect(&g);
+    CHECK(g.psp_hw.state==AMD_HW_READY && g.psp_hw.ring_empty &&
+          g.psp_hw.read_mask==0xff && g.psp_hw.invalid_mask==1 && !writes);
+    reset(&g);fail_read_reg=0x80;mp[0x85]=0xffffffffU;
+    amd_psp_hw_inspect(&g);
+    CHECK(g.psp_hw.state==AMD_HW_UNAVAILABLE && !g.psp_hw.snapshot_valid &&
+          g.psp_hw.read_mask==0xfd && g.psp_hw.invalid_mask==0x10 && g.psp_hw.sign_of_life==1);
+    reset(&g);unstable_cmd=1;
+    amd_psp_hw_inspect(&g);
+    CHECK(g.psp_hw.snapshot_valid && !g.psp_hw.stable && g.psp_hw.state==AMD_HW_BUSY && !g.psp_hw.ring_empty);
+    reset(&g);CHECK(amd_gart_activate(&g)==AMD_HW_READY);
+    unsigned prior=writes;mp[0x84]=16;
+    CHECK(amd_psp_ring_start(&g)==AMD_HW_BUSY && writes==prior && !psp_commands);
+    mp[0x84]=0;mp[0x87]=0xffffffffU;
+    CHECK(amd_psp_ring_start(&g)==AMD_HW_UNAVAILABLE && writes==prior && !psp_commands);
     reset(&g);
     CHECK(amd_psp_ring_start(&g)==AMD_HW_UNAVAILABLE && !writes);
     CHECK(amd_gart_activate(&g)==AMD_HW_READY);

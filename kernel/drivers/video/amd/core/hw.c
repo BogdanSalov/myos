@@ -85,4 +85,11 @@ void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
                gpu->hubs[i].enabled_mask, amd_hw_status_name(gpu->hubs[i].test));
     printk(KERN_INFO "amdgpu: IH ring=%s, PSP mailbox=%s\n",
            amd_hw_status_name(gpu->ih_hw.state), amd_hw_status_name(gpu->psp_hw.state));
+    const amd_psp_hw_t *p=&gpu->psp_hw;
+    printk(KERN_INFO "amdgpu: PSP read=0x%x all-ones=0x%x stable=%d MMIO=%lu bytes\n",
+           p->read_mask,p->invalid_mask,p->stable,gpu->dev->bar[AMD_REG_BAR].size);
+    printk(KERN_INFO "amdgpu: PSP boot=%08x cmd=%08x sol=%08x rptr=%08x wptr=%08x\n",
+           p->bootloader,p->mailbox,p->sign_of_life,p->rptr,p->wptr);
+    printk(KERN_INFO "amdgpu: PSP ring base=%08x:%08x size=%08x empty=%d\n",
+           p->ring_hi,p->ring_lo,p->ring_size,p->ring_empty);
 }

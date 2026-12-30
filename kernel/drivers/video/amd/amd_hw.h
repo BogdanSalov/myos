@@ -47,8 +47,19 @@ typedef struct {
     int start_attempted;
 } amd_ih_hw_t;
 
+/* Stable diagnostic bit positions; distinguish an inaccessible register
+ * from a readable register returning all ones. */
+enum amd_psp_reg_slot {
+    AMD_PSP_REG_BOOT, AMD_PSP_REG_CMD, AMD_PSP_REG_WPTR, AMD_PSP_REG_RPTR,
+    AMD_PSP_REG_BASE_LO, AMD_PSP_REG_BASE_HI, AMD_PSP_REG_SIZE, AMD_PSP_REG_SOL,
+    AMD_PSP_REG_COUNT
+};
+#define AMD_PSP_REG_BIT(x) (1U << (x))
+#define AMD_PSP_REQUIRED_MASK (((1U << AMD_PSP_REG_COUNT)-1U) & ~AMD_PSP_REG_BIT(AMD_PSP_REG_BOOT))
 typedef struct {
-    uint32_t mailbox, bootloader, sign_of_life, wptr, ring_lo, ring_hi, ring_size;
+    uint32_t mailbox, bootloader, sign_of_life, wptr, rptr, ring_lo, ring_hi, ring_size;
+    uint32_t read_mask, invalid_mask;
+    int stable;
     enum amd_hw_status state;
     int snapshot_valid, ring_empty;
     int ring_attempted, ring_active;

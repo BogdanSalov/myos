@@ -476,3 +476,18 @@ address must not fall inside the proposed TMR.
 Reference: Linux v6.12 amdgpu_psp.c, amdgpu_psp.h, amdgpu_ttm.c,
 amdgpu_gmc.c and atomfirmware.h. The conservative exclusions are MyOS
 policy, not claims of exact firmware allocation sizes.
+
+## PSP12 physical bring-up diagnostics
+
+PSP snapshot reads every mailbox field independently. The log reports
+`read` (successful MMIO accesses), `all-ones` (read returned 0xffffffff),
+raw registers and descriptor stability. Bit positions 0..7 respectively:
+C2PMSG_35 bootloader, 64 command, 67 WPTR, 68 RPTR, 69 base low,
+70 base high, 71 size, 81 secure OS sign of life. Missing bootloader
+status alone no longer blocks a posted secure OS; all seven other fields
+must be accessible and stable. Both ring pointers must be zero before
+initialization. An inaccessible descriptor is never interpreted as empty.
+No indirect MMIO writes, register guessing, firmware reload or reset is
+performed. The Renoir MP0 segment (0x16000 DWORDs) and offsets agree
+with Linux v6.12 Renoir register definitions. The reported physical
+failure has not yet identified which register failed.
