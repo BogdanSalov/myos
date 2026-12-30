@@ -531,3 +531,23 @@ must provide trusted compiled ISA and matching user SGPR ABI, and keep
 its mappings pinned. The shader itself is not validated by this encoder.
 No hardware queue publication is implemented by this change. Reference:
 Linux v6.12 soc15d.h, sid.h, gfx_v9_0.c and GC9 register masks.
+
+## Private GPU contexts and native BO handles
+
+A kernel-owned context has a four-level GPUVM, virtual address allocator
+and up to 32 independently allocated coherent system-memory buffers.
+Handles are monotonic within a context; RX shader, RO command and RW data
+mappings use explicit permissions. Release validates exact DMA ownership
+and every mapped PTE before freeing backing memory. These objects do not
+consume VMID0 GART ranges. They are not yet exported to userspace.
+
+The VMID1 binding API programs the private root and range on GFXHUB and
+MMHUB, with depth 3 and block field 0, no retry/default-page redirection.
+It requires active owned GART and authenticated GFX firmware, verifies all
+nonzero contexts disabled, freezes the private VM, invalidates VMID1 and
+restores saved state on failure. Unbind before command publication
+restores both hubs and invalidates translations; published contexts stay
+pinned until a future queue scheduler can prove quiescence. The API is
+not automatically activated during boot and no hardware submission or
+fault recovery is implemented. Direct system-memory DMA remains subject
+to the platform IOMMU/ownership limitation of the bootstrap driver.

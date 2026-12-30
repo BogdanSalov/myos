@@ -11,6 +11,7 @@
 #include "hdp/hdp.h"
 #include "smu/smu.h"
 #include "gfx/gfx9.h"
+#include "memory/context.h"
 #include <boot_info.h>
 #include "tmr/ownership.h"
 
@@ -92,6 +93,7 @@ typedef struct {
     enum amd_gart_blocker gart_blocker;
     unsigned gart_blocker_hub; /* 0..1, or AMD_HUB_COUNT for global */
     int gart_active;
+    amd_gpuvm_binding_t client_vm;
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
@@ -144,6 +146,9 @@ enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 /* VMID0 invalidation is restricted to the boot-owned GART transaction. */
 enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+enum amd_hw_status amd_tlb_invalidate_client(amd_gpu_t *gpu,const amd_hub_regs_t *hub);
+enum amd_hw_status amd_context_bind(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
+enum amd_hw_status amd_context_unbind(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_activate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_check(amd_gpu_t *gpu);
