@@ -438,6 +438,9 @@ impl Handoff<'_> {
         }
         self.kernel_records(&mut records).ok_or(&b"KAD"[..])?;
         let inventory = MemoryInventory::build(map, reservations).map_err(|_| &b"inventory"[..])?;
+        inventory.validate_against(map, reservations).map_err(|_| &b"inventory validation"[..])?;
+        records.append(|out| veldan_uefi_x86_64::ubs::myos_memory::encode(&inventory,out))
+            .ok_or(&b"MyOS memory observation"[..])?;
         let start = records.end.next_multiple_of(8);
         records
             .output

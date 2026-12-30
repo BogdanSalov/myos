@@ -12,3 +12,5 @@ pub mod rdr;
 pub mod record;
 pub mod root;
 pub mod x86_64;
+
+pub mod myos_memory;

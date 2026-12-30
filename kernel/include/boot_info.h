@@ -7,10 +7,21 @@
  * What the UEFI loader handed over (kernel/arch/x86_64/boot/ubs.c decodes it)
  */
 #define BOOT_RAM_MAX 1024
+#define BOOT_MEMORY_MAX 384 /* UEFI descriptors + twice the transition reservations */
 
 typedef struct ram_range {
     uint64_t base, size;            // physical, whole pages
 } ram_range_t;
+
+/* UEFI observation, not a resource ownership grant. Type is the raw UEFI
+ * memory type; classification is the UBS registry value. */
+#define BOOT_MEMORY_ALLOCATOR 1u
+#define BOOT_MEMORY_LOADER_RESERVED 2u
+typedef struct boot_memory_range {
+    uint64_t base, size, attributes;
+    uint32_t type;
+    uint16_t classification, reservation, flags;
+} boot_memory_range_t;
 
 /* Optional trusted boot producer grant. Not derived from GOP, conventional
  * RAM or a command-line address. Producer must exclusively transfer the
@@ -26,6 +37,9 @@ typedef struct boot_info {
     ram_range_t ram[BOOT_RAM_MAX];  // the RAM the kernel may use; the ranges don't overlap
     uint32_t ram_count;
     uint64_t ram_kb;                // all of it
+    boot_memory_range_t memory[BOOT_MEMORY_MAX];
+    uint32_t memory_count;
+    int has_memory_inventory;
 
     int has_framebuffer;            // UEFI GOP, 32 bits per pixel
     uint64_t fb_addr;               // physical, can be above 4GB
@@ -44,6 +58,10 @@ typedef struct boot_info {
 
 int ubs_parse(const void *root, boot_info_t *info);
 boot_info_t *get_boot_info(void);
+/* Full coverage by one or more matching, adjacent inventory fragments.
+ * Gaps, legacy handoffs and arithmetic overflow fail closed. */
+int boot_memory_covers(uint64_t base, uint64_t size, uint32_t type,
+                       uint16_t required_flags, uint16_t forbidden_flags);
 
 /*
  * Value of "key=value" on the kernel command line into out (a "key" alone gives "").

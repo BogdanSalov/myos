@@ -121,3 +121,14 @@ IVHD special-device source IDs (including non-enumerated requesters). It
 rejects ambiguous handles and prevents ordinary DMA domains from taking over
 a known interrupt-source requester or alias. Source IDs appear in driver-state
 properties. This does not program IRTEs or change interrupt delivery.
+
+## Boot memory evidence (MyOS UBS extension 0x80004d4d)
+The UEFI producer now emits its validated memory inventory after the final
+ExitBootServices map capture, including raw UEFI type, attributes, UBS class,
+exact loader reservation kind and allocation-candidate flags. The record is
+optional, version 1.0, little-endian, with 40-byte fixed header and 40-byte
+entries. It describes observed ranges, never new ownership grants. The kernel
+requires exact agreement with the disjoint allocatable RDR union when present.
+Legacy handoffs keep working but cannot provide firmware-memory evidence.
+IOMMU reserved-region validation can use this information; automatic unity
+mapping still needs requester-specific firmware authority and policy checks.

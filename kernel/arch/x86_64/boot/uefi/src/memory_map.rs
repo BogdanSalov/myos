@@ -33,6 +33,7 @@ pub enum MemoryRegionKind {
     PalCode,
     Persistent,
     Unaccepted,
+    Unknown(u32),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,7 +233,7 @@ fn classify(ty: MemoryType) -> MemoryRegionKind {
     } else if ty == MemoryType::UNACCEPTED {
         MemoryRegionKind::Unaccepted
     } else {
-        MemoryRegionKind::Reserved
+        MemoryRegionKind::Unknown(ty.0)
     }
 }
 
