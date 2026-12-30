@@ -10,9 +10,9 @@ extern "C" {
 #define WEB_URL_MAX 4095
 #define WEB_BODY_MAX (8u * 1024u * 1024u)
 #define WEB_RESOURCE_BODY_MAX (2u * 1024u * 1024u)
-#define WEB_TEXT_MAX (256u * 1024u)
-#define WEB_BLOCK_MAX 4096u
-#define WEB_LINE_MAX 8192u
+#define WEB_TEXT_MAX (512u * 1024u)
+#define WEB_BLOCK_MAX 8192u
+#define WEB_LINE_MAX 16384u
 #define WEB_TRANSPARENT UINT32_MAX
 #define WEB_RESOURCE_MAX 32u
 #define WEB_FORM_MAX 128u
@@ -53,10 +53,23 @@ int web_resource_allowed(const char *base,const char *url,web_resource_kind_t,in
 void web_session_prefetch(web_session_t *,const web_resource_request_t *,size_t,const int *cancel);
 int web_session_resource(web_session_t *,const char *base,const char *url,web_resource_kind_t,const int *cancel,web_response_t *);
 
-enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID };
+enum { WEB_ALIGN_LEFT, WEB_ALIGN_CENTER, WEB_ALIGN_RIGHT };
+enum { WEB_JUSTIFY_START, WEB_JUSTIFY_CENTER, WEB_JUSTIFY_END, WEB_JUSTIFY_BETWEEN, WEB_JUSTIFY_AROUND };
+enum { WEB_CROSS_START, WEB_CROSS_CENTER, WEB_CROSS_END, WEB_CROSS_STRETCH };
+enum { WEB_POSITION_STATIC, WEB_POSITION_RELATIVE, WEB_POSITION_ABSOLUTE, WEB_POSITION_FIXED, WEB_POSITION_STICKY };
+enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID, WEB_BOX_TABLE, WEB_BOX_TABLE_ROW, WEB_BOX_TABLE_GROUP, WEB_BOX_TABLE_CAPTION };
 typedef struct {
     int width,height,width_percent,margin[4],padding[4],border,border_box;
     int mode,columns,gap;
+    int grow,shrink,shrink_set,justify,cross;
+    int basis,basis_percent,basis_set;
+    int position,offset[4]; unsigned offsets;
+    int radius;
+    int gradient,shadow,shadow_x,shadow_y,shadow_blur;
+    uint32_t gradient_start,gradient_end,shadow_color;
+    unsigned colspan,rowspan;
+    int max_width,max_width_percent,has_max_width;
+    unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
 enum { WEB_FORM_NONE, WEB_FORM_TEXT, WEB_FORM_SUBMIT, WEB_FORM_CHECKBOX, WEB_FORM_UNSUPPORTED };
@@ -67,14 +80,15 @@ typedef struct {
     const char *value,*label,*placeholder;
 } web_form_info_t;
 typedef struct {
-    char *text, *href;
+    char *text, *href, *anchor;
     uint32_t color;
     int scale;
     uint32_t background;
+    int align; /* inherited CSS text-align */
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;
-    unsigned box_kind; /* 0 content, 1 opening box, 2 closing box */
+    unsigned box_kind; /* 0 content, 1 opening box, 2 closing box, 3 anchor */
     size_t box_end;
     web_box_style_t box;
     unsigned control; /* 1-based document-owned form control ID */
@@ -105,6 +119,9 @@ int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,w
  * or module loader. CSP-bearing documents do not execute scripts yet.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
+int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Rebuild using cached resources only, on the owning thread. */
+int web_page_viewport(web_page_t *,web_session_t *,int width);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
 /* Poll on the owning thread, only after the document loader has joined.
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
@@ -122,13 +139,20 @@ int web_form_set(web_page_t *,unsigned id,const char *value,int checked);
  * No request is sent by this function. Error describes unsupported forms. */
 char *web_form_submit(web_page_t *,unsigned id,char *error,size_t error_size);
 
-typedef struct { size_t block, start, length; int x,y,w,h; } web_line_t;
-typedef struct { int x,y,w,h,border; uint32_t background,border_color; } web_box_rect_t;
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
+typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; } web_line_t;
+typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin;
+    int gradient,shadow,shadow_x,shadow_y,shadow_blur;
+    uint32_t gradient_start,gradient_end,shadow_color;
+} web_box_rect_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
+/* Convert document Y to viewport Y consistently for paint and hit testing. */
+int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);
+/* Resolve a URL fragment to a document Y coordinate; -1 if missing. */
+int web_layout_anchor(const web_page_t *,const web_layout_t *,const char *fragment);
 
 #ifdef __cplusplus
 }

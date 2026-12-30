@@ -13,7 +13,7 @@ typedef struct {
     web_session_t *session;
     web_layout_t layout;
     history_entry_t history[HISTORY_MAX];
-    int count, current, offset, zoom, selected;
+    int count, current, offset, zoom, selected, fragment_pending;
     char label[64], status[256];
 } browser_tab_t;
 
@@ -41,13 +41,13 @@ typedef struct {
     pthread_t thread;
     browser_tab_t *tab;
     char *location, *effective;
-    int local, index, cancel, finished, active, success, scripting;
+    int local, index, cancel, finished, active, success, scripting, viewport;
     web_page_t page;
     char error[256];
     long status;
 } browser_job_t;
 
-int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting);
+int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,int viewport);
 int job_finished(const browser_job_t *);
 void job_cancel(browser_job_t *);
 void job_join(browser_job_t *);

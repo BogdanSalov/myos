@@ -10,6 +10,7 @@ on:
       - acpi/aml-interpreter
       - fix/aml-firmware-compat
       - kernel/iommu
+      - web/layout-sizing-alignment
   workflow_dispatch:
 
 permissions:
