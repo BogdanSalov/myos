@@ -41,6 +41,7 @@
 #include <mm/paging.h>
 #include <mm/kheap.h>
 #include <drivers/pci.h>
+#include <drivers/dma_mem.h>
 #include <mm/memory.h>
 #include <drivers/usb.h>
 #include <boot_info.h>
@@ -172,14 +173,8 @@ static inline volatile uint8_t *ir0(xhci_t *xc) {
     return xc->rt + RT_IR0;
 }
 
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, 4096);
-    return v;
+static void *dma_page(dma_addr_t *bus) {
+    return dma_alloc_coherent(PAGE_SIZE, ~(dma_addr_t)0, bus);
 }
 
 static int can_sleep() {
@@ -881,16 +876,16 @@ static int port_enable(xhci_t *xc, int port) {
 static void slot_free_mem(slot_t *s) {
     for(int i = 0; i < 32; i++) {
         if(s->rings[i]) {
-            pmm_free((void *) s->rings[i]->phys);
+            dma_free_coherent(s->rings[i]->trb, PAGE_SIZE);
             kfree(s->rings[i]);
         }
     }
     if(s->out)
-        pmm_free((void *) s->out_phys);
+        dma_free_coherent(s->out, PAGE_SIZE);
     if(s->in)
-        pmm_free((void *) s->in_phys);
+        dma_free_coherent(s->in, PAGE_SIZE);
     if(s->ctrl)
-        pmm_free((void *) s->ctrl_phys);
+        dma_free_coherent(s->ctrl, PAGE_SIZE);
     kfree(s);
 }
 

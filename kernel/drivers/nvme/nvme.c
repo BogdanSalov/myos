@@ -29,6 +29,7 @@
 #include <mm/paging.h>
 #include <drivers/mmio.h>
 #include <drivers/pci.h>
+#include <drivers/dma_mem.h>
 #include <drivers/nvme.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/idt.h>
@@ -191,14 +192,8 @@ static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
     wr32(c, off + 4, (uint32_t) (v >> 32));
 }
 
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, PAGE_SIZE);
-    return v;
+static void *dma_page(dma_addr_t *bus) {
+    return dma_alloc_coherent(PAGE_SIZE, ~(dma_addr_t)0, bus);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -213,7 +208,13 @@ static int queue_alloc(nvme_ctrl_t *c, queue_t *q, int qid) {
     q->cq = dma_page(&q->cq_phys);
     q->sq_db = 0x1000 + 2 * qid * stride;
     q->cq_db = q->sq_db + stride;
-    return q->sq != NULL && q->cq != NULL;
+    if(q->sq && q->cq)
+        return 1;
+    dma_free_coherent(q->sq, PAGE_SIZE);
+    dma_free_coherent(q->cq, PAGE_SIZE);
+    q->sq = NULL;
+    q->cq = NULL;
+    return 0;
 }
 
 // Empty, as the controller expects a new queue
@@ -491,10 +492,9 @@ static int dma_address(const void *p, uint64_t len, uint64_t *phys) {
     uint64_t a = (uint64_t) p;
     if(a & 3)
         return 0;
-    if((a >= HHDM_BASE && a - HHDM_BASE + len <= HHDM_SIZE) || a + len <= KERNEL_SPACE_END) {
-        *phys = virt_to_phys((void *) p);
-        return 1;
-    }
+    if((a >= HHDM_BASE && a - HHDM_BASE < HHDM_SIZE && len <= HHDM_SIZE - (a - HHDM_BASE)) ||
+       (a < KERNEL_SPACE_END && len <= KERNEL_SPACE_END - a))
+        return dma_map_direct(virt_to_phys((void *)p), len, ~(dma_addr_t)0, phys) == 0;
     return 0;
 }
 

@@ -42,3 +42,9 @@ The scheduler starts a bounded AMD event-polling worker only for active units.
 PCI routing follows DMAR endpoint/bridge paths and include-all scopes, and
 common IVHD selection/range/alias descriptors. Ambiguous and unsupported
 firmware routes return an error; routes are diagnostic, not isolation groups.
+
+AHCI, NVMe and xHCI now use the shared coherent DMA allocator for their
+hardware-owned buffers and descriptors. AHCI retains the bounce buffer's
+bus address separately from its CPU address. Direct storage transfer ranges
+are validated by dma_map_direct. This is still the identity DMA backend,
+not live device translation; CPU pointers are used to free coherent memory.

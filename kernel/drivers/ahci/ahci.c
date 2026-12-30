@@ -26,6 +26,7 @@
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <drivers/pci.h>
+#include <drivers/dma_mem.h>
 #include <drivers/ahci.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/idt.h>
@@ -118,6 +119,7 @@ typedef struct {
     cmd_table_t *ct;        // command table of slot 0
     uint64_t ct_phys;
     uint8_t *buf;           // BUF_SECTORS, for memory that the controller can't reach
+    dma_addr_t buf_dma;
     uint64_t dma_end;       // the end of what it can
     int lba48;
     char serial[21];
@@ -171,14 +173,8 @@ static int wait_reg(volatile uint8_t *base, uint32_t off, uint32_t mask, uint32_
 #define MULTI_SECTORS   2048
 #define BUF_SECTORS     128
 
-static void *dma_pages(uint32_t n, uint64_t end, uint64_t *phys) {
-    void *p = pmm_malloc_contiguous_below(n, end - 1);
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, n * 4096);
-    return v;
+static void *dma_pages(uint32_t n, uint64_t end, dma_addr_t *bus) {
+    return dma_alloc_coherent((size_t)n * PAGE_SIZE, end - 1, bus);
 }
 
 // The interrupt handler (any CPU) and the waiting process: no wakeup is lost
@@ -332,15 +328,17 @@ static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, co
     if(count == 0 || count > MULTI_SECTORS || lba + count > dev->sectors)
         return -1;
     uint8_t command = out ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT;
-    uint64_t at = out ? (uint64_t) out : (uint64_t) in, phys = at - HHDM_BASE;
-    // (addresses of the data are even)
-    if(at >= HHDM_BASE && phys + count * 512 <= d->dma_end && !(at & 1))
-        return ahci_command(d, command, lba, count, phys, count * 512, out != NULL) ? 1 : -1;
+    uint64_t at = out ? (uint64_t) out : (uint64_t) in;
+    dma_addr_t bus;
+    // Direct-map contiguous buffer; bus address is provided by the DMA backend.
+    if(at >= HHDM_BASE && !(at & 1) &&
+       !dma_map_direct(at - HHDM_BASE, (size_t)count * 512, d->dma_end - 1, &bus))
+        return ahci_command(d, command, lba, count, bus, count * 512, out != NULL) ? 1 : -1;
     for(uint32_t done = 0, n; done < count; done += n) {
         n = count - done < BUF_SECTORS ? count - done : BUF_SECTORS;
         if(out)
             memcpy(d->buf, out + done * 512, n * 512);
-        if(!ahci_command(d, command, lba + done, n, virt_to_phys(d->buf), n * 512, out != NULL))
+        if(!ahci_command(d, command, lba + done, n, d->buf_dma, n * 512, out != NULL))
             return -1;
         if(in)
             memcpy(in + done * 512, d->buf, n * 512);
@@ -400,11 +398,15 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
 
     port_stop(port);
     d->dma_end = (cap & (1u << 31)) ? HHDM_SIZE : 1ULL << 32;
-    uint64_t mem_phys, buf_phys;
+    dma_addr_t mem_phys;
     uint8_t *mem = dma_pages(1, d->dma_end, &mem_phys);
-    d->buf = dma_pages(BUF_SECTORS * 512 / 4096, d->dma_end, &buf_phys);
-    if(mem == NULL || d->buf == NULL)
+    d->buf = dma_pages(BUF_SECTORS * 512 / PAGE_SIZE, d->dma_end, &d->buf_dma);
+    if(mem == NULL || d->buf == NULL) {
+        dma_free_coherent(mem, PAGE_SIZE);
+        dma_free_coherent(d->buf, BUF_SECTORS * 512);
+        d->buf = NULL;
         return 0;
+    }
     // One page: command list (1KB) at 0, received FIS (256B) at 1KB, command table at 2KB
     d->cl = (cmd_header_t *) mem;
     d->ct = (cmd_table_t *) (mem + 2048);
@@ -424,7 +426,7 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
         wr(port, PX_CMD, rd(port, PX_CMD) | CMD_SUD | CMD_POD);
     port_start(port);
 
-    if(!ahci_command(d, ATA_IDENTIFY, 0, 0, buf_phys, 512, 0)) {
+    if(!ahci_command(d, ATA_IDENTIFY, 0, 0, d->buf_dma, 512, 0)) {
         printk(KERN_ERR "AHCI: port %d: IDENTIFY failed\n", p);
         return 0;
     }
