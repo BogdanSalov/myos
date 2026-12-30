@@ -38,9 +38,12 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     gui_rect_t content={b.x+PAD,b.y+PAD,b.w-2*PAD-TRACK,b.h-2*PAD};
     if(content.w<=0 || content.h<=0) return;
     r->clip=gui_render_intersect(saved,content);
+    for(int layer=0;layer<2;layer++) {
     for(size_t i=0;i<t->layout.box_count;i++) {
         const web_box_rect_t *v=&t->layout.boxes[i];
-        gui_rect_t box={content.x+v->x,content.y+v->y-t->offset,v->w,v->h};
+        int pinned=v->position==WEB_POSITION_FIXED || v->position==WEB_POSITION_STICKY;
+        if(pinned!=layer)continue;
+        gui_rect_t box={content.x+v->x,content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset),v->w,v->h};
         if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
         int border=v->border;
         if(v->radius>0 && v->background!=WEB_TRANSPARENT && border>0 && v->border_color!=WEB_TRANSPARENT) {
@@ -58,7 +61,9 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     }
     for(size_t i=0;i<t->layout.count;i++) {
         const web_line_t *f=&t->layout.lines[i];
-        int y=content.y+f->y-t->offset;
+        int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
+        if(pinned!=layer)continue;
+        int y=content.y+web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,t->offset);
         if(y+f->h<=r->clip.y || y>=r->clip.y+r->clip.h) continue;
         const web_block_t *block=&t->page.blocks[f->block];
         if(block->control) continue; /* Native child widget paints this fragment. */
@@ -75,6 +80,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         int scale=block->scale*t->zoom;
         gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         if(block->href) gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-2,box.w,1},block->color);
+    }
     }
     r->clip=saved;
     int max=limit(v);
@@ -108,13 +114,15 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
         gui_rect_t b=gui_widget_window_bounds(widget);
         int x=e->x-b.x-PAD,y=e->y-b.y-PAD;
         if(x>=0 && x<b.w-2*PAD-TRACK && y>=0 && y<b.h-2*PAD) {
-            y+=v->tab->offset;
-            for(size_t i=0;i<v->tab->layout.count;i++) {
-                const web_line_t *f=&v->tab->layout.lines[i];
-                if(x>=f->x && x<f->x+f->w && y>=f->y && y<f->y+f->h) {
+            for(int layer=1;layer>=0;layer--)for(size_t i=v->tab->layout.count;i>0;) {
+                const web_line_t *f=&v->tab->layout.lines[--i];
+                int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
+                if(pinned!=layer)continue;
+                int fy=web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,v->tab->offset);
+                if(x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {
                     const char *url=v->tab->page.blocks[f->block].href;
                     if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);
-                    break;
+                    return 1;
                 }
             }
         }

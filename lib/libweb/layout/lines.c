@@ -84,8 +84,8 @@ static int add_box(web_layout_t *out,web_box_rect_t rect,size_t *index) {
     *index=out->box_count;out->boxes[out->box_count++]=rect;return 0;
 }
 static void shift_range(web_layout_t *out,size_t first,size_t boxes,int dx,int dy) {
-    for(size_t i=first;i<out->count;i++){out->lines[i].x+=dx;out->lines[i].y+=dy;}
-    for(size_t i=boxes;i<out->box_count;i++){out->boxes[i].x+=dx;out->boxes[i].y+=dy;}
+    for(size_t i=first;i<out->count;i++)if(out->lines[i].position!=WEB_POSITION_FIXED){out->lines[i].x+=dx;out->lines[i].y+=dy;out->lines[i].pin_origin+=dy;}
+    for(size_t i=boxes;i<out->box_count;i++)if(out->boxes[i].position!=WEB_POSITION_FIXED){out->boxes[i].x+=dx;out->boxes[i].y+=dy;out->boxes[i].pin_origin+=dy;}
 }
 static int layout_table(const web_page_t *,size_t,size_t,int,int,web_measure_t,void *,web_layout_t *,int,int,unsigned,int *);
 static int layout_box(const web_page_t *p,size_t start,size_t stop,int available,int zoom,
@@ -177,8 +177,8 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 item_t *it=&items[i];
                 int dy=b->cross==WEB_CROSS_CENTER?(cross-it->h)/2:b->cross==WEB_CROSS_END?cross-it->h:0;
                 size_t le=i+1<n?items[i+1].lf:out->count,be=i+1<n?items[i+1].bf:out->box_count;
-                for(size_t j=it->lf;j<le;j++)out->lines[j].y+=dy;
-                for(size_t j=it->bf;j<be;j++)out->boxes[j].y+=dy;
+                for(size_t j=it->lf;j<le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
+                for(size_t j=it->bf;j<be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
                 if(b->cross==WEB_CROSS_STRETCH && it->bf<be && !p->blocks[it->start].box.height)
                     out->boxes[it->bf].h+=cross-it->h;
             }
@@ -235,6 +235,15 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         int dx=(b->offsets&8?b->offset[3]:-b->offset[1])*zoom;
         int dy=(b->offsets&1?b->offset[0]:-b->offset[2])*zoom;
         shift_range(out,first,ri,dx,dy);
+    }
+    if(b->position==WEB_POSITION_FIXED || (b->position==WEB_POSITION_STICKY && (b->offsets&1))) {
+        int origin=out->boxes[ri].y,top=(b->offsets&1)?b->offset[0]*zoom:origin;
+        for(size_t i=first;i<out->count;i++)if(!out->lines[i].position) {
+            out->lines[i].position=b->position;out->lines[i].pin_top=top;out->lines[i].pin_origin=origin;
+        }
+        for(size_t i=ri;i<out->box_count;i++)if(!out->boxes[i].position) {
+            out->boxes[i].position=b->position;out->boxes[i].pin_top=top;out->boxes[i].pin_origin=origin;
+        }
     }
     *height=mt+total+mb;return 0;
 }
@@ -312,8 +321,8 @@ static int layout_table(const web_page_t *p,size_t start,size_t stop,int width,i
     for(unsigned i=0;i<nr;i++)offset[i+1]=offset[i]+rows[i].height;
     for(unsigned i=0;i<nc;i++){
         table_cell_t *c=&cells[i];int dy=y+caption+offset[c->row];
-        for(size_t j=c->lf;j<c->le;j++)out->lines[j].y+=dy;
-        for(size_t j=c->bf;j<c->be;j++)out->boxes[j].y+=dy;
+        for(size_t j=c->lf;j<c->le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
+        for(size_t j=c->bf;j<c->be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
         if(c->bf<c->be)out->boxes[c->bf].h+=maximum(0,offset[c->row+c->rs]-offset[c->row]-c->h);
     }
     *height=caption+offset[nr];free(offset);
@@ -334,10 +343,14 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             end_line(&f,0);
             int height=0;
             const web_box_style_t *s=&block->box;
-            int abs=s->position==WEB_POSITION_ABSOLUTE;
-            int ax=abs && (s->offsets&8)?minimum(width-1,s->offset[3]*zoom):0;
+            int fixed=s->position==WEB_POSITION_FIXED;
+            int abs=s->position==WEB_POSITION_ABSOLUTE || fixed;
+            int span=fixed?out->viewport_width:width;
+            int ax=abs && (s->offsets&8)?minimum(span-1,s->offset[3]*zoom):0;
+            if(abs && !(s->offsets&8) && (s->offsets&2) && s->width)
+                ax=maximum(0,span-s->offset[1]*zoom-(s->width_percent?span*s->width/100:s->width*zoom));
             int ay=abs && (s->offsets&1)?s->offset[0]*zoom:f.y;
-            rc=layout_box(p,b,block->box_end,width-ax,zoom,measure,ctx,out,ox+ax,oy+ay,depth+1,&height,0);
+            rc=layout_box(p,b,block->box_end,span-ax,zoom,measure,ctx,out,(fixed?0:ox)+ax,(fixed?0:oy)+ay,depth+1,&height,0);
             f.first=out->count;
             if(rc) goto done;
             if(!abs)f.y+=height;
@@ -450,12 +463,13 @@ int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure
     if(!out)return -1;
     memset(out,0,sizeof(*out));
     if(!p || !measure || width<=0 || width>32768 || zoom<1 || zoom>2)return -1;
+    out->viewport_width=width;
     int rc=layout_range(p,0,p->count,width,zoom,measure,ctx,out,0,0,0,&out->height);
     if(rc<0){web_layout_free(out);return -1;}
     if(rc>0) out->truncated=1;
     {
-        for(size_t i=0;i<out->count;i++) out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
-        for(size_t i=0;i<out->box_count;i++) out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
+        for(size_t i=0;i<out->count;i++) if(out->lines[i].position!=WEB_POSITION_FIXED)out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
+        for(size_t i=0;i<out->box_count;i++) if(out->boxes[i].position!=WEB_POSITION_FIXED)out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
     }
     return 0;
 }
@@ -494,4 +508,10 @@ int web_layout_anchor(const web_page_t *page,const web_layout_t *layout,const ch
         return layout->height;
     }
     return -1;
+}
+
+int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll) {
+    if(position==WEB_POSITION_FIXED)return y-pin_origin+pin_top;
+    if(position==WEB_POSITION_STICKY && pin_origin-scroll<pin_top)return y-pin_origin+pin_top;
+    return y-scroll;
 }

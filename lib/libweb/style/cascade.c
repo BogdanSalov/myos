@@ -177,6 +177,8 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
             switch(d->u.position->type) {
             case LXB_CSS_POSITION_RELATIVE:b->position=WEB_POSITION_RELATIVE;break;
             case LXB_CSS_POSITION_ABSOLUTE:b->position=WEB_POSITION_ABSOLUTE;break;
+            case LXB_CSS_POSITION_FIXED:b->position=WEB_POSITION_FIXED;break;
+            case LXB_CSS_POSITION_STICKY:b->position=WEB_POSITION_STICKY;break;
             default:b->position=WEB_POSITION_STATIC;break;
             }
         } return 1;
