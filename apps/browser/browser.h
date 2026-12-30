@@ -13,7 +13,7 @@ typedef struct {
     web_session_t *session;
     web_layout_t layout;
     history_entry_t history[HISTORY_MAX];
-    int count, current, offset, zoom, selected;
+    int count, current, offset, zoom, selected, fragment_pending;
     char label[64], status[256];
 } browser_tab_t;
 

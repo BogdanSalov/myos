@@ -193,7 +193,8 @@ static int block(uintptr_t t) {
     case LXB_TAG_DIV: case LXB_TAG_SECTION: case LXB_TAG_ARTICLE: case LXB_TAG_LI:
     case LXB_TAG_UL: case LXB_TAG_OL: case LXB_TAG_BR: case LXB_TAG_HR:
     case LXB_TAG_TR: case LXB_TAG_HEADER: case LXB_TAG_FOOTER: case LXB_TAG_NAV:
-    case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM: return 1;
+    case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM:
+    case LXB_TAG_THEAD: case LXB_TAG_TBODY: case LXB_TAG_TFOOT: case LXB_TAG_CAPTION: return 1;
     default: return 0;
     }
 }
@@ -288,6 +289,18 @@ static void anchor(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     b->box_kind=3;
     b->break_before=0;
 }
+/* Native table fallback: a row is an equal-track grid of its cells.
+ * Colspan/rowspan and intrinsic column sizing require a dedicated table layout. */
+static int table_columns(lxb_dom_node_t *row) {
+    int count=0;
+    unsigned visited=0;
+    for(lxb_dom_node_t *n=row->first_child;n && visited++<16384;n=n->next)
+        if(n->type==LXB_DOM_NODE_TYPE_ELEMENT &&
+           (n->local_name==LXB_TAG_TD || n->local_name==LXB_TAG_TH) &&
+           !lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6))
+            if(++count==64)break;
+    return count;
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -304,6 +317,10 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
         if(p->page->document && p->page->document->script) inner.event_node=n;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
+        if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
+        if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
+            for(unsigned side=0;side<4;side++)inner.box.padding[side]=2;
+        }
         char *href=NULL;
         if(tag==LXB_TAG_A && (href=url_attr(p,n,"href"))) { inner.href=href; inner.color=0x1559a1; }
         if(tag==LXB_TAG_IMG) {
@@ -316,6 +333,8 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
         else if(inner.display==WEB_DISPLAY_FLEX) {
             if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
+        } else if(tag==LXB_TAG_TR && inner.display==WEB_DISPLAY_DEFAULT) {
+            inner.box.mode=WEB_BOX_GRID; inner.box.columns=table_columns(n);
         } else inner.box.mode=WEB_BOX_FLOW;
         int gap=block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
@@ -348,7 +367,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
         else if(n->first_child) walk(p,n->first_child,inner,depth+1);
-        if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) text(p," ",1,inner);
+        if((tag==LXB_TAG_TD || tag==LXB_TAG_TH) && opening==SIZE_MAX) text(p," ",1,inner);
         if(opening!=SIZE_MAX) {
             flush(p); p->space=0;
             web_block_t *end=append(p,"",0,inner);

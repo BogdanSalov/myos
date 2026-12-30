@@ -93,6 +93,7 @@ static void sync_buttons(void) {
     gui_widget_invalidate(&reload_button.widget); gui_widget_invalidate(&stop_button.widget);
     gui_widget_invalidate(&go_button.widget);
 }
+static void jump_fragment(const char *location);
 static void show_tab(void) {
     browser_tab_t *t = tab();
     const history_entry_t *e = tab_location(t);
@@ -101,6 +102,10 @@ static void show_tab(void) {
     gui_status_bar_set_text(&status_bar,status_text);
     gui_set_title(win, t->label);
     reflow(); sync_buttons();
+    if(t->fragment_pending) {
+        t->fragment_pending=0;
+        if(e && !e->local)jump_fragment(e->location);
+    }
 }
 static void tab_changed(gui_tabs_t *strip, int index) {
     (void)strip; active = index; show_tab();
@@ -190,15 +195,13 @@ static void finish(void) {
         if(view.tab==t) browser_forms_clear(&view);
         web_page_free(&t->page); web_layout_free(&t->layout);
         t->page=job.page; job.page=(web_page_t){0};
-        t->offset=0; t->selected=-1;
+        t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
         else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
     }
-    int jump=job.success && !__atomic_load_n(&job.cancel,__ATOMIC_ACQUIRE) && t==tab() && t->offset==0;
     job_clear(&job);
     gui_widget_invalidate(&tabs.widget); show_tab();
-    if(jump) { const history_entry_t *entry=tab_location(t); if(entry && !entry->local)jump_fragment(entry->location); }
 }
 static void navigate_link(const char *url) { start(url,0,-1); }
 static void copy_document(void) {

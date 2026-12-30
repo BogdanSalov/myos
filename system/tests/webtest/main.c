@@ -242,6 +242,23 @@ static int anchors(void) {
     CHECK(web_layout_anchor(&p,&l,"#missing")==-1 && web_layout_anchor(&p,&l,"#")==0);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int html_tables(void) {
+    char html[]="<table><thead><tr><th>Name</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>Alpha</td><td>One</td></tr><tr><td>Beta</td><td>Two</td></tr></tbody></table>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    int ax=-1,ay=-1,ox=-1,oy=-1,bx=-1,by=-1,tx=-1,ty=-1;
+    for(size_t i=0;i<l.count;i++){
+        const web_line_t *v=&l.lines[i];const char *s=p.blocks[v->block].text;
+        if(!strcmp(s,"Alpha")){ax=v->x;ay=v->y;}
+        if(!strcmp(s,"One")){ox=v->x;oy=v->y;}
+        if(!strcmp(s,"Beta")){bx=v->x;by=v->y;}
+        if(!strcmp(s,"Two")){tx=v->x;ty=v->y;}
+    }
+    CHECK(ax>=0 && ox>ax && ay==oy && bx==ax && tx==ox && by==ty && by>ay);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -349,6 +366,7 @@ int main(void) {
     CHECK(!sizing_alignment());
     CHECK(!embedded_and_large_css());
     CHECK(!anchors());
+    CHECK(!html_tables());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");
