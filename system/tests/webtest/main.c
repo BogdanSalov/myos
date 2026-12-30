@@ -174,6 +174,31 @@ static int boxes(void) {
     CHECK(dx>=0 && ex>dx && dy==ey);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int sizing_alignment(void) {
+    char html[]="<div style='max-width:100px;margin-left:auto;margin-right:auto;text-align:center'>"
+        "Centered</div><p style='text-align:right'>Right</p>"
+        "<div style='display:flex;flex-direction:column;gap:9px'><div>First</div><div>Second</div></div>"
+        "<img src='/pixel.bmp' width='60' height='40' style='width:30px;height:auto' alt='Sized'>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    fixture_t f={0};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse_resources(&r,fixture,&f,&p));
+    CHECK(!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count>=4 && l.boxes[0].x==50 && l.boxes[0].w==100);
+    int centered=0,right=0,first=-1,second=-1,sized=0;
+    for(size_t i=0;i<l.count;i++) {
+        web_line_t *v=&l.lines[i];const char *s=p.blocks[v->block].text;
+        if(!strcmp(s,"Centered"))centered=v->x==96;
+        if(!strcmp(s,"Right"))right=v->x==195;
+        if(!strcmp(s,"First"))first=v->y+v->h;
+        if(!strcmp(s,"Second"))second=v->y;
+        if(!strcmp(s,"Sized"))sized=v->w==30 && v->h==30;
+    }
+    CHECK(centered && right && first>=0 && second-first==9 && sized);
+    web_layout_free(&l);
+    CHECK(!web_layout(&p,80,measure,NULL,&l));
+    CHECK(l.boxes[0].w==80 && l.boxes[0].x==0);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -278,6 +303,7 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!event_loop());
     CHECK(!boxes());
+    CHECK(!sizing_alignment());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");

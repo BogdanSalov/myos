@@ -8,7 +8,7 @@
 enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID };
 typedef struct {
     uint32_t color,background;
-    int scale,display;
+    int scale,display,align;
     const char *href;
     void *event_node;
     web_box_style_t box;

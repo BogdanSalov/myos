@@ -53,10 +53,13 @@ int web_resource_allowed(const char *base,const char *url,web_resource_kind_t,in
 void web_session_prefetch(web_session_t *,const web_resource_request_t *,size_t,const int *cancel);
 int web_session_resource(web_session_t *,const char *base,const char *url,web_resource_kind_t,const int *cancel,web_response_t *);
 
+enum { WEB_ALIGN_LEFT, WEB_ALIGN_CENTER, WEB_ALIGN_RIGHT };
 enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID };
 typedef struct {
     int width,height,width_percent,margin[4],padding[4],border,border_box;
     int mode,columns,gap;
+    int max_width,max_width_percent,has_max_width;
+    unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
 enum { WEB_FORM_NONE, WEB_FORM_TEXT, WEB_FORM_SUBMIT, WEB_FORM_CHECKBOX, WEB_FORM_UNSUPPORTED };
@@ -71,6 +74,7 @@ typedef struct {
     uint32_t color;
     int scale;
     uint32_t background;
+    int align; /* inherited CSS text-align */
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;

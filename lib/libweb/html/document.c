@@ -135,7 +135,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -151,7 +151,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
         page->blocks=b; page->capacity=cap;
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
-        .color=style.color,.scale=style.scale,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node};
+        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node};
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -197,6 +197,18 @@ static int block(uintptr_t t) {
     default: return 0;
     }
 }
+/* HTML image dimensions are presentational hints; author CSS overrides them. */
+static int image_dimension(lxb_dom_node_t *node,const char *name) {
+    size_t len=0;
+    const char *s=attr(node,name,&len);
+    if(!s || !len || len>4) return 0;
+    int v=0;
+    for(size_t i=0;i<len;i++) {
+        if(s[i]<'0' || s[i]>'9') return 0;
+        v=v*10+s[i]-'0';
+    }
+    return v<=4096?v:0;
+}
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     flush(p);
     if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);
@@ -209,7 +221,7 @@ static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     if(!style.href && src) { style.href=src; style.color=0x1559a1; }
     web_block_t *b=append(p,alt,len,style);
     if(!b) { free(src); return; }
-    b->src=src;
+    b->src=src; b->box=style.box;
     if((p->load || p->session) && src && p->pixels<WEB_IMAGE_PIXELS) {
         web_response_t r;
         if(!resource(p,src,WEB_RESOURCE_IMAGE,&r)) {
@@ -240,6 +252,10 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
         char *href=NULL;
         if(tag==LXB_TAG_A && (href=url_attr(p,n,"href"))) { inner.href=href; inner.color=0x1559a1; }
+        if(tag==LXB_TAG_IMG) {
+            inner.box.width=image_dimension(n,"width");
+            inner.box.height=image_dimension(n,"height");
+        }
         web_cascade_apply(&p->cascade,n,&inner);
         if(inner.display==WEB_DISPLAY_NONE) { free(href); continue; }
         if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
@@ -264,12 +280,12 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.box.mode || inner.box.width || inner.box.height || inner.box.border ||
+        int boxed=inner.box.mode || inner.box.width || inner.box.height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
         size_t opening=SIZE_MAX;
-        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR) {
+        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR && tag!=LXB_TAG_IMG) {
             linebreak(p,gap?gap:1);
             web_block_t *b=append(p,"",0,inner);
             if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }

@@ -5,7 +5,7 @@
 #include <strings.h>
 #include <stdio.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, PROPERTIES };
 typedef struct {
     web_style_t *style;
     uint64_t rank[PROPERTIES];
@@ -44,7 +44,12 @@ static int rank_set(match_t *m,unsigned k,uint64_t rank) {
 static void edge(match_t *m,unsigned first,int *edges,unsigned i,
                  const lxb_css_value_length_percentage_t *v,uint64_t rank) {
     int n;
-    if(px(v,&n) && rank_set(m,first+i,rank)) edges[i]=n;
+    if(px(v,&n) && rank_set(m,first+i,rank)) {
+        edges[i]=n;
+        if(first==MARGIN) m->style->box.auto_margin &= ~(1u<<i);
+    } else if(first==MARGIN && v && v->type==LXB_CSS_VALUE_AUTO && rank_set(m,first+i,rank)) {
+        edges[i]=0; m->style->box.auto_margin |= 1u<<i;
+    }
 }
 /* Lexbor preserves unknown property declarations as custom values. */
 static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
@@ -82,8 +87,17 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
                 rank_set(m,WIDTH,rank)) { b->width=(int)d->u.width->u.percentage.num;b->width_percent=1; }
         else if(d->u.width && d->u.width->type==LXB_CSS_VALUE_AUTO && rank_set(m,WIDTH,rank)) {b->width=0;b->width_percent=0;}
         return 1;
+    case LXB_CSS_PROPERTY_MAX_WIDTH:
+        if(px(d->u.max_width,&n) && rank_set(m,MAX_WIDTH,rank)) {
+            b->max_width=n; b->max_width_percent=0; b->has_max_width=1;
+        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE__PERCENTAGE &&
+                  d->u.max_width->u.percentage.num>=0 && d->u.max_width->u.percentage.num<=100 && rank_set(m,MAX_WIDTH,rank)) {
+            b->max_width=(int)d->u.max_width->u.percentage.num; b->max_width_percent=1; b->has_max_width=1;
+        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE_NONE && rank_set(m,MAX_WIDTH,rank)) b->has_max_width=0;
+        return 1;
     case LXB_CSS_PROPERTY_HEIGHT:
         if(px(d->u.height,&n) && rank_set(m,HEIGHT,rank))b->height=n;
+        else if(d->u.height && d->u.height->type==LXB_CSS_VALUE_AUTO && rank_set(m,HEIGHT,rank))b->height=0;
         return 1;
     case LXB_CSS_PROPERTY_MARGIN:
         if(d->u.margin) {
@@ -156,6 +170,16 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             default: continue;
             }
             break;
+        case LXB_CSS_PROPERTY_TEXT_ALIGN:
+            k=ALIGN;
+            if(!d->u.text_align) continue;
+            switch(d->u.text_align->type) {
+            case LXB_CSS_TEXT_ALIGN_LEFT: case LXB_CSS_TEXT_ALIGN_START: v=WEB_ALIGN_LEFT; break;
+            case LXB_CSS_TEXT_ALIGN_CENTER: v=WEB_ALIGN_CENTER; break;
+            case LXB_CSS_TEXT_ALIGN_RIGHT: case LXB_CSS_TEXT_ALIGN_END: v=WEB_ALIGN_RIGHT; break;
+            default: continue;
+            }
+            break;
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
@@ -174,6 +198,7 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         if(k==COLOR) m->style->color=v;
         else if(k==BACKGROUND) m->style->background=v;
         else if(k==SCALE) m->style->scale=(int)v;
+        else if(k==ALIGN) m->style->align=(int)v;
         else m->style->display=(int)v;
     }
 }
