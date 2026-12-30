@@ -24,4 +24,5 @@ int amd_gpuvm_map(amd_gpuvm_t *vm,uint64_t va,uint64_t dma,unsigned pages,unsign
 int amd_gpuvm_unmap(amd_gpuvm_t *vm,uint64_t va,unsigned pages);
 int amd_gpuvm_lookup(const amd_gpuvm_t *vm,uint64_t va,uint64_t *dma,unsigned *flags);
 int amd_gpuvm_root(const amd_gpuvm_t *vm,uint64_t *root);
+int amd_gpuvm_validate_range(const amd_gpuvm_t *vm,uint64_t va,uint64_t bytes,unsigned required);
 #endif

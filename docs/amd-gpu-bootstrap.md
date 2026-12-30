@@ -516,3 +516,18 @@ initialization or shader execution. RLC v2.2+ and MEC2 are not supported
 by this initial Lucienne path. The ordinary boot still has no TMR grant;
 actual firmware upload therefore remains gated. Reference: Linux v6.12
 amdgpu_ucode.h, amdgpu_ucode.c, amdgpu_psp.c and gfx_v9_0.c.
+
+## Compute command generation
+
+The internal GFX9 PM4 builder now emits RELEASE_MEM 64-bit completion
+fences, memory WAIT_REG_MEM, MEC INDIRECT_BUFFER with VMID and a typed
+wave64 compute dispatch. The compute builder programs shader base,
+register/LDS allocation, workgroup dimensions, user SGPRs, DISPATCH_DIRECT
+and completion fence. It requires a mapped executable shader span and
+writable fence span in the selected GPUVM; partial command generation is
+rejected before emission. The initial implementation has no scratch,
+trap handler, indirect dispatch or userspace-provided raw PM4. The caller
+must provide trusted compiled ISA and matching user SGPR ABI, and keep
+its mappings pinned. The shader itself is not validated by this encoder.
+No hardware queue publication is implemented by this change. Reference:
+Linux v6.12 soc15d.h, sid.h, gfx_v9_0.c and GC9 register masks.
