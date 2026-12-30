@@ -2,7 +2,7 @@
 #define CHECK(x) do {if(!(x))return __LINE__;}while(0)
 static pci_dev_t dev;
 static const amd_asic_t asic={.device=AMD_DEVICE_LUCIENNE};
-static uint32_t hdp[256],resp,param;
+static uint32_t hdp[256],resp,param,message;
 static unsigned writes,msgs,mode;
 static uint64_t now;
 uint64_t amd_now_ns(void){now+=1000000ULL;return now;}
@@ -12,6 +12,7 @@ int amd_soc15_read(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t *v){
     if(base==0xf20 && r<256){*v=hdp[r];return 0;}
     if(base!=AMD_SMU_SEG)return -1;
     if(r==AMD_SMU_RESP){*v=resp;return 0;}
+    if(r==AMD_SMU_MSG){*v=message;return 0;}
     if(r==AMD_SMU_PARAM){*v=param;return 0;}
     return -1;
 }
@@ -22,7 +23,7 @@ int amd_soc15_write(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t v){
     if(r==AMD_SMU_RESP){resp=v;return 0;}
     if(r==AMD_SMU_PARAM){param=v;return 0;}
     if(r!=AMD_SMU_MSG || (v!=2 && v!=3))return -1;
-    msgs++;
+    msgs++;message=v;
     if(mode==1)return 0;
     if(mode==2){resp=0xfe;return 0;}
     if(mode==3 && v==3){resp=0xfd;return 0;}
@@ -34,7 +35,7 @@ static void reset(amd_gpu_t *g){
     *g=(amd_gpu_t){.asic=&asic,.dev=&dev,.gmc={.valid=1,.fb_base=0x123400000ULL}};
     for(unsigned i=0;i<256;i++)hdp[i]=0;
     hdp[0x40]=0x1234000;hdp[0xd3]=1;
-    resp=1;param=writes=msgs=mode=0;now=0;
+    resp=1;param=message=writes=msgs=mode=0;now=0;
 }
 int main(void){
     amd_gpu_t g;
@@ -50,8 +51,12 @@ int main(void){
     CHECK(amd_smu_query_versions(&g)==AMD_HW_READY && msgs==2 && writes==6);
     CHECK(g.smu.fw_valid && g.smu.fw_version==0x12345678 && g.smu.if_valid && g.smu.if_version==12);
     CHECK(amd_smu_query_versions(&g)==AMD_HW_UNAVAILABLE && msgs==2);
-    reset(&g);resp=0;
+    reset(&g);resp=0;message=7;
     CHECK(amd_smu_query_versions(&g)==AMD_HW_BUSY && !writes);
+    reset(&g);resp=0;
+    CHECK(amd_smu_query_versions(&g)==AMD_HW_READY && msgs==2);
+    reset(&g);resp=0xfd;
+    CHECK(amd_smu_query_versions(&g)==AMD_HW_READY && msgs==2);
     reset(&g);mode=1;
     CHECK(amd_smu_query_versions(&g)==AMD_HW_TIMEOUT && g.smu.blocked && !g.smu.fw_valid);
     CHECK(amd_smu_query_versions(&g)==AMD_HW_UNAVAILABLE && msgs==1);

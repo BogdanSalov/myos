@@ -8,6 +8,8 @@
 #define AMD_SMU_RESP 0x29aU
 typedef struct {
     uint32_t response, fw_version, if_version;
+    uint32_t last_message, previous_message, previous_response;
+    unsigned sent;
     int valid, fw_valid, if_valid, attempted, blocked;
     uint32_t gfx_mhz, fabric_mhz, min_gfx_mhz, max_gfx_mhz, gfxoff_status;
     int clocks_valid, forced_awake;
