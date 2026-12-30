@@ -101,8 +101,7 @@ static int bus_set_dma(void *node, int on) {
 /* Restricted initial scope: PCIe endpoint, no multifunction siblings,
  * no requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities.
  * This is intended for trusted userspace drivers, not device assignment. */
-static int bus_domain_open(void *node, iommu_domain_t **out) {
-    pci_dev_t *d = node;
+int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
     *out = NULL;
     if(!iommu_translation_requested()) return 0;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
@@ -149,6 +148,10 @@ static int bus_domain_open(void *node, iommu_domain_t **out) {
     if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
     else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
     return err;
+}
+
+static int bus_domain_open(void *node, iommu_domain_t **out) {
+    return pci_iommu_attach(node,out);
 }
 
 static int bus_reset(void *node) {

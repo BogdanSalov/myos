@@ -109,6 +109,10 @@ void pci_irq_detach(pci_dev_t *d, uint8_t vector);
 // Bus mastering off and the requests on their way done. May sleep
 void pci_stop_dma(pci_dev_t *d);
 int pci_stop_dma_checked(pci_dev_t *d);
+/* Caller owns PCI function and has stopped its engine. On failure with a
+ * non-NULL domain, hardware state is uncertain and ownership must be retained. */
+struct iommu_domain;
+int pci_iommu_attach(pci_dev_t *d, struct iommu_domain **out);
 int pci_can_reset(pci_dev_t *d);
 int pci_reset_function(pci_dev_t *d);   // function level reset: 0 or -1. Sleeps
 

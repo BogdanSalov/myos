@@ -153,3 +153,16 @@ the IOVA allocator, excluded from ordinary unmap, and removed only after
 confirmed context detach. It never gains or releases a PMM reference. This
 is not a hostile-device isolation boundary. IVMD remains blocked at boot
 pending handling of its platform-wide exclusion and unity policies.
+
+## First translated kernel driver: NVMe
+
+`iommu=translate-nvme` opts into the experimental translated NVMe path.
+The controller is stopped and bus mastering disabled before attaching a
+compatible singleton PCI domain through the common PCI attach policy.
+Admin/I/O queues, Identify and per-slot data pages use coherent domain
+allocations; translated I/O uses bounded bounce pages, not physical PRPs.
+Incompatible devices retain direct DMA only when no context was published.
+An uncertain attach/setup retains the PCI function and all exposed pages.
+Recovery reuses the established mappings and checks domain health. The
+initial path trades throughput for correctness (one-page bounce transfers).
+Other kernel drivers are unchanged; default boot still uses direct DMA.

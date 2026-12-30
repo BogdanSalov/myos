@@ -13,6 +13,7 @@ static unsigned count;
 static unsigned reserved_blocks;
 static int translate_requested;
 static int reserved_requested;
+static int nvme_requested;
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
@@ -115,7 +116,8 @@ void iommu_init(void) {
     if(!strcmp(mode, "off"))
         return; /* no ownership of firmware configuration */
     reserved_requested = !strcmp(mode, "translate-rmrr");
-    translate_requested = !strcmp(mode, "translate") || reserved_requested;
+    nvme_requested = !strcmp(mode, "translate-nvme");
+    translate_requested = !strcmp(mode, "translate") || reserved_requested || nvme_requested;
     int enable = !strcmp(mode, "pt") || translate_requested;
     if(mode[0] && strcmp(mode, "probe") && !enable)
         printk(KERN_WARNING "iommu: unknown mode, probing only\n");
@@ -185,6 +187,7 @@ void iommu_start(void) {
  * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_reserved_requested(void) { return reserved_requested; }
+int iommu_nvme_requested(void) { return nvme_requested; }
 int iommu_translation_unit_available(unsigned index) {
     const iommu_unit_t *u = iommu_unit_get(index);
     if(!translate_requested || !u || u->state != IOMMU_PASSTHROUGH)
