@@ -69,10 +69,15 @@ int main(void){
     amd_gpu_t g;
     reset(&g);*reg(amd_hubs[1]->base,amd_hubs[1]->context0)=1;
     CHECK(amd_gart_activate(&g)==AMD_HW_BUSY && !writes && !g.gart.frozen);
+    CHECK(g.gart_blocker==AMD_GART_BLOCK_CONTEXT && g.gart_blocker_hub==1);
     reset(&g);
     CHECK(amd_gart_activate(&g)==AMD_HW_READY && g.gart_active && g.gart.frozen);
     CHECK(ctrl(0)==1 && ctrl(1)==1 && tlbs==4);
     CHECK(amd_gart_deactivate(&g)==AMD_HW_READY && !ctrl(0) && !ctrl(1) && !g.gart.frozen);
+    reset(&g);CHECK(amd_gart_check(&g)==AMD_HW_READY && !g.gart_active && !g.gart.frozen && tlbs==6);
+    CHECK(g.gart_check_restore==AMD_HW_READY && !ctrl(0) && !ctrl(1));
+    reset(&g);g.sdma_test.prepared=0;
+    CHECK(amd_gart_check(&g)==AMD_HW_UNAVAILABLE && g.gart_blocker==AMD_GART_BLOCK_RESOURCES && !writes);
     reset(&g);fail_at=9;
     CHECK(amd_gart_activate(&g)==AMD_HW_UNAVAILABLE && !g.gart_active && !g.gart.frozen);
     CHECK(!ctrl(0) && !ctrl(1));

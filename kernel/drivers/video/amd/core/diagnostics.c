@@ -101,6 +101,9 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "gart_active", gpu->gart_active);
     prop_flag(p, "gart_table_frozen", gpu->gart.frozen);
     prop_text(p, "gart_activation", "%s", amd_hw_status_name(gpu->gart_activation));
+    prop_text(p, "gart_blocker","%s",amd_gart_blocker_name(gpu->gart_blocker));
+    prop_number(p,"gart_blocker_hub",gpu->gart_blocker_hub);
+    prop_text(p,"gart_check_restore","%s",amd_hw_status_name(gpu->gart_check_restore));
     prop_flag(p, "ih_active", __atomic_load_n(&gpu->ih_hw.running, __ATOMIC_ACQUIRE));
     prop_number(p, "ih_msi_vector", gpu->ih_hw.vector);
     prop_number(p, "ih_interrupts", __atomic_load_n(&gpu->ih_hw.interrupts, __ATOMIC_RELAXED));

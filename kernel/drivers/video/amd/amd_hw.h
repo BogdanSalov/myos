@@ -29,6 +29,13 @@ typedef struct {
     int apertures_valid;
 } amd_hub_state_t;
 
+enum amd_gart_blocker {
+    AMD_GART_BLOCK_NONE, AMD_GART_BLOCK_RESOURCES, AMD_GART_BLOCK_PCI,
+    AMD_GART_BLOCK_IH, AMD_GART_BLOCK_SDMA, AMD_GART_BLOCK_CONTEXT,
+    AMD_GART_BLOCK_CACHE, AMD_GART_BLOCK_APERTURE, AMD_GART_BLOCK_SNAPSHOT,
+    AMD_GART_BLOCK_PROGRAM, AMD_GART_BLOCK_TLB, AMD_GART_BLOCK_RESTORE
+};
+const char *amd_gart_blocker_name(enum amd_gart_blocker b);
 typedef struct {
     uint32_t saved[7];
     unsigned touched;

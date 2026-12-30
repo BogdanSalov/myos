@@ -491,3 +491,12 @@ No indirect MMIO writes, register guessing, firmware reload or reset is
 performed. The Renoir MP0 segment (0x16000 DWORDs) and offsets agree
 with Linux v6.12 Renoir register definitions. The reported physical
 failure has not yet identified which register failed.
+
+`amdgpu_prepare=1 amdgpu_hw=gart-check` exercises the guarded VMID0
+activation on both hubs, then restores their original registers and
+invalidates the owned VMID0 before returning to the normal boot path.
+It does not submit commands or start PSP, IH or SDMA. It reports the
+first blocking condition and hub (0=GFXHUB, 1=MMHUB, 2=global), or the
+restore outcome. Unknown restore state quarantines the device and keeps
+DMA pages pinned. The check remains experimental on physical hardware;
+it tests register programming/restore, not actual GPU memory access.

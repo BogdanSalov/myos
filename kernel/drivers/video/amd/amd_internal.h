@@ -72,7 +72,9 @@ typedef struct {
     amd_gart_t gart;
     amd_gart_plan_t gart_plan;
     amd_gart_hub_t gart_hubs[AMD_HUB_COUNT];
-    enum amd_hw_status gart_activation;
+    enum amd_hw_status gart_activation, gart_check_restore;
+    enum amd_gart_blocker gart_blocker;
+    unsigned gart_blocker_hub; /* 0..1, or AMD_HUB_COUNT for global */
     int gart_active;
     amd_vm_t vm;
     amd_ih_t ih;
@@ -126,6 +128,7 @@ enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t 
 enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 enum amd_hw_status amd_gart_activate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *gpu);
+enum amd_hw_status amd_gart_check(amd_gpu_t *gpu);
 void amd_ih_hw_inspect(amd_gpu_t *gpu);
 int amd_ih_start(amd_gpu_t *gpu);
 void amd_ih_handle(amd_gpu_t *gpu);
