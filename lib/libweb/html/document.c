@@ -293,18 +293,6 @@ static void anchor(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     b->box_kind=3;
     b->break_before=0;
 }
-/* Native table fallback: a row is an equal-track grid of its cells.
- * Colspan/rowspan and intrinsic column sizing require a dedicated table layout. */
-static int table_columns(lxb_dom_node_t *row) {
-    int count=0;
-    unsigned visited=0;
-    for(lxb_dom_node_t *n=row->first_child;n && visited++<16384;n=n->next)
-        if(n->type==LXB_DOM_NODE_TYPE_ELEMENT &&
-           (n->local_name==LXB_TAG_TD || n->local_name==LXB_TAG_TH) &&
-           !lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6))
-            if(++count==64)break;
-    return count;
-}
 typedef struct {char *data;size_t used;} svg_buffer_t;
 static lxb_status_t svg_bytes(const lxb_char_t *data,size_t len,void *ctx) {
     svg_buffer_t *b=ctx;
@@ -343,6 +331,9 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
             for(unsigned side=0;side<4;side++)inner.box.padding[side]=2;
+            int cols=image_dimension(n,"colspan"),rows=image_dimension(n,"rowspan");
+            inner.box.colspan=cols>0 && cols<=64?(unsigned)cols:1;
+            inner.box.rowspan=rows>0 && rows<=512?(unsigned)rows:1;
         }
         char *href=NULL;
         if(tag==LXB_TAG_A && (href=url_attr(p,n,"href"))) { inner.href=href; inner.color=0x1559a1; }
@@ -357,9 +348,11 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
         else if(inner.display==WEB_DISPLAY_FLEX) {
             if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
-        } else if(tag==LXB_TAG_TR && inner.display==WEB_DISPLAY_DEFAULT) {
-            inner.box.mode=WEB_BOX_GRID; inner.box.columns=table_columns(n);
-        } else inner.box.mode=WEB_BOX_FLOW;
+        } else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_TABLE) inner.box.mode=WEB_BOX_TABLE;
+        else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_TR) inner.box.mode=WEB_BOX_TABLE_ROW;
+        else if(inner.display==WEB_DISPLAY_DEFAULT && (tag==LXB_TAG_THEAD || tag==LXB_TAG_TBODY || tag==LXB_TAG_TFOOT)) inner.box.mode=WEB_BOX_TABLE_GROUP;
+        else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_CAPTION) inner.box.mode=WEB_BOX_TABLE_CAPTION;
+        else inner.box.mode=WEB_BOX_FLOW;
         int gap=block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
         if(inner.display==WEB_DISPLAY_INLINE && tag!=LXB_TAG_BR) gap=0;

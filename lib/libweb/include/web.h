@@ -57,13 +57,14 @@ enum { WEB_ALIGN_LEFT, WEB_ALIGN_CENTER, WEB_ALIGN_RIGHT };
 enum { WEB_JUSTIFY_START, WEB_JUSTIFY_CENTER, WEB_JUSTIFY_END, WEB_JUSTIFY_BETWEEN, WEB_JUSTIFY_AROUND };
 enum { WEB_CROSS_START, WEB_CROSS_CENTER, WEB_CROSS_END, WEB_CROSS_STRETCH };
 enum { WEB_POSITION_STATIC, WEB_POSITION_RELATIVE, WEB_POSITION_ABSOLUTE };
-enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID };
+enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID, WEB_BOX_TABLE, WEB_BOX_TABLE_ROW, WEB_BOX_TABLE_GROUP, WEB_BOX_TABLE_CAPTION };
 typedef struct {
     int width,height,width_percent,margin[4],padding[4],border,border_box;
     int mode,columns,gap;
     int grow,shrink,shrink_set,justify,cross;
     int position,offset[4]; unsigned offsets;
     int radius;
+    unsigned colspan,rowspan;
     int max_width,max_width_percent,has_max_width;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;

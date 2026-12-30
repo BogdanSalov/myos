@@ -87,6 +87,7 @@ static void shift_range(web_layout_t *out,size_t first,size_t boxes,int dx,int d
     for(size_t i=first;i<out->count;i++){out->lines[i].x+=dx;out->lines[i].y+=dy;}
     for(size_t i=boxes;i<out->box_count;i++){out->boxes[i].x+=dx;out->boxes[i].y+=dy;}
 }
+static int layout_table(const web_page_t *,size_t,size_t,int,int,web_measure_t,void *,web_layout_t *,int,int,unsigned,int *);
 static int layout_box(const web_page_t *p,size_t start,size_t stop,int available,int zoom,
                       web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height,int flex_item) {
     if(depth>64){out->truncated=1;return 1;}
@@ -117,7 +118,10 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     int rc=add_box(out,(web_box_rect_t){x+ml,y+mt,outer,0,border,node->background,b->border_color,b->radius*zoom},&ri);
     if(rc)return rc;
     int used=0;
-    if(b->mode==WEB_BOX_FLEX_ROW) {
+    if(b->mode==WEB_BOX_TABLE) {
+        rc=layout_table(p,start+1,stop,content,zoom,measure,ctx,out,cx,cy,depth+1,&used);
+        if(rc)return rc;
+    } else if(b->mode==WEB_BOX_FLEX_ROW) {
         /* Bounded single-line flex sizing. Explicit widths are the basis;
          * unspecified items share the remaining space in the reader fallback. */
         typedef struct {size_t start,end,lf,bf;int basis,w,h,grow,shrink;} item_t;
@@ -234,6 +238,89 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     }
     *height=mt+total+mb;return 0;
 }
+
+/* One shared logical column grid across row groups.  Each spanning cell
+ * participates in row height constraints before coordinates are finalized.
+ * This is an equal-track table model, not CSS intrinsic table sizing. */
+typedef struct {size_t block,end;unsigned row,col,rs,cs;size_t lf,le,bf,be;int h;} table_cell_t;
+typedef struct {size_t start,end;int height;} table_row_t;
+static int layout_table(const web_page_t *p,size_t start,size_t stop,int width,int zoom,
+                        web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height) {
+    if(depth>64){out->truncated=1;return 1;}
+    size_t cap=stop-start;
+    table_row_t *rows=calloc(cap?cap:1,sizeof(*rows));
+    table_cell_t *cells=calloc(cap?cap:1,sizeof(*cells));
+    if(!rows||!cells){free(rows);free(cells);return -1;}
+    unsigned nr=0,nc=0,columns=0,until[64]={0};
+    int rc=0,caption=0;
+    for(size_t i=start;i<stop;){
+        const web_block_t *v=&p->blocks[i];
+        if(v->box_kind!=1){i++;continue;}
+        size_t end=item_end(p,i,stop);
+        if(end<=i+1){i++;continue;}
+        if(v->box.mode==WEB_BOX_TABLE_GROUP){i++;continue;}
+        if(v->box.mode==WEB_BOX_TABLE_CAPTION){
+            int h=0;rc=layout_box(p,i,end-1,width,zoom,measure,ctx,out,x,y+caption,depth+1,&h,0);
+            if(rc)goto done;
+            caption+=h;i=end;continue;
+        }
+        if(v->box.mode!=WEB_BOX_TABLE_ROW){i=end;continue;}
+        unsigned row=nr++;
+        rows[row]=(table_row_t){i,end,0};
+        unsigned col=0;
+        for(size_t j=i+1;j<end-1;){
+            size_t next=item_end(p,j,end-1);
+            const web_block_t *cell=&p->blocks[j];
+            if(cell->box_kind!=1 || !cell->box.colspan){j=next;continue;}
+            unsigned cs=cell->box.colspan,rs=cell->box.rowspan?cell->box.rowspan:1;
+            if(cs>64)cs=64;
+            while(col<64) {
+                while(col<64 && until[col]>row)col++;
+                if(col+cs>64)break;
+                unsigned k=0;while(k<cs && until[col+k]<=row)k++;
+                if(k==cs)break;
+                col+=k+1;
+            }
+            if(col+cs>64){out->truncated=1;break;}
+            for(unsigned k=0;k<cs;k++)until[col+k]=row+rs;
+            cells[nc++]=(table_cell_t){.block=j,.end=next-1,.row=row,.col=col,.cs=cs,.rs=rs};
+            col+=cs;if(col>columns)columns=col;
+            j=next;
+        }
+        i=end;
+    }
+    if(!columns){*height=caption;goto done;}
+    for(unsigned i=0;i<nc;i++){
+        table_cell_t *c=&cells[i];
+        int left=width*(int)c->col/(int)columns;
+        int right=width*(int)(c->col+c->cs)/(int)columns;
+        c->lf=out->count;c->bf=out->box_count;
+        rc=layout_box(p,c->block,c->end,maximum(1,right-left),zoom,measure,ctx,out,x+left,0,depth+1,&c->h,1);
+        c->le=out->count;c->be=out->box_count;
+        if(rc)goto done;
+        if(c->rs>nr-c->row)c->rs=nr-c->row;
+        if(c->rs==1)rows[c->row].height=maximum(rows[c->row].height,c->h);
+    }
+    for(unsigned i=0;i<nc;i++){
+        table_cell_t *c=&cells[i];if(c->rs<=1)continue;
+        int have=0;for(unsigned k=0;k<c->rs;k++)have+=rows[c->row+k].height;
+        int extra=maximum(0,c->h-have);
+        for(unsigned k=0;k<c->rs;k++)rows[c->row+k].height+=extra*(int)(k+1)/(int)c->rs-extra*(int)k/(int)c->rs;
+    }
+    int *offset=calloc(nr+1,sizeof(*offset));
+    if(!offset){rc=-1;goto done;}
+    for(unsigned i=0;i<nr;i++)offset[i+1]=offset[i]+rows[i].height;
+    for(unsigned i=0;i<nc;i++){
+        table_cell_t *c=&cells[i];int dy=y+caption+offset[c->row];
+        for(size_t j=c->lf;j<c->le;j++)out->lines[j].y+=dy;
+        for(size_t j=c->bf;j<c->be;j++)out->boxes[j].y+=dy;
+        if(c->bf<c->be)out->boxes[c->bf].h+=maximum(0,offset[c->row+c->rs]-offset[c->row]-c->h);
+    }
+    *height=caption+offset[nr];free(offset);
+done:
+    free(rows);free(cells);return rc;
+}
+
 static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,int zoom,
                         web_measure_t measure,void *ctx,web_layout_t *out,int ox,int oy,unsigned depth,int *height) {
     if(depth>128){out->truncated=1;return 1;}
