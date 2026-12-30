@@ -254,7 +254,8 @@ static int msi_prepare(msi_route_t *route,uint8_t apic,uint32_t *address,uint16_
     if(iommu_pci_route(d->segment,d->bus,d->dev,d->func,&r) ||
        r.requester!=r.alias || r.firmware_flags) return 0;
     int ir=iommu_vtd_ir_status(r.unit);
-    if(ir<=0) return 0; /* no published remappable MSI for this request */
+    if(ir<0) return -1; /* failed remapper: don't silently downgrade */
+    if(!ir) return 0; /* no published remappable MSI for this request */
     if(iommu_vtd_ir_alloc(r.unit,r.requester,route->vector,apic,
                          &route->ir_index,address,data)) return -1;
     route->remapped=1;
@@ -399,7 +400,7 @@ int pci_irq_attach(pci_dev_t *d, int index, uint8_t vector) {
 
 void pci_irq_detach(pci_dev_t *d,uint8_t vector) {
     uint64_t f=spin_lock_irqsave(&msi_lock);
-    int left=0, entry=-1;
+    int left=0, entry=-1, quarantine=0;
     uint16_t cap=0;
     for(int i=0;i<n_msi_routes;i++) {
         msi_route_t *r=&msi_routes[i];
@@ -410,8 +411,10 @@ void pci_irq_detach(pci_dev_t *d,uint8_t vector) {
             r->table[entry*4+3]=1;
             (void)r->table[entry*4+3]; /* confirm mask reached the device */
         } else W16(d,cap+2,R16(d,cap+2)&~1);
-        if(r->remapped && iommu_vtd_ir_release(r->ir_unit,r->ir_index))
+        if(r->remapped && iommu_vtd_ir_release(r->ir_unit,r->ir_index)) {
+            quarantine=1;
             printk(KERN_ERR "pci: interrupt remapping release failed for vector %u\n",(unsigned)vector);
+        }
         msi_routes[i--]=msi_routes[--n_msi_routes];
     }
     if(cap && !left) {
@@ -419,6 +422,8 @@ void pci_irq_detach(pci_dev_t *d,uint8_t vector) {
         W16(d,cap+2,entry>=0?ctl&~(1<<15):ctl&~1);
     }
     spin_unlock_irqrestore(&msi_lock,f);
+    /* APIC lock precedes msi_lock in affinity changes. */
+    if(quarantine) irq_quarantine_vector(vector);
 }
 
 /* ------------------------------------------------------------------------- */

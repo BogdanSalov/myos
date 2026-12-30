@@ -38,6 +38,7 @@ void irq_enable_isa(int irq);
 uint8_t irq_alloc_vector();
 // Gives it back: the device must not send it any more (one still on its way may arrive)
 void irq_free_vector(uint8_t vector);
+void irq_quarantine_vector(uint8_t vector); /* failed remapping invalidation */
 int irq_is_hardware(uint64_t vector);
 /*
  * Which CPU takes a device interrupt. Until irq_balance (after the scheduler

@@ -197,6 +197,7 @@ sudo kernel-install add-all
 | `nosmp`, `maxcpus=N`, `noirqbalance` | кількість процесорів; усі переривання пристроїв на першому |
 | `clocksource=tsc`, `hpet`, `pmtimer`; `timer=deadline`, `oneshot` | джерело часу й таймер подій |
 | `iommu=probe`, `off`, `pt`, `translate` | виявлення IOMMU (типово), пропуск або експериментальний Intel VT-d / AMD-Vi pass-through або експериментальна IOVA-трансляція сумісних користувацьких PCIe-драйверів |
+| `iommu=translate-ir` | експериментальне Intel VT-d перенаправлення MSI/MSI-X у режимі xAPIC; сумісні переривання IOAPIC/HPET залишаються прямими |
 | `x2apic`, `nox2apic`, `nowatchdog` | режим локального APIC; без NMI watchdog |
 | `nousb`, `usbhid=boot` | без USB; простий протокол для мишей, що поводяться дивно |
 | `userdrv=8086:10d3[,…]` | лишити пристрої PCI драйверам у просторі користувача |

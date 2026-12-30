@@ -208,3 +208,8 @@ source before retiring its handle. Unrouted/aliased devices retain the
 compatibility format. Route exhaustion and active IR allocation failures
 are reported rather than silently enabling an untracked interrupt. MSI-X
 also validates the entire table against the BAR extent.
+
+If IRTE retirement cannot be confirmed, the APIC allocator quarantines the
+CPU vector as well as the hardware handle. Subsequent IRQ release cannot
+make that vector available to an unrelated driver. Affinity updates retain
+the existing APIC → PCI → QI lock order.
