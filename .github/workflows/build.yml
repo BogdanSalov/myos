@@ -9,6 +9,7 @@ on:
       - drivers/amd-vram-sdma
       - acpi/aml-interpreter
       - fix/aml-firmware-compat
+      - web/layout-sizing-alignment
   workflow_dispatch:
 
 permissions:

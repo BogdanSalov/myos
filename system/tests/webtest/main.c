@@ -259,6 +259,44 @@ static int html_tables(void) {
     CHECK(ax>=0 && ox>ax && ay==oy && bx==ax && tx==ox && by==ty && by>ay);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int modern_layout(void) {
+    char html[]="<style>:root{--accent:#123456} .sample{color:var(--accent)}"
+        "@media (max-width:600px){.sample{color:#abcdef}}"
+        ".sample:before{content:'Before '}.sample:after{content:' After'}"
+        ".decor{background:linear-gradient(to right,#123456,#fedcba);border-radius:4px;box-shadow:1px 2px 3px #666666}</style>"
+        "<p class='sample'>Content</p><div class='decor'>Paint</div>"
+        "<div style='display:flex'><div style='flex:1'>Left</div><div style='flex:2'>Right</div></div>"
+        "<div style='position:fixed;top:5px;left:2px'>Fixed</div>"
+        "<table><tr><td rowspan='2'>Span</td><td>One</td></tr><tr><td>Two</td></tr>"
+        "<tr><td colspan='2'>Wide</td></tr></table>"
+        "<svg width='20' height='10' viewBox='0 0 20 10'><rect width='20' height='10' fill='red'/></svg>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse_viewport(&r,NULL,NULL,0,800,&p));
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    int color=0,svg=0,fixed=0,one=-1,two=-1,before=0,after=0;
+    for(size_t i=0;i<p.count;i++) {
+        web_block_t *b=&p.blocks[i];
+        if(strstr(b->text,"Content"))color=b->color==0x123456;
+        if(strstr(b->text,"Before"))before=1;
+        if(strstr(b->text,"After"))after=1;
+        if(b->pixels.rgba && b->pixels.width==20 && b->pixels.height==10)svg=1;
+    }
+    for(size_t i=0;i<l.count;i++) {
+        web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"One"))one=f->x;
+        if(!strcmp(s,"Two"))two=f->x;
+        if(!strcmp(s,"Fixed"))fixed=f->position==WEB_POSITION_FIXED &&
+            web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,100)==5;
+    }
+    CHECK(color && before && after && svg && fixed && one>=0 && one==two);
+    web_layout_free(&l);
+    CHECK(web_page_viewport(&p,NULL,400)>0);
+    color=0;for(size_t i=0;i<p.count;i++)if(strstr(p.blocks[i].text,"Content"))color=p.blocks[i].color==0xabcdef;
+    CHECK(color);
+    web_page_free(&p);
+    return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -367,6 +405,7 @@ int main(void) {
     CHECK(!embedded_and_large_css());
     CHECK(!anchors());
     CHECK(!html_tables());
+    CHECK(!modern_layout());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale;
@@ -197,6 +197,15 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
            rank_set(m,GAP,rank))m->style->box.gap=n;
     }
 }
+static void flex_basis(match_t *m,const lxb_css_value_length_percentage_t *v,uint64_t rank) {
+    int n=0;web_box_style_t *b=&m->style->box;
+    if(!v)return;
+    if((px(v,&n)||(v->type==LXB_CSS_VALUE__NUMBER && v->u.length.num==0)) && rank_set(m,BASIS,rank)) {
+        b->basis=n;b->basis_percent=0;b->basis_set=1;
+    } else if(v->type==LXB_CSS_VALUE__PERCENTAGE && v->u.percentage.num>=0 && v->u.percentage.num<=100 && rank_set(m,BASIS,rank)) {
+        b->basis=(int)v->u.percentage.num;b->basis_percent=1;b->basis_set=1;
+    } else if(v->type==LXB_CSS_VALUE_AUTO && rank_set(m,BASIS,rank))b->basis_set=0;
+}
 static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
     web_box_style_t *b=&m->style->box;
     int n=0;
@@ -256,16 +265,28 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
     case LXB_CSS_PROPERTY_OPACITY:
-        if(d->u.opacity && rank_set(m,OPACITY,rank)) {
+        if(d->u.opacity && (d->u.opacity->type==LXB_CSS_VALUE__PERCENTAGE || d->u.opacity->type==LXB_CSS_VALUE__NUMBER) && rank_set(m,OPACITY,rank)) {
             double a=d->u.opacity->type==LXB_CSS_VALUE__PERCENTAGE?d->u.opacity->u.percentage.num/100.0:d->u.opacity->u.number.num;
             m->opacity=!(a>=0)?0:a>=1?255:(int)(a*255+0.5);
         } return 1;
+    case LXB_CSS_PROPERTY_FLEX_BASIS: flex_basis(m,d->u.flex_basis,rank);return 1;
+    case LXB_CSS_PROPERTY_FLEX: {
+        const lxb_css_property_flex_t *f=d->u.flex;
+        if(!f)return 1;
+        if(f->type!=LXB_CSS_VALUE__UNDEF && f->type!=LXB_CSS_FLEX_NONE)return 1;
+        if(rank_set(m,GROW,rank))b->grow=f->type==LXB_CSS_FLEX_NONE?0:f->grow.type==LXB_CSS_VALUE__NUMBER?(int)(f->grow.number.num>=0 && f->grow.number.num<=100?f->grow.number.num*100:0):100;
+        if(rank_set(m,SHRINK,rank)){b->shrink_set=1;b->shrink=f->type==LXB_CSS_FLEX_NONE?0:f->shrink.type==LXB_CSS_VALUE__NUMBER?(int)(f->shrink.number.num>=0 && f->shrink.number.num<=100?f->shrink.number.num*100:0):100;}
+        if(f->type==LXB_CSS_FLEX_NONE){if(rank_set(m,BASIS,rank))b->basis_set=0;}
+        else if(f->basis.type==LXB_CSS_VALUE__UNDEF){if(rank_set(m,BASIS,rank)){b->basis=0;b->basis_percent=1;b->basis_set=1;}}
+        else flex_basis(m,&f->basis,rank);
+        return 1;
+    }
     case LXB_CSS_PROPERTY_FLEX_GROW:
-        if(d->u.flex_grow && d->u.flex_grow->number.num>=0 && d->u.flex_grow->number.num<=100 && rank_set(m,GROW,rank))
+        if(d->u.flex_grow && d->u.flex_grow->type==LXB_CSS_VALUE__NUMBER && d->u.flex_grow->number.num>=0 && d->u.flex_grow->number.num<=100 && rank_set(m,GROW,rank))
             b->grow=(int)(d->u.flex_grow->number.num*100);
         return 1;
     case LXB_CSS_PROPERTY_FLEX_SHRINK:
-        if(d->u.flex_shrink && d->u.flex_shrink->number.num>=0 && d->u.flex_shrink->number.num<=100 && rank_set(m,SHRINK,rank)) {
+        if(d->u.flex_shrink && d->u.flex_shrink->type==LXB_CSS_VALUE__NUMBER && d->u.flex_shrink->number.num>=0 && d->u.flex_shrink->number.num<=100 && rank_set(m,SHRINK,rank)) {
             b->shrink=(int)(d->u.flex_shrink->number.num*100); b->shrink_set=1;
         }
         return 1;

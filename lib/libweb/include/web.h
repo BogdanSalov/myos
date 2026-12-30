@@ -62,6 +62,7 @@ typedef struct {
     int width,height,width_percent,margin[4],padding[4],border,border_box;
     int mode,columns,gap;
     int grow,shrink,shrink_set,justify,cross;
+    int basis,basis_percent,basis_set;
     int position,offset[4]; unsigned offsets;
     int radius;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;

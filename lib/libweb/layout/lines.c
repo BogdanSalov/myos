@@ -141,16 +141,17 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 if(!visible_item(&p->blocks[i]))continue;
                 const web_box_style_t *s=&p->blocks[i].box;
                 item_t *it=&items[n++];it->start=i;it->end=item_end(p,i,stop);
-                it->basis=s->width?(s->width_percent?content*s->width/100:s->width*zoom):0;
+                it->basis=s->basis_set?(s->basis_percent?content*s->basis/100:s->basis*zoom):
+                    s->width?(s->width_percent?content*s->width/100:s->width*zoom):0;
                 if(it->basis && !s->border_box && p->blocks[i].box_kind==1)
                     it->basis+=(s->padding[1]+s->padding[3]+2*s->border)*zoom;
-                if(!it->basis)autos++;
+                if(!it->basis && !s->basis_set)autos++;
                 sum+=it->basis;it->grow=s->grow;it->shrink=s->shrink_set?s->shrink:100;
             }
             int auto_basis=autos?maximum(1,(space-sum)/autos):0;
             sum=0;
             for(size_t i=0;i<n;i++){
-                item_t *it=&items[i];if(!it->basis)it->basis=auto_basis;
+                item_t *it=&items[i];if(!it->basis && !p->blocks[it->start].box.basis_set)it->basis=auto_basis;
                 it->w=it->basis;sum+=it->w;grows+=it->grow;shrinks+=(int64_t)it->shrink*it->basis;
             }
             int free_space=space-sum;
@@ -160,7 +161,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 if(free_space>0 && grows){weight+=it->grow;int64_t share=(int64_t)free_space*weight/grows;it->w+=(int)(share-previous);previous=share;}
                 else if(free_space<0 && shrinks){weight+=(int64_t)it->shrink*it->basis;int64_t share=(int64_t)free_space*weight/shrinks;it->w=maximum(1,it->w+(int)(share-previous));previous=share;}
             }
-            sum=0;for(size_t i=0;i<n;i++)sum+=items[i].w;
+            sum=0;for(size_t i=0;i<n;i++){items[i].w=maximum(1,items[i].w);sum+=items[i].w;}
             int extra=maximum(0,space-sum),left=0;
             if(b->justify==WEB_JUSTIFY_CENTER)left=extra/2;
             else if(b->justify==WEB_JUSTIFY_END)left=extra;
