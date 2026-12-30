@@ -31,8 +31,8 @@ struct iommu_domain {
 static mutex_t remap_lock = MUTEX_INIT;
 /* The minimum Intel legacy ND encoding supports 16 domain IDs.
  * IDs 0 and 1 are reserved for hardware and pass-through respectively. */
-static iommu_domain_t *owners[16];
-static int remapper_failed;
+static iommu_domain_t *owners[IOMMU_MAX_UNITS][16];
+static int remapper_failed[IOMMU_MAX_UNITS];
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 
@@ -47,15 +47,15 @@ void iommu_domain_quarantine(iommu_domain_t *d) {
         printk(KERN_ERR "iommu: domain quarantined; DMA pages remain pinned\n");
     }
 }
-int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned && (!d->bound || !__atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE)); }
+int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned && (!d->bound || !__atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE)); }
 
 static int sync_domain(iommu_domain_t *d) {
     if(!iommu_domain_healthy(d)) return -EIO;
     if(!d->bound) return 0;
     mutex_lock(&remap_lock);
-    int err = __atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE) ? -EIO : update(d, d->root, 0);
+    int err = __atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE) ? -EIO : update(d, d->root, 0);
     if(err) {
-        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
     }
     mutex_unlock(&remap_lock);
@@ -63,30 +63,30 @@ static int sync_domain(iommu_domain_t *d) {
 }
 
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
-    if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_available())
+    if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_unit_available(r->unit))
         return -EINVAL;
     const iommu_unit_t *u = iommu_unit_get(r->unit);
     if(!u || u->kind != d->kind || r->requester != r->alias)
         return -EINVAL;
     mutex_lock(&remap_lock);
-    if(__atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE)) {
+    if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE)) {
         mutex_unlock(&remap_lock); return -EIO;
     }
     unsigned did = 0;
     for(unsigned i = 2; i < 16; i++) {
-        if(owners[i] && owners[i]->route.requester == r->requester) {
+        if(owners[r->unit][i] && owners[r->unit][i]->route.requester == r->requester) {
             mutex_unlock(&remap_lock); return -EBUSY;
         }
-        if(!owners[i] && !did) did = i;
+        if(!owners[r->unit][i] && !did) did = i;
     }
     if(!did) { mutex_unlock(&remap_lock); return -ENOSPC; }
     d->route = *r;
     d->did = did;
     d->bound = 1;
-    owners[did] = d;
+    owners[r->unit][did] = d;
     int err = update(d, d->root, 1);
     if(err) {
-        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d); /* may have published root */
     }
     mutex_unlock(&remap_lock);
@@ -96,11 +96,11 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
 int iommu_domain_unbind(iommu_domain_t *d) {
     if(!d || d->poisoned || !d->bound || d->maps) return -EBUSY;
     mutex_lock(&remap_lock);
-    int err = __atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE) ? -EIO : update(d, 0, 1);
+    int err = __atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE) ? -EIO : update(d, 0, 1);
     if(err) {
-        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
-    } else { owners[d->did] = NULL; d->bound = 0; d->did = 0; }
+    } else { owners[d->route.unit][d->did] = NULL; d->bound = 0; d->did = 0; }
     mutex_unlock(&remap_lock);
     return err;
 }

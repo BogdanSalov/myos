@@ -46,7 +46,7 @@ static int dmar_scope(const uint8_t *p, unsigned n, const pci_dev_t *d) {
             return -EINVAL;
         if(i + 2 < n) {
             if((pci_config_read8(d->segment, bus, dev, fn, 0xe) & 0x7f) != 1)
-                return 0;
+                return -EINVAL;
             uint8_t next = pci_config_read8(d->segment, bus, dev, fn, 0x19);
             if(!next || next == bus)
                 return -EINVAL;
@@ -56,7 +56,7 @@ static int dmar_scope(const uint8_t *p, unsigned n, const pci_dev_t *d) {
     if(p[0] == 1)
         return d->bus == bus && d->dev == dev && d->func == fn;
     if((pci_config_read8(d->segment, bus, dev, fn, 0xe) & 0x7f) != 1)
-        return 0;
+        return -EINVAL;
     uint8_t sec = pci_config_read8(d->segment, bus, dev, fn, 0x19);
     uint8_t sub = pci_config_read8(d->segment, bus, dev, fn, 0x1a);
     return sec && sec <= sub && d->bus >= sec && d->bus <= sub;
@@ -193,4 +193,77 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
     *out = (iommu_route_t){.unit = (unsigned)selected, .requester = id,
                            .alias = selected_alias, .explicit_scope = best == 2};
     return 0;
+}
+
+/* Report applicable firmware memory descriptors. An error is not "no
+ * reservation": translated attachment must fail closed on malformed scope.
+ * This API deliberately does not grant access to a firmware physical range. */
+int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
+                       iommu_reserved_t *out, unsigned capacity) {
+    if((capacity && !out) || dev > 31 || fn > 7)
+        return -EINVAL;
+    const pci_dev_t *d = NULL;
+    for(int i = 0; i < pci_count(); i++) {
+        pci_dev_t *p = pci_get(i);
+        if(p->segment == segment && p->bus == bus && p->dev == dev && p->func == fn) {
+            d = p; break;
+        }
+    }
+    if(!d) return -ENOENT;
+    unsigned found = 0;
+    for(unsigned k = IOMMU_INTEL; k <= IOMMU_AMD; k++) {
+        acpi_table_t *t = acpi_find(k == IOMMU_INTEL ? "DMAR" : "IVRS");
+        if(!t) continue;
+        if(!t->checksum_ok || !t->data || t->length < 48) return -EINVAL;
+        for(unsigned off = 48; off < t->length;) {
+            const uint8_t *p = t->data + off;
+            if(t->length - off < 4) return -EINVAL;
+            unsigned type = k == IOMMU_INTEL ? u16(p) : p[0], len = u16(p + 2);
+            if(len < 4 || len > t->length - off) return -EINVAL;
+            off += len;
+            uint64_t base, last;
+            unsigned flags;
+            if(k == IOMMU_INTEL) {
+                if(type != 1) continue;
+                if(len < 32) return -EINVAL;
+                if(u16(p + 6) != segment) continue;
+                base = u64(p + 8); last = u64(p + 16);
+                if(base > last || (base & 4095) || (last & 4095) != 4095)
+                    return -EINVAL;
+                int match = 0;
+                for(unsigned s = 24; s < len;) {
+                    if(len - s < 6 || p[s+1] < 6 || p[s+1] > len - s)
+                        return -EINVAL;
+                    if(p[s] != 1 && p[s] != 2) return -ENOSYS;
+                    int r = dmar_scope(p + s, p[s+1], d);
+                    if(r < 0) return r;
+                    if(r) match = 1;
+                    s += p[s+1];
+                }
+                if(!match) continue;
+                flags = IOMMU_RESERVED_UNITY | IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE;
+            } else {
+                if(type < 0x20 || type > 0x22) continue;
+                if(len < 32) return -EINVAL;
+                /* IVMD has no PCI segment field. Treat it conservatively
+                 * as applying across segments, including requester aliases. */
+                uint16_t id = rid(d), first = u16(p+4), end = u16(p+6);
+                iommu_route_t r;
+                int known = !iommu_pci_route(segment,bus,dev,fn,&r);
+                if(type == 0x22 && first > end) return -EINVAL;
+                if(type == 0x21 && id != first && known && r.alias != first) continue;
+                if(type == 0x22 && (id < first || id > end) && known &&
+                   (r.alias < first || r.alias > end)) continue;
+                base = u64(p+16);
+                uint64_t size = u64(p+24);
+                if(!size || size-1 > ~0ULL-base) return -EINVAL;
+                last = base + size - 1;
+                flags = p[1] & 15; /* IVMD unity, IR, IW, exclusion */
+            }
+            if(found < capacity)
+                out[found] = (iommu_reserved_t){.base=base,.last=last,.flags=flags,.kind=k};
+            found++;
+        }
+    }
+    return (int)found;
 }

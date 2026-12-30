@@ -73,3 +73,16 @@ Each live domain has a distinct DID (2–15). A remapper-wide invalidation
 failure blocks further translated allocations and reclamation for all live
 domains. Intel primary fault registers and AMD event entries are polled
 and decoded; this is diagnostics, not automated fault recovery.
+
+## Multi-unit routing and firmware restrictions
+Intel legacy units may independently host up to fourteen live DIDs each.
+A failed unit no longer poisons mappings on other units. AMD remains restricted
+to one unit and no IVMD. RMRR and IVMD are enumerated per requester with an
+inclusive range and access flags; affected devices cannot enter translated
+mode until reserved-memory ownership/unity mapping is implemented. Unaffected
+Intel devices are no longer blocked by another device's RMRR.
+Boot-time conservative groups merge multifunction siblings, aliases, and
+endpoints behind a bridge without enabled ACS redirection. Missing ACS,
+unknown ancestry, firmware reservations, and ambiguous routing block translated
+attachment. Groups are not a complete isolation/security ABI; no hotplug or
+quirk support, no interrupt remapping, and no untrusted-device assignment.

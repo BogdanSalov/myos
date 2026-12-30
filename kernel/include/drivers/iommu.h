@@ -36,6 +36,33 @@ typedef struct iommu_route {
 int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                     iommu_route_t *out);
 
+/* Firmware memory constraints: last is inclusive. Return count, or -errno;
+ * count may exceed capacity. No PMM ownership is implied by a descriptor. */
+#define IOMMU_RESERVED_UNITY 1u
+#define IOMMU_RESERVED_READ 2u
+#define IOMMU_RESERVED_WRITE 4u
+#define IOMMU_RESERVED_EXCLUSION 8u
+typedef struct iommu_reserved {
+    uint64_t base, last;
+    unsigned flags, kind;
+} iommu_reserved_t;
+int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
+                       iommu_reserved_t *out, unsigned capacity);
+
+/* Conservative boot-time PCI groups (not an untrusted-device security ABI). */
+#define IOMMU_GROUP_NO_ROUTE 1u
+#define IOMMU_GROUP_ALIAS 2u
+#define IOMMU_GROUP_NO_ACS 4u
+#define IOMMU_GROUP_RESERVED 8u
+#define IOMMU_GROUP_UNKNOWN 16u
+typedef struct iommu_group_info {
+    unsigned id, members, flags;
+    iommu_route_t route;
+} iommu_group_info_t;
+void iommu_groups_init(void);
+int iommu_pci_group(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
+                    iommu_group_info_t *out);
+
 /* Domain API. Caller serializes operations, owns source PMM frames until
  * map returns, and quiesces the device before bind/unbind. */
 #define IOMMU_READ  1u /* device reads memory */
@@ -51,6 +78,7 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
 
 int iommu_translation_requested(void);
 int iommu_translation_available(void);
+int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);
 int iommu_domain_unbind(iommu_domain_t *d);
 int iommu_domain_healthy(const iommu_domain_t *d);

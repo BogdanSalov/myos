@@ -58,7 +58,7 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
 }
 
 /* Both tables have a 48-byte fixed header. Unknown blocks are skipped only
- * after validating their length. Scope payloads are not yet used for routing. */
+ * after validating their length. Requester and reserved scopes are resolved separately. */
 static int parse(const acpi_table_t *t, enum iommu_kind kind) {
     if(!t->checksum_ok || !t->data || t->length < 48)
         return -1;
@@ -118,7 +118,7 @@ void iommu_init(void) {
         return;
     }
     /* Do not replace platform-requested DMA protection with pass-through. */
-    if(enable && ((translate_requested && (count != 1 || reserved_blocks)) || (dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
+    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
                   (ivrs && (count != 1 || reserved_blocks || units[0].segment != 0 || (ivrs->data[36] & 2))))) {
         printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
         enable = 0;
@@ -133,6 +133,7 @@ void iommu_init(void) {
                u->kind == IOMMU_INTEL ? "VT-d" : "AMD-Vi", (unsigned)u->segment,
                u->base, (unsigned)u->requester, (unsigned)u->state, u->cap, u->ecap);
     }
+    iommu_groups_init();
     unsigned routed = 0;
     for(int i = 0; i < pci_count(); i++) {
         pci_dev_t *d = pci_get(i);
@@ -166,11 +167,20 @@ void iommu_start(void) {
         }
 }
 
-/* Strict bootstrap policy: one remapper, no firmware-reserved DMA ranges.
- * Scope resolution alone is NOT a security isolation group. */
+/* Intel units are independently owned. AMD remains restricted to a single
+ * unit without IVMD until full IVHD/IVMD platform policy is implemented. */
 int iommu_translation_requested(void) { return translate_requested; }
+int iommu_translation_unit_available(unsigned index) {
+    const iommu_unit_t *u = iommu_unit_get(index);
+    if(!translate_requested || !u || u->state != IOMMU_PASSTHROUGH)
+        return 0;
+    if(u->kind == IOMMU_INTEL)
+        return 1;
+    return count == 1 && !reserved_blocks && !amd_host_disabled &&
+           ((u->ecap >> 10) & 3) != 3;
+}
 int iommu_translation_available(void) {
-    return translate_requested && count == 1 && !reserved_blocks &&
-           units[0].state == IOMMU_PASSTHROUGH &&
-           (units[0].kind != IOMMU_AMD || (!amd_host_disabled && ((units[0].ecap >> 10) & 3) != 3));
+    for(unsigned i = 0; i < count; i++)
+        if(iommu_translation_unit_available(i)) return 1;
+    return 0;
 }
