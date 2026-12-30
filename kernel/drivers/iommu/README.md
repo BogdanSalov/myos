@@ -132,3 +132,11 @@ requires exact agreement with the disjoint allocatable RDR union when present.
 Legacy handoffs keep working but cannot provide firmware-memory evidence.
 IOMMU reserved-region validation can use this information; automatic unity
 mapping still needs requester-specific firmware authority and policy checks.
+
+The kernel now classifies each RMRR/IVMD range against boot evidence: 0
+unreported, 1 firmware-reserved/NVS, 2 runtime data, 3 conflict, 4 invalid.
+It rejects kernel low memory, allocatable RAM, framebuffer, TMR, loader
+reservations, MMIO, runtime code and unknown memory types. Driver-state
+properties report each checked range; groups record missing evidence or
+conflicts. A reserved classification is necessary but not sufficient for
+identity mapping; no firmware area is mapped automatically in this commit.

@@ -107,3 +107,40 @@ pub fn validate(b: &[u8]) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> [u8; HEADER+2*ENTRY] {
+        let mut b=[0u8;HEADER+2*ENTRY];
+        let size=b.len() as u32;
+        b[..24].copy_from_slice(&RecordHeader{type_id:TYPE,schema_major:1,schema_minor:0,
+            flags:0,record_size:size,instance_id:0x4d4d_0001}.encode().unwrap());
+        b[24..28].copy_from_slice(&2u32.to_le_bytes());
+        b[28..30].copy_from_slice(&(ENTRY as u16).to_le_bytes());
+        for i in 0..2 {
+            let p=&mut b[HEADER+i*ENTRY..HEADER+(i+1)*ENTRY];
+            p[..8].copy_from_slice(&((i as u64+1)*4096).to_le_bytes());
+            p[8..16].copy_from_slice(&4096u64.to_le_bytes());
+            p[24..28].copy_from_slice(&(if i==0 {7u32}else{10}).to_le_bytes());
+            p[28..30].copy_from_slice(&(if i==0 {1u16}else{2}).to_le_bytes());
+            p[32..34].copy_from_slice(&(if i==0 {1u16}else{0}).to_le_bytes());
+        }
+        b
+    }
+    #[test]
+    fn rejects_overlap_wrong_class_and_allocator_grants() {
+        let b=sample();
+        assert!(validate(&b));
+        let mut bad=b;
+        bad[HEADER+ENTRY..HEADER+ENTRY+8].copy_from_slice(&4096u64.to_le_bytes());
+        assert!(!validate(&bad));
+        let mut bad=b;
+        bad[HEADER+ENTRY+32]=1;
+        assert!(!validate(&bad));
+        let mut bad=b;
+        bad[HEADER+ENTRY+28]=1;
+        assert!(!validate(&bad));
+        assert!(!validate(&b[..b.len()-1]));
+    }
+}

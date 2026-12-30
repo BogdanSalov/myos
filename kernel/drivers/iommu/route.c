@@ -3,6 +3,7 @@
  * must be accounted for before granting access to an untrusted driver.
  */
 #include <drivers/iommu.h>
+#include <boot_info.h>
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
 #include <shared/errno.h>
@@ -267,8 +268,9 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                 last = base + size - 1;
                 flags = p[1] & 15; /* IVMD unity, IR, IW, exclusion */
             }
+            unsigned evidence=last==~0ULL?BOOT_DMA_INVALID:boot_memory_dma_evidence(base,last-base+1);
             if(found < capacity)
-                out[found] = (iommu_reserved_t){.base=base,.last=last,.flags=flags,.kind=k};
+                out[found] = (iommu_reserved_t){.base=base,.last=last,.flags=flags,.kind=k,.evidence=evidence};
             found++;
         }
     }

@@ -2,6 +2,7 @@
  * ACS support AND enablement are required; never enable ACS behind a live
  * driver's back. No quirk overrides, hotplug, ARI or peer-to-peer exceptions. */
 #include <drivers/iommu.h>
+#include <boot_info.h>
 #include <drivers/pci.h>
 #include <drivers/acpi.h>
 #include <shared/errno.h>
@@ -85,9 +86,20 @@ void iommu_groups_init(void) {
             if(irq>0 || alias_irq>0) e->flags|=IOMMU_GROUP_FW_POLICY;
             if(irq<0 || alias_irq<0) e->flags|=IOMMU_GROUP_UNKNOWN;
         }
-        int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,NULL,0);
-        if(reserved>0) e->flags|=IOMMU_GROUP_RESERVED;
-        else if(reserved<0) e->flags|=IOMMU_GROUP_UNKNOWN;
+        iommu_reserved_t regions[16];
+        int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,regions,16);
+        if(reserved>0) {
+            e->flags|=IOMMU_GROUP_RESERVED;
+            if(reserved>16) e->flags|=IOMMU_GROUP_MEMORY_UNVERIFIED;
+            for(int n=0;n<reserved && n<16;n++) {
+                if(regions[n].evidence==BOOT_DMA_CONFLICT || regions[n].evidence==BOOT_DMA_INVALID) {
+                    e->flags|=IOMMU_GROUP_MEMORY_CONFLICT;
+                    printk(KERN_WARNING "iommu: firmware DMA range conflicts with boot memory seg=%u rid=%04x base=0x%lx last=0x%lx\n",
+                           (unsigned)d->segment,(unsigned)e->route.requester,regions[n].base,regions[n].last);
+                } else if(regions[n].evidence!=BOOT_DMA_RESERVED)
+                    e->flags|=IOMMU_GROUP_MEMORY_UNVERIFIED;
+            }
+        } else if(reserved<0) e->flags|=IOMMU_GROUP_UNKNOWN;
         if(!d->ecam || !pci_find_cap(d,0x10) || ndev==PCI_MAX_DEVICES)
             e->flags|=IOMMU_GROUP_UNKNOWN;
         /* Walk actual parent links, not just the outer bridge's bus range. */

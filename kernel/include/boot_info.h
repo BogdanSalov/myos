@@ -62,6 +62,12 @@ boot_info_t *get_boot_info(void);
  * Gaps, legacy handoffs and arithmetic overflow fail closed. */
 int boot_memory_covers(uint64_t base, uint64_t size, uint32_t type,
                        uint16_t required_flags, uint16_t forbidden_flags);
+/* Classification of firmware DMA reservation evidence; not DMA authority. */
+enum boot_dma_memory {
+    BOOT_DMA_UNREPORTED, BOOT_DMA_RESERVED, BOOT_DMA_RUNTIME,
+    BOOT_DMA_CONFLICT, BOOT_DMA_INVALID
+};
+enum boot_dma_memory boot_memory_dma_evidence(uint64_t base, uint64_t size);
 
 /*
  * Value of "key=value" on the kernel command line into out (a "key" alone gives "").

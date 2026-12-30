@@ -144,6 +144,10 @@ int kmain(int ok) {
         *(volatile uint64_t *) 0x00007E0000000000ULL = 1;
     
     boot_info_print();
+    if(boot_info.has_memory_inventory)
+        printk(KERN_INFO "UBS: %u observed physical memory fragments\n",boot_info.memory_count);
+    else
+        printk(KERN_DEBUG "UBS: legacy handoff without memory inventory\n");
     
     boot_step("pmm_init (physical memory)");
     pmm_init(boot_info.ram, boot_info.ram_count);

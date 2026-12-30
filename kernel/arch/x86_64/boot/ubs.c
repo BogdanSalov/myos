@@ -1,6 +1,7 @@
 // UBS 1.0 CHP consumer for the bundled x86-64 UEFI producer.
 #include <boot_info.h>
 #include <shared/string.h>
+#include <arch/x86_64/memory_layout.h>
 
 enum {
     ROOT_SIZE = 72,
@@ -110,6 +111,42 @@ static int memory_covers(const boot_info_t *info,uint64_t base,uint64_t size,uin
 }
 int boot_memory_covers(uint64_t base,uint64_t size,uint32_t type,uint16_t required,uint16_t forbidden) {
     return memory_covers(get_boot_info(),base,size,type,required,forbidden);
+}
+static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m) {
+    return n && m && (a<=b ? b-a<n : a-b<m);
+}
+/* VT-d RMRR must be reserved or EFI runtime according to firmware. Runtime
+ * is reported separately, not automatically safe to map into a driver domain.
+ * NVS may also be nonallocatable, but is not by itself requester authority. */
+enum boot_dma_memory boot_memory_dma_evidence(uint64_t base,uint64_t size) {
+    const boot_info_t *b=get_boot_info();
+    if(!size || ((base|size)&4095) || size>~0ULL-base) return BOOT_DMA_INVALID;
+    if(overlaps(base,size,0,KERNEL_SPACE_END)) return BOOT_DMA_CONFLICT;
+    if(b->has_framebuffer && overlaps(base,size,b->fb_addr,(uint64_t)b->fb_pitch*b->fb_height))
+        return BOOT_DMA_CONFLICT;
+    if(b->gpu_tmr.valid && overlaps(base,size,b->gpu_tmr.physical,b->gpu_tmr.size))
+        return BOOT_DMA_CONFLICT;
+    for(uint32_t i=0;i<b->ram_count;i++)
+        if(overlaps(base,size,b->ram[i].base,b->ram[i].size)) return BOOT_DMA_CONFLICT;
+    if(!b->has_memory_inventory) return BOOT_DMA_UNREPORTED;
+    uint64_t end=base+size,at=base;
+    int runtime=0;
+    for(uint32_t i=0;i<b->memory_count && at<end;i++) {
+        const boot_memory_range_t *r=&b->memory[i];
+        uint64_t next=r->base+r->size;
+        if(next<=at) continue;
+        if(r->base>at) return BOOT_DMA_UNREPORTED;
+        if(r->flags || r->reservation) return BOOT_DMA_CONFLICT;
+        if(r->type==5 || r->type==6 || (r->attributes&(1ULL<<63))) {
+            /* Runtime code is not a suitable DMA buffer; record it as
+             * conflicting, even when the firmware sets EFI_MEMORY_RUNTIME. */
+            if(r->type!=6 && r->type!=0 && r->type!=10) return BOOT_DMA_CONFLICT;
+            runtime=1;
+        } else if(r->type!=0 && r->type!=10) return BOOT_DMA_CONFLICT;
+        at=next;
+    }
+    if(at<end) return BOOT_DMA_UNREPORTED;
+    return runtime?BOOT_DMA_RUNTIME:BOOT_DMA_RESERVED;
 }
 /* RDRs remain the only allocator ownership grants; require exact agreement
  * between the observational inventory and the union of allocatable RDRs. */

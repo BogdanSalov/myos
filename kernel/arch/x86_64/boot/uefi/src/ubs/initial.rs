@@ -25,6 +25,7 @@ pub enum InitialValidationError {
     Size,
     Chp(RootValidateError),
     UnsupportedArtifact,
+    InvalidMemoryObservation,
 }
 
 const EMPTY_COVERAGE: CoverageEntry = CoverageEntry {
@@ -139,10 +140,17 @@ impl<'a> InitialValidationScratch<'a> {
 
         let mut epd = None;
         let mut resource_count = 0;
+        let mut memory_observed = false;
         for record in self.views[..count].iter().flatten() {
             match record.type_id {
                 2 => epd = Some(record.record),
                 5 => resource_count += 1,
+                super::myos_memory::TYPE => {
+                    if memory_observed || !super::myos_memory::validate(record.record) {
+                        return Err(InitialValidationError::InvalidMemoryObservation);
+                    }
+                    memory_observed = true;
+                }
                 // The initial kernel has no boot modules or retained ELF copy.
                 6 if record.record[96..98] != [0, 0] => {
                     return Err(InitialValidationError::UnsupportedArtifact);

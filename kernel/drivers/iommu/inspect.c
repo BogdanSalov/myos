@@ -1,10 +1,17 @@
 /* Existing driver-state interface; no extra syscall or userspace ABI. */
 #include <drivers/iommu.h>
+#include <boot_info.h>
 #include <drivers/pci.h>
 #include <proc/props.h>
 #include <shared/string.h>
 
 void iommu_inspect(info_buf_t *b) {
+    if(iommu_unit_count()) {
+        props_t p={.b=b};
+        snprintf(p.device,sizeof(p.device),"iommu/boot");
+        prop_flag(&p,"memory inventory",get_boot_info()->has_memory_inventory);
+        prop_number(&p,"memory fragments",get_boot_info()->memory_count);
+    }
     for(unsigned i=0; i<iommu_unit_count(); i++) {
         const iommu_unit_t *u=iommu_unit_get(i);
         props_t p={.b=b};
@@ -62,6 +69,19 @@ void iommu_inspect(info_buf_t *b) {
             prop_hex(&p,"requester",g.route.requester);
             prop_hex(&p,"alias",g.route.alias);
             prop_hex(&p,"firmware flags",g.route.firmware_flags);
+        }
+        if(g.flags & IOMMU_GROUP_RESERVED) {
+            iommu_reserved_t r[16];
+            int n=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,r,16);
+            if(n<0) continue;
+            prop_number(&p,"reserved regions",n);
+            for(int j=0;j<n && j<16;j++) {
+                prop_part(&p,"iommu/rm%u",(unsigned)j);
+                prop_hex(&p,"base",r[j].base);
+                prop_hex(&p,"last",r[j].last);
+                prop_hex(&p,"flags",r[j].flags);
+                prop_number(&p,"memory evidence",r[j].evidence);
+            }
         }
     }
 }

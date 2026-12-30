@@ -63,6 +63,7 @@ int iommu_irq_requester_reserved(uint16_t segment, uint16_t requester);
 typedef struct iommu_reserved {
     uint64_t base, last;
     unsigned flags, kind;
+    unsigned evidence; /* enum boot_dma_memory, no implicit mapping grant */
 } iommu_reserved_t;
 int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                        iommu_reserved_t *out, unsigned capacity);
@@ -74,6 +75,8 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_GROUP_RESERVED 8u
 #define IOMMU_GROUP_UNKNOWN 16u
 #define IOMMU_GROUP_FW_POLICY 32u
+#define IOMMU_GROUP_MEMORY_CONFLICT 64u
+#define IOMMU_GROUP_MEMORY_UNVERIFIED 128u
 typedef struct iommu_group_info {
     unsigned id, members, flags;
     iommu_route_t route;
