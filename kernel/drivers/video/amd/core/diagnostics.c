@@ -57,6 +57,15 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_hex(p,"smu_mailbox_response",gpu->smu.response);
     prop_text(p,"smu_query_result","%s",amd_hw_status_name(gpu->smu.result));
     prop_flag(p,"smu_mailbox_blocked",gpu->smu.blocked);
+    prop_flag(p,"smu_forced_awake",gpu->smu.forced_awake);
+    if(gpu->smu.clocks_valid){
+        prop_number(p,"smu_gfx_mhz",gpu->smu.gfx_mhz);
+        prop_number(p,"smu_fabric_mhz",gpu->smu.fabric_mhz);
+        prop_number(p,"smu_min_gfx_mhz",gpu->smu.min_gfx_mhz);
+        prop_number(p,"smu_max_gfx_mhz",gpu->smu.max_gfx_mhz);
+    }
+    prop_number(p,"hdp_flushes",gpu->hdp.flushes);
+    prop_number(p,"hdp_invalidations",gpu->hdp.invalidations);
     if(gpu->smu.fw_valid)prop_hex(p,"smu_firmware_version",gpu->smu.fw_version);
     if(gpu->smu.if_valid)prop_number(p,"smu_driver_interface_version",gpu->smu.if_version);
     prop_flag(p, "gmc_layout_valid", gpu->gmc.valid);
@@ -110,6 +119,10 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p, "ih_vectors", __atomic_load_n(&gpu->ih_hw.vectors, __ATOMIC_RELAXED));
     prop_hex(p, "ih_last_source", __atomic_load_n(&gpu->ih_hw.last_source, __ATOMIC_RELAXED));
     prop_flag(p, "ih_fault", __atomic_load_n(&gpu->ih_hw.fault, __ATOMIC_ACQUIRE));
+    prop_number(p,"gpu_vm_faults",__atomic_load_n(&gpu->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE));
+    prop_hex(p,"gpu_vm_fault_address",__atomic_load_n(&gpu->ih_hw.vm_fault_address,__ATOMIC_RELAXED));
+    prop_hex(p,"gpu_vm_fault_info",__atomic_load_n(&gpu->ih_hw.vm_fault_info,__ATOMIC_RELAXED));
+    prop_number(p,"gpu_vm_fault_pasid",__atomic_load_n(&gpu->ih_hw.vm_fault_pasid,__ATOMIC_RELAXED));
     prop_flag(p, "ih_stop_register_verified", __atomic_load_n(&gpu->ih_hw.stop_confirmed, __ATOMIC_ACQUIRE));
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_firmware_mapped", gpu->psp_queue.fw_span!=0);

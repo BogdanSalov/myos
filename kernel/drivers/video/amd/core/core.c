@@ -119,9 +119,12 @@ void amd_gpu_firmware_init(void) {
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
     int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
+    int smu_clocks=0;
+    int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
+        if(strcmp(arg, "smu-clocks") == 0) smu_clocks = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
         if(strcmp(arg, "gfx-load") == 0) { gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
         if(strcmp(arg, "compute") == 0) { compute=1; gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
@@ -144,6 +147,16 @@ void amd_gpu_firmware_init(void) {
         if(smu_query && gpu->asic->device==AMD_DEVICE_LUCIENNE) {
             enum amd_hw_status r=amd_smu_query_versions(gpu);
             printk(KERN_INFO "amdgpu: SMU version query: %s\n",amd_hw_status_name(r));
+        }
+        if(smu_clocks && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_hw_status r=amd_smu_query_clocks(gpu);
+            printk(KERN_INFO "amdgpu: SMU clocks: %s GFX=%u FCLK=%u MHz\n",
+                   amd_hw_status_name(r),gpu->smu.gfx_mhz,gpu->smu.fabric_mhz);
+        }
+        if(force_awake && prepare && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_hw_status r=amd_smu_set_gfxoff(gpu,0);
+            printk(KERN_INFO "amdgpu: GFXOFF disallow: %s\n",amd_hw_status_name(r));
+            if(r!=AMD_HW_READY)continue;
         }
         if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);

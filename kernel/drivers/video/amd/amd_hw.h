@@ -49,6 +49,8 @@ typedef struct {
     uint8_t vector;
     uint32_t running, fault, interrupts, vectors, last_source;
     uint32_t programmed_control, stop_confirmed, handling;
+    uint64_t vm_fault_address;
+    uint32_t vm_fault_count, vm_fault_info, vm_fault_pasid;
     void *dummy_cpu;
     uint64_t dummy_dma;
     int start_attempted;

@@ -638,3 +638,13 @@ queue after each batch. It uses a distinct fence sequence per batch;
 a failed batch may leave earlier batches copied. The existing boot
 pattern check remains separate. TMR setup can be reissued after an
 acknowledged DESTROY_TMR; final teardown returns the local VRAM grant.
+
+IH now recognizes SOC15 VMC and UTCL2 source 0 faults, records the page
+address, VMID, PASID, write/retry flags and cumulative count without
+attempting ISR-side fault replay. HDP exposes direct NBIO flush and HDP
+read-cache invalidate for owned active VRAM access. SMU12 can query GFX
+and fabric clocks and their GFX bounds (smu-clocks); the explicit
+amdgpu_power=awake parameter disallows GFXOFF and waits for SMUIO state 2.
+It does not change clock/voltage limits, and does not assume the original
+firmware policy can be recovered from the instantaneous state. These
+interfaces are not a complete DPM, page fault recovery or display driver.

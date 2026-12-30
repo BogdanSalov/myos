@@ -138,8 +138,12 @@ int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t 
 int amd_memory_discover(amd_gpu_t *gpu);
 int amd_nbio_discover(amd_gpu_t *gpu);
 void amd_hdp_discover(amd_gpu_t *gpu);
+int amd_hdp_flush(amd_gpu_t *gpu);
+int amd_hdp_invalidate(amd_gpu_t *gpu);
 void amd_smu_discover(amd_gpu_t *gpu);
 enum amd_hw_status amd_smu_query_versions(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_query_clocks(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_set_gfxoff(amd_gpu_t *gpu,int allow);
 int amd_lifecycle_move(amd_gpu_t *gpu, enum amd_lifecycle next);
 void amd_quarantine(amd_gpu_t *gpu);
 const char *amd_lifecycle_name(enum amd_lifecycle state);
