@@ -1,22 +1,195 @@
-/* AMD-Vi read-only hardware probe. IVRS scopes, aliasing and DTE/command
- * queue ownership must be implemented before taking control of this unit. */
+/* AMD IOMMU legacy bootstrap. Only opt-in, all requesters bypass translation.
+ * AMD publication 48882, sections 2.2.2 and 2.4, MMIO register definitions.
+ */
 #include <drivers/iommu.h>
+#include <drivers/dma_mem.h>
+#include <arch/x86_64/clock.h>
 #include <mm/paging.h>
+#include <shared/string.h>
+#include <kmsg.h>
+#include <proc/spinlock.h>
 
-void iommu_amd_probe(iommu_unit_t *u) {
-    volatile uint8_t *r = vmm_map_mmio(u->base, PAGE_SIZE, 0);
-    if(!r) {
+#define DEV_BASE 0x0000
+#define CMD_BASE 0x0008
+#define EVT_BASE 0x0010
+#define CONTROL  0x0018
+#define EFR      0x0030
+#define CMD_HEAD 0x2000
+#define CMD_TAIL 0x2008
+#define EVT_HEAD 0x2010
+#define EVT_TAIL 0x2018
+#define STATUS   0x2020
+#define EN       (1ULL << 0)
+#define EVT_EN   (1ULL << 2)
+#define CMD_EN   (1ULL << 12)
+#define COHERENT (1ULL << 10)
+#define RUN_MASK ((1ULL << 3) | (1ULL << 4))
+#define RING_LEN PAGE_SIZE
+#define DTE_LEN  (65536u * 32u)
+#define RING_ENCODING (8ULL << 56)
+#define INV_ALL  (8u << 28)
+#define WAIT_CMD (1u << 28)
+#define IA       (1ULL << 6)
+
+typedef struct {
+    volatile uint8_t *regs;
+    void *table, *cmd, *evt, *sem;
+    dma_addr_t table_pa, cmd_pa, evt_pa, sem_pa;
+    uint32_t tail;
+    uint64_t seq;
+    int active;
+} amd_unit_t;
+
+static amd_unit_t instances[IOMMU_MAX_UNITS];
+static spinlock_t event_lock = SPINLOCK_INIT("iommu-events");
+
+static uint64_t read_reg(amd_unit_t *a, unsigned off) {
+    return *(volatile uint64_t *)(a->regs + off);
+}
+static void write_reg(amd_unit_t *a, unsigned off, uint64_t v) {
+    *(volatile uint64_t *)(a->regs + off) = v;
+}
+static int wait_status(amd_unit_t *a, uint64_t mask, uint64_t value) {
+    uint64_t start = clock_ns();
+    for(unsigned i = 0; i < 1000000; i++) {
+        if((read_reg(a, STATUS) & mask) == value)
+            return 0;
+        if(clock_ns() - start >= 100 * NSEC_PER_MSEC)
+            break;
+        asm volatile("pause");
+    }
+    return -1;
+}
+static int submit(amd_unit_t *a, const uint32_t words[4]) {
+    uint32_t next = (a->tail + 16) % RING_LEN;
+    uint64_t head = read_reg(a, CMD_HEAD);
+    if(head >= RING_LEN || (head & 15) || next == head)
+        return -1;
+    memcpy((uint8_t *)a->cmd + a->tail, words, 16);
+    dma_wmb();
+    a->tail = next;
+    write_reg(a, CMD_TAIL, next);
+    return 0;
+}
+static int invalidate_all(amd_unit_t *a) {
+    uint32_t inv[4] = {0, INV_ALL, 0, 0};
+    uint64_t seq = ++a->seq;
+    uint32_t wait[4] = {(uint32_t)a->sem_pa | 1u,
+        (uint32_t)(a->sem_pa >> 32) | WAIT_CMD,
+        (uint32_t)seq, (uint32_t)(seq >> 32)};
+    if(submit(a, inv) || submit(a, wait))
+        return -1;
+    uint64_t start = clock_ns();
+    for(unsigned i = 0; i < 1000000; i++) {
+        if(*(volatile uint64_t *)a->sem == seq) {
+            dma_rmb();
+            return 0;
+        }
+        if(clock_ns() - start >= 100 * NSEC_PER_MSEC)
+            break;
+        asm volatile("pause");
+    }
+    return -1;
+}
+
+static void free_unpublished(amd_unit_t *a) {
+    dma_free_coherent(a->table, DTE_LEN);
+    dma_free_coherent(a->cmd, RING_LEN);
+    dma_free_coherent(a->evt, RING_LEN);
+    dma_free_coherent(a->sem, PAGE_SIZE);
+    a->table = a->cmd = a->evt = a->sem = NULL;
+}
+
+void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
+    amd_unit_t *a = &instances[index];
+    a->regs = vmm_map_mmio(u->base, 3 * PAGE_SIZE, 0);
+    if(!a->regs) {
         u->state = IOMMU_FAILED;
         return;
     }
-    uint64_t control = *(volatile uint64_t *)(r + 0x18);
+    uint64_t control = read_reg(a, CONTROL);
     if(control == ~0ULL) {
         u->state = IOMMU_FAILED;
         return;
     }
-    u->cap = control; /* raw control snapshot, not an Intel-style CAP */
+    u->cap = control;
     if(u->type != 0x10)
-        u->ecap = *(volatile uint64_t *)(r + 0x30); /* extended features */
-    if(control & 1)
+        u->ecap = read_reg(a, EFR);
+    /* Never touch running firmware rings, or any unknown enabled facility. */
+    const uint64_t passive = (1ULL << 1) | (7ULL << 5) |
+        (15ULL << 8);
+    if((control & ~passive) || (read_reg(a, STATUS) & RUN_MASK)) {
         u->state = IOMMU_FIRMWARE_ACTIVE;
+        return;
+    }
+    if(!enable)
+        return;
+    if(u->type == 0x10 || !(u->ecap & IA) || !(control & COHERENT) ||
+       (u->ecap & (1ULL << 63))) {
+        /* Require explicit coherency and invalidate-all; no SNP takeover. */
+        u->state = IOMMU_UNSUPPORTED;
+        return;
+    }
+    a->table = dma_alloc_coherent(DTE_LEN, 0xffffffffULL, &a->table_pa);
+    a->cmd = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->cmd_pa);
+    a->evt = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->evt_pa);
+    a->sem = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &a->sem_pa);
+    if(!a->table || !a->cmd || !a->evt || !a->sem) {
+        free_unpublished(a);
+        u->state = IOMMU_FAILED;
+        return;
+    }
+    /* All-zero DTE: V=IV=0, no translation or interrupt remapping.
+     * Cover all 65536 requester IDs, including aliases not yet resolved. */
+    dma_wmb();
+    write_reg(a, DEV_BASE, a->table_pa | (DTE_LEN / PAGE_SIZE - 1));
+    write_reg(a, CMD_BASE, a->cmd_pa | RING_ENCODING);
+    write_reg(a, EVT_BASE, a->evt_pa | RING_ENCODING);
+    write_reg(a, CMD_HEAD, 0);
+    write_reg(a, CMD_TAIL, 0);
+    write_reg(a, EVT_HEAD, 0);
+    write_reg(a, EVT_TAIL, 0);
+    write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
+    write_reg(a, CONTROL, control | CMD_EN | EVT_EN | EN);
+    if(wait_status(a, RUN_MASK, RUN_MASK) || invalidate_all(a)) {
+        write_reg(a, CONTROL, control);
+        if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))
+            printk(KERN_ERR "iommu: AMD-Vi disable not confirmed at 0x%lx\n", u->base);
+        /* Published pages are never freed, even after a timeout. */
+        u->state = IOMMU_FAILED;
+        return;
+    }
+    a->active = 1;
+    u->state = IOMMU_PASSTHROUGH;
+}
+
+/* Thread context only. Bounded batch, raw event fields for all event types.
+ * Overflow is reported, not silently cleared while hardware is writing. */
+void iommu_amd_poll(void) {
+    uint64_t f = spin_lock_irqsave(&event_lock);
+    for(unsigned i = 0; i < IOMMU_MAX_UNITS; i++) {
+        amd_unit_t *a = &instances[i];
+        if(!a->active)
+            continue;
+        uint64_t head = read_reg(a, EVT_HEAD), tail = read_reg(a, EVT_TAIL);
+        if(head >= RING_LEN || tail >= RING_LEN || ((head | tail) & 15))
+            continue;
+        for(unsigned n = 0; head != tail && n < 16; n++) {
+            volatile uint32_t *p = (volatile uint32_t *)((uint8_t *)a->evt + head);
+            dma_rmb();
+            uint32_t w1 = p[1];
+            if(!(w1 >> 28))
+                break; /* hardware has not published the event yet */
+            uint32_t w0 = p[0], w2 = p[2], w3 = p[3];
+            p[0] = p[1] = p[2] = p[3] = 0;
+            head = (head + 16) % RING_LEN;
+            dma_wmb();
+            write_reg(a, EVT_HEAD, head);
+            printk(KERN_WARNING "iommu: AMD event unit=%u raw=%08x %08x %08x %08x\n",
+                   i, w0, w1, w2, w3);
+        }
+        if(read_reg(a, STATUS) & 1)
+            printk(KERN_WARNING "iommu: AMD event log overflow unit=%u\n", i);
+    }
+    spin_unlock_irqrestore(&event_lock, f);
 }

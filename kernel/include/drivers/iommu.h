@@ -22,6 +22,7 @@ typedef struct iommu_unit {
 } iommu_unit_t;
 
 void iommu_init(void);
+void iommu_poll_events(void);
 unsigned iommu_unit_count(void);
 const iommu_unit_t *iommu_unit_get(unsigned index);
 

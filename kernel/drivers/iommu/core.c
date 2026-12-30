@@ -10,7 +10,8 @@ static unsigned count;
 static unsigned reserved_blocks;
 
 void iommu_vtd_probe(iommu_unit_t *u, int enable);
-void iommu_amd_probe(iommu_unit_t *u);
+void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
+void iommu_amd_poll(void);
 
 static uint16_t le16(const uint8_t *p) {
     return (uint16_t)p[0] | (uint16_t)p[1] << 8;
@@ -109,7 +110,8 @@ void iommu_init(void) {
         return;
     }
     /* Do not replace platform-requested DMA protection with pass-through. */
-    if(enable && (!dmar || ivrs || (dmar->data[37] & 4))) {
+    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
+                  (ivrs && (count != 1 || reserved_blocks || units[0].segment != 0)))) {
         printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
         enable = 0;
     }
@@ -118,7 +120,7 @@ void iommu_init(void) {
         if(u->kind == IOMMU_INTEL)
             iommu_vtd_probe(u, enable);
         else
-            iommu_amd_probe(u);
+            iommu_amd_probe(u, i, enable);
         printk(KERN_INFO "iommu: %s seg=%u base=0x%lx rid=%04x state=%u cap=0x%lx ecap=0x%lx\n",
                u->kind == IOMMU_INTEL ? "VT-d" : "AMD-Vi", (unsigned)u->segment,
                u->base, (unsigned)u->requester, (unsigned)u->state, u->cap, u->ecap);
@@ -126,3 +128,5 @@ void iommu_init(void) {
     printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA isolation unavailable\n",
            count, reserved_blocks);
 }
+
+void iommu_poll_events(void) { iommu_amd_poll(); }
