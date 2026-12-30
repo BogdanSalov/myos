@@ -18,6 +18,7 @@ typedef struct iommu_unit {
     uint64_t base;
     uint16_t segment, requester; /* requester is the AMD IOMMU function, not a client */
     uint8_t type, flags;
+    uint8_t host_disabled;
     uint64_t cap, ecap;          /* Intel CAP/ECAP, AMD EFR if available */
 } iommu_unit_t;
 
@@ -33,6 +34,7 @@ typedef struct iommu_route {
     unsigned unit;
     uint16_t requester, alias;
     int explicit_scope;
+    uint8_t firmware_flags; /* IVHD device data settings, zero for DMAR */
 } iommu_route_t;
 int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                     iommu_route_t *out);
@@ -56,6 +58,7 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_GROUP_NO_ACS 4u
 #define IOMMU_GROUP_RESERVED 8u
 #define IOMMU_GROUP_UNKNOWN 16u
+#define IOMMU_GROUP_FW_POLICY 32u
 typedef struct iommu_group_info {
     unsigned id, members, flags;
     iommu_route_t route;

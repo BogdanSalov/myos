@@ -73,8 +73,14 @@ void iommu_groups_init(void) {
         if(!e->endpoint) continue;
         if(iommu_pci_route(d->segment,d->bus,d->dev,d->func,&e->route))
             e->flags|=IOMMU_GROUP_NO_ROUTE;
-        else if(e->route.alias!=e->route.requester)
-            e->flags|=IOMMU_GROUP_ALIAS;
+        else {
+            if(e->route.alias!=e->route.requester)
+                e->flags|=IOMMU_GROUP_ALIAS;
+            /* IVHD System Management or special interrupt policies require
+             * platform-specific handling. Do not erase these on attachment. */
+            if(e->route.firmware_flags)
+                e->flags|=IOMMU_GROUP_FW_POLICY;
+        }
         int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,NULL,0);
         if(reserved>0) e->flags|=IOMMU_GROUP_RESERVED;
         else if(reserved<0) e->flags|=IOMMU_GROUP_UNKNOWN;

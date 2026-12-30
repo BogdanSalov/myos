@@ -7,7 +7,7 @@ clock timeouts, and kernel logging. No new userspace ABI is introduced.
 - `iommu=probe` (default): inventory and read registers; no hardware writes.
 - `iommu=off`: skip the new subsystem; does not disable firmware hardware.
 - `iommu=pt`: experimental hardware pass-through on compatible Intel and AMD units.
-  AMD requires a single segment-zero IVHD unit, no IVMD, coherent firmware
+  AMD requires one IVHD unit per PCI segment, no IVMD, coherent firmware
   configuration, extended invalidate-all, and no active facilities or SNP.
   Firmware DMA protection opt-in is not overridden.
 
@@ -51,7 +51,7 @@ not live device translation; CPU pointers are used to free coherent memory.
 ## Experimental translated userspace DMA
 
 `iommu=translate` enables the compatible legacy remapper and permits up to fourteen live
-PCIe endpoint domains with distinct hardware IDs, on each compatible Intel unit, or on a single AMD unit without IVMD. All kernel drivers remain in direct/pass-through
+PCIe endpoint domains with distinct hardware IDs, on each compatible Intel unit, or on independent AMD PCI segments without IVMD. All kernel drivers remain in direct/pass-through
 mode. No firmware-owned remapper is taken over. The endpoint must be a simple
 single-function PCIe device with ECAM, no aliases and no ATS, PRI, PASID, ARI
 or SR-IOV capability. This is not a security boundary for hostile hardware or
@@ -74,8 +74,7 @@ and decoded; this is diagnostics, not automated fault recovery.
 
 ## Multi-unit routing and firmware restrictions
 Intel legacy units may independently host up to fourteen live DIDs each.
-A failed unit no longer poisons mappings on other units. AMD remains restricted
-to one unit and no IVMD. RMRR and IVMD are enumerated per requester with an
+A failed unit no longer poisons mappings on other units. AMD permits multiple units only when each belongs to a different PCI segment, with no IVMD. RMRR and IVMD are enumerated per requester with an
 inclusive range and access flags; affected devices cannot enter translated
 mode until reserved-memory ownership/unity mapping is implemented. Unaffected
 Intel devices are no longer blocked by another device's RMRR.
@@ -108,3 +107,11 @@ queue with uncertain state is not freed or replaced by register commands.
 This is the prerequisite for interrupt-entry-cache invalidation; interrupt
 remapping itself remains disabled. Register/descriptor layout follows Intel
 VT-d Architecture Specification, sections 6.5 and 11.4.
+
+AMD requester routing now retains IVHD device-data settings for select/all/range
+entries and aliases. Nonzero policy flags exclude the requester from translated
+attachment until special interrupt/System Management semantics are handled.
+HATDis is tracked per IVHD unit. Independently described PCI segments may own
+separate legacy DTE/command/event structures; multiple units in one segment
+remain disabled. Illegal command, command hardware error and IOTLB timeout
+events latch a command failure rather than continuing to issue commands.

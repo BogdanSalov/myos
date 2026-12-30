@@ -125,7 +125,7 @@ static int bus_domain_open(void *node, iommu_domain_t **out) {
     int err = iommu_pci_group(d->segment,d->bus,d->dev,d->func,&group);
     if(err || group.members != 1 || group.flags) return -ENOSYS;
     iommu_route_t r = group.route;
-    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias)
+    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags)
         return -ENOSYS;
     const iommu_unit_t *u = iommu_unit_get(r.unit);
     if(!u || (u->kind == IOMMU_AMD && u->requester == r.requester))

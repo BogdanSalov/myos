@@ -52,6 +52,7 @@ void iommu_inspect(info_buf_t *b) {
             prop_number(&p,"unit",g.route.unit);
             prop_hex(&p,"requester",g.route.requester);
             prop_hex(&p,"alias",g.route.alias);
+            prop_hex(&p,"firmware flags",g.route.firmware_flags);
         }
     }
 }

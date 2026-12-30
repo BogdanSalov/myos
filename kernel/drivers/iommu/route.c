@@ -79,11 +79,13 @@ static int intel_match(const uint8_t *p, unsigned len, const pci_dev_t *d) {
 
 /* Parse common IVHD requester entries, including aliases and ranges. Do not
  * guess the routing if an unknown variable-length descriptor is present. */
-static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alias) {
+static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alias, uint8_t *policy) {
     unsigned off = p[0] == 0x10 ? 24 : 40;
     int match = 0, range = 0, aliased = 0;
     uint16_t first = 0, target = 0;
     *alias = id;
+    *policy = 0;
+    uint8_t range_policy = 0;
     while(off < len) {
         uint8_t type = p[off];
         unsigned n = 4u << (type >> 6);
@@ -95,11 +97,13 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
         uint16_t dev = u16(e + 1);
         int hit = 0;
         uint16_t a = id;
+        uint8_t flags = e[3];
         switch(type) {
         case 0: case 0x40: case 0x48: /* padding, special device */
             break;
         case 1:
-            if(!match) match = 1;
+            if(!match) { match = 1; *policy = flags; }
+            else if(match == 1 && *policy != flags) return -EINVAL;
             break;
         case 2: case 0x46:
             hit = id == dev;
@@ -110,7 +114,7 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
             break;
         case 3: case 0x43: case 0x47:
             if(range) return -EINVAL;
-            range = 1; first = dev;
+            range = 1; first = dev; range_policy = flags;
             aliased = type == 0x43;
             target = aliased ? u16(e + 5) : 0;
             break;
@@ -118,15 +122,16 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
             if(!range || dev < first) return -EINVAL;
             hit = id >= first && id <= dev;
             if(aliased) a = target;
+            flags = range_policy;
             range = 0;
             break;
         default:
             return -ENOSYS;
         }
         if(hit) {
-            if(match == 2 && *alias != a)
+            if(match == 2 && (*alias != a || *policy != flags))
                 return -EINVAL;
-            match = 2; *alias = a;
+            match = 2; *alias = a; *policy = flags;
         }
         off += n;
     }
@@ -151,6 +156,7 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
         return -ENOENT;
     int best = 0, selected = -1, ambiguous = 0;
     uint16_t id = rid(d), selected_alias = id;
+    uint8_t selected_policy = 0;
     for(unsigned k = IOMMU_INTEL; k <= IOMMU_AMD; k++) {
         acpi_table_t *t = acpi_find(k == IOMMU_INTEL ? "DMAR" : "IVRS");
         if(!t || !t->checksum_ok || !t->data || t->length < 48)
@@ -175,14 +181,15 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
             if(index < 0)
                 continue; /* alternative IVHD version */
             uint16_t alias = id;
+            uint8_t policy = 0;
             int match = k == IOMMU_INTEL ? intel_match(p, len, d) :
-                                           amd_match(p, len, id, &alias);
+                                           amd_match(p, len, id, &alias, &policy);
             if(match < 0)
                 return match;
             if(match > best) {
-                best = match; selected = index; selected_alias = alias; ambiguous = 0;
+                best = match; selected = index; selected_alias = alias; selected_policy = policy; ambiguous = 0;
             } else if(match && match == best &&
-                      (index != selected || alias != selected_alias))
+                      (index != selected || alias != selected_alias || policy != selected_policy))
                 ambiguous = 1;
         }
     }
@@ -191,7 +198,7 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
     if(selected < 0)
         return -ENOENT;
     *out = (iommu_route_t){.unit = (unsigned)selected, .requester = id,
-                           .alias = selected_alias, .explicit_scope = best == 2};
+                           .alias = selected_alias, .explicit_scope = best == 2, .firmware_flags = selected_policy};
     return 0;
 }
 

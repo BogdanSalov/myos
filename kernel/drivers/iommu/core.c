@@ -12,7 +12,6 @@ static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
 static unsigned reserved_blocks;
 static int translate_requested;
-static int amd_host_disabled;
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
@@ -31,7 +30,7 @@ static uint64_t le64(const uint8_t *p) {
 
 /* Coalesce alternative IVHD descriptions of the same IOMMU. */
 static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
-               uint16_t rid, uint8_t type, uint8_t flags) {
+               uint16_t rid, uint8_t type, uint8_t flags, uint8_t host_disabled) {
     if(!base || (base & 4095) || base >= (1ULL << 52))
         return -1;
     for(unsigned i = 0; i < count; i++) {
@@ -45,6 +44,7 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
         if(type > u->type) {
             u->type = type;
             u->flags = flags;
+            u->host_disabled = host_disabled;
         }
         return 0;
     }
@@ -52,7 +52,7 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
         return -1;
     units[count++] = (iommu_unit_t){
         .kind = kind, .base = base, .segment = seg, .requester = rid,
-        .type = type, .flags = flags
+        .type = type, .flags = flags, .host_disabled = host_disabled
     };
     return 0;
 }
@@ -72,7 +72,7 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             return -1;
         if(kind == IOMMU_INTEL) {
             if(type == 0) { /* DRHD */
-                if(len < 16 || add(kind, le64(p + 8), le16(p + 6), 0, 0, p[4]))
+                if(len < 16 || add(kind, le64(p + 8), le16(p + 6), 0, 0, p[4], 0))
                     return -1;
             } else if(type == 1) { /* RMRR */
                 if(len < 24 || le64(p + 8) > le64(p + 16))
@@ -81,9 +81,8 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             }
         } else if(type == 0x10 || type == 0x11 || type == 0x40) {
             if(len < (type == 0x10 ? 24u : 40u) ||
-               add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1]))
+               add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1], type != 0x10 && (p[20] & 1)))
                 return -1;
-            if(type != 0x10 && (p[20] & 1)) amd_host_disabled = 1;
         } else if(type >= 0x20 && type <= 0x22) { /* IVMD */
             if(len < 32)
                 return -1;
@@ -96,6 +95,18 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
 
 unsigned iommu_unit_count(void) { return count; }
 const iommu_unit_t *iommu_unit_get(unsigned i) { return i < count ? &units[i] : NULL; }
+
+/* The legacy AMD backend owns a full DTE array per unit. Until a shared
+ * segment table and cross-unit invalidation exist, only enable AMD hardware
+ * when each segment is described by exactly one unit. */
+static int amd_segments_distinct(void) {
+    for(unsigned i=0;i<count;i++)
+        for(unsigned j=i+1;j<count;j++)
+            if(units[i].kind==IOMMU_AMD && units[j].kind==IOMMU_AMD &&
+               units[i].segment==units[j].segment)
+                return 0;
+    return 1;
+}
 
 void iommu_init(void) {
     char mode[16] = {0};
@@ -119,7 +130,7 @@ void iommu_init(void) {
     }
     /* Do not replace platform-requested DMA protection with pass-through. */
     if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
-                  (ivrs && (count != 1 || reserved_blocks || units[0].segment != 0 || (ivrs->data[36] & 2))))) {
+                  (ivrs && (!amd_segments_distinct() || reserved_blocks || (ivrs->data[36] & 2))))) {
         printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
         enable = 0;
     }
@@ -167,8 +178,8 @@ void iommu_start(void) {
         }
 }
 
-/* Intel units are independently owned. AMD remains restricted to a single
- * unit without IVMD until full IVHD/IVMD platform policy is implemented. */
+/* AMD supports independently described PCI segments, not shared segment
+ * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_translation_unit_available(unsigned index) {
     const iommu_unit_t *u = iommu_unit_get(index);
@@ -176,7 +187,7 @@ int iommu_translation_unit_available(unsigned index) {
         return 0;
     if(u->kind == IOMMU_INTEL)
         return 1;
-    return count == 1 && !reserved_blocks && !amd_host_disabled &&
+    return amd_segments_distinct() && !reserved_blocks && !u->host_disabled &&
            ((u->ecap >> 10) & 3) != 3;
 }
 int iommu_translation_available(void) {

@@ -41,6 +41,7 @@ typedef struct {
     uint32_t tail;
     uint64_t seq;
     int active, overflow_reported;
+    int command_failed;
 } amd_unit_t;
 
 static amd_unit_t instances[IOMMU_MAX_UNITS];
@@ -66,7 +67,8 @@ static int wait_status(amd_unit_t *a, uint64_t mask, uint64_t value) {
 static int submit(amd_unit_t *a, const uint32_t words[4]) {
     uint32_t next = (a->tail + 16) % RING_LEN;
     uint64_t head = read_reg(a, CMD_HEAD);
-    if(head >= RING_LEN || (head & 15) || next == head)
+    if(__atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE) ||
+       head >= RING_LEN || (head & 15) || next == head)
         return -1;
     memcpy((uint8_t *)a->cmd + a->tail, words, 16);
     dma_wmb();
@@ -83,6 +85,7 @@ static int complete(amd_unit_t *a) {
         return -1;
     uint64_t start = clock_ns();
     for(unsigned i = 0; i < 1000000; i++) {
+        if(__atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE)) break;
         if(*(volatile uint64_t *)a->sem == seq) {
             dma_rmb();
             return 0;
@@ -91,6 +94,7 @@ static int complete(amd_unit_t *a) {
             break;
         asm volatile("pause");
     }
+    __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
     return -1;
 }
 
@@ -137,7 +141,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     }
     if(!enable)
         return;
-    if(u->type == 0x10 || !(u->ecap & IA) || !(control & COHERENT) ||
+    if(u->type == 0x10 || u->host_disabled || !(u->ecap & IA) || !(control & COHERENT) ||
        (u->ecap & (1ULL << 63))) {
         /* Require explicit coherency and invalidate-all; no SNP takeover. */
         u->state = IOMMU_UNSUPPORTED;
@@ -198,7 +202,10 @@ void iommu_amd_poll(void) {
             head = (head + 16) % RING_LEN;
             dma_wmb();
             write_reg(a, EVT_HEAD, head);
-            iommu_fault_record(i, (uint16_t)w0, w1 >> 28, ((uint64_t)w3 << 32) | w2);
+            unsigned type = w1 >> 28;
+            if(type == 5 || type == 6 || type == 7)
+                __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
+            iommu_fault_record(i, (uint16_t)w0, type, ((uint64_t)w3 << 32) | w2);
             printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
                    i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
         }
@@ -216,8 +223,8 @@ void iommu_amd_poll(void) {
  * All modifications to a live requester require it to be quiescent. */
 int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change) {
     amd_unit_t *a = &instances[index];
-    if(!a->active)
-        return -ENOSYS;
+    if(!a->active || __atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE))
+        return -EIO;
     if(change) {
         volatile uint64_t *e = (volatile uint64_t *)a->table + (unsigned)rid * 4;
         e[0] = 0;
