@@ -80,6 +80,10 @@ void iommu_groups_init(void) {
              * platform-specific handling. Do not erase these on attachment. */
             if(e->route.firmware_flags)
                 e->flags|=IOMMU_GROUP_FW_POLICY;
+            int irq=iommu_irq_requester_reserved(d->segment,e->route.requester);
+            int alias_irq=iommu_irq_requester_reserved(d->segment,e->route.alias);
+            if(irq>0 || alias_irq>0) e->flags|=IOMMU_GROUP_FW_POLICY;
+            if(irq<0 || alias_irq<0) e->flags|=IOMMU_GROUP_UNKNOWN;
         }
         int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,NULL,0);
         if(reserved>0) e->flags|=IOMMU_GROUP_RESERVED;

@@ -36,6 +36,15 @@ void iommu_inspect(info_buf_t *b) {
             prop_hex(&p,"last address",s.last_address);
         }
     }
+    for(unsigned i=0;i<iommu_irq_source_count();i++) {
+        const iommu_irq_source_t *s=iommu_irq_source_get(i);
+        props_t p={.b=b};
+        snprintf(p.device,sizeof(p.device),"iommu/%u",s->unit);
+        prop_part(&p,"%s/%u",s->kind==IOMMU_IRQ_IOAPIC?"ioapic":"hpet",(unsigned)s->handle);
+        prop_hex(&p,"source id",s->requester);
+        prop_hex(&p,"segment",s->segment);
+        prop_hex(&p,"firmware flags",s->firmware_flags);
+    }
     for(int i=0; i<pci_count(); i++) {
         pci_dev_t *d=pci_get(i);
         iommu_group_info_t g;

@@ -115,3 +115,9 @@ HATDis is tracked per IVHD unit. Independently described PCI segments may own
 separate legacy DTE/command/event structures; multiple units in one segment
 remain disabled. Illegal command, command hardware error and IOTLB timeout
 events latch a command failure rather than continuing to issue commands.
+
+The interrupt-source inventory resolves DMAR IOAPIC/HPET device paths and
+IVHD special-device source IDs (including non-enumerated requesters). It
+rejects ambiguous handles and prevents ordinary DMA domains from taking over
+a known interrupt-source requester or alias. Source IDs appear in driver-state
+properties. This does not program IRTEs or change interrupt delivery.

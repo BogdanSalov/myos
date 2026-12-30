@@ -144,6 +144,7 @@ void iommu_init(void) {
                u->kind == IOMMU_INTEL ? "VT-d" : "AMD-Vi", (unsigned)u->segment,
                u->base, (unsigned)u->requester, (unsigned)u->state, u->cap, u->ecap);
     }
+    iommu_irq_sources_init();
     iommu_groups_init();
     unsigned routed = 0;
     for(int i = 0; i < pci_count(); i++) {

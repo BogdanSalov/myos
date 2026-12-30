@@ -17,7 +17,7 @@ static uint64_t u64(const uint8_t *p) {
     return v;
 }
 
-static int unit_index(enum iommu_kind kind, uint64_t base, uint16_t seg, unsigned type) {
+int iommu_route_unit_index(enum iommu_kind kind, uint64_t base, uint16_t seg, unsigned type) {
     for(unsigned i = 0; i < iommu_unit_count(); i++) {
         const iommu_unit_t *u = iommu_unit_get(i);
         if(u->kind == kind && u->base == base && u->segment == seg && u->type == type)
@@ -177,7 +177,7 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                 continue;
             if(seg != segment)
                 continue;
-            int index = unit_index((enum iommu_kind)k, u64(p + 8), seg, type);
+            int index = iommu_route_unit_index((enum iommu_kind)k, u64(p + 8), seg, type);
             if(index < 0)
                 continue; /* alternative IVHD version */
             uint16_t alias = id;

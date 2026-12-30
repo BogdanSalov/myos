@@ -39,6 +39,21 @@ typedef struct iommu_route {
 int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                     iommu_route_t *out);
 
+/* Interrupt sources that may not appear in the PCI enumeration. Firmware
+ * routing only: no interrupt remapping or interrupt delivery is enabled. */
+enum iommu_irq_source_kind { IOMMU_IRQ_IOAPIC = 1, IOMMU_IRQ_HPET = 2 };
+typedef struct iommu_irq_source {
+    unsigned unit;
+    uint16_t segment, requester;
+    uint8_t kind, handle, firmware_flags;
+} iommu_irq_source_t;
+void iommu_irq_sources_init(void);
+int iommu_irq_sources_valid(void);
+unsigned iommu_irq_source_count(void);
+const iommu_irq_source_t *iommu_irq_source_get(unsigned index);
+int iommu_irq_source_find(unsigned kind, unsigned handle, iommu_irq_source_t *out);
+int iommu_irq_requester_reserved(uint16_t segment, uint16_t requester);
+
 /* Firmware memory constraints: last is inclusive. Return count, or -errno;
  * count may exceed capacity. No PMM ownership is implied by a descriptor. */
 #define IOMMU_RESERVED_UNITY 1u
