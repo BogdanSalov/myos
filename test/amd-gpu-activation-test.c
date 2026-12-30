@@ -35,6 +35,8 @@ int amd_soc15_write(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t v){
     return ++writes==fail_at?-1:0;
 }
 int amd_pci_accessible(pci_dev_t *d){return d==&dev;}
+int pci_enable_busmaster(pci_dev_t *d){return d==&dev?0:-1;}
+int pci_disable_busmaster(pci_dev_t *d){return d==&dev?0:-1;}
 uint16_t pci_config_read16(uint16_t s,uint8_t b,uint8_t d,uint8_t f,uint16_t o){
     (void)s;(void)b;(void)d;(void)f;return o==4?6:0;
 }

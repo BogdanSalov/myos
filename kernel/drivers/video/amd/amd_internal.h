@@ -93,7 +93,7 @@ typedef struct {
     enum amd_hw_status gart_activation, gart_check_restore;
     enum amd_gart_blocker gart_blocker;
     unsigned gart_blocker_hub; /* 0..1, or AMD_HUB_COUNT for global */
-    int gart_active;
+    int gart_active, gart_native, gart_bme_owned;
     amd_gpuvm_binding_t client_vm;
     amd_vm_t vm;
     amd_ih_t ih;

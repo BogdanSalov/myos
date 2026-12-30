@@ -37,8 +37,8 @@ enum amd_gart_blocker {
 };
 const char *amd_gart_blocker_name(enum amd_gart_blocker b);
 typedef struct {
-    uint32_t saved[7];
-    unsigned touched;
+    uint32_t saved[7], extra[6];
+    unsigned touched, extra_mask;
     int enabled;
 } amd_gart_hub_t;
 

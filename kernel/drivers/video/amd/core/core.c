@@ -203,6 +203,7 @@ void amd_gpu_firmware_init(void) {
                     if(gart_start && r == 0 && (!(psp_load || tmr_setup) || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
+                        gpu->gart_native=psp_start;
                         gpu->gart_activation = gart_check ? amd_gart_check(gpu) : amd_gart_activate(gpu);
                         printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
                                amd_hw_status_name(gpu->gart_activation));

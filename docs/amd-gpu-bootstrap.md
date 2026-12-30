@@ -586,3 +586,12 @@ working GART and PSP, and valid signed firmware. No generic userspace
 submission, scheduler or graphics pipeline is exposed. Normal boot is
 unchanged. Reference: Linux v6.12 gfx_v9_0.c, amdgpu_amdkfd_gfx_v9.c,
 v9_structs.h and GC9 register definitions.
+
+The explicit PSP-backed modes now initialize the host TLB invalidation
+engine 17 address range on both hubs. If L1/L2 were disabled, they program
+non-translate-further GFX9 cache control before VMID0 activation. Native
+GART also enables PCI bus mastering after both domains are ready if
+firmware left BME disabled. These settings are saved for rollback before
+engine publication; framebuffer and aperture registers are not changed.
+The conservative gart-check mode remains unchanged. This does not
+configure an IOMMU or guarantee that firmware-owned clients are idle.
