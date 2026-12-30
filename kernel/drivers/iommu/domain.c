@@ -29,13 +29,19 @@ struct iommu_domain {
     int bound, poisoned;
     uint64_t reserved_pages;
     unsigned did;
+    struct iommu_domain *owner_next;
     iommu_route_t route;
 };
 
 static mutex_t remap_lock = MUTEX_INIT;
-/* The minimum Intel legacy ND encoding supports 16 domain IDs.
- * IDs 0 and 1 are reserved for hardware and pass-through respectively. */
-static iommu_domain_t *owners[IOMMU_MAX_UNITS][16];
+/* Allocate IDs from the actual hardware capacity, capped by the 16-bit
+ * legacy context format. Keep only live owners in memory. */
+static iommu_domain_t *owners[IOMMU_MAX_UNITS];
+static unsigned did_limit(const iommu_unit_t *u) {
+    if(u->kind==IOMMU_AMD) return 65536;
+    unsigned nd=u->cap&7;
+    return nd>=6?65536u:1u<<(4+2*nd);
+}
 static int remapper_failed[IOMMU_MAX_UNITS];
 static iommu_stats_t counters[IOMMU_MAX_UNITS];
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
@@ -84,18 +90,23 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE)) {
         mutex_unlock(&remap_lock); return -EIO;
     }
-    unsigned did = 0;
-    for(unsigned i = 2; i < 16; i++) {
-        if(owners[r->unit][i] && owners[r->unit][i]->route.requester == r->requester) {
+    unsigned did=2, limit=did_limit(u);
+    for(iommu_domain_t *o=owners[r->unit];o;o=o->owner_next) {
+        if(o->route.requester==r->requester) {
             mutex_unlock(&remap_lock); return -EBUSY;
         }
-        if(!owners[r->unit][i] && !did) did = i;
     }
-    if(!did) { mutex_unlock(&remap_lock); return -ENOSPC; }
+    iommu_domain_t **slot=&owners[r->unit];
+    while(*slot && (*slot)->did==did) {
+        did++;
+        slot=&(*slot)->owner_next;
+    }
+    if(did>=limit) { mutex_unlock(&remap_lock); return -ENOSPC; }
     d->route = *r;
     d->did = did;
     d->bound = 1;
-    owners[r->unit][did] = d;
+    d->owner_next=*slot;
+    *slot=d;
     int err = update(d, d->root, 1);
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
@@ -113,7 +124,12 @@ int iommu_domain_unbind(iommu_domain_t *d) {
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
-    } else { owners[d->route.unit][d->did] = NULL; d->bound = 0; d->did = 0; }
+    } else {
+        iommu_domain_t **slot=&owners[d->route.unit];
+        while(*slot && *slot!=d) slot=&(*slot)->owner_next;
+        if(*slot) *slot=d->owner_next;
+        d->owner_next=NULL; d->bound=0; d->did=0;
+    }
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -284,9 +300,10 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
 /* Map a scatter list into one contiguous IOVA interval, with a PMM reference
  * for every mapped page. All-or-nothing even if allocating a table fails.
  * The supplied frames must already be allocated and held by the caller. */
-int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
-                     uint64_t mask, unsigned prot, uint64_t *iova) {
+int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t pages,
+                     uint64_t mask, unsigned prot, uint64_t alignment, uint64_t *iova) {
     if(!iommu_domain_healthy(d) || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+       alignment<PAGE_SIZE || alignment>IOVA_LIMIT || (alignment&(alignment-1)) ||
        !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
         return -EINVAL;
     uint64_t len = (uint64_t)pages * PAGE_SIZE;
@@ -295,9 +312,10 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
     uint64_t start = PAGE_SIZE;
     mapping_t **pos = &d->maps;
     for(;;) {
+        start=(start+alignment-1)&~(alignment-1);
         /* Never hand out the APIC/MSI address window as an ordinary IOVA. */
         if(start < 0xfef00000ULL && (start >= 0xfee00000ULL || len > 0xfee00000ULL - start))
-            start = 0xfef00000ULL;
+            start = (0xfef00000ULL+alignment-1)&~(alignment-1);
         if(!*pos) break;
         mapping_t *m = *pos;
         if(start <= m->iova && len <= m->iova - start)
@@ -352,6 +370,11 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
     }
     *iova = start;
     return 0;
+}
+
+int iommu_domain_map(iommu_domain_t *d,const uint64_t *frames,size_t pages,
+                     uint64_t mask,unsigned prot,uint64_t *iova) {
+    return iommu_domain_map_aligned(d,frames,pages,mask,prot,PAGE_SIZE,iova);
 }
 
 /* Only exact allocation intervals may be released. A live domain must
@@ -411,9 +434,9 @@ int iommu_stats(unsigned unit, iommu_stats_t *out) {
     iommu_stats_t *s = &counters[unit];
     *out = (iommu_stats_t){0};
     mutex_lock(&remap_lock);
-    for(unsigned i=2; i<16; i++) if(owners[unit][i]) {
+    for(iommu_domain_t *o=owners[unit];o;o=o->owner_next) {
         out->domains++;
-        out->reserved_pages+=owners[unit][i]->reserved_pages;
+        out->reserved_pages+=o->reserved_pages;
     }
     out->failed = __atomic_load_n(&remapper_failed[unit], __ATOMIC_ACQUIRE);
     mutex_unlock(&remap_lock);

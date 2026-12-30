@@ -166,3 +166,11 @@ An uncertain attach/setup retains the PCI function and all exposed pages.
 Recovery reuses the established mappings and checks domain health. The
 initial path trades throughput for correctness (one-page bounce transfers).
 Other kernel drivers are unchanged; default boot still uses direct DMA.
+
+## Domain capacity and aligned IOVA
+
+Legacy hardware domain IDs now follow Intel CAP.ND or the AMD 16-bit
+DID field, with a sparse sorted owner list per remapper. IDs 0 and 1 remain
+reserved. The former fixed fourteen-domain software limit is removed.
+The aligned mapping API supports power-of-two IOVA alignment without
+changing the existing mapping ABI. It still uses 4 KiB hardware leaves.

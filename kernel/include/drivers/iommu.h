@@ -94,6 +94,9 @@ iommu_domain_t *iommu_domain_create(enum iommu_kind kind);
 void iommu_domain_destroy(iommu_domain_t *d);
 int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t *iova);
+/* Alignment is a power of two in bytes, at least PAGE_SIZE. */
+int iommu_domain_map_aligned(iommu_domain_t *d,const uint64_t *frames,size_t pages,
+                     uint64_t mask,unsigned prot,uint64_t alignment,uint64_t *iova);
 int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages);
 int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
                         unsigned *prot);
