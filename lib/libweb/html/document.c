@@ -1,6 +1,8 @@
 #include <web.h>
 #include "../style/cascade.h"
 #include "document.h"
+#include "../image/svg.h"
+#include <lexbor/html/serialize.h>
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
@@ -216,9 +218,12 @@ static int base64_digit(unsigned char c) {
     return c=='+'?62:c=='/'?63:-1;
 }
 /* Embedded raster images never become navigation URLs or network requests. */
+static int decode_image(const void *data,size_t n,const char *type,size_t budget,gd_rgba_t *out) {
+    return mime(type,"image/svg+xml")?web_svg_decode(data,n,budget,out):gd_rgba_decode_limit(data,n,budget,out);
+}
 static int data_image(const char *s,size_t len,size_t budget,gd_rgba_t *out) {
     static const char *types[]={"data:image/png;base64,","data:image/jpeg;base64,",
-        "data:image/gif;base64,","data:image/webp;base64,","data:image/bmp;base64,"};
+        "data:image/gif;base64,","data:image/webp;base64,","data:image/bmp;base64,","data:image/svg+xml;base64,"};
     size_t start=0;
     for(size_t i=0;i<sizeof(types)/sizeof(*types);i++) {
         size_t n=strlen(types[i]);
@@ -240,7 +245,7 @@ static int data_image(const char *s,size_t len,size_t budget,gd_rgba_t *out) {
         if(c>=0)raw[used++]=(unsigned char)((b<<4)|(c>>2));
         if(c>=0 && d>=0)raw[used++]=(unsigned char)((c<<6)|d);
     }
-    int rc=gd_rgba_decode_limit(raw,used,budget,out);
+    int rc=decode_image(raw,used,!strncasecmp(s,"data:image/svg+xml;",19)?"image/svg+xml":NULL,budget,out);
     free(raw);return rc;
 }
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
@@ -265,7 +270,7 @@ static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
         web_response_t r;
         if(!resource(p,src,WEB_RESOURCE_IMAGE,&r)) {
             if(!r.mime || strncasecmp(r.mime,"image/",6) ||
-               gd_rgba_decode_limit(r.body,r.size,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))
+               decode_image(r.body,r.size,r.mime,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))
                 p->page->resources_failed++;
             else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
             web_response_free(&r);
@@ -300,6 +305,25 @@ static int table_columns(lxb_dom_node_t *row) {
             if(++count==64)break;
     return count;
 }
+typedef struct {char *data;size_t used;} svg_buffer_t;
+static lxb_status_t svg_bytes(const lxb_char_t *data,size_t len,void *ctx) {
+    svg_buffer_t *b=ctx;
+    if(len>131072-b->used)return LXB_STATUS_ERROR;
+    memcpy(b->data+b->used,data,len);b->used+=len;return LXB_STATUS_OK;
+}
+static void inline_svg(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
+    flush(p);p->space=0;
+    web_block_t *b=append(p,"[SVG]",5,style);
+    if(!b)return;
+    b->box=style.box;
+    svg_buffer_t buffer={.data=malloc(131072)};
+    if(!buffer.data){p->page->resources_failed++;return;}
+    if(lxb_html_serialize_tree_cb(n,svg_bytes,&buffer)!=LXB_STATUS_OK ||
+       web_svg_decode(buffer.data,buffer.used,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))
+        p->page->resources_failed++;
+    else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
+    free(buffer.data);
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -329,6 +353,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         web_cascade_apply(&p->cascade,n,&inner);
         if(inner.display==WEB_DISPLAY_NONE) { free(href); continue; }
         anchor(p,n,inner);
+        if(n->ns==LXB_NS_SVG && tag==LXB_TAG_SVG) {inline_svg(p,n,inner);free(href);continue;}
         if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
         else if(inner.display==WEB_DISPLAY_FLEX) {
             if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
@@ -409,7 +434,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     parser_t p={.page=out,.base=r->url,.load=load,.ctx=ctx,.session=session,.cancel=cancel,.style=normal};
     if(r->mime && !strncasecmp(r->mime,"image/",6)) {
-        if(gd_rgba_decode_limit(r->body,r->size,WEB_IMAGE_PIXELS,&out->image)) return -1;
+        if(decode_image(r->body,r->size,r->mime,WEB_IMAGE_PIXELS,&out->image)) return -1;
     } else if(mime(r->mime,"text/plain")) {
         size_t pos=0;
         while(pos<r->size && !p.failed && !out->truncated) {

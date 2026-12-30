@@ -1,4 +1,4 @@
-LIBWEB_C := lib/libweb/network/fetch.c lib/libweb/network/session.c lib/libweb/html/document.c lib/libweb/html/forms.c lib/libweb/style/cascade.c lib/libweb/style/prepare.c lib/libweb/layout/lines.c lib/libweb/script/runtime.c lib/libweb/script/dom.c lib/libweb/script/scripts.c lib/libweb/script/web_api.c
+LIBWEB_C := lib/libweb/network/fetch.c lib/libweb/network/session.c lib/libweb/html/document.c lib/libweb/html/forms.c lib/libweb/style/cascade.c lib/libweb/style/prepare.c lib/libweb/image/svg.c lib/libweb/layout/lines.c lib/libweb/script/runtime.c lib/libweb/script/dom.c lib/libweb/script/scripts.c lib/libweb/script/web_api.c
 $(eval $(call musl_shlib,web,$(LIBWEB_C),curl.so.4 lexbor.so.3 gd_rgba quickjs.so.0))
 $(MUSL_OBJ)/lib/libweb/network/fetch.o $(MUSL_OBJ)/lib/libweb/network/session.o: $(call port_stamp,curl)
 $(MUSL_OBJ)/lib/libweb/html/document.o $(MUSL_OBJ)/lib/libweb/style/cascade.o $(MUSL_OBJ)/lib/libweb/style/prepare.o: $(call port_stamp,lexbor)
