@@ -93,3 +93,10 @@ int amd_psp_encode_query(uint8_t *cmd,uint32_t size) {
     put32(cmd+8,AMD_PSP_CMD_QUERY_ATTESTATION);
     return 0;
 }
+
+int amd_psp_encode_destroy_tmr(uint8_t *cmd,uint32_t size){
+    if(!cmd || size<AMD_PSP_CMD_BYTES)return -1;
+    for(unsigned i=0;i<AMD_PSP_CMD_BYTES;i++)cmd[i]=0;
+    put32(cmd,AMD_PSP_CMD_BYTES);put32(cmd+4,1);put32(cmd+8,AMD_PSP_CMD_DESTROY_TMR);
+    return 0;
+}

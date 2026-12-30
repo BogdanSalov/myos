@@ -15,6 +15,11 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
         if(!g->tmr_owner_verified || !g->tmr.reserved || !g->tmr.setup_attempted || g->tmr.active ||
            (q->submitted && (!q->completed || q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION)))
             return AMD_HW_UNAVAILABLE;
+    } else if(command==AMD_PSP_CMD_DESTROY_TMR) {
+        /* No firmware consumer may retain an address into this TMR. */
+        if(!g->tmr.active || !g->tmr.reserved || g->gfx_firmware.attempted ||
+           g->sdma_fw_loaded || g->sdma_test.attempted || g->mec_queue.attempted ||
+           g->client_vm.ctx)return AMD_HW_BUSY;
     } else if(command==AMD_PSP_CMD_LOAD_IP_FW) {
         if(!g->tmr.active)return AMD_HW_UNAVAILABLE;
         if(g->gfx_firmware.pending) {

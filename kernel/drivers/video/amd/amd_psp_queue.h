@@ -38,6 +38,8 @@ typedef struct {
 } amd_tmr_t;
 #define AMD_PSP_CMD_SETUP_TMR 5U
 #define AMD_PSP_CMD_LOAD_IP_FW 6U
+#define AMD_PSP_CMD_DESTROY_TMR 7U
+int amd_psp_encode_destroy_tmr(uint8_t *cmd,uint32_t size);
 #define AMD_PSP_CMD_QUERY_ATTESTATION 15U
 int amd_psp_encode_query(uint8_t *cmd,uint32_t size);
 int amd_psp_frame_slot(uint32_t wptr,uint32_t *offset,uint32_t *next);

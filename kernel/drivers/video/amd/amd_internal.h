@@ -101,7 +101,7 @@ typedef struct {
     amd_psp_queue_t psp_queue;
     amd_tmr_t tmr;
     amd_psp_response_t psp_response;
-    enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
+    enum amd_hw_status psp_command_result, tmr_result, sdma_load_result, psp_shutdown_result;
     int sdma_fw_loaded;
     uint64_t sdma_fw_tmr_va;
     enum amd_hw_status sdma_run_result;
@@ -167,6 +167,9 @@ int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *plan,
                                   const amd_hub_state_t *state);
 void amd_psp_hw_inspect(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_ring_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_psp_ring_stop(amd_gpu_t *gpu);
+enum amd_hw_status amd_psp_shutdown(amd_gpu_t *gpu);
+enum amd_hw_status amd_tmr_destroy(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_submit(amd_gpu_t *gpu,uint32_t command);
 enum amd_hw_status amd_psp_query(amd_gpu_t *gpu);
 int amd_tmr_claim(amd_gpu_t *gpu,const boot_info_t *boot);

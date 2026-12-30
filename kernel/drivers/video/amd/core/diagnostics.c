@@ -127,6 +127,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_flag(p, "tmr_reserved", gpu->tmr.reserved);
     prop_flag(p, "tmr_active", gpu->tmr.active);
+    prop_text(p,"psp_shutdown","%s",amd_hw_status_name(gpu->psp_shutdown_result));
     prop_text(p, "tmr_result", "%s", amd_hw_status_name(gpu->tmr_result));
     prop_text(p, "sdma_load_result", "%s", amd_hw_status_name(gpu->sdma_load_result));
     prop_flag(p, "psp_authenticated", gpu->sdma_fw_loaded);

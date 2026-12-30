@@ -617,3 +617,14 @@ compute submission validates exact IB, RX shader and fence ownership.
 A pre-publication refusal unwinds HQD, VMID and BOs in that order. An
 uncertain TLB or DMA timeout retains resources rather than attempting
 speculative cleanup. The same boot-thread queue remains trusted-only.
+
+### PSP/TMR teardown
+
+DESTROY_TMR (command 7) and PSP12 DESTROY_RINGS (mailbox 0x30000)
+are implemented for the owned no-firmware path. After confirmed TMR
+release and ring stop, GART is restored and host resources are freed.
+The explicit tmr-cycle mode exercises that full lifetime. If firmware
+has been loaded or a consumer has used the TMR, teardown refuses until
+engine shutdown/firmware eviction is implemented. A timeout quarantines
+resources. A subsequent ring creation requires an empty firmware
+producer pointer; restart is not guaranteed on hardware retaining WPTR.

@@ -118,7 +118,7 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
-    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0;
+    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
@@ -134,6 +134,7 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "gart-check") == 0) { sdma_prepare = 1; gart_start = 1; gart_check = 1; }
         if(strcmp(arg, "psp-ring") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; }
         if(strcmp(arg, "psp-query") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_query = 1; }
+        if(strcmp(arg, "tmr-cycle") == 0) { sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; tmr_cycle=1; }
         if(strcmp(arg, "tmr") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; tmr_setup = 1; }
         if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
         if(strcmp(arg, "sdma-run") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; sdma_run = 1; }
@@ -237,6 +238,10 @@ void amd_gpu_firmware_init(void) {
                                     }
                                     if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
+                                    if(tmr_cycle && gpu->tmr_result==AMD_HW_READY){
+                                        gpu->psp_shutdown_result=amd_psp_shutdown(gpu);
+                                        printk(KERN_INFO "amdgpu: TMR/PSP shutdown: %s\n",amd_hw_status_name(gpu->psp_shutdown_result));
+                                    }
                                 }
                             }
                         }

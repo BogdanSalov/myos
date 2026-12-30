@@ -78,3 +78,17 @@ enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
     }
     return s;
 }
+
+/* TMR with authenticated firmware cannot yet be torn down: the engine
+ * reset/firmware eviction path must prove that no consumer remains. */
+enum amd_hw_status amd_tmr_destroy(amd_gpu_t *g){
+    if(!g || g->hw_unsafe || !g->tmr.active || !g->tmr.reserved ||
+       !g->psp_queue.cpu || !g->psp_hw.ring_active || g->psp_queue.inflight ||
+       g->gfx_firmware.attempted || g->sdma_fw_loaded || g->sdma_test.attempted ||
+       g->mec_queue.attempted || g->client_vm.ctx)return AMD_HW_BUSY;
+    if(amd_psp_encode_destroy_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES)<0)
+        return AMD_HW_UNAVAILABLE;
+    enum amd_hw_status s=amd_psp_submit(g,AMD_PSP_CMD_DESTROY_TMR);
+    if(s==AMD_HW_READY){g->tmr.active=0;g->tmr.setup_attempted=0;}
+    return s;
+}

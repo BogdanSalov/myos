@@ -81,3 +81,48 @@ uncertain:
     amd_quarantine(g);
     return AMD_HW_RESTORE_FAILED;
 }
+
+/* Destroy only the ring acquired by this driver, after the last command
+ * has completed. A rejected/unknown destroy never authorizes DMA free. */
+enum amd_hw_status amd_psp_ring_stop(amd_gpu_t *g){
+    if(!g || g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
+       !g->psp_hw.ring_active || !g->psp_hw.ring_attempted ||
+       g->tmr.active || g->tmr.setup_attempted || g->psp_queue.inflight ||
+       (g->psp_queue.submitted && !g->psp_queue.completed))return AMD_HW_BUSY;
+    amd_psp_hw_t *s=&g->psp_hw;amd_psp_queue_t *q=&g->psp_queue;
+    uint32_t v;
+    if(read(g,AMD_PSP_MSG_BASE_LO,&v)<0 || v!=s->ring_lo ||
+       read(g,AMD_PSP_MSG_BASE_HI,&v)<0 || v!=s->ring_hi ||
+       read(g,AMD_PSP_MSG_SIZE,&v)<0 || v!=s->ring_size ||
+       read(g,AMD_PSP_MSG_WPTR,&v)<0 || v!=q->next_wptr ||
+       read(g,AMD_PSP_MSG_CMD,&v)<0 || (v&0x8000ffffU)!=0x80000000U)
+        return AMD_HW_BUSY;
+    if((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)){
+        if(read(g,AMD_PSP_MSG_RPTR,&v)<0 || v!=q->next_wptr)return AMD_HW_BUSY;
+    }
+    if(amd_soc15_write(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_CMD,AMD_PSP_DESTROY_RINGS)<0)
+        goto uncertain;
+    amd_timeout_t delay=amd_timeout_start(20000000ULL,20000000U);
+    while(amd_timeout_next(&delay))asm volatile("pause");
+    if(amd_now_ns()-delay.start<delay.ns)goto uncertain;
+    amd_timeout_t wait=amd_timeout_start(1000000000ULL,1000000U);
+    while(amd_timeout_next(&wait)){
+        if(read(g,AMD_PSP_MSG_CMD,&v)<0)goto uncertain;
+        if(v&0x80000000U){
+            if(v&0xffffU)goto uncertain;
+            /* Firmware acknowledged destruction; clear only the descriptor
+             * we own, never publish a WPTR to a stopped ring. */
+            if(write_checked(g,AMD_PSP_MSG_SIZE,0)<0 ||
+               write_checked(g,AMD_PSP_MSG_BASE_LO,0)<0 ||
+               write_checked(g,AMD_PSP_MSG_BASE_HI,0)<0)goto uncertain;
+            s->ring_active=0;s->ring_attempted=0;
+            s->ring_lo=s->ring_hi=s->ring_size=0;
+            q->submitted=q->completed=0;q->next_wptr=0;
+            return AMD_HW_READY;
+        }
+        asm volatile("pause");
+    }
+    amd_quarantine(g);return AMD_HW_TIMEOUT;
+uncertain:
+    amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+}
