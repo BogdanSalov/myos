@@ -7,10 +7,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale;
+    char *generated;
     uint64_t rank[PROPERTIES];
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
@@ -59,6 +60,43 @@ static void edge(match_t *m,unsigned first,int *edges,unsigned i,
         edges[i]=0; m->style->box.auto_margin |= 1u<<i;
     }
 }
+static int hexval(unsigned char c) {
+    if(c>='0'&&c<='9')return c-'0';
+    if(c>='a'&&c<='f')return c-'a'+10;
+    if(c>='A'&&c<='F')return c-'A'+10;
+    return -1;
+}
+static int generated_string(const char *s,char out[256]) {
+    size_t at=0;
+    while(*s==' '||*s=='\t')s++;
+    if(!strcmp(s,"none")||!strcmp(s,"normal")){out[0]=0;return 1;}
+    if(*s!='"'&&*s!='\'')return 0;
+    char q=*s++;
+    while(*s && *s!=q) {
+        unsigned cp=(unsigned char)*s++;
+        if(cp=='\\'&&*s) {
+            int v=hexval((unsigned char)*s);
+            if(v>=0) {
+                cp=0;unsigned n=0;
+                while(n<6 && (v=hexval((unsigned char)*s))>=0){cp=cp*16+v;s++;n++;}
+                if(*s==' '||*s=='\t'||*s=='\n')s++;
+                if(!cp||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))cp=0xfffd;
+            } else {cp=(unsigned char)*s++;if(cp=='\n')continue;}
+        } else {
+            if(at>=255)return 0;
+            out[at++]=(char)cp;continue;
+        }
+        if(at>251)return 0;
+        if(cp<128)out[at++]=(char)cp;
+        else if(cp<2048){out[at++]=(char)(0xc0|(cp>>6));out[at++]=(char)(0x80|(cp&63));}
+        else if(cp<65536){out[at++]=(char)(0xe0|(cp>>12));out[at++]=(char)(0x80|((cp>>6)&63));out[at++]=(char)(0x80|(cp&63));}
+        else {out[at++]=(char)(0xf0|(cp>>18));out[at++]=(char)(0x80|((cp>>12)&63));out[at++]=(char)(0x80|((cp>>6)&63));out[at++]=(char)(0x80|(cp&63));}
+    }
+    if(*s++!=q)return 0;
+    while(*s==' '||*s=='\t')s++;
+    if(*s)return 0;
+    out[at]=0;return 1;
+}
 /* Lexbor preserves unknown property declarations as custom values. */
 static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
     if(!d->u.custom) return;
@@ -67,7 +105,10 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
     char s[129]; memcpy(s,value->data,value->length);s[value->length]=0;
     char *p=s; while(*p==' '||*p=='\t')p++;
     int n=0,used=0;
-    if(name->length==21 && !strncasecmp((const char *)name->data,"grid-template-columns",21)) {
+    if(m->generated && name->length==7 && !strncasecmp((const char *)name->data,"content",7)) {
+        char value[256];
+        if(generated_string(p,value) && rank_set(m,CONTENT,rank))strcpy(m->generated,value);
+    } else if(name->length==21 && !strncasecmp((const char *)name->data,"grid-template-columns",21)) {
         if(sscanf(p,"repeat( %2d , 1fr ) %n",&n,&used)==1 && used && !p[used] && n>=1 && n<=12) {
             if(rank_set(m,COLUMNS,rank))m->style->box.columns=n;
             return;
@@ -304,6 +345,37 @@ int web_selector_supported(const lxb_css_selector_list_t *list) {
     }
     return groups!=0;
 }
+/* A pseudo-element is not a DOM node. Match a bounded copy of its originating
+ * element selector, then cascade its independent content/style declarations. */
+static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css_selector_list_t *copy,lxb_css_selector_t nodes[12]) {
+    if(!list || list->next || !list->last || list->last->type!=LXB_CSS_SELECTOR_TYPE_PSEUDO_ELEMENT)return 0;
+    unsigned want=after?LXB_CSS_SELECTOR_PSEUDO_ELEMENT_AFTER:LXB_CSS_SELECTOR_PSEUDO_ELEMENT_BEFORE;
+    if(list->last->u.pseudo.type!=want)return 0;
+    *copy=*list;copy->next=copy->prev=NULL;
+    unsigned n=0;
+    for(const lxb_css_selector_t *s=list->first;s && s!=list->last;s=s->next) {
+        if(n==12)return 0;
+        nodes[n]=*s;nodes[n].list=copy;nodes[n].prev=n?&nodes[n-1]:NULL;nodes[n].next=NULL;
+        if(n)nodes[n-1].next=&nodes[n];
+        n++;
+    }
+    if(!n){copy->first=copy->last=NULL;return 1;}
+    copy->first=&nodes[0];copy->last=&nodes[n-1];
+    return web_selector_supported(copy);
+}
+void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
+    out[0]=0;
+    if(!c->selectors)return;
+    match_t m={.style=style,.inherited_scale=style->scale,.generated=out};
+    for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
+        lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
+        lxb_css_rule_style_t *rule=c->pseudo_rules[i];
+        if(!pseudo_selector(rule->selector,after,&list,nodes))continue;
+        m.declarations=rule->declarations;
+        if(list.first)lxb_selectors_match_node(c->selectors,node,&list,matched,&m);
+        else apply(&m,m.declarations,list.specificity,0);
+    }
+}
 int web_cascade_init(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
     c->viewport=1024;
@@ -337,6 +409,10 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
         if(web_selector_supported(rule->selector)) c->rules[c->rule_count++]=rule;
+        else if(c->pseudo_count<256) {
+            lxb_css_selector_t nodes[12];lxb_css_selector_list_t copy;
+            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes))c->pseudo_rules[c->pseudo_count++]=rule;
+        }
     }
 done:
     if(p) lxb_css_parser_destroy(p,true);

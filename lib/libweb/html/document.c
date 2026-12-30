@@ -312,6 +312,15 @@ static void inline_svg(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
     free(buffer.data);
 }
+static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int after) {
+    if(!p->cascade.pseudo_count)return;
+    web_style_t style=inherited;style.box=(web_box_style_t){0};style.display=WEB_DISPLAY_DEFAULT;
+    char content[256];web_cascade_generated(&p->cascade,n,after,&style,content);
+    if(!*content || style.display==WEB_DISPLAY_NONE)return;
+    if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
+    text(p,content,strlen(content),style);
+    if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -381,9 +390,11 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             web_block_t *b=append(p,"",0,inner);
             if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
         } else if(gap) linebreak(p,gap);
+        if(tag!=LXB_TAG_IMG)generated(p,n,inner,0);
         if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
         else if(n->first_child) walk(p,n->first_child,inner,depth+1);
+        if(tag!=LXB_TAG_IMG)generated(p,n,inner,1);
         if((tag==LXB_TAG_TD || tag==LXB_TAG_TH) && opening==SIZE_MAX) text(p," ",1,inner);
         if(opening!=SIZE_MAX) {
             flush(p); p->space=0;
