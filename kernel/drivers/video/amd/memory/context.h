@@ -33,6 +33,7 @@ int amd_context_create(amd_gpu_context_t *ctx,uint64_t start,uint64_t bytes);
 int amd_context_alloc(amd_gpu_context_t *ctx,uint64_t bytes,uint64_t align,
                       unsigned flags,uint32_t *handle);
 const amd_context_bo_t *amd_context_get(const amd_gpu_context_t *ctx,uint32_t handle);
+int amd_context_validate_bo(const amd_gpu_context_t *ctx,const amd_context_bo_t *bo);
 int amd_context_free(amd_gpu_context_t *ctx,uint32_t handle);
 int amd_context_destroy(amd_gpu_context_t *ctx);
 #endif

@@ -151,6 +151,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p,"mec_queue_active",gpu->mec_queue.active);
     prop_number(p,"mec_submitted",gpu->mec_queue.submitted);
     prop_number(p,"mec_completed",gpu->mec_queue.completed);
+    prop_number(p,"mec_last_fence",gpu->mec_queue.last_fence);
     prop_text(p,"mec_start","%s",amd_hw_status_name(gpu->mec_queue.start_result));
     prop_text(p,"compute_result","%s",amd_hw_status_name(gpu->compute_result));
     prop_number(p,"gfx_fw_state",gpu->gfx_firmware.state);

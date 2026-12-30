@@ -608,3 +608,12 @@ hardware idle is still checked). VMID0 clears inherited fault redirect
 and retry bits. TLB timeout retains the frozen mappings. Firmware uploads
 check aggregate TMR capacity and reject overlapping reported placements.
 These checks do not replace physical hardware validation.
+
+MEC pre-activation failure now restores inactive HQD programming; after
+confirmed dequeue it can be started again with fresh ring/EOP/WB pages.
+Submission count, completion count and fence timeline are distinct.
+Private VM bind verifies every owned BO and rejects extra mappings;
+compute submission validates exact IB, RX shader and fence ownership.
+A pre-publication refusal unwinds HQD, VMID and BOs in that order. An
+uncertain TLB or DMA timeout retains resources rather than attempting
+speculative cleanup. The same boot-thread queue remains trusted-only.

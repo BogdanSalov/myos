@@ -39,21 +39,31 @@ rollback:
     if(amd_range_free(&c->va,b.va,b.size)<0)c->poisoned=1;
     return -1;
 }
+/* Validate both allocator ownership and all PTEs before consuming an
+ * object, not only before freeing it. Valid while a context is frozen. */
+int amd_context_validate_bo(const amd_gpu_context_t *c,const amd_context_bo_t *b){
+    if(!c || !b || !c->ready || c->poisoned || !b->handle ||
+       amd_context_get(c,b->handle)!=b || !b->cpu || !b->size ||
+       b->size>AMD_CONTEXT_BO_LIMIT || ((b->va|b->dma|b->size)&(AMD_GPU_PAGE-1)))
+        return -1;
+    int reserved=0;
+    for(unsigned j=0;j<AMD_RANGE_SLOTS;j++)
+        if(c->va.used[j].start==b->va && c->va.used[j].size==b->size)reserved=1;
+    if(!reserved)return -1;
+    for(uint64_t off=0;off<b->size;off+=AMD_GPU_PAGE){
+        uint64_t dma;unsigned flags;
+        if(amd_gpuvm_lookup(&c->vm,b->va+off,&dma,&flags)<0 ||
+           dma!=b->dma+off || flags!=b->flags)return -1;
+    }
+    return 0;
+}
 int amd_context_free(amd_gpu_context_t *c,uint32_t handle) {
     if(!c || !c->ready || c->poisoned || c->vm.frozen || c->published || !handle)return -1;
     unsigned i=0;
     while(i<AMD_CONTEXT_BUFFERS && c->bo[i].handle!=handle)i++;
     if(i==AMD_CONTEXT_BUFFERS)return -1;
     amd_context_bo_t *b=&c->bo[i];
-    int reserved=0;
-    for(unsigned j=0;j<AMD_RANGE_SLOTS;j++)
-        if(c->va.used[j].start==b->va && c->va.used[j].size==b->size)reserved=1;
-    if(!reserved || !b->cpu || !b->size || (b->size&(AMD_GPU_PAGE-1)))goto corrupt;
-    for(uint64_t off=0;off<b->size;off+=AMD_GPU_PAGE){
-        uint64_t dma;unsigned flags;
-        if(amd_gpuvm_lookup(&c->vm,b->va+off,&dma,&flags)<0 ||
-           dma!=b->dma+off || flags!=b->flags)goto corrupt;
-    }
+    if(amd_context_validate_bo(c,b)<0)goto corrupt;
     if(amd_gpuvm_unmap(&c->vm,b->va,(unsigned)(b->size/AMD_GPU_PAGE))<0 ||
        amd_range_free(&c->va,b->va,b->size)<0)goto corrupt;
     dma_free_coherent(b->cpu,b->size);

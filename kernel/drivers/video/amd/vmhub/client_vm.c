@@ -49,6 +49,15 @@ enum amd_hw_status amd_context_bind(amd_gpu_t *g,amd_gpu_context_t *c){
        c->vm.frozen || !c->vm.mapped || !amd_pci_accessible(g->dev) ||
        !g->gfx_firmware.ready || !g->gfx_firmware.count ||
        g->gfx_firmware.loaded!=g->gfx_firmware.count)return AMD_HW_UNAVAILABLE;
+    /* All GPUVM mappings must belong to known context BOs before bind. */
+    uint64_t pages=0;unsigned count=0;
+    for(unsigned i=0;i<AMD_CONTEXT_BUFFERS;i++){
+        const amd_context_bo_t *bo=&c->bo[i];
+        if(!bo->handle)continue;
+        if(amd_context_validate_bo(c,bo)<0)return AMD_HW_UNAVAILABLE;
+        pages+=bo->size/AMD_GPU_PAGE;count++;
+    }
+    if(count!=c->count || pages!=c->vm.mapped)return AMD_HW_UNAVAILABLE;
     uint64_t root;
     if(amd_gpuvm_root(&c->vm,&root)<0 || !c->va.region.start ||
        !c->va.region.size || c->va.region.start>=(1ULL<<47) ||
@@ -102,7 +111,7 @@ enum amd_hw_status amd_context_bind(amd_gpu_t *g,amd_gpu_context_t *c){
     }
     b->active=1;return AMD_HW_READY;
 fail:
-    if(result==AMD_HW_RESTORE_FAILED)return unsafe(g);
+    if(result==AMD_HW_RESTORE_FAILED || result==AMD_HW_TIMEOUT)return unsafe(g);
     return restore(g)==AMD_HW_READY?result:AMD_HW_RESTORE_FAILED;
 }
 enum amd_hw_status amd_context_unbind(amd_gpu_t *g){

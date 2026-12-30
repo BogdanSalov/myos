@@ -32,6 +32,19 @@ static int put(amd_gpu_t *g,uint32_t r,uint32_t v){
 static enum amd_hw_status uncertain(amd_gpu_t *g){
     amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
 }
+/* Roll back only when HQD was never armed or has been dequeued.
+ * Keep the selector restored even on an incomplete transaction. */
+static int restore_inactive(amd_gpu_t *g,amd_mec_queue_t *q){
+    uint32_t v;
+    if(rd(g,ACTIVE,&v)<0 || (v&1U))return -1;
+    while(q->programmed){
+        unsigned i=q->programmed-1;
+        if(put(g,regs[i],q->saved[i])<0)return -1;
+        q->programmed=i;
+    }
+    if(put(g,POLL,q->saved_poll)<0)return -1;
+    return 0;
+}
 static int fw_ready(const amd_gpu_t *g){
     return g->gfx_firmware.ready && g->gfx_firmware.count &&
            g->gfx_firmware.loaded==g->gfx_firmware.count;
@@ -63,15 +76,19 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
     for(unsigned i=0;i<AMD_MEC_SAVED;i++)if(rd(g,regs[i],&q->saved[i])<0)goto refuse;
     /* Refuse pending or stale queue work even if ACTIVE is clear. */
     if(rd(g,DEQUEUE,&v)<0 || v || q->saved[20] || q->saved[21] || q->saved[22])goto refuse;
-    q->attempted=1;
+    uint64_t va;
+    if(amd_bo_gpu_address(g,&q->backing,0,4*AMD_GPU_PAGE,&va)<0 || va!=q->va)goto refuse;
+    q->attempted=1;q->wptr=0;
     uint32_t *m=q->backing.cpu;
+    /* Clear only ring, EOP and WB pages; MQD stays intact. */
+    for(unsigned i=AMD_GPU_PAGE/4;i<4*AMD_GPU_PAGE/4;i++)m[i]=0;
     uint32_t values[]={m[128],m[129],m[162],m[136],m[137],m[139],m[140],m[141],m[142],
         0,m[145],m[131],m[132],0,0,0,m[149],m[165],m[166],m[167],0,0,0,0};
     dma_wmb();
-    if(put(g,POLL,poll&~0x80000000U)<0)goto fail;
+    if(put(g,POLL,poll&~0x80000000U)<0)goto rollback;
     for(unsigned i=0;i<AMD_MEC_SAVED;i++){
         q->programmed=i+1;
-        if(put(g,regs[i],values[i])<0)goto fail;
+        if(put(g,regs[i],values[i])<0)goto rollback;
     }
     /* Start EOP fetcher (self-clearing trigger), activate HQD, then
      * release MEC1 halt only. Never reset graphics or enable MEC2. */
@@ -79,6 +96,9 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
        amd_soc15_write(g,GC,ACTIVE,1)<0 || rd(g,ACTIVE,&v)<0 || !(v&1U) ||
        put(g,MEC,mec&~MEC_HALT)<0 || put(g,SELECT,selector)<0)goto fail;
     q->active=1;return AMD_HW_READY;
+rollback:
+    if(restore_inactive(g,q)<0 || put(g,SELECT,selector)<0)return uncertain(g);
+    q->attempted=0;return AMD_HW_UNAVAILABLE;
 refuse:
     if(put(g,SELECT,selector)<0)return uncertain(g);
     return AMD_HW_BUSY;
@@ -102,12 +122,8 @@ enum amd_hw_status amd_mec_stop(amd_gpu_t *g){
         asm volatile("pause");
     }
     if(!inactive || put(g,DEQUEUE,0)<0 || put(g,MEC,q->saved_mec)<0)goto fail;
-    while(q->programmed){
-        unsigned i=--q->programmed;
-        if(put(g,regs[i],q->saved[i])<0)goto fail;
-    }
-    if(put(g,POLL,q->saved_poll)<0 || put(g,SELECT,selector)<0)goto fail;
-    q->active=0;return AMD_HW_READY;
+    if(restore_inactive(g,q)<0 || put(g,SELECT,selector)<0)goto fail;
+    q->active=0;q->attempted=0;q->wptr=0;return AMD_HW_READY;
 fail:
     (void)put(g,SELECT,selector);return uncertain(g);
 }
@@ -122,8 +138,19 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
     const amd_context_bo_t *ib=amd_context_get(ctx,ib_handle),*f=amd_context_get(ctx,fence_handle);
     if(!ib || !f || ib==f || ib->flags!=AMD_GPUVM_READ ||
        !(f->flags&AMD_GPUVM_WRITE) || d->fence_va!=f->va ||
-       !d->fence_value || d->fence_value<=q->completed ||
+       amd_context_validate_bo(ctx,ib)<0 || amd_context_validate_bo(ctx,f)<0 ||
+       !d->fence_value || d->fence_value<=q->last_fence ||
        q->wptr>0xfffffff7U)return AMD_HW_UNAVAILABLE;
+    /* The shader span must be within one owned RX BO, not merely mapped. */
+    int code_owned=0;
+    for(unsigned i=0;i<AMD_CONTEXT_BUFFERS;i++){
+        const amd_context_bo_t *b=&ctx->bo[i];
+        if(b->handle && b->flags==(AMD_GPUVM_READ|AMD_GPUVM_EXEC) &&
+           d->code_va>=b->va && d->code_va-b->va<b->size &&
+           d->code_bytes<=b->size-(d->code_va-b->va) &&
+           amd_context_validate_bo(ctx,b)==0){code_owned=1;break;}
+    }
+    if(!code_owned)return AMD_HW_UNAVAILABLE;
     amd_pm4_t commands,packet;
     uint32_t words[8];
     if(amd_pm4_init(&commands,ib->cpu,AMD_GPU_PAGE/4)<0 ||
@@ -156,7 +183,7 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
             if(rd(g,RPTR,&rptr)<0)goto fail;
             if((rptr&(AMD_MEC_RING_DW-1))==(q->wptr&(AMD_MEC_RING_DW-1))){
                 if(put(g,SELECT,selector)<0)return uncertain(g);
-                q->inflight=0;ctx->published=0;q->completed=d->fence_value;return AMD_HW_READY;
+                q->inflight=0;ctx->published=0;q->completed++;q->last_fence=d->fence_value;return AMD_HW_READY;
             }
         }
         asm volatile("pause");

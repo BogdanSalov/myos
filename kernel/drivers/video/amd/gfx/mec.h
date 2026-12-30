@@ -6,7 +6,7 @@
 #define AMD_MEC_SAVED 24U
 typedef struct {
     amd_bo_t backing;
-    uint64_t va,submitted,completed;
+    uint64_t va,submitted,completed,last_fence;
     uint32_t wptr,saved[AMD_MEC_SAVED],saved_mec,saved_selector,saved_poll;
     unsigned programmed;
     int ready,attempted,active,inflight;
