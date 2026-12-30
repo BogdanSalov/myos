@@ -88,8 +88,9 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     if(!u || u->kind != d->kind || r->requester != r->alias)
         return -EINVAL;
     /* Intel CAP.SLLPS bits 34/35 advertise 2 MiB / 1 GiB second-level
-     * leaves. Detached domains and AMD retain the conservative 4 KiB path. */
-    d->large_levels = u->kind==IOMMU_INTEL ? (unsigned)((u->cap>>34)&3)<<2 : 0;
+     * leaves. AMD legacy host translation supports the default page size
+     * of each level (NextLevel=0); restrict it to 2 MiB and 1 GiB. */
+    d->large_levels = u->kind==IOMMU_INTEL ? (unsigned)((u->cap>>34)&3)<<2 : (1u<<2)|(1u<<3);
     int prepared = install_reserved(d,r);
     if(prepared) return prepared;
     mutex_lock(&remap_lock);
@@ -156,7 +157,8 @@ static uint64_t level_size(unsigned level) {
 }
 
 static int terminal(const iommu_domain_t *d,uint64_t entry,unsigned level) {
-    return level==1 || (d->kind==IOMMU_INTEL && (entry&VTD_LARGE));
+    return level==1 || (entry && (d->kind==IOMMU_INTEL ?
+        !!(entry&VTD_LARGE) : !(entry&(7ULL<<9))));
 }
 
 /* Return an entry at exactly the requested level. Never walk through
@@ -418,7 +420,7 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
             while(pinned) pmm_free((void *)frames[done+--pinned]);
             break;
         }
-        *e=pa|flags|(level>1?VTD_LARGE:0);
+        *e=pa|flags|(level>1 && d->kind==IOMMU_INTEL?VTD_LARGE:0);
         large_count(d,level,1);
         done+=n;
     }
@@ -445,6 +447,22 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
 
 int iommu_domain_map(iommu_domain_t *d,const uint64_t *frames,size_t pages,
                      uint64_t mask,unsigned prot,uint64_t *iova) {
+    /* Match the natural alignment of a physically contiguous prefix.
+     * Keep the old API usable on narrow DMA apertures: retry only ENOSPC,
+     * which cannot have published any mapping or pinned frames. */
+    if(d && frames && pages) {
+        for(unsigned level=3;level>1;level--) {
+            uint64_t span=level_size(level);
+            size_t n=span/PAGE_SIZE;
+            if(!(d->large_levels&(1u<<level)) || pages<n ||
+               (frames[0]&(span-1))) continue;
+            size_t j=1;
+            while(j<n && frames[j]==frames[0]+(uint64_t)j*PAGE_SIZE) j++;
+            if(j!=n) continue;
+            int err=iommu_domain_map_aligned(d,frames,pages,mask,prot,span,iova);
+            if(err!=-ENOSPC) return err;
+        }
+    }
     return iommu_domain_map_aligned(d,frames,pages,mask,prot,PAGE_SIZE,iova);
 }
 

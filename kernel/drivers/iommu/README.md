@@ -183,4 +183,10 @@ Existing lower-level tables are retained and cause a smaller-page fallback.
 Each constituent frame is referenced before publishing the leaf. Exact
 unmap clears whole leaves, synchronizes the IOTLB, then drops all frame
 references; timeout retains the mapping ownership. Lookup handles offsets
-inside superpages. AMD and detached domains still use 4 KiB entries.
+inside superpages. AMD legacy host domains also use natural level-2/3 leaf sizes (NextLevel=0),
+without replicated mode-7 entries. Detached domains still use 4 KiB entries.
+
+The original map API now automatically tries a large-page-aligned IOVA
+for a contiguous, aligned physical prefix. If that cannot fit the device's
+address mask, it falls back to smaller alignment without publishing a failed
+mapping. No driver ABI change is required.
