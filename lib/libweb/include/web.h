@@ -115,6 +115,9 @@ int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,w
  * or module loader. CSP-bearing documents do not execute scripts yet.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
+int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Rebuild using cached resources only, on the owning thread. */
+int web_page_viewport(web_page_t *,web_session_t *,int width);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
 /* Poll on the owning thread, only after the document loader has joined.
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */

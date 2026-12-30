@@ -15,6 +15,7 @@ struct web_document {
     web_script_t *script;
     char *base;
     unsigned rendered_mutations;
+    int viewport;
     web_control_t controls[WEB_FORM_MAX];
     unsigned control_count;
 };

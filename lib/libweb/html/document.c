@@ -105,8 +105,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
         if(tag==LXB_TAG_TEMPLATE || tag==LXB_TAG_SCRIPT || tag==LXB_TAG_IFRAME) continue;
         size_t len=0;
         const char *media=attr(n,"media",&len);
-        int screen=!len || (len==3 && !strncasecmp(media,"all",3)) ||
-                            (len==6 && !strncasecmp(media,"screen",6));
+        int screen=!len || web_css_media(media,len,p->cascade.viewport);
         if(tag==LXB_TAG_STYLE && screen) {
             char *css=malloc(WEB_CSS_BYTES_MAX+1);
             if(!css) continue;
@@ -387,7 +386,10 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     size_t len=0;
     const lxb_char_t *title=lxb_html_document_title(doc,&len);
     if(title && len) p->page->title=strndup((const char *)title,len>255?255:len);
-    if(!web_cascade_init(&p->cascade)) sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+    if(!web_cascade_init(&p->cascade)) {
+        if(p->page->document && p->page->document->viewport>0)p->cascade.viewport=p->page->document->viewport;
+        sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+    }
     lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
     if(body) {
         lxb_dom_node_t *node=lxb_dom_interface_node(body);
@@ -400,7 +402,7 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     }
     flush(p); web_cascade_free(&p->cascade);
 }
-static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,web_page_t *out) {
+static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,web_page_t *out) {
     if(!out) return -1;
     memset(out,0,sizeof(*out)); out->background=0xffffff;
     if(!r || !r->body || r->size>WEB_BODY_MAX) return -1;
@@ -424,7 +426,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         }
         web_document_t *d=calloc(1,sizeof(*d));
         if(!d) { lxb_html_document_destroy(doc); return -1; }
-        d->dom=doc; d->base=r->url?strdup(r->url):NULL;
+        d->dom=doc; d->viewport=viewport; d->base=r->url?strdup(r->url):NULL;
         if(r->url && !d->base) { document_free(d); return -1; }
         out->document=d;
         web_resource_request_t req[24]; size_t count=0; unsigned visited=0,styles=0;
@@ -453,17 +455,20 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     return 0;
 }
 int web_parse_resources(const web_response_t *r,web_resource_loader_t load,void *ctx,web_page_t *out) {
-    return parse(r,load,ctx,NULL,NULL,0,out);
+    return parse(r,load,ctx,NULL,NULL,0,1024,out);
 }
 int web_parse_session(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,0,out);
+    return parse(r,NULL,NULL,s,cancel,0,1024,out);
 }
 int web_parse(const web_response_t *r,web_page_t *out) {
-    return parse(r,NULL,NULL,NULL,NULL,0,out);
+    return parse(r,NULL,NULL,NULL,NULL,0,1024,out);
 }
 
 int web_parse_scripted(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,1,out);
+    return parse(r,NULL,NULL,s,cancel,1,1024,out);
+}
+int web_parse_viewport(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,int width,web_page_t *out) {
+    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,out);
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
@@ -474,8 +479,16 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
     if(p.failed || !replacement.title) { replacement.document=NULL; web_page_free(&replacement); return -1; }
     page->document=NULL; web_page_free(page);
-    *page=replacement; d->rendered_mutations=d->script->mutations;
+    *page=replacement; if(d->script)d->rendered_mutations=d->script->mutations;
     return 0;
+}
+int web_page_viewport(web_page_t *page,web_session_t *session,int width) {
+    if(!page || !page->document || width<1 || width>32768)return 0;
+    web_document_t *d=page->document;
+    if(d->viewport==width)return 0;
+    int previous=d->viewport; d->viewport=width;
+    if(redraw(page,session,NULL,1)){d->viewport=previous;return -1;}
+    return 1;
 }
 int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
     if(!web_page_has_script(page)) return -1;

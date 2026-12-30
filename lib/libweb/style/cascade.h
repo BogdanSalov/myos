@@ -23,9 +23,14 @@ typedef struct {
     lxb_css_rule_style_t *rules[WEB_RULE_MAX];
     lxb_selectors_t *selectors;
     unsigned sheet_count,rule_count,checks,inline_count;
+    int viewport;
+    struct { char name[64],value[256]; } vars[128];
+    unsigned var_count;
 } web_cascade_t;
 
 int web_cascade_init(web_cascade_t *);
+char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
+int web_css_media(const char *,size_t,int);
 void web_cascade_free(web_cascade_t *);
 void web_cascade_add(web_cascade_t *,const char *,size_t);
 void web_cascade_apply(web_cascade_t *,lxb_dom_node_t *,web_style_t *);

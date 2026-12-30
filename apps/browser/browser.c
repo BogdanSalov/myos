@@ -73,6 +73,9 @@ static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-30;
     if(width < 1) width = 1;
+    if(!job.active || job.tab!=t) {
+        if(web_page_viewport(&t->page,t->session,width/t->zoom)>0)browser_forms_clear(&view);
+    }
     web_layout_free(&t->layout);
     if(web_layout_zoom(&t->page, width, t->zoom, measure, t, &t->layout)) status("Cannot lay out document");
     t->selected = -1;
@@ -160,7 +163,7 @@ static void start(const char *location, int local, int index) {
         else browser_view_scroll(&view,-(int64_t)t->offset);
         free(copy);sync_buttons();return;
     }
-    if(job_start(&job,tab(),location,local,index,scripting)) { status("Cannot start loader"); return; }
+    if(job_start(&job,tab(),location,local,index,scripting,(win->canvas.width-30)/tab()->zoom)) { status("Cannot start loader"); return; }
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
 }

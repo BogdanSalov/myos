@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, PROPERTIES };
 typedef struct {
@@ -286,6 +287,7 @@ static int supported(const lxb_css_selector_list_t *list) {
 }
 int web_cascade_init(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
+    c->viewport=1024;
     c->selectors=lxb_selectors_create();
     if(!c->selectors || lxb_selectors_init(c->selectors)!=LXB_STATUS_OK) {
         web_cascade_free(c); return -1;
@@ -300,11 +302,14 @@ void web_cascade_free(web_cascade_t *c) {
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
        c->rule_count==WEB_RULE_MAX) return;
+    size_t prepared_len=0;
+    char *prepared=web_css_prepare(c,text,length,&prepared_len);
+    if(!prepared)return;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_stylesheet_t *sheet=NULL;
     if(!p || lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
     sheet=lxb_css_stylesheet_create(NULL);
-    if(!sheet || lxb_css_stylesheet_parse(sheet,p,(const lxb_char_t *)text,length)!=LXB_STATUS_OK) goto done;
+    if(!sheet || lxb_css_stylesheet_parse(sheet,p,(const lxb_char_t *)prepared,prepared_len)!=LXB_STATUS_OK) goto done;
     if(!sheet->root || sheet->root->type!=LXB_CSS_RULE_LIST) goto done;
     c->sheets[c->sheet_count++]=sheet;
     lxb_css_rule_list_t *list=(lxb_css_rule_list_t *)sheet->root;
@@ -317,6 +322,7 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(sheet) lxb_css_stylesheet_destroy(sheet,true);
+    free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
     match_t m={.style=style,.inherited_scale=style->scale};
@@ -334,7 +340,9 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
        lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
     p->memory=memory;
-    apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
+    size_t prepared_len=0;
+    char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
+    if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
