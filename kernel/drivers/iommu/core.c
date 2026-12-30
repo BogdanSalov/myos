@@ -12,10 +12,12 @@ static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
 static unsigned reserved_blocks;
 static int translate_requested;
+static int amd_host_disabled;
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
 void iommu_amd_poll(void);
+void iommu_vtd_poll(void);
 
 static uint16_t le16(const uint8_t *p) {
     return (uint16_t)p[0] | (uint16_t)p[1] << 8;
@@ -81,6 +83,7 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             if(len < (type == 0x10 ? 24u : 40u) ||
                add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1]))
                 return -1;
+            if(type != 0x10 && (p[20] & 1)) amd_host_disabled = 1;
         } else if(type >= 0x20 && type <= 0x22) { /* IVMD */
             if(len < 32)
                 return -1;
@@ -146,7 +149,7 @@ void iommu_init(void) {
            count, reserved_blocks);
 }
 
-void iommu_poll_events(void) { iommu_amd_poll(); }
+void iommu_poll_events(void) { iommu_amd_poll(); iommu_vtd_poll(); }
 
 static void iommu_event_main(void) {
     for(;;) {
@@ -157,7 +160,7 @@ static void iommu_event_main(void) {
 
 void iommu_start(void) {
     for(unsigned i = 0; i < count; i++)
-        if(units[i].kind == IOMMU_AMD && units[i].state == IOMMU_PASSTHROUGH) {
+        if(units[i].state == IOMMU_PASSTHROUGH) {
             start_kernel_proc("iommu", &iommu_event_main);
             return;
         }
@@ -168,5 +171,6 @@ void iommu_start(void) {
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_translation_available(void) {
     return translate_requested && count == 1 && !reserved_blocks &&
-           units[0].state == IOMMU_PASSTHROUGH;
+           units[0].state == IOMMU_PASSTHROUGH &&
+           (units[0].kind != IOMMU_AMD || (!amd_host_disabled && ((units[0].ecap >> 10) & 3) != 3));
 }

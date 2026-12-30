@@ -186,8 +186,8 @@ void iommu_amd_poll(void) {
             head = (head + 16) % RING_LEN;
             dma_wmb();
             write_reg(a, EVT_HEAD, head);
-            printk(KERN_WARNING "iommu: AMD event unit=%u raw=%08x %08x %08x %08x\n",
-                   i, w0, w1, w2, w3);
+            printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
+                   i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
         }
         if((read_reg(a, STATUS) & 1) && !a->overflow_reported) {
             a->overflow_reported = 1;
@@ -200,7 +200,7 @@ void iommu_amd_poll(void) {
 /* Legacy DTE host translation; no device TLB, guest translation or interrupt
  * remapping. V is published last, and the old domain is flushed before reuse.
  * All modifications to a live requester require it to be quiescent. */
-int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change) {
     amd_unit_t *a = &instances[index];
     if(!a->active)
         return -ENOSYS;
@@ -210,7 +210,7 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
-        e[1] = root ? 2 : 0;
+        e[1] = root ? did : 0;
         e[2] = e[3] = 0;
         dma_wmb();
         if(root)

@@ -24,7 +24,7 @@ then with `iommu=pt`; confirm storage, USB and network still function.
 A failed unit is not claimed to be isolated or operational.
 
 Next steps: complete IVHD policies, reserved-memory mappings and isolation groups;
-attach domains to hardware, synchronize IOTLB invalidation with DMA pin lifetime,
+expand hardware attachment to multi-unit systems and complete reserved-memory policy,
 migrate remaining direct physical-address users, and implement interrupt remapping.
 
 AMD initializes a full 64K-entry DTE array, command and event rings, and a
@@ -35,9 +35,9 @@ Event polling is bounded; overflow recovery and interrupt delivery are not imple
 Detached domains now build 4-level Intel or AMD I/O page tables, allocate
 contiguous IOVA ranges from scattered owned PMM frames, enforce read/write
 permissions, pin PMM references, unwind failed maps and reclaim empty tables.
-They are intentionally not attached to hardware. Both coherent DMA and hwdev
+They can now be attached in the restricted translated mode below. Both coherent DMA and hwdev
 pin use the common direct DMA mapping backend until live domains are ready.
-The scheduler starts a bounded AMD event-polling worker only for active units.
+The scheduler starts a bounded fault/event-polling worker for active units.
 
 PCI routing follows DMAR endpoint/bridge paths and include-all scopes, and
 common IVHD selection/range/alias descriptors. Ambiguous and unsupported
@@ -51,8 +51,8 @@ not live device translation; CPU pointers are used to free coherent memory.
 
 ## Experimental translated userspace DMA
 
-`iommu=translate` enables the compatible legacy remapper and permits one live
-PCIe endpoint domain at a time, only on a system with one remapper and no
+`iommu=translate` enables the compatible legacy remapper and permits up to fourteen live
+PCIe endpoint domains with distinct hardware IDs, only on a system with one remapper and no
 reserved-memory descriptors. All kernel drivers remain in direct/pass-through
 mode. No firmware-owned remapper is taken over. The endpoint must be a simple
 single-function PCIe device with ECAM, no aliases and no ATS, PRI, PASID, ARI
@@ -68,3 +68,8 @@ synchronously. On uncertainty, retain the domain, device ownership and pins
 until reboot. Live intermediate tables are freed only after detach.
 The coherent domain allocation/free API is available for future kernel-driver
 migration; existing callers are not switched to translated operation.
+
+Each live domain has a distinct DID (2–15). A remapper-wide invalidation
+failure blocks further translated allocations and reclamation for all live
+domains. Intel primary fault registers and AMD event entries are polled
+and decoded; this is diagnostics, not automated fault recovery.

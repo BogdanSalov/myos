@@ -18,6 +18,8 @@
 #define VTD_RTADDR    0x20
 #define VTD_CCMD      0x28
 #define VTD_PMEN      0x64
+#define VTD_FSTS      0x34
+#define VTD_FECTL     0x38
 #define VTD_TE        (1u << 31)
 #define VTD_SRTP      (1u << 30)
 #define VTD_WBF       (1u << 27)
@@ -70,6 +72,7 @@ typedef struct {
     unsigned aw, iotlb;
     uint32_t cmd;
     int active, translated;
+    unsigned fault_cursor;
 } vtd_unit_t;
 static vtd_unit_t vtd[IOMMU_MAX_UNITS];
 
@@ -97,7 +100,7 @@ static int flush_all(vtd_unit_t *v) {
 
 /* Caller holds the remapper lock and has quiesced the requester before
  * changing its context. A failed flush leaves the context and root pinned. */
-int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
+int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change) {
     vtd_unit_t *v = &vtd[index];
     if(!v->active || !v->translated)
         return -ENOSYS;
@@ -107,7 +110,7 @@ int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
         asm volatile("mfence" ::: "memory");
         if(flush_all(v))
             return -EIO;
-        e[1] = root ? (2ULL << 8) | 2 : (1ULL << 8) | v->aw;
+        e[1] = root ? ((uint64_t)did << 8) | 2 : (1ULL << 8) | v->aw;
         asm volatile("sfence" ::: "memory");
         e[0] = root ? root | 1 : (2ULL << 2) | 1;
     }
@@ -195,6 +198,7 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     wr64(r, iotlb + 8, inv);
     if(wait64(r, iotlb + 8) || ((rd64(r, iotlb + 8) >> 57) & 3) != 1)
         goto failed;
+    wr32(r, VTD_FECTL, rd32(r, VTD_FECTL) | (1u << 31)); /* use polling, no unconfigured MSI */
     wr32(r, VTD_GCMD, cmd | VTD_TE);
     if(wait32(r, VTD_GSTS, VTD_TE, VTD_TE))
         goto failed;
@@ -211,4 +215,33 @@ failed:
     if(wait32(r, VTD_GSTS, VTD_TE, 0))
         printk(KERN_ERR "iommu: VT-d at 0x%lx did not acknowledge disable\n", u->base);
     u->state = IOMMU_FAILED;
+}
+
+/* Primary fault records are W1C. Poll only remappers owned by this kernel
+ * and only records within the mapped MMIO page. Limit log work per tick. */
+void iommu_vtd_poll(void) {
+    for(unsigned i = 0; i < IOMMU_MAX_UNITS; i++) {
+        vtd_unit_t *v = &vtd[i];
+        if(!v->active) continue;
+        unsigned off = ((v->cap >> 24) & 0x3ff) * 16;
+        unsigned count = ((v->cap >> 40) & 0xff) + 1;
+        if(off < 0x80 || off >= PAGE_SIZE || count > (PAGE_SIZE - off) / 16)
+            continue;
+        uint32_t status = rd32(v->regs, VTD_FSTS);
+        if(!(status & 3)) continue;
+        for(unsigned n = 0; n < count && n < 32; n++) {
+            unsigned pos = off + 16 * v->fault_cursor;
+            v->fault_cursor = (v->fault_cursor + 1) % count;
+            uint64_t hi = rd64(v->regs, pos + 8);
+            if(!(hi >> 63)) continue;
+            uint64_t lo = rd64(v->regs, pos);
+            printk(KERN_WARNING "iommu: VT-d fault unit=%u rid=%04x reason=%02x addr=0x%lx raw=0x%lx\n",
+                   i, (unsigned)(hi & 0xffff), (unsigned)((hi >> 24) & 255), lo & ~0xfffULL, hi);
+            wr32(v->regs, pos + 12, 1u << 31);
+        }
+        if(status & 1) {
+            printk(KERN_WARNING "iommu: VT-d primary fault overflow unit=%u\n", i);
+            wr32(v->regs, VTD_FSTS, 1);
+        }
+    }
 }

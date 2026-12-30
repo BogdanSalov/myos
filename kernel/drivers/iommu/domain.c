@@ -1,5 +1,5 @@
 /* Four-level I/O page tables. The owner serializes operations and passes
- * owned PMM frames. A single experimental live domain may use the remapper.
+ * owned PMM frames. Experimental live domains use distinct hardware IDs.
  * On invalidation failure, keep every exposed frame and table pinned. */
 #include <drivers/iommu.h>
 #include <mm/mm.h>
@@ -24,17 +24,21 @@ struct iommu_domain {
     uint64_t root;
     mapping_t *maps;
     int bound, poisoned;
+    unsigned did;
     iommu_route_t route;
 };
 
 static mutex_t remap_lock = MUTEX_INIT;
-static iommu_domain_t *owner;
-int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, int change);
-int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, int change);
+/* The minimum Intel legacy ND encoding supports 16 domain IDs.
+ * IDs 0 and 1 are reserved for hardware and pass-through respectively. */
+static iommu_domain_t *owners[16];
+static int remapper_failed;
+int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 
 static int update(iommu_domain_t *d, uint64_t root, int change) {
-    return d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, change) :
-                                 iommu_vtd_context(d->route.unit, d->route.requester, root, change);
+    return d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
+                                 iommu_vtd_context(d->route.unit, d->route.requester, root, d->did, change);
 }
 
 void iommu_domain_quarantine(iommu_domain_t *d) {
@@ -43,14 +47,17 @@ void iommu_domain_quarantine(iommu_domain_t *d) {
         printk(KERN_ERR "iommu: domain quarantined; DMA pages remain pinned\n");
     }
 }
-int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned; }
+int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned && (!d->bound || !__atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE)); }
 
 static int sync_domain(iommu_domain_t *d) {
-    if(d->poisoned) return -EIO;
+    if(!iommu_domain_healthy(d)) return -EIO;
     if(!d->bound) return 0;
     mutex_lock(&remap_lock);
-    int err = update(d, d->root, 0);
-    if(err) iommu_domain_quarantine(d);
+    int err = __atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE) ? -EIO : update(d, d->root, 0);
+    if(err) {
+        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        iommu_domain_quarantine(d);
+    }
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -62,12 +69,26 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     if(!u || u->kind != d->kind || r->requester != r->alias)
         return -EINVAL;
     mutex_lock(&remap_lock);
-    if(owner) { mutex_unlock(&remap_lock); return -EBUSY; }
+    if(__atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE)) {
+        mutex_unlock(&remap_lock); return -EIO;
+    }
+    unsigned did = 0;
+    for(unsigned i = 2; i < 16; i++) {
+        if(owners[i] && owners[i]->route.requester == r->requester) {
+            mutex_unlock(&remap_lock); return -EBUSY;
+        }
+        if(!owners[i] && !did) did = i;
+    }
+    if(!did) { mutex_unlock(&remap_lock); return -ENOSPC; }
     d->route = *r;
+    d->did = did;
     d->bound = 1;
-    owner = d;
+    owners[did] = d;
     int err = update(d, d->root, 1);
-    if(err) iommu_domain_quarantine(d); /* may have published root */
+    if(err) {
+        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        iommu_domain_quarantine(d); /* may have published root */
+    }
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -75,9 +96,11 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
 int iommu_domain_unbind(iommu_domain_t *d) {
     if(!d || d->poisoned || !d->bound || d->maps) return -EBUSY;
     mutex_lock(&remap_lock);
-    int err = update(d, 0, 1);
-    if(err) iommu_domain_quarantine(d);
-    else { d->bound = 0; owner = NULL; }
+    int err = __atomic_load_n(&remapper_failed, __ATOMIC_ACQUIRE) ? -EIO : update(d, 0, 1);
+    if(err) {
+        __atomic_store_n(&remapper_failed, 1, __ATOMIC_RELEASE);
+        iommu_domain_quarantine(d);
+    } else { owners[d->did] = NULL; d->bound = 0; d->did = 0; }
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -146,7 +169,7 @@ iommu_domain_t *iommu_domain_create(enum iommu_kind kind) {
  * acknowledges invalidation. On error neither frames nor IOVA are reused.
  * Live intermediate tables are retained until the context is detached. */
 static int clear_pages(iommu_domain_t *d, uint64_t start, uint64_t size) {
-    if(d->poisoned) return -EIO;
+    if(!iommu_domain_healthy(d)) return -EIO;
     for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
         uint64_t *e = leaf(d, start + off, 0);
         if(e && present(d, *e))
@@ -190,7 +213,7 @@ static int range_ok(uint64_t start, uint64_t len, uint64_t limit) {
  * The supplied frames must already be allocated and held by the caller. */
 int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t *iova) {
-    if(!d || d->poisoned || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+    if(!iommu_domain_healthy(d) || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
        !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
         return -EINVAL;
     uint64_t len = (uint64_t)pages * PAGE_SIZE;
