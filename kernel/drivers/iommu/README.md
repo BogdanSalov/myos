@@ -201,3 +201,10 @@ messages. Selective interrupt-entry-cache invalidation is fenced and shares
 the DMA QI producer lock. Retired handles are not recycled during this boot;
 uncertain hardware state keeps the table pinned. This is not strict interrupt
 isolation or x2APIC support.
+
+PCI MSI/MSI-X now installs a source-validated IRTE before publishing the
+remappable message, uses the IRTE for CPU affinity, and masks/disables the
+source before retiring its handle. Unrouted/aliased devices retain the
+compatibility format. Route exhaustion and active IR allocation failures
+are reported rather than silently enabling an untracked interrupt. MSI-X
+also validates the entire table against the BAR extent.

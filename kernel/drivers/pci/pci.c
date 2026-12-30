@@ -18,6 +18,7 @@
 #include <mm/paging.h>
 #include <drivers/io.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <drivers/acpi.h>
 #include <arch/x86_64/apic.h>
 #include <proc/mutex.h>
@@ -223,31 +224,42 @@ static uint32_t msi_address(uint8_t apic) {
  * another CPU (irq_balance, pci_msi_retarget)
  */
 #define MSI_ROUTES 32
-static struct {
+typedef struct {
     uint8_t vector;
     pci_dev_t *dev;
     uint16_t cap;
     int entry;                  // MSI-X table entry, -1: MSI
     volatile uint32_t *table;   // MSI-X table
-} msi_routes[MSI_ROUTES];
+    int remapped;
+    unsigned ir_unit, ir_index;
+} msi_route_t;
+static msi_route_t msi_routes[MSI_ROUTES];
 static int n_msi_routes = 0;
 // The routes; taken under apic.c's ioapic_lock (retarget), so never the other way round
 static spinlock_t msi_lock = SPINLOCK_INIT("msi routes");
 
-static void msi_remember(uint8_t vector, pci_dev_t *d, uint16_t cap, int entry, volatile uint32_t *t) {
-    uint64_t f = spin_lock_irqsave(&msi_lock);
-    if(n_msi_routes >= MSI_ROUTES) {
-        spin_unlock_irqrestore(&msi_lock, f);
-        return;
+/* msi_lock held. Prepare a complete route before programming the device.
+ * Direct format remains available for requesters not eligible for remapping. */
+static int msi_prepare(msi_route_t *route,uint8_t apic,uint32_t *address,uint16_t *data) {
+    if(n_msi_routes>=MSI_ROUTES) return -1;
+    for(int i=0;i<n_msi_routes;i++) {
+        if(msi_routes[i].vector==route->vector ||
+           (msi_routes[i].dev==route->dev && msi_routes[i].entry==route->entry))
+            return -1;
     }
-    msi_routes[n_msi_routes].vector = vector;
-    msi_routes[n_msi_routes].dev = d;
-    msi_routes[n_msi_routes].cap = cap;
-    msi_routes[n_msi_routes].entry = entry;
-    msi_routes[n_msi_routes].table = t;
-    n_msi_routes++;
-    spin_unlock_irqrestore(&msi_lock, f);
-    irq_msi_register(vector);
+    *address=msi_address(apic);
+    *data=route->vector;
+    pci_dev_t *d=route->dev;
+    iommu_route_t r;
+    if(iommu_pci_route(d->segment,d->bus,d->dev,d->func,&r) ||
+       r.requester!=r.alias || r.firmware_flags) return 0;
+    int ir=iommu_vtd_ir_status(r.unit);
+    if(ir<=0) return 0; /* no published remappable MSI for this request */
+    if(iommu_vtd_ir_alloc(r.unit,r.requester,route->vector,apic,
+                         &route->ir_index,address,data)) return -1;
+    route->remapped=1;
+    route->ir_unit=r.unit;
+    return 0;
 }
 
 // How many vectors of d are routed
@@ -270,6 +282,11 @@ int pci_msi_retarget(uint8_t vector, uint8_t apic) {
         if(msi_routes[i].vector != vector)
             continue;
         pci_dev_t *d = msi_routes[i].dev;
+        if(msi_routes[i].remapped) {
+            int err=iommu_vtd_ir_retarget(msi_routes[i].ir_unit,msi_routes[i].ir_index,vector,apic);
+            spin_unlock_irqrestore(&msi_lock,f);
+            return err ? -1 : 0;
+        }
         if(msi_routes[i].entry < 0) {
             W32(d, msi_routes[i].cap + 4, msi_address(apic));
         } else {
@@ -291,21 +308,30 @@ int pci_msi_retarget(uint8_t vector, uint8_t apic) {
  * Returns 0 on success, -1 if the device has no MSI
  */
 int pci_enable_msi(pci_dev_t *d, uint8_t vector) {
-    uint16_t cap = pci_find_cap(d, 0x05);
-    if(cap == 0 || vector == 0)
+    uint16_t cap=pci_find_cap(d,0x05);
+    if(!cap || !vector) return -1;
+    uint8_t apic=irq_vector_apic(vector);
+    uint64_t f=spin_lock_irqsave(&msi_lock);
+    msi_route_t route={.vector=vector,.dev=d,.cap=cap,.entry=-1};
+    uint32_t address;
+    uint16_t data;
+    if(msi_prepare(&route,apic,&address,&data)) {
+        spin_unlock_irqrestore(&msi_lock,f);
         return -1;
-    uint16_t ctl = R16(d, cap + 2);
-    W32(d, cap + 4, msi_address(irq_vector_apic(vector)));
-    if(ctl & (1 << 7)) {            // 64 bit address
-        W32(d, cap + 8, 0);
-        W16(d, cap + 12, vector);
-    } else {
-        W16(d, cap + 8, vector);
     }
-    ctl &= ~(7 << 4);               // one message
-    W16(d, cap + 2, ctl | 1);
-    W16(d, 0x04, R16(d, 0x04) | (1 << 10));     // no INTx any more
-    msi_remember(vector, d, cap, -1, NULL);
+    uint16_t ctl=R16(d,cap+2);
+    W16(d,cap+2,ctl&~1); /* disable before changing message */
+    W32(d,cap+4,address);
+    if(ctl&(1<<7)) {
+        W32(d,cap+8,0);
+        W16(d,cap+12,data);
+    } else W16(d,cap+8,data);
+    ctl&=~(7<<4);
+    msi_routes[n_msi_routes++]=route;
+    W16(d,cap+2,ctl|1);
+    W16(d,0x04,R16(d,0x04)|(1<<10));
+    spin_unlock_irqrestore(&msi_lock,f);
+    irq_msi_register(vector);
     return 0;
 }
 
@@ -313,34 +339,48 @@ int pci_enable_msi(pci_dev_t *d, uint8_t vector) {
  * MSI-X: entry of the device's table gets the vector (the table is in a BAR).
  * Returns 0 on success, -1 if the device has no MSI-X
  */
-int pci_enable_msix(pci_dev_t *d, int entry, uint8_t vector) {
-    uint16_t cap = pci_find_cap(d, 0x11);
-    if(cap == 0 || vector == 0)
+int pci_enable_msix(pci_dev_t *d,int entry,uint8_t vector) {
+    uint16_t cap=pci_find_cap(d,0x11);
+    if(!cap || !vector) return -1;
+    uint16_t ctl=R16(d,cap+2);
+    int size=(ctl&0x7ff)+1;
+    uint32_t table=R32(d,cap+4);
+    int bir=table&7;
+    uint64_t offset=table&~7U;
+    if(entry<0 || entry>=size || bir>5 || d->bar[bir].type==PCI_BAR_NONE ||
+       d->bar[bir].type==PCI_BAR_IO || offset>d->bar[bir].size ||
+       (uint64_t)size*16>d->bar[bir].size-offset ||
+       offset>~0ULL-d->bar[bir].addr) return -1;
+    if(!d->msix_table)
+        d->msix_table=(volatile uint32_t *)vmm_map_mmio(d->bar[bir].addr+offset,size*16,0);
+    volatile uint32_t *t=d->msix_table;
+    if(!t) return -1;
+    uint8_t apic=irq_vector_apic(vector);
+    uint64_t f=spin_lock_irqsave(&msi_lock);
+    msi_route_t route={.vector=vector,.dev=d,.cap=cap,.entry=entry,.table=t};
+    uint32_t address;
+    uint16_t data;
+    if(msi_prepare(&route,apic,&address,&data)) {
+        spin_unlock_irqrestore(&msi_lock,f);
         return -1;
-    uint16_t ctl = R16(d, cap + 2);
-    int size = (ctl & 0x7FF) + 1;
-    uint32_t table = R32(d, cap + 4);
-    int bir = table & 7;
-    if(entry >= size || bir > 5 || d->bar[bir].type == PCI_BAR_NONE || d->bar[bir].type == PCI_BAR_IO)
-        return -1;
-    // Mapped once per device (kernel mappings of registers are never removed)
-    if(d->msix_table == NULL)
-        d->msix_table = (volatile uint32_t *) vmm_map_mmio(d->bar[bir].addr + (table & ~7U), size * 16, 0);
-    volatile uint32_t *t = d->msix_table;
-    if(t == NULL)
-        return -1;
-    // Enabled with the whole function masked while the entries change
-    W16(d, cap + 2, ctl | (1 << 15) | (1 << 14));
-    if(msi_count(d) == 0)
-        for(int i = 0; i < size; i++)
-            t[i * 4 + 3] = 1;       // the first vector: every entry masked
-    t[entry * 4 + 0] = msi_address(irq_vector_apic(vector));
-    t[entry * 4 + 1] = 0;
-    t[entry * 4 + 2] = vector;
-    t[entry * 4 + 3] = 0;           // unmasked
-    W16(d, cap + 2, (ctl | (1 << 15)) & ~(1 << 14));
-    W16(d, 0x04, R16(d, 0x04) | (1 << 10));
-    msi_remember(vector, d, cap, entry, t);
+    }
+    int existing=0;
+    for(int i=0;i<n_msi_routes;i++) existing+=msi_routes[i].dev==d;
+    ctl=R16(d,cap+2);
+    W16(d,cap+2,ctl|(1<<15)|(1<<14));
+    if(!existing)
+        for(int i=0;i<size;i++) t[i*4+3]=1;
+    t[entry*4+3]=1;
+    t[entry*4]=address;
+    t[entry*4+1]=0;
+    t[entry*4+2]=data;
+    (void)t[entry*4+2]; /* flush posted MMIO before unmasking */
+    msi_routes[n_msi_routes++]=route;
+    t[entry*4+3]=0;
+    W16(d,cap+2,(ctl|(1<<15))&~(1<<14));
+    W16(d,0x04,R16(d,0x04)|(1<<10));
+    spin_unlock_irqrestore(&msi_lock,f);
+    irq_msi_register(vector);
     return 0;
 }
 
@@ -357,29 +397,28 @@ int pci_irq_attach(pci_dev_t *d, int index, uint8_t vector) {
     return pci_find_cap(d, 0x11) ? pci_enable_msix(d, index, vector) : pci_enable_msi(d, vector);
 }
 
-void pci_irq_detach(pci_dev_t *d, uint8_t vector) {
-    uint64_t f = spin_lock_irqsave(&msi_lock);
-    int left = 0, entry = -1;
-    uint16_t cap = 0;
-    for(int i = 0; i < n_msi_routes; i++) {
-        if(msi_routes[i].dev != d)
-            continue;
-        if(msi_routes[i].vector != vector) {
-            left++;
-            continue;
-        }
-        cap = msi_routes[i].cap;
-        entry = msi_routes[i].entry;
-        if(entry >= 0)
-            msi_routes[i].table[entry * 4 + 3] = 1;     // masked
-        msi_routes[i--] = msi_routes[--n_msi_routes];
+void pci_irq_detach(pci_dev_t *d,uint8_t vector) {
+    uint64_t f=spin_lock_irqsave(&msi_lock);
+    int left=0, entry=-1;
+    uint16_t cap=0;
+    for(int i=0;i<n_msi_routes;i++) {
+        msi_route_t *r=&msi_routes[i];
+        if(r->dev!=d) continue;
+        if(r->vector!=vector) { left++; continue; }
+        cap=r->cap; entry=r->entry;
+        if(entry>=0) {
+            r->table[entry*4+3]=1;
+            (void)r->table[entry*4+3]; /* confirm mask reached the device */
+        } else W16(d,cap+2,R16(d,cap+2)&~1);
+        if(r->remapped && iommu_vtd_ir_release(r->ir_unit,r->ir_index))
+            printk(KERN_ERR "pci: interrupt remapping release failed for vector %u\n",(unsigned)vector);
+        msi_routes[i--]=msi_routes[--n_msi_routes];
     }
-    spin_unlock_irqrestore(&msi_lock, f);
-    if(cap == 0 || left)
-        return;
-    // The last one: MSI (bit 0) or MSI-X (bit 15) off
-    uint16_t ctl = R16(d, cap + 2);
-    W16(d, cap + 2, entry >= 0 ? ctl & ~(1 << 15) : ctl & ~1);
+    if(cap && !left) {
+        uint16_t ctl=R16(d,cap+2);
+        W16(d,cap+2,entry>=0?ctl&~(1<<15):ctl&~1);
+    }
+    spin_unlock_irqrestore(&msi_lock,f);
 }
 
 /* ------------------------------------------------------------------------- */
