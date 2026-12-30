@@ -55,6 +55,9 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_flag(p,"smu_snapshot_valid",gpu->smu.valid);
     prop_hex(p,"smu_mailbox_response",gpu->smu.response);
+    prop_hex(p,"smu_previous_response",gpu->smu.previous_response);
+    prop_hex(p,"smu_previous_message",gpu->smu.previous_message);
+    prop_number(p,"smu_commands_sent",gpu->smu.sent);
     prop_text(p,"smu_query_result","%s",amd_hw_status_name(gpu->smu.result));
     prop_flag(p,"smu_mailbox_blocked",gpu->smu.blocked);
     prop_flag(p,"smu_forced_awake",gpu->smu.forced_awake);

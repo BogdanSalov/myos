@@ -145,6 +145,7 @@ void amd_gpu_firmware_init(void) {
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
+        int awake_failed=0;
         if(smu_query && gpu->asic->device==AMD_DEVICE_LUCIENNE) {
             enum amd_hw_status r=amd_smu_query_versions(gpu);
             printk(KERN_INFO "amdgpu: SMU version query: %s\n",amd_hw_status_name(r));
@@ -156,8 +157,16 @@ void amd_gpu_firmware_init(void) {
         }
         if(force_awake && prepare && gpu->asic->device==AMD_DEVICE_LUCIENNE){
             enum amd_hw_status r=amd_smu_set_gfxoff(gpu,0);
-            printk(KERN_INFO "amdgpu: GFXOFF disallow: %s\n",amd_hw_status_name(r));
-            if(r!=AMD_HW_READY)continue;
+            printk(KERN_INFO "amdgpu: GFXOFF disallow: %s (previous=0x%x response=0x%x msg=0x%x sent=%u)\n",
+                   amd_hw_status_name(r),gpu->smu.previous_response,gpu->smu.response,
+                   gpu->smu.previous_message,gpu->smu.sent);
+            awake_failed=r!=AMD_HW_READY;
+            if(awake_failed && gpu->smu.blocked){
+                printk(KERN_INFO "amdgpu: uncertain SMU state, hardware activation deferred\n");
+                continue;
+            }
+            if(awake_failed)
+                printk(KERN_INFO "amdgpu: GFXOFF not acquired; continue guarded PSP/TMR bring-up, skip MEC\n");
         }
         if(prepare && (gart_start || ih_start) && gpu->asic->device==AMD_DEVICE_LUCIENNE){
             enum amd_dma_domain domain=amd_dma_domain_probe(gpu);
@@ -251,7 +260,7 @@ void amd_gpu_firmware_init(void) {
                                             amd_hw_status_name(gpu->gfx_load_result),
                                             gpu->gfx_firmware.loaded,gpu->gfx_firmware.count);
                                     }
-                                    if(compute && gpu->gfx_load_result==AMD_HW_READY && gpu->mec_queue.ready) {
+                                    if(compute && !awake_failed && gpu->gfx_load_result==AMD_HW_READY && gpu->mec_queue.ready) {
                                         gpu->compute_result=amd_compute_boot(gpu);
                                         printk(KERN_INFO "amdgpu: MEC dispatch: %s, completed=%lu\n",
                                             amd_hw_status_name(gpu->compute_result),gpu->mec_queue.completed);

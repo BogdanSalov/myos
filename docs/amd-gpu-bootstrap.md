@@ -674,3 +674,15 @@ registers; after enable the CSIB stays pinned. Full RLC save/restore,
 clock/power gating and topology-aware stop/reset remain unimplemented.
 MEC acquisition now verifies all 64 HQD slots on both MECs inactive
 before changing shared poll and doorbell controls.
+
+### SMU first-command bring-up
+
+Wait for a previous command rather than requiring response 1 immediately.
+Known completed error responses permit a new command. An all-zero
+mailbox after a bounded wait permits only the informational GET_SMU_VERSION
+bootstrap; a nonzero pending message is never overwritten. GFXOFF requires
+successful version handshake first. A known pre-publication refusal or
+rejection no longer prevents guarded GART/PSP/TMR initialization, but
+MEC is skipped when explicitly requested awake policy fails. Uncertain
+SMU transactions still defer hardware activation. The physical Lucienne
+response was not yet captured, so this is not proof of hardware recovery.
