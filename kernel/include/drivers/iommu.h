@@ -99,6 +99,7 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
                         unsigned *prot);
 
 int iommu_translation_requested(void);
+int iommu_reserved_requested(void);
 int iommu_translation_available(void);
 int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);
@@ -108,7 +109,7 @@ void iommu_domain_quarantine(iommu_domain_t *d);
 
 /* Runtime diagnostics use existing MX_INFO_DRIVER_STATE properties. */
 typedef struct iommu_stats {
-    uint64_t maps, unmaps, mapped_pages, invalidations, failures, faults, overflows;
+    uint64_t maps, unmaps, mapped_pages, reserved_pages, invalidations, failures, faults, overflows;
     unsigned domains, failed;
     uint16_t last_requester;
     unsigned last_reason;

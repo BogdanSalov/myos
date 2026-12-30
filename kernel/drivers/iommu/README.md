@@ -140,3 +140,16 @@ reservations, MMIO, runtime code and unknown memory types. Driver-state
 properties report each checked range; groups record missing evidence or
 conflicts. A reserved classification is necessary but not sufficient for
 identity mapping; no firmware area is mapped automatically in this commit.
+
+## Opt-in RMRR identity mappings
+
+`iommu=translate-rmrr` extends translated trusted hwdev operation with
+requester-scoped Intel RMRR identity mappings. Each range must be reported
+as EFI Reserved (not NVS or runtime), excluded from all allocator grants,
+loader reservations, framebuffer, TMR, low kernel memory and known ACPI
+tables. MSI aperture overlaps, conflicting or oversized ranges are refused.
+The mapping is installed before hardware context publication, reserved in
+the IOVA allocator, excluded from ordinary unmap, and removed only after
+confirmed context detach. It never gains or releases a PMM reference. This
+is not a hostile-device isolation boundary. IVMD remains blocked at boot
+pending handling of its platform-wide exclusion and unity policies.
