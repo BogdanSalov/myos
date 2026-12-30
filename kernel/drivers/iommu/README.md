@@ -231,3 +231,10 @@ buffers instead of physical caller addresses when attached. HDA allocates
 both test and PCM buffers via the same backend and requires confirmed DMA
 shutdown before releasing mappings. Devices with unsupported routing remain
 in direct mode; no direct address is sent to a translated controller.
+
+USB host-controller and class-driver DMA now share the xHCI PCI backend.
+All command/event/transfer rings, contexts, scratchpads, control pages,
+HID buffers and mass-storage bounce buffers use controller DMA addresses.
+Storage cache entries are reused only on the same host controller. Slot
+Disable completion precedes class-buffer release; failed disable retains
+memory and stops/quarantines the controller rather than recycling DMA pages.

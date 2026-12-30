@@ -118,7 +118,7 @@ typedef struct usb_device {
 typedef struct usb_urb {
     struct usb_device *dev;
     usb_endpoint_t *ep;
-    uint64_t phys;          // the buffer: physically contiguous, len bytes (< 64 KB, one TRB)
+    uint64_t phys;          // controller DMA address (not necessarily physical)
     uint32_t len;
     void (*complete)(struct usb_urb *u, int status);
     void *ctx;              // for the class driver
@@ -130,9 +130,11 @@ typedef struct usb_urb {
  * transferred, or a negative errno: -EPIPE (stall), -EIO, -ETIMEDOUT, -ENODEV (gone)
  */
 typedef struct usb_hcd_ops {
+    void *(*dma_alloc)(struct usb_hcd *h,size_t bytes,uint64_t *bus);
+    int (*dma_free)(struct usb_hcd *h,void *cpu,size_t bytes,uint64_t bus);
     // Control transfer on endpoint 0; data: wLength bytes (in or out), at most 4096
     int (*control)(usb_device_t *d, const usb_setup_t *s, void *data);
-    // Bulk transfer of len bytes at the physical address phys (contiguous)
+    // Bulk transfer at a contiguous controller DMA address
     int (*bulk)(usb_device_t *d, usb_endpoint_t *ep, uint64_t phys, uint32_t len);
     // Makes the endpoints usable (before SET_CONFIGURATION)
     int (*add_endpoints)(usb_device_t *d, usb_endpoint_t **eps, int n);
@@ -180,6 +182,8 @@ int usb_get_descriptor(usb_device_t *d, uint8_t type, uint8_t index, void *buf, 
 int usb_clear_halt(usb_device_t *d, usb_endpoint_t *ep);
 // Queues u (u->dev, u->ep, the buffer and complete filled in)
 int usb_submit(usb_urb_t *u);
+void *usb_dma_alloc(usb_device_t *d,size_t bytes,uint64_t *bus);
+int usb_dma_free(usb_device_t *d,void *cpu,size_t bytes,uint64_t bus);
 // Finds the next endpoint descriptor in an interface (with its SuperSpeed companion)
 int usb_parse_endpoint(const uint8_t *iface, int len, int *pos, usb_endpoint_t *ep);
 // The configured endpoint with this address (NULL: none)

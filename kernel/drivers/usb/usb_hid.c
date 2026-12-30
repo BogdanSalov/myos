@@ -435,13 +435,11 @@ static int hid_probe(usb_device_t *d, const uint8_t *iface, int len) {
     if(h == NULL)
         return -ENOMEM;
     memset(h, 0, sizeof(*h));
-    void *page = pmm_malloc();
-    if(page == NULL) {
+    h->buf=usb_dma_alloc(d,PAGE_SIZE,&h->buf_phys);
+    if(h->buf == NULL) {
         kfree(h);
         return -ENOMEM;
     }
-    h->buf_phys = (uint64_t) page;
-    h->buf = PHYS_TO_VIRT(page);
     memset(h->buf, 0, 4096);
     h->dev = d;
     h->ep = ep;
@@ -469,7 +467,7 @@ static int hid_probe(usb_device_t *d, const uint8_t *iface, int len) {
         if(h->has_wheel)
             mouse_wheel_count(-1);
         d->priv = NULL;
-        pmm_free(page);
+        (void)usb_dma_free(d,h->buf,PAGE_SIZE,h->buf_phys);
         kfree(h);
         return r;
     }
@@ -487,7 +485,7 @@ static void hid_disconnect(usb_device_t *d) {
     if(h->has_wheel)
         mouse_wheel_count(-1);
     d->priv = NULL;
-    pmm_free((void *) h->buf_phys);
+    (void)usb_dma_free(d,h->buf,PAGE_SIZE,h->buf_phys);
     kfree(h);
 }
 
