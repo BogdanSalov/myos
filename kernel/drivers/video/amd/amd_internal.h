@@ -154,6 +154,9 @@ enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *gpu, const amd_hub_regs_t
 enum amd_hw_status amd_tlb_invalidate_client(amd_gpu_t *gpu,const amd_hub_regs_t *hub);
 enum amd_hw_status amd_context_bind(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
 enum amd_hw_status amd_context_unbind(amd_gpu_t *gpu);
+/* Quiescent VM update: begin detaches and invalidates, end rebinds. */
+enum amd_hw_status amd_context_update_begin(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
+enum amd_hw_status amd_context_update_end(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
 enum amd_hw_status amd_gart_activate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_check(amd_gpu_t *gpu);
@@ -221,6 +224,9 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *gpu,amd_gpu_context_t *ctx,
 enum amd_hw_status amd_compute_boot(amd_gpu_t *gpu);
 void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_execute(amd_gpu_t *gpu,int verify_boot_pattern);
+enum amd_hw_status amd_sdma_copy_bo(amd_gpu_t *gpu,const amd_bo_t *src,uint64_t src_offset,
+                    const amd_bo_t *dst,uint64_t dst_offset,uint64_t bytes);
 int amd_sdma_prepare(amd_gpu_t *gpu);
 void amd_sdma_release(amd_gpu_t *gpu);
 

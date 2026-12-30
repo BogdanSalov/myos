@@ -18,5 +18,9 @@ enum amd_hw_status amd_psp_shutdown(amd_gpu_t *g){
     if(s!=AMD_HW_READY){amd_quarantine(g);return AMD_HW_RESTORE_FAILED;}
     amd_release_resources(g);
     if(g->hw_unsafe || g->prepare_state)return AMD_HW_RESTORE_FAILED;
+    /* The local grant is returned only after all mappings are gone. */
+    g->vram.pool=(amd_range_pool_t){0};g->vram.available=0;
+    g->vram.firmware_reserved=g->vram.capacity;
+    g->tmr_owner_verified=0;g->tmr_owner_status=AMD_TMR_OWNER_UNCHECKED;
     return AMD_HW_READY;
 }

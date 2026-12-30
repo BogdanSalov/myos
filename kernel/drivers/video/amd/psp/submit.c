@@ -13,7 +13,8 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     if(q->inflight || q->sequence==0xffffffffU)return AMD_HW_BUSY;
     if(command==AMD_PSP_CMD_SETUP_TMR) {
         if(!g->tmr_owner_verified || !g->tmr.reserved || !g->tmr.setup_attempted || g->tmr.active ||
-           (q->submitted && (!q->completed || q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION)))
+           (q->submitted && (!q->completed || (q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION &&
+              (q->last_command!=AMD_PSP_CMD_DESTROY_TMR || q->last_status)))))
             return AMD_HW_UNAVAILABLE;
     } else if(command==AMD_PSP_CMD_DESTROY_TMR) {
         /* No firmware consumer may retain an address into this TMR. */

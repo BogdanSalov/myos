@@ -121,3 +121,20 @@ enum amd_hw_status amd_context_unbind(amd_gpu_t *g){
      * before unbind. Until that exists, published contexts are pinned. */
     return restore(g);
 }
+
+/* Updates are deliberately performed at a queue-idle boundary. Disable
+ * both VMID contexts and flush before freeing any leaf or backing page.
+ * A caller can then allocate/free multiple BOs as one update batch.
+ * Failure to rebind leaves a valid offline context, not a live stale root. */
+enum amd_hw_status amd_context_update_begin(amd_gpu_t *g,amd_gpu_context_t *c){
+    if(!g || !c || g->hw_unsafe || g->client_vm.ctx!=c ||
+       !g->client_vm.active || c->published || g->mec_queue.inflight ||
+       g->mec_queue.active)return AMD_HW_BUSY;
+    return amd_context_unbind(g);
+}
+enum amd_hw_status amd_context_update_end(amd_gpu_t *g,amd_gpu_context_t *c){
+    if(!g || !c || g->hw_unsafe || g->client_vm.ctx ||
+       c->published || c->vm.frozen || g->mec_queue.active ||
+       g->mec_queue.inflight)return AMD_HW_BUSY;
+    return amd_context_bind(g,c);
+}

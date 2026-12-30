@@ -45,10 +45,11 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
     if(db && db>=t->va && db-t->va<t->bytes)return AMD_HW_BUSY;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;
+    uint32_t before=g->psp_queue.sequence;
     t->setup_attempted=1;
     enum amd_hw_status s=amd_psp_submit(g,AMD_PSP_CMD_SETUP_TMR);
     if(s==AMD_HW_READY)t->active=1;
-    else if(!g->psp_queue.submitted || (s==AMD_HW_BUSY && !g->psp_queue.inflight))
+    else if(g->psp_queue.sequence==before && !g->hw_unsafe)
         t->setup_attempted=0; /* no SETUP_TMR publication */
     return s;
 }

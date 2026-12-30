@@ -628,3 +628,13 @@ has been loaded or a consumer has used the TMR, teardown refuses until
 engine shutdown/firmware eviction is implemented. A timeout quarantines
 resources. A subsequent ring creation requires an empty firmware
 producer pointer; restart is not guaranteed on hardware retaining WPTR.
+
+GPUVM update_begin/end provide a queue-idle edit interval: unbind both
+hubs and invalidate, edit BO mappings offline, then rebind. No concurrent
+fault-replay or live PTE modification with running work is allowed.
+SDMA copy_bo performs repeated synchronous, validated GART BO transfers,
+splitting linear copies into bounded packets and restoring the halted
+queue after each batch. It uses a distinct fence sequence per batch;
+a failed batch may leave earlier batches copied. The existing boot
+pattern check remains separate. TMR setup can be reissued after an
+acknowledged DESTROY_TMR; final teardown returns the local VRAM grant.
