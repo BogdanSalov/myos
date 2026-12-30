@@ -576,6 +576,7 @@ fn classify_region(kind: MemoryRegionKind) -> u16 {
         | MemoryRegionKind::MmioPortSpace
         | MemoryRegionKind::PalCode
         | MemoryRegionKind::Unaccepted => CLASS_SPECIAL_PURPOSE,
+        MemoryRegionKind::Unknown(_) => CLASS_UNKNOWN,
     }
 }
 

@@ -20,6 +20,7 @@
 #include <drivers/block.h>
 #include <drivers/i8042.h>
 #include <drivers/intel_hda.h>
+#include <drivers/iommu.h>
 #include <drivers/net/mt7921e.h>
 #include <drivers/nvme.h>
 #include <drivers/pci.h>
@@ -143,6 +144,10 @@ int kmain(int ok) {
         *(volatile uint64_t *) 0x00007E0000000000ULL = 1;
     
     boot_info_print();
+    if(boot_info.has_memory_inventory)
+        printk(KERN_INFO "UBS: %u observed physical memory fragments\n",boot_info.memory_count);
+    else
+        printk(KERN_DEBUG "UBS: legacy handoff without memory inventory\n");
     
     boot_step("pmm_init (physical memory)");
     pmm_init(boot_info.ram, boot_info.ram_count);
@@ -174,6 +179,8 @@ int kmain(int ok) {
     random_init();
     boot_step("pci_init");
     pci_init();
+    boot_step("iommu_init");
+    iommu_init();
     boot_step("amd_gpu_init");
     amd_gpu_init();
     boot_step("intel_hda_init");

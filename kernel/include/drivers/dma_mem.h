@@ -10,6 +10,9 @@
  */
 typedef uint64_t dma_addr_t;
 
+/* Direct DMA backend, used until a device owns a live translated domain. */
+int dma_map_direct(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus);
+
 void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr);
 void dma_free_coherent(void *cpu_addr, size_t size);
 
@@ -21,5 +24,13 @@ static inline void dma_wmb(void) {
 static inline void dma_rmb(void) {
     asm volatile("lfence" ::: "memory");
 }
+
+/* Domain-aware coherent memory; caller serializes the domain and quiesces
+ * DMA before free. A failed unmap retains the allocation. */
+struct iommu_domain;
+void *dma_alloc_coherent_domain(struct iommu_domain *d, size_t size,
+                                dma_addr_t mask, dma_addr_t *bus);
+int dma_free_coherent_domain(struct iommu_domain *d, void *cpu, size_t size,
+                              dma_addr_t bus);
 
 #endif

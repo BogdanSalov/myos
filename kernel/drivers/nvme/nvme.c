@@ -29,6 +29,8 @@
 #include <mm/paging.h>
 #include <drivers/mmio.h>
 #include <drivers/pci.h>
+#include <drivers/dma_mem.h>
+#include <drivers/iommu.h>
 #include <drivers/nvme.h>
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/idt.h>
@@ -135,6 +137,7 @@ enum { CTRL_LIVE, CTRL_RESETTING, CTRL_DEAD };
 
 typedef struct nvme_ctrl {
     pci_dev_t *pci;
+    iommu_domain_t *domain;
     volatile uint8_t *regs;
     uint32_t timeout_ms;
     queue_t admin;          // no slots: one command at a time
@@ -191,14 +194,8 @@ static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
     wr32(c, off + 4, (uint32_t) (v >> 32));
 }
 
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    void *v = PHYS_TO_VIRT(p);
-    memset(v, 0, PAGE_SIZE);
-    return v;
+static void *dma_page(nvme_ctrl_t *c,dma_addr_t *bus) {
+    return dma_alloc_coherent_domain(c?c->domain:NULL,PAGE_SIZE,~(dma_addr_t)0,bus);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -209,11 +206,17 @@ static int queue_alloc(nvme_ctrl_t *c, queue_t *q, int qid) {
     uint32_t stride = 4u << ((rd64(c, REG_CAP) >> 32) & 0xF);
     q->ctrl = c;
     spinlock_init(&q->lock, "nvme queue");
-    q->sq = dma_page(&q->sq_phys);
-    q->cq = dma_page(&q->cq_phys);
+    q->sq = dma_page(c,&q->sq_phys);
+    q->cq = dma_page(c,&q->cq_phys);
     q->sq_db = 0x1000 + 2 * qid * stride;
     q->cq_db = q->sq_db + stride;
-    return q->sq != NULL && q->cq != NULL;
+    if(q->sq && q->cq)
+        return 1;
+    if(q->sq) (void)dma_free_coherent_domain(c->domain,q->sq,PAGE_SIZE,q->sq_phys);
+    if(q->cq) (void)dma_free_coherent_domain(c->domain,q->cq,PAGE_SIZE,q->cq_phys);
+    q->sq = NULL;
+    q->cq = NULL;
+    return 0;
 }
 
 // Empty, as the controller expects a new queue
@@ -422,7 +425,8 @@ static void recover(nvme_ctrl_t *c, uint32_t resets) {
             waitq_wake(&q->slot_wq);
             spin_unlock_irqrestore(&q->lock, f);
         }
-        ok = ok && start_controller(c) && ask_queues(c, c->nio) >= c->nio && create_queues(c);
+        ok = ok && (!c->domain || iommu_domain_healthy(c->domain)) &&
+             start_controller(c) && ask_queues(c, c->nio) >= c->nio && create_queues(c);
         c->resets++;
         __atomic_store_n(&c->state, ok ? CTRL_LIVE : CTRL_DEAD, __ATOMIC_RELEASE);
         printk(KERN_ERR "NVMe: %s %s\n", c->model,
@@ -491,10 +495,9 @@ static int dma_address(const void *p, uint64_t len, uint64_t *phys) {
     uint64_t a = (uint64_t) p;
     if(a & 3)
         return 0;
-    if((a >= HHDM_BASE && a - HHDM_BASE + len <= HHDM_SIZE) || a + len <= KERNEL_SPACE_END) {
-        *phys = virt_to_phys((void *) p);
-        return 1;
-    }
+    if((a >= HHDM_BASE && a - HHDM_BASE < HHDM_SIZE && len <= HHDM_SIZE - (a - HHDM_BASE)) ||
+       (a < KERNEL_SPACE_END && len <= KERNEL_SPACE_END - a))
+        return dma_map_direct(virt_to_phys((void *)p), len, ~(dma_addr_t)0, phys) == 0;
     return 0;
 }
 
@@ -527,7 +530,9 @@ static uint32_t fill(nvme_ns_t *ns, slot_t *s, sqe_t *cmd, uint64_t lba, uint32_
     if(n > ns->ctrl->max_transfer / 512)
         n = ns->ctrl->max_transfer / 512;
     s->copy_to = NULL;
-    if(skip == 0 && n > 0 && dma_address(buf, (uint64_t) n * 512, &phys)) {
+    /* Translated controllers use permanently mapped per-slot bounce pages.
+     * No physical addresses or temporary mappings under the queue spinlock. */
+    if(!ns->ctrl->domain && skip == 0 && n > 0 && dma_address(buf, (uint64_t) n * 512, &phys)) {
         blocks = n / per_block;
         set_pages(cmd, s, phys, n * 512);
     } else {
@@ -703,7 +708,7 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     ns->blocks = nsze;
     ns->dev = dev;
     ns->part_lock = (mutex_t) MUTEX_INIT;
-    if(ns->block_size > 512 && (ns->part = dma_page(&phys)) == NULL)
+    if(ns->block_size > 512 && (ns->part = dma_page(NULL,&phys)) == NULL)
         return;
 
     memset(dev, 0, sizeof(*dev));
@@ -766,7 +771,7 @@ static int setup_queues(nvme_ctrl_t *c) {
             return 0;
         for(int k = 0; k < SLOTS; k++) {
             slot_t *s = &q->slots[k];
-            if((s->page = dma_page(&s->page_phys)) == NULL)
+            if((s->page = dma_page(c,&s->page_phys)) == NULL)
                 return 0;
         }
         q->free = (1u << SLOTS) - 1;
@@ -782,9 +787,9 @@ static int start_disk(nvme_ctrl_t *c) {
         printk(KERN_ERR "NVMe: the controller doesn't stop\n");
         return -1;
     }
-    if((c->id = dma_page(&c->id_phys)) == NULL || !queue_alloc(c, &c->admin, 0))
+    if((c->id = dma_page(c,&c->id_phys)) == NULL || !queue_alloc(c, &c->admin, 0))
         return -1;
-    if(!start_controller(c)) {
+    if(pci_enable_busmaster(c->pci) || !start_controller(c)) {
         printk(KERN_ERR "NVMe: the controller doesn't start (status 0x%x)\n", rd32(c, REG_CSTS));
         return -1;
     }
@@ -814,8 +819,9 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     if((bar->type != PCI_BAR_MEM32 && bar->type != PCI_BAR_MEM64) || bar->addr == 0)
         return -1;
     uint16_t cmd = pci_config_read16(pci->segment, pci->bus, pci->dev, pci->func, 0x04);
-    // Memory and bus mastering on, INTx off
-    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, cmd | 0x02 | 0x04 | (1 << 10));
+    // Memory decoding on, INTx off. Do not start DMA before the queue addresses
+    // are allocated and the optional IOMMU context is installed.
+    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, (cmd | 0x02 | (1 << 10)) & ~0x04);
 
     nvme_ctrl_t *c = &ctrls[nctrls];
     memset(c, 0, sizeof(*c));
@@ -849,9 +855,30 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         printk(KERN_ERR "NVMe: the doorbells are too far apart\n");
         return -1;
     }
+    if(iommu_nvme_requested()) {
+        if(!stop_controller(c) || pci_stop_dma_checked(pci)) {
+            pci->driver = "dma-quarantine";
+            return -1;
+        }
+        int err=pci_iommu_attach(pci,&c->domain);
+        if(err && c->domain) {
+            pci->driver = "dma-quarantine";
+            return -1;
+        }
+        if(err)
+            printk(KERN_WARNING "NVMe: IOMMU attach unavailable (%d), retaining direct DMA\n",err);
+        else if(c->domain)
+            printk(KERN_INFO "NVMe: translated DMA domain enabled\n");
+    }
     if(start_disk(c) < 0) {
         // Its memory and vectors stay taken: it may still use them
         pci_disable_busmaster(pci);
+        if(c->domain) {
+            iommu_domain_quarantine(c->domain);
+            c->state = CTRL_DEAD;
+            pci->driver = "dma-quarantine";
+            nctrls++; /* do not reuse the queue storage or its IRQ pointers */
+        }
         return -1;
     }
     nctrls++;
@@ -876,6 +903,7 @@ static void inspect(pci_dev_t *pci, props_t *p) {
     prop_text(p, "version", "%u.%u", c->version >> 16, (c->version >> 8) & 0xFF);
     prop_text(p, "state", "%s", states[c->state]);
     prop_number(p, "resets", c->resets);
+    prop_flag(p, "translated DMA", c->domain != NULL);
     prop_number(p, "namespaces", c->nn);
     prop_number(p, "command size, KB", c->max_transfer / 1024);
     prop_flag(p, "write cache", c->write_cache);

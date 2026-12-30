@@ -9,6 +9,7 @@ on:
       - drivers/amd-vram-sdma
       - acpi/aml-interpreter
       - fix/aml-firmware-compat
+      - kernel/iommu
       - web/layout-sizing-alignment
   workflow_dispatch:
 
@@ -34,6 +35,7 @@ jobs:
             ovmf \
             mtools \
             dosfstools \
+            librsvg2-bin \
             fdisk \
             python3
 

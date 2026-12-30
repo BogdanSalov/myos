@@ -20,3 +20,17 @@ there, with the `BOOT.CFG` that names its root partition.
 The bundled profile uses the VeldanOS QEMU/OVMF framebuffer contract.
 The first handoff supports disk roots and supplies no boot modules.
 See [UPSTREAM.md](UPSTREAM.md) for provenance and the MyOS record format.
+
+## Full physical memory observation
+
+The optional MyOS UBS 1.0 record `0x80004d4d` carries the validated final
+UEFI memory map partitioned by the loader's live reservation ledger. It is
+encoded before and after ExitBootServices, with the final record authoritative.
+All fields are little-endian: common 24-byte UBS header, u32 count at 24,
+u16 entry stride (40) at 28, zero reserved bytes 30–39. Each entry has
+u64 base, length, EFI attributes; u32 EFI memory type; u16 UBS classification,
+reservation kind, flags (bit 0 allocator candidate, bit 1 loader reservation);
+six zero reserved bytes. The map is sorted, nonoverlapping, and may have gaps.
+Unknown EFI types retain their numeric value. Standard RAM RDRs remain the
+only allocator authority; the kernel rejects disagreement between the record
+and their union. Older loaders/kernels can ignore the optional record.

@@ -33,7 +33,7 @@
 
 // The parameters of the kernel itself: they don't go to init
 static const char *kernel_params[] = {
-    "root", "loglevel", "debug", "quiet", "clocksource", "timer",
+    "root", "loglevel", "debug", "quiet", "clocksource", "timer", "iommu",
     "nowatchdog", "crashtest", "init", "nosmp", "maxcpus", "noirqbalance", "ip", "gw", "bootdebug", "x2apic", "nox2apic", "nousb", "usbhid", "wifi_country", "wifisim", "hda_route", "hda_test_tone", "random.trust_cpu", "userdrv", NULL
 };
 

@@ -1,6 +1,7 @@
 // UBS 1.0 CHP consumer for the bundled x86-64 UEFI producer.
 #include <boot_info.h>
 #include <shared/string.h>
+#include <arch/x86_64/memory_layout.h>
 
 enum {
     ROOT_SIZE = 72,
@@ -10,7 +11,8 @@ enum {
     FRAMEBUFFER = 10,
     VELDAN_RSDP = 0x80005641,
     MYOS_ARGUMENTS = 0x80004d59,
-    MYOS_GPU_TMR = 0x80004d54
+    MYOS_GPU_TMR = 0x80004d54,
+    MYOS_MEMORY = 0x80004d4d
 };
 
 static uint16_t le16(const uint8_t *p) {
@@ -54,6 +56,117 @@ static int add_ram(boot_info_t *info, const uint8_t *record) {
     info->ram[info->ram_count++] = (ram_range_t){ .base = base, .size = length };
     info->ram_kb += length >> 10;
     return 1;
+}
+
+static unsigned memory_class(uint32_t type, uint16_t reservation) {
+    if(reservation) return 3;
+    switch(type) {
+    case 7: return 1;
+    case 1: case 2: return 3;
+    case 3: case 4: case 5: case 6: return 4;
+    case 9: case 10: return 2;
+    case 14: return 5;
+    case 11: return 6;
+    case 8: return 7;
+    case 0: case 12: case 13: case 15: return 8;
+    default: return 0;
+    }
+}
+static int decode_memory(boot_info_t *info,const uint8_t *record,uint32_t size) {
+    if(info->has_memory_inventory || size<40 || le32(record+16)!=0x4d4d0001 ||
+       le16(record+28)!=40 || le16(record+30) || le64(record+32)) return 0;
+    uint32_t n=le32(record+24);
+    if(!n || n>BOOT_MEMORY_MAX || size!=40+n*40) return 0;
+    uint64_t end=0;
+    for(uint32_t i=0;i<n;i++) {
+        const uint8_t *p=record+40+i*40;
+        uint64_t base=le64(p),len=le64(p+8);
+        uint32_t type=le32(p+24);
+        uint16_t cls=le16(p+28),res=le16(p+30),flags=le16(p+32);
+        unsigned expected=res?BOOT_MEMORY_LOADER_RESERVED:(type==7?BOOT_MEMORY_ALLOCATOR:0);
+        if(!len || ((base|len)&4095) || len>~0ULL-base || base<end ||
+           res>12 || cls!=memory_class(type,res) || flags!=expected ||
+           le16(p+34) || le32(p+36)) return 0;
+        info->memory[i]=(boot_memory_range_t){.base=base,.size=len,.attributes=le64(p+16),
+            .type=type,.classification=cls,.reservation=res,.flags=flags};
+        end=base+len;
+    }
+    info->memory_count=n;
+    info->has_memory_inventory=1;
+    return 1;
+}
+static int memory_covers(const boot_info_t *info,uint64_t base,uint64_t size,uint32_t type,
+                         uint16_t required,uint16_t forbidden) {
+    if(!info->has_memory_inventory || !size || size>~0ULL-base) return 0;
+    uint64_t end=base+size, at=base;
+    for(uint32_t i=0;i<info->memory_count && at<end;i++) {
+        const boot_memory_range_t *r=&info->memory[i];
+        uint64_t next=r->base+r->size;
+        if(next<=at) continue;
+        if(r->base>at || r->type!=type || (r->flags&required)!=required || (r->flags&forbidden))
+            return 0;
+        at=next;
+    }
+    return at>=end;
+}
+int boot_memory_covers(uint64_t base,uint64_t size,uint32_t type,uint16_t required,uint16_t forbidden) {
+    return memory_covers(get_boot_info(),base,size,type,required,forbidden);
+}
+static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m) {
+    return n && m && (a<=b ? b-a<n : a-b<m);
+}
+/* VT-d RMRR must be reserved or EFI runtime according to firmware. Runtime
+ * is reported separately, not automatically safe to map into a driver domain.
+ * NVS may also be nonallocatable, but is not by itself requester authority. */
+enum boot_dma_memory boot_memory_dma_evidence(uint64_t base,uint64_t size) {
+    const boot_info_t *b=get_boot_info();
+    if(!size || ((base|size)&4095) || size>~0ULL-base) return BOOT_DMA_INVALID;
+    if(overlaps(base,size,0,KERNEL_SPACE_END)) return BOOT_DMA_CONFLICT;
+    if(b->has_framebuffer && overlaps(base,size,b->fb_addr,(uint64_t)b->fb_pitch*b->fb_height))
+        return BOOT_DMA_CONFLICT;
+    if(b->gpu_tmr.valid && overlaps(base,size,b->gpu_tmr.physical,b->gpu_tmr.size))
+        return BOOT_DMA_CONFLICT;
+    for(uint32_t i=0;i<b->ram_count;i++)
+        if(overlaps(base,size,b->ram[i].base,b->ram[i].size)) return BOOT_DMA_CONFLICT;
+    if(!b->has_memory_inventory) return BOOT_DMA_UNREPORTED;
+    uint64_t end=base+size,at=base;
+    int runtime=0;
+    for(uint32_t i=0;i<b->memory_count && at<end;i++) {
+        const boot_memory_range_t *r=&b->memory[i];
+        uint64_t next=r->base+r->size;
+        if(next<=at) continue;
+        if(r->base>at) return BOOT_DMA_UNREPORTED;
+        if(r->flags || r->reservation) return BOOT_DMA_CONFLICT;
+        if(r->type==5 || r->type==6 || (r->attributes&(1ULL<<63))) {
+            /* Runtime code is not a suitable DMA buffer; record it as
+             * conflicting, even when the firmware sets EFI_MEMORY_RUNTIME. */
+            if(r->type!=6 && r->type!=0 && r->type!=10) return BOOT_DMA_CONFLICT;
+            runtime=1;
+        } else if(r->type!=0 && r->type!=10) return BOOT_DMA_CONFLICT;
+        at=next;
+    }
+    if(at<end) return BOOT_DMA_UNREPORTED;
+    return runtime?BOOT_DMA_RUNTIME:BOOT_DMA_RESERVED;
+}
+/* RDRs remain the only allocator ownership grants; require exact agreement
+ * between the observational inventory and the union of allocatable RDRs. */
+static int inventory_agrees(const boot_info_t *info) {
+    if(!info->has_memory_inventory) return 1; /* legacy loader */
+    uint64_t observed=0, granted=0;
+    for(uint32_t i=0;i<info->memory_count;i++) {
+        const boot_memory_range_t *r=&info->memory[i];
+        if(r->flags&BOOT_MEMORY_ALLOCATOR) {
+            if(r->size>~0ULL-observed) return 0;
+            observed+=r->size;
+        }
+    }
+    for(uint32_t i=0;i<info->ram_count;i++) {
+        const ram_range_t *r=&info->ram[i];
+        if(!memory_covers(info,r->base,r->size,7,BOOT_MEMORY_ALLOCATOR,BOOT_MEMORY_LOADER_RESERVED) ||
+           r->size>~0ULL-granted) return 0;
+        granted+=r->size;
+    }
+    return observed==granted;
 }
 
 static int decode_framebuffer(boot_info_t *info, const uint8_t *fb, const uint8_t *resource) {
@@ -147,6 +260,8 @@ int ubs_parse(const void *root, boot_info_t *info) {
                 return 0;
             memcpy(info->rsdp, record + 24, 36);
             info->has_rsdp = 1;
+        } else if(type == MYOS_MEMORY) {
+            if(flags || !decode_memory(info,record,size)) return 0;
         } else if(type == MYOS_GPU_TMR) {
             /* Optional vendor record v1, exact 64-byte wire format.
              * Only a producer with device-specific ownership knowledge
@@ -182,7 +297,7 @@ int ubs_parse(const void *root, boot_info_t *info) {
                     return 0;
         }
     }
-    if(offset != total || required != 0x5e || !info->ram_count)
+    if(offset != total || required != 0x5e || !info->ram_count || !inventory_agrees(info))
         return 0;
     if(info->gpu_tmr.valid) {
         const boot_gpu_tmr_t *t=&info->gpu_tmr;
