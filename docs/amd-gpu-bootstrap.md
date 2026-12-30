@@ -595,3 +595,16 @@ firmware left BME disabled. These settings are saved for rollback before
 engine publication; framebuffer and aperture registers are not changed.
 The conservative gart-check mode remains unchanged. This does not
 configure an IOMMU or guarantee that firmware-owned clients are idle.
+
+### Bring-up lifecycle hardening
+
+PSP heartbeat changes no longer invalidate a stable ring descriptor.
+Before publishing a frame, verify the consumer pointer when supported;
+a malformed completion cannot release an in-flight command. Failed
+pre-publication ring programming can be retried only after restoration.
+Staged firmware unmapping checks exact PTE ownership. PSP and GFX no
+longer require allocating a dummy SDMA job to enable native GART (SDMA
+hardware idle is still checked). VMID0 clears inherited fault redirect
+and retry bits. TLB timeout retains the frozen mappings. Firmware uploads
+check aggregate TMR capacity and reject overlapping reported placements.
+These checks do not replace physical hardware validation.

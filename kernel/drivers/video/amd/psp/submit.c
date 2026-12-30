@@ -49,6 +49,13 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     if(amd_soc15_read(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_WPTR,&p)<0 ||
        p!=q->next_wptr || amd_psp_frame_slot(p,&slot,&next)<0)
         return AMD_HW_BUSY;
+    /* Firmware RPTR is optional on PSP12. If it was readable during
+     * ring acquisition, never overwrite a slot still owned by PSP. */
+    if((g->psp_hw.read_mask&~g->psp_hw.invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)){
+        uint32_t r;
+        if(amd_soc15_read(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_RPTR,&r)<0 || r!=p)
+            return AMD_HW_BUSY;
+    }
     uint64_t va=g->gart_plan.start+q->offset;
     uint32_t seq=q->sequence+1;
     if(amd_psp_encode_frame(ring+slot,AMD_PSP_FRAME_BYTES,va+4096,va+8192,seq)<0)
@@ -68,9 +75,9 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
             dma_rmb();
             int r=amd_psp_decode_response(cmd,AMD_PSP_CMD_BYTES,&g->psp_response);
             q->last_status=g->psp_response.status;
-            q->inflight=0;q->completed=1;
             if(amd_le32(cmd)!=AMD_PSP_CMD_BYTES || amd_le32(cmd+4)!=1 ||
                amd_le32(cmd+8)!=command || q->last_status==0xffffffffU)goto uncertain;
+            q->inflight=0;q->completed=1;
             return r==0?AMD_HW_READY:AMD_HW_REJECTED;
         }
         if(v)goto uncertain;

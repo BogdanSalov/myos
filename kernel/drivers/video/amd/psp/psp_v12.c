@@ -14,6 +14,12 @@ static int unchanged(amd_gpu_t *g,uint32_t reg,uint32_t expected) {
     uint32_t value;
     return amd_soc15_read(g,AMD_PSP_MP0_SEG,reg,&value)==0 && value==expected;
 }
+/* Sign of life is a heartbeat, not a static ring descriptor. */
+static int alive(amd_gpu_t *g) {
+    uint32_t v;
+    return amd_soc15_read(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_SOL,&v)==0 &&
+           v && v!=0xffffffffU;
+}
 void amd_psp_hw_inspect(amd_gpu_t *g) {
     if(!g)return;
     amd_psp_hw_t *s=&g->psp_hw;
@@ -37,7 +43,7 @@ void amd_psp_hw_inspect(amd_gpu_t *g) {
         unchanged(g,AMD_PSP_MSG_BASE_LO,s->ring_lo) &&
         unchanged(g,AMD_PSP_MSG_BASE_HI,s->ring_hi) &&
         unchanged(g,AMD_PSP_MSG_SIZE,s->ring_size) &&
-        unchanged(g,AMD_PSP_MSG_SOL,s->sign_of_life) &&
+        alive(g) &&
         unchanged(g,AMD_PSP_MSG_CMD,s->mailbox);
     /* PSP12 KM protocol uses C2PMSG_67 for producer publication.
      * C2PMSG_68 is supplemental: an available nonzero value still vetoes. */

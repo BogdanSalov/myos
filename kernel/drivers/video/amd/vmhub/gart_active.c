@@ -137,7 +137,7 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
        g->asic->device!=AMD_DEVICE_LUCIENNE || g->prepare_state!=1 ||
        !g->gmc.valid || !g->nbio.valid || !g->nbio.fb_read ||
        !g->gart_plan.valid || !g->gart.entries || !g->gart.bound ||
-       !g->sdma_test.prepared || g->ih_hw.start_attempted ||
+       (!g->gart_native && !g->sdma_test.prepared) || g->ih_hw.start_attempted ||
        !amd_pci_accessible(g->dev))return blocked(g,AMD_GART_BLOCK_RESOURCES,AMD_HUB_COUNT,AMD_HW_UNAVAILABLE);
     pci_dev_t *d=g->dev;
     uint16_t cmd=pci_config_read16(d->segment,d->bus,d->dev,d->func,4);
@@ -199,7 +199,7 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
         if(status!=AMD_HW_READY)goto rollback;
         status=AMD_HW_UNAVAILABLE;
         g->gart_blocker=AMD_GART_BLOCK_PROGRAM;
-        if(set(g,h,r[6],(s->saved[6]&~0xffU)|1U)<0)goto rollback;
+        if(set(g,h,r[6],(s->saved[6]&~0x007fffffU)|1U)<0)goto rollback;
         s->enabled=1;
         g->gart_blocker=AMD_GART_BLOCK_TLB;
         status=amd_tlb_invalidate_owned(g,h);
@@ -218,7 +218,7 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
     g->gart_active=1;
     return blocked(g,AMD_GART_BLOCK_NONE,AMD_HUB_COUNT,AMD_HW_READY);
 rollback:
-    if(status==AMD_HW_RESTORE_FAILED){
+    if(status==AMD_HW_RESTORE_FAILED || status==AMD_HW_TIMEOUT){
         amd_quarantine(g);return status;
     }
     return restore(g)==AMD_HW_READY?status:AMD_HW_RESTORE_FAILED;

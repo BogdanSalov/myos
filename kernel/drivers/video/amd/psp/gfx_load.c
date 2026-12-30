@@ -14,6 +14,11 @@ enum amd_hw_status amd_gfx_firmware_load(amd_gpu_t *g) {
         if(amd_bo_gpu_address(g,&c->bo,0,c->bytes,&va)<0 || va!=c->gpu_va ||
            c->bo.writable || c->loaded)return AMD_HW_UNAVAILABLE;
     }
+    uint64_t total=g->sdma_fw_loaded?g->psp.size:0;
+    for(unsigned i=0;i<f->count;i++){
+        total+=f->item[i].bytes;
+        if(total>g->tmr.bytes)return AMD_HW_UNAVAILABLE;
+    }
     f->attempted=1;
     for(unsigned i=0;i<f->count;i++){
         amd_gfx_fw_component_t *c=&f->item[i];
@@ -28,6 +33,14 @@ enum amd_hw_status amd_gfx_firmware_load(amd_gpu_t *g) {
            c->bytes>g->tmr.bytes-(addr-g->tmr.va)){
             amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
         }
+        for(unsigned j=0;j<i;j++){
+            const amd_gfx_fw_component_t *prev=&f->item[j];
+            if(prev->loaded && addr<prev->tmr_va+prev->bytes && prev->tmr_va<addr+c->bytes){
+                amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+            }
+        }
+        if(g->sdma_fw_loaded && addr<g->sdma_fw_tmr_va+g->psp.size &&
+           g->sdma_fw_tmr_va<addr+c->bytes){amd_quarantine(g);return AMD_HW_RESTORE_FAILED;}
         c->tmr_va=addr;c->loaded=1;f->loaded++;
     }
     return AMD_HW_READY;

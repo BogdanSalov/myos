@@ -5,7 +5,11 @@
  * No mailbox or WPTR is touched here. */
 static int release_fw(amd_gpu_t *g,amd_psp_queue_t *q) {
     if(!q->fw_span)return 0;
-    if(amd_gart_unbind(&g->gart,q->fw_offset,(uint32_t)(q->fw_span/AMD_GPU_PAGE))<0 ||
+    amd_bo_t fw={.cpu=g->psp.cpu,.dma=g->psp.dma,.offset=q->fw_offset,
+                 .size=q->fw_span,.writable=0};
+    uint64_t va;
+    if(amd_bo_gpu_address(g,&fw,0,q->fw_span,&va)<0 ||
+       amd_gart_unbind(&g->gart,q->fw_offset,(uint32_t)(q->fw_span/AMD_GPU_PAGE))<0 ||
        amd_vm_free(&g->vm,q->fw_offset,q->fw_span)<0){
         amd_quarantine(g);return -1;
     }
@@ -38,6 +42,7 @@ int amd_psp_queue_prepare(amd_gpu_t *g) {
     q.ready=1;g->psp_queue=q;return 0;
 fail:
     if(bo.cpu && amd_bo_release(g,&bo)<0){g->psp_queue=q;return -1;}
+    q.cpu=NULL;q.dma=q.offset=0;
     if(g->hw_unsafe || release_fw(g,&q)<0){g->psp_queue=q;return -1;}
     return -1;
 }

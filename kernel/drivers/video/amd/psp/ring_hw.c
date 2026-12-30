@@ -75,6 +75,7 @@ rollback:
     while(attempted){
         if(write_checked(g,regs[--attempted],0)<0)goto uncertain;
     }
+    s->ring_attempted=0;
     return AMD_HW_UNAVAILABLE;
 uncertain:
     amd_quarantine(g);

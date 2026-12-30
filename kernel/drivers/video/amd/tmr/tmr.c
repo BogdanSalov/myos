@@ -48,6 +48,8 @@ enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
     t->setup_attempted=1;
     enum amd_hw_status s=amd_psp_submit(g,AMD_PSP_CMD_SETUP_TMR);
     if(s==AMD_HW_READY)t->active=1;
+    else if(!g->psp_queue.submitted || (s==AMD_HW_BUSY && !g->psp_queue.inflight))
+        t->setup_attempted=0; /* no SETUP_TMR publication */
     return s;
 }
 enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
@@ -66,7 +68,13 @@ enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
            g->psp.size>g->tmr.bytes-(addr-g->tmr.va)){
             amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
         }
-        g->sdma_fw_loaded=1;
+        for(unsigned i=0;i<g->gfx_firmware.count;i++){
+            const amd_gfx_fw_component_t *c=&g->gfx_firmware.item[i];
+            if(c->loaded && addr<c->tmr_va+c->bytes && c->tmr_va<addr+g->psp.size){
+                amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+            }
+        }
+        g->sdma_fw_tmr_va=addr;g->sdma_fw_loaded=1;
     }
     return s;
 }

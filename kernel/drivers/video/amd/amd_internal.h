@@ -103,6 +103,7 @@ typedef struct {
     amd_psp_response_t psp_response;
     enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
     int sdma_fw_loaded;
+    uint64_t sdma_fw_tmr_va;
     enum amd_hw_status sdma_run_result;
     int tmr_owner_verified; /* local reservation or explicit handoff, not PSP acceptance */
     enum amd_tmr_owner_status tmr_owner_status;

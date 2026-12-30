@@ -178,9 +178,11 @@ void amd_gpu_firmware_init(void) {
                 }
                 if(sdma_prepare) {
                     amd_sdma_inspect(gpu);
-                    int r = amd_sdma_prepare(gpu);
-                    printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
-                           r == 0 ? "prepared" : "unavailable");
+                    /* PSP/GFX use independent BOs, not the SDMA job. */
+                    int r = (!psp_start || sdma_run) ? amd_sdma_prepare(gpu):0;
+                    if(!psp_start || sdma_run)
+                        printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
+                               r == 0 ? "prepared" : "unavailable");
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
