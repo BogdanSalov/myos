@@ -26,6 +26,7 @@
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <drivers/dma_mem.h>
 #include <drivers/ahci.h>
 #include <arch/x86_64/apic.h>
@@ -112,6 +113,7 @@ typedef struct {
 } __attribute__((packed)) cmd_table_t;
 
 typedef struct {
+    pci_dev_t *pci;
     volatile uint8_t *hba;  // registers of the controller
     volatile uint8_t *port; // registers of the port
     int port_no;
@@ -173,8 +175,8 @@ static int wait_reg(volatile uint8_t *base, uint32_t off, uint32_t mask, uint32_
 #define MULTI_SECTORS   2048
 #define BUF_SECTORS     128
 
-static void *dma_pages(uint32_t n, uint64_t end, dma_addr_t *bus) {
-    return dma_alloc_coherent((size_t)n * PAGE_SIZE, end - 1, bus);
+static void *dma_pages(pci_dev_t *pci,uint32_t n, uint64_t end, dma_addr_t *bus) {
+    return pci_dma_alloc(pci,(size_t)n * PAGE_SIZE, end - 1, bus);
 }
 
 // The interrupt handler (any CPU) and the waiting process: no wakeup is lost
@@ -255,6 +257,7 @@ static void port_recover(ahci_disk_t *d) {
  */
 static int ahci_command(ahci_disk_t *d, uint8_t command, uint64_t lba, uint16_t count, uint64_t phys,
                         uint32_t len, int write) {
+    if(d->pci->dma_domain && !iommu_domain_healthy(d->pci->dma_domain)) return 0;
     volatile uint8_t *port = d->port;
     // The device must not be busy
     if(!wait_reg(port, PX_TFD, TFD_BSY | TFD_DRQ, 0, 1000))
@@ -331,7 +334,7 @@ static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, co
     uint64_t at = out ? (uint64_t) out : (uint64_t) in;
     dma_addr_t bus;
     // Direct-map contiguous buffer; bus address is provided by the DMA backend.
-    if(at >= HHDM_BASE && !(at & 1) &&
+    if(!d->pci->dma_domain && at >= HHDM_BASE && !(at & 1) &&
        !dma_map_direct(at - HHDM_BASE, (size_t)count * 512, d->dma_end - 1, &bus))
         return ahci_command(d, command, lba, count, bus, count * 512, out != NULL) ? 1 : -1;
     for(uint32_t done = 0, n; done < count; done += n) {
@@ -376,7 +379,7 @@ static void ata_string(char *out, uint16_t *id, int first, int words) {
 /**
  * Sets up a port with a SATA disk and registers it. Returns 1 on success
  */
-static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
+static int setup_port(pci_dev_t *pci,volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     volatile uint8_t *port = hba + 0x100 + p * 0x80;
     uint32_t ssts = rd(port, PX_SSTS);
     if((ssts & 0xF) != 3)
@@ -391,19 +394,21 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
         return 0;
     ahci_disk_t *d = &disks[ndisks];
     memset(d, 0, sizeof(*d));
+    d->pci = pci;
     d->hba = hba;
     d->port = port;
     d->port_no = p;
     d->link_speed = (ssts >> 4) & 0xF;
 
     port_stop(port);
+    if(rd(port,PX_CMD)&(CMD_CR|CMD_FR)) return 0;
     d->dma_end = (cap & (1u << 31)) ? HHDM_SIZE : 1ULL << 32;
     dma_addr_t mem_phys;
-    uint8_t *mem = dma_pages(1, d->dma_end, &mem_phys);
-    d->buf = dma_pages(BUF_SECTORS * 512 / PAGE_SIZE, d->dma_end, &d->buf_dma);
+    uint8_t *mem = dma_pages(pci,1, d->dma_end, &mem_phys);
+    d->buf = dma_pages(pci,BUF_SECTORS * 512 / PAGE_SIZE, d->dma_end, &d->buf_dma);
     if(mem == NULL || d->buf == NULL) {
-        dma_free_coherent(mem, PAGE_SIZE);
-        dma_free_coherent(d->buf, BUF_SECTORS * 512);
+        if(mem) (void)pci_dma_free(pci,mem,PAGE_SIZE,mem_phys);
+        if(d->buf) (void)pci_dma_free(pci,d->buf,BUF_SECTORS*512,d->buf_dma);
         d->buf = NULL;
         return 0;
     }
@@ -424,6 +429,7 @@ static int setup_port(volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     wr(port, PX_IE, irq ? PORT_IE : 0);
     if(cap & (1u << 27))        // staggered spin up
         wr(port, PX_CMD, rd(port, PX_CMD) | CMD_SUD | CMD_POD);
+    if(pci_enable_busmaster(pci)) return 0;
     port_start(port);
 
     if(!ahci_command(d, ATA_IDENTIFY, 0, 0, d->buf_dma, 512, 0)) {
@@ -483,9 +489,9 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         return -1;
     if(bar->addr == 0)
         return -1;
-    // Memory decoding and bus master (DMA) on, legacy interrupts off
+    // Memory decoding on, legacy interrupts off; keep DMA disabled until ready
     uint16_t cmd = pci_config_read16(pci->segment, pci->bus, pci->dev, pci->func, 0x04);
-    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, cmd | 0x02 | 0x04 | (1 << 10));
+    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, (cmd | 0x02 | (1 << 10)) & ~0x04);
     uint64_t size = bar->size ? bar->size : 0x1100;
     volatile uint8_t *hba = (volatile uint8_t *) vmm_map_mmio(bar->addr, size, 0);
     if(hba == NULL)
@@ -498,6 +504,15 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     uint32_t pi = rd(hba, HBA_PI);
     if(nctrls >= MAX_CTRL)
         return -1;
+    for(int p=0;p<32;p++) if(pi&(1u<<p)) {
+        volatile uint8_t *port=hba+0x100+p*0x80;
+        port_stop(port);
+        if(rd(port,PX_CMD)&(CMD_CR|CMD_FR)) {
+            pci->driver="dma-quarantine";
+            return -1;
+        }
+    }
+    if(pci_dma_prepare(pci)) return -1;
     ahci_ctrl_t *c = &ctrls[nctrls++];
     memset(c, 0, sizeof(*c));
     c->pci = pci;
@@ -518,7 +533,7 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     }
     for(int p = 0; p < 32; p++)
         if(pi & (1u << p))
-            setup_port(hba, p, cap, c->vector != 0);
+            setup_port(pci,hba, p, cap, c->vector != 0);
     printk("AHCI: %02x:%02x.%x: %s\n", pci->bus, pci->dev, pci->func,
            c->vector ? "interrupts with MSI" : "polled (no MSI)");
     return 0;

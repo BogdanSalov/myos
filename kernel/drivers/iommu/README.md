@@ -224,3 +224,10 @@ only after stopping their engines, then use pci_dma_alloc/free. A failed
 published context remains quarantined. Unsupported hardware retains direct
 DMA; this is not a global DMA-isolation guarantee. NVMe uses the common
 policy; other drivers must migrate before attaching their contexts.
+
+AHCI and HDA use the device-owned DMA backend automatically. AHCI stops
+all implemented ports before publishing a domain and uses translated bounce
+buffers instead of physical caller addresses when attached. HDA allocates
+both test and PCM buffers via the same backend and requires confirmed DMA
+shutdown before releasing mappings. Devices with unsupported routing remain
+in direct mode; no direct address is sent to a translated controller.
