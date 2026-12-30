@@ -31,3 +31,10 @@ AMD initializes a full 64K-entry DTE array, command and event rings, and a
 completion semaphore. Zero DTEs intentionally bypass DMA and IRQ remapping.
 The command ring must complete a global invalidation before reporting success.
 Event polling is bounded; overflow recovery and interrupt delivery are not implemented.
+
+Detached domains now build 4-level Intel or AMD I/O page tables, allocate
+contiguous IOVA ranges from scattered owned PMM frames, enforce read/write
+permissions, pin PMM references, unwind failed maps and reclaim empty tables.
+They are intentionally not attached to hardware. Both coherent DMA and hwdev
+pin use the common direct DMA mapping backend until live domains are ready.
+The scheduler starts a bounded AMD event-polling worker only for active units.

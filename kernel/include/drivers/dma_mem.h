@@ -10,6 +10,9 @@
  */
 typedef uint64_t dma_addr_t;
 
+/* Direct DMA backend, used until a device owns a live translated domain. */
+int dma_map_direct(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus);
+
 void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr);
 void dma_free_coherent(void *cpu_addr, size_t size);
 

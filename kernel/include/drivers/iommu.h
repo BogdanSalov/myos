@@ -23,7 +23,21 @@ typedef struct iommu_unit {
 
 void iommu_init(void);
 void iommu_poll_events(void);
+void iommu_start(void);
 unsigned iommu_unit_count(void);
 const iommu_unit_t *iommu_unit_get(unsigned index);
+
+/* Detached domain API. Caller serializes all operations, owns source PMM
+ * frames until map returns, and must not publish these tables to hardware. */
+#define IOMMU_READ  1u /* device reads memory */
+#define IOMMU_WRITE 2u /* device writes memory */
+typedef struct iommu_domain iommu_domain_t;
+iommu_domain_t *iommu_domain_create(enum iommu_kind kind);
+void iommu_domain_destroy(iommu_domain_t *d);
+int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
+                     uint64_t mask, unsigned prot, uint64_t *iova);
+int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages);
+int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
+                        unsigned *prot);
 
 #endif

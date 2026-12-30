@@ -1,0 +1,209 @@
+/* Detached, four-level, 4 KiB I/O page tables. CPU page tables are not
+ * interchangeable with IOMMU tables. No hardware attachment is permitted yet:
+ * requester routing, reserved memory and invalidation must be ready first.
+ * The owner serializes operations and passes owned PMM frames.
+ */
+#include <drivers/iommu.h>
+#include <mm/mm.h>
+#include <mm/kheap.h>
+#include <shared/string.h>
+#include <shared/errno.h>
+
+#define IOVA_LIMIT (1ULL << 48)
+#define PA_MASK 0x000ffffffffff000ULL
+#define AMD_R (1ULL << 61)
+#define AMD_W (1ULL << 62)
+
+typedef struct mapping {
+    uint64_t iova, size;
+    struct mapping *next;
+} mapping_t;
+
+struct iommu_domain {
+    enum iommu_kind kind;
+    uint64_t root;
+    mapping_t *maps;
+};
+
+static uint64_t table_alloc(void) {
+    void *p = pmm_malloc();
+    if(p)
+        memset(PHYS_TO_VIRT(p), 0, PAGE_SIZE);
+    return (uint64_t)p;
+}
+
+static uint64_t present(const iommu_domain_t *d, uint64_t e) {
+    return e & (d->kind == IOMMU_AMD ? 1ULL : 3ULL);
+}
+
+static uint64_t *leaf(iommu_domain_t *d, uint64_t addr, int create) {
+    uint64_t *t = PHYS_TO_VIRT(d->root);
+    for(unsigned level = 4; level > 1; level--) {
+        unsigned shift = 12 + 9 * (level - 1);
+        uint64_t *e = &t[(addr >> shift) & 511];
+        if(!present(d, *e)) {
+            if(!create)
+                return NULL;
+            uint64_t pa = table_alloc();
+            if(!pa)
+                return NULL;
+            *e = pa | (d->kind == IOMMU_AMD ?
+                AMD_R | AMD_W | ((uint64_t)(level - 1) << 9) | 1ULL : 3ULL);
+        }
+        t = PHYS_TO_VIRT(*e & PA_MASK);
+    }
+    return &t[(addr >> 12) & 511];
+}
+
+/* Reclaim empty intermediate tables on rollback and unmap. */
+static int prune(iommu_domain_t *d, uint64_t pa, unsigned level) {
+    uint64_t *t = PHYS_TO_VIRT(pa);
+    int empty = 1;
+    for(unsigned i = 0; i < 512; i++) {
+        if(!present(d, t[i]))
+            continue;
+        if(level > 1 && prune(d, t[i] & PA_MASK, level - 1)) {
+            pmm_free((void *)(t[i] & PA_MASK));
+            t[i] = 0;
+        } else
+            empty = 0;
+    }
+    return empty;
+}
+
+iommu_domain_t *iommu_domain_create(enum iommu_kind kind) {
+    if(kind != IOMMU_AMD && kind != IOMMU_INTEL)
+        return NULL;
+    iommu_domain_t *d = kmalloc(sizeof(*d));
+    if(!d)
+        return NULL;
+    *d = (iommu_domain_t){.kind = kind, .root = table_alloc()};
+    if(!d->root) {
+        kfree(d);
+        return NULL;
+    }
+    return d;
+}
+
+static void clear_pages(iommu_domain_t *d, uint64_t start, uint64_t size) {
+    for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
+        uint64_t *e = leaf(d, start + off, 0);
+        if(e && present(d, *e)) {
+            uint64_t pa = *e & PA_MASK;
+            *e = 0;
+            pmm_free((void *)pa);
+        }
+    }
+    prune(d, d->root, 4);
+}
+
+void iommu_domain_destroy(iommu_domain_t *d) {
+    if(!d)
+        return;
+    while(d->maps) {
+        mapping_t *m = d->maps;
+        d->maps = m->next;
+        clear_pages(d, m->iova, m->size);
+        kfree(m);
+    }
+    pmm_free((void *)d->root);
+    kfree(d);
+}
+
+static int range_ok(uint64_t start, uint64_t len, uint64_t limit) {
+    return len && !((start | len) & (PAGE_SIZE - 1)) &&
+           start >= PAGE_SIZE && start < limit && len <= limit - start;
+}
+
+/* Map a scatter list into one contiguous IOVA interval, with a PMM reference
+ * for every mapped page. All-or-nothing even if allocating a table fails.
+ * The supplied frames must already be allocated and held by the caller. */
+int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
+                     uint64_t mask, unsigned prot, uint64_t *iova) {
+    if(!d || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+       !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
+        return -EINVAL;
+    uint64_t len = (uint64_t)pages * PAGE_SIZE;
+    uint64_t limit = mask >= IOVA_LIMIT - 1 ? IOVA_LIMIT :
+                     (mask + 1) & ~((uint64_t)PAGE_SIZE - 1);
+    uint64_t start = PAGE_SIZE;
+    mapping_t **pos = &d->maps;
+    while(*pos) {
+        mapping_t *m = *pos;
+        if(start <= m->iova && len <= m->iova - start)
+            break;
+        start = m->iova + m->size;
+        pos = &m->next;
+    }
+    if(!range_ok(start, len, limit))
+        return -ENOSPC;
+    mapping_t *m = kmalloc(sizeof(*m));
+    if(!m)
+        return -ENOMEM;
+    uint64_t flags = d->kind == IOMMU_AMD ?
+        1ULL | ((prot & IOMMU_READ) ? AMD_R : 0) |
+               ((prot & IOMMU_WRITE) ? AMD_W : 0) :
+        ((prot & IOMMU_READ) ? 1ULL : 0) | ((prot & IOMMU_WRITE) ? 2ULL : 0);
+    size_t done = 0;
+    int err = -ENOMEM;
+    for(; done < pages; done++) {
+        uint64_t pa = frames[done];
+        if(!pa || (pa & ~PA_MASK) || pa >= HHDM_SIZE) {
+            err = -EINVAL;
+            break;
+        }
+        uint64_t *e = leaf(d, start + (uint64_t)done * PAGE_SIZE, 1);
+        if(!e)
+            break;
+        if(present(d, *e)) {
+            err = -EEXIST;
+            break;
+        }
+        if(!pmm_ref((void *)pa))
+            break;
+        *e = pa | flags;
+    }
+    if(done != pages) {
+        clear_pages(d, start, (uint64_t)done * PAGE_SIZE);
+        kfree(m);
+        return err;
+    }
+    *m = (mapping_t){.iova = start, .size = len, .next = *pos};
+    *pos = m;
+    *iova = start;
+    return 0;
+}
+
+/* Only exact allocation intervals may be released. No IOTLB can reference
+ * these detached tables. A future live domain needs synchronous invalidation
+ * before dropping frame references or reusing an IOVA. */
+int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
+    if(!d || !pages || pages > IOVA_LIMIT / PAGE_SIZE)
+        return -EINVAL;
+    mapping_t **pos = &d->maps;
+    while(*pos && (*pos)->iova < iova)
+        pos = &(*pos)->next;
+    mapping_t *m = *pos;
+    if(!m || m->iova != iova || m->size != (uint64_t)pages * PAGE_SIZE)
+        return -ENOENT;
+    *pos = m->next;
+    clear_pages(d, m->iova, m->size);
+    kfree(m);
+    return 0;
+}
+
+/* Software inspection of the resulting hardware-format page tables. */
+int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
+                        unsigned *prot) {
+    if(!d || !phys || iova >= IOVA_LIMIT)
+        return -EINVAL;
+    uint64_t *e = leaf(d, iova, 0);
+    if(!e || !present(d, *e))
+        return -ENOENT;
+    *phys = (*e & PA_MASK) | (iova & (PAGE_SIZE - 1));
+    if(prot)
+        *prot = d->kind == IOMMU_AMD ?
+            ((*e & AMD_R) ? IOMMU_READ : 0) | ((*e & AMD_W) ? IOMMU_WRITE : 0) :
+            (unsigned)(*e & 3);
+    return 0;
+}

@@ -37,7 +37,7 @@ typedef struct {
     dma_addr_t table_pa, cmd_pa, evt_pa, sem_pa;
     uint32_t tail;
     uint64_t seq;
-    int active;
+    int active, overflow_reported;
 } amd_unit_t;
 
 static amd_unit_t instances[IOMMU_MAX_UNITS];
@@ -188,8 +188,10 @@ void iommu_amd_poll(void) {
             printk(KERN_WARNING "iommu: AMD event unit=%u raw=%08x %08x %08x %08x\n",
                    i, w0, w1, w2, w3);
         }
-        if(read_reg(a, STATUS) & 1)
+        if((read_reg(a, STATUS) & 1) && !a->overflow_reported) {
+            a->overflow_reported = 1;
             printk(KERN_WARNING "iommu: AMD event log overflow unit=%u\n", i);
+        }
     }
     spin_unlock_irqrestore(&event_lock, f);
 }

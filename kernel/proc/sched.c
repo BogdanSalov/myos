@@ -65,6 +65,7 @@
 #include <kmsg.h>
 #include <net/net.h>
 #include <drivers/usb.h>
+#include <drivers/iommu.h>
 
 #include <shared/errno.h>
 #include <fs/textbuf.h>
@@ -402,6 +403,7 @@ void main_proc() {
     sched_start_cpus();
     irq_balance();          // the device interrupts go to all the CPUs now (kernel/arch/x86_64/apic.c)
     serial_start();
+    iommu_start();
     net_start();            // the "net" thread (devices and protocol timers)
     vfs_sync_start();       // the "sync" thread (filesystems that write later)
     usb_start();            // the "usb" thread (devices plugged in later)

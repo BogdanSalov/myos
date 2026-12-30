@@ -3,6 +3,8 @@
 #include <drivers/acpi.h>
 #include <drivers/iommu.h>
 #include <kmsg.h>
+#include <proc/proc.h>
+#include <arch/x86_64/timer.h>
 #include <shared/string.h>
 
 static iommu_unit_t units[IOMMU_MAX_UNITS];
@@ -130,3 +132,18 @@ void iommu_init(void) {
 }
 
 void iommu_poll_events(void) { iommu_amd_poll(); }
+
+static void iommu_event_main(void) {
+    for(;;) {
+        iommu_poll_events();
+        sleep_ms(100);
+    }
+}
+
+void iommu_start(void) {
+    for(unsigned i = 0; i < count; i++)
+        if(units[i].kind == IOMMU_AMD && units[i].state == IOMMU_PASSTHROUGH) {
+            start_kernel_proc("iommu", &iommu_event_main);
+            return;
+        }
+}

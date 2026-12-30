@@ -10,6 +10,16 @@
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <shared/string.h>
+#include <shared/errno.h>
+
+int dma_map_direct(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus) {
+    if(!size || !bus)
+        return -EINVAL;
+    if(phys > mask || size - 1 > mask - phys)
+        return -EFBIG;
+    *bus = phys;
+    return 0;
+}
 
 void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr) {
     if(size == 0 || dma_addr == NULL || dma_mask < PAGE_SIZE - 1)
@@ -26,14 +36,14 @@ void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr)
     if(phys == NULL)
         return NULL;
 
-    dma_addr_t bus = (dma_addr_t) phys;
-    if(bus > dma_mask || aligned - 1 > dma_mask - bus) {
+    dma_addr_t bus;
+    if(dma_map_direct((uint64_t)phys, aligned, dma_mask, &bus)) {
         for(size_t i = 0; i < pages; i++)
-            pmm_free((void *) (bus + i * PAGE_SIZE));
+            pmm_free((void *) ((uint64_t)phys + i * PAGE_SIZE));
         return NULL;
     }
 
-    void *cpu = PHYS_TO_VIRT(bus);
+    void *cpu = PHYS_TO_VIRT(phys);
     memset(cpu, 0, aligned);
     *dma_addr = bus;
     return cpu;

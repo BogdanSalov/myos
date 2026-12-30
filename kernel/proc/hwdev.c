@@ -11,6 +11,7 @@
  */
 
 #include <proc/hwdev.h>
+#include <drivers/dma_mem.h>
 #include <proc/handle.h>
 #include <proc/info.h>
 #include <proc/hobjects.h>
@@ -348,15 +349,17 @@ static int find_segments(memobj_t *o, h_dma_pin_args_t *a) {
         uint64_t phys = memobj_pinned_page(o, off / PAGE_SIZE);
         if(phys == 0)
             return -ENOMEM;
-        if(phys + PAGE_LOW > a->max_addr)
-            return -EFBIG;
-        if(seg.len && phys == seg.addr + seg.len) {
+        dma_addr_t bus;
+        int err = dma_map_direct(phys, PAGE_SIZE, a->max_addr, &bus);
+        if(err)
+            return err;
+        if(seg.len && bus == seg.addr + seg.len) {
             seg.len += PAGE_SIZE;
             continue;
         }
         if(seg.len && a->num_segs++ < a->max_segs && copy_to_user(&out[a->num_segs - 1], &seg, sizeof(seg)) < 0)
             return -EFAULT;
-        seg.addr = phys;
+        seg.addr = bus;
         seg.len = PAGE_SIZE;
     }
     if(a->num_segs++ < a->max_segs && copy_to_user(&out[a->num_segs - 1], &seg, sizeof(seg)) < 0)
