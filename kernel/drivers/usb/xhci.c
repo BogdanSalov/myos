@@ -41,6 +41,7 @@
 #include <mm/paging.h>
 #include <mm/kheap.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <drivers/dma_mem.h>
 #include <mm/memory.h>
 #include <drivers/usb.h>
@@ -89,6 +90,7 @@ typedef struct slot {
     struct xhci *xc;
     int id;
     int port;
+    int disabled;
     uint8_t *out;       // Device Context (DCBAA[id])
     uint64_t out_phys;
     uint8_t *in;        // Input Context
@@ -173,8 +175,26 @@ static inline volatile uint8_t *ir0(xhci_t *xc) {
     return xc->rt + RT_IR0;
 }
 
-static void *dma_page(dma_addr_t *bus) {
-    return dma_alloc_coherent(PAGE_SIZE, ~(dma_addr_t)0, bus);
+static int dma_healthy(xhci_t *xc) {
+    return !xc->dead && (!xc->pci->dma_domain || iommu_domain_healthy(xc->pci->dma_domain));
+}
+static void *xhci_dma_alloc(usb_hcd_t *h,size_t bytes,uint64_t *bus) {
+    xhci_t *xc=h->priv;
+    if(!dma_healthy(xc)) return NULL;
+    return pci_dma_alloc(xc->pci,bytes,(xc->hcc1&1)?~0ULL:0xffffffffULL,bus);
+}
+static int xhci_dma_free(usb_hcd_t *h,void *cpu,size_t bytes,uint64_t bus) {
+    xhci_t *xc=h->priv;
+    if(!dma_healthy(xc)) return -EIO;
+    int err=pci_dma_free(xc->pci,cpu,bytes,bus);
+    if(err) {
+        xc->dead=1;
+        if(xc->pci->dma_domain) iommu_domain_quarantine(xc->pci->dma_domain);
+    }
+    return err;
+}
+static void *dma_page(xhci_t *xc,dma_addr_t *bus) {
+    return xhci_dma_alloc(&xc->hcd,PAGE_SIZE,bus);
 }
 
 static int can_sleep() {
@@ -221,19 +241,19 @@ static void ring_reset(ring_t *r) {
     r->cycle = 1;
 }
 
-static int ring_init(ring_t *r) {
-    r->trb = dma_page(&r->phys);
+static int ring_init(xhci_t *xc,ring_t *r) {
+    r->trb = dma_page(xc,&r->phys);
     if(r->trb == NULL)
         return 0;
     ring_reset(r);
     return 1;
 }
 
-static ring_t *ring_new() {
+static ring_t *ring_new(xhci_t *xc) {
     ring_t *r = kmalloc(sizeof(ring_t));
     if(r == NULL)
         return NULL;
-    if(!ring_init(r)) {
+    if(!ring_init(xc,r)) {
         kfree(r);
         return NULL;
     }
@@ -454,7 +474,7 @@ static int wait_for(xhci_t *xc, wait_t *w, uint32_t timeout_ms, uint64_t *flags)
  * Runs a command, returns its completion code (slot: the slot id of the event)
  */
 static int command(xhci_t *xc, uint64_t param, uint32_t control, int *slot) {
-    if(xc->dead)
+    if(!dma_healthy(xc))
         return CC_DEAD;
     mutex_lock(&xc->cmd_mutex);
     wait_t w;
@@ -549,6 +569,7 @@ static int finish_td(slot_t *s, int dci, wait_t *w, uint32_t timeout_ms, uint64_
 static int xhci_control(usb_device_t *d, const usb_setup_t *setup, void *data) {
     slot_t *s = (slot_t *) d->hc;
     xhci_t *xc = s->xc;
+    if(!dma_healthy(xc)) return -EIO;
     uint16_t len = setup->wLength;
     int in = (setup->bmRequestType & USB_DIR_IN) != 0;
     if(d->gone)
@@ -591,6 +612,7 @@ static int ep_dci(usb_endpoint_t *ep) {
 static int xhci_bulk(usb_device_t *d, usb_endpoint_t *ep, uint64_t phys, uint32_t len) {
     slot_t *s = (slot_t *) d->hc;
     xhci_t *xc = s->xc;
+    if(!dma_healthy(xc)) return -EIO;
     int dci = ep_dci(ep);
     ring_t *r = s->rings[dci];
     if(d->gone)
@@ -707,7 +729,7 @@ static int xhci_add_endpoints(usb_device_t *d, usb_endpoint_t **eps, int n) {
         int dci = ep_dci(ep);
         if(dci < 2 || dci > 31)
             continue;
-        if(s->rings[dci] == NULL && (s->rings[dci] = ring_new()) == NULL)
+        if(s->rings[dci] == NULL && (s->rings[dci] = ring_new(s->xc)) == NULL)
             return -ENOMEM;
         ring_reset(s->rings[dci]);
         fill_ep(s, ep, s->rings[dci]);
@@ -762,6 +784,7 @@ static int xhci_reset_endpoint(usb_device_t *d, usb_endpoint_t *ep) {
 static int xhci_submit(usb_device_t *d, usb_urb_t *u) {
     slot_t *s = (slot_t *) d->hc;
     xhci_t *xc = s->xc;
+    if(!dma_healthy(xc)) return -EIO;
     int dci = ep_dci(u->ep);
     ring_t *r = s->rings[dci];
     if(r == NULL || u->len == 0 || u->len > 0x10000 - (u->phys & 0xFFFF))
@@ -801,6 +824,8 @@ static int xhci_submit(usb_device_t *d, usb_urb_t *u) {
 }
 
 static const usb_hcd_ops_t xhci_ops = {
+    .dma_alloc=xhci_dma_alloc,
+    .dma_free=xhci_dma_free,
     .control = xhci_control,
     .bulk = xhci_bulk,
     .add_endpoints = xhci_add_endpoints,
@@ -876,16 +901,16 @@ static int port_enable(xhci_t *xc, int port) {
 static void slot_free_mem(slot_t *s) {
     for(int i = 0; i < 32; i++) {
         if(s->rings[i]) {
-            dma_free_coherent(s->rings[i]->trb, PAGE_SIZE);
+            (void)xhci_dma_free(&s->xc->hcd,s->rings[i]->trb,PAGE_SIZE,s->rings[i]->phys);
             kfree(s->rings[i]);
         }
     }
     if(s->out)
-        dma_free_coherent(s->out, PAGE_SIZE);
+        (void)xhci_dma_free(&s->xc->hcd,s->out,PAGE_SIZE,s->out_phys);
     if(s->in)
-        dma_free_coherent(s->in, PAGE_SIZE);
+        (void)xhci_dma_free(&s->xc->hcd,s->in,PAGE_SIZE,s->in_phys);
     if(s->ctrl)
-        dma_free_coherent(s->ctrl, PAGE_SIZE);
+        (void)xhci_dma_free(&s->xc->hcd,s->ctrl,PAGE_SIZE,s->ctrl_phys);
     kfree(s);
 }
 
@@ -906,10 +931,10 @@ static slot_t *slot_create(xhci_t *xc, int port, int speed) {
     s->xc = xc;
     s->id = id;
     s->port = port;
-    s->out = dma_page(&s->out_phys);
-    s->in = dma_page(&s->in_phys);
-    s->ctrl = dma_page(&s->ctrl_phys);
-    s->rings[1] = ring_new();
+    s->out = dma_page(xc,&s->out_phys);
+    s->in = dma_page(xc,&s->in_phys);
+    s->ctrl = dma_page(xc,&s->ctrl_phys);
+    s->rings[1] = ring_new(xc);
     if(s->out == NULL || s->in == NULL || s->ctrl == NULL || s->rings[1] == NULL)
         goto fail;
     xc->dcbaa[id] = s->out_phys;
@@ -944,11 +969,21 @@ static slot_t *slot_create(xhci_t *xc, int port, int speed) {
     return s;
 
 fail:
-    xc->dcbaa[id] = 0;
-    if(s)
-        slot_free_mem(s);
+    if(command(xc,0,TRB_TYPE(TRB_DISABLE_SLOT)|TRB_SLOT(id),NULL)==CC_SUCCESS) {
+        xc->dcbaa[id]=0;
+        if(s) slot_free_mem(s);
+    } else {
+        xc->dead=1;
+        if(xc->pci->dma_domain) iommu_domain_quarantine(xc->pci->dma_domain);
+        (void)pci_stop_dma_checked(xc->pci);
+    }
+    return NULL;
 disable:
-    command(xc, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(id), NULL);
+    if(command(xc,0,TRB_TYPE(TRB_DISABLE_SLOT)|TRB_SLOT(id),NULL)!=CC_SUCCESS) {
+        xc->dead=1;
+        if(xc->pci->dma_domain) iommu_domain_quarantine(xc->pci->dma_domain);
+        (void)pci_stop_dma_checked(xc->pci);
+    }
     return NULL;
 }
 
@@ -980,8 +1015,19 @@ static int fix_mps0(slot_t *s) {
     return 0;
 }
 
+static int slot_disable(xhci_t *xc,slot_t *s) {
+    if(s->disabled) return 0;
+    if(command(xc,0,TRB_TYPE(TRB_DISABLE_SLOT)|TRB_SLOT(s->id),NULL)!=CC_SUCCESS) {
+        xc->dead=1;
+        if(xc->pci->dma_domain) iommu_domain_quarantine(xc->pci->dma_domain);
+        (void)pci_stop_dma_checked(xc->pci);
+        return -EIO;
+    }
+    s->disabled=1;
+    return 0;
+}
 static void slot_destroy(xhci_t *xc, slot_t *s, int keep_memory) {
-    command(xc, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(s->id), NULL);
+    if(slot_disable(xc,s)) return; /* hardware may still reference every buffer */
     xc->dcbaa[s->id] = 0;
     xc->slots[s->id] = NULL;
     mutex_lock(&ports_mutex);
@@ -998,6 +1044,7 @@ static void slot_destroy(xhci_t *xc, slot_t *s, int keep_memory) {
  * the USB core reads it and looks for a driver
  */
 static void port_attach(xhci_t *xc, int port) {
+    if(!dma_healthy(xc)) return;
     int speed = port_enable(xc, port);
     if(speed == 0)
         return;
@@ -1052,8 +1099,10 @@ static void port_detach(xhci_t *xc, int port) {
     }
     mutex_unlock(&io_mutex);
     int keep = s->udev.driver != NULL && s->udev.driver->keeps_device;
+    /* Class DMA buffers can only be reclaimed after Disable Slot completes. */
+    int disabled=slot_disable(xc,s);
     usb_disconnect(&s->udev);
-    slot_destroy(xc, s, keep);
+    if(!disabled) slot_destroy(xc,s,keep);
 }
 
 /**
@@ -1135,7 +1184,7 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         }
     }
     uint16_t cmd = pci_config_read16(pci->segment, pci->bus, pci->dev, pci->func, 0x04);
-    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, cmd | 0x02 | 0x04);
+    pci_config_write16(pci->segment, pci->bus, pci->dev, pci->func, 0x04, (cmd | 0x02) & ~0x04);
 
     xhci_t *xc = &ctrls[nctrls];
     memset(xc, 0, sizeof(*xc));
@@ -1182,8 +1231,10 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     // Stop and reset (the firmware's driver left it running)
     if(!(rd32(xc->op, OP_USBSTS) & STS_HCH)) {
         wr32(xc->op, OP_USBCMD, rd32(xc->op, OP_USBCMD) & ~CMD_RUN);
-        if(!wait_reg(xc->op, OP_USBSTS, STS_HCH, STS_HCH, 100))
+        if(!wait_reg(xc->op, OP_USBSTS, STS_HCH, STS_HCH, 100)) {
             printk(KERN_WARNING "xHCI: the controller doesn't stop\n");
+            return -1;
+        }
     }
     wr32(xc->op, OP_USBCMD, CMD_HCRST);
     mdelay(1);
@@ -1192,24 +1243,25 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         return -1;
     }
 
+    if(pci_dma_prepare(pci)) return -1;
     // Data structures
-    xc->dcbaa = dma_page(&xc->dcbaa_phys);
-    xc->evt = dma_page(&xc->evt_phys);
-    xc->erst = dma_page(&xc->erst_phys);
-    if(xc->dcbaa == NULL || xc->evt == NULL || xc->erst == NULL || !ring_init(&xc->cmd)) {
+    xc->dcbaa = dma_page(xc,&xc->dcbaa_phys);
+    xc->evt = dma_page(xc,&xc->evt_phys);
+    xc->erst = dma_page(xc,&xc->erst_phys);
+    if(xc->dcbaa == NULL || xc->evt == NULL || xc->erst == NULL || !ring_init(xc,&xc->cmd)) {
         printk(KERN_ERR "xHCI: no memory\n");
         return -1;
     }
     if(xc->n_scratch) {
         uint64_t arr_phys;
-        uint64_t *arr = dma_page(&arr_phys);
+        uint64_t *arr = dma_page(xc,&arr_phys);
         if(arr == NULL || xc->n_scratch > 512) {
             printk(KERN_ERR "xHCI: %u scratchpad pages: no memory\n", xc->n_scratch);
             return -1;
         }
         for(uint32_t i = 0; i < xc->n_scratch; i++) {
             uint64_t p;
-            if(dma_page(&p) == NULL) {
+            if(dma_page(xc,&p) == NULL) {
                 printk(KERN_ERR "xHCI: %u scratchpad pages: no memory\n", xc->n_scratch);
                 return -1;
             }
@@ -1244,6 +1296,7 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         irq_set_name(xc->vector, "xHCI");
         wr32(ir0(xc), IR_IMAN, IMAN_IE | IMAN_IP);
     }
+    if(pci_enable_busmaster(pci)) return -1;
     nctrls++;
 
     wr32(xc->op, OP_USBCMD, CMD_RUN | (xc->vector ? CMD_INTE : 0) | CMD_HSEE);

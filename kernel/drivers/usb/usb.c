@@ -331,3 +331,11 @@ void usb_start() {
     start_kernel_proc("usb", &xhci_hotplug_main);
     start_kernel_proc("usb-io", &xhci_io_main);
 }
+
+/* DMA addresses belong to the host controller, never to the USB device. */
+void *usb_dma_alloc(usb_device_t *d,size_t bytes,uint64_t *bus) {
+    return d && d->hcd && d->hcd->ops->dma_alloc ? d->hcd->ops->dma_alloc(d->hcd,bytes,bus) : NULL;
+}
+int usb_dma_free(usb_device_t *d,void *cpu,size_t bytes,uint64_t bus) {
+    return d && d->hcd && d->hcd->ops->dma_free ? d->hcd->ops->dma_free(d->hcd,cpu,bytes,bus) : -EINVAL;
+}

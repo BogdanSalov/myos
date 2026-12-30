@@ -53,6 +53,7 @@
 
 typedef struct {
     usb_device_t *udev;         // NULL: never used
+    usb_hcd_t *dma_hcd;         // retained buffers belong to this controller
     usb_endpoint_t *in, *out;
     uint8_t iface;
     uint8_t max_lun;
@@ -282,9 +283,9 @@ static void copy_trim(char *out, const uint8_t *in, int len) {
 }
 
 // A free entry: never used, or a drive that was pulled out and is unmounted
-static int free_disk() {
+static int free_disk(usb_hcd_t *hcd) {
     for(int i = 0; i < MAX_DISKS; i++)
-        if(disks[i].udev == NULL || (disks[i].gone && !devs[i].mounted && !devs[i].volumes))
+        if(disks[i].udev == NULL || (disks[i].dma_hcd==hcd && disks[i].gone && !devs[i].mounted && !devs[i].volumes))
             return i;
     return -1;
 }
@@ -348,7 +349,7 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
         printk(KERN_WARNING "usb-storage: %s: no bulk endpoints\n", d->name);
         return -1;
     }
-    int i = free_disk();
+    int i = free_disk(d->hcd);
     if(i < 0) {
         printk(KERN_WARNING "usb-storage: %s: too many drives\n", d->name);
         return -1;
@@ -358,18 +359,17 @@ static int storage_probe(usb_device_t *d, const uint8_t *iface, int len) {
     uint8_t *buf = k->buf, *cmd = k->cmd;
     uint64_t buf_phys = k->buf_phys, cmd_phys = k->cmd_phys;
     memset(k, 0, sizeof(*k));
-    if(buf == NULL) {
-        void *p = pmm_malloc_contiguous(BUF_PAGES);
-        void *c = pmm_malloc();
-        if(p == NULL || c == NULL) {
-            printk(KERN_ERR "usb-storage: no memory\n");
+    if(!buf) {
+        buf=usb_dma_alloc(d,BUF_PAGES*PAGE_SIZE,&buf_phys);
+        cmd=usb_dma_alloc(d,PAGE_SIZE,&cmd_phys);
+        if(!buf || !cmd) {
+            if(buf) (void)usb_dma_free(d,buf,BUF_PAGES*PAGE_SIZE,buf_phys);
+            if(cmd) (void)usb_dma_free(d,cmd,PAGE_SIZE,cmd_phys);
+            printk(KERN_ERR "usb-storage: no DMA memory\n");
             return -1;
         }
-        buf_phys = (uint64_t) p;
-        cmd_phys = (uint64_t) c;
-        buf = PHYS_TO_VIRT(p);
-        cmd = PHYS_TO_VIRT(c);
     }
+    k->dma_hcd=d->hcd;
     k->buf = buf;
     k->cmd = cmd;
     k->buf_phys = buf_phys;

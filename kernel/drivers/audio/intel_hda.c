@@ -5,6 +5,7 @@
 #include <drivers/dma_mem.h>
 #include <drivers/mmio.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <kmsg.h>
 #include <fs/devfs.h>
 #include <mm/uaccess.h>
@@ -572,7 +573,7 @@ static int hda_stop_dma(pci_dev_t *dev, volatile void *mmio, unsigned address,
                         unsigned converter, int *fault) {
     volatile void *stream = hda_output_stream(mmio);
     int stopped = hda_stream_control(stream, 0);
-    int master_disabled = pci_disable_busmaster(dev);
+    int master_disabled = pci_stop_dma_checked(dev);
     if(stopped < 0 || master_disabled < 0) {
         *fault = 1;
         printk(KERN_ERR "hda: cannot safely stop PCM DMA; retaining buffers\n");
@@ -594,11 +595,11 @@ static int hda_play_test_tone(pci_dev_t *dev, volatile void *mmio, unsigned addr
     dma_addr_t pcm_addr, bdl_addr;
     unsigned data_bytes = (bytes + 127U) & ~127U;
     unsigned dma_bytes = data_bytes + HDA_PCM_SILENCE_BYTES;
-    int16_t *samples = dma_alloc_coherent(dma_bytes, mask, &pcm_addr);
+    int16_t *samples = pci_dma_alloc(dev,dma_bytes, mask, &pcm_addr);
     if(!samples)
         return -ENOMEM;
     const unsigned bdl_size = 2 * sizeof(hda_buffer_descriptor_t);
-    hda_buffer_descriptor_t *bdl = dma_alloc_coherent(bdl_size, mask, &bdl_addr);
+    hda_buffer_descriptor_t *bdl = pci_dma_alloc(dev,bdl_size, mask, &bdl_addr);
     int result = -EIO;
     if(!bdl) {
         result = -ENOMEM;
@@ -636,9 +637,9 @@ static int hda_play_test_tone(pci_dev_t *dev, volatile void *mmio, unsigned addr
         result = -EIO;
     if(*fault)
         return -EIO;
-    dma_free_coherent(bdl, bdl_size);
+    if(pci_dma_free(dev,bdl,bdl_size,bdl_addr)) { *fault=1; return -EIO; }
 free_samples:
-    dma_free_coherent(samples, dma_bytes);
+    if(pci_dma_free(dev,samples,dma_bytes,pcm_addr)) { *fault=1; return -EIO; }
     return result;
 }
 
@@ -688,8 +689,11 @@ static void hda_ring_stop(hda_pcm_stream_t *s, int error) {
                                   pcm->converter, &pcm->fault) < 0)
         error = -EIO;
     if(s->ring && !pcm->fault) {
-        dma_free_coherent(s->bdl, HDA_RING_BDL_SIZE);
-        dma_free_coherent(s->ring, HDA_PCM_RING);
+        if(pci_dma_free(pcm->dev,s->bdl,HDA_RING_BDL_SIZE,s->bdl_addr) ||
+           pci_dma_free(pcm->dev,s->ring,HDA_PCM_RING,s->ring_addr)) {
+            pcm->fault=1;
+            error=-EIO;
+        }
     }
     s->ring = NULL;
     s->running = 0;
@@ -704,12 +708,12 @@ static int hda_ring_alloc(hda_pcm_stream_t *s) {
     hda_pcm_device_t *pcm = &pcm_device;
     dma_addr_t mask = (mmio_read16(pcm->mmio, HDA_GCAP) & 1U) ?
                       ~(dma_addr_t)0 : 0xffffffffU;
-    s->ring = dma_alloc_coherent(HDA_PCM_RING, mask, &s->ring_addr);
+    s->ring = pci_dma_alloc(pcm->dev,HDA_PCM_RING, mask, &s->ring_addr);
     if(!s->ring)
         return -ENOMEM;
-    s->bdl = dma_alloc_coherent(HDA_RING_BDL_SIZE, mask, &s->bdl_addr);
+    s->bdl = pci_dma_alloc(pcm->dev,HDA_RING_BDL_SIZE, mask, &s->bdl_addr);
     if(!s->bdl) {
-        dma_free_coherent(s->ring, HDA_PCM_RING);
+        if(pci_dma_free(pcm->dev,s->ring,HDA_PCM_RING,s->ring_addr)) pcm->fault=1;
         s->ring = NULL;
         return -ENOMEM;
     }
@@ -1222,6 +1226,8 @@ static int hda_probe(pci_dev_t *dev, const pci_id_t *id) {
     failure = "link reset timed out";
     if(hda_reset(mmio) < 0)
         goto fail;
+    failure = "DMA backend preparation failed";
+    if(pci_dma_prepare(dev)) goto fail;
 
     unsigned capabilities = mmio_read16(mmio, HDA_GCAP);
     unsigned codecs = mmio_read16(mmio, HDA_STATESTS) & HDA_CODEC_MASK;

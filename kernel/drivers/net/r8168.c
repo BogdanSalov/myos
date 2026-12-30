@@ -26,6 +26,7 @@
 #include <types.h>
 #include <drivers/net/r8168.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <net/netbuf.h>
 #include <net/netdev.h>
 #include <net/ethernet.h>
@@ -183,6 +184,8 @@ typedef struct {
     volatile r8168_desc_t *rx_descs;
     uint64_t rx_descs_phys;
     netbuf_t *rx_bufs[RX_DESC_COUNT];
+    uint8_t *rx_dma,*tx_dma;
+    uint64_t rx_dma_bus,tx_dma_bus;
     uint16_t rx_idx;            // next descriptor the card fills
 
     spinlock_t tx_lock;
@@ -507,7 +510,7 @@ static void reclaim_tx_locked(r8168_dev_t *d) {
 
 static int r8168_xmit(netdev_t *dev, netbuf_t *nb) {
     r8168_dev_t *d = (r8168_dev_t *) dev->priv;
-    if(nb->len == 0 || nb->len > ETH_FRAME_MAX) {
+    if((d->pci->dma_domain && !iommu_domain_healthy(d->pci->dma_domain)) || nb->len == 0 || nb->len > ETH_FRAME_MAX) {
         netbuf_free(nb);
         return -1;
     }
@@ -532,7 +535,10 @@ static int r8168_xmit(netdev_t *dev, netbuf_t *nb) {
     }
     volatile r8168_desc_t *desc = &d->tx_descs[idx];
     d->tx_bufs[idx] = nb;
-    desc->addr = netbuf_data_phys(nb);
+    if(d->tx_dma) {
+        memcpy(d->tx_dma+(size_t)idx*PAGE_SIZE,nb->data,nb->len);
+        desc->addr=d->tx_dma_bus+(uint64_t)idx*PAGE_SIZE;
+    } else desc->addr = netbuf_data_phys(nb);
     desc->opts2 = 0;
     barrier();
     desc->opts1 = DESC_OWN | DESC_FS | DESC_LS | (idx == TX_DESC_COUNT - 1 ? DESC_EOR : 0) | (uint32_t) nb->len;
@@ -550,7 +556,7 @@ static int r8168_xmit(netdev_t *dev, netbuf_t *nb) {
 // Gives the descriptor back to the card with its buffer
 static void rx_give(r8168_dev_t *d, uint16_t idx) {
     volatile r8168_desc_t *desc = &d->rx_descs[idx];
-    desc->addr = netbuf_data_phys(d->rx_bufs[idx]);
+    desc->addr=d->rx_dma?d->rx_dma_bus+(uint64_t)idx*PAGE_SIZE:netbuf_data_phys(d->rx_bufs[idx]);
     desc->opts2 = 0;
     barrier();
     desc->opts1 = DESC_OWN | (idx == RX_DESC_COUNT - 1 ? DESC_EOR : 0) | RX_BUF_SIZE;
@@ -558,6 +564,7 @@ static void rx_give(r8168_dev_t *d, uint16_t idx) {
 
 static int r8168_poll(netdev_t *dev, int budget) {
     r8168_dev_t *d = (r8168_dev_t *) dev->priv;
+    if(d->pci->dma_domain && !iommu_domain_healthy(d->pci->dma_domain)) return 0;
     d->last_poll = clock_ns();
 
     uint64_t f = spin_lock_irqsave(&d->tx_lock);
@@ -580,7 +587,12 @@ static int r8168_poll(netdev_t *dev, int budget) {
         int whole = (status & (DESC_FS | DESC_LS)) == (DESC_FS | DESC_LS);
         int good = whole && !(status & RXD_RES) && len >= ETH_HLEN + ETH_FCS_LEN && len <= RX_BUF_SIZE;
         netbuf_t *repl = good ? netbuf_alloc(RX_BUF_SIZE, NETBUF_HEADROOM) : NULL;
-        if(repl) {
+        if(d->rx_dma) {
+            if(repl) {
+                memcpy(repl->data,d->rx_dma+(size_t)idx*PAGE_SIZE,len-ETH_FCS_LEN);
+                ready=repl;
+            } else netdev_stat_add(good ? &dev->stats.rx_dropped : &dev->stats.rx_errors,1);
+        } else if(repl) {
             d->rx_bufs[idx] = repl;
         } else {
             netdev_stat_add(good ? &dev->stats.rx_dropped : &dev->stats.rx_errors, 1);
@@ -633,30 +645,33 @@ static const netdev_ops_t r8168_ops = {
 /* Setup                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    memset(PHYS_TO_VIRT(p), 0, PAGE_SIZE);
-    return PHYS_TO_VIRT(p);
+static void *dma_page(r8168_dev_t *d,uint64_t *bus) {
+    return pci_dma_alloc(d->pci,PAGE_SIZE,~0ULL,bus);
 }
-
+static int alloc_packet_dma(r8168_dev_t *d) {
+    if(!d->pci->dma_domain) return 0;
+    d->rx_dma=pci_dma_alloc(d->pci,RX_DESC_COUNT*PAGE_SIZE,~0ULL,&d->rx_dma_bus);
+    d->tx_dma=pci_dma_alloc(d->pci,TX_DESC_COUNT*PAGE_SIZE,~0ULL,&d->tx_dma_bus);
+    return d->rx_dma && d->tx_dma ? 0 : -1;
+}
 static void free_rings(r8168_dev_t *d) {
     for(int i = 0; i < RX_DESC_COUNT; i++)
         netbuf_free(d->rx_bufs[i]);
     if(d->rx_descs_phys)
-        pmm_free((void *) d->rx_descs_phys);
+        (void)pci_dma_free(d->pci,(void *)d->rx_descs,PAGE_SIZE,d->rx_descs_phys);
     if(d->tx_descs_phys)
-        pmm_free((void *) d->tx_descs_phys);
+        (void)pci_dma_free(d->pci,(void *)d->tx_descs,PAGE_SIZE,d->tx_descs_phys);
+    if(d->rx_dma) (void)pci_dma_free(d->pci,d->rx_dma,RX_DESC_COUNT*PAGE_SIZE,d->rx_dma_bus);
+    if(d->tx_dma) (void)pci_dma_free(d->pci,d->tx_dma,TX_DESC_COUNT*PAGE_SIZE,d->tx_dma_bus);
 }
 
 static int alloc_rings(r8168_dev_t *d) {
-    d->rx_descs = (volatile r8168_desc_t *) dma_page(&d->rx_descs_phys);
+    d->rx_descs = (volatile r8168_desc_t *) dma_page(d,&d->rx_descs_phys);
     d->tx_descs = (volatile r8168_desc_t *) dma_page(&d->tx_descs_phys);
     if(d->rx_descs == NULL || d->tx_descs == NULL)
         return -1;
     for(int i = 0; i < RX_DESC_COUNT; i++) {
+        if(d->rx_dma) { rx_give(d,(uint16_t)i); continue; }
         d->rx_bufs[i] = netbuf_alloc(RX_BUF_SIZE, NETBUF_HEADROOM);
         if(d->rx_bufs[i] == NULL)
             return -1;
@@ -871,12 +886,7 @@ static void pci_wake(pci_dev_t *p) {
         }
     }
     uint16_t cmd = pci_config_read16(p->segment, p->bus, p->dev, p->func, 0x04);
-    pci_config_write16(p->segment, p->bus, p->dev, p->func, 0x04, cmd | (1U << 1));
-}
-
-static void pci_bus_master(pci_dev_t *p) {
-    uint16_t cmd = pci_config_read16(p->segment, p->bus, p->dev, p->func, 0x04);
-    pci_config_write16(p->segment, p->bus, p->dev, p->func, 0x04, cmd | (1U << 2));
+    pci_config_write16(p->segment, p->bus, p->dev, p->func, 0x04, (cmd | (1U << 1)) & ~(1U << 2));
 }
 
 static int r8168_probe(pci_dev_t *dev, const pci_id_t *id) {
@@ -934,17 +944,18 @@ static int r8168_probe(pci_dev_t *dev, const pci_id_t *id) {
     if(d->ver >= 40)
         hw_init_8168g(d);
     hw_reset(d);
-    pci_bus_master(dev);
+    if((rd8(d,R_CHIP_CMD)&CMD_RESET) || pci_dma_prepare(dev)) { kfree(d); return -1; }
     ether_setup(&d->dev);
     init_mac(d);
 
-    if(alloc_rings(d) < 0) {
+    if(alloc_packet_dma(d)<0 || alloc_rings(d) < 0) {
         printk(KERN_ERR "r8168: out of memory for the rings\n");
         free_rings(d);
         kfree(d);
         return -1;
     }
     init_phy(d);
+    if(pci_enable_busmaster(dev)) { free_rings(d); kfree(d); return -1; }
     hw_start(d);
 
     d->dev.driver = "r8168";

@@ -24,6 +24,10 @@ void iommu_inspect(info_buf_t *b) {
             int qi=iommu_vtd_qi_status(i);
             prop_flag(&p,"queued invalidation",qi>0);
             prop_flag(&p,"queue failed",qi<0);
+            int ir=iommu_vtd_ir_status(i);
+            prop_flag(&p,"interrupt remapping",ir>0);
+            prop_flag(&p,"interrupt remapping failed",ir<0);
+            prop_number(&p,"live IRTEs",iommu_vtd_ir_count(i));
         }
         prop_flag(&p,"translation available",iommu_translation_unit_available(i));
         iommu_stats_t s;
@@ -64,6 +68,7 @@ void iommu_inspect(info_buf_t *b) {
         pci_dev_name(d,place,sizeof(place));
         snprintf(p.device,sizeof(p.device),"pci/%s",place);
         prop_part(&p,"iommu");
+        prop_text(&p,"DMA backend","%s",d->dma_domain?(iommu_domain_healthy(d->dma_domain)?"translated":"quarantined"):d->dma_prepared?"direct (unsupported or disabled)":"legacy/not attached");
         prop_number(&p,"group",g.id);
         prop_number(&p,"group members",g.members);
         prop_hex(&p,"group flags",g.flags);

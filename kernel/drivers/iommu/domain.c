@@ -64,7 +64,11 @@ void iommu_domain_quarantine(iommu_domain_t *d) {
         printk(KERN_ERR "iommu: domain quarantined; DMA pages remain pinned\n");
     }
 }
-int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned && (!d->bound || !__atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE)); }
+int iommu_domain_healthy(const iommu_domain_t *d) {
+    return d && !d->poisoned && (!d->bound ||
+        (!__atomic_load_n(&remapper_failed[d->route.unit],__ATOMIC_ACQUIRE) &&
+         (d->kind!=IOMMU_INTEL || iommu_vtd_qi_status(d->route.unit)>=0)));
+}
 
 static int install_reserved(iommu_domain_t *d,const iommu_route_t *r);
 

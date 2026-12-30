@@ -16,6 +16,7 @@
 #include <types.h>
 #include <drivers/net/e1000.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <net/netbuf.h>
 #include <net/netdev.h>
 #include <net/ethernet.h>
@@ -123,6 +124,8 @@ typedef struct {
     volatile e1000_rx_desc_t *rx_descs;
     uint64_t rx_descs_phys;
     netbuf_t *rx_bufs[RX_DESC_COUNT];
+    uint8_t *rx_dma,*tx_dma;
+    uint64_t rx_dma_bus,tx_dma_bus;
     uint16_t rx_idx;            // next descriptor the card fills
 
     spinlock_t tx_lock;
@@ -208,7 +211,7 @@ static void reclaim_tx_locked(e1000_dev_t *d) {
 
 static int e1000_xmit(netdev_t *dev, netbuf_t *nb) {
     e1000_dev_t *d = (e1000_dev_t *) dev->priv;
-    if(nb->len == 0 || nb->len > ETH_FRAME_MAX) {
+    if((d->pci->dma_domain && !iommu_domain_healthy(d->pci->dma_domain)) || nb->len == 0 || nb->len > ETH_FRAME_MAX) {
         netbuf_free(nb);
         return -1;
     }
@@ -223,7 +226,10 @@ static int e1000_xmit(netdev_t *dev, netbuf_t *nb) {
     }
     volatile e1000_tx_desc_t *desc = &d->tx_descs[idx];
     d->tx_bufs[idx] = nb;
-    desc->addr = netbuf_data_phys(nb);
+    if(d->tx_dma) {
+        memcpy(d->tx_dma+(size_t)idx*PAGE_SIZE,nb->data,nb->len);
+        desc->addr=d->tx_dma_bus+(uint64_t)idx*PAGE_SIZE;
+    } else desc->addr = netbuf_data_phys(nb);
     desc->length = (uint16_t) nb->len;
     desc->cso = 0;
     desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_IFCS | E1000_TXD_CMD_RS;
@@ -243,6 +249,7 @@ static int e1000_xmit(netdev_t *dev, netbuf_t *nb) {
 
 static int e1000_poll(netdev_t *dev, int budget) {
     e1000_dev_t *d = (e1000_dev_t *) dev->priv;
+    if(d->pci->dma_domain && !iommu_domain_healthy(d->pci->dma_domain)) return 0;
 
     uint64_t f = spin_lock_irqsave(&d->tx_lock);
     reclaim_tx_locked(d);
@@ -264,7 +271,12 @@ static int e1000_poll(netdev_t *dev, int budget) {
         // and so is this one when no new buffer can replace it
         int good = (status & E1000_RXD_STAT_EOP) && desc->errors == 0 && len > 0 && len <= RX_BUF_SIZE;
         netbuf_t *repl = good ? netbuf_alloc(RX_BUF_SIZE, NETBUF_HEADROOM) : NULL;
-        if(repl) {
+        if(d->rx_dma) {
+            if(repl) {
+                memcpy(repl->data,d->rx_dma+(size_t)idx*PAGE_SIZE,len);
+                ready=repl;
+            } else netdev_stat_add(good ? &dev->stats.rx_dropped : &dev->stats.rx_errors,1);
+        } else if(repl) {
             d->rx_bufs[idx] = repl;
             desc->addr = netbuf_data_phys(repl);
         } else {
@@ -305,29 +317,32 @@ static const netdev_ops_t e1000_ops = {
 /* Setup                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static void *dma_page(uint64_t *phys) {
-    void *p = pmm_malloc();
-    if(p == NULL)
-        return NULL;
-    *phys = (uint64_t) p;
-    memset(PHYS_TO_VIRT(p), 0, PAGE_SIZE);
-    return PHYS_TO_VIRT(p);
+static void *dma_page(e1000_dev_t *d,uint64_t *bus) {
+    return pci_dma_alloc(d->pci,PAGE_SIZE,~0ULL,bus);
 }
-
+static int alloc_packet_dma(e1000_dev_t *d) {
+    if(!d->pci->dma_domain) return 0;
+    d->rx_dma=pci_dma_alloc(d->pci,RX_DESC_COUNT*PAGE_SIZE,~0ULL,&d->rx_dma_bus);
+    d->tx_dma=pci_dma_alloc(d->pci,TX_DESC_COUNT*PAGE_SIZE,~0ULL,&d->tx_dma_bus);
+    return d->rx_dma && d->tx_dma ? 0 : -1;
+}
 static void free_rings(e1000_dev_t *d) {
     for(int i = 0; i < RX_DESC_COUNT; i++)
         netbuf_free(d->rx_bufs[i]);
     if(d->rx_descs_phys)
-        pmm_free((void *) d->rx_descs_phys);
+        (void)pci_dma_free(d->pci,(void *)d->rx_descs,PAGE_SIZE,d->rx_descs_phys);
     if(d->tx_descs_phys)
-        pmm_free((void *) d->tx_descs_phys);
+        (void)pci_dma_free(d->pci,(void *)d->tx_descs,PAGE_SIZE,d->tx_descs_phys);
+    if(d->rx_dma) (void)pci_dma_free(d->pci,d->rx_dma,RX_DESC_COUNT*PAGE_SIZE,d->rx_dma_bus);
+    if(d->tx_dma) (void)pci_dma_free(d->pci,d->tx_dma,TX_DESC_COUNT*PAGE_SIZE,d->tx_dma_bus);
 }
 
 static int init_rx_ring(e1000_dev_t *d) {
-    d->rx_descs = (volatile e1000_rx_desc_t *) dma_page(&d->rx_descs_phys);
+    d->rx_descs = (volatile e1000_rx_desc_t *) dma_page(d,&d->rx_descs_phys);
     if(d->rx_descs == NULL)
         return -1;
     for(int i = 0; i < RX_DESC_COUNT; i++) {
+        if(d->rx_dma) { d->rx_descs[i].addr=d->rx_dma_bus+(uint64_t)i*PAGE_SIZE; continue; }
         netbuf_t *nb = netbuf_alloc(RX_BUF_SIZE, NETBUF_HEADROOM);
         if(nb == NULL)
             return -1;
@@ -377,7 +392,7 @@ static int e1000_probe(pci_dev_t *dev, const pci_id_t *id) {
 
     // Memory space + bus master (DMA)
     uint16_t cmd = pci_config_read16(dev->segment, dev->bus, dev->dev, dev->func, 0x04);
-    pci_config_write16(dev->segment, dev->bus, dev->dev, dev->func, 0x04, cmd | (1U << 1) | (1U << 2));
+    pci_config_write16(dev->segment, dev->bus, dev->dev, dev->func, 0x04, (cmd | (1U << 1)) & ~(1U << 2));
 
     void *mmio = vmm_map_mmio(bar->addr, bar->size, 0);
     if(mmio == NULL)
@@ -399,13 +414,14 @@ static int e1000_probe(pci_dev_t *dev, const pci_id_t *id) {
     wr32(d, E1000_IMC, 0xFFFFFFFFU);
     (void) rd32(d, E1000_ICR);
 
+    if((rd32(d,E1000_CTRL)&E1000_CTRL_RST) || pci_dma_prepare(dev)) { kfree(d); return -1; }
     ether_setup(&d->dev);
     read_mac(d);
     uint32_t ctrl = rd32(d, E1000_CTRL);
     ctrl &= ~(E1000_CTRL_LRST | E1000_CTRL_ILOS | E1000_CTRL_VME | E1000_CTRL_PHY_RST);
     wr32(d, E1000_CTRL, ctrl | E1000_CTRL_SLU | E1000_CTRL_ASDE);
 
-    if(init_rx_ring(d) < 0 || init_tx_ring(d) < 0) {
+    if(alloc_packet_dma(d)<0 || init_rx_ring(d) < 0 || init_tx_ring(d) < 0) {
         printk(KERN_ERR "e1000: out of memory for the rings\n");
         wr32(d, E1000_RCTL, 0);
         wr32(d, E1000_TCTL, 0);
@@ -414,6 +430,7 @@ static int e1000_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
+    if(pci_enable_busmaster(dev)) { free_rings(d); kfree(d); return -1; }
     d->dev.driver = "e1000";
     d->dev.ops = &e1000_ops;
     d->dev.priv = d;

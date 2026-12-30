@@ -190,3 +190,57 @@ The original map API now automatically tries a large-page-aligned IOVA
 for a contiguous, aligned physical prefix. If that cannot fit the device's
 address mask, it falls back to smaller alignment without publishing a failed
 mapping. No driver ABI change is required.
+
+## Intel legacy interrupt remapping (experimental)
+
+`iommu=translate-ir` enables Intel xAPIC IR only on a kernel-owned legacy
+unit with queued invalidation and firmware IR support. Compatibility-format
+interrupts remain enabled; IOAPIC/HPET are not converted. A coherent 256-entry
+IR table uses exact requester ID checks and single-vector remappable MSI
+messages. Selective interrupt-entry-cache invalidation is fenced and shares
+the DMA QI producer lock. Retired handles are not recycled during this boot;
+uncertain hardware state keeps the table pinned. This is not strict interrupt
+isolation or x2APIC support.
+
+PCI MSI/MSI-X now installs a source-validated IRTE before publishing the
+remappable message, uses the IRTE for CPU affinity, and masks/disables the
+source before retiring its handle. Unrouted/aliased devices retain the
+compatibility format. Route exhaustion and active IR allocation failures
+are reported rather than silently enabling an untracked interrupt. MSI-X
+also validates the entire table against the BAR extent.
+
+If IRTE retirement cannot be confirmed, the APIC allocator quarantines the
+CPU vector as well as the hardware handle. Subsequent IRQ release cannot
+make that vector available to an unrelated driver. Affinity updates retain
+the existing APIC → PCI → QI lock order.
+
+## Automatic DMA policy
+
+No normal boot option is required. The kernel automatically enables supported
+translation, reserved mappings, and Intel compatibility-mode interrupt
+remapping. Historical feature-specific modes are aliases; `iommu=off` and
+`iommu=probe` remain recovery options. Kernel drivers call pci_dma_prepare
+only after stopping their engines, then use pci_dma_alloc/free. A failed
+published context remains quarantined. Unsupported hardware retains direct
+DMA; this is not a global DMA-isolation guarantee. NVMe uses the common
+policy; other drivers must migrate before attaching their contexts.
+
+AHCI and HDA use the device-owned DMA backend automatically. AHCI stops
+all implemented ports before publishing a domain and uses translated bounce
+buffers instead of physical caller addresses when attached. HDA allocates
+both test and PCM buffers via the same backend and requires confirmed DMA
+shutdown before releasing mappings. Devices with unsupported routing remain
+in direct mode; no direct address is sent to a translated controller.
+
+USB host-controller and class-driver DMA now share the xHCI PCI backend.
+All command/event/transfer rings, contexts, scratchpads, control pages,
+HID buffers and mass-storage bounce buffers use controller DMA addresses.
+Storage cache entries are reused only on the same host controller. Slot
+Disable completion precedes class-buffer release; failed disable retains
+memory and stops/quarantines the controller rather than recycling DMA pages.
+
+E1000 and RTL8168 attach after reset and allocate descriptor rings and
+persistent packet bounce pools through PCI DMA. Translated fast paths never
+map under TX spinlocks: RX copies from the stable DMA pool, TX copies into
+its slot; direct-mode packet zero-copy remains intact. Bus mastering is
+enabled only after rings are ready.

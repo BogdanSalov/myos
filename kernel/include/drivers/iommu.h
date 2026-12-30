@@ -25,6 +25,13 @@ typedef struct iommu_unit {
 void iommu_init(void);
 void iommu_poll_events(void);
 int iommu_vtd_qi_status(unsigned index);
+int iommu_vtd_ir_start(unsigned unit);
+int iommu_vtd_ir_status(unsigned unit);
+unsigned iommu_vtd_ir_count(unsigned unit);
+int iommu_vtd_ir_alloc(unsigned unit,uint16_t requester,uint8_t vector,uint8_t apic,
+                       unsigned *index,uint32_t *address,uint16_t *data);
+int iommu_vtd_ir_retarget(unsigned unit,unsigned index,uint8_t vector,uint8_t apic);
+int iommu_vtd_ir_release(unsigned unit,unsigned index);
 void iommu_start(void);
 unsigned iommu_unit_count(void);
 const iommu_unit_t *iommu_unit_get(unsigned index);
@@ -103,7 +110,6 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
 
 int iommu_translation_requested(void);
 int iommu_reserved_requested(void);
-int iommu_nvme_requested(void);
 int iommu_translation_available(void);
 int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);

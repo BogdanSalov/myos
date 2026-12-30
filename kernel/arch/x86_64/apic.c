@@ -465,8 +465,20 @@ void irq_free_vector(uint8_t vector) {
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     vec_kind[vector] = VEC_NONE;
     vec_home[vector] = 0;
-    msi_used[vector - IRQ_MSI_FIRST] = 0;
+    if(msi_used[vector - IRQ_MSI_FIRST]!=2)
+        msi_used[vector - IRQ_MSI_FIRST] = 0;
     spin_unlock_irqrestore(&ioapic_lock, flags);
+}
+
+/* A failed IRTE invalidation may leave a stale interrupt destination.
+ * Keep its CPU vector unavailable for the rest of this boot. */
+void irq_quarantine_vector(uint8_t vector) {
+    if(vector<IRQ_MSI_FIRST || vector>IRQ_MSI_LAST) return;
+    uint64_t flags=spin_lock_irqsave(&ioapic_lock);
+    msi_used[vector-IRQ_MSI_FIRST]=2;
+    vec_kind[vector]=VEC_NONE;
+    vec_home[vector]=0;
+    spin_unlock_irqrestore(&ioapic_lock,flags);
 }
 
 static int has_x2apic_cpu() {

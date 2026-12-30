@@ -21,6 +21,7 @@ typedef struct {
     uint8_t prefetch;
 } pci_bar_t;
 
+struct iommu_domain;
 typedef struct {
     uint16_t segment;
     uint8_t bus, dev, func;
@@ -33,6 +34,8 @@ typedef struct {
     uint8_t secondary, subordinate;     // bridges
     int ecam;               // 4KB configuration space (PCI Express)
     pci_bar_t bar[6];
+    struct iommu_domain *dma_domain; /* kernel-driver-owned, immutable after probe */
+    int dma_prepared;
     const char *driver;     // name of the driver that took it, NULL if none
     volatile uint32_t *msix_table;      // mapped by the first pci_enable_msix
 } pci_dev_t;
@@ -113,6 +116,11 @@ int pci_stop_dma_checked(pci_dev_t *d);
  * non-NULL domain, hardware state is uncertain and ownership must be retained. */
 struct iommu_domain;
 int pci_iommu_attach(pci_dev_t *d, struct iommu_domain **out);
+/* Called once, after stopping the controller, before allocating DMA buffers.
+ * Unsupported hardware retains direct DMA. Uncertain contexts are quarantined. */
+int pci_dma_prepare(pci_dev_t *d);
+void *pci_dma_alloc(pci_dev_t *d,size_t size,uint64_t mask,uint64_t *bus);
+int pci_dma_free(pci_dev_t *d,void *cpu,size_t size,uint64_t bus);
 int pci_can_reset(pci_dev_t *d);
 int pci_reset_function(pci_dev_t *d);   // function level reset: 0 or -1. Sleeps
 

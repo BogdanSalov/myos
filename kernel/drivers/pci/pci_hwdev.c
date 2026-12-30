@@ -1,3 +1,4 @@
+#include <kmsg.h>
 /*
  * PCI as a source of devices for drivers in user space (hw_bus_t of
  * kernel/include/proc/hwdev.h). A device is one function; it is taken like a
@@ -9,6 +10,7 @@
 #include <proc/hwdev.h>
 #include <proc/mutex.h>
 #include <drivers/pci.h>
+#include <drivers/dma_mem.h>
 #include <drivers/iommu.h>
 #include <shared/string.h>
 #include <shared/errno.h>
@@ -150,8 +152,36 @@ int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
     return err;
 }
 
+int pci_dma_prepare(pci_dev_t *d) {
+    if(!d) return -EINVAL;
+    if(d->dma_prepared) return d->dma_domain && !iommu_domain_healthy(d->dma_domain) ? -EIO : 0;
+    if(pci_stop_dma_checked(d)) {
+        d->driver="dma-quarantine";
+        return -EIO;
+    }
+    int err=pci_iommu_attach(d,&d->dma_domain);
+    if(err && (d->dma_domain || err!=-ENOSYS)) {
+        d->driver="dma-quarantine";
+        return err;
+    }
+    d->dma_prepared=1;
+    printk(KERN_INFO "pci: %04x:%02x:%02x.%x DMA backend=%s\n",
+           d->segment,d->bus,d->dev,d->func,d->dma_domain?"IOMMU":"direct");
+    return 0;
+}
+void *pci_dma_alloc(pci_dev_t *d,size_t size,uint64_t mask,uint64_t *bus) {
+    if(!d || !d->dma_prepared) return NULL;
+    return dma_alloc_coherent_domain(d->dma_domain,size,mask,bus);
+}
+int pci_dma_free(pci_dev_t *d,void *cpu,size_t size,uint64_t bus) {
+    if(!d || !d->dma_prepared) return -EINVAL;
+    return dma_free_coherent_domain(d->dma_domain,cpu,size,bus);
+}
+
 static int bus_domain_open(void *node, iommu_domain_t **out) {
-    return pci_iommu_attach(node,out);
+    int err=pci_iommu_attach(node,out);
+    /* Preserve the old privileged direct-driver path on unsupported systems. */
+    return err==-ENOSYS && !*out ? 0 : err;
 }
 
 static int bus_reset(void *node) {
