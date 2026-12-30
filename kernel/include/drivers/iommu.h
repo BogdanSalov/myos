@@ -84,4 +84,18 @@ int iommu_domain_unbind(iommu_domain_t *d);
 int iommu_domain_healthy(const iommu_domain_t *d);
 void iommu_domain_quarantine(iommu_domain_t *d);
 
+/* Runtime diagnostics use existing MX_INFO_DRIVER_STATE properties. */
+typedef struct iommu_stats {
+    uint64_t maps, unmaps, mapped_pages, invalidations, failures, faults, overflows;
+    unsigned domains, failed;
+    uint16_t last_requester;
+    unsigned last_reason;
+    uint64_t last_address;
+} iommu_stats_t;
+void iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address);
+void iommu_fault_overflow(unsigned unit);
+int iommu_stats(unsigned unit, iommu_stats_t *out);
+struct info_buf;
+void iommu_inspect(struct info_buf *b);
+
 #endif

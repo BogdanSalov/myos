@@ -4,6 +4,7 @@
 
 #include <drivers/pci.h>
 #include <drivers/usb.h>
+#include <drivers/iommu.h>
 #include <proc/props.h>
 #include <shared/string.h>
 #include <stdarg.h>
@@ -70,4 +71,5 @@ void driver_state_list(info_buf_t *b) {
         drv->inspect(d, &p);
     }
     usb_storage_inspect(b);
+    iommu_inspect(b);
 }

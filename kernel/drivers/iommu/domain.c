@@ -33,12 +33,16 @@ static mutex_t remap_lock = MUTEX_INIT;
  * IDs 0 and 1 are reserved for hardware and pass-through respectively. */
 static iommu_domain_t *owners[IOMMU_MAX_UNITS][16];
 static int remapper_failed[IOMMU_MAX_UNITS];
+static iommu_stats_t counters[IOMMU_MAX_UNITS];
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 
 static int update(iommu_domain_t *d, uint64_t root, int change) {
-    return d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
+    int err = d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
                                  iommu_vtd_context(d->route.unit, d->route.requester, root, d->did, change);
+    __atomic_add_fetch(&counters[d->route.unit].invalidations, 1, __ATOMIC_RELAXED);
+    if(err) __atomic_add_fetch(&counters[d->route.unit].failures, 1, __ATOMIC_RELAXED);
+    return err;
 }
 
 void iommu_domain_quarantine(iommu_domain_t *d) {
@@ -273,6 +277,10 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
     *pos = m;
     if(sync_domain(d))
         return -EIO;
+    if(d->bound) {
+        __atomic_add_fetch(&counters[d->route.unit].maps, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&counters[d->route.unit].mapped_pages, pages, __ATOMIC_RELAXED);
+    }
     *iova = start;
     return 0;
 }
@@ -291,6 +299,10 @@ int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
     if(clear_pages(d, m->iova, m->size)) return -EIO;
     *pos = m->next;
     kfree(m);
+    if(d->bound) {
+        __atomic_add_fetch(&counters[d->route.unit].unmaps, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&counters[d->route.unit].mapped_pages, pages, __ATOMIC_RELAXED);
+    }
     return 0;
 }
 
@@ -307,5 +319,40 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
         *prot = d->kind == IOMMU_AMD ?
             ((*e & AMD_R) ? IOMMU_READ : 0) | ((*e & AMD_W) ? IOMMU_WRITE : 0) :
             (unsigned)(*e & 3);
+    return 0;
+}
+
+/* Called by the polling worker. Keep the snapshot small and avoid taking a
+ * sleeping lock from AMD's IRQ-safe event-log reader. */
+void iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address) {
+    if(unit >= IOMMU_MAX_UNITS) return;
+    iommu_stats_t *s = &counters[unit];
+    __atomic_store_n(&s->last_requester, rid, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->last_reason, reason, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->last_address, address, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s->faults, 1, __ATOMIC_RELEASE);
+}
+void iommu_fault_overflow(unsigned unit) {
+    if(unit < IOMMU_MAX_UNITS)
+        __atomic_add_fetch(&counters[unit].overflows, 1, __ATOMIC_RELAXED);
+}
+int iommu_stats(unsigned unit, iommu_stats_t *out) {
+    if(!out || !iommu_unit_get(unit)) return -EINVAL;
+    iommu_stats_t *s = &counters[unit];
+    *out = (iommu_stats_t){0};
+    mutex_lock(&remap_lock);
+    for(unsigned i=2; i<16; i++) if(owners[unit][i]) out->domains++;
+    out->failed = __atomic_load_n(&remapper_failed[unit], __ATOMIC_ACQUIRE);
+    mutex_unlock(&remap_lock);
+    out->maps = __atomic_load_n(&s->maps, __ATOMIC_RELAXED);
+    out->unmaps = __atomic_load_n(&s->unmaps, __ATOMIC_RELAXED);
+    out->mapped_pages = __atomic_load_n(&s->mapped_pages, __ATOMIC_RELAXED);
+    out->invalidations = __atomic_load_n(&s->invalidations, __ATOMIC_RELAXED);
+    out->failures = __atomic_load_n(&s->failures, __ATOMIC_RELAXED);
+    out->faults = __atomic_load_n(&s->faults, __ATOMIC_ACQUIRE);
+    out->overflows = __atomic_load_n(&s->overflows, __ATOMIC_RELAXED);
+    out->last_requester = __atomic_load_n(&s->last_requester, __ATOMIC_RELAXED);
+    out->last_reason = __atomic_load_n(&s->last_reason, __ATOMIC_RELAXED);
+    out->last_address = __atomic_load_n(&s->last_address, __ATOMIC_RELAXED);
     return 0;
 }

@@ -29,6 +29,8 @@
 #define DTE_LEN  (65536u * 32u)
 #define RING_ENCODING (8ULL << 56)
 #define INV_ALL  (8u << 28)
+#define INV_DOMAIN (3u << 28)
+#define INV_DOMAIN_ALL 0x7ffffffffffff003ULL
 #define WAIT_CMD (1u << 28)
 #define IA       (1ULL << 6)
 
@@ -72,13 +74,12 @@ static int submit(amd_unit_t *a, const uint32_t words[4]) {
     write_reg(a, CMD_TAIL, next);
     return 0;
 }
-static int invalidate_all(amd_unit_t *a) {
-    uint32_t inv[4] = {0, INV_ALL, 0, 0};
+static int complete(amd_unit_t *a) {
     uint64_t seq = ++a->seq;
     uint32_t wait[4] = {(uint32_t)a->sem_pa | 5u,
         (uint32_t)(a->sem_pa >> 32) | WAIT_CMD,
         (uint32_t)seq, (uint32_t)(seq >> 32)};
-    if(submit(a, inv) || submit(a, wait))
+    if(submit(a, wait))
         return -1;
     uint64_t start = clock_ns();
     for(unsigned i = 0; i < 1000000; i++) {
@@ -91,6 +92,17 @@ static int invalidate_all(amd_unit_t *a) {
         asm volatile("pause");
     }
     return -1;
+}
+
+static int invalidate_all(amd_unit_t *a) {
+    const uint32_t inv[4] = {0, INV_ALL, 0, 0};
+    return submit(a, inv) || complete(a) ? -EIO : 0;
+}
+static int invalidate_domain(amd_unit_t *a, unsigned did) {
+    /* Whole-domain invalidation including intermediate table-walk cache. */
+    const uint32_t inv[4] = {0, INV_DOMAIN | did,
+        (uint32_t)INV_DOMAIN_ALL, (uint32_t)(INV_DOMAIN_ALL >> 32)};
+    return submit(a, inv) || complete(a) ? -EIO : 0;
 }
 
 static void free_unpublished(amd_unit_t *a) {
@@ -186,11 +198,13 @@ void iommu_amd_poll(void) {
             head = (head + 16) % RING_LEN;
             dma_wmb();
             write_reg(a, EVT_HEAD, head);
+            iommu_fault_record(i, (uint16_t)w0, w1 >> 28, ((uint64_t)w3 << 32) | w2);
             printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
                    i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
         }
         if((read_reg(a, STATUS) & 1) && !a->overflow_reported) {
             a->overflow_reported = 1;
+            iommu_fault_overflow(i);
             printk(KERN_WARNING "iommu: AMD event log overflow unit=%u\n", i);
         }
     }
@@ -217,5 +231,5 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
             e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
     }
     dma_wmb();
-    return invalidate_all(a) ? -EIO : 0;
+    return change ? invalidate_all(a) : invalidate_domain(a, did);
 }

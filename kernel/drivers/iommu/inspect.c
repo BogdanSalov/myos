@@ -1,0 +1,52 @@
+/* Existing driver-state interface; no extra syscall or userspace ABI. */
+#include <drivers/iommu.h>
+#include <drivers/pci.h>
+#include <proc/props.h>
+#include <shared/string.h>
+
+void iommu_inspect(info_buf_t *b) {
+    for(unsigned i=0; i<iommu_unit_count(); i++) {
+        const iommu_unit_t *u=iommu_unit_get(i);
+        props_t p={.b=b};
+        snprintf(p.device,sizeof(p.device),"iommu/%u",i);
+        prop_text(&p,"kind","%s",u->kind==IOMMU_INTEL?"Intel VT-d":"AMD-Vi");
+        prop_number(&p,"state",u->state);
+        prop_hex(&p,"register base",u->base);
+        prop_hex(&p,"segment",u->segment);
+        prop_flag(&p,"translation available",iommu_translation_unit_available(i));
+        iommu_stats_t s;
+        if(iommu_stats(i,&s)) continue;
+        prop_flag(&p,"remapper failed",s.failed);
+        prop_number(&p,"live domains",s.domains);
+        prop_number(&p,"maps",s.maps);
+        prop_number(&p,"unmaps",s.unmaps);
+        prop_number(&p,"mapped pages",s.mapped_pages);
+        prop_number(&p,"sync operations",s.invalidations);
+        prop_number(&p,"sync failures",s.failures);
+        prop_number(&p,"faults",s.faults);
+        prop_number(&p,"fault overflows",s.overflows);
+        if(s.faults) {
+            prop_hex(&p,"last requester",s.last_requester);
+            prop_hex(&p,"last reason",s.last_reason);
+            prop_hex(&p,"last address",s.last_address);
+        }
+    }
+    for(int i=0; i<pci_count(); i++) {
+        pci_dev_t *d=pci_get(i);
+        iommu_group_info_t g;
+        if(iommu_pci_group(d->segment,d->bus,d->dev,d->func,&g)) continue;
+        props_t p={.b=b};
+        char place[20];
+        pci_dev_name(d,place,sizeof(place));
+        snprintf(p.device,sizeof(p.device),"pci/%s",place);
+        prop_part(&p,"iommu");
+        prop_number(&p,"group",g.id);
+        prop_number(&p,"group members",g.members);
+        prop_hex(&p,"group flags",g.flags);
+        if(!(g.flags & IOMMU_GROUP_NO_ROUTE)) {
+            prop_number(&p,"unit",g.route.unit);
+            prop_hex(&p,"requester",g.route.requester);
+            prop_hex(&p,"alias",g.route.alias);
+        }
+    }
+}

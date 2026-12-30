@@ -76,7 +76,7 @@ typedef struct {
 } vtd_unit_t;
 static vtd_unit_t vtd[IOMMU_MAX_UNITS];
 
-static int flush_all(vtd_unit_t *v) {
+static int flush(vtd_unit_t *v, unsigned did, int global) {
     volatile uint8_t *r = v->regs;
     asm volatile("mfence" ::: "memory");
     if(v->cap & (1ULL << 4)) {
@@ -86,15 +86,20 @@ static int flush_all(vtd_unit_t *v) {
     }
     if(wait64(r, VTD_CCMD) || wait64(r, v->iotlb + 8))
         return -EIO;
-    wr64(r, VTD_CCMD, VTD_BUSY | (1ULL << 61));
-    if(wait64(r, VTD_CCMD) || ((rd64(r, VTD_CCMD) >> 59) & 3) != 1)
-        return -EIO;
-    uint64_t inv = VTD_BUSY | (1ULL << 60);
+    if(global) {
+        wr64(r, VTD_CCMD, VTD_BUSY | (1ULL << 61));
+        if(wait64(r, VTD_CCMD) || ((rd64(r, VTD_CCMD) >> 59) & 3) != 1)
+            return -EIO;
+    }
+    uint64_t inv = VTD_BUSY | ((global ? 1ULL : 2ULL) << 60);
+    if(!global) inv |= (uint64_t)did << 32;
     if(v->cap & (1ULL << 55)) inv |= 1ULL << 49;
     if(v->cap & (1ULL << 54)) inv |= 1ULL << 48;
     wr64(r, v->iotlb + 8, inv);
-    if(wait64(r, v->iotlb + 8) || ((rd64(r, v->iotlb + 8) >> 57) & 3) != 1)
-        return -EIO;
+    if(wait64(r, v->iotlb + 8)) return -EIO;
+    unsigned actual = (rd64(r, v->iotlb + 8) >> 57) & 3;
+    /* Hardware may flush more broadly than requested, but not less. */
+    if(actual != 1 && (global || actual != 2)) return -EIO;
     return 0;
 }
 
@@ -108,13 +113,13 @@ int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         volatile uint64_t *e = v->contexts + (unsigned)rid * 2;
         e[0] = 0;
         asm volatile("mfence" ::: "memory");
-        if(flush_all(v))
+        if(flush(v, 0, 1))
             return -EIO;
         e[1] = root ? ((uint64_t)did << 8) | 2 : (1ULL << 8) | v->aw;
         asm volatile("sfence" ::: "memory");
         e[0] = root ? root | 1 : (2ULL << 2) | 1;
     }
-    return flush_all(v);
+    return flush(v, did, change);
 }
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated) {
@@ -235,11 +240,13 @@ void iommu_vtd_poll(void) {
             uint64_t hi = rd64(v->regs, pos + 8);
             if(!(hi >> 63)) continue;
             uint64_t lo = rd64(v->regs, pos);
+            iommu_fault_record(i, (uint16_t)hi, (unsigned)((hi >> 24) & 255), lo & ~0xfffULL);
             printk(KERN_WARNING "iommu: VT-d fault unit=%u rid=%04x reason=%02x addr=0x%lx raw=0x%lx\n",
                    i, (unsigned)(hi & 0xffff), (unsigned)((hi >> 24) & 255), lo & ~0xfffULL, hi);
             wr32(v->regs, pos + 12, 1u << 31);
         }
         if(status & 1) {
+            iommu_fault_overflow(i);
             printk(KERN_WARNING "iommu: VT-d primary fault overflow unit=%u\n", i);
             wr32(v->regs, VTD_FSTS, 1);
         }

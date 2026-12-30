@@ -35,8 +35,7 @@ Event polling is bounded; overflow recovery and interrupt delivery are not imple
 Detached domains now build 4-level Intel or AMD I/O page tables, allocate
 contiguous IOVA ranges from scattered owned PMM frames, enforce read/write
 permissions, pin PMM references, unwind failed maps and reclaim empty tables.
-They can now be attached in the restricted translated mode below. Both coherent DMA and hwdev
-pin use the common direct DMA mapping backend until live domains are ready.
+They can now be attached in the restricted translated mode below. Coherent DMA and hwdev pin use direct DMA by default; translated hwdev pins use the bound domain.
 The scheduler starts a bounded fault/event-polling worker for active units.
 
 PCI routing follows DMAR endpoint/bridge paths and include-all scopes, and
@@ -52,12 +51,11 @@ not live device translation; CPU pointers are used to free coherent memory.
 ## Experimental translated userspace DMA
 
 `iommu=translate` enables the compatible legacy remapper and permits up to fourteen live
-PCIe endpoint domains with distinct hardware IDs, only on a system with one remapper and no
-reserved-memory descriptors. All kernel drivers remain in direct/pass-through
+PCIe endpoint domains with distinct hardware IDs, on each compatible Intel unit, or on a single AMD unit without IVMD. All kernel drivers remain in direct/pass-through
 mode. No firmware-owned remapper is taken over. The endpoint must be a simple
 single-function PCIe device with ECAM, no aliases and no ATS, PRI, PASID, ARI
 or SR-IOV capability. This is not a security boundary for hostile hardware or
-untrusted userspace: interrupt remapping, ACS groups and full firmware policies
+untrusted userspace: interrupt remapping and complete isolation/firmware policies
 are not implemented. The existing privileged device-open requirement remains.
 
 A translated userspace driver must turn DMA off before pin/unpin. dma_pin returns
@@ -71,7 +69,7 @@ migration; existing callers are not switched to translated operation.
 
 Each live domain has a distinct DID (2–15). A remapper-wide invalidation
 failure blocks further translated allocations and reclamation for all live
-domains. Intel primary fault registers and AMD event entries are polled
+domains on that unit. Intel primary fault registers and AMD event entries are polled
 and decoded; this is diagnostics, not automated fault recovery.
 
 ## Multi-unit routing and firmware restrictions
@@ -86,3 +84,10 @@ endpoints behind a bridge without enabled ACS redirection. Missing ACS,
 unknown ancestry, firmware reservations, and ambiguous routing block translated
 attachment. Groups are not a complete isolation/security ABI; no hotplug or
 quirk support, no interrupt remapping, and no untrusted-device assignment.
+
+Ordinary map/unmap synchronization now invalidates only its hardware DID,
+including intermediate walk caches; context attach/detach retains global
+invalidation. Driver-state diagnostics expose remapper status, successful
+mapped pages, sync/fault counters, last fault and PCI groups. Counters are
+observational snapshots; quarantined pages from failed map operations are
+not included in the successful mapped-pages count.
