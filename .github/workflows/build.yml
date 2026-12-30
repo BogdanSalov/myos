@@ -9,6 +9,7 @@ on:
       - drivers/amd-vram-sdma
       - acpi/aml-interpreter
       - fix/aml-firmware-compat
+      - kernel/iommu
   workflow_dispatch:
 
 permissions:
