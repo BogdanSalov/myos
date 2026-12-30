@@ -147,6 +147,11 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"gpuvm_mapped_pages",gpu->gfx_test.vm.mapped);
     prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
     prop_flag(p,"gfx_submitted",0);
+    prop_number(p,"gfx_fw_state",gpu->gfx_firmware.state);
+    prop_number(p,"gfx_fw_components",gpu->gfx_firmware.count);
+    prop_number(p,"gfx_fw_loaded",gpu->gfx_firmware.loaded);
+    prop_flag(p,"gfx_fw_ready",gpu->gfx_firmware.ready);
+    prop_text(p,"gfx_fw_load_result","%s",amd_hw_status_name(gpu->gfx_load_result));
     prop_flag(p, "sdma_hw_snapshot", gpu->sdma_hw.valid);
     if(gpu->sdma_hw.valid) {
         prop_hex(p, "sdma_status", gpu->sdma_hw.status);

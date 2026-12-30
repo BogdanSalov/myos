@@ -16,7 +16,13 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
            !q->completed || q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION || q->last_status)
             return AMD_HW_UNAVAILABLE;
     } else if(command==AMD_PSP_CMD_LOAD_IP_FW) {
-        if(!g->tmr.active || g->sdma_fw_loaded || !g->psp.cpu ||
+        if(!g->tmr.active)return AMD_HW_UNAVAILABLE;
+        if(g->gfx_firmware.pending) {
+            unsigned i=g->gfx_firmware.pending-1;
+            if(!g->gfx_firmware.ready || !g->gfx_firmware.attempted ||
+               i>=g->gfx_firmware.count || i>=AMD_GFX_FW_COMPONENTS ||
+               g->gfx_firmware.item[i].loaded)return AMD_HW_UNAVAILABLE;
+        } else if(g->sdma_fw_loaded || !g->psp.cpu ||
            g->sdma_fw_state!=AMD_FW_VALID || !q->fw_offset ||
            q->fw_span<g->psp.size || !g->psp.size)return AMD_HW_UNAVAILABLE;
     } else if(command!=AMD_PSP_CMD_QUERY_ATTESTATION) return AMD_HW_UNAVAILABLE;
@@ -24,6 +30,15 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     volatile uint32_t *fence=(volatile uint32_t *)(ring+8192);
     if(amd_le32(cmd)!=AMD_PSP_CMD_BYTES || amd_le32(cmd+4)!=1 ||
        amd_le32(cmd+8)!=command)return AMD_HW_UNAVAILABLE;
+    if(command==AMD_PSP_CMD_LOAD_IP_FW) {
+        uint64_t addr=(uint64_t)amd_le32(cmd+28)|((uint64_t)amd_le32(cmd+32)<<32);
+        uint32_t bytes=amd_le32(cmd+36),type=amd_le32(cmd+40);
+        if(g->gfx_firmware.pending){
+            const amd_gfx_fw_component_t *c=&g->gfx_firmware.item[g->gfx_firmware.pending-1];
+            if(addr!=c->gpu_va || bytes!=c->bytes || type!=c->type)return AMD_HW_UNAVAILABLE;
+        } else if(addr!=g->gart_plan.start+q->fw_offset || bytes!=g->psp.size || type!=9)
+            return AMD_HW_UNAVAILABLE;
+    }
     uint32_t p,slot,next;
     if(amd_soc15_read(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_WPTR,&p)<0 ||
        p!=q->next_wptr || amd_psp_frame_slot(p,&slot,&next)<0)

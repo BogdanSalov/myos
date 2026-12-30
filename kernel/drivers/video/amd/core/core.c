@@ -118,11 +118,12 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
-    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0;
+    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
+        if(strcmp(arg, "gfx-load") == 0) { gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
@@ -161,6 +162,11 @@ void amd_gpu_firmware_init(void) {
                     printk(KERN_INFO "amdgpu: PSP offline queue: %s\n",
                            queued == 0 ? "prepared" : "unavailable");
                 }
+                if(gfx_load) {
+                    int r=amd_gfx_firmware_stage(gpu);
+                    printk(KERN_INFO "amdgpu: GFX9 firmware components: %u, stage=%d\n",
+                           gpu->gfx_firmware.count,r);
+                }
                 if(gfx_prepare) {
                     int r=amd_gfx_prepare(gpu);
                     printk(KERN_INFO "amdgpu: private GPUVM/PM4 test: %s (not submitted)\n",r==0?"prepared":"unavailable");
@@ -173,7 +179,7 @@ void amd_gpu_firmware_init(void) {
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
-                    if(psp_load || tmr_setup) {
+                    if((psp_load || tmr_setup) && (!gfx_load || gpu->gfx_firmware.ready)) {
                         gpu->tmr_result=amd_tmr_claim(gpu,get_boot_info())==0 &&
                             amd_tmr_reserve(gpu)==0 ? AMD_HW_READY:AMD_HW_UNAVAILABLE;
                         printk(KERN_INFO "amdgpu: TMR ownership: %s, reservation: %s\n",
@@ -206,6 +212,12 @@ void amd_gpu_firmware_init(void) {
                                     gpu->tmr_result=amd_tmr_setup(gpu);
                                     if(psp_load && gpu->tmr_result==AMD_HW_READY)
                                         gpu->sdma_load_result=amd_psp_load_sdma(gpu);
+                                    if(gfx_load && gpu->tmr_result==AMD_HW_READY) {
+                                        gpu->gfx_load_result=amd_gfx_firmware_load(gpu);
+                                        printk(KERN_INFO "amdgpu: GFX9 firmware upload: %s (%u/%u)\n",
+                                            amd_hw_status_name(gpu->gfx_load_result),
+                                            gpu->gfx_firmware.loaded,gpu->gfx_firmware.count);
+                                    }
                                     if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
                                 }

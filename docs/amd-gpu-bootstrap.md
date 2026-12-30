@@ -500,3 +500,19 @@ first blocking condition and hub (0=GFXHUB, 1=MMHUB, 2=global), or the
 restore outcome. Unknown restore state quarantines the device and keeps
 DMA pages pinned. The check remains experimental on physical hardware;
 it tests register programming/restore, not actual GPU memory access.
+
+## GFX9 firmware loading
+
+The Lucienne profile uses Renoir PFP, ME, CE, MEC and RLC firmware.
+CP v1.0 headers and RLC v2.0/v2.1 are supported. MEC code and its
+trailing jump table are separate PSP components; RLC v2.1 optional
+CNTL/GPM/SRM payloads are independently bounded. Each component has an
+immutable GART BO and its own GPU VA. The whole set is staged before
+activation; failure unwinds the staged BOs. The explicit gfx-load mode
+issues real LOAD_IP_FW commands sequentially after verified TMR setup,
+checks status/fence and returned TMR placement, and stops on first
+failure. Authenticated firmware remains pinned. This is not CP engine
+initialization or shader execution. RLC v2.2+ and MEC2 are not supported
+by this initial Lucienne path. The ordinary boot still has no TMR grant;
+actual firmware upload therefore remains gated. Reference: Linux v6.12
+amdgpu_ucode.h, amdgpu_ucode.c, amdgpu_psp.c and gfx_v9_0.c.

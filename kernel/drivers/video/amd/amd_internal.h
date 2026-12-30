@@ -55,6 +55,22 @@ typedef struct {
     uint32_t feature_version, change_version, jt_offset, jt_size;
 } amd_fw_info_t;
 
+/* PSP firmware components are backed by immutable GART mappings. Each
+ * component owns its BO until shutdown, including separately aligned JT. */
+#define AMD_GFX_FW_COMPONENTS 12U
+typedef struct {
+    amd_bo_t bo;
+    uint64_t gpu_va, tmr_va;
+    uint32_t type, bytes, version;
+    int loaded;
+} amd_gfx_fw_component_t;
+typedef struct {
+    amd_gfx_fw_component_t item[AMD_GFX_FW_COMPONENTS];
+    unsigned count, loaded, pending; /* pending is index+1, zero means SDMA */
+    enum amd_fw_state state;
+    int ready, attempted;
+} amd_gfx_firmware_t;
+
 typedef struct {
     pci_dev_t *dev;
     const amd_asic_t *asic;
@@ -97,6 +113,8 @@ typedef struct {
     amd_sdma_test_t sdma_test;
     amd_gfx_hw_t gfx_hw;
     amd_gfx_test_t gfx_test;
+    amd_gfx_firmware_t gfx_firmware;
+    enum amd_hw_status gfx_load_result;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -161,6 +179,9 @@ void amd_vram_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);
+int amd_gfx_firmware_stage(amd_gpu_t *gpu);
+void amd_gfx_firmware_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_gfx_firmware_load(amd_gpu_t *gpu);
 enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
                                     uint32_t *size, amd_fw_info_t *info);
 void amd_gmc_v9_discover(amd_gpu_t *gpu);

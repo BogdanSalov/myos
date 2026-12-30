@@ -10,9 +10,12 @@ static int address(uint64_t va, uint64_t size, uint64_t align) {
            size - 1 <= AMD_GFX9_MC_MASK - va;
 }
 /* PSP GPCOM wire format. No pointer casts or implicit struct padding. */
-int amd_psp_encode_load(uint8_t *cmd, uint32_t size, uint64_t fw_va,
-                         uint32_t fw_size, unsigned engine) {
-    if(!cmd || size < AMD_PSP_CMD_BYTES || engine > 1 ||
+int amd_psp_encode_ip_fw(uint8_t *cmd,uint32_t size,uint64_t fw_va,
+                         uint32_t fw_size,uint32_t type) {
+    /* PSP12 whitelist: CP, RLC and SDMA components only. */
+    if(!cmd || size < AMD_PSP_CMD_BYTES ||
+       !((type>=1 && type<=6) || (type>=8 && type<=10) ||
+         (type>=20 && type<=22)) ||
        !address(fw_va, fw_size, AMD_GPU_PAGE) || (fw_size & 3U))
         return -1;
     for(unsigned i = 0; i < AMD_PSP_CMD_BYTES; i++) cmd[i] = 0;
@@ -22,8 +25,12 @@ int amd_psp_encode_load(uint8_t *cmd, uint32_t size, uint64_t fw_va,
     put32(cmd + 28, (uint32_t)fw_va);
     put32(cmd + 32, (uint32_t)(fw_va >> 32));
     put32(cmd + 36, fw_size);
-    put32(cmd + 40, 9U + engine); /* SDMA0/1 */
+    put32(cmd + 40, type);
     return 0;
+}
+int amd_psp_encode_load(uint8_t *cmd,uint32_t size,uint64_t fw_va,
+                        uint32_t fw_size,unsigned engine) {
+    return engine>1?-1:amd_psp_encode_ip_fw(cmd,size,fw_va,fw_size,9U+engine);
 }
 int amd_psp_encode_frame(uint8_t *frame, uint32_t size, uint64_t cmd_va,
                           uint64_t fence_va, uint32_t fence) {

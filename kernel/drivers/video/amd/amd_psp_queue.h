@@ -19,6 +19,8 @@ typedef struct {
 } amd_psp_queue_t;
 int amd_psp_encode_load(uint8_t *cmd, uint32_t size, uint64_t fw_va,
                          uint32_t fw_size, unsigned engine);
+int amd_psp_encode_ip_fw(uint8_t *cmd,uint32_t size,uint64_t fw_va,
+                         uint32_t fw_size,uint32_t type);
 int amd_psp_encode_frame(uint8_t *frame, uint32_t size, uint64_t cmd_va,
                           uint64_t fence_va, uint32_t fence);
 typedef struct {
