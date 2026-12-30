@@ -1,6 +1,7 @@
 /* Author stylesheet subset. Lexbor owns parsing and selector matching. */
 #include "cascade.h"
 #include <lexbor/css/unit/const.h>
+#include <lexbor/css/selectors/pseudo_const.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -271,15 +272,31 @@ static lxb_status_t matched(lxb_dom_node_t *node,lxb_css_selector_specificity_t 
     return LXB_STATUS_OK;
 }
 /* Deliberately restrict expensive selector constructs and nesting. */
-static int supported(const lxb_css_selector_list_t *list) {
+static int safe_pseudo(unsigned p) {
+    switch(p) {
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ROOT:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_EMPTY:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_FIRST_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_LAST_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ONLY_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_LINK:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ANY_LINK:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_CHECKED:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_DISABLED:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ENABLED: return 1;
+    default:return 0;
+    }
+}
+int web_selector_supported(const lxb_css_selector_list_t *list) {
     unsigned groups=0;
     for(;list;list=list->next) {
         if(++groups>8) return 0;
         unsigned n=0;
         for(const lxb_css_selector_t *s=list->first;s;s=s->next) {
             if(++n>12 || s->type<LXB_CSS_SELECTOR_TYPE_ANY ||
-               s->type>LXB_CSS_SELECTOR_TYPE_ATTRIBUTE ||
-               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_CHILD) return 0;
+               s->type>LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS ||
+               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_FOLLOWING) return 0;
+            if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS && !safe_pseudo(s->u.pseudo.type))return 0;
         }
         if(!n) return 0;
     }
@@ -317,7 +334,7 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     for(lxb_css_rule_t *r=list->first;r && c->rule_count<WEB_RULE_MAX;r=r->next) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
-        if(supported(rule->selector)) c->rules[c->rule_count++]=rule;
+        if(web_selector_supported(rule->selector)) c->rules[c->rule_count++]=rule;
     }
 done:
     if(p) lxb_css_parser_destroy(p,true);

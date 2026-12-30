@@ -125,7 +125,6 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         for(size_t i=start+1;i<stop;i=item_end(p,i,stop))
             if(visible_item(&p->blocks[i]))count++;
         if(count>0) {
-            if(count>256)count=256;
             item_t *items=calloc(count,sizeof(*items));
             if(!items)return -1;
             size_t n=0;int gap=minimum(b->gap*zoom,count>1?maximum(0,content-(int)count)/((int)count-1):0);

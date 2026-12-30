@@ -29,6 +29,7 @@ typedef struct {
 } web_cascade_t;
 
 int web_cascade_init(web_cascade_t *);
+int web_selector_supported(const lxb_css_selector_list_t *);
 char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
 int web_css_media(const char *,size_t,int);
 void web_cascade_free(web_cascade_t *);
