@@ -114,6 +114,7 @@ void iommu_domain_quarantine(iommu_domain_t *d);
 /* Runtime diagnostics use existing MX_INFO_DRIVER_STATE properties. */
 typedef struct iommu_stats {
     uint64_t maps, unmaps, mapped_pages, reserved_pages, invalidations, failures, faults, overflows;
+    uint64_t large_2m, large_1g;
     unsigned domains, failed;
     uint16_t last_requester;
     unsigned last_reason;

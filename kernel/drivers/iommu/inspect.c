@@ -33,6 +33,8 @@ void iommu_inspect(info_buf_t *b) {
         prop_number(&p,"maps",s.maps);
         prop_number(&p,"unmaps",s.unmaps);
         prop_number(&p,"mapped pages",s.mapped_pages);
+        prop_number(&p,"2 MiB leaves",s.large_2m);
+        prop_number(&p,"1 GiB leaves",s.large_1g);
         prop_number(&p,"reserved pages",s.reserved_pages);
         prop_number(&p,"sync operations",s.invalidations);
         prop_number(&p,"sync failures",s.failures);

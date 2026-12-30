@@ -174,3 +174,13 @@ DID field, with a sparse sorted owner list per remapper. IDs 0 and 1 remain
 reserved. The former fixed fourteen-domain software limit is removed.
 The aligned mapping API supports power-of-two IOVA alignment without
 changing the existing mapping ABI. It still uses 4 KiB hardware leaves.
+
+## Intel superpages
+
+Bound Intel legacy domains use 2 MiB and 1 GiB leaves when CAP.SLLPS
+advertises them and both IOVA and contiguous physical frames are aligned.
+Existing lower-level tables are retained and cause a smaller-page fallback.
+Each constituent frame is referenced before publishing the leaf. Exact
+unmap clears whole leaves, synchronizes the IOTLB, then drops all frame
+references; timeout retains the mapping ownership. Lookup handles offsets
+inside superpages. AMD and detached domains still use 4 KiB entries.

@@ -13,6 +13,7 @@
 
 #define IOVA_LIMIT (1ULL << 48)
 #define PA_MASK 0x000ffffffffff000ULL
+#define VTD_LARGE (1ULL << 7)
 #define AMD_R (1ULL << 61)
 #define AMD_W (1ULL << 62)
 
@@ -28,6 +29,8 @@ struct iommu_domain {
     mapping_t *maps;
     int bound, poisoned;
     uint64_t reserved_pages;
+    unsigned large_levels; /* bit indexed by page-table level */
+    uint64_t large_2m, large_1g;
     unsigned did;
     struct iommu_domain *owner_next;
     iommu_route_t route;
@@ -84,6 +87,9 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     const iommu_unit_t *u = iommu_unit_get(r->unit);
     if(!u || u->kind != d->kind || r->requester != r->alias)
         return -EINVAL;
+    /* Intel CAP.SLLPS bits 34/35 advertise 2 MiB / 1 GiB second-level
+     * leaves. Detached domains and AMD retain the conservative 4 KiB path. */
+    d->large_levels = u->kind==IOMMU_INTEL ? (unsigned)((u->cap>>34)&3)<<2 : 0;
     int prepared = install_reserved(d,r);
     if(prepared) return prepared;
     mutex_lock(&remap_lock);
@@ -145,23 +151,55 @@ static uint64_t present(const iommu_domain_t *d, uint64_t e) {
     return e & (d->kind == IOMMU_AMD ? 1ULL : 3ULL);
 }
 
-static uint64_t *leaf(iommu_domain_t *d, uint64_t addr, int create) {
-    uint64_t *t = PHYS_TO_VIRT(d->root);
-    for(unsigned level = 4; level > 1; level--) {
-        unsigned shift = 12 + 9 * (level - 1);
-        uint64_t *e = &t[(addr >> shift) & 511];
-        if(!present(d, *e)) {
-            if(!create)
-                return NULL;
-            uint64_t pa = table_alloc();
-            if(!pa)
-                return NULL;
-            *e = pa | (d->kind == IOMMU_AMD ?
-                AMD_R | AMD_W | ((uint64_t)(level - 1) << 9) | 1ULL : 3ULL);
+static uint64_t level_size(unsigned level) {
+    return 1ULL << (12+9*(level-1));
+}
+
+static int terminal(const iommu_domain_t *d,uint64_t entry,unsigned level) {
+    return level==1 || (d->kind==IOMMU_INTEL && (entry&VTD_LARGE));
+}
+
+/* Return an entry at exactly the requested level. Never walk through
+ * a superpage as though its mapped data were a page table. */
+static uint64_t *entry_at(iommu_domain_t *d,uint64_t addr,unsigned target,int create) {
+    uint64_t *t=PHYS_TO_VIRT(d->root);
+    for(unsigned level=4;level>=target;level--) {
+        unsigned shift=12+9*(level-1);
+        uint64_t *e=&t[(addr>>shift)&511];
+        if(level==target) return e;
+        if(terminal(d,*e,level)) return NULL;
+        if(!present(d,*e)) {
+            if(!create || *e) return NULL;
+            uint64_t pa=table_alloc();
+            if(!pa) return NULL;
+            *e=pa | (d->kind==IOMMU_AMD ?
+                AMD_R|AMD_W|((uint64_t)(level-1)<<9)|1ULL : 3ULL);
         }
-        t = PHYS_TO_VIRT(*e & PA_MASK);
+        t=PHYS_TO_VIRT(*e&PA_MASK);
     }
-    return &t[(addr >> 12) & 511];
+    return NULL;
+}
+
+/* Also locate invalidated leaves during the second phase of unmap.
+ * Their physical address and superpage bit remain until completion. */
+static uint64_t *find_leaf(iommu_domain_t *d,uint64_t addr,unsigned *found) {
+    uint64_t *t=PHYS_TO_VIRT(d->root);
+    for(unsigned level=4;level;level--) {
+        uint64_t *e=&t[(addr>>(12+9*(level-1)))&511];
+        if(!*e) return NULL;
+        if(terminal(d,*e,level)) { *found=level; return e; }
+        if(!present(d,*e)) return NULL;
+        t=PHYS_TO_VIRT(*e&PA_MASK);
+    }
+    return NULL;
+}
+
+static void large_count(iommu_domain_t *d,unsigned level,int add) {
+    uint64_t *n=level==2?&d->large_2m:level==3?&d->large_1g:NULL;
+    if(n) {
+        if(add) __atomic_add_fetch(n,1,__ATOMIC_RELAXED);
+        else __atomic_sub_fetch(n,1,__ATOMIC_RELAXED);
+    }
 }
 
 /* Reclaim empty intermediate tables on rollback and unmap. */
@@ -171,7 +209,7 @@ static int prune(iommu_domain_t *d, uint64_t pa, unsigned level) {
     for(unsigned i = 0; i < 512; i++) {
         if(!present(d, t[i]))
             continue;
-        if(level > 1 && prune(d, t[i] & PA_MASK, level - 1)) {
+        if(!terminal(d,t[i],level) && prune(d, t[i] & PA_MASK, level - 1)) {
             pmm_free((void *)(t[i] & PA_MASK));
             t[i] = 0;
         } else
@@ -197,24 +235,38 @@ iommu_domain_t *iommu_domain_create(enum iommu_kind kind) {
 /* Retain the physical address in non-present entries until hardware
  * acknowledges invalidation. On error neither frames nor IOVA are reused.
  * Live intermediate tables are retained until the context is detached. */
-static int clear_pages(iommu_domain_t *d, uint64_t start, uint64_t size, int permanent) {
+static int clear_pages(iommu_domain_t *d,uint64_t start,uint64_t size,int permanent) {
     if(!iommu_domain_healthy(d)) return -EIO;
-    for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
-        uint64_t *e = leaf(d, start + off, 0);
-        if(e && present(d, *e))
-            *e &= PA_MASK;
-    }
-    if(sync_domain(d))
-        return -EIO;
-    for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
-        uint64_t *e = leaf(d, start + off, 0);
-        if(e && *e) {
-            uint64_t pa = *e & PA_MASK;
-            *e = 0;
-            if(!permanent) pmm_free((void *)pa);
+    /* Exact mapping intervals must contain whole leaves. Validate the walk
+     * before changing any hardware-visible entry. */
+    for(uint64_t off=0;off<size;) {
+        unsigned level;
+        uint64_t *e=find_leaf(d,start+off,&level);
+        if(!e || !present(d,*e) || ((start+off)&(level_size(level)-1)) ||
+           level_size(level)>size-off) {
+            iommu_domain_quarantine(d);
+            return -EIO;
         }
+        off+=level_size(level);
     }
-    if(!d->bound) prune(d, d->root, 4);
+    for(uint64_t off=0;off<size;) {
+        unsigned level;
+        uint64_t *e=find_leaf(d,start+off,&level);
+        *e &= PA_MASK | (d->kind==IOMMU_INTEL?VTD_LARGE:0);
+        off+=level_size(level);
+    }
+    if(sync_domain(d)) return -EIO;
+    for(uint64_t off=0;off<size;) {
+        unsigned level;
+        uint64_t *e=find_leaf(d,start+off,&level);
+        uint64_t pa=*e&PA_MASK, span=level_size(level);
+        *e=0;
+        large_count(d,level,0);
+        if(!permanent)
+            pmm_free_range((void *)pa,(uint32_t)(span/PAGE_SIZE));
+        off+=span;
+    }
+    if(!d->bound) prune(d,d->root,4);
     return 0;
 }
 
@@ -224,7 +276,10 @@ void iommu_domain_destroy(iommu_domain_t *d) {
     while(d->maps) {
         mapping_t *m = d->maps;
         d->maps = m->next;
-        clear_pages(d, m->iova, m->size, m->permanent);
+        if(clear_pages(d,m->iova,m->size,m->permanent)) {
+            d->maps=m;
+            return;
+        }
         kfree(m);
     }
     prune(d, d->root, 4);
@@ -281,7 +336,7 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
             1ULL|((prot&IOMMU_READ)?AMD_R:0)|((prot&IOMMU_WRITE)?AMD_W:0) : prot;
         uint64_t done=0;
         for(;done<size;done+=PAGE_SIZE) {
-            uint64_t *e=leaf(d,a->base+done,1);
+            uint64_t *e=entry_at(d,a->base+done,1,1);
             if(!e || *e) break;
             *e=(a->base+done)|flags;
         }
@@ -334,22 +389,38 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
         ((prot & IOMMU_READ) ? 1ULL : 0) | ((prot & IOMMU_WRITE) ? 2ULL : 0);
     size_t done = 0;
     int err = -ENOMEM;
-    for(; done < pages; done++) {
-        uint64_t pa = frames[done];
-        if(!pa || (pa & ~PA_MASK) || pa >= HHDM_SIZE) {
-            err = -EINVAL;
+    while(done<pages) {
+        uint64_t pa=frames[done], va=start+(uint64_t)done*PAGE_SIZE;
+        if(!pa || (pa&~PA_MASK) || pa>=HHDM_SIZE) { err=-EINVAL; break; }
+        unsigned level=1;
+        uint64_t *e=NULL;
+        /* Prefer the largest supported, contiguous, naturally aligned run.
+         * An existing lower-level table is never replaced: fall back to
+         * smaller leaves instead of freeing hardware-visible page tables. */
+        for(unsigned candidate=3;candidate>1;candidate--) {
+            if(!(d->large_levels&(1u<<candidate))) continue;
+            uint64_t span=level_size(candidate);
+            size_t n=span/PAGE_SIZE;
+            if(n>pages-done || ((va|pa)&(span-1)) || span>HHDM_SIZE-pa) continue;
+            size_t j=1;
+            while(j<n && frames[done+j]==pa+(uint64_t)j*PAGE_SIZE) j++;
+            if(j!=n) continue;
+            uint64_t *slot=entry_at(d,va,candidate,1);
+            if(slot && !*slot) { level=candidate; e=slot; break; }
+        }
+        if(!e) e=entry_at(d,va,1,1);
+        if(!e) break;
+        if(*e) { err=-EEXIST; break; }
+        size_t n=level_size(level)/PAGE_SIZE, pinned=0;
+        for(;pinned<n;pinned++)
+            if(!pmm_ref((void *)frames[done+pinned])) break;
+        if(pinned!=n) {
+            while(pinned) pmm_free((void *)frames[done+--pinned]);
             break;
         }
-        uint64_t *e = leaf(d, start + (uint64_t)done * PAGE_SIZE, 1);
-        if(!e)
-            break;
-        if(present(d, *e)) {
-            err = -EEXIST;
-            break;
-        }
-        if(!pmm_ref((void *)pa))
-            break;
-        *e = pa | flags;
+        *e=pa|flags|(level>1?VTD_LARGE:0);
+        large_count(d,level,1);
+        done+=n;
     }
     if(done != pages) {
         if(clear_pages(d, start, (uint64_t)done * PAGE_SIZE, 0)) {
@@ -404,10 +475,11 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
                         unsigned *prot) {
     if(!d || !phys || iova >= IOVA_LIMIT)
         return -EINVAL;
-    uint64_t *e = leaf(d, iova, 0);
+    unsigned level;
+    uint64_t *e = find_leaf(d,iova,&level);
     if(!e || !present(d, *e))
         return -ENOENT;
-    *phys = (*e & PA_MASK) | (iova & (PAGE_SIZE - 1));
+    *phys = (*e & PA_MASK) | (iova & (level_size(level) - 1));
     if(prot)
         *prot = d->kind == IOMMU_AMD ?
             ((*e & AMD_R) ? IOMMU_READ : 0) | ((*e & AMD_W) ? IOMMU_WRITE : 0) :
@@ -437,6 +509,8 @@ int iommu_stats(unsigned unit, iommu_stats_t *out) {
     for(iommu_domain_t *o=owners[unit];o;o=o->owner_next) {
         out->domains++;
         out->reserved_pages+=o->reserved_pages;
+        out->large_2m+=__atomic_load_n(&o->large_2m,__ATOMIC_RELAXED);
+        out->large_1g+=__atomic_load_n(&o->large_1g,__ATOMIC_RELAXED);
     }
     out->failed = __atomic_load_n(&remapper_failed[unit], __ATOMIC_ACQUIRE);
     mutex_unlock(&remap_lock);
