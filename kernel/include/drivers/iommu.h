@@ -36,8 +36,8 @@ typedef struct iommu_route {
 int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                     iommu_route_t *out);
 
-/* Detached domain API. Caller serializes all operations, owns source PMM
- * frames until map returns, and must not publish these tables to hardware. */
+/* Domain API. Caller serializes operations, owns source PMM frames until
+ * map returns, and quiesces the device before bind/unbind. */
 #define IOMMU_READ  1u /* device reads memory */
 #define IOMMU_WRITE 2u /* device writes memory */
 typedef struct iommu_domain iommu_domain_t;
@@ -48,5 +48,12 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
 int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages);
 int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
                         unsigned *prot);
+
+int iommu_translation_requested(void);
+int iommu_translation_available(void);
+int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);
+int iommu_domain_unbind(iommu_domain_t *d);
+int iommu_domain_healthy(const iommu_domain_t *d);
+void iommu_domain_quarantine(iommu_domain_t *d);
 
 #endif

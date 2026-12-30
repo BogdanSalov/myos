@@ -9,6 +9,7 @@
 #include <mm/paging.h>
 #include <shared/string.h>
 #include <kmsg.h>
+#include <shared/errno.h>
 
 #define VTD_CAP       0x08
 #define VTD_ECAP      0x10
@@ -62,7 +63,58 @@ static int wait64(volatile uint8_t *r, unsigned off) {
     return -1;
 }
 
-void iommu_vtd_probe(iommu_unit_t *u, int enable) {
+typedef struct {
+    volatile uint8_t *regs;
+    uint64_t *contexts; /* 256 independent pages in translate mode */
+    uint64_t cap;
+    unsigned aw, iotlb;
+    uint32_t cmd;
+    int active, translated;
+} vtd_unit_t;
+static vtd_unit_t vtd[IOMMU_MAX_UNITS];
+
+static int flush_all(vtd_unit_t *v) {
+    volatile uint8_t *r = v->regs;
+    asm volatile("mfence" ::: "memory");
+    if(v->cap & (1ULL << 4)) {
+        wr32(r, VTD_GCMD, v->cmd | VTD_WBF);
+        if(wait32(r, VTD_GSTS, VTD_WBF, 0))
+            return -EIO;
+    }
+    if(wait64(r, VTD_CCMD) || wait64(r, v->iotlb + 8))
+        return -EIO;
+    wr64(r, VTD_CCMD, VTD_BUSY | (1ULL << 61));
+    if(wait64(r, VTD_CCMD) || ((rd64(r, VTD_CCMD) >> 59) & 3) != 1)
+        return -EIO;
+    uint64_t inv = VTD_BUSY | (1ULL << 60);
+    if(v->cap & (1ULL << 55)) inv |= 1ULL << 49;
+    if(v->cap & (1ULL << 54)) inv |= 1ULL << 48;
+    wr64(r, v->iotlb + 8, inv);
+    if(wait64(r, v->iotlb + 8) || ((rd64(r, v->iotlb + 8) >> 57) & 3) != 1)
+        return -EIO;
+    return 0;
+}
+
+/* Caller holds the remapper lock and has quiesced the requester before
+ * changing its context. A failed flush leaves the context and root pinned. */
+int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
+    vtd_unit_t *v = &vtd[index];
+    if(!v->active || !v->translated)
+        return -ENOSYS;
+    if(change) {
+        volatile uint64_t *e = v->contexts + (unsigned)rid * 2;
+        e[0] = 0;
+        asm volatile("mfence" ::: "memory");
+        if(flush_all(v))
+            return -EIO;
+        e[1] = root ? (2ULL << 8) | 2 : (1ULL << 8) | v->aw;
+        asm volatile("sfence" ::: "memory");
+        e[0] = root ? root | 1 : (2ULL << 2) | 1;
+    }
+    return flush_all(v);
+}
+
+void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated) {
     volatile uint8_t *r = vmm_map_mmio(u->base, PAGE_SIZE, 0);
     if(!r || rd32(r, 0) == 0xffffffffu || !(rd32(r, 0) & 0xf0)) {
         u->state = IOMMU_FAILED;
@@ -83,7 +135,9 @@ void iommu_vtd_probe(iommu_unit_t *u, int enable) {
     unsigned iotlb = ((u->ecap >> 8) & 0x3ff) * 16;
     /* Require coherent table walks, legacy pass-through and register IOTLB
      * inside the mapped page. No queued invalidations or scalable mode. */
-    if(!sagaw || !(u->ecap & 1) || !(u->ecap & (1ULL << 6)) ||
+    if((translated && (!(sagaw & 4) || ((u->cap >> 16) & 63) < 47 ||
+                       (u->cap & (3ULL << 54)) != (3ULL << 54))) ||
+       !sagaw || !(u->ecap & 1) || !(u->ecap & (1ULL << 6)) ||
        iotlb < 0x80 || iotlb > PAGE_SIZE - 16) {
         u->state = IOMMU_UNSUPPORTED;
         return;
@@ -97,21 +151,23 @@ void iommu_vtd_probe(iommu_unit_t *u, int enable) {
     }
     /* Below 4 GiB also satisfies the physical address width of legacy units. */
     void *root_phys = pmm_malloc_contiguous_below(1, 0xffffffffULL);
-    void *ctx_phys = pmm_malloc_contiguous_below(1, 0xffffffffULL);
+    unsigned nctx = translated ? 256 : 1;
+    void *ctx_phys = pmm_malloc_contiguous_below(nctx, 0xffffffffULL);
     if(!root_phys || !ctx_phys) {
         if(root_phys) pmm_free(root_phys);
-        if(ctx_phys) pmm_free(ctx_phys);
+        if(ctx_phys) pmm_free_range(ctx_phys, nctx);
         u->state = IOMMU_FAILED;
         return;
     }
     uint64_t *root = PHYS_TO_VIRT(root_phys), *ctx = PHYS_TO_VIRT(ctx_phys);
     memset(root, 0, PAGE_SIZE);
-    memset(ctx, 0, PAGE_SIZE);
-    for(unsigned i = 0; i < 256; i++) {
-        ctx[i * 2 + 1] = (1ULL << 8) | aw; /* DID 1, largest AGAW */
-        ctx[i * 2] = (2ULL << 2) | 1;       /* pass-through, present */
-        root[i * 2] = (uint64_t)ctx_phys | 1;
+    memset(ctx, 0, (size_t)nctx * PAGE_SIZE);
+    for(unsigned i = 0; i < nctx * 256; i++) {
+        ctx[i * 2 + 1] = (1ULL << 8) | aw;
+        ctx[i * 2] = (2ULL << 2) | 1;
     }
+    for(unsigned i = 0; i < 256; i++)
+        root[i * 2] = ((uint64_t)ctx_phys + (translated ? i * PAGE_SIZE : 0)) | 1;
     asm volatile("mfence" ::: "memory");
 
     /* Preserve compatibility interrupt setting. All other persistent
@@ -121,7 +177,7 @@ void iommu_vtd_probe(iommu_unit_t *u, int enable) {
         wr32(r, VTD_GCMD, cmd | VTD_WBF);
         if(wait32(r, VTD_GSTS, VTD_WBF, 0)) {
             pmm_free(root_phys);
-            pmm_free(ctx_phys);
+            pmm_free_range(ctx_phys, nctx);
             u->state = IOMMU_FAILED;
             return;
         }
@@ -142,6 +198,9 @@ void iommu_vtd_probe(iommu_unit_t *u, int enable) {
     wr32(r, VTD_GCMD, cmd | VTD_TE);
     if(wait32(r, VTD_GSTS, VTD_TE, VTD_TE))
         goto failed;
+    vtd[index] = (vtd_unit_t){.regs = r, .contexts = ctx, .cap = u->cap,
+        .aw = aw, .iotlb = iotlb, .cmd = cmd | VTD_TE,
+        .active = 1, .translated = translated};
     u->state = IOMMU_PASSTHROUGH;
     return;
 

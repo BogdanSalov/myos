@@ -1,13 +1,13 @@
-/* Detached, four-level, 4 KiB I/O page tables. CPU page tables are not
- * interchangeable with IOMMU tables. No hardware attachment is permitted yet:
- * requester routing, reserved memory and invalidation must be ready first.
- * The owner serializes operations and passes owned PMM frames.
- */
+/* Four-level I/O page tables. The owner serializes operations and passes
+ * owned PMM frames. A single experimental live domain may use the remapper.
+ * On invalidation failure, keep every exposed frame and table pinned. */
 #include <drivers/iommu.h>
 #include <mm/mm.h>
 #include <mm/kheap.h>
 #include <shared/string.h>
 #include <shared/errno.h>
+#include <proc/mutex.h>
+#include <kmsg.h>
 
 #define IOVA_LIMIT (1ULL << 48)
 #define PA_MASK 0x000ffffffffff000ULL
@@ -23,7 +23,64 @@ struct iommu_domain {
     enum iommu_kind kind;
     uint64_t root;
     mapping_t *maps;
+    int bound, poisoned;
+    iommu_route_t route;
 };
+
+static mutex_t remap_lock = MUTEX_INIT;
+static iommu_domain_t *owner;
+int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, int change);
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, int change);
+
+static int update(iommu_domain_t *d, uint64_t root, int change) {
+    return d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, change) :
+                                 iommu_vtd_context(d->route.unit, d->route.requester, root, change);
+}
+
+void iommu_domain_quarantine(iommu_domain_t *d) {
+    if(d && !d->poisoned) {
+        d->poisoned = 1;
+        printk(KERN_ERR "iommu: domain quarantined; DMA pages remain pinned\n");
+    }
+}
+int iommu_domain_healthy(const iommu_domain_t *d) { return d && !d->poisoned; }
+
+static int sync_domain(iommu_domain_t *d) {
+    if(d->poisoned) return -EIO;
+    if(!d->bound) return 0;
+    mutex_lock(&remap_lock);
+    int err = update(d, d->root, 0);
+    if(err) iommu_domain_quarantine(d);
+    mutex_unlock(&remap_lock);
+    return err;
+}
+
+int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
+    if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_available())
+        return -EINVAL;
+    const iommu_unit_t *u = iommu_unit_get(r->unit);
+    if(!u || u->kind != d->kind || r->requester != r->alias)
+        return -EINVAL;
+    mutex_lock(&remap_lock);
+    if(owner) { mutex_unlock(&remap_lock); return -EBUSY; }
+    d->route = *r;
+    d->bound = 1;
+    owner = d;
+    int err = update(d, d->root, 1);
+    if(err) iommu_domain_quarantine(d); /* may have published root */
+    mutex_unlock(&remap_lock);
+    return err;
+}
+
+int iommu_domain_unbind(iommu_domain_t *d) {
+    if(!d || d->poisoned || !d->bound || d->maps) return -EBUSY;
+    mutex_lock(&remap_lock);
+    int err = update(d, 0, 1);
+    if(err) iommu_domain_quarantine(d);
+    else { d->bound = 0; owner = NULL; }
+    mutex_unlock(&remap_lock);
+    return err;
+}
 
 static uint64_t table_alloc(void) {
     void *p = pmm_malloc();
@@ -85,20 +142,32 @@ iommu_domain_t *iommu_domain_create(enum iommu_kind kind) {
     return d;
 }
 
-static void clear_pages(iommu_domain_t *d, uint64_t start, uint64_t size) {
+/* Retain the physical address in non-present entries until hardware
+ * acknowledges invalidation. On error neither frames nor IOVA are reused.
+ * Live intermediate tables are retained until the context is detached. */
+static int clear_pages(iommu_domain_t *d, uint64_t start, uint64_t size) {
+    if(d->poisoned) return -EIO;
     for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
         uint64_t *e = leaf(d, start + off, 0);
-        if(e && present(d, *e)) {
+        if(e && present(d, *e))
+            *e &= PA_MASK;
+    }
+    if(sync_domain(d))
+        return -EIO;
+    for(uint64_t off = 0; off < size; off += PAGE_SIZE) {
+        uint64_t *e = leaf(d, start + off, 0);
+        if(e && *e) {
             uint64_t pa = *e & PA_MASK;
             *e = 0;
             pmm_free((void *)pa);
         }
     }
-    prune(d, d->root, 4);
+    if(!d->bound) prune(d, d->root, 4);
+    return 0;
 }
 
 void iommu_domain_destroy(iommu_domain_t *d) {
-    if(!d)
+    if(!d || d->bound || d->poisoned)
         return;
     while(d->maps) {
         mapping_t *m = d->maps;
@@ -106,6 +175,7 @@ void iommu_domain_destroy(iommu_domain_t *d) {
         clear_pages(d, m->iova, m->size);
         kfree(m);
     }
+    prune(d, d->root, 4);
     pmm_free((void *)d->root);
     kfree(d);
 }
@@ -120,7 +190,7 @@ static int range_ok(uint64_t start, uint64_t len, uint64_t limit) {
  * The supplied frames must already be allocated and held by the caller. */
 int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t *iova) {
-    if(!d || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+    if(!d || d->poisoned || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
        !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
         return -EINVAL;
     uint64_t len = (uint64_t)pages * PAGE_SIZE;
@@ -128,11 +198,15 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      (mask + 1) & ~((uint64_t)PAGE_SIZE - 1);
     uint64_t start = PAGE_SIZE;
     mapping_t **pos = &d->maps;
-    while(*pos) {
+    for(;;) {
+        /* Never hand out the APIC/MSI address window as an ordinary IOVA. */
+        if(start < 0xfef00000ULL && (start >= 0xfee00000ULL || len > 0xfee00000ULL - start))
+            start = 0xfef00000ULL;
+        if(!*pos) break;
         mapping_t *m = *pos;
         if(start <= m->iova && len <= m->iova - start)
             break;
-        start = m->iova + m->size;
+        if(start < m->iova + m->size) start = m->iova + m->size;
         pos = &m->next;
     }
     if(!range_ok(start, len, limit))
@@ -164,19 +238,24 @@ int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
         *e = pa | flags;
     }
     if(done != pages) {
-        clear_pages(d, start, (uint64_t)done * PAGE_SIZE);
+        if(clear_pages(d, start, (uint64_t)done * PAGE_SIZE)) {
+            *m = (mapping_t){.iova = start, .size = (uint64_t)done * PAGE_SIZE, .next = *pos};
+            *pos = m;
+            return -EIO;
+        }
         kfree(m);
         return err;
     }
     *m = (mapping_t){.iova = start, .size = len, .next = *pos};
     *pos = m;
+    if(sync_domain(d))
+        return -EIO;
     *iova = start;
     return 0;
 }
 
-/* Only exact allocation intervals may be released. No IOTLB can reference
- * these detached tables. A future live domain needs synchronous invalidation
- * before dropping frame references or reusing an IOVA. */
+/* Only exact allocation intervals may be released. A live domain must
+ * complete invalidation before releasing PMM references or IOVA. */
 int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
     if(!d || !pages || pages > IOVA_LIMIT / PAGE_SIZE)
         return -EINVAL;
@@ -186,8 +265,8 @@ int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
     mapping_t *m = *pos;
     if(!m || m->iova != iova || m->size != (uint64_t)pages * PAGE_SIZE)
         return -ENOENT;
+    if(clear_pages(d, m->iova, m->size)) return -EIO;
     *pos = m->next;
-    clear_pages(d, m->iova, m->size);
     kfree(m);
     return 0;
 }

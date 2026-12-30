@@ -8,6 +8,7 @@
 #include <shared/string.h>
 #include <kmsg.h>
 #include <proc/spinlock.h>
+#include <shared/errno.h>
 
 #define DEV_BASE 0x0000
 #define CMD_BASE 0x0008
@@ -74,7 +75,7 @@ static int submit(amd_unit_t *a, const uint32_t words[4]) {
 static int invalidate_all(amd_unit_t *a) {
     uint32_t inv[4] = {0, INV_ALL, 0, 0};
     uint64_t seq = ++a->seq;
-    uint32_t wait[4] = {(uint32_t)a->sem_pa | 1u,
+    uint32_t wait[4] = {(uint32_t)a->sem_pa | 5u,
         (uint32_t)(a->sem_pa >> 32) | WAIT_CMD,
         (uint32_t)seq, (uint32_t)(seq >> 32)};
     if(submit(a, inv) || submit(a, wait))
@@ -194,4 +195,27 @@ void iommu_amd_poll(void) {
         }
     }
     spin_unlock_irqrestore(&event_lock, f);
+}
+
+/* Legacy DTE host translation; no device TLB, guest translation or interrupt
+ * remapping. V is published last, and the old domain is flushed before reuse.
+ * All modifications to a live requester require it to be quiescent. */
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, int change) {
+    amd_unit_t *a = &instances[index];
+    if(!a->active)
+        return -ENOSYS;
+    if(change) {
+        volatile uint64_t *e = (volatile uint64_t *)a->table + (unsigned)rid * 4;
+        e[0] = 0;
+        dma_wmb();
+        if(invalidate_all(a))
+            return -EIO;
+        e[1] = root ? 2 : 0;
+        e[2] = e[3] = 0;
+        dma_wmb();
+        if(root)
+            e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
+    }
+    dma_wmb();
+    return invalidate_all(a) ? -EIO : 0;
 }

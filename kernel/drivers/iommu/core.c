@@ -11,8 +11,9 @@
 static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
 static unsigned reserved_blocks;
+static int translate_requested;
 
-void iommu_vtd_probe(iommu_unit_t *u, int enable);
+void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
 void iommu_amd_poll(void);
 
@@ -98,7 +99,8 @@ void iommu_init(void) {
     cmdline_get("iommu", mode, sizeof(mode));
     if(!strcmp(mode, "off"))
         return; /* no ownership of firmware configuration */
-    int enable = !strcmp(mode, "pt");
+    translate_requested = !strcmp(mode, "translate");
+    int enable = !strcmp(mode, "pt") || translate_requested;
     if(mode[0] && strcmp(mode, "probe") && !enable)
         printk(KERN_WARNING "iommu: unknown mode, probing only\n");
 
@@ -121,7 +123,7 @@ void iommu_init(void) {
     for(unsigned i = 0; i < count; i++) {
         iommu_unit_t *u = &units[i];
         if(u->kind == IOMMU_INTEL)
-            iommu_vtd_probe(u, enable);
+            iommu_vtd_probe(u, i, enable, translate_requested);
         else
             iommu_amd_probe(u, i, enable);
         printk(KERN_INFO "iommu: %s seg=%u base=0x%lx rid=%04x state=%u cap=0x%lx ecap=0x%lx\n",
@@ -159,4 +161,12 @@ void iommu_start(void) {
             start_kernel_proc("iommu", &iommu_event_main);
             return;
         }
+}
+
+/* Strict bootstrap policy: one remapper, no firmware-reserved DMA ranges.
+ * Scope resolution alone is NOT a security isolation group. */
+int iommu_translation_requested(void) { return translate_requested; }
+int iommu_translation_available(void) {
+    return translate_requested && count == 1 && !reserved_blocks &&
+           units[0].state == IOMMU_PASSTHROUGH;
 }
