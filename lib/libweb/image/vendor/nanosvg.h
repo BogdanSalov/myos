@@ -197,6 +197,7 @@ void nsvgDelete(NSVGimage* image);
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <math.h>
 
 #define NSVG_PI (3.14159265358979323846264338327f)
@@ -3207,8 +3208,9 @@ NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi)
 	fp = fopen(filename, "rb");
 	if (!fp) goto error;
 	if (fseek(fp, 0, SEEK_END)) goto error;
-	size = ftell(fp);
-	if (size == -1l) goto error;
+	long file_size = ftell(fp);
+	if (file_size < 0 || (uintmax_t)file_size >= SIZE_MAX) goto error;
+	size = (size_t)file_size;
 	if (fseek(fp, 0, SEEK_SET)) goto error;
 	data = (char*)malloc(size+1);
 	if (data == NULL) goto error;
