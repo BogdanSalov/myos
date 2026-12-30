@@ -57,6 +57,15 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_hex(p,"smu_mailbox_response",gpu->smu.response);
     prop_text(p,"smu_query_result","%s",amd_hw_status_name(gpu->smu.result));
     prop_flag(p,"smu_mailbox_blocked",gpu->smu.blocked);
+    prop_flag(p,"smu_forced_awake",gpu->smu.forced_awake);
+    if(gpu->smu.clocks_valid){
+        prop_number(p,"smu_gfx_mhz",gpu->smu.gfx_mhz);
+        prop_number(p,"smu_fabric_mhz",gpu->smu.fabric_mhz);
+        prop_number(p,"smu_min_gfx_mhz",gpu->smu.min_gfx_mhz);
+        prop_number(p,"smu_max_gfx_mhz",gpu->smu.max_gfx_mhz);
+    }
+    prop_number(p,"hdp_flushes",gpu->hdp.flushes);
+    prop_number(p,"hdp_invalidations",gpu->hdp.invalidations);
     if(gpu->smu.fw_valid)prop_hex(p,"smu_firmware_version",gpu->smu.fw_version);
     if(gpu->smu.if_valid)prop_number(p,"smu_driver_interface_version",gpu->smu.if_version);
     prop_flag(p, "gmc_layout_valid", gpu->gmc.valid);
@@ -101,12 +110,21 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "gart_active", gpu->gart_active);
     prop_flag(p, "gart_table_frozen", gpu->gart.frozen);
     prop_text(p, "gart_activation", "%s", amd_hw_status_name(gpu->gart_activation));
+    prop_text(p,"dma_domain","%s",amd_dma_domain_name(gpu->dma_domain));
+    prop_number(p,"iommu_units",gpu->iommu_units);
+    prop_text(p, "gart_blocker","%s",amd_gart_blocker_name(gpu->gart_blocker));
+    prop_number(p,"gart_blocker_hub",gpu->gart_blocker_hub);
+    prop_text(p,"gart_check_restore","%s",amd_hw_status_name(gpu->gart_check_restore));
     prop_flag(p, "ih_active", __atomic_load_n(&gpu->ih_hw.running, __ATOMIC_ACQUIRE));
     prop_number(p, "ih_msi_vector", gpu->ih_hw.vector);
     prop_number(p, "ih_interrupts", __atomic_load_n(&gpu->ih_hw.interrupts, __ATOMIC_RELAXED));
     prop_number(p, "ih_vectors", __atomic_load_n(&gpu->ih_hw.vectors, __ATOMIC_RELAXED));
     prop_hex(p, "ih_last_source", __atomic_load_n(&gpu->ih_hw.last_source, __ATOMIC_RELAXED));
     prop_flag(p, "ih_fault", __atomic_load_n(&gpu->ih_hw.fault, __ATOMIC_ACQUIRE));
+    prop_number(p,"gpu_vm_faults",__atomic_load_n(&gpu->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE));
+    prop_hex(p,"gpu_vm_fault_address",__atomic_load_n(&gpu->ih_hw.vm_fault_address,__ATOMIC_RELAXED));
+    prop_hex(p,"gpu_vm_fault_info",__atomic_load_n(&gpu->ih_hw.vm_fault_info,__ATOMIC_RELAXED));
+    prop_number(p,"gpu_vm_fault_pasid",__atomic_load_n(&gpu->ih_hw.vm_fault_pasid,__ATOMIC_RELAXED));
     prop_flag(p, "ih_stop_register_verified", __atomic_load_n(&gpu->ih_hw.stop_confirmed, __ATOMIC_ACQUIRE));
     prop_flag(p, "psp_offline_queue", gpu->psp_queue.ready);
     prop_flag(p, "psp_firmware_mapped", gpu->psp_queue.fw_span!=0);
@@ -124,6 +142,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     }
     prop_flag(p, "tmr_reserved", gpu->tmr.reserved);
     prop_flag(p, "tmr_active", gpu->tmr.active);
+    prop_text(p,"psp_shutdown","%s",amd_hw_status_name(gpu->psp_shutdown_result));
     prop_text(p, "tmr_result", "%s", amd_hw_status_name(gpu->tmr_result));
     prop_text(p, "sdma_load_result", "%s", amd_hw_status_name(gpu->sdma_load_result));
     prop_flag(p, "psp_authenticated", gpu->sdma_fw_loaded);
@@ -143,7 +162,26 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"gpuvm_tables",gpu->gfx_test.vm.tables);
     prop_number(p,"gpuvm_mapped_pages",gpu->gfx_test.vm.mapped);
     prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
-    prop_flag(p,"gfx_submitted",0);
+    prop_flag(p,"gfx_submitted",gpu->mec_queue.submitted!=0);
+    prop_flag(p,"mec_queue_ready",gpu->mec_queue.ready);
+    prop_flag(p,"rlc_csb_ready",gpu->rlc.ready);
+    prop_number(p,"rlc_csb_dwords",gpu->rlc.dwords);
+    prop_flag(p,"rlc_owned",gpu->rlc.owned);
+    prop_text(p,"rlc_start","%s",amd_hw_status_name(gpu->rlc.result));
+    prop_number(p,"mec_pipe",gpu->mec_queue.pipe);
+    prop_number(p,"mec_hqd",gpu->mec_queue.queue);
+    prop_flag(p,"mec_doorbell",gpu->mec_queue.doorbell_requested);
+    prop_flag(p,"mec_queue_active",gpu->mec_queue.active);
+    prop_number(p,"mec_submitted",gpu->mec_queue.submitted);
+    prop_number(p,"mec_completed",gpu->mec_queue.completed);
+    prop_number(p,"mec_last_fence",gpu->mec_queue.last_fence);
+    prop_text(p,"mec_start","%s",amd_hw_status_name(gpu->mec_queue.start_result));
+    prop_text(p,"compute_result","%s",amd_hw_status_name(gpu->compute_result));
+    prop_number(p,"gfx_fw_state",gpu->gfx_firmware.state);
+    prop_number(p,"gfx_fw_components",gpu->gfx_firmware.count);
+    prop_number(p,"gfx_fw_loaded",gpu->gfx_firmware.loaded);
+    prop_flag(p,"gfx_fw_ready",gpu->gfx_firmware.ready);
+    prop_text(p,"gfx_fw_load_result","%s",amd_hw_status_name(gpu->gfx_load_result));
     prop_flag(p, "sdma_hw_snapshot", gpu->sdma_hw.valid);
     if(gpu->sdma_hw.valid) {
         prop_hex(p, "sdma_status", gpu->sdma_hw.status);
@@ -193,12 +231,15 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_text(p, "psp_mailbox_state", "%s", amd_hw_status_name(gpu->psp_hw.state));
     prop_hex(p, "psp_mailbox", gpu->psp_hw.mailbox);
     prop_flag(p, "psp_snapshot_valid", gpu->psp_hw.snapshot_valid);
-    if(gpu->psp_hw.snapshot_valid) {
-        prop_hex(p, "psp_bootloader", gpu->psp_hw.bootloader);
-        prop_hex(p, "psp_sign_of_life", gpu->psp_hw.sign_of_life);
-        prop_flag(p, "psp_ring_registers_empty", gpu->psp_hw.ring_empty);
-        prop_number(p, "psp_posted_ring_bytes", gpu->psp_hw.ring_size);
-        prop_hex(p, "psp_posted_ring_wptr", gpu->psp_hw.wptr);
-    }
+    prop_hex(p, "psp_read_mask",gpu->psp_hw.read_mask);
+    prop_hex(p, "psp_all_ones_mask",gpu->psp_hw.invalid_mask);
+    prop_flag(p, "psp_snapshot_stable",gpu->psp_hw.stable);
+    prop_hex(p, "psp_bootloader",gpu->psp_hw.bootloader);
+    prop_hex(p, "psp_sign_of_life",gpu->psp_hw.sign_of_life);
+    prop_flag(p, "psp_ring_registers_empty",gpu->psp_hw.ring_empty);
+    prop_hex(p, "psp_posted_ring_bytes",gpu->psp_hw.ring_size);
+    prop_hex(p, "psp_posted_ring_rptr",gpu->psp_hw.rptr);
+    prop_hex(p, "psp_posted_ring_wptr",gpu->psp_hw.wptr);
+    prop_hex(p, "psp_posted_ring_base",((uint64_t)gpu->psp_hw.ring_hi<<32)|gpu->psp_hw.ring_lo);
     amd_ip_inspect(gpu, p);
 }

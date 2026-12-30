@@ -1,8 +1,8 @@
 #include "amd_internal.h"
 
 /* Reserve only from a verified, initialized VRAM free pool. The pool uses
- * offsets from the GMC framebuffer base. The current bootstrap does not
- * grant ownership to any VRAM range; hence reserve refuses by default. */
+ * offsets from the GMC framebuffer base. Native or explicit-grant policy
+ * has reserved exactly one candidate; PSP acceptance is separate. */
 int amd_tmr_reserve(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || g->gart.frozen || g->tmr.reserved ||
        !g->tmr_owner_verified || !g->vram.available || !g->gmc.valid || !g->vram.capacity)
@@ -35,17 +35,22 @@ void amd_tmr_release(amd_gpu_t *g) {
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || !g->tmr.reserved || g->tmr.setup_attempted ||
        !g->psp_hw.ring_active || !g->psp_queue.cpu || g->psp_queue.inflight ||
-       g->psp_command_result!=AMD_HW_READY || !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
+       !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
     amd_tmr_t *t=&g->tmr;
     /* A returned firmware attestation address is not ownership evidence.
      * Never configure a TMR that would cover that database's first page. */
-    uint64_t db=g->psp_response.attestation_va;
+    uint64_t db=g->psp_queue.completed &&
+        g->psp_queue.last_command==AMD_PSP_CMD_QUERY_ATTESTATION && !g->psp_queue.last_status ?
+        g->psp_response.attestation_va:0;
     if(db && db>=t->va && db-t->va<t->bytes)return AMD_HW_BUSY;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;
+    uint32_t before=g->psp_queue.sequence;
     t->setup_attempted=1;
     enum amd_hw_status s=amd_psp_submit(g,AMD_PSP_CMD_SETUP_TMR);
     if(s==AMD_HW_READY)t->active=1;
+    else if(g->psp_queue.sequence==before && !g->hw_unsafe)
+        t->setup_attempted=0; /* no SETUP_TMR publication */
     return s;
 }
 enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
@@ -64,7 +69,27 @@ enum amd_hw_status amd_psp_load_sdma(amd_gpu_t *g) {
            g->psp.size>g->tmr.bytes-(addr-g->tmr.va)){
             amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
         }
-        g->sdma_fw_loaded=1;
+        for(unsigned i=0;i<g->gfx_firmware.count;i++){
+            const amd_gfx_fw_component_t *c=&g->gfx_firmware.item[i];
+            if(c->loaded && addr<c->tmr_va+c->bytes && c->tmr_va<addr+g->psp.size){
+                amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+            }
+        }
+        g->sdma_fw_tmr_va=addr;g->sdma_fw_loaded=1;
     }
+    return s;
+}
+
+/* TMR with authenticated firmware cannot yet be torn down: the engine
+ * reset/firmware eviction path must prove that no consumer remains. */
+enum amd_hw_status amd_tmr_destroy(amd_gpu_t *g){
+    if(!g || g->hw_unsafe || !g->tmr.active || !g->tmr.reserved ||
+       !g->psp_queue.cpu || !g->psp_hw.ring_active || g->psp_queue.inflight ||
+       g->gfx_firmware.attempted || g->sdma_fw_loaded || g->sdma_test.attempted ||
+       g->mec_queue.attempted || g->client_vm.ctx)return AMD_HW_BUSY;
+    if(amd_psp_encode_destroy_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES)<0)
+        return AMD_HW_UNAVAILABLE;
+    enum amd_hw_status s=amd_psp_submit(g,AMD_PSP_CMD_DESTROY_TMR);
+    if(s==AMD_HW_READY){g->tmr.active=0;g->tmr.setup_attempted=0;}
     return s;
 }

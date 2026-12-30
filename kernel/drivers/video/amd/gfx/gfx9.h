@@ -23,4 +23,20 @@ typedef struct {
 int amd_pm4_init(amd_pm4_t *p,uint32_t *words,unsigned capacity);
 int amd_pm4_write32(amd_pm4_t *p,uint64_t va,uint32_t value);
 int amd_pm4_pad(amd_pm4_t *p,unsigned alignment);
+int amd_pm4_release64(amd_pm4_t *p,uint64_t va,uint64_t sequence);
+int amd_pm4_wait32(amd_pm4_t *p,uint64_t va,uint32_t value);
+int amd_pm4_ib(amd_pm4_t *p,uint64_t va,unsigned dwords,unsigned vmid);
+
+/* Trusted compiler/driver metadata for the initial GFX9 wave64 compute
+ * path. Scratch/traps, indirect dispatch and wave32 are not supported. */
+typedef struct {
+    uint64_t code_va, code_bytes;
+    unsigned vgprs, sgprs, lds_bytes;
+    unsigned local[3], groups[3];
+    unsigned user_count;
+    uint32_t user_data[16];
+    uint64_t fence_va, fence_value;
+} amd_compute_dispatch_t;
+int amd_pm4_compute(amd_pm4_t *p,const amd_gpuvm_t *vm,
+                    const amd_compute_dispatch_t *dispatch);
 #endif

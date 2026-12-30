@@ -85,3 +85,11 @@ enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *g, const amd_hub_regs_t *
     if(!g || !g->gart.frozen) return AMD_HW_UNAVAILABLE;
     return invalidate(g,h,0,1);
 }
+
+/* One boot-owned private context; unlike VMID0, it owns four-level tables.
+ * No unrestricted invalidate operation is exposed to a client. */
+enum amd_hw_status amd_tlb_invalidate_client(amd_gpu_t *g,const amd_hub_regs_t *h) {
+    if(!g || !g->client_vm.ctx || !g->client_vm.ctx->vm.frozen ||
+       g->client_vm.vmid!=AMD_CLIENT_VMID)return AMD_HW_UNAVAILABLE;
+    return invalidate(g,h,AMD_CLIENT_VMID,1);
+}

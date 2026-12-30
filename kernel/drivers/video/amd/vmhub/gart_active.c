@@ -1,6 +1,19 @@
 #include "amd_internal.h"
 #include <drivers/dma_mem.h>
 
+const char *amd_gart_blocker_name(enum amd_gart_blocker b) {
+    static const char *const names[]={"none","resources/device","PCI bus master",
+        "IH active/unreadable","SDMA active/unreadable","VM context active/unreadable",
+        "L1/L2 not enabled","aperture conflict/unreadable","register snapshot",
+        "register programming","TLB invalidation","restore"};
+    return (unsigned)b<sizeof(names)/sizeof(names[0])?names[b]:"unknown";
+}
+static enum amd_hw_status blocked(amd_gpu_t *g,enum amd_gart_blocker b,
+                                  unsigned hub,enum amd_hw_status result) {
+    if(g){g->gart_blocker=b;g->gart_blocker_hub=hub;}
+    return result;
+}
+
 /* VMID0 depth-zero system domain, with preposted global cache/aperture
  * configuration. Do not reset the GPU or overwrite a firmware context.
  * Boot-only transaction; the live table is immutable until reboot. */
@@ -16,6 +29,36 @@ static int set(amd_gpu_t *g,const amd_hub_regs_t *h,uint32_t r,uint32_t v) {
     uint32_t actual;
     return amd_soc15_write(g,h->base,r,v)<0 ||
         rd(g,h,r,&actual)<0 || actual!=v ? -1:0;
+}
+/* Native system-domain initialization for a posted, idle GPU. Do not
+ * change FB/AGP/system aperture, display or other VMID registers.
+ * Host invalidation engine 17 is initialized explicitly, not assumed. */
+static void extra_regs(const amd_hub_regs_t *h,uint32_t r[6]){
+    r[0]=h->l2+2; /* L2_CNTL3 */
+    r[1]=h->l2+0x17; /* L2_CNTL4 */
+    r[2]=h->l2;
+    r[3]=h->l1;
+    r[4]=h->range17;
+    r[5]=h->range17+1;
+}
+static int native_hub(amd_gpu_t *g,const amd_hub_regs_t *h,amd_gart_hub_t *s){
+    uint32_t r[6];extra_regs(h,r);
+    uint32_t v[6]={s->extra[0],s->extra[1],s->extra[2],s->extra[3],0xffffffffU,0x1fU};
+    /* If firmware already initialized both caches, preserve its setup.
+     * Otherwise use GFX9 non-translate-further settings: BANK_SELECT=9,
+     * BIGK_FRAGMENT_SIZE=6, virtual PDE/PTE requests, L1 UC/ATC. */
+    if(!(s->extra[2]&s->extra[3]&1U)){
+        v[0]=0x80100009U|(6U<<15);
+        v[1]=0x00000001U;
+        v[2]=(v[2]&~0x03fc0100U)|0x00080003U;
+        v[3]=(v[3]&~0x00001838U)|0x00003859U;
+    }
+    for(unsigned i=0;i<6;i++){
+        if(v[i]==s->extra[i])continue;
+        s->extra_mask|=1U<<i;
+        if(set(g,h,r[i],v[i])<0)return -1;
+    }
+    return 0;
 }
 static int contexts_idle(amd_gpu_t *g,const amd_hub_regs_t *h) {
     for(unsigned i=0;i<16;i++){
@@ -56,47 +99,78 @@ static enum amd_hw_status restore(amd_gpu_t *g) {
         }
         if(amd_tlb_invalidate_owned(g,h)!=AMD_HW_READY)goto failed;
     }
+    /* The invalidate request needs the programmed full range until
+     * all original roots have been restored. Only then restore cache
+     * settings and invalidate-engine range. */
+    for(unsigned j=AMD_HUB_COUNT;j>0;j--){
+        unsigned i=j-1;
+        amd_gart_hub_t *s=&g->gart_hubs[i];
+        const amd_hub_regs_t *h=amd_hubs[i];
+        uint32_t r[6];extra_regs(h,r);
+        for(unsigned k=6;k;k--){
+            unsigned n=k-1;
+            if(!(s->extra_mask&(1U<<n)))continue;
+            if(set(g,h,r[n],s->extra[n])<0)goto failed;
+            s->extra_mask&=~(1U<<n);
+        }
+    }
+    if(g->gart_bme_owned){
+        if(pci_disable_busmaster(g->dev)<0)goto failed;
+        uint16_t cmd=pci_config_read16(g->dev->segment,g->dev->bus,g->dev->dev,g->dev->func,4);
+        if(cmd==0xffffU || (cmd&4U))goto failed;
+        g->gart_bme_owned=0;
+    }
     g->gart_active=0;g->gart.frozen=0;return AMD_HW_READY;
 failed:
     g->gart_active=0;
-    amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+    amd_quarantine(g);return blocked(g,AMD_GART_BLOCK_RESTORE,AMD_HUB_COUNT,AMD_HW_RESTORE_FAILED);
 }
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *g) {
     /* Only callable before any engine can consume our mappings. */
-    if(!g || g->hw_unsafe || !g->gart_active || g->ih_hw.start_attempted || g->psp_hw.ring_attempted || g->sdma_test.attempted)
+    if(!g || g->hw_unsafe || !g->gart_active || g->client_vm.ctx || g->ih_hw.start_attempted || g->psp_hw.ring_attempted || g->sdma_test.attempted)
         return AMD_HW_UNAVAILABLE;
     return restore(g);
 }
 enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
+    if(g){g->gart_blocker=AMD_GART_BLOCK_NONE;g->gart_blocker_hub=AMD_HUB_COUNT;}
     if(!g || !g->asic || !g->dev || g->hw_unsafe || g->gart.frozen || g->gart_active ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || g->prepare_state!=1 ||
        !g->gmc.valid || !g->nbio.valid || !g->nbio.fb_read ||
        !g->gart_plan.valid || !g->gart.entries || !g->gart.bound ||
-       !g->sdma_test.prepared || g->ih_hw.start_attempted ||
-       !amd_pci_accessible(g->dev))return AMD_HW_UNAVAILABLE;
+       (!g->gart_native && !g->sdma_test.prepared) || g->ih_hw.start_attempted ||
+       !amd_pci_accessible(g->dev))return blocked(g,AMD_GART_BLOCK_RESOURCES,AMD_HUB_COUNT,AMD_HW_UNAVAILABLE);
     pci_dev_t *d=g->dev;
     uint16_t cmd=pci_config_read16(d->segment,d->bus,d->dev,d->func,4);
-    if(cmd==0xffffU || !(cmd&4U) || !ih_idle(g))return AMD_HW_BUSY;
+    if(cmd==0xffffU || (!(cmd&4U) && !g->gart_native))return blocked(g,AMD_GART_BLOCK_PCI,AMD_HUB_COUNT,AMD_HW_BUSY);
+    if(!ih_idle(g))return blocked(g,AMD_GART_BLOCK_IH,AMD_HUB_COUNT,AMD_HW_BUSY);
     amd_sdma_inspect(g);
     if(!g->sdma_hw.valid || !(g->sdma_hw.status&1U) ||
        ((g->sdma_hw.rb_control|g->sdma_hw.ib_control)&1U) ||
-       g->sdma_hw.rptr!=g->sdma_hw.wptr)return AMD_HW_BUSY;
+       g->sdma_hw.rptr!=g->sdma_hw.wptr)return blocked(g,AMD_GART_BLOCK_SDMA,AMD_HUB_COUNT,AMD_HW_BUSY);
     for(unsigned i=0;i<AMD_HUB_COUNT;i++){
         const amd_hub_regs_t *h=amd_hubs[i];
         amd_hub_state_t *s=&g->hubs[i];
         amd_hub_snapshot(g,h,s);amd_hub_apertures(g,h,s);
         if(s->state!=AMD_HW_READY || s->enabled_mask || !contexts_idle(g,h))
-            return AMD_HW_BUSY;
-        if(!(s->l1&s->l2&1U) || !amd_gart_plan_avoids_apertures(&g->gart_plan,s))
-            return AMD_HW_UNAVAILABLE;
+            return blocked(g,AMD_GART_BLOCK_CONTEXT,i,AMD_HW_BUSY);
+        if(!s->apertures_valid || !amd_gart_plan_avoids_apertures(&g->gart_plan,s))
+            return blocked(g,AMD_GART_BLOCK_APERTURE,i,AMD_HW_UNAVAILABLE);
+        if(!(s->l1&s->l2&1U) && !g->gart_native)
+            return blocked(g,AMD_GART_BLOCK_CACHE,i,AMD_HW_UNAVAILABLE);
         amd_gart_hub_t *save=&g->gart_hubs[i];
         *save=(amd_gart_hub_t){0};
         uint32_t r[7];registers(h,r);
         for(unsigned k=0;k<7;k++)
             if(rd(g,h,r[k],&save->saved[k])<0 ||
                ((k==1 || k==3 || k==5 || k==6) && save->saved[k]==0xffffffffU))
-                return AMD_HW_UNAVAILABLE;
-        if(save->saved[6]&1U)return AMD_HW_BUSY;
+                return blocked(g,AMD_GART_BLOCK_SNAPSHOT,i,AMD_HW_UNAVAILABLE);
+        if(save->saved[6]&1U)return blocked(g,AMD_GART_BLOCK_CONTEXT,i,AMD_HW_BUSY);
+        if(g->gart_native){
+            uint32_t er[6];extra_regs(h,er);
+            for(unsigned k=0;k<6;k++)
+                if(rd(g,h,er[k],&save->extra[k])<0 || (k!=4 && save->extra[k]==0xffffffffU))
+                    return blocked(g,AMD_GART_BLOCK_SNAPSHOT,i,AMD_HW_UNAVAILABLE);
+        }
     }
     g->gart.frozen=1;
     const amd_gart_plan_t *p=&g->gart_plan;
@@ -107,30 +181,60 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
     dma_wmb();
     for(unsigned i=0;i<AMD_HUB_COUNT;i++){
         status=AMD_HW_UNAVAILABLE;
+        g->gart_blocker=AMD_GART_BLOCK_PROGRAM;g->gart_blocker_hub=i;
         const amd_hub_regs_t *h=amd_hubs[i];
         amd_gart_hub_t *s=&g->gart_hubs[i];
         uint32_t r[7],actual;registers(h,r);
         if(!contexts_idle(g,h))goto rollback;
+        if(g->gart_native && native_hub(g,h,s)<0)goto rollback;
         for(unsigned k=0;k<6;k++){
             s->touched=k+1;
             if(set(g,h,r[k],v[k])<0)goto rollback;
         }
         if(rd(g,h,r[6],&actual)<0 || actual!=s->saved[6]){
-            amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
+            amd_quarantine(g);return blocked(g,AMD_GART_BLOCK_RESTORE,i,AMD_HW_RESTORE_FAILED);
         }
+        g->gart_blocker=AMD_GART_BLOCK_TLB;
         status=amd_tlb_invalidate_owned(g,h);
         if(status!=AMD_HW_READY)goto rollback;
         status=AMD_HW_UNAVAILABLE;
-        if(set(g,h,r[6],(s->saved[6]&~0xffU)|1U)<0)goto rollback;
+        g->gart_blocker=AMD_GART_BLOCK_PROGRAM;
+        if(set(g,h,r[6],(s->saved[6]&~0x007fffffU)|1U)<0)goto rollback;
         s->enabled=1;
+        g->gart_blocker=AMD_GART_BLOCK_TLB;
         status=amd_tlb_invalidate_owned(g,h);
         if(status!=AMD_HW_READY)goto rollback;
     }
+    /* Enable DMA only after both domains are owned and programmed.
+     * Existing BME is not ours to clear on rollback. */
+    if(!(cmd&4U)){
+        g->gart_bme_owned=1;
+        if(pci_enable_busmaster(d)<0 ||
+           (cmd=pci_config_read16(d->segment,d->bus,d->dev,d->func,4))==0xffffU || !(cmd&4U)){
+            status=blocked(g,AMD_GART_BLOCK_PCI,AMD_HUB_COUNT,AMD_HW_UNAVAILABLE);
+            goto rollback;
+        }
+    }
     g->gart_active=1;
-    return AMD_HW_READY;
+    return blocked(g,AMD_GART_BLOCK_NONE,AMD_HUB_COUNT,AMD_HW_READY);
 rollback:
-    if(status==AMD_HW_RESTORE_FAILED){
+    if(status==AMD_HW_RESTORE_FAILED || status==AMD_HW_TIMEOUT){
         amd_quarantine(g);return status;
     }
     return restore(g)==AMD_HW_READY?status:AMD_HW_RESTORE_FAILED;
+}
+
+/* Explicit one-shot experiment: program and read back both VMID0 roots,
+ * then restore them before any engine may consume the mappings. */
+enum amd_hw_status amd_gart_check(amd_gpu_t *g) {
+    if(!g)return AMD_HW_UNAVAILABLE;
+    g->gart_check_restore=AMD_HW_SKIPPED;
+    enum amd_hw_status r=amd_gart_activate(g);
+    if(r!=AMD_HW_READY)return r;
+    g->gart_check_restore=amd_gart_deactivate(g);
+    if(g->gart_check_restore!=AMD_HW_READY){
+        amd_quarantine(g);
+        return blocked(g,AMD_GART_BLOCK_RESTORE,AMD_HUB_COUNT,AMD_HW_RESTORE_FAILED);
+    }
+    return AMD_HW_READY;
 }

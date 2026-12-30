@@ -150,3 +150,19 @@ int amd_gpuvm_unmap(amd_gpuvm_t *v,uint64_t va,unsigned pages) {
     for(unsigned i=0;i<pages;i++)erase(v,va+(uint64_t)i*AMD_GPU_PAGE);
     prune(v,0,3);dma_wmb();return 0;
 }
+
+/* Validate every touched page, including partial first/last pages.
+ * The caller must serialize against map/unmap or freeze the VM before
+ * queue publication. This verifies mappings, not shader memory safety. */
+int amd_gpuvm_validate_range(const amd_gpuvm_t *v,uint64_t va,uint64_t bytes,unsigned required) {
+    if(!v || !va || !bytes || va>=VA_LIMIT || bytes>VA_LIMIT-va ||
+       !required || (required&~7U))return -1;
+    uint64_t lo=va&~(AMD_GPU_PAGE-1),hi=(va+bytes-1)&~(AMD_GPU_PAGE-1);
+    if((hi-lo)/AMD_GPU_PAGE+1>v->mapped)return -1;
+    for(uint64_t page=lo;;page+=AMD_GPU_PAGE){
+        uint64_t dma;unsigned flags;
+        if(amd_gpuvm_lookup(v,page,&dma,&flags)<0 || (flags&required)!=required)return -1;
+        if(page==hi)break;
+    }
+    return 0;
+}
