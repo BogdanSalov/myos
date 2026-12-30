@@ -110,6 +110,8 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "gart_active", gpu->gart_active);
     prop_flag(p, "gart_table_frozen", gpu->gart.frozen);
     prop_text(p, "gart_activation", "%s", amd_hw_status_name(gpu->gart_activation));
+    prop_text(p,"dma_domain","%s",amd_dma_domain_name(gpu->dma_domain));
+    prop_number(p,"iommu_units",gpu->iommu_units);
     prop_text(p, "gart_blocker","%s",amd_gart_blocker_name(gpu->gart_blocker));
     prop_number(p,"gart_blocker_hub",gpu->gart_blocker_hub);
     prop_text(p,"gart_check_restore","%s",amd_hw_status_name(gpu->gart_check_restore));
@@ -162,6 +164,9 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
     prop_flag(p,"gfx_submitted",gpu->mec_queue.submitted!=0);
     prop_flag(p,"mec_queue_ready",gpu->mec_queue.ready);
+    prop_number(p,"mec_pipe",gpu->mec_queue.pipe);
+    prop_number(p,"mec_hqd",gpu->mec_queue.queue);
+    prop_flag(p,"mec_doorbell",gpu->mec_queue.doorbell_requested);
     prop_flag(p,"mec_queue_active",gpu->mec_queue.active);
     prop_number(p,"mec_submitted",gpu->mec_queue.submitted);
     prop_number(p,"mec_completed",gpu->mec_queue.completed);

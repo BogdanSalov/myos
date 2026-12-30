@@ -1,6 +1,8 @@
 #include "amd_internal.h"
 #include "core/timeout.h"
 #include <drivers/dma_mem.h>
+#include <drivers/mmio.h>
+#include <mm/paging.h>
 
 /* GFX9.3 MEC1, pipe0, queue0. Boot-thread ownership only; no KIQ or
  * doorbell dependency. Register window selection is restored on exit.
@@ -18,6 +20,20 @@
 #define DEQUEUE 0x125dU
 #define EOP_RPTR 0x126dU
 #define QUEUE_SEL 4U
+#define DB_APER 0xc0U
+static uint32_t selection(const amd_mec_queue_t *q){return QUEUE_SEL|q->pipe|(q->queue<<8);}
+int amd_mec_configure(amd_gpu_t *g,unsigned pipe,unsigned queue,int doorbell){
+    if(!g || g->hw_unsafe || pipe>=4 || queue>=8 || g->mec_queue.attempted ||
+       g->mec_queue.active || g->mec_queue.inflight)return -1;
+    amd_mec_queue_t *q=&g->mec_queue;
+    if(doorbell && (!g->doorbell_base || g->doorbell_size<4096 || (g->doorbell_base&4095U)))return -1;
+    if(doorbell && !q->doorbell_mmio){
+        q->doorbell_mmio=vmm_map_mmio(g->doorbell_base,4096,0);
+        if(!q->doorbell_mmio)return -1;
+    }
+    q->pipe=pipe;q->queue=queue;q->doorbell_requested=!!doorbell;q->doorbell_index=0x20U;
+    return 0;
+}
 static const uint16_t regs[]={0x1245,0x1246,0x1267,0x124d,0x124e,0x1250,0x1251,
     0x1252,0x1253,0x1254,0x1256,0x1248,0x1249,0x124a,0x124b,0x124c,
     0x125a,0x126a,0x126b,0x126c,RPTR,WPTR_LO,WPTR_HI,EOP_RPTR};
@@ -28,6 +44,11 @@ static int rd(amd_gpu_t *g,uint32_t r,uint32_t *v){
 static int put(amd_gpu_t *g,uint32_t r,uint32_t v){
     uint32_t x;
     return amd_soc15_write(g,GC,r,v)<0 || rd(g,r,&x)<0 || x!=v?-1:0;
+}
+static int aperture(amd_gpu_t *g,uint32_t value){
+    uint32_t v;
+    return amd_soc15_write(g,AMD_NBIO_SEG2,DB_APER,value)<0 ||
+        amd_soc15_read(g,AMD_NBIO_SEG2,DB_APER,&v)<0 || v!=value?-1:0;
 }
 static enum amd_hw_status uncertain(amd_gpu_t *g){
     amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
@@ -43,6 +64,10 @@ static int restore_inactive(amd_gpu_t *g,amd_mec_queue_t *q){
         q->programmed=i;
     }
     if(put(g,POLL,q->saved_poll)<0)return -1;
+    if(q->aperture_changed){
+        if(aperture(g,q->saved_aperture)<0)return -1;
+        q->aperture_changed=0;
+    }
     return 0;
 }
 static int fw_ready(const amd_gpu_t *g){
@@ -71,7 +96,7 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
        rd(g,SELECT,&selector)<0 || rd(g,POLL,&poll)<0)return AMD_HW_BUSY;
     if(!all_idle(g,selector))return g->hw_unsafe?AMD_HW_RESTORE_FAILED:AMD_HW_BUSY;
     q->saved_selector=selector;q->saved_mec=mec;q->saved_poll=poll;
-    if(put(g,SELECT,QUEUE_SEL)<0)return uncertain(g);
+    if(put(g,SELECT,selection(q))<0)return uncertain(g);
     if(rd(g,ACTIVE,&v)<0 || (v&1U))goto refuse;
     for(unsigned i=0;i<AMD_MEC_SAVED;i++)if(rd(g,regs[i],&q->saved[i])<0)goto refuse;
     /* Refuse pending or stale queue work even if ACTIVE is clear. */
@@ -82,8 +107,19 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
     uint32_t *m=q->backing.cpu;
     /* Clear only ring, EOP and WB pages; MQD stays intact. */
     for(unsigned i=AMD_GPU_PAGE/4;i<4*AMD_GPU_PAGE/4;i++)m[i]=0;
+    if(q->doorbell_requested){
+        if(!q->doorbell_mmio || !g->nbio.valid ||
+           amd_soc15_read(g,AMD_NBIO_SEG2,DB_APER,&q->saved_aperture)<0 ||
+           q->saved_aperture==0xffffffffU)goto rollback;
+        if(!(q->saved_aperture&1U)){
+            q->aperture_changed=1;
+            if(aperture(g,q->saved_aperture|1U)<0)goto rollback;
+        }
+    }
+    uint32_t db=q->doorbell_requested?(0x40000000U|(q->doorbell_index<<2)):0;
+    m[143]=db;
     uint32_t values[]={m[128],m[129],m[162],m[136],m[137],m[139],m[140],m[141],m[142],
-        0,m[145],m[131],m[132],0,0,0,m[149],m[165],m[166],m[167],0,0,0,0};
+        db,m[145],m[131],m[132],0,0,0,m[149],m[165],m[166],m[167],0,0,0,0};
     dma_wmb();
     if(put(g,POLL,poll&~0x80000000U)<0)goto rollback;
     for(unsigned i=0;i<AMD_MEC_SAVED;i++){
@@ -112,7 +148,7 @@ enum amd_hw_status amd_mec_stop(amd_gpu_t *g){
     if(!g || g->hw_unsafe || !g->mec_queue.active || g->mec_queue.inflight)
         return AMD_HW_UNAVAILABLE;
     amd_mec_queue_t *q=&g->mec_queue;uint32_t v,selector;
-    if(rd(g,SELECT,&selector)<0 || put(g,SELECT,QUEUE_SEL)<0)return uncertain(g);
+    if(rd(g,SELECT,&selector)<0 || put(g,SELECT,selection(q))<0)return uncertain(g);
     if(amd_soc15_write(g,GC,DEQUEUE,1)<0)goto fail;
     amd_timeout_t t=amd_timeout_start(100000000ULL,1000000U);
     int inactive=0;
@@ -132,6 +168,7 @@ fail:
 enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
                     uint32_t ib_handle,uint32_t fence_handle,const amd_compute_dispatch_t *d){
     if(!g || !ctx || !d || g->hw_unsafe || !g->mec_queue.active ||
+       __atomic_load_n(&g->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE) ||
        g->mec_queue.inflight || !g->client_vm.active || g->client_vm.ctx!=ctx ||
        !ctx->vm.frozen || ctx->published)return AMD_HW_UNAVAILABLE;
     amd_mec_queue_t *q=&g->mec_queue;
@@ -161,7 +198,7 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
     volatile uint64_t *fence=f->cpu;
     uint32_t *ring=(uint32_t*)((uint8_t*)q->backing.cpu+AMD_GPU_PAGE);
     uint32_t selector,rptr,lo,hi,v;
-    if(rd(g,SELECT,&selector)<0 || put(g,SELECT,QUEUE_SEL)<0)return uncertain(g);
+    if(rd(g,SELECT,&selector)<0 || put(g,SELECT,selection(q))<0)return uncertain(g);
     if(rd(g,ACTIVE,&v)<0 || !(v&1U) || rd(g,RPTR,&rptr)<0 ||
        rd(g,WPTR_LO,&lo)<0 || rd(g,WPTR_HI,&hi)<0 || hi || lo!=q->wptr ||
        (rptr&(AMD_MEC_RING_DW-1))!=(q->wptr&(AMD_MEC_RING_DW-1))){
@@ -172,10 +209,15 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
     for(unsigned i=0;i<8;i++)ring[(q->wptr+i)&(AMD_MEC_RING_DW-1)]=words[i];
     q->wptr+=8;q->inflight=1;ctx->published=1;q->submitted++;
     dma_wmb();
-    if(amd_soc15_write(g,GC,WPTR_LO,q->wptr)<0 ||
-       amd_soc15_write(g,GC,WPTR_HI,0)<0)goto fail;
+    if(q->doorbell_requested){
+        volatile uint64_t *wb=(volatile uint64_t*)((uint8_t*)q->backing.cpu+3*AMD_GPU_PAGE+8);
+        *wb=q->wptr;dma_wmb();
+        mmio_write64(q->doorbell_mmio,q->doorbell_index*4U,q->wptr);
+    }else if(amd_soc15_write(g,GC,WPTR_LO,q->wptr)<0 ||
+             amd_soc15_write(g,GC,WPTR_HI,0)<0)goto fail;
     amd_timeout_t t=amd_timeout_start(1000000000ULL,10000000U);
     while(amd_timeout_next(&t)){
+        if(__atomic_load_n(&g->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE))goto fail;
         uint64_t value=*fence;
         if(value && value!=d->fence_value)goto fail;
         if(value==d->fence_value){

@@ -23,6 +23,8 @@
 #define AMD_REG_BAR 5
 #define AMD_MAX_VRAM_MIB 65536U
 
+enum amd_dma_domain { AMD_DMA_UNCHECKED, AMD_DMA_IDENTITY, AMD_DMA_TRANSLATED, AMD_DMA_UNKNOWN };
+
 enum amd_lifecycle { AMD_LIFE_NEW, AMD_LIFE_DISCOVERED, AMD_LIFE_PREPARING,
     AMD_LIFE_PREPARED, AMD_LIFE_FAILED, AMD_LIFE_QUARANTINED };
 
@@ -94,6 +96,8 @@ typedef struct {
     enum amd_gart_blocker gart_blocker;
     unsigned gart_blocker_hub; /* 0..1, or AMD_HUB_COUNT for global */
     int gart_active, gart_native, gart_bme_owned;
+    enum amd_dma_domain dma_domain;
+    unsigned iommu_units;
     amd_gpuvm_binding_t client_vm;
     amd_vm_t vm;
     amd_ih_t ih;
@@ -136,6 +140,8 @@ int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out);
 int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *out);
 int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
+enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *gpu);
+const char *amd_dma_domain_name(enum amd_dma_domain domain);
 int amd_nbio_discover(amd_gpu_t *gpu);
 void amd_hdp_discover(amd_gpu_t *gpu);
 int amd_hdp_flush(amd_gpu_t *gpu);
@@ -220,6 +226,7 @@ void amd_sdma_inspect(amd_gpu_t *gpu);
 void amd_gfx_inspect(amd_gpu_t *gpu);
 int amd_gfx_prepare(amd_gpu_t *gpu);
 int amd_mec_prepare(amd_gpu_t *gpu);
+int amd_mec_configure(amd_gpu_t *gpu,unsigned pipe,unsigned queue,int doorbell);
 void amd_mec_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_mec_start(amd_gpu_t *gpu);
 enum amd_hw_status amd_mec_stop(amd_gpu_t *gpu);

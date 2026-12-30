@@ -120,6 +120,7 @@ void amd_gpu_firmware_init(void) {
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
     int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
     int smu_clocks=0;
+    int use_doorbell=cmdline_get("amdgpu_doorbell",arg,sizeof(arg)) && strcmp(arg,"1")==0;
     int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
@@ -158,6 +159,11 @@ void amd_gpu_firmware_init(void) {
             printk(KERN_INFO "amdgpu: GFXOFF disallow: %s\n",amd_hw_status_name(r));
             if(r!=AMD_HW_READY)continue;
         }
+        if(prepare && (gart_start || ih_start) && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_dma_domain domain=amd_dma_domain_probe(gpu);
+            printk(KERN_INFO "amdgpu: DMA domain: %s\n",amd_dma_domain_name(domain));
+            if(domain!=AMD_DMA_IDENTITY)continue;
+        }
         if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);
             printk(KERN_INFO "amdgpu: %s offline resource preparation: %s\n",
@@ -182,7 +188,8 @@ void amd_gpu_firmware_init(void) {
                     printk(KERN_INFO "amdgpu: GFX9 firmware components: %u, stage=%d\n",
                            gpu->gfx_firmware.count,r);
                 }
-                if(compute && gpu->gfx_firmware.ready && amd_mec_prepare(gpu)<0) {
+                if(compute && gpu->gfx_firmware.ready &&
+                   (amd_mec_configure(gpu,0,0,use_doorbell)<0 || amd_mec_prepare(gpu)<0)) {
                     gpu->compute_result=AMD_HW_UNAVAILABLE;
                     printk(KERN_INFO "amdgpu: MEC queue allocation failed\n");
                 }

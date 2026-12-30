@@ -648,3 +648,15 @@ amdgpu_power=awake parameter disallows GFXOFF and waits for SMUIO state 2.
 It does not change clock/voltage limits, and does not assume the original
 firmware policy can be recovered from the instantaneous state. These
 interfaces are not a complete DPM, page fault recovery or display driver.
+
+MEC queue configuration supports selection of any of 32 idle MEC1 HQDs
+with one owned backing queue, and optional 64-bit BAR2 doorbell publication
+(amdgpu_doorbell=1). The NBIO aperture is restored after confirmed dequeue.
+This is not concurrent multi-queue scheduling or wave save/restore. A
+recorded GPU VM fault prevents further MEC dispatch and aborts polling.
+Before activating GART/IH, the driver inspects ACPI IVRS units in its
+PCI segment and reads the live IOMMU enable bit. An enabled or unknown
+remapper blocks DMA activation. No IVRS with no advertised remapper is
+accepted as identity; this is a conservative boot policy, not a general
+IOMMU domain manager. The system-wide DMA allocator still needs per-device
+IOVA mapping and invalidation support for active IOMMU hardware.
