@@ -95,6 +95,10 @@ static int rendering(void) {
     return 0;
 }
 
+static size_t text_block(const web_page_t *p,const char *s) {
+    for(size_t i=0;i<p->count;i++)if(strstr(p->blocks[i].text,s))return i;
+    return SIZE_MAX;
+}
 static int dynamic_dom(void) {
     char html[]="<title>Script test</title><p id='target'>Original</p>"
         "<script>const p=document.getElementById('target');"
@@ -105,7 +109,7 @@ static int dynamic_dom(void) {
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
     web_page_t page={0};
     CHECK(!web_parse(&r,&page));
-    CHECK(page.document && page.count && strstr(page.blocks[0].text,"Original"));
+    CHECK(page.document && text_block(&page,"Original")!=SIZE_MAX);
     web_page_free(&page);
     CHECK(!web_parse_scripted(&r,NULL,NULL,&page));
     CHECK(page.document && !page.script_errors);
@@ -141,15 +145,15 @@ static int event_loop(void) {
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
     web_page_t p={0};
     CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
-    CHECK(p.count && strstr(p.blocks[0].text,"Ready"));
-    CHECK(web_page_click(&p,0)==1);
+    size_t ready=text_block(&p,"Ready");CHECK(ready!=SIZE_MAX);
+    CHECK(web_page_click(&p,ready)==1);
     CHECK(web_page_tick(&p,NULL)>0);
-    CHECK(strstr(p.blocks[0].text,"Clicked") || strstr(p.blocks[0].text,"Timer"));
-    for(unsigned i=0;i<20 && !strstr(p.blocks[0].text,"Timer");i++) {
+    CHECK((text_block(&p,"Clicked")!=SIZE_MAX) || (text_block(&p,"Timer")!=SIZE_MAX));
+    for(unsigned i=0;i<20 && !(text_block(&p,"Timer")!=SIZE_MAX);i++) {
         struct timespec delay={0,20000000}; nanosleep(&delay,NULL);
         CHECK(web_page_tick(&p,NULL)>=0);
     }
-    CHECK(strstr(p.blocks[0].text,"Timer"));
+    CHECK((text_block(&p,"Timer")!=SIZE_MAX));
     web_page_free(&p);
     return 0;
 }
@@ -173,6 +177,125 @@ static int boxes(void) {
     CHECK(bx>=0 && cx>bx && by==cy);
     CHECK(dx>=0 && ex>dx && dy==ey);
     web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int sizing_alignment(void) {
+    char html[]="<div style='max-width:100px;margin-left:auto;margin-right:auto;text-align:center'>"
+        "Centered</div><p style='text-align:right'>Right</p>"
+        "<div style='display:flex;flex-direction:column;gap:9px'><div>First</div><div>Second</div></div>"
+        "<img src='/pixel.bmp' width='60' height='40' style='width:30px;height:auto' alt='Sized'>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    fixture_t f={0};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse_resources(&r,fixture,&f,&p));
+    CHECK(!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count>=4 && l.boxes[0].x==50 && l.boxes[0].w==100);
+    int centered=0,right=0,first=-1,second=-1,sized=0;
+    for(size_t i=0;i<l.count;i++) {
+        web_line_t *v=&l.lines[i];const char *s=p.blocks[v->block].text;
+        if(!strcmp(s,"Centered"))centered=v->x==96;
+        if(!strcmp(s,"Right"))right=v->x==195;
+        if(!strcmp(s,"First"))first=v->y+v->h;
+        if(!strcmp(s,"Second"))second=v->y;
+        if(!strcmp(s,"Sized"))sized=v->w==30 && v->h==30;
+    }
+    CHECK(centered && right && first>=0 && second-first==9 && sized);
+    web_layout_free(&l);
+    CHECK(!web_layout(&p,80,measure,NULL,&l));
+    CHECK(l.boxes[0].w==80 && l.boxes[0].x==0);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int embedded_and_large_css(void) {
+    char html[]="<style>div{max-width:10rem} p{font-size:2rem}</style>"
+        "<div><p>Scaled</p></div>"
+        "<img alt='Embedded' src='data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA=='>"
+        "<img alt='Invalid' src='data:image/png;base64,!!!!'>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    CHECK(l.box_count && l.boxes[0].w==160);
+    int scaled=0,embedded=0,invalid=0;
+    for(size_t i=0;i<p.count;i++){
+        web_block_t *b=&p.blocks[i];
+        if(!strcmp(b->text,"Scaled"))scaled=b->scale==3;
+        if(!strcmp(b->text,"Embedded"))embedded=b->pixels.rgba && !b->href && b->pixels.width==1;
+        if(!strcmp(b->text,"Invalid"))invalid=!b->pixels.rgba;
+    }
+    CHECK(scaled && embedded && invalid && p.resources_failed==1);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int anchors(void) {
+    char html[]="<p>First</p><h2 id='Розділ'>Heading</h2>"
+        "<a name='legacy'></a><p>Last</p><a href='#Розділ'>Back</a>";
+    web_response_t r={.body=html,.url="https://example.com/wiki/Test",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    int heading=-1,last=-1;
+    for(size_t i=0;i<l.count;i++){
+        const web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"Heading"))heading=f->y;
+        if(!strcmp(s,"Last"))last=f->y;
+    }
+    CHECK(heading>0 && last>heading);
+    CHECK(web_layout_anchor(&p,&l,"#Розділ")==heading);
+    CHECK(web_layout_anchor(&p,&l,"#%D0%A0%D0%BE%D0%B7%D0%B4%D1%96%D0%BB")==heading);
+    CHECK(web_layout_anchor(&p,&l,"#legacy")==last);
+    CHECK(web_layout_anchor(&p,&l,"#missing")==-1 && web_layout_anchor(&p,&l,"#")==0);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int html_tables(void) {
+    char html[]="<table><thead><tr><th>Name</th><th>Value</th></tr></thead>"
+        "<tbody><tr><td>Alpha</td><td>One</td></tr><tr><td>Beta</td><td>Two</td></tr></tbody></table>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    int ax=-1,ay=-1,ox=-1,oy=-1,bx=-1,by=-1,tx=-1,ty=-1;
+    for(size_t i=0;i<l.count;i++){
+        const web_line_t *v=&l.lines[i];const char *s=p.blocks[v->block].text;
+        if(!strcmp(s,"Alpha")){ax=v->x;ay=v->y;}
+        if(!strcmp(s,"One")){ox=v->x;oy=v->y;}
+        if(!strcmp(s,"Beta")){bx=v->x;by=v->y;}
+        if(!strcmp(s,"Two")){tx=v->x;ty=v->y;}
+    }
+    CHECK(ax>=0 && ox>ax && ay==oy && bx==ax && tx==ox && by==ty && by>ay);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int modern_layout(void) {
+    char html[]="<style>:root{--accent:#123456} .sample{color:var(--accent)}"
+        "@media (max-width:600px){.sample{color:#abcdef}}"
+        ".sample:before{content:'Before '}.sample:after{content:' After'}"
+        ".decor{background:linear-gradient(to right,#123456,#fedcba);border-radius:4px;box-shadow:1px 2px 3px #666666}</style>"
+        "<p class='sample'>Content</p><div class='decor'>Paint</div>"
+        "<div style='display:flex'><div style='flex:1'>Left</div><div style='flex:2'>Right</div></div>"
+        "<div style='position:fixed;top:5px;left:2px'>Fixed</div>"
+        "<table><tr><td rowspan='2'>Span</td><td>One</td></tr><tr><td>Two</td></tr>"
+        "<tr><td colspan='2'>Wide</td></tr></table>"
+        "<svg width='20' height='10' viewBox='0 0 20 10'><rect width='20' height='10' fill='red'/></svg>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse_viewport(&r,NULL,NULL,0,800,&p));
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    int color=0,svg=0,fixed=0,one=-1,two=-1,before=0,after=0;
+    for(size_t i=0;i<p.count;i++) {
+        web_block_t *b=&p.blocks[i];
+        if(strstr(b->text,"Content"))color=b->color==0x123456;
+        if(strstr(b->text,"Before"))before=1;
+        if(strstr(b->text,"After"))after=1;
+        if(b->pixels.rgba && b->pixels.width==20 && b->pixels.height==10)svg=1;
+    }
+    for(size_t i=0;i<l.count;i++) {
+        web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"One"))one=f->x;
+        if(!strcmp(s,"Two"))two=f->x;
+        if(!strcmp(s,"Fixed"))fixed=f->position==WEB_POSITION_FIXED &&
+            web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,100)==5;
+    }
+    CHECK(color && before && after && svg && fixed && one>=0 && one==two);
+    web_layout_free(&l);
+    CHECK(web_page_viewport(&p,NULL,400)>0);
+    color=0;for(size_t i=0;i<p.count;i++)if(strstr(p.blocks[i].text,"Content"))color=p.blocks[i].color==0xabcdef;
+    CHECK(color);
+    web_page_free(&p);
+    return 0;
 }
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
@@ -278,6 +401,11 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!event_loop());
     CHECK(!boxes());
+    CHECK(!sizing_alignment());
+    CHECK(!embedded_and_large_css());
+    CHECK(!anchors());
+    CHECK(!html_tables());
+    CHECK(!modern_layout());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");

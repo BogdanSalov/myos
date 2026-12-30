@@ -1,25 +1,57 @@
 /* Author stylesheet subset. Lexbor owns parsing and selector matching. */
 #include "cascade.h"
 #include <lexbor/css/unit/const.h>
+#include <lexbor/css/selectors/pseudo_const.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, PROPERTIES };
 typedef struct {
     web_style_t *style;
+    int inherited_scale;
+    uint32_t inherited_background;
+    int opacity;
+    char *generated;
     uint64_t rank[PROPERTIES];
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
 
-static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
+static uint32_t blend(uint32_t color,uint32_t base,unsigned alpha) {
+    if(base==WEB_TRANSPARENT)base=0xffffff;
+    uint32_t out=0;
+    for(unsigned shift=0;shift<24;shift+=8) {
+        unsigned a=(color>>shift)&255,b=(base>>shift)&255;
+        out|=((a*alpha+b*(255-alpha)+127)/255)<<shift;
+    }
+    return out;
+}
+static int component(const lxb_css_value_number_percentage_t *v,double scale) {
+    double n;
+    if(v->type==LXB_CSS_VALUE__PERCENTAGE)n=v->u.percentage.num*scale/100.0;
+    else if(v->type==LXB_CSS_VALUE__NUMBER)n=v->u.number.num*(scale==255.0?1.0:scale);
+    else return -1;
+    if(!(n>=0))n=0;
+    if(n>scale)n=scale;
+    return (int)(n+0.5);
+}
+static int rgba(const lxb_css_value_color_t *c,uint32_t *v,unsigned *alpha) {
+    *alpha=255;
     if(!c) return 0;
     switch(c->type) {
     case LXB_CSS_COLOR_HEX:
-        if(c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_3 &&
-           c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_6) return 0;
+        if(c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_4 || c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_8)*alpha=c->u.hex.rgba.a;
         *v=((uint32_t)c->u.hex.rgba.r<<16)|((uint32_t)c->u.hex.rgba.g<<8)|c->u.hex.rgba.b;
         return 1;
+    case LXB_CSS_COLOR_RGB: case LXB_CSS_COLOR_RGBA: {
+        int r=component(&c->u.rgb.r,255),g=component(&c->u.rgb.g,255),b=component(&c->u.rgb.b,255);
+        if(r<0||g<0||b<0)return 0;
+        int a=component(&c->u.rgb.a,1); /* use full precision below */
+        if(a>=0){double value=c->u.rgb.a.type==LXB_CSS_VALUE__PERCENTAGE?c->u.rgb.a.u.percentage.num/100.0:c->u.rgb.a.u.number.num;
+            *alpha=!(value>=0)?0:value>=1?255:(unsigned)(value*255+0.5);}
+        *v=((uint32_t)r<<16)|((uint32_t)g<<8)|(uint32_t)b;return 1;
+    }
     case LXB_CSS_COLOR_TRANSPARENT: *v=WEB_TRANSPARENT; return 1;
     case LXB_CSS_COLOR_BLACK: *v=0x000000; return 1;
     case LXB_CSS_COLOR_WHITE: *v=0xffffff; return 1;
@@ -30,10 +62,16 @@ static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
     default: return 0;
     }
 }
+static int rgb(const lxb_css_value_color_t *c,uint32_t *v) { unsigned alpha;return rgba(c,v,&alpha); }
 static int px(const lxb_css_value_length_percentage_t *v,int *out) {
-    if(!v || v->type!=LXB_CSS_VALUE__LENGTH ||
-       v->u.length.unit!=(lxb_css_unit_t)LXB_CSS_UNIT_PX) return 0;
+    if(!v || v->type!=LXB_CSS_VALUE__LENGTH) return 0;
     double n=v->u.length.num;
+    switch(v->u.length.unit) {
+    case LXB_CSS_UNIT_PX: break;
+    case LXB_CSS_UNIT_EM: case LXB_CSS_UNIT_REM: n*=16; break; /* initial font size approximation */
+    case LXB_CSS_UNIT_PT: n*=96.0/72.0; break;
+    default: return 0;
+    }
     if(!(n>=0 && n<=4096)) return 0;
     *out=(int)n; return 1;
 }
@@ -44,7 +82,69 @@ static int rank_set(match_t *m,unsigned k,uint64_t rank) {
 static void edge(match_t *m,unsigned first,int *edges,unsigned i,
                  const lxb_css_value_length_percentage_t *v,uint64_t rank) {
     int n;
-    if(px(v,&n) && rank_set(m,first+i,rank)) edges[i]=n;
+    if(px(v,&n) && rank_set(m,first+i,rank)) {
+        edges[i]=n;
+        if(first==MARGIN) m->style->box.auto_margin &= ~(1u<<i);
+    } else if(first==MARGIN && v && v->type==LXB_CSS_VALUE_AUTO && rank_set(m,first+i,rank)) {
+        edges[i]=0; m->style->box.auto_margin |= 1u<<i;
+    }
+}
+static int hexval(unsigned char c) {
+    if(c>='0'&&c<='9')return c-'0';
+    if(c>='a'&&c<='f')return c-'a'+10;
+    if(c>='A'&&c<='F')return c-'A'+10;
+    return -1;
+}
+static const char *paint_color(const char *s,uint32_t *out) {
+    while(*s==' '||*s=='\t')s++;
+    if(*s!='#')return NULL;
+    s++;unsigned n=0,v=0;int x;
+    while(n<7 && (x=hexval((unsigned char)*s))>=0){v=v*16+(unsigned)x;n++;s++;}
+    if(n==3)v=((v&0xf00)*17u<<8)|((v&0x0f0)*17u<<4)|((v&0x00f)*17u);
+    else if(n!=6)return NULL;
+    *out=v;while(*s==' '||*s=='\t')s++;return s;
+}
+static int gradient_value(const char *s,int *direction,uint32_t *a,uint32_t *b) {
+    if(strncasecmp(s,"linear-gradient(",16))return 0;
+    s+=16;while(*s==' '||*s=='\t')s++;
+    *direction=1;
+    if(!strncasecmp(s,"to right,",9)){*direction=2;s+=9;}
+    else if(!strncasecmp(s,"to bottom,",10))s+=10;
+    s=paint_color(s,a);if(!s||*s++!=',')return 0;
+    s=paint_color(s,b);if(!s||*s++!=')')return 0;
+    while(*s==' '||*s=='\t')s++;
+    return !*s;
+}
+static int generated_string(const char *s,char out[256]) {
+    size_t at=0;
+    while(*s==' '||*s=='\t')s++;
+    if(!strcmp(s,"none")||!strcmp(s,"normal")){out[0]=0;return 1;}
+    if(*s!='"'&&*s!='\'')return 0;
+    char q=*s++;
+    while(*s && *s!=q) {
+        unsigned cp=(unsigned char)*s++;
+        if(cp=='\\'&&*s) {
+            int v=hexval((unsigned char)*s);
+            if(v>=0) {
+                cp=0;unsigned n=0;
+                while(n<6 && (v=hexval((unsigned char)*s))>=0){cp=cp*16+v;s++;n++;}
+                if(*s==' '||*s=='\t'||*s=='\n')s++;
+                if(!cp||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))cp=0xfffd;
+            } else {cp=(unsigned char)*s++;if(cp=='\n')continue;}
+        } else {
+            if(at>=255)return 0;
+            out[at++]=(char)cp;continue;
+        }
+        if(at>251)return 0;
+        if(cp<128)out[at++]=(char)cp;
+        else if(cp<2048){out[at++]=(char)(0xc0|(cp>>6));out[at++]=(char)(0x80|(cp&63));}
+        else if(cp<65536){out[at++]=(char)(0xe0|(cp>>12));out[at++]=(char)(0x80|((cp>>6)&63));out[at++]=(char)(0x80|(cp&63));}
+        else {out[at++]=(char)(0xf0|(cp>>18));out[at++]=(char)(0x80|((cp>>12)&63));out[at++]=(char)(0x80|((cp>>6)&63));out[at++]=(char)(0x80|(cp&63));}
+    }
+    if(*s++!=q)return 0;
+    while(*s==' '||*s=='\t')s++;
+    if(*s)return 0;
+    out[at]=0;return 1;
 }
 /* Lexbor preserves unknown property declarations as custom values. */
 static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
@@ -54,7 +154,10 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
     char s[129]; memcpy(s,value->data,value->length);s[value->length]=0;
     char *p=s; while(*p==' '||*p=='\t')p++;
     int n=0,used=0;
-    if(name->length==21 && !strncasecmp((const char *)name->data,"grid-template-columns",21)) {
+    if(m->generated && name->length==7 && !strncasecmp((const char *)name->data,"content",7)) {
+        char value[256];
+        if(generated_string(p,value) && rank_set(m,CONTENT,rank))strcpy(m->generated,value);
+    } else if(name->length==21 && !strncasecmp((const char *)name->data,"grid-template-columns",21)) {
         if(sscanf(p,"repeat( %2d , 1fr ) %n",&n,&used)==1 && used && !p[used] && n>=1 && n<=12) {
             if(rank_set(m,COLUMNS,rank))m->style->box.columns=n;
             return;
@@ -66,10 +169,42 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
             while(*p==' '||*p=='\t')p++;
         }
         if(!*p && n>=1 && n<=12 && rank_set(m,COLUMNS,rank))m->style->box.columns=n;
+    } else if((name->length==10 && !strncasecmp((const char *)name->data,"background",10)) ||
+              (name->length==16 && !strncasecmp((const char *)name->data,"background-image",16))) {
+        int direction;uint32_t a,b;
+        if(gradient_value(p,&direction,&a,&b) && rank_set(m,GRADIENT,rank)) {
+            m->style->box.gradient=direction;m->style->box.gradient_start=a;m->style->box.gradient_end=b;
+        } else if(!strcasecmp(p,"none") && rank_set(m,GRADIENT,rank))m->style->box.gradient=0;
+        else if(name->length==10) {
+            const char *end=paint_color(p,&a);
+            if(end && !*end && rank_set(m,BACKGROUND,rank))m->style->background=a;
+        }
+    } else if(name->length==10 && !strncasecmp((const char *)name->data,"box-shadow",10)) {
+        int x=0,y=0,blur=0;uint32_t color;
+        if(!strcasecmp(p,"none")){if(rank_set(m,SHADOW,rank))m->style->box.shadow=0;}
+        else if(sscanf(p,"%4dpx %4dpx %3dpx %n",&x,&y,&blur,&used)==3 && used &&
+                x>=-128&&x<=128&&y>=-128&&y<=128&&blur>=0&&blur<=64){
+            const char *end=paint_color(p+used,&color);
+            if(end && !*end && rank_set(m,SHADOW,rank)){
+                m->style->box.shadow=1;m->style->box.shadow_x=x;m->style->box.shadow_y=y;
+                m->style->box.shadow_blur=blur;m->style->box.shadow_color=color;
+            }
+        }
+    } else if(name->length==13 && !strncasecmp((const char *)name->data,"border-radius",13)) {
+        if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 && rank_set(m,RADIUS,rank))m->style->box.radius=n;
     } else if(name->length==3 && !strncasecmp((const char *)name->data,"gap",3)) {
         if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 &&
            rank_set(m,GAP,rank))m->style->box.gap=n;
     }
+}
+static void flex_basis(match_t *m,const lxb_css_value_length_percentage_t *v,uint64_t rank) {
+    int n=0;web_box_style_t *b=&m->style->box;
+    if(!v)return;
+    if((px(v,&n)||(v->type==LXB_CSS_VALUE__NUMBER && v->u.length.num==0)) && rank_set(m,BASIS,rank)) {
+        b->basis=n;b->basis_percent=0;b->basis_set=1;
+    } else if(v->type==LXB_CSS_VALUE__PERCENTAGE && v->u.percentage.num>=0 && v->u.percentage.num<=100 && rank_set(m,BASIS,rank)) {
+        b->basis=(int)v->u.percentage.num;b->basis_percent=1;b->basis_set=1;
+    } else if(v->type==LXB_CSS_VALUE_AUTO && rank_set(m,BASIS,rank))b->basis_set=0;
 }
 static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
     web_box_style_t *b=&m->style->box;
@@ -82,8 +217,17 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
                 rank_set(m,WIDTH,rank)) { b->width=(int)d->u.width->u.percentage.num;b->width_percent=1; }
         else if(d->u.width && d->u.width->type==LXB_CSS_VALUE_AUTO && rank_set(m,WIDTH,rank)) {b->width=0;b->width_percent=0;}
         return 1;
+    case LXB_CSS_PROPERTY_MAX_WIDTH:
+        if(px(d->u.max_width,&n) && rank_set(m,MAX_WIDTH,rank)) {
+            b->max_width=n; b->max_width_percent=0; b->has_max_width=1;
+        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE__PERCENTAGE &&
+                  d->u.max_width->u.percentage.num>=0 && d->u.max_width->u.percentage.num<=100 && rank_set(m,MAX_WIDTH,rank)) {
+            b->max_width=(int)d->u.max_width->u.percentage.num; b->max_width_percent=1; b->has_max_width=1;
+        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE_NONE && rank_set(m,MAX_WIDTH,rank)) b->has_max_width=0;
+        return 1;
     case LXB_CSS_PROPERTY_HEIGHT:
         if(px(d->u.height,&n) && rank_set(m,HEIGHT,rank))b->height=n;
+        else if(d->u.height && d->u.height->type==LXB_CSS_VALUE_AUTO && rank_set(m,HEIGHT,rank))b->height=0;
         return 1;
     case LXB_CSS_PROPERTY_MARGIN:
         if(d->u.margin) {
@@ -120,6 +264,68 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     case LXB_CSS_PROPERTY_BOX_SIZING:
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
+    case LXB_CSS_PROPERTY_OPACITY:
+        if(d->u.opacity && (d->u.opacity->type==LXB_CSS_VALUE__PERCENTAGE || d->u.opacity->type==LXB_CSS_VALUE__NUMBER) && rank_set(m,OPACITY,rank)) {
+            double a=d->u.opacity->type==LXB_CSS_VALUE__PERCENTAGE?d->u.opacity->u.percentage.num/100.0:d->u.opacity->u.number.num;
+            m->opacity=!(a>=0)?0:a>=1?255:(int)(a*255+0.5);
+        } return 1;
+    case LXB_CSS_PROPERTY_FLEX_BASIS: flex_basis(m,d->u.flex_basis,rank);return 1;
+    case LXB_CSS_PROPERTY_FLEX: {
+        const lxb_css_property_flex_t *f=d->u.flex;
+        if(!f)return 1;
+        if(f->type!=LXB_CSS_VALUE__UNDEF && f->type!=LXB_CSS_FLEX_NONE)return 1;
+        if(rank_set(m,GROW,rank))b->grow=f->type==LXB_CSS_FLEX_NONE?0:f->grow.type==LXB_CSS_VALUE__NUMBER?(int)(f->grow.number.num>=0 && f->grow.number.num<=100?f->grow.number.num*100:0):100;
+        if(rank_set(m,SHRINK,rank)){b->shrink_set=1;b->shrink=f->type==LXB_CSS_FLEX_NONE?0:f->shrink.type==LXB_CSS_VALUE__NUMBER?(int)(f->shrink.number.num>=0 && f->shrink.number.num<=100?f->shrink.number.num*100:0):100;}
+        if(f->type==LXB_CSS_FLEX_NONE){if(rank_set(m,BASIS,rank))b->basis_set=0;}
+        else if(f->basis.type==LXB_CSS_VALUE__UNDEF){if(rank_set(m,BASIS,rank)){b->basis=0;b->basis_percent=1;b->basis_set=1;}}
+        else flex_basis(m,&f->basis,rank);
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_FLEX_GROW:
+        if(d->u.flex_grow && d->u.flex_grow->type==LXB_CSS_VALUE__NUMBER && d->u.flex_grow->number.num>=0 && d->u.flex_grow->number.num<=100 && rank_set(m,GROW,rank))
+            b->grow=(int)(d->u.flex_grow->number.num*100);
+        return 1;
+    case LXB_CSS_PROPERTY_FLEX_SHRINK:
+        if(d->u.flex_shrink && d->u.flex_shrink->type==LXB_CSS_VALUE__NUMBER && d->u.flex_shrink->number.num>=0 && d->u.flex_shrink->number.num<=100 && rank_set(m,SHRINK,rank)) {
+            b->shrink=(int)(d->u.flex_shrink->number.num*100); b->shrink_set=1;
+        }
+        return 1;
+    case LXB_CSS_PROPERTY_JUSTIFY_CONTENT:
+        if(d->u.justify_content && rank_set(m,JUSTIFY,rank)) {
+            switch(d->u.justify_content->type) {
+            case LXB_CSS_JUSTIFY_CONTENT_CENTER:b->justify=WEB_JUSTIFY_CENTER;break;
+            case LXB_CSS_JUSTIFY_CONTENT_FLEX_END:b->justify=WEB_JUSTIFY_END;break;
+            case LXB_CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:b->justify=WEB_JUSTIFY_BETWEEN;break;
+            case LXB_CSS_JUSTIFY_CONTENT_SPACE_AROUND:b->justify=WEB_JUSTIFY_AROUND;break;
+            default:b->justify=WEB_JUSTIFY_START;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_ALIGN_ITEMS:
+        if(d->u.align_items && rank_set(m,CROSS,rank)) {
+            switch(d->u.align_items->type) {
+            case LXB_CSS_ALIGN_ITEMS_CENTER:b->cross=WEB_CROSS_CENTER;break;
+            case LXB_CSS_ALIGN_ITEMS_FLEX_END:b->cross=WEB_CROSS_END;break;
+            case LXB_CSS_ALIGN_ITEMS_STRETCH:b->cross=WEB_CROSS_STRETCH;break;
+            default:b->cross=WEB_CROSS_START;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_POSITION:
+        if(d->u.position && rank_set(m,POSITION,rank)) {
+            switch(d->u.position->type) {
+            case LXB_CSS_POSITION_RELATIVE:b->position=WEB_POSITION_RELATIVE;break;
+            case LXB_CSS_POSITION_ABSOLUTE:b->position=WEB_POSITION_ABSOLUTE;break;
+            case LXB_CSS_POSITION_FIXED:b->position=WEB_POSITION_FIXED;break;
+            case LXB_CSS_POSITION_STICKY:b->position=WEB_POSITION_STICKY;break;
+            default:b->position=WEB_POSITION_STATIC;break;
+            }
+        } return 1;
+    case LXB_CSS_PROPERTY_TOP: case LXB_CSS_PROPERTY_RIGHT: case LXB_CSS_PROPERTY_BOTTOM: case LXB_CSS_PROPERTY_LEFT: {
+        unsigned side=d->type==LXB_CSS_PROPERTY_TOP?0:d->type==LXB_CSS_PROPERTY_RIGHT?1:d->type==LXB_CSS_PROPERTY_BOTTOM?2:3;
+        const lxb_css_value_length_percentage_t *val=side==0?d->u.top:side==1?d->u.right:side==2?d->u.bottom:d->u.left;
+        if(px(val,&n) && rank_set(m,TOP+side,rank)){b->offset[side]=n;b->offsets|=1u<<side;}
+        else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
+        return 1;
+    }
     case LXB_CSS_PROPERTY_FLEX_DIRECTION:
         if(d->u.flex_direction && rank_set(m,DIRECTION,rank))
             b->mode=d->u.flex_direction->type==LXB_CSS_FLEX_DIRECTION_COLUMN?WEB_BOX_FLEX_COLUMN:WEB_BOX_FLEX_ROW;
@@ -138,12 +344,17 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         uint64_t rank=1+((uint64_t)d->important<<33)+((uint64_t)inl<<32)+(spec&0x07ffffffu);
         if(box_property(m,d,rank)) continue;
         unsigned k;
-        uint32_t v=0;
+        uint32_t v=0;unsigned alpha=255;
         switch(d->type) {
         case LXB_CSS_PROPERTY_COLOR:
-            k=COLOR; if(!rgb(d->u.color,&v) || v==WEB_TRANSPARENT) continue; break;
+            k=COLOR; if(!rgba(d->u.color,&v,&alpha)) continue;
+            if(v==WEB_TRANSPARENT)v=m->inherited_background==WEB_TRANSPARENT?0xffffff:m->inherited_background;
+            else v=blend(v,m->inherited_background,alpha);
+            break;
         case LXB_CSS_PROPERTY_BACKGROUND_COLOR:
-            k=BACKGROUND; if(!rgb(d->u.background_color,&v)) continue; break;
+            k=BACKGROUND; if(!rgba(d->u.background_color,&v,&alpha)) continue;
+            if(v!=WEB_TRANSPARENT){if(!alpha)v=WEB_TRANSPARENT;else v=blend(v,m->inherited_background,alpha);}
+            break;
         case LXB_CSS_PROPERTY_DISPLAY:
             k=DISPLAY;
             if(!d->u.display) continue;
@@ -156,12 +367,32 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             default: continue;
             }
             break;
+        case LXB_CSS_PROPERTY_TEXT_ALIGN:
+            k=ALIGN;
+            if(!d->u.text_align) continue;
+            switch(d->u.text_align->type) {
+            case LXB_CSS_TEXT_ALIGN_LEFT: case LXB_CSS_TEXT_ALIGN_START: v=WEB_ALIGN_LEFT; break;
+            case LXB_CSS_TEXT_ALIGN_CENTER: v=WEB_ALIGN_CENTER; break;
+            case LXB_CSS_TEXT_ALIGN_RIGHT: case LXB_CSS_TEXT_ALIGN_END: v=WEB_ALIGN_RIGHT; break;
+            default: continue;
+            }
+            break;
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
-            if(!s || s->type!=LXB_CSS_VALUE__LENGTH || s->length.type!=LXB_CSS_VALUE__LENGTH ||
-               s->length.u.length.unit!=(lxb_css_unit_t)LXB_CSS_UNIT_PX) continue;
-            double px=s->length.u.length.num;
+            if(!s || (s->type!=LXB_CSS_VALUE__LENGTH && s->type!=LXB_CSS_VALUE__PERCENTAGE)) continue;
+            double px=0;
+            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=16.0*m->inherited_scale*s->length.u.percentage.num/100.0;
+            else if(s->length.type==LXB_CSS_VALUE__LENGTH) {
+                px=s->length.u.length.num;
+                switch(s->length.u.length.unit) {
+                case LXB_CSS_UNIT_PX: break;
+                case LXB_CSS_UNIT_EM: px*=16.0*m->inherited_scale; break;
+                case LXB_CSS_UNIT_REM: px*=16.0; break;
+                case LXB_CSS_UNIT_PT: px*=96.0/72.0; break;
+                default: continue;
+                }
+            } else continue;
             if(!(px>=1 && px<=96)) continue;
             /* Existing GUI text API measures in 12px scale units. */
             v=px<18?1:px<30?2:3;
@@ -174,6 +405,7 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         if(k==COLOR) m->style->color=v;
         else if(k==BACKGROUND) m->style->background=v;
         else if(k==SCALE) m->style->scale=(int)v;
+        else if(k==ALIGN) m->style->align=(int)v;
         else m->style->display=(int)v;
     }
 }
@@ -184,22 +416,70 @@ static lxb_status_t matched(lxb_dom_node_t *node,lxb_css_selector_specificity_t 
     return LXB_STATUS_OK;
 }
 /* Deliberately restrict expensive selector constructs and nesting. */
-static int supported(const lxb_css_selector_list_t *list) {
+static int safe_pseudo(unsigned p) {
+    switch(p) {
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ROOT:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_EMPTY:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_FIRST_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_LAST_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ONLY_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_LINK:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ANY_LINK:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_CHECKED:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_DISABLED:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ENABLED: return 1;
+    default:return 0;
+    }
+}
+int web_selector_supported(const lxb_css_selector_list_t *list) {
     unsigned groups=0;
     for(;list;list=list->next) {
         if(++groups>8) return 0;
         unsigned n=0;
         for(const lxb_css_selector_t *s=list->first;s;s=s->next) {
             if(++n>12 || s->type<LXB_CSS_SELECTOR_TYPE_ANY ||
-               s->type>LXB_CSS_SELECTOR_TYPE_ATTRIBUTE ||
-               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_CHILD) return 0;
+               s->type>LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS ||
+               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_FOLLOWING) return 0;
+            if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS && !safe_pseudo(s->u.pseudo.type))return 0;
         }
         if(!n) return 0;
     }
     return groups!=0;
 }
+/* A pseudo-element is not a DOM node. Match a bounded copy of its originating
+ * element selector, then cascade its independent content/style declarations. */
+static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css_selector_list_t *copy,lxb_css_selector_t nodes[12]) {
+    if(!list || list->next || !list->last || list->last->type!=LXB_CSS_SELECTOR_TYPE_PSEUDO_ELEMENT)return 0;
+    unsigned want=after?LXB_CSS_SELECTOR_PSEUDO_ELEMENT_AFTER:LXB_CSS_SELECTOR_PSEUDO_ELEMENT_BEFORE;
+    if(list->last->u.pseudo.type!=want)return 0;
+    *copy=*list;copy->next=copy->prev=NULL;
+    unsigned n=0;
+    for(const lxb_css_selector_t *s=list->first;s && s!=list->last;s=s->next) {
+        if(n==12)return 0;
+        nodes[n]=*s;nodes[n].list=copy;nodes[n].prev=n?&nodes[n-1]:NULL;nodes[n].next=NULL;
+        if(n)nodes[n-1].next=&nodes[n];
+        n++;
+    }
+    if(!n){copy->first=copy->last=NULL;return 1;}
+    copy->first=&nodes[0];copy->last=&nodes[n-1];
+    return web_selector_supported(copy);
+}
+void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
+    out[0]=0;
+    if(!c->selectors)return;
+    match_t m={.style=style,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
+    for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
+        lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
+        lxb_css_rule_style_t *rule=c->pseudo_rules[i];
+        if(!pseudo_selector(rule->selector,after,&list,nodes))continue;
+        m.declarations=rule->declarations;
+        if(list.first)lxb_selectors_match_node(c->selectors,node,&list,matched,&m);
+        else apply(&m,m.declarations,list.specificity,0);
+    }
+}
 int web_cascade_init(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
+    c->viewport=1024;
     c->selectors=lxb_selectors_create();
     if(!c->selectors || lxb_selectors_init(c->selectors)!=LXB_STATUS_OK) {
         web_cascade_free(c); return -1;
@@ -212,13 +492,16 @@ void web_cascade_free(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
 }
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
-    if(!c->selectors || !length || length>65536 || c->sheet_count==WEB_SHEET_MAX ||
+    if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
        c->rule_count==WEB_RULE_MAX) return;
+    size_t prepared_len=0;
+    char *prepared=web_css_prepare(c,text,length,&prepared_len);
+    if(!prepared)return;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_stylesheet_t *sheet=NULL;
     if(!p || lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
     sheet=lxb_css_stylesheet_create(NULL);
-    if(!sheet || lxb_css_stylesheet_parse(sheet,p,(const lxb_char_t *)text,length)!=LXB_STATUS_OK) goto done;
+    if(!sheet || lxb_css_stylesheet_parse(sheet,p,(const lxb_char_t *)prepared,prepared_len)!=LXB_STATUS_OK) goto done;
     if(!sheet->root || sheet->root->type!=LXB_CSS_RULE_LIST) goto done;
     c->sheets[c->sheet_count++]=sheet;
     lxb_css_rule_list_t *list=(lxb_css_rule_list_t *)sheet->root;
@@ -226,30 +509,42 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     for(lxb_css_rule_t *r=list->first;r && c->rule_count<WEB_RULE_MAX;r=r->next) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
-        if(supported(rule->selector)) c->rules[c->rule_count++]=rule;
+        if(web_selector_supported(rule->selector)) c->rules[c->rule_count++]=rule;
+        else if(c->pseudo_count<256) {
+            lxb_css_selector_t nodes[12];lxb_css_selector_list_t copy;
+            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes))c->pseudo_rules[c->pseudo_count++]=rule;
+        }
     }
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(sheet) lxb_css_stylesheet_destroy(sheet,true);
+    free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
-    match_t m={.style=style};
-    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<250000;i++,c->checks++) {
+    match_t m={.style=style,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255};
+    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++,c->checks++) {
         m.declarations=c->rules[i]->declarations;
         lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
     }
     size_t len=0;
     const lxb_char_t *raw=lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
                                     (const lxb_char_t *)"style",5,&len);
-    if(!raw || !len || len>2048 || c->inline_count>=512) return;
+    if(!raw || !len || len>2048 || c->inline_count>=512) goto finish;
     c->inline_count++;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_memory_t *memory=lxb_css_memory_create();
     if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
        lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
     p->memory=memory;
-    apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
+    size_t prepared_len=0;
+    char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
+    if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
+finish:
+    if(m.opacity<255) {
+        style->color=blend(style->color,m.inherited_background,(unsigned)m.opacity);
+        if(style->background!=WEB_TRANSPARENT)style->background=blend(style->background,m.inherited_background,(unsigned)m.opacity);
+    }
 }

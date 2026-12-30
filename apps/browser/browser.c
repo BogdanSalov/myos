@@ -73,6 +73,9 @@ static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-30;
     if(width < 1) width = 1;
+    if(!job.active || job.tab!=t) {
+        if(web_page_viewport(&t->page,t->session,width/t->zoom)>0)browser_forms_clear(&view);
+    }
     web_layout_free(&t->layout);
     if(web_layout_zoom(&t->page, width, t->zoom, measure, t, &t->layout)) status("Cannot lay out document");
     t->selected = -1;
@@ -93,6 +96,7 @@ static void sync_buttons(void) {
     gui_widget_invalidate(&reload_button.widget); gui_widget_invalidate(&stop_button.widget);
     gui_widget_invalidate(&go_button.widget);
 }
+static void jump_fragment(const char *location);
 static void show_tab(void) {
     browser_tab_t *t = tab();
     const history_entry_t *e = tab_location(t);
@@ -101,6 +105,10 @@ static void show_tab(void) {
     gui_status_bar_set_text(&status_bar,status_text);
     gui_set_title(win, t->label);
     reflow(); sync_buttons();
+    if(t->fragment_pending) {
+        t->fragment_pending=0;
+        if(e && !e->local)jump_fragment(e->location);
+    }
 }
 static void tab_changed(gui_tabs_t *strip, int index) {
     (void)strip; active = index; show_tab();
@@ -129,9 +137,33 @@ static void close_tab(void) {
     tabs.selected=active; gui_widget_invalidate(&tabs.widget); show_tab();
 }
 
+static void jump_fragment(const char *location) {
+    const char *hash=location?strchr(location,'#'):NULL;
+    if(!hash)return;
+    int y=web_layout_anchor(&tab()->page,&tab()->layout,hash);
+    if(y>=0)browser_view_scroll(&view,(int64_t)y-tab()->offset);
+}
+static int same_document(const char *a,const char *b) {
+    if(!a || !b)return 0;
+    size_t na=strcspn(a,"#"),nb=strcspn(b,"#");
+    return na==nb && !memcmp(a,b,na);
+}
 static void start(const char *location, int local, int index) {
     if(job.active) { status("A request is already running"); return; }
-    if(job_start(&job,tab(),location,local,index,scripting)) { status("Cannot start loader"); return; }
+    browser_tab_t *t=tab();
+    const history_entry_t *current=tab_location(t);
+    if(!local && current && !current->local && (strchr(location,'#') || strchr(current->location,'#')) &&
+       (index<0 || index!=t->current) && same_document(current->location,location)) {
+        /* History entries may be freed by tab_commit; copy before changing it. */
+        char *copy=strdup(location);
+        if(!copy){status("Out of memory");return;}
+        if(tab_commit(t,copy,0,index)){free(copy);status("Out of memory");return;}
+        gui_text_field_set_text(&address,copy);
+        if(strchr(copy,'#'))jump_fragment(copy);
+        else browser_view_scroll(&view,-(int64_t)t->offset);
+        free(copy);sync_buttons();return;
+    }
+    if(job_start(&job,tab(),location,local,index,scripting,(win->canvas.width-30)/tab()->zoom)) { status("Cannot start loader"); return; }
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
 }
@@ -166,7 +198,7 @@ static void finish(void) {
         if(view.tab==t) browser_forms_clear(&view);
         web_page_free(&t->page); web_layout_free(&t->layout);
         t->page=job.page; job.page=(web_page_t){0};
-        t->offset=0; t->selected=-1;
+        t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
         else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);

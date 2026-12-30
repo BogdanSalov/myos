@@ -1,6 +1,7 @@
 /* A small, live DOM bridge. Every wrapper references a Lexbor node owned
  * by the document; detached nodes stay alive until the document is destroyed. */
 #include "script.h"
+#include "../style/cascade.h"
 #include <lexbor/dom/interfaces/document.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <lexbor/html/interfaces/element.h>
@@ -189,18 +190,6 @@ static lxb_status_t found(lxb_dom_node_t *n,lxb_css_selector_specificity_t spec,
     if(f->count<512) f->nodes[f->count++]=n;
     return LXB_STATUS_OK;
 }
-static int supported(const lxb_css_selector_list_t *l) {
-    unsigned groups=0;
-    for(;l;l=l->next) {
-        if(++groups>8) return 0;
-        unsigned count=0;
-        for(const lxb_css_selector_t *s=l->first;s;s=s->next)
-            if(++count>12 || s->type<LXB_CSS_SELECTOR_TYPE_ANY || s->type>LXB_CSS_SELECTOR_TYPE_ATTRIBUTE ||
-               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_CHILD) return 0;
-        if(!count) return 0;
-    }
-    return groups!=0;
-}
 static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int all) {
     lxb_dom_node_t *root=node(ctx,self); if(!root) return JS_EXCEPTION;
     if(argc<1 || ++state(ctx)->queries>512) return JS_ThrowRangeError(ctx,"DOM query budget");
@@ -213,7 +202,7 @@ static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *arg
        lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK || lxb_selectors_init(selectors)!=LXB_STATUS_OK) goto done;
     p->memory=m;
     lxb_css_selector_list_t *list=lxb_css_selectors_parse(p,(const lxb_char_t *)v,len);
-    if(!supported(list)) goto done;
+    if(!web_selector_supported(list)) goto done;
     lxb_selectors_opt_set(selectors,LXB_SELECTORS_OPT_MATCH_FIRST);
     if(lxb_selectors_find(selectors,root,list,found,&f)!=LXB_STATUS_OK) goto done;
     ok=1;
@@ -232,12 +221,44 @@ done:
     }
     return out;
 }
+static JSValue has_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    JSValue v=get_attr(ctx,self,argc,argv);
+    if(JS_IsException(v))return v;
+    int present=!JS_IsNull(v);JS_FreeValue(ctx,v);return JS_NewBool(ctx,present);
+}
+static JSValue parent_element(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    return web_dom_wrap(ctx,n->parent && n->parent->type==LXB_DOM_NODE_TYPE_ELEMENT?n->parent:NULL);
+}
+static JSValue first_element(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    for(n=n->first_child;n && n->type!=LXB_DOM_NODE_TYPE_ELEMENT;n=n->next){}
+    return web_dom_wrap(ctx,n);
+}
+static JSValue next_element(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    for(n=n->next;n && n->type!=LXB_DOM_NODE_TYPE_ELEMENT;n=n->next){}
+    return web_dom_wrap(ctx,n);
+}
+static JSValue children(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    unsigned i=0,visited=0;
+    for(n=n->first_child;n && i<512 && visited++<32768;n=n->next) {
+        if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)continue;
+        JSValue v=web_dom_wrap(ctx,n);
+        if(JS_IsException(v)||JS_SetPropertyUint32(ctx,out,i++,v)<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    }
+    return out;
+}
 static JSValue query_one(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,0); }
 static JSValue query_all(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,1); }
 
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
     JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
+    JS_CGETSET_DEF("parentElement",parent_element,NULL), JS_CGETSET_DEF("children",children,NULL),
+    JS_CGETSET_DEF("firstElementChild",first_element,NULL), JS_CGETSET_DEF("nextElementSibling",next_element,NULL),
     JS_CGETSET_DEF("parentNode",parent,NULL), JS_CGETSET_DEF("firstChild",first_child,NULL),
     JS_CGETSET_DEF("nextSibling",next_sibling,NULL), JS_CGETSET_DEF("textContent",get_text,set_text),
     JS_CGETSET_DEF("innerHTML",NULL,set_html),
@@ -245,7 +266,7 @@ static const JSCFunctionListEntry methods[]={
     JS_CFUNC_DEF("querySelectorAll",1,query_all), JS_CFUNC_DEF("createElement",1,create_element),
     JS_CFUNC_DEF("createTextNode",1,create_text), JS_CFUNC_DEF("appendChild",1,append_child),
     JS_CFUNC_DEF("removeChild",1,remove_child), JS_CFUNC_DEF("getAttribute",1,get_attr),
-    JS_CFUNC_DEF("setAttribute",2,set_attr), JS_CFUNC_DEF("removeAttribute",1,remove_attr)
+    JS_CFUNC_DEF("hasAttribute",1,has_attr), JS_CFUNC_DEF("setAttribute",2,set_attr), JS_CFUNC_DEF("removeAttribute",1,remove_attr)
 };
 int web_dom_install(web_script_t *s) {
     pthread_once(&class_once,class_id);
