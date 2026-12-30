@@ -570,3 +570,19 @@ Successful PSP status and fence, not reservation, mark TMR active.
 The PSP12 KM protocol uses WPTR; an unavailable RPTR is supplemental,
 while a readable nonzero RPTR still prevents ring takeover. The standard
 boot remains read-only. Physical bring-up and IOMMU constraints remain.
+
+## Initial MEC queue and compute dispatch
+
+The explicit compute mode extends gfx-load with an owned MQD, HQD ring,
+EOP and writeback allocation, VMID1 binding, direct MEC1 pipe0 queue0
+programming and typed compute IB submission. It checks all 32 MEC1 HQDs
+idle before taking the queue, uses MMIO WPTR (no doorbell), waits for
+RELEASE_MEM and RPTR consumption, dequeues and restores registers, then
+unbinds the private VM. Timeouts retain all referenced resources. Its
+first client executes a minimal wave64 s_endpgm kernel. This is a real
+hardware submission path but has not been validated on physical hardware.
+It assumes a posted running RLC, no GFXOFF/clock gating interference,
+working GART and PSP, and valid signed firmware. No generic userspace
+submission, scheduler or graphics pipeline is exposed. Normal boot is
+unchanged. Reference: Linux v6.12 gfx_v9_0.c, amdgpu_amdkfd_gfx_v9.c,
+v9_structs.h and GC9 register definitions.

@@ -107,7 +107,7 @@ fail:
 }
 enum amd_hw_status amd_context_unbind(amd_gpu_t *g){
     if(!g || g->hw_unsafe || !g->client_vm.ctx || !g->client_vm.active ||
-       g->client_vm.ctx->published)return AMD_HW_UNAVAILABLE;
+       g->client_vm.ctx->published || g->mec_queue.active || g->mec_queue.inflight)return AMD_HW_UNAVAILABLE;
     /* Once CP consumes commands, a future scheduler must prove quiescence
      * before unbind. Until that exists, published contexts are pinned. */
     return restore(g);

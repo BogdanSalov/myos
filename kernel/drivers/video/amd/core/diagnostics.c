@@ -146,7 +146,13 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"gpuvm_tables",gpu->gfx_test.vm.tables);
     prop_number(p,"gpuvm_mapped_pages",gpu->gfx_test.vm.mapped);
     prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
-    prop_flag(p,"gfx_submitted",0);
+    prop_flag(p,"gfx_submitted",gpu->mec_queue.submitted!=0);
+    prop_flag(p,"mec_queue_ready",gpu->mec_queue.ready);
+    prop_flag(p,"mec_queue_active",gpu->mec_queue.active);
+    prop_number(p,"mec_submitted",gpu->mec_queue.submitted);
+    prop_number(p,"mec_completed",gpu->mec_queue.completed);
+    prop_text(p,"mec_start","%s",amd_hw_status_name(gpu->mec_queue.start_result));
+    prop_text(p,"compute_result","%s",amd_hw_status_name(gpu->compute_result));
     prop_number(p,"gfx_fw_state",gpu->gfx_firmware.state);
     prop_number(p,"gfx_fw_components",gpu->gfx_firmware.count);
     prop_number(p,"gfx_fw_loaded",gpu->gfx_firmware.loaded);

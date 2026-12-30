@@ -12,6 +12,7 @@
 #include "smu/smu.h"
 #include "gfx/gfx9.h"
 #include "memory/context.h"
+#include "gfx/mec.h"
 #include <boot_info.h>
 #include "tmr/ownership.h"
 
@@ -117,6 +118,9 @@ typedef struct {
     amd_gfx_test_t gfx_test;
     amd_gfx_firmware_t gfx_firmware;
     enum amd_hw_status gfx_load_result;
+    amd_mec_queue_t mec_queue;
+    amd_gpu_context_t compute_context;
+    enum amd_hw_status compute_result;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -204,6 +208,13 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
 void amd_gfx_inspect(amd_gpu_t *gpu);
 int amd_gfx_prepare(amd_gpu_t *gpu);
+int amd_mec_prepare(amd_gpu_t *gpu);
+void amd_mec_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_stop(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_dispatch(amd_gpu_t *gpu,amd_gpu_context_t *ctx,
+                    uint32_t ib_handle,uint32_t fence_handle,const amd_compute_dispatch_t *dispatch);
+enum amd_hw_status amd_compute_boot(amd_gpu_t *gpu);
 void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
 int amd_sdma_prepare(amd_gpu_t *gpu);

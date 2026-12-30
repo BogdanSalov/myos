@@ -118,12 +118,13 @@ void amd_gpu_firmware_init(void) {
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
-    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0;
+    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
         if(strcmp(arg, "gfx-load") == 0) { gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
+        if(strcmp(arg, "compute") == 0) { compute=1; gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
@@ -166,6 +167,10 @@ void amd_gpu_firmware_init(void) {
                     int r=amd_gfx_firmware_stage(gpu);
                     printk(KERN_INFO "amdgpu: GFX9 firmware components: %u, stage=%d\n",
                            gpu->gfx_firmware.count,r);
+                }
+                if(compute && gpu->gfx_firmware.ready && amd_mec_prepare(gpu)<0) {
+                    gpu->compute_result=AMD_HW_UNAVAILABLE;
+                    printk(KERN_INFO "amdgpu: MEC queue allocation failed\n");
                 }
                 if(gfx_prepare) {
                     int r=amd_gfx_prepare(gpu);
@@ -221,6 +226,11 @@ void amd_gpu_firmware_init(void) {
                                         printk(KERN_INFO "amdgpu: GFX9 firmware upload: %s (%u/%u)\n",
                                             amd_hw_status_name(gpu->gfx_load_result),
                                             gpu->gfx_firmware.loaded,gpu->gfx_firmware.count);
+                                    }
+                                    if(compute && gpu->gfx_load_result==AMD_HW_READY && gpu->mec_queue.ready) {
+                                        gpu->compute_result=amd_compute_boot(gpu);
+                                        printk(KERN_INFO "amdgpu: MEC dispatch: %s, completed=%lu\n",
+                                            amd_hw_status_name(gpu->compute_result),gpu->mec_queue.completed);
                                     }
                                     if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
