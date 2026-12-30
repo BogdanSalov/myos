@@ -855,21 +855,11 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         printk(KERN_ERR "NVMe: the doorbells are too far apart\n");
         return -1;
     }
-    if(iommu_nvme_requested()) {
-        if(!stop_controller(c) || pci_stop_dma_checked(pci)) {
-            pci->driver = "dma-quarantine";
-            return -1;
-        }
-        int err=pci_iommu_attach(pci,&c->domain);
-        if(err && c->domain) {
-            pci->driver = "dma-quarantine";
-            return -1;
-        }
-        if(err)
-            printk(KERN_WARNING "NVMe: IOMMU attach unavailable (%d), retaining direct DMA\n",err);
-        else if(c->domain)
-            printk(KERN_INFO "NVMe: translated DMA domain enabled\n");
+    if(!stop_controller(c) || pci_dma_prepare(pci)) {
+        pci->driver="dma-quarantine";
+        return -1;
     }
+    c->domain=pci->dma_domain;
     if(start_disk(c) < 0) {
         // Its memory and vectors stay taken: it may still use them
         pci_disable_busmaster(pci);

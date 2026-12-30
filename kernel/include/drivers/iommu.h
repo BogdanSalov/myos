@@ -110,7 +110,6 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
 
 int iommu_translation_requested(void);
 int iommu_reserved_requested(void);
-int iommu_nvme_requested(void);
 int iommu_translation_available(void);
 int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);

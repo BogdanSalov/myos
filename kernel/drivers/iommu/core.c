@@ -13,9 +13,7 @@ static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
 static unsigned reserved_blocks;
 static int translate_requested;
-static int reserved_requested;
-static int nvme_requested;
-static int ir_requested;
+
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
@@ -117,13 +115,13 @@ void iommu_init(void) {
     cmdline_get("iommu", mode, sizeof(mode));
     if(!strcmp(mode, "off"))
         return; /* no ownership of firmware configuration */
-    reserved_requested = !strcmp(mode, "translate-rmrr");
-    nvme_requested = !strcmp(mode, "translate-nvme");
-    ir_requested = !strcmp(mode, "translate-ir");
-    translate_requested = !strcmp(mode, "translate") || reserved_requested || nvme_requested || ir_requested;
-    int enable = !strcmp(mode, "pt") || translate_requested;
-    if(mode[0] && strcmp(mode, "probe") && !enable)
-        printk(KERN_WARNING "iommu: unknown mode, probing only\n");
+    /* Normal boot owns supported remappers and enables every supported
+     * mechanism. Only the recovery switches suppress hardware changes.
+     * Historical mode strings are compatibility aliases, not feature gates. */
+    int enable=strcmp(mode,"probe")!=0;
+    if(mode[0] && strcmp(mode,"auto") && strcmp(mode,"probe"))
+        printk(KERN_NOTICE "iommu: legacy mode '%s' treated as auto\n",mode);
+    translate_requested=enable;
 
     acpi_table_t *dmar = acpi_find("DMAR"), *ivrs = acpi_find("IVRS");
     if((dmar && parse(dmar, IOMMU_INTEL)) || (ivrs && parse(ivrs, IOMMU_AMD))) {
@@ -153,7 +151,7 @@ void iommu_init(void) {
     }
     iommu_irq_sources_init();
     iommu_groups_init();
-    if(enable && ir_requested && dmar && !ivrs && (dmar->data[37]&1) &&
+    if(enable && dmar && !ivrs && (dmar->data[37]&1) &&
        !apic_is_x2apic() && iommu_irq_sources_valid()) {
         /* Only xAPIC compatibility mode: IOAPIC/HPET are still direct. */
         for(unsigned i=0;i<count;i++) {
@@ -162,7 +160,7 @@ void iommu_init(void) {
             if(err) printk(KERN_WARNING "iommu: VT-d IR unit=%u result=%d\n",i,err);
             else printk(KERN_INFO "iommu: VT-d IR enabled unit=%u\n",i);
         }
-    } else if(ir_requested)
+    } else if(enable && dmar)
         printk(KERN_WARNING "iommu: legacy interrupt remapping prerequisites not met\n");
     unsigned routed = 0;
     for(int i = 0; i < pci_count(); i++) {
@@ -200,8 +198,7 @@ void iommu_start(void) {
 /* AMD supports independently described PCI segments, not shared segment
  * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
 int iommu_translation_requested(void) { return translate_requested; }
-int iommu_reserved_requested(void) { return reserved_requested; }
-int iommu_nvme_requested(void) { return nvme_requested; }
+int iommu_reserved_requested(void) { return translate_requested; }
 int iommu_translation_unit_available(unsigned index) {
     const iommu_unit_t *u = iommu_unit_get(index);
     if(!translate_requested || !u || u->state != IOMMU_PASSTHROUGH)

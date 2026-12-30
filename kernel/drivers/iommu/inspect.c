@@ -68,6 +68,7 @@ void iommu_inspect(info_buf_t *b) {
         pci_dev_name(d,place,sizeof(place));
         snprintf(p.device,sizeof(p.device),"pci/%s",place);
         prop_part(&p,"iommu");
+        prop_text(&p,"DMA backend","%s",d->dma_domain?(iommu_domain_healthy(d->dma_domain)?"translated":"quarantined"):d->dma_prepared?"direct (unsupported or disabled)":"legacy/not attached");
         prop_number(&p,"group",g.id);
         prop_number(&p,"group members",g.members);
         prop_hex(&p,"group flags",g.flags);

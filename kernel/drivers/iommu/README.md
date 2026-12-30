@@ -213,3 +213,14 @@ If IRTE retirement cannot be confirmed, the APIC allocator quarantines the
 CPU vector as well as the hardware handle. Subsequent IRQ release cannot
 make that vector available to an unrelated driver. Affinity updates retain
 the existing APIC → PCI → QI lock order.
+
+## Automatic DMA policy
+
+No normal boot option is required. The kernel automatically enables supported
+translation, reserved mappings, and Intel compatibility-mode interrupt
+remapping. Historical feature-specific modes are aliases; `iommu=off` and
+`iommu=probe` remain recovery options. Kernel drivers call pci_dma_prepare
+only after stopping their engines, then use pci_dma_alloc/free. A failed
+published context remains quarantined. Unsupported hardware retains direct
+DMA; this is not a global DMA-isolation guarantee. NVMe uses the common
+policy; other drivers must migrate before attaching their contexts.

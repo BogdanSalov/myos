@@ -159,7 +159,7 @@ int pci_enable_memory(pci_dev_t *d) {
 
 /* Do not call until descriptor rings and DMA buffers are ready. */
 int pci_enable_busmaster(pci_dev_t *d) {
-    if(d == NULL)
+    if(d == NULL || (d->dma_domain && !iommu_domain_healthy(d->dma_domain)))
         return -1;
     uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
     if(cmd == 0xFFFF)
@@ -709,9 +709,15 @@ int pci_register_driver(pci_driver_t *drv) {
         if(d->driver)
             continue;
         const pci_id_t *id = pci_match(drv, d);
-        if(id && !left_to_user(d) && drv->probe(d, id) == 0) {
-            d->driver = drv->name;
-            taken++;
+        if(id && !left_to_user(d)) {
+            if(drv->probe(d,id)==0) {
+                d->driver=drv->name;
+                taken++;
+            } else if(d->dma_domain) {
+                (void)pci_stop_dma_checked(d);
+                iommu_domain_quarantine(d->dma_domain);
+                d->driver="dma-quarantine";
+            }
         }
     }
     return taken;
