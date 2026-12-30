@@ -15,12 +15,11 @@ static int set(amd_gpu_t *g,uint32_t r,uint32_t v) {
 }
 /* Only boot-owned, halted SDMA0 with unused queues and zero pointers.
  * No reset, no doorbells, no IBs, no IRQ dependencies. */
-enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
+enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
     if(!g || !g->asic || !g->dev || g->hw_unsafe ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || !g->gart_active || !g->gart.frozen ||
        !g->tmr_owner_verified || !g->tmr.active || !g->sdma_fw_loaded ||
-       g->sdma_load_result!=AMD_HW_READY || !g->psp_queue.completed ||
-       g->psp_queue.last_command!=AMD_PSP_CMD_LOAD_IP_FW || g->psp_queue.last_status ||
+       g->sdma_load_result!=AMD_HW_READY || g->psp_queue.inflight ||
        !amd_pci_accessible(g->dev))return AMD_HW_UNAVAILABLE;
     amd_sdma_test_t *t=&g->sdma_test;
     if(!t->prepared || !t->bo.cpu || !t->config.valid || t->attempted)return AMD_HW_UNAVAILABLE;
@@ -48,7 +47,8 @@ enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
         c->base_lo,c->base_hi,c->rptr_addr_hi,c->rptr_addr_lo,
         saved[5]&~4U,saved[6]&~0x10000000U };
     volatile uint32_t *p=t->bo.cpu;
-    p[1024]=p[2048]=p[3072]=p[3074]=p[3075]=0;
+    if(verify_boot_pattern)p[1024]=p[2048]=0;
+    p[3072]=p[3074]=p[3075]=0;
     t->attempted=1;
     unsigned touched=0;
     enum amd_hw_status result=AMD_HW_UNAVAILABLE;
@@ -67,7 +67,10 @@ enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
         goto uncertain;
     amd_timeout_t wait=amd_timeout_start(1000000000ULL,10000000U);
     while(amd_timeout_next(&wait)){
-        int v=amd_sdma_test_result(t);
+        uint32_t fence=p[3072];
+        int v=verify_boot_pattern?amd_sdma_test_result(t):
+            (!fence?0:(fence==t->sequence?1:-1));
+        if(v==1)dma_rmb();
         if(v<0)goto uncertain;
         uint32_t lo,hi;
         if(rd(g,AMD_SDMA_STATUS,&status)<0 || rd(g,AMD_SDMA_RPTR,&lo)<0 ||
@@ -98,3 +101,5 @@ uncertain:
     (void)wr(g,AMD_SDMA_RB_CNTL,values[0]);(void)wr(g,AMD_SDMA_F32,f32);
     amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
 }
+
+enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g){return amd_sdma_execute(g,1);}

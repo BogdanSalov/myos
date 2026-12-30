@@ -11,6 +11,8 @@
 #include "hdp/hdp.h"
 #include "smu/smu.h"
 #include "gfx/gfx9.h"
+#include "memory/context.h"
+#include "gfx/mec.h"
 #include <boot_info.h>
 #include "tmr/ownership.h"
 
@@ -20,6 +22,8 @@
 #define AMD_VRAM_BAR 0
 #define AMD_REG_BAR 5
 #define AMD_MAX_VRAM_MIB 65536U
+
+enum amd_dma_domain { AMD_DMA_UNCHECKED, AMD_DMA_IDENTITY, AMD_DMA_TRANSLATED, AMD_DMA_UNKNOWN };
 
 enum amd_lifecycle { AMD_LIFE_NEW, AMD_LIFE_DISCOVERED, AMD_LIFE_PREPARING,
     AMD_LIFE_PREPARED, AMD_LIFE_FAILED, AMD_LIFE_QUARANTINED };
@@ -55,6 +59,22 @@ typedef struct {
     uint32_t feature_version, change_version, jt_offset, jt_size;
 } amd_fw_info_t;
 
+/* PSP firmware components are backed by immutable GART mappings. Each
+ * component owns its BO until shutdown, including separately aligned JT. */
+#define AMD_GFX_FW_COMPONENTS 12U
+typedef struct {
+    amd_bo_t bo;
+    uint64_t gpu_va, tmr_va;
+    uint32_t type, bytes, version;
+    int loaded;
+} amd_gfx_fw_component_t;
+typedef struct {
+    amd_gfx_fw_component_t item[AMD_GFX_FW_COMPONENTS];
+    unsigned count, loaded, pending; /* pending is index+1, zero means SDMA */
+    enum amd_fw_state state;
+    int ready, attempted;
+} amd_gfx_firmware_t;
+
 typedef struct {
     pci_dev_t *dev;
     const amd_asic_t *asic;
@@ -72,18 +92,24 @@ typedef struct {
     amd_gart_t gart;
     amd_gart_plan_t gart_plan;
     amd_gart_hub_t gart_hubs[AMD_HUB_COUNT];
-    enum amd_hw_status gart_activation;
-    int gart_active;
+    enum amd_hw_status gart_activation, gart_check_restore;
+    enum amd_gart_blocker gart_blocker;
+    unsigned gart_blocker_hub; /* 0..1, or AMD_HUB_COUNT for global */
+    int gart_active, gart_native, gart_bme_owned;
+    enum amd_dma_domain dma_domain;
+    unsigned iommu_units;
+    amd_gpuvm_binding_t client_vm;
     amd_vm_t vm;
     amd_ih_t ih;
     amd_psp_staging_t psp;
     amd_psp_queue_t psp_queue;
     amd_tmr_t tmr;
     amd_psp_response_t psp_response;
-    enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
+    enum amd_hw_status psp_command_result, tmr_result, sdma_load_result, psp_shutdown_result;
     int sdma_fw_loaded;
+    uint64_t sdma_fw_tmr_va;
     enum amd_hw_status sdma_run_result;
-    int tmr_owner_verified; /* only set after validating a trusted handoff */
+    int tmr_owner_verified; /* local reservation or explicit handoff, not PSP acceptance */
     enum amd_tmr_owner_status tmr_owner_status;
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
@@ -95,6 +121,13 @@ typedef struct {
     amd_sdma_test_t sdma_test;
     amd_gfx_hw_t gfx_hw;
     amd_gfx_test_t gfx_test;
+    amd_gfx_firmware_t gfx_firmware;
+    enum amd_hw_status gfx_load_result;
+    amd_mec_queue_t mec_queue;
+    struct {amd_bo_t csb;uint64_t va;uint32_t dwords;int ready,attempted,owned;
+        enum amd_hw_status result;} rlc;
+    amd_gpu_context_t compute_context;
+    enum amd_hw_status compute_result;
     enum amd_lifecycle lifecycle;
     int hw_unsafe; /* failed restoration: retain resources, no further tests */
     int prepare_state; /* 0 disabled, 1 offline prepared, -1 failed */
@@ -109,10 +142,16 @@ int amd_reg_read(const amd_gpu_t *gpu, uint32_t offset, uint32_t *out);
 int amd_soc15_read(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t *out);
 int amd_soc15_write(const amd_gpu_t *gpu, uint32_t base, uint32_t reg, uint32_t value);
 int amd_memory_discover(amd_gpu_t *gpu);
+enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *gpu);
+const char *amd_dma_domain_name(enum amd_dma_domain domain);
 int amd_nbio_discover(amd_gpu_t *gpu);
 void amd_hdp_discover(amd_gpu_t *gpu);
+int amd_hdp_flush(amd_gpu_t *gpu);
+int amd_hdp_invalidate(amd_gpu_t *gpu);
 void amd_smu_discover(amd_gpu_t *gpu);
 enum amd_hw_status amd_smu_query_versions(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_query_clocks(amd_gpu_t *gpu);
+enum amd_hw_status amd_smu_set_gfxoff(amd_gpu_t *gpu,int allow);
 int amd_lifecycle_move(amd_gpu_t *gpu, enum amd_lifecycle next);
 void amd_quarantine(amd_gpu_t *gpu);
 const char *amd_lifecycle_name(enum amd_lifecycle state);
@@ -124,8 +163,15 @@ enum amd_hw_status amd_hub_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub,
 enum amd_hw_status amd_tlb_invalidate_test(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
 /* VMID0 invalidation is restricted to the boot-owned GART transaction. */
 enum amd_hw_status amd_tlb_invalidate_owned(amd_gpu_t *gpu, const amd_hub_regs_t *hub);
+enum amd_hw_status amd_tlb_invalidate_client(amd_gpu_t *gpu,const amd_hub_regs_t *hub);
+enum amd_hw_status amd_context_bind(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
+enum amd_hw_status amd_context_unbind(amd_gpu_t *gpu);
+/* Quiescent VM update: begin detaches and invalidates, end rebinds. */
+enum amd_hw_status amd_context_update_begin(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
+enum amd_hw_status amd_context_update_end(amd_gpu_t *gpu,amd_gpu_context_t *ctx);
 enum amd_hw_status amd_gart_activate(amd_gpu_t *gpu);
 enum amd_hw_status amd_gart_deactivate(amd_gpu_t *gpu);
+enum amd_hw_status amd_gart_check(amd_gpu_t *gpu);
 void amd_ih_hw_inspect(amd_gpu_t *gpu);
 int amd_ih_start(amd_gpu_t *gpu);
 void amd_ih_handle(amd_gpu_t *gpu);
@@ -136,9 +182,13 @@ int amd_gart_plan_avoids_apertures(const amd_gart_plan_t *plan,
                                   const amd_hub_state_t *state);
 void amd_psp_hw_inspect(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_ring_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_psp_ring_stop(amd_gpu_t *gpu);
+enum amd_hw_status amd_psp_shutdown(amd_gpu_t *gpu);
+enum amd_hw_status amd_tmr_destroy(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_submit(amd_gpu_t *gpu,uint32_t command);
 enum amd_hw_status amd_psp_query(amd_gpu_t *gpu);
 int amd_tmr_claim(amd_gpu_t *gpu,const boot_info_t *boot);
+int amd_tmr_claim_native(amd_gpu_t *gpu,const boot_info_t *boot);
 int amd_tmr_reserve(amd_gpu_t *gpu);
 void amd_tmr_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *gpu);
@@ -158,6 +208,9 @@ void amd_vram_discover(amd_gpu_t *gpu);
 int amd_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 int amd_sdma_fw_parse(const uint8_t *data, uint32_t size, amd_fw_info_t *out);
 void amd_firmware_check(amd_gpu_t *gpu);
+int amd_gfx_firmware_stage(amd_gpu_t *gpu);
+void amd_gfx_firmware_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_gfx_firmware_load(amd_gpu_t *gpu);
 enum amd_fw_state amd_firmware_read(const char *path, uint8_t **out,
                                     uint32_t *size, amd_fw_info_t *info);
 void amd_gmc_v9_discover(amd_gpu_t *gpu);
@@ -174,8 +227,22 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
 void amd_gfx_inspect(amd_gpu_t *gpu);
 int amd_gfx_prepare(amd_gpu_t *gpu);
+int amd_rlc_prepare(amd_gpu_t *gpu);
+void amd_rlc_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_rlc_start(amd_gpu_t *gpu);
+int amd_mec_prepare(amd_gpu_t *gpu);
+int amd_mec_configure(amd_gpu_t *gpu,unsigned pipe,unsigned queue,int doorbell);
+void amd_mec_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_stop(amd_gpu_t *gpu);
+enum amd_hw_status amd_mec_dispatch(amd_gpu_t *gpu,amd_gpu_context_t *ctx,
+                    uint32_t ib_handle,uint32_t fence_handle,const amd_compute_dispatch_t *dispatch);
+enum amd_hw_status amd_compute_boot(amd_gpu_t *gpu);
 void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_execute(amd_gpu_t *gpu,int verify_boot_pattern);
+enum amd_hw_status amd_sdma_copy_bo(amd_gpu_t *gpu,const amd_bo_t *src,uint64_t src_offset,
+                    const amd_bo_t *dst,uint64_t dst_offset,uint64_t bytes);
 int amd_sdma_prepare(amd_gpu_t *gpu);
 void amd_sdma_release(amd_gpu_t *gpu);
 

@@ -37,6 +37,7 @@ jobs:
             dosfstools \
             librsvg2-bin \
             fdisk \
+            librsvg2-bin \
             python3
 
       - name: Install Rust UEFI target

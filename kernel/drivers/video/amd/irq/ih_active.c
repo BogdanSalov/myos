@@ -40,6 +40,16 @@ static void consume(const amd_ih_vector_t *v,void *arg) {
     amd_gpu_t *g=arg;
     __atomic_add_fetch(&g->ih_hw.vectors,1,__ATOMIC_RELAXED);
     __atomic_store_n(&g->ih_hw.last_source,((uint32_t)v->client<<8)|v->source,__ATOMIC_RELAXED);
+    /* SOC15 VMC / UTCL2 source zero: GPU virtual memory fault. Save the
+     * raw fault identity before publishing the count; no ISR-side replay. */
+    if(v->source==0 && (v->client==0x12U || v->client==0x1bU)){
+        uint64_t va=((uint64_t)v->data[0]<<12)|((uint64_t)(v->data[1]&15U)<<44);
+        uint32_t info=((uint32_t)v->client<<16)|((uint32_t)v->vmid<<8)|(v->data[1]&0xa0U);
+        __atomic_store_n(&g->ih_hw.vm_fault_address,va,__ATOMIC_RELAXED);
+        __atomic_store_n(&g->ih_hw.vm_fault_info,info,__ATOMIC_RELAXED);
+        __atomic_store_n(&g->ih_hw.vm_fault_pasid,v->pasid,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&g->ih_hw.vm_fault_count,1,__ATOMIC_RELEASE);
+    }
 }
 void amd_ih_handle(amd_gpu_t *g) {
     __atomic_add_fetch(&g->ih_hw.interrupts,1,__ATOMIC_RELAXED);

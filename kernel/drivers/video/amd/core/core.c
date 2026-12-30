@@ -117,20 +117,28 @@ void amd_gpu_firmware_init(void) {
     char arg[256];
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
-    int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0;
-    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0;
+    int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
+    int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
+    int smu_clocks=0;
+    int use_doorbell=cmdline_get("amdgpu_doorbell",arg,sizeof(arg)) && strcmp(arg,"1")==0;
+    int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
+        if(strcmp(arg, "smu-clocks") == 0) smu_clocks = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
+        if(strcmp(arg, "gfx-load") == 0) { gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
+        if(strcmp(arg, "compute") == 0) { compute=1; gfx_load=1; sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; }
         if(strcmp(arg, "tlb") == 0) mode = AMD_HW_TEST_TLB;
         if(strcmp(arg, "root") == 0) mode = AMD_HW_TEST_ROOT;
         if(strcmp(arg, "context") == 0) mode = AMD_HW_TEST_CONTEXT;
         if(strcmp(arg, "ih") == 0) ih_start = 1;
         if(strcmp(arg, "sdma") == 0) sdma_prepare = 1;
         if(strcmp(arg, "gart") == 0) { sdma_prepare = 1; gart_start = 1; }
+        if(strcmp(arg, "gart-check") == 0) { sdma_prepare = 1; gart_start = 1; gart_check = 1; }
         if(strcmp(arg, "psp-ring") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; }
         if(strcmp(arg, "psp-query") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_query = 1; }
+        if(strcmp(arg, "tmr-cycle") == 0) { sdma_prepare=1; gart_start=1; psp_start=1; tmr_setup=1; tmr_cycle=1; }
         if(strcmp(arg, "tmr") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; tmr_setup = 1; }
         if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
         if(strcmp(arg, "sdma-run") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; sdma_run = 1; }
@@ -140,6 +148,21 @@ void amd_gpu_firmware_init(void) {
         if(smu_query && gpu->asic->device==AMD_DEVICE_LUCIENNE) {
             enum amd_hw_status r=amd_smu_query_versions(gpu);
             printk(KERN_INFO "amdgpu: SMU version query: %s\n",amd_hw_status_name(r));
+        }
+        if(smu_clocks && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_hw_status r=amd_smu_query_clocks(gpu);
+            printk(KERN_INFO "amdgpu: SMU clocks: %s GFX=%u FCLK=%u MHz\n",
+                   amd_hw_status_name(r),gpu->smu.gfx_mhz,gpu->smu.fabric_mhz);
+        }
+        if(force_awake && prepare && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_hw_status r=amd_smu_set_gfxoff(gpu,0);
+            printk(KERN_INFO "amdgpu: GFXOFF disallow: %s\n",amd_hw_status_name(r));
+            if(r!=AMD_HW_READY)continue;
+        }
+        if(prepare && (gart_start || ih_start) && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+            enum amd_dma_domain domain=amd_dma_domain_probe(gpu);
+            printk(KERN_INFO "amdgpu: DMA domain: %s\n",amd_dma_domain_name(domain));
+            if(domain!=AMD_DMA_IDENTITY)continue;
         }
         if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);
@@ -160,42 +183,85 @@ void amd_gpu_firmware_init(void) {
                     printk(KERN_INFO "amdgpu: PSP offline queue: %s\n",
                            queued == 0 ? "prepared" : "unavailable");
                 }
+                if(gfx_load) {
+                    int r=amd_gfx_firmware_stage(gpu);
+                    printk(KERN_INFO "amdgpu: GFX9 firmware components: %u, stage=%d\n",
+                           gpu->gfx_firmware.count,r);
+                }
+                if(compute && gpu->gfx_firmware.ready &&
+                   (amd_rlc_prepare(gpu)<0 || amd_mec_configure(gpu,0,0,use_doorbell)<0 || amd_mec_prepare(gpu)<0)) {
+                    gpu->compute_result=AMD_HW_UNAVAILABLE;
+                    printk(KERN_INFO "amdgpu: MEC queue allocation failed\n");
+                }
                 if(gfx_prepare) {
                     int r=amd_gfx_prepare(gpu);
                     printk(KERN_INFO "amdgpu: private GPUVM/PM4 test: %s (not submitted)\n",r==0?"prepared":"unavailable");
                 }
                 if(sdma_prepare) {
                     amd_sdma_inspect(gpu);
-                    int r = amd_sdma_prepare(gpu);
-                    printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
-                           r == 0 ? "prepared" : "unavailable");
+                    /* PSP/GFX use independent BOs, not the SDMA job. */
+                    int r = (!psp_start || sdma_run) ? amd_sdma_prepare(gpu):0;
+                    if(!psp_start || sdma_run)
+                        printk(KERN_INFO "amdgpu: SDMA offline command test: %s (not submitted)\n",
+                               r == 0 ? "prepared" : "unavailable");
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
-                    if(psp_load || tmr_setup) {
-                        gpu->tmr_result=amd_tmr_claim(gpu,get_boot_info())==0 &&
-                            amd_tmr_reserve(gpu)==0 ? AMD_HW_READY:AMD_HW_UNAVAILABLE;
+                    if((psp_load || tmr_setup) && (!gfx_load || gpu->gfx_firmware.ready)) {
+                        const boot_info_t *boot=get_boot_info();
+                        int claim=boot && boot->gpu_tmr.valid ? amd_tmr_claim(gpu,boot) :
+                            amd_tmr_claim_native(gpu,boot);
+                        gpu->tmr_result=claim==0 && amd_tmr_reserve(gpu)==0 ? AMD_HW_READY:AMD_HW_UNAVAILABLE;
                         printk(KERN_INFO "amdgpu: TMR ownership: %s, reservation: %s\n",
                             amd_tmr_owner_name(gpu->tmr_owner_status),amd_hw_status_name(gpu->tmr_result));
+                    }
+                    if(gart_start && (r!=0 || ((psp_load || tmr_setup) && !gpu->tmr.reserved) ||
+                       (psp_start && (!gpu->psp_queue.ready || gpu->psp_hw.state!=AMD_HW_READY ||
+                                      !gpu->psp_hw.ring_empty)))) {
+                        gpu->gart_activation=AMD_HW_SKIPPED;
+                        printk(KERN_INFO "amdgpu: GART skipped: SDMA=%d PSP queue=%d mailbox=%s empty=%d TMR=%d\n",
+                               r,gpu->psp_queue.ready,amd_hw_status_name(gpu->psp_hw.state),
+                               gpu->psp_hw.ring_empty,gpu->tmr.reserved);
                     }
                     if(gart_start && r == 0 && (!(psp_load || tmr_setup) || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
-                        gpu->gart_activation = amd_gart_activate(gpu);
+                        gpu->gart_native=psp_start;
+                        gpu->gart_activation = gart_check ? amd_gart_check(gpu) : amd_gart_activate(gpu);
                         printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
                                amd_hw_status_name(gpu->gart_activation));
+                        printk(KERN_INFO "amdgpu: GART blocker=%s hub=%u (2=global), active=%d restore=%s\n",
+                               amd_gart_blocker_name(gpu->gart_blocker),gpu->gart_blocker_hub,
+                               gpu->gart_active,amd_hw_status_name(gpu->gart_check_restore));
                         if(psp_start && gpu->gart_active) {
                             gpu->psp_hw.ring_result = amd_psp_ring_start(gpu);
                             printk(KERN_INFO "amdgpu: PSP GPCOM ring initialization: %s (no command submitted)\n",
                                    amd_hw_status_name(gpu->psp_hw.ring_result));
                             if(gpu->psp_hw.ring_result == AMD_HW_READY && (psp_query || psp_load || tmr_setup)) {
-                                gpu->psp_command_result=amd_psp_query(gpu);
-                                if((psp_load || tmr_setup) && gpu->psp_command_result==AMD_HW_READY) {
+                                if(psp_query)gpu->psp_command_result=amd_psp_query(gpu);
+                                if(psp_load || tmr_setup) {
                                     gpu->tmr_result=amd_tmr_setup(gpu);
+                                    printk(KERN_INFO "amdgpu: PSP SETUP_TMR: %s, status=0x%x\n",
+                                           amd_hw_status_name(gpu->tmr_result),gpu->psp_queue.last_status);
                                     if(psp_load && gpu->tmr_result==AMD_HW_READY)
                                         gpu->sdma_load_result=amd_psp_load_sdma(gpu);
+                                    if(gfx_load && gpu->tmr_result==AMD_HW_READY) {
+                                        gpu->gfx_load_result=amd_gfx_firmware_load(gpu);
+                                        printk(KERN_INFO "amdgpu: GFX9 firmware upload: %s (%u/%u)\n",
+                                            amd_hw_status_name(gpu->gfx_load_result),
+                                            gpu->gfx_firmware.loaded,gpu->gfx_firmware.count);
+                                    }
+                                    if(compute && gpu->gfx_load_result==AMD_HW_READY && gpu->mec_queue.ready) {
+                                        gpu->compute_result=amd_compute_boot(gpu);
+                                        printk(KERN_INFO "amdgpu: MEC dispatch: %s, completed=%lu\n",
+                                            amd_hw_status_name(gpu->compute_result),gpu->mec_queue.completed);
+                                    }
                                     if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
+                                    if(tmr_cycle && gpu->tmr_result==AMD_HW_READY){
+                                        gpu->psp_shutdown_result=amd_psp_shutdown(gpu);
+                                        printk(KERN_INFO "amdgpu: TMR/PSP shutdown: %s\n",amd_hw_status_name(gpu->psp_shutdown_result));
+                                    }
                                 }
                             }
                         }

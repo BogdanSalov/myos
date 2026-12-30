@@ -9,6 +9,7 @@ const char *amd_tmr_owner_name(enum amd_tmr_owner_status s) {
         case AMD_TMR_OWNER_RAM:return "overlaps kernel RAM";
         case AMD_TMR_OWNER_BUSY:return "device or allocator busy";
         case AMD_TMR_OWNER_VERIFIED:return "exclusive TMR grant verified";
+        case AMD_TMR_OWNER_NATIVE:return "native UMA TMR reservation";
         default:return "not checked";
     }
 }

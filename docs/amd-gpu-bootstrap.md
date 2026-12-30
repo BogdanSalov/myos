@@ -476,3 +476,201 @@ address must not fall inside the proposed TMR.
 Reference: Linux v6.12 amdgpu_psp.c, amdgpu_psp.h, amdgpu_ttm.c,
 amdgpu_gmc.c and atomfirmware.h. The conservative exclusions are MyOS
 policy, not claims of exact firmware allocation sizes.
+
+## PSP12 physical bring-up diagnostics
+
+PSP snapshot reads every mailbox field independently. The log reports
+`read` (successful MMIO accesses), `all-ones` (read returned 0xffffffff),
+raw registers and descriptor stability. Bit positions 0..7 respectively:
+C2PMSG_35 bootloader, 64 command, 67 WPTR, 68 RPTR, 69 base low,
+70 base high, 71 size, 81 secure OS sign of life. Missing bootloader
+status alone no longer blocks a posted secure OS; all seven other fields
+must be accessible and stable. Both ring pointers must be zero before
+initialization. An inaccessible descriptor is never interpreted as empty.
+No indirect MMIO writes, register guessing, firmware reload or reset is
+performed. The Renoir MP0 segment (0x16000 DWORDs) and offsets agree
+with Linux v6.12 Renoir register definitions. The reported physical
+failure has not yet identified which register failed.
+
+`amdgpu_prepare=1 amdgpu_hw=gart-check` exercises the guarded VMID0
+activation on both hubs, then restores their original registers and
+invalidates the owned VMID0 before returning to the normal boot path.
+It does not submit commands or start PSP, IH or SDMA. It reports the
+first blocking condition and hub (0=GFXHUB, 1=MMHUB, 2=global), or the
+restore outcome. Unknown restore state quarantines the device and keeps
+DMA pages pinned. The check remains experimental on physical hardware;
+it tests register programming/restore, not actual GPU memory access.
+
+## GFX9 firmware loading
+
+The Lucienne profile uses Renoir PFP, ME, CE, MEC and RLC firmware.
+CP v1.0 headers and RLC v2.0/v2.1 are supported. MEC code and its
+trailing jump table are separate PSP components; RLC v2.1 optional
+CNTL/GPM/SRM payloads are independently bounded. Each component has an
+immutable GART BO and its own GPU VA. The whole set is staged before
+activation; failure unwinds the staged BOs. The explicit gfx-load mode
+issues real LOAD_IP_FW commands sequentially after verified TMR setup,
+checks status/fence and returned TMR placement, and stops on first
+failure. Authenticated firmware remains pinned. This is not CP engine
+initialization or shader execution. RLC v2.2+ and MEC2 are not supported
+by this initial Lucienne path. The ordinary boot still has no TMR grant;
+actual firmware upload therefore remains gated. Reference: Linux v6.12
+amdgpu_ucode.h, amdgpu_ucode.c, amdgpu_psp.c and gfx_v9_0.c.
+
+## Compute command generation
+
+The internal GFX9 PM4 builder now emits RELEASE_MEM 64-bit completion
+fences, memory WAIT_REG_MEM, MEC INDIRECT_BUFFER with VMID and a typed
+wave64 compute dispatch. The compute builder programs shader base,
+register/LDS allocation, workgroup dimensions, user SGPRs, DISPATCH_DIRECT
+and completion fence. It requires a mapped executable shader span and
+writable fence span in the selected GPUVM; partial command generation is
+rejected before emission. The initial implementation has no scratch,
+trap handler, indirect dispatch or userspace-provided raw PM4. The caller
+must provide trusted compiled ISA and matching user SGPR ABI, and keep
+its mappings pinned. The shader itself is not validated by this encoder.
+No hardware queue publication is implemented by this change. Reference:
+Linux v6.12 soc15d.h, sid.h, gfx_v9_0.c and GC9 register masks.
+
+## Private GPU contexts and native BO handles
+
+A kernel-owned context has a four-level GPUVM, virtual address allocator
+and up to 32 independently allocated coherent system-memory buffers.
+Handles are monotonic within a context; RX shader, RO command and RW data
+mappings use explicit permissions. Release validates exact DMA ownership
+and every mapped PTE before freeing backing memory. These objects do not
+consume VMID0 GART ranges. They are not yet exported to userspace.
+
+The VMID1 binding API programs the private root and range on GFXHUB and
+MMHUB, with depth 3 and block field 0, no retry/default-page redirection.
+It requires active owned GART and authenticated GFX firmware, verifies all
+nonzero contexts disabled, freezes the private VM, invalidates VMID1 and
+restores saved state on failure. Unbind before command publication
+restores both hubs and invalidates translations; published contexts stay
+pinned until a future queue scheduler can prove quiescence. The API is
+not automatically activated during boot and no hardware submission or
+fault recovery is implemented. Direct system-memory DMA remains subject
+to the platform IOMMU/ownership limitation of the bootstrap driver.
+
+## Native PSP12 TMR allocation
+
+Supersedes the earlier requirement for an exclusive UBS grant on every
+boot. PSP12 (MP0 12.0.1) uses driver-created TMR, not boot-time TMR.
+Explicit tmr, psp-load, sdma-run and gfx-load modes now use native UMA
+reservation if no grant exists. The native path checks the boot GPU,
+posted idle PSP ring, GMC carveout, full carveout exclusion from CPU RAM,
+GOP/ATOM/legacy/top reservations and natural alignment; only a single
+4 MiB range is made available. No memory contents are touched by the CPU.
+A supplied but invalid grant is never silently replaced. The native
+policy relies on normal cold-boot ownership of dedicated UMA and known
+firmware reservations, not proof of an exhaustive firmware memory map.
+PSP SETUP_TMR is issued directly after ring creation, independent of the
+optional attestation query (which can be unsupported on older firmware).
+Successful PSP status and fence, not reservation, mark TMR active.
+The PSP12 KM protocol uses WPTR; an unavailable RPTR is supplemental,
+while a readable nonzero RPTR still prevents ring takeover. The standard
+boot remains read-only. Physical bring-up and IOMMU constraints remain.
+
+## Initial MEC queue and compute dispatch
+
+The explicit compute mode extends gfx-load with an owned MQD, HQD ring,
+EOP and writeback allocation, VMID1 binding, direct MEC1 pipe0 queue0
+programming and typed compute IB submission. It checks all 32 MEC1 HQDs
+idle before taking the queue, uses MMIO WPTR (no doorbell), waits for
+RELEASE_MEM and RPTR consumption, dequeues and restores registers, then
+unbinds the private VM. Timeouts retain all referenced resources. Its
+first client executes a minimal wave64 s_endpgm kernel. This is a real
+hardware submission path but has not been validated on physical hardware.
+It assumes a posted running RLC, no GFXOFF/clock gating interference,
+working GART and PSP, and valid signed firmware. No generic userspace
+submission, scheduler or graphics pipeline is exposed. Normal boot is
+unchanged. Reference: Linux v6.12 gfx_v9_0.c, amdgpu_amdkfd_gfx_v9.c,
+v9_structs.h and GC9 register definitions.
+
+The explicit PSP-backed modes now initialize the host TLB invalidation
+engine 17 address range on both hubs. If L1/L2 were disabled, they program
+non-translate-further GFX9 cache control before VMID0 activation. Native
+GART also enables PCI bus mastering after both domains are ready if
+firmware left BME disabled. These settings are saved for rollback before
+engine publication; framebuffer and aperture registers are not changed.
+The conservative gart-check mode remains unchanged. This does not
+configure an IOMMU or guarantee that firmware-owned clients are idle.
+
+### Bring-up lifecycle hardening
+
+PSP heartbeat changes no longer invalidate a stable ring descriptor.
+Before publishing a frame, verify the consumer pointer when supported;
+a malformed completion cannot release an in-flight command. Failed
+pre-publication ring programming can be retried only after restoration.
+Staged firmware unmapping checks exact PTE ownership. PSP and GFX no
+longer require allocating a dummy SDMA job to enable native GART (SDMA
+hardware idle is still checked). VMID0 clears inherited fault redirect
+and retry bits. TLB timeout retains the frozen mappings. Firmware uploads
+check aggregate TMR capacity and reject overlapping reported placements.
+These checks do not replace physical hardware validation.
+
+MEC pre-activation failure now restores inactive HQD programming; after
+confirmed dequeue it can be started again with fresh ring/EOP/WB pages.
+Submission count, completion count and fence timeline are distinct.
+Private VM bind verifies every owned BO and rejects extra mappings;
+compute submission validates exact IB, RX shader and fence ownership.
+A pre-publication refusal unwinds HQD, VMID and BOs in that order. An
+uncertain TLB or DMA timeout retains resources rather than attempting
+speculative cleanup. The same boot-thread queue remains trusted-only.
+
+### PSP/TMR teardown
+
+DESTROY_TMR (command 7) and PSP12 DESTROY_RINGS (mailbox 0x30000)
+are implemented for the owned no-firmware path. After confirmed TMR
+release and ring stop, GART is restored and host resources are freed.
+The explicit tmr-cycle mode exercises that full lifetime. If firmware
+has been loaded or a consumer has used the TMR, teardown refuses until
+engine shutdown/firmware eviction is implemented. A timeout quarantines
+resources. A subsequent ring creation requires an empty firmware
+producer pointer; restart is not guaranteed on hardware retaining WPTR.
+
+GPUVM update_begin/end provide a queue-idle edit interval: unbind both
+hubs and invalidate, edit BO mappings offline, then rebind. No concurrent
+fault-replay or live PTE modification with running work is allowed.
+SDMA copy_bo performs repeated synchronous, validated GART BO transfers,
+splitting linear copies into bounded packets and restoring the halted
+queue after each batch. It uses a distinct fence sequence per batch;
+a failed batch may leave earlier batches copied. The existing boot
+pattern check remains separate. TMR setup can be reissued after an
+acknowledged DESTROY_TMR; final teardown returns the local VRAM grant.
+
+IH now recognizes SOC15 VMC and UTCL2 source 0 faults, records the page
+address, VMID, PASID, write/retry flags and cumulative count without
+attempting ISR-side fault replay. HDP exposes direct NBIO flush and HDP
+read-cache invalidate for owned active VRAM access. SMU12 can query GFX
+and fabric clocks and their GFX bounds (smu-clocks); the explicit
+amdgpu_power=awake parameter disallows GFXOFF and waits for SMUIO state 2.
+It does not change clock/voltage limits, and does not assume the original
+firmware policy can be recovered from the instantaneous state. These
+interfaces are not a complete DPM, page fault recovery or display driver.
+
+MEC queue configuration supports selection of any of 32 idle MEC1 HQDs
+with one owned backing queue, and optional 64-bit BAR2 doorbell publication
+(amdgpu_doorbell=1). The NBIO aperture is restored after confirmed dequeue.
+This is not concurrent multi-queue scheduling or wave save/restore. A
+recorded GPU VM fault prevents further MEC dispatch and aborts polling.
+Before activating GART/IH, the driver inspects ACPI IVRS units in its
+PCI segment and reads the live IOMMU enable bit. An enabled or unknown
+remapper blocks DMA activation. No IVRS with no advertised remapper is
+accepted as identity; this is a conservative boot policy, not a general
+IOMMU domain manager. The system-wide DMA allocator still needs per-device
+IOVA mapping and invalidation support for active IOMMU hardware.
+
+### RLC clear state and compute-only startup
+
+The driver now allocates a dedicated immutable CSIB in GART and builds a
+904-DWORD clear-state PM4 sequence from the MIT-licensed AMD GFX9
+register reset data (Linux v6.12 clearstate_gfx9.h, original license
+retained). MyOS implements allocation, validation and packet encoding.
+A stopped RLC can be started with authenticated firmware and explicit
+amdgpu_power=awake, with CG/SRM disabled and owned CSIB registers. A
+preposted running RLC is preserved. Failed setup before enable restores
+registers; after enable the CSIB stays pinned. Full RLC save/restore,
+clock/power gating and topology-aware stop/reset remain unimplemented.
+MEC acquisition now verifies all 64 HQD slots on both MECs inactive
+before changing shared poll and doorbell controls.

@@ -9,6 +9,8 @@
 typedef struct {
     uint32_t response, fw_version, if_version;
     int valid, fw_valid, if_valid, attempted, blocked;
+    uint32_t gfx_mhz, fabric_mhz, min_gfx_mhz, max_gfx_mhz, gfxoff_status;
+    int clocks_valid, forced_awake;
     enum amd_hw_status result;
 } amd_smu_t;
 #endif
