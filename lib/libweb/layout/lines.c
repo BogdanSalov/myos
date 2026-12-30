@@ -115,7 +115,9 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     if(b->auto_margin & (1u<<3)) ml+=(b->auto_margin & (1u<<1))?spare/2:spare;
     int content=maximum(1,outer-deco),cx=x+ml+pl+border,cy=y+mt+pt+border;
     size_t ri=0,first=out->count;
-    int rc=add_box(out,(web_box_rect_t){x+ml,y+mt,outer,0,border,node->background,b->border_color,b->radius*zoom},&ri);
+    int rc=add_box(out,(web_box_rect_t){.x=x+ml,.y=y+mt,.w=outer,.h=0,.border=border,
+                                      .background=node->background,.border_color=b->border_color,
+                                      .radius=b->radius*zoom},&ri);
     if(rc)return rc;
     out->boxes[ri].gradient=b->gradient;out->boxes[ri].gradient_start=b->gradient_start;out->boxes[ri].gradient_end=b->gradient_end;
     out->boxes[ri].shadow=b->shadow;out->boxes[ri].shadow_x=b->shadow_x*zoom;out->boxes[ri].shadow_y=b->shadow_y*zoom;

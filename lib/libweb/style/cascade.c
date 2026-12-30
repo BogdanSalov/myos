@@ -66,7 +66,8 @@ static int rgb(const lxb_css_value_color_t *c,uint32_t *v) { unsigned alpha;retu
 static int px(const lxb_css_value_length_percentage_t *v,int *out) {
     if(!v || v->type!=LXB_CSS_VALUE__LENGTH) return 0;
     double n=v->u.length.num;
-    switch(v->u.length.unit) {
+    /* Lexbor stores all unit categories in a generic enum. */
+    switch((unsigned)v->u.length.unit) {
     case LXB_CSS_UNIT_PX: break;
     case LXB_CSS_UNIT_EM: case LXB_CSS_UNIT_REM: n*=16; break; /* initial font size approximation */
     case LXB_CSS_UNIT_PT: n*=96.0/72.0; break;
@@ -217,14 +218,17 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
                 rank_set(m,WIDTH,rank)) { b->width=(int)d->u.width->u.percentage.num;b->width_percent=1; }
         else if(d->u.width && d->u.width->type==LXB_CSS_VALUE_AUTO && rank_set(m,WIDTH,rank)) {b->width=0;b->width_percent=0;}
         return 1;
-    case LXB_CSS_PROPERTY_MAX_WIDTH:
-        if(px(d->u.max_width,&n) && rank_set(m,MAX_WIDTH,rank)) {
+    case LXB_CSS_PROPERTY_MAX_WIDTH: {
+        /* Lexbor 3.0 has the property type but no named union member. */
+        const lxb_css_property_max_width_t *max_width=d->u.user;
+        if(px(max_width,&n) && rank_set(m,MAX_WIDTH,rank)) {
             b->max_width=n; b->max_width_percent=0; b->has_max_width=1;
-        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE__PERCENTAGE &&
-                  d->u.max_width->u.percentage.num>=0 && d->u.max_width->u.percentage.num<=100 && rank_set(m,MAX_WIDTH,rank)) {
-            b->max_width=(int)d->u.max_width->u.percentage.num; b->max_width_percent=1; b->has_max_width=1;
-        } else if(d->u.max_width && d->u.max_width->type==LXB_CSS_VALUE_NONE && rank_set(m,MAX_WIDTH,rank)) b->has_max_width=0;
+        } else if(max_width && max_width->type==LXB_CSS_VALUE__PERCENTAGE &&
+                  max_width->u.percentage.num>=0 && max_width->u.percentage.num<=100 && rank_set(m,MAX_WIDTH,rank)) {
+            b->max_width=(int)max_width->u.percentage.num; b->max_width_percent=1; b->has_max_width=1;
+        } else if(max_width && max_width->type==LXB_CSS_VALUE_NONE && rank_set(m,MAX_WIDTH,rank)) b->has_max_width=0;
         return 1;
+    }
     case LXB_CSS_PROPERTY_HEIGHT:
         if(px(d->u.height,&n) && rank_set(m,HEIGHT,rank))b->height=n;
         else if(d->u.height && d->u.height->type==LXB_CSS_VALUE_AUTO && rank_set(m,HEIGHT,rank))b->height=0;
@@ -385,7 +389,7 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=16.0*m->inherited_scale*s->length.u.percentage.num/100.0;
             else if(s->length.type==LXB_CSS_VALUE__LENGTH) {
                 px=s->length.u.length.num;
-                switch(s->length.u.length.unit) {
+                switch((unsigned)s->length.u.length.unit) {
                 case LXB_CSS_UNIT_PX: break;
                 case LXB_CSS_UNIT_EM: px*=16.0*m->inherited_scale; break;
                 case LXB_CSS_UNIT_REM: px*=16.0; break;
