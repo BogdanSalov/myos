@@ -77,8 +77,8 @@ static int fw_ready(const amd_gpu_t *g){
 static int all_idle(amd_gpu_t *g,uint32_t old){
     uint32_t v;
     int ok=1;
-    for(unsigned pipe=0;pipe<4 && ok;pipe++)for(unsigned q=0;q<8;q++){
-        if(put(g,SELECT,QUEUE_SEL|pipe|(q<<8))<0 ||
+    for(unsigned me=1;me<=2 && ok;me++)for(unsigned pipe=0;pipe<4 && ok;pipe++)for(unsigned q=0;q<8;q++){
+        if(put(g,SELECT,(me<<2)|pipe|(q<<8))<0 ||
            rd(g,ACTIVE,&v)<0 || (v&1U)){ok=0;break;}
     }
     if(put(g,SELECT,old)<0){amd_quarantine(g);return 0;}

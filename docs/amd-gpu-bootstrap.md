@@ -660,3 +660,17 @@ remapper blocks DMA activation. No IVRS with no advertised remapper is
 accepted as identity; this is a conservative boot policy, not a general
 IOMMU domain manager. The system-wide DMA allocator still needs per-device
 IOVA mapping and invalidation support for active IOMMU hardware.
+
+### RLC clear state and compute-only startup
+
+The driver now allocates a dedicated immutable CSIB in GART and builds a
+904-DWORD clear-state PM4 sequence from the MIT-licensed AMD GFX9
+register reset data (Linux v6.12 clearstate_gfx9.h, original license
+retained). MyOS implements allocation, validation and packet encoding.
+A stopped RLC can be started with authenticated firmware and explicit
+amdgpu_power=awake, with CG/SRM disabled and owned CSIB registers. A
+preposted running RLC is preserved. Failed setup before enable restores
+registers; after enable the CSIB stays pinned. Full RLC save/restore,
+clock/power gating and topology-aware stop/reset remain unimplemented.
+MEC acquisition now verifies all 64 HQD slots on both MECs inactive
+before changing shared poll and doorbell controls.

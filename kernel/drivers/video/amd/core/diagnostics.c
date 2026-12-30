@@ -164,6 +164,10 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"gfx_pm4_dwords",gpu->gfx_test.pm4.used);
     prop_flag(p,"gfx_submitted",gpu->mec_queue.submitted!=0);
     prop_flag(p,"mec_queue_ready",gpu->mec_queue.ready);
+    prop_flag(p,"rlc_csb_ready",gpu->rlc.ready);
+    prop_number(p,"rlc_csb_dwords",gpu->rlc.dwords);
+    prop_flag(p,"rlc_owned",gpu->rlc.owned);
+    prop_text(p,"rlc_start","%s",amd_hw_status_name(gpu->rlc.result));
     prop_number(p,"mec_pipe",gpu->mec_queue.pipe);
     prop_number(p,"mec_hqd",gpu->mec_queue.queue);
     prop_flag(p,"mec_doorbell",gpu->mec_queue.doorbell_requested);

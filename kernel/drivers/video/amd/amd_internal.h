@@ -124,6 +124,8 @@ typedef struct {
     amd_gfx_firmware_t gfx_firmware;
     enum amd_hw_status gfx_load_result;
     amd_mec_queue_t mec_queue;
+    struct {amd_bo_t csb;uint64_t va;uint32_t dwords;int ready,attempted,owned;
+        enum amd_hw_status result;} rlc;
     amd_gpu_context_t compute_context;
     enum amd_hw_status compute_result;
     enum amd_lifecycle lifecycle;
@@ -225,6 +227,9 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p);
 void amd_sdma_inspect(amd_gpu_t *gpu);
 void amd_gfx_inspect(amd_gpu_t *gpu);
 int amd_gfx_prepare(amd_gpu_t *gpu);
+int amd_rlc_prepare(amd_gpu_t *gpu);
+void amd_rlc_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_rlc_start(amd_gpu_t *gpu);
 int amd_mec_prepare(amd_gpu_t *gpu);
 int amd_mec_configure(amd_gpu_t *gpu,unsigned pipe,unsigned queue,int doorbell);
 void amd_mec_release(amd_gpu_t *gpu);

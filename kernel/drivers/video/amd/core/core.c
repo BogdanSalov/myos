@@ -189,7 +189,7 @@ void amd_gpu_firmware_init(void) {
                            gpu->gfx_firmware.count,r);
                 }
                 if(compute && gpu->gfx_firmware.ready &&
-                   (amd_mec_configure(gpu,0,0,use_doorbell)<0 || amd_mec_prepare(gpu)<0)) {
+                   (amd_rlc_prepare(gpu)<0 || amd_mec_configure(gpu,0,0,use_doorbell)<0 || amd_mec_prepare(gpu)<0)) {
                     gpu->compute_result=AMD_HW_UNAVAILABLE;
                     printk(KERN_INFO "amdgpu: MEC queue allocation failed\n");
                 }
