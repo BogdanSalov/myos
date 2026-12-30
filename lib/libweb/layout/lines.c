@@ -117,6 +117,9 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     size_t ri=0,first=out->count;
     int rc=add_box(out,(web_box_rect_t){x+ml,y+mt,outer,0,border,node->background,b->border_color,b->radius*zoom},&ri);
     if(rc)return rc;
+    out->boxes[ri].gradient=b->gradient;out->boxes[ri].gradient_start=b->gradient_start;out->boxes[ri].gradient_end=b->gradient_end;
+    out->boxes[ri].shadow=b->shadow;out->boxes[ri].shadow_x=b->shadow_x*zoom;out->boxes[ri].shadow_y=b->shadow_y*zoom;
+    out->boxes[ri].shadow_blur=b->shadow_blur*zoom;out->boxes[ri].shadow_color=b->shadow_color;
     int used=0;
     if(b->mode==WEB_BOX_TABLE) {
         rc=layout_table(p,start+1,stop,content,zoom,measure,ctx,out,cx,cy,depth+1,&used);

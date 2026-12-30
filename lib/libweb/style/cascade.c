@@ -7,23 +7,51 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale;
+    uint32_t inherited_background;
+    int opacity;
     char *generated;
     uint64_t rank[PROPERTIES];
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
 
-static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
+static uint32_t blend(uint32_t color,uint32_t base,unsigned alpha) {
+    if(base==WEB_TRANSPARENT)base=0xffffff;
+    uint32_t out=0;
+    for(unsigned shift=0;shift<24;shift+=8) {
+        unsigned a=(color>>shift)&255,b=(base>>shift)&255;
+        out|=((a*alpha+b*(255-alpha)+127)/255)<<shift;
+    }
+    return out;
+}
+static int component(const lxb_css_value_number_percentage_t *v,double scale) {
+    double n;
+    if(v->type==LXB_CSS_VALUE__PERCENTAGE)n=v->u.percentage.num*scale/100.0;
+    else if(v->type==LXB_CSS_VALUE__NUMBER)n=v->u.number.num*(scale==255.0?1.0:scale);
+    else return -1;
+    if(!(n>=0))n=0;
+    if(n>scale)n=scale;
+    return (int)(n+0.5);
+}
+static int rgba(const lxb_css_value_color_t *c,uint32_t *v,unsigned *alpha) {
+    *alpha=255;
     if(!c) return 0;
     switch(c->type) {
     case LXB_CSS_COLOR_HEX:
-        if(c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_3 &&
-           c->u.hex.type!=LXB_CSS_PROPERTY_COLOR_HEX_TYPE_6) return 0;
+        if(c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_4 || c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_8)*alpha=c->u.hex.rgba.a;
         *v=((uint32_t)c->u.hex.rgba.r<<16)|((uint32_t)c->u.hex.rgba.g<<8)|c->u.hex.rgba.b;
         return 1;
+    case LXB_CSS_COLOR_RGB: case LXB_CSS_COLOR_RGBA: {
+        int r=component(&c->u.rgb.r,255),g=component(&c->u.rgb.g,255),b=component(&c->u.rgb.b,255);
+        if(r<0||g<0||b<0)return 0;
+        int a=component(&c->u.rgb.a,1); /* use full precision below */
+        if(a>=0){double value=c->u.rgb.a.type==LXB_CSS_VALUE__PERCENTAGE?c->u.rgb.a.u.percentage.num/100.0:c->u.rgb.a.u.number.num;
+            *alpha=!(value>=0)?0:value>=1?255:(unsigned)(value*255+0.5);}
+        *v=((uint32_t)r<<16)|((uint32_t)g<<8)|(uint32_t)b;return 1;
+    }
     case LXB_CSS_COLOR_TRANSPARENT: *v=WEB_TRANSPARENT; return 1;
     case LXB_CSS_COLOR_BLACK: *v=0x000000; return 1;
     case LXB_CSS_COLOR_WHITE: *v=0xffffff; return 1;
@@ -34,6 +62,7 @@ static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
     default: return 0;
     }
 }
+static int rgb(const lxb_css_value_color_t *c,uint32_t *v) { unsigned alpha;return rgba(c,v,&alpha); }
 static int px(const lxb_css_value_length_percentage_t *v,int *out) {
     if(!v || v->type!=LXB_CSS_VALUE__LENGTH) return 0;
     double n=v->u.length.num;
@@ -65,6 +94,26 @@ static int hexval(unsigned char c) {
     if(c>='a'&&c<='f')return c-'a'+10;
     if(c>='A'&&c<='F')return c-'A'+10;
     return -1;
+}
+static const char *paint_color(const char *s,uint32_t *out) {
+    while(*s==' '||*s=='\t')s++;
+    if(*s!='#')return NULL;
+    s++;unsigned n=0,v=0;int x;
+    while(n<7 && (x=hexval((unsigned char)*s))>=0){v=v*16+(unsigned)x;n++;s++;}
+    if(n==3)v=((v&0xf00)*17u<<8)|((v&0x0f0)*17u<<4)|((v&0x00f)*17u);
+    else if(n!=6)return NULL;
+    *out=v;while(*s==' '||*s=='\t')s++;return s;
+}
+static int gradient_value(const char *s,int *direction,uint32_t *a,uint32_t *b) {
+    if(strncasecmp(s,"linear-gradient(",16))return 0;
+    s+=16;while(*s==' '||*s=='\t')s++;
+    *direction=1;
+    if(!strncasecmp(s,"to right,",9)){*direction=2;s+=9;}
+    else if(!strncasecmp(s,"to bottom,",10))s+=10;
+    s=paint_color(s,a);if(!s||*s++!=',')return 0;
+    s=paint_color(s,b);if(!s||*s++!=')')return 0;
+    while(*s==' '||*s=='\t')s++;
+    return !*s;
 }
 static int generated_string(const char *s,char out[256]) {
     size_t at=0;
@@ -120,6 +169,27 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
             while(*p==' '||*p=='\t')p++;
         }
         if(!*p && n>=1 && n<=12 && rank_set(m,COLUMNS,rank))m->style->box.columns=n;
+    } else if((name->length==10 && !strncasecmp((const char *)name->data,"background",10)) ||
+              (name->length==16 && !strncasecmp((const char *)name->data,"background-image",16))) {
+        int direction;uint32_t a,b;
+        if(gradient_value(p,&direction,&a,&b) && rank_set(m,GRADIENT,rank)) {
+            m->style->box.gradient=direction;m->style->box.gradient_start=a;m->style->box.gradient_end=b;
+        } else if(!strcasecmp(p,"none") && rank_set(m,GRADIENT,rank))m->style->box.gradient=0;
+        else if(name->length==10) {
+            const char *end=paint_color(p,&a);
+            if(end && !*end && rank_set(m,BACKGROUND,rank))m->style->background=a;
+        }
+    } else if(name->length==10 && !strncasecmp((const char *)name->data,"box-shadow",10)) {
+        int x=0,y=0,blur=0;uint32_t color;
+        if(!strcasecmp(p,"none")){if(rank_set(m,SHADOW,rank))m->style->box.shadow=0;}
+        else if(sscanf(p,"%4dpx %4dpx %3dpx %n",&x,&y,&blur,&used)==3 && used &&
+                x>=-128&&x<=128&&y>=-128&&y<=128&&blur>=0&&blur<=64){
+            const char *end=paint_color(p+used,&color);
+            if(end && !*end && rank_set(m,SHADOW,rank)){
+                m->style->box.shadow=1;m->style->box.shadow_x=x;m->style->box.shadow_y=y;
+                m->style->box.shadow_blur=blur;m->style->box.shadow_color=color;
+            }
+        }
     } else if(name->length==13 && !strncasecmp((const char *)name->data,"border-radius",13)) {
         if(sscanf(p,"%3dpx %n",&n,&used)==1 && used && !p[used] && n>=0 && n<=128 && rank_set(m,RADIUS,rank))m->style->box.radius=n;
     } else if(name->length==3 && !strncasecmp((const char *)name->data,"gap",3)) {
@@ -185,6 +255,11 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     case LXB_CSS_PROPERTY_BOX_SIZING:
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
+    case LXB_CSS_PROPERTY_OPACITY:
+        if(d->u.opacity && rank_set(m,OPACITY,rank)) {
+            double a=d->u.opacity->type==LXB_CSS_VALUE__PERCENTAGE?d->u.opacity->u.percentage.num/100.0:d->u.opacity->u.number.num;
+            m->opacity=!(a>=0)?0:a>=1?255:(int)(a*255+0.5);
+        } return 1;
     case LXB_CSS_PROPERTY_FLEX_GROW:
         if(d->u.flex_grow && d->u.flex_grow->number.num>=0 && d->u.flex_grow->number.num<=100 && rank_set(m,GROW,rank))
             b->grow=(int)(d->u.flex_grow->number.num*100);
@@ -248,12 +323,17 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         uint64_t rank=1+((uint64_t)d->important<<33)+((uint64_t)inl<<32)+(spec&0x07ffffffu);
         if(box_property(m,d,rank)) continue;
         unsigned k;
-        uint32_t v=0;
+        uint32_t v=0;unsigned alpha=255;
         switch(d->type) {
         case LXB_CSS_PROPERTY_COLOR:
-            k=COLOR; if(!rgb(d->u.color,&v) || v==WEB_TRANSPARENT) continue; break;
+            k=COLOR; if(!rgba(d->u.color,&v,&alpha)) continue;
+            if(v==WEB_TRANSPARENT)v=m->inherited_background==WEB_TRANSPARENT?0xffffff:m->inherited_background;
+            else v=blend(v,m->inherited_background,alpha);
+            break;
         case LXB_CSS_PROPERTY_BACKGROUND_COLOR:
-            k=BACKGROUND; if(!rgb(d->u.background_color,&v)) continue; break;
+            k=BACKGROUND; if(!rgba(d->u.background_color,&v,&alpha)) continue;
+            if(v!=WEB_TRANSPARENT){if(!alpha)v=WEB_TRANSPARENT;else v=blend(v,m->inherited_background,alpha);}
+            break;
         case LXB_CSS_PROPERTY_DISPLAY:
             k=DISPLAY;
             if(!d->u.display) continue;
@@ -366,7 +446,7 @@ static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css
 void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
     out[0]=0;
     if(!c->selectors)return;
-    match_t m={.style=style,.inherited_scale=style->scale,.generated=out};
+    match_t m={.style=style,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
     for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
         lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
         lxb_css_rule_style_t *rule=c->pseudo_rules[i];
@@ -420,7 +500,7 @@ done:
     free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
-    match_t m={.style=style,.inherited_scale=style->scale};
+    match_t m={.style=style,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255};
     if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++,c->checks++) {
         m.declarations=c->rules[i]->declarations;
         lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
@@ -428,7 +508,7 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     size_t len=0;
     const lxb_char_t *raw=lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
                                     (const lxb_char_t *)"style",5,&len);
-    if(!raw || !len || len>2048 || c->inline_count>=512) return;
+    if(!raw || !len || len>2048 || c->inline_count>=512) goto finish;
     c->inline_count++;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_memory_t *memory=lxb_css_memory_create();
@@ -441,4 +521,9 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
+finish:
+    if(m.opacity<255) {
+        style->color=blend(style->color,m.inherited_background,(unsigned)m.opacity);
+        if(style->background!=WEB_TRANSPARENT)style->background=blend(style->background,m.inherited_background,(unsigned)m.opacity);
+    }
 }

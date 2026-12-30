@@ -380,7 +380,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.box.position || inner.box.radius || inner.box.mode || inner.box.width || inner.box.height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
+        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;

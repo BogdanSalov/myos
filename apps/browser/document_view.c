@@ -28,6 +28,25 @@ void browser_view_set(browser_view_t *v,browser_tab_t *tab) {
     if(v->tab!=tab) browser_forms_clear(v);
     v->tab=tab; browser_forms_sync(v); browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
 }
+static uint32_t mix(uint32_t a,uint32_t b,unsigned part,unsigned total) {
+    uint32_t out=0;
+    for(unsigned s=0;s<24;s+=8)out|=((((a>>s)&255)*(total-part)+((b>>s)&255)*part)/total)<<s;
+    return out;
+}
+static void gradient(gui_renderer_t *r,gui_rect_t box,int radius,const web_box_rect_t *style) {
+    int horizontal=style->gradient==2;
+    int extent=horizontal?box.w:box.h;
+    if(extent<=0)return;
+    int steps=extent<32?extent:32;
+    gui_rect_t saved=r->clip;
+    for(int i=0;i<steps;i++) {
+        int a=extent*i/steps,b=extent*(i+1)/steps;
+        gui_rect_t band=horizontal?(gui_rect_t){box.x+a,box.y,b-a,box.h}:(gui_rect_t){box.x,box.y+a,box.w,b-a};
+        r->clip=gui_render_intersect(saved,band);
+        gui_render_rounded_fill(r,box,radius,mix(style->gradient_start,style->gradient_end,(unsigned)i,(unsigned)(steps>1?steps-1:1)));
+    }
+    r->clip=saved;
+}
 static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned state) {
     (void)state;
     browser_view_t *v=(browser_view_t *)widget;
@@ -46,6 +65,22 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         gui_rect_t box={content.x+v->x,content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset),v->w,v->h};
         if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
         int border=v->border;
+        if(v->shadow) {
+            int blur=v->shadow_blur,steps=blur?4:1;
+            for(int i=steps;i>0;i--) {
+                int expand=blur*i/steps;
+                gui_rect_t sh={box.x+v->shadow_x-expand,box.y+v->shadow_y-expand,box.w+2*expand,box.h+2*expand};
+                gui_render_rounded_fill(r,sh,v->radius+expand,mix(t->page.background,v->shadow_color,(unsigned)(steps-i+1),(unsigned)(steps+1)));
+            }
+        }
+        if(v->gradient) {
+            if(border>0 && v->border_color!=WEB_TRANSPARENT) {
+                gui_render_rounded_fill(r,box,v->radius,v->border_color);
+                gui_rect_t inside={box.x+border,box.y+border,box.w-2*border,box.h-2*border};
+                gradient(r,inside,v->radius>border?v->radius-border:0,v);
+            } else gradient(r,box,v->radius,v);
+            continue;
+        }
         if(v->radius>0 && v->background!=WEB_TRANSPARENT && border>0 && v->border_color!=WEB_TRANSPARENT) {
             gui_render_rounded_fill(r,box,v->radius,v->border_color);
             gui_render_rounded_fill(r,(gui_rect_t){box.x+border,box.y+border,box.w-2*border,box.h-2*border},v->radius>border?v->radius-border:0,v->background);

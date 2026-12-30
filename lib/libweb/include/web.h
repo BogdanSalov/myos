@@ -64,6 +64,8 @@ typedef struct {
     int grow,shrink,shrink_set,justify,cross;
     int position,offset[4]; unsigned offsets;
     int radius;
+    int gradient,shadow,shadow_x,shadow_y,shadow_blur;
+    uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
     int max_width,max_width_percent,has_max_width;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
@@ -137,7 +139,10 @@ int web_form_set(web_page_t *,unsigned id,const char *value,int checked);
 char *web_form_submit(web_page_t *,unsigned id,char *error,size_t error_size);
 
 typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; } web_line_t;
-typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; } web_box_rect_t;
+typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin;
+    int gradient,shadow,shadow_x,shadow_y,shadow_blur;
+    uint32_t gradient_start,gradient_end,shadow_color;
+} web_box_rect_t;
 typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
