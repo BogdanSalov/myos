@@ -32,7 +32,7 @@ static void document_free(web_document_t *d) {
 void web_page_free(web_page_t *p) {
     if(!p) return;
     for(size_t i=0;i<p->count;i++) {
-        free(p->blocks[i].text); free(p->blocks[i].href); free(p->blocks[i].src);
+        free(p->blocks[i].text); free(p->blocks[i].href); free(p->blocks[i].src); free(p->blocks[i].anchor);
         gd_rgba_free(&p->blocks[i].pixels);
     }
     free(p->blocks); free(p->title); gd_rgba_free(&p->image); document_free(p->document); memset(p,0,sizeof(*p));
@@ -273,6 +273,21 @@ static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     }
     p->space=0;
 }
+static void anchor(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
+    size_t len=0;
+    const char *id=attr(n,"id",&len);
+    if(!len && n->local_name==LXB_TAG_A)id=attr(n,"name",&len);
+    if(!id || !len || len>WEB_URL_MAX || memchr(id,0,len))return;
+    flush(p);
+    int pending=p->pending_break;
+    web_block_t *b=append(p,"",0,style);
+    p->pending_break=pending;
+    if(!b)return;
+    b->anchor=strndup(id,len);
+    if(!b->anchor){p->failed=1;return;}
+    b->box_kind=3;
+    b->break_before=0;
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -297,6 +312,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         }
         web_cascade_apply(&p->cascade,n,&inner);
         if(inner.display==WEB_DISPLAY_NONE) { free(href); continue; }
+        anchor(p,n,inner);
         if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
         else if(inner.display==WEB_DISPLAY_FLEX) {
             if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;

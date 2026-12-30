@@ -70,7 +70,7 @@ typedef struct {
     const char *value,*label,*placeholder;
 } web_form_info_t;
 typedef struct {
-    char *text, *href;
+    char *text, *href, *anchor;
     uint32_t color;
     int scale;
     uint32_t background;
@@ -78,7 +78,7 @@ typedef struct {
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;
-    unsigned box_kind; /* 0 content, 1 opening box, 2 closing box */
+    unsigned box_kind; /* 0 content, 1 opening box, 2 closing box, 3 anchor */
     size_t box_end;
     web_box_style_t box;
     unsigned control; /* 1-based document-owned form control ID */
@@ -133,6 +133,8 @@ typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
+/* Resolve a URL fragment to a document Y coordinate; -1 if missing. */
+int web_layout_anchor(const web_page_t *,const web_layout_t *,const char *fragment);
 
 #ifdef __cplusplus
 }

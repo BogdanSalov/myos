@@ -95,6 +95,10 @@ static int rendering(void) {
     return 0;
 }
 
+static size_t text_block(const web_page_t *p,const char *s) {
+    for(size_t i=0;i<p->count;i++)if(strstr(p->blocks[i].text,s))return i;
+    return SIZE_MAX;
+}
 static int dynamic_dom(void) {
     char html[]="<title>Script test</title><p id='target'>Original</p>"
         "<script>const p=document.getElementById('target');"
@@ -105,7 +109,7 @@ static int dynamic_dom(void) {
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
     web_page_t page={0};
     CHECK(!web_parse(&r,&page));
-    CHECK(page.document && page.count && strstr(page.blocks[0].text,"Original"));
+    CHECK(page.document && text_block(&page,"Original")!=SIZE_MAX);
     web_page_free(&page);
     CHECK(!web_parse_scripted(&r,NULL,NULL,&page));
     CHECK(page.document && !page.script_errors);
@@ -141,15 +145,15 @@ static int event_loop(void) {
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
     web_page_t p={0};
     CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
-    CHECK(p.count && strstr(p.blocks[0].text,"Ready"));
-    CHECK(web_page_click(&p,0)==1);
+    size_t ready=text_block(&p,"Ready");CHECK(ready!=SIZE_MAX);
+    CHECK(web_page_click(&p,ready)==1);
     CHECK(web_page_tick(&p,NULL)>0);
-    CHECK(strstr(p.blocks[0].text,"Clicked") || strstr(p.blocks[0].text,"Timer"));
-    for(unsigned i=0;i<20 && !strstr(p.blocks[0].text,"Timer");i++) {
+    CHECK((text_block(&p,"Clicked")!=SIZE_MAX) || (text_block(&p,"Timer")!=SIZE_MAX));
+    for(unsigned i=0;i<20 && !(text_block(&p,"Timer")!=SIZE_MAX);i++) {
         struct timespec delay={0,20000000}; nanosleep(&delay,NULL);
         CHECK(web_page_tick(&p,NULL)>=0);
     }
-    CHECK(strstr(p.blocks[0].text,"Timer"));
+    CHECK((text_block(&p,"Timer")!=SIZE_MAX));
     web_page_free(&p);
     return 0;
 }
@@ -217,6 +221,25 @@ static int embedded_and_large_css(void) {
         if(!strcmp(b->text,"Invalid"))invalid=!b->pixels.rgba;
     }
     CHECK(scaled && embedded && invalid && p.resources_failed==1);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int anchors(void) {
+    char html[]="<p>First</p><h2 id='Розділ'>Heading</h2>"
+        "<a name='legacy'></a><p>Last</p><a href='#Розділ'>Back</a>";
+    web_response_t r={.body=html,.url="https://example.com/wiki/Test",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));CHECK(!web_layout(&p,200,measure,NULL,&l));
+    int heading=-1,last=-1;
+    for(size_t i=0;i<l.count;i++){
+        const web_line_t *f=&l.lines[i];const char *s=p.blocks[f->block].text;
+        if(!strcmp(s,"Heading"))heading=f->y;
+        if(!strcmp(s,"Last"))last=f->y;
+    }
+    CHECK(heading>0 && last>heading);
+    CHECK(web_layout_anchor(&p,&l,"#Розділ")==heading);
+    CHECK(web_layout_anchor(&p,&l,"#%D0%A0%D0%BE%D0%B7%D0%B4%D1%96%D0%BB")==heading);
+    CHECK(web_layout_anchor(&p,&l,"#legacy")==last);
+    CHECK(web_layout_anchor(&p,&l,"#missing")==-1 && web_layout_anchor(&p,&l,"#")==0);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
 static int forms(void) {
@@ -325,6 +348,7 @@ int main(void) {
     CHECK(!boxes());
     CHECK(!sizing_alignment());
     CHECK(!embedded_and_large_css());
+    CHECK(!anchors());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");

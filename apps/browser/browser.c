@@ -129,8 +129,32 @@ static void close_tab(void) {
     tabs.selected=active; gui_widget_invalidate(&tabs.widget); show_tab();
 }
 
+static void jump_fragment(const char *location) {
+    const char *hash=location?strchr(location,'#'):NULL;
+    if(!hash)return;
+    int y=web_layout_anchor(&tab()->page,&tab()->layout,hash);
+    if(y>=0)browser_view_scroll(&view,(int64_t)y-tab()->offset);
+}
+static int same_document(const char *a,const char *b) {
+    if(!a || !b)return 0;
+    size_t na=strcspn(a,"#"),nb=strcspn(b,"#");
+    return na==nb && !memcmp(a,b,na);
+}
 static void start(const char *location, int local, int index) {
     if(job.active) { status("A request is already running"); return; }
+    browser_tab_t *t=tab();
+    const history_entry_t *current=tab_location(t);
+    if(!local && current && !current->local && (strchr(location,'#') || strchr(current->location,'#')) &&
+       (index<0 || index!=t->current) && same_document(current->location,location)) {
+        /* History entries may be freed by tab_commit; copy before changing it. */
+        char *copy=strdup(location);
+        if(!copy){status("Out of memory");return;}
+        if(tab_commit(t,copy,0,index)){free(copy);status("Out of memory");return;}
+        gui_text_field_set_text(&address,copy);
+        if(strchr(copy,'#'))jump_fragment(copy);
+        else browser_view_scroll(&view,-(int64_t)t->offset);
+        free(copy);sync_buttons();return;
+    }
     if(job_start(&job,tab(),location,local,index,scripting)) { status("Cannot start loader"); return; }
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
@@ -171,8 +195,10 @@ static void finish(void) {
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
         else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
     }
+    int jump=job.success && !__atomic_load_n(&job.cancel,__ATOMIC_ACQUIRE) && t==tab() && t->offset==0;
     job_clear(&job);
     gui_widget_invalidate(&tabs.widget); show_tab();
+    if(jump) { const history_entry_t *entry=tab_location(t); if(entry && !entry->local)jump_fragment(entry->location); }
 }
 static void navigate_link(const char *url) { start(url,0,-1); }
 static void copy_document(void) {

@@ -169,6 +169,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
     int rc=0;
     for(size_t b=start;b<stop;b++) {
         const web_block_t *block=&p->blocks[b];
+        if(block->box_kind==3) continue;
         if(block->break_before) end_line(&f,block->break_before);
         if(block->box_kind==1 && block->box_end>b && block->box_end<stop) {
             end_line(&f,0);
@@ -296,4 +297,37 @@ int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure
 }
 int web_layout(const web_page_t *p,int width,web_measure_t measure,void *ctx,web_layout_t *out) {
     return web_layout_zoom(p,width,1,measure,ctx,out);
+}
+
+static int hex_digit(unsigned char c) {
+    if(c>='0' && c<='9')return c-'0';
+    if(c>='a' && c<='f')return c-'a'+10;
+    if(c>='A' && c<='F')return c-'A'+10;
+    return -1;
+}
+int web_layout_anchor(const web_page_t *page,const web_layout_t *layout,const char *fragment) {
+    if(!page || !layout || !fragment)return -1;
+    if(*fragment=='#')fragment++;
+    if(!*fragment)return 0;
+    char id[WEB_URL_MAX+1];
+    size_t n=0;
+    for(size_t i=0;fragment[i];i++) {
+        unsigned char c=(unsigned char)fragment[i];
+        if(n==WEB_URL_MAX)return -1;
+        if(c=='%' && fragment[i+1] && fragment[i+2]) {
+            int a=hex_digit(fragment[i+1]),b=hex_digit(fragment[i+2]);
+            if(a>=0 && b>=0){c=(unsigned char)((a<<4)|b);i+=2;}
+        }
+        if(!c)return -1;
+        id[n++]=(char)c;
+    }
+    id[n]=0;
+    for(size_t i=0;i<page->count;i++) {
+        const char *key=page->blocks[i].anchor;
+        if(!key || strcmp(key,id))continue;
+        for(size_t j=0;j<layout->count;j++)
+            if(layout->lines[j].block>i)return layout->lines[j].y;
+        return layout->height;
+    }
+    return -1;
 }
