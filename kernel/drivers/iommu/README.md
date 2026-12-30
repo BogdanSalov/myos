@@ -96,3 +96,15 @@ The direct and translated hwdev backends both retain VMO pins and device
 ownership if PCI DMA shutdown cannot be confirmed. The domain-aware coherent
 free path verifies every IOVA-to-physical page against the CPU buffer before
 unmapping; an invalid CPU pointer or mismatched DMA handle is rejected.
+
+## Intel queued invalidation
+
+In translated mode compatible VT-d units prefer a 4 KiB legacy 128-bit
+invalidation queue with coherent completion memory. Context/IOTLB invalidation
+requests are followed by a fenced status-write wait; timeout or queue-error
+status prevents reuse of exposed mappings. Register-based invalidation remains
+available when a queue cannot be allocated or was never published. A published
+queue with uncertain state is not freed or replaced by register commands.
+This is the prerequisite for interrupt-entry-cache invalidation; interrupt
+remapping itself remains disabled. Register/descriptor layout follows Intel
+VT-d Architecture Specification, sections 6.5 and 11.4.

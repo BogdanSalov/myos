@@ -1,9 +1,7 @@
-/* Intel VT-d legacy hardware pass-through bootstrap.
- * The identical context table is shared by all buses because no requester
- * receives a different policy. Neither interrupt remapping nor DMA isolation
- * is enabled. Tables are permanent once exposed to the hardware.
- */
+/* Intel VT-d legacy translation and queued invalidation. Interrupt
+ * remapping is not enabled; published tables remain owned by the kernel. */
 #include <drivers/iommu.h>
+#include <drivers/dma_mem.h>
 #include <arch/x86_64/clock.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
@@ -20,6 +18,12 @@
 #define VTD_PMEN      0x64
 #define VTD_FSTS      0x34
 #define VTD_FECTL     0x38
+#define VTD_IQH       0x80
+#define VTD_IQT       0x88
+#define VTD_IQA       0x90
+#define VTD_QIE       (1u << 26)
+#define VTD_QI_ERRORS ((1u << 4) | (1u << 5) | (1u << 6))
+#define QI_BYTES      PAGE_SIZE
 #define VTD_TE        (1u << 31)
 #define VTD_SRTP      (1u << 30)
 #define VTD_WBF       (1u << 27)
@@ -73,10 +77,110 @@ typedef struct {
     uint32_t cmd;
     int active, translated;
     unsigned fault_cursor;
+    uint64_t *qi;
+    volatile uint32_t *completion;
+    dma_addr_t qi_pa, completion_pa;
+    unsigned qi_tail, qi_sequence;
+    int qi_active, qi_failed;
 } vtd_unit_t;
 static vtd_unit_t vtd[IOMMU_MAX_UNITS];
 
+/* 128-bit legacy queue, single serialized producer. Do not use MMIO
+ * invalidation registers after QIE is enabled. The wait descriptor provides
+ * completion of all preceding descriptors, not merely queue consumption. */
+static int qi_push(vtd_unit_t *v, uint64_t lo, uint64_t hi) {
+    unsigned next = (v->qi_tail + 16) % QI_BYTES;
+    uint64_t head = rd64(v->regs, VTD_IQH);
+    if(head >= QI_BYTES || (head & 15) || next == head)
+        return -EIO;
+    v->qi[v->qi_tail / 8] = lo;
+    v->qi[v->qi_tail / 8 + 1] = hi;
+    v->qi_tail = next;
+    return 0;
+}
+
+static int qi_wait(vtd_unit_t *v) {
+    if(v->qi_failed) return -EIO;
+    uint32_t seq = ++v->qi_sequence;
+    if(!seq) seq = ++v->qi_sequence;
+    *v->completion = 0;
+    if(qi_push(v, ((uint64_t)seq << 32) | (1ULL << 5) | (1ULL << 6) | 5,
+               v->completion_pa))
+        goto failed;
+    dma_wmb();
+    wr64(v->regs, VTD_IQT, v->qi_tail);
+    uint64_t start = clock_ns();
+    for(unsigned i=0; i<1000000; i++) {
+        if(rd32(v->regs, VTD_FSTS) & VTD_QI_ERRORS) break;
+        if(*v->completion == seq) {
+            dma_rmb();
+            if(!(rd32(v->regs, VTD_FSTS) & VTD_QI_ERRORS))
+                return 0;
+            break;
+        }
+        if(clock_ns()-start >= 100*NSEC_PER_MSEC) break;
+        asm volatile("pause");
+    }
+failed:
+    v->qi_failed = 1;
+    printk(KERN_ERR "iommu: VT-d queued invalidation failed, FSTS=0x%x\n",
+           rd32(v->regs,VTD_FSTS));
+    return -EIO;
+}
+
+static int qi_flush(vtd_unit_t *v, unsigned did, int global) {
+    if(v->qi_failed) return -EIO;
+    if(global && qi_push(v, 1 | (1ULL << 4), 0)) goto failed;
+    uint64_t desc = 2 | ((global ? 1ULL : 2ULL) << 4);
+    if(!global) desc |= (uint64_t)did << 16;
+    if(v->cap & (1ULL << 55)) desc |= 1ULL << 7;
+    if(v->cap & (1ULL << 54)) desc |= 1ULL << 6;
+    if(qi_push(v, desc, 0)) goto failed;
+    return qi_wait(v);
+failed:
+    v->qi_failed = 1;
+    return -EIO;
+}
+
+static int qi_start(vtd_unit_t *v) {
+    /* QI and completion memory must be coherent and physically reachable. */
+    v->qi = dma_alloc_coherent(QI_BYTES, 0xffffffffULL, &v->qi_pa);
+    v->completion = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &v->completion_pa);
+    if(!v->qi || !v->completion) {
+        dma_free_coherent(v->qi,QI_BYTES);
+        dma_free_coherent((void *)v->completion,PAGE_SIZE);
+        v->qi = NULL;
+        v->completion = NULL;
+        return -ENOMEM; /* safe to stay on register invalidation */
+    }
+    if(rd32(v->regs,VTD_FSTS) & VTD_QI_ERRORS) {
+        dma_free_coherent(v->qi,QI_BYTES);
+        dma_free_coherent((void *)v->completion,PAGE_SIZE);
+        v->qi = NULL;
+        v->completion = NULL;
+        return -EIO; /* stale firmware error: no queue publication */
+    }
+    wr64(v->regs,VTD_IQT,0);
+    dma_wmb();
+    wr64(v->regs,VTD_IQA,v->qi_pa); /* QS=0: 4 KiB, DW=0: 128-bit */
+    v->cmd |= VTD_QIE;
+    wr32(v->regs,VTD_GCMD,v->cmd);
+    if(wait32(v->regs,VTD_GSTS,VTD_QIE,VTD_QIE) ||
+       rd64(v->regs,VTD_IQH) != 0) {
+        v->qi_failed = 1;
+        return -EIO; /* published memory must stay pinned */
+    }
+    v->qi_active = 1;
+    return qi_flush(v,0,1);
+}
+
+int iommu_vtd_qi_status(unsigned index) {
+    if(index >= IOMMU_MAX_UNITS) return 0;
+    return vtd[index].qi_failed ? -1 : vtd[index].qi_active;
+}
 static int flush(vtd_unit_t *v, unsigned did, int global) {
+    if(v->qi_failed) return -EIO;
+    if(v->qi_active) return qi_flush(v,did,global);
     volatile uint8_t *r = v->regs;
     asm volatile("mfence" ::: "memory");
     if(v->cap & (1ULL << 4)) {
@@ -107,7 +211,7 @@ static int flush(vtd_unit_t *v, unsigned did, int global) {
  * changing its context. A failed flush leaves the context and root pinned. */
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change) {
     vtd_unit_t *v = &vtd[index];
-    if(!v->active || !v->translated)
+    if(!v->active || !v->translated || v->qi_failed)
         return -ENOSYS;
     if(change) {
         volatile uint64_t *e = v->contexts + (unsigned)rid * 2;
@@ -142,7 +246,7 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     unsigned sagaw = (u->cap >> 8) & 31, aw = 0;
     unsigned iotlb = ((u->ecap >> 8) & 0x3ff) * 16;
     /* Require coherent table walks, legacy pass-through and register IOTLB
-     * inside the mapped page. No queued invalidations or scalable mode. */
+     * inside the mapped page for bootstrap. Scalable mode is not supported. */
     if((translated && (!(sagaw & 4) || ((u->cap >> 16) & 63) < 47 ||
                        (u->cap & (3ULL << 54)) != (3ULL << 54))) ||
        !sagaw || !(u->ecap & 1) || !(u->ecap & (1ULL << 6)) ||
@@ -210,6 +314,19 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     vtd[index] = (vtd_unit_t){.regs = r, .contexts = ctx, .cap = u->cap,
         .aw = aw, .iotlb = iotlb, .cmd = cmd | VTD_TE,
         .active = 1, .translated = translated};
+    if(translated && (u->ecap & (1ULL << 1))) {
+        int err = qi_start(&vtd[index]);
+        if(err && vtd[index].qi_failed) {
+            /* Keep pass-through contexts intact, reject translated attachment.
+             * Do not switch back to register commands on uncertain QIE. */
+            vtd[index].translated = 0;
+            u->state = IOMMU_FAILED;
+            printk(KERN_ERR "iommu: VT-d queue setup failed; pass-through retained\n");
+            return;
+        }
+        if(!err) printk(KERN_INFO "iommu: VT-d queued invalidation enabled unit=%u\n",index);
+        else printk(KERN_WARNING "iommu: VT-d using register invalidation unit=%u\n",index);
+    }
     u->state = IOMMU_PASSTHROUGH;
     return;
 

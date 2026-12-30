@@ -13,6 +13,11 @@ void iommu_inspect(info_buf_t *b) {
         prop_number(&p,"state",u->state);
         prop_hex(&p,"register base",u->base);
         prop_hex(&p,"segment",u->segment);
+        if(u->kind==IOMMU_INTEL) {
+            int qi=iommu_vtd_qi_status(i);
+            prop_flag(&p,"queued invalidation",qi>0);
+            prop_flag(&p,"queue failed",qi<0);
+        }
         prop_flag(&p,"translation available",iommu_translation_unit_available(i));
         iommu_stats_t s;
         if(iommu_stats(i,&s)) continue;
