@@ -15,7 +15,9 @@ typedef struct {
 } web_style_t;
 
 #define WEB_SHEET_MAX 8
-#define WEB_RULE_MAX 128
+#define WEB_RULE_MAX 2048
+#define WEB_CSS_BYTES_MAX (512u * 1024u)
+#define WEB_CSS_CHECK_MAX 2000000u
 typedef struct {
     lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
     lxb_css_rule_style_t *rules[WEB_RULE_MAX];

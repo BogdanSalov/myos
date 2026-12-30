@@ -10,9 +10,9 @@ extern "C" {
 #define WEB_URL_MAX 4095
 #define WEB_BODY_MAX (8u * 1024u * 1024u)
 #define WEB_RESOURCE_BODY_MAX (2u * 1024u * 1024u)
-#define WEB_TEXT_MAX (256u * 1024u)
-#define WEB_BLOCK_MAX 4096u
-#define WEB_LINE_MAX 8192u
+#define WEB_TEXT_MAX (512u * 1024u)
+#define WEB_BLOCK_MAX 8192u
+#define WEB_LINE_MAX 16384u
 #define WEB_TRANSPARENT UINT32_MAX
 #define WEB_RESOURCE_MAX 32u
 #define WEB_FORM_MAX 128u

@@ -199,6 +199,26 @@ static int sizing_alignment(void) {
     CHECK(l.boxes[0].w==80 && l.boxes[0].x==0);
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int embedded_and_large_css(void) {
+    char html[]="<style>div{max-width:10rem} p{font-size:2rem}</style>"
+        "<div><p>Scaled</p></div>"
+        "<img alt='Embedded' src='data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA=='>"
+        "<img alt='Invalid' src='data:image/png;base64,!!!!'>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    CHECK(l.box_count && l.boxes[0].w==160);
+    int scaled=0,embedded=0,invalid=0;
+    for(size_t i=0;i<p.count;i++){
+        web_block_t *b=&p.blocks[i];
+        if(!strcmp(b->text,"Scaled"))scaled=b->scale==3;
+        if(!strcmp(b->text,"Embedded"))embedded=b->pixels.rgba && !b->href && b->pixels.width==1;
+        if(!strcmp(b->text,"Invalid"))invalid=!b->pixels.rgba;
+    }
+    CHECK(scaled && embedded && invalid && p.resources_failed==1);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -304,6 +324,7 @@ int main(void) {
     CHECK(!event_loop());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
+    CHECK(!embedded_and_large_css());
     CHECK(!forms());
     web_shutdown();
     puts("webtest: OK");

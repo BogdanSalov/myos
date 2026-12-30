@@ -8,6 +8,7 @@
 enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, PROPERTIES };
 typedef struct {
     web_style_t *style;
+    int inherited_scale;
     uint64_t rank[PROPERTIES];
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
@@ -31,9 +32,14 @@ static int rgb(const lxb_css_value_color_t *c,uint32_t *v) {
     }
 }
 static int px(const lxb_css_value_length_percentage_t *v,int *out) {
-    if(!v || v->type!=LXB_CSS_VALUE__LENGTH ||
-       v->u.length.unit!=(lxb_css_unit_t)LXB_CSS_UNIT_PX) return 0;
+    if(!v || v->type!=LXB_CSS_VALUE__LENGTH) return 0;
     double n=v->u.length.num;
+    switch(v->u.length.unit) {
+    case LXB_CSS_UNIT_PX: break;
+    case LXB_CSS_UNIT_EM: case LXB_CSS_UNIT_REM: n*=16; break; /* initial font size approximation */
+    case LXB_CSS_UNIT_PT: n*=96.0/72.0; break;
+    default: return 0;
+    }
     if(!(n>=0 && n<=4096)) return 0;
     *out=(int)n; return 1;
 }
@@ -183,9 +189,19 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
-            if(!s || s->type!=LXB_CSS_VALUE__LENGTH || s->length.type!=LXB_CSS_VALUE__LENGTH ||
-               s->length.u.length.unit!=(lxb_css_unit_t)LXB_CSS_UNIT_PX) continue;
-            double px=s->length.u.length.num;
+            if(!s || (s->type!=LXB_CSS_VALUE__LENGTH && s->type!=LXB_CSS_VALUE__PERCENTAGE)) continue;
+            double px=0;
+            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=16.0*m->inherited_scale*s->length.u.percentage.num/100.0;
+            else if(s->length.type==LXB_CSS_VALUE__LENGTH) {
+                px=s->length.u.length.num;
+                switch(s->length.u.length.unit) {
+                case LXB_CSS_UNIT_PX: break;
+                case LXB_CSS_UNIT_EM: px*=16.0*m->inherited_scale; break;
+                case LXB_CSS_UNIT_REM: px*=16.0; break;
+                case LXB_CSS_UNIT_PT: px*=96.0/72.0; break;
+                default: continue;
+                }
+            } else continue;
             if(!(px>=1 && px<=96)) continue;
             /* Existing GUI text API measures in 12px scale units. */
             v=px<18?1:px<30?2:3;
@@ -237,7 +253,7 @@ void web_cascade_free(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
 }
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
-    if(!c->selectors || !length || length>65536 || c->sheet_count==WEB_SHEET_MAX ||
+    if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
        c->rule_count==WEB_RULE_MAX) return;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_stylesheet_t *sheet=NULL;
@@ -258,8 +274,8 @@ done:
     if(sheet) lxb_css_stylesheet_destroy(sheet,true);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
-    match_t m={.style=style};
-    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<250000;i++,c->checks++) {
+    match_t m={.style=style,.inherited_scale=style->scale};
+    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++,c->checks++) {
         m.declarations=c->rules[i]->declarations;
         lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
     }
