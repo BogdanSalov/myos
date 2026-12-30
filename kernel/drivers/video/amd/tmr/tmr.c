@@ -1,8 +1,8 @@
 #include "amd_internal.h"
 
 /* Reserve only from a verified, initialized VRAM free pool. The pool uses
- * offsets from the GMC framebuffer base. The current bootstrap does not
- * grant ownership to any VRAM range; hence reserve refuses by default. */
+ * offsets from the GMC framebuffer base. Native or explicit-grant policy
+ * has reserved exactly one candidate; PSP acceptance is separate. */
 int amd_tmr_reserve(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || g->gart.frozen || g->tmr.reserved ||
        !g->tmr_owner_verified || !g->vram.available || !g->gmc.valid || !g->vram.capacity)
@@ -35,11 +35,13 @@ void amd_tmr_release(amd_gpu_t *g) {
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *g) {
     if(!g || g->hw_unsafe || !g->tmr.reserved || g->tmr.setup_attempted ||
        !g->psp_hw.ring_active || !g->psp_queue.cpu || g->psp_queue.inflight ||
-       g->psp_command_result!=AMD_HW_READY || !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
+       !g->tmr_owner_verified)return AMD_HW_UNAVAILABLE;
     amd_tmr_t *t=&g->tmr;
     /* A returned firmware attestation address is not ownership evidence.
      * Never configure a TMR that would cover that database's first page. */
-    uint64_t db=g->psp_response.attestation_va;
+    uint64_t db=g->psp_queue.completed &&
+        g->psp_queue.last_command==AMD_PSP_CMD_QUERY_ATTESTATION && !g->psp_queue.last_status ?
+        g->psp_response.attestation_va:0;
     if(db && db>=t->va && db-t->va<t->bytes)return AMD_HW_BUSY;
     if(amd_psp_encode_tmr((uint8_t*)g->psp_queue.cpu+4096,AMD_PSP_CMD_BYTES,
                           t->va,t->pa,t->bytes)<0)return AMD_HW_UNAVAILABLE;

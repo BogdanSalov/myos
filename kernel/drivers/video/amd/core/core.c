@@ -180,8 +180,10 @@ void amd_gpu_firmware_init(void) {
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
                     if((psp_load || tmr_setup) && (!gfx_load || gpu->gfx_firmware.ready)) {
-                        gpu->tmr_result=amd_tmr_claim(gpu,get_boot_info())==0 &&
-                            amd_tmr_reserve(gpu)==0 ? AMD_HW_READY:AMD_HW_UNAVAILABLE;
+                        const boot_info_t *boot=get_boot_info();
+                        int claim=boot && boot->gpu_tmr.valid ? amd_tmr_claim(gpu,boot) :
+                            amd_tmr_claim_native(gpu,boot);
+                        gpu->tmr_result=claim==0 && amd_tmr_reserve(gpu)==0 ? AMD_HW_READY:AMD_HW_UNAVAILABLE;
                         printk(KERN_INFO "amdgpu: TMR ownership: %s, reservation: %s\n",
                             amd_tmr_owner_name(gpu->tmr_owner_status),amd_hw_status_name(gpu->tmr_result));
                     }
@@ -207,9 +209,11 @@ void amd_gpu_firmware_init(void) {
                             printk(KERN_INFO "amdgpu: PSP GPCOM ring initialization: %s (no command submitted)\n",
                                    amd_hw_status_name(gpu->psp_hw.ring_result));
                             if(gpu->psp_hw.ring_result == AMD_HW_READY && (psp_query || psp_load || tmr_setup)) {
-                                gpu->psp_command_result=amd_psp_query(gpu);
-                                if((psp_load || tmr_setup) && gpu->psp_command_result==AMD_HW_READY) {
+                                if(psp_query)gpu->psp_command_result=amd_psp_query(gpu);
+                                if(psp_load || tmr_setup) {
                                     gpu->tmr_result=amd_tmr_setup(gpu);
+                                    printk(KERN_INFO "amdgpu: PSP SETUP_TMR: %s, status=0x%x\n",
+                                           amd_hw_status_name(gpu->tmr_result),gpu->psp_queue.last_status);
                                     if(psp_load && gpu->tmr_result==AMD_HW_READY)
                                         gpu->sdma_load_result=amd_psp_load_sdma(gpu);
                                     if(gfx_load && gpu->tmr_result==AMD_HW_READY) {

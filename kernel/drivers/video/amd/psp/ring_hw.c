@@ -44,7 +44,8 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
         attempted=i+1;
         if(write_checked(g,regs[i],vals[i])<0)goto rollback;
     }
-    if(read(g,AMD_PSP_MSG_RPTR,&actual)<0 || actual ||
+    if((((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)) &&
+        (read(g,AMD_PSP_MSG_RPTR,&actual)<0 || actual)) ||
        read(g,AMD_PSP_MSG_WPTR,&actual)<0 || actual ||
        read(g,AMD_PSP_MSG_CMD,&actual)<0 || (actual&0x8000ffffU)!=0x80000000U)
         goto uncertain;
@@ -61,7 +62,8 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
         if(actual&0x80000000U){
             if(actual&0xffffU)goto uncertain;
             if(read(g,AMD_PSP_MSG_WPTR,&actual)<0 || actual ||
-               read(g,AMD_PSP_MSG_RPTR,&actual)<0 || actual)goto uncertain;
+               (((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)) &&
+                (read(g,AMD_PSP_MSG_RPTR,&actual)<0 || actual)))goto uncertain;
             s->ring_active=1;s->ring_empty=0;
             s->ring_lo=vals[0];s->ring_hi=vals[1];s->ring_size=vals[2];
             return AMD_HW_READY;

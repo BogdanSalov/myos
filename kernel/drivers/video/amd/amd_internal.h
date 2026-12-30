@@ -103,7 +103,7 @@ typedef struct {
     enum amd_hw_status psp_command_result, tmr_result, sdma_load_result;
     int sdma_fw_loaded;
     enum amd_hw_status sdma_run_result;
-    int tmr_owner_verified; /* only set after validating a trusted handoff */
+    int tmr_owner_verified; /* local reservation or explicit handoff, not PSP acceptance */
     enum amd_tmr_owner_status tmr_owner_status;
     amd_hub_state_t hubs[AMD_HUB_COUNT];
     amd_ih_hw_t ih_hw;
@@ -165,6 +165,7 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *gpu);
 enum amd_hw_status amd_psp_submit(amd_gpu_t *gpu,uint32_t command);
 enum amd_hw_status amd_psp_query(amd_gpu_t *gpu);
 int amd_tmr_claim(amd_gpu_t *gpu,const boot_info_t *boot);
+int amd_tmr_claim_native(amd_gpu_t *gpu,const boot_info_t *boot);
 int amd_tmr_reserve(amd_gpu_t *gpu);
 void amd_tmr_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_tmr_setup(amd_gpu_t *gpu);

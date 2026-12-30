@@ -32,13 +32,17 @@ void amd_psp_hw_inspect(amd_gpu_t *g) {
     s->snapshot_valid=1;
     s->stable=unchanged(g,AMD_PSP_MSG_CMD,s->mailbox) &&
         unchanged(g,AMD_PSP_MSG_WPTR,s->wptr) &&
-        unchanged(g,AMD_PSP_MSG_RPTR,s->rptr) &&
+        (!((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)) ||
+         unchanged(g,AMD_PSP_MSG_RPTR,s->rptr)) &&
         unchanged(g,AMD_PSP_MSG_BASE_LO,s->ring_lo) &&
         unchanged(g,AMD_PSP_MSG_BASE_HI,s->ring_hi) &&
         unchanged(g,AMD_PSP_MSG_SIZE,s->ring_size) &&
         unchanged(g,AMD_PSP_MSG_SOL,s->sign_of_life) &&
         unchanged(g,AMD_PSP_MSG_CMD,s->mailbox);
-    s->ring_empty=s->stable && !(s->ring_lo|s->ring_hi|s->ring_size|s->wptr|s->rptr);
+    /* PSP12 KM protocol uses C2PMSG_67 for producer publication.
+     * C2PMSG_68 is supplemental: an available nonzero value still vetoes. */
+    s->ring_empty=s->stable && !(s->ring_lo|s->ring_hi|s->ring_size|s->wptr) &&
+        (!((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)) || !s->rptr);
     s->state=s->stable && s->sign_of_life &&
         (s->mailbox&0x8000ffffU)==0x80000000U ? AMD_HW_READY:AMD_HW_BUSY;
 }

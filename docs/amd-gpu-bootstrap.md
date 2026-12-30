@@ -551,3 +551,22 @@ pinned until a future queue scheduler can prove quiescence. The API is
 not automatically activated during boot and no hardware submission or
 fault recovery is implemented. Direct system-memory DMA remains subject
 to the platform IOMMU/ownership limitation of the bootstrap driver.
+
+## Native PSP12 TMR allocation
+
+Supersedes the earlier requirement for an exclusive UBS grant on every
+boot. PSP12 (MP0 12.0.1) uses driver-created TMR, not boot-time TMR.
+Explicit tmr, psp-load, sdma-run and gfx-load modes now use native UMA
+reservation if no grant exists. The native path checks the boot GPU,
+posted idle PSP ring, GMC carveout, full carveout exclusion from CPU RAM,
+GOP/ATOM/legacy/top reservations and natural alignment; only a single
+4 MiB range is made available. No memory contents are touched by the CPU.
+A supplied but invalid grant is never silently replaced. The native
+policy relies on normal cold-boot ownership of dedicated UMA and known
+firmware reservations, not proof of an exhaustive firmware memory map.
+PSP SETUP_TMR is issued directly after ring creation, independent of the
+optional attestation query (which can be unsupported on older firmware).
+Successful PSP status and fence, not reservation, mark TMR active.
+The PSP12 KM protocol uses WPTR; an unavailable RPTR is supplemental,
+while a readable nonzero RPTR still prevents ring takeover. The standard
+boot remains read-only. Physical bring-up and IOMMU constraints remain.

@@ -13,7 +13,7 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     if(q->inflight || q->sequence==0xffffffffU)return AMD_HW_BUSY;
     if(command==AMD_PSP_CMD_SETUP_TMR) {
         if(!g->tmr_owner_verified || !g->tmr.reserved || !g->tmr.setup_attempted || g->tmr.active ||
-           !q->completed || q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION || q->last_status)
+           (q->submitted && (!q->completed || q->last_command!=AMD_PSP_CMD_QUERY_ATTESTATION)))
             return AMD_HW_UNAVAILABLE;
     } else if(command==AMD_PSP_CMD_LOAD_IP_FW) {
         if(!g->tmr.active)return AMD_HW_UNAVAILABLE;
@@ -30,6 +30,12 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     volatile uint32_t *fence=(volatile uint32_t *)(ring+8192);
     if(amd_le32(cmd)!=AMD_PSP_CMD_BYTES || amd_le32(cmd+4)!=1 ||
        amd_le32(cmd+8)!=command)return AMD_HW_UNAVAILABLE;
+    if(command==AMD_PSP_CMD_SETUP_TMR) {
+        uint64_t va=(uint64_t)amd_le32(cmd+28)|((uint64_t)amd_le32(cmd+32)<<32);
+        uint64_t pa=(uint64_t)amd_le32(cmd+44)|((uint64_t)amd_le32(cmd+48)<<32);
+        if(va!=g->tmr.va || pa!=g->tmr.pa || amd_le32(cmd+36)!=g->tmr.bytes ||
+           amd_le32(cmd+40)!=2)return AMD_HW_UNAVAILABLE;
+    }
     if(command==AMD_PSP_CMD_LOAD_IP_FW) {
         uint64_t addr=(uint64_t)amd_le32(cmd+28)|((uint64_t)amd_le32(cmd+32)<<32);
         uint32_t bytes=amd_le32(cmd+36),type=amd_le32(cmd+40);

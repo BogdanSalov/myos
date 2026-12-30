@@ -62,7 +62,7 @@ enum amd_psp_reg_slot {
     AMD_PSP_REG_COUNT
 };
 #define AMD_PSP_REG_BIT(x) (1U << (x))
-#define AMD_PSP_REQUIRED_MASK (((1U << AMD_PSP_REG_COUNT)-1U) & ~AMD_PSP_REG_BIT(AMD_PSP_REG_BOOT))
+#define AMD_PSP_REQUIRED_MASK (((1U << AMD_PSP_REG_COUNT)-1U) & ~(AMD_PSP_REG_BIT(AMD_PSP_REG_BOOT)|AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)))
 typedef struct {
     uint32_t mailbox, bootloader, sign_of_life, wptr, rptr, ring_lo, ring_hi, ring_size;
     uint32_t read_mask, invalid_mask;
