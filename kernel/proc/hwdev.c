@@ -46,6 +46,12 @@ static int release_pages(dma_pin_t *p) {
     hwdev_t *dev = p->dev;
     mutex_lock(&dev->lock);
     memobj_t *pages = p->pages;
+    /* If shutdown failed, the device may still access even identity-mapped
+     * pages. Keep the VMO pin in that case, regardless of the backend. */
+    if(pages && dev->closed && !dev->dma_stopped) {
+        mutex_unlock(&dev->lock);
+        return -EIO;
+    }
     if(pages && dev->domain) {
         if(!dev->dma_stopped || !iommu_domain_healthy(dev->domain)) {
             if(dev->closed) iommu_domain_quarantine(dev->domain);
@@ -68,8 +74,14 @@ static int release_pages(dma_pin_t *p) {
 
 static void hwdev_destroy(kobject_t *o) {
     hwdev_t *dev = (hwdev_t *) o;
+    if(!dev->dma_stopped) {
+        if(dev->domain) iommu_domain_quarantine(dev->domain);
+        printk(KERN_ERR "hwdev: keeping device claimed after unconfirmed DMA shutdown\n");
+        kfree(dev);
+        return;
+    }
     if(dev->domain) {
-        if(!dev->dma_stopped || iommu_domain_unbind(dev->domain)) {
+        if(iommu_domain_unbind(dev->domain)) {
             iommu_domain_quarantine(dev->domain);
             /* Never return this requester to a new owner with stale DMA. */
             kfree(dev);
@@ -87,7 +99,10 @@ static void hwdev_closed(kobject_t *o) {
     dev->closed = 1;
     interrupts_close(dev);
     dev->dma_stopped = dev->bus->set_dma(dev->node, 0) == 0;
-    if(dev->domain && !dev->dma_stopped) iommu_domain_quarantine(dev->domain);
+    if(!dev->dma_stopped) {
+        if(dev->domain) iommu_domain_quarantine(dev->domain);
+        printk(KERN_ERR "hwdev: DMA shutdown failed; retaining pins and device ownership\n");
+    }
     dma_pin_t *orphans = dev->orphans;
     dev->orphans = NULL;
     mutex_unlock(&dev->lock);

@@ -91,3 +91,8 @@ invalidation. Driver-state diagnostics expose remapper status, successful
 mapped pages, sync/fault counters, last fault and PCI groups. Counters are
 observational snapshots; quarantined pages from failed map operations are
 not included in the successful mapped-pages count.
+
+The direct and translated hwdev backends both retain VMO pins and device
+ownership if PCI DMA shutdown cannot be confirmed. The domain-aware coherent
+free path verifies every IOVA-to-physical page against the CPU buffer before
+unmapping; an invalid CPU pointer or mismatched DMA handle is rejected.

@@ -73,7 +73,10 @@ static int bus_open(void *node) {
     if(busy)
         return -EBUSY;
     if(pci_stop_dma_checked(d)) {
-        /* Cannot prove that firmware DMA has stopped; do not hand it out. */
+        /* Cannot prove that firmware DMA has stopped. Keep it visibly
+         * quarantined rather than claiming a live userspace driver. */
+        static const char quarantined[] = "dma-quarantine";
+        __atomic_store_n(&d->driver, quarantined, __ATOMIC_RELEASE);
         return -EIO;
     }
     uint16_t decode = 0;
