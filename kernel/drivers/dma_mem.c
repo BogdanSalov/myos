@@ -7,6 +7,8 @@
  */
 #include <types.h>
 #include <drivers/dma_mem.h>
+#include <drivers/iommu.h>
+#include <mm/kheap.h>
 #include <mm/mm.h>
 #include <mm/paging.h>
 #include <shared/string.h>
@@ -60,4 +62,39 @@ void dma_free_coherent(void *cpu_addr, size_t size) {
     size_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     for(size_t i = 0; i < pages; i++)
         pmm_free((void *) (phys + i * PAGE_SIZE));
+}
+
+void *dma_alloc_coherent_domain(iommu_domain_t *d, size_t size,
+                                dma_addr_t mask, dma_addr_t *bus) {
+    if(!d) return dma_alloc_coherent(size, mask, bus);
+    if(!size || size > 4096ULL * PAGE_SIZE || !bus) return NULL;
+    size_t n = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t pa;
+    void *cpu = dma_alloc_coherent(size, ~(dma_addr_t)0, &pa);
+    if(!cpu) return NULL;
+    uint64_t *frames = kmalloc(n * sizeof(*frames));
+    if(!frames) {
+        dma_free_coherent(cpu, size);
+        return NULL;
+    }
+    for(size_t i = 0; i < n; i++) frames[i] = pa + i * PAGE_SIZE;
+    int err = iommu_domain_map(d, frames, n, mask, IOMMU_READ | IOMMU_WRITE, bus);
+    kfree(frames);
+    if(err) {
+        /* Domain holds its own frame refs even on an invalidation timeout. */
+        dma_free_coherent(cpu, size);
+        return NULL;
+    }
+    return cpu;
+}
+
+int dma_free_coherent_domain(iommu_domain_t *d, void *cpu, size_t size, dma_addr_t bus) {
+    if(!cpu || !size) return -EINVAL;
+    if(d) {
+        if(size > 4096ULL * PAGE_SIZE) return -EINVAL;
+        int err = iommu_domain_unmap(d, bus, (size + PAGE_SIZE - 1) / PAGE_SIZE);
+        if(err) return err;
+    }
+    dma_free_coherent(cpu, size);
+    return 0;
 }

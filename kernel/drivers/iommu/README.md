@@ -48,3 +48,23 @@ hardware-owned buffers and descriptors. AHCI retains the bounce buffer's
 bus address separately from its CPU address. Direct storage transfer ranges
 are validated by dma_map_direct. This is still the identity DMA backend,
 not live device translation; CPU pointers are used to free coherent memory.
+
+## Experimental translated userspace DMA
+
+`iommu=translate` enables the compatible legacy remapper and permits one live
+PCIe endpoint domain at a time, only on a system with one remapper and no
+reserved-memory descriptors. All kernel drivers remain in direct/pass-through
+mode. No firmware-owned remapper is taken over. The endpoint must be a simple
+single-function PCIe device with ECAM, no aliases and no ATS, PRI, PASID, ARI
+or SR-IOV capability. This is not a security boundary for hostile hardware or
+untrusted userspace: interrupt remapping, ACS groups and full firmware policies
+are not implemented. The existing privileged device-open requirement remains.
+
+A translated userspace driver must turn DMA off before pin/unpin. dma_pin returns
+one contiguous IOVA segment, up to 16 MiB per call, using the existing ABI and
+permissions. DMA may be enabled after pinning. Stop DMA before freeing; reset
+is refused in translated mode. Context, IOTLB and AMD DTE caches are flushed
+synchronously. On uncertainty, retain the domain, device ownership and pins
+until reboot. Live intermediate tables are freed only after detach.
+The coherent domain allocation/free API is available for future kernel-driver
+migration; existing callers are not switched to translated operation.

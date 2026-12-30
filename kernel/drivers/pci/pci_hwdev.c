@@ -9,6 +9,7 @@
 #include <proc/hwdev.h>
 #include <proc/mutex.h>
 #include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <shared/string.h>
 #include <shared/errno.h>
 
@@ -71,7 +72,10 @@ static int bus_open(void *node) {
     mutex_unlock(&open_lock);
     if(busy)
         return -EBUSY;
-    pci_disable_busmaster(d);
+    if(pci_stop_dma_checked(d)) {
+        /* Cannot prove that firmware DMA has stopped; do not hand it out. */
+        return -EIO;
+    }
     uint16_t decode = 0;
     for(int i = 0; i < 6; i++)
         if(d->bar[i].type != PCI_BAR_NONE && d->bar[i].addr)
@@ -88,8 +92,56 @@ static void bus_release(void *node) {
 static int bus_set_dma(void *node, int on) {
     if(on)
         return pci_enable_busmaster(node) < 0 ? -EIO : 0;
-    pci_stop_dma(node);
-    return 0;
+    return pci_stop_dma_checked(node) ? -EIO : 0;
+}
+
+/* Restricted initial scope: PCIe endpoint, no multifunction siblings,
+ * no requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities.
+ * This is intended for trusted userspace drivers, not device assignment. */
+static int bus_domain_open(void *node, iommu_domain_t **out) {
+    pci_dev_t *d = node;
+    *out = NULL;
+    if(!iommu_translation_requested()) return 0;
+    if(!iommu_translation_available() || !d->ecam || d->header_type ||
+       d->multifunction || !pci_find_cap(d, 0x10) || d->func)
+        return -ENOSYS;
+    unsigned off = 0x100;
+    for(unsigned n = 0; off && n < 960; n++) {
+        if(off < 0x100 || off > 0xffc || (off & 3)) return -EINVAL;
+        uint32_t h = pci_config_read32(d->segment, d->bus, d->dev, d->func, off);
+        if(!h || h == 0xffffffffu) { off = 0; break; }
+        unsigned id = h & 0xffff;
+        if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e)
+            return -ENOSYS;
+        unsigned next = h >> 20;
+        if(next && next <= off) return -EINVAL;
+        off = next;
+    }
+    if(off) return -EINVAL;
+    iommu_route_t r;
+    int err = iommu_pci_route(d->segment, d->bus, d->dev, d->func, &r);
+    if(err || r.requester != r.alias) return -ENOSYS;
+    const iommu_unit_t *u = iommu_unit_get(r.unit);
+    if(!u || (u->kind == IOMMU_AMD && u->requester == r.requester))
+        return -ENOSYS;
+    /* Refuse ambiguous enumerated requesters/aliases on this segment. */
+    for(int i = 0; i < pci_count(); i++) {
+        pci_dev_t *p = pci_get(i);
+        if(p == d || p->segment != d->segment || p->header_type) continue;
+        if(p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
+        iommu_route_t other;
+        if(iommu_pci_route(p->segment, p->bus, p->dev, p->func, &other))
+            return -ENOSYS;
+        if(other.unit == r.unit && (other.requester == r.requester || other.alias == r.requester))
+            return -ENOSYS;
+    }
+    if(pci_stop_dma_checked(d)) return -EIO;
+    iommu_domain_t *domain = iommu_domain_create(u->kind);
+    if(!domain) return -ENOMEM;
+    err = iommu_domain_bind(domain, &r);
+    if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
+    else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
+    return err;
 }
 
 static int bus_reset(void *node) {
@@ -146,6 +198,7 @@ const hw_bus_t pci_hw_bus = {
     .open = bus_open,
     .release = bus_release,
     .set_dma = bus_set_dma,
+    .domain_open = bus_domain_open,
     .reset = bus_reset,
     .irq_attach = bus_irq_attach,
     .irq_detach = bus_irq_detach,

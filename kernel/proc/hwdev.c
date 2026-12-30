@@ -12,6 +12,8 @@
 
 #include <proc/hwdev.h>
 #include <drivers/dma_mem.h>
+#include <drivers/iommu.h>
+#include <kmsg.h>
 #include <proc/handle.h>
 #include <proc/info.h>
 #include <proc/hobjects.h>
@@ -35,24 +37,46 @@ typedef struct dma_pin {
     kobject_t obj;
     hwdev_t *dev;              // referenced
     memobj_t *pages;                // the VMO's memory, pinned; NULL: released (dev->lock)
-    uint64_t offset, len;
+    uint64_t offset, len, iova;
     struct dma_pin *next;           // in dev->orphans, which has a reference
 } dma_pin_t;
 
 // The device doesn't use them any more (whoever comes first frees them)
-static void release_pages(dma_pin_t *p) {
-    mutex_lock(&p->dev->lock);
+static int release_pages(dma_pin_t *p) {
+    hwdev_t *dev = p->dev;
+    mutex_lock(&dev->lock);
     memobj_t *pages = p->pages;
+    if(pages && dev->domain) {
+        if(!dev->dma_stopped || !iommu_domain_healthy(dev->domain)) {
+            if(dev->closed) iommu_domain_quarantine(dev->domain);
+            mutex_unlock(&dev->lock);
+            return dev->closed ? -EIO : -EBUSY;
+        }
+        if(iommu_domain_unmap(dev->domain, p->iova, p->len / PAGE_SIZE)) {
+            iommu_domain_quarantine(dev->domain);
+            mutex_unlock(&dev->lock);
+            return -EIO;
+        }
+    }
     p->pages = NULL;
-    mutex_unlock(&p->dev->lock);
-    if(pages)
-        vmo_unpin(pages);
+    mutex_unlock(&dev->lock);
+    if(pages) vmo_unpin(pages);
+    return 0;
 }
 
 /* ---- The device object ---- */
 
 static void hwdev_destroy(kobject_t *o) {
     hwdev_t *dev = (hwdev_t *) o;
+    if(dev->domain) {
+        if(!dev->dma_stopped || iommu_domain_unbind(dev->domain)) {
+            iommu_domain_quarantine(dev->domain);
+            /* Never return this requester to a new owner with stale DMA. */
+            kfree(dev);
+            return;
+        }
+        iommu_domain_destroy(dev->domain);
+    }
     dev->bus->release(dev->node);
     kfree(dev);
 }
@@ -62,7 +86,8 @@ static void hwdev_closed(kobject_t *o) {
     mutex_lock(&dev->lock);
     dev->closed = 1;
     interrupts_close(dev);
-    dev->bus->set_dma(dev->node, 0);
+    dev->dma_stopped = dev->bus->set_dma(dev->node, 0) == 0;
+    if(dev->domain && !dev->dma_stopped) iommu_domain_quarantine(dev->domain);
     dma_pin_t *orphans = dev->orphans;
     dev->orphans = NULL;
     mutex_unlock(&dev->lock);
@@ -174,6 +199,12 @@ uint64_t sys_device_open(uint64_t index, uint64_t flags) {
         kfree(dev);
         return (uint64_t) (int64_t) r;
     }
+    dev->dma_stopped = 1;
+    if(bus->domain_open && (r = bus->domain_open(node, &dev->domain)) < 0) {
+        if(!dev->domain) bus->release(node);
+        kfree(dev);
+        return (uint64_t)(int64_t)r;
+    }
     kobj_init(&dev->obj, H_TYPE_DEVICE, &hwdev_ops, 0);
     r = handle_create(get_cur_proc(), &dev->obj, H_RIGHTS_DEVICE);
     kobj_put(&dev->obj);
@@ -183,7 +214,13 @@ uint64_t sys_device_open(uint64_t index, uint64_t flags) {
 uint64_t sys_device_set_dma(uint64_t h, uint64_t on) {
     hwdev_t *dev;
     int r = lock_dev(h, &dev);
-    return r < 0 ? (uint64_t) (int64_t) r : unlock_dev(dev, dev->bus->set_dma(dev->node, on != 0));
+    if(r < 0) return (uint64_t)(int64_t)r;
+    if(on && dev->domain && !iommu_domain_healthy(dev->domain))
+        return unlock_dev(dev, -EIO);
+    r = dev->bus->set_dma(dev->node, on != 0);
+    dev->dma_stopped = !on && r == 0;
+    if(r && dev->domain) iommu_domain_quarantine(dev->domain);
+    return unlock_dev(dev, r);
 }
 
 uint64_t sys_device_reset(uint64_t h) {
@@ -192,7 +229,7 @@ uint64_t sys_device_reset(uint64_t h) {
     if(r < 0)
         return (uint64_t) (int64_t) r;
     // A reset would turn the interrupts off behind their back
-    return unlock_dev(dev, dev->interrupts ? -EBUSY : dev->bus->reset(dev->node));
+    return unlock_dev(dev, (dev->interrupts || dev->domain) ? -EBUSY : dev->bus->reset(dev->node));
 }
 
 uint64_t sys_pci_config_read(uint64_t h, uint64_t off, uint64_t width) {
@@ -367,6 +404,24 @@ static int find_segments(memobj_t *o, h_dma_pin_args_t *a) {
     return a->num_segs > a->max_segs ? -EMSGSIZE : 0;
 }
 
+static int map_translated(hwdev_t *dev, memobj_t *o, h_dma_pin_args_t *a, uint64_t *iova) {
+    a->num_segs = 1;
+    if(!a->max_segs) return -EMSGSIZE;
+    unsigned prot = ((a->options & H_DMA_READ) ? IOMMU_READ : 0) |
+                    ((a->options & H_DMA_WRITE) ? IOMMU_WRITE : 0);
+    size_t n = a->len / PAGE_SIZE;
+    if(n > 4096) return -EFBIG; /* bounded first implementation: 16 MiB per pin */
+    uint64_t *frames = kmalloc(n * sizeof(*frames));
+    if(!frames) return -ENOMEM;
+    for(size_t i = 0; i < n; i++)
+        frames[i] = memobj_pinned_page(o, a->offset / PAGE_SIZE + i);
+    int err = iommu_domain_map(dev->domain, frames, n, a->max_addr, prot, iova);
+    kfree(frames);
+    if(err) return err;
+    h_dma_seg_t seg = {.addr = *iova, .len = a->len};
+    return copy_to_user((void *)a->segs, &seg, sizeof(seg)) < 0 ? -EFAULT : 0;
+}
+
 uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
     h_dma_pin_args_t a;
     if(copy_from_user(&a, (void *) uargs, sizeof(a)) < 0)
@@ -375,9 +430,12 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
        (a.options & ~(H_DMA_READ | H_DMA_WRITE)) || a.len == 0 || ((a.offset | a.len) & PAGE_LOW))
         return (uint64_t) -EINVAL;
     hwdev_t *dev;
-    int r = get_dev(h, H_RIGHT_WRITE, &dev);
+    int r = lock_dev(h, &dev);
     if(r < 0)
         return (uint64_t) (int64_t) r;
+    if(dev->domain && (!dev->dma_stopped || !iommu_domain_healthy(dev->domain)))
+        return unlock_dev(dev, -EBUSY);
+    uint64_t iova = 0;
     uint32_t need = ((a.options & H_DMA_READ) ? H_RIGHT_READ : 0) | ((a.options & H_DMA_WRITE) ? H_RIGHT_WRITE : 0);
     kobject_t *vmo;
     memobj_t *pages = NULL;
@@ -390,28 +448,28 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
         kobj_put(vmo);
     }
     if(r == 0)
-        r = find_segments(pages, &a);
+        r = dev->domain ? map_translated(dev, pages, &a, &iova) : find_segments(pages, &a);
     if((r == 0 || r == -EMSGSIZE) && copy_to_user((void *) uargs, &a, sizeof(a)) < 0)
         r = -EFAULT;
     if(r == 0 && (p = kmalloc(sizeof(*p))) == NULL)
         r = -ENOMEM;
     if(r < 0) {
-        if(pages)
+        if(iova && iommu_domain_unmap(dev->domain, iova, a.len / PAGE_SIZE))
+            iommu_domain_quarantine(dev->domain);
+        if(pages && (!dev->domain || iommu_domain_healthy(dev->domain)))
             vmo_unpin(pages);
-        kobj_put(&dev->obj);
-        return (uint64_t) (int64_t) r;
+        return unlock_dev(dev, r);
     }
     memset(p, 0, sizeof(*p));
     p->dev = dev;                   // the reference is the pin's now
     p->pages = pages;
     p->offset = a.offset;
     p->len = a.len;
+    p->iova = iova;
     kobj_init(&p->obj, H_TYPE_DMA, &dma_pin_ops, 0);
     r = handle_create(get_cur_proc(), &p->obj, H_RIGHTS_DMA);
-    if(r < 0) {
-        vmo_unpin(pages);           // the device never heard of it
-        p->pages = NULL;
-    }
+    if(r < 0) (void)release_pages(p);
+    mutex_unlock(&dev->lock); /* pin owns get_dev's reference */
     kobj_put(&p->obj);
     return (uint64_t) (int64_t) r;
 }
@@ -421,8 +479,8 @@ uint64_t sys_dma_unpin(uint64_t h) {
     int r = handle_get(get_cur_proc(), (int) h, H_TYPE_DMA, H_RIGHT_WRITE, &o, NULL);
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    release_pages((dma_pin_t *) o);
-    handle_close(get_cur_proc(), (int) h);
+    r = release_pages((dma_pin_t *) o);
+    if(!r) handle_close(get_cur_proc(), (int) h);
     kobj_put(o);
-    return 0;
+    return (uint64_t)(int64_t)r;
 }

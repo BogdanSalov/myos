@@ -396,12 +396,21 @@ void pci_irq_detach(pci_dev_t *d, uint8_t vector) {
  * No more DMA by d: bus mastering off, then the requests it already sent end.
  * May sleep (up to 100 ms, for a device that is stuck)
  */
-void pci_stop_dma(pci_dev_t *d) {
-    pci_disable_busmaster(d);
+int pci_stop_dma_checked(pci_dev_t *d) {
+    if(pci_disable_busmaster(d))
+        return -1;
     uint16_t cap = pci_find_cap(d, PCIE_CAP);
-    for(int i = 0; cap && i < 100 && (R16(d, cap + PCIE_DEVSTA) & (1 << 5)); i++)
-        sleep_ms(1);        // transactions pending
+    if(!cap)
+        return 0; /* traditional PCI keeps its existing behavior */
+    for(int i = 0; i < 100; i++) {
+        uint16_t status = R16(d, cap + PCIE_DEVSTA);
+        if(status == 0xffff) return -1;
+        if(!(status & (1 << 5))) return 0;
+        sleep_ms(1);
+    }
+    return -1;
 }
+void pci_stop_dma(pci_dev_t *d) { (void)pci_stop_dma_checked(d); }
 
 int pci_can_reset(pci_dev_t *d) {
     uint16_t cap = pci_find_cap(d, PCIE_CAP);

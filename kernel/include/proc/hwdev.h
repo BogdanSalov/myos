@@ -16,6 +16,7 @@
 
 struct interrupt;
 struct dma_pin;
+struct iommu_domain;
 
 /*
  * node: the bus's own device. Calls that change the device come with
@@ -29,6 +30,7 @@ typedef struct hw_bus {
     int (*open)(void *node);                                    // -EPERM: the kernel's, -EBUSY: has a driver
     void (*release)(void *node);                                // free for the next open
     int (*set_dma)(void *node, int on);                         // off: returns when it has ended
+    int (*domain_open)(void *node, struct iommu_domain **out);
     int (*reset)(void *node);                                   // -ENOSYS: can't
     // Interrupt index of the device arrives at vector / doesn't any more
     int (*irq_attach)(void *node, uint32_t index, uint8_t vector);
@@ -45,6 +47,8 @@ typedef struct hwdev {
     const hw_bus_t *bus;
     void *node;                     // ours from open to destroy
     mutex_t lock;                   // the fields below, and the device's DMA and interrupt setup
+    struct iommu_domain *domain;
+    int dma_stopped;
     int closed;                     // no handle is left: interrupts and DMA are off for good
     struct interrupt *interrupts;   // attached ones (no references: they leave when they close)
     struct dma_pin *orphans;        // closed without unpin: their pages wait for the end of DMA

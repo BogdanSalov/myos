@@ -115,8 +115,8 @@ void iommu_init(void) {
         return;
     }
     /* Do not replace platform-requested DMA protection with pass-through. */
-    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
-                  (ivrs && (count != 1 || reserved_blocks || units[0].segment != 0)))) {
+    if(enable && ((translate_requested && (count != 1 || reserved_blocks)) || (dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
+                  (ivrs && (count != 1 || reserved_blocks || units[0].segment != 0 || (ivrs->data[36] & 2))))) {
         printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
         enable = 0;
     }
