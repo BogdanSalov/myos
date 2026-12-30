@@ -238,3 +238,9 @@ HID buffers and mass-storage bounce buffers use controller DMA addresses.
 Storage cache entries are reused only on the same host controller. Slot
 Disable completion precedes class-buffer release; failed disable retains
 memory and stops/quarantines the controller rather than recycling DMA pages.
+
+E1000 and RTL8168 attach after reset and allocate descriptor rings and
+persistent packet bounce pools through PCI DMA. Translated fast paths never
+map under TX spinlocks: RX copies from the stable DMA pool, TX copies into
+its slot; direct-mode packet zero-copy remains intact. Bus mastering is
+enabled only after rings are ready.
