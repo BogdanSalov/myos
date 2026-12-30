@@ -190,3 +190,14 @@ The original map API now automatically tries a large-page-aligned IOVA
 for a contiguous, aligned physical prefix. If that cannot fit the device's
 address mask, it falls back to smaller alignment without publishing a failed
 mapping. No driver ABI change is required.
+
+## Intel legacy interrupt remapping (experimental)
+
+`iommu=translate-ir` enables Intel xAPIC IR only on a kernel-owned legacy
+unit with queued invalidation and firmware IR support. Compatibility-format
+interrupts remain enabled; IOAPIC/HPET are not converted. A coherent 256-entry
+IR table uses exact requester ID checks and single-vector remappable MSI
+messages. Selective interrupt-entry-cache invalidation is fenced and shares
+the DMA QI producer lock. Retired handles are not recycled during this boot;
+uncertain hardware state keeps the table pinned. This is not strict interrupt
+isolation or x2APIC support.

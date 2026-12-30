@@ -6,6 +6,7 @@
 #include <proc/proc.h>
 #include <proc/waitq.h>
 #include <drivers/pci.h>
+#include <arch/x86_64/apic.h>
 #include <shared/string.h>
 
 static iommu_unit_t units[IOMMU_MAX_UNITS];
@@ -14,6 +15,7 @@ static unsigned reserved_blocks;
 static int translate_requested;
 static int reserved_requested;
 static int nvme_requested;
+static int ir_requested;
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
 void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable);
@@ -117,7 +119,8 @@ void iommu_init(void) {
         return; /* no ownership of firmware configuration */
     reserved_requested = !strcmp(mode, "translate-rmrr");
     nvme_requested = !strcmp(mode, "translate-nvme");
-    translate_requested = !strcmp(mode, "translate") || reserved_requested || nvme_requested;
+    ir_requested = !strcmp(mode, "translate-ir");
+    translate_requested = !strcmp(mode, "translate") || reserved_requested || nvme_requested || ir_requested;
     int enable = !strcmp(mode, "pt") || translate_requested;
     if(mode[0] && strcmp(mode, "probe") && !enable)
         printk(KERN_WARNING "iommu: unknown mode, probing only\n");
@@ -150,6 +153,17 @@ void iommu_init(void) {
     }
     iommu_irq_sources_init();
     iommu_groups_init();
+    if(enable && ir_requested && dmar && !ivrs && (dmar->data[37]&1) &&
+       !apic_is_x2apic() && iommu_irq_sources_valid()) {
+        /* Only xAPIC compatibility mode: IOAPIC/HPET are still direct. */
+        for(unsigned i=0;i<count;i++) {
+            if(units[i].state!=IOMMU_PASSTHROUGH) continue;
+            int err=iommu_vtd_ir_start(i);
+            if(err) printk(KERN_WARNING "iommu: VT-d IR unit=%u result=%d\n",i,err);
+            else printk(KERN_INFO "iommu: VT-d IR enabled unit=%u\n",i);
+        }
+    } else if(ir_requested)
+        printk(KERN_WARNING "iommu: legacy interrupt remapping prerequisites not met\n");
     unsigned routed = 0;
     for(int i = 0; i < pci_count(); i++) {
         pci_dev_t *d = pci_get(i);
