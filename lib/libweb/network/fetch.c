@@ -68,14 +68,15 @@ static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     if(n>=24 && !strncasecmp(data,"Content-Security-Policy:",24)) t->r->has_csp=1;
     return n;
 }
-int web_fetch_internal(const char *url,const int *cancel,web_response_t *out,
-                       int resource,int redirects,CURLSH *cookies,size_t limit) {
+int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
     if(!safe) { snprintf(out->error, sizeof(out->error), "Invalid HTTP(S) URL"); return -1; }
-    CURL *c = curl_easy_init();
+    CURL *c = client ? client : curl_easy_init();
     if(!c) { free(safe); snprintf(out->error, sizeof(out->error), "No HTTP client"); return -1; }
+    if(client) curl_easy_reset(c);
     transfer_t t = {out, cancel, 0, limit};
     CURLcode code;
 #define SET(k, v) do { code = curl_easy_setopt(c, k, v); if(code) goto finish; } while(0)
@@ -124,7 +125,8 @@ finish:
             curl_slist_free_all(list);
         }
     }
-    curl_easy_cleanup(c);
+    if(client) curl_easy_reset(c);
+    else curl_easy_cleanup(c);
     free(safe);
     if(code != CURLE_OK) {
         web_response_free(out);
@@ -132,6 +134,11 @@ finish:
         return -1;
     }
     return 0;
+}
+
+int web_fetch_internal(const char *url,const int *cancel,web_response_t *out,
+                       int resource,int redirects,CURLSH *cookies,size_t limit) {
+    return web_fetch_reuse(url,cancel,out,resource,redirects,cookies,limit,NULL);
 }
 
 int web_fetch(const char *url,const int *cancel,web_response_t *out) {
