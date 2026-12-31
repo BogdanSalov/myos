@@ -172,6 +172,7 @@ static void prefetch_discovered(parser_t *p,discovery_t *d) {
 static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     if(depth>64) return;
     for(;n && p->css_visited<16384 && p->cascade.sheet_count<WEB_SHEET_MAX;n=n->next) {
+        if(p->cascade.stopped||(p->cascade.stop&&p->cascade.stop(p->cascade.stop_ctx))){p->cascade.stopped=1;return;}
         p->css_visited++;
         if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT) continue;
         uintptr_t tag=n->local_name;
@@ -590,36 +591,62 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
 }
 /* Resolve a bounded ancestor chain with the same author cascade used by
  * rendering. Only cached stylesheets are used: JS cannot block on network. */
-int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const char *base,
-                          web_session_t *session,int viewport,const web_csp_t *csp,web_style_t *out) {
-    if(!doc || !node || !out || node->type!=LXB_DOM_NODE_TYPE_ELEMENT)return -1;
-    parser_t *p=calloc(1,sizeof(*p));
-    if(!p)return -1;
-    web_page_t page={0};
-    p->page=&page;p->base=base;p->session=session;p->cache_only=1;p->csp=csp;
-    if(web_cascade_init(&p->cascade)){free(p);return -1;}
-    if(viewport>0)p->cascade.viewport=viewport;
-    p->cascade.csp=csp;p->cascade.base=base;
-    sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+static int computed_stop(void *opaque){return web_script_budget_expired(opaque);}
+void web_document_computed_clear(web_script_t *s) {
+    if(!s||!s->computed_cache)return;
+    parser_t *p=s->computed_cache;
+    web_cascade_free(&p->cascade);
+    free(p);s->computed_cache=NULL;
+}
+/* Reuse parsed author rules across getComputedStyle calls. The ancestor's
+ * inline declarations are resolved afresh. Never parse the entire document's
+ * stylesheets repeatedly within one JavaScript turn. */
+int web_document_computed_script(web_script_t *s,lxb_dom_node_t *node,web_style_t *out) {
+    if(!s||!s->document||!node||!out||node->type!=LXB_DOM_NODE_TYPE_ELEMENT||web_script_budget_expired(s))return -1;
+    web_document_t *d=s->document;
+    int height=d->viewport_height>0?d->viewport_height:768;
+    if(s->computed_cache&&(s->computed_width!=s->viewport||s->computed_height!=height||
+       (!s->computed_turn&&s->computed_revision!=s->render_revision)))web_document_computed_clear(s);
+    parser_t *p=s->computed_cache;
+    if(!p){
+        p=calloc(1,sizeof(*p));if(!p)return -1;
+        if(web_cascade_init(&p->cascade)){free(p);return -1;}
+        web_page_t page={0};
+        p->page=&page;p->base=s->base;p->session=s->session;p->cache_only=1;p->csp=s->csp;
+        p->cascade.viewport=s->viewport;p->cascade.viewport_height=height;
+        p->cascade.csp=s->csp;p->cascade.base=s->base;
+        p->cascade.stop=computed_stop;p->cascade.stop_ctx=s;
+        sheets(p,lxb_dom_interface_node(s->dom)->first_child,0);p->page=NULL;
+        if(p->cascade.stopped||web_script_budget_expired(s)){web_cascade_free(&p->cascade);free(p);return -1;}
+        s->computed_cache=p;s->computed_revision=s->render_revision;
+        s->computed_width=s->viewport;s->computed_height=height;s->computed_turn=1;
+    }
+    web_cascade_t *c=&p->cascade;
+    /* Each query has temporary custom-property scopes and match counters. */
+    while(c->allocated_vars){web_css_var_t *v=c->allocated_vars;c->allocated_vars=v->allocated;free(v);}
+    c->var_count=0;c->checks=0;c->scans=0;c->inline_count=0;c->root_font_px=16;c->stopped=0;
+    c->scan_limit=250000;
+    c->hover=d->hover;c->active=d->active;c->focus=d->focus;c->keyboard_focus=d->keyboard_focus;
     lxb_dom_node_t *chain[65];unsigned n=0;
-    for(lxb_dom_node_t *cur=node;cur && cur->type==LXB_DOM_NODE_TYPE_ELEMENT;cur=cur->parent) {
-        if(n==65){web_cascade_free(&p->cascade);free(p);return -1;}
+    for(lxb_dom_node_t *cur=node;cur&&cur->type==LXB_DOM_NODE_TYPE_ELEMENT;cur=cur->parent){
+        if(n==65)return -1;
         chain[n++]=cur;
     }
-    web_style_t s={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
-    while(n) {
+    web_style_t style={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    while(n){
+        if(web_script_budget_expired(s))return -1;
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
-        s.parent_display=s.display;s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;s.animation_name[0]=0;
-        html_defaults(tag,&s);
-        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2){s.scale=2;s.font_px=24;}
-        if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
-        if(tag==LXB_TAG_A)s.color=0x1559a1;
-        web_cascade_apply(&p->cascade,cur,&s);
-        if(lxb_dom_element_has_attribute(lxb_dom_interface_element(cur),(const lxb_char_t *)"hidden",6))
-            s.display=WEB_DISPLAY_NONE;
-        if(s.display==WEB_DISPLAY_DEFAULT)s.display=block(tag)||tag==LXB_TAG_HTML||tag==LXB_TAG_BODY?WEB_DISPLAY_BLOCK:WEB_DISPLAY_INLINE;
+        style.parent_display=style.display;style.display=WEB_DISPLAY_DEFAULT;style.box=(web_box_style_t){0};style.bg_url[0]=0;style.animation_name[0]=0;
+        html_defaults(tag,&style);
+        if(tag==LXB_TAG_H1||tag==LXB_TAG_H2){style.scale=2;style.font_px=24;}
+        if(tag==LXB_TAG_TH)style.align=WEB_ALIGN_CENTER;
+        if(tag==LXB_TAG_A)style.color=0x1559a1;
+        web_cascade_apply(c,cur,&style);
+        if(c->stopped||c->scans>=c->scan_limit)return -1;
+        if(lxb_dom_element_has_attribute(lxb_dom_interface_element(cur),(const lxb_char_t *)"hidden",6))style.display=WEB_DISPLAY_NONE;
+        if(style.display==WEB_DISPLAY_DEFAULT)style.display=block(tag)||tag==LXB_TAG_HTML||tag==LXB_TAG_BODY?WEB_DISPLAY_BLOCK:WEB_DISPLAY_INLINE;
     }
-    *out=s;web_cascade_free(&p->cascade);free(p);return 0;
+    *out=style;return 0;
 }
 static size_t root_open(parser_t *p,web_style_t *s){
     if(s->display==WEB_DISPLAY_GRID)s->box.mode=WEB_BOX_GRID;
