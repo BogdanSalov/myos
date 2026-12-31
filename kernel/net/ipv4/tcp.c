@@ -1,7 +1,7 @@
 /*
  * TCP (RFC 9293) over IPv4.
  *
- * Each connection (tcp_conn_t) has a 64 KB send ring and a 64 KB receive ring.
+ * Each connection (tcp_conn_t) has a 256 KiB send ring and a 256 KiB receive ring.
  * Sending copies the program's data into the send ring and returns; segments
  * leave as the peer's window and the congestion window allow, and stay in the
  * ring until they are acknowledged. Retransmission: RTO from measured RTT
@@ -12,9 +12,9 @@
  *
  * Receiving: in-order data goes to the receive ring, segments that arrive
  * ahead of a gap wait in a sorted out-of-order list until the gap is filled.
- * The window is the free space of the ring (at most 65535: no window scaling);
- * reading sends a window update once the window has grown by an MSS or more.
- * SYN and SYN-ACK carry the MSS option (MTU - 40, at most 1460).
+ * The window is the free space of the ring, scaled when both peers negotiate
+ * RFC 7323 window scaling. Reading advertises newly available space.
+ * SYN and SYN-ACK carry MSS (MTU - 40, at most 1460) and optional WS.
  *
  * Closing: close() sends FIN after the queued data (RST if unread data is
  * left, or SO_LINGER with 0); the connection lives on without its socket
@@ -30,7 +30,7 @@
  * the list, the socket (or the listener's accept queue) and short-lived ones
  * taken by lookups and timers.
  *
- * Not done: window scaling, SACK, timestamps, delayed ACKs, Nagle, urgent
+ * Not done: SACK, timestamps, delayed ACKs, Nagle, urgent
  * data, ICMP errors (path MTU), SYN cookies.
  */
 #include <drivers/random.h>
@@ -60,9 +60,11 @@
 
 #define TCP_HLEN        20
 #define TCP_OPT_MSS_LEN 4
-#define TCP_SNDBUF      (64 * 1024)
-#define TCP_RCVBUF      (64 * 1024)
-#define TCP_MAX_WINDOW  65535U          // no window scaling
+#define TCP_SNDBUF      (256 * 1024)
+#define TCP_RCVBUF      (256 * 1024)
+#define TCP_MAX_WINDOW  65535U
+#define TCP_WS_SHIFT    3U              // represents the receive ring in 8-byte units
+#define TCP_OPT_WS_LEN  4U              // NOP + kind/length/shift
 #define TCP_MSS_DEFAULT 536U            // RFC 9293: when the peer sends no MSS option
 #define TCP_MSS_MAX     1460U           // Ethernet; also caps loopback (one netbuf block)
 #define TCP_INIT_CWND   10U             // segments (RFC 6928)
@@ -136,6 +138,7 @@ struct tcp_conn {
     be32 laddr, raddr;
     be16 lport, rport;
     uint32_t mss;               // send segment size
+    uint8_t ws_enabled, snd_wscale; // peer offered WS; peer's receive-window shift
 
     // Send: sbuf holds the bytes from snd_una on (sent or not)
     uint8_t *sbuf;
@@ -441,7 +444,10 @@ static void iov_to_ring(uint8_t *ring, uint32_t size, uint32_t pos, uint32_t n,
 
 static uint32_t tcp_rcv_window(tcp_conn_t *c) {
     uint32_t free = c->rbuf ? TCP_RCVBUF - c->rbuf_len : 0;
-    return free > TCP_MAX_WINDOW ? TCP_MAX_WINDOW : free;
+    unsigned shift = c->ws_enabled ? TCP_WS_SHIFT : 0;
+    uint32_t max = TCP_MAX_WINDOW << shift;
+    if(free > max) free = max;
+    return (free >> shift) << shift;
 }
 
 /*
@@ -450,7 +456,9 @@ static uint32_t tcp_rcv_window(tcp_conn_t *c) {
  */
 static void tcp_build(tcp_conn_t *c, netbuf_queue_t *out, uint8_t flags, uint32_t seq,
                       uint32_t len) {
-    size_t optlen = (flags & TF_SYN) ? TCP_OPT_MSS_LEN : 0;
+    int syn = (flags & TF_SYN) != 0;
+    int offer_ws = syn && (!(flags & TF_ACK) || c->ws_enabled);
+    size_t optlen = syn ? TCP_OPT_MSS_LEN + (offer_ws ? TCP_OPT_WS_LEN : 0) : 0;
     netbuf_t *nb = netbuf_alloc(TCP_HLEN + optlen + len, IP_MAX_HEADERS);
     if(nb == NULL)
         return;                 // as if lost: the timers send it again
@@ -462,12 +470,17 @@ static void tcp_build(tcp_conn_t *c, netbuf_queue_t *out, uint8_t flags, uint32_
     h->ack = (flags & TF_ACK) ? htonl(c->rcv_nxt) : 0;
     h->offset = (uint8_t) (((TCP_HLEN + optlen) / 4) << 4);
     h->flags = flags;
+    // SYN windows are always unscaled, even when the WS option is present.
+    unsigned shift = !syn && c->ws_enabled ? TCP_WS_SHIFT : 0;
     uint32_t wnd = tcp_rcv_window(c);
-    if(SEQ_LT(c->rcv_nxt + wnd, c->rcv_adv))
-        wnd = c->rcv_adv - c->rcv_nxt;
-    else
-        c->rcv_adv = c->rcv_nxt + wnd;
-    h->window = htons((uint16_t) wnd);
+    uint32_t max = TCP_MAX_WINDOW << shift;
+    if(wnd > max) wnd = max;
+    uint32_t old = SEQ_GT(c->rcv_adv, c->rcv_nxt) ? c->rcv_adv - c->rcv_nxt : 0;
+    // Preserve the previously advertised right edge for receive validation.
+    // Scaling rounds down by less than one unit; never promise more space
+    // than the ring has. RFC 7323 permits this rounding-induced shrink.
+    if(syn || wnd >= old) c->rcv_adv = c->rcv_nxt + wnd;
+    h->window = htons((uint16_t)(wnd >> shift));
     uint8_t *p = (uint8_t *) (h + 1);
     if(optlen) {
         // MSS we take: what the outgoing interface carries
@@ -481,6 +494,10 @@ static void tcp_build(tcp_conn_t *c, netbuf_queue_t *out, uint8_t flags, uint32_
         p[2] = (uint8_t) (mss >> 8);
         p[3] = (uint8_t) mss;
         p += TCP_OPT_MSS_LEN;
+        if(offer_ws) {
+            p[0] = 1; p[1] = 3; p[2] = 3; p[3] = TCP_WS_SHIFT;
+            p += TCP_OPT_WS_LEN;
+        }
     }
     if(len)
         ring_get(c->sbuf, TCP_SNDBUF, c->sbuf_head + (seq - c->snd_una), p, len);
@@ -701,6 +718,23 @@ static uint32_t tcp_parse_mss(const tcp_hdr_t *h, size_t hlen) {
         p += p[1];
     }
     return TCP_MSS_DEFAULT;
+}
+
+// WS is only negotiated on SYN/SYN-ACK. RFC 7323 caps the shift at 14.
+static void tcp_negotiate_ws(tcp_conn_t *c, const tcp_hdr_t *h, size_t hlen) {
+    const uint8_t *p = (const uint8_t *)(h + 1), *end = (const uint8_t *)h + hlen;
+    c->ws_enabled = c->snd_wscale = 0;
+    while(p < end) {
+        if(p[0] == 0) break;
+        if(p[0] == 1) { p++; continue; }
+        if(end - p < 2 || p[1] < 2 || p[1] > end - p) break;
+        if(p[0] == 3 && p[1] == 3) {
+            c->ws_enabled = 1;
+            c->snd_wscale = p[2] > 14 ? 14 : p[2];
+            return;
+        }
+        p += p[1];
+    }
 }
 
 static void tcp_set_mss(tcp_conn_t *c, uint32_t peer_mss) {
@@ -966,6 +1000,7 @@ static void tcp_listen_syn(tcp_conn_t *l, const iphdr_t *ip, const tcp_hdr_t *h,
     c->keep_cnt = l->keep_cnt;
     c->last_rx = clock_ns();
     tcp_set_mss(c, tcp_parse_mss(h, hlen));
+    tcp_negotiate_ws(c, h, hlen);
     tcp_get(l);
     c->parent = l;
     netbuf_queue_t out = NETBUF_QUEUE_INIT;
@@ -1097,6 +1132,7 @@ static void tcp_rcv(netbuf_t *nb) {
         c->snd_wl1 = seq;
         c->snd_wl2 = ack;
         tcp_set_mss(c, tcp_parse_mss(h, hlen));
+        tcp_negotiate_ws(c, h, hlen);
         c->rexmit_at = 0;
         c->retries = 0;
         c->backoff = 0;
@@ -1157,6 +1193,7 @@ static void tcp_rcv(netbuf_t *nb) {
     if(!(flags & TF_ACK))
         goto drop;
 
+    if(c->ws_enabled) wnd <<= c->snd_wscale;
     if(c->state == TCP_SYN_RECEIVED) {
         if(SEQ_LEQ(ack, c->snd_una) || SEQ_GT(ack, c->snd_max)) {
             send_rst = 1;
@@ -1415,6 +1452,7 @@ static int tcp_connect(socket_t *s, const struct sockaddr *a, socklen_t len) {
     c->snd_una = c->iss;
     c->snd_nxt = c->snd_max = c->iss + 1;
     c->rcv_adv = 0;
+    c->ws_enabled = c->snd_wscale = 0;
     c->state = TCP_SYN_SENT;
     c->rto = TCP_RTO_INIT;
     c->backoff = 0;
