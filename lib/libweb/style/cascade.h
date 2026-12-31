@@ -15,6 +15,7 @@ typedef struct {
     int scale,display,parent_display,align,whitespace,decoration;
     char font_family[64],font_local[64];const char *font_remote;int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
+    int letter_spacing,word_spacing,vertical_align,line_clamp;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     char bg_url[1024],animation_name[64];
     const char *href;

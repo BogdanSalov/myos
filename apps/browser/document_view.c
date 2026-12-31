@@ -221,12 +221,12 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
             while(n&&gui_text_width_shaped(text,scale)+dots>box.w){do{n--;}while(n&&((unsigned char)text[n]&0xc0)==0x80);text[n]=0;}
             if(n+3<sizeof(text))memcpy(text+n,"…",4);
         }
-        if(block->font_px||block->font_family[0]||block->font_weight||block->font_italic||f->visual_scale){
+        if(block->font_px||block->font_family[0]||block->font_weight||block->font_italic||f->visual_scale||block->letter_spacing||block->word_spacing){
             unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*t->zoom;
             if(f->visual_scale)px=(unsigned)((uint64_t)px*f->visual_scale/1000);
             if(!px)px=1;if(px>256)px=256;
             gui_font_t *font=browser_font_face(t,block);
-            if(font)gui_render_text_face(r,box.x,box.y,box.w,box.h,text,block->color,font,px);
+            if(font)gui_render_text_face_spaced(r,box.x,box.y,box.w,box.h,text,block->color,font,px,block->letter_spacing*t->zoom,block->word_spacing*t->zoom);
             else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         }else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         int thick=block->decoration_thickness?block->decoration_thickness*t->zoom:1;

@@ -79,9 +79,11 @@ static int measure(const char *s,int scale,void *ctx) {
     e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
 }
 static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
-    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic)return measure(text,block->scale,ctx);
+    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic&&!block->letter_spacing&&!block->word_spacing)return measure(text,block->scale,ctx);
     unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
-    measure_context_t *m=ctx;return gui_text_face_width(browser_font_face(m->tab,block),text,px);
+    measure_context_t *m=ctx;gui_font_t *font=browser_font_face(m->tab,block);
+    if(font&&gui_font_set_size(font,px)==GUI_FONT_OK)return gui_font_width_spaced(font,text,block->letter_spacing*zoom,block->word_spacing*zoom);
+    return measure(text,block->scale,ctx);
 }
 static void reflow(void) {
     browser_tab_t *t = tab();

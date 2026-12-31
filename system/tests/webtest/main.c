@@ -745,6 +745,12 @@ static int root_layout(void){
     CHECK(!web_parse(&r,&p)&&web_page_viewport_size(&p,NULL,400,300)>0&&!web_layout(&p,400,measure,NULL,&l));
     CHECK(l.box_count>=3&&l.boxes[0].h>=300&&l.boxes[1].h>=300&&l.boxes[2].h>=150);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int css_shorthand_text(void){
+    char html[]="<style>.a{font:italic 700 20px/24px monospace;letter-spacing:2px;word-spacing:3px;background:red no-repeat center;border-width:2px 4px;line-clamp:2}</style><div class=a>Styled</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t i=text_block(&p,"Styled");CHECK(i!=SIZE_MAX&&p.blocks[i].font_px==20&&p.blocks[i].font_italic&&p.blocks[i].font_weight==700&&p.blocks[i].letter_spacing==2&&p.blocks[i].word_spacing==3);
+    web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -825,6 +831,7 @@ int main(void) {
     CHECK(!nested_scroll());
     CHECK(!scoped_css());
     CHECK(!root_layout());
+    CHECK(!css_shorthand_text());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
