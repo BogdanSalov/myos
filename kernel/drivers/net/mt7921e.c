@@ -1892,7 +1892,7 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         int8_t rssi_dbm=-127;
         uint8_t channel=0U;
         mt7921e_dma_rx_security_t security;
-        int status=mt7921e_dma_rx_data_poll_ex(
+        int status=mt7921e_dma_rx_data_poll_batch(
             mt7921e_rx_frame,sizeof(mt7921e_rx_frame),&frame_length,
             &rssi_dbm,&channel,&security);
         if(status == 0) {
@@ -1988,6 +1988,7 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         nb->dev=dev;
         netdev_rx(dev,nb);
     }
+    mt7921e_dma_rx_data_flush();
     return consumed;
 }
 
