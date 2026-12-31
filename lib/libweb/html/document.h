@@ -21,12 +21,17 @@ struct web_document {
     lxb_dom_node_t *hover,*active,*focus;
     int keyboard_focus,state_rules;
     int viewport,viewport_height;
+    web_window_metrics_t window;
+    int page_scroll, page_zoom;
+    struct { lxb_dom_node_t *node; int axis,value; } scroll_requests[32];
+    unsigned scroll_request_count;
     web_csp_t csp;
     int script_blocked; /* 1 CSP, 2 document budget, 3 initialization failure */
     web_control_t controls[WEB_FORM_MAX];
     unsigned control_count;
 };
 int web_document_geometry(web_script_t *,lxb_dom_node_t *,double rect[4],double clipped[4],int *present);
+int web_document_box_metrics(web_script_t *,lxb_dom_node_t *,double values[12],lxb_dom_node_t **offset_parent);
 void web_document_geometry_clear(web_script_t *);
 unsigned web_form_register(web_document_t *,lxb_dom_node_t *);
 void web_forms_free(web_document_t *);
