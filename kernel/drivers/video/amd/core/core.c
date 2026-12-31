@@ -115,6 +115,7 @@ void amd_gpu_firmware_init(void) {
         return;
     late_init_done = 1;
     char arg[256];
+    int maximum = cmdline_get("amdgpu", arg, sizeof(arg)) && strcmp(arg, "max") == 0;
     int prepare = cmdline_get("amdgpu_prepare", arg, sizeof(arg)) &&
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
@@ -124,6 +125,7 @@ void amd_gpu_firmware_init(void) {
     int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
+        if(strcmp(arg, "max") == 0) maximum = 1;
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
         if(strcmp(arg, "smu-clocks") == 0) smu_clocks = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
@@ -142,6 +144,17 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "tmr") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; tmr_setup = 1; }
         if(strcmp(arg, "psp-load") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; }
         if(strcmp(arg, "sdma-run") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; sdma_run = 1; }
+    }
+    /* Maximum is an ordered bring-up, not a combination of destructive tests.
+     * Keep GART/PSP/TMR live; IH must not start before GART and offline BOs. */
+    if(maximum) {
+        prepare = force_awake = 1;
+        smu_query = smu_clocks = gfx_prepare = gfx_load = compute = 1;
+        sdma_prepare = gart_start = psp_start = psp_query = psp_load = tmr_setup = sdma_run = 1;
+        ih_start = gart_check = tmr_cycle = 0;
+        mode = AMD_HW_SNAPSHOT;
+        if(!cmdline_get("amdgpu_doorbell", arg, sizeof(arg))) use_doorbell = 1;
+        printk(KERN_INFO "amdgpu: maximum guarded bring-up requested\n");
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -186,7 +199,7 @@ void amd_gpu_firmware_init(void) {
                     int r = amd_ih_start(gpu);
                     printk(KERN_INFO "amdgpu: IH/MSI activation: %d (0=enabled, no interrupt proof)\n", r);
                 }
-                if(!ih_start && (staged == 0 || (psp_start && !psp_load)) &&
+                if(!ih_start && (maximum || staged == 0 || (psp_start && !psp_load)) &&
                    gpu->gart_plan.valid && !gpu->hw_unsafe) {
                     int queued = amd_psp_queue_prepare(gpu);
                     printk(KERN_INFO "amdgpu: PSP offline queue: %s\n",
@@ -216,7 +229,10 @@ void amd_gpu_firmware_init(void) {
                     if(psp_start && (!gpu->psp_queue.ready ||
                        gpu->psp_hw.state != AMD_HW_READY || !gpu->psp_hw.ring_empty))
                         gpu->psp_hw.ring_result = AMD_HW_SKIPPED;
-                    if((psp_load || tmr_setup) && (!gfx_load || gpu->gfx_firmware.ready)) {
+                    /* An optional SDMA test allocation failure must not prevent
+                     * independent PSP/GFX bring-up in maximum mode. */
+                    if(maximum && !gpu->hw_unsafe) r = 0;
+                    if((psp_load || tmr_setup) && (maximum || !gfx_load || gpu->gfx_firmware.ready)) {
                         const boot_info_t *boot=get_boot_info();
                         int claim=boot && boot->gpu_tmr.valid ? amd_tmr_claim(gpu,boot) :
                             amd_tmr_claim_native(gpu,boot);
@@ -232,7 +248,7 @@ void amd_gpu_firmware_init(void) {
                                r,gpu->psp_queue.ready,amd_hw_status_name(gpu->psp_hw.state),
                                gpu->psp_hw.ring_empty,gpu->tmr.reserved);
                     }
-                    if(gart_start && r == 0 && (!(psp_load || tmr_setup) || gpu->tmr.reserved) && (!psp_start ||
+                    if(gart_start && r == 0 && !gpu->hw_unsafe && (!(psp_load || tmr_setup) || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
                         gpu->gart_native=psp_start;
@@ -265,8 +281,12 @@ void amd_gpu_firmware_init(void) {
                                         printk(KERN_INFO "amdgpu: MEC dispatch: %s, completed=%lu\n",
                                             amd_hw_status_name(gpu->compute_result),gpu->mec_queue.completed);
                                     }
-                                    if(sdma_run && gpu->sdma_load_result==AMD_HW_READY)
+                                    if(sdma_run && gpu->sdma_load_result==AMD_HW_READY &&
+                                       (!maximum || gpu->sdma_test.prepared)) {
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
+                                        if(maximum) printk(KERN_INFO "amdgpu: SDMA execution: %s\n",
+                                            amd_hw_status_name(gpu->sdma_run_result));
+                                    }
                                     if(tmr_cycle && gpu->tmr_result==AMD_HW_READY){
                                         gpu->psp_shutdown_result=amd_psp_shutdown(gpu);
                                         printk(KERN_INFO "amdgpu: TMR/PSP shutdown: %s\n",amd_hw_status_name(gpu->psp_shutdown_result));
@@ -275,6 +295,14 @@ void amd_gpu_firmware_init(void) {
                             }
                         }
                     }
+                }
+                /* GART activation and SDMA preparation require IH inactive.
+                 * Arm it only after the synchronous engine tests have returned,
+                 * with the owned TMR live and no uncertain PSP transaction. */
+                if(maximum && !gpu->hw_unsafe && gpu->gart_active &&
+                   gpu->tmr.active && !gpu->psp_queue.inflight) {
+                    int r = amd_ih_start(gpu);
+                    printk(KERN_INFO "amdgpu: maximum IH/MSI activation: %d\n", r);
                 }
                 continue;
             }
