@@ -637,6 +637,20 @@ static JSValue form_selected_set(JSContext *ctx,JSValueConst self,JSValueConst v
     }
     return JS_UNDEFINED;
 }
+static JSValue geometry(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;web_script_t *s=state(ctx);
+    double rect[4]={0},clipped[4]={0};int present=0;
+    if(argc&&!JS_IsNull(argv[0])&&!JS_IsUndefined(argv[0])){
+        lxb_dom_node_t *n=node(ctx,argv[0]);if(!n)return JS_EXCEPTION;
+        if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
+        if(web_document_geometry(s,n,rect,clipped,&present))return JS_ThrowRangeError(ctx,"layout geometry budget");
+    }
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    double values[11]={rect[0],rect[1],rect[2],rect[3],clipped[0],clipped[1],clipped[2],clipped[3],present,s->viewport,
+        s->document&&s->document->viewport_height>0?s->document->viewport_height:768};
+    for(unsigned i=0;i<11;i++)if(JS_SetPropertyUint32(ctx,out,i,JS_NewFloat64(ctx,values[i]))<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    return out;
+}
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
     JS_CGETSET_DEF("namespaceURI",namespace_uri,NULL), JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
@@ -684,6 +698,7 @@ int web_dom_install(web_script_t *s) {
        JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
        JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webViewport",JS_NewCFunction(ctx,viewport_width,"viewport",0))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webGeometry",JS_NewCFunction(ctx,geometry,"geometry",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webComputedStyle",JS_NewCFunction(ctx,computed_style,"computed",1))<0)goto done;
     /* Do not expose blocking Atomics or shared memory before web isolation. */
     if(JS_SetPropertyStr(ctx,global,"Atomics",JS_UNDEFINED)<0 ||
