@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <unistd.h>
 
 uint64_t web_script_now(void) {
     struct timespec ts;
@@ -22,7 +23,12 @@ static void stack_guard(web_script_t *s){
     JS_UpdateStackTop(s->rt);
     size_t budget=64u*1024u;
     pthread_attr_t attr;
-    if(!pthread_getattr_np(pthread_self(),&attr)){
+    /* musl discovers the initial thread's stack by probing mremap().
+     * MyOS does not implement mapping growth, so that probe can spin
+     * forever before the JS watchdog is even installed or reset.
+     * Use the conservative guard on the initial thread; pthread-created
+     * workers have explicit stack metadata and do not need that probe. */
+    if(gettid()!=getpid()&&!pthread_getattr_np(pthread_self(),&attr)){
         void *base=NULL;size_t size=0;
         if(!pthread_attr_getstack(&attr,&base,&size)){
             uintptr_t sp=(uintptr_t)&attr,low=(uintptr_t)base;
