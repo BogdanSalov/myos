@@ -1,6 +1,6 @@
 #ifndef AMD_GPUVM_H
 #define AMD_GPUVM_H
-#include <types.h>
+#include "amd_memory.h"
 #define AMD_GPUVM_NODES 64U
 #define AMD_GPUVM_ENTRIES 512U
 #define AMD_GPUVM_READ 1U
@@ -14,6 +14,7 @@ typedef struct {
     unsigned used;
 } amd_gpuvm_node_t;
 typedef struct {
+    amd_dma_allocator_t allocator;
     amd_gpuvm_node_t nodes[AMD_GPUVM_NODES];
     unsigned tables, mapped;
     int frozen;

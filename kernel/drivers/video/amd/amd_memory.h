@@ -1,6 +1,24 @@
 #ifndef AMD_MEMORY_INTERNAL_H
 #define AMD_MEMORY_INTERNAL_H
 #include <types.h>
+#include <drivers/dma_mem.h>
+
+/* DMA addresses are PCI bus addresses (IOVA with a translated domain).
+ * Standalone CPU-side tests may use the empty/direct allocator; production
+ * installs a device-specific backend before any resource allocation. */
+typedef struct {
+    void *owner;
+    void *(*alloc)(void *,size_t,uint64_t,uint64_t *);
+    int (*free)(void *,void *,size_t,uint64_t);
+    void (*quarantine)(void *);
+} amd_dma_allocator_t;
+static inline void *amd_dma_alloc(const amd_dma_allocator_t *a,size_t n,uint64_t mask,uint64_t *bus) {
+    return a->alloc?a->alloc(a->owner,n,mask,bus):dma_alloc_coherent(n,mask,bus);
+}
+static inline int amd_dma_free(const amd_dma_allocator_t *a,void *cpu,size_t n,uint64_t bus) {
+    if(a->free)return a->free(a->owner,cpu,n,bus);
+    dma_free_coherent(cpu,n);return 0;
+}
 #define AMD_GPU_PAGE 4096ULL
 #define AMD_GFX9_DMA_MASK ((1ULL << 44) - 1)
 #define AMD_GFX9_MC_MASK ((1ULL << 48) - 1)
@@ -55,6 +73,7 @@ int amd_gart_plan(uint64_t dma, uint64_t aperture, uint64_t fb_base,
                   uint64_t fb_size, amd_gart_plan_t *out);
 
 typedef struct {
+    amd_dma_allocator_t allocator;
     uint64_t *entries;
     uint64_t dma, aperture;
     uint32_t pages, bound;
@@ -76,6 +95,7 @@ typedef struct {
 typedef struct {
     void *cpu;
     uint64_t dma;
+    amd_dma_allocator_t allocator;
     uint32_t bytes, read_offset;
     uint64_t wptr_dma, rptr_dma;
     volatile uint32_t *wptr_cpu, *rptr_cpu;
@@ -92,6 +112,7 @@ typedef struct {
     void *cpu;
     uint64_t dma;
     uint32_t size;
+    amd_dma_allocator_t allocator;
 } amd_psp_staging_t;
 
 int amd_range_init(amd_range_pool_t *pool, uint64_t start, uint64_t size);

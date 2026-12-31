@@ -15,10 +15,10 @@ static int alloc_node(amd_gpuvm_t *v) {
     for(unsigned i=0;i<AMD_GPUVM_NODES;i++){
         if(v->nodes[i].entries)continue;
         uint64_t dma;
-        uint64_t *p=dma_alloc_coherent(AMD_GPU_PAGE,AMD_GFX9_DMA_MASK,&dma);
+        uint64_t *p=amd_dma_alloc(&v->allocator,AMD_GPU_PAGE,AMD_GFX9_DMA_MASK,&dma);
         if(!p)return -1;
         if(!page_span(dma,1,AMD_GFX9_DMA_MASK+1)){
-            dma_free_coherent(p,AMD_GPU_PAGE);return -1;
+            if(amd_dma_free(&v->allocator,p,AMD_GPU_PAGE,dma)<0){v->nodes[i]=(amd_gpuvm_node_t){.entries=p,.dma=dma};v->tables++;v->frozen=1;}return -1;
         }
         for(unsigned j=0;j<AMD_GPUVM_ENTRIES;j++)p[j]=0;
         v->nodes[i]=(amd_gpuvm_node_t){.entries=p,.dma=dma};
@@ -27,9 +27,9 @@ static int alloc_node(amd_gpuvm_t *v) {
     }
     return -1;
 }
-static void free_node(amd_gpuvm_t *v,unsigned i) {
-    dma_free_coherent(v->nodes[i].entries,AMD_GPU_PAGE);
-    v->nodes[i]=(amd_gpuvm_node_t){0};v->tables--;
+static int free_node(amd_gpuvm_t *v,unsigned i) {
+    if(amd_dma_free(&v->allocator,v->nodes[i].entries,AMD_GPU_PAGE,v->nodes[i].dma)<0){v->frozen=1;return -1;}
+    v->nodes[i]=(amd_gpuvm_node_t){0};v->tables--;return 0;
 }
 static int child(const amd_gpuvm_t *v,uint64_t entry) {
     if((entry&~ADDR_MASK)!=PDE_FLAGS)return -1;
@@ -79,7 +79,7 @@ int amd_gpuvm_fini(amd_gpuvm_t *v) {
     if(!v || v->frozen)return -1;
     /* The caller owns backing pages separately. Only directory pages free. */
     for(unsigned i=0;i<AMD_GPUVM_NODES;i++)
-        if(v->nodes[i].entries)free_node(v,i);
+        if(v->nodes[i].entries && free_node(v,i)<0)return -1;
     *v=(amd_gpuvm_t){0};return 0;
 }
 /* Prune empty descendants after a failed allocation or unmap. */
@@ -91,8 +91,10 @@ static void prune(amd_gpuvm_t *v,unsigned n,unsigned level) {
         int c=child(v,p->entries[i]);
         if(c<0)continue;
         prune(v,(unsigned)c,level-1);
+        if(v->frozen)return;
         if(!v->nodes[c].used){
-            p->entries[i]=0;p->used--;free_node(v,(unsigned)c);
+            if(free_node(v,(unsigned)c)<0)return;
+            p->entries[i]=0;p->used--;
         }
     }
 }
@@ -148,7 +150,7 @@ int amd_gpuvm_unmap(amd_gpuvm_t *v,uint64_t va,unsigned pages) {
         if(amd_gpuvm_lookup(v,va+(uint64_t)i*AMD_GPU_PAGE,&dma,&flags)<0)return -1;
     }
     for(unsigned i=0;i<pages;i++)erase(v,va+(uint64_t)i*AMD_GPU_PAGE);
-    prune(v,0,3);dma_wmb();return 0;
+    prune(v,0,3);dma_wmb();return v->frozen?-1:0;
 }
 
 /* Validate every touched page, including partial first/last pages.

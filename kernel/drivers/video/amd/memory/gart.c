@@ -24,11 +24,11 @@ int amd_gart_init(amd_gart_t *gart, uint64_t aperture) {
         return -1;
     uint32_t pages = (uint32_t) (aperture / AMD_GPU_PAGE);
     uint64_t dma;
-    uint64_t *p = dma_alloc_coherent((size_t) pages * sizeof(uint64_t),
+    uint64_t *p = amd_dma_alloc(&gart->allocator,(size_t) pages * sizeof(uint64_t),
                                     AMD_GFX9_DMA_MASK, &dma);
     if(!p)
         return -1;
-    *gart = (amd_gart_t) { .entries = p, .dma = dma, .aperture = aperture,
+    *gart = (amd_gart_t) { .allocator = gart->allocator, .entries = p, .dma = dma, .aperture = aperture,
                          .pages = pages };
     return 0;
 }
@@ -36,8 +36,8 @@ int amd_gart_init(amd_gart_t *gart, uint64_t aperture) {
 void amd_gart_fini(amd_gart_t *gart) {
     if(!gart || gart->frozen)
         return;
-    if(gart->entries)
-        dma_free_coherent(gart->entries, (size_t) gart->pages * sizeof(uint64_t));
+    if(gart->entries && amd_dma_free(&gart->allocator,gart->entries,
+        (size_t)gart->pages*sizeof(uint64_t),gart->dma)<0)return;
     *gart = (amd_gart_t) {0};
 }
 

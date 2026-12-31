@@ -182,10 +182,10 @@ void amd_gpu_firmware_init(void) {
             if(awake_failed)
                 printk(KERN_INFO "amdgpu: GFXOFF not acquired; continue guarded PSP/TMR bring-up, skip MEC\n");
         }
-        if(prepare && (gart_start || ih_start) && gpu->asic->device==AMD_DEVICE_LUCIENNE){
+        if(prepare && gpu->asic->device==AMD_DEVICE_LUCIENNE){
             enum amd_dma_domain domain=amd_dma_domain_probe(gpu);
             printk(KERN_INFO "amdgpu: DMA domain: %s\n",amd_dma_domain_name(domain));
-            if(domain!=AMD_DMA_IDENTITY)continue;
+            if(domain!=AMD_DMA_IDENTITY && domain!=AMD_DMA_TRANSLATED)continue;
         }
         if(prepare && gpu->asic->device == AMD_DEVICE_LUCIENNE) {
             int ready = amd_prepare_resources(gpu);
@@ -197,7 +197,9 @@ void amd_gpu_firmware_init(void) {
                        gpu->asic->family, staged == 0 ? "CPU buffer ready" : "unavailable");
                 amd_hardware_inspect(gpu, mode);
                 if(ih_start) {
-                    int r = amd_ih_start(gpu);
+                    int r = 0;
+                    if(gpu->dma_domain==AMD_DMA_TRANSLATED)r=pci_enable_busmaster(gpu->dev);
+                    if(!r)r=amd_ih_start(gpu);
                     printk(KERN_INFO "amdgpu: IH/MSI activation: %d (0=enabled, no interrupt proof)\n", r);
                 }
                 if(!ih_start && (maximum || staged == 0 || (psp_start && !psp_load)) &&
@@ -252,7 +254,7 @@ void amd_gpu_firmware_init(void) {
                     if(gart_start && r == 0 && !gpu->hw_unsafe && (!(psp_load || tmr_setup) || gpu->tmr.reserved) && (!psp_start ||
                        (gpu->psp_queue.ready && gpu->psp_hw.state == AMD_HW_READY &&
                         gpu->psp_hw.ring_empty))) {
-                        gpu->gart_native=psp_start;
+                        gpu->gart_native=psp_start || gpu->dma_domain==AMD_DMA_TRANSLATED;
                         gpu->gart_activation = gart_check ? amd_gart_check(gpu) : amd_gart_activate(gpu);
                         printk(KERN_INFO "amdgpu: VMID0 GART activation: %s (no DMA submission)\n",
                                amd_hw_status_name(gpu->gart_activation));

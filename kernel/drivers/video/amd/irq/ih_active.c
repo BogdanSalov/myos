@@ -106,7 +106,7 @@ int amd_ih_start(amd_gpu_t *g) {
         if(amd_soc15_read(g,regs[i].base,regs[i].reg,&regs[i].old)<0 ||
            regs[i].old==0xffffffffU) return -1;
     if(!idle(g)) return -1;
-    g->ih_hw.dummy_cpu=dma_alloc_coherent(4096,(1ULL<<40)-1,&g->ih_hw.dummy_dma);
+    g->ih_hw.dummy_cpu=amd_dma_alloc(&g->gart.allocator,4096,(1ULL<<40)-1,&g->ih_hw.dummy_dma);
     if(!g->ih_hw.dummy_cpu) return -1;
     regs[1].value=(uint32_t)(g->ih_hw.dummy_dma>>8);
     g->ih_hw.start_attempted=1;

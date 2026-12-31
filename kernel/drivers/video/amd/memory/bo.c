@@ -28,10 +28,10 @@ int amd_bo_alloc(amd_gpu_t *g,amd_bo_t *bo,uint64_t bytes,uint64_t align,int wri
     uint64_t size=(bytes+AMD_GPU_PAGE-1)&~(AMD_GPU_PAGE-1);
     amd_bo_t b={.size=size,.writable=!!writable};
     if(amd_vm_alloc(&g->vm,size,align,&b.offset)<0)return -1;
-    b.cpu=dma_alloc_coherent(size,AMD_GFX9_DMA_MASK,&b.dma);
+    b.cpu=amd_dma_alloc(&g->gart.allocator,size,AMD_GFX9_DMA_MASK,&b.dma);
     if(!b.cpu)goto free_range;
     if(amd_gart_bind(&g->gart,b.offset,b.dma,(uint32_t)(size/AMD_GPU_PAGE),b.writable)<0){
-        dma_free_coherent(b.cpu,size);
+        if(amd_dma_free(&g->gart.allocator,b.cpu,size,b.dma)<0){*bo=b;amd_quarantine(g);return -1;}
         goto free_range;
     }
     *bo=b;
@@ -49,7 +49,7 @@ int amd_bo_release(amd_gpu_t *g,amd_bo_t *bo) {
         amd_quarantine(g);
         return -1;
     }
-    dma_free_coherent(bo->cpu,bo->size);
+    if(amd_dma_free(&g->gart.allocator,bo->cpu,bo->size,bo->dma)<0){amd_quarantine(g);return -1;}
     *bo=(amd_bo_t){0};return 0;
 }
 int amd_bo_gpu_address(const amd_gpu_t *g,const amd_bo_t *bo,uint64_t off,uint64_t bytes,uint64_t *va) {

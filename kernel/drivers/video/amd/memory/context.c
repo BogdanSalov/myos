@@ -28,10 +28,11 @@ int amd_context_alloc(amd_gpu_context_t *c,uint64_t bytes,uint64_t align,
     if(i==AMD_CONTEXT_BUFFERS)return -1;
     amd_context_bo_t b={.size=(bytes+AMD_GPU_PAGE-1)&~(AMD_GPU_PAGE-1),.flags=flags};
     if(amd_range_alloc(&c->va,b.size,align,&b.va)<0)return -1;
-    b.cpu=dma_alloc_coherent(b.size,AMD_GFX9_DMA_MASK,&b.dma);
+    b.cpu=amd_dma_alloc(&c->vm.allocator,b.size,AMD_GFX9_DMA_MASK,&b.dma);
     if(!b.cpu)goto rollback;
     if(amd_gpuvm_map(&c->vm,b.va,b.dma,(unsigned)(b.size/AMD_GPU_PAGE),flags)<0){
-        dma_free_coherent(b.cpu,b.size);goto rollback;
+        if(c->vm.frozen || amd_dma_free(&c->vm.allocator,b.cpu,b.size,b.dma)<0){b.handle=c->next_handle++;c->bo[i]=b;c->count++;c->poisoned=1;return -1;}
+        goto rollback;
     }
     b.handle=c->next_handle++;
     c->bo[i]=b;c->count++;*handle=b.handle;return 0;
@@ -66,7 +67,7 @@ int amd_context_free(amd_gpu_context_t *c,uint32_t handle) {
     if(amd_context_validate_bo(c,b)<0)goto corrupt;
     if(amd_gpuvm_unmap(&c->vm,b->va,(unsigned)(b->size/AMD_GPU_PAGE))<0 ||
        amd_range_free(&c->va,b->va,b->size)<0)goto corrupt;
-    dma_free_coherent(b->cpu,b->size);
+    if(amd_dma_free(&c->vm.allocator,b->cpu,b->size,b->dma)<0)goto corrupt;
     *b=(amd_context_bo_t){0};c->count--;return 0;
 corrupt:
     c->poisoned=1;return -1;

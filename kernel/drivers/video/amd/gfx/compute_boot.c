@@ -9,6 +9,7 @@ enum amd_hw_status amd_compute_boot(amd_gpu_t *g){
     g->rlc.result=amd_rlc_start(g);
     if(g->rlc.result!=AMD_HW_READY)return g->rlc.result;
     amd_gpu_context_t *c=&g->compute_context;
+    c->vm.allocator=g->gart.allocator;
     uint32_t code,ib,fence;
     enum amd_hw_status s=AMD_HW_UNAVAILABLE;
     if(amd_context_create(c,AMD_GFX_TEST_VA,16ULL<<20)<0 ||

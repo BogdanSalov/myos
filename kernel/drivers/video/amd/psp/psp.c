@@ -22,21 +22,20 @@ int amd_psp_stage_sdma(amd_gpu_t *gpu) {
     }
     gpu->sdma_fw = info;
     uint64_t dma;
-    void *cpu = dma_alloc_coherent(info.payload_size, AMD_GFX9_DMA_MASK, &dma);
+    void *cpu = amd_dma_alloc(&gpu->gart.allocator,info.payload_size, AMD_GFX9_DMA_MASK, &dma);
     if(!cpu) {
         kfree(image);
         return -1;
     }
     memcpy(cpu, image + info.payload_offset, info.payload_size);
     kfree(image);
-    gpu->psp = (amd_psp_staging_t) { .cpu = cpu, .dma = dma, .size = info.payload_size };
+    gpu->psp = (amd_psp_staging_t) { .cpu = cpu, .dma = dma, .size = info.payload_size, .allocator = gpu->gart.allocator };
     return 0;
 }
 
 void amd_psp_fini(amd_psp_staging_t *psp) {
     if(!psp)
         return;
-    if(psp->cpu)
-        dma_free_coherent(psp->cpu, psp->size);
+    if(psp->cpu && amd_dma_free(&psp->allocator,psp->cpu,psp->size,psp->dma)<0)return;
     *psp = (amd_psp_staging_t) {0};
 }

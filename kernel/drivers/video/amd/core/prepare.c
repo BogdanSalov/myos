@@ -8,6 +8,7 @@ int amd_prepare_resources(amd_gpu_t *gpu) {
         return -1;
     if(amd_lifecycle_move(gpu, AMD_LIFE_PREPARING) < 0)
         return -1;
+    gpu->ih.allocator=gpu->gart.allocator;
     if(amd_vm_init(&gpu->vm, AMD_GART_BYTES) < 0 ||
        amd_gart_init(&gpu->gart, AMD_GART_BYTES) < 0 ||
        amd_ih_init(&gpu->ih) < 0)
@@ -49,8 +50,11 @@ void amd_release_resources(amd_gpu_t *gpu) {
     amd_psp_queue_release(gpu);
     if(gpu->hw_unsafe || gpu->psp_queue.cpu)return;
     amd_psp_fini(&gpu->psp);
+    if(gpu->psp.cpu || gpu->hw_unsafe)return;
     amd_ih_fini(&gpu->ih);
+    if(gpu->ih.cpu || gpu->hw_unsafe)return;
     amd_gart_fini(&gpu->gart);
+    if(gpu->gart.entries || gpu->hw_unsafe)return;
     gpu->vm = (amd_vm_t) {0};
     gpu->gart_plan = (amd_gart_plan_t) {0};
     gpu->prepare_state = 0;
