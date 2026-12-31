@@ -686,3 +686,30 @@ rejection no longer prevents guarded GART/PSP/TMR initialization, but
 MEC is skipped when explicitly requested awake policy fails. Uncertain
 SMU transactions still defer hardware activation. The physical Lucienne
 response was not yet captured, so this is not proof of hardware recovery.
+
+
+### Maximum guarded boot profile
+
+Append `amdgpu=max` to the kernel command line on a supported, posted
+Lucienne boot GPU. This selects resource preparation, SMU version/clock
+queries, the explicit GFXOFF-disallow policy, offline GFX and SDMA jobs,
+GART, PSP ring and attestation query, TMR ownership/setup, authenticated
+SDMA and GFX firmware uploads, MEC compute dispatch and SDMA execution.
+IH/MSI is attempted last, only with active GART/TMR and no uncertain PSP
+transaction. The MEC doorbell is requested by default; append
+`amdgpu_doorbell=0` for MMIO WPTR instead. `amdgpu_hw=max` is an alias.
+Maximum mode takes precedence over individual hardware test selectors
+and implies preparation and awake policy. It does not opt into probing
+secondary GPUs; `amdgpu=off` remains the recovery option.
+
+This is a best-effort experimental profile, not a guarantee of successful
+hardware initialization. It preserves firmware validation, DMA identity
+domain checks, ownership checks, quarantine and timeout behavior. Missing
+optional firmware/test resources can still allow independent PSP/TMR
+bring-up. The transient VMID/TLB and GART rollback tests and destructive
+TMR-cycle are deliberately not selected; they are independent diagnostic
+modes rather than active acceleration features. No firmware framebuffer
+or display mode is deliberately replaced. Physical hardware may still
+hang or reject initialization. Full graphics, display, Vulkan, active
+IOMMU DMA integration and general userspace submission are not provided
+by this profile.
