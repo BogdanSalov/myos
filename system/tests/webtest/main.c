@@ -748,6 +748,35 @@ static int js_form_state(void){
     CHECK(input&&!web_form_set(&p,input,"From GUI",0));
     CHECK(web_page_tick(&p,NULL)>0&&text_block(&p,"From GUI")!=SIZE_MAX);web_page_free(&p);return 0;
 }
+/* Feature-detection scripts assign deliberately unusual values to detached
+ * inputs. Native UI constraints must not abort a normal JavaScript setter. */
+static int js_form_value_sanitization(void){
+    char html[]="<p id=out>Old</p><input id=q maxlength=2 value=old><textarea id=t maxlength=1>Old</textarea>"
+        "<script>const q=document.getElementById('q'),t=document.getElementById('t');"
+        "if(q.value!=='old'||t.value!=='Old')throw Error('initial value truncated by maxlength');"
+        "q.value='long\\r\\nvalue';if(q.value!=='longvalue'||q.getAttribute('value')!=='old')throw Error('input sanitation');"
+        "t.value='a\\r\\nb\\rc\\nd';if(t.value!=='a\\nb\\nc\\nd')throw Error('textarea sanitation');"
+        "const x=document.createElement('input');x.setAttribute('maxlength','1');"
+        "x.type='email';x.value=' \\tfoo@example.com\\r\\n ';if(x.value!=='foo@example.com')throw Error('email sanitation');"
+        "x.type='checkbox';x.value='yes';x.checked=true;if(x.value!=='yes'||!x.checked)throw Error('checkbox mode');"
+        "x.type='text';x.value='probe';if(x.value!=='probe')throw Error('text mode');"
+        "x.value=null;if(x.value!=='')throw Error('null value');"
+        "document.getElementById('out').textContent='Value probes OK';</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Value probes OK")!=SIZE_MAX);
+    unsigned input=0;
+    for(size_t i=0;i<p.count;i++){
+        web_form_info_t info;
+        if(p.blocks[i].control&&!web_form_info(&p,p.blocks[i].control,&info)&&!strcmp(info.value,"longvalue"))input=info.id;
+    }
+    CHECK(input);
+    CHECK(web_form_set(&p,input,"even longer",0)!=0);
+    CHECK(!web_form_set(&p,input,"short",0));
+    CHECK(!web_form_set(&p,input,"ok",0));
+    CHECK(web_form_set(&p,input,"long",0)!=0);
+    web_page_free(&p);return 0;
+}
 static int secure_form(void){
     char html[]="<form method=post action='/session'><input type=hidden name=token value=abc>"
         "<input type=password name=password required><button>Login</button></form>";
@@ -966,6 +995,7 @@ int main(void) {
     CHECK(!form_controls());
     CHECK(!secure_form());
     CHECK(!js_form_state());
+    CHECK(!js_form_value_sanitization());
     CHECK(!complex_selectors());
     CHECK(!modern_properties());
     CHECK(!multiline_layout());
