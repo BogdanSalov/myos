@@ -50,6 +50,15 @@ typedef struct web_script {
     char *module_names[WEB_JS_MODULES];
     JSValue module_pending[WEB_JS_MODULES];
     int viewport;
+    /* Borrowed only during the owning thread's layout-aware tick. */
+    const web_page_t *geometry_page;
+    const web_layout_t *geometry_layout;
+    int geometry_scroll,geometry_zoom;
+    unsigned geometry_queries;
+    web_page_t geometry_fallback_page;
+    web_layout_t geometry_fallback_layout;
+    unsigned geometry_fallback_mutations,geometry_reflows;
+    int geometry_fallback_valid;
     web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
