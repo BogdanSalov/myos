@@ -631,7 +631,7 @@ static JSValue form_value_set(JSContext *ctx,JSValueConst self,int argc,JSValueC
     }
     /* Reassigning an identical value must not consume the mutation budget.
      * Keep the original exception from mutation() instead of masking it. */
-    if(c->value&&!strcmp(c->value,s)){JS_FreeCString(ctx,s);return JS_TRUE;}
+    if(c->kind!=WEB_FORM_SELECT&&c->value&&!strcmp(c->value,s)){JS_FreeCString(ctx,s);return JS_TRUE;}
     if(mutation(ctx,len)){JS_FreeCString(ctx,s);return JS_EXCEPTION;}
     int changed;
     if(c->kind==WEB_FORM_SELECT){
