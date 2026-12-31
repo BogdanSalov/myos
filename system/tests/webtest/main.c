@@ -381,9 +381,27 @@ static int observers_and_geometry(void) {
     CHECK(web_page_tick_layout(&p,NULL,&layout,0,1)>0);
     CHECK(!p.script_errors&&text_block(&p,"Intersection OK")!=SIZE_MAX);
     web_layout_free(&layout);CHECK(!web_layout(&p,1024,measure,NULL,&layout));
-    CHECK(web_page_tick_layout(&p,NULL,&layout,1000,1)>0);
+    for(unsigned i=0;i<30&&text_block(&p,"Scroll OK")==SIZE_MAX;i++){
+        struct timespec pause={0,20000000};nanosleep(&pause,NULL);
+        int changed=web_page_tick_layout(&p,NULL,&layout,1000,1);CHECK(changed>=0);
+        if(changed){web_layout_free(&layout);CHECK(!web_layout(&p,1024,measure,NULL,&layout));}
+    }
     CHECK(!p.script_errors&&text_block(&p,"Scroll OK")!=SIZE_MAX);
     web_layout_free(&layout);web_page_free(&p);return 0;
+}
+static int script_watchdog(void) {
+    char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(web_page_has_script(&p));
+    for(unsigned i=0;i<150&&web_page_has_script(&p);i++){
+        struct timespec pause={0,20000000};nanosleep(&pause,NULL);
+        CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(!web_page_has_script(&p));
+    CHECK(text_block(&p,"Page survives")!=SIZE_MAX);
+    CHECK(web_page_script_diagnostic(&p)&&strstr(web_page_script_diagnostic(&p),"paused"));
+    web_page_free(&p);return 0;
 }
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
@@ -888,6 +906,7 @@ int main(void) {
     CHECK(!event_capture());
     CHECK(!dynamic_script());
     CHECK(!event_loop());
+    CHECK(!script_watchdog());
     CHECK(!web_interfaces());
     CHECK(!modern_web_apis());
     CHECK(!observers_and_geometry());
