@@ -276,7 +276,11 @@ gui_window_t *gui_window(uint32_t id) {
 static void handle(const gui_msg_t *m) {
     gui_window_t *w = gui_window(m->win);
     if(!w) return;
-    if(m->type == GUI_FRAME && m->ch == w->serial) {
+    if(m->type==GUI_WINDOW_METRICS){
+        w->metrics=(gui_window_metrics_t){.x=m->x,.y=m->y,.width=m->w,.height=m->h,
+            .avail_width=(int)m->code,.avail_height=m->value,.screen_width=(int)m->ch,.screen_height=(int)m->mods};
+        w->metrics_valid=1;
+    } else if(m->type == GUI_FRAME && m->ch == w->serial) {
         w->frame_pending = 0;
         if(w->front >= 0) flip(w);
     } else if(m->type == GUI_ERROR && (m->value == GUI_BUFFER || m->value == GUI_DAMAGE)) {
@@ -658,6 +662,17 @@ int gui_enable_buffer_release(gui_window_t *win) {
 }
 
 void gui_screen_size(int *w, int *h) { *w = screen_w; *h = screen_h; }
+int gui_subscribe_window_metrics(gui_window_t *win){
+    if(!win){errno=EINVAL;return -1;}
+    if(!(features&GUI_FEATURE_WINDOW_METRICS)){errno=ENOTSUP;return -1;}
+    gui_msg_t m={.type=GUI_SUBSCRIBE_METRICS,.win=win->id,.value=1};
+    if(send_msg(&m,MX_HANDLE_INVALID)<0||wait_answer(&m,GUI_SUBSCRIBE_METRICS,GUI_WINDOW_METRICS)<0)return -1;
+    handle(&m);return win->metrics_valid?0:-1;
+}
+int gui_get_window_metrics(const gui_window_t *win,gui_window_metrics_t *out){
+    if(!win||!out||!win->metrics_valid)return -1;
+    *out=win->metrics;return 0;
+}
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out) {
     if(w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) { errno = EINVAL; return -1; }
     if(gui_connect() < 0 || gui_buffer_create(out, w, h) < 0) return -1;
