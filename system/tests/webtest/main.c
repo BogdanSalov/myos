@@ -492,6 +492,29 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int form_controls(void){
+    char html[]="<form action='/search'><input type=password name=p><button type=button>Menu</button>"
+        "<select name=lang><option value=uk>Ukrainian</option><option value=en selected>English</option></select>"
+        "<input type=radio name=r value=a checked><input type=radio name=r value=b><button type=reset>Reset</button><button>Send</button></form>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));unsigned pass=0,menu=0,sel=0,radio[2]={0},count=0,reset=0,submit=0;
+    web_form_info_t info;
+    for(size_t i=0;i<p.count;i++){
+        if(!p.blocks[i].control||web_form_info(&p,p.blocks[i].control,&info))continue;
+        switch(info.kind){case WEB_FORM_PASSWORD:pass=info.id;break;case WEB_FORM_BUTTON:menu=info.id;break;
+        case WEB_FORM_SELECT:sel=info.id;break;case WEB_FORM_RADIO:if(count<2)radio[count++]=info.id;break;
+        case WEB_FORM_RESET:reset=info.id;break;case WEB_FORM_SUBMIT:submit=info.id;break;}
+    }
+    CHECK(pass&&menu&&sel&&reset&&submit&&count==2);
+    CHECK(!web_form_set(&p,pass,"secret",0));char error[160];
+    CHECK(!web_form_submit(&p,submit,error,sizeof(error)));
+    CHECK(!web_form_select(&p,sel,0)&&!web_form_set(&p,radio[1],NULL,1));
+    CHECK(!web_form_info(&p,radio[0],&info)&&!info.checked);
+    CHECK(!web_form_info(&p,sel,&info)&&!strcmp(info.value,"uk"));
+    CHECK(!web_form_activate(&p,reset));CHECK(!web_form_info(&p,pass,&info)&&!*info.value);
+    CHECK(!web_form_info(&p,sel,&info)&&!strcmp(info.value,"en"));
+    web_page_free(&p);return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -612,6 +635,7 @@ int main(void) {
     CHECK(!html_tables());
     CHECK(!modern_layout());
     CHECK(!forms());
+    CHECK(!form_controls());
     web_shutdown();
     puts("webtest: OK");
     return 0;

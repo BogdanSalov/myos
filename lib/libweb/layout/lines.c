@@ -366,15 +366,17 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         if(block->control) {
             web_form_info_t info;
             if(web_form_info(p,block->control,&info)) continue;
-            int w=info.kind==WEB_FORM_TEXT?260*zoom:info.kind==WEB_FORM_CHECKBOX?28*zoom:120*zoom;
+            int w=(info.kind==WEB_FORM_TEXT||info.kind==WEB_FORM_PASSWORD)?260*zoom:(info.kind==WEB_FORM_CHECKBOX||info.kind==WEB_FORM_RADIO)?28*zoom:info.kind==WEB_FORM_SELECT?180*zoom:120*zoom;
             int h=32*zoom;
             if(block->box.width) w=block->box.width_percent?width*block->box.width/100:block->box.width*zoom;
             if(block->box.height) h=maximum(h,block->box.height*zoom);
             if(h>240*zoom) h=240*zoom;
-            if(info.kind==WEB_FORM_SUBMIT && !block->box.width && info.label) {
+            if((info.kind==WEB_FORM_SUBMIT||info.kind==WEB_FORM_BUTTON||info.kind==WEB_FORM_RESET) && !block->box.width && info.label) {
                 size_t n=strlen(info.label); if(n>255)n=255;
                 w=maximum(72*zoom,measured(measure,ctx,info.label,n,1)+24*zoom);
             }
+            if(block->box.has_max_width)w=minimum(w,block->box.max_width_percent?width*block->box.max_width/100:block->box.max_width*zoom);
+            h=maximum(h,block->box.min_height*zoom);
             rc=fragment(&f,b,0,0,w,h,block->align);
             if(rc) goto done;
             continue;

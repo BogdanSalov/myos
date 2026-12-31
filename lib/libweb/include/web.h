@@ -81,12 +81,16 @@ typedef struct {
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
-enum { WEB_FORM_NONE, WEB_FORM_TEXT, WEB_FORM_SUBMIT, WEB_FORM_CHECKBOX, WEB_FORM_UNSUPPORTED };
+enum { WEB_FORM_NONE, WEB_FORM_TEXT, WEB_FORM_SUBMIT, WEB_FORM_CHECKBOX, WEB_FORM_UNSUPPORTED, WEB_FORM_PASSWORD, WEB_FORM_BUTTON, WEB_FORM_RESET, WEB_FORM_RADIO, WEB_FORM_SELECT };
+#define WEB_FORM_OPTIONS_MAX 32
 typedef struct {
     unsigned id,kind;
     int disabled,readonly,checked;
     size_t capacity;
     const char *value,*label,*placeholder;
+    unsigned option_count;
+    int selected;
+    const char *const *options;
 } web_form_info_t;
 typedef struct {
     char *text, *href, *anchor;
@@ -151,6 +155,9 @@ void web_page_free(web_page_t *);
  * Values are independent of rendered blocks and persist across reflow. */
 int web_form_info(const web_page_t *,unsigned id,web_form_info_t *);
 int web_form_set(web_page_t *,unsigned id,const char *value,int checked);
+int web_form_select(web_page_t *,unsigned id,int selected);
+/* Returns 1 for a canceled click. Reset and ordinary buttons do not submit. */
+int web_form_activate(web_page_t *,unsigned id);
 /* Returns an owned HTTP(S) URL for an explicit same-origin GET submission.
  * No request is sent by this function. Error describes unsupported forms. */
 char *web_form_submit(web_page_t *,unsigned id,char *error,size_t error_size);

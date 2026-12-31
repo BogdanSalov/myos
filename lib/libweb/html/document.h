@@ -9,6 +9,9 @@ typedef struct {
     unsigned kind;
     int disabled,readonly,checked;
     size_t capacity;
+    unsigned option_count;
+    int selected;
+    char *options[WEB_FORM_OPTIONS_MAX],*option_values[WEB_FORM_OPTIONS_MAX];
 } web_control_t;
 struct web_document {
     lxb_html_document_t *dom;
