@@ -240,6 +240,21 @@ static int event_capture(void) {
     CHECK(!p.script_errors&&text_block(&p,"Events OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int dynamic_script(void){
+    char html[]="<p id='target'>Old</p><script nonce='YWJj'>"
+        "if(!document.currentScript)throw Error('currentScript');"
+        "const p=document.getElementById('target');"
+        "const d=document.createElement('script');d.nonce='YWJj';"
+        "d.text=\"if(!document.currentScript)throw Error('dynamic currentScript');document.getElementById('target').textContent='Dynamic OK';\";"
+        "document.head.appendChild(d);document.head.removeChild(d);document.head.appendChild(d);"
+        "const inert=document.createElement('div');inert.innerHTML='<script>throw Error(\\'inert\\');<'+ '/script>';document.body.appendChild(inert);"
+        "</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,
+        .csp="script-src 'nonce-YWJj' 'strict-dynamic'"};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Dynamic OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -508,6 +523,7 @@ int main(void) {
     CHECK(!module_script());
     CHECK(!csp_policy());
     CHECK(!event_capture());
+    CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!boxes());
     CHECK(!sizing_alignment());

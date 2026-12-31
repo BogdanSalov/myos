@@ -10,7 +10,7 @@
 
 #define SCRIPT_MAX 32
 #define SCRIPT_EXTERNAL_MAX 16
-typedef struct { char *source,*url,*integrity; size_t length; unsigned phase,module; } script_item_t;
+typedef struct { char *source,*url,*integrity; size_t length; unsigned phase,module; lxb_dom_node_t *node; } script_item_t;
 static const char *attr(lxb_dom_node_t *n,const char *name,size_t *len) {
     return (const char *)lxb_dom_element_get_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)name,strlen(name),len);
 }
@@ -59,7 +59,7 @@ static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsi
             if(url){
                 size_t il=0;const char *raw=attr(n,"integrity",&il);char *integrity=NULL;
                 if(raw && (!il || il>2048 || memchr(raw,0,il) || !(integrity=strndup(raw,il)))){free(url);(*errors)++;continue;}
-                items[(*count)++]=(script_item_t){.url=url,.integrity=integrity,.phase=phase,.module=module};
+                items[(*count)++]=(script_item_t){.url=url,.integrity=integrity,.phase=phase,.module=module,.node=n};
             }else{(*errors)++;web_script_report(state,"error","Script URL blocked by CSP or origin policy",42);}
             continue;
         }
@@ -81,7 +81,7 @@ static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsi
         if(!web_csp_allow(state->csp,CSP_SCRIPT,base,NULL,nonce,nl,s,at)){
             free(s);(*errors)++;web_script_report(state,"error","Inline script blocked by CSP",28);continue;
         }
-        *bytes+=at; items[(*count)++]=(script_item_t){.source=s,.length=at,.phase=module?phase:0,.module=module};
+        *bytes+=at; items[(*count)++]=(script_item_t){.source=s,.length=at,.phase=module?phase:0,.module=module,.node=n};
     }
 }
 unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t *session,const int *cancel) {
@@ -106,7 +106,11 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
                              snprintf(name,sizeof(name),"inline-module-%u",i);
                 if(len<0 || (size_t)len>=sizeof(name))errors++;
                 else errors+=web_script_eval_module(s,items[i].source,items[i].length,cancel,name)!=0;
-            } else errors+=web_script_eval(s,items[i].source,items[i].length,cancel)!=0;
+            } else {
+                s->current_script=items[i].node;
+                errors+=web_script_eval(s,items[i].source,items[i].length,cancel)!=0;
+                s->current_script=NULL;
+            }
         }
         else if(items[i].url) {
             if(!session || external++>=SCRIPT_EXTERNAL_MAX){errors++;continue;}
@@ -117,13 +121,135 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
                 if(items[i].integrity && !web_sri_verify(items[i].integrity,r.body,r.size)){
                     errors++;web_script_report(s,"error","Script integrity mismatch",25);web_response_free(&r);continue;
                 }
+                s->current_script=items[i].module?NULL:items[i].node;
                 errors+=(items[i].module?web_script_eval_module(s,r.body,r.size,cancel,items[i].url):
                          web_script_eval_named(s,r.body,r.size,cancel,items[i].url))!=0;
+                s->current_script=NULL;
                 web_response_free(&r);
             }
         }
+        web_dynamic_pump(s);
     }
     }
     for(unsigned i=0;i<count;i++) { free(items[i].source); free(items[i].url);free(items[i].integrity); }
     return errors;
+}
+
+/* Programmatic classic scripts are tracked at createElement, never by scanning
+ * arbitrary HTML fragments. A started script cannot run again on re-insertion.
+ * Network workers own response buffers only; QuickJS runs on the document thread. */
+enum { D_NEW,D_INLINE,D_QUEUED,D_FETCHING,D_ERROR,D_FINISHED };
+void web_dynamic_register(web_script_t *s,lxb_dom_node_t *node){
+    if(!s||!node||node->ns!=LXB_NS_HTML||node->local_name!=LXB_TAG_SCRIPT)return;
+    if(s->dynamic_count>=WEB_JS_DYNAMIC_SCRIPTS)return;
+    s->dynamic[s->dynamic_count++]=(web_dynamic_script_t){.node=node,.base=s->base};
+}
+static int connected(web_script_t *s,lxb_dom_node_t *n){
+    for(unsigned i=0;n&&i<32768;i++,n=n->parent)
+        if(n==lxb_dom_interface_node(s->dom))return 1;
+    return 0;
+}
+static void dynamic_error(web_script_t *s,web_dynamic_script_t *d,const char *msg){
+    web_script_report(s,"error",msg,strlen(msg));s->callback_errors++;d->stage=D_ERROR;
+}
+void web_dynamic_scan(web_script_t *s){
+    if(!s)return;
+    for(unsigned i=0;i<s->dynamic_count;i++){
+        web_dynamic_script_t *d=&s->dynamic[i];lxb_dom_node_t *n=d->node;
+        if(d->stage!=D_NEW||!connected(s,n))continue;
+        int kind=script_kind(n);
+        if(kind!=1)continue; /* modules have a separate, initial-load-only graph */
+        size_t nl=0,sl=0;const char *nonce=attr(n,"nonce",&nl),*src=attr(n,"src",&sl);
+        if(src){
+            char *raw=NULL;
+            if(sl&&sl<=WEB_URL_MAX&&!memchr(src,0,sl))raw=strndup(src,sl);
+            d->url=raw&&s->base?web_url(s->base,raw):NULL;free(raw);
+            if(!d->url||!web_same_origin(s->base,d->url)||
+               !web_csp_allow_dynamic_script(s->csp,s->base,d->url,nonce,nl,NULL,0)){
+                dynamic_error(s,d,"Dynamic script blocked by CSP or origin policy");continue;
+            }
+            size_t il=0;const char *integrity=attr(n,"integrity",&il);
+            if(integrity&&(!il||il>2048||memchr(integrity,0,il)||!(d->integrity=strndup(integrity,il)))){
+                dynamic_error(s,d,"Invalid script integrity metadata");continue;
+            }
+            d->stage=D_QUEUED;continue;
+        }
+        size_t len=0; lxb_char_t *text=lxb_dom_node_text_content(n,&len);
+        if(!text)continue;
+        if(!len){lxb_dom_document_destroy_text(n->owner_document,text);continue;}
+        if(len>WEB_RESOURCE_BODY_MAX||len>4u*1024u*1024u-s->dynamic_bytes||
+           !web_csp_allow_dynamic_script(s->csp,s->base,NULL,nonce,nl,(const char *)text,len)){
+            lxb_dom_document_destroy_text(n->owner_document,text);
+            dynamic_error(s,d,"Dynamic inline script blocked by CSP or budget");continue;
+        }
+        d->source=malloc(len+1);
+        if(d->source){memcpy(d->source,text,len);d->source[len]=0;d->length=len;s->dynamic_bytes+=len;d->stage=D_INLINE;}
+        else dynamic_error(s,d,"Dynamic script allocation failed");
+        lxb_dom_document_destroy_text(n->owner_document,text);
+    }
+}
+static void *dynamic_download(void *arg){
+    web_dynamic_script_t *d=arg;
+    d->ok=!web_fetch_resource(d->base,d->url,&d->cancel,&d->response);
+    __atomic_store_n(&d->done,1,__ATOMIC_RELEASE);return NULL;
+}
+static int js_mime(const char *mime){
+    if(!mime)return 0;
+    const char *types[]={"text/javascript","application/javascript","text/ecmascript","application/ecmascript"};
+    for(unsigned i=0;i<sizeof(types)/sizeof(types[0]);i++){
+        size_t n=strlen(types[i]);
+        if(!strncasecmp(mime,types[i],n)&&(!mime[n]||mime[n]==';'||mime[n]==' '))return 1;
+    }
+    return 0;
+}
+static void dynamic_free(web_dynamic_script_t *d){
+    free(d->url);free(d->source);free(d->integrity);web_response_free(&d->response);
+    d->url=d->source=d->integrity=NULL;d->stage=D_FINISHED;
+}
+void web_dynamic_pump(web_script_t *s){
+    unsigned active=0;
+    for(unsigned i=0;i<s->dynamic_count;i++)if(s->dynamic[i].stage==D_FETCHING)active++;
+    for(unsigned i=0;i<s->dynamic_count&&active<4;i++){
+        web_dynamic_script_t *d=&s->dynamic[i];
+        if(d->stage!=D_QUEUED)continue;
+        if(pthread_create(&d->thread,NULL,dynamic_download,d))dynamic_error(s,d,"Dynamic script worker failed");
+        else{d->stage=D_FETCHING;active++;}
+    }
+    /* A bounded number of completions per turn prevents long UI stalls. */
+    unsigned handled=0;
+    for(unsigned i=0;i<s->dynamic_count&&handled<2;i++){
+        web_dynamic_script_t *d=&s->dynamic[i];int external=d->url!=NULL,ok=0;
+        if(d->stage==D_FETCHING){
+            if(!__atomic_load_n(&d->done,__ATOMIC_ACQUIRE))continue;
+            pthread_join(d->thread,NULL);
+            if(!d->ok||!js_mime(d->response.mime)||d->response.size>4u*1024u*1024u-s->dynamic_bytes||
+               (d->integrity&&!web_sri_verify(d->integrity,d->response.body,d->response.size))){
+                dynamic_error(s,d,"Dynamic script download, MIME or integrity check failed");
+            }else{
+                s->dynamic_bytes+=d->response.size;
+                s->current_script=d->node;
+                ok=!web_script_eval_named(s,d->response.body,d->response.size,NULL,d->url);
+                s->current_script=NULL;
+                if(!ok)s->callback_errors++;
+            }
+        }else if(d->stage==D_INLINE){
+            s->current_script=d->node;
+            ok=!web_script_eval_named(s,d->source,d->length,NULL,"dynamic-inline.js");
+            s->current_script=NULL;
+            if(!ok)s->callback_errors++;
+        }else if(d->stage!=D_ERROR)continue;
+        handled++;
+        lxb_dom_node_t *node=d->node;
+        dynamic_free(d);
+        if(external)web_script_dispatch(s,node,ok?"load":"error");
+    }
+}
+void web_dynamic_destroy(web_script_t *s){
+    for(unsigned i=0;i<s->dynamic_count;i++)if(s->dynamic[i].stage==D_FETCHING)
+        __atomic_store_n(&s->dynamic[i].cancel,1,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<s->dynamic_count;i++){
+        web_dynamic_script_t *d=&s->dynamic[i];
+        if(d->stage==D_FETCHING)pthread_join(d->thread,NULL);
+        dynamic_free(d);
+    }
 }

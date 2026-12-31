@@ -137,6 +137,7 @@ void web_script_destroy(web_script_t *s) {
     if(!s) return;
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
+        web_dynamic_destroy(s);
         web_api_destroy(s);
         for(unsigned i=0;i<s->module_pending_count;i++)JS_FreeValue(s->ctx,s->module_pending[i]);
         for(size_t i=0;i<s->count;i++) JS_FreeValue(s->ctx,s->wrappers[i].value);
@@ -167,6 +168,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
         if(module_meta(s->ctx,m,name)<0){JS_FreeValue(s->ctx,v);v=JS_EXCEPTION;}
         else v=JS_EvalFunction(s->ctx,v);
     }
+    s->current_script=NULL; /* currentScript is not visible to queued microtasks */
     int failed=JS_IsException(v);
     if(failed) clear_exception(s->ctx);
     /* A bounded initial microtask checkpoint, not a complete web event loop. */
@@ -220,6 +222,7 @@ static int checkpoint(web_script_t *s) {
 }
 int web_script_pump(web_script_t *s) {
     if(!s) return 0;
+    web_dynamic_pump(s);
     begin_task(s);
     web_api_network_poll(s);
     JSValue v=JS_Call(s->ctx,s->pump,JS_UNDEFINED,0,NULL);

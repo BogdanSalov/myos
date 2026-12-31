@@ -177,7 +177,7 @@ static int nonce_valid(span_t t){
     return t.n>(size_t)padding;
 }
 static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *url,
-                  const char *nonce,size_t nonce_len,const char *src,size_t n){
+                  const char *nonce,size_t nonce_len,const char *src,size_t n,int dynamic){
     if(!list.p)return 1;
     if(kind==CSP_EVAL)return has(list,"'unsafe-eval'");
     int element=kind==CSP_SCRIPT||kind==CSP_STYLE;
@@ -199,11 +199,11 @@ static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *u
         }
         if(url&&!strict&&source_url(t,base,url))remote_match=1;
     }
-    if(url)return remote_match||(element&&inline_match);
+    if(url)return remote_match||(element&&inline_match)||(strict&&dynamic);
     return inline_match||(!strict&&!strong&&has(list,"'unsafe-inline'"));
 }
-int web_csp_allow(const web_csp_t *p,web_csp_kind_t kind,const char *base,
-                  const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
+static int allow_policy(const web_csp_t *p,web_csp_kind_t kind,const char *base,
+                  const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len,int dynamic){
     if(!p||!p->state)return 1;
     if(p->state!=1)return 0;
     span_t all={p->text,strlen(p->text)};
@@ -212,7 +212,14 @@ int web_csp_allow(const web_csp_t *p,web_csp_kind_t kind,const char *base,
         if(directive(policy,"sandbox").p)return 0;
         if(url&&scheme(base,"https")&&scheme(url,"http")&&
            (directive(policy,"upgrade-insecure-requests").p||directive(policy,"block-all-mixed-content").p))return 0;
-        if(!allows(effective(policy,kind),kind,base,url,nonce,nonce_len,source,source_len))return 0;
+        if(!allows(effective(policy,kind),kind,base,url,nonce,nonce_len,source,source_len,dynamic))return 0;
     }
     return 1;
+}
+
+int web_csp_allow(const web_csp_t *p,web_csp_kind_t kind,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
+    return allow_policy(p,kind,base,url,nonce,nonce_len,source,source_len,0);
+}
+int web_csp_allow_dynamic_script(const web_csp_t *p,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
+    return allow_policy(p,CSP_SCRIPT,base,url,nonce,nonce_len,source,source_len,1);
 }

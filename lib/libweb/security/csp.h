@@ -14,5 +14,7 @@ int web_csp_has_directive(const web_csp_t *,const char *);
 int web_csp_allow(const web_csp_t *,web_csp_kind_t,const char *base,
                   const char *url,const char *nonce,size_t nonce_len,
                   const char *source,size_t source_len);
+int web_csp_allow_dynamic_script(const web_csp_t *,const char *base,const char *url,
+                                 const char *nonce,size_t nonce_len,const char *source,size_t source_len);
 int web_sri_verify(const char *,const void *,size_t);
 #endif

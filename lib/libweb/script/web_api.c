@@ -167,6 +167,9 @@ static const char bootstrap[] =
 "}\n"
 "const proto=Object.getPrototypeOf(document);\n"
 "Object.setPrototypeOf(proto,EventTarget.prototype);\n"
+"for(const name of [\"src\",\"type\",\"nonce\",\"integrity\"]){Object.defineProperty(proto,name,{get(){return this.nodeType===1?this.getAttribute(name)||\"\":undefined;},set(v){this.setAttribute(name,String(v));}});}\n"
+"for(const name of [\"async\",\"defer\"]){Object.defineProperty(proto,name,{get(){return this.nodeType===1&&this.hasAttribute(name);},set(v){if(v)this.setAttribute(name,\"\");else this.removeAttribute(name);}});}\n"
+"Object.defineProperty(proto,\"text\",{get(){return this.localName===\"script\"?this.textContent:undefined;},set(v){if(this.localName===\"script\")this.textContent=String(v);}});\n"
 "Object.assign(globalThis,{DOMException,Event,EventTarget,AbortController,AbortSignal});\n"
 "Object.defineProperty(proto,\"readyState\",{get(){return ready;}});\n"
 "Object.defineProperties(proto,{\n"
@@ -228,7 +231,7 @@ static const char bootstrap[] =
 " abort(){this._seq++;this.readyState=0;this.status=0;this._event(\"abort\");this._event(\"loadend\");}}\n"
 " globalThis.XMLHttpRequest=XMLHttpRequest;\n"
 " return {pump(){mediaPump();const t=now();let n=0;for(const [id,v] of Array.from(timers)){if(n>=8)break;if(!timers.has(id)||v.due>t)continue;n++;if(v.repeat)v.due=t+v.ms;else timers.delete(id);try{v.fn.apply(globalThis,v.raf?[t-epoch]:v.args);}catch(e){reportError(e);}}},\n"
-" dispatch(target,type){if(type===\"DOMContentLoaded\"){ready=\"interactive\";dispatchInternal(document,new Event(\"readystatechange\"),true);return dispatchInternal(document,new Event(type,{bubbles:true}),true);}if(type===\"load\"){ready=\"complete\";dispatchInternal(document,new Event(\"readystatechange\"),true);return dispatchInternal(globalThis,new Event(type),true);}return dispatchInternal(target,new Event(type,{bubbles:true,cancelable:true}),true);}};\n"
+" dispatch(target,type){if(type===\"DOMContentLoaded\"){ready=\"interactive\";dispatchInternal(document,new Event(\"readystatechange\"),true);return dispatchInternal(document,new Event(type,{bubbles:true}),true);}if(type===\"load\"&&target===document){ready=\"complete\";dispatchInternal(document,new Event(\"readystatechange\"),true);return dispatchInternal(globalThis,new Event(type),true);}if(type===\"load\"||type===\"error\")return dispatchInternal(target,new Event(type),true);return dispatchInternal(target,new Event(type,{bubbles:true,cancelable:true}),true);}};\n"
 "})\n"
 ;
 int web_api_install(web_script_t *s) {

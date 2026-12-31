@@ -10,6 +10,7 @@
 typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_REQUESTS 4
 #define WEB_JS_MODULES 32
+#define WEB_JS_DYNAMIC_SCRIPTS 16
 typedef struct {
     pthread_t thread;
     char *url;
@@ -17,6 +18,15 @@ typedef struct {
     JSValue callback;
     int active,done,cancel,ok;
 } web_js_request_t;
+typedef struct {
+    lxb_dom_node_t *node;
+    const char *base;
+    char *url,*source,*integrity;
+    size_t length;
+    pthread_t thread;
+    web_response_t response;
+    int stage,done,cancel,ok;
+} web_dynamic_script_t;
 typedef struct web_script {
     JSRuntime *rt;
     JSContext *ctx;
@@ -29,6 +39,10 @@ typedef struct web_script {
     char last_error[160];
     unsigned log_count;
     unsigned module_count,module_pending_count;
+    lxb_dom_node_t *current_script;
+    web_dynamic_script_t dynamic[WEB_JS_DYNAMIC_SCRIPTS];
+    unsigned dynamic_count;
+    size_t dynamic_bytes;
     size_t module_bytes;
     int module_loading;
     char *module_names[WEB_JS_MODULES];
@@ -49,6 +63,10 @@ int web_script_eval_module(web_script_t *,const char *,size_t,const int *,const 
 void web_script_report(web_script_t *,const char *,const char *,size_t);
 char *web_script_resource_url(lxb_dom_node_t *,const char *base,const web_csp_t *);
 unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
+void web_dynamic_register(web_script_t *,lxb_dom_node_t *);
+void web_dynamic_scan(web_script_t *);
+void web_dynamic_pump(web_script_t *);
+void web_dynamic_destroy(web_script_t *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);
 uint64_t web_script_now(void);

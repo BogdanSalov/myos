@@ -92,6 +92,10 @@ static JSValue local_name(JSContext *ctx,JSValueConst self) {
 static JSValue node_type(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?JS_NewInt32(ctx,n->type):JS_EXCEPTION;
 }
+static JSValue current_script(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    return n->type==LXB_DOM_NODE_TYPE_DOCUMENT?web_dom_wrap(ctx,state(ctx)->current_script):JS_UNDEFINED;
+}
 static JSValue title(JSContext *ctx,JSValueConst self) {
     if(!node(ctx,self)) return JS_EXCEPTION;
     size_t len=0;
@@ -116,6 +120,7 @@ static JSValue set_text(JSContext *ctx,JSValueConst self,JSValueConst value) {
     if(n->type==LXB_DOM_NODE_TYPE_ELEMENT) while(n->first_child) lxb_dom_node_remove(n->first_child);
     lxb_status_t rc=lxb_dom_node_text_content_set(n,(const lxb_char_t *)v,len);
     JS_FreeCString(ctx,v);
+    if(rc==LXB_STATUS_OK)web_dynamic_scan(state(ctx));
     return rc==LXB_STATUS_OK?JS_UNDEFINED:JS_ThrowInternalError(ctx,"textContent failed");
 }
 static JSValue set_html(JSContext *ctx,JSValueConst self,JSValueConst value) {
@@ -133,6 +138,7 @@ static JSValue set_html(JSContext *ctx,JSValueConst self,JSValueConst value) {
         lxb_dom_node_remove(ch); lxb_dom_node_insert_child(n,ch);
     }
     lxb_dom_node_destroy(fragment);
+    web_dynamic_scan(state(ctx));
     return JS_UNDEFINED;
 }
 typedef struct {char *buf;size_t length;} html_output_t;
@@ -169,6 +175,7 @@ static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
     lxb_dom_node_t *n=text?lxb_dom_interface_node(lxb_dom_document_create_text_node(doc,(const lxb_char_t *)v,len)):
         lxb_dom_interface_node(lxb_dom_document_create_element(doc,(const lxb_char_t *)v,len,NULL));
     JS_FreeCString(ctx,v);
+    if(n&&!text)web_dynamic_register(state(ctx),n);
     return n?web_dom_wrap(ctx,n):JS_ThrowInternalError(ctx,"node creation failed");
 }
 static JSValue create_element(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
@@ -185,6 +192,7 @@ static JSValue change_child(JSContext *ctx,JSValueConst self,int argc,JSValueCon
         return JS_ThrowTypeError(ctx,"cannot modify document structure");
     if(mutation(ctx,0)) return JS_EXCEPTION;
     lxb_dom_exception_code_t rc=remove?lxb_dom_node_remove_child(n,child):lxb_dom_node_append_child(n,child);
+    if(rc==LXB_DOM_EXCEPTION_OK&&!remove)web_dynamic_scan(state(ctx));
     return rc==LXB_DOM_EXCEPTION_OK?JS_DupValue(ctx,argv[0]):JS_ThrowTypeError(ctx,"invalid child operation");
 }
 static JSValue append_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
@@ -202,8 +210,8 @@ static JSValue insert_before(JSContext *ctx,JSValueConst self,int argc,JSValueCo
     if((n->type!=LXB_DOM_NODE_TYPE_ELEMENT && n->type!=LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) || structural(child))
         return JS_ThrowTypeError(ctx,"cannot modify document structure");
     if(mutation(ctx,0))return JS_EXCEPTION;
-    return lxb_dom_node_insert_before_spec(n,child,before)==LXB_DOM_EXCEPTION_OK?
-        JS_DupValue(ctx,argv[0]):JS_ThrowTypeError(ctx,"invalid insertion");
+    if(lxb_dom_node_insert_before_spec(n,child,before)!=LXB_DOM_EXCEPTION_OK)return JS_ThrowTypeError(ctx,"invalid insertion");
+    web_dynamic_scan(state(ctx));return JS_DupValue(ctx,argv[0]);
 }
 static JSValue replace_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
     lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
@@ -213,8 +221,8 @@ static JSValue replace_child(JSContext *ctx,JSValueConst self,int argc,JSValueCo
     if((n->type!=LXB_DOM_NODE_TYPE_ELEMENT&&n->type!=LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT)||structural(child)||structural(old))
         return JS_ThrowTypeError(ctx,"cannot modify document structure");
     if(mutation(ctx,0))return JS_EXCEPTION;
-    return lxb_dom_node_replace_child(n,child,old)==LXB_DOM_EXCEPTION_OK?
-        JS_DupValue(ctx,argv[1]):JS_ThrowTypeError(ctx,"invalid replacement");
+    if(lxb_dom_node_replace_child(n,child,old)!=LXB_DOM_EXCEPTION_OK)return JS_ThrowTypeError(ctx,"invalid replacement");
+    web_dynamic_scan(state(ctx));return JS_DupValue(ctx,argv[1]);
 }
 static JSValue root_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
     (void)argc;(void)argv;lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
@@ -261,7 +269,9 @@ static JSValue attribute(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
         if(mutation(ctx,len)) out=JS_EXCEPTION;
         else lxb_dom_element_remove_attribute(el,(const lxb_char_t *)name,len);
     }
-    JS_FreeCString(ctx,name); return out;
+    JS_FreeCString(ctx,name);
+    if(op&&!JS_IsException(out))web_dynamic_scan(state(ctx));
+    return out;
 }
 static JSValue get_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return attribute(ctx,self,argc,argv,0); }
 static JSValue set_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return attribute(ctx,self,argc,argv,1); }
@@ -457,7 +467,7 @@ static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
     JS_CGETSET_DEF("ownerDocument",owner_document,NULL), JS_CGETSET_DEF("lastChild",last_child,NULL),
     JS_CGETSET_DEF("previousSibling",previous_sibling,NULL), JS_CGETSET_DEF("childNodes",child_nodes,NULL),
-    JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
+    JS_CGETSET_DEF("currentScript",current_script,NULL), JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
     JS_CGETSET_DEF("parentElement",parent_element,NULL), JS_CGETSET_DEF("children",children,NULL),
     JS_CGETSET_DEF("firstElementChild",first_element,NULL), JS_CGETSET_DEF("nextElementSibling",next_element,NULL),
     JS_CGETSET_DEF("parentNode",parent,NULL), JS_CGETSET_DEF("firstChild",first_child,NULL),
