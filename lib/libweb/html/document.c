@@ -295,6 +295,29 @@ static int data_image(const char *s,size_t len,size_t budget,gd_rgba_t *out) {
     int rc=decode_image(raw,used,!strncasecmp(s,"data:image/svg+xml;",19)?"image/svg+xml":NULL,budget,out);
     free(raw);return rc;
 }
+/* Read intrinsic size only from embedded or already cached image bytes.
+ * This API must not start network I/O on the JS/UI thread. */
+int web_image_intrinsic(web_script_t *s,lxb_dom_node_t *n,int *w,int *h){
+    *w=*h=0;
+    if(!n||n->type!=LXB_DOM_NODE_TYPE_ELEMENT||n->local_name!=LXB_TAG_IMG)return 0;
+    size_t len=0;const char *raw=attr(n,"src",&len);
+    if(!raw||!len)return 1;
+    gd_rgba_t pixels={0};int rc=-1,complete=0;
+    if(len>=5&&!strncasecmp(raw,"data:",5)){
+        if(web_csp_allow(s->csp,CSP_IMAGE,s->base,"data:",NULL,0,NULL,0))
+            rc=data_image(raw,len,WEB_IMAGE_PIXELS,&pixels);
+        complete=1;
+    }else if(s->base&&s->session&&len<=WEB_URL_MAX&&!memchr(raw,0,len)){
+        char *copy=strndup(raw,len),*url=copy?web_url(s->base,copy):NULL;free(copy);
+        web_response_t r={0};
+        if(url&&!web_session_cached(s->session,s->base,url,WEB_RESOURCE_IMAGE,&r)){
+            rc=decode_image(r.body,r.size,r.mime,WEB_IMAGE_PIXELS,&pixels);complete=1;
+        }
+        web_response_free(&r);free(url);
+    }
+    if(!rc){*w=pixels.width;*h=pixels.height;}
+    gd_rgba_free(&pixels);return complete;
+}
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     flush(p);
     if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);

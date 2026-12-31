@@ -77,8 +77,35 @@ void web_api_destroy(web_script_t *s) {
     }
     JS_FreeValue(s->ctx,s->pump);JS_FreeValue(s->ctx,s->dispatch);
 }
+/* Reuse the network stack's bounded HTTP(S) URL parser. No fetch is made. */
+static JSValue parse_url(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;if(argc<1)return JS_NULL;
+    size_t n=0,bn=0;const char *raw=JS_ToCStringLen(ctx,&n,argv[0]);if(!raw)return JS_EXCEPTION;
+    const char *base=NULL;
+    if(argc>1&&!JS_IsUndefined(argv[1])){base=JS_ToCStringLen(ctx,&bn,argv[1]);if(!base){JS_FreeCString(ctx,raw);return JS_EXCEPTION;}}
+    char *url=n<=WEB_URL_MAX&&bn<=WEB_URL_MAX&&!memchr(raw,0,n)&&(!base||!memchr(base,0,bn))?web_url(base,raw):NULL;
+    JS_FreeCString(ctx,raw);if(base)JS_FreeCString(ctx,base);
+    if(!url)return JS_NULL;
+    CURLU *u=curl_url();JSValue result=JS_NULL;
+    if(u&&!curl_url_set(u,CURLUPART_URL,url,CURLU_DISALLOW_USER)){
+        result=JS_NewObject(ctx);
+        if(!JS_IsException(result)){
+            const CURLUPart parts[]={CURLUPART_SCHEME,CURLUPART_HOST,CURLUPART_PORT,CURLUPART_PATH,CURLUPART_QUERY,CURLUPART_FRAGMENT};
+            const char *names[]={"scheme","hostname","port","pathname","query","fragment"};
+            if(JS_SetPropertyStr(ctx,result,"href",JS_NewString(ctx,url))<0)goto fail;
+            for(unsigned i=0;i<6;i++){
+                char *v=NULL;curl_url_get(u,parts[i],&v,i==2?CURLU_NO_DEFAULT_PORT:0);
+                int ok=JS_SetPropertyStr(ctx,result,names[i],JS_NewString(ctx,v?v:""));curl_free(v);
+                if(ok<0)goto fail;
+            }
+        }
+    }
+    goto done;
+fail: JS_FreeValue(ctx,result);result=JS_EXCEPTION;
+done: if(u)curl_url_cleanup(u);free(url);return result;
+}
 static const char bootstrap[] =
-"(function(now,request,base,report){\n"
+"(function(now,request,base,report,parseURL){\n"
 "\"use strict\";\n"
 "const describe=v=>{try{return String(v);}catch(_){return \"[unprintable]\";}};\n"
 "const log=(kind,args)=>report(kind,args.map(describe).join(\" \").slice(0,512));\n"
@@ -220,8 +247,119 @@ static const char bootstrap[] =
 "globalThis.requestAnimationFrame=fn=>schedule(fn,16,false,[],true);\n"
 "globalThis.cancelAnimationFrame=globalThis.clearTimeout;\n"
 "const epoch=now();globalThis.performance={now:()=>now()-epoch};\n"
-"globalThis.navigator=Object.freeze({userAgent:\"MyOS-Browser/0.2\",language:\"en\",onLine:!!base});\n"
-"globalThis.location=Object.freeze({href:base||\"\",toString(){return this.href;}});\n"
+"const emptyPlugins=()=>Object.freeze(Object.assign([],{item:()=>null,namedItem:()=>null}));\n"
+"globalThis.navigator=Object.freeze({userAgent:\"MyOS-Browser/0.2\",language:\"en\",languages:Object.freeze([\"en\"]),onLine:!!base,plugins:emptyPlugins(),mimeTypes:emptyPlugins(),cookieEnabled:!!base});\n"
+"/* application/x-www-form-urlencoded, including malformed UTF-8 replacement. */\n"
+"function scalarString(value){\n"
+" const s=String(value);let out=\"\";\n"
+" for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c>=0xd800&&c<=0xdbff){const d=s.charCodeAt(i+1);if(d>=0xdc00&&d<=0xdfff){out+=s[i]+s[++i];}else out+=\"\\ufffd\";}else out+=c>=0xdc00&&c<=0xdfff?\"\\ufffd\":s[i];}\n"
+" return out;\n"
+"}\n"
+"function formEncode(v){return encodeURIComponent(scalarString(v)).replace(/[!'()~]/g,c=>\"%\"+c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g,\"+\");}\n"
+"function utf8Decode(bytes){\n"
+" let out=\"\";for(let i=0;i<bytes.length;){let a=bytes[i++],n=0,cp=0,min=0x80,max=0xbf;\n"
+" if(a<128){out+=String.fromCharCode(a);continue;}\n"
+" if(a>=0xc2&&a<=0xdf){n=1;cp=a&31;}else if(a>=0xe0&&a<=0xef){n=2;cp=a&15;if(a===0xe0)min=0xa0;if(a===0xed)max=0x9f;}else if(a>=0xf0&&a<=0xf4){n=3;cp=a&7;if(a===0xf0)min=0x90;if(a===0xf4)max=0x8f;}else{out+=\"\\ufffd\";continue;}\n"
+" let ok=true;for(let j=0;j<n;j++){const b=bytes[i];if(b<(j?0x80:min)||b>(j?0xbf:max)||b===undefined){ok=false;break;}i++;cp=(cp<<6)|(b&63);}out+=ok?String.fromCodePoint(cp):\"\\ufffd\";\n"
+" }return out;\n"
+"}\n"
+"function formDecode(v){\n"
+" const s=scalarString(v).replace(/\\+/g,\" \");let bytes=[];\n"
+" for(let i=0;i<s.length;){if(s[i]===\"%\"&&/^[\\da-f]{2}$/i.test(s.slice(i+1,i+3))){bytes.push(parseInt(s.slice(i+1,i+3),16));i+=3;}else{let cp=s.codePointAt(i);i+=cp>0xffff?2:1;const enc=encodeURIComponent(String.fromCodePoint(cp));for(let j=0;j<enc.length;j++)if(enc[j]===\"%\"){bytes.push(parseInt(enc.slice(j+1,j+3),16));j+=2;}else bytes.push(enc.charCodeAt(j));}}return utf8Decode(bytes);\n"
+"}\n"
+"const paramsState=new WeakMap();\n"
+"function ps(o){const v=paramsState.get(o);if(!v)throw TypeError(\"URLSearchParams receiver\");return v;}\n"
+"function addPair(p,k,v){if(p.length>=4096)throw RangeError(\"URL parameter budget\");p.push([scalarString(k),scalarString(v)]);}\n"
+"function parsePairs(init){\n"
+" const p=[];if(typeof init===\"string\"){if(init.startsWith(\"?\"))init=init.slice(1);for(const entry of init.split(\"&\")){if(!entry)continue;const i=entry.indexOf(\"=\");addPair(p,formDecode(i<0?entry:entry.slice(0,i)),formDecode(i<0?\"\":entry.slice(i+1)));}}\n"
+" else if(init!=null&&typeof init===\"object\"){if(init[Symbol.iterator]){for(const item of init){const a=Array.from(item);if(a.length!==2)throw TypeError(\"pair must have two items\");addPair(p,a[0],a[1]);}}else for(const k of Object.keys(init))addPair(p,k,init[k]);}\n"
+" else if(init!=null)return parsePairs(String(init));return p;\n"
+"}\n"
+"function changed(o){const s=ps(o);if(s.update)s.update(o.toString());}\n"
+"class URLSearchParams {\n"
+" constructor(init=\"\"){paramsState.set(this,{pairs:parsePairs(init),update:null});}\n"
+" get size(){return ps(this).pairs.length;}\n"
+" append(k,v){if(arguments.length<2)throw TypeError(\"two arguments required\");addPair(ps(this).pairs,k,v);changed(this);}\n"
+" delete(k,v){if(!arguments.length)throw TypeError(\"name required\");k=scalarString(k);const withValue=arguments.length>1&&v!==undefined;if(withValue)v=scalarString(v);const s=ps(this);s.pairs=s.pairs.filter(a=>a[0]!==k||(withValue&&a[1]!==v));changed(this);}\n"
+" get(k){if(!arguments.length)throw TypeError(\"name required\");k=scalarString(k);return ps(this).pairs.find(a=>a[0]===k)?.[1]??null;}\n"
+" getAll(k){if(!arguments.length)throw TypeError(\"name required\");k=scalarString(k);return ps(this).pairs.filter(a=>a[0]===k).map(a=>a[1]);}\n"
+" has(k,v){if(!arguments.length)throw TypeError(\"name required\");k=scalarString(k);return ps(this).pairs.some(a=>a[0]===k&&(arguments.length<2||v===undefined||a[1]===scalarString(v)));}\n"
+" set(k,v){if(arguments.length<2)throw TypeError(\"two arguments required\");k=scalarString(k);v=scalarString(v);const s=ps(this),i=s.pairs.findIndex(a=>a[0]===k);if(i<0)addPair(s.pairs,k,v);else{s.pairs[i]=[k,v];s.pairs=s.pairs.filter((a,j)=>a[0]!==k||j===i);}changed(this);}\n"
+" sort(){ps(this).pairs.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);changed(this);}\n"
+" *entries(){for(let i=0;i<ps(this).pairs.length;i++)yield ps(this).pairs[i].slice();}\n"
+" *keys(){for(const [k] of this.entries())yield k;}\n"
+" *values(){for(const [,v] of this.entries())yield v;}\n"
+" forEach(fn,thisArg){if(typeof fn!==\"function\")throw TypeError(\"callback required\");for(const [k,v] of this.entries())fn.call(thisArg,v,k,this);}\n"
+" toString(){return ps(this).pairs.map(([k,v])=>formEncode(k)+\"=\"+formEncode(v)).join(\"&\");}\n"
+" [Symbol.iterator](){return this.entries();}\n"
+"}\n"
+"const urlState=new WeakMap();\n"
+"function us(o){const s=urlState.get(o);if(!s)throw TypeError(\"URL receiver\");return s;}\n"
+"function validated(input,base){const p=parseURL(scalarString(input),base===undefined?undefined:scalarString(base));if(!p)throw TypeError(\"Invalid or unsupported URL\");return p;}\n"
+"function syncURL(o,p){const s=us(o);s.parts=p;ps(s.params).pairs=parsePairs(p.query);}\n"
+"function address(p){return p.scheme+\"://\"+p.hostname+(p.port?\":\"+p.port:\"\")+p.pathname+(p.query?\"?\"+p.query:\"\")+(p.fragment?\"#\"+p.fragment:\"\");}\n"
+"function editURL(o,change){const p={...us(o).parts,...change};try{syncURL(o,validated(address(p)));}catch(_){}}\n"
+"class URL {\n"
+" constructor(input,base){if(!arguments.length)throw TypeError(\"URL required\");const parts=validated(input,base),params=new URLSearchParams(parts.query);urlState.set(this,{parts,params});ps(params).update=q=>{const p={...us(this).parts,query:q};const next=validated(address(p));us(this).parts=next;};}\n"
+" static canParse(input,base){try{validated(input,base);return true;}catch(_){return false;}}\n"
+" static parse(input,base){try{return new URL(input,base);}catch(_){return null;}}\n"
+" get href(){return us(this).parts.href;}set href(v){syncURL(this,validated(v));}\n"
+" get protocol(){return us(this).parts.scheme+\":\";}set protocol(v){editURL(this,{scheme:String(v).replace(/:$/,\"\")});}\n"
+" get hostname(){return us(this).parts.hostname;}set hostname(v){v=String(v);if(!/[\\/?#@]/.test(v))editURL(this,{hostname:v});}\n"
+" get host(){return this.hostname+(this.port?\":\"+this.port:\"\");}\n"
+" get port(){return us(this).parts.port;}set port(v){v=String(v);if(/^\\d*$/.test(v))editURL(this,{port:v});}\n"
+" get origin(){return this.protocol+\"//\"+this.host;}\n"
+" get pathname(){return us(this).parts.pathname;}set pathname(v){v=scalarString(v);editURL(this,{pathname:\"/\"+v.replace(/^\\/+/,\"\").replace(/[?#]/g,c=>encodeURIComponent(c))});}\n"
+" get search(){return us(this).parts.query?\"?\"+us(this).parts.query:\"\";}set search(v){editURL(this,{query:scalarString(v).replace(/^\\?/,\"\").replace(/#/g,\"%23\")});}\n"
+" get hash(){return us(this).parts.fragment?\"#\"+us(this).parts.fragment:\"\";}set hash(v){editURL(this,{fragment:scalarString(v).replace(/^#/,\"\")});}\n"
+" get searchParams(){return us(this).params;}\n"
+" toString(){return this.href;}toJSON(){return this.href;}\n"
+"}\n"
+"globalThis.URLSearchParams=URLSearchParams;globalThis.URL=URL;\n"
+"const loc=base?URL.parse(base):null;\n"
+"globalThis.location=Object.freeze({href:base||\"\",origin:loc?.origin||\"null\",protocol:loc?.protocol||\"\",host:loc?.host||\"\",hostname:loc?.hostname||\"\",port:loc?.port||\"\",pathname:loc?.pathname||\"\",search:loc?.search||\"\",hash:loc?.hash||\"\",toString(){return this.href;}});\n"
+"Object.defineProperties(document,{URL:{get(){return location.href;}},documentURI:{get(){return location.href;}},baseURI:{get(){return location.href;}},location:{get(){return globalThis.location;}}});\n"
+"/* Actual wrappers are assigned native-selected prototypes, including nodes\n"
+" * returned by queries. Unsupported browser subsystems are not synthesized. */\n"
+"const installTypes=globalThis.__webInstallTypes,imageInfo=globalThis.__webImageInfo;\n"
+"delete globalThis.__webInstallTypes;delete globalThis.__webImageInfo;\n"
+"function iface(name,parent,existing){\n"
+" const C=function(){throw TypeError(\"Illegal constructor\");};Object.defineProperty(C,\"name\",{value:name});\n"
+" C.prototype=existing||Object.create(parent.prototype);\n"
+" Object.defineProperty(C.prototype,\"constructor\",{value:C,writable:true,configurable:true});\n"
+" Object.setPrototypeOf(C,parent);globalThis[name]=C;return C;\n"
+"}\n"
+"const Node=iface(\"Node\",EventTarget,proto),Element=iface(\"Element\",Node),HTMLElement=iface(\"HTMLElement\",Element);\n"
+"const Document=iface(\"Document\",Node),HTMLDocument=iface(\"HTMLDocument\",Document),CharacterData=iface(\"CharacterData\",Node);\n"
+"const Text=iface(\"Text\",CharacterData),DocumentFragment=iface(\"DocumentFragment\",Node),Comment=iface(\"Comment\",CharacterData);\n"
+"for(const [k,v] of Object.entries({ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11})){Object.defineProperty(Node,k,{value:v});Object.defineProperty(proto,k,{value:v});}\n"
+"const names=[\"HTMLImageElement\",\"HTMLScriptElement\",\"HTMLAnchorElement\",\"HTMLInputElement\",\"HTMLFormElement\",\"HTMLButtonElement\",\"HTMLTextAreaElement\",\"HTMLSelectElement\",\"HTMLOptionElement\",\"HTMLDivElement\",\"HTMLSpanElement\",\"HTMLLinkElement\",\"HTMLStyleElement\",\"HTMLBodyElement\",\"HTMLHeadElement\",\"HTMLHtmlElement\",\"HTMLTableElement\",\"HTMLTableRowElement\",\"HTMLTableCellElement\",\"HTMLParagraphElement\",\"HTMLUListElement\",\"HTMLOListElement\",\"HTMLLIElement\",\"HTMLLabelElement\"];\n"
+"const constructors=names.map(n=>iface(n,HTMLElement));\n"
+"const imageProto=constructors[0].prototype;\n"
+"function reflected(p,name,attribute=name){Object.defineProperty(p,name,{get(){return this.getAttribute(attribute)||\"\";},set(v){this.setAttribute(attribute,scalarString(v));},configurable:true});}\n"
+"for(const n of [\"alt\",\"loading\",\"decoding\",\"srcset\",\"sizes\"])reflected(imageProto,n);\n"
+"Object.defineProperties(imageProto,{\n"
+" src:{get(){const v=this.getAttribute(\"src\")||\"\";return v?(URL.parse(v,base)?.href||v):\"\";},set(v){this.setAttribute(\"src\",scalarString(v));}},\n"
+" currentSrc:{get(){return this.src;}},\n"
+" naturalWidth:{get(){return imageInfo(this)[0];}},naturalHeight:{get(){return imageInfo(this)[1];}},complete:{get(){return imageInfo(this)[2];}},\n"
+" width:{get(){const v=this.getAttribute(\"width\");return v===null?this.naturalWidth:Math.max(0,parseInt(v,10)||0);},set(v){this.setAttribute(\"width\",String(Math.max(0,Number(v)>>>0)));}},\n"
+" height:{get(){const v=this.getAttribute(\"height\");return v===null?this.naturalHeight:Math.max(0,parseInt(v,10)||0);},set(v){this.setAttribute(\"height\",String(Math.max(0,Number(v)>>>0)));}}\n"
+"});\n"
+"function Image(width,height){const el=document.createElement(\"img\");if(width!==undefined)el.width=width;if(height!==undefined)el.height=height;return el;}\n"
+"Image.prototype=imageProto;globalThis.Image=Image;\n"
+"for(const n of [\"name\",\"value\",\"placeholder\"])for(const i of [3,5,6,7,8])reflected(constructors[i].prototype,n);\n"
+"reflected(constructors[2].prototype,\"href\");\n"
+"for(const i of [3,5,6,7,8])for(const n of [\"disabled\",\"checked\",\"required\",\"multiple\"])Object.defineProperty(constructors[i].prototype,n,{get(){return this.hasAttribute(n);},set(v){if(v)this.setAttribute(n,\"\");else this.removeAttribute(n);}});\n"
+"function listSnapshot(nodes,named=false){const a=Array.from(nodes);Object.defineProperty(a,\"item\",{value:i=>a[Number(i)]??null});if(named)Object.defineProperty(a,\"namedItem\",{value:k=>{k=String(k);return k?a.find(n=>n.id===k||n.getAttribute(\"name\")===k)??null:null;}});return a;}\n"
+"const nativeAll=proto.querySelectorAll;\n"
+"proto.querySelectorAll=function(s){return listSnapshot(nativeAll.call(this,s));};\n"
+"const nativeChildren=Object.getOwnPropertyDescriptor(proto,\"children\").get,nativeChildNodes=Object.getOwnPropertyDescriptor(proto,\"childNodes\").get;\n"
+"Object.defineProperties(proto,{children:{get(){return listSnapshot(nativeChildren.call(this),true);},configurable:true},childNodes:{get(){return listSnapshot(nativeChildNodes.call(this));},configurable:true}});\n"
+"for(const [name,selector] of Object.entries({images:\"img\",forms:\"form\",scripts:\"script\",links:\"a[href],area[href]\",embeds:\"embed\"}))Object.defineProperty(Document.prototype,name,{get(){return listSnapshot(nativeAll.call(this,selector),true);}});\n"
+"Object.defineProperty(Document.prototype,\"plugins\",{get(){return this.embeds;}});\n"
+"Object.defineProperty(constructors[4].prototype,\"elements\",{get(){return listSnapshot(nativeAll.call(this,\"input,button,textarea,select\"),true);}});\n"
+"Object.defineProperty(constructors[7].prototype,\"options\",{get(){return listSnapshot(nativeAll.call(this,\"option\"),true);}});\n"
+"installTypes([HTMLDocument.prototype,Text.prototype,DocumentFragment.prototype,Comment.prototype,Node.prototype,Element.prototype,HTMLElement.prototype,...constructors.map(c=>c.prototype)]);\n"
 "class Response {constructor(body,status,url){this._body=body;this.status=status;this.url=url;this.ok=status>=200&&status<300;this.bodyUsed=false;} text(){if(this.bodyUsed)return Promise.reject(TypeError(\"body used\"));this.bodyUsed=true;return Promise.resolve(this._body);}json(){return this.text().then(JSON.parse);}}\n"
 "globalThis.Response=Response;\n"
 "globalThis.fetch=(url,options={})=>new Promise((resolve,reject)=>{if(String(options.method||\"GET\").toUpperCase()!==\"GET\"||options.body!=null||options.headers!=null||(options.credentials&&options.credentials!==\"omit\")){reject(TypeError(\"only credential-free GET supported\"));return;}request(String(url),(ok,body,status,finalUrl)=>ok?resolve(new Response(body,status,finalUrl)):reject(TypeError(\"network request failed\")));});\n"
@@ -238,11 +376,11 @@ int web_api_install(web_script_t *s) {
     JSContext *ctx=s->ctx;
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
-    JSValue args[4]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2)};
+    JSValue args[5]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2)};
     int valid=1;
-    for(unsigned i=0;i<4;i++) if(JS_IsException(args[i])) valid=0;
-    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,4,args):JS_EXCEPTION;
-    JS_FreeValue(ctx,f);for(unsigned i=0;i<4;i++)JS_FreeValue(ctx,args[i]);
+    for(unsigned i=0;i<5;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,5,args):JS_EXCEPTION;
+    JS_FreeValue(ctx,f);for(unsigned i=0;i<5;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
     return JS_IsFunction(ctx,s->pump)&&JS_IsFunction(ctx,s->dispatch)?0:-1;

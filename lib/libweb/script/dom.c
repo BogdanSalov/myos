@@ -21,6 +21,41 @@ static web_script_t *state(JSContext *ctx) { return JS_GetContextOpaque(ctx); }
 static lxb_dom_node_t *node(JSContext *ctx,JSValueConst self) {
     return JS_GetOpaque2(ctx,self,node_class);
 }
+/* Indices are shared with the bootstrap's private prototype table. */
+static unsigned interface_index(lxb_dom_node_t *n){
+    if(n->type==LXB_DOM_NODE_TYPE_DOCUMENT)return 0;
+    if(n->type==LXB_DOM_NODE_TYPE_TEXT)return 1;
+    if(n->type==LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT)return 2;
+    if(n->type==LXB_DOM_NODE_TYPE_COMMENT)return 3;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return 4;
+    if(n->ns!=LXB_NS_HTML)return 5;
+    switch(n->local_name){
+    case LXB_TAG_IMG:return 7;case LXB_TAG_SCRIPT:return 8;case LXB_TAG_A:return 9;
+    case LXB_TAG_INPUT:return 10;case LXB_TAG_FORM:return 11;case LXB_TAG_BUTTON:return 12;
+    case LXB_TAG_TEXTAREA:return 13;case LXB_TAG_SELECT:return 14;case LXB_TAG_OPTION:return 15;
+    case LXB_TAG_DIV:return 16;case LXB_TAG_SPAN:return 17;case LXB_TAG_LINK:return 18;
+    case LXB_TAG_STYLE:return 19;case LXB_TAG_BODY:return 20;case LXB_TAG_HEAD:return 21;
+    case LXB_TAG_HTML:return 22;case LXB_TAG_TABLE:return 23;case LXB_TAG_TR:return 24;
+    case LXB_TAG_TD:case LXB_TAG_TH:return 25;
+    case LXB_TAG_P:return 26;case LXB_TAG_UL:return 27;case LXB_TAG_OL:return 28;
+    case LXB_TAG_LI:return 29;case LXB_TAG_LABEL:return 30;
+    default:return 6;
+    }
+}
+static int typed_prototype(JSContext *ctx,JSValueConst value,lxb_dom_node_t *n){
+    web_script_t *s=state(ctx);
+    if(JS_IsUndefined(s->dom_types))return 0;
+    JSValue proto=JS_GetPropertyUint32(ctx,s->dom_types,interface_index(n));
+    if(JS_IsException(proto))return -1;
+    int rc=JS_SetPrototype(ctx,value,proto);JS_FreeValue(ctx,proto);return rc;
+}
+static JSValue install_types(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;web_script_t *s=state(ctx);
+    if(argc!=1||!JS_IsUndefined(s->dom_types))return JS_ThrowTypeError(ctx,"invalid interface registration");
+    s->dom_types=JS_DupValue(ctx,argv[0]);
+    for(size_t i=0;i<s->count;i++)if(typed_prototype(ctx,s->wrappers[i].value,s->wrappers[i].node)<0)return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
 JSValue web_dom_wrap(JSContext *ctx,lxb_dom_node_t *n) {
     if(!n) return JS_NULL;
     web_script_t *s=state(ctx);
@@ -29,6 +64,7 @@ JSValue web_dom_wrap(JSContext *ctx,lxb_dom_node_t *n) {
     JSValue v=JS_NewObjectClass(ctx,node_class);
     if(JS_IsException(v)) return v;
     JS_SetOpaque(v,n);
+    if(typed_prototype(ctx,v,n)<0){JS_FreeValue(ctx,v);return JS_EXCEPTION;}
     s->wrappers[s->count++]=(web_js_wrapper_t){n,JS_DupValue(ctx,v)};
     return v;
 }
@@ -413,6 +449,16 @@ static JSValue css_media(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
     int ok=!memchr(q,0,len) && web_css_media(q,len,state(ctx)->viewport);
     JS_FreeCString(ctx,q);return JS_NewBool(ctx,ok);
 }
+static JSValue image_info(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;if(argc!=1)return JS_ThrowTypeError(ctx,"image required");
+    lxb_dom_node_t *n=node(ctx,argv[0]);if(!n)return JS_EXCEPTION;
+    int w=0,h=0;int complete=web_image_intrinsic(state(ctx),n,&w,&h);
+    JSValue a=JS_NewArray(ctx);if(JS_IsException(a))return a;
+    if(JS_SetPropertyUint32(ctx,a,0,JS_NewInt32(ctx,w))<0||
+       JS_SetPropertyUint32(ctx,a,1,JS_NewInt32(ctx,h))<0||
+       JS_SetPropertyUint32(ctx,a,2,JS_NewBool(ctx,complete))<0){JS_FreeValue(ctx,a);return JS_EXCEPTION;}
+    return a;
+}
 static JSValue viewport_width(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;(void)argc;(void)argv;
     return JS_NewInt32(ctx,state(ctx)->viewport);
@@ -500,7 +546,9 @@ int web_dom_install(web_script_t *s) {
     if(JS_SetPropertyStr(ctx,global,"document",document)<0 ||
        JS_SetPropertyStr(ctx,global,"window",JS_DupValue(ctx,global))<0 ||
        JS_SetPropertyStr(ctx,global,"self",JS_DupValue(ctx,global))<0) goto done;
-    if(JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
+    if(JS_SetPropertyStr(ctx,global,"__webInstallTypes",JS_NewCFunction(ctx,install_types,"installTypes",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webImageInfo",JS_NewCFunction(ctx,image_info,"imageInfo",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
        JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webViewport",JS_NewCFunction(ctx,viewport_width,"viewport",0))<0 ||
        JS_SetPropertyStr(ctx,global,"__webComputedStyle",JS_NewCFunction(ctx,computed_style,"computed",1))<0)goto done;

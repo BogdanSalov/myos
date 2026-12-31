@@ -277,6 +277,22 @@ static int dynamic_script(void){
     CHECK(!p.script_errors&&text_block(&p,"Dynamic OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int web_interfaces(void){
+    char html[]="<p id='out'>Old</p><img id='pic' alt='Photo' width='30'><form name='f'><input name='q'></form>"
+        "<script>const img=document.getElementById('pic');"
+        "if(!(img instanceof HTMLImageElement)||!(img instanceof HTMLElement)||!(img instanceof Node)||document.body instanceof HTMLImageElement)throw Error('image type');"
+        "if(document.images.item(0)!==img||document.forms.namedItem('f').elements.length!==1||img.width!==30)throw Error('collections');"
+        "const i=new Image(12,20);if(!(i instanceof HTMLImageElement)||i.width!==12||i.height!==20)throw Error('Image');"
+        "const p=new URLSearchParams('?a=1&a=2&q=hello+world');p.set('a','3');p.append('x','a b');"
+        "if(p.get('q')!=='hello world'||p.getAll('a').length!==1||p.toString()!=='a=3&q=hello+world&x=a+b')throw Error('params');"
+        "const u=new URL('../next?q=1','https://example.com/a/b');u.searchParams.set('q','2');"
+        "if(u.pathname!=='/next'||u.search!=='?q=2'||u.origin!=='https://example.com')throw Error('URL');"
+        "document.getElementById('out').textContent='Interfaces OK';</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Interfaces OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -548,6 +564,7 @@ int main(void) {
     CHECK(!event_capture());
     CHECK(!dynamic_script());
     CHECK(!event_loop());
+    CHECK(!web_interfaces());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
     CHECK(!embedded_and_large_css());

@@ -34,7 +34,7 @@ typedef struct web_script {
     uint64_t deadline;
     char *base;
     const web_csp_t *csp; /* immutable, owned by document */
-    JSValue pump,dispatch;
+    JSValue pump,dispatch,dom_types;
     unsigned requests,computed_queries,callback_errors;
     char last_error[160];
     unsigned log_count;
@@ -67,6 +67,7 @@ void web_dynamic_register(web_script_t *,lxb_dom_node_t *);
 void web_dynamic_scan(web_script_t *);
 void web_dynamic_pump(web_script_t *);
 void web_dynamic_destroy(web_script_t *);
+int web_image_intrinsic(web_script_t *,lxb_dom_node_t *,int *,int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);
 uint64_t web_script_now(void);

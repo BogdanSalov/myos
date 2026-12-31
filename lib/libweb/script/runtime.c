@@ -30,6 +30,17 @@ static void clear_exception(JSContext *ctx) {
     if(message){web_script_report(JS_GetContextOpaque(ctx),"error",message,len);JS_FreeCString(ctx,message);}
     else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);
         web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
+    /* Preserve the source URL and line number in stderr without replacing the
+     * short diagnostic with a generic secondary exception. */
+    if(JS_IsObject(e)){
+        JSValue stack=JS_GetPropertyStr(ctx,e,"stack");
+        if(!JS_IsException(stack)){
+            const char *trace=JS_ToCString(ctx,stack);
+            if(trace){fprintf(stderr,"[browser JS stack] %.2048s\n",trace);JS_FreeCString(ctx,trace);}
+            else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);}
+        }else{JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);}
+        JS_FreeValue(ctx,stack);
+    }
     JS_FreeValue(ctx,e);
 }
 static int module_seen(web_script_t *s,const char *name) {
@@ -114,7 +125,7 @@ static void poll_modules(web_script_t *s) {
 web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const web_csp_t *csp) {
     web_script_t *s=calloc(1,sizeof(*s));
     if(!s) return NULL;
-    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->viewport=1024;
+    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->dom_types=JS_UNDEFINED; s->viewport=1024;
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
     s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
@@ -139,6 +150,7 @@ void web_script_destroy(web_script_t *s) {
     if(s->ctx) {
         web_dynamic_destroy(s);
         web_api_destroy(s);
+        JS_FreeValue(s->ctx,s->dom_types);
         for(unsigned i=0;i<s->module_pending_count;i++)JS_FreeValue(s->ctx,s->module_pending[i]);
         for(size_t i=0;i<s->count;i++) JS_FreeValue(s->ctx,s->wrappers[i].value);
         JS_FreeContext(s->ctx);
