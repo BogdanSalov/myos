@@ -34,7 +34,8 @@ typedef struct web_script {
     JSContext *ctx;
     lxb_html_document_t *dom;
     web_document_t *document; /* borrowed from the owning web page */
-    uint64_t deadline,next_pump,wake_at;
+    uint64_t deadline,soft_deadline,next_pump,wake_at;
+    unsigned task_source;
     unsigned interrupt_fuel,watchdog_strikes,job_backlog;
     int timed_out,suspended,ui_turn,loading_document;
     uint64_t initial_js_ms;

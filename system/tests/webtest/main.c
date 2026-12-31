@@ -482,6 +482,17 @@ static int live_dom_collections(void){
     CHECK(!p.script_errors&&text_block(&p,"Live DOM OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int long_microtask_queue(void){
+    char html[]="<p id='result'>Before</p><script>"
+        "let count=0;function job(){if(++count<20000)queueMicrotask(job);else document.getElementById('result').textContent='Jobs OK';}queueMicrotask(job);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    for(unsigned i=0;i<500&&text_block(&p,"Jobs OK")==SIZE_MAX;i++){
+        struct timespec delay={0,2000000};nanosleep(&delay,NULL);CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(web_page_has_script(&p)&&!p.script_errors&&text_block(&p,"Jobs OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
@@ -1063,6 +1074,7 @@ int main(void) {
     int failures=0;
 #define RUN(test) do { if(test()){fprintf(stderr,"webtest: FAILED %s\n",#test);failures++;}else printf("webtest: OK %s\n",#test); } while(0)
     RUN(live_dom_collections);
+    RUN(long_microtask_queue);
     RUN(rendering);
     RUN(progressive_document);
     RUN(dynamic_dom);
