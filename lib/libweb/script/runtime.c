@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "script.h"
+#include "../html/document.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -176,6 +177,7 @@ fail:
 }
 void web_script_destroy(web_script_t *s) {
     if(!s) return;
+    web_document_geometry_clear(s);
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
         web_dynamic_destroy(s);
@@ -200,6 +202,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     if(!input) return -1;
     memcpy(input,source,n); input[n]=0;
     stack_guard(s);
+    s->geometry_queries=0;
     s->deadline=start+200; s->cancel=cancel;
     s->module_loading=module;
     JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",
@@ -248,7 +251,7 @@ int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cance
 /* Every task gets the same execution budget as evaluation. No network I/O
  * occurs on the JS owning thread; completion callbacks are delivered here. */
 static void begin_task(web_script_t *s) {
-    stack_guard(s);
+    stack_guard(s);s->geometry_queries=0;
     uint64_t now=web_script_now();
     s->deadline=now==UINT64_MAX?now:now+50;
 }
