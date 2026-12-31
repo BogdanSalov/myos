@@ -850,6 +850,21 @@ void web_layout_transitions(web_layout_t *next,const web_layout_t *previous){
     }
 }
 
+int web_layout_scroll_box(web_layout_t *l,size_t index,int delta,int horizontal){
+    if(!l||index>=l->box_count||!delta)return 0;
+    web_box_rect_t *b=&l->boxes[index];
+    int max=horizontal?b->scroll_max_x:b->scroll_max_y;
+    if(!max)return 0;
+    int *offset=horizontal?&b->scroll_x:&b->scroll_y;
+    int64_t wanted=(int64_t)*offset+delta;
+    int next=wanted<0?0:wanted>max?max:(int)wanted,shift=*offset-next;
+    if(!shift)return 0;
+    *offset=next;
+    int dx=horizontal?shift:0,dy=horizontal?0:shift;
+    for(size_t i=b->line_first;i<b->line_end;i++)if(l->lines[i].position!=WEB_POSITION_FIXED){l->lines[i].x+=dx;l->lines[i].y+=dy;l->lines[i].pin_origin+=dy;}
+    for(size_t i=index+1;i<b->box_end;i++)if(l->boxes[i].position!=WEB_POSITION_FIXED){l->boxes[i].x+=dx;l->boxes[i].y+=dy;l->boxes[i].pin_origin+=dy;}
+    return 1;
+}
 int web_layout_scroll_at(web_layout_t *l,int x,int y,int page_scroll,int delta,int horizontal){
     if(!l||!delta)return 0;
     for(size_t n=l->paint_count;n>0;){
@@ -861,15 +876,7 @@ int web_layout_scroll_at(web_layout_t *l,int x,int y,int page_scroll,int delta,i
         if(x<b->x||x>=b->x+b->w||y<top||y>=top+b->h)continue;
         int clip[4]={x,y,1,1};web_layout_clip(l,b->clip_parent,page_scroll,clip);
         if(!clip[2]||!clip[3])continue;
-        int *offset=horizontal?&b->scroll_x:&b->scroll_y;
-        int64_t wanted=(int64_t)*offset+delta;
-        int next=wanted<0?0:wanted>max?max:(int)wanted,shift=*offset-next;
-        if(!shift)continue;
-        *offset=next;
-        int dx=horizontal?shift:0,dy=horizontal?0:shift;
-        for(size_t i=b->line_first;i<b->line_end;i++)if(l->lines[i].position!=WEB_POSITION_FIXED){l->lines[i].x+=dx;l->lines[i].y+=dy;l->lines[i].pin_origin+=dy;}
-        for(size_t i=index+1;i<b->box_end;i++)if(l->boxes[i].position!=WEB_POSITION_FIXED){l->boxes[i].x+=dx;l->boxes[i].y+=dy;l->boxes[i].pin_origin+=dy;}
-        return 1;
+        if(web_layout_scroll_box(l,index,delta,horizontal))return 1;
     }
     return 0;
 }
