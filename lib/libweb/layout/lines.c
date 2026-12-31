@@ -3,7 +3,7 @@
 #include <string.h>
 
 void web_layout_free(web_layout_t *l) {
-    if(l) { free(l->lines); free(l->boxes); memset(l,0,sizeof(*l)); }
+    if(l) { free(l->lines); free(l->boxes);free(l->paint); memset(l,0,sizeof(*l)); }
 }
 static size_t next(const char *s,size_t at,size_t n) {
     at++;
@@ -362,6 +362,11 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             out->boxes[i].position=b->position;out->boxes[i].pin_top=top;out->boxes[i].pin_origin=origin;
         }
     }
+    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y){
+        out->boxes[ri].stack_context=1;out->boxes[ri].z_index=b->z_set?b->z_index:0;
+        for(size_t i=first;i<out->count;i++)if(!out->lines[i].stack_parent)out->lines[i].stack_parent=ri+1;
+        for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].stack_parent)out->boxes[i].stack_parent=ri+1;
+    }
     *height=mt+total+mb;return 0;
 }
 
@@ -593,6 +598,39 @@ done:
     end_line(&f,0); *height=f.y;
     return rc;
 }
+/* Flatten nested stacking contexts atomically. Within each context negative
+ * positioned contexts precede regular source-order paint, positive follow it.
+ * This is a reader display list, not the full CSS stacking-phase algorithm. */
+typedef struct {size_t group,block,index;int is_box,z;} paint_record_t;
+static int paint_compare(const void *aa,const void *bb){
+    const paint_record_t *a=aa,*b=bb;
+    if(a->group!=b->group)return a->group<b->group?-1:1;
+    if(a->z!=b->z)return a->z<b->z?-1:1;
+    if(a->block!=b->block)return a->block<b->block?-1:1;
+    if(a->is_box!=b->is_box)return a->is_box?-1:1;
+    return a->index<b->index?-1:a->index>b->index?1:0;
+}
+static void paint_group(web_layout_t *l,const paint_record_t *records,const size_t *start,const size_t *end,size_t group,unsigned depth){
+    if(depth>128)return;
+    for(size_t i=start[group];i<end[group];i++){
+        const paint_record_t *p=&records[i];
+        l->paint[l->paint_count++]=(web_paint_item_t){p->index,p->is_box};
+        if(p->is_box&&l->boxes[p->index].stack_context)paint_group(l,records,start,end,p->index+1,depth+1);
+    }
+}
+static int build_paint(web_layout_t *l){
+    size_t count=l->count+l->box_count;
+    if(!count)return 0;
+    paint_record_t *r=calloc(count,sizeof(*r));size_t *start=calloc(l->box_count+1,sizeof(*start)),*end=calloc(l->box_count+1,sizeof(*end));
+    l->paint=calloc(count,sizeof(*l->paint));
+    if(!r||!start||!end||!l->paint){free(r);free(start);free(end);return -1;}
+    for(size_t i=0;i<l->box_count;i++){const web_box_rect_t *b=&l->boxes[i];r[i]=(paint_record_t){b->stack_parent,b->block,i,1,b->stack_context?b->z_index:0};}
+    for(size_t i=0;i<l->count;i++){const web_line_t *b=&l->lines[i];r[l->box_count+i]=(paint_record_t){b->stack_parent,b->block,i,0,0};}
+    qsort(r,count,sizeof(*r),paint_compare);
+    for(size_t i=0;i<count;){size_t j=i+1;while(j<count&&r[j].group==r[i].group)j++;start[r[i].group]=i;end[r[i].group]=j;i=j;}
+    paint_group(l,r,start,end,0,0);
+    free(r);free(start);free(end);return l->paint_count==count?0:-1;
+}
 int web_layout_styled(const web_page_t *p,int width,int zoom,web_measure_t measure,web_style_measure_t styled,void *ctx,web_layout_t *out) {
     if(!out)return -1;
     memset(out,0,sizeof(*out));
@@ -605,7 +643,7 @@ int web_layout_styled(const web_page_t *p,int width,int zoom,web_measure_t measu
         for(size_t i=0;i<out->count;i++) if(out->lines[i].position!=WEB_POSITION_FIXED&&!out->lines[i].clip_parent)out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
         for(size_t i=0;i<out->box_count;i++) if(out->boxes[i].position!=WEB_POSITION_FIXED&&!out->boxes[i].clip_parent)out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
     }
-    out->style_measure=NULL;return 0;
+    out->style_measure=NULL;if(build_paint(out)){web_layout_free(out);return -1;}return 0;
 }
 int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure,void *ctx,web_layout_t *out){return web_layout_styled(p,width,zoom,measure,NULL,ctx,out);}
 int web_layout(const web_page_t *p,int width,web_measure_t measure,void *ctx,web_layout_t *out) {

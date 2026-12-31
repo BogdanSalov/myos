@@ -502,6 +502,16 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int stacking_order(void){
+    char html[]="<div style='position:relative;z-index:2'><div style='position:relative;z-index:100'>Nested</div></div><div style='position:relative;z-index:3'>Top</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    size_t a=SIZE_MAX,b=SIZE_MAX;for(size_t i=0;i<l.paint_count;i++)if(!l.paint[i].is_box){
+        size_t block=l.lines[l.paint[i].index].block;
+        if(block==text_block(&p,"Nested"))a=i;if(block==text_block(&p,"Top"))b=i;
+    }
+    CHECK(a!=SIZE_MAX&&b!=SIZE_MAX&&a<b);web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int independent_borders(void){
     char html[]="<div style='width:100px;border:2px solid red;border-left:5px solid blue;border-bottom-color:green;border-radius:8px 4px 2px 1px;border-top-right-radius:12px'>Border</div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
@@ -766,6 +776,7 @@ int main(void) {
     CHECK(!css_background());
     CHECK(!css_fonts());
     CHECK(!independent_borders());
+    CHECK(!stacking_order());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

@@ -157,11 +157,11 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     if(content.w<=0 || content.h<=0) return;
     gui_rect_t viewport_clip=gui_render_intersect(saved,content);
     r->clip=viewport_clip;
-    for(int layer=0;layer<2;layer++) {
-    for(size_t i=0;i<t->layout.box_count;i++) {
-        const web_box_rect_t *v=&t->layout.boxes[i];
-        int pinned=v->position==WEB_POSITION_FIXED || v->position==WEB_POSITION_STICKY;
-        if(pinned!=layer||v->hidden)continue;
+    for(size_t i=0;i<t->layout.paint_count;i++){
+    const web_paint_item_t *item=&t->layout.paint[i];
+    if(item->is_box){
+        const web_box_rect_t *v=&t->layout.boxes[item->index];
+        if(v->hidden)continue;
         r->clip=fragment_clip(&t->layout,v->clip_parent,t->offset,content,viewport_clip);
         if(r->clip.w<=0||r->clip.h<=0)continue;
         gui_rect_t box={content.x+v->x,content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset),v->w,v->h};
@@ -190,11 +190,8 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
             r->clip=gui_render_intersect(clip,sides[j]);corner_fill(r,box,v->corners,v->border_colors[j]);
         }
         r->clip=clip;
-    }
-    for(size_t i=0;i<t->layout.count;i++) {
-        const web_line_t *f=&t->layout.lines[i];
-        int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
-        if(pinned!=layer)continue;
+    }else{
+        const web_line_t *f=&t->layout.lines[item->index];
         r->clip=fragment_clip(&t->layout,f->clip_parent,t->offset,content,viewport_clip);
         if(r->clip.w<=0||r->clip.h<=0)continue;
         int y=content.y+web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,t->offset);
@@ -282,10 +279,10 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
         v->content_press=0;
         if(v->loading)return 1;
         if(x>=0 && x<b.w-2*PAD-TRACK && y>=0 && y<b.h-2*PAD) {
-            for(int layer=1;layer>=0;layer--)for(size_t i=v->tab->layout.count;i>0;) {
-                const web_line_t *f=&v->tab->layout.lines[--i];
-                int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
-                if(pinned!=layer)continue;
+            for(size_t i=v->tab->layout.paint_count;i>0;) {
+                const web_paint_item_t *item=&v->tab->layout.paint[--i];
+                if(item->is_box)continue;
+                const web_line_t *f=&v->tab->layout.lines[item->index];
                 int fy=web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,v->tab->offset);
                 int clip[4]={x,y,1,1};web_layout_clip(&v->tab->layout,f->clip_parent,v->tab->offset,clip);
                 if(clip[2]&&clip[3]&&x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {

@@ -575,6 +575,10 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_style(ctx,o,"font-family",style.font_family[0]?style.font_family:"sans-serif")<0 ||
        put_style(ctx,o,"font-style",style.font_italic?"italic":"normal")<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
        put_px(ctx,o,"gap",style.box.gap)<0)goto fail;
+    char number[32];snprintf(number,sizeof(number),"%d",style.box.z_index);
+    if(put_style(ctx,o,"z-index",style.box.z_set?number:"auto")<0)goto fail;
+    snprintf(number,sizeof(number),"%d",style.font_weight?style.font_weight:400);
+    if(put_style(ctx,o,"font-weight",number)<0)goto fail;
     for(unsigned i=0;i<4;i++) {
         if((style.box.auto_margin&(1u<<i)?put_style(ctx,o,margins[i],"auto"):put_px(ctx,o,margins[i],style.box.margin[i]))<0 ||
            put_px(ctx,o,paddings[i],style.box.padding[i])<0)goto fail;

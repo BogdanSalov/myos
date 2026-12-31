@@ -77,6 +77,7 @@ typedef struct {
     uint32_t border_colors[4];
     int overflow_x,overflow_y,text_ellipsis;
     int translate_x,translate_y,translate_percent;
+    int z_index,z_set;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
@@ -186,15 +187,16 @@ web_form_request_t *web_form_prepare(web_page_t *,unsigned id,char *error,size_t
 void web_form_request_free(web_form_request_t *);
 int web_session_submit(web_session_t *,const web_form_request_t *,const int *cancel,web_response_t *);
 
-typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent; int ellipsis; } web_line_t;
+typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent,stack_parent; int ellipsis; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
-    size_t clip_parent,block; int overflow_x,overflow_y;
+    size_t clip_parent,block,stack_parent; int overflow_x,overflow_y,z_index,stack_context;
     int corners[4],border_sides[4];uint32_t border_colors[4];
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
+typedef struct { size_t index; int is_box; } web_paint_item_t;
 typedef int (*web_style_measure_t)(const char *,const web_block_t *,int zoom,void *);
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; } web_layout_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
