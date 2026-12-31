@@ -70,6 +70,21 @@ static void put_le32(uint8_t *p, uint32_t value) {
     p[3] = (uint8_t)(value >> 24);
 }
 
+/* CE SET_EDCA uses firmware slot order VI, VO, BE, BK. */
+int mt7921e_mcu_build_edca(void *output,size_t capacity,uint8_t bss,uint8_t wmm,
+                           const mt7921e_edca_ac_t ac[4]) {
+    if(!output||!ac||capacity<MT7921E_MCU_EDCA_SIZE)return -1;
+    static const uint8_t map[]={2U,3U,0U,1U};
+    uint8_t *p=output;memset(p,0,MT7921E_MCU_EDCA_SIZE);
+    for(unsigned i=0;i<4;i++) {
+        if(ac[i].cw_min>ac[i].cw_max||ac[i].aifsn<2U||ac[i].aifsn>15U||ac[i].acm>1U)return -1;
+        uint8_t *e=p+10U*map[i];
+        put_le16(e,ac[i].cw_min);put_le16(e+2,ac[i].cw_max);
+        put_le16(e+4,ac[i].txop);put_le16(e+6,ac[i].aifsn);e[9]=ac[i].acm;
+    }
+    p[40]=bss;p[41]=1U;p[42]=wmm;return MT7921E_MCU_EDCA_SIZE;
+}
+
 static int valid_unicast(const uint8_t address[6]) {
     if(address == NULL || (address[0] & 1U) != 0)
         return 0;

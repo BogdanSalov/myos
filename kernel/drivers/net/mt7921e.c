@@ -1682,7 +1682,12 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         station.omac_index = snapshot.resources.omac_index;
         station.wlan_index = snapshot.resources.station_wlan_index;
         station.association_id = response.association_id;
-        station.qos = snapshot.bss.qos && response.qos;
+        /* TID 0 is best effort; do not use a mandatory-admission AC. */
+        station.qos = snapshot.bss.qos && response.qos && !response.edca[0].acm;
+        if(station.qos && mt7921e_mcu_set_edca(snapshot.resources.bss_index,
+            snapshot.bss_config.wmm_index,response.edca,MT7921E_JOIN_MCU_TIMEOUT_MS)<0)
+            station.qos=0U;
+        snapshot.bss_config.qos=station.qos;
         uint8_t ht_center=mt7921e_ht_center(&snapshot.bss,&response.ht);
         if(ht_center!=snapshot.ht_center)ht_center=snapshot.bss.channel;
         if(snapshot.ht_requested && station.qos && response.ht.present &&

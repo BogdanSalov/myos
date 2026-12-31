@@ -48,6 +48,7 @@ typedef struct {
     uint8_t active;
     uint8_t connection_state;
     uint8_t dtim_period;
+    uint8_t qos;
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
@@ -99,6 +100,9 @@ int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
                                  const uint8_t key[16], uint32_t timeout_ms);
 
 /* Send BSS_INFO_UPDATE / STA_REC_UPDATE and wait for firmware acknowledgement. */
+#define MT7921E_MCU_EDCA_SIZE 44U
+int mt7921e_mcu_build_edca(void *,size_t,uint8_t,uint8_t,const mt7921e_edca_ac_t[4]);
+int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms);
 int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms);
 int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,

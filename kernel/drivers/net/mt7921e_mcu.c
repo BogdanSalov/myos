@@ -776,13 +776,24 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
  */
 int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms) {
-    uint8_t payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE];
+    uint8_t payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE+8U];
     int length = mt7921e_mcu_build_bss_basic(payload, sizeof(payload), config);
-    if(length < 0)
+    if(length < 0 || config->qos>1U)
         return -1;
+    /* UNI_BSS_INFO_QBSS tag 15. Clear QoS on disconnect too. */
+    uint8_t *q=payload+length;memset(q,0,8U);
+    q[0]=15U;q[2]=8U;q[4]=config->connection_state==MT7921E_MCU_BSS_STATE_CONNECTED?config->qos:0U;
+    length+=8;
     return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
                                 MT7921E_MCU_F_SET, payload,
                                 (size_t)length, timeout_ms);
+}
+
+int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_EDCA_SIZE];
+    int length=mt7921e_mcu_build_edca(payload,sizeof(payload),bss,wmm,ac);
+    if(length<0)return -1;
+    return mt7921e_mcu_send_no_response(0x1dU,0U,MT7921E_MCU_F_SET,payload,(size_t)length,timeout_ms);
 }
 
 /* Register the station interface before using BSS index 0 in START_HW_SCAN. */

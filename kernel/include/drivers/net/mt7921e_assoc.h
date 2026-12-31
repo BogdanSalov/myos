@@ -28,12 +28,19 @@ int mt7921e_ht_negotiate(mt7921e_ht_info_t *out,const mt7921e_ht_info_t *peer,
 /* The RSNE sent in the association request and in EAPOL message 2. */
 extern const uint8_t mt7921e_assoc_rsn_ie[MT7921E_ASSOC_RSN_IE_SIZE];
 typedef struct {
+    uint16_t cw_min,cw_max,txop;
+    uint8_t aifsn,acm;
+} mt7921e_edca_ac_t;
+int mt7921e_wmm_parse(const uint8_t *ie,size_t length,mt7921e_edca_ac_t out[4]);
+
+typedef struct {
     uint16_t capability;
     uint16_t association_id;
     uint16_t status_code;
     uint8_t has_rsn;
     uint8_t qos;
     mt7921e_ht_info_t ht;
+    mt7921e_edca_ac_t edca[4];
 } mt7921e_assoc_response_t;
 int mt7921e_auth_build_request(void *frame, size_t capacity,
                                const uint8_t destination[6],

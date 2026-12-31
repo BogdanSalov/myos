@@ -198,6 +198,23 @@ int mt7921e_rsn_supports_psk_ccmp(const uint8_t *p, size_t n) {
     return 1;
 }
 
+int mt7921e_wmm_parse(const uint8_t *ie,size_t length,mt7921e_edca_ac_t out[4]) {
+    static const uint8_t prefix[]={0,0x50,0xf2,2,1,1};
+    if(!ie||!out||length!=24U||memcmp(ie,prefix,6U))return -1;
+    mt7921e_edca_ac_t ac[4]={0};unsigned seen=0;
+    for(unsigned i=0;i<4;i++) {
+        const uint8_t *p=ie+8U+i*4U;
+        unsigned idx=(p[0]>>5)&3U,min=p[1]&15U,max=p[1]>>4;
+        if((seen&(1U<<idx))||min>max||(p[0]&15U)<2U)return -1;
+        seen|=1U<<idx;
+        ac[idx].aifsn=p[0]&15U;ac[idx].acm=!!(p[0]&16U);
+        ac[idx].cw_min=(uint16_t)((1U<<min)-1U);
+        ac[idx].cw_max=(uint16_t)((1U<<max)-1U);
+        ac[idx].txop=rd16(p+2U);
+    }
+    memcpy(out,ac,sizeof(ac));return 0;
+}
+
 int mt7921e_assoc_parse_response(const void *frame, size_t len,
                                  const uint8_t local[6], const uint8_t bssid[6],
                                  mt7921e_assoc_response_t *out) {
@@ -228,10 +245,8 @@ int mt7921e_assoc_parse_response(const void *frame, size_t len,
                 return MT7921E_ASSOC_BAD_RSN;
             r.has_rsn = 1;
         }
-        if(id == 221U && size >= 24U && p[offset] == 0x00U &&
-           p[offset+1U] == 0x50U && p[offset+2U] == 0xf2U &&
-           p[offset+3U] == 2U && p[offset+4U] == 1U && p[offset+5U] == 1U)
-            r.qos = 1U; /* AP accepted WMM and returned parameter element. */
+        if(id==221U && mt7921e_wmm_parse(p+offset,size,r.edca)==0)
+            r.qos = 1U; /* AP accepted WMM and returned all four ACs. */
         if(id==45U||id==61U)
             (void)mt7921e_ht_parse_ie(&r.ht,id,p+offset,size);
         offset += size;
