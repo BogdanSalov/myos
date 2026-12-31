@@ -61,8 +61,9 @@ char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
 char *web_css_resolve(const web_css_var_t *,const char *,size_t,int);
 int web_css_media(const char *,size_t,int);
 int web_css_supports(const char *name,const char *value);
-int web_document_computed(lxb_html_document_t *,lxb_dom_node_t *,const char *,
-                          web_session_t *,int,const web_csp_t *,web_style_t *);
+struct web_script;
+int web_document_computed_script(struct web_script *,lxb_dom_node_t *,web_style_t *);
+void web_document_computed_clear(struct web_script *);
 void web_cascade_free(web_cascade_t *);
 void web_cascade_add(web_cascade_t *,const char *,size_t);
 void web_cascade_apply(web_cascade_t *,lxb_dom_node_t *,web_style_t *);
