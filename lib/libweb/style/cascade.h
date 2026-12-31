@@ -12,6 +12,7 @@ typedef struct {
     int scale,display,align,whitespace,decoration;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
+    char bg_url[1024];
     const char *href;
     void *event_node;
     web_box_style_t box;
@@ -23,6 +24,9 @@ typedef struct {
 #define WEB_CSS_CHECK_MAX 2000000u
 typedef struct {
     lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
+    char *sheet_urls[WEB_SHEET_MAX];
+    const char *rule_urls[WEB_RULE_MAX],*pseudo_urls[256];
+    const char *source_url;
     lxb_css_rule_style_t *rules[WEB_RULE_MAX];
     const lxb_css_selector_t *rule_keys[WEB_RULE_MAX];
     lxb_css_rule_style_t *pseudo_rules[256];

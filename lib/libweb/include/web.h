@@ -86,6 +86,7 @@ typedef struct {
     int grid_widths[12],grid_heights[12]; /* positive px, negative fr weights; zero auto */
     int aspect_w,aspect_h;
     int object_fit,object_x,object_y,object_position_set;
+    int bg_size,bg_width,bg_height,bg_position_set,bg_x,bg_y,bg_repeat;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
@@ -184,7 +185,7 @@ int web_session_submit(web_session_t *,const web_form_request_t *,const int *can
 
 typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent; int ellipsis; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
-    size_t clip_parent; int overflow_x,overflow_y;
+    size_t clip_parent,block; int overflow_x,overflow_y;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;

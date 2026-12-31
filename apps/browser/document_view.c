@@ -88,6 +88,38 @@ static void image_fit(gui_renderer_t *r,gui_rect_t box,const web_block_t *block,
     gui_rect_t old=r->clip;r->clip=gui_render_intersect(old,box);
     gui_render_image(r,dst,block->pixels.rgba,sw,src);r->clip=old;
 }
+static void paint_background_image(gui_renderer_t *r,gui_rect_t box,const web_block_t *b,int zoom){
+    int sw=b->pixels.width,sh=b->pixels.height;
+    if(!b->pixels.rgba||sw<=0||sh<=0||box.w<=0||box.h<=0)return;
+    const web_box_style_t *s=&b->box;
+    int w=sw*zoom,h=sh*zoom;
+    if(s->bg_size==1||s->bg_size==2){
+        int wide=(int64_t)sw*box.h>(int64_t)sh*box.w;
+        if(wide==(s->bg_size==2)){w=box.w;h=(int)((int64_t)sh*w/sw);}
+        else{h=box.h;w=(int)((int64_t)sw*h/sh);}
+    }else if(s->bg_size==3){
+        if(s->bg_width)w=s->bg_width*zoom;
+        if(s->bg_height)h=s->bg_height*zoom;
+        if(!s->bg_width)w=(int)((int64_t)sw*h/sh);
+        if(!s->bg_height)h=(int)((int64_t)sh*w/sw);
+    }
+    if(w<1)w=1;if(h<1)h=1;
+    int x=box.x+(box.w-w)*(s->bg_position_set?s->bg_x:0)/100;
+    int y=box.y+(box.h-h)*(s->bg_position_set?s->bg_y:0)/100;
+    int rx=s->bg_repeat==0||s->bg_repeat==2,ry=s->bg_repeat==0||s->bg_repeat==3;
+    gui_rect_t saved=r->clip;r->clip=gui_render_intersect(saved,box);
+    if(rx){int delta=(r->clip.x-x)%w;if(delta<0)delta+=w;x=r->clip.x-delta;}
+    if(ry){int delta=(r->clip.y-y)%h;if(delta<0)delta+=h;y=r->clip.y-delta;}
+    unsigned count=0;
+    for(int yy=y;yy<box.y+box.h&&count<4096;yy+=h){
+        for(int xx=x;xx<box.x+box.w&&count<4096;xx+=w){
+            gui_render_image(r,(gui_rect_t){xx,yy,w,h},b->pixels.rgba,sw,(gui_rect_t){0,0,sw,sh});count++;
+            if(!rx)break;
+        }
+        if(!ry)break;
+    }
+    r->clip=saved;
+}
 static gui_rect_t fragment_clip(const web_layout_t *layout,size_t parent,int scroll,gui_rect_t content,gui_rect_t clip){
     int r[4]={clip.x-content.x,clip.y-content.y,clip.w,clip.h};
     web_layout_clip(layout,parent,scroll,r);
@@ -132,10 +164,13 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         }
         if(v->radius>0 && v->background!=WEB_TRANSPARENT && border>0 && v->border_color!=WEB_TRANSPARENT) {
             gui_render_rounded_fill(r,box,v->radius,v->border_color);
-            gui_render_rounded_fill(r,(gui_rect_t){box.x+border,box.y+border,box.w-2*border,box.h-2*border},v->radius>border?v->radius-border:0,v->background);
+            gui_rect_t inside={box.x+border,box.y+border,box.w-2*border,box.h-2*border};
+            gui_render_rounded_fill(r,inside,v->radius>border?v->radius-border:0,v->background);
+            paint_background_image(r,inside,&t->page.blocks[v->block],t->zoom);
             continue;
         }
         if(v->background!=WEB_TRANSPARENT)gui_render_rounded_fill(r,box,v->radius,v->background);
+        paint_background_image(r,box,&t->page.blocks[v->block],t->zoom);
         if(border>0 && v->border_color!=WEB_TRANSPARENT) {
             gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,border},v->border_color);
             gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-border,box.w,border},v->border_color);

@@ -502,6 +502,13 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int css_background(void){
+    char html[]="<style>div{background-image:url('/img.png');background-size:cover;background-position:center center;background-repeat:no-repeat;height:40px}</style><div>Image</div>";
+    web_response_t r={.body=html,.url="https://example.com/page",.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));
+    int found=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].box_kind==1&&p.blocks[i].src&&!strcmp(p.blocks[i].src,"https://example.com/img.png")&&p.blocks[i].box.bg_size==1&&p.blocks[i].box.bg_repeat==1&&p.blocks[i].box.bg_x==50)found=1;
+    CHECK(found);web_page_free(&p);return 0;
+}
 static int clip_and_translate(void){
     char html[]="<div style='width:80px;height:20px;overflow:hidden;transform:translate(10px, 5px)'><p style='white-space:nowrap'>Long long long long text</p></div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
@@ -741,6 +748,7 @@ int main(void) {
     CHECK(!multiline_layout());
     CHECK(!css_arithmetic());
     CHECK(!clip_and_translate());
+    CHECK(!css_background());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
