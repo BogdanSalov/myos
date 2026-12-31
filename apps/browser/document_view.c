@@ -88,6 +88,11 @@ static void image_fit(gui_renderer_t *r,gui_rect_t box,const web_block_t *block,
     gui_rect_t old=r->clip;r->clip=gui_render_intersect(old,box);
     gui_render_image(r,dst,block->pixels.rgba,sw,src);r->clip=old;
 }
+static gui_rect_t fragment_clip(const web_layout_t *layout,size_t parent,int scroll,gui_rect_t content,gui_rect_t clip){
+    int r[4]={clip.x-content.x,clip.y-content.y,clip.w,clip.h};
+    web_layout_clip(layout,parent,scroll,r);
+    return (gui_rect_t){content.x+r[0],content.y+r[1],r[2],r[3]};
+}
 static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned state) {
     (void)state;
     browser_view_t *v=(browser_view_t *)widget;
@@ -97,12 +102,15 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     gui_rect_t saved=r->clip;
     gui_rect_t content={b.x+PAD,b.y+PAD,b.w-2*PAD-TRACK,b.h-2*PAD};
     if(content.w<=0 || content.h<=0) return;
-    r->clip=gui_render_intersect(saved,content);
+    gui_rect_t viewport_clip=gui_render_intersect(saved,content);
+    r->clip=viewport_clip;
     for(int layer=0;layer<2;layer++) {
     for(size_t i=0;i<t->layout.box_count;i++) {
         const web_box_rect_t *v=&t->layout.boxes[i];
         int pinned=v->position==WEB_POSITION_FIXED || v->position==WEB_POSITION_STICKY;
         if(pinned!=layer||v->hidden)continue;
+        r->clip=fragment_clip(&t->layout,v->clip_parent,t->offset,content,viewport_clip);
+        if(r->clip.w<=0||r->clip.h<=0)continue;
         gui_rect_t box={content.x+v->x,content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset),v->w,v->h};
         if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
         int border=v->border;
@@ -139,6 +147,8 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         const web_line_t *f=&t->layout.lines[i];
         int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
         if(pinned!=layer)continue;
+        r->clip=fragment_clip(&t->layout,f->clip_parent,t->offset,content,viewport_clip);
+        if(r->clip.w<=0||r->clip.h<=0)continue;
         int y=content.y+web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,t->offset);
         if(y+f->h<=r->clip.y || y>=r->clip.y+r->clip.h) continue;
         const web_block_t *block=&t->page.blocks[f->block];
@@ -153,6 +163,11 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         if(!f->length || f->length>=sizeof(text)) continue;
         memcpy(text,block->text+f->start,f->length); text[f->length]=0;
         int scale=block->scale*t->zoom;
+        if(f->ellipsis){
+            size_t n=strlen(text);int dots=gui_text_width_shaped("…",scale);
+            while(n&&gui_text_width_shaped(text,scale)+dots>box.w){do{n--;}while(n&&((unsigned char)text[n]&0xc0)==0x80);text[n]=0;}
+            if(n+3<sizeof(text))memcpy(text+n,"…",4);
+        }
         gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         int thick=block->decoration_thickness?block->decoration_thickness*t->zoom:1;
         if(thick>box.h)thick=box.h;
@@ -219,7 +234,8 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
                 int pinned=f->position==WEB_POSITION_FIXED || f->position==WEB_POSITION_STICKY;
                 if(pinned!=layer)continue;
                 int fy=web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,v->tab->offset);
-                if(x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {
+                int clip[4]={x,y,1,1};web_layout_clip(&v->tab->layout,f->clip_parent,v->tab->offset,clip);
+                if(clip[2]&&clip[3]&&x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {
                     if(v->tab->page.blocks[f->block].hidden||v->tab->page.blocks[f->block].pointer_none)continue;
                     const char *url=v->tab->page.blocks[f->block].href;
                     if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);

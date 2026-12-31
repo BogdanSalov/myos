@@ -14,6 +14,7 @@ typedef struct {
     unsigned id,kind;
     int used,restoring,position,pin_top,pin_origin;
     gui_rect_t document_bounds;
+    size_t clip_parent;
     gui_widget_t *widget;
     union {gui_text_field_t field;gui_button_t button;gui_check_box_t check;gui_combo_t combo;} u;
     char option_text[WEB_FORM_OPTIONS_MAX][256];
@@ -158,7 +159,7 @@ void browser_forms_sync(browser_view_t *v) {
         if(s && s->kind!=widget_kind(&i)){remove_slot(f,index);s=NULL;}
         if(!s){s=create(v,&i,b);f->slots[index]=s;}
         if(!s)continue;
-        s->used=1;s->position=l->position;s->pin_top=l->pin_top;s->pin_origin=l->pin_origin;s->document_bounds=(gui_rect_t){l->x,l->y,l->w,l->h};
+        s->used=1;s->clip_parent=l->clip_parent;s->position=l->position;s->pin_top=l->pin_top;s->pin_origin=l->pin_origin;s->document_bounds=(gui_rect_t){l->x,l->y,l->w,l->h};
         if(s->kind==WEB_FORM_CHECKBOX||s->kind==WEB_FORM_RADIO)s->u.check.checked=i.checked;
         if(s->kind==WEB_FORM_SELECT){
             s->u.combo.count=(int)i.option_count;s->u.combo.selected=i.selected;
@@ -180,6 +181,7 @@ void browser_forms_position(browser_view_t *v) {
         slot_t *s=v->forms->slots[n];if(!s)continue;
         gui_rect_t r=s->document_bounds;r.y=web_viewport_y(r.y,s->position,s->pin_top,s->pin_origin,v->tab->offset);
         gui_widget_set_bounds(s->widget,r);
-        gui_widget_set_hidden(s->widget,r.y+r.h<=0 || r.y>=h || w<=0 || h<=0);
+        int clip[4]={r.x,r.y,r.w,r.h};web_layout_clip(&v->tab->layout,s->clip_parent,v->tab->offset,clip);
+        gui_widget_set_hidden(s->widget,r.y+r.h<=0 || r.y>=h || w<=0 || h<=0||clip[2]!=r.w||clip[3]!=r.h);
     }
 }

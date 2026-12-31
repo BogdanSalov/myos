@@ -557,6 +557,9 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_style(ctx,o,"position",positions[style.box.position])<0 ||
        put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":style.whitespace==WEB_SPACE_PRE?"pre":style.whitespace==WEB_SPACE_NOWRAP?"nowrap":"normal")<0 ||
        put_px(ctx,o,"min-height",style.box.min_height)<0 ||
+       put_style(ctx,o,"overflow-x",style.box.overflow_x?"hidden":"visible")<0 ||
+       put_style(ctx,o,"overflow-y",style.box.overflow_y?"hidden":"visible")<0 ||
+       put_style(ctx,o,"text-overflow",style.box.text_ellipsis?"ellipsis":"clip")<0 ||
        put_style(ctx,o,"visibility",style.hidden?"hidden":"visible")<0 ||
        put_style(ctx,o,"pointer-events",style.pointer_none?"none":"auto")<0 ||
        put_style(ctx,o,"text-transform",style.transform==1?"uppercase":style.transform==2?"lowercase":style.transform==3?"capitalize":"none")<0 ||

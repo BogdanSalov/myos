@@ -322,8 +322,19 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     if((b->height||b->min_height) && b->border_box)specified=maximum(0,specified-vertical);
     if(b->aspect_w&&!b->height){int ratio=(int)((int64_t)content*b->aspect_h/b->aspect_w);specified=maximum(specified,minimum(ratio,32768));}
     int total=maximum(used,specified)+vertical;
+    if(b->height&&b->overflow_y)total=specified+vertical;
     if(b->has_max_height){int cap=b->max_height*zoom+(b->border_box?0:vertical);total=maximum(vertical,minimum(total,maximum(cap,b->min_height*zoom+(b->border_box?0:vertical))));}
     out->boxes[ri].h=total;
+    out->boxes[ri].overflow_x=b->overflow_x;out->boxes[ri].overflow_y=b->overflow_y;
+    if(b->overflow_x||b->overflow_y){
+        for(size_t i=first;i<out->count;i++)if(!out->lines[i].clip_parent&&out->lines[i].position!=WEB_POSITION_FIXED)out->lines[i].clip_parent=ri+1;
+        for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].clip_parent&&out->boxes[i].position!=WEB_POSITION_FIXED)out->boxes[i].clip_parent=ri+1;
+    }
+    if(b->text_ellipsis&&b->overflow_x){
+        int right=out->boxes[ri].x+outer-border;
+        for(size_t i=first;i<out->count;i++)if(out->lines[i].x<right&&out->lines[i].x+out->lines[i].w>right&&out->lines[i].length){out->lines[i].ellipsis=1;out->lines[i].w=right-out->lines[i].x;}
+    }
+    if(b->translate_x||b->translate_y){int dx=b->translate_percent&1?outer*b->translate_x/100:b->translate_x*zoom;int dy=b->translate_percent&2?total*b->translate_y/100:b->translate_y*zoom;shift_range(out,first,ri,dx,dy);}
     if(b->position==WEB_POSITION_RELATIVE) {
         int dx=(b->offsets&8?b->offset[3]:-b->offset[1])*zoom;
         int dy=(b->offsets&1?b->offset[0]:-b->offset[2])*zoom;
@@ -577,8 +588,8 @@ int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure
     if(rc<0){web_layout_free(out);return -1;}
     if(rc>0) out->truncated=1;
     {
-        for(size_t i=0;i<out->count;i++) if(out->lines[i].position!=WEB_POSITION_FIXED)out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
-        for(size_t i=0;i<out->box_count;i++) if(out->boxes[i].position!=WEB_POSITION_FIXED)out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
+        for(size_t i=0;i<out->count;i++) if(out->lines[i].position!=WEB_POSITION_FIXED&&!out->lines[i].clip_parent)out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
+        for(size_t i=0;i<out->box_count;i++) if(out->boxes[i].position!=WEB_POSITION_FIXED&&!out->boxes[i].clip_parent)out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
     }
     return 0;
 }
@@ -623,4 +634,14 @@ int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll) {
     if(position==WEB_POSITION_FIXED)return y-pin_origin+pin_top;
     if(position==WEB_POSITION_STICKY && pin_origin-scroll<pin_top)return y-pin_origin+pin_top;
     return y-scroll;
+}
+
+void web_layout_clip(const web_layout_t *l,size_t parent,int scroll,int rect[4]){
+    for(unsigned depth=0;parent&&parent<=l->box_count&&depth<128;depth++){
+        const web_box_rect_t *b=&l->boxes[parent-1];
+        int y=web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll);
+        if(b->overflow_x){int right=minimum(rect[0]+rect[2],b->x+b->w);rect[0]=maximum(rect[0],b->x);rect[2]=maximum(0,right-rect[0]);}
+        if(b->overflow_y){int bottom=minimum(rect[1]+rect[3],y+b->h);rect[1]=maximum(rect[1],y);rect[3]=maximum(0,bottom-rect[1]);}
+        parent=b->clip_parent;
+    }
 }

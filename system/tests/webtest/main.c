@@ -502,6 +502,15 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int clip_and_translate(void){
+    char html[]="<div style='width:80px;height:20px;overflow:hidden;transform:translate(10px, 5px)'><p style='white-space:nowrap'>Long long long long text</p></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].x==10&&l.boxes[0].h==20&&l.boxes[0].overflow_x&&l.boxes[0].overflow_y);
+    CHECK(l.count&&l.lines[0].clip_parent==1);
+    int rect[4]={0,0,200,200};web_layout_clip(&l,1,0,rect);CHECK(rect[0]==10&&rect[2]==80&&rect[3]==20);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int css_arithmetic(void){
     char html[]="<style>#a{width:calc(20px + 10px * 2);height:clamp(10px,50px,30px)} #b{width:min(120px,90px);height:max(10px,20px)}</style>"
         "<div id=a>A</div><div id=b>B</div><div style='width:calc(2rem + 8px)'>C</div>";
@@ -731,6 +740,7 @@ int main(void) {
     CHECK(!modern_properties());
     CHECK(!multiline_layout());
     CHECK(!css_arithmetic());
+    CHECK(!clip_and_translate());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

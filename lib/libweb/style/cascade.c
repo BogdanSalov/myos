@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport;
@@ -211,9 +211,43 @@ static int grid_place(const char *s,int *start,int *span){
     if(sscanf(s,"%2d %n",&a,&used)==1&&used&&!s[used]&&a>=1&&a<=64){*start=a;return 1;}
     return 0;
 }
+static int signed_length(match_t *m,const char *s,int *n,int *pct){
+    int sign=1;if(*s=='-'){sign=-1;s++;}
+    if(!simple_length(m,s,n,pct))return 0;
+    *n*=sign;return 1;
+}
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
+    if(!strcmp(name,"overflow")||!strcmp(name,"overflow-x")||!strcmp(name,"overflow-y")){
+        char a[24],z[24];int used=0;
+        int count=sscanf(value,"%23s %23s %n",a,z,&used);
+        if(count==1)strcpy(z,a);else if(count!=2||!used||value[used]||strcmp(name,"overflow"))return 0;
+        int x=!strcmp(a,"visible")?0:!strcmp(a,"hidden")||!strcmp(a,"clip")?1:-1;
+        int y=!strcmp(z,"visible")?0:!strcmp(z,"hidden")||!strcmp(z,"clip")?1:-1;
+        if(x<0||y<0)return 0;
+        if(strcmp(name,"overflow-y")&&rank_set(m,OVERFLOW_X,rank))b->overflow_x=x;
+        if(strcmp(name,"overflow-x")&&rank_set(m,OVERFLOW_Y,rank))b->overflow_y=y;
+        return 1;
+    }
+    if(!strcmp(name,"transform")||!strcmp(name,"translate")){
+        int x=0,y=0,xp=0,yp=0;
+        if(strcmp(value,"none")){
+            char a[48],z[48];int used=0;
+            if(!strcmp(name,"translate")){
+                int count=sscanf(value,"%47s %47s %n",a,z,&used);
+                if(count==1)strcpy(z,"0");else if(count!=2||!used||value[used])return 0;
+            }else if(sscanf(value,"translate( %47[^, ] , %47[^) ] ) %n",a,z,&used)==2&&used&&!value[used]){}
+            else{
+                used=0;
+                if(sscanf(value,"translateX( %47[^) ] ) %n",a,&used)==1&&used&&!value[used])strcpy(z,"0");
+                else {used=0;if(sscanf(value,"translateY( %47[^) ] ) %n",z,&used)==1&&used&&!value[used])strcpy(a,"0");else return 0;}
+            }
+            if(!signed_length(m,a,&x,&xp)||!signed_length(m,z,&y,&yp))return 0;
+        }
+        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);}
+        return 1;
+    }
     if(!strcmp(name,"grid-template-columns")||!strcmp(name,"grid-template-rows")){
         int tracks[12]={0},count=grid_tracks(m,value,tracks);
         if(!count){
@@ -548,6 +582,11 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         const lxb_css_value_length_percentage_t *val=side==0?d->u.top:side==1?d->u.right:side==2?d->u.bottom:d->u.left;
         if(px(m,val,&n) && rank_set(m,TOP+side,rank)){b->offset[side]=n;b->offsets|=1u<<side;}
         else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_TEXT_OVERFLOW:{
+        const lxb_css_property_text_overflow_t *v=d->u.user;
+        if(v&&(v->type==LXB_CSS_VALUE_ELLIPSIS||v->type==LXB_CSS_VALUE_CLIP)&&rank_set(m,TEXT_OVERFLOW,rank))b->text_ellipsis=v->type==LXB_CSS_VALUE_ELLIPSIS;
         return 1;
     }
     case LXB_CSS_PROPERTY_FLEX_WRAP:{

@@ -73,6 +73,8 @@ typedef struct {
     int basis,basis_percent,basis_set;
     int position,offset[4]; unsigned offsets;
     int radius;
+    int overflow_x,overflow_y,text_ellipsis;
+    int translate_x,translate_y,translate_percent;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
@@ -180,8 +182,9 @@ web_form_request_t *web_form_prepare(web_page_t *,unsigned id,char *error,size_t
 void web_form_request_free(web_form_request_t *);
 int web_session_submit(web_session_t *,const web_form_request_t *,const int *cancel,web_response_t *);
 
-typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; } web_line_t;
+typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent; int ellipsis; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
+    size_t clip_parent; int overflow_x,overflow_y;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
@@ -192,6 +195,8 @@ int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,w
 void web_layout_free(web_layout_t *);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
 int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);
+/* Intersect viewport coordinates with the chain of overflow clipping boxes. */
+void web_layout_clip(const web_layout_t *,size_t parent,int scroll,int rect[4]);
 /* Resolve a URL fragment to a document Y coordinate; -1 if missing. */
 int web_layout_anchor(const web_page_t *,const web_layout_t *,const char *fragment);
 
