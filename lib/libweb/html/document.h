@@ -24,6 +24,8 @@ struct web_document {
     web_control_t controls[WEB_FORM_MAX];
     unsigned control_count;
 };
+int web_document_geometry(web_script_t *,lxb_dom_node_t *,double rect[4],double clipped[4],int *present);
+void web_document_geometry_clear(web_script_t *);
 unsigned web_form_register(web_document_t *,lxb_dom_node_t *);
 void web_forms_free(web_document_t *);
 web_control_t *web_form_node(web_document_t *,lxb_dom_node_t *);
