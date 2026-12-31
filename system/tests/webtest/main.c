@@ -493,6 +493,17 @@ static int long_microtask_queue(void){
     CHECK(web_page_has_script(&p)&&!p.script_errors&&text_block(&p,"Jobs OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int web_crypto_basics(void){
+    char html[]="<p id='result'>Before</p><script>"
+        "const a=new Uint8Array(32);if(crypto.getRandomValues(a)!==a||!a.some(x=>x!==0)||!isSecureContext)throw Error('random');"
+        "const uuid=crypto.randomUUID();if(uuid.length!==36||uuid[14]!=='4'||!['8','9','a','b'].includes(uuid[19]))throw Error('uuid');"
+        "crypto.subtle.digest('SHA-256',new TextEncoder().encode('abc')).then(b=>{const hex=Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');"
+        "if(hex!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('digest');document.getElementById('result').textContent='Crypto OK';});</script>";
+    web_response_t r={.body=html,.mime="text/html",.url="https://example.com/",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Crypto OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
@@ -1075,6 +1086,7 @@ int main(void) {
 #define RUN(test) do { if(test()){fprintf(stderr,"webtest: FAILED %s\n",#test);failures++;}else printf("webtest: OK %s\n",#test); } while(0)
     RUN(live_dom_collections);
     RUN(long_microtask_queue);
+    RUN(web_crypto_basics);
     RUN(rendering);
     RUN(progressive_document);
     RUN(dynamic_dom);

@@ -4,6 +4,9 @@
 #include "../network/session.h"
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
+#include <errno.h>
+#include <mbedtls/md.h>
 
 static JSValue report(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;
@@ -15,6 +18,34 @@ static JSValue report(JSContext *ctx,JSValueConst self,int argc,JSValueConst *ar
     web_script_report(s,kind==2||kind==3?"error":kind==1?"warn":"log",message,len);
     if(kind==3)s->callback_errors++;
     JS_FreeCString(ctx,message);return JS_UNDEFINED;
+}
+/* Web Crypto uses the kernel CSPRNG, never Math.random or a user-space
+ * pseudo-random fallback. Hashes reuse the already linked mbedTLS provider. */
+static JSValue random_bytes(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;uint32_t n=0;
+    if(!argc||JS_ToUint32(ctx,&n,argv[0]))return JS_EXCEPTION;
+    if(n>65536)return JS_ThrowRangeError(ctx,"random byte quota");
+    uint8_t *buf=js_malloc(ctx,n?n:1);if(!buf)return JS_EXCEPTION;
+    size_t off=0;
+    while(off<n){
+        ssize_t rc=getrandom(buf+off,n-off,GRND_NONBLOCK);
+        if(rc<0&&errno==EINTR)continue;
+        if(rc<=0){js_free(ctx,buf);return JS_ThrowInternalError(ctx,"kernel randomness unavailable");}
+        off+=(size_t)rc;
+    }
+    JSValue result=JS_NewArrayBufferCopy(ctx,buf,n);js_free(ctx,buf);return result;
+}
+static JSValue digest_bytes(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;if(argc!=2)return JS_ThrowTypeError(ctx,"digest arguments");
+    int32_t bits=0;if(JS_ToInt32(ctx,&bits,argv[0]))return JS_EXCEPTION;
+    size_t n=0;uint8_t *bytes=JS_GetArrayBuffer(ctx,&n,argv[1]);
+    if(!bytes)return JS_EXCEPTION;
+    mbedtls_md_type_t alg=bits==1?MBEDTLS_MD_SHA1:bits==256?MBEDTLS_MD_SHA256:bits==384?MBEDTLS_MD_SHA384:bits==512?MBEDTLS_MD_SHA512:MBEDTLS_MD_NONE;
+    const mbedtls_md_info_t *info=mbedtls_md_info_from_type(alg);
+    if(!info)return JS_ThrowTypeError(ctx,"unsupported digest");
+    unsigned char result[64];
+    if(mbedtls_md(info,bytes,n,result))return JS_ThrowInternalError(ctx,"digest failed");
+    return JS_NewArrayBufferCopy(ctx,result,mbedtls_md_get_size(info));
 }
 static JSValue now(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;(void)argc;(void)argv;
@@ -159,7 +190,7 @@ fail: JS_FreeValue(ctx,result);result=JS_EXCEPTION;
 done: if(u)curl_url_cleanup(u);free(url);return result;
 }
 static const char bootstrap[] =
-"(function(now,request,base,report,parseURL,cancelRequest){\n"
+"(function(now,request,base,report,parseURL,cancelRequest,randomBytes,digestBytes){\n"
 "\"use strict\";\n"
 "const describe=v=>{try{return String(v);}catch(_){return \"[unprintable]\";}};\n"
 "const log=(kind,args)=>report(kind,args.map(describe).join(\" \").slice(0,512));\n"
@@ -481,6 +512,13 @@ static const char bootstrap[] =
 "}\n"
 "class File extends Blob {constructor(parts,name,options={}){if(arguments.length<2)throw TypeError(\"File arguments required\");super(parts,options);Object.defineProperties(this,{name:{value:scalarString(name)},lastModified:{value:options.lastModified===undefined?Date.now():Math.trunc(Number(options.lastModified))||0}});}}\n"
 "Object.assign(globalThis,{TextEncoder,TextDecoder,btoa,atob,Blob,File});\n"
+"const secureContext=typeof base===\"string\"&&(/^https:\\/\\//i.test(base)||/^http:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(?=[:/]|$)/i.test(base));\n"
+"const cryptoKey={},subtleKey={};\n"
+"class SubtleCrypto {constructor(key){if(key!==subtleKey)throw TypeError(\"Illegal constructor\");}async digest(algorithm,data){const name=String(typeof algorithm===\"object\"&&algorithm!==null?algorithm.name:algorithm).toUpperCase();const bits={\"SHA-1\":1,\"SHA-256\":256,\"SHA-384\":384,\"SHA-512\":512}[name];if(!bits)throw new DOMException(\"unsupported digest\",\"NotSupportedError\");const bytes=bytesOf(data);return digestBytes(bits,bytes.slice().buffer);}}\n"
+"class Crypto {constructor(key){if(key!==cryptoKey)throw TypeError(\"Illegal constructor\");}getRandomValues(array){if(![Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,BigInt64Array,BigUint64Array].some(C=>array instanceof C))throw new DOMException(\"integer TypedArray required\",\"TypeMismatchError\");if(array.byteLength>65536)throw new DOMException(\"random byte quota\",\"QuotaExceededError\");new Uint8Array(array.buffer,array.byteOffset,array.byteLength).set(new Uint8Array(randomBytes(array.byteLength)));return array;}}\n"
+"const cryptoObject=new Crypto(cryptoKey);\n"
+"if(secureContext){const subtle=new SubtleCrypto(subtleKey);Object.defineProperty(Crypto.prototype,\"subtle\",{get(){return subtle;},configurable:true});Object.defineProperty(Crypto.prototype,\"randomUUID\",{value:function(){const b=new Uint8Array(randomBytes(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,v=>v.toString(16).padStart(2,\"0\")).join(\"\");return h.slice(0,8)+\"-\"+h.slice(8,12)+\"-\"+h.slice(12,16)+\"-\"+h.slice(16,20)+\"-\"+h.slice(20);},writable:true,configurable:true});globalThis.SubtleCrypto=SubtleCrypto;}\n"
+"Object.defineProperties(globalThis,{Crypto:{value:Crypto,writable:true,configurable:true},crypto:{get(){return cryptoObject;},configurable:true},isSecureContext:{get(){return secureContext;},configurable:true}});\n"
 "const headerState=new WeakMap();\n"
 "function hs(o){const s=headerState.get(o);if(!s)throw TypeError(\"Headers receiver\");return s;}\n"
 "function headerName(v){const s=String(v).toLowerCase();if(!/^[!#$%&'*+\\-.^_\\x60|~0-9a-z]+$/.test(s))throw TypeError(\"invalid header name\");return s;}\n"
@@ -706,11 +744,11 @@ int web_api_install(web_script_t *s) {
     JSContext *ctx=s->ctx;
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
-    JSValue args[6]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2),JS_NewCFunction(ctx,cancel_request,"cancelRequest",1)};
+    JSValue args[8]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2),JS_NewCFunction(ctx,cancel_request,"cancelRequest",1),JS_NewCFunction(ctx,random_bytes,"randomBytes",1),JS_NewCFunction(ctx,digest_bytes,"digestBytes",2)};
     int valid=1;
-    for(unsigned i=0;i<6;i++) if(JS_IsException(args[i])) valid=0;
-    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,6,args):JS_EXCEPTION;
-    JS_FreeValue(ctx,f);for(unsigned i=0;i<6;i++)JS_FreeValue(ctx,args[i]);
+    for(unsigned i=0;i<8;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,8,args):JS_EXCEPTION;
+    JS_FreeValue(ctx,f);for(unsigned i=0;i<8;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
     if(!JS_IsFunction(ctx,s->pump)||!JS_IsFunction(ctx,s->dispatch)) {
