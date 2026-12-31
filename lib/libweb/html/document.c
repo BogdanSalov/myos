@@ -808,7 +808,7 @@ int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],do
     }
     *present=seen?(clip_seen?2:1):0;return 0;
 }
-static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,int defer_images,web_page_t *out) {
+static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,int defer_images,web_page_t *out,const web_window_metrics_t *window) {
     if(!out) return -1;
     memset(out,0,sizeof(*out)); out->background=0xffffff;
     if(!r || !r->body || r->size>WEB_BODY_MAX) return -1;
@@ -832,7 +832,10 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         }
         web_document_t *d=calloc(1,sizeof(*d));
         if(!d) { lxb_html_document_destroy(doc); return -1; }
-        d->dom=doc; d->viewport=viewport; d->base=r->url?strdup(r->url):NULL;
+        d->dom=doc; d->viewport=viewport; d->page_zoom=1;
+        if(window)d->window=*window;
+        d->viewport_height=window&&window->inner_height>0?window->inner_height:768;
+        d->base=r->url?strdup(r->url):NULL;
         if(r->url && !d->base) { document_free(d); return -1; }
         out->document=d;
         d->csp.state=r->has_csp;
@@ -875,23 +878,33 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     return 0;
 }
 int web_parse_resources(const web_response_t *r,web_resource_loader_t load,void *ctx,web_page_t *out) {
-    return parse(r,load,ctx,NULL,NULL,0,1024,0,out);
+    return parse(r,load,ctx,NULL,NULL,0,1024,0,out,NULL);
 }
 int web_parse_session(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,0,1024,0,out);
+    return parse(r,NULL,NULL,s,cancel,0,1024,0,out,NULL);
 }
 int web_parse(const web_response_t *r,web_page_t *out) {
-    return parse(r,NULL,NULL,NULL,NULL,0,1024,0,out);
+    return parse(r,NULL,NULL,NULL,NULL,0,1024,0,out,NULL);
 }
 
 int web_parse_scripted(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,1,1024,0,out);
+    return parse(r,NULL,NULL,s,cancel,1,1024,0,out,NULL);
 }
 int web_parse_viewport(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,int width,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,0,out);
+    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,0,out,NULL);
 }
 int web_parse_viewport_progressive(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,int width,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,1,out);
+    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,1,out,NULL);
+}
+int web_parse_window(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,const web_window_metrics_t *m,int progressive,web_page_t *out) {
+    int w=m&&m->inner_width>0&&m->inner_width<=32768?m->inner_width:1024;
+    return parse(r,NULL,NULL,s,cancel,scripted,w,!!progressive,out,m);
+}
+void web_page_window_metrics(web_page_t *page,const web_window_metrics_t *m,int scroll,int zoom){
+    if(!page||!page->document)return;
+    web_document_t *d=page->document;
+    if(m)d->window=*m;
+    d->page_scroll=scroll;d->page_zoom=zoom>0?zoom:1;
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
@@ -975,6 +988,7 @@ int web_page_tick_layout(web_page_t *page,web_session_t *session,const web_layou
     web_script_t *s=page->document->script;
     s->geometry_page=layout?page:NULL;s->geometry_layout=layout;
     s->geometry_scroll=scroll;s->geometry_zoom=zoom;
+    web_page_window_metrics(page,NULL,scroll,zoom);
     int rc=web_page_tick(page,session);
     s->geometry_page=NULL;s->geometry_layout=NULL;
     return rc;
