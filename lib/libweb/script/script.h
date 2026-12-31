@@ -22,7 +22,9 @@ typedef struct web_script {
     uint64_t deadline;
     char *base;
     JSValue pump,dispatch;
-    unsigned requests;
+    unsigned requests,computed_queries;
+    int viewport;
+    web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
     unsigned mutations,queries;

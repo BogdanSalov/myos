@@ -9,6 +9,7 @@
 #include <lexbor/selectors/selectors.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 static JSClassID node_class;
@@ -254,6 +255,74 @@ static JSValue children(JSContext *ctx,JSValueConst self) {
 static JSValue query_one(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,0); }
 static JSValue query_all(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,1); }
 
+static JSValue css_supports(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<2)return JS_FALSE;
+    size_t nl=0,vl=0;
+    const char *name=JS_ToCStringLen(ctx,&nl,argv[0]);
+    if(!name)return JS_EXCEPTION;
+    const char *value=JS_ToCStringLen(ctx,&vl,argv[1]);
+    if(!value){JS_FreeCString(ctx,name);return JS_EXCEPTION;}
+    int ok=nl<=63 && vl<=512 && !memchr(name,0,nl) && !memchr(value,0,vl) && web_css_supports(name,value);
+    JS_FreeCString(ctx,name);JS_FreeCString(ctx,value);return JS_NewBool(ctx,ok);
+}
+static JSValue css_media(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<1)return JS_FALSE;
+    size_t len=0;const char *q=JS_ToCStringLen(ctx,&len,argv[0]);
+    if(!q)return JS_EXCEPTION;
+    int ok=!memchr(q,0,len) && web_css_media(q,len,state(ctx)->viewport);
+    JS_FreeCString(ctx,q);return JS_NewBool(ctx,ok);
+}
+static JSValue viewport_width(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;(void)argc;(void)argv;
+    return JS_NewInt32(ctx,state(ctx)->viewport);
+}
+static int put_style(JSContext *ctx,JSValue obj,const char *name,const char *value) {
+    return JS_SetPropertyStr(ctx,obj,name,JS_NewString(ctx,value));
+}
+static int put_px(JSContext *ctx,JSValue obj,const char *name,int value) {
+    char b[32];snprintf(b,sizeof(b),"%dpx",value);return put_style(ctx,obj,name,b);
+}
+static int put_color(JSContext *ctx,JSValue obj,const char *name,uint32_t value) {
+    char b[48];
+    if(value==WEB_TRANSPARENT)return put_style(ctx,obj,name,"rgba(0, 0, 0, 0)");
+    snprintf(b,sizeof(b),"rgb(%u, %u, %u)",(unsigned)((value>>16)&255),(unsigned)((value>>8)&255),(unsigned)(value&255));
+    return put_style(ctx,obj,name,b);
+}
+static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<1)return JS_ThrowTypeError(ctx,"element required");
+    lxb_dom_node_t *n=node(ctx,argv[0]);
+    if(!n)return JS_EXCEPTION;
+    web_script_t *s=state(ctx);
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
+    if(++s->computed_queries>128)return JS_ThrowRangeError(ctx,"computed style budget");
+    web_style_t style;
+    if(web_document_computed(s->dom,n,s->base,s->session,s->viewport,&style))
+        return JS_ThrowInternalError(ctx,"style resolution failed");
+    JSValue o=JS_NewObject(ctx);
+    if(JS_IsException(o))return o;
+    static const char *const displays[]={"inline","inline","block","none","flex","grid"};
+    static const char *const aligns[]={"left","center","right"};
+    static const char *const positions[]={"static","relative","absolute","fixed","sticky"};
+    static const char *const margins[]={"margin-top","margin-right","margin-bottom","margin-left"};
+    static const char *const paddings[]={"padding-top","padding-right","padding-bottom","padding-left"};
+    if(put_style(ctx,o,"display",displays[style.display])<0 ||
+       put_style(ctx,o,"text-align",aligns[style.align])<0 ||
+       put_style(ctx,o,"position",positions[style.box.position])<0 ||
+       put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
+       put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
+       put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
+       put_px(ctx,o,"gap",style.box.gap)<0)goto fail;
+    for(unsigned i=0;i<4;i++) {
+        if((style.box.auto_margin&(1u<<i)?put_style(ctx,o,margins[i],"auto"):put_px(ctx,o,margins[i],style.box.margin[i]))<0 ||
+           put_px(ctx,o,paddings[i],style.box.padding[i])<0)goto fail;
+    }
+    return o;
+fail:
+    JS_FreeValue(ctx,o);return JS_EXCEPTION;
+}
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
     JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
@@ -284,6 +353,10 @@ int web_dom_install(web_script_t *s) {
     if(JS_SetPropertyStr(ctx,global,"document",document)<0 ||
        JS_SetPropertyStr(ctx,global,"window",JS_DupValue(ctx,global))<0 ||
        JS_SetPropertyStr(ctx,global,"self",JS_DupValue(ctx,global))<0) goto done;
+    if(JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webViewport",JS_NewCFunction(ctx,viewport_width,"viewport",0))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webComputedStyle",JS_NewCFunction(ctx,computed_style,"computed",1))<0)goto done;
     /* Do not expose blocking Atomics or shared memory before web isolation. */
     if(JS_SetPropertyStr(ctx,global,"Atomics",JS_UNDEFINED)<0 ||
        JS_SetPropertyStr(ctx,global,"SharedArrayBuffer",JS_UNDEFINED)<0) goto done;

@@ -413,6 +413,34 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         else m->style->display=(int)v;
     }
 }
+/* Use the actual declaration parser and cascade evaluator, not just the
+ * list of properties understood by Lexbor. A declaration must take effect. */
+int web_css_supports(const char *name,const char *value) {
+    if(!name || !value || !*name || !*value || strlen(name)>63 || strlen(value)>512 ||
+       strpbrk(value,";{}!") || strpbrk(name,":;{}!"))return 0;
+    for(const char *n=name;*n;n++)
+        if(!((*n>='a'&&*n<='z')||(*n>='A'&&*n<='Z')||*n=='-'))return 0;
+    char text[580];
+    int len=snprintf(text,sizeof(text),"%s:%s",name,value);
+    if(len<0 || (size_t)len>=sizeof(text))return 0;
+    lxb_css_parser_t *p=lxb_css_parser_create();
+    lxb_css_memory_t *memory=lxb_css_memory_create();
+    int ok=0;
+    if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
+       lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK)goto done;
+    p->memory=memory;
+    const lxb_css_rule_declaration_list_t *list=lxb_css_declaration_list_parse(p,(const lxb_char_t *)text,(size_t)len);
+    if(list && list->first && !list->first->next && list->first->type==LXB_CSS_RULE_DECLARATION) {
+        web_style_t style={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+        match_t m={.style=&style,.inherited_scale=1,.inherited_background=WEB_TRANSPARENT,.opacity=255};
+        apply(&m,list,0,1);
+        for(unsigned i=0;i<PROPERTIES;i++)if(m.rank[i]){ok=1;break;}
+    }
+done:
+    if(p)lxb_css_parser_destroy(p,true);
+    if(memory)lxb_css_memory_destroy(memory,true);
+    return ok;
+}
 static lxb_status_t matched(lxb_dom_node_t *node,lxb_css_selector_specificity_t spec,void *ctx) {
     (void)node;
     match_t *m=ctx;
