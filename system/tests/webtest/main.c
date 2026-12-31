@@ -156,6 +156,16 @@ static int cssom_dom(void) {
     CHECK(b!=SIZE_MAX && p.blocks[b].color==0xff0000);
     web_page_free(&p);return 0;
 }
+static int module_script(void) {
+    char html[]="<p id='target'>Old</p><script nomodule>throw Error('fallback');</script>"
+        "<script type='module'>const local=40;export const result=local+2;"
+        "document.getElementById('target').textContent='Module '+result;</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors && text_block(&p,"Module 42")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -420,6 +430,7 @@ int main(void) {
     CHECK(!rendering());
     CHECK(!dynamic_dom());
     CHECK(!cssom_dom());
+    CHECK(!module_script());
     CHECK(!event_loop());
     CHECK(!boxes());
     CHECK(!sizing_alignment());

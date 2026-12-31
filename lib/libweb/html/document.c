@@ -504,7 +504,6 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
                 d->script->viewport=viewport>0?viewport:1024;
                 d->script->session=session;
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
-                web_script_dispatch(d->script,lxb_dom_interface_node(doc),"DOMContentLoaded");
                 web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
                 out->script_errors+=d->script->callback_errors;
                 d->rendered_mutations=d->script->mutations;

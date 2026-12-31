@@ -115,8 +115,8 @@ int web_parse(const web_response_t *, web_page_t *);
 typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,web_response_t *);
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
-/* Experimental opt-in classic scripts and bounded event loop. No OS bindings
- * or module loader. CSP-bearing documents do not execute scripts yet.
+/* Experimental opt-in classic scripts, same-origin ES modules and bounded
+ * event loop. No OS bindings; CSP-bearing documents do not execute scripts yet.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);

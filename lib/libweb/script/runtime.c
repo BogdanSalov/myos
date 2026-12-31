@@ -1,7 +1,9 @@
-/* QuickJS core only: no std/os modules or native module loader. */
+/* QuickJS core only. Modules are bounded, same-origin JavaScript resources;
+ * no std/os bindings, native modules, filesystem or arbitrary module paths. */
 #include "script.h"
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 
 uint64_t web_script_now(void) {
@@ -30,6 +32,84 @@ static void clear_exception(JSContext *ctx) {
         web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
     JS_FreeValue(ctx,e);
 }
+static int module_seen(web_script_t *s,const char *name) {
+    for(unsigned i=0;i<s->module_count;i++)if(!strcmp(s->module_names[i],name))return 1;
+    return 0;
+}
+static int module_record(web_script_t *s,const char *name,size_t bytes) {
+    if(s->module_count>=WEB_JS_MODULES || bytes>4u*1024u*1024u-s->module_bytes)return -1;
+    char *copy=strdup(name);if(!copy)return -1;
+    s->module_names[s->module_count++]=copy;s->module_bytes+=bytes;return 0;
+}
+static char *module_normalize(JSContext *ctx,const char *base,const char *name,void *opaque) {
+    web_script_t *s=opaque;
+    if(!s->base || !name || !*name ||
+       (strncmp(name,"./",2) && strncmp(name,"../",3) && name[0]!='/' &&
+        strncasecmp(name,"http://",7) && strncasecmp(name,"https://",8))) {
+        JS_ThrowTypeError(ctx,"only same-origin URL module specifiers are supported");return NULL;
+    }
+    char *url=web_url(base,name);
+    if(!url || !web_same_origin(s->base,url)) {
+        free(url);JS_ThrowTypeError(ctx,"cross-origin module blocked");return NULL;
+    }
+    char *result=js_strdup(ctx,url);free(url);return result;
+}
+static int import_attributes(JSContext *ctx,void *opaque,JSValueConst attributes) {
+    (void)opaque;
+    if(JS_IsUndefined(attributes) || JS_IsNull(attributes))return 0;
+    JSPropertyEnum *props=NULL;uint32_t count=0;
+    if(JS_GetOwnPropertyNames(ctx,&props,&count,attributes,JS_GPN_STRING_MASK)<0)return -1;
+    JS_FreePropertyEnum(ctx,props,count);
+    if(!count)return 0;
+    JS_ThrowTypeError(ctx,"module import attributes unsupported");return -1;
+}
+static int module_meta(JSContext *ctx,JSModuleDef *m,const char *name) {
+    JSValue meta=JS_GetImportMeta(ctx,m);
+    if(JS_IsException(meta))return -1;
+    int rc=JS_SetPropertyStr(ctx,meta,"url",JS_NewString(ctx,name));
+    JS_FreeValue(ctx,meta);return rc;
+}
+static JSModuleDef *module_loader(JSContext *ctx,const char *name,void *opaque,JSValueConst attributes) {
+    web_script_t *s=opaque;
+    if(import_attributes(ctx,opaque,attributes))return NULL;
+    /* Only initial page loading may perform I/O. The GUI thread never
+     * fetches a new module synchronously in a later event or timer. */
+    if(!s->module_loading || !s->session || !s->base || !web_same_origin(s->base,name) ||
+       s->module_count>=WEB_JS_MODULES || interrupt(s->rt,s)) {
+        JS_ThrowTypeError(ctx,"module unavailable outside bounded document loading");return NULL;
+    }
+    uint64_t before=web_script_now();
+    web_response_t r={0};
+    int rc=web_session_resource(s->session,s->base,name,WEB_RESOURCE_SCRIPT,s->cancel,&r);
+    uint64_t after=web_script_now();
+    if(after!=UINT64_MAX && before!=UINT64_MAX && after>=before &&
+       s->deadline<=UINT64_MAX-(after-before))s->deadline+=after-before;
+    if(rc || module_record(s,name,r.size)) {
+        web_response_free(&r);JS_ThrowTypeError(ctx,"module download or budget failed");return NULL;
+    }
+    JSValue v=JS_Eval(ctx,r.body,r.size,name,JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY);
+    web_response_free(&r);
+    if(JS_IsException(v))return NULL;
+    JSModuleDef *m=JS_VALUE_GET_PTR(v);
+    if(module_meta(ctx,m,name)<0){JS_FreeValue(ctx,v);return NULL;}
+    /* QuickJS retains the compiled module in its module registry. */
+    JS_FreeValue(ctx,v);return m;
+}
+static void report_value(JSContext *ctx,JSValueConst v) {
+    size_t n=0;const char *text=JS_ToCStringLen(ctx,&n,v);
+    if(text){web_script_report(JS_GetContextOpaque(ctx),"error",text,n);JS_FreeCString(ctx,text);}
+    else clear_exception(ctx);
+}
+static void poll_modules(web_script_t *s) {
+    for(unsigned i=0;i<s->module_pending_count;) {
+        JSValue p=s->module_pending[i];JSPromiseStateEnum state=JS_PromiseState(s->ctx,p);
+        if(state==JS_PROMISE_PENDING){i++;continue;}
+        if(state==JS_PROMISE_REJECTED){JSValue reason=JS_PromiseResult(s->ctx,p);
+            report_value(s->ctx,reason);JS_FreeValue(s->ctx,reason);s->callback_errors++;}
+        JS_FreeValue(s->ctx,p);
+        s->module_pending[i]=s->module_pending[--s->module_pending_count];
+    }
+}
 web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
     web_script_t *s=calloc(1,sizeof(*s));
     if(!s) return NULL;
@@ -42,6 +122,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
     JS_SetMaxStackSize(s->rt,64u*1024u);
     JS_SetCanBlock(s->rt,0);
     JS_SetInterruptHandler(s->rt,interrupt,s);
+    JS_SetModuleLoaderFunc2(s->rt,module_normalize,module_loader,import_attributes,s);
     s->ctx=JS_NewContext(s->rt);
     if(!s->ctx) goto fail;
     JS_SetContextOpaque(s->ctx,s);
@@ -55,15 +136,19 @@ void web_script_destroy(web_script_t *s) {
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
         web_api_destroy(s);
+        for(unsigned i=0;i<s->module_pending_count;i++)JS_FreeValue(s->ctx,s->module_pending[i]);
         for(size_t i=0;i<s->count;i++) JS_FreeValue(s->ctx,s->wrappers[i].value);
         JS_FreeContext(s->ctx);
     }
     if(s->rt) JS_FreeRuntime(s->rt);
+    for(unsigned i=0;i<s->module_count;i++)free(s->module_names[i]);
     free(s->base); free(s);
 }
-int web_script_eval_named(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name) {
+static int evaluate(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name,int module) {
     if(!s || !source || n>WEB_RESOURCE_BODY_MAX) return -1;
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return -1;
+    if(module && (!name || module_seen(s,name)))return name?0:-1;
+    if(module && module_record(s,name,n))return -1;
     uint64_t start=web_script_now();
     if(start==UINT64_MAX) return -1;
     char *input=malloc(n+1);
@@ -71,11 +156,17 @@ int web_script_eval_named(web_script_t *s,const char *source,size_t n,const int 
     memcpy(input,source,n); input[n]=0;
     JS_UpdateStackTop(s->rt);
     s->deadline=start+200; s->cancel=cancel;
-    JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",JS_EVAL_TYPE_GLOBAL);
+    s->module_loading=module;
+    JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",
+                      module?(JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY):JS_EVAL_TYPE_GLOBAL);
     free(input);
+    if(module && !JS_IsException(v)) {
+        JSModuleDef *m=JS_VALUE_GET_PTR(v);
+        if(module_meta(s->ctx,m,name)<0){JS_FreeValue(s->ctx,v);v=JS_EXCEPTION;}
+        else v=JS_EvalFunction(s->ctx,v);
+    }
     int failed=JS_IsException(v);
     if(failed) clear_exception(s->ctx);
-    JS_FreeValue(s->ctx,v);
     /* A bounded initial microtask checkpoint, not a complete web event loop. */
     JSContext *ctx=NULL;
     for(unsigned i=0;i<64 && !failed;i++) {
@@ -85,10 +176,25 @@ int web_script_eval_named(web_script_t *s,const char *source,size_t n,const int 
         if(r<=0) break;
         if(i==63) failed=1;
     }
-    s->cancel=NULL;
+    if(module && !failed) {
+        JSPromiseStateEnum state=JS_PromiseState(s->ctx,v);
+        if(state==JS_PROMISE_REJECTED){JSValue reason=JS_PromiseResult(s->ctx,v);
+            report_value(s->ctx,reason);JS_FreeValue(s->ctx,reason);failed=1;}
+        else if(state==JS_PROMISE_PENDING && s->module_pending_count<WEB_JS_MODULES) {
+            s->module_pending[s->module_pending_count++]=v;v=JS_UNDEFINED;
+        }
+    }
+    JS_FreeValue(s->ctx,v);
+    s->module_loading=0;s->cancel=NULL;
     return failed?-1:0;
 }
 
+int web_script_eval_named(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name) {
+    return evaluate(s,source,n,cancel,name,0);
+}
+int web_script_eval_module(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name) {
+    return evaluate(s,source,n,cancel,name,1);
+}
 int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cancel) {
     return web_script_eval_named(s,source,n,cancel,NULL);
 }
@@ -119,6 +225,7 @@ int web_script_pump(web_script_t *s) {
     if(rc) clear_exception(s->ctx);
     JS_FreeValue(s->ctx,v);
     if(checkpoint(s)) rc=-1;
+    poll_modules(s);
     return rc;
 }
 int web_script_dispatch(web_script_t *s,lxb_dom_node_t *node,const char *type) {
