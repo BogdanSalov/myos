@@ -24,7 +24,7 @@
 
 static const char *const programs[] = {
     "fstest", "proctest", "threadtest", "schedtest", "memtest", "ttytest", "socktest", "objtest", "devtest",
-    "libtest"
+    "libtest", "jstest", "webtest"
 };
 #define PROGRAMS (int) (sizeof(programs) / sizeof(programs[0]))
 
