@@ -43,7 +43,9 @@ int web_fetch_resource(const char *base,const char *url,const int *cancel,web_re
 typedef struct web_session web_session_t;
 typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT } web_resource_kind_t;
 typedef struct { const char *url; web_resource_kind_t kind; } web_resource_request_t;
-/* One session per tab, owned by one worker at a time. Cookie jar is in memory
+/* One session per tab; navigation and uncached resource operations require
+ * exclusive ownership. Cached readers may overlap a single prefetch batch
+ * as long as the session is not reset or destroyed. Cookie jar is in memory
  * and partitioned by exact origin; no cross-origin credentials. */
 web_session_t *web_session_create(void);
 void web_session_destroy(web_session_t *);

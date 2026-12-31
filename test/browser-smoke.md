@@ -21,3 +21,7 @@ Resources are loaded on the existing document worker, max 16 requests
 (4 CSS), 2 MiB per response and 2 million decoded image pixels per document.
 Each automatic request times out after 2.5 seconds. Local files never
 automatically request resources. Unsupported or failed images keep alt text.
+
+## Browser chrome and progressive navigation
+
+Run Browser from the launcher or `/apps/browser/browser --javascript`. The compact `...` menu contains the previous File/Navigate/View commands; Ctrl+L selects the address, Enter navigates, Ctrl+R reloads, Ctrl+T/Ctrl+W manage tabs. Drag the vertical scrollbar thumb (including outside the document during capture) or click above/below it to page-scroll. Up to three tab jobs may load concurrently. Remote document parsing completes before passive image prefetch; cached resources are published atomically and refreshed without network I/O on the GUI thread. The status bar shows document-ready and background-image transfer durations in milliseconds (not compositor presentation time). Navigate away during image loading and verify cancellation and tab closure. Test with a long page containing a delayed image, then resize and switch tabs while the image loads. No full network cache across documents or standards-complete load-event scheduling is provided.

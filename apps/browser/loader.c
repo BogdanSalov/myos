@@ -6,6 +6,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
+
+static uint64_t monotonic_ms(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
+}
 
 static int local_read(browser_job_t *j, web_response_t *r) {
     int fd = open(j->location, O_RDONLY | O_NONBLOCK);
@@ -47,12 +54,14 @@ static void *load(void *arg) {
         }
     }
     web_response_free(&r);
+    j->ready_ms=monotonic_ms();
     __atomic_store_n(&j->finished, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting,int viewport) {
     if(j->active) return -1;
     *j = (browser_job_t){.tab=tab, .local=local, .index=index,.scripting=scripting,.viewport=viewport};
+    j->started_ms=monotonic_ms();
     j->location = strdup(location);
     if(!j->location) return -1;
     pthread_attr_t attr;
@@ -68,11 +77,13 @@ int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int lo
 static void *load_images(void *arg) {
     browser_job_t *j=arg;
     web_session_prefetch(j->tab->session,j->image_requests,j->image_count,&j->cancel);
+    j->ready_ms=monotonic_ms();
     __atomic_store_n(&j->finished,1,__ATOMIC_RELEASE);return NULL;
 }
 int job_start_images(browser_job_t *j,browser_tab_t *t,long status) {
     if(j->active)return -1;
     *j=(browser_job_t){.tab=t,.images=1,.status=status};
+    j->started_ms=monotonic_ms();
     for(size_t i=0;i<t->page.count && j->image_count<WEB_RESOURCE_MAX;i++) {
         const char *url=t->page.blocks[i].src;
         if(!url || t->page.blocks[i].pixels.rgba)continue;

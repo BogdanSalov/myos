@@ -247,7 +247,10 @@ static void history(int i) {
 static void back(void *u) { (void)u; history(tab()->current-1); }
 static void forward(void *u) { (void)u; history(tab()->current+1); }
 static void reload(void *u) { (void)u; history(tab()->current); }
-static void stop(void *u) { (void)u; browser_job_t *j=tab_job(tab());if(j){job_cancel(j);status("Cancelling...");} }
+static void stop(void *u) {
+    (void)u;browser_job_t *j=tab_job(tab());
+    if(j){free(j->next_location);j->next_location=NULL;job_cancel(j);status("Cancelling...");}
+}
 static void reload_or_stop(void *u){if(tab_job(tab()))stop(u);else reload(u);}
 static void finish_job(browser_job_t *j) {
     if(!job_finished(j))return;
@@ -256,6 +259,8 @@ static void finish_job(browser_job_t *j) {
     if(j->discard){job_clear(j);tab_destroy(t);return;}
     if(j->images) {
         long http=j->status;
+        uint64_t elapsed=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
+        int cancelled=__atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE);
         char *next=j->next_location;j->next_location=NULL;
         int local=j->next_local,index=j->next_index,js=j->next_scripting;
         job_clear(j);
@@ -267,12 +272,22 @@ static void finish_job(browser_job_t *j) {
         } else {
             if(view.tab==t)browser_forms_clear(&view);
             if(web_page_refresh_cached(&t->page,t->session)>0)t->layout_valid=0;
-            snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",http,
-                t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
+            snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",http,
+                t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)elapsed,
+                cancelled?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
             const char *diagnostic=web_page_script_diagnostic(&t->page);
             if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
         }
-        if(t==tab())show_tab();
+        if(t==tab()) {
+            if(tab_job(t))show_tab();
+            else {
+                /* Do not overwrite text typed into the address bar while
+                 * background images were loading. */
+                snprintf(status_text,sizeof(status_text),"%s",t->status);
+                gui_status_bar_set_text(&status_bar,status_text);
+                reflow();sync_buttons();
+            }
+        }
         return;
     }
     int committed=0;long http=j->status;int local=j->local;
@@ -284,10 +299,12 @@ static void finish_job(browser_job_t *j) {
         if(view.tab==t) browser_forms_clear(&view);
         web_page_free(&t->page); web_layout_free(&t->layout);t->layout_valid=0;
         t->page=j->page; j->page=(web_page_t){0};committed=1;
+        t->document_ms=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
         t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(j->local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
-        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",j->status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
+        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; %u resource / %u script failures",j->status,t->page.truncated?" (truncated)":"",
+            (unsigned long long)t->document_ms,t->page.resources_failed,t->page.script_errors);
         const char *diagnostic=web_page_script_diagnostic(&t->page);
         if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
     }
