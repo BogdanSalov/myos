@@ -1,4 +1,7 @@
-/* Bounded per-tab cookie session and per-document resource cache.
+/* Cache slots are append-only during prefetch. Cached readers may run in parallel;
+ * a response becomes immutable after its release publication. Navigation/reset
+ * and noncached reads still require exclusive session ownership.
+ * Bounded per-tab cookie session and per-document resource cache.
  * All session operations are serialized by the owning browser worker, except
  * prefetch transfers to distinct slots, joined before any cache is consumed. */
 #include "session.h"
@@ -131,20 +134,23 @@ static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigne
         size_t size=e->response.size,used=__atomic_load_n(&s->cache_bytes,__ATOMIC_RELAXED);
         while(size<=CACHE_BYTES_MAX-used) {
             if(__atomic_compare_exchange_n(&s->cache_bytes,&used,used+size,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){
-                e->ok=1;return;
+                __atomic_store_n(&e->ok,1,__ATOMIC_RELEASE);return;
             }
         }
     }
     web_response_free(&e->response);
 }
 static cache_entry_t *find(web_session_t *s,const char *url,web_resource_kind_t kind) {
-    for(size_t i=0;i<s->count;i++) if(s->cache[i].kind==kind && !strcmp(s->cache[i].url,url)) return &s->cache[i];
+    size_t count=__atomic_load_n(&s->count,__ATOMIC_ACQUIRE);
+    for(size_t i=0;i<count;i++) if(s->cache[i].kind==kind && !strcmp(s->cache[i].url,url)) return &s->cache[i];
     return NULL;
 }
 static cache_entry_t *add(web_session_t *s,const char *url,web_resource_kind_t kind) {
-    if(s->count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive)) return NULL;
+    size_t count=__atomic_load_n(&s->count,__ATOMIC_RELAXED);
+    if(count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive)) return NULL;
     char *copy=strdup(url); if(!copy) return NULL;
-    cache_entry_t *e=&s->cache[s->count++]; e->url=copy; e->kind=kind; return e;
+    cache_entry_t *e=&s->cache[count];e->url=copy;e->kind=kind;
+    __atomic_store_n(&s->count,count+1,__ATOMIC_RELEASE);return e;
 }
 typedef struct { web_session_t *s; size_t next,end; const int *cancel; } batch_t;
 typedef struct { batch_t *batch; unsigned lane; } worker_arg_t;
@@ -180,7 +186,7 @@ static int get_resource(web_session_t *s,const char *base,const char *url,web_re
     cache_entry_t *e=find(s,url,kind);
     if(!e && cache_only) return -1;
     if(!e) { e=add(s,url,kind); if(!e) return -1; transfer(s,e,cancel,0); }
-    if(!e->ok) return -1;
+    if(!__atomic_load_n(&e->ok,__ATOMIC_ACQUIRE)) return -1;
     const web_response_t *r=&e->response;
     out->body=malloc(r->size+1); out->url=strdup(r->url); out->mime=strdup(r->mime);
     if(!out->body || !out->url || !out->mime) { web_response_free(out); return -1; }

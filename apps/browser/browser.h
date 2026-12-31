@@ -47,12 +47,17 @@ typedef struct {
     browser_tab_t *tab;
     char *location, *effective;
     int local, index, cancel, finished, active, success, scripting, viewport,discard;
+    int images,next_local,next_index,next_scripting;
+    char *next_location;
+    web_resource_request_t image_requests[WEB_RESOURCE_MAX];
+    size_t image_count;
     web_page_t page;
     char error[256];
     long status;
 } browser_job_t;
 
 int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,int viewport);
+int job_start_images(browser_job_t *,browser_tab_t *,long status);
 int job_finished(const browser_job_t *);
 void job_cancel(browser_job_t *);
 void job_join(browser_job_t *);

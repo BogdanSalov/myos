@@ -120,6 +120,10 @@ int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,w
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Render after critical resources, leaving remote image URLs for a later prefetch. */
+int web_parse_viewport_progressive(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Rebuild from cached resources; never performs network I/O. */
+int web_page_refresh_cached(web_page_t *,web_session_t *);
 /* Rebuild using cached resources only, on the owning thread. */
 int web_page_viewport(web_page_t *,web_session_t *,int width);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);

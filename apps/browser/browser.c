@@ -45,6 +45,7 @@ static browser_job_t *tab_job(browser_tab_t *t) {
     for(int i=0;i<TAB_MAX;i++)if(jobs[i].active && jobs[i].tab==t)return &jobs[i];
     return NULL;
 }
+static int navigating(browser_tab_t *t) {browser_job_t *j=tab_job(t);return j && !j->images;}
 static int running(void) {
     int n=0;for(int i=0;i<TAB_MAX;i++)n+=!!jobs[i].active;return n;
 }
@@ -81,7 +82,7 @@ static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-BROWSER_CONTENT_INSET;
     if(width < 1) width = 1;
-    if(!tab_job(t)) {
+    if(!navigating(t)) {
         if(web_page_viewport(&t->page,t->session,width/t->zoom)>0) {
             if(view.tab==t)browser_forms_clear(&view);
             t->layout_valid=0;
@@ -104,19 +105,19 @@ static void reflow(void) {
 }
 static void sync_buttons(void) {
     browser_tab_t *t=tab();
-    int loading=tab_job(t)!=NULL;
-    gui_button_set_disabled(&back_button,loading || t->current<=0);
-    gui_button_set_disabled(&forward_button,loading || t->current+1>=t->count);
+    int loading=tab_job(t)!=NULL,busy=navigating(t);
+    gui_button_set_disabled(&back_button,busy || t->current<=0);
+    gui_button_set_disabled(&forward_button,busy || t->current+1>=t->count);
     gui_button_set_disabled(&reload_button,!loading && t->current<0);
     gui_button_set_icon(&reload_button,loading?"x":"refresh");
-    view.loading=loading;
+    view.loading=busy;
 }
 static void jump_fragment(const char *location);
 static void show_tab(void) {
     browser_tab_t *t = tab();
     const history_entry_t *e = tab_location(t);
     browser_job_t *j=tab_job(t);
-    gui_text_field_set_text(&address,j?j->location:e?e->location:"");
+    gui_text_field_set_text(&address,j && !j->images?j->location:j && j->next_location?j->next_location:e?e->location:"");
     snprintf(status_text, sizeof(status_text), "%s", t->status);
     gui_status_bar_set_text(&status_bar,status_text);
     gui_set_title(win, t->label);
@@ -199,7 +200,15 @@ static int same_document(const char *a,const char *b) {
 }
 static void start(const char *location, int local, int index) {
     browser_tab_t *t=tab();
-    if(tab_job(t)){status("Stop this tab's request before navigating");return;}
+    browser_job_t *current_job=tab_job(t);
+    if(current_job && !current_job->images){status("Stop this tab's request before navigating");return;}
+    if(current_job) {
+        char *copy=strdup(location);if(!copy){status("Out of memory");return;}
+        free(current_job->next_location);current_job->next_location=copy;
+        current_job->next_local=local;current_job->next_index=index;current_job->next_scripting=scripting;
+        job_cancel(current_job);gui_text_field_set_text(&address,copy);
+        status("Loading...");return;
+    }
     const history_entry_t *current=tab_location(t);
     if(!local && current && !current->local && (strchr(location,'#') || strchr(current->location,'#')) &&
        (index<0 || index!=t->current) && same_document(current->location,location)) {
@@ -245,6 +254,28 @@ static void finish_job(browser_job_t *j) {
     job_join(j);
     browser_tab_t *t=j->tab;
     if(j->discard){job_clear(j);tab_destroy(t);return;}
+    if(j->images) {
+        long http=j->status;
+        char *next=j->next_location;j->next_location=NULL;
+        int local=j->next_local,index=j->next_index,js=j->next_scripting;
+        job_clear(j);
+        if(next) {
+            int width=win->canvas.width-BROWSER_CONTENT_INSET;if(width<1)width=1;
+            if(job_start(j,t,next,local,index,js,width/t->zoom))snprintf(t->status,sizeof(t->status),"Cannot start loader");
+            else snprintf(t->status,sizeof(t->status),"Loading...");
+            free(next);
+        } else {
+            if(view.tab==t)browser_forms_clear(&view);
+            if(web_page_refresh_cached(&t->page,t->session)>0)t->layout_valid=0;
+            snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",http,
+                t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
+            const char *diagnostic=web_page_script_diagnostic(&t->page);
+            if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+        }
+        if(t==tab())show_tab();
+        return;
+    }
+    int committed=0;long http=j->status;int local=j->local;
     if(__atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE)) snprintf(t->status,sizeof(t->status),"Cancelled");
     else if(!j->success) snprintf(t->status,sizeof(t->status),"%s",j->error[0]?j->error:"Load failed");
     else if(tab_commit(t,j->effective,j->local,j->index))
@@ -252,7 +283,7 @@ static void finish_job(browser_job_t *j) {
     else {
         if(view.tab==t) browser_forms_clear(&view);
         web_page_free(&t->page); web_layout_free(&t->layout);t->layout_valid=0;
-        t->page=j->page; j->page=(web_page_t){0};
+        t->page=j->page; j->page=(web_page_t){0};committed=1;
         t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(j->local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
@@ -261,6 +292,9 @@ static void finish_job(browser_job_t *j) {
         if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
     }
     job_clear(j);
+    if(committed && !local && job_start_images(j,t,http)>0) {
+        size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; loading images");
+    }
     gui_widget_invalidate(&tabs.widget);if(t==tab())show_tab();
 }
 static void finish(void){for(int i=0;i<TAB_MAX;i++)finish_job(&jobs[i]);}
@@ -308,12 +342,12 @@ static void command(int id, void *data) {
 static unsigned command_state(int id,void *data) {
     (void)data;
     switch(id) {
-    case CMD_OPEN: return tab_job(tab())?GUI_MENU_DISABLED:0;
+    case CMD_OPEN: return navigating(tab())?GUI_MENU_DISABLED:0;
     case CMD_SCRIPT_ON: return scripting?GUI_MENU_DISABLED:0;
     case CMD_SCRIPT_OFF: return scripting?0:GUI_MENU_DISABLED;
     case CMD_BACK: return back_button.disabled?GUI_MENU_DISABLED:0;
     case CMD_FORWARD: return forward_button.disabled?GUI_MENU_DISABLED:0;
-    case CMD_RELOAD: return tab_job(tab()) || tab()->current<0?GUI_MENU_DISABLED:0;
+    case CMD_RELOAD: return navigating(tab()) || tab()->current<0?GUI_MENU_DISABLED:0;
     case CMD_STOP: return tab_job(tab())?0:GUI_MENU_DISABLED;
     case CMD_NEW: return count>=TAB_MAX?GUI_MENU_DISABLED:0;
     case CMD_ZOOM_IN: return tab()->zoom>=2?GUI_MENU_DISABLED:0;
@@ -420,7 +454,7 @@ int main(int argc,char **argv) {
     while(!result && !done) {
         finish();
         unsigned previous_errors=tab()->page.script_errors;
-        if(!tab_job(tab()) && web_page_tick(&tab()->page,tab()->session)>0) {
+        if(!navigating(tab()) && web_page_tick(&tab()->page,tab()->session)>0) {
             tab()->layout_valid=0;
             snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();

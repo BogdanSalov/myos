@@ -20,7 +20,7 @@ typedef struct {
     char text[4096];
     size_t n,pixels;
     web_style_t style;
-    int failed,pending_break,space,cache_only;
+    int failed,pending_break,space,cache_only,defer_images;
     unsigned requests,visited,css_visited;
 } parser_t;
 
@@ -101,7 +101,7 @@ static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d
                 discovered(d->scripts,&d->nj,PREFETCH_SCRIPTS,web_script_resource_url(n,p->base),WEB_RESOURCE_SCRIPT);
             continue;
         }
-        if(tag==LXB_TAG_IMG && d->ni<PREFETCH_IMAGES)
+        if(tag==LXB_TAG_IMG && !p->defer_images && d->ni<PREFETCH_IMAGES)
             discovered(d->images,&d->ni,PREFETCH_IMAGES,url_attr(p,n,"src"),WEB_RESOURCE_IMAGE);
         else if(tag==LXB_TAG_LINK && d->ns<PREFETCH_STYLES) {
             const char *rel=attr(n,"rel",&len);
@@ -294,7 +294,7 @@ static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     if(raw && raw_len>=5 && !strncasecmp(raw,"data:",5)) {
         if(data_image(raw,raw_len,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))p->page->resources_failed++;
         else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
-    } else if((p->load || p->session) && src && p->pixels<WEB_IMAGE_PIXELS) {
+    } else if(!p->defer_images && (p->load || p->session) && src && p->pixels<WEB_IMAGE_PIXELS) {
         web_response_t r;
         if(!resource(p,src,WEB_RESOURCE_IMAGE,&r)) {
             if(!r.mime || strncasecmp(r.mime,"image/",6) ||
@@ -490,12 +490,12 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     }
     flush(p); web_cascade_free(&p->cascade);
 }
-static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,web_page_t *out) {
+static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,int defer_images,web_page_t *out) {
     if(!out) return -1;
     memset(out,0,sizeof(*out)); out->background=0xffffff;
     if(!r || !r->body || r->size>WEB_BODY_MAX) return -1;
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
-    parser_t p={.page=out,.base=r->url,.load=load,.ctx=ctx,.session=session,.cancel=cancel,.style=normal};
+    parser_t p={.page=out,.base=r->url,.load=load,.ctx=ctx,.session=session,.cancel=cancel,.style=normal,.defer_images=defer_images};
     if(r->mime && !strncasecmp(r->mime,"image/",6)) {
         if(decode_image(r->body,r->size,r->mime,WEB_IMAGE_PIXELS,&out->image)) return -1;
     } else if(mime(r->mime,"text/plain")) {
@@ -543,20 +543,23 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     return 0;
 }
 int web_parse_resources(const web_response_t *r,web_resource_loader_t load,void *ctx,web_page_t *out) {
-    return parse(r,load,ctx,NULL,NULL,0,1024,out);
+    return parse(r,load,ctx,NULL,NULL,0,1024,0,out);
 }
 int web_parse_session(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,0,1024,out);
+    return parse(r,NULL,NULL,s,cancel,0,1024,0,out);
 }
 int web_parse(const web_response_t *r,web_page_t *out) {
-    return parse(r,NULL,NULL,NULL,NULL,0,1024,out);
+    return parse(r,NULL,NULL,NULL,NULL,0,1024,0,out);
 }
 
 int web_parse_scripted(const web_response_t *r,web_session_t *s,const int *cancel,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,1,1024,out);
+    return parse(r,NULL,NULL,s,cancel,1,1024,0,out);
 }
 int web_parse_viewport(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,int width,web_page_t *out) {
-    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,out);
+    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,0,out);
+}
+int web_parse_viewport_progressive(const web_response_t *r,web_session_t *s,const int *cancel,int scripted,int width,web_page_t *out) {
+    return parse(r,NULL,NULL,s,cancel,scripted,width>0 && width<=32768?width:1024,1,out);
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
@@ -569,6 +572,10 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     page->document=NULL; web_page_free(page);
     *page=replacement; if(d->script)d->rendered_mutations=d->script->mutations;
     return 0;
+}
+int web_page_refresh_cached(web_page_t *page,web_session_t *session) {
+    if(!page || !page->document)return 0;
+    return redraw(page,session,NULL,1)?-1:1;
 }
 int web_page_viewport(web_page_t *page,web_session_t *session,int width) {
     if(!page || !page->document || width<1 || width>32768)return 0;
