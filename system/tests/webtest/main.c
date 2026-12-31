@@ -433,6 +433,38 @@ static int script_thread_handoff(void) {
     CHECK(text_block(&h.page,"GUI timer OK")!=SIZE_MAX&&!h.page.script_errors);
     web_page_free(&h.page);return 0;
 }
+static int window_and_cssom_view(void){
+    char html[]="<!doctype html><div id='outer' style='position:relative;width:200px;height:80px;border:2px solid black;overflow:auto'>"
+        "<div id='inner' style='width:100px;height:200px'>content</div></div><p id='result'>Before</p>"
+        "<script>"
+        "if(top!==window||parent!==window||self!==window||frames!==window||window!==globalThis||length!==0||frameElement!==null||opener!==null||closed)throw Error('window identity');"
+        "if(document.defaultView!==window||document.compatMode!=='CSS1Compat'||document.scrollingElement!==document.documentElement)throw Error('document mode');"
+        "if(innerWidth!==800||innerHeight!==480||outerWidth!==920||outerHeight!==600||screenX!==12||screenY!==34||screenLeft!==12||screenTop!==34||devicePixelRatio!==1)throw Error('window metrics');"
+        "if(screen.width!==1920||screen.height!==1080||screen.availWidth!==1920||screen.availHeight!==1040||screen.colorDepth!==24||screen.pixelDepth!==24)throw Error('screen metrics');"
+        "if(visualViewport.width!==800||visualViewport.height!==480||visualViewport.scale!==1||visualViewport.offsetLeft!==0||visualViewport.pageTop!==scrollY||pageXOffset!==scrollX||pageYOffset!==scrollY)throw Error('visual viewport');"
+        "if(document.documentElement.clientWidth!==800||document.documentElement.clientHeight!==480)throw Error('root client size');"
+        "const o=document.getElementById('outer'),i=document.getElementById('inner');"
+        "if(o.offsetWidth!==204||o.clientWidth!==200||o.clientLeft!==2||o.clientTop!==2||o.scrollHeight<200||i.offsetParent!==o)throw Error('element metrics');"
+        "if(o.getBoundingClientRect().width!==204||o.scrollTop!==0||o.scrollLeft!==0)throw Error('rectangle and scroll');"
+        "o.scrollTop=25;document.getElementById('result').textContent='CSSOM View OK';"
+        "</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_window_metrics_t m={.inner_width=800,.inner_height=480,.outer_width=920,.outer_height=600,.screen_x=12,.screen_y=34,
+        .screen_width=1920,.screen_height=1080,.avail_width=1920,.avail_height=1040,.color_depth=24,.device_pixel_ratio=1};
+    web_page_t p={0};web_layout_t l={0};int scroll=0;
+    CHECK(!web_parse_window(&r,NULL,NULL,1,&m,0,&p));
+    CHECK(!p.script_errors&&text_block(&p,"CSSOM View OK")!=SIZE_MAX);
+    CHECK(!web_layout(&p,800,measure,NULL,&l));
+    CHECK(web_page_apply_scroll(&p,&l,&scroll,1,480)>0);
+    int scrolled=0;for(size_t j=0;j<l.box_count;j++)if(l.boxes[j].scroll_y==25)scrolled=1;
+    CHECK(scrolled);
+    web_layout_free(&l);web_page_free(&p);
+    char quirks[]="<p id='q'>Before</p><script>if(document.compatMode==='BackCompat'&&document.scrollingElement===document.body)document.getElementById('q').textContent='Quirks OK';</script>";
+    r.body=quirks;r.size=sizeof(quirks)-1;
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Quirks OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
@@ -1023,6 +1055,7 @@ int main(void) {
     CHECK(!event_loop());
     CHECK(!script_initial_loading_watchdog());
     CHECK(!script_thread_handoff());
+    CHECK(!window_and_cssom_view());
     CHECK(!script_watchdog());
     CHECK(!script_render_invalidation());
     CHECK(!script_idle_and_styles());
