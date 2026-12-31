@@ -78,6 +78,9 @@ typedef struct {
     int overflow_x,overflow_y,text_ellipsis;
     int translate_x,translate_y,translate_percent;
     int z_index,z_set;
+    int animation_ms,animation_delay,animation_repeat,animation_fill,animation_ease;
+    int animation_defined,animation_from[2],animation_to[2];
+    int transition_ms;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
@@ -191,17 +194,25 @@ typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
     size_t clip_parent,block,stack_parent; int overflow_x,overflow_y,z_index,stack_context;
     int corners[4],border_sides[4];uint32_t border_colors[4];
+    size_t line_first,line_end,box_end;
+    void *node;
+    int translate[2],transition_ms;
+    int anim_ms,anim_delay,anim_repeat,anim_fill,anim_ease,anim_from[2],anim_to[2],anim_current[2];
+    uint64_t anim_start;int anim_started,anim_done;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
 typedef struct { size_t index; int is_box; } web_paint_item_t;
 typedef int (*web_style_measure_t)(const char *,const web_block_t *,int zoom,void *);
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; } web_layout_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; int animated; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
 int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_style_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
+/* In-place paint geometry animation. No HTML parse or layout is performed. */
+int web_layout_animate(web_layout_t *,uint64_t now_ms);
+void web_layout_transitions(web_layout_t *next,const web_layout_t *previous);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
 int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);
 /* Intersect viewport coordinates with the chain of overflow clipping boxes. */

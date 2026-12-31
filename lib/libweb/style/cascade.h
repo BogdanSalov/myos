@@ -13,7 +13,7 @@ typedef struct {
     char font_family[64];int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
-    char bg_url[1024];
+    char bg_url[1024],animation_name[64];
     const char *href;
     void *event_node;
     web_box_style_t box;
@@ -39,6 +39,8 @@ typedef struct {
     const char *base;
     struct { char name[64],value[256]; } vars[128];
     unsigned var_count;
+    struct {char name[64];int from[2],to[2];} keyframes[32];
+    unsigned keyframe_count;
 } web_cascade_t;
 
 int web_cascade_init(web_cascade_t *);

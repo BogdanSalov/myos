@@ -502,6 +502,14 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int css_animation(void){
+    char html[]="<style>@keyframes move{from{transform:translateX(0px)}to{transform:translateX(40px)}}div{animation:move 1s linear forwards}</style><div>Move</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l)&&l.animated&&l.count);
+    int x=l.lines[0].x;web_layout_animate(&l,1000);CHECK(web_layout_animate(&l,1500)&&l.lines[0].x==x+20);
+    CHECK(web_layout_animate(&l,2000)&&l.lines[0].x==x+40&&!l.animated);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int stacking_order(void){
     char html[]="<div style='position:relative;z-index:2'><div style='position:relative;z-index:100'>Nested</div></div><div style='position:relative;z-index:3'>Top</div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
@@ -777,6 +785,7 @@ int main(void) {
     CHECK(!css_fonts());
     CHECK(!independent_borders());
     CHECK(!stacking_order());
+    CHECK(!css_animation());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

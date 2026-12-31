@@ -484,7 +484,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_SCRIPT || tag==LXB_TAG_STYLE || tag==LXB_TAG_TEMPLATE ||
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
-        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.bg_url[0]=0;
+        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.bg_url[0]=0;inner.animation_name[0]=0;
         if(p->page->document && p->page->document->script) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
@@ -533,7 +533,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.bg_url[0] || inner.box.z_set || inner.box.position || inner.box.overflow_x || inner.box.overflow_y || inner.box.text_ellipsis || inner.box.translate_x || inner.box.translate_y || inner.box.radius || inner.box.corner_mask || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.grid_col || inner.box.grid_row || inner.box.grid_span || inner.box.grid_row_span || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border || inner.box.border_mask ||
+        int boxed=inner.bg_url[0] || inner.box.animation_defined || inner.box.transition_ms || inner.box.z_set || inner.box.position || inner.box.overflow_x || inner.box.overflow_y || inner.box.text_ellipsis || inner.box.translate_x || inner.box.translate_y || inner.box.radius || inner.box.corner_mask || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.grid_col || inner.box.grid_row || inner.box.grid_span || inner.box.grid_row_span || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border || inner.box.border_mask ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
@@ -589,7 +589,7 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     web_style_t s={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     while(n) {
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
-        s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;
+        s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;s.animation_name[0]=0;
         html_defaults(tag,&s);
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2){s.scale=2;s.font_px=24;}
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;

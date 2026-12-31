@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, ANIM_NAME, ANIM_DURATION, ANIM_DELAY, ANIM_REPEAT, ANIM_FILL, ANIM_EASE, TRANSITION, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport,inherited_font_px;
@@ -217,9 +217,77 @@ static int signed_length(match_t *m,const char *s,int *n,int *pct){
     if(!simple_length(m,s,n,pct))return 0;
     *n*=sign;return 1;
 }
+static int time_value(const char *s,int *ms){
+    char *end;double n=strtod(s,&end);if(end==s||!(n>=0&&n<=60000))return 0;
+    if(!strcmp(end,"s"))n*=1000;else if(strcmp(end,"ms")&&(*end||n!=0))return 0;
+    if(n>60000)return 0;*ms=(int)n;return 1;
+}
+static int animation_name(const char *s){
+    if(!*s||strlen(s)>=64)return 0;
+    for(;*s;s++)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'))return 0;
+    return 1;
+}
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
+    if(!strcmp(name,"animation-name")){
+        if(!animation_name(value))return 0;
+        if(rank_set(m,ANIM_NAME,rank))strcpy(m->style->animation_name,value);return 1;
+    }
+    if(!strcmp(name,"animation-duration")||!strcmp(name,"animation-delay")){
+        int ms;if(!time_value(value,&ms))return 0;
+        if(!strcmp(name,"animation-duration")){if(rank_set(m,ANIM_DURATION,rank))b->animation_ms=ms;}
+        else if(rank_set(m,ANIM_DELAY,rank))b->animation_delay=ms;return 1;
+    }
+    if(!strcmp(name,"animation-iteration-count")){
+        char *end;long repeat=strtol(value,&end,10);if(!strcmp(value,"infinite"))repeat=-1;
+        else if(end==value||*end||repeat<1||repeat>1000)return 0;
+        if(rank_set(m,ANIM_REPEAT,rank))b->animation_repeat=(int)repeat;return 1;
+    }
+    if(!strcmp(name,"animation-fill-mode")){
+        int mode=!strcmp(value,"none")?0:!strcmp(value,"forwards")?1:!strcmp(value,"backwards")?2:!strcmp(value,"both")?3:-1;
+        if(mode<0)return 0;if(rank_set(m,ANIM_FILL,rank))b->animation_fill=mode;return 1;
+    }
+    if(!strcmp(name,"animation-timing-function")){
+        int mode=!strcmp(value,"linear")?0:!strcmp(value,"ease-in")?1:!strcmp(value,"ease-out")?2:!strcmp(value,"ease")||!strcmp(value,"ease-in-out")?3:-1;
+        if(mode<0)return 0;if(rank_set(m,ANIM_EASE,rank))b->animation_ease=mode;return 1;
+    }
+    if(!strcmp(name,"animation")){
+        char copy[256];if(strlen(value)>=sizeof(copy))return 0;strcpy(copy,value);
+        char anim[64]="none",*save=NULL;int duration=0,delay=0,repeat=1,fill=0,ease=3,times=0,names=0;
+        for(char *token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+            int ms;if(time_value(token,&ms)){if(times==0)duration=ms;else if(times==1)delay=ms;else return 0;times++;continue;}
+            if(!strcmp(token,"infinite")){repeat=-1;continue;}
+            if(!strcmp(token,"linear")){ease=0;continue;}
+            if(!strcmp(token,"ease-in")){ease=1;continue;}
+            if(!strcmp(token,"ease-out")){ease=2;continue;}
+            if(!strcmp(token,"ease")||!strcmp(token,"ease-in-out")){ease=3;continue;}
+            if(!strcmp(token,"forwards")){fill=1;continue;}
+            if(!strcmp(token,"backwards")){fill=2;continue;}
+            if(!strcmp(token,"both")){fill=3;continue;}
+            char *end;long r=strtol(token,&end,10);
+            if(end!=token&&!*end&&r>=1&&r<=1000){repeat=(int)r;continue;}
+            if(!animation_name(token)||names++)return 0;strcpy(anim,token);
+        }
+        if(rank_set(m,ANIM_NAME,rank))strcpy(m->style->animation_name,anim);
+        if(rank_set(m,ANIM_DURATION,rank))b->animation_ms=duration;
+        if(rank_set(m,ANIM_DELAY,rank))b->animation_delay=delay;
+        if(rank_set(m,ANIM_REPEAT,rank))b->animation_repeat=repeat;
+        if(rank_set(m,ANIM_FILL,rank))b->animation_fill=fill;
+        if(rank_set(m,ANIM_EASE,rank))b->animation_ease=ease;
+        return 1;
+    }
+    if(!strcmp(name,"transition")){
+        int ms=0;
+        if(strcmp(value,"none")){
+            char prop[32],duration[32],timing[32];int used=0;
+            int count=sscanf(value,"%31s %31s %31s %n",prop,duration,timing,&used);
+            if(count==2)strcpy(timing,"linear");
+            else if(count!=3||!used||value[used])return 0;
+            if((strcmp(prop,"transform")&&strcmp(prop,"translate")&&strcmp(prop,"all"))||strcmp(timing,"linear")||!time_value(duration,&ms))return 0;
+        }
+        if(rank_set(m,TRANSITION,rank))b->transition_ms=ms;return 1;
+    }
     if(!strcmp(name,"border-radius")||!strcmp(name,"border-top-left-radius")||!strcmp(name,"border-top-right-radius")||!strcmp(name,"border-bottom-right-radius")||!strcmp(name,"border-bottom-left-radius")){
         int vals[4]={0},count=0;
         while(*p){
@@ -1132,8 +1200,19 @@ done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
 finish:
+    if(style->box.animation_ms&&style->animation_name[0])for(unsigned i=0;i<c->keyframe_count;i++)if(!strcmp(c->keyframes[i].name,style->animation_name)){
+        style->box.animation_defined=1;memcpy(style->box.animation_from,c->keyframes[i].from,sizeof(style->box.animation_from));memcpy(style->box.animation_to,c->keyframes[i].to,sizeof(style->box.animation_to));break;
+    }
     if(m.opacity<255) {
         style->color=blend(style->color,m.inherited_background,(unsigned)m.opacity);
         if(style->background!=WEB_TRANSPARENT)style->background=blend(style->background,m.inherited_background,(unsigned)m.opacity);
     }
+}
+
+int web_css_keyframe_translation(const char *s,size_t n,int xy[2]){
+    if(!s||!n||n>256)return 0;
+    char value[257];memcpy(value,s,n);value[n]=0;
+    web_style_t style={0};match_t m={.style=&style,.inherited_scale=1,.viewport=1024};
+    if(!logical(&m,"transform",value,1)||style.box.translate_percent)return 0;
+    xy[0]=style.box.translate_x;xy[1]=style.box.translate_y;return 1;
 }

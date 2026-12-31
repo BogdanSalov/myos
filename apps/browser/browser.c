@@ -94,10 +94,11 @@ static void reflow(void) {
         }
     }
     if(!t->layout_valid || t->layout.viewport_width!=width || t->layout_zoom!=t->zoom) {
-        web_layout_free(&t->layout);
+        web_layout_t previous=t->layout;t->layout=(web_layout_t){0};
         measure_context_t m={.zoom=t->zoom,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
         t->layout_valid=!web_layout_styled(&t->page,width,t->zoom,measure,measure_styled,&m,&t->layout);
-        free(m.entries);
+        if(t->layout_valid)web_layout_transitions(&t->layout,&previous);
+        web_layout_free(&previous);free(m.entries);
         t->layout_zoom=t->zoom;
         if(!t->layout_valid)status("Cannot lay out document");
         t->selected=-1;
@@ -509,7 +510,8 @@ int main(int argc,char **argv) {
         }
         if(last_width!=win->canvas.width)reflow();
         else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}
-        if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page))?20:-1)<0)result=-1;
+        if(web_layout_animate(&tab()->layout,monotonic_ms())){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
+        if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
         if(pending_command){int id=pending_command;pending_command=0;if(!command_state(id,NULL))command(id,NULL);}
     }
     for(int i=0;i<TAB_MAX;i++)if(jobs[i].active)job_cancel(&jobs[i]);

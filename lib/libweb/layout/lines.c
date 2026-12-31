@@ -347,7 +347,15 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         int right=out->boxes[ri].x+outer-edges[1];
         for(size_t i=first;i<out->count;i++)if(out->lines[i].x<right&&out->lines[i].x+out->lines[i].w>right&&out->lines[i].length){out->lines[i].ellipsis=1;out->lines[i].w=right-out->lines[i].x;}
     }
-    if(b->translate_x||b->translate_y){int dx=b->translate_percent&1?outer*b->translate_x/100:b->translate_x*zoom;int dy=b->translate_percent&2?total*b->translate_y/100:b->translate_y*zoom;shift_range(out,first,ri,dx,dy);}
+    int dx=b->translate_percent&1?outer*b->translate_x/100:b->translate_x*zoom;int dy=b->translate_percent&2?total*b->translate_y/100:b->translate_y*zoom;
+    if(dx||dy)shift_range(out,first,ri,dx,dy);
+    web_box_rect_t *anim=&out->boxes[ri];anim->line_first=first;anim->line_end=out->count;anim->box_end=out->box_count;anim->node=node->event_node;
+    anim->translate[0]=dx;anim->translate[1]=dy;anim->transition_ms=b->transition_ms;
+    if(b->animation_defined&&b->animation_ms){
+        anim->anim_ms=b->animation_ms;anim->anim_delay=b->animation_delay;anim->anim_repeat=b->animation_repeat?b->animation_repeat:1;anim->anim_fill=b->animation_fill;anim->anim_ease=b->animation_ease;
+        for(unsigned i=0;i<2;i++){anim->anim_from[i]=b->animation_from[i]*zoom-anim->translate[i];anim->anim_to[i]=b->animation_to[i]*zoom-anim->translate[i];}
+        out->animated=1;
+    }
     if(b->position==WEB_POSITION_RELATIVE) {
         int dx=(b->offsets&8?b->offset[3]:-b->offset[1])*zoom;
         int dy=(b->offsets&1?b->offset[0]:-b->offset[2])*zoom;
@@ -362,7 +370,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             out->boxes[i].position=b->position;out->boxes[i].pin_top=top;out->boxes[i].pin_origin=origin;
         }
     }
-    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y){
+    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y||b->animation_defined||b->transition_ms){
         out->boxes[ri].stack_context=1;out->boxes[ri].z_index=b->z_set?b->z_index:0;
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].stack_parent)out->lines[i].stack_parent=ri+1;
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].stack_parent)out->boxes[i].stack_parent=ri+1;
@@ -696,5 +704,55 @@ void web_layout_clip(const web_layout_t *l,size_t parent,int scroll,int rect[4])
         if(b->overflow_x){int right=minimum(rect[0]+rect[2],b->x+b->w);rect[0]=maximum(rect[0],b->x);rect[2]=maximum(0,right-rect[0]);}
         if(b->overflow_y){int bottom=minimum(rect[1]+rect[3],y+b->h);rect[1]=maximum(rect[1],y);rect[3]=maximum(0,bottom-rect[1]);}
         parent=b->clip_parent;
+    }
+}
+
+static void animation_shift(web_layout_t *l,size_t index,int x,int y){
+    web_box_rect_t *b=&l->boxes[index];int dx=x-b->anim_current[0],dy=y-b->anim_current[1];
+    b->anim_current[0]=x;b->anim_current[1]=y;
+    for(size_t i=b->line_first;i<b->line_end;i++){l->lines[i].x+=dx;l->lines[i].y+=dy;l->lines[i].pin_origin+=dy;}
+    for(size_t i=index;i<b->box_end;i++){l->boxes[i].x+=dx;l->boxes[i].y+=dy;l->boxes[i].pin_origin+=dy;}
+}
+int web_layout_animate(web_layout_t *l,uint64_t now){
+    if(!l||!l->animated)return 0;
+    int changed=0,active=0;
+    for(size_t i=0;i<l->box_count;i++){
+        web_box_rect_t *b=&l->boxes[i];if(!b->anim_ms||b->anim_done)continue;
+        if(!b->anim_started){b->anim_start=now;b->anim_started=1;}
+        uint64_t elapsed=now>=b->anim_start?now-b->anim_start:0;
+        int x=0,y=0;double progress=0;
+        if(elapsed<(unsigned)b->anim_delay){
+            if(b->anim_fill&2){x=b->anim_from[0];y=b->anim_from[1];}
+        }else{
+            elapsed-=b->anim_delay;
+            if(b->anim_repeat>0&&elapsed>=(uint64_t)b->anim_ms*b->anim_repeat){
+                b->anim_done=1;
+                if(b->anim_fill&1){x=b->anim_to[0];y=b->anim_to[1];}
+            }else{
+                progress=(double)(elapsed%(unsigned)b->anim_ms)/b->anim_ms;
+                if(b->anim_ease==1)progress*=progress;
+                else if(b->anim_ease==2)progress=1-(1-progress)*(1-progress);
+                else if(b->anim_ease==3)progress=progress*progress*(3-2*progress);
+                x=b->anim_from[0]+(int)((b->anim_to[0]-b->anim_from[0])*progress);
+                y=b->anim_from[1]+(int)((b->anim_to[1]-b->anim_from[1])*progress);
+            }
+        }
+        if(x!=b->anim_current[0]||y!=b->anim_current[1]){animation_shift(l,i,x,y);changed=1;}
+        if(!b->anim_done)active=1;
+    }
+    l->animated=active;return changed;
+}
+void web_layout_transitions(web_layout_t *next,const web_layout_t *previous){
+    if(!next||!previous)return;
+    /* Node identity is available only for the same live scripted DOM. */
+    size_t budget=200000;
+    for(size_t i=0;i<next->box_count&&budget;i++){
+        web_box_rect_t *b=&next->boxes[i];if(!b->transition_ms||b->anim_ms||!b->node)continue;
+        for(size_t j=0;j<previous->box_count&&budget;j++,budget--){
+            const web_box_rect_t *a=&previous->boxes[j];if(a->node!=b->node)continue;
+            int x=a->translate[0]+a->anim_current[0]-b->translate[0],y=a->translate[1]+a->anim_current[1]-b->translate[1];
+            if(x||y){b->anim_ms=b->transition_ms;b->anim_repeat=1;b->anim_fill=1;b->anim_from[0]=x;b->anim_from[1]=y;next->animated=1;animation_shift(next,i,x,y);}
+            break;
+        }
     }
 }

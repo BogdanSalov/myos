@@ -118,6 +118,43 @@ static void flatten(buf_t *b,const char *s,size_t n,int width,unsigned depth) {
     }
 }
 static int namechar(unsigned char c){return isalnum(c)||c=='-'||c=='_';}
+extern int web_css_keyframe_translation(const char *,size_t,int [2]);
+/* Two-endpoint transform keyframes. Other declarations and intermediate
+ * offsets are rejected rather than silently reported as animated. */
+static void collect_keyframes(web_cascade_t *c,const char *s,size_t n){
+    for(size_t i=0;i<n;){
+        if(s[i]=='"'||s[i]=='\''){i=quoted(s,i,n);continue;}
+        if(i+1<n&&s[i]=='/'&&s[i+1]=='*'){i=comment(s,i,n);continue;}
+        if(s[i]=='{'){size_t e=closing(s,i+1,n,'{','}');i=e<n?e+1:n;continue;}
+        if(n-i<10||strncasecmp(s+i,"@keyframes",10)){i++;continue;}
+        size_t key=ws(s,i+10,n),end=key;while(end<n&&namechar((unsigned char)s[end]))end++;
+        size_t brace=ws(s,end,n);if(end==key||end-key>=64||brace>=n||s[brace]!='{'){i+=10;continue;}
+        size_t stop=closing(s,brace+1,n,'{','}');if(stop==n)return;
+        int from[2]={0},to[2]={0},mask=0,valid=1;
+        for(size_t j=brace+1;j<stop;){
+            j=ws(s,j,stop);if(j==stop)break;
+            size_t a=j;while(j<stop&&s[j]!='{')j++;
+            if(j==stop){valid=0;break;}
+            size_t z=endws(s,a,j),close=closing(s,j+1,stop,'{','}');
+            if(close==stop){valid=0;break;}
+            int endpoint=eq(s+a,z-a,"from")||eq(s+a,z-a,"0%")?1:eq(s+a,z-a,"to")||eq(s+a,z-a,"100%")?2:0;
+            size_t prop=ws(s,j+1,close),colon=prop;while(colon<close&&s[colon]!=':')colon++;
+            size_t val=colon<close?ws(s,colon+1,close):close,last=endws(s,val,close);
+            if(last>val&&s[last-1]==';')last=endws(s,val,last-1);
+            if(!endpoint||!eq(s+prop,endws(s,prop,colon)-prop,"transform")||!web_css_keyframe_translation(s+val,last-val,endpoint==1?from:to)){valid=0;break;}
+            mask|=endpoint;j=close+1;
+        }
+        if(valid&&mask==3){
+            unsigned k=0;while(k<c->keyframe_count&&(strlen(c->keyframes[k].name)!=end-key||memcmp(c->keyframes[k].name,s+key,end-key)))k++;
+            if(k<32){
+                if(k==c->keyframe_count)c->keyframe_count++;
+                memcpy(c->keyframes[k].name,s+key,end-key);c->keyframes[k].name[end-key]=0;
+                memcpy(c->keyframes[k].from,from,sizeof(from));memcpy(c->keyframes[k].to,to,sizeof(to));
+            }
+        }
+        i=stop+1;
+    }
+}
 static void collect(web_cascade_t *c,const char *s,size_t n) {
     size_t i=0;
     while(i<n){
@@ -288,6 +325,7 @@ char *web_css_prepare(web_cascade_t *c,const char *s,size_t n,size_t *length) {
     buf_t f={flat,0,n,0};flatten(&f,s,n,c->viewport,0);
     if(f.fail){free(flat);return NULL;}
     collect(c,flat,f.n);
+    collect_keyframes(c,flat,f.n);
     int has_var=0;
     for(size_t i=0;i+4<=f.n;i++)if(!memcmp(flat+i,"var(",4)){has_var=1;break;}
     if(!has_var){flat[f.n]=0;}
