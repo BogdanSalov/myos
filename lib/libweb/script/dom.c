@@ -676,7 +676,11 @@ static JSValue geometry(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
     if(argc&&!JS_IsNull(argv[0])&&!JS_IsUndefined(argv[0])){
         lxb_dom_node_t *n=node(ctx,argv[0]);if(!n)return JS_EXCEPTION;
         if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
-        if(web_document_geometry(s,n,rect,clipped,&present))return JS_ThrowRangeError(ctx,"layout geometry budget");
+        /* A valid element remains queryable when a bounded layout snapshot
+         * cannot be produced in this turn. Do not abort feature probes. */
+        if(web_document_geometry(s,n,rect,clipped,&present)){
+            memset(rect,0,sizeof(rect));memset(clipped,0,sizeof(clipped));present=0;
+        }
     }
     JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
     double values[11]={rect[0],rect[1],rect[2],rect[3],clipped[0],clipped[1],clipped[2],clipped[3],present,s->viewport,
