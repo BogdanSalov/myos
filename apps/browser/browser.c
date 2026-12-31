@@ -29,6 +29,7 @@ static gui_redraw_t redraw;
 static gui_event_listener_t shortcuts;
 static int pending_command;
 static int css_x=-1,css_y=-1,css_pressed,css_keyboard;
+static int css_input_pending=1;
 static gui_panel_t top_panel;
 static gui_status_bar_t status_bar;
 static gui_tabs_t tabs;
@@ -421,9 +422,9 @@ static void browser_menu(void *unused) {
 }
 static int shortcut(gui_widget_t *w,const gui_event_t *e,unsigned phase,void *data) {
     (void)w;(void)phase;(void)data;
-    if(e->type==GUI_MOTION||e->type==GUI_BUTTON||e->type==GUI_WHEEL){css_x=e->x;css_y=e->y;if(e->type==GUI_BUTTON&&e->code==BTN_LEFT){css_pressed=!!e->value;css_keyboard=0;}}
+    if(e->type==GUI_MOTION||e->type==GUI_BUTTON||e->type==GUI_WHEEL){css_input_pending=1;css_x=e->x;css_y=e->y;if(e->type==GUI_BUTTON&&e->code==BTN_LEFT){css_pressed=!!e->value;css_keyboard=0;}}
     if(e->type!=GUI_KEY || e->value!=1)return 0;
-    css_keyboard=1;
+    css_keyboard=1;css_input_pending=1;
     int id=0,ctrl=e->mods&INPUT_MOD_CTRL,alt=e->mods&INPUT_MOD_ALT,shift=e->mods&INPUT_MOD_SHIFT;
     if(ctrl && !alt) {
         switch(e->code) {
@@ -450,7 +451,7 @@ static void draw(gui_window_t *w,gui_renderer_t *r) {
 static void event(const gui_event_t *e,void *unused) {
     (void)unused;
     if(e->type==GUI_CLOSE) done=1;
-    if(e->type==GUI_FOCUS && !e->value){css_x=css_y=-1;css_pressed=0;view.scroll_drag=view.scroll_press=view.content_press=0;gui_widget_invalidate(&view.widget);}
+    if(e->type==GUI_FOCUS && !e->value){css_input_pending=1;css_x=css_y=-1;css_pressed=0;view.scroll_drag=view.scroll_press=view.content_press=0;gui_widget_invalidate(&view.widget);}
 
 }
 static void place(gui_widget_t *w,gui_edge_t l,gui_edge_t t,gui_edge_t r,gui_edge_t b) {
@@ -519,7 +520,8 @@ int main(int argc,char **argv) {
         else if(last_height!=win->canvas.height)reflow();
         if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
         if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
-        if(!navigating(tab())&&view.tab==tab()){
+        if(css_input_pending&&!navigating(tab())&&view.tab==tab()){
+            css_input_pending=0;
             size_t h=widgets.active?browser_view_hit(&view,css_x,css_y):SIZE_MAX;
             size_t f=widgets.active?browser_forms_focus_block(&view):SIZE_MAX;
             if(web_page_interaction(&tab()->page,tab()->session,h,css_pressed?h:SIZE_MAX,f,css_keyboard)>0){tab()->layout_valid=0;reflow();}
