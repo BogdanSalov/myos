@@ -819,7 +819,7 @@ static int alpha_and_affine(void){
     CHECK(l.paint_count&&l.paint[l.paint_count-1].is_box==2);web_layout_free(&l);web_page_free(&p);return 0;
 }
 static int interaction_css(void){
-    char html[]="<style>span{color:#111111}.group:hover span{color:#ff0000}span:active{color:#0000ff}.group:focus-within span{background-color:#eeeeee}span:focus-visible{font-weight:700}</style><div class=group><span>Interactive</span></div>";
+    char html[]="<style>span{color:#111111}.group:hover span{color:#ff0000}.group span:active{color:#0000ff}.group:focus-within span{background-color:#eeeeee}span:focus-visible{font-weight:700}</style><div class=group><span>Interactive</span></div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
     CHECK(!web_parse(&r,&p));size_t k=text_block(&p,"Interactive");CHECK(k!=SIZE_MAX&&p.blocks[k].color==0x111111);
     CHECK(web_page_interaction(&p,NULL,k,SIZE_MAX,SIZE_MAX,0)==1);
