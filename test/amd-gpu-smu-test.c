@@ -39,6 +39,8 @@ static void reset(amd_gpu_t *g){
 }
 int main(void){
     amd_gpu_t g;
+    CHECK(AMD_SMU_SEG==0x16000U && AMD_SMU_SEG+AMD_SMU_MSG==0x16282U);
+    CHECK(AMD_SMU_SEG+AMD_SMU_RESP==0x1629aU && AMD_SMU_SEG+AMD_SMU_PARAM==0x16292U);
     reset(&g);
     amd_hdp_discover(&g);
     CHECK(g.hdp.valid && g.hdp.matches_gmc && g.hdp.flush_invalidates && !writes);
