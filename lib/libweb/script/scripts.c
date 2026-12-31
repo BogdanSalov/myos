@@ -32,8 +32,8 @@ char *web_script_resource_url(lxb_dom_node_t *n,const char *base,const web_csp_t
     if(!src || !len || len>WEB_URL_MAX || memchr(src,0,len))return NULL;
     char *raw=strndup(src,len),*url=raw?web_url(base,raw):NULL;
     free(raw);
-    size_t nl=0;const char *nonce=attr(n,"nonce",&nl);
-    if(url && (!web_same_origin(base,url)||!web_csp_allow(csp,CSP_SCRIPT,base,url,nonce,nl,NULL,0))){free(url);return NULL;}
+    size_t nl=0,il=0;const char *nonce=attr(n,"nonce",&nl),*integrity=attr(n,"integrity",&il);
+    if(url && (!web_same_origin(base,url)||!web_csp_allow_script_url(csp,base,url,nonce,nl,integrity,il,0))){free(url);return NULL;}
     return url;
 }
 static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsigned *count,
@@ -161,14 +161,15 @@ void web_dynamic_scan(web_script_t *s){
         if(kind!=1)continue; /* modules have a separate, initial-load-only graph */
         size_t nl=0,sl=0;const char *nonce=attr(n,"nonce",&nl),*src=attr(n,"src",&sl);
         if(src){
+            d->external=1;
             char *raw=NULL;
             if(sl&&sl<=WEB_URL_MAX&&!memchr(src,0,sl))raw=strndup(src,sl);
             d->url=raw&&s->base?web_url(s->base,raw):NULL;free(raw);
+            size_t il=0;const char *integrity=attr(n,"integrity",&il);
             if(!d->url||!web_same_origin(s->base,d->url)||
-               !web_csp_allow_dynamic_script(s->csp,s->base,d->url,nonce,nl,NULL,0)){
+               !web_csp_allow_script_url(s->csp,s->base,d->url,nonce,nl,integrity,il,1)){
                 dynamic_error(s,d,"Dynamic script blocked by CSP or origin policy");continue;
             }
-            size_t il=0;const char *integrity=attr(n,"integrity",&il);
             if(integrity&&(!il||il>2048||memchr(integrity,0,il)||!(d->integrity=strndup(integrity,il)))){
                 dynamic_error(s,d,"Invalid script integrity metadata");continue;
             }
@@ -178,7 +179,7 @@ void web_dynamic_scan(web_script_t *s){
         if(!text)continue;
         if(!len){lxb_dom_document_destroy_text(n->owner_document,text);continue;}
         if(len>WEB_RESOURCE_BODY_MAX||len>4u*1024u*1024u-s->dynamic_bytes||
-           !web_csp_allow_dynamic_script(s->csp,s->base,NULL,nonce,nl,(const char *)text,len)){
+           !web_csp_allow(s->csp,CSP_SCRIPT,s->base,NULL,nonce,nl,(const char *)text,len)){
             lxb_dom_document_destroy_text(n->owner_document,text);
             dynamic_error(s,d,"Dynamic inline script blocked by CSP or budget");continue;
         }
@@ -218,7 +219,7 @@ void web_dynamic_pump(web_script_t *s){
     /* A bounded number of completions per turn prevents long UI stalls. */
     unsigned handled=0;
     for(unsigned i=0;i<s->dynamic_count&&handled<2;i++){
-        web_dynamic_script_t *d=&s->dynamic[i];int external=d->url!=NULL,ok=0;
+        web_dynamic_script_t *d=&s->dynamic[i];int external=d->external,ok=0;
         if(d->stage==D_FETCHING){
             if(!__atomic_load_n(&d->done,__ATOMIC_ACQUIRE))continue;
             pthread_join(d->thread,NULL);

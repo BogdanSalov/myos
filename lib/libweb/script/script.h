@@ -25,7 +25,7 @@ typedef struct {
     size_t length;
     pthread_t thread;
     web_response_t response;
-    int stage,done,cancel,ok;
+    int stage,done,cancel,ok,external;
 } web_dynamic_script_t;
 typedef struct web_script {
     JSRuntime *rt;

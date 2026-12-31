@@ -84,24 +84,50 @@ static int hash_alg(span_t t,mbedtls_md_type_t *alg){
 }
 /* Compare digest bytes; accept the CSP base64url alphabet and omitted
  * padding, but reject invalid encodings and digest lengths. */
-static int digest_matches(span_t t,const void *src,size_t n){
-    mbedtls_md_type_t alg;
-    if(!hash_alg(t,&alg)||t.n<=7||t.n>96)return 0;
-    unsigned char encoded[100],expected[64],digest[64];
-    size_t len=t.n-7,out=0;
+static int hash_bytes(span_t t,mbedtls_md_type_t *alg,unsigned char expected[64],size_t *out){
+    if(!hash_alg(t,alg)||t.n<=7||t.n>96)return 0;
+    unsigned char encoded[100];
+    size_t len=t.n-7;
     for(size_t i=0;i<len;i++){
-        unsigned char c=(unsigned char)t.p[i+7];
-        if(c=='-')c='+';else if(c=='_')c='/';
-        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='+'||c=='/'||c=='='))return 0;
-        encoded[i]=c;
+        unsigned char ch=(unsigned char)t.p[i+7];
+        if(ch=='-')ch='+';else if(ch=='_')ch='/';
+        if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='+'||ch=='/'||ch=='='))return 0;
+        encoded[i]=ch;
     }
     while(len%4)encoded[len++]='=';
+    const mbedtls_md_info_t *info=mbedtls_md_info_from_type(*alg);
+    return info&&!mbedtls_base64_decode(expected,64,out,encoded,len)&&*out==mbedtls_md_get_size(info);
+}
+static int digest_matches(span_t t,const void *src,size_t n){
+    mbedtls_md_type_t alg;unsigned char expected[64],digest[64];size_t out=0;
+    if(!hash_bytes(t,&alg,expected,&out))return 0;
     const mbedtls_md_info_t *info=mbedtls_md_info_from_type(alg);
-    if(!info||mbedtls_base64_decode(expected,sizeof(expected),&out,encoded,len)||
-       out!=mbedtls_md_get_size(info)||mbedtls_md(info,src,n,digest))return 0;
+    if(!info||mbedtls_md(info,src,n,digest))return 0;
     unsigned diff=0;for(size_t i=0;i<out;i++)diff|=expected[i]^digest[i];
     return !diff;
 }
+/* CSP external hash authorization requires every supported integrity hash
+ * to appear in this policy. SRI independently checks the strongest digest
+ * against the downloaded bytes. Unknown algorithms never grant permission. */
+static int integrity_allowed(span_t list,const char *integrity,size_t n){
+    if(!integrity||!n||n>2048||memchr(integrity,0,n))return 0;
+    span_t metadata={integrity,n},m;unsigned valid=0;
+    while((m=token(&metadata)).n){
+        mbedtls_md_type_t alg;unsigned char digest[64];size_t len=0;
+        if(!hash_alg(m,&alg))continue;
+        if(!hash_bytes(m,&alg,digest,&len))return 0;
+        valid++;
+        span_t rest=list,t;int found=0;
+        while((t=token(&rest)).n){
+            if(t.n<3||t.p[0]!='\''||t.p[t.n-1]!='\'')continue;
+            unsigned char other[64];size_t olen=0;mbedtls_md_type_t oa;
+            if(hash_bytes((span_t){t.p+1,t.n-2},&oa,other,&olen)&&oa==alg&&olen==len&&!memcmp(digest,other,len)){found=1;break;}
+        }
+        if(!found)return 0;
+    }
+    return valid!=0;
+}
+
 int web_sri_verify(const char *integrity,const void *src,size_t n){
     if(!integrity||!*integrity)return 0;
     span_t list={integrity,strlen(integrity)},t;int strongest=0,match=0;
@@ -177,7 +203,7 @@ static int nonce_valid(span_t t){
     return t.n>(size_t)padding;
 }
 static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *url,
-                  const char *nonce,size_t nonce_len,const char *src,size_t n,int dynamic){
+                  const char *nonce,size_t nonce_len,const char *src,size_t n,int dynamic,const char *integrity,size_t il){
     if(!list.p)return 1;
     if(kind==CSP_EVAL)return has(list,"'unsafe-eval'");
     int element=kind==CSP_SCRIPT||kind==CSP_STYLE;
@@ -199,11 +225,12 @@ static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *u
         }
         if(url&&!strict&&source_url(t,base,url))remote_match=1;
     }
-    if(url)return remote_match||(element&&inline_match)||(strict&&dynamic);
+    if(url)return remote_match||(element&&inline_match)||(strict&&dynamic)||
+        (kind==CSP_SCRIPT&&integrity_allowed(list,integrity,il));
     return inline_match||(!strict&&!strong&&has(list,"'unsafe-inline'"));
 }
 static int allow_policy(const web_csp_t *p,web_csp_kind_t kind,const char *base,
-                  const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len,int dynamic){
+                  const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len,int dynamic,const char *integrity,size_t il){
     if(!p||!p->state)return 1;
     if(p->state!=1)return 0;
     span_t all={p->text,strlen(p->text)};
@@ -212,14 +239,15 @@ static int allow_policy(const web_csp_t *p,web_csp_kind_t kind,const char *base,
         if(directive(policy,"sandbox").p)return 0;
         if(url&&scheme(base,"https")&&scheme(url,"http")&&
            (directive(policy,"upgrade-insecure-requests").p||directive(policy,"block-all-mixed-content").p))return 0;
-        if(!allows(effective(policy,kind),kind,base,url,nonce,nonce_len,source,source_len,dynamic))return 0;
+        if(!allows(effective(policy,kind),kind,base,url,nonce,nonce_len,source,source_len,dynamic,integrity,il))return 0;
     }
     return 1;
 }
 
 int web_csp_allow(const web_csp_t *p,web_csp_kind_t kind,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
-    return allow_policy(p,kind,base,url,nonce,nonce_len,source,source_len,0);
+    return allow_policy(p,kind,base,url,nonce,nonce_len,source,source_len,0,NULL,0);
 }
-int web_csp_allow_dynamic_script(const web_csp_t *p,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
-    return allow_policy(p,CSP_SCRIPT,base,url,nonce,nonce_len,source,source_len,1);
+int web_csp_allow_script_url(const web_csp_t *p,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *integrity,size_t integrity_len,int dynamic){
+    if(!url)return 0;
+    return allow_policy(p,CSP_SCRIPT,base,url,nonce,nonce_len,NULL,0,dynamic,integrity,integrity_len);
 }

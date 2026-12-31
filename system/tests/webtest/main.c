@@ -1,4 +1,5 @@
 #include <web.h>
+#include "../../../lib/libweb/security/csp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,6 +183,27 @@ static int module_script(void) {
     CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
     CHECK(!p.script_errors && text_block(&p,"Module 42")!=SIZE_MAX);
     web_page_free(&p);return 0;
+}
+static int csp_sources(void){
+    const char *base="https://example.com/index.html",*url="https://example.com/code.js";
+    const char *sha256="sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
+    const char *sha384="sha384-WeF0h3dEjGnea4ANejO7+5/xtGPkQ1TDVTvNucZm+pASWjx5+QOXvfX2oT3oKGhP";
+    web_csp_t p={0};char metadata[256],policy[512];
+    snprintf(policy,sizeof(policy),"script-src '%s' 'strict-dynamic'",sha256);
+    web_csp_append(p.text,&p.state,policy,strlen(policy));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,sha256,strlen(sha256),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,0));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,1));
+    snprintf(metadata,sizeof(metadata),"%s %s",sha256,sha384);
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,metadata,strlen(metadata),0));
+    CHECK(web_sri_verify(metadata,"hello",5));
+    CHECK(!web_sri_verify(metadata,"Hello",5));
+    snprintf(policy,sizeof(policy),"script-src '%s' '%s'",sha256,sha384);
+    web_csp_append(p.text,&p.state,policy,strlen(policy));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,sha256,strlen(sha256),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,metadata,strlen(metadata),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,1));
+    return 0;
 }
 static int csp_policy(void) {
     char html[]="<p id='target'>Old</p>"
@@ -521,6 +543,7 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!cssom_dom());
     CHECK(!module_script());
+    CHECK(!csp_sources());
     CHECK(!csp_policy());
     CHECK(!event_capture());
     CHECK(!dynamic_script());
