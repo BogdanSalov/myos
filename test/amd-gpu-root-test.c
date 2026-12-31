@@ -29,6 +29,13 @@ int main(void) {
     CHECK(amd_gart_plan(0x200000, AMD_GART_BYTES, 0, 0x20000000, &gpu.gart_plan) == 0);
     CHECK(gpu.gart_plan.root == 0x200007 && !(gpu.gart_plan.start & 0xffffffffULL));
     CHECK(gpu.gart_plan.end - gpu.gart_plan.start + 1 == AMD_GART_BYTES);
+    CHECK(gpu.gart_plan.start == (1ULL<<32));
+    CHECK(gpu.gart_plan.end < (1ULL<<40));
+    amd_gart_plan_t low;
+    CHECK(amd_gart_plan(0x200000, AMD_GART_BYTES, 1ULL<<32, 0x20000000, &low)==0);
+    CHECK(low.start == (2ULL<<32) && low.end < (1ULL<<40));
+    CHECK(amd_gart_plan(0x200000, AMD_GART_BYTES, 1ULL<<32, (1ULL<<40)-(1ULL<<32), &low)==0);
+    CHECK(low.start==0 && low.end==AMD_GART_BYTES-1);
     amd_gart_plan_t bad;
     CHECK(amd_gart_plan(AMD_GFX9_DMA_MASK - 4095, AMD_GART_BYTES, 0, 4096, &bad) < 0);
     CHECK(amd_gart_plan(0x200001, AMD_GART_BYTES, 0, 4096, &bad) < 0);
