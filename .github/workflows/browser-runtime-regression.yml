@@ -18,6 +18,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm nasm qemu-system-x86 ovmf mtools dosfstools librsvg2-bin fdisk python3
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+          rustup override set 1.100.1
       - name: Build MyOS
         run: make image ARCH=x86_64 -j"$(nproc)"
       - name: Run QuickJS and libweb tests in the actual guest
