@@ -52,8 +52,7 @@ void web_script_suspend(web_script_t *s,const char *reason) {
     s->suspended=1;
     web_script_report(s,"error",reason,strlen(reason));
     s->callback_errors++;
-    for(unsigned i=0;i<WEB_JS_REQUESTS;i++)if(s->network[i].active)
-        __atomic_store_n(&s->network[i].cancel,1,__ATOMIC_RELEASE);
+    web_api_network_cancel_all(s);
     for(unsigned i=0;i<s->dynamic_count;i++)
         __atomic_store_n(&s->dynamic[i].cancel,1,__ATOMIC_RELEASE);
 }
@@ -337,7 +336,7 @@ int web_script_wait(web_script_t *s){
     uint64_t now=web_script_now();
     if(now==UINT64_MAX)return 200;
     uint64_t due=s->wake_at;
-    int pending=JS_IsJobPending(s->rt)||web_dynamic_pending(s)||s->module_pending_count;
+    int pending=JS_IsJobPending(s->rt)||web_dynamic_pending(s)||s->module_pending_count||s->network_head;
     for(unsigned i=0;i<WEB_JS_REQUESTS&&!pending;i++)pending=s->network[i].active;
     if(pending&&due>now)due=now;
     if(due==UINT64_MAX)return -1;

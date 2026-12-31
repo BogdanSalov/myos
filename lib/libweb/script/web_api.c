@@ -29,26 +29,62 @@ static void *download(void *opaque) {
     __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
     return NULL;
 }
+/* Queue requests in submission order. Only active transfers occupy a
+ * worker slot; pending requests and their URLs use the runtime allocator.
+ * There is no lifetime request quota. */
+static void start_requests(web_script_t *s){
+    if(s->suspended)return;
+    for(unsigned i=0;i<WEB_JS_REQUESTS&&s->network_head;i++){
+        if(s->network[i].active)continue;
+        web_js_request_t *q=s->network_head;
+        s->network_head=q->next;if(!s->network_head)s->network_tail=NULL;
+        web_js_request_t *r=&s->network[i];*r=*q;r->next=NULL;r->active=1;
+        js_free(s->ctx,q);
+        if(pthread_create(&r->thread,NULL,download,r)){
+            r->ok=0;__atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
+        }else r->started=1;
+    }
+}
 static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;
     web_script_t *s=JS_GetContextOpaque(ctx);
-    if(argc!=2 || !JS_IsFunction(ctx,argv[1]) || !s->base || s->requests>=32)
+    if(argc!=2||!JS_IsFunction(ctx,argv[1])||!s->base||s->suspended)
         return JS_ThrowTypeError(ctx,"request unavailable");
-    size_t n=0; const char *raw=JS_ToCStringLen(ctx,&n,argv[0]);
-    if(!raw) return JS_EXCEPTION;
-    char *url=n<=WEB_URL_MAX && !memchr(raw,0,n)?web_url(s->base,raw):NULL;
+    size_t n=0;const char *raw=JS_ToCStringLen(ctx,&n,argv[0]);
+    if(!raw)return JS_EXCEPTION;
+    char *url=n<=WEB_URL_MAX&&!memchr(raw,0,n)?web_url(s->base,raw):NULL;
     JS_FreeCString(ctx,raw);
-    if(!url || !web_same_origin(s->base,url)) {free(url);return JS_ThrowTypeError(ctx,"same-origin requests only");}
+    if(!url||!web_same_origin(s->base,url)){free(url);return JS_ThrowTypeError(ctx,"same-origin requests only");}
     if(!web_csp_allow(s->csp,CSP_CONNECT,s->base,url,NULL,0,NULL,0)){free(url);return JS_ThrowTypeError(ctx,"connect-src blocked request");}
-    web_js_request_t *r=NULL;
-    for(unsigned i=0;i<WEB_JS_REQUESTS;i++) if(!s->network[i].active){r=&s->network[i];break;}
-    if(!r){free(url);return JS_ThrowRangeError(ctx,"concurrent request limit");}
-    *r=(web_js_request_t){.url=url,.callback=JS_DupValue(ctx,argv[1]),.active=1};
-    if(pthread_create(&r->thread,NULL,download,r)){
-        JS_FreeValue(ctx,r->callback);free(url);*r=(web_js_request_t){0};
-        return JS_ThrowInternalError(ctx,"network worker failed");
+    web_js_request_t *r=js_mallocz(ctx,sizeof(*r));
+    if(!r){free(url);return JS_EXCEPTION;}
+    size_t len=strlen(url)+1;r->url=js_malloc(ctx,len);
+    if(!r->url){free(url);js_free(ctx,r);return JS_EXCEPTION;}
+    memcpy(r->url,url,len);free(url);
+    r->callback=JS_DupValue(ctx,argv[1]);r->id=++s->request_serial;
+    uint64_t id=r->id;
+    if(s->network_tail)s->network_tail->next=r;else s->network_head=r;
+    s->network_tail=r;start_requests(s);s->wake_at=0;
+    return JS_NewFloat64(ctx,(double)id);
+}
+static void release_pending(web_script_t *s,web_js_request_t *r){
+    JS_FreeValue(s->ctx,r->callback);js_free(s->ctx,r->url);js_free(s->ctx,r);
+}
+static JSValue cancel_request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;web_script_t *s=JS_GetContextOpaque(ctx);double id=0;
+    if(!argc||JS_ToFloat64(ctx,&id,argv[0]))return JS_UNDEFINED;
+    if(!(id>0&&id<9007199254740992.0))return JS_UNDEFINED;
+    web_js_request_t *prev=NULL,*r=s->network_head;
+    while(r){
+        if(r->id==(uint64_t)id){
+            if(prev)prev->next=r->next;else s->network_head=r->next;
+            if(s->network_tail==r)s->network_tail=prev;
+            release_pending(s,r);return JS_UNDEFINED;
+        }
+        prev=r;r=r->next;
     }
-    s->requests++;
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++)if(s->network[i].active&&s->network[i].id==(uint64_t)id)
+        __atomic_store_n(&s->network[i].cancel,1,__ATOMIC_RELEASE);
     return JS_UNDEFINED;
 }
 void web_api_network_poll(web_script_t *s) {
@@ -56,25 +92,41 @@ void web_api_network_poll(web_script_t *s) {
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
         if(web_script_budget_expired(s))break;
         web_js_request_t *r=&s->network[i];
-        if(!r->active || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
-        pthread_join(r->thread,NULL);
-        JSValue cb=r->callback;
-        JSValue args[5]={JS_NewBool(ctx,r->ok),JS_NewArrayBufferCopy(ctx,(const uint8_t *)(r->ok&&r->response.body?r->response.body:""),r->ok?r->response.size:0),
-            JS_NewInt32(ctx,(int)r->response.status),JS_NewString(ctx,r->response.url?r->response.url:""),JS_NewString(ctx,r->response.mime?r->response.mime:"")};
-        free(r->url);web_response_free(&r->response);*r=(web_js_request_t){0};
-        int valid=1;for(unsigned j=0;j<5;j++)if(JS_IsException(args[j]))valid=0;
-        JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,5,args):JS_EXCEPTION;
-        if(JS_IsException(v)){JSValue e=JS_GetException(ctx);JS_FreeValue(ctx,e);}
-        JS_FreeValue(ctx,v);JS_FreeValue(ctx,cb);
-        for(unsigned j=0;j<5;j++)JS_FreeValue(ctx,args[j]);
+        if(!r->active||!__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
+        if(r->started)pthread_join(r->thread,NULL);
+        JSValue cb=r->callback;int cancelled=__atomic_load_n(&r->cancel,__ATOMIC_ACQUIRE);
+        JSValue args[5];
+        if(!cancelled){
+            args[0]=JS_NewBool(ctx,r->ok);
+            args[1]=JS_NewArrayBufferCopy(ctx,(const uint8_t *)(r->ok&&r->response.body?r->response.body:""),r->ok?r->response.size:0);
+            args[2]=JS_NewInt32(ctx,(int)r->response.status);
+            args[3]=JS_NewString(ctx,r->response.url?r->response.url:"");
+            args[4]=JS_NewString(ctx,r->response.mime?r->response.mime:"");
+        }
+        js_free(ctx,r->url);web_response_free(&r->response);*r=(web_js_request_t){0};
+        start_requests(s);
+        if(!cancelled){
+            int valid=1;for(unsigned j=0;j<5;j++)if(JS_IsException(args[j]))valid=0;
+            JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,5,args):JS_EXCEPTION;
+            if(JS_IsException(v)){JSValue e=JS_GetException(ctx);JS_FreeValue(ctx,e);}
+            JS_FreeValue(ctx,v);for(unsigned j=0;j<5;j++)JS_FreeValue(ctx,args[j]);
+        }
+        JS_FreeValue(ctx,cb);
     }
+    start_requests(s);
 }
-void web_api_destroy(web_script_t *s) {
+void web_api_network_cancel_all(web_script_t *s){
+    while(s->network_head){web_js_request_t *r=s->network_head;s->network_head=r->next;release_pending(s,r);}
+    s->network_tail=NULL;
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++)if(s->network[i].active)
         __atomic_store_n(&s->network[i].cancel,1,__ATOMIC_RELEASE);
+}
+void web_api_destroy(web_script_t *s) {
+    web_api_network_cancel_all(s);
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
         web_js_request_t *r=&s->network[i];if(!r->active)continue;
-        pthread_join(r->thread,NULL);JS_FreeValue(s->ctx,r->callback);free(r->url);web_response_free(&r->response);
+        if(r->started)pthread_join(r->thread,NULL);
+        JS_FreeValue(s->ctx,r->callback);js_free(s->ctx,r->url);web_response_free(&r->response);
     }
     JS_FreeValue(s->ctx,s->pump);JS_FreeValue(s->ctx,s->dispatch);
 }
@@ -106,7 +158,7 @@ fail: JS_FreeValue(ctx,result);result=JS_EXCEPTION;
 done: if(u)curl_url_cleanup(u);free(url);return result;
 }
 static const char bootstrap[] =
-"(function(now,request,base,report,parseURL){\n"
+"(function(now,request,base,report,parseURL,cancelRequest){\n"
 "\"use strict\";\n"
 "const describe=v=>{try{return String(v);}catch(_){return \"[unprintable]\";}};\n"
 "const log=(kind,args)=>report(kind,args.map(describe).join(\" \").slice(0,512));\n"
@@ -362,7 +414,7 @@ static const char bootstrap[] =
 "const collectionStates=new WeakMap(),collectionCache=new WeakMap();\n"
 "function collectionState(o){const s=collectionStates.get(o);if(!s)throw TypeError(\"collection receiver\");return s;}\n"
 "function collectionRead(o){const s=collectionState(o);if(s.read){const r=domRevision();if(s.revision!==r){const nodes=s.read();s.nodes=nodes;s.revision=r;}}return s.nodes;}\n"
-"function collectionIndex(k){return typeof k===\"string\"&&/^(0|[1-9]\\\\d*)$/.test(k)&&Number(k)<4294967295;}\n"
+"function collectionIndex(k){return typeof k===\"string\"&&/^(0|[1-9]\\d*)$/.test(k)&&Number(k)<4294967295;}\n"
 "function namedNode(o,k){k=String(k);return k?collectionRead(o).find(n=>n.id===k||(n.namespaceURI===\"http://www.w3.org/1999/xhtml\"&&n.getAttribute(\"name\")===k))??null:null;}\n"
 "class NodeList {constructor(){throw TypeError(\"Illegal constructor\");}get length(){return collectionRead(this).length;}item(i){return collectionRead(this)[Number(i)>>>0]??null;}*values(){for(let i=0;i<this.length;i++)yield this[i];}*keys(){for(let i=0;i<this.length;i++)yield i;}*entries(){for(let i=0;i<this.length;i++)yield [i,this[i]];}[Symbol.iterator](){return this.values();}forEach(fn,self){if(typeof fn!==\"function\")throw TypeError(\"callback required\");for(let i=0;i<this.length;i++)fn.call(self,this[i],i,this);}}\n"
 "class HTMLCollection {constructor(){throw TypeError(\"Illegal constructor\");}get length(){return collectionRead(this).length;}item(i){return collectionRead(this)[Number(i)>>>0]??null;}namedItem(k){return namedNode(this,k);}*[Symbol.iterator](){for(let i=0;i<this.length;i++)yield this[i];}}\n"
@@ -389,7 +441,7 @@ static const char bootstrap[] =
 "const nativeChildren=Object.getOwnPropertyDescriptor(proto,\"children\").get,nativeChildNodes=Object.getOwnPropertyDescriptor(proto,\"childNodes\").get;\n"
 "Object.defineProperties(proto,{children:{get(){return liveCollection(this,\"children\",()=>nativeChildren.call(this),true);},configurable:true},childNodes:{get(){return liveCollection(this,\"childNodes\",()=>nativeChildNodes.call(this),false);},configurable:true}});\n"
 "proto.getElementsByTagName=function(tag){tag=String(tag);return collection([],()=>descendants(this,n=>tag===\"*\"||(n.namespaceURI===\"http://www.w3.org/1999/xhtml\"?n.localName===tag.toLowerCase():n.tagName===tag)),true);};\n"
-"proto.getElementsByClassName=function(names){const tokens=String(names).trim().split(/[\\\\t\\\\n\\\\f\\\\r ]+/).filter(Boolean);return collection([],()=>tokens.length?descendants(this,n=>{const list=(n.getAttribute(\"class\")||\"\").split(/[\\\\t\\\\n\\\\f\\\\r ]+/);return tokens.every(t=>list.includes(t));}):[],true);};\n"
+"proto.getElementsByClassName=function(names){const tokens=String(names).trim().split(/[\\t\\n\\f\\r ]+/).filter(Boolean);return collection([],()=>tokens.length?descendants(this,n=>{const list=(n.getAttribute(\"class\")||\"\").split(/[\\t\\n\\f\\r ]+/);return tokens.every(t=>list.includes(t));}):[],true);};\n"
 "for(const [name,selector] of Object.entries({images:\"img\",forms:\"form\",scripts:\"script\",links:\"a[href],area[href]\",embeds:\"embed\"}))Object.defineProperty(Document.prototype,name,{get(){return liveCollection(this,name,()=>nativeAll.call(this,selector),true);}});\n"
 "Object.defineProperty(Document.prototype,\"plugins\",{get(){return this.embeds;}});\n"
 "Object.defineProperty(constructors[4].prototype,\"elements\",{get(){return liveCollection(this,\"elements\",()=>nativeAll.call(this,\"input,button,textarea,select\"),true);}});\n"
@@ -460,7 +512,7 @@ static const char bootstrap[] =
 " get url(){return rq(this).url;}get method(){return rq(this).method;}get headers(){return rq(this).headers;}get credentials(){return rq(this).credentials;}get signal(){return rq(this).signal;}get bodyUsed(){return false;}clone(){return new Request(this);}\n"
 "}\n"
 "Object.assign(globalThis,{Headers,Request,Response});\n"
-"globalThis.fetch=(input,options={})=>new Promise((resolve,reject)=>{const r=new Request(input,options);if([...r.headers].length)throw TypeError(\"custom request headers unsupported\");const signal=r.signal;if(signal.aborted){reject(signal.reason);return;}const abort=()=>reject(signal.reason);signal.addEventListener(\"abort\",abort,{once:true});try{request(r.url,(ok,body,status,finalUrl,mime)=>{signal.removeEventListener(\"abort\",abort);if(signal.aborted)return;try{if(ok)resolve(networkResponse(body,status,finalUrl,mime));else reject(TypeError(\"network request failed\"));}catch(e){reject(e);}});}catch(e){signal.removeEventListener(\"abort\",abort);reject(e);}});\n"
+"globalThis.fetch=(input,options={})=>new Promise((resolve,reject)=>{const r=new Request(input,options);if([...r.headers].length)throw TypeError(\"custom request headers unsupported\");const signal=r.signal;if(signal.aborted){reject(signal.reason);return;}let id=0;const abort=()=>{if(id)cancelRequest(id);reject(signal.reason);};signal.addEventListener(\"abort\",abort,{once:true});try{id=request(r.url,(ok,body,status,finalUrl,mime)=>{signal.removeEventListener(\"abort\",abort);if(signal.aborted)return;try{if(ok)resolve(networkResponse(body,status,finalUrl,mime));else reject(TypeError(\"network request failed\"));}catch(e){reject(e);}});}catch(e){signal.removeEventListener(\"abort\",abort);reject(e);}});\n"
 "/* Browser-facing event constructors, DOMTokenList and timing entries. */\n"
 "class UIEvent extends Event {constructor(type,init={}){super(type,init);this.view=init.view??null;this.detail=Number(init.detail??0)|0;}}\n"
 "class MouseEvent extends UIEvent {constructor(type,init={}){super(type,init);for(const k of [\"screenX\",\"screenY\",\"clientX\",\"clientY\",\"movementX\",\"movementY\"])this[k]=Number(init[k]??0)||0;this.button=Number(init.button??0)|0;this.buttons=Number(init.buttons??0)>>>0;this.relatedTarget=init.relatedTarget??null;for(const k of [\"ctrlKey\",\"shiftKey\",\"altKey\",\"metaKey\"])this[k]=!!init[k];}get x(){return this.clientX;}get y(){return this.clientY;}getModifierState(k){return modifier(this,k);}}\n"
@@ -653,11 +705,11 @@ int web_api_install(web_script_t *s) {
     JSContext *ctx=s->ctx;
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
-    JSValue args[5]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2)};
+    JSValue args[6]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2),JS_NewCFunction(ctx,cancel_request,"cancelRequest",1)};
     int valid=1;
-    for(unsigned i=0;i<5;i++) if(JS_IsException(args[i])) valid=0;
-    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,5,args):JS_EXCEPTION;
-    JS_FreeValue(ctx,f);for(unsigned i=0;i<5;i++)JS_FreeValue(ctx,args[i]);
+    for(unsigned i=0;i<6;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,6,args):JS_EXCEPTION;
+    JS_FreeValue(ctx,f);for(unsigned i=0;i<6;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
     if(!JS_IsFunction(ctx,s->pump)||!JS_IsFunction(ctx,s->dispatch)) {

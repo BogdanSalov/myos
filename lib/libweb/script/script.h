@@ -10,12 +10,14 @@ typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_REQUESTS 4
 #define WEB_JS_MODULES 32
 #define WEB_JS_DYNAMIC_SCRIPTS 48
-typedef struct {
+typedef struct web_js_request {
     pthread_t thread;
     char *url;
     web_response_t response;
     JSValue callback;
-    int active,done,cancel,ok;
+    uint64_t id;
+    int active,done,cancel,ok,started;
+    struct web_js_request *next;
 } web_js_request_t;
 typedef struct {
     lxb_dom_node_t *node;
@@ -66,6 +68,8 @@ typedef struct web_script {
     int geometry_fallback_valid;
     web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
+    web_js_request_t *network_head,*network_tail;
+    uint64_t request_serial;
     const int *cancel;
     unsigned mutations,render_revision,queries;
     uint64_t dom_revision;
@@ -97,4 +101,5 @@ int web_script_dispatch(web_script_t *,lxb_dom_node_t *,const char *);
 int web_api_install(web_script_t *);
 void web_api_destroy(web_script_t *);
 void web_api_network_poll(web_script_t *);
+void web_api_network_cancel_all(web_script_t *);
 #endif
