@@ -7,6 +7,7 @@
 #include <gui_text.h>
 #include <gui_edit.h>
 #include <gui_menubar.h>
+#include <gui_menu.h>
 #include <gui_file_dialog.h>
 #include <input.h>
 #include <stdio.h>
@@ -29,7 +30,7 @@ static gui_panel_t top_panel;
 static gui_status_bar_t status_bar;
 static gui_tabs_t tabs;
 static gui_text_field_t address;
-static gui_button_t back_button, forward_button, reload_button, stop_button, go_button, new_button;
+static gui_button_t back_button, forward_button, reload_button, stop_button, go_button;
 static browser_view_t view;
 static gui_image_t picture;
 static char address_text[WEB_URL_MAX+1];
@@ -126,15 +127,47 @@ static void open_tab(void *unused) {
     else gui_tabs_select(&tabs,i);
     gui_widget_focus(&widgets,&address.widget);
 }
-static void close_tab(void) {
-    if(job.active) { status("Stop the active request before closing a tab"); return; }
-    if(count == 1) { done = 1; return; }
-    browser_forms_clear(&view);
-    tab_destroy(tab());
-    for(int i=active; i+1<count; i++) { pages[i]=pages[i+1]; tabs.labels[i]=pages[i]->label; }
-    count--; tabs.count=count; tabs.labels[count]=NULL; pages[count]=NULL;
-    if(active >= count) active=count-1;
-    tabs.selected=active; gui_widget_invalidate(&tabs.widget); show_tab();
+static void close_tab_at(int index) {
+    if(index<0 || index>=count)return;
+    if(count==1){done=1;return;}
+    browser_tab_t *victim=pages[index];
+    if(job.active && job.tab==victim)job_clear(&job);
+    if(index==active)browser_forms_clear(&view);
+    tab_destroy(victim);
+    for(int i=index;i+1<count;i++){pages[i]=pages[i+1];tabs.labels[i]=pages[i]->label;}
+    count--;tabs.count=count;tabs.labels[count]=NULL;pages[count]=NULL;
+    if(index<active)active--;
+    if(active>=count)active=count-1;
+    tabs.selected=active;tabs.hot_tab=-1;
+    gui_widget_invalidate(&tabs.widget);show_tab();
+}
+static void close_tab(void){close_tab_at(active);}
+static void tabs_add(gui_tabs_t *strip){(void)strip;open_tab(NULL);}
+static void tabs_close(gui_tabs_t *strip,int index){(void)strip;close_tab_at(index);}
+enum { TAB_MENU_NEW=1,TAB_MENU_CLOSE,TAB_MENU_OTHERS,TAB_MENU_RIGHT };
+static void tab_menu_command(int id,void *data) {
+    int index=(int)(intptr_t)data;
+    if(id==TAB_MENU_NEW){open_tab(NULL);return;}
+    if(index<0||index>=count)return;
+    if(id==TAB_MENU_CLOSE)close_tab_at(index);
+    else if(id==TAB_MENU_RIGHT)for(int i=count-1;i>index;i--)close_tab_at(i);
+    else if(id==TAB_MENU_OTHERS){
+        browser_tab_t *keep=pages[index];
+        for(int i=count-1;i>=0;i--)if(pages[i]!=keep)close_tab_at(i);
+    }
+}
+static int tab_context(gui_widget_t *widget,int x,int y) {
+    (void)widget;
+    int i=gui_tabs_at(&tabs,x,y);
+    if(i<0)return 0;
+    gui_menu_item_t items[]={
+        {"New tab","Ctrl+T",TAB_MENU_NEW,count>=TAB_MAX?GUI_MENU_DISABLED:0},
+        GUI_MENU_SEP,
+        {"Close tab","Ctrl+W",TAB_MENU_CLOSE,0},
+        {"Close other tabs",NULL,TAB_MENU_OTHERS,count<=1?GUI_MENU_DISABLED:0},
+        {"Close tabs to the right",NULL,TAB_MENU_RIGHT,i==count-1?GUI_MENU_DISABLED:0}
+    };
+    return gui_menu_open(win,x,y,items,5,tab_menu_command,(void *)(intptr_t)i)==0;
 }
 
 static void jump_fragment(const char *location) {
@@ -250,7 +283,7 @@ static void command(int id, void *data) {
 static unsigned command_state(int id,void *data) {
     (void)data;
     switch(id) {
-    case CMD_CLOSE: case CMD_OPEN: return job.active?GUI_MENU_DISABLED:0;
+    case CMD_OPEN: return job.active?GUI_MENU_DISABLED:0;
     case CMD_SCRIPT_ON: return scripting?GUI_MENU_DISABLED:0;
     case CMD_SCRIPT_OFF: return scripting?0:GUI_MENU_DISABLED;
     case CMD_BACK: return back_button.disabled?GUI_MENU_DISABLED:0;
@@ -290,10 +323,9 @@ int main(int argc,char **argv) {
     gui_menubar_init(&menu,menus,3,command,NULL); menu.state=command_state;
     if(gui_menubar_attach(&widgets,&menu)<0) { gui_destroy(win); gui_disconnect(); web_shutdown(); return 1; }
     gui_tabs_init(&tabs,tab_changed,NULL);
-    place(&tabs.widget,GUI_START(0),GUI_START(TOP),GUI_END(-38),GUI_START(TOOL));
-    gui_button_init_variant(&new_button,(gui_rect_t){0},NULL,GUI_BUTTON_GHOST,open_tab,NULL);
-    gui_button_set_icon(&new_button,"plus");
-    place(&new_button.widget,GUI_END(-36),GUI_START(TOP+2),GUI_END(-4),GUI_START(TOOL-2));
+    gui_tabs_set_actions(&tabs,tabs_add,tabs_close);
+    tabs.widget.context_menu=tab_context;
+    place(&tabs.widget,GUI_START(0),GUI_START(TOP),GUI_END(0),GUI_START(TOOL));
     button(&back_button,"arrow-left",4,30,back); button(&forward_button,"arrow-right",38,30,forward);
     button(&reload_button,"refresh",72,62,reload); button(&stop_button,"x",138,50,stop);
     gui_text_field_init(&address,(gui_rect_t){0},address_text,sizeof(address_text),0);
