@@ -519,7 +519,12 @@ int main(int argc,char **argv) {
         if(last_width!=win->canvas.width)reflow();
         else if(last_height!=win->canvas.height)reflow();
         if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
-        if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
+        int wait=(running()||tab()->layout.animated)?20:-1;
+        int script_wait=navigating(tab())?-1:web_page_script_wait(&tab()->page);
+        if(script_wait>=0&&(wait<0||script_wait<wait))wait=script_wait;
+        /* A ready script is handled on the next pass, not a busy GUI poll. */
+        if(wait==0)wait=1;
+        if(gui_app_step(&app,NULL,0,wait)<0)result=-1;
         if(css_input_pending&&!navigating(tab())&&view.tab==tab()){
             css_input_pending=0;
             size_t h=widgets.active?browser_view_hit(&view,css_x,css_y):SIZE_MAX;
