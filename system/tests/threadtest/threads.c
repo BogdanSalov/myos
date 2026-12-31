@@ -2,6 +2,9 @@
  * pthread and clone on one or more CPUs
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -903,7 +906,19 @@ static void test_files_threads(void) {
     close(fds[0]);
 }
 
+static void test_initial_stack_attributes(void) {
+    /* musl probes mremap() on the initial thread, unlike created pthreads. */
+    errno=0;
+    long result=syscall(SYS_MREMAP,4096UL,4096UL,8192UL,0UL);
+    check("mremap: unmapped source returns EFAULT",result==-1 && errno==EFAULT);
+    pthread_attr_t attr;
+    int rc=pthread_getattr_np(pthread_self(),&attr);
+    check("pthread_getattr_np returns on initial thread",rc==0);
+    if(!rc)pthread_attr_destroy(&attr);
+}
+
 void test_threads(void) {
+    test_initial_stack_attributes();
     test_basic();
     test_mutex();
     test_cond();
