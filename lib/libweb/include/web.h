@@ -67,7 +67,7 @@ enum { WEB_CROSS_START, WEB_CROSS_CENTER, WEB_CROSS_END, WEB_CROSS_STRETCH };
 enum { WEB_POSITION_STATIC, WEB_POSITION_RELATIVE, WEB_POSITION_ABSOLUTE, WEB_POSITION_FIXED, WEB_POSITION_STICKY };
 enum { WEB_BOX_FLOW, WEB_BOX_FLEX_ROW, WEB_BOX_FLEX_COLUMN, WEB_BOX_GRID, WEB_BOX_TABLE, WEB_BOX_TABLE_ROW, WEB_BOX_TABLE_GROUP, WEB_BOX_TABLE_CAPTION };
 typedef struct {
-    int width,height,width_percent,margin[4],padding[4],border,border_box;
+    int width,height,width_percent,height_percent,min_height_percent,max_height_percent,intrinsic_width,inline_box,margin[4],padding[4],border,border_box;
     int mode,columns,gap;
     int grow,shrink,shrink_set,justify,cross;
     int basis,basis_percent,basis_set;
@@ -138,7 +138,7 @@ typedef struct {
     gd_rgba_t image;
     web_block_t *blocks;
     size_t count, capacity, text_size;
-    int truncated;
+    int truncated,viewport_height;
     uint32_t background;
     unsigned resources_failed,script_errors;
     web_font_resource_t fonts[WEB_FONT_MAX];unsigned font_count;
@@ -164,6 +164,7 @@ int web_parse_viewport_progressive(const web_response_t *,web_session_t *,const 
 int web_page_refresh_cached(web_page_t *,web_session_t *);
 /* Rebuild using cached resources only, on the owning thread. */
 int web_page_viewport(web_page_t *,web_session_t *,int width);
+int web_page_viewport_size(web_page_t *,web_session_t *,int width,int height);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
 /* Poll on the owning thread, only after the document loader has joined.
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
@@ -211,7 +212,7 @@ typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radiu
 } web_box_rect_t;
 typedef struct { size_t index; int is_box; } web_paint_item_t;
 typedef int (*web_style_measure_t)(const char *,const web_block_t *,int zoom,void *);
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; int animated; } web_layout_t;
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width,containing_height; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; int animated; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);

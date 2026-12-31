@@ -18,7 +18,7 @@ struct web_document {
     web_script_t *script;
     char *base;
     unsigned rendered_mutations;
-    int viewport;
+    int viewport,viewport_height;
     web_csp_t csp;
     int script_blocked; /* 1 CSP, 2 document budget, 3 initialization failure */
     web_control_t controls[WEB_FORM_MAX];

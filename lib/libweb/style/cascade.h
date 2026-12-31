@@ -6,13 +6,13 @@
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 
-enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID, WEB_DISPLAY_CONTENTS, WEB_DISPLAY_INLINE_BLOCK };
+enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID, WEB_DISPLAY_CONTENTS, WEB_DISPLAY_INLINE_BLOCK, WEB_DISPLAY_INLINE_FLEX, WEB_DISPLAY_INLINE_GRID };
 typedef struct web_css_var web_css_var_t;
 struct web_css_var {web_css_var_t *next,*allocated;uint64_t rank;char name[64],value[512];};
 typedef struct {
     web_css_var_t *scope;
     uint32_t color,background;
-    int scale,display,align,whitespace,decoration;
+    int scale,display,parent_display,align,whitespace,decoration;
     char font_family[64],font_local[64];const char *font_remote;int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
@@ -38,7 +38,7 @@ typedef struct {
     unsigned pseudo_count,pseudo_checks;
     lxb_selectors_t *selectors;
     unsigned sheet_count,rule_count,checks,inline_count;
-    int viewport;
+    int viewport,viewport_height,root_font_px;
     const web_csp_t *csp;
     const char *base;
     web_css_var_t *allocated_vars;unsigned var_count;

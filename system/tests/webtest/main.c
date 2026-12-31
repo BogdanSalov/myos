@@ -733,6 +733,18 @@ static int forms(void) {
     CHECK(!web_form_info(&p,field,&saved) && !strcmp(saved.value,"a+b"));
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int scoped_css(void){
+    char html[]="<style>:root{--fg:red}.group{--fg:blue}.group span, p{color:var(--fg)}</style><div class=group><span>Blue</span></div><p>Red</p>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t a=text_block(&p,"Blue"),b=text_block(&p,"Red");
+    CHECK(a!=SIZE_MAX&&b!=SIZE_MAX&&p.blocks[a].color==0x0000ff&&p.blocks[b].color==0xff0000);web_page_free(&p);return 0;
+}
+static int root_layout(void){
+    char html[]="<style>html{height:100%}body{height:100%;display:flex;flex-direction:column}</style><div style='height:50%'>Half</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&web_page_viewport_size(&p,NULL,400,300)>0&&!web_layout(&p,400,measure,NULL,&l));
+    CHECK(l.box_count>=3&&l.boxes[0].h>=300&&l.boxes[1].h>=300&&l.boxes[2].h>=150);web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -811,6 +823,8 @@ int main(void) {
     CHECK(!local_face_and_scale());
     CHECK(!font_policy());
     CHECK(!nested_scroll());
+    CHECK(!scoped_css());
+    CHECK(!root_layout());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

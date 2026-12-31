@@ -502,7 +502,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_SCRIPT || tag==LXB_TAG_STYLE || tag==LXB_TAG_TEMPLATE ||
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
-        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.bg_url[0]=0;inner.animation_name[0]=0;
+        web_style_t inner=style; inner.parent_display=style.display;inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.bg_url[0]=0;inner.animation_name[0]=0;
         if(p->page->document && p->page->document->script) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
@@ -525,15 +525,16 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         anchor(p,n,inner);
         if(inner.display==WEB_DISPLAY_CONTENTS){if(n->first_child)walk(p,n->first_child,inner,depth+1);if(href){flush(p);p->style=style;}free(href);continue;}
         if(n->ns==LXB_NS_SVG && tag==LXB_TAG_SVG) {inline_svg(p,n,inner);free(href);continue;}
-        if(inner.display==WEB_DISPLAY_GRID) inner.box.mode=WEB_BOX_GRID;
-        else if(inner.display==WEB_DISPLAY_FLEX) {
+        if(inner.display==WEB_DISPLAY_GRID||inner.display==WEB_DISPLAY_INLINE_GRID) inner.box.mode=WEB_BOX_GRID;
+        else if(inner.display==WEB_DISPLAY_FLEX||inner.display==WEB_DISPLAY_INLINE_FLEX) {
             if(inner.box.mode!=WEB_BOX_FLEX_COLUMN) inner.box.mode=WEB_BOX_FLEX_ROW;
         } else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_TABLE) inner.box.mode=WEB_BOX_TABLE;
         else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_TR) inner.box.mode=WEB_BOX_TABLE_ROW;
         else if(inner.display==WEB_DISPLAY_DEFAULT && (tag==LXB_TAG_THEAD || tag==LXB_TAG_TBODY || tag==LXB_TAG_TFOOT)) inner.box.mode=WEB_BOX_TABLE_GROUP;
         else if(inner.display==WEB_DISPLAY_DEFAULT && tag==LXB_TAG_CAPTION) inner.box.mode=WEB_BOX_TABLE_CAPTION;
         else inner.box.mode=WEB_BOX_FLOW;
-        int gap=block(tag);
+        inner.box.inline_box=inner.display==WEB_DISPLAY_INLINE_BLOCK||inner.display==WEB_DISPLAY_INLINE_FLEX||inner.display==WEB_DISPLAY_INLINE_GRID;
+        int gap=inner.box.inline_box?0:block(tag);
         if(inner.display==WEB_DISPLAY_BLOCK && !gap) gap=1;
         if(inner.display==WEB_DISPLAY_INLINE && tag!=LXB_TAG_BR) gap=0;
         if(tag==LXB_TAG_INPUT || tag==LXB_TAG_TEXTAREA || tag==LXB_TAG_BUTTON || tag==LXB_TAG_SELECT) {
@@ -551,13 +552,13 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.bg_url[0] || inner.box.animation_defined || inner.box.transition_ms || inner.box.z_set || inner.box.position || inner.box.overflow_x || inner.box.overflow_y || inner.box.text_ellipsis || inner.box.translate_x || inner.box.translate_y || inner.box.transform_scale || inner.box.radius || inner.box.corner_mask || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.grid_col || inner.box.grid_row || inner.box.grid_span || inner.box.grid_row_span || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border || inner.box.border_mask ||
+        int boxed=inner.box.inline_box || inner.box.intrinsic_width || inner.bg_url[0] || inner.box.animation_defined || inner.box.transition_ms || inner.box.z_set || inner.box.position || inner.box.overflow_x || inner.box.overflow_y || inner.box.text_ellipsis || inner.box.translate_x || inner.box.translate_y || inner.box.transform_scale || inner.box.radius || inner.box.corner_mask || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.grid_col || inner.box.grid_row || inner.box.grid_span || inner.box.grid_row_span || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border || inner.box.border_mask ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
         size_t opening=SIZE_MAX;
         if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_IMG) {
-            linebreak(p,gap?gap:1);
+            if(!inner.box.inline_box)linebreak(p,gap?gap:1);else{flush(p);p->space=0;}
             web_block_t *b=append(p,"",0,inner);
             if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; background_image(p,b,inner.bg_url); }
         } else if(gap) linebreak(p,gap);
@@ -607,7 +608,7 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     web_style_t s={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     while(n) {
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
-        s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;s.animation_name[0]=0;
+        s.parent_display=s.display;s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;s.animation_name[0]=0;
         html_defaults(tag,&s);
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2){s.scale=2;s.font_px=24;}
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
@@ -619,6 +620,21 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     }
     *out=s;web_cascade_free(&p->cascade);free(p);return 0;
 }
+static size_t root_open(parser_t *p,web_style_t *s){
+    if(s->display==WEB_DISPLAY_GRID)s->box.mode=WEB_BOX_GRID;
+    else if(s->display==WEB_DISPLAY_FLEX&&s->box.mode!=WEB_BOX_FLEX_COLUMN)s->box.mode=WEB_BOX_FLEX_ROW;
+    if(s->display==WEB_DISPLAY_CONTENTS)return SIZE_MAX;
+    web_box_style_t zero={0};
+    if(!s->bg_url[0]&&!memcmp(&s->box,&zero,sizeof(zero)))return SIZE_MAX;
+    web_block_t *b=append(p,"",0,*s);if(!b)return SIZE_MAX;
+    size_t index=p->page->count-1;b->box_kind=1;b->box=s->box;background_image(p,b,s->bg_url);return index;
+}
+static void root_close(parser_t *p,size_t opening,web_style_t s){
+    if(opening==SIZE_MAX)return;
+    flush(p);p->space=0;web_block_t *b=append(p,"",0,s);
+    if(b){b->box_kind=2;p->page->blocks[opening].box_end=p->page->count-1;}
+    else p->page->blocks[opening].box_kind=0;
+}
 static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal) {
     size_t len=0;
     const lxb_char_t *title=lxb_html_document_title(doc,&len);
@@ -626,17 +642,29 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     if(!web_cascade_init(&p->cascade)) {
         p->cascade.csp=p->csp;p->cascade.base=p->base;
         if(p->page->document && p->page->document->viewport>0)p->cascade.viewport=p->page->document->viewport;
+        if(p->page->document&&p->page->document->viewport_height>0)p->cascade.viewport_height=p->page->document->viewport_height;
         sheets(p,lxb_dom_interface_node(doc)->first_child,0);
     }
+    p->page->viewport_height=p->cascade.viewport_height?p->cascade.viewport_height:768;
     lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
     if(body) {
         lxb_dom_node_t *node=lxb_dom_interface_node(body);
         if(node->parent && node->parent->type==LXB_DOM_NODE_TYPE_ELEMENT)
             web_cascade_apply(&p->cascade,node->parent,&normal);
-        normal.display=WEB_DISPLAY_DEFAULT;
-        web_cascade_apply(&p->cascade,node,&normal);
-        if(normal.background!=WEB_TRANSPARENT) p->page->background=normal.background;
-        if(normal.display!=WEB_DISPLAY_NONE) walk(p,node->first_child,normal,0);
+        if(normal.background!=WEB_TRANSPARENT)p->page->background=normal.background;
+        if(normal.display!=WEB_DISPLAY_NONE){
+            if(normal.display==WEB_DISPLAY_DEFAULT)normal.display=WEB_DISPLAY_BLOCK;
+            size_t html_box=root_open(p,&normal);web_style_t body_style=normal;
+            body_style.parent_display=normal.display;body_style.display=WEB_DISPLAY_DEFAULT;body_style.box=(web_box_style_t){0};
+            body_style.bg_url[0]=0;body_style.animation_name[0]=0;
+            web_cascade_apply(&p->cascade,node,&body_style);
+            if(body_style.background!=WEB_TRANSPARENT)p->page->background=body_style.background;
+            if(body_style.display!=WEB_DISPLAY_NONE){
+                if(body_style.display==WEB_DISPLAY_DEFAULT)body_style.display=WEB_DISPLAY_BLOCK;
+                size_t body_box=root_open(p,&body_style);walk(p,node->first_child,body_style,0);root_close(p,body_box,body_style);
+            }
+            root_close(p,html_box,normal);
+        }
     }
     flush(p); web_cascade_free(&p->cascade);
 }
@@ -736,15 +764,17 @@ int web_page_refresh_cached(web_page_t *page,web_session_t *session) {
     if(!page || !page->document)return 0;
     return redraw(page,session,NULL,1)?-1:1;
 }
-int web_page_viewport(web_page_t *page,web_session_t *session,int width) {
+int web_page_viewport_size(web_page_t *page,web_session_t *session,int width,int height) {
     if(!page || !page->document || width<1 || width>32768)return 0;
     web_document_t *d=page->document;
-    if(d->viewport==width)return 0;
-    int previous=d->viewport; d->viewport=width;
-    if(redraw(page,session,NULL,1)){d->viewport=previous;return -1;}
+    if(height<1||height>32768)height=d->viewport_height?d->viewport_height:768;
+    if(d->viewport==width&&d->viewport_height==height)return 0;
+    int previous=d->viewport,old_height=d->viewport_height; d->viewport=width;d->viewport_height=height;
+    if(redraw(page,session,NULL,1)){d->viewport=previous;d->viewport_height=old_height;return -1;}
     if(d->script)d->script->viewport=width;
     return 1;
 }
+int web_page_viewport(web_page_t *page,web_session_t *session,int width){return web_page_viewport_size(page,session,width,page?page->viewport_height:0);}
 int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
     if(!web_page_has_script(page) || !web_csp_allow(&page->document->csp,CSP_EVAL,page->document->base,NULL,NULL,0,NULL,0)) return -1;
     int rc=web_script_eval(page->document->script,source,length,cancel);

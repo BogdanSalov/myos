@@ -88,7 +88,8 @@ static void reflow(void) {
     int width = win->canvas.width-BROWSER_CONTENT_INSET;
     if(width < 1) width = 1;
     if(!navigating(t)) {
-        if(web_page_viewport(&t->page,t->session,width/t->zoom)>0) {
+        int height=win->canvas.height-CONTENT-STATUS;if(height<1)height=1;
+        if(web_page_viewport_size(&t->page,t->session,width/t->zoom,height/t->zoom)>0) {
             if(view.tab==t)browser_forms_clear(&view);
             t->layout_valid=0;
         }
@@ -510,7 +511,7 @@ int main(int argc,char **argv) {
             gui_status_bar_set_text(&status_bar,status_text);
         }
         if(last_width!=win->canvas.width)reflow();
-        else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}
+        else if(last_height!=win->canvas.height)reflow();
         if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
         if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
         if(pending_command){int id=pending_command;pending_command=0;if(!command_state(id,NULL))command(id,NULL);}
