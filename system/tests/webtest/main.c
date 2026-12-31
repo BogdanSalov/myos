@@ -502,6 +502,15 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int multiline_layout(void){
+    char html[]="<div style='display:flex;flex-wrap:wrap;width:100px;gap:4px'><div style='width:60px'>Alpha</div><div style='width:60px'>Beta</div></div>"
+        "<div style='display:grid;grid-template-columns:40px 1fr;grid-template-rows:30px 40px'><div style='grid-column:2;grid-row:2'>Gamma</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    int a=-1,b=-1,g=-1;
+    for(size_t i=0;i<l.count;i++){if(l.lines[i].block==text_block(&p,"Alpha"))a=l.lines[i].y;if(l.lines[i].block==text_block(&p,"Beta"))b=l.lines[i].y;if(l.lines[i].block==text_block(&p,"Gamma"))g=l.lines[i].x;}
+    CHECK(a>=0&&b>a&&g>=40);web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int modern_properties(void){
     char html[]="<style>#a{inline-size:180px;min-inline-size:120px;padding-inline:8px 12px;margin-block:4px 6px;aspect-ratio:2/1}"
         "#b{line-height:30px;text-transform:uppercase;visibility:hidden}#c{white-space:nowrap;pointer-events:none}"
@@ -711,6 +720,7 @@ int main(void) {
     CHECK(!js_form_state());
     CHECK(!complex_selectors());
     CHECK(!modern_properties());
+    CHECK(!multiline_layout());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

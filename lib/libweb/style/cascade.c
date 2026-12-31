@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport;
@@ -182,9 +182,58 @@ static int token_length(match_t *m,const char **p,int *n,int *pct,int *automatic
     if(*automatic){*n=*pct=0;return 1;}
     return simple_length(m,s,n,pct);
 }
+static int grid_tracks(match_t *m,const char *p,int tracks[12]){
+    int n=0;
+    while(*p){
+        while(*p==' '||*p=='\t')p++;
+        if(!*p)break;
+        if(n==12)return 0;
+        char token[48];size_t len=0;
+        while(*p&&*p!=' '&&*p!='\t'){if(len==47)return 0;token[len++]=*p++;}
+        token[len]=0;
+        char *end;double v=strtod(token,&end);int pct=0,k=0;
+        if(!strcmp(token,"auto"))tracks[n++]=0;
+        else if(end!=token&&!strcmp(end,"fr")&&v>0&&v<=100)tracks[n++]=-(int)(v*100+0.5);
+        else if(simple_length(m,token,&k,&pct)&&!pct)tracks[n++]=k;
+        else return 0;
+    }
+    return n;
+}
+static int grid_place(const char *s,int *start,int *span){
+    int a=0,b=0,used=0;*start=0;*span=1;
+    if(!strcmp(s,"auto"))return 1;
+    if(sscanf(s,"span %2d %n",&b,&used)==1&&used&&!s[used]&&b>=1&&b<=12){*span=b;return 1;}
+    used=0;
+    if(sscanf(s,"%2d / span %2d %n",&a,&b,&used)==2&&used&&!s[used]&&a>=1&&a<=64&&b>=1&&b<=12){*start=a;*span=b;return 1;}
+    used=0;
+    if(sscanf(s,"%2d / %2d %n",&a,&b,&used)==2&&used&&!s[used]&&a>=1&&b>a&&b-a<=12&&b<=65){*start=a;*span=b-a;return 1;}
+    used=0;
+    if(sscanf(s,"%2d %n",&a,&used)==1&&used&&!s[used]&&a>=1&&a<=64){*start=a;return 1;}
+    return 0;
+}
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
+    if(!strcmp(name,"grid-template-columns")||!strcmp(name,"grid-template-rows")){
+        int tracks[12]={0},count=grid_tracks(m,value,tracks);
+        if(!count){
+            int repeat=0,used=0;char track[48];
+            if(sscanf(value,"repeat( %2d , %47[^)] ) %n",&repeat,track,&used)==2&&used&&!value[used]&&repeat>=1&&repeat<=12){
+                int one[12]={0};if(grid_tracks(m,track,one)==1){count=repeat;for(int i=0;i<count;i++)tracks[i]=one[0];}
+            }
+        }
+        if(!count)return 0;
+        if(!strcmp(name,"grid-template-columns")){
+            if(rank_set(m,COLUMNS,rank)){b->columns=count;memcpy(b->grid_widths,tracks,sizeof(tracks));}
+        }else if(rank_set(m,GRID_ROWS,rank)){b->grid_rows=count;memcpy(b->grid_heights,tracks,sizeof(tracks));}
+        return 1;
+    }
+    if(!strcmp(name,"grid-column")||!strcmp(name,"grid-row")){
+        int start,span;if(!grid_place(value,&start,&span))return 0;
+        if(!strcmp(name,"grid-column")){if(rank_set(m,GRID_COL,rank)){b->grid_col=start;b->grid_span=span;}}
+        else if(rank_set(m,GRID_ROW,rank)){b->grid_row=start;b->grid_row_span=span;}
+        return 1;
+    }
     if(!strcmp(name,"row-gap")||!strcmp(name,"column-gap")||!strcmp(name,"gap")){
         int second=0,sp=0,sa=0;
         if(!strcmp(p,"normal"))n=second=0;
@@ -499,6 +548,11 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         const lxb_css_value_length_percentage_t *val=side==0?d->u.top:side==1?d->u.right:side==2?d->u.bottom:d->u.left;
         if(px(m,val,&n) && rank_set(m,TOP+side,rank)){b->offset[side]=n;b->offsets|=1u<<side;}
         else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_FLEX_WRAP:{
+        const lxb_css_property_flex_wrap_t *v=d->u.user;
+        if(v&&rank_set(m,WRAP,rank))b->wrap=v->type==LXB_CSS_FLEX_WRAP_WRAP?1:v->type==LXB_CSS_FLEX_WRAP_WRAP_REVERSE?2:0;
         return 1;
     }
     case LXB_CSS_PROPERTY_FLEX_DIRECTION:

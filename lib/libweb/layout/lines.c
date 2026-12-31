@@ -155,72 +155,137 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             /* Stable order sort, bounded by the document block budget. */
             for(size_t i=1;i<n;i++){item_t key=items[i];size_t j=i;while(j&&p->blocks[items[j-1].start].box.order>p->blocks[key.start].box.order){items[j]=items[j-1];j--;}items[j]=key;}
             int auto_basis=autos?maximum(1,(space-sum)/autos):0;
+            if(b->wrap)auto_basis=maximum(1,content/maximum(1,(int)n));
+            for(size_t i=0;i<n;i++)if(!items[i].basis&&!p->blocks[items[i].start].box.basis_set)items[i].basis=auto_basis;
+            size_t line=0;int line_y=0;
+            while(line<n){
+            size_t end=n;
+            if(b->wrap){int occupied=0;end=line;while(end<n){int next=maximum(1,items[end].basis);if(end>line&&occupied+colgap*zoom+next>content)break;occupied+=(end>line?colgap*zoom:0)+next;end++;}}
+            size_t count_line=end-line;
+            gap=minimum(colgap*zoom,count_line>1?maximum(0,content-(int)count_line)/((int)count_line-1):0);
+            space=maximum(1,content-gap*((int)count_line-1));grows=shrinks=0;
+            int row_height=0;
             sum=0;
-            for(size_t i=0;i<n;i++){
+            for(size_t i=line;i<end;i++){
                 item_t *it=&items[i];if(!it->basis && !p->blocks[it->start].box.basis_set)it->basis=auto_basis;
                 it->w=it->basis;sum+=it->w;grows+=it->grow;shrinks+=(int64_t)it->shrink*it->basis;
             }
             int free_space=space-sum;
             int64_t previous=0,weight=0;
-            for(size_t i=0;i<n;i++){
+            for(size_t i=line;i<end;i++){
                 item_t *it=&items[i];
                 if(free_space>0 && grows){weight+=it->grow;int64_t share=(int64_t)free_space*weight/grows;it->w+=(int)(share-previous);previous=share;}
                 else if(free_space<0 && shrinks){weight+=(int64_t)it->shrink*it->basis;int64_t share=(int64_t)free_space*weight/shrinks;it->w=maximum(1,it->w+(int)(share-previous));previous=share;}
             }
-            sum=0;for(size_t i=0;i<n;i++){items[i].w=maximum(1,items[i].w);sum+=items[i].w;}
+            sum=0;for(size_t i=line;i<end;i++){items[i].w=maximum(1,items[i].w);sum+=items[i].w;}
             int extra=maximum(0,space-sum),left=0;
             if(b->justify==WEB_JUSTIFY_CENTER)left=extra/2;
             else if(b->justify==WEB_JUSTIFY_END)left=extra;
-            for(size_t i=0;i<n;i++){
+            for(size_t i=line;i<end;i++){
                 item_t *it=&items[i];int shift=0;
-                if(b->justify==WEB_JUSTIFY_BETWEEN && n>1)shift=(int)((int64_t)extra*i/(n-1));
-                if(b->justify==WEB_JUSTIFY_AROUND)shift=(int)((int64_t)extra*(2*i+1)/(2*n));
+                if(b->justify==WEB_JUSTIFY_BETWEEN && count_line>1)shift=(int)((int64_t)extra*(i-line)/(count_line-1));
+                if(b->justify==WEB_JUSTIFY_AROUND)shift=(int)((int64_t)extra*(2*(i-line)+1)/(2*count_line));
+                if(b->justify==WEB_JUSTIFY_EVENLY)shift=(int)((int64_t)extra*(i-line+1)/(count_line+1));
                 int item_x=b->reverse?content-left-shift-it->w:left+shift;
                 it->lf=out->count;it->bf=out->box_count;
                 if(p->blocks[it->start].box_kind==1)
-                    rc=layout_box(p,it->start,it->end-1,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy,depth+1,&it->h,1);
-                else rc=layout_range(p,it->start,it->end,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy,depth+1,&it->h);
+                    rc=layout_box(p,it->start,it->end-1,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy+line_y,depth+1,&it->h,1);
+                else rc=layout_range(p,it->start,it->end,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy+line_y,depth+1,&it->h);
                 if(rc){free(items);return rc;}
-                used=maximum(used,it->h);left+=it->w+gap;
+                row_height=maximum(row_height,it->h);left+=it->w+gap;
             }
-            int cross=maximum(used,b->height*zoom-pt-pb-2*border);
-            for(size_t i=0;i<n;i++){
+            int cross=b->wrap?row_height:maximum(row_height,b->height*zoom-pt-pb-2*border);
+            for(size_t i=line;i<end;i++){
                 item_t *it=&items[i];
                 int align=p->blocks[it->start].box.self_align?p->blocks[it->start].box.self_align-1:b->cross;
                 int dy=align==WEB_CROSS_CENTER?(cross-it->h)/2:align==WEB_CROSS_END?cross-it->h:0;
-                size_t le=i+1<n?items[i+1].lf:out->count,be=i+1<n?items[i+1].bf:out->box_count;
+                size_t le=i+1<end?items[i+1].lf:out->count,be=i+1<end?items[i+1].bf:out->box_count;
                 for(size_t j=it->lf;j<le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
                 for(size_t j=it->bf;j<be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
                 if(align==WEB_CROSS_STRETCH && it->bf<be && !p->blocks[it->start].box.height)
                     out->boxes[it->bf].h+=cross-it->h;
             }
+            line_y+=cross;line=end;if(line<n)line_y+=rowgap*zoom;
+            }
+            used=line_y;
+            if(b->wrap==2){ /* Reverse row stacking, preserving each item's internal layout. */
+                for(size_t i=0;i<n;i++){
+                    item_t *it=&items[i];size_t le=i+1<n?items[i+1].lf:out->count,be=i+1<n?items[i+1].bf:out->box_count;
+                    int yy=it->bf<be?out->boxes[it->bf].y:it->lf<le?out->lines[it->lf].y:cy;
+                    int hh=it->bf<be?out->boxes[it->bf].h:it->h;int dy=used-2*(yy-cy)-hh;
+                    for(size_t j=it->lf;j<le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
+                    for(size_t j=it->bf;j<be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
+                }
+            }
             free(items);
         }
     } else if(b->mode==WEB_BOX_GRID) {
-        size_t items=0;
-        for(size_t i=start+1;i<stop;i=item_end(p,i,stop)) {
-            const web_block_t *v=&p->blocks[i];
-            if(visible_item(v))items++;
-        }
-        int cols=b->mode==WEB_BOX_GRID?(b->columns?b->columns:1):(int)items;
-        cols=maximum(1,minimum(cols,content));
-        int gap=minimum(colgap*zoom,cols>1?(content-cols)/(cols-1):0);
-        int space=content-gap*(cols-1),col=0,row=0,rows=0;
-        for(size_t i=start+1;i<stop;) {
-            size_t next=item_end(p,i,stop);
-            const web_block_t *v=&p->blocks[i];
-            if(visible_item(v)) {
-                if(!col && rows)used+=rowgap*zoom;
-                int left=space*col/cols+gap*col,slot=space*(col+1)/cols-space*col/cols;
-                int child=0;
-                rc=layout_range(p,i,next,slot,zoom,measure,ctx,out,cx+left,cy+used,depth+1,&child);
-                if(rc)return rc;
-                row=maximum(row,child);
-                if(++col==cols){used+=row;row=0;col=0;rows++;}
+        typedef struct {size_t start,end,lf,le,bf,be;int col,row,cs,rs,h;} grid_item_t;
+        int cols=maximum(1,minimum(b->columns?b->columns:1,minimum(content,12)));
+        int gap=minimum(colgap*zoom,cols>1?(content-cols)/(cols-1):0),rg=rowgap*zoom;
+        int space=content-gap*(cols-1),tracks[12]={0},offsets[13]={0};
+        int fixed=0,weight=0;
+        for(int j=0;j<cols;j++){int v=b->grid_widths[j];if(v>0){tracks[j]=minimum(space,v*zoom);fixed+=tracks[j];}else weight+=v<0?-v:100;}
+        int remaining=maximum(0,space-fixed),acc=0,prior=0;
+        for(int j=0;j<cols;j++){if(b->grid_widths[j]<=0){acc+=b->grid_widths[j]<0?-b->grid_widths[j]:100;int k=weight?remaining*acc/weight:0;tracks[j]=maximum(1,k-prior);prior=k;}offsets[j+1]=offsets[j]+tracks[j]+gap;}
+        grid_item_t *items=calloc(stop-start,sizeof(*items));unsigned short *occupancy=calloc(512,sizeof(*occupancy));
+        int *rows=calloc(513,sizeof(*rows)),*ys=calloc(513,sizeof(*ys));
+        if(!items||!occupancy||!rows||!ys){free(items);free(occupancy);free(rows);free(ys);return -1;}
+        size_t count=0;int cursor=0,nrows=b->grid_rows;
+        for(size_t i=start+1;i<stop;i=item_end(p,i,stop)){
+            if(!visible_item(&p->blocks[i]))continue;
+            const web_box_style_t *s=&p->blocks[i].box;
+            int cs=minimum(cols,maximum(1,s->grid_span)),rs=maximum(1,s->grid_row_span);
+            int row=s->grid_row?s->grid_row-1:cursor/cols,col=s->grid_col?minimum(cols-1,s->grid_col-1):cursor%cols;
+            if(s->grid_col&&col+cs>cols)cs=cols-col;
+            int placed=0;
+            for(int j=0;j<512*cols;j++){
+                if(row+rs>512)break;
+                if(col+cs<=cols){
+                    unsigned mask=((1u<<cs)-1u)<<col;int free_slot=1;
+                    for(int k=0;k<rs;k++)if(occupancy[row+k]&mask){free_slot=0;break;}
+                    if(free_slot||(s->grid_row&&s->grid_col)){
+                        for(int k=0;k<rs;k++)occupancy[row+k]|=(unsigned short)mask;
+                        placed=1;break;
+                    }
+                }
+                if(s->grid_col){row++;}
+                else if(s->grid_row){if(++col>=cols)break;}
+                else if(++col>=cols){col=0;row++;}
             }
-            i=next;
+            if(!placed){out->truncated=1;continue;}
+            if(!s->grid_col&&!s->grid_row)cursor=row*cols+col+cs;
+            nrows=maximum(nrows,row+rs);
+            items[count++]=(grid_item_t){.start=i,.end=item_end(p,i,stop),.col=col,.row=row,.cs=cs,.rs=rs};
         }
-        used+=row;
+        for(int j=0;j<b->grid_rows;j++)if(b->grid_heights[j]>0)rows[j]=b->grid_heights[j]*zoom;
+        for(size_t i=0;i<count;i++){
+            grid_item_t *it=&items[i];it->lf=out->count;it->bf=out->box_count;
+            int slot=maximum(1,offsets[it->col+it->cs]-offsets[it->col]-gap);
+            rc=layout_range(p,it->start,it->end,slot,zoom,measure,ctx,out,cx+offsets[it->col],cy,depth+1,&it->h);
+            it->le=out->count;it->be=out->box_count;
+            if(rc){free(items);free(occupancy);free(rows);free(ys);return rc;}
+            if(it->rs==1)rows[it->row]=maximum(rows[it->row],it->h);
+        }
+        for(size_t i=0;i<count;i++){
+            grid_item_t *it=&items[i];int have=rg*(it->rs-1);
+            for(int j=0;j<it->rs;j++)have+=rows[it->row+j];
+            if(it->h>have)rows[it->row+it->rs-1]+=it->h-have;
+        }
+        int row_sum=0,row_weight=0;
+        for(int j=0;j<nrows;j++){row_sum+=rows[j];if(j<b->grid_rows&&b->grid_heights[j]<0)row_weight-=b->grid_heights[j];}
+        int spare_h=maximum(0,b->height*zoom-pt-pb-2*border-row_sum-rg*maximum(0,nrows-1));
+        for(int j=0;j<nrows;j++){
+            if(row_weight&&j<b->grid_rows&&b->grid_heights[j]<0)rows[j]+=(int)((int64_t)spare_h*(-b->grid_heights[j])/row_weight);
+            ys[j+1]=ys[j]+rows[j]+rg;
+        }
+        for(size_t i=0;i<count;i++){
+            grid_item_t *it=&items[i];int dy=ys[it->row];
+            for(size_t j=it->lf;j<it->le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
+            for(size_t j=it->bf;j<it->be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
+        }
+        used=nrows?ys[nrows]-rg:0;
+        free(items);free(occupancy);free(rows);free(ys);
     } else if(b->mode==WEB_BOX_FLEX_COLUMN) {
         unsigned items=0;
         typedef struct {size_t lf,bf;int h,y;} column_item_t;

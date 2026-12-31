@@ -79,7 +79,9 @@ typedef struct {
     int max_width,max_width_percent,has_max_width;
     int min_height,min_width,min_width_percent,max_height,has_max_height;
     int row_gap,column_gap,row_gap_set,column_gap_set;
-    int order,self_align,reverse;
+    int order,self_align,reverse,wrap;
+    int grid_rows,grid_col,grid_row,grid_span,grid_row_span;
+    int grid_widths[12],grid_heights[12]; /* positive px, negative fr weights; zero auto */
     int aspect_w,aspect_h;
     int object_fit,object_x,object_y,object_position_set;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
