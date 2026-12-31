@@ -331,6 +331,30 @@ static int web_interfaces(void){
     CHECK(!p.script_errors&&text_block(&p,"Interfaces OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int modern_web_apis(void){
+    char html[]="<p id='out'>Old</p><script>"
+        "const out=document.getElementById('out'),enc=new TextEncoder(),dec=new TextDecoder();"
+        "const input='\\u041f\\u0440\\u0438\\u0432\\u0456\\u0442 \\ud83d\\ude00';if(dec.decode(enc.encode(input))!==input)throw Error('utf8');"
+        "if(dec.decode(enc.encode('\\ud800'))!=='\\ufffd'||enc.encodeInto('\\ud83d\\ude00',new Uint8Array(3)).read!==0)throw Error('surrogates');"
+        "if(dec.decode(new Uint8Array([240,159]),{stream:true})!==''||dec.decode(new Uint8Array([152,128]))!=='\\ud83d\\ude00')throw Error('stream');"
+        "if(dec.decode(new Uint8Array([239,187,191,65]))!=='A'||dec.decode(new Uint8Array([226,65]))!=='\\ufffdA')throw Error('decoder');"
+        "let invalid=false;try{new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array([255]));}catch(e){invalid=e instanceof TypeError;}if(!invalid)throw Error('fatal');"
+        "if(atob(btoa('\\x00\\xffA'))!=='\\x00\\xffA')throw Error('base64');"
+        "const list=out.classList;list.add('a','b');list.replace('a','c');if(list!==out.classList||list.length!==2||list[0]!=='c'||[...list].join(' ')!=='c b')throw Error('token list');"
+        "const ev=new MouseEvent('click',{clientX:12,ctrlKey:true});if(!(ev instanceof Event)||ev.x!==12||!ev.getModifierState('Control'))throw Error('event interface');"
+        "performance.mark('start',{startTime:1});performance.measure('delta',{start:'start',end:4});if(performance.getEntriesByName('delta')[0].duration!==3)throw Error('performance');"
+        "const h=new Headers([['X-Test',' a '],['x-test','b']]);if(h.get('X-TEST')!=='a, b')throw Error('headers');"
+        "const request=new Request('/data');if(request.url!=='https://example.com/data'||request.credentials!=='omit')throw Error('request');"
+        "(async()=>{try{const blob=new File([new Uint8Array([0,255]),'A'],'sample.bin');const b=new Uint8Array(await blob.arrayBuffer());if(blob.size!==3||b[1]!==255||blob.name!=='sample.bin'||await blob.slice(2).text()!=='A')throw Error('blob');"
+        "const r=Response.json({ok:true});if(!(await r.clone().json()).ok||r.bodyUsed||!(await r.json()).ok||!r.bodyUsed)throw Error('response');"
+        "let blocked=false;try{await fetch('/data',{credentials:'include'});}catch(e){blocked=true;}if(!blocked)throw Error('fetch policy');"
+        "out.textContent='Modern APIs OK';}catch(e){out.textContent='Modern APIs FAIL '+e;}})();"
+        "</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Modern APIs OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -810,6 +834,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!web_interfaces());
+    CHECK(!modern_web_apis());
     CHECK(!dom_legacy());
     CHECK(!extended_html_css());
     CHECK(!boxes());
