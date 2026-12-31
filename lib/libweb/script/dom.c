@@ -56,28 +56,61 @@ static JSValue install_types(JSContext *ctx,JSValueConst self,int argc,JSValueCo
     (void)self;web_script_t *s=state(ctx);
     if(argc!=1||!JS_IsUndefined(s->dom_types))return JS_ThrowTypeError(ctx,"invalid interface registration");
     s->dom_types=JS_DupValue(ctx,argv[0]);
-    for(size_t i=0;i<s->count;i++)if(typed_prototype(ctx,s->wrappers[i].value,s->wrappers[i].node)<0)return JS_EXCEPTION;
+    for(size_t i=0;i<s->wrapper_capacity;i++)if(s->wrappers[i].node&&typed_prototype(ctx,s->wrappers[i].value,s->wrappers[i].node)<0)return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
+/* Keep wrapper identity and expandos, charging the growing cache to
+ * QuickJS's allocator rather than limiting the lifetime number of nodes. */
+static size_t wrapper_slot(web_js_wrapper_t *table,size_t cap,lxb_dom_node_t *n){
+    uintptr_t k=(uintptr_t)n>>4;
+    k^=k>>17;k*=0x9e3779b97f4a7c15ULL;k^=k>>29;
+    size_t i=(size_t)k&(cap-1);
+    while(table[i].node&&table[i].node!=n)i=(i+1)&(cap-1);
+    return i;
+}
+static int wrapper_grow(JSContext *ctx,web_script_t *s){
+    size_t cap=s->wrapper_capacity?s->wrapper_capacity*2:128;
+    if(cap<s->wrapper_capacity||cap>SIZE_MAX/sizeof(web_js_wrapper_t)){JS_ThrowOutOfMemory(ctx);return -1;}
+    web_js_wrapper_t *next=js_mallocz(ctx,cap*sizeof(*next));
+    if(!next)return -1;
+    for(size_t i=0;i<s->wrapper_capacity;i++)if(s->wrappers[i].node)
+        next[wrapper_slot(next,cap,s->wrappers[i].node)]=s->wrappers[i];
+    js_free(ctx,s->wrappers);s->wrappers=next;s->wrapper_capacity=cap;return 0;
+}
 JSValue web_dom_wrap(JSContext *ctx,lxb_dom_node_t *n) {
-    if(!n) return JS_NULL;
+    if(!n)return JS_NULL;
     web_script_t *s=state(ctx);
-    for(size_t i=0;i<s->count;i++) if(s->wrappers[i].node==n) return JS_DupValue(ctx,s->wrappers[i].value);
-    if(s->count==WEB_JS_WRAPPERS) return JS_ThrowRangeError(ctx,"DOM wrapper budget");
+    if(s->wrapper_capacity){
+        size_t i=wrapper_slot(s->wrappers,s->wrapper_capacity,n);
+        if(s->wrappers[i].node)return JS_DupValue(ctx,s->wrappers[i].value);
+    }
+    if(!s->wrapper_capacity||s->count>=s->wrapper_capacity/2)
+        if(wrapper_grow(ctx,s))return JS_EXCEPTION;
     JSValue v=JS_NewObjectClass(ctx,node_class);
-    if(JS_IsException(v)) return v;
+    if(JS_IsException(v))return v;
     JS_SetOpaque(v,n);
     if(typed_prototype(ctx,v,n)<0){JS_FreeValue(ctx,v);return JS_EXCEPTION;}
-    s->wrappers[s->count++]=(web_js_wrapper_t){n,JS_DupValue(ctx,v)};
+    size_t i=wrapper_slot(s->wrappers,s->wrapper_capacity,n);
+    s->wrappers[i]=(web_js_wrapper_t){n,JS_DupValue(ctx,v)};s->count++;
     return v;
+}
+/* Native Lexbor allocations live outside the JS allocator. Conservatively
+ * charge allocated nodes and content until the document arena is freed.
+ * Pure tree moves and reads consume time, not a lifetime count quota. */
+#define DOM_NATIVE_BUDGET (32u*1024u*1024u)
+static int dom_allocate(JSContext *ctx,size_t bytes){
+    web_script_t *s=state(ctx);
+    if(bytes>DOM_NATIVE_BUDGET-s->dom_allocated){JS_ThrowOutOfMemory(ctx);return -1;}
+    s->dom_allocated+=bytes;return 0;
 }
 static int mutation(JSContext *ctx,size_t bytes) {
     web_script_t *s=state(ctx);
-    if(web_script_budget_expired(s)) { JS_ThrowRangeError(ctx,"DOM execution budget"); return -1; }
-    if(s->mutations>=1024 || bytes>32768 || bytes>262144-s->bytes) {
-        JS_ThrowRangeError(ctx,"DOM mutation budget"); return -1;
-    }
-    s->mutations++; s->bytes+=bytes; return 0;
+    if(web_script_budget_expired(s)){JS_ThrowRangeError(ctx,"DOM execution budget");return -1;}
+    if(bytes>WEB_RESOURCE_BODY_MAX){JS_ThrowRangeError(ctx,"DOM input too large");return -1;}
+    s->mutations++;s->dom_revision++;return 0;
+}
+static JSValue dom_revision(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;(void)argc;(void)argv;return JS_NewFloat64(ctx,(double)state(ctx)->dom_revision);
 }
 /* Detached node creation consumes the DOM allocation budget but does not
  * dirty a displayed document. */
@@ -173,7 +206,7 @@ static JSValue set_text(JSContext *ctx,JSValueConst self,JSValueConst value) {
         return JS_ThrowTypeError(ctx,"unsupported textContent target");
     if(n->local_name==LXB_TAG_HTML) return JS_ThrowTypeError(ctx,"cannot replace document root");
     size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,value); if(!v) return JS_EXCEPTION;
-    if(mutation(ctx,len)) { JS_FreeCString(ctx,v); return JS_EXCEPTION; }
+    if(mutation(ctx,len)||dom_allocate(ctx,len+128)) { JS_FreeCString(ctx,v); return JS_EXCEPTION; }
     /* Lexbor may destroy existing children; detach first to keep JS handles valid. */
     if(n->type==LXB_DOM_NODE_TYPE_ELEMENT) while(n->first_child) lxb_dom_node_remove(n->first_child);
     lxb_status_t rc=lxb_dom_node_text_content_set(n,(const lxb_char_t *)v,len);
@@ -186,7 +219,7 @@ static JSValue set_html(JSContext *ctx,JSValueConst self,JSValueConst value) {
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT || n->ns!=LXB_NS_HTML || n->local_name==LXB_TAG_HTML)
         return JS_ThrowTypeError(ctx,"unsupported innerHTML target");
     size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,value); if(!v) return JS_EXCEPTION;
-    if(mutation(ctx,len)) { JS_FreeCString(ctx,v); return JS_EXCEPTION; }
+    if(mutation(ctx,len)||dom_allocate(ctx,len*24+256)) { JS_FreeCString(ctx,v); return JS_EXCEPTION; }
     lxb_dom_node_t *fragment=lxb_html_document_parse_fragment(state(ctx)->dom,lxb_dom_interface_element(n),(const lxb_char_t *)v,len);
     JS_FreeCString(ctx,v);
     if(!fragment) return JS_ThrowInternalError(ctx,"fragment parse failed");
@@ -218,7 +251,7 @@ static JSValue get_html(JSContext *ctx,JSValueConst self) {
 }
 static JSValue create_fragment(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)argc;(void)argv;
-    if(!node(ctx,self) || mutation(ctx,0))return JS_EXCEPTION;
+    if(!node(ctx,self) || mutation(ctx,0)||dom_allocate(ctx,256))return JS_EXCEPTION;
     lxb_dom_document_fragment_t *f=lxb_dom_document_create_document_fragment(&state(ctx)->dom->dom_document);
     return f?web_dom_wrap(ctx,lxb_dom_interface_node(f)):JS_ThrowOutOfMemory(ctx);
 }
@@ -226,7 +259,7 @@ static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
     if(!node(ctx,self)) return JS_EXCEPTION;
     if(argc<1) return JS_ThrowTypeError(ctx,"missing argument");
     size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,argv[0]); if(!v) return JS_EXCEPTION;
-    if((!text && (!len || len>128 || memchr(v,0,len))) || mutation(ctx,len)) {
+    if((!text && (!len || len>128 || memchr(v,0,len))) || mutation(ctx,len)||dom_allocate(ctx,len+256)) {
         JS_FreeCString(ctx,v); return JS_ThrowRangeError(ctx,"invalid node or mutation budget");
     }
     lxb_dom_document_t *doc=&state(ctx)->dom->dom_document;
@@ -247,7 +280,7 @@ static JSValue create_element_ns(JSContext *ctx,JSValueConst self,int argc,JSVal
     if(!name){JS_FreeCString(ctx,ns);return JS_EXCEPTION;}
     lxb_dom_node_t *n=NULL;
     int supported=!strcmp(ns,"http://www.w3.org/1999/xhtml")||!strcmp(ns,"http://www.w3.org/2000/svg")||!strcmp(ns,"http://www.w3.org/1998/Math/MathML");
-    if(supported&&nl==strlen(ns)&&len&&len<=128&&!memchr(name,0,len)&&!memchr(name,':',len)&&!mutation(ctx,len)){
+    if(supported&&nl==strlen(ns)&&len&&len<=128&&!memchr(name,0,len)&&!memchr(name,':',len)&&!mutation(ctx,len)&&!dom_allocate(ctx,len+256)){
         lxb_dom_element_t *el=lxb_dom_element_create(&state(ctx)->dom->dom_document,(const lxb_char_t *)name,len,
             (const lxb_char_t *)ns,nl,NULL,0,NULL,0,false);
         if(el)n=lxb_dom_interface_node(el);
@@ -263,7 +296,7 @@ static JSValue create_comment(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(!node(ctx,self))return JS_EXCEPTION;
     if(!argc)return JS_ThrowTypeError(ctx,"comment text required");
     size_t len=0;const char *v=JS_ToCStringLen(ctx,&len,argv[0]);if(!v)return JS_EXCEPTION;
-    if(mutation(ctx,len)){JS_FreeCString(ctx,v);return JS_EXCEPTION;}
+    if(mutation(ctx,len)||dom_allocate(ctx,len+256)){JS_FreeCString(ctx,v);return JS_EXCEPTION;}
     lxb_dom_node_t *n=lxb_dom_interface_node(lxb_dom_document_create_comment(&state(ctx)->dom->dom_document,(const lxb_char_t *)v,len));
     JS_FreeCString(ctx,v);return n?web_dom_wrap(ctx,n):JS_ThrowInternalError(ctx,"comment allocation failed");
 }
@@ -286,7 +319,7 @@ static JSValue clone_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst
     if(structural(n))return JS_ThrowTypeError(ctx,"document structure cannot be cloned");
     int deep=argc?JS_ToBool(ctx,argv[0]):0;if(deep<0)return JS_EXCEPTION;
     unsigned count=0;size_t bytes=0;
-    if(clone_budget(n,0,&count,&bytes,deep)||mutation(ctx,bytes))return JS_ThrowRangeError(ctx,"clone budget");
+    if(clone_budget(n,0,&count,&bytes,deep)||mutation(ctx,bytes)||dom_allocate(ctx,bytes+count*256u))return JS_ThrowRangeError(ctx,"clone budget");
     lxb_dom_node_t *copy=lxb_dom_node_clone(n,deep);
     return copy?web_dom_wrap(ctx,copy):JS_ThrowInternalError(ctx,"clone failed");
 }
@@ -371,11 +404,12 @@ static JSValue attribute(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
         size_t nval=0; const char *v=JS_ToCStringLen(ctx,&nval,argv[1]);
         if(!v) out=JS_EXCEPTION;
         else {
-            if(nval>32768 || mutation(ctx,len+nval)) out=JS_ThrowRangeError(ctx,"attribute budget");
+            if(nval>WEB_RESOURCE_BODY_MAX || mutation(ctx,len+nval)) out=JS_ThrowRangeError(ctx,"attribute budget");
             else {
                 size_t old_len=0;const lxb_char_t *old=lxb_dom_element_get_attribute(el,(const lxb_char_t *)name,len,&old_len);
                 changed=!old||old_len!=nval||memcmp(old,v,nval);
-                if(changed&&!lxb_dom_element_set_attribute(el,(const lxb_char_t *)name,len,(const lxb_char_t *)v,nval))
+                if(changed&&dom_allocate(ctx,len+nval+128))out=JS_EXCEPTION;
+                else if(changed&&!lxb_dom_element_set_attribute(el,(const lxb_char_t *)name,len,(const lxb_char_t *)v,nval))
                     out=JS_ThrowInternalError(ctx,"attribute update failed");
             }
             JS_FreeCString(ctx,v);
@@ -406,11 +440,12 @@ static JSValue attribute_names(JSContext *ctx,JSValueConst self,int argc,JSValue
 }
 static JSValue by_id(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     lxb_dom_node_t *root=node(ctx,self); if(!root) return JS_EXCEPTION;
-    if(web_script_budget_expired(state(ctx))||argc<1 || ++state(ctx)->queries>512) return JS_ThrowRangeError(ctx,"DOM query budget");
+    if(web_script_budget_expired(state(ctx))||argc<1) return JS_ThrowRangeError(ctx,"DOM query budget");
     size_t len=0; const char *id=JS_ToCStringLen(ctx,&len,argv[0]); if(!id) return JS_EXCEPTION;
     lxb_dom_node_t *n=root->first_child,*found=NULL;
     unsigned visited=0;
-    while(n && ++visited<=32768) {
+    while(n) {
+        if((++visited&127u)==0&&web_script_budget_expired(state(ctx))){JS_FreeCString(ctx,id);return JS_ThrowRangeError(ctx,"DOM execution budget");}
         if(n->type==LXB_DOM_NODE_TYPE_ELEMENT) {
             size_t k=0; const lxb_char_t *v=lxb_dom_element_get_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"id",2,&k);
             if(v && k==len && !memcmp(v,id,k)) { found=n; break; }
@@ -433,7 +468,7 @@ static lxb_status_t found(lxb_dom_node_t *n,lxb_css_selector_specificity_t spec,
 }
 static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int all) {
     lxb_dom_node_t *root=node(ctx,self); if(!root) return JS_EXCEPTION;
-    if(argc<1 || ++state(ctx)->queries>512) return JS_ThrowRangeError(ctx,"DOM query budget");
+    if(argc<1 || web_script_budget_expired(state(ctx))) return JS_ThrowRangeError(ctx,"DOM query budget");
     size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,argv[0]); if(!v) return JS_EXCEPTION;
     lxb_css_parser_t *p=NULL; lxb_css_memory_t *m=NULL; lxb_selectors_t *selectors=NULL;
     found_t f={0}; JSValue out=JS_NULL; int ok=0;
@@ -488,7 +523,8 @@ static JSValue children(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
     JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
     unsigned i=0,visited=0;
-    for(n=n->first_child;n && i<512 && visited++<32768;n=n->next) {
+    for(n=n->first_child;n;n=n->next) {
+        if((++visited&127u)==0&&web_script_budget_expired(state(ctx))){JS_FreeValue(ctx,out);return JS_ThrowRangeError(ctx,"DOM execution budget");}
         if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)continue;
         JSValue v=web_dom_wrap(ctx,n);
         if(JS_IsException(v)||JS_SetPropertyUint32(ctx,out,i++,v)<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
@@ -499,7 +535,8 @@ static JSValue child_nodes(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
     JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
     unsigned i=0;
-    for(n=n->first_child;n&&i<512;n=n->next) {
+    for(n=n->first_child;n;n=n->next) {
+        if((i&127u)==0&&web_script_budget_expired(state(ctx))){JS_FreeValue(ctx,out);return JS_ThrowRangeError(ctx,"DOM execution budget");}
         JSValue v=web_dom_wrap(ctx,n);
         if(JS_IsException(v)||JS_SetPropertyUint32(ctx,out,i++,v)<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
     }
@@ -561,7 +598,7 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(!n)return JS_EXCEPTION;
     web_script_t *s=state(ctx);
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
-    if(web_script_budget_expired(s)||++s->computed_queries>128)return JS_ThrowRangeError(ctx,"computed style budget");
+    if(web_script_budget_expired(s))return JS_ThrowRangeError(ctx,"computed style budget");
     web_style_t style;
     if(web_document_computed_script(s,n,&style))
         return JS_ThrowInternalError(ctx,"style resolution failed");
@@ -774,7 +811,8 @@ int web_dom_install(web_script_t *s) {
     if(JS_SetPropertyStr(ctx,global,"document",document)<0 ||
        JS_SetPropertyStr(ctx,global,"window",JS_DupValue(ctx,global))<0 ||
        JS_SetPropertyStr(ctx,global,"self",JS_DupValue(ctx,global))<0) goto done;
-    if(JS_SetPropertyStr(ctx,global,"__webInstallTypes",JS_NewCFunction(ctx,install_types,"installTypes",1))<0 ||
+    if(JS_SetPropertyStr(ctx,global,"__webDOMRevision",JS_NewCFunction(ctx,dom_revision,"domRevision",0))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webInstallTypes",JS_NewCFunction(ctx,install_types,"installTypes",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webImageInfo",JS_NewCFunction(ctx,image_info,"imageInfo",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
        JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||

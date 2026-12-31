@@ -6,7 +6,6 @@
 #include <quickjs/quickjs.h>
 #include <time.h>
 #include <pthread.h>
-#define WEB_JS_WRAPPERS 2048
 typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_REQUESTS 4
 #define WEB_JS_MODULES 32
@@ -69,8 +68,9 @@ typedef struct web_script {
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
     unsigned mutations,render_revision,queries;
-    size_t bytes,count;
-    web_js_wrapper_t wrappers[WEB_JS_WRAPPERS];
+    uint64_t dom_revision;
+    size_t dom_allocated,count,wrapper_capacity;
+    web_js_wrapper_t *wrappers;
 } web_script_t;
 web_script_t *web_script_create(lxb_html_document_t *,const char *base,const web_csp_t *);
 void web_script_destroy(web_script_t *);

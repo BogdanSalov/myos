@@ -782,7 +782,7 @@ static void geometry_add(const web_layout_t *layout,int scroll,int zoom,int x,in
 int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],double clipped[4],int *present) {
     memset(rect,0,4*sizeof(double));memset(clipped,0,4*sizeof(double));*present=0;
     if(!s||!s->document||!node||!geometry_contains(lxb_dom_interface_node(s->dom),node))return 0;
-    if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
+    if(web_script_budget_expired(s))return -1;
     const web_page_t *page=s->geometry_page;const web_layout_t *layout=s->geometry_layout;
     int scroll=s->document->page_scroll,zoom=s->document->page_zoom>0?s->document->page_zoom:1;
     /* The GUI supplies a stable painted snapshot. Never trigger a
@@ -828,7 +828,7 @@ static int viewport_element(const web_document_t *d,const lxb_dom_node_t *n){
 int web_document_box_metrics(web_script_t *s,lxb_dom_node_t *n,double v[12],lxb_dom_node_t **parent){
     memset(v,0,12*sizeof(*v));*parent=NULL;
     if(!s||!s->document||!n||!geometry_contains(lxb_dom_interface_node(s->dom),n))return 0;
-    if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
+    if(web_script_budget_expired(s))return -1;
     web_document_t *d=s->document;
     const web_layout_t *l=s->geometry_layout;const web_page_t *p=s->geometry_page;
     int zoom=d->page_zoom>0?d->page_zoom:1;

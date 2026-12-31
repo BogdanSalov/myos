@@ -233,7 +233,8 @@ void web_script_destroy(web_script_t *s) {
         web_api_destroy(s);
         JS_FreeValue(s->ctx,s->dom_types);
         for(unsigned i=0;i<s->module_pending_count;i++)JS_FreeValue(s->ctx,s->module_pending[i]);
-        for(size_t i=0;i<s->count;i++) JS_FreeValue(s->ctx,s->wrappers[i].value);
+        for(size_t i=0;i<s->wrapper_capacity;i++)if(s->wrappers[i].node)JS_FreeValue(s->ctx,s->wrappers[i].value);
+        js_free(s->ctx,s->wrappers);
         JS_FreeContext(s->ctx);
     }
     if(s->rt) JS_FreeRuntime(s->rt);
