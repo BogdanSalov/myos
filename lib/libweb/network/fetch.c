@@ -35,7 +35,7 @@ void web_response_free(web_response_t *r) {
     memset(r, 0, sizeof(*r));
 }
 
-typedef struct { web_response_t *r; const int *cancel; size_t capacity,limit; } transfer_t;
+typedef struct { web_response_t *r; const int *cancel; size_t capacity,limit; char **http_headers;size_t header_size; } transfer_t;
 static size_t append(char *data, size_t size, size_t count, void *ctx) {
     transfer_t *t = ctx;
     if(size && count > t->limit / size) return 0;
@@ -65,7 +65,14 @@ static int progress(void *ctx, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl
 static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     transfer_t *t=ctx;
     size_t n=size*count;
-    if(n>=5 && !strncasecmp(data,"HTTP/",5)){t->r->has_csp=0;t->r->csp[0]=0;}
+    if(n>=5 && !strncasecmp(data,"HTTP/",5)){
+        t->r->has_csp=0;t->r->csp[0]=0;
+        if(t->http_headers){free(*t->http_headers);*t->http_headers=NULL;t->header_size=0;}
+    }else if(t->http_headers&&n&&memchr(data,':',n)&&strncasecmp(data,"Set-Cookie:",11)&&strncasecmp(data,"Set-Cookie2:",12)){
+        if(n>65536u-t->header_size)return 0;
+        char *p=realloc(*t->http_headers,t->header_size+n+1);if(!p)return 0;
+        *t->http_headers=p;memcpy(p+t->header_size,data,n);t->header_size+=n;p[t->header_size]=0;
+    }
     if(n>=24 && !strncasecmp(data,"Content-Security-Policy:",24))
         web_csp_append(t->r->csp,&t->r->has_csp,data+24,n-24);
     /* Obsolete folded CSP headers are rejected rather than truncated. */
@@ -73,7 +80,7 @@ static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     return n;
 }
 static int fetch_request_timeout(const char *url,const int *cancel,web_response_t *out,
-                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base,long timeout_ms) {
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base,long timeout_ms,const web_http_options_t *http) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
@@ -81,7 +88,7 @@ static int fetch_request_timeout(const char *url,const int *cancel,web_response_
     CURL *c = client ? client : curl_easy_init();
     if(!c) { free(safe); snprintf(out->error, sizeof(out->error), "No HTTP client"); return -1; }
     if(client) curl_easy_reset(c);
-    transfer_t t = {out, cancel, 0, limit};
+    transfer_t t = {.r=out,.cancel=cancel,.limit=limit,.http_headers=http?http->response_headers:NULL};
     CURLcode code;
     struct curl_slist *request_headers=NULL;
 #define SET(k, v) do { code = curl_easy_setopt(c, k, v); if(code) goto finish; } while(0)
@@ -103,6 +110,21 @@ static int fetch_request_timeout(const char *url,const int *cancel,web_response_
                 }
             }
         }
+    }
+    if(http){
+        if(!strcmp(http->method,"HEAD"))SET(CURLOPT_NOBODY,1L);
+        else if(strcmp(http->method,"GET")){
+            if(http->body){SET(CURLOPT_POSTFIELDSIZE_LARGE,(curl_off_t)http->body_size);SET(CURLOPT_POSTFIELDS,http->body);}
+            SET(CURLOPT_CUSTOMREQUEST,http->method);
+        }
+        for(const char *p=http->headers;p&&*p;){
+            size_t n=strcspn(p,"\n");char *line=strndup(p,n);
+            if(!line){code=CURLE_OUT_OF_MEMORY;goto finish;}
+            struct curl_slist *next=curl_slist_append(request_headers,line);free(line);
+            if(!next){code=CURLE_OUT_OF_MEMORY;goto finish;}request_headers=next;
+            p+=n;if(*p)p++;
+        }
+        if(request_headers)SET(CURLOPT_HTTPHEADER,request_headers);
     }
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
@@ -164,10 +186,13 @@ finish:
 
 int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
                     int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base) {
-    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,post,base,0);
+    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,post,base,0,NULL);
 }
 int web_fetch_reuse_timeout(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,long timeout_ms){
-    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL,timeout_ms);
+    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL,timeout_ms,NULL);
+}
+int web_fetch_http(const char *url,const int *cancel,web_response_t *out,const web_http_options_t *http){
+    return fetch_request_timeout(url,cancel,out,1,0,NULL,WEB_RESOURCE_BODY_MAX,NULL,NULL,NULL,0,http);
 }
 int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client){
     return web_fetch_request(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL);
