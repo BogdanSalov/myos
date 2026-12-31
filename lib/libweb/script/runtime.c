@@ -238,6 +238,8 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     if(!s || s->suspended || !source || n>WEB_RESOURCE_BODY_MAX) return -1;
     if(s->ui_turn&&web_script_budget_expired(s))return -1;
     if(s->loading_document&&s->initial_js_ms>=WEB_JS_INITIAL_MS){web_script_suspend(s,"JavaScript paused: initial document execution budget");return -1;}
+    const int *previous_cancel=s->cancel;
+    if(!cancel)cancel=previous_cancel;
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return -1;
     if(module && (!name || module_seen(s,name)))return name?0:-1;
     if(module && module_record(s,name,n))return -1;
@@ -247,7 +249,12 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     if(!input) return -1;
     memcpy(input,source,n); input[n]=0;
     stack_guard(s);
-    if(!s->ui_turn)reset_budget(s,start,200);
+    if(!s->ui_turn){
+        unsigned ms=200;
+        if(s->loading_document && WEB_JS_INITIAL_MS-s->initial_js_ms<ms)
+            ms=(unsigned)(WEB_JS_INITIAL_MS-s->initial_js_ms);
+        reset_budget(s,start,ms);
+    }
     s->cancel=cancel;
     s->module_loading=module;
     JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",
@@ -279,7 +286,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
         }
     }
     JS_FreeValue(s->ctx,v);
-    s->module_loading=0;s->cancel=NULL;s->wake_at=0;
+    s->module_loading=0;s->cancel=previous_cancel;s->wake_at=0;
     if(s->loading_document){uint64_t end=web_script_now();if(end!=UINT64_MAX&&end>=start)s->initial_js_ms+=end-start;}
     if(!s->ui_turn)finish_budget(s);
     return failed?-1:0;
@@ -363,7 +370,7 @@ int web_script_pump(web_script_t *s) {
     return rc;
 }
 int web_script_dispatch(web_script_t *s,lxb_dom_node_t *node,const char *type) {
-    if(!s||!node||s->suspended)return 0;
+    if(!s||!node||s->suspended||(s->cancel&&__atomic_load_n(s->cancel,__ATOMIC_ACQUIRE)))return 0;
     int nested=s->ui_turn;
     if(!nested)begin_task(s);
     if(web_script_budget_expired(s))return 0;
