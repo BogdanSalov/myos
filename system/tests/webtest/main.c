@@ -502,6 +502,11 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int font_policy(void){
+    CHECK(web_resource_allowed("https://example.com/","https://example.com/f.woff2",WEB_RESOURCE_FONT,1));
+    CHECK(!web_resource_allowed("https://example.com/","https://cdn.example/f.woff2",WEB_RESOURCE_FONT,1));
+    return 0;
+}
 static int local_face_and_scale(void){
     char html[]="<style>@font-face{font-family:MyAlias;src:local('DejaVu Sans')} div{font-family:MyAlias;width:80px;height:30px;transform:scale(2);transform-origin:left top}</style><div>Alias</div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
@@ -795,6 +800,7 @@ int main(void) {
     CHECK(!stacking_order());
     CHECK(!css_animation());
     CHECK(!local_face_and_scale());
+    CHECK(!font_policy());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

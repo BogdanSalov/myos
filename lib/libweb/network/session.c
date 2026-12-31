@@ -146,11 +146,12 @@ void web_session_set_csp(web_session_t *s,const web_csp_t *p){if(s)s->csp=p?*p:(
 static int session_csp(web_session_t *s,const char *url,web_resource_kind_t kind){
     /* Script elements and module imports check their specific authorization
      * before entering the cache (including nonce metadata). */
-    return kind==WEB_RESOURCE_SCRIPT||web_csp_allow(&s->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,s->base,url,NULL,0,NULL,0);
+    return kind==WEB_RESOURCE_SCRIPT||web_csp_allow(&s->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,s->base,url,NULL,0,NULL,0);
 }
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t kind,int passive) {
-    if(kind!=WEB_RESOURCE_STYLE && kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_SCRIPT) return 0;
+    if(kind!=WEB_RESOURCE_STYLE && kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_SCRIPT && kind!=WEB_RESOURCE_FONT) return 0;
     if(web_same_origin(base,url)) return 1;
+    if(kind==WEB_RESOURCE_FONT)return 0; /* font Fetch requires CORS; not implemented yet */
     /* Cross-origin HTTPS resources are credential-free. Script callers
      * independently enforce CSP, classic-only and CORS/SRI restrictions. */
     if(!passive || !base || !url ||
@@ -161,6 +162,7 @@ int web_resource_allowed(const char *base,const char *url,web_resource_kind_t ki
 static int mime_ok(const char *mime,web_resource_kind_t kind) {
     if(!mime) return 0;
     if(kind==WEB_RESOURCE_IMAGE) return !strncasecmp(mime,"image/",6);
+    if(kind==WEB_RESOURCE_FONT)return !strncasecmp(mime,"font/",5)||!strncasecmp(mime,"application/font-",17)||!strncasecmp(mime,"application/x-font-",19)||!strcmp(mime,"application/octet-stream");
     const char *types[]={"text/css","text/javascript","application/javascript","application/ecmascript","text/ecmascript","application/x-javascript","text/jscript","text/livescript","text/x-javascript","text/x-ecmascript","application/x-ecmascript","text/javascript1.0","text/javascript1.1","text/javascript1.2","text/javascript1.3","text/javascript1.4","text/javascript1.5"};
     size_t first=kind==WEB_RESOURCE_STYLE?0:1, end=kind==WEB_RESOURCE_STYLE?1:sizeof(types)/sizeof(types[0]);
     for(size_t i=first;i<end;i++) {
@@ -182,7 +184,7 @@ static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigne
         web_response_t *r=&e->response;
         if(hop>=3||r->status<300||r->status>=400||!r->redirect||
            !web_same_origin(e->url,r->redirect)||
-           !web_csp_allow(&s->csp,e->kind==WEB_RESOURCE_SCRIPT?CSP_SCRIPT:e->kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,
+           !web_csp_allow(&s->csp,e->kind==WEB_RESOURCE_SCRIPT?CSP_SCRIPT:e->kind==WEB_RESOURCE_STYLE?CSP_STYLE:e->kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,
                            s->base,r->redirect,NULL,0,NULL,0))break;
         free(target);target=r->redirect;r->redirect=NULL;web_response_free(r);
     }

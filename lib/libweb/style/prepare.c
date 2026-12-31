@@ -136,7 +136,7 @@ static void collect_local_faces(web_cascade_t *c,const char *s,size_t n){
         if(n-i<10||strncasecmp(s+i,"@font-face",10)){i++;continue;}
         size_t brace=ws(s,i+10,n);if(brace>=n||s[brace]!='{'){i+=10;continue;}
         size_t stop=closing(s,brace+1,n,'{','}');if(stop==n)return;
-        char family[64]={0},local[64]={0};
+        char family[64]={0},local[64]={0},remote[1024]={0};
         for(size_t j=brace+1;j<stop;){
             j=ws(s,j,stop);size_t a=j;
             while(j<stop&&s[j]!=':'&&s[j]!=';')j++;
@@ -153,12 +153,17 @@ static void collect_local_faces(web_cascade_t *c,const char *s,size_t n){
             else if(eq(s+a,key,"src")&&last-val>=7&&!strncasecmp(s+val,"local(",6)){
                 size_t e=closing(s,val+6,last,'(',')');
                 if(e<last)face_name(s+val+6,e-val-6,local);
+            }else if(eq(s+a,key,"src")&&last-val>=5&&!strncasecmp(s+val,"url(",4)){
+                size_t e=closing(s,val+4,last,'(',')'),a=ws(s,val+4,e),z=endws(s,a,e);
+                if(z>a+1&&(s[a]=='"'||s[a]=='\'')&&s[z-1]==s[a]){a++;z--;}
+                if(e<last&&z>a&&z-a<sizeof(remote)&&!memchr(s+a,'\\',z-a)&&!memchr(s+a,0,z-a)){memcpy(remote,s+a,z-a);remote[z-a]=0;}
             }
             j=end<stop?end+1:stop;
         }
-        if(*family&&*local){
-            unsigned k=0;while(k<c->font_face_count&&strcasecmp(c->font_faces[k].family,family))k++;
-            if(k<32){if(k==c->font_face_count)c->font_face_count++;strcpy(c->font_faces[k].family,family);strcpy(c->font_faces[k].local,local);}
+        if(*family&&(*local||*remote)&&c->font_face_count<32){
+            char *url=*remote?web_url(c->source_url?c->source_url:c->base,remote):NULL;
+            if(url&&!web_same_origin(c->base,url)){free(url);url=NULL;}
+            if(*local||url){unsigned k=c->font_face_count++;strcpy(c->font_faces[k].family,family);strcpy(c->font_faces[k].local,local);c->font_faces[k].url=url;}
         }
         i=stop+1;
     }

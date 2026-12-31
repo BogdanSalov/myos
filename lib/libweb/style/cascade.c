@@ -1103,6 +1103,7 @@ int web_cascade_init(web_cascade_t *c) {
 void web_cascade_free(web_cascade_t *c) {
     if(c->selectors) lxb_selectors_destroy(c->selectors,true);
     for(unsigned i=0;i<c->sheet_count;i++){lxb_css_stylesheet_destroy(c->sheets[i],true);free(c->sheet_urls[i]);}
+    for(unsigned i=0;i<c->font_face_count;i++)free(c->font_faces[i].url);
     memset(c,0,sizeof(*c));
 }
 /* A required simple selector in the rightmost compound can reject a
@@ -1214,8 +1215,8 @@ done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
 finish:
-    style->font_local[0]=0;
-    for(unsigned i=0;i<c->font_face_count;i++)if(!strcasecmp(c->font_faces[i].family,style->font_family)){strcpy(style->font_local,c->font_faces[i].local);break;}
+    style->font_local[0]=0;style->font_remote=NULL;
+    for(unsigned i=c->font_face_count;i>0;){i--;if(!strcasecmp(c->font_faces[i].family,style->font_family)){strcpy(style->font_local,c->font_faces[i].local);style->font_remote=c->font_faces[i].url;break;}}
     if(style->box.animation_ms&&style->animation_name[0])for(unsigned i=0;i<c->keyframe_count;i++)if(!strcmp(c->keyframes[i].name,style->animation_name)){
         style->box.animation_defined=1;memcpy(style->box.animation_from,c->keyframes[i].from,sizeof(style->box.animation_from));memcpy(style->box.animation_to,c->keyframes[i].to,sizeof(style->box.animation_to));break;
     }

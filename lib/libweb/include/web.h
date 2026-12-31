@@ -43,7 +43,7 @@ int web_same_origin(const char *a,const char *b);
 int web_fetch_resource(const char *base,const char *url,const int *cancel,web_response_t *out);
 
 typedef struct web_session web_session_t;
-typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT } web_resource_kind_t;
+typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT, WEB_RESOURCE_FONT } web_resource_kind_t;
 typedef struct { const char *url; web_resource_kind_t kind; } web_resource_request_t;
 /* One session per tab; navigation and uncached resource operations require
  * exclusive ownership. Cached readers may overlap a single prefetch batch
@@ -113,6 +113,7 @@ typedef struct {
     uint32_t color;
     int scale;
     char font_family[64],font_local[64];int font_weight,font_italic,font_px;
+    unsigned font_resource;
     uint32_t background;
     int align; /* inherited CSS text-align */
     int whitespace,decoration;
@@ -129,6 +130,9 @@ typedef struct {
 } web_block_t;
 
 typedef struct web_document web_document_t;
+#define WEB_FONT_MAX 8u
+#define WEB_FONT_BYTES_MAX (512u*1024u)
+typedef struct {char *url,*data;size_t size;} web_font_resource_t;
 typedef struct {
     char *title;
     gd_rgba_t image;
@@ -137,6 +141,7 @@ typedef struct {
     int truncated;
     uint32_t background;
     unsigned resources_failed,script_errors;
+    web_font_resource_t fonts[WEB_FONT_MAX];unsigned font_count;
     web_document_t *document; /* owned; opaque live HTML document */
 } web_page_t;
 

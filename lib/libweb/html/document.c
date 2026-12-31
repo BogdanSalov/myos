@@ -39,6 +39,7 @@ void web_page_free(web_page_t *p) {
         free(p->blocks[i].text); free(p->blocks[i].href); free(p->blocks[i].src); free(p->blocks[i].anchor);
         gd_rgba_free(&p->blocks[i].pixels);
     }
+    for(unsigned i=0;i<p->font_count;i++){free(p->fonts[i].url);free(p->fonts[i].data);}
     free(p->blocks); free(p->title); gd_rgba_free(&p->image); document_free(p->document); memset(p,0,sizeof(*p));
 }
 static int mime(const char *s,const char *name) {
@@ -84,7 +85,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
     memset(r,0,sizeof(*r));
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
        (!p->session && !web_same_origin(p->base,url))) return -1;
-    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
+    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
     p->requests++;
     int rc=p->session?(p->cache_only?web_session_cached(p->session,p->base,url,kind,r):web_session_resource(p->session,p->base,url,kind,p->cancel,r)):p->load(p->base,url,p->ctx,r);
     if(rc || !r->body || !r->url ||
@@ -212,8 +213,24 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.font_px==b.font_px && a.font_weight==b.font_weight && a.font_italic==b.font_italic && !strcmp(a.font_family,b.font_family) && !strcmp(a.font_local,b.font_local) && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.font_px==b.font_px && a.font_weight==b.font_weight && a.font_italic==b.font_italic && !strcmp(a.font_family,b.font_family) && !strcmp(a.font_local,b.font_local) && a.font_remote==b.font_remote && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
+}
+static unsigned load_font(parser_t *p,const char *url){
+    if(!url||!p->base||!web_same_origin(p->base,url)||(!p->session&&!p->load))return 0;
+    web_page_t *page=p->page;
+    for(unsigned i=0;i<page->font_count;i++)if(!strcmp(page->fonts[i].url,url))return page->fonts[i].data?i+1:0;
+    if(page->font_count>=WEB_FONT_MAX)return 0;
+    char *copy=strdup(url);if(!copy)return 0;
+    unsigned id=page->font_count++;web_font_resource_t *font=&page->fonts[id];font->url=copy;
+    web_response_t r;if(resource(p,url,WEB_RESOURCE_FONT,&r))return 0;
+    /* Reject non-font bodies before handing bytes to the application font parser. */
+    int valid=r.size>=12&&r.size<=WEB_FONT_BYTES_MAX&&
+        (!memcmp(r.body,"wOFF",4)||!memcmp(r.body,"wOF2",4)||!memcmp(r.body,"OTTO",4)||!memcmp(r.body,"ttcf",4)||
+         ((unsigned char)r.body[0]==0&&(unsigned char)r.body[1]==1&&r.body[2]==0&&r.body[3]==0));
+    if(valid){font->data=r.body;font->size=r.size;r.body=NULL;}
+    else page->resources_failed++;
+    web_response_free(&r);return font->data?id+1:0;
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
     web_page_t *page=p->page;
@@ -233,6 +250,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
+    if(n&&style.font_remote&&!style.font_local[0])b.font_resource=load_font(p,style.font_remote);
     page->text_size+=strlen(b.text); p->pending_break=0;
     page->blocks[page->count]=b;
     return &page->blocks[page->count++];

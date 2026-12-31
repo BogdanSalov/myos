@@ -68,6 +68,7 @@ static span_t effective(span_t p,web_csp_kind_t kind){
     case CSP_STYLE:first="style-src-elem";second="style-src";break;
     case CSP_STYLE_ATTR:first="style-src-attr";second="style-src";break;
     case CSP_IMAGE:first="img-src";break;
+    case CSP_FONT:first="font-src";break;
     case CSP_CONNECT:first="connect-src";break;
     case CSP_FORM:return directive(p,"form-action");
     }

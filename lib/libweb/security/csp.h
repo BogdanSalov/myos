@@ -4,7 +4,7 @@
 typedef struct { int state; char text[WEB_CSP_MAX+1]; } web_csp_t;
 typedef enum {
     CSP_SCRIPT, CSP_STYLE, CSP_STYLE_ATTR, CSP_IMAGE, CSP_CONNECT,
-    CSP_EVAL, CSP_FORM
+    CSP_EVAL, CSP_FORM, CSP_FONT
 } web_csp_kind_t;
 /* state 0: absent, 1: complete, 2: invalid or overflowed (fail closed). */
 void web_session_set_csp(web_session_t *,const web_csp_t *);

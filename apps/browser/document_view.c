@@ -217,7 +217,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
             unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*t->zoom;
             if(f->visual_scale)px=(unsigned)((uint64_t)px*f->visual_scale/1000);
             if(!px)px=1;if(px>256)px=256;
-            gui_font_t *font=gui_text_face(block->font_local[0]?block->font_local:block->font_family,block->font_weight,block->font_italic);
+            gui_font_t *font=browser_font_face(t,block);
             if(font)gui_render_text_face(r,box.x,box.y,box.w,box.h,text,block->color,font,px);
             else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         }else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);

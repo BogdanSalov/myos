@@ -10,7 +10,7 @@ enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_N
 typedef struct {
     uint32_t color,background;
     int scale,display,align,whitespace,decoration;
-    char font_family[64],font_local[64];int font_weight,font_italic,font_px;
+    char font_family[64],font_local[64];const char *font_remote;int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     char bg_url[1024],animation_name[64];
@@ -41,7 +41,7 @@ typedef struct {
     unsigned var_count;
     struct {char name[64];int from[2],to[2];} keyframes[32];
     unsigned keyframe_count;
-    struct {char family[64],local[64];} font_faces[32];
+    struct {char family[64],local[64];char *url;} font_faces[32];
     unsigned font_face_count;
 } web_cascade_t;
 
