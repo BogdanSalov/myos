@@ -693,10 +693,13 @@ static int geometry_measure_styled(const char *text,const web_block_t *b,int zoo
 }
 static int geometry_fallback(web_script_t *s) {
     web_document_t *d=s->document;
-    if(s->geometry_fallback_valid&&s->geometry_fallback_mutations==s->mutations)return 0;
+    if(s->geometry_fallback_valid&&s->geometry_fallback_mutations==s->render_revision)return 0;
+    /* One synchronous layout at most per host turn. Repeated write/read
+     * pairs use that snapshot until the next rendered frame. */
+    if(s->geometry_fallback_valid&&s->geometry_turn_reflows)return 0;
+    if(!d||web_script_budget_expired(s))return -1;
     web_document_geometry_clear(s);
-    if(!d||s->geometry_reflows>=64)return -1;
-    s->geometry_reflows++;
+    s->geometry_turn_reflows++;s->geometry_reflows++;
     web_page_t *page=&s->geometry_fallback_page;
     page->document=d;page->background=0xffffff;
     parser_t *p=calloc(1,sizeof(*p));
@@ -708,7 +711,7 @@ static int geometry_fallback(web_script_t *s) {
     if(!failed)failed=web_layout_styled(page,s->viewport,1,geometry_measure,geometry_measure_styled,NULL,&s->geometry_fallback_layout);
     page->document=NULL;
     if(failed){web_document_geometry_clear(s);return -1;}
-    s->geometry_fallback_valid=1;s->geometry_fallback_mutations=s->mutations;return 0;
+    s->geometry_fallback_valid=1;s->geometry_fallback_mutations=s->render_revision;return 0;
 }
 static int geometry_contains(lxb_dom_node_t *parent,lxb_dom_node_t *child) {
     for(unsigned i=0;child&&i<65;i++,child=child->parent)if(child==parent)return 1;
@@ -750,7 +753,9 @@ int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],do
     if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
     const web_page_t *page=s->geometry_page;const web_layout_t *layout=s->geometry_layout;
     int scroll=s->geometry_scroll,zoom=s->geometry_zoom>0?s->geometry_zoom:1;
-    if(!page||!layout||s->document->rendered_mutations!=s->mutations){
+    /* The GUI supplies a stable painted snapshot. Never trigger a
+     * complete synchronous CSS cascade from a geometry query in a GUI turn. */
+    if(!page||!layout){
         if(geometry_fallback(s))return -1;
         page=&s->geometry_fallback_page;layout=&s->geometry_fallback_layout;scroll/=zoom;zoom=1;
     }
@@ -826,7 +831,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
                 web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
                 out->script_errors+=d->script->callback_errors;
-                d->rendered_mutations=d->script->mutations;
+                d->rendered_mutations=d->script->render_revision;
             }
             else {out->script_errors=1;d->script_blocked=3;}
         }
@@ -858,7 +863,13 @@ int web_parse_viewport_progressive(const web_response_t *r,web_session_t *s,cons
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
-    if(d->script&&d->rendered_mutations!=d->script->mutations)d->hover=d->active=d->focus=NULL;
+    /* Keep interaction state across DOM updates; clearing hover/focus
+     * causes a second complete cascade on the very next GUI iteration. */
+    if(d->script&&d->rendered_mutations!=d->script->render_revision){
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->hover))d->hover=NULL;
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->active))d->active=NULL;
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->focus))d->focus=NULL;
+    }
     web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached,.csp=&d->csp};
@@ -866,7 +877,11 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
     if(p.failed || !replacement.title) { replacement.document=NULL; web_page_free(&replacement); return -1; }
     page->document=NULL; web_page_free(page);
-    *page=replacement; if(d->script)d->rendered_mutations=d->script->mutations;
+    *page=replacement;
+    if(d->script){
+        d->rendered_mutations=d->script->render_revision;
+        web_document_geometry_clear(d->script);
+    }
     return 0;
 }
 int web_page_interaction(web_page_t *page,web_session_t *session,size_t hover,size_t active,size_t focus,int keyboard){
@@ -917,7 +932,7 @@ int web_page_tick(web_page_t *page,web_session_t *session) {
     unsigned previous=d->script->callback_errors;
     if(web_script_pump(d->script)) page->script_errors++;
     page->script_errors+=d->script->callback_errors-previous;
-    if(d->rendered_mutations==d->script->mutations) return 0;
+    if(d->rendered_mutations==d->script->render_revision) return 0;
     return redraw(page,session,NULL,1)?-1:1;
 }
 int web_page_tick_layout(web_page_t *page,web_session_t *session,const web_layout_t *layout,int scroll,int zoom) {
