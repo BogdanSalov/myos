@@ -87,13 +87,30 @@ static int measure_styled(const char *text,const web_block_t *block,int zoom,voi
     if(font&&gui_font_set_size(font,px)==GUI_FONT_OK)return gui_font_width_spaced(font,text,block->letter_spacing*zoom,block->word_spacing*zoom);
     return measure(text,block->scale,ctx);
 }
+static web_window_metrics_t window_metrics(browser_tab_t *t){
+    int w=0,h=0;gui_screen_size(&w,&h);
+    int iw=win->canvas.width-BROWSER_CONTENT_INSET,ih=win->canvas.height-CONTENT-STATUS-2*BROWSER_PAD;
+    if(iw<1)iw=1;if(ih<1)ih=1;
+    return (web_window_metrics_t){.inner_width=iw/t->zoom>0?iw/t->zoom:1,
+        .inner_height=ih/t->zoom>0?ih/t->zoom:1,.outer_width=win->canvas.width,.outer_height=win->canvas.height,
+        .screen_x=win->x,.screen_y=win->y,.screen_width=w,.screen_height=h,.avail_width=w,.avail_height=h,
+        .color_depth=24,.device_pixel_ratio=t->zoom};
+}
+static void apply_script_scroll(browser_tab_t *t){
+    if(!t->layout_valid)return;
+    int h=view.widget.bounds.h-2*BROWSER_PAD;if(h<1)h=1;
+    if(web_page_apply_scroll(&t->page,&t->layout,&t->offset,t->zoom,h)){
+        browser_forms_position(&view);gui_widget_invalidate(&view.widget);
+    }
+}
 static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-BROWSER_CONTENT_INSET;
     if(width < 1) width = 1;
     if(!navigating(t)) {
-        int height=win->canvas.height-CONTENT-STATUS;if(height<1)height=1;
-        if(web_page_viewport_size(&t->page,t->session,width/t->zoom,height/t->zoom)>0) {
+        web_window_metrics_t m=window_metrics(t);
+        web_page_window_metrics(&t->page,&m,t->offset,t->zoom);
+        if(web_page_viewport_size(&t->page,t->session,m.inner_width,m.inner_height)>0) {
             if(view.tab==t)browser_forms_clear(&view);
             t->layout_valid=0;
         }
@@ -114,6 +131,7 @@ static void reflow(void) {
     gui_widget_set_hidden(&picture.widget,!picture.rgba); gui_widget_set_hidden(&view.widget,!!picture.rgba);
     gui_widget_invalidate(&picture.widget); gui_widget_invalidate(&view.widget);
     browser_view_set(&view,t);
+    if(!navigating(t))apply_script_scroll(t);
 }
 static void sync_buttons(void) {
     browser_tab_t *t=tab();
@@ -236,9 +254,7 @@ static void start(const char *location, int local, int index) {
     }
     browser_job_t *j=free_job();
     if(!j){status("Three tabs are already loading");return;}
-    int width=win->canvas.width-BROWSER_CONTENT_INSET;
-    if(width<1)width=1;
-    if(job_start(j,t,location,local,index,scripting,width/t->zoom)) { status("Cannot start loader"); return; }
+    if(job_start(j,t,location,local,index,scripting,window_metrics(t))) { status("Cannot start loader"); return; }
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
 }
@@ -255,8 +271,7 @@ static void start_form(web_form_request_t *form){
         job_cancel(current);gui_text_field_set_text(&address,url);status("Submitting form...");return;
     }
     browser_job_t *j=free_job();if(!j){web_form_request_free(form);status("Three tabs are already loading");return;}
-    int width=win->canvas.width-BROWSER_CONTENT_INSET;if(width<1)width=1;
-    if(job_start_request(j,t,form->url,0,-1,scripting,width/t->zoom,form)){web_form_request_free(form);status("Cannot start form request");return;}
+    if(job_start_request(j,t,form->url,0,-1,scripting,window_metrics(t),form)){web_form_request_free(form);status("Cannot start form request");return;}
     /* The worker may already have destroyed form; use the copied action. */
     gui_text_field_set_text(&address,j->location);status("Submitting form...");sync_buttons();
 }
@@ -305,8 +320,7 @@ static void finish_job(browser_job_t *j) {
         int local=j->next_local,index=j->next_index,js=j->next_scripting;
         job_clear(j);
         if(next) {
-            int width=win->canvas.width-BROWSER_CONTENT_INSET;if(width<1)width=1;
-            if(job_start_request(j,t,next,local,index,js,width/t->zoom,next_form)){web_form_request_free(next_form);snprintf(t->status,sizeof(t->status),"Cannot start loader");}
+            if(job_start_request(j,t,next,local,index,js,window_metrics(t),next_form)){web_form_request_free(next_form);snprintf(t->status,sizeof(t->status),"Cannot start loader");}
             else snprintf(t->status,sizeof(t->status),"Loading...");
             free(next);
         } else {
@@ -505,12 +519,14 @@ int main(int argc,char **argv) {
     if(!result) result=gui_app_add_window(&app,&window,&widgets,&renderer,draw,event,NULL,GUI_APP_AUTO_RESIZE);
     while(!result && !done) {
         finish();
+        if(!navigating(tab())){web_window_metrics_t m=window_metrics(tab());web_page_window_metrics(&tab()->page,&m,tab()->offset,tab()->zoom);}
         unsigned previous_errors=tab()->page.script_errors;
         if(!navigating(tab()) && web_page_tick_layout(&tab()->page,tab()->session,tab()->layout_valid?&tab()->layout:NULL,tab()->offset,tab()->zoom)>0) {
             tab()->layout_valid=0;
             snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
         }
+        if(!navigating(tab()))apply_script_scroll(tab());
         if(tab()->page.script_errors!=previous_errors) {
             page_status(tab());
             snprintf(status_text,sizeof(status_text),"%s",tab()->status);
