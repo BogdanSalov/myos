@@ -44,8 +44,7 @@ static void *load(void *arg) {
     if(rc) {
         if(!j->error[0]) snprintf(j->error, sizeof(j->error), "%s", r.error[0] ? r.error : "Read failed");
     } else if(!__atomic_load_n(&j->cancel, __ATOMIC_ACQUIRE)) {
-        int parsed=j->local?web_parse_viewport(&r,NULL,&j->cancel,j->scripting,j->viewport,&j->page):
-            web_parse_viewport_progressive(&r,j->tab->session,&j->cancel,j->scripting,j->viewport,&j->page);
+        int parsed=web_parse_window(&r,j->local?NULL:j->tab->session,&j->cancel,j->scripting,&j->window,!j->local,&j->page);
         if(parsed) snprintf(j->error, sizeof(j->error), "Unsupported document type or parse failure");
         else {
             j->effective = strdup(j->local ? j->location : r.url);
@@ -59,9 +58,9 @@ static void *load(void *arg) {
     __atomic_store_n(&j->finished, 1, __ATOMIC_RELEASE);
     return NULL;
 }
-int job_start_request(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting,int viewport,web_form_request_t *form) {
+int job_start_request(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting,web_window_metrics_t window,web_form_request_t *form) {
     if(j->active) return -1;
-    *j = (browser_job_t){.tab=tab, .local=local, .index=index,.scripting=scripting,.viewport=viewport};
+    *j = (browser_job_t){.tab=tab, .local=local, .index=index,.scripting=scripting,.window=window};
     j->started_ms=monotonic_ms();
     j->location = strdup(location);
     if(!j->location) return -1;
@@ -74,7 +73,7 @@ int job_start_request(browser_job_t *j, browser_tab_t *tab, const char *location
     if(rc) { free(j->location); j->location=NULL;j->form=NULL; return -1; }
     j->active = 1; return 0;
 }
-int job_start(browser_job_t *j,browser_tab_t *t,const char *url,int local,int index,int js,int viewport){return job_start_request(j,t,url,local,index,js,viewport,NULL);}
+int job_start(browser_job_t *j,browser_tab_t *t,const char *url,int local,int index,int js,web_window_metrics_t window){return job_start_request(j,t,url,local,index,js,window,NULL);}
 /* Only immutable copied URLs and this tab's session are accessed here.
  * The GUI may display the page and read already-published cache entries. */
 static void *load_images(void *arg) {
