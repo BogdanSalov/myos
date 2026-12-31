@@ -4,8 +4,9 @@
  * physical DMA address plus flags, not a GPU virtual address. MyOS
  * coherent allocator uses cached, physically contiguous RAM. */
 #define ROOT_FLAGS 7ULL
-/* Limit to the low canonical GPU VA half; use 4 GiB-aligned aperture. */
-#define VA_LIMIT (1ULL << 47)
+/* Prefer a low MC aperture for PSP12 and other firmware clients.
+ * This is a placement policy, not a change to the GFX9 GPUVM VA width. */
+#define VA_LIMIT (1ULL << 40)
 #define ALIGN_4G (1ULL << 32)
 
 int amd_gart_plan(uint64_t dma, uint64_t aperture, uint64_t fb_base,
@@ -22,12 +23,17 @@ int amd_gart_plan(uint64_t dma, uint64_t aperture, uint64_t fb_base,
     if(dma > AMD_GFX9_DMA_MASK || table_size - 1 > AMD_GFX9_DMA_MASK - dma)
         return -1;
     uint64_t fb_end = fb_base + fb_size;
-    uint64_t start = (VA_LIMIT - aperture) & ~(ALIGN_4G - 1);
+    uint64_t start = ALIGN_4G;
     if(start < fb_end && fb_base < start + aperture) {
-        start = ALIGN_4G;
-        if(start < fb_end && fb_base < start + aperture)
+        if(fb_end <= VA_LIMIT - ALIGN_4G)
+            start = (fb_end + ALIGN_4G - 1) & ~(ALIGN_4G - 1);
+        else if(fb_base >= aperture)
+            start = 0;
+        else
             return -1;
     }
+    if(start > VA_LIMIT - aperture || (start < fb_end && fb_base < start + aperture))
+        return -1;
     *out = (amd_gart_plan_t) { .root = dma | ROOT_FLAGS,
         .start = start, .end = start + aperture - 1, .valid = 1 };
     return 0;
