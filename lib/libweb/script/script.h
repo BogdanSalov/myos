@@ -22,7 +22,9 @@ typedef struct web_script {
     uint64_t deadline;
     char *base;
     JSValue pump,dispatch;
-    unsigned requests,computed_queries;
+    unsigned requests,computed_queries,callback_errors;
+    char last_error[160];
+    unsigned log_count;
     int viewport;
     web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
@@ -34,6 +36,8 @@ typedef struct web_script {
 web_script_t *web_script_create(lxb_html_document_t *,const char *base);
 void web_script_destroy(web_script_t *);
 int web_script_eval(web_script_t *,const char *,size_t,const int *);
+int web_script_eval_named(web_script_t *,const char *,size_t,const int *,const char *);
+void web_script_report(web_script_t *,const char *,const char *,size_t);
 unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);

@@ -11,6 +11,7 @@ on:
       - fix/aml-firmware-compat
       - kernel/iommu
       - web/layout-sizing-alignment
+      - work
   workflow_dispatch:
 
 permissions:

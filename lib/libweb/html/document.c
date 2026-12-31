@@ -497,6 +497,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
             web_session_prefetch(session,req,count,cancel);
         }
         for(size_t i=0;i<count;i++) free((void *)req[i].url);
+        if(scripted && (csp || visited>=16384))d->script_blocked=csp?1:2;
         if(scripted && !csp && visited<16384 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
             d->script=web_script_create(doc,d->base);
             if(d->script) {
@@ -505,9 +506,10 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
                 web_script_dispatch(d->script,lxb_dom_interface_node(doc),"DOMContentLoaded");
                 web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
+                out->script_errors+=d->script->callback_errors;
                 d->rendered_mutations=d->script->mutations;
             }
-            else out->script_errors=1;
+            else {out->script_errors=1;d->script_blocked=3;}
         }
         render_html(&p,doc,normal);
     } else return -1;
@@ -560,10 +562,21 @@ int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_
     return redraw(page,session,cancel,0)?-1:rc;
 }
 int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script; }
+const char *web_page_script_diagnostic(const web_page_t *page) {
+    if(!page || !page->document)return NULL;
+    const web_document_t *d=page->document;
+    if(d->script_blocked==1)return "JS blocked: unsupported CSP";
+    if(d->script_blocked==2)return "JS blocked: document budget";
+    if(d->script_blocked==3)return "JS runtime initialization failed";
+    if(d->script && d->script->last_error[0])return d->script->last_error;
+    return NULL;
+}
 int web_page_tick(web_page_t *page,web_session_t *session) {
     if(!web_page_has_script(page)) return 0;
     web_document_t *d=page->document;
+    unsigned previous=d->script->callback_errors;
     if(web_script_pump(d->script)) page->script_errors++;
+    page->script_errors+=d->script->callback_errors-previous;
     if(d->rendered_mutations==d->script->mutations) return 0;
     return redraw(page,session,NULL,1)?-1:1;
 }

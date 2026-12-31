@@ -127,6 +127,8 @@ int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
 int web_page_tick(web_page_t *,web_session_t *);
 int web_page_has_script(const web_page_t *);
+/* Borrowed last diagnostic, or NULL. */
+const char *web_page_script_diagnostic(const web_page_t *);
 /* Dispatch a click, returning 1 when the default action was prevented. */
 int web_page_click(web_page_t *,size_t block);
 int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);

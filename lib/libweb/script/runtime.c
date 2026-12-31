@@ -2,6 +2,7 @@
 #include "script.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 uint64_t web_script_now(void) {
     struct timespec ts;
@@ -13,13 +14,26 @@ static int interrupt(JSRuntime *rt,void *opaque) {
     web_script_t *s=opaque;
     return (s->cancel && __atomic_load_n(s->cancel,__ATOMIC_ACQUIRE)) || web_script_now()>=s->deadline;
 }
+void web_script_report(web_script_t *s,const char *level,const char *message,size_t length) {
+    if(!s || !message)return;
+    char clean[160];size_t n=length<sizeof(clean)-1?length:sizeof(clean)-1;
+    for(size_t i=0;i<n;i++){unsigned char c=(unsigned char)message[i];clean[i]=(c<32||c==127)?' ':c;}
+    clean[n]=0;
+    if(!strcmp(level,"error"))snprintf(s->last_error,sizeof(s->last_error),"%s",clean);
+    if(s->log_count<128){s->log_count++;fprintf(stderr,"[browser JS %s] %s\n",level,clean);}
+}
 static void clear_exception(JSContext *ctx) {
-    JSValue e=JS_GetException(ctx); JS_FreeValue(ctx,e);
+    JSValue e=JS_GetException(ctx);
+    size_t len=0;const char *message=JS_ToCStringLen(ctx,&len,e);
+    if(message){web_script_report(JS_GetContextOpaque(ctx),"error",message,len);JS_FreeCString(ctx,message);}
+    else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);
+        web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
+    JS_FreeValue(ctx,e);
 }
 web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
     web_script_t *s=calloc(1,sizeof(*s));
     if(!s) return NULL;
-    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED;
+    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->viewport=1024;
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
     s->dom=dom; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
@@ -47,7 +61,7 @@ void web_script_destroy(web_script_t *s) {
     if(s->rt) JS_FreeRuntime(s->rt);
     free(s->base); free(s);
 }
-int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cancel) {
+int web_script_eval_named(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name) {
     if(!s || !source || n>WEB_RESOURCE_BODY_MAX) return -1;
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return -1;
     uint64_t start=web_script_now();
@@ -57,7 +71,7 @@ int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cance
     memcpy(input,source,n); input[n]=0;
     JS_UpdateStackTop(s->rt);
     s->deadline=start+200; s->cancel=cancel;
-    JSValue v=JS_Eval(s->ctx,input,n,"document-script.js",JS_EVAL_TYPE_GLOBAL);
+    JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",JS_EVAL_TYPE_GLOBAL);
     free(input);
     int failed=JS_IsException(v);
     if(failed) clear_exception(s->ctx);
@@ -73,6 +87,10 @@ int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cance
     }
     s->cancel=NULL;
     return failed?-1:0;
+}
+
+int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cancel) {
+    return web_script_eval_named(s,source,n,cancel,NULL);
 }
 
 /* Every task gets the same execution budget as evaluation. No network I/O

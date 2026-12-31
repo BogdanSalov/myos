@@ -235,6 +235,8 @@ static void finish(void) {
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
         if(job.local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
         else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; %u resource / %u script failures",job.status,t->page.truncated?" (truncated)":"",t->page.resources_failed,t->page.script_errors);
+        const char *diagnostic=web_page_script_diagnostic(&t->page);
+        if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
     }
     job_clear(&job);
     gui_widget_invalidate(&tabs.widget); show_tab();
@@ -351,9 +353,14 @@ int main(int argc,char **argv) {
     if(!result) result=gui_app_add_window(&app,&window,&widgets,&renderer,draw,event,NULL,GUI_APP_AUTO_RESIZE);
     while(!result && !done) {
         finish();
+        unsigned previous_errors=tab()->page.script_errors;
         if(!job.active && web_page_tick(&tab()->page,tab()->session)>0) {
             snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
+        }
+        if(tab()->page.script_errors!=previous_errors) {
+            const char *diagnostic=web_page_script_diagnostic(&tab()->page);
+            if(diagnostic)status(diagnostic);
         }
         if(last_width!=win->canvas.width) reflow(); else browser_view_scroll(&view,0);
         if(gui_app_step(&app,NULL,0,(job.active || web_page_has_script(&tab()->page))?50:-1)<0) result=-1;

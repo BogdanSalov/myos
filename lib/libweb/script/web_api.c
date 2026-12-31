@@ -5,6 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+static JSValue report(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<2)return JS_UNDEFINED;
+    int32_t kind=0;if(JS_ToInt32(ctx,&kind,argv[0]))return JS_EXCEPTION;
+    size_t len=0;const char *message=JS_ToCStringLen(ctx,&len,argv[1]);
+    if(!message)return JS_EXCEPTION;
+    web_script_t *s=JS_GetContextOpaque(ctx);
+    web_script_report(s,kind==2||kind==3?"error":kind==1?"warn":"log",message,len);
+    if(kind==3)s->callback_errors++;
+    JS_FreeCString(ctx,message);return JS_UNDEFINED;
+}
 static JSValue now(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;(void)argc;(void)argv;
     return JS_NewFloat64(ctx,(double)web_script_now());
@@ -66,8 +77,9 @@ void web_api_destroy(web_script_t *s) {
     JS_FreeValue(s->ctx,s->pump);JS_FreeValue(s->ctx,s->dispatch);
 }
 static const char bootstrap[] =
-"(function(now,request,base){\n"
+"(function(now,request,base,report){\n"
 "\"use strict\";\n"
+"const describe=v=>{try{return String(v);}catch(_){return \"[unprintable]\";}};\nconst log=(kind,args)=>report(kind,args.map(describe).join(\" \").slice(0,512));\nconst reportError=e=>log(3,[e]);\nglobalThis.console=Object.freeze({log:(...a)=>log(0,a),info:(...a)=>log(0,a),debug:(...a)=>log(0,a),warn:(...a)=>log(1,a),error:(...a)=>log(2,a)});\n"
 "const listeners=new WeakMap(), timers=new Map(); let next=1, ready=\"loading\";\n"
 "class Event {\n"
 " constructor(type,options={}){ this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this._stop=false; }\n"
@@ -76,8 +88,8 @@ static const char bootstrap[] =
 "}\n"
 "function add(type,fn,opt){if(typeof fn!==\"function\")return; type=String(type); let m=listeners.get(this); if(!m){m=new Map();listeners.set(this,m);} let a=m.get(type);if(!a){if(m.size>=32)return;a=[];m.set(type,a);} if(a.length<32&&!a.some(x=>x.fn===fn))a.push({fn,once:!!(opt&&opt.once)});}\n"
 "function remove(type,fn){const a=listeners.get(this)?.get(String(type));if(a){const i=a.findIndex(x=>x.fn===fn);if(i>=0)a.splice(i,1);}}\n"
-"function dispatch(e){if(!(e instanceof Event))throw TypeError(\"Event required\");e.target=this;let cur=this;for(let i=0;cur&&i<64;i++){e.currentTarget=cur;const a=listeners.get(cur)?.get(e.type);if(a)for(const x of a.slice()){if(!a.includes(x))continue;if(x.once)remove.call(cur,e.type,x.fn);try{x.fn.call(cur,e);}catch(_){}}\n"
-" const handler=cur[\"on\"+e.type];if(typeof handler===\"function\")try{if(handler.call(cur,e)===false)e.preventDefault();}catch(_){}\n"
+"function dispatch(e){if(!(e instanceof Event))throw TypeError(\"Event required\");e.target=this;let cur=this;for(let i=0;cur&&i<64;i++){e.currentTarget=cur;const a=listeners.get(cur)?.get(e.type);if(a)for(const x of a.slice()){if(!a.includes(x))continue;if(x.once)remove.call(cur,e.type,x.fn);try{x.fn.call(cur,e);}catch(e){reportError(e);}}\n"
+" const handler=cur[\"on\"+e.type];if(typeof handler===\"function\")try{if(handler.call(cur,e)===false)e.preventDefault();}catch(e){reportError(e);}\n"
 " if(e._stop||!e.bubbles)break;cur=cur===document?globalThis:cur.parentNode;}\n"
 " e.currentTarget=null;return !e.defaultPrevented;}\n"
 "const proto=Object.getPrototypeOf(document);\n"
@@ -113,7 +125,8 @@ static const char bootstrap[] =
 "globalThis.CSS=Object.freeze({supports(name,value){if(arguments.length===1){const m=/^\\s*\\(\\s*([-\\w]+)\\s*:\\s*(.*?)\\s*\\)\\s*$/.exec(String(name));return !!m&&cssSupports(m[1].toLowerCase(),m[2]);}return cssSupports(String(name).toLowerCase(),String(value));},escape(v){const s=String(v);let out=\"\";for(let i=0;i<s.length;i++){const n=s.charCodeAt(i),c=s[i];if(!n)out+=\"\\uFFFD\";else if(n<32||n===127||(i===0&&n>=48&&n<=57)||(i===1&&s[0]===\"-\"&&n>=48&&n<=57))out+=\"\\\\\"+n.toString(16)+\" \";else if(i===0&&s.length===1&&c===\"-\")out+=\"\\\\-\";else if(n>=128||c===\"-\"||c===\"_\"||/[a-zA-Z0-9]/.test(c))out+=c;else out+=\"\\\\\"+c;}return out;}});\n"
 "globalThis.getComputedStyle=(el,pseudo=null)=>{if(pseudo)throw TypeError(\"pseudo-element styles not supported\");const values=computed(el);const obj={getPropertyValue(k){return values[String(k).toLowerCase()]||\"\";},getPropertyPriority(){return \"\";},get length(){return Object.keys(values).length;},item(i){return Object.keys(values)[Number(i)]||\"\";}};return new Proxy(obj,{get(t,k,r){return Reflect.has(t,k)||typeof k!==\"string\"?Reflect.get(t,k,r):t.getPropertyValue(kebab(k));},has(t,k){return Reflect.has(t,k)||(typeof k===\"string\"&&kebab(k) in values);},set(){return false;}});};\n"
 "Object.defineProperty(globalThis,\"innerWidth\",{get:viewport});\n"
-"globalThis.matchMedia=query=>{const media=String(query);return {media,get matches(){return cssMedia(media);}};};\n"
+"const mediaQueries=new Set();\nglobalThis.matchMedia=query=>{const media=String(query);const m={media,get matches(){return cssMedia(media);},_last:cssMedia(media),onchange:null,addEventListener(type,fn,opt){add.call(this,type,fn,opt);if(mediaQueries.size<128)mediaQueries.add(this);},removeEventListener:remove,dispatchEvent:dispatch,addListener(fn){this.addEventListener(\"change\",fn);},removeListener(fn){this.removeEventListener(\"change\",fn);}};if(mediaQueries.size<128)mediaQueries.add(m);return m;};\nfunction mediaPump(){for(const m of mediaQueries){const current=m.matches;if(current===m._last)continue;m._last=current;const e=new Event(\"change\");e.matches=current;e.media=m.media;dispatch.call(m,e);}}\n"
+
 "class CustomEvent extends Event {constructor(type,options={}){super(type,options);this.detail=options.detail===undefined?null:options.detail;}}\n"
 "globalThis.CustomEvent=CustomEvent;\n"
 "Object.assign(globalThis,{Event,addEventListener:add,removeEventListener:remove,dispatchEvent:dispatch});\n"
@@ -134,18 +147,18 @@ static const char bootstrap[] =
 " send(body=null){if(this.readyState!==1||body!==null)throw TypeError(\"invalid send\");const seq=++this._seq;this.readyState=2;this._event(\"readystatechange\");fetch(this._url).then(async r=>{const t=await r.text();if(seq!==this._seq)return;this.status=r.status;this.response=this.responseText=t;this.readyState=4;this._event(\"readystatechange\");this._event(\"load\");this._event(\"loadend\");},()=>{if(seq!==this._seq)return;this.readyState=4;this._event(\"readystatechange\");this._event(\"error\");this._event(\"loadend\");});}\n"
 " abort(){this._seq++;this.readyState=0;this.status=0;this._event(\"abort\");this._event(\"loadend\");}}\n"
 " globalThis.XMLHttpRequest=XMLHttpRequest;\n"
-" return {pump(){const t=now();let n=0;for(const [id,v] of Array.from(timers)){if(n>=8)break;if(!timers.has(id)||v.due>t)continue;n++;if(v.repeat)v.due=t+v.ms;else timers.delete(id);try{v.fn.apply(globalThis,v.raf?[t-epoch]:v.args);}catch(_){}}},\n"
+" return {pump(){mediaPump();const t=now();let n=0;for(const [id,v] of Array.from(timers)){if(n>=8)break;if(!timers.has(id)||v.due>t)continue;n++;if(v.repeat)v.due=t+v.ms;else timers.delete(id);try{v.fn.apply(globalThis,v.raf?[t-epoch]:v.args);}catch(e){reportError(e);}}},\n"
 " dispatch(target,type){if(type===\"DOMContentLoaded\"){ready=\"interactive\";return dispatch.call(document,new Event(type,{bubbles:true}));}if(type===\"load\"){ready=\"complete\";return dispatch.call(globalThis,new Event(type));}return dispatch.call(target,new Event(type,{bubbles:true,cancelable:true}));}};\n"
 "})\n";
 int web_api_install(web_script_t *s) {
     JSContext *ctx=s->ctx;
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
-    JSValue args[3]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:"")};
+    JSValue args[4]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2)};
     int valid=1;
-    for(unsigned i=0;i<3;i++) if(JS_IsException(args[i])) valid=0;
-    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,3,args):JS_EXCEPTION;
-    JS_FreeValue(ctx,f);for(unsigned i=0;i<3;i++)JS_FreeValue(ctx,args[i]);
+    for(unsigned i=0;i<4;i++) if(JS_IsException(args[i])) valid=0;
+    JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,4,args):JS_EXCEPTION;
+    JS_FreeValue(ctx,f);for(unsigned i=0;i<4;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
     return JS_IsFunction(ctx,s->pump)&&JS_IsFunction(ctx,s->dispatch)?0:-1;
