@@ -109,7 +109,7 @@ static const char bootstrap[] =
 "\"use strict\";\n"
 "const describe=v=>{try{return String(v);}catch(_){return \"[unprintable]\";}};\n"
 "const log=(kind,args)=>report(kind,args.map(describe).join(\" \").slice(0,512));\n"
-"const reportError=e=>log(3,[e]);\n"
+"const reportError=e=>{let trace;try{trace=e?.stack;}catch(_){}log(3,[e,typeof trace===\"string\"?trace:\"\"]);};\n"
 "globalThis.console=Object.freeze({log:(...a)=>log(0,a),info:(...a)=>log(0,a),debug:(...a)=>log(0,a),warn:(...a)=>log(1,a),error:(...a)=>log(2,a)});\n"
 "const listeners=new WeakMap(), timers=new Map(); let next=1, ready=\"loading\";\n"
 "const eventState=new WeakMap(), signalState=new WeakMap();\n"

@@ -20,6 +20,15 @@ static int script_kind(lxb_dom_node_t *n) {
     return !t || !len || (len==15 && !strncasecmp(t,"text/javascript",15)) ||
            (len==22 && !strncasecmp(t,"application/javascript",22));
 }
+/* Non-CORS classic scripts may load from HTTPS CDNs. Modules and
+ * cross-origin integrity/crossorigin attributes require CORS, not yet implemented. */
+static int script_origin(lxb_dom_node_t *n,const char *base,const char *url,int kind){
+    if(web_same_origin(base,url))return 1;
+    lxb_dom_element_t *el=lxb_dom_interface_element(n);
+    return kind==1&&web_resource_allowed(base,url,WEB_RESOURCE_SCRIPT,1)&&
+        !lxb_dom_element_has_attribute(el,(const lxb_char_t *)"crossorigin",11)&&
+        !lxb_dom_element_has_attribute(el,(const lxb_char_t *)"integrity",9);
+}
 /* Shared eligibility rules keep the HTML prefetch pass from downloading
  * scripts that the execution pass would reject. Caller owns the URL. */
 char *web_script_resource_url(lxb_dom_node_t *n,const char *base,const web_csp_t *csp) {
@@ -33,7 +42,7 @@ char *web_script_resource_url(lxb_dom_node_t *n,const char *base,const web_csp_t
     char *raw=strndup(src,len),*url=raw?web_url(base,raw):NULL;
     free(raw);
     size_t nl=0,il=0;const char *nonce=attr(n,"nonce",&nl),*integrity=attr(n,"integrity",&il);
-    if(url && (!web_same_origin(base,url)||!web_csp_allow_script_url(csp,base,url,nonce,nl,integrity,il,0))){free(url);return NULL;}
+    if(url && (!script_origin(n,base,url,kind)||!web_csp_allow_script_url(csp,base,url,nonce,nl,integrity,il,0))){free(url);return NULL;}
     return url;
 }
 static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsigned *count,
@@ -60,7 +69,12 @@ static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsi
                 size_t il=0;const char *raw=attr(n,"integrity",&il);char *integrity=NULL;
                 if(raw && (!il || il>2048 || memchr(raw,0,il) || !(integrity=strndup(raw,il)))){free(url);(*errors)++;continue;}
                 items[(*count)++]=(script_item_t){.url=url,.integrity=integrity,.phase=phase,.module=module,.node=n};
-            }else{(*errors)++;web_script_report(state,"error","Script URL blocked by CSP or origin policy",42);}
+            }else{
+                (*errors)++;
+                size_t len=0;const char *raw=attr(n,"src",&len);
+                char message[160];snprintf(message,sizeof(message),"Script blocked by CSP/origin: %.*s",(int)(len>110?110:len),raw?raw:"");
+                web_script_report(state,"error",message,strlen(message));
+            }
             continue;
         }
         size_t size=0;
@@ -108,7 +122,10 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
                 else errors+=web_script_eval_module(s,items[i].source,items[i].length,cancel,name)!=0;
             } else {
                 s->current_script=items[i].node;
-                errors+=web_script_eval(s,items[i].source,items[i].length,cancel)!=0;
+                char name[WEB_URL_MAX+1];
+                int len=base?snprintf(name,sizeof(name),"%.*s#inline-script-%u",(int)strcspn(base,"#"),base,i):snprintf(name,sizeof(name),"inline-script-%u.js",i);
+                if(len<0||(size_t)len>=sizeof(name))errors++;
+                else errors+=web_script_eval_named(s,items[i].source,items[i].length,cancel,name)!=0;
                 s->current_script=NULL;
             }
         }
@@ -166,7 +183,7 @@ void web_dynamic_scan(web_script_t *s){
             if(sl&&sl<=WEB_URL_MAX&&!memchr(src,0,sl))raw=strndup(src,sl);
             d->url=raw&&s->base?web_url(s->base,raw):NULL;free(raw);
             size_t il=0;const char *integrity=attr(n,"integrity",&il);
-            if(!d->url||!web_same_origin(s->base,d->url)||
+            if(!d->url||!script_origin(n,s->base,d->url,kind)||
                !web_csp_allow_script_url(s->csp,s->base,d->url,nonce,nl,integrity,il,1)){
                 dynamic_error(s,d,"Dynamic script blocked by CSP or origin policy");continue;
             }
@@ -191,7 +208,7 @@ void web_dynamic_scan(web_script_t *s){
 }
 static void *dynamic_download(void *arg){
     web_dynamic_script_t *d=arg;
-    d->ok=!web_fetch_resource(d->base,d->url,&d->cancel,&d->response);
+    d->ok=!web_fetch_classic_resource(d->base,d->url,&d->cancel,&d->response);
     __atomic_store_n(&d->done,1,__ATOMIC_RELEASE);return NULL;
 }
 static int js_mime(const char *mime){

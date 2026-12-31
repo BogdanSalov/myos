@@ -53,6 +53,8 @@ web_session_t *web_session_create(void);
 void web_session_destroy(web_session_t *);
 int web_session_fetch(web_session_t *,const char *url,const int *cancel,web_response_t *);
 void web_session_begin_document(web_session_t *,const char *base,int passive_cross_origin);
+/* Credential-free HTTPS subresources may cross origins when enabled.
+ * Script/style element authorization, CSP and CORS constraints are enforced by callers. */
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t,int passive_cross_origin);
 void web_session_prefetch(web_session_t *,const web_resource_request_t *,size_t,const int *cancel);
 int web_session_resource(web_session_t *,const char *base,const char *url,web_resource_kind_t,const int *cancel,web_response_t *);

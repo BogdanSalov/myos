@@ -116,9 +116,9 @@ static int session_csp(web_session_t *s,const char *url,web_resource_kind_t kind
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t kind,int passive) {
     if(kind!=WEB_RESOURCE_STYLE && kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_SCRIPT) return 0;
     if(web_same_origin(base,url)) return 1;
-    /* CSS is parsed as a passive resource, never executed as JavaScript.
-     * No cookies are attached to another origin and document CSP still applies. */
-    if((kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_STYLE) || !passive || !base || !url ||
+    /* Cross-origin HTTPS resources are credential-free. Script callers
+     * independently enforce CSP, classic-only and CORS/SRI restrictions. */
+    if(!passive || !base || !url ||
        strncasecmp(base,"https://",8) || strncasecmp(url,"https://",8)) return 0;
     char *b=web_url(NULL,base),*u=web_url(NULL,url);
     int ok=b && u; free(b); free(u); return ok;

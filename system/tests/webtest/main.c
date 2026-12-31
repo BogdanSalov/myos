@@ -149,7 +149,10 @@ static int dynamic_dom(void) {
     web_page_free(&page);
     CHECK(web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
     CHECK(!web_resource_allowed("https://example.com","http://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
-    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(web_resource_allowed("https://example.com","https://cdn.example/site.css",WEB_RESOURCE_STYLE,1));
+    CHECK(!web_resource_allowed("https://example.com","http://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,0));
     CHECK(!web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,0));
     return 0;
 }

@@ -56,6 +56,17 @@ static char *url_attr(parser_t *p,lxb_dom_node_t *n,const char *name) {
     char *s=strndup(raw,len),*url=s?web_url(p->base,s):NULL;
     free(s); return url;
 }
+/* Cross-origin CSS with integrity/crossorigin requires CORS. Do not
+ * prefetch it before that check, and always verify same-origin SRI. */
+static char *stylesheet_url(parser_t *p,lxb_dom_node_t *n){
+    char *url=url_attr(p,n,"href");
+    if(url&&!web_same_origin(p->base,url)){
+        lxb_dom_element_t *el=lxb_dom_interface_element(n);
+        if(lxb_dom_element_has_attribute(el,(const lxb_char_t *)"integrity",9)||
+           lxb_dom_element_has_attribute(el,(const lxb_char_t *)"crossorigin",11)){free(url);return NULL;}
+    }
+    return url;
+}
 static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_response_t *r) {
     memset(r,0,sizeof(*r));
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
@@ -126,7 +137,7 @@ static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d
             if(rel && len==10 && !strncasecmp(rel,"stylesheet",10)) {
                 const char *media=attr(n,"media",&len);
                 if(!len || web_css_media(media,len,d->viewport))
-                    discovered(d->styles,&d->ns,PREFETCH_STYLES,url_attr(p,n,"href"),WEB_RESOURCE_STYLE);
+                    discovered(d->styles,&d->ns,PREFETCH_STYLES,stylesheet_url(p,n),WEB_RESOURCE_STYLE);
             }
         }
         if(n->first_child)discover(p,n->first_child,depth+1,d);
@@ -171,10 +182,14 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
             const char *rel=attr(n,"rel",&len);
             if(rel && len==10 && !strncasecmp(rel,"stylesheet",10) &&
                p->requests<4) {
-                char *url=url_attr(p,n,"href");
+                char *url=stylesheet_url(p,n);
                 web_response_t r;
                 if(!resource(p,url,WEB_RESOURCE_STYLE,&r)) {
-                    if(mime(r.mime,"text/css")) web_cascade_add(&p->cascade,r.body,r.size);
+                    size_t il=0;const char *integrity=attr(n,"integrity",&il);
+                    char *copy=integrity&&il&&il<=2048&&!memchr(integrity,0,il)?strndup(integrity,il):NULL;
+                    int valid=!integrity||(copy&&web_sri_verify(copy,r.body,r.size));
+                    free(copy);
+                    if(valid&&mime(r.mime,"text/css")) web_cascade_add(&p->cascade,r.body,r.size);
                     else p->page->resources_failed++;
                     web_response_free(&r);
                 }

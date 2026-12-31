@@ -179,3 +179,14 @@ int web_fetch_resource(const char *base,const char *url,const int *cancel,web_re
     }
     return 0;
 }
+
+/* Classic script transport does not expose the response to page JS.
+ * Cross-origin credentials and redirects are intentionally unsupported. */
+int web_fetch_classic_resource(const char *base,const char *url,const int *cancel,web_response_t *out){
+    if(!out)return -1;
+    memset(out,0,sizeof(*out));
+    if(!web_resource_allowed(base,url,WEB_RESOURCE_SCRIPT,1))return -1;
+    if(web_fetch_internal(url,cancel,out,1,0,NULL,WEB_RESOURCE_BODY_MAX))return -1;
+    if(out->status<200||out->status>=300||!web_same_origin(url,out->url)){web_response_free(out);return -1;}
+    return 0;
+}
