@@ -126,6 +126,13 @@ static void style_slot(slot_t *s,const web_form_info_t *i,const web_block_t *b,i
     else{s->u.button.skin=skin;s->u.button.background=b->background==WEB_TRANSPARENT?0xe9edf3:bg;s->u.button.foreground=b->color;s->u.button.disabled=i->disabled||(s->kind!=WEB_FORM_SUBMIT&&s->kind!=WEB_FORM_BUTTON&&s->kind!=WEB_FORM_RESET);}
     gui_widget_invalidate(s->widget);
 }
+/* A JS-assigned value can exceed maxlength, but the edit buffer must
+ * still display it in full. The model enforces maxlength for user edits. */
+static size_t field_capacity(const web_form_info_t *info){
+    size_t need=strlen(info->value)+1;
+    size_t cap=info->capacity>need?info->capacity:need;
+    return cap>WEB_FORM_VALUE_MAX+1?WEB_FORM_VALUE_MAX+1:cap;
+}
 static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block_t *b) {
     slot_t *s=calloc(1,sizeof(*s));if(!s)return NULL;
     s->view=v;s->id=i->id;s->kind=widget_kind(i);
@@ -133,7 +140,7 @@ static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block
     snprintf(s->label,sizeof(s->label),"%s",i->kind==WEB_FORM_PASSWORD?"********":i->kind==WEB_FORM_TEXT?i->value:i->label);
     snprintf(s->placeholder,sizeof(s->placeholder),"%s",i->placeholder);
     if(text_kind(s->kind)){
-        gui_text_field_init(&s->u.field,(gui_rect_t){0},s->text,i->capacity,(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|(i->readonly?GUI_TEXT_FIELD_READONLY:0));
+        gui_text_field_init(&s->u.field,(gui_rect_t){0},s->text,field_capacity(i),(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|(i->readonly?GUI_TEXT_FIELD_READONLY:0));
         s->u.field.placeholder=s->placeholder;s->u.field.data=s;
         s->u.field.changed=changed;s->u.field.activate=submit;
         s->u.field.background=b->background==WEB_TRANSPARENT?0xffffff:b->background;
@@ -184,6 +191,7 @@ void browser_forms_sync(browser_view_t *v) {
             for(unsigned n=0;n<i.option_count;n++){snprintf(s->option_text[n],sizeof(s->option_text[n]),"%s",i.options[n]);s->option_labels[n]=s->option_text[n];}
         }
         if(text_kind(s->kind)){
+            s->u.field.capacity=field_capacity(&i);
             s->u.field.flags=(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|((i.readonly||i.disabled)?GUI_TEXT_FIELD_READONLY:0);
         }
         if(text_kind(s->kind)&&strcmp(s->text,i.value)){s->restoring=1;gui_text_field_set_text(&s->u.field,i.value);s->restoring=0;}
