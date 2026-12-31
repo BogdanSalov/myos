@@ -10,6 +10,7 @@ typedef struct {
     uint16_t association_id;
     uint16_t status_code;
     uint8_t has_rsn;
+    uint8_t qos;
 } mt7921e_assoc_response_t;
 int mt7921e_auth_build_request(void *frame, size_t capacity,
                                const uint8_t destination[6],
@@ -24,6 +25,14 @@ int mt7921e_assoc_build_request(void *frame, size_t capacity,
                                 const void *ssid, size_t ssid_length,
                                 const uint8_t *rates, size_t rates_length,
                                 uint16_t capability, uint16_t listen_interval);
+int mt7921e_assoc_build_request_qos(void *frame, size_t capacity,
+                                const uint8_t destination[6],
+                                const uint8_t source[6],
+                                const uint8_t bssid[6], uint16_t sequence_number,
+                                const void *ssid, size_t ssid_length,
+                                const uint8_t *rates, size_t rates_length,
+                                uint16_t capability, uint16_t listen_interval,
+                                uint8_t qos);
 int mt7921e_probe_build_request(void *frame, size_t capacity,
                                 const uint8_t source[6],
                                 const uint8_t bssid[6],
