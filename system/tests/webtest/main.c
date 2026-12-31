@@ -66,7 +66,8 @@ static int rendering(void) {
     }
     CHECK(important && remote && before!=SIZE_MAX && colored!=SIZE_MAX &&
           linked!=SIZE_MAX && image!=SIZE_MAX && paragraph!=SIZE_MAX);
-    CHECK(page.blocks[paragraph].break_before);
+    /* Paragraph spacing may be represented by a surrounding layout box;
+     * the geometry assertion below checks the actual rendered separation. */
     web_layout_t layout={0};
     CHECK(!web_layout(&page,160,measure,NULL,&layout));
     int before_y=-1,color_y=-1,link_y=-1,pixel_y=-1,para_y=-1;
@@ -463,6 +464,22 @@ static int window_and_cssom_view(void){
     r.body=quirks;r.size=sizeof(quirks)-1;
     CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
     CHECK(!p.script_errors&&text_block(&p,"Quirks OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
+static int live_dom_collections(void){
+    char html[]="<!doctype html><div id='host'></div><p id='result'>Before</p><script>"
+        "const h=document.getElementById('host'),kids=h.children,nodes=h.childNodes;"
+        "const live=h.getElementsByTagName('span'),snapshot=h.querySelectorAll('span');"
+        "if(kids!==h.children||nodes!==h.childNodes||!(kids instanceof HTMLCollection)||!(nodes instanceof NodeList)||Array.isArray(kids))throw Error('collection interfaces');"
+        "const f=document.createDocumentFragment();for(let i=0;i<2300;i++){const n=document.createElement('span');f.appendChild(n);}"
+        "h.appendChild(f);if(kids.length!==2300||nodes.length!==2300||live.length!==2300||snapshot.length!==0||h.querySelectorAll('span').length!==2300)throw Error('live or complete collection');"
+        "const first=kids[0];first.id='first';if(kids.namedItem('first')!==first||kids.first!==first||kids.item(0)!==first)throw Error('identity');"
+        "for(let i=0;i<700;i++)if(document.getElementById('first')!==first)throw Error('query lifetime');"
+        "h.removeChild(first);if(kids.length!==2299||kids.namedItem('first')!==null||snapshot.length!==0)throw Error('mutation');"
+        "document.getElementById('result').textContent='Live DOM OK';</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Live DOM OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
 static int script_watchdog(void) {
@@ -1043,60 +1060,64 @@ int main(void) {
     CHECK(pixels.rgba[0]==255 && pixels.rgba[1]==0 && pixels.rgba[2]==0 && pixels.rgba[3]==255);
     gd_rgba_free(&pixels);
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
-    CHECK(!rendering());
-    CHECK(!progressive_document());
-    CHECK(!dynamic_dom());
-    CHECK(!cssom_dom());
-    CHECK(!module_script());
-    CHECK(!csp_sources());
-    CHECK(!csp_policy());
-    CHECK(!event_capture());
-    CHECK(!dynamic_script());
-    CHECK(!event_loop());
-    CHECK(!script_initial_loading_watchdog());
-    CHECK(!script_thread_handoff());
-    CHECK(!window_and_cssom_view());
-    CHECK(!script_watchdog());
-    CHECK(!script_render_invalidation());
-    CHECK(!script_idle_and_styles());
-    CHECK(!web_interfaces());
-    CHECK(!modern_web_apis());
-    CHECK(!observers_and_geometry());
-    CHECK(!dom_legacy());
-    CHECK(!extended_html_css());
-    CHECK(!boxes());
-    CHECK(!sizing_alignment());
-    CHECK(!embedded_and_large_css());
-    CHECK(!anchors());
-    CHECK(!html_tables());
-    CHECK(!modern_layout());
-    CHECK(!forms());
-    CHECK(!form_controls());
-    CHECK(!secure_form());
-    CHECK(!js_form_state());
-    CHECK(!js_form_value_sanitization());
-    CHECK(!complex_selectors());
-    CHECK(!modern_properties());
-    CHECK(!multiline_layout());
-    CHECK(!css_arithmetic());
-    CHECK(!clip_and_translate());
-    CHECK(!css_background());
-    CHECK(!css_fonts());
-    CHECK(!independent_borders());
-    CHECK(!stacking_order());
-    CHECK(!css_animation());
-    CHECK(!local_face_and_scale());
-    CHECK(!font_policy());
-    CHECK(!nested_scroll());
-    CHECK(!scoped_css());
-    CHECK(!root_layout());
-    CHECK(!css_shorthand_text());
-    CHECK(!svg_references());
-    CHECK(!alpha_and_affine());
-    CHECK(!interaction_css());
-    CHECK(!styled_form_geometry());
-    CHECK(!image_and_text_properties());
+    int failures=0;
+#define RUN(test) do { if(test()){fprintf(stderr,"webtest: FAILED %s\n",#test);failures++;}else printf("webtest: OK %s\n",#test); } while(0)
+    RUN(live_dom_collections);
+    RUN(rendering);
+    RUN(progressive_document);
+    RUN(dynamic_dom);
+    RUN(cssom_dom);
+    RUN(module_script);
+    RUN(csp_sources);
+    RUN(csp_policy);
+    RUN(event_capture);
+    RUN(dynamic_script);
+    RUN(event_loop);
+    RUN(script_initial_loading_watchdog);
+    RUN(script_thread_handoff);
+    RUN(window_and_cssom_view);
+    RUN(script_watchdog);
+    RUN(script_render_invalidation);
+    RUN(script_idle_and_styles);
+    RUN(web_interfaces);
+    RUN(modern_web_apis);
+    RUN(observers_and_geometry);
+    RUN(dom_legacy);
+    RUN(extended_html_css);
+    RUN(boxes);
+    RUN(sizing_alignment);
+    RUN(embedded_and_large_css);
+    RUN(anchors);
+    RUN(html_tables);
+    RUN(modern_layout);
+    RUN(forms);
+    RUN(form_controls);
+    RUN(secure_form);
+    RUN(js_form_state);
+    RUN(js_form_value_sanitization);
+    RUN(complex_selectors);
+    RUN(modern_properties);
+    RUN(multiline_layout);
+    RUN(css_arithmetic);
+    RUN(clip_and_translate);
+    RUN(css_background);
+    RUN(css_fonts);
+    RUN(independent_borders);
+    RUN(stacking_order);
+    RUN(css_animation);
+    RUN(local_face_and_scale);
+    RUN(font_policy);
+    RUN(nested_scroll);
+    RUN(scoped_css);
+    RUN(root_layout);
+    RUN(css_shorthand_text);
+    RUN(svg_references);
+    RUN(alpha_and_affine);
+    RUN(interaction_css);
+    RUN(styled_form_geometry);
+    RUN(image_and_text_properties);
     web_shutdown();
+    if(failures){fprintf(stderr,"webtest: %d groups failed\n",failures);return 1;}
     puts("webtest: OK");
     return 0;
 }

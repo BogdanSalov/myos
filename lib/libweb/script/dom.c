@@ -456,49 +456,46 @@ static JSValue by_id(JSContext *ctx,JSValueConst self,int argc,JSValueConst *arg
     }
     JS_FreeCString(ctx,id); return web_dom_wrap(ctx,found);
 }
-typedef struct { lxb_dom_node_t *nodes[512]; unsigned count; } found_t;
+typedef struct { JSContext *ctx; JSValue array; lxb_dom_node_t *first,*last; unsigned count; int all,error; } found_t;
 static lxb_status_t found(lxb_dom_node_t *n,lxb_css_selector_specificity_t spec,void *ctx) {
-    (void)spec;
-    found_t *f=ctx;
-    if(f->count<512){
-        for(unsigned i=0;i<f->count;i++)if(f->nodes[i]==n)return LXB_STATUS_OK;
-        f->nodes[f->count++]=n;
+    (void)spec;found_t *f=ctx;
+    if(web_script_budget_expired(state(f->ctx))){f->error=1;return LXB_STATUS_ERROR;}
+    if(f->last==n)return LXB_STATUS_OK;
+    f->last=n;if(!f->first)f->first=n;
+    if(f->all==1){
+        JSValue v=web_dom_wrap(f->ctx,n);
+        if(JS_IsException(v)||JS_SetPropertyUint32(f->ctx,f->array,f->count++,v)<0){f->error=2;return LXB_STATUS_ERROR;}
     }
     return LXB_STATUS_OK;
 }
 static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int all) {
-    lxb_dom_node_t *root=node(ctx,self); if(!root) return JS_EXCEPTION;
-    if(argc<1 || web_script_budget_expired(state(ctx))) return JS_ThrowRangeError(ctx,"DOM query budget");
-    size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,argv[0]); if(!v) return JS_EXCEPTION;
-    lxb_css_parser_t *p=NULL; lxb_css_memory_t *m=NULL; lxb_selectors_t *selectors=NULL;
-    found_t f={0}; JSValue out=JS_NULL; int ok=0;
-    if(len>256 || !len || memchr(v,0,len))goto done;
-    p=lxb_css_parser_create(); m=lxb_css_memory_create(); selectors=lxb_selectors_create();
-    if(!p || !m || !selectors || lxb_css_memory_init(m,128)!=LXB_STATUS_OK ||
-       lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK || lxb_selectors_init(selectors)!=LXB_STATUS_OK) goto done;
+    lxb_dom_node_t *root=node(ctx,self);if(!root)return JS_EXCEPTION;
+    if(argc<1||web_script_budget_expired(state(ctx)))return JS_ThrowRangeError(ctx,"DOM query budget");
+    size_t len=0;const char *v=JS_ToCStringLen(ctx,&len,argv[0]);if(!v)return JS_EXCEPTION;
+    lxb_css_parser_t *p=NULL;lxb_css_memory_t *m=NULL;lxb_selectors_t *selectors=NULL;
+    found_t f={.ctx=ctx,.all=all,.array=JS_UNDEFINED};int ok=0;
+    if(all==1){f.array=JS_NewArray(ctx);if(JS_IsException(f.array)){JS_FreeCString(ctx,v);return JS_EXCEPTION;}}
+    if(len>4096||!len||memchr(v,0,len))goto done;
+    p=lxb_css_parser_create();m=lxb_css_memory_create();selectors=lxb_selectors_create();
+    if(!p||!m||!selectors||lxb_css_memory_init(m,128)!=LXB_STATUS_OK||
+       lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK||lxb_selectors_init(selectors)!=LXB_STATUS_OK)goto done;
     p->memory=m;
     lxb_css_selector_list_t *list=lxb_css_selectors_parse(p,(const lxb_char_t *)v,len);
-    if(!web_selector_supported(list)) goto done;
+    if(!web_selector_supported(list))goto done;
     lxb_selectors_opt_set(selectors,LXB_SELECTORS_OPT_MATCH_FIRST);
     if(all==2){
-        if(root->type!=LXB_DOM_NODE_TYPE_ELEMENT || lxb_selectors_match_node(selectors,root,list,found,&f)!=LXB_STATUS_OK)goto done;
+        if(root->type!=LXB_DOM_NODE_TYPE_ELEMENT||lxb_selectors_match_node(selectors,root,list,found,&f)!=LXB_STATUS_OK)goto done;
     }else if(lxb_selectors_find(selectors,root,list,found,&f)!=LXB_STATUS_OK)goto done;
     ok=1;
 done:
-    if(selectors) lxb_selectors_destroy(selectors,true);
-    if(p) lxb_css_parser_destroy(p,true);
-    if(m) lxb_css_memory_destroy(m,true);
+    if(selectors)lxb_selectors_destroy(selectors,true);
+    if(p)lxb_css_parser_destroy(p,true);
+    if(m)lxb_css_memory_destroy(m,true);
     JS_FreeCString(ctx,v);
-    if(!ok) return JS_ThrowTypeError(ctx,"invalid or unsupported selector");
-    if(all==2)return JS_NewBool(ctx,f.count!=0);
-    if(!all) return web_dom_wrap(ctx,f.count?f.nodes[0]:NULL);
-    out=JS_NewArray(ctx);
-    if(JS_IsException(out)) return out;
-    for(unsigned i=0;i<f.count;i++) {
-        JSValue val=web_dom_wrap(ctx,f.nodes[i]);
-        if(JS_IsException(val) || JS_SetPropertyUint32(ctx,out,i,val)<0) { JS_FreeValue(ctx,out); return JS_EXCEPTION; }
-    }
-    return out;
+    if(!ok||f.error){JS_FreeValue(ctx,f.array);if(f.error==2)return JS_EXCEPTION;if(f.error==1)return JS_ThrowRangeError(ctx,"DOM execution budget");return JS_ThrowTypeError(ctx,"invalid or unsupported selector");}
+    if(all==2)return JS_NewBool(ctx,f.first!=NULL);
+    if(!all)return web_dom_wrap(ctx,f.first);
+    return f.array;
 }
 static JSValue has_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     JSValue v=get_attr(ctx,self,argc,argv);
