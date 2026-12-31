@@ -6,6 +6,7 @@
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -22,6 +23,7 @@ typedef struct {
     web_style_t style;
     int failed,pending_break,space,cache_only,defer_images;
     unsigned requests,visited,css_visited;
+    const web_csp_t *csp;
 } parser_t;
 
 static void document_free(web_document_t *d) {
@@ -54,10 +56,22 @@ static char *url_attr(parser_t *p,lxb_dom_node_t *n,const char *name) {
     char *s=strndup(raw,len),*url=s?web_url(p->base,s):NULL;
     free(s); return url;
 }
+/* Cross-origin CSS with integrity/crossorigin requires CORS. Do not
+ * prefetch it before that check, and always verify same-origin SRI. */
+static char *stylesheet_url(parser_t *p,lxb_dom_node_t *n){
+    char *url=url_attr(p,n,"href");
+    if(url&&!web_same_origin(p->base,url)){
+        lxb_dom_element_t *el=lxb_dom_interface_element(n);
+        if(lxb_dom_element_has_attribute(el,(const lxb_char_t *)"integrity",9)||
+           lxb_dom_element_has_attribute(el,(const lxb_char_t *)"crossorigin",11)){free(url);return NULL;}
+    }
+    return url;
+}
 static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_response_t *r) {
     memset(r,0,sizeof(*r));
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
        (!p->session && !web_same_origin(p->base,url))) return -1;
+    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
     p->requests++;
     int rc=p->session?(p->cache_only?web_session_cached(p->session,p->base,url,kind,r):web_session_resource(p->session,p->base,url,kind,p->cancel,r)):p->load(p->base,url,p->ctx,r);
     if(rc || !r->body || !r->url ||
@@ -84,6 +98,25 @@ static void discovered(web_resource_request_t *list,size_t *count,size_t cap,cha
     if(*count==cap){free(url);return;}
     list[(*count)++]=(web_resource_request_t){url,kind};
 }
+/* The renderer parses the whole document before executing scripts. Apply
+ * all encountered meta policies early (more restrictive than streaming HTML).
+ * Policies inside inert subtrees are not active. */
+static void collect_meta(lxb_dom_node_t *n,unsigned depth,unsigned *visited,web_csp_t *p){
+    if(depth>64){p->state=2;return;}
+    for(;n;n=n->next){
+        if(++*visited>16384){p->state=2;return;}
+        if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)continue;
+        if(n->local_name==LXB_TAG_TEMPLATE||n->local_name==LXB_TAG_IFRAME||n->local_name==LXB_TAG_OBJECT||n->local_name==LXB_TAG_SCRIPT)continue;
+        if(n->local_name==LXB_TAG_META){
+            size_t len=0;const char *v=attr(n,"http-equiv",&len);
+            if(v&&len==23&&!strncasecmp(v,"content-security-policy",23)){
+                v=attr(n,"content",&len);
+                if(v)web_csp_append(p->text,&p->state,v,len);
+            }
+        }
+        if(n->first_child)collect_meta(n->first_child,depth+1,visited,p);
+    }
+}
 static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d) {
     if(depth>64){d->csp=1;return;}
     for(;n && d->visited<16384;n=n->next) {
@@ -92,13 +125,9 @@ static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d
         uintptr_t tag=n->local_name;
         if(tag==LXB_TAG_TEMPLATE || tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT)continue;
         size_t len=0;
-        if(tag==LXB_TAG_META) {
-            const char *v=attr(n,"http-equiv",&len);
-            if(v && len==23 && !strncasecmp(v,"content-security-policy",23))d->csp=1;
-        }
         if(tag==LXB_TAG_SCRIPT) {
             if(d->scripted && !d->csp && d->nj<PREFETCH_SCRIPTS)
-                discovered(d->scripts,&d->nj,PREFETCH_SCRIPTS,web_script_resource_url(n,p->base),WEB_RESOURCE_SCRIPT);
+                discovered(d->scripts,&d->nj,PREFETCH_SCRIPTS,web_script_resource_url(n,p->base,p->csp),WEB_RESOURCE_SCRIPT);
             continue;
         }
         if(tag==LXB_TAG_IMG && !p->defer_images && d->ni<PREFETCH_IMAGES)
@@ -108,7 +137,7 @@ static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d
             if(rel && len==10 && !strncasecmp(rel,"stylesheet",10)) {
                 const char *media=attr(n,"media",&len);
                 if(!len || web_css_media(media,len,d->viewport))
-                    discovered(d->styles,&d->ns,PREFETCH_STYLES,url_attr(p,n,"href"),WEB_RESOURCE_STYLE);
+                    discovered(d->styles,&d->ns,PREFETCH_STYLES,stylesheet_url(p,n),WEB_RESOURCE_STYLE);
             }
         }
         if(n->first_child)discover(p,n->first_child,depth+1,d);
@@ -146,15 +175,21 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
                 if(d->data.length>WEB_CSS_BYTES_MAX-used) { used=0; break; }
                 memcpy(css+used,d->data.data,d->data.length); used+=d->data.length;
             }
-            web_cascade_add(&p->cascade,css,used); free(css);
+            size_t nl=0;const char *nonce=attr(n,"nonce",&nl);
+            if(web_csp_allow(p->csp,CSP_STYLE,p->base,NULL,nonce,nl,css,used))web_cascade_add(&p->cascade,css,used);
+            free(css);
         } else if(tag==LXB_TAG_LINK && screen) {
             const char *rel=attr(n,"rel",&len);
             if(rel && len==10 && !strncasecmp(rel,"stylesheet",10) &&
                p->requests<4) {
-                char *url=url_attr(p,n,"href");
+                char *url=stylesheet_url(p,n);
                 web_response_t r;
                 if(!resource(p,url,WEB_RESOURCE_STYLE,&r)) {
-                    if(mime(r.mime,"text/css")) web_cascade_add(&p->cascade,r.body,r.size);
+                    size_t il=0;const char *integrity=attr(n,"integrity",&il);
+                    char *copy=integrity&&il&&il<=2048&&!memchr(integrity,0,il)?strndup(integrity,il):NULL;
+                    int valid=!integrity||(copy&&web_sri_verify(copy,r.body,r.size));
+                    free(copy);
+                    if(valid&&mime(r.mime,"text/css")) web_cascade_add(&p->cascade,r.body,r.size);
                     else p->page->resources_failed++;
                     web_response_free(&r);
                 }
@@ -164,7 +199,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -180,7 +215,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
         page->blocks=b; page->capacity=cap;
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
-        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node};
+        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration};
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -201,6 +236,16 @@ static void text(parser_t *p,const char *s,size_t n,web_style_t style) {
     if(!equal(p->style,style)) { flush(p); p->style=style; }
     for(size_t i=0;i<n && !p->failed && !p->page->truncated;) {
         unsigned char c=(unsigned char)s[i];
+        if(style.whitespace!=WEB_SPACE_NORMAL&&(c=='\n'||c=='\r')){
+            if(c=='\r'&&i+1<n&&s[i+1]=='\n')i++;
+            p->space=0;if(p->n+2>=sizeof(p->text))flush(p);
+            p->text[p->n++]='\n';i++;continue;
+        }
+        if(style.whitespace==WEB_SPACE_PRESERVE&&(c==' '||c=='\t'||c=='\f')){
+            p->space=0;unsigned count=c=='\t'?4:1;
+            if(p->n+count+1>=sizeof(p->text))flush(p);
+            while(count--)p->text[p->n++]=' ';i++;continue;
+        }
         if(c==' ' || c=='\r' || c=='\n' || c=='\t' || c=='\f') {
             if(p->n || (p->page->count && !p->pending_break)) p->space=1;
             i++; continue;
@@ -223,6 +268,8 @@ static int block(uintptr_t t) {
     case LXB_TAG_UL: case LXB_TAG_OL: case LXB_TAG_BR: case LXB_TAG_HR:
     case LXB_TAG_TR: case LXB_TAG_HEADER: case LXB_TAG_FOOTER: case LXB_TAG_NAV:
     case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM:
+    case LXB_TAG_ASIDE: case LXB_TAG_FIGURE: case LXB_TAG_FIGCAPTION:
+    case LXB_TAG_DETAILS: case LXB_TAG_SUMMARY: case LXB_TAG_ADDRESS: case LXB_TAG_DL: case LXB_TAG_DT: case LXB_TAG_DD:
     case LXB_TAG_THEAD: case LXB_TAG_TBODY: case LXB_TAG_TFOOT: case LXB_TAG_CAPTION: return 1;
     default: return 0;
     }
@@ -276,6 +323,29 @@ static int data_image(const char *s,size_t len,size_t budget,gd_rgba_t *out) {
     int rc=decode_image(raw,used,!strncasecmp(s,"data:image/svg+xml;",19)?"image/svg+xml":NULL,budget,out);
     free(raw);return rc;
 }
+/* Read intrinsic size only from embedded or already cached image bytes.
+ * This API must not start network I/O on the JS/UI thread. */
+int web_image_intrinsic(web_script_t *s,lxb_dom_node_t *n,int *w,int *h){
+    *w=*h=0;
+    if(!n||n->type!=LXB_DOM_NODE_TYPE_ELEMENT||n->local_name!=LXB_TAG_IMG)return 0;
+    size_t len=0;const char *raw=attr(n,"src",&len);
+    if(!raw||!len)return 1;
+    gd_rgba_t pixels={0};int rc=-1,complete=0;
+    if(len>=5&&!strncasecmp(raw,"data:",5)){
+        if(web_csp_allow(s->csp,CSP_IMAGE,s->base,"data:",NULL,0,NULL,0))
+            rc=data_image(raw,len,WEB_IMAGE_PIXELS,&pixels);
+        complete=1;
+    }else if(s->base&&s->session&&len<=WEB_URL_MAX&&!memchr(raw,0,len)){
+        char *copy=strndup(raw,len),*url=copy?web_url(s->base,copy):NULL;free(copy);
+        web_response_t r={0};
+        if(url&&!web_session_cached(s->session,s->base,url,WEB_RESOURCE_IMAGE,&r)){
+            rc=decode_image(r.body,r.size,r.mime,WEB_IMAGE_PIXELS,&pixels);complete=1;
+        }
+        web_response_free(&r);free(url);
+    }
+    if(!rc){*w=pixels.width;*h=pixels.height;}
+    gd_rgba_free(&pixels);return complete;
+}
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     flush(p);
     if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);
@@ -292,6 +362,7 @@ static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     size_t raw_len=0;
     const char *raw=attr(n,"src",&raw_len);
     if(raw && raw_len>=5 && !strncasecmp(raw,"data:",5)) {
+        if(!web_csp_allow(p->csp,CSP_IMAGE,p->base,"data:",NULL,0,NULL,0)){p->page->resources_failed++;return;}
         if(data_image(raw,raw_len,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))p->page->resources_failed++;
         else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
     } else if(!p->defer_images && (p->load || p->session) && src && p->pixels<WEB_IMAGE_PIXELS) {
@@ -349,6 +420,20 @@ static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int af
     text(p,content,strlen(content),style);
     if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
 }
+static void html_defaults(uintptr_t tag,web_style_t *s){
+    if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRESERVE;
+    if(tag==LXB_TAG_U||tag==LXB_TAG_INS||tag==LXB_TAG_A)s->decoration|=WEB_DECOR_UNDERLINE;
+    if(tag==LXB_TAG_S||tag==LXB_TAG_DEL||tag==LXB_TAG_STRIKE)s->decoration|=WEB_DECOR_STRIKE;
+    if(tag==LXB_TAG_HR){s->box.height=1;s->background=0xb0b0b0;}
+}
+static void list_marker(parser_t *p,lxb_dom_node_t *n,web_style_t style){
+    if(n->parent&&n->parent->local_name==LXB_TAG_OL){
+        int ordinal=1;unsigned visited=0;
+        for(lxb_dom_node_t *s=n->prev;s&&visited++<4096;s=s->prev)
+            if(s->type==LXB_DOM_NODE_TYPE_ELEMENT&&s->local_name==LXB_TAG_LI)ordinal++;
+        char buf[32];int k=snprintf(buf,sizeof(buf),"%d. ",ordinal);if(k>0)text(p,buf,(size_t)k,style);
+    }else text(p,"- ",2,style);
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -364,6 +449,8 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
         web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
         if(p->page->document && p->page->document->script) inner.event_node=n;
+        html_defaults(tag,&inner);
+        if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
         if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
@@ -408,20 +495,24 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
+        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
         size_t opening=SIZE_MAX;
-        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR && tag!=LXB_TAG_IMG) {
+        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_IMG) {
             linebreak(p,gap?gap:1);
             web_block_t *b=append(p,"",0,inner);
             if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
         } else if(gap) linebreak(p,gap);
         if(tag!=LXB_TAG_IMG)generated(p,n,inner,0);
-        if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
+        if(tag==LXB_TAG_LI)list_marker(p,n,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
-        else if(n->first_child) walk(p,n->first_child,inner,depth+1);
+        else if(tag==LXB_TAG_DETAILS&&!lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"open",4)){
+            for(lxb_dom_node_t *ch=n->first_child;ch;ch=ch->next)if(ch->type==LXB_DOM_NODE_TYPE_ELEMENT&&ch->local_name==LXB_TAG_SUMMARY){
+                if(ch->first_child)walk(p,ch->first_child,inner,depth+1);break;
+            }
+        }else if(n->first_child) walk(p,n->first_child,inner,depth+1);
         if(tag!=LXB_TAG_IMG)generated(p,n,inner,1);
         if((tag==LXB_TAG_TD || tag==LXB_TAG_TH) && opening==SIZE_MAX) text(p," ",1,inner);
         if(opening!=SIZE_MAX) {
@@ -442,14 +533,15 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
 /* Resolve a bounded ancestor chain with the same author cascade used by
  * rendering. Only cached stylesheets are used: JS cannot block on network. */
 int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const char *base,
-                          web_session_t *session,int viewport,web_style_t *out) {
+                          web_session_t *session,int viewport,const web_csp_t *csp,web_style_t *out) {
     if(!doc || !node || !out || node->type!=LXB_DOM_NODE_TYPE_ELEMENT)return -1;
     parser_t *p=calloc(1,sizeof(*p));
     if(!p)return -1;
     web_page_t page={0};
-    p->page=&page;p->base=base;p->session=session;p->cache_only=1;
+    p->page=&page;p->base=base;p->session=session;p->cache_only=1;p->csp=csp;
     if(web_cascade_init(&p->cascade)){free(p);return -1;}
     if(viewport>0)p->cascade.viewport=viewport;
+    p->cascade.csp=csp;p->cascade.base=base;
     sheets(p,lxb_dom_interface_node(doc)->first_child,0);
     lxb_dom_node_t *chain[65];unsigned n=0;
     for(lxb_dom_node_t *cur=node;cur && cur->type==LXB_DOM_NODE_TYPE_ELEMENT;cur=cur->parent) {
@@ -460,6 +552,7 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     while(n) {
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
         s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};
+        html_defaults(tag,&s);
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2)s.scale=2;
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_A)s.color=0x1559a1;
@@ -475,6 +568,7 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     const lxb_char_t *title=lxb_html_document_title(doc,&len);
     if(title && len) p->page->title=strndup((const char *)title,len>255?255:len);
     if(!web_cascade_init(&p->cascade)) {
+        p->cascade.csp=p->csp;p->cascade.base=p->base;
         if(p->page->document && p->page->document->viewport>0)p->cascade.viewport=p->page->document->viewport;
         sheets(p,lxb_dom_interface_node(doc)->first_child,0);
     }
@@ -517,14 +611,22 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         d->dom=doc; d->viewport=viewport; d->base=r->url?strdup(r->url):NULL;
         if(r->url && !d->base) { document_free(d); return -1; }
         out->document=d;
-        discovery_t found={.csp=r->has_csp,.scripted=scripted,.viewport=viewport>0?viewport:1024};
+        d->csp.state=r->has_csp;
+        if(r->has_csp==1){
+            memcpy(d->csp.text,r->csp,sizeof(d->csp.text));
+            if(!memchr(d->csp.text,0,sizeof(d->csp.text))||!d->csp.text[0])d->csp.state=2;
+        }
+        unsigned meta_visited=0;
+        collect_meta(lxb_dom_interface_node(doc)->first_child,0,&meta_visited,&d->csp);
+        p.csp=&d->csp;
+        discovery_t found={.csp=!web_csp_runtime_allowed(&d->csp),.scripted=scripted,.viewport=viewport>0?viewport:1024};
         discover(&p,lxb_dom_interface_node(doc)->first_child,0,&found);
         int csp=found.csp;unsigned visited=found.visited;
-        if(session)web_session_begin_document(session,r->url,!csp && visited<16384);
+        if(session){web_session_begin_document(session,r->url,visited<16384 && d->csp.state!=2 && !web_csp_has_directive(&d->csp,"sandbox"));web_session_set_csp(session,&d->csp);}
         prefetch_discovered(&p,&found);
         if(scripted && (csp || visited>=16384))d->script_blocked=csp?1:2;
         if(scripted && !csp && visited<16384 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
-            d->script=web_script_create(doc,d->base);
+            d->script=web_script_create(doc,d->base,&d->csp);
             if(d->script) {
                 d->script->viewport=viewport>0?viewport:1024;
                 d->script->session=session;
@@ -565,7 +667,7 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     web_document_t *d=page->document;
     web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
-    parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached};
+    parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached,.csp=&d->csp};
     render_html(&p,d->dom,normal);
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
     if(p.failed || !replacement.title) { replacement.document=NULL; web_page_free(&replacement); return -1; }
@@ -587,7 +689,7 @@ int web_page_viewport(web_page_t *page,web_session_t *session,int width) {
     return 1;
 }
 int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_t *session,const int *cancel) {
-    if(!web_page_has_script(page)) return -1;
+    if(!web_page_has_script(page) || !web_csp_allow(&page->document->csp,CSP_EVAL,page->document->base,NULL,NULL,0,NULL,0)) return -1;
     int rc=web_script_eval(page->document->script,source,length,cancel);
     page->script_errors+=rc!=0;
     return redraw(page,session,cancel,0)?-1:rc;
@@ -596,7 +698,7 @@ int web_page_has_script(const web_page_t *page) { return page && page->document 
 const char *web_page_script_diagnostic(const web_page_t *page) {
     if(!page || !page->document)return NULL;
     const web_document_t *d=page->document;
-    if(d->script_blocked==1)return "JS blocked: unsupported CSP";
+    if(d->script_blocked==1)return "JS blocked: invalid or unsupported restrictive CSP";
     if(d->script_blocked==2)return "JS blocked: document budget";
     if(d->script_blocked==3)return "JS runtime initialization failed";
     if(d->script && d->script->last_error[0])return d->script->last_error;

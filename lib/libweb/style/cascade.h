@@ -1,6 +1,7 @@
 #ifndef WEB_STYLE_INTERNAL_H
 #define WEB_STYLE_INTERNAL_H
 #include <web.h>
+#include "../security/csp.h"
 #include <lexbor/html/html.h>
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
@@ -8,7 +9,7 @@
 enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID };
 typedef struct {
     uint32_t color,background;
-    int scale,display,align;
+    int scale,display,align,whitespace,decoration;
     const char *href;
     void *event_node;
     web_box_style_t box;
@@ -27,6 +28,8 @@ typedef struct {
     lxb_selectors_t *selectors;
     unsigned sheet_count,rule_count,checks,inline_count;
     int viewport;
+    const web_csp_t *csp;
+    const char *base;
     struct { char name[64],value[256]; } vars[128];
     unsigned var_count;
 } web_cascade_t;
@@ -37,7 +40,7 @@ char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
 int web_css_media(const char *,size_t,int);
 int web_css_supports(const char *name,const char *value);
 int web_document_computed(lxb_html_document_t *,lxb_dom_node_t *,const char *,
-                          web_session_t *,int,web_style_t *);
+                          web_session_t *,int,const web_csp_t *,web_style_t *);
 void web_cascade_free(web_cascade_t *);
 void web_cascade_add(web_cascade_t *,const char *,size_t);
 void web_cascade_apply(web_cascade_t *,lxb_dom_node_t *,web_style_t *);

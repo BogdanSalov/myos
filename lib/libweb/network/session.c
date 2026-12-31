@@ -26,6 +26,7 @@ struct web_session {
     pthread_mutex_t locks[CURL_LOCK_DATA_LAST];
     char *origin,*base;
     int passive;
+    web_csp_t csp;
     cache_entry_t cache[CACHE_MAX];
     size_t count,cache_bytes;
 };
@@ -104,12 +105,20 @@ int web_session_fetch(web_session_t *s,const char *url,const int *cancel,web_res
 void web_session_begin_document(web_session_t *s,const char *base,int passive) {
     if(!s) return;
     clear_cache(s); free(s->base); s->base=base?strdup(base):NULL;
-    s->passive=!!passive;
+    s->passive=!!passive;s->csp=(web_csp_t){0};
+}
+void web_session_set_csp(web_session_t *s,const web_csp_t *p){if(s)s->csp=p?*p:(web_csp_t){0};}
+static int session_csp(web_session_t *s,const char *url,web_resource_kind_t kind){
+    /* Script elements and module imports check their specific authorization
+     * before entering the cache (including nonce metadata). */
+    return kind==WEB_RESOURCE_SCRIPT||web_csp_allow(&s->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,s->base,url,NULL,0,NULL,0);
 }
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t kind,int passive) {
     if(kind!=WEB_RESOURCE_STYLE && kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_SCRIPT) return 0;
     if(web_same_origin(base,url)) return 1;
-    if(kind!=WEB_RESOURCE_IMAGE || !passive || !base || !url ||
+    /* Cross-origin HTTPS resources are credential-free. Script callers
+     * independently enforce CSP, classic-only and CORS/SRI restrictions. */
+    if(!passive || !base || !url ||
        strncasecmp(base,"https://",8) || strncasecmp(url,"https://",8)) return 0;
     char *b=web_url(NULL,base),*u=web_url(NULL,url);
     int ok=b && u; free(b); free(u); return ok;
@@ -147,7 +156,7 @@ static cache_entry_t *find(web_session_t *s,const char *url,web_resource_kind_t 
 }
 static cache_entry_t *add(web_session_t *s,const char *url,web_resource_kind_t kind) {
     size_t count=__atomic_load_n(&s->count,__ATOMIC_RELAXED);
-    if(count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive)) return NULL;
+    if(count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive) || !session_csp(s,url,kind)) return NULL;
     char *copy=strdup(url); if(!copy) return NULL;
     cache_entry_t *e=&s->cache[count];e->url=copy;e->kind=kind;
     __atomic_store_n(&s->count,count+1,__ATOMIC_RELEASE);return e;
@@ -181,7 +190,7 @@ void web_session_prefetch(web_session_t *s,const web_resource_request_t *req,siz
 static int get_resource(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,const int *cancel,int cache_only,web_response_t *out) {
     if(!out) return -1;
     memset(out,0,sizeof(*out));
-    if(!s || !web_same_origin(base,s->base) || !web_resource_allowed(base,url,kind,s->passive) ||
+    if(!s || !web_same_origin(base,s->base) || !web_resource_allowed(base,url,kind,s->passive) || !session_csp(s,url,kind) ||
        (cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) return -1;
     cache_entry_t *e=find(s,url,kind);
     if(!e && cache_only) return -1;
@@ -190,7 +199,7 @@ static int get_resource(web_session_t *s,const char *base,const char *url,web_re
     const web_response_t *r=&e->response;
     out->body=malloc(r->size+1); out->url=strdup(r->url); out->mime=strdup(r->mime);
     if(!out->body || !out->url || !out->mime) { web_response_free(out); return -1; }
-    memcpy(out->body,r->body,r->size+1); out->size=r->size; out->status=r->status; out->has_csp=r->has_csp;
+    memcpy(out->body,r->body,r->size+1); out->size=r->size; out->status=r->status; out->has_csp=r->has_csp;memcpy(out->csp,r->csp,sizeof(out->csp));
     return 0;
 }
 

@@ -1,4 +1,5 @@
 #include <web.h>
+#include "../../../lib/libweb/security/csp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,7 +149,10 @@ static int dynamic_dom(void) {
     web_page_free(&page);
     CHECK(web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
     CHECK(!web_resource_allowed("https://example.com","http://cdn.example/image.png",WEB_RESOURCE_IMAGE,1));
-    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(web_resource_allowed("https://example.com","https://cdn.example/site.css",WEB_RESOURCE_STYLE,1));
+    CHECK(!web_resource_allowed("https://example.com","http://cdn.example/code.js",WEB_RESOURCE_SCRIPT,1));
+    CHECK(!web_resource_allowed("https://example.com","https://cdn.example/code.js",WEB_RESOURCE_SCRIPT,0));
     CHECK(!web_resource_allowed("https://example.com","https://cdn.example/image.png",WEB_RESOURCE_IMAGE,0));
     return 0;
 }
@@ -181,6 +185,134 @@ static int module_script(void) {
     web_page_t p={0};
     CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
     CHECK(!p.script_errors && text_block(&p,"Module 42")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
+static int csp_sources(void){
+    const char *base="https://example.com/index.html",*url="https://example.com/code.js";
+    const char *sha256="sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
+    const char *sha384="sha384-WeF0h3dEjGnea4ANejO7+5/xtGPkQ1TDVTvNucZm+pASWjx5+QOXvfX2oT3oKGhP";
+    web_csp_t p={0};char metadata[256],policy[512];
+    snprintf(policy,sizeof(policy),"script-src '%s' 'strict-dynamic'",sha256);
+    web_csp_append(p.text,&p.state,policy,strlen(policy));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,sha256,strlen(sha256),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,0));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,1));
+    snprintf(metadata,sizeof(metadata),"%s %s",sha256,sha384);
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,metadata,strlen(metadata),0));
+    CHECK(web_sri_verify(metadata,"hello",5));
+    CHECK(!web_sri_verify(metadata,"Hello",5));
+    snprintf(policy,sizeof(policy),"script-src '%s' '%s'",sha256,sha384);
+    web_csp_append(p.text,&p.state,policy,strlen(policy));
+    CHECK(web_csp_allow_script_url(&p,base,url,NULL,0,sha256,strlen(sha256),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,metadata,strlen(metadata),0));
+    CHECK(!web_csp_allow_script_url(&p,base,url,NULL,0,NULL,0,1));
+    return 0;
+}
+static int csp_policy(void) {
+    char html[]="<p id='target'>Old</p>"
+        "<script>document.getElementById('target').textContent='BLOCKED';</script>"
+        "<script nonce='wrong'>document.getElementById('target').textContent='BLOCKED';</script>"
+        "<script nonce='YWJj'>const p=document.getElementById('target');let denied=0;"
+        "for(const f of [()=>eval('1'),()=>(0,eval)('1'),()=>Function('return 1'),"
+        "()=>(async()=>{}).constructor('return 1'),()=> (function*(){}).constructor('yield 1')]){"
+        "try{f();}catch(e){denied++;}}"
+        "if(denied!==5||eval(17)!==17)throw Error('dynamic code CSP');"
+        "p.textContent='Nonce OK';"
+        "fetch('/denied').then(()=>{p.textContent='BLOCKED';},()=>{p.textContent='Connect blocked';});</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,
+        .csp="default-src 'none'; script-src 'nonce-YWJj' 'unsafe-inline' 'strict-dynamic'; connect-src 'none'"};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.script_errors==2 && text_block(&p,"Connect blocked")!=SIZE_MAX);
+    CHECK(web_page_eval(&p,"1",1,NULL,NULL)!=0);
+    web_page_free(&p);
+    char hash_html[]="<p id='target'>Old</p><script>document.getElementById('target').textContent='Hash OK';</script>";
+    r.body=hash_html;r.size=sizeof(hash_html)-1;
+    strcpy(r.csp,"script-src 'sha256-It1iEi0n8aNEzFfR/i7gF74eJCsBILOdbw7VVEKkvOM='");
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Hash OK")!=SIZE_MAX);
+    web_page_free(&p);
+    strcat(r.csp,", script-src 'none'");
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.script_errors==1&&text_block(&p,"Old")!=SIZE_MAX);
+    web_page_free(&p);
+    char meta[]="<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'; style-src 'none'\">"
+        "<p style='color:red' id='target'>Old</p><script>document.getElementById('target').textContent='BLOCKED';</script>";
+    r.body=meta;r.size=sizeof(meta)-1;r.has_csp=0;r.csp[0]=0;
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    size_t b=text_block(&p,"Old");CHECK(b!=SIZE_MAX&&p.blocks[b].color!=0xff0000&&p.script_errors==1);
+    web_page_free(&p);
+    return 0;
+}
+static int event_capture(void) {
+    char html[]="<div id='outer'><p id='target'>Old</p></div><script>"
+        "const p=document.getElementById('target'),o=document.getElementById('outer');let log=[];"
+        "if(!(p instanceof EventTarget))throw Error('EventTarget');"
+        "const c=new AbortController();p.addEventListener('x',()=>{throw Error('aborted');},{signal:c.signal});c.abort();"
+        "window.addEventListener('x',e=>log.push('w'+e.eventPhase),true);"
+        "o.addEventListener('x',e=>log.push('o'+e.eventPhase),true);"
+        "p.addEventListener('x',{handleEvent(e){log.push('t'+e.eventPhase);e.preventDefault();}},{once:true});"
+        "o.addEventListener('x',e=>log.push('b'+e.eventPhase));"
+        "let e=new Event('x',{bubbles:true,cancelable:true});"
+        "if(p.dispatchEvent(e)||!e.defaultPrevented||e.currentTarget!==null||log.join(',')!=='w1,o1,t2,b3')throw Error('event phases');"
+        "const d=document.createElement('div');d.className='detached';"
+        "if(!d.matches('.detached')||d.isConnected||d.getRootNode()!==d)throw Error('detached DOM');"
+        "const f=document.createDocumentFragment();f.appendChild(d);const n=document.createElement('span');"
+        "if(f.replaceChild(n,d)!==d||f.firstChild!==n)throw Error('replaceChild');"
+        "queueMicrotask(()=>p.textContent='Events OK');</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Events OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
+static int dynamic_script(void){
+    char html[]="<p id='target'>Old</p><script nonce='YWJj'>"
+        "if(!document.currentScript)throw Error('currentScript');"
+        "const p=document.getElementById('target');"
+        "const d=document.createElement('script');d.nonce='YWJj';"
+        "d.text=\"if(!document.currentScript)throw Error('dynamic currentScript');document.getElementById('target').textContent='Dynamic OK';\";"
+        "document.head.appendChild(d);document.head.removeChild(d);document.head.appendChild(d);"
+        "const inert=document.createElement('div');inert.innerHTML='<script>throw Error(\\'inert\\');<'+ '/script>';document.body.appendChild(inert);"
+        "</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,
+        .csp="script-src 'nonce-YWJj' 'strict-dynamic'"};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Dynamic OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
+static int extended_html_css(void){
+    char html[]="<style>@supports (color: orange){#orange{color:orange}} @media (min-width:20em){#size{min-height:40px;width:50vw}}"
+        "#preserve{white-space:pre-wrap}#strike{text-decoration-line:line-through}</style>"
+        "<p id='orange'>Orange</p><div id='size'>Size</div><p id='preserve'>a  b\nc</p><p id='strike'>Strike</p>"
+        "<ol><li>First</li><li>Second</li></ol><details><summary>Summary</summary>NOT_VISIBLE</details><hr>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));
+    size_t a=text_block(&p,"Orange"),b=text_block(&p,"Strike"),c=text_block(&p,"a  b\nc");
+    CHECK(a!=SIZE_MAX&&p.blocks[a].color==0xffa500);
+    CHECK(b!=SIZE_MAX&&(p.blocks[b].decoration&WEB_DECOR_STRIKE));
+    CHECK(c!=SIZE_MAX&&p.blocks[c].whitespace==WEB_SPACE_PRESERVE);
+    int box=0,closed=1;for(size_t i=0;i<p.count;i++){
+        if(p.blocks[i].box.min_height==40&&p.blocks[i].box.width==512)box=1;
+        if(strstr(p.blocks[i].text,"NOT_VISIBLE"))closed=0;
+    }
+    CHECK(box&&closed);
+    web_layout_t layout={0};CHECK(!web_layout(&p,800,measure,NULL,&layout));
+    web_layout_free(&layout);web_page_free(&p);return 0;
+}
+static int web_interfaces(void){
+    char html[]="<p id='out'>Old</p><img id='pic' alt='Photo' width='30'><form name='f'><input name='q'></form>"
+        "<script>const img=document.getElementById('pic');"
+        "if(!(img instanceof HTMLImageElement)||!(img instanceof HTMLElement)||!(img instanceof Node)||document.body instanceof HTMLImageElement)throw Error('image type');"
+        "if(document.images.item(0)!==img||document.forms.namedItem('f').elements.length!==1||img.width!==30)throw Error('collections');"
+        "const i=new Image(12,20);if(!(i instanceof HTMLImageElement)||i.width!==12||i.height!==20)throw Error('Image');"
+        "const p=new URLSearchParams('?a=1&a=2&q=hello+world');p.set('a','3');p.append('x','a b');"
+        "if(p.get('q')!=='hello world'||p.getAll('a').length!==1||p.toString()!=='a=3&q=hello+world&x=a+b')throw Error('params');"
+        "const u=new URL('../next?q=1','https://example.com/a/b');u.searchParams.set('q','2');"
+        "if(u.pathname!=='/next'||u.search!=='?q=2'||u.origin!=='https://example.com')throw Error('URL');"
+        "document.getElementById('out').textContent='Interfaces OK';</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Interfaces OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
 static int event_loop(void) {
@@ -449,7 +581,13 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!cssom_dom());
     CHECK(!module_script());
+    CHECK(!csp_sources());
+    CHECK(!csp_policy());
+    CHECK(!event_capture());
+    CHECK(!dynamic_script());
     CHECK(!event_loop());
+    CHECK(!web_interfaces());
+    CHECK(!extended_html_css());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
     CHECK(!embedded_and_large_css());

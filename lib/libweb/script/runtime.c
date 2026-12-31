@@ -30,6 +30,17 @@ static void clear_exception(JSContext *ctx) {
     if(message){web_script_report(JS_GetContextOpaque(ctx),"error",message,len);JS_FreeCString(ctx,message);}
     else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);
         web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
+    /* Preserve the source URL and line number in stderr without replacing the
+     * short diagnostic with a generic secondary exception. */
+    if(JS_IsObject(e)){
+        JSValue stack=JS_GetPropertyStr(ctx,e,"stack");
+        if(!JS_IsException(stack)){
+            const char *trace=JS_ToCString(ctx,stack);
+            if(trace){fprintf(stderr,"[browser JS stack] %.2048s\n",trace);JS_FreeCString(ctx,trace);}
+            else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);}
+        }else{JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);}
+        JS_FreeValue(ctx,stack);
+    }
     JS_FreeValue(ctx,e);
 }
 static int module_seen(web_script_t *s,const char *name) {
@@ -75,6 +86,7 @@ static JSModuleDef *module_loader(JSContext *ctx,const char *name,void *opaque,J
     /* Only initial page loading may perform I/O. The GUI thread never
      * fetches a new module synchronously in a later event or timer. */
     if(!s->module_loading || !s->session || !s->base || !web_same_origin(s->base,name) ||
+       !web_csp_allow(s->csp,CSP_SCRIPT,s->base,name,NULL,0,NULL,0) ||
        s->module_count>=WEB_JS_MODULES || interrupt(s->rt,s)) {
         JS_ThrowTypeError(ctx,"module unavailable outside bounded document loading");return NULL;
     }
@@ -110,13 +122,13 @@ static void poll_modules(web_script_t *s) {
         s->module_pending[i]=s->module_pending[--s->module_pending_count];
     }
 }
-web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
+web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const web_csp_t *csp) {
     web_script_t *s=calloc(1,sizeof(*s));
     if(!s) return NULL;
-    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->viewport=1024;
+    s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->dom_types=JS_UNDEFINED; s->viewport=1024;
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
-    s->dom=dom; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
+    s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
     if(!s->rt) goto fail;
     JS_SetMemoryLimit(s->rt,32u*1024u*1024u);
     JS_SetMaxStackSize(s->rt,64u*1024u);
@@ -126,6 +138,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
     s->ctx=JS_NewContext(s->rt);
     if(!s->ctx) goto fail;
     JS_SetContextOpaque(s->ctx,s);
+    JS_SetDynamicCodeAllowed(s->ctx,web_csp_allow(csp,CSP_EVAL,base,NULL,NULL,0,NULL,0));
     if(web_dom_install(s) || web_api_install(s)) goto fail;
     return s;
 fail:
@@ -135,7 +148,9 @@ void web_script_destroy(web_script_t *s) {
     if(!s) return;
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
+        web_dynamic_destroy(s);
         web_api_destroy(s);
+        JS_FreeValue(s->ctx,s->dom_types);
         for(unsigned i=0;i<s->module_pending_count;i++)JS_FreeValue(s->ctx,s->module_pending[i]);
         for(size_t i=0;i<s->count;i++) JS_FreeValue(s->ctx,s->wrappers[i].value);
         JS_FreeContext(s->ctx);
@@ -165,6 +180,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
         if(module_meta(s->ctx,m,name)<0){JS_FreeValue(s->ctx,v);v=JS_EXCEPTION;}
         else v=JS_EvalFunction(s->ctx,v);
     }
+    s->current_script=NULL; /* currentScript is not visible to queued microtasks */
     int failed=JS_IsException(v);
     if(failed) clear_exception(s->ctx);
     /* A bounded initial microtask checkpoint, not a complete web event loop. */
@@ -218,6 +234,7 @@ static int checkpoint(web_script_t *s) {
 }
 int web_script_pump(web_script_t *s) {
     if(!s) return 0;
+    web_dynamic_pump(s);
     begin_task(s);
     web_api_network_poll(s);
     JSValue v=JS_Call(s->ctx,s->pump,JS_UNDEFINED,0,NULL);

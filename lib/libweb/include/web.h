@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 #define WEB_URL_MAX 4095
+#define WEB_CSP_MAX 8192
 #define WEB_BODY_MAX (8u * 1024u * 1024u)
 #define WEB_RESOURCE_BODY_MAX (2u * 1024u * 1024u)
 #define WEB_TEXT_MAX (512u * 1024u)
@@ -23,7 +24,8 @@ typedef struct {
     char *body, *url, *mime;
     size_t size;
     long status;
-    int has_csp;
+    int has_csp; /* 0 absent, 1 captured, 2 invalid/overflow */
+    char csp[WEB_CSP_MAX+1];
     char error[256];
 } web_response_t;
 
@@ -51,10 +53,14 @@ web_session_t *web_session_create(void);
 void web_session_destroy(web_session_t *);
 int web_session_fetch(web_session_t *,const char *url,const int *cancel,web_response_t *);
 void web_session_begin_document(web_session_t *,const char *base,int passive_cross_origin);
+/* Credential-free HTTPS subresources may cross origins when enabled.
+ * Script/style element authorization, CSP and CORS constraints are enforced by callers. */
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t,int passive_cross_origin);
 void web_session_prefetch(web_session_t *,const web_resource_request_t *,size_t,const int *cancel);
 int web_session_resource(web_session_t *,const char *base,const char *url,web_resource_kind_t,const int *cancel,web_response_t *);
 
+enum { WEB_SPACE_NORMAL, WEB_SPACE_PRESERVE, WEB_SPACE_PRE_LINE };
+enum { WEB_DECOR_UNDERLINE=1, WEB_DECOR_OVERLINE=2, WEB_DECOR_STRIKE=4 };
 enum { WEB_ALIGN_LEFT, WEB_ALIGN_CENTER, WEB_ALIGN_RIGHT };
 enum { WEB_JUSTIFY_START, WEB_JUSTIFY_CENTER, WEB_JUSTIFY_END, WEB_JUSTIFY_BETWEEN, WEB_JUSTIFY_AROUND };
 enum { WEB_CROSS_START, WEB_CROSS_CENTER, WEB_CROSS_END, WEB_CROSS_STRETCH };
@@ -71,6 +77,7 @@ typedef struct {
     uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
     int max_width,max_width_percent,has_max_width;
+    int min_height;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
@@ -87,6 +94,7 @@ typedef struct {
     int scale;
     uint32_t background;
     int align; /* inherited CSS text-align */
+    int whitespace,decoration;
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;
@@ -118,7 +126,7 @@ typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 /* Experimental opt-in classic scripts, same-origin ES modules and bounded
- * event loop. No OS bindings; CSP-bearing documents do not execute scripts yet.
+ * event loop. No OS bindings; supported CSP directives are enforced.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);

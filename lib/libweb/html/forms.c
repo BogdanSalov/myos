@@ -161,6 +161,9 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
     web_document_t *d=p->document;
     lxb_dom_node_t *form=owner(c->node),*submitter=c->kind==WEB_FORM_SUBMIT?c->node:NULL;
     if(!form || !d->base)return fail(error,size,"No network form");
+    /* Redirect navigation is not yet policy-aware. Fail closed for constrained
+     * form submissions until redirect targets can also be checked. */
+    if(web_csp_has_directive(&d->csp,"form-action")||web_csp_has_directive(&d->csp,"sandbox"))return fail(error,size,"Form blocked by CSP (redirect enforcement unavailable)");
     /* Do not submit detached controls or forms. */
     lxb_dom_node_t *root=form;
     while(root->parent)root=root->parent;
