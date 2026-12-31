@@ -106,6 +106,7 @@ static void scale_geometry(web_layout_t *out,size_t first,size_t ri,int ox,int o
         web_box_rect_t *v=&out->boxes[i];if(v->position==WEB_POSITION_FIXED)continue;
         v->x=ox+scaled_value(v->x-ox,scale);v->y=oy+scaled_value(v->y-oy,scale);v->pin_origin=oy+scaled_value(v->pin_origin-oy,scale);
         v->w=maximum(1,scaled_value(v->w,scale));v->h=maximum(1,scaled_value(v->h,scale));
+        v->scroll_max_x=scaled_value(v->scroll_max_x,scale);v->scroll_max_y=scaled_value(v->scroll_max_y,scale);
         v->radius=minimum(256,scaled_value(v->radius,scale));v->border=scaled_value(v->border,scale);
         for(unsigned j=0;j<4;j++){v->corners[j]=minimum(256,scaled_value(v->corners[j],scale));v->border_sides[j]=scaled_value(v->border_sides[j],scale);}
     }
@@ -357,6 +358,12 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     if(b->has_max_height){int cap=b->max_height*zoom+(b->border_box?0:vertical);total=maximum(vertical,minimum(total,maximum(cap,b->min_height*zoom+(b->border_box?0:vertical))));}
     out->boxes[ri].h=total;
     out->boxes[ri].overflow_x=b->overflow_x;out->boxes[ri].overflow_y=b->overflow_y;
+    if(b->overflow_y>=2)out->boxes[ri].scroll_max_y=maximum(0,used+vertical-total);
+    if(b->overflow_x>=2){
+        int right=x+ml+outer;
+        for(size_t i=first;i<out->count;i++)if(!out->lines[i].clip_parent&&out->lines[i].position!=WEB_POSITION_FIXED)out->boxes[ri].scroll_max_x=maximum(out->boxes[ri].scroll_max_x,out->lines[i].x+out->lines[i].w-right);
+        for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].clip_parent&&out->boxes[i].position!=WEB_POSITION_FIXED)out->boxes[ri].scroll_max_x=maximum(out->boxes[ri].scroll_max_x,out->boxes[i].x+out->boxes[i].w-right);
+    }
     if(b->overflow_x||b->overflow_y){
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].clip_parent&&out->lines[i].position!=WEB_POSITION_FIXED)out->lines[i].clip_parent=ri+1;
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].clip_parent&&out->boxes[i].position!=WEB_POSITION_FIXED)out->boxes[i].clip_parent=ri+1;
@@ -777,4 +784,28 @@ void web_layout_transitions(web_layout_t *next,const web_layout_t *previous){
             break;
         }
     }
+}
+
+int web_layout_scroll_at(web_layout_t *l,int x,int y,int page_scroll,int delta,int horizontal){
+    if(!l||!delta)return 0;
+    for(size_t n=l->paint_count;n>0;){
+        const web_paint_item_t *item=&l->paint[--n];if(!item->is_box)continue;
+        size_t index=item->index;web_box_rect_t *b=&l->boxes[index];
+        int max=horizontal?b->scroll_max_x:b->scroll_max_y;
+        if(!max||b->hidden)continue;
+        int top=web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,page_scroll);
+        if(x<b->x||x>=b->x+b->w||y<top||y>=top+b->h)continue;
+        int clip[4]={x,y,1,1};web_layout_clip(l,b->clip_parent,page_scroll,clip);
+        if(!clip[2]||!clip[3])continue;
+        int *offset=horizontal?&b->scroll_x:&b->scroll_y;
+        int64_t wanted=(int64_t)*offset+delta;
+        int next=wanted<0?0:wanted>max?max:(int)wanted,shift=*offset-next;
+        if(!shift)continue;
+        *offset=next;
+        int dx=horizontal?shift:0,dy=horizontal?0:shift;
+        for(size_t i=b->line_first;i<b->line_end;i++)if(l->lines[i].position!=WEB_POSITION_FIXED){l->lines[i].x+=dx;l->lines[i].y+=dy;l->lines[i].pin_origin+=dy;}
+        for(size_t i=index+1;i<b->box_end;i++)if(l->boxes[i].position!=WEB_POSITION_FIXED){l->boxes[i].x+=dx;l->boxes[i].y+=dy;l->boxes[i].pin_origin+=dy;}
+        return 1;
+    }
+    return 0;
 }

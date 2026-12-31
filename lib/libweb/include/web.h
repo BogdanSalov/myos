@@ -203,6 +203,7 @@ typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radiu
     size_t line_first,line_end,box_end;
     void *node;
     int translate[2],transition_ms;
+    int scroll_x,scroll_y,scroll_max_x,scroll_max_y;
     int anim_ms,anim_delay,anim_repeat,anim_fill,anim_ease,anim_from[2],anim_to[2],anim_current[2];
     uint64_t anim_start;int anim_started,anim_done;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
@@ -218,6 +219,7 @@ int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_st
 void web_layout_free(web_layout_t *);
 /* In-place paint geometry animation. No HTML parse or layout is performed. */
 int web_layout_animate(web_layout_t *,uint64_t now_ms);
+int web_layout_scroll_at(web_layout_t *,int x,int y,int page_scroll,int delta,int horizontal);
 void web_layout_transitions(web_layout_t *next,const web_layout_t *previous);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
 int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);

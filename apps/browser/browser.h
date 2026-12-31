@@ -38,6 +38,7 @@ typedef struct {
 void browser_view_init(browser_view_t *,void (*navigate)(const char *));
 void browser_view_set(browser_view_t *,browser_tab_t *);
 void browser_view_scroll(browser_view_t *,int64_t delta);
+void browser_view_scroll_at(browser_view_t *,int x,int y,int delta,int horizontal);
 void browser_forms_sync(browser_view_t *);
 void browser_forms_clear(browser_view_t *);
 void browser_forms_position(browser_view_t *);

@@ -24,6 +24,14 @@ void browser_view_scroll(browser_view_t *v,int64_t delta) {
         browser_forms_position(v);
     }
 }
+void browser_view_scroll_at(browser_view_t *v,int x,int y,int delta,int horizontal){
+    if(!v->tab)return;
+    gui_rect_t b=gui_widget_window_bounds(&v->widget);
+    if(web_layout_scroll_at(&v->tab->layout,x-b.x-PAD,y-b.y-PAD,v->tab->offset,delta,horizontal)){
+        browser_forms_sync(v);gui_widget_invalidate(&v->widget);return;
+    }
+    if(!horizontal)browser_view_scroll(v,delta);
+}
 void browser_view_set(browser_view_t *v,browser_tab_t *tab) {
     if(v->tab!=tab) {browser_forms_clear(v);v->scroll_drag=v->scroll_press=v->content_press=0;}
     v->tab=tab; browser_forms_sync(v); browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
@@ -239,7 +247,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
 static int event(gui_widget_t *widget,const gui_event_t *e) {
     browser_view_t *v=(browser_view_t *)widget;
     if(!v->tab) return 0;
-    if(e->type==GUI_WHEEL) { browser_view_scroll(v,-(int64_t)e->value*48); return 1; }
+    if(e->type==GUI_WHEEL) { browser_view_scroll_at(v,e->x,e->y,-e->value*48,!!(e->mods&INPUT_MOD_SHIFT)); return 1; }
     if(e->type==GUI_KEY && e->value && !(e->mods&(INPUT_MOD_CTRL|INPUT_MOD_ALT))) {
         int step=widget->bounds.h-2*PAD;
         if(step<1) step=1;

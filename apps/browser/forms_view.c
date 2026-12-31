@@ -29,7 +29,7 @@ struct browser_forms {
 static int wheel(gui_widget_t *w,const gui_event_t *e,unsigned phase,void *data) {
     (void)w;(void)phase;
     if(e->type!=GUI_WHEEL)return 0;
-    browser_view_scroll(data,-(int64_t)e->value*48);return 1;
+    browser_view_scroll_at(data,e->x,e->y,-e->value*48,0);return 1;
 }
 static void report(slot_t *s,const char *error) {
     if(s->view->report)s->view->report(error);

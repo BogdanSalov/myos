@@ -339,8 +339,8 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
         char a[24],z[24];int used=0;
         int count=sscanf(value,"%23s %23s %n",a,z,&used);
         if(count==1)strcpy(z,a);else if(count!=2||!used||value[used]||strcmp(name,"overflow"))return 0;
-        int x=!strcmp(a,"visible")?0:!strcmp(a,"hidden")||!strcmp(a,"clip")?1:-1;
-        int y=!strcmp(z,"visible")?0:!strcmp(z,"hidden")||!strcmp(z,"clip")?1:-1;
+        int x=!strcmp(a,"visible")?0:!strcmp(a,"hidden")||!strcmp(a,"clip")?1:!strcmp(a,"auto")?2:!strcmp(a,"scroll")?3:-1;
+        int y=!strcmp(z,"visible")?0:!strcmp(z,"hidden")||!strcmp(z,"clip")?1:!strcmp(z,"auto")?2:!strcmp(z,"scroll")?3:-1;
         if(x<0||y<0)return 0;
         if(strcmp(name,"overflow-y")&&rank_set(m,OVERFLOW_X,rank))b->overflow_x=x;
         if(strcmp(name,"overflow-x")&&rank_set(m,OVERFLOW_Y,rank))b->overflow_y=y;
@@ -755,7 +755,7 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     }
     case LXB_CSS_PROPERTY_OVERFLOW_X:case LXB_CSS_PROPERTY_OVERFLOW_Y:{
         const lxb_css_property_overflow_x_t *v=d->u.user;if(!v)return 1;
-        int a=v->type==LXB_CSS_VALUE_HIDDEN||v->type==LXB_CSS_VALUE_CLIP?1:v->type==LXB_CSS_VALUE_VISIBLE?0:-1;
+        int a=v->type==LXB_CSS_VALUE_HIDDEN||v->type==LXB_CSS_VALUE_CLIP?1:v->type==LXB_CSS_VALUE_VISIBLE?0:v->type==LXB_CSS_VALUE_AUTO?2:v->type==LXB_CSS_VALUE_SCROLL?3:-1;
         if(a<0)return 1;
         if(d->type==LXB_CSS_PROPERTY_OVERFLOW_X){if(rank_set(m,OVERFLOW_X,rank))b->overflow_x=a;}
         else if(rank_set(m,OVERFLOW_Y,rank))b->overflow_y=a;

@@ -502,6 +502,15 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int nested_scroll(void){
+    char html[]="<div style='height:24px;width:100px;overflow:auto'><p>A</p><p>B</p><p>C</p></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].scroll_max_y>0&&l.count);
+    int y=l.lines[0].y;CHECK(web_layout_scroll_at(&l,5,5,0,10,0));
+    CHECK(l.boxes[0].scroll_y==10&&l.lines[0].y==y-10);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int font_policy(void){
     CHECK(web_resource_allowed("https://example.com/","https://example.com/f.woff2",WEB_RESOURCE_FONT,1));
     CHECK(!web_resource_allowed("https://example.com/","https://cdn.example/f.woff2",WEB_RESOURCE_FONT,1));
@@ -801,6 +810,7 @@ int main(void) {
     CHECK(!css_animation());
     CHECK(!local_face_and_scale());
     CHECK(!font_policy());
+    CHECK(!nested_scroll());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
