@@ -933,7 +933,7 @@ int web_page_viewport_size(web_page_t *page,web_session_t *session,int width,int
     int previous=d->viewport,old_height=d->viewport_height; d->viewport=width;d->viewport_height=height;
     if(d->script)web_document_geometry_clear(d->script);
     if(redraw(page,session,NULL,1)){d->viewport=previous;d->viewport_height=old_height;return -1;}
-    if(d->script)d->script->viewport=width;
+    if(d->script){d->script->viewport=width;d->script->wake_at=0;web_document_computed_clear(d->script);}
     return 1;
 }
 int web_page_viewport(web_page_t *page,web_session_t *session,int width){return web_page_viewport_size(page,session,width,page?page->viewport_height:0);}
@@ -944,6 +944,9 @@ int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_
     return redraw(page,session,cancel,0)?-1:rc;
 }
 int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script && !page->document->script->suspended; }
+int web_page_script_wait(const web_page_t *page){
+    return web_page_has_script(page)?web_script_wait(page->document->script):-1;
+}
 const char *web_page_script_diagnostic(const web_page_t *page) {
     if(!page || !page->document)return NULL;
     const web_document_t *d=page->document;
