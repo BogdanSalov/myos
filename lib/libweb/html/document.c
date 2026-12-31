@@ -97,7 +97,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
 }
 /* Reserve critical slots independently of images. Discover all resource
  * kinds in one pass, then start a single prioritized parallel batch. */
-#define PREFETCH_STYLES 12
+#define PREFETCH_STYLES 24
 #define PREFETCH_SCRIPTS 32
 #define PREFETCH_IMAGES 48
 typedef struct {

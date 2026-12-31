@@ -16,6 +16,7 @@ typedef struct {
     char *generated;
     const char *source_url;
     uint64_t rank[PROPERTIES];
+    web_cascade_t *cascade;web_css_var_t *inherited_scope;int collect_vars,resolving;
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
 
@@ -790,13 +791,57 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
 }
 /* Source order is preserved by traversal. Equal rank is last declaration wins.
  * Inline style beats any selector of the same importance. */
+static void apply(match_t *,const lxb_css_rule_declaration_list_t *,uint32_t,int);
+static int custom_variable(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank){
+    if(d->type!=LXB_CSS_PROPERTY__CUSTOM||!d->u.custom)return 0;
+    const lexbor_str_t *name=&d->u.custom->name,*value=&d->u.custom->value;
+    if(name->length<3||memcmp(name->data,"--",2))return 0;
+    if(!m->collect_vars||!m->cascade||name->length>=64||value->length>=512)return 1;
+    web_css_var_t *v=m->style->scope;
+    while(v&&v!=m->inherited_scope){
+        if(strlen(v->name)==name->length&&!memcmp(v->name,name->data,name->length))break;
+        v=v->next;
+    }
+    if(v==m->inherited_scope){
+        if(m->cascade->var_count>=16384)return 1;
+        v=calloc(1,sizeof(*v));if(!v)return 1;
+        v->next=m->style->scope;m->style->scope=v;
+        v->allocated=m->cascade->allocated_vars;m->cascade->allocated_vars=v;m->cascade->var_count++;
+        memcpy(v->name,name->data,name->length);
+    }
+    if(v&&rank>=v->rank){v->rank=rank;memcpy(v->value,value->data,value->length);v->value[value->length]=0;}
+    return 1;
+}
+static int deferred(match_t *m,const lxb_css_rule_declaration_t *d,uint32_t spec,int inl){
+    const char *name=NULL,*value=NULL;size_t nl=0,vl=0;
+    if(m->resolving)return 0;
+    if(d->type==LXB_CSS_PROPERTY__UNDEF&&d->u.user){
+        const lxb_css_property__undef_t *u=d->u.user;const lxb_css_entry_data_t *entry=lxb_css_property_by_id(u->type);
+        if(!entry)return 0;name=(const char *)entry->name;nl=entry->length;value=(const char *)u->value.data;vl=u->value.length;
+    }else if(d->type==LXB_CSS_PROPERTY__CUSTOM&&d->u.custom){
+        name=(const char *)d->u.custom->name.data;nl=d->u.custom->name.length;value=(const char *)d->u.custom->value.data;vl=d->u.custom->value.length;
+    }else return 0;
+    if(!name||!value||nl>63||vl>2048)return 0;
+    int found=0;for(size_t i=0;i+4<=vl;i++)if(!memcmp(value+i,"var(",4)){found=1;break;}
+    if(!found)return 0;
+    char *resolved=web_css_resolve(m->style->scope,value,vl,m->viewport);if(!resolved)return 1;
+    char decl[2200];int n=snprintf(decl,sizeof(decl),"%.*s:%s%s",(int)nl,name,resolved,d->important?" !important":"");free(resolved);
+    if(n<=0||(size_t)n>=sizeof(decl))return 1;
+    lxb_css_parser_t *p=lxb_css_parser_create();lxb_css_memory_t *mem=lxb_css_memory_create();
+    if(p&&mem&&lxb_css_memory_init(mem,128)==LXB_STATUS_OK&&lxb_css_parser_init(p,NULL)==LXB_STATUS_OK){
+        p->memory=mem;const lxb_css_rule_declaration_list_t *list=lxb_css_declaration_list_parse(p,(const lxb_char_t *)decl,(size_t)n);
+        if(list&&list->first&&!list->first->next){m->resolving=1;apply(m,list,spec,inl);m->resolving=0;}
+    }
+    if(p)lxb_css_parser_destroy(p,true);if(mem)lxb_css_memory_destroy(mem,true);return 1;
+}
 static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_t spec,int inl) {
     if(!list) return;
     for(const lxb_css_rule_t *r=list->first;r;r=r->next) {
         if(r->type!=LXB_CSS_RULE_DECLARATION) continue;
         const lxb_css_rule_declaration_t *d=(const lxb_css_rule_declaration_t *)r;
         uint64_t rank=1+((uint64_t)d->important<<33)+((uint64_t)inl<<32)+(spec&0x07ffffffu);
-        if(box_property(m,d,rank)) continue;
+        if(custom_variable(m,d,rank)||m->collect_vars)continue;
+        if(deferred(m,d,spec,inl)||box_property(m,d,rank)) continue;
         unsigned k;
         uint32_t v=0;unsigned alpha=255;
         switch(d->type) {
@@ -1104,6 +1149,8 @@ void web_cascade_free(web_cascade_t *c) {
     if(c->selectors) lxb_selectors_destroy(c->selectors,true);
     for(unsigned i=0;i<c->sheet_count;i++){lxb_css_stylesheet_destroy(c->sheets[i],true);free(c->sheet_urls[i]);}
     for(unsigned i=0;i<c->font_face_count;i++)free(c->font_faces[i].url);
+    free(c->sheets);free(c->sheet_urls);free(c->rules);free(c->rule_keys);free(c->rule_urls);
+    while(c->allocated_vars){web_css_var_t *v=c->allocated_vars;c->allocated_vars=v->allocated;free(v);}
     memset(c,0,sizeof(*c));
 }
 /* A required simple selector in the rightmost compound can reject a
@@ -1141,9 +1188,24 @@ static int candidate(const lxb_css_selector_t *key,const element_key_t *e) {
     }
     return 0;
 }
+static int grow_array(void **p,unsigned n,size_t size){
+    void *v=realloc(*p,(size_t)n*size);if(!v)return 0;*p=v;return 1;
+}
+static int reserve_sheets(web_cascade_t *c){
+    if(c->sheet_count<c->sheet_capacity)return 1;
+    unsigned n=c->sheet_capacity?c->sheet_capacity*2:16;if(n>WEB_SHEET_MAX)n=WEB_SHEET_MAX;
+    if(n<=c->sheet_count||!grow_array((void **)&c->sheets,n,sizeof(*c->sheets))||!grow_array((void **)&c->sheet_urls,n,sizeof(*c->sheet_urls)))return 0;
+    c->sheet_capacity=n;return 1;
+}
+static int reserve_rules(web_cascade_t *c){
+    if(c->rule_count<c->rule_capacity)return 1;
+    unsigned n=c->rule_capacity?c->rule_capacity*2:256;if(n>WEB_RULE_MAX)n=WEB_RULE_MAX;
+    if(n<=c->rule_count||!grow_array((void **)&c->rules,n,sizeof(*c->rules))||!grow_array((void **)&c->rule_keys,n,sizeof(*c->rule_keys))||!grow_array((void **)&c->rule_urls,n,sizeof(*c->rule_urls)))return 0;
+    c->rule_capacity=n;return 1;
+}
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
-       c->rule_count==WEB_RULE_MAX) return;
+       c->rule_count==WEB_RULE_MAX || length>8u*1024u*1024u-c->css_bytes || !reserve_sheets(c)) return;
     size_t prepared_len=0;
     char *prepared=web_css_prepare(c,text,length,&prepared_len);
     if(!prepared)return;
@@ -1156,6 +1218,7 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     const char *source=c->source_url?c->source_url:c->base;
     char *owned=source?strdup(source):NULL;
     if(source&&!owned)goto done;
+    c->css_bytes+=length;
     c->sheet_urls[c->sheet_count]=owned;c->sheets[c->sheet_count++]=sheet;
     lxb_css_rule_list_t *list=(lxb_css_rule_list_t *)sheet->root;
     sheet=NULL;
@@ -1163,6 +1226,7 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
         if(web_selector_supported(rule->selector)) {
+            if(!reserve_rules(c))break;
             c->rule_keys[c->rule_count]=rule_key(rule->selector);
             c->rule_urls[c->rule_count]=owned;c->rules[c->rule_count++]=rule;
         }
@@ -1183,38 +1247,27 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     e.tag=lxb_dom_element_local_name(el,&e.tag_len);
     e.id=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"id",2,&e.id_len);
     e.classes=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"class",5,&e.class_len);
-    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++) {
-        if(!candidate(c->rule_keys[i],&e))continue;
-        c->checks++;
-        m.source_url=c->rule_urls[i];m.declarations=c->rules[i]->declarations;
-        lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
+    m.cascade=c;m.inherited_scope=style->scope;
+    size_t len=0;const lxb_char_t *raw=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"style",5,&len);
+    lxb_css_parser_t *p=NULL;lxb_css_memory_t *memory=NULL;
+    const lxb_css_rule_declaration_list_t *inline_list=NULL;char *prepared=NULL;
+    if(raw&&len&&len<=8192&&c->inline_count<16384&&web_csp_allow(c->csp,CSP_STYLE_ATTR,c->base,NULL,NULL,0,(const char *)raw,len)){
+        c->inline_count++;p=lxb_css_parser_create();memory=lxb_css_memory_create();
+        if(p&&memory&&lxb_css_memory_init(memory,128)==LXB_STATUS_OK&&lxb_css_parser_init(p,NULL)==LXB_STATUS_OK){
+            p->memory=memory;size_t n=len;prepared=web_css_prepare(c,(const char *)raw,len,&n);
+            if(prepared)inline_list=lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,n);
+        }
     }
-    size_t len=0;
-    const lxb_char_t *raw=lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
-                                    (const lxb_char_t *)"style",5,&len);
-    if(!raw || !len || len>2048 || c->inline_count>=512 ||
-       !web_csp_allow(c->csp,CSP_STYLE_ATTR,c->base,NULL,NULL,0,(const char *)raw,len))goto finish;
-    c->inline_count++;m.source_url=c->base;
-    lxb_css_parser_t *p=lxb_css_parser_create();
-    lxb_css_memory_t *memory=lxb_css_memory_create();
-    if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
-       lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
-    p->memory=memory;
-    /* Most inline declarations have no custom-property reference. Avoid
-     * preprocessing and large scratch allocations in that common case. */
-    int has_var=0;
-    for(size_t i=0;i+4<=len;i++)if(!memcmp(raw+i,"var(",4)){has_var=1;break;}
-    int has_math=0;for(size_t i=0;i<len;i++){size_t left=len-i;if((left>=5&&!strncasecmp((const char *)raw+i,"calc(",5))||(left>=4&&(!strncasecmp((const char *)raw+i,"min(",4)||!strncasecmp((const char *)raw+i,"max(",4)))||(left>=6&&!strncasecmp((const char *)raw+i,"clamp(",6))){has_math=1;break;}}
-    if(!has_var&&!has_math)apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
-    else {
-        size_t prepared_len=0;
-        char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
-        if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
+    for(int pass=0;pass<2;pass++){
+        m.collect_vars=pass==0;
+        if(c->selectors)for(unsigned i=0;i<c->rule_count&&c->checks<WEB_CSS_CHECK_MAX;i++){
+            if(!candidate(c->rule_keys[i],&e))continue;
+            c->checks++;m.source_url=c->rule_urls[i];m.declarations=c->rules[i]->declarations;
+            lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
+        }
+        m.source_url=c->base;apply(&m,inline_list,0,1);
     }
-done:
-    if(p) lxb_css_parser_destroy(p,true);
-    if(memory) lxb_css_memory_destroy(memory,true);
-finish:
+    if(p)lxb_css_parser_destroy(p,true);if(memory)lxb_css_memory_destroy(memory,true);free(prepared);
     style->font_local[0]=0;style->font_remote=NULL;
     for(unsigned i=c->font_face_count;i>0;){i--;if(!strcasecmp(c->font_faces[i].family,style->font_family)){strcpy(style->font_local,c->font_faces[i].local);style->font_remote=c->font_faces[i].url;break;}}
     if(style->box.animation_ms&&style->animation_name[0])for(unsigned i=0;i<c->keyframe_count;i++)if(!strcmp(c->keyframes[i].name,style->animation_name)){
