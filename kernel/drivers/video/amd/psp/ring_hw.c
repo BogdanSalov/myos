@@ -60,10 +60,21 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
         if(read(g,AMD_PSP_MSG_CMD,&actual)<0)goto uncertain;
         s->mailbox=actual;
         if(actual&0x80000000U){
-            if(actual&0xffffU)goto uncertain;
-            if(read(g,AMD_PSP_MSG_WPTR,&actual)<0 || actual ||
-               (((s->read_mask&~s->invalid_mask)&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR)) &&
-                (read(g,AMD_PSP_MSG_RPTR,&actual)<0 || actual)))goto uncertain;
+            /* Distinguish an explicit firmware error from failed MMIO or
+             * an uncertain restoration. Keep the published memory pinned. */
+            if(actual&0xffffU){amd_quarantine(g);return AMD_HW_REJECTED;}
+            uint32_t wptr;
+            if(read(g,AMD_PSP_MSG_WPTR,&wptr)<0)goto uncertain;
+            if(wptr) {asm volatile("pause");continue;}
+            /* PSP12 KM exposes WPTR as its architectural producer pointer.
+             * RPTR is supplemental and may become inaccessible after init.
+             * A readable nonzero consumer must still settle before use. */
+            uint32_t bit=AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR);
+            if((s->read_mask&~s->invalid_mask)&bit){
+                uint32_t rptr;
+                if(read(g,AMD_PSP_MSG_RPTR,&rptr)<0)s->invalid_mask|=bit;
+                else if(rptr){asm volatile("pause");continue;}
+            }
             s->ring_active=1;s->ring_empty=0;
             s->ring_lo=vals[0];s->ring_hi=vals[1];s->ring_size=vals[2];
             return AMD_HW_READY;
