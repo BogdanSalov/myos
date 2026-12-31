@@ -504,6 +504,29 @@ static int web_crypto_basics(void){
     CHECK(!p.script_errors&&text_block(&p,"Crypto OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int request_bodies_and_xhr(void){
+    char html[]="<form id='form'><input name='a' value='one'><input name='b' value='two'>"
+        "<input name='ignored' disabled value='no'><input type='checkbox' name='check' checked></form>"
+        "<p id='result'>Before</p><script>"
+        "(async()=>{const f=new FormData(document.getElementById('form'));"
+        "if(f.get('a')!=='one'||f.has('ignored')||f.get('check')!=='on')throw Error('form data');"
+        "f.append('a','three');if(f.getAll('a').length!==2)throw Error('entries');"
+        "f.set('a','changed');f.append('file',new Blob(['xyz']),'x.txt');"
+        "const r=new Request('/post',{method:'POST',body:f,headers:{'X-Test':'ok'}});"
+        "if(r.method!=='POST'||!r.headers.get('content-type').startsWith('multipart/form-data; boundary='))throw Error('request');"
+        "const body=await r.text();if(!body.includes('changed')||!body.includes('x.txt')||!body.includes('xyz')||!r.bodyUsed)throw Error('multipart body');"
+        "const q=new Request('/post',{method:'PUT',body:new URLSearchParams({key:'a b'})});if(await q.text()!=='key=a+b')throw Error('encoded body');"
+        "const x=new XMLHttpRequest();x.open('POST','/blocked');x.setRequestHeader('X-Test','yes');"
+        "x.onerror=()=>{if(x.readyState===4&&x.status===0)document.getElementById('result').textContent='HTTP API OK';};x.send('payload');})();</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1,.has_csp=1};
+    strcpy(r.csp,"connect-src 'none'");
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    for(unsigned i=0;i<50&&text_block(&p,"HTTP API OK")==SIZE_MAX;i++){
+        struct timespec pause={0,20000000};nanosleep(&pause,NULL);CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(!p.script_errors&&text_block(&p,"HTTP API OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
@@ -1087,6 +1110,7 @@ int main(void) {
     RUN(live_dom_collections);
     RUN(long_microtask_queue);
     RUN(web_crypto_basics);
+    RUN(request_bodies_and_xhr);
     RUN(rendering);
     RUN(progressive_document);
     RUN(dynamic_dom);
