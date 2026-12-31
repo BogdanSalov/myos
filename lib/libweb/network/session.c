@@ -10,10 +10,20 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <time.h>
 
 #define CACHE_MAX 96
 #define CACHE_BYTES_MAX (48u*1024u*1024u)
 #define WORKERS 4
+/* One wall-clock budget for all initial script downloads, including redirects
+ * and module imports. A failed script must not hold the HTML document hostage. */
+#define SCRIPT_LOAD_MS 8000u
+static uint64_t resource_now_ms(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts))return UINT64_MAX;
+    return (uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+}
 typedef struct {
     char *url;
     web_resource_kind_t kind;
@@ -30,6 +40,7 @@ struct web_session {
     web_csp_t csp;
     cache_entry_t cache[CACHE_MAX];
     size_t count,cache_bytes;
+    uint64_t script_deadline;
 };
 static void lock(CURL *c,curl_lock_data d,curl_lock_access a,void *ctx) {
     (void)c; (void)a;
@@ -141,6 +152,8 @@ void web_session_begin_document(web_session_t *s,const char *base,int passive) {
     if(!s) return;
     clear_cache(s); free(s->base); s->base=base?strdup(base):NULL;
     s->passive=!!passive;s->csp=(web_csp_t){0};
+    uint64_t now=resource_now_ms();
+    s->script_deadline=now==UINT64_MAX?0:now+SCRIPT_LOAD_MS;
 }
 void web_session_set_csp(web_session_t *s,const web_csp_t *p){if(s)s->csp=p?*p:(web_csp_t){0};}
 static int session_csp(web_session_t *s,const char *url,web_resource_kind_t kind){
@@ -177,7 +190,17 @@ static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigne
     char *target=strdup(e->url);
     if(!target)return;
     for(unsigned hop=0;;hop++){
-        if(web_fetch_reuse(target,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies))){free(target);return;}
+        long timeout=15000L;
+        if(e->kind==WEB_RESOURCE_SCRIPT){
+            uint64_t now=resource_now_ms();
+            if(now==UINT64_MAX||now>=s->script_deadline){
+                web_response_free(&e->response);
+                snprintf(e->response.error,sizeof(e->response.error),"Initial script download budget exhausted");
+                free(target);return;
+            }
+            timeout=(long)(s->script_deadline-now);
+        }
+        if(web_fetch_reuse_timeout(target,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies),timeout)){free(target);return;}
         /* Same-origin only, and check every redirect against document CSP.
          * Script metadata is unavailable in this cache layer, so nonce/hash
          * only redirects conservatively remain blocked. */
