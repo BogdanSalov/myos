@@ -492,6 +492,22 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int complex_selectors(void){
+    char html[]="<style>p:not(.skip){color:red} :is(.green,.other){color:green} "
+        "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){.responsive{color:orange}}"
+        "div:where(.hidden){display:none}</style>"
+        "<p>Red</p><p class=skip>Plain</p><p class=green>Green</p>"
+        "<ul><li>First</li><li><span>Second</span></li></ul><p class=responsive>Responsive</p><div class=hidden>NOT_VISIBLE</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));
+    size_t a=text_block(&p,"Red"),b=text_block(&p,"Plain"),c=text_block(&p,"Green"),e=text_block(&p,"Second"),f=text_block(&p,"Responsive");
+    CHECK(a!=SIZE_MAX&&p.blocks[a].color==0xff0000);
+    CHECK(b!=SIZE_MAX&&p.blocks[b].color!=0xff0000);
+    CHECK(c!=SIZE_MAX&&p.blocks[c].color==0x008000);
+    CHECK(e!=SIZE_MAX&&p.blocks[e].color==0x0000ff);
+    CHECK(f!=SIZE_MAX&&p.blocks[f].color==0xffa500&&text_block(&p,"NOT_VISIBLE")==SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int js_form_state(void){
     char html[]="<p id=out>Old</p><input id=q value=old><input id=c type=checkbox>"
         "<select id=s><option value=a>A</option><option value=b>B</option></select>"
@@ -670,6 +686,7 @@ int main(void) {
     CHECK(!form_controls());
     CHECK(!secure_form());
     CHECK(!js_form_state());
+    CHECK(!complex_selectors());
     web_shutdown();
     puts("webtest: OK");
     return 0;

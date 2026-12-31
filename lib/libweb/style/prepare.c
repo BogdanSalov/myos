@@ -31,14 +31,19 @@ static int clause(const char *s,size_t n,int width) {
         size_t e=endws(s,a,i);
         int min=eq(s+a,e-a,"min-width"),max=eq(s+a,e-a,"max-width"),exact=eq(s+a,e-a,"width");
         if(!min && !max && !exact)return 0;
-        i=ws(s,i+1,n);unsigned num=0,digits=0;
+        i=ws(s,i+1,n);double num=0;unsigned digits=0;
         while(i<n && isdigit((unsigned char)s[i])){if(++digits>5)return 0;num=num*10+s[i++]-'0';}
+        if(i<n&&s[i]=='.'){
+            i++;double place=0.1;unsigned frac=0;
+            while(i<n&&isdigit((unsigned char)s[i])){if(++frac>6)return 0;num+=(s[i++]-'0')*place;place*=0.1;}
+            if(!frac)return 0;digits+=frac;
+        }
         if(!digits || i+2>n)return 0;
         if(!strncasecmp(s+i,"em",2))num*=16;
         else if(i+3<=n&&!strncasecmp(s+i,"rem",3)){num*=16;i++;}
         else if(strncasecmp(s+i,"px",2))return 0;
         i=ws(s,i+2,n);if(i==n || s[i++]!=')')return 0;
-        if((min && width<(int)num)||(max && width>(int)num)||(exact && width!=(int)num))return 0;
+        if((min && width<num)||(max && width>num)||(exact && width!=num))return 0;
     }
 }
 int web_css_media(const char *s,size_t n,int width) {

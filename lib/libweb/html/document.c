@@ -58,6 +58,19 @@ static char *url_attr(parser_t *p,lxb_dom_node_t *n,const char *name) {
 }
 /* Cross-origin CSS with integrity/crossorigin requires CORS. Do not
  * prefetch it before that check, and always verify same-origin SRI. */
+static int rel_contains(const char *s,size_t n,const char *word){
+    size_t len=strlen(word);
+    for(size_t i=0;s&&i<n;){
+        while(i<n&&(s[i]==' '||s[i]=='\t'||s[i]=='\n'||s[i]=='\r'||s[i]=='\f'))i++;
+        size_t start=i;
+        while(i<n&&s[i]!=' '&&s[i]!='\t'&&s[i]!='\n'&&s[i]!='\r'&&s[i]!='\f')i++;
+        if(i-start==len&&!strncasecmp(s+start,word,len))return 1;
+    }
+    return 0;
+}
+static int stylesheet_rel(const char *s,size_t len){
+    return rel_contains(s,len,"stylesheet")&&!rel_contains(s,len,"alternate");
+}
 static char *stylesheet_url(parser_t *p,lxb_dom_node_t *n){
     char *url=url_attr(p,n,"href");
     if(url&&!web_same_origin(p->base,url)){
@@ -134,7 +147,7 @@ static void discover(parser_t *p,lxb_dom_node_t *n,unsigned depth,discovery_t *d
             discovered(d->images,&d->ni,PREFETCH_IMAGES,url_attr(p,n,"src"),WEB_RESOURCE_IMAGE);
         else if(tag==LXB_TAG_LINK && d->ns<PREFETCH_STYLES) {
             const char *rel=attr(n,"rel",&len);
-            if(rel && len==10 && !strncasecmp(rel,"stylesheet",10)) {
+            if(stylesheet_rel(rel,len)) {
                 const char *media=attr(n,"media",&len);
                 if(!len || web_css_media(media,len,d->viewport))
                     discovered(d->styles,&d->ns,PREFETCH_STYLES,stylesheet_url(p,n),WEB_RESOURCE_STYLE);
@@ -180,7 +193,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
             free(css);
         } else if(tag==LXB_TAG_LINK && screen) {
             const char *rel=attr(n,"rel",&len);
-            if(rel && len==10 && !strncasecmp(rel,"stylesheet",10) &&
+            if(stylesheet_rel(rel,len) &&
                p->requests<PREFETCH_STYLES) {
                 char *url=stylesheet_url(p,n);
                 web_response_t r;
@@ -268,6 +281,7 @@ static int block(uintptr_t t) {
     case LXB_TAG_UL: case LXB_TAG_OL: case LXB_TAG_BR: case LXB_TAG_HR:
     case LXB_TAG_TR: case LXB_TAG_HEADER: case LXB_TAG_FOOTER: case LXB_TAG_NAV:
     case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM:
+    case LXB_TAG_FIELDSET: case LXB_TAG_LEGEND:
     case LXB_TAG_ASIDE: case LXB_TAG_FIGURE: case LXB_TAG_FIGCAPTION:
     case LXB_TAG_DETAILS: case LXB_TAG_SUMMARY: case LXB_TAG_ADDRESS: case LXB_TAG_DL: case LXB_TAG_DT: case LXB_TAG_DD:
     case LXB_TAG_THEAD: case LXB_TAG_TBODY: case LXB_TAG_TFOOT: case LXB_TAG_CAPTION: return 1;

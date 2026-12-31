@@ -500,6 +500,9 @@ static int safe_pseudo(unsigned p) {
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_FIRST_CHILD:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_LAST_CHILD:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_ONLY_CHILD:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_FIRST_OF_TYPE:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_LAST_OF_TYPE:
+    case LXB_CSS_SELECTOR_PSEUDO_CLASS_ONLY_OF_TYPE:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_LINK:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_ANY_LINK:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_CHECKED:
@@ -508,20 +511,48 @@ static int safe_pseudo(unsigned p) {
     default:return 0;
     }
 }
-int web_selector_supported(const lxb_css_selector_list_t *list) {
+/* Lexbor supports functional selectors. Admit bounded nested lists instead
+ * of rejecting the entire author rule whenever it uses :not/:is/:where.
+ * Exclude :has and nonimplemented state-dependent pseudo classes. */
+static int supported_list(const lxb_css_selector_list_t *list,unsigned depth,unsigned *budget){
+    if(depth>4)return 0;
     unsigned groups=0;
-    for(;list;list=list->next) {
-        if(++groups>8) return 0;
+    for(;list;list=list->next){
+        if(++groups>16)return 0;
         unsigned n=0;
-        for(const lxb_css_selector_t *s=list->first;s;s=s->next) {
-            if(++n>12 || s->type<LXB_CSS_SELECTOR_TYPE_ANY ||
-               s->type>LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS ||
-               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_FOLLOWING) return 0;
-            if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS && !safe_pseudo(s->u.pseudo.type))return 0;
+        for(const lxb_css_selector_t *s=list->first;s;s=s->next){
+            if(++n>16||!*budget)return 0;
+            --*budget;
+            if(s->type<LXB_CSS_SELECTOR_TYPE_ANY||
+               s->type>LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS_FUNCTION||
+               s->combinator>LXB_CSS_SELECTOR_COMBINATOR_FOLLOWING)return 0;
+            if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS&&!safe_pseudo(s->u.pseudo.type))return 0;
+            if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS_FUNCTION){
+                if(!s->u.pseudo.data)return 0;
+                switch(s->u.pseudo.type){
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_IS:
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NOT:
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_WHERE:
+                    if(!supported_list(s->u.pseudo.data,depth+1,budget))return 0;
+                    break;
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_CHILD:
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_LAST_CHILD:{
+                    const lxb_css_selector_anb_of_t *v=s->u.pseudo.data;
+                    if(v->of&&!supported_list(v->of,depth+1,budget))return 0;
+                    break;
+                }
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_OF_TYPE:
+                case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_LAST_OF_TYPE:break;
+                default:return 0;
+                }
+            }
         }
-        if(!n) return 0;
+        if(!n)return 0;
     }
     return groups!=0;
+}
+int web_selector_supported(const lxb_css_selector_list_t *list){
+    unsigned budget=128;return supported_list(list,0,&budget);
 }
 /* A pseudo-element is not a DOM node. Match a bounded copy of its originating
  * element selector, then cascade its independent content/style declarations. */
