@@ -366,7 +366,6 @@ static const char bootstrap[] =
 "function listSnapshot(nodes,named=false){const a=Array.from(nodes);Object.defineProperty(a,\"item\",{value:i=>a[Number(i)]??null});if(named)Object.defineProperty(a,\"namedItem\",{value:k=>{k=String(k);return k?a.find(n=>n.id===k||n.getAttribute(\"name\")===k)??null:null;}});return a;}\n"
 "const nativeAll=proto.querySelectorAll;\n"
 "Object.defineProperties(proto,{\n"
-" childElementCount:{get(){return this.children.length;}},\n"
 " lastElementChild:{get(){const a=this.children;return a[a.length-1]??null;}},\n"
 " previousElementSibling:{get(){for(let n=this.previousSibling;n;n=n.previousSibling)if(n.nodeType===1)return n;return null;}}\n"
 "});\n"
@@ -410,5 +409,10 @@ int web_api_install(web_script_t *s) {
     JS_FreeValue(ctx,f);for(unsigned i=0;i<5;i++)JS_FreeValue(ctx,args[i]);
     if(JS_IsException(result))return -1;
     s->pump=JS_GetPropertyStr(ctx,result,"pump");s->dispatch=JS_GetPropertyStr(ctx,result,"dispatch");JS_FreeValue(ctx,result);
-    return JS_IsFunction(ctx,s->pump)&&JS_IsFunction(ctx,s->dispatch)?0:-1;
+    if(!JS_IsFunction(ctx,s->pump)||!JS_IsFunction(ctx,s->dispatch)) {
+        if(!JS_IsException(s->pump)&&!JS_IsException(s->dispatch))
+            JS_ThrowTypeError(ctx,"web API bootstrap did not return callbacks");
+        return -1;
+    }
+    return 0;
 }
