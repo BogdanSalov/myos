@@ -211,12 +211,13 @@ void gui_list_view_update(gui_list_view_t *list, int count, int offset, int sele
 static void check_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
     gui_check_box_t *check = (gui_check_box_t *)widget;
-    int size = r.h < 14 ? r.h : 14;
+    int size=check->skin.enabled?(r.h<r.w?r.h:r.w):(r.h<14?r.h:14);
     gui_rect_t box = {r.x, r.y + (r.h - size) / 2, size, size};
-    gui_render_rounded_box(renderer, box, 4, check->box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
+    if(check->skin.enabled){gui_control_skin_t skin=check->skin;if(check->radio)skin.radius=size/2;gui_control_skin_paint(renderer,box,&skin,check->box,skin.border);}
+    else gui_render_rounded_box(renderer, box, 4, check->box, state & (GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED)
                                       ? check->highlight : check->foreground);
     if(check->checked && size > 6)
-        gui_render_rounded_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6}, 2,
+        gui_render_rounded_fill(renderer, (gui_rect_t){box.x + 3, box.y + 3, size - 6, size - 6}, check->radio?(size-6)/2:2,
                         check->mark);
     if(check->label && r.w > size + 6)
         gui_render_text(renderer, r.x + size + 6, r.y + (r.h - 12) / 2,
@@ -231,6 +232,7 @@ static void check_toggle(gui_check_box_t *check) {
 
 static int check_event(gui_widget_t *widget, const gui_event_t *event) {
     gui_check_box_t *check = (gui_check_box_t *)widget;
+    if(check->skin.disabled)return 0;
     if(event->type == GUI_BUTTON && event->code == BTN_LEFT) {
         if(!event->value) check_toggle(check);
         return 1;

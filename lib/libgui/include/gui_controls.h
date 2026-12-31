@@ -73,6 +73,7 @@ typedef struct {
     int reveal;
     const char *placeholder;         /* Borrowed; shown while empty. */
     uint32_t background, foreground, border, focus_border, placeholder_color, selection;
+    gui_control_skin_t skin;
     void (*changed)(void *);         /* After every edit. */
     void (*activate)(void *);        /* Enter. */
     void *data;
@@ -88,6 +89,8 @@ typedef struct {
     gui_widget_t widget;
     const char *label; /* Borrowed. */
     int checked;
+    gui_control_skin_t skin;
+    int radio;
     uint32_t box, mark, foreground, highlight;
     void (*toggled)(void *);
     void *data;
@@ -256,6 +259,7 @@ struct gui_combo {
     gui_widget_t widget;
     const char *const *labels;
     int count, selected, disabled;
+    gui_control_skin_t skin;
     uint32_t background, foreground, border, focus;
     void (*changed)(gui_combo_t *);
     void *data;

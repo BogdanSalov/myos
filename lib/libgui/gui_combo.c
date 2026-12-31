@@ -8,12 +8,15 @@
 
 static void combo_paint(gui_widget_t *widget, gui_renderer_t *r, gui_rect_t b, unsigned state) {
     gui_combo_t *s = (gui_combo_t *)widget;
-    gui_render_rounded_box(r, b, 6, s->background,
+    if(s->skin.enabled)gui_control_skin_paint(r,b,&s->skin,s->background,s->skin.border);
+    else gui_render_rounded_box(r, b, 6, s->background,
         !s->disabled && (state & (GUI_WIDGET_FOCUSED | GUI_WIDGET_HOVERED)) ? s->focus : s->border);
     uint32_t fg = s->disabled ? 0x78879A : s->foreground;
-    if(s->selected >= 0 && b.w > 28)
-        gui_render_text(r, b.x + 6, b.y + (b.h - 16) / 2, b.w - 28,
-                        s->labels[s->selected], fg, 1);
+    int scale=s->skin.enabled&&s->skin.text_scale>0?s->skin.text_scale:1;
+    int pad=s->skin.enabled?s->skin.pad_left:6;
+    if(s->selected >= 0 && s->selected<s->count && b.w > pad+22)
+        gui_render_text(r, b.x + pad, b.y + (b.h - 16*scale) / 2, b.w - pad-22,
+                        s->labels[s->selected], fg, scale);
     if(b.w >= 18 && b.h >= 8)
         for(int i = 0; i < 4; i++)
             gui_render_fill(r, (gui_rect_t){b.x + b.w - 14 + i, b.y + b.h / 2 - 2 + i,

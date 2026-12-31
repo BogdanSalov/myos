@@ -418,6 +418,12 @@ static uint32_t blend(uint32_t a, uint32_t b) {
     return ((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1);
 }
 
+void gui_control_skin_paint(gui_renderer_t *r,gui_rect_t b,const gui_control_skin_t *s,uint32_t bg,uint32_t border){
+    int rad=s->radius,w=s->border_width;
+    if(w<0)w=0;if(w>b.w/2)w=b.w/2;if(w>b.h/2)w=b.h/2;
+    if(w){gui_render_rounded_fill(r,b,rad,border);b.x+=w;b.y+=w;b.w-=2*w;b.h-=2*w;rad=rad>w?rad-w:0;}
+    if(b.w>0&&b.h>0)gui_render_rounded_fill(r,b,rad,bg);
+}
 static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rect_t r, unsigned state) {
     gui_button_t *button = (gui_button_t *)widget;
     if(button->disabled) state = 0;
@@ -425,7 +431,8 @@ static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rec
                   state & GUI_WIDGET_HOVERED ? blend(button->background, blend(button->background, button->highlight)) : button->background;
     uint32_t fg = button->disabled ? blend(button->foreground, button->background)
                                    : button->foreground;
-    if(button->variant == GUI_BUTTON_GHOST) {
+    if(button->skin.enabled){bg=button->background;gui_control_skin_paint(renderer,r,&button->skin,bg,button->skin.border);}
+    else if(button->variant == GUI_BUTTON_GHOST) {
         if(state & (GUI_WIDGET_PRESSED | GUI_WIDGET_HOVERED | GUI_WIDGET_FOCUSED))
             gui_render_rounded_box(renderer, r, 6, bg,
                 state & GUI_WIDGET_FOCUSED ? button->highlight : bg);
@@ -439,10 +446,11 @@ static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rec
     if(size>20) size=20;
     if(size>r.w-8) size=r.w-8;
     int has_icon=button->icon_name && size>=8;
-    int room=r.w-16;
+    int scale=button->skin.enabled?button->skin.text_scale:1;if(scale<1)scale=1;
+    int room=button->skin.enabled?r.w-button->skin.pad_left-button->skin.pad_right:r.w-16;
     if(room<=0 || r.h<12) return;
     int icon_width=has_icon?size+(has_text?6:0):0;
-    int text_width=has_text?gui_text_width(button->label,1):0;
+    int text_width=has_text?gui_text_width(button->label,scale):0;
     if(text_width<0) text_width=0;
     if(text_width>room-icon_width) text_width=room-icon_width;
     if(text_width<0) text_width=0;
@@ -452,7 +460,7 @@ static void button_paint(gui_widget_t *widget, gui_renderer_t *renderer, gui_rec
         x+=icon_width;
     }
     if(text_width>0)
-        gui_render_text(renderer,x,r.y+(r.h-12)/2,text_width,button->label,fg,1);
+        gui_render_text(renderer,x,r.y+(r.h-12*scale)/2,text_width,button->label,fg,scale);
 }
 
 static int button_event(gui_widget_t *widget, const gui_event_t *event) {
