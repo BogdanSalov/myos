@@ -13,6 +13,9 @@ on:
       - 'system/tests/threadtest/**'
       - 'system/tests/webtest/**'
       - 'system/tests/jstest/**'
+      - 'system/tests/systest/**'
+      - 'lib/libgui/**'
+      - 'system/services/compositor/**'
 permissions:
   contents: read
 jobs:
