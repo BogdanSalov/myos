@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"webtest: line %d: %s\n",__LINE__,#x); return 1; } } while(0)
 
@@ -403,6 +404,34 @@ static int script_initial_loading_watchdog(void) {
     CHECK(p.script_errors>0);
     web_page_free(&p);
     return 0;
+}
+/* Reproduce the browser's loader-to-GUI ownership transfer. */
+typedef struct { web_page_t page; int rc; } script_handoff_t;
+static void *script_handoff_loader(void *arg) {
+    script_handoff_t *h=arg;
+    char html[]="<p id='target'>Worker loaded</p><script>"
+        "setTimeout(()=>document.getElementById('target').textContent='GUI timer OK',20);"
+        "</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    h->rc=web_parse_scripted(&r,NULL,NULL,&h->page);
+    return NULL;
+}
+static int script_thread_handoff(void) {
+    script_handoff_t h={0};
+    pthread_attr_t attr;pthread_t thread;
+    CHECK(!pthread_attr_init(&attr));
+    int rc=pthread_attr_setstacksize(&attr,1024u*1024u);
+    if(!rc)rc=pthread_create(&thread,&attr,script_handoff_loader,&h);
+    pthread_attr_destroy(&attr);
+    CHECK(!rc);
+    CHECK(!pthread_join(thread,NULL));
+    CHECK(!h.rc&&web_page_has_script(&h.page)&&!h.page.script_errors);
+    for(unsigned i=0;i<50&&text_block(&h.page,"GUI timer OK")==SIZE_MAX;i++){
+        struct timespec pause={0,20000000};nanosleep(&pause,NULL);
+        CHECK(web_page_tick(&h.page,NULL)>=0);
+    }
+    CHECK(text_block(&h.page,"GUI timer OK")!=SIZE_MAX&&!h.page.script_errors);
+    web_page_free(&h.page);return 0;
 }
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
@@ -993,6 +1022,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!script_initial_loading_watchdog());
+    CHECK(!script_thread_handoff());
     CHECK(!script_watchdog());
     CHECK(!script_render_invalidation());
     CHECK(!script_idle_and_styles());
