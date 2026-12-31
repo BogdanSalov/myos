@@ -162,6 +162,15 @@ int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,w
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
 /* Render after critical resources, leaving remote image URLs for a later prefetch. */
+/* Host-supplied CSS-pixel viewport and native display/window information.
+ * Zero screen dimensions mean the embedding host has not supplied them. */
+typedef struct {
+    int inner_width,inner_height,outer_width,outer_height,screen_x,screen_y;
+    int screen_width,screen_height,avail_width,avail_height,color_depth;
+    double device_pixel_ratio;
+} web_window_metrics_t;
+int web_parse_window(const web_response_t *,web_session_t *,const int *cancel,int scripted,const web_window_metrics_t *,int progressive,web_page_t *);
+void web_page_window_metrics(web_page_t *,const web_window_metrics_t *,int scroll,int zoom);
 int web_parse_viewport_progressive(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
 /* Rebuild from cached resources; never performs network I/O. */
 int web_page_refresh_cached(web_page_t *,web_session_t *);
@@ -231,6 +240,9 @@ int web_page_tick_layout(web_page_t *,web_session_t *,const web_layout_t *,int s
 /* In-place paint geometry animation. No HTML parse or layout is performed. */
 int web_layout_animate(web_layout_t *,uint64_t now_ms);
 void web_layout_local_point(const web_layout_t *,size_t parent,int scroll,int *x,int *y);
+int web_layout_scroll_box(web_layout_t *,size_t index,int delta,int horizontal);
+/* Apply queued script scroll requests on the owning GUI thread. */
+int web_page_apply_scroll(web_page_t *,web_layout_t *,int *page_scroll,int zoom,int viewport_height);
 int web_layout_scroll_at(web_layout_t *,int x,int y,int page_scroll,int delta,int horizontal);
 void web_layout_transitions(web_layout_t *next,const web_layout_t *previous);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
