@@ -226,6 +226,13 @@ static void dynamic_free(web_dynamic_script_t *d){
     free(d->url);free(d->source);free(d->integrity);web_response_free(&d->response);
     d->url=d->source=d->integrity=NULL;d->stage=D_FINISHED;
 }
+int web_dynamic_pending(web_script_t *s){
+    for(unsigned i=0;i<s->dynamic_count;i++){
+        int stage=s->dynamic[i].stage;
+        if(stage==D_INLINE||stage==D_QUEUED||stage==D_FETCHING||stage==D_ERROR)return 1;
+    }
+    return 0;
+}
 void web_dynamic_pump(web_script_t *s){
     if(s->suspended||(s->ui_turn&&web_script_budget_expired(s)))return;
     unsigned active=0;
