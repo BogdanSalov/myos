@@ -3,7 +3,7 @@
 static uint32_t mmio[2][0x1000],mp[0x100],ih[0x100];
 static uint64_t now;
 static unsigned fail_read_reg,unstable_cmd,cmd_reads;
-static unsigned writes,fail_at,fail_restore,tlbs,no_ack,psp_commands;
+static unsigned writes,fail_at,fail_restore,tlbs,no_ack,psp_commands,psp_reply_error,psp_rptr_hidden;
 static uint32_t ring[AMD_PSP_QUEUE_BYTES/4];
 static uint64_t table[16];
 static pci_dev_t dev;
@@ -30,7 +30,8 @@ int amd_soc15_write(const amd_gpu_t *g,uint32_t base,uint32_t r,uint32_t v){
     *p=v;
     if(base==0x16000 && r==0x80){
         psp_commands++;
-        if(!no_ack)*p=0x80000000U;
+        if(!no_ack)*p=0x80000000U | psp_reply_error;
+        if(psp_rptr_hidden)mp[0x84]=0xffffffffU;
     }
     return ++writes==fail_at?-1:0;
 }
@@ -62,7 +63,7 @@ static void reset(amd_gpu_t *g){
     for(unsigned i=0;i<2;i++)for(unsigned j=0;j<0x1000;j++)mmio[i][j]=0;
     for(unsigned i=0;i<0x100;i++)mp[i]=ih[i]=0;
     for(unsigned i=0;i<sizeof(ring)/4;i++)ring[i]=0;
-    writes=fail_at=fail_restore=tlbs=no_ack=psp_commands=0;now=0;
+    writes=fail_at=fail_restore=tlbs=no_ack=psp_commands=psp_reply_error=psp_rptr_hidden=0;now=0;
     fail_read_reg=unstable_cmd=cmd_reads=0;
     mp[0x80]=0x80000000U;mp[0x91]=1;
 }
@@ -113,6 +114,14 @@ int main(void){
     reset(&g);CHECK(amd_gart_activate(&g)==AMD_HW_READY);
     no_ack=1;
     CHECK(amd_psp_ring_start(&g)==AMD_HW_TIMEOUT && g.hw_unsafe && g.gart.frozen);
+    reset(&g);CHECK(amd_gart_activate(&g)==AMD_HW_READY);
+    psp_reply_error=2;
+    CHECK(amd_psp_ring_start(&g)==AMD_HW_REJECTED && g.hw_unsafe && g.gart.frozen);
+    CHECK(g.psp_hw.mailbox==0x80000002U && !g.psp_hw.ring_active);
+    reset(&g);CHECK(amd_gart_activate(&g)==AMD_HW_READY);
+    psp_rptr_hidden=1;
+    CHECK(amd_psp_ring_start(&g)==AMD_HW_READY && g.psp_hw.ring_active);
+    CHECK(g.psp_hw.invalid_mask&AMD_PSP_REG_BIT(AMD_PSP_REG_RPTR));
     uint8_t cmd[AMD_PSP_CMD_BYTES];amd_psp_response_t resp;
     CHECK(amd_psp_encode_tmr(cmd,sizeof(cmd),0x100000000ULL,0x400000,AMD_PSP_TMR_BYTES)==0);
     CHECK(amd_le32(cmd+8)==5 && amd_le32(cmd+40)==2 && amd_le32(cmd+44)==0x400000);
