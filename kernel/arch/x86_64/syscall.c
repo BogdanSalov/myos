@@ -1821,17 +1821,9 @@ static uint64_t sys_mremap(uint64_t old, uint64_t old_len, uint64_t new_len, uin
         return E(EINVAL);
     if((flags & MREMAP_FIXED) && !(flags & MREMAP_MAYMOVE))
         return E(EINVAL);
-    old_len = (old_len + 0xFFF) & ~0xFFFULL;
-    new_len = (new_len + 0xFFF) & ~0xFFFULL;
     if(flags & MREMAP_FIXED)
         return E(ENOMEM);
-    if(new_len == old_len)
-        return old;
-    if(new_len < old_len) {
-        int64_t r = mmap_unmap(cur()->as, old + new_len, old_len - new_len);
-        return r < 0 ? R(r) : old;
-    }
-    return E(ENOMEM);
+    return R(mmap_remap_in_place(cur()->as, old, old_len, new_len));
 }
 
 /* set_robust_list(head, len): kept by the C library for robust mutexes; MyOS
