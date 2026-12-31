@@ -107,7 +107,24 @@ static int init(browser_view_t *v) {
     v->forms=f;return 0;
 }
 static unsigned widget_kind(const web_form_info_t *i) {
-    return i->disabled || (i->readonly&&!text_kind(i->kind))?WEB_FORM_UNSUPPORTED:i->kind;
+    return i->kind;
+}
+static void style_slot(slot_t *s,const web_form_info_t *i,const web_block_t *b,int zoom){
+    const web_box_style_t *box=&b->box;
+    int radius=box->corner_mask?box->corners[0]:box->radius;
+    int border=box->border_mask?box->border_sides[0]:box->border;
+    uint32_t color=box->border_color_mask?box->border_colors[0]:box->border_color;
+    if(!box->border_mask&&!box->border){border=1;color=0x969da7;}
+    if(!box->border_color_mask&&!box->border_color)color=0x969da7;
+    gui_control_skin_t skin={.enabled=1,.radius=(box->corner_mask||box->radius?radius:6)*zoom,.border_width=border*zoom,.pad_left=(box->padding[3]+border)*zoom,.pad_right=(box->padding[1]+border)*zoom,.text_scale=b->scale*zoom,.border=color,.disabled=i->disabled};
+    if(!box->padding[3]&&!box->padding[1])skin.pad_left=skin.pad_right=6*zoom;
+    if(skin.text_scale<1)skin.text_scale=1;if(skin.text_scale>4)skin.text_scale=4;
+    uint32_t bg=b->background==WEB_TRANSPARENT?0xffffff:b->background;
+    if(text_kind(s->kind)){s->u.field.skin=skin;s->u.field.background=bg;s->u.field.foreground=b->color;}
+    else if(s->kind==WEB_FORM_SELECT){s->u.combo.skin=skin;s->u.combo.background=bg;s->u.combo.foreground=b->color;s->u.combo.disabled=i->disabled;}
+    else if(s->kind==WEB_FORM_CHECKBOX||s->kind==WEB_FORM_RADIO){s->u.check.skin=skin;s->u.check.radio=s->kind==WEB_FORM_RADIO;s->u.check.box=bg;s->u.check.foreground=b->color;}
+    else{s->u.button.skin=skin;s->u.button.background=b->background==WEB_TRANSPARENT?0xe9edf3:bg;s->u.button.foreground=b->color;s->u.button.disabled=i->disabled||(s->kind!=WEB_FORM_SUBMIT&&s->kind!=WEB_FORM_BUTTON&&s->kind!=WEB_FORM_RESET);}
+    gui_widget_invalidate(s->widget);
 }
 static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block_t *b) {
     slot_t *s=calloc(1,sizeof(*s));if(!s)return NULL;
@@ -159,6 +176,7 @@ void browser_forms_sync(browser_view_t *v) {
         if(s && s->kind!=widget_kind(&i)){remove_slot(f,index);s=NULL;}
         if(!s){s=create(v,&i,b);f->slots[index]=s;}
         if(!s)continue;
+        style_slot(s,&i,b,v->tab->zoom);
         s->used=1;s->clip_parent=l->clip_parent;s->position=l->position;s->pin_top=l->pin_top;s->pin_origin=l->pin_origin;s->document_bounds=(gui_rect_t){l->x,l->y,l->w,l->h};
         if(s->kind==WEB_FORM_CHECKBOX||s->kind==WEB_FORM_RADIO)s->u.check.checked=i.checked;
         if(s->kind==WEB_FORM_SELECT){
@@ -166,7 +184,7 @@ void browser_forms_sync(browser_view_t *v) {
             for(unsigned n=0;n<i.option_count;n++){snprintf(s->option_text[n],sizeof(s->option_text[n]),"%s",i.options[n]);s->option_labels[n]=s->option_text[n];}
         }
         if(text_kind(s->kind)){
-            s->u.field.flags=(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|(i.readonly?GUI_TEXT_FIELD_READONLY:0);
+            s->u.field.flags=(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|((i.readonly||i.disabled)?GUI_TEXT_FIELD_READONLY:0);
         }
         if(text_kind(s->kind)&&strcmp(s->text,i.value)){s->restoring=1;gui_text_field_set_text(&s->u.field,i.value);s->restoring=0;}
     }
@@ -184,4 +202,14 @@ void browser_forms_position(browser_view_t *v) {
         int clip[4]={r.x,r.y,r.w,r.h};web_layout_clip(&v->tab->layout,s->clip_parent,v->tab->offset,clip);
         gui_widget_set_hidden(s->widget,r.y+r.h<=0 || r.y>=h || w<=0 || h<=0||clip[2]!=r.w||clip[3]!=r.h);
     }
+}
+
+size_t browser_forms_focus_block(browser_view_t *v){
+    if(!v->forms||!v->tab||!v->widget.tree)return SIZE_MAX;
+    gui_widget_t *focus=v->widget.tree->focus;
+    for(unsigned i=0;i<WEB_FORM_MAX;i++){
+        slot_t *s=v->forms->slots[i];if(!s||s->widget!=focus)continue;
+        for(size_t k=0;k<v->tab->page.count;k++)if(v->tab->page.blocks[k].control==s->id)return k;
+    }
+    return SIZE_MAX;
 }

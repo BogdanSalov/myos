@@ -252,6 +252,31 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         gui_render_rounded_fill(r,(gui_rect_t){b.x+b.w-TRACK+1,thumb_top(v,s),TRACK-4,s.thumb},4,v->scroll_drag?0x596778:0x8796a8);
     }
 }
+size_t browser_view_hit(browser_view_t *v,int wx,int wy){
+    if(!v->tab)return SIZE_MAX;
+    gui_rect_t b=gui_widget_window_bounds(&v->widget);
+    int x=wx-b.x-PAD,y=wy-b.y-PAD;
+    if(x<0||x>=b.w-2*PAD-TRACK||y<0||y>=b.h-2*PAD)return SIZE_MAX;
+    const web_layout_t *l=&v->tab->layout;
+    for(size_t i=l->paint_count;i>0;){
+        const web_paint_item_t *p=&l->paint[--i];
+        size_t block,parent,clip_parent;int bx,by,bw,bh,position,top,origin;
+        if(p->is_box==1){const web_box_rect_t *f=&l->boxes[p->index];
+            if(f->hidden)continue;
+            block=f->block;parent=f->affine_set?p->index+1:f->stack_parent;clip_parent=f->clip_parent;
+            bx=f->x;by=f->y;bw=f->w;bh=f->h;position=f->position;top=f->pin_top;origin=f->pin_origin;
+        }else if(!p->is_box){const web_line_t *f=&l->lines[p->index];
+            block=f->block;parent=f->stack_parent;clip_parent=f->clip_parent;
+            bx=f->x;by=f->y;bw=f->w;bh=f->h;position=f->position;top=f->pin_top;origin=f->pin_origin;
+        }else continue;
+        if(block>=v->tab->page.count||v->tab->page.blocks[block].hidden||v->tab->page.blocks[block].pointer_none)continue;
+        int lx=x,ly=y;web_layout_local_point(l,parent,v->tab->offset,&lx,&ly);
+        by=web_viewport_y(by,position,top,origin,v->tab->offset);
+        int clip[4]={lx,ly,1,1};web_layout_clip(l,clip_parent,v->tab->offset,clip);
+        if(clip[2]&&clip[3]&&lx>=bx&&lx<bx+bw&&ly>=by&&ly<by+bh)return block;
+    }
+    return SIZE_MAX;
+}
 static int event(gui_widget_t *widget,const gui_event_t *e) {
     browser_view_t *v=(browser_view_t *)widget;
     if(!v->tab) return 0;

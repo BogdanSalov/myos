@@ -12,6 +12,9 @@
 
 #define FIELD_PAD 6
 #define FIELD_TEXT_H 12
+static int field_scale(const gui_text_field_t *f){return f->skin.enabled&&f->skin.text_scale>0?f->skin.text_scale:1;}
+static int field_left(const gui_text_field_t *f){return f->skin.enabled?f->skin.pad_left:FIELD_PAD;}
+static int field_right(const gui_text_field_t *f){return f->skin.enabled?f->skin.pad_right:FIELD_PAD;}
 
 /* Text as shown: password fields show one '*' per character. */
 static void visible_text(const gui_text_field_t *field, size_t end, char *out, size_t size) {
@@ -30,12 +33,12 @@ static void visible_text(const gui_text_field_t *field, size_t end, char *out, s
 static int prefix_width(const gui_text_field_t *field, size_t end) {
     char shown[GUI_TEXT_FIELD_MAX + 1];
     visible_text(field, end, shown, sizeof(shown));
-    return gui_text_width(shown, 1);
+    return gui_text_width(shown, field_scale(field));
 }
 
 /* Keep the cursor inside the visible part of the field. */
 static void reveal_cursor(gui_text_field_t *field) {
-    int room = field->widget.bounds.w - 2 * FIELD_PAD;
+    int room = field->widget.bounds.w - field_left(field)-field_right(field);
     if(room < 1) room = 1;
     int x = prefix_width(field, field->cursor);
     if(x - field->scroll > room) field->scroll = x - room;
@@ -165,40 +168,42 @@ static void field_paint(gui_widget_t *widget, gui_renderer_t *renderer,
                         gui_rect_t r, unsigned state) {
     gui_text_field_t *field = (gui_text_field_t *)widget;
     int focused = state & GUI_WIDGET_FOCUSED;
-    gui_render_rounded_box(renderer, r, 6, field->background,
+    if(field->skin.enabled)gui_control_skin_paint(renderer,r,&field->skin,field->background,field->skin.border);
+    else gui_render_rounded_box(renderer, r, 6, field->background,
                            focused ? field->focus_border : field->border);
+    int scale=field_scale(field),text_h=FIELD_TEXT_H*scale;
     gui_rect_t saved = renderer->clip;
-    gui_rect_t inner = {r.x + FIELD_PAD, r.y + 1, r.w - 2 * FIELD_PAD, r.h - 2};
+    gui_rect_t inner = {r.x + field_left(field), r.y + 1, r.w - field_left(field)-field_right(field), r.h - 2};
     if(inner.w <= 0 || inner.h <= 0) return;
     renderer->clip = gui_render_intersect(saved, inner);
-    int y = r.y + (r.h - FIELD_TEXT_H) / 2;
+    int y = r.y + (r.h - text_h) / 2;
     int x = inner.x - field->scroll;
     size_t lo, hi;
     /* Also while its own menu has the keyboard. */
     if(widget->tree->focus == widget && selection(field, &lo, &hi)) {
         int from = prefix_width(field, lo);
         gui_render_fill(renderer, (gui_rect_t){x + from, y - 2, prefix_width(field, hi) - from,
-                        FIELD_TEXT_H + 4}, field->selection);
+                        text_h + 4}, field->selection);
     }
     if(field->length) {
         char shown[GUI_TEXT_FIELD_MAX + 1];
         visible_text(field, field->length, shown, sizeof(shown));
         gui_render_text_clipped(renderer, x, y, inner.w + field->scroll, shown,
-                                field->foreground, 1);
+                                field->foreground, scale);
     } else if(field->placeholder) {
         gui_render_text(renderer, inner.x, y, inner.w, field->placeholder,
-                        field->placeholder_color, 1);
+                        field->placeholder_color, scale);
     }
     size_t caret = field->drop_pos <= field->length ? field->drop_pos : field->cursor;
-    if(focused || caret == field->drop_pos)
+    if(!field->skin.disabled&&(focused || caret == field->drop_pos))
         gui_render_fill(renderer, (gui_rect_t){x + prefix_width(field, caret),
-                        y - 1, 1, FIELD_TEXT_H + 2}, field->foreground);
+                        y - 1, 1, text_h + 2}, field->foreground);
     renderer->clip = saved;
 }
 
 /* The character boundary nearest to window x. */
 static size_t cursor_at(gui_text_field_t *field, int64_t x) {
-    x -= gui_widget_window_bounds(&field->widget).x + FIELD_PAD - field->scroll;
+    x -= gui_widget_window_bounds(&field->widget).x + field_left(field) - field->scroll;
     size_t best = 0;
     int64_t distance = -1;
     for(size_t pos = 0;; pos = gui_edit_next(field->text, field->length, pos)) {
@@ -284,6 +289,7 @@ static int field_drag(gui_widget_t *widget, const gui_event_t *event) {
 }
 
 static int field_event(gui_widget_t *widget, const gui_event_t *event) {
+    if(((gui_text_field_t *)widget)->skin.disabled)return 0;
     gui_text_field_t *field = (gui_text_field_t *)widget;
     int clicked = field->press.armed && event->type == GUI_BUTTON;
     if(gui_drag_began(&field->press, event)) {

@@ -576,7 +576,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             int w=(info.kind==WEB_FORM_TEXT||info.kind==WEB_FORM_PASSWORD)?260*zoom:(info.kind==WEB_FORM_CHECKBOX||info.kind==WEB_FORM_RADIO)?28*zoom:info.kind==WEB_FORM_SELECT?180*zoom:120*zoom;
             int h=32*zoom;
             if(block->box.width) w=block->box.width_percent?width*block->box.width/100:block->box.width*zoom;
-            if(block->box.height) h=maximum(h,block->box.height*zoom);
+            if(block->box.height)h=block->box.height_percent?(out->containing_height>0?out->containing_height*block->box.height/100:h):block->box.height*zoom;
             if(h>240*zoom) h=240*zoom;
             if((info.kind==WEB_FORM_SUBMIT||info.kind==WEB_FORM_BUTTON||info.kind==WEB_FORM_RESET) && !block->box.width && info.label) {
                 size_t n=strlen(info.label); if(n>255)n=255;
@@ -584,7 +584,14 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             }
             if(block->box.min_width)w=maximum(w,block->box.min_width_percent?width*block->box.min_width/100:block->box.min_width*zoom);
             if(block->box.has_max_width)w=minimum(w,block->box.max_width_percent?width*block->box.max_width/100:block->box.max_width*zoom);
-            h=maximum(h,block->box.min_height*zoom);
+            h=maximum(h,block->box.min_height_percent?(out->containing_height>0?out->containing_height*block->box.min_height/100:0):block->box.min_height*zoom);
+            if(block->box.has_max_height&&!block->box.max_height_percent)h=minimum(h,block->box.max_height*zoom);
+            if(!block->box.border_box){
+                int edges[4];for(unsigned j=0;j<4;j++)edges[j]=(block->box.border_mask&(1u<<j))?block->box.border_sides[j]:block->box.border;
+                if(block->box.width)w+=(edges[1]+edges[3]+block->box.padding[1]+block->box.padding[3])*zoom;
+                if(block->box.height)h+=(edges[0]+edges[2]+block->box.padding[0]+block->box.padding[2])*zoom;
+            }
+            w=maximum(1,w);h=maximum(1,h);
             rc=fragment(&f,b,0,0,w,h,block->align,block->vertical_align);
             if(rc) goto done;
             continue;

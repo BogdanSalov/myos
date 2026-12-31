@@ -1231,7 +1231,23 @@ static lxb_status_t matched(lxb_dom_node_t *node,lxb_css_selector_specificity_t 
     return LXB_STATUS_OK;
 }
 /* Deliberately restrict expensive selector constructs and nesting. */
+static int dynamic_pseudo(unsigned p) {
+    return p==LXB_CSS_SELECTOR_PSEUDO_CLASS_HOVER||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_ACTIVE||
+           p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FOCUS||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FOCUS_WITHIN||
+           p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FOCUS_VISIBLE;
+}
+static int dynamic_list(const lxb_css_selector_list_t *list) {
+    for(;list;list=list->next)for(const lxb_css_selector_t *s=list->first;s;s=s->next){
+        if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS&&dynamic_pseudo(s->u.pseudo.type))return 1;
+        if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS_FUNCTION){
+            unsigned p=s->u.pseudo.type;
+            if((p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_IS||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NOT||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_WHERE)&&dynamic_list(s->u.pseudo.data))return 1;
+        }
+    }
+    return 0;
+}
 static int safe_pseudo(unsigned p) {
+    if(dynamic_pseudo(p))return 1;
     switch(p) {
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_ROOT:
     case LXB_CSS_SELECTOR_PSEUDO_CLASS_EMPTY:
@@ -1276,7 +1292,7 @@ static int supported_list(const lxb_css_selector_list_t *list,unsigned depth,uns
                 case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_CHILD:
                 case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_LAST_CHILD:{
                     const lxb_css_selector_anb_of_t *v=s->u.pseudo.data;
-                    if(v->of&&!supported_list(v->of,depth+1,budget))return 0;
+                    if(v->of&&(!supported_list(v->of,depth+1,budget)||dynamic_list(v->of)))return 0;
                     break;
                 }
                 case LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NTH_OF_TYPE:
@@ -1291,6 +1307,76 @@ static int supported_list(const lxb_css_selector_list_t *list,unsigned depth,uns
 }
 int web_selector_supported(const lxb_css_selector_list_t *list){
     unsigned budget=128;return supported_list(list,0,&budget);
+}
+/* Match stateful compounds without modifying DOM attributes or exposing
+ * internal state to script. Ordinary selectors still use Lexbor's matcher. */
+static int ancestor_state(lxb_dom_node_t *n,lxb_dom_node_t *target){
+    for(unsigned i=0;target&&i<128;i++,target=target->parent)if(target==n)return 1;
+    return 0;
+}
+static int state_test(web_cascade_t *c,lxb_dom_node_t *n,unsigned p){
+    if(p==LXB_CSS_SELECTOR_PSEUDO_CLASS_HOVER)return ancestor_state(n,c->hover);
+    if(p==LXB_CSS_SELECTOR_PSEUDO_CLASS_ACTIVE)return ancestor_state(n,c->active);
+    if(p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FOCUS_WITHIN)return ancestor_state(n,c->focus);
+    return n==c->focus&&(p!=LXB_CSS_SELECTOR_PSEUDO_CLASS_FOCUS_VISIBLE||c->keyboard_focus);
+}
+static lxb_status_t state_matched(lxb_dom_node_t *node,lxb_css_selector_specificity_t spec,void *ctx){
+    (void)node;(void)spec;*(int *)ctx=1;return LXB_STATUS_OK;
+}
+static int state_list(web_cascade_t *,lxb_dom_node_t *,const lxb_css_selector_list_t *,unsigned *);
+static int state_compound(web_cascade_t *c,lxb_dom_node_t *n,const lxb_css_selector_t *last,unsigned *budget){
+    if(!n||n->type!=LXB_DOM_NODE_TYPE_ELEMENT||!*budget||!last)return 0;
+    --*budget;
+    const lxb_css_selector_t *first=last;
+    while(first->prev&&first->combinator==LXB_CSS_SELECTOR_COMBINATOR_CLOSE)first=first->prev;
+    lxb_css_selector_t nodes[16];lxb_css_selector_list_t list={0};unsigned count=0;
+    for(const lxb_css_selector_t *s=first;s;s=s->next){
+        int omit=0;
+        if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS&&dynamic_pseudo(s->u.pseudo.type)){
+            if(!state_test(c,n,s->u.pseudo.type))return 0;omit=1;
+        }else if(s->type==LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS_FUNCTION){
+            unsigned p=s->u.pseudo.type;
+            if((p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_IS||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NOT||p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_WHERE)&&dynamic_list(s->u.pseudo.data)){
+                int yes=state_list(c,n,s->u.pseudo.data,budget);
+                if(!*budget||yes==(p==LXB_CSS_SELECTOR_PSEUDO_CLASS_FUNCTION_NOT))return 0;omit=1;
+            }
+        }
+        if(!omit){
+            if(count==16)return 0;
+            nodes[count]=*s;nodes[count].list=&list;
+            nodes[count].prev=count?&nodes[count-1]:NULL;
+            nodes[count].next=NULL;
+            nodes[count].combinator=count?LXB_CSS_SELECTOR_COMBINATOR_CLOSE:LXB_CSS_SELECTOR_COMBINATOR_DESCENDANT;
+            if(count)nodes[count-1].next=&nodes[count];count++;
+        }
+        if(s==last)break;
+    }
+    if(count){
+        int yes=0;list.first=nodes;list.last=&nodes[count-1];
+        lxb_selectors_match_node(c->selectors,n,&list,state_matched,&yes);if(!yes)return 0;
+    }
+    if(!first->prev)return 1;
+    unsigned k=first->combinator;
+    if(k==LXB_CSS_SELECTOR_COMBINATOR_CHILD)return state_compound(c,n->parent,first->prev,budget);
+    if(k==LXB_CSS_SELECTOR_COMBINATOR_DESCENDANT){
+        for(n=n->parent;n&&*budget;n=n->parent)if(state_compound(c,n,first->prev,budget))return 1;
+    }else if(k==LXB_CSS_SELECTOR_COMBINATOR_SIBLING||k==LXB_CSS_SELECTOR_COMBINATOR_FOLLOWING){
+        for(n=n->prev;n&&*budget;n=n->prev)if(n->type==LXB_DOM_NODE_TYPE_ELEMENT){
+            if(state_compound(c,n,first->prev,budget))return 1;
+            if(k==LXB_CSS_SELECTOR_COMBINATOR_SIBLING)break;
+        }
+    }
+    return 0;
+}
+static int state_list(web_cascade_t *c,lxb_dom_node_t *n,const lxb_css_selector_list_t *list,unsigned *budget){
+    for(;list&&*budget;list=list->next)if(state_compound(c,n,list->last,budget))return 1;
+    return 0;
+}
+static void cascade_match(web_cascade_t *c,lxb_dom_node_t *n,const lxb_css_selector_list_t *list,match_t *m){
+    if(!dynamic_list(list)){lxb_selectors_match_node(c->selectors,n,list,matched,m);return;}
+    for(;list;list=list->next){unsigned budget=256;
+        if(state_compound(c,n,list->last,&budget))matched(n,list->specificity,m);
+    }
 }
 /* A pseudo-element is not a DOM node. Match a bounded copy of its originating
  * element selector, then cascade its independent content/style declarations. */
@@ -1319,7 +1405,7 @@ void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_s
         lxb_css_rule_style_t *rule=c->pseudo_rules[i];
         if(!pseudo_selector(rule->selector,after,&list,nodes))continue;
         m.source_url=c->pseudo_urls[i];m.declarations=rule->declarations;
-        if(list.first)lxb_selectors_match_node(c->selectors,node,&list,matched,&m);
+        if(list.first)cascade_match(c,node,&list,&m);
         else apply(&m,m.declarations,list.specificity,0);
     }
 }
@@ -1414,12 +1500,13 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
         if(web_selector_supported(rule->selector)) {
             if(!reserve_rules(c))break;
+            if(dynamic_list(rule->selector))c->state_rules=1;
             c->rule_keys[c->rule_count]=rule_key(rule->selector);
             c->rule_urls[c->rule_count]=owned;c->rules[c->rule_count++]=rule;
         }
         else if(c->pseudo_count<256) {
             lxb_css_selector_t nodes[12];lxb_css_selector_list_t copy;
-            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes)){c->pseudo_urls[c->pseudo_count]=owned;c->pseudo_rules[c->pseudo_count++]=rule;}
+            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes)){if(dynamic_list(&copy))c->state_rules=1;c->pseudo_urls[c->pseudo_count]=owned;c->pseudo_rules[c->pseudo_count++]=rule;}
         }
     }
 done:
@@ -1450,7 +1537,7 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
         if(c->selectors)for(unsigned i=0;i<c->rule_count&&c->checks<WEB_CSS_CHECK_MAX;i++){
             if(!candidate(c->rule_keys[i],&e))continue;
             c->checks++;m.source_url=c->rule_urls[i];m.declarations=c->rules[i]->declarations;
-            lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
+            cascade_match(c,node,c->rules[i]->selector,&m);
         }
         m.source_url=c->base;apply(&m,inline_list,0,1);
     }

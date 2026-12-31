@@ -35,6 +35,8 @@ typedef struct {
     struct browser_forms *forms;
     int scroll_drag,scroll_grab,scroll_press,content_press,loading;
 } browser_view_t;
+size_t browser_view_hit(browser_view_t *,int,int);
+size_t browser_forms_focus_block(browser_view_t *);
 void browser_view_init(browser_view_t *,void (*navigate)(const char *));
 void browser_view_set(browser_view_t *,browser_tab_t *);
 void browser_view_scroll(browser_view_t *,int64_t delta);

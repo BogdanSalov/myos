@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "script.h"
+#include "../html/document.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -33,10 +34,43 @@ static void stack_guard(web_script_t *s){
     }
     JS_SetMaxStackSize(s->rt,budget);
 }
+/* A finite interrupt counter backs up the clock if the kernel clock stalls.
+ * All nested operations in a UI turn share one deadline, never renew it. */
+#define WEB_JS_INITIAL_MS 1500u
+#define WEB_JS_UI_MS 10u
+#define WEB_JS_PUMP_INTERVAL 32u
+#define WEB_JS_INTERRUPT_FUEL 1024u
+void web_script_suspend(web_script_t *s,const char *reason) {
+    if(s->suspended)return;
+    s->suspended=1;
+    web_script_report(s,"error",reason,strlen(reason));
+    s->callback_errors++;
+    for(unsigned i=0;i<WEB_JS_REQUESTS;i++)if(s->network[i].active)
+        __atomic_store_n(&s->network[i].cancel,1,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<s->dynamic_count;i++)
+        __atomic_store_n(&s->dynamic[i].cancel,1,__ATOMIC_RELEASE);
+}
+int web_script_budget_expired(web_script_t *s) {
+    if(s->suspended||(s->cancel&&__atomic_load_n(s->cancel,__ATOMIC_ACQUIRE)))return 1;
+    if(s->timed_out||web_script_now()>=s->deadline){s->timed_out=1;return 1;}
+    return 0;
+}
 static int interrupt(JSRuntime *rt,void *opaque) {
-    (void)rt;
-    web_script_t *s=opaque;
-    return (s->cancel && __atomic_load_n(s->cancel,__ATOMIC_ACQUIRE)) || web_script_now()>=s->deadline;
+    (void)rt;web_script_t *s=opaque;
+    if(!s->interrupt_fuel){s->timed_out=1;return 1;}
+    s->interrupt_fuel--;
+    return web_script_budget_expired(s);
+}
+static void reset_budget(web_script_t *s,uint64_t now,unsigned ms) {
+    s->timed_out=0;s->interrupt_fuel=WEB_JS_INTERRUPT_FUEL;
+    s->deadline=now==UINT64_MAX?now:now+ms;
+    s->geometry_queries=0;s->geometry_turn_reflows=0;
+}
+static void finish_budget(web_script_t *s) {
+    if(s->timed_out){
+        if(++s->watchdog_strikes>=3)web_script_suspend(s,"JavaScript paused: repeated execution timeouts");
+        else web_script_report(s,"error","JavaScript execution timed out",30);
+    }else if(!s->job_backlog)s->watchdog_strikes=0;
 }
 void web_script_report(web_script_t *s,const char *level,const char *message,size_t length) {
     if(!s || !message)return;
@@ -48,13 +82,20 @@ void web_script_report(web_script_t *s,const char *level,const char *message,siz
 }
 static void clear_exception(JSContext *ctx) {
     JSValue e=JS_GetException(ctx);
+    web_script_t *s=JS_GetContextOpaque(ctx);
+    /* Converting a thrown object can execute arbitrary JS getters/toString.
+     * Never run those after timeout, and never flood the synchronous log. */
+    if(s&&(s->timed_out||s->suspended)){
+        JS_FreeValue(ctx,e);return;
+    }
+    int log_stack=s&&s->log_count<32;
     size_t len=0;const char *message=JS_ToCStringLen(ctx,&len,e);
     if(message){web_script_report(JS_GetContextOpaque(ctx),"error",message,len);JS_FreeCString(ctx,message);}
     else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);
         web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
     /* Preserve the source URL and line number in stderr without replacing the
      * short diagnostic with a generic secondary exception. */
-    if(JS_IsObject(e)){
+    if(log_stack&&JS_IsObject(e)&&!web_script_budget_expired(s)){
         JSValue stack=JS_GetPropertyStr(ctx,e,"stack");
         if(!JS_IsException(stack)){
             const char *trace=JS_ToCString(ctx,stack);
@@ -152,7 +193,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const 
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
     stage="QuickJS runtime";
-    s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
+    s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->interrupt_fuel=WEB_JS_INTERRUPT_FUEL; s->rt=JS_NewRuntime();
     if(!s->rt) goto fail;
     JS_SetMemoryLimit(s->rt,32u*1024u*1024u);
     stack_guard(s);
@@ -165,6 +206,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const 
     JS_SetContextOpaque(s->ctx,s);
     JS_SetDynamicCodeAllowed(s->ctx,web_csp_allow(csp,CSP_EVAL,base,NULL,NULL,0,NULL,0));
     stage="DOM bindings";
+    reset_budget(s,web_script_now(),500);
     if(web_dom_install(s)) goto fail;
     stage="Web API bootstrap";
     if(web_api_install(s)) goto fail;
@@ -176,6 +218,7 @@ fail:
 }
 void web_script_destroy(web_script_t *s) {
     if(!s) return;
+    web_document_geometry_clear(s);
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
         web_dynamic_destroy(s);
@@ -190,7 +233,9 @@ void web_script_destroy(web_script_t *s) {
     free(s->base); free(s);
 }
 static int evaluate(web_script_t *s,const char *source,size_t n,const int *cancel,const char *name,int module) {
-    if(!s || !source || n>WEB_RESOURCE_BODY_MAX) return -1;
+    if(!s || s->suspended || !source || n>WEB_RESOURCE_BODY_MAX) return -1;
+    if(s->ui_turn&&web_script_budget_expired(s))return -1;
+    if(s->loading_document&&s->initial_js_ms>=WEB_JS_INITIAL_MS){web_script_suspend(s,"JavaScript paused: initial document execution budget");return -1;}
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return -1;
     if(module && (!name || module_seen(s,name)))return name?0:-1;
     if(module && module_record(s,name,n))return -1;
@@ -200,7 +245,8 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     if(!input) return -1;
     memcpy(input,source,n); input[n]=0;
     stack_guard(s);
-    s->deadline=start+200; s->cancel=cancel;
+    if(!s->ui_turn)reset_budget(s,start,200);
+    s->cancel=cancel;
     s->module_loading=module;
     JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",
                       module?(JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY):JS_EVAL_TYPE_GLOBAL);
@@ -215,8 +261,8 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     if(failed) clear_exception(s->ctx);
     /* A bounded initial microtask checkpoint, not a complete web event loop. */
     JSContext *ctx=NULL;
-    for(unsigned i=0;i<64 && !failed;i++) {
-        if(interrupt(s->rt,s)) { failed=1; break; }
+    for(unsigned i=0;i<(s->ui_turn?8u:64u) && !failed;i++) {
+        if(web_script_budget_expired(s)) { failed=1; break; }
         int r=JS_ExecutePendingJob(s->rt,&ctx);
         if(r<0) { if(ctx) clear_exception(ctx); failed=1; }
         if(r<=0) break;
@@ -232,6 +278,8 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     }
     JS_FreeValue(s->ctx,v);
     s->module_loading=0;s->cancel=NULL;
+    if(s->loading_document){uint64_t end=web_script_now();if(end!=UINT64_MAX&&end>=start)s->initial_js_ms+=end-start;}
+    if(!s->ui_turn)finish_budget(s);
     return failed?-1:0;
 }
 
@@ -249,45 +297,61 @@ int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cance
  * occurs on the JS owning thread; completion callbacks are delivered here. */
 static void begin_task(web_script_t *s) {
     stack_guard(s);
-    uint64_t now=web_script_now();
-    s->deadline=now==UINT64_MAX?now:now+50;
+    reset_budget(s,web_script_now(),WEB_JS_UI_MS);
 }
 static int checkpoint(web_script_t *s) {
-    for(unsigned i=0;i<64;i++) {
-        if(interrupt(s->rt,s)) return -1;
+    unsigned i=0;
+    for(;i<16;i++) {
+        if(web_script_budget_expired(s))break;
         JSContext *ctx=NULL;
         int rc=JS_ExecutePendingJob(s->rt,&ctx);
-        if(rc<0) { if(ctx) clear_exception(ctx); return -1; }
-        if(!rc) return 0;
+        if(rc<0) { if(ctx) clear_exception(ctx);return -1; }
+        if(!rc){s->job_backlog=0;return 0;}
     }
-    return 0;
+    if(JS_IsJobPending(s->rt)){
+        if(++s->job_backlog>=64)web_script_suspend(s,"JavaScript paused: microtask queue does not drain");
+    }else s->job_backlog=0;
+    return s->timed_out?-1:0;
 }
 int web_script_pump(web_script_t *s) {
-    if(!s) return 0;
-    begin_task(s);
+    if(!s||s->suspended)return 0;
+    uint64_t now=web_script_now();
+    if(now!=UINT64_MAX&&now<s->next_pump)return 0;
+    s->next_pump=now==UINT64_MAX?0:now+WEB_JS_PUMP_INTERVAL;
+    begin_task(s);s->ui_turn=1;
+    int rc=0;
     web_dynamic_pump(s);
-    begin_task(s);
-    web_api_network_poll(s);
-    JSValue v=JS_Call(s->ctx,s->pump,JS_UNDEFINED,0,NULL);
-    int rc=JS_IsException(v)?-1:0;
-    if(rc) clear_exception(s->ctx);
-    JS_FreeValue(s->ctx,v);
-    if(checkpoint(s)) rc=-1;
-    poll_modules(s);
+    if(!web_script_budget_expired(s))web_api_network_poll(s);
+    if(!web_script_budget_expired(s)){
+        JSValue v=JS_Call(s->ctx,s->pump,JS_UNDEFINED,0,NULL);
+        if(JS_IsException(v)){clear_exception(s->ctx);rc=-1;}
+        JS_FreeValue(s->ctx,v);
+    }
+    if(!web_script_budget_expired(s)&&checkpoint(s))rc=-1;
+    if(!web_script_budget_expired(s))poll_modules(s);
+    s->ui_turn=0;finish_budget(s);
+    if(s->timed_out){
+        /* Back off even when GUI events continuously wake the app. */
+        now=web_script_now();if(now!=UINT64_MAX)s->next_pump=now+200;
+        rc=-1;
+    }
     return rc;
 }
 int web_script_dispatch(web_script_t *s,lxb_dom_node_t *node,const char *type) {
-    if(!s || !node) return 0;
-    begin_task(s);
+    if(!s||!node||s->suspended)return 0;
+    int nested=s->ui_turn;
+    if(!nested)begin_task(s);
+    if(web_script_budget_expired(s))return 0;
     JSValue args[2]={web_dom_wrap(s->ctx,node),JS_NewString(s->ctx,type)};
     int prevented=0;
-    if(!JS_IsException(args[0]) && !JS_IsException(args[1])) {
+    if(!JS_IsException(args[0])&&!JS_IsException(args[1])){
         JSValue v=JS_Call(s->ctx,s->dispatch,JS_UNDEFINED,2,args);
-        if(JS_IsException(v)) clear_exception(s->ctx);
+        if(JS_IsException(v))clear_exception(s->ctx);
         else prevented=JS_ToBool(s->ctx,v)==0;
         JS_FreeValue(s->ctx,v);
-    } else clear_exception(s->ctx);
-    JS_FreeValue(s->ctx,args[0]); JS_FreeValue(s->ctx,args[1]);
-    checkpoint(s);
+    }else clear_exception(s->ctx);
+    JS_FreeValue(s->ctx,args[0]);JS_FreeValue(s->ctx,args[1]);
+    if(!web_script_budget_expired(s))checkpoint(s);
+    if(!nested)finish_budget(s);
     return prevented;
 }

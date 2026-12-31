@@ -503,7 +503,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
         web_style_t inner=style; inner.parent_display=style.display;inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.background=WEB_TRANSPARENT;inner.background_alpha_set=0;inner.bg_url[0]=0;inner.animation_name[0]=0;inner.vertical_align=0;inner.line_clamp=0;
-        if(p->page->document && p->page->document->script) inner.event_node=n;
+        if(p->page->document) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) {inner.scale=2;inner.font_px=24;}
@@ -644,7 +644,9 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
         p->cascade.csp=p->csp;p->cascade.base=p->base;
         if(p->page->document && p->page->document->viewport>0)p->cascade.viewport=p->page->document->viewport;
         if(p->page->document&&p->page->document->viewport_height>0)p->cascade.viewport_height=p->page->document->viewport_height;
+        if(p->page->document){web_document_t *d=p->page->document;p->cascade.hover=d->hover;p->cascade.active=d->active;p->cascade.focus=d->focus;p->cascade.keyboard_focus=d->keyboard_focus;}
         sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+        if(p->page->document)p->page->document->state_rules=p->cascade.state_rules;
     }
     p->page->viewport_height=p->cascade.viewport_height?p->cascade.viewport_height:768;
     lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
@@ -668,6 +670,116 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
         }
     }
     flush(p); web_cascade_free(&p->cascade);
+}
+/* Geometry uses the actual GUI layout during tick; during script evaluation
+ * before paint, build a bounded offline layout with the same CSS engine. */
+void web_document_geometry_clear(web_script_t *s) {
+    web_layout_free(&s->geometry_fallback_layout);
+    s->geometry_fallback_page.document=NULL;
+    web_page_free(&s->geometry_fallback_page);
+    s->geometry_fallback_valid=0;
+}
+static int geometry_measure(const char *text,int scale,void *ctx) {
+    (void)ctx;int n=0;
+    for(const unsigned char *p=(const unsigned char *)text;*p;p++)if((*p&0xc0)!=0x80)n++;
+    return n*8*scale;
+}
+static int geometry_measure_styled(const char *text,const web_block_t *b,int zoom,void *ctx) {
+    (void)ctx;int n=0,spaces=0;
+    for(const unsigned char *p=(const unsigned char *)text;*p;p++){if((*p&0xc0)!=0x80)n++;if(*p==' ')spaces++;}
+    int px=b->font_px?b->font_px:12*b->scale;
+    int w=(n*px*2/3+n*b->letter_spacing+spaces*b->word_spacing)*zoom;
+    return w>0?w:0;
+}
+static int geometry_fallback(web_script_t *s) {
+    web_document_t *d=s->document;
+    if(s->geometry_fallback_valid&&s->geometry_fallback_mutations==s->render_revision)return 0;
+    /* One synchronous layout at most per host turn. Repeated write/read
+     * pairs use that snapshot until the next rendered frame. */
+    if(s->geometry_fallback_valid&&s->geometry_turn_reflows)return 0;
+    if(!d||web_script_budget_expired(s))return -1;
+    web_document_geometry_clear(s);
+    s->geometry_turn_reflows++;s->geometry_reflows++;
+    web_page_t *page=&s->geometry_fallback_page;
+    page->document=d;page->background=0xffffff;
+    parser_t *p=calloc(1,sizeof(*p));
+    if(!p){page->document=NULL;return -1;}
+    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    *p=(parser_t){.page=page,.base=d->base,.session=s->session,.style=normal,.cache_only=1,.csp=&d->csp};
+    render_html(p,d->dom,normal);
+    int failed=p->failed;free(p);
+    if(!failed)failed=web_layout_styled(page,s->viewport,1,geometry_measure,geometry_measure_styled,NULL,&s->geometry_fallback_layout);
+    page->document=NULL;
+    if(failed){web_document_geometry_clear(s);return -1;}
+    s->geometry_fallback_valid=1;s->geometry_fallback_mutations=s->render_revision;return 0;
+}
+static int geometry_contains(lxb_dom_node_t *parent,lxb_dom_node_t *child) {
+    for(unsigned i=0;child&&i<65;i++,child=child->parent)if(child==parent)return 1;
+    return 0;
+}
+static void geometry_union(double r[4],int *seen,const double b[4]) {
+    if(!*seen){memcpy(r,b,4*sizeof(double));*seen=1;return;}
+    double right=r[0]+r[2],bottom=r[1]+r[3];
+    if(b[0]+b[2]>right)right=b[0]+b[2];
+    if(b[1]+b[3]>bottom)bottom=b[1]+b[3];
+    if(b[0]<r[0])r[0]=b[0];if(b[1]<r[1])r[1]=b[1];
+    r[2]=right-r[0];r[3]=bottom-r[1];
+}
+static void geometry_transform(const web_layout_t *layout,size_t parent,int scroll,double r[4]) {
+    double x[4]={r[0],r[0]+r[2],r[0],r[0]+r[2]},y[4]={r[1],r[1],r[1]+r[3],r[1]+r[3]};
+    for(unsigned depth=0;parent&&parent<=layout->box_count&&depth<128;depth++){
+        const web_box_rect_t *b=&layout->boxes[parent-1];parent=b->stack_parent;
+        if(!b->affine_set)continue;
+        double ox=b->x+b->w*b->origin_x/100.0,oy=web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll)+b->h*b->origin_y/100.0;
+        const double *a=b->affine;
+        for(unsigned i=0;i<4;i++){double xx=x[i]-ox,yy=y[i]-oy;x[i]=ox+a[0]*xx+a[2]*yy+a[4];y[i]=oy+a[1]*xx+a[3]*yy+a[5];}
+    }
+    double l=x[0],t=y[0],right=x[0],bottom=y[0];
+    for(unsigned i=1;i<4;i++){if(x[i]<l)l=x[i];if(x[i]>right)right=x[i];if(y[i]<t)t=y[i];if(y[i]>bottom)bottom=y[i];}
+    r[0]=l;r[1]=t;r[2]=right-l;r[3]=bottom-t;
+}
+static void geometry_add(const web_layout_t *layout,int scroll,int zoom,int x,int y,int w,int h,
+                         size_t clip,size_t stack,double rect[4],int *seen,double clipped[4],int *clip_seen) {
+    if(w<0||h<0)return;
+    double b[4]={x,y,w,h};geometry_transform(layout,stack,scroll,b);
+    for(unsigned i=0;i<4;i++)b[i]/=zoom;
+    geometry_union(rect,seen,b);
+    int cr[4]={x,y,w,h};web_layout_clip(layout,clip,scroll,cr);
+    if(cr[2]>0&&cr[3]>0){double a[4]={cr[0],cr[1],cr[2],cr[3]};geometry_transform(layout,stack,scroll,a);for(unsigned i=0;i<4;i++)a[i]/=zoom;geometry_union(clipped,clip_seen,a);}
+}
+int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],double clipped[4],int *present) {
+    memset(rect,0,4*sizeof(double));memset(clipped,0,4*sizeof(double));*present=0;
+    if(!s||!s->document||!node||!geometry_contains(lxb_dom_interface_node(s->dom),node))return 0;
+    if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
+    const web_page_t *page=s->geometry_page;const web_layout_t *layout=s->geometry_layout;
+    int scroll=s->geometry_scroll,zoom=s->geometry_zoom>0?s->geometry_zoom:1;
+    /* The GUI supplies a stable painted snapshot. Never trigger a
+     * complete synchronous CSS cascade from a geometry query in a GUI turn. */
+    if(!page||!layout){
+        if(geometry_fallback(s))return -1;
+        page=&s->geometry_fallback_page;layout=&s->geometry_fallback_layout;scroll/=zoom;zoom=1;
+    }
+    int seen=0,clip_seen=0;
+    /* Prefer the element's own border box to overflowing descendants. */
+    for(size_t i=0;i<layout->box_count;i++){
+        const web_box_rect_t *b=&layout->boxes[i];
+        if(b->block>=page->count||page->blocks[b->block].event_node!=node)continue;
+        geometry_add(layout,scroll,zoom,b->x,web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll),b->w,b->h,b->clip_parent,i+1,rect,&seen,clipped,&clip_seen);
+    }
+    if(!seen){
+        /* Inline and unboxed elements are represented by rendered fragments. */
+        for(size_t i=0;i<layout->count;i++){
+            const web_line_t *b=&layout->lines[i];
+            if(b->block>=page->count||!geometry_contains(node,page->blocks[b->block].event_node))continue;
+            geometry_add(layout,scroll,zoom,b->x,web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll),b->w,b->h,b->clip_parent,b->stack_parent,rect,&seen,clipped,&clip_seen);
+        }
+        for(size_t i=0;i<layout->box_count;i++){
+            const web_box_rect_t *b=&layout->boxes[i];
+            if(b->block>=page->count||!geometry_contains(node,page->blocks[b->block].event_node))continue;
+            geometry_add(layout,scroll,zoom,b->x,web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll),b->w,b->h,b->clip_parent,i+1,rect,&seen,clipped,&clip_seen);
+        }
+    }
+    *present=seen?(clip_seen?2:1):0;return 0;
 }
 static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,int defer_images,web_page_t *out) {
     if(!out) return -1;
@@ -719,7 +831,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
                 web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
                 out->script_errors+=d->script->callback_errors;
-                d->rendered_mutations=d->script->mutations;
+                d->rendered_mutations=d->script->render_revision;
             }
             else {out->script_errors=1;d->script_blocked=3;}
         }
@@ -751,6 +863,13 @@ int web_parse_viewport_progressive(const web_response_t *r,web_session_t *s,cons
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
+    /* Keep interaction state across DOM updates; clearing hover/focus
+     * causes a second complete cascade on the very next GUI iteration. */
+    if(d->script&&d->rendered_mutations!=d->script->render_revision){
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->hover))d->hover=NULL;
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->active))d->active=NULL;
+        if(!geometry_contains(lxb_dom_interface_node(d->dom),d->focus))d->focus=NULL;
+    }
     web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached,.csp=&d->csp};
@@ -758,8 +877,22 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
     if(p.failed || !replacement.title) { replacement.document=NULL; web_page_free(&replacement); return -1; }
     page->document=NULL; web_page_free(page);
-    *page=replacement; if(d->script)d->rendered_mutations=d->script->mutations;
+    *page=replacement;
+    if(d->script){
+        d->rendered_mutations=d->script->render_revision;
+        web_document_geometry_clear(d->script);
+    }
     return 0;
+}
+int web_page_interaction(web_page_t *page,web_session_t *session,size_t hover,size_t active,size_t focus,int keyboard){
+    if(!page||!page->document||!page->document->state_rules)return 0;
+    web_document_t *d=page->document;
+    lxb_dom_node_t *h=hover<page->count?page->blocks[hover].event_node:NULL;
+    lxb_dom_node_t *a=active<page->count?page->blocks[active].event_node:NULL;
+    lxb_dom_node_t *f=focus<page->count?page->blocks[focus].event_node:NULL;
+    if(d->hover==h&&d->active==a&&d->focus==f&&d->keyboard_focus==keyboard)return 0;
+    d->hover=h;d->active=a;d->focus=f;d->keyboard_focus=keyboard;
+    return redraw(page,session,NULL,1)?-1:1;
 }
 int web_page_refresh_cached(web_page_t *page,web_session_t *session) {
     if(!page || !page->document)return 0;
@@ -771,6 +904,7 @@ int web_page_viewport_size(web_page_t *page,web_session_t *session,int width,int
     if(height<1||height>32768)height=d->viewport_height?d->viewport_height:768;
     if(d->viewport==width&&d->viewport_height==height)return 0;
     int previous=d->viewport,old_height=d->viewport_height; d->viewport=width;d->viewport_height=height;
+    if(d->script)web_document_geometry_clear(d->script);
     if(redraw(page,session,NULL,1)){d->viewport=previous;d->viewport_height=old_height;return -1;}
     if(d->script)d->script->viewport=width;
     return 1;
@@ -782,7 +916,7 @@ int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_
     page->script_errors+=rc!=0;
     return redraw(page,session,cancel,0)?-1:rc;
 }
-int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script; }
+int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script && !page->document->script->suspended; }
 const char *web_page_script_diagnostic(const web_page_t *page) {
     if(!page || !page->document)return NULL;
     const web_document_t *d=page->document;
@@ -793,13 +927,22 @@ const char *web_page_script_diagnostic(const web_page_t *page) {
     return NULL;
 }
 int web_page_tick(web_page_t *page,web_session_t *session) {
-    if(!web_page_has_script(page)) return 0;
+    if(!page||!page->document||!page->document->script)return 0;
     web_document_t *d=page->document;
     unsigned previous=d->script->callback_errors;
     if(web_script_pump(d->script)) page->script_errors++;
     page->script_errors+=d->script->callback_errors-previous;
-    if(d->rendered_mutations==d->script->mutations) return 0;
+    if(d->rendered_mutations==d->script->render_revision) return 0;
     return redraw(page,session,NULL,1)?-1:1;
+}
+int web_page_tick_layout(web_page_t *page,web_session_t *session,const web_layout_t *layout,int scroll,int zoom) {
+    if(!page||!page->document||!page->document->script)return 0;
+    web_script_t *s=page->document->script;
+    s->geometry_page=layout?page:NULL;s->geometry_layout=layout;
+    s->geometry_scroll=scroll;s->geometry_zoom=zoom;
+    int rc=web_page_tick(page,session);
+    s->geometry_page=NULL;s->geometry_layout=NULL;
+    return rc;
 }
 int web_page_click(web_page_t *page,size_t block) {
     if(!web_page_has_script(page) || block>=page->count || !page->blocks[block].event_node) return 0;

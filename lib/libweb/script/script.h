@@ -33,7 +33,10 @@ typedef struct web_script {
     JSContext *ctx;
     lxb_html_document_t *dom;
     web_document_t *document; /* borrowed from the owning web page */
-    uint64_t deadline;
+    uint64_t deadline,next_pump;
+    unsigned interrupt_fuel,watchdog_strikes,job_backlog;
+    int timed_out,suspended,ui_turn,loading_document;
+    uint64_t initial_js_ms;
     char *base;
     const web_csp_t *csp; /* immutable, owned by document */
     JSValue pump,dispatch,dom_types;
@@ -50,10 +53,19 @@ typedef struct web_script {
     char *module_names[WEB_JS_MODULES];
     JSValue module_pending[WEB_JS_MODULES];
     int viewport;
+    /* Borrowed only during the owning thread's layout-aware tick. */
+    const web_page_t *geometry_page;
+    const web_layout_t *geometry_layout;
+    int geometry_scroll,geometry_zoom;
+    unsigned geometry_queries,geometry_turn_reflows;
+    web_page_t geometry_fallback_page;
+    web_layout_t geometry_fallback_layout;
+    unsigned geometry_fallback_mutations,geometry_reflows;
+    int geometry_fallback_valid;
     web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
-    unsigned mutations,queries;
+    unsigned mutations,render_revision,queries;
     size_t bytes,count;
     web_js_wrapper_t wrappers[WEB_JS_WRAPPERS];
 } web_script_t;
@@ -73,6 +85,8 @@ int web_image_intrinsic(web_script_t *,lxb_dom_node_t *,int *,int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);
 uint64_t web_script_now(void);
+int web_script_budget_expired(web_script_t *);
+void web_script_suspend(web_script_t *,const char *);
 int web_script_pump(web_script_t *);
 int web_script_dispatch(web_script_t *,lxb_dom_node_t *,const char *);
 int web_api_install(web_script_t *);

@@ -124,6 +124,9 @@ int gui_widget_shown(const gui_widget_t *);
 /* Move keyboard focus to an attached focusable widget, or clear it with NULL. */
 void gui_widget_focus(gui_widgets_t *, gui_widget_t *);
 
+/* Optional CSS-like appearance; zero-initialized keeps native defaults. */
+typedef struct {int enabled,radius,border_width,pad_left,pad_right,text_scale;uint32_t border;int disabled;} gui_control_skin_t;
+void gui_control_skin_paint(gui_renderer_t *,gui_rect_t,const gui_control_skin_t *,uint32_t bg,uint32_t border);
 enum {
     GUI_BUTTON_LEGACY, GUI_BUTTON_PRIMARY, GUI_BUTTON_SECONDARY,
     GUI_BUTTON_GHOST, GUI_BUTTON_DANGER
@@ -136,6 +139,7 @@ typedef struct {
     void *data;
     int disabled; /* Drawn muted, ignores input. Invalidate after changing it. */
     int variant;
+    gui_control_skin_t skin;
     uint32_t border;
     const char *icon_name; /* borrowed theme resource name; NULL = no icon */
 } gui_button_t;
