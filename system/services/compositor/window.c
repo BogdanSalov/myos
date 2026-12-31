@@ -129,6 +129,22 @@ gui_rect_t window_frame(const window_t *w) {
                         w->w + 2 * BORDER, w->h + TITLE_H + 2 * BORDER};
 }
 
+/* Only owners that explicitly subscribed receive these display snapshots.
+ * No extra frame scheduling or polling timer is necessary. */
+void window_send_metrics(window_t *w,int force){
+    if(!w->metrics_subscribed)return;
+    gui_rect_t f=window_frame(w);
+    gui_msg_t m={.type=GUI_WINDOW_METRICS,.win=w->id,.x=f.x,.y=f.y,.w=f.w,.h=f.h,
+        .code=(uint32_t)desk.work.w,.value=desk.work.h,.ch=(uint32_t)SCREEN_W,.mods=(uint32_t)SCREEN_H};
+    if(!force&&!memcmp(&m,&w->metrics_last,sizeof(m)))return;
+    w->metrics_last=m;
+    window_send(w,&m);
+}
+void window_notify_metrics(void){
+    for(int i=0;i<desk.capacity;i++)if(desk.win[i].used&&desk.win[i].metrics_subscribed)
+        window_send_metrics(&desk.win[i],0);
+}
+
 int window_box_x(const window_t *w, int n) {
     return w->x+w->w-CLOSE_W-BUTTON_MARGIN-n*(CLOSE_W+BUTTON_GAP);
 }
